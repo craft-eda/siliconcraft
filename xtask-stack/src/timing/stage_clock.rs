@@ -54,6 +54,12 @@ pub(crate) struct StageRow {
     pub kind: Kind,
     pub model: Terms,
     pub timer: Terms,
+    /// The model again, with the places of the pins from the design (the origin of each cell,
+    /// its orientation and the pin shapes of its master: how `cts.build` and `cts.refine` place
+    /// them) in place of the timer's own description of the net.
+    pub design: Terms,
+    /// As `design`, with every cell taken as placed in orientation N.
+    pub north: Terms,
 }
 
 /// One register clock pin: the chained model latency and the timer's, per edge.
@@ -91,6 +97,20 @@ impl ClockColumn {
                 .flat_map(|s| pairs(term, &s.model, &s.timer))
                 .collect();
             out.insert(format!("stage.{term}"), stat(&all));
+            for (tag, pick) in [
+                (
+                    "design",
+                    (|s: &StageRow| s.design.clone()) as fn(&StageRow) -> Terms,
+                ),
+                ("north", |s: &StageRow| s.north.clone()),
+            ] {
+                let all: Vec<(f64, f64)> = self
+                    .stages
+                    .iter()
+                    .flat_map(|s| pairs(term, &pick(s), &s.timer))
+                    .collect();
+                out.insert(format!("stage.{term}.{tag}"), stat(&all));
+            }
         }
         for kind in [Kind::Buffer, Kind::Gate, Kind::Port] {
             let all: Vec<(f64, f64)> = self
@@ -330,17 +350,43 @@ pub(crate) fn measure(
     let lat = |v: u32| times.get(&v).map_or([f64::NAN; 2], |x| x.latency[late]);
     let slew = |v: u32| times.get(&v).map_or([f64::NAN; 2], |x| x.slew[late]);
 
+    let pin_of: BTreeMap<u32, PinId> = want
+        .iter()
+        .filter_map(|v| t.vertex_pin(*v).map(|p| (v.0, p)))
+        .collect();
     let guard = t.drc_ready(sc).map_err(e)?;
     let calc = guard.stage_calc(sc, StageWire::Clock).map_err(e)?;
-    let model_at = |f: &Found, st: &sc_timing::stage::NetStage, in_slew: [f64; 2]| {
-        let at = st.at.unwrap_or(Point { x: 0, y: 0 });
+    let model_with = |f: &Found, at: Point, sinks: &[sc_buffer::StageSink], in_slew: [f64; 2]| {
         match f.arc {
-            Some((cell, from, to, _)) => {
-                calc.arc_stage_detail(cell, from, to, at, &st.sinks, in_slew)
-            }
-            None => calc.ideal_stage_detail(at, &st.sinks, in_slew),
+            Some((cell, from, to, _)) => calc.arc_stage_detail(cell, from, to, at, sinks, in_slew),
+            None => calc.ideal_stage_detail(at, sinks, in_slew),
         }
         .map_err(e)
+    };
+    let model_at = |f: &Found, st: &sc_timing::stage::NetStage, in_slew: [f64; 2]| {
+        model_with(f, st.at.unwrap_or(Point { x: 0, y: 0 }), &st.sinks, in_slew)
+    };
+    // The place of the pin of vertex `v` from the design: the origin of its instance, its
+    // orientation (or N) and the pin shapes of its master; `None` for a port.
+    let place_of = |v: u32, north: bool| -> Option<Point> {
+        let pin = *pin_of.get(&v)?;
+        let inst = *d.pins.inst.get(pin.raw());
+        let sc_db::MasterRef::LibCell(cell) = d.insts.master.get(inst.raw()).to_owned() else {
+            return None;
+        };
+        let m = libs.master(cell);
+        let pin_name = d.name(*d.pins.port.get(pin.raw()));
+        let ix = m.pins.iter().position(|p| p.name == pin_name)?;
+        let origin = Point {
+            x: *d.insts.x.get(inst.raw()),
+            y: *d.insts.y.get(inst.raw()),
+        };
+        let o = if north {
+            sc_core::geom::Orient::N
+        } else {
+            *d.insts.orient.get(inst.raw())
+        };
+        sc_timing::stage::pin_at(m, ix, origin, o)
     };
     let src = |f: &Found, rf: usize| match f.arc {
         Some((.., true)) => 1 - rf,
@@ -370,11 +416,29 @@ pub(crate) fn measure(
             wire,
             sink_slew: st.sink_vertex.iter().map(|&v| slew(v)).collect(),
         };
+        let described = |north: bool| -> Result<Terms> {
+            let at = place_of(f.driver.0, north)
+                .or(st.at)
+                .unwrap_or(Point { x: 0, y: 0 });
+            let sinks: Vec<sc_buffer::StageSink> = st
+                .sinks
+                .iter()
+                .zip(&st.sink_vertex)
+                .map(|(x, &v)| sc_buffer::StageSink {
+                    at: place_of(v, north).unwrap_or(x.at),
+                    ..*x
+                })
+                .collect();
+            Ok(terms_of(&model_with(f, at, &sinks, in_slew)?, in_slew))
+        };
+        let (design, north) = (described(false)?, described(true)?);
         rows.push(StageRow {
             driver: f.driver.0,
             kind: f.kind,
             model,
             timer,
+            design,
+            north,
         });
     }
 
@@ -503,11 +567,15 @@ mod tests {
                     kind: Kind::Buffer,
                     model: same.clone(),
                     timer: same.clone(),
+                    design: same.clone(),
+                    north: same.clone(),
                 },
                 StageRow {
                     driver: 2,
                     kind: Kind::Gate,
                     model: terms([103.0, 90.0], vec![[2.0, 3.0]]),
+                    design: terms([100.0, 90.0], vec![[2.0, 3.0]]),
+                    north: terms([111.0, 90.0], vec![[2.0, 3.0]]),
                     timer: same,
                 },
             ],
@@ -525,6 +593,10 @@ mod tests {
         assert_eq!(s["stage.path.buffer"].worst_abs_ps, 0.0);
         assert!(!s.contains_key("stage.path.port"));
         assert_eq!(s["stage.wire"].worst_abs_ps, 0.0);
+        // The model on the design's own description is not the timer's description: a
+        // description that differs shows, and one that agrees reads 0.
+        assert_eq!(s["stage.delay.design"].worst_abs_ps, 0.0);
+        assert_eq!(s["stage.delay.north"].worst_abs_ps, 11.0);
         assert_eq!(s["register.latency"].n, 2);
         assert_eq!(s["register.latency"].worst_abs_ps, 7.0);
     }
