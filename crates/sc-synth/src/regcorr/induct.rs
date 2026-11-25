@@ -38,13 +38,12 @@
 //! A cone includes the cone of the asynchronous control of every flop with one that it reads
 //! (the output of such a flop is a multiplexer over its control, `Enc::cone`), and `new_gates`
 //! counts those gates and the multiplexer, so `TASK_COST` bounds the solver as stated.
-//! Known cost: every round encodes the cones of every open obligation again (the substitution
-//! changes with the relations), so a design with a long chain of dependent drops pays up to
-//! `MAX_ROUNDS` rounds of the whole encoding; the retries of the caller multiply it by their
-//! number. Measured on `cva6.default` flat (design page `register-correspondence`, "Cost of the
-//! same-step model"): 121 rounds and 337037 solver calls against 37 and 5627 before the control
-//! acted on `q`, about 3.9 times the CPU of the step at one thread, 682 obligations dropped on
-//! the conflict budget where there were none. Serial parts: the cutting into tasks (one walk of the new gates of each obligation per
+//! Rounds. The first round asks every obligation; a later round asks only those whose cone reads
+//! a register that the round before dropped (`dependents`), so a chain of false constants (the
+//! bits of a counter, refuted one stage a round) costs the work of its stages, not of the whole
+//! set. The drop at `MAX_ROUNDS` is the registers that depend on a dropped one. The state is one
+//! list of dependent obligations per register, the size of the cone supports of the open
+//! obligations, built in parallel. Serial parts: the cutting into tasks (one walk of the new gates of each obligation per
 //! round, of the order of the encoding that the tasks then do in parallel) and the merge of the
 //! verdicts (one pass over the obligations).
 
@@ -478,10 +477,72 @@ fn round(
     Ok((failed, undecided))
 }
 
+/// For each register, the obligations whose verdict can change when the relation of that
+/// register is dropped: the obligation of `r` reads the registers of its cone and of the cone of
+/// its representative, and a register with an equality reads through to its representative, so
+/// the chain of representatives counts too. Built once per fixed point, in parallel, from the
+/// open obligations only; its size is the sum of their cone supports, the order of one
+/// encoding of them.
+fn dependents(
+    m: &Model,
+    rel: &[Rel],
+    skip: &[bool],
+    job: &Job,
+) -> Result<Vec<Vec<u32>>, Diagnostic> {
+    let open: Vec<u32> = (0..rel.len())
+        .filter(|&r| rel[r] != Rel::Keep && !skip[r])
+        .map(|r| u32::try_from(r).unwrap_or(u32::MAX))
+        .collect();
+    let chunks: Vec<&[u32]> = open.chunks(256).collect();
+    let lists = try_map_costed(
+        &chunks,
+        |c| c.len() as u64,
+        |_, c| {
+            job.check()?;
+            let mut out: Vec<(u32, Vec<u32>)> = Vec::with_capacity(c.len());
+            for &r in *c {
+                let mut regs = super::base::cone_regs(m, r as usize);
+                if let Rel::Eq { rep, .. } = rel[r as usize] {
+                    regs.extend(super::base::cone_regs(m, rep as usize));
+                }
+                let mut i = 0;
+                while i < regs.len() {
+                    if let Rel::Eq { rep, .. } = rel[regs[i] as usize] {
+                        regs.push(rep);
+                    }
+                    i += 1;
+                    if regs.len() > 4 * rel.len() {
+                        break;
+                    }
+                }
+                regs.sort_unstable();
+                regs.dedup();
+                out.push((r, regs));
+            }
+            Ok(out)
+        },
+    )?;
+    let mut rev: Vec<Vec<u32>> = vec![Vec::new(); rel.len()];
+    for (r, regs) in lists.into_iter().flatten() {
+        for y in regs {
+            rev[y as usize].push(r);
+        }
+    }
+    Ok(rev)
+}
+
 /// The greatest subset of `rel` that is closed under the step, by dropping. The relations marked
 /// in `frozen` were proved by an earlier call under a subset of `rel`: they are assumed and not
 /// asked again (assuming more only weakens their obligations, so they stay proved), and the
 /// relations that are not frozen are proved under all of them.
+///
+/// A round asks only the obligations whose cone reads a register that the round before dropped
+/// (`dependents`); every other one was proved with the very same formula and stays proved, so
+/// the set that a round with no drop ends on is proved as a whole. A long chain of false
+/// constants (the bits of a counter) is then refuted one stage a round at the cost of that
+/// stage, not of the whole set. At the cap of rounds, what is dropped is the registers that
+/// depend on a dropped one, through other dropped ones as far as they go; the rest was proved
+/// by the round that reached the cap.
 pub(super) fn fixed_point(
     m: &Model,
     mut rel: Vec<Rel>,
@@ -490,21 +551,26 @@ pub(super) fn fixed_point(
     job: &Job,
 ) -> Result<(Vec<Rel>, Outcome), Diagnostic> {
     let mut out = Outcome::default();
+    let rev = dependents(m, &rel, frozen, job)?;
+    // The obligations that are not asked in a round: frozen, or proved by an earlier one.
+    let mut skip: Vec<bool> = frozen.to_vec();
     loop {
         job.check()?;
         out.rounds += 1;
-        let (failed, undecided) = round(m, &rel, frozen, budget, job, &mut out)?;
+        let (failed, undecided) = round(m, &rel, &skip, budget, job, &mut out)?;
         if failed.is_empty() && undecided.is_empty() {
             return Ok((rel, out));
         }
         out.refuted += u32::try_from(failed.len()).unwrap_or(u32::MAX);
         out.undecided += u32::try_from(undecided.len()).unwrap_or(u32::MAX);
+        let mut gone: Vec<u32> = Vec::new();
         for (r, why) in failed
             .iter()
             .map(|r| (r, Why::Refuted))
             .chain(undecided.iter().map(|r| (r, Why::Undecided)))
         {
             rel[*r as usize] = Rel::Keep;
+            gone.push(*r);
             out.dropped.push(Dropped {
                 reg: *r,
                 round: out.rounds,
@@ -515,19 +581,32 @@ pub(super) fn fixed_point(
         // reference; a member of a class whose obligations all fail is dropped by its own
         // verdict, so nothing else needs to be done here.
         if out.rounds >= MAX_ROUNDS {
-            for (r, x) in rel.iter_mut().enumerate() {
-                if *x != Rel::Keep {
-                    out.capped += 1;
-                    out.dropped.push(Dropped {
-                        reg: u32::try_from(r).unwrap_or(u32::MAX),
-                        round: out.rounds,
-                        why: Why::Capped,
-                    });
-                    *x = Rel::Keep;
+            let mut queue = gone;
+            while let Some(y) = queue.pop() {
+                for &o in &rev[y as usize] {
+                    if rel[o as usize] != Rel::Keep && !frozen[o as usize] {
+                        rel[o as usize] = Rel::Keep;
+                        out.capped += 1;
+                        out.dropped.push(Dropped {
+                            reg: o,
+                            round: out.rounds,
+                            why: Why::Capped,
+                        });
+                        queue.push(o);
+                    }
                 }
             }
             out.rounds += 1;
             return Ok((rel, out));
+        }
+        // Only the obligations that read a dropped register are asked again.
+        skip.fill(true);
+        for y in gone {
+            for &o in &rev[y as usize] {
+                if rel[o as usize] != Rel::Keep && !frozen[o as usize] {
+                    skip[o as usize] = false;
+                }
+            }
         }
     }
 }
@@ -579,7 +658,10 @@ fn describe(r: Rel) -> String {
 mod tests {
     use sc_bit::{BitIr, DffSpec, Lit, SetReset};
 
-    use super::{Rel, TASK_COST, tasks};
+    use sc_kernel::Job;
+    use sc_sat::Budget;
+
+    use super::{MAX_ROUNDS, Rel, TASK_COST, Why, fixed_point, tasks};
     use crate::regcorr::model::Model;
 
     /// A flop with an asynchronous control that is a chain of `depth` gates, read by `readers`
@@ -625,5 +707,56 @@ mod tests {
         // once for the three readers) and one for each of the three obligations.
         assert_eq!(out[0].1, depth + 1 + 3);
         assert!(out[0].1 < TASK_COST);
+    }
+
+    /// A chain of false constants longer than the cap, `c0 <= x`, `c(k) <= c(k-1)`, next to a
+    /// register that is a constant for real (`z <= z & x`): one stage falls a round, the cap
+    /// drops the stages that are left (they read a dropped one) and keeps `z`, which no dropped
+    /// register reaches.
+    #[test]
+    fn the_cap_of_rounds_drops_what_depends_on_a_dropped_register_and_keeps_the_rest() {
+        let n = MAX_ROUNDS as usize + 10;
+        let mut ir = BitIr::new();
+        let m = ir.add_module("top");
+        let clk = ir.add_input(m, "clk", 0).unwrap();
+        let x = ir.add_input(m, "x", 0).unwrap();
+        let spec = |d: Lit| DffSpec {
+            clk,
+            d,
+            en: None,
+            async_ctrl: None,
+            sync_ctrl: None,
+        };
+        // `z` loads the constant 0: a constant for real, that reads no other register.
+        let z = ir.dff(m, spec(Lit::FALSE), "z", None).unwrap().1;
+        ir.add_output(m, "yz", 0, z).unwrap();
+        let mut prev = x;
+        for k in 0..n {
+            let q = ir.dff(m, spec(prev), &format!("c{k}"), None).unwrap().1;
+            ir.add_output(m, &format!("y{k}"), 0, q).unwrap();
+            prev = q;
+        }
+        let model = Model::new(&ir, m).unwrap();
+        // `z` is register 0 (made first), the chain is registers 1...
+        let rel: Vec<Rel> = vec![Rel::Const(false); model.regs.len()];
+        let frozen = vec![false; rel.len()];
+        let (out, o) = fixed_point(
+            &model,
+            rel,
+            &frozen,
+            Budget::conflicts(1000),
+            &Job::default(),
+        )
+        .unwrap();
+        assert!(
+            o.dropped.iter().any(|d| d.why == Why::Capped),
+            "the cap was reached"
+        );
+        assert!(o.rounds > MAX_ROUNDS);
+        // Every chain register is dropped (refuted or capped); the cap did not keep a false one.
+        for (r, x) in out.iter().enumerate().skip(1) {
+            assert_eq!(*x, Rel::Keep, "register {r}");
+        }
+        assert_eq!(out[0], Rel::Const(false), "the true constant is kept");
     }
 }

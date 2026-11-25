@@ -84,7 +84,7 @@ pub(super) type Verdicts = (Vec<u32>, Vec<u32>);
 
 /// The registers that a step of the next-state function of `r` reads, `r` included (the hold of
 /// the enable reads the register itself).
-fn cone_regs(m: &Model, r: usize) -> Vec<u32> {
+pub(super) fn cone_regs(m: &Model, r: usize) -> Vec<u32> {
     let mut seen: HashSet<usize> = HashSet::new();
     let mut stack: Vec<usize> = roots_of(m, r).collect();
     let mut out = vec![u32::try_from(r).unwrap_or(u32::MAX)];
