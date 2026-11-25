@@ -6,7 +6,10 @@
 //! latency and runs the setup and the hold repair of `opt.repair_timing`. The table has the
 //! skew and the tracking error, the latency (smallest, median, largest), the buffers and area
 //! by role, the latency of the latest sink of each clock split by the role of the buffers on its
-//! way, the worst clock slew, the wall time, CPU time and peak memory of the clock tree steps
+//! way, the trees below clock gates as `cts.build` reports them (the floor each needs in the
+//! balance across gates, the part achieved and the miss, the shift of its sinks from the planned
+//! to the legal places, the stem from the gate) in one summary line with the model skew after
+//! the balance, at the legal places and with every floor met, the worst clock slew, the wall time, CPU time and peak memory of the clock tree steps
 //! (the run less a run that only loads the checkpoint), and the load average. One JSON file has
 //! the same numbers. The fixture of its tests is the log text that the script prints.
 //!
@@ -72,6 +75,89 @@ pub(crate) struct PassRow {
     pub latency_ps: f64,
 }
 
+/// One tree below a clock gate, as `cts.build` built it (model figures).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct GatedRow {
+    /// The root pin: the output of the gate.
+    pub root: String,
+    /// How much later the gate input above asks the tree to be (its floor), in ps.
+    pub need_ps: f64,
+    /// How much later the balance made it.
+    pub achieved_ps: f64,
+    /// `achieved_ps` less `need_ps`.
+    pub miss_ps: f64,
+    /// The mean change of the latency of its sinks from the planned to the legal places, from
+    /// the clock source (the trees above included).
+    pub snap_ps: f64,
+    /// The same from the gate input: the change its own places make.
+    #[serde(default)]
+    pub snap_own_ps: f64,
+    /// The wire from the gate output to the first buffers or sinks, in um.
+    pub stem_um: f64,
+    /// The latest arrival at the end of that wire from the gate input, in ps.
+    pub stem_ps: f64,
+}
+
+/// The gated trees of a design in one line: counts and means of the columns of [`GatedRow`],
+/// and the model skew over all sinks after the balance, at the legal places and with every
+/// floor met exactly.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+pub(crate) struct GatedSummary {
+    pub trees: u64,
+    /// Trees with a floor (`need_ps` above 0).
+    pub floors: u64,
+    /// Means over the trees with a floor.
+    pub need_mean_ps: f64,
+    pub achieved_mean_ps: f64,
+    pub miss_mean_ps: f64,
+    pub miss_abs_mean_ps: f64,
+    /// Trees with a floor missed by more than 10 ps either way.
+    pub missed_over_10: u64,
+    /// Means and largest over all gated trees.
+    pub snap_mean_ps: f64,
+    pub snap_max_ps: f64,
+    #[serde(default)]
+    pub snap_own_mean_ps: f64,
+    pub stem_mean_um: f64,
+    pub stem_mean_ps: f64,
+    pub skew_balanced_ps: f64,
+    pub skew_snapped_ps: f64,
+    pub skew_floors_met_ps: f64,
+}
+
+/// The mean of `v`; 0 for none.
+#[allow(clippy::cast_precision_loss, reason = "a count of trees in a mean")]
+fn mean(v: impl Iterator<Item = f64>) -> f64 {
+    let (mut s, mut n) = (0.0, 0u64);
+    for x in v {
+        s += x;
+        n += 1;
+    }
+    if n == 0 { 0.0 } else { s / n as f64 }
+}
+
+/// The summary of `rows` with the three model skews.
+pub(crate) fn summarise(rows: &[GatedRow], skews: [f64; 3]) -> GatedSummary {
+    let fl: Vec<&GatedRow> = rows.iter().filter(|r| r.need_ps > 0.0).collect();
+    GatedSummary {
+        trees: rows.len() as u64,
+        floors: fl.len() as u64,
+        need_mean_ps: mean(fl.iter().map(|r| r.need_ps)),
+        achieved_mean_ps: mean(fl.iter().map(|r| r.achieved_ps)),
+        miss_mean_ps: mean(fl.iter().map(|r| r.miss_ps)),
+        miss_abs_mean_ps: mean(fl.iter().map(|r| r.miss_ps.abs())),
+        missed_over_10: fl.iter().filter(|r| r.miss_ps.abs() > 10.0).count() as u64,
+        snap_mean_ps: mean(rows.iter().map(|r| r.snap_ps)),
+        snap_max_ps: rows.iter().map(|r| r.snap_ps).fold(0.0, f64::max),
+        snap_own_mean_ps: mean(rows.iter().map(|r| r.snap_own_ps)),
+        stem_mean_um: mean(rows.iter().map(|r| r.stem_um)),
+        stem_mean_ps: mean(rows.iter().map(|r| r.stem_ps)),
+        skew_balanced_ps: skews[0],
+        skew_snapped_ps: skews[1],
+        skew_floors_met_ps: skews[2],
+    }
+}
+
 /// The time and memory of the clock tree steps.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
 pub(crate) struct Cost {
@@ -97,6 +183,11 @@ pub(crate) struct Table {
     #[serde(default)]
     pub passes: Vec<PassRow>,
     pub attribution: Vec<ClockAttr>,
+    /// The trees below clock gates as built.
+    #[serde(default)]
+    pub gated: Vec<GatedRow>,
+    #[serde(default)]
+    pub gated_summary: GatedSummary,
     pub setup: Option<String>,
     pub hold: Option<String>,
     pub cost: Cost,
@@ -115,7 +206,15 @@ pub(crate) fn script(checkpoint: &Path, refine: bool, repair: bool, with_cts: bo
         "proc kv {n v} { puts \"KV $n $v\" }\n\
          set b [cts.build -label cts]\n\
          kv build.buffers [dict get $b buffers]\n\
-         kv build.area_um2 [dict get $b area_um2]\n",
+         kv build.area_um2 [dict get $b area_um2]\n\
+         foreach k {model_global_skew_balanced_ps model_global_skew_ps model_global_skew_floors_met_ps} {\n\
+         \tkv build.$k [dict get $b $k]\n\
+         }\n\
+         foreach t [dict get $b per_tree] {\n\
+         \tif {[dict get $t gated]} {\n\
+         \t\tputs \"GATED [dict get $t floor_need_ps] [dict get $t floor_achieved_ps] [dict get $t snap_shift_ps] [dict get $t snap_shift_own_ps] [dict get $t stem_um] [dict get $t stem_ps] [dict get $t root]\"\n\
+         \t}\n\
+         }\n",
     );
     if refine {
         s.push_str(
@@ -162,10 +261,31 @@ pub(crate) fn script(checkpoint: &Path, refine: bool, repair: bool, with_cts: bo
     s
 }
 
+/// The row of a `GATED` line (the words after the tag): need, achieved, snap, own snap, stem
+/// length and delay, then the root pin (which may hold spaces).
+fn gated_row(w: &[&str]) -> Result<GatedRow> {
+    let num = |w: &str| -> Result<f64> { w.parse().with_context(|| format!("`{w}` is no number")) };
+    let [need, achieved, snap, snap_own, stem_um, stem_ps, root @ ..] = w else {
+        bail!("a GATED line with {} words", w.len());
+    };
+    let (need, achieved) = (num(need)?, num(achieved)?);
+    Ok(GatedRow {
+        root: root.join(" "),
+        need_ps: need,
+        achieved_ps: achieved,
+        miss_ps: achieved - need,
+        snap_ps: num(snap)?,
+        snap_own_ps: num(snap_own)?,
+        stem_um: num(stem_um)?,
+        stem_ps: num(stem_ps)?,
+    })
+}
+
 /// Reads the lines of [`script`] from the log of the run.
 pub(crate) fn parse(log: &str) -> Result<Table> {
     let mut t = Table::default();
     let mut lat: Vec<f64> = Vec::new();
+    let mut skews = [0.0; 3];
     let num = |w: &str| -> Result<f64> { w.parse().with_context(|| format!("`{w}` is no number")) };
     let int = |w: &str| -> Result<u64> { w.parse().with_context(|| format!("`{w}` is no count")) };
     for line in log.lines() {
@@ -190,6 +310,9 @@ pub(crate) fn parse(log: &str) -> Result<Table> {
                     "refine.slew_max_ps" => t.slew_max_ps = x,
                     "refine.track_worst_ps" => t.track_worst_ps = x,
                     "refine.track_p95_ps" => t.track_p95_ps = x,
+                    "build.model_global_skew_balanced_ps" => skews[0] = x,
+                    "build.model_global_skew_ps" => skews[1] = x,
+                    "build.model_global_skew_floors_met_ps" => skews[2] = x,
                     _ => {}
                 }
             }
@@ -212,6 +335,7 @@ pub(crate) fn parse(log: &str) -> Result<Table> {
                     latency_ps: num(lat)?,
                 });
             }
+            ["GATED", rest @ ..] => t.gated.push(gated_row(rest)?),
             ["LATS", values @ ..] => {
                 for v in values {
                     lat.push(num(v)?);
@@ -244,6 +368,7 @@ pub(crate) fn parse(log: &str) -> Result<Table> {
     if lat.is_empty() {
         bail!("the run timed no register clock pin (no LATS line)");
     }
+    t.gated_summary = summarise(&t.gated, skews);
     lat.sort_by(f64::total_cmp);
     t.sinks = u64::try_from(lat.len())?;
     let (lo, med, hi) = (lat[0], lat[lat.len() / 2], lat[lat.len() - 1]);
@@ -283,6 +408,38 @@ fn render_passes(s: &mut String, passes: &[PassRow]) {
             pair(p.predicted_latency_ps, p.latency_ps)
         );
     }
+}
+
+/// The summary of the gated trees: the floors (need, achieved, miss), the snap shift and the
+/// stem, and the model skew after the balance, at the legal places and with the floors met.
+fn render_gated(s: &mut String, g: &GatedSummary) {
+    let _ = writeln!(
+        s,
+        "{:<22} {} trees, {} with a floor: need {:.1}, achieved {:.1}, miss {:+.1} (|miss| {:.1}, {} beyond 10 ps)",
+        "gated floors (mean ps)",
+        g.trees,
+        g.floors,
+        g.need_mean_ps,
+        g.achieved_mean_ps,
+        g.miss_mean_ps,
+        g.miss_abs_mean_ps,
+        g.missed_over_10
+    );
+    let _ = writeln!(
+        s,
+        "{:<22} snap {:+.1} ps mean ({:+.1} own), {:+.1} ps max; stem {:.1} um, {:.1} ps",
+        "gated snap, stem",
+        g.snap_mean_ps,
+        g.snap_own_mean_ps,
+        g.snap_max_ps,
+        g.stem_mean_um,
+        g.stem_mean_ps
+    );
+    let _ = writeln!(
+        s,
+        "{:<22} balanced {:.1}, legal {:.1}, floors met {:.1} ps",
+        "model skew", g.skew_balanced_ps, g.skew_snapped_ps, g.skew_floors_met_ps
+    );
 }
 
 /// The table as text.
@@ -328,6 +485,7 @@ pub(crate) fn render(t: &Table) -> String {
         "buffers, area",
         format!("{}, {:.1} um2", t.buffers, t.area_um2),
     );
+    render_gated(&mut s, &t.gated_summary);
     render_passes(&mut s, &t.passes);
     for a in &t.attribution {
         let _ = writeln!(
@@ -598,6 +756,51 @@ SETUP -5.0 END 1.0
         }
         // A role with no cell and no stage is left out.
         assert!(!s.contains(" tune "), "{s}");
+    }
+
+    #[test]
+    fn the_gated_columns_add_up() {
+        let log = "\
+KV build.model_global_skew_balanced_ps 120.0
+KV build.model_global_skew_ps 150.0
+KV build.model_global_skew_floors_met_ps 90.0
+GATED 40.0 25.0 30.0 3.0 12.5 210.0 top/cg0/GCLK
+GATED 0 0 20.0 0.0 7.5 190.0 top/cg1/GCLK
+GATED 10.0 30.0 -4.0 -6.0 0.0 150.0 top/cg 2/GCLK
+LATS 1.0
+";
+        let t = parse(log).unwrap();
+        assert_eq!(t.gated.len(), 3);
+        assert_eq!(t.gated[2].root, "top/cg 2/GCLK");
+        for r in &t.gated {
+            assert!(
+                (r.miss_ps - (r.achieved_ps - r.need_ps)).abs() < 1e-9,
+                "{r:?}"
+            );
+        }
+        let g = t.gated_summary;
+        assert_eq!((g.trees, g.floors, g.missed_over_10), (3, 2, 2));
+        assert!((g.need_mean_ps - 25.0).abs() < 1e-9);
+        assert!((g.achieved_mean_ps - 27.5).abs() < 1e-9);
+        // The mean miss is the mean achieved less the mean need, over the same trees.
+        assert!((g.miss_mean_ps - (g.achieved_mean_ps - g.need_mean_ps)).abs() < 1e-9);
+        assert!((g.miss_abs_mean_ps - 17.5).abs() < 1e-9);
+        assert!((g.snap_mean_ps - 46.0 / 3.0).abs() < 1e-9);
+        assert!((g.snap_max_ps - 30.0).abs() < 1e-9);
+        assert!((g.snap_own_mean_ps + 1.0).abs() < 1e-9);
+        assert!((g.stem_mean_ps - 550.0 / 3.0).abs() < 1e-9);
+        assert_eq!(
+            (g.skew_balanced_ps, g.skew_snapped_ps, g.skew_floors_met_ps),
+            (120.0, 150.0, 90.0)
+        );
+        let s = render(&t);
+        for want in [
+            "3 trees, 2 with a floor: need 25.0, achieved 27.5, miss +2.5 (|miss| 17.5, 2 beyond 10 ps)",
+            "snap +15.3 ps mean (-1.0 own), +30.0 ps max; stem 6.7 um, 183.3 ps",
+            "balanced 120.0, legal 150.0, floors met 90.0 ps",
+        ] {
+            assert!(s.contains(want), "{want:?} missing in\n{s}");
+        }
     }
 
     #[test]

@@ -575,8 +575,11 @@ pub enum Suite {
     /// The clock tree of a checkpoint (a design placed and legal, before the clock trees), built and
     /// measured in one table: skew, tracking error, latency (smallest, median, largest), buffers
     /// and area, the latency of the latest sink of each clock split by the role of the buffers on
-    /// its way (cluster, line, delay, tune, root, gate, port), the worst clock slew, the wall
-    /// time, CPU time and peak memory of the clock tree steps and the load average. Runs
+    /// its way (cluster, line, delay, tune, root, gate, port), the trees below clock gates (the
+    /// floor of each in the balance across gates: need, achieved, miss; the snap shift to the
+    /// legal places; the stem from the gate), the model skew with every floor met, the worst
+    /// clock slew, the wall time, CPU time and peak memory of the clock tree steps and the load
+    /// average. Runs
     /// `cts.build` and `cts.refine`; with `--repair` also the setup and hold repair.
     CtsAttr {
         /// The checkpoint to start from.

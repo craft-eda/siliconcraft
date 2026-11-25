@@ -503,6 +503,16 @@ pub struct BuildOut {
     pub buffer_levels: u32,
     /// Per tree, in record order.
     pub per_tree: Vec<TreeBuilt>,
+    /// The skew under the model over the sinks that are not gate inputs, each timed from the
+    /// clock source of its tree through the gates above it, in ps: after the balance across
+    /// gates, before the buffers take their legal places.
+    pub model_global_skew_balanced_ps: f64,
+    /// The same at the legal places.
+    pub model_global_skew_ps: f64,
+    /// The same at the legal places with each tree below a gate moved, with the trees below
+    /// it, by the part of its floor it missed (`floor_achieved_ps` less `floor_need_ps`): the
+    /// skew if every floor were met exactly.
+    pub model_global_skew_floors_met_ps: f64,
 }
 
 /// The figures of one built tree.
@@ -520,6 +530,25 @@ pub struct TreeBuilt {
     pub model_latency_min_ps: f64,
     /// The largest sink latency under the model in ps, offsets included.
     pub model_latency_max_ps: f64,
+    /// Whether the root is the output of a gate of the tree above.
+    pub gated: bool,
+    /// How much later than its latest the gate input above asks the tree to be in the balance
+    /// across gates (its floor), in ps; 0 for a tree with no floor.
+    pub floor_need_ps: f64,
+    /// How much later the balance made it, in ps.
+    pub floor_achieved_ps: f64,
+    /// The mean change of the model latency of its sinks that are not gate inputs (all sinks
+    /// when it has only gate inputs) from the planned places to the legal places, in ps, from
+    /// the clock source (the trees above it included).
+    pub snap_shift_ps: f64,
+    /// The same from the input of the root's driver: the change the tree's own places make.
+    pub snap_shift_own_ps: f64,
+    /// The planned wire of the stage of the root pin (for a gated tree, the net from the gate
+    /// output to its first buffers or sinks) at the legal places, in um.
+    pub stem_um: f64,
+    /// The latest arrival at a leaf of that stage under the model at the legal places, in ps
+    /// from the input of the root's driver (for a gated tree, the gate input).
+    pub stem_ps: f64,
 }
 
 pub(super) struct BuildCmd;
@@ -709,12 +738,16 @@ impl Command<Ctx> for BuildCmd {
             }
         };
         // Across gates on the model: a gate input its tree leaves early is made up below it.
-        let mut made = if k.builder == "level_cluster" {
+        let (mut made, floors) = if k.builder == "level_cluster" {
             super::close::balance(&a, &made, &model, &lim, &ctx.env.job)?
         } else {
-            made
+            let n = made.len();
+            (made, vec![super::close::Floor::default(); n])
         };
+        let parent = super::close::parents(&a, &made);
+        let planned = super::close::local(&made, &model);
         let disp = commit(ctx, &mut made)?;
+        let legal = super::close::local(&made, &model);
         let mut out = BuildOut {
             trees: made.len() as u64,
             removed: existing,
@@ -723,7 +756,40 @@ impl Command<Ctx> for BuildCmd {
         };
         let (mut slew_over, mut cap_over, mut over) = (0u64, 0u64, 0u64);
         let mut worst_slew: f64 = 0.0;
-        for m in &made {
+        let dbu_per_um = timer.dbu_per_um().unwrap_or(1000.0);
+        let none = vec![0.0; made.len()];
+        let start_planned = super::close::starts(&made, &parent, &planned, &none);
+        let start_legal = super::close::starts(&made, &parent, &legal, &none);
+        let stems =
+            sc_kernel::map_range(made.len(), |k| super::close::root_stage(&made[k], &model));
+        for (k, m) in made.iter().enumerate() {
+            let own: Vec<usize> = (0..m.sinks.len()).filter(|&s| !m.sinks[s].direct).collect();
+            let own = if own.is_empty() {
+                (0..m.sinks.len()).collect()
+            } else {
+                own
+            };
+            let shift = |from: f64, to: f64| -> f64 {
+                let moved: Vec<f64> = own
+                    .iter()
+                    .map(|&s| (to + legal[k][s]) - (from + planned[k][s]))
+                    .filter(|d| d.is_finite())
+                    .collect();
+                #[allow(
+                    clippy::cast_precision_loss,
+                    reason = "a mean over the sinks of a tree"
+                )]
+                let mean = if moved.is_empty() {
+                    0.0
+                } else {
+                    moved.iter().sum::<f64>() / moved.len() as f64
+                };
+                mean
+            };
+            let snap_shift_ps = shift(start_planned[k], start_legal[k]);
+            let snap_shift_own_ps = shift(0.0, 0.0);
+            #[allow(clippy::cast_precision_loss, reason = "a length in um")]
+            let stem_um = stems[k].0 as f64 / dbu_per_um;
             out.per_tree.push(TreeBuilt {
                 root: sc_ctree::netlist::obj_name(&snap.design, a.record.trees()[m.tree].root()),
                 sinks: m.sinks.len() as u64,
@@ -731,6 +797,13 @@ impl Command<Ctx> for BuildCmd {
                 clusters: u64::from(m.built.clusters),
                 model_latency_min_ps: if m.sinks.is_empty() { 0.0 } else { m.ev.min_ps },
                 model_latency_max_ps: if m.sinks.is_empty() { 0.0 } else { m.ev.max_ps },
+                gated: parent[k].is_some(),
+                floor_need_ps: floors[k].need_ps,
+                floor_achieved_ps: floors[k].achieved_ps,
+                snap_shift_ps,
+                snap_shift_own_ps,
+                stem_um,
+                stem_ps: stems[k].1,
             });
             out.sinks += m.sinks.len() as u64;
             out.buffers += u64::from(m.ev.buffers);
@@ -760,6 +833,13 @@ impl Command<Ctx> for BuildCmd {
         if !out.model_latency_min_ps.is_finite() {
             out.model_latency_min_ps = 0.0;
         }
+        let met: Vec<f64> = floors.iter().map(|f| -f.miss_ps()).collect();
+        out.model_global_skew_balanced_ps =
+            super::close::spread(&super::close::global(&made, &parent, &planned, &none));
+        out.model_global_skew_ps =
+            super::close::spread(&super::close::global(&made, &parent, &legal, &none));
+        out.model_global_skew_floors_met_ps =
+            super::close::spread(&super::close::global(&made, &parent, &legal, &met));
         if slew_over + cap_over + over > 0 {
             ctx.env.emit(Diagnostic::new(
                 OVER_LIMIT,

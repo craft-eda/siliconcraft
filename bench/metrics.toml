@@ -6772,6 +6772,33 @@ better = "lower"
 change = { abs = 20 }
 
 [[metric]]
+key = "cts.model_global_skew_balanced_ps"
+stage = "cts"
+label = "cts: model skew over all sinks, balanced"
+unit = "ps"
+digits = 1
+better = "lower"
+change = { abs = 20 }
+
+[[metric]]
+key = "cts.model_global_skew_floors_met_ps"
+stage = "cts"
+label = "cts: model skew over all sinks, floors met"
+unit = "ps"
+digits = 1
+better = "lower"
+change = { abs = 20 }
+
+[[metric]]
+key = "cts.model_global_skew_ps"
+stage = "cts"
+label = "cts: model skew over all sinks, legal"
+unit = "ps"
+digits = 1
+better = "lower"
+change = { abs = 20 }
+
+[[metric]]
 key = "cts.legal_max_disp_dbu"
 stage = "cts"
 label = "cts: legal max disp"
