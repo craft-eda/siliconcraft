@@ -27,6 +27,15 @@
 //! ([`max_judged`]), so a batch with one bad move keeps all the others. The total phase ends
 //! after `opt.repair_timing.total_patience` kept batches without gain (`OPT0114`).
 //!
+//! The two phases are one cycle. When the total phase ends (a batch and its parts undone, no
+//! move, patience) and the figures are strictly better than at the start of the cycle (the total,
+//! then the worst slack: [`cycle_continues`]), the next cycle starts with its state made new, as at
+//! the switch of the margin, and with no direction and no swap recorded (`OPT0120`): the budget
+//! of the worst-slack phase follows the first path, so one cycle can end with endpoints not
+//! tried, and the direction rule of a cycle keeps moves from the next one. The cycles end: every
+//! cycle that goes on is strictly better, and `opt.repair_timing.passes` bounds all of them. A
+//! cycle that gains nothing ends the command.
+//!
 //! The margin has two stages. Until no endpoint is below zero the loop works to margin 0, as
 //! above. Then it works to `opt.repair_timing.setup_margin` with its state made new (the phases,
 //! the endpoints given up, the best state), so a run that never reaches zero is the run with
@@ -63,8 +72,9 @@ use sc_core::id::{Epoch, InstId, LibCellId};
 use sc_db::{DesignPlacement, InstOrigin, MasterRef, PlaceStatus, Snapshot};
 use sc_kernel::{CommitKey, Ctx, commit_round, map_range, try_map};
 use sc_opt::codes::{
-    BATCH_UNDONE, ENDPOINT_GIVEN_UP, PASS_LIMIT, PASS_MOVE_TOO_FAR, RESIZES_REVERTED,
-    ROUND_HOLD_ENDPOINTS, TIMING_UNDO, TOTAL_NO_MOVE, TOTAL_PATIENCE, WNS_PHASE_END,
+    BATCH_UNDONE, CYCLE_RESTART, ENDPOINT_GIVEN_UP, PASS_LIMIT, PASS_MOVE_TOO_FAR,
+    RESIZES_REVERTED, ROUND_HOLD_ENDPOINTS, TIMING_UNDO, TOTAL_NO_MOVE, TOTAL_PATIENCE,
+    WNS_PHASE_END,
 };
 use sc_opt::setup::{Candidate, Class, Dir, Dirs, Env, Move, candidates, rank};
 use sc_opt::{BufferPlan, NetRef as PlanNet, NewBuffer, PinMove};
@@ -209,6 +219,13 @@ fn total_better(new: &Fp, old: &Fp) -> bool {
 fn total_keeps(new: &Fp, old: &Fp, hold_harmed: u64) -> bool {
     let w = |f: &Fp| f.wns.unwrap_or(i64::MAX);
     total_better(new, old) && w(new) >= w(old) && hold_harmed == 0
+}
+
+/// Whether another cycle follows a cycle that began at `begin` and ended at `now`: its figures
+/// are strictly better by the order of the total phase (the total, then the worst slack). A cycle
+/// that gains nothing is the fixed point of the command.
+fn cycle_continues(begin: &Fp, now: &Fp) -> bool {
+    total_better(now, begin)
 }
 
 /// The endpoints with a hold violation at the start of the command, by endpoint index, with
@@ -408,7 +425,7 @@ impl Command<Ctx> for RepairTimingCmd {
         .with_description(
             "Setup repair on the committed placement, first mode: resize rounds. It needs a placed, uniquified design and constraints. The timer reads the knobs `timing.*` and `wire.*` as they are set, so its worst slack is the one `timing.report` gives; `timing.wire = steiner` gives the stages their wire.\n\n\
             A pass is one commit and its judgement. The worst-slack phase takes the endpoint with the worst setup slack below zero that is not given up; when no endpoint is below zero it goes on to the endpoints below `opt.repair_timing.setup_margin` (0 is no margin), as new phases. An endpoint is repaired pass after pass; the total phase takes all violating endpoints. For an endpoint the worst path is walked in parallel, and for each stage of it (a driver pin and its net) the candidates are the cells of the same family, larger and smaller, that the stage estimate shows to gain on the path (the delay of the edges of the path, counting the change of the stage in front of it from the new input capacitance), and that keep the stage within `opt.buffer.limit_share` of the design-rule limits. A stage on several paths belongs to the worst of them. The best candidate by gain per added area is the move of the pass, one per path. Moves on the same driver or net are decided by the worst endpoint slack (`sc_kernel::commit_round`), and the winners are one transaction after the independent check of the edit (`OPT0004`). The result is the same at any thread count.\n\n\
-            The timer is brought up to date once for the pass. In the worst-slack phase a pass is kept unless a hold endpoint is harmed (an endpoint is harmed when its hold slack is below zero and below its slack at the start of the command, so a new violation or a worse one counts and a violation that is not worse never does; the pass is undone, `OPT0058`); a pass that improves the slack of the endpoint, with the worst slack not lower, is its best state. After `opt.repair_timing.endpoint_patience` passes in a row without an improvement, or when no stage has a move, the endpoint is given up (`OPT0115`) and its best state is put back. The phase ends (`OPT0113`) when every endpoint is fixed or given up or its budget of `opt.repair_timing.stage_budget` passes per stage of the first path is spent. The total phase keeps a batch only when the total negative slack is strictly better and the worst slack is not lower, and no hold endpoint is harmed; otherwise the batch is undone (`OPT0111`) and tried again in halves, at most `2 * ceil(log2(n)) + 1` judgements for a batch of n moves. It ends after `opt.repair_timing.total_patience` kept batches without a gain (`OPT0114`), when no stage has a move (`OPT0112`) or when a batch and its parts make nothing better. The command ends at `opt.repair_timing.passes` (`OPT0110`). An instance changes its size in one direction only in a command.\n\n\
+            The timer is brought up to date once for the pass. In the worst-slack phase a pass is kept unless a hold endpoint is harmed (an endpoint is harmed when its hold slack is below zero and below its slack at the start of the command, so a new violation or a worse one counts and a violation that is not worse never does; the pass is undone, `OPT0058`); a pass that improves the slack of the endpoint, with the worst slack not lower, is its best state. After `opt.repair_timing.endpoint_patience` passes in a row without an improvement, or when no stage has a move, the endpoint is given up (`OPT0115`) and its best state is put back. The phase ends (`OPT0113`) when every endpoint is fixed or given up or its budget of `opt.repair_timing.stage_budget` passes per stage of the first path is spent. The total phase keeps a batch only when the total negative slack is strictly better and the worst slack is not lower, and no hold endpoint is harmed; otherwise the batch is undone (`OPT0111`) and tried again in halves, at most `2 * ceil(log2(n)) + 1` judgements for a batch of n moves. It ends after `opt.repair_timing.total_patience` kept batches without a gain (`OPT0114`), when no stage has a move (`OPT0112`) or when a batch and its parts make nothing better. The worst-slack phase and the total phase are one cycle: when the total phase ends and the figures are strictly better than at the start of the cycle (the total negative slack, then the worst slack), another cycle starts with the endpoints given up, the pass budget and the directions of the moves made new (`OPT0120`), and a cycle that gains nothing ends the command. The command ends at `opt.repair_timing.passes` (`OPT0110`). An instance changes its size in one direction only in a command.\n\n\
             It never changes a cell of the clock network or a cell on a net of an ideal or constant network, a sequential cell, a fixed cell or a port. With `legalize_changed` each pass places the cells it resized before its judgement, on one placement model of the design that the passes keep up to date: the cells go to the nearest free sites in a window, the cells around them may move to make room, the repeaters and gates of a live clock tree are held, and the placement is a second commit of the pass, so the timer judges the pass on it and an undone pass takes both back; when the design is not legal at the start the note `OPT0119` says so once and the cells of each pass are placed with no other cell moving, and a pass whose window placement fails is placed that way too (`OPT0056`). Pin swaps run in such a step too (they move no cell), and so do splits: the new buffer of a split joins the placement model at the place of the split and is placed with the resized cells of its pass, and an undone pass takes it out of the model and the netlist. With `opt.repair_timing.max_move_um` above 0 (default 0, off), a pass whose placement moves a resized cell farther than that is undone (`OPT0118`). After the last pass the whole placement is checked once (`OPT0117`), and the note `OPT0044` and the output `legalized` give the moves of the kept passes (`neighbours_moved` for the cells around them). The output has the figures at the start and the end and the rounds. A failed run leaves the design as it was.\n\n\
             With `mode = \"hold\"` the command repairs hold violations by minimum padding instead. Each round takes every endpoint with a hold slack below zero, worst first (target slack 0, no margin), walks its worst early path in parallel and gives it one move: a delay buffer in front of its sink pin, put at the midpoint of the driver and the sink, of the smallest delay that covers the deficit by the stage estimate (the buffer and delay cells of the library, `synth.dont_use` and the Liberty flag respected); when the pin is already driven by a buffer this command inserted, that buffer is sized to a slower cell; when no buffer meets the slew and capacitance limits (the output of the buffer and its sink within `opt.buffer.limit_share` of them, and the driver above it) the launch register is sized down. New buffers carry the mark `Hold`, which `opt.repair_design` and `opt.remove_buffers` leave alone. A round is kept only when the hold figures are strictly better, no hold endpoint is below zero and below its slack at the start of the command, and no setup endpoint is below zero and below its slack at the start (`OPT0061`; otherwise the round is undone and the rounds end, `OPT0062` for no gain, `OPT0068` for hold endpoints); `legalize_changed` places the new buffers and the sized cells at the end of the rounds with the window scope, and when that harms a hold or setup endpoint takes the newest half of the kept rounds back and places again, halving what is left, until the largest prefix of the kept rounds whose placement does no harm stays (`OPT0066`), or takes all back when none does (`OPT0065`); with `opt.repair_timing.max_move_um` above 0 a cell that moves farther gets its original cell back at its original place (`OPT0053`, `OPT0057`). At the end the buffers marked `Hold` whose hold slack is above their delay are taken out in one transaction under the same rule. The output has `hold` with the counts, the area added and the list of inserted buffers (name, cell, driver pin, sink pin), and the rows of the rounds carry the hold and setup endpoints that undid them. `max_rounds` (default `opt.repair_timing.hold_rounds`) bounds the rounds (`OPT0064`, `OPT0067`).",
         )
@@ -1400,14 +1417,18 @@ struct Tally {
     dirs: Dirs,
 }
 
-fn tally_of(kept: &[Kept]) -> Tally {
+/// The changed instances of all kept rounds and the directions of those from `dirs_from` on (the
+/// rounds of the cycle that is running: a cycle starts with no direction recorded).
+fn tally_of(kept: &[Kept], dirs_from: usize) -> Tally {
     let mut t = Tally {
         changed: BTreeSet::new(),
         dirs: Dirs::new(),
     };
-    for k in kept {
+    for (i, k) in kept.iter().enumerate() {
         for (plan, dir, _) in &k.moves {
-            t.dirs.record(plan.inst, *dir);
+            if i >= dirs_from {
+                t.dirs.record(plan.inst, *dir);
+            }
             t.changed.insert(plan.inst);
         }
         t.changed.extend(k.buffers.iter().copied());
@@ -1430,6 +1451,7 @@ fn put_back_to(
     kept: &mut Vec<Kept>,
     out: &mut RepairTimingOut,
     to: usize,
+    dirs_from: usize,
     placer: Option<&mut PassPlacer>,
 ) -> Result<Tally, Diagnostic> {
     roll_to(
@@ -1462,7 +1484,7 @@ fn put_back_to(
     out.undone_rounds += (kept.len() - to) as u64;
     kept.truncate(to);
     out.kept_rounds = to as u64;
-    let t = tally_of(kept);
+    let t = tally_of(kept, dirs_from);
     out.upsized = 0;
     out.downsized = 0;
     out.area_delta_um2 = 0.0;
@@ -1854,6 +1876,14 @@ fn body(
     };
     let mut phase = Phase::Wns;
     let mut stale = 0_u32;
+    // A cycle is the worst-slack phase and the total phase. The figures at its start, how the
+    // total phase ended (read at the top of the loop, which decides on a next cycle) and the
+    // cycles made.
+    let mut cycle_start: Option<Fp> = None;
+    let mut cycle_end: Option<(Stop, &'static str)> = None;
+    let mut cycles = 1_u32;
+    // The first kept round of the running cycle.
+    let mut cycle_kept0 = 0_usize;
     // The margin the loop works to: 0 until no endpoint is below zero, then `inp.margin`.
     let mut margin = 0.0_f64;
     let mut start: Option<Fp> = None;
@@ -1931,6 +1961,9 @@ fn body(
             wns_left = None;
             halving = Halving::default();
             batch_kept = false;
+            // The figures of a cycle are those of one margin.
+            cycle_start = None;
+            cycle_end = None;
             // The read is not a pass: it has no row and no number.
             round -= 1;
             continue;
@@ -1938,6 +1971,47 @@ fn body(
         if below.is_empty() {
             out.stop = Stop::Clean;
             stop_code = "met";
+            break;
+        }
+        let begin = *cycle_start.get_or_insert(f0);
+        if let Some((stop, code)) = cycle_end.take() {
+            // The total phase ended: this read is not a pass. Another cycle starts when this one
+            // gained and the passes allow one; the state of the phases starts again, as at the
+            // switch of the margin, and the design stays as it is.
+            round -= 1;
+            if cycle_continues(&begin, &f0) && round < passes {
+                cycles += 1;
+                ctx.env.emit(Diagnostic::new(
+                    CYCLE_RESTART,
+                    format!(
+                        "cycle {} ended after {round} passes with the setup worst slack {:?} -> \
+                         {:?} ps and the total {} -> {} ps: cycle {} starts",
+                        cycles - 1,
+                        begin.out().setup_wns_ps,
+                        f0.out().setup_wns_ps,
+                        begin.out().setup_tns_ps,
+                        f0.out().setup_tns_ps,
+                        cycles
+                    ),
+                ));
+                cycle_start = Some(f0);
+                phase = Phase::Wns;
+                stale = 0;
+                target = None;
+                closed.clear();
+                nonimp = 0;
+                best = None;
+                wns_left = None;
+                halving = Halving::default();
+                batch_kept = false;
+                // The directions and the swapped pins are those of the cycle: it starts with
+                // none, and every cycle gains by the figures, so the cycles end.
+                dirs = Dirs::new();
+                cycle_kept0 = kept.len();
+                continue;
+            }
+            out.stop = stop;
+            stop_code = code;
             break;
         }
         if round > passes {
@@ -2013,6 +2087,7 @@ fn body(
                             &mut kept,
                             &mut out,
                             plen,
+                            cycle_kept0,
                             placer.as_mut(),
                         )?;
                         (changed, dirs) = (t.changed, t.dirs);
@@ -2058,6 +2133,7 @@ fn body(
                         &mut kept,
                         &mut out,
                         to,
+                        cycle_kept0,
                         placer.as_mut(),
                     )?;
                     (changed, dirs) = (t.changed, t.dirs);
@@ -2070,7 +2146,7 @@ fn body(
         }
         // The instances swapped by the passes that are kept; a pass that was undone or put back
         // gives its instances back.
-        let swapped: BTreeSet<InstId> = kept
+        let swapped: BTreeSet<InstId> = kept[cycle_kept0.min(kept.len())..]
             .iter()
             .flat_map(|k| k.swap_insts.iter().copied())
             .collect();
@@ -2140,6 +2216,7 @@ fn body(
                     &mut kept,
                     &mut out,
                     to,
+                    cycle_kept0,
                     placer.as_mut(),
                 )?;
                 (changed, dirs) = (t.changed, t.dirs);
@@ -2204,9 +2281,8 @@ fn body(
                     moves: &[0, 0],
                 },
             );
-            out.stop = Stop::NoGain;
-            stop_code = "no_move";
-            break;
+            cycle_end = Some((Stop::NoGain, "no_move"));
+            continue;
         }
         // The edit and the judgement.
         let edit_phase = ctx.env.live.phase("edit");
@@ -2458,6 +2534,7 @@ fn body(
                             &mut kept,
                             &mut out,
                             to,
+                            cycle_kept0,
                             placer.as_mut(),
                         )?;
                         (changed, dirs) = (t.changed, t.dirs);
@@ -2480,20 +2557,18 @@ fn body(
                                 phase.name()
                             ),
                         ));
-                        out.stop = Stop::Patience;
-                        stop_code = "stalled";
+                        cycle_end = Some((Stop::Patience, "stalled"));
                         drop(live);
-                        break;
+                        continue;
                     }
                 }
             }
             if halving.chunks.is_empty() && !batch_kept {
                 // The whole batch and its parts made nothing better: the same batch would come
                 // again.
-                out.stop = Stop::NoGain;
-                stop_code = "undone";
+                cycle_end = Some((Stop::NoGain, "undone"));
                 drop(live);
-                break;
+                continue;
             }
         }
         drop(live);
@@ -2511,6 +2586,7 @@ fn body(
             &mut kept,
             &mut out,
             b.kept_len,
+            cycle_kept0,
             placer.as_mut(),
         )?;
         changed = t.changed;
@@ -2653,6 +2729,21 @@ mod tests {
             hold_wns: Some(hw),
             hold_tns: ht,
         }
+    }
+
+    /// A cycle is followed by another only when it gained by the order of the total phase: the
+    /// total first, then the worst slack. The same figures, a lower total or a lower worst slack
+    /// with the same total end the command.
+    #[test]
+    fn a_cycle_continues_only_when_it_gained() {
+        let begin = fp(-5, -9, 3, 0);
+        assert!(cycle_continues(&begin, &fp(-5, -8, 3, 0)));
+        assert!(cycle_continues(&begin, &fp(-4, -9, 3, 0)));
+        // A better total at a lower worst slack is a gain too: the total comes first.
+        assert!(cycle_continues(&begin, &fp(-7, -8, 3, 0)));
+        assert!(!cycle_continues(&begin, &begin));
+        assert!(!cycle_continues(&begin, &fp(-5, -10, 3, 0)));
+        assert!(!cycle_continues(&begin, &fp(-6, -9, 3, 0)));
     }
 
     #[test]

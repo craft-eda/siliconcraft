@@ -143,6 +143,8 @@ pub const WNS_PHASE_END: Code = Code::note("OPT0113");
 pub const TOTAL_PATIENCE: Code = Code::note("OPT0114");
 /// An endpoint of the worst-slack phase of `opt.repair_timing` was given up.
 pub const ENDPOINT_GIVEN_UP: Code = Code::note("OPT0115");
+/// A cycle of `opt.repair_timing` gained and another one starts.
+pub const CYCLE_RESTART: Code = Code::note("OPT0120");
 /// The hold repair found no move.
 pub const HOLD_NO_MOVE: Code = Code::note("OPT0063");
 /// The hold repair stopped at its round limit with hold violations left.
@@ -577,7 +579,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: TOTAL_NO_MOVE,
         summary: "timing repair found no move in the total phase",
-        explanation: "No stage of the worst paths of the violating endpoints has a move that gains by the stage estimate within the limits; the total phase and the command end. The message gives the stages looked at and the stages left out as clock, sequential, fixed or port stages. Severity: note.",
+        explanation: "No stage of the worst paths of the violating endpoints has a move that gains by the stage estimate within the limits; the total phase and the cycle end (the command ends unless the cycle gained, `OPT0120`). The message gives the stages looked at and the stages left out as clock, sequential, fixed or port stages. Severity: note.",
     },
     CodeInfo {
         code: WNS_PHASE_END,
@@ -587,12 +589,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: TOTAL_PATIENCE,
         summary: "timing repair total phase stopped: no gain",
-        explanation: "The total phase of `opt.repair_timing` kept `opt.repair_timing.total_patience` batches in a row without a gain in the total negative slack and stopped. The command ends. Severity: note.",
+        explanation: "The total phase of `opt.repair_timing` kept `opt.repair_timing.total_patience` batches in a row without a gain in the total negative slack and stopped. The cycle ends (the command ends unless the cycle gained, `OPT0120`). Severity: note.",
     },
     CodeInfo {
         code: ENDPOINT_GIVEN_UP,
         summary: "timing repair gave up an endpoint",
         explanation: "The worst-slack phase of `opt.repair_timing` gave up an endpoint: `opt.repair_timing.endpoint_patience` passes in a row did not improve it, or no stage of its worst path has a move left. The best state of the endpoint is put back. The message gives the reason, the passes and the slack. Severity: note.",
+    },
+    CodeInfo {
+        code: CYCLE_RESTART,
+        summary: "timing repair starts another cycle",
+        explanation: "A cycle of `opt.repair_timing` (the worst-slack phase and the total phase) ended and its figures are strictly better than at its start (the total negative slack, then the worst slack): the endpoints given up, the pass budget of the worst-slack phase and the state of the total phase start again, and the passes go on from the design as it is. The command ends when a cycle gains nothing, at `opt.repair_timing.passes` or when no endpoint is below the margin. The message gives the cycle, the passes so far and the figures at its start and end. Severity: note.",
     },
     CodeInfo {
         code: ROUND_HOLD_ENDPOINTS,
@@ -791,6 +798,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 101);
+        assert_eq!(CODES.len(), 102);
     }
 }
