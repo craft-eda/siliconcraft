@@ -30,6 +30,7 @@ pub use rebuffer::run_failing_after_level;
 mod recover;
 pub mod reference;
 mod remap_timing;
+pub(crate) use remap_timing::run_rounds as remap_rounds;
 mod remove;
 mod remove_guard;
 mod repair;

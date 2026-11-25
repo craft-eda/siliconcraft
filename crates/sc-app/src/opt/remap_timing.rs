@@ -348,6 +348,14 @@ params = {}
     }
 }
 
+/// The remap of the critical region on the design of `ctx`, rounds included, for a caller that
+/// reads the times of the result.
+pub(crate) fn run_rounds(ctx: &mut Ctx) -> Result<(), Diagnostic> {
+    let mut commits = 0_u32;
+    let mut rows = Rows::new(0);
+    body(ctx, &mut commits, &mut rows).map(|_| ())
+}
+
 /// The rows of the loop (`remap_timing.iter`): the start as iteration 0, one row per round and
 /// one for the area remap, and the stop; one more row of the last iteration carries the
 /// figures of the end when they are not those of the last row (an undone round shows its own

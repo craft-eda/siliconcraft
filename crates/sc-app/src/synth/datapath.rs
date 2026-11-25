@@ -29,7 +29,7 @@ use sc_api::diag::{Diagnostic, Severity};
 use sc_api::knob::Knobs;
 use sc_bit::{BIT, BitIr, Lit};
 use sc_check::CheckKnobs;
-use sc_core::id::{DpRegionId, InstId};
+use sc_core::id::DpRegionId;
 use sc_db::{ArithKind, LibSet};
 use sc_kernel::{Ctx, TaskKey};
 use sc_synth::adders::pick;
@@ -106,7 +106,6 @@ struct Times {
 struct Trial {
     prov: NetlistTiming,
     nets: LitNets,
-    snap: sc_db::Snapshot,
 }
 
 /// The map options of the flow from the knobs, with `exact` exact passes.
@@ -145,6 +144,12 @@ fn trial(
         }
     };
     let _ = t.commit("synth.datapath trial");
+    // The timing remap of the flow runs on the trial, so the times are those of the netlist that
+    // the flow reaches and not of the first cover (which is slower by the rounds of the remap).
+    let saved = std::mem::replace(&mut ctx.db, fork);
+    let remapped = crate::opt::remap_rounds(ctx);
+    fork = std::mem::replace(&mut ctx.db, saved);
+    remapped?;
     let snap = fork.snapshot();
     let nets = mapped.stats.lit_nets.clone();
     // The times are those of the step model of the flow (`StepModel::M1`: the delay of each arc
@@ -158,7 +163,7 @@ fn trial(
         model.delay_mode(),
         model.wire(),
     )?;
-    Ok(Trial { prov, nets, snap })
+    Ok(Trial { prov, nets })
 }
 
 /// The literal of `l` or of its complement that has a net in `e`.
@@ -168,24 +173,6 @@ fn with_net(e: &ModuleNets, l: Lit) -> Lit {
 
 /// The times of every site from `trial`.
 fn site_times(ctx: &Ctx, trial: &mut Trial, sites: &[AdderSite]) -> Result<Vec<Times>, Diagnostic> {
-    // The cells of each region, from one pass over the gate rows of each module.
-    let mut cells: BTreeMap<(u32, u32), Vec<InstId>> = BTreeMap::new();
-    let mut modules: Vec<u32> = sites.iter().map(|s| s.module.raw()).collect();
-    modules.dedup();
-    for m in modules {
-        let Some(e) = trial.nets.module(sc_bit::BModuleId::new(m)) else {
-            continue;
-        };
-        for (_, i) in &e.gates {
-            if let Some(r) = trial.snap.design.insts.dp_region_of(*i) {
-                cells.entry((m, r.raw())).or_default().push(*i);
-            }
-        }
-    }
-    for v in cells.values_mut() {
-        v.sort_unstable();
-        v.dedup();
-    }
     let mut out = Vec::with_capacity(sites.len());
     for s in sites {
         ctx.env.job.check()?;
@@ -211,9 +198,9 @@ fn site_times(ctx: &Ctx, trial: &mut Trial, sites: &[AdderSite]) -> Result<Vec<T
             .map(|&n| with_net(e, Lit::new(sc_bit::NodeId::new(n), false)))
             .collect();
         let outputs: Vec<Lit> = s.outs.iter().map(|&l| with_net(e, l)).collect();
-        let gates = cells
-            .get(&(s.module.raw(), s.region.raw()))
-            .map_or(&[][..], Vec::as_slice);
+        // The remap replaces cells, so the tag of a region is not read from the cells: the
+        // times are those of the nets (the required time is the least of all the readers).
+        let gates: &[sc_core::id::InstId] = &[];
         let b = trial
             .prov
             .times_in(e, gates, &inputs, &outputs, &ctx.env.job)?;
@@ -300,7 +287,7 @@ impl Command<Ctx> for DatapathCmd {
         )
         .with_description(
             "Chooses the prefix architecture of every adder region of the Bit IR from the arrival times at its operands and the required times at its results, and rebuilds the region as that architecture. The step runs on the flat Bit IR after `synth.logic_opt` and `io.read_sdc` and before `synth.map`, and does nothing when `datapath.select` is off.\n\n\
-            The estimate is a trial map of the whole Bit IR with the area-flow pass only (no exact pass, no check), timed with the step model of the flow (`StepModel::M1`, the one `opt.remap_timing` uses: the delay of each arc at its gain, an ideal buffer tree on a net above the gain target) with the constraints of the design and no wire; the tables at the real loads of a netlist with no buffer trees and no sizing read several ns too slow on the late paths. Each adder region reads from it the arrival at its operand role nets and the required time and load at its result role nets. Each candidate of the region, at most `datapath.max_candidates` of the catalogue of prefix graphs (the Pareto set by levels, fanout, tracks and cells, with Brent-Kung always in), is built alone, mapped as `synth.map` maps and timed by the netlist timer with those times at its operands and results. The region takes the candidate of least area that meets every required time, else the one with the best worst slack, ties by area and then by the order of the catalogue. A region without a constraint takes the smallest candidate.\n\n\
+            The estimate is a trial map of the whole Bit IR with the area-flow pass only (no exact pass, no check), followed by the timing remap of the flow (`opt.remap_timing`, its rounds), timed with the step model of the flow (`StepModel::M1`, the one `opt.remap_timing` uses: the delay of each arc at its gain, an ideal buffer tree on a net above the gain target) with the constraints of the design and no wire; the tables at the real loads of a netlist with no buffer trees and no sizing read several ns too slow on the late paths. Each adder region reads from it the arrival at its operand role nets and the required time and load at its result role nets. Each candidate of the region, at most `datapath.max_candidates` of the catalogue of prefix graphs (the Pareto set by levels, fanout, tracks and cells, with Brent-Kung always in), is built alone, mapped as `synth.map` maps and timed by the netlist timer with those times at its operands and results. The region takes the candidate of least area that meets every required time, else the one with the best worst slack, ties by area and then by the order of the catalogue. A region without a constraint takes the smallest candidate.\n\n\
             The regions are chosen against times that assume the others stay as they are, so a second trial map judges the choice: a region that moved to an architecture with more levels than the one it had and then misses a required time at its results goes back to its architecture. The regions that change are rebuilt in one batch: the new adders are built in the Bit IR with the region tag, each is compared with the region it replaces by simulation on the operand role nodes (all zeros, all ones, full propagate, a carry generated or killed at each bit, and random patterns; a difference is `SYN1401` and the design is as it was), the readers of the old results move to the new ones and the old gates are removed. A region whose boundary is not intact is left as lowered and counted by reason (`SYN1402`): the boundary check requires that every gate of the region reads only gates of the region, operand role nodes or constants, and that the logic outside reads only its sum and carry-out role nodes.\n\n\
             The command fails on any error and leaves the design as it was. It does not map the design: `synth.map` does, from the Bit IR this step leaves.",
         )
