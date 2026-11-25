@@ -580,6 +580,25 @@ The same rule holds wherever the program runs in mode `full` (`opt.buffer` with 
 
 The hypervolume of the front grows by 4.8 % on `ibex.minimal`, 3.3 % on `cvfpu.fp32_fma` and 0.6 % on `serial_link.default`: every point has less area, and the period moves both ways by up to 164 ps. Each design keeps points of the base that no new point reaches (on `ibex.minimal` 8496 ps at 8337 ps and the met 8700 ps; the new run misses 8700 ps by 10 ps).
 
+**The program ranks by the closed-form stage rule (departure).** The solutions of the dynamic program are ranked by the stages of `StageModel::stage_detail_on` on one wire per candidate: the wire is made once for the pin place of the first buffer size and the other sizes read it with a series segment for the offset of their output pin (`StageTree::offset`, the pi by the admittance moments of [@os89, eq. 25 to 27], the Elmore delay of the segment over everything behind it), and the stage at the input slew 0 is made for the solutions that survive the prune only. These two changes keep the numbers of the stage and cost little. The rule of the timer for a stage (the effective capacitance of the driver and the waveform at each sink) costs 20 to 25 us per stage of one to eight sinks, against 1.4 us for the closed form (the driver at the total load of its wire and the closed-form sink rule), and with it the program took 3.5 times the CPU of the closed form on `rebuffer_coarse` and `rebuffer_final`. `opt.rebuffer.rank` (`closed`, the default, or `timer`, both `proposed`) chooses the rule of the ranking. The tree that is kept is judged by `sc_buffer::tree::evaluate` with the rule of the timer either way, and the old tree stays when it wins. Step CPU on a quiet host (load 7 to 12), `main` at `eb5736ce53` (the control) and the change back to back, `ibex.minimal` at 8000 and 8700 ps and `cvfpu.fp32_fma` at 20000 and 22300 ps:
+
+| Design | Step | Control (s) | `closed` (s) |
+|---|---|---|---|
+| ibex.minimal | `rebuffer_coarse` | 9.7 to 10.4 | 7.1 to 7.6 |
+| ibex.minimal | `rebuffer_final` | 9.2 to 9.5 | 7.1 |
+| cvfpu.fp32_fma | `rebuffer_coarse` | 3.1 to 3.7 | 2.8 to 3.1 |
+| cvfpu.fp32_fma | `rebuffer_final` | 3.0 to 3.4 | 2.9 to 3.2 |
+
+The hypervolume of the placed fronts (five targets per design) against the control:
+
+| Design | `closed` | `timer` |
+|---|---|---|
+| ibex.minimal | -1.00 % | +0.13 % |
+| cvfpu.fp32_fma | +1.74 % | -0.76 % |
+| serial_link.default | +1.19 % | -0.45 % |
+
+The front of `ibex.minimal` is sensitive: a change of the limit share of the setup repair alone to 0.95 or 1.0 moves its hypervolume by -2.2 % and -1.2 % where 0.9 gives -1.0 %, and `opt.buffer.limit_share` of 0.8 and 1.0 by -5.2 % and -2.1 %, `opt.rebuffer.margin_ps` of 100 by -13.5 %, and `opt.repair_timing.ripple_ps` of 0 and 2 changes nothing. The 0.9 of `opt.buffer.limit_share` is the best of the three values on that design. `closed` is the default because the cost of `timer` is above the budget of the step and the sum of the hypervolumes of the three designs is larger with `closed`. What would change it: a cheaper effective-capacitance solve (the inner ramp solve of `wire/ceff.rs` runs a fixed 12 Newton steps with a finite-difference Jacobian at each of the about 10 trial loads of the outer solve; it is most of the cost of a stage) or a published bound that lets the program skip the exact stage for the solutions it can drop.
+
 **Parallel part and bounds.** The plans of a level run in parallel, largest first (cost: leaves times buffers); the joins and commits are in net order, so the result is the same at any thread count. Memory is the timer, the hierarchy index and the removable buffers of the command, the list of roots, the trees, times and plans of one level, and per thread the dynamic program of the largest net (the bound of the recover mode is in `sc_buffer::vg`). A leaf that is a latch input with time borrowing can have a required time that depends on nets after the latch at levels that come later in the order, since the data-to-output arc of a latch is cut from the levels; it is read as it stands at its level and the roots with such a leaf are counted (`latch_leaves`). The serial parts are the time read, the two commits and the sync, which are ordered by nature.
 
 **Serial parts, and why.** Three parts of a level are serial and inherently ordered: the time read (one thread reads the timer for the leaves and roots of the level, after the sync of the edits of the levels above, and never inside the parallel part), the two commits with their checks (the transaction log is one sequence, and `verify` reads it in order), and the sync (it patches from the commits in order). Their cost grows with the edits of a level, not with the design, except the time read, which grows with the leaves of the level. The command reports the wall time of each part per level. A level with few roots leaves threads idle; the share of the wall time with one thread busy is reported by the benchmark, not gated.

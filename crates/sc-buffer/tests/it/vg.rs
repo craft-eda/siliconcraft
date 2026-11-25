@@ -1630,3 +1630,92 @@ fn a_buffer_that_its_least_delay_takes_under_the_floor_is_not_tried() {
     // At the floor 88 the buffer of the least delay 1 may be tried.
     assert!(run(88.0).0 > 0);
 }
+
+/// A model that counts the stages of the buffer at input slew 0 (the second stage of a closed
+/// solution, which gives the secant of its required time) and those at another slew.
+struct SlewCount<'a> {
+    inner: &'a Lin,
+    zero: std::sync::atomic::AtomicU64,
+}
+
+impl StageModel for SlewCount<'_> {
+    fn stage_detail(
+        &self,
+        cell: LibCellId,
+        at: Point,
+        sinks: &[StageSink],
+        in_slew_ps: f64,
+    ) -> Result<StageDetail, Diagnostic> {
+        if in_slew_ps == 0.0 {
+            self.zero.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.inner.stage_detail(cell, at, sinks, in_slew_ps)
+    }
+
+    fn driver_stage_detail(
+        &self,
+        cell: LibCellId,
+        out_pin: u16,
+        driver: u32,
+        at: Point,
+        sinks: &[StageSink],
+    ) -> Result<StageDetail, Diagnostic> {
+        self.inner
+            .driver_stage_detail(cell, out_pin, driver, at, sinks)
+    }
+
+    fn wire_rc(&self) -> (f64, f64) {
+        self.inner.wire_rc()
+    }
+}
+
+/// In mode `full` the prune reads neither the secant nor the required time at the slew 0, so the
+/// stage at the slew 0 is made for the solutions that survive the prune only: with every buffer
+/// feasible, at most half as many as the stages the run closes (the work; every solution made
+/// has the stage when it is asked for before the prune: more than half of the work).
+#[test]
+fn the_stage_at_the_slew_0_is_made_for_the_solutions_that_survive_the_prune() {
+    let m = Lin {
+        d0: vec![3.0, 1.0],
+        rc: (0.0, 0.0),
+    };
+    let bufs = [
+        buf(0, 2.0, 100.0, f64::INFINITY),
+        buf(1, 3.0, 100.0, f64::INFINITY),
+    ];
+    let lut = Lut::load().unwrap();
+    for case in cases() {
+        let terms: Vec<Term> = case
+            .terms
+            .iter()
+            .enumerate()
+            .map(|(i, t)| Term {
+                q_ps: 50.0 + 20.0 * i as f64,
+                ..t.clone()
+            })
+            .collect();
+        let k = knobs(true, case.step);
+        let shape = Shape::new(Point { x: 0, y: 0 }, &terms, &k, lut);
+        let d = driver(100.0, f64::INFINITY);
+        let counting = SlewCount {
+            inner: &m,
+            zero: std::sync::atomic::AtomicU64::new(0),
+        };
+        let vg = Vg {
+            model: &counting,
+            buffers: &bufs,
+            knobs: &k,
+            prune_by_cost: false,
+            in_slew_ps: Some(20.0),
+        };
+        let out = vg
+            .solve(Source::Driver(d), &shape, &terms, &Extra::default())
+            .unwrap();
+        let zero = counting.zero.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(
+            2 * zero <= out.work,
+            "{zero} stages at the slew 0 for {} closed",
+            out.work
+        );
+    }
+}

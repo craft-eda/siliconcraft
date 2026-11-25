@@ -110,7 +110,9 @@ use sc_core::id::LibCellId;
 use sc_steiner::{Lut, steiner};
 
 use crate::codes::BAD_DP_STAGE;
-use crate::stage::{BufferCell, BuildKnobs, DriverIn, StageDetail, StageModel, StageSink, Term};
+use crate::stage::{
+    BufferCell, BuildKnobs, DriverIn, StageDetail, StageModel, StageSink, Term, WireHandle,
+};
 
 /// The most candidate points inside one edge.
 pub const MAX_PER_EDGE: i64 = 1000;
@@ -901,6 +903,8 @@ impl Vg<'_> {
         at: Point,
         s: &Sol,
         known: Option<StageDetail>,
+        wire: Option<&WireHandle>,
+        wire_at: Point,
         run: &mut Run,
     ) -> Result<Option<f64>, Diagnostic> {
         let k = self.knobs;
@@ -912,9 +916,14 @@ impl Vg<'_> {
         run.work += 1;
         let d = match known {
             Some(d) => d,
-            None => self
-                .model
-                .stage_detail(b.cell, b.out_at(at), &s.open, self.slew_of(b))?,
+            None => self.model.stage_detail_on(
+                wire,
+                wire_at,
+                b.cell,
+                b.out_at(at),
+                &s.open,
+                self.slew_of(b),
+            )?,
         };
         let est = d.est();
         if est.load_ff <= k.share * b.out_max_cap
@@ -940,6 +949,8 @@ impl Vg<'_> {
         s: &Sol,
         q: f64,
         timed: bool,
+        wire: Option<&WireHandle>,
+        wire_at: Point,
     ) -> Result<PinTime, Diagnostic> {
         let s0 = self.slew_of(b);
         let usable = s0 > 0.0 && s0.is_finite();
@@ -948,7 +959,7 @@ impl Vg<'_> {
         }
         let d = self
             .model
-            .stage_detail(b.cell, b.out_at(at), &s.open, 0.0)?;
+            .stage_detail_on(wire, wire_at, b.cell, b.out_at(at), &s.open, 0.0)?;
         let q0 = stage_required(&d, &s.open_q)? - d.est().delay_ps;
         let dq_ds = (q - q0) / s0;
         Ok(PinTime {
@@ -957,6 +968,19 @@ impl Vg<'_> {
             dq_ds: if dq_ds.is_finite() { dq_ds } else { 0.0 },
             hi: q.max(q0),
         })
+    }
+
+    /// The wire of the stage of `open` with its driver at `wire_at`, made on the first call.
+    fn wire_of<'w>(
+        &self,
+        slot: &'w mut Option<Option<WireHandle>>,
+        wire_at: Point,
+        open: &[StageSink],
+    ) -> Result<Option<&'w WireHandle>, Diagnostic> {
+        if slot.is_none() {
+            *slot = Some(self.model.stage_wire(wire_at, open)?);
+        }
+        Ok(slot.as_ref().and_then(Option::as_ref))
     }
 
     /// The least delay of the stage of buffer `bi` over any load and input slew, in ps: its delay
@@ -999,7 +1023,14 @@ impl Vg<'_> {
         let mut all = sols;
         let base = all.len();
         run.candidates += 1;
+        // Outside the recover mode the prune reads neither `q_hi` nor the secant of the pin
+        // time, so the second stage of a new solution (at the input slew 0) is made for the
+        // solutions that survive the prune only, `(buffer, source solution)` per new one.
+        let lazy_pins = run.rec.is_none() && run.timed;
+        let mut pending: Vec<(usize, usize)> = Vec::new();
+        let mut wires: Vec<Option<Option<WireHandle>>> = Vec::with_capacity(base);
         let max_sites = run.rec.and_then(|r| r.max_sites);
+        let wire_at = self.buffers.first().map_or(at, |b| b.out_at(at));
         for i in 0..base {
             // The required time of the solution here by the model: what a stage that starts
             // here gives the open sinks, from the stage of the first buffer (whose closing
@@ -1007,10 +1038,18 @@ impl Vg<'_> {
             // buffer is tried on it, so the prune compares like with like. The Elmore numbers of
             // the edges below only carried the solution from the last candidate to this one.
             let mut first: Option<StageDetail> = None;
+            // The wire of the open sinks with the driver at the pin of the first buffer, made
+            // when a stage needs it and shared by every buffer size and both input slews of
+            // this solution: the other sizes read it with a series segment for the offset of
+            // their output pin (ranking; the chosen tree is judged fresh).
+            let mut wire: Option<Option<WireHandle>> = None;
             if run.timed
                 && let Some(b0) = self.buffers.first()
             {
-                let d = self.model.stage_detail(
+                let w = self.wire_of(&mut wire, wire_at, &all[i].open)?;
+                let d = self.model.stage_detail_on(
+                    w,
+                    wire_at,
                     b0.cell,
                     b0.out_at(at),
                     &all[i].open,
@@ -1033,10 +1072,19 @@ impl Vg<'_> {
                 {
                     continue;
                 }
-                let Some(q) = self.buffer_stage(b, at, &all[i], known, run)? else {
+                let w = self.wire_of(&mut wire, wire_at, &all[i].open)?;
+                let Some(q) = self.buffer_stage(b, at, &all[i], known, w, wire_at, run)? else {
                     continue;
                 };
-                let pin = self.pin_time(b, at, &all[i], q, run.timed)?;
+                let pin = if lazy_pins {
+                    PinTime::leaf(q)
+                } else {
+                    let w = self.wire_of(&mut wire, wire_at, &all[i].open)?;
+                    self.pin_time(b, at, &all[i], q, run.timed, w, wire_at)?
+                };
+                if lazy_pins {
+                    pending.push((bi, i));
+                }
                 let child = all[i].trace;
                 run.arena.push(Node::Buf {
                     at,
@@ -1065,9 +1113,20 @@ impl Vg<'_> {
                     trace,
                 });
             }
+            wires.push(wire);
         }
         let keys: Vec<Key> = all.iter().map(|s| Key::of(s, run.rec.is_some())).collect();
         let kept = self.prune(&keys, run);
+        for &ix in &kept {
+            if !lazy_pins || ix < base {
+                continue;
+            }
+            let (bi, i) = pending[ix - base];
+            let w = wires[i].as_ref().and_then(Option::as_ref);
+            let pin = self.pin_time(&self.buffers[bi], at, &all[i], all[ix].q, true, w, wire_at)?;
+            all[ix].q_hi = pin.hi;
+            all[ix].open_q = vec![pin];
+        }
         let mut slots: Vec<Option<Sol>> = all.into_iter().map(Some).collect();
         Ok(kept.into_iter().filter_map(|i| slots[i].take()).collect())
     }

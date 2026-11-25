@@ -424,3 +424,101 @@ fn the_load_axis_of_a_buffer_is_ascending_and_not_empty() {
         Vec::<f64>::new()
     );
 }
+
+/// The ranking rule of a stage on a shared wire is the closed-form rule (the timer with the
+/// lumped net model gives the same bits); without it the stage is the timer's rule, which on a
+/// resistive wire differs; and a stage that is not on a shared wire is the timer's rule always.
+#[test]
+fn the_ranking_rule_is_the_closed_form_and_leaves_the_other_stages_alone() {
+    let ceff_knobs = TimingKnobs {
+        net_model: "ceff".to_owned(),
+        ..knobs("correlate")
+    };
+    let (ceff, _) = timer_knobs(with_rc(), false, &ceff_knobs, &explicit()).unwrap();
+    let lumped = timer("correlate");
+    fn on(t: &Timer, ranking: bool) -> StageCalc<'_> {
+        t.stage_calc(sc_timing::Scenario(0), StageWire::Signal)
+            .unwrap()
+            .with_ranking(ranking)
+    }
+    let origin = Point { x: 0, y: 0 };
+    let cell = buffers(&ceff)[0];
+    let sinks = [sink(150.0, 0.0, 1.0), sink(260.0, 30.0, 2.0)];
+    let (ranked, exact, closed) = (on(&ceff, true), on(&ceff, false), on(&lumped, false));
+    let wire = StageModel::stage_wire(&ranked, origin, &sinks)
+        .unwrap()
+        .unwrap();
+    let rank_on =
+        StageModel::stage_detail_on(&ranked, Some(&wire), origin, cell, origin, &sinks, 30.0)
+            .unwrap();
+    let want = closed.stage_detail(cell, origin, &sinks, 30.0).unwrap();
+    assert_eq!(detail_bits(&rank_on), detail_bits(&want));
+    let timer_on =
+        StageModel::stage_detail_on(&exact, Some(&wire), origin, cell, origin, &sinks, 30.0)
+            .unwrap();
+    assert_ne!(detail_bits(&timer_on), detail_bits(&want));
+    // Not on a shared wire: the rule of the timer, ranking or not.
+    assert_eq!(
+        detail_bits(&ranked.stage_detail(cell, origin, &sinks, 30.0).unwrap()),
+        detail_bits(&exact.stage_detail(cell, origin, &sinks, 30.0).unwrap())
+    );
+}
+
+/// A stage on a shared wire is the fresh stage at the place the wire was made for, bit for bit,
+/// and at a pin a few microns off it is the same wire with a series segment: close to the fresh
+/// stage of that pin and not equal to the stage at the original place.
+#[test]
+fn a_stage_on_a_shared_wire_is_the_fresh_stage_and_ranks_an_offset_pin_close_to_it() {
+    let t = timer("correlate");
+    let calc = t
+        .stage_calc(sc_timing::Scenario(0), StageWire::Signal)
+        .unwrap();
+    let origin = Point { x: 0, y: 0 };
+    // The driver pin 3 um off, away from the sinks (which lie at x > 0): the wire grows by
+    // the offset, which the series segment adds.
+    let moved = Point { x: dbu(-3.0), y: 0 };
+    let cell = buffers(&t)[0];
+    let sinks = [
+        sink(60.0, 0.0, 1.0),
+        sink(90.0, 5.0, 2.0),
+        sink(120.0, -4.0, 1.5),
+    ];
+    let wire = StageModel::stage_wire(&calc, origin, &sinks)
+        .unwrap()
+        .expect("a wired stage has a wire");
+    for slew in [0.0, 20.0, 80.0] {
+        let fresh = calc.stage_detail(cell, origin, &sinks, slew).unwrap();
+        let on =
+            StageModel::stage_detail_on(&calc, Some(&wire), origin, cell, origin, &sinks, slew)
+                .unwrap();
+        assert_eq!(detail_bits(&fresh), detail_bits(&on));
+        let fresh_moved = calc.stage_detail(cell, moved, &sinks, slew).unwrap();
+        let ranked =
+            StageModel::stage_detail_on(&calc, Some(&wire), origin, cell, moved, &sinks, slew)
+                .unwrap();
+        for i in 0..2 {
+            // It is not the stage at the original place: the segment adds load and delay.
+            assert!(ranked.load_ff[i] > on.load_ff[i], "load {slew}");
+            assert!(
+                ranked.sink[i][0].delay_ps > on.sink[i][0].delay_ps,
+                "wire {slew}"
+            );
+            // And it is near the fresh stage of the pin.
+            let rel = (ranked.load_ff[i] - fresh_moved.load_ff[i]).abs() / fresh_moved.load_ff[i];
+            assert!(rel < 0.02, "load {rel} at {slew}");
+            assert!(
+                (ranked.delay_ps[i] - fresh_moved.delay_ps[i]).abs() < 1.5,
+                "delay {} against {} at {slew}",
+                ranked.delay_ps[i],
+                fresh_moved.delay_ps[i]
+            );
+            for k in 0..sinks.len() {
+                let (a, b) = (ranked.sink[i][k], fresh_moved.sink[i][k]);
+                assert!(
+                    (a.delay_ps - b.delay_ps).abs() < 1.5 && (a.slew_ps - b.slew_ps).abs() < 3.0,
+                    "sink {k}: {a:?} against {b:?} at {slew}"
+                );
+            }
+        }
+    }
+}

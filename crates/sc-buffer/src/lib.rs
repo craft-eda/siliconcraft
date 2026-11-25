@@ -24,5 +24,5 @@ pub use codes::CODES;
 pub use sizes::Sizes;
 pub use stage::{
     BufferCell, BuildKnobs, DriverIn, NO_DRIVER, Q_FREE, SinkWire, Src, StageDetail, StageEst,
-    StageModel, StageSink, Term,
+    StageModel, StageSink, Term, WireHandle,
 };

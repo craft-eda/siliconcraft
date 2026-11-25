@@ -75,6 +75,11 @@ sc_api::knobs! {
         /// critical sinks and clusters of the others as terminals. Off, such a root keeps its
         /// tree and only the small subtrees below it are rebuffered.
         isolate: bool = true, any, proposed, experimental, semantic;
+        /// The rule that ranks the solutions of the dynamic program: `closed` the driver at the
+        /// total load of its wire and the closed-form sink rule, `timer` the rule of the timer
+        /// (the effective capacitance and the waveform at each sink). The tree that is kept is
+        /// judged by the rule of the timer either way.
+        rank: String = "closed", one_of("closed", "timer"), proposed, experimental, semantic;
     }
 }
 

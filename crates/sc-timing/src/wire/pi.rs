@@ -51,6 +51,35 @@ impl Pi {
     }
 }
 
+/// The admittance coefficients behind a uniform distributed RC segment of total resistance `r` and
+/// total capacitance `c` that has the admittance `y` at its far end (eq. 25 to 27).
+#[must_use]
+pub fn series(y: [f64; 3], r: f64, c: f64) -> [f64; 3] {
+    let [y1, y2, y3] = y;
+    [
+        y1 + c,
+        y2 - r * (y1 * y1 + c * y1 + c * c / 3.0),
+        y3 - r * (2.0 * y1 * y2 + c * y2)
+            + r * r
+                * (y1 * y1 * y1
+                    + 4.0 / 3.0 * c * y1 * y1
+                    + 2.0 / 3.0 * c * c * y1
+                    + 2.0 / 15.0 * c * c * c),
+    ]
+}
+
+impl Pi {
+    /// The first three admittance coefficients of the pi: `c1 + c2`, `-r c1^2`, `r^2 c1^3`.
+    #[must_use]
+    pub fn moments(&self) -> [f64; 3] {
+        [
+            self.c1 + self.c2,
+            -self.r * self.c1 * self.c1,
+            self.r * self.r * self.c1 * self.c1 * self.c1,
+        ]
+    }
+}
+
 /// The first three admittance coefficients `(y1, y2, y3)` at the root of `t` (eq. 8).
 ///
 /// Nodes are folded in reverse index order into their parents, so the sum order is fixed.
@@ -61,20 +90,10 @@ pub fn moments(t: &RcTree) -> [f64; 3] {
     // Eq. 19 to 21 on an empty admittance: a capacitor alone is (C, 0, 0).
     let mut y: Vec<[f64; 3]> = t.pin_c.iter().map(|&c| [c, 0.0, 0.0]).collect();
     for i in (1..n).rev() {
-        let [y1, y2, y3] = y[i];
         let (r, c) = (t.r[i], t.edge_c[i]);
         // Eq. 25 to 27: the edge from the parent is a uniform distributed RC segment with
         // total resistance `r` and total capacitance `c`.
-        let up = [
-            y1 + c,
-            y2 - r * (y1 * y1 + c * y1 + c * c / 3.0),
-            y3 - r * (2.0 * y1 * y2 + c * y2)
-                + r * r
-                    * (y1 * y1 * y1
-                        + 4.0 / 3.0 * c * y1 * y1
-                        + 2.0 / 3.0 * c * c * y1
-                        + 2.0 / 15.0 * c * c * c),
-        ];
+        let up = series(y[i], r, c);
         // Eq. 30 to 32: parallel branches add.
         let p = t.parent[i] as usize;
         for k in 0..3 {
@@ -93,7 +112,14 @@ pub fn moments(t: &RcTree) -> [f64; 3] {
 /// as 0.
 #[must_use]
 pub fn pi_model(t: &RcTree) -> (Pi, Option<Fallback>) {
-    let [y1, y2, y3] = moments(t);
+    pi_of_moments(moments(t))
+}
+
+/// The pi model of the admittance coefficients `y` (eq. 14 to 16), with the fallback of
+/// [`pi_model`].
+#[must_use]
+pub fn pi_of_moments(y: [f64; 3]) -> (Pi, Option<Fallback>) {
+    let [y1, y2, y3] = y;
     if y2 == 0.0 {
         return (Pi::lumped(y1), None);
     }
@@ -198,6 +224,34 @@ mod tests {
             near(m[0], 6.0) && near(m[1], -43.0) && near(m[2], 413.0),
             "{m:?}"
         );
+    }
+
+    #[test]
+    fn a_series_segment_on_the_moments_is_the_segment_in_the_tree() {
+        // The load: root (no cap) behind R1 of the middle node (cap 2), behind R2 the far node.
+        let load = tree(&[0, 0, 1], &[0.0, 0.0, 2.0], &[0.0, 2.0, 3.0]);
+        let (pi, _) = pi_model(&load);
+        // The pi has the moments of the load, so a segment in front of it gives those of the tree
+        // with the segment as one more edge, with a capacitance of its own.
+        let (r, c) = (0.7, 0.4);
+        let mut with = load.clone();
+        with.parent = vec![0, 0, 1, 2];
+        with.r = vec![0.0, r, 0.0, 2.0];
+        with.edge_c = vec![0.0, c, 0.0, 0.0];
+        with.pin_c = vec![0.0, 0.0, 2.0, 3.0];
+        with.c = with.pin_c.clone();
+        with.node = vec![0, 1, 2, 3];
+        let want = moments(&with);
+        let got = series(pi.moments(), r, c);
+        for k in 0..3 {
+            assert!(
+                (got[k] - want[k]).abs() <= 1e-9 * want[k].abs().max(1.0),
+                "{k}: {got:?} against {want:?}"
+            );
+        }
+        // And the pi of the moments of a pi is that pi.
+        let back = pi_of_moments(pi.moments()).0;
+        assert!(near(back.c1, pi.c1) && near(back.c2, pi.c2) && near(back.r, pi.r));
     }
 
     #[test]

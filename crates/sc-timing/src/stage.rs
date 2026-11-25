@@ -636,6 +636,9 @@ pub struct StageCalc<'a> {
     /// The side the stage is timed on: late for setup work, early for hold work
     /// ([`StageCalc::on_side`]).
     el: El,
+    /// The stages of [`sc_buffer::StageModel::stage_detail_on`] (the ranking of the dynamic
+    /// program) take the closed-form rule ([`StageCalc::with_ranking`]).
+    ranking: bool,
 }
 
 /// The input slews of the stage of a driver of the design: at each input pin of the driver's
@@ -708,6 +711,7 @@ impl<'a> StageCalc<'a> {
             rules: Rules::LUMPED,
             strip: None,
             el: El::Late,
+            ranking: false,
         })
     }
 
@@ -722,6 +726,21 @@ impl<'a> StageCalc<'a> {
             rules: Rules::LUMPED,
             strip: None,
             el: El::Late,
+            ranking: false,
+        }
+    }
+
+    /// This calculation with the ranking rule of [`sc_buffer::StageModel::stage_detail_on`]:
+    /// with `closed` the stages on a shared wire (the dynamic program of the buffering steps
+    /// ranks its solutions by them) take the driver at the total load of the wire and the
+    /// closed-form sink rule, not the effective capacitance and the waveform of the timer; the
+    /// result is a ranking, and what is kept is judged by [`StageCalc::stage_detail`]. The
+    /// default is the rule of the timer.
+    #[must_use]
+    pub fn with_ranking(self, closed: bool) -> Self {
+        StageCalc {
+            ranking: closed,
+            ..self
         }
     }
 
@@ -1273,6 +1292,9 @@ impl<'a> StageCalc<'a> {
             if slew.is_nan() {
                 continue;
             }
+            // The driver resistance depends on the edge, the slew and the total load of the
+            // net, not on the sink: read once for the sinks of the edge.
+            let rd_once: std::cell::OnceCell<Result<f64, Fallback>> = std::cell::OnceCell::new();
             for (k, s) in d.sink[i].iter_mut().enumerate() {
                 let sthr = sinks[k]
                     .pin
@@ -1280,7 +1302,7 @@ impl<'a> StageCalc<'a> {
                     .map(|r| &r.thresholds);
                 let (delay, slew, _) =
                     sink_hop(self.rules.ceff, wire, k, thr, sthr, rf, slew, |ctot| {
-                        rd(rf, slew, ctot)
+                        *rd_once.get_or_init(|| rd(rf, slew, ctot))
                     });
                 s.delay_ps = delay;
                 s.slew_ps = slew;
@@ -1295,6 +1317,51 @@ impl<'a> StageCalc<'a> {
 #[derive(Clone, Debug)]
 pub struct StageTree(Option<crate::para::NetWire>);
 
+impl StageTree {
+    /// The tree of the same stage with its driver moved by `(dx, dy)` database units, for
+    /// ranking: a series wire of that Manhattan length (horizontal and vertical parts on the
+    /// unit RC of their directions, each a uniform distributed segment) in front of the wire of
+    /// the tree, so the pi models take [`crate::wire::pi::series`] and each sink the Elmore
+    /// delay of the segment over everything behind it. The topology is that of the tree made
+    /// for the original place, so this is not the tree the timer would build for the moved
+    /// driver, and a moved driver nearer to the sinks gets a longer wire, not a shorter one.
+    /// Its error is bounded by the offset (a few microns) and it serves ranking only; a result
+    /// that is kept is judged on a fresh tree. No wire: the same tree.
+    #[must_use]
+    fn offset(&self, dx: i32, dy: i32, unit: &UnitRc, dbu_per_um: f64) -> StageTree {
+        let Some(nw) = &self.0 else {
+            return StageTree(None);
+        };
+        let seg = |d: i32, (r, c): (f64, f64)| {
+            #[allow(clippy::cast_precision_loss, reason = "an offset of a few microns")]
+            let um = d.unsigned_abs() as f64 / dbu_per_um;
+            (r * um, c * um)
+        };
+        // The vertical part is nearer the sinks, the horizontal one nearer the driver.
+        let segs = [seg(dy, unit.v), seg(dx, unit.h)];
+        let mut pi = nw.pi;
+        let mut elmore = [nw.elmore(Rf::Rise).to_vec(), nw.elmore(Rf::Fall).to_vec()];
+        for rf in Rf::ALL {
+            let i = rf.idx();
+            let mut y = pi[i].moments();
+            let mut cdown = y[0];
+            for (r, c) in segs {
+                if r == 0.0 && c == 0.0 {
+                    continue;
+                }
+                let add = r * (c / 2.0 + cdown);
+                for e in &mut elmore[i] {
+                    *e += add;
+                }
+                y = crate::wire::pi::series(y, r, c);
+                cdown = y[0];
+            }
+            pi[i] = crate::wire::pi::pi_of_moments(y).0;
+        }
+        StageTree(Some(crate::para::NetWire::new(pi, elmore)))
+    }
+}
+
 /// The stage model of the timer: the detail of [`StageCalc`], and its wire RC ((0, 0) for a
 /// lumped stage).
 impl sc_buffer::StageModel for StageCalc<'_> {
@@ -1306,6 +1373,45 @@ impl sc_buffer::StageModel for StageCalc<'_> {
         in_slew_ps: f64,
     ) -> Result<StageDetail, Diagnostic> {
         StageCalc::stage_detail(self, cell, at, sinks, in_slew_ps)
+    }
+
+    fn stage_wire(
+        &self,
+        at: Point,
+        sinks: &[StageSink],
+    ) -> Result<Option<sc_buffer::WireHandle>, Diagnostic> {
+        Ok(Some(Box::new(self.stage_tree(at, sinks)?)))
+    }
+
+    fn stage_detail_on(
+        &self,
+        wire: Option<&sc_buffer::WireHandle>,
+        wire_at: Point,
+        cell: LibCellId,
+        at: Point,
+        sinks: &[StageSink],
+        in_slew_ps: f64,
+    ) -> Result<StageDetail, Diagnostic> {
+        let Some(tree) = wire.and_then(|w| w.downcast_ref::<StageTree>()) else {
+            return StageCalc::stage_detail(self, cell, at, sinks, in_slew_ps);
+        };
+        let (dx, dy) = (at.x - wire_at.x, at.y - wire_at.y);
+        let this = StageCalc {
+            rules: if self.ranking {
+                Rules::LUMPED
+            } else {
+                self.rules
+            },
+            ..*self
+        };
+        let me = &this;
+        match self.net {
+            Some((ctx, unit, _)) if (dx, dy) != (0, 0) => {
+                let moved = tree.offset(dx, dy, unit, ctx.dbu_per_um);
+                me.stage_detail_on(&moved, cell, at, sinks, in_slew_ps)
+            }
+            _ => me.stage_detail_on(tree, cell, at, sinks, in_slew_ps),
+        }
     }
 
     fn driver_stage_detail(
@@ -1371,6 +1477,17 @@ pub struct PlacedStage<'a> {
     lumped: bool,
 }
 
+impl PlacedStage<'_> {
+    /// [`StageCalc::with_ranking`].
+    #[must_use]
+    pub fn with_ranking(self, closed: bool) -> Self {
+        PlacedStage {
+            calc: self.calc.with_ranking(closed),
+            ..self
+        }
+    }
+}
+
 impl sc_buffer::StageModel for PlacedStage<'_> {
     fn stage_detail(
         &self,
@@ -1380,6 +1497,28 @@ impl sc_buffer::StageModel for PlacedStage<'_> {
         in_slew_ps: f64,
     ) -> Result<StageDetail, Diagnostic> {
         sc_buffer::StageModel::stage_detail(&self.calc, cell, at, sinks, in_slew_ps)
+    }
+
+    fn stage_wire(
+        &self,
+        at: Point,
+        sinks: &[StageSink],
+    ) -> Result<Option<sc_buffer::WireHandle>, Diagnostic> {
+        sc_buffer::StageModel::stage_wire(&self.calc, at, sinks)
+    }
+
+    fn stage_detail_on(
+        &self,
+        wire: Option<&sc_buffer::WireHandle>,
+        wire_at: Point,
+        cell: LibCellId,
+        at: Point,
+        sinks: &[StageSink],
+        in_slew_ps: f64,
+    ) -> Result<StageDetail, Diagnostic> {
+        sc_buffer::StageModel::stage_detail_on(
+            &self.calc, wire, wire_at, cell, at, sinks, in_slew_ps,
+        )
     }
 
     fn driver_stage_detail(

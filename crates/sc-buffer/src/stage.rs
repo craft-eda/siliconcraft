@@ -140,6 +140,9 @@ impl StageDetail {
 /// tree synthesis, a test): the model takes its own input slew assumption.
 pub const NO_DRIVER: u32 = u32::MAX;
 
+/// The wire of a stage made once by [`StageModel::stage_wire`], opaque to the caller.
+pub type WireHandle = Box<dyn std::any::Any + Send + Sync>;
+
 /// The model of one stage: a buffer `cell` at `at` driving `sinks`, with an input slew of
 /// `in_slew_ps`. `sc-timing` implements it with the delay calculation and the wire model of
 /// the timer (`StageCalc`). The estimates are the maxima of the detail
@@ -156,6 +159,42 @@ pub trait StageModel: Sync {
         sinks: &[StageSink],
         in_slew_ps: f64,
     ) -> Result<StageDetail, Diagnostic>;
+
+    /// The wire of a stage whose driver output is at `at` and whose sinks are `sinks`, made once
+    /// for several calls of [`StageModel::stage_detail_on`]; `None` for a model that has no
+    /// wire to share (the default).
+    ///
+    /// # Errors
+    /// What the timer reports (a pin without a location).
+    fn stage_wire(
+        &self,
+        _at: Point,
+        _sinks: &[StageSink],
+    ) -> Result<Option<WireHandle>, Diagnostic> {
+        Ok(None)
+    }
+
+    /// [`StageModel::stage_detail`] on a wire made by [`StageModel::stage_wire`] for the same
+    /// sinks with its driver at `wire_at`. For `at == wire_at` the numbers are those of
+    /// `stage_detail`. For another `at` (another size of buffer at the same candidate, whose
+    /// output pin lies a few microns off) the wire is the tree of `wire_at` with a series
+    /// segment for the offset: a ranking approximation, not the tree of the model for `at`, so
+    /// a result that is kept is judged by `stage_detail`. Without a wire the same as
+    /// `stage_detail`.
+    ///
+    /// # Errors
+    /// What the timer reports (a pin without a location).
+    fn stage_detail_on(
+        &self,
+        _wire: Option<&WireHandle>,
+        _wire_at: Point,
+        cell: LibCellId,
+        at: Point,
+        sinks: &[StageSink],
+        in_slew_ps: f64,
+    ) -> Result<StageDetail, Diagnostic> {
+        self.stage_detail(cell, at, sinks, in_slew_ps)
+    }
 
     /// The detail of the stage of the driver of the net: the cell `cell` (any cell) driving
     /// `sinks` from its output pin `out_pin` at `at`. `driver` is the model's handle of the
