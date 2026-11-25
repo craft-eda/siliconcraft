@@ -12,6 +12,10 @@ use crate::ir::Bits4;
 pub enum FactKind {
     /// A register run of an enum type, or a member of enum type of a packed struct in it.
     Enum,
+    /// An enum-typed input port of an instance: the registers that feed its connection (through
+    /// slices, concatenations, inversions and the data arms of a selection) hold one of the
+    /// values of the port type. The registers need not have the enum type themselves.
+    EnumPort,
     /// The selector of a `unique` or `priority` case without `default`, with constant labels.
     Case,
     /// The one-bit labels of a `unique` or `unique0` case on the selector `1'b1`.
@@ -20,13 +24,19 @@ pub enum FactKind {
 
 impl FactKind {
     /// Every kind, in a fixed order.
-    pub const ALL: [FactKind; 3] = [FactKind::Enum, FactKind::Case, FactKind::OneHot];
+    pub const ALL: [FactKind; 4] = [
+        FactKind::Enum,
+        FactKind::EnumPort,
+        FactKind::Case,
+        FactKind::OneHot,
+    ];
 
     /// A short name, for counts.
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
             FactKind::Enum => "enum",
+            FactKind::EnumPort => "enum-port",
             FactKind::Case => "case",
             FactKind::OneHot => "onehot",
         }
@@ -66,7 +76,7 @@ pub struct Facts {
     /// The facts the mapper read but could not place on register bits, by kind
     /// ([`FactKind::ALL`] order): no bit is a register bit of the module, or the fact is wider
     /// than the mapper records.
-    pub unresolved: [u64; 3],
+    pub unresolved: [u64; 4],
     /// The positions left out of facts that kept others (a bit that is not a register bit, or
     /// a register bit named twice): the fact holds on the others, with the cubes projected.
     pub positions_dropped: u64,

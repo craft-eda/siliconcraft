@@ -2393,6 +2393,14 @@ fn exec_item(bm: &mut BodyMap<'_>, infos: &mut [BodyInfo], item: &Item) -> R<()>
                         }
                     }
                 };
+                if port.dir == Dir::In
+                    && port.group.is_none()
+                    && matches!(c, ConnWork::In(Some(_)))
+                    && let Ok(pn) = ast.node(port.symbol)
+                {
+                    let facts = crate::map::facts::enum_port_facts(&mut bm.ctx, pn, name, sig);
+                    bm.ctx.facts.extend(facts);
+                }
                 out.push(Conn {
                     port: port.name.to_string(),
                     dir: port.dir,

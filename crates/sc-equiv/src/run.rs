@@ -1998,7 +1998,7 @@ fn start_pairs(m: &Miter) -> Vec<StartPair> {
 
 /// The counts of the facts of the RTL mapping and of their candidates.
 fn rtl_counts(st: &mut State, facts: &Facts, rtl: &crate::facts::Expanded) {
-    let mut proposed = [0u64; 3];
+    let mut proposed = [0u64; 4];
     for row in rtl.origin.iter().map(|&o| &rtl.facts[o]) {
         let i = FactKind::ALL
             .iter()

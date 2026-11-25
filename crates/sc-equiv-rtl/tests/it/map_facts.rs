@@ -100,8 +100,40 @@ fn hier_facts_are_read_and_placed_on_register_bits() {
             "unique0 case without default in `hier_facts` at hier_facts.sv:80:5",
         ]
     );
-    assert_eq!(f.unresolved, [0, 1, 0]);
+    assert_eq!(f.unresolved, [0, 0, 1, 0]);
     assert_eq!(f.positions_dropped, 1);
+}
+
+#[test]
+fn every_element_of_a_packed_array_of_enum_gets_a_fact() {
+    let (m, f) = mapped("net_facts_arr");
+    let (i, top) = module(&m, "net_facts_arr");
+    let got: Vec<String> = f.modules[i].iter().map(|x| show(top, x)).collect();
+    assert_eq!(got.len(), 2, "{got:?}");
+    for g in &got {
+        assert!(g.starts_with("enum [p_q"), "{g}");
+        assert!(g.ends_with("{3'b000 3'b001 3'b010 3'b011 3'b100}"), "{g}");
+    }
+    assert_ne!(got[0], got[1]);
+}
+
+#[test]
+fn an_enum_port_puts_its_fact_on_the_register_behind_a_hold_selection() {
+    let (m, f) = mapped("net_facts_port");
+    let (i, top) = module(&m, "net_facts_port");
+    let got: Vec<String> = f.modules[i].iter().map(|x| show(top, x)).collect();
+    // The data arm that is a register: `f_q` (the other arm, `f_d`, is a gate).
+    assert_eq!(
+        got,
+        vec!["enum-port [f_q[2:0].0 f_q[2:0].1 f_q[2:0].2] {3'b000 3'b001 3'b010 3'b011 3'b100}"]
+    );
+    assert!(
+        f.modules[i][0].source.starts_with(
+            "enum `fmt_e` of port `f_i` bits 0..3 of instance `u_leaf` in `net_facts_port`"
+        ),
+        "{}",
+        f.modules[i][0].source
+    );
 }
 
 #[test]

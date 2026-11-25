@@ -153,14 +153,14 @@ pub fn expand(m: &Miter, facts: &Facts, red: &Reduced) -> Expanded {
 impl Expanded {
     /// The number of candidates of each kind ([`FactKind::ALL`] order) among `cands`.
     #[must_use]
-    pub fn kinds_of(&self, cands: &[Candidate]) -> [u64; 3] {
+    pub fn kinds_of(&self, cands: &[Candidate]) -> [u64; 4] {
         let index: BTreeMap<Candidate, usize> = self
             .candidates
             .iter()
             .zip(&self.origin)
             .map(|(c, o)| (*c, *o))
             .collect();
-        let mut n = [0u64; 3];
+        let mut n = [0u64; 4];
         for c in cands {
             if let Some(&o) = index.get(c) {
                 let k = FactKind::ALL

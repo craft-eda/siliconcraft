@@ -281,6 +281,53 @@ pub const NET_FACTS_CAST: &str = "module net_facts_cast (clk_i, rst_ni, d_i, y_o
 endmodule
 ";
 
+/// The netlist of `net_facts_arr`: the first element counts 0 to 4, the second follows it, the
+/// output register reads the table `5'b10110` of the second element as `c | (a ^ b)`.
+pub const NET_FACTS_ARR: &str = "module net_facts_arr (clk_i, rst_ni, y_o);
+  input clk_i, rst_ni;
+  output y_o;
+  wire n0, n1, n2, x1, yd;
+  wire [5:0] p_q;
+  sky130_fd_sc_hd__nor2_1 g0 (.A(p_q[0]), .B(p_q[2]), .Y(n0));
+  sky130_fd_sc_hd__xor2_1 g1 (.A(p_q[0]), .B(p_q[1]), .X(x1));
+  sky130_fd_sc_hd__and2b_1 g2 (.A_N(p_q[2]), .B(x1), .X(n1));
+  sky130_fd_sc_hd__and2_1 g3 (.A(p_q[0]), .B(p_q[1]), .X(n2));
+  sky130_fd_sc_hd__xor2_1 g4 (.A(p_q[3]), .B(p_q[4]), .X(yd));
+  wire ye;
+  sky130_fd_sc_hd__or2_1 g5 (.A(yd), .B(p_q[5]), .X(ye));
+  sky130_fd_sc_hd__dfrtp_1 \\p_q_reg[0]  (.CLK(clk_i), .D(n0), .RESET_B(rst_ni), .Q(p_q[0]));
+  sky130_fd_sc_hd__dfrtp_1 \\p_q_reg[1]  (.CLK(clk_i), .D(n1), .RESET_B(rst_ni), .Q(p_q[1]));
+  sky130_fd_sc_hd__dfrtp_1 \\p_q_reg[2]  (.CLK(clk_i), .D(n2), .RESET_B(rst_ni), .Q(p_q[2]));
+  sky130_fd_sc_hd__dfrtp_1 \\p_q_reg[3]  (.CLK(clk_i), .D(p_q[0]), .RESET_B(rst_ni), .Q(p_q[3]));
+  sky130_fd_sc_hd__dfrtp_1 \\p_q_reg[4]  (.CLK(clk_i), .D(p_q[1]), .RESET_B(rst_ni), .Q(p_q[4]));
+  sky130_fd_sc_hd__dfrtp_1 \\p_q_reg[5]  (.CLK(clk_i), .D(p_q[2]), .RESET_B(rst_ni), .Q(p_q[5]));
+  sky130_fd_sc_hd__dfrtp_1 y_q_reg (.CLK(clk_i), .D(ye), .RESET_B(rst_ni), .Q(y_o));
+endmodule
+";
+
+/// The netlist of `net_facts_port`: the format register loaded from `f_d`, the hold selection,
+/// the table of the leaf as `c | (a ^ b)`.
+pub const NET_FACTS_PORT: &str = "module net_facts_port (clk_i, rst_ni, hold_i, ld_i, sel_i, y_o);
+  input clk_i, rst_ni, hold_i, ld_i, sel_i;
+  output y_o;
+  wire nsel, d0, d1, d2, g0, g1, g2, xr, yd;
+  wire [2:0] f_q;
+  sky130_fd_sc_hd__inv_1 g_nsel (.A(sel_i), .Y(nsel));
+  sky130_fd_sc_hd__mux2_1 g_d0 (.A0(f_q[0]), .A1(nsel), .S(ld_i), .X(d0));
+  sky130_fd_sc_hd__and2b_1 g_d1 (.A_N(ld_i), .B(f_q[1]), .X(d1));
+  sky130_fd_sc_hd__mux2_1 g_d2 (.A0(f_q[2]), .A1(sel_i), .S(ld_i), .X(d2));
+  sky130_fd_sc_hd__mux2_1 g_f0 (.A0(nsel), .A1(f_q[0]), .S(hold_i), .X(g0));
+  sky130_fd_sc_hd__and2_1 g_f1 (.A(hold_i), .B(f_q[1]), .X(g1));
+  sky130_fd_sc_hd__mux2_1 g_f2 (.A0(sel_i), .A1(f_q[2]), .S(hold_i), .X(g2));
+  sky130_fd_sc_hd__xor2_1 g_x (.A(g0), .B(g1), .X(xr));
+  sky130_fd_sc_hd__or2_1 g_y (.A(xr), .B(g2), .X(yd));
+  sky130_fd_sc_hd__dfrtp_1 \\f_q_reg[0]  (.CLK(clk_i), .D(d0), .RESET_B(rst_ni), .Q(f_q[0]));
+  sky130_fd_sc_hd__dfrtp_1 \\f_q_reg[1]  (.CLK(clk_i), .D(d1), .RESET_B(rst_ni), .Q(f_q[1]));
+  sky130_fd_sc_hd__dfrtp_1 \\f_q_reg[2]  (.CLK(clk_i), .D(d2), .RESET_B(rst_ni), .Q(f_q[2]));
+  sky130_fd_sc_hd__dfrtp_1 y_q_reg (.CLK(clk_i), .D(yd), .RESET_B(rst_ni), .Q(y_o));
+endmodule
+";
+
 /// Every phase of a run and its steps: a handle built on this list stops a debug build at a
 /// phase the run opens and the list leaves out.
 const ALL_PHASES: &[&str] = &[

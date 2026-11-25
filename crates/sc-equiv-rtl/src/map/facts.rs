@@ -38,8 +38,14 @@ pub const MAX_FACT_BITS: usize = 32;
 pub const MAX_FACT_CUBES: usize = 256;
 /// The most nodes [`resolve`] follows from a fact bit to a register.
 pub const MAX_STEPS: u32 = 16;
+/// The most register bits one position of a fact reads through selections.
+const MAX_ALTERNATIVES: usize = 4;
+/// The most nodes [`resolve`] visits for one position, all arms together.
+const MAX_VISITS: u32 = 64;
 /// The deepest nesting of packed structs read for enum members.
 const MAX_DEPTH: u32 = 16;
+/// The most enum fields read from one type (the elements of a packed array count one each).
+const MAX_FIELDS: usize = 64;
 
 /// A fact on signal bits of the module under construction.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -67,7 +73,7 @@ pub(crate) struct EnumField {
 pub struct Resolved {
     /// Facts with no position on a register bit, or wider than the caps, by kind
     /// ([`FactKind::ALL`] order).
-    pub unresolved: [u64; 3],
+    pub unresolved: [u64; 4],
     /// Positions left out of a fact that kept others: a bit that reaches no register bit, or a
     /// register bit an earlier position names.
     pub positions_dropped: u64,
@@ -76,8 +82,9 @@ pub struct Resolved {
 fn kind_index(k: FactKind) -> usize {
     match k {
         FactKind::Enum => 0,
-        FactKind::Case => 1,
-        FactKind::OneHot => 2,
+        FactKind::EnumPort => 1,
+        FactKind::Case => 2,
+        FactKind::OneHot => 3,
     }
 }
 
@@ -145,16 +152,29 @@ pub(crate) fn enum_fields(ctx: &mut ExprCtx<'_>, holder: &Node) -> Vec<EnumField
 }
 
 fn walk(ctx: &mut ExprCtx<'_>, holder: &Node, lo: u32, depth: u32, out: &mut Vec<EnumField>) {
-    if depth > MAX_DEPTH {
-        return;
-    }
-    let ast = ctx.ast;
     let Some(first) = type_id(ctx, holder, "type") else {
         return;
     };
     let Ok(id) = ctx.resolved_type(holder, "type") else {
         return;
     };
+    walk_type(ctx, first, id, lo, depth, out);
+}
+
+/// The enum members of the type `id` (`first` is the node the declaration names, for the name
+/// of an enum type), from bit `lo`.
+fn walk_type(
+    ctx: &mut ExprCtx<'_>,
+    first: NodeId,
+    id: NodeId,
+    lo: u32,
+    depth: u32,
+    out: &mut Vec<EnumField>,
+) {
+    if depth > MAX_DEPTH || out.len() > MAX_FIELDS {
+        return;
+    }
+    let ast = ctx.ast;
     let Ok(t) = ast.node(id) else { return };
     match t.kind.as_str() {
         "EnumType" => {
@@ -174,6 +194,33 @@ fn walk(ctx: &mut ExprCtx<'_>, holder: &Node, lo: u32, depth: u32, out: &mut Vec
                     values,
                     name,
                 });
+            }
+        }
+        "PackedArrayType" => {
+            // Each element is a field of its own, at most MAX_FIELDS of them.
+            let Some(efirst) = type_id(ctx, t, "elementType") else {
+                return;
+            };
+            let Ok(eid) = ctx.resolved_type(t, "elementType") else {
+                return;
+            };
+            let Ok(einfo) = ctx.type_node(eid, 0) else {
+                return;
+            };
+            let Some(Value::Str(range)) = t.get("range") else {
+                return;
+            };
+            let Some((l, r)) = crate::map::expr::parse_range(range) else {
+                return;
+            };
+            let count = (i128::from(l) - i128::from(r)).unsigned_abs() + 1;
+            if einfo.width == 0 || count > MAX_FIELDS as u128 {
+                return;
+            }
+            let mut at = lo;
+            for _ in 0..count {
+                walk_type(ctx, efirst, eid, at, depth + 1, out);
+                at = at.saturating_add(einfo.width);
             }
         }
         "PackedStructType" => {
@@ -213,6 +260,37 @@ pub(crate) fn enum_facts(ctx: &mut ExprCtx<'_>, holder: &Node, sig: SigId) -> Ve
                 "enum `{}` of `{}` bits {}..{} in `{module}` at {at}",
                 f.name,
                 holder.name,
+                f.lo,
+                f.lo + f.width
+            ),
+            bits: (0..f.width).map(|k| (sig, f.lo + k)).collect(),
+            allowed: f.values,
+        })
+        .collect()
+}
+
+/// The enum facts of an input port `port` of the instance `inst` whose connection is `sig`: one
+/// for each enum member of the port type. The registers that feed `sig` hold the values of the
+/// type when the source keeps to it; the registers may be plain vectors, so this is a guess that
+/// only the induction can prove.
+pub(crate) fn enum_port_facts(
+    ctx: &mut ExprCtx<'_>,
+    port: &Node,
+    inst: &str,
+    sig: SigId,
+) -> Vec<RawFact> {
+    let module = ctx.module.name.clone();
+    let at = crate::ast::place(&ctx.ast.files, port);
+    let width = ctx.module.sigs.get(sig.index()).map_or(0, |g| g.width);
+    enum_fields(ctx, port)
+        .into_iter()
+        .filter(|f| f.lo + f.width <= width)
+        .map(|f| RawFact {
+            kind: FactKind::EnumPort,
+            source: format!(
+                "enum `{}` of port `{}` bits {}..{} of instance `{inst}` in `{module}` at {at}",
+                f.name,
+                port.name,
                 f.lo,
                 f.lo + f.width
             ),
@@ -336,6 +414,10 @@ fn project(allowed: &[Bits4], keep: &[usize]) -> Vec<Bits4> {
 /// Equal facts are kept once, in recording order. One pass over the nodes and registers, then
 /// the steps of the bits.
 #[must_use]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one pass: the walk of a bit to registers, then the facts"
+)]
 pub fn resolve(module: &Module, raw: Vec<RawFact>, counts: &mut Resolved) -> Vec<Fact> {
     let mut driver: HashMap<SigId, usize> = HashMap::new();
     for (i, n) in module.nodes.iter().enumerate() {
@@ -346,44 +428,71 @@ pub fn resolve(module: &Module, raw: Vec<RawFact>, counts: &mut Resolved) -> Vec
         q_of.insert(r.q, u32::try_from(i).unwrap_or(u32::MAX));
     }
     let width = |s: SigId| module.sigs.get(s.index()).map_or(0, |g| g.width);
-    let bit_of = |mut s: SigId, mut b: u32| -> Option<RegLit> {
-        let mut inverted = false;
-        for _ in 0..=MAX_STEPS {
-            if let Some(&reg) = q_of.get(&s) {
-                return Some(RegLit {
-                    reg,
-                    bit: b,
-                    inverted,
-                });
-            }
-            let n = module.nodes.get(*driver.get(&s)?)?;
-            match &n.op {
-                Op::Slice { lo, .. } => {
-                    s = *n.args.first()?;
-                    b = b.checked_add(*lo)?;
+    // The register bits a signal bit reads: one, or for a selection (only when `mux`) one per
+    // data arm that reaches a register, at most MAX_ALTERNATIVES in all.
+    let bits_of = |s0: SigId, b0: u32, mux: bool| -> Vec<RegLit> {
+        let mut found: Vec<RegLit> = Vec::new();
+        let mut work = vec![(s0, b0, false, 0u32)];
+        let mut visits = 0u32;
+        while let Some((mut s, mut b, mut inverted, mut steps)) = work.pop() {
+            while steps <= MAX_STEPS && found.len() < MAX_ALTERNATIVES {
+                visits += 1;
+                if visits > MAX_VISITS {
+                    return found;
                 }
-                Op::Not => {
-                    s = *n.args.first()?;
-                    inverted = !inverted;
-                }
-                Op::Concat => {
-                    // The first operand holds the most significant bits.
-                    let mut at = 0u32;
-                    let mut hit = None;
-                    for a in n.args.iter().rev() {
-                        let w = width(*a);
-                        if b < at + w {
-                            hit = Some((*a, b - at));
-                            break;
-                        }
-                        at += w;
+                steps += 1;
+                if let Some(&reg) = q_of.get(&s) {
+                    let l = RegLit {
+                        reg,
+                        bit: b,
+                        inverted,
+                    };
+                    if !found.contains(&l) {
+                        found.push(l);
                     }
-                    (s, b) = hit?;
+                    break;
                 }
-                _ => return None,
+                let Some(n) = driver.get(&s).and_then(|&i| module.nodes.get(i)) else {
+                    break;
+                };
+                match &n.op {
+                    Op::Slice { lo, .. } => {
+                        let (Some(&a), Some(nb)) = (n.args.first(), b.checked_add(*lo)) else {
+                            break;
+                        };
+                        s = a;
+                        b = nb;
+                    }
+                    Op::Not => {
+                        let Some(&a) = n.args.first() else { break };
+                        s = a;
+                        inverted = !inverted;
+                    }
+                    Op::Concat => {
+                        // The first operand holds the most significant bits.
+                        let mut at = 0u32;
+                        let mut hit = None;
+                        for a in n.args.iter().rev() {
+                            let w = width(*a);
+                            if b < at + w {
+                                hit = Some((*a, b - at));
+                                break;
+                            }
+                            at += w;
+                        }
+                        let Some(h) = hit else { break };
+                        (s, b) = h;
+                    }
+                    Op::Mux { .. } if mux && n.args.len() == 3 => {
+                        // The arms, the else arm later on the stack so the then arm is first.
+                        work.push((n.args[2], b, inverted, steps));
+                        s = n.args[1];
+                    }
+                    _ => break,
+                }
             }
         }
-        None
+        found
     };
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
@@ -393,41 +502,53 @@ pub fn resolve(module: &Module, raw: Vec<RawFact>, counts: &mut Resolved) -> Vec
             counts.unresolved[k] += 1;
             continue;
         }
-        // The positions kept, and their register bits.
-        let mut keep: Vec<usize> = Vec::new();
-        let mut bits: Vec<RegLit> = Vec::new();
-        let mut used = BTreeSet::new();
-        for (p, (s, b)) in f.bits.iter().enumerate() {
-            match bit_of(*s, *b) {
-                Some(l) if used.insert((l.reg, l.bit)) => {
-                    keep.push(p);
-                    bits.push(l);
-                }
-                _ => {}
-            }
-        }
-        if keep.is_empty() {
+        // The register bits of each position; one fact per alternative.
+        let alts: Vec<Vec<RegLit>> = f
+            .bits
+            .iter()
+            .map(|(sg, b)| bits_of(*sg, *b, f.kind == FactKind::EnumPort))
+            .collect();
+        let n_alt = alts.iter().map(Vec::len).max().unwrap_or(0);
+        if n_alt == 0 {
             counts.unresolved[k] += 1;
             continue;
         }
-        counts.positions_dropped += (f.bits.len() - keep.len()) as u64;
-        let allowed = project(&f.allowed, &keep);
-        let key = (
-            bits.clone(),
-            allowed
-                .iter()
-                .map(|c| c.bits().iter().map(|b| b.to_char()).collect::<String>())
-                .collect::<Vec<_>>(),
-        );
-        if !seen.insert(key) {
-            continue;
+        for j in 0..n_alt {
+            // The positions kept, and their register bits.
+            let mut keep: Vec<usize> = Vec::new();
+            let mut bits: Vec<RegLit> = Vec::new();
+            let mut used = BTreeSet::new();
+            for (p, a) in alts.iter().enumerate() {
+                match a.get(j) {
+                    Some(l) if used.insert((l.reg, l.bit)) => {
+                        keep.push(p);
+                        bits.push(*l);
+                    }
+                    _ => {}
+                }
+            }
+            if keep.is_empty() {
+                continue;
+            }
+            counts.positions_dropped += (f.bits.len() - keep.len()) as u64;
+            let allowed = project(&f.allowed, &keep);
+            let key = (
+                bits.clone(),
+                allowed
+                    .iter()
+                    .map(|c| c.bits().iter().map(|b| b.to_char()).collect::<String>())
+                    .collect::<Vec<_>>(),
+            );
+            if !seen.insert(key) {
+                continue;
+            }
+            out.push(Fact {
+                kind: f.kind,
+                source: f.source.clone(),
+                bits,
+                allowed,
+            });
         }
-        out.push(Fact {
-            kind: f.kind,
-            source: f.source,
-            bits,
-            allowed,
-        });
     }
     out
 }

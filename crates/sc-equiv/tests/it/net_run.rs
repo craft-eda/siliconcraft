@@ -1621,6 +1621,77 @@ fn the_rounds_of_the_loops_are_written_one_line_each() {
     assert_eq!(total, counted, "{text}");
 }
 
+/// The lines of `drops.tsv` that drop a "never x" claim (a candidate of an x rail).
+fn x_claim_drops(table: &str) -> usize {
+    table
+        .lines()
+        .map(|l| l.split('\t').collect::<Vec<_>>())
+        .filter(|c| {
+            c.len() == 7
+                && c[2] != "kept"
+                && c[3] == "cand"
+                && c[6].rsplit_once('.').is_some_and(|(_, e)| e == "x")
+        })
+        .count()
+}
+
+/// A packed array of enum registers: the table select by the second element is x on the values
+/// that the type does not have. Each element gets an enum fact, the induction keeps both and no
+/// "never x" claim is dropped.
+#[test]
+fn enum_facts_of_a_packed_array_keep_the_x_claims() {
+    let d = tempfile::tempdir().unwrap();
+    let rn = runner(d.path(), "accept");
+    let r = run_netlist(
+        &clocked(d.path(), "net_facts_arr", common::NET_FACTS_ARR),
+        &rn,
+        &meter(),
+    );
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Equivalent,
+        "{:?}",
+        r.diagnostics
+    );
+    let table = std::fs::read_to_string(d.path().join("equiv/drops.tsv")).unwrap();
+    assert_eq!(x_claim_drops(&table), 0, "{table}");
+    assert_eq!(count_of(&r, "rtl-facts-enum"), 2);
+    assert_eq!(
+        count_of(&r, "lemmas-rtl-enum"),
+        count_of(&r, "candidates-rtl-enum")
+    );
+}
+
+/// A plain vector register that feeds an enum port through a hold selection: the port gives the
+/// register a range fact (kind `enum-port`), the induction keeps it and no "never x" claim is
+/// dropped.
+#[test]
+fn an_enum_port_gives_its_feeding_register_a_range_fact() {
+    let d = tempfile::tempdir().unwrap();
+    let rn = runner(d.path(), "accept");
+    let r = run_netlist(
+        &clocked(d.path(), "net_facts_port", common::NET_FACTS_PORT),
+        &rn,
+        &meter(),
+    );
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Equivalent,
+        "{:?}",
+        r.diagnostics
+    );
+    let table = std::fs::read_to_string(d.path().join("equiv/drops.tsv")).unwrap();
+    assert_eq!(x_claim_drops(&table), 0, "{table}");
+    assert_eq!(count_of(&r, "rtl-facts-enum-port"), 1);
+    assert!(count_of(&r, "candidates-rtl-enum-port") >= 1);
+    assert_eq!(
+        count_of(&r, "lemmas-rtl-enum-port"),
+        count_of(&r, "candidates-rtl-enum-port")
+    );
+    let t = std::fs::read_to_string(d.path().join("equiv/facts.tsv")).unwrap();
+    assert!(t.contains("enum-port\tenum `fmt_e` of port `f_i`"), "{t}");
+}
+
 /// The state of `net_facts_cast` is loaded through a cast and can be 3: the enum clause is
 /// false, the induction drops it and the run still proves the output (it does not need it).
 #[test]
