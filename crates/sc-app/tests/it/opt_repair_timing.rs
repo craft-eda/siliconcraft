@@ -893,9 +893,9 @@ fn the_work_on_the_limits_follows_the_limited_pins_not_the_design() {
 
 /// An oversized `buf_16` `d` behind a weak `u` drives 4 flops: the repair makes `d` smaller
 /// (less load on `u`). A later round would make it larger again (the smaller cell is slower),
-/// but an instance changes its size in one direction only within a command, so it does not.
+/// but an instance changes its size in one direction only within a cycle, so it does not.
 #[test]
-fn an_instance_changes_its_size_in_one_direction_only_in_a_command() {
+fn an_instance_changes_its_size_in_one_direction_only_in_a_cycle() {
     let mut v = String::from(
         "module top (input clk, input a, output z);\n  assign z = 1'b0;\n  wire w, x;\n",
     );
@@ -1139,10 +1139,12 @@ fn a_tiny_bound_keeps_no_pass_that_moves_a_resized_cell() {
     let (out, diags, _) = bounded(0.5, 0.001, 1);
     assert!(out["reverted"].as_u64().unwrap() >= 1, "{out}");
     // A cell resized by an earlier pass can move as a neighbour of a later one (the bound is on
-    // the cells of a pass), so the aggregate of a run with several cycles can be above 0.
+    // the cells of a pass), so a run with several cycles can end with a moved cell; against a run
+    // that every move fits, fewer cells move.
+    let (free, _, _) = bounded(0.5, 1.0e6, 1);
     assert!(
-        out["legalized"]["moved"].as_u64() <= out["legalized"]["cells"].as_u64(),
-        "{out}"
+        out["legalized"]["moved"].as_u64() < free["legalized"]["moved"].as_u64(),
+        "{out} {free}"
     );
     assert!(diags.iter().any(|d| d.starts_with("OPT0118")), "{diags:?}");
 }
@@ -1783,7 +1785,7 @@ fn an_undone_split_takes_its_buffer_out_of_the_model_and_the_netlist() {
 /// The late signal sits on the slow pin of the cell and the pass trades the two nets, so that it
 /// goes through the fast pin. Which pin is fast depends on the cell: `B` of a NAND is slow, `A`
 /// of a NOR is. With the late signal on the fast pin nothing is traded. Everything else is the
-/// largest size, so the swap is the only move; the edit passes the independent check of the
+/// largest size, so the swap is the only move of the first cycle; the edit passes the independent check of the
 /// swap (`opt.repair_timing` runs `verify` on every edit).
 #[test]
 fn a_pin_swap_moves_the_path_to_the_faster_pin() {

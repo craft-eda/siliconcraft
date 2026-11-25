@@ -1,4 +1,4 @@
-//! The no-flip rule: an instance changes its size in one direction only within a command.
+//! The no-flip rule: an instance changes its size in one direction only within a cycle of a command.
 
 use std::collections::BTreeMap;
 
@@ -13,7 +13,7 @@ pub enum Dir {
     Down,
 }
 
-/// The direction in which each instance was resized so far in the command. A candidate in the
+/// The direction in which each instance was resized so far in the cycle. A candidate in the
 /// other direction is not proposed, so an up-down-up cycle cannot occur. The caller records the
 /// moves it keeps; candidate generation only reads.
 #[derive(Clone, Debug, Default)]
