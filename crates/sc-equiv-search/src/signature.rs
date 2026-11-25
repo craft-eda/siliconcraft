@@ -159,8 +159,6 @@ pub fn candidates_on(
 /// when `b` has it. The order of `a` is kept.
 #[must_use]
 pub fn agree(a: Vec<Candidate>, b: &[Candidate]) -> Vec<Candidate> {
-    // Union-find with parity to the parent, over the variables that `b` names.
-    let mut parent: HashMap<u32, (u32, bool)> = HashMap::new();
     fn find(parent: &mut HashMap<u32, (u32, bool)>, v: u32) -> (u32, bool) {
         let mut path = Vec::new();
         let mut cur = v;
@@ -180,8 +178,10 @@ pub fn agree(a: Vec<Candidate>, b: &[Candidate]) -> Vec<Candidate> {
             acc ^= par;
             parent.insert(n, (cur, acc));
         }
-        (cur, parent.get(&v).map_or(false, |&(_, p)| p))
+        (cur, parent.get(&v).is_some_and(|&(_, p)| p))
     }
+    // Union-find with parity to the parent, over the variables that `b` names.
+    let mut parent: HashMap<u32, (u32, bool)> = HashMap::new();
     let mut union = |x: u32, y: u32, parity: bool| {
         let (rx, px) = find(&mut parent, x);
         let (ry, py) = find(&mut parent, y);
@@ -755,7 +755,7 @@ mod tests {
             ]
         );
         // No second run candidates: nothing stays; the same list: everything stays.
-        assert!(agree(vec![Candidate::Equal(l(1), l(2))], &[]).is_empty());
+        assert_eq!(agree(vec![Candidate::Equal(l(1), l(2))], &[]), vec![]);
         let same = vec![Candidate::Equal(l(1), l(2)), Candidate::Const(l(3), false)];
         assert_eq!(agree(same.clone(), &same), same);
     }

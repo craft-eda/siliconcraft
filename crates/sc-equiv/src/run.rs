@@ -1712,6 +1712,7 @@ fn check_wires(st: &mut State, gold: &Model, imp: &Model) {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn execute(cx: &Ctx<'_>, st: &mut State) {
     let job = cx.p;
     cx.begin("read");

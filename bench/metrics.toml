@@ -11511,6 +11511,22 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "sweep.seq.sim_steps"
+stage = "synth"
+label = "sweep: simulation steps of the candidate runs"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep.seq.sim_last_change"
+stage = "synth"
+label = "sweep: step of the last change in the held run"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "sweep.seq.rounds"
 stage = "synth"
 label = "sweep: induction rounds"
@@ -11586,6 +11602,22 @@ better = "none"
 key = "sweep_flat.seq.undecided"
 stage = "synth"
 label = "sweep_flat (old files): candidates dropped on the budget"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep_flat.seq.sim_steps"
+stage = "synth"
+label = "sweep: simulation steps of the candidate runs"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep_flat.seq.sim_last_change"
+stage = "synth"
+label = "sweep: step of the last change in the held run"
 unit = ""
 digits = 0
 better = "none"

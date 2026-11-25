@@ -132,7 +132,7 @@ fn seq_of(m: &Model, forced: &[(u32, bool)]) -> sc_sim::Seq {
             key,
             role: forced
                 .iter()
-                .find(|f| free && f.0 as u64 == key)
+                .find(|f| free && u64::from(f.0) == key)
                 .map_or(Role::Free, |f| Role::Reset { active: f.1 }),
         })
         .collect();

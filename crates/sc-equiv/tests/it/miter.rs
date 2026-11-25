@@ -331,7 +331,7 @@ fn the_raw_reset_inputs_are_recorded_with_their_active_level() {
     assert_eq!(high.reset_inputs, vec![("rst".to_owned(), true)]);
     // No listed reset, no record.
     let unreset = miter_n(&g, &g, clk(), &[], 3);
-    assert!(unreset.reset_inputs.is_empty());
+    assert_eq!(unreset.reset_inputs.len(), 0);
 }
 
 /// A 2-bit register `q` with a synchronous reset from a 2-flop synchroniser of `rst_ni`
