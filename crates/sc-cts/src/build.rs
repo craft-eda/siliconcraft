@@ -20,6 +20,7 @@
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
+use sc_core::id::LibCellId;
 use sc_kernel::Job;
 
 use crate::cluster::clusters;
@@ -33,8 +34,12 @@ use crate::model::{BuildLimits, DelayModel, pick_cell};
 pub struct Sink {
     /// Where its pin is.
     pub at: Point,
-    /// Its input capacitance in fF.
+    /// Its input capacitance in fF, the larger of the two edges.
     pub cap_ff: f64,
+    /// The library cell and pin of the sink, as `sc_buffer::StageSink::pin`: a model that times
+    /// stages ([`crate::model::DelayModel::stage`]) reads its capacitance per edge and its
+    /// thresholds there; `None` for a sink with no cell pin (`cap_ff` on both edges).
+    pub pin: Option<(LibCellId, u16)>,
     /// The latency it needs on top of the tree in ps: 0 for a register, the latency of the
     /// tree below for a gate.
     pub offset_ps: f64,
@@ -114,9 +119,15 @@ pub struct Built {
     /// The wire of the stems of the padded nodes in database units (part of the planned
     /// wire): the delay that balances a level after its whole stages.
     pub stem_dbu: i64,
-    /// The slew at the root pin in ps, which drives the first stage; the caller sets it from
-    /// the driver of the root (a clock port, the output of a gate) before [`crate::evaluate`].
+    /// The slew in ps at the input of the driver of the root (the rising edge), which drives the
+    /// first stage: at the root pin for an ideal driver, at the gate input for a gate; the caller
+    /// sets it before [`crate::evaluate`].
     pub root_slew_ps: f64,
+    /// The same slew on the falling edge; a model without edges reads `root_slew_ps` only.
+    pub root_fall_slew_ps: f64,
+    /// The driver of the root pin as the model names it ([`crate::model::Drive::Root`]), whose
+    /// delay counts in the latencies; `None` for an ideal driver.
+    pub root_drive: Option<u32>,
 }
 
 /// A clock tree builder: sinks with offsets and limits in, a buffered, embedded tree out.

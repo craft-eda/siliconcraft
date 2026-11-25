@@ -32,6 +32,10 @@ pub(super) struct Cells {
     pub model: Tabled,
     /// Where the input pin is from the origin of the cell (orientation N).
     pub in_off: Vec<Point>,
+    /// The input and output pin of each cell (indices of the pins of its master).
+    pub pins: Vec<(u16, u16)>,
+    /// Where the output pin is from the input pin (orientation N).
+    pub out_off: Vec<Point>,
     /// The input slew of a gate in ps, and of every buffer whose driver the builders do not
     /// know yet: half the slew limit.
     pub char_slew_ps: f64,
@@ -317,7 +321,7 @@ fn cells(
     };
     let at = Point { x: 0, y: 0 };
     let mut models = Vec::with_capacity(found.len());
-    for &(id, input, _, cap, area) in &found {
+    for &(id, input, output, cap, area) in &found {
         let in_cap = timer
             .buffer_timing(sc_timing::Scenario(0), id)
             .map_or(0.0, |b| b.in_cap_ff);
@@ -364,6 +368,7 @@ fn cells(
             CellModel {
                 name: m.name.clone(),
                 in_cap_ff: in_cap,
+                in_pin: Some((id, input)),
                 d0_ps: d0,
                 r_kohm: r,
                 s0_ps: s0,
@@ -375,6 +380,8 @@ fn cells(
             id,
             sc_timing::stage::pin_offset(m, usize::from(input)),
             table,
+            (input, output),
+            sc_timing::stage::pin_offset(m, usize::from(output)),
         ));
     }
     // Weakest first: the steepest delay in the load, ties by name.
@@ -389,7 +396,7 @@ fn cells(
         wire.r * f64::from(libs.dbu_per_micron()),
         wire.c * f64::from(libs.dbu_per_micron())
     );
-    for (c, _, _, _) in &models {
+    for (c, ..) in &models {
         let _ = write!(
             text,
             " `{}` in {:.3} fF, limit {:.1} fF, delay {:.2} + {:.3} C ps, slew {:.2} + {:.3} C ps;",
@@ -401,6 +408,14 @@ fn cells(
         Cells {
             ids: models.iter().map(|m| m.1).collect(),
             in_off: models.iter().map(|m| m.2).collect(),
+            pins: models.iter().map(|m| m.4).collect(),
+            out_off: models
+                .iter()
+                .map(|m| Point {
+                    x: m.5.x - m.2.x,
+                    y: m.5.y - m.2.y,
+                })
+                .collect(),
             char_slew_ps: char_slew,
             model: Tabled {
                 wire,

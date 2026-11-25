@@ -615,28 +615,57 @@ impl Command<Ctx> for BuildCmd {
             ));
         };
         let marks = crate::timing::dont_touch_marks(ctx)?;
-        let made = {
-            let _p = ctx.env.live.phase("build");
-            let (mut todo, depth) = jobs(&snap, ctx.db.id(), &a, &timer);
-            root_slews(&mut timer, &a, &mut todo, &ctx.env.job)?;
-            let libs = snap.design.libs.clone().ok_or_else(|| {
-                Diagnostic::new(sc_ctree::codes::NO_LIBRARY, "the design has no library set")
+        let roots = super::model::Roots::of_trees(&snap.design, &a);
+        let build_phase = ctx.env.live.phase("build");
+        let (mut todo, depth) = jobs(&snap, ctx.db.id(), &a, &timer);
+        root_slews(&mut timer, &a, &mut todo, &ctx.env.job)?;
+        for j in &mut todo {
+            let t = &a.record.trees()[j.tree];
+            j.root_drive = t.meta().parent_gate.and_then(|g| {
+                let c = super::commit::own_cell(&snap.design, t.root())?;
+                roots.get(PinId::new(g), c)
+            });
+        }
+        // The model of the figures: each built stage as the timer of the knobs times it, on the
+        // clock wire and in the delay mode of the knobs (the timer of the checks has no wires and
+        // reads the tables).
+        let libs = snap.design.libs.clone().ok_or_else(|| {
+            Diagnostic::new(sc_ctree::codes::NO_LIBRARY, "the design has no library set")
+        })?;
+        let tk = sc_timing::TimingKnobs::from_values(&ctx.env.knobs)?;
+        let wk = sc_timing::WireKnobs::from_values(&ctx.env.knobs)?;
+        let wctx = sc_timing::para::wire_ctx(&libs, &tk, &wk)?;
+        let delay_mode =
+            sc_timing::delay::DelayMode::from_knob(&tk.delay_calc).ok_or_else(|| {
+                Diagnostic::new(INTERNAL, format!("unknown delay mode `{}`", tk.delay_calc))
             })?;
-            let (packed, _) = sc_timing::delay::packed::PackedLib::build(&libs)?;
-            build_all(
-                &snap,
-                &a,
-                todo,
-                &depth,
-                &cells,
-                &lim,
-                &packed,
-                &marks,
-                &ctx.env.job,
-                k.builder == "level_cluster",
-                &ctx.env.live,
-            )?
+        let timer = timer;
+        let model = super::model::Timed {
+            base: &cells.model,
+            calc: timer.stage_calc_on(
+                sc_timing::Scenario(0),
+                sc_timing::stage::StageWire::Clock,
+                &wctx,
+                delay_mode,
+            )?,
+            cells: &cells,
+            roots: &roots,
         };
+        let made = build_all(
+            &snap,
+            &a,
+            todo,
+            &depth,
+            &cells,
+            &model,
+            &roots,
+            &lim,
+            &marks,
+            &ctx.env.job,
+            k.builder == "level_cluster",
+            &ctx.env.live,
+        )?;
+        drop(build_phase);
         let user = super::record_of(ctx).user_arc();
         let meta_knobs = tree_knobs(&k, &ck);
         // One edit of the design with the trees `made`, committed; the trees then carry the
@@ -664,12 +693,13 @@ impl Command<Ctx> for BuildCmd {
                     skew: k.skew_target_ps,
                     timer: &timer,
                     lim,
+                    model: &model,
                 },
             );
             match edited {
                 Ok((disp, landed)) => {
                     let _ = t.commit("cts.build");
-                    super::close::snap(made, &landed, &cells, &lim);
+                    super::close::snap(made, &landed, &model, &lim);
                     Ok(disp)
                 }
                 Err(e) => {
@@ -680,7 +710,7 @@ impl Command<Ctx> for BuildCmd {
         };
         // Across gates on the model: a gate input its tree leaves early is made up below it.
         let mut made = if k.builder == "level_cluster" {
-            super::close::balance(&a, &made, &cells, &lim, &ctx.env.job)?
+            super::close::balance(&a, &made, &model, &lim, &ctx.env.job)?
         } else {
             made
         };
@@ -796,10 +826,10 @@ fn root_slews(
         .collect();
     let at_pins = timer.clock_pin_times(sc_timing::Scenario(0), &verts, job)?;
     for (&i, t) in tops.iter().zip(at_pins) {
-        let s = t.map_or(0.0, |t| {
-            t.slew[sc_timing::El::Late.idx()][sc_timing::Rf::Rise.idx()]
-        });
-        todo[i].root_slew = if s.is_finite() { s } else { 0.0 };
+        for rf in sc_timing::Rf::ALL {
+            let s = t.map_or(0.0, |t| t.slew[sc_timing::El::Late.idx()][rf.idx()]);
+            todo[i].root_slew[rf.idx()] = if s.is_finite() { s } else { 0.0 };
+        }
     }
     Ok(())
 }
@@ -822,12 +852,14 @@ pub(super) struct Edit<'a> {
     pub(super) timer: &'a sc_timing::Timer,
     /// The limits of the build.
     pub(super) lim: sc_cts::BuildLimits,
+    /// The model of the build.
+    pub(super) model: &'a super::model::Timed<'a>,
     /// The objects `set_dont_touch` marks.
     pub(super) marks: sc_db::dont_touch::DontTouch,
 }
 
-/// Where the committed buffers landed: per tree of `made`, per built node, the point of its
-/// input pin.
+/// Where the committed buffers and the sinks landed: per tree of `made`, per built node, the
+/// point of its input pin.
 pub(super) type Landed = Vec<Vec<(usize, Point)>>;
 
 /// The leaves (sinks and gates) of each tree of a record by root, and its repeater count.
@@ -1090,6 +1122,25 @@ fn edit(
             .unwrap_or(origin);
         per_tree[k].insert(i, (pin, onet, at));
         landed[k].push((i, at));
+    }
+    // The sinks where the placement left them: the cells around the clock cells move.
+    for (k, m) in e.made.iter().enumerate() {
+        for (i, v) in m.built.nodes.iter().enumerate() {
+            let NodeKind::Sink(s) = v.kind else { continue };
+            let Some(&(Obj::Pin(p), _)) = m.objs.get(s as usize) else {
+                continue;
+            };
+            let Some((master, pin, inst)) = super::build::master_pin(d, p) else {
+                continue;
+            };
+            let origin = Point {
+                x: *d.insts.x.get(inst.raw()),
+                y: *d.insts.y.get(inst.raw()),
+            };
+            if let Some(at) = master.pin_point(pin, origin, *d.insts.orient.get(inst.raw())) {
+                landed[k].push((i, at));
+            }
+        }
     }
     let mut built_trees = Vec::with_capacity(e.made.len());
     for (k, m) in e.made.iter().enumerate() {

@@ -18,7 +18,9 @@
 //!   ([`DelayModel::stage_wire`], FLUTE \[@flute08\] through `sc-steiner`), the wire the timer and
 //!   the router make of the net; the planned topology and its detours are not built.
 
+use sc_buffer::{StageDetail, StageSink};
 use sc_core::geom::Point;
+use sc_core::id::LibCellId;
 use sc_steiner::{Lut, SteinerKnobs};
 
 /// The wire of the clock nets: resistance and capacitance per database unit.
@@ -60,8 +62,12 @@ impl WireRc {
 pub struct CellModel {
     /// The name, for messages.
     pub name: String,
-    /// The input capacitance in fF.
+    /// The input capacitance in fF, the larger of the two edges.
     pub in_cap_ff: f64,
+    /// The library cell and input pin, as `sc_buffer::StageSink::pin`: a model that times stages
+    /// reads the capacitance per edge and the thresholds of the input of the cell there; `None`
+    /// for a cell with no library pin (`in_cap_ff` on both edges).
+    pub in_pin: Option<(LibCellId, u16)>,
     /// The delay at zero load in ps.
     pub d0_ps: f64,
     /// The delay per fF of load, in kOhm.
@@ -120,6 +126,33 @@ pub trait DelayModel: Sync {
         let _ = (driver, leaves);
         None
     }
+    /// The times of one built stage per edge (index 0 rise, 1 fall), as the timer has them:
+    /// `drive` at `at` (the input pin of a buffer, the root pin) with the input slews
+    /// `in_slew_ps` driving `leaves` (the place, load and library pin of each). The
+    /// delay of the driver, its output slew and per leaf the wire delay and the slew there.
+    /// `None` for a model that times the planned wire by its Elmore delay ([`crate::node_times`]
+    /// then does); a failed calculation gives NaN values.
+    fn stage(
+        &self,
+        drive: Drive,
+        at: Point,
+        leaves: &[StageSink],
+        in_slew_ps: [f64; 2],
+    ) -> Option<StageDetail> {
+        let _ = (drive, at, leaves, in_slew_ps);
+        None
+    }
+}
+
+/// The driver of a stage for [`DelayModel::stage`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Drive {
+    /// A buffer of the cell with this index.
+    Cell(usize),
+    /// The root pin, driven by what the model names by this handle ([`crate::Built::root_drive`]),
+    /// a gate of the tree above; `None` is an ideal driver: no delay, the slew of the root at
+    /// the pin and no resistance (a clock port without a driving cell).
+    Root(Option<u32>),
 }
 
 /// The characterised straight-line model.
@@ -387,6 +420,7 @@ mod tests {
             cells: vec![CellModel {
                 name: String::new(),
                 in_cap_ff: 1.0,
+                in_pin: None,
                 d0_ps: 0.0,
                 r_kohm: 0.0,
                 s0_ps: 0.0,

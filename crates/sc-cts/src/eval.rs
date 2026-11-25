@@ -10,10 +10,19 @@
 //! plus the slew of the wire ([`DelayModel::wire_slew`]); the root stage has the slew of the root
 //! pin ([`Built::root_slew_ps`]). A buffer's delay and output slew are read at the slew at its
 //! input ([`DelayModel::delay_at`]), so the slews pass down the tree stage by stage.
+//!
+//! A model that times stages as the timer does ([`DelayModel::stage`]) replaces all of this per
+//! stage: the pins of the stage leaves at their points, the driver (a buffer, or the driver of
+//! the root pin, [`Built::root_drive`], whose delay then counts in every latency), and per edge
+//! the input slew at the driver; the arrival of a leaf is the arrival at the driver's input
+//! plus the driver's delay and the wire delay to the leaf, on each edge, and its slew the one
+//! the stage gives there. The planned topology is then not timed: a point of it has the time
+//! and slew of its driver's output.
 
 use crate::build::{Built, NodeKind, Sink};
 use crate::dme::NONE;
-use crate::model::DelayModel;
+use crate::model::{DelayModel, Drive};
+use sc_buffer::StageSink;
 
 /// The figures of a built tree under the model.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -62,6 +71,10 @@ pub struct NodeTimes {
     pub load: Vec<f64>,
     /// The capacitance a node shows to its parent, in fF.
     pub up: Vec<f64>,
+    /// The arrival in ps on the falling edge (the rising one for a model without edges).
+    pub fall: Vec<f64>,
+    /// The slew in ps at the node on the falling edge.
+    pub fall_slew: Vec<f64>,
 }
 
 /// The times of every node of `b` with its `sinks` under `m` (one pass down, one up).
@@ -98,6 +111,9 @@ pub fn node_times(b: &Built, sinks: &[Sink], m: &dyn DelayModel) -> NodeTimes {
         if matches!(b.nodes[i].kind, NodeKind::Buffer(_) | NodeKind::Sink(_)) {
             leaves[drv[i]].push(i);
         }
+    }
+    if let Some(t) = timed(b, sinks, m, &up, &drv, &leaves) {
+        return t;
     }
     for (d, ls) in leaves.iter().enumerate() {
         if !matches!(b.nodes[d].kind, NodeKind::Buffer(_)) || ls.is_empty() {
@@ -147,11 +163,120 @@ pub fn node_times(b: &Built, sinks: &[Sink], m: &dyn DelayModel) -> NodeTimes {
         }
     }
     NodeTimes {
+        fall: arr.clone(),
+        fall_slew: slew.clone(),
         arrival: arr,
         slew,
         load,
         up,
     }
+}
+
+/// The times of `b` under a model that times its stages ([`DelayModel::stage`]); `None` for a
+/// model that does not. `up` is the capacitance of each node toward its parent, `drv` the
+/// driver of each node's stage and `leaves` the stage leaves of each driver, in node order.
+///
+/// The stages are timed by depth (the root's first, then those of the buffers it drives, and
+/// so on), the stages of one depth in parallel, each from the slews its driver's stage left at
+/// its input; the results are placed in node order. Memory: the details of one depth.
+fn timed(
+    b: &Built,
+    sinks: &[Sink],
+    m: &dyn DelayModel,
+    up: &[f64],
+    drv: &[usize],
+    leaves: &[Vec<usize>],
+) -> Option<NodeTimes> {
+    let n = b.nodes.len();
+    let mut arr = [vec![0.0; n], vec![0.0; n]];
+    let mut slew = [vec![0.0; n], vec![0.0; n]];
+    let mut load = vec![0.0; n];
+    // The time and slew at each driver's output, for the points of its stage.
+    let mut out = [vec![0.0; n], vec![0.0; n]];
+    let mut out_slew = [vec![0.0; n], vec![0.0; n]];
+    // The depth of each driver's stage; parents come before children.
+    let mut depth = vec![0usize; n];
+    let mut by_depth: Vec<Vec<usize>> = Vec::new();
+    for d in 0..n {
+        match b.nodes[d].kind {
+            NodeKind::Root => {}
+            NodeKind::Buffer(_) => depth[d] = depth[drv[d]] + 1,
+            NodeKind::Steiner | NodeKind::Sink(_) => continue,
+        }
+        if leaves[d].is_empty() {
+            continue;
+        }
+        if by_depth.len() <= depth[d] {
+            by_depth.resize(depth[d] + 1, Vec::new());
+        }
+        by_depth[depth[d]].push(d);
+    }
+    for (e, s) in [b.root_slew_ps, b.root_fall_slew_ps]
+        .into_iter()
+        .enumerate()
+    {
+        slew[e][0] = s;
+    }
+    let pins_of = |d: usize| -> Vec<StageSink> {
+        leaves[d]
+            .iter()
+            .map(|&j| {
+                let pin = match b.nodes[j].kind {
+                    NodeKind::Sink(s) => sinks.get(s as usize).and_then(|k| k.pin),
+                    NodeKind::Buffer(c) => m.cells()[usize::from(c)].in_pin,
+                    NodeKind::Root | NodeKind::Steiner => None,
+                };
+                StageSink {
+                    at: b.nodes[j].at,
+                    cap_ff: up[j],
+                    pin,
+                }
+            })
+            .collect()
+    };
+    for ds in &by_depth {
+        let got = sc_kernel::map_range(ds.len(), |q| {
+            let d = ds[q];
+            let drive = match b.nodes[d].kind {
+                NodeKind::Buffer(c) => Drive::Cell(usize::from(c)),
+                _ => Drive::Root(b.root_drive),
+            };
+            m.stage(drive, b.nodes[d].at, &pins_of(d), [slew[0][d], slew[1][d]])
+        });
+        for (&d, t) in ds.iter().zip(got) {
+            let t = t?;
+            load[d] = t.load_ff[0];
+            for e in 0..2 {
+                out[e][d] = arr[e][d] + t.delay_ps[e];
+                out_slew[e][d] = t.out_slew_ps[e];
+                for (k, &j) in leaves[d].iter().enumerate() {
+                    let w = t.sink[e].get(k);
+                    arr[e][j] = out[e][d] + w.map_or(f64::NAN, |w| w.delay_ps);
+                    slew[e][j] = w.map_or(f64::NAN, |w| w.slew_ps);
+                }
+            }
+        }
+    }
+    // A point of the planned topology has its driver's output time and slew.
+    for d in 1..n {
+        if matches!(b.nodes[d].kind, NodeKind::Steiner) {
+            let p = drv[d];
+            for e in 0..2 {
+                arr[e][d] = out[e][p];
+                slew[e][d] = out_slew[e][p];
+            }
+        }
+    }
+    let [rise, fall] = arr;
+    let [rise_slew, fall_slew] = slew;
+    Some(NodeTimes {
+        arrival: rise,
+        slew: rise_slew,
+        load,
+        up: up.to_vec(),
+        fall,
+        fall_slew,
+    })
 }
 
 /// Evaluates `b` for its `sinks` under `m`, with slew limit `max_slew_ps`.
@@ -177,8 +302,9 @@ pub fn evaluate(b: &Built, sinks: &[Sink], m: &dyn DelayModel, max_slew_ps: f64)
             }
         }
         if v.parent != NONE && matches!(v.kind, NodeKind::Buffer(_) | NodeKind::Sink(_)) {
-            ev.worst_slew_ps = ev.worst_slew_ps.max(t.slew[i]);
-            if t.slew[i] > max_slew_ps {
+            let s = t.slew[i].max(t.fall_slew[i]);
+            ev.worst_slew_ps = ev.worst_slew_ps.max(s);
+            if s > max_slew_ps {
                 ev.slew_over += 1;
             }
         }

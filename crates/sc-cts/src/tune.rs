@@ -22,7 +22,7 @@ use sc_kernel::Job;
 
 use crate::build::{Built, BuiltNode, NodeKind, Sink, Stage};
 use crate::dme::{NO_CELL, NONE, Node};
-use crate::eval::node_times;
+use crate::eval::{NodeTimes, node_times};
 use crate::geom::{Trr, manhattan};
 use crate::level::{pad_chain, plan_pad, stage_reach};
 use crate::merge::Side;
@@ -56,8 +56,7 @@ pub struct TuneOut {
 /// that arrives early is made up below its gate (the tree there takes the difference as its
 /// floor), so the earliest is that of the other sinks; it is that of the gate inputs only in a
 /// tree of gate inputs alone.
-fn latencies(b: &Built, sinks: &[Sink], corr: &[f64], m: &dyn DelayModel) -> (Vec<f64>, f64, f64) {
-    let t = node_times(b, sinks, m);
+fn latencies(b: &Built, sinks: &[Sink], corr: &[f64], t: &NodeTimes) -> (Vec<f64>, f64, f64) {
     let mut lat = vec![f64::NAN; sinks.len()];
     for (i, v) in b.nodes.iter().enumerate() {
         if let NodeKind::Sink(s) = v.kind {
@@ -128,7 +127,8 @@ pub fn tune_to(
     job: &Job,
 ) -> Result<TuneOut, Diagnostic> {
     let reach = stage_reach(m, lim);
-    let (_, lo, hi) = latencies(b, sinks, corr, m);
+    let mut t = node_times(b, sinks, m);
+    let (_, lo, hi) = latencies(b, sinks, corr, &t);
     let out = TuneOut {
         skew_before_ps: spread(lo, hi, floor),
         skew_after_ps: spread(lo, hi, floor),
@@ -144,8 +144,7 @@ pub fn tune_to(
         if cur.skew_after_ps <= TUNE_TOL_PS || b.nodes.len() < 2 {
             break;
         }
-        let t = node_times(b, sinks, m);
-        let (lat, _, hi) = latencies(b, sinks, corr, m);
+        let (lat, _, hi) = latencies(b, sinks, corr, &t);
         let hi = hi.max(floor);
         let n = b.nodes.len();
         // Slow-down slack of every node: the least of the sinks below it.
@@ -204,11 +203,11 @@ pub fn tune_to(
         let plans = sc_kernel::try_map(&todo, |_, &(i, d)| {
             let v = point_node(&nodes[i], sinks, &t.load, &t.slew, i);
             let target = v.above(m).0.tmax + d;
-            // The stem runs up the wire toward the node above. Under the root there is none:
-            // the root stage is the driver's (a gate's delay at its load is not the tree's), so
-            // its wire keeps its length, and a delay stage there stands at the point it pads.
-            // Under a buffer it may run on past it, and the buffer's stage takes the longer
-            // wire.
+            // The stem runs up the wire toward the node above. Under the root there is none: the
+            // root's wire keeps its length (a stem away from the root pin, which loads the
+            // gate there, measured worse; see the design page), and a delay stage there stands
+            // at the point it pads. Under a buffer it may run on past it, and the buffer's stage
+            // takes the longer wire.
             let (toward, budget) = match toward_of(nodes, i) {
                 _ if drv[i] == 0 => (nodes[i].at, 0),
                 Some(q) => (q, manhattan(nodes[i].at, q).min(reach)),
@@ -246,7 +245,8 @@ pub fn tune_to(
             }
         }
         stuck = moved;
-        let (_, lo, hi) = latencies(b, sinks, corr, m);
+        t = node_times(b, sinks, m);
+        let (_, lo, hi) = latencies(b, sinks, corr, &t);
         let skew = spread(lo, hi, floor);
         cur.skew_after_ps = skew;
         cur.rounds += 1;

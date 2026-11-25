@@ -11,17 +11,17 @@
 //! The trees of one depth are tuned in parallel, one task per tree; the result is the same at
 //! any thread count.
 //!
-//! After the commit each buffer of a tree is moved to the point where it landed (`snap`), so
-//! the model figures of the build are those of the legal places.
+//! After the commit each buffer of a tree, and each sink the placement moved, is put at the
+//! point where it landed (`snap`), so the model figures of the build are those of the legal
+//! places.
 
 use std::collections::BTreeMap;
 
 use sc_api::diag::Diagnostic;
 use sc_ctree::{Adopted, Obj, Role};
-use sc_cts::{BuildLimits, NodeKind, evaluate, node_times, tune_to};
+use sc_cts::{BuildLimits, DelayModel, NodeKind, evaluate, node_times, tune_to};
 use sc_kernel::Job;
 
-use super::build::Cells;
 use super::commit::{Made, below_change};
 
 /// Per tree of `made`: the tree above it and the index of its gate input there.
@@ -47,8 +47,8 @@ fn parents(a: &Adopted, made: &[Made]) -> Vec<Option<(usize, usize)>> {
 
 /// The latency of each sink of `x` under the model (with its offset), NaN for a sink not
 /// reached.
-fn latencies(x: &Made, cells: &Cells) -> Vec<f64> {
-    let t = node_times(&x.built, &x.sinks, &cells.model);
+fn latencies(x: &Made, model: &dyn DelayModel) -> Vec<f64> {
+    let t = node_times(&x.built, &x.sinks, model);
     let mut lat = vec![f64::NAN; x.sinks.len()];
     for (i, v) in x.built.nodes.iter().enumerate() {
         if let NodeKind::Sink(s) = v.kind {
@@ -61,12 +61,12 @@ fn latencies(x: &Made, cells: &Cells) -> Vec<f64> {
 
 /// Per sink of `x`, the change of the latency below a gate input at the slew the input gets
 /// under the model, against its offset ([`below_change`]); 0 for any other sink.
-fn corrections(x: &Made, cells: &Cells) -> Vec<f64> {
+fn corrections(x: &Made, model: &dyn DelayModel) -> Vec<f64> {
     let mut corr = vec![0.0; x.sinks.len()];
     if x.curves.iter().all(Vec::is_empty) {
         return corr;
     }
-    let t = node_times(&x.built, &x.sinks, &cells.model);
+    let t = node_times(&x.built, &x.sinks, model);
     for (i, v) in x.built.nodes.iter().enumerate() {
         if let NodeKind::Sink(s) = v.kind
             && let Some(c) = x.curves.get(s as usize)
@@ -78,9 +78,9 @@ fn corrections(x: &Made, cells: &Cells) -> Vec<f64> {
 }
 
 /// The latency of each sink of `x` with the corrections of its gate inputs and `extra`.
-fn corrected(x: &Made, extra: &[f64], cells: &Cells) -> Vec<f64> {
-    let corr = corrections(x, cells);
-    latencies(x, cells)
+fn corrected(x: &Made, extra: &[f64], model: &dyn DelayModel) -> Vec<f64> {
+    let corr = corrections(x, model);
+    latencies(x, model)
         .into_iter()
         .zip(corr)
         .zip(extra)
@@ -107,7 +107,7 @@ fn latest(v: &[f64]) -> f64 {
 pub(super) fn balance(
     a: &Adopted,
     made: &[Made],
-    cells: &Cells,
+    model: &dyn DelayModel,
     lim: &BuildLimits,
     job: &Job,
 ) -> Result<Vec<Made>, Diagnostic> {
@@ -132,7 +132,7 @@ pub(super) fn balance(
     let mut later: Vec<Vec<f64>> = made.iter().map(|x| vec![0.0; x.sinks.len()]).collect();
     let tune_one = |x: &Made, extra: &[f64], floor: f64| -> Result<Made, Diagnostic> {
         let mut b = x.built.clone();
-        let corr: Vec<f64> = corrections(x, cells)
+        let corr: Vec<f64> = corrections(x, model)
             .into_iter()
             .zip(extra)
             .map(|(c, e)| c + e)
@@ -142,12 +142,12 @@ pub(super) fn balance(
             &x.sinks,
             &corr,
             floor,
-            &cells.model,
+            model,
             lim,
             sc_cts::tune::MODEL_ROUNDS,
             job,
         )?;
-        let ev = evaluate(&b, &x.sinks, &cells.model, lim.max_slew_ps);
+        let ev = evaluate(&b, &x.sinks, model, lim.max_slew_ps);
         Ok(Made {
             tree: x.tree,
             built: b,
@@ -168,7 +168,7 @@ pub(super) fn balance(
         })?;
         for (&k, t) in ids.iter().zip(tuned) {
             if let Some((pk, s)) = parent[k] {
-                let after = latest(&corrected(&t, &later[k], cells));
+                let after = latest(&corrected(&t, &later[k], model));
                 let before = made[k].ev.max_ps;
                 if after.is_finite() && after > before {
                     later[pk][s] = after - before;
@@ -194,10 +194,10 @@ pub(super) fn balance(
                 let Some(p) = next[pk].as_ref() else {
                     return f64::NEG_INFINITY;
                 };
-                let lp = corrected(p, &later[pk], cells);
+                let lp = corrected(p, &later[pk], model);
                 let early = latest(&lp) - lp[s];
                 if early.is_finite() && early > 0.0 {
-                    latest(&corrected(&first[k], &later[k], cells)) + early
+                    latest(&corrected(&first[k], &later[k], model)) + early
                 } else {
                     f64::NEG_INFINITY
                 }
@@ -218,13 +218,13 @@ pub(super) fn balance(
     Ok(next.into_iter().flatten().collect())
 }
 
-/// The trees of `made` with each buffer at the place where the commit `landed` it, so the
-/// figures of the build are those of the legal places. The wire of a moved node and of its
+/// The trees of `made` with each buffer and sink at the place where the commit `landed` it, so
+/// the figures of the build are those of the legal places. The wire of a moved node and of its
 /// children is the rectilinear distance plus the planned detour.
 pub(super) fn snap(
     made: &mut [Made],
     landed: &super::cmd::Landed,
-    cells: &Cells,
+    model: &dyn DelayModel,
     lim: &BuildLimits,
 ) {
     for (x, l) in made.iter_mut().zip(landed) {
@@ -247,6 +247,6 @@ pub(super) fn snap(
                 v.wire_dbu = sc_cts::geom::manhattan(pa, v.at) + v.detour_dbu;
             }
         }
-        x.ev = evaluate(&x.built, &x.sinks, &cells.model, lim.max_slew_ps);
+        x.ev = evaluate(&x.built, &x.sinks, model, lim.max_slew_ps);
     }
 }

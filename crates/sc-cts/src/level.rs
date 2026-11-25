@@ -173,6 +173,7 @@ fn fix(nodes: &mut [Node], i: u32, at: Point, m: &dyn DelayModel) -> Item {
         sink: Sink {
             at,
             cap_ff: s.cap,
+            pin: None,
             offset_ps: s.tmax,
             direct: false,
         },
@@ -1088,6 +1089,7 @@ impl TreeBuilder for LevelCluster {
                         sink: Sink {
                             at,
                             cap_ff: v.below.cap,
+                            pin: None,
                             offset_ps: v.below.tmax,
                             direct: true,
                         },
@@ -1291,6 +1293,7 @@ impl TreeBuilder for LevelCluster {
                     sink: Sink {
                         at: input.root,
                         cap_ff: 0.0,
+                        pin: None,
                         offset_ps: 0.0,
                         direct: false,
                     },
@@ -1439,6 +1442,7 @@ mod tests {
         CellModel {
             name: String::new(),
             in_cap_ff: 1.0,
+            in_pin: None,
             d0_ps: d0,
             r_kohm: r,
             s0_ps: 0.0,
@@ -1610,6 +1614,7 @@ mod tests {
         let sinks = [Sink {
             at: Point::default(),
             cap_ff: 1.0,
+            pin: None,
             offset_ps: 0.0,
             direct: false,
         }];
@@ -1651,12 +1656,14 @@ mod tests {
             Sink {
                 at: Point::default(),
                 cap_ff: 1.0,
+                pin: None,
                 offset_ps: 0.0,
                 direct: false,
             },
             Sink {
                 at: Point { x: 1_000, y: 0 },
                 cap_ff: 1.0,
+                pin: None,
                 offset_ps: 500.0,
                 direct: true,
             },

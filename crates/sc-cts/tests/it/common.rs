@@ -16,6 +16,7 @@ fn cell(name: &str, in_cap: f64, d0: f64, r: f64, max_cap: f64, area: f64) -> Ce
     CellModel {
         name: name.to_owned(),
         in_cap_ff: in_cap,
+        in_pin: None,
         d0_ps: d0,
         r_kohm: r,
         s0_ps: 20.0,
@@ -45,6 +46,7 @@ pub fn model_130() -> Linear {
     let c = |name: &str, i: f64, d0: f64, r: f64, s0: f64, rs: f64, m: f64| CellModel {
         name: name.to_owned(),
         in_cap_ff: i,
+        in_pin: None,
         d0_ps: d0,
         r_kohm: r,
         s0_ps: s0,
@@ -80,6 +82,7 @@ pub fn sink(x: i32, y: i32, cap: f64) -> Sink {
     Sink {
         at: Point { x, y },
         cap_ff: cap,
+        pin: None,
         offset_ps: 0.0,
         direct: false,
     }

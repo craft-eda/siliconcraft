@@ -168,6 +168,7 @@ fn tabled(steiner: bool) -> sc_cts::Tabled {
     let cell = sc_cts::CellModel {
         name: "b".to_owned(),
         in_cap_ff: 1.0,
+        in_pin: None,
         d0_ps: 0.0,
         r_kohm: 0.0,
         s0_ps: 0.0,
@@ -219,6 +220,8 @@ fn a_stage_is_loaded_with_the_wire_that_is_built() {
         clusters: 1,
         over_limit: 0,
         root_slew_ps: 100.0,
+        root_fall_slew_ps: 100.0,
+        root_drive: None,
         stem_dbu: 0,
     };
     let sinks = [sink(100, 0, 5.0)];
@@ -246,6 +249,8 @@ fn the_input_slew_of_a_buffer_comes_from_the_stage_above() {
         clusters: 1,
         over_limit: 0,
         root_slew_ps: 100.0,
+        root_fall_slew_ps: 100.0,
+        root_drive: None,
         stem_dbu: 0,
     };
     let sinks = [sink(0, 0, 5.0)];
@@ -274,6 +279,8 @@ fn the_tuning_slows_the_early_subtree_by_its_slack() {
         clusters: 2,
         over_limit: 0,
         root_slew_ps: 100.0,
+        root_fall_slew_ps: 100.0,
+        root_drive: None,
         stem_dbu: 0,
     };
     let mut sinks = [sink(110, 0, 5.0), sink(510, 0, 5.0)];
@@ -316,6 +323,8 @@ fn a_stage_of_one_leaf_has_the_width_of_its_buffer_in_wire() {
         clusters: 1,
         over_limit: 0,
         root_slew_ps: 100.0,
+        root_fall_slew_ps: 100.0,
+        root_drive: None,
         stem_dbu: 0,
     };
     let sinks = [sink(0, 0, 5.0)];
@@ -323,4 +332,93 @@ fn a_stage_of_one_leaf_has_the_width_of_its_buffer_in_wire() {
     assert_eq!(evaluate(&b, &sinks, &m, 400.0).latency[0], 160.0);
     m.cells[0].width_dbu = 300;
     assert_eq!(evaluate(&b, &sinks, &m, 400.0).latency[0], 280.0);
+}
+
+/// A model that times stages per edge: a buffer's delay grows with the slew at its input (rise
+/// 100 + s / 10, fall 80 + s / 5), its output slews are 50 and 40 ps, the gate at the root (handle
+/// 7) has 30 and 20 ps and 60 and 70 ps; leaf `k` of a stage is `k + 1` ps down the wire and has
+/// the output slew plus 5 ps.
+struct Edged(sc_cts::Linear);
+
+impl sc_cts::DelayModel for Edged {
+    fn wire(&self) -> WireRc {
+        self.0.wire
+    }
+    fn cells(&self) -> &[sc_cts::CellModel] {
+        &self.0.cells
+    }
+    fn delay(&self, i: usize, load_ff: f64) -> f64 {
+        sc_cts::DelayModel::delay(&self.0, i, load_ff)
+    }
+    fn slew(&self, i: usize, load_ff: f64) -> f64 {
+        sc_cts::DelayModel::slew(&self.0, i, load_ff)
+    }
+    fn wire_slew(&self, elmore_ps: f64) -> f64 {
+        self.0.wire_slew(elmore_ps)
+    }
+    fn stage(
+        &self,
+        drive: sc_cts::model::Drive,
+        _at: Point,
+        leaves: &[sc_buffer::StageSink],
+        in_slew_ps: [f64; 2],
+    ) -> Option<sc_buffer::StageDetail> {
+        let (delay, slew) = match drive {
+            sc_cts::model::Drive::Cell(_) => (
+                [100.0 + in_slew_ps[0] / 10.0, 80.0 + in_slew_ps[1] / 5.0],
+                [50.0, 40.0],
+            ),
+            sc_cts::model::Drive::Root(Some(7)) => ([30.0, 20.0], [60.0, 70.0]),
+            sc_cts::model::Drive::Root(_) => ([0.0; 2], in_slew_ps),
+        };
+        let sink = |e: usize| {
+            (0..leaves.len())
+                .map(|k| sc_buffer::SinkWire {
+                    delay_ps: (k + 1) as f64,
+                    slew_ps: slew[e] + 5.0,
+                })
+                .collect::<Vec<_>>()
+        };
+        Some(sc_buffer::StageDetail {
+            load_ff: [1.0; 2],
+            delay_ps: delay,
+            out_slew_ps: slew,
+            sink: [sink(0), sink(1)],
+        })
+    }
+}
+
+/// With a model that times stages, each edge has its own arrival: the gate at the root counts,
+/// a buffer reads the slew its stage leaf has on that edge, and its sinks add their wire.
+#[test]
+fn a_timed_model_gives_each_edge_its_own_arrival_and_passes_the_slew_down() {
+    let b = sc_cts::Built {
+        nodes: vec![
+            node(NodeKind::Root, sc_cts::dme::NONE, p(0, 0), 0, 0),
+            node(NodeKind::Buffer(0), 0, p(10, 0), 10, 0),
+            node(NodeKind::Sink(0), 1, p(20, 0), 10, 0),
+            node(NodeKind::Sink(1), 1, p(30, 0), 20, 0),
+        ],
+        clusters: 1,
+        over_limit: 0,
+        root_slew_ps: 200.0,
+        root_fall_slew_ps: 100.0,
+        root_drive: Some(7),
+        stem_dbu: 0,
+    };
+    let sinks = [sink(20, 0, 1.0), sink(30, 0, 1.0)];
+    let m = Edged(model(WIRE));
+    let t = sc_cts::node_times(&b, &sinks, &m);
+    // The buffer: the gate (30 / 20) and its wire (1); its input slew 65 / 75.
+    assert_eq!((t.arrival[1], t.fall[1]), (31.0, 21.0));
+    assert_eq!((t.slew[1], t.fall_slew[1]), (65.0, 75.0));
+    // The sinks: the buffer at that slew (106.5 / 95) and wires of 1 and 2 ps.
+    assert_eq!((t.arrival[2], t.fall[2]), (138.5, 117.0));
+    assert_eq!((t.arrival[3], t.fall[3]), (139.5, 118.0));
+    assert_eq!((t.slew[3], t.fall_slew[3]), (55.0, 45.0));
+    // The latencies are those of the rising edge; the slew limit sees the worse edge.
+    let ev = evaluate(&b, &sinks, &m, 70.0);
+    assert_eq!(ev.latency, vec![138.5, 139.5]);
+    assert_eq!(ev.worst_slew_ps, 75.0);
+    assert_eq!(ev.slew_over, 1);
 }

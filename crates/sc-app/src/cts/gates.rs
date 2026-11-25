@@ -7,20 +7,24 @@
 //! The rule is the one the builder applies to its own buffers: the first cell, smallest first,
 //! whose stage keeps the slew and capacitance limits \[@tellez97\], among the cells that can
 //! stand for the gate (`sc_buffer::Sizes`: the same pins, functions and sequential behaviour).
-//! The stage is the timer's estimate of the gate driving its loads at their places, the
-//! pins lumped with the clock wire of a star from the gate to each load. The gates are judged
-//! in parallel, one task per gate, and resized in tree order in the transaction of the build.
+//! The stage is the one of the model of the build (`model.rs`): the gate's arc from its input,
+//! at the slew the tree above gives that input, driving the Steiner tree of its loads at their
+//! places, as the timer times it; a gate the model cannot name takes the timer's lumped
+//! estimate (the pins with the clock wire of a star from the gate, at the transition limit of
+//! its input). The gates are judged in parallel, one task per gate, and resized in tree order
+//! in the transaction of the build.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
-use sc_core::id::{InstId, LibCellId, NetId};
-use sc_ctree::Obj;
-use sc_cts::NodeKind;
+use sc_core::id::{InstId, LibCellId, NetId, PinId};
+use sc_ctree::{Obj, Role};
 use sc_cts::codes::{GATES_DRIVE_TREE, GATES_OVER_SLEW, GATES_SIZED};
 use sc_cts::dme::NONE;
+use sc_cts::model::Drive;
+use sc_cts::{DelayModel as _, NodeKind};
 use sc_db::{LibSet, MasterRef, Txn};
 use sc_opt::ResizePlan;
 use sc_timing::stage::StageSink;
@@ -37,6 +41,12 @@ struct Gate {
     out_pin: u16,
     at: Point,
     loads: Vec<StageSink>,
+    /// The gate input pin on the tree above.
+    input: PinId,
+    /// The slew the tree above gives the input, per edge, under the model.
+    in_slew: [f64; 2],
+    /// The loads with their library pins, without the wire.
+    pins: Vec<StageSink>,
 }
 
 /// What a gate gets: its cell (the same when it keeps the limits), the worst slew of the
@@ -109,12 +119,35 @@ pub(super) fn size(
         )
     };
     let trees = e.a.record.trees();
+    // The tree above each gate input and the slew the model gives that input there.
+    let mut gate_at: BTreeMap<u32, (usize, usize)> = BTreeMap::new();
+    for (k, m) in e.made.iter().enumerate() {
+        for (s, (o, r)) in m.objs.iter().enumerate() {
+            if let (Obj::Pin(p), Role::Gate) = (o, r) {
+                gate_at.insert(p.raw(), (k, s));
+            }
+        }
+    }
+    let mut above: BTreeMap<usize, sc_cts::NodeTimes> = BTreeMap::new();
     let mut gates = Vec::new();
     for (k, m) in e.made.iter().enumerate() {
         let src = &trees[m.tree];
-        if src.meta().parent_gate.is_none() {
+        let Some(g_in) = src.meta().parent_gate else {
             continue;
-        }
+        };
+        let in_slew = gate_at
+            .get(&g_in)
+            .map_or([e.cells.char_slew_ps; 2], |&(pk, s)| {
+                let pm = &e.made[pk];
+                let t = above
+                    .entry(pk)
+                    .or_insert_with(|| sc_cts::node_times(&pm.built, &pm.sinks, e.model));
+                pm.built
+                    .nodes
+                    .iter()
+                    .position(|v| v.kind == NodeKind::Sink(u32::try_from(s).unwrap_or(u32::MAX)))
+                    .map_or([e.cells.char_slew_ps; 2], |i| [t.slew[i], t.fall_slew[i]])
+            });
         let Obj::Pin(out) = src.root() else { continue };
         let Some((master, ix, inst)) = super::build::master_pin(d, out) else {
             continue;
@@ -132,6 +165,7 @@ pub(super) fn size(
         // points.
         let nodes = &m.built.nodes;
         let mut loads = Vec::new();
+        let mut pins = Vec::new();
         let mut wire = 0.0;
         for (i, v) in nodes.iter().enumerate().skip(1) {
             let mut p = v.parent;
@@ -151,12 +185,23 @@ pub(super) fn size(
                     let Some(pt) = place(b, e.cells.ids[c], usize::from(rep.input)) else {
                         continue;
                     };
-                    (pt, e.cells.model.cells[c].in_cap_ff)
+                    let cm = &e.cells.model.cells[c];
+                    pins.push(StageSink {
+                        at: pt,
+                        cap_ff: cm.in_cap_ff,
+                        pin: cm.in_pin,
+                    });
+                    (pt, cm.in_cap_ff)
                 }
                 NodeKind::Sink(s) => {
                     let Some(s) = m.sinks.get(s as usize) else {
                         continue;
                     };
+                    pins.push(StageSink {
+                        at: s.at,
+                        cap_ff: s.cap_ff,
+                        pin: s.pin,
+                    });
                     (s.at, s.cap_ff)
                 }
                 _ => continue,
@@ -183,6 +228,9 @@ pub(super) fn size(
             out_pin: u16::try_from(ix).unwrap_or(u16::MAX),
             at,
             loads,
+            input: PinId::new(g_in),
+            in_slew,
+            pins,
         });
     }
     if gates.is_empty() {
@@ -197,6 +245,13 @@ pub(super) fn size(
     let limit = e.lim.share * e.lim.max_slew_ps;
     let chosen = sc_kernel::try_map(&gates, |_, g| {
         let est = |c: LibCellId| {
+            if let Some(h) = e.model.roots.get(g.input, c)
+                && let Some(d) = e
+                    .model
+                    .stage(Drive::Root(Some(h)), g.at, &g.pins, g.in_slew)
+            {
+                return Ok(d.est().worst_slew_ps);
+            }
             e.timer
                 .driver_stage_estimate(sc_timing::Scenario(0), c, g.out_pin, g.at, &g.loads, true)
                 .map(|s| s.worst_slew_ps)
