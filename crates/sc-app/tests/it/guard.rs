@@ -94,7 +94,7 @@ fn every_mutation_without_the_flag_refuses() {
             }
         }
     }
-    assert!(refused >= 50, "{refused}");
+    assert!(refused >= 49, "{refused}");
     for id in [
         "io.read_upf",
         "design.uniquify",

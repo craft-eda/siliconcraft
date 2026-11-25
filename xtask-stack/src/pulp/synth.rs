@@ -185,11 +185,9 @@ pub(crate) const TREES_LOGICAL: &str = "trees_logical";
 /// wires (`timing.wire = none`) and with the Liberty tables (`timing.delay_calc = correlate`,
 /// [`DRC_KNOBS`]); the count on the trial placement is in the output of `opt.buffer`.
 /// `trees_logical` builds the trees of the mode `Logical` with the same timer knobs.
-const BACK_STEPS: [(&str, &str, &[Buffering]); 17] = [
+const BACK_STEPS: [(&str, &str, &[Buffering]); 15] = [
     ("lower", "synth.lower", ALL),
     ("sweep", "synth.remove_unread", ALL),
-    ("inline", "synth.inline", ALL),
-    ("sweep_flat", "synth.remove_unread", ALL),
     ("opt", "synth.logic_opt", ALL),
     ("clock_gate", "synth.clock_gate", ALL),
     ("constraints", "io.read_sdc", ALL),
@@ -228,14 +226,12 @@ pub(crate) fn back_steps_scan(mode: Buffering, scan: bool) -> Vec<(&'static str,
 
 /// Every step the flow can have, in order: the full buffering flow. A run takes the steps of
 /// [`steps_of`].
-pub(crate) const STEPS: [&str; 20] = [
+pub(crate) const STEPS: [&str; 18] = [
     "load",
     "read",
     "elaborate",
     "lower",
     "sweep",
-    "inline",
-    "sweep_flat",
     "opt",
     "clock_gate",
     "constraints",
@@ -253,14 +249,12 @@ pub(crate) const STEPS: [&str; 20] = [
 
 /// The steps of the flow with buffering off.
 #[cfg(test)]
-const LEGACY_STEPS: [&str; 14] = [
+const LEGACY_STEPS: [&str; 12] = [
     "load",
     "read",
     "elaborate",
     "lower",
     "sweep",
-    "inline",
-    "sweep_flat",
     "opt",
     "clock_gate",
     "constraints",
@@ -932,8 +926,6 @@ fn back_steps_with(
     for (path, command) in list {
         let params = if let Some(p) = super::scan::params(path, &shift_file, enable) {
             p
-        } else if path == "sweep_flat" {
-            serde_json::json!({"flat_only": true})
         } else if command == "io.write_verilog" {
             serde_json::json!({"out": "out/netlist.v", "hierarchy": "stored"})
         } else if command == "opt.logical_trees" {
@@ -2961,6 +2953,10 @@ mod tests {
         );
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the recorded files of every flow generation in one test"
+    )]
     #[test]
     fn the_recorded_sweeps_parse_and_name_their_failure_classes() {
         let base = crate::xtask_dir().join("../bench/results/corpus/pulp");
@@ -3016,9 +3012,17 @@ mod tests {
                     let mut expected = steps_of(mode);
                     // A file from before the remap step has no `remap`, and a file from before
                     // `synth.clock_gate` has no `clock_gate`.
-                    for step in ["sweep", "inline", "sweep_flat", "remap", "clock_gate"] {
+                    for step in ["sweep", "remap", "clock_gate"] {
                         if !steps.contains(&step) {
                             expected.retain(|x| *x != step);
+                        }
+                    }
+                    // A file from before `synth.lower` did the inlining has the steps `inline`
+                    // and `sweep_flat` after `sweep`.
+                    for step in ["inline", "sweep_flat"] {
+                        if steps.contains(&step) {
+                            let at = expected.iter().position(|x| *x == "opt").unwrap();
+                            expected.insert(at, step);
                         }
                     }
                     // A file that ran the second map, for delay, after the copies (the flow no
@@ -3746,9 +3750,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             let v = steps_of(mode);
             let at = |k: &str| v.iter().position(|s| *s == k).unwrap();
             assert_eq!(at("sweep"), at("lower") + 1, "{mode:?}");
-            assert_eq!(at("inline"), at("sweep") + 1, "{mode:?}");
-            assert_eq!(at("sweep_flat"), at("inline") + 1, "{mode:?}");
-            assert_eq!(at("opt"), at("sweep_flat") + 1, "{mode:?}");
+            assert_eq!(at("opt"), at("sweep") + 1, "{mode:?}");
             assert_eq!(at("clock_gate"), at("opt") + 1, "{mode:?}");
             assert_eq!(at("constraints"), at("clock_gate") + 1, "{mode:?}");
             let text = back_steps(Path::new("/c.sdc"), None, mode, false).unwrap();

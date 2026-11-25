@@ -5,7 +5,7 @@ description: How synth.remove_unread finds flops that stay at one constant and f
 
 ## Decision
 
-`synth.remove_unread` runs the register correspondence after the hold step and before the removal of unread nodes, in every module that is no keep boundary, and on the one body after `synth.inline` (the step `sweep_flat`). The knob `synth.seq_sweep` (default on, see "Evidence") switches it, in the pass and in `synth.check`.
+`synth.remove_unread` runs the register correspondence after the hold step and before the removal of unread nodes, on the body that `synth.lower` made: with `hier.mode = flat` the one module, with `shared` every module that is no boundary. The knob `synth.seq_sweep` (default on, see "Evidence") switches it, in the pass and in `synth.check`.
 
 The step is on by default because on every variant and mode measured (see "Evidence") the area falls or holds, `synth.check` proves the record with no dropped relation, and the step costs time and memory as measured in "Evidence" (on the largest runs it is a few percent to a third of the CPU time of the flow).
 
@@ -25,7 +25,7 @@ The design page [Semantics](/design/equivalence-check/semantics/) states the rul
 
 Two-state registers. The Bit IR has no marker for them: the lowering has no initial values, so every flop is free-start here. The equivalence model starts a two-state register of gold at 0 (rule "Free start" and the deviation "Initial value of a register" of the Semantics page) and masks the first `equiv.reset_steps` steps (default 1). A relation can still differ from gold after the masked steps for such a register: with `h <= 1'b1` and `k <= h`, both without a reset and two-state, and `N = 1`, gold has `k(1) = 0` and the netlist with `h` made the constant 1 has `k(1) = 1`. Keeping `h` gives the same difference for the start `h(0) = 1`, which the free start of the kept flop allows, so for two-state gold registers the result is never worse than keeping the flop. With `equiv.reset_steps = 0` the base keeps nothing (enforced and tested).
 
-`synth.seq_sweep` is a knob of the steps `sweep` and `sweep_flat` and of `synth.check`; a step knob in the flow (`knobs = { "synth.seq_sweep" = true }` on one step) switches the pass for that step only, while `--set` replaces it in every step. `synth.check` runs its step whenever the knob is on in the check step.
+`synth.seq_sweep` is a knob of the step `sweep` and of `synth.check`; a step knob in the flow (`knobs = { "synth.seq_sweep" = true }` on one step) switches the pass for that step only, while `--set` replaces it in every step. `synth.check` runs its step whenever the knob is on in the check step.
 
 A case that the pages do not settle is not taken: a latch, a clock gate, a cell output or an instance output is a free source in every step and is never a candidate, and flops on different clock literals or different asynchronous control literals never merge.
 
@@ -88,6 +88,8 @@ Table 2. The same runs with `hier.mode = flat`, off, then on:
 The area falls or holds on every variant and mode run. cvfpu.full flat loses 855 flops: 62 proved constant and 499 merged after the inline, 249 merged per module before it; most of the merged ones are per-lane copies of input pipeline registers that hold their value through a feedback mux, equal only by induction. The step counts (`seq` of the step output, per module run, merged plus constant): cv32e40p 6, ibex.minimal 1, ibex.full 30, cva6 300, cvfpu.full 249, snitch_cluster.minimal 851 (one candidate undecided and dropped); cvfpu.full flat 249 before and 561 after the inline.
 
 `synth.check` passed on every run (`SYN1104` with no dropped relation in any note shown; no `SYN1110`, `SYN1111`, `SYN1112`, `SYN0530` or `CHK` code in any log); cvfpu.full flat: 991 of 991 recorded relations proved. No check verdict `different` and none undecided. The self-checks of the pass (`SYN1103`) passed in every run.
+
+The costs and efficiencies below are runs of the old flow (commit c5372ebcd5), whose steps were `sweep`, `inline` and `sweep_flat`; `sweep_flat` is the run on the one body.
 
 Cost, off then on, wall and CPU seconds of the step on the loaded host (the CPU totals of a whole flow differ between two runs by the load alone, so the step figures are the ones to read): cva6.default per-module `sweep` 23.9 and 25.2 against 56.2 and 59.6, `synth.check` CPU 90 against 98 (flow CPU 298 against 422); snitch_cluster.minimal `sweep` CPU 49 against 113 and `synth.check` CPU 210 against 301 (flow CPU 551 against 736, a third more); cvfpu.full flat `sweep_flat` CPU 4.3 against 27; ibex.full flat `sweep_flat` CPU 5.6 against 95, for 65 flops removed (flow CPU 1315 against 1099, the load differs); the others under 10 s. The step can cost more than the flops it removes are worth in run time on a design with few relations. Peak resident set of a step: +0 to +5 % (snitch_cluster.minimal 1229 against 1296 MiB in `synth.check`, ibex.full flat `sweep_flat` 591 against 735 MiB).
 

@@ -22,7 +22,7 @@
 //! also registers without a reset and equal registers. The hold pass stays for what this one
 //! does not do: the facts that cross module boundaries (a constant port of an instance that
 //! every parent ties, the reset facts that give the value a register starts at) and runs first.
-//! After `synth.inline` the body is one module, so this pass sees every instance in its own
+//! After `synth.lower` the body is one module, so this pass sees every instance in its own
 //! context.
 //!
 //! Soundness: nothing is applied without the base and a round of the induction that proved the

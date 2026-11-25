@@ -1,4 +1,4 @@
-//! The Bit IR of one module with every instance copied into it: the flat view of `synth.inline`
+//! The Bit IR of one module with every instance copied into it: the flat view of `synth.lower`
 //! and the measurement of `bench footprint`.
 //!
 //! The copy is the flat netlist of the module: one node per node of each occurrence, one
@@ -1745,7 +1745,7 @@ impl<'a> FlatPlan<'a> {
                 }
                 WireMember::InstPin { .. } => String::new(),
             };
-            ir.add_wire(BModuleId::new(0), &name, &members)?;
+            ir.add_wire_apart(BModuleId::new(0), &name, &members)?;
         }
         Ok(())
     }

@@ -820,7 +820,7 @@ fn run_round(
     }
     top.record("job_count", list.len());
     let shared: &BitIr = ir;
-    // The scope trees of the modules (the flat body of `synth.inline` has one): the origin of
+    // The scope trees of the modules (the flat body of `synth.lower` has one): the origin of
     // a result that several scopes share is their common parent.
     let trees = shared.scope_trees();
     let scopes_of = |m: BModuleId| {

@@ -251,7 +251,7 @@ command = "synth.logic_opt"
             seed: ctx.env.rng(TaskKey(0)).next_u64(),
             reuse: knobs.reuse,
         };
-        // A module that received a copy of `synth.inline` (it has a scope tree: the top with
+        // A module that received a copy of `synth.lower` (it has a scope tree: the top with
         // every instance copied into it, or a parent content with the instances of the
         // boundaries still in it) is one big job, so the window planner cuts it whatever
         // `logic_opt.windows` says: a job that is refused would keep its logic with nothing to

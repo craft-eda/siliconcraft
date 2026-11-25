@@ -723,7 +723,7 @@ fn a_fixed_cell_whose_pins_do_not_fit_its_inputs_is_refused() {
 // ---- the partial copy ----
 
 /// `ir` with the bodies of `parents` replaced by their partial copy that keeps the instances of
-/// `stop`, and the modules nothing names retired: what `synth.inline` does in shared mode.
+/// `stop`, and the modules nothing names retired: what `synth.lower` does in shared mode.
 fn partial_copy(ir: &BitIr, top: BModuleId, parents: &[BModuleId], stop: &[BModuleId]) -> BitIr {
     use crate::flat::{FlatPlan, Serial};
     let parts: Vec<(BModuleId, BitIr)> = parents

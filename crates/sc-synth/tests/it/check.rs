@@ -2127,7 +2127,7 @@ fn flat_check_of_a_netlist_with_instances_is_syn1117_naming_the_count() {
         [(
             "SYN1117".to_owned(),
             "synth.check: hier.mode = flat compares one module, but the netlist has 2 modules: \
-             run `synth.inline` before the check"
+             lower the design with `hier.mode = flat` before the check"
                 .to_owned()
         )]
     );

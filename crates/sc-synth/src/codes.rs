@@ -373,8 +373,8 @@ pub const SYN0922: Code = Code::note("SYN0922");
 /// An arithmetic region lost the roles of operand bits that nothing reads.
 pub const SYN0923: Code = Code::note("SYN0923");
 
-/// The design has no Bit IR to inline.
-pub const SYN1001: Code = Code::error("SYN1001");
+// `SYN1001` (the design has no Bit IR to inline) is retired and never reused: `synth.lower`
+// makes the Bit IR it inlines.
 /// The design has no single top module to inline into.
 pub const SYN1002: Code = Code::error("SYN1002");
 /// A kept module is instantiated below the top.
@@ -430,7 +430,7 @@ pub const SYN1115: Code = Code::error("SYN1115");
 pub const SYN1116: Code = Code::error("SYN1116");
 /// The netlist under `hier.mode = flat` has more than one module at the check.
 pub const SYN1117: Code = Code::error("SYN1117");
-/// `synth.inline` copied in one `hier.mode` and the check runs in the other.
+/// `synth.lower` copied in one `hier.mode` and the check runs in the other.
 pub const SYN1118: Code = Code::error("SYN1118");
 /// Register bits that share new clock gates by their enable.
 pub const SYN1201: Code = Code::note("SYN1201");
@@ -1351,34 +1351,29 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A pass removed the node of an operand bit or of the carry-in of an arithmetic region because nothing reads it: only outputs that nothing reads needed it, as the top bits of a product wider than the bits the design keeps. The region stays an adder of the operand bits left and loses the roles of those bits. The message names the region and the number of roles. Severity: note.",
     },
     CodeInfo {
-        code: SYN1001,
-        summary: "the design has no Bit IR to inline",
-        explanation: "`synth.inline` reads the Bit IR of the design, and the design holds none. Run `synth.lower` first. The design is as it was. Severity: error.",
-    },
-    CodeInfo {
         code: SYN1002,
         summary: "the design has no single top module to inline into",
-        explanation: "`synth.inline` copies every instance into the one top module of the design (`synth.elaborate` records the tops). The design has none or several, so there is no one body to make. The message gives the number of tops. The design is as it was. Severity: error.",
+        explanation: "`synth.lower` copies every instance into the one top module of the design (`synth.elaborate` records the tops). The design has none or several, so there is no one body to make. The message gives the number of tops and names the `top` parameter of `synth.elaborate`. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1003,
         summary: "a kept module is instantiated below the top",
-        explanation: "`synth.inline` does not cross a keep boundary (`design.block`) and cannot leave a kept module as an instance, so it refuses the design. The message names the module. Remove the boundary, or use `hier.mode = shared`. The design is as it was. Severity: error.",
+        explanation: "`synth.lower` does not cross a keep boundary (`design.block`) and cannot leave a kept module as an instance, so it refuses the design. The message names the module. Remove the boundary, or use `hier.mode = shared`. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1004,
         summary: "a module of the tree has a tri-state port",
-        explanation: "The copy of `synth.inline` has no tri-state ports: a tri-state port of the top or of a module below it would be dropped with its driver. The message names the module and the port. The design is as it was. Severity: error.",
+        explanation: "The copy of `synth.lower` has no tri-state ports: a tri-state port of the top or of a module below it would be dropped with its driver. The message names the module and the port. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1005,
         summary: "pin counts do not match in an inlined instance or cell",
-        explanation: "An instance has other input pins than the input ports of its module, or a signal reads an output pin that its instance or cell does not have. The copy would bind the missing pin to a constant, so `synth.inline` refuses. The message names the instance, the module and the counts. The design is as it was. Severity: error.",
+        explanation: "An instance has other input pins than the input ports of its module, or a signal reads an output pin that its instance or cell does not have. The copy would bind the missing pin to a constant, so `synth.lower` refuses. The message names the instance, the module and the counts. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1006,
         summary: "an inlined signal has no binding",
-        explanation: "An input node that no port of its module binds, or a node that the copy has not made when a reader needs it. The copy would read it as the constant 0, so `synth.inline` refuses. The message names the module and the node. The design is as it was. Severity: error.",
+        explanation: "An input node that no port of its module binds, or a node that the copy has not made when a reader needs it. The copy would read it as the constant 0, so `synth.lower` refuses. The message names the module and the node. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1007,
@@ -1388,7 +1383,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1008,
         summary: "a cell has no outputs",
-        explanation: "A cell of a module of the tree has no output nodes. `synth.inline` refuses it. The message names the cell and the module. The design is as it was. Severity: error.",
+        explanation: "A cell of a module of the tree has no output nodes. `synth.lower` refuses it. The message names the cell and the module. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1009,
@@ -1488,12 +1483,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1117,
         summary: "the netlist under flat synthesis has more than one module at the check",
-        explanation: "With `hier.mode = flat` `synth.check` copies the golden side into one module and compares it with the netlist. The netlist still has several modules (the flow has no `synth.inline` step before the check), so the modules cannot be paired and the comparison would report lost registers. The message names the module count. Run `synth.inline` before the check. Severity: error.",
+        explanation: "With `hier.mode = flat` `synth.check` copies the golden side into one module and compares it with the netlist. The netlist still has several modules (the netlist was not made from one module), so the modules cannot be paired and the comparison would report lost registers. The message names the module count. Lower the design with `hier.mode = flat` (`synth.lower`) before the check. Severity: error.",
     },
     CodeInfo {
         code: SYN1118,
-        summary: "the copy that synth.inline made is not the one of hier.mode",
-        explanation: "`synth.inline` records in the design what it copied: every instance into the top (`hier.mode = flat`) or every instance but those of the boundaries (`shared`). `synth.check` and the golden side of `synth.remove_unread` make the same copy of the frozen Word IR from that record. Here the record names the other mode than `hier.mode` has now, so the two sides would not be the same circuit. The message names both. Set `hier.mode` as it was for `synth.inline`, or run `synth.lower` and the flow again. Severity: error.",
+        summary: "the copy that synth.lower made is not the one of hier.mode",
+        explanation: "`synth.lower` records in the design what it copied: every instance into the top (`hier.mode = flat`) or every instance but those of the boundaries (`shared`). `synth.check` and the golden side of `synth.remove_unread` make the same copy of the frozen Word IR from that record. Here the record names the other mode than `hier.mode` has now, so the two sides would not be the same circuit. The message names both. Set `hier.mode` as it was for `synth.lower`, or run `synth.lower` and the flow again. Severity: error.",
     },
     CodeInfo {
         code: SYN1201,

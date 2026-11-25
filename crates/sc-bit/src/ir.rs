@@ -3311,9 +3311,35 @@ impl BitIr {
         name: &str,
         members: &[WireMember],
     ) -> Result<u32, Diagnostic> {
+        self.add_wire_with(m, name, members, true)
+    }
+
+    /// [`add_wire`](Self::add_wire) for a body that is built apart from the modules its instances
+    /// call (the part of a flat copy): the `inout` port of the callee of an instance pin is a row
+    /// of the Bit IR the part is spliced into, so it is not checked here; the verifier checks it
+    /// (`BIT0116`) after the splice.
+    ///
+    /// # Errors
+    /// As [`add_wire`](Self::add_wire), except for the port of an instance pin.
+    pub(crate) fn add_wire_apart(
+        &mut self,
+        m: BModuleId,
+        name: &str,
+        members: &[WireMember],
+    ) -> Result<u32, Diagnostic> {
+        self.add_wire_with(m, name, members, false)
+    }
+
+    fn add_wire_with(
+        &mut self,
+        m: BModuleId,
+        name: &str,
+        members: &[WireMember],
+        callee_ports: bool,
+    ) -> Result<u32, Diagnostic> {
         self.check_module(m)?;
         for mem in members {
-            self.check_member(m, *mem)?;
+            self.check_member(m, *mem, callee_ports)?;
         }
         let name = self.intern(name);
         let start = self.wires.kind.len();
@@ -3336,7 +3362,12 @@ impl BitIr {
         Ok(u32::try_from(r.wires.len() - 1).unwrap_or(0))
     }
 
-    fn check_member(&self, m: BModuleId, mem: WireMember) -> Result<(), Diagnostic> {
+    fn check_member(
+        &self,
+        m: BModuleId,
+        mem: WireMember,
+        callee_ports: bool,
+    ) -> Result<(), Diagnostic> {
         let bad = |what: String| Diagnostic::new(BIT0116, what);
         let live_cell = |c: CellId| {
             c.raw() < self.cells.alive.len()
@@ -3371,9 +3402,10 @@ impl BitIr {
                     return Err(bad(format!("{inst} is not a live instance of {m}")));
                 }
                 let callee = *self.insts.callee.get(inst.raw());
-                let ok = port.raw() < self.ports.dir.len()
-                    && *self.ports.module.get(port.raw()) == callee
-                    && *self.ports.dir.get(port.raw()) == BitPortDir::Inout;
+                let ok = !callee_ports
+                    || port.raw() < self.ports.dir.len()
+                        && *self.ports.module.get(port.raw()) == callee
+                        && *self.ports.dir.get(port.raw()) == BitPortDir::Inout;
                 if !ok {
                     return Err(bad(format!(
                         "{port} is not an inout port of the callee of {inst}"

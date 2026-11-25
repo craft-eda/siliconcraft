@@ -25,7 +25,7 @@ pub static TOPS: ExtensionDef = ExtensionDef {
         SectionDoc {
             name: "tops.copied",
             kind: ElemKind::U32,
-            doc: "What `synth.inline` copied: no row when it did not run since the lowering, else one row, 1 for `hier.mode = flat` (every instance into the top) and 2 for `shared` (every instance but those of the boundaries). `synth.check` and the golden side read it to make the same copy.",
+            doc: "What `synth.lower` copied: one row (no row in a design that holds none), 1 for `hier.mode = flat` (every instance into the top) and 2 for `shared` (every instance but those of the boundaries). `synth.check` and the golden side read it to make the same copy.",
         },
         SectionDoc {
             name: "tops.module",
@@ -44,7 +44,7 @@ pub struct Tops {
     copied: Column<u32>,
 }
 
-/// What `synth.inline` copied (see [`Tops::copied`]).
+/// What `synth.lower` copied (see [`Tops::copied`]).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum CopyMode {
     /// `hier.mode = flat`: every instance into the top.
@@ -83,7 +83,7 @@ impl Tops {
         s
     }
 
-    /// `self` with the record that `synth.inline` copied in `mode`.
+    /// `self` with the record that `synth.lower` copied in `mode`.
     #[must_use]
     pub fn with_copied(&self, mode: CopyMode) -> Tops {
         let mut s = self.clone();
@@ -95,7 +95,7 @@ impl Tops {
         s
     }
 
-    /// What `synth.inline` copied since the lowering, `None` when it did not run.
+    /// What `synth.lower` copied, `None` when no record is held.
     #[must_use]
     pub fn copied(&self) -> Option<CopyMode> {
         match self.copied.iter().next() {

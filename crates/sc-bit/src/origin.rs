@@ -1,7 +1,7 @@
 //! Origins: the RTL scope a node, cell or instance comes from.
 //!
 //! An origin is a row of a scope tree: in a top body a row of the instance tree of the `hier`
-//! record (depth first; the flat body of `synth.inline` numbers its occurrences the same way and
+//! record (depth first; the flat body of `synth.lower` numbers its occurrences the same way and
 //! stores the tree with the module), in a stamp body a scope relative to the module. The Bit IR stores the number only
 //! (and the scope count of each module, `BitIr::module_scopes`); the tree comes from the
 //! caller as a [`ScopeTree`]. [`pick_origin`] is the one rule that gives a new row its origin

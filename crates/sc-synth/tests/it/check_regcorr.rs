@@ -106,8 +106,8 @@ fn inputs(steps: u32) -> HoldInputs {
     }
 }
 
-/// The netlist after `stages` runs of the register correspondence and the removal (`sweep` and
-/// `sweep_flat` are two runs), the relations proved and the record of the runs.
+/// The netlist after `stages` runs of the register correspondence and the removal (each stage is one
+/// run of `synth.remove_unread`), the relations proved and the record of the runs.
 fn mapped(ir: &WordIr, stages: usize, steps: u32) -> (Db, u32, SeqRelations) {
     mapped_with(ir, stages, &inputs(steps))
 }
@@ -212,7 +212,7 @@ fn codes(e: &[Diagnostic]) -> Vec<String> {
 #[test]
 fn registers_that_two_runs_of_the_pass_removed_are_proved_again() {
     let ir = two_stage_ir();
-    // Two runs, as `sweep` and `sweep_flat` are: `b` is merged into `a`, `r` is the constant 1.
+    // Two runs of the pass, one after the other: `b` is merged into `a`, `r` is the constant 1.
     // `r` is 1 only from the second step on, so the reset phase has two steps.
     let (db, proved, record) = mapped(&ir, 2, 2);
     assert_eq!(proved, 2);

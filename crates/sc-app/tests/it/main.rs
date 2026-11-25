@@ -84,7 +84,6 @@ mod sink_rtl;
 mod stream;
 mod synth_check;
 mod synth_clock_gate;
-mod synth_inline;
 mod synth_logic_opt;
 mod synth_lower;
 mod synth_map;

@@ -10,12 +10,10 @@ use serde_json::{Value, json};
 
 use crate::synth_check::{call, emitted, flow_with, registry, rig};
 
-/// What the flow gave: the output of `synth.remove_unread` (and of `sweep_flat` when flat), and
-/// the result of `synth.check`.
+/// What the flow gave: the output of `synth.remove_unread` and the result of `synth.check`.
 struct Run {
     sweep: Value,
-    sweep_flat: Option<Value>,
-    /// The diagnostics of the first `synth.remove_unread`.
+    /// The diagnostics of `synth.remove_unread`.
     sweep_diags: Vec<Diagnostic>,
     check: Result<Value, Diagnostic>,
 }
@@ -49,30 +47,18 @@ fn run(top: &str, is_flat: bool, set: &[(&str, KnobValue)]) -> Run {
         knobs.extend(flat());
     } else {
         knobs.push(("hier.mode", KnobValue::Str("shared".into())));
+        // Every module that two places use stays a boundary, so the step works per module.
+        knobs.push(("hier.share_min_gates", KnobValue::Int(0)));
     }
     let mut c = flow_with(&reg, &rig, top, &["synth.lower"], &knobs, None);
     let _ = emitted(&mut c);
     let sweep = call(&reg, &mut c, "synth.remove_unread", json!({})).unwrap();
     let sweep_diags = emitted(&mut c);
-    let mut sweep_flat = None;
-    if is_flat {
-        call(&reg, &mut c, "synth.inline", json!({})).unwrap();
-        sweep_flat = Some(
-            call(
-                &reg,
-                &mut c,
-                "synth.remove_unread",
-                json!({"flat_only": true}),
-            )
-            .unwrap(),
-        );
-    }
     call(&reg, &mut c, "synth.logic_opt", json!({})).unwrap();
     call(&reg, &mut c, "synth.map", json!({})).unwrap();
     let check = crate::synth_check::proved_result(call(&reg, &mut c, "synth.check", json!({})));
     Run {
         sweep,
-        sweep_flat,
         sweep_diags,
         check,
     }
@@ -130,8 +116,7 @@ fn the_default_flow_runs_the_step_and_the_check_proves_it() {
 fn the_default_flat_flow_runs_the_step_and_the_check_proves_it() {
     let set = [reset("rst", "high"), clock()];
     let on = run("seq_sweep_sync", true, &set);
-    let merged = count(&on.sweep, "merged") + count(on.sweep_flat.as_ref().unwrap(), "merged");
-    assert_eq!(merged, 4, "{} {:?}", on.sweep, on.sweep_flat);
+    assert_eq!(count(&on.sweep, "merged"), 4, "{}", on.sweep);
     // Under `hier.mode = flat` the golden side is flat, so every fact is recorded.
     assert!(unrecorded(&on).is_empty(), "{:?}", unrecorded(&on));
     proved(&on);
@@ -167,17 +152,12 @@ fn a_leaf_with_two_different_reset_wirings_is_swept_per_instance() {
         assert_eq!(
             check["registers"].as_u64().unwrap(),
             if is_flat { 12 } else { 8 },
-            "{is_flat} {check} {} {:?}",
-            on.sweep,
-            on.sweep_flat
+            "{is_flat} {check} {}",
+            on.sweep
         );
-        let consts = count(&on.sweep, "proved_const")
-            + on.sweep_flat
-                .as_ref()
-                .map_or(0, |s| count(s, "proved_const"));
         // Per module the reset is no fact of the leaf, so no `h` is a constant by the reset.
         if !is_flat {
-            assert_eq!(consts, 0, "{}", on.sweep);
+            assert_eq!(count(&on.sweep, "proved_const"), 0, "{}", on.sweep);
         }
     }
 }
@@ -207,14 +187,6 @@ fn the_record_file_names_the_merged_registers_as_the_golden_registers_and_the_re
     knobs.extend(flat());
     let mut c = flow_with(&reg, &rig, "seq_sweep_sync", &["synth.lower"], &knobs, None);
     call(&reg, &mut c, "synth.remove_unread", json!({})).unwrap();
-    call(&reg, &mut c, "synth.inline", json!({})).unwrap();
-    call(
-        &reg,
-        &mut c,
-        "synth.remove_unread",
-        json!({"flat_only": true}),
-    )
-    .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("equiv-record");
     let w = call(

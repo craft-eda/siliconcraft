@@ -139,7 +139,7 @@ fn ctx(reg: &Registry, libs: bool, bit: Option<BitIr>, rig: Option<&Rig>) -> Ctx
     for k in reg.knobs() {
         knobs.insert(k.name.clone(), k.default.clone());
     }
-    // These tests run the command on hand-built modules with no copy of `synth.inline` (no
+    // These tests run the command on hand-built modules with no copy of `synth.lower` (no
     // scope tree), so the window planner is off unless a test asks for it.
     knobs.insert("hier.mode".into(), KnobValue::Str("shared".into()));
     c.env.knobs = knobs;
@@ -453,7 +453,7 @@ fn logic_opt_running_jobs_are_named() {
     }
 }
 /// `duplicated` logic in a top that holds a leaf (`u`) and a wrap of a leaf (`w`); with
-/// `copied`, the wrap is copied into the top and the leaves stay instances (what `synth.inline`
+/// `copied`, the wrap is copied into the top and the leaves stay instances (what `synth.lower`
 /// does with `hier.mode = shared` and the leaf as a boundary).
 fn top_with_leaves(copied: bool) -> BitIr {
     let mut ir = BitIr::new();
@@ -490,7 +490,7 @@ fn top_with_leaves(copied: bool) -> BitIr {
 }
 
 #[test]
-fn the_window_planner_follows_the_copy_of_synth_inline() {
+fn the_window_planner_follows_the_copy_of_synth_lower() {
     // `logic_opt.windows` is off. A module that received a copy (it has a scope tree) is
     // planned in windows, also when it still holds instances of boundaries; modules that did
     // not are run whole and never planned (no planner metrics).

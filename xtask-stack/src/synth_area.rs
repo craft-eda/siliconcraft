@@ -503,12 +503,6 @@ impl Ours {
             ),
             ("lower", "synth.lower", serde_json::json!({})),
             ("sweep", "synth.remove_unread", serde_json::json!({})),
-            ("inline", "synth.inline", serde_json::json!({})),
-            (
-                "sweep_flat",
-                "synth.remove_unread",
-                serde_json::json!({"flat_only": true}),
-            ),
             ("opt", "synth.logic_opt", serde_json::json!({})),
             ("clock_gate", "synth.clock_gate", serde_json::json!({})),
             ("map", "synth.map", serde_json::json!({})),

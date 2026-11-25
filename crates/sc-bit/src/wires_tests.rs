@@ -701,3 +701,49 @@ fn the_flat_wires_of_a_deep_hierarchy_reach_the_bottom() {
     assert_eq!(flat[0].len(), 2, "{flat:?}");
     assert!(flat[0].iter().any(|l| l.ends_with("x.u.pin1")), "{flat:?}");
 }
+
+#[test]
+fn a_body_built_apart_does_not_check_the_port_of_a_kept_instance_pin() {
+    // `pad` keeps its `inout` port in the row 2; the port in the row 4 is the `inout` port of
+    // `top`. In a part of a flat copy the callee is not in the part, so the row is the one of
+    // the Bit IR that the part is spliced into and only the verifier can tell.
+    let mut ir = BitIr::new();
+    let pad = ir.add_module("pad");
+    ir.add_input(pad, "a", 0).unwrap();
+    ir.add_input(pad, "b", 0).unwrap();
+    let pad_io = ir.add_inout(pad, "io", 0).unwrap();
+    let top = ir.add_module("top");
+    ir.add_input(top, "a", 0).unwrap();
+    let top_io = ir.add_inout(top, "io", 0).unwrap();
+    let (inst, _) = ir.inst(top, pad, "p", &[Lit::FALSE, Lit::FALSE]).unwrap();
+    let wrong = [
+        WireMember::Port(top_io),
+        WireMember::InstPin { inst, port: top_io },
+    ];
+    let e = ir.add_wire(top, "io", &wrong).unwrap_err();
+    assert_eq!(e.code().as_str(), "BIT0116");
+    assert!(
+        e.message.contains("is not an inout port of the callee"),
+        "{}",
+        e.message
+    );
+    // The right port passes both ways; the part builder skips only that check.
+    let right = [
+        WireMember::Port(top_io),
+        WireMember::InstPin { inst, port: pad_io },
+    ];
+    ir.add_wire(top, "io", &right).unwrap();
+    ir.add_wire_apart(top, "io2", &wrong).unwrap();
+    // The other references are still checked.
+    let e = ir
+        .add_wire_apart(
+            top,
+            "bad",
+            &[WireMember::InstPin {
+                inst: BInstId::new(99),
+                port: pad_io,
+            }],
+        )
+        .unwrap_err();
+    assert_eq!(e.code().as_str(), "BIT0116");
+}

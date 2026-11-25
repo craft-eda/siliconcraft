@@ -1,0 +1,266 @@
+//! The inlining of `synth.lower`: with `hier.mode = flat` (the default) every instance copied into
+//! the top, so that the later steps see one body; with `shared` every instance copied except
+//! those of the boundaries, once for each parent content.
+//!
+//! The copy runs inside the transaction of `synth.lower`, on the Bit IR it has just set, so one
+//! undo takes back the lowering and the copy together, and a refusal leaves the design as it was.
+
+use std::sync::Arc;
+
+use sc_api::diag::{Diagnostic, Severity};
+use sc_bit::BitIr;
+use sc_core::id::DpRegionId;
+use sc_kernel::Env;
+use sc_synth::codes::SYN0001;
+use sc_synth::inline::{
+    Copied, arc_notes, build_flat, copy_shared, plan_flat, reaches_boundary, single_top,
+};
+use sc_synth::{CopyMode, HierKnobs, Tops, applied_in, tops_in};
+use sc_word::WordIr;
+use schemars::JsonSchema;
+use serde::Serialize;
+
+/// What `synth.lower` reports about the inlining.
+#[derive(Debug, Default, Serialize, JsonSchema)]
+pub struct Inlining {
+    /// Whether the Bit IR was replaced by its copy (`hier.mode = flat`: one module; `shared`: the
+    /// top and the boundaries that had an instance to copy).
+    pub inlined: bool,
+    /// The occurrences of modules copied, the top included; 0 when nothing was copied. Each is
+    /// one origin of the flat body.
+    pub occurrences: u64,
+    /// The datapath regions the copy created: one for each region tag of each occurrence.
+    pub regions: u32,
+    /// The modules of the Bit IR before the copy.
+    pub modules_before: u32,
+    /// The modules of the Bit IR after the copy.
+    pub modules_after: u32,
+    /// The nodes of the Bit IR before the copy.
+    pub nodes_before: u32,
+    /// The nodes of the Bit IR after the copy.
+    pub nodes_after: u32,
+}
+
+fn n32(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// Creates one region for each tag of each occurrence, so that two occurrences of one module
+/// stay two regions, named by the path and the old name. Returns the first id (none without a
+/// tag) and the count; the ids follow each other.
+fn add_regions(
+    t: &mut sc_db::Txn<'_>,
+    regions: &sc_db::DpRegionTable,
+    plan: &sc_bit::flat::FlatPlan<'_>,
+    hwm: u32,
+) -> Result<(Option<u32>, u32), Diagnostic> {
+    let mut missing: Option<u32> = None;
+    let mut names = Vec::with_capacity(plan.region_count() as usize);
+    plan.for_each_region(|occ, old| {
+        let region = if old.raw() < regions.len() {
+            t.name(*regions.name.get(old.raw())).to_owned()
+        } else {
+            missing.get_or_insert(old.raw());
+            String::new()
+        };
+        let path = plan.path(occ);
+        names.push(if path.is_empty() {
+            region
+        } else {
+            format!("{path}/{region}")
+        });
+    });
+    if let Some(r) = missing {
+        return Err(Diagnostic::new(
+            SYN0001,
+            format!(
+                "the result of pass synth.lower carries the region tag {r}, which the design does not have"
+            ),
+        ));
+    }
+    // The record of an arithmetic region goes to each copy of it; the parent is the copy of the
+    // parent region in the same occurrence, when it has one.
+    let mut listed: Vec<(u32, DpRegionId)> = Vec::with_capacity(names.len());
+    plan.for_each_region(|occ, old| listed.push((occ, old)));
+    let index: std::collections::HashMap<(u32, DpRegionId), u32> = listed
+        .iter()
+        .enumerate()
+        .map(|(i, &key)| (key, u32::try_from(i).unwrap_or(u32::MAX)))
+        .collect();
+    let base = t.design().dp_regions.len().max(hwm);
+    let mut first: Option<u32> = None;
+    let mut made = 0u32;
+    for (k, name) in names.iter().enumerate() {
+        let (occ, old) = listed[k];
+        let id = match regions.record(old) {
+            Some(rec) => {
+                let parent = rec.parent.and_then(|p| index.get(&(occ, p)).copied());
+                // The new ids follow each other from the first one, so the parent is known.
+                let parent_id = parent.map(|i| DpRegionId::new(base + i));
+                t.add_dp_region_with(
+                    name,
+                    sc_db::ArithRecord {
+                        parent: parent_id,
+                        ..*rec
+                    },
+                )
+            }
+            None => t.add_dp_region(name),
+        };
+        // The addends go with the record to the copy; the roles name them.
+        let addends = regions.addends(old);
+        if !addends.is_empty()
+            && let Err(e) = t.set_dp_addends(id, addends.to_vec())
+        {
+            return Err(Diagnostic::from(e));
+        }
+        if *first.get_or_insert(id.raw()) + made != id.raw() {
+            return Err(Diagnostic::new(
+                SYN0001,
+                "the result of pass synth.lower has regions that do not follow each other",
+            ));
+        }
+        made += 1;
+    }
+    Ok((first, made))
+}
+
+/// What the inlining needs of `synth.lower`, besides the transaction.
+pub(super) struct InlineIn<'a> {
+    pub word: &'a WordIr,
+    pub hier: &'a HierKnobs,
+    pub libs: Option<&'a sc_db::LibSet>,
+    /// The high-water mark of the region IDs, before the transaction began.
+    pub hwm: u32,
+}
+
+/// Copies the instances of the Bit IR `bit` (set in `t` by the caller) into their parents as
+/// `hier.mode` says, sets the copy and the record of it in `t` and reports the counts. On an
+/// error `t` is left to the caller, who drops it.
+///
+/// # Errors
+/// The refusals of the copy (`SYN1002` to `SYN1013`) and `SYN0001` when the copy fails the
+/// verifier.
+#[allow(
+    clippy::too_many_lines,
+    reason = "plan, build, verify and set in order"
+)]
+pub(super) fn inline_in(
+    env: &mut Env,
+    t: &mut sc_db::Txn<'_>,
+    bit: &BitIr,
+    tops_rec: &Tops,
+    inp: &InlineIn<'_>,
+) -> Result<Inlining, Diagnostic> {
+    let InlineIn {
+        word,
+        hier,
+        libs,
+        hwm,
+    } = *inp;
+    env.job.check()?;
+    let before = (n32(bit.modules().len()), bit.node_count());
+    let top_ids = tops_in(bit, word, Some(tops_rec));
+    let top = single_top(&top_ids)?;
+    let kept = applied_in(bit, word, Some(tops_rec));
+    let phase = env.live.phase("inline_plan");
+    // The notes come first: a plan that is refused for a loop through such a cell has them too.
+    for note in arc_notes(bit, top, libs) {
+        env.emit(note);
+    }
+    // The regions as they are in the transaction: the arithmetic regions of the lowering and
+    // what the merge dissolved are in. A copy of the table, because `add_regions` needs the
+    // transaction mutably while it reads the old regions (one clone for each run, sized by the
+    // regions of the design).
+    let regions = t.design().dp_regions.clone();
+    // Flat (and shared with no boundary below the top, which copies everything): one plan for
+    // the top, a boundary below it is refused. Shared with a boundary: the shared copy, one plan
+    // for each parent content (the top and each boundary with an instance) in waves, the
+    // instances of the boundaries stay.
+    let shared = hier.mode != "flat" && reaches_boundary(bit, top, &kept);
+    let (flat, copied) = if shared {
+        drop(phase);
+        let _build = env.live.phase("inline_build");
+        copy_shared(bit, top, &kept, libs, |plan| {
+            add_regions(t, &regions, plan, hwm)
+        })?
+    } else {
+        let plan = plan_flat(bit, top, &kept, &[], libs)?;
+        drop(phase);
+        let _build = env.live.phase("inline_build");
+        let (first, made) = add_regions(t, &regions, &plan, hwm)?;
+        let flat = build_flat(&plan, first)?;
+        let copied = vec![Copied {
+            parent: sc_bit::BModuleId::new(0),
+            occurrences: plan.occurrences(),
+            first,
+            made,
+        }];
+        (flat, copied)
+    };
+    let copy_mode = if hier.mode == "flat" {
+        CopyMode::Flat
+    } else {
+        CopyMode::Shared
+    };
+    if copied.is_empty() {
+        // Nothing to copy: the Bit IR stays, but the record says that the copy ran, so the
+        // check makes the same (empty) copy.
+        t.set_extension(Arc::new(tops_rec.with_copied(CopyMode::Shared)))
+            .map_err(Diagnostic::from)?;
+        return Ok(Inlining {
+            modules_before: before.0,
+            modules_after: before.0,
+            nodes_before: before.1,
+            nodes_after: before.1,
+            ..Inlining::default()
+        });
+    }
+    let regions_made: u32 = copied.iter().map(|x| x.made).sum();
+    let phase = env.live.phase("inline_verify");
+    let verified = sc_bit::verify_with(&flat, &t.design().dp_regions, libs);
+    let bad: Vec<Diagnostic> = verified
+        .diags
+        .into_iter()
+        .filter(|d| d.severity() == Severity::Error)
+        .collect();
+    if !bad.is_empty() {
+        let n = bad.len();
+        for d in bad {
+            env.emit(d);
+        }
+        return Err(Diagnostic::new(
+            SYN0001,
+            format!("the result of pass synth.lower fails the verifier with {n} errors"),
+        ));
+    }
+    drop(phase);
+    let out = Inlining {
+        inlined: true,
+        occurrences: copied.iter().map(|c| c.occurrences).sum(),
+        regions: regions_made,
+        modules_before: before.0,
+        modules_after: n32(flat.modules().len()),
+        nodes_before: before.1,
+        nodes_after: flat.node_count(),
+    };
+    let flat = Arc::new(flat);
+    t.set_extension(flat.clone() as Arc<dyn sc_db::Extension>)
+        .map_err(Diagnostic::from)?;
+    // The record that `synth.check` and the golden side read to make the same copy.
+    t.set_extension(Arc::new(tops_rec.with_copied(copy_mode)))
+        .map_err(Diagnostic::from)?;
+    // An arithmetic region of a copy whose boundary signals did not all come across has no
+    // ports: it is dissolved with its note, never kept half.
+    for c in &copied {
+        let (first, count, owner) = (c.first, c.made, c.parent);
+        let Some(first) = first else { continue };
+        for k in 0..count {
+            let r = DpRegionId::new(first + k);
+            if t.design().dp_regions.record(r).is_some() && flat.arith_ports(owner, r).is_empty() {
+                env.emit(t.dissolve_dp_region(r).map_err(Diagnostic::from)?);
+            }
+        }
+    }
+    Ok(out)
+}

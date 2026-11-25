@@ -293,7 +293,7 @@ pub fn check_golden_hooked(
 }
 
 /// [`check_golden_held`] for `hier.mode = flat`: the lowered Word IR side is inlined by
-/// [`crate::inline::inline_flat`], the function of `synth.inline`, after the propagation of the
+/// [`crate::inline::inline_flat`], the function of `synth.lower`, after the propagation of the
 /// constants and its check, so the netlist (one module) is compared with one module of the same
 /// copy. The registers pair by flat name.
 ///
@@ -326,7 +326,7 @@ pub fn check_golden_inlined(
 }
 
 /// [`check_golden_held`] for `hier.mode = shared`: the lowered Word IR side gets the partial copy
-/// of `synth.inline` (every instance copied except those of the boundaries), so each module of
+/// of `synth.lower` (every instance copied except those of the boundaries), so each module of
 /// the netlist is compared with the module of the same copy, the instances of the boundaries
 /// being cut points.
 ///
@@ -367,7 +367,7 @@ pub enum GoldMode {
     /// Every instance copied into the top (`hier.mode = flat`).
     Flat,
     /// Every instance copied except those of the boundaries (`hier.mode = shared`): the top and
-    /// each boundary that has instances get the partial copy of `synth.inline`.
+    /// each boundary that has instances get the partial copy of `synth.lower`.
     Shared,
 }
 
@@ -493,7 +493,7 @@ pub fn golden_bit(
     drop(propagate_span);
     let inline_span = tracing::info_span!("phase", name = "golden_inline").entered();
     let mut occurrences: Option<crate::regcorr::check::Placement> = None;
-    // What `synth.inline` recorded decides what the golden side copies.
+    // What `synth.lower` recorded decides what the golden side copies.
     let recorded = recorded_copy(design, mode)?;
     let shared_copy = mode == GoldMode::Shared && recorded == Some(CopyMode::Shared);
     let as_flat = if shared_copy {
@@ -503,7 +503,7 @@ pub fn golden_bit(
         false
     };
     let (tops, kept) = if shared_copy && !as_flat {
-        // The same partial copy as `synth.inline`: the instances of the boundaries stay.
+        // The same partial copy as `synth.lower`: the instances of the boundaries stay.
         let top = crate::inline::single_top(&tops).map_err(|d| vec![d])?;
         // The occurrences each plan puts into its parent, by the rule that names the copy.
         let mut copies = crate::regcorr::check::Copies::new();
@@ -559,7 +559,7 @@ pub fn golden_bit(
     })
 }
 
-/// What `synth.inline` recorded in `Tops`, for the golden side of `mode`.
+/// What `synth.lower` recorded in `Tops`, for the golden side of `mode`.
 ///
 /// # Errors
 /// `SYN1118` when the record is of the other mode.
@@ -576,7 +576,7 @@ fn recorded_copy(design: &Design, mode: GoldMode) -> Result<Option<CopyMode>, Ve
         Some((did, now)) => Err(vec![Diagnostic::new(
             SYN1118,
             format!(
-                "synth.inline copied with hier.mode = {did} and hier.mode is {now} now: the golden side cannot make the same copy"
+                "synth.lower copied with hier.mode = {did} and hier.mode is {now} now: the golden side cannot make the same copy"
             ),
         )]),
         None => Ok(recorded),
@@ -613,7 +613,7 @@ fn check_golden_mode(
                 SYN1117,
                 format!(
                     "synth.check: hier.mode = flat compares one module, but the netlist has {live} \
-                     modules: run `synth.inline` before the check"
+                     modules: lower the design with `hier.mode = flat` before the check"
                 ),
             )]);
         }

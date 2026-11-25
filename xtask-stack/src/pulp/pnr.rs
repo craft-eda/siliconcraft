@@ -48,7 +48,7 @@
 //! them are written again here in reduced form, because `synth.rs` keeps them private to its
 //! own module. The step list itself (paths and commands) is the one piece that must read the
 //! same as `synth.rs`'s `BACK_STEPS` in full buffering mode, since the whole point is to continue
-//! the same synthesis flow into placement; `synth.inline` is in both (`hier.mode` is flat), and `synth.check` reads a flat golden of a
+//! the same synthesis flow into placement; `synth.lower` inlines in both (`hier.mode` is flat), and `synth.check` reads a flat golden of a
 //! flat netlist.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -809,6 +809,9 @@ pub(crate) fn stage_of(step: &str) -> Option<&'static str> {
         || step == "setup"
         // The delay map of the files recorded before the flows left it out.
         || step == "map_delay"
+        // The steps of the files recorded before `synth.lower` did the inlining.
+        || step == "inline"
+        || step == "sweep_flat"
     {
         Some("synth")
     } else if named(&CTS_STEPS)
@@ -2100,8 +2103,6 @@ fn back_steps_with(
         let params = if let Some(p) = super::scan::params(path, &shift_file, fp.scan_ports.as_ref())
         {
             p
-        } else if path == "sweep_flat" {
-            serde_json::json!({"flat_only": true})
         } else if command == "io.write_verilog" {
             serde_json::json!({"out": "out/netlist.v", "hierarchy": "stored"})
         } else if command == "io.read_sdc" {
@@ -5235,8 +5236,6 @@ mod tests {
                 "elaborate",
                 "lower",
                 "sweep",
-                "inline",
-                "sweep_flat",
                 "opt",
                 "clock_gate",
                 "constraints",
@@ -7159,11 +7158,9 @@ mod tests {
     #[test]
     fn the_synthesis_order_is_the_step_list_of_main() {
         // The paths and commands of the synthesis steps of the flow, pinned.
-        let pinned: [(&str, &str); 16] = [
+        let pinned: [(&str, &str); 14] = [
             ("lower", "synth.lower"),
             ("sweep", "synth.remove_unread"),
-            ("inline", "synth.inline"),
-            ("sweep_flat", "synth.remove_unread"),
             ("opt", "synth.logic_opt"),
             ("clock_gate", "synth.clock_gate"),
             ("constraints", "io.read_sdc"),
@@ -7185,9 +7182,7 @@ mod tests {
             back_steps_with(&cons, &test_fp(), &tap(), None, None, "", &TIMING_STEPS).unwrap();
         let mut want = String::new();
         for (path, command) in pinned {
-            let params = if path == "sweep_flat" {
-                serde_json::json!({"flat_only": true})
-            } else if command == "io.write_verilog" {
+            let params = if command == "io.write_verilog" {
                 serde_json::json!({"out": "out/netlist.v", "hierarchy": "stored"})
             } else if command == "io.read_sdc" {
                 cons.params()

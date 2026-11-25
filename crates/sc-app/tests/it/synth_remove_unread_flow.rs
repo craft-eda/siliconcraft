@@ -139,12 +139,14 @@ fn ctx_with(reg: &Registry, ir: WordIr) -> Ctx {
     for k in reg.knobs() {
         knobs.insert(k.name.clone(), k.default.clone());
     }
-    // The flow has no `synth.inline`: it compares the hierarchy.
+    // The flow lowers with `hier.mode = shared`: it compares the hierarchy.
     knobs.insert("hier.mode".into(), KnobValue::Str("shared".into()));
     c.env.knobs = knobs;
     let golden = ir.golden();
     let mut t = c.db.begin();
     t.set_libs(sky130().clone()).unwrap();
+    t.set_extension(Arc::new(crate::synth_lower::tops_of(&ir)))
+        .unwrap();
     t.set_extension(Arc::new(ir)).unwrap();
     t.set_extension(Arc::new(golden)).unwrap();
     let _ = t.commit("setup");

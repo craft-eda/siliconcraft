@@ -492,7 +492,7 @@ better = "none"
 [[metric]]
 key = "sweep_flat.modules"
 stage = "synth"
-label = "sweep_flat: modules"
+label = "sweep_flat (old files): modules"
 unit = ""
 digits = 0
 better = "none"
@@ -500,7 +500,7 @@ better = "none"
 [[metric]]
 key = "sweep_flat.registers_removed"
 stage = "synth"
-label = "sweep_flat: registers removed"
+label = "sweep_flat (old files): registers removed"
 unit = ""
 digits = 0
 better = "none"
@@ -508,7 +508,7 @@ better = "none"
 [[metric]]
 key = "sweep_flat.registers_held"
 stage = "synth"
-label = "sweep_flat: registers replaced by constants"
+label = "sweep_flat (old files): registers replaced by constants"
 unit = ""
 digits = 0
 better = "none"
@@ -516,7 +516,7 @@ better = "none"
 [[metric]]
 key = "sweep_flat.registers_unread"
 stage = "synth"
-label = "sweep_flat: registers removed as unread"
+label = "sweep_flat (old files): registers removed as unread"
 unit = ""
 digits = 0
 better = "none"
@@ -524,7 +524,7 @@ better = "none"
 [[metric]]
 key = "sweep_flat.gates_folded"
 stage = "synth"
-label = "sweep_flat: gates folded by constants"
+label = "sweep_flat (old files): gates folded by constants"
 unit = ""
 digits = 0
 better = "none"
@@ -532,7 +532,7 @@ better = "none"
 [[metric]]
 key = "sweep_flat.hold_reset_listed"
 stage = "synth"
-label = "sweep_flat: register bits with a listed reset"
+label = "sweep_flat (old files): register bits with a listed reset"
 unit = ""
 digits = 0
 better = "none"
@@ -540,7 +540,7 @@ better = "none"
 [[metric]]
 key = "sweep_flat.hold_reset_none"
 stage = "synth"
-label = "sweep_flat: register bits with no reset"
+label = "sweep_flat (old files): register bits with no reset"
 unit = ""
 digits = 0
 better = "none"
@@ -548,7 +548,7 @@ better = "none"
 [[metric]]
 key = "sweep_flat.hold_reset_other"
 stage = "synth"
-label = "sweep_flat: register bits with another reset"
+label = "sweep_flat (old files): register bits with another reset"
 unit = ""
 digits = 0
 better = "none"
@@ -556,7 +556,7 @@ better = "none"
 [[metric]]
 key = "sweep_flat.gates_removed"
 stage = "synth"
-label = "sweep_flat: gates removed"
+label = "sweep_flat (old files): gates removed"
 unit = ""
 digits = 0
 better = "none"
@@ -564,7 +564,7 @@ better = "none"
 [[metric]]
 key = "sweep_flat.registers_before"
 stage = "synth"
-label = "sweep_flat: registers before"
+label = "sweep_flat (old files): registers before"
 unit = ""
 digits = 0
 better = "none"
@@ -572,15 +572,16 @@ better = "none"
 [[metric]]
 key = "sweep_flat.registers_after"
 stage = "synth"
-label = "sweep_flat: registers after"
+label = "sweep_flat (old files): registers after"
 unit = ""
 digits = 0
 better = "none"
 
+# The steps `inline` and `sweep_flat` of the files recorded before `synth.lower` did the inlining.
 [[metric]]
 key = "inline.occurrences"
 stage = "synth"
-label = "inline: occurrences copied"
+label = "inline (old files): occurrences copied"
 unit = ""
 digits = 0
 better = "none"
@@ -588,7 +589,7 @@ better = "none"
 [[metric]]
 key = "inline.regions"
 stage = "synth"
-label = "inline: regions created"
+label = "inline (old files): regions created"
 unit = ""
 digits = 0
 better = "none"
@@ -596,7 +597,7 @@ better = "none"
 [[metric]]
 key = "inline.modules_before"
 stage = "synth"
-label = "inline: modules before"
+label = "inline (old files): modules before"
 unit = ""
 digits = 0
 better = "none"
@@ -604,7 +605,7 @@ better = "none"
 [[metric]]
 key = "inline.modules_after"
 stage = "synth"
-label = "inline: modules after"
+label = "inline (old files): modules after"
 unit = ""
 digits = 0
 better = "none"
@@ -612,7 +613,7 @@ better = "none"
 [[metric]]
 key = "inline.nodes_before"
 stage = "synth"
-label = "inline: nodes before"
+label = "inline (old files): nodes before"
 unit = ""
 digits = 0
 better = "none"
@@ -620,7 +621,55 @@ better = "none"
 [[metric]]
 key = "inline.nodes_after"
 stage = "synth"
-label = "inline: nodes after"
+label = "inline (old files): nodes after"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.inline.occurrences"
+stage = "synth"
+label = "lower: inline, occurrences copied"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.inline.regions"
+stage = "synth"
+label = "lower: inline, regions created"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.inline.modules_before"
+stage = "synth"
+label = "lower: inline, modules before"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.inline.modules_after"
+stage = "synth"
+label = "lower: inline, modules after"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.inline.nodes_before"
+stage = "synth"
+label = "lower: inline, nodes before"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.inline.nodes_after"
+stage = "synth"
+label = "lower: inline, nodes after"
 unit = ""
 digits = 0
 better = "none"
@@ -11461,7 +11510,7 @@ better = "none"
 [[metric]]
 key = "sweep_flat.seq.candidate_const"
 stage = "synth"
-label = "sweep_flat: constant candidates of the simulation"
+label = "sweep_flat (old files): constant candidates of the simulation"
 unit = ""
 digits = 0
 better = "none"
@@ -11469,7 +11518,7 @@ better = "none"
 [[metric]]
 key = "sweep_flat.seq.candidate_merge"
 stage = "synth"
-label = "sweep_flat: merge candidates of the simulation"
+label = "sweep_flat (old files): merge candidates of the simulation"
 unit = ""
 digits = 0
 better = "none"
@@ -11477,7 +11526,7 @@ better = "none"
 [[metric]]
 key = "sweep_flat.seq.proved_const"
 stage = "synth"
-label = "sweep_flat: registers replaced by a proved constant"
+label = "sweep_flat (old files): registers replaced by a proved constant"
 unit = ""
 digits = 0
 better = "none"
@@ -11485,7 +11534,7 @@ better = "none"
 [[metric]]
 key = "sweep_flat.seq.merged"
 stage = "synth"
-label = "sweep_flat: registers merged into another, proved"
+label = "sweep_flat (old files): registers merged into another, proved"
 unit = ""
 digits = 0
 better = "none"
@@ -11493,7 +11542,7 @@ better = "none"
 [[metric]]
 key = "sweep_flat.seq.refuted"
 stage = "synth"
-label = "sweep_flat: candidates refuted by induction"
+label = "sweep_flat (old files): candidates refuted by induction"
 unit = ""
 digits = 0
 better = "none"
@@ -11501,7 +11550,7 @@ better = "none"
 [[metric]]
 key = "sweep_flat.seq.undecided"
 stage = "synth"
-label = "sweep_flat: candidates dropped on the budget"
+label = "sweep_flat (old files): candidates dropped on the budget"
 unit = ""
 digits = 0
 better = "none"
@@ -11509,7 +11558,7 @@ better = "none"
 [[metric]]
 key = "sweep_flat.seq.rounds"
 stage = "synth"
-label = "sweep_flat: induction rounds"
+label = "sweep_flat (old files): induction rounds"
 unit = ""
 digits = 0
 better = "none"
@@ -11517,7 +11566,7 @@ better = "none"
 [[metric]]
 key = "sweep_flat.seq.calls"
 stage = "synth"
-label = "sweep_flat: induction solver calls"
+label = "sweep_flat (old files): induction solver calls"
 unit = ""
 digits = 0
 better = "none"
@@ -11525,7 +11574,7 @@ better = "none"
 [[metric]]
 key = "sweep_flat.seq.conflicts"
 stage = "synth"
-label = "sweep_flat: induction solver conflicts"
+label = "sweep_flat (old files): induction solver conflicts"
 unit = ""
 digits = 0
 better = "none"
@@ -11541,7 +11590,7 @@ better = "none"
 [[metric]]
 key = "sweep_flat.seq.no_reset"
 stage = "synth"
-label = "sweep_flat: replaced or merged registers without a reset"
+label = "sweep_flat (old files): replaced or merged registers without a reset"
 unit = ""
 digits = 0
 better = "none"
@@ -11557,7 +11606,7 @@ better = "none"
 [[metric]]
 key = "sweep_flat.seq.no_async"
 stage = "synth"
-label = "sweep_flat: replaced or merged registers without an asynchronous reset"
+label = "sweep_flat (old files): replaced or merged registers without an asynchronous reset"
 unit = ""
 digits = 0
 better = "none"

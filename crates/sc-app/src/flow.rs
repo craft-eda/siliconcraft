@@ -779,6 +779,16 @@ enabled = false
     }
 
     #[test]
+    fn synth_inline_is_an_unknown_command() {
+        // `synth.lower` does the inlining; the step is gone.
+        let text = "[[step]]\npath = \"inline\"\ncommand = \"synth.inline\"\n";
+        let d = Flow::parse(text, "f", &reg()).unwrap_err();
+        assert_eq!(d.code().as_str(), "APP0104");
+        assert!(d.message.contains("`synth.inline`"), "{}", d.message);
+        assert!(reg().command("synth.inline").is_none());
+    }
+
+    #[test]
     fn bad_after() {
         let later = format!("{}{}", step("a", "b"), step("b", ""));
         assert_eq!(code(Flow::parse(&later, "f", &reg())), "APP0105");

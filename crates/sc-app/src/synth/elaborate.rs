@@ -29,7 +29,7 @@ pub(super) fn add(reg: &mut Registry) {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ElaborateParams {
-    /// The top modules. At least one.
+    /// The top modules. At least one; synthesis (`synth.lower`) needs exactly one.
     pub top: Vec<String>,
     /// Parameter overrides of the top modules, each `NAME=VALUE`.
     #[serde(default)]

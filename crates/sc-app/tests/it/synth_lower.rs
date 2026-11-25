@@ -131,6 +131,17 @@ fn word_design(with_add: bool) -> WordIr {
     ir
 }
 
+/// The record of the elaboration for a hand-built Word IR: its last module is the top, as
+/// `synth.lower` needs one (the inlining).
+pub(crate) fn tops_of(w: &WordIr) -> sc_synth::Tops {
+    let top = w
+        .modules()
+        .into_iter()
+        .rfind(|&m| !w.is_library(m))
+        .map(WModuleId::raw);
+    sc_synth::Tops::new(&top.into_iter().collect::<Vec<_>>())
+}
+
 /// A context with default knobs, the library set if `libs`, and the Word IR if given.
 fn ctx(reg: &Registry, libs: bool, word: Option<WordIr>) -> Ctx {
     let mut c = Ctx::new(Db::new());
@@ -144,6 +155,7 @@ fn ctx(reg: &Registry, libs: bool, word: Option<WordIr>) -> Ctx {
         t.set_libs(sky130().clone()).unwrap();
     }
     if let Some(w) = word {
+        t.set_extension(Arc::new(tops_of(&w))).unwrap();
         t.set_extension(Arc::new(w)).unwrap();
     }
     let _ = t.commit("setup");
@@ -362,6 +374,12 @@ fn the_step_reports_its_phases_and_progress() {
             "+self_check",
             "-self_check",
             "+commit",
+            "+commit/inline_plan",
+            "-commit/inline_plan",
+            "+commit/inline_build",
+            "-commit/inline_build",
+            "+commit/inline_verify",
+            "-commit/inline_verify",
             "-commit",
         ]
     );
@@ -408,6 +426,12 @@ fn without_the_self_check_the_phase_does_not_open() {
             "+verify_result",
             "-verify_result",
             "+commit",
+            "+commit/inline_plan",
+            "-commit/inline_plan",
+            "+commit/inline_build",
+            "-commit/inline_build",
+            "+commit/inline_verify",
+            "-commit/inline_verify",
             "-commit",
         ]
     );

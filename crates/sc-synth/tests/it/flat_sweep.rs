@@ -25,7 +25,7 @@ fn env() -> Env {
     for d in SynthKnobs::defs() {
         env.knobs.insert(d.name, d.default);
     }
-    env.step = "sweep_flat".into();
+    env.step = "sweep".into();
     env.seed = 1;
     env
 }

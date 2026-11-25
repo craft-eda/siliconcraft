@@ -9,6 +9,7 @@
 )]
 
 use sc_api::diag::Diagnostic;
+use sc_api::knob::KnobValue;
 use sc_core::id::{ModuleId, NetId};
 use sc_core::names::NameLookup;
 use sc_db::{Design, LibSet, MasterRef};
@@ -221,10 +222,37 @@ fn a_buffer_with_another_name_is_not_logic() {
     assert!(e.message.contains("buf_x"), "{}", e.message);
 }
 
-/// Uniquifies the mapped `hier_uniquify`: `top` with the children `leaf`, `leaf__1`, `leaf__2`.
-fn uniquified() -> (std::sync::Arc<sc_app::Registry>, Ctx) {
-    let (reg, mut c) = mapped("hier_uniquify");
-    call(&reg, &mut c, "design.uniquify", json!({})).unwrap();
+/// Uniquifies the mapped `hier_uniquify`. With `block`, `leaf` is a block, so `synth.lower` keeps
+/// its three parameter sets as the children `leaf`, `leaf__1` and `leaf__2` of `top` (a block
+/// that more than one place uses cannot be edited). Without it, the two equal instances merge
+/// into the boundary `leaf`, which `design.uniquify` copies again, and `leaf__2` is copied into
+/// `top`.
+fn uniquified(block: bool) -> (std::sync::Arc<sc_app::Registry>, Ctx) {
+    let reg = registry();
+    let r = rig();
+    let mut c = crate::synth_check::flow_with(
+        &reg,
+        &r,
+        "hier_uniquify",
+        &[],
+        &[
+            ("hier.mode", KnobValue::Str("shared".into())),
+            ("hier.share_min_gates", KnobValue::Int(0)),
+        ],
+        None,
+    );
+    if block {
+        call(&reg, &mut c, "design.block", json!({"module": "leaf"})).unwrap();
+    }
+    for id in [
+        "synth.lower",
+        "synth.remove_unread",
+        "synth.logic_opt",
+        "synth.map",
+        "design.uniquify",
+    ] {
+        call(&reg, &mut c, id, json!({})).unwrap();
+    }
     check(&reg, &mut c).unwrap();
     (reg, c)
 }
@@ -233,7 +261,7 @@ fn uniquified() -> (std::sync::Arc<sc_app::Registry>, Ctx) {
 /// pins move to its net. No port is touched.
 #[test]
 fn a_buffer_for_child_pins_keeps_the_check() {
-    let (reg, mut c) = uniquified();
+    let (reg, mut c) = uniquified(true);
     let snap = c.db.snapshot();
     let libs = libs_of(&c);
     let (_, segs) = find_net(&snap.design, &libs, |s| {
@@ -255,7 +283,7 @@ fn a_buffer_for_child_pins_keeps_the_check() {
 /// net that feeds a buffer, and the buffer drives the port net.
 #[test]
 fn the_upward_insert_keeps_the_check() {
-    let (reg, mut c) = uniquified();
+    let (reg, mut c) = uniquified(false);
     let snap = c.db.snapshot();
     let libs = libs_of(&c);
     let top: ModuleId = snap.design.top.unwrap();
@@ -278,7 +306,7 @@ fn the_upward_insert_keeps_the_check() {
 /// The stored hierarchy written after the upward insert reads back to the same connections.
 #[test]
 fn the_written_netlist_reads_back_with_the_same_connections() {
-    let (reg, mut c) = uniquified();
+    let (reg, mut c) = uniquified(false);
     let snap = c.db.snapshot();
     let libs = libs_of(&c);
     let top = snap.design.top.unwrap();

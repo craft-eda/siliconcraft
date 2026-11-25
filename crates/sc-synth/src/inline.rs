@@ -4,7 +4,7 @@
 //! a kept module below the top ([`SYN1003`]) and, as a code of its own, each case that the copy
 //! refuses ([`FlatRefusal`]). [`inline_flat`] is both in one call, with no region tags. The
 //! copy runs on the pool of the kernel ([`KernelPar`]); its result does not depend on the number
-//! of threads. `synth.inline` and `synth.check` (which inlines the golden Bit IR) use the same
+//! of threads. `synth.lower` and `synth.check` (which inlines the golden Bit IR) use the same
 //! copy, so both sides of the check are the same function.
 //!
 //! The copy is parallel by block of rows, and carries the origin (the occurrence) and, when the
@@ -58,7 +58,7 @@ pub fn single_top(tops: &[BModuleId]) -> Result<BModuleId, Diagnostic> {
         _ => Err(Diagnostic::new(
             SYN1002,
             format!(
-                "the design has {} top modules, inlining needs exactly one",
+                "the design has {} top modules, `synth.lower` needs exactly one: name one `top` in `synth.elaborate`",
                 tops.len()
             ),
         )),

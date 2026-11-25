@@ -189,8 +189,11 @@ fn flow_top(reg: &Registry, rig: &Rig, top: &str, listener: Option<Arc<StreamLog
             "synth.logic_opt",
             "synth.map",
         ],
-        // The flow has no `synth.inline`, so `synth.check` must compare the hierarchy.
-        &[("hier.mode", KnobValue::Str("shared".into()))],
+        // The flow lowers with `hier.mode = shared`, so `synth.check` must compare the hierarchy.
+        &[
+            ("hier.mode", KnobValue::Str("shared".into())),
+            ("hier.share_min_gates", KnobValue::Int(0)),
+        ],
         listener,
     )
 }

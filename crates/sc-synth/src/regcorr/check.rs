@@ -116,7 +116,7 @@ pub enum Placement {
     /// `hier.mode = flat`: one flat body, with the occurrences of every module in it.
     Flat(Occurrences),
     /// `hier.mode = shared`: the modules of the golden side, and the occurrences of each module
-    /// that the copy put into a parent (empty before `synth.inline`).
+    /// that the copy put into a parent (empty before `synth.lower`).
     Shared(Copies),
 }
 

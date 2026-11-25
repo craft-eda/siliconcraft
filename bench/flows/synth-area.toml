@@ -18,16 +18,6 @@ command = "synth.remove_unread"
 params = {}
 
 [[step]]
-path = "inline"
-command = "synth.inline"
-params = {}
-
-[[step]]
-path = "sweep_flat"
-command = "synth.remove_unread"
-params = { flat_only = true }
-
-[[step]]
 path = "opt"
 command = "synth.logic_opt"
 params = {}
