@@ -55,6 +55,11 @@ pub(crate) use rtl_trace::PROGRAMS as RTL_PROGRAMS;
 pub(crate) use rtl_trace::{REPLAY_CLOCK, REPLAY_SCOPE, Trace as RtlTrace, traces as rtl_traces};
 pub(crate) mod stage_bench;
 pub mod stages;
+mod predict;
+pub(crate) use predict::{
+    Mode as PredictMode, SUITE as PREDICT_SUITE, run as predict_run, validate as predict_validate,
+};
+mod predict_match;
 pub mod stats;
 pub mod steiner;
 mod terms;

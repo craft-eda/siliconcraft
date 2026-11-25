@@ -673,8 +673,26 @@ pub enum Suite {
         stages: bool,
         /// With `--stages`: also write the summary to `bench/results/timing-stages/` (a tree
         /// without changes and a HEAD reachable from `origin/main`).
-        #[arg(long, requires = "stages")]
+        #[arg(long)]
         record: bool,
+        /// How well the synthesis-time timing models predict the placed result
+        /// (`src/timing/predict.rs`): the netlist of the step `remap` of the graded runs of
+        /// ibex.minimal (8000 ps), cvfpu.fp32_fma (20000 ps) and serial_link.default (3500 ps)
+        /// timed under each candidate model, against the final netlist of the same run timed
+        /// as the flow times it, matched by instance path and through buffers. Starts the runs
+        /// (`bench corpus pnr --front-at ... --keep-steps uniquify,remap`) when `--sweep` names
+        /// none. `--design` picks designs from those three; `--record` writes
+        /// `bench/results/timing-predict/`. Needs `nix develop .#ref`.
+        #[arg(long, conflicts_with_all = ["stages", "power", "simulate", "rtl_trace"])]
+        predict: bool,
+        /// With `--predict`: the folder of an earlier `--front-at` sweep (`out/corpus/pulp/
+        /// <stamp>-sc-frontat-sky130`) whose runs kept `uniquify` and `remap`.
+        #[arg(long, requires = "predict", value_name = "DIR")]
+        sweep: Option<PathBuf>,
+        /// With `--predict`: threads of the timers and of the runs it starts (default: the
+        /// physical cores).
+        #[arg(long, requires = "predict")]
+        threads: Option<usize>,
         /// With `--stages`: print the `[stages]` limits of this run (5 percent above the
         /// measured numbers) instead of checking them.
         #[arg(long, requires = "stages")]
@@ -1717,8 +1735,27 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             rtl_trace,
             stages,
             record,
+            predict,
+            sweep,
+            threads,
             print_limits,
         } => {
+            if *predict {
+                return crate::timing::predict_run(
+                    root,
+                    &crate::timing::PredictMode {
+                        record: *record,
+                        sweep: sweep.clone(),
+                        designs: designs.clone(),
+                        threads: threads.unwrap_or_else(|| {
+                            std::thread::available_parallelism().map_or(1, usize::from)
+                        }),
+                    },
+                );
+            }
+            if *record && !*stages {
+                anyhow::bail!("--record needs --stages or --predict");
+            }
             let stages = stages.then_some(crate::timing::stage_bench::Mode {
                 record: *record,
                 print_limits: *print_limits,

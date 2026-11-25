@@ -62,7 +62,7 @@ pub use registry::Registry;
 
 #[doc(hidden)]
 pub use opt::{
-    ChangedPlaced, place_changed_cells, reference, repair_design_timer_per_round,
+    ChangedPlaced, place_changed_cells, predict, reference, repair_design_timer_per_round,
     run_failing_after_level, run_timer_per_round,
 };
 pub use place::trial::{TrialPlacement, trial_budget, trial_placement};

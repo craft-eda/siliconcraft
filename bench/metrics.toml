@@ -16575,6 +16575,134 @@ change = { abs = 0.1 }
 key = "timing_stages.*.*.n"
 ignore = true
 
+# The summary of `bench timing-correlate --predict` (`bench/results/timing-predict/`): how well a
+# synthesis-time timing model predicts the placed result, per design and model. A record, not a
+# corpus row; one key scheme, `timing_predict.<design>.<cell rule>.<wire rule>.<buffer rule>.
+# <class>.<measure>`, the class `all`, `depth_<bin>` or `fanout_<bin>`.
+[[metric]]
+key = "timing_predict.*.*.*.*.all.rho_endpoints"
+stage = "synth"
+label = "prediction: rank correlation of the endpoint slack"
+unit = ""
+digits = 3
+better = "higher"
+change = { abs = 0.02 }
+
+[[metric]]
+key = "timing_predict.*.*.*.*.all.rho_near_critical"
+stage = "synth"
+label = "prediction: rank correlation of the slack on near-critical pins"
+unit = ""
+digits = 3
+better = "higher"
+change = { abs = 0.02 }
+
+[[metric]]
+key = "timing_predict.*.*.*.*.all.rho_pins"
+stage = "synth"
+label = "prediction: rank correlation of the slack on all matched pins"
+unit = ""
+digits = 3
+better = "higher"
+change = { abs = 0.02 }
+
+[[metric]]
+key = "timing_predict.*.*.*.*.all.critical_overlap"
+stage = "synth"
+label = "prediction: overlap of the critical endpoint sets"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+
+[[metric]]
+key = "timing_predict.*.*.*.*.all.violator_precision"
+stage = "synth"
+label = "prediction: precision of the violating endpoints"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+
+[[metric]]
+key = "timing_predict.*.*.*.*.all.violator_recall"
+stage = "synth"
+label = "prediction: recall of the violating endpoints"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+
+[[metric]]
+key = "timing_predict.*.*.*.*.all.ratio_median"
+stage = "synth"
+label = "prediction: median of predicted over placed arrival"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "timing_predict.*.*.*.*.all.raw_error_p95"
+stage = "synth"
+label = "prediction: 95th percentile of the arrival error"
+unit = ""
+digits = 3
+better = "lower"
+change = { abs = 0.05 }
+
+[[metric]]
+key = "timing_predict.*.*.*.*.all.norm_error_p95"
+stage = "synth"
+label = "prediction: 95th percentile of the arrival error after the median ratio"
+unit = ""
+digits = 3
+better = "lower"
+change = { abs = 0.05 }
+
+[[metric]]
+key = "timing_predict.*.*.*.*.all.cpu_s"
+stage = "synth"
+label = "prediction: CPU time to read a model"
+unit = "s"
+digits = 1
+better = "lower"
+change = { pct = 25.0 }
+
+[[metric]]
+key = "timing_predict.*.*.*.*.all.wall_s"
+stage = "synth"
+label = "prediction: wall time to read a model"
+unit = "s"
+digits = 1
+better = "lower"
+change = { pct = 25.0 }
+
+[[metric]]
+key = "timing_predict.*.*.*.*.all.peak_rss_mib"
+stage = "synth"
+label = "prediction: peak resident set of the bench process"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10.0 }
+
+[[metric]]
+key = "timing_predict.*.*.*.*.*.ratio_median"
+stage = "synth"
+label = "prediction: median of predicted over placed arrival, by class"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "timing_predict.*.*.*.*.*.norm_error_p95"
+stage = "synth"
+label = "prediction: 95th percentile of the arrival error after the median ratio, by class"
+unit = ""
+digits = 3
+better = "lower"
+change = { abs = 0.05 }
+
 [[metric]]
 key = "cts_report.attribution"
 ignore = true
