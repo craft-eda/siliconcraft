@@ -57,6 +57,21 @@ pub(crate) struct ClockAttr {
     pub roles: Vec<RoleRow>,
 }
 
+/// One pass of `cts.refine`: what the model predicted for its moves against what the timer
+/// measured after them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct PassRow {
+    pub round: u64,
+    pub pass: String,
+    pub moves: u64,
+    pub kept: bool,
+    /// The skew and latency the model predicted; none for a pass with no prediction.
+    pub predicted_skew_ps: Option<f64>,
+    pub predicted_latency_ps: Option<f64>,
+    pub skew_ps: f64,
+    pub latency_ps: f64,
+}
+
 /// The time and memory of the clock tree steps.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
 pub(crate) struct Cost {
@@ -79,6 +94,8 @@ pub(crate) struct Table {
     pub latency_max_ps: f64,
     pub sinks: u64,
     pub refined: bool,
+    #[serde(default)]
+    pub passes: Vec<PassRow>,
     pub attribution: Vec<ClockAttr>,
     pub setup: Option<String>,
     pub hold: Option<String>,
@@ -106,6 +123,15 @@ pub(crate) fn script(checkpoint: &Path, refine: bool, repair: bool, with_cts: bo
              set a [dict get $r after]\n\
              foreach k {latency_max_ps skew_ps slew_max_ps buffers area_um2 track_worst_ps track_p95_ps} {\n\
              \tkv refine.$k [dict get $a $k]\n\
+             }\n\
+             foreach p [dict get $r passes] {\n\
+             \tset ps -\n\
+             \tset pl -\n\
+             \tif {[dict exists $p predicted] && [dict get $p predicted] ne {}} {\n\
+             \t\tset ps [dict get $p predicted skew_ps]\n\
+             \t\tset pl [dict get $p predicted latency_max_ps]\n\
+             \t}\n\
+             \tputs \"PASS [dict get $p round] [dict get $p pass] [dict get $p moves] [dict get $p kept] $ps $pl [dict get $p after skew_ps] [dict get $p after latency_max_ps]\"\n\
              }\n",
         );
     }
@@ -167,6 +193,25 @@ pub(crate) fn parse(log: &str) -> Result<Table> {
                     _ => {}
                 }
             }
+            ["PASS", round, pass, moves, kept, ps, pl, skew, lat] => {
+                let opt = |w: &str| -> Result<Option<f64>> {
+                    if *w == *"-" {
+                        Ok(None)
+                    } else {
+                        num(w).map(Some)
+                    }
+                };
+                t.passes.push(PassRow {
+                    round: int(round)?,
+                    pass: (*pass).to_owned(),
+                    moves: int(moves)?,
+                    kept: matches!(*kept, "1" | "true"),
+                    predicted_skew_ps: opt(ps)?,
+                    predicted_latency_ps: opt(pl)?,
+                    skew_ps: num(skew)?,
+                    latency_ps: num(lat)?,
+                });
+            }
             ["LATS", values @ ..] => {
                 for v in values {
                     lat.push(num(v)?);
@@ -209,6 +254,35 @@ pub(crate) fn parse(log: &str) -> Result<Table> {
         t.skew_ps = hi - lo;
     }
     Ok(t)
+}
+
+/// The passes of `cts.refine`: the skew and latency predicted for the moves of each, against
+/// the timer's after them.
+fn render_passes(s: &mut String, passes: &[PassRow]) {
+    if passes.is_empty() {
+        return;
+    }
+    let _ = writeln!(
+        s,
+        "\n{:<5} {:<9} {:>5} {:>5} {:>18} {:>20}",
+        "round", "pass", "moves", "kept", "skew pred/meas ps", "latency pred/meas ps"
+    );
+    let pair = |pred: Option<f64>, meas: f64| match pred {
+        Some(x) => format!("{x:.1} / {meas:.1}"),
+        None => format!("- / {meas:.1}"),
+    };
+    for p in passes {
+        let _ = writeln!(
+            s,
+            "{:<5} {:<9} {:>5} {:>5} {:>18} {:>20}",
+            p.round,
+            p.pass,
+            p.moves,
+            p.kept,
+            pair(p.predicted_skew_ps, p.skew_ps),
+            pair(p.predicted_latency_ps, p.latency_ps)
+        );
+    }
 }
 
 /// The table as text.
@@ -254,6 +328,7 @@ pub(crate) fn render(t: &Table) -> String {
         "buffers, area",
         format!("{}, {:.1} um2", t.buffers, t.area_um2),
     );
+    render_passes(&mut s, &t.passes);
     for a in &t.attribution {
         let _ = writeln!(
             s,
@@ -442,6 +517,8 @@ KV refine.buffers 118
 KV refine.area_um2 990.25
 KV refine.track_worst_ps 40.0
 KV refine.track_p95_ps 22.5
+PASS 1 speed 8 true 40.5 400.5 42.5 402.5
+PASS 1 recover 3 0 - - 34.0 399.0
 note[APP1316]: LATS 800.0 900.0 850.0
 ATTR clk top/r0/CLK 900.0 100.0
 ROLE clk port 0 0.0 1 10.0
@@ -454,6 +531,11 @@ SETUP -5.0 END 1.0
     fn the_log_gives_every_field_of_the_table() {
         let t = parse(LOG).unwrap();
         assert!(t.refined);
+        assert_eq!(t.passes.len(), 2);
+        assert_eq!(t.passes[0].predicted_skew_ps, Some(40.5));
+        assert!(t.passes[0].kept && !t.passes[1].kept);
+        assert_eq!(t.passes[1].predicted_latency_ps, None);
+        assert!(render(&t).contains("40.5 / 42.5"));
         assert_eq!((t.buffers, t.area_um2), (118, 990.25));
         assert_eq!((t.skew_ps, t.slew_max_ps), (55.5, 310.0));
         assert_eq!((t.track_worst_ps, t.track_p95_ps), (40.0, 22.5));
