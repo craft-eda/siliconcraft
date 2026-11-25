@@ -128,6 +128,7 @@ impl<'a> Truth<'a> {
         let mut inputs: Vec<Lit> = Vec::new();
         let mut ir = BitIr::new();
         let m = ir.add_module("adder");
+        let mut first_in = None;
         let mut mine = |l: Lit, ir: &mut BitIr| -> Result<Lit, Diagnostic> {
             if l.node().raw() == 0 {
                 return Ok(l);
@@ -137,6 +138,9 @@ impl<'a> Truth<'a> {
             } else {
                 let bit = u32::try_from(leaves.len()).unwrap_or(u32::MAX);
                 inputs.push(ir.add_input(m, "i", bit)?);
+                if bit == 0 {
+                    first_in = ir.last_port();
+                }
                 leaves.push(l.node().raw());
                 leaves.len() - 1
             };
@@ -176,6 +180,18 @@ impl<'a> Truth<'a> {
         for (k, &l) in outs.iter().enumerate() {
             ir.add_output(m, "o", u32::try_from(k).unwrap_or(u32::MAX), l)
                 .map_err(|d| fail("outputs", &d))?;
+        }
+        // The constraints name every port bit as `i[k]` or `o[k]`, which a port of one bit
+        // matches only when it is declared with a range.
+        if leaves.len() == 1 {
+            if let Some(p) = first_in {
+                ir.set_port_vector(p).map_err(|d| fail("inputs", &d))?;
+            }
+        }
+        if outs.len() == 1 {
+            if let Some(p) = ir.last_port() {
+                ir.set_port_vector(p).map_err(|d| fail("outputs", &d))?;
+            }
         }
         // The constraints: the arrivals and required times in ps, a period far above both.
         const PERIOD: f64 = 1.0e9;
@@ -300,6 +316,36 @@ impl BenchTruth {
         arrive_ps: &[(f64, f64)],
         required_ps: f64,
     ) -> Result<(f64, f64), String> {
+        let want: Vec<Option<u32>> = (0..=width)
+            .map(|k| {
+                if k < width {
+                    Some(u32::try_from(k).unwrap_or(0))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        self.slack_of(arch, width, arrive_ps, required_ps, &want)
+    }
+
+    /// Like `slack`, with only the outputs `want` (`Some(bit)` a sum, `None` the carry out).
+    ///
+    /// # Errors
+    /// The message of the failed map or timer.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::many_single_char_names,
+        reason = "ps and fs"
+    )]
+    pub fn slack_of(
+        &self,
+        arch: AdderArch,
+        width: usize,
+        arrive_ps: &[(f64, f64)],
+        required_ps: f64,
+        want: &[Option<u32>],
+    ) -> Result<(f64, f64), String> {
         let tk = TimingKnobs::default();
         let wk = WireKnobs::default();
         let truth = Truth::new(
@@ -321,26 +367,17 @@ impl BenchTruth {
         let b: Vec<Lit> = (0..width)
             .map(|i| Lit::new(node(2 * i + 2), false))
             .collect();
-        let want: Vec<Option<u32>> = (0..=width)
-            .map(|k| {
-                if k < width {
-                    Some(u32::try_from(k).unwrap_or(0))
-                } else {
-                    None
-                }
-            })
-            .collect();
         let arrive = |l: Lit| {
             let k = l.node().raw() as usize;
             let (x, y) = arrive_ps.get((k - 1) / 2).copied().unwrap_or((0.0, 0.0));
             ((if k % 2 == 1 { x } else { y }) * 1000.0).round() as Fs
         };
-        let req = vec![(required_ps * 1000.0).round() as Fs; width + 1];
+        let req = vec![(required_ps * 1000.0).round() as Fs; want.len()];
         let spec = Spec {
             a: &a,
             b: &b,
             cin: Lit::FALSE,
-            want: &want,
+            want,
             arrive: &arrive,
             required: &req,
             load: &[],

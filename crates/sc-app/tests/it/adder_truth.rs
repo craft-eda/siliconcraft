@@ -159,3 +159,22 @@ fn the_ground_truth_depends_on_the_arrivals_and_the_required_time() {
         "required time shifts the slack: {s0} {s2}"
     );
 }
+
+#[test]
+fn a_region_with_one_output_is_timed() {
+    // One output port of one bit: the constraints name it `o[0]`.
+    let truth = BenchTruth::new(
+        sky130(),
+        &sc_synth::DontUse::default(),
+        "sky130_fd_sc_hd__inv_1",
+    )
+    .unwrap();
+    let w = 8;
+    let flat: Vec<(f64, f64)> = vec![(0.0, 0.0); w];
+    for want in [Some(7u32), None] {
+        let (s, area) = truth
+            .slack_of(AdderArch::BrentKung, w, &flat, 5000.0, &[want])
+            .unwrap();
+        assert!(s < 5000.0 && area > 0.0, "{want:?}: slack {s} area {area}");
+    }
+}
