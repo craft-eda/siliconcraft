@@ -486,23 +486,7 @@ pub fn write_ring(
             );
         }
     }
-    let mut clocks = BTreeSet::new();
-    for n in opts.clock_nets {
-        if n.raw() >= d.nets.len()
-            || !d.nets.is_alive(*n)
-            || d.nets.constant_of(*n).is_some()
-            || by_net.contains_key(&n.raw())
-        {
-            return fail(
-                DEF0224,
-                format!(
-                    "clock net {} is not a live signal net of the design",
-                    n.raw()
-                ),
-            );
-        }
-        clocks.insert(n.raw());
-    }
+    let clocks = clock_set(d, opts.clock_nets, &by_net)?;
     let mut by_name: BTreeMap<&str, &RingNet> = BTreeMap::new();
     for (i, r) in rings.iter().enumerate() {
         if by_name.insert(r.name.as_str(), r).is_some() {
@@ -563,6 +547,29 @@ pub fn write_ring(
         text: out,
         notes: w.notes.finish(),
     })
+}
+
+/// The nets written with `+ USE CLOCK`, by net ID; `DEF0224` for a net that is not a live
+/// signal net (not live, constant or a supply net).
+fn clock_set(d: &Design, nets: &[NetId], supplies: &BTreeMap<u32, &SupplyNet>) -> R<BTreeSet<u32>> {
+    let mut clocks = BTreeSet::new();
+    for n in nets {
+        if n.raw() >= d.nets.len()
+            || !d.nets.is_alive(*n)
+            || d.nets.constant_of(*n).is_some()
+            || supplies.contains_key(&n.raw())
+        {
+            return fail(
+                DEF0224,
+                format!(
+                    "clock net {} is not a live signal net of the design",
+                    n.raw()
+                ),
+            );
+        }
+        clocks.insert(n.raw());
+    }
+    Ok(clocks)
 }
 
 /// Checks that the design is flat; returns the live instances with their cells, in ID order.
