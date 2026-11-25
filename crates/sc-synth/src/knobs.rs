@@ -85,6 +85,17 @@ sc_api::knobs! {
         /// Pareto set of the catalogue by the four costs of its prefix graph, thinned evenly
         /// above this count; Brent-Kung is always in).
         max_candidates: i64 = 8, range(1, 64), proposed, experimental, semantic;
+        /// Forces the architecture of adder regions, a diagnostic: each entry is
+        /// `<region>=<architecture>`, the region by the name of its datapath region record
+        /// (as the `region` field of the `synth.datapath` report gives it) and the
+        /// architecture by its name (`brent_kung`, `sklansky`, `kogge_stone`, `ripple`,
+        /// `tax_l<l>_f<f>`, `sparse<n>`). A forced region takes that architecture whatever
+        /// the ranking says and is not put back by the second trial. Empty: none is forced.
+        force: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
+        /// Leaves adder regions as they are, a diagnostic: each entry is the name of a
+        /// datapath region record. An excluded region is neither ranked nor rebuilt; its
+        /// times are still reported. Empty: none is excluded.
+        exclude: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
     }
 }
 

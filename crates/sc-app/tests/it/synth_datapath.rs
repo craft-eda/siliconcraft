@@ -244,3 +244,292 @@ fn a_region_whose_inner_gate_is_read_by_a_port_is_left_and_noted() {
     assert!(seen.iter().any(|x| x == "SYN1402"), "{seen:?}");
     let _ = sky130();
 }
+
+fn list(c: &mut Ctx, k: &str, v: &[&str]) {
+    knob(
+        c,
+        k,
+        KnobValue::List(v.iter().map(|s| (*s).to_owned()).collect()),
+    );
+}
+
+fn datapath_error(c: &mut Ctx) -> (String, String) {
+    let reg = registry();
+    let epoch = c.db.history_state().applied;
+    let e = reg
+        .command("synth.datapath")
+        .unwrap()
+        .run_json(c, json!({}))
+        .unwrap_err();
+    assert_eq!(
+        c.db.history_state().applied,
+        epoch,
+        "the design is as it was"
+    );
+    (e.code().as_str().to_owned(), e.message)
+}
+
+/// A port reads a carry gate of the region: its boundary is no longer intact.
+fn leak(c: &mut Ctx) {
+    let snap = c.db.snapshot();
+    let mut ir = snap.design.ext::<BitIr>(&sc_bit::BIT).unwrap().clone();
+    let m = ir.modules()[0];
+    let inner = ir
+        .nodes_of(m)
+        .into_iter()
+        .find(|n| {
+            ir.node_dp_region(*n).is_some()
+                && !ir
+                    .arith_ports(m, DpRegionId::new(0))
+                    .iter()
+                    .any(|p| p.1.node() == *n)
+        })
+        .unwrap();
+    ir.add_output(m, "leak", 0, Lit::new(inner, false)).unwrap();
+    let mut t = c.db.begin();
+    t.set_extension(Arc::new(ir)).unwrap();
+    let _ = t.commit("leak");
+}
+
+#[test]
+fn the_report_gives_each_region_its_times_candidates_and_choice() {
+    let mut c = marked(&sdc(400), true);
+    let out = datapath(&mut c, 1);
+    let r = &out["report"];
+    assert_eq!(r.as_array().unwrap().len(), 1, "{out}");
+    let r = &r[0];
+    assert_eq!(r["region"], "top.add0", "{out}");
+    assert_eq!(r["width"], 16, "{out}");
+    assert_eq!(r["status"], "chosen", "{out}");
+    assert_eq!(r["base"], "ripple", "{out}");
+    assert_ne!(r["chosen"], "ripple", "{out}");
+    assert!(r["skip"].is_null(), "{out}");
+    let cands = r["candidates"].as_array().unwrap();
+    assert_eq!(cands.len() as u64, out["timed"].as_u64().unwrap(), "{out}");
+    for x in cands {
+        assert!(x["area_um2"].as_f64().unwrap() > 0.0, "{x}");
+        assert!(x["slack_ps"].as_f64().is_some(), "{x}");
+    }
+    for key in ["operand_arrival", "result_required"] {
+        let p = &r[key];
+        let (lo, hi, sp) = (
+            p["min_ps"].as_f64().unwrap(),
+            p["max_ps"].as_f64().unwrap(),
+            p["spread_ps"].as_f64().unwrap(),
+        );
+        assert!(lo <= hi && (hi - lo - sp).abs() < 1e-9, "{key}: {p}");
+    }
+    // The inputs arrive at 0, the results are required within the period (400 ps).
+    assert_eq!(r["operand_arrival"]["max_ps"], 0.0, "{out}");
+    let req = r["result_required"]["max_ps"].as_f64().unwrap();
+    assert!(req > 0.0 && req <= 400.0, "{out}");
+}
+
+#[test]
+fn a_region_that_is_left_as_lowered_is_reported_with_its_reason() {
+    let mut c = marked(&sdc(400), true);
+    leak(&mut c);
+    let out = datapath(&mut c, 1);
+    let r = &out["report"][0];
+    assert_eq!(r["region"], "top.add0", "{out}");
+    assert_eq!(r["status"], "skipped", "{out}");
+    assert_eq!(r["skip"], "read_from_outside", "{out}");
+    assert_eq!(r["width"], 16, "{out}");
+    assert!(r["candidates"].as_array().unwrap().is_empty(), "{out}");
+}
+
+#[test]
+fn force_takes_an_architecture_the_ranking_would_not_and_keeps_the_function() {
+    let mut c = marked(&sdc(100_000), true);
+    let before = bit(&c);
+    list(&mut c, "datapath.force", &["top.add0=kogge_stone"]);
+    let out = datapath(&mut c, 1);
+    assert_eq!(
+        (out["chosen"].as_u64(), out["undone"].as_u64()),
+        (Some(1), Some(0)),
+        "{out}"
+    );
+    let r = &out["report"][0];
+    assert_eq!(r["status"], "forced", "{out}");
+    assert_eq!(r["chosen"], "kogge_stone", "{out}");
+    assert_eq!(r["base"], "ripple", "{out}");
+    assert_eq!(
+        arch_of(&c),
+        sc_synth::prefix::AdderArch::KoggeStone.code(),
+        "{out}"
+    );
+    assert!(same_function(&before, &bit(&c)));
+    // The same period with no force keeps the ripple adder.
+    let mut d = marked(&sdc(100_000), true);
+    let kept = datapath(&mut d, 1);
+    assert_eq!(kept["chosen"], 0, "{kept}");
+}
+
+#[test]
+fn a_forced_slower_adder_is_not_put_back_by_the_second_trial() {
+    // The ripple adder of the region is the slowest; forcing Brent-Kung (more levels than
+    // Kogge-Stone) at a tight period must stay as forced.
+    let mut c = marked(&sdc(400), true);
+    list(&mut c, "datapath.force", &["top.add0=brent_kung"]);
+    let out = datapath(&mut c, 1);
+    assert_eq!(out["undone"], 0, "{out}");
+    assert_eq!(out["report"][0]["chosen"], "brent_kung", "{out}");
+    assert_eq!(arch_of(&c), sc_synth::prefix::AdderArch::BrentKung.code());
+}
+
+#[test]
+fn exclude_keeps_the_region_as_it_is_and_still_reports_its_times() {
+    let mut c = marked(&sdc(400), true);
+    list(&mut c, "datapath.exclude", &["top.add0"]);
+    let epoch = c.db.history_state().applied;
+    let out = datapath(&mut c, 1);
+    assert_eq!(
+        (out["sites"].as_u64(), out["chosen"].as_u64()),
+        (Some(1), Some(0)),
+        "{out}"
+    );
+    assert_eq!(out["timed"], 0, "{out}");
+    assert_eq!(
+        arch_of(&c),
+        sc_synth::prefix::AdderArch::Ripple.code(),
+        "{out}"
+    );
+    assert_eq!(c.db.history_state().applied, epoch);
+    let r = &out["report"][0];
+    assert_eq!(r["status"], "excluded", "{out}");
+    assert_eq!(r["chosen"], "ripple", "{out}");
+    assert!(r["candidates"].as_array().unwrap().is_empty(), "{out}");
+    assert!(r["operand_arrival"]["max_ps"].is_number(), "{out}");
+    assert!(r["result_required"]["max_ps"].is_number(), "{out}");
+}
+
+#[test]
+fn a_bad_entry_names_its_code_and_the_design_is_as_it_was() {
+    let cases: [(&str, &[&str], &str, &str); 7] = [
+        (
+            "datapath.force",
+            &["top.add0"],
+            "SYN1408",
+            "not `<region>=<architecture>`",
+        ),
+        ("datapath.force", &["=ripple"], "SYN1408", "=ripple"),
+        (
+            "datapath.exclude",
+            &["top.add0=ripple"],
+            "SYN1408",
+            "not a region name",
+        ),
+        (
+            "datapath.force",
+            &["top.nope=ripple"],
+            "SYN1409",
+            "top.add0",
+        ),
+        ("datapath.exclude", &["top.nope"], "SYN1409", "top.nope"),
+        (
+            "datapath.force",
+            &["top.add0=wallace"],
+            "SYN1410",
+            "kogge_stone",
+        ),
+        (
+            "datapath.force",
+            &["top.add0=ripple", "top.add0=sklansky"],
+            "SYN1412",
+            "twice",
+        ),
+    ];
+    for (knob_name, v, code, text) in cases {
+        let mut c = marked(&sdc(400), true);
+        list(&mut c, knob_name, v);
+        let (got, msg) = datapath_error(&mut c);
+        assert_eq!(got, code, "{v:?}: {msg}");
+        assert!(msg.contains(text), "{v:?}: {msg}");
+    }
+    let mut c = marked(&sdc(400), true);
+    list(&mut c, "datapath.force", &["top.add0=ripple"]);
+    list(&mut c, "datapath.exclude", &["top.add0"]);
+    assert_eq!(datapath_error(&mut c).0, "SYN1412");
+    let mut c = marked(&sdc(400), true);
+    leak(&mut c);
+    list(&mut c, "datapath.exclude", &["top.add0"]);
+    let (code, msg) = datapath_error(&mut c);
+    assert_eq!(code, "SYN1411", "{msg}");
+    assert!(msg.contains("read_from_outside"), "{msg}");
+}
+
+/// The marked adder mapped, floorplanned and placed with the flow's own commands.
+fn placed(period: u32) -> Ctx {
+    let mut c = marked(&sdc(period), true);
+    knob(&mut c, "synth.self_check", KnobValue::Bool(false));
+    knob(&mut c, "place.timing.enabled", KnobValue::Bool(false));
+    let reg = registry();
+    let steps = [
+        ("synth.map", json!({})),
+        (
+            "floorplan.init",
+            json!({
+                "utilisation": 0.5, "aspect_ratio": 1.0, "core_margin_um": 2.0,
+                "site": "unithd", "io_layers_horizontal": ["met3"],
+                "io_layers_vertical": ["met2"],
+            }),
+        ),
+        ("place.global", json!({"init": "center"})),
+        ("place.legalize", json!({"scope": "all"})),
+    ];
+    for (cmd, params) in steps {
+        reg.command(cmd)
+            .unwrap()
+            .run_json(&mut c, params)
+            .unwrap_or_else(|e| panic!("{cmd}: {}: {}", e.code().as_str(), e.message));
+    }
+    c
+}
+
+fn region_rows(c: &mut Ctx) -> Vec<sc_app::regions::RegionRow> {
+    let snap = c.db.snapshot();
+    sc_app::regions::read_snapshot(c, &snap).unwrap()
+}
+
+#[test]
+fn the_placed_readout_gives_a_region_its_cells_area_and_result_slack() {
+    let mut tight = placed(400);
+    let rows = region_rows(&mut tight);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let r = &rows[0];
+    assert_eq!(
+        (r.region.as_str(), r.kind.as_str(), r.width),
+        ("top.add0", "add", 16)
+    );
+    assert_eq!(r.unread, 0, "{r:?}");
+    // The cells and the area are those of the instances that carry the tag.
+    let snap = tight.db.snapshot();
+    let d = &snap.design;
+    let libs = d.libs.as_deref().unwrap();
+    let (mut n, mut area) = (0u64, 0.0f64);
+    for i in 0..d.insts.len() {
+        if *d.insts.alive.get(i)
+            && d.insts.dp_region_of(sc_core::id::InstId::new(i)) == Some(DpRegionId::new(0))
+            && let sc_db::MasterRef::LibCell(m) = *d.insts.master.get(i)
+        {
+            n += 1;
+            area += libs.master(m).area_um2.unwrap();
+        }
+    }
+    assert!(n >= 16, "{n}");
+    assert_eq!(r.cells, n);
+    assert!((r.area_um2 - area).abs() < 1e-9 && area > 0.0);
+    let (op, sl) = (
+        r.operand_arrival.as_ref().unwrap(),
+        r.result_slack.as_ref().unwrap(),
+    );
+    assert!(op.min <= op.max && sl.min <= sl.max, "{r:?}");
+    // The slack follows the period: 99.6 ns more required time is 99.6 ns more slack.
+    let mut loose = placed(100_000);
+    let l = region_rows(&mut loose);
+    let ls = l[0].result_slack.as_ref().unwrap();
+    assert!(
+        ls.min - sl.min > 90_000.0 && ls.min - sl.min < 100_000.0,
+        "tight {sl:?} loose {ls:?}"
+    );
+}

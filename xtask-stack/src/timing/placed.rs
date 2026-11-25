@@ -303,6 +303,154 @@ pub(crate) fn run(root: &Path, dir: &Path, bound: bool) -> Result<()> {
     Ok(())
 }
 
+/// What `synth.datapath` said about one region (its `report` entry), as far as the table
+/// uses it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Estimate {
+    pub(crate) status: String,
+    pub(crate) skip: Option<String>,
+    pub(crate) chosen: Option<String>,
+    /// The slack of the chosen candidate at the times of the trial map, in ps.
+    pub(crate) slack_ps: Option<f64>,
+    /// The spread of the arrival at the operands and of the required time at the results.
+    pub(crate) arrival_spread_ps: Option<f64>,
+    pub(crate) required_spread_ps: Option<f64>,
+}
+
+/// The estimates by region name from the output of `synth.datapath` (`datapath.output.json`).
+pub(crate) fn parse_estimates(json: &str) -> Result<BTreeMap<String, Estimate>> {
+    let v: serde_json::Value = serde_json::from_str(json).context("datapath output")?;
+    let rows = v
+        .get("report")
+        .and_then(|r| r.as_array())
+        .context("the datapath output has no `report`")?;
+    let mut out = BTreeMap::new();
+    for r in rows {
+        let text = |k: &str| r.get(k).and_then(|x| x.as_str()).map(str::to_owned);
+        let chosen = text("chosen");
+        let slack_ps = r
+            .get("candidates")
+            .and_then(|c| c.as_array())
+            .and_then(|c| {
+                c.iter()
+                    .find(|x| x.get("arch").and_then(|a| a.as_str()) == chosen.as_deref())
+            })
+            .and_then(|x| x.get("slack_ps"))
+            .and_then(serde_json::Value::as_f64);
+        let spread = |k: &str| {
+            r.get(k)
+                .and_then(|p| p.get("spread_ps"))
+                .and_then(serde_json::Value::as_f64)
+        };
+        let name = text("region").context("a report entry has no region")?;
+        out.insert(
+            name,
+            Estimate {
+                status: text("status").unwrap_or_default(),
+                skip: text("skip"),
+                chosen,
+                slack_ps,
+                arrival_spread_ps: spread("operand_arrival"),
+                required_spread_ps: spread("result_required"),
+            },
+        );
+    }
+    Ok(out)
+}
+
+fn fmt(v: Option<f64>) -> String {
+    v.map_or_else(|| "-".to_owned(), |x| format!("{x:.1}"))
+}
+
+/// The table of the regions: the estimate of `synth.datapath` against the placed readout.
+pub(crate) fn render_regions(
+    rows: &[sc_app::regions::RegionRow],
+    est: &BTreeMap<String, Estimate>,
+) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "region\twidth\tstatus\tskip\tarch\tcells\tarea_um2\test_slack_ps\tplaced_slack_min_ps\tplaced_slack_max_ps\test_arrival_spread_ps\tplaced_arrival_spread_ps\test_required_spread_ps"
+    );
+    for r in rows {
+        let e = est.get(&r.region);
+        let _ = writeln!(
+            out,
+            "{}\t{}\t{}\t{}\t{}\t{}\t{:.1}\t{}\t{}\t{}\t{}\t{}\t{}",
+            r.region,
+            r.width,
+            e.map_or("-", |e| e.status.as_str()),
+            e.and_then(|e| e.skip.as_deref()).unwrap_or("-"),
+            e.and_then(|e| e.chosen.as_deref()).unwrap_or("-"),
+            r.cells,
+            r.area_um2,
+            fmt(e.and_then(|e| e.slack_ps)),
+            fmt(r.result_slack.as_ref().map(|s| s.min)),
+            fmt(r.result_slack.as_ref().map(|s| s.max)),
+            fmt(e.and_then(|e| e.arrival_spread_ps)),
+            fmt(r
+                .operand_arrival
+                .as_ref()
+                .map(sc_app::regions::Spread::spread)),
+            fmt(e.and_then(|e| e.required_spread_ps)),
+        );
+    }
+    out
+}
+
+/// The `datapath.output.json` of the run of `dir`, found within three levels.
+fn find_datapath(dir: &Path) -> Option<std::path::PathBuf> {
+    fn go(d: &Path, depth: u32) -> Option<std::path::PathBuf> {
+        for e in std::fs::read_dir(d).ok()?.filter_map(Result::ok) {
+            let p = e.path();
+            if p.file_name().is_some_and(|n| n == "datapath.output.json") {
+                return Some(p);
+            }
+            if depth > 0
+                && p.is_dir()
+                && let Some(f) = go(&p, depth - 1)
+            {
+                return Some(f);
+            }
+        }
+        None
+    }
+    go(dir, 3).or_else(|| dir.parent().and_then(|p| go(p, 1)))
+}
+
+/// `--regions`: the datapath regions of the final netlist of the run in `dir`, timed on the
+/// placed Steiner wires, next to what `synth.datapath` estimated.
+///
+/// # Errors
+/// A file of the run is missing or the timer fails.
+pub(crate) fn run_regions(dir: &Path) -> Result<()> {
+    let dir = std::fs::canonicalize(dir).with_context(|| dir.display().to_string())?;
+    let sets = timer_sets(
+        &std::fs::read_to_string(dir.join("sets.txt"))
+            .with_context(|| format!("{}/sets.txt", dir.display()))?,
+    );
+    let ckpt = std::fs::read_dir(&dir)?
+        .filter_map(Result::ok)
+        .map(|e| e.path().join("run-front_grt/checkpoints/front_grt.sckpt"))
+        .find(|p| p.is_file())
+        .with_context(|| format!("no front_grt checkpoint under {}", dir.display()))?;
+    let scratch = tempfile::tempdir()?;
+    let rows = sc_app::regions::read(&ckpt, scratch.path(), &sets)
+        .map_err(|d| anyhow::anyhow!("{}: {}", d.code().as_str(), d.message))?;
+    let est = match find_datapath(&dir) {
+        Some(f) => parse_estimates(&std::fs::read_to_string(&f)?)?,
+        None => {
+            eprintln!(
+                "note: no datapath.output.json near {}; no estimate columns",
+                dir.display()
+            );
+            BTreeMap::new()
+        }
+    };
+    print!("{}", render_regions(&rows, &est));
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -398,6 +546,61 @@ mod tests {
         assert_eq!(c.worst_judge, vec![20.0, 0.0, -20.0]);
         assert_eq!(c.worst_ours, vec![-20.0, 0.0, 20.0]);
         assert_eq!((c.wns_ours, c.wns_judge), (0.0, 0.0));
+    }
+
+    #[test]
+    fn the_region_table_joins_the_estimate_and_the_placed_readout_by_name() {
+        use sc_app::regions::{RegionRow, Spread};
+        let est = parse_estimates(
+            r#"{"report":[{"region":"top.add0","status":"chosen","skip":null,"chosen":"sklansky",
+            "candidates":[{"arch":"ripple","slack_ps":-50.0,"area_um2":10.0},
+                          {"arch":"sklansky","slack_ps":12.5,"area_um2":20.0}],
+            "operand_arrival":{"min_ps":0.0,"max_ps":30.0,"spread_ps":30.0},
+            "result_required":{"min_ps":400.0,"max_ps":410.0,"spread_ps":10.0}},
+            {"region":"top.add1","status":"skipped","skip":"operands","chosen":null,"candidates":[]}]}"#,
+        )
+        .unwrap();
+        assert_eq!(est["top.add0"].slack_ps, Some(12.5));
+        assert_eq!(est["top.add1"].skip.as_deref(), Some("operands"));
+        let row = |name: &str, cells, slack: Option<Spread>| RegionRow {
+            region: name.to_owned(),
+            kind: "add".to_owned(),
+            width: 16,
+            arch: 2,
+            cells,
+            area_um2: 123.46,
+            operand_arrival: Some(Spread {
+                min: 5.0,
+                max: 25.0,
+            }),
+            result_slack: slack,
+            unread: 0,
+        };
+        let t = render_regions(
+            &[
+                row(
+                    "top.add0",
+                    40,
+                    Some(Spread {
+                        min: -3.0,
+                        max: 9.0,
+                    }),
+                ),
+                row("top.add1", 7, None),
+            ],
+            &est,
+        );
+        let lines: Vec<Vec<&str>> = t.lines().map(|l| l.split('\t').collect()).collect();
+        assert_eq!(
+            lines[1],
+            [
+                "top.add0", "16", "chosen", "-", "sklansky", "40", "123.5", "12.5", "-3.0", "9.0",
+                "30.0", "20.0", "10.0"
+            ]
+        );
+        assert_eq!(lines[2][2..5], ["skipped", "operands", "-"]);
+        assert_eq!(lines[2][8], "-");
+        assert!(parse_estimates("{}").is_err());
     }
 
     #[test]

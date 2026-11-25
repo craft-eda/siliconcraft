@@ -703,6 +703,13 @@ pub enum Suite {
         /// of `repair` when the run kept it (`--keep-steps uniquify,remap,repair`).
         #[arg(long, requires = "placed")]
         bound: bool,
+        /// With `--placed`: print the datapath regions of the final netlist instead of the
+        /// judge comparison: per region (the `dp_region` tags of the instances) its cells,
+        /// area, the worst and best slack of its result nets and the arrival spread at its
+        /// operands, timed on the placed Steiner wires, next to the estimate and the skip
+        /// reason of `synth.datapath` (`datapath.output.json` of the run). No judge is run.
+        #[arg(long, requires = "placed")]
+        regions: bool,
         /// With `--predict`: the folder of an earlier `--front-at` sweep (`out/corpus/pulp/
         /// <stamp>-sc-frontat-sky130`) whose runs kept `uniquify` and `remap`.
         #[arg(long, requires = "predict", value_name = "DIR")]
@@ -1797,12 +1804,16 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             predict,
             placed,
             bound,
+            regions,
             sweep,
             threads,
             print_limits,
             clock_tree,
         } => {
             if let Some(dir) = placed {
+                if *regions {
+                    return crate::timing::placed_regions(dir);
+                }
                 return crate::timing::placed_run(root, dir, *bound);
             }
             if *predict {

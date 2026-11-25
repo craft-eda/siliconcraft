@@ -387,6 +387,16 @@ pub const SYN1405: Code = Code::error("SYN1405");
 pub const SYN1406: Code = Code::error("SYN1406");
 /// A datapath region record holds an architecture code that no adder has.
 pub const SYN1407: Code = Code::error("SYN1407");
+/// An entry of `datapath.force` or `datapath.exclude` has a bad form.
+pub const SYN1408: Code = Code::error("SYN1408");
+/// An entry of `datapath.force` or `datapath.exclude` names no adder region.
+pub const SYN1409: Code = Code::error("SYN1409");
+/// An entry of `datapath.force` names an architecture the region cannot take.
+pub const SYN1410: Code = Code::error("SYN1410");
+/// An entry of `datapath.force` or `datapath.exclude` names a region that is left as lowered.
+pub const SYN1411: Code = Code::error("SYN1411");
+/// A region is named twice by `datapath.force` and `datapath.exclude`.
+pub const SYN1412: Code = Code::error("SYN1412");
 
 // `SYN1001` (the design has no Bit IR to inline) is retired and never reused: `synth.lower`
 // makes the Bit IR it inlines.
@@ -1401,6 +1411,31 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1407,
         summary: "a datapath region record holds an architecture code that no adder has",
         explanation: "The record of an adder region stores the architecture it was built as. `synth.datapath` found a code that no adder architecture of the catalogue has, in a checkpoint or a record made by another build. The message names the region and the code. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1408,
+        summary: "an entry of `datapath.force` or `datapath.exclude` has a bad form",
+        explanation: "An entry of `datapath.force` is `<region>=<architecture>` and an entry of `datapath.exclude` is `<region>`, where the region is the name of its datapath region record (module path and region name, as the `region` field of the `synth.datapath` report spells it). The message names the entry. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1409,
+        summary: "an entry of `datapath.force` or `datapath.exclude` names no adder region",
+        explanation: "The region of the entry is no adder region of the Bit IR. The message names the entry and gives the adder regions of the design. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1410,
+        summary: "an entry of `datapath.force` names an architecture the region cannot take",
+        explanation: "The architecture of the entry is not in the catalogue of prefix adders over the live positions of the region (names as `synth.datapath` reports them, such as `brent_kung`, `sklansky`, `kogge_stone`, `tax_l1_f0` or `sparse4`). The message names the entry and gives the catalogue. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1411,
+        summary: "an entry of `datapath.force` or `datapath.exclude` names a region that is left as lowered",
+        explanation: "The region is an adder region, but its boundary is not intact (`SYN1402`), so `synth.datapath` does not choose its architecture and cannot force it. The message names the entry and the reason. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1412,
+        summary: "a region is named twice by `datapath.force` and `datapath.exclude`",
+        explanation: "A region has one control: it is forced to one architecture, or excluded, once. The message names the region. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1002,

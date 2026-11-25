@@ -21,7 +21,7 @@
 //! times the largest candidate module, plus one netlist in a fork of the database while a trial
 //! is timed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
@@ -30,10 +30,14 @@ use sc_api::knob::Knobs;
 use sc_bit::{BIT, BitIr, Lit};
 use sc_check::CheckKnobs;
 use sc_core::id::DpRegionId;
+use sc_core::names::NameLookup as _;
 use sc_db::{ArithKind, LibSet};
 use sc_kernel::{Ctx, TaskKey};
 use sc_synth::adders::pick;
-use sc_synth::codes::{SYN0001, SYN1402, SYN1403, SYN1404, SYN1406, SYN1407};
+use sc_synth::codes::{
+    SYN0001, SYN1402, SYN1403, SYN1404, SYN1406, SYN1407, SYN1408, SYN1409, SYN1410, SYN1411,
+    SYN1412,
+};
 use sc_synth::datapath::{AdderSite, Pick, Skip, adder_sites, rebuild};
 use sc_synth::prefix::AdderArch;
 use sc_synth::timing::ModuleNets;
@@ -90,6 +94,184 @@ pub struct Datapath {
     pub gates_killed: u64,
     /// The trial maps made (1, or 2 with a choice to judge).
     pub trials: u64,
+    /// One entry for each adder region, in region order: what the step read, timed and chose.
+    pub report: Vec<RegionReport>,
+}
+
+/// The least, the greatest and the spread of a set of times, in ps.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct Profile {
+    /// The least time.
+    pub min_ps: f64,
+    /// The greatest time.
+    pub max_ps: f64,
+    /// The greatest minus the least.
+    pub spread_ps: f64,
+}
+
+/// One candidate architecture of a region as the ranking timed it.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct CandidateReport {
+    /// The architecture.
+    pub arch: String,
+    /// The worst slack at the result nets with the times of the trial map (the least over the
+    /// required times of the results; `null` for a candidate the ranking left out).
+    pub slack_ps: Option<f64>,
+    /// The area of the mapped candidate in um2 (`null` for a candidate the ranking left out).
+    pub area_um2: Option<f64>,
+}
+
+/// What `synth.datapath` did with one adder region.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct RegionReport {
+    /// The name of the region record (module path and region name).
+    pub region: String,
+    /// The operand width.
+    pub width: u32,
+    /// `skipped`, `excluded`, `forced`, `chosen` (another architecture than it had), `undone`
+    /// (put back by the second trial) or `kept`.
+    pub status: String,
+    /// The reason of a skipped region (the reasons of `SYN1402`).
+    pub skip: Option<String>,
+    /// The architecture the region had.
+    pub base: Option<String>,
+    /// The architecture the region has after the step.
+    pub chosen: Option<String>,
+    /// The candidates the ranking timed, in the order of the catalogue.
+    pub candidates: Vec<CandidateReport>,
+    /// The arrival of the trial map at the operand bits.
+    pub operand_arrival: Option<Profile>,
+    /// The required time of the trial map at the result bits (those that have one).
+    pub result_required: Option<Profile>,
+}
+
+#[allow(clippy::cast_precision_loss, reason = "times of a few seconds in fs")]
+fn ps(fs: Fs) -> f64 {
+    fs as f64 / 1000.0
+}
+
+fn profile(v: impl Iterator<Item = Fs>) -> Option<Profile> {
+    let (mut lo, mut hi, mut any) = (FS_INF, i64::MIN, false);
+    for t in v {
+        any = true;
+        lo = lo.min(t);
+        hi = hi.max(t);
+    }
+    any.then(|| Profile {
+        min_ps: ps(lo),
+        max_ps: ps(hi),
+        spread_ps: ps(hi - lo),
+    })
+}
+
+/// The name of the record of a region.
+fn region_name(d: &sc_db::Design, r: DpRegionId) -> String {
+    d.name(*d.dp_regions.name.get(r.raw())).to_owned()
+}
+
+/// What `datapath.force` and `datapath.exclude` say, by site.
+#[derive(Debug, Default)]
+struct Controls {
+    force: BTreeMap<usize, AdderArch>,
+    exclude: BTreeSet<usize>,
+}
+
+/// Reads the entries of `datapath.force` and `datapath.exclude` against the regions of the
+/// design.
+fn controls(
+    knobs: &DatapathKnobs,
+    design: &sc_db::Design,
+    sites: &[AdderSite],
+    skipped: &[(DpRegionId, Skip)],
+) -> Result<Controls, Diagnostic> {
+    let mut c = Controls::default();
+    if knobs.force.is_empty() && knobs.exclude.is_empty() {
+        return Ok(c);
+    }
+    let site_of: BTreeMap<String, usize> = sites
+        .iter()
+        .enumerate()
+        .map(|(k, s)| (region_name(design, s.region), k))
+        .collect();
+    let skip_of: BTreeMap<String, Skip> = skipped
+        .iter()
+        .map(|&(r, why)| (region_name(design, r), why))
+        .collect();
+    let find = |entry: &str, name: &str| -> Result<usize, Diagnostic> {
+        if let Some(&k) = site_of.get(name) {
+            return Ok(k);
+        }
+        if let Some(why) = skip_of.get(name) {
+            return Err(Diagnostic::new(
+                SYN1411,
+                format!(
+                    "`{entry}`: region `{name}` is left as lowered ({}) and cannot be controlled",
+                    why.name()
+                ),
+            ));
+        }
+        let known: Vec<&str> = site_of
+            .keys()
+            .chain(skip_of.keys())
+            .take(12)
+            .map(String::as_str)
+            .collect();
+        Err(Diagnostic::new(
+            SYN1409,
+            format!(
+                "`{entry}`: no adder region is named `{name}` (adder regions: {})",
+                known.join(", ")
+            ),
+        ))
+    };
+    let mut seen: BTreeSet<usize> = BTreeSet::new();
+    for e in &knobs.force {
+        let Some((r, a)) = e
+            .split_once('=')
+            .filter(|(r, a)| !r.is_empty() && !a.is_empty())
+        else {
+            return Err(Diagnostic::new(
+                SYN1408,
+                format!("`{e}` is not `<region>=<architecture>`"),
+            ));
+        };
+        let k = find(e, r)?;
+        if !seen.insert(k) {
+            return Err(Diagnostic::new(
+                SYN1412,
+                format!("region `{r}` is named twice"),
+            ));
+        }
+        let cat = AdderArch::catalogue(sites[k].live());
+        let Some(arch) = cat.iter().copied().find(|x| x.name() == a) else {
+            let names: Vec<String> = cat.iter().map(|x| x.name()).collect();
+            return Err(Diagnostic::new(
+                SYN1410,
+                format!(
+                    "`{e}`: region `{r}` cannot take `{a}` (architectures: {})",
+                    names.join(", ")
+                ),
+            ));
+        };
+        c.force.insert(k, arch);
+    }
+    for e in &knobs.exclude {
+        if e.is_empty() || e.contains('=') {
+            return Err(Diagnostic::new(
+                SYN1408,
+                format!("`{e}` is not a region name"),
+            ));
+        }
+        let k = find(e, e)?;
+        if !seen.insert(k) {
+            return Err(Diagnostic::new(
+                SYN1412,
+                format!("region `{e}` is named twice"),
+            ));
+        }
+        c.exclude.insert(k);
+    }
+    Ok(c)
 }
 
 struct DatapathCmd;
@@ -326,7 +508,7 @@ command = "synth.datapath"
         ]})
         .with_see_also(&["synth.lower", "synth.logic_opt", "synth.map", "io.read_sdc"])
         .with_diagnostics(&[
-            "SYN0001", "SYN1401", "SYN1402", "SYN1403", "SYN1404", "SYN1405", "SYN1406", "SYN1407", "APP1450",
+            "SYN0001", "SYN1401", "SYN1402", "SYN1403", "SYN1404", "SYN1405", "SYN1406", "SYN1407", "SYN1408", "SYN1409", "SYN1410", "SYN1411", "SYN1412", "APP1450",
         ])
         .with_undoable(true)
         .with_cancellable(true)
@@ -410,7 +592,29 @@ command = "synth.datapath"
                 ),
             ));
         }
+        let ctl = controls(&knobs, design, &sites, &skipped)?;
+        let rec_width = |r: DpRegionId| design.dp_regions.record(r).map_or(0, |x| x.width);
+        let skipped_reports: Vec<(DpRegionId, RegionReport)> = skipped
+            .iter()
+            .map(|&(r, why)| {
+                (
+                    r,
+                    RegionReport {
+                        region: region_name(design, r),
+                        width: rec_width(r),
+                        status: "skipped".to_owned(),
+                        skip: Some(why.name().to_owned()),
+                        base: None,
+                        chosen: None,
+                        candidates: Vec::new(),
+                        operand_arrival: None,
+                        result_required: None,
+                    },
+                )
+            })
+            .collect();
         if sites.is_empty() {
+            out.report = skipped_reports.into_iter().map(|x| x.1).collect();
             metrics(ctx, &out);
             return Ok(out);
         }
@@ -439,7 +643,19 @@ command = "synth.datapath"
         let cap = usize::try_from(knobs.max_candidates).unwrap_or(8);
         let archs: Vec<Vec<AdderArch>> = sites
             .iter()
-            .map(|s| AdderArch::pruned(s.live(), cap))
+            .enumerate()
+            .map(|(k, s)| {
+                if ctl.exclude.contains(&k) {
+                    return Vec::new();
+                }
+                let mut v = AdderArch::pruned(s.live(), cap);
+                if let Some(a) = ctl.force.get(&k)
+                    && !v.contains(a)
+                {
+                    v.push(*a);
+                }
+                v
+            })
             .collect();
         let tasks: Vec<(usize, AdderArch)> = archs
             .iter()
@@ -485,9 +701,19 @@ command = "synth.datapath"
             base.push(a);
         }
         let mut chosen: Vec<AdderArch> = Vec::with_capacity(sites.len());
+        let mut site_ranks: Vec<Vec<Option<(Fs, f64)>>> = Vec::with_capacity(sites.len());
         for (k, v) in archs.iter().enumerate() {
             let r = &ranks[at..at + v.len()];
             at += v.len();
+            site_ranks.push(r.to_vec());
+            if ctl.exclude.contains(&k) {
+                chosen.push(base[k]);
+                continue;
+            }
+            if let Some(&a) = ctl.force.get(&k) {
+                chosen.push(a);
+                continue;
+            }
             let live: Vec<(usize, (Fs, f64))> = r
                 .iter()
                 .enumerate()
@@ -509,6 +735,7 @@ command = "synth.datapath"
 
         // The judgement: a second trial on the Bit IR with the choices made.
         let mut result: Option<BitIr> = None;
+        let mut undone_sites: BTreeSet<usize> = BTreeSet::new();
         let mut rebuilt = sc_synth::datapath::Rebuilt::default();
         if !picks.is_empty() {
             let judge = ctx.env.live.phase("judge");
@@ -518,6 +745,9 @@ command = "synth.datapath"
             out.trials = 2;
             let mut undone: Vec<usize> = Vec::new();
             for (k, p) in picks.iter().enumerate() {
+                if ctl.force.contains_key(&p.site) {
+                    continue;
+                }
                 let s = &sites[p.site];
                 let live = s.live();
                 let slower = p.arch.graph(live).depth() > base[p.site].graph(live).depth();
@@ -544,6 +774,7 @@ command = "synth.datapath"
             }
             drop(judge);
             out.undone = undone.len() as u64;
+            undone_sites = undone.iter().map(|&k| picks[k].site).collect();
             if undone.is_empty() {
                 result = Some(ir);
             } else {
@@ -567,6 +798,49 @@ command = "synth.datapath"
         for (s, a) in sites.iter().zip(&final_arch) {
             *out.by_family.entry(a.family(s.live())).or_insert(0) += 1;
         }
+        let mut reports: Vec<(DpRegionId, RegionReport)> = skipped_reports;
+        for (k, s) in sites.iter().enumerate() {
+            let t = &times[k];
+            let status = if ctl.exclude.contains(&k) {
+                "excluded"
+            } else if ctl.force.contains_key(&k) {
+                "forced"
+            } else if undone_sites.contains(&k) {
+                "undone"
+            } else if final_arch[k] != base[k] {
+                "chosen"
+            } else {
+                "kept"
+            };
+            let arrive =
+                s.a.iter()
+                    .chain(&s.b)
+                    .filter_map(|l| t.arrive.get(&l.node().raw()).copied());
+            reports.push((
+                s.region,
+                RegionReport {
+                    region: region_name(design, s.region),
+                    width: rec_width(s.region),
+                    status: status.to_owned(),
+                    skip: None,
+                    base: Some(base[k].name()),
+                    chosen: Some(final_arch[k].name()),
+                    candidates: archs[k]
+                        .iter()
+                        .zip(&site_ranks[k])
+                        .map(|(a, r)| CandidateReport {
+                            arch: a.name(),
+                            slack_ps: r.map(|x| ps(x.0)),
+                            area_um2: r.map(|x| x.1),
+                        })
+                        .collect(),
+                    operand_arrival: profile(arrive),
+                    result_required: profile(t.required.iter().copied().filter(|&r| r != FS_INF)),
+                },
+            ));
+        }
+        reports.sort_by_key(|x| x.0);
+        out.report = reports.into_iter().map(|x| x.1).collect();
         if let Some(ir) = result {
             let _verify = ctx.env.live.phase("verify");
             let verified = sc_bit::verify_with(&ir, &design.dp_regions, design.libs.as_deref());
