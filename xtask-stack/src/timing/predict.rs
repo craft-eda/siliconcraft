@@ -27,7 +27,7 @@ use sc_app::predict::{Candidate, Placement, Reading, read_many};
 use serde::{Deserialize, Serialize};
 
 use super::predict_match::{
-    Axis, Matching, Measures, by_class, drift, match_sides, measures, shift_summary,
+    Axis, Matching, Measures, by_class, by_family, drift, match_sides, measures, shift_summary,
 };
 
 /// The suite folder of the records under `bench/results/`.
@@ -336,6 +336,8 @@ pub(crate) struct CandidateRecord {
     pub near_critical_pins: usize,
     pub by_depth: BTreeMap<String, ClassStat>,
     pub by_fanout: BTreeMap<String, ClassStat>,
+    /// The twelve driver cell families with the most samples, by family name.
+    pub by_family: BTreeMap<String, ClassStat>,
     pub cost: Cost,
 }
 
@@ -445,19 +447,18 @@ fn unmatched(c: &super::predict_match::Class) -> Unmatched {
     }
 }
 
+fn class_stat(m: &Measures) -> ClassStat {
+    ClassStat {
+        samples: m.samples,
+        ratio_median: m.ratio_median,
+        raw_error_p95: m.raw_error_p95,
+        norm_error_p95: m.norm_error_p95,
+    }
+}
+
 fn class_stats(rows: Vec<(&'static str, Measures)>) -> BTreeMap<String, ClassStat> {
     rows.into_iter()
-        .map(|(k, m)| {
-            (
-                k.to_owned(),
-                ClassStat {
-                    samples: m.samples,
-                    ratio_median: m.ratio_median,
-                    raw_error_p95: m.raw_error_p95,
-                    norm_error_p95: m.norm_error_p95,
-                },
-            )
-        })
+        .map(|(k, m)| (k.to_owned(), class_stat(&m)))
         .collect()
 }
 
@@ -480,6 +481,10 @@ pub(crate) fn candidate_record(m: &Matching, cost: Cost) -> CandidateRecord {
         near_critical_pins: s.near_pins,
         by_depth: class_stats(by_class(m, Axis::Depth)),
         by_fanout: class_stats(by_class(m, Axis::Fanout)),
+        by_family: by_family(m, 12)
+            .into_iter()
+            .map(|(k, v)| (k, class_stat(&v)))
+            .collect(),
         cost,
     }
 }
@@ -509,6 +514,7 @@ fn opt(x: Option<f64>, digits: usize) -> String {
 }
 
 /// The table of one design.
+#[allow(clippy::too_many_lines, reason = "one table in print order")]
 pub(crate) fn render(d: &DesignRecord) -> String {
     let mut s = String::new();
     let _ = writeln!(
@@ -644,7 +650,11 @@ pub(crate) fn keys(r: &Record) -> Vec<(String, f64)> {
             put("all", "cpu_s", Some(c.cost.cpu_s));
             put("all", "wall_s", Some(c.cost.wall_s));
             put("all", "peak_rss_mib", Some(c.cost.peak_rss_mib));
-            for (kind, m) in [("depth", &c.by_depth), ("fanout", &c.by_fanout)] {
+            for (kind, m) in [
+                ("depth", &c.by_depth),
+                ("fanout", &c.by_fanout),
+                ("family", &c.by_family),
+            ] {
                 for (bin, v) in m {
                     put(&format!("{kind}_{bin}"), "ratio_median", v.ratio_median);
                     put(&format!("{kind}_{bin}"), "norm_error_p95", v.norm_error_p95);
@@ -819,6 +829,20 @@ pub(crate) fn run(root: &Path, mode: &Mode) -> Result<()> {
             siliconcraft_dirty: dirty,
             designs: records,
         };
+        // Every number of the record is a metric of `bench/metrics.toml`.
+        let reg = crate::bench_metrics::Registry::load(root)?;
+        let missing: Vec<String> = keys(&rec)
+            .into_iter()
+            .map(|(k, _)| k)
+            .filter(|k| reg.lookup(k).is_none())
+            .collect();
+        if !missing.is_empty() {
+            bail!(
+                "no entry in bench/metrics.toml for {} keys of the record, first {}",
+                missing.len(),
+                missing[0]
+            );
+        }
         let path = crate::pulp::results::write_new(
             &root.join("bench/results").join(SUITE),
             TARGET,
@@ -952,6 +976,7 @@ mod tests {
                 },
             )]),
             by_fanout: BTreeMap::new(),
+            by_family: BTreeMap::new(),
             cost: Cost::default(),
         };
         Record {

@@ -677,7 +677,7 @@ pub enum Suite {
         record: bool,
         /// How well the synthesis-time timing models predict the placed result
         /// (`src/timing/predict.rs`): the netlist of the step `remap` of the graded runs of
-        /// ibex.minimal (8000 ps), cvfpu.fp32_fma (20000 ps) and serial_link.default (3500 ps)
+        /// `ibex.minimal` (8000 ps), `cvfpu.fp32_fma` (20000 ps) and `serial_link.default` (3500 ps)
         /// timed under each candidate model, against the final netlist of the same run timed
         /// as the flow times it, matched by instance path and through buffers. Starts the runs
         /// (`bench corpus pnr --front-at ... --keep-steps uniquify,remap`) when `--sweep` names
@@ -1747,9 +1747,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                         record: *record,
                         sweep: sweep.clone(),
                         designs: designs.clone(),
-                        threads: threads.unwrap_or_else(|| {
-                            std::thread::available_parallelism().map_or(1, usize::from)
-                        }),
+                        threads: threads.unwrap_or_else(|| usize::try_from(crate::pulp::physical_cores()).unwrap_or(1)),
                     },
                 );
             }

@@ -188,11 +188,14 @@ pub struct Matching {
     pub swapped: Class,
 }
 
+/// A sink pin name with the index of its net and its place in the net.
+type SinkRef<'a> = (&'a str, usize, usize);
+
 /// The sinks of a side by key (sink instance, the net of the logic driver, occurrence), with
 /// the pin and its net. The logic driver is named by its pin so the two sides compare.
-fn sink_keys<'a>(g: &Graph<'a>) -> BTreeMap<(String, String, usize), (usize, usize)> {
+fn sink_keys(g: &Graph<'_>) -> BTreeMap<(String, String, usize), (usize, usize)> {
     let mut out = BTreeMap::new();
-    let mut group: BTreeMap<(String, usize), Vec<(&str, usize, usize)>> = BTreeMap::new();
+    let mut group: BTreeMap<(String, usize), Vec<SinkRef<'_>>> = BTreeMap::new();
     for (i, n) in g.r.nets.iter().enumerate() {
         let logic = g.logic_net(i);
         for (j, s) in n.sinks.iter().enumerate() {
@@ -212,67 +215,51 @@ fn sink_keys<'a>(g: &Graph<'a>) -> BTreeMap<(String, String, usize), (usize, usi
     out
 }
 
-fn pin_of(r: &Reading, net: usize, k: usize) -> Pin {
-    // `pins` holds per net the driver, then its sinks.
-    let base: usize = r.nets[..net].iter().map(|n| n.sinks.len() + 1).sum();
-    let t = r.pins[base + k];
-    let name = if k == 0 {
-        r.nets[net].driver.clone()
-    } else {
-        r.nets[net].sinks[k - 1].clone()
-    };
-    Pin {
-        name,
-        arrival: t.arrival,
-        slack: t.slack,
-    }
-}
-
 /// Matches the pins of the prediction `p` with those of the reference `r`.
 #[must_use]
-pub fn match_sides(p: &Reading, r: &Reading) -> Matching {
-    let (gp, gr) = (Graph::new(p), Graph::new(r));
+pub fn match_sides(prd: &Reading, rfr: &Reading) -> Matching {
+    let (gp, gr) = (Graph::new(prd), Graph::new(rfr));
     let depth = gp.depths();
-    let mut m = Matching::default();
+    let mut out = Matching::default();
     // Offsets of each net's pins, once.
     let off = |x: &Reading| -> Vec<usize> {
         let mut o = Vec::with_capacity(x.nets.len());
-        let mut a = 0;
+        let mut ra = 0;
         for n in &x.nets {
-            o.push(a);
-            a += n.sinks.len() + 1;
+            o.push(ra);
+            ra += n.sinks.len() + 1;
         }
         o
     };
-    let (op, or) = (off(p), off(r));
-    let pin = |x: &Reading, o: &[usize], net: usize, k: usize| -> Pin {
-        let t = x.pins[o[net] + k];
+    let (op, or) = (off(prd), off(rfr));
+    let pin = |x: &Reading, o: &[usize], net: usize, kk: usize| -> Pin {
+        let t = x.pins[o[net] + kk];
         Pin {
-            name: if k == 0 {
+            name: if kk == 0 {
                 x.nets[net].driver.clone()
             } else {
-                x.nets[net].sinks[k - 1].clone()
+                x.nets[net].sinks[kk - 1].clone()
             },
             arrival: t.arrival,
             slack: t.slack,
         }
     };
     // Drivers by name.
-    let rd: HashMap<&str, usize> = r
+    let rd: HashMap<&str, usize> = rfr
         .nets
         .iter()
         .enumerate()
-        .map(|(i, n)| (n.driver.as_str(), i))
+        .map(|(ni, n)| (n.driver.as_str(), ni))
         .collect();
-    let pd: BTreeSet<&str> = p.nets.iter().map(|n| n.driver.as_str()).collect();
+    let pd: BTreeSet<&str> = prd.nets.iter().map(|n| n.driver.as_str()).collect();
     let mut only_pd = Vec::new();
-    for (i, n) in p.nets.iter().enumerate() {
+    for (ni, n) in prd.nets.iter().enumerate() {
         match rd.get(n.driver.as_str()) {
-            Some(&j) => m.pairs.push(Pair {
-                pred: pin(p, &op, i, 0),
-                refr: pin(r, &or, j, 0),
+            Some(&nj) => out.pairs.push(Pair {
+                pred: pin(prd, &op, ni, 0),
+                refr: pin(rfr, &or, nj, 0),
                 driver: true,
-                depth: depth[i],
+                depth: depth[ni],
                 fanout: n.sinks.len(),
                 cell: n.cell.clone(),
                 swapped: false,
@@ -280,9 +267,9 @@ pub fn match_sides(p: &Reading, r: &Reading) -> Matching {
             None => only_pd.push(n.driver.clone()),
         }
     }
-    m.only_pred_drivers = Class::of(only_pd);
-    m.only_ref_drivers = Class::of(
-        r.nets
+    out.only_pred_drivers = Class::of(only_pd);
+    out.only_ref_drivers = Class::of(
+        rfr.nets
             .iter()
             .filter(|n| !pd.contains(n.driver.as_str()))
             .map(|n| n.driver.clone())
@@ -291,48 +278,48 @@ pub fn match_sides(p: &Reading, r: &Reading) -> Matching {
     // Sinks by key.
     let (kp, kr) = (sink_keys(&gp), sink_keys(&gr));
     let (mut only_p, mut swapped) = (Vec::new(), Vec::new());
-    for (key, &(i, j)) in &kp {
+    for (key, &(ni, nj)) in &kp {
         match kr.get(key) {
-            Some(&(a, b)) => {
-                let (pp, rp) = (pin(p, &op, i, j + 1), pin(r, &or, a, b + 1));
+            Some(&(ra, rb)) => {
+                let (pp, rp) = (pin(prd, &op, ni, nj + 1), pin(rfr, &or, ra, rb + 1));
                 let sw = pp.name != rp.name;
                 if sw {
                     swapped.push(pp.name.clone());
                 }
-                m.pairs.push(Pair {
+                out.pairs.push(Pair {
                     pred: pp,
                     refr: rp,
                     driver: false,
-                    depth: depth[i],
-                    fanout: p.nets[i].sinks.len(),
-                    cell: p.nets[i].cell.clone(),
+                    depth: depth[ni],
+                    fanout: prd.nets[ni].sinks.len(),
+                    cell: prd.nets[ni].cell.clone(),
                     swapped: sw,
                 });
             }
-            None => only_p.push(pin_of(p, i, j + 1).name),
+            None => only_p.push(pin(prd, &op, ni, nj + 1).name),
         }
     }
-    m.only_pred_sinks = Class::of(only_p);
-    m.only_ref_sinks = Class::of(
+    out.only_pred_sinks = Class::of(only_p);
+    out.only_ref_sinks = Class::of(
         kr.iter()
-            .filter(|(k, _)| !kp.contains_key(*k))
-            .map(|(_, &(a, b))| pin_of(r, a, b + 1).name)
+            .filter(|(kk, _)| !kp.contains_key(*kk))
+            .map(|(_, &(ra, rb))| pin(rfr, &or, ra, rb + 1).name)
             .collect(),
     );
-    m.swapped = Class::of(swapped);
+    out.swapped = Class::of(swapped);
     // Endpoints by name.
-    let re: BTreeMap<&str, f64> = r.endpoints.iter().map(|(n, s)| (n.as_str(), *s)).collect();
-    let pe: BTreeMap<&str, f64> = p.endpoints.iter().map(|(n, s)| (n.as_str(), *s)).collect();
+    let re: BTreeMap<&str, f64> = rfr.endpoints.iter().map(|(n, s)| (n.as_str(), *s)).collect();
+    let pe: BTreeMap<&str, f64> = prd.endpoints.iter().map(|(n, s)| (n.as_str(), *s)).collect();
     let mut only = Vec::new();
     for (n, s) in &pe {
         match re.get(n) {
-            Some(rs) => m.endpoints.push(((*n).to_owned(), *s, *rs)),
+            Some(rs) => out.endpoints.push(((*n).to_owned(), *s, *rs)),
             None => only.push((*n).to_owned()),
         }
     }
     only.extend(re.keys().filter(|n| !pe.contains_key(*n)).map(|n| (*n).to_owned()));
-    m.only_endpoints = Class::of(only);
-    m
+    out.only_endpoints = Class::of(only);
+    out
 }
 
 /// The registered share of the worst slack that `map.critical = wns_range` takes
@@ -667,6 +654,35 @@ pub fn shift_summary(v: &[f64]) -> (usize, Option<f64>, Option<f64>, Option<f64>
     (v.len(), median(v), quantile(&abs, 0.95), quantile(&abs, 1.0))
 }
 
+/// The error measures per driver cell family (`family`), the families with the most samples
+/// first (ties by name), at most `limit`; the median is the design's, as in [`by_class`].
+#[must_use]
+pub fn by_family(m: &Matching, limit: usize) -> Vec<(String, Measures)> {
+    let all = ratios(m.pairs.iter().filter(|p| !p.driver));
+    let med = median(&all);
+    let mut groups: BTreeMap<String, Vec<&Pair>> = BTreeMap::new();
+    for p in m.pairs.iter().filter(|p| !p.driver && !p.cell.is_empty()) {
+        groups.entry(family(&p.cell).to_owned()).or_default().push(p);
+    }
+    let mut rows: Vec<(String, Vec<f64>)> = groups
+        .into_iter()
+        .map(|(k, ps)| (k, ratios(ps.iter().copied())))
+        .collect();
+    rows.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then(a.0.cmp(&b.0)));
+    rows.truncate(limit);
+    rows.into_iter()
+        .map(|(k, v)| {
+            let mut ms = Measures::default();
+            error_measures(&v, &mut ms);
+            if let Some(med) = med.filter(|m| *m > 0.0) {
+                let n: Vec<f64> = v.iter().map(|r| (r / med - 1.0).abs()).collect();
+                ms.norm_error_p95 = quantile(&n, 0.95);
+            }
+            (k, ms)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use sc_app::predict::{NetStruct, PinTimes};
@@ -826,7 +842,7 @@ mod tests {
         let mut r = prediction();
         r.endpoints = vec![("z/D".into(), 1.0)];
         let m = match_sides(&prediction(), &r);
-        assert!(m.endpoints.is_empty());
+        assert_eq!(m.endpoints, vec![]);
         assert_eq!(m.only_endpoints.first, vec!["q/D".to_owned(), "z/D".to_owned()]);
     }
 
@@ -972,5 +988,19 @@ mod tests {
         assert_eq!(sorted(&d.nothing_changed), vec![0.5, 0.5]);
         let (n, med, p95, worst) = shift_summary(&d.all);
         assert_eq!((n, med, p95, worst), (5, Some(0.5), Some(10.0), Some(10.0)));
+    }
+
+    #[test]
+    fn families_are_ranked_by_their_samples() {
+        let mut m = matching(&[(2.0, 1.0), (2.0, 1.0), (3.0, 1.0)], &[]);
+        m.pairs[0].cell = "sky130_fd_sc_hd__nand2_1".into();
+        m.pairs[1].cell = "sky130_fd_sc_hd__nand2_4".into();
+        m.pairs[2].cell = "sky130_fd_sc_hd__inv_2".into();
+        let f = by_family(&m, 1);
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].0, "sky130_fd_sc_hd__nand2");
+        assert_eq!(f[0].1.samples, 4);
+        // The family's ratios are 2 and the design median is 2: no error after it.
+        assert_eq!(f[0].1.norm_error_p95, Some(0.0));
     }
 }
