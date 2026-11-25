@@ -160,6 +160,36 @@ pub trait StageModel: Sync {
         in_slew_ps: f64,
     ) -> Result<StageDetail, Diagnostic>;
 
+    /// [`StageModel::stage_detail`] with the slew of each input edge (0 rise, 1 fall; NaN for an
+    /// edge that does not reach the pin). A model that has one slew only takes the larger.
+    ///
+    /// # Errors
+    /// What the timer reports (a pin without a location).
+    fn stage_detail_edges(
+        &self,
+        cell: LibCellId,
+        at: Point,
+        sinks: &[StageSink],
+        in_slew_ps: [f64; 2],
+    ) -> Result<StageDetail, Diagnostic> {
+        self.stage_detail(cell, at, sinks, in_slew_ps[0].max(in_slew_ps[1]))
+    }
+
+    /// The detail of the stage of an ideal source (a clock port: no delay, no resistance, the
+    /// slew of each edge `in_slew_ps` at its output) driving `sinks` from `at`; `None` for a
+    /// model that has no ideal source (the default).
+    ///
+    /// # Errors
+    /// What the timer reports (a pin without a location).
+    fn ideal_stage_detail(
+        &self,
+        _at: Point,
+        _sinks: &[StageSink],
+        _in_slew_ps: [f64; 2],
+    ) -> Result<Option<StageDetail>, Diagnostic> {
+        Ok(None)
+    }
+
     /// The wire of a stage whose driver output is at `at` and whose sinks are `sinks`, made once
     /// for several calls of [`StageModel::stage_detail_on`]; `None` for a model that has no
     /// wire to share (the default).

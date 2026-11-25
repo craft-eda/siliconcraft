@@ -1521,6 +1521,31 @@ impl sc_buffer::StageModel for StageCalc<'_> {
         StageCalc::stage_detail(self, cell, at, sinks, in_slew_ps)
     }
 
+    fn stage_detail_edges(
+        &self,
+        cell: LibCellId,
+        at: Point,
+        sinks: &[StageSink],
+        in_slew_ps: [f64; 2],
+    ) -> Result<StageDetail, Diagnostic> {
+        let b = self.buffer_timing(cell).ok_or_else(|| {
+            Diagnostic::new(
+                crate::codes::MOVE_UNUSABLE,
+                "a stage estimate needs a buffer cell".to_owned(),
+            )
+        })?;
+        self.arc_stage_detail(cell, b.in_pin, b.out_pin, at, sinks, in_slew_ps)
+    }
+
+    fn ideal_stage_detail(
+        &self,
+        at: Point,
+        sinks: &[StageSink],
+        in_slew_ps: [f64; 2],
+    ) -> Result<Option<StageDetail>, Diagnostic> {
+        StageCalc::ideal_stage_detail(self, at, sinks, in_slew_ps).map(Some)
+    }
+
     fn stage_wire(
         &self,
         at: Point,
