@@ -31,6 +31,54 @@ cargo xtask donor install                       # keeps the donor at origin/main
 
 `cargo xtask donor refresh` (what the timer runs every ten minutes at low priority) fetches (20 s limit), checks out a new `origin/main` in the clean donor and builds it (30 minute limit). When the donor `target/` is above 40 GiB, `refresh` empties it first, because cargo keeps the artifacts of every older commit. The build counts only when it is green: `target/.donor-built` names the built commit, so a failed build is retried at the next tick. A clone takes shared locks, so clones run side by side; while `refresh` runs or cargo builds in the donor, a clone finds the donor locked and skips. `cargo xtask worktree clone [path]` clones into a worktree made by hand. Before the fetch, whatever its outcome, `refresh` sweeps `/tmp`: `nix develop` gives each shell a `TMPDIR` `/tmp/nix-shell.XXXXXX` (nested shells nest inside it) that nothing removes when a run is killed. A top-level `nix-shell.*` folder is removed only when it belongs to the current user, no live process of the user has a `TMPDIR`, working directory or open file inside it, and nothing in it changed in the last 60 minutes. The folder of the refresh process itself is always kept. The sweep prints one line (`removed N folders, M bytes freed, K kept in use`), reports an error on one folder and goes on, and never follows symlinks. The driver has no `sc-*` dependency, so it builds in seconds before any clone.
 
+`cargo xtask donor install` writes the user units `siliconcraft-donor.service` and `.timer`. The service runs `nix` from its own `PATH`: the user and default Nix profiles, `/run/current-system/sw/bin` (NixOS) and the system folders. Install refuses when none of them holds `nix`, because the unit would then fail at every tick with exit 127 and the donor would stay at its old commit. After a change to the unit text, run `cargo xtask donor install` again on each host.
+
+`cargo xtask worktree create` warns when the donor build is more than one day behind `origin/main` (committer times): one line `worktree: warning: the donor <path> is stale: it built <commit> <age> ago, <n> commits and <time> behind origin/main; last refresh error: <error>`. The built commit is the one in `target/.donor-built` (the donor `HEAD` when no build finished). The error is the result, the end time and the last line of output of the last failed run of `siliconcraft-donor.service`, from systemd (`none recorded` when the last run succeeded). The worktree is still created; its first build compiles what changed since the donor's commit.
+
+## Build hosts
+
+The NAS and `dev` run agent worktrees and merges; `dev` also runs the GitHub runner. Each host has one sccache server, from the dev shell's sccache (the `nixpkgs` of `flake.lock`), as a user service. `RUSTC_WRAPPER = "sccache"` comes from the dev shell; a client that finds no server starts one itself (sccache has no setting against it), so the cache settings live in the sccache config file, which every server reads, and not only in the unit:
+
+```sh
+nix build --inputs-from . nixpkgs#sccache --out-link ~/.local/state/gcroots/sccache
+```
+
+`~/.config/sccache/config`:
+
+```toml
+# dev only: the registry folders of the user and of the runner, so that both share cache keys.
+basedirs = ["/home/<user>/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f", "/home/<user>/actions-runner-siliconcraft/cargo-home/registry/src/index.crates.io-1949cf8c6b5b557f"]
+
+[cache.disk]
+dir = "/home/<user>/.cache/sccache"
+size = 42949672960   # 40 GiB on dev, 50 GiB on the NAS
+```
+
+`~/.config/systemd/user/sccache.service`, enabled with `systemctl --user enable --now sccache.service`:
+
+```ini
+[Unit]
+Description=sccache server of this user
+StartLimitIntervalSec=0
+
+[Service]
+Environment=SCCACHE_START_SERVER=1
+Environment=SCCACHE_NO_DAEMON=1
+Environment=SCCACHE_IDLE_TIMEOUT=0
+Environment=SCCACHE_SERVER_PORT=4226
+ExecStartPre=-/usr/bin/env -u SCCACHE_START_SERVER %h/.local/state/gcroots/sccache/bin/sccache --stop-server
+ExecStart=%h/.local/state/gcroots/sccache/bin/sccache
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=default.target
+```
+
+A client that started its own server while the service was down holds the port; `ExecStartPre` asks it to stop (it finishes its compiles for up to 10 s) before the service binds, and `Restart=always` with no start limit retries a start that loses that race. `SCCACHE_START_SERVER` is unset for `--stop-server`, which refuses to run with it. A server that hangs with clients waiting and no compiler running does not fail, so `dev` keeps a timer (`sccache-watchdog.timer`, every 30 s, host only) that restarts the service when a client has waited more than 60 s with no compiler in the service.
+
+The GitHub runner is a user unit too: `cargo xtask runner install [--target-dir DIR]` (`dev` uses `--target-dir /build/ci/target`). Its jobs use the host's sccache service (`Wants=sccache.service`, no port or cache of their own). The target folder is outside the runner's checkout (`_work/siliconcraft/siliconcraft`, which `actions/checkout` reuses for every run), so `install` names that checkout in the folder (`sc-source-tree`) when it names no tree yet, and the target claim of `cargo xtask ci` accepts the build already in it. The unit has a hard memory limit only (`MemoryMax=20G`, `OOMPolicy=continue`): at the limit the kernel ends the largest process and the job fails with that. A soft limit (`MemoryHigh`) would throttle the job instead: the runner stops answering GitHub ("lost communication") and systemd-oomd kills the whole unit.
+
 ## Checks
 
 ```sh
