@@ -961,6 +961,14 @@ impl ClockTreeRecord {
             })
     }
 
+    /// The nets that carry a clock: every net a node of a tree drives (the root, the
+    /// repeaters and the outputs of clock gates, which are roots of trees below), in net ID
+    /// order. Empty when the record is not live.
+    #[must_use]
+    pub fn clock_nets(&self) -> Vec<NetId> {
+        self.index.nets.iter().map(|e| NetId::new(e.0)).collect()
+    }
+
     /// The node that drives `net`, by binary search.
     #[must_use]
     pub fn driver_of(&self, net: NetId) -> Option<NodeRef> {

@@ -664,7 +664,13 @@ pub(crate) fn write_def_file(
             conns: r.conns,
         })
         .collect();
-    let opts = def::WriteOptions { special_via_form };
+    let clock_nets = sc_ctree::ClockTreeRecord::of(design)
+        .map(sc_ctree::ClockTreeRecord::clock_nets)
+        .unwrap_or_default();
+    let opts = def::WriteOptions {
+        special_via_form,
+        clock_nets: &clock_nets,
+    };
     let written = def::write_ring(design, version, &supplies, &rings, opts, scan)?;
     std::fs::write(out, &written.text)
         .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {out}: {e}")))?;

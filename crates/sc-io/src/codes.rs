@@ -149,6 +149,8 @@ pub const DEF0221: Code = Code::error("DEF0221");
 pub const DEF0222: Code = Code::error("DEF0222");
 /// Two scan chains given to the DEF writer have one name.
 pub const DEF0223: Code = Code::error("DEF0223");
+/// A clock net given to the DEF writer is not a live signal net.
+pub const DEF0224: Code = Code::error("DEF0224");
 
 /// A DEF component whose master is not a cell of the library set.
 pub const DEF0101: Code = Code::error("DEF0101");
@@ -1069,6 +1071,11 @@ pub const CODES: &[CodeInfo] = &[
         code: DEF0223,
         summary: "two scan chains for the DEF writer have one name",
         explanation: "The caller of the DEF writer gives scan chains to write in `SCANCHAINS`. Two of them have the same name, so the DEF reader would reject the text. The message names the chain. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0224,
+        summary: "a clock net for the DEF writer is not a live signal net",
+        explanation: "The caller of the DEF writer gives the nets that carry a clock, written with `+ USE CLOCK` in `NETS`. One of them is not a live net, is tied to a constant or is a supply net. The message gives the net number. Severity: error.",
     },
     CodeInfo {
         code: DEF0222,

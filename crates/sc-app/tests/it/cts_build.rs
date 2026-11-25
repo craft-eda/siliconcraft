@@ -1384,3 +1384,52 @@ fn gate_stages_give_the_gate_inputs_delay_stages() {
     assert!(skew < 200.0, "model skew {skew} ps");
     assert!(buffers > 0, "no buffer");
 }
+
+/// The DEF written after the build marks exactly the nets of the clock tree record with
+/// `+ USE CLOCK`: the clock root, the buffer outputs and the clock gate outputs, and no signal
+/// net.
+#[test]
+fn written_def_marks_the_clock_nets_and_no_signal_net() {
+    use sc_core::names::NameLookup;
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out.def");
+    let tail = [
+        step("cts", "cts.build", &serde_json::json!({})),
+        step(
+            "write",
+            "io.write_def",
+            &serde_json::json!({"out": out, "def_version": "5.8"}),
+        ),
+    ]
+    .concat();
+    let (s, report, sink) = run_report(&flow_text(dir.path(), CELLS, &tail));
+    assert!(report.ok, "{:#?}", sink.0.lock().unwrap().events);
+    let snap = s.db().snapshot();
+    let d = &snap.design;
+    let rec = ClockTreeRecord::of(d).unwrap();
+    let want: std::collections::BTreeSet<String> = rec
+        .clock_nets()
+        .into_iter()
+        .map(|n| d.name(*d.nets.name.get(n.raw())).to_owned())
+        .collect();
+    assert!(want.len() > 5, "{}", want.len());
+    let text = std::fs::read_to_string(&out).unwrap();
+    let nets = text
+        .split("\nNETS ")
+        .nth(1)
+        .and_then(|t| t.split("\nEND NETS").next())
+        .unwrap();
+    let mut got = std::collections::BTreeSet::new();
+    let mut signals = 0;
+    for entry in nets.split("\n - ").skip(1) {
+        let name = entry.split_whitespace().next().unwrap().replace('\\', "");
+        if entry.contains("+ USE CLOCK") {
+            got.insert(name);
+        } else {
+            signals += 1;
+            assert!(!entry.contains("USE "), "{entry}");
+        }
+    }
+    assert_eq!(got, want);
+    assert!(signals > 100, "{signals}");
+}

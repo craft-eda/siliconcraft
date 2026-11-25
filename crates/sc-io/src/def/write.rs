@@ -5,7 +5,7 @@
 //! integer in the library database units, and names are escaped as the reference describes
 //! (LEF/DEF 5.8 p536 and p537).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;
 
 use sc_api::diag::{Code, Diagnostic};
@@ -16,7 +16,7 @@ use sc_db::{BlockageKind, Design, LibSet, MasterRef, PlaceStatus, PortDir, Regio
 
 use crate::codes::{
     DEF0201, DEF0202, DEF0203, DEF0204, DEF0205, DEF0206, DEF0207, DEF0208, DEF0210, DEF0211,
-    DEF0212, DEF0215, DEF0216, DEF0220, DEF0221, DEF0222,
+    DEF0212, DEF0215, DEF0216, DEF0220, DEF0221, DEF0222, DEF0224,
 };
 use crate::def::model::ScanChains;
 use crate::def::{Version, constructs};
@@ -275,6 +275,8 @@ struct Writer<'a> {
     /// The ring nets by name.
     rings: BTreeMap<&'a str, &'a RingNet>,
     special_via_form: SpecialViaForm,
+    /// The nets written with `+ USE CLOCK`, by net ID.
+    clocks: BTreeSet<u32>,
 }
 
 /// How a via of special wiring is written (LEF/DEF 5.8, Special Nets).
@@ -291,7 +293,11 @@ pub enum SpecialViaForm {
 
 /// The options of [`write_opts`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct WriteOptions {
+pub struct WriteOptions<'a> {
+    /// The nets that carry a clock, in any order. The database records no net use, so the
+    /// caller names them (the nets of the clock tree record); each is written with
+    /// `+ USE CLOCK`. A net that is not live, is constant or is a supply net is `DEF0224`.
+    pub clock_nets: &'a [NetId],
     /// How the vias of special wiring are written. The reader takes both forms and makes the
     /// same via rows from them.
     pub special_via_form: SpecialViaForm,
@@ -424,7 +430,7 @@ pub fn write_opts(
     d: &Design,
     version: Version,
     supplies: &[SupplyNet],
-    opts: WriteOptions,
+    opts: WriteOptions<'_>,
     scan: Option<&ScanChains>,
 ) -> Result<Written, Diagnostic> {
     write_ring(d, version, supplies, &[], opts, scan)
@@ -439,7 +445,7 @@ pub fn write_ring(
     version: Version,
     supplies: &[SupplyNet],
     rings: &[RingNet],
-    opts: WriteOptions,
+    opts: WriteOptions<'_>,
     scan: Option<&ScanChains>,
 ) -> Result<Written, Diagnostic> {
     if version == Version::V5_7 {
@@ -480,6 +486,23 @@ pub fn write_ring(
             );
         }
     }
+    let mut clocks = BTreeSet::new();
+    for n in opts.clock_nets {
+        if n.raw() >= d.nets.len()
+            || !d.nets.is_alive(*n)
+            || d.nets.constant_of(*n).is_some()
+            || by_net.contains_key(&n.raw())
+        {
+            return fail(
+                DEF0224,
+                format!(
+                    "clock net {} is not a live signal net of the design",
+                    n.raw()
+                ),
+            );
+        }
+        clocks.insert(n.raw());
+    }
     let mut by_name: BTreeMap<&str, &RingNet> = BTreeMap::new();
     for (i, r) in rings.iter().enumerate() {
         if by_name.insert(r.name.as_str(), r).is_some() {
@@ -498,6 +521,7 @@ pub fn write_ring(
         supplies: by_net,
         rings: by_name,
         special_via_form: opts.special_via_form,
+        clocks,
     };
     let buses = (0..d.buses.len())
         .filter(|&i| *d.buses.alive.get(i))
@@ -946,6 +970,9 @@ impl Writer<'_> {
                 let _ = write!(line, " ( PIN {pn} )");
             }
             line.push_str(&wiring);
+            if self.clocks.contains(&n) {
+                line.push_str(" + USE CLOCK");
+            }
             line.push_str(" ;");
             out.push(line);
         }
@@ -1764,6 +1791,36 @@ END SCANCHAINS
     }
 
     #[test]
+    fn clock_nets_are_written_with_use_clock() {
+        let db = build(RICH);
+        let d = design(&db);
+        let n3 = net_named(&db, "n3");
+        let go = |nets: &[NetId]| {
+            write_opts(
+                &d,
+                Version::V5_8,
+                &[],
+                WriteOptions {
+                    clock_nets: nets,
+                    ..WriteOptions::default()
+                },
+                None,
+            )
+        };
+        let plain = go(&[]).unwrap().text;
+        assert!(!plain.contains("USE CLOCK"), "{plain}");
+        let text = go(&[n3]).unwrap().text;
+        let lines: Vec<&str> = text.lines().filter(|l| l.contains("USE CLOCK")).collect();
+        assert_eq!(lines.len(), 1, "{text}");
+        assert!(lines[0].starts_with(" - n3 ") && lines[0].ends_with(" + USE CLOCK ;"));
+        // Only that line differs from the plain text.
+        assert_eq!(text.replace(" + USE CLOCK ;", " ;"), plain);
+        let e = go(&[NetId::new(d.nets.len())]).unwrap_err();
+        assert_eq!(e.code(), DEF0224);
+        assert!(e.message.contains("is not a live signal net"), "{}", e.message);
+    }
+
+    #[test]
     fn constant_net_pins_rejected() {
         let mut db = build(RICH);
         let n3 = net_named(&db, "n3");
@@ -2067,6 +2124,7 @@ END SCANCHAINS
     fn path_form(db: &Db, v: Version) -> String {
         let o = WriteOptions {
             special_via_form: SpecialViaForm::Path,
+            ..WriteOptions::default()
         };
         write_opts(&design(db), v, &[], o, None)
             .unwrap_or_else(|d| panic!("{d:#?}"))

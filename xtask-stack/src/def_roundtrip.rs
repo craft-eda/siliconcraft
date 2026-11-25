@@ -505,6 +505,7 @@ fn real_writer(d: &sc_db::Design, supplies: &[SupplyNet], form: SpecialViaForm) 
         supplies,
         WriteOptions {
             special_via_form: form,
+            clock_nets: &[],
         },
         None,
     )
