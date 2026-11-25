@@ -38,8 +38,8 @@ pub enum Fact {
     /// The design has a Word IR (`synth.elaborate`). Needed by Word IR passes, datapath
     /// exploration, lowering and reselection.
     Word,
-    /// Every datapath region has a recorded architecture choice (`synth.datapath`).
-    /// Needed by reselection. Broken by Word IR optimisation.
+    /// Every adder region of the Bit IR has its architecture chosen (`synth.datapath`).
+    /// Broken by Word IR optimisation.
     Datapath,
     /// The design has a Bit IR (`synth.lower`). Needed by sequential and logic
     /// optimisation and by mapping. Broken by Word IR optimisation and datapath
@@ -115,7 +115,7 @@ pub struct SynthContract {
 }
 
 /// The synthesis contracts, one row per command, in flow order.
-pub const SYNTH_CONTRACTS: [SynthContract; 13] = [
+pub const SYNTH_CONTRACTS: [SynthContract; 12] = [
     SynthContract {
         command: "rtl.read",
         requires: &[],
@@ -142,9 +142,9 @@ pub const SYNTH_CONTRACTS: [SynthContract; 13] = [
     },
     SynthContract {
         command: "synth.datapath",
-        requires: &[Fact::Word, Fact::Library, Fact::Constraints],
+        requires: &[Fact::Bit, Fact::Library, Fact::Constraints],
         provides: &[Fact::Datapath],
-        invalidates: &[Fact::Bit],
+        invalidates: &[Fact::Netlist],
     },
     SynthContract {
         command: "synth.lower",
@@ -181,18 +181,6 @@ pub const SYNTH_CONTRACTS: [SynthContract; 13] = [
         requires: &[Fact::Bit, Fact::Library, Fact::Constraints],
         provides: &[Fact::Netlist],
         invalidates: &[],
-    },
-    SynthContract {
-        command: "synth.reselect",
-        requires: &[
-            Fact::Netlist,
-            Fact::Library,
-            Fact::Constraints,
-            Fact::Word,
-            Fact::Datapath,
-        ],
-        provides: &[],
-        invalidates: &[Fact::Placed, Fact::Legal, Fact::Parasitics],
     },
     SynthContract {
         command: "synth.check",
@@ -382,25 +370,23 @@ mod tests {
 
     #[test]
     fn synth_contracts_match_spec() {
-        use Fact::{
-            Bit, Constraints, Datapath, Legal, Library, Netlist, Parasitics, Placed, Rtl, Word,
-        };
+        use Fact::{Bit, Constraints, Datapath, Library, Netlist, Rtl, Word};
         type Row = (
             &'static str,
             &'static [Fact],
             &'static [Fact],
             &'static [Fact],
         );
-        let rows: [Row; 13] = [
+        let rows: [Row; 12] = [
             ("rtl.read", &[], &[Rtl], &[]),
             ("synth.elaborate", &[Rtl], &[Word], &[]),
             ("design.block", &[], &[], &[Bit]),
             ("synth.word_opt", &[Word], &[], &[Datapath, Bit, Netlist]),
             (
                 "synth.datapath",
-                &[Word, Library, Constraints],
+                &[Bit, Library, Constraints],
                 &[Datapath],
-                &[Bit],
+                &[Netlist],
             ),
             ("synth.lower", &[Word, Library], &[Bit], &[Netlist]),
             ("synth.seq_opt", &[Bit], &[], &[Netlist]),
@@ -408,12 +394,6 @@ mod tests {
             ("synth.logic_opt", &[Bit], &[], &[Netlist]),
             ("synth.clock_gate", &[Bit, Library], &[], &[Netlist]),
             ("synth.map", &[Bit, Library, Constraints], &[Netlist], &[]),
-            (
-                "synth.reselect",
-                &[Netlist, Library, Constraints, Word, Datapath],
-                &[],
-                &[Placed, Legal, Parasitics],
-            ),
             ("synth.check", &[Rtl, Netlist], &[], &[]),
         ];
         for (row, c) in rows.iter().zip(SYNTH_CONTRACTS.iter()) {

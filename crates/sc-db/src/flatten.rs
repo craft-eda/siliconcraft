@@ -1884,6 +1884,7 @@ mod tests {
                 kind: ArithKind::Add,
                 width: 1,
                 parent: None,
+                arch: 0,
             };
             let mut t = db.begin();
             let r = t.add_dp_region_with("add", rec);

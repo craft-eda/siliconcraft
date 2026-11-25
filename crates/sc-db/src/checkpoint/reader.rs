@@ -1923,6 +1923,7 @@ mod tests {
             kind: ArithKind::Add,
             width: 8,
             parent: Some(outer),
+            arch: 0x1_0102,
         };
         let r = t.add_dp_region_with("add", rec);
         t.set_dp_addends(r, crate::dp_region::sample_fused().to_vec())
@@ -1996,6 +1997,7 @@ mod tests {
             kind: ArithKind::ArrayRead,
             width: 78,
             parent: None,
+            arch: 0,
         };
         let r = t.add_dp_region_with("mem.array0", rec);
         t.set_dp_ports(

@@ -1721,6 +1721,7 @@ fn marked_ctx(reg: &Registry, (word, top): (WordIr, WModuleId)) -> Ctx {
             kind: sc_db::ArithKind::Add,
             width: 3,
             parent: None,
+            arch: 0,
         },
     );
     t.set_extension(Arc::new(word.golden())).unwrap();

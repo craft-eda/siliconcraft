@@ -1,11 +1,11 @@
-//! The synthesis commands: `rtl.read`, `synth.elaborate`, `synth.lower`, `synth.remove_unread`, `synth.logic_opt`, `synth.clock_gate`, `synth.map` and `synth.insert_ties`, and the timing provider of synthesis (`provider`).
+//! The synthesis commands: `rtl.read`, `synth.elaborate`, `synth.lower`, `synth.remove_unread`, `synth.logic_opt`, `synth.clock_gate`, `synth.datapath`, `synth.map` and `synth.insert_ties`, and the timing provider of synthesis (`provider`).
 
 use crate::registry::Registry;
 
-pub(crate) mod adder_select;
 pub mod adder_truth;
 mod check;
 mod clock_gate;
+mod datapath;
 pub(crate) mod elaborate;
 mod golden_side;
 mod logic_opt;
@@ -33,6 +33,7 @@ pub(crate) fn add_all(reg: &mut Registry) {
     remove_unread::add(reg);
     logic_opt::add(reg);
     clock_gate::add(reg);
+    datapath::add(reg);
     map::add(reg);
     tie::add(reg);
 }

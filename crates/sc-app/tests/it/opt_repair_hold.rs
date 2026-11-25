@@ -590,6 +590,7 @@ fn removing_a_buffer_on_a_role_net_dissolves_the_region_with_a_note() {
                 kind: ArithKind::Add,
                 width: 1,
                 parent: None,
+                arch: 0,
             },
         );
         let roles = nets

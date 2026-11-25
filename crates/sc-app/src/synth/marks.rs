@@ -95,6 +95,7 @@ mod tests {
             kind: ArithKind::Add,
             width: 1,
             parent: None,
+            arch: 0,
         };
         let (d0, d1) = (
             t.add_dp_region_with("r0", rec),
@@ -152,6 +153,7 @@ mod tests {
             kind: ArithKind::Add,
             width: 2,
             parent: None,
+            arch: 0,
         };
         t.add_dp_region_with("r0", rec);
         t.set_extension(Arc::new(ir.clone())).unwrap();
@@ -245,6 +247,7 @@ mod tests {
             kind: ArithKind::ArrayRead,
             width: 2,
             parent: None,
+            arch: 0,
         };
         t.add_dp_region_with("mem", rec);
         t.set_extension(Arc::new(ir.clone())).unwrap();

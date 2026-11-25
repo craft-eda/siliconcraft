@@ -1330,6 +1330,30 @@ impl<'a> Txn<'a> {
         id
     }
 
+    /// Sets the architecture code of the record of an arithmetic region.
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when the region is not live, and
+    /// [`DbError::HierInvariant`] when it has no record.
+    pub fn set_dp_arch(&mut self, id: DpRegionId, arch: u32) -> Result<(), DbError> {
+        self.check_dp_region(id)?;
+        let Some(rec) = self.design.dp_regions.record(id).copied() else {
+            return Err(DbError::HierInvariant(
+                "an architecture is set on a region with no arithmetic record".to_owned(),
+            ));
+        };
+        if rec.arch == arch {
+            return Ok(());
+        }
+        let record = crate::dp_region::ArithRecord { arch, ..rec };
+        self.design.dp_regions.record.set(id.raw(), Some(record));
+        self.ops.push(Op::SetDpRecord {
+            id,
+            record: Some(record),
+        });
+        Ok(())
+    }
+
     /// Sets the boundary nets of an arithmetic region by role (sorted here). An empty list
     /// clears the ports. Changes no instance.
     ///
@@ -3973,6 +3997,7 @@ mod tests {
                 kind: ArithKind::CarryOut,
                 width: 3,
                 parent: None,
+                arch: 0,
             };
             let mut t = db.begin();
             let r = t.add_dp_region_with("cmp", rec);
@@ -4067,6 +4092,7 @@ mod tests {
                 kind: ArithKind::Add,
                 width: 1,
                 parent: None,
+                arch: 0,
             };
             let hit = t.add_dp_region_with("hit", rec);
             let safe = t.add_dp_region_with("safe", rec);
@@ -4107,6 +4133,7 @@ mod tests {
                     kind: ArithKind::CarryOut,
                     width: 1,
                     parent: None,
+                    arch: 0,
                 },
             );
             t.set_dp_ports(r, vec![(Role::Cout, Some(n), false)])
@@ -4131,6 +4158,7 @@ mod tests {
                 kind: ArithKind::Add,
                 width: 4,
                 parent: None,
+                arch: 0,
             };
             let a = t.add_dp_region_with("a", plain);
             let msg = |e: DbError| match e {

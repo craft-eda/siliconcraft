@@ -457,6 +457,7 @@ mod tests {
             kind: ArithKind::Add,
             width: 1,
             parent: None,
+            arch: 0,
         };
         let r = t.add_dp_region_with("mul", rec);
         t.set_dp_addends(r, crate::dp_region::sample_fused().to_vec())

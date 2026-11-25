@@ -394,6 +394,7 @@ fn a_removed_net_that_is_a_role_net_dissolves_its_region_with_a_note() {
             kind: sc_db::ArithKind::Add,
             width: 1,
             parent: None,
+            arch: 0,
         },
     );
     t.set_dp_ports(region, vec![(sc_db::Role::Sum(0), Some(gone), false)])

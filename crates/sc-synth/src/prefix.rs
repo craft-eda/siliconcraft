@@ -174,6 +174,43 @@ impl AdderArch {
         front.into_iter().map(|i| all[i]).collect()
     }
 
+    /// The code the architecture is stored as in the record of a datapath region
+    /// (`sc_db::ArithRecord::arch`): 0 Brent-Kung, 1 ripple, 2 Sklansky, 3 Kogge-Stone, and for a
+    /// taxonomy point `0x10000 + 256 l + f` and for a sparse tree `0x20000 + s`.
+    #[must_use]
+    pub const fn code(self) -> u32 {
+        match self {
+            AdderArch::BrentKung => 0,
+            AdderArch::Ripple => 1,
+            AdderArch::Sklansky => 2,
+            AdderArch::KoggeStone => 3,
+            AdderArch::Taxonomy { l, f } => 0x1_0000 + ((l as u32) << 8) + f as u32,
+            AdderArch::Sparse { s } => 0x2_0000 + s as u32,
+        }
+    }
+
+    /// The architecture of a stored code, `None` for a code that [`AdderArch::code`] never gives.
+    #[must_use]
+    pub const fn from_code(code: u32) -> Option<AdderArch> {
+        match code {
+            0 => Some(AdderArch::BrentKung),
+            1 => Some(AdderArch::Ripple),
+            2 => Some(AdderArch::Sklansky),
+            3 => Some(AdderArch::KoggeStone),
+            0x1_0000..=0x1_ffff => {
+                let (l, f) = ((code >> 8) & 0xff, code & 0xff);
+                Some(AdderArch::Taxonomy {
+                    l: l as u8,
+                    f: f as u8,
+                })
+            }
+            0x2_0000..=0x2_00ff => Some(AdderArch::Sparse {
+                s: (code & 0xff) as u8,
+            }),
+            _ => None,
+        }
+    }
+
     /// The name in diagnostics and step outputs.
     #[must_use]
     pub fn name(self) -> String {

@@ -1,0 +1,296 @@
+//! The adder regions of the Bit IR and their rebuild (`sc_synth::datapath`): the boundary check,
+//! every architecture of the catalogue as a replacement (equal to the original by the sweep of
+//! `sc-check`, which is independent of the simulation check of the rebuild), the roles that follow
+//! the new outputs, the batch of several regions and the faults that the check must find.
+#![allow(
+    clippy::unwrap_used,
+    clippy::many_single_char_names,
+    clippy::cast_possible_truncation,
+    reason = "tests; a, b are operands and widths are small"
+)]
+
+use sc_bit::{BModuleId, BitIr, Lit, NodeKind, name_key};
+use sc_check::{CheckOpts, check_comb, comb_cut, pair};
+use sc_core::id::DpRegionId;
+use sc_db::{ArithKind, Db, DpRegionTable, Role};
+use sc_kernel::Job;
+use sc_sat::{BatSolver, Budget};
+use sc_synth::codes::SYN1401;
+use sc_synth::datapath::{Pick, Skip, adder_sites, rebuild};
+use sc_synth::prefix::AdderArch;
+use sc_synth::{LowerOpts, lower};
+use sc_word::{OpId, OpKind, OpSpec, ValueId, WModuleId, WordIr};
+
+use crate::common::fixture::{libs, match_lib};
+
+fn value(ir: &WordIr, op: OpId) -> ValueId {
+    ValueId::new(ir.op_results(op).start)
+}
+
+fn input(ir: &mut WordIr, m: WModuleId, name: &str, width: u32) -> ValueId {
+    let op = ir
+        .add_op(m, OpSpec::Input { name, width }, None, None)
+        .unwrap();
+    value(ir, op)
+}
+
+fn nary(ir: &mut WordIr, m: WModuleId, kind: OpKind, args: &[ValueId]) -> ValueId {
+    let op = ir
+        .add_op(m, OpSpec::Nary { kind, args }, None, None)
+        .unwrap();
+    value(ir, op)
+}
+
+fn regions(n: u32) -> DpRegionTable {
+    let mut db = Db::new();
+    let mut t = db.begin();
+    for i in 0..n {
+        t.add_dp_region(&format!("r{i}"));
+    }
+    let _ = t.commit("regions");
+    db.snapshot().design.dp_regions.clone()
+}
+
+/// A module `top` with an output per op of `kinds` over the inputs `a` and `b` of `width` bits,
+/// lowered with the arithmetic mark.
+fn marked(width: u32, kinds: &[OpKind]) -> BitIr {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    for (k, kind) in kinds.iter().enumerate() {
+        let a = input(&mut ir, m, &format!("a{k}"), width);
+        let b = input(&mut ir, m, &format!("b{k}"), width);
+        let args: Vec<ValueId> = if *kind == OpKind::Neg {
+            vec![a]
+        } else {
+            vec![a, b]
+        };
+        let v = nary(&mut ir, m, *kind, &args);
+        ir.add_op(
+            m,
+            OpSpec::Output {
+                name: &format!("y{k}"),
+                value: v,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    }
+    let opts = LowerOpts {
+        arith_regions: Some(0),
+        ..LowerOpts::default()
+    };
+    let l = lower(&ir, libs(), match_lib(), &opts).unwrap_or_else(|d| panic!("{d:#?}"));
+    let table = regions(l.regions.len() as u32);
+    assert!(sc_bit::verify(&l.bit, &table).diags.is_empty());
+    l.bit
+}
+
+fn top(bit: &BitIr) -> BModuleId {
+    bit.modules()
+        .into_iter()
+        .find(|m| bit.module_name(*m) == "top")
+        .unwrap()
+}
+
+fn is_add(_: DpRegionId) -> bool {
+    true
+}
+
+/// Whether the two Bit IRs give the same outputs: the sweep of `sc-check` pairing the ports by
+/// name.
+fn same(a: &BitIr, b: &BitIr) -> bool {
+    let (ma, mb) = (top(a), top(b));
+    let (ka, kb) = (name_key(a, ma), name_key(b, mb));
+    let pairs = pair(&comb_cut(a, ma), &comb_cut(b, mb), &ka, &kb).unwrap();
+    let opts = CheckOpts {
+        sim_words: 4,
+        budget: Budget::conflicts(1_000_000),
+        escalation: 0,
+        members: 1,
+        local: false,
+        seed: 5,
+    };
+    let mut solver = BatSolver::new();
+    check_comb((a, ma), (b, mb), &pairs, &opts, &mut solver, &Job::default())
+        .unwrap()
+        .all_equal()
+}
+
+fn gates(bit: &BitIr) -> usize {
+    bit.nodes_of(top(bit))
+        .into_iter()
+        .filter(|n| matches!(bit.node_kind(*n), NodeKind::And | NodeKind::Xor))
+        .count()
+}
+
+#[test]
+fn an_adder_region_is_a_site_with_its_operands_and_outputs() {
+    let bit = marked(6, &[OpKind::Add]);
+    let (sites, skipped) = adder_sites(&bit, &is_add);
+    assert!(skipped.is_empty(), "{skipped:?}");
+    assert_eq!(sites.len(), 1);
+    let s = &sites[0];
+    assert_eq!((s.a.len(), s.b.len(), s.want.len()), (6, 6, 6));
+    assert_eq!(s.cin, Lit::FALSE);
+    assert!(!s.gates.is_empty());
+    assert!(s.want.iter().all(Option::is_some));
+}
+
+#[test]
+fn every_architecture_replaces_an_add_a_sub_and_a_neg_with_the_same_function() {
+    for kind in [OpKind::Add, OpKind::Sub, OpKind::Neg] {
+        let bit = marked(7, &[kind]);
+        let (sites, skipped) = adder_sites(&bit, &is_add);
+        assert!(skipped.is_empty(), "{kind:?}: {skipped:?}");
+        assert_eq!(sites.len(), 1, "{kind:?}");
+        let live = sites[0].live();
+        for arch in AdderArch::catalogue(live) {
+            let mut ir = bit.clone();
+            let picks = [Pick { site: 0, arch }];
+            rebuild(&mut ir, &sites, &picks, 1).unwrap_or_else(|d| panic!("{kind:?} {arch:?}: {d:?}"));
+            assert!(
+                sc_bit::verify(&ir, &regions(1)).diags.is_empty(),
+                "{kind:?} {}",
+                arch.name()
+            );
+            assert!(same(&bit, &ir), "{kind:?} {}", arch.name());
+        }
+    }
+}
+
+#[test]
+fn a_ripple_rebuild_has_fewer_gates_than_brent_kung_and_the_old_gates_are_gone() {
+    let bit = marked(16, &[OpKind::Add]);
+    let (sites, _) = adder_sites(&bit, &is_add);
+    let mut ir = bit.clone();
+    let r = rebuild(
+        &mut ir,
+        &sites,
+        &[Pick {
+            site: 0,
+            arch: AdderArch::Ripple,
+        }],
+        1,
+    )
+    .unwrap();
+    assert!(gates(&ir) < gates(&bit), "{} {}", gates(&ir), gates(&bit));
+    assert_eq!(r.killed as usize, sites[0].gates.len());
+    for g in &sites[0].gates {
+        assert!(!ir.is_alive(*g), "{g:?} is still live");
+    }
+}
+
+#[test]
+fn the_roles_follow_the_new_outputs_and_the_region_is_a_site_again() {
+    let bit = marked(8, &[OpKind::Add]);
+    let (sites, _) = adder_sites(&bit, &is_add);
+    let mut ir = bit.clone();
+    rebuild(
+        &mut ir,
+        &sites,
+        &[Pick {
+            site: 0,
+            arch: AdderArch::KoggeStone,
+        }],
+        1,
+    )
+    .unwrap();
+    let t = top(&ir);
+    let r = sites[0].region;
+    let sums: Vec<Lit> = ir
+        .arith_ports(t, r)
+        .iter()
+        .filter(|(role, _)| matches!(role, Role::Sum(_)))
+        .map(|p| p.1)
+        .collect();
+    assert_eq!(sums.len(), 8);
+    for (old, new) in sites[0].outs.iter().zip(&sums) {
+        assert_ne!(old.node(), new.node(), "a role kept its old node");
+        assert!(ir.is_alive(new.node()));
+        assert_eq!(ir.node_dp_region(new.node()), Some(r));
+    }
+    // The rebuilt region is an intact adder region again, and rebuilds once more.
+    let (again, skipped) = adder_sites(&ir, &is_add);
+    assert!(skipped.is_empty(), "{skipped:?}");
+    assert_eq!(again.len(), 1);
+    let mut twice = ir.clone();
+    rebuild(
+        &mut twice,
+        &again,
+        &[Pick {
+            site: 0,
+            arch: AdderArch::Ripple,
+        }],
+        1,
+    )
+    .unwrap();
+    assert!(same(&bit, &twice));
+}
+
+#[test]
+fn several_regions_are_rebuilt_in_one_batch() {
+    let bit = marked(5, &[OpKind::Add, OpKind::Sub, OpKind::Neg]);
+    let (sites, skipped) = adder_sites(&bit, &is_add);
+    assert!(skipped.is_empty(), "{skipped:?}");
+    assert_eq!(sites.len(), 3);
+    let archs = [AdderArch::Ripple, AdderArch::Sklansky, AdderArch::KoggeStone];
+    let picks: Vec<Pick> = archs
+        .iter()
+        .enumerate()
+        .map(|(site, &arch)| Pick { site, arch })
+        .collect();
+    let mut ir = bit.clone();
+    rebuild(&mut ir, &sites, &picks, 1).unwrap();
+    assert!(same(&bit, &ir));
+    assert!(sc_bit::verify(&ir, &regions(3)).diags.is_empty());
+}
+
+#[test]
+fn a_gate_of_the_region_that_a_port_reads_is_a_boundary_failure_with_its_reason() {
+    let bit = marked(6, &[OpKind::Add]);
+    let (sites, _) = adder_sites(&bit, &is_add);
+    let roles: std::collections::BTreeSet<u32> =
+        sites[0].outs.iter().map(|l| l.node().raw()).collect();
+    let inner = *sites[0]
+        .gates
+        .iter()
+        .find(|g| !roles.contains(&g.raw()))
+        .unwrap();
+    let mut leaked = bit.clone();
+    let m = top(&leaked);
+    leaked
+        .add_output(m, "leak", 0, Lit::new(inner, false))
+        .unwrap();
+    let (sites, skipped) = adder_sites(&leaked, &is_add);
+    assert!(sites.is_empty());
+    assert_eq!(skipped, vec![(DpRegionId::new(0), Skip::ReadFromOutside)]);
+}
+
+#[test]
+fn a_site_whose_outputs_are_assigned_to_the_wrong_bits_is_refused_by_the_check() {
+    let bit = marked(6, &[OpKind::Add]);
+    let (mut sites, _) = adder_sites(&bit, &is_add);
+    // Swap the bit of two outputs: the rebuilt adder then drives them crossed.
+    sites[0].want.swap(1, 2);
+    let mut ir = bit.clone();
+    let e = rebuild(
+        &mut ir,
+        &sites,
+        &[Pick {
+            site: 0,
+            arch: AdderArch::Sklansky,
+        }],
+        1,
+    )
+    .unwrap_err();
+    assert_eq!(e.code(), SYN1401);
+}
+
+#[test]
+fn a_kind_other_than_an_adder_is_never_a_site() {
+    let bit = marked(4, &[OpKind::Add]);
+    let (sites, skipped) = adder_sites(&bit, &|_| false);
+    assert!(sites.is_empty() && skipped.is_empty());
+    let _ = ArithKind::Add;
+}

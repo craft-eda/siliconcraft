@@ -12877,31 +12877,6 @@ better = "lower"
 change = { pct = 5 }
 
 [[metric]]
-key = "remap.adders.chosen.*"
-stage = "synth"
-label = "remap: adders rebuilt by the selection, by candidate"
-unit = ""
-digits = 0
-better = "none"
-
-[[metric]]
-key = "remap.adders.timed"
-stage = "synth"
-label = "remap: candidate adders the selection mapped and timed alone"
-unit = ""
-digits = 0
-better = "lower"
-change = { pct = 10 }
-
-[[metric]]
-key = "remap.adders.left.*"
-stage = "synth"
-label = "remap: adders the selection left, by reason"
-unit = ""
-digits = 0
-better = "none"
-
-[[metric]]
 key = "remap.timer_rebuilds.*"
 stage = "synth"
 label = "remap: rebuilds of the timer by reason"
@@ -16799,3 +16774,99 @@ ignore = true
 [[metric]]
 key = "cts_report.attribution.*.start_ps"
 ignore = true
+
+[[metric]]
+key = "datapath.regions"
+stage = "synth"
+label = "datapath: adder regions of the Bit IR"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "datapath.sites"
+stage = "synth"
+label = "datapath: adder regions with an intact boundary"
+unit = ""
+digits = 0
+better = "none"
+change = { pct = 5 }
+
+[[metric]]
+key = "datapath.chosen"
+stage = "synth"
+label = "datapath: adder regions rebuilt as another architecture"
+unit = ""
+digits = 0
+better = "none"
+change = { pct = 10 }
+
+[[metric]]
+key = "datapath.kept"
+stage = "synth"
+label = "datapath: adder regions that keep their architecture"
+unit = ""
+digits = 0
+better = "none"
+change = { pct = 10 }
+
+[[metric]]
+key = "datapath.undone"
+stage = "synth"
+label = "datapath: adder regions put back by the second trial"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "datapath.timed"
+stage = "synth"
+label = "datapath: candidate adders mapped and timed alone"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 10 }
+
+[[metric]]
+key = "datapath.gates_made"
+stage = "synth"
+label = "datapath: gates the new adders hold"
+unit = ""
+digits = 0
+better = "none"
+change = { pct = 10 }
+
+[[metric]]
+key = "datapath.gates_killed"
+stage = "synth"
+label = "datapath: gates of the old adders removed"
+unit = ""
+digits = 0
+better = "none"
+change = { pct = 10 }
+
+[[metric]]
+key = "datapath.trials"
+stage = "synth"
+label = "datapath: trial maps made"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "datapath.skipped.*"
+stage = "synth"
+label = "datapath: adder regions left as lowered, by reason"
+unit = ""
+digits = 0
+better = "lower"
+
+[[metric]]
+key = "datapath.by_family.*"
+stage = "synth"
+label = "datapath: adder regions by architecture family after the step"
+unit = ""
+digits = 0
+better = "none"

@@ -937,6 +937,7 @@ mod tests {
                             kind: crate::dp_region::ArithKind::Add,
                             width: 4,
                             parent: None,
+                            arch: 0,
                         }),
                     );
                 }),

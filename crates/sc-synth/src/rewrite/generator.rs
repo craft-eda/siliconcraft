@@ -19,27 +19,6 @@ use crate::{
     critical_epsilon,
 };
 
-/// What a generator makes of one region ([`RegionGenerator::choose`]).
-pub enum Choice {
-    /// The cover of the region as it was read.
-    Same(RegionCover),
-    /// The region is left as it is, for the reason named.
-    Skip(&'static str),
-    /// Another subject for the outputs of the region: the same function on the same leaves and
-    /// output nets, and its cover, and the name of the candidate.
-    Other(Box<Candidate>),
-}
-
-/// A candidate subject of a region, with its cover.
-pub struct Candidate {
-    /// The region with the candidate's nodes: the leaves and the output nets of the region read.
-    pub region: NetRegion,
-    /// The cover of the candidate.
-    pub cover: RegionCover,
-    /// The candidate's name.
-    pub name: String,
-}
-
 /// How a scoped round chooses its seeds and covers its regions. This is the region path of
 /// the timing remap, not the plug-in interface of a later window engine.
 pub trait RegionGenerator: Sync {
@@ -64,29 +43,6 @@ pub trait RegionGenerator: Sync {
     /// for area never makes a region bigger).
     fn shrink_only(&self) -> bool {
         false
-    }
-    /// The regions of the round, when the generator gives them itself: never grown and never cut
-    /// by cost. `None` grows the seeds by the halo and cuts them by cost.
-    fn regions(
-        &self,
-        _d: &Design,
-        _seeds: &[(ModuleId, Vec<InstId>)],
-    ) -> Option<Vec<(ModuleId, Vec<InstId>)>> {
-        None
-    }
-    /// What becomes of one region: by default its cover ([`RegionGenerator::rewrite`]).
-    ///
-    /// # Errors
-    /// The errors of `cover_region`.
-    fn choose(
-        &self,
-        _d: &Design,
-        r: &NetRegion,
-        times: &ModuleTimes,
-        lib: &MatchLib,
-        opts: &MapOpts,
-    ) -> Result<Choice, Diagnostic> {
-        self.rewrite(r, times, lib, opts).map(Choice::Same)
     }
     /// The cover of one region.
     ///

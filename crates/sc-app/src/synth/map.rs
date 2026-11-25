@@ -671,6 +671,7 @@ command = "synth.map"
             cost_model: CostKind::parse(&map.cost_model)
                 .expect("the knob registry keeps map.cost_model in its one_of list"),
             scan,
+            exact_passes: 2,
         };
         if map.scope != "all" {
             let checks = synth.self_check.then(|| check_opts(ctx, &check, &sat));

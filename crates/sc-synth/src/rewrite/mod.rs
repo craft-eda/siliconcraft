@@ -24,7 +24,7 @@ mod report;
 mod round;
 mod state;
 
-pub use generator::{Candidate, Choice, RegionGenerator, RemapGenerator, Selector};
+pub use generator::{RegionGenerator, RemapGenerator, Selector};
 pub use hooks::Hooks;
 pub use report::{NoopWhy, Planned, ScopeReport};
 pub use round::{RoundTiming, rewrite_round};

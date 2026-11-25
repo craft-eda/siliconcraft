@@ -453,3 +453,19 @@ fn the_pruned_catalogue_keeps_brent_kung_the_fastest_and_the_smallest_within_the
         }
     }
 }
+
+#[test]
+fn the_code_of_every_architecture_gives_it_back_and_no_two_share_one() {
+    let mut seen = std::collections::BTreeMap::new();
+    for m in 1..=130 {
+        for a in AdderArch::catalogue(m) {
+            assert_eq!(AdderArch::from_code(a.code()), Some(a), "{}", a.name());
+            if let Some(b) = seen.insert(a.code(), a) {
+                assert_eq!(a, b, "code {} names two architectures", a.code());
+            }
+        }
+    }
+    assert_eq!(AdderArch::BrentKung.code(), 0);
+    assert_eq!(AdderArch::from_code(0x3_0000), None);
+    assert_eq!(AdderArch::from_code(4), None);
+}

@@ -23,6 +23,7 @@ pub mod check;
 pub mod clock_gate;
 pub mod codes;
 pub mod controls;
+pub mod datapath;
 pub mod equiv_record;
 pub mod hold;
 pub mod inline;

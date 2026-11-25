@@ -267,6 +267,7 @@ fn equal_gates_with_different_region_records_stay_apart() {
             kind: ArithKind::Add,
             width: w,
             parent: None,
+            arch: 0,
         })
     };
     let mut table = dp_with(None);

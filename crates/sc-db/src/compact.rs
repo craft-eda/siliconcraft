@@ -826,6 +826,7 @@ mod tests {
             kind: ArithKind::Add,
             width: 1,
             parent: None,
+            arch: 0,
         };
         let r = t.add_dp_region_with("a", rec);
         let s = t.add_dp_region_with("b", rec);

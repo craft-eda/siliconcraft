@@ -260,6 +260,11 @@ pub const SECTIONS: &[SectionDoc] = &[
         "Tells live regions from dissolved or merged ones.",
     ),
     sd(
+        "dp_regions.arch",
+        ElemKind::U32,
+        "The architecture each arithmetic region is built as, as the code of a prefix adder: 0 for the Brent-Kung adder of the lowering and for a region with no arithmetic kind.",
+    ),
+    sd(
         "dp_regions.kind",
         ElemKind::U32,
         "The arithmetic kind of each region: 0 for none, 1 for an adder (sum bits and carry-out), 2 for a carry-out only.",
@@ -1421,6 +1426,9 @@ pub(crate) fn design_sections<'a>(
         col("dp_regions.kind", U32, &dp_regions.record, |c| {
             mapped(c, |r| r.map_or(0, |r| r.kind.code()))
         }),
+        col("dp_regions.arch", U32, &dp_regions.record, |c| {
+            mapped(c, |r| r.map_or(0, |r| r.arch))
+        }),
         col("dp_regions.width", U32, &dp_regions.record, |c| {
             mapped(c, |r| r.map_or(0, |r| r.width))
         }),
@@ -1643,6 +1651,7 @@ fn load_dp_arith(r: &Reader, t: &mut DpRegionTable) -> Result<(), CheckpointErro
     use crate::dp_region::{Addend, ArithKind, ArithRecord, Role};
     let kind = load(r, "dp_regions.kind", Some::<u32>)?;
     let width = load(r, "dp_regions.width", Some::<u32>)?;
+    let arch = load(r, "dp_regions.arch", Some::<u32>)?;
     let parent = load(r, "dp_regions.parent", Some::<u32>)?;
     let count = load(r, "dp_regions.port_count", Some::<u32>)?;
     let acount = load(r, "dp_regions.addend_count", Some::<u32>)?;
@@ -1660,6 +1669,7 @@ fn load_dp_arith(r: &Reader, t: &mut DpRegionTable) -> Result<(), CheckpointErro
         ("dp_regions.name", n),
         ("dp_regions.kind", kind.len()),
         ("dp_regions.width", width.len()),
+        ("dp_regions.arch", arch.len()),
         ("dp_regions.parent", parent.len()),
         ("dp_regions.port_count", count.len()),
         ("dp_regions.addend_count", acount.len()),
@@ -1682,10 +1692,10 @@ fn load_dp_arith(r: &Reader, t: &mut DpRegionTable) -> Result<(), CheckpointErro
     for i in 0..n {
         let k = *kind.get(i);
         let rec = if k == 0 {
-            if *width.get(i) != 0 || *parent.get(i) != u32::MAX {
+            if *width.get(i) != 0 || *parent.get(i) != u32::MAX || *arch.get(i) != 0 {
                 return Err(bad(
                     "dp_regions.kind",
-                    "is 0 on a region with a width or a parent",
+                    "is 0 on a region with a width, a parent or an architecture",
                 ));
             }
             None
@@ -1700,6 +1710,7 @@ fn load_dp_arith(r: &Reader, t: &mut DpRegionTable) -> Result<(), CheckpointErro
                 kind,
                 width: *width.get(i),
                 parent: (p != u32::MAX).then(|| DpRegionId::new(p)),
+                arch: *arch.get(i),
             })
         };
         let ac = *acount.get(i);

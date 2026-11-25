@@ -9,7 +9,7 @@ use sc_core::names::NameLookup;
 use sc_db::Snapshot;
 use sc_kernel::{Env, Job};
 
-use super::generator::{Choice, RegionGenerator};
+use super::generator::RegionGenerator;
 use super::hooks::Hooks;
 use super::report::{NoopWhy, Planned, ScopeReport};
 use super::state::{EngineState, Names};
@@ -129,7 +129,6 @@ fn two_output_cells(d: &sc_db::Design, insts: impl Iterator<Item = InstId>) -> u
 
 /// Covers, splices and checks the regions of `wave` (in this order of regions) into `t`. A region
 /// whose cover is the cells it has, or reads a constant, is left as it is and counted.
-#[allow(clippy::too_many_lines, reason = "the waves of one round in order")]
 fn run_wave(
     t: &mut sc_db::Txn<'_>,
     w: &Wave<'_>,
@@ -139,25 +138,16 @@ fn run_wave(
 ) -> Result<(), Vec<Diagnostic>> {
     let one = |d: Diagnostic| vec![d];
     let cover_phase = w.live.phase("cover");
-    let choices: Vec<Choice> = sc_kernel::try_map(wave, |_, p| {
-        w.rw.choose(w.before, &p.region, &p.times, w.lib, w.opts)
+    let covers: Vec<RegionCover> = sc_kernel::try_map(wave, |_, p| {
+        w.rw.rewrite(&p.region, &p.times, w.lib, w.opts)
     })
     .map_err(one)?;
     drop(cover_phase);
     // The buffer of the cover's cells is looked up once. A region whose cover needs a buffer
     // for an output and finds none is left as it is, and says so.
     let buffer = w.lib.buffer();
-    // The subject a region is spliced from: the region as read, or the candidate of `choose`.
-    let mut kept: Vec<(&Prepared, &RegionCover, &NetRegion)> = Vec::with_capacity(wave.len());
-    for (p, ch) in wave.iter().zip(&choices) {
-        let (c, subject, other) = match ch {
-            Choice::Skip(why) => {
-                *report.left.entry((*why).to_owned()).or_insert(0) += 1;
-                continue;
-            }
-            Choice::Same(c) => (c, &p.region, None),
-            Choice::Other(cand) => (&cand.cover, &cand.region, Some(cand.name.as_str())),
-        };
+    let mut kept: Vec<(&Prepared, &RegionCover)> = Vec::with_capacity(wave.len());
+    for (p, c) in wave.iter().zip(&covers) {
         if buffer.is_none() && !c.feeds.is_empty() {
             let name = t
                 .name(*t.design().modules.name.get(p.module.raw()))
@@ -182,12 +172,6 @@ fn run_wave(
         }
         report.regions += 1;
         report.leaf_nets.extend(p.region.leaf_nets.iter().copied());
-        if let Some(name) = other {
-            *report.chosen.entry(name.to_owned()).or_insert(0) += 1;
-            report.spliced += 1;
-            kept.push((p, c, subject));
-            continue;
-        }
         if cover_is_current(w.before, &p.region, c) {
             report.unchanged += 1;
             report
@@ -203,21 +187,21 @@ fn run_wave(
             continue;
         }
         report.spliced += 1;
-        kept.push((p, c, subject));
+        kept.push((p, c));
     }
     let wave: Vec<&Prepared> = kept.iter().map(|k| k.0).collect();
     let mut afters: Vec<NetRegion> = Vec::new();
-    for &(p, c, subject) in &kept {
+    for &(p, c) in &kept {
         let splice_phase = w.live.phase("splice");
         let next = names.next(p.module);
         let s = splice(
-            &subject.ir,
+            &p.region.ir,
             t,
             w.libs,
             buffer,
-            &subject.nets,
-            &subject.region,
-            &subject.outputs,
+            &p.region.nets,
+            &p.region.region,
+            &p.region.outputs,
             c,
             next,
         )
@@ -317,20 +301,10 @@ pub fn rewrite_round(
     // The regions, in module order: the components of the grown seeds, cut by cost.
     let grow_phase = env.live.phase("grow");
     let mut regions: Vec<(ModuleId, Vec<InstId>)> = Vec::new();
-    let by_module: Vec<(ModuleId, Vec<InstId>)> = st
-        .gates
-        .iter()
-        .zip(&seeds)
-        .map(|((m, _), s)| (*m, s.clone()))
-        .collect();
-    if let Some(given) = rw.regions(design, &by_module) {
-        regions = given;
-    } else {
-        for ((m, gates), seeds) in st.gates.iter().zip(&seeds) {
-            for r in grow_with(design, gates, seeds, rw.halo(), rw.siblings()) {
-                for part in split_by_cost(design, gates, &r, region_cost) {
-                    regions.push((*m, part));
-                }
+    for ((m, gates), seeds) in st.gates.iter().zip(&seeds) {
+        for r in grow_with(design, gates, seeds, rw.halo(), rw.siblings()) {
+            for part in split_by_cost(design, gates, &r, region_cost) {
+                regions.push((*m, part));
             }
         }
     }

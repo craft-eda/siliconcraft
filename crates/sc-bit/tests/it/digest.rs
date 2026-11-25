@@ -38,6 +38,7 @@ pub fn dp_with(mu: Option<usize>) -> DpRegionTable {
             },
             width: if on(1) { 9 } else { 8 },
             parent: (!on(2)).then(|| DpRegionId::new(2)),
+            arch: 0,
         }),
     );
     t.record.set(
@@ -46,6 +47,7 @@ pub fn dp_with(mu: Option<usize>) -> DpRegionTable {
             kind: ArithKind::CarryOut,
             width: if on(7) { 5 } else { 4 },
             parent: None,
+            arch: 0,
         }),
     );
     let addend = Addend {

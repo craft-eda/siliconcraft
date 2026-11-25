@@ -77,6 +77,14 @@ sc_api::knobs! {
         /// boundary signals, so that logic optimisation keeps its row grouping. Off: the read is
         /// ordinary logic.
         array_marks: bool = true, any, proposed, experimental, semantic;
+        /// Whether `synth.datapath` chooses the architecture of every adder region of the Bit IR
+        /// from the arrival and required times of a trial map. Off: every adder stays the
+        /// Brent-Kung adder of the lowering and the step changes nothing.
+        select: bool = true, any, proposed, experimental, semantic;
+        /// The most candidate architectures `synth.datapath` maps and times for one adder (the
+        /// Pareto set of the catalogue by the four costs of its prefix graph, thinned evenly
+        /// above this count; Brent-Kung is always in).
+        max_candidates: i64 = 8, range(1, 64), proposed, experimental, semantic;
     }
 }
 

@@ -80,6 +80,9 @@ pub struct MapOpts {
     pub cost_model: CostKind,
     /// The test-ready mapping (`dft.scan`): flops map to scan cells. `None` maps as without it.
     pub scan: Option<ScanMap>,
+    /// The exact area passes of the cover after the area-flow pass: 2 for the netlist of the flow,
+    /// 0 for the trial map of `synth.datapath`, which reads only the times of the netlist.
+    pub exact_passes: u8,
 }
 
 impl Default for MapOpts {
@@ -91,6 +94,7 @@ impl Default for MapOpts {
             multi_output: true,
             cost_model: CostKind::default(),
             scan: None,
+            exact_passes: 2,
         }
     }
 }
@@ -343,7 +347,7 @@ fn area_cover(
         lib,
         demands,
         groups: &groups,
-        exact: 2,
+        exact: opts.exact_passes,
         flop_qn,
         timed: None,
         live,

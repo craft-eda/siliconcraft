@@ -19,22 +19,20 @@ Each stage ends with a gate on the [verification](/design/frontend-and-synthesis
 | S1 Delay-oriented mapping | Delay per match at a target gain on a recorded library view; one structural load model with the fanout term; delay-ranked cuts; the delay-optimal pass; area recovery under required times; the critical-set selector; scope and splice with a map record; shared modules mapped once; register builds by arrival; K covers per node; the `area_delay` objective |
 | S2 Buffering and sizing | The crate `sc-opt`; `opt.buffer` (built: clustered buffer trees for the nets at the high-fanout threshold, per module segment, on a trial placement) and `opt.size`; the move interface with rollback; a report of drivers it cannot fix |
 | S3 Logic optimisation by slack | Cone replacement moves; a recipe per job by slack class as the first move policy |
-| S4 Datapath by slack | `synth.datapath` with a first candidate catalogue and a slack-regime cost; region boundaries as cut points; `synth.reselect` as a swap move per region |
+| S4 Datapath by slack | `synth.datapath` (built: the adder architecture chosen before the map from the times of a trial map); region boundaries as cut points; reselection as a swap move per region |
 
 ```mermaid
 flowchart TD
-  bit["Bit IR after logic_opt"] --> m0["synth.map: first netlist"]
+  bit["Bit IR after logic_opt"] --> dp["synth.datapath: trial map, adder choice"]
+  dp --> m0["synth.map: first netlist"]
   m0 --> prov["TimingProvider: delay mode, wire model"]
   wire["WireModel: none, wlm, table, trial"] --> prov
-  prov -->|"region slack"| dp["synth.datapath"]
-  dp -->|"choices, lower again"| bit
   prov -->|"slack classes"| lo["Logic moves: ReplaceCone"]
   prov -->|"boundary times"| md["synth.map scope=critical"]
   lo --> md
   md --> buf["opt.buffer"]
   buf --> size["opt.size"]
-  size --> rs["synth.reselect: SwapRegion"]
-  rs --> ma["synth.map scope=noncritical"]
+  size --> ma["synth.map scope=noncritical"]
   ma --> ver["Verdict: OpenSTA after OpenROAD place and route"]
   buf -.->|"refresh"| wire
 ```
@@ -60,8 +58,7 @@ No maintained Rust crate does technology mapping, fanout optimisation or gate si
 | `synth.map` | mutation | bit, library, constraints | netlist | as today |
 | `synth.map` (`delay`, `area_delay`, or a `map.scope`) | mutation, cancellable | same; uses `netlist` when it holds | netlist | placed, legal, parasitics |
 | `synth.logic_opt` (slack mode) | mutation, cancellable | bit; checks `netlist` and `constraints` at start | | netlist |
-| `synth.datapath` | mutation, cancellable | word, library, constraints; reads `netlist` slack | datapath | bit |
-| `synth.reselect` | mutation, cancellable | netlist, library, constraints, word, datapath | | placed, legal, parasitics |
+| `synth.datapath` | mutation, cancellable | bit, library, constraints | datapath | netlist |
 | `opt.buffer` | mutation, cancellable | library, netlist, constraints | | placed, legal, parasitics |
 | `opt.size` | mutation, cancellable | library, netlist, constraints | | placed, legal, parasitics |
 | `timing.drc` | query | library, netlist | | |
@@ -75,14 +72,13 @@ synth.lower
 synth.remove_unread
 synth.logic_opt              (recipe A)
 io.read_sdc
+synth.datapath               (adder architecture from the times of a trial map)
 synth.map                    (first netlist; provider and wire model read it)
-synth.datapath               (optional; then lower, remove_unread, logic_opt, map area again)
 synth.logic_opt              (slack mode: cone replacement moves)
 synth.map    scope=critical
 design.uniquify              (before opt.buffer)
 opt.buffer                   (trial placement inside; wire model refreshed after it)
 opt.size
-synth.reselect               (optional: swap moves per region)
 synth.map    scope=noncritical
 synth.insert_ties
 synth.check

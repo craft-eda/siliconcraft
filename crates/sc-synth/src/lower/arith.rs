@@ -84,6 +84,7 @@ impl Lowerer<'_> {
                 kind,
                 width: u32::try_from(width).unwrap_or(u32::MAX),
                 parent,
+                arch: 0,
             },
         ));
         self.arith_addends.push(Vec::new());

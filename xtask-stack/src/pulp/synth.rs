@@ -185,12 +185,13 @@ pub(crate) const TREES_LOGICAL: &str = "trees_logical";
 /// wires (`timing.wire = none`) and with the Liberty tables (`timing.delay_calc = correlate`,
 /// [`DRC_KNOBS`]); the count on the trial placement is in the output of `opt.buffer`.
 /// `trees_logical` builds the trees of the mode `Logical` with the same timer knobs.
-const BACK_STEPS: [(&str, &str, &[Buffering]); 15] = [
+const BACK_STEPS: [(&str, &str, &[Buffering]); 16] = [
     ("lower", "synth.lower", ALL),
     ("sweep", "synth.remove_unread", ALL),
     ("opt", "synth.logic_opt", ALL),
     ("clock_gate", "synth.clock_gate", ALL),
     ("constraints", "io.read_sdc", ALL),
+    ("datapath", "synth.datapath", ALL),
     ("map", "synth.map", ALL),
     ("uniquify", "design.uniquify", BUFFERED),
     ("remap", "opt.remap_timing", BUFFERED),
@@ -226,7 +227,7 @@ pub(crate) fn back_steps_scan(mode: Buffering, scan: bool) -> Vec<(&'static str,
 
 /// Every step the flow can have, in order: the full buffering flow. A run takes the steps of
 /// [`steps_of`].
-pub(crate) const STEPS: [&str; 18] = [
+pub(crate) const STEPS: [&str; 19] = [
     "load",
     "read",
     "elaborate",
@@ -235,6 +236,7 @@ pub(crate) const STEPS: [&str; 18] = [
     "opt",
     "clock_gate",
     "constraints",
+    "datapath",
     "map",
     "uniquify",
     "remap",
@@ -249,7 +251,7 @@ pub(crate) const STEPS: [&str; 18] = [
 
 /// The steps of the flow with buffering off.
 #[cfg(test)]
-const LEGACY_STEPS: [&str; 12] = [
+const LEGACY_STEPS: [&str; 13] = [
     "load",
     "read",
     "elaborate",
@@ -258,6 +260,7 @@ const LEGACY_STEPS: [&str; 12] = [
     "opt",
     "clock_gate",
     "constraints",
+    "datapath",
     "map",
     "ties",
     "check",
@@ -266,7 +269,14 @@ const LEGACY_STEPS: [&str; 12] = [
 
 /// The steps whose printed output is also kept as `<step>.output.json`, which the buffering
 /// columns read. Every step prints its output (`sc run --print-output`) for the row's `outputs`.
-const OUTPUT_STEPS: [&str; 5] = ["remap", TREES_LOGICAL, "drc_before", "buffer", "drc_after"];
+const OUTPUT_STEPS: [&str; 6] = [
+    "datapath",
+    "remap",
+    TREES_LOGICAL,
+    "drc_before",
+    "buffer",
+    "drc_after",
+];
 
 /// True when the flow in `mode` runs a step that the modes `modes` run. `DelayMap` runs none:
 /// it is the mode of stored rows.
@@ -3753,6 +3763,8 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             assert_eq!(at("opt"), at("sweep") + 1, "{mode:?}");
             assert_eq!(at("clock_gate"), at("opt") + 1, "{mode:?}");
             assert_eq!(at("constraints"), at("clock_gate") + 1, "{mode:?}");
+            assert_eq!(at("datapath"), at("constraints") + 1, "{mode:?}");
+            assert_eq!(at("map"), at("datapath") + 1, "{mode:?}");
             let text = back_steps(Path::new("/c.sdc"), None, mode, false).unwrap();
             let sweep = text
                 .find("synth.remove_unread")

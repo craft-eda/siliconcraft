@@ -1504,6 +1504,7 @@ fn critical_remap_keeps_role_nets_as_region_outputs() {
             kind: ArithKind::Add,
             width: 1,
             parent: None,
+            arch: 0,
         },
     );
     t.set_inst_dp_region(internal_inst, Some(region)).unwrap();
@@ -1552,6 +1553,7 @@ fn a_fuse_role_net_with_an_untagged_driver_and_untagged_readers_is_a_region_outp
             kind: ArithKind::Add,
             width: 1,
             parent: None,
+            arch: 0,
         },
     );
     // No instance carries the region: the final adder is elsewhere.

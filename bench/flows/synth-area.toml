@@ -33,6 +33,11 @@ command = "io.read_sdc"
 params = { files = ["in/design.sdc"] }
 
 [[step]]
+path = "datapath"
+command = "synth.datapath"
+params = {}
+
+[[step]]
 path = "map"
 command = "synth.map"
 params = {}

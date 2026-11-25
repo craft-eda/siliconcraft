@@ -125,6 +125,10 @@ pub struct ArithRecord {
     pub width: u32,
     /// The region of the operator that holds this one (a multiplier holds its final adder).
     pub parent: Option<DpRegionId>,
+    /// The architecture the region is built as: the code of a prefix adder (`sc_synth::prefix`
+    /// names the codes; 0 is the Brent-Kung adder of the lowering). `synth.datapath` sets the
+    /// choice; only an `Add` region has one that is not 0.
+    pub arch: u32,
 }
 
 /// How the bits of a plain addend are extended to the width of the tree.

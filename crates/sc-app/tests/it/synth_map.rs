@@ -1681,6 +1681,7 @@ fn chain_in_region_as(marked: bool, kind: sc_db::ArithKind) -> (Ctx, sc_bit::Lit
         kind,
         width: 1,
         parent: None,
+        arch: 0,
     };
     tx.add_dp_region_with("add", rec);
     tx.set_extension(Arc::new(ir)).unwrap();

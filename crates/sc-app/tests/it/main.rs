@@ -87,6 +87,7 @@ mod synth_check;
 mod synth_clock_gate;
 mod synth_logic_opt;
 mod synth_lower;
+mod synth_datapath;
 mod synth_map;
 mod synth_remove_unread;
 mod synth_remove_unread_flow;

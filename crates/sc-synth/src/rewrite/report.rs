@@ -50,10 +50,6 @@ pub struct ScopeReport {
     /// The instances of the regions left as they are because their cover is their cells,
     /// ascending.
     pub unchanged_ids: Vec<InstId>,
-    /// The regions a generator rebuilt from another subject, by the name of the candidate.
-    pub chosen: std::collections::BTreeMap<String, u32>,
-    /// The regions a generator left as they are, by reason.
-    pub left: std::collections::BTreeMap<String, u32>,
 }
 
 impl ScopeReport {

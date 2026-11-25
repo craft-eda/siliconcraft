@@ -15,6 +15,7 @@ mod controls;
 mod cover;
 mod cover_optimal;
 mod cuts;
+mod datapath;
 mod delay;
 mod dump;
 mod equiv_record;

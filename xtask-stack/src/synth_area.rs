@@ -505,6 +505,7 @@ impl Ours {
             ("sweep", "synth.remove_unread", serde_json::json!({})),
             ("opt", "synth.logic_opt", serde_json::json!({})),
             ("clock_gate", "synth.clock_gate", serde_json::json!({})),
+            ("datapath", "synth.datapath", serde_json::json!({})),
             ("map", "synth.map", serde_json::json!({})),
             ("ties", "synth.insert_ties", serde_json::json!({})),
             ("check", "synth.check", serde_json::json!({})),

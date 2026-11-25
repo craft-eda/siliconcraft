@@ -376,6 +376,15 @@ pub const SYN0923: Code = Code::note("SYN0923");
 /// tag can be lost and the adder rewritten.
 pub const SYN0924: Code = Code::warning("SYN0924");
 
+/// A rebuilt adder region differs from the region it replaces.
+pub const SYN1401: Code = Code::error("SYN1401");
+/// `synth.datapath` leaves adder regions as lowered: their boundary is not intact.
+pub const SYN1402: Code = Code::note("SYN1402");
+/// `synth.datapath` finds no Bit IR.
+pub const SYN1403: Code = Code::error("SYN1403");
+/// `synth.datapath` finds no library set.
+pub const SYN1404: Code = Code::error("SYN1404");
+
 // `SYN1001` (the design has no Bit IR to inline) is retired and never reused: `synth.lower`
 // makes the Bit IR it inlines.
 /// The design has no single top module to inline into.
@@ -1359,6 +1368,26 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0924,
         summary: "an adder region can lose its tag in logic optimisation",
         explanation: "`synth.logic_opt` runs no job of an arithmetic region (an adder, a carry chain or the final adder of a counter tree), so the architecture that `synth.lower` built stays. That holds only while the region is a job of its own. With `logic_opt.keep_mux` on, groups of gates that read each other across a frozen shape can become one job with no tag, and with `logic_opt.region_cuts` off every gate is in one job with no tag. The adder is then optimised as plain logic and its architecture is lost. The message names the module and the knob. Leave `logic_opt.keep_mux` off and `logic_opt.region_cuts` on for a design with adders. Severity: warning.",
+    },
+    CodeInfo {
+        code: SYN1401,
+        summary: "a rebuilt adder region differs from the region it replaces",
+        explanation: "`synth.datapath` builds the chosen architecture of an adder region into the Bit IR and compares it with the region it replaces: the sum and carry-out literals of both are simulated on patterns over the operand role nodes (all zeros, all ones, full propagate with and without the carry-in, a carry generated or killed at each bit, and random patterns). A difference is a fault of the builder or of the splice. The message names the architecture, the region and the first output that differs. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1402,
+        summary: "adder regions left as lowered by `synth.datapath`",
+        explanation: "`synth.datapath` chooses the architecture only of the adder regions whose boundary is intact: every gate of the region reads gates of the region, operand role nodes or constants, and the logic outside reads only its sum and carry-out role nodes. The message counts the regions left as they are by reason: no gates, operands that are not two runs of bits, outputs that are constant or shared, a gate that reads outside, an inner gate that is read from outside, an operand that is a gate of the region. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1403,
+        summary: "synth.datapath finds no Bit IR",
+        explanation: "`synth.datapath` works on the Bit IR that `synth.lower` makes. The design has none. The design is as it was. Run `synth.lower` first. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1404,
+        summary: "synth.datapath finds no library set",
+        explanation: "`synth.datapath` maps and times the design and each candidate adder against the loaded libraries. The design has none. The design is as it was. Run `lib.load` first. Severity: error.",
     },
     CodeInfo {
         code: SYN1002,
