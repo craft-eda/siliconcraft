@@ -595,7 +595,6 @@ struct Setup {
     slew_ps: f64,
     margin_ps: f64,
     isolate: bool,
-    rank_closed: bool,
 }
 
 impl Setup {
@@ -958,7 +957,6 @@ fn body(
             slew_ps: target_slew(&model, &fast_cells)?,
             margin_ps: rk.margin_ps,
             isolate: rk.isolate,
-            rank_closed: rk.rank == "closed",
         };
         // The roots: every net of the graph that is no tree net.
         let _classify = ctx.env.live.phase("classify");
@@ -1156,7 +1154,7 @@ fn body(
             let model = tmr
                 .timer()
                 .placed_stage(SC, StageWire::of(!tmr.has_wire_model()), &inputs)?
-                .with_ranking(setup.rank_closed);
+                .with_ranking();
             let strip = Strip {
                 hier: &hier,
                 routed: &routed,

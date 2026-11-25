@@ -636,10 +636,10 @@ pub struct StageCalc<'a> {
     /// The side the stage is timed on: late for setup work, early for hold work
     /// ([`StageCalc::on_side`]).
     el: El,
-    /// `None`: a stage is never on a shared wire. `Some(closed)`: the stages of
-    /// [`sc_buffer::StageModel::stage_detail_on`] (the ranking of the dynamic program) share one
-    /// wire per candidate and take the closed-form rule with `closed` ([`StageCalc::with_ranking`]).
-    ranking: Option<bool>,
+    /// Whether the stages of [`sc_buffer::StageModel::stage_detail_on`] (the ranking of the
+    /// dynamic program) share one wire per candidate and take the closed-form rule
+    /// ([`StageCalc::with_ranking`]); otherwise a stage is never on a shared wire.
+    ranking: bool,
 }
 
 /// The input slews of the stage of a driver of the design: at each input pin of the driver's
@@ -712,7 +712,7 @@ impl<'a> StageCalc<'a> {
             rules: Rules::LUMPED,
             strip: None,
             el: El::Late,
-            ranking: None,
+            ranking: false,
         })
     }
 
@@ -727,22 +727,20 @@ impl<'a> StageCalc<'a> {
             rules: Rules::LUMPED,
             strip: None,
             el: El::Late,
-            ranking: None,
+            ranking: false,
         }
     }
 
     /// This calculation with the ranking rule of [`sc_buffer::StageModel::stage_detail_on`]:
-    /// with `closed` the stages on a shared wire (the dynamic program of the buffering steps
-    /// ranks its solutions by them) take the driver at the total load of the wire and the
-    /// closed-form sink rule, not the effective capacitance and the waveform of the timer; the
-    /// result is a ranking, and what is kept is judged by [`StageCalc::stage_detail`]. With
-    /// `closed` false the stages share the wire and keep the rule of the timer. Without this call
-    /// (the default) no stage shares a wire and every stage is the rule of the timer, so only the
-    /// caller that judges what it keeps by [`StageCalc::stage_detail`] ranks.
+    /// the stages on a shared wire (the dynamic program of `opt.rebuffer` ranks its solutions by
+    /// them) take the driver at the total load of the wire and the closed-form sink rule, not the
+    /// effective capacitance and the waveform of the timer; the result is a ranking, and what is
+    /// kept is judged by [`StageCalc::stage_detail`]. Without this call (the default) no stage
+    /// shares a wire and every stage is the rule of the timer.
     #[must_use]
-    pub fn with_ranking(self, closed: bool) -> Self {
+    pub fn with_ranking(self) -> Self {
         StageCalc {
-            ranking: Some(closed),
+            ranking: true,
             ..self
         }
     }
@@ -1383,7 +1381,7 @@ impl sc_buffer::StageModel for StageCalc<'_> {
         at: Point,
         sinks: &[StageSink],
     ) -> Result<Option<sc_buffer::WireHandle>, Diagnostic> {
-        if self.ranking.is_none() {
+        if !self.ranking {
             return Ok(None);
         }
         Ok(Some(Box::new(self.stage_tree(at, sinks)?)))
@@ -1406,7 +1404,7 @@ impl sc_buffer::StageModel for StageCalc<'_> {
             i64::from(at.y) - i64::from(wire_at.y),
         );
         let this = StageCalc {
-            rules: if self.ranking == Some(true) {
+            rules: if self.ranking {
                 Rules::LUMPED
             } else {
                 self.rules
@@ -1489,9 +1487,9 @@ pub struct PlacedStage<'a> {
 impl PlacedStage<'_> {
     /// [`StageCalc::with_ranking`].
     #[must_use]
-    pub fn with_ranking(self, closed: bool) -> Self {
+    pub fn with_ranking(self) -> Self {
         PlacedStage {
-            calc: self.calc.with_ranking(closed),
+            calc: self.calc.with_ranking(),
             ..self
         }
     }
