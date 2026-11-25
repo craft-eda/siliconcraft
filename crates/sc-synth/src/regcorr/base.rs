@@ -455,6 +455,7 @@ pub struct GoldBase {
     occ: Option<Placement>,
     flat_module: Option<BModuleId>,
     kept: Vec<BModuleId>,
+    inputs: crate::hold::HoldInputs,
     /// The flat path of each occurrence of each module of `ir`, each followed by `/`, made on
     /// the first [`GoldBase::record_names`] that needs it.
     prefixes: std::sync::OnceLock<BTreeMap<BModuleId, Vec<String>>>,
@@ -545,11 +546,16 @@ impl GoldBase {
             occ,
             flat_module,
             kept: kept.to_vec(),
+            inputs: inputs.clone(),
             prefixes: std::sync::OnceLock::new(),
         })
     }
 
     /// The golden Bit IR before any substitution.
+    pub(crate) fn inputs(&self) -> &crate::hold::HoldInputs {
+        &self.inputs
+    }
+
     pub(crate) fn ir(&self) -> &BitIr {
         &self.ir
     }

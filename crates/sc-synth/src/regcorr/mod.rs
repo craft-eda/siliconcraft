@@ -114,6 +114,9 @@ pub struct ModuleSweep {
     pub sim_rounds: u32,
     /// Steps run in every lane.
     pub sim_steps: u64,
+    /// The last simulation round that changed the classes (the last round that changed the number
+    /// of classes or of constant candidates).
+    pub sim_last_change: u32,
     /// Rounds of the fixed point.
     pub rounds: u32,
     /// Solver calls.
@@ -233,7 +236,7 @@ pub(crate) fn analyse(
     m: BModuleId,
     opts: &CheckOpts,
     scope: &Scope,
-    (gold, flat): (&GoldBase, bool),
+    (gold, flat, facts): (&GoldBase, bool, &crate::hold::facts::Facts),
     job: &Job,
 ) -> Result<Option<Analysis>, Diagnostic> {
     let Some(model) = Model::new(ir, m) else {
@@ -245,7 +248,8 @@ pub(crate) fn analyse(
     }
     let live = |r: usize| !scope.unread.contains(&model.regs[r].id);
     let seed = mix(opts.seed ^ mix(u64::from(m.raw()) + 1));
-    let cand = sim::candidates(&model, seed);
+    let ctx = base::BaseCtx::new(gold.inputs(), facts, ir, m, &model);
+    let cand = sim::candidates(&model, seed, &ctx);
     let mut rel = vec![Rel::Keep; nr];
     let cut: Vec<usize> = (0..nr).filter(|&r| model.regs[r].cut).collect();
     let mut sweep = ModuleSweep {
@@ -259,6 +263,7 @@ pub(crate) fn analyse(
         registers: u32::try_from(nr).unwrap_or(u32::MAX),
         sim_rounds: cand.rounds,
         sim_steps: cand.steps,
+        sim_last_change: cand.last_change,
         ..ModuleSweep::default()
     };
     // The classes: registers with equal keys that are not constant, in register order.
@@ -632,6 +637,7 @@ impl Pass<BitSubject> for RegisterCorrespondence {
         let scope = Scope {
             unread: unread_regs(ir, &mods),
         };
+        let facts = crate::hold::facts::Facts::compute(ir, self.gold.inputs(), &subject.kept);
         let cost: Vec<u64> = mods.iter().map(|&m| ir.nodes_of(m).len() as u64).collect();
         let items: Vec<(BModuleId, u64)> = mods.iter().copied().zip(cost).collect();
         let job = &env.job;
@@ -640,7 +646,14 @@ impl Pass<BitSubject> for RegisterCorrespondence {
             |x| x.1,
             |_, &(m, _)| {
                 let child = job.child(None);
-                analyse(ir, m, &self.opts, &scope, (&self.gold, self.flat), &child)
+                analyse(
+                    ir,
+                    m,
+                    &self.opts,
+                    &scope,
+                    (&self.gold, self.flat, &facts),
+                    &child,
+                )
             },
         )?;
         let mut sets: Vec<(BModuleId, ModuleSet)> = Vec::new();

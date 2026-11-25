@@ -312,6 +312,28 @@ fn sync_reset_register_needs_the_reset_phase() {
     assert_eq!(steps, 1);
 }
 
+/// The raw inputs of the reset ports are recorded with their active level, for the simulations
+/// that hold a reset after the reset phase: they are AIG inputs of the miter named like the port,
+/// and the reset phase forces what the sides read, not these inputs.
+#[test]
+fn the_raw_reset_inputs_are_recorded_with_their_active_level() {
+    let g = synchroniser_top();
+    let low = miter_n(&g, &g, clk(), &[("rst_ni", Level::Low)], 3);
+    assert_eq!(low.reset_inputs, vec![("rst_ni".to_owned(), false)]);
+    assert!(low.model.inputs().any(|(name, _)| name == "rst_ni"));
+    let high = miter_n(
+        &reg_top(false),
+        &reg_top(false),
+        clk(),
+        &[("rst", Level::High)],
+        1,
+    );
+    assert_eq!(high.reset_inputs, vec![("rst".to_owned(), true)]);
+    // No listed reset, no record.
+    let unreset = miter_n(&g, &g, clk(), &[], 3);
+    assert!(unreset.reset_inputs.is_empty());
+}
+
 /// A 2-bit register `q` with a synchronous reset from a 2-flop synchroniser of `rst_ni`
 /// (`s1 <= rst_ni`, `s2 <= s1`, none of them reset): `q` is 0 in the step after `s2` is 0.
 fn synchroniser_top() -> Model {

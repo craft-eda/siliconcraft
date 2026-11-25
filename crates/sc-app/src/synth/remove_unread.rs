@@ -93,6 +93,10 @@ pub struct SeqSweep {
     pub refuted: u32,
     /// The candidates dropped on the conflict budget or the round cap.
     pub undecided: u32,
+    /// The simulation steps per lane, summed over the modules.
+    pub sim_steps: u64,
+    /// The latest simulation round that changed a class or the constants, over the modules.
+    pub sim_last_change: u32,
     /// The rounds of the induction, summed over the modules.
     pub rounds: u32,
     /// The solver calls.
@@ -149,6 +153,13 @@ fn seq_sweep(ctx: &mut Ctx, subject: &mut BitSubject, flat: bool) -> Result<SeqR
         no_async: sum(|m| m.proved_no_async),
         refuted: sum(|m| m.refuted),
         undecided: sum(|m| m.undecided),
+        sim_steps: pass.total(|m| m.sim_steps),
+        sim_last_change: pass
+            .modules
+            .iter()
+            .map(|m| m.sim_last_change)
+            .max()
+            .unwrap_or(0),
         rounds: sum(|m| m.rounds),
         calls: pass.total(|m| m.calls),
         conflicts: pass.total(|m| m.conflicts),
@@ -178,6 +189,8 @@ fn seq_metrics(ctx: &mut Ctx, seq: &SeqSweep) {
         ("seq_no_async", f64::from(seq.no_async)),
         ("seq_refuted", f64::from(seq.refuted)),
         ("seq_undecided", f64::from(seq.undecided)),
+        ("seq_sim_steps", seq.sim_steps as f64),
+        ("seq_sim_last_change", f64::from(seq.sim_last_change)),
         ("seq_rounds", f64::from(seq.rounds)),
         ("seq_calls", seq.calls as f64),
         ("seq_conflicts", seq.conflicts as f64),

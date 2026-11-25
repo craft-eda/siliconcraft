@@ -55,10 +55,19 @@ pub(super) const WARMUP: u32 = 32;
 pub(super) const COLUMNS: usize = 8;
 /// Steps of one round.
 pub(super) const BLOCK: u32 = 8;
-/// Stable rounds in a row that end the simulation.
+/// Stable rounds in a row that end the first run (the reset drawn at random). Our own value.
 pub(super) const STABLE: u32 = 3;
-/// The most rounds.
-pub(super) const MAX_ROUNDS: u32 = 64;
+/// The fewest rounds of the second run (the reset held after the reset phase): it does not stop
+/// before them, so a plateau of a flush after the reset is not taken for the end of the
+/// refinement. Our own value, measured (design page "Register correspondence").
+pub(super) const MIN_ROUNDS: u32 = 64;
+/// The most rounds of the second run. Our own value, measured (design page "Register
+/// correspondence").
+pub(super) const MAX_ROUNDS: u32 = 256;
+/// The most rounds of the first run.
+pub(super) const MAX_ROUNDS_RANDOM: u32 = 64;
+/// Salt of the seed of the second run, so its words are not those of the first.
+const HELD_SALT: u64 = 0x4845_4C44_5245_5345;
 
 /// The key bit of the input that stands for the output of a cut flop.
 const CUT_KEY: u64 = 1 << 40;
@@ -78,6 +87,8 @@ pub(super) struct Candidates {
     pub key: Vec<(u64, u64)>,
     /// Rounds run.
     pub rounds: u32,
+    /// The last round that changed the number of classes or of constant candidates (0: none).
+    pub last_change: u32,
     /// Steps run in every lane.
     pub steps: u64,
 }
@@ -106,7 +117,7 @@ fn negated(e: Edge) -> Edge {
 
 /// The kernel model of `m`: the free sources are inputs keyed by their local number, the flops
 /// are registers started at their set or reset value, else 0.
-fn seq_of(m: &Model) -> sc_sim::Seq {
+fn seq_of(m: &Model, forced: &[(u32, bool)]) -> sc_sim::Seq {
     let free: Vec<usize> = (0..m.kind.len())
         .filter(|&k| m.kind[k] == Kind::Free)
         .collect();
@@ -115,11 +126,14 @@ fn seq_of(m: &Model) -> sc_sim::Seq {
     let cut: Vec<usize> = m.regs.iter().filter(|r| r.cut).map(|r| r.node).collect();
     let inputs: Vec<Input> = free
         .iter()
-        .map(|&k| k as u64)
-        .chain(cut.iter().map(|&k| k as u64 | CUT_KEY))
-        .map(|key| Input {
+        .map(|&k| (k as u64, true))
+        .chain(cut.iter().map(|&k| (k as u64 | CUT_KEY, false)))
+        .map(|(key, free)| Input {
             key,
-            role: Role::Free,
+            role: forced
+                .iter()
+                .find(|f| free && f.0 as u64 == key)
+                .map_or(Role::Free, |f| Role::Reset { active: f.1 }),
         })
         .collect();
     let regs: Vec<(u64, Init)> = m
@@ -217,48 +231,49 @@ struct PerReg {
     changed: [bool; COLUMNS],
 }
 
-/// Runs the simulation of module `m` and returns its candidate classes.
-pub(super) fn candidates(m: &Model, seed: u64) -> Candidates {
+/// What the two runs fold: per register the reference value, the key of its class and whether
+/// it ever differed from the reference.
+struct Fold {
+    per: Vec<PerReg>,
+    changed_any: Vec<bool>,
+    key: Vec<(u64, u64)>,
+    prev: (usize, usize),
+    rounds: u32,
+    last_change: u32,
+}
+
+/// How a run of the simulation starts, steps and stops.
+struct Run<'a> {
+    stim: Stimulus<Legacy>,
+    /// The reference point: steps before the first sample.
+    warmup: usize,
+    /// The first run sets the reference values; the second compares with them.
+    sets_reference: bool,
+    /// The fewest and the most rounds, and the stable rounds in a row that end the run when it
+    /// has the fewest (`None`: half of the rounds of the run, at least [`STABLE`]).
+    limits: (u32, u32, Option<u32>),
+    seq: &'a sc_sim::Seq,
+}
+
+/// Runs one run of the simulation and folds its samples into `f`; returns the rounds it ran.
+fn run_one(m: &Model, f: &mut Fold, r: &Run<'_>) -> u32 {
     let nr = m.regs.len();
-    let seq = seq_of(m);
-    let stim = Stimulus::new(Legacy { seed });
-    let mut per = vec![
-        PerReg {
-            reference: false,
-            h: [(0, 0); COLUMNS],
-            changed: [false; COLUMNS],
-        };
-        nr
-    ];
-    let mut changed_any = vec![false; nr];
-    let mut key: Vec<(u64, u64)> = (0..nr)
-        .map(|r| {
-            let k = m.merge_key(r);
-            let h = mix(u64::from(k.0) ^ mix(u64::from(k.1) << 1 | u64::from(k.2)));
-            (h, mix(h ^ 0x1234_5678_9ABC_DEF1))
-        })
-        .collect();
-    let mut prev = (
-        count(&key, &changed_any),
-        changed_any.iter().filter(|&&c| !c).count(),
-    );
-    let (mut stable, mut rounds) = (0, 0);
-    let warmup = WARMUP as usize;
+    let (min_rounds, max_rounds, stable_fixed) = r.limits;
+    let warmup = r.warmup;
     let sched = Schedule {
-        steps: warmup + MAX_ROUNDS as usize * BLOCK as usize,
+        steps: warmup + max_rounds as usize * BLOCK as usize,
         sample_from: warmup,
     };
-    // A model that ends with no round at all (the limit is the first sample) never happens:
-    // `MAX_ROUNDS` is above 0.
-    let r = run(&seq, &stim, sched, COLUMNS, COLUMNS, |t| {
+    let (mut stable, mut rounds) = (0u32, 0u32);
+    let res = run(r.seq, &r.stim, sched, COLUMNS, COLUMNS, |t| {
         let Tick::Step { step, values, .. } = t else {
             return Flow::Go;
         };
-        let first = step == warmup;
+        let first = r.sets_reference && step == warmup;
         // The state before this step is the register rows.
-        for_chunks_mut(&mut per, CHUNK, |start, chunk| {
+        for_chunks_mut(&mut f.per, CHUNK, |start, chunk| {
             for (j, p) in chunk.iter_mut().enumerate() {
-                let q = values.row(seq.reg_slot(start + j));
+                let q = values.row(r.seq.reg_slot(start + j));
                 if first {
                     p.reference = q[0] & 1 == 1;
                 }
@@ -276,49 +291,126 @@ pub(super) fn candidates(m: &Model, seed: u64) -> Candidates {
         }
         // The end of a round: fold the columns into the keys.
         rounds += 1;
-        let comb: Vec<((u64, u64), bool)> = map_range(nr, |r| {
-            let mut k = key[r];
-            let mut ch = changed_any[r];
+        f.rounds += 1;
+        let (key, changed_any, per) = (&f.key, &f.changed_any, &f.per);
+        let comb: Vec<((u64, u64), bool)> = map_range(nr, |q| {
+            let mut k = key[q];
+            let mut ch = changed_any[q];
             for c in 0..COLUMNS {
-                k.0 = mix(k.0 ^ per[r].h[c].0);
-                k.1 = mix(k.1.wrapping_add(per[r].h[c].1));
-                ch |= per[r].changed[c];
+                k.0 = mix(k.0 ^ per[q].h[c].0);
+                k.1 = mix(k.1.wrapping_add(per[q].h[c].1));
+                ch |= per[q].changed[c];
             }
             (k, ch)
         });
-        for (r, (k, ch)) in comb.into_iter().enumerate() {
-            key[r] = k;
-            changed_any[r] = ch;
+        for (q, (k, ch)) in comb.into_iter().enumerate() {
+            f.key[q] = k;
+            f.changed_any[q] = ch;
         }
-        for p in &mut per {
+        for p in &mut f.per {
             p.h = [(0, 0); COLUMNS];
             p.changed = [false; COLUMNS];
         }
         let now = (
-            count(&key, &changed_any),
-            changed_any.iter().filter(|&&c| !c).count(),
+            count(&f.key, &f.changed_any),
+            f.changed_any.iter().filter(|&&c| !c).count(),
         );
-        if now == prev {
+        if now == f.prev {
             stable += 1;
         } else {
             stable = 0;
+            f.last_change = f.rounds;
         }
-        prev = now;
-        if stable < STABLE && rounds < MAX_ROUNDS {
+        f.prev = now;
+        let need = stable_fixed.unwrap_or_else(|| STABLE.max(rounds / 2));
+        if rounds < min_rounds || (stable < need && rounds < max_rounds) {
             Flow::Go
         } else {
             Flow::Stop
         }
     });
-    if let Err(e) = r {
+    if let Err(e) = res {
         panic!("simulation: {e}");
     }
-    Candidates {
-        reference: per.iter().map(|p| p.reference).collect(),
-        constant: changed_any.iter().map(|&c| !c).collect(),
+    rounds
+}
+
+/// Runs the simulation of module `m` and returns its candidate classes. Two runs fold into one
+/// key per register, so a candidate holds in every sampled step of both: run 1 draws the
+/// listed resets (`base.forced`) at random in every step, with the stop rule of before (3 stable
+/// rounds, at most `MAX_ROUNDS_RANDOM`); run 2 holds them active for the reset phase and
+/// inactive after it, for at least `MIN_ROUNDS` and at most `MAX_ROUNDS` rounds, ending
+/// when nothing changed for half of its rounds. Both are traces of the module from its start
+/// state, so more samples only refute.
+pub(super) fn candidates(m: &Model, seed: u64, base: &super::base::BaseCtx) -> Candidates {
+    let nr = m.regs.len();
+    let seq = seq_of(m, &base.forced);
+    let key: Vec<(u64, u64)> = (0..nr)
+        .map(|q| {
+            let k = m.merge_key(q);
+            let h = mix(u64::from(k.0) ^ mix(u64::from(k.1) << 1 | u64::from(k.2)));
+            (h, mix(h ^ 0x1234_5678_9ABC_DEF1))
+        })
+        .collect();
+    let mut f = Fold {
+        per: vec![
+            PerReg {
+                reference: false,
+                h: [(0, 0); COLUMNS],
+                changed: [false; COLUMNS],
+            };
+            nr
+        ],
+        changed_any: vec![false; nr],
+        prev: (count(&key, &vec![false; nr]), nr),
         key,
-        rounds,
-        steps: u64::from(WARMUP) + u64::from(rounds) * u64::from(BLOCK),
+        rounds: 0,
+        last_change: 0,
+    };
+    // Run 1: the resets are random in every step (no reset steps, every lane random).
+    let warmup1 = WARMUP as usize;
+    let r1 = run_one(
+        m,
+        &mut f,
+        &Run {
+            stim: Stimulus {
+                src: Legacy { seed },
+                reset_steps: 0,
+                minority: !0,
+            },
+            warmup: warmup1,
+            sets_reference: true,
+            limits: (1, MAX_ROUNDS_RANDOM, Some(STABLE)),
+            seq: &seq,
+        },
+    );
+    // Run 2: the resets are held after the reset phase (no lane keeps them random).
+    let warmup2 = (WARMUP as usize).max(base.steps as usize);
+    let r2 = run_one(
+        m,
+        &mut f,
+        &Run {
+            stim: Stimulus {
+                src: Legacy {
+                    seed: seed ^ HELD_SALT,
+                },
+                reset_steps: base.steps as usize,
+                minority: 0,
+            },
+            warmup: warmup2,
+            sets_reference: false,
+            limits: (MIN_ROUNDS, MAX_ROUNDS, None),
+            seq: &seq,
+        },
+    );
+    Candidates {
+        reference: f.per.iter().map(|p| p.reference).collect(),
+        constant: f.changed_any.iter().map(|&c| !c).collect(),
+        key: f.key,
+        rounds: r1 + r2,
+        last_change: f.last_change,
+        steps: (warmup1 as u64 + u64::from(r1) * u64::from(BLOCK))
+            + (warmup2 as u64 + u64::from(r2) * u64::from(BLOCK)),
     }
 }
 
@@ -414,10 +506,15 @@ mod tests {
     #[test]
     fn the_candidates_do_not_depend_on_the_thread_count() {
         let m = random_model(7, 5, 40, 300);
-        let one = run_at(1, || candidates(&m, 3)).unwrap_or_else(|e| panic!("{}", e.message));
+        let one = run_at(1, || {
+            candidates(&m, 3, &super::super::base::BaseCtx::default())
+        })
+        .unwrap_or_else(|e| panic!("{}", e.message));
         for threads in [4, 16] {
-            let n =
-                run_at(threads, || candidates(&m, 3)).unwrap_or_else(|e| panic!("{}", e.message));
+            let n = run_at(threads, || {
+                candidates(&m, 3, &super::super::base::BaseCtx::default())
+            })
+            .unwrap_or_else(|e| panic!("{}", e.message));
             assert_eq!(n, one, "threads {threads}");
         }
     }

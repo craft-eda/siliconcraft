@@ -29,6 +29,24 @@ The simulation runs `rounds` runs of `steps` steps, 64 lanes per `u64` word, one
 
 A hash collision gives a false candidate that SAT refutes. A missed pair is a lost lemma.
 
+### Two runs
+
+The candidate searches (the signatures and the excused equalities) simulate twice and keep a candidate only when both runs agree. Run 1 is the simulation above: every input, the reset inputs included, is random in every step, for 16 steps (`SIM_STEPS`). Run 2 holds the reset inputs of the miter (`Miter::reset_inputs`: the raw inputs of the reset ports, before the reset phase forces what the two sides read) active for the reset phase and inactive after it, in every lane, for `HELD_STEPS` (512) steps, with words of its own. Both are traces of the model from reset, so run 2 only refutes. A relation of run 1 stays when run 2 implies it (`signature::agree`: the relations of run 2 are edges with a parity between nodes and the constant, and a relation stays when its nodes are connected with its parity); an excused equality stays when the samples of run 2 do not refute it. The cover rows, the x rate (sampled from the end of the reset phase: the targets of the cover are 0 in the phase) and the lanes of the induction use run 1 alone. A miter without a listed reset has no run 2.
+
+Why. A reset drawn at random every step re-resets a design every other step, so a register that leaves its reset value only after a long wait looks constant, and the induction then drops the false candidates one pipeline stage per round. Run 2 lets the design run past the wait. It cannot replace run 1: run 2 alone, with one lane in eight keeping the random reset, gave ibex.minimal 1328 false constant candidates dropped by the first round of the induction (run 1 alone: 85) and a third loop whose first round dropped 28 948 candidates in 35 minutes; the quiet design after the reset never shows what a reset pulse in a running design does. The numbers below are our measurement, `HELD_STEPS` and the one-run lengths are ours (the papers give no pattern count), box load average 50 to 110, one run each, `sky130`, default budgets:
+
+| Design | Stimulus | `candidates-sim` | Register classes | Excused | Rounds / drops, loops 1, 2, 3 | Candidates phase cpu (s) | Verdict |
+|---|---|---|---|---|---|---|---|
+| ibex.minimal | run 1 only (main) | 296 454 | 1478 | 424 | 5 / 664 | 0.9 | 394 of 394 |
+| ibex.minimal | run 1, 256 steps | 282 239 | 1552 | 396 | 5 / 602 | 10.1 | 394 of 394 |
+| ibex.minimal | runs 1 and 2, 256 steps | 204 619 | 1432 | 152 | 4 / 220 | 4.8 | 394 of 394 |
+| ibex.minimal | runs 1 and 2, 1024 steps | 200 544 | 1432 | 144 | 3 / 203 | 22.9 | 394 of 394 |
+| cv32e40p | run 1 only (main) | 419 523 | 472 | 0 | 3, 3, 11 / 1440, 3378, 3553 | | |
+| cv32e40p | runs 1 and 2, 512 steps | 283 158 | 359 | 0 | 2, 2, 4 / 90, 2065, 4286 | 13.3 | 232 of 232 |
+
+The first loop of ibex.minimal and of cv32e40p has far fewer drops with run 2 (664 to 220 and 1440 to 90), the number of rounds falls (cv32e40p 17 to 8) and the cpu of the proof is the same within a few percent (ibex.minimal 920 s, 940 s at 256 steps, 955 s at 1024 steps); the run costs 4.8 s of cpu at 256 steps and 22.9 s at 1024 steps on a miter of 330 000 gates. 512 steps are between the two. What would change this: a design whose second run costs more than the induction saves (the cost is linear in the steps and the gates, the saving is the drops), or one where the flush after the reset is longer than the run (the synthesis side measures the settling steps of the registers on the page "Register correspondence").
+
+
 ## Tseitin encoding
 
 `Cnf` owns its solver (it caches solver literals, which mean nothing in another solver) and encodes the cone of each literal asked for, once per frame: three clauses per AND node, no clauses for latches (the latch of frame `f + 1` is the next-state literal of frame `f`), no recursion. Frame 0 takes the reset values or, for an inductive step, free variables. `Cnf::differ` returns an assumption literal for "the two literals differ". The cost is linear in the encoded cone.

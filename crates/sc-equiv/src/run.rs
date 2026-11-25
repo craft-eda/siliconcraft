@@ -74,7 +74,7 @@ use sc_equiv_search::regpair::{register_pairs, seeds_with_record_on};
 use sc_equiv_search::signature::{SimScope, candidates_on};
 use sc_equiv_search::simulate::SimCache;
 use sc_equiv_search::witness::{Extras, witness_with};
-use sc_equiv_search::xrate::x_rate_on;
+use sc_equiv_search::xrate::x_rate_from;
 use sc_equiv_search::{SearchBudget, SearchStop};
 
 use crate::budget::{Budget, Meter};
@@ -91,8 +91,26 @@ use crate::verdict::{
     BitStatus, CoverStatus, OutputBit, Stats, Verdict, diagnostics as verdict_diagnostics,
 };
 
-/// The steps of each simulation round (candidate lemmas and the x rate).
+/// The steps of each simulation round of the cover rows and the x rate.
 const SIM_STEPS: u32 = 16;
+
+/// The steps of the second run of the candidate simulation, the one with the reset inputs held
+/// inactive after the reset phase (the first run has `SIM_STEPS` and draws them at random).
+/// Our own value, measured (design page "Search").
+const HELD_STEPS: u32 = 512;
+
+/// The cache of the candidate simulations: with the reset inputs of the miter held in a second
+/// run (a miter without a listed reset has no second run).
+fn hold_of(m: &Miter, reset_steps: u32) -> SimCache {
+    if m.reset_inputs.is_empty() {
+        return SimCache::new();
+    }
+    SimCache::held(sc_equiv_search::simulate::Hold {
+        resets: m.reset_inputs.clone(),
+        reset_steps: reset_steps as usize,
+        steps: HELD_STEPS,
+    })
+}
 
 /// The share of the time left that rIC3 may take: the certificate check, the bounded search
 /// and the covers keep the rest.
@@ -1735,7 +1753,15 @@ fn execute(cx: &Ctx<'_>, st: &mut State) {
     let pm = cx.live.phase("sim-model");
     let cover_model = cover_sim.get(&m.cover);
     drop(pm);
-    let rates = x_rate_on(cover_model, &m.cover, job.sim_rounds, SIM_STEPS, job.seed);
+    // The targets of the cover are 0 in the reset phase: sample from its end.
+    let rates = x_rate_from(
+        cover_model,
+        &m.cover,
+        job.sim_rounds,
+        SIM_STEPS,
+        job.seed,
+        job.reset_steps as usize,
+    );
     drop(p);
     flush_stats(cx, st);
 
@@ -2164,7 +2190,7 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
     let p = cx.live.phase("candidates");
     // The simulation model of the search AIG, made once for the candidates, the covering clauses
     // and the lanes of the induction.
-    let sim = SimCache::new();
+    let sim = hold_of(m, cx.p.reset_steps);
     let pm = cx.live.phase("sim-model");
     let _ = sim.get(&red.aig);
     drop(pm);
@@ -3235,7 +3261,7 @@ fn covered(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> Vec<CoverStatus> {
         // One induction over all open targets: a target that survives the fixed point is
         // proved by an inductive set of its own (the largest inductive set contains it).
         let sub = reduce(cx, &restrict_bads(&m.cover, &open), m);
-        let sub_sim = SimCache::new();
+        let sub_sim = hold_of(m, cx.p.reset_steps);
         let (cands, _, _) = lemma_candidates(cx.p, &sub_sim, None, &sub, &[]);
         let budget = cx.search_budget(st, "cover-induct", cx.p.budget.induct_work);
         let p = cx.live.phase("cover-induct");
@@ -3524,6 +3550,7 @@ mod tests {
             gold_frees: vec![],
             gold_reg_origins: vec![],
             held: sc_equiv_model::miter::Held::default(),
+            reset_inputs: vec![],
         }
     }
 

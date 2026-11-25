@@ -278,6 +278,10 @@ pub struct Miter {
     /// The held inputs, the outputs left out and the free inputs of impl: what the equivalence
     /// the miter proves is under (see [`Held`]).
     pub held: Held,
+    /// The raw AIG inputs of the reset ports (the input before the reset phase forces it) with
+    /// their active level (`true` is high), in port order. A simulation of the AIG holds them
+    /// at the inactive level after the reset phase (`sc_equiv_search::simulate::Hold`).
+    pub reset_inputs: Vec<(String, bool)>,
 }
 
 fn diags_cap(mut v: Vec<Diagnostic>, code_more: &str) -> Vec<Diagnostic> {
@@ -822,6 +826,7 @@ pub fn build(
     });
     let phase = first.map(|f| reset_phase(&mut b, f, spec.reset_steps));
     let mut shared = Shared::new();
+    let mut reset_inputs: Vec<(String, bool)> = Vec::new();
     let gtop = &gold.modules[gold.top.index()];
     let levels: BTreeMap<&str, Level> = spec.resets.iter().map(|(n, l)| (n.as_str(), *l)).collect();
     for &pi in &paired.ins {
@@ -835,7 +840,10 @@ pub fn build(
                 continue;
             }
             let n = bit_name(&name, w, i);
-            let raw = b.input(n);
+            let raw = b.input(n.clone());
+            if let (Some(_), Some(l)) = (phase, level) {
+                reset_inputs.push((n, l == Level::High));
+            }
             let lit = match (phase, level) {
                 (Some(p), Some(Level::High)) => !b.and(!p, !raw),
                 (Some(p), Some(Level::Low)) => b.and(!p, raw),
@@ -1048,6 +1056,7 @@ pub fn build(
         gold_frees,
         gold_reg_origins,
         held,
+        reset_inputs,
     })
 }
 

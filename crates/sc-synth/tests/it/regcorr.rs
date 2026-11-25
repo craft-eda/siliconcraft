@@ -565,3 +565,50 @@ fn the_register_correspondence_is_on_by_default() {
         .expect("the knob is declared");
     assert_eq!(def.default, sc_api::knob::KnobValue::Bool(true));
 }
+
+/// A flush after the reset: `f0..f23` are set by the reset and shift a 0 in, so a lane that
+/// does not see the reset for 24 steps has them at 0; `m0` and `m1` load an input unless the
+/// flush is on, and `z` is a true constant. The run with the reset drawn at random never lets
+/// the flush end, so `m0` and `m1` look constant in it; the run with the reset held after the
+/// reset phase lets it end, so they vary there, and the chain is 0 there while it varies in the
+/// first run. A candidate holds in both: `z` is the one.
+#[test]
+fn a_flush_after_the_reset_is_no_constant_candidate_and_a_true_constant_stays() {
+    let (ir, m) = module(|ir, m, [clk, rst, en, x]| {
+        let n = never(ir, m, en, x);
+        let mut outs = Vec::new();
+        let mut prev = n;
+        for k in 0..24 {
+            let q = dff(
+                ir,
+                m,
+                &format!("f{k}"),
+                reset(clk, rst, prev, None, SetReset::Set),
+            );
+            outs.push(q);
+            prev = q;
+        }
+        let busy = prev;
+        for (k, i) in [x, en].into_iter().enumerate() {
+            let d = ir.and(m, i, busy.not(), None).unwrap();
+            let q = dff(
+                ir,
+                m,
+                &format!("m{k}"),
+                reset(clk, rst, d, None, SetReset::Reset),
+            );
+            outs.push(q);
+        }
+        let z = dff(ir, m, "z", reset(clk, rst, n, None, SetReset::Reset));
+        outs.push(z);
+        outs
+    });
+    let r = run(ir, m);
+    let s = &r.pass.modules[0];
+    // Only `z` is a constant candidate (the chain varies in the first run, `m0` and `m1` in the
+    // second), and the induction proves it.
+    assert_eq!((s.candidate_const, s.proved_const), (1, 1), "{s:?}");
+    assert_eq!(names(&r.s.ir, top_of(&r.s.ir)).len(), 26);
+    // The run is long enough for the flush to end.
+    assert!(s.sim_steps >= 512, "{s:?}");
+}

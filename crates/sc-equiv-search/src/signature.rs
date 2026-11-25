@@ -34,7 +34,7 @@
 use std::collections::HashMap;
 
 use crate::candidate::Candidate;
-use crate::simulate::{SimModel, sample};
+use crate::simulate::{RunKind, SimModel, sample_run};
 use sc_equiv_aig::aig::Node;
 use sc_equiv_aig::{Aig, Lit, RailMap};
 use sc_kernel::for_chunks_mut;
@@ -107,6 +107,7 @@ pub fn candidates_in(
         steps,
         seed,
         scope,
+        RunKind::Random,
         CHUNK,
     )
 }
@@ -122,7 +123,105 @@ pub fn candidates_on(
     seed: u64,
     scope: SimScope,
 ) -> Vec<Candidate> {
-    search(model, aig, rails, rounds, steps, seed, scope, CHUNK)
+    let a = search(
+        model,
+        aig,
+        rails,
+        rounds,
+        steps,
+        seed,
+        scope,
+        RunKind::Random,
+        CHUNK,
+    );
+    if !model.has_hold() {
+        return a;
+    }
+    // The run with the reset held: a candidate of the first run stays only when the second
+    // run has it too (as a relation between the same nodes, in whatever class).
+    let b = search(
+        model,
+        aig,
+        rails,
+        rounds,
+        steps,
+        seed,
+        scope,
+        RunKind::Held,
+        CHUNK,
+    );
+    agree(a, &b)
+}
+
+/// The candidates of `a` that the candidates of `b` imply: `Equal`, `Inverse` and `Const` are
+/// edges of a graph of the nodes (and the constant, variable 0) with a parity, and a relation of
+/// `a` stays when its nodes are connected in `b` with the parity it claims; any other kind stays
+/// when `b` has it. The order of `a` is kept.
+#[must_use]
+pub fn agree(a: Vec<Candidate>, b: &[Candidate]) -> Vec<Candidate> {
+    // Union-find with parity to the parent, over the variables that `b` names.
+    let mut parent: HashMap<u32, (u32, bool)> = HashMap::new();
+    fn find(parent: &mut HashMap<u32, (u32, bool)>, v: u32) -> (u32, bool) {
+        let mut path = Vec::new();
+        let mut cur = v;
+        loop {
+            match parent.get(&cur) {
+                Some(&(p, _)) if p != cur => {
+                    path.push(cur);
+                    cur = p;
+                }
+                _ => break,
+            }
+        }
+        // `cur` is the root; compress with the parity from each node to the root.
+        let mut acc = false;
+        for &n in path.iter().rev() {
+            let (_, par) = parent[&n];
+            acc ^= par;
+            parent.insert(n, (cur, acc));
+        }
+        (cur, parent.get(&v).map_or(false, |&(_, p)| p))
+    }
+    let mut union = |x: u32, y: u32, parity: bool| {
+        let (rx, px) = find(&mut parent, x);
+        let (ry, py) = find(&mut parent, y);
+        if rx != ry {
+            let lo = rx.min(ry);
+            let hi = rx.max(ry);
+            parent.insert(lo, (lo, false));
+            parent.insert(hi, (lo, px ^ py ^ parity));
+        }
+    };
+    let mut others: std::collections::HashSet<Candidate> = std::collections::HashSet::new();
+    for c in b {
+        match *c {
+            Candidate::Equal(x, y) => union(x.var(), y.var(), x.is_negated() ^ y.is_negated()),
+            Candidate::Inverse(x, y) => {
+                union(x.var(), y.var(), !(x.is_negated() ^ y.is_negated()));
+            }
+            Candidate::Const(x, v) => union(x.var(), 0, v ^ x.is_negated()),
+            c => {
+                others.insert(c);
+            }
+        }
+    }
+    let mut same = |x: u32, y: u32| -> Option<bool> {
+        let (rx, px) = find(&mut parent, x);
+        let (ry, py) = find(&mut parent, y);
+        (rx == ry).then_some(px ^ py)
+    };
+    a.into_iter()
+        .filter(|c| match *c {
+            Candidate::Equal(x, y) => {
+                same(x.var(), y.var()) == Some(x.is_negated() ^ y.is_negated())
+            }
+            Candidate::Inverse(x, y) => {
+                same(x.var(), y.var()) == Some(!(x.is_negated() ^ y.is_negated()))
+            }
+            Candidate::Const(x, v) => same(x.var(), 0) == Some(v ^ x.is_negated()),
+            c => others.contains(&c),
+        })
+        .collect()
 }
 
 /// [`candidates_on`] with the nodes per task given (a test makes it larger than the AIG, so that
@@ -142,7 +241,17 @@ pub(crate) fn candidates_chunked(
     scope: SimScope,
     chunk: usize,
 ) -> Vec<Candidate> {
-    search(model, aig, rails, rounds, steps, seed, scope, chunk)
+    search(
+        model,
+        aig,
+        rails,
+        rounds,
+        steps,
+        seed,
+        scope,
+        RunKind::Random,
+        chunk,
+    )
 }
 
 /// Candidate lemmas from `rounds` runs of `steps` steps each (64 lanes per step), for the
@@ -186,6 +295,7 @@ fn search(
     steps: u32,
     seed: u64,
     scope: SimScope,
+    kind: RunKind,
     chunk_nodes: usize,
 ) -> Vec<Candidate> {
     if rounds == 0 || steps < 2 {
@@ -220,7 +330,7 @@ fn search(
         };
         n
     ];
-    sample(model, rounds, steps, seed, |st| {
+    sample_run(model, rounds, steps, seed, kind, |st| {
         let first = st.first_round == 0 && st.step == 1;
         for_chunks_mut(&mut sig, chunk_nodes, |start, chunk| {
             for (k, s) in chunk.iter_mut().enumerate() {
@@ -283,7 +393,7 @@ fn search(
         let nl = leaders.len();
         let mut h = vec![(0u64, 0u64); part.len()];
         let mut valid_lanes = 0u64;
-        sample(model, rounds, steps, seed, |st| {
+        sample_run(model, rounds, steps, seed, kind, |st| {
             let valid: Vec<u64> = (0..st.words()).map(|w| !st.word(*rail, w)).collect();
             valid_lanes += valid.iter().map(|m| u64::from(m.count_ones())).sum::<u64>();
             for_chunks_mut(&mut h, chunk_nodes, |start, chunk| {
@@ -607,5 +717,46 @@ mod tests {
         rails.insert(gl, gxl);
         let c = candidates(&aig, &rails, 2, 6, 4);
         assert!(has(&c, ol, gl), "{c:?}");
+    }
+
+    /// `agree` keeps the relations of the first run that the second implies, through chains of
+    /// equal and inverse nodes and the constant, with the parity each claims.
+    #[test]
+    fn agree_keeps_the_relations_the_second_run_implies_with_their_parity() {
+        let l = |v: u32| Lit::new(v, false);
+        let b = vec![
+            Candidate::Equal(l(1), l(2)),
+            Candidate::Equal(l(2), l(3)),
+            Candidate::Inverse(l(2), l(4)),
+            Candidate::Const(l(5), true),
+            Candidate::Equal(l(5), l(9)),
+        ];
+        let a = vec![
+            Candidate::Equal(l(1), l(3)),   // by the chain
+            Candidate::Equal(l(1), l(4)),   // wrong parity: dropped
+            Candidate::Inverse(l(1), l(4)), // through 2: kept
+            Candidate::Inverse(l(3), l(4)), // kept
+            Candidate::Const(l(5), true),   // kept
+            Candidate::Const(l(5), false),  // wrong value: dropped
+            Candidate::Const(l(9), true),   // through the class of 5: kept
+            Candidate::Const(l(6), false),  // not in the second run: dropped
+            Candidate::Equal(l(7), l(8)),   // not in the second run: dropped
+            Candidate::Equal(l(1), l(9)),   // different classes: dropped
+        ];
+        let got = agree(a, &b);
+        assert_eq!(
+            got,
+            vec![
+                Candidate::Equal(l(1), l(3)),
+                Candidate::Inverse(l(1), l(4)),
+                Candidate::Inverse(l(3), l(4)),
+                Candidate::Const(l(5), true),
+                Candidate::Const(l(9), true),
+            ]
+        );
+        // No second run candidates: nothing stays; the same list: everything stays.
+        assert!(agree(vec![Candidate::Equal(l(1), l(2))], &[]).is_empty());
+        let same = vec![Candidate::Equal(l(1), l(2)), Candidate::Const(l(3), false)];
+        assert_eq!(agree(same.clone(), &same), same);
     }
 }

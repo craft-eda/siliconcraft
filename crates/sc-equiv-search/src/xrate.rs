@@ -14,7 +14,7 @@
 use sc_equiv_aig::Aig;
 use sc_kernel::for_chunks_mut;
 
-use crate::simulate::{SimModel, sample};
+use crate::simulate::{SimModel, sample_from};
 
 /// Targets per task of the counting.
 const CHUNK: usize = 1024;
@@ -38,10 +38,25 @@ pub fn x_rate_on(
     steps: u32,
     seed: u64,
 ) -> Vec<(u64, u64)> {
+    x_rate_from(model, cover, rounds, steps, seed, 1)
+}
+
+/// [`x_rate_on`] that samples the steps from `from` on (at least 1). The targets of the cover
+/// are 0 in the reset phase (the comparison starts after it), so the run samples from its end:
+/// a step of the phase is no step where the gold side is x.
+#[must_use]
+pub fn x_rate_from(
+    model: &SimModel,
+    cover: &Aig,
+    rounds: u32,
+    steps: u32,
+    seed: u64,
+    from: usize,
+) -> Vec<(u64, u64)> {
     let targets: Vec<_> = cover.bads().iter().map(|(_, l)| *l).collect();
     let mut zeros = vec![0u64; targets.len()];
     let mut total = 0u64;
-    sample(model, rounds, steps, seed, |st| {
+    sample_from(model, rounds, steps, seed, from.max(1), |st| {
         total += 64 * st.words() as u64;
         for_chunks_mut(&mut zeros, CHUNK, |start, chunk| {
             for (j, z) in chunk.iter_mut().enumerate() {
@@ -110,5 +125,25 @@ mod tests {
         let one = x_rate(&aig, 4, 8, 5);
         assert_eq!(one, x_rate(&aig, 4, 8, 5));
         assert_ne!(one, x_rate(&aig, 4, 8, 6));
+    }
+    /// A target that is 0 in the reset phase (steps 0 to 2) is no x: sampling from the end of
+    /// the phase counts none, sampling from step 1 counts two steps in every lane.
+    #[test]
+    fn sampling_from_the_end_of_the_reset_phase_leaves_the_phase_out() {
+        let mut b = Aig::builder();
+        let p0 = b.latch("p0", Init::One);
+        let p1 = b.latch("p1", Init::Zero);
+        let p2 = b.latch("p2", Init::Zero);
+        let (l0, l1, l2) = (b.latch_lit(p0), b.latch_lit(p1), b.latch_lit(p2));
+        b.set_next(p0, Lit::FALSE);
+        b.set_next(p1, l0);
+        b.set_next(p2, l1);
+        let none12 = b.and(!l1, !l2);
+        let in_phase = !b.and(!l0, none12);
+        b.bad("after", !in_phase);
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let model = SimModel::new(&aig);
+        assert_eq!(x_rate_from(&model, &aig, 2, 8, 1, 1), vec![(256, 7 * 128)]);
+        assert_eq!(x_rate_from(&model, &aig, 2, 8, 1, 3), vec![(0, 5 * 128)]);
     }
 }

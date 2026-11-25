@@ -52,7 +52,7 @@ use std::collections::{BTreeMap, HashSet};
 use sc_equiv_aig::{Aig, Lit, NameTable, RailMap};
 
 use crate::candidate::Candidate;
-use crate::simulate::{SimModel, Step, sample};
+use crate::simulate::{RunKind, SimModel, Step, sample_run};
 use sc_kernel::for_chunks_mut;
 use sc_sim::mix;
 
@@ -141,6 +141,24 @@ pub fn excused_on(
     steps: u32,
     seed: u64,
 ) -> Excused {
+    excused_run(
+        model,
+        (aig, names, rails),
+        (rounds, steps, seed),
+        RunKind::Random,
+    )
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "the three simulation runs share their tables"
+)]
+fn excused_run(
+    model: &SimModel,
+    (aig, names, rails): (&Aig, &NameTable, &RailMap),
+    (rounds, steps, seed): (u32, u32, u64),
+    kind: RunKind,
+) -> Excused {
     if rounds == 0 || steps < 2 {
         return Excused::default();
     }
@@ -156,7 +174,7 @@ pub fn excused_on(
     // Run 1: the roles. Per register latch the lanes where it is 1, and whether step 1 had a
     // 1 and a 0 in some lane.
     let mut role = vec![Role::default(); regs.len()];
-    sample(model, rounds, steps, seed, |st| {
+    sample_run(model, rounds, steps, seed, kind, |st| {
         let first = st.step == 1;
         for_chunks_mut(&mut role, CHUNK, |start, chunk| {
             for (k, r) in chunk.iter_mut().enumerate() {
@@ -196,7 +214,7 @@ pub fn excused_on(
     let mut all_free = vec![0u64; nf];
     let mut sig = vec![0u64; guards.len() * nf];
     let mut zero = 0u64;
-    sample(model, rounds, steps, seed, |st| {
+    sample_run(model, rounds, steps, seed, kind, |st| {
         for _ in 0..st.words() {
             zero = mix(zero.wrapping_add(1));
         }
@@ -275,8 +293,10 @@ pub fn excused_on(
     cands.truncate(MAX_CANDIDATES);
 
     // Run 3: the exact check, without hashing. Per candidate: (wrong, differ).
+    // The candidates come from the run with the reset at random; the run with the reset held
+    // (when the model has one) checks them too, so a candidate that it refutes is dropped.
     let mut verdict = vec![(false, false); cands.len()];
-    sample(model, rounds, steps, seed, |st| {
+    let mut check = |st: &Step<'_>| {
         for_chunks_mut(&mut verdict, CHUNK, |start, chunk| {
             for (i, v) in chunk.iter_mut().enumerate() {
                 let (a, b, gi) = cands[start + i];
@@ -295,7 +315,11 @@ pub fn excused_on(
                 }
             }
         });
-    });
+    };
+    sample_run(model, rounds, steps, seed, kind, &mut check);
+    if kind == RunKind::Random {
+        sample_run(model, rounds, steps, seed, RunKind::Held, &mut check);
+    }
     let lit = |k: usize| Lit::new(regs[k].0, false);
     let candidates = cands
         .iter()

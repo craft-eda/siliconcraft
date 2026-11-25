@@ -53,6 +53,29 @@ pub struct SimModel {
     seq: Seq,
     /// The row of every variable (variable 0 and a variable that is no node are zero rows).
     slot: Vec<u32>,
+    /// The second run of [`sample_run`]; `None`: only the run with the reset drawn at random.
+    hold: Option<HoldPlan>,
+}
+
+/// The second run of the candidate simulation ([`sample_run`]): the reset inputs of the AIG are
+/// active in the first `reset_steps` steps of every lane and inactive after them, for `steps`
+/// steps. The first run draws them at random in every step. A trace of either run is a trace of
+/// the model from reset, so a run only adds refutations: a candidate must hold in every sampled
+/// step of both, and a candidate stays untrusted, the induction decides.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Hold {
+    /// The reset inputs of the AIG by name, with the active level (`true` is high).
+    pub resets: Vec<(String, bool)>,
+    /// The steps in which every reset input is active in all lanes.
+    pub reset_steps: usize,
+    /// The steps of the run with the reset held (the first run has the steps the caller gives).
+    pub steps: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct HoldPlan {
+    reset_steps: usize,
+    steps: u32,
 }
 
 impl SimModel {
@@ -72,6 +95,36 @@ impl SimModel {
     /// As [`SimModel::new`].
     #[must_use]
     pub fn with_resets(aig: &Aig, resets: &[(String, bool)]) -> SimModel {
+        SimModel::with_hold(aig, resets, None)
+    }
+
+    /// [`SimModel::with_resets`] with the second run of [`sample_run`].
+    ///
+    /// # Panics
+    /// As [`SimModel::new`].
+    #[must_use]
+    pub fn held(aig: &Aig, hold: &Hold) -> SimModel {
+        SimModel::with_hold(
+            aig,
+            &hold.resets,
+            Some(HoldPlan {
+                reset_steps: hold.reset_steps,
+                steps: hold.steps,
+            }),
+        )
+    }
+
+    /// The number of the inputs of the AIG that are reset inputs of the kernel.
+    #[must_use]
+    pub fn reset_inputs(&self) -> usize {
+        self.seq
+            .inputs()
+            .iter()
+            .filter(|i| matches!(i.role, Role::Reset { .. }))
+            .count()
+    }
+
+    fn with_hold(aig: &Aig, resets: &[(String, bool)], hold: Option<HoldPlan>) -> SimModel {
         let n = aig.num_vars() as usize + 1;
         let (ni, nr) = (aig.num_inputs(), aig.latches().len());
         let mut inputs: Vec<Input> = (0..ni)
@@ -142,7 +195,7 @@ impl SimModel {
         let seq =
             Seq::placed(&counts, spec, inputs, &regs, &nexts).unwrap_or_else(|e| panic!("{e}"));
         drop(gates);
-        SimModel { seq, slot }
+        SimModel { seq, slot, hold }
     }
 
     /// The kernel model.
@@ -175,7 +228,7 @@ impl SimModel {
 /// induction) take the same cache, so the model is built once. A cache must only be used with
 /// one AIG (checked by the number of variables).
 #[derive(Clone, Debug, Default)]
-pub struct SimCache(Arc<OnceLock<SimModel>>);
+pub struct SimCache(Arc<OnceLock<SimModel>>, Option<Arc<Hold>>);
 
 impl SimCache {
     /// An empty cache.
@@ -184,13 +237,23 @@ impl SimCache {
         SimCache::default()
     }
 
+    /// A cache whose model has the reset inputs of `hold` (see [`Hold`]): [`sample_run`] adds a run with
+    /// them held, every other simulation ([`sample`]) draws them at random.
+    #[must_use]
+    pub fn held(hold: Hold) -> SimCache {
+        SimCache(Arc::default(), Some(Arc::new(hold)))
+    }
+
     /// The model of `aig`, built by the first call.
     ///
     /// # Panics
     /// In a debug build when the cache was filled for an AIG of another size.
     #[must_use]
     pub fn get(&self, aig: &Aig) -> &SimModel {
-        let m = self.0.get_or_init(|| SimModel::new(aig));
+        let m = self.0.get_or_init(|| match &self.1 {
+            Some(h) => SimModel::held(aig, h),
+            None => SimModel::new(aig),
+        });
         debug_assert_eq!(
             m.slot.len(),
             aig.num_vars() as usize + 1,
@@ -216,9 +279,13 @@ pub(crate) fn round_seed(seed: u64, round: u32) -> u64 {
 /// The source of `rounds` rounds: word `r` of a run is round `r`.
 #[must_use]
 pub fn stimulus(rounds: u32, seed: u64) -> Stimulus<Counter> {
-    Stimulus::new(Counter::new(
+    // A reset input of the model is random like the others (no reset steps, every lane in the
+    // minority): the simulations that do not hold the reset keep their words.
+    let mut s = Stimulus::new(Counter::new(
         (0..rounds).map(|r| round_seed(seed, r)).collect(),
-    ))
+    ));
+    s.minority = !0;
+    s
 }
 
 /// What a sink of [`sample`] sees: the values of one step of a batch of rounds.
@@ -227,6 +294,8 @@ pub struct Step<'a> {
     values: &'a Values,
     /// The step (1 and later).
     pub step: usize,
+    /// The run of [`sample_run`] (0 for every other simulation).
+    pub run: usize,
     /// The index of the first round of the batch.
     pub first_round: usize,
 }
@@ -277,6 +346,74 @@ pub fn sample_from(
     sample_budget(model, rounds, steps, seed, from, VALUES_BUDGET, sink);
 }
 
+/// The two runs of the candidate simulation (see [`Hold`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RunKind {
+    /// The reset inputs are drawn at random in every step, like every other input.
+    Random,
+    /// The reset inputs are active in the reset steps and inactive after them, for the steps of
+    /// the model's [`Hold`] (no run without one).
+    Held,
+}
+
+/// [`sample`] for the candidate searches: the `Random` run takes `steps` steps; the `Held` run
+/// takes the steps of the [`Hold`] of the model, with words of its own, and does nothing for a
+/// model without one. A search runs once per kind and keeps the candidates that both runs agree
+/// with (`signature::agree`), so a candidate holds in every sampled step of both.
+///
+/// # Panics
+/// When the values or the state cannot be allocated.
+pub fn sample_run(
+    model: &SimModel,
+    rounds: u32,
+    steps: u32,
+    seed: u64,
+    kind: RunKind,
+    sink: impl FnMut(&Step<'_>),
+) {
+    match (kind, model.hold) {
+        (RunKind::Random, _) => sample_with(
+            model,
+            &stimulus(rounds, seed),
+            (rounds, steps, 1),
+            0,
+            VALUES_BUDGET,
+            sink,
+        ),
+        (RunKind::Held, Some(h)) => sample_with(
+            model,
+            &held_stimulus(model, rounds, seed),
+            (rounds, h.steps, 1),
+            1,
+            VALUES_BUDGET,
+            sink,
+        ),
+        (RunKind::Held, None) => {}
+    }
+}
+
+impl SimModel {
+    /// Whether the model has the second run (a [`Hold`]).
+    #[must_use]
+    pub fn has_hold(&self) -> bool {
+        self.hold.is_some()
+    }
+}
+
+/// Salt of the seed of the run with the reset held, so its words are not those of run 0.
+const HELD_SALT: u64 = 0x4845_4C44_5245_5345;
+
+/// The stimulus of run 1 of [`sample_run`] (and of the replay of one of its lanes): the reset
+/// is active in the reset steps of every lane and inactive after them in every lane.
+fn held_stimulus(model: &SimModel, rounds: u32, seed: u64) -> Stimulus<Counter> {
+    let mut stim = stimulus(rounds, seed ^ HELD_SALT);
+    if let Some(h) = model.hold {
+        stim.reset_steps = h.reset_steps;
+        stim.minority = 0;
+    }
+    stim
+}
+
 /// [`sample_from`] with the bytes of values of one batch given (tests make it small to run one
 /// round at a time).
 pub(crate) fn sample_budget(
@@ -291,9 +428,8 @@ pub(crate) fn sample_budget(
     sample_with(
         model,
         &stimulus(rounds, seed),
-        rounds,
-        steps,
-        from,
+        (rounds, steps, from),
+        0,
         budget,
         sink,
     );
@@ -312,15 +448,14 @@ pub fn sample_raw(
     sink: impl FnMut(&Step<'_>),
 ) {
     let stim = Stimulus::new(Counter::new(vec![seed]));
-    sample_with(model, &stim, 1, steps, from, VALUES_BUDGET, sink);
+    sample_with(model, &stim, (1, steps, from), 0, VALUES_BUDGET, sink);
 }
 
 fn sample_with(
     model: &SimModel,
     stim: &Stimulus<Counter>,
-    rounds: u32,
-    steps: u32,
-    from: usize,
+    (rounds, steps, from): (u32, u32, usize),
+    run_id: usize,
     budget: usize,
     mut sink: impl FnMut(&Step<'_>),
 ) {
@@ -343,6 +478,7 @@ fn sample_with(
                 model,
                 values,
                 step,
+                run: run_id,
                 first_round: first_word,
             });
         }
@@ -569,6 +705,231 @@ pub(crate) mod tests {
         for threads in [4, 16] {
             let n = run_at(threads, go).unwrap_or_else(|e| panic!("{}", e.message));
             assert!(n == one, "threads {threads}");
+        }
+    }
+    /// A reset input `rst` (high), a 5-bit counter `b` loaded with 31 by the reset that counts
+    /// down to 0 (the flush), four registers `m0..m3` that are 0 while it runs and then follow
+    /// an input each, and two true constants: `z0` (0, `z0 & i0`) and `z1` (1, `z1 | i1`). No
+    /// class of the flush is split by anything but the flush itself.
+    fn flush_aig() -> (Aig, Vec<(String, u32)>) {
+        let mut b = Aig::builder();
+        let rst = b.input("rst");
+        let ins: Vec<Lit> = (0..4).map(|k| b.input(format!("i{k}"))).collect();
+        let bs: Vec<_> = (0..5)
+            .map(|k| b.latch(format!("b{k}"), Init::One))
+            .collect();
+        let bl: Vec<Lit> = bs.iter().map(|&id| b.latch_lit(id)).collect();
+        let or = |b: &mut sc_equiv_aig::AigBuilder, x: Lit, y: Lit| !b.and(!x, !y);
+        let mut nz = Lit::FALSE;
+        for &l in &bl {
+            nz = or(&mut b, nz, l);
+        }
+        // Decrement: bit k flips when all the bits below are 0.
+        let mut low_zero = Lit::TRUE;
+        for (k, &id) in bs.iter().enumerate() {
+            let flip = low_zero;
+            let t1 = b.and(bl[k], !flip);
+            let t2 = b.and(!bl[k], flip);
+            let d = or(&mut b, t1, t2);
+            let held = b.and(nz, d);
+            let nx = or(&mut b, rst, held);
+            b.set_next(id, nx);
+            low_zero = b.and(low_zero, !bl[k]);
+        }
+        let mut names = Vec::new();
+        for (k, id) in bs.iter().enumerate() {
+            names.push((format!("b{k}"), b.latch_lit(*id).var()));
+        }
+        let go = b.and(!nz, !rst);
+        for (k, &i) in ins.iter().enumerate() {
+            let m = b.latch(format!("m{k}"), Init::Zero);
+            let nx = b.and(go, i);
+            b.set_next(m, nx);
+            names.push((format!("m{k}"), b.latch_lit(m).var()));
+        }
+        let z0 = b.latch("z0", Init::Zero);
+        let z0l = b.latch_lit(z0);
+        let nx = b.and(z0l, ins[0]);
+        b.set_next(z0, nx);
+        let z1 = b.latch("z1", Init::One);
+        let z1l = b.latch_lit(z1);
+        let nx = or(&mut b, z1l, ins[1]);
+        b.set_next(z1, nx);
+        names.push(("z0".to_owned(), z0l.var()));
+        names.push(("z1".to_owned(), z1l.var()));
+        b.bad("p", z0l);
+        (b.finish().unwrap_or_else(|e| panic!("{e}")), names)
+    }
+
+    fn hold(steps: u32) -> Hold {
+        Hold {
+            resets: vec![("rst".to_owned(), true)],
+            reset_steps: 2,
+            steps,
+        }
+    }
+
+    /// The names of the registers that have a constant candidate.
+    fn constant_names(
+        model: &SimModel,
+        aig: &Aig,
+        names: &[(String, u32)],
+        steps: u32,
+        seed: u64,
+    ) -> Vec<String> {
+        let c = crate::signature::candidates_on(
+            model,
+            aig,
+            &sc_equiv_aig::RailMap::new(),
+            8,
+            steps,
+            seed,
+            crate::signature::SimScope::Nodes,
+        );
+        let mut out: Vec<String> = names
+            .iter()
+            .filter(|(_, v)| {
+                c.iter()
+                    .any(|c| matches!(c, crate::candidate::Candidate::Const(l, _) if l.var() == *v))
+            })
+            .map(|(n, _)| n.clone())
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// The flush: run 0 draws the reset at random in every step, so the counter is reloaded all
+    /// the time and `m0..m3` look constant; run 1 holds the reset after the reset phase, the
+    /// flush ends and they follow their inputs. A candidate must hold in both: with both runs
+    /// the two true constants are all that is left, and run 0 alone still proposes `m0..m3`.
+    #[test]
+    fn a_candidate_must_hold_in_the_run_with_the_reset_held_too() {
+        let (aig, names) = flush_aig();
+        let random = SimModel::new(&aig);
+        let got = constant_names(&random, &aig, &names, 16, 5);
+        for n in ["m0", "m1", "m2", "m3", "z0", "z1"] {
+            assert!(got.iter().any(|g| g == n), "run 0: {n} in {got:?}");
+        }
+        let both = SimModel::held(&aig, &hold(96));
+        assert_eq!(both.reset_inputs(), 1);
+        let got = constant_names(&both, &aig, &names, 16, 5);
+        assert_eq!(got, ["z0", "z1"], "both runs");
+        // A held run that ends inside the flush refutes nothing: the length is what matters.
+        let short = SimModel::held(&aig, &hold(20));
+        let got = constant_names(&short, &aig, &names, 16, 5);
+        assert!(got.iter().any(|g| g == "m0"), "{got:?}");
+    }
+
+    /// A register that is constant in one run and varies in the other is no candidate of the
+    /// two together, whichever run refutes it.
+    #[test]
+    fn a_candidate_that_only_one_run_refutes_is_dropped_whichever_run_it_is() {
+        // `r` starts at 1 and takes the complement of the reset: 0 in every lane of run 1 from
+        // step 1 on, in run 0 it is 1 where the reset of step 0 was low.
+        let mut b = Aig::builder();
+        let rst = b.input("rst");
+        let r = b.latch("r", Init::One);
+        b.set_next(r, !rst);
+        let rl = b.latch_lit(r);
+        b.bad("p", rl);
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let model = SimModel::held(&aig, &hold(96));
+        let rows = |run: usize| -> Vec<u64> {
+            let kind = if run == 0 {
+                RunKind::Random
+            } else {
+                RunKind::Held
+            };
+            let mut out = Vec::new();
+            sample_run(&model, 2, 8, 3, kind, |st| {
+                assert_eq!(st.run, run);
+                out.extend(st.row(rl.var()).iter().copied());
+            });
+            out
+        };
+        // Run 0: the reset is low in step 0 in some lane, so `r` is 0 and 1 in step 1, and (the
+        // reset low in step 1) 1 later; run 1: `r` is 1 in step 1 (the reset is high in steps 0
+        // and 1... then low): a value that is not constant across the two.
+        let (a, b) = (rows(0), rows(1));
+        assert_eq!(a.len(), 2 * 7, "run 0 samples steps 1..8 of 2 words");
+        assert_eq!(b.len(), 2 * 95, "run 1 samples steps 1..96 of 2 words");
+        assert!(a.iter().any(|&w| w != 0) && a.iter().any(|&w| w != !0));
+        // In run 1, after the two reset steps, `r` is 1 (the reset is inactive).
+        assert!(b[2 * 2..].iter().all(|&w| w == !0));
+        // The candidates over both runs name `r` constant in neither.
+        let c = crate::signature::candidates_on(
+            &model,
+            &aig,
+            &sc_equiv_aig::RailMap::new(),
+            2,
+            8,
+            3,
+            crate::signature::SimScope::Nodes,
+        );
+        assert!(
+            !c.iter().any(
+                |c| matches!(c, crate::candidate::Candidate::Const(l, _) if l.var() == rl.var())
+            ),
+            "{c:?}"
+        );
+    }
+
+    #[test]
+    fn the_held_candidates_do_not_depend_on_the_thread_count() {
+        use sc_kernel::run_at;
+        let (aig, _) = flush_aig();
+        let model = SimModel::held(&aig, &hold(96));
+        let go = || {
+            crate::signature::candidates_on(
+                &model,
+                &aig,
+                &sc_equiv_aig::RailMap::new(),
+                8,
+                16,
+                9,
+                crate::signature::SimScope::Nodes,
+            )
+        };
+        let one = run_at(1, go).unwrap_or_else(|e| panic!("{}", e.message));
+        for threads in [4, 8] {
+            assert_eq!(
+                run_at(threads, go).unwrap_or_else(|e| panic!("{}", e.message)),
+                one
+            );
+        }
+    }
+
+    /// A lane of run 1 replays: the trace made from its stimulus (the reset active in the reset
+    /// steps of every lane, inactive after them in every lane) gives the values the simulation
+    /// shows in that lane.
+    #[test]
+    fn a_lane_of_the_run_with_the_reset_held_replays() {
+        let (aig, _) = flush_aig();
+        let model = SimModel::held(&aig, &hold(40));
+        let stim = held_stimulus(&model, 1, 3);
+        let mut rows: Vec<Vec<u64>> = Vec::new();
+        sample_with(&model, &stim, (1, 40, 0), 1, VALUES_BUDGET, |st| {
+            rows.push((0..=aig.num_vars()).map(|v| st.row(v)[0]).collect());
+        });
+        for lane in [0u32, 5, 55, 63] {
+            let bits = stim.lane_bits(model.seq(), 0, lane, 40);
+            let trace = Trace {
+                init: bits.init,
+                steps: bits.steps,
+            };
+            let ev = eval(&aig, &trace);
+            for (t, row) in rows.iter().enumerate() {
+                for v in 0..=aig.num_vars() {
+                    assert_eq!(
+                        row[v as usize] >> lane & 1 == 1,
+                        ev.value(t, Lit::new(v, false)),
+                        "lane {lane} v{v} t{t}"
+                    );
+                }
+            }
+            let rst: Vec<bool> = trace.steps.iter().map(|s| s[0]).collect();
+            assert!(rst[0] && rst[1], "lane {lane}");
+            assert!(rst[2..].iter().all(|r| !r), "lane {lane}");
         }
     }
 }
