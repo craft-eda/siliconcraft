@@ -200,7 +200,7 @@ fn contract_and_knobs() {
     assert_eq!(knob("synth.self_check"), KnobValue::Bool(true));
     assert_eq!(
         knob("datapath.default_adder"),
-        KnobValue::Str("minimax_regret".into())
+        KnobValue::Str("brent_kung".into())
     );
     assert!(reg.knob("datapath.default_multiplier").is_some());
 }

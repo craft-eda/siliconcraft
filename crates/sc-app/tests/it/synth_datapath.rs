@@ -25,12 +25,6 @@ fn sdc(period: u32) -> String {
 
 /// The 16-bit ripple adder as one marked adder region, with the constraints `sdc`.
 fn marked(sdc: &str, tag: bool) -> Ctx {
-    marked_as(sdc, tag, sc_synth::prefix::AdderArch::Ripple)
-}
-
-/// `marked` with the architecture `arch` stored in the record (the gates stay the ripple adder:
-/// the step starts from the record).
-fn marked_as(sdc: &str, tag: bool, arch: sc_synth::prefix::AdderArch) -> Ctx {
     let r0 = DpRegionId::new(0);
     let mut ir = BitIr::new();
     let m = ir.add_module("top");
@@ -70,7 +64,8 @@ fn marked_as(sdc: &str, tag: bool, arch: sc_synth::prefix::AdderArch) -> Ctx {
                 kind: sc_db::ArithKind::Add,
                 width: 16,
                 parent: None,
-                arch: arch.code(),
+                // The ripple adder it is.
+                arch: sc_synth::prefix::AdderArch::Ripple.code(),
             },
         );
     }
@@ -248,26 +243,4 @@ fn a_region_whose_inner_gate_is_read_by_a_port_is_left_and_noted() {
         .collect();
     assert!(seen.iter().any(|x| x == "SYN1402"), "{seen:?}");
     let _ = sky130();
-}
-
-#[test]
-fn a_region_keeps_its_architecture_when_the_gain_is_below_the_error_of_the_estimate() {
-    use sc_synth::prefix::AdderArch;
-    // The error of the estimate is 2.2 ns (`ESTIMATE_ERROR_FS`).
-    // Area recovery: Kogge-Stone is stored and the ripple adder would meet 7 ns, but by well
-    // under the error, so the region keeps Kogge-Stone; at a loose period it moves to ripple.
-    let mut c = marked_as(&sdc(7000), true, AdderArch::KoggeStone);
-    let out = datapath(&mut c, 1);
-    assert_eq!(out["chosen"], 0, "{out}");
-    assert_eq!(arch_of(&c), AdderArch::KoggeStone.code(), "{out}");
-    let mut c = marked_as(&sdc(100_000), true, AdderArch::KoggeStone);
-    let out = datapath(&mut c, 1);
-    assert_eq!(out["chosen"], 1, "{out}");
-    assert_eq!(arch_of(&c), AdderArch::Ripple.code(), "{out}");
-    // Speed-up: every candidate misses 300 ps and the best of them beats Brent-Kung by far less
-    // than the error, so Brent-Kung stays.
-    let mut c = marked_as(&sdc(300), true, AdderArch::BrentKung);
-    let out = datapath(&mut c, 1);
-    assert_eq!(out["chosen"], 0, "{out}");
-    assert_eq!(arch_of(&c), AdderArch::BrentKung.code(), "{out}");
 }

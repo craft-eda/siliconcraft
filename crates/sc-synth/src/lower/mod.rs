@@ -286,9 +286,6 @@ pub(crate) struct Lowerer<'a> {
     pub(crate) arith_base: Option<u32>,
     /// Whether adders and carry chains open regions.
     pub(crate) adders: bool,
-    /// Whether the adders are built as the architecture of least regret of their width
-    /// (`datapath.default_adder`), else as Brent-Kung.
-    pub(crate) minimax_adder: bool,
     /// Whether a marked array read opens a region.
     pub(crate) arrays: bool,
     /// The addend trees of the module being lowered, by root, and the ops inside them (their
@@ -381,7 +378,6 @@ pub fn lower_live(
         }
         l.arith_base = opts.arith_regions;
         l.adders = opts.adders;
-        l.minimax_adder = opts.datapath.default_adder == "minimax_regret";
         l.arrays = opts.arrays;
         l.trees_mode = opts.trees;
         l.log_trees = opts.tree_proof.is_some();
@@ -449,7 +445,6 @@ impl<'a> Lowerer<'a> {
             failed: false,
             arith_base: None,
             adders: true,
-            minimax_adder: true,
             arrays: false,
             trees: BTreeMap::new(),
             trees_mode: Trees::All,

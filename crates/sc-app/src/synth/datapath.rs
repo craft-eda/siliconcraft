@@ -56,14 +56,6 @@ pub(super) fn add(reg: &mut Registry) {
     reg.add(Box::new(DatapathCmd));
 }
 
-/// The error of the estimate in slack, in fs: the 95th percentile (nearest rank over 16 sites) of
-/// `|(required - arrival)` of the estimate less the same of the final netlist`|` at the operands
-/// and results of the 16 adder regions of `ibex.minimal` (period 13 ns) and `cvfpu.fp32_fma`
-/// (28 ns) on sky130, both read with `StepModel::M1`, the final netlist being the chosen design
-/// mapped with exact passes and remapped. The 16 values in ps: 50, 56, 60, 161, 259, 270, 426,
-/// 696, 697, 770, 862, 936, 1039, 1157, 1287, 2231.
-pub const ESTIMATE_ERROR_FS: Fs = 2_231_000;
-
 /// The parameters of `synth.datapath`: none. The knobs `datapath`, `map`, `synth`, `timing`,
 /// `wire` and `opt` steer it.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -308,7 +300,7 @@ impl Command<Ctx> for DatapathCmd {
         )
         .with_description(
             "Chooses the prefix architecture of every adder region of the Bit IR from the arrival times at its operands and the required times at its results, and rebuilds the region as that architecture. The step runs on the flat Bit IR after `synth.logic_opt` and `io.read_sdc` and before `synth.map`, and does nothing when `datapath.select` is off.\n\n\
-            The estimate is a trial map of the whole Bit IR with the area-flow pass only (no exact pass, no check), timed with the step model of the flow (`StepModel::M1`, the one `opt.remap_timing` uses: the delay of each arc at its gain, an ideal buffer tree on a net above the gain target) with the constraints of the design and no wire; the tables at the real loads of a netlist with no buffer trees and no sizing read several ns too slow on the late paths. Each adder region reads from it the arrival at its operand role nets and the required time and load at its result role nets. Each candidate of the region, at most `datapath.max_candidates` of the catalogue of prefix graphs (the Pareto set by levels, fanout, tracks and cells, with the architecture the region has always in), is built alone, mapped as `synth.map` maps and timed by the netlist timer with those times at its operands and results. The best candidate is the one of least area that meets every required time, else the one with the best worst slack, ties by area and then by the order of the catalogue; a region without a constraint has the smallest candidate as its best. A region leaves the architecture it has (the architecture of least regret of its width, from the lowering) only when the best candidate beats it by more than the error of the estimate (`ESTIMATE_ERROR_FS`, the 95th percentile of the slack error of the estimate against the final netlist): a faster candidate by more than the error in slack, a smaller one that still meets by more than the error. Otherwise the region keeps it.\n\n\
+            The estimate is a trial map of the whole Bit IR with the area-flow pass only (no exact pass, no check), timed with the step model of the flow (`StepModel::M1`, the one `opt.remap_timing` uses: the delay of each arc at its gain, an ideal buffer tree on a net above the gain target) with the constraints of the design and no wire; the tables at the real loads of a netlist with no buffer trees and no sizing read several ns too slow on the late paths. Each adder region reads from it the arrival at its operand role nets and the required time and load at its result role nets. Each candidate of the region, at most `datapath.max_candidates` of the catalogue of prefix graphs (the Pareto set by levels, fanout, tracks and cells, with Brent-Kung always in), is built alone, mapped as `synth.map` maps and timed by the netlist timer with those times at its operands and results. The region takes the candidate of least area that meets every required time, else the one with the best worst slack, ties by area and then by the order of the catalogue. A region without a constraint takes the smallest candidate.\n\n\
             The regions are chosen against times that assume the others stay as they are, so a second trial map judges the choice: a region that moved to an architecture with more levels than the one it had and then misses a required time at its results goes back to its architecture. The regions that change are rebuilt in one batch: the new adders are built in the Bit IR with the region tag, each is compared with the region it replaces by simulation on the operand role nodes (all zeros, all ones, full propagate, a carry generated or killed at each bit, and random patterns; a difference is `SYN1401` and the design is as it was), the readers of the old results move to the new ones and the old gates are removed. A region whose boundary is not intact is left as lowered and counted by reason (`SYN1402`): the boundary check requires that every gate of the region reads only gates of the region, operand role nodes or constants, and that the logic outside reads only its sum and carry-out role nodes.\n\n\
             The command fails on any error and leaves the design as it was. It does not map the design: `synth.map` does, from the Bit IR this step leaves.",
         )
@@ -458,34 +450,9 @@ command = "synth.datapath"
             ));
         };
         let cap = usize::try_from(knobs.max_candidates).unwrap_or(8);
-        // The architecture each region has now: the stored one (the lowering stores the
-        // default of the width).
-        let mut base: Vec<AdderArch> = Vec::with_capacity(sites.len());
-        for s in &sites {
-            let code = design.dp_regions.record(s.region).map_or(0, |r| r.arch);
-            let Some(a) = AdderArch::from_code(code) else {
-                return Err(Diagnostic::new(
-                    SYN1407,
-                    format!(
-                        "region {} holds the architecture code {code}, which no adder has",
-                        s.region.raw()
-                    ),
-                ));
-            };
-            base.push(a);
-        }
-        // The candidates of a region: the pruned catalogue and the architecture it has now, which
-        // the choice compares with.
         let archs: Vec<Vec<AdderArch>> = sites
             .iter()
-            .enumerate()
-            .map(|(k, s)| {
-                let mut v = AdderArch::pruned(s.live(), cap);
-                if !v.contains(&base[k]) {
-                    v.push(base[k]);
-                }
-                v
-            })
+            .map(|s| AdderArch::pruned(s.live(), cap))
             .collect();
         let tasks: Vec<(usize, AdderArch)> = archs
             .iter()
@@ -514,6 +481,22 @@ command = "synth.datapath"
         drop(rank);
         // The choice of each region: the first of the candidates that none beats.
         let mut at = 0usize;
+        // The architecture each region has now: the stored one, Brent-Kung of the lowering
+        // for a region the step has not touched.
+        let mut base: Vec<AdderArch> = Vec::with_capacity(sites.len());
+        for s in &sites {
+            let code = design.dp_regions.record(s.region).map_or(0, |r| r.arch);
+            let Some(a) = AdderArch::from_code(code) else {
+                return Err(Diagnostic::new(
+                    SYN1407,
+                    format!(
+                        "region {} holds the architecture code {code}, which no adder has",
+                        s.region.raw()
+                    ),
+                ));
+            };
+            base.push(a);
+        }
         let mut chosen: Vec<AdderArch> = Vec::with_capacity(sites.len());
         for (k, v) in archs.iter().enumerate() {
             let r = &ranks[at..at + v.len()];
@@ -524,22 +507,9 @@ command = "synth.datapath"
                 .filter_map(|(k, x)| x.map(|x| (k, x)))
                 .collect();
             let rs: Vec<(Fs, f64)> = live.iter().map(|x| x.1).collect();
-            // A region leaves the architecture it has only when the estimate says so by more
-            // than its own error ([`ESTIMATE_ERROR_FS`]): a faster candidate by more than the
-            // error in slack over the one it has, a smaller candidate that still meets by more
-            // than the error.
-            let cur = v.iter().position(|a| *a == base[k]).and_then(|j| r[j]);
-            chosen.push(match (pick(&rs), cur) {
-                (Some(w), Some((sd, _))) if v[live[w].0] != base[k] => {
-                    let sc = rs[w].0;
-                    let gain = if sc > sd { sc.saturating_sub(sd) } else { sc };
-                    if gain > ESTIMATE_ERROR_FS {
-                        v[live[w].0]
-                    } else {
-                        base[k]
-                    }
-                }
-                _ => base[k],
+            chosen.push(match pick(&rs) {
+                Some(w) => v[live[w].0],
+                None => base[k],
             });
         }
         let mut picks: Vec<Pick> = chosen
