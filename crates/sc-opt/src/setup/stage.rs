@@ -61,7 +61,7 @@ impl Limits {
 #[derive(Clone, Debug, PartialEq)]
 pub struct FanIn {
     /// The input port that drives the net, when it is not a cell: `cell` and `out_pin` are then
-    /// unused, the stage is read with [`Cells::port_estimate`] and gives no gain.
+    /// unused, the stage is read with [`Cells::port_detail`].
     pub port: Option<PortId>,
     /// The cell of its driver.
     pub cell: LibCellId,
