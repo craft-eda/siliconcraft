@@ -25,11 +25,12 @@
 //! After `synth.lower` the body is one module, so this pass sees every instance in its own
 //! context.
 //!
-//! Soundness: nothing is applied without the base and a round of the induction that proved the
-//! whole set (`induct::fixed_point` ends with such a round). A candidate that is refuted or not decided
-//! within the conflict budget is dropped. `SeqRefinement`, the self-check of the runner, proves
-//! the final set again on the input with no search and rebuilds the result as the input with
-//! the proved registers replaced; `synth.check` proves the set again on the golden side
+//! Soundness: nothing is applied without the base and an induction in which every obligation is
+//! proved against the very set that is applied (`induct::fixed_point`: a round re-asks the
+//! dependents of the last drops, and `dependents` covers every register that enters an
+//! obligation). A candidate that is refuted or not decided within the conflict budget is dropped.
+//! `SeqRefinement`, the self-check of the runner, proves the final set again on the input with
+//! no search and rebuilds the result as the input with the proved registers replaced; `synth.check` proves the set again on the golden side
 //! (`check.rs`), where the registers that the netlist lacks are the ones to remove.
 //!
 //! Parallel: one task per module (costed by node count), inside a module the simulation runs

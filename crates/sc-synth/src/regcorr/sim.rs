@@ -150,9 +150,6 @@ fn seq_of(m: &Model) -> sc_sim::Seq {
     for &g in &m.order {
         let g = g as usize;
         if m.kind[g] == Kind::Reg {
-            if m.regs[m.reg_of[g] as usize].cut {
-                continue;
-            }
             // An asynchronous control acts on the output in the step it is active: the readers
             // see `mux(control, value, stored)`, the stored value stays the register row.
             let reg = &m.regs[m.reg_of[g] as usize];

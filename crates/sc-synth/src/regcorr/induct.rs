@@ -14,8 +14,11 @@
 //!
 //! The fixed point drops every refuted or undecided obligation and runs again, until a round
 //! drops nothing \[@vaneijk00, section IV: greatest fixed point; @mishchenko08, Fig. 3.2\]. A
-//! round whose obligations are all proved is proved against the very set it was run on, so the
-//! set that is applied is always one that a round proved as a whole.
+//! round after the first re-asks the dependents of the registers that the round before dropped
+//! (`dependents`); the other obligations keep the verdict of the round that proved them, since
+//! their formula is the same. So the set that is applied is one in which every obligation is
+//! proved against exactly that set, and this rests on `dependents` covering every register whose
+//! relation enters the formula of an obligation.
 //!
 //! Partitions. The paper partitions the registers for the one-frame register correspondence by
 //! structural support: each output goes to the partition of least cost, a linear mix of attraction
@@ -38,12 +41,12 @@
 //! A cone includes the cone of the asynchronous control of every flop with one that it reads
 //! (the output of such a flop is a multiplexer over its control, `Enc::cone`), and `new_gates`
 //! counts those gates and the multiplexer, so `TASK_COST` bounds the solver as stated.
-//! Rounds. The first round asks every obligation; a later round asks only those whose cone reads
-//! a register that the round before dropped (`dependents`), so a chain of false constants (the
-//! bits of a counter, refuted one stage a round) costs the work of its stages, not of the whole
-//! set. The drop at `MAX_ROUNDS` is the registers that depend on a dropped one. The state is one
-//! list of dependent obligations per register, the size of the cone supports of the open
-//! obligations, built in parallel. Serial parts: the cutting into tasks (one walk of the new gates of each obligation per
+//! Rounds. The first round asks every obligation; a later round asks only the dependents of the
+//! last round's drops, so a chain of false constants (the bits of a counter, refuted one stage a
+//! round) costs the work of its stages, not of the whole set. The drop at `MAX_ROUNDS` is the
+//! obligations that reach a dropped register, transitively. The state is one list of dependent
+//! obligations per register: the sum of the supports of the open obligations, built in parallel.
+//! Serial parts: the cutting into tasks (one walk of the new gates of each obligation per
 //! round, of the order of the encoding that the tasks then do in parallel) and the merge of the
 //! verdicts (one pass over the obligations).
 
@@ -59,8 +62,9 @@ use super::model::{Kind, Ll, Model};
 pub(super) const TASK_COST: u64 = 40_000;
 /// The most obligations of one task. Our own value.
 pub(super) const TASK_OBLIGATIONS: usize = 4_096;
-/// The most rounds of the fixed point (our own value). A round that reaches the cap with drops left drops
-/// everything that is still open, which is sound and loses what the next rounds would keep.
+/// The most rounds of the fixed point (our own value). A round that reaches the cap with drops
+/// left also drops every obligation that reaches a dropped register through `dependents`, as
+/// far as they go; that is sound and loses what the next rounds would keep.
 pub(super) const MAX_ROUNDS: u32 = 64;
 
 /// The relation of a register to the rest.
@@ -478,45 +482,51 @@ fn round(
 }
 
 /// For each register, the obligations whose verdict can change when the relation of that
-/// register is dropped: the obligation of `r` reads the registers of its cone and of the cone of
-/// its representative, and a register with an equality reads through to its representative, so
-/// the chain of representatives counts too. Built once per fixed point, in parallel, from the
-/// open obligations only; its size is the sum of their cone supports, the order of one
-/// encoding of them.
+/// register is dropped. The formula of obligation `r` is built from the relation of every
+/// register that its cone reads (`cone_regs`: the data, enable and controls, and the control
+/// cone of every flop with an asynchronous control that it reads), of the cone of its
+/// representative, and, for a register with an equality, of the registers that its chain of
+/// representatives passes. The soundness of the rounds rests on this being complete: an
+/// obligation that is not asked again must have the formula it was proved with. The chain is
+/// walked with a seen set, so it ends within the number of registers.
+///
+/// Built once per fixed point, in parallel over the tasks of `tasks` (costed by their cones),
+/// from the open obligations. Memory: one `u32` per (obligation, register of its support) pair,
+/// the sum of the supports of the open obligations (cva6.default, first fixed point: 24.8
+/// million entries for 24681 obligations, 99 MB, the lists of the tasks held as well while the
+/// map is built), held until the fixed point ends; the temporary lists of one task are bounded
+/// by its obligations.
 fn dependents(
     m: &Model,
     rel: &[Rel],
     skip: &[bool],
     job: &Job,
 ) -> Result<Vec<Vec<u32>>, Diagnostic> {
-    let open: Vec<u32> = (0..rel.len())
-        .filter(|&r| rel[r] != Rel::Keep && !skip[r])
-        .map(|r| u32::try_from(r).unwrap_or(u32::MAX))
-        .collect();
-    let chunks: Vec<&[u32]> = open.chunks(256).collect();
+    let groups = tasks(m, rel, skip);
     let lists = try_map_costed(
-        &chunks,
-        |c| c.len() as u64,
-        |_, c| {
+        &groups,
+        |t| t.1,
+        |_, t| {
             job.check()?;
-            let mut out: Vec<(u32, Vec<u32>)> = Vec::with_capacity(c.len());
-            for &r in *c {
+            let mut out: Vec<(u32, Vec<u32>)> = Vec::with_capacity(t.0.len());
+            for &r in &t.0 {
                 let mut regs = super::base::cone_regs(m, r as usize);
                 if let Rel::Eq { rep, .. } = rel[r as usize] {
                     regs.extend(super::base::cone_regs(m, rep as usize));
                 }
-                let mut i = 0;
-                while i < regs.len() {
-                    if let Rel::Eq { rep, .. } = rel[regs[i] as usize] {
+                regs.sort_unstable();
+                regs.dedup();
+                let mut seen: std::collections::HashSet<u32> = regs.iter().copied().collect();
+                let mut queue = regs.clone();
+                while let Some(y) = queue.pop() {
+                    if let Rel::Eq { rep, .. } = rel[y as usize]
+                        && seen.insert(rep)
+                    {
                         regs.push(rep);
-                    }
-                    i += 1;
-                    if regs.len() > 4 * rel.len() {
-                        break;
+                        queue.push(rep);
                     }
                 }
                 regs.sort_unstable();
-                regs.dedup();
                 out.push((r, regs));
             }
             Ok(out)
@@ -758,5 +768,89 @@ mod tests {
             assert_eq!(*x, Rel::Keep, "register {r}");
         }
         assert_eq!(out[0], Rel::Const(false), "the true constant is kept");
+    }
+
+    fn plain(clk: Lit, d: Lit) -> DffSpec {
+        DffSpec {
+            clk,
+            d,
+            en: None,
+            async_ctrl: None,
+            sync_ctrl: None,
+        }
+    }
+
+    /// `y <= x` is a false constant that the first round drops. `a <= y` is the representative,
+    /// `b <= 0` is `Eq` to it: the obligation of `b` holds only while `y` is assumed 0, and `y`
+    /// is read by the cone of the representative alone, so it is asked again in the second
+    /// round only if `dependents` follows the representative.
+    #[test]
+    fn an_equality_is_asked_again_when_only_the_cone_of_its_representative_reads_a_dropped_register()
+     {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("top");
+        let clk = ir.add_input(m, "clk", 0).unwrap();
+        let x = ir.add_input(m, "x", 0).unwrap();
+        let y = ir.dff(m, plain(clk, x), "y", None).unwrap().1;
+        let a = ir.dff(m, plain(clk, y), "a", None).unwrap().1;
+        let b = ir.dff(m, plain(clk, Lit::FALSE), "b", None).unwrap().1;
+        ir.add_output(m, "ya", 0, a).unwrap();
+        ir.add_output(m, "yb", 0, b).unwrap();
+        let model = Model::new(&ir, m).unwrap();
+        let rel = vec![Rel::Const(false), Rel::Keep, Rel::Eq { rep: 1, inv: false }];
+        let frozen = vec![false; 3];
+        let (out, _) = fixed_point(
+            &model,
+            rel,
+            &frozen,
+            Budget::conflicts(1000),
+            &Job::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            out,
+            vec![Rel::Keep; 3],
+            "b is not equal to a once y is free"
+        );
+    }
+
+    /// `y <= x` is dropped in the first round. `h` (frozen, so never asked) is set by `y` and
+    /// loads 0; `o <= h` is constant 0 only while `y` is assumed 0. `o` reads `y` only through
+    /// the cone of the asynchronous control of `h`.
+    #[test]
+    fn an_obligation_that_reads_a_dropped_register_through_an_asynchronous_control_is_asked_again()
+    {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("top");
+        let clk = ir.add_input(m, "clk", 0).unwrap();
+        let x = ir.add_input(m, "x", 0).unwrap();
+        let y = ir.dff(m, plain(clk, x), "y", None).unwrap().1;
+        let h = ir
+            .dff(
+                m,
+                DffSpec {
+                    async_ctrl: Some((y, SetReset::Set)),
+                    ..plain(clk, Lit::FALSE)
+                },
+                "h",
+                None,
+            )
+            .unwrap()
+            .1;
+        let o = ir.dff(m, plain(clk, h), "o", None).unwrap().1;
+        ir.add_output(m, "yo", 0, o).unwrap();
+        let model = Model::new(&ir, m).unwrap();
+        let rel = vec![Rel::Const(false); 3];
+        let frozen = vec![false, true, false];
+        let (out, _) = fixed_point(
+            &model,
+            rel,
+            &frozen,
+            Budget::conflicts(1000),
+            &Job::default(),
+        )
+        .unwrap();
+        assert_eq!(out[0], Rel::Keep);
+        assert_eq!(out[2], Rel::Keep, "o reads y through the control of h");
     }
 }
