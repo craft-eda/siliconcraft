@@ -32,7 +32,7 @@ use sc_check::CheckKnobs;
 use sc_core::id::{DpRegionId, InstId};
 use sc_db::{ArithKind, LibSet};
 use sc_kernel::{Ctx, TaskKey};
-use sc_synth::codes::{SYN0001, SYN1402, SYN1403, SYN1404};
+use sc_synth::codes::{SYN0001, SYN1402, SYN1403, SYN1404, SYN1406, SYN1407};
 use sc_synth::datapath::{AdderSite, Pick, Skip, adder_sites, rebuild};
 use sc_synth::adders::pick;
 use sc_synth::prefix::AdderArch;
@@ -83,9 +83,9 @@ pub struct Datapath {
     pub skipped: BTreeMap<String, u64>,
     /// The regions of each architecture family after the step.
     pub by_family: BTreeMap<String, u64>,
-    /// The gates the new adders hold and the gates of the old ones that were removed.
+    /// The gates the new adders hold.
     pub gates_made: u64,
-    /// The gates removed.
+    /// The gates of the old adders that were removed.
     pub gates_killed: u64,
     /// The trial maps made (1, or 2 with a choice to judge).
     pub trials: u64,
@@ -330,7 +330,7 @@ command = "synth.datapath"
         ]})
         .with_see_also(&["synth.lower", "synth.logic_opt", "synth.map", "io.read_sdc"])
         .with_diagnostics(&[
-            "SYN0001", "SYN1401", "SYN1402", "SYN1403", "SYN1404", "APP1450",
+            "SYN0001", "SYN1401", "SYN1402", "SYN1403", "SYN1404", "SYN1405", "SYN1406", "SYN1407", "APP1450",
         ])
         .with_undoable(true)
         .with_cancellable(true)
@@ -431,13 +431,9 @@ command = "synth.datapath"
         let rank = ctx.env.live.phase("rank");
         let opts = map_opts(&map, 2);
         let Some(truth) = Truth::new(libs, &lib, &opts, &tk, &wk, None) else {
-            return Err(fail(
-                ctx,
-                vec![Diagnostic::new(
-                    crate::codes::ADDER_TRUTH_FAILED,
-                    "the library has no inverter to drive the candidates",
-                )],
-                "ranking the candidates",
+            return Err(Diagnostic::new(
+                SYN1406,
+                "the usable library has no inverter to drive the candidate adders",
             ));
         };
         let cap = usize::try_from(knobs.max_candidates).unwrap_or(8);
@@ -474,16 +470,20 @@ command = "synth.datapath"
         let mut at = 0usize;
         // The architecture each region has now: the stored one, Brent-Kung of the lowering
         // for a region the step has not touched.
-        let base: Vec<AdderArch> = sites
-            .iter()
-            .map(|s| {
-                design
-                    .dp_regions
-                    .record(s.region)
-                    .and_then(|r| AdderArch::from_code(r.arch))
-                    .unwrap_or(AdderArch::BrentKung)
-            })
-            .collect();
+        let mut base: Vec<AdderArch> = Vec::with_capacity(sites.len());
+        for s in &sites {
+            let code = design.dp_regions.record(s.region).map_or(0, |r| r.arch);
+            let Some(a) = AdderArch::from_code(code) else {
+                return Err(Diagnostic::new(
+                    SYN1407,
+                    format!(
+                        "region {} holds the architecture code {code}, which no adder has",
+                        s.region.raw()
+                    ),
+                ));
+            };
+            base.push(a);
+        }
         let mut chosen: Vec<AdderArch> = Vec::with_capacity(sites.len());
         for (k, v) in archs.iter().enumerate() {
             let r = &ranks[at..at + v.len()];
@@ -505,15 +505,15 @@ command = "synth.datapath"
             .filter(|(k, a)| **a != base[*k])
             .map(|(site, &arch)| Pick { site, arch })
             .collect();
-        out.kept = (sites.len() - picks.len()) as u64;
         let seed = ctx.env.rng(TaskKey(7)).next_u64();
 
         // The judgement: a second trial on the Bit IR with the choices made.
         let mut result: Option<BitIr> = None;
+        let mut rebuilt = sc_synth::datapath::Rebuilt::default();
         if !picks.is_empty() {
             let judge = ctx.env.live.phase("judge");
             let mut ir = bit.clone();
-            rebuild(&mut ir, &sites, &picks, seed)?;
+            rebuilt = rebuild(&mut ir, &sites, &picks, seed)?;
             let mut second = trial(ctx, &ir, &lib, libs, &map_opts(&map, 0))?;
             out.trials = 2;
             let mut undone: Vec<usize> = Vec::new();
@@ -527,7 +527,16 @@ command = "synth.datapath"
                 let Some(e) = second.nets.module(s.module) else {
                     continue;
                 };
-                let lits: Vec<Lit> = s.outs.iter().map(|&l| with_net(e, l)).collect();
+                // The result literals of the rebuilt region: the roles followed the replacement.
+                let ports = ir.arith_ports(s.module, s.region);
+                let lits: Vec<Lit> = s
+                    .want
+                    .iter()
+                    .filter_map(|w| {
+                        let role = w.map_or(sc_db::Role::Cout, sc_db::Role::Sum);
+                        ports.iter().find(|p| p.0 == role).map(|p| with_net(e, p.1))
+                    })
+                    .collect();
                 let slack = second.prov.slack_in(e, &lits, &ctx.env.job)?;
                 if slack.iter().any(|&v| !v.is_nan() && v < 0.0) {
                     undone.push(k);
@@ -544,7 +553,7 @@ command = "synth.datapath"
                 if !picks.is_empty() {
                     let _rebuild = ctx.env.live.phase("rebuild");
                     let mut ir = bit.clone();
-                    rebuild(&mut ir, &sites, &picks, seed)?;
+                    rebuilt = rebuild(&mut ir, &sites, &picks, seed)?;
                     result = Some(ir);
                 }
             }
@@ -576,12 +585,8 @@ command = "synth.datapath"
                     format!("the result of pass synth.datapath fails the verifier with {n} errors"),
                 ));
             }
-            let made = ir.node_count().saturating_sub(bit.node_count());
-            out.gates_made = u64::from(made);
-            out.gates_killed = picks
-                .iter()
-                .map(|p| sites[p.site].gates.len() as u64)
-                .sum();
+            out.gates_made = rebuilt.made;
+            out.gates_killed = rebuilt.killed;
             let mut t = ctx.db.begin();
             if let Err(e) = t.set_extension(Arc::new(ir)) {
                 drop(t);

@@ -384,6 +384,12 @@ pub const SYN1402: Code = Code::note("SYN1402");
 pub const SYN1403: Code = Code::error("SYN1403");
 /// `synth.datapath` finds no library set.
 pub const SYN1404: Code = Code::error("SYN1404");
+/// A candidate adder of `synth.datapath` has a constant output.
+pub const SYN1405: Code = Code::error("SYN1405");
+/// The library has no inverter to drive the candidate adders of `synth.datapath`.
+pub const SYN1406: Code = Code::error("SYN1406");
+/// A datapath region record holds an architecture code that no adder has.
+pub const SYN1407: Code = Code::error("SYN1407");
 
 // `SYN1001` (the design has no Bit IR to inline) is retired and never reused: `synth.lower`
 // makes the Bit IR it inlines.
@@ -1388,6 +1394,21 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1404,
         summary: "synth.datapath finds no library set",
         explanation: "`synth.datapath` maps and times the design and each candidate adder against the loaded libraries. The design has none. The design is as it was. Run `lib.load` first. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1405,
+        summary: "a candidate adder of `synth.datapath` has a constant output",
+        explanation: "The candidate that `synth.datapath` rebuilds a region as makes a result bit that is a constant or an operand, where the region it replaces has a gate. The ranking leaves out such a candidate, so a rebuild that reaches this is a fault of the builder. The message names the architecture and the region. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1406,
+        summary: "the library has no inverter to drive the candidate adders",
+        explanation: "`synth.datapath` ranks each candidate adder alone with its operands behind the smallest inverter of the usable library, as a driver, and takes the load of an unloaded result from that inverter. The usable library has no inverter. Check `synth.dont_use`. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1407,
+        summary: "a datapath region record holds an architecture code that no adder has",
+        explanation: "The record of an adder region stores the architecture it was built as. `synth.datapath` found a code that no adder architecture of the catalogue has, in a checkpoint or a record made by another build. The message names the region and the code. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1002,

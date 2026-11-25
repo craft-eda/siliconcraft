@@ -12,7 +12,7 @@
 use sc_bit::{BModuleId, BitIr, Lit, NodeKind, name_key};
 use sc_check::{CheckOpts, check_comb, comb_cut, pair};
 use sc_core::id::DpRegionId;
-use sc_db::{ArithKind, Db, DpRegionTable, Role};
+use sc_db::{Db, DpRegionTable, Role};
 use sc_kernel::Job;
 use sc_sat::{BatSolver, Budget};
 use sc_synth::codes::SYN1401;
@@ -292,5 +292,57 @@ fn a_kind_other_than_an_adder_is_never_a_site() {
     let bit = marked(4, &[OpKind::Add]);
     let (sites, skipped) = adder_sites(&bit, &|_| false);
     assert!(sites.is_empty() && skipped.is_empty());
-    let _ = ArithKind::Add;
+}
+
+/// Two adders in series: `x = a + b` is an output and the operand of `y = x + c`. Both are
+/// rebuilt in one batch: the new gates of the second read the old sums of the first, which the
+/// one replacement moves to the new sums.
+#[test]
+fn two_adders_in_series_are_rebuilt_in_one_batch() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", 6);
+    let b = input(&mut ir, m, "b", 6);
+    let c = input(&mut ir, m, "c", 6);
+    let x = nary(&mut ir, m, OpKind::Add, &[a, b]);
+    let y = nary(&mut ir, m, OpKind::Add, &[x, c]);
+    for (name, v) in [("x", x), ("y", y)] {
+        ir.add_op(m, OpSpec::Output { name, value: v }, None, None)
+            .unwrap();
+    }
+    let opts = LowerOpts {
+        arith_regions: Some(0),
+        ..LowerOpts::default()
+    };
+    let l = lower(&ir, libs(), match_lib(), &opts).unwrap();
+    let bit = l.bit;
+    let (sites, skipped) = adder_sites(&bit, &is_add);
+    assert!(skipped.is_empty(), "{skipped:?}");
+    assert_eq!(sites.len(), 2);
+    // The operand of the second adder is a gate of the first: the check must still stop there.
+    let first: std::collections::BTreeSet<u32> = sites
+        .iter()
+        .flat_map(|s| s.gates.iter().map(|g| g.raw()))
+        .collect();
+    assert!(
+        sites
+            .iter()
+            .any(|s| s.a.iter().any(|l| first.contains(&l.node().raw()))),
+        "no adder reads the other"
+    );
+    for archs in [
+        [AdderArch::Ripple, AdderArch::KoggeStone],
+        [AdderArch::KoggeStone, AdderArch::Ripple],
+        [AdderArch::Sklansky, AdderArch::Sklansky],
+    ] {
+        let picks: Vec<Pick> = archs
+            .iter()
+            .enumerate()
+            .map(|(site, &arch)| Pick { site, arch })
+            .collect();
+        let mut out = bit.clone();
+        rebuild(&mut out, &sites, &picks, 1).unwrap();
+        assert!(same(&bit, &out), "{archs:?}");
+        assert!(sc_bit::verify(&out, &regions(2)).diags.is_empty());
+    }
 }

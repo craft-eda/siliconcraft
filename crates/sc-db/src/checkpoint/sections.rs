@@ -1706,6 +1706,12 @@ fn load_dp_arith(r: &Reader, t: &mut DpRegionTable) -> Result<(), CheckpointErro
             if p != u32::MAX && p >= n {
                 return Err(bad("dp_regions.parent", "is out of range"));
             }
+            if *arch.get(i) != 0 && kind != ArithKind::Add {
+                return Err(bad(
+                    "dp_regions.arch",
+                    "is not 0 on a region that is no adder",
+                ));
+            }
             Some(ArithRecord {
                 kind,
                 width: *width.get(i),

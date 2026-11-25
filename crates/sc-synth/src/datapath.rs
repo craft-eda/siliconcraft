@@ -28,7 +28,7 @@ use sc_core::id::DpRegionId;
 use sc_db::Role;
 
 use crate::adders::{BitSink, build_adder, live_positions};
-use crate::codes::SYN1401;
+use crate::codes::{SYN1401, SYN1405};
 use crate::prefix::AdderArch;
 
 /// One adder region with an intact boundary, as the selection reads it.
@@ -226,6 +226,15 @@ pub fn adder_sites(
             .zip(roles.outs.iter().copied())
             .filter(|(_, l)| inside.contains(&l.node().raw()))
             .unzip();
+        // A role on a gate that another region owns would dangle when that region is rebuilt.
+        if roles
+            .outs
+            .iter()
+            .any(|l| !inside.contains(&l.node().raw()) && ir.node_dp_region(l.node()).is_some_and(|t| t != r))
+        {
+            skipped.push((r, Skip::Outputs));
+            continue;
+        }
         let mut seen = BTreeSet::new();
         if outs.is_empty() || !outs.iter().all(|l| seen.insert(l.node().raw())) {
             skipped.push((r, Skip::Outputs));
@@ -306,25 +315,149 @@ pub struct Pick {
 pub struct Rebuilt {
     /// The gates the new adders hold.
     pub made: u64,
-    /// The gates of the old adders that were removed.
+    /// The gates of the old adders that were removed (not the new gates that nothing reads).
     pub killed: u64,
 }
 
-/// The patterns of the simulation check: random rows keyed by leaf node, and in the first lanes
-/// the corner patterns of an adder (all zeros, all ones, a full propagate with and without the
-/// carry-in, and for each bit a carry generated or killed there that has to travel the rest).
-fn check_patterns(site: &AdderSite, leaves: &[NodeId], seed: u64) -> sc_check::Patterns {
+/// The cone of the region before and after, copied into a scratch Bit IR whose inputs are the
+/// operand nodes (and any other node the cones read that is no gate of the region or of the new
+/// adder): the check then costs the region and not the fan-in cone behind its operands.
+struct Scratch {
+    ir: BitIr,
+    m: BModuleId,
+    /// The scratch literal of each original node that became an input, by original node.
+    inputs: BTreeMap<u32, Lit>,
+    old: Vec<Lit>,
+    new: Vec<Lit>,
+}
+
+fn copy_cone(
+    ir: &BitIr,
+    s: &mut BitIr,
+    m: BModuleId,
+    inside: &HashSet<u32>,
+    memo: &mut BTreeMap<u32, Lit>,
+    inputs: &mut BTreeMap<u32, Lit>,
+    root: Lit,
+) -> Result<Lit, Diagnostic> {
+    let mut stack = vec![root.node()];
+    while let Some(n) = stack.last().copied() {
+        if memo.contains_key(&n.raw()) {
+            stack.pop();
+            continue;
+        }
+        if n.raw() == 0 {
+            memo.insert(0, Lit::FALSE);
+            continue;
+        }
+        if !inside.contains(&n.raw()) {
+            let k = u32::try_from(inputs.len()).unwrap_or(u32::MAX);
+            let l = s.add_input(m, "x", k)?;
+            inputs.insert(n.raw(), l);
+            memo.insert(n.raw(), l);
+            continue;
+        }
+        let [a, b] = ir.fanins(n);
+        match (memo.get(&a.node().raw()), memo.get(&b.node().raw())) {
+            (Some(&x), Some(&y)) => {
+                let x = if a.is_compl() { x.not() } else { x };
+                let y = if b.is_compl() { y.not() } else { y };
+                let l = if ir.node_kind(n) == NodeKind::And {
+                    s.and(m, x, y, None)?
+                } else {
+                    s.xor(m, x, y, None)?
+                };
+                memo.insert(n.raw(), l);
+                stack.pop();
+            }
+            (x, y) => {
+                if x.is_none() {
+                    stack.push(a.node());
+                }
+                if y.is_none() {
+                    stack.push(b.node());
+                }
+            }
+        }
+    }
+    let l = memo[&root.node().raw()];
+    Ok(if root.is_compl() { l.not() } else { l })
+}
+
+fn scratch(
+    ir: &BitIr,
+    site: &AdderSite,
+    new: &[Lit],
+    made: &HashSet<u32>,
+) -> Result<Scratch, Diagnostic> {
+    let mut s = BitIr::new();
+    let m = s.add_module("region");
+    let inside: HashSet<u32> = site
+        .gates
+        .iter()
+        .map(|g| g.raw())
+        .chain(made.iter().copied())
+        .collect();
+    let mut memo = BTreeMap::new();
+    let mut inputs = BTreeMap::new();
+    // The operands first, so that every operand node is an input even when a cone ignores it.
+    for l in site.a.iter().chain(&site.b).chain(std::iter::once(&site.cin)) {
+        let n = l.node().raw();
+        if n != 0 && !inside.contains(&n) && !inputs.contains_key(&n) {
+            let k = u32::try_from(inputs.len()).unwrap_or(u32::MAX);
+            let x = s.add_input(m, "x", k)?;
+            inputs.insert(n, x);
+            memo.insert(n, x);
+        }
+    }
+    let mut old = Vec::with_capacity(site.outs.len());
+    let mut fresh = Vec::with_capacity(new.len());
+    for &l in &site.outs {
+        old.push(copy_cone(ir, &mut s, m, &inside, &mut memo, &mut inputs, l)?);
+    }
+    for &l in new {
+        fresh.push(copy_cone(ir, &mut s, m, &inside, &mut memo, &mut inputs, l)?);
+    }
+    Ok(Scratch {
+        ir: s,
+        m,
+        inputs,
+        old,
+        new: fresh,
+    })
+}
+
+/// The patterns of the simulation check: random rows keyed by the original leaf node, and in
+/// the first lanes the corner patterns of an adder (all zeros, all ones, a full propagate with
+/// and without the carry-in, and for each bit a carry generated or killed there that has to
+/// travel the rest).
+fn check_patterns(
+    site: &AdderSite,
+    sc: &Scratch,
+    leaves: &[NodeId],
+    seed: u64,
+) -> sc_check::Patterns {
     let w = site.a.len();
     let lanes = 2 * w + 6;
     let words = u32::try_from(lanes.div_ceil(64) + 8).unwrap_or(u32::MAX);
-    let mut p = keyed(seed, leaves.iter().map(|n| u64::from(n.raw())), words);
+    let orig_of: BTreeMap<u32, u32> = sc.inputs.iter().map(|(o, l)| (l.node().raw(), *o)).collect();
+    let mut p = keyed(
+        seed,
+        leaves
+            .iter()
+            .map(|n| u64::from(orig_of.get(&n.raw()).copied().unwrap_or(n.raw()))),
+        words,
+    );
     let row_of: BTreeMap<u32, u32> = leaves
         .iter()
         .enumerate()
         .map(|(k, n)| (n.raw(), u32::try_from(k).unwrap_or(0)))
         .collect();
     let mut set = |l: Lit, lane: usize, v: bool| {
-        if let Some(&row) = row_of.get(&l.node().raw()) {
+        let Some(sl) = sc.inputs.get(&l.node().raw()) else {
+            return;
+        };
+        if let Some(&row) = row_of.get(&sl.node().raw()) {
             let bit = v != l.is_compl();
             let word = lane / 64;
             let mask = 1u64 << (lane % 64);
@@ -337,7 +470,6 @@ fn check_patterns(site: &AdderSite, leaves: &[NodeId], seed: u64) -> sc_check::P
         }
     };
     let mut lane = 0usize;
-    // `(a, b, cin)` of each lane as functions of the bit.
     let fixed: [(bool, bool, bool); 6] = [
         (false, false, false),
         (true, true, true),
@@ -374,20 +506,23 @@ fn check_patterns(site: &AdderSite, leaves: &[NodeId], seed: u64) -> sc_check::P
 }
 
 /// The simulation check of one region: the new output literals equal the old ones on the
-/// patterns of [`check_patterns`]. `Err` names the first output that differs.
+/// patterns of [`check_patterns`], over a scratch copy of the two cones. `Err` names the first
+/// output that differs.
 fn check_region(
     ir: &BitIr,
     site: &AdderSite,
     new: &[Lit],
+    made: &HashSet<u32>,
     seed: u64,
 ) -> Result<Result<(), usize>, Diagnostic> {
-    let lits: Vec<Lit> = site.outs.iter().chain(new).copied().collect();
-    let sim = ConeSim::new(ir, site.module, &lits)?;
-    let pats = check_patterns(site, sim.leaves(), seed);
+    let sc = scratch(ir, site, new, made)?;
+    let lits: Vec<Lit> = sc.old.iter().chain(&sc.new).copied().collect();
+    let sim = ConeSim::new(&sc.ir, sc.m, &lits)?;
+    let pats = check_patterns(site, &sc, sim.leaves(), seed);
     let vals = sim.run(&pats)?;
-    for k in 0..site.outs.len() {
+    for k in 0..sc.old.len() {
         for w in 0..pats.words() {
-            if vals.word(site.outs[k], w) != vals.word(new[k], w) {
+            if vals.word(sc.old[k], w) != vals.word(sc.new[k], w) {
                 return Ok(Err(k));
             }
         }
@@ -412,6 +547,7 @@ pub fn rebuild(
 ) -> Result<Rebuilt, Diagnostic> {
     // The builds into the shared Bit IR, serial and edit-sized.
     let mut news: Vec<Vec<Lit>> = Vec::with_capacity(picks.len());
+    let mut kept_new: Vec<HashSet<u32>> = Vec::with_capacity(picks.len());
     let mut extra: Vec<NodeId> = Vec::new();
     let mut made_total = 0u64;
     for p in picks {
@@ -438,7 +574,7 @@ pub fn rebuild(
                 Some(l) if l.node().raw() != 0 => new.push(l),
                 _ => {
                     return Err(Diagnostic::new(
-                        SYN1401,
+                        SYN1405,
                         format!(
                             "the adder {} of region {} has a constant output",
                             p.arch.name(),
@@ -463,10 +599,11 @@ pub fn rebuild(
         made_total += keep.len() as u64;
         extra.extend(made.iter().copied().filter(|n| !keep.contains(&n.raw())));
         news.push(new);
+        kept_new.push(keep);
     }
     // The self-check of each region against the one it replaces, in parallel by region.
     let checks = sc_kernel::try_map(picks, |k, p| {
-        check_region(ir, &sites[p.site], &news[k], seed)
+        check_region(ir, &sites[p.site], &news[k], &kept_new[k], seed)
     })?;
     for (k, c) in checks.iter().enumerate() {
         if let Err(out) = c {
@@ -500,12 +637,13 @@ pub fn rebuild(
         idx.absorb(h);
     }
     ir.replace_uses_many_indexed(&mut idx, &pairs)?;
+    let killed = old_gates.len() as u64;
     old_gates.extend(extra);
     old_gates.sort_unstable();
     old_gates.dedup();
     ir.kill_nodes(&old_gates)?;
     Ok(Rebuilt {
         made: made_total,
-        killed: old_gates.len() as u64,
+        killed,
     })
 }

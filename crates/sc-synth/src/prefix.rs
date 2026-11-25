@@ -197,14 +197,14 @@ impl AdderArch {
             1 => Some(AdderArch::Ripple),
             2 => Some(AdderArch::Sklansky),
             3 => Some(AdderArch::KoggeStone),
-            0x1_0000..=0x1_ffff => {
+            0x1_0000..=0x1_ffff if (code >> 8) & 0xff <= 16 && code & 0xff <= 16 => {
                 let (l, f) = ((code >> 8) & 0xff, code & 0xff);
                 Some(AdderArch::Taxonomy {
                     l: l as u8,
                     f: f as u8,
                 })
             }
-            0x2_0000..=0x2_00ff => Some(AdderArch::Sparse {
+            0x2_0000..=0x2_0010 => Some(AdderArch::Sparse {
                 s: (code & 0xff) as u8,
             }),
             _ => None,
