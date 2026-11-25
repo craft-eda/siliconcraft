@@ -3928,16 +3928,10 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         );
         assert!(!text(Buffering::Off).contains("design.uniquify"));
         // The steps that the row reads print their output.
+        assert_eq!(OUTPUT_STEPS[..2], ["datapath", "remap"]);
         assert_eq!(
-            OUTPUT_STEPS,
-            [
-                "datapath",
-                "remap",
-                TREES_LOGICAL,
-                "drc_before",
-                "buffer",
-                "drc_after"
-            ]
+            OUTPUT_STEPS[2..],
+            [TREES_LOGICAL, "drc_before", "buffer", "drc_after"]
         );
         let kit = BufferingKit {
             buffers: vec!["b1".into(), "b2".into()],
