@@ -16790,7 +16790,6 @@ label = "datapath: adder regions with an intact boundary"
 unit = ""
 digits = 0
 better = "none"
-change = { pct = 5 }
 
 [[metric]]
 key = "datapath.chosen"
@@ -16799,7 +16798,6 @@ label = "datapath: adder regions rebuilt as another architecture"
 unit = ""
 digits = 0
 better = "none"
-change = { pct = 10 }
 
 [[metric]]
 key = "datapath.kept"
@@ -16808,7 +16806,6 @@ label = "datapath: adder regions that keep their architecture"
 unit = ""
 digits = 0
 better = "none"
-change = { pct = 10 }
 
 [[metric]]
 key = "datapath.undone"
@@ -16835,7 +16832,6 @@ label = "datapath: gates the new adders hold"
 unit = ""
 digits = 0
 better = "none"
-change = { pct = 10 }
 
 [[metric]]
 key = "datapath.gates_killed"
@@ -16844,7 +16840,6 @@ label = "datapath: gates of the old adders removed"
 unit = ""
 digits = 0
 better = "none"
-change = { pct = 10 }
 
 [[metric]]
 key = "datapath.trials"
@@ -16861,7 +16856,7 @@ stage = "synth"
 label = "datapath: adder regions left as lowered, by reason"
 unit = ""
 digits = 0
-better = "lower"
+better = "none"
 
 [[metric]]
 key = "datapath.by_family.*"

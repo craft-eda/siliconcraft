@@ -3022,7 +3022,7 @@ mod tests {
                     let mut expected = steps_of(mode);
                     // A file from before the remap step has no `remap`, and a file from before
                     // `synth.clock_gate` has no `clock_gate`.
-                    for step in ["sweep", "remap", "clock_gate"] {
+                    for step in ["sweep", "remap", "clock_gate", "datapath"] {
                         if !steps.contains(&step) {
                             expected.retain(|x| *x != step);
                         }
