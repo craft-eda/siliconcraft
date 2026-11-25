@@ -175,6 +175,25 @@ pub trait StageModel: Sync {
         self.stage_detail(cell, at, sinks, in_slew_ps[0].max(in_slew_ps[1]))
     }
 
+    /// The detail of the stage of any cell `cell` driving `sinks` from its output pin `to` at
+    /// `at` through its arcs from input pin `from`, at the slew of each input edge (0 rise, 1
+    /// fall; NaN for an edge that does not reach the pin). A model that cannot take the slews
+    /// gives [`StageModel::driver_stage_detail`] with no driver handle (the default).
+    ///
+    /// # Errors
+    /// What the timer reports (a pin without a location).
+    fn arc_stage_detail_edges(
+        &self,
+        cell: LibCellId,
+        _from: u16,
+        to: u16,
+        at: Point,
+        sinks: &[StageSink],
+        _in_slew_ps: [f64; 2],
+    ) -> Result<StageDetail, Diagnostic> {
+        self.driver_stage_detail(cell, to, NO_DRIVER, at, sinks)
+    }
+
     /// The detail of the stage of an ideal source (a clock port: no delay, no resistance, the
     /// slew of each edge `in_slew_ps` at its output) driving `sinks` from `at`; `None` for a
     /// model that has no ideal source (the default).

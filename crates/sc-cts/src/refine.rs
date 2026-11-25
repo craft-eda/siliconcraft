@@ -576,8 +576,14 @@ impl Cx<'_> {
             },
             Kind::Root(Some((cell, pin))) => drv(*cell, *pin, v.at)?,
             Kind::Fixed {
-                cell, out_pin, out, ..
-            } => drv(*cell, *out_pin, *out)?,
+                cell,
+                out_pin,
+                out,
+                in_pin,
+                ..
+            } => self
+                .model
+                .arc_stage_detail_edges(*cell, *in_pin, *out_pin, *out, &sinks, in_slew)?,
             Kind::Buffer { cell } => {
                 let c = own.unwrap_or(Choice {
                     cell: *cell,
@@ -658,7 +664,9 @@ impl NetCx<'_, '_> {
         let mut kids = Vec::new();
         for &c in cx.tree.kids(d) {
             kids.push(match cx.tree.nodes[c as usize].kind {
-                Kind::Buffer { .. } => cx.stage(c, None, &|_| None, self.base_in_slew(c))?,
+                Kind::Buffer { .. } | Kind::Fixed { .. } => {
+                    cx.stage(c, None, &|_| None, self.base_in_slew(c))?
+                }
                 _ => None,
             });
         }
@@ -708,7 +716,7 @@ impl NetCx<'_, '_> {
             let changed = ch[j] != cx.current(c);
             let moved = (0..2).any(|e| (new_slew[e] - old_slew[e]).abs() >= SLEW_STILL_PS);
             let s = match (&cx.tree.nodes[ci].kind, &base.kids[j]) {
-                (Kind::Buffer { .. }, Some(bk)) if changed || moved => {
+                (Kind::Buffer { .. } | Kind::Fixed { .. }, Some(bk)) if changed || moved => {
                     let Some(nk) = cx.stage(c, ch[j], &|_| None, new_slew)? else {
                         return Err(Diagnostic::new(INTERNAL, "a buffer has no stage"));
                     };

@@ -1537,6 +1537,18 @@ impl sc_buffer::StageModel for StageCalc<'_> {
         self.arc_stage_detail(cell, b.in_pin, b.out_pin, at, sinks, in_slew_ps)
     }
 
+    fn arc_stage_detail_edges(
+        &self,
+        cell: LibCellId,
+        from: u16,
+        to: u16,
+        at: Point,
+        sinks: &[StageSink],
+        in_slew_ps: [f64; 2],
+    ) -> Result<StageDetail, Diagnostic> {
+        self.arc_stage_detail(cell, from, to, at, sinks, in_slew_ps)
+    }
+
     fn ideal_stage_detail(
         &self,
         at: Point,
