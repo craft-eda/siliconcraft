@@ -36,6 +36,7 @@
 //!   `Seq` gives its readers `mux(control, value, stored)` on the register row as a kernel node,
 //!   so they see the control in the same step. The sampled and the stored value is the stored
 //!   one.
+//!   The output of a flop whose control loops through it (`Reg::cut`) is one more free input.
 //! - Serial parts: the loop over steps and levels of the kernel, the model build (one pass, once
 //!   per module) and the sort that counts the classes of a round (one sort of `registers` keys,
 //!   small against a round of simulation, which is `nodes * BLOCK * COLUMNS`). The hashes of a
