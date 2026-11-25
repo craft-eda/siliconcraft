@@ -429,11 +429,38 @@ impl Timer {
         s: usize,
         wire: StageWire,
     ) -> Result<StageCalc<'_>, Diagnostic> {
-        Ok(
-            StageCalc::new(&self.sv[s].lib, self.wire_ctx.as_ref(), wire, self.mode)?
-                .with_net_model(self.ceff, self.iters)
-                .with_strip_bound(self.para_bound),
-        )
+        self.stage_calc_ctx(s, wire, self.wire_ctx.as_ref(), self.mode)
+    }
+
+    /// [`Timer::stage_calc`] on the wire context `ctx` (`para::wire_ctx` of the knobs) in the
+    /// delay mode `mode`, for a timer built without a wire model (`timing.wire = none`) and in a
+    /// mode of its own (the checks of `cts.build` read the Liberty tables) whose caller times
+    /// stages as the timer of the knobs does: the net model and strip bound of this timer with
+    /// the wires and the mode of the knobs.
+    ///
+    /// # Errors
+    /// As [`Timer::stage_calc`].
+    pub fn stage_calc_on<'a>(
+        &'a self,
+        sc: Scenario,
+        wire: StageWire,
+        ctx: &'a WireCtx,
+        mode: DelayMode,
+    ) -> Result<StageCalc<'a>, Diagnostic> {
+        let s = usize::from(self.one_scenario(sc)?);
+        self.stage_calc_ctx(s, wire, Some(ctx), mode)
+    }
+
+    fn stage_calc_ctx<'a>(
+        &'a self,
+        s: usize,
+        wire: StageWire,
+        ctx: Option<&'a WireCtx>,
+        mode: DelayMode,
+    ) -> Result<StageCalc<'a>, Diagnostic> {
+        Ok(StageCalc::new(&self.sv[s].lib, ctx, wire, mode)?
+            .with_net_model(self.ceff, self.iters)
+            .with_strip_bound(self.para_bound))
     }
 
     /// The estimate of one stage: the buffer `cell` placed at `at`, driving `sinks`, with an
@@ -892,9 +919,86 @@ impl<'a> StageCalc<'a> {
                 "a stage estimate needs a buffer cell".to_owned(),
             )
         })?;
-        let rec = &self.lib.arcs_of(cell)[0];
-        let thr = self.lib.pins_of(cell)[usize::from(b.out_pin)].thresholds;
-        self.detail(&[(rec, [in_slew_ps; 2])], thr, at, sinks, tree)
+        self.arc_stage_detail_in(cell, b.in_pin, b.out_pin, at, sinks, [in_slew_ps; 2], tree)
+    }
+
+    /// The detail of the stage of `cell` driving `sinks` from its output pin `to` at `at`
+    /// through its arcs from input pin `from`, per input edge: each arc reads the slew of the
+    /// input edge it times (`in_slew_ps`, index 0 rise, 1 fall; NaN for an edge that does not
+    /// reach the pin), as the forward pass of the timer does. [`StageCalc::stage_detail`] is
+    /// this for the one arc of a buffer with one slew on both edges. Each value is the worst
+    /// over the arcs; see [`StageCalc::stage_detail`] for the load and the sinks.
+    ///
+    /// # Errors
+    /// `TIM0606` for a cell or an output pin the library does not have; else as
+    /// [`StageCalc::stage_detail`].
+    pub fn arc_stage_detail(
+        &self,
+        cell: LibCellId,
+        from: u16,
+        to: u16,
+        at: Point,
+        sinks: &[StageSink],
+        in_slew_ps: [f64; 2],
+    ) -> Result<StageDetail, Diagnostic> {
+        self.arc_stage_detail_in(cell, from, to, at, sinks, in_slew_ps, None)
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the arc, the stage, the slews and the tree"
+    )]
+    fn arc_stage_detail_in(
+        &self,
+        cell: LibCellId,
+        from: u16,
+        to: u16,
+        at: Point,
+        sinks: &[StageSink],
+        in_slew_ps: [f64; 2],
+        tree: Option<&StageTree>,
+    ) -> Result<StageDetail, Diagnostic> {
+        let thr = (cell.raw() as usize)
+            .lt(&self.lib.cells.len())
+            .then(|| self.lib.pins_of(cell).get(usize::from(to)))
+            .flatten()
+            .map(|r| r.thresholds)
+            .ok_or_else(|| {
+                Diagnostic::new(
+                    crate::codes::MOVE_UNUSABLE,
+                    "the driver has no such pin".to_owned(),
+                )
+            })?;
+        let arcs: Vec<(&ArcRec, [f64; 2])> = self
+            .lib
+            .arcs_of(cell)
+            .iter()
+            .filter(|a| a.from_pin == from && a.to_pin == to)
+            .map(|a| (a, in_slew_ps))
+            .collect();
+        self.detail(&arcs, thr, at, sinks, tree)
+    }
+
+    /// The detail of a stage with an ideal driver at `at`: no delay, the slew of each input edge
+    /// (`in_slew_ps`, index 0 rise, 1 fall) at its output and no resistance, the rule of the
+    /// timer for an input port without a driving cell (`prop::fwd::drive_resistance`: an ideal
+    /// ramp). As at a port, the driver has no thresholds and each sink takes its own.
+    ///
+    /// # Errors
+    /// As [`StageCalc::stage_detail`].
+    pub fn ideal_stage_detail(
+        &self,
+        at: Point,
+        sinks: &[StageSink],
+        in_slew_ps: [f64; 2],
+    ) -> Result<StageDetail, Diagnostic> {
+        self.detail_with(
+            None,
+            at,
+            sinks,
+            |rf, _, _| vec![(0.0, in_slew_ps[rf.idx()])],
+            |_, _, _| Ok(0.0),
+        )
     }
 
     /// The estimate of the stage of a driver that is any cell: [`StageDetail::est`] of

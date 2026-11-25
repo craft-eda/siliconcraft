@@ -447,3 +447,132 @@ fn the_early_stage_equals_the_timer() {
         .collect();
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
+
+/// The stage of net `n` as a caller that knows the input slew of each edge asks for it:
+/// `arc_stage_detail` of the arcs of the driver cell from its input pin, at the late slews of the
+/// timer at that pin, or `ideal_stage_detail` of a port without a driving cell at the slews of
+/// the timer at the port. `None` for a port with a driving cell.
+fn per_edge_terms(
+    t: &mut Timer,
+    db: &Db,
+    ids: &BTreeMap<String, NetId>,
+    n: &StageNet,
+) -> Option<Terms> {
+    let sc = Scenario(0);
+    let libs = sky130();
+    let input = match n.kind {
+        DriverKind::PortCell => return None,
+        DriverKind::Port => n.in_port(),
+        _ => format!("{}/{}", n.driver_name(), n.in_pin),
+    };
+    let v = t.vertex(&input).unwrap();
+    let in_slew = t.slew(v, sc).unwrap()[El::Late.idx()];
+    let snap = db.snapshot();
+    let placement = sc_db::DesignPlacement::of(db.id(), &snap);
+    let flat = t.flat_net(ids[&n.out_net()]).unwrap();
+    let guard = t.drc_ready(sc).unwrap();
+    let st = guard.ready().net_stage(flat, &placement).unwrap();
+    let calc = guard.stage_calc(sc, StageWire::Signal).unwrap();
+    let at = st.at.unwrap();
+    let d = if n.kind == DriverKind::Port {
+        calc.ideal_stage_detail(at, &st.sinks, in_slew).unwrap()
+    } else {
+        let cell = libs.cell(n.cell).unwrap();
+        let pins = &libs.master(cell).pins;
+        let pin =
+            |name: &str| u16::try_from(pins.iter().position(|p| p.name == name).unwrap()).unwrap();
+        calc.arc_stage_detail(cell, pin(n.in_pin), pin(n.out_pin), at, &st.sinks, in_slew)
+            .unwrap()
+    };
+    Some(detail_terms(&d))
+}
+
+/// A stage timed from the slew of each input edge is the timer's, term by term and on both
+/// edges, for every kind of driver of the generated nets but a port with a driving cell: the
+/// arcs of a cell from one input pin, and an ideal driver for a port without a driving cell.
+#[test]
+fn a_stage_from_the_slew_of_each_edge_equals_the_timer() {
+    let nets = sc_testdata::stage_nets::subset();
+    let (db, ids) = build(&nets);
+    let mut t = timer(&db);
+    let mut worst = 0.0_f64;
+    let mut kinds = std::collections::BTreeSet::new();
+    for n in &nets {
+        let Some(b) = per_edge_terms(&mut t, &db, &ids, n) else {
+            continue;
+        };
+        let a = timer_terms_on(&mut t, n, El::Late);
+        kinds.insert(format!("{:?}", n.kind));
+        for rf in 0..2 {
+            let mut d = vec![
+                (a.delay[rf] - b.delay[rf]).abs(),
+                (a.slew[rf] - b.slew[rf]).abs(),
+            ];
+            for k in 0..a.wire.len() {
+                d.push((a.wire[k][rf] - b.wire[k][rf]).abs());
+                d.push((a.sink_slew[k][rf] - b.sink_slew[k][rf]).abs());
+            }
+            for x in d {
+                assert!(x.is_finite(), "{}: {a:?} {b:?}", n.out_net());
+                worst = worst.max(x);
+            }
+        }
+    }
+    assert_eq!(kinds.len(), 5, "{kinds:?}");
+    assert!(worst <= 1e-9, "largest difference {worst} ps");
+}
+
+/// A clock gate driving a lumped stage: per edge its delay and output slew are the Liberty table
+/// of its arc at the slew of the same edge at its input (positive unate), so the delay moves
+/// with that slew, and the edges differ as the table does.
+#[test]
+fn the_arcs_of_a_stage_read_the_slew_of_each_edge() {
+    use sc_timing::delay::{DelayMode, PackedLib, calc};
+    use sc_timing::stage::{StageCalc, StageSink};
+    use sc_timing::types::Rf;
+    let libs = sky130();
+    let (lib, _) = PackedLib::build(libs).unwrap();
+    let cell = libs.cell("sky130_fd_sc_hd__dlclkp_1").unwrap();
+    let pins = &libs.master(cell).pins;
+    let pin =
+        |name: &str| u16::try_from(pins.iter().position(|p| p.name == name).unwrap()).unwrap();
+    let (from, to) = (pin("CLK"), pin("GCLK"));
+    let s = StageCalc::lumped(&lib, DelayMode::Correlate);
+    let at = Point { x: 0, y: 0 };
+    let load = 20.0;
+    let sinks = [StageSink {
+        at,
+        cap_ff: load,
+        pin: None,
+    }];
+    let table = |rf: Rf, slew: f64| {
+        lib.arcs_of(cell)
+            .iter()
+            .filter(|a| a.from_pin == from && a.to_pin == to)
+            .filter_map(|a| calc(DelayMode::Correlate).arc(&lib, a, slew, load, rf))
+            .fold((f64::NEG_INFINITY, f64::NEG_INFINITY), |b, o| {
+                (b.0.max(o.delay), b.1.max(o.slew))
+            })
+    };
+    let a = s
+        .arc_stage_detail(cell, from, to, at, &sinks, [50.0, 300.0])
+        .unwrap();
+    let b = s
+        .arc_stage_detail(cell, from, to, at, &sinks, [300.0, 50.0])
+        .unwrap();
+    for (d, slews) in [(&a, [50.0, 300.0]), (&b, [300.0, 50.0])] {
+        for rf in Rf::ALL {
+            let (delay, slew) = table(rf, slews[rf.idx()]);
+            assert_eq!(d.delay_ps[rf.idx()], delay, "{rf:?} {slews:?}");
+            assert_eq!(d.out_slew_ps[rf.idx()], slew, "{rf:?} {slews:?}");
+        }
+    }
+    let rise = Rf::Rise.idx();
+    assert!(
+        b.delay_ps[rise] - a.delay_ps[rise] > 20.0,
+        "{} {}",
+        a.delay_ps[rise],
+        b.delay_ps[rise]
+    );
+    assert_ne!(a.delay_ps[rise], a.delay_ps[Rf::Fall.idx()]);
+}
