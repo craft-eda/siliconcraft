@@ -32,7 +32,7 @@ use crate::eval::{NodeTimes, node_times};
 use crate::geom::{Trr, manhattan};
 use crate::level::{pad_chain, plan_pad, stage_reach};
 use crate::merge::Side;
-use crate::model::{BuildLimits, DelayModel};
+use crate::model::{BuildLimits, DelayModel, Drive};
 
 /// The skew in ps below which a tree is balanced: no point is padded by less.
 pub const TUNE_TOL_PS: f64 = 2.0;
@@ -89,6 +89,34 @@ pub fn move_node(b: &mut Built, i: usize, at: Point) {
             v.wire_dbu = manhattan(pa, v.at) + v.detour_dbu;
         }
     }
+}
+
+/// Whether the gate at the root of `b` keeps the share of the slew limit in its stage with the
+/// buffer it drives alone, node `i`, at `at`: the stage as the commit judges it (the worst slew
+/// of the stage, at the driver and at the buffer), with the gate's input at the largest slew a
+/// stage of the tree above leaves, since the input the gate gets there is not this tree's. A
+/// stage over the share makes the commit take a stronger gate cell, which the tree is not
+/// timed with. True for a model that does not time stages.
+#[must_use]
+pub fn gate_stage_fits(
+    b: &Built,
+    i: usize,
+    at: Point,
+    m: &dyn DelayModel,
+    lim: &BuildLimits,
+) -> bool {
+    let NodeKind::Buffer(c) = b.nodes[i].kind else {
+        return true;
+    };
+    let limit = lim.max_slew_ps * lim.share;
+    let cm = &m.cells()[usize::from(c)];
+    let leaf = [sc_buffer::StageSink {
+        at,
+        cap_ff: cm.in_cap_ff,
+        pin: cm.in_pin,
+    }];
+    m.stage(Drive::Root(b.root_drive), b.nodes[0].at, &leaf, [limit; 2])
+        .is_none_or(|st| st.est().worst_slew_ps <= limit)
 }
 
 /// Puts the buffer that the gate of `b` drives alone ([`gate_root_buffer`]) on the free site
@@ -395,7 +423,8 @@ const STEM_STEPS: u32 = 12;
 /// at most `d` ps and by as much as can be, with a stem of at most `reach` from the gate's
 /// output pin toward the buffer's children (the direction its stage leaves lie in), each
 /// length put on the free site nearest it (`sites`) and timed there by the model. A place
-/// whose slew at the buffer input is above the share of the slew limit is not taken. `None`
+/// whose slew at the buffer input is above the share of the slew limit is not taken, nor one
+/// whose gate stage breaks that share with the gate's input at the share. `None`
 /// when no place gains more than half the tolerance.
 ///
 /// The delay grows with the stem: the gate drives the wire, and the buffer's own net gets
@@ -478,6 +507,9 @@ fn stem_plan(
         move_node(&mut x, i, q);
         let tx = node_times(&x, sinks, m);
         if tx.slew[i] > slew_max || tx.fall_slew[i] > slew_max {
+            return None;
+        }
+        if !gate_stage_fits(b, i, q, m, lim) {
             return None;
         }
         let (lx, _, _) = latencies(&x, sinks, corr, &tx);

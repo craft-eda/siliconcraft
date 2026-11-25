@@ -367,8 +367,11 @@ pub(super) fn root_stage(x: &Made, model: &dyn DelayModel) -> (i64, f64) {
 
 /// Takes a site for the buffer each gate drives alone, tree by tree in record order: the free
 /// site nearest the point the balance left it at (the site it was timed on, unless the buffer
-/// of another tree took it first), so no two of them share a site. A buffer that moves is
-/// timed again. Serial: one search of the free sites per gate, edit-sized next to the build.
+/// of another tree took it first), so no two of them share a site. A site whose stem breaks the
+/// share of the slew limit in the gate's stage (`sc_cts::tune::gate_stage_fits`) is passed by
+/// for the nearest free site on the way back toward the gate that keeps it. A buffer that moves
+/// is timed again. Serial: a few searches of the free sites per gate, edit-sized next to the
+/// build.
 pub(super) fn take_sites(
     made: &mut [Made],
     sites: &mut super::sites::Sites<'_>,
@@ -382,7 +385,16 @@ pub(super) fn take_sites(
         let NodeKind::Buffer(c) = x.built.nodes[i].kind else {
             continue;
         };
-        let Some(s) = sites.place(c, x.built.nodes[i].at) else {
+        let root = x.built.nodes[0].at;
+        let want = x.built.nodes[i].at;
+        // The planned point, then points back toward the gate, until a free site keeps the
+        // gate's stage within the limit.
+        let found = (0..=BACK_STEPS).find_map(|k| {
+            let at = toward(want, root, k);
+            let s = sites.place(c, at)?;
+            sc_cts::tune::gate_stage_fits(&x.built, i, s.pin, model, lim).then_some(s)
+        });
+        let Some(s) = found else {
             continue;
         };
         if !sites.take(c, s) {
@@ -393,6 +405,22 @@ pub(super) fn take_sites(
             x.ev = evaluate(&x.built, &x.sinks, model, lim.max_slew_ps);
         }
         x.site = Some((i, s));
+    }
+}
+
+/// The steps from a planned point back to the gate in which [`take_sites`] looks for a site
+/// that keeps the gate's stage within the limit; the bound of a loop.
+const BACK_STEPS: i64 = 32;
+
+/// The point `k` steps of [`BACK_STEPS`] from `from` toward `to`, rounded toward `from`.
+fn toward(from: sc_core::geom::Point, to: sc_core::geom::Point, k: i64) -> sc_core::geom::Point {
+    let f = |a: i32, b: i32| -> i32 {
+        let d = i64::from(b) - i64::from(a);
+        i32::try_from(i64::from(a) + d * k / BACK_STEPS).unwrap_or(a)
+    };
+    sc_core::geom::Point {
+        x: f(from.x, to.x),
+        y: f(from.y, to.y),
     }
 }
 

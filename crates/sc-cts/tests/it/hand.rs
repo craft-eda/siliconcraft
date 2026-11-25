@@ -424,9 +424,10 @@ fn a_timed_model_gives_each_edge_its_own_arrival_and_passes_the_slew_down() {
 }
 
 /// A model whose gate at the root (handle 3) slows by 0.1 ps per database unit of the wire it
-/// drives (from its pin to the leaves of its stage, rectilinear), on top of 30 ps, and whose
-/// buffers slow by 0.01 ps per unit, on top of 50 ps; the leaves of a stage get no wire delay
-/// and the output slew of the driver.
+/// drives (from its pin to the leaves of its stage, rectilinear), on top of 30 ps, with an
+/// output slew of 20 ps plus half its input slew plus 0.05 ps per unit, and whose buffers slow
+/// by 0.01 ps per unit, on top of 50 ps, with 40 ps of slew; the leaves of a stage get no wire
+/// delay and the output slew of the driver.
 struct GateLoaded(sc_cts::Linear);
 
 impl sc_cts::DelayModel for GateLoaded {
@@ -450,31 +451,33 @@ impl sc_cts::DelayModel for GateLoaded {
         drive: sc_cts::model::Drive,
         at: Point,
         leaves: &[sc_buffer::StageSink],
-        _in_slew_ps: [f64; 2],
+        in_slew_ps: [f64; 2],
     ) -> Option<sc_buffer::StageDetail> {
         #[allow(clippy::cast_precision_loss, reason = "a test length")]
         let wire = leaves
             .iter()
             .map(|l| sc_cts::geom::manhattan(at, l.at))
             .sum::<i64>() as f64;
-        let d = match drive {
-            sc_cts::model::Drive::Root(Some(3)) => 30.0 + 0.1 * wire,
-            sc_cts::model::Drive::Root(_) => 0.0,
-            sc_cts::model::Drive::Cell(_) => 50.0 + 0.01 * wire,
+        let (d, slew) = match drive {
+            sc_cts::model::Drive::Root(Some(3)) => {
+                (30.0 + 0.1 * wire, 20.0 + in_slew_ps[0] / 2.0 + 0.05 * wire)
+            }
+            sc_cts::model::Drive::Root(_) => (0.0, 40.0),
+            sc_cts::model::Drive::Cell(_) => (50.0 + 0.01 * wire, 40.0),
         };
         let sink = || {
             leaves
                 .iter()
                 .map(|_| sc_buffer::SinkWire {
                     delay_ps: 0.0,
-                    slew_ps: 40.0,
+                    slew_ps: slew,
                 })
                 .collect::<Vec<_>>()
         };
         Some(sc_buffer::StageDetail {
             load_ff: [1.0; 2],
             delay_ps: [d; 2],
-            out_slew_ps: [40.0; 2],
+            out_slew_ps: [slew; 2],
             sink: [sink(), sink()],
         })
     }
@@ -541,6 +544,45 @@ fn the_buffer_a_gate_drives_alone_meets_a_floor_by_its_stem_on_free_sites() {
     sc_cts::tune_to(&mut b0, &sinks, &[], &[floor; 2], &m, &lim, 8, None, &job).unwrap();
     let got0 = evaluate(&b0, &sinks, &m, 1.0e9).max_ps;
     assert!((got0 - floor).abs() > 5.0, "{got0} against {floor}");
+}
+
+/// The stem keeps the gate's stage within the share of the slew limit when the gate's input
+/// gets the largest slew a stage of the tree above leaves, not only at the slew this tree was
+/// built with: a stage that breaks it there makes the commit give the gate a stronger cell,
+/// which the tree is not timed with.
+#[test]
+fn the_stem_keeps_the_slew_limit_at_the_largest_input_slew_of_the_gate() {
+    let mut lim = limits();
+    let limit = 100.0;
+    lim.max_slew_ps = limit / lim.share;
+    let job = sc_kernel::Job::new(None);
+    let (mut b, sinks, m, floor) = gated_tree();
+    // 70 ps more than the latest needs 875 units of stem: 63.75 ps of slew at an input slew of
+    // 0, 113.75 at the limit.
+    let floor = floor + 30.0;
+    sc_cts::tune_to(
+        &mut b,
+        &sinks,
+        &[],
+        &[floor; 2],
+        &m,
+        &lim,
+        8,
+        Some(&Grid10),
+        &job,
+    )
+    .unwrap();
+    assert!(b.nodes[1].at.x > 0, "{:?}", b.nodes[1]);
+    let mut w = b.clone();
+    w.root_slew_ps = limit;
+    w.root_fall_slew_ps = limit;
+    let t = sc_cts::node_times(&w, &sinks, &m);
+    assert!(
+        t.slew[1] <= limit,
+        "{} at the buffer, stem to {:?}",
+        t.slew[1],
+        b.nodes[1].at
+    );
 }
 
 /// The buffer a gate drives alone goes to the free site nearest its point; a tree with several
