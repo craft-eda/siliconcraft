@@ -636,9 +636,10 @@ pub struct StageCalc<'a> {
     /// The side the stage is timed on: late for setup work, early for hold work
     /// ([`StageCalc::on_side`]).
     el: El,
-    /// The stages of [`sc_buffer::StageModel::stage_detail_on`] (the ranking of the dynamic
-    /// program) take the closed-form rule ([`StageCalc::with_ranking`]).
-    ranking: bool,
+    /// `None`: a stage is never on a shared wire. `Some(closed)`: the stages of
+    /// [`sc_buffer::StageModel::stage_detail_on`] (the ranking of the dynamic program) share one
+    /// wire per candidate and take the closed-form rule with `closed` ([`StageCalc::with_ranking`]).
+    ranking: Option<bool>,
 }
 
 /// The input slews of the stage of a driver of the design: at each input pin of the driver's
@@ -711,7 +712,7 @@ impl<'a> StageCalc<'a> {
             rules: Rules::LUMPED,
             strip: None,
             el: El::Late,
-            ranking: false,
+            ranking: None,
         })
     }
 
@@ -726,7 +727,7 @@ impl<'a> StageCalc<'a> {
             rules: Rules::LUMPED,
             strip: None,
             el: El::Late,
-            ranking: false,
+            ranking: None,
         }
     }
 
@@ -734,12 +735,14 @@ impl<'a> StageCalc<'a> {
     /// with `closed` the stages on a shared wire (the dynamic program of the buffering steps
     /// ranks its solutions by them) take the driver at the total load of the wire and the
     /// closed-form sink rule, not the effective capacitance and the waveform of the timer; the
-    /// result is a ranking, and what is kept is judged by [`StageCalc::stage_detail`]. The
-    /// default is the rule of the timer.
+    /// result is a ranking, and what is kept is judged by [`StageCalc::stage_detail`]. With
+    /// `closed` false the stages share the wire and keep the rule of the timer. Without this call
+    /// (the default) no stage shares a wire and every stage is the rule of the timer, so only the
+    /// caller that judges what it keeps by [`StageCalc::stage_detail`] ranks.
     #[must_use]
     pub fn with_ranking(self, closed: bool) -> Self {
         StageCalc {
-            ranking: closed,
+            ranking: Some(closed),
             ..self
         }
     }
@@ -1328,11 +1331,11 @@ impl StageTree {
     /// Its error is bounded by the offset (a few microns) and it serves ranking only; a result
     /// that is kept is judged on a fresh tree. No wire: the same tree.
     #[must_use]
-    fn offset(&self, dx: i32, dy: i32, unit: &UnitRc, dbu_per_um: f64) -> StageTree {
+    fn offset(&self, dx: i64, dy: i64, unit: &UnitRc, dbu_per_um: f64) -> StageTree {
         let Some(nw) = &self.0 else {
             return StageTree(None);
         };
-        let seg = |d: i32, (r, c): (f64, f64)| {
+        let seg = |d: i64, (r, c): (f64, f64)| {
             #[allow(clippy::cast_precision_loss, reason = "an offset of a few microns")]
             let um = d.unsigned_abs() as f64 / dbu_per_um;
             (r * um, c * um)
@@ -1380,6 +1383,9 @@ impl sc_buffer::StageModel for StageCalc<'_> {
         at: Point,
         sinks: &[StageSink],
     ) -> Result<Option<sc_buffer::WireHandle>, Diagnostic> {
+        if self.ranking.is_none() {
+            return Ok(None);
+        }
         Ok(Some(Box::new(self.stage_tree(at, sinks)?)))
     }
 
@@ -1395,9 +1401,12 @@ impl sc_buffer::StageModel for StageCalc<'_> {
         let Some(tree) = wire.and_then(|w| w.downcast_ref::<StageTree>()) else {
             return StageCalc::stage_detail(self, cell, at, sinks, in_slew_ps);
         };
-        let (dx, dy) = (at.x - wire_at.x, at.y - wire_at.y);
+        let (dx, dy) = (
+            i64::from(at.x) - i64::from(wire_at.x),
+            i64::from(at.y) - i64::from(wire_at.y),
+        );
         let this = StageCalc {
-            rules: if self.ranking {
+            rules: if self.ranking == Some(true) {
                 Rules::LUMPED
             } else {
                 self.rules

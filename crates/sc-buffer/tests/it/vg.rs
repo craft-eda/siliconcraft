@@ -1632,7 +1632,7 @@ fn a_buffer_that_its_least_delay_takes_under_the_floor_is_not_tried() {
 }
 
 /// A model that counts the stages of the buffer at input slew 0 (the second stage of a closed
-/// solution, which gives the secant of its required time) and those at another slew.
+/// solution, which gives the secant of its required time) (the other stages are not counted).
 struct SlewCount<'a> {
     inner: &'a Lin,
     zero: std::sync::atomic::AtomicU64,

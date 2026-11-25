@@ -425,6 +425,13 @@ fn the_load_axis_of_a_buffer_is_ascending_and_not_empty() {
     );
 }
 
+/// The signal-wire calculation of `t` ranking with the closed-form rule or the rule of the timer.
+fn on(t: &Timer, closed: bool) -> StageCalc<'_> {
+    t.stage_calc(sc_timing::Scenario(0), StageWire::Signal)
+        .unwrap()
+        .with_ranking(closed)
+}
+
 /// The ranking rule of a stage on a shared wire is the closed-form rule (the timer with the
 /// lumped net model gives the same bits); without it the stage is the timer's rule, which on a
 /// resistive wire differs; and a stage that is not on a shared wire is the timer's rule always.
@@ -436,11 +443,6 @@ fn the_ranking_rule_is_the_closed_form_and_leaves_the_other_stages_alone() {
     };
     let (ceff, _) = timer_knobs(with_rc(), false, &ceff_knobs, &explicit()).unwrap();
     let lumped = timer("correlate");
-    fn on(t: &Timer, ranking: bool) -> StageCalc<'_> {
-        t.stage_calc(sc_timing::Scenario(0), StageWire::Signal)
-            .unwrap()
-            .with_ranking(ranking)
-    }
     let origin = Point { x: 0, y: 0 };
     let cell = buffers(&ceff)[0];
     let sinks = [sink(150.0, 0.0, 1.0), sink(260.0, 30.0, 2.0)];
@@ -473,6 +475,13 @@ fn a_stage_on_a_shared_wire_is_the_fresh_stage_and_ranks_an_offset_pin_close_to_
     let calc = t
         .stage_calc(sc_timing::Scenario(0), StageWire::Signal)
         .unwrap();
+    // Without a ranking a stage shares no wire.
+    assert!(
+        StageModel::stage_wire(&calc, Point { x: 0, y: 0 }, &[sink(5.0, 0.0, 1.0)])
+            .unwrap()
+            .is_none()
+    );
+    let calc = calc.with_ranking(false);
     let origin = Point { x: 0, y: 0 };
     // The driver pin 3 um off, away from the sinks (which lie at x > 0): the wire grows by
     // the offset, which the series segment adds.

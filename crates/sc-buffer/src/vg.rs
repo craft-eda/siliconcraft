@@ -100,8 +100,9 @@
 //! frontier of (capacitance, width) of the other side, not their product), else the product of
 //! the two child sets; the sweep adds O(n log n) per node with n the solutions before the prune.
 //! In a timed run (mode `full` or recover mode) a buffer tried costs up to two stages of the
-//! model (its stage and the secant) and a solution one more at a candidate where its required
-//! time is set again; the count stays one unit per buffer tried. Memory: the solutions of one
+//! model (its stage and the secant; outside the recover mode the second is made for the
+//! solutions that survive the prune only) and a solution one more at a candidate where its
+//! required time is set again; the count stays one unit per buffer tried. Memory: the solutions of one
 //! node and the decision arena of the net, by the candidates and solutions of the net only.
 
 use sc_api::diag::Diagnostic;
@@ -404,6 +405,23 @@ struct Sol {
     /// open part takes the wire delay to each sink from the model ([`stage_required`]).
     open_q: Vec<PinTime>,
     trace: u32,
+}
+
+/// The wire of the open sinks of one solution at a candidate, made on the first stage that needs
+/// it: `made` says whether the model was asked, `wire` what it gave (nothing for a model with no
+/// wire to share).
+#[derive(Default)]
+struct WireSlot {
+    made: bool,
+    wire: Option<WireHandle>,
+}
+
+/// A wire of a stage and the pin place of the stage it was made for
+/// ([`StageModel::stage_detail_on`]).
+#[derive(Clone, Copy)]
+struct Shared<'w> {
+    wire: Option<&'w WireHandle>,
+    at: Point,
 }
 
 /// Which numbers a solution is compared by besides the ones every stage check reads.
@@ -903,8 +921,7 @@ impl Vg<'_> {
         at: Point,
         s: &Sol,
         known: Option<StageDetail>,
-        wire: Option<&WireHandle>,
-        wire_at: Point,
+        shared: Shared<'_>,
         run: &mut Run,
     ) -> Result<Option<f64>, Diagnostic> {
         let k = self.knobs;
@@ -917,8 +934,8 @@ impl Vg<'_> {
         let d = match known {
             Some(d) => d,
             None => self.model.stage_detail_on(
-                wire,
-                wire_at,
+                shared.wire,
+                shared.at,
                 b.cell,
                 b.out_at(at),
                 &s.open,
@@ -949,17 +966,21 @@ impl Vg<'_> {
         s: &Sol,
         q: f64,
         timed: bool,
-        wire: Option<&WireHandle>,
-        wire_at: Point,
+        shared: Shared<'_>,
     ) -> Result<PinTime, Diagnostic> {
         let s0 = self.slew_of(b);
         let usable = s0 > 0.0 && s0.is_finite();
         if !timed || !usable {
             return Ok(PinTime::leaf(q));
         }
-        let d = self
-            .model
-            .stage_detail_on(wire, wire_at, b.cell, b.out_at(at), &s.open, 0.0)?;
+        let d = self.model.stage_detail_on(
+            shared.wire,
+            shared.at,
+            b.cell,
+            b.out_at(at),
+            &s.open,
+            0.0,
+        )?;
         let q0 = stage_required(&d, &s.open_q)? - d.est().delay_ps;
         let dq_ds = (q - q0) / s0;
         Ok(PinTime {
@@ -973,14 +994,18 @@ impl Vg<'_> {
     /// The wire of the stage of `open` with its driver at `wire_at`, made on the first call.
     fn wire_of<'w>(
         &self,
-        slot: &'w mut Option<Option<WireHandle>>,
+        slot: &'w mut WireSlot,
         wire_at: Point,
         open: &[StageSink],
-    ) -> Result<Option<&'w WireHandle>, Diagnostic> {
-        if slot.is_none() {
-            *slot = Some(self.model.stage_wire(wire_at, open)?);
+    ) -> Result<Shared<'w>, Diagnostic> {
+        if !slot.made {
+            slot.wire = self.model.stage_wire(wire_at, open)?;
+            slot.made = true;
         }
-        Ok(slot.as_ref().and_then(Option::as_ref))
+        Ok(Shared {
+            wire: slot.wire.as_ref(),
+            at: wire_at,
+        })
     }
 
     /// The least delay of the stage of buffer `bi` over any load and input slew, in ps: its delay
@@ -1028,7 +1053,7 @@ impl Vg<'_> {
         // solutions that survive the prune only, `(buffer, source solution)` per new one.
         let lazy_pins = run.rec.is_none() && run.timed;
         let mut pending: Vec<(usize, usize)> = Vec::new();
-        let mut wires: Vec<Option<Option<WireHandle>>> = Vec::with_capacity(base);
+        let mut wires: Vec<WireSlot> = Vec::with_capacity(base);
         let max_sites = run.rec.and_then(|r| r.max_sites);
         let wire_at = self.buffers.first().map_or(at, |b| b.out_at(at));
         for i in 0..base {
@@ -1042,14 +1067,14 @@ impl Vg<'_> {
             // when a stage needs it and shared by every buffer size and both input slews of
             // this solution: the other sizes read it with a series segment for the offset of
             // their output pin (ranking; the chosen tree is judged fresh).
-            let mut wire: Option<Option<WireHandle>> = None;
+            let mut wire = WireSlot::default();
             if run.timed
                 && let Some(b0) = self.buffers.first()
             {
                 let w = self.wire_of(&mut wire, wire_at, &all[i].open)?;
                 let d = self.model.stage_detail_on(
-                    w,
-                    wire_at,
+                    w.wire,
+                    w.at,
                     b0.cell,
                     b0.out_at(at),
                     &all[i].open,
@@ -1073,14 +1098,14 @@ impl Vg<'_> {
                     continue;
                 }
                 let w = self.wire_of(&mut wire, wire_at, &all[i].open)?;
-                let Some(q) = self.buffer_stage(b, at, &all[i], known, w, wire_at, run)? else {
+                let Some(q) = self.buffer_stage(b, at, &all[i], known, w, run)? else {
                     continue;
                 };
                 let pin = if lazy_pins {
                     PinTime::leaf(q)
                 } else {
                     let w = self.wire_of(&mut wire, wire_at, &all[i].open)?;
-                    self.pin_time(b, at, &all[i], q, run.timed, w, wire_at)?
+                    self.pin_time(b, at, &all[i], q, run.timed, w)?
                 };
                 if lazy_pins {
                     pending.push((bi, i));
@@ -1122,8 +1147,11 @@ impl Vg<'_> {
                 continue;
             }
             let (bi, i) = pending[ix - base];
-            let w = wires[i].as_ref().and_then(Option::as_ref);
-            let pin = self.pin_time(&self.buffers[bi], at, &all[i], all[ix].q, true, w, wire_at)?;
+            let w = Shared {
+                wire: wires[i].wire.as_ref(),
+                at: wire_at,
+            };
+            let pin = self.pin_time(&self.buffers[bi], at, &all[i], all[ix].q, true, w)?;
             all[ix].q_hi = pin.hi;
             all[ix].open_q = vec![pin];
         }
