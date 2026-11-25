@@ -81,9 +81,11 @@ sc_api::knobs! {
 sc_api::knobs! {
     /// Knobs of `opt.repair_timing`.
     pub struct OptRepairTimingKnobs in "opt.repair_timing" {
-        /// Endpoints with a setup slack below this value in ps are violating. 0 is no margin
-        /// (the reference repair command states no default for its margin).
-        setup_margin: f64 = 0.0, range(0.0, 1.0e12), proposed, experimental, semantic;
+        /// Endpoints with a setup slack below this value in ps are violating: every setup repair
+        /// step goes on after the worst slack reaches zero until no endpoint is below it. 0 is
+        /// no margin. The default is the 95th percentile of the deviation of the slack of our
+        /// timer from the judge's, near zero slack, once the offset of each run is taken out.
+        setup_margin: f64 = 11.9, range(0.0, 1.0e12), measured("ibex.minimal, cvfpu.fp32_fma and serial_link.default at five periods each: endpoints within 2 percent of the period, our slack less the judge slack less the median of its run, 95th percentile 11.9 ps; see the design page"), experimental, semantic;
         /// The most rounds of the hold mode (its `max_rounds` default).
         hold_rounds: i64 = 40, range(1, 100_000), proposed, experimental, semantic;
         /// Whether a pass may move the loads with slack of a driver behind a new buffer (a split);

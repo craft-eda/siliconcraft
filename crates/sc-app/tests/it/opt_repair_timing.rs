@@ -2062,3 +2062,42 @@ fn the_placement_of_the_passes_builds_no_hierarchy_index() {
         .sum();
     assert_eq!(builds, 1.0, "{out}");
 }
+
+/// The run of `design(60, false)` at `period` ns, no wires, resizes only, with the setup margin
+/// `margin` ps (the knob default when `None`).
+fn margin_run(period: f64, margin: Option<f64>) -> Value {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start(dir.path(), 60, period, "");
+    knob(&mut c, "timing.wire", KnobValue::Str("none".into()));
+    resizes_only(&mut c);
+    if let Some(m) = margin {
+        knob(&mut c, "opt.repair_timing.setup_margin", KnobValue::Float(m));
+    }
+    run(&reg, &mut c, 1, json!({}))
+}
+
+/// The stop rule is the margin: a design whose worst slack is above zero and below the default
+/// margin still has endpoints below the margin, so the repair goes on and raises them; with the
+/// margin 0 it stops at once. The default is the p95 of the deviation of our timer from the
+/// judge near zero slack (see the design page).
+#[test]
+fn the_repair_goes_on_after_the_worst_slack_reaches_zero_until_the_margin() {
+    // A period with a worst slack of 5 ps: the slack is the period less a constant here.
+    let met = margin_run(3.0, Some(0.0));
+    let w0 = f(&met["start"]["setup_wns_ps"]);
+    assert!(w0 > 100.0, "{met}");
+    let period = 3.0 - (w0 - 5.0) / 1000.0;
+    let zero = margin_run(period, Some(0.0));
+    assert!(
+        (f(&zero["start"]["setup_wns_ps"]) - 5.0).abs() < 0.5,
+        "{zero}"
+    );
+    assert_eq!(zero["stop"], "clean", "{zero}");
+    assert_eq!(zero["upsized"], 0, "{zero}");
+    let dflt = margin_run(period, None);
+    assert!(
+        f(&dflt["end"]["setup_wns_ps"]) > f(&dflt["start"]["setup_wns_ps"]),
+        "the repair raises the slack above zero: {dflt}"
+    );
+    assert!(dflt["upsized"].as_u64().unwrap() >= 1, "{dflt}");
+}

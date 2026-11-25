@@ -1849,6 +1849,8 @@ fn body(
     };
     let mut phase = Phase::Wns;
     let mut stale = 0_u32;
+    // The margin the loop works to: 0 until no endpoint is below zero, then `inp.margin`.
+    let mut margin = 0.0_f64;
     let mut start: Option<Fp> = None;
     // The hold slack of each endpoint at the start of the command.
     let mut hold0: Vec<(usize, f64)> = Vec::new();
@@ -1898,7 +1900,7 @@ fn body(
         let guard = tm.timing_ready(sc_timing::Scenario(0))?;
         let tr = guard.ready();
         drop(update);
-        let (f0, below) = read_figures(tr, inp.margin)?;
+        let (f0, below) = read_figures(tr, margin)?;
         let bk: Vec<usize> = below.iter().map(|b| ep_key(tr, b.0)).collect();
         drop(timing);
         if first {
@@ -1911,6 +1913,23 @@ fn body(
             rows.bins = bins_of(tr, El::Late);
         }
         out.end = f0.out();
+        if below.is_empty() && margin < inp.margin {
+            // No endpoint is below zero: the second stage works to the margin. The state of the
+            // phases was made against the figures of margin 0 and starts again.
+            margin = inp.margin;
+            phase = Phase::Wns;
+            stale = 0;
+            target = None;
+            closed.clear();
+            nonimp = 0;
+            best = None;
+            wns_left = None;
+            halving = Halving::default();
+            batch_kept = false;
+            // The read is not a pass: it has no row and no number.
+            round -= 1;
+            continue;
+        }
         if below.is_empty() {
             out.stop = Stop::Clean;
             stop_code = "met";
@@ -2239,7 +2258,7 @@ fn body(
         let guard = tm.timing_ready(sc_timing::Scenario(0))?;
         let tr1 = guard.ready();
         drop(update);
-        let (f1, below1) = read_figures(tr1, inp.margin)?;
+        let (f1, below1) = read_figures(tr1, margin)?;
         let harm = hold_harm(
             &hold0,
             &keyed(tr1, &tr1.violating_endpoints(El::Early)),
