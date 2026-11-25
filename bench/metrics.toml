@@ -16703,6 +16703,35 @@ digits = 3
 better = "lower"
 change = { abs = 0.05 }
 
+# The drift of the required time of the sinks between the checkpoints of `uniquify` and `remap`
+# (classes `drift_all`, `drift_downstream_unchanged`, `drift_nothing_changed`).
+[[metric]]
+key = "timing_predict.*.*.*.*.*.median_ps"
+stage = "synth"
+label = "prediction: median shift of the required time between uniquify and remap"
+unit = "ps"
+digits = 1
+better = "lower"
+change = { abs = 25.0 }
+
+[[metric]]
+key = "timing_predict.*.*.*.*.*.p95_abs_ps"
+stage = "synth"
+label = "prediction: 95th percentile of the shift of the required time"
+unit = "ps"
+digits = 1
+better = "lower"
+change = { abs = 100.0 }
+
+[[metric]]
+key = "timing_predict.*.*.*.*.*.worst_abs_ps"
+stage = "synth"
+label = "prediction: worst shift of the required time"
+unit = "ps"
+digits = 1
+better = "lower"
+change = { abs = 250.0 }
+
 [[metric]]
 key = "cts_report.attribution"
 ignore = true

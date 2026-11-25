@@ -84,6 +84,9 @@ pub struct PinTimes {
     pub arrival: [f64; 2],
     /// The late slack of the pin in ps (the worse edge), infinity when unconstrained.
     pub slack: f64,
+    /// The earliest late required time of the pin over its tags and edges in ps, infinity when
+    /// unconstrained (the scalar the timing provider reads).
+    pub required: f64,
 }
 
 /// One timer's answer.
@@ -123,6 +126,21 @@ fn late_arrival(t: &mut Timer, v: VertexId) -> Result<[f64; 2], Diagnostic> {
             for (b, &x) in best.iter_mut().zip(&a[El::Late.idx()]) {
                 if x.is_finite() && (b.is_nan() || x > *b) {
                     *b = x;
+                }
+            }
+        }
+    }
+    Ok(best)
+}
+
+fn late_required(t: &mut Timer, v: VertexId) -> Result<f64, Diagnostic> {
+    let mut best = f64::INFINITY;
+    for i in 0..t.scenarios().len() {
+        let sc = Scenario(u16::try_from(i).unwrap_or(u16::MAX));
+        for (_, a) in t.required(v, sc)? {
+            for &x in &a[El::Late.idx()] {
+                if x.is_finite() && x < best {
+                    best = x;
                 }
             }
         }
@@ -247,6 +265,7 @@ fn read_timer(t: &mut Timer, libs: &sc_db::LibSet) -> Result<Reading, Diagnostic
             r.pins.push(PinTimes {
                 arrival: late_arrival(t, v)?,
                 slack: slack.get(v.0 as usize).copied().unwrap_or(f64::INFINITY),
+                required: late_required(t, v)?,
             });
         }
     }

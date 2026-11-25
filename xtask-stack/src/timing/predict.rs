@@ -26,7 +26,9 @@ use anyhow::{Context, Result, bail};
 use sc_app::predict::{Candidate, Placement, Reading, read_many};
 use serde::{Deserialize, Serialize};
 
-use super::predict_match::{Axis, Matching, Measures, by_class, match_sides, measures};
+use super::predict_match::{
+    Axis, Matching, Measures, by_class, drift, match_sides, measures, shift_summary,
+};
 
 /// The suite folder of the records under `bench/results/`.
 pub(crate) const SUITE: &str = "timing-predict";
@@ -155,6 +157,8 @@ pub(crate) struct Mode {
 pub(crate) struct Run {
     /// The checkpoint of the prediction's step.
     pub pred: PathBuf,
+    /// The checkpoint of the step before the timing remap, when the run kept it.
+    pub uniquify: Option<PathBuf>,
     /// The checkpoint of the last step that finished.
     pub reference: PathBuf,
     /// The step of the reference.
@@ -218,6 +222,7 @@ pub(crate) fn find_run(logs: &Path, variant: &str, ps: u64) -> Result<Run> {
         for step in steps {
             if let Some(reference) = checkpoint_in(&run, &step) {
                 return Ok(Run {
+                    uniquify: checkpoint_in(&run, "uniquify"),
                     pred,
                     reference,
                     reference_step: step,
@@ -363,6 +368,40 @@ pub(crate) struct DesignRecord {
     pub candidates: BTreeMap<String, CandidateRecord>,
     /// The models that failed, with the reason.
     pub failed: BTreeMap<String, String>,
+    /// The drift of the required time of the sinks between the checkpoints of `uniquify` and
+    /// `remap`, by model id (the models that read no wire).
+    pub drift: BTreeMap<String, DriftRecord>,
+}
+
+/// The shifts of a group of pins, in ps.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub(crate) struct ShiftStat {
+    pub n: usize,
+    pub median_ps: Option<f64>,
+    pub p95_abs_ps: Option<f64>,
+    pub worst_abs_ps: Option<f64>,
+}
+
+impl ShiftStat {
+    fn of(v: &[f64]) -> ShiftStat {
+        let (n, median_ps, p95_abs_ps, worst_abs_ps) = shift_summary(v);
+        ShiftStat {
+            n,
+            median_ps,
+            p95_abs_ps,
+            worst_abs_ps,
+        }
+    }
+}
+
+/// The change of the required time of the sink pins that the checkpoints of `uniquify` and
+/// `remap` share: every pin, the pins with nothing changed downstream, and the pins that read
+/// nothing that changed (the control: their shift must be 0).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub(crate) struct DriftRecord {
+    pub all: ShiftStat,
+    pub downstream_unchanged: ShiftStat,
+    pub nothing_changed: ShiftStat,
 }
 
 /// The record of a run (`--record`).
@@ -543,6 +582,26 @@ pub(crate) fn render(d: &DesignRecord) -> String {
     for (id, why) in &d.failed {
         let _ = writeln!(s, "  {id:<34} FAILED: {why}");
     }
+    for (id, r) in &d.drift {
+        let _ = writeln!(
+            s,
+            "  required-time drift uniquify to remap, {id}: median / p95 / worst |shift| in ps (pins)"
+        );
+        for (what, g) in [
+            ("all shared sinks", &r.all),
+            ("nothing downstream changed", &r.downstream_unchanged),
+            ("nothing the pin reads changed", &r.nothing_changed),
+        ] {
+            let _ = writeln!(
+                s,
+                "    {what:<30} {} / {} / {} ({})",
+                opt(g.median_ps, 1),
+                opt(g.p95_abs_ps, 1),
+                opt(g.worst_abs_ps, 1),
+                g.n
+            );
+        }
+    }
     for (title, pick) in [
         ("depth", true),
         ("fanout", false),
@@ -589,6 +648,24 @@ pub(crate) fn keys(r: &Record) -> Vec<(String, f64)> {
                 for (bin, v) in m {
                     put(&format!("{kind}_{bin}"), "ratio_median", v.ratio_median);
                     put(&format!("{kind}_{bin}"), "norm_error_p95", v.norm_error_p95);
+                }
+            }
+        }
+        for (id, r) in &d.drift {
+            let base = format!("timing_predict.{}.{id}", d.design.replace('.', "_"));
+            for (class, g) in [
+                ("drift_all", &r.all),
+                ("drift_downstream_unchanged", &r.downstream_unchanged),
+                ("drift_nothing_changed", &r.nothing_changed),
+            ] {
+                for (measure, v) in [
+                    ("median_ps", g.median_ps),
+                    ("p95_abs_ps", g.p95_abs_ps),
+                    ("worst_abs_ps", g.worst_abs_ps),
+                ] {
+                    if let Some(v) = v.filter(|v| v.is_finite()) {
+                        out.push((format!("{base}.{class}.{measure}"), v));
+                    }
                 }
             }
         }
@@ -661,7 +738,9 @@ pub(crate) fn run(root: &Path, mode: &Mode) -> Result<()> {
             reference_cost: ref_cost,
             candidates: BTreeMap::new(),
             failed: BTreeMap::new(),
+            drift: BTreeMap::new(),
         };
+        let mut preds: BTreeMap<String, Reading> = BTreeMap::new();
         for m in &MODELS {
             let id = m.id();
             match read_one(&run.pred, &run.sets, &m.candidate(), mode.threads) {
@@ -677,11 +756,35 @@ pub(crate) fn run(root: &Path, mode: &Mode) -> Result<()> {
                     rec.only_ref_drivers = unmatched(&matching.only_ref_drivers);
                     rec.only_endpoints = unmatched(&matching.only_endpoints);
                     rec.candidates
-                        .insert(id, candidate_record(&matching, cost));
+                        .insert(id.clone(), candidate_record(&matching, cost));
+                    preds.insert(id, pred);
                 }
                 Err(e) => {
                     println!("{design}: {id} failed: {e:#}");
                     rec.failed.insert(id, format!("{e:#}"));
+                }
+            }
+        }
+        if let Some(uniq) = &run.uniquify {
+            // The drift of the required time, with the models that need no placement.
+            for m in MODELS.iter().filter(|m| m.placement == Placement::None) {
+                let id = m.id();
+                let Some(after) = preds.get(&id) else { continue };
+                match read_one(uniq, &run.sets, &m.candidate(), mode.threads) {
+                    Ok((before, _)) => {
+                        let d = drift(&before, after);
+                        rec.drift.insert(
+                            id,
+                            DriftRecord {
+                                all: ShiftStat::of(&d.all),
+                                downstream_unchanged: ShiftStat::of(&d.downstream_unchanged),
+                                nothing_changed: ShiftStat::of(&d.nothing_changed),
+                            },
+                        );
+                    }
+                    Err(e) => {
+                        rec.failed.insert(format!("{id}.drift"), format!("{e:#}"));
+                    }
                 }
             }
         }
@@ -873,6 +976,13 @@ mod tests {
                 reference_cost: Cost::default(),
                 candidates: BTreeMap::from([("nldm.none.none".to_owned(), c)]),
                 failed: BTreeMap::new(),
+                drift: BTreeMap::from([(
+                    "nldm.none.none".to_owned(),
+                    DriftRecord {
+                        all: ShiftStat { n: 3, median_ps: Some(1.5), p95_abs_ps: Some(9.0), worst_abs_ps: Some(9.5) },
+                        ..DriftRecord::default()
+                    },
+                )]),
             }],
         }
     }

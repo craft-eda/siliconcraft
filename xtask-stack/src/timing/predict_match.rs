@@ -546,6 +546,127 @@ pub fn by_class(m: &Matching, axis: Axis) -> Vec<(&'static str, Measures)> {
         .collect()
 }
 
+/// The change of the required time of the sink pins that two readings of one netlist share (the
+/// same pin name), by what changed around the pin.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Drift {
+    /// Shifts (after minus before, ps) of every shared sink pin with a finite required time.
+    pub all: Vec<f64>,
+    /// The pins whose instance and everything downstream of it is unchanged: the same driver
+    /// cell and the same sinks on every net of the cone. Their required time can move only
+    /// through the slew and load that reach them from upstream.
+    pub downstream_unchanged: Vec<f64>,
+    /// Of those, the pins whose own net is unchanged and whose arrival did not move: nothing
+    /// that the pin reads changed, so a shift here is a fault of the measurement.
+    pub nothing_changed: Vec<f64>,
+}
+
+/// Whether net `n` of `after` and everything downstream of it is as it was.
+fn cone_ok(
+    n: usize,
+    g: &Graph<'_>,
+    same: &[bool],
+    outs: &HashMap<&str, Vec<usize>>,
+    cone: &mut Vec<Option<bool>>,
+    guard: usize,
+) -> bool {
+    if let Some(x) = cone[n] {
+        return x;
+    }
+    if guard > same.len() {
+        return false;
+    }
+    let ok = same[n]
+        && g.r.nets[n].sinks.iter().all(|s| {
+            outs.get(instance(s)).is_none_or(|o| {
+                o.iter()
+                    .all(|&m| m == n || cone_ok(m, g, same, outs, cone, guard + 1))
+            })
+        });
+    cone[n] = Some(ok);
+    ok
+}
+
+/// The index of each sink pin in `Reading::pins`.
+fn sink_index(r: &Reading) -> HashMap<&str, usize> {
+    let mut m = HashMap::new();
+    let mut at = 0;
+    for n in &r.nets {
+        for (k, s) in n.sinks.iter().enumerate() {
+            m.insert(s.as_str(), at + 1 + k);
+        }
+        at += n.sinks.len() + 1;
+    }
+    m
+}
+
+/// Compares the required times of the readings `before` and `after`.
+#[must_use]
+pub fn drift(before: &Reading, after: &Reading) -> Drift {
+    let ga = Graph::new(after);
+    let nb: HashMap<&str, usize> = before
+        .nets
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.driver.as_str(), i))
+        .collect();
+    // A net of `after` is unchanged when `before` has the same driver cell and sink list.
+    let same: Vec<bool> = after
+        .nets
+        .iter()
+        .map(|n| {
+            nb.get(n.driver.as_str()).is_some_and(|&i| {
+                let b = &before.nets[i];
+                b.cell == n.cell && b.sinks == n.sinks
+            })
+        })
+        .collect();
+    let mut outs: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, n) in after.nets.iter().enumerate() {
+        outs.entry(instance(&n.driver)).or_default().push(i);
+    }
+    let mut cone: Vec<Option<bool>> = vec![None; after.nets.len()];
+    let (pb, pa) = (sink_index(before), sink_index(after));
+    let moved = |x: &[f64; 2], y: &[f64; 2]| {
+        x.iter()
+            .zip(y)
+            .any(|(a, b)| (a - b).abs() >= 1e-6 && !(a.is_nan() && b.is_nan()))
+    };
+    let mut out = Drift::default();
+    for (ni, n) in after.nets.iter().enumerate() {
+        for s in &n.sinks {
+            let (Some(&ib), Some(&ia)) = (pb.get(s.as_str()), pa.get(s.as_str())) else {
+                continue;
+            };
+            let (rb, ra) = (before.pins[ib].required, after.pins[ia].required);
+            if !(rb.is_finite() && ra.is_finite()) {
+                continue;
+            }
+            let d = ra - rb;
+            out.all.push(d);
+            let down = outs.get(instance(s)).is_none_or(|o| {
+                o.iter()
+                    .all(|&m| cone_ok(m, &ga, &same, &outs, &mut cone, 0))
+            });
+            if down {
+                out.downstream_unchanged.push(d);
+                if same[ni] && !moved(&before.pins[ib].arrival, &after.pins[ia].arrival) {
+                    out.nothing_changed.push(d);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The length, the median, the 95th percentile of the absolute value and the largest absolute
+/// value of a list of shifts.
+#[must_use]
+pub fn shift_summary(v: &[f64]) -> (usize, Option<f64>, Option<f64>, Option<f64>) {
+    let abs: Vec<f64> = v.iter().map(|x| x.abs()).collect();
+    (v.len(), median(v), quantile(&abs, 0.95), quantile(&abs, 1.0))
+}
+
 #[cfg(test)]
 mod tests {
     use sc_app::predict::{NetStruct, PinTimes};
@@ -573,6 +694,7 @@ mod tests {
             .map(|&a| PinTimes {
                 arrival: [a, a],
                 slack: -a,
+                required: 0.0,
             })
             .collect();
         Reading {
@@ -800,5 +922,55 @@ mod tests {
         assert_eq!(bin(Axis::Fanout, 64), "64+");
         assert_eq!(family("sky130_fd_sc_hd__nand2_4"), "sky130_fd_sc_hd__nand2");
         assert_eq!(family("sky130_fd_sc_hd__tapvpwrvgnd"), "sky130_fd_sc_hd__tapvpwrvgnd");
+    }
+
+    #[test]
+    fn required_time_drift_is_split_by_what_changed_downstream() {
+        // Two branches from one flop: f -> g -> h -> q, and f -> k -> r. After the edit h is
+        // another cell; k and r are as before.
+        let mk = |h_cell: &str| {
+            let mut nets = vec![
+                net("f/Q", DriverKind::Sequential, &["g/A", "k/A"]),
+                net("g/Y", DriverKind::Logic, &["h/A"]),
+                net("h/Y", DriverKind::Logic, &["q/D"]),
+                net("k/Y", DriverKind::Logic, &["r/D"]),
+            ];
+            nets[2].cell = h_cell.to_owned();
+            nets
+        };
+        let pins = |req: [f64; 9]| -> Vec<PinTimes> {
+            req.iter()
+                .map(|&r| PinTimes {
+                    arrival: [1.0, 1.0],
+                    slack: 0.0,
+                    required: r,
+                })
+                .collect()
+        };
+        // Pin order: f/Q g/A k/A | g/Y h/A | h/Y q/D | k/Y r/D.
+        let before = Reading {
+            nets: mk("sky130_fd_sc_hd__nand2_1"),
+            pins: pins([0.0, 100.0, 50.0, 0.0, 90.0, 0.0, 80.0, 0.0, 40.0]),
+            ..Reading::default()
+        };
+        let after = Reading {
+            nets: mk("sky130_fd_sc_hd__nand2_2"),
+            pins: pins([0.0, 110.0, 50.5, 0.0, 99.0, 0.0, 80.0, 0.0, 40.5]),
+            ..Reading::default()
+        };
+        let d = drift(&before, &after);
+        let sorted = |v: &[f64]| {
+            let mut v = v.to_vec();
+            v.sort_by(f64::total_cmp);
+            v
+        };
+        // Shared sinks: g/A +10, k/A +0.5, h/A +9, q/D 0, r/D +0.5.
+        assert_eq!(sorted(&d.all), vec![0.0, 0.5, 0.5, 9.0, 10.0]);
+        // g/A and h/A are above the edit of h; k/A, q/D and r/D have an unchanged cone.
+        assert_eq!(sorted(&d.downstream_unchanged), vec![0.0, 0.5, 0.5]);
+        // q/D sits on the net the edit changed; k/A and r/D read nothing that changed.
+        assert_eq!(sorted(&d.nothing_changed), vec![0.5, 0.5]);
+        let (n, med, p95, worst) = shift_summary(&d.all);
+        assert_eq!((n, med, p95, worst), (5, Some(0.5), Some(10.0), Some(10.0)));
     }
 }
