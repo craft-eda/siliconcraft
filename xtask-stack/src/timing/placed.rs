@@ -398,24 +398,38 @@ pub(crate) fn render_regions(
     out
 }
 
-/// The `datapath.output.json` of the run of `dir`, found within three levels.
-fn find_datapath(dir: &Path) -> Option<std::path::PathBuf> {
-    fn go(d: &Path, depth: u32) -> Option<std::path::PathBuf> {
-        for e in std::fs::read_dir(d).ok()?.filter_map(Result::ok) {
-            let p = e.path();
-            if p.file_name().is_some_and(|n| n == "datapath.output.json") {
-                return Some(p);
-            }
-            if depth > 0
-                && p.is_dir()
-                && let Some(f) = go(&p, depth - 1)
-            {
-                return Some(f);
-            }
-        }
-        None
+/// The output of `synth.datapath` of the run in `dir` (`<sweep>/<variant>/front-at-<ps>`): the
+/// `outputs.datapath` of the row of the sweep file that `bench corpus pnr` wrote
+/// (`target/bench/corpus/pulp/<target>/<sweep>.json`, the same stamp and target as the sweep
+/// folder), else a `datapath.output.json` in the run folder.
+fn find_datapath(root: &Path, dir: &Path) -> Option<String> {
+    if let Ok(t) = std::fs::read_to_string(dir.join("datapath.output.json")) {
+        return Some(t);
     }
-    go(dir, 3).or_else(|| dir.parent().and_then(|p| go(p, 1)))
+    let variant = dir.parent()?.file_name()?.to_str()?;
+    let sweep = dir.parent()?.parent()?.file_name()?.to_str()?;
+    let target = sweep.split_once('-')?.1;
+    let ps: f64 = dir
+        .file_name()?
+        .to_str()?
+        .strip_prefix("front-at-")?
+        .parse()
+        .ok()?;
+    let file = root
+        .join("target/bench/corpus/pulp")
+        .join(target)
+        .join(format!("{sweep}.json"));
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
+    let rows = v.get("rows")?.as_array()?;
+    let row = rows.iter().find(|r| {
+        r.get("design_id")
+            .and_then(|x| x.as_str())
+            .is_some_and(|id| id.rsplit('/').next() == Some(variant))
+            && r.get("clock_period_ps")
+                .and_then(serde_json::Value::as_f64)
+                .is_none_or(|p| (p - ps).abs() < 0.5)
+    })?;
+    Some(row.get("outputs")?.get("datapath")?.to_string())
 }
 
 /// `--regions`: the datapath regions of the final netlist of the run in `dir`, timed on the
@@ -423,7 +437,7 @@ fn find_datapath(dir: &Path) -> Option<std::path::PathBuf> {
 ///
 /// # Errors
 /// A file of the run is missing or the timer fails.
-pub(crate) fn run_regions(dir: &Path) -> Result<()> {
+pub(crate) fn run_regions(root: &Path, dir: &Path) -> Result<()> {
     let dir = std::fs::canonicalize(dir).with_context(|| dir.display().to_string())?;
     let sets = timer_sets(
         &std::fs::read_to_string(dir.join("sets.txt"))
@@ -437,11 +451,11 @@ pub(crate) fn run_regions(dir: &Path) -> Result<()> {
     let scratch = tempfile::tempdir()?;
     let rows = sc_app::regions::read(&ckpt, scratch.path(), &sets)
         .map_err(|d| anyhow::anyhow!("{}: {}", d.code().as_str(), d.message))?;
-    let est = match find_datapath(&dir) {
-        Some(f) => parse_estimates(&std::fs::read_to_string(&f)?)?,
+    let est = match find_datapath(root, &dir) {
+        Some(text) => parse_estimates(&text)?,
         None => {
             eprintln!(
-                "note: no datapath.output.json near {}; no estimate columns",
+                "note: no output of synth.datapath for {}; no estimate columns",
                 dir.display()
             );
             BTreeMap::new()
@@ -601,6 +615,44 @@ mod tests {
         assert_eq!(lines[2][2..5], ["skipped", "operands", "-"]);
         assert_eq!(lines[2][8], "-");
         assert!(parse_estimates("{}").is_err());
+    }
+
+    #[test]
+    fn the_estimate_is_found_in_the_row_of_the_sweep_file_of_the_run() {
+        let root = tempfile::tempdir().unwrap();
+        let sweep = "20260101T000000Z-sc-frontat-sky130";
+        let run = root
+            .path()
+            .join("out/corpus/pulp")
+            .join(sweep)
+            .join("v.1/front-at-8000");
+        std::fs::create_dir_all(&run).unwrap();
+        let dir = root
+            .path()
+            .join("target/bench/corpus/pulp/sc-frontat-sky130");
+        std::fs::create_dir_all(&dir).unwrap();
+        let row = |ps: u32, marker: &str| {
+            format!(
+                r#"{{"design_id":"pulp/v.1","clock_period_ps":{ps},"outputs":{{"datapath":{{"report":[],"m":"{marker}"}}}}}}"#
+            )
+        };
+        std::fs::write(
+            dir.join(format!("{sweep}.json")),
+            format!(
+                r#"{{"rows":[{},{}]}}"#,
+                row(9000, "other"),
+                row(8000, "this")
+            ),
+        )
+        .unwrap();
+        let got = find_datapath(root.path(), &run).unwrap();
+        assert!(got.contains(r#""m":"this""#), "{got}");
+        assert!(find_datapath(root.path(), &run.with_file_name("front-at-7000")).is_none());
+        std::fs::write(run.join("datapath.output.json"), r#"{"report":[]}"#).unwrap();
+        assert_eq!(
+            find_datapath(root.path(), &run).unwrap(),
+            r#"{"report":[]}"#
+        );
     }
 
     #[test]

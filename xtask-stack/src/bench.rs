@@ -707,7 +707,7 @@ pub enum Suite {
         /// judge comparison: per region (the `dp_region` tags of the instances) its cells,
         /// area, the worst and best slack of its result nets and the arrival spread at its
         /// operands, timed on the placed Steiner wires, next to the estimate and the skip
-        /// reason of `synth.datapath` (`datapath.output.json` of the run). No judge is run.
+        /// reason of `synth.datapath` (the row of the sweep file). No judge is run.
         #[arg(long, requires = "placed")]
         regions: bool,
         /// With `--predict`: the folder of an earlier `--front-at` sweep (`out/corpus/pulp/
@@ -1812,7 +1812,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
         } => {
             if let Some(dir) = placed {
                 if *regions {
-                    return crate::timing::placed_regions(dir);
+                    return crate::timing::placed_regions(root, dir);
                 }
                 return crate::timing::placed_run(root, dir, *bound);
             }
