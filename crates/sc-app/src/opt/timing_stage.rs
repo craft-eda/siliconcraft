@@ -597,14 +597,14 @@ impl Cells for StageCells<'_> {
         &self,
         stage: &Stage,
         to: LibCellId,
-        d_slew_now: f64,
-        d_slew_new: f64,
+        before_ps: f64,
+        after_ps: f64,
     ) -> Option<f64> {
         let st = self.extra.setup.as_ref()?;
         let t = self.rd.tr.timer();
         let sc = sc_timing::Scenario(0);
-        let now = t.setup_ps(sc, stage.cell, st.d_pin, d_slew_now, st.clk_slew_ps)?;
-        let new = t.setup_ps(sc, to, st.d_pin, d_slew_new, st.clk_slew_ps)?;
+        let now = t.setup_ps(sc, stage.cell, st.d_pin, before_ps, st.clk_slew_ps)?;
+        let new = t.setup_ps(sc, to, st.d_pin, after_ps, st.clk_slew_ps)?;
         Some(now - new)
     }
 
