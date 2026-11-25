@@ -688,6 +688,15 @@ pub enum Suite {
         /// `bench/results/timing-predict/`. Needs `nix develop .#ref`.
         #[arg(long, conflicts_with_all = ["stages", "power", "simulate", "rtl_trace", "set", "corners", "parasitics"])]
         predict: bool,
+        /// The timer of `sc` against the judge on the final netlist of one `bench corpus pnr
+        /// --front-at` run (`src/timing/placed.rs`): `DIR` is its folder
+        /// (`<sweep>/<variant>/front-at-<ps>`). The checkpoint of `front_grt` is read by
+        /// `timing.report` (`correlate`, Steiner wires, the kit RC of the run) and `OpenROAD`
+        /// times `front.def` as the front judge does; prints the worst slack of both, the offset
+        /// of every endpoint and of the 20 worst of each side, and the rank correlation near the
+        /// critical range. Needs `nix develop .#ref`.
+        #[arg(long, value_name = "DIR", conflicts_with_all = ["stages", "power", "simulate", "rtl_trace", "set", "corners", "parasitics", "predict", "designs"])]
+        placed: Option<PathBuf>,
         /// With `--predict`: the folder of an earlier `--front-at` sweep (`out/corpus/pulp/
         /// <stamp>-sc-frontat-sky130`) whose runs kept `uniquify` and `remap`.
         #[arg(long, requires = "predict", value_name = "DIR")]
@@ -1780,11 +1789,15 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             stages,
             record,
             predict,
+            placed,
             sweep,
             threads,
             print_limits,
             clock_tree,
         } => {
+            if let Some(dir) = placed {
+                return crate::timing::placed_run(root, dir);
+            }
             if *predict {
                 return crate::timing::predict_run(
                     root,
