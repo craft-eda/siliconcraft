@@ -121,7 +121,7 @@ cargo xtask docs serve
 
 ## Scheduled benchmark runs
 
-The workflow `bench-nightly.yml` runs the PULP corpus benchmark on a Compute Engine spot VM when an input changed; a systemd timer on the NAS starts it every day at 07:17 UTC (`gh workflow run`, with a login that may dispatch workflows of this repository); `bench-merge.yml` merges the pull request with the results. The design is on the [Scheduled benchmark runs](/design/platform/scheduled-benchmarks/) page. The jobs other than `bench` run on the runner scale set `home`, which needs nix. The owner sets it up once, by hand, in this order.
+The workflow `bench-nightly.yml` runs the PULP corpus benchmark on a Compute Engine spot VM when an input changed; a systemd timer on the NAS starts it every day at 07:17 UTC (`gh workflow run`, with a login that may dispatch workflows of this repository); `bench-merge.yml` merges the pull request with the results. The design is on the [Scheduled benchmark runs](/design/platform/scheduled-benchmarks/) page. The jobs other than `bench` run on the runner scale set `home`, which needs nix. Both `plan` and `bench` start with `cargo xtask target-name`: their target folders (`CARGO_TARGET_DIR` of the scale set, the cache disk of the VM) are outside the checkout and keep builds from earlier runs, so the step names the checkout in the folder when it names no tree, and the target claim accepts it. The checkout path must be the same in every run that shares a folder; a folder that names another tree stays refused. The owner sets it up once, by hand, in this order.
 
 ### GitHub App
 

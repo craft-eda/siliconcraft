@@ -172,6 +172,42 @@ pub fn name_unclaimed(target: &Path, root: &Path) -> Result<Option<String>> {
     }
 }
 
+/// What `cargo xtask target-name` does: names the tree at `root` in its own target folder
+/// ([`target_dir`]) when the folder names no tree ([`name_unclaimed`]), and returns the line to
+/// print. A folder that names another tree is left as it is and the line says so; the claim of
+/// the next command then refuses it, as it always does.
+///
+/// A folder inside `root` needs no name (the claim rewrites it) and is left alone.
+///
+/// # Errors
+/// As [`name_unclaimed`].
+pub fn name_own(root: &Path) -> Result<String> {
+    name_in(&target_dir(root), root)
+}
+
+fn name_in(target: &Path, root: &Path) -> Result<String> {
+    let ours = resolved(root);
+    if resolved(target).starts_with(&ours) {
+        return Ok(format!(
+            "target-name: {} is inside the checkout, nothing to name",
+            target.display()
+        ));
+    }
+    Ok(match name_unclaimed(target, root)? {
+        Some(named) if named != ours.display().to_string() => format!(
+            "target-name: warning: {} names the source tree {named}, not {}: the claim of the \
+             next command will refuse it; use a target folder of this tree",
+            target.display(),
+            ours.display()
+        ),
+        _ => format!(
+            "target-name: {} names the checkout {}",
+            target.display(),
+            ours.display()
+        ),
+    })
+}
+
 /// `path` with its longest existing ancestor canonicalised and the rest appended: the path
 /// that `canonicalize` gives once the missing folders exist, if none of them is a link.
 #[must_use]
@@ -367,5 +403,43 @@ mod tests {
             refused.contains(&two.canonicalize().unwrap().display().to_string()),
             "{refused}"
         );
+    }
+
+    /// The GitHub jobs that run with a persistent `CARGO_TARGET_DIR` outside the checkout (the
+    /// `home` scale set, the cache disk of the benchmark VM) name their checkout before the
+    /// first build, so the folder that holds an old build and names no tree is accepted.
+    /// Mutation: leaving out `name_unclaimed` leaves the claim refused.
+    #[test]
+    fn target_name_names_an_unnamed_folder_with_a_build_and_keeps_a_named_one() {
+        let t = tempfile::tempdir().unwrap();
+        let checkout = t.path().join("work/repo");
+        let other = t.path().join("work/other");
+        let folder = t.path().join("cache/target");
+        std::fs::create_dir_all(&checkout).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::create_dir_all(folder.join("release/.fingerprint/sc-core-0123456789abcdef"))
+            .unwrap();
+        claim(&checkout, &folder, &members()).unwrap_err();
+        let said = name_in(&folder, &checkout).unwrap();
+        assert!(said.contains("names the checkout"), "{said}");
+        claim(&checkout, &folder, &members()).unwrap();
+        let said = name_in(&folder, &other).unwrap();
+        assert!(
+            said.contains("warning") && said.contains("names the source tree"),
+            "{said}"
+        );
+        let kept = std::fs::read_to_string(folder.join(TARGET_OWNER)).unwrap();
+        assert_eq!(
+            kept.trim_end(),
+            checkout.canonicalize().unwrap().display().to_string()
+        );
+    }
+
+    #[test]
+    fn target_name_leaves_a_folder_inside_the_checkout_alone() {
+        let t = tempfile::tempdir().unwrap();
+        let said = name_in(&t.path().join("target"), t.path()).unwrap();
+        assert!(said.contains("inside the checkout"), "{said}");
+        assert!(!t.path().join("target").join(TARGET_OWNER).exists());
     }
 }

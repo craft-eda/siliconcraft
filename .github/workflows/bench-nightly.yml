@@ -68,6 +68,8 @@ jobs:
         with:
           # `stale` diffs against the commit of each recorded result.
           fetch-depth: 0
+      # The target folder of the scale set outlives the runner: name this checkout in it first.
+      - run: nix develop -c cargo xtask target-name
       - id: stale
         run: nix develop -c cargo xtask bench corpus stale ${FORCE:+--force}
       - id: app
@@ -128,6 +130,8 @@ jobs:
           # The run lasts longer than an App token (one hour), so the checkout keeps no
           # credentials; the last step sets them with a fresh token.
           persist-credentials: false
+      # The target folder is on the cache disk of the VM: name this checkout in it first.
+      - run: nix develop -c cargo xtask target-name
       - run: nix develop -c cargo xtask cache --gcroots --synth
       - name: Elaborate
         if: needs.plan.outputs.elaborate == 'true'
