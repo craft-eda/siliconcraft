@@ -1817,7 +1817,11 @@ END SCANCHAINS
         assert_eq!(text.replace(" + USE CLOCK ;", " ;"), plain);
         let e = go(&[NetId::new(d.nets.len())]).unwrap_err();
         assert_eq!(e.code(), DEF0224);
-        assert!(e.message.contains("is not a live signal net"), "{}", e.message);
+        assert!(
+            e.message.contains("is not a live signal net"),
+            "{}",
+            e.message
+        );
     }
 
     #[test]
