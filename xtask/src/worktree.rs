@@ -153,6 +153,11 @@ pub fn create(cwd: &Path, json: &str) -> Result<PathBuf> {
         if let Err(e) = clone_target(&path, donor.as_deref(), &reflink) {
             eprintln!("worktree: target clone failed ({e:#}), the build starts from scratch");
         }
+        if let Some(donor) = &donor
+            && let Some(warning) = stale_donor(&repo, donor, now_unix(), &last_refresh_error)
+        {
+            eprintln!("worktree: warning: {warning}");
+        }
         Ok(())
     };
     if let Err(e) = finish() {
@@ -231,6 +236,140 @@ pub fn donor_of(dir: &Path) -> Result<Option<PathBuf>> {
         .context("cannot start git")?;
     let value = String::from_utf8_lossy(&out.stdout).trim().to_owned();
     Ok((out.status.success() && !value.is_empty()).then(|| PathBuf::from(value)))
+}
+
+/// A donor whose build is more than this many seconds behind `origin/main` (committer times)
+/// makes `create` warn.
+pub const STALE_SECONDS: i64 = 24 * 3600;
+
+/// The seconds since the Unix epoch. Only the age in the warning reads it.
+#[allow(clippy::disallowed_methods)]
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// The committer time of `rev` in the repository at `dir`.
+fn commit_time(dir: &Path, rev: &str) -> Option<i64> {
+    git(dir, &["log", "-1", "--format=%ct", rev, "--"])
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// `seconds` as whole hours below two days, else as whole days.
+fn span(seconds: i64) -> String {
+    let hours = seconds.max(0) / 3600;
+    if hours < 48 {
+        format!("{hours} h")
+    } else {
+        format!("{} days", hours / 24)
+    }
+}
+
+/// The warning for a donor whose build is more than [`STALE_SECONDS`] behind `origin/main` of
+/// `repo`, or `None`. It names the built commit (`target/.donor-built`; the donor `HEAD` when
+/// no build finished), the age of the build, how far it is behind, and the last refresh error
+/// that `last_error` reports. `now` is the Unix time. A commit time that git cannot give means
+/// no warning: the clone has already said what it could not do.
+pub fn stale_donor(
+    repo: &Path,
+    donor: &Path,
+    now: i64,
+    last_error: &dyn Fn() -> Option<String>,
+) -> Option<String> {
+    let marker = donor.join("target").join(crate::donor::BUILT_MARKER);
+    let built = fs::read_to_string(&marker)
+        .ok()
+        .map(|m| m.trim().to_owned())
+        .filter(|m| !m.is_empty());
+    let commit = match &built {
+        Some(c) => c.clone(),
+        None => git(donor, &["rev-parse", "HEAD"]).ok()?.trim().to_owned(),
+    };
+    let main = commit_time(repo, "origin/main")?;
+    let behind = main - commit_time(donor, &commit)?;
+    if behind <= STALE_SECONDS {
+        return None;
+    }
+    let short: String = commit.chars().take(10).collect();
+    let what = if built.is_some() {
+        let age = fs::metadata(&marker)
+            .ok()
+            .map(|m| FileTime::from_last_modification_time(&m).unix_seconds());
+        match age {
+            Some(t) => format!("it built {short} {} ago", span(now - t)),
+            None => format!("it built {short}"),
+        }
+    } else {
+        format!("it has no finished build (HEAD {short})")
+    };
+    let commits = git(
+        repo,
+        &["rev-list", "--count", &format!("{commit}..origin/main")],
+    )
+    .ok()
+    .map_or_else(String::new, |n| format!("{} commits and ", n.trim()));
+    let error = last_error().unwrap_or_else(|| "none recorded".to_owned());
+    Some(format!(
+        "the donor {} is stale: {what}, {commits}{} behind origin/main; last refresh error: \
+         {error}; new worktrees build the difference",
+        donor.display(),
+        span(behind)
+    ))
+}
+
+/// The last failed run of the refresh unit (`cargo xtask donor install`): its result, end
+/// time and last line of output, from systemd. `None` when it succeeded or systemd cannot say.
+fn last_refresh_error() -> Option<String> {
+    let unit = format!("{}.service", crate::donor::UNIT);
+    let out = |program: &str, args: &[&str]| -> Option<String> {
+        let o = Command::new(program)
+            .args(args)
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        o.status
+            .success()
+            .then(|| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+    };
+    let show = out(
+        "systemctl",
+        &[
+            "--user",
+            "show",
+            &unit,
+            "-p",
+            "Result",
+            "-p",
+            "ExecMainExitTimestamp",
+            "-p",
+            "LoadState",
+        ],
+    )?;
+    let field = |key: &str| {
+        show.lines()
+            .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
+            .unwrap_or("")
+            .to_owned()
+    };
+    if field("LoadState") != "loaded" || field("Result") == "success" {
+        return None;
+    }
+    let filter = format!("_SYSTEMD_USER_UNIT={unit}");
+    let line = out(
+        "journalctl",
+        &["--user", &filter, "-n", "1", "-o", "cat", "--no-pager"],
+    )
+    .filter(|l| !l.is_empty())
+    .unwrap_or_else(|| "no output".to_owned());
+    Some(format!(
+        "{unit} {} at {}: {line}",
+        field("Result"),
+        field("ExecMainExitTimestamp")
+    ))
 }
 
 /// What the clone did.
@@ -826,6 +965,104 @@ mod tests {
         clone_target(&w, Some(&d), &plain).expect("clone");
         assert_ne!(mtime(&w.join("a")), mtime(&d.join("a")));
         assert_eq!(mtime(&w.join("b")), mtime(&d.join("b")));
+    }
+
+    /// Commits `f` with the content `text` at the committer and author time `time`.
+    fn commit_at(dir: &Path, text: &str, time: i64) {
+        fs::write(dir.join("f"), text).expect("write");
+        vcs(dir, &["add", "f"]);
+        let stamp = format!("{time} +0000");
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "-m",
+                text,
+            ])
+            .env("GIT_COMMITTER_DATE", &stamp)
+            .env("GIT_AUTHOR_DATE", &stamp)
+            .output()
+            .expect("git");
+        assert!(out.status.success(), "{out:?}");
+    }
+
+    /// A repository whose `origin/main` is three days ahead of the donor's build warns with the
+    /// built commit, the age of the build, the distance and the refresh error; a donor built
+    /// at `origin/main` or one day behind does not warn, and a donor with no finished build
+    /// names its `HEAD`. Mutations: comparing with `>=` 0 instead of the limit fails the
+    /// one-day case; dropping the error text fails the first check.
+    #[test]
+    fn a_donor_days_behind_origin_main_is_named_with_its_age_and_error() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let origin = tmp.path().join("origin");
+        fs::create_dir_all(&origin).expect("mkdir");
+        vcs(&origin, &["init", "-q", "-b", "main"]);
+        let now = 2_000_000_000;
+        let day = 24 * 3600;
+        commit_at(&origin, "old", now - 4 * day);
+        let old = git(&origin, &["rev-parse", "HEAD"])
+            .expect("rev")
+            .trim()
+            .to_owned();
+        commit_at(&origin, "near", now - 2 * day);
+        let near = git(&origin, &["rev-parse", "HEAD"])
+            .expect("rev")
+            .trim()
+            .to_owned();
+        commit_at(&origin, "new", now - day);
+        let new = git(&origin, &["rev-parse", "HEAD"])
+            .expect("rev")
+            .trim()
+            .to_owned();
+        git(tmp.path(), &["clone", "-q", "origin", "repo"]).expect("clone");
+        git(tmp.path(), &["clone", "-q", "origin", "donor"]).expect("clone");
+        let (repo, donor) = (tmp.path().join("repo"), tmp.path().join("donor"));
+        let marker = donor.join("target").join(crate::donor::BUILT_MARKER);
+        fs::create_dir_all(marker.parent().expect("parent")).expect("mkdir");
+        let error = || Some("exit-code at then: env: 'nix': No such file or directory".to_owned());
+
+        fs::write(&marker, format!("{old}\n")).expect("write");
+        filetime::set_file_mtime(&marker, FileTime::from_unix_time(now - 4 * day, 0))
+            .expect("mtime");
+        let warning = stale_donor(&repo, &donor, now, &error).expect("stale");
+        assert!(
+            warning.contains(&format!("it built {} 4 days ago", &old[..10])),
+            "{warning}"
+        );
+        assert!(
+            warning.contains("2 commits and 3 days behind origin/main"),
+            "{warning}"
+        );
+        assert!(
+            warning.contains("env: 'nix': No such file or directory"),
+            "{warning}"
+        );
+        assert!(warning.contains(&donor.display().to_string()), "{warning}");
+
+        fs::write(&marker, format!("{near}\n")).expect("write");
+        assert_eq!(stale_donor(&repo, &donor, now, &error), None);
+        fs::write(&marker, format!("{new}\n")).expect("write");
+        assert_eq!(stale_donor(&repo, &donor, now, &error), None);
+
+        fs::remove_file(&marker).expect("rm");
+        git(&donor, &["checkout", "-q", "--detach", &old]).expect("checkout");
+        let warning = stale_donor(&repo, &donor, now, &|| None).expect("stale");
+        assert!(
+            warning.contains(&format!("no finished build (HEAD {})", &old[..10])),
+            "{warning}"
+        );
+        assert!(
+            warning.contains("last refresh error: none recorded"),
+            "{warning}"
+        );
     }
 
     #[test]

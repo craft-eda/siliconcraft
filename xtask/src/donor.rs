@@ -16,7 +16,12 @@ use crate::cmd;
 use crate::targetsize::{self, GIB};
 use crate::worktree::{self, Lock, REFRESH_LOCK, git};
 
-const UNIT: &str = "siliconcraft-donor";
+/// The systemd user unit of the refresh; `worktree create` reads its last result.
+pub const UNIT: &str = "siliconcraft-donor";
+/// The `PATH` of the unit. `nix` is in `/run/current-system/sw/bin` on NixOS, in the profiles
+/// elsewhere; `%h` is the home folder.
+const UNIT_PATH: &str = "%h/.nix-profile/bin:/nix/var/nix/profiles/default/bin:\
+                         /run/current-system/sw/bin:/usr/local/bin:/usr/bin:/bin";
 const MINUTES: u32 = 10;
 
 #[derive(Subcommand)]
@@ -57,7 +62,7 @@ fn donor() -> Result<PathBuf> {
 }
 
 /// The commit of the last green build, in `target/`.
-const BUILT_MARKER: &str = ".donor-built";
+pub const BUILT_MARKER: &str = ".donor-built";
 /// The seconds the fetch and the build may take.
 const FETCH_SECONDS: u64 = 20;
 const BUILD_SECONDS: u64 = 30 * 60;
@@ -325,8 +330,21 @@ fn tree_bytes(path: &Path) -> u64 {
     fs::read_dir(path).map_or(0, |d| d.flatten().map(|e| tree_bytes(&e.path())).sum())
 }
 
+/// The folder of the `PATH` value `path` (with `%h` as `home`) that holds `nix`, if any.
+fn nix_dir(path: &str, home: &Path) -> Option<PathBuf> {
+    path.split(':')
+        .map(|d| PathBuf::from(d.replace("%h", &home.display().to_string())))
+        .find(|d| d.join("nix").is_file())
+}
+
 fn install(donor: &Path) -> Result<()> {
     let home = PathBuf::from(std::env::var("HOME").context("HOME is not set")?);
+    // A unit that cannot start `nix` fails every ten minutes with exit 127 and the donor stays
+    // at its old commit; refuse to install it.
+    let Some(nix) = nix_dir(UNIT_PATH, &home) else {
+        bail!("no `nix` in the PATH of the unit ({UNIT_PATH}); the refresh could not start");
+    };
+    eprintln!("donor: the unit runs nix from {}", nix.display());
     let dir = home.join(".config/systemd/user");
     fs::create_dir_all(&dir)?;
     fs::write(dir.join(format!("{UNIT}.service")), service_file(donor))?;
@@ -350,7 +368,7 @@ Description=Refresh the donor worktree of siliconcraft
 [Service]
 Type=oneshot
 WorkingDirectory={}
-Environment=PATH=%h/.nix-profile/bin:/nix/var/nix/profiles/default/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PATH={UNIT_PATH}
 Environment=LANG=C.UTF-8
 ExecStart=/usr/bin/env nix develop -c cargo xtask donor refresh
 Nice=10
@@ -621,6 +639,23 @@ mod tests {
         assert!(Proc.held_paths().iter().any(|p| p == &cwd));
     }
 
+    /// `nix` is found in a folder of the `PATH`, `%h` included, and not in a folder that the
+    /// `PATH` does not name.
+    #[test]
+    fn install_finds_nix_only_in_the_path_of_the_unit() {
+        let home = tempfile::tempdir().unwrap();
+        let path = "/nonexistent/bin:%h/.nix-profile/bin";
+        assert_eq!(nix_dir(path, home.path()), None);
+        let other = home.path().join("other");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("nix"), "").unwrap();
+        assert_eq!(nix_dir(path, home.path()), None);
+        let bin = home.path().join(".nix-profile/bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(bin.join("nix"), "").unwrap();
+        assert_eq!(nix_dir(path, home.path()), Some(bin));
+    }
+
     #[test]
     fn the_service_runs_refresh_in_the_donor_at_low_priority() {
         let unit = service_file(Path::new("/w/donor"));
@@ -628,6 +663,8 @@ mod tests {
         assert!(unit.contains("ExecStart=/usr/bin/env nix develop -c cargo xtask donor refresh"));
         assert!(unit.contains("TimeoutStartSec=45min"));
         assert!(unit.contains("%h/.nix-profile/bin"));
+        // NixOS keeps `nix` there; without it the unit failed with exit 127.
+        assert!(unit.contains(":/run/current-system/sw/bin:"), "{unit}");
         for line in ["Nice=10", "CPUWeight=20", "MemoryMax=16G"] {
             assert!(unit.contains(line), "{line}");
         }
