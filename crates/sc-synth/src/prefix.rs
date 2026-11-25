@@ -72,6 +72,21 @@ pub enum AdderArch {
     },
 }
 
+/// The architecture of least worst-case regret per operand width, from `bench arith` (the ground
+/// truth timing of every candidate of [`AdderArch::catalogue`] over five arrival profiles and
+/// required times from 0.8 to 2 times the best delay of each case; a case's loss is the area
+/// excess over the smallest candidate that meets the time, or the delay overshoot of a miss): the
+/// width, the architecture and (design page "Adder choice") its worst regret against that of
+/// Brent-Kung.
+pub const MINIMAX_ADDERS: [(usize, AdderArch); 6] = [
+    (8, AdderArch::Sklansky),
+    (16, AdderArch::Taxonomy { l: 1, f: 0 }),
+    (24, AdderArch::Taxonomy { l: 1, f: 0 }),
+    (32, AdderArch::Taxonomy { l: 1, f: 0 }),
+    (53, AdderArch::Taxonomy { l: 1, f: 0 }),
+    (64, AdderArch::Sparse { s: 2 }),
+];
+
 /// `ceil(log2 m)`, 0 for `m <= 1`.
 fn clog2(m: usize) -> u32 {
     let mut l = 0;
@@ -151,11 +166,22 @@ impl AdderArch {
         if !front.contains(&0) {
             front.push(0);
         }
+        // Brent-Kung and the default of the width are always kept (the default may be missing
+        // from the catalogue when its graph equals an earlier one, and then there is none).
+        let keep_default = all
+            .iter()
+            .position(|a| *a == AdderArch::minimax_for(m))
+            .filter(|&d| d != 0);
+        if let Some(d) = keep_default
+            && !front.contains(&d)
+        {
+            front.push(d);
+        }
         if front.len() > max.max(2) {
             let mut order = front.clone();
-            order.retain(|&i| i != 0);
+            order.retain(|&i| i != 0 && Some(i) != keep_default);
             order.sort_by_key(|&i| (costs[i][0], costs[i][3], i));
-            let keep = max.max(2) - 1;
+            let keep = (max.max(2) - 1 - usize::from(keep_default.is_some())).min(order.len());
             let n = order.len();
             let mut picked: Vec<usize> = (0..keep)
                 .map(|k| {
@@ -167,11 +193,28 @@ impl AdderArch {
                 })
                 .collect();
             picked.push(0);
+            picked.extend(keep_default);
             front = picked;
         }
         front.sort_unstable();
         front.dedup();
         front.into_iter().map(|i| all[i]).collect()
+    }
+
+    /// The architecture that lowering builds for an adder over `m` prefix positions: the one of
+    /// least worst-case regret of [`MINIMAX_ADDERS`] at the nearest width of its table (a tie
+    /// goes to the larger width).
+    #[must_use]
+    pub fn minimax_for(m: usize) -> AdderArch {
+        let mut best = MINIMAX_ADDERS[0];
+        for &row in &MINIMAX_ADDERS {
+            if m.abs_diff(row.0) < m.abs_diff(best.0)
+                || (m.abs_diff(row.0) == m.abs_diff(best.0) && row.0 > best.0)
+            {
+                best = row;
+            }
+        }
+        best.1
     }
 
     /// The code the architecture is stored as in the record of a datapath region

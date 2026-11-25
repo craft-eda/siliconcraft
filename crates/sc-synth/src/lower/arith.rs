@@ -1,8 +1,9 @@
-//! `add` of two operands, `sub` and `neg`, on one Brent-Kung adder.
+//! `add` of two operands, `sub` and `neg`, on one adder of the architecture of least regret.
 //!
 //! `a - b` is `a + !b + 1` and `neg a` is `0 - a`, so all three are one adder with a carry-in.
-//! The adder is the Brent-Kung prefix adder at every width (Brent and Kung, 1982), built by
-//! [`crate::prefix`]: bit `i` makes a
+//! The adder is the architecture of least worst-case regret of its width
+//! ([`crate::prefix::MINIMAX_ADDERS`]; Brent-Kung with `datapath.default_adder = brent_kung`),
+//! built by [`crate::prefix`]: bit `i` makes a
 //! generate `g = a & b` and a propagate `p = a ^ b`, the prefix operator
 //! `(g, p) o (g', p') = (g | p & g', p & p')` combines them in an up-sweep tree and a
 //! down-sweep, and the sum is `p ^ carry`. A carry-in that is not the constant 0 is one more
@@ -24,7 +25,7 @@ use sc_db::{ArithKind, ArithRecord, Role};
 use sc_word::{OpId, OpKind};
 
 use super::{Lowerer, ModState, R};
-use crate::prefix::{GateSink, Prefix, PrefixGraph};
+use crate::prefix::{AdderArch, GateSink, Prefix, PrefixGraph};
 
 /// The lowering as the gate sink of an adder: its gates, hashed and folded, in a module and
 /// region.
@@ -48,10 +49,14 @@ impl GateSink for Site<'_, '_> {
 }
 
 impl Lowerer<'_> {
-    /// The Brent-Kung adder of `a + b + cin` and the number of positions below bit 0.
-    fn adder_leaves(a: &[Lit], b: &[Lit], cin: Lit) -> (Prefix, usize) {
+    /// The adder `arch` (Brent-Kung for `None`) of `a + b + cin` and the number of positions
+    /// below bit 0.
+    fn adder_leaves(a: &[Lit], b: &[Lit], cin: Lit, arch: Option<AdderArch>) -> (Prefix, usize) {
         let (leaves, off) = Prefix::leaves(a, b, cin);
-        let graph = PrefixGraph::brent_kung(leaves.len());
+        let graph = match arch {
+            Some(arch) => arch.graph(leaves.len()),
+            None => PrefixGraph::brent_kung(leaves.len()),
+        };
         (Prefix::new(leaves, graph), off)
     }
 
@@ -114,6 +119,13 @@ impl Lowerer<'_> {
 
     /// The sum bits of `a + b + cin`, least significant first. With region marking on, the gates
     /// form a region of their own (the region of the op is its parent).
+    /// The architecture the sums of `a + b + cin` are built as: the one of least regret of the
+    /// live width, `None` (Brent-Kung) when the knob asks for it.
+    fn sum_arch(&self, a: &[Lit], b: &[Lit], cin: Lit) -> Option<AdderArch> {
+        self.minimax_adder
+            .then(|| AdderArch::minimax_for(crate::adders::live_positions(a, b, cin)))
+    }
+
     pub(crate) fn adder(
         &mut self,
         m: BModuleId,
@@ -123,6 +135,11 @@ impl Lowerer<'_> {
         dp: Option<DpRegionId>,
     ) -> R<Vec<Lit>> {
         let open = self.open_arith(ArithKind::Add, m, a.len(), dp);
+        if open.is_some()
+            && let (Some(arch), Some(row)) = (self.sum_arch(a, b, cin), self.arith_new.last_mut())
+        {
+            row.1.arch = arch.code();
+        }
         let tag = open.map_or(dp, |(id, _)| Some(id));
         let sum = self.adder_in(m, a, b, cin, tag)?;
         if open.is_some() {
@@ -158,7 +175,8 @@ impl Lowerer<'_> {
         cin: Lit,
         dp: Option<DpRegionId>,
     ) -> R<Vec<Lit>> {
-        let (mut pre, off) = Self::adder_leaves(a, b, cin);
+        let arch = self.sum_arch(a, b, cin);
+        let (mut pre, off) = Self::adder_leaves(a, b, cin, arch);
         pre.sums(&mut Site { lw: self, m, dp }, a.len(), off)
     }
 
@@ -200,7 +218,7 @@ impl Lowerer<'_> {
         cin: Lit,
         dp: Option<DpRegionId>,
     ) -> R<Lit> {
-        let (mut pre, off) = Self::adder_leaves(a, b, cin);
+        let (mut pre, off) = Self::adder_leaves(a, b, cin, None);
         let top = pre.graph().top[a.len() + off - 1];
         pre.generate(&mut Site { lw: self, m, dp }, top)
     }

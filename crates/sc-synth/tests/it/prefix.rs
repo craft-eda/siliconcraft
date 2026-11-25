@@ -469,3 +469,28 @@ fn the_code_of_every_architecture_gives_it_back_and_no_two_share_one() {
     assert_eq!(AdderArch::from_code(0x3_0000), None);
     assert_eq!(AdderArch::from_code(4), None);
 }
+
+#[test]
+fn the_default_architecture_is_the_one_of_the_nearest_width_of_the_table() {
+    use sc_synth::prefix::{AdderArch, MINIMAX_ADDERS};
+    for &(w, a) in &MINIMAX_ADDERS {
+        assert_eq!(AdderArch::minimax_for(w), a, "width {w}");
+    }
+    let hc = AdderArch::Taxonomy { l: 1, f: 0 };
+    // Between table widths: the nearer one, a tie to the larger.
+    assert_eq!(AdderArch::minimax_for(1), AdderArch::Sklansky);
+    assert_eq!(AdderArch::minimax_for(11), AdderArch::Sklansky);
+    assert_eq!(AdderArch::minimax_for(12), hc);
+    assert_eq!(AdderArch::minimax_for(58), hc);
+    assert_eq!(AdderArch::minimax_for(59), AdderArch::Sparse { s: 2 });
+    assert_eq!(AdderArch::minimax_for(1000), AdderArch::Sparse { s: 2 });
+    // It is always a candidate of the choice, whatever the cap.
+    for m in [8usize, 12, 16, 33, 64] {
+        for cap in [2usize, 4, 8] {
+            assert!(
+                AdderArch::pruned(m, cap).contains(&AdderArch::minimax_for(m)),
+                "{m} bits, cap {cap}"
+            );
+        }
+    }
+}

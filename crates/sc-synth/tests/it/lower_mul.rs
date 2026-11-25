@@ -947,7 +947,19 @@ fn zero_extended_dividend_divides_on_its_own_bits() {
 /// The AND and XOR counts and the depth of the product at the given shape.
 fn product_size(width: u32, pa: Pat, pb: Pat) -> (usize, usize, u32) {
     let (ir, _, _) = shaped(width, pa, pb, &[OpKind::Mul]);
-    let l = lowered_plain(&ir);
+    let l = lower(
+        &ir,
+        sky130(),
+        match_lib(),
+        &LowerOpts {
+            datapath: sc_synth::DatapathKnobs {
+                default_adder: "brent_kung".to_owned(),
+                ..sc_synth::DatapathKnobs::default()
+            },
+            ..LowerOpts::default()
+        },
+    )
+    .unwrap();
     let (a, x) = gates(&l.bit);
     (a, x, depths(&l.bit, top(&l.bit))["mul"])
 }

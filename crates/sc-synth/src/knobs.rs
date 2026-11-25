@@ -63,8 +63,9 @@ sc_api::knobs! {
 sc_api::knobs! {
     /// Knobs of the datapath lowering.
     pub struct DatapathKnobs in "datapath" {
-        /// The adder structure that lowering uses for every width.
-        default_adder: String = "brent_kung", one_of("brent_kung"), literature("Brent and Kung, IEEE Transactions on Computers, 1982"), experimental, semantic;
+        /// The adder structure that lowering uses: `minimax_regret` (the architecture of least
+        /// worst-case regret of each width, `prefix::MINIMAX_ADDERS`) or `brent_kung` at every width.
+        default_adder: String = "minimax_regret", one_of("minimax_regret", "brent_kung"), literature("Brent and Kung, IEEE Transactions on Computers, 1982; Harris, Asilomar 2003"), experimental, semantic;
         /// The multiplier structure that lowering uses for every width: an AND array of
         /// partial products, reduced by a Dadda tree and added by a Brent-Kung adder.
         default_multiplier: String = "and_array_dadda_brent_kung", one_of("and_array_dadda_brent_kung"), literature("Dadda, Alta Frequenza, 1965; Brent and Kung, IEEE Transactions on Computers, 1982"), experimental, semantic;
@@ -378,7 +379,7 @@ mod tests {
         assert_eq!(
             by("datapath.default_adder").ty,
             KnobType::Choice {
-                values: vec!["brent_kung".into()]
+                values: vec!["minimax_regret".into(), "brent_kung".into()]
             }
         );
         assert_eq!(

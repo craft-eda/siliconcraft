@@ -193,6 +193,26 @@ fn lowered_plain(ir: &WordIr) -> Lowered {
     l
 }
 
+/// The options with Brent-Kung at every width (`datapath.default_adder = brent_kung`).
+fn bk_opts() -> LowerOpts {
+    LowerOpts {
+        datapath: sc_synth::DatapathKnobs {
+            default_adder: "brent_kung".to_owned(),
+            ..sc_synth::DatapathKnobs::default()
+        },
+        ..LowerOpts::default()
+    }
+}
+
+/// `lowered_plain` with Brent-Kung adders.
+fn lowered_plain_bk(ir: &WordIr) -> Lowered {
+    let table = regions(4);
+    let l = lower(ir, sky130(), match_lib(), &bk_opts()).unwrap_or_else(|d| panic!("{d:#?}"));
+    let report = sc_bit::verify(&l.bit, &table);
+    assert!(report.diags.is_empty(), "{:#?}", report.diags);
+    l
+}
+
 /// As `lowered_plain`, and runs the random self-check against the evaluator.
 fn lowered(ir: &WordIr) -> Lowered {
     let l = lowered_plain(ir);
@@ -372,7 +392,7 @@ fn brent_kung_depth() {
     ];
     for (width, add, sub) in want {
         let bound = 4 * width.next_power_of_two().trailing_zeros();
-        let l = lowered_plain(&single_op(width, OpKind::Add));
+        let l = lowered_plain_bk(&single_op(width, OpKind::Add));
         let got = depths(&l.bit, top(&l.bit))["y"];
         assert_eq!(got, add, "add of {width} bits");
         assert!(got <= bound, "add of {width} bits: {got} > {bound}");
@@ -380,7 +400,7 @@ fn brent_kung_depth() {
             got < 2 * width || width < 4,
             "add of {width} bits is a ripple"
         );
-        let l = lowered_plain(&single_op(width, OpKind::Sub));
+        let l = lowered_plain_bk(&single_op(width, OpKind::Sub));
         let got = depths(&l.bit, top(&l.bit))["y"];
         assert_eq!(got, sub, "sub of {width} bits");
         assert!(got <= bound + 1, "sub of {width} bits: {got} > {bound} + 1");
@@ -391,7 +411,7 @@ fn brent_kung_depth() {
 fn add_node_count_is_linear() {
     // Brent-Kung makes about 2n prefix operators: far fewer than a Kogge-Stone tree.
     let nodes = |width: u32| {
-        let l = lowered(&single_op(width, OpKind::Add));
+        let l = lowered_plain_bk(&single_op(width, OpKind::Add));
         l.bit
             .nodes_of(top(&l.bit))
             .into_iter()
@@ -972,6 +992,40 @@ fn roles_of(l: &Lowered, k: usize, base: u32) -> Vec<(sc_db::Role, Lit)> {
     l.bit
         .arith_ports(t, DpRegionId::new(base + k as u32))
         .to_vec()
+}
+
+#[test]
+fn an_adder_region_records_the_default_architecture_of_its_width() {
+    use sc_synth::prefix::AdderArch;
+    // The records of a 16-bit adder: the architecture of least regret of its width by default,
+    // Brent-Kung with the knob, and the same sums either way.
+    let (ir, ..) = single_op_marked(16);
+    let arch_of = |opts: &LowerOpts| {
+        let l = lower(&ir, sky130(), match_lib(), opts).unwrap_or_else(|d| panic!("{d:#?}"));
+        let adds: Vec<u32> = l
+            .regions
+            .iter()
+            .filter(|r| r.1.kind == sc_db::ArithKind::Add)
+            .map(|r| r.1.arch)
+            .collect();
+        assert_eq!(adds.len(), 1, "{:?}", l.regions);
+        adds[0]
+    };
+    let marked = LowerOpts {
+        arith_regions: Some(0),
+        ..LowerOpts::default()
+    };
+    let bk = LowerOpts {
+        arith_regions: Some(0),
+        ..bk_opts()
+    };
+    assert_eq!(arch_of(&marked), AdderArch::minimax_for(16).code());
+    assert_ne!(arch_of(&marked), AdderArch::BrentKung.code());
+    assert_eq!(arch_of(&bk), AdderArch::BrentKung.code());
+}
+
+fn single_op_marked(width: u32) -> (WordIr, (), ()) {
+    (single_op(width, OpKind::Add), (), ())
 }
 
 #[test]
