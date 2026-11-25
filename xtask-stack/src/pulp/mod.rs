@@ -336,6 +336,16 @@ pub enum Action {
         /// `sc-allout-sky130` and carry the margin.
         #[arg(long, requires = "front_at")]
         all_out: bool,
+        /// With `--front-at`: also keep the checkpoint folders `run-<step>` of these steps (comma
+        /// separated, for example `uniquify,remap`) beside the one of the last step, so
+        /// `bench timing-correlate --predict` reads the netlists the synthesis decisions saw.
+        #[arg(
+            long,
+            value_delimiter = ',',
+            value_name = "STEP[,STEP...]",
+            requires = "front_at"
+        )]
+        keep_steps: Vec<String>,
         /// Search the smallest period the flow meets: from the relaxed period step down by 0.9
         /// to the first miss, then bisect to 1 %. With `--record` the result goes to
         /// `bench/corpus/pulp-periods.toml` (`sky130_min_ps`, or `orfs_min_ps` with
@@ -644,6 +654,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             front,
             front_at,
             all_out,
+            keep_steps,
             min_search,
             front_summary,
             control,
@@ -681,7 +692,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                     pnr::Margin::Meet
                 },
                 flow: *flow,
-                keep_steps: Vec::new(),
+                keep_steps: checked_keep_steps(keep_steps)?,
                 period_ps: *period_ps,
                 macro_def: macro_def
                     .as_ref()
@@ -820,5 +831,32 @@ mod platform_tests {
         };
         let err = run(Path::new("/nonexistent"), &action).unwrap_err();
         assert_eq!(err.to_string(), "process tree measurement requires Linux");
+    }
+}
+
+/// The steps of `--keep-steps`: each must be a synthesis step of the flow ([`synth::STEPS`]), so
+/// a misspelt name is an error and not a run that silently keeps nothing.
+fn checked_keep_steps(steps: &[String]) -> Result<Vec<String>> {
+    for s in steps {
+        if !synth::STEPS.contains(&s.as_str()) {
+            anyhow::bail!(
+                "--keep-steps: {s} is not a synthesis step; the steps are {}",
+                synth::STEPS.join(", ")
+            );
+        }
+    }
+    Ok(steps.to_vec())
+}
+
+#[cfg(test)]
+mod keep_steps_tests {
+    use super::checked_keep_steps;
+
+    #[test]
+    fn synthesis_steps_pass_and_others_are_named() {
+        let ok = ["uniquify".to_owned(), "remap".to_owned()];
+        assert_eq!(checked_keep_steps(&ok).unwrap(), ok.to_vec());
+        let err = checked_keep_steps(&["remapp".to_owned()]).unwrap_err().to_string();
+        assert!(err.contains("remapp") && err.contains("uniquify"), "{err}");
     }
 }
