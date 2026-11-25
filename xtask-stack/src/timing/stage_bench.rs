@@ -642,7 +642,7 @@ fn our_spef(t: &Tools, work: &Path, wire: &crate::place_eval::WireRc) -> Result<
 const TERMS: [&str; 6] = ["delay", "slew", "wire", "sink_slew", "in_slew", "path"];
 
 /// The pairs (value, reference) of `term` over the nets, edges and sinks.
-fn pairs(term: &str, a: &Terms, b: &Terms) -> Vec<(f64, f64)> {
+pub(super) fn pairs(term: &str, a: &Terms, b: &Terms) -> Vec<(f64, f64)> {
     let two = |x: [f64; 2], y: [f64; 2]| vec![(x[0], y[0]), (x[1], y[1])];
     let many = |x: &[[f64; 2]], y: &[[f64; 2]]| -> Vec<(f64, f64)> {
         x.iter().zip(y).flat_map(|(p, q)| two(*p, *q)).collect()
@@ -676,7 +676,7 @@ pub(crate) struct Stat {
     pub worst_rel: f64,
 }
 
-fn stat(p: &[(f64, f64)]) -> Stat {
+pub(super) fn stat(p: &[(f64, f64)]) -> Stat {
     let ok: Vec<(f64, f64)> = p
         .iter()
         .copied()
@@ -951,12 +951,14 @@ fn print_summary(s: &BTreeMap<String, BTreeMap<String, Stat>>) {
 }
 
 /// What a run does besides measuring.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Mode {
     /// Write the record.
     pub record: bool,
     /// Print the limits instead of checking them.
     pub print_limits: bool,
+    /// The checkpoints of built clock trees, by name: the clock-tree column alone.
+    pub clock_trees: Vec<(String, PathBuf)>,
 }
 
 /// Runs the stage bench.
@@ -968,7 +970,10 @@ pub(crate) struct Mode {
     clippy::disallowed_methods,
     reason = "one run of the bench in order; wall times are printed"
 )]
-pub(crate) fn run(root: &Path, mode: Mode) -> Result<()> {
+pub(crate) fn run(root: &Path, mode: &Mode) -> Result<()> {
+    if !mode.clock_trees.is_empty() {
+        return clock_trees(root, &mode.clock_trees);
+    }
     let (record, set_limits) = (mode.record, mode.print_limits);
     let hd = std::env::var_os("SC_SKY130_HD")
         .map(PathBuf::from)
@@ -1141,6 +1146,35 @@ pub(crate) fn run(root: &Path, mode: Mode) -> Result<()> {
         println!("recorded {}", path.display());
     }
     let _ = &t.root;
+    Ok(())
+}
+
+/// The clock-tree column of each checkpoint of `trees`: printed, and every stage and register
+/// written to `clock-<name>.json` in the work folder.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the wall time of each checkpoint is printed"
+)]
+fn clock_trees(root: &Path, trees: &[(String, PathBuf)]) -> Result<()> {
+    let wire = crate::place_eval::kit_wire(
+        &std::fs::read_to_string(root.join("bench/reference/synth.toml"))?,
+        crate::pulp::kit::Kit::Sky130,
+    )?;
+    let work = root.join(WORK_DIR);
+    let scratch = work.join("clock-scratch");
+    std::fs::create_dir_all(&scratch)?;
+    for (name, file) in trees {
+        let t0 = Instant::now();
+        let c = super::stage_clock::measure(name, file, &scratch, &wire)
+            .with_context(|| format!("clock tree `{name}` ({})", file.display()))?;
+        super::stage_clock::print(&c);
+        println!("  in {:.1} s", t0.elapsed().as_secs_f64());
+        std::fs::write(
+            work.join(format!("clock-{name}.json")),
+            serde_json::to_string(&c)? + "\n",
+        )?;
+    }
+    let _ = std::fs::remove_dir_all(&scratch);
     Ok(())
 }
 

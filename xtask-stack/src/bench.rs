@@ -697,6 +697,13 @@ pub enum Suite {
         /// measured numbers) instead of checking them.
         #[arg(long, requires = "stages")]
         print_limits: bool,
+        /// With `--stages`: the clock-tree column alone, on the checkpoint of a design after
+        /// `cts.build` (`NAME=FILE` or `FILE`; repeatable): every stage of the built trees timed
+        /// by the stage model of `cts.build` against the timer (propagated clocks, Steiner wires,
+        /// the kit RC), per stage from the timer's input slews, and per register chained from
+        /// the root. Needs no reference tool.
+        #[arg(long = "clock-tree", value_name = "[NAME=]FILE", requires = "stages")]
+        clock_tree: Vec<String>,
     },
     /// The buffered-net model of the timer (`timing.buffered`) against the real buffer trees of
     /// `opt.buffer` on corpus designs (sky130): the signed per-sink delay and slew error
@@ -1739,6 +1746,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             sweep,
             threads,
             print_limits,
+            clock_tree,
         } => {
             if *predict {
                 return crate::timing::predict_run(
@@ -1756,9 +1764,21 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             if *record && !*stages {
                 anyhow::bail!("--record needs --stages or --predict");
             }
-            let stages = stages.then_some(crate::timing::stage_bench::Mode {
+            let stages = stages.then(|| crate::timing::stage_bench::Mode {
                 record: *record,
                 print_limits: *print_limits,
+                clock_trees: clock_tree
+                    .iter()
+                    .map(|a| match a.split_once('=') {
+                        Some((n, f)) => (n.to_owned(), PathBuf::from(f)),
+                        None => (
+                            Path::new(a)
+                                .file_stem()
+                                .map_or_else(|| a.clone(), |s| s.to_string_lossy().into_owned()),
+                            PathBuf::from(a),
+                        ),
+                    })
+                    .collect(),
             });
             if *rtl_trace {
                 let other = *power || *simulate || *parasitics != ParasiticsKind::Estimated;
