@@ -8,7 +8,8 @@ use sc_core::id::{InstId, LibCellId, NetId, PortId};
 use sc_db::LibSet;
 use sc_opt::setup::{
     AREA_UNIT, Candidate, CellData, Cells, Class, Dir, Dirs, Env, FanIn, FanLoad, Kind, Limits,
-    Move, NetRef, Next, PinData, Shares, Side, Sink, Stage, best, candidates, rank, score, swap_loads,
+    Move, NetRef, Next, PinData, Shares, Side, Sink, Stage, best, candidates, rank, score,
+    swap_loads,
 };
 
 use crate::common::{cell, libset};
@@ -93,7 +94,11 @@ impl StageModel for Linear {
         _from_pin: u16,
         in_slew_ps: [f64; 2],
     ) -> Result<StageDetail, Diagnostic> {
-        let slew = if in_slew_ps[0].is_nan() { 0.0 } else { in_slew_ps[0] };
+        let slew = if in_slew_ps[0].is_nan() {
+            0.0
+        } else {
+            in_slew_ps[0]
+        };
         Ok(StageDetail::uniform(
             1.0,
             8.0 + self.next_k * slew,
@@ -911,7 +916,10 @@ fn a_port_in_front_of_the_path_pin_counts_its_own_delay() {
     fi.port = Some(PortId::new(0));
     s.fanin = Some(fi);
     // The port drives 1 + 2 = 3 fF now and 3 + 2 = 5 fF with the INV2 pin: 1 ps more.
-    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap()[0].gain_fs, 9_000);
+    assert_eq!(
+        candidates(&s, &f.env(), &Dirs::new()).unwrap()[0].gain_fs,
+        9_000
+    );
 }
 
 #[test]

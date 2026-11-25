@@ -309,11 +309,7 @@ fn probe(
 /// The delay on the path through the stage behind the path sink when its path pin has the slews
 /// `in_slew` (per edge, NaN: the timer's): the arc of the path pin of its cell and the wire to
 /// its path sink. `None` when the model cannot give it.
-fn next_ps(
-    env: &Env<'_>,
-    n: &Next,
-    in_slew: [f64; 2],
-) -> Result<Option<f64>, Diagnostic> {
+fn next_ps(env: &Env<'_>, n: &Next, in_slew: [f64; 2]) -> Result<Option<f64>, Diagnostic> {
     let d = env.model.driver_arc_detail(
         n.cell, n.out_pin, n.driver, n.at, &n.sinks, n.in_pin, in_slew,
     )?;
@@ -898,10 +894,8 @@ fn split(
         for e in 0..2 {
             let wire = |d: &StageDetail, k: usize| d.sink[e].get(k).map_or(0.0, |w| w.delay_ps);
             let old = now.detail.delay_ps[e] + wire(&now.detail, i);
-            let new = np.detail.delay_ps[e]
-                + wire(&np.detail, buf_at)
-                + bd.delay_ps[e]
-                + wire(&bd, j);
+            let new =
+                np.detail.delay_ps[e] + wire(&np.detail, buf_at) + bd.delay_ps[e] + wire(&bd, j);
             if old.is_finite() && new.is_finite() {
                 worse = worse.max(new - old);
             }
