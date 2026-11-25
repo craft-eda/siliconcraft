@@ -256,8 +256,8 @@ fn site_times(ctx: &Ctx, trial: &mut Trial, sites: &[AdderSite]) -> Result<Vec<T
     Ok(out)
 }
 
+#[allow(clippy::cast_precision_loss, reason = "counts far below 2^53")]
 fn metrics(ctx: &mut Ctx, out: &Datapath) {
-    #[allow(clippy::cast_precision_loss, reason = "counts far below 2^53")]
     let mut rows: Vec<(String, f64)> = vec![
         ("enabled".to_owned(), f64::from(u8::from(out.enabled))),
         ("regions".to_owned(), out.regions as f64),
@@ -542,7 +542,7 @@ command = "synth.datapath"
                 };
                 // The result literals of the rebuilt region: the roles followed the replacement.
                 let ports = ir.arith_ports(s.module, s.region);
-                let lits: Vec<Lit> = s
+                let results: Vec<Lit> = s
                     .want
                     .iter()
                     .filter_map(|w| {
@@ -550,7 +550,7 @@ command = "synth.datapath"
                         ports.iter().find(|p| p.0 == role).map(|p| with_net(e, p.1))
                     })
                     .collect();
-                let slack = second.prov.slack_in(e, &lits, &ctx.env.job)?;
+                let slack = second.prov.slack_in(e, &results, &ctx.env.job)?;
                 if slack.iter().any(|&v| !v.is_nan() && v < 0.0) {
                     undone.push(k);
                 }

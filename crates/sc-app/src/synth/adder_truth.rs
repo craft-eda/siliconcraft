@@ -183,15 +183,15 @@ impl<'a> Truth<'a> {
         }
         // The constraints name every port bit as `i[k]` or `o[k]`, which a port of one bit
         // matches only when it is declared with a range.
-        if leaves.len() == 1 {
-            if let Some(p) = first_in {
-                ir.set_port_vector(p).map_err(|d| fail("inputs", &d))?;
-            }
+        if leaves.len() == 1
+            && let Some(p) = first_in
+        {
+            ir.set_port_vector(p).map_err(|d| fail("inputs", &d))?;
         }
-        if outs.len() == 1 {
-            if let Some(p) = ir.last_port() {
-                ir.set_port_vector(p).map_err(|d| fail("outputs", &d))?;
-            }
+        if outs.len() == 1
+            && let Some(p) = ir.last_port()
+        {
+            ir.set_port_vector(p).map_err(|d| fail("outputs", &d))?;
         }
         // The constraints: the arrivals and required times in ps, a period far above both.
         const PERIOD: f64 = 1.0e9;

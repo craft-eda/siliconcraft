@@ -137,7 +137,7 @@ fn a_tight_period_rebuilds_the_ripple_adder_as_a_prefix_adder_with_the_same_func
     assert_eq!(out["chosen"], 1, "{out}");
     assert_eq!(chosen(&out, "ripple"), 0, "{out}");
     assert_eq!(out["trials"], 2, "{out}");
-    assert_eq!(out["timed"].as_u64().unwrap() > 1, true, "{out}");
+    assert!(out["timed"].as_u64().unwrap() > 1, "{out}");
     let after = bit(&c);
     assert!(same_function(&before, &after));
     assert!(!before.content_eq(&after));

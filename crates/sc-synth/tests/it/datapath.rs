@@ -82,7 +82,7 @@ fn marked(width: u32, kinds: &[OpKind]) -> BitIr {
     };
     let l = lower(&ir, libs(), match_lib(), &opts).unwrap_or_else(|d| panic!("{d:#?}"));
     let table = regions(l.regions.len() as u32);
-    assert!(sc_bit::verify(&l.bit, &table).diags.is_empty());
+    assert_eq!(sc_bit::verify(&l.bit, &table).diags.len(), 0);
     l.bit
 }
 
@@ -140,7 +140,7 @@ fn an_adder_region_is_a_site_with_its_operands_and_outputs() {
     let s = &sites[0];
     assert_eq!((s.a.len(), s.b.len(), s.want.len()), (6, 6, 6));
     assert_eq!(s.cin, Lit::FALSE);
-    assert!(!s.gates.is_empty());
+    assert_ne!(s.gates.len(), 0);
     assert!(s.want.iter().all(Option::is_some));
 }
 
@@ -255,7 +255,7 @@ fn several_regions_are_rebuilt_in_one_batch() {
     let mut ir = bit.clone();
     rebuild(&mut ir, &sites, &picks, 1).unwrap();
     assert!(same(&bit, &ir));
-    assert!(sc_bit::verify(&ir, &regions(3)).diags.is_empty());
+    assert_eq!(sc_bit::verify(&ir, &regions(3)).diags.len(), 0);
 }
 
 #[test]
@@ -355,6 +355,6 @@ fn two_adders_in_series_are_rebuilt_in_one_batch() {
         let mut out = bit.clone();
         rebuild(&mut out, &sites, &picks, 1).unwrap();
         assert!(same(&bit, &out), "{archs:?}");
-        assert!(sc_bit::verify(&out, &regions(2)).diags.is_empty());
+        assert_eq!(sc_bit::verify(&out, &regions(2)).diags.len(), 0);
     }
 }
