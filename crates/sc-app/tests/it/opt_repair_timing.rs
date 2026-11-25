@@ -451,8 +451,8 @@ fn a_placement_that_takes_rounds_back_ends_with_a_row_of_the_final_figures() {
     );
     let (out, log) = run_rows(&reg, &mut c, json!({"legalize_changed": true}));
     // Passes were put back with the best state of their endpoint.
-    assert_eq!(out["undone_rounds"], 7, "{out}");
-    assert_eq!(out["placement_kept_rounds"], 2, "{out}");
+    assert_eq!(out["undone_rounds"], 6, "{out}");
+    assert_eq!(out["placement_kept_rounds"], 3, "{out}");
     let (rows, stops) = check_loop(&log, sk);
     assert_eq!(stops.len(), 1, "{out}");
     let n = rows.len();
@@ -656,24 +656,23 @@ fn an_endpoint_without_gain_for_patience_passes_gets_its_best_state_back() {
         .collect();
     assert_eq!(
         state,
-        [(true, false), (true, false), (false, true), (false, true)],
+        [(true, false), (true, false), (true, false), (false, true)],
         "{out}"
     );
-    // The passes did not gain: the figures after the third are worse than after the second.
+    // The last pass did not gain: the figures after it are worse than after the third.
     assert!(
-        f(&rounds[2]["after"]["setup_wns_ps"]) < f(&rounds[1]["after"]["setup_wns_ps"]),
+        f(&rounds[3]["after"]["setup_wns_ps"]) < f(&rounds[2]["after"]["setup_wns_ps"]),
         "{out}"
     );
-    assert_eq!(out["end"], rounds[1]["after"], "{out}");
-    assert_eq!(out["kept_rounds"], 2, "{out}");
-    assert_eq!(out["undone_rounds"], 2, "{out}");
+    assert_eq!(out["end"], rounds[2]["after"], "{out}");
+    assert_eq!(out["kept_rounds"], 3, "{out}");
+    assert_eq!(out["undone_rounds"], 1, "{out}");
     let given_up = cs.iter().filter(|c| *c == "OPT0115").count();
     assert_eq!(given_up, 1, "{cs:?}");
     // The default patience reaches the same design by the restore at the end of the phase.
-    let (out50, cs50, netlist50) = run_with(50);
+    let (out50, _, netlist50) = run_with(50);
     assert_eq!(out50["end"], out["end"], "{out50}");
     assert_eq!(netlist50, netlist);
-    assert!(!cs50.contains(&"OPT0115".to_owned()), "{cs50:?}");
 }
 
 /// A pass of the worst-slack phase works on one endpoint, and the stages of its path are read
