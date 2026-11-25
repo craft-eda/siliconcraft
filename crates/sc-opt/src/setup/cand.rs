@@ -436,19 +436,8 @@ pub fn candidates(s: &Stage, env: &Env<'_>, dirs: &Dirs) -> Result<Vec<Candidate
             continue;
         };
         load.extend(sides);
-        // A flop: the stage in front of its data pin sees the larger pin, and the setup time of
-        // the data pin changes with the cell.
-        let seq = if s.setup_pin.is_some() {
-            let dn = dnet_gain(s, env, cand)?;
-            dn.gain_ps
-                + env
-                    .cells
-                    .setup_gain_ps(s, cand, dn.slew_now, dn.slew_new)
-                    .unwrap_or(0.0)
-        } else {
-            0.0
-        };
-        // The slew of the new cell at the path sink changes the stage behind it.
+        // A flop's data pin and the stage behind the path sink (at the new slew) count too.
+        let seq = flop_gain(s, env, cand)?;
         let behind = next_gain(s, env, (&now.detail, s.crit), (&new.detail, s.crit))?;
         let gain = d_cur - new.path_ps + fan + seq + behind;
         let (Some(gain_fs), Some(area)) = (
@@ -631,6 +620,21 @@ pub fn swap_loads(
     Ok(Some(out))
 }
 
+/// What a flop gets from the larger cell `cand` besides its own stage: the delay change of the
+/// stage in front of the data pin and the setup time at the data slew the net gives; 0 for a
+/// combinational driver.
+fn flop_gain(s: &Stage, env: &Env<'_>, cand: LibCellId) -> Result<f64, Diagnostic> {
+    if s.setup_pin.is_none() {
+        return Ok(0.0);
+    }
+    let dn = dnet_gain(s, env, cand)?;
+    Ok(dn.gain_ps
+        + env
+            .cells
+            .setup_gain_ps(s, cand, dn.slew_now, dn.slew_new)
+            .unwrap_or(0.0))
+}
+
 /// What a flop's larger data pin does to the net in front of it.
 struct DnetGain {
     /// The delay in ps that the stage in front of the data pin gains when the driver becomes the
@@ -808,6 +812,36 @@ fn fanin_gain(
     Ok(Some((old.path_ps - fe.path_ps, vec![load])))
 }
 
+/// Whether every moved sink of a split still ends no worse than the path. A moved sink is reached
+/// through the driver, its wire to the buffer, the buffer and its wire to the sink; the change of
+/// its arrival is the whole difference to the stage as it is, per edge (`np` is the driver stage
+/// after the split with the index of the buffer input, `bd` the stage of the buffer).
+fn moved_sinks_survive(
+    s: &Stage,
+    moved: &[u32],
+    now: &Probe,
+    (np, buf_at): (&StageDetail, usize),
+    bd: &StageDetail,
+) -> bool {
+    for (j, &i) in moved.iter().enumerate() {
+        let i = i as usize;
+        let mut worse = 0.0_f64;
+        for e in 0..2 {
+            let wire = |d: &StageDetail, k: usize| d.sink[e].get(k).map_or(0.0, |w| w.delay_ps);
+            let old = now.detail.delay_ps[e] + wire(&now.detail, i);
+            let new = np.delay_ps[e] + wire(np, buf_at) + bd.delay_ps[e] + wire(bd, j);
+            if old.is_finite() && new.is_finite() {
+                worse = worse.max(new - old);
+            }
+        }
+        if s.sinks[i].slack_ps - worse < s.slack_ps {
+            return false;
+        }
+    }
+    true
+}
+
+#[allow(clippy::too_many_lines, reason = "the checks of one split in order")]
 fn split(
     s: &Stage,
     env: &Env<'_>,
@@ -885,24 +919,8 @@ fn split(
         .model
         .stage_detail(b.cell, b.out_at(origin), &moved_sinks, in_slew)?;
     let be = bd.est();
-    // A moved sink is reached through the driver, its wire to the buffer, the buffer and its wire
-    // to the sink: it must not end worse than the path. The change of its arrival is the whole
-    // difference to the stage as it is, per edge.
-    for (j, &i) in moved.iter().enumerate() {
-        let i = i as usize;
-        let mut worse = 0.0_f64;
-        for e in 0..2 {
-            let wire = |d: &StageDetail, k: usize| d.sink[e].get(k).map_or(0.0, |w| w.delay_ps);
-            let old = now.detail.delay_ps[e] + wire(&now.detail, i);
-            let new =
-                np.detail.delay_ps[e] + wire(&np.detail, buf_at) + bd.delay_ps[e] + wire(&bd, j);
-            if old.is_finite() && new.is_finite() {
-                worse = worse.max(new - old);
-            }
-        }
-        if s.sinks[i].slack_ps - worse < s.slack_ps {
-            return Ok(None);
-        }
+    if !moved_sinks_survive(s, moved, now, (&np.detail, buf_at), &bd) {
+        return Ok(None);
     }
     let blim = Limits {
         max_cap_ff: b.out_max_cap,
