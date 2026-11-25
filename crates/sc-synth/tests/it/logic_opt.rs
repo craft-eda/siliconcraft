@@ -2201,110 +2201,21 @@ fn marked_stage() -> (BitIr, BModuleId, [Lit; 2]) {
 }
 
 #[test]
-fn a_marked_adder_job_is_not_sent_to_the_worker_and_its_gates_stay() {
+fn logic_opt_keeps_role_literals_and_tags_the_answer() {
     let (ir0, m, _) = marked_stage();
-    let r0 = DpRegionId::new(0);
-    let region = |ir: &BitIr| -> Vec<(u32, [Lit; 2])> {
-        ir.nodes_of(m)
-            .into_iter()
-            .filter(|&n| ir.node_dp_region(n) == Some(r0))
-            .map(|n| (n.raw(), ir.fanins(n)))
-            .collect()
-    };
     let mut ir = ir0.clone();
     let r = run("strash", &mut ir, &opts()).unwrap();
     assert!(r.diags.is_empty(), "{:?}", r.diags);
-    // The equal copies inside the region are not merged: no job of the region ran. The two
-    // untagged jobs around it did.
-    assert_eq!(region(&ir), region(&ir0));
-    assert_eq!(r.jobs.len(), 1, "only the untagged job runs: {:?}", r.jobs);
+    // The region is still marked; both sums are live, and the merged copy follows its twin.
+    let r0 = DpRegionId::new(0);
     let ports = ir.arith_ports(m, r0).to_vec();
-    assert_eq!(ports, ir0.arith_ports(m, r0).to_vec());
+    assert_eq!(ports.len(), 4);
     assert!(ports.iter().all(|(_, l)| ir.is_alive(l.node())));
     let sum = |k: u32| ports.iter().find(|p| p.0 == sc_db::Role::Sum(k)).unwrap().1;
-    assert_ne!(sum(0), sum(1), "the equal copies stay two nodes");
+    assert_eq!(sum(0), sum(1), "the equal copies became one node");
+    // The gates of the answer carry the region tag, the roles are boundaries.
     assert_eq!(ir.node_dp_region(sum(0).node()), Some(r0));
     assert_eq!(sc_synth::arith::lost_regions(&ir).len(), 0);
-    assert!(equal(&ir0, &ir, m));
-}
-
-/// The warning text of `SYN0924` for module `m` and the knob.
-fn lost_tag_text(ir: &BitIr, m: BModuleId, knob: &str) -> String {
-    format!(
-        "module {} has arithmetic regions and {knob} is set so that the tag of an adder can be lost: the adder may be rewritten by logic optimisation",
-        ir.module_name(m)
-    )
-}
-
-fn warnings_of(r: &OptReport) -> Vec<&Diagnostic> {
-    r.diags
-        .iter()
-        .filter(|d| d.code().as_str() == "SYN0924")
-        .collect()
-}
-
-#[test]
-fn no_region_cuts_with_an_adder_region_is_a_warning() {
-    let (ir0, m, _) = marked_stage();
-    let o = LogicOptOpts {
-        region_cuts: false,
-        ..opts()
-    };
-    let mut ir = ir0.clone();
-    let r = run("strash", &mut ir, &o).unwrap();
-    let w = warnings_of(&r);
-    assert_eq!(w.len(), 1, "{:?}", r.diags);
-    assert_eq!(w[0].severity(), Severity::Warning);
-    assert_eq!(w[0].message, lost_tag_text(&ir, m, "logic_opt.region_cuts"));
-    // The defaults raise nothing, and an array region does not count.
-    let mut ir = ir0.clone();
-    let r = run(
-        "strash",
-        &mut ir,
-        &LogicOptOpts {
-            keep_mux: false,
-            ..opts()
-        },
-    )
-    .unwrap();
-    assert_eq!(warnings_of(&r).len(), 0);
-    let (mut arr, _) = array_stage();
-    let r = run("strash", &mut arr, &o).unwrap();
-    assert_eq!(warnings_of(&r).len(), 0, "{:?}", r.diags);
-}
-
-#[test]
-fn keep_mux_is_a_warning_only_where_the_region_is_no_job_of_its_own() {
-    // `marked_stage` has no frozen shape: the region stays its own job and nothing is raised.
-    let (ir0, ..) = marked_stage();
-    let mut ir = ir0.clone();
-    let r = run("strash", &mut ir, &opts()).unwrap();
-    assert_eq!(warnings_of(&r).len(), 0, "{:?}", r.diags);
-    // The sandwich plus a frozen mux4 shape: with a frozen shape the groups of the loop between
-    // the untagged logic and the region (same epoch) become one job with no tag.
-    let (mut ir, m, _) = sandwich(true);
-    let s0 = ir.add_input(m, "s0", 0).unwrap();
-    let s1 = ir.add_input(m, "s1", 0).unwrap();
-    let mut d = Vec::new();
-    for k in 0..4 {
-        let a = ir.add_input(m, "ma", k).unwrap();
-        let b = ir.add_input(m, "mb", k).unwrap();
-        d.push(ir.and(m, a, b, None).unwrap());
-    }
-    let lo = mux2(&mut ir, m, s0, d[1], d[0]);
-    let hi = mux2(&mut ir, m, s0, d[3], d[2]);
-    let root = mux2(&mut ir, m, s1, hi, lo);
-    ir.add_output(m, "mo", 0, root).unwrap();
-    assert!(
-        !sc_synth::logic_opt::frozen_cones(&ir, m, match_lib())
-            .unwrap()
-            .is_empty()
-    );
-    let ir0 = ir.clone();
-    let r = run("strash", &mut ir, &opts()).unwrap();
-    let w = warnings_of(&r);
-    assert_eq!(w.len(), 1, "{:?}", r.diags);
-    assert_eq!(w[0].message, lost_tag_text(&ir, m, "logic_opt.keep_mux"));
     assert!(equal(&ir0, &ir, m));
 }
 
@@ -2340,9 +2251,8 @@ fn array_stage() -> (BitIr, BModuleId) {
 
 #[test]
 fn the_job_of_an_array_region_is_not_run() {
-    // The same region without roles is an ordinary job: its equal copies are merged.
-    let (mut arith, m, _) = marked_stage();
-    arith.set_arith_ports(m, DpRegionId::new(0), Vec::new());
+    // The same region with the roles of an adder: its equal copies are merged.
+    let (arith, m, _) = marked_stage();
     let mut merged = arith.clone();
     run("strash", &mut merged, &opts()).unwrap();
     assert!(region_gates(&merged, m) < region_gates(&arith, m));
@@ -2510,16 +2420,23 @@ fn a_job_that_holds_a_role_as_an_inner_gate_is_refused_with_syn0917() {
 }
 
 #[test]
-fn the_marked_job_is_not_run_whatever_the_recipes() {
+fn the_marked_job_runs_the_current_script_alone() {
     let (ir0, ..) = marked_stage();
-    // The `sweep` worker answers only the current script followed by the sweeping script. A
-    // marked job used to ask for the current script alone, which it refused (`SYN0201`); no
-    // marked job is sent now, so the run succeeds with both scripts for the untagged jobs.
+    // The `sweep` worker answers only the current script followed by the sweeping script. The
+    // marked job asks for the current script alone, whatever `recipes` says, which it refuses.
     let o = LogicOptOpts {
         recipes: 2,
         ..opts()
     };
     let mut ir = ir0.clone();
+    let err = run("sweep", &mut ir, &o).unwrap_err();
+    assert!(
+        err.iter().any(|d| d.code().as_str() == "SYN0201"),
+        "{err:?}"
+    );
+    // A design without marks gets both scripts.
+    let (plain, _) = two_stage();
+    let mut ir = plain.clone();
     assert!(run("sweep", &mut ir, &o).is_ok());
 }
 

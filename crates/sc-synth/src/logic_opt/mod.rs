@@ -799,53 +799,12 @@ fn run_round(
             let (parts, stats) =
                 job_parts_frozen(ir, m, opts.region_cuts, cutter, &frozen).map_err(|d| vec![d])?;
             plan.add(stats);
-            // A region whose gates are no job of its own can lose its tag. Only with the two
-            // knobs that can cause it (off by default), so the default path scans nothing.
-            if others > 0 && (opts.keep_mux || !opts.region_cuts) {
-                let mut tag_lost = false;
-                let mut with_gates = std::collections::BTreeSet::new();
-                for n in ir.nodes_of(m) {
-                    if matches!(ir.node_kind(n), NodeKind::And | NodeKind::Xor)
-                        && let Some(r) = ir.node_dp_region(n)
-                    {
-                        with_gates.insert(r);
-                    }
-                }
-                for (r, ports) in ir.arith_regions_of(m) {
-                    if !is_array(ports)
-                        && with_gates.contains(&r)
-                        && !parts.iter().any(|p| p.spec.region == Some(r))
-                    {
-                        tag_lost = true;
-                    }
-                }
-                if tag_lost {
-                    let knob = if opts.region_cuts {
-                        "logic_opt.keep_mux"
-                    } else {
-                        "logic_opt.region_cuts"
-                    };
-                    role_diags.push(Diagnostic::new(
-                        crate::codes::SYN0924,
-                        format!(
-                            "module {} has arithmetic regions and {knob} is set so that the tag of an adder can be lost: the adder may be rewritten by logic optimisation",
-                            ir.module_name(m)
-                        ),
-                    ));
-                }
-            }
             // The roles of the module by node, once: the check of a part probes its inner gates.
             let roles = jobs::RoleIndex::new(ir, m);
             for p in parts {
                 // The read of a memory keeps its gates: every bit has the same row grouping and
                 // the job would regroup them per bit.
                 if jobs::is_array(ir, &p.spec) {
-                    continue;
-                }
-                // The job of an adder or a carry chain keeps its logic as lowered: the worker
-                // would balance its levels for inputs at time 0 and lose the architecture that
-                // the lowering (and later the datapath choice) picked.
-                if jobs::is_marked(ir, &p.spec) {
                     continue;
                 }
                 // The cut makes every role an input or an output of its job; a job whose answer
@@ -1357,6 +1316,20 @@ fn run_job(
     spec: &JobSpec,
     parent: &tracing::Span,
 ) -> Result<Outcome1, Diagnostic> {
+    // A job of an arithmetic region runs the current script alone, with no SAT sweeping script,
+    // so that the levels of the adder bound the answer.
+    let own_exchange;
+    let own_opts;
+    let (opts, exchange) = if jobs::is_marked(ir, spec) {
+        own_opts = LogicOptOpts {
+            recipes: 1,
+            ..*opts
+        };
+        own_exchange = recipe_exchange(&own_opts)?;
+        (&own_opts, &own_exchange)
+    } else {
+        (opts, exchange)
+    };
     let job_span = tracing::info_span!(
         parent: parent,
         "job",
