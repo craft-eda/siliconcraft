@@ -80,4 +80,7 @@ pub struct Facts {
     /// The positions left out of facts that kept others (a bit that is not a register bit, or
     /// a register bit named twice): the fact holds on the others, with the cubes projected.
     pub positions_dropped: u64,
+    /// The type nodes the walks for enum facts visited, all modules (each walk stops at a
+    /// fixed bound, so this is bounded by the walks).
+    pub walk_visits: u64,
 }

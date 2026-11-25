@@ -46,6 +46,8 @@ const MAX_VISITS: u32 = 64;
 const MAX_DEPTH: u32 = 16;
 /// The most enum fields read from one type (the elements of a packed array count one each).
 const MAX_FIELDS: usize = 64;
+/// The most type nodes one walk visits.
+const MAX_WALK_VISITS: u64 = 1024;
 
 /// A fact on signal bits of the module under construction.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -67,6 +69,9 @@ pub(crate) struct EnumField {
     pub values: Vec<Bits4>,
     pub name: String,
 }
+
+/// A register bit that a signal bit reads, with the arm choices (selection node, arm) on the way.
+type Reach = (Vec<(usize, bool)>, RegLit);
 
 /// The counts of [`resolve`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -146,32 +151,36 @@ fn enum_values(ctx: &ExprCtx<'_>, id: NodeId, width: u32, signed: bool) -> Optio
 /// relative to the type, packed struct members from the most significant bit down. A type the
 /// rule cannot read gives none; it never refuses the design.
 pub(crate) fn enum_fields(ctx: &mut ExprCtx<'_>, holder: &Node) -> Vec<EnumField> {
-    let mut out = Vec::new();
-    walk(ctx, holder, 0, 0, &mut out);
-    out
+    let mut w = Walk::default();
+    walk(ctx, holder, 0, 0, &mut w);
+    ctx.fact_walk_visits += w.visits;
+    w.out
 }
 
-fn walk(ctx: &mut ExprCtx<'_>, holder: &Node, lo: u32, depth: u32, out: &mut Vec<EnumField>) {
+/// The state of the walk over one type: the fields found, the type nodes visited (bounded by
+/// [`MAX_WALK_VISITS`]) and the values of each enum type, read once.
+#[derive(Default)]
+struct Walk {
+    out: Vec<EnumField>,
+    visits: u64,
+    values: std::collections::HashMap<NodeId, Option<Vec<Bits4>>>,
+}
+
+fn walk(ctx: &mut ExprCtx<'_>, holder: &Node, lo: u32, depth: u32, w: &mut Walk) {
     let Some(first) = type_id(ctx, holder, "type") else {
         return;
     };
     let Ok(id) = ctx.resolved_type(holder, "type") else {
         return;
     };
-    walk_type(ctx, first, id, lo, depth, out);
+    walk_type(ctx, first, id, lo, depth, w);
 }
 
 /// The enum members of the type `id` (`first` is the node the declaration names, for the name
 /// of an enum type), from bit `lo`.
-fn walk_type(
-    ctx: &mut ExprCtx<'_>,
-    first: NodeId,
-    id: NodeId,
-    lo: u32,
-    depth: u32,
-    out: &mut Vec<EnumField>,
-) {
-    if depth > MAX_DEPTH || out.len() > MAX_FIELDS {
+fn walk_type(ctx: &mut ExprCtx<'_>, first: NodeId, id: NodeId, lo: u32, depth: u32, w: &mut Walk) {
+    w.visits += 1;
+    if depth > MAX_DEPTH || w.out.len() >= MAX_FIELDS || w.visits > MAX_WALK_VISITS {
         return;
     }
     let ast = ctx.ast;
@@ -187,8 +196,13 @@ fn walk_type(
                 .map(|n| n.name.clone())
                 .filter(|n| !n.is_empty())
                 .unwrap_or_else(|| "enum".to_owned());
-            if let Some(values) = enum_values(ctx, id, info.width, info.signed) {
-                out.push(EnumField {
+            let values = w
+                .values
+                .entry(id)
+                .or_insert_with(|| enum_values(ctx, id, info.width, info.signed))
+                .clone();
+            if let Some(values) = values {
+                w.out.push(EnumField {
                     lo,
                     width: info.width,
                     values,
@@ -218,8 +232,14 @@ fn walk_type(
                 return;
             }
             let mut at = lo;
-            for _ in 0..count {
-                walk_type(ctx, efirst, eid, at, depth + 1, out);
+            for k in 0..count {
+                let before = w.out.len();
+                walk_type(ctx, efirst, eid, at, depth + 1, w);
+                // The elements have one type: an element that gave no field gives none for
+                // the others, so a nest of arrays without enums costs one path, not a product.
+                if k == 0 && w.out.len() == before {
+                    break;
+                }
                 at = at.saturating_add(einfo.width);
             }
         }
@@ -239,7 +259,7 @@ fn walk_type(
             let mut at = lo;
             for f in fields.iter().rev() {
                 let Ok(info) = ctx.type_of(f) else { return };
-                walk(ctx, f, at, depth + 1, out);
+                walk(ctx, f, at, depth + 1, w);
                 at = at.saturating_add(info.width);
             }
         }
@@ -428,13 +448,14 @@ pub fn resolve(module: &Module, raw: Vec<RawFact>, counts: &mut Resolved) -> Vec
         q_of.insert(r.q, u32::try_from(i).unwrap_or(u32::MAX));
     }
     let width = |s: SigId| module.sigs.get(s.index()).map_or(0, |g| g.width);
-    // The register bits a signal bit reads: one, or for a selection (only when `mux`) one per
-    // data arm that reaches a register, at most MAX_ALTERNATIVES in all.
-    let bits_of = |s0: SigId, b0: u32, mux: bool| -> Vec<RegLit> {
-        let mut found: Vec<RegLit> = Vec::new();
-        let mut work = vec![(s0, b0, false, 0u32)];
+    // The register bits a signal bit reads, each with the arms it went through (the node of
+    // the selection and the arm). Only when `mux` does the walk enter a selection, by both data
+    // arms; at most MAX_ALTERNATIVES register bits and MAX_VISITS nodes for one position.
+    let bits_of = |s0: SigId, b0: u32, mux: bool| -> Vec<Reach> {
+        let mut found: Vec<Reach> = Vec::new();
+        let mut work = vec![(s0, b0, false, 0u32, Vec::new())];
         let mut visits = 0u32;
-        while let Some((mut s, mut b, mut inverted, mut steps)) = work.pop() {
+        while let Some((mut s, mut b, mut inverted, mut steps, mut path)) = work.pop() {
             while steps <= MAX_STEPS && found.len() < MAX_ALTERNATIVES {
                 visits += 1;
                 if visits > MAX_VISITS {
@@ -447,14 +468,13 @@ pub fn resolve(module: &Module, raw: Vec<RawFact>, counts: &mut Resolved) -> Vec
                         bit: b,
                         inverted,
                     };
-                    if !found.contains(&l) {
-                        found.push(l);
+                    if !found.iter().any(|(_, x)| *x == l) {
+                        found.push((path, l));
                     }
                     break;
                 }
-                let Some(n) = driver.get(&s).and_then(|&i| module.nodes.get(i)) else {
-                    break;
-                };
+                let Some(&ni) = driver.get(&s) else { break };
+                let Some(n) = module.nodes.get(ni) else { break };
                 match &n.op {
                     Op::Slice { lo, .. } => {
                         let (Some(&a), Some(nb)) = (n.args.first(), b.checked_add(*lo)) else {
@@ -484,8 +504,11 @@ pub fn resolve(module: &Module, raw: Vec<RawFact>, counts: &mut Resolved) -> Vec
                         (s, b) = h;
                     }
                     Op::Mux { .. } if mux && n.args.len() == 3 => {
-                        // The arms, the else arm later on the stack so the then arm is first.
-                        work.push((n.args[2], b, inverted, steps));
+                        // The else arm later on the stack, so the then arm is first.
+                        let mut other = path.clone();
+                        other.push((ni, false));
+                        work.push((n.args[2], b, inverted, steps, other));
+                        path.push((ni, true));
                         s = n.args[1];
                     }
                     _ => break,
@@ -503,34 +526,47 @@ pub fn resolve(module: &Module, raw: Vec<RawFact>, counts: &mut Resolved) -> Vec
             continue;
         }
         // The register bits of each position; one fact per alternative.
-        let alts: Vec<Vec<RegLit>> = f
+        let alts: Vec<Vec<Reach>> = f
             .bits
             .iter()
             .map(|(sg, b)| bits_of(*sg, *b, f.kind == FactKind::EnumPort))
             .collect();
-        let n_alt = alts.iter().map(Vec::len).max().unwrap_or(0);
-        if n_alt == 0 {
+        // The alternatives: each distinct arm path of any position. An alternative takes, at
+        // every position, a register bit whose path agrees with it on the selections they
+        // share, so the bits of one fact come from the same arm choices; a position with none
+        // is left out.
+        let mut paths: Vec<&Vec<(usize, bool)>> = Vec::new();
+        for (pa, _) in alts.iter().flatten() {
+            if !paths.contains(&pa) && paths.len() < MAX_ALTERNATIVES {
+                paths.push(pa);
+            }
+        }
+        if paths.is_empty() {
             counts.unresolved[k] += 1;
             continue;
         }
-        for j in 0..n_alt {
+        let agree = |x: &[(usize, bool)], y: &[(usize, bool)]| {
+            x.iter()
+                .all(|(n, arm)| y.iter().all(|(m, other)| n != m || arm == other))
+        };
+        let mut most_left_out = 0usize;
+        for want in paths {
             // The positions kept, and their register bits.
             let mut keep: Vec<usize> = Vec::new();
             let mut bits: Vec<RegLit> = Vec::new();
             let mut used = BTreeSet::new();
             for (p, a) in alts.iter().enumerate() {
-                match a.get(j) {
-                    Some(l) if used.insert((l.reg, l.bit)) => {
-                        keep.push(p);
-                        bits.push(*l);
-                    }
-                    _ => {}
+                if let Some((_, l)) = a.iter().find(|(pa, _)| agree(pa, want))
+                    && used.insert((l.reg, l.bit))
+                {
+                    keep.push(p);
+                    bits.push(*l);
                 }
             }
             if keep.is_empty() {
                 continue;
             }
-            counts.positions_dropped += (f.bits.len() - keep.len()) as u64;
+            most_left_out = most_left_out.max(f.bits.len() - keep.len());
             let allowed = project(&f.allowed, &keep);
             let key = (
                 bits.clone(),
@@ -549,6 +585,8 @@ pub fn resolve(module: &Module, raw: Vec<RawFact>, counts: &mut Resolved) -> Vec
                 allowed,
             });
         }
+        // Counted once per fact: the most positions any alternative left out.
+        counts.positions_dropped += most_left_out as u64;
     }
     out
 }

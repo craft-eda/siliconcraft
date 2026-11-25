@@ -311,6 +311,8 @@ pub struct ExprCtx<'a> {
     /// The facts recorded for the search so far, on signals of `module`
     /// ([`crate::map::facts`]).
     pub facts: Vec<crate::map::facts::RawFact>,
+    /// The type nodes the walks for enum facts visited, for the bound of their cost.
+    pub fact_walk_visits: u64,
     /// The `inout` ports of the body, by the node of the net behind them: the port name and
     /// width. They are wires: no signal stands for them, so a read or a drive by logic is
     /// `EQV0197`, and only the connection of an `inout` port or pin reads one, with
@@ -350,6 +352,7 @@ impl<'a> ExprCtx<'a> {
             producer: vec![u32::MAX; module_sigs],
             notes: Vec::new(),
             facts: Vec::new(),
+            fact_walk_visits: 0,
             wire_syms: BTreeMap::new(),
             wire_mode: false,
             wire_members: BTreeMap::new(),

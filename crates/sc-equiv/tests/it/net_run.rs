@@ -1473,8 +1473,8 @@ fn an_enum_fact_is_a_lemma_of_the_proof() {
     let t = std::fs::read_to_string(d.path().join("equiv/facts.tsv")).unwrap();
     assert_eq!(
         t,
-        "kind\tsource\tinstances\tproposed\tlemmas\n\
-         enum\tenum `st_e` of `s_q` bits 0..2 in `net_facts` at net_facts.sv:6:9\t1\t1\t1\n"
+        "kind\tsource\tinstances\tproposed\tlemmas\tfate\n\
+         enum\tenum `st_e` of `s_q` bits 0..2 in `net_facts` at net_facts.sv:6:9\t1\t1\t1\tkept=1 alive=0\n"
     );
 }
 
@@ -1712,7 +1712,7 @@ fn a_false_enum_fact_is_dropped() {
     assert_eq!(count_of(&r, "candidates-rtl-enum"), 1);
     assert_eq!(count_of(&r, "lemmas-rtl-enum"), 0);
     let t = std::fs::read_to_string(d.path().join("equiv/facts.tsv")).unwrap();
-    assert!(t.ends_with("\t1\t1\t0\n"), "{t}");
+    assert!(t.contains("\t1\t1\t0\tkept=0 alive=0 dropped=loop"), "{t}");
     // `drops.tsv` holds the dropped clause with a round and a cause, and one `kept` row per
     // lemma of the paired loop, in literals of `model.aig`.
     let table = std::fs::read_to_string(d.path().join("equiv/drops.tsv")).unwrap();

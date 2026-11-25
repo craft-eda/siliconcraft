@@ -2197,10 +2197,26 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
     // The rows of `drops.tsv` go to the file as each round ends, named with the model, on the
     // thread of the loop; the table written below replaces the file when the loops end.
     let live = crate::drops::Live::new(&m.model, &m.names, &red, first, &cx.layout.drops());
+    // The first drop of each candidate, for the fate column of `facts.tsv`.
+    let fates: std::sync::Mutex<std::collections::BTreeMap<Candidate, crate::facts::Drop>> =
+        std::sync::Mutex::default();
     let progress = Progress::new(|r| {
         append_row(&rounds_path, r);
         match r {
-            Row::Drop(d) => live.drop_row(d),
+            Row::Drop(d) => {
+                if let sc_equiv_search::induct::DropItem::Cand(c) = d.dropped.item {
+                    fates
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .entry(c)
+                        .or_insert(crate::facts::Drop {
+                            loop_no: d.loop_no,
+                            round: d.dropped.round,
+                            cause: d.dropped.cause.name(),
+                        });
+                }
+                live.drop_row(d);
+            }
             Row::Round(_) => live.round_end(),
             Row::Phase(_) => {}
         }
@@ -2258,7 +2274,16 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
         st.counts.push((format!("lemmas-rtl-{}", k.name()), n));
     }
     if !rtl.facts.is_empty()
-        && let Err(d) = write_file(&cx.layout.facts(), rtl.table(&ind.lemmas).as_bytes())
+        && let Err(d) = write_file(
+            &cx.layout.facts(),
+            rtl.table(
+                &ind.lemmas,
+                &fates
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            )
+            .as_bytes(),
+        )
     {
         st.diags.push(d);
     }

@@ -150,6 +150,18 @@ pub fn expand(m: &Miter, facts: &Facts, red: &Reduced) -> Expanded {
     out
 }
 
+/// Where a candidate was dropped: the loop (from 1, in the order the loops start), the round and
+/// the cause.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Drop {
+    /// The loop.
+    pub loop_no: u32,
+    /// The round of the step case; 0 for the base case.
+    pub round: u32,
+    /// The cause, as in `drops.tsv`.
+    pub cause: &'static str,
+}
+
 impl Expanded {
     /// The number of candidates of each kind ([`FactKind::ALL`] order) among `cands`.
     #[must_use]
@@ -177,23 +189,36 @@ impl Expanded {
     /// proposed and candidates among `lemmas`, one row per fact in model order, tab separated,
     /// with a header line.
     #[must_use]
-    pub fn table(&self, lemmas: &[Candidate]) -> String {
+    pub fn table(&self, lemmas: &[Candidate], dropped: &BTreeMap<Candidate, Drop>) -> String {
         let kept: HashSet<&Candidate> = lemmas.iter().collect();
         let mut proved = vec![0u64; self.facts.len()];
+        let mut alive = vec![0u64; self.facts.len()];
+        let mut gone: Vec<Vec<String>> = vec![Vec::new(); self.facts.len()];
         for (c, &o) in self.candidates.iter().zip(&self.origin) {
             if kept.contains(c) {
                 proved[o] += 1;
+            } else if let Some(d) = dropped.get(c) {
+                gone[o].push(format!("loop{}:round{}:{}", d.loop_no, d.round, d.cause));
+            } else {
+                alive[o] += 1;
             }
         }
-        let mut s = String::from("kind\tsource\tinstances\tproposed\tlemmas\n");
-        for (f, p) in self.facts.iter().zip(proved) {
+        let mut s = String::from("kind\tsource\tinstances\tproposed\tlemmas\tfate\n");
+        for (i, f) in self.facts.iter().enumerate() {
+            // `alive` is a candidate that no loop dropped and that is no lemma: the run ended
+            // (a budget) before it was decided.
+            let mut fate = format!("kept={} alive={}", proved[i], alive[i]);
+            if !gone[i].is_empty() {
+                let _ = write!(fate, " dropped={}", gone[i].join(","));
+            }
             let _ = writeln!(
                 s,
-                "{}\t{}\t{}\t{}\t{p}",
+                "{}\t{}\t{}\t{}\t{}\t{fate}",
                 f.kind.name(),
                 f.source,
                 f.instances,
-                f.proposed
+                f.proposed,
+                proved[i]
             );
         }
         s

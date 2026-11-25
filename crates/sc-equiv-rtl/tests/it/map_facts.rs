@@ -147,3 +147,32 @@ fn a_cast_still_gives_the_enum_fact_of_the_type() {
         vec!["enum [s_q[1:0].0 s_q[1:0].1] {2'b00 2'b01 2'b10}"]
     );
 }
+
+#[test]
+fn the_bits_of_a_port_fact_come_from_one_arm_of_a_selection() {
+    let (m, f) = mapped("net_facts_mix");
+    let (i, top) = module(&m, "net_facts_mix");
+    let got: Vec<String> = f.modules[i].iter().map(|x| show(top, x)).collect();
+    // Else arm: y_q bits 0 and 1. Then arm: only bit 1 is a register (x_q), bit 0 is a gate
+    // and is left out. Never {x_q.1, y_q.0}.
+    assert_eq!(got.len(), 2, "{got:?}");
+    for g in &got {
+        assert!(g.starts_with("enum-port ["), "{g}");
+        let mixes = g.contains("x_q") && g.contains("y_q");
+        assert!(!mixes, "bits of two arms in one fact: {g}");
+    }
+    assert!(
+        got.iter()
+            .any(|g| g.contains("y_q") && g.matches('.').count() >= 2)
+    );
+    assert!(got.iter().any(|g| g.contains("x_q")));
+    // The left out position of the then arm is counted once for the fact.
+    assert_eq!(f.positions_dropped, 1);
+}
+
+#[test]
+fn a_nest_of_packed_arrays_without_enums_costs_a_few_visits() {
+    let (_, f) = mapped("net_facts_deep");
+    assert_eq!(f.modules.iter().map(Vec::len).sum::<usize>(), 0);
+    assert!(f.walk_visits <= 8, "{}", f.walk_visits);
+}

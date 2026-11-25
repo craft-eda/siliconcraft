@@ -2693,6 +2693,7 @@ fn map_design_inner(
         map_body(&mut bm, &mut d.infos, i, cells, rules, opts)?;
         notes.append(&mut bm.ctx.notes);
         let raw = std::mem::take(&mut bm.ctx.facts);
+        facts.walk_visits += bm.ctx.fact_walk_visits;
         let wires = crate::map::wires::finish(&mut bm.ctx);
         if !wires.is_empty() {
             model_wires.insert(u32::try_from(i).unwrap_or(u32::MAX), wires);
