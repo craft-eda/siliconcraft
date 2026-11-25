@@ -71,7 +71,7 @@
 use sc_api::diag::Diagnostic;
 use sc_buffer::vg::{Extra, Node as VgNode, Shape, Source, Vg};
 use sc_buffer::{BufferCell, BuildKnobs, DriverIn, SinkWire, Src, StageModel, StageSink, Term};
-use sc_core::geom::Point;
+use sc_core::geom::{Orient, Point};
 use sc_core::id::LibCellId;
 use sc_steiner::Lut;
 
@@ -132,6 +132,35 @@ pub struct RNode {
     pub kind: Kind,
     /// Its place (see [`Kind`]).
     pub at: Point,
+    /// Its orientation: where the pins of a buffer are from its place.
+    pub orient: Orient,
+}
+
+/// The orientations, in the order of [`RCell::offs`].
+pub const ORIENTS: [Orient; 8] = [
+    Orient::N,
+    Orient::S,
+    Orient::E,
+    Orient::W,
+    Orient::FN,
+    Orient::FS,
+    Orient::FE,
+    Orient::FW,
+];
+
+/// The index of orientation `o` in [`RCell::offs`].
+#[must_use]
+pub fn orient_index(o: Orient) -> usize {
+    match o {
+        Orient::N => 0,
+        Orient::S => 1,
+        Orient::E => 2,
+        Orient::W => 3,
+        Orient::FN => 4,
+        Orient::FS => 5,
+        Orient::FE => 6,
+        Orient::FW => 7,
+    }
 }
 
 /// A clock cell as the refinement sees it.
@@ -143,9 +172,46 @@ pub struct RCell {
     pub out_pin: u16,
     /// The index of its input pin.
     pub in_pin: u16,
+    /// The offsets of its input and output pin from its place in each orientation (indexed by
+    /// [`orient_index`]); empty to take those of the cell in `buf` (orientation N) for all.
+    pub offs: Vec<[Point; 2]>,
     /// Whether the refinement may give this cell to a buffer (a cell of `cts.cells`); a buffer
     /// of another cell keeps it.
     pub usable: bool,
+}
+
+impl RCell {
+    /// The place of the input pin of the cell placed at `at` in orientation `o`.
+    #[must_use]
+    pub fn in_at(&self, at: Point, o: Orient) -> Point {
+        match self.offs.get(orient_index(o)) {
+            Some(p) => shift(at, p[0]),
+            None => self.buf.in_at(at),
+        }
+    }
+
+    /// The place of the output pin of the cell placed at `at` in orientation `o`.
+    #[must_use]
+    pub fn out_at(&self, at: Point, o: Orient) -> Point {
+        match self.offs.get(orient_index(o)) {
+            Some(p) => shift(at, p[1]),
+            None => self.buf.out_at(at),
+        }
+    }
+
+    /// The offset of the output pin in orientation `o`.
+    fn out_off(&self, o: Orient) -> Point {
+        self.offs
+            .get(orient_index(o))
+            .map_or(self.buf.out_off, |p| p[1])
+    }
+}
+
+fn shift(at: Point, off: Point) -> Point {
+    Point {
+        x: at.x.saturating_add(off.x),
+        y: at.y.saturating_add(off.y),
+    }
 }
 
 /// The tree: the root first, parents before children.
@@ -496,7 +562,7 @@ impl Cx<'_> {
             (Kind::Buffer { .. }, Some(c)) => {
                 let r = &self.cells[usize::from(c.cell)];
                 StageSink {
-                    at: r.buf.in_at(c.at),
+                    at: r.in_at(c.at, v.orient),
                     cap_ff: r.buf.in_cap_ff,
                     pin: Some((r.buf.cell, r.in_pin)),
                 }
@@ -504,7 +570,7 @@ impl Cx<'_> {
             (Kind::Buffer { cell }, None) => {
                 let r = &self.cells[usize::from(*cell)];
                 StageSink {
-                    at: r.buf.in_at(v.at),
+                    at: r.in_at(v.at, v.orient),
                     cap_ff: r.buf.in_cap_ff,
                     pin: Some((r.buf.cell, r.in_pin)),
                 }
@@ -589,9 +655,13 @@ impl Cx<'_> {
                     cell: *cell,
                     at: v.at,
                 });
-                let b = &self.cells[usize::from(c.cell)].buf;
-                self.model
-                    .stage_detail_edges(b.cell, b.out_at(c.at), &sinks, in_slew)?
+                let r = &self.cells[usize::from(c.cell)];
+                self.model.stage_detail_edges(
+                    r.buf.cell,
+                    r.out_at(c.at, v.orient),
+                    &sinks,
+                    in_slew,
+                )?
             }
         };
         let est = detail.est();
@@ -967,10 +1037,11 @@ impl NetCx<'_, '_> {
             }
             let pins = gk.iter().map(|&g| cx.sink(g, None).at);
             let cen = sc_buffer::cluster::centroid(pins);
-            let b = &cx.cells[usize::from(c0.cell)].buf;
+            let off =
+                cx.cells[usize::from(c0.cell)].out_off(cx.tree.nodes[kids[j] as usize].orient);
             let goal = Point {
-                x: cen.x.saturating_sub(b.out_off.x),
-                y: cen.y.saturating_sub(b.out_off.y),
+                x: cen.x.saturating_sub(off.x),
+                y: cen.y.saturating_sub(off.y),
             };
             let mut best: Option<(f64, Choice, NetEval)> = None;
             let w0 = cur.worst();
@@ -1246,7 +1317,12 @@ fn split_net(
     let (cell, out_pin, entry, max_cap) = match v.kind {
         Kind::Buffer { cell } => {
             let c = &cx.cells[usize::from(cell)];
-            (c.buf.cell, c.out_pin, c.buf.out_at(v.at), c.buf.out_max_cap)
+            (
+                c.buf.cell,
+                c.out_pin,
+                c.out_at(v.at, v.orient),
+                c.buf.out_max_cap,
+            )
         }
         Kind::Root(Some((cell, pin))) => (cell, pin, v.at, f64::INFINITY),
         Kind::Fixed {

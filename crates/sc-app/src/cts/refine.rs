@@ -91,6 +91,16 @@ fn rcell(
         },
         out_pin: bt.out_pin,
         in_pin: bt.in_pin,
+        offs: sc_cts::refine::ORIENTS
+            .iter()
+            .map(|&o| {
+                let at = |pin: u16| {
+                    sc_timing::stage::pin_at(m, usize::from(pin), Point { x: 0, y: 0 }, o)
+                        .unwrap_or(Point { x: 0, y: 0 })
+                };
+                [at(bt.in_pin), at(bt.out_pin)]
+            })
+            .collect(),
         usable,
     })
 }
@@ -189,6 +199,7 @@ fn forests(
             parent: NONE,
             kind,
             at: top.at(0),
+            orient: Orient::N,
         });
         f.objs.push(root_obj);
         f.verts.push(vert);
@@ -287,7 +298,13 @@ fn forests(
                 ),
                 Obj::Point => continue,
             };
-            nodes.push(RNode { parent, kind, at });
+            let orient = inst.map_or(Orient::N, |i| *d.insts.orient.get(i.raw()));
+            nodes.push(RNode {
+                parent,
+                kind,
+                at,
+                orient,
+            });
             f.objs.push(obj);
             f.verts.push(vert);
             f.insts.push(inst);

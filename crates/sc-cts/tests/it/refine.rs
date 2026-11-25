@@ -3,11 +3,11 @@
 
 use sc_api::diag::Diagnostic;
 use sc_buffer::{BufferCell, BuildKnobs, SinkWire, StageDetail, StageEst, StageModel, StageSink};
-use sc_core::geom::Point;
+use sc_core::geom::{Orient, Point};
 use sc_core::id::LibCellId;
 use sc_cts::refine::{
-    Cx, Kind, Limits, Meas, NONE, Pass, RCell, RNode, RTree, Set, SplitCx, figures, model_times,
-    pass, predict_from_times, split,
+    Cx, Kind, Limits, Meas, NONE, ORIENTS, Pass, RCell, RNode, RTree, Set, SplitCx, figures,
+    model_times, pass, predict_from_times, split,
 };
 use sc_steiner::{Lut, SteinerKnobs};
 
@@ -130,6 +130,7 @@ fn rcell(id: u32, area: f64) -> RCell {
         },
         out_pin: 1,
         in_pin: 0,
+        offs: Vec::new(),
         usable: true,
     }
 }
@@ -148,7 +149,12 @@ fn p(x: i32, y: i32) -> Point {
 }
 
 fn node(parent: u32, kind: Kind, at: Point) -> RNode {
-    RNode { parent, kind, at }
+    RNode {
+        parent,
+        kind,
+        at,
+        orient: Orient::N,
+    }
 }
 
 fn leaf(parent: u32, at: Point) -> RNode {
@@ -662,6 +668,8 @@ fn the_moves_are_the_same_at_any_thread_count() {
 /// its sinks has a delay and a slew degradation per database unit.
 struct Edges {
     cells: Vec<Lin>,
+    /// The capacitance of the wire to a sink per database unit of distance, in fF.
+    cw: f64,
     wire: f64,
     root_wire: f64,
     degrade: f64,
@@ -689,7 +697,10 @@ impl StageModel for Edges {
         in_slew_ps: [f64; 2],
     ) -> Result<StageDetail, Diagnostic> {
         let c = self.cells[cell.raw() as usize];
-        let load: f64 = sinks.iter().map(|s| s.cap_ff).sum();
+        let load: f64 = sinks
+            .iter()
+            .map(|s| s.cap_ff + self.cw * dist(at, s.at))
+            .sum();
         let mut d = StageDetail::uniform(load, 0.0, 0.0, sinks.len());
         for e in 0..2 {
             let fall = if e == 1 { 1.0 } else { 0.0 };
@@ -754,7 +765,7 @@ fn timed(t: &RTree, cells: &[RCell], m: &Edges) -> Meas {
                 let k = &t.nodes()[c as usize];
                 match k.kind {
                     Kind::Buffer { cell } => StageSink {
-                        at: cells[usize::from(cell)].buf.in_at(k.at),
+                        at: placed(&cells[usize::from(cell)], k.orient, k.at, 0),
                         cap_ff: cells[usize::from(cell)].buf.in_cap_ff,
                         pin: None,
                     },
@@ -769,8 +780,8 @@ fn timed(t: &RTree, cells: &[RCell], m: &Edges) -> Meas {
             .collect();
         let det = match v.kind {
             Kind::Buffer { cell } => {
-                let b = &cells[usize::from(cell)].buf;
-                m.stage_detail_edges(b.cell, b.out_at(v.at), &sinks, slew[i])
+                let b = &cells[usize::from(cell)];
+                m.stage_detail_edges(b.buf.cell, placed(b, v.orient, v.at, 1), &sinks, slew[i])
                     .unwrap()
             }
             Kind::Root(None) => m
@@ -787,6 +798,16 @@ fn timed(t: &RTree, cells: &[RCell], m: &Edges) -> Meas {
         }
     }
     Meas { arr, slew }
+}
+
+/// The place of pin `which` (0 input, 1 output) of cell `c` at `at` in orientation `o`, from the
+/// table of the cell (a table of its own, a cell with none has its pins at its place).
+fn placed(c: &RCell, o: Orient, at: Point, which: usize) -> Point {
+    let off = c
+        .offs
+        .get(ORIENTS.iter().position(|&x| x == o).unwrap())
+        .map_or(p(0, 0), |x| x[which]);
+    p(at.x + off.x, at.y + off.y)
 }
 
 /// `t` with the buffers of `sets` changed.
@@ -845,6 +866,7 @@ fn chain() -> RTree {
 fn speed_predicts_each_edge_with_the_slew_of_that_edge_down_the_chain() {
     let m = Edges {
         cells: vec![WEAK, STRONG],
+        cw: 0.0,
         wire: 0.0,
         root_wire: 0.0,
         degrade: 0.0,
@@ -876,6 +898,7 @@ fn speed_predicts_each_edge_with_the_slew_of_that_edge_down_the_chain() {
 fn relocation_predicts_the_wire_from_a_port_root() {
     let m = Edges {
         cells: vec![WEAK, STRONG],
+        cw: 0.0,
         wire: 0.0002,
         root_wire: 0.00001,
         degrade: 0.0002,
@@ -917,6 +940,7 @@ fn relocation_predicts_the_wire_from_a_port_root() {
 fn the_prediction_from_the_legal_tree_counts_the_place_the_legaliser_gave() {
     let m = Edges {
         cells: vec![WEAK, STRONG],
+        cw: 0.0,
         wire: 0.0002,
         root_wire: 0.00001,
         degrade: 0.0002,
@@ -975,4 +999,57 @@ fn the_prediction_from_the_legal_tree_counts_the_place_the_legaliser_gave() {
         gap > 1.0,
         "the planned place already gives the legal values: {gap}"
     );
+}
+
+/// A buffer in a flipped row has its output pin on the other side of its place: the stage is
+/// timed from that pin, and the load of the wire to its sinks with it. A prediction that takes
+/// every cell as placed in orientation N is off by the difference of the loads.
+#[test]
+fn speed_predicts_from_the_pins_of_a_flipped_buffer() {
+    let m = Edges {
+        cells: vec![WEAK, STRONG],
+        cw: 0.01,
+        wire: 0.0,
+        root_wire: 0.0,
+        degrade: 0.0,
+    };
+    // The output pin of a cell in orientation FS is 60 um above the one of a cell in N.
+    let mut cs = cells();
+    for c in &mut cs {
+        c.offs = ORIENTS
+            .iter()
+            .map(|&o| {
+                let up = if o == Orient::FS { 60_000 } else { 0 };
+                [p(0, 0), p(0, up)]
+            })
+            .collect();
+    }
+    let mut nodes = vec![
+        node(NONE, Kind::Root(None), p(0, 0)),
+        RNode {
+            orient: Orient::FS,
+            ..node(0, Kind::Buffer { cell: 0 }, p(0, 0))
+        },
+    ];
+    for _ in 0..6 {
+        nodes.push(leaf(1, p(0, 0)));
+    }
+    let t = RTree::new(nodes).unwrap();
+    let meas = timed(&t, &cs, &m);
+    let cx = Cx {
+        tree: &t,
+        cells: &cs,
+        model: &m,
+        meas: &meas,
+        lim: LIM,
+    };
+    let (sets, pred) = pass(
+        &cx,
+        Pass::Speed {
+            floor: f64::NEG_INFINITY,
+        },
+    )
+    .unwrap();
+    assert!(!sets.is_empty(), "the pass changes nothing");
+    assert_predicts(&t, &sets, &pred, &cs, &m);
 }
