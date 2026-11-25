@@ -162,3 +162,28 @@ fn the_mark_is_on_the_cell_after_an_inverting_cell_and_the_parity_is_the_scan_in
     );
     assert!(text.contains("ScanInversion 1;"), "{text}");
 }
+
+#[test]
+fn a_cell_that_inverts_in_front_of_its_state_takes_the_mark_itself() {
+    let mut p = sample();
+    for c in &mut p.chains[0].cells {
+        c.inverted = false;
+    }
+    // ff0 and ff2 invert in front of their states: marks on both, parity 0.
+    p.chains[0].cells[0].input_inverted = true;
+    p.chains[0].cells[2].input_inverted = true;
+    let text = write(&p);
+    assert!(
+        text.contains("ScanCells !\"ff0\" \"u1/ff1\" !\"ff2\";"),
+        "{text}"
+    );
+    assert!(text.contains("ScanInversion 0;"), "{text}");
+    // u1/ff1 inverts behind its state as well: the two inversions on the way into ff2 cancel.
+    p.chains[0].cells[1].inverted = true;
+    let text = write(&p);
+    assert!(
+        text.contains("ScanCells !\"ff0\" \"u1/ff1\" \"ff2\";"),
+        "{text}"
+    );
+    assert!(text.contains("ScanInversion 1;"), "{text}");
+}

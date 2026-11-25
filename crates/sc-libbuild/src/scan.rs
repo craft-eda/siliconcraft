@@ -283,7 +283,7 @@ fn from_roles(
     let Some(out_inverted) = master.pins[usize::from(scan_out)]
         .function
         .as_ref()
-        .and_then(state_inversion)
+        .and_then(Function::state_inversion)
     else {
         return Err(disagree(
             file,
@@ -411,7 +411,7 @@ fn scan_out_by_function(pins: &[MasterPin]) -> Option<(u16, bool)> {
         if p.direction != PinDirection::Output {
             continue;
         }
-        let Some(inv) = p.function.as_ref().and_then(state_inversion) else {
+        let Some(inv) = p.function.as_ref().and_then(Function::state_inversion) else {
             continue;
         };
         let i = u16::try_from(i).ok()?;
@@ -420,21 +420,6 @@ fn scan_out_by_function(pins: &[MasterPin]) -> Option<(u16, bool)> {
         }
     }
     best
-}
-
-/// Whether an output function is the first state variable (`Some(false)`) or its complement
-/// (`Some(true)`). The second state variable is the complement of the first. `None` for any
-/// other function.
-fn state_inversion(f: &Function) -> Option<bool> {
-    let w = simulate(f, &[FnVar::State(0), FnVar::State(1)])?;
-    let bits = *w.first()?;
-    // Row 1: state 0 is 1 and state 1 is 0. Row 2: the other way round.
-    let (shows_first, shows_second) = (bits >> 1 & 1 == 1, bits >> 2 & 1 == 1);
-    match (shows_first, shows_second) {
-        (true, false) => Some(false),
-        (false, true) => Some(true),
-        _ => None,
-    }
 }
 
 /// A truth table of a function over its own variables, for the checks of the roles.

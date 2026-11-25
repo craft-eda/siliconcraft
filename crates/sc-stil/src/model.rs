@@ -50,8 +50,13 @@ pub struct ScanCell {
     /// The instance name (`path/name` below the top).
     pub name: String,
     /// The scan out of the cell is the complement of its state (a cell with an inverted output).
-    /// The writer puts the `!` on the cell after it, see the module `write`.
+    /// The writer puts the `!` on the cell after it, see the module `write`. In the canonical
+    /// form (`Protocol::canonical`, and what the test parser reads) it is the inversion between
+    /// the state of this cell and the state of the next cell (for the last cell: the scan out).
     pub inverted: bool,
+    /// The state of the cell is the complement of the value at its scan in (a cell that inverts
+    /// in front of its state). The writer puts the `!` on the cell itself.
+    pub input_inverted: bool,
 }
 
 /// A scan chain.
@@ -160,7 +165,8 @@ fn canonical_blocks(v: &[Block]) -> Vec<Block> {
 impl Protocol {
     /// The protocol in the order the writer writes it: signals, clocks, chains, master clocks,
     /// blocks and assignments sorted by name; the cells of a chain and the vectors of a block
-    /// keep their order.
+    /// keep their order. The inversion in front of the state of a cell other than the first
+    /// moves behind the state of the cell before, where the written `!` says the same.
     #[must_use]
     pub fn canonical(&self) -> Protocol {
         let mut signals = self.signals.clone();
@@ -173,6 +179,12 @@ impl Protocol {
             .map(|c| {
                 let mut c = c.clone();
                 c.master_clocks.sort();
+                for k in 1..c.cells.len() {
+                    if c.cells[k].input_inverted {
+                        c.cells[k].input_inverted = false;
+                        c.cells[k - 1].inverted ^= true;
+                    }
+                }
                 c
             })
             .collect();

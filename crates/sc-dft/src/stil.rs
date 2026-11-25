@@ -4,9 +4,13 @@
 //!
 //! - the signals: every port bit of the top module, with its direction;
 //! - the scan structures: per chain its length, scan in, scan out, scan enable, clock and cells in
-//!   order and the inversion on the chain: a cell whose scan out is the complement of its state
-//!   puts a `!` on the cell after it (IEEE 1450-1999 `ScanStructures`: `!` is inverted data
-//!   between the cell before and the cell), and `ScanInversion` is the parity of all of them;
+//!   order and the inversion on the chain (IEEE 1450-1999 `ScanStructures`: `!` is inverted
+//!   data between the cell before and the cell): a cell whose scan out is the complement of its
+//!   state puts a `!` on the cell after it, a cell whose state is the complement of its scan in
+//!   (`next_state : "!D"`) puts one on itself, two on one cell cancel, and `ScanInversion` is the
+//!   parity of all inversions. The scan out function of the library cell says which part of the
+//!   recorded inversion of a cell is behind its state; a scan out pin whose function is not the
+//!   state or its complement is an error;
 //! - the timing: one waveform table of the period of [`StilOpts`]; a vector applies the inputs at
 //!   time 0, compares the outputs at a quarter of the period, and a clock pulses from half to
 //!   three quarters of the period (integer picoseconds, rounded down);
@@ -31,11 +35,14 @@ use std::collections::BTreeSet;
 
 use sc_api::diag::Diagnostic;
 use sc_core::id::PortId;
+use sc_core::names::NameLookup;
 use sc_db::{Design, PortDir};
 use sc_stil::{Assign, Block, Dir, Protocol, ScanCell, ScanChain, Signal, Timing, Value, Vector};
 
-use crate::codes::{CHAIN_CELL_GONE, NO_LIBRARY, NO_TOP, PORT_GONE};
-use crate::record::{ScanEnd, ScanRecord};
+use crate::codes::{
+    CHAIN_CELL_GONE, CHAIN_PIN_GONE, NO_LIBRARY, NO_TOP, PORT_GONE, SCAN_OUT_NOT_STATE,
+};
+use crate::record::{ChainCell, GONE, ScanEnd, ScanRecord};
 use crate::rules::model::Model;
 
 /// The name of the macro that puts the design in test mode.
@@ -50,6 +57,65 @@ pub const TABLE: &str = "_default_WFT_";
 pub struct StilOpts {
     /// The period of a vector in picoseconds, at least 4.
     pub period_ps: u64,
+}
+
+/// Whether the scan out pin of the cell `x` at position `pos` of the chain `chain` shows the
+/// complement of the state (`QN = IQN` of a cell whose state is `IQN` shows the state), from the
+/// function of the pin in the library.
+///
+/// # Errors
+/// `DFT0002` for a scan out pin that is gone, and `DFT0062` for a cell that is no library cell,
+/// a pin its library cell does not have, or a pin whose function is not the state or its
+/// complement.
+fn behind_state(
+    design: &Design,
+    model: &Model<'_>,
+    chain: &str,
+    pos: usize,
+    x: &ChainCell,
+) -> Result<bool, Diagnostic> {
+    let so = x.so.raw();
+    let cell = || {
+        let row = model.row_of(*design.insts.parent.get(x.inst.raw()));
+        row.map_or_else(
+            || design.name(*design.insts.name.get(x.inst.raw())).to_owned(),
+            |r| model.full_name(r, x.inst),
+        )
+    };
+    if so == GONE
+        || so >= design.pins.len()
+        || !*design.pins.alive.get(so)
+        || *design.pins.inst.get(so) != x.inst
+    {
+        return Err(Diagnostic::new(
+            CHAIN_PIN_GONE,
+            format!(
+                "chain `{chain}`, position {pos}: the scan out pin of `{}` is gone",
+                cell()
+            ),
+        ));
+    }
+    let name = design.name(*design.pins.port.get(so));
+    let not_state = |why: &str| {
+        Diagnostic::new(
+            SCAN_OUT_NOT_STATE,
+            format!(
+                "chain `{chain}`, position {pos}: the scan out pin `{name}` of `{}` {why}, so the protocol cannot say whether the cell inverts in front of its state or behind it",
+                cell()
+            ),
+        )
+    };
+    let Some(master) = model.master(x.inst) else {
+        return Err(not_state("is on no library cell"));
+    };
+    let Some(pin) = master.pins.iter().find(|p| p.name == name) else {
+        return Err(not_state("is not a pin of its library cell"));
+    };
+    let Some(f) = &pin.function else {
+        return Err(not_state("has no function"));
+    };
+    f.state_inversion()
+        .ok_or_else(|| not_state("shows neither the state nor its complement"))
 }
 
 fn set(target: &str, value: Value) -> Assign {
@@ -67,7 +133,9 @@ fn bit(b: bool) -> Value {
 ///
 /// # Errors
 /// `DFT0017` and `DFT0018` for a design with no top module or no library set, `DFT0001` for a
-/// chain cell that is gone and `DFT0003` for a port of the record that is gone.
+/// chain cell that is gone, `DFT0002` for a scan out pin that is gone, `DFT0003` for a port of
+/// the record that is gone and `DFT0062` for a scan out pin that does not show the state of its
+/// library cell or its complement.
 #[allow(
     clippy::too_many_lines,
     reason = "the blocks of the protocol in the order they are written"
@@ -134,9 +202,13 @@ pub fn protocol(
                     format!("chain `{}`, position {k}: the cell is gone", c.name),
                 )
             })?;
+            // The record has the inversion from the scan in to the scan out of the cell; the
+            // scan out function says how much of it is behind the state.
+            let behind = behind_state(design, &model, &c.name, k, x)?;
             cells.push(ScanCell {
                 name: model.full_name(row, x.inst),
-                inverted: x.inverted,
+                inverted: behind,
+                input_inverted: x.inverted != behind,
             });
         }
         chains.push(ScanChain {

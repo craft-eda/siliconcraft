@@ -20,7 +20,10 @@
 //! (`rules/propagate.rs`). Per link, the nets of both sides are encoded as clauses over the cone
 //! below them: a known net is a constant, a port of the top, a sequential output and a net that
 //! nothing drives is a free variable, and a pin of a module is followed through the instance
-//! that holds the module, so a link may cross any number of module boundaries. When both sides
+//! that holds the module, so a link may cross any number of module boundaries. A cell is
+//! encoded over the inputs that its function still reads with the known inputs at their
+//! values, so the functional cone behind a multiplexer whose select the constants fix is not
+//! part of the link. When both sides
 //! are the same literal the link is proved by the propagation; otherwise the solver is asked
 //! whether they can differ, with the budget `sat.inproc_conflicts` (conflicts, never time).
 //! Refuted fails the step; an undecided link (budget, or a cone of more than [`MAX_CELLS`]
@@ -392,9 +395,34 @@ impl<'a, 'm> Prover<'a, 'm> {
         f: &Function,
         input: &mut impl FnMut(&mut Self, &FnVar) -> Lit,
     ) -> Option<Lit> {
+        self.function_with(f, &|_| None, input)
+    }
+
+    /// [`Self::function`], where `known` gives the value of a variable that the shift constants
+    /// fix. A table is cut down by those values first, and `input` is asked only for the
+    /// variables the rest of it reads: the data input of a multiplexer whose select the
+    /// constants fix is not encoded, so its cone is not part of the link.
+    fn function_with(
+        &mut self,
+        f: &Function,
+        known: &dyn Fn(&FnVar) -> Option<bool>,
+        input: &mut impl FnMut(&mut Self, &FnVar) -> Lit,
+    ) -> Option<Lit> {
         match f {
             Function::TruthTable { vars, bits } if vars.len() <= 6 => {
-                let ins: Vec<Lit> = vars.iter().map(|v| input(self, v)).collect();
+                let kn: Vec<Option<bool>> = vars.iter().map(known).collect();
+                let read = read_vars(&kn, *bits);
+                let ins: Vec<Lit> = vars
+                    .iter()
+                    .enumerate()
+                    .map(|(j, v)| match kn[j] {
+                        Some(true) => self.t,
+                        Some(false) => !self.t,
+                        // Not read under the constants: any value gives the same output.
+                        None if !read[j] => self.t,
+                        None => input(self, v),
+                    })
+                    .collect();
                 if let Some(l) = self.reduce(&ins, *bits) {
                     return Some(l);
                 }
@@ -599,7 +627,8 @@ impl<'a, 'm> Prover<'a, 'm> {
         }
         self.cells += 1;
         let nets = self.pin_nets(mi, inst, master);
-        let o = self.function(f, &mut |enc, v| match v {
+        let known = known_pins(self.vals, mi, &nets);
+        let o = self.function_with(f, &known, &mut |enc, v| match v {
             FnVar::Pin(p) => match nets.get(usize::from(*p)).copied().flatten() {
                 Some(n) => enc.net(mi, n, depth + 1),
                 None => enc.fresh(),
@@ -665,7 +694,8 @@ impl<'a, 'm> Prover<'a, 'm> {
         };
         let nets = self.pin_nets(mi, inst, master);
         let s = self.state(inst);
-        self.function(f, &mut |enc, v| match v {
+        let known = known_pins(self.vals, mi, &nets);
+        self.function_with(f, &known, &mut |enc, v| match v {
             FnVar::Pin(p) => match nets.get(usize::from(*p)).copied().flatten() {
                 Some(n) => enc.net(mi, n, 0),
                 None => enc.fresh(),
@@ -738,6 +768,42 @@ enum Diff {
     Same { solved: bool },
     Differs { inverted: bool },
     Open,
+}
+
+/// The value under the shift constants of each pin variable whose net (`nets`, by master pin
+/// index, local to module row `mi`) the constants fix.
+fn known_pins<'v>(
+    vals: &'v Values,
+    mi: usize,
+    nets: &'v [Option<usize>],
+) -> impl Fn(&FnVar) -> Option<bool> + 'v {
+    move |v| match v {
+        FnVar::Pin(p) => nets
+            .get(usize::from(*p))
+            .copied()
+            .flatten()
+            .and_then(|n| vals.get(mi, n).known()),
+        FnVar::State(_) => None,
+    }
+}
+
+/// Which variables of a table over `kn.len()` variables its output reads when the variables
+/// with a value in `kn` have that value: flipping the variable changes the output in some row.
+fn read_vars(kn: &[Option<bool>], bits: u64) -> Vec<bool> {
+    let mut read = vec![false; kn.len()];
+    let fits = |row: usize| {
+        kn.iter()
+            .enumerate()
+            .all(|(j, k)| k.is_none_or(|b| (row >> j & 1 == 1) == b))
+    };
+    for row in (0..(1usize << kn.len())).filter(|&r| fits(r)) {
+        for (j, r) in read.iter_mut().enumerate() {
+            if kn[j].is_none() && (bits >> row & 1) != (bits >> (row ^ (1 << j)) & 1) {
+                *r = true;
+            }
+        }
+    }
+    read
 }
 
 /// Proves the link `u`.

@@ -127,6 +127,12 @@ pub const WL_LEFT_OUT: Code = Code::note("DFT0058");
 pub const MUX_NOT_LINKED: Code = Code::error("DFT0059");
 /// A shared scan enable is named without a test mode port.
 pub const SHARED_SE_NO_MODE: Code = Code::error("DFT0060");
+/// The next state of a flop behind its multiplexer is neither its data pin nor the complement.
+pub const DATA_POLARITY: Code = Code::error("DFT0061");
+/// The scan out pin of a chain cell does not show the state of its library cell.
+pub const SCAN_OUT_NOT_STATE: Code = Code::error("DFT0062");
+/// The next state of a flop behind its multiplexer reads too many pins to check its polarity.
+pub const POLARITY_TOO_WIDE: Code = Code::error("DFT0063");
 
 /// Every code of this crate, for the registry.
 pub const CODES: &[CodeInfo] = &[
@@ -429,6 +435,21 @@ pub const CODES: &[CodeInfo] = &[
         code: SHARED_SE_NO_MODE,
         summary: "a shared scan enable needs a test mode port",
         explanation: "`shared_scan_enable` names a functional input that carries the scan enable. The insertion gates it with the test mode (the scan enable inside the design is the test mode AND that input), so that the functional input cannot shift a chain in functional mode. Without a `test_mode` port there is nothing to gate with. Name an existing port or the port to create as `test_mode`. Severity: error.",
+    },
+    CodeInfo {
+        code: DATA_POLARITY,
+        summary: "the next state of a flop behind its multiplexer does not follow the data pin",
+        explanation: "A scannable flop with no scan cell takes the scan data through the multiplexer in front of one of its input pins. The chain records whether the cell inverts the data, so the insertion reads the next state function of the library cell over every value of its other pins and of its state: it must be that pin (a flop such as `next_state : \"D\"`) or its complement (`next_state : \"!D\"`) wherever it depends on the pin. This cell's next state depends on the pin in both senses, or not at all, or the library gives it none, so the inversion is not known and none is guessed. The message names the flop and the pin. The design is unchanged. Severity: error.",
+    },
+    CodeInfo {
+        code: SCAN_OUT_NOT_STATE,
+        summary: "the scan out pin of a chain cell does not show the state of its cell",
+        explanation: "The STIL protocol marks where the scan data is inverted between the states of the cells of a chain. The record holds the inversion from the scan in to the scan out of each cell, and the function of the scan out pin in the library says how much of it is behind the state: the pin shows the state or its complement. This cell is no library cell, its library cell has no such pin, or the function of the pin is missing or is not the state or its complement, so the place of the inversion is not known and none is guessed. The message names the chain, the position, the cell and the pin. No protocol is written. Severity: error.",
+    },
+    CodeInfo {
+        code: POLARITY_TOO_WIDE,
+        summary: "the next state of a flop behind its multiplexer reads too many pins to check",
+        explanation: "To record whether a flop behind its scan multiplexer inverts the data, the insertion tries every value of the other pins and of the state in the next state function of the library cell. It tries at most 10 other pins; this cell's next state reads more, so the polarity is not checked and none is guessed. The message names the flop, the pin and the number of other pins. The design is unchanged. Severity: error.",
     },
 ];
 

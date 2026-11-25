@@ -90,8 +90,40 @@ fn marks_and_scan_inversion_give_the_inversion_of_each_cell() {
 }
 
 #[test]
-fn a_mark_on_the_first_cell_is_refused() {
+fn a_mark_on_the_first_cell_is_the_inversion_in_front_of_its_state() {
     let text = write(&sample()).replace("\"ff0\"", "!\"ff0\"");
-    let e = parse(&text).unwrap_err();
-    assert!(e.contains("a `!` on the first cell"), "{e}");
+    let p = parse(&text).unwrap();
+    let cells = &p.chains[0].cells;
+    assert!(cells[0].input_inverted);
+    assert_eq!(
+        cells
+            .iter()
+            .map(|c| (c.inverted, c.input_inverted))
+            .collect::<Vec<_>>(),
+        [(false, true), (true, false), (true, false)]
+    );
+}
+
+#[test]
+fn inversions_in_front_of_the_states_round_trip_in_canonical_form() {
+    let mut p = sample();
+    // ff0 inverts in front of its state, u1/ff1 in front of and behind it, ff2 in front.
+    for (k, (inv, input)) in [(false, true), (true, true), (false, true)]
+        .into_iter()
+        .enumerate()
+    {
+        p.chains[0].cells[k].inverted = inv;
+        p.chains[0].cells[k].input_inverted = input;
+    }
+    let c = p.canonical();
+    assert_eq!(
+        c.chains[0]
+            .cells
+            .iter()
+            .map(|c| (c.inverted, c.input_inverted))
+            .collect::<Vec<_>>(),
+        [(true, true), (false, false), (false, false)]
+    );
+    assert_eq!(parse(&write(&p)).unwrap(), c);
+    assert_eq!(write(&c), write(&p));
 }

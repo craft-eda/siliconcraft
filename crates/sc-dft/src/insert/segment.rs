@@ -10,7 +10,7 @@ use sc_core::id::{InstId, PinId};
 use sc_db::library::{FnVar, Function, Master, PinDirection, PinUse};
 
 use super::cells::mux_roles;
-use crate::codes::{NO_MUX, NO_STATE_FUNCTION};
+use crate::codes::{DATA_POLARITY, NO_MUX, NO_STATE_FUNCTION, POLARITY_TOO_WIDE};
 use crate::rules::model::{Drv, Model};
 
 /// A pin of a cell that the apply connects: the pin when the instance has it, else its name.
@@ -82,8 +82,8 @@ fn slot(inst: InstId, master: &Master, map: &[Option<PinId>], ix: u16) -> Slot {
 }
 
 /// The multiplexer `<flop>_scanmux` (a `_` more for a name clash) that drives an input pin of
-/// the flop.
-fn find_mux(m: &Model<'_>, mi: usize, flop: InstId, master: &Master) -> Option<InstId> {
+/// the flop, with the master pin index of that input.
+fn find_mux(m: &Model<'_>, mi: usize, flop: InstId, master: &Master) -> Option<(InstId, u16)> {
     let want = format!("{}_scanmux", m.inst_name(flop));
     let md = &m.mods[mi];
     let map = m.pin_map(flop, master);
@@ -96,11 +96,69 @@ fn find_mux(m: &Model<'_>, mi: usize, flop: InstId, master: &Master) -> Option<I
         };
         if let Drv::Cell { inst, .. } = md.driver[net]
             && m.inst_name(inst).trim_end_matches('_') == want
+            && let Ok(ix) = u16::try_from(ix)
         {
-            return Some(inst);
+            return Some((inst, ix));
         }
     }
     None
+}
+
+/// The most other pins [`data_inversion`] enumerates.
+const MAX_OTHER_PINS: usize = 10;
+
+/// Why [`data_inversion`] gives no polarity.
+enum NoPolarity {
+    /// The next state reads more other pins than [`MAX_OTHER_PINS`].
+    TooManyPins(usize),
+    /// The next state follows the pin in both senses, or never.
+    Neither,
+}
+
+/// Whether the next state `f` takes the input pin `pin` (`false`) or its complement (`true`).
+/// Every assignment of the other pins of `f` and of the state (the second state variable the
+/// complement of the first) is tried in two-valued logic: the pin must change the next state
+/// in one sense only, and in some assignment.
+fn data_inversion(f: &Function, pin: u16) -> Result<bool, NoPolarity> {
+    let mut others: Vec<u16> = f
+        .vars()
+        .iter()
+        .filter_map(|v| match v {
+            FnVar::Pin(p) if *p != pin => Some(*p),
+            _ => None,
+        })
+        .collect();
+    others.sort_unstable();
+    others.dedup();
+    if others.len() > MAX_OTHER_PINS {
+        return Err(NoPolarity::TooManyPins(others.len()));
+    }
+    let state_bit = others.len();
+    let (mut plain, mut compl) = (false, false);
+    for row in 0..(1usize << (others.len() + 1)) {
+        let state = row >> state_bit & 1 == 1;
+        let at = |level: bool| {
+            f.eval(&|v| match v {
+                FnVar::Pin(p) if p == pin => level,
+                FnVar::Pin(p) => others
+                    .iter()
+                    .position(|&o| o == p)
+                    .is_some_and(|k| row >> k & 1 == 1),
+                FnVar::State(0) => state,
+                FnVar::State(_) => !state,
+            })
+        };
+        match (at(false), at(true)) {
+            (false, true) => plain = true,
+            (true, false) => compl = true,
+            _ => {}
+        }
+    }
+    match (plain, compl) {
+        (true, false) => Ok(false),
+        (false, true) => Ok(true),
+        _ => Err(NoPolarity::Neither),
+    }
 }
 
 /// The output pin that shows the stored value of a flop without a scan cell, and whether it
@@ -117,18 +175,11 @@ fn state_pin(master: &Master) -> Result<Option<(u16, bool)>, String> {
         let Ok(ix) = u16::try_from(i) else {
             return Ok(None);
         };
-        match &p.function {
-            Some(Function::TruthTable { vars, bits })
-                if matches!(vars.as_slice(), [FnVar::State(0)]) =>
-            {
-                match bits & 0b11 {
-                    0b10 => plain = plain.or(Some(ix)),
-                    0b01 => compl = compl.or(Some(ix)),
-                    _ => {}
-                }
-            }
+        match p.function.as_ref().map(Function::state_inversion) {
+            Some(Some(false)) => plain = plain.or(Some(ix)),
+            Some(Some(true)) => compl = compl.or(Some(ix)),
             None => unknown = unknown.or(Some(p.name.as_str())),
-            _ => {}
+            Some(None) => {}
         }
     }
     match (plain, compl, unknown) {
@@ -139,10 +190,55 @@ fn state_pin(master: &Master) -> Result<Option<(u16, bool)>, String> {
     }
 }
 
+/// Whether the state of the flop `inst` (master `master`, module row `mi`) is the complement
+/// of its input pin `data`, from its next state.
+///
+/// # Errors
+/// `DFT0061` for a next state that does not follow the pin in one sense or that the library
+/// does not give, and `DFT0063` for one that reads too many pins to check.
+fn next_state_inversion(
+    m: &Model<'_>,
+    mi: usize,
+    inst: InstId,
+    master: &Master,
+    data: u16,
+) -> Result<bool, Diagnostic> {
+    let pin_name = &master.pins[usize::from(data)].name;
+    let Some(next) = master.seq.as_ref().and_then(|s| s.next_state.as_ref()) else {
+        return Err(Diagnostic::new(
+            DATA_POLARITY,
+            format!(
+                "flop `{}`: the library gives no next state, so the polarity of the pin `{pin_name}` that its multiplexer drives is not known",
+                m.full_name(mi, inst),
+            ),
+        ));
+    };
+    match data_inversion(next, data) {
+        Ok(p) => Ok(p),
+        Err(NoPolarity::Neither) => Err(Diagnostic::new(
+            DATA_POLARITY,
+            format!(
+                "flop `{}`: the next state is neither the pin `{pin_name}` that its multiplexer drives nor its complement",
+                m.full_name(mi, inst),
+            ),
+        )),
+        Err(NoPolarity::TooManyPins(n)) => Err(Diagnostic::new(
+            POLARITY_TOO_WIDE,
+            format!(
+                "flop `{}`: the next state reads {n} pins besides `{pin_name}`, more than the {MAX_OTHER_PINS} whose values the check of its polarity tries",
+                m.full_name(mi, inst),
+            ),
+        )),
+    }
+}
+
 /// The plan of the flop `inst` in module row `mi`.
 ///
 /// # Errors
-/// `DFT0043` for a flop that has no scan cell and no multiplexer.
+/// `DFT0043` for a flop that has no scan cell and no multiplexer (or one that is not as the
+/// mapping ties it), `DFT0045` for an output with no function and none that shows the state,
+/// `DFT0061` for a next state that does not follow the pin the multiplexer drives in one sense,
+/// and `DFT0063` for a next state that reads too many pins to check.
 pub(crate) fn plan_cell(m: &Model<'_>, mi: usize, inst: InstId) -> Result<CellPlan, Diagnostic> {
     let no_mux = |why: &str| {
         Diagnostic::new(
@@ -175,7 +271,7 @@ pub(crate) fn plan_cell(m: &Model<'_>, mi: usize, inst: InstId) -> Result<CellPl
             mux: None,
         });
     }
-    let Some(mux) = find_mux(m, mi, inst, master) else {
+    let Some((mux, data)) = find_mux(m, mi, inst, master) else {
         return Err(no_mux(
             "no scan cell and no multiplexer in front of its data pin",
         ));
@@ -201,7 +297,7 @@ pub(crate) fn plan_cell(m: &Model<'_>, mi: usize, inst: InstId) -> Result<CellPl
             "a multiplexer whose pins are not as the mapping ties them",
         ));
     };
-    let (q, inverted) = match state_pin(master) {
+    let (q, out_inverted) = match state_pin(master) {
         Ok(Some(q)) => q,
         Ok(None) => return Err(no_mux("no output pin that shows its stored value")),
         Err(pin) => {
@@ -214,6 +310,10 @@ pub(crate) fn plan_cell(m: &Model<'_>, mi: usize, inst: InstId) -> Result<CellPl
             ));
         }
     };
+    // The state takes the data pin or its complement (`next_state : "!D"` with `QN = IQN`):
+    // the cell inverts when exactly one of the state and the output inverts.
+    let in_inverted = next_state_inversion(m, mi, inst, master, data)?;
+    let inverted = in_inverted != out_inverted;
     let mut se = vec![(slot(mux, mm, &mux_map, roles.sel), Sense::Pos)];
     if let Some(n) = roles.sel_n {
         se.push((slot(mux, mm, &mux_map, n), Sense::Neg));

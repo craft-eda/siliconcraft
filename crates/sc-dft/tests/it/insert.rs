@@ -72,7 +72,8 @@ impl World {
             "mux2_1",
             &[("A0", d), ("A1", "<const0>"), ("S", "<const0>"), ("X", &mx)],
         );
-        let mut pins = vec![("CLK", "clk"), ("D", mx.as_str()), ("Q", q)];
+        let qpin = if cell == "dfqn_1" { "QN" } else { "Q" };
+        let mut pins = vec![("CLK", "clk"), ("D", mx.as_str()), (qpin, q)];
         pins.extend_from_slice(extra);
         self.cell(name, cell, &pins)
     }
@@ -197,8 +198,9 @@ pub(crate) fn flops(w: &mut World, n: usize) -> Vec<InstId> {
         .collect()
 }
 
-/// One scan flop per entry of `cells` (`sdfxtp_1` or `sdfqn_1`), each with its output on a net of
-/// its own.
+/// One flop per entry of `cells`, each with its output on a net of its own: a scan flop
+/// (`sdfxtp_1`, `sdfqn_1`, `sdfhqn_1`) as the mapping leaves it, or a plain flop (`dfxtp_1`,
+/// `dfqn_1`) behind its multiplexer.
 pub(crate) fn sflop_chain(w: &mut World, cells: &[&str]) -> Vec<InstId> {
     cells
         .iter()
@@ -206,8 +208,12 @@ pub(crate) fn sflop_chain(w: &mut World, cells: &[&str]) -> Vec<InstId> {
         .map(|(i, cell)| {
             let q = format!("q{i}");
             w.nets(&[&q]);
-            let pin = if *cell == "sdfqn_1" { "QN" } else { "Q" };
-            w.sflop(&format!("f{i:02}"), cell, "clk", "d", pin, &q)
+            let name = format!("f{i:02}");
+            if cell.starts_with("df") {
+                return w.pflop(&name, cell, "d", &q, &[]);
+            }
+            let pin = if cell.ends_with("qn_1") { "QN" } else { "Q" };
+            w.sflop(&name, cell, "clk", "d", pin, &q)
         })
         .collect()
 }
@@ -682,6 +688,96 @@ fn a_chain_through_qn_records_the_inversion() {
     let so = rec.chains[0].cells[0].so;
     assert_eq!(w.db.name(*d.pins.port.get(so.raw())), "QN");
     clean(&w);
+}
+
+#[test]
+fn a_qn_flop_behind_its_multiplexer_records_the_inversion() {
+    // `dfqn_1` stores the complement of its data pin and shows the state on `QN`: the data
+    // arrives at `QN` inverted, though the output function is the state itself.
+    let mut w = World::new();
+    sflop_chain(
+        &mut w,
+        &["dfqn_1", "dfxtp_1", "dfqn_1", "sdfhqn_1", "sdfqn_1"],
+    );
+    let r = run(&mut w, &InsertOpts::default(), 1).unwrap();
+    let rec = w.record();
+    assert_eq!(
+        rec.chains[0]
+            .cells
+            .iter()
+            .map(|c| c.inverted)
+            .collect::<Vec<_>>(),
+        [true, false, true, true, true]
+    );
+    assert_eq!(r.chains[0].inverting, 4);
+    clean(&w);
+}
+
+#[test]
+fn a_flop_whose_next_state_follows_its_data_pin_in_both_senses_is_an_error() {
+    let mut w = World::new();
+    w.nets(&["q0"]);
+    w.pflop("f0", "dfxor_1", "d", "q0", &[("E", "d")]);
+    let e = run(&mut w, &InsertOpts::default(), 1).unwrap_err();
+    assert_eq!(code(&e), "DFT0061");
+    assert_eq!(
+        e.message,
+        "flop `f0`: the next state is neither the pin `D` that its multiplexer drives nor its complement"
+    );
+}
+
+#[test]
+fn a_flop_whose_next_state_does_not_read_its_data_pin_is_an_error() {
+    let mut w = World::new();
+    w.nets(&["q0"]);
+    w.pflop("f0", "dfnd_1", "d", "q0", &[("E", "d")]);
+    let before = w.db.snapshot();
+    let e = run(&mut w, &InsertOpts::default(), 1).unwrap_err();
+    assert_eq!(code(&e), "DFT0061");
+    assert_eq!(
+        e.message,
+        "flop `f0`: the next state is neither the pin `D` that its multiplexer drives nor its complement"
+    );
+    assert!(w.db.snapshot().design.content_eq(&before.design));
+}
+
+#[test]
+fn a_next_state_that_reads_too_many_pins_is_its_own_error() {
+    let mut w = World::new();
+    w.nets(&["q0"]);
+    let extra: Vec<(String, &str)> = (0..11).map(|i| (format!("E{i:02}"), "d")).collect();
+    let extra: Vec<(&str, &str)> = extra.iter().map(|(p, n)| (p.as_str(), *n)).collect();
+    w.pflop("f0", "dfwide_1", "d", "q0", &extra);
+    let before = w.db.snapshot();
+    let e = run(&mut w, &InsertOpts::default(), 1).unwrap_err();
+    assert_eq!(code(&e), "DFT0063");
+    assert_eq!(
+        e.message,
+        "flop `f0`: the next state reads 11 pins besides `D`, more than the 10 whose values the check of its polarity tries"
+    );
+    assert!(w.db.snapshot().design.content_eq(&before.design));
+}
+
+#[test]
+fn a_flop_with_q_and_qn_behind_its_multiplexer_takes_q() {
+    let mut w = World::new();
+    w.nets(&["q0", "qn0", "q1"]);
+    w.pflop("f0", "dfbq_1", "d", "q0", &[("QN", "qn0")]);
+    w.pflop("f1", "dfqn_1", "d", "q1", &[]);
+    let r = run(&mut w, &InsertOpts::default(), 1).unwrap();
+    let rec = w.record();
+    let d = w.db.snapshot().design;
+    let cells = &rec.chains[0].cells;
+    assert_eq!(w.db.name(*d.pins.port.get(cells[0].so.raw())), "Q");
+    assert_eq!(
+        cells.iter().map(|c| c.inverted).collect::<Vec<_>>(),
+        [false, true]
+    );
+    assert_eq!(r.chains[0].inverting, 1);
+    clean(&w);
+    let s = crate::shift::report(&w, 1000, 1);
+    crate::shift::clean(&s);
+    assert_eq!(s.proved, 3);
 }
 
 #[test]

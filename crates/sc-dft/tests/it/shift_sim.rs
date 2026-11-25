@@ -366,12 +366,10 @@ fn simulate(design: &Design, p: &Protocol, patterns: usize) -> Result<(), String
         &none,
         &mut |_, _, _| {},
     );
-    // The parity of the `!` marks of the first `i + 1` cells of chain `c`.
-    let par = |c: usize, upto: usize| {
-        p.chains[c].cells[..upto]
-            .iter()
-            .fold(false, |a, x| a ^ x.inverted)
-    };
+    // The inversion from the scan in to the state of cell `i` of chain `c`: the parity of the
+    // `!` marks of the first `i + 1` cells.
+    let marks: Vec<Vec<bool>> = p.chains.iter().map(marks).collect();
+    let par = |c: usize, i: usize| marks[c][..=i].iter().fold(false, |a, &m| a ^ m);
     let mut rng = Rng(0x5EED_0000_0000_0001);
     for pat in 0..patterns {
         let data: Vec<Vec<bool>> = p
@@ -389,23 +387,14 @@ fn simulate(design: &Design, p: &Protocol, patterns: usize) -> Result<(), String
                 return false;
             }
             let i = longest - 1 - t;
-            data[c][i] ^ par(c, i + 1)
+            data[c][i] ^ par(c, i)
         };
         let lu = block(&p.procedures, "load_unload");
         procs.exec(&mut sim, lu, longest, &stream, &mut |_, _, _| {});
-        // Every cell holds its datum: the value at its scan out pin.
+        // Every cell holds its datum in its state.
         for (c, ch) in p.chains.iter().enumerate() {
             for (i, cell) in ch.cells.iter().enumerate() {
-                let k = sim.by_name[&cell.name];
-                let so = sim
-                    .nl
-                    .master(k)
-                    .seq
-                    .as_ref()
-                    .and_then(|s| s.scan.as_ref().map(|r| usize::from(r.scan_out)))
-                    .or_else(|| sim.nl.outputs(k).next())
-                    .unwrap();
-                let got = sim.flop_out(k, so).unwrap();
+                let got = sim.state[sim.by_name[&cell.name]];
                 if got != data[c][i] {
                     return Err(format!(
                         "pattern {pat}: after the load, cell {i} (`{}`) of chain `{}` holds {got}, expected {}",
@@ -421,8 +410,11 @@ fn simulate(design: &Design, p: &Protocol, patterns: usize) -> Result<(), String
         });
         for (c, ch) in p.chains.iter().enumerate() {
             let n = ch.cells.len();
+            let inversion = scan_inversion(ch);
             for t in 0..n {
-                let want = data[c][n - 1 - t] ^ (par(c, n) ^ par(c, n - t));
+                // From the state of the cell to the scan out: the chain's inversion without the
+                // part from the scan in to the cell.
+                let want = data[c][n - 1 - t] ^ inversion ^ par(c, n - 1 - t);
                 let got = out[&(t, ch.scan_out.clone())];
                 if got != want {
                     return Err(format!(
@@ -436,12 +428,20 @@ fn simulate(design: &Design, p: &Protocol, patterns: usize) -> Result<(), String
     Ok(())
 }
 
-/// The `!` marks of a chain as the protocol says them: the mark on cell `j` is the inversion
-/// of the cell before it (none on the first cell).
+/// The `!` marks of a chain as the protocol says them: the mark on cell `j` is inverted data
+/// between the cell before it (the scan in, for the first cell) and the cell: the inversion
+/// behind the state of the cell before and the one in front of the state of the cell.
 fn marks(ch: &sc_stil::ScanChain) -> Vec<bool> {
     (0..ch.cells.len())
-        .map(|j| j > 0 && ch.cells[j - 1].inverted)
+        .map(|j| ch.cells[j].input_inverted ^ (j > 0 && ch.cells[j - 1].inverted))
         .collect()
+}
+
+/// `ScanInversion` of a chain: the inversion between its scan in and its scan out.
+fn scan_inversion(ch: &sc_stil::ScanChain) -> bool {
+    ch.cells
+        .iter()
+        .fold(false, |a, x| a ^ x.inverted ^ x.input_inverted)
 }
 
 /// Loads random scan data and compares the state of every cell in the netlist with what the
@@ -559,6 +559,45 @@ fn shift_simulation_through_inverting_cells() {
         assert!(
             simulate(&design, &bad, 100).is_err(),
             "a flipped mark at cell {k} went unseen"
+        );
+    }
+}
+
+#[test]
+fn shift_simulation_through_cells_that_invert_in_front_of_the_state() {
+    // `dfqn_1` and `sdfhqn_1` store the complement of what they take; `sdfqn_1` stores what it
+    // takes and shows the complement. The marks say where the data is inverted between states.
+    let mut w = World::new();
+    let cells = [
+        "sdfhqn_1", "dfqn_1", "dfqn_1", "sdfxtp_1", "sdfqn_1", "dfqn_1", "dfxtp_1", "sdfhqn_1",
+    ];
+    sflop_chain(&mut w, &cells);
+    run(&mut w, &InsertOpts::default(), 1).unwrap();
+    let p = parsed(&w);
+    assert_eq!(
+        marks(&p.chains[0]),
+        [true, true, true, false, false, false, false, true]
+    );
+    // Six cells invert.
+    assert!(!scan_inversion(&p.chains[0]));
+    let design = w.db.snapshot().design;
+    simulate(&design, &p, 100).unwrap();
+    check_stored_state(&design, &p, 50).unwrap();
+    // The mark on the first cell: the inversion in front of its state.
+    let mut bad = p.clone();
+    bad.chains[0].cells[0].input_inverted ^= true;
+    assert!(check_stored_state(&design, &bad, 50).is_err());
+    assert!(simulate(&design, &bad, 100).is_err());
+    for k in 0..cells.len() {
+        let mut bad = p.clone();
+        bad.chains[0].cells[k].inverted ^= true;
+        assert!(
+            check_stored_state(&design, &bad, 50).is_err() || k + 1 == cells.len(),
+            "a flipped inversion at cell {k} went unseen"
+        );
+        assert!(
+            simulate(&design, &bad, 100).is_err(),
+            "a flipped inversion at cell {k} went unseen in the unload"
         );
     }
 }

@@ -33,10 +33,11 @@
 //! scan data is inverted between the cell before it (the scan in, for the first cell) and that
 //! cell. `ScanInversion` of the chain says whether the data is inverted between the scan in and
 //! the scan out. [`crate::ScanCell::inverted`] says the scan out of that cell is the complement
-//! of its state. So the writer puts the `!` on the cell after an inverting cell, never on the
-//! first cell (the model has no inversion between the scan in and the first cell), and writes
-//! `ScanInversion` as the parity of all inversions on the chain: 0 or 1. The inversion of the
-//! last cell shows only in `ScanInversion`.
+//! of its state, [`crate::ScanCell::input_inverted`] that its state is the complement of its scan
+//! in. So the `!` on a cell is the parity of the inversion behind the state of the cell before
+//! (none for the first cell) and the inversion in front of its own state, and `ScanInversion` is
+//! the parity of all inversions on the chain: 0 or 1. The inversion behind the state of the last
+//! cell shows only in `ScanInversion`.
 //!
 //! # Capture procedures
 //!
@@ -198,7 +199,10 @@ fn scan_structures(out: &mut String, chains: &[&ScanChain]) {
         let _ = writeln!(out, "        ScanLength {};", c.cells.len());
         let _ = writeln!(out, "        ScanIn {};", q(&c.scan_in));
         let _ = writeln!(out, "        ScanOut {};", q(&c.scan_out));
-        let parity = c.cells.iter().fold(false, |a, x| a ^ x.inverted);
+        let parity = c
+            .cells
+            .iter()
+            .fold(false, |a, x| a ^ x.inverted ^ x.input_inverted);
         let _ = writeln!(out, "        ScanInversion {};", u8::from(parity));
         let _ = writeln!(out, "        ScanEnable {};", q(&c.scan_enable));
         let mut mc: Vec<&String> = c.master_clocks.iter().collect();
@@ -206,14 +210,14 @@ fn scan_structures(out: &mut String, chains: &[&ScanChain]) {
         for m in mc {
             let _ = writeln!(out, "        ScanMasterClock {};", q(m));
         }
-        // A `!` marks inverted data between the cell before and this cell: it goes on the cell
-        // after an inverting cell.
+        // A `!` marks inverted data between the cell before and this cell: behind the state of
+        // the cell before, or in front of the state of this cell.
         let cells: Vec<String> = c
             .cells
             .iter()
             .enumerate()
             .map(|(k, x)| {
-                let mark = k > 0 && c.cells[k - 1].inverted;
+                let mark = (k > 0 && c.cells[k - 1].inverted) != x.input_inverted;
                 format!("{}{}", if mark { "!" } else { "" }, q(&x.name))
             })
             .collect();

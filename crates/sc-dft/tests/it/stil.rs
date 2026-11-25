@@ -79,6 +79,24 @@ fn stil_of_a_two_chain_design_matches_its_golden_file() {
 }
 
 #[test]
+fn a_cell_that_inverts_in_front_of_its_state_takes_the_mark_itself() {
+    // `sdfhqn_1` and `dfqn_1` store the complement of their scan in; `sdfqn_1` shows the
+    // complement of its state. The marks: inverted data into f00 (from the scan in), none into
+    // f01 and f02, and into f03 two inversions that cancel.
+    let mut w = World::new();
+    crate::insert::sflop_chain(&mut w, &["sdfhqn_1", "sdfxtp_1", "sdfqn_1", "dfqn_1"]);
+    run(&mut w, &InsertOpts::default(), 1).unwrap();
+    let p = proto_of(&w, PERIOD);
+    let text = write(&p);
+    assert!(
+        text.contains("ScanCells !\"f00\" \"f01\" \"f02\" \"f03\";"),
+        "{text}"
+    );
+    assert!(text.contains("ScanInversion 1;"), "{text}");
+    assert_eq!(parse(&text).unwrap(), p.canonical());
+}
+
+#[test]
 fn the_protocol_parses_back_to_itself() {
     let w = two_chains(1);
     let p = proto_of(&w, PERIOD);
@@ -269,6 +287,45 @@ fn a_deleted_chain_cell_is_an_error() {
     let e = protocol(&snap.design, rec, &PERIOD).unwrap_err();
     assert_eq!(code(&e), "DFT0001");
     assert_eq!(e.message, "chain `chain0`, position 1: the cell is gone");
+}
+
+#[test]
+fn a_scan_out_pin_that_does_not_show_the_state_is_an_error() {
+    let mut w = World::new();
+    w.nets(&["y"]);
+    let g = w.cell("g0", "and2_1", &[("A", "d"), ("B", "d"), ("X", "y")]);
+    let f = flops(&mut w, 2);
+    run(&mut w, &InsertOpts::default(), 1).unwrap();
+    let snap = w.db.snapshot();
+    let base = ScanRecord::of(&snap.design).unwrap().clone();
+    // A cell whose scan out is a function of its inputs.
+    let mut rec = base.clone();
+    rec.chains[0].cells[1].inst = g;
+    rec.chains[0].cells[1].so = w.pin(g, "X");
+    let e = protocol(&snap.design, &rec, &PERIOD).unwrap_err();
+    assert_eq!(code(&e), "DFT0062");
+    assert_eq!(
+        e.message,
+        "chain `chain0`, position 1: the scan out pin `X` of `g0` shows neither the state nor its complement, so the protocol cannot say whether the cell inverts in front of its state or behind it"
+    );
+    // A scan out on an input pin, which has no function.
+    let mut rec = base.clone();
+    rec.chains[0].cells[0].so = w.pin(f[0], "D");
+    let e = protocol(&snap.design, &rec, &PERIOD).unwrap_err();
+    assert_eq!(code(&e), "DFT0062");
+    assert_eq!(
+        e.message,
+        "chain `chain0`, position 0: the scan out pin `D` of `f00` has no function, so the protocol cannot say whether the cell inverts in front of its state or behind it"
+    );
+    // A scan out pin that is gone.
+    let mut rec = base;
+    rec.chains[0].cells[1].so = sc_core::id::PinId::new(u32::MAX);
+    let e = protocol(&snap.design, &rec, &PERIOD).unwrap_err();
+    assert_eq!(code(&e), "DFT0002");
+    assert_eq!(
+        e.message,
+        "chain `chain0`, position 1: the scan out pin of `f01` is gone"
+    );
 }
 
 #[test]

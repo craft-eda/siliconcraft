@@ -8,7 +8,7 @@ use sc_dft::shift::{Part, ShiftReport, prove};
 use sc_dft::{InsertOpts, ScanRecord};
 
 use crate::common::World;
-use crate::insert::{code, flops, hier, run, shared_world};
+use crate::insert::{code, flops, hier, run, sflop_chain, shared_world};
 
 pub(crate) fn report(w: &World, conflicts: u64, threads: usize) -> ShiftReport {
     let snap = w.db.snapshot();
@@ -84,6 +84,51 @@ fn a_chain_through_a_multiplexer_and_qn_proves() {
     let r = report(&w, 1000, 1);
     clean(&r);
     assert_eq!(r.links, 4);
+}
+
+#[test]
+fn a_chain_through_cells_that_invert_in_front_of_the_state_proves() {
+    // Several `QN` cells in a row, a `Q` cell between them, plain flops behind multiplexers and
+    // scan flops, inverting in front of the state (`dfqn_1`, `sdfhqn_1`) and behind it
+    // (`sdfqn_1`).
+    let mut w = World::new();
+    sflop_chain(
+        &mut w,
+        &[
+            "dfqn_1", "dfqn_1", "dfqn_1", "dfxtp_1", "dfqn_1", "sdfhqn_1", "sdfhqn_1", "sdfqn_1",
+            "sdfxtp_1", "dfqn_1",
+        ],
+    );
+    run(&mut w, &InsertOpts::default(), 1).unwrap();
+    let r = report(&w, 1000, 1);
+    clean(&r);
+    assert_eq!((r.links, r.proved), (11, 11));
+}
+
+#[test]
+fn a_multiplexer_cell_with_a_deep_functional_cone_proves() {
+    // The data input of the multiplexer is a cone of more cells than the limit. In shift the
+    // select is 1, so the cone is not part of the link.
+    let mut w = World::new();
+    let n = sc_dft::shift::MAX_CELLS + 8;
+    let mut prev = "d".to_owned();
+    for i in 0..n {
+        let o = format!("c{i}");
+        w.nets(&[&o]);
+        w.cell(
+            &format!("b{i}"),
+            "and2_1",
+            &[("A", &prev), ("B", "d"), ("X", &o)],
+        );
+        prev = o;
+    }
+    w.nets(&["q0", "q1"]);
+    w.pflop("f0", "dfqn_1", &prev, "q0", &[]);
+    w.pflop("f1", "dfxtp_1", &prev, "q1", &[]);
+    run(&mut w, &InsertOpts::default(), 1).unwrap();
+    let r = report(&w, 1000, 1);
+    clean(&r);
+    assert_eq!((r.links, r.proved), (3, 3));
 }
 
 #[test]

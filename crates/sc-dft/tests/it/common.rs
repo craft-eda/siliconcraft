@@ -66,6 +66,14 @@ fn state() -> Function {
     }
 }
 
+/// The complement of the stored value.
+fn state_n() -> Function {
+    Function::TruthTable {
+        vars: vec![FnVar::State(0)],
+        bits: 0b01,
+    }
+}
+
 fn arc(from: u16, to: u16, sense: Sense) -> TimingArc {
     TimingArc {
         from,
@@ -156,8 +164,10 @@ fn repeater(name: &str, bits: u64) -> Master {
 }
 
 /// The cells: `buf_1`, `inv_1`, `and2_1`, `or2_1`, `dfxtp_1` (CLK D Q), `dfrtp_1` (with
-/// RESET_B), `sdfxtp_1` (scan flop: SCD, SCE), `dlxtp_1` (latch), `dlclkp_1` (clock gate with
-/// no test pin), `sdlclkp_1` (clock gate with the test pin SCE), `ram_1` (a macro).
+/// RESET_B), `sdfxtp_1` (scan flop: SCD, SCE), `sdfqn_1` (a scan flop that inverts behind its
+/// state), `dfqn_1` and `sdfhqn_1` (a plain and a scan flop that invert in front of it),
+/// `dlxtp_1` (latch), `dlclkp_1` (clock gate with no test pin), `sdlclkp_1` (clock gate with the
+/// test pin SCE), `ram_1` (a macro).
 fn cells() -> Vec<Master> {
     let mut dff = master(
         "dfxtp_1",
@@ -197,7 +207,7 @@ fn cells() -> Vec<Master> {
             input("D"),
             input("SCD"),
             input("SCE"),
-            output("Q", None),
+            output("Q", Some(state())),
         ],
     );
     let mut s = seq(SeqKind::Flop);
@@ -226,7 +236,8 @@ fn cells() -> Vec<Master> {
     let mut sdf2 = sdf.clone();
     sdf2.name = "sdfxtp_2".into();
 
-    // A scan flop that has only the complement output: a chain through it inverts.
+    // A scan flop that has only the complement output: a chain through it inverts behind the
+    // state.
     let mut sdn = master(
         "sdfqn_1",
         vec![
@@ -234,7 +245,7 @@ fn cells() -> Vec<Master> {
             input("D"),
             input("SCD"),
             input("SCE"),
-            output("QN", None),
+            output("QN", Some(state_n())),
         ],
     );
     let mut s = seq(SeqKind::Flop);
@@ -252,6 +263,110 @@ fn cells() -> Vec<Master> {
     });
     sdn.seq = Some(s);
 
+    // A plain flop whose state is the complement of its data pin and whose only output shows
+    // the state (the ASAP7 style `ff (IQN, IQNN)`, next state `!D`, `QN = IQN`): a chain through
+    // it inverts in front of the state.
+    let mut dfn = master(
+        "dfqn_1",
+        vec![clock("CLK"), input("D"), output("QN", Some(state()))],
+    );
+    let mut s = seq(SeqKind::Flop);
+    s.clocked_on = Some(table(&[ix(&dfn, "CLK")], 0b10));
+    s.next_state = Some(table(&[ix(&dfn, "D")], 0b01));
+    dfn.seq = Some(s);
+
+    // A plain flop whose next state follows its data pin in both senses (`D ^ E`).
+    let mut dfx = master(
+        "dfxor_1",
+        vec![
+            clock("CLK"),
+            input("D"),
+            input("E"),
+            output("Q", Some(state())),
+        ],
+    );
+    let mut s = seq(SeqKind::Flop);
+    s.clocked_on = Some(table(&[ix(&dfx, "CLK")], 0b10));
+    s.next_state = Some(table(&[ix(&dfx, "D"), ix(&dfx, "E")], 0b0110));
+    dfx.seq = Some(s);
+
+    // A plain flop with both outputs: the chain takes `Q`.
+    let mut dfb = master(
+        "dfbq_1",
+        vec![
+            clock("CLK"),
+            input("D"),
+            output("Q", Some(state())),
+            output("QN", Some(state_n())),
+        ],
+    );
+    let mut s = seq(SeqKind::Flop);
+    s.clocked_on = Some(table(&[ix(&dfb, "CLK")], 0b10));
+    s.next_state = Some(table(&[ix(&dfb, "D")], 0b10));
+    dfb.seq = Some(s);
+
+    // A plain flop whose next state does not read its data pin (`E`).
+    let mut dfe = master(
+        "dfnd_1",
+        vec![
+            clock("CLK"),
+            input("D"),
+            input("E"),
+            output("Q", Some(state())),
+        ],
+    );
+    let mut s = seq(SeqKind::Flop);
+    s.clocked_on = Some(table(&[ix(&dfe, "CLK")], 0b10));
+    s.next_state = Some(table(&[ix(&dfe, "E")], 0b10));
+    dfe.seq = Some(s);
+
+    // A plain flop whose next state reads eleven pins besides `D`: `D & E00 & .. & E10` as a
+    // graph.
+    let mut wide_pins = vec![clock("CLK"), input("D"), output("Q", Some(state()))];
+    wide_pins.extend((0..11).map(|i| input(&format!("E{i:02}"))));
+    let mut dfw = master("dfwide_1", wide_pins);
+    let mut s = seq(SeqKind::Flop);
+    s.clocked_on = Some(table(&[ix(&dfw, "CLK")], 0b10));
+    let mut vars = vec![FnVar::Pin(ix(&dfw, "D"))];
+    vars.extend((0..11).map(|i| FnVar::Pin(ix(&dfw, &format!("E{i:02}")))));
+    // Node k + 1 is variable k; the ands chain them from node 13 on.
+    let mut ands = vec![[2u32, 4u32]];
+    for k in 2..12u32 {
+        ands.push([2 * (12 + k - 1), 2 * (k + 1)]);
+    }
+    s.next_state = Some(Function::Aig(sc_db::library::Aig {
+        output: 2 * (12 + 11),
+        vars,
+        ands,
+    }));
+    dfw.seq = Some(s);
+
+    // The scan flop of the same style: next state `SCE ? !SCD : !D`, `QN = IQN`.
+    let mut sdh = master(
+        "sdfhqn_1",
+        vec![
+            clock("CLK"),
+            input("D"),
+            input("SCD"),
+            input("SCE"),
+            output("QN", Some(state())),
+        ],
+    );
+    let mut s = seq(SeqKind::Flop);
+    s.clocked_on = Some(table(&[ix(&sdh, "CLK")], 0b10));
+    let (d, scd, sce) = (ix(&sdh, "D"), ix(&sdh, "SCD"), ix(&sdh, "SCE"));
+    s.next_state = Some(table(&[d, scd, sce], !bits & 0xff));
+    s.scan = Some(ScanRoles {
+        scan_in: scd,
+        scan_enable: sce,
+        enable_active_high: true,
+        scan_out: ix(&sdh, "QN"),
+        inverted: true,
+        functional_next_state: table(&[d], 0b01),
+        source: ScanSource::TestCell,
+    });
+    sdh.seq = Some(s);
+
     // The falling-edge twin of the scan flop.
     let mut sdf_n = master(
         "sdfxtn_1",
@@ -260,7 +375,7 @@ fn cells() -> Vec<Master> {
             input("D"),
             input("SCD"),
             input("SCE"),
-            output("Q", None),
+            output("Q", Some(state())),
         ],
     );
     let mut s = seq(SeqKind::Flop);
@@ -360,6 +475,12 @@ fn cells() -> Vec<Master> {
         sdf,
         sdf2,
         sdn,
+        dfn,
+        dfx,
+        dfb,
+        dfe,
+        dfw,
+        sdh,
         sdf_n,
         mux,
         lat,

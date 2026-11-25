@@ -55,14 +55,17 @@ pub(crate) fn sample() -> Protocol {
                 ScanCell {
                     name: "ff0".into(),
                     inverted: false,
+                    input_inverted: false,
                 },
                 ScanCell {
                     name: "u1/ff1".into(),
                     inverted: true,
+                    input_inverted: false,
                 },
                 ScanCell {
                     name: "ff2".into(),
                     inverted: false,
+                    input_inverted: false,
                 },
             ],
         }],

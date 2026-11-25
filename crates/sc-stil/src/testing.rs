@@ -475,30 +475,29 @@ pub fn parse(text: &str) -> Result<Protocol, String> {
                 p.sym(';')?;
             }
             p.word("ScanCells")?;
-            // A `!` is inverted data between the cell before and the cell: it says the cell
-            // before it has an inverted output. The inversion of the last cell is what is left
-            // of `ScanInversion`.
+            // A `!` is inverted data between the cell before and the cell. It is read in the
+            // canonical form (`Protocol::canonical`): as an inverted output of the cell before,
+            // and on the first cell as the inversion in front of its state. The inversion of
+            // the last cell is what is left of `ScanInversion`.
             let mut cells: Vec<ScanCell> = Vec::new();
             while p.peek() != Some(&Tok::Sym(';')) {
                 let mark = p.peek() == Some(&Tok::Sym('!'));
                 if mark {
                     p.at += 1;
                 }
-                match cells.last_mut() {
-                    Some(before) => before.inverted = mark,
-                    None if mark => {
-                        return Err(format!(
-                            "chain `{name}`: a `!` on the first cell (inversion between the scan in and the first cell) is outside the written subset"
-                        ));
-                    }
-                    None => {}
+                let first = cells.is_empty();
+                if let Some(before) = cells.last_mut() {
+                    before.inverted = mark;
                 }
                 cells.push(ScanCell {
                     name: p.name()?,
                     inverted: false,
+                    input_inverted: first && mark,
                 });
             }
-            let before_last = cells.iter().fold(false, |a, x| a ^ x.inverted);
+            let before_last = cells
+                .iter()
+                .fold(false, |a, x| a ^ x.inverted ^ x.input_inverted);
             if let Some(last) = cells.last_mut() {
                 last.inverted = inversion ^ before_last;
             } else if inversion {

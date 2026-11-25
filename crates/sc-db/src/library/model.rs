@@ -916,6 +916,68 @@ pub struct Aig {
     pub output: u32,
 }
 
+impl Function {
+    /// The variables of the function: of the table, or of the graph in node order.
+    #[must_use]
+    pub fn vars(&self) -> &[FnVar] {
+        match self {
+            Function::TruthTable { vars, .. } => vars,
+            Function::Aig(a) => &a.vars,
+        }
+    }
+
+    /// The value of the function when each variable `v` has the value `var(v)`. A table row
+    /// beyond the 64 bits of `bits` and a graph literal that names a node the graph does not
+    /// have read 0.
+    #[must_use]
+    pub fn eval(&self, var: &dyn Fn(FnVar) -> bool) -> bool {
+        match self {
+            Function::TruthTable { vars, bits } => {
+                let row = vars
+                    .iter()
+                    .enumerate()
+                    .fold(0u32, |r, (i, v)| r | u32::from(var(*v)) << i.min(31));
+                bits.checked_shr(row).is_some_and(|b| b & 1 == 1)
+            }
+            Function::Aig(a) => {
+                let mut node: Vec<bool> = Vec::with_capacity(1 + a.vars.len() + a.ands.len());
+                node.push(false);
+                node.extend(a.vars.iter().map(|v| var(*v)));
+                let lit = |node: &[bool], l: u32| {
+                    node.get((l >> 1) as usize)
+                        .is_some_and(|&n| n != (l & 1 == 1))
+                };
+                for [x, y] in &a.ands {
+                    let v = lit(&node, *x) && lit(&node, *y);
+                    node.push(v);
+                }
+                lit(&node, a.output)
+            }
+        }
+    }
+
+    /// Whether an output function shows the state of its cell: `Some(false)` for the first
+    /// state variable, `Some(true)` for its complement. The second state variable is the
+    /// complement of the first (`ff (IQ, IQN)`). `None` for a function that reads a pin or a
+    /// later state variable, or that is neither.
+    #[must_use]
+    pub fn state_inversion(&self) -> Option<bool> {
+        if self
+            .vars()
+            .iter()
+            .any(|v| !matches!(v, FnVar::State(0 | 1)))
+        {
+            return None;
+        }
+        let at = |s: bool| self.eval(&|v| if v == FnVar::State(0) { s } else { !s });
+        match (at(false), at(true)) {
+            (false, true) => Some(false),
+            (true, false) => Some(true),
+            _ => None,
+        }
+    }
+}
+
 /// Sequential behaviour of a cell.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
 pub struct Sequential {
