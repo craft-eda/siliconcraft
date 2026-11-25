@@ -4,7 +4,7 @@
 //! The step runs on the flat Bit IR after `synth.logic_opt` and `io.read_sdc` and before
 //! `synth.map`. The estimate (E3 of the design page) is a trial map of the Bit IR with the
 //! area-flow pass only (no exact pass, no self-check), written into a fork of the database and
-//! timed by the netlist timer with the SDC of the design and no wire: from it each adder region
+//! timed by the step model M1 of the flow with the SDC of the design and no wire: from it each adder region
 //! reads the arrival at its operand role nets and the required time and load at its result role
 //! nets. The ranking is the ground truth of `adder_truth.rs`: each candidate of
 //! `AdderArch::pruned` is built alone, mapped as the flow maps and timed at those times. The
@@ -32,14 +32,14 @@ use sc_check::CheckKnobs;
 use sc_core::id::{DpRegionId, InstId};
 use sc_db::{ArithKind, LibSet};
 use sc_kernel::{Ctx, TaskKey};
+use sc_synth::adders::pick;
 use sc_synth::codes::{SYN0001, SYN1402, SYN1403, SYN1404, SYN1406, SYN1407};
 use sc_synth::datapath::{AdderSite, Pick, Skip, adder_sites, rebuild};
-use sc_synth::adders::pick;
 use sc_synth::prefix::AdderArch;
 use sc_synth::timing::ModuleNets;
 use sc_synth::{
-    CostKind, DatapathKnobs, DelayMode, DontUse, FS_INF, Fs, LitNets, MapKnobs, MapOpts, MatchLib,
-    NoWire, SynthKnobs, fs_of_ps, map_design,
+    CostKind, DatapathKnobs, DontUse, FS_INF, Fs, LitNets, MapKnobs, MapOpts, MatchLib, SynthKnobs,
+    fs_of_ps, map_design,
 };
 use sc_timing::{TimingKnobs, WireKnobs};
 use schemars::JsonSchema;
@@ -50,6 +50,7 @@ use super::provider::NetlistTiming;
 use super::rtl::contract;
 use crate::builtin::fail;
 use crate::registry::Registry;
+use crate::timing::step_model::StepModel;
 
 pub(super) fn add(reg: &mut Registry) {
     reg.add(Box::new(DatapathCmd));
@@ -146,12 +147,16 @@ fn trial(
     let _ = t.commit("synth.datapath trial");
     let snap = fork.snapshot();
     let nets = mapped.stats.lit_nets.clone();
+    // The times are those of the step model of the flow (`StepModel::M1`: the delay of each arc
+    // at its gain, a net above the gain target priced as an ideal buffer tree), not the tables
+    // at the loads of a netlist that has no buffer trees and no sizing yet.
+    let model = StepModel::M1;
     let prov = super::provider::build_provider(
         &mut ctx.env,
         &snap,
         mapped.stats.lit_nets,
-        DelayMode::Nldm,
-        Box::new(NoWire),
+        model.delay_mode(),
+        model.wire(),
     )?;
     Ok(Trial { prov, nets, snap })
 }
@@ -162,11 +167,7 @@ fn with_net(e: &ModuleNets, l: Lit) -> Lit {
 }
 
 /// The times of every site from `trial`.
-fn site_times(
-    ctx: &Ctx,
-    trial: &mut Trial,
-    sites: &[AdderSite],
-) -> Result<Vec<Times>, Diagnostic> {
+fn site_times(ctx: &Ctx, trial: &mut Trial, sites: &[AdderSite]) -> Result<Vec<Times>, Diagnostic> {
     // The cells of each region, from one pass over the gate rows of each module.
     let mut cells: BTreeMap<(u32, u32), Vec<InstId>> = BTreeMap::new();
     let mut modules: Vec<u32> = sites.iter().map(|s| s.module.raw()).collect();
@@ -196,14 +197,13 @@ fn site_times(
             });
             continue;
         };
-        let mut leaf_nodes: Vec<u32> = s
-            .a
-            .iter()
-            .chain(&s.b)
-            .chain(std::iter::once(&s.cin))
-            .map(|l| l.node().raw())
-            .filter(|n| *n != 0)
-            .collect();
+        let mut leaf_nodes: Vec<u32> =
+            s.a.iter()
+                .chain(&s.b)
+                .chain(std::iter::once(&s.cin))
+                .map(|l| l.node().raw())
+                .filter(|n| *n != 0)
+                .collect();
         leaf_nodes.sort_unstable();
         leaf_nodes.dedup();
         let inputs: Vec<Lit> = leaf_nodes
@@ -220,7 +220,16 @@ fn site_times(
         let arrive = leaf_nodes
             .iter()
             .zip(&b.arrival)
-            .map(|(&n, &t)| (n, if t.is_nan() { 0 } else { fs_of_ps(t).unwrap_or(0) }))
+            .map(|(&n, &t)| {
+                (
+                    n,
+                    if t.is_nan() {
+                        0
+                    } else {
+                        fs_of_ps(t).unwrap_or(0)
+                    },
+                )
+            })
             .collect();
         let required = b
             .required
@@ -291,7 +300,7 @@ impl Command<Ctx> for DatapathCmd {
         )
         .with_description(
             "Chooses the prefix architecture of every adder region of the Bit IR from the arrival times at its operands and the required times at its results, and rebuilds the region as that architecture. The step runs on the flat Bit IR after `synth.logic_opt` and `io.read_sdc` and before `synth.map`, and does nothing when `datapath.select` is off.\n\n\
-            The estimate is a trial map of the whole Bit IR with the area-flow pass only (no exact pass, no check), timed by the netlist timer with the constraints of the design and no wire. Each adder region reads from it the arrival at its operand role nets and the required time and load at its result role nets. Each candidate of the region, at most `datapath.max_candidates` of the catalogue of prefix graphs (the Pareto set by levels, fanout, tracks and cells, with Brent-Kung always in), is built alone, mapped as `synth.map` maps and timed by the netlist timer with those times at its operands and results. The region takes the candidate of least area that meets every required time, else the one with the best worst slack, ties by area and then by the order of the catalogue. A region without a constraint takes the smallest candidate.\n\n\
+            The estimate is a trial map of the whole Bit IR with the area-flow pass only (no exact pass, no check), timed with the step model of the flow (`StepModel::M1`, the one `opt.remap_timing` uses: the delay of each arc at its gain, an ideal buffer tree on a net above the gain target) with the constraints of the design and no wire; the tables at the real loads of a netlist with no buffer trees and no sizing read several ns too slow on the late paths. Each adder region reads from it the arrival at its operand role nets and the required time and load at its result role nets. Each candidate of the region, at most `datapath.max_candidates` of the catalogue of prefix graphs (the Pareto set by levels, fanout, tracks and cells, with Brent-Kung always in), is built alone, mapped as `synth.map` maps and timed by the netlist timer with those times at its operands and results. The region takes the candidate of least area that meets every required time, else the one with the best worst slack, ties by area and then by the order of the catalogue. A region without a constraint takes the smallest candidate.\n\n\
             The regions are chosen against times that assume the others stay as they are, so a second trial map judges the choice: a region that moved to an architecture with more levels than the one it had and then misses a required time at its results goes back to its architecture. The regions that change are rebuilt in one batch: the new adders are built in the Bit IR with the region tag, each is compared with the region it replaces by simulation on the operand role nodes (all zeros, all ones, full propagate, a carry generated or killed at each bit, and random patterns; a difference is `SYN1401` and the design is as it was), the readers of the old results move to the new ones and the old gates are removed. A region whose boundary is not intact is left as lowered and counted by reason (`SYN1402`): the boundary check requires that every gate of the region reads only gates of the region, operand role nodes or constants, and that the logic outside reads only its sum and carry-out role nodes.\n\n\
             The command fails on any error and leaves the design as it was. It does not map the design: `synth.map` does, from the Bit IR this step leaves.",
         )
@@ -400,7 +409,11 @@ command = "synth.datapath"
             }
         }
         if !skipped.is_empty() {
-            let list: Vec<String> = out.skipped.iter().map(|(k, v)| format!("{v} {k}")).collect();
+            let list: Vec<String> = out
+                .skipped
+                .iter()
+                .map(|(k, v)| format!("{v} {k}"))
+                .collect();
             ctx.env.emit(Diagnostic::new(
                 SYN1402,
                 format!(

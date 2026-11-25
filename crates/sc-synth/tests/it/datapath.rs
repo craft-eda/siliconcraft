@@ -112,9 +112,16 @@ fn same(a: &BitIr, b: &BitIr) -> bool {
         seed: 5,
     };
     let mut solver = BatSolver::new();
-    check_comb((a, ma), (b, mb), &pairs, &opts, &mut solver, &Job::default())
-        .unwrap()
-        .all_equal()
+    check_comb(
+        (a, ma),
+        (b, mb),
+        &pairs,
+        &opts,
+        &mut solver,
+        &Job::default(),
+    )
+    .unwrap()
+    .all_equal()
 }
 
 fn gates(bit: &BitIr) -> usize {
@@ -148,7 +155,8 @@ fn every_architecture_replaces_an_add_a_sub_and_a_neg_with_the_same_function() {
         for arch in AdderArch::catalogue(live) {
             let mut ir = bit.clone();
             let picks = [Pick { site: 0, arch }];
-            rebuild(&mut ir, &sites, &picks, 1).unwrap_or_else(|d| panic!("{kind:?} {arch:?}: {d:?}"));
+            rebuild(&mut ir, &sites, &picks, 1)
+                .unwrap_or_else(|d| panic!("{kind:?} {arch:?}: {d:?}"));
             assert!(
                 sc_bit::verify(&ir, &regions(1)).diags.is_empty(),
                 "{kind:?} {}",
@@ -234,7 +242,11 @@ fn several_regions_are_rebuilt_in_one_batch() {
     let (sites, skipped) = adder_sites(&bit, &is_add);
     assert!(skipped.is_empty(), "{skipped:?}");
     assert_eq!(sites.len(), 3);
-    let archs = [AdderArch::Ripple, AdderArch::Sklansky, AdderArch::KoggeStone];
+    let archs = [
+        AdderArch::Ripple,
+        AdderArch::Sklansky,
+        AdderArch::KoggeStone,
+    ];
     let picks: Vec<Pick> = archs
         .iter()
         .enumerate()

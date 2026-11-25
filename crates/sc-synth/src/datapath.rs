@@ -227,11 +227,9 @@ pub fn adder_sites(
             .filter(|(_, l)| inside.contains(&l.node().raw()))
             .unzip();
         // A role on a gate that another region owns would dangle when that region is rebuilt.
-        if roles
-            .outs
-            .iter()
-            .any(|l| !inside.contains(&l.node().raw()) && ir.node_dp_region(l.node()).is_some_and(|t| t != r))
-        {
+        if roles.outs.iter().any(|l| {
+            !inside.contains(&l.node().raw()) && ir.node_dp_region(l.node()).is_some_and(|t| t != r)
+        }) {
             skipped.push((r, Skip::Outputs));
             continue;
         }
@@ -331,6 +329,10 @@ struct Scratch {
     new: Vec<Lit>,
 }
 
+#[allow(
+    clippy::many_single_char_names,
+    reason = "ir, s, m and the sets of one cone copy, named as in the Bit IR API"
+)]
 fn copy_cone(
     ir: &BitIr,
     s: &mut BitIr,
@@ -384,6 +386,10 @@ fn copy_cone(
     Ok(if root.is_compl() { l.not() } else { l })
 }
 
+#[allow(
+    clippy::many_single_char_names,
+    reason = "s and m of the scratch module, named as in the Bit IR API"
+)]
 fn scratch(
     ir: &BitIr,
     site: &AdderSite,
@@ -401,7 +407,12 @@ fn scratch(
     let mut memo = BTreeMap::new();
     let mut inputs = BTreeMap::new();
     // The operands first, so that every operand node is an input even when a cone ignores it.
-    for l in site.a.iter().chain(&site.b).chain(std::iter::once(&site.cin)) {
+    for l in site
+        .a
+        .iter()
+        .chain(&site.b)
+        .chain(std::iter::once(&site.cin))
+    {
         let n = l.node().raw();
         if n != 0 && !inside.contains(&n) && !inputs.contains_key(&n) {
             let k = u32::try_from(inputs.len()).unwrap_or(u32::MAX);
@@ -413,10 +424,26 @@ fn scratch(
     let mut old = Vec::with_capacity(site.outs.len());
     let mut fresh = Vec::with_capacity(new.len());
     for &l in &site.outs {
-        old.push(copy_cone(ir, &mut s, m, &inside, &mut memo, &mut inputs, l)?);
+        old.push(copy_cone(
+            ir,
+            &mut s,
+            m,
+            &inside,
+            &mut memo,
+            &mut inputs,
+            l,
+        )?);
     }
     for &l in new {
-        fresh.push(copy_cone(ir, &mut s, m, &inside, &mut memo, &mut inputs, l)?);
+        fresh.push(copy_cone(
+            ir,
+            &mut s,
+            m,
+            &inside,
+            &mut memo,
+            &mut inputs,
+            l,
+        )?);
     }
     Ok(Scratch {
         ir: s,
@@ -440,7 +467,11 @@ fn check_patterns(
     let w = site.a.len();
     let lanes = 2 * w + 6;
     let words = u32::try_from(lanes.div_ceil(64) + 8).unwrap_or(u32::MAX);
-    let orig_of: BTreeMap<u32, u32> = sc.inputs.iter().map(|(o, l)| (l.node().raw(), *o)).collect();
+    let orig_of: BTreeMap<u32, u32> = sc
+        .inputs
+        .iter()
+        .map(|(o, l)| (l.node().raw(), *o))
+        .collect();
     let mut p = keyed(
         seed,
         leaves

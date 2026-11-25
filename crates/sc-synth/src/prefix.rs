@@ -191,6 +191,10 @@ impl AdderArch {
 
     /// The architecture of a stored code, `None` for a code that [`AdderArch::code`] never gives.
     #[must_use]
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "the guard keeps both fields at most 16 and the sparse field is masked to a byte"
+    )]
     pub const fn from_code(code: u32) -> Option<AdderArch> {
         match code {
             0 => Some(AdderArch::BrentKung),

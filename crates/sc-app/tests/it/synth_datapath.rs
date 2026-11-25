@@ -142,7 +142,11 @@ fn a_tight_period_rebuilds_the_ripple_adder_as_a_prefix_adder_with_the_same_func
     assert!(same_function(&before, &after));
     assert!(!before.content_eq(&after));
     // The record carries the choice, and a second run starts from it.
-    assert_ne!(arch_of(&c), sc_synth::prefix::AdderArch::Ripple.code(), "{out}");
+    assert_ne!(
+        arch_of(&c),
+        sc_synth::prefix::AdderArch::Ripple.code(),
+        "{out}"
+    );
     let epoch = c.db.history_state().applied;
     let again = datapath(&mut c, 1);
     assert_eq!(again["chosen"], 0, "{again}");
@@ -165,7 +169,11 @@ fn a_loose_period_keeps_the_smallest_adder_it_has_and_changes_nothing() {
     let epoch = c.db.history_state().applied;
     let out = datapath(&mut c, 1);
     assert_eq!(out["sites"], 1, "{out}");
-    assert_eq!((out["chosen"].as_u64(), out["kept"].as_u64()), (Some(0), Some(1)), "{out}");
+    assert_eq!(
+        (out["chosen"].as_u64(), out["kept"].as_u64()),
+        (Some(0), Some(1)),
+        "{out}"
+    );
     assert_eq!(chosen(&out, "ripple"), 1, "{out}");
     assert_eq!(out["undone"], 0, "{out}");
     assert_eq!(c.db.history_state().applied, epoch);
