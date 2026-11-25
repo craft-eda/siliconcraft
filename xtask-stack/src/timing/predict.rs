@@ -2,7 +2,7 @@
 //! predicts the placed result (plan `synth-wire-timing`, section 3).
 //!
 //! The prediction is the netlist of the step `remap` of a graded run (`bench corpus pnr
-//! --front-at`, which keeps that checkpoint with `--keep-steps uniquify,remap`) timed by the
+//! --front-at`, which keeps that checkpoint with `--keep-steps uniquify,remap,repair`) timed by the
 //! timer under each candidate model: the cell rule (NLDM tables, or the fitted line of the gain
 //! mode), the wire (none, or the Steiner trees of the trial placement) and the buffer rule
 //! (none, the ideal tree of the gain mode, or the buffered-net model). The reference is the
@@ -49,9 +49,12 @@ pub(crate) const DESIGNS: [(&str, u64); 3] = [
 
 /// The steps of the flow whose checkpoints the runs keep for this bench: the netlist the
 /// timing remap starts from and the one it ends with.
-pub(crate) const KEEP: [&str; 2] = ["uniquify", "remap"];
+pub(crate) const KEEP: [&str; 3] = ["uniquify", "remap", "repair"];
 /// The last step of a `--front-at` run: the placed, legal result. A run that stopped earlier
 /// has no reference.
+/// The step whose checkpoint is the first placed netlist before the setup repair (the design
+/// rule repair after the second global placement).
+const PLACED_STEP: &str = "repair";
 const LAST_STEP: &str = "front_grt";
 /// The step whose checkpoint is the prediction's netlist.
 const PRED_STEP: &str = "remap";
@@ -160,6 +163,8 @@ pub(crate) struct Mode {
 pub(crate) struct Run {
     /// The checkpoint of the prediction's step.
     pub pred: PathBuf,
+    /// The checkpoint of the first placed netlist before the setup repair, when the run kept it.
+    pub placed: Option<PathBuf>,
     /// The checkpoint of the step before the timing remap, when the run kept it.
     pub uniquify: Option<PathBuf>,
     /// The checkpoint of the last step that finished.
@@ -226,6 +231,7 @@ pub(crate) fn find_run(logs: &Path, variant: &str, ps: u64) -> Result<Run> {
             if let Some(reference) = checkpoint_in(&run, &step) {
                 return Ok(Run {
                     uniquify: checkpoint_in(&run, "uniquify"),
+                    placed: checkpoint_in(&run, PLACED_STEP),
                     pred,
                     reference,
                     reference_step: step,
@@ -382,6 +388,9 @@ pub(crate) struct DesignRecord {
     /// The drift of the required time of the sinks between the checkpoints of `uniquify` and
     /// `remap`, by model id (the models that read no wire).
     pub drift: BTreeMap<String, DriftRecord>,
+    /// The same models against the first placed netlist, before the setup repair.
+    #[serde(default)]
+    pub pre_repair: Option<Box<DesignRecord>>,
 }
 
 /// The shifts of a group of pins, in ps.
@@ -628,6 +637,13 @@ pub(crate) fn render(d: &DesignRecord) -> String {
             let _ = writeln!(s, "    {id:<32} {}", cells.join("; "));
         }
     }
+    if let Some(p) = &d.pre_repair {
+        let _ = writeln!(
+            s,
+            "  against the first placed netlist, before the setup repair:"
+        );
+        s.push_str(&render(p));
+    }
     s
 }
 
@@ -636,9 +652,16 @@ pub(crate) fn render(d: &DesignRecord) -> String {
 /// `fanout_<bin>`.
 pub(crate) fn keys(r: &Record) -> Vec<(String, f64)> {
     let mut out = Vec::new();
+    let mut flat: Vec<(String, &DesignRecord)> = Vec::new();
     for d in &r.designs {
+        flat.push((d.design.replace('.', "_"), d));
+        if let Some(p) = &d.pre_repair {
+            flat.push((format!("{}_pre_repair", d.design.replace('.', "_")), p));
+        }
+    }
+    for (name, d) in flat {
         for (id, c) in &d.candidates {
-            let base = format!("timing_predict.{}.{id}", d.design.replace('.', "_"));
+            let base = format!("timing_predict.{name}.{id}");
             let mut put = |class: &str, measure: &str, v: Option<f64>| {
                 if let Some(v) = v.filter(|v| v.is_finite()) {
                     out.push((format!("{base}.{class}.{measure}"), v));
@@ -668,7 +691,7 @@ pub(crate) fn keys(r: &Record) -> Vec<(String, f64)> {
             }
         }
         for (id, r) in &d.drift {
-            let base = format!("timing_predict.{}.{id}", d.design.replace('.', "_"));
+            let base = format!("timing_predict.{name}.{id}");
             for (class, g) in [
                 ("drift_all", &r.all),
                 ("drift_downstream_unchanged", &r.downstream_unchanged),
@@ -687,6 +710,63 @@ pub(crate) fn keys(r: &Record) -> Vec<(String, f64)> {
         }
     }
     out
+}
+
+/// The record of every model of `preds` against the reference `refr`; the rows of each model go
+/// to `<rows>-<model>.jsonl`.
+fn score(
+    (design, ps): (&str, u64),
+    reference_step: &str,
+    (refr, ref_cost): (&Reading, Cost),
+    preds: &BTreeMap<String, (Reading, Cost)>,
+    rows: &Path,
+) -> Result<DesignRecord> {
+    let mut rec = DesignRecord {
+        design: design.to_owned(),
+        target_ps: ps,
+        reference_step: reference_step.to_owned(),
+        matched_drivers: 0,
+        matched_sinks: 0,
+        swapped_sinks: Unmatched::default(),
+        only_pred_sinks: Unmatched::default(),
+        only_ref_sinks: Unmatched::default(),
+        only_pred_drivers: Unmatched::default(),
+        only_ref_drivers: Unmatched::default(),
+        only_endpoints: Unmatched::default(),
+        reference_wns_ps: refr
+            .endpoints
+            .iter()
+            .map(|(_, s)| *s)
+            .filter(|s| s.is_finite())
+            .min_by(f64::total_cmp),
+        reference_cost: ref_cost,
+        candidates: BTreeMap::new(),
+        failed: BTreeMap::new(),
+        drift: BTreeMap::new(),
+        pre_repair: None,
+    };
+    for (id, (pred, cost)) in preds {
+        let matching = match_sides(pred, refr);
+        let name = rows.with_file_name(format!(
+            "{}-{id}.jsonl",
+            rows.file_name().and_then(|n| n.to_str()).unwrap_or("rows")
+        ));
+        write_rows(&name, &matching)?;
+        rec.matched_drivers = matching.pairs.iter().filter(|p| p.driver).count();
+        if rec.matched_drivers == 0 {
+            bail!("{design}: no driver pin of the two netlists has the same name");
+        }
+        rec.matched_sinks = matching.pairs.iter().filter(|p| !p.driver).count();
+        rec.swapped_sinks = unmatched(&matching.swapped);
+        rec.only_pred_sinks = unmatched(&matching.only_pred_sinks);
+        rec.only_ref_sinks = unmatched(&matching.only_ref_sinks);
+        rec.only_pred_drivers = unmatched(&matching.only_pred_drivers);
+        rec.only_ref_drivers = unmatched(&matching.only_ref_drivers);
+        rec.only_endpoints = unmatched(&matching.only_endpoints);
+        rec.candidates
+            .insert(id.clone(), candidate_record(&matching, *cost));
+    }
+    Ok(rec)
 }
 
 /// Runs the bench.
@@ -743,62 +823,47 @@ pub(crate) fn run(root: &Path, mode: &Mode) -> Result<()> {
         .with_context(|| format!("{design}: the reference"))?;
         let dir = work.join(design);
         std::fs::create_dir_all(&dir)?;
-        let mut rec = DesignRecord {
-            design: design.to_owned(),
-            target_ps: ps,
-            reference_step: run.reference_step.clone(),
-            matched_drivers: 0,
-            matched_sinks: 0,
-            swapped_sinks: Unmatched::default(),
-            only_pred_sinks: Unmatched::default(),
-            only_ref_sinks: Unmatched::default(),
-            only_pred_drivers: Unmatched::default(),
-            only_ref_drivers: Unmatched::default(),
-            only_endpoints: Unmatched::default(),
-            reference_wns_ps: refr
-                .endpoints
-                .iter()
-                .map(|(_, s)| *s)
-                .filter(|s| s.is_finite())
-                .min_by(f64::total_cmp),
-            reference_cost: ref_cost,
-            candidates: BTreeMap::new(),
-            failed: BTreeMap::new(),
-            drift: BTreeMap::new(),
-        };
-        let mut preds: BTreeMap<String, Reading> = BTreeMap::new();
+        let mut preds: BTreeMap<String, (Reading, Cost)> = BTreeMap::new();
+        let mut failed: BTreeMap<String, String> = BTreeMap::new();
         for m in &MODELS {
             let id = m.id();
             match read_one(&run.pred, &run.sets, &m.candidate(), mode.threads) {
-                Ok((pred, cost)) => {
-                    let matching = match_sides(&pred, &refr);
-                    write_rows(&dir.join(format!("rows-{id}.jsonl")), &matching)?;
-                    rec.matched_drivers = matching.pairs.iter().filter(|p| p.driver).count();
-                    if rec.matched_drivers == 0 {
-                        bail!("{design}: no driver pin of the two netlists has the same name");
-                    }
-                    rec.matched_sinks = matching.pairs.iter().filter(|p| !p.driver).count();
-                    rec.swapped_sinks = unmatched(&matching.swapped);
-                    rec.only_pred_sinks = unmatched(&matching.only_pred_sinks);
-                    rec.only_ref_sinks = unmatched(&matching.only_ref_sinks);
-                    rec.only_pred_drivers = unmatched(&matching.only_pred_drivers);
-                    rec.only_ref_drivers = unmatched(&matching.only_ref_drivers);
-                    rec.only_endpoints = unmatched(&matching.only_endpoints);
-                    rec.candidates
-                        .insert(id.clone(), candidate_record(&matching, cost));
-                    preds.insert(id, pred);
+                Ok(x) => {
+                    preds.insert(id, x);
                 }
                 Err(e) => {
                     println!("{design}: {id} failed: {e:#}");
-                    rec.failed.insert(id, format!("{e:#}"));
+                    failed.insert(id, format!("{e:#}"));
                 }
             }
+        }
+        let mut rec = score(
+            (design, ps),
+            &run.reference_step,
+            (&refr, ref_cost),
+            &preds,
+            &dir.join("rows"),
+        )?;
+        rec.failed.clone_from(&failed);
+        if let Some(placed) = &run.placed {
+            // The second reference: the first placed netlist, before the setup repair.
+            let (pre, pre_cost) = read_one(placed, &run.sets, &reference_candidate(), mode.threads)
+                .with_context(|| format!("{design}: the pre-repair reference"))?;
+            let mut sub = score(
+                (design, ps),
+                PLACED_STEP,
+                (&pre, pre_cost),
+                &preds,
+                &dir.join("rows-pre"),
+            )?;
+            sub.failed = failed;
+            rec.pre_repair = Some(Box::new(sub));
         }
         if let Some(uniq) = &run.uniquify {
             // The drift of the required time, with the models that need no placement.
             for m in MODELS.iter().filter(|m| m.placement == Placement::None) {
                 let id = m.id();
-                let Some(after) = preds.get(&id) else {
+                let Some((after, _)) = preds.get(&id) else {
                     continue;
                 };
                 match read_one(uniq, &run.sets, &m.candidate(), mode.threads) {
@@ -945,10 +1010,16 @@ mod tests {
     fn find_run_takes_the_prediction_step_and_the_last_other_step() {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().join("ibex.minimal/front-at-8000");
-        tree(&base, &["uniquify", "remap", "front_grt"]);
+        tree(&base, &["uniquify", "remap", "repair", "front_grt"]);
         let r = find_run(tmp.path(), "ibex.minimal", 8000).unwrap();
         assert!(r.pred.ends_with("run-remap/checkpoints/remap.sckpt"));
         assert_eq!(r.reference_step, "front_grt");
+        assert!(
+            r.placed
+                .unwrap()
+                .ends_with("run-repair/checkpoints/repair.sckpt")
+        );
+        assert!(r.uniquify.is_some());
         assert_eq!(r.sets, vec!["wire.signal_c_ff_per_um=0.172".to_owned()]);
     }
 
@@ -960,7 +1031,7 @@ mod tests {
         let e = find_run(tmp.path(), "ibex.minimal", 8000)
             .unwrap_err()
             .to_string();
-        assert!(e.contains("--keep-steps uniquify,remap"), "{e}");
+        assert!(e.contains("--keep-steps uniquify,remap,repair"), "{e}");
         let e = find_run(tmp.path(), "nothing", 8000)
             .unwrap_err()
             .to_string();
@@ -1042,6 +1113,7 @@ mod tests {
                 reference_cost: Cost::default(),
                 candidates: BTreeMap::from([("nldm.none.none".to_owned(), c)]),
                 failed: BTreeMap::new(),
+                pre_repair: None,
                 drift: BTreeMap::from([(
                     "nldm.none.none".to_owned(),
                     DriftRecord {

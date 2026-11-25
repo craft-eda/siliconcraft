@@ -834,14 +834,21 @@ mod platform_tests {
     }
 }
 
-/// The steps of `--keep-steps`: each must be a synthesis step of the flow ([`synth::STEPS`]), so
-/// a misspelt name is an error and not a run that silently keeps nothing.
+/// The steps of `--keep-steps`: each must be a step of the `--front-at` flow, so a misspelt name
+/// is an error and not a run that silently keeps nothing.
 fn checked_keep_steps(steps: &[String]) -> Result<Vec<String>> {
+    let known = pnr::front_steps(
+        pnr::MacroFlow::None,
+        false,
+        &pnr::TIMING_STEPS,
+        pnr::BufferOrder::Placed,
+        false,
+    );
     for s in steps {
-        if !synth::STEPS.contains(&s.as_str()) {
+        if !known.contains(&s.as_str()) {
             anyhow::bail!(
-                "--keep-steps: {s} is not a synthesis step; the steps are {}",
-                synth::STEPS.join(", ")
+                "--keep-steps: {s} is not a step of the front flow; the steps are {}",
+                known.join(", ")
             );
         }
     }
