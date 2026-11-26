@@ -239,6 +239,8 @@ jobs:
       BENCH: ${{ needs.bench.result }}
     steps:
       - uses: actions/checkout@v7
+      # The target folder of the scale set outlives the runner: name this checkout in it first.
+      - run: nix develop -c cargo xtask target-name
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
@@ -252,12 +254,16 @@ jobs:
             cause=stockout
           elif [ "$CREATED" != true ]; then
             cause=other
-          elif [ "$(nix develop -c cargo xtask cloud vm preempted \
-              --project "$GCP_PROJECT" --zone "$GCP_ZONE" \
-              --name "$VM_NAME" | tail -n 1)" = preempted ]; then
-            cause=preempted
           else
-            cause=other
+            # A failed lookup is `other` (not retried); it must not abort the step.
+            answer=$(nix develop -c cargo xtask cloud vm preempted \
+              --project "$GCP_PROJECT" --zone "$GCP_ZONE" \
+              --name "$VM_NAME" | tail -n 1) || answer=
+            if [ "$answer" = preempted ]; then
+              cause=preempted
+            else
+              cause=other
+            fi
           fi
           echo "cause=$cause" >> "$GITHUB_OUTPUT"
       - name: Delete the VM
