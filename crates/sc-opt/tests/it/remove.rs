@@ -412,6 +412,91 @@ fn a_removed_net_that_is_a_role_net_dissolves_its_region_with_a_note() {
     );
 }
 
+/// An extension that tags rows with a region is retagged when the removal dissolves the
+/// region (`SetExtension` in the log, after `DissolveDpRegion`): the check accepts it.
+#[test]
+fn a_dissolved_region_with_an_extension_tag_passes_the_check() {
+    use std::sync::Arc;
+
+    use sc_core::id::DpRegionId;
+    use sc_db::checkpoint::CheckpointError;
+    use sc_db::checkpoint::sections::RawSection;
+    use sc_db::{ExtReader, Extension, ExtensionDef};
+
+    fn load(_: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
+        unreachable!("never written")
+    }
+    static DEF: ExtensionDef = ExtensionDef {
+        name: "test.tagged",
+        about: "One tagged row.",
+        sections: &[],
+        load,
+    };
+    #[derive(Debug)]
+    struct Tagged(Option<DpRegionId>);
+    impl Extension for Tagged {
+        fn def(&self) -> &'static ExtensionDef {
+            &DEF
+        }
+        fn sections(&self) -> Result<Vec<RawSection<'_>>, CheckpointError> {
+            Ok(Vec::new())
+        }
+        fn content_eq(&self, o: &dyn Extension) -> bool {
+            o.downcast_ref::<Tagged>().is_some_and(|o| o.0 == self.0)
+        }
+        fn retag(&self, from: DpRegionId, to: Option<DpRegionId>) -> Option<Arc<dyn Extension>> {
+            (self.0 == Some(from)).then(|| Arc::new(Tagged(to)) as Arc<dyn Extension>)
+        }
+        fn dp_region_modules(&self, _: DpRegionId) -> Vec<u32> {
+            Vec::new()
+        }
+        fn dp_region_tag_end(&self) -> u32 {
+            self.0.map_or(0, |r| r.raw() + 1)
+        }
+    }
+
+    let (mut f, _) = with_tree();
+    let (d, plan) = plan_of(&f);
+    let gone = plan.trees[0].nets[0];
+    let mut t = f.w.db.begin();
+    let region = t.add_dp_region_with(
+        "add",
+        sc_db::ArithRecord {
+            kind: sc_db::ArithKind::Add,
+            width: 1,
+            parent: None,
+            arch: 0,
+        },
+    );
+    t.set_dp_ports(region, vec![(sc_db::Role::Sum(0), Some(gone), false)])
+        .unwrap();
+    t.set_extension(Arc::new(Tagged(Some(region)))).unwrap();
+    let _ = t.commit("mark");
+    let libs = f.w.libs.clone();
+    let hier = Hier::new(&d, &libs).unwrap();
+    let mut txn = f.w.db.begin();
+    remove::apply(&mut txn, &plan).unwrap();
+    let r = remove::verify(&hier, &txn, remove::Scope::Marked);
+    assert!(r.is_ok(), "{:?}", r.err().map(|e| e.message));
+    drop(txn);
+
+    // An extension set with no dissolved region in the log is no retag: refused.
+    let (mut f, _) = with_tree();
+    let (d, plan) = plan_of(&f);
+    let libs = f.w.libs.clone();
+    let hier = Hier::new(&d, &libs).unwrap();
+    let mut txn = f.w.db.begin();
+    remove::apply(&mut txn, &plan).unwrap();
+    txn.set_extension(Arc::new(Tagged(None))).unwrap();
+    let e = remove::verify(&hier, &txn, remove::Scope::Marked).unwrap_err();
+    assert_eq!(check_of(&e), "a");
+    assert!(
+        e.message.contains("`SetExtension` of `test.tagged`"),
+        "{}",
+        e.message
+    );
+}
+
 /// The members of `opt.rebuffer` (`tree_members`) are chosen by the same rules as the planner's:
 /// for every keep case, the planner on exactly the members keeps nothing.
 #[test]

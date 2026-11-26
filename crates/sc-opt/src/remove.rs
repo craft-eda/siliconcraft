@@ -810,6 +810,8 @@ fn check(
     let mut deleted: BTreeSet<InstId> = BTreeSet::new();
     let mut nets: BTreeSet<NetId> = BTreeSet::new();
     let mut moved: BTreeMap<PinId, Option<NetId>> = BTreeMap::new();
+    let mut dissolved = false;
+    let mut retagged: Vec<&str> = Vec::new();
     for op in ops {
         match op {
             Op::Connect { pin, prev, .. } => {
@@ -821,7 +823,10 @@ fn check(
             Op::DeleteNets { nets: n } => nets.extend(n.iter().copied()),
             // A region that names a removed net ends with it (note `DB0016`): its mark, not
             // the netlist, changes.
-            Op::DissolveDpRegion { .. } => {}
+            Op::DissolveDpRegion { .. } => dissolved = true,
+            // The retag of an extension that tags rows with that region: part of the
+            // dissolve (`Txn::dissolve_dp_region`), checked below. Netlist unchanged.
+            Op::SetExtension { name, .. } => retagged.push(*name),
             other => {
                 let text = format!("{other:?}");
                 let name = text.split([' ', '(', '{']).next().unwrap_or("").to_owned();
@@ -829,11 +834,22 @@ fn check(
                     "a",
                     format!(
                         "operation `{name}` is not allowed in a buffer removal (allowed: \
-                         Connect, DeleteInst, DeleteNets, DissolveDpRegion)"
+                         Connect, DeleteInst, DeleteNets, DissolveDpRegion, and SetExtension \
+                         with a dissolve)"
                     ),
                 ));
             }
         }
+    }
+    // A region that ends with a removed net retags the extensions that tag rows with it, one
+    // `SetExtension` each; with no dissolve in the log an extension was set by other means.
+    if !dissolved && let Some(name) = retagged.first() {
+        return Err(fail(
+            "a",
+            format!(
+                "operation `SetExtension` of `{name}` is not allowed without a dissolved region"
+            ),
+        ));
     }
     // (b) and the input net of the deleted buffer that drove each net.
     let mut up: BTreeMap<NetId, Option<NetId>> = BTreeMap::new();
