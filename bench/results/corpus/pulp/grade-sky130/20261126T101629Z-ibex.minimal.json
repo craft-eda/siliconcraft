@@ -1,0 +1,46 @@
+{
+  "design": "ibex.minimal",
+  "kit": "sky130",
+  "commit": "3dd9dab822dca671ecef206141e34598e64261b1",
+  "reference": [
+    10794.0,
+    149342.0
+  ],
+  "points": [
+    {
+      "period_ps": 7484,
+      "achieved_ps": 8258.261,
+      "area_um2": 135765.20959996787,
+      "overflow": 0.0
+    },
+    {
+      "period_ps": 8315,
+      "achieved_ps": 8283.387996198195,
+      "area_um2": 127514.7967999704,
+      "overflow": 0.0
+    },
+    {
+      "period_ps": 8814,
+      "achieved_ps": 8771.638995193896,
+      "area_um2": 124125.29599997024,
+      "overflow": 0.0
+    },
+    {
+      "period_ps": 9313,
+      "achieved_ps": 9255.945,
+      "area_um2": 121122.4159999703,
+      "overflow": 0.0
+    },
+    {
+      "period_ps": 9812,
+      "achieved_ps": 9767.422,
+      "area_um2": 118144.55999997136,
+      "overflow": 0.0
+    }
+  ],
+  "hypervolume": 69671172.62302701,
+  "best_met_ps": 8315,
+  "best_achieved_ps": 8258.261,
+  "non_monotone": 0,
+  "inversions": 0
+}

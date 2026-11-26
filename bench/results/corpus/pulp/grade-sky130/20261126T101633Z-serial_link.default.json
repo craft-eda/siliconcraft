@@ -1,0 +1,46 @@
+{
+  "design": "serial_link.default",
+  "kit": "sky130",
+  "commit": "3dd9dab822dca671ecef206141e34598e64261b1",
+  "reference": [
+    4117.0,
+    117658.0
+  ],
+  "points": [
+    {
+      "period_ps": 2854,
+      "achieved_ps": 3286.98,
+      "area_um2": 105219.66399997425,
+      "overflow": 0.0
+    },
+    {
+      "period_ps": 3171,
+      "achieved_ps": 3346.779,
+      "area_um2": 104228.7135999744,
+      "overflow": 0.0
+    },
+    {
+      "period_ps": 3362,
+      "achieved_ps": 3334.685,
+      "area_um2": 102887.42719997386,
+      "overflow": 0.0
+    },
+    {
+      "period_ps": 3552,
+      "achieved_ps": 3519.31,
+      "area_um2": 102477.03359997408,
+      "overflow": 0.0
+    },
+    {
+      "period_ps": 3742,
+      "achieved_ps": 3722.784,
+      "area_um2": 102391.95199997493,
+      "overflow": 0.0
+    }
+  ],
+  "hypervolume": 12427440.157742813,
+  "best_met_ps": 3362,
+  "best_achieved_ps": 3286.98,
+  "non_monotone": 0,
+  "inversions": 1
+}
