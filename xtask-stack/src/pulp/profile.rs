@@ -207,6 +207,7 @@ pub(crate) fn run(root: &Path, variant: &str, to: &str, cpu_limit: u64, alloc: b
             period_ps: None,
             signoff: false,
             keep_netlist: false,
+            windows: None,
             profile: Some(Profile {
                 tools: tools.clone(),
                 sc,

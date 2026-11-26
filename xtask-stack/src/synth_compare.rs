@@ -434,6 +434,7 @@ fn ours_options(
         period_ps,
         signoff: o.buffering == Buffering::Full,
         keep_netlist: o.buffering != Buffering::Full,
+        windows: None,
     })
 }
 

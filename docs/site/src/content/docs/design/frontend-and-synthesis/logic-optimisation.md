@@ -513,3 +513,27 @@ Placed result, the evidence for the defaults. A leave-one-out of the placed flow
 | serial_link (3920 ps) | 3869.9 / 106,919 | 3888.1 / 103,651 |
 
 With the marks the period is shorter on all three and the area is smaller on one (cvfpu.fp32_fma, -12.4 %) and larger on two (+2.3 % and +3.2 %). The fusion of a product into the counter tree of the add that reads it, measured on ibex.minimal alone: 9592.0 ps / 149,052 um2 without it against 9050.4 ps / 140,450 um2 with it. The general addend trees (more than one product, shifts, extensions, constant products) were not measured separately on the placed flow.
+
+## Exact windows: how far local logic is from the optimum
+
+Decision. The distance of our optimised logic from the local optimum is measured, not assumed: `bench corpus synth --windows N` draws `N` logic nodes of the Bit IR and, for every kept cut of 4 to 6 leaves of each, compares the fanout-free cone of the root inside the cut with the exact least number of XAG gates for the cut function. The count is in the basis of the Bit IR: a two-input AND or XOR is one gate and every fanin and the output may be complemented. The gain is `cone - optimum`. Nothing outside the cone reads a cone node but the root, so a positive gain is a proven missed improvement of that window. With reuse of nodes outside the cone a replacement may cost less than the optimum, so the gain is a lower bound of what a DAG-aware rewrite can save [@mishchenko06].
+
+Method. The least size comes from SAT on `sc-sat` with the single-selection-variable encoding [@kojevnikov09] and the symmetry breaks of [@haaswijk20] (inputs used, no dead step, co-lexicographic order of independent neighbours, no reapplication of an operand). It asks for `k - 1, k, ...` gates, with `k` the inputs the function depends on, so every smaller size is proved unsatisfiable before an answer is called the optimum. A conflict budget (`--window-conflicts`, default 20000 for each size) that stops a call leaves the class open with a proved lower bound, and an open window never counts as a gain. The solve runs once for each NPN class of the function over its support (`matchlib::npn`), one task and one child job for each class, so the result is the same at any thread count. Seven and eight inputs are not covered (the table is a `u64`). No crate does this: a search of crates.io for exact synthesis, AIG and logic synthesis (2026-11-26) finds AIG data structures and none with SAT-based exact synthesis.
+
+Evidence. The tests (`tests/it/exact.rs`) compare with a brute force over circuits (breadth-first over sets of gate tables, independent of the SAT code) on every function of 3 inputs and on every NPN class of at most 4 inputs up to 4 gates. Each symmetry break removed alone, and all removed, give the same optima, and on every 4-input class the broken encoding equals the plain one. A break that cuts solutions (chains only) is caught by the brute force, and a co-lexicographic order that also forbids equal pairs is caught by the plain-encoding test.
+
+Measurement. 3000 sampled roots (all of them when the module has fewer), seed 1, 20000 conflicts a size, host load 20 to 120. The stage `opt` is the Bit IR after `synth.logic_opt`; the stage `map` is the netlist after `synth.map` read back with every cell as XAG gates. Rows are roots with a window of that leaf count (4 / 5 / 6); the gap is `cone - optimum` of the best proven window of the row.
+
+| Design, stage | Rows | Gap 2 or more | Gap 1 | Roots with a gain | Sum of best gain per root |
+|---|---|---|---|---|---|
+| ibex.minimal, opt | 2367 / 2424 / 2408 | 60 / 52 / 49 | 38 / 69 / 34 | 185 of 3000 | 392 |
+| cvfpu.fp32_fma, opt | 2554 / 2388 / 2378 | 34 / 36 / 17 | 49 / 43 / 22 | 128 of 3000 | 224 |
+| ibex.minimal, map | 2624 / 2527 / 2556 | 555 / 654 / 573 | 33 / 45 / 71 | 886 of 3000 | 5435 |
+| cvfpu.fp32_fma, map | 2527 / 2603 / 2631 | 194 / 147 / 128 | 20 / 92 / 34 | 321 of 3000 | 1240 |
+| multiplier (EPFL), opt | 2685 / 2420 / 2305 | 157 / 6 / 145 | 6 / 131 / 1 | 163 of 3000 | 321 |
+| mem_ctrl (EPFL), opt | 2164 / 2420 / 2495 | 6 / 11 / 5 | 4 / 5 / 10 | 31 of 3000 | 79 |
+| voter (EPFL), opt | 1614 / 1418 / 1468 | 1 / 1 / 0 | 53 / 0 / 0 | 54 of 3000 | 57 |
+
+The other EPFL circuits (max, cavlc, int2float, router, arbiter) have 0 to 7 roots with a gain each. The `map` stage counts the XAG expansion of the library cells (an XOR or multiplexer cell is several gates), so its gap measures that expansion and not an error of the mapper; it does not compare with the `opt` stage. Windows overlap, so the sum of the best gains is not what a rewrite saves together. Rows left open by the budget are in the column `undec` of the printed table and are never gains.
+
+Revisit when: a wider rewrite or resubstitution engine is planned (the gap at 5 and 6 leaves is its headroom), or the budget leaves more than a few percent of the windows open.

@@ -16945,3 +16945,437 @@ digits = 2
 better = "lower"
 change = { pct = 25.0 }
 host_bound = true
+
+[[metric]]
+key = "windows.opt.logic_nodes"
+stage = "synth"
+label = "windows opt: logic nodes of the module"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "windows.opt.sampled"
+stage = "synth"
+label = "windows opt: roots sampled"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "windows.opt.classes"
+stage = "synth"
+label = "windows opt: NPN classes asked"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "windows.opt.open_classes"
+stage = "synth"
+label = "windows opt: classes left open by the budget"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5.0 }
+
+[[metric]]
+key = "windows.opt.seconds"
+stage = "synth"
+label = "windows opt: time of the window analysis"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 25.0 }
+host_bound = true
+
+[[metric]]
+key = "windows.opt.improvable_roots"
+stage = "synth"
+label = "windows opt: roots with a proven gain"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5.0 }
+
+[[metric]]
+key = "windows.opt.recoverable"
+stage = "synth"
+label = "windows opt: proven gain of the best window per root, summed"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5.0 }
+
+[[metric]]
+key = "windows.opt.k4.rows"
+stage = "synth"
+label = "windows opt, 4 leaves: rows"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "windows.opt.k4.gap0"
+stage = "synth"
+label = "windows opt, 4 leaves: gap0"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "windows.opt.k4.gap1"
+stage = "synth"
+label = "windows opt, 4 leaves: gap1"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5.0 }
+
+[[metric]]
+key = "windows.opt.k4.gap2"
+stage = "synth"
+label = "windows opt, 4 leaves: gap2"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5.0 }
+
+[[metric]]
+key = "windows.opt.k4.undecided"
+stage = "synth"
+label = "windows opt, 4 leaves: undecided"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5.0 }
+
+[[metric]]
+key = "windows.opt.k4.nodes"
+stage = "synth"
+label = "windows opt, 4 leaves: nodes"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5.0 }
+
+[[metric]]
+key = "windows.opt.k5.rows"
+stage = "synth"
+label = "windows opt, 5 leaves: rows"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "windows.opt.k5.gap0"
+stage = "synth"
+label = "windows opt, 5 leaves: gap0"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "windows.opt.k5.gap1"
+stage = "synth"
+label = "windows opt, 5 leaves: gap1"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5.0 }
+
+[[metric]]
+key = "windows.opt.k5.gap2"
+stage = "synth"
+label = "windows opt, 5 leaves: gap2"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5.0 }
+
+[[metric]]
+key = "windows.opt.k5.undecided"
+stage = "synth"
+label = "windows opt, 5 leaves: undecided"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5.0 }
+
+[[metric]]
+key = "windows.opt.k5.nodes"
+stage = "synth"
+label = "windows opt, 5 leaves: nodes"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5.0 }
+
+[[metric]]
+key = "windows.opt.k6.rows"
+stage = "synth"
+label = "windows opt, 6 leaves: rows"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "windows.opt.k6.gap0"
+stage = "synth"
+label = "windows opt, 6 leaves: gap0"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "windows.opt.k6.gap1"
+stage = "synth"
+label = "windows opt, 6 leaves: gap1"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5.0 }
+
+[[metric]]
+key = "windows.opt.k6.gap2"
+stage = "synth"
+label = "windows opt, 6 leaves: gap2"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5.0 }
+
+[[metric]]
+key = "windows.opt.k6.undecided"
+stage = "synth"
+label = "windows opt, 6 leaves: undecided"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5.0 }
+
+[[metric]]
+key = "windows.opt.k6.nodes"
+stage = "synth"
+label = "windows opt, 6 leaves: nodes"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5.0 }
+
+[[metric]]
+key = "windows.map.logic_nodes"
+stage = "synth"
+label = "windows map: logic nodes of the module"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "windows.map.sampled"
+stage = "synth"
+label = "windows map: roots sampled"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "windows.map.classes"
+stage = "synth"
+label = "windows map: NPN classes asked"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "windows.map.open_classes"
+stage = "synth"
+label = "windows map: classes left open by the budget"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5.0 }
+
+[[metric]]
+key = "windows.map.seconds"
+stage = "synth"
+label = "windows map: time of the window analysis"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 25.0 }
+host_bound = true
+
+[[metric]]
+key = "windows.map.improvable_roots"
+stage = "synth"
+label = "windows map: roots with a proven gain"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5.0 }
+
+[[metric]]
+key = "windows.map.recoverable"
+stage = "synth"
+label = "windows map: proven gain of the best window per root, summed"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5.0 }
+
+[[metric]]
+key = "windows.map.k4.rows"
+stage = "synth"
+label = "windows map, 4 leaves: rows"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "windows.map.k4.gap0"
+stage = "synth"
+label = "windows map, 4 leaves: gap0"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "windows.map.k4.gap1"
+stage = "synth"
+label = "windows map, 4 leaves: gap1"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5.0 }
+
+[[metric]]
+key = "windows.map.k4.gap2"
+stage = "synth"
+label = "windows map, 4 leaves: gap2"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5.0 }
+
+[[metric]]
+key = "windows.map.k4.undecided"
+stage = "synth"
+label = "windows map, 4 leaves: undecided"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5.0 }
+
+[[metric]]
+key = "windows.map.k4.nodes"
+stage = "synth"
+label = "windows map, 4 leaves: nodes"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5.0 }
+
+[[metric]]
+key = "windows.map.k5.rows"
+stage = "synth"
+label = "windows map, 5 leaves: rows"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "windows.map.k5.gap0"
+stage = "synth"
+label = "windows map, 5 leaves: gap0"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "windows.map.k5.gap1"
+stage = "synth"
+label = "windows map, 5 leaves: gap1"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5.0 }
+
+[[metric]]
+key = "windows.map.k5.gap2"
+stage = "synth"
+label = "windows map, 5 leaves: gap2"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5.0 }
+
+[[metric]]
+key = "windows.map.k5.undecided"
+stage = "synth"
+label = "windows map, 5 leaves: undecided"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5.0 }
+
+[[metric]]
+key = "windows.map.k5.nodes"
+stage = "synth"
+label = "windows map, 5 leaves: nodes"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5.0 }
+
+[[metric]]
+key = "windows.map.k6.rows"
+stage = "synth"
+label = "windows map, 6 leaves: rows"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "windows.map.k6.gap0"
+stage = "synth"
+label = "windows map, 6 leaves: gap0"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "windows.map.k6.gap1"
+stage = "synth"
+label = "windows map, 6 leaves: gap1"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5.0 }
+
+[[metric]]
+key = "windows.map.k6.gap2"
+stage = "synth"
+label = "windows map, 6 leaves: gap2"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5.0 }
+
+[[metric]]
+key = "windows.map.k6.undecided"
+stage = "synth"
+label = "windows map, 6 leaves: undecided"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5.0 }
+
+[[metric]]
+key = "windows.map.k6.nodes"
+stage = "synth"
+label = "windows map, 6 leaves: nodes"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5.0 }

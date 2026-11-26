@@ -37,6 +37,7 @@ pub(crate) mod step_output;
 pub(crate) mod summary;
 pub(crate) mod synth;
 pub(crate) mod timing;
+pub(crate) mod windows;
 
 use std::path::{Path, PathBuf};
 
@@ -198,6 +199,19 @@ pub enum Action {
         /// is written inside the measured buffer step.
         #[arg(long)]
         signoff: bool,
+        /// Sample this many logic nodes of the Bit IR after `synth.logic_opt` (and of the
+        /// netlist read back after `synth.map`, when the flow runs that far, see `--to`), and
+        /// find the exact XAG optimum of every kept cut of 4 to 6 leaves: the distribution of
+        /// the gap per design. A measurement: refused with `--record`.
+        #[arg(long, value_name = "N", conflicts_with = "record")]
+        windows: Option<usize>,
+        /// The seed of the draw of `--windows`.
+        #[arg(long, value_name = "SEED", default_value_t = 1, requires = "windows")]
+        window_seed: u64,
+        /// The conflict budget of one SAT call of `--windows` (one gate count of one window
+        /// class); a call that uses it leaves the class open.
+        #[arg(long, value_name = "N", default_value_t = 20000, requires = "windows")]
+        window_conflicts: u64,
     },
     /// Names the targets whose newest result is out of date: no result, a dirty one, a commit
     /// that is not on `--main`, or a change to the inputs of the sweeps since that commit.
@@ -597,6 +611,9 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             set,
             period_ps,
             signoff,
+            windows,
+            window_seed,
+            window_conflicts,
         } => synth::run(
             root,
             &synth::Options {
@@ -630,6 +647,11 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 period_ps: *period_ps,
                 signoff: *signoff,
                 keep_netlist: false,
+                windows: windows.map(|count| windows::WindowsRun {
+                    count,
+                    seed: *window_seed,
+                    conflicts: *window_conflicts,
+                }),
             },
         )
         .map(|_| ()),

@@ -359,6 +359,8 @@ pub(crate) struct Options {
     /// Keep the written netlist and the constraint file in `signoff/` without the trial
     /// placement (`bench synth-compare` in a mode with no `opt.buffer`). Not with `signoff`.
     pub keep_netlist: bool,
+    /// Sample windows of the logic and find their exact optimum (`--windows`).
+    pub windows: Option<super::windows::WindowsRun>,
 }
 
 impl Options {
@@ -2265,6 +2267,8 @@ fn stop_step(o: &Options) -> Option<String> {
     match (&o.to, o.corpus) {
         (Some(t), _) => Some(t.clone()),
         (None, Corpus::Epfl) => Some("opt".to_owned()),
+        // The windows read the checkpoints of `opt` and `map`: nothing after is needed.
+        (None, _) if o.windows.is_some() => Some("map".to_owned()),
         (None, _) => None,
     }
 }
@@ -2391,6 +2395,18 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
                     }
                     Err(e) => {
                         let (row, fail) = failed_step("aig", Status::Error, format!("{e:#}"));
+                        steps.push(row);
+                        failed = Some(fail);
+                    }
+                }
+            }
+            if let (Some(w), None) = (&env.o.windows, &failed) {
+                match super::windows::outputs(&work, &v.top, w) {
+                    Ok(o) => {
+                        outputs.insert("windows".to_owned(), o);
+                    }
+                    Err(e) => {
+                        let (row, fail) = failed_step("windows", Status::Error, format!("{e:#}"));
                         steps.push(row);
                         failed = Some(fail);
                     }
@@ -2752,6 +2768,14 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         issues: BTreeMap::new(),
     };
     print!("\n{}", sweep.summary());
+    if o.windows.is_some() {
+        let rows: Vec<_> = sweep
+            .rows
+            .iter()
+            .filter_map(|r| Some((r.design_id.clone(), r.outputs.get("windows")?.clone())))
+            .collect();
+        print!("\n{}", super::windows::report(&rows));
+    }
     if let Some(reference) = &epfl_reference {
         let ours: Vec<_> = sweep
             .rows
@@ -3359,6 +3383,7 @@ mod tests {
             period_ps: None,
             signoff: false,
             keep_netlist: false,
+            windows: None,
         };
         let areas = BTreeMap::new();
         let env = Env {
@@ -3463,6 +3488,7 @@ mod tests {
             period_ps,
             signoff: false,
             keep_netlist: false,
+            windows: None,
         };
         let (o, o2) = (mk(None), mk(Some(9000)));
         let areas = BTreeMap::new();
@@ -3560,6 +3586,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             period_ps: None,
             signoff: false,
             keep_netlist: false,
+            windows: None,
         };
         let areas = BTreeMap::new();
         let env = Env {
@@ -3687,6 +3714,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             period_ps: None,
             signoff: false,
             keep_netlist: false,
+            windows: None,
         };
         let err = run(tmp.path(), &o).unwrap_err();
         let text = format!("{err:#}");
@@ -3718,6 +3746,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             period_ps: None,
             signoff: true,
             keep_netlist: false,
+            windows: None,
         };
         let text = format!("{:#}", run(tmp.path(), &o).unwrap_err());
         assert!(text.contains("--signoff needs --buffering full"), "{text}");
@@ -3748,6 +3777,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             period_ps: None,
             signoff: true,
             keep_netlist: false,
+            windows: None,
         };
         let text = format!("{:#}", run(tmp.path(), &o).unwrap_err());
         assert!(
@@ -3845,6 +3875,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             period_ps: Some(9000),
             signoff: false,
             keep_netlist: false,
+            windows: None,
         };
         let text = format!("{:#}", run(tmp.path(), &o).unwrap_err());
         assert!(
@@ -3877,6 +3908,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             period_ps: None,
             signoff: false,
             keep_netlist: false,
+            windows: None,
         };
         let text = format!("{:#}", run(tmp.path(), &o).unwrap_err());
         assert!(text.contains("--set run.threads is refused"), "{text}");
@@ -3978,6 +4010,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             period_ps: None,
             signoff: false,
             keep_netlist: false,
+            windows: None,
         };
         // The default flow has exactly one `synth.map`, for area.
         let v = o.steps();
@@ -4315,6 +4348,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             period_ps: None,
             signoff: false,
             keep_netlist: false,
+            windows: None,
         };
         assert!(!o.steps().contains(&EQUIV_RECORD_STEP));
         o.equiv = Some(EquivRun {
@@ -4600,6 +4634,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             period_ps: None,
             signoff: false,
             keep_netlist: false,
+            windows: None,
         };
         let areas = BTreeMap::new();
         let env = Env {
@@ -4700,6 +4735,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             period_ps: None,
             signoff: false,
             keep_netlist: false,
+            windows: None,
         };
         let areas = BTreeMap::new();
         let env = Env {
@@ -4922,6 +4958,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             period_ps: None,
             signoff: false,
             keep_netlist: false,
+            windows: None,
         };
         let steps = o.steps();
         let at = |n: &str| steps.iter().position(|s| *s == n).unwrap();
