@@ -25,3 +25,17 @@ targets = [3500, 3606, 3763, 3920, 4077]
 period_ps = 4485
 area_um2 = 115197
 source = "20261123T053325Z, 88e55f4c135dc4ac4829945823ecea8c2b991afa: 1.1 times the largest target or achieved period and the largest area of the points at 3500 3606 3763 3920 4077 ps, rounded up"
+
+[[reference]]
+variant = "serial_link.default"
+targets = [2854, 3171, 3362, 3552, 3742]
+period_ps = 4117
+area_um2 = 117658
+source = "20261126T070620Z, cacd03ce70a5c6bee4ee6e8bd21ecb68a7a80727: 1.1 times the largest target or achieved period and the largest area of the points at 2854 3171 3362 3552 3742 ps, rounded up"
+
+[[reference]]
+variant = "cvfpu.fp32_fma"
+targets = [14509, 16121, 17089, 18056, 19023]
+period_ps = 20926
+area_um2 = 57076
+source = "20261126T070621Z, cacd03ce70a5c6bee4ee6e8bd21ecb68a7a80727: 1.1 times the largest target or achieved period and the largest area of the points at 14509 16121 17089 18056 19023 ps, rounded up"
