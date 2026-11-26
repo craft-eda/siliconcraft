@@ -15,3 +15,9 @@ variant = "serial_link.default"
 period_ps = 6520
 area_um2 = 117658
 source = "20261126T043839Z, 360f7ab1a9e2171cdef90c217a34fae28a9ad08a: 1.1 times the largest target or achieved period and the largest area of the points at 2854 3171 4090 5009 5927 ps, rounded up"
+
+[[reference]]
+variant = "cvfpu.fp32_fma"
+period_ps = 46946
+area_um2 = 57076
+source = "20261126T044430Z, 6eb5acdd0a49380fe1739eff9ca5661a9f4f293b: 1.1 times the largest target or achieved period and the largest area of the points at 14509 16121 24974 33826 42678 ps, rounded up"
