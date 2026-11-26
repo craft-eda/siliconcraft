@@ -10,6 +10,7 @@ pub(crate) mod elaborate;
 pub(crate) use elaborate::{load_average, physical_cores};
 pub(crate) mod buffering;
 pub(crate) mod endpoints;
+pub(crate) mod epfl;
 pub(crate) mod filelist;
 pub(crate) mod front;
 pub(crate) mod grade;
@@ -49,7 +50,7 @@ pub use set::Corpus;
 #[derive(Subcommand)]
 pub enum Action {
     /// Write the manifest of a corpus (`bench/corpus/pulp.toml` from `SC_PULP_BENCH`,
-    /// `bench/corpus/rtl-bench.toml` from `SC_RTL_BENCH`) from its package, or with `--check`
+    /// `bench/corpus/rtl-bench.toml` from `SC_RTL_BENCH`, `bench/corpus/epfl.toml` from `SC_EPFL`) from its package, or with `--check`
     /// fail if the file differs from what the package gives.
     Manifest {
         #[arg(long)]
@@ -545,6 +546,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 match c {
                     Corpus::Pulp => manifest::run(root, &c.package()?, *check)?,
                     Corpus::RtlBench => rtl_bench::run(root, &c.package()?, *check)?,
+                    Corpus::Epfl => epfl::run(root, &c.package()?, *check)?,
                 }
             }
             Ok(())

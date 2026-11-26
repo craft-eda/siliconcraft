@@ -326,6 +326,11 @@ pub(crate) fn one(
     let (job, macros) = match corpus {
         Corpus::Pulp => (pulp_job(root, id, with_slang_args)?, Macros::default()),
         Corpus::RtlBench => rtl_bench_job(root, id, with_slang_args, &runner, Kit::Sky130)?,
+        Corpus::Epfl => {
+            let pkg = Corpus::Epfl.package()?;
+            let v = super::epfl::variant_of(root, &pkg, id)?;
+            (super::epfl::job(&pkg, &v), Macros::default())
+        }
     };
     let run = runner.run_with_macros(&job, &macros)?;
     for d in &run.diags {
@@ -670,6 +675,8 @@ fn variant_argv(
             "-c".into(),
             script.to_string_lossy().into_owned(),
         ],
+        // Refused before the sweep: the EPFL corpus has no Yosys elaboration.
+        (Some(_), Corpus::Epfl) => Vec::new(),
         (Some((bin, copy)), Corpus::Pulp) => vec![
             "make".into(),
             "-C".into(),
@@ -839,6 +846,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
     // The variants to run, the ones skipped, and for rtl-bench and Yosys the script of each.
     let pulp;
     let rtl;
+    let epfl;
     let mut scripts: BTreeMap<String, String> = BTreeMap::new();
     let (variants, skipped): (Vec<&dyn Entry>, Vec<Skipped>) = match o.corpus {
         Corpus::Pulp => {
@@ -883,13 +891,33 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
             }
             (run.into_iter().map(|v| v as &dyn Entry).collect(), skipped)
         }
+        Corpus::Epfl => {
+            if o.tool == Tool::Yosys {
+                bail!("--tool yosys is not offered for the EPFL corpus");
+            }
+            epfl = super::epfl::load(root, &pkg)?;
+            let (run, skipped) = select_in(
+                &epfl.variant,
+                o.corpus,
+                &o.variants,
+                o.max_cells,
+                &o.max_size,
+            )?;
+            (run.into_iter().map(|v| v as &dyn Entry).collect(), skipped)
+        }
     };
     // Checked before the sweep, which takes long.
     let out_dir = output_dir_of(root, o.corpus, o.dry, o.record)?;
     for s in &skipped {
         println!("skip {}: {}", s.design_id, s.reason);
     }
-    let version = read(&pkg.join("VERSION"))?.trim().to_owned();
+    let (version, corpus_commit) = match o.corpus {
+        Corpus::Epfl => (super::epfl::REPO.to_owned(), super::epfl::COMMIT.to_owned()),
+        _ => (
+            read(&pkg.join("VERSION"))?.trim().to_owned(),
+            read(&pkg.join("SOURCE_COMMIT"))?.trim().to_owned(),
+        ),
+    };
     let (tool_version, yosys_dir) = match o.tool {
         Tool::Sc => {
             let w = std::env::var("SC_WORKERS")
@@ -903,7 +931,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
             let v = Command::new(&bin).arg("-V").output().context("yosys -V")?;
             let copy = match o.corpus {
                 Corpus::Pulp => writable_copy(root, &pkg, &version)?,
-                Corpus::RtlBench => PathBuf::new(),
+                Corpus::RtlBench | Corpus::Epfl => PathBuf::new(),
             };
             (
                 String::from_utf8_lossy(&v.stdout).trim().to_owned(),
@@ -940,7 +968,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
         id: sweep_id,
         target_id: o.tool.target_id().to_owned(),
         corpus_version: version,
-        corpus_commit: read(&pkg.join("SOURCE_COMMIT"))?.trim().to_owned(),
+        corpus_commit,
         corpus_path: pkg.to_string_lossy().into_owned(),
         siliconcraft_commit: commit,
         siliconcraft_dirty: dirty,

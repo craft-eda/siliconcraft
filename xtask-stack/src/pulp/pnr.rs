@@ -3327,12 +3327,13 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
     // The rtl-bench corpus takes its clocks from the constraint files of the package.
     let period = match env.o.corpus {
         Corpus::Pulp => v.period_ps(env.o.kit, env.o.period_ps),
-        Corpus::RtlBench => Ok(None),
+        Corpus::RtlBench | Corpus::Epfl => Ok(None),
     };
     let prepared = match &period {
         Ok(p) => match env.o.corpus {
             Corpus::Pulp => prepare(env, v, p.as_ref().filter(|p| p.in_sdc).map(|p| p.ps)),
             Corpus::RtlBench => chip::prepare(env, v),
+            Corpus::Epfl => Err(anyhow::anyhow!("--corpus epfl has no place and route")),
         },
         Err(e) => Err(anyhow::anyhow!("{e:#}")),
     };
@@ -3631,6 +3632,9 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             "--corpus rtl-bench runs the chip floorplan on sky130 only, and takes neither --record nor pnr-determinism"
         );
     }
+    if o.corpus == Corpus::Epfl {
+        bail!("--corpus epfl has no place and route: its rows stop at synth.logic_opt");
+    }
     let budgets = budget::Budgets::load()?;
     let pkg = o.corpus.package()?;
     let (variants, skipped): (Vec<Variant>, Vec<Skipped>) = match o.corpus {
@@ -3645,6 +3649,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             (run.into_iter().cloned().collect(), skipped)
         }
         Corpus::RtlBench => chip::select(root, &pkg, o)?,
+        Corpus::Epfl => bail!("--corpus epfl has no place and route"),
     };
     let out_dir = super::results::output_dir_of(root, o.corpus, o.dry, o.record)?;
     for s in &skipped {

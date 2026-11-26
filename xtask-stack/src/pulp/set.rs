@@ -13,17 +13,21 @@ pub enum Corpus {
     Pulp,
     /// The rtl-bench suite (`SC_RTL_BENCH`, `bench/corpus/rtl-bench.toml`).
     RtlBench,
+    /// The EPFL combinational benchmark suite (`SC_EPFL`, `bench/corpus/epfl.toml`). Its rows
+    /// stop at `synth.logic_opt`: the suite has no clock and no constraints.
+    Epfl,
 }
 
 impl Corpus {
-    /// Both corpora, in the order of the checks.
-    pub const ALL: [Corpus; 2] = [Corpus::Pulp, Corpus::RtlBench];
+    /// Every corpus, in the order of the checks.
+    pub const ALL: [Corpus; 3] = [Corpus::Pulp, Corpus::RtlBench, Corpus::Epfl];
 
     /// The name in paths and design ids.
     pub(crate) fn name(self) -> &'static str {
         match self {
             Corpus::Pulp => "pulp",
             Corpus::RtlBench => "rtl-bench",
+            Corpus::Epfl => "epfl",
         }
     }
 
@@ -32,6 +36,7 @@ impl Corpus {
         match self {
             Corpus::Pulp => "SC_PULP_BENCH",
             Corpus::RtlBench => "SC_RTL_BENCH",
+            Corpus::Epfl => "SC_EPFL",
         }
     }
 
@@ -60,7 +65,7 @@ impl Corpus {
     pub(crate) fn label(self, target: &str) -> String {
         match self {
             Corpus::Pulp => target.to_owned(),
-            other @ Corpus::RtlBench => format!("{}/{target}", other.name()),
+            other @ (Corpus::RtlBench | Corpus::Epfl) => format!("{}/{target}", other.name()),
         }
     }
 
@@ -104,6 +109,10 @@ mod tests {
             "rtl-bench/boom.smallv3"
         );
         assert_eq!(Corpus::RtlBench.env(), "SC_RTL_BENCH");
+        assert_eq!(Corpus::Epfl.manifest(), "bench/corpus/epfl.toml");
+        assert_eq!(Corpus::Epfl.env(), "SC_EPFL");
+        assert_eq!(Corpus::Epfl.design_id("adder"), "epfl/adder");
+        assert_eq!(Corpus::Epfl.label("synth"), "epfl/synth");
         assert_eq!(Corpus::default(), Corpus::Pulp);
     }
 }

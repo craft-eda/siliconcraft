@@ -70,7 +70,7 @@ fn profile_stages(p: &str, i: usize, w: usize) -> (f64, f64) {
 /// The size and depth of a prefix graph against the two depth bounds of prefix circuits.
 ///
 /// A prefix circuit on `n` inputs of size `s` (operators) and depth `d` has `s + d >= 2n - 2`
-/// [@snir86], and `d >= ceil(log2 n)` (the last prefix depends on all `n` inputs, and an
+/// (Snir 1986, cited on the design page), and `d >= ceil(log2 n)` (the last prefix depends on all `n` inputs, and an
 /// operator has two). The deficiencies are the distances from those bounds: 0 is a graph on the
 /// size-plus-depth bound, and a negative number is a miscounted graph. The size counts the
 /// operators a prefix reads, not operators nothing reads.
@@ -102,10 +102,10 @@ fn snir(g: &sc_synth::prefix::PrefixGraph) -> Snir {
     }
     let size = live[n..].iter().filter(|l| **l).count();
     let depth = g.depth();
-    let log2 = if n <= 1 {
+    let log2 = if n == 0 {
         0
     } else {
-        usize::BITS - (n - 1).leading_zeros()
+        n.next_power_of_two().ilog2()
     };
     let n_i = i64::try_from(n).unwrap_or(i64::MAX);
     Snir {
@@ -677,6 +677,10 @@ mod tests {
     use super::{profile_stages, snir};
     use sc_synth::prefix::{AdderArch, PrefixGraph};
 
+    fn i(n: usize) -> i64 {
+        i64::try_from(n).unwrap()
+    }
+
     fn log2(n: usize) -> i64 {
         i64::from(n.next_power_of_two().trailing_zeros())
     }
@@ -691,7 +695,7 @@ mod tests {
                 "{n}"
             );
             assert_eq!(s.deficiency, 0, "{n}");
-            assert_eq!(s.log_gap, i64::try_from(n - 1).unwrap() - log2(n), "{n}");
+            assert_eq!(s.log_gap, i(n - 1) - log2(n), "{n}");
         }
     }
 
@@ -700,16 +704,12 @@ mod tests {
         for n in [4usize, 8, 16, 64] {
             let l = log2(n);
             let sk = snir(&PrefixGraph::sklansky(n));
-            assert_eq!(sk.size as i64, (n as i64 / 2) * l, "sklansky {n}");
+            assert_eq!(i(sk.size), (i(n) / 2) * l, "sklansky {n}");
             assert_eq!(i64::from(sk.depth), l);
             assert_eq!(sk.log_gap, 0);
-            assert_eq!(sk.deficiency, (n as i64 / 2) * l + l - (2 * n as i64 - 2));
+            assert_eq!(sk.deficiency, (i(n) / 2) * l + l - (2 * i(n) - 2));
             let ks = snir(&PrefixGraph::kogge_stone(n));
-            assert_eq!(
-                ks.size as i64,
-                n as i64 * l - n as i64 + 1,
-                "kogge-stone {n}"
-            );
+            assert_eq!(i(ks.size), i(n) * l - i(n) + 1, "kogge-stone {n}");
             assert_eq!(i64::from(ks.depth), l);
             assert_eq!(ks.log_gap, 0);
         }

@@ -16873,3 +16873,19 @@ ignore = true
 [[metric]]
 key = "datapath.report._.candidates"
 ignore = true
+
+[[metric]]
+key = "aig.ands"
+stage = "synth"
+label = "aig: ands after logic_opt"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "aig.levels"
+stage = "synth"
+label = "aig: levels after logic_opt"
+unit = ""
+digits = 0
+better = "none"

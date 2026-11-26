@@ -1369,7 +1369,7 @@ fn run_steps(
                 outputs,
             );
         }
-        if env.o.to.as_deref() == Some(*step) {
+        if stop_step(env.o).as_deref() == Some(*step) {
             break;
         }
     }
@@ -2075,6 +2075,16 @@ fn prepare(
             (job, Constraints::one(&sdc), flow_libs(env, &v.id, &work)?)
         }
         Corpus::RtlBench => rtl_bench_inputs(env, v, &work)?,
+        Corpus::Epfl => {
+            let sdc = work.join("buffering.sdc");
+            std::fs::write(&sdc, EMPTY_SDC)?;
+            let ev = super::epfl::variant_of(env.root, env.pkg, &v.id)?;
+            (
+                super::epfl::job(env.pkg, &ev),
+                Constraints::one(&sdc),
+                flow_libs(env, &v.id, &work)?,
+            )
+        }
     };
     if env.o.signoff || env.o.keep_netlist {
         std::fs::create_dir_all(work.join(SIGNOFF_DIR))?;
@@ -2249,6 +2259,43 @@ fn clean(work: &Path) {
     let _ = std::fs::remove_dir_all(work.join("out"));
 }
 
+/// The step after which a variant stops: `--to`, or `opt` (`synth.logic_opt`) for the EPFL
+/// corpus, whose circuits have no clock and no constraints.
+fn stop_step(o: &Options) -> Option<String> {
+    match (&o.to, o.corpus) {
+        (Some(t), _) => Some(t.clone()),
+        (None, Corpus::Epfl) => Some("opt".to_owned()),
+        (None, _) => None,
+    }
+}
+
+/// The output `aig` of an EPFL row: the two-input ANDs and the levels of the AIG of the Bit IR in
+/// the checkpoint of `synth.logic_opt` (an XOR counted as three ANDs, as `bench aig-stats`
+/// counts). The circuits are one module, so per module and inlined agree.
+fn aig_output(env: &Env, work: &Path, top: &str) -> Result<serde_json::Value> {
+    use sc_bit::{BIT, BitIr};
+    let run = work.join("run-opt");
+    let cp = std::fs::read_dir(run.join("checkpoints"))
+        .with_context(|| format!("no checkpoint of the step opt under {}", run.display()))?
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|e| e == "sckpt"))
+        .with_context(|| format!("no checkpoint file of the step opt under {}", run.display()))?;
+    let scratch = tempfile::tempdir()?;
+    let db = crate::footprint::open_db(&cp, scratch.path())?;
+    let snap = db.snapshot();
+    let ir = snap
+        .design
+        .ext::<BitIr>(&BIT)
+        .context("the checkpoint of the step opt has no Bit IR")?;
+    let stats = crate::aig_stats::analyse(ir, top, None, scratch.path(), 1)?;
+    let _ = env;
+    Ok(serde_json::json!({
+        "ands": stats.per_module.plain.ands,
+        "levels": stats.per_module.plain.levels,
+    }))
+}
+
 /// The constraint file of the variant in the package; with an overlay of the corpus
 /// (`pulp-sdc.toml`) the copy of the package file with the overlay in `work`.
 fn variant_sdc(env: &Env, v: &Variant, work: &Path) -> Result<PathBuf> {
@@ -2285,7 +2332,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
     // The rtl-bench corpus has no clock period yet: its flow reads an empty constraint file.
     let period = match env.o.corpus {
         Corpus::Pulp => v.period_ps(env.o.kit, env.o.period_ps),
-        Corpus::RtlBench => Ok(None),
+        Corpus::RtlBench | Corpus::Epfl => Ok(None),
     };
     let prepared = match &period {
         Ok(p) => prepare(env, v, p.as_ref().filter(|p| p.in_sdc).map(|p| p.ps)),
@@ -2298,10 +2345,22 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
             (vec![row], Some(fail), None, None, None, BTreeMap::new())
         }
         Ok((_, sets, libs)) => {
-            let (mut steps, mut failed, outputs) = run_steps(env, v, &work, &sets);
+            let (mut steps, mut failed, mut outputs) = run_steps(env, v, &work, &sets);
+            if env.o.corpus == Corpus::Epfl && failed.is_none() {
+                match aig_output(env, &work, &v.top) {
+                    Ok(o) => {
+                        outputs.insert("aig".to_owned(), o);
+                    }
+                    Err(e) => {
+                        let (row, fail) = failed_step("aig", Status::Error, format!("{e:#}"));
+                        steps.push(row);
+                        failed = Some(fail);
+                    }
+                }
+            }
             // The netlist exists when the flow got past its last synthesis step, also when the
             // netlist check after it failed.
-            let written = env.o.to.is_none()
+            let written = stop_step(env.o).is_none()
                 && steps
                     .iter()
                     .any(|s| s.step == "verilog" && s.status == Status::Ok);
@@ -2351,7 +2410,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         }
     };
     let constraint_files = match env.o.corpus {
-        Corpus::Pulp => Vec::new(),
+        Corpus::Pulp | Corpus::Epfl => Vec::new(),
         Corpus::RtlBench => rtl_bench_constraints(env, &v.id)
             .ok()
             .flatten()
@@ -2413,6 +2472,9 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
                 Some("none: the flow read an empty constraint file".to_owned())
             }
             (None, Corpus::Pulp) => None,
+            (None, Corpus::Epfl) => {
+                Some("none: the suite has no clock; the rows stop at synth.logic_opt".to_owned())
+            }
         },
         constraint_files,
     }
@@ -2497,13 +2559,20 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     if o.corpus != Corpus::Pulp && super::scan::on(&o.extra_sets) {
         bail!("--set dft.scan=true is for the PULP corpus only");
     }
-    if o.corpus == Corpus::RtlBench && (o.equiv.is_some() || o.signoff) {
+    if o.corpus != Corpus::Pulp && (o.equiv.is_some() || o.signoff) {
         bail!("--equiv and --signoff need the clock and the constraints of the PULP corpus");
+    }
+    if o.corpus == Corpus::Epfl && (o.record || o.to.is_some() || o.period_ps.is_some()) {
+        bail!(
+            "--record, --to and --period-ps are not for the EPFL corpus: its rows stop at \
+             synth.logic_opt, have no clock, and are not recorded yet"
+        );
     }
     let pkg = o.corpus.package()?;
     let manifest = o.corpus.manifest();
     let text = read(&root.join(&manifest))?;
-    let (pulp, rtl);
+    let (pulp, rtl, epfl);
+    let mut epfl_reference = None;
     // The limit that the selected variants name for the kit, the largest of them.
     let mut data_limit: Option<u64> = None;
     let (variants, skipped): (Vec<Variant>, Vec<Skipped>) = match o.corpus {
@@ -2540,6 +2609,21 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             data_limit = run.iter().filter_map(|v| v.cpu_limit_for(o.kit.id())).max();
             (run.into_iter().map(pulp_shaped).collect(), skipped)
         }
+        Corpus::Epfl => {
+            epfl = super::epfl::load(root, &pkg)?;
+            epfl_reference = Some(super::epfl::Reference::load(root, &epfl)?);
+            let (run, skipped) = select_in(
+                &epfl.variant,
+                o.corpus,
+                &o.variants,
+                o.max_cells,
+                &o.max_size,
+            )?;
+            (
+                run.into_iter().map(super::epfl::pulp_shaped).collect(),
+                skipped,
+            )
+        }
     };
     let out_dir = output_dir_of(root, o.corpus, o.dry, o.record)?;
     for s in &skipped {
@@ -2554,7 +2638,13 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let sc = o.profile.as_ref().map_or(plain_sc, |p| p.sc.clone());
     let areas = liberty_files_cells(&kit.libertys)?;
     let dont_use = kit.dont_use.clone();
-    let version = read(&pkg.join("VERSION"))?.trim().to_owned();
+    let (version, corpus_commit) = match o.corpus {
+        Corpus::Epfl => (super::epfl::REPO.to_owned(), super::epfl::COMMIT.to_owned()),
+        _ => (
+            read(&pkg.join("VERSION"))?.trim().to_owned(),
+            read(&pkg.join("SOURCE_COMMIT"))?.trim().to_owned(),
+        ),
+    };
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -2606,7 +2696,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         id: sweep_id,
         target_id: o.target().to_owned(),
         corpus_version: version,
-        corpus_commit: read(&pkg.join("SOURCE_COMMIT"))?.trim().to_owned(),
+        corpus_commit,
         corpus_path: pkg.to_string_lossy().into_owned(),
         siliconcraft_commit: commit,
         siliconcraft_dirty: dirty,
@@ -2624,6 +2714,22 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         issues: BTreeMap::new(),
     };
     print!("\n{}", sweep.summary());
+    if let Some(reference) = &epfl_reference {
+        let ours: Vec<_> = sweep
+            .rows
+            .iter()
+            .map(|r| {
+                let id = r
+                    .design_id
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned();
+                (id, super::epfl::ours_of(&r.outputs))
+            })
+            .collect();
+        print!("\n{}", super::epfl::report(reference, &ours));
+    }
     if let Some(dir) = out_dir {
         sweep.carry_issues(&dir);
         let path = sweep.write(&dir)?;
