@@ -20,6 +20,7 @@ mod datapath;
 mod delay;
 mod dump;
 mod equiv_record;
+mod exact;
 mod flat_sweep;
 mod hold;
 mod import;

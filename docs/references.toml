@@ -3200,3 +3200,20 @@ volume = "13(1)"
 pages = "1-12"
 year = 1994
 doi = "10.1109/43.273754"
+
+[kojevnikov09]
+authors = ["Arist Kojevnikov", "Alexander S. Kulikov", "Grigory Yaroslavtsev"]
+title = "Finding Efficient Circuits Using SAT-Solvers"
+venue = "Theory and Applications of Satisfiability Testing - SAT 2009, LNCS 5584"
+pages = "32-44"
+year = 2009
+doi = "10.1007/978-3-642-02777-2_5"
+
+[haaswijk20]
+authors = ["Winston Haaswijk", "Mathias Soeken", "Alan Mishchenko", "Giovanni De Micheli"]
+title = "SAT-Based Exact Synthesis: Encodings, Topology Families, and Parallelism"
+venue = "IEEE TCAD"
+volume = "39(4)"
+pages = "871-884"
+year = 2020
+doi = "10.1109/TCAD.2019.2897703"

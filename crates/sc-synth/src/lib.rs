@@ -25,6 +25,7 @@ pub mod codes;
 pub mod controls;
 pub mod datapath;
 pub mod equiv_record;
+pub mod exact;
 pub mod hold;
 pub mod inline;
 pub mod knobs;
