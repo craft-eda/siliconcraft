@@ -80,7 +80,7 @@ use sc_equiv_aig::aig::Node;
 use sc_equiv_aig::{Aig, Init, Lit, RailMap};
 use sc_sat::{BatSolver, Lit as SLit, Model, SatResult, SatSolver};
 
-use super::sweeplog::{CONE_CAP, ExhaustedPair, SweepCall, SweepEnd};
+use super::sweeplog::{CONE_CAP, ExhaustedPair, SweepCall, SweepEnd, sides_label};
 use super::{
     Induction, Item, Lanes, PHASE_ROW_CALLS, Parents, PhaseProgress, Rel, RoundLog, Run,
     SWEEP_ROW_CALLS, StepCheck, Witness,
@@ -234,7 +234,7 @@ pub(super) struct Tseitin {
 }
 
 impl Tseitin {
-    pub(super) fn new() -> Tseitin {
+    pub(super) const fn new() -> Tseitin {
         Tseitin {
             lits: Vec::new(),
             leaves: Vec::new(),
@@ -600,6 +600,35 @@ struct Sweep<'r> {
     ctx: CallCtx,
     /// The pairs whose call ran out of conflicts.
     open: Vec<ExhaustedPair>,
+}
+
+/// How a call ended, for its log row.
+#[derive(Clone, Copy)]
+struct CallEnd {
+    /// 0 unsat, 1 sat, 2 exhausted.
+    outcome: usize,
+    spent: u64,
+    vars: u32,
+    since: u64,
+    /// The conflict limit of the call.
+    limit: u64,
+}
+
+/// The side mask of each latch leaf of a round's model by its index (bit 0: a gold latch, bit
+/// 1: an impl latch). `sides` is the side of each latch of the AIG (1 gold, 2 impl) and
+/// `root_of` the class root of latch `k` (the leaf index plus 1, 0 for the constant): a leaf
+/// stands for its whole class, so it has the sides of all its members.
+fn class_leaf_sides(sides: &[u8], mut root_of: impl FnMut(u32) -> u32) -> Vec<u8> {
+    let mut out = vec![0u8; sides.len()];
+    for (k, &s) in sides.iter().enumerate() {
+        let root = root_of(u32::try_from(k).unwrap_or(u32::MAX));
+        if root != 0
+            && let Some(m) = out.get_mut(root as usize - 1)
+        {
+            *m |= s & 3;
+        }
+    }
+    out
 }
 
 /// The nodes a sweep call is for, for its log row.
@@ -1223,7 +1252,6 @@ impl<'r> Sweep<'r> {
         self.solver.add_clause(&[!d, !sx, !sy]);
         let mut assume = vec![d];
         assume.extend(se.map(|v| !v));
-        self.log.calls += 1;
         let vars = self.solver.num_vars();
         self.log.max_vars = self.log.max_vars.max(u64::from(vars));
         let check = StepCheck::Each {
@@ -1232,6 +1260,8 @@ impl<'r> Sweep<'r> {
         };
         let c0 = self.solver.stats().conflicts;
         let r = run.solve_within(&mut self.solver, &assume, check)?;
+        // A call that a stop cut is no call: `calls` is `unsat + sat + exhausted`.
+        self.log.calls += 1;
         let spent = self.solver.stats().conflicts - c0;
         self.log.conflicts += spent;
         let outcome = match r {
@@ -1252,7 +1282,17 @@ impl<'r> Sweep<'r> {
             }
         };
         if self.logging {
-            self.log_call(run, [x, y, e], outcome, spent, vars, since);
+            self.log_call(
+                run,
+                [x, y, e],
+                CallEnd {
+                    outcome,
+                    spent,
+                    vars,
+                    since,
+                    limit: conflicts,
+                },
+            );
         }
         if self.log.calls.is_multiple_of(SWEEP_ROW_CALLS) {
             self.row(run, "sweep_calls");
@@ -1274,21 +1314,18 @@ impl<'r> Sweep<'r> {
         })
     }
 
-    /// Starts the log of the calls of this sweep when the run has a sink for it.
-    fn enable_log(&mut self, run: &Run) {
-        let Some(sides) = run.sweep_sides() else {
+    /// Starts the log of the calls of this sweep when the run has a sink for it. `leaf_sides`
+    /// is the side mask per latch leaf of `r` by its index ([`class_leaf_sides`]).
+    fn enable_log(&mut self, run: &Run, leaf_sides: &[u8]) {
+        if !run.sweep_logging() {
             return;
-        };
+        }
         self.logging = true;
         self.merged = vec![false; self.r.nodes.len()];
         let mut mask = vec![0u8; self.r.nodes.len()];
         for (k, nd) in self.r.nodes.iter().enumerate() {
             mask[k] = match *nd {
-                GNode::Leaf(Leaf::Latch(i)) => match sides.get(i as usize) {
-                    Some(1) => 1,
-                    Some(2) => 2,
-                    _ => 0,
-                },
+                GNode::Leaf(Leaf::Latch(i)) => leaf_sides.get(i as usize).copied().unwrap_or(0) & 3,
                 GNode::Zero | GNode::Leaf(_) => 0,
                 GNode::And(a, b) => mask[node(a)] | mask[node(b)],
             };
@@ -1321,16 +1358,15 @@ impl<'r> Sweep<'r> {
         ands
     }
 
-    /// Reports a call that ended (`outcome`: 0 unsat, 1 sat, 2 exhausted) to the log sink.
-    fn log_call(
-        &mut self,
-        run: &Run,
-        [x, y, e]: [G; 3],
-        outcome: usize,
-        spent: u64,
-        vars: u32,
-        since: u64,
-    ) {
+    /// Reports a call that ended to the log sink.
+    fn log_call(&mut self, run: &Run, [x, y, e]: [G; 3], end: CallEnd) {
+        let CallEnd {
+            outcome,
+            spent,
+            vars,
+            since,
+            limit,
+        } = end;
         let cone_own = self.cone_ands(x);
         let cone_target = self.cone_ands(y);
         let (k, head) = (self.ctx.node as usize, self.ctx.head as usize);
@@ -1338,16 +1374,12 @@ impl<'r> Sweep<'r> {
             GNode::And(a, b) => u8::from(self.merged[node(a)]) + u8::from(self.merged[node(b)]),
             _ => 0,
         };
-        let sides = if matches!(self.r.nodes[head], GNode::Leaf(_)) {
-            "leaf"
-        } else {
-            match (self.mask[k], self.mask[head]) {
-                (1, 1) => "gold-gold",
-                (2, 2) => "impl-impl",
-                (1, 2) | (2, 1) => "gold-impl",
-                _ => "mixed",
-            }
-        };
+        let sides = sides_label(
+            matches!(self.r.nodes[head], GNode::Zero),
+            matches!(self.r.nodes[head], GNode::Leaf(_)),
+            self.mask[k],
+            self.mask[head],
+        );
         run.emit_call(SweepCall {
             loop_no: 0,
             round: self.at.round,
@@ -1374,6 +1406,7 @@ impl<'r> Sweep<'r> {
                 kind: self.ctx.kind,
                 vars,
                 conflicts: spent,
+                limit,
             });
         }
     }
@@ -1600,28 +1633,22 @@ impl<'r> Sweep<'r> {
     }
 }
 
-/// The re-solving of one pair on a swept graph in a solver of its own (the probe of
-/// `sweeplog`): one table of the size of the graph, kept between pairs.
-pub(super) struct PairProbe<'n> {
-    nodes: &'n [GNode],
-    enc: Tseitin,
+thread_local! {
+    /// The encoding table of the probe of this thread: one table of the nodes of the graph that
+    /// every pair of the thread reuses (it is empty between pairs, see [`Tseitin::forget`]).
+    static PROBE_TABLE: RefCell<Tseitin> = const { RefCell::new(Tseitin::new()) };
 }
 
-impl<'n> PairProbe<'n> {
-    pub(super) fn new(nodes: &'n [GNode]) -> PairProbe<'n> {
-        PairProbe {
-            nodes,
-            enc: Tseitin::new(),
-        }
-    }
-
-    /// The answer of the call of `x`, `y` (under `e == 0` unless `e` is `NONE`) in a new solver
-    /// within `limit` conflicts, and the conflicts it used.
-    pub(super) fn solve(&mut self, x: G, y: G, e: G, limit: u64) -> (&'static str, u64) {
+/// The answer of the call of `x`, `y` (under `e == 0` unless `e` is `NONE`) on the swept graph
+/// `nodes` in a new solver within `limit` conflicts, and the conflicts it used (the probe of
+/// `sweeplog`).
+pub(super) fn probe_pair(nodes: &[GNode], x: G, y: G, e: G, limit: u64) -> (&'static str, u64) {
+    PROBE_TABLE.with(|t| {
+        let mut enc = t.borrow_mut();
         let mut solver = BatSolver::new();
-        let sx = self.enc.lit(self.nodes, &mut solver, x);
-        let sy = self.enc.lit(self.nodes, &mut solver, y);
-        let se = (e != NONE).then(|| self.enc.lit(self.nodes, &mut solver, e));
+        let sx = enc.lit(nodes, &mut solver, x);
+        let sy = enc.lit(nodes, &mut solver, y);
+        let se = (e != NONE).then(|| enc.lit(nodes, &mut solver, e));
         let d = SLit::pos(solver.new_var());
         solver.add_clause(&[!d, sx, sy]);
         solver.add_clause(&[!d, !sx, !sy]);
@@ -1633,7 +1660,7 @@ impl<'n> PairProbe<'n> {
             &sc_kernel::Job::new(None),
         );
         let used = solver.stats().conflicts;
-        self.enc.forget(self.nodes, &[x, y, e]);
+        enc.forget(nodes, &[x, y, e]);
         let name = match r {
             Ok(SatResult::Unsat(_)) => "unsat",
             Ok(SatResult::Sat(_)) => "sat",
@@ -1641,7 +1668,7 @@ impl<'n> PairProbe<'n> {
             Err(_) => "stopped",
         };
         (name, used)
-    }
+    })
 }
 
 /// The guard of each node of `r`: its own (`own`, the x rail of a gold value node), else the
@@ -2345,7 +2372,16 @@ pub(super) fn run_round(
         reset,
         start: sweep_start,
     };
-    sweep.enable_log(run);
+    if let Some(sides) = run.sweep_sides() {
+        let leaf_sides = class_leaf_sides(&sides, |k| {
+            if reset {
+                k + 1
+            } else {
+                m.classes.find(k + 1).0
+            }
+        });
+        sweep.enable_log(run, &leaf_sides);
+    }
     sweep.start_from_pool();
     let swept = sweep.run(run);
     sweep.row(run, if swept.is_ok() { "sweep" } else { "cut" });
@@ -3638,12 +3674,24 @@ mod tests {
     /// Sweeps `r` with `limit` conflicts per call (`logged`: with a sink for the log). The
     /// latches alternate between the sides, so that the labels differ.
     fn logged_sweep(r: &Graph, guard: &[G], limit: u64, logged: bool) -> Logged {
+        let alternating: Vec<u8> = (0..1100u32).map(|i| 1 + u8::from(i % 2 == 1)).collect();
+        logged_sweep_sides(r, guard, limit, logged, &alternating)
+    }
+
+    /// [`logged_sweep`] with the side mask of each latch leaf given.
+    fn logged_sweep_sides(
+        r: &Graph,
+        guard: &[G],
+        limit: u64,
+        logged: bool,
+        leaf_sides: &[u8],
+    ) -> Logged {
         use crate::induct::{Progress, Row, SweepEvent};
         use std::sync::Mutex;
         let calls = Mutex::new(Vec::new());
         let ends = Mutex::new(Vec::new());
         let phases = Mutex::new(Vec::new());
-        let sides: Vec<u8> = (0..1100u32).map(|i| 1 + u8::from(i % 2 == 1)).collect();
+        let sides: Vec<u8> = leaf_sides.to_vec();
         let mut progress = Progress::new(|row| {
             if let Row::Phase(p) = row {
                 phases.lock().unwrap().push(*p);
@@ -3669,16 +3717,17 @@ mod tests {
         let n = r.nodes.len();
         let cache = RefCell::new(SweepCache::new());
         cache.borrow_mut().mode = CacheMode::Off;
+        // A pair under a guard is under the x rail of its own gold node: the limit of an item.
         let mut s = Sweep::new(
             r,
             limit,
-            limit,
+            limit / 2,
             &vec![None; n],
             guard.to_vec(),
-            vec![false; n],
+            guard.iter().map(|&e| e != NONE).collect(),
             &cache,
         );
-        s.enable_log(&run);
+        s.enable_log(&run, leaf_sides);
         assert_eq!(s.run(&run), Ok(()));
         s.row(&run, "sweep");
         s.finish_log(&run, true);
@@ -3718,6 +3767,7 @@ mod tests {
     fn the_rows_of_the_log_sum_to_the_counts_of_the_sweep() {
         let (mut unsat, mut sat, mut exhausted, mut guarded) = (0, 0, 0, 0);
         let mut labels = std::collections::BTreeSet::new();
+        let mut limits = std::collections::BTreeSet::new();
         let (mut merged_fanins, mut biggest) = (0u64, 0u32);
         for (r, g) in log_models() {
             let l = logged_sweep(&r, &g, 2, true);
@@ -3772,6 +3822,10 @@ mod tests {
             for (p, c) in pairs.iter().zip(exhausted_rows) {
                 assert_eq!((p.node, p.head, p.conflicts), (c.node, c.head, c.conflicts));
                 assert_eq!(p.vars, c.vars);
+                // The limit of its own call: a class call has the limit of the sweep, a guarded
+                // call here (under an own rail) the limit of an item, half of it.
+                assert_eq!(p.limit, if p.kind == 0 { 2 } else { 1 });
+                limits.insert((p.kind, p.limit));
             }
             unsat += l.log.unsat;
             sat += l.log.cex;
@@ -3789,6 +3843,10 @@ mod tests {
             "{unsat} {sat} {exhausted} {guarded}"
         );
         assert!(labels.len() >= 2, "{labels:?}");
+        assert!(
+            limits.contains(&(0, 2)) && limits.contains(&(1, 1)),
+            "{limits:?}"
+        );
         assert!(
             merged_fanins > 0 && biggest > 2,
             "{merged_fanins} {biggest}"
@@ -3894,5 +3952,60 @@ mod tests {
             pairs_seen > 0 && resolved == pairs_seen,
             "{pairs_seen} {resolved}"
         );
+    }
+
+    #[test]
+    fn a_merged_latch_class_has_the_sides_of_all_its_members() {
+        use crate::induct::SweepCall;
+        // Latches 0 (gold) and 1 (impl) are one class, the leaf `Latch(0)`; 2 is gold, 3 impl.
+        let sides = [1u8, 2, 1, 2];
+        let mut classes = Classes::new(4);
+        assert!(classes.union(1, 2, false));
+        let leaf_sides = class_leaf_sides(&sides, |k| classes.find(k + 1).0);
+        assert_eq!(leaf_sides, vec![3, 0, 1, 2]);
+        // Three pairs of equal functions of different structure over the merged leaf, over a
+        // gold latch and over an impl latch.
+        let mut g = Graph::new();
+        let (l, gl, il) = (
+            g.leaf(Leaf::Latch(0)),
+            g.leaf(Leaf::Latch(2)),
+            g.leaf(Leaf::Latch(3)),
+        );
+        let (x, y) = (g.leaf(Leaf::In0(0)), g.leaf(Leaf::In0(1)));
+        let pair = |g: &mut Graph, a: G| {
+            let (xa, ay) = (g.and(a, x), g.and(x, y));
+            let first = g.and(xa, y);
+            let second = g.and(a, ay);
+            (node(first), node(second))
+        };
+        let merged = pair(&mut g, l);
+        let gold = pair(&mut g, gl);
+        let imp = pair(&mut g, il);
+        let guard = vec![NONE; g.nodes.len()];
+        let l = logged_sweep_sides(&g, &guard, 1000, true, &leaf_sides);
+        let row_of = |later: usize| -> SweepCall {
+            *l.calls
+                .iter()
+                .find(|c| c.node as usize == later)
+                .unwrap_or_else(|| panic!("no call for node {later}: {:?}", l.calls))
+        };
+        assert_eq!(row_of(merged.1).sides, "gold-impl");
+        assert_eq!(row_of(gold.1).sides, "gold-gold");
+        assert_eq!(row_of(imp.1).sides, "impl-impl");
+        // A node that is 0 without being the constant joins the class of the constant, whose
+        // head is node 0: its own label, not `mixed`.
+        let mut g = Graph::new();
+        let (a, b) = (g.leaf(Leaf::Latch(0)), g.leaf(Leaf::Latch(2)));
+        let (ab, nab) = (g.and(a, b), g.and(a ^ 1, b));
+        let zero = g.and(ab, nab);
+        assert_ne!(zero, G0, "the strash does not see it");
+        let guard = vec![NONE; g.nodes.len()];
+        let l = logged_sweep_sides(&g, &guard, 1000, true, &leaf_sides);
+        let c = l
+            .calls
+            .iter()
+            .find(|c| c.node as usize == node(zero))
+            .unwrap();
+        assert_eq!((c.head, c.sides, c.outcome), (0, "const", "unsat"));
     }
 }

@@ -10,14 +10,14 @@
 //!
 //! The probe ([`probe`]) takes a parsed dump and solves each exhausted pair again on the final
 //! graph, once per limit, each in a solver of its own (so the answer does not depend on the
-//! calls before it, which the real call did). The pairs run in parallel, the most expensive
-//! first (by the conflicts of the real call, per chunk of consecutive pairs), in chunks that reuse one table of the size of the
-//! graph, so the memory is the threads times that table plus one solver. The rows are in the
-//! order of the pairs and the limits, at any thread count.
+//! calls before it, which the real call did). The pairs run in parallel, the one with the most
+//! solver variables at its real call first, and each worker thread keeps one table of the size of
+//! the graph for all its pairs, so the memory is the threads times that table plus one solver.
+//! The rows are in the order of the pairs and the limits, at any thread count.
 
 use std::io::{self, Write};
 
-use super::step::{GNode, Leaf, NONE, PairProbe};
+use super::step::{GNode, Leaf, NONE, probe_pair};
 
 /// The nodes of a cone counted for a row: the count stops here.
 pub const CONE_CAP: u32 = 1 << 14;
@@ -54,8 +54,8 @@ pub struct SweepCall {
     pub cone_own: u32,
     /// The same for the node it was compared with.
     pub cone_target: u32,
-    /// `gold-gold`, `impl-impl`, `gold-impl`, `leaf` (the head is a leaf) or `mixed` (a node
-    /// reads both sides, or no latch).
+    /// The sides of the two nodes (see [`sides_label`]): `const` (the head is the constant),
+    /// `leaf` (the head is a leaf), `gold-gold`, `impl-impl`, `gold-impl` or `mixed`.
     pub sides: &'static str,
     /// How many of the two fanins of the node were merged into another node (0, 1 or 2).
     pub fanins_merged: u8,
@@ -90,6 +90,34 @@ impl SweepCall {
     }
 }
 
+/// The label of the sides of a pair, from the side masks of the cones of its two nodes (bit 0:
+/// the cone reads a gold latch, bit 1: an impl latch; a leaf of a merged latch class has the
+/// sides of all its members, so a merged gold and impl pair is both).
+///
+/// - `const`: the head is the constant 0 (a class of constants).
+/// - `leaf`: the head is a leaf.
+/// - `gold-gold` and `impl-impl`: both cones read that side only.
+/// - `gold-impl`: any other pair of cones that read a latch each: a cone of one side and a cone
+///   of the other, or a cone that reads a merged class (so both sides) against any. After the
+///   merge of the latch classes a pair that a call asks about is a cross pair when both cones
+///   read merged leaves, which is the usual case.
+/// - `mixed`: a cone that reads no latch (inputs only).
+#[must_use]
+pub fn sides_label(head_const: bool, head_leaf: bool, own: u8, head: u8) -> &'static str {
+    if head_const {
+        "const"
+    } else if head_leaf {
+        "leaf"
+    } else {
+        match (own, head) {
+            (1, 1) => "gold-gold",
+            (2, 2) => "impl-impl",
+            (0, _) | (_, 0) => "mixed",
+            _ => "gold-impl",
+        }
+    }
+}
+
 /// A pair whose call ran out of conflicts: literals of the swept graph.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ExhaustedPair {
@@ -109,6 +137,10 @@ pub struct ExhaustedPair {
     pub vars: u32,
     /// The conflicts the call used.
     pub conflicts: u64,
+    /// The conflict limit of the call (a class call, a guarded call under the x rail of its own
+    /// gold node and one under a rail from its fanout have different limits). 0 in a dump of
+    /// format 1, which did not record it.
+    pub limit: u64,
 }
 
 /// A sweep ended: its swept graph and its open pairs.
@@ -130,14 +162,6 @@ pub struct SweepEnd<'e> {
     pub pairs: &'e [ExhaustedPair],
 }
 
-impl SweepEnd<'_> {
-    /// The nodes of the swept graph.
-    #[must_use]
-    pub fn node_count(&self) -> usize {
-        self.nodes.len()
-    }
-}
-
 /// What a sink of the sweep log gets.
 pub enum SweepEvent<'e> {
     /// A call ended.
@@ -147,10 +171,12 @@ pub enum SweepEvent<'e> {
 }
 
 const MAGIC: &[u8; 8] = b"SCSWEEP\0";
-const VERSION: u32 = 1;
-/// The bytes of a node and of a pair in a dump.
+/// The format of the dumps written. Format 1 (no limit per pair, 33 bytes a pair) is still read.
+const VERSION: u32 = 2;
+/// The bytes of a node and of a pair in a dump (a pair of format 1: 33).
 const NODE_BYTES: u64 = 9;
-const PAIR_BYTES: u64 = 33;
+const PAIR_BYTES: u64 = 41;
+const PAIR_BYTES_V1: u64 = 33;
 /// The name that a dump gives its maker. The build does not stamp a commit.
 const PRODUCER: &str = concat!("sc-equiv-search ", env!("CARGO_PKG_VERSION"));
 
@@ -163,8 +189,13 @@ const PRODUCER: &str = concat!("sc-equiv-search ", env!("CARGO_PKG_VERSION"));
 ///
 /// The error of the writer.
 pub fn write_dump(end: &SweepEnd<'_>, w: &mut impl Write) -> io::Result<()> {
+    write_dump_version(end, w, VERSION)
+}
+
+/// [`write_dump`] in format `version` (1 or 2; the tests write 1).
+fn write_dump_version(end: &SweepEnd<'_>, w: &mut impl Write, version: u32) -> io::Result<()> {
     w.write_all(MAGIC)?;
-    w.write_all(&VERSION.to_le_bytes())?;
+    w.write_all(&version.to_le_bytes())?;
     w.write_all(&end.loop_no.to_le_bytes())?;
     w.write_all(&end.round.to_le_bytes())?;
     let flags = u32::from(end.reset) | u32::from(end.complete) << 1;
@@ -195,6 +226,9 @@ pub fn write_dump(end: &SweepEnd<'_>, w: &mut impl Write) -> io::Result<()> {
         w.write_all(&[p.kind])?;
         w.write_all(&p.vars.to_le_bytes())?;
         w.write_all(&p.conflicts.to_le_bytes())?;
+        if version >= 2 {
+            w.write_all(&p.limit.to_le_bytes())?;
+        }
     }
     Ok(())
 }
@@ -206,7 +240,7 @@ pub enum DumpError {
     Truncated,
     /// It does not start with the magic bytes.
     BadMagic,
-    /// A format version this reader does not know.
+    /// A format version this reader does not know (1 and 2 are read).
     BadVersion(u32),
     /// A count that is larger than the rest of the file can hold.
     Count,
@@ -225,7 +259,9 @@ impl std::fmt::Display for DumpError {
         match self {
             DumpError::Truncated => f.write_str("the dump ends inside a field"),
             DumpError::BadMagic => f.write_str("not a sweep dump (wrong magic bytes)"),
-            DumpError::BadVersion(v) => write!(f, "dump format version {v} is not {VERSION}"),
+            DumpError::BadVersion(v) => {
+                write!(f, "dump format version {v} is not 1 or {VERSION}")
+            }
             DumpError::Count => f.write_str("a count is larger than the rest of the dump"),
             DumpError::Text => f.write_str("the maker text of the dump is not UTF-8"),
             DumpError::BadNode(i) => write!(f, "node {i} of the dump is not valid"),
@@ -267,6 +303,9 @@ impl Dump {
     }
 }
 
+/// The memory of a parsed dump against its bytes: a node takes 9 bytes in the file and 12 in
+/// memory, a pair 41 (33 in format 1) and 48, so the reader allocates at most 12/9 (about 1.33)
+/// times the size of the file, whatever the counts of the file say.
 struct Cur<'a> {
     b: &'a [u8],
 }
@@ -332,9 +371,10 @@ pub fn parse_dump(bytes: &[u8]) -> Result<Dump, DumpError> {
         return Err(DumpError::BadMagic);
     }
     let v = c.u32()?;
-    if v != VERSION {
+    if v != 1 && v != VERSION {
         return Err(DumpError::BadVersion(v));
     }
+    let pair_bytes = if v == 1 { PAIR_BYTES_V1 } else { PAIR_BYTES };
     let loop_no = c.u32()?;
     let round = c.u32()?;
     let flags = c.u32()?;
@@ -363,7 +403,7 @@ pub fn parse_dump(bytes: &[u8]) -> Result<Dump, DumpError> {
     if !matches!(nodes.first(), Some(GNode::Zero)) {
         return Err(DumpError::BadNode(0));
     }
-    let m = c.count(PAIR_BYTES)?;
+    let m = c.count(pair_bytes)?;
     let mut pairs = Vec::with_capacity(m);
     for i in 0..m {
         let (x, y, e) = (c.u32()?, c.u32()?, c.u32()?);
@@ -371,6 +411,7 @@ pub fn parse_dump(bytes: &[u8]) -> Result<Dump, DumpError> {
         let kind = c.u8()?;
         let vars = c.u32()?;
         let conflicts = c.u64()?;
+        let limit = if v == 1 { 0 } else { c.u64()? };
         let inside = |l: u32| ((l >> 1) as usize) < n;
         if !inside(x) || !inside(y) || (e != NONE && !inside(e)) || kind > 1 {
             return Err(DumpError::BadPair(i as u64));
@@ -384,6 +425,7 @@ pub fn parse_dump(bytes: &[u8]) -> Result<Dump, DumpError> {
             kind,
             vars,
             conflicts,
+            limit,
         });
     }
     if !c.b.is_empty() {
@@ -415,6 +457,8 @@ pub struct ProbeRow {
     pub kind: &'static str,
     /// The conflicts of the real call (it ran out of them).
     pub real_conflicts: u64,
+    /// The conflict limit of the real call (0: not recorded).
+    pub real_limit: u64,
     /// The limit of this answer.
     pub limit: u64,
     /// `unsat`, `sat`, `exhausted` or `stopped`.
@@ -425,19 +469,20 @@ pub struct ProbeRow {
 
 /// The header line of [`ProbeRow::tsv_line`].
 pub const PROBE_HEADER: &str =
-    "pair\tnode\thead\tkind\treal_conflicts\tlimit\toutcome\tconflicts\n";
+    "pair\tnode\thead\tkind\treal_conflicts\treal_limit\tlimit\toutcome\tconflicts\n";
 
 impl ProbeRow {
     /// The row as a line of tab separated values, with the newline.
     #[must_use]
     pub fn tsv_line(&self) -> String {
         format!(
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
             self.pair,
             self.node,
             self.head,
             self.kind,
             self.real_conflicts,
+            self.real_limit,
             self.limit,
             self.outcome,
             self.conflicts
@@ -445,40 +490,38 @@ impl ProbeRow {
     }
 }
 
-/// The pairs of a chunk of the probe: a task is one chunk, so a small task per few pairs.
-const PROBE_CHUNK: usize = 8;
-
 /// Solves each open pair of `dump` again at each of `limits`, in a fresh solver per pair and
-/// limit. The rows are in the order of the pairs, then of the limits. The chunks of pairs run in
-/// parallel in the pool of the caller; the rows are the same at any thread count. Memory:
-/// per task one table of the nodes of the graph and one solver.
+/// limit. The rows are in the order of the pairs, then of the limits. The pairs run in
+/// parallel in the pool of the caller, the one with the most variables at its real call first
+/// (the cost of a pair is the size of its cones, which the variables of its call measure);
+/// each worker thread reuses one table of the nodes of the graph for its pairs. The rows are
+/// the same at any thread count. Memory: per thread one table of the nodes of the graph and
+/// one solver.
 #[must_use]
 pub fn probe(dump: &Dump, limits: &[u64]) -> Vec<ProbeRow> {
-    // Chunks of consecutive pairs; the costliest chunk (the real conflicts) starts first.
     let ids: Vec<usize> = (0..dump.pairs.len()).collect();
-    let chunks: Vec<&[usize]> = ids.chunks(PROBE_CHUNK).collect();
     let done = sc_kernel::try_map_costed(
-        &chunks,
-        |c| c.iter().map(|&i| dump.pairs[i].conflicts).sum(),
-        |_, c| {
-            let mut probe = PairProbe::new(&dump.nodes);
-            let mut rows: Vec<ProbeRow> = Vec::new();
-            for &i in *c {
-                let p = &dump.pairs[i];
-                for &limit in limits {
-                    let (outcome, conflicts) = probe.solve(p.x, p.y, p.e, limit);
-                    rows.push(ProbeRow {
+        &ids,
+        |&i| u64::from(dump.pairs[i].vars),
+        |_, &i| {
+            let p = &dump.pairs[i];
+            let rows: Vec<ProbeRow> = limits
+                .iter()
+                .map(|&limit| {
+                    let (outcome, conflicts) = probe_pair(&dump.nodes, p.x, p.y, p.e, limit);
+                    ProbeRow {
                         pair: u32::try_from(i).unwrap_or(u32::MAX),
                         node: p.node,
                         head: p.head,
                         kind: KIND_NAMES[usize::from(p.kind)],
                         real_conflicts: p.conflicts,
+                        real_limit: p.limit,
                         limit,
                         outcome,
                         conflicts,
-                    });
-                }
-            }
+                    }
+                })
+                .collect();
             Ok(rows)
         },
     );
@@ -512,6 +555,7 @@ mod tests {
                 kind: 0,
                 vars: 9,
                 conflicts: 100,
+                limit: 100,
             },
             ExhaustedPair {
                 x: 12,
@@ -522,6 +566,7 @@ mod tests {
                 kind: 1,
                 vars: 11,
                 conflicts: 3,
+                limit: 1000,
             },
         ];
         (nodes, pairs)
@@ -628,5 +673,58 @@ mod tests {
             line,
             "1\t2\t0\t3\t4\tclass\tunsat\t5\t6\t7\t8\tgold-impl\t1\t9\n"
         );
+    }
+
+    #[test]
+    fn a_dump_of_format_1_is_read_without_the_limits() {
+        let (nodes, pairs) = tiny();
+        let end = SweepEnd {
+            loop_no: 1,
+            round: 1,
+            reset: false,
+            complete: true,
+            limit: 100,
+            item_conflicts: 1000,
+            nodes: &nodes,
+            pairs: &pairs,
+        };
+        let mut v = Vec::new();
+        write_dump_version(&end, &mut v, 1).unwrap();
+        let d = parse_dump(&v).unwrap();
+        assert_eq!(d.pairs.len(), 2);
+        assert!(d.pairs.iter().all(|p| p.limit == 0));
+        assert_eq!(d.pairs[1].conflicts, 3);
+        // Format 3 does not exist.
+        let mut bad = encoded();
+        bad[8..12].copy_from_slice(&3u32.to_le_bytes());
+        assert_eq!(parse_dump(&bad), Err(DumpError::BadVersion(3)));
+    }
+
+    #[test]
+    fn the_sizes_that_the_reader_bound_states_are_the_real_ones() {
+        // A node is 9 bytes in the file and 12 in memory, a pair 41 and 48: the memory of a
+        // parsed dump is at most 12/9 of its bytes (the search page says "about 1.33").
+        assert_eq!(std::mem::size_of::<GNode>(), 12);
+        assert_eq!(std::mem::size_of::<ExhaustedPair>(), 48);
+        assert_eq!((NODE_BYTES, PAIR_BYTES), (9, 41));
+    }
+
+    #[test]
+    fn the_label_of_the_sides_follows_the_masks() {
+        // Head is the constant or a leaf: those labels come first.
+        assert_eq!(sides_label(true, true, 1, 2), "const");
+        assert_eq!(sides_label(false, true, 1, 2), "leaf");
+        assert_eq!(sides_label(false, false, 1, 1), "gold-gold");
+        assert_eq!(sides_label(false, false, 2, 2), "impl-impl");
+        assert_eq!(sides_label(false, false, 1, 2), "gold-impl");
+        assert_eq!(sides_label(false, false, 2, 1), "gold-impl");
+        // One cone reads a merged class (both sides), the other one side only.
+        assert_eq!(sides_label(false, false, 1, 3), "gold-impl");
+        assert_eq!(sides_label(false, false, 3, 2), "gold-impl");
+        // Both cones read a merged class: a cross pair through the merged registers.
+        assert_eq!(sides_label(false, false, 3, 3), "gold-impl");
+        // A cone that reads no latch.
+        assert_eq!(sides_label(false, false, 0, 1), "mixed");
+        assert_eq!(sides_label(false, false, 3, 0), "mixed");
     }
 }

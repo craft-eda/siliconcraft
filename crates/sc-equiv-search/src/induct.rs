@@ -81,6 +81,7 @@ mod prov;
 mod rootx;
 mod step;
 mod sweeplog;
+#[doc(hidden)]
 pub use sweeplog::{
     CONE_CAP, Dump, DumpError, ExhaustedPair, PROBE_HEADER, ProbeRow, SweepCall, SweepEnd,
     SweepEvent, TSV_HEADER, parse_dump, probe, write_dump,
@@ -734,6 +735,7 @@ impl<'a> Progress<'a> {
     /// per call and the swept graph at the end of a sweep. `sides` gives per latch of the AIG
     /// of the loop its side (1 gold, 2 impl, anything else none). Without it the sweep makes
     /// none of the log.
+    #[doc(hidden)]
     #[must_use]
     pub fn with_sweep_log(
         mut self,
@@ -888,7 +890,14 @@ impl<'p> Run<'p> {
         (p.sink)(&Row::Phase(row));
     }
 
-    /// The sides of the latches when this run logs its sweep calls.
+    /// Whether this run logs its sweep calls.
+    fn sweep_logging(&self) -> bool {
+        self.progress
+            .as_ref()
+            .is_some_and(|(p, _)| p.sweep.is_some())
+    }
+
+    /// The side of each latch of the AIG of the loop when this run logs its sweep calls.
     fn sweep_sides(&self) -> Option<Arc<[u8]>> {
         let (p, _) = self.progress.as_ref()?;
         p.sweep.as_ref().map(|s| Arc::clone(&s.sides))
@@ -3879,24 +3888,82 @@ mod tests {
         let mut c = good(&d);
         c.push(Candidate::Equal(d.lits[0], d.lits[3]));
         // Group 0 and the calls of the sweep so far: the sweep of the step case of round 1
-        // made one call, then the work ran out.
+        // ran out of work inside its first call, which is no call (it has no answer).
         let (p, r) = stopped(10, &d.aig, d.first, &c);
         assert_eq!(
             (p.kind, p.round, p.reset, p.group, p.calls),
-            ("cut", 1, false, 0, 1)
+            ("cut", 1, false, 0, 0)
         );
         assert!(r.cut);
+        // The second call is the one cut.
         let (p, _) = stopped(15, &d.aig, d.first, &c);
         assert_eq!(
             (p.kind, p.round, p.reset, p.group, p.calls),
-            ("cut", 1, false, 0, 2)
+            ("cut", 1, false, 0, 1)
         );
         // Round 2 too.
         let (p, _) = stopped(20, &d.aig, d.first, &c);
         assert_eq!(
             (p.kind, p.round, p.reset, p.group, p.calls),
-            ("cut", 2, false, 0, 1)
+            ("cut", 2, false, 0, 0)
         );
+    }
+
+    #[test]
+    fn a_cut_sweep_row_counts_only_the_calls_that_have_a_log_row() {
+        let _off = NoSweepCache::new();
+        let d = two_counters(false, false);
+        let mut c = good(&d);
+        c.push(Candidate::Equal(d.lits[0], d.lits[3]));
+        let mut cuts = 0;
+        for work in 6..40 {
+            let rows = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let (r1, c1) = (Arc::clone(&rows), Arc::clone(&calls));
+            let progress = Progress::new(move |r| r1.lock().unwrap().push(*r)).with_sweep_log(
+                Vec::new(),
+                move |e: &SweepEvent<'_>| {
+                    if let SweepEvent::Call(c) = e {
+                        c1.lock().unwrap().push(**c);
+                    }
+                },
+            );
+            let b = SearchBudget { work, ..budget() };
+            let cover = CoverParams::new(cover::Simulation {
+                rounds: 8,
+                steps: 16,
+                seed: 1,
+            });
+            let _ = induct_covered(
+                &d.aig,
+                &RailMap::new(),
+                d.first,
+                c.clone(),
+                Vec::new(),
+                &b,
+                EACH_ONE_BY_ONE,
+                &cover,
+                Some(&progress),
+            );
+            let rows = rows.lock().unwrap().clone();
+            let calls = calls.lock().unwrap().clone();
+            for row in rows {
+                let Row::Phase(p) = row else { continue };
+                if p.kind != "cut" || p.round == 0 || p.group != 0 {
+                    continue;
+                }
+                // The sweep that a stop cut: its calls are those with a row in the log, and
+                // they are the ones that answered.
+                let n = calls
+                    .iter()
+                    .filter(|c| (c.loop_no, c.round, c.reset) == (p.loop_no, p.round, p.reset))
+                    .count() as u64;
+                assert_eq!(p.calls, n, "work {work}: {p:?}");
+                assert_eq!(p.calls, p.unsat + p.sat + p.exhausted, "work {work}: {p:?}");
+                cuts += 1;
+            }
+        }
+        assert!(cuts > 0, "some budget cuts a sweep");
     }
 
     #[test]
