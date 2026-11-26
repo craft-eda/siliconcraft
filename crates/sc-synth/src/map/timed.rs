@@ -36,8 +36,9 @@ use sc_core::id::LibCellId;
 use super::cost::{CostModel, Site};
 use super::cover::{Cover, CoverTiming, Relax};
 use super::delay::{FS_INF, Fs, MatchDelay, ModuleTimes, add, node_load, sinks_of, sub};
+use super::engine::cands::CellSet;
 use super::engine::objective::Objective;
-use super::engine::state::{CoverView, DELAY_VISIT, Shape, State, Use};
+use super::engine::state::{CoverView, Covered, DELAY_VISIT, Run, Shape, State, Use};
 use super::engine::{CoverInput, CoverResult, EngineStats};
 use super::objective::AreaObjective;
 use crate::codes::{SYN0411, SYN0413};
@@ -305,6 +306,113 @@ impl<'a> Timing<'a> {
     }
 }
 
+/// What a delay objective and the required-time walk ask of the arrival model: the delay of
+/// the cells, the inverter and the groups at a node and phase, and the arrival of a source. The
+/// library cover reads it from the cell lines ([`Timing`]); another cover (the LUT cover) gives
+/// its own. Every method is a pure function of its arguments.
+pub(in crate::map) trait Arrivals: Send + Sync {
+    /// The local index of the node with raw ID `raw`.
+    fn idx(&self, raw: u32) -> usize;
+    /// Whether the node at local index `n` is a logic node.
+    fn is_logic(&self, n: usize) -> bool;
+    /// The arrival at the source `n`.
+    fn source(&self, n: usize) -> Fs;
+    /// The arrival of `cell` at (`n`, `p`) from the arrivals of its inputs in master pin order.
+    fn cell_at(&self, cell: LibCellId, n: usize, p: usize, leaves: &[Fs]) -> Option<Fs>;
+    /// The arrival of output `out` of the cell with several outputs `cell` at (`n`, `p`).
+    fn group_at(
+        &self,
+        cell: LibCellId,
+        out: usize,
+        n: usize,
+        p: usize,
+        leaves: &[Fs],
+    ) -> Option<Fs>;
+    /// The delay through the inverter that drives phase `p` of node `n`.
+    fn inv_delay(&self, n: usize, p: usize) -> Option<Fs>;
+    /// The delay that a cell adds at its output, whatever input the signal comes from.
+    fn fanout(&self, cell: LibCellId, n: usize, p: usize) -> Fs;
+    /// The delay of input slot `slot` of `cell` at (`n`, `p`).
+    fn pin(&self, cell: LibCellId, n: usize, p: usize, slot: usize) -> Fs;
+    /// For input slot `slot` of output `out` of a cell with several outputs: the fanout delay
+    /// and the arc delay, or `None` when the output does not depend on the input or the cell
+    /// is not known.
+    fn group_back(
+        &self,
+        cell: LibCellId,
+        out: usize,
+        n: usize,
+        p: usize,
+        slot: usize,
+    ) -> Option<(Fs, Fs)>;
+}
+
+impl Arrivals for Timing<'_> {
+    fn idx(&self, raw: u32) -> usize {
+        Timing::idx(self, raw)
+    }
+
+    fn is_logic(&self, n: usize) -> bool {
+        self.logic[n]
+    }
+
+    fn source(&self, n: usize) -> Fs {
+        self.src[n]
+    }
+
+    fn cell_at(&self, cell: LibCellId, n: usize, p: usize, leaves: &[Fs]) -> Option<Fs> {
+        Timing::cell_at(self, cell, n, p, leaves)
+    }
+
+    fn group_at(
+        &self,
+        cell: LibCellId,
+        out: usize,
+        n: usize,
+        p: usize,
+        leaves: &[Fs],
+    ) -> Option<Fs> {
+        Timing::group_at(self, cell, out, n, p, leaves)
+    }
+
+    fn inv_delay(&self, n: usize, p: usize) -> Option<Fs> {
+        Timing::inv_delay(self, n, p)
+    }
+
+    fn fanout(&self, cell: LibCellId, n: usize, p: usize) -> Fs {
+        self.fo(n, p, cell)
+    }
+
+    fn pin(&self, cell: LibCellId, n: usize, p: usize, slot: usize) -> Fs {
+        self.model
+            .pin_delay(cell, self.pins(cell)[slot], self.load[n][p])
+            .unwrap_or(0)
+    }
+
+    fn group_back(
+        &self,
+        cell: LibCellId,
+        out: usize,
+        n: usize,
+        p: usize,
+        slot: usize,
+    ) -> Option<(Fs, Fs)> {
+        let i = self
+            .arcs
+            .binary_search_by_key(&(cell, out as u8), |a| (a.cell, a.out))
+            .ok()?;
+        let g = &self.arcs[i];
+        if !g.dep[slot] {
+            return None;
+        }
+        let d = self
+            .model
+            .arc_delay(cell, g.ins[slot], g.pin, self.load[n][p])
+            .unwrap_or(0);
+        Some((self.fo(n, p, cell), d))
+    }
+}
+
 /// The required time of each phase of each node for the pass that runs, set between passes.
 ///
 /// `req` is the required time of a phase from all its users; `own` the part of it that comes
@@ -354,9 +462,10 @@ pub(in crate::map) trait Side: Sync {
     /// Whether arrival `at` is too late for phase `p` of node `n`, a logic node.
     fn late(&self, n: usize, p: usize, at: Fs) -> bool;
     /// See `Objective::admits`.
-    fn admits(&self, tm: &Timing<'_>, n: usize, p: usize, mark: Fs, inv: Option<usize>) -> bool;
+    fn admits<T: Arrivals>(&self, tm: &T, n: usize, p: usize, mark: Fs, inv: Option<usize>)
+    -> bool;
     /// See `Objective::admits_swap`: `p` is the phase that becomes the inverter on `q`.
-    fn admits_swap(&self, tm: &Timing<'_>, n: usize, q: usize, mark: Fs, p: usize) -> bool;
+    fn admits_swap<T: Arrivals>(&self, tm: &T, n: usize, q: usize, mark: Fs, p: usize) -> bool;
 }
 
 /// Pass D: the earlier arrival wins, ties by area flow.
@@ -371,11 +480,11 @@ impl Side for First {
         false
     }
 
-    fn admits(&self, _: &Timing<'_>, _: usize, _: usize, mark: Fs, _: Option<usize>) -> bool {
+    fn admits<T: Arrivals>(&self, _: &T, _: usize, _: usize, mark: Fs, _: Option<usize>) -> bool {
         mark != NO_MARK
     }
 
-    fn admits_swap(&self, _: &Timing<'_>, _: usize, _: usize, mark: Fs, _: usize) -> bool {
+    fn admits_swap<T: Arrivals>(&self, _: &T, _: usize, _: usize, mark: Fs, _: usize) -> bool {
         mark != NO_MARK
     }
 }
@@ -422,12 +531,19 @@ impl Side for Under<'_> {
         at > self.0.req(n, p)
     }
 
-    fn admits(&self, tm: &Timing<'_>, n: usize, p: usize, mark: Fs, inv: Option<usize>) -> bool {
+    fn admits<T: Arrivals>(
+        &self,
+        tm: &T,
+        n: usize,
+        p: usize,
+        mark: Fs,
+        inv: Option<usize>,
+    ) -> bool {
         let inv = inv.map(|q| (tm.inv_delay(n, q).unwrap_or(0), self.0.req(n, q)));
         fits(mark, self.0.req(n, p), inv)
     }
 
-    fn admits_swap(&self, tm: &Timing<'_>, n: usize, q: usize, mark: Fs, p: usize) -> bool {
+    fn admits_swap<T: Arrivals>(&self, tm: &T, n: usize, q: usize, mark: Fs, p: usize) -> bool {
         let Some(d) = tm.inv_delay(n, p) else {
             return false;
         };
@@ -436,21 +552,21 @@ impl Side for Under<'_> {
 }
 
 /// The delay objective: the area flow of `area`, the arrival of `tm`, and what `side` decides.
-pub(in crate::map) struct Delay<'a, 't, C: CostModel + ?Sized, S: Side> {
+pub(in crate::map) struct Delay<'a, T: Arrivals, C: CostModel + ?Sized, S: Side> {
     area: &'a AreaObjective<'a, C>,
-    tm: &'a OnceLock<Timing<'t>>,
+    tm: &'a OnceLock<T>,
     side: S,
 }
 
 /// Pass D: the delay objective that takes the earliest arrival (`Value = Arrival`, `Mark = Fs`).
-pub(in crate::map) type DelayFirst<'a, 't, C> = Delay<'a, 't, C, First>;
+pub(in crate::map) type DelayFirst<'a, T, C> = Delay<'a, T, C, First>;
 /// The area-flow and exact passes under required times (`Value = Arrival`, `Mark = Fs`): a
 /// candidate whose arrival misses the required time of its site is `none`; among the others, the
 /// least flow. The required times are fixed for a pass, so every method is a pure function.
-pub(in crate::map) type UnderRequired<'a, 't, 'r, C> = Delay<'a, 't, C, Under<'r>>;
+pub(in crate::map) type UnderRequired<'a, 'r, T, C> = Delay<'a, T, C, Under<'r>>;
 
-impl<C: CostModel + ?Sized, S: Side> Delay<'_, '_, C, S> {
-    fn timing(&self) -> &Timing<'_> {
+impl<T: Arrivals, C: CostModel + ?Sized, S: Side> Delay<'_, T, C, S> {
+    fn timing(&self) -> &T {
         self.tm
             .get()
             .expect("the timing is set before the first pass")
@@ -465,7 +581,7 @@ impl<C: CostModel + ?Sized, S: Side> Delay<'_, '_, C, S> {
     fn on_time(&self, v: Arrival, at: &Site<'_>) -> Arrival {
         let tm = self.timing();
         let n = tm.idx(at.node);
-        if tm.logic[n] && self.side.late(n, usize::from(at.phase), v.at) {
+        if tm.is_logic(n) && self.side.late(n, usize::from(at.phase), v.at) {
             Self::nothing()
         } else {
             v
@@ -496,7 +612,7 @@ impl<C: CostModel + ?Sized, S: Side> Delay<'_, '_, C, S> {
     }
 }
 
-impl<C: CostModel + ?Sized, S: Side> Objective for Delay<'_, '_, C, S> {
+impl<T: Arrivals, C: CostModel + ?Sized, S: Side> Objective for Delay<'_, T, C, S> {
     type Value = Arrival;
 
     fn none(&self) -> Arrival {
@@ -510,7 +626,7 @@ impl<C: CostModel + ?Sized, S: Side> Objective for Delay<'_, '_, C, S> {
     fn source(&self, at: Site<'_>) -> Arrival {
         let n = self.idx(&at);
         Arrival {
-            at: self.timing().src[n],
+            at: self.timing().source(n),
             flow: self.area.source(at),
         }
     }
@@ -603,7 +719,7 @@ impl<C: CostModel + ?Sized, S: Side> Objective for Delay<'_, '_, C, S> {
     }
 
     fn mark_source(&self, at: Site<'_>) -> Fs {
-        self.timing().src[self.idx(&at)]
+        self.timing().source(self.idx(&at))
     }
 
     fn mark_cell(&self, cell: LibCellId, at: Site<'_>, leaves: &[Fs]) -> Fs {
@@ -650,9 +766,9 @@ impl<C: CostModel + ?Sized, S: Side> Objective for Delay<'_, '_, C, S> {
 /// chosen cover in reverse visit order, `req(leaf) = min over users of (req(user) - delay)`, the
 /// inverter phase of a node before the phase it reads. The second table leaves out what comes
 /// through an inverter on a phase.
-fn required_times<O: Objective>(
+fn required_times<O: Objective, T: Arrivals>(
     view: &CoverView<'_, '_, O>,
-    tm: &Timing<'_>,
+    tm: &T,
     required: &[(Lit, Fs)],
 ) -> (Vec<[Fs; 2]>, Vec<[Fs; 2]>) {
     let mut req = vec![[FS_INF; 2]; view.len()];
@@ -680,34 +796,19 @@ fn required_times<O: Objective>(
                     own[x][q] = own[x][q].min(r);
                 }
                 Use::Cell { cell, leaves } => {
-                    let r = sub(r, tm.fo(n, p, cell));
-                    let pins = tm.pins(cell);
+                    let r = sub(r, tm.fanout(cell, n, p));
                     for (slot, &(x, q)) in leaves.as_slice().iter().enumerate() {
-                        let d = tm
-                            .model
-                            .pin_delay(cell, pins[slot], tm.load[n][p])
-                            .unwrap_or(0);
+                        let d = tm.pin(cell, n, p, slot);
                         req[x][q] = req[x][q].min(sub(r, d));
                         own[x][q] = own[x][q].min(sub(r, d));
                     }
                 }
                 Use::Group { cell, out, ins } => {
-                    let Ok(i) = tm
-                        .arcs
-                        .binary_search_by_key(&(cell, out as u8), |a| (a.cell, a.out))
-                    else {
-                        continue;
-                    };
-                    let g = &tm.arcs[i];
-                    let r = sub(r, tm.fo(n, p, cell));
                     for (slot, &(x, q)) in ins.as_slice().iter().enumerate() {
-                        if !g.dep[slot] {
+                        let Some((fo, d)) = tm.group_back(cell, out, n, p, slot) else {
                             continue;
-                        }
-                        let d = tm
-                            .model
-                            .arc_delay(cell, g.ins[slot], g.pin, tm.load[n][p])
-                            .unwrap_or(0);
+                        };
+                        let r = sub(r, fo);
                         req[x][q] = req[x][q].min(sub(r, d));
                         own[x][q] = own[x][q].min(sub(r, d));
                     }
@@ -724,19 +825,20 @@ fn required_times<O: Objective>(
 fn relax(
     arrival: impl Fn(&Lit) -> Fs,
     demands: &[Lit],
-    d: &DelayInputs<'_>,
+    required_of: impl Fn(Lit) -> Fs,
+    mode: Relax,
 ) -> (Vec<(Lit, Fs)>, u32, (Fs, Fs)) {
     let mut relaxed = 0;
     let mut latest_miss = (0, 0);
     let mut required = Vec::with_capacity(demands.len());
-    let missed = demands.iter().any(|x| arrival(x) > d.times.required(*x));
-    let floor = match d.relax {
+    let missed = demands.iter().any(|x| arrival(x) > required_of(*x));
+    let floor = match mode {
         Relax::Worst if missed => demands.iter().map(&arrival).max().unwrap_or(0),
         _ => 0,
     };
     for x in demands {
         let a = arrival(x);
-        let r = d.times.required(*x);
+        let r = required_of(*x);
         if a > r {
             relaxed += 1;
             latest_miss = latest_miss.max((a, r));
@@ -781,16 +883,58 @@ fn check(
 /// # Errors
 /// As the area cover, `SYN0413` for a demand only the delay model cannot implement and `SYN0411`
 /// when a demand misses its required time after a pass.
-#[allow(
-    clippy::too_many_lines,
-    reason = "the passes in order: D, relax, required times, area flow, exact passes, result"
-)]
 pub(in crate::map) fn delay_cover<C: CostModel + ?Sized>(
     input: &CoverInput<'_>,
     d: &DelayInputs<'_>,
     cost: &C,
 ) -> Result<CoverResult, Diagnostic> {
-    let CoverInput {
+    let run = input.run();
+    let area = AreaObjective::new(cost, input.flop_qn);
+    let c = delay_passes(
+        &run,
+        &area,
+        |shape| Timing::new(shape, input.lib, input.demands, d),
+        |x| d.times.required(x),
+        d.relax,
+        Timing::no_delay,
+    )?;
+    let mut cover = c.cover;
+    crate::map::fold::fold_constant_pins(&mut cover, input.lib);
+    let cell_area = cover.area;
+    Ok(CoverResult {
+        cover,
+        cell_area,
+        objective: c.objective,
+        stats: c.stats,
+        notes: Vec::new(),
+    })
+}
+
+/// The passes of the delay cover over any set of cells and any arrival model `T` (made from the
+/// shape of the cover by `timing`). `required_of` is the required time of a demand, `mode` how
+/// the demands that pass D cannot meet are relaxed, `no_delay` the error for a demand that the
+/// area cover implements and the arrival model cannot.
+///
+/// # Errors
+/// As [`delay_cover`].
+#[allow(
+    clippy::too_many_lines,
+    reason = "the passes in order: D, relax, required times, area flow, exact passes, result"
+)]
+pub(in crate::map) fn delay_passes<L, T, C>(
+    run: &Run<'_, L>,
+    area: &AreaObjective<'_, C>,
+    timing: impl FnOnce(&Shape) -> T,
+    required_of: impl Fn(Lit) -> Fs,
+    mode: Relax,
+    no_delay: impl FnOnce(&T, &BitIr, BModuleId, Lit) -> Diagnostic,
+) -> Result<Covered, Diagnostic>
+where
+    L: CellSet + ?Sized,
+    T: Arrivals,
+    C: CostModel + ?Sized,
+{
+    let Run {
         ir,
         module: m,
         cuts,
@@ -801,12 +945,11 @@ pub(in crate::map) fn delay_cover<C: CostModel + ?Sized>(
         flop_qn,
         chunk_cost,
         ..
-    } = *input;
-    let area = AreaObjective::new(cost, flop_qn);
+    } = *run;
     // The timing is made from the state of the cover, which the objective is given first.
     let cell = OnceLock::new();
-    let first: DelayFirst<'_, '_, C> = Delay {
-        area: &area,
+    let first: DelayFirst<'_, T, C> = Delay {
+        area,
         tm: &cell,
         side: First,
     };
@@ -822,27 +965,32 @@ pub(in crate::map) fn delay_cover<C: CostModel + ?Sized>(
         DELAY_VISIT,
     );
     let shape = st.shape(ir);
-    let tm = cell.get_or_init(|| Timing::new(&shape, lib, demands, d));
+    let tm = cell.get_or_init(|| timing(&shape));
     st.flow(&mut led);
     if let Some(miss) = st.unmet(demands) {
         // The area cover decides which error it is.
-        let mut st = st.rebind(&area);
+        let mut st = st.rebind(area);
         st.flow(&mut led);
         if st.is_met(miss) {
-            return Err(tm.no_delay(ir, m, miss));
+            return Err(no_delay(tm, ir, m, miss));
         }
         return Err(st.explain(ir, m, cuts, lib, miss));
     }
     st.select(&mut led, demands);
     let mut marks = st.blank_marks();
     st.forward_marks(&mut led, &mut marks);
-    let (required, relaxed, latest_miss) = relax(|x| shown(st.mark_at(&marks, *x)), demands, d);
+    let (required, relaxed, latest_miss) = relax(
+        |x| shown(st.mark_at(&marks, *x)),
+        demands,
+        &required_of,
+        mode,
+    );
     let mut worst = vec![worst_of(&st, &marks, demands)];
     let req = Required::new(shape.ids.len());
     let (r, own) = required_times(&st.view(&led), tm, &required);
     req.store(&r, &own);
-    let under: UnderRequired<'_, '_, '_, C> = Delay {
-        area: &area,
+    let under: UnderRequired<'_, '_, T, C> = Delay {
+        area,
         tm: &cell,
         side: Under(&req),
     };
@@ -881,7 +1029,12 @@ pub(in crate::map) fn delay_cover<C: CostModel + ?Sized>(
         .collect();
     let cell_area = st.cell_area(&led, lib);
     let objective = st.objective(&led);
-    let mut cover = Cover {
+    let tables = if L::TABLES {
+        st.tables(&led)
+    } else {
+        Vec::new()
+    };
+    let cover = Cover {
         gates,
         wires,
         flop_qn,
@@ -895,17 +1048,14 @@ pub(in crate::map) fn delay_cover<C: CostModel + ?Sized>(
             worst,
         }),
     };
-    crate::map::fold::fold_constant_pins(&mut cover, lib);
-    let cell_area = cover.area;
-    Ok(CoverResult {
+    Ok(Covered {
         cover,
-        cell_area,
         objective,
         stats: EngineStats {
             ties: led.ties,
             ..EngineStats::default()
         },
-        notes: Vec::new(),
+        tables,
     })
 }
 

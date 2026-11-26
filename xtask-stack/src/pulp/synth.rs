@@ -2322,7 +2322,8 @@ fn lut6_output(ir: &sc_bit::BitIr, top: &str) -> Result<serde_json::Value> {
             reason = "a measured wall time of the bench"
         )]
         let t = std::time::Instant::now();
-        let cover = lut_cover(ir, m, mode, &LutOpts::default());
+        let cover = lut_cover(ir, m, mode, &LutOpts::default())
+            .map_err(|e| anyhow::anyhow!("lut6 {name}: {}", e.message))?;
         let secs = t.elapsed().as_secs_f64();
         lut_check(ir, m, &cover, 16, 0x5C_E9F1).map_err(|e| anyhow::anyhow!("lut6 {name}: {e}"))?;
         out.insert(

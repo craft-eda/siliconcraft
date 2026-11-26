@@ -1,51 +1,60 @@
 //! The LUT cover: every cut of at most `k` leaves is one lookup table, and a cover is the least
 //! number of tables, or the least number of levels and then the least number of tables.
 //!
-//! This is an objective on the cut store of the mapper engine (`engine/cuts.rs`), not a cell
-//! library match: the candidates of a node are its kept cuts as the engine enumerates them, with
-//! the price of one unit for each (`Unit`, area flow of Manohararajah et al.) in `Size` mode
-//! and the arrival ranking `LutDepth` (the label of a node is the least over its cuts of one
-//! plus the greatest label of a leaf, the labelling of Cong and Ding 1994, here over the kept
-//! priority cuts of Mishchenko et al. 2007 and so the best over those cuts, not the `FlowMap`
-//! optimum) in `Depth` mode. The passes then follow Mishchenko, Cho, Chatterjee and Brayton
-//! (ICCAD 2007) and the exact local area of Mishchenko, Chatterjee and Brayton (IEEE TCAD 2007,
-//! `mishchenko07b` in the references):
+//! This is an objective of the mapper engine, not a second cover. The engine's state
+//! (`engine/state.rs`) and its passes run unchanged: the candidates of a node are its kept cuts,
+//! made by a set of virtual cells (`LutCells`, one table cell per leaf count, no library
+//! match), priced by the unit cost model (`UnitCost`: one per table, a complement free
+//! because a table absorbs it) through the area-flow objective of the cell mapper.
 //!
-//! 1. a first choice per node: the least arrival (`Depth`) or the least area flow (`Size`);
-//! 2. `flow_passes` passes of area flow, each node taking the cut of least flow among those whose
-//!    arrival meets its required time (`Depth`; in `Size` there is no required time), the flow
-//!    divided by the reference counts of the cover before;
-//! 3. `exact_passes` passes of exact local area: a referenced node takes the cut whose
-//!    reference cost (the tables that only it keeps alive, counted by dereferencing and
-//!    referencing the cut) is least among the admissible ones.
+//! - `Size` is the area cover: the area-flow pass, the reference counts and `exact_passes` exact
+//!   local area passes (Manohararajah et al. 2006; Mishchenko, Chatterjee and Brayton, IEEE TCAD
+//!   2007, `mishchenko07b` in the references), in rounds on a pool of more than one thread.
+//! - `Depth` is the delay cover (`timed.rs` `delay_passes`): pass D takes the earliest arrival
+//!   of each node (ties by area flow), the outputs are required at the worst arrival (the
+//!   relaxation of `Relax::Worst` with a required time of zero), then the area-flow pass and
+//!   the exact passes run under those required times. The arrival model is `LutTiming`: a
+//!   table is one level, a complement and a source cost none. The depth is the least over the
+//!   kept cuts (the priority cuts of Mishchenko et al. 2007, ranked by `LutDepth`), not the
+//!   `FlowMap` optimum of Cong and Ding 1994.
 //!
-//! The required times come from the greatest label of the outputs, so the depth of `Depth` mode
-//! is the least depth over the kept cuts and area recovery never lengthens it. The complement
-//! of a leaf or of an output is free (a table absorbs it); a cut with no leaf (a constant) costs
-//! no table and no level.
+//! A cut that depends on one leaf or none is a wire to it or a constant, not a table. The
+//! tables of the result are the gates of the cover with the leaves that wires carry followed and
+//! their functions adjusted for the complements, constants and repeated leaves that follows
+//! (`assemble`).
 //!
-//! Parallel: the cut enumeration is the engine's (waves, chunks by cost); the first choice and
-//! the flow passes run by wave, a node of a wave reading only earlier waves, so the result is the
-//! one of a serial walk at any thread count. Serial: the reference counts and required times
-//! (one backward walk over the nodes, linear) and the exact passes, which are inherently ordered
-//! by the reference counts of earlier choices; they grow with the design and cost about a
-//! cut count of work per node, small next to the cut enumeration (measured in the EPFL bench).
-//! Memory: the cut store, plus the leaf indices of the cuts (28 bytes per cut) and 28 bytes per
-//! node, all sized by the module's own nodes.
+//! Parallel and serial parts are the engine's: the cut enumeration and the candidates are
+//! parallel (waves, chunks by cost), the area-flow pass and the delay passes are one walk in
+//! visit order, the exact passes of `Size` run in rounds and those of `Depth` serially, as for
+//! the cell mapper; the result is the same at any thread count. `assemble` is one linear pass
+//! over the gates (edit-sized next to the passes). Memory: the engine's tables, sized by the
+//! module's own nodes.
 
 #![allow(
     clippy::cast_possible_truncation,
-    clippy::cast_precision_loss,
     clippy::many_single_char_names,
     reason = "a cut has at most six leaves, a node has at most u16::MAX cuts and fewer than 2^32 nodes, and a, b, i, j, m, n are nodes, cuts and counts"
 )]
 
-use sc_bit::{BModuleId, BitIr, BitPortDir, Lit, NodeId};
-use sc_kernel::{TASK_COST, map_range};
+use std::collections::BTreeMap;
 
-use super::cuts::{Cut, MAX_LEAVES, Unit};
+use sc_api::diag::Diagnostic;
+use sc_bit::{BModuleId, BitIr, BitPortDir, Lit, NodeId};
+use sc_core::id::LibCellId;
+use sc_kernel::TASK_COST;
+
+use super::cost::{AREA_TIE, CostModel, Site};
+use super::cover::Relax;
+use super::cuts::{Cut, CutMatcher, Unit};
+use super::delay::{Fs, add};
 use super::engine::body::{Body, Kind};
+use super::engine::cands::{CellSet, Packed, node_candidates, reduce};
 use super::engine::cuts::{Limits, Ranking, enumerate};
+use super::engine::state::{Covered, Run, Shape, cover_run, exact_mode};
+use super::objective::AreaObjective;
+use super::timed::{Arrivals, delay_passes};
+use crate::codes::SYN0413;
+use crate::matchlib::{Excluded, MultiCell};
 
 /// What the cover minimises first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,20 +72,17 @@ pub struct LutOpts {
     pub k: u8,
     /// The priority cuts kept for each node.
     pub keep: u16,
-    /// The passes of area flow after the first choice.
-    pub flow_passes: u8,
-    /// The passes of exact local area after them.
+    /// The exact local area passes after the area-flow pass.
     pub exact_passes: u8,
 }
 
 impl Default for LutOpts {
-    /// Six inputs and eight cuts per node, two passes of each kind (the schedule of the
-    /// published mapper).
+    /// Six inputs, eight cuts per node and two exact passes (the schedule of the published
+    /// mapper).
     fn default() -> Self {
         LutOpts {
             k: 6,
             keep: 8,
-            flow_passes: 2,
             exact_passes: 2,
         }
     }
@@ -94,17 +100,21 @@ pub struct Lut {
 }
 
 /// A cover of the logic that the outputs of a module read.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct LutCover {
     /// The tables, in dependency order (a table after the tables of its leaves).
     pub luts: Vec<Lut>,
-    /// The literals the cover implements: the driver of every output port bit, in port order.
+    /// The literal that carries each output port bit, in port order: a table root or a cut
+    /// point, complemented when the port reads the complement, or a constant.
     pub outputs: Vec<Lit>,
     /// The longest path of tables from a cut point to an output.
     pub levels: u32,
-    /// The least levels over the kept cuts (the greatest label of an output); the cover has
-    /// `levels` equal to it in `Depth` mode.
+    /// In `Depth` mode the least levels over the kept cuts (the worst arrival of pass D), which
+    /// the cover has as `levels`; in `Size` mode the levels of the cover.
     pub label_depth: u32,
+    /// The number of tables after the area-flow pass and after each exact pass, as the engine
+    /// counts them (a wire costs none).
+    pub passes: Vec<f64>,
 }
 
 /// The arrival ranking of a LUT mapper: a cut is as late as its latest leaf plus one level.
@@ -146,241 +156,171 @@ impl Ranking for LutDepth {
     }
 }
 
-/// A kept cut with its leaves as local indices.
-#[derive(Clone, Copy)]
-struct Cd {
-    leaf: [u32; MAX_LEAVES],
-    len: u8,
-    tt: u64,
+/// The price of a table cover: one for each table, nothing for a complement. A leaf's flow is
+/// shared evenly among its uses.
+struct UnitCost;
+
+impl CostModel for UnitCost {
+    fn cell(&self, _: LibCellId, _: Site<'_>) -> f64 {
+        1.0
+    }
+    fn inverter(&self, _: Site<'_>) -> f64 {
+        0.0
+    }
+    fn flop_complement(&self, _: f64, _: Site<'_>) -> f64 {
+        0.0
+    }
+    fn group(&self, _: LibCellId, _: Site<'_>) -> f64 {
+        0.0
+    }
+    fn group_share(&self, total: f64, mine: f64, all: f64) -> f64 {
+        total * mine / all
+    }
+    fn share(&self, flow: f64, uses: f64) -> f64 {
+        flow / uses
+    }
+    fn cut(&self, _: u64, _: u8) -> f64 {
+        1.0
+    }
+    fn tie(&self) -> f64 {
+        AREA_TIE
+    }
 }
 
-impl Cd {
-    fn leaves(&self) -> &[u32] {
-        &self.leaf[..usize::from(self.len)]
+/// The complement of a table: the cell of the engine's inverter phase, which costs and delays
+/// nothing and is no table.
+const INVERTER: LibCellId = LibCellId::new(0);
+
+/// The virtual cells of the LUT cover: the table cell of `k` inputs is `LibCellId::new(k)`, and
+/// every cut of at least two leaves, with the leaves its function does not read removed, is a
+/// candidate of that cell with the leaves in order and no negation.
+struct LutCells;
+
+impl CellSet for LutCells {
+    const TABLES: bool = true;
+
+    fn inverter_cell(&self) -> LibCellId {
+        INVERTER
     }
 
-    /// One table, or none for a constant.
-    fn cost(&self) -> u32 {
-        u32::from(self.len > 0)
-    }
-}
-
-const INF: u32 = u32::MAX;
-
-/// The state of the passes: dense by local index.
-struct Net<'a> {
-    body: &'a Body<'a>,
-    cd: Vec<Vec<Cd>>,
-    sel: Vec<u16>,
-    arr: Vec<u32>,
-    flow: Vec<f64>,
-    refs: Vec<u32>,
-    req: Vec<u32>,
-    outs: Vec<usize>,
-}
-
-/// The best choice of a node: the key is compared in order, then the cut position.
-#[derive(Clone, Copy)]
-struct Pick {
-    sel: u16,
-    arr: u32,
-    flow: f64,
-}
-
-impl Net<'_> {
-    fn arrival(&self, c: &Cd) -> u32 {
-        c.leaves()
-            .iter()
-            .map(|&l| self.arr[l as usize])
-            .max()
-            .map_or(0, |m| m + 1)
+    fn multi_cell(&self, _: LibCellId) -> Option<&MultiCell> {
+        None
     }
 
-    fn flow_of(&self, c: &Cd, est: &[f64]) -> f64 {
-        let mut s = f64::from(c.cost());
-        for &l in c.leaves() {
-            s += self.flow[l as usize] / est[l as usize];
-        }
-        s
+    fn area_of(&self, cell: LibCellId) -> Option<f64> {
+        Some(if cell == INVERTER { 0.0 } else { 1.0 })
     }
 
-    /// The choice of node `i` from the values of earlier waves. `by_arrival` ranks by arrival
-    /// first (the first choice of `Depth`); else by flow among the cuts that meet `req`.
-    fn pick(&self, i: usize, est: &[f64], by_arrival: bool, req: u32) -> Pick {
-        use std::cmp::Ordering;
-        // The order of two choices: the key of the mode, then fewer leaves (the position of the
-        // cut breaks the rest, as the first of equals stays).
-        let order = |a: &(Pick, u8), b: &(Pick, u8)| -> Ordering {
-            let key = if by_arrival {
-                a.0.arr.cmp(&b.0.arr).then(a.0.flow.total_cmp(&b.0.flow))
-            } else {
-                a.0.flow.total_cmp(&b.0.flow).then(a.0.arr.cmp(&b.0.arr))
-            };
-            key.then(a.1.cmp(&b.1))
-        };
-        let mut best: Option<(Pick, u8)> = None;
-        let mut fastest: Option<(Pick, u8)> = None;
-        for (j, c) in self.cd[i].iter().enumerate() {
-            let p = (
-                Pick {
-                    sel: j as u16,
-                    arr: self.arrival(c),
-                    flow: self.flow_of(c, est),
-                },
-                c.len,
+    fn inverter_area(&self) -> f64 {
+        0.0
+    }
+
+    fn excluded_for(&self, _: u64, _: u8) -> &[Excluded] {
+        &[]
+    }
+
+    fn candidates<F: FnMut(LibCellId) -> u32>(
+        &self,
+        cuts: &[Cut],
+        _: &mut CutMatcher,
+        intern: &mut F,
+        out: &mut Vec<Packed>,
+    ) {
+        node_candidates(cuts, out, |ci, keep, leaves, _, seen, out| {
+            let key = (
+                Some(false),
+                leaves.iter().map(|l| l.raw()).collect::<Vec<u32>>(),
             );
-            if p.0.arr <= req && best.as_ref().is_none_or(|q| order(&p, q).is_lt()) {
-                best = Some(p);
+            if seen.contains(&key) {
+                return;
             }
-            if fastest
-                .as_ref()
-                .is_none_or(|q| p.0.arr.cmp(&q.0.arr).then(p.1.cmp(&q.1)).is_lt())
-            {
-                fastest = Some(p);
+            seen.push(key);
+            let mut ins = 0u32;
+            for (slot, &pos) in keep.iter().enumerate() {
+                ins |= (pos as u32) << (4 * slot);
             }
-        }
-        // A node always has a cut that meets its required time; the fastest is the fallback.
-        best.or(fastest).map_or(
-            Pick {
-                sel: 0,
-                arr: 0,
-                flow: 0.0,
-            },
-            |b| b.0,
-        )
+            out.push(Packed {
+                cell: intern(LibCellId::new(leaves.len() as u32)),
+                ins,
+                cut: u16::try_from(ci).unwrap_or(u16::MAX),
+                flags: leaves.len() as u8,
+            });
+        });
     }
+}
 
-    /// One forward pass in waves: every logic node takes its pick.
-    fn forward(&mut self, est: &[f64], by_arrival: bool, constrained: bool) {
-        let body = self.body;
-        for w in 0..body.waves.len() {
-            let wave = body.waves.wave(w);
-            let picks: Vec<Option<Pick>> = {
-                let me = &*self;
-                map_range(wave.len(), |k| {
-                    let i = wave[k] as usize;
-                    (body.kind(i) != Kind::Source && !me.cd[i].is_empty()).then(|| {
-                        let req = if constrained { me.req[i] } else { INF };
-                        me.pick(i, est, by_arrival, req)
-                    })
-                })
-            };
-            for (k, p) in picks.into_iter().enumerate() {
-                if let Some(p) = p {
-                    let i = wave[k] as usize;
-                    self.sel[i] = p.sel;
-                    self.arr[i] = p.arr;
-                    self.flow[i] = p.flow;
-                }
-            }
-        }
-    }
+/// The arrival model of the LUT cover: a table is one level after its latest input, a source
+/// is at level 0, and a complement, a wire and the fanout cost nothing.
+struct LutTiming {
+    ids: Vec<u32>,
+    logic: Vec<bool>,
+}
 
-    /// Fresh reference counts and required times from the selection: one backward walk.
-    /// `depth` is the required time of every output, `INF` for none.
-    fn refresh(&mut self, depth: u32) {
-        let n = self.body.len();
-        self.refs.iter_mut().for_each(|r| *r = 0);
-        self.req.iter_mut().for_each(|r| *r = INF);
-        for &o in &self.outs {
-            self.refs[o] += 1;
-            self.req[o] = depth;
+impl LutTiming {
+    fn new(shape: &Shape) -> LutTiming {
+        LutTiming {
+            ids: shape.ids.clone(),
+            logic: shape.logic.clone(),
         }
-        let order = self.body.waves.all();
-        for &v in order.iter().rev() {
-            let i = v as usize;
-            if self.refs[i] == 0 || self.body.kind(i) == Kind::Source || self.cd[i].is_empty() {
-                continue;
-            }
-            let c = self.cd[i][usize::from(self.sel[i])];
-            let r = self.req[i];
-            for &l in c.leaves() {
-                self.refs[l as usize] += 1;
-                if r != INF {
-                    let q = r.saturating_sub(1);
-                    self.req[l as usize] = self.req[l as usize].min(q);
-                }
-            }
-        }
-        debug_assert_eq!(self.refs.len(), n);
     }
+}
 
-    /// References the leaves of `c` (not the node itself): the tables that become needed.
-    fn ref_cut(&mut self, c: &Cd) -> u32 {
-        let mut area = 0;
-        for &l in c.leaves() {
-            let l = l as usize;
-            self.refs[l] += 1;
-            if self.refs[l] == 1 && self.body.kind(l) != Kind::Source && !self.cd[l].is_empty() {
-                let lc = self.cd[l][usize::from(self.sel[l])];
-                area += lc.cost() + self.ref_cut(&lc);
-            }
-        }
-        area
+impl Arrivals for LutTiming {
+    fn idx(&self, raw: u32) -> usize {
+        self.ids.binary_search(&raw).unwrap_or(0)
     }
+    fn is_logic(&self, n: usize) -> bool {
+        self.logic[n]
+    }
+    fn source(&self, _: usize) -> Fs {
+        0
+    }
+    fn cell_at(&self, _: LibCellId, _: usize, _: usize, leaves: &[Fs]) -> Option<Fs> {
+        Some(add(leaves.iter().copied().max().unwrap_or(0), 1))
+    }
+    fn group_at(&self, _: LibCellId, _: usize, _: usize, _: usize, _: &[Fs]) -> Option<Fs> {
+        None
+    }
+    fn inv_delay(&self, _: usize, _: usize) -> Option<Fs> {
+        Some(0)
+    }
+    fn fanout(&self, _: LibCellId, _: usize, _: usize) -> Fs {
+        0
+    }
+    fn pin(&self, _: LibCellId, _: usize, _: usize, _: usize) -> Fs {
+        1
+    }
+    fn group_back(&self, _: LibCellId, _: usize, _: usize, _: usize, _: usize) -> Option<(Fs, Fs)> {
+        None
+    }
+}
 
-    /// The inverse of [`Net::ref_cut`].
-    fn deref_cut(&mut self, c: &Cd) -> u32 {
-        let mut area = 0;
-        for &l in c.leaves() {
-            let l = l as usize;
-            self.refs[l] -= 1;
-            if self.refs[l] == 0 && self.body.kind(l) != Kind::Source && !self.cd[l].is_empty() {
-                let lc = self.cd[l][usize::from(self.sel[l])];
-                area += lc.cost() + self.deref_cut(&lc);
-            }
-        }
-        area
-    }
-
-    /// One exact local area pass over the nodes in topological order.
-    fn exact(&mut self, est: &[f64]) {
-        let body = self.body;
-        for &v in body.waves.all() {
-            let i = v as usize;
-            if body.kind(i) == Kind::Source || self.cd[i].is_empty() {
-                continue;
-            }
-            if self.refs[i] == 0 {
-                // Not in the cover: the flow choice keeps its value and arrival current.
-                let p = self.pick(i, est, false, INF);
-                self.sel[i] = p.sel;
-                self.arr[i] = p.arr;
-                self.flow[i] = p.flow;
-                continue;
-            }
-            let old = self.cd[i][usize::from(self.sel[i])];
-            self.deref_cut(&old);
-            let mut best: Option<(u32, u32, u8, u16)> = None;
-            let cands = self.cd[i].clone();
-            for (j, c) in cands.iter().enumerate() {
-                let arr = self.arrival(c);
-                if arr > self.req[i] {
-                    continue;
-                }
-                let area = c.cost() + self.ref_cut(c);
-                self.deref_cut(c);
-                let key = (area, arr, c.len, j as u16);
-                if best.is_none_or(|b| key < b) {
-                    best = Some(key);
-                }
-            }
-            // The old cut met its required time before and the leaves are as they were.
-            let (j, arr) = best.map_or((self.sel[i], self.arrival(&old)), |b| (b.3, b.1));
-            let chosen = cands[usize::from(j)];
-            self.ref_cut(&chosen);
-            self.sel[i] = j;
-            self.arr[i] = arr;
+/// The literals the output port bits of module `m` read, in port order.
+fn demands_of(ir: &BitIr, m: BModuleId) -> Vec<Lit> {
+    let mut v = Vec::new();
+    for p in ir.ports_of(m) {
+        let info = ir.port_info(p);
+        if info.dir == BitPortDir::Out {
+            v.push(Lit::from_raw(info.driver));
         }
     }
+    v
 }
 
 /// The LUT cover of the logic that the output ports of module `m` read.
 ///
 /// The outputs are the drivers of the output port bits; a driver that is a cut point (an input,
 /// a register or cell output, the constant) needs no table.
-#[must_use]
-pub fn lut_cover(ir: &BitIr, m: BModuleId, mode: LutMode, opts: &LutOpts) -> LutCover {
+///
+/// # Errors
+/// A diagnostic when the engine cannot cover a demand: no node lacks the cut of its fanins, so
+/// this is a fault of the cover and not of the input.
+pub fn lut_cover(
+    ir: &BitIr,
+    m: BModuleId,
+    mode: LutMode,
+    opts: &LutOpts,
+) -> Result<LutCover, Diagnostic> {
     let body = Body::new(ir, m, &ir.nodes_of(m), None);
     let lim = Limits {
         k: opts.k,
@@ -391,113 +331,156 @@ pub fn lut_cover(ir: &BitIr, m: BModuleId, mode: LutMode, opts: &LutOpts) -> Lut
         LutMode::Size => enumerate(&body, &Unit, lim, TASK_COST).0,
         LutMode::Depth => enumerate(&body, &LutDepth, lim, TASK_COST).0,
     };
-    let n = body.len();
-    let cd: Vec<Vec<Cd>> = map_range(n, |i| {
-        if body.kind(i) == Kind::Source {
-            return Vec::new();
-        }
-        let set = cuts.set(i);
-        let set = &set[..set.len().saturating_sub(1)];
-        set.iter()
-            .map(|c| {
-                let mut leaf = [0u32; MAX_LEAVES];
-                for (x, l) in c.leaves().iter().enumerate() {
-                    leaf[x] = body.index(*l).map_or(0, |v| v as u32);
-                }
-                Cd {
-                    leaf,
-                    len: c.size(),
-                    tt: c.tt(),
-                }
-            })
-            .collect()
-    });
-    let mut outputs: Vec<Lit> = Vec::new();
-    for p in ir.ports_of(m) {
-        let info = ir.port_info(p);
-        if info.dir == BitPortDir::Out {
-            outputs.push(Lit::from_raw(info.driver));
-        }
-    }
-    let mut roots: Vec<usize> = outputs
-        .iter()
-        .filter_map(|l| body.index(l.node()))
-        .filter(|&i| body.kind(i) != Kind::Source && !cd[i].is_empty())
-        .collect();
-    roots.sort_unstable();
-    // One reference per output port bit: two ports on one node keep it alive twice.
-    let mut net = Net {
-        body: &body,
-        cd,
-        sel: vec![0; n],
-        arr: vec![0; n],
-        flow: vec![0.0; n],
-        refs: vec![0; n],
-        req: vec![INF; n],
-        outs: roots,
+    let demands = demands_of(ir, m);
+    let area = AreaObjective::new(&UnitCost, &[]);
+    let run = Run {
+        ir,
+        module: m,
+        cuts: &cuts,
+        lib: &LutCells,
+        demands: &demands,
+        groups: &[],
+        exact: opts.exact_passes,
+        flop_qn: &[],
+        live: None,
+        chunk_cost: TASK_COST,
     };
-    let mut est: Vec<f64> = (0..n).map(|i| f64::from(body.uses[i].max(1))).collect();
-    let depth_mode = mode == LutMode::Depth;
-    net.forward(&est, depth_mode, false);
-    let label_depth = net.outs.iter().map(|&o| net.arr[o]).max().unwrap_or(0);
-    let bound = if depth_mode { label_depth } else { INF };
-    net.refresh(bound);
-    for _ in 0..opts.flow_passes {
-        est = (0..n).map(|i| f64::from(net.refs[i].max(1))).collect();
-        net.forward(&est, false, depth_mode);
-        net.refresh(bound);
-    }
-    for _ in 0..opts.exact_passes {
-        est = (0..n).map(|i| f64::from(net.refs[i].max(1))).collect();
-        net.exact(&est);
-        net.refresh(bound);
-    }
-    finish(&net, &body, outputs, label_depth)
+    let covered = match mode {
+        LutMode::Size => cover_run(&run, &area, exact_mode(TASK_COST))?,
+        LutMode::Depth => delay_passes(
+            &run,
+            &area,
+            LutTiming::new,
+            |_| 0,
+            Relax::Worst,
+            |_, _, _, miss| {
+                Diagnostic::new(
+                    SYN0413,
+                    format!(
+                        "the LUT arrival model has no arrival for literal {}",
+                        miss.raw()
+                    ),
+                )
+            },
+        )?,
+    };
+    Ok(assemble(&covered, &demands, mode))
 }
 
-/// The tables of the final selection, in wave order, and their levels.
-fn finish(net: &Net<'_>, body: &Body<'_>, outputs: Vec<Lit>, label_depth: u32) -> LutCover {
-    let n = body.len();
-    let mut level = vec![0u32; n];
-    let mut luts = Vec::new();
-    for &v in body.waves.all() {
-        let i = v as usize;
-        if net.refs[i] == 0 || body.kind(i) == Kind::Source || net.cd[i].is_empty() {
-            continue;
-        }
-        let c = net.cd[i][usize::from(net.sel[i])];
-        level[i] = c
-            .leaves()
-            .iter()
-            .map(|&l| level[l as usize])
-            .max()
-            .map_or(0, |m| m + 1);
-        if c.len == 0 {
-            continue;
-        }
-        luts.push(Lut {
-            root: NodeId::new(body.ids[i]),
-            leaves: c
-                .leaves()
-                .iter()
-                .map(|&l| NodeId::new(body.ids[l as usize]))
-                .collect(),
-            tt: c.tt,
-        });
+/// The tables, outputs and levels of a cover of the engine.
+///
+/// The gates of the cover are tables over the nodes of their cuts; a node that a wire carries
+/// reads as the node or constant at the end of the wire, and a complement is the inverter of
+/// the engine, so the inputs of a table are followed through both, and the table is changed
+/// to read them: a complemented input swaps the rows, a constant input fixes them, two inputs
+/// on one node merge. A table that is then a constant or one input is a wire like the others
+/// (this does not happen unless a node's own wire chain ends on a node the cuts did not see as
+/// equal). The gates come in ascending node order, which is dependency order.
+fn assemble(covered: &Covered, demands: &[Lit], mode: LutMode) -> LutCover {
+    let cover = &covered.cover;
+    // What carries each literal that a wire implements: the literal at the end of the wire. A
+    // complement of a table or a cut point is the literal itself; the inverter of the engine
+    // costs and delays nothing and is no table.
+    let mut carry: BTreeMap<u32, Lit> = BTreeMap::new();
+    for &(a, b) in &cover.wires {
+        carry.insert(a.raw(), b);
     }
-    let levels = net.outs.iter().map(|&o| level[o]).max().unwrap_or(0);
+    // The nodes that became a wire after their table was adjusted.
+    let mut repl: BTreeMap<u32, Lit> = BTreeMap::new();
+    let follow = |repl: &BTreeMap<u32, Lit>, mut l: Lit| -> Lit {
+        for _ in 0..=carry.len() + repl.len() {
+            if let Some(&t) = carry.get(&l.raw()) {
+                l = t;
+            } else if let Some(&t) = repl.get(&l.node().raw()) {
+                l = Lit::new(t.node(), t.is_compl() ^ l.is_compl());
+            } else {
+                break;
+            }
+        }
+        l
+    };
+    let mut luts: Vec<Lut> = Vec::new();
+    let mut level: BTreeMap<u32, u32> = BTreeMap::new();
+    for g in &cover.gates {
+        if g.cell == INVERTER {
+            continue;
+        }
+        let root = g.root.node();
+        let Ok(at) = covered.tables.binary_search_by_key(&root.raw(), |t| t.0) else {
+            continue;
+        };
+        let tt = covered.tables[at].1;
+        let ins: Vec<Lit> = g.inputs.iter().map(|l| follow(&repl, *l)).collect();
+        let mut vars: Vec<u32> = ins
+            .iter()
+            .map(|l| l.node().raw())
+            .filter(|&r| r != 0)
+            .collect();
+        vars.sort_unstable();
+        vars.dedup();
+        let mut nt = 0u64;
+        for row in 0..1usize << vars.len() {
+            let mut old = 0usize;
+            for (i, l) in ins.iter().enumerate() {
+                let base = l.node().raw() != 0
+                    && vars
+                        .binary_search(&l.node().raw())
+                        .is_ok_and(|v| row >> v & 1 == 1);
+                old |= usize::from(base ^ l.is_compl()) << i;
+            }
+            nt |= (tt >> old & 1) << row;
+        }
+        let nodes: Vec<NodeId> = vars.iter().map(|&r| NodeId::new(r)).collect();
+        let (keep, nt) = reduce(&Cut::new(&nodes, nt));
+        match keep.len() {
+            0 => {
+                repl.insert(root.raw(), Lit::new(NodeId::new(0), nt & 1 == 1));
+            }
+            1 => {
+                repl.insert(root.raw(), Lit::new(nodes[keep[0]], nt & 0b11 == 0b01));
+            }
+            _ => {
+                let leaves: Vec<NodeId> = keep.iter().map(|&i| nodes[i]).collect();
+                let lv = leaves
+                    .iter()
+                    .map(|l| level.get(&l.raw()).copied().unwrap_or(0))
+                    .max()
+                    .map_or(0, |m| m + 1);
+                level.insert(root.raw(), lv);
+                luts.push(Lut {
+                    root,
+                    leaves,
+                    tt: nt,
+                });
+            }
+        }
+    }
+    let outputs: Vec<Lit> = demands.iter().map(|d| follow(&repl, *d)).collect();
+    let levels = outputs
+        .iter()
+        .map(|o| level.get(&o.node().raw()).copied().unwrap_or(0))
+        .max()
+        .unwrap_or(0);
+    let label_depth = match (mode, &cover.timing) {
+        (LutMode::Depth, Some(t)) => t
+            .worst
+            .first()
+            .map_or(levels, |&w| u32::try_from(w).unwrap_or(0)),
+        _ => levels,
+    };
     LutCover {
         luts,
         outputs,
         levels,
         label_depth,
+        passes: cover.objective_passes.clone(),
     }
 }
 
 /// Checks `cover` against the Bit IR by simulation: each table equals the cone it replaces
 /// (its root has the value of the node, on the values the network computes for its leaves) and
-/// each output literal has the value of the Bit IR, on `64 * rounds` patterns drawn from `seed`
-/// over every cut point of the logic. Returns the first difference.
+/// each output literal has the value of the output port of the Bit IR, on `64 * rounds`
+/// patterns drawn from `seed` over every cut point of the logic. Returns the first difference.
 ///
 /// # Errors
 /// A text that names the root node of the first table that differs, or the output.
@@ -510,17 +493,24 @@ pub fn lut_check(
 ) -> Result<(), String> {
     let body = Body::new(ir, m, &ir.nodes_of(m), None);
     let n = body.len();
+    let want = demands_of(ir, m);
+    if want.len() != cover.outputs.len() {
+        return Err(format!(
+            "the cover has {} outputs, the module {}",
+            cover.outputs.len(),
+            want.len()
+        ));
+    }
     let mut aig = vec![0u64; n];
     let mut net = vec![0u64; n];
     let mut is_lut = vec![false; n];
-    let mut at_lut = vec![usize::MAX; n];
-    for (t, l) in cover.luts.iter().enumerate() {
+    for l in &cover.luts {
         let i = body
             .index(l.root)
             .ok_or_else(|| format!("table root {} is not a node of the module", l.root.raw()))?;
         is_lut[i] = true;
-        at_lut[i] = t;
     }
+    let mask = |l: Lit| if l.is_compl() { u64::MAX } else { 0 };
     for round in 0..rounds {
         for &v in body.waves.all() {
             let i = v as usize;
@@ -566,21 +556,24 @@ pub fn lut_check(
                 ));
             }
         }
-        for o in &cover.outputs {
-            let Some(i) = body.index(o.node()) else {
-                continue;
-            };
-            if is_lut[i] || body.kind(i) == Kind::Source {
-                // The value the network gives: a table or a cut point.
-                let (a, b) = (aig[i], net[i]);
-                if a != b {
-                    return Err(format!("output node {} differs", o.node().raw()));
+        for (w, o) in want.iter().zip(&cover.outputs) {
+            let value = |l: &Lit, v: &[u64], carried: bool| -> Result<u64, String> {
+                if l.node().raw() == 0 {
+                    return Ok(mask(*l));
                 }
-            } else if body.kind(i) != Kind::Source {
-                return Err(format!(
-                    "output node {} is logic and has no table",
-                    o.node().raw()
-                ));
+                let i = body
+                    .index(l.node())
+                    .ok_or_else(|| format!("output node {} is unknown", l.node().raw()))?;
+                if carried && !is_lut[i] && body.kind(i) != Kind::Source {
+                    return Err(format!(
+                        "output node {} is logic and has no table",
+                        l.node().raw()
+                    ));
+                }
+                Ok(v[i] ^ mask(*l))
+            };
+            if value(w, &aig, false)? != value(o, &net, true)? {
+                return Err(format!("output node {} differs", w.node().raw()));
             }
         }
     }

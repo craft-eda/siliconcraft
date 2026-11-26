@@ -26,7 +26,7 @@ use sc_bit::{BModuleId, BitIr, Lit, NodeId};
 use sc_core::id::LibCellId;
 use sc_kernel::threads;
 
-use super::cands::{Cand, Candidates, Kind, Packed, reduce};
+use super::cands::{Cand, Candidates, CellSet, Kind, Packed, reduce};
 use super::ledger::{Global, Imp, Ledger};
 use super::objective::Objective;
 use super::rounds::{self, Config, NodeBody, RoundStats};
@@ -36,7 +36,7 @@ use crate::map::cost::Site;
 use crate::map::cover::{Cover, FlopComplement, Gate};
 use crate::map::cuts::{Cuts, MAX_LEAVES};
 use crate::map::multi::Group;
-use crate::matchlib::{Excluded, FlopTwin, MatchLib, Reason};
+use crate::matchlib::{Excluded, FlopTwin, Reason};
 
 /// The phase `name` of the step when the cover is timed (`CoverInput::live`).
 pub(in crate::map) fn phase(live: Option<&Live>, name: &'static str) -> Option<PhaseGuard> {
@@ -54,15 +54,8 @@ pub(in crate::map) fn cover_on<O: Objective<Value = f64, Mark = ()>>(
     obj: &O,
 ) -> Result<CoverResult, Diagnostic> {
     // The rounds run on a pool of more than one thread, and not in a module that runs as one
-    // task among others (`chunk_cost` `u64::MAX`): no pool opens inside the pool of modules. On
-    // one thread the serial pass is the cheaper of the two (the rounds cost about a quarter more
-    // there: the overlay and the checks). The cover is the same on every path, so the choice is
-    // a speed setting only.
-    let mode = if threads() > 1 && input.chunk_cost != u64::MAX {
-        ExactMode::Rounds(rounds::PREFIX_COST)
-    } else {
-        ExactMode::Serial
-    };
+    // task among others; the cover is the same on every path (see `exact_mode`).
+    let mode = exact_mode(input.chunk_cost);
     cover_with(input, obj, mode)
 }
 
@@ -80,13 +73,87 @@ pub(in crate::map) enum ExactMode {
     RoundsFailing(u64),
 }
 
+/// What a run of the cover engine reads: [`CoverInput`] with the cells given by a [`CellSet`]
+/// (the library of the cell mapper, or the virtual cells of the LUT cover).
+#[derive(Clone, Copy)]
+pub(in crate::map) struct Run<'a, L: CellSet + ?Sized> {
+    pub ir: &'a BitIr,
+    pub module: BModuleId,
+    pub cuts: &'a Cuts,
+    pub lib: &'a L,
+    pub demands: &'a [Lit],
+    pub groups: &'a [Group],
+    pub exact: u8,
+    pub flop_qn: &'a [(u32, FlopTwin)],
+    pub live: Option<&'a Live>,
+    pub chunk_cost: u64,
+}
+
+impl<'a> CoverInput<'a> {
+    /// The run over the library of the input.
+    pub(in crate::map) fn run(&self) -> Run<'a, crate::matchlib::MatchLib> {
+        Run {
+            ir: self.ir,
+            module: self.module,
+            cuts: self.cuts,
+            lib: self.lib,
+            demands: self.demands,
+            groups: self.groups,
+            exact: self.exact,
+            flop_qn: self.flop_qn,
+            live: self.live,
+            chunk_cost: self.chunk_cost,
+        }
+    }
+}
+
+/// What a cover run gives before the library folds its constants: the cover, the objective, the
+/// statistics, and for a set whose cells are tables (`CellSet::TABLES`) the function of each
+/// chosen gate as (root node, table), ascending by root.
+pub(in crate::map) struct Covered {
+    pub cover: Cover,
+    pub objective: f64,
+    pub stats: EngineStats,
+    pub tables: Vec<(u32, u64)>,
+}
+
+/// The exact mode of a run: rounds on a pool of more than one thread when the module runs
+/// alone, serial otherwise (see [`cover_on`]).
+pub(in crate::map) fn exact_mode(chunk_cost: u64) -> ExactMode {
+    if threads() > 1 && chunk_cost != u64::MAX {
+        ExactMode::Rounds(rounds::PREFIX_COST)
+    } else {
+        ExactMode::Serial
+    }
+}
+
 /// [`cover_on`] with the mode of the exact passes given.
 pub(in crate::map) fn cover_with<O: Objective<Value = f64, Mark = ()>>(
     input: &CoverInput<'_>,
     obj: &O,
     mode: ExactMode,
 ) -> Result<CoverResult, Diagnostic> {
-    let CoverInput {
+    let c = cover_run(&input.run(), obj, mode)?;
+    let mut cover = c.cover;
+    crate::map::fold::fold_constant_pins(&mut cover, input.lib);
+    let cell_area = cover.area;
+    Ok(CoverResult {
+        cover,
+        cell_area,
+        objective: c.objective,
+        stats: c.stats,
+        notes: Vec::new(),
+    })
+}
+
+/// The area cover over any set of cells: the flow pass, the reference counts and the exact
+/// passes. The library folds the constant pins of the result afterwards.
+pub(in crate::map) fn cover_run<L: CellSet + ?Sized, O: Objective<Value = f64, Mark = ()>>(
+    run: &Run<'_, L>,
+    obj: &O,
+    mode: ExactMode,
+) -> Result<Covered, Diagnostic> {
+    let Run {
         ir,
         module: m,
         cuts,
@@ -97,8 +164,7 @@ pub(in crate::map) fn cover_with<O: Objective<Value = f64, Mark = ()>>(
         flop_qn,
         live,
         chunk_cost,
-        ..
-    } = *input;
+    } = *run;
     let (mut st, mut led) = {
         let _p = phase(live, "candidates");
         State::new(
@@ -145,7 +211,12 @@ pub(in crate::map) fn cover_with<O: Objective<Value = f64, Mark = ()>>(
     };
     let cell_area = st.cell_area(&led, lib);
     let objective = st.objective(&led);
-    let mut cover = Cover {
+    let tables = if L::TABLES {
+        st.tables(&led)
+    } else {
+        Vec::new()
+    };
+    let cover = Cover {
         gates,
         wires,
         flop_qn,
@@ -153,18 +224,15 @@ pub(in crate::map) fn cover_with<O: Objective<Value = f64, Mark = ()>>(
         objective_passes: passes,
         timing: None,
     };
-    crate::map::fold::fold_constant_pins(&mut cover, lib);
-    let cell_area = cover.area;
-    Ok(CoverResult {
+    Ok(Covered {
         cover,
-        cell_area,
         objective,
         stats: EngineStats {
             ties: led.ties,
             exact: rounds,
             ..st.footprint()
         },
-        notes: Vec::new(),
+        tables,
     })
 }
 
@@ -498,10 +566,10 @@ impl<'a, O: Objective> State<'a, O> {
         clippy::too_many_arguments,
         reason = "the module's IR, cuts and library, its demands, groups and twins, the objective and the chunk cost of the candidates"
     )]
-    pub(in crate::map) fn new(
+    pub(in crate::map) fn new<L: CellSet + ?Sized>(
         ir: &BitIr,
         cuts: &'a Cuts,
-        lib: &MatchLib,
+        lib: &L,
         demands: &[Lit],
         groups: &[Group],
         flop_qn: &[(u32, FlopTwin)],
@@ -514,7 +582,7 @@ impl<'a, O: Objective> State<'a, O> {
         ids.sort_unstable();
         ids.dedup();
         let n_nodes = ids.len();
-        let inv_cell = lib.inverter().0;
+        let inv_cell = lib.inverter_cell();
         let mut st = State {
             inv_cell,
             obj,
@@ -592,7 +660,7 @@ impl<'a, O: Objective> State<'a, O> {
 
     /// Enters `groups` in the table: those whose roots and leaves the cover knows and whose
     /// roots are logic nodes that no earlier group has taken.
-    fn add_groups(&mut self, lib: &MatchLib, groups: &[Group]) {
+    fn add_groups<L: CellSet + ?Sized>(&mut self, lib: &L, groups: &[Group]) {
         if groups.is_empty() {
             return;
         }
@@ -601,7 +669,7 @@ impl<'a, O: Objective> State<'a, O> {
             rank[n as usize] = i as u32;
         }
         for g in groups {
-            let Some(cell) = lib.multi_cells().iter().find(|c| c.cell == g.cell) else {
+            let Some(cell) = lib.multi_cell(g.cell) else {
                 continue;
             };
             let pad = 3 - usize::from(g.size);
@@ -1077,9 +1145,9 @@ impl<'a, O: Objective> State<'a, O> {
     }
 
     /// The Liberty area of the cells in use, summed in the order of [`State::objective`].
-    pub(in crate::map) fn cell_area(&self, led: &Global, lib: &MatchLib) -> f64 {
+    pub(in crate::map) fn cell_area<L: CellSet + ?Sized>(&self, led: &Global, lib: &L) -> f64 {
         let area = |cell: LibCellId| {
-            let a = lib.cell_area(cell);
+            let a = lib.area_of(cell);
             debug_assert!(a.is_some(), "the cover placed a cell without an area");
             a.unwrap_or(0.0)
         };
@@ -1090,7 +1158,7 @@ impl<'a, O: Objective> State<'a, O> {
                     a += match led.imp[n][p] {
                         Imp::Inv => match self.twin(n) {
                             Some(t) if p == 1 => t.extra_um2,
-                            _ => lib.inverter().1,
+                            _ => lib.inverter_area(),
                         },
                         Imp::Cand(i) => {
                             let c = self.cd.packed(n, i as usize);
@@ -1873,6 +1941,26 @@ impl<O: Objective> State<'_, O> {
         Lit::new(self.node(n), p == 1)
     }
 
+    /// The function of every chosen gate that a table cover places, as (root node, table over
+    /// the leaves of the gate in input order), ascending by root: the cut of the candidate with
+    /// the leaves its function does not read removed. Only the true phase carries a gate there.
+    pub(in crate::map) fn tables(&self, led: &Global) -> Vec<(u32, u64)> {
+        let mut v = Vec::new();
+        for n in 0..led.refs.len() {
+            if led.refs[n][0] == 0 {
+                continue;
+            }
+            if let Imp::Cand(i) = led.imp[n][0] {
+                let p = self.cd.packed(n, i as usize);
+                if p.flags & Packed::WIRE == 0 {
+                    let cut = self.cuts.at(self.cd.first_cut(n) + usize::from(p.cut));
+                    v.push((self.ids[n], reduce(cut).1));
+                }
+            }
+        }
+        v
+    }
+
     pub(in crate::map) fn emit(
         &self,
         led: &Global,
@@ -1995,12 +2083,12 @@ impl<O: Objective> State<'_, O> {
 
     /// The error for the demanded literal `d`, which no cover implements: the failing node that
     /// the demand reaches, lowest node ID first.
-    pub(in crate::map) fn explain(
+    pub(in crate::map) fn explain<L: CellSet + ?Sized>(
         &self,
         ir: &BitIr,
         m: BModuleId,
         cuts: &Cuts,
-        lib: &MatchLib,
+        lib: &L,
         d: Lit,
     ) -> Diagnostic {
         let failed = |x: usize| !self.ok[x][0] && !self.ok[x][1];
@@ -2039,7 +2127,7 @@ impl<O: Objective> State<'_, O> {
             let mut smallest: Option<(usize, u64)> = None;
             for c in cuts.mappable(node) {
                 let (leaves, tt) = reduce(c);
-                for e in lib.excluded(tt, leaves.len() as u8) {
+                for e in lib.excluded_for(tt, leaves.len() as u8) {
                     cells.insert(e.cell, e);
                 }
                 if smallest.is_none_or(|(k, _)| leaves.len() < k) {

@@ -35,7 +35,7 @@ use sc_kernel::{
 };
 
 use crate::map::cuts::{Cut, CutMatcher, Cuts};
-use crate::matchlib::MatchLib;
+use crate::matchlib::{Excluded, MatchLib, MultiCell};
 
 /// How a candidate implements a phase of a node.
 #[derive(Clone, Copy, Debug)]
@@ -154,9 +154,9 @@ impl Candidates {
 
     /// The candidates of the nodes `ids` (ascending IDs; `logic[i]` says that node `i` gets
     /// candidates from the mappable cuts of `cuts`), in chunks of about `chunk_cost` cuts.
-    pub(in crate::map) fn build(
+    pub(in crate::map) fn build<L: CellSet + ?Sized>(
         cuts: &Cuts,
-        lib: &MatchLib,
+        lib: &L,
         ids: &[u32],
         logic: &[bool],
         chunk_cost: u64,
@@ -199,9 +199,8 @@ impl Candidates {
                         (cells.len() - 1) as u32
                     })
                 };
-                node_candidates(
+                lib.candidates(
                     cuts.mappable(node(i)),
-                    lib,
                     &mut memo,
                     &mut intern,
                     &mut out.cands,
@@ -294,6 +293,11 @@ impl Candidates {
         self.chunks[self.chunk_of[n] as usize][self.start[n] as usize + i]
     }
 
+    /// Where the cuts of node `n` start in the list of all cuts.
+    pub(in crate::map) fn first_cut(&self, n: usize) -> usize {
+        self.first_cut[n]
+    }
+
     /// The bytes the candidates take: the list, the offsets and the first cuts.
     pub(in crate::map) fn bytes(&self) -> usize {
         self.chunks.iter().map(Vec::len).sum::<usize>() * std::mem::size_of::<Packed>()
@@ -362,18 +366,117 @@ pub(in crate::map) fn reduce(c: &Cut) -> (Vec<usize>, u64) {
     (keep, t)
 }
 
-/// The ways to implement a node from its cuts, cheapest cells first within a cut, added to
-/// `out`. One candidate per distinct way: the same wire, or the same output phase on the same
-/// leaf literals (the first, hence the smallest, cell wins). `intern` gives the entry of a
-/// cell in the cell table.
-fn node_candidates(
+/// The distinct ways found so far for one node: the output phase (`None` for a wire) and the
+/// sorted leaf literals.
+pub(in crate::map) type Seen = Vec<(Option<bool>, Vec<u32>)>;
+
+/// What a cover reads of the cells it chooses from: the library of the cell mapper
+/// ([`MatchLib`]) or the virtual cells of another cover (the LUT cover), which gives the one
+/// candidate per cut. The state, the candidates and the passes know nothing else of the cells.
+pub(in crate::map) trait CellSet: Sync {
+    /// Whether the cover reads the table of the cut of a chosen gate (`State::tables`).
+    const TABLES: bool;
+    /// The cell of the inverter on the other phase of a node.
+    fn inverter_cell(&self) -> LibCellId;
+    /// The cell with several outputs `cell`, if the set has it.
+    fn multi_cell(&self, cell: LibCellId) -> Option<&MultiCell>;
+    /// The area of `cell`.
+    fn area_of(&self, cell: LibCellId) -> Option<f64>;
+    /// The area of the inverter.
+    fn inverter_area(&self) -> f64;
+    /// The cells that implement `tt` of `k` inputs and are kept out, for the error of a node
+    /// that nothing covers.
+    fn excluded_for(&self, tt: u64, k: u8) -> &[Excluded];
+    /// The candidates of one node from its cuts, added to `out`; `intern` gives the entry of a
+    /// cell in the cell table.
+    fn candidates<F: FnMut(LibCellId) -> u32>(
+        &self,
+        cuts: &[Cut],
+        memo: &mut CutMatcher,
+        intern: &mut F,
+        out: &mut Vec<Packed>,
+    );
+}
+
+impl CellSet for MatchLib {
+    const TABLES: bool = false;
+
+    fn inverter_cell(&self) -> LibCellId {
+        self.inverter().0
+    }
+
+    fn multi_cell(&self, cell: LibCellId) -> Option<&MultiCell> {
+        self.multi_cells().iter().find(|c| c.cell == cell)
+    }
+
+    fn area_of(&self, cell: LibCellId) -> Option<f64> {
+        self.cell_area(cell)
+    }
+
+    fn inverter_area(&self) -> f64 {
+        self.inverter().1
+    }
+
+    fn excluded_for(&self, tt: u64, k: u8) -> &[Excluded] {
+        self.excluded(tt, k)
+    }
+
+    fn candidates<F: FnMut(LibCellId) -> u32>(
+        &self,
+        cuts: &[Cut],
+        memo: &mut CutMatcher,
+        intern: &mut F,
+        out: &mut Vec<Packed>,
+    ) {
+        let lib = self;
+        node_candidates(cuts, out, |ci, keep, leaves, tt, seen, out| {
+            let k = leaves.len();
+            let found = memo.all(tt, k as u8, lib);
+            for mt in found {
+                // Every matched cell is a combinational cell of `k` variables, each a pin.
+                let pins = lib.var_pins(mt.cell).filter(|p| p.len() == k);
+                debug_assert!(pins.is_some(), "no pins for the matched cell {:?}", mt.cell);
+                let Some(pins) = pins else {
+                    continue;
+                };
+                let mut vars: Vec<usize> = (0..k).collect();
+                vars.sort_by_key(|&i| pins[i]);
+                let mut ins = [Lit::FALSE; 6];
+                let mut packed = 0u32;
+                for (slot, &i) in vars.iter().enumerate() {
+                    let leaf = usize::from(mt.perm[i]);
+                    let neg = mt.in_neg >> i & 1 == 1;
+                    ins[slot] = Lit::new(leaves[leaf], neg);
+                    packed |= (keep[leaf] as u32 | u32::from(neg) << 3) << (4 * slot);
+                }
+                let mut key: Vec<u32> = ins[..k].iter().map(|l| l.raw()).collect();
+                key.sort_unstable();
+                let key = (Some(mt.out_neg), key);
+                if seen.contains(&key) {
+                    continue;
+                }
+                seen.push(key);
+                out.push(Packed {
+                    cell: intern(mt.cell),
+                    ins: packed,
+                    cut: u16::try_from(ci).expect("a node has at most u16::MAX cuts"),
+                    flags: k as u8 | if mt.out_neg { Packed::NEG } else { 0 },
+                });
+            }
+        });
+    }
+}
+
+/// The ways to implement a node from its cuts, in the order of the cuts, added to `out`. One
+/// candidate per distinct way: the same wire, or what `gate` adds for a cut of two or more
+/// leaves (it gets the position of the cut, the positions of the leaves kept, the leaves, the
+/// function over them, the ways seen so far and `out`).
+pub(in crate::map) fn node_candidates(
     cuts: &[Cut],
-    lib: &MatchLib,
-    memo: &mut CutMatcher,
-    intern: &mut impl FnMut(LibCellId) -> u32,
     out: &mut Vec<Packed>,
+    mut gate: impl FnMut(usize, &[usize], &[NodeId], u64, &mut Seen, &mut Vec<Packed>),
 ) {
-    let mut seen: Vec<(Option<bool>, Vec<u32>)> = Vec::new();
+    let mut seen: Seen = Vec::new();
     for (ci, c) in cuts.iter().enumerate() {
         let (keep, tt) = reduce(c);
         let leaves: Vec<NodeId> = keep.iter().map(|&i| c.leaves()[i]).collect();
@@ -393,40 +496,7 @@ fn node_candidates(
                     out.push(alias(ci, Some(keep[0]), flip));
                 }
             }
-            k => {
-                let found = memo.all(tt, k as u8, lib);
-                for mt in found {
-                    // Every matched cell is a combinational cell of `k` variables, each a pin.
-                    let pins = lib.var_pins(mt.cell).filter(|p| p.len() == k);
-                    debug_assert!(pins.is_some(), "no pins for the matched cell {:?}", mt.cell);
-                    let Some(pins) = pins else {
-                        continue;
-                    };
-                    let mut vars: Vec<usize> = (0..k).collect();
-                    vars.sort_by_key(|&i| pins[i]);
-                    let mut ins = [Lit::FALSE; 6];
-                    let mut packed = 0u32;
-                    for (slot, &i) in vars.iter().enumerate() {
-                        let leaf = usize::from(mt.perm[i]);
-                        let neg = mt.in_neg >> i & 1 == 1;
-                        ins[slot] = Lit::new(leaves[leaf], neg);
-                        packed |= (keep[leaf] as u32 | u32::from(neg) << 3) << (4 * slot);
-                    }
-                    let mut key: Vec<u32> = ins[..k].iter().map(|l| l.raw()).collect();
-                    key.sort_unstable();
-                    let key = (Some(mt.out_neg), key);
-                    if seen.contains(&key) {
-                        continue;
-                    }
-                    seen.push(key);
-                    out.push(Packed {
-                        cell: intern(mt.cell),
-                        ins: packed,
-                        cut: u16::try_from(ci).expect("a node has at most u16::MAX cuts"),
-                        flags: k as u8 | if mt.out_neg { Packed::NEG } else { 0 },
-                    });
-                }
-            }
+            _ => gate(ci, &keep, &leaves, tt, &mut seen, out),
         }
     }
 }
