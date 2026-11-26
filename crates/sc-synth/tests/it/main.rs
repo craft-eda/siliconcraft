@@ -50,6 +50,7 @@ mod scan_map;
 mod scope;
 mod seq;
 mod seq_relations;
+mod share_compare;
 mod specialise;
 mod stored;
 mod sweep;

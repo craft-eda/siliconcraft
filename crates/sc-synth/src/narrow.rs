@@ -87,14 +87,14 @@ struct Fact {
 /// The frontend makes one `slice` op per read of a field, so two reads of the same bits are
 /// two values with one key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Key {
-    base: ValueId,
-    low: u32,
-    width: u32,
+pub(crate) struct Key {
+    pub(crate) base: ValueId,
+    pub(crate) low: u32,
+    pub(crate) width: u32,
 }
 
 /// The key of `v`.
-fn key(ir: &WordIr, v: ValueId) -> Key {
+pub(crate) fn key(ir: &WordIr, v: ValueId) -> Key {
     let mut k = Key {
         base: v,
         low: 0,
@@ -116,7 +116,7 @@ fn max_of(w: u32) -> u64 {
 }
 
 /// The value of a constant of at most 64 bits.
-fn const_u64(bits: &Bits) -> Option<u64> {
+pub(crate) fn const_u64(bits: &Bits) -> Option<u64> {
     let words = bits.words();
     if words.iter().skip(2).any(|x| *x != 0) {
         return None;
@@ -181,12 +181,12 @@ impl Users {
     }
 }
 
-fn result(ir: &WordIr, op: OpId) -> ValueId {
+pub(crate) fn result(ir: &WordIr, op: OpId) -> ValueId {
     ValueId::new(ir.op_results(op).start)
 }
 
 /// The constant of `v`, when `v` is the result of a `const` of at most 64 bits.
-fn constant(ir: &WordIr, v: ValueId) -> Option<u64> {
+pub(crate) fn constant(ir: &WordIr, v: ValueId) -> Option<u64> {
     let op = ir.value_op(v);
     (ir.op_kind(op) == OpKind::Const)
         .then(|| const_u64(&ir.const_bits(op)))
@@ -195,7 +195,7 @@ fn constant(ir: &WordIr, v: ValueId) -> Option<u64> {
 
 /// The conjuncts of the one-bit value `v`: the operands of one-bit `and`s, flattened, while
 /// `budget` lasts (one unit per value visited).
-fn conjuncts(ir: &WordIr, v: ValueId, budget: &mut usize, out: &mut Vec<ValueId>) {
+pub(crate) fn conjuncts(ir: &WordIr, v: ValueId, budget: &mut usize, out: &mut Vec<ValueId>) {
     let mut stack = vec![v];
     while let Some(x) = stack.pop() {
         if *budget == 0 {

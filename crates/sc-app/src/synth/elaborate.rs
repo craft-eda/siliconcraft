@@ -11,7 +11,9 @@ use sc_frontend::lower::{BlackBox, LowerOptions, lower_black_boxes};
 use sc_frontend::rtl::{RTL, Rtl};
 use sc_frontend::slang;
 use sc_kernel::Ctx;
-use sc_synth::{NarrowDivisions, TakeControls, WordRefinement, WordSubject, run_pass};
+use sc_synth::{
+    NarrowDivisions, ShareComparators, TakeControls, WordRefinement, WordSubject, run_pass,
+};
 use sc_word::{VerifyOptions, WordKnobs, verify};
 use sc_worker::WorkerEnv;
 use schemars::JsonSchema;
@@ -267,6 +269,27 @@ fn finish(
         "synth.elaborate.narrow.divisions",
         f64::from(narrow.counts.divisions),
     );
+    // The arms of a select that its condition specialises, and the compares that they and the
+    // module repeat, are made once, checked by the runner like the passes before.
+    let mut share = ShareComparators::default();
+    if let Err(e) = run_pass(&mut ctx.env, &mut share, &mut subject, &WordRefinement) {
+        diags.push(e);
+        return Err(fail(ctx, diags, "sharing the comparators"));
+    }
+    for (name, v) in [
+        ("arms", share.counts.arms),
+        ("folds", share.counts.folds),
+        ("over_budget", share.counts.over_budget),
+        ("or_pairs", share.counts.or_pairs),
+        ("shared", share.counts.shared),
+        ("removed", share.counts.removed),
+    ] {
+        ctx.env.events.metric(
+            None,
+            &format!("synth.elaborate.share_compare.{name}"),
+            f64::from(v),
+        );
+    }
     let ir = subject.ir;
     let modules = ir.modules();
     let op_total: usize = modules.iter().map(|m| ir.ops_of(*m).len()).sum();

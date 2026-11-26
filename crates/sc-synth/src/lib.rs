@@ -39,6 +39,7 @@ pub mod progress;
 pub mod regcorr;
 pub mod rewrite;
 pub mod runner;
+pub mod share_compare;
 pub mod shared;
 pub mod specialise;
 pub mod stored;
@@ -99,6 +100,7 @@ pub use regcorr::base::GoldBase;
 pub use regcorr::check::{Copies, Occurrences, Placement, add_copies, occurrences_of};
 pub use regcorr::{ModuleSweep, RegisterCorrespondence, SeqRefinement};
 pub use runner::{Mismatch, Pass, PassReport, Refinement, Subject, run_pass};
+pub use share_compare::{ShareComparators, ShareCounts, share_comparators};
 pub use specialise::{
     EqPremise, Equated, Forced, ModuleConstants, Premise, Propagated, check_propagation,
     propagate_port_constants, propagate_port_constants_in, tops_in,
