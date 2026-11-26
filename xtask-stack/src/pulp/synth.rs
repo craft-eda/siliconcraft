@@ -2313,6 +2313,10 @@ fn lut6_output(ir: &sc_bit::BitIr, top: &str) -> Result<serde_json::Value> {
         .with_context(|| format!("no module `{top}` in the Bit IR"))?;
     let mut out = serde_json::Map::new();
     for (name, mode) in [("size", LutMode::Size), ("depth", LutMode::Depth)] {
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "a measured wall time of the bench"
+        )]
         let t = std::time::Instant::now();
         let cover = lut_cover(ir, m, mode, &LutOpts::default());
         let secs = t.elapsed().as_secs_f64();
