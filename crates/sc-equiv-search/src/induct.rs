@@ -84,7 +84,7 @@ mod sweeplog;
 #[doc(hidden)]
 pub use sweeplog::{
     CONE_CAP, Dump, DumpError, ExhaustedPair, PROBE_HEADER, ProbeRow, SweepCall, SweepEnd,
-    SweepEvent, TSV_HEADER, parse_dump, probe, write_dump,
+    SweepEvent, TSV_HEADER, parse_dump, probe, sides_label, write_dump,
 };
 
 pub use prov::Witness;
