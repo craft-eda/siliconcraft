@@ -1092,8 +1092,8 @@ fn design_points(
 
 /// The grades of our flow from its `--front-at` sweeps of the commit under test `head`: per
 /// design the points of the listed targets from the newest sweep of `head` that has the design.
-/// Sweeps of other commits are never read as the change. A design without a fixed reference
-/// point gets one from those points, written to `bench/corpus/pulp-grade.toml`. Gives the
+/// Sweeps of other commits are never read as the change. A design whose target list has no fixed
+/// reference point in `bench/corpus/pulp-grade.toml` is refused, with the entry to add. Gives the
 /// grades and whether any sweep they come from ran on a dirty tree.
 ///
 /// # Errors
@@ -1162,39 +1162,29 @@ fn grades_from_sweep(
     if found.is_empty() {
         bail!("no sweep of {target} of commit {head}: run `bench corpus pnr --front-at` first");
     }
-    let mut table = read(&root.join(grade::REFERENCES))?;
-    let mut references = grade::References::parse(&table)?;
-    let mut wrote = false;
+    let table = read(&root.join(grade::REFERENCES))?;
+    let references = grade::References::parse(&table)?;
     let mut out = Vec::new();
     let mut dirty = false;
     let commit = head.to_owned();
+    let mut missing: Vec<String> = Vec::new();
     for (design, (pts, d)) in found {
         dirty |= d;
-        let (rp, ra) = if let Some(r) = references.get(&design) {
-            (r.period_ps, r.area_um2)
-        } else {
+        let mut targets: Vec<u64> = pts.iter().map(|p| p.period_ps).collect();
+        targets.sort_unstable();
+        let Some(r) = references.get(&design, &targets) else {
             let (rp, ra) = grade::new_reference(&pts).context("no point")?;
-            let targets: Vec<String> = pts.iter().map(|p| p.period_ps.to_string()).collect();
-            let r = grade::Reference {
-                variant: design.clone(),
-                period_ps: rp,
-                area_um2: ra,
-                source: format!(
-                    "{stamp}, {commit}: 1.1 times the largest target or achieved period and the largest area of the points at {} ps, rounded up",
-                    targets.join(" ")
-                ),
-            };
-            table = grade::add_reference(&table, &r)?;
-            references = grade::References::parse(&table)?;
-            wrote = true;
-            println!(
-                "{design}: new reference point {rp} ps, {ra} um2 written to {}",
-                grade::REFERENCES
-            );
-            (rp, ra)
+            let list: Vec<String> = targets.iter().map(u64::to_string).collect();
+            missing.push(format!(
+                "{design}: {} has no reference point for the targets {}; add\n\n[[reference]]\nvariant = \"{design}\"\ntargets = {targets:?}\nperiod_ps = {rp}\narea_um2 = {ra}\nsource = \"{stamp}, {commit}: 1.1 times the largest target or achieved period and the largest area of the points at {} ps, rounded up\"",
+                grade::REFERENCES,
+                list.join(", "),
+                list.join(" ")
+            ));
+            continue;
         };
         #[allow(clippy::cast_precision_loss, reason = "a period in ps")]
-        let reference = (rp as f64, ra);
+        let reference = (r.period_ps as f64, r.area_um2);
         out.push(grade::FrontGrade::new(
             &design,
             o.kit.id(),
@@ -1203,8 +1193,8 @@ fn grades_from_sweep(
             pts,
         )?);
     }
-    if wrote {
-        std::fs::write(root.join(grade::REFERENCES), table)?;
+    if !missing.is_empty() {
+        bail!("{}", missing.join("\n"));
     }
     Ok((out, dirty))
 }
@@ -2134,7 +2124,16 @@ pub(super) mod tests {
     fn grade_root() -> tempfile::TempDir {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("bench/corpus")).unwrap();
-        std::fs::write(tmp.path().join(grade::REFERENCES), "# test\n").unwrap();
+        // The reference of the list 600, 800 of the design the tests grade.
+        let entry = grade::Reference {
+            variant: "ibex.minimal".into(),
+            targets: vec![600, 800],
+            period_ps: 881,
+            area_um2: 441.0,
+            source: "test".into(),
+        };
+        let table = grade::add_reference("# test\n", &entry).unwrap();
+        std::fs::write(tmp.path().join(grade::REFERENCES), table).unwrap();
         tmp
     }
 
@@ -2150,15 +2149,29 @@ pub(super) mod tests {
             "abc",
             vec![at_row(600, 640.0, 400.0), at_row(800, 790.0, 300.0)],
         );
+        std::fs::write(tmp.path().join(grade::REFERENCES), "# test\n").unwrap();
         let args = GradeArgs::default();
+        // A list without a reference point is refused, and the error holds the entry to add.
+        let e = grade_text(tmp.path(), &o, &args, "abc")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("no reference point for the targets 600, 800"),
+            "{e}"
+        );
+        assert!(e.contains("targets = [600, 800]"), "{e}");
+        let entry = grade::Reference {
+            variant: "ibex.minimal".into(),
+            targets: vec![600, 800],
+            period_ps: 900,
+            area_um2: 450.0,
+            source: "test".into(),
+        };
+        let table = grade::add_reference("# test\n", &entry).unwrap();
+        std::fs::write(tmp.path().join(grade::REFERENCES), &table).unwrap();
         let t = grade_text(tmp.path(), &o, &args, "abc").unwrap();
         assert!(t.contains("ibex.minimal: hypervolume"), "{t}");
         assert!(t.contains("no stored grade to compare with"), "{t}");
-        // The reference point is written once, from this sweep.
-        let table = std::fs::read_to_string(tmp.path().join(grade::REFERENCES)).unwrap();
-        let r = grade::References::parse(&table).unwrap();
-        let r = r.get("ibex.minimal").unwrap().clone();
-        assert!(r.period_ps >= 880 && r.area_um2 >= 440.0, "{r:?}");
         // A faster tight end in a later sweep, compared with the first by its commit.
         write_at_sweep(
             tmp.path(),
@@ -2195,6 +2208,91 @@ pub(super) mod tests {
         let t = grade_text(tmp.path(), &o, &args, "def").unwrap();
         assert!(t.contains(": shrinks"), "{t}");
         assert!(t.contains("verdict: does not land"), "{t}");
+    }
+
+    #[test]
+    fn each_target_list_has_its_own_reference_and_grades_of_two_lists_do_not_compare() {
+        let tmp = grade_root();
+        let mk = |targets: Vec<u64>, period_ps: u64| grade::Reference {
+            variant: "ibex.minimal".into(),
+            targets,
+            period_ps,
+            area_um2: 450.0,
+            source: "test".into(),
+        };
+        // The entry of list A stays; list B has none yet.
+        std::fs::write(tmp.path().join(grade::REFERENCES), "# test\n").unwrap();
+        let table = grade::add_reference("# test\n", &mk(vec![600, 800], 900)).unwrap();
+        std::fs::write(tmp.path().join(grade::REFERENCES), &table).unwrap();
+        write_at_sweep(
+            tmp.path(),
+            "20261101T000000Z",
+            "abc",
+            vec![
+                at_row(600, 640.0, 400.0),
+                at_row(700, 690.0, 350.0),
+                at_row(800, 790.0, 300.0),
+            ],
+        );
+        let mut opts = options(FrontMode::FrontAt);
+        opts.variants = vec!["ibex.minimal".into()];
+        // List B against the entry of list A: refused.
+        opts.front_at = vec![600, 700, 800];
+        let err = grade_text(tmp.path(), &opts, &GradeArgs::default(), "abc")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("no reference point for the targets 600, 700, 800"),
+            "{err}"
+        );
+        // The old entry still grades the old list from the same sweep.
+        opts.front_at = vec![600, 800];
+        let text = grade_text(tmp.path(), &opts, &GradeArgs::default(), "abc").unwrap();
+        assert!(text.contains("reference 900 ps, 450 um2"), "{text}");
+        // With an entry for list B the two grades exist, and they do not compare.
+        let table = grade::add_reference(&table, &mk(vec![600, 700, 800], 950)).unwrap();
+        std::fs::write(tmp.path().join(grade::REFERENCES), &table).unwrap();
+        opts.front_at = vec![600, 700, 800];
+        // The stamp of a grade is the second it was made in.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        grade_text(tmp.path(), &opts, &GradeArgs::default(), "abc").unwrap();
+        // Grades of the two lists do not compare.
+        let on_a = grade::FrontGrade::new(
+            "ibex.minimal",
+            "sky130",
+            "x",
+            (900.0, 450.0),
+            vec![
+                FrontPoint {
+                    period_ps: 600,
+                    achieved_ps: Some(640.0),
+                    area_um2: 400.0,
+                    overflow: None,
+                },
+                FrontPoint {
+                    period_ps: 800,
+                    achieved_ps: Some(790.0),
+                    area_um2: 300.0,
+                    overflow: None,
+                },
+            ],
+        )
+        .unwrap();
+        let on_b = grade::FrontGrade::new(
+            "ibex.minimal",
+            "sky130",
+            "y",
+            (900.0, 450.0),
+            vec![FrontPoint {
+                period_ps: 600,
+                achieved_ps: Some(640.0),
+                area_um2: 400.0,
+                overflow: None,
+            }],
+        )
+        .unwrap();
+        let err = grade::compare(&on_a, &on_b).unwrap_err().to_string();
+        assert!(err.contains("different target lists"), "{err}");
     }
 
     fn failed_row(ps: u64, error: &str) -> Row {

@@ -40,6 +40,8 @@ pub(crate) const REFERENCES: &str = "bench/corpus/pulp-grade.toml";
 #[serde(deny_unknown_fields)]
 pub(crate) struct Reference {
     pub variant: String,
+    /// The target list this reference belongs to, ascending: a list has its own fixed point.
+    pub targets: Vec<u64>,
     pub period_ps: u64,
     pub area_um2: f64,
     /// When and from what it was made.
@@ -65,8 +67,18 @@ impl References {
             toml::from_str(text).with_context(|| format!("parsing {REFERENCES}"))?;
         let mut seen = std::collections::BTreeSet::new();
         for r in &t.reference {
-            if !seen.insert(r.variant.as_str()) {
-                bail!("{REFERENCES}: variant {} is listed twice", r.variant);
+            if r.targets.is_empty() || r.targets.windows(2).any(|w| w[0] >= w[1]) {
+                bail!(
+                    "{REFERENCES}: the targets of {} must be a list in ascending order without repeats",
+                    r.variant
+                );
+            }
+            if !seen.insert((r.variant.as_str(), r.targets.as_slice())) {
+                bail!(
+                    "{REFERENCES}: variant {} is listed twice for the targets {:?}",
+                    r.variant,
+                    r.targets
+                );
             }
             if r.period_ps == 0 || !(r.area_um2.is_finite() && r.area_um2 > 0.0) {
                 bail!(
@@ -84,9 +96,11 @@ impl References {
         Ok(t)
     }
 
-    /// The reference of `variant`.
-    pub(crate) fn get(&self, variant: &str) -> Option<&Reference> {
-        self.reference.iter().find(|r| r.variant == variant)
+    /// The reference of `variant` for the target list `targets` (ascending).
+    pub(crate) fn get(&self, variant: &str, targets: &[u64]) -> Option<&Reference> {
+        self.reference
+            .iter()
+            .find(|r| r.variant == variant && r.targets == targets)
     }
 }
 
@@ -114,26 +128,31 @@ pub(crate) fn new_reference(points: &[FrontPoint]) -> Option<(u64, f64)> {
     ))
 }
 
-/// The text of the table with `r` added at the end.
+/// The text of the table with `r` added at the end. The grader refuses a list without an entry
+/// and prints the text to add; the tests build tables with this.
 ///
 /// # Errors
 /// The variant has an entry already, or the result does not parse.
+#[cfg(test)]
 pub(crate) fn add_reference(text: &str, r: &Reference) -> Result<String> {
     let mut out = text.trim_end().to_owned();
     let _ = write!(
         out,
-        "\n\n[[reference]]\nvariant = \"{}\"\nperiod_ps = {}\narea_um2 = {}\nsource = \"{}\"\n",
-        r.variant, r.period_ps, r.area_um2, r.source
+        "\n\n[[reference]]\nvariant = \"{}\"\ntargets = {:?}\nperiod_ps = {}\narea_um2 = {}\nsource = \"{}\"\n",
+        r.variant, r.targets, r.period_ps, r.area_um2, r.source
     );
     let parsed = References::parse(&out)?;
     if parsed
         .reference
         .iter()
-        .filter(|x| x.variant == r.variant)
+        .filter(|x| x.variant == r.variant && x.targets == r.targets)
         .count()
         != 1
     {
-        bail!("{REFERENCES}: {} has an entry already", r.variant);
+        bail!(
+            "{REFERENCES}: {} has an entry for these targets already",
+            r.variant
+        );
     }
     Ok(out)
 }
@@ -430,7 +449,7 @@ fn front_spots(g: &FrontGrade) -> Vec<Spot> {
 /// Compares the grade of a change with that of the control.
 ///
 /// # Errors
-/// The grades are of different designs or kits or have different reference points (their
+/// The grades are of different designs, kits or target lists or have different reference points (their
 /// hypervolumes would not compare).
 pub(crate) fn compare(control: &FrontGrade, change: &FrontGrade) -> Result<Comparison> {
     if control.design != change.design || control.kit != change.kit {
@@ -440,6 +459,15 @@ pub(crate) fn compare(control: &FrontGrade, change: &FrontGrade) -> Result<Compa
             control.kit,
             change.design,
             change.kit
+        );
+    }
+    let list = |g: &FrontGrade| g.points.iter().map(|p| p.period_ps).collect::<Vec<_>>();
+    if list(control) != list(change) {
+        bail!(
+            "{}: the grades are on different target lists ({:?} and {:?}): the hypervolumes do not compare",
+            control.design,
+            list(control),
+            list(change)
         );
     }
     if control.reference != change.reference {
@@ -814,14 +842,25 @@ mod tests {
         assert_eq!(new_reference(&[]), None);
         let r = Reference {
             variant: "a.b".into(),
+            targets: vec![8000, 9000],
             period_ps: 9900,
             area_um2: 111.0,
             source: "test".into(),
         };
         let t = add_reference("", &r).unwrap();
         let parsed = References::parse(&t).unwrap();
-        assert_eq!(parsed.get("a.b"), Some(&r));
+        assert_eq!(parsed.get("a.b", &[8000, 9000]), Some(&r));
+        assert_eq!(
+            parsed.get("a.b", &[8000, 9500]),
+            None,
+            "another list has no entry"
+        );
         assert!(add_reference(&t, &r).is_err(), "a second entry is refused");
+        let other = Reference {
+            targets: vec![8000, 9500],
+            ..r
+        };
+        add_reference(&t, &other).unwrap();
         // The table of the repository parses.
         let file = std::fs::read_to_string(crate::xtask_dir().join("..").join(REFERENCES)).unwrap();
         References::parse(&file).unwrap();
