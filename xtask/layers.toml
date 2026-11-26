@@ -40,6 +40,7 @@
 "sc-ctree" = 2
 "sc-pins" = 2
 "sc-buffer" = 2
+"sc-size" = 2
 "sc-sat" = 3
 "sc-tiles" = 3
 "sc-check" = 3

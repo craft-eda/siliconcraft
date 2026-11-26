@@ -65,6 +65,20 @@ fn smaller_cells_are_strictly_smaller_nearest_first() {
 }
 
 #[test]
+fn the_group_lists_every_usable_member_by_area() {
+    let libs = libset();
+    let s = Sizes::new(&libs, none);
+    let g = |s: &Sizes, n: &str| names(&libs, s.group(cell(&libs, n)).iter().map(|g| g.1));
+    assert_eq!(g(&s, "INV2"), ["INV1", "INV2"]);
+    assert_eq!(g(&s, "INV1"), ["INV1", "INV2"]);
+    // A cell that is excluded is no member; the group is still the one of its family.
+    let s = Sizes::new(&libs, only("INV2"));
+    assert_eq!(g(&s, "INV2"), ["INV1"]);
+    // A cell in no group has an empty list.
+    assert_eq!(g(&s, "BLK1"), Vec::<String>::new());
+}
+
+#[test]
 fn an_excluded_name_is_no_smaller_target() {
     let libs = libset();
     let s = Sizes::new(&libs, only("BUF1"));

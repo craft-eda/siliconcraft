@@ -1687,6 +1687,11 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_buffer::CODES],
         },
         CrateCodes {
+            krate: "sc-size",
+            about: "The sizing bound model (`SIZ`).",
+            codes: &[sc_size::CODES],
+        },
+        CrateCodes {
             krate: "sc-steiner",
             about: "The Steiner tree builder (`STN`).",
             codes: &[sc_steiner::CODES],

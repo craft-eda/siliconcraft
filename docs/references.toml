@@ -3140,3 +3140,12 @@ title = "Fast splittable pseudorandom number generators"
 venue = "ACM SIGPLAN Notices, OOPSLA 2014"
 year = 2014
 doi = "10.1145/2660193.2660195"
+
+[boyd05]
+authors = ["Stephen P. Boyd", "Seung-Jean Kim", "Dinesh D. Patil", "Mark A. Horowitz"]
+title = "Digital Circuit Optimization via Geometric Programming"
+venue = "Operations Research"
+volume = "53(6)"
+pages = "899-932"
+year = 2005
+doi = "10.1287/opre.1050.0254"

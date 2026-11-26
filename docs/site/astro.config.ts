@@ -218,6 +218,7 @@ export default defineConfig({
                 "design/timing/corners-and-modes",
                 "design/timing/timing-speed",
                 "design/timing/timing-correlation",
+                "design/timing/sizing-bound",
               ],
             },
             {

@@ -104,7 +104,7 @@ pub struct Reading {
     pub secs: f64,
 }
 
-fn load(path: &Path, scratch: &Path, sets: &[String]) -> Result<Ctx, Diagnostic> {
+pub(crate) fn load(path: &Path, scratch: &Path, sets: &[String]) -> Result<Ctx, Diagnostic> {
     let (db, _) = sc_db::checkpoint::read(path, scratch, &crate::sections::section_registry())?;
     let mut ctx = Ctx::new(db);
     let reg = crate::Registry::standard(&crate::BuildId::from_parts("0.0.0", None, false))?;
@@ -118,7 +118,7 @@ fn load(path: &Path, scratch: &Path, sets: &[String]) -> Result<Ctx, Diagnostic>
     Ok(ctx)
 }
 
-fn late_arrival(t: &mut Timer, v: VertexId) -> Result<[f64; 2], Diagnostic> {
+pub(crate) fn late_arrival(t: &mut Timer, v: VertexId) -> Result<[f64; 2], Diagnostic> {
     let mut best = [f64::NAN; 2];
     for i in 0..t.scenarios().len() {
         let sc = Scenario(u16::try_from(i).unwrap_or(u16::MAX));

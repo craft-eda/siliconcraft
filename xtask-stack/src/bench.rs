@@ -697,6 +697,12 @@ pub enum Suite {
         /// critical range. Needs `nix develop .#ref`.
         #[arg(long, value_name = "DIR", conflicts_with_all = ["stages", "power", "simulate", "rtl_trace", "set", "corners", "parasitics", "predict", "designs"])]
         placed: Option<PathBuf>,
+        /// With `--placed`: also print the sizing model of `sc-size` (the fitted Liberty lines
+        /// with continuous sizes, the Steiner trees of the timer) against the timer and the judge
+        /// per stage and per endpoint on the final netlist, and against the timer on the netlist
+        /// of `repair` when the run kept it (`--keep-steps uniquify,remap,repair`).
+        #[arg(long, requires = "placed")]
+        bound: bool,
         /// With `--predict`: the folder of an earlier `--front-at` sweep (`out/corpus/pulp/
         /// <stamp>-sc-frontat-sky130`) whose runs kept `uniquify` and `remap`.
         #[arg(long, requires = "predict", value_name = "DIR")]
@@ -1790,13 +1796,14 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             record,
             predict,
             placed,
+            bound,
             sweep,
             threads,
             print_limits,
             clock_tree,
         } => {
             if let Some(dir) = placed {
-                return crate::timing::placed_run(root, dir);
+                return crate::timing::placed_run(root, dir, *bound);
             }
             if *predict {
                 return crate::timing::predict_run(

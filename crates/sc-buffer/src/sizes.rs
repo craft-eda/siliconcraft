@@ -91,6 +91,19 @@ impl Sizes {
         }
     }
 
+    /// The group of `cell`: every cell that can stand for it and may be used, with its area, in
+    /// (area, ID) order. Empty for a cell that is in no group. The cell itself is in the list
+    /// only when it may be used.
+    #[must_use]
+    pub fn group(&self, cell: LibCellId) -> &[(f64, LibCellId)] {
+        let g = self
+            .group_of
+            .get(cell.raw() as usize)
+            .copied()
+            .unwrap_or(u32::MAX);
+        self.groups.get(g as usize).map_or(&[], Vec::as_slice)
+    }
+
     /// The cells that can stand for `cell` and have a strictly larger area, in (area, ID) order.
     pub fn larger(&self, cell: LibCellId) -> impl Iterator<Item = LibCellId> + '_ {
         let i = cell.raw() as usize;

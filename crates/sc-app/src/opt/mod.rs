@@ -21,6 +21,7 @@ pub use buffer::{repair_design_timer_per_round, run_timer_per_round};
 mod drc_view;
 mod place_changed;
 pub mod predict;
+pub mod size_input;
 #[doc(hidden)]
 pub use place_changed::{ChangedPlaced, place_changed_cells};
 pub(crate) use place_changed::{Moved, place_cells, stats};

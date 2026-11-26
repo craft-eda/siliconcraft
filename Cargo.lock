@@ -4912,6 +4912,7 @@ dependencies = [
  "sc-saif",
  "sc-sat",
  "sc-sdf",
+ "sc-size",
  "sc-spef",
  "sc-steiner",
  "sc-stil",
@@ -5595,6 +5596,18 @@ version = "0.0.0"
 dependencies = [
  "multiversion",
  "sc-kernel",
+]
+
+[[package]]
+name = "sc-size"
+version = "0.0.0"
+dependencies = [
+ "libm",
+ "sc-api",
+ "sc-core",
+ "sc-db",
+ "sc-libbuild",
+ "sc-testdata",
 ]
 
 [[package]]
@@ -8103,6 +8116,7 @@ dependencies = [
  "sc-routefmt",
  "sc-saif",
  "sc-sat",
+ "sc-size",
  "sc-spef",
  "sc-steiner",
  "sc-synth",

@@ -60,6 +60,7 @@ pub mod stages;
 pub(crate) use predict::{
     Mode as PredictMode, SUITE as PREDICT_SUITE, run as predict_run, validate as predict_validate,
 };
+mod bound;
 mod placed;
 pub(crate) use placed::run as placed_run;
 mod predict_match;

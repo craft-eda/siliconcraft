@@ -50,6 +50,7 @@ default-members = [
   "crates/sc-sat",
   "crates/sc-sdf",
   "crates/sc-sim",
+  "crates/sc-size",
   "crates/sc-slang",
   "crates/sc-spef",
   "crates/sc-stil",

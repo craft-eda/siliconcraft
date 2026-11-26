@@ -11,6 +11,10 @@
 //!
 //! The comparison is of one netlist at one point, so a figure of another point of the flow
 //! (a repair step's own end figure) is not comparable with it.
+//!
+//! With `--bound` the sizing model of `sc-size` is then compared with the timer and the judge
+//! (`bound.rs`) on the final netlist, and with the timer on the netlist of `repair` when the run
+//! kept it.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -235,7 +239,7 @@ pub(crate) fn timer_sets(sets_txt: &str) -> Vec<String> {
 ///
 /// # Errors
 /// A file of the run is missing, or a tool fails.
-pub(crate) fn run(root: &Path, dir: &Path) -> Result<()> {
+pub(crate) fn run(root: &Path, dir: &Path, bound: bool) -> Result<()> {
     let dir = std::fs::canonicalize(dir).with_context(|| dir.display().to_string())?;
     let read = |n: &str| {
         std::fs::read_to_string(dir.join(n)).with_context(|| format!("{}/{n}", dir.display()))
@@ -281,6 +285,21 @@ pub(crate) fn run(root: &Path, dir: &Path) -> Result<()> {
     let (_, log) = crate::route_detailed::openroad(&openroad, &work, "judge", &judge_tcl)?;
     let judge = parse_judge(&log)?;
     print!("{}", render(&compare(&ours, &judge)));
+    if bound {
+        let reader = super::bound::reader_sets(&read("sets.txt")?, sets.clone());
+        let scratch = work.join("bound-scratch");
+        super::bound::report("front_grt", &ckpt, &scratch, &reader, Some(&judge))?;
+        let repair = std::fs::read_dir(&dir)?
+            .filter_map(Result::ok)
+            .map(|e| e.path().join("run-repair/checkpoints/repair.sckpt"))
+            .find(|p| p.is_file());
+        match repair {
+            Some(r) => super::bound::report("repair", &r, &scratch, &reader, None)?,
+            None => println!(
+                "no repair checkpoint: run `bench corpus pnr --front-at` with `--keep-steps uniquify,remap,repair` to bound that netlist too"
+            ),
+        }
+    }
     Ok(())
 }
 

@@ -241,6 +241,23 @@ impl Timer {
         (p != crate::graph::NO_PIN && p.0 < nl.pin_base()).then(|| PinId::new(p.0))
     }
 
+    /// The library cell and the pin of the master of vertex `v`; `None` for a port or a spare
+    /// slot.
+    #[must_use]
+    pub fn vertex_cell_pin(&self, v: VertexId) -> Option<(LibCellId, u16)> {
+        let i = self.info.get(v.0 as usize)?;
+        i.cell.map(|c| (c, i.pin))
+    }
+
+    /// The late load in fF that the output ports on net `n` put on it (0 for none).
+    #[must_use]
+    pub fn net_port_load_ff(&self, n: u32) -> f64 {
+        self.sv[self.cur]
+            .loads
+            .get(n as usize)
+            .map_or(0.0, |l| l.port[El::Late.idx()])
+    }
+
     /// A key of vertex `v` that survives a renumbering of the graph: the number of its source
     /// pin (a pin of the netlist, or `0x8000_0000` plus the port, whatever the number of pins); `None` for a spare
     /// slot. Equal keys are the same pin or port.
