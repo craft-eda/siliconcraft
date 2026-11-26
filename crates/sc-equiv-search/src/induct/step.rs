@@ -4026,9 +4026,14 @@ mod tests {
     #[test]
     fn the_region_of_a_call_is_the_common_scope_of_the_latches_both_cones_read() {
         // Gold latches 0 and 1 are in `top.a`, gold 2 in `top.b`, impl 3 in `top.c`.
-        let names: Vec<String> = ["top.a.r0_reg", "top.a.r1_reg[3]", "top.b.r2_reg", "top.c.r3_reg"]
-            .map(String::from)
-            .to_vec();
+        let names: Vec<String> = [
+            "top.a.r0_reg",
+            "top.a.r1_reg[3]",
+            "top.b.r2_reg",
+            "top.c.r3_reg",
+        ]
+        .map(String::from)
+        .to_vec();
         let sides = [1u8, 1, 1, 2];
         let mut g = Graph::new();
         let l: Vec<G> = (0..4).map(|i| g.leaf(Leaf::Latch(i))).collect();

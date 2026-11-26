@@ -157,7 +157,8 @@ impl ScopeTable {
             let at = if name.is_empty() {
                 NO_SCOPE
             } else {
-                let path = HierPath::parse(Form::Sdc('.'), name).unwrap_or_else(|_| HierPath::root());
+                let path =
+                    HierPath::parse(Form::Sdc('.'), name).unwrap_or_else(|_| HierPath::root());
                 let segs: Vec<&str> = path.segments().collect();
                 let mut at = 0u32;
                 for s in segs.iter().take(segs.len().saturating_sub(1)) {
