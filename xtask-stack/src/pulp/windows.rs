@@ -90,6 +90,10 @@ fn stage(ir: &BitIr, m: sc_bit::BModuleId, run: &WindowsRun) -> Result<Value> {
         conflicts: run.conflicts,
         ..ExactOpts::default()
     };
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "a measured wall time of the bench"
+    )]
     let t = std::time::Instant::now();
     let report =
         analyse(ir, m, &o, &ex, &Job::new(None)).map_err(|d| anyhow::anyhow!("{}", d.message))?;
@@ -97,7 +101,12 @@ fn stage(ir: &BitIr, m: sc_bit::BModuleId, run: &WindowsRun) -> Result<Value> {
     let logic = ir
         .nodes_of(m)
         .into_iter()
-        .filter(|&n| matches!(ir.node_kind(n), sc_bit::NodeKind::And | sc_bit::NodeKind::Xor))
+        .filter(|&n| {
+            matches!(
+                ir.node_kind(n),
+                sc_bit::NodeKind::And | sc_bit::NodeKind::Xor
+            )
+        })
         .count();
     Ok(distribution(&report, logic, seconds))
 }
@@ -166,7 +175,18 @@ pub(crate) fn report(rows: &[(String, Value)]) -> String {
     let _ = writeln!(
         s,
         "{:<22} {:<4} {:>3} {:>6} {:>6} {:>6} {:>6} {:>6} {:>7} {:>8} {:>10} {:>5}",
-        "design", "at", "k", "rows", "gap0", "gap1", "gap2+", "undec", "nodes", "roots>0", "est.recov", "open"
+        "design",
+        "at",
+        "k",
+        "rows",
+        "gap0",
+        "gap1",
+        "gap2+",
+        "undec",
+        "nodes",
+        "roots>0",
+        "est.recov",
+        "open"
     );
     for (id, w) in rows {
         for st in ["opt", "map"] {

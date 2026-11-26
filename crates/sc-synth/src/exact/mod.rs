@@ -287,11 +287,22 @@ pub fn has_circuit(
     let flip = tt & 1 == 1;
     let norm = if flip { !tt & row_mask(n) } else { tt };
     let mut enc = encode::Encoding::new(n, gates, norm, opts.breaks);
-    match enc.solver.solve(&[], Budget::conflicts(opts.conflicts), job)? {
+    match enc
+        .solver
+        .solve(&[], Budget::conflicts(opts.conflicts), job)?
+    {
         SatResult::Sat(model) => {
             let xag = enc.decode(&model, flip);
-            assert_eq!(xag.eval(), tt, "the circuit of the model computes the table");
-            assert_eq!(xag.gates.len(), gates as usize, "the circuit has `gates` gates");
+            assert_eq!(
+                xag.eval(),
+                tt,
+                "the circuit of the model computes the table"
+            );
+            assert_eq!(
+                xag.gates.len(),
+                gates as usize,
+                "the circuit has `gates` gates"
+            );
             Ok(Verdict::Sat(xag))
         }
         SatResult::Unsat(_) => Ok(Verdict::Unsat),

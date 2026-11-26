@@ -82,7 +82,11 @@ fn xor2_costs_one_and_xor3_costs_two() {
 #[test]
 fn all_three_input_functions_have_the_brute_force_optimum() {
     let cost = brute(3, 6);
-    assert_eq!(cost.len(), 128, "every normal function of 3 inputs is reached");
+    assert_eq!(
+        cost.len(),
+        128,
+        "every normal function of 3 inputs is reached"
+    );
     for tt in 0..256u64 {
         let m = row_mask(3);
         let norm = if tt & 1 == 1 { !tt & m } else { tt };
@@ -383,5 +387,8 @@ fn the_breaks_give_the_optima_of_the_plain_encoding_on_every_four_input_class() 
             (None, None) => {}
         }
     }
-    assert!(compared >= 200, "only {compared} classes were decided by both");
+    assert!(
+        compared >= 200,
+        "only {compared} classes were decided by both"
+    );
 }

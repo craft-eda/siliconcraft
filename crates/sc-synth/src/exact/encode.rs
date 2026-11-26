@@ -32,10 +32,13 @@
 
 use sc_sat::{BatSolver, Lit, Model, SatSolver, Var};
 
-use super::{Gate, GateKind, Xag, XLit, XOut, input_table};
+use super::{Gate, GateKind, XLit, XOut, Xag, input_table};
 
 /// The symmetry-break families in force.
-#[allow(clippy::struct_excessive_bools, reason = "one flag per family, read by name")]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one flag per family, read by name"
+)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Breaks {
     /// Every input is a fanin of some step.

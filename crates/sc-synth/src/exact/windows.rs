@@ -230,7 +230,10 @@ pub fn analyse(
     let mut rows = Vec::new();
     for per_root in &wins {
         for k in o.min_leaves..=o.max_leaves {
-            let of_k: Vec<&Window> = per_root.iter().filter(|w| w.leaves.len() == usize::from(k)).collect();
+            let of_k: Vec<&Window> = per_root
+                .iter()
+                .filter(|w| w.leaves.len() == usize::from(k))
+                .collect();
             if of_k.is_empty() {
                 continue;
             }
