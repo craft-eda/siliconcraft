@@ -81,8 +81,8 @@ use sc_equiv_aig::{Aig, Init, Lit, RailMap};
 use sc_sat::{BatSolver, Lit as SLit, Model, SatResult, SatSolver};
 
 use super::{
-    Induction, Item, Lanes, PHASE_ROW_CALLS, PhaseProgress, Rel, RoundLog, Run, SWEEP_ROW_CALLS,
-    StepCheck,
+    Induction, Item, Lanes, PHASE_ROW_CALLS, Parents, PhaseProgress, Rel, RoundLog, Run,
+    SWEEP_ROW_CALLS, StepCheck, Witness,
 };
 use crate::SearchStop;
 
@@ -2153,6 +2153,8 @@ pub(super) fn run_round(
     // The items of the group whose step call ran out: item, solver literal, the calls made
     // before the end of that call.
     let mut retry: Vec<(usize, SLit, u64)> = Vec::new();
+    // The items live at the start of the round: the hypotheses every model satisfies.
+    let h_r: Vec<bool> = alive.to_vec();
     let refute = Refute {
         aig,
         lanes,
@@ -2161,6 +2163,7 @@ pub(super) fn run_round(
         input_g: &input_g,
         next_input_g: &next_input_g,
         round,
+        h_r: &h_r,
     };
     let mut grp = Group::start(run, log);
     let mut small = Small::default();
@@ -2234,6 +2237,7 @@ pub(super) fn run_round(
                 log.dropped += 1;
                 alive[i] = false;
                 out.exhausted_now.push(i);
+                out.prov.set(i, Witness::Exhausted, Parents::none(), None);
             }
         }
         if (log.calls - grp.calls0).is_multiple_of(PHASE_ROW_CALLS) {
@@ -2576,6 +2580,8 @@ struct Refute<'r, 'a> {
     /// The frame-1 inputs in the swept model.
     next_input_g: &'r [G],
     round: u64,
+    /// The items live at the start of the round.
+    h_r: &'r [bool],
 }
 
 impl Refute<'_, '_> {
@@ -2596,37 +2602,45 @@ impl Refute<'_, '_> {
         out.drops.by_model += 1;
         log.dropped += 1;
         // Only the step from a free state is a CTI; the reset step is a reachable one.
-        let rec = if matches!(self.mode, Mode::Step) {
-            self.lanes.rec
-        } else {
-            None
-        };
+        let step = matches!(self.mode, Mode::Step);
+        let rec = if step { self.lanes.rec } else { None };
         let wanted = rec.is_some_and(|r| r.borrow().wants(i));
-        if self.lanes.on || wanted || rec.is_some() {
+        if !step {
+            out.prov.set(i, Witness::Reset, Parents::none(), None);
+        }
+        // The state is read for the provenance of a step call too.
+        if self.lanes.on || wanted || rec.is_some() || step {
             let state: Vec<bool> = self.latch_g.iter().map(|&l| hy.point(t, l)).collect();
             let ins: Vec<bool> = self.input_g.iter().map(|&l| hy.point(t, l)).collect();
+            let mut stored = None;
             if let Some(r) = rec {
                 if wanted {
                     r.borrow_mut().record(self.aig, i, &state, &ins);
                 }
                 // The state dropped item `i`: a later loop replays it.
                 let ins1: Vec<bool> = self.next_input_g.iter().map(|&l| hy.point(t, l)).collect();
-                r.borrow_mut().store.push(&state, &ins, &ins1);
+                stored = r.borrow_mut().store.push(&state, &ins, &ins1);
             }
-            if self.lanes.on {
-                let d = super::lanes_drop(
-                    self.lanes.sim,
-                    self.lanes.aig,
-                    self.lanes.items,
-                    alive,
-                    &state,
-                    &ins,
-                    self.round,
-                    rec,
-                );
-                out.drops.by_lanes += d;
-                log.dropped += d;
-            }
+            let model = [i];
+            let d = super::lanes_drop(
+                self.lanes.sim,
+                self.lanes.aig,
+                self.lanes.items,
+                alive,
+                &state,
+                &ins,
+                self.round,
+                rec,
+                &mut out.prov,
+                &super::Event {
+                    model: if step { &model[..] } else { &[] },
+                    h_r: self.h_r,
+                    store: stored,
+                    lanes: self.lanes.on,
+                },
+            );
+            out.drops.by_lanes += d;
+            log.dropped += d;
         }
     }
 }
@@ -2680,6 +2694,7 @@ fn retry_group(
                 log.dropped += 1;
                 alive[i] = false;
                 out.exhausted_now.push(i);
+                out.prov.set(i, Witness::Exhausted, Parents::none(), None);
             }
         }
     }
@@ -2726,6 +2741,7 @@ mod tests {
             input_g: &[],
             next_input_g: &[],
             round: 1,
+            h_r: &[true],
         };
         let mut alive = vec![true];
         let mut log = RoundLog {
@@ -2741,6 +2757,9 @@ mod tests {
             log: Vec::new(),
             work: 0,
             dropped: Vec::new(),
+            roots: Vec::new(),
+            root_x: Vec::new(),
+            prov: super::super::Prov::default(),
             raw_drops: Vec::new(),
             exhausted_now: Vec::new(),
         };

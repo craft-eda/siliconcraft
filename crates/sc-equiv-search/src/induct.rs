@@ -77,7 +77,13 @@ use crate::cover::{self, CoverParams, CoverReport, Cube, Cut};
 use crate::sat::Cnf;
 use crate::{SearchBudget, SearchStop};
 
+mod prov;
+mod rootx;
 mod step;
+
+pub use prov::Witness;
+use prov::{Fold, Parents, Prov};
+pub use rootx::RootX;
 
 /// The result of [`induct`].
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -102,6 +108,14 @@ pub struct Induction {
     /// Every item the loop dropped, in the order of the drops: the round, the cause and the
     /// item. One entry per item at most, so its size is bounded by the items of the loop.
     pub dropped: Vec<Dropped>,
+    /// The roots of the drops (see `induct/prov.rs`), by item id, with the number of dropped
+    /// items that descend from each. Filled with `dropped`.
+    pub roots: Vec<RootRow>,
+    /// The x evidence of the roots that have a stored witness state ([`RootX`]); only for the
+    /// loops that report their drops.
+    pub root_x: Vec<RootX>,
+    /// The provenance of the drops while the loop runs.
+    prov: Prov,
     /// The drops as item indices while the loop runs; [`finish_drops`] turns them into
     /// `dropped`.
     raw_drops: Vec<(u32, DropCause, usize)>,
@@ -160,6 +174,38 @@ pub struct Dropped {
     pub cause: DropCause,
     /// What was dropped.
     pub item: DropItem,
+    /// The index of the item in the item set of its loop.
+    pub id: u32,
+    /// What the witness of the drop is.
+    pub witness: Witness,
+    /// The latest dropped parent: the item of the loop, dropped before, that the witness
+    /// violates (see `induct/prov.rs`).
+    pub parent: Option<u32>,
+    /// The number of parents. 0 with a valid witness is a root.
+    pub parents: u32,
+    /// The index of the witness state in the store of counterexample states, if it is there.
+    pub store: Option<u32>,
+    /// The lowest item id among the roots this drop descends from.
+    pub root: Option<u32>,
+    /// The number of roots this drop descends from.
+    pub roots: u32,
+}
+
+impl Dropped {
+    /// The drop without its provenance: round, cause and item.
+    #[must_use]
+    pub fn key(&self) -> (u32, DropCause, DropItem) {
+        (self.round, self.cause, self.item)
+    }
+}
+
+/// A root of [`Induction::dropped`] and the number of drops that descend from it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct RootRow {
+    /// The drop of the root.
+    pub dropped: Dropped,
+    /// The dropped items with this root, not counting the root.
+    pub descendants: u32,
 }
 
 /// The items a search dropped, by what refuted them.
@@ -197,12 +243,22 @@ fn note_drops(out: &mut Induction, before: &[bool], alive: &[bool], round: u32, 
 fn finish_drops(out: &mut Induction, aig: &Aig, cands: &[Candidate]) {
     let map = DropMap::new(aig, cands);
     for (round, cause, i) in std::mem::take(&mut out.raw_drops) {
-        out.dropped.push(Dropped {
-            round,
-            cause,
-            item: map.item(i),
-        });
+        let d = map.dropped(&out.prov, round, cause, i);
+        out.dropped.push(d);
     }
+    let by_id: std::collections::HashMap<u32, Dropped> =
+        out.dropped.iter().map(|d| (d.id, *d)).collect();
+    out.roots = out
+        .prov
+        .descendants()
+        .into_iter()
+        .filter_map(|(id, descendants)| {
+            by_id.get(&id).map(|&dropped| RootRow {
+                dropped,
+                descendants,
+            })
+        })
+        .collect();
 }
 
 /// The item list of a loop as [`DropItem`]s: the reset markers, the bads, then the candidates.
@@ -225,6 +281,25 @@ impl DropMap {
             bads: aig.bads().len(),
             cands: cands.to_vec(),
             seen: 0,
+        }
+    }
+
+    /// The entry of the drop of item `i`; an item without provenance (every drop site records
+    /// one) reads as [`Witness::Missing`] and fails a debug build.
+    fn dropped(&self, prov: &Prov, round: u32, cause: DropCause, i: usize) -> Dropped {
+        let r = prov.read(i);
+        debug_assert!(r.is_some(), "item {i} was dropped without provenance");
+        Dropped {
+            round,
+            cause,
+            item: self.item(i),
+            id: u32::try_from(i).unwrap_or(u32::MAX),
+            witness: r.as_ref().map_or(Witness::Missing, |r| r.witness),
+            parent: r.as_ref().and_then(|r| r.parent),
+            parents: r.as_ref().map_or(0, |r| r.parents),
+            store: r.as_ref().and_then(|r| r.store),
+            root: r.as_ref().and_then(|r| r.root),
+            roots: r.as_ref().map_or(0, |r| r.roots),
         }
     }
 
@@ -777,7 +852,14 @@ impl<'p> Run<'p> {
     /// Reports the drops not yet reported (`raw` is the list of the loop so far) and then the
     /// round that ended with `log` to the sink, if there is one. The memory is that of the
     /// loop's own drop list; nothing is buffered here.
-    fn end_round(&self, round: u32, log: &RoundLog, cut: bool, raw: &[(u32, DropCause, usize)]) {
+    fn end_round(
+        &self,
+        round: u32,
+        log: &RoundLog,
+        cut: bool,
+        raw: &[(u32, DropCause, usize)],
+        prov: &Prov,
+    ) {
         let Some((p, loop_no)) = &self.progress else {
             return;
         };
@@ -785,11 +867,7 @@ impl<'p> Run<'p> {
             for &(r, cause, i) in &raw[map.seen.min(raw.len())..] {
                 (p.sink)(&Row::Drop(DropProgress {
                     loop_no: *loop_no,
-                    dropped: Dropped {
-                        round: r,
-                        cause,
-                        item: map.item(i),
-                    },
+                    dropped: map.dropped(prov, r, cause, i),
                 }));
             }
             map.seen = raw.len();
@@ -1019,6 +1097,9 @@ fn staged_loops(
         log,
         work,
         dropped: Vec::new(),
+        roots: Vec::new(),
+        root_x: Vec::new(),
+        prov: Prov::default(),
         raw_drops: Vec::new(),
         exhausted_now: Vec::new(),
     };
@@ -1349,20 +1430,20 @@ impl CtiStore {
     }
 
     /// Keeps the state (`state`, then the inputs of frame 0 and of frame 1) unless the store
-    /// is full.
-    fn push(&mut self, state: &[bool], inputs: &[bool], next_inputs: &[bool]) {
+    /// is full. Returns its index, `None` when it was not kept.
+    fn push(&mut self, state: &[bool], inputs: &[bool], next_inputs: &[bool]) -> Option<u32> {
         let width = state.len() + inputs.len() + next_inputs.len();
         if self.count == 0 {
             self.width = width;
         }
         if width != self.width {
-            return;
+            return None;
         }
         let bytes = (self.count + 1)
             .saturating_mul(self.words())
             .saturating_mul(8);
         if self.cap_bytes.is_some_and(|c| bytes > c) {
-            return;
+            return None;
         }
         let at = self.bits.len();
         self.bits.resize(at + self.words(), 0);
@@ -1372,6 +1453,7 @@ impl CtiStore {
             }
         }
         self.count += 1;
+        u32::try_from(self.count - 1).ok()
     }
 
     fn bit(&self, state: usize, k: usize) -> bool {
@@ -1695,6 +1777,9 @@ fn induct_run_on(
         log: Vec::new(),
         work: 0,
         dropped: Vec::new(),
+        roots: Vec::new(),
+        root_x: Vec::new(),
+        prov: Prov::default(),
         raw_drops: Vec::new(),
         exhausted_now: Vec::new(),
     };
@@ -1708,6 +1793,19 @@ fn induct_run_on(
         Err(stop) => out.stopped = Some(stop),
     }
     finish_drops(&mut out, aig, candidates);
+    if progress.is_some_and(|p| p.drops)
+        && let Some(r) = rec
+    {
+        let its = items(aig, rails, first, candidates);
+        out.root_x = rootx::root_x(
+            sim.get(aig),
+            aig,
+            rails,
+            &its,
+            &out.roots,
+            &r.borrow().store,
+        );
+    }
     out.work = run.work();
     out
 }
@@ -1739,6 +1837,7 @@ fn fixed_point(
     }
     let n = items.len();
     let mut alive = vec![true; n];
+    out.prov = Prov::new(n);
     // The kernel model of the lanes and of the replay: made once for the whole fixed point.
     let sim = LaneSim::new(run.sim.clone());
 
@@ -1782,11 +1881,14 @@ fn fixed_point(
             Ok(SatResult::Unsat(_)) => {}
             Ok(r @ (SatResult::Sat(_) | SatResult::Exhausted)) => {
                 alive[i] = false;
-                if matches!(r, SatResult::Sat(_)) {
+                let w = if matches!(r, SatResult::Sat(_)) {
                     base_sat += 1;
+                    Witness::Base
                 } else {
                     base_out += 1;
-                }
+                    Witness::BaseExhausted
+                };
+                out.prov.set(i, w, Parents::none(), None);
                 out.raw_drops.push((0, DropCause::Base, i));
             }
         }
@@ -1870,7 +1972,7 @@ fn fixed_point(
                 match res {
                     Ok(SatResult::Sat(model)) => {
                         log.sat = 1;
-                        let d = lanes.refute(&model, next, &mut alive, round, out);
+                        let d = lanes.refute(&model, next, &mut alive, &before, round, out);
                         assert!(
                             d > 0,
                             "the model satisfies some w, which implies a violated live item"
@@ -1898,13 +2000,15 @@ fn fixed_point(
                         Ok(SatResult::Unsat(_)) => {}
                         Ok(SatResult::Sat(model)) => {
                             log.sat += 1;
-                            log.dropped += lanes.refute(&model, next, &mut alive, round, out);
+                            log.dropped +=
+                                lanes.refute(&model, next, &mut alive, &before, round, out);
                         }
                         Ok(SatResult::Exhausted) => {
                             log.exhausted += 1;
                             log.dropped += 1;
                             alive[i] = false;
                             out.exhausted_now.push(i);
+                            out.prov.set(i, Witness::Exhausted, Parents::none(), None);
                         }
                         Err(e) => {
                             result = Err(e);
@@ -1921,7 +2025,7 @@ fn fixed_point(
         // A round cut short by the budget is logged too, so the stats show where it stopped.
         out.log.push(log);
         note_drops(out, &before, &alive, out.rounds, DropCause::Cti);
-        run.end_round(out.rounds, &log, result.is_err(), &out.raw_drops);
+        run.end_round(out.rounds, &log, result.is_err(), &out.raw_drops, &out.prov);
         result?;
         if log.dropped == 0 {
             break;
@@ -1976,7 +2080,15 @@ fn reduced_rounds(
         // before the calls of the round: a drop of the loop may have made one valid.
         if let Some(r) = rec {
             let work0 = run.work();
-            let (d, stop) = replay(run, lanes.sim, cx.aig, cx.items, alive, &r.borrow().store);
+            let (d, stop) = replay(
+                run,
+                lanes.sim,
+                cx.aig,
+                cx.items,
+                alive,
+                &r.borrow().store,
+                &mut out.prov,
+            );
             log.replayed = d;
             log.replay_work = run.work().saturating_sub(work0);
             out.drops.replayed += d;
@@ -2017,7 +2129,7 @@ fn reduced_rounds(
         log.ms = u64::try_from(run.start.elapsed().saturating_sub(started).as_millis())
             .unwrap_or(u64::MAX);
         out.log.push(log);
-        run.end_round(out.rounds, &log, result.is_err(), &out.raw_drops);
+        run.end_round(out.rounds, &log, result.is_err(), &out.raw_drops, &out.prov);
         result?;
         // A probe ends at the first round that gave it a CTI, unless the clauses of its CTIs
         // add nothing: then it goes on as the loop that would repeat it.
@@ -2160,35 +2272,57 @@ struct Lanes<'a> {
 
 impl Lanes<'_> {
     /// Drops every live item that `model` violates at frame 1, and every live item that the
-    /// lanes around it refute (`lanes_drop`). Returns the number dropped.
+    /// lanes around it refute (`lanes_drop`). `h_r` are the items live at the start of the
+    /// round, the hypotheses of the calls. Returns the number dropped.
     fn refute(
         &self,
         model: &Model,
         next: &[Option<Enc>],
         alive: &mut [bool],
+        h_r: &[bool],
         round: u64,
         out: &mut Induction,
     ) -> u64 {
-        let mut by_model = 0u64;
-        for (live, enc) in alive.iter_mut().zip(next) {
+        let mut by_model = Vec::new();
+        for (k, (live, enc)) in alive.iter_mut().zip(next).enumerate() {
             if *live && enc.as_ref().is_some_and(|e| e.violated(model)) {
                 *live = false;
-                by_model += 1;
+                by_model.push(k);
             }
         }
-        out.drops.by_model += by_model;
+        out.drops.by_model += by_model.len() as u64;
         let state: Vec<bool> = self.latch0.iter().map(|&l| model.lit_value(l)).collect();
         let frame0_in: Vec<bool> = self.input0.iter().map(|&l| model.lit_value(l)).collect();
-        let by_lanes = if self.on {
-            lanes_drop(
-                self.sim, self.aig, self.items, alive, &state, &frame0_in, round, None,
-            )
-        } else {
-            0
-        };
+        let by_lanes = lanes_drop(
+            self.sim,
+            self.aig,
+            self.items,
+            alive,
+            &state,
+            &frame0_in,
+            round,
+            None,
+            &mut out.prov,
+            &Event {
+                model: &by_model,
+                h_r,
+                store: None,
+                lanes: self.on,
+            },
+        );
         out.drops.by_lanes += by_lanes;
-        by_model + by_lanes
+        by_model.len() as u64 + by_lanes
     }
+}
+
+/// One drop event for [`lanes_drop`]: the items a solver model dropped (already dead in
+/// `alive`), the items live at the start of the round that the model must satisfy, where the
+/// model state is stored, and whether the lanes drop items.
+pub(super) struct Event<'a> {
+    pub model: &'a [usize],
+    pub h_r: &'a [bool],
+    pub store: Option<u32>,
+    pub lanes: bool,
 }
 
 /// The simulation of the lanes and of the replay on the kernel: the model of the AIG, made when
@@ -2241,6 +2375,33 @@ fn two_frames<S, R>(
     Some(at_frame1(mid, &|l| model.word(values, l, 0)))
 }
 
+/// [`two_frames`] where `at_frame0` answers its value and whether frame 1 is needed: when it is
+/// not, the state is not stepped again. Returns the value of `at_frame0` and the result of
+/// `at_frame1`, if it ran. `O(size)` for frame 0, and again for frame 1 when it ran.
+fn two_frames_if<S, R>(
+    model: &SimModel,
+    values: &mut Values,
+    inputs0: &[u64],
+    state: &[u64],
+    inputs1: &[u64],
+    at_frame0: impl FnOnce(&dyn Fn(Lit) -> u64) -> (S, bool),
+    at_frame1: impl FnOnce(&S, &dyn Fn(Lit) -> u64) -> R,
+) -> (S, Option<R>) {
+    let mut st = state.to_vec();
+    model.seq().step(values, &mut st, |i, row| {
+        row[0] = inputs0.get(i).copied().unwrap_or(0);
+    });
+    let (mid, go) = at_frame0(&|l| model.word(values, l, 0));
+    if !go {
+        return (mid, None);
+    }
+    model.seq().step(values, &mut st, |i, row| {
+        row[0] = inputs1.get(i).copied().unwrap_or(0);
+    });
+    let r = at_frame1(&mid, &|l| model.word(values, l, 0));
+    (mid, Some(r))
+}
+
 /// The lanes in which `item` holds, with `w` the word of a literal.
 fn holds(item: &Item, w: &dyn Fn(Lit) -> u64) -> u64 {
     let excused = item.excuse.iter().fold(0, |acc, &e| acc | w(e));
@@ -2256,12 +2417,19 @@ fn holds(item: &Item, w: &dyn Fn(Lit) -> u64) -> u64 {
 /// model's state and inputs, the other lanes take random inputs and, in half of them, a few
 /// latches flipped. A lane counts only if every live item holds in it at frame 0, which makes
 /// its successor a counterexample to induction like the model's; every live item that a
-/// successor (frame 1, random inputs) violates is dropped. This is the rule of the solver round
-/// applied to more states, so the fixed point does not change; it only takes fewer rounds.
-/// Returns the number dropped. Two passes over the AIG and two over the items.
+/// successor (frame 1, random inputs) violates is dropped (when `ev.lanes`). This is the rule of
+/// the solver round applied to more states, so the fixed point does not change; it only takes
+/// fewer rounds. Returns the number dropped. Two passes over the AIG and two over the items.
+///
+/// Provenance (`induct/prov.rs`): the items of `ev.model` get the model state as witness, checked
+/// against `ev.h_r`; the lane drops get the lane chosen by `Fold::choose`. The dead set of both
+/// is `!alive` as the call finds it, so the items the model dropped count and the lane drops of
+/// the call do not.
 #[allow(
     clippy::too_many_arguments,
-    reason = "the kernel model, the AIG, the items and the frame-0 state of one counterexample"
+    clippy::too_many_lines,
+    reason = "the kernel model, the AIG, the items and the frame-0 state of one counterexample; \
+              the simulation, the model's provenance and the lane drops share their tables"
 )]
 fn lanes_drop(
     sim: &LaneSim,
@@ -2272,6 +2440,8 @@ fn lanes_drop(
     inputs: &[bool],
     round: u64,
     rec: Option<&RefCell<Recorder>>,
+    prov: &mut Prov,
+    ev: &Event<'_>,
 ) -> u64 {
     let ni = u32::try_from(inputs.len()).unwrap_or(u32::MAX);
     let nl = u32::try_from(state.len()).unwrap_or(u32::MAX);
@@ -2301,39 +2471,58 @@ fn lanes_drop(
         ),
     };
     let alive_now: &[bool] = alive;
-    // The valid lanes are read at frame 0, before the state is stepped.
-    let both = two_frames(
+    // The valid lanes are read at frame 0, before the state is stepped. Frame 1 is simulated
+    // only when the lanes drop items and some lane is valid: the provenance needs frame 0 only.
+    let (fold, fails_by_item) = two_frames_if(
         model,
         values,
         &in0,
         &st0,
         &in1,
         |w0| {
-            let valid = items
-                .iter()
-                .zip(alive_now)
-                .filter(|&(_, &live)| live)
-                .fold(!0u64, |v, (item, _)| v & holds(item, w0));
-            (valid != 0).then_some(valid)
+            let h_r = (!ev.model.is_empty()).then_some(ev.h_r);
+            let fold = Fold::new(items, alive_now, h_r, !0u64, w0);
+            let go = ev.lanes && fold.valid != 0;
+            (fold, go)
         },
-        |valid, w1| {
-            let fails: Vec<u64> = items
+        |fold, w1| -> Vec<u64> {
+            items
                 .iter()
                 .zip(alive_now)
-                .map(|(item, &live)| if live { !holds(item, w1) & valid } else { 0 })
-                .collect();
-            fails
+                .map(|(item, &live)| {
+                    if live {
+                        !holds(item, w1) & fold.valid
+                    } else {
+                        0
+                    }
+                })
+                .collect()
         },
     );
     drop(guard);
-    let Some(fails_by_item) = both else {
+    // The model items: its state is lane 0 at frame 0.
+    if !ev.model.is_empty() {
+        let (w, p) = if fold.hr_ok & 1 == 1 {
+            (Witness::Model, fold.parents(prov, 0))
+        } else {
+            (Witness::ModelInvalid, Parents::none())
+        };
+        for &k in ev.model {
+            prov.set(k, w, p.clone(), ev.store);
+        }
+    }
+    let Some(fails_by_item) = fails_by_item else {
         return 0;
     };
     let mut dropped = 0;
-    // The lanes that dropped an item. Lane 0 has the model's state and frame-0 inputs but
-    // random frame-1 inputs; the caller stores the model's own state with its own frame-1
-    // inputs, and lane 0 is stored here like the others, with the random ones.
+    // The lanes that dropped an item: the lowest failing lane of each item, as the search has
+    // always chosen it; the provenance picks its own witness lane (`Fold::choose`) and never
+    // changes what is recorded, stored or dropped. Lane 0 has the model's state and frame-0
+    // inputs but random frame-1 inputs; the caller stores the model's own state with its own
+    // frame-1 inputs, and lane 0 is stored here like the others, with the random ones.
     let mut dropping = 0u64;
+    // The item, its search lane (stored) and its witness lane.
+    let mut hits: Vec<(usize, u32, u32)> = Vec::new();
     for (k, live) in alive.iter_mut().enumerate() {
         if !*live {
             continue;
@@ -2342,12 +2531,13 @@ fn lanes_drop(
         if fails != 0 {
             *live = false;
             dropped += 1;
-            dropping |= 1 << fails.trailing_zeros();
+            let lane = fails.trailing_zeros();
+            dropping |= 1 << lane;
+            hits.push((k, lane, fold.choose(fails)));
             // The lane is a CTI of the item like the model's state.
             if let Some(r) = rec
                 && r.borrow().wants(k)
             {
-                let lane = fails.trailing_zeros();
                 let bit = |w: u64| w >> lane & 1 == 1;
                 let lane_state: Vec<bool> = st0.iter().map(|&w| bit(w)).collect();
                 let lane_in: Vec<bool> = in0.iter().map(|&w| bit(w)).collect();
@@ -2355,14 +2545,30 @@ fn lanes_drop(
             }
         }
     }
+    let mut stored = [None; 64];
     if let Some(r) = rec {
         for lane in (0..64).filter(|l| dropping >> l & 1 == 1) {
             let bit = |w: u64| w >> lane & 1 == 1;
             let lane_state: Vec<bool> = st0.iter().map(|&w| bit(w)).collect();
             let lane_in: Vec<bool> = in0.iter().map(|&w| bit(w)).collect();
             let lane_next: Vec<bool> = in1.iter().map(|&w| bit(w)).collect();
-            r.borrow_mut().store.push(&lane_state, &lane_in, &lane_next);
+            stored[lane] = r.borrow_mut().store.push(&lane_state, &lane_in, &lane_next);
         }
+    }
+    // The parents of a lane are computed once per lane: at most 64 per call.
+    let mut by_lane: [Option<Parents>; 64] = std::array::from_fn(|_| None);
+    for (k, lane, wlane) in hits {
+        let p = by_lane[wlane as usize]
+            .get_or_insert_with(|| fold.parents(prov, wlane))
+            .clone();
+        // The stored state is the search lane; the witness has a state of its own only when
+        // it is that lane.
+        let store = if wlane == lane {
+            stored[lane as usize]
+        } else {
+            None
+        };
+        prov.set(k, Witness::Lane, p, store);
     }
     dropped
 }
@@ -2388,8 +2594,14 @@ fn lanes_drop(
 /// word per variable), in waves of [`REPLAY_WAVE`] batches; the drops of a wave are applied together in item order after it, so the result is
 /// the same at any thread count. Memory: per batch in flight two words per variable
 /// (`16 * vars` bytes), plus a wave's lists of failing items, at most `REPLAY_WAVE * items`
-/// indices. Time: per pass `states / 64` batches of two passes over the AIG and one over the
-/// items. Returns the number of items dropped and, when a budget stopped it, the stop.
+/// hits of `16` bytes, and the dead-item lists of the folds (`16` bytes per dead item with a
+/// failing lane and batch); the parents are made once per winning item (a root set of
+/// `roots / 8` bytes each). Time: per pass
+/// `states / 64` batches of two passes over the AIG and one over the items.
+///
+/// Provenance: the dead set of a hit is the set dead at the start of its wave; the witness is
+/// the stored state of the lowest batch that hits the item, with the lane chosen as in
+/// `lanes_drop`. Returns the number of items dropped and, when a budget stopped it, the stop.
 fn replay(
     run: &Run,
     sim: &LaneSim,
@@ -2397,6 +2609,7 @@ fn replay(
     items: &[Item],
     alive: &mut [bool],
     store: &CtiStore,
+    prov: &mut Prov,
 ) -> (u64, Result<(), SearchStop>) {
     let batches: Vec<usize> = (0..store.count.div_ceil(64)).collect();
     let (ni, nl) = (aig.inputs().count(), aig.latches().len());
@@ -2414,20 +2627,37 @@ fn replay(
                 return (dropped, Err(stop));
             }
             let live: &[bool] = alive;
-            let fails = sc_kernel::try_map(wave, |_, &b| {
+            let seen: &Prov = prov;
+            let results = sc_kernel::try_map(wave, |_, &b| {
                 Ok(replay_batch(model, aig, items, live, store, b))
             })
             .unwrap_or_default();
-            let mut hit = vec![false; items.len()];
-            for k in fails.into_iter().flatten() {
-                hit[k] = true;
-            }
-            for (k, h) in hit.into_iter().enumerate() {
-                if h && alive[k] {
-                    alive[k] = false;
-                    dropped += 1;
-                    changed = true;
+            // The winner of an item is the lowest batch of the wave that hits it; the parents
+            // of the witness are computed once per winner, in parallel, from the dead set at
+            // the start of the wave (`seen`, read only).
+            let mut winner: Vec<Option<(usize, u32)>> = vec![None; items.len()];
+            for (pos, r) in results.iter().enumerate() {
+                for &(k, lane) in r.iter().flat_map(|r| &r.hits) {
+                    winner[k].get_or_insert((pos, lane));
                 }
+            }
+            let won: Vec<(usize, usize, u32)> = winner
+                .iter()
+                .enumerate()
+                .filter_map(|(k, w)| w.filter(|_| alive[k]).map(|(pos, lane)| (k, pos, lane)))
+                .collect();
+            let parents = sc_kernel::try_map(&won, |_, &(_, pos, lane)| {
+                Ok(results[pos]
+                    .as_ref()
+                    .map_or_else(Parents::none, |r| r.fold.parents(seen, lane)))
+            })
+            .unwrap_or_default();
+            for (&(k, pos, lane), p) in won.iter().zip(parents) {
+                alive[k] = false;
+                dropped += 1;
+                changed = true;
+                let store_ix = u32::try_from(wave[pos] * 64).unwrap_or(u32::MAX) + lane;
+                prov.set(k, Witness::Replay, p, Some(store_ix));
             }
         }
         if !changed {
@@ -2439,7 +2669,16 @@ fn replay(
 /// The batches of 64 stored states one wave of [`replay`] works on at once.
 const REPLAY_WAVE: usize = 64;
 
-/// The live items that the successors of the valid states of batch `b` of `store` violate.
+/// What one batch of [`replay`] keeps for the merge of its wave: the frame-0 fold (the dead
+/// items that fail in each lane, `16` bytes per dead item with a failing lane) and the items it
+/// refutes with the witness lane of each (`16` bytes per hit).
+struct BatchHits {
+    fold: Fold,
+    hits: Vec<(usize, u32)>,
+}
+
+/// The live items that the successors of the valid states of batch `b` of `store` violate, with
+/// the witness lane of each; `None` when no state of the batch is valid.
 fn replay_batch(
     model: &SimModel,
     aig: &Aig,
@@ -2447,7 +2686,7 @@ fn replay_batch(
     alive: &[bool],
     store: &CtiStore,
     b: usize,
-) -> Vec<usize> {
+) -> Option<BatchHits> {
     let (ni, nl) = (aig.inputs().count(), aig.latches().len());
     let first = b * 64;
     let n = (store.count - first).min(64);
@@ -2459,31 +2698,34 @@ fn replay_batch(
     let in1: Vec<u64> = (0..ni).map(|i| col(nl + ni + i)).collect();
     let mut values = Values::new(model.seq().graph(), 1)
         .unwrap_or_else(|| panic!("the values of a replay batch do not fit"));
-    two_frames(
+    let (fold, hits) = two_frames_if(
         model,
         &mut values,
         &in0,
         &st0,
         &in1,
         |w0| {
-            let valid = items
-                .iter()
-                .zip(alive)
-                .filter(|&(_, &live)| live)
-                .fold(present, |v, (item, _)| v & holds(item, w0));
-            (valid != 0).then_some(valid)
+            let fold = Fold::new(items, alive, None, present, w0);
+            let go = fold.valid != 0;
+            (fold, go)
         },
-        |valid, w1| {
+        |fold, w1| -> Vec<(usize, u32)> {
             items
                 .iter()
                 .zip(alive)
                 .enumerate()
-                .filter(|&(_, (item, &live))| live && !holds(item, w1) & valid != 0)
-                .map(|(k, _)| k)
+                .filter_map(|(k, (item, &live))| {
+                    let fails = if live {
+                        !holds(item, w1) & fold.valid
+                    } else {
+                        0
+                    };
+                    (fails != 0).then(|| (k, fold.choose(fails)))
+                })
                 .collect()
         },
-    )
-    .unwrap_or_default()
+    );
+    hits.map(|hits| BatchHits { fold, hits })
 }
 
 #[cfg(test)]
@@ -2617,6 +2859,13 @@ mod tests {
             &[false],
             1,
             None,
+            &mut Prov::new(its.len()),
+            &Event {
+                model: &[],
+                h_r: &[],
+                store: None,
+                lanes: true,
+            },
         );
         assert_eq!(n, 1);
         assert_eq!(
@@ -2635,6 +2884,13 @@ mod tests {
             &[false],
             1,
             None,
+            &mut Prov::new(its.len()),
+            &Event {
+                model: &[],
+                h_r: &[],
+                store: None,
+                lanes: true,
+            },
         );
         assert_eq!(n, 0);
         assert!(alive.iter().all(|&a| a));
@@ -3933,18 +4189,10 @@ mod tests {
             StepCheck::Any,
         );
         assert_eq!(
-            r.dropped,
+            r.dropped.iter().map(Dropped::key).collect::<Vec<_>>(),
             vec![
-                Dropped {
-                    round: 0,
-                    cause: DropCause::Base,
-                    item: DropItem::Cand(cands[3]),
-                },
-                Dropped {
-                    round: 1,
-                    cause: DropCause::Cti,
-                    item: DropItem::Cand(cands[2]),
-                },
+                (0, DropCause::Base, DropItem::Cand(cands[3])),
+                (1, DropCause::Cti, DropItem::Cand(cands[2])),
             ]
         );
     }
@@ -4188,13 +4436,10 @@ mod tests {
         let exhausted: u64 = r.log.iter().map(|l| l.exhausted).sum();
         assert_eq!((retries, exhausted), (0, 1), "{:?}", r.log);
         assert_eq!(
-            r.dropped,
-            vec![Dropped {
-                round: 1,
-                cause: DropCause::Exhausted,
-                item: DropItem::Cand(one[0]),
-            }]
+            r.dropped.iter().map(Dropped::key).collect::<Vec<_>>(),
+            vec![(1, DropCause::Exhausted, DropItem::Cand(one[0]))]
         );
+        assert_eq!(r.dropped[0].witness, Witness::Exhausted);
     }
 
     #[test]
@@ -4367,6 +4612,9 @@ mod tests {
             log: Vec::new(),
             work: 0,
             dropped: Vec::new(),
+            roots: Vec::new(),
+            root_x: Vec::new(),
+            prov: Prov::default(),
             raw_drops: Vec::new(),
             exhausted_now: Vec::new(),
         };
@@ -4623,7 +4871,8 @@ mod tests {
                 &aig,
                 &its,
                 &mut alive,
-                &store
+                &store,
+                &mut Prov::new(its.len()),
             )
             .0,
             0
@@ -4645,7 +4894,8 @@ mod tests {
                 &aig,
                 &its,
                 &mut alive,
-                &store
+                &store,
+                &mut Prov::new(its.len()),
             )
             .0,
             1
@@ -4675,7 +4925,8 @@ mod tests {
                 &aig,
                 &its,
                 &mut alive,
-                &store
+                &store,
+                &mut Prov::new(its.len()),
             )
             .0,
             2
@@ -4698,7 +4949,15 @@ mod tests {
         }
         let run = Run::new(budget());
         let mut alive = vec![true; its.len()];
-        let (d, stop) = replay(&run, &LaneSim::default(), &aig, &its, &mut alive, &store);
+        let (d, stop) = replay(
+            &run,
+            &LaneSim::default(),
+            &aig,
+            &its,
+            &mut alive,
+            &store,
+            &mut Prov::new(its.len()),
+        );
         assert_eq!((d, stop), (0, Ok(())));
         assert_eq!(run.work(), 3);
         // Two units: the third batch is not run.
@@ -4707,7 +4966,15 @@ mod tests {
             ..budget()
         });
         let mut alive = vec![true; its.len()];
-        let (_, stop) = replay(&run, &LaneSim::default(), &aig, &its, &mut alive, &store);
+        let (_, stop) = replay(
+            &run,
+            &LaneSim::default(),
+            &aig,
+            &its,
+            &mut alive,
+            &store,
+            &mut Prov::new(its.len()),
+        );
         assert_eq!(stop, Err(SearchStop::Work));
         // A hang guard that has run out stops it before the first wave.
         let run = Run::new(SearchBudget {
@@ -4715,7 +4982,15 @@ mod tests {
             ..budget()
         });
         let mut alive = vec![true; its.len()];
-        let (_, stop) = replay(&run, &LaneSim::default(), &aig, &its, &mut alive, &store);
+        let (_, stop) = replay(
+            &run,
+            &LaneSim::default(),
+            &aig,
+            &its,
+            &mut alive,
+            &store,
+            &mut Prov::new(its.len()),
+        );
         assert_eq!(stop, Err(SearchStop::Time));
     }
 
@@ -4765,6 +5040,13 @@ mod tests {
                 &[false],
                 round,
                 Some(&rec),
+                &mut Prov::new(its.len()),
+                &Event {
+                    model: &[],
+                    h_r: &[],
+                    store: None,
+                    lanes: true,
+                },
             );
             let seed = sc_kernel::Rng::new(round, "equiv-search.induct", sc_kernel::TaskKey(round))
                 .next_u64();
@@ -4915,6 +5197,14 @@ mod tests {
         let four = sc_kernel::run_at(4, go).unwrap_or_else(|e| panic!("{}", e.message));
         assert_eq!(one, four);
         assert!(one.iter().any(|x| x.3.replayed > 0));
+        // The provenance of the replayed drops is part of what is compared above.
+        assert!(
+            one.iter().any(|x| x
+                .4
+                .iter()
+                .any(|d| d.witness == Witness::Replay && d.store.is_some())),
+            "no replay drop with a stored witness"
+        );
         assert!(
             one.iter()
                 .any(|x| x.4.iter().any(|d| d.cause == DropCause::Exhausted)),
@@ -5966,5 +6256,527 @@ mod tests {
         assert_eq!(cubes, vec![Cube { lits: vec![u, v] }]);
         let (_, none) = record(0);
         assert_eq!(none, Vec::new());
+    }
+
+    // Drop provenance (`induct/prov.rs`).
+
+    /// Latches `c` (next an input), `g` (next `c`), `k` (stuck at 0), `m` (next `g`) and `n`
+    /// (next `k`), all 0 at reset, behind a reset marker `first`. The candidates: `c == 0` (false,
+    /// the root), `g == k` (holds only while `c == 0`) and `m == n` (holds while `g == k`).
+    fn lemma_chain() -> (Aig, Lit, Vec<Candidate>) {
+        let mut b = Aig::builder();
+        let i = b.input("i");
+        let f = b.latch("first", Init::One);
+        b.set_next(f, Lit::FALSE);
+        let first = b.latch_lit(f);
+        let [c, g, k, m, n] = ["c", "g", "k", "m", "n"].map(|x| b.latch(x, Init::Zero));
+        let [lc, lg, lk, lm, ln] = [c, g, k, m, n].map(|x| b.latch_lit(x));
+        b.set_next(c, i);
+        b.set_next(g, lc);
+        b.set_next(k, Lit::FALSE);
+        b.set_next(m, lg);
+        b.set_next(n, lk);
+        b.bad("never", Lit::FALSE);
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let cands = vec![
+            Candidate::Const(lc, false),
+            Candidate::Equal(lg, lk),
+            Candidate::Equal(lm, ln),
+        ];
+        (aig, first, cands)
+    }
+
+    fn drop_of(r: &Induction, c: Candidate) -> &Dropped {
+        r.dropped
+            .iter()
+            .find(|d| d.item == DropItem::Cand(c))
+            .unwrap_or_else(|| panic!("{c:?} not dropped: {:?}", r.dropped))
+    }
+
+    #[test]
+    fn a_dropped_item_names_the_earlier_drop_that_made_it_possible() {
+        let (aig, first, cands) = lemma_chain();
+        for check in [
+            StepCheck::Any,
+            each(5),
+            StepCheck::Each {
+                conflicts: 5,
+                lanes: false,
+            },
+        ] {
+            let r = induct_with(
+                &aig,
+                &RailMap::new(),
+                first,
+                cands.clone(),
+                &budget(),
+                check,
+            );
+            let (c, pair, cascade) = (
+                drop_of(&r, cands[0]),
+                drop_of(&r, cands[1]),
+                drop_of(&r, cands[2]),
+            );
+            // `c == 0` is not inductive by itself: a root, found by a model or a lane.
+            assert!(
+                matches!(c.witness, Witness::Model | Witness::Lane | Witness::Reset),
+                "{check:?} {c:?}"
+            );
+            assert_eq!(
+                (c.parents, c.parent, c.root, c.roots),
+                (0, None, Some(c.id), 1)
+            );
+            // `g == k` holds given `c == 0`: it falls in a state that violates `c == 0`.
+            assert!(pair.parents >= 1, "{check:?} {pair:?}");
+            assert_eq!(
+                (pair.parent, pair.root, pair.roots),
+                (Some(c.id), Some(c.id), 1)
+            );
+            // `m == n` falls with `g == k`; both the pair and (maybe) `c` are violated.
+            assert!(cascade.parents >= 1, "{check:?} {cascade:?}");
+            assert_eq!(cascade.parent, Some(pair.id), "{check:?} {cascade:?}");
+            assert_eq!((cascade.root, cascade.roots), (Some(c.id), 1));
+            assert!(
+                c.round <= pair.round && pair.round <= cascade.round,
+                "{check:?}"
+            );
+            let roots: Vec<(u32, u32)> = r
+                .roots
+                .iter()
+                .map(|x| (x.dropped.id, x.descendants))
+                .collect();
+            assert_eq!(roots, vec![(c.id, 2)], "{check:?}");
+        }
+    }
+
+    #[test]
+    fn a_base_case_drop_and_an_exhausted_call_are_roots_without_a_state() {
+        let (aig, cands) = lanes_design();
+        let mut cands = cands;
+        let la = Lit::new(aig.latches()[0].var, false);
+        cands.push(Candidate::Const(la, true));
+        let r = induct_with(
+            &aig,
+            &RailMap::new(),
+            Lit::FALSE,
+            cands.clone(),
+            &budget(),
+            StepCheck::Any,
+        );
+        let base = drop_of(&r, cands[3]);
+        assert_eq!(
+            (base.witness, base.parents, base.root, base.store),
+            (Witness::Base, 0, Some(base.id), None)
+        );
+        let (aig, first, c) = commuted(4, Init::Zero);
+        let r = induct_with(&aig, &RailMap::new(), first, c.clone(), &budget(), each(1));
+        let ex = r
+            .dropped
+            .iter()
+            .find(|d| d.cause == DropCause::Exhausted)
+            .unwrap_or_else(|| panic!("{:?}", r.dropped));
+        assert_eq!(
+            (ex.witness, ex.parents, ex.root, ex.store),
+            (Witness::Exhausted, 0, Some(ex.id), None)
+        );
+    }
+
+    /// Items `c == 0` and `g == k` of [`chain`] without the reset marker, over the latches
+    /// `c`, `g`, `k`: the item ids are 0 and 1 (no marker, no bad).
+    fn small_chain() -> (Aig, Vec<Item>) {
+        let mut b = Aig::builder();
+        let i = b.input("i");
+        let [c, g, k] = ["c", "g", "k"].map(|x| b.latch(x, Init::Free));
+        let [lc, lg, lk] = [c, g, k].map(|x| b.latch_lit(x));
+        b.set_next(c, i);
+        b.set_next(g, lc);
+        b.set_next(k, Lit::FALSE);
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let cands = vec![Candidate::Const(lc, false), Candidate::Equal(lg, lk)];
+        let its = items(&aig, &RailMap::new(), Lit::FALSE, &cands);
+        (aig, its)
+    }
+
+    #[test]
+    fn a_replayed_state_that_is_valid_only_after_a_drop_names_that_drop() {
+        let (aig, its) = small_chain();
+        let mut alive = vec![true; its.len()];
+        // State 0 (c = 0, input 1) drops `c == 0` in pass 1; state 1 (c = 1) violates
+        // `c == 0`, so it is valid only after that drop, and its successor (g = 1, k = 0)
+        // drops `g == k` in pass 2.
+        // 64 filler states (c = g = 1, k = 0) violate `g == k` and are never valid, so the two
+        // states are in the second batch of the store.
+        let filler: (&[bool], &[bool], &[bool]) = (&[true, true, false], &[false], &[false]);
+        let mut states = vec![filler; 64];
+        states.push((&[false, false, false], &[true], &[false]));
+        states.push((&[true, false, false], &[false], &[false]));
+        let store = store_of(&states);
+        let mut prov = Prov::new(its.len());
+        let (n, stop) = replay(
+            &Run::new(budget()),
+            &LaneSim::default(),
+            &aig,
+            &its,
+            &mut alive,
+            &store,
+            &mut prov,
+        );
+        assert_eq!((n, stop), (2, Ok(())));
+        let (a, b) = (prov.read(0).unwrap(), prov.read(1).unwrap());
+        assert_eq!(
+            (a.witness, a.parents, a.root, a.store),
+            (Witness::Replay, 0, Some(0), Some(64))
+        );
+        assert_eq!(
+            (b.witness, b.parents, b.parent, b.root, b.store),
+            (Witness::Replay, 1, Some(0), Some(0), Some(65))
+        );
+    }
+
+    /// A fold over hand-made words: the dead item `d` fails in lane 0 only.
+    #[test]
+    fn the_witness_lane_avoids_a_dead_item_when_one_does() {
+        let item = |v| Item {
+            excuse: Vec::new(),
+            rel: Rel::Holds(Lit::new(v, false)),
+            kind: Kind::Prop(0),
+        };
+        let items = [item(1), item(2)];
+        // Item 0 is live, item 1 is dead and fails in lane 0.
+        let w0 = |l: Lit| if l.var() == 2 { !1u64 } else { !0u64 };
+        let fold = Fold::new(&items, &[true, false], None, !0, &w0);
+        assert_eq!(fold.valid, !0);
+        let mut prov = Prov::new(2);
+        prov.set(1, Witness::Base, Parents::none(), None);
+        // Lanes 0 and 1 fail the live item: lane 1 has no parent, so it is the witness.
+        assert_eq!(fold.choose(0b11), 1);
+        assert_eq!(fold.parents(&prov, 1).count, 0);
+        assert_eq!(fold.parents(&prov, 0).count, 1);
+        // With only lane 0 failing, it is the witness and has the parent.
+        assert_eq!(fold.choose(0b01), 0);
+    }
+
+    #[test]
+    fn a_model_item_counts_as_dead_for_the_lanes_of_its_call() {
+        // The model (c = 0, g = k = 0) drops `c == 0` (item 0); a lane with c = 1 drops
+        // `g == k` and must name `c == 0` as parent.
+        let (aig, its) = small_chain();
+        let mut named = 0;
+        for round in 1..200u64 {
+            let mut alive = vec![false, true];
+            let mut prov = Prov::new(its.len());
+            let n = lanes_drop(
+                &LaneSim::default(),
+                &aig,
+                &its,
+                &mut alive,
+                &[false, false, false],
+                &[false],
+                round,
+                None,
+                &mut prov,
+                &Event {
+                    model: &[0],
+                    h_r: &[true, true],
+                    store: None,
+                    lanes: true,
+                },
+            );
+            let m = prov.read(0).unwrap();
+            assert_eq!((m.witness, m.parents, m.root), (Witness::Model, 0, Some(0)));
+            if n == 1 {
+                let l = prov.read(1).unwrap();
+                assert_eq!(
+                    (l.witness, l.parent, l.root),
+                    (Witness::Lane, Some(0), Some(0))
+                );
+                named += 1;
+            }
+        }
+        assert!(named > 0, "no round had a lane with c = 1");
+    }
+
+    #[test]
+    fn a_model_that_breaks_a_hypothesis_of_its_round_is_invalid_and_no_root() {
+        let (aig, its) = small_chain();
+        // The model state has c = 1, which breaks `c == 0` of `h_r`.
+        let mut alive = vec![true, false];
+        let mut prov = Prov::new(its.len());
+        lanes_drop(
+            &LaneSim::default(),
+            &aig,
+            &its,
+            &mut alive,
+            &[true, false, false],
+            &[false],
+            1,
+            None,
+            &mut prov,
+            &Event {
+                model: &[1],
+                h_r: &[true, true],
+                store: None,
+                lanes: false,
+            },
+        );
+        let m = prov.read(1).unwrap();
+        assert_eq!(
+            (m.witness, m.parents, m.root, m.roots),
+            (Witness::ModelInvalid, 0, None, 0)
+        );
+        assert_eq!(prov.descendants(), Vec::<(u32, u32)>::new());
+    }
+
+    /// Scalar value words of a frame of `aig` (all lanes the same: bit 0 only is read).
+    fn frame_words(aig: &Aig, inputs: &[bool], state: &[bool]) -> Vec<u64> {
+        let w = |b: &bool| if *b { !0u64 } else { 0 };
+        let ins: Vec<u64> = inputs.iter().map(w).collect();
+        let st: Vec<u64> = state.iter().map(w).collect();
+        eval_words_ref(aig, &ins, &st)
+    }
+
+    /// The property of the definition on random AIGs with fixed seeds: the witness of a root
+    /// satisfies every item of the set at frame 0, and a drop with parents has exactly the dead
+    /// items that its witness violates as parents, the latest dropped one as `parent`.
+    #[test]
+    fn the_witness_of_a_root_satisfies_the_set_and_every_parent_fails_in_it() {
+        let (mut roots_seen, mut parents_seen) = (0, 0);
+        for case in 0..40u64 {
+            let aig = crate::simulate::tests::random_aig(case, 4 + (case % 4) as usize);
+            let latch_lits: Vec<Lit> = aig
+                .latches()
+                .iter()
+                .map(|l| Lit::new(l.var, false))
+                .collect();
+            let mut cands = Vec::new();
+            for (k, &l) in latch_lits.iter().enumerate() {
+                cands.push(Candidate::Const(l, k % 2 == 0));
+                if let Some(&o) = latch_lits.get(k + 1) {
+                    cands.push(Candidate::Equal(l, o));
+                }
+            }
+            let mut set = items(&aig, &RailMap::new(), Lit::FALSE, &cands);
+            let mut rng = sc_kernel::Rng::new(case, "prov-test", sc_kernel::TaskKey(case));
+            let state: Vec<bool> = (0..aig.latches().len())
+                .map(|_| rng.below(2) == 1)
+                .collect();
+            let inputs: Vec<bool> = (0..aig.num_inputs()).map(|_| rng.below(2) == 1).collect();
+            let v0 = frame_words(&aig, &inputs, &state);
+            let w00 = |l: Lit| v0[l.var() as usize] ^ if l.is_negated() { !0 } else { 0 };
+            // Even cases keep only the items that hold in the state, so a lane can violate no
+            // dead item and the drops are roots; odd cases keep all, so the items the state
+            // violates are dead parents.
+            if case % 2 == 0 {
+                set.retain(|it| holds(it, &w00) & 1 == 1);
+            }
+            let its = set;
+            let n = its.len();
+            // The dead set: a seeded part of the items, set in index order (so the sequence
+            // number of a dead item is its index among them).
+            let mut alive: Vec<bool> = (0..n)
+                .map(|j| holds(&its[j], &w00) & 1 == 1 && rng.below(4) != 0)
+                .collect();
+            let mut prov = Prov::new(n);
+            let mut order: Vec<usize> = (0..n).filter(|&j| !alive[j]).collect();
+            for &j in &order {
+                prov.set(j, Witness::Base, Parents::none(), None);
+            }
+            let rec = RefCell::new(Recorder::new(&RailMap::new(), Lit::FALSE, &params()));
+            for round in 1..6u64 {
+                let before = alive.clone();
+                lanes_drop(
+                    &LaneSim::default(),
+                    &aig,
+                    &its,
+                    &mut alive,
+                    &state,
+                    &inputs,
+                    round,
+                    Some(&rec),
+                    &mut prov,
+                    &Event {
+                        model: &[],
+                        h_r: &[],
+                        store: None,
+                        lanes: true,
+                    },
+                );
+                let store = &rec.borrow().store;
+                let fresh: Vec<usize> = (0..n).filter(|&k| before[k] && !alive[k]).collect();
+                for &k in &fresh {
+                    let r = prov.read(k).unwrap();
+                    assert_eq!(r.witness, Witness::Lane, "case {case} item {k}");
+                    // A witness lane that is not the stored lane has no stored state.
+                    let Some(s) = r.store.map(|s| s as usize) else {
+                        continue;
+                    };
+                    let (nl, ni) = (aig.latches().len(), aig.num_inputs());
+                    let bits = |from: usize, len: usize| -> Vec<bool> {
+                        (0..len).map(|b| store.bit(s, from + b)).collect()
+                    };
+                    let vals = frame_words(&aig, &bits(nl, ni), &bits(0, nl));
+                    let w0 = |l: Lit| vals[l.var() as usize] ^ if l.is_negated() { !0 } else { 0 };
+                    let holding = |j: usize| holds(&its[j], &w0) & 1 == 1;
+                    // The dead set of the event is `!before`; the live items hold in the
+                    // witness (it is valid).
+                    assert!(
+                        (0..n).filter(|&j| before[j]).all(holding),
+                        "case {case} item {k}"
+                    );
+                    let failing: Vec<usize> =
+                        (0..n).filter(|&j| !before[j] && !holding(j)).collect();
+                    assert_eq!(r.parents as usize, failing.len(), "case {case} item {k}");
+                    if failing.is_empty() {
+                        roots_seen += 1;
+                        assert_eq!(r.parent, None);
+                    } else {
+                        parents_seen += 1;
+                        let latest = failing
+                            .iter()
+                            .copied()
+                            .max_by_key(|j| order.iter().position(|x| x == j))
+                            .unwrap();
+                        assert_eq!(r.parent, u32::try_from(latest).ok(), "case {case} item {k}");
+                    }
+                }
+                order.extend(fresh);
+            }
+        }
+        assert!(
+            roots_seen > 0 && parents_seen > 0,
+            "{roots_seen} {parents_seen}"
+        );
+    }
+
+    /// Latches `c` (holds), `g` (next `c`), `k` (stuck at 0), `m` (holds), all free, and the items
+    /// `m == 0` and `g == k`.
+    fn lane_choice_design() -> (Aig, Vec<Item>) {
+        let mut b = Aig::builder();
+        let _i = b.input("i");
+        let [c, g, k, m] = ["c", "g", "k", "m"].map(|x| b.latch(x, Init::Free));
+        let [lc, lg, lk, lm] = [c, g, k, m].map(|x| b.latch_lit(x));
+        b.set_next(c, lc);
+        b.set_next(g, lc);
+        b.set_next(k, Lit::FALSE);
+        b.set_next(m, lm);
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let cands = vec![Candidate::Const(lm, false), Candidate::Equal(lg, lk)];
+        let its = items(&aig, &RailMap::new(), Lit::FALSE, &cands);
+        (aig, its)
+    }
+
+    #[test]
+    fn the_provenance_lane_never_changes_what_the_search_stores_or_drops() {
+        // Lane 0 (c = 1, m = 1) fails `g == k` at frame 1 and violates the dead item `m == 0`.
+        // A lane with m flipped to 0 and c still 1 is a better witness (no parent), but the
+        // search stores and records the lowest failing lane, lane 0, as it always did.
+        let (aig, its) = lane_choice_design();
+        let state = [true, false, false, true];
+        let (mut roots, mut kept) = (0, 0);
+        for round in 1..400u64 {
+            let mut alive = vec![false, true];
+            let mut prov = Prov::new(its.len());
+            prov.set(0, Witness::Base, Parents::none(), None);
+            let rec = RefCell::new(Recorder::new(&RailMap::new(), Lit::FALSE, &params()));
+            let n = lanes_drop(
+                &LaneSim::default(),
+                &aig,
+                &its,
+                &mut alive,
+                &state,
+                &[false],
+                round,
+                Some(&rec),
+                &mut prov,
+                &Event {
+                    model: &[],
+                    h_r: &[],
+                    store: None,
+                    lanes: true,
+                },
+            );
+            assert_eq!((n, alive[1]), (1, false), "round {round}");
+            let store = &rec.borrow().store;
+            assert_eq!(store.count, 1, "round {round}");
+            for (k, &b) in state.iter().enumerate() {
+                assert_eq!(store.bit(0, k), b, "round {round}: stored state bit {k}");
+            }
+            let r = prov.read(1).unwrap();
+            if r.parents == 0 {
+                // A witness lane of its own: root, and its state is not the stored one.
+                roots += 1;
+                assert_eq!((r.witness, r.store), (Witness::Lane, None), "round {round}");
+            } else {
+                kept += 1;
+                assert_eq!((r.parent, r.store), (Some(0), Some(0)), "round {round}");
+            }
+        }
+        assert!(roots > 0 && kept > 0, "{roots} {kept}");
+    }
+
+    #[test]
+    fn the_x_evidence_of_a_root_names_the_registers_whose_rail_is_made() {
+        // `v` has the x rail `xv` (next: the input), `w` is a plain register; the item is
+        // `v == w`, which reads no rail itself.
+        let mut b = Aig::builder();
+        let i = b.input("i");
+        let [v, xv, w, u] = ["v", "xv", "w", "u"].map(|x| b.latch(x, Init::Zero));
+        let [lv, lxv, lw, lu] = [v, xv, w, u].map(|x| b.latch_lit(x));
+        b.set_next(u, lv);
+        b.set_next(v, lv);
+        b.set_next(xv, i);
+        b.set_next(w, lw);
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let mut rails = RailMap::new();
+        rails.insert(lv, lxv);
+        // Items 0 to 2 read `v` and `w`; item 3 reads only `u`, whose next state reads `v`.
+        let its: Vec<Item> = (0..4)
+            .map(|k| Item {
+                excuse: Vec::new(),
+                rel: if k == 3 {
+                    Rel::Holds(lu)
+                } else {
+                    Rel::Equal(lv, lw)
+                },
+                kind: Kind::Cand(k),
+            })
+            .collect();
+        // Latches v, xv, w, u, then the input of frame 0 and of frame 1.
+        let store = store_of(&[
+            // The rail is 0 and the input makes it 1: made.
+            (&[false, false, false, false], &[true], &[false]),
+            // The rail is 1 at both frames: an x that was already there.
+            (&[false, true, false, false], &[true], &[false]),
+            // No x at either frame.
+            (&[false, false, false, false], &[false], &[false]),
+            // The same as the first, for the item that reaches `v` through `u`.
+            (&[false, false, false, false], &[true], &[false]),
+        ]);
+        let row = |id: u32, s: u32| RootRow {
+            dropped: Dropped {
+                round: 1,
+                cause: DropCause::Cti,
+                item: DropItem::Marker,
+                id,
+                witness: Witness::Model,
+                parent: None,
+                parents: 0,
+                store: Some(s),
+                root: Some(id),
+                roots: 1,
+            },
+            descendants: 0,
+        };
+        let roots = [row(0, 0), row(1, 1), row(2, 2), row(3, 3)];
+        let got = rootx::root_x(&SimModel::new(&aig), &aig, &rails, &its, &roots, &store);
+        let shape: Vec<(u32, usize, usize)> = got
+            .iter()
+            .map(|x| (x.id, x.x1.len(), x.made.len()))
+            .collect();
+        assert_eq!(shape, vec![(0, 1, 1), (1, 1, 0), (2, 0, 0), (3, 1, 1)]);
+        assert_eq!(
+            (got[0].x1.clone(), got[0].made.clone()),
+            (vec![lv], vec![lv])
+        );
     }
 }
