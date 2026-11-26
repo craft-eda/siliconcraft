@@ -1,4 +1,4 @@
-//! The network: Elmore delays by hand, the timing of an inverter chain against the fitted line of
+//! The network: Elmore delays by hand, the timing of an inverter chain against the table of
 //! each size, the loop code.
 #![allow(
     clippy::unwrap_used,
@@ -6,6 +6,7 @@
     reason = "test code"
 )]
 
+use sc_size::fit::Grid;
 use sc_size::network::{Cell, NONE, Net, Network, Pin, Source, Wire};
 use sc_size::{Group, Model};
 
@@ -99,7 +100,8 @@ fn chain(sizes: [u32; 3], wire_ff: f64, load_ff: f64) -> (Network, Vec<u32>) {
     (n, sizes.to_vec())
 }
 
-/// The arrival at the end of the chain by the fitted line of each size itself.
+/// The arrival at the end of the chain by the table of each size itself (bilinear, the lookup of
+/// the timer inside the table).
 fn own_arrival(sizes: &[u32], wire_ff: f64, load_ff: f64) -> [f64; 2] {
     let ms = by_names(&["inv_1", "inv_2", "inv_4"]);
     let mut arr = [0.0_f64; 2];
@@ -113,25 +115,29 @@ fn own_arrival(sizes: &[u32], wire_ff: f64, load_ff: f64) -> [f64; 2] {
         } else {
             wire_ff + load_ff
         };
-        let arc = &m.arcs[m
+        let arc = m
             .arcs
             .iter()
-            .position(|a| a.fit.is_some() && a.kind == sc_db::library::ArcKind::Combinational)
-            .unwrap()];
-        let fd = arc.fit.as_ref().unwrap();
-        let cin = m.gain_cap_ff(arc.from);
+            .find(|a| {
+                a.kind == sc_db::library::ArcKind::Combinational && a.tables.cell_rise.is_some()
+            })
+            .unwrap();
+        let t = &arc.tables;
+        let at = |tab: &Option<sc_db::library::Table>, s: f64| {
+            Grid::of(tab.as_ref().unwrap()).unwrap().at(s, load)
+        };
         // An inverter: output rise from input fall and the reverse.
         let mut na = [0.0; 2];
         let mut ns = [0.0; 2];
         for ro in 0..2 {
-            let (f, sf) = if ro == 0 {
-                (fd.rise.as_ref().unwrap(), fd.rise_slew.as_ref().unwrap())
-            } else {
-                (fd.fall.as_ref().unwrap(), fd.fall_slew.as_ref().unwrap())
-            };
             let ie = 1 - ro;
-            na[ro] = arr[ie] + f.delay_ps(load / cin, slew[ie]);
-            ns[ro] = sf.slew_ps(load / cin, f.clip_slew(slew[ie]));
+            let (d, sl) = if ro == 0 {
+                (&t.cell_rise, &t.rise_transition)
+            } else {
+                (&t.cell_fall, &t.fall_transition)
+            };
+            na[ro] = arr[ie] + at(d, slew[ie]);
+            ns[ro] = at(sl, slew[ie]);
         }
         arr = na;
         slew = ns;
@@ -153,7 +159,7 @@ fn the_envelope_chain_is_below_the_fitted_chain_for_every_sizing() {
                     assert!(end[e] > 0.0, "{end:?}");
                     assert!(
                         end[e] <= own[e] + 1e-6,
-                        "sizes {sizes:?} edge {e}: model {} above fitted {}",
+                        "sizes {sizes:?} edge {e}: model {} above table {}",
                         end[e],
                         own[e]
                     );
@@ -161,8 +167,7 @@ fn the_envelope_chain_is_below_the_fitted_chain_for_every_sizing() {
             }
         }
     }
-    // Not vacuous: the chain has delay, and the model is not far from the fits (the minorants
-    // lose some tens of percent at most on three stages).
+    // Not vacuous: the chain has delay, and the minorant is not far from the tables.
     let (n, sizes) = chain([0, 1, 2], wire, load);
     let end = n.time(Model::Env, &sizes).unwrap().arrival[n.pins.len() - 1];
     let own = own_arrival(&sizes, wire, load);

@@ -135,6 +135,8 @@ pub(crate) struct EndErr {
     pub timer_slack: f64,
     pub model_slack: f64,
     pub err: f64,
+    /// The error over the arrival of the timer.
+    pub rel: f64,
 }
 
 /// The model's arrival at every endpoint of the network, as a slack (the timer's required time
@@ -159,10 +161,47 @@ pub(crate) fn endpoint_errors(input: &SizeInput, model: Model) -> Result<Vec<End
                 timer_slack: e.slack,
                 model_slack: e.slack - (m - tm),
                 err: m - tm,
+                rel: (m - tm) / tm,
             });
         }
     }
     Ok(out)
+}
+
+/// The error of one model against the tables at their nodes, over every group of the network:
+/// model minus table, in ps and relative.
+pub(crate) fn fit_errors(net: &Network, model: Model) -> String {
+    let mut s = String::new();
+    let mut all = sc_size::TableErrors::default();
+    for g in &net.groups {
+        let e = &g.table_err[model.idx()];
+        all.delay_ps.extend_from_slice(&e.delay_ps);
+        all.delay_rel.extend_from_slice(&e.delay_rel);
+        all.slew_ps.extend_from_slice(&e.slew_ps);
+        all.slew_rel.extend_from_slice(&e.slew_rel);
+    }
+    let _ = writeln!(
+        s,
+        "model {} against the tables at their nodes (model minus table)",
+        model.name()
+    );
+    let mut line = |what: &str, v: &[f64], unit: &str| {
+        let d = dist(v);
+        let (lo, hi) = (
+            v.iter().copied().fold(f64::INFINITY, f64::min),
+            v.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        );
+        let _ = writeln!(
+            s,
+            "  {what:<24} n {:>7}  p5 {:>8.3}  median {:>8.3}  p95 {:>8.3}  min {lo:>8.3}  max {hi:>8.3} {unit}",
+            d.n, d.p5, d.median, d.p95
+        );
+    };
+    line("cell delay", &all.delay_ps, "ps");
+    line("cell delay, relative", &all.delay_rel, "");
+    line("output slew", &all.slew_ps, "ps");
+    line("output slew, relative", &all.slew_rel, "");
+    s
 }
 
 /// The table of one model on one netlist.
@@ -181,6 +220,8 @@ pub(crate) fn render(
     row(&mut s, "wire stage, Elmore against timer", &dist(&st.wire));
     let errs: Vec<f64> = ends.iter().map(|e| e.err).collect();
     row(&mut s, "endpoint, arrival of the cone", &dist(&errs));
+    let pct: Vec<f64> = ends.iter().map(|e| 100.0 * e.rel).collect();
+    row(&mut s, "endpoint, percent of the timer", &dist(&pct));
     let mut worst: Vec<&EndErr> = ends.iter().collect();
     worst.sort_by(|a, b| {
         a.timer_slack
@@ -287,6 +328,7 @@ pub(crate) fn report(
         println!("note: {what}: {c}");
     }
     for m in Model::ALL {
+        print!("{}", fit_errors(n, m));
         print!("{}", render(&input, judge, m)?);
     }
     Ok(())

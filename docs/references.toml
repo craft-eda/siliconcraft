@@ -3149,3 +3149,29 @@ volume = "53(6)"
 pages = "899-932"
 year = 2005
 doi = "10.1287/opre.1050.0254"
+
+[boyd07]
+authors = ["Stephen Boyd", "Seung-Jean Kim", "Lieven Vandenberghe", "Arash Hassibi"]
+title = "A tutorial on geometric programming"
+venue = "Optimization and Engineering"
+volume = "8(1)"
+year = 2007
+doi = "10.1007/s11081-007-9001-7"
+
+[magnani09]
+authors = ["Alessandro Magnani", "Stephen P. Boyd"]
+title = "Convex piecewise-linear fitting"
+venue = "Optimization and Engineering"
+volume = "10(1)"
+pages = "1-17"
+year = 2009
+doi = "10.1007/s11081-008-9045-3"
+
+[hoburg16]
+authors = ["Warren Hoburg", "Philippe Kirschen", "Pieter Abbeel"]
+title = "Data fitting with geometric-programming-compatible softmax functions"
+venue = "Optimization and Engineering"
+volume = "17(4)"
+pages = "897-918"
+year = 2016
+doi = "10.1007/s11081-016-9332-3"

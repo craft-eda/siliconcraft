@@ -1,84 +1,84 @@
-//! The envelope property on the sky130 hd library: at every size of every group, `env` delay,
-//! output slew, pin capacitance and area are at most those of the size's own fitted line.
-#![allow(clippy::unwrap_used, clippy::cast_precision_loss, reason = "test code")]
+//! The fits on the sky130 hd library: the minorant is below the table of every size at the nodes
+//! and between them, both models are convex in the logarithms and do not fall in the slew or the
+//! load, and the diagnostics of a table the model cannot read.
+#![allow(
+    clippy::unwrap_used,
+    clippy::cast_precision_loss,
+    clippy::many_single_char_names,
+    clippy::manual_midpoint,
+    clippy::assert_is_empty,
+    reason = "test code"
+)]
 
-use sc_db::library::ArcKind;
-use sc_size::{Group, Model};
+use sc_db::library::{ArcKind, Master, TimingArc};
+use sc_size::fit::{Grid, axis_points};
+use sc_size::{Group, Member, Model};
 
 use crate::common::{by_names, groups, masters, members, sky130};
 
-const EPS: f64 = 1e-9;
-
-fn default_max() -> Option<f64> {
+pub fn default_max() -> Option<f64> {
     sky130().libs[0].library.design_rules.max_transition_ps
 }
 
-#[test]
-fn env_is_below_every_size_of_every_group_of_the_library() {
-    let mut built = 0;
-    let mut refused = 0;
+/// The arcs of a master the group models, in master order (the rule of `Group::build`).
+fn sized(m: &Master) -> Vec<&TimingArc> {
+    m.arcs
+        .iter()
+        .filter(|a| {
+            (a.tables.cell_rise.is_some() || a.tables.cell_fall.is_some())
+                && matches!(
+                    a.kind,
+                    ArcKind::Combinational | ArcKind::RisingEdge | ArcKind::FallingEdge
+                )
+        })
+        .collect()
+}
+
+/// The largest `(model - table) / table` over every table of every size of the group, on the
+/// nodes and `sub - 1` points inside each cell, and how many points were looked at. The loads
+/// are those up to which the output slew of the size is within the limit of its input pin.
+pub fn worst_excess(g: &Group, ms: &[(u32, &Master)], model: Model, sub: usize) -> (f64, usize) {
+    let mut worst = f64::NEG_INFINITY;
     let mut points = 0;
-    for ids in groups() {
-        let ms = masters(&ids);
-        let Ok(g) = Group::build(&members(&ms), default_max()) else {
-            refused += 1;
-            continue;
-        };
-        built += 1;
-        for (i, (_, m)) in ms.iter().enumerate() {
-            let x = g.x[i];
-            // Pin capacitance and area.
-            for (k, p) in m.pins.iter().enumerate() {
-                assert!(
-                    g.pin_cap[Model::Env.idx()][k] * x <= p.cap_ff + EPS,
-                    "{} pin {}",
-                    m.name,
-                    p.name
-                );
-            }
-            assert!(g.area_per_x[0] * x <= g.area_um2[i] + EPS, "{}", m.name);
-            // Delay and slew of each arc and edge.
-            for a in &g.arcs {
-                let arc = m
-                    .arcs
-                    .iter()
-                    .find(|r| {
-                        r.from == a.from && r.to == a.to && r.kind == a.kind && r.sense == a.sense
-                    })
+    for (j, a) in g.arcs.iter().enumerate() {
+        for (e, edge) in a.edge.iter().enumerate() {
+            let Some(edge) = edge else { continue };
+            for (i, (_, m)) in ms.iter().enumerate() {
+                let arc = sized(m)[j];
+                let t = &arc.tables;
+                let (d, s) = if e == 0 {
+                    (&t.cell_rise, &t.rise_transition)
+                } else {
+                    (&t.cell_fall, &t.fall_transition)
+                };
+                let limit = m.pins[usize::from(arc.from)]
+                    .max_transition_ps
+                    .or(default_max())
                     .unwrap();
-                let fd = arc.fit.as_ref().unwrap();
-                let cin = m.gain_cap_ff(a.from);
-                for (e, edge) in a.edge.iter().enumerate() {
-                    let Some(edge) = edge else { continue };
-                    let (fit, sfit) = if e == 0 {
-                        (fd.rise.as_ref().unwrap(), fd.rise_slew.as_ref().unwrap())
+                let c_hi = Grid::of(s.as_ref().unwrap())
+                    .unwrap()
+                    .load_limit(edge.s_lo, limit);
+                for (table, is_delay) in [(d, true), (s, false)] {
+                    let grid = Grid::of(table.as_ref().unwrap()).unwrap();
+                    let ss = if grid.has_s {
+                        axis_points(&grid.s, sub, edge.s_lo, edge.s_hi)
                     } else {
-                        (fd.fall.as_ref().unwrap(), fd.fall_slew.as_ref().unwrap())
+                        vec![1.0]
                     };
-                    for j in 0..=20 {
-                        // Also below and above the domain: the model clamps, each size clips its own.
-                        let (lo, hi) = (0.5 * edge.s_lo, 2.0 * edge.s_hi);
-                        let s = lo + (hi - lo) * f64::from(j) / 20.0;
-                        for c in [0.5, 2.0, 8.0, 30.0] {
-                            let h = c / cin;
-                            let own = fit.delay_ps(h, s);
-                            let env = edge.delay_ps(Model::Env, s, c, x);
-                            assert!(
-                                env <= own + 1e-6,
-                                "{} arc {}->{} edge {e}: env {env} > own {own} at s={s} c={c}",
-                                m.name,
-                                a.from,
-                                a.to
-                            );
-                            let own_s = sfit.slew_ps(h, fit.clip_slew(s));
-                            let env_s = edge.slew_ps(Model::Env, s, c, x);
-                            assert!(
-                                env_s <= own_s + 1e-6,
-                                "{} arc {}->{} edge {e}: env slew {env_s} > own {own_s}",
-                                m.name,
-                                a.from,
-                                a.to
-                            );
+                    let cs = if grid.has_c {
+                        axis_points(&grid.c, sub, 0.0, c_hi)
+                    } else {
+                        vec![1.0]
+                    };
+                    for &sv in &ss {
+                        for &cv in &cs {
+                            let tv = grid.at(sv, cv);
+                            let mv = if is_delay {
+                                edge.delay_ps(model, sv, cv, g.x[i])
+                            } else {
+                                edge.slew_ps(model, sv, cv, g.x[i])
+                            };
+                            worst = worst.max((mv - tv) / tv.abs().max(1e-3));
                             points += 1;
                         }
                     }
@@ -86,9 +86,121 @@ fn env_is_below_every_size_of_every_group_of_the_library() {
             }
         }
     }
-    // The envelope is checked on most of the library, not on a handful of groups.
+    (worst, points)
+}
+
+#[test]
+fn the_minorant_is_below_every_table_of_every_group_of_the_library() {
+    let mut built = 0;
+    let mut refused = 0;
+    let mut points = 0;
+    for ids in groups() {
+        let ms = masters(&ids);
+        let g = match Group::build(&members(&ms), default_max()) {
+            Ok(g) => g,
+            Err(e) => {
+                eprintln!("refused: {e:?}");
+                refused += 1;
+                continue;
+            }
+        };
+        built += 1;
+        // The nodes and five steps inside each cell are points of the final check (fifteen
+        // steps); seven steps are not, and the minorant may be above the table there by a
+        // tenth of a percent at most (a concave piece between sample points).
+        for (sub, limit) in [(1, 1e-9), (5, 1e-9), (7, 1e-3)] {
+            let (w, n) = worst_excess(&g, &ms, Model::Env, sub);
+            points += n;
+            assert!(
+                w <= limit,
+                "{}: minorant above its table by {w} (relative) at sub {sub}",
+                ms[0].1.name
+            );
+        }
+        // Pin capacitance and area stay below every size.
+        for (i, (_, m)) in ms.iter().enumerate() {
+            for (k, p) in m.pins.iter().enumerate() {
+                assert!(g.pin_cap[Model::Env.idx()][k] * g.x[i] <= p.cap_ff + 1e-9);
+            }
+            assert!(g.area_per_x[0] * g.x[i] <= g.area_um2[i] + 1e-9);
+        }
+    }
     assert!(built > 100, "built {built}, refused {refused}");
-    assert!(points > 10_000, "{points}");
+    assert!(points > 100_000, "{points}");
+    assert!(
+        refused <= 1,
+        "only the decap without an input pin has no model: {refused}"
+    );
+}
+
+#[test]
+fn a_bound_that_is_not_below_the_table_is_seen() {
+    // Mutation: the least squares estimate used as the bound, and the minorant raised by 2 %.
+    let ms = by_names(&["nand2_1", "nand2_2", "nand2_4"]);
+    let g = Group::build(&members(&ms), default_max()).unwrap();
+    let (w_env, _) = worst_excess(&g, &ms, Model::Env, 3);
+    assert!(w_env <= 1e-9, "{w_env}");
+    let (w_ls, _) = worst_excess(&g, &ms, Model::Ls, 3);
+    assert!(
+        w_ls > 1e-3,
+        "the estimate is above its table somewhere: {w_ls}"
+    );
+    let mut raised = g.clone();
+    for a in &mut raised.arcs {
+        for e in a.edge.iter_mut().flatten() {
+            for w in &mut e.delay[Model::Env.idx()].w {
+                w[0] += 0.02;
+            }
+        }
+    }
+    let (w_raised, _) = worst_excess(&raised, &ms, Model::Env, 3);
+    assert!(w_raised > 0.0, "{w_raised}");
+}
+
+#[test]
+fn both_models_are_convex_in_the_logarithms_and_do_not_fall_in_slew_or_load() {
+    let mut checked = 0;
+    for ids in groups().into_iter().take(40) {
+        let ms = masters(&ids);
+        let Ok(g) = Group::build(&members(&ms), default_max()) else {
+            continue;
+        };
+        for a in &g.arcs {
+            for e in a.edge.iter().flatten() {
+                for pieces in e.delay.iter().chain(&e.slew) {
+                    assert!(!pieces.w.is_empty());
+                    for w in &pieces.w {
+                        assert!(w[1] >= 0.0 && w[2] >= 0.0, "{w:?}");
+                    }
+                    // Convexity of ln(v + o): the value at the midpoint of two points is at most
+                    // the mean of the values at them.
+                    let at = |u: f64, v: f64, y: f64| pieces.ln_plus(u, v, y);
+                    let ys = g.x_max.ln();
+                    for k in 0..40 {
+                        let f = |j: f64| (0.3 * j).sin() * 3.0 + 3.0;
+                        let k = f64::from(k);
+                        let (p, q) = (
+                            [f(k), f(k + 0.7) - 3.0, ys * 0.5 * (1.0 + f(k + 1.1).sin())],
+                            [
+                                f(k + 2.3),
+                                f(k + 3.1) - 3.0,
+                                ys * 0.5 * (1.0 + f(k + 4.2).cos()),
+                            ],
+                        );
+                        let mid = at(
+                            0.5 * (p[0] + q[0]),
+                            0.5 * (p[1] + q[1]),
+                            0.5 * (p[2] + q[2]),
+                        );
+                        let mean = 0.5 * (at(p[0], p[1], p[2]) + at(q[0], q[1], q[2]));
+                        assert!(mid <= mean + 1e-9, "{mid} > {mean}");
+                        checked += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(checked > 1000, "{checked}");
 }
 
 #[test]
@@ -99,7 +211,7 @@ fn the_coordinate_follows_the_reference_pin_capacitance_not_the_area() {
     owned[2].1.area_um2 = Some(0.5);
     let mem: Vec<_> = owned
         .iter()
-        .map(|(id, m)| sc_size::Member { id: *id, master: m })
+        .map(|(id, m)| Member { id: *id, master: m })
         .collect();
     let g = Group::build(&mem, default_max()).unwrap();
     let rp = usize::from(g.ref_pin.unwrap());
@@ -112,114 +224,88 @@ fn the_coordinate_follows_the_reference_pin_capacitance_not_the_area() {
 }
 
 #[test]
-fn the_load_coefficient_is_the_least_over_the_sizes_of_the_scaled_slope() {
+fn a_larger_size_is_faster_under_a_large_load_in_both_models() {
     let ms = by_names(&["buf_1", "buf_2", "buf_4"]);
     let g = Group::build(&members(&ms), default_max()).unwrap();
-    for a in g.arcs.iter().filter(|a| a.kind == ArcKind::Combinational) {
-        for (e, edge) in a.edge.iter().enumerate() {
-            let Some(edge) = edge else { continue };
-            let mut least = f64::INFINITY;
-            for (i, (_, m)) in ms.iter().enumerate() {
-                let arc = m
-                    .arcs
-                    .iter()
-                    .find(|r| r.from == a.from && r.to == a.to && r.kind == a.kind)
-                    .unwrap();
-                let fd = arc.fit.as_ref().unwrap();
-                let fit = if e == 0 { &fd.rise } else { &fd.fall };
-                let b = fit.as_ref().unwrap().b_ps;
-                least = least.min(b * g.x[i] / m.gain_cap_ff(a.from));
-            }
-            assert!((edge.delay[Model::Env.idx()].r - least).abs() < 1e-12);
-            // The least-squares coefficient is not the envelope.
-            assert!(edge.delay[Model::Ls.idx()].r >= edge.delay[Model::Env.idx()].r - 1e-12);
-        }
+    let a = g
+        .arcs
+        .iter()
+        .find(|a| a.kind == ArcKind::Combinational)
+        .unwrap();
+    let e = a.edge[0].as_ref().unwrap();
+    for m in Model::ALL {
+        let small = e.delay_ps(m, 40.0, 30.0, g.x[0]);
+        let big = e.delay_ps(m, 40.0, 30.0, g.x[2]);
+        assert!(big < small, "{} {big} {small}", m.name());
     }
 }
 
-#[test]
-fn a_negative_load_slope_has_its_code_and_no_bound() {
-    use sc_db::library::FittedDelay;
-    let ms = by_names(&["inv_1", "inv_2"]);
-    let mut owned: Vec<_> = ms.iter().map(|&(i, m)| (i, m.clone())).collect();
-    for a in &mut owned[1].1.arcs {
-        if let Some(f) = a.fit.as_mut() {
-            let mut fd: FittedDelay = (**f).clone();
-            if let Some(r) = fd.rise.as_mut() {
-                r.b_ps = -1.0;
-            }
-            *f = std::sync::Arc::new(fd);
-        }
-    }
-    let mem: Vec<_> = owned
+fn owned_pair(a: &str, b: &str) -> Vec<(u32, Master)> {
+    by_names(&[a, b])
         .iter()
-        .map(|(id, m)| sc_size::Member { id: *id, master: m })
-        .collect();
-    let e = Group::build(&mem, default_max()).unwrap_err();
-    assert_eq!(*e.code(), sc_size::codes::NEGATIVE_LOAD_SLOPE, "{e:?}");
+        .map(|&(i, m)| (i, m.clone()))
+        .collect()
 }
 
-#[test]
-fn a_negative_output_slew_slope_has_its_code_and_no_bound() {
-    use sc_db::library::FittedDelay;
-    let ms = by_names(&["inv_1", "inv_2"]);
-    let mut owned: Vec<_> = ms.iter().map(|&(i, m)| (i, m.clone())).collect();
-    for a in &mut owned[0].1.arcs {
-        if let Some(f) = a.fit.as_mut() {
-            let mut fd: FittedDelay = (**f).clone();
-            if let Some(s) = fd.fall_slew.as_mut() {
-                s.g_ps = -1.0;
-            }
-            *f = std::sync::Arc::new(fd);
-        }
-    }
+fn build_owned(
+    owned: &[(u32, Master)],
+    dm: Option<f64>,
+) -> Result<Group, sc_api::diag::Diagnostic> {
     let mem: Vec<_> = owned
         .iter()
-        .map(|(id, m)| sc_size::Member { id: *id, master: m })
+        .map(|(id, m)| Member { id: *id, master: m })
         .collect();
-    let e = Group::build(&mem, default_max()).unwrap_err();
-    assert_eq!(*e.code(), sc_size::codes::NEGATIVE_SLEW_LOAD_SLOPE, "{e:?}");
+    Group::build(&mem, dm)
 }
 
 #[test]
 fn a_pin_with_no_transition_limit_has_its_code() {
-    let ms = by_names(&["inv_1", "inv_2"]);
-    let mut owned: Vec<_> = ms.iter().map(|&(i, m)| (i, m.clone())).collect();
+    let mut owned = owned_pair("inv_1", "inv_2");
     for (_, m) in &mut owned {
         for p in &mut m.pins {
             p.max_transition_ps = None;
         }
     }
-    let mem: Vec<_> = owned
-        .iter()
-        .map(|(id, m)| sc_size::Member { id: *id, master: m })
-        .collect();
-    let e = Group::build(&mem, None).unwrap_err();
+    let e = build_owned(&owned, None).unwrap_err();
     assert_eq!(*e.code(), sc_size::codes::NO_TRANSITION_LIMIT, "{e:?}");
-    // With the library default the same group has a bound.
-    assert!(Group::build(&mem, Some(1500.0)).is_ok());
+    // With the library default the same group has a model.
+    assert!(build_owned(&owned, Some(1500.0)).is_ok());
 }
 
 #[test]
-fn a_delay_that_falls_in_the_slew_has_its_code_and_no_bound() {
-    use sc_db::library::FittedDelay;
-    let ms = by_names(&["inv_1", "inv_2"]);
-    let mut owned: Vec<_> = ms.iter().map(|&(i, m)| (i, m.clone())).collect();
+fn a_table_the_model_cannot_read_has_its_code() {
+    // A load axis that starts at 0 (the logarithm is not defined).
+    let mut owned = owned_pair("inv_1", "inv_2");
     for a in &mut owned[1].1.arcs {
-        if let Some(f) = a.fit.as_mut() {
-            let mut fd: FittedDelay = (**f).clone();
-            if let Some(r) = fd.rise.as_mut() {
-                r.c = -1.0;
-                r.e_ps = 0.0;
-                r.log_term = false;
-            }
-            *f = std::sync::Arc::new(fd);
+        let mut t = (*a.tables).clone();
+        if let Some(r) = t.cell_rise.as_mut() {
+            r.index_2[0] = 0.0;
         }
+        a.tables = std::sync::Arc::new(t);
     }
-    let mem: Vec<_> = owned
-        .iter()
-        .map(|(id, m)| sc_size::Member { id: *id, master: m })
-        .collect();
-    let e = Group::build(&mem, default_max()).unwrap_err();
-    assert_eq!(*e.code(), sc_size::codes::SLEW_PART_FALLS, "{e:?}");
+    let e = build_owned(&owned, default_max()).unwrap_err();
+    assert_eq!(*e.code(), sc_size::codes::TABLE_UNUSABLE, "{e:?}");
+    // A value that is not finite.
+    let mut owned = owned_pair("inv_1", "inv_2");
+    for a in &mut owned[0].1.arcs {
+        let mut t = (*a.tables).clone();
+        if let Some(r) = t.rise_transition.as_mut() {
+            r.values[0] = f64::NAN;
+        }
+        a.tables = std::sync::Arc::new(t);
+    }
+    let e = build_owned(&owned, default_max()).unwrap_err();
+    assert_eq!(*e.code(), sc_size::codes::TABLE_UNUSABLE, "{e:?}");
+}
+
+#[test]
+fn an_arc_with_a_delay_table_and_no_transition_table_has_its_code() {
+    let mut owned = owned_pair("inv_1", "inv_2");
+    for a in &mut owned[1].1.arcs {
+        let mut t = (*a.tables).clone();
+        t.fall_transition = None;
+        a.tables = std::sync::Arc::new(t);
+    }
+    let e = build_owned(&owned, default_max()).unwrap_err();
+    assert_eq!(*e.code(), sc_size::codes::NO_REFERENCE, "{e:?}");
 }

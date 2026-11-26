@@ -1,40 +1,38 @@
 //! One size group: the discrete sizes of a cell family as one continuous coordinate, with the
-//! optimistic envelope (`env`, a bound) and the least-squares model (`ls`, not a bound) of the
-//! fitted delay and output slew lines.
+//! per-arc fits of the NLDM tables: `env`, a minorant of every size's table (a bound), and `ls`,
+//! the least squares estimate (no bound).
 //!
 //! The coordinate of size `i` is `x_i = C_ref,i / C_ref,min` with `C_ref` the capacitance of the
-//! first input pin that has one. Every coefficient of `env` is a minimum over the sizes, so at
-//! each discrete size `env` is at most that size's fitted value (sections 4.2 of the plan):
+//! first input pin that has one. The delay and the output slew of each arc and edge are
+//! max-monomials in the input slew, the load and `x` ([`crate::fit`]), taken from the tables of
+//! all sizes of the group at once, so the size is a variable of the fit and not a table index.
+//! Pin capacitance and area are linear in `x`, `env` with the least ratio over the sizes:
 //!
 //! - pin capacitance `c_pin * x` with `c_pin = min_i C_pin,i / x_i`;
-//! - load term of the delay `r * C_load / x` with `r = min_i b_i * x_i / C_in,arc,i`, and the same
-//!   form for the load term of the output slew (`g`);
-//! - the part of the delay that depends on the input slew, `phi_i(s) = a_i + c_i*s + e_i*ln(s)`,
-//!   on the domain `[s_lo, s_hi]` by two lower bounds, `M0` (its least value over the domain and
-//!   the sizes) and `M1` (an affine nondecreasing minorant: the chord of the minimum over the
-//!   sizes of one minorant per size). The model takes their maximum;
 //! - area `a_g * x` with `a_g = min_i area_i / x_i`.
 //!
-//! Provenance: the form of the delay and output slew lines is Sutherland, Sproull and Harris,
-//! "Logical Effort", 1999; sizes as a continuous variable with posynomial delay is TILOS
-//! (Fishburn and Dunlop) and Boyd et al., "Digital Circuit Optimization via Geometric
-//! Programming", 2005. The envelope and the minorants are ours and stated here.
+//! Provenance: sizes as a continuous variable with posynomial delay is TILOS (Fishburn and
+//! Dunlop) and Boyd et al., "Digital Circuit Optimization via Geometric Programming", 2005; the
+//! form of the fits is max-affine on the logarithms (Magnani and Boyd, 2009; Hoburg, Kirschen and
+//! Abbeel, 2016), see [`crate::fit`].
 
 use sc_api::diag::Diagnostic;
-use sc_db::library::{ArcKind, Fit, Master, PinDirection, Sense, SlewFit};
+use sc_db::library::{ArcKind, Master, PinDirection, Sense, Table};
 
 use crate::codes::{
-    GROUP_MISMATCH, NEGATIVE_LOAD_SLOPE, NEGATIVE_SLEW_LOAD_SLOPE, NEGATIVE_SLEW_TERM,
-    NO_LIBRARY_DATA, NO_REFERENCE, NO_TRANSITION_LIMIT, SLEW_PART_FALLS,
+    FIT_FAILED, GROUP_MISMATCH, NO_LIBRARY_DATA, NO_REFERENCE, NO_TRANSITION_LIMIT, TABLE_UNUSABLE,
+};
+use crate::fit::{
+    Grid, PIECES_DELAY, PIECES_SLEW, Pieces, SizeTable, axis_points, estimate_of, minorant_of,
 };
 
-/// The two models: `Env` bounds every discrete sizing from below, `Ls` is the least-squares
-/// continuous model of the same form.
+/// The two models: `Env` is below the table of every discrete size, `Ls` is the least squares
+/// estimate of the same form.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Model {
-    /// The optimistic envelope.
+    /// The minorant of the tables.
     Env,
-    /// The least-squares model, a continuous optimum and no bound.
+    /// The least squares estimate, no bound.
     Ls,
 }
 
@@ -70,44 +68,37 @@ pub struct Member<'a> {
     pub master: &'a Master,
 }
 
-/// The delay of one arc and output edge in one model: `max(p_const, p0 + q*s) + r*C_load/x`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DelayCoef {
-    /// `M0`, the constant lower bound of the slew part (`-inf` for `ls`).
-    pub p_const: f64,
-    /// `M1`: the value at slew 0 of the affine minorant (the fitted plane for `ls`).
-    pub p0: f64,
-    /// `M1`: the slope in the input slew, at least 0 for `env`.
-    pub q: f64,
-    /// The load coefficient in ps per fF of load at `x = 1`.
-    pub r: f64,
-}
-
-/// The output slew of one arc and output edge in one model: `f + g*C_load/x + k*s`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SlewCoef {
-    /// The constant.
-    pub f: f64,
-    /// The load coefficient in ps per fF at `x = 1`.
-    pub g: f64,
-    /// The input slew slope.
-    pub k: f64,
-}
-
 /// The model of one arc for one output edge.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Edge {
-    /// The least input slew of the domain in ps.
+    /// The least input slew of the domain in ps: the largest first slew of the tables.
     pub s_lo: f64,
-    /// The greatest input slew of the domain in ps.
+    /// The greatest input slew of the domain in ps: the smaller of the transition limit and the
+    /// smallest last slew of the tables.
     pub s_hi: f64,
+    /// The least load of the tables per unit of size, `min_i C_lo,i / x_i`, in fF.
+    pub c_lo_ref: f64,
     /// The delay, by [`Model::idx`].
-    pub delay: [DelayCoef; 2],
+    pub delay: [Pieces; 2],
     /// The output slew, by [`Model::idx`].
-    pub slew: [SlewCoef; 2],
+    pub slew: [Pieces; 2],
 }
 
 impl Edge {
+    /// The slew and load a model is taken at. `Env` has no lower clamp (its pieces do not fall
+    /// in the slew or the load, so a smaller argument is a smaller value) and clamps the slew
+    /// from above to the domain (a larger one is outside the claim); `Ls` clamps the slew to the
+    /// domain and the load from below to the tables of the size.
+    fn args(&self, m: Model, s_ps: f64, c_ff: f64, x: f64) -> (f64, f64) {
+        match m {
+            Model::Env => (s_ps.min(self.s_hi), c_ff),
+            Model::Ls => (
+                s_ps.max(self.s_lo).min(self.s_hi),
+                c_ff.max(self.c_lo_ref * x),
+            ),
+        }
+    }
+
     /// The slew clamped to the domain.
     #[must_use]
     pub fn clamp(&self, s_ps: f64) -> f64 {
@@ -117,16 +108,15 @@ impl Edge {
     /// The delay in ps at input slew `s_ps`, load `c_ff` and size coordinate `x`.
     #[must_use]
     pub fn delay_ps(&self, m: Model, s_ps: f64, c_ff: f64, x: f64) -> f64 {
-        let d = self.delay[m.idx()];
-        let s = self.clamp(s_ps);
-        d.p_const.max(d.p0 + d.q * s) + d.r * c_ff / x
+        let (s, c) = self.args(m, s_ps, c_ff, x);
+        self.delay[m.idx()].eval(s, c, x)
     }
 
     /// The output slew in ps at input slew `s_ps`, load `c_ff` and size coordinate `x`.
     #[must_use]
     pub fn slew_ps(&self, m: Model, s_ps: f64, c_ff: f64, x: f64) -> f64 {
-        let o = self.slew[m.idx()];
-        o.f + o.g * c_ff / x + o.k * self.clamp(s_ps)
+        let (s, c) = self.args(m, s_ps, c_ff, x);
+        self.slew[m.idx()].eval(s, c, x)
     }
 }
 
@@ -141,8 +131,30 @@ pub struct ArcModel {
     pub kind: ArcKind,
     /// How the output moves when the input rises.
     pub sense: Sense,
-    /// The edge models by output edge; `None` for an edge the arc has no fit for.
+    /// The edge models by output edge; `None` for an edge the arc has no table for.
     pub edge: [Option<Edge>; 2],
+}
+
+/// The model minus the table at the nodes of the tables of every size of a group.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TableErrors {
+    /// Delay: model minus table in ps.
+    pub delay_ps: Vec<f64>,
+    /// Delay: (model minus table) over the table.
+    pub delay_rel: Vec<f64>,
+    /// Output slew: model minus table in ps.
+    pub slew_ps: Vec<f64>,
+    /// Output slew: (model minus table) over the table.
+    pub slew_rel: Vec<f64>,
+}
+
+impl TableErrors {
+    fn extend(&mut self, o: TableErrors) {
+        self.delay_ps.extend(o.delay_ps);
+        self.delay_rel.extend(o.delay_rel);
+        self.slew_ps.extend(o.slew_ps);
+        self.slew_rel.extend(o.slew_rel);
+    }
 }
 
 /// The sizes of one cell family.
@@ -162,108 +174,37 @@ pub struct Group {
     pub pin_cap: [Vec<f64>; 2],
     /// The reference pin of the coordinate, `None` for a group of one cell with no input.
     pub ref_pin: Option<u16>,
-    /// The arcs with a fitted delay of kind combinational or clock edge, in master order.
+    /// The arcs with a delay table of kind combinational or clock edge, in master order.
     pub arcs: Vec<ArcModel>,
+    /// The error of each model against the tables, by [`Model::idx`].
+    pub table_err: [TableErrors; 2],
 }
 
 fn mismatch(m: &Master, what: &str) -> Diagnostic {
     Diagnostic::new(GROUP_MISMATCH, format!("{}: {what}", m.name))
 }
 
-/// The least value of `a + c*s + e*ln(s)` on `[lo, hi]`: at an end or at the stationary point.
-#[must_use]
-pub fn phi_min(a: f64, c: f64, e: f64, lo: f64, hi: f64) -> f64 {
-    let phi = |s: f64| a + c * s + e * libm::log(s);
-    let mut v = phi(lo).min(phi(hi));
-    if c != 0.0 {
-        let s = -e / c;
-        if s > lo && s < hi {
-            v = v.min(phi(s));
-        }
-    }
-    v
-}
-
-/// A nondecreasing affine minorant `p + q*s` of `a + c*s + e*ln(s)` on `[lo, hi]`, as `(p, q)`.
-///
-/// `e > 0` (concave): the chord over the domain. `e < 0` (convex): the tangent at the geometric
-/// middle of the domain. `e = 0`: the line. A minorant with a negative slope is replaced by the
-/// least value over the domain (slope 0).
-#[must_use]
-pub fn minorant(a: f64, c: f64, e: f64, lo: f64, hi: f64) -> (f64, f64) {
-    let phi = |s: f64| a + c * s + e * libm::log(s);
-    let flat = || (phi_min(a, c, e, lo, hi), 0.0);
-    let (p, q) = if e == 0.0 {
-        (a, c)
-    } else if hi <= lo {
-        return flat();
-    } else if e > 0.0 {
-        let q = (phi(hi) - phi(lo)) / (hi - lo);
-        (phi(lo) - q * lo, q)
+/// The delay and transition tables of arc `ai` for output edge `e`.
+fn pick(m: &Master, ai: usize, e: usize) -> (Option<&Table>, Option<&Table>) {
+    let t = &m.arcs[ai].tables;
+    if e == 0 {
+        (t.cell_rise.as_ref(), t.rise_transition.as_ref())
     } else {
-        let s0 = libm::sqrt(lo * hi);
-        let q = c + e / s0;
-        (phi(s0) - q * s0, q)
-    };
-    if q < 0.0 { flat() } else { (p, q) }
-}
-
-/// The envelope of the minorants of several sizes: the chord through the minimum of the pieces
-/// at both ends of the domain. The minimum of affine functions is concave, so the chord lies
-/// below it on the domain. A chord with a negative slope is replaced by its value at `hi`.
-#[must_use]
-pub fn chord_envelope(pieces: &[(f64, f64)], lo: f64, hi: f64) -> (f64, f64) {
-    let at = |s: f64| {
-        pieces
-            .iter()
-            .map(|&(p, q)| p + q * s)
-            .fold(f64::INFINITY, f64::min)
-    };
-    let (v_lo, v_hi) = (at(lo), at(hi));
-    if hi <= lo {
-        return (v_lo.min(v_hi), 0.0);
-    }
-    let q = (v_hi - v_lo) / (hi - lo);
-    if q < 0.0 {
-        (v_hi, 0.0)
-    } else {
-        (v_lo - q * lo, q)
+        (t.cell_fall.as_ref(), t.fall_transition.as_ref())
     }
 }
 
-/// One member's view of an arc edge.
-struct Line<'a> {
-    fit: &'a Fit,
-    slew: &'a SlewFit,
-    cin: f64,
-    x: f64,
-}
-
-/// The ordinary least squares line through `(s_j, y_j)`: `(p, q)`.
-fn ols(s: &[f64], y: &[f64]) -> (f64, f64) {
-    let n = s.len() as f64;
-    let (sm, ym) = (s.iter().sum::<f64>() / n, y.iter().sum::<f64>() / n);
-    let var: f64 = s.iter().map(|v| (v - sm) * (v - sm)).sum();
-    if var <= 0.0 {
-        return (ym, 0.0);
-    }
-    let cov: f64 = s.iter().zip(y).map(|(a, b)| (a - sm) * (b - ym)).sum();
-    let q = cov / var;
-    (ym - q * sm, q)
-}
-
-type Pair<'a> = (Option<&'a Fit>, Option<&'a SlewFit>);
-
-/// The delay and output slew fits of arc `ai` for output edge `e`.
-fn pick(m: &Master, ai: usize, e: usize) -> Option<Pair<'_>> {
-    m.arcs[ai].fit.as_ref().map(|f| {
-        if e == 0 {
-            (f.rise.as_ref(), f.rise_slew.as_ref())
-        } else {
-            (f.fall.as_ref(), f.fall_slew.as_ref())
-        }
+fn grid_of(m: &Master, ai: usize, t: &Table) -> Result<Grid, Diagnostic> {
+    Grid::of(t).ok_or_else(|| {
+        Diagnostic::new(
+            TABLE_UNUSABLE,
+            format!("{}: arc {ai} has a table the model cannot read", m.name),
+        )
     })
 }
+
+/// The model of one edge with its errors at the nodes of the tables.
+type EdgeFit = Option<(Edge, [TableErrors; 2])>;
 
 fn edge_model(
     members: &[Member<'_>],
@@ -271,61 +212,29 @@ fn edge_model(
     arc_idx: &[usize],
     e: usize,
     default_max: Option<f64>,
-) -> Result<Option<Edge>, Diagnostic> {
+) -> Result<EdgeFit, Diagnostic> {
     let m0 = members[0].master;
-    let present = pick(m0, arc_idx[0], e).is_some_and(|(f, _)| f.is_some());
-    let mut lines = Vec::with_capacity(members.len());
+    let present = pick(m0, arc_idx[0], e).0.is_some();
+    let mut delay = Vec::with_capacity(members.len());
+    let mut slew = Vec::with_capacity(members.len());
     let mut s_max = f64::INFINITY;
     for (i, mem) in members.iter().enumerate() {
         let m = mem.master;
-        let (f, s) = pick(m, arc_idx[i], e).unwrap_or((None, None));
-        if f.is_some() != present {
-            return Err(mismatch(m, "the output edges that have a delay fit differ"));
+        let (d, s) = pick(m, arc_idx[i], e);
+        if d.is_some() != present {
+            return Err(mismatch(
+                m,
+                "the output edges that have a delay table differ",
+            ));
         }
-        let Some(fit) = f else { continue };
-        let Some(slew) = s else {
+        let Some(d) = d else { continue };
+        let Some(s) = s else {
             return Err(Diagnostic::new(
                 NO_REFERENCE,
-                format!("{}: arc {} has no output slew fit", m.name, arc_idx[i]),
+                format!("{}: arc {} has no output slew table", m.name, arc_idx[i]),
             ));
         };
         let from = m.arcs[arc_idx[i]].from;
-        let cin = m.gain_cap_ff(from);
-        if cin <= 0.0 {
-            return Err(Diagnostic::new(
-                NO_LIBRARY_DATA,
-                format!("{}: arc {} has no gain capacitance", m.name, arc_idx[i]),
-            ));
-        }
-        if fit.b_ps < 0.0 {
-            return Err(Diagnostic::new(
-                NEGATIVE_LOAD_SLOPE,
-                format!("{}: arc {} has b = {}", m.name, arc_idx[i], fit.b_ps),
-            ));
-        }
-        if slew.g_ps < 0.0 {
-            return Err(Diagnostic::new(
-                NEGATIVE_SLEW_LOAD_SLOPE,
-                format!("{}: arc {} has g = {}", m.name, arc_idx[i], slew.g_ps),
-            ));
-        }
-        if slew.k < 0.0 {
-            return Err(Diagnostic::new(
-                NEGATIVE_SLEW_TERM,
-                format!("{}: arc {} has k = {}", m.name, arc_idx[i], slew.k),
-            ));
-        }
-        // The bound needs a slew part that does not fall in the slew: each size clips the slew
-        // to its own sampled range, and a falling part would be below the model outside it.
-        if fit.has_slew_axis() {
-            let d = |s: f64| fit.c + fit.e_ps / s;
-            if d(fit.slew_lo_ps) < 0.0 || d(fit.slew_hi_ps) < 0.0 {
-                return Err(Diagnostic::new(
-                    SLEW_PART_FALLS,
-                    format!("{}: arc {} falls in the input slew", m.name, arc_idx[i]),
-                ));
-            }
-        }
         let limit = m
             .pins
             .get(usize::from(from))
@@ -344,32 +253,46 @@ fn edge_model(
             ));
         };
         s_max = s_max.min(limit);
-        lines.push(Line {
-            fit,
-            slew,
-            cin,
+        delay.push(SizeTable {
+            grid: grid_of(m, arc_idx[i], d)?,
             x: xs[i],
+            c_hi: f64::INFINITY,
+        });
+        slew.push(SizeTable {
+            grid: grid_of(m, arc_idx[i], s)?,
+            x: xs[i],
+            c_hi: f64::INFINITY,
         });
     }
     if !present {
         return Ok(None);
     }
-    // The slew domain: the lowest sampled slew of any fit to the smaller of the transition
-    // limit and the highest sampled slew of every fit with a slew axis.
-    let axis: Vec<&Line<'_>> = lines.iter().filter(|l| l.fit.has_slew_axis()).collect();
+    // The slew domain: the largest first slew to the smaller of the transition limit and the
+    // smallest last slew of the tables that have a slew axis.
+    let axis: Vec<&Grid> = delay
+        .iter()
+        .chain(&slew)
+        .map(|t| &t.grid)
+        .filter(|g| g.has_s)
+        .collect();
     let (s_lo, s_hi) = if axis.is_empty() {
         (1.0, 1.0)
     } else {
         let lo = axis
             .iter()
-            .map(|l| l.fit.slew_lo_ps)
-            .fold(f64::INFINITY, f64::min);
+            .map(|g| g.s[0])
+            .fold(f64::NEG_INFINITY, f64::max);
         let hi = axis
             .iter()
-            .map(|l| l.fit.slew_hi_ps)
+            .map(|g| g.s[g.s.len() - 1])
             .fold(f64::INFINITY, f64::min)
             .min(s_max);
-        (lo, hi)
+        // The tables stop rising in the slew: the delay of a slow input can fall below zero.
+        let rising = axis
+            .iter()
+            .map(|g| g.rising_up_to())
+            .fold(f64::INFINITY, f64::min);
+        (lo, hi.min(rising))
     };
     if s_hi < s_lo || s_lo <= 0.0 {
         return Err(mismatch(
@@ -377,96 +300,109 @@ fn edge_model(
             &format!("empty slew domain [{s_lo}, {s_hi}] of arc {}", arc_idx[0]),
         ));
     }
-    // The load coefficients and the constant parts of the slew, by model.
-    let mut r_env = f64::INFINITY;
-    let mut g_env = f64::INFINITY;
-    let mut f_env = f64::INFINITY;
-    let mut k_env = f64::INFINITY;
-    let (mut sr, mut sg, mut sxx) = (0.0, 0.0, 0.0);
-    let (mut f_sum, mut k_sum) = (0.0, 0.0);
-    let mut m0_const = f64::INFINITY;
-    let mut pieces = Vec::with_capacity(lines.len());
-    for l in &lines {
-        r_env = r_env.min(l.fit.b_ps * l.x / l.cin);
-        g_env = g_env.min(l.slew.g_ps * l.x / l.cin);
-        f_env = f_env.min(l.slew.f_ps);
-        k_env = k_env.min(l.slew.k);
-        // Least squares of b/Cin ~ r / x: r = sum (b/Cin)/x / sum 1/x^2.
-        sr += l.fit.b_ps / l.cin / l.x;
-        sg += l.slew.g_ps / l.cin / l.x;
-        sxx += 1.0 / (l.x * l.x);
-        f_sum += l.slew.f_ps;
-        k_sum += l.slew.k;
-        let (a, c, ee) = (l.fit.a_ps, l.fit.c, l.fit.e_ps);
-        m0_const = m0_const.min(phi_min(a, c, ee, s_lo, s_hi));
-        pieces.push(minorant(a, c, ee, s_lo, s_hi));
+    // The loads of each size up to which its output slew is within the transition limit.
+    for (d, sl) in delay.iter_mut().zip(slew.iter_mut()) {
+        let lim = sl.grid.load_limit(s_lo, s_max);
+        d.c_hi = lim;
+        sl.c_hi = lim;
     }
-    let (p0, q) = chord_envelope(&pieces, s_lo, s_hi);
-    // Without a slew axis a fit clips the slew to 0, so the slew term of the output is 0.
-    if axis.is_empty() {
-        k_env = 0.0;
-        k_sum = 0.0;
-    }
-    // The least-squares plane of the fitted slew parts over the sizes and nine slews.
-    let n_s = if s_hi > s_lo { 9 } else { 1 };
-    let sj: Vec<f64> = (0..n_s)
-        .map(|j| {
-            if n_s == 1 {
-                s_lo
-            } else {
-                s_lo * libm::pow(s_hi / s_lo, j as f64 / (n_s - 1) as f64)
-            }
-        })
-        .collect();
-    let yj: Vec<f64> = sj
+    let c_lo_ref = delay
         .iter()
-        .map(|&s| {
-            lines
-                .iter()
-                .map(|l| l.fit.a_ps + l.fit.c * s + l.fit.e_ps * libm::log(s))
-                .sum::<f64>()
-                / lines.len() as f64
-        })
-        .collect();
-    let (lp, lq) = ols(&sj, &yj);
-    let n = lines.len() as f64;
-    let ls_r = sr / sxx;
-    let ls_g = sg / sxx;
-    Ok(Some(Edge {
+        .chain(&slew)
+        .filter(|t| t.grid.has_c)
+        .map(|t| t.grid.c[0] / t.x)
+        .fold(f64::INFINITY, f64::min);
+    let c_lo_ref = if c_lo_ref.is_finite() { c_lo_ref } else { 1.0 };
+    let fail = |what: &str| {
+        Diagnostic::new(
+            FIT_FAILED,
+            format!("{}: arc {} {what} fit", m0.name, arc_idx[0]),
+        )
+    };
+    let d_min = minorant_of(&delay, s_lo, s_hi, PIECES_DELAY)
+        .map_err(|e| fail(&format!("delay bound {e:?}")))?;
+    let s_min = minorant_of(&slew, s_lo, s_hi, PIECES_SLEW)
+        .map_err(|e| fail(&format!("slew bound {e:?}")))?;
+    // The estimate is fitted on the region of the library's own fitted lines (gains and slews of
+    // `lib.fit.*`, the region the cell delay model samples), when the arcs have those fits: the
+    // operating region of a stage, not the far corners of the tables.
+    let (mut delay_ls, mut slew_ls) = (delay.clone(), slew.clone());
+    let mut s_hi_ls = 0.0_f64;
+    for (i, mem) in members.iter().enumerate() {
+        let m = mem.master;
+        let arc = &m.arcs[arc_idx[i]];
+        let fit = arc.fit.as_ref().and_then(|f| {
+            if e == 0 {
+                f.rise.as_ref()
+            } else {
+                f.fall.as_ref()
+            }
+        });
+        let Some(fit) = fit else {
+            s_hi_ls = f64::INFINITY;
+            continue;
+        };
+        let c_in = m.gain_cap_ff(arc.from);
+        if c_in > 0.0 {
+            let c_top = fit.gain_hi * c_in;
+            delay_ls[i].c_hi = delay_ls[i].c_hi.min(c_top);
+            slew_ls[i].c_hi = slew_ls[i].c_hi.min(c_top);
+        }
+        s_hi_ls = s_hi_ls.max(fit.slew_hi_ps);
+    }
+    let s_hi_ls = if s_hi_ls > 0.0 {
+        s_hi_ls.min(s_hi).max(s_lo)
+    } else {
+        s_hi
+    };
+    let d_ls = estimate_of(&delay_ls, s_lo, s_hi_ls, PIECES_DELAY)
+        .map_err(|e| fail(&format!("delay estimate {e:?}")))?;
+    let s_ls = estimate_of(&slew_ls, s_lo, s_hi_ls, PIECES_SLEW)
+        .map_err(|e| fail(&format!("slew estimate {e:?}")))?;
+    let edge = Edge {
         s_lo,
         s_hi,
-        delay: [
-            DelayCoef {
-                p_const: m0_const,
-                p0,
-                q,
-                r: r_env,
-            },
-            DelayCoef {
-                p_const: f64::NEG_INFINITY,
-                p0: lp,
-                q: lq,
-                r: ls_r,
-            },
-        ],
-        slew: [
-            SlewCoef {
-                f: f_env,
-                g: g_env,
-                k: k_env,
-            },
-            SlewCoef {
-                f: f_sum / n,
-                g: ls_g,
-                k: k_sum / n,
-            },
-        ],
-    }))
+        c_lo_ref,
+        delay: [d_min, d_ls],
+        slew: [s_min, s_ls],
+    };
+    let mut errs = [TableErrors::default(), TableErrors::default()];
+    for m in Model::ALL {
+        let o = &mut errs[m.idx()];
+        for (tabs, is_delay) in [(&delay, true), (&slew, false)] {
+            for t in tabs {
+                let ss = if t.grid.has_s {
+                    axis_points(&t.grid.s, 1, s_lo, s_hi)
+                } else {
+                    vec![1.0]
+                };
+                for &s in &ss {
+                    for &c in t.grid.c.iter().filter(|c| **c <= t.c_hi) {
+                        let table = t.grid.at(s, c);
+                        let model = if is_delay {
+                            edge.delay_ps(m, s, c, t.x)
+                        } else {
+                            edge.slew_ps(m, s, c, t.x)
+                        };
+                        let (abs, rel) = (model - table, (model - table) / table);
+                        if is_delay {
+                            o.delay_ps.push(abs);
+                            o.delay_rel.push(rel);
+                        } else {
+                            o.slew_ps.push(abs);
+                            o.slew_rel.push(rel);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(Some((edge, errs)))
 }
 
 fn sized_arc(m: &Master, i: usize) -> bool {
     let a = &m.arcs[i];
-    a.fit.is_some()
+    (a.tables.cell_rise.is_some() || a.tables.cell_fall.is_some())
         && matches!(
             a.kind,
             ArcKind::Combinational | ArcKind::RisingEdge | ArcKind::FallingEdge
@@ -478,8 +414,8 @@ impl Group {
     /// `default_max_transition_ps` is the library default for a pin without a limit.
     ///
     /// # Errors
-    /// `SIZ0001` to `SIZ0004`, `SIZ0006` and `SIZ0007` as `codes` describes: the group has no
-    /// bound then.
+    /// `SIZ0003`, `SIZ0004`, `SIZ0006`, `SIZ0008`, `SIZ0010` and `SIZ0011` as `codes` describes:
+    /// the group has no model then.
     pub fn build(
         members: &[Member<'_>],
         default_max_transition_ps: Option<f64>,
@@ -550,7 +486,7 @@ impl Group {
             env.push(min_ratio(&caps));
             ls.push(lsq(&caps));
         }
-        // The arcs with a fit, equal in every member.
+        // The arcs with a table, equal in every member.
         let idx: Vec<Vec<usize>> = members
             .iter()
             .map(|m| {
@@ -560,12 +496,13 @@ impl Group {
             })
             .collect();
         let mut arcs = Vec::new();
+        let mut table_err = [TableErrors::default(), TableErrors::default()];
         for (j, &ai) in idx[0].iter().enumerate() {
             let a0 = &m0.arcs[ai];
             let mut at = Vec::with_capacity(members.len());
             for (mem, ix) in members.iter().zip(&idx) {
                 let Some(&i) = ix.get(j) else {
-                    return Err(mismatch(mem.master, "the number of fitted arcs differs"));
+                    return Err(mismatch(mem.master, "the number of timing arcs differs"));
                 };
                 let a = &mem.master.arcs[i];
                 if (a.from, a.to, a.kind, a.sense, &a.when)
@@ -578,10 +515,17 @@ impl Group {
                 }
                 at.push(i);
             }
-            let edge = [
-                edge_model(members, &x, &at, 0, default_max_transition_ps)?,
-                edge_model(members, &x, &at, 1, default_max_transition_ps)?,
-            ];
+            let mut edge = [None, None];
+            for (e, slot) in edge.iter_mut().enumerate() {
+                if let Some((ed, errs)) =
+                    edge_model(members, &x, &at, e, default_max_transition_ps)?
+                {
+                    *slot = Some(ed);
+                    for (t, o) in table_err.iter_mut().zip(errs) {
+                        t.extend(o);
+                    }
+                }
+            }
             arcs.push(ArcModel {
                 from: a0.from,
                 to: a0.to,
@@ -592,7 +536,7 @@ impl Group {
         }
         for (mem, ix) in members.iter().zip(&idx) {
             if ix.len() != idx[0].len() {
-                return Err(mismatch(mem.master, "the number of fitted arcs differs"));
+                return Err(mismatch(mem.master, "the number of timing arcs differs"));
             }
         }
         Ok(Group {
@@ -604,6 +548,7 @@ impl Group {
             pin_cap: [env, ls],
             ref_pin,
             arcs,
+            table_err,
         })
     }
 
