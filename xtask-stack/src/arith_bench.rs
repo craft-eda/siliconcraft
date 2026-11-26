@@ -67,9 +67,64 @@ fn profile_stages(p: &str, i: usize, w: usize) -> (f64, f64) {
     }
 }
 
+/// The size and depth of a prefix graph against the two depth bounds of prefix circuits.
+///
+/// A prefix circuit on `n` inputs of size `s` (operators) and depth `d` has `s + d >= 2n - 2`
+/// [@snir86], and `d >= ceil(log2 n)` (the last prefix depends on all `n` inputs, and an
+/// operator has two). The deficiencies are the distances from those bounds: 0 is a graph on the
+/// size-plus-depth bound, and a negative number is a miscounted graph. The size counts the
+/// operators a prefix reads, not operators nothing reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+struct Snir {
+    /// The inputs.
+    n: usize,
+    /// The operators that some prefix reads.
+    size: usize,
+    /// The levels to the deepest prefix.
+    depth: u32,
+    /// `size + depth - (2n - 2)`.
+    deficiency: i64,
+    /// `depth - ceil(log2 n)`.
+    log_gap: i64,
+}
+
+fn snir(g: &sc_synth::prefix::PrefixGraph) -> Snir {
+    let n = g.positions();
+    // The operators a prefix reads: walk down from the tops.
+    let mut live = vec![false; n + g.combs.len()];
+    let mut stack: Vec<usize> = g.top.clone();
+    while let Some(c) = stack.pop() {
+        if !std::mem::replace(&mut live[c], true) && c >= n {
+            let (hi, lo) = g.combs[c - n];
+            stack.push(hi);
+            stack.push(lo);
+        }
+    }
+    let size = live[n..].iter().filter(|l| **l).count();
+    let depth = g.depth();
+    let log2 = if n <= 1 {
+        0
+    } else {
+        usize::BITS - (n - 1).leading_zeros()
+    };
+    let n_i = i64::try_from(n).unwrap_or(i64::MAX);
+    Snir {
+        n,
+        size,
+        depth,
+        deficiency: i64::try_from(size).unwrap_or(i64::MAX) + i64::from(depth) - (2 * n_i - 2),
+        log_gap: i64::from(depth) - i64::from(log2),
+    }
+}
+
 /// One JSON row.
 #[derive(Serialize)]
 struct Row {
+    /// The prefix graph against Snir's bound and the logarithmic depth ([`Snir`]).
+    prefix_size: usize,
+    prefix_depth: u32,
+    snir_deficiency: i64,
+    log_depth_gap: i64,
     width: usize,
     profile: String,
     arch: String,
@@ -304,7 +359,12 @@ pub(crate) fn run(root: &Path, opts: &Opts) -> Result<()> {
     let mut rows: Vec<Row> = Vec::with_capacity(jobs.len());
     for (&(w, p, _), r) in jobs.iter().zip(results) {
         let r = r.map_err(|e| anyhow!("width {w}, profile {p}: {e}"))?;
+        let sn = snir(&r.arch.graph(w));
         rows.push(Row {
+            prefix_size: sn.size,
+            prefix_depth: sn.depth,
+            snir_deficiency: sn.deficiency,
+            log_depth_gap: sn.log_gap,
             width: w,
             profile: p.to_owned(),
             arch: r.arch.family(w),
@@ -500,7 +560,7 @@ pub(crate) fn run(root: &Path, opts: &Opts) -> Result<()> {
         ps(stage)
     );
     println!(
-        "{:>5} {:>9} {:>12} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>6} {:>4} {:>4} {:>4} {:>6}  sel",
+        "{:>5} {:>9} {:>12} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>6} {:>4} {:>4} {:>4} {:>6} {:>5} {:>4} {:>5} {:>5}  sel",
         "width",
         "profile",
         "arch",
@@ -514,11 +574,15 @@ pub(crate) fn run(root: &Path, opts: &Opts) -> Result<()> {
         "ops",
         "aig",
         "fo",
-        "span"
+        "span",
+        "s",
+        "d",
+        "snir",
+        "dlog"
     );
     for r in &rows {
         println!(
-            "{:>5} {:>9} {:>12} {:>9.1} {:>9.1} {:>9.1} {:>9.1} {:>9.1} {:>9.1} {:>6} {:>4} {:>4} {:>4} {:>6}  {}{}{}{}{}",
+            "{:>5} {:>9} {:>12} {:>9.1} {:>9.1} {:>9.1} {:>9.1} {:>9.1} {:>9.1} {:>6} {:>4} {:>4} {:>4} {:>6} {:>5} {:>4} {:>5} {:>5}  {}{}{}{}{}",
             r.width,
             r.profile,
             r.arch,
@@ -533,6 +597,10 @@ pub(crate) fn run(root: &Path, opts: &Opts) -> Result<()> {
             r.aig_levels,
             r.fanout_max,
             r.span,
+            r.prefix_size,
+            r.prefix_depth,
+            r.snir_deficiency,
+            r.log_depth_gap,
             if r.best_model { "model " } else { "" },
             if r.best_nldm { "nldm " } else { "" },
             if r.picked_tight { "pick " } else { "" },
@@ -606,7 +674,65 @@ pub(crate) fn run(root: &Path, opts: &Opts) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::profile_stages;
+    use super::{profile_stages, snir};
+    use sc_synth::prefix::{AdderArch, PrefixGraph};
+
+    fn log2(n: usize) -> i64 {
+        i64::from(n.next_power_of_two().trailing_zeros())
+    }
+
+    #[test]
+    fn ripple_is_on_the_size_plus_depth_bound_and_serial() {
+        for n in [2usize, 5, 8, 16, 53] {
+            let s = snir(&PrefixGraph::ripple(n));
+            assert_eq!(
+                (s.size, s.depth),
+                (n - 1, u32::try_from(n - 1).unwrap()),
+                "{n}"
+            );
+            assert_eq!(s.deficiency, 0, "{n}");
+            assert_eq!(s.log_gap, i64::try_from(n - 1).unwrap() - log2(n), "{n}");
+        }
+    }
+
+    #[test]
+    fn sklansky_and_kogge_stone_have_their_published_size_and_log_depth() {
+        for n in [4usize, 8, 16, 64] {
+            let l = log2(n);
+            let sk = snir(&PrefixGraph::sklansky(n));
+            assert_eq!(sk.size as i64, (n as i64 / 2) * l, "sklansky {n}");
+            assert_eq!(i64::from(sk.depth), l);
+            assert_eq!(sk.log_gap, 0);
+            assert_eq!(sk.deficiency, (n as i64 / 2) * l + l - (2 * n as i64 - 2));
+            let ks = snir(&PrefixGraph::kogge_stone(n));
+            assert_eq!(
+                ks.size as i64,
+                n as i64 * l - n as i64 + 1,
+                "kogge-stone {n}"
+            );
+            assert_eq!(i64::from(ks.depth), l);
+            assert_eq!(ks.log_gap, 0);
+        }
+    }
+
+    #[test]
+    fn every_catalogue_graph_meets_both_bounds_and_a_miscounted_one_does_not() {
+        for n in [3usize, 8, 24, 32, 53, 64] {
+            for a in AdderArch::catalogue(n) {
+                let s = snir(&a.graph(n));
+                assert!(s.deficiency >= 0, "{} {n}: {s:?}", a.name());
+                assert!(s.log_gap >= 0, "{} {n}: {s:?}", a.name());
+            }
+        }
+        // A ripple graph with its last operator dropped is no prefix circuit: the top of the last
+        // position is the prefix of the one before, so the size is one short and the deficiency is
+        // negative.
+        let mut g = PrefixGraph::ripple(8);
+        g.combs.pop();
+        let last = g.top.len() - 1;
+        g.top[last] = g.combs.len() + g.top.len() - 1;
+        assert!(snir(&g).deficiency < 0);
+    }
 
     #[test]
     fn the_profiles_ramp_over_the_width() {

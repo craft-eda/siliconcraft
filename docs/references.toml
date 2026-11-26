@@ -709,6 +709,15 @@ year = 1982
 doi = "10.1109/TC.1982.1675982"
 url = "https://maths-people.anu.edu.au/~brent/pd/rpb060_IEEETC.pdf"
 
+[snir86]
+authors = ["Marc Snir"]
+title = "Depth-size trade-offs for parallel prefix computation"
+venue = "Journal of Algorithms"
+volume = "7(2)"
+pages = "185-201"
+year = 1986
+doi = "10.1016/0196-6774(86)90003-9"
+
 [pillmeier02]
 authors = ["Matthew R. Pillmeier", "Michael J. Schulte", "E. George Walters III"]
 title = "Design alternatives for barrel shifters"
