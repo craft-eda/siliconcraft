@@ -313,15 +313,15 @@ fn the_report_gives_each_region_its_times_candidates_and_choice() {
     for key in ["operand_arrival", "result_required"] {
         let p = &r[key];
         let (lo, hi, sp) = (
-            p["min_ps"].as_f64().unwrap(),
-            p["max_ps"].as_f64().unwrap(),
-            p["spread_ps"].as_f64().unwrap(),
+            p["min"].as_f64().unwrap(),
+            p["max"].as_f64().unwrap(),
+            p["spread"].as_f64().unwrap(),
         );
         assert!(lo <= hi && (hi - lo - sp).abs() < 1e-9, "{key}: {p}");
     }
     // The inputs arrive at 0, the results are required within the period (400 ps).
-    assert_eq!(r["operand_arrival"]["max_ps"], 0.0, "{out}");
-    let req = r["result_required"]["max_ps"].as_f64().unwrap();
+    assert_eq!(r["operand_arrival"]["max"], 0.0, "{out}");
+    let req = r["result_required"]["max"].as_f64().unwrap();
     assert!(req > 0.0 && req <= 400.0, "{out}");
 }
 
@@ -399,8 +399,8 @@ fn exclude_keeps_the_region_as_it_is_and_still_reports_its_times() {
     assert_eq!(r["status"], "excluded", "{out}");
     assert_eq!(r["chosen"], "ripple", "{out}");
     assert!(r["candidates"].as_array().unwrap().is_empty(), "{out}");
-    assert!(r["operand_arrival"]["max_ps"].is_number(), "{out}");
-    assert!(r["result_required"]["max_ps"].is_number(), "{out}");
+    assert!(r["operand_arrival"]["max"].is_number(), "{out}");
+    assert!(r["result_required"]["max"].is_number(), "{out}");
 }
 
 #[test]

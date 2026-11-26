@@ -101,12 +101,12 @@ pub struct Datapath {
 /// The least, the greatest and the spread of a set of times, in ps.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct Profile {
-    /// The least time.
-    pub min_ps: f64,
-    /// The greatest time.
-    pub max_ps: f64,
-    /// The greatest minus the least.
-    pub spread_ps: f64,
+    /// The least time, in ps.
+    pub min: f64,
+    /// The greatest time, in ps.
+    pub max: f64,
+    /// The greatest minus the least, in ps.
+    pub spread: f64,
 }
 
 /// One candidate architecture of a region as the ranking timed it.
@@ -158,9 +158,9 @@ fn profile(v: impl Iterator<Item = Fs>) -> Option<Profile> {
         hi = hi.max(t);
     }
     any.then(|| Profile {
-        min_ps: ps(lo),
-        max_ps: ps(hi),
-        spread_ps: ps(hi - lo),
+        min: ps(lo),
+        max: ps(hi),
+        spread: ps(hi - lo),
     })
 }
 

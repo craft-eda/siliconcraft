@@ -339,7 +339,7 @@ pub(crate) fn parse_estimates(json: &str) -> Result<BTreeMap<String, Estimate>> 
             .and_then(serde_json::Value::as_f64);
         let spread = |k: &str| {
             r.get(k)
-                .and_then(|p| p.get("spread_ps"))
+                .and_then(|p| p.get("spread"))
                 .and_then(serde_json::Value::as_f64)
         };
         let name = text("region").context("a report entry has no region")?;
@@ -451,15 +451,14 @@ pub(crate) fn run_regions(root: &Path, dir: &Path) -> Result<()> {
     let scratch = tempfile::tempdir()?;
     let rows = sc_app::regions::read(&ckpt, scratch.path(), &sets)
         .map_err(|d| anyhow::anyhow!("{}: {}", d.code().as_str(), d.message))?;
-    let est = match find_datapath(root, &dir) {
-        Some(text) => parse_estimates(&text)?,
-        None => {
-            eprintln!(
-                "note: no output of synth.datapath for {}; no estimate columns",
-                dir.display()
-            );
-            BTreeMap::new()
-        }
+    let est = if let Some(text) = find_datapath(root, &dir) {
+        parse_estimates(&text)?
+    } else {
+        eprintln!(
+            "note: no output of synth.datapath for {}; no estimate columns",
+            dir.display()
+        );
+        BTreeMap::new()
     };
     print!("{}", render_regions(&rows, &est));
     Ok(())
@@ -569,8 +568,8 @@ mod tests {
             r#"{"report":[{"region":"top.add0","status":"chosen","skip":null,"chosen":"sklansky",
             "candidates":[{"arch":"ripple","slack_ps":-50.0,"area_um2":10.0},
                           {"arch":"sklansky","slack_ps":12.5,"area_um2":20.0}],
-            "operand_arrival":{"min_ps":0.0,"max_ps":30.0,"spread_ps":30.0},
-            "result_required":{"min_ps":400.0,"max_ps":410.0,"spread_ps":10.0}},
+            "operand_arrival":{"min":0.0,"max":30.0,"spread":30.0},
+            "result_required":{"min":400.0,"max":410.0,"spread":10.0}},
             {"region":"top.add1","status":"skipped","skip":"operands","chosen":null,"candidates":[]}]}"#,
         )
         .unwrap();
