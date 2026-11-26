@@ -66,10 +66,10 @@ orfs_min_ps = 9062
 orfs_min_source = "20261118T031552Z, 6c44f874d6d6263384993ed9b89c5a579c585ab7: smallest met target of the ORFS search from 13000 ps (runs 13000+ 11700+ 10530+ 9477+ 8529- 9003- 9240+ 9121+ 9062+; + met, - missed), the judge reads our SDC at each target with ideal clocks"
 pnr_relaxed_ps = 13000
 pnr_relaxed_source = "20261118: equal to sky130_period_ps, met by both flows in the 2026-11-18 searches (our-flow and ORFS, runs at 13000 ps in min_source and orfs_min_source)"
-sky130_min_ps = 9062
-min_source = "20261122T225848Z, 88a8e0deffda7eb5effd479bb3bbbc8cb25390f4: smallest met target of the our-flow search from 13000 ps (runs 13000+ 11700+ 10530+ 9477+ 8529- 9003- 9240+ 9121+ 9062+ 7681- 7592-; + met, - missed), the judge reads our SDC at each target with ideal clocks"
-sky130_best_ps = 8366
-best_source = "20261122T225848Z, 88a8e0deffda7eb5effd479bb3bbbc8cb25390f4: smallest achieved period of the our-flow search from 13000 ps (8365.9 ps at target 7592 ps; 11 runs, the first miss does not end the search: up to 4 runs below the minimum follow while each gains 1 percent), the judge reads our SDC at each target with ideal clocks"
+sky130_min_ps = 8315
+min_source = "20261126T083121Z, 7aaad18ed2acd6f1641bcf137f39a83c5f30a8d1: smallest met target of the our-flow search from 13000 ps (runs 13000+ 11700+ 10530+ 9477+ 8529+ 7676- 8102- 8315+ 8208- 8261- 7332- 7205-; + met, - missed), the judge reads our SDC at each target with ideal clocks"
+sky130_best_ps = 8006
+best_source = "20261126T083121Z, 7aaad18ed2acd6f1641bcf137f39a83c5f30a8d1: smallest achieved period of the our-flow search from 13000 ps (8006.0 ps at target 7332 ps; 12 runs, the first miss does not end the search: up to 4 runs below the minimum follow while each gains 1 percent), the judge reads our SDC at each target with ideal clocks"
 
 [[period]]
 variant = "ita.default"
