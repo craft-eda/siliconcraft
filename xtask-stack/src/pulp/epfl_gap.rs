@@ -57,6 +57,7 @@ enum Kind {
 
 /// The scripts of the table: name, kind, commands (after `read_aiger`, before `write_aiger`
 /// for an AIG).
+#[allow(clippy::too_many_lines, reason = "one table of published scripts")]
 fn scripts(conflicts: u64) -> Vec<(&'static str, Kind, String)> {
     let sweep = sat_sweep(conflicts);
     let s2 = format!("{RECIPE_A}; {sweep}");
@@ -460,11 +461,11 @@ fn trace(abc: &Path, dir: &Path, input: &Path, conflicts: u64, out: &mut String)
             // Write after each gia command through a round trip, then go on in the same
             // network: `&put; write_aiger f; &get -n`.
             let f = format!("t{n}.aig");
-            script.push_str(&format!("&put; write_aiger {f}; &get -n; "));
+            let _ = write!(script, "&put; write_aiger {f}; &get -n; ");
             names.push((c.clone(), f));
         } else {
             let f = format!("t{n}.aig");
-            script.push_str(&format!("write_aiger {f}; "));
+            let _ = write!(script, "write_aiger {f}; ");
             names.push((c.clone(), f));
         }
         n += 1;
