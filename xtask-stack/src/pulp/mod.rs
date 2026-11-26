@@ -807,7 +807,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
         } => identity::run(
             root,
             &identity::Args {
-                threads: threads.map_or_else(elaborate::physical_cores, |t| t.max(2)),
+                threads: threads.unwrap_or_else(elaborate::physical_cores),
                 variants: variants.clone(),
                 out: out.clone(),
                 against: against.clone(),
