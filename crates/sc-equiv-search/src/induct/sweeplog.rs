@@ -1,0 +1,628 @@
+//! The log of the sweep calls, the dump of a swept graph and the probe that re-solves the
+//! pairs the sweep left open (diagnostics only: nothing here changes what a sweep does).
+//!
+//! A sink of [`super::Progress`] gets one [`SweepCall`] per solver call of the sweep, as the
+//! call ends, and one [`SweepEnd`] when a sweep ends, with the swept graph and the pairs whose
+//! call ran out of conflicts. The sink does the file work; this module only makes the rows
+//! ([`SweepCall::tsv_line`]) and the dump ([`write_dump`], [`parse_dump`]). Without a sink the
+//! sweep makes none of it. With one, the memory is the exhausted pairs of one sweep (40 bytes
+//! each) and the node masks of its region; a row is written and dropped.
+//!
+//! The probe ([`probe`]) takes a parsed dump and solves each exhausted pair again on the final
+//! graph, once per limit, each in a solver of its own (so the answer does not depend on the
+//! calls before it, which the real call did). The pairs run in parallel, the most expensive
+//! first (by the conflicts of the real call, per chunk of consecutive pairs), in chunks that reuse one table of the size of the
+//! graph, so the memory is the threads times that table plus one solver. The rows are in the
+//! order of the pairs and the limits, at any thread count.
+
+use std::io::{self, Write};
+
+use super::step::{GNode, Leaf, NONE, PairProbe};
+
+/// The nodes of a cone counted for a row: the count stops here.
+pub const CONE_CAP: u32 = 1 << 14;
+
+/// Whether a call was of the class of the node or of the guarded search.
+pub const KIND_NAMES: [&str; 2] = ["class", "guarded"];
+
+/// The names of the outcomes of a call.
+pub const OUTCOME_NAMES: [&str; 3] = ["unsat", "sat", "exhausted"];
+
+/// One solver call of the sweep.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct SweepCall {
+    /// The loop, as in `RoundProgress::loop_no`.
+    pub loop_no: u32,
+    /// The round of the loop from 1.
+    pub round: u32,
+    /// Whether the sweep is of the reset step of round 1.
+    pub reset: bool,
+    /// The node of the region that the call is for (the later node of the pair).
+    pub node: u32,
+    /// The node of the region it was compared with (the head of its class, or the earlier
+    /// node of the guarded pair).
+    pub head: u32,
+    /// `class` or `guarded`.
+    pub kind: &'static str,
+    /// `unsat`, `sat` or `exhausted`.
+    pub outcome: &'static str,
+    /// The conflicts the call used.
+    pub conflicts: u64,
+    /// The variables of the solver at the call.
+    pub vars: u32,
+    /// The AND nodes of the cone of the node in the swept graph, at most [`CONE_CAP`].
+    pub cone_own: u32,
+    /// The same for the node it was compared with.
+    pub cone_target: u32,
+    /// `gold-gold`, `impl-impl`, `gold-impl`, `leaf` (the head is a leaf) or `mixed` (a node
+    /// reads both sides, or no latch).
+    pub sides: &'static str,
+    /// How many of the two fanins of the node were merged into another node (0, 1 or 2).
+    pub fanins_merged: u8,
+    /// The calls since the solver was made again.
+    pub since_recycle: u64,
+}
+
+/// The header line of the rows of [`SweepCall::tsv_line`].
+pub const TSV_HEADER: &str = "loop\tround\treset\tnode\thead\tkind\toutcome\tconflicts\tvars\tcone_own\tcone_target\tsides\tfanins_merged\tsince_recycle\n";
+
+impl SweepCall {
+    /// The row as a line of tab separated values, with the newline.
+    #[must_use]
+    pub fn tsv_line(&self) -> String {
+        format!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            self.loop_no,
+            self.round,
+            u8::from(self.reset),
+            self.node,
+            self.head,
+            self.kind,
+            self.outcome,
+            self.conflicts,
+            self.vars,
+            self.cone_own,
+            self.cone_target,
+            self.sides,
+            self.fanins_merged,
+            self.since_recycle
+        )
+    }
+}
+
+/// A pair whose call ran out of conflicts: literals of the swept graph.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ExhaustedPair {
+    /// The two literals compared.
+    pub x: u32,
+    /// See `x`.
+    pub y: u32,
+    /// The guard (the call is under guard 0), `u32::MAX` for none.
+    pub e: u32,
+    /// The node of the region and the one it was compared with.
+    pub node: u32,
+    /// See `node`.
+    pub head: u32,
+    /// 0 for a class call, 1 for a guarded one.
+    pub kind: u8,
+    /// The variables of the solver at the call.
+    pub vars: u32,
+    /// The conflicts the call used.
+    pub conflicts: u64,
+}
+
+/// A sweep ended: its swept graph and its open pairs.
+pub struct SweepEnd<'e> {
+    /// The loop, as in `RoundProgress::loop_no`.
+    pub loop_no: u32,
+    /// The round of the loop from 1.
+    pub round: u32,
+    /// Whether the sweep is of the reset step of round 1.
+    pub reset: bool,
+    /// Whether the sweep ran to its end (else a stop cut it).
+    pub complete: bool,
+    /// The conflicts of a class call.
+    pub limit: u64,
+    /// The conflicts of a call of a pair under its own x rail.
+    pub item_conflicts: u64,
+    pub(super) nodes: &'e [GNode],
+    /// The pairs whose call ran out of conflicts, in the order of the calls.
+    pub pairs: &'e [ExhaustedPair],
+}
+
+impl SweepEnd<'_> {
+    /// The nodes of the swept graph.
+    #[must_use]
+    pub fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+}
+
+/// What a sink of the sweep log gets.
+pub enum SweepEvent<'e> {
+    /// A call ended.
+    Call(&'e SweepCall),
+    /// A sweep ended.
+    End(&'e SweepEnd<'e>),
+}
+
+const MAGIC: &[u8; 8] = b"SCSWEEP\0";
+const VERSION: u32 = 1;
+/// The bytes of a node and of a pair in a dump.
+const NODE_BYTES: u64 = 9;
+const PAIR_BYTES: u64 = 33;
+/// The name that a dump gives its maker. The build does not stamp a commit.
+const PRODUCER: &str = concat!("sc-equiv-search ", env!("CARGO_PKG_VERSION"));
+
+/// Writes the dump of a sweep: the header (format version, the limits that decide the sweep,
+/// the maker), the graph as raw nodes (a tag, then two words: 0 zero, 1 latch leaf, 2 frame-0
+/// input leaf, 3 frame-1 input leaf with the index in the first word, 4 and with the two
+/// literals) and the open pairs.
+///
+/// # Errors
+///
+/// The error of the writer.
+pub fn write_dump(end: &SweepEnd<'_>, w: &mut impl Write) -> io::Result<()> {
+    w.write_all(MAGIC)?;
+    w.write_all(&VERSION.to_le_bytes())?;
+    w.write_all(&end.loop_no.to_le_bytes())?;
+    w.write_all(&end.round.to_le_bytes())?;
+    let flags = u32::from(end.reset) | u32::from(end.complete) << 1;
+    w.write_all(&flags.to_le_bytes())?;
+    w.write_all(&end.limit.to_le_bytes())?;
+    w.write_all(&end.item_conflicts.to_le_bytes())?;
+    let p = PRODUCER.as_bytes();
+    w.write_all(&u16::try_from(p.len()).unwrap_or(0).to_le_bytes())?;
+    w.write_all(p)?;
+    w.write_all(&(end.nodes.len() as u64).to_le_bytes())?;
+    for n in end.nodes {
+        let (tag, a, b) = match *n {
+            GNode::Zero => (0u8, 0, 0),
+            GNode::Leaf(Leaf::Latch(i)) => (1, i, 0),
+            GNode::Leaf(Leaf::In0(i)) => (2, i, 0),
+            GNode::Leaf(Leaf::In1(i)) => (3, i, 0),
+            GNode::And(a, b) => (4, a, b),
+        };
+        w.write_all(&[tag])?;
+        w.write_all(&a.to_le_bytes())?;
+        w.write_all(&b.to_le_bytes())?;
+    }
+    w.write_all(&(end.pairs.len() as u64).to_le_bytes())?;
+    for p in end.pairs {
+        for v in [p.x, p.y, p.e, p.node, p.head] {
+            w.write_all(&v.to_le_bytes())?;
+        }
+        w.write_all(&[p.kind])?;
+        w.write_all(&p.vars.to_le_bytes())?;
+        w.write_all(&p.conflicts.to_le_bytes())?;
+    }
+    Ok(())
+}
+
+/// Why a dump is refused.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum DumpError {
+    /// The file ends inside a field.
+    Truncated,
+    /// It does not start with the magic bytes.
+    BadMagic,
+    /// A format version this reader does not know.
+    BadVersion(u32),
+    /// A count that is larger than the rest of the file can hold.
+    Count,
+    /// The text of the maker is not UTF-8.
+    Text,
+    /// A node that is not a node of the format (its index).
+    BadNode(u64),
+    /// A pair that names a node outside the graph, or a kind that is not 0 or 1 (its index).
+    BadPair(u64),
+    /// Bytes after the last pair.
+    Trailing,
+}
+
+impl std::fmt::Display for DumpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DumpError::Truncated => f.write_str("the dump ends inside a field"),
+            DumpError::BadMagic => f.write_str("not a sweep dump (wrong magic bytes)"),
+            DumpError::BadVersion(v) => write!(f, "dump format version {v} is not {VERSION}"),
+            DumpError::Count => f.write_str("a count is larger than the rest of the dump"),
+            DumpError::Text => f.write_str("the maker text of the dump is not UTF-8"),
+            DumpError::BadNode(i) => write!(f, "node {i} of the dump is not valid"),
+            DumpError::BadPair(i) => write!(f, "pair {i} of the dump is not valid"),
+            DumpError::Trailing => f.write_str("bytes after the last pair of the dump"),
+        }
+    }
+}
+
+impl std::error::Error for DumpError {}
+
+/// A parsed dump.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Dump {
+    /// The loop of the sweep.
+    pub loop_no: u32,
+    /// The round of the sweep.
+    pub round: u32,
+    /// Whether it was the reset step of round 1.
+    pub reset: bool,
+    /// Whether the sweep ran to its end.
+    pub complete: bool,
+    /// The conflicts of a class call.
+    pub limit: u64,
+    /// The conflicts of a pair under its own x rail.
+    pub item_conflicts: u64,
+    /// The maker.
+    pub producer: String,
+    nodes: Vec<GNode>,
+    /// The open pairs.
+    pub pairs: Vec<ExhaustedPair>,
+}
+
+impl Dump {
+    /// The nodes of the swept graph.
+    #[must_use]
+    pub fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+}
+
+struct Cur<'a> {
+    b: &'a [u8],
+}
+
+impl<'a> Cur<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], DumpError> {
+        if self.b.len() < n {
+            return Err(DumpError::Truncated);
+        }
+        let (h, t) = self.b.split_at(n);
+        self.b = t;
+        Ok(h)
+    }
+
+    fn u8(&mut self) -> Result<u8, DumpError> {
+        Ok(self.take(1)?[0])
+    }
+
+    fn u16(&mut self) -> Result<u16, DumpError> {
+        let b = self.take(2)?;
+        Ok(u16::from_le_bytes([b[0], b[1]]))
+    }
+
+    fn u32(&mut self) -> Result<u32, DumpError> {
+        let b = self.take(4)?;
+        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    fn u64(&mut self) -> Result<u64, DumpError> {
+        let b = self.take(8)?;
+        let mut a = [0u8; 8];
+        a.copy_from_slice(b);
+        Ok(u64::from_le_bytes(a))
+    }
+
+    /// A count of records of `size` bytes: at most what the rest holds, so no allocation
+    /// is larger than the file.
+    fn count(&mut self, size: u64) -> Result<usize, DumpError> {
+        let n = self.u64()?;
+        match n.checked_mul(size) {
+            Some(bytes) if bytes <= self.b.len() as u64 => {
+                usize::try_from(n).map_err(|_| DumpError::Count)
+            }
+            _ => Err(DumpError::Count),
+        }
+    }
+}
+
+/// Reads a dump. It never panics and never allocates by a count of the file beyond the size
+/// of the file.
+///
+/// # Errors
+///
+/// A [`DumpError`] for a file that is not a dump of this version, is cut off, or whose nodes
+/// and pairs do not make a graph.
+pub fn parse_dump(bytes: &[u8]) -> Result<Dump, DumpError> {
+    let mut c = Cur { b: bytes };
+    if c.take(8)? != MAGIC {
+        return Err(DumpError::BadMagic);
+    }
+    let v = c.u32()?;
+    if v != VERSION {
+        return Err(DumpError::BadVersion(v));
+    }
+    let loop_no = c.u32()?;
+    let round = c.u32()?;
+    let flags = c.u32()?;
+    let limit = c.u64()?;
+    let item_conflicts = c.u64()?;
+    let plen = usize::from(c.u16()?);
+    let producer = std::str::from_utf8(c.take(plen)?)
+        .map_err(|_| DumpError::Text)?
+        .to_owned();
+    let n = c.count(NODE_BYTES)?;
+    let mut nodes = Vec::with_capacity(n);
+    for k in 0..n {
+        let tag = c.u8()?;
+        let (a, b) = (c.u32()?, c.u32()?);
+        let bad = || DumpError::BadNode(k as u64);
+        let below = |l: u32| ((l >> 1) as usize) < k;
+        nodes.push(match tag {
+            0 if k == 0 && a == 0 && b == 0 => GNode::Zero,
+            1 if b == 0 => GNode::Leaf(Leaf::Latch(a)),
+            2 if b == 0 => GNode::Leaf(Leaf::In0(a)),
+            3 if b == 0 => GNode::Leaf(Leaf::In1(a)),
+            4 if below(a) && below(b) => GNode::And(a, b),
+            _ => return Err(bad()),
+        });
+    }
+    if !matches!(nodes.first(), Some(GNode::Zero)) {
+        return Err(DumpError::BadNode(0));
+    }
+    let m = c.count(PAIR_BYTES)?;
+    let mut pairs = Vec::with_capacity(m);
+    for i in 0..m {
+        let (x, y, e) = (c.u32()?, c.u32()?, c.u32()?);
+        let (node, head) = (c.u32()?, c.u32()?);
+        let kind = c.u8()?;
+        let vars = c.u32()?;
+        let conflicts = c.u64()?;
+        let inside = |l: u32| ((l >> 1) as usize) < n;
+        if !inside(x) || !inside(y) || (e != NONE && !inside(e)) || kind > 1 {
+            return Err(DumpError::BadPair(i as u64));
+        }
+        pairs.push(ExhaustedPair {
+            x,
+            y,
+            e,
+            node,
+            head,
+            kind,
+            vars,
+            conflicts,
+        });
+    }
+    if !c.b.is_empty() {
+        return Err(DumpError::Trailing);
+    }
+    Ok(Dump {
+        loop_no,
+        round,
+        reset: flags & 1 == 1,
+        complete: flags & 2 == 2,
+        limit,
+        item_conflicts,
+        producer,
+        nodes,
+        pairs,
+    })
+}
+
+/// One answer of the probe: a pair solved again at a limit.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ProbeRow {
+    /// The index of the pair in the dump.
+    pub pair: u32,
+    /// The node of the region and the one it was compared with.
+    pub node: u32,
+    /// See `node`.
+    pub head: u32,
+    /// `class` or `guarded`.
+    pub kind: &'static str,
+    /// The conflicts of the real call (it ran out of them).
+    pub real_conflicts: u64,
+    /// The limit of this answer.
+    pub limit: u64,
+    /// `unsat`, `sat`, `exhausted` or `stopped`.
+    pub outcome: &'static str,
+    /// The conflicts the call used.
+    pub conflicts: u64,
+}
+
+/// The header line of [`ProbeRow::tsv_line`].
+pub const PROBE_HEADER: &str =
+    "pair\tnode\thead\tkind\treal_conflicts\tlimit\toutcome\tconflicts\n";
+
+impl ProbeRow {
+    /// The row as a line of tab separated values, with the newline.
+    #[must_use]
+    pub fn tsv_line(&self) -> String {
+        format!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            self.pair,
+            self.node,
+            self.head,
+            self.kind,
+            self.real_conflicts,
+            self.limit,
+            self.outcome,
+            self.conflicts
+        )
+    }
+}
+
+/// The pairs of a chunk of the probe: a task is one chunk, so a small task per few pairs.
+const PROBE_CHUNK: usize = 8;
+
+/// Solves each open pair of `dump` again at each of `limits`, in a fresh solver per pair and
+/// limit. The rows are in the order of the pairs, then of the limits. The chunks of pairs run in
+/// parallel in the pool of the caller; the rows are the same at any thread count. Memory:
+/// per task one table of the nodes of the graph and one solver.
+#[must_use]
+pub fn probe(dump: &Dump, limits: &[u64]) -> Vec<ProbeRow> {
+    // Chunks of consecutive pairs; the costliest chunk (the real conflicts) starts first.
+    let ids: Vec<usize> = (0..dump.pairs.len()).collect();
+    let chunks: Vec<&[usize]> = ids.chunks(PROBE_CHUNK).collect();
+    let done = sc_kernel::try_map_costed(
+        &chunks,
+        |c| c.iter().map(|&i| dump.pairs[i].conflicts).sum(),
+        |_, c| {
+            let mut probe = PairProbe::new(&dump.nodes);
+            let mut rows: Vec<ProbeRow> = Vec::new();
+            for &i in *c {
+                let p = &dump.pairs[i];
+                for &limit in limits {
+                    let (outcome, conflicts) = probe.solve(p.x, p.y, p.e, limit);
+                    rows.push(ProbeRow {
+                        pair: u32::try_from(i).unwrap_or(u32::MAX),
+                        node: p.node,
+                        head: p.head,
+                        kind: KIND_NAMES[usize::from(p.kind)],
+                        real_conflicts: p.conflicts,
+                        limit,
+                        outcome,
+                        conflicts,
+                    });
+                }
+            }
+            Ok(rows)
+        },
+    );
+    // The closure never fails.
+    done.unwrap_or_default().into_iter().flatten().collect()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "tests")]
+mod tests {
+    use super::*;
+
+    fn tiny() -> (Vec<GNode>, Vec<ExhaustedPair>) {
+        let nodes = vec![
+            GNode::Zero,
+            GNode::Leaf(Leaf::Latch(0)),
+            GNode::Leaf(Leaf::In0(1)),
+            GNode::Leaf(Leaf::In1(2)),
+            GNode::And(2, 4),
+            GNode::And(4, 6),
+            GNode::And(8, 6),
+            GNode::And(2, 10),
+        ];
+        let pairs = vec![
+            ExhaustedPair {
+                x: 12,
+                y: 14,
+                e: NONE,
+                node: 6,
+                head: 7,
+                kind: 0,
+                vars: 9,
+                conflicts: 100,
+            },
+            ExhaustedPair {
+                x: 12,
+                y: 15,
+                e: 2,
+                node: 7,
+                head: 6,
+                kind: 1,
+                vars: 11,
+                conflicts: 3,
+            },
+        ];
+        (nodes, pairs)
+    }
+
+    fn encoded() -> Vec<u8> {
+        let (nodes, pairs) = tiny();
+        let end = SweepEnd {
+            loop_no: 2,
+            round: 3,
+            reset: true,
+            complete: false,
+            limit: 100,
+            item_conflicts: 1000,
+            nodes: &nodes,
+            pairs: &pairs,
+        };
+        let mut v = Vec::new();
+        write_dump(&end, &mut v).unwrap();
+        v
+    }
+
+    #[test]
+    fn a_dump_reads_back_what_was_written() {
+        let d = parse_dump(&encoded()).unwrap();
+        let (nodes, pairs) = tiny();
+        assert_eq!(
+            (d.loop_no, d.round, d.reset, d.complete),
+            (2, 3, true, false)
+        );
+        assert_eq!((d.limit, d.item_conflicts), (100, 1000));
+        assert!(d.producer.starts_with("sc-equiv-search "), "{}", d.producer);
+        assert_eq!(d.nodes, nodes);
+        assert_eq!(d.pairs, pairs);
+    }
+
+    #[test]
+    fn every_cut_of_a_dump_is_an_error() {
+        let b = encoded();
+        for n in 0..b.len() {
+            assert!(parse_dump(&b[..n]).is_err(), "cut at {n}");
+        }
+        let mut more = b.clone();
+        more.push(0);
+        assert_eq!(parse_dump(&more), Err(DumpError::Trailing));
+    }
+
+    #[test]
+    fn a_flipped_bit_never_panics_and_a_bad_count_does_not_allocate() {
+        let b = encoded();
+        let mut errors = 0;
+        for i in 0..b.len() {
+            for bit in 0..8 {
+                let mut c = b.clone();
+                c[i] ^= 1 << bit;
+                if parse_dump(&c).is_err() {
+                    errors += 1;
+                }
+            }
+        }
+        // The magic, the version, the structure and the counts are all checked.
+        assert!(errors > 100, "{errors}");
+        // A count of 2^60 nodes in a file of 100 bytes: refused before any allocation.
+        let mut c = b.clone();
+        let at = 8 + 4 * 4 + 8 + 8 + 2 + PRODUCER.len();
+        c[at..at + 8].copy_from_slice(&(1u64 << 60).to_le_bytes());
+        assert_eq!(parse_dump(&c), Err(DumpError::Count));
+        let mut c = b;
+        c[0] ^= 0xff;
+        assert_eq!(parse_dump(&c), Err(DumpError::BadMagic));
+    }
+
+    #[test]
+    fn a_node_that_reads_a_later_node_is_refused() {
+        let mut b = encoded();
+        let at = 8 + 4 * 4 + 8 + 8 + 2 + PRODUCER.len() + 8;
+        // The fourth node (an and) reads node 7.
+        let k4 = at + 4 * 9;
+        b[k4 + 1..k4 + 5].copy_from_slice(&14u32.to_le_bytes());
+        assert_eq!(parse_dump(&b), Err(DumpError::BadNode(4)));
+    }
+
+    #[test]
+    fn a_row_is_a_line_of_its_header() {
+        let c = SweepCall {
+            loop_no: 1,
+            round: 2,
+            reset: false,
+            node: 3,
+            head: 4,
+            kind: "class",
+            outcome: "unsat",
+            conflicts: 5,
+            vars: 6,
+            cone_own: 7,
+            cone_target: 8,
+            sides: "gold-impl",
+            fanins_merged: 1,
+            since_recycle: 9,
+        };
+        let line = c.tsv_line();
+        assert_eq!(line.matches('\t').count(), TSV_HEADER.matches('\t').count());
+        assert_eq!(
+            line,
+            "1\t2\t0\t3\t4\tclass\tunsat\t5\t6\t7\t8\tgold-impl\t1\t9\n"
+        );
+    }
+}

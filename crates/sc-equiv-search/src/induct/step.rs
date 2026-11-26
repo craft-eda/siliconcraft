@@ -80,6 +80,7 @@ use sc_equiv_aig::aig::Node;
 use sc_equiv_aig::{Aig, Init, Lit, RailMap};
 use sc_sat::{BatSolver, Lit as SLit, Model, SatResult, SatSolver};
 
+use super::sweeplog::{CONE_CAP, ExhaustedPair, SweepCall, SweepEnd};
 use super::{
     Induction, Item, Lanes, PHASE_ROW_CALLS, Parents, PhaseProgress, Rel, RoundLog, Run,
     SWEEP_ROW_CALLS, StepCheck, Witness,
@@ -90,7 +91,7 @@ use crate::SearchStop;
 type G = u32;
 const G0: G = 0;
 const G1: G = 1;
-const NONE: G = u32::MAX;
+pub(super) const NONE: G = u32::MAX;
 /// A structure id not made yet.
 const UNSET: u32 = u32::MAX - 1;
 
@@ -116,7 +117,7 @@ const GUARD_LANES: u32 = 32;
 const GROUP_VARS: u32 = 200_000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-enum Leaf {
+pub(super) enum Leaf {
     /// A frame-0 latch (the representative of its class), by index.
     Latch(u32),
     /// A frame-0 input, by index.
@@ -126,7 +127,7 @@ enum Leaf {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum GNode {
+pub(super) enum GNode {
     Zero,
     Leaf(Leaf),
     And(G, G),
@@ -226,14 +227,14 @@ impl Graph {
 }
 
 /// The Tseitin encoding of nodes of a [`Graph`] in one solver, made on demand.
-struct Tseitin {
+pub(super) struct Tseitin {
     lits: Vec<Option<SLit>>,
     /// The nodes encoded as leaves, in the order they were encoded.
     leaves: Vec<u32>,
 }
 
 impl Tseitin {
-    fn new() -> Tseitin {
+    pub(super) fn new() -> Tseitin {
         Tseitin {
             lits: Vec::new(),
             leaves: Vec::new(),
@@ -249,7 +250,7 @@ impl Tseitin {
     }
 
     /// The solver literal of `g`, adding the clauses of its cone that are not there yet.
-    fn lit(&mut self, nodes: &[GNode], s: &mut BatSolver, g: G) -> SLit {
+    pub(super) fn lit(&mut self, nodes: &[GNode], s: &mut BatSolver, g: G) -> SLit {
         if self.lits.len() < nodes.len() {
             self.lits.resize(nodes.len(), None);
         }
@@ -299,6 +300,27 @@ impl Tseitin {
         }
     }
 
+    /// Forgets the encoding of the cones of `roots` (all of it, when only those cones were
+    /// encoded), so a new solver can take it again without a table of the size of `nodes`.
+    pub(super) fn forget(&mut self, nodes: &[GNode], roots: &[G]) {
+        self.leaves.clear();
+        let mut stack: Vec<usize> = roots
+            .iter()
+            .filter(|&&g| g != NONE)
+            .map(|&g| node(g))
+            .collect();
+        while let Some(k) = stack.pop() {
+            if self.lits.get(k).copied().flatten().is_none() {
+                continue;
+            }
+            self.lits[k] = None;
+            if let GNode::And(a, b) = nodes[k] {
+                stack.push(node(a));
+                stack.push(node(b));
+            }
+        }
+    }
+
     /// The value of `g` in `m`: a constant, or an encoded node; 0 for a node it lacks.
     #[cfg(test)]
     fn value(&self, m: &Model, g: G) -> bool {
@@ -326,6 +348,12 @@ pub(super) struct SweepLog {
     pub unsat: u64,
     /// The calls that ran out of conflicts.
     pub exhausted: u64,
+    /// The conflicts of the calls that proved the pair equal.
+    pub conflicts_unsat: u64,
+    /// The conflicts of the calls that found a difference.
+    pub conflicts_sat: u64,
+    /// The conflicts of the calls that ran out of conflicts.
+    pub conflicts_exhausted: u64,
     /// The most variables the sweep solver held at the start of a call.
     pub max_vars: u64,
     /// The pairs of the calls that [`SweepCache`] had answered `Unsat`, in an earlier round or
@@ -561,6 +589,26 @@ struct Sweep<'r> {
     /// Stamps for the walk of a cone ([`Sweep::cone_leaves`]).
     walk: Vec<u32>,
     walk_epoch: u32,
+    /// Whether the sweep logs its calls ([`Sweep::enable_log`]); the fields below are empty
+    /// when it does not.
+    logging: bool,
+    /// Per node of `r`, whether it was merged into another node.
+    merged: Vec<bool>,
+    /// Per node of `r`, the sides of the latches in its cone (bit 0 gold, bit 1 impl).
+    mask: Vec<u8>,
+    /// The nodes of the call that is made.
+    ctx: CallCtx,
+    /// The pairs whose call ran out of conflicts.
+    open: Vec<ExhaustedPair>,
+}
+
+/// The nodes a sweep call is for, for its log row.
+#[derive(Clone, Copy, Default)]
+struct CallCtx {
+    node: u32,
+    head: u32,
+    /// 0 for a class call, 1 for a guarded one.
+    kind: u8,
 }
 
 /// Where a sweep runs, for its progress rows.
@@ -658,6 +706,11 @@ impl<'r> Sweep<'r> {
             leaf_twice: HashSet::new(),
             walk: Vec::new(),
             walk_epoch: 0,
+            logging: false,
+            merged: Vec::new(),
+            mask: Vec::new(),
+            ctx: CallCtx::default(),
+            open: Vec::new(),
         };
         s.pairs = s.guarded_pairs();
         s.index_leaves();
@@ -1160,6 +1213,7 @@ impl<'r> Sweep<'r> {
                 self.recycles += 1;
             }
         }
+        let since = self.since_recycle;
         self.since_recycle += 1;
         let sx = self.enc.lit(&self.out.nodes, &mut self.solver, x);
         let sy = self.enc.lit(&self.out.nodes, &mut self.solver, y);
@@ -1170,18 +1224,35 @@ impl<'r> Sweep<'r> {
         let mut assume = vec![d];
         assume.extend(se.map(|v| !v));
         self.log.calls += 1;
-        self.log.max_vars = self.log.max_vars.max(u64::from(self.solver.num_vars()));
+        let vars = self.solver.num_vars();
+        self.log.max_vars = self.log.max_vars.max(u64::from(vars));
         let check = StepCheck::Each {
             conflicts,
             lanes: false,
         };
         let c0 = self.solver.stats().conflicts;
         let r = run.solve_within(&mut self.solver, &assume, check)?;
-        self.log.conflicts += self.solver.stats().conflicts - c0;
-        match r {
-            SatResult::Unsat(_) => self.log.unsat += 1,
-            SatResult::Sat(_) => self.log.cex += 1,
-            SatResult::Exhausted => self.log.exhausted += 1,
+        let spent = self.solver.stats().conflicts - c0;
+        self.log.conflicts += spent;
+        let outcome = match r {
+            SatResult::Unsat(_) => {
+                self.log.unsat += 1;
+                self.log.conflicts_unsat += spent;
+                0
+            }
+            SatResult::Sat(_) => {
+                self.log.cex += 1;
+                self.log.conflicts_sat += spent;
+                1
+            }
+            SatResult::Exhausted => {
+                self.log.exhausted += 1;
+                self.log.conflicts_exhausted += spent;
+                2
+            }
+        };
+        if self.logging {
+            self.log_call(run, [x, y, e], outcome, spent, vars, since);
         }
         if self.log.calls.is_multiple_of(SWEEP_ROW_CALLS) {
             self.row(run, "sweep_calls");
@@ -1203,6 +1274,129 @@ impl<'r> Sweep<'r> {
         })
     }
 
+    /// Starts the log of the calls of this sweep when the run has a sink for it.
+    fn enable_log(&mut self, run: &Run) {
+        let Some(sides) = run.sweep_sides() else {
+            return;
+        };
+        self.logging = true;
+        self.merged = vec![false; self.r.nodes.len()];
+        let mut mask = vec![0u8; self.r.nodes.len()];
+        for (k, nd) in self.r.nodes.iter().enumerate() {
+            mask[k] = match *nd {
+                GNode::Zero => 0,
+                GNode::Leaf(Leaf::Latch(i)) => match sides.get(i as usize) {
+                    Some(1) => 1,
+                    Some(2) => 2,
+                    _ => 0,
+                },
+                GNode::Leaf(_) => 0,
+                GNode::And(a, b) => mask[node(a)] | mask[node(b)],
+            };
+        }
+        self.mask = mask;
+    }
+
+    /// The AND nodes of the cone of `g` in `out`, at most [`CONE_CAP`].
+    fn cone_ands(&mut self, g: G) -> u32 {
+        self.walk_epoch = self.walk_epoch.wrapping_add(1);
+        if self.walk.len() < self.out.nodes.len() {
+            self.walk.resize(self.out.nodes.len(), 0);
+        }
+        let mut stack = vec![node(g)];
+        let mut ands = 0u32;
+        while let Some(k) = stack.pop() {
+            if self.walk[k] == self.walk_epoch {
+                continue;
+            }
+            self.walk[k] = self.walk_epoch;
+            if let GNode::And(a, b) = self.out.nodes[k] {
+                ands += 1;
+                if ands >= CONE_CAP {
+                    return CONE_CAP;
+                }
+                stack.push(node(a));
+                stack.push(node(b));
+            }
+        }
+        ands
+    }
+
+    /// Reports a call that ended (`outcome`: 0 unsat, 1 sat, 2 exhausted) to the log sink.
+    fn log_call(
+        &mut self,
+        run: &Run,
+        [x, y, e]: [G; 3],
+        outcome: usize,
+        spent: u64,
+        vars: u32,
+        since: u64,
+    ) {
+        let cone_own = self.cone_ands(x);
+        let cone_target = self.cone_ands(y);
+        let (k, head) = (self.ctx.node as usize, self.ctx.head as usize);
+        let fanins_merged = match self.r.nodes[k] {
+            GNode::And(a, b) => u8::from(self.merged[node(a)]) + u8::from(self.merged[node(b)]),
+            _ => 0,
+        };
+        let sides = if matches!(self.r.nodes[head], GNode::Leaf(_)) {
+            "leaf"
+        } else {
+            match (self.mask[k], self.mask[head]) {
+                (1, 1) => "gold-gold",
+                (2, 2) => "impl-impl",
+                (1, 2) | (2, 1) => "gold-impl",
+                _ => "mixed",
+            }
+        };
+        run.emit_call(SweepCall {
+            loop_no: 0,
+            round: self.at.round,
+            reset: self.at.reset,
+            node: self.ctx.node,
+            head: self.ctx.head,
+            kind: super::sweeplog::KIND_NAMES[usize::from(self.ctx.kind)],
+            outcome: super::sweeplog::OUTCOME_NAMES[outcome],
+            conflicts: spent,
+            vars,
+            cone_own,
+            cone_target,
+            sides,
+            fanins_merged,
+            since_recycle: since,
+        });
+        if outcome == 2 {
+            self.open.push(ExhaustedPair {
+                x,
+                y,
+                e,
+                node: self.ctx.node,
+                head: self.ctx.head,
+                kind: self.ctx.kind,
+                vars,
+                conflicts: spent,
+            });
+        }
+    }
+
+    /// Hands the swept graph and the open pairs to the log sink (`complete`: the sweep ran to
+    /// its end).
+    fn finish_log(&self, run: &Run, complete: bool) {
+        if !self.logging {
+            return;
+        }
+        run.emit_end(SweepEnd {
+            loop_no: 0,
+            round: self.at.round,
+            reset: self.at.reset,
+            complete,
+            limit: self.conflicts,
+            item_conflicts: self.item_conflicts,
+            nodes: &self.out.nodes,
+            pairs: &self.open,
+        });
+    }
+
     /// Reports the sweep so far (`kind`: `sweep_calls`, `sweep` or `cut`).
     fn row(&self, run: &Run, kind: &'static str) {
         run.emit_phase(PhaseProgress {
@@ -1214,6 +1408,11 @@ impl<'r> Sweep<'r> {
             unsat: self.log.unsat,
             exhausted: self.log.exhausted,
             solver_vars_max: self.log.max_vars,
+            conflicts_unsat: self.log.conflicts_unsat,
+            conflicts_sat: self.log.conflicts_sat,
+            conflicts_exhausted: self.log.conflicts_exhausted,
+            kept_unsat: self.log.kept_unsat,
+            kept_sat: self.log.kept_sat,
             merges: self.log.merges + self.log.guarded,
             ands: self.out.nodes.len() as u64,
             swept: self.r.nodes.len() as u64,
@@ -1242,11 +1441,15 @@ impl<'r> Sweep<'r> {
                     let (ma, mb) = (self.tr(a), self.tr(b));
                     let own = self.out.and(ma, mb);
                     let g = self.against_class(run, k, own)?;
-                    if g == own {
+                    let g = if g == own {
                         self.against_guarded(run, k, own)?
                     } else {
                         g
+                    };
+                    if self.logging {
+                        self.merged[k] = g != own;
                     }
+                    g
                 }
             };
             self.map[k] = g;
@@ -1269,6 +1472,11 @@ impl<'r> Sweep<'r> {
         if target == own {
             return Ok(own);
         }
+        self.ctx = CallCtx {
+            node: u32::try_from(k).unwrap_or(NONE),
+            head: u32::try_from(first).unwrap_or(NONE),
+            kind: 0,
+        };
         if self.prove(run, own, target, NONE, self.conflicts)? == Some(true) {
             self.log.merges += 1;
             return Ok(target);
@@ -1373,6 +1581,11 @@ impl<'r> Sweep<'r> {
             } else {
                 self.conflicts
             };
+            self.ctx = CallCtx {
+                node: u32::try_from(k).unwrap_or(NONE),
+                head: pair.earlier,
+                kind: 1,
+            };
             let rr = self.prove(run, own, target, ge, limit)?;
             if rr == Some(true) {
                 self.log.guarded += 1;
@@ -1385,6 +1598,50 @@ impl<'r> Sweep<'r> {
     /// The literal of `out` for literal `g` of `r`.
     fn tr(&self, g: G) -> G {
         self.map[node(g)] ^ u32::from(neg(g))
+    }
+}
+
+/// The re-solving of one pair on a swept graph in a solver of its own (the probe of
+/// `sweeplog`): one table of the size of the graph, kept between pairs.
+pub(super) struct PairProbe<'n> {
+    nodes: &'n [GNode],
+    enc: Tseitin,
+}
+
+impl<'n> PairProbe<'n> {
+    pub(super) fn new(nodes: &'n [GNode]) -> PairProbe<'n> {
+        PairProbe {
+            nodes,
+            enc: Tseitin::new(),
+        }
+    }
+
+    /// The answer of the call of `x`, `y` (under `e == 0` unless `e` is `NONE`) in a new solver
+    /// within `limit` conflicts, and the conflicts it used.
+    pub(super) fn solve(&mut self, x: G, y: G, e: G, limit: u64) -> (&'static str, u64) {
+        let mut solver = BatSolver::new();
+        let sx = self.enc.lit(self.nodes, &mut solver, x);
+        let sy = self.enc.lit(self.nodes, &mut solver, y);
+        let se = (e != NONE).then(|| self.enc.lit(self.nodes, &mut solver, e));
+        let d = SLit::pos(solver.new_var());
+        solver.add_clause(&[!d, sx, sy]);
+        solver.add_clause(&[!d, !sx, !sy]);
+        let mut assume = vec![d];
+        assume.extend(se.map(|v| !v));
+        let r = solver.solve(
+            &assume,
+            sc_sat::Budget::conflicts(limit),
+            &sc_kernel::Job::new(None),
+        );
+        let used = solver.stats().conflicts;
+        self.enc.forget(self.nodes, &[x, y, e]);
+        let name = match r {
+            Ok(SatResult::Unsat(_)) => "unsat",
+            Ok(SatResult::Sat(_)) => "sat",
+            Ok(SatResult::Exhausted) => "exhausted",
+            Err(_) => "stopped",
+        };
+        (name, used)
     }
 }
 
@@ -2089,9 +2346,11 @@ pub(super) fn run_round(
         reset,
         start: sweep_start,
     };
+    sweep.enable_log(run);
     sweep.start_from_pool();
     let swept = sweep.run(run);
     sweep.row(run, if swept.is_ok() { "sweep" } else { "cut" });
+    sweep.finish_log(run, swept.is_ok());
     let sweep_end = run.start.elapsed();
     log.sweep_ms +=
         u64::try_from(run.start.elapsed().saturating_sub(started).as_millis()).unwrap_or(u64::MAX);
@@ -3365,5 +3624,276 @@ mod tests {
         // Lifting twice gives the same node, a complemented literal its complement.
         assert_eq!(lift(&mut out, &g.nodes, &mut map, hyp), h);
         assert_eq!(lift(&mut out, &g.nodes, &mut map, hyp ^ 1), h ^ 1);
+    }
+
+    /// What a logged sweep handed to its sinks.
+    struct Logged {
+        calls: Vec<SweepCall>,
+        ends: Vec<(bool, Vec<GNode>, Vec<ExhaustedPair>)>,
+        phases: Vec<crate::induct::PhaseProgress>,
+        log: SweepLog,
+        out: Vec<GNode>,
+        map: Vec<G>,
+    }
+
+    /// Sweeps `r` with `limit` conflicts per call (`logged`: with a sink for the log). The
+    /// latches alternate between the sides, so that the labels differ.
+    fn logged_sweep(r: &Graph, guard: &[G], limit: u64, logged: bool) -> Logged {
+        use crate::induct::{Progress, Row, SweepEvent};
+        use std::sync::Mutex;
+        let calls = Mutex::new(Vec::new());
+        let ends = Mutex::new(Vec::new());
+        let phases = Mutex::new(Vec::new());
+        let sides: Vec<u8> = (0..1100).map(|i| 1 + (i % 2) as u8).collect();
+        let mut progress = Progress::new(|row| {
+            if let Row::Phase(p) = row {
+                phases.lock().unwrap().push(*p);
+            }
+        });
+        if logged {
+            progress = progress.with_sweep_log(sides, |e| match e {
+                SweepEvent::Call(c) => calls.lock().unwrap().push(**c),
+                SweepEvent::End(end) => ends.lock().unwrap().push((
+                    end.complete,
+                    end.nodes.to_vec(),
+                    end.pairs.to_vec(),
+                )),
+            });
+        }
+        let run = Run::new(SearchBudget {
+            conflicts: None,
+            work: u64::MAX,
+            backstop: Duration::from_secs(600),
+            rounds: 100,
+        })
+        .report_to(Some(&progress));
+        let n = r.nodes.len();
+        let cache = RefCell::new(SweepCache::new());
+        cache.borrow_mut().mode = CacheMode::Off;
+        let mut s = Sweep::new(
+            r,
+            limit,
+            limit,
+            &vec![None; n],
+            guard.to_vec(),
+            vec![false; n],
+            &cache,
+        );
+        s.enable_log(&run);
+        assert_eq!(s.run(&run), Ok(()));
+        s.row(&run, "sweep");
+        s.finish_log(&run, true);
+        let log = s.log;
+        let (out, map) = (
+            std::mem::replace(&mut s.out, Graph::new()).nodes,
+            s.map.clone(),
+        );
+        drop(run);
+        drop(progress);
+        Logged {
+            calls: calls.into_inner().unwrap(),
+            ends: ends.into_inner().unwrap(),
+            phases: phases.into_inner().unwrap(),
+            log,
+            out,
+            map,
+        }
+    }
+
+    /// The sweeps of the log tests: models with guarded pairs and models with hard classes,
+    /// at a limit that some calls reach.
+    fn log_models() -> Vec<(Graph, Vec<G>)> {
+        let mut v = Vec::new();
+        for seed in 0..6 {
+            v.push(mixed_model(seed));
+        }
+        for seed in 1..=3 {
+            let g = random_model(seed, 24, 400, 0, 0);
+            let n = g.nodes.len();
+            v.push((g, vec![NONE; n]));
+        }
+        v
+    }
+
+    #[test]
+    fn the_rows_of_the_log_sum_to_the_counts_of_the_sweep() {
+        let (mut unsat, mut sat, mut exhausted, mut guarded) = (0, 0, 0, 0);
+        let mut labels = std::collections::BTreeSet::new();
+        let (mut merged_fanins, mut biggest) = (0u64, 0u32);
+        for (r, g) in log_models() {
+            let l = logged_sweep(&r, &g, 2, true);
+            let count = |o: &str| l.calls.iter().filter(|c| c.outcome == o).count() as u64;
+            let conf = |o: &str| {
+                l.calls
+                    .iter()
+                    .filter(|c| c.outcome == o)
+                    .map(|c| c.conflicts)
+                    .sum::<u64>()
+            };
+            assert_eq!(l.calls.len() as u64, l.log.calls);
+            assert_eq!(count("unsat"), l.log.unsat);
+            assert_eq!(count("sat"), l.log.cex);
+            assert_eq!(count("exhausted"), l.log.exhausted);
+            assert_eq!(conf("unsat"), l.log.conflicts_unsat);
+            assert_eq!(conf("sat"), l.log.conflicts_sat);
+            assert_eq!(conf("exhausted"), l.log.conflicts_exhausted);
+            assert_eq!(
+                l.log.conflicts_unsat + l.log.conflicts_sat + l.log.conflicts_exhausted,
+                l.log.conflicts
+            );
+            // The phase row of the sweep carries the same numbers.
+            let row = l.phases.iter().find(|p| p.kind == "sweep").unwrap();
+            assert_eq!(
+                (row.unsat, row.sat, row.exhausted, row.calls),
+                (l.log.unsat, l.log.cex, l.log.exhausted, l.log.calls)
+            );
+            assert_eq!(
+                (
+                    row.conflicts_unsat,
+                    row.conflicts_sat,
+                    row.conflicts_exhausted
+                ),
+                (
+                    l.log.conflicts_unsat,
+                    l.log.conflicts_sat,
+                    l.log.conflicts_exhausted
+                )
+            );
+            // One end, with the open pairs of the exhausted calls in order.
+            assert_eq!(l.ends.len(), 1);
+            let (complete, nodes, pairs) = &l.ends[0];
+            assert!(*complete);
+            assert_eq!(nodes, &l.out);
+            assert_eq!(pairs.len() as u64, l.log.exhausted);
+            let exhausted_rows: Vec<&SweepCall> = l
+                .calls
+                .iter()
+                .filter(|c| c.outcome == "exhausted")
+                .collect();
+            for (p, c) in pairs.iter().zip(exhausted_rows) {
+                assert_eq!((p.node, p.head, p.conflicts), (c.node, c.head, c.conflicts));
+                assert_eq!(p.vars, c.vars);
+            }
+            unsat += l.log.unsat;
+            sat += l.log.cex;
+            exhausted += l.log.exhausted;
+            guarded += l.calls.iter().filter(|c| c.kind == "guarded").count();
+            for c in &l.calls {
+                labels.insert(c.sides);
+                assert!(c.fanins_merged <= 2 && c.cone_own <= CONE_CAP);
+                merged_fanins += u64::from(c.fanins_merged);
+                biggest = biggest.max(c.cone_own.max(c.cone_target));
+            }
+        }
+        assert!(
+            unsat > 0 && sat > 0 && exhausted > 0 && guarded > 0,
+            "{unsat} {sat} {exhausted} {guarded}"
+        );
+        assert!(labels.len() >= 2, "{labels:?}");
+        assert!(
+            merged_fanins > 0 && biggest > 2,
+            "{merged_fanins} {biggest}"
+        );
+    }
+
+    #[test]
+    fn the_log_changes_nothing_the_sweep_makes() {
+        for (r, g) in log_models() {
+            let a = logged_sweep(&r, &g, 2, true);
+            let b = logged_sweep(&r, &g, 2, false);
+            assert!(b.calls.is_empty() && b.ends.is_empty());
+            assert_eq!(a.out, b.out);
+            assert_eq!(a.map, b.map);
+            assert_eq!(
+                (
+                    a.log.calls,
+                    a.log.merges,
+                    a.log.cex,
+                    a.log.conflicts,
+                    a.log.guarded
+                ),
+                (
+                    b.log.calls,
+                    b.log.merges,
+                    b.log.cex,
+                    b.log.conflicts,
+                    b.log.guarded
+                )
+            );
+        }
+    }
+
+    /// The fresh-solver rule, written out without the probe.
+    fn direct(nodes: &[GNode], p: &ExhaustedPair, limit: u64) -> (&'static str, u64) {
+        let mut s = BatSolver::new();
+        let mut enc = Tseitin::new();
+        let (sx, sy) = (enc.lit(nodes, &mut s, p.x), enc.lit(nodes, &mut s, p.y));
+        let d = SLit::pos(s.new_var());
+        s.add_clause(&[!d, sx, sy]);
+        s.add_clause(&[!d, !sx, !sy]);
+        let mut assume = vec![d];
+        if p.e != NONE {
+            let se = enc.lit(nodes, &mut s, p.e);
+            assume.push(!se);
+        }
+        let r = s.solve(
+            &assume,
+            sc_sat::Budget::conflicts(limit),
+            &sc_kernel::Job::new(None),
+        );
+        let name = match r {
+            Ok(SatResult::Unsat(_)) => "unsat",
+            Ok(SatResult::Sat(_)) => "sat",
+            _ => "exhausted",
+        };
+        (name, s.stats().conflicts)
+    }
+
+    #[test]
+    fn the_probe_solves_each_open_pair_in_a_fresh_solver() {
+        use crate::induct::{SweepEnd, parse_dump, probe, write_dump};
+        let (mut pairs_seen, mut resolved) = (0, 0);
+        for (r, g) in log_models() {
+            let l = logged_sweep(&r, &g, 2, true);
+            let (_, nodes, pairs) = &l.ends[0];
+            let end = SweepEnd {
+                loop_no: 1,
+                round: 1,
+                reset: false,
+                complete: true,
+                limit: 2,
+                item_conflicts: 2,
+                nodes,
+                pairs,
+            };
+            let mut bytes = Vec::new();
+            write_dump(&end, &mut bytes).unwrap();
+            let dump = parse_dump(&bytes).unwrap();
+            assert_eq!(&dump.pairs, pairs);
+            let limits = [1, 2, 50, 100_000];
+            let rows = probe(&dump, &limits);
+            assert_eq!(rows.len(), pairs.len() * limits.len());
+            for (k, row) in rows.iter().enumerate() {
+                let (p, limit) = (&pairs[k / limits.len()], limits[k % limits.len()]);
+                assert_eq!((row.pair as usize, row.limit), (k / limits.len(), limit));
+                assert_eq!(row.real_conflicts, p.conflicts);
+                // The rule: the answer of a new solver with that limit.
+                assert_eq!((row.outcome, row.conflicts), direct(nodes, p, limit), "{k}");
+                if limit == 100_000 {
+                    assert_ne!(row.outcome, "exhausted", "{k}");
+                    resolved += 1;
+                }
+            }
+            pairs_seen += pairs.len();
+            // The rows are the same at any thread count.
+            for threads in [1, 2, 8] {
+                let again = sc_kernel::run_at(threads, || probe(&dump, &limits)).unwrap();
+                assert_eq!(again, rows, "{threads} threads");
+            }
+        }
+        assert!(
+            pairs_seen > 0 && resolved == pairs_seen,
+            "{pairs_seen} {resolved}"
+        );
     }
 }

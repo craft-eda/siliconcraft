@@ -80,6 +80,11 @@ use crate::{SearchBudget, SearchStop};
 mod prov;
 mod rootx;
 mod step;
+mod sweeplog;
+pub use sweeplog::{
+    CONE_CAP, Dump, DumpError, ExhaustedPair, PROBE_HEADER, ProbeRow, SweepCall, SweepEnd,
+    SweepEvent, TSV_HEADER, parse_dump, probe, write_dump,
+};
 
 pub use prov::Witness;
 use prov::{Fold, Parents, Prov};
@@ -641,6 +646,17 @@ pub struct PhaseProgress {
     pub unsat: u64,
     /// The most variables the sweep solver held at the start of a call (rows of a sweep).
     pub solver_vars_max: u64,
+    /// The conflicts of the sweep calls that proved the pair equal (rows of a sweep).
+    pub conflicts_unsat: u64,
+    /// The conflicts of the sweep calls that gave a counterexample.
+    pub conflicts_sat: u64,
+    /// The conflicts of the sweep calls that ran out of conflicts.
+    pub conflicts_exhausted: u64,
+    /// The sweep pairs that the cache of the loop had answered `Unsat` (taken without a call
+    /// in mode `On`).
+    pub kept_unsat: u64,
+    /// The sweep pairs that it had answered with a difference.
+    pub kept_sat: u64,
     /// The items dropped in the phase so far.
     pub drops: u64,
     /// The calls of the group that ran out and were made again.
@@ -691,6 +707,16 @@ pub struct Progress<'a> {
     /// Whether the loops send [`Row::Drop`] rows (the second loop of a staged run, over all
     /// simulation candidates, does not: its drops are not bounded by the paired candidates).
     drops: bool,
+    /// The sink of the log of the sweep calls and the latch sides it labels them with.
+    sweep: Option<SweepSink<'a>>,
+}
+
+/// The sink of the sweep log of a [`Progress`].
+#[derive(Clone)]
+struct SweepSink<'a> {
+    f: Arc<dyn for<'e> Fn(&SweepEvent<'e>) + Send + Sync + 'a>,
+    /// Per latch of the AIG of the loop, its side: 1 gold, 2 impl, 0 none.
+    sides: Arc<[u8]>,
 }
 
 impl<'a> Progress<'a> {
@@ -700,7 +726,25 @@ impl<'a> Progress<'a> {
             sink: Arc::new(f),
             loops: Arc::new(AtomicU32::new(0)),
             drops: true,
+            sweep: None,
         }
+    }
+
+    /// The same sink with a second one for the log of the sweep calls ([`SweepEvent`]): a row
+    /// per call and the swept graph at the end of a sweep. `sides` gives per latch of the AIG
+    /// of the loop its side (1 gold, 2 impl, anything else none). Without it the sweep makes
+    /// none of the log.
+    #[must_use]
+    pub fn with_sweep_log(
+        mut self,
+        sides: Vec<u8>,
+        f: impl for<'e> Fn(&SweepEvent<'e>) + Send + Sync + 'a,
+    ) -> Progress<'a> {
+        self.sweep = Some(SweepSink {
+            f: Arc::new(f),
+            sides: sides.into(),
+        });
+        self
     }
 
     /// The same sink and loop numbers, without the [`Row::Drop`] rows.
@@ -842,6 +886,34 @@ impl<'p> Run<'p> {
         };
         row.loop_no = *loop_no;
         (p.sink)(&Row::Phase(row));
+    }
+
+    /// The sides of the latches when this run logs its sweep calls.
+    fn sweep_sides(&self) -> Option<Arc<[u8]>> {
+        let (p, _) = self.progress.as_ref()?;
+        p.sweep.as_ref().map(|s| Arc::clone(&s.sides))
+    }
+
+    /// Reports a sweep call to the sweep log. `row.loop_no` is filled in.
+    fn emit_call(&self, mut row: SweepCall) {
+        let Some((p, loop_no)) = &self.progress else {
+            return;
+        };
+        if let Some(s) = &p.sweep {
+            row.loop_no = *loop_no;
+            (s.f)(&SweepEvent::Call(&row));
+        }
+    }
+
+    /// Reports the end of a sweep to the sweep log. `end.loop_no` is filled in.
+    fn emit_end(&self, mut end: SweepEnd<'_>) {
+        let Some((p, loop_no)) = &self.progress else {
+            return;
+        };
+        if let Some(s) = &p.sweep {
+            end.loop_no = *loop_no;
+            (s.f)(&SweepEvent::End(&end));
+        }
     }
 
     /// Starts the accounting of a round.
