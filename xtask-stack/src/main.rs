@@ -57,6 +57,7 @@ mod spef_roundtrip;
 mod spice;
 mod sram;
 mod stats;
+mod sweep_probe;
 mod synth_area;
 mod synth_compare;
 mod timing;
@@ -161,6 +162,9 @@ enum Command {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Solve the pairs that the sweeps of an induction left open again at other conflict limits
+    /// (the folder of `equiv.sweep_log`).
+    SweepProbe(sweep_probe::Options),
     /// Abstract black-box SRAM views: fit the model, generate LEF and Liberty, run the demo.
     Sram {
         #[command(subcommand)]
@@ -205,6 +209,7 @@ fn main() -> Result<()> {
         Command::SatBudget { out } => sat_budget::run(
             &out.unwrap_or_else(|| workspace_root().join(".scratch/experiments/sat-budget")),
         ),
+        Command::SweepProbe(options) => sweep_probe::run(&options),
         Command::Sram { action } => sram::run(&workspace_root(), &action),
         Command::ViewBench(options) => view_bench::run(&workspace_root(), &options),
     }
