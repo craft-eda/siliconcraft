@@ -80,7 +80,10 @@ use crate::{SearchBudget, SearchStop};
 mod prov;
 mod rootx;
 mod step;
+mod sweepexport;
 mod sweeplog;
+#[doc(hidden)]
+pub use sweepexport::{ExportedPair, export_pairs};
 #[doc(hidden)]
 pub use sweeplog::{
     CONE_CAP, Dump, DumpError, ExhaustedPair, NO_SCOPE, PROBE_HEADER, ProbeRow, ScopeTable,

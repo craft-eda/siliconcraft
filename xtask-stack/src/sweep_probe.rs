@@ -14,7 +14,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use clap::Args;
-use sc_equiv_search::induct::{PROBE_HEADER, ProbeRow, parse_dump, probe};
+use sc_equiv_search::induct::{PROBE_HEADER, ProbeRow, export_pairs, parse_dump, probe};
 
 /// `cargo xtask sweep-probe` arguments.
 #[derive(Args, Debug)]
@@ -22,8 +22,20 @@ pub struct Options {
     /// The folder of `equiv.sweep_log`.
     dir: PathBuf,
     /// The conflict limits to solve each open pair at, comma separated.
-    #[arg(long, value_delimiter = ',', required = true, value_name = "N")]
+    #[arg(
+        long,
+        value_delimiter = ',',
+        value_name = "N",
+        required_unless_present = "export"
+    )]
     limits: Vec<u64>,
+    /// Instead of solving, write each pair of `--pairs` as `<node>-<head>.aag` (a miter) and
+    /// `<node>-<head>.txt` (the shape of its cones) in this folder.
+    #[arg(long, value_name = "DIR", requires = "pairs")]
+    export: Option<PathBuf>,
+    /// The pairs to export: a tab separated file, header `node\thead`, one pair a line.
+    #[arg(long, value_name = "FILE")]
+    pairs: Option<PathBuf>,
     /// The threads; 0 is the available parallelism.
     #[arg(long, default_value_t = 0)]
     threads: usize,
@@ -66,12 +78,84 @@ fn summary(rows: &[(String, ProbeRow)], limits: &[u64]) -> String {
     out
 }
 
+/// Reads a pairs file: a header line `node\thead`, then `node\thead` lines.
+fn read_pairs(text: &str) -> Result<Vec<(u32, u32)>> {
+    let mut lines = text.lines();
+    if lines.next().map(str::trim) != Some("node\thead") {
+        bail!("the pairs file must start with the header `node<TAB>head`");
+    }
+    let mut out = Vec::new();
+    for (i, l) in lines.enumerate() {
+        if l.trim().is_empty() {
+            continue;
+        }
+        let mut f = l.split('\t');
+        let (Some(n), Some(h)) = (f.next(), f.next()) else {
+            bail!("pairs line {}: need `node<TAB>head`", i + 2);
+        };
+        let n = n
+            .trim()
+            .parse()
+            .with_context(|| format!("pairs line {}", i + 2))?;
+        let h = h
+            .trim()
+            .parse()
+            .with_context(|| format!("pairs line {}", i + 2))?;
+        out.push((n, h));
+    }
+    Ok(out)
+}
+
+/// Writes the miters and reports of the listed pairs, each found in the first dump (in the
+/// order of the names) that holds it.
+fn export(o: &Options, out: &std::path::Path) -> Result<()> {
+    let list = o.pairs.as_ref().context("--export needs --pairs")?;
+    let wanted = read_pairs(
+        &std::fs::read_to_string(list).with_context(|| format!("reading {}", list.display()))?,
+    )?;
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&o.dir)
+        .with_context(|| format!("reading {}", o.dir.display()))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "bin"))
+        .collect();
+    files.sort();
+    std::fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
+    let mut left: Vec<(u32, u32)> = wanted;
+    for f in &files {
+        let bytes = std::fs::read(f).with_context(|| format!("reading {}", f.display()))?;
+        let dump =
+            parse_dump(&bytes).with_context(|| format!("{} is not a sweep dump", f.display()))?;
+        let got = sc_kernel::run_at(o.threads, || export_pairs(&dump, &left))
+            .map_err(|d| anyhow::anyhow!("{}", d.message))?;
+        let mut rest = Vec::new();
+        for (w, g) in left.iter().zip(got) {
+            let Some(g) = g else {
+                rest.push(*w);
+                continue;
+            };
+            let base = out.join(format!("{}-{}", g.node, g.head));
+            std::fs::write(base.with_extension("aag"), g.aag)
+                .with_context(|| format!("writing {}", base.display()))?;
+            std::fs::write(base.with_extension("txt"), g.report)
+                .with_context(|| format!("writing {}", base.display()))?;
+        }
+        left = rest;
+    }
+    if !left.is_empty() {
+        bail!("pairs not in any dump of {}: {left:?}", o.dir.display());
+    }
+    Ok(())
+}
+
 /// Runs the probe.
 ///
 /// # Errors
 ///
 /// A folder without dumps, a dump that does not read, or a file that cannot be written.
 pub fn run(o: &Options) -> Result<()> {
+    if let Some(out) = &o.export {
+        return export(o, out);
+    }
     let mut files: Vec<PathBuf> = std::fs::read_dir(&o.dir)
         .with_context(|| format!("reading {}", o.dir.display()))?
         .filter_map(|e| e.ok().map(|e| e.path()))
@@ -150,6 +234,8 @@ mod tests {
         let o = Options {
             dir: d.path().to_owned(),
             limits: vec![1],
+            export: None,
+            pairs: None,
             threads: 1,
         };
         assert!(run(&o).unwrap_err().to_string().contains("no sweep-*.bin"));
@@ -162,9 +248,22 @@ mod tests {
         let o = Options {
             dir: d.path().to_owned(),
             limits: vec![1],
+            export: None,
+            pairs: None,
             threads: 1,
         };
         let e = format!("{:#}", run(&o).unwrap_err());
         assert!(e.contains("not a sweep dump"), "{e}");
+    }
+
+    #[test]
+    fn a_pairs_file_needs_its_header_and_numbers() {
+        assert_eq!(
+            read_pairs("node\thead\n3\t4\n\n5\t0\n").unwrap(),
+            vec![(3, 4), (5, 0)]
+        );
+        assert!(read_pairs("3\t4\n").is_err());
+        assert!(read_pairs("node\thead\nx\t4\n").is_err());
+        assert!(read_pairs("node\thead\n7\n").is_err());
     }
 }

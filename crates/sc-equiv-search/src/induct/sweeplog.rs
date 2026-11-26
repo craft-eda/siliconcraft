@@ -438,7 +438,7 @@ pub struct Dump {
     pub item_conflicts: u64,
     /// The maker.
     pub producer: String,
-    nodes: Vec<GNode>,
+    pub(super) nodes: Vec<GNode>,
     /// The open pairs.
     pub pairs: Vec<ExhaustedPair>,
 }
