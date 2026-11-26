@@ -2273,6 +2273,13 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
     if let Err(d) = write_file(&cx.layout.drops(), table.as_bytes()) {
         st.diags.push(d);
     }
+    let roots = crate::roots::table(&m.model, &m.names, &red, first, &loops);
+    if let Err(d) = write_file(&cx.layout.roots(), roots.as_bytes()) {
+        st.diags.push(d);
+    }
+    for (name, n) in crate::roots::counts(&loops) {
+        st.counts.push((name.to_owned(), n));
+    }
     let ind = staged_counts(st, staged);
     report_stop(st, "induct", "equiv.induct_work", stop);
     for (name, n) in [

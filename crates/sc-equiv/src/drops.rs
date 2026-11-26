@@ -31,10 +31,10 @@ use sc_equiv_search::induct::{DropItem, DropProgress, Induction};
 use sc_equiv_search::prune::Reduced;
 
 /// The header line of the table.
-pub(crate) const HEADER: &str = "loop\tround\tcause\titem\texcuse\trelation\tnames\n";
+pub(crate) const HEADER: &str = "loop\tround\tcause\titem\tid\twitness\tparent\tparents\troot\troots\texcuse\trelation\tnames\n";
 
 /// The model, its names and the search model: what turns a candidate into the columns of a row.
-struct Namer<'a> {
+pub(crate) struct Namer<'a> {
     model: &'a Aig,
     names: &'a NameTable,
     red: &'a Reduced,
@@ -45,7 +45,12 @@ struct Namer<'a> {
 }
 
 impl<'a> Namer<'a> {
-    fn new(model: &'a Aig, names: &'a NameTable, red: &'a Reduced, first: Lit) -> Namer<'a> {
+    pub(crate) fn new(
+        model: &'a Aig,
+        names: &'a NameTable,
+        red: &'a Reduced,
+        first: Lit,
+    ) -> Namer<'a> {
         Namer {
             model,
             names,
@@ -60,7 +65,7 @@ impl<'a> Namer<'a> {
         self.fv[l.var() as usize] << 1 | u64::from(l.is_negated())
     }
 
-    fn name(&self, l: Lit) -> String {
+    pub(crate) fn name(&self, l: Lit) -> String {
         let v = l.var();
         let anon = || format!("and{}", self.fv[v as usize]);
         // A latch that the table names by the complement of its stored value reads inverted.
@@ -81,7 +86,7 @@ impl<'a> Namer<'a> {
     }
 
     /// The excuse, relation and names columns of a candidate of the search model.
-    fn lemma(&self, c: Candidate) -> (String, String, String) {
+    pub(crate) fn lemma(&self, c: Candidate) -> (String, String, String) {
         let Some(back) = self.red.lemma_back(c) else {
             return dash();
         };
@@ -111,16 +116,23 @@ impl<'a> Namer<'a> {
     }
 
     /// The row of a dropped item (without the newline).
-    fn dropped(&self, label: &str, d: &sc_equiv_search::induct::Dropped) -> String {
+    pub(crate) fn dropped(&self, label: &str, d: &sc_equiv_search::induct::Dropped) -> String {
         let (item, (ex, rel, nm)) = match d.item {
             DropItem::Marker => ("marker".to_owned(), dash()),
             DropItem::Bad(k) => (format!("bad:{k}"), dash()),
             DropItem::Cand(c) => ("cand".to_owned(), self.lemma(c)),
         };
+        let opt = |x: Option<u32>| x.map_or_else(|| "-".to_owned(), |v| v.to_string());
         format!(
-            "{label}\t{}\t{}\t{item}\t{ex}\t{rel}\t{nm}",
+            "{label}\t{}\t{}\t{item}\t{}\t{}\t{}\t{}\t{}\t{}\t{ex}\t{rel}\t{nm}",
             d.round,
-            d.cause.name()
+            d.cause.name(),
+            d.id,
+            d.witness.name(),
+            opt(d.parent),
+            d.parents,
+            opt(d.root),
+            d.roots,
         )
     }
 }
@@ -145,7 +157,11 @@ pub(crate) fn table(
         }
         for &c in &ind.lemmas {
             let (ex, rel, nm) = cols.lemma(c);
-            let _ = writeln!(s, "{lname}\t{}\tkept\tcand\t{ex}\t{rel}\t{nm}", ind.rounds);
+            let _ = writeln!(
+                s,
+                "{lname}\t{}\tkept\tcand\t-\t-\t-\t-\t-\t-\t{ex}\t{rel}\t{nm}",
+                ind.rounds
+            );
         }
     }
     s
@@ -216,7 +232,7 @@ impl<'a> Live<'a> {
 mod tests {
     use sc_equiv_aig::names::{NameTable, RailMap, Side};
     use sc_equiv_aig::{Aig, Init, Lit};
-    use sc_equiv_search::induct::{DropCause, Dropped};
+    use sc_equiv_search::induct::{DropCause, Dropped, Witness};
     use sc_equiv_search::prune::Reduced;
 
     use super::*;
@@ -262,6 +278,13 @@ mod tests {
                 round,
                 cause: DropCause::Cti,
                 item: DropItem::Cand(c),
+                id: 7,
+                witness: Witness::Model,
+                parent: Some(3),
+                parents: 2,
+                store: None,
+                root: Some(1),
+                roots: 1,
             },
         };
         live.drop_row(&drop_of(1, Candidate::Const(a, false)));
@@ -273,13 +296,19 @@ mod tests {
         assert_eq!(rows[0], HEADER.trim_end(), "{got}");
         assert_eq!(rows.len(), 3, "{got}");
         let cols: Vec<Vec<&str>> = rows[1..].iter().map(|r| r.split('\t').collect()).collect();
-        assert_eq!(&cols[0][..4], ["loop3", "1", "cti", "cand"], "{got}");
-        assert!(cols[0][5].starts_with("holds "), "{got}");
+        assert_eq!(
+            &cols[0][..10],
+            [
+                "loop3", "1", "cti", "cand", "7", "model", "3", "2", "1", "1"
+            ],
+            "{got}"
+        );
+        assert!(cols[0][11].starts_with("holds "), "{got}");
         // `a` is stored as itself, so the lemma `a == 0` holds `!a`.
-        assert_eq!(cols[0][6], "!gold:a[0]", "{got}");
-        assert!(cols[1][5].starts_with("eq "), "{got}");
+        assert_eq!(cols[0][12], "!gold:a[0]", "{got}");
+        assert!(cols[1][11].starts_with("eq "), "{got}");
         // `b` is named by the complement of its value: its positive literal reads `!b`.
-        assert_eq!(cols[1][6], "gold:a[0] !impl:b_reg[0]", "{got}");
+        assert_eq!(cols[1][12], "gold:a[0] !impl:b_reg[0]", "{got}");
         // A row that is not flushed by a round end is not in the file yet.
         live.drop_row(&drop_of(2, Candidate::Const(b, true)));
         let got = std::fs::read_to_string(&path).unwrap();

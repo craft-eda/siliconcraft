@@ -6,6 +6,8 @@
 //! equiv/stats.json              counts, peak memory, SAT calls, load average
 //! equiv/rounds.jsonl            one JSON line per round and phase of the induction loops, appended as they end
 //! equiv/register-unmatched.txt the names of the registers the pairing by name left unmatched, netlist runs
+//! equiv/drops.tsv              the dropped items of the loops with their provenance, and the kept lemmas
+//! equiv/roots.tsv              the roots of the drops with the registers that carry an x in their witness
 //! equiv/report.txt              the diagnostics and the counts, for a reader
 //! equiv/cert/model.aig          the miter, every bad
 //! equiv/cert/witness.aig        the witness of the lemmas
@@ -95,6 +97,13 @@ impl Layout {
     #[must_use]
     pub fn drops(&self) -> PathBuf {
         self.root.join("drops.tsv")
+    }
+
+    /// `equiv/roots.tsv`: the roots of the drops (the dropped items that no earlier drop
+    /// explains), with the registers that carry an x in their witness.
+    #[must_use]
+    pub fn roots(&self) -> PathBuf {
+        self.root.join("roots.tsv")
     }
 
     /// `equiv/cert/model.aig`.

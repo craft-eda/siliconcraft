@@ -1627,10 +1627,10 @@ fn x_claim_drops(table: &str) -> usize {
         .lines()
         .map(|l| l.split('\t').collect::<Vec<_>>())
         .filter(|c| {
-            c.len() == 7
+            c.len() == 13
                 && c[2] != "kept"
                 && c[3] == "cand"
-                && c[6].rsplit_once('.').is_some_and(|(_, e)| e == "x")
+                && c[12].rsplit_once('.').is_some_and(|(_, e)| e == "x")
         })
         .count()
 }
@@ -1719,7 +1719,9 @@ fn a_false_enum_fact_is_dropped() {
     let mut rows = table.lines();
     assert_eq!(
         rows.next(),
-        Some("loop\tround\tcause\titem\texcuse\trelation\tnames")
+        Some(
+            "loop\tround\tcause\titem\tid\twitness\tparent\tparents\troot\troots\texcuse\trelation\tnames"
+        )
     );
     let rows: Vec<Vec<&str>> = rows.map(|l| l.split('\t').collect()).collect();
     let model = std::fs::read(d.path().join("equiv/cert/model.aig")).unwrap();
@@ -1738,21 +1740,21 @@ fn a_false_enum_fact_is_dropped() {
     let dropped_clause = rows.iter().any(|row| {
         ["base", "reset", "cti", "exhausted"].contains(&row[2])
             && row[3] == "cand"
-            && row[5].starts_with("holds ")
-            && is_latch(&row[5][6..])
-            && row[4].split(',').count() >= 2
+            && row[11].starts_with("holds ")
+            && is_latch(&row[11][6..])
+            && row[10].split(',').count() >= 2
             // The names column gives the register bit of the literal, negated as the literal.
-            && row[6].starts_with("!gold:")
+            && row[12].starts_with("!gold:")
     });
     assert!(dropped_clause, "{table}");
     // A name is a register bit of a side, never the anonymous `and<var>` of a gate; a pair
     // names both its bits.
     for row in &rows {
-        if row[5] == "-" {
+        if row[11] == "-" {
             continue;
         }
-        let names: Vec<&str> = row[6].split(' ').collect();
-        let want = if row[5].starts_with("eq ") || row[5].starts_with("inv ") {
+        let names: Vec<&str> = row[12].split(' ').collect();
+        let want = if row[11].starts_with("eq ") || row[11].starts_with("inv ") {
             2
         } else {
             1
@@ -1768,14 +1770,59 @@ fn a_false_enum_fact_is_dropped() {
     }
     let pair = rows
         .iter()
-        .find(|row| row[5].starts_with("eq ") && row[2] == "kept")
+        .find(|row| row[11].starts_with("eq ") && row[2] == "kept")
         .unwrap_or_else(|| panic!("a kept pair: {table}"));
     assert!(
-        pair[6].starts_with("gold:") && pair[6].contains(" impl:"),
+        pair[12].starts_with("gold:") && pair[12].contains(" impl:"),
         "{table}"
     );
     let kept = rows.iter().filter(|row| row[2] == "kept").count() as u64;
     assert_eq!(kept, count_of(&r, "lemmas-paired"), "{table}");
+}
+
+/// The run of `net_facts_cast` (the enum clause is false and dropped) names the drop with its
+/// provenance and lists it in `roots.tsv`; both tables are the same at one and four threads.
+#[test]
+fn the_drops_and_roots_of_a_run_are_the_same_at_any_thread_count() {
+    let go = || {
+        let d = tempfile::tempdir().unwrap();
+        let rn = runner(d.path(), "accept");
+        let r = run_netlist(
+            &clocked(d.path(), "net_facts_cast", common::NET_FACTS_CAST),
+            &rn,
+            &meter(),
+        );
+        assert_eq!(r.verdict.status(), RunStatus::Equivalent);
+        let read = |f: &str| std::fs::read_to_string(d.path().join(f)).unwrap();
+        (
+            read("equiv/drops.tsv"),
+            read("equiv/roots.tsv"),
+            count_of(&r, "roots"),
+            count_of(&r, "roots-model-invalid"),
+        )
+    };
+    let one = sc_kernel::run_at(1, go).unwrap_or_else(|e| panic!("{}", e.message));
+    let four = sc_kernel::run_at(4, go).unwrap_or_else(|e| panic!("{}", e.message));
+    assert_eq!(one, four);
+    let (drops, roots, n_roots, invalid) = one;
+    assert_eq!(invalid, 0, "{drops}");
+    let mut lines = roots.lines();
+    assert_eq!(
+        lines.next(),
+        Some("loop\tid\tcause\twitness\tclaim\tdescendants\tnames\tx1\tmade")
+    );
+    let rows: Vec<Vec<&str>> = lines.map(|l| l.split('\t').collect()).collect();
+    assert_eq!(rows.len() as u64, n_roots, "{roots}");
+    assert!(!rows.is_empty(), "{drops}");
+    for r in &rows {
+        assert_eq!(r.len(), 9, "{roots}");
+        // Every root is a dropped item of `drops.tsv` with no parents.
+        let hit = drops.lines().any(|l| {
+            let c: Vec<&str> = l.split('\t').collect();
+            c.len() == 13 && c[0] == r[0] && c[4] == r[1] && c[5] == r[3] && c[7] == "0"
+        });
+        assert!(hit, "{roots}\n{drops}");
+    }
 }
 
 /// The netlist of `net_bbloop`: `mem` reads its own output, `arr` is the instance array.
