@@ -14,7 +14,9 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use clap::Args;
-use sc_equiv_search::induct::{PROBE_HEADER, ProbeRow, export_pairs, parse_dump, probe};
+use sc_equiv_search::induct::{
+    LEAVES_HEADER, PROBE_HEADER, ProbeRow, export_pairs, pair_leaves, parse_dump, probe,
+};
 
 /// `cargo xtask sweep-probe` arguments.
 #[derive(Args, Debug)]
@@ -26,7 +28,7 @@ pub struct Options {
         long,
         value_delimiter = ',',
         value_name = "N",
-        required_unless_present = "export"
+        required_unless_present_any = ["export", "leaves"]
     )]
     limits: Vec<u64>,
     /// Instead of solving, write each pair of `--pairs` as `<node>-<head>.aag` (a miter) and
@@ -36,6 +38,10 @@ pub struct Options {
     /// The pairs to export: a tab separated file, header `node\thead`, one pair a line.
     #[arg(long, value_name = "FILE")]
     pairs: Option<PathBuf>,
+    /// Instead of solving, write the leaf set of every open pair of every dump to this TSV
+    /// (`file`, `node`, `head`, `leaves`, `inputs`, `latches` as runs of latch indices).
+    #[arg(long, value_name = "FILE", conflicts_with = "export")]
+    leaves: Option<PathBuf>,
     /// The threads; 0 is the available parallelism.
     #[arg(long, default_value_t = 0)]
     threads: usize,
@@ -147,6 +153,36 @@ fn export(o: &Options, out: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
+/// Writes the leaf sets of all the open pairs of all the dumps.
+fn leaves(o: &Options, out: &std::path::Path) -> Result<()> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&o.dir)
+        .with_context(|| format!("reading {}", o.dir.display()))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "bin"))
+        .collect();
+    files.sort();
+    if files.is_empty() {
+        bail!("no sweep-*.bin in {}", o.dir.display());
+    }
+    let mut text = format!("file\t{LEAVES_HEADER}");
+    for f in &files {
+        let name = f
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let bytes = std::fs::read(f).with_context(|| format!("reading {name}"))?;
+        let dump = parse_dump(&bytes).with_context(|| format!("{name} is not a sweep dump"))?;
+        let got = sc_kernel::run_at(o.threads, || pair_leaves(&dump))
+            .map_err(|d| anyhow::anyhow!("{}", d.message))?;
+        for r in got {
+            text.push_str(&name);
+            text.push('\t');
+            text.push_str(&r.tsv_line());
+        }
+    }
+    std::fs::write(out, text).with_context(|| format!("writing {}", out.display()))?;
+    Ok(())
+}
+
 /// Runs the probe.
 ///
 /// # Errors
@@ -155,6 +191,9 @@ fn export(o: &Options, out: &std::path::Path) -> Result<()> {
 pub fn run(o: &Options) -> Result<()> {
     if let Some(out) = &o.export {
         return export(o, out);
+    }
+    if let Some(out) = &o.leaves {
+        return leaves(o, out);
     }
     let mut files: Vec<PathBuf> = std::fs::read_dir(&o.dir)
         .with_context(|| format!("reading {}", o.dir.display()))?
@@ -236,6 +275,7 @@ mod tests {
             limits: vec![1],
             export: None,
             pairs: None,
+            leaves: None,
             threads: 1,
         };
         assert!(run(&o).unwrap_err().to_string().contains("no sweep-*.bin"));
@@ -250,6 +290,7 @@ mod tests {
             limits: vec![1],
             export: None,
             pairs: None,
+            leaves: None,
             threads: 1,
         };
         let e = format!("{:#}", run(&o).unwrap_err());

@@ -243,6 +243,87 @@ pub fn export_pairs(dump: &Dump, wanted: &[(u32, u32)]) -> Vec<Option<ExportedPa
     done.unwrap_or_default()
 }
 
+/// The leaves of the combined cone of one open pair.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct PairLeaves {
+    /// The node of the region.
+    pub node: u32,
+    /// The node it was compared with.
+    pub head: u32,
+    /// The latch indices read by the cones, ascending.
+    pub latches: Vec<u32>,
+    /// The leaves that are inputs (frame 0 and frame 1).
+    pub inputs: usize,
+}
+
+impl PairLeaves {
+    /// The TSV line: `node head leaves inputs latches`, the latches as ascending runs `a-b` or `a`,
+    /// comma separated.
+    #[must_use]
+    pub fn tsv_line(&self) -> String {
+        let mut runs = String::new();
+        let mut i = 0;
+        while i < self.latches.len() {
+            let mut j = i;
+            while j + 1 < self.latches.len() && self.latches[j + 1] == self.latches[j] + 1 {
+                j += 1;
+            }
+            if !runs.is_empty() {
+                runs.push(',');
+            }
+            let _ = if j > i {
+                write!(runs, "{}-{}", self.latches[i], self.latches[j])
+            } else {
+                write!(runs, "{}", self.latches[i])
+            };
+            i = j + 1;
+        }
+        format!(
+            "{}\t{}\t{}\t{}\t{}\n",
+            self.node,
+            self.head,
+            self.latches.len() + self.inputs,
+            self.inputs,
+            runs
+        )
+    }
+}
+
+/// The header of [`PairLeaves::tsv_line`] rows.
+pub const LEAVES_HEADER: &str = "node\thead\tleaves\tinputs\tlatches\n";
+
+/// The leaves of the cones of every open pair of the dump, in the order of the pairs. Each pair
+/// costs time and memory in proportion to its cone; the pairs run in parallel.
+#[must_use]
+pub fn pair_leaves(dump: &Dump) -> Vec<PairLeaves> {
+    sc_kernel::try_map_costed(
+        &dump.pairs,
+        |_| 1,
+        |_, p| {
+            let mut m = HashMap::new();
+            let cx = cone_of(&dump.nodes, p.x, &mut m);
+            let cy = cone_of(&dump.nodes, p.y, &mut m);
+            let mut latches = Vec::new();
+            let mut inputs = 0;
+            for &l in cx.leaves.iter().chain(&cy.leaves) {
+                match dump.nodes.get(l as usize) {
+                    Some(GNode::Leaf(Leaf::Latch(k))) => latches.push(*k),
+                    _ => inputs += 1,
+                }
+            }
+            latches.sort_unstable();
+            latches.dedup();
+            Ok(PairLeaves {
+                node: p.node,
+                head: p.head,
+                latches,
+                inputs,
+            })
+        },
+    )
+    .unwrap_or_default()
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "tests")]
 mod tests {
@@ -371,5 +452,22 @@ mod tests {
             eval_aag(&p.aag, bits) != (eval_dump(&d, 12, bits) ^ eval_dump(&d, 14 ^ 1, bits))
         });
         assert!(flipped);
+    }
+
+    #[test]
+    fn the_leaves_of_each_pair_are_listed_with_runs() {
+        let d = dump();
+        let r = pair_leaves(&d);
+        assert_eq!(r.len(), 2);
+        // Inputs only, three of them.
+        assert_eq!((r[0].node, r[0].head, r[0].inputs), (6, 3, 2));
+        assert_eq!(r[0].tsv_line(), "6\t3\t2\t2\t\n");
+        let l = PairLeaves {
+            node: 1,
+            head: 2,
+            latches: vec![3, 4, 5, 9, 11, 12],
+            inputs: 1,
+        };
+        assert_eq!(l.tsv_line(), "1\t2\t7\t1\t3-5,9,11-12\n");
     }
 }

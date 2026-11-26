@@ -83,7 +83,7 @@ mod step;
 mod sweepexport;
 mod sweeplog;
 #[doc(hidden)]
-pub use sweepexport::{ExportedPair, export_pairs};
+pub use sweepexport::{ExportedPair, LEAVES_HEADER, PairLeaves, export_pairs, pair_leaves};
 #[doc(hidden)]
 pub use sweeplog::{
     CONE_CAP, Dump, DumpError, ExhaustedPair, NO_SCOPE, PROBE_HEADER, ProbeRow, ScopeTable,
