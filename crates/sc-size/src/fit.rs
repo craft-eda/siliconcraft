@@ -289,7 +289,7 @@ pub struct SizeTable {
     pub c_hi: f64,
 }
 
-/// The offset `o` that keeps `v + o` at least [`LEAST`] over the nodes of all tables in the slew
+/// The offset `o` that keeps `v + o` at least `LEAST` (1e-3) over the nodes of all tables in the slew
 /// domain `[s_lo, s_hi]`.
 #[must_use]
 pub fn offset_of(tables: &[SizeTable], s_lo: f64, s_hi: f64) -> f64 {
