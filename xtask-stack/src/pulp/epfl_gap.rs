@@ -315,7 +315,8 @@ fn measure_aig(path: &Path) -> Result<AigRow> {
     let mut ir = BitIr::new();
     let (m, _) =
         aig_to_module(&aig, &mut ir, "top").map_err(|d| anyhow::anyhow!("{}", d.message))?;
-    let cover = lut_cover(&ir, m, LutMode::Size, &LutOpts::default());
+    let cover = lut_cover(&ir, m, LutMode::Size, &LutOpts::default())
+        .map_err(|d| anyhow::anyhow!("lut cover: {}", d.message))?;
     lut_check(&ir, m, &cover, 8, 0x5C_E9F1).map_err(|e| anyhow::anyhow!("lut cover: {e}"))?;
     Ok(AigRow {
         ands: aig.ands.len() as u64,
