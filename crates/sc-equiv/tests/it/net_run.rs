@@ -1643,6 +1643,10 @@ fn counters(text: &str) -> Vec<serde_json::Value> {
 /// sum to the counts of the sweep rows of `rounds.jsonl`, the dumps parse, and the run without
 /// the log has the same rows of `rounds.jsonl` and the same verdict.
 #[test]
+#[allow(
+    clippy::many_single_char_names,
+    reason = "two runs and their row texts"
+)]
 fn the_sweep_log_is_written_and_changes_no_result() {
     use sc_equiv::search::induct::{parse_dump, probe};
     let plain = tempfile::tempdir().unwrap();

@@ -9,6 +9,7 @@
 //! dumps, pairs and limits (the same at any thread count), and a summary per limit is printed.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
@@ -56,10 +57,11 @@ fn summary(rows: &[(String, ProbeRow)], limits: &[u64]) -> String {
     let mut out = String::new();
     for l in limits {
         let Some(s) = by.get(l) else { continue };
-        out.push_str(&format!(
-            "limit {l}: {} pairs, {} unsat, {} sat, {} exhausted, {} stopped, {} conflicts\n",
+        let _ = writeln!(
+            out,
+            "limit {l}: {} pairs, {} unsat, {} sat, {} exhausted, {} stopped, {} conflicts",
             s.pairs, s.unsat, s.sat, s.exhausted, s.stopped, s.conflicts
-        ));
+        );
     }
     out
 }

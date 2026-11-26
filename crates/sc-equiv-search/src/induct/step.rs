@@ -1284,13 +1284,12 @@ impl<'r> Sweep<'r> {
         let mut mask = vec![0u8; self.r.nodes.len()];
         for (k, nd) in self.r.nodes.iter().enumerate() {
             mask[k] = match *nd {
-                GNode::Zero => 0,
                 GNode::Leaf(Leaf::Latch(i)) => match sides.get(i as usize) {
                     Some(1) => 1,
                     Some(2) => 2,
                     _ => 0,
                 },
-                GNode::Leaf(_) => 0,
+                GNode::Zero | GNode::Leaf(_) => 0,
                 GNode::And(a, b) => mask[node(a)] | mask[node(b)],
             };
         }
@@ -3644,7 +3643,7 @@ mod tests {
         let calls = Mutex::new(Vec::new());
         let ends = Mutex::new(Vec::new());
         let phases = Mutex::new(Vec::new());
-        let sides: Vec<u8> = (0..1100).map(|i| 1 + (i % 2) as u8).collect();
+        let sides: Vec<u8> = (0..1100u32).map(|i| 1 + u8::from(i % 2 == 1)).collect();
         let mut progress = Progress::new(|row| {
             if let Row::Phase(p) = row {
                 phases.lock().unwrap().push(*p);

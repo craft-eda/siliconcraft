@@ -322,6 +322,10 @@ impl<'a> Cur<'a> {
 ///
 /// A [`DumpError`] for a file that is not a dump of this version, is cut off, or whose nodes
 /// and pairs do not make a graph.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "the fields of a record and the literals of a pair"
+)]
 pub fn parse_dump(bytes: &[u8]) -> Result<Dump, DumpError> {
     let mut c = Cur { b: bytes };
     if c.take(8)? != MAGIC {
