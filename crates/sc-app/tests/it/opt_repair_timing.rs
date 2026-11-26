@@ -438,12 +438,14 @@ fn a_placement_that_takes_rounds_back_ends_with_a_row_of_the_final_figures() {
     let (reg, mut c) = start_u(dir.path(), &chains(6), &sdc(0.4, ""), true, 0.85);
     knob(&mut c, "wire.signal_r_kohm_per_um", KnobValue::Float(0.3));
     knob(&mut c, "wire.signal_c_ff_per_um", KnobValue::Float(0.3));
+    // The passes of resizes alone; the first two gain and the next two do not, so the endpoint is
+    // given up after the fourth and the state after the second comes back.
+    knob(&mut c, "opt.repair_timing.passes", KnobValue::Int(4));
     knob(
         &mut c,
-        "opt.repair_timing.passes",
-        KnobValue::Int(PLACED_PASSES),
+        "opt.repair_timing.endpoint_patience",
+        KnobValue::Int(2),
     );
-    // The passes of resizes alone, whose counts are pinned here.
     knob(
         &mut c,
         "opt.repair_timing.split_load",
@@ -451,8 +453,8 @@ fn a_placement_that_takes_rounds_back_ends_with_a_row_of_the_final_figures() {
     );
     let (out, log) = run_rows(&reg, &mut c, json!({"legalize_changed": true}));
     // Passes were put back with the best state of their endpoint.
-    assert_eq!(out["undone_rounds"], 6, "{out}");
-    assert_eq!(out["placement_kept_rounds"], 3, "{out}");
+    assert_eq!(out["undone_rounds"], 2, "{out}");
+    assert_eq!(out["placement_kept_rounds"], 2, "{out}");
     let (rows, stops) = check_loop(&log, sk);
     assert_eq!(stops.len(), 1, "{out}");
     let n = rows.len();
