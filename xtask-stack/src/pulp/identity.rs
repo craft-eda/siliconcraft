@@ -181,8 +181,8 @@ fn strip_event(v: &mut Value, in_budget_stop: bool) {
 pub(crate) fn events_lines(text: &str) -> Result<String> {
     let mut out = String::new();
     for (i, line) in text.lines().enumerate() {
-        let mut v: Value = serde_json::from_str(line)
-            .with_context(|| format!("events.jsonl line {}", i + 1))?;
+        let mut v: Value =
+            serde_json::from_str(line).with_context(|| format!("events.jsonl line {}", i + 1))?;
         strip_event(&mut v, false);
         out.push_str(&serde_json::to_string(&v)?);
         out.push('\n');
@@ -192,7 +192,10 @@ pub(crate) fn events_lines(text: &str) -> Result<String> {
 
 /// The metric rows as compared, one per line (`name`, iteration, value bits and value), without
 /// the excluded names, and without the thread-dependent ones when `threads` is false.
-pub(crate) fn metrics_lines(rows: &[(String, Option<u32>, f64)], with_thread_dependent: bool) -> String {
+pub(crate) fn metrics_lines(
+    rows: &[(String, Option<u32>, f64)],
+    with_thread_dependent: bool,
+) -> String {
     use std::fmt::Write as _;
     let mut out = String::new();
     for (name, iter, value) in rows.iter().filter(|r| {
@@ -227,9 +230,8 @@ fn step_hashes(run_dir: &Path, step: &str, scratch: &Path, detail: &Path) -> Res
     };
     // The compared text stays beside the digests, so a difference can be shown.
     let path = dir.join("events.jsonl");
-    let events = events_lines(
-        &std::fs::read_to_string(&path).with_context(|| path.display().to_string())?,
-    )?;
+    let events =
+        events_lines(&std::fs::read_to_string(&path).with_context(|| path.display().to_string())?)?;
     std::fs::write(detail.join(format!("{step}.events.txt")), &events)?;
     let rows = crate::place::ispd::metrics(&dir)?;
     let metrics = metrics_lines(&rows, true);
@@ -252,7 +254,11 @@ fn file_digests(dir: &Path) -> Result<BTreeMap<String, String>> {
             if p.is_dir() {
                 walk(base, &p, out)?;
             } else {
-                let rel = p.strip_prefix(base).unwrap_or(&p).to_string_lossy().into_owned();
+                let rel = p
+                    .strip_prefix(base)
+                    .unwrap_or(&p)
+                    .to_string_lossy()
+                    .into_owned();
                 let bytes = std::fs::read(&p).with_context(|| p.display().to_string())?;
                 out.insert(rel, sha256_hex(&bytes));
             }
@@ -327,7 +333,10 @@ fn compare_point(b: &PointHashes, n: &PointHashes, threads: bool) -> Option<Stri
             return Some(format!("step `{}` missing", bs.step));
         };
         if bs.step != ns.step {
-            return Some(format!("step `{}` is `{}` in the new run", bs.step, ns.step));
+            return Some(format!(
+                "step `{}` is `{}` in the new run",
+                bs.step, ns.step
+            ));
         }
         let metrics = if threads {
             (&bs.metrics_threads, &ns.metrics_threads)
@@ -423,7 +432,8 @@ fn thread_details(work: &Path, rec: &Record, point: (&str, u64), n: u32) -> Vec<
         work.join(format!("{}-{}-{t}", point.0, point.1))
             .join(format!("{}@{t}", label.replace('/', "_")))
     };
-    let read = |t: u32, file: &str| std::fs::read_to_string(folder(t).join(file)).unwrap_or_default();
+    let read =
+        |t: u32, file: &str| std::fs::read_to_string(folder(t).join(file)).unwrap_or_default();
     a.steps
         .iter()
         .zip(&b.steps)
@@ -491,7 +501,11 @@ pub(crate) fn commit(root: &Path) -> String {
 }
 
 /// A cost row from the sweep row of a run.
-pub(crate) fn cost_row(point: &str, run: &super::pnr::ThreadRun, load: (String, String)) -> CostRow {
+pub(crate) fn cost_row(
+    point: &str,
+    run: &super::pnr::ThreadRun,
+    load: (String, String),
+) -> CostRow {
     CostRow {
         point: point.to_owned(),
         threads: run.threads,
@@ -604,7 +618,10 @@ pub(crate) fn run(root: &Path, args: &Args) -> Result<()> {
         .filter(|(v, _)| args.variants.is_empty() || args.variants.iter().any(|a| a == v))
         .collect();
     if points.is_empty() {
-        bail!("no point: the variants are {}", POINTS.map(|p| p.0).join(", "));
+        bail!(
+            "no point: the variants are {}",
+            POINTS.map(|p| p.0).join(", ")
+        );
     }
     let temp = tempfile::tempdir().context("the folder of the digests")?;
     let work: &Path = args.details.as_deref().unwrap_or_else(|| temp.path());
@@ -659,8 +676,13 @@ pub(crate) fn run(root: &Path, args: &Args) -> Result<()> {
                 .first()
                 .with_context(|| format!("{variant}: the row has no run"))?;
             let label = front_label(variant, *ps);
-            cost.rows.push(cost_row(&label, run, (load_start, load_average())));
-            diffs.extend(errors.into_iter().map(|e| format!("{label}@{threads}: {e}")));
+            cost.rows
+                .push(cost_row(&label, run, (load_start, load_average())));
+            diffs.extend(
+                errors
+                    .into_iter()
+                    .map(|e| format!("{label}@{threads}: {e}")),
+            );
             // One folder per run, so one file: the digests of the run.
             for p in read_sink(&dir)?.into_values() {
                 record.points.insert(format!("{label}@{threads}"), p);
@@ -698,13 +720,11 @@ pub(crate) fn run(root: &Path, args: &Args) -> Result<()> {
 /// The result files of the front runs of ours (`<stamp>-sc-frontat-sky130.json`) under the
 /// scratch folder of the corpus.
 fn sweep_files(root: &Path) -> Result<Vec<PathBuf>> {
-    let dir = root
-        .join(Corpus::Pulp.scratch_dir())
-        .join(pnr::target_for(
-            pnr::Flow::Ours,
-            super::kit::Kit::Sky130,
-            pnr::FrontMode::FrontAt,
-        ));
+    let dir = root.join(Corpus::Pulp.scratch_dir()).join(pnr::target_for(
+        pnr::Flow::Ours,
+        super::kit::Kit::Sky130,
+        pnr::FrontMode::FrontAt,
+    ));
     if !dir.is_dir() {
         return Ok(Vec::new());
     }
@@ -755,7 +775,10 @@ mod tests {
         Record {
             version: VERSION,
             commit: String::new(),
-            points: points.iter().map(|(k, p)| ((*k).to_owned(), p.clone())).collect(),
+            points: points
+                .iter()
+                .map(|(k, p)| ((*k).to_owned(), p.clone()))
+                .collect(),
         }
     }
 
@@ -788,12 +811,18 @@ mod tests {
                 ("x.wall_s".to_owned(), None, wall),
             ]
         };
-        assert_eq!(metrics_lines(&rows(9.0, 1.5), true), metrics_lines(&rows(10.0, 1.5), true));
+        assert_eq!(
+            metrics_lines(&rows(9.0, 1.5), true),
+            metrics_lines(&rows(10.0, 1.5), true)
+        );
         assert_ne!(
             metrics_lines(&rows(9.0, 1.5), true),
             metrics_lines(&rows(9.0, 1.500_000_000_000_000_2), true)
         );
-        assert_ne!(metrics_lines(&rows(9.0, 0.0), true), metrics_lines(&rows(9.0, -0.0), true));
+        assert_ne!(
+            metrics_lines(&rows(9.0, 0.0), true),
+            metrics_lines(&rows(9.0, -0.0), true)
+        );
     }
 
     #[test]
@@ -812,8 +841,14 @@ mod tests {
                 r#"{{"step":"s","diagnostic":{{"code":"KRN0002","meter":{meter},"work":{work}}}}}"#
             )
         };
-        assert_eq!(events_lines(&stop(1, 5)).unwrap(), events_lines(&stop(2, 5)).unwrap());
-        assert_ne!(events_lines(&stop(1, 5)).unwrap(), events_lines(&stop(1, 6)).unwrap());
+        assert_eq!(
+            events_lines(&stop(1, 5)).unwrap(),
+            events_lines(&stop(2, 5)).unwrap()
+        );
+        assert_ne!(
+            events_lines(&stop(1, 5)).unwrap(),
+            events_lines(&stop(1, 6)).unwrap()
+        );
         let other = |code: &str, meter: u64| {
             format!(r#"{{"step":"s","diagnostic":{{"code":"{code}","meter":{meter}}}}}"#)
         };
@@ -837,15 +872,39 @@ mod tests {
             f(r.points.get_mut("p@1").unwrap());
             compare(&base, &r)
         };
-        assert_eq!(edit(&|p| p.steps[1].metrics = "x".into()), ["p@1: step `b`: the metrics differs"]);
-        assert_eq!(edit(&|p| p.steps[0].chain = "x".into()), ["p@1: step `a`: the chain hash differs"]);
-        assert_eq!(edit(&|p| p.steps[0].events = "x".into()), ["p@1: step `a`: the events differs"]);
-        assert_eq!(edit(&|p| p.steps[0].checkpoint = "x".into()), ["p@1: step `a`: the checkpoint differs"]);
-        assert_eq!(edit(&|p| drop(p.files.insert("netlist.v".into(), "w".into()))), ["p@1: the file `netlist.v` differs"]);
-        assert_eq!(edit(&|p| drop(p.files.remove("netlist.v"))), ["p@1: the file `netlist.v` is missing"]);
-        assert_eq!(edit(&|p| drop(p.files.insert("front.def".into(), "d".into()))), ["p@1: the file `front.def` is new"]);
+        assert_eq!(
+            edit(&|p| p.steps[1].metrics = "x".into()),
+            ["p@1: step `b`: the metrics differs"]
+        );
+        assert_eq!(
+            edit(&|p| p.steps[0].chain = "x".into()),
+            ["p@1: step `a`: the chain hash differs"]
+        );
+        assert_eq!(
+            edit(&|p| p.steps[0].events = "x".into()),
+            ["p@1: step `a`: the events differs"]
+        );
+        assert_eq!(
+            edit(&|p| p.steps[0].checkpoint = "x".into()),
+            ["p@1: step `a`: the checkpoint differs"]
+        );
+        assert_eq!(
+            edit(&|p| drop(p.files.insert("netlist.v".into(), "w".into()))),
+            ["p@1: the file `netlist.v` differs"]
+        );
+        assert_eq!(
+            edit(&|p| drop(p.files.remove("netlist.v"))),
+            ["p@1: the file `netlist.v` is missing"]
+        );
+        assert_eq!(
+            edit(&|p| drop(p.files.insert("front.def".into(), "d".into()))),
+            ["p@1: the file `front.def` is new"]
+        );
         assert_eq!(edit(&|p| drop(p.steps.pop())), ["p@1: step `b` missing"]);
-        assert_eq!(edit(&|p| p.steps.push(step("c", "3"))), ["p@1: step `c` is new"]);
+        assert_eq!(
+            edit(&|p| p.steps.push(step("c", "3"))),
+            ["p@1: step `c` is new"]
+        );
         assert_eq!(compare(&base, &Record::default()), ["p@1: not run"]);
         assert_eq!(compare(&Record::default(), &base), ["p@1: not in the base"]);
     }
@@ -860,7 +919,11 @@ mod tests {
         // A run that lost its 8-thread digests is reported, not skipped.
         let new = rec(&[("x@1", p)]);
         assert_eq!(compare(&want, &new), ["x@8: not run"]);
-        assert!(thread_differences(&new, "x", 1, 8).unwrap().contains("no digests"));
+        assert!(
+            thread_differences(&new, "x", 1, 8)
+                .unwrap()
+                .contains("no digests")
+        );
     }
 
     #[test]
@@ -871,7 +934,11 @@ mod tests {
         assert!(thread_differences(&rec(&[("x@1", a.clone()), ("x@8", b)]), "x", 1, 8).is_none());
         a.steps[0].metrics_threads = "u".into();
         let r = rec(&[("x@1", a), ("x@8", point(vec![step("a", "1")], "v"))]);
-        assert!(thread_differences(&r, "x", 1, 8).unwrap().contains("metrics"));
+        assert!(
+            thread_differences(&r, "x", 1, 8)
+                .unwrap()
+                .contains("metrics")
+        );
     }
 
     #[test]
@@ -908,7 +975,11 @@ mod tests {
     fn read_sink_reads_the_json_files_only() {
         let t = tempfile::tempdir().unwrap();
         let p = point(vec![step("a", "1")], "v");
-        std::fs::write(t.path().join("x@1.json"), serde_json::to_string(&p).unwrap()).unwrap();
+        std::fs::write(
+            t.path().join("x@1.json"),
+            serde_json::to_string(&p).unwrap(),
+        )
+        .unwrap();
         std::fs::create_dir_all(t.path().join("x@1")).unwrap();
         std::fs::write(t.path().join("x@1/a.events.txt"), "t").unwrap();
         let got = read_sink(t.path()).unwrap();
@@ -919,7 +990,13 @@ mod tests {
     #[test]
     fn first_line_difference_names_the_line() {
         assert_eq!(first_line_difference("a\nb\n", "a\nb\n"), "same lines");
-        assert_eq!(first_line_difference("a\nb\n", "a\nc\n"), "line 2: `b` and `c`");
-        assert_eq!(first_line_difference("a\n", "a\nb\n"), "line 2: `<end>` and `b`");
+        assert_eq!(
+            first_line_difference("a\nb\n", "a\nc\n"),
+            "line 2: `b` and `c`"
+        );
+        assert_eq!(
+            first_line_difference("a\n", "a\nb\n"),
+            "line 2: `<end>` and `b`"
+        );
     }
 }
