@@ -15,6 +15,7 @@ pub(crate) mod epfl_gap;
 pub(crate) mod filelist;
 pub(crate) mod front;
 pub(crate) mod grade;
+pub(crate) mod identity;
 pub(crate) mod kit;
 pub(crate) mod macros;
 pub(crate) mod manifest;
@@ -408,6 +409,38 @@ pub enum Action {
         #[arg(long, conflicts_with = "front_summary")]
         rtl_trace: bool,
     },
+    /// The byte identity check and the cost record of the flows. Runs the front points of
+    /// `ibex.minimal` (8000 ps), `cvfpu.fp32_fma` (20000 ps) and `serial_link.default`
+    /// (3500 ps) of the flow of ours at 1 and `--threads` threads, and the help examples, and
+    /// writes the digests of every step (checkpoint content without the tool version, events
+    /// and metrics without the excluded fields, the Verilog). `--against` compares them with
+    /// a stored record and fails on a difference (and on a digest that differs between the
+    /// two thread counts); `--out` stores them; `--cost-out` stores the CPU time and the peak
+    /// resident set of each run. Needs `nix develop .#ref`. Not part of CI.
+    Identity {
+        /// The thread count to compare with 1. Default: the physical cores of the host.
+        #[arg(long, value_name = "N")]
+        threads: Option<u32>,
+        /// A point (`design.variant`) of the list; repeatable. Default: all three.
+        #[arg(long = "variant", value_name = "ID")]
+        variants: Vec<String>,
+        /// Write the digests to this file.
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+        /// Compare the digests with this file; fail on a difference.
+        #[arg(long, value_name = "FILE")]
+        against: Option<PathBuf>,
+        /// Write the cost record (CPU time and peak resident set per run) to this file.
+        #[arg(long, value_name = "FILE")]
+        cost_out: Option<PathBuf>,
+        /// Do not run `help-examples` (it must change nothing).
+        #[arg(long)]
+        skip_help_examples: bool,
+        /// Keep the compared texts of every run (events and metrics, per step) in this folder,
+        /// to read a difference; default a temporary folder.
+        #[arg(long, value_name = "DIR")]
+        details: Option<PathBuf>,
+    },
     /// The thread-count check of `pnr`: runs each variant through the same flow at 1 thread and
     /// at `--threads N` and fails unless the cells, the HPWL, the SHA-256 of every step's
     /// checkpoint, the netlist bytes and the failed step (if any) are equal. Writes no result
@@ -726,6 +759,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 },
                 flow: *flow,
                 keep_steps: checked_keep_steps(keep_steps)?,
+                logs: None,
                 period_ps: *period_ps,
                 macro_def: macro_def
                     .as_ref()
@@ -762,6 +796,26 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 pnr::run_flow(root, &options).map(|_| ())
             }
         }
+        Action::Identity {
+            threads,
+            variants,
+            out,
+            against,
+            cost_out,
+            skip_help_examples,
+            details,
+        } => identity::run(
+            root,
+            &identity::Args {
+                threads: threads.map_or_else(elaborate::physical_cores, |t| t.max(2)),
+                variants: variants.clone(),
+                out: out.clone(),
+                against: against.clone(),
+                cost_out: cost_out.clone(),
+                help_examples: !*skip_help_examples,
+                details: details.clone(),
+            },
+        ),
         Action::PnrDeterminism {
             variants,
             kit,
@@ -792,6 +846,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 margin: pnr::Margin::Meet,
                 flow: pnr::Flow::Ours,
                 keep_steps: Vec::new(),
+                logs: None,
                 period_ps: *period_ps,
                 macro_def: None,
                 macro_placer: None,

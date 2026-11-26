@@ -83,6 +83,7 @@ pub(crate) fn run_flow_to(root: &Path, f: &FlowRun, design: &str) -> Result<Path
             margin: crate::pulp::pnr::Margin::Meet,
             flow: crate::pulp::pnr::Flow::Ours,
             keep_steps: f.keep.iter().map(|s| (*s).to_owned()).collect(),
+            logs: None,
             macro_def: None,
             macro_placer: None,
             timing_steps: Vec::new(),

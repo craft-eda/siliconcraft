@@ -1260,6 +1260,11 @@ pub(crate) struct Options {
     pub flow: Flow,
     /// Steps whose run folder, with its checkpoint, is kept besides the last one that finished.
     pub keep_steps: Vec<String>,
+    /// The folder of the logs and run folders of the sweep, an absolute path. None: a folder
+    /// named by the start time of the sweep under `out/corpus/`. The identity check gives a fixed
+    /// one, because the paths of the run folder (the constraint file of the flow) are in the
+    /// checkpoints and the events, so two runs compare only from the same path.
+    pub logs: Option<PathBuf>,
     /// The clock period in ps of every variant (`--period-ps`), instead of the one of the
     /// manifest: a measurement, refused with `--record`.
     pub period_ps: Option<u64>,
@@ -3418,6 +3423,15 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
     if env.o.rtl_trace.is_some() {
         keep.push(POWER_STEP.0);
     }
+    // The identity check reads the run folders before they are deleted (a no-op otherwise).
+    super::identity::capture(
+        &work
+            .strip_prefix(env.logs)
+            .unwrap_or(&work)
+            .to_string_lossy(),
+        &dirs[kept].1,
+        &all,
+    );
     clean_kept(&dirs[kept].1, &keep);
     if !two_runs {
         // Nothing to compare against; the run folder cleaned above is the only one.
@@ -3707,7 +3721,10 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         target_for(o.flow, o.kit, o.front)
     };
     let sweep_id = format!("{}-{target_id}", utc_stamp(secs));
-    let logs = root.join(o.corpus.logs_dir()).join(&sweep_id);
+    let logs = o
+        .logs
+        .clone()
+        .unwrap_or_else(|| root.join(o.corpus.logs_dir()).join(&sweep_id));
     std::fs::create_dir_all(&logs)?;
     let exe = std::env::current_exe().context("the xtask binary")?;
     let machine = machine();
@@ -4848,6 +4865,7 @@ mod tests {
             margin: Margin::Meet,
             flow: Flow::Ours,
             keep_steps: Vec::new(),
+            logs: None,
             period_ps: None,
             macro_def: None,
             macro_placer: None,
@@ -6003,6 +6021,7 @@ mod tests {
             margin: Margin::Meet,
             flow: Flow::Ours,
             keep_steps: Vec::new(),
+            logs: None,
             period_ps: None,
             macro_def: None,
             macro_placer: None,
@@ -6067,6 +6086,7 @@ mod tests {
             margin: Margin::Meet,
             flow: Flow::Ours,
             keep_steps: Vec::new(),
+            logs: None,
             period_ps: Some(9000),
             macro_def: None,
             macro_placer: None,
@@ -6139,6 +6159,7 @@ mod tests {
             margin: Margin::Meet,
             flow: Flow::Ours,
             keep_steps: Vec::new(),
+            logs: None,
             period_ps: None,
             macro_def: None,
             macro_placer: None,
@@ -6302,6 +6323,7 @@ mod tests {
             margin: Margin::Meet,
             flow: Flow::Ours,
             keep_steps: Vec::new(),
+            logs: None,
             period_ps: None,
             macro_def: None,
             macro_placer: None,
@@ -7070,6 +7092,7 @@ mod tests {
             margin: Margin::Meet,
             flow: Flow::Ours,
             keep_steps: Vec::new(),
+            logs: None,
             period_ps: None,
             macro_def: None,
             macro_placer: None,
@@ -7528,6 +7551,7 @@ mod tests {
             margin: Margin::Meet,
             flow: Flow::Ours,
             keep_steps: Vec::new(),
+            logs: None,
             period_ps: None,
             macro_def: None,
             macro_placer: None,
@@ -7724,6 +7748,7 @@ mod tests {
             margin: Margin::Meet,
             flow: Flow::Ours,
             keep_steps: Vec::new(),
+            logs: None,
             period_ps: None,
             macro_def: None,
             macro_placer: None,
@@ -7830,6 +7855,7 @@ mod tests {
             margin: Margin::Meet,
             flow,
             keep_steps: Vec::new(),
+            logs: None,
             period_ps: None,
             macro_def: None,
             macro_placer: None,

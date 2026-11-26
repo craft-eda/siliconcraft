@@ -385,6 +385,7 @@ fn run_flow(root: &Path, o: &Opts, design: &str, stop: &str) -> Result<PathBuf> 
             margin: crate::pulp::pnr::Margin::Meet,
             flow: crate::pulp::pnr::Flow::Ours,
             keep_steps: keep,
+            logs: None,
             macro_def: None,
             macro_placer: None,
             timing_steps: Vec::new(),

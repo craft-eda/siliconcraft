@@ -1383,6 +1383,7 @@ pub(super) mod tests {
             margin: crate::pulp::pnr::Margin::Meet,
             flow: Flow::Ours,
             keep_steps: Vec::new(),
+            logs: None,
             period_ps: None,
             macro_def: None,
             macro_placer: None,
