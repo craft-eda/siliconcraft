@@ -10,3 +10,8 @@ period_ps = 10367
 area_um2 = 142086
 source = "20261123T053304Z, e266a895dee4de0a6af56285dd454795274e0a69: 1.1 times the largest target or achieved period and the largest area of the points at 8000 8337 8700 9062 9424 ps, rounded up"
 
+[[reference]]
+variant = "serial_link.default"
+period_ps = 6520
+area_um2 = 117658
+source = "20261126T043839Z, 360f7ab1a9e2171cdef90c217a34fae28a9ad08a: 1.1 times the largest target or achieved period and the largest area of the points at 2854 3171 4090 5009 5927 ps, rounded up"
