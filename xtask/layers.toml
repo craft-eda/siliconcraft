@@ -102,6 +102,7 @@
 "sc-sim" = ["sc-kernel"]
 "sc-ctree" = ["sc-kernel"]
 "sc-buffer" = ["sc-steiner"]
+"sc-size" = ["sc-libbuild"]
 "sc-equiv" = [
   "sc-equiv-aig",
   "sc-equiv-cert",
