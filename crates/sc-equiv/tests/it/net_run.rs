@@ -1718,6 +1718,65 @@ fn the_sweep_log_is_written_and_changes_no_result() {
     assert_eq!(dumps, phases.len());
 }
 
+/// A sweep log that cannot be written is the warning `EQV0031`, not the error `EQV0013` of a
+/// file of the run directory, and the run has the same verdict and the same rows.
+#[test]
+fn a_sweep_log_that_cannot_be_written_is_a_warning_and_changes_no_result() {
+    let plain = tempfile::tempdir().unwrap();
+    let rn = runner(plain.path(), "accept");
+    let base = run_netlist(
+        &netlist_job(plain.path(), "net_adders", ADDERS),
+        &rn,
+        &meter(),
+    );
+    let codes = |r: &sc_equiv::run::Report| -> Vec<String> {
+        r.diagnostics
+            .iter()
+            .map(|x| x.code().as_str().to_owned())
+            .collect()
+    };
+    // The folder cannot be made: it would lie below a file.
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("file"), b"x").unwrap();
+    let rn = runner(d.path(), "accept");
+    let mut job = netlist_job(d.path(), "net_adders", ADDERS);
+    job.sweep_log = Some(d.path().join("file/log"));
+    let r = run_netlist(&job, &rn, &meter());
+    assert_eq!(r.verdict.status(), base.verdict.status());
+    assert!(
+        codes(&r).contains(&"EQV0031".to_owned()),
+        "{:?}",
+        r.diagnostics
+    );
+    assert!(!codes(&r).contains(&"EQV0013".to_owned()));
+    let w = r
+        .diagnostics
+        .iter()
+        .find(|x| x.code().as_str() == "EQV0031")
+        .unwrap();
+    assert!(w.message.contains("sweep-calls.tsv"), "{}", w.message);
+    // A dump that cannot be written (a folder has its name) is the same warning at the end.
+    let d = tempfile::tempdir().unwrap();
+    let rn = runner(d.path(), "accept");
+    let mut job = netlist_job(d.path(), "net_adders", ADDERS);
+    let log = d.path().join("log");
+    for round in 1..=3 {
+        for suffix in ["", "-reset"] {
+            std::fs::create_dir_all(log.join(format!("sweep-1-{round}{suffix}.bin"))).unwrap();
+        }
+    }
+    job.sweep_log = Some(log);
+    let r = run_netlist(&job, &rn, &meter());
+    assert_eq!(r.verdict.status(), base.verdict.status());
+    let w = r
+        .diagnostics
+        .iter()
+        .find(|x| x.code().as_str() == "EQV0031")
+        .unwrap();
+    assert!(w.message.contains(".bin"), "{}", w.message);
+    assert!(!codes(&r).contains(&"EQV0013".to_owned()));
+}
+
 /// The lines of `drops.tsv` that drop a "never x" claim (a candidate of an x rail).
 fn x_claim_drops(table: &str) -> usize {
     table

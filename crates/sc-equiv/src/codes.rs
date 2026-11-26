@@ -62,6 +62,8 @@ pub const EQV0028: Code = Code::note("EQV0028");
 pub const EQV0029: Code = Code::note("EQV0029");
 /// Inputs of impl only are free and no compared output depends on them.
 pub const EQV0030: Code = Code::note("EQV0030");
+/// A file of the log of the sweep calls (`equiv.sweep_log`) cannot be written.
+pub const EQV0031: Code = Code::warning("EQV0031");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -301,6 +303,15 @@ pub const CODES: &[CodeInfo] = &[
                       inputs, so they are left free. The message gives the count and the \
                       names, in name order. Severity: note.",
     },
+    CodeInfo {
+        code: EQV0031,
+        summary: "sweep log not written",
+        explanation: "A file of the log of the sweep calls, which the knob \
+                      `equiv.sweep_log` asks for, cannot be made or written: the rows of the \
+                      calls or a dump of a sweep. The message names the file and the cause. \
+                      The log is a diagnostic: the run goes on with the same result and the \
+                      log is incomplete. Check the folder and the space. Severity: warning.",
+    },
 ];
 
 #[cfg(test)]
@@ -329,7 +340,7 @@ mod tests {
             );
             assert!(!c.explanation.contains('\u{2014}'), "{id}");
         }
-        assert_eq!(seen.len(), 29);
+        assert_eq!(seen.len(), 30);
         let expected = [
             (EQV0001, Severity::Note),
             (EQV0002, Severity::Error),
@@ -360,6 +371,7 @@ mod tests {
             (EQV0028, Severity::Note),
             (EQV0029, Severity::Note),
             (EQV0030, Severity::Note),
+            (EQV0031, Severity::Warning),
         ];
         assert_eq!(expected.len(), CODES.len());
         for (code, sev) in expected {

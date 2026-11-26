@@ -17,7 +17,9 @@ use sc_equiv::model::seq::ClockSpec;
 use sc_equiv::run::{Checker, Engine};
 use sc_synth::EquivPortKnobs;
 
-use crate::codes::{EQUIV_CLOCK_BAD, EQUIV_CLOCK_MISSING, EQUIV_KNOB_DEFAULT};
+use crate::codes::{
+    EQUIV_CLOCK_BAD, EQUIV_CLOCK_MISSING, EQUIV_KNOB_DEFAULT, EQUIV_SWEEP_LOG_MANY,
+};
 
 /// The denominator of the x rate limit handed to the run.
 const X_RATE_DEN: u64 = 1_000_000;
@@ -151,6 +153,15 @@ pub struct Settings {
 /// port and an edge, `API0003` when a knob has no value of its type.
 pub fn settings(values: &KnobValues) -> Result<Settings, Diagnostic> {
     let k = EquivKnobs::from_values(values)?;
+    if k.sweep_log.len() > 1 {
+        return Err(Diagnostic::new(
+            EQUIV_SWEEP_LOG_MANY,
+            format!(
+                "`equiv.sweep_log` has {} entries: give one folder, or an empty list",
+                k.sweep_log.len()
+            ),
+        ));
+    }
     let ports = EquivPortKnobs::from_values(values)?;
     let clock = clock(&ports.clock)?;
     let resets = ports
@@ -394,6 +405,24 @@ mod tests {
             (42, 3, 5, 77, 3)
         );
         assert_eq!(s.engine, Engine::Ric3);
+    }
+
+    #[test]
+    fn the_sweep_log_takes_one_folder_and_never_ignores_a_second() {
+        let mut v = with_clock(&["none"]);
+        assert_eq!(settings(&v).unwrap().sweep_log, None);
+        v.insert("equiv.sweep_log".into(), KnobValue::List(vec!["/a".into()]));
+        assert_eq!(
+            settings(&v).unwrap().sweep_log,
+            Some(std::path::PathBuf::from("/a"))
+        );
+        v.insert(
+            "equiv.sweep_log".into(),
+            KnobValue::List(vec!["/a".into(), "/b".into()]),
+        );
+        let e = settings(&v).unwrap_err();
+        assert_eq!(e.code().as_str(), "APP1009");
+        assert!(e.message.contains("2 entries"), "{}", e.message);
     }
 
     #[test]

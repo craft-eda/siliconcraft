@@ -122,6 +122,7 @@ mod tests {
             head: 2,
             kind: "class",
             real_conflicts: 100,
+            real_limit: 100,
             limit,
             outcome,
             conflicts,

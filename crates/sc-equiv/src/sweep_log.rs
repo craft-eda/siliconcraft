@@ -3,7 +3,8 @@
 //! dump `sweep-<loop>-<round>[-reset].bin` per sweep with the swept graph and the pairs whose
 //! call ran out of conflicts (`sc_equiv_search::induct::write_dump`). A run overwrites these
 //! names; a file of an earlier run under another name stays. It is a diagnostic: it changes no
-//! result, and the first failure to write is `EQV0013` at the end of the search.
+//! result, and the first failure to write is the warning `EQV0031` at the end of the search (a
+//! file of the run directory that cannot be written is the error `EQV0013`, which this is not).
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -13,7 +14,7 @@ use std::sync::Mutex;
 use sc_api::diag::Diagnostic;
 use sc_equiv_search::induct::{SweepEvent, TSV_HEADER, write_dump};
 
-use crate::codes::EQV0013;
+use crate::codes::EQV0031;
 
 /// The open log of one run.
 pub(crate) struct SweepLog {
@@ -23,7 +24,7 @@ pub(crate) struct SweepLog {
 }
 
 fn fail(name: &str, e: &std::io::Error) -> Diagnostic {
-    Diagnostic::new(EQV0013, format!("cannot write {name}: {e}"))
+    Diagnostic::new(EQV0031, format!("cannot write {name}: {e}"))
 }
 
 impl SweepLog {
