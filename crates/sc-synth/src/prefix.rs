@@ -174,6 +174,16 @@ impl AdderArch {
         front.into_iter().map(|i| all[i]).collect()
     }
 
+    /// The candidates `synth.datapath` ranks: [`AdderArch::pruned`] without the ripple adder.
+    /// The list is thinned over the whole catalogue first and the ripple entry is dropped after
+    /// it, with no refill and no new spacing, so every other candidate is the one it was.
+    #[must_use]
+    pub fn datapath_candidates(m: usize, max: usize) -> Vec<AdderArch> {
+        let mut v = AdderArch::pruned(m, max);
+        v.retain(|a| *a != AdderArch::Ripple);
+        v
+    }
+
     /// The code the architecture is stored as in the record of a datapath region
     /// (`sc_db::ArithRecord::arch`): 0 Brent-Kung, 1 ripple, 2 Sklansky, 3 Kogge-Stone, and for a
     /// taxonomy point `0x10000 + 256 l + f` and for a sparse tree `0x20000 + s`.

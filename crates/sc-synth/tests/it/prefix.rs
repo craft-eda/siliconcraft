@@ -469,3 +469,17 @@ fn the_code_of_every_architecture_gives_it_back_and_no_two_share_one() {
     assert_eq!(AdderArch::from_code(0x3_0000), None);
     assert_eq!(AdderArch::from_code(4), None);
 }
+
+#[test]
+fn the_datapath_candidates_never_hold_ripple_and_keep_brent_kung_and_the_bound() {
+    for m in [2usize, 3, 8, 24, 33, 48, 64, 77] {
+        let p = AdderArch::datapath_candidates(m, 8);
+        assert!(!p.contains(&AdderArch::Ripple), "m {m}: {p:?}");
+        // The others are the entries of the pruned list, in its order, with no refill.
+        let mut same = AdderArch::pruned(m, 8);
+        same.retain(|a| *a != AdderArch::Ripple);
+        assert_eq!(p, same, "m {m}");
+        assert!(p.contains(&AdderArch::BrentKung), "m {m}");
+        assert!(p.len() <= 8, "m {m}: {}", p.len());
+    }
+}

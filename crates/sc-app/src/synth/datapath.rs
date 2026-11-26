@@ -7,7 +7,7 @@
 //! timed by the step model M1 of the flow with the SDC of the design and no wire: from it each adder region
 //! reads the arrival at its operand role nets and the required time and load at its result role
 //! nets. The ranking is the ground truth of `adder_truth.rs`: each candidate of
-//! `AdderArch::pruned` is built alone, mapped as the flow maps and timed at those times. The
+//! `AdderArch::datapath_candidates` (the pruned catalogue without the ripple adder) is built alone, mapped as the flow maps and timed at those times. The
 //! rule is the least area that meets the required times, else the best worst slack. The regions
 //! are chosen against times that assume the other regions stay as they are, so one more trial
 //! (on the Bit IR with the choices made) undoes each region that moved to a slower adder and
@@ -648,7 +648,7 @@ command = "synth.datapath"
                 if ctl.exclude.contains(&k) {
                     return Vec::new();
                 }
-                let mut v = AdderArch::pruned(s.live(), cap);
+                let mut v = AdderArch::datapath_candidates(s.live(), cap);
                 if let Some(a) = ctl.force.get(&k)
                     && !v.contains(a)
                 {

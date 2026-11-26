@@ -164,19 +164,21 @@ fn arch_of(c: &Ctx) -> u32 {
 }
 
 #[test]
-fn a_loose_period_keeps_the_smallest_adder_it_has_and_changes_nothing() {
+fn a_loose_period_rebuilds_a_stored_ripple_adder_to_the_smallest_non_ripple_candidate() {
     let mut c = marked(&sdc(100_000), true);
-    let epoch = c.db.history_state().applied;
     let out = datapath(&mut c, 1);
     assert_eq!(out["sites"], 1, "{out}");
     assert_eq!(
         (out["chosen"].as_u64(), out["kept"].as_u64()),
-        (Some(0), Some(1)),
+        (Some(1), Some(0)),
         "{out}"
     );
-    assert_eq!(chosen(&out, "ripple"), 1, "{out}");
+    assert_eq!(chosen(&out, "ripple"), 0, "{out}");
+    assert_eq!(chosen(&out, "brent_kung"), 1, "{out}");
+    let r = &out["report"][0];
+    assert_eq!(r["base"], "ripple", "{out}");
+    assert_eq!(r["chosen"], "brent_kung", "{out}");
     assert_eq!(out["undone"], 0, "{out}");
-    assert_eq!(c.db.history_state().applied, epoch);
 }
 
 #[test]
@@ -359,10 +361,10 @@ fn force_takes_an_architecture_the_ranking_would_not_and_keeps_the_function() {
         "{out}"
     );
     assert!(same_function(&before, &bit(&c)));
-    // The same period with no force keeps the ripple adder.
+    // The same period with no force takes the smallest candidate, which is not ripple.
     let mut d = marked(&sdc(100_000), true);
-    let kept = datapath(&mut d, 1);
-    assert_eq!(kept["chosen"], 0, "{kept}");
+    let free = datapath(&mut d, 1);
+    assert_eq!(free["report"][0]["chosen"], "brent_kung", "{free}");
 }
 
 #[test]
@@ -532,4 +534,13 @@ fn the_placed_readout_gives_a_region_its_cells_area_and_result_slack() {
         ls.min - sl.min > 90_000.0 && ls.min - sl.min < 100_000.0,
         "tight {sl:?} loose {ls:?}"
     );
+}
+
+#[test]
+fn no_candidate_of_the_ranking_is_the_ripple_adder() {
+    let mut c = marked(&sdc(100_000), true);
+    let out = datapath(&mut c, 1);
+    let cands = out["report"][0]["candidates"].as_array().unwrap();
+    assert!(!cands.is_empty(), "{out}");
+    assert!(cands.iter().all(|x| x["arch"] != "ripple"), "{out}");
 }
