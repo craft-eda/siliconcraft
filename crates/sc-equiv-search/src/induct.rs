@@ -83,8 +83,8 @@ mod step;
 mod sweeplog;
 #[doc(hidden)]
 pub use sweeplog::{
-    CONE_CAP, Dump, DumpError, ExhaustedPair, PROBE_HEADER, ProbeRow, SweepCall, SweepEnd,
-    SweepEvent, TSV_HEADER, parse_dump, probe, sides_label, write_dump,
+    CONE_CAP, Dump, DumpError, ExhaustedPair, NO_SCOPE, PROBE_HEADER, ProbeRow, ScopeTable,
+    SweepCall, SweepEnd, SweepEvent, TSV_HEADER, parse_dump, probe, sides_label, write_dump,
 };
 
 pub use prov::Witness;
@@ -718,6 +718,8 @@ struct SweepSink<'a> {
     f: Arc<dyn for<'e> Fn(&SweepEvent<'e>) + Send + Sync + 'a>,
     /// Per latch of the AIG of the loop, its side: 1 gold, 2 impl, 0 none.
     sides: Arc<[u8]>,
+    /// The instance paths of the register names of the latches.
+    scopes: Arc<ScopeTable>,
 }
 
 impl<'a> Progress<'a> {
@@ -734,17 +736,20 @@ impl<'a> Progress<'a> {
     /// The same sink with a second one for the log of the sweep calls ([`SweepEvent`]): a row
     /// per call and the swept graph at the end of a sweep. `sides` gives per latch of the AIG
     /// of the loop its side (1 gold, 2 impl, anything else none). Without it the sweep makes
-    /// none of the log.
+    /// none of the log. `names` gives per latch its register name (empty for none), for the
+    /// `region` column.
     #[doc(hidden)]
     #[must_use]
     pub fn with_sweep_log(
         mut self,
         sides: Vec<u8>,
+        names: &[String],
         f: impl for<'e> Fn(&SweepEvent<'e>) + Send + Sync + 'a,
     ) -> Progress<'a> {
         self.sweep = Some(SweepSink {
             f: Arc::new(f),
             sides: sides.into(),
+            scopes: Arc::new(ScopeTable::new(names)),
         });
         self
     }
@@ -901,6 +906,12 @@ impl<'p> Run<'p> {
     fn sweep_sides(&self) -> Option<Arc<[u8]>> {
         let (p, _) = self.progress.as_ref()?;
         p.sweep.as_ref().map(|s| Arc::clone(&s.sides))
+    }
+
+    /// The scopes of the names of the latches when this run logs its sweep calls.
+    fn sweep_scopes(&self) -> Option<Arc<ScopeTable>> {
+        let (p, _) = self.progress.as_ref()?;
+        p.sweep.as_ref().map(|s| Arc::clone(&s.scopes))
     }
 
     /// Reports a sweep call to the sweep log. `row.loop_no` is filled in.
@@ -3922,9 +3933,10 @@ mod tests {
             let (r1, c1) = (Arc::clone(&rows), Arc::clone(&calls));
             let progress = Progress::new(move |r| r1.lock().unwrap().push(*r)).with_sweep_log(
                 Vec::new(),
+                &[],
                 move |e: &SweepEvent<'_>| {
                     if let SweepEvent::Call(c) = e {
-                        c1.lock().unwrap().push(**c);
+                        c1.lock().unwrap().push((**c).clone());
                     }
                 },
             );

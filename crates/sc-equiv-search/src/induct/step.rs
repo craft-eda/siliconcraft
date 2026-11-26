@@ -80,7 +80,9 @@ use sc_equiv_aig::aig::Node;
 use sc_equiv_aig::{Aig, Init, Lit, RailMap};
 use sc_sat::{BatSolver, Lit as SLit, Model, SatResult, SatSolver};
 
-use super::sweeplog::{CONE_CAP, ExhaustedPair, SweepCall, SweepEnd, sides_label};
+use super::sweeplog::{
+    CONE_CAP, ExhaustedPair, NO_SCOPE, ScopeTable, SweepCall, SweepEnd, sides_label,
+};
 use super::{
     Induction, Item, Lanes, PHASE_ROW_CALLS, Parents, PhaseProgress, Rel, RoundLog, Run,
     SWEEP_ROW_CALLS, StepCheck, Witness,
@@ -596,6 +598,10 @@ struct Sweep<'r> {
     merged: Vec<bool>,
     /// Per node of `r`, the sides of the latches in its cone (bit 0 gold, bit 1 impl).
     mask: Vec<u8>,
+    /// The scopes of the register names, and per latch leaf of `r` the common scope of its
+    /// gold members and of its impl members ([`class_leaf_scopes`]).
+    scopes: Option<Arc<ScopeTable>>,
+    leaf_scope: Vec<[u32; 2]>,
     /// The nodes of the call that is made.
     ctx: CallCtx,
     /// The pairs whose call ran out of conflicts.
@@ -626,6 +632,31 @@ fn class_leaf_sides(sides: &[u8], mut root_of: impl FnMut(u32) -> u32) -> Vec<u8
             && let Some(m) = out.get_mut(root as usize - 1)
         {
             *m |= s & 3;
+        }
+    }
+    out
+}
+
+/// The common scope of the gold latches and of the impl latches of each latch leaf of a round's
+/// model by its index, like [`class_leaf_sides`] ([`NO_SCOPE`] for a side without a member).
+fn class_leaf_scopes(
+    sides: &[u8],
+    table: &ScopeTable,
+    mut root_of: impl FnMut(u32) -> u32,
+) -> Vec<[u32; 2]> {
+    let mut out = vec![[NO_SCOPE; 2]; sides.len()];
+    for (k, &s) in sides.iter().enumerate() {
+        let k = u32::try_from(k).unwrap_or(u32::MAX);
+        let root = root_of(k);
+        let side = match s & 3 {
+            1 => 0,
+            2 => 1,
+            _ => continue,
+        };
+        if root != 0
+            && let Some(m) = out.get_mut(root as usize - 1)
+        {
+            m[side] = table.common(m[side], table.latch(k));
         }
     }
     out
@@ -738,6 +769,8 @@ impl<'r> Sweep<'r> {
             logging: false,
             merged: Vec::new(),
             mask: Vec::new(),
+            scopes: None,
+            leaf_scope: Vec::new(),
             ctx: CallCtx::default(),
             open: Vec::new(),
         };
@@ -1316,11 +1349,20 @@ impl<'r> Sweep<'r> {
 
     /// Starts the log of the calls of this sweep when the run has a sink for it. `leaf_sides`
     /// is the side mask per latch leaf of `r` by its index ([`class_leaf_sides`]).
-    fn enable_log(&mut self, run: &Run, leaf_sides: &[u8]) {
+    fn enable_log(
+        &mut self,
+        run: &Run,
+        leaf_sides: &[u8],
+        scopes: Option<(Arc<ScopeTable>, Vec<[u32; 2]>)>,
+    ) {
         if !run.sweep_logging() {
             return;
         }
         self.logging = true;
+        if let Some((table, leaf)) = scopes {
+            self.scopes = Some(table);
+            self.leaf_scope = leaf;
+        }
         self.merged = vec![false; self.r.nodes.len()];
         let mut mask = vec![0u8; self.r.nodes.len()];
         for (k, nd) in self.r.nodes.iter().enumerate() {
@@ -1333,8 +1375,9 @@ impl<'r> Sweep<'r> {
         self.mask = mask;
     }
 
-    /// The AND nodes of the cone of `g` in `out`, at most [`CONE_CAP`].
-    fn cone_ands(&mut self, g: G) -> u32 {
+    /// The AND nodes of the cone of `g` in `out`, at most [`CONE_CAP`]; with `acc` it folds the
+    /// scopes of the latch leaves it reads into it (gold, impl), in the same bounded walk.
+    fn cone_ands(&mut self, g: G, mut acc: Option<&mut [u32; 2]>) -> u32 {
         self.walk_epoch = self.walk_epoch.wrapping_add(1);
         if self.walk.len() < self.out.nodes.len() {
             self.walk.resize(self.out.nodes.len(), 0);
@@ -1353,6 +1396,12 @@ impl<'r> Sweep<'r> {
                 }
                 stack.push(node(a));
                 stack.push(node(b));
+            } else if let (GNode::Leaf(Leaf::Latch(i)), Some(acc), Some(t)) =
+                (self.out.nodes[k], acc.as_deref_mut(), &self.scopes)
+                && let Some(s) = self.leaf_scope.get(i as usize)
+            {
+                acc[0] = t.common(acc[0], s[0]);
+                acc[1] = t.common(acc[1], s[1]);
             }
         }
         ands
@@ -1367,8 +1416,13 @@ impl<'r> Sweep<'r> {
             since,
             limit,
         } = end;
-        let cone_own = self.cone_ands(x);
-        let cone_target = self.cone_ands(y);
+        let mut at = [NO_SCOPE; 2];
+        let cone_own = self.cone_ands(x, Some(&mut at));
+        let cone_target = self.cone_ands(y, Some(&mut at));
+        let region = self
+            .scopes
+            .as_ref()
+            .map_or_else(|| "-".to_owned(), |t| t.label(at));
         let (k, head) = (self.ctx.node as usize, self.ctx.head as usize);
         let fanins_merged = match self.r.nodes[k] {
             GNode::And(a, b) => u8::from(self.merged[node(a)]) + u8::from(self.merged[node(b)]),
@@ -1395,6 +1449,7 @@ impl<'r> Sweep<'r> {
             sides,
             fanins_merged,
             since_recycle: since,
+            region,
         });
         if outcome == 2 {
             self.open.push(ExhaustedPair {
@@ -2380,7 +2435,17 @@ pub(super) fn run_round(
                 m.classes.find(k + 1).0
             }
         });
-        sweep.enable_log(run, &leaf_sides);
+        let scopes = run.sweep_scopes().map(|t| {
+            let leaf = class_leaf_scopes(&sides, &t, |k| {
+                if reset {
+                    k + 1
+                } else {
+                    m.classes.find(k + 1).0
+                }
+            });
+            (t, leaf)
+        });
+        sweep.enable_log(run, &leaf_sides, scopes);
     }
     sweep.start_from_pool();
     let swept = sweep.run(run);
@@ -3675,7 +3740,7 @@ mod tests {
     /// latches alternate between the sides, so that the labels differ.
     fn logged_sweep(r: &Graph, guard: &[G], limit: u64, logged: bool) -> Logged {
         let alternating: Vec<u8> = (0..1100u32).map(|i| 1 + u8::from(i % 2 == 1)).collect();
-        logged_sweep_sides(r, guard, limit, logged, &alternating)
+        logged_sweep_sides(r, guard, limit, logged, &alternating, &[])
     }
 
     /// [`logged_sweep`] with the side mask of each latch leaf given.
@@ -3685,6 +3750,7 @@ mod tests {
         limit: u64,
         logged: bool,
         leaf_sides: &[u8],
+        names: &[String],
     ) -> Logged {
         use crate::induct::{Progress, Row, SweepEvent};
         use std::sync::Mutex;
@@ -3698,8 +3764,8 @@ mod tests {
             }
         });
         if logged {
-            progress = progress.with_sweep_log(sides, |e| match e {
-                SweepEvent::Call(c) => calls.lock().unwrap().push(**c),
+            progress = progress.with_sweep_log(sides, names, |e| match e {
+                SweepEvent::Call(c) => calls.lock().unwrap().push((**c).clone()),
                 SweepEvent::End(end) => ends.lock().unwrap().push((
                     end.complete,
                     end.nodes.to_vec(),
@@ -3727,7 +3793,10 @@ mod tests {
             guard.iter().map(|&e| e != NONE).collect(),
             &cache,
         );
-        s.enable_log(&run, leaf_sides);
+        let table = Arc::new(ScopeTable::new(names));
+        let sides_of: Vec<u8> = leaf_sides.to_vec();
+        let ls = class_leaf_scopes(&sides_of, &table, |k| k + 1);
+        s.enable_log(&run, leaf_sides, Some((table, ls)));
         assert_eq!(s.run(&run), Ok(()));
         s.row(&run, "sweep");
         s.finish_log(&run, true);
@@ -3955,6 +4024,64 @@ mod tests {
     }
 
     #[test]
+    fn the_region_of_a_call_is_the_common_scope_of_the_latches_both_cones_read() {
+        // Gold latches 0 and 1 are in `top.a`, gold 2 in `top.b`, impl 3 in `top.c`.
+        let names: Vec<String> = ["top.a.r0_reg", "top.a.r1_reg[3]", "top.b.r2_reg", "top.c.r3_reg"]
+            .map(String::from)
+            .to_vec();
+        let sides = [1u8, 1, 1, 2];
+        let mut g = Graph::new();
+        let l: Vec<G> = (0..4).map(|i| g.leaf(Leaf::Latch(i))).collect();
+        // Functions of `l0 & l1` that read one more latch each, built so that no bare
+        // `l0 & l1` is a node: the first node of the class is the head of the later calls.
+        let with = |g: &mut Graph, m: G| {
+            let or = g.and(l[0] ^ 1, m ^ 1) ^ 1;
+            let inner = g.and(l[1], or);
+            node(g.and(l[0], inner))
+        };
+        let head = with(&mut g, l[2]);
+        let across = with(&mut g, l[3]);
+        assert!(head < across);
+        // Two functions of `l0 & !l1`, over latches of `top.a` only.
+        let or = g.and(l[0] ^ 1, l[1]) ^ 1;
+        let (ia, ib) = (g.and(l[1] ^ 1, or), g.and(l[0], or));
+        let _ = (g.and(l[0], ia), g.and(l[1] ^ 1, ib));
+        let guard = vec![NONE; g.nodes.len()];
+        let log = logged_sweep_sides(&g, &guard, 1000, true, &sides, &names);
+        let region_of = |later: usize| -> String {
+            log.calls
+                .iter()
+                .find(|c| c.node as usize == later)
+                .unwrap_or_else(|| panic!("no call for node {later}: {:?}", log.calls))
+                .region
+                .clone()
+        };
+        // The cone of the node reads latches 0, 1 and 3 and the one of its head 0, 1 and 2:
+        // the gold prefix is that of both cones (`top`), not that of the node alone (`top.a`).
+        assert_eq!(region_of(across), "gold:top|impl:top.c");
+        // The calls of the nodes that are equal to the leaf of latch 0 read `top.a` only, and
+        // only gold latches.
+        assert!(log.calls.iter().any(|c| c.region == "gold:top.a|impl:-"));
+    }
+
+    #[test]
+    fn a_region_label_has_the_forms_of_its_column() {
+        let names: Vec<String> = ["a.b.c.r_reg", "a.b.d.r_reg", "a.x_reg", "y_reg", ""]
+            .map(String::from)
+            .to_vec();
+        let t = ScopeTable::new(&names);
+        let s = |i: u32| t.latch(i);
+        assert_eq!(t.label([NO_SCOPE, NO_SCOPE]), "-");
+        assert_eq!(t.label([s(0), s(0)]), "a.b.c");
+        assert_eq!(t.label([t.common(s(0), s(1)), NO_SCOPE]), "gold:a.b|impl:-");
+        assert_eq!(t.label([t.common(s(0), s(2)), t.common(s(2), s(1))]), "a");
+        // A register at the top of the design, and a latch without a name.
+        assert_eq!(t.label([s(3), s(3)]), "<top>");
+        assert_eq!(s(4), NO_SCOPE);
+        assert_eq!(t.label([t.common(s(3), s(0)), s(2)]), "gold:<top>|impl:a");
+    }
+
+    #[test]
     fn a_merged_latch_class_has_the_sides_of_all_its_members() {
         use crate::induct::SweepCall;
         // Latches 0 (gold) and 1 (impl) are one class, the leaf `Latch(0)`; 2 is gold, 3 impl.
@@ -3982,12 +4109,13 @@ mod tests {
         let gold = pair(&mut g, gl);
         let imp = pair(&mut g, il);
         let guard = vec![NONE; g.nodes.len()];
-        let l = logged_sweep_sides(&g, &guard, 1000, true, &leaf_sides);
+        let l = logged_sweep_sides(&g, &guard, 1000, true, &leaf_sides, &[]);
         let row_of = |later: usize| -> SweepCall {
-            *l.calls
+            l.calls
                 .iter()
                 .find(|c| c.node as usize == later)
                 .unwrap_or_else(|| panic!("no call for node {later}: {:?}", l.calls))
+                .clone()
         };
         assert_eq!(row_of(merged.1).sides, "gold-impl");
         assert_eq!(row_of(gold.1).sides, "gold-gold");
@@ -4000,7 +4128,7 @@ mod tests {
         let zero = g.and(ab, nab);
         assert_ne!(zero, G0, "the strash does not see it");
         let guard = vec![NONE; g.nodes.len()];
-        let l = logged_sweep_sides(&g, &guard, 1000, true, &leaf_sides);
+        let l = logged_sweep_sides(&g, &guard, 1000, true, &leaf_sides, &[]);
         let c = l
             .calls
             .iter()

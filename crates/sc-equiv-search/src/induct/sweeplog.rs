@@ -15,7 +15,10 @@
 //! the graph for all its pairs, so the memory is the threads times that table plus one solver.
 //! The rows are in the order of the pairs and the limits, at any thread count.
 
+use std::collections::HashMap;
 use std::io::{self, Write};
+
+use sc_core::hier_name::{Form, HierPath};
 
 use super::step::{GNode, Leaf, NONE, probe_pair};
 
@@ -29,7 +32,7 @@ pub const KIND_NAMES: [&str; 2] = ["class", "guarded"];
 pub const OUTCOME_NAMES: [&str; 3] = ["unsat", "sat", "exhausted"];
 
 /// One solver call of the sweep.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct SweepCall {
     /// The loop, as in `RoundProgress::loop_no`.
     pub loop_no: u32,
@@ -61,17 +64,21 @@ pub struct SweepCall {
     pub fanins_merged: u8,
     /// The calls since the solver was made again.
     pub since_recycle: u64,
+    /// The region of the design the two cones read (see [`ScopeTable::label`]): the longest
+    /// common instance path of the register names of the latch leaves of both cones, `-` for
+    /// none.
+    pub region: String,
 }
 
 /// The header line of the rows of [`SweepCall::tsv_line`].
-pub const TSV_HEADER: &str = "loop\tround\treset\tnode\thead\tkind\toutcome\tconflicts\tvars\tcone_own\tcone_target\tsides\tfanins_merged\tsince_recycle\n";
+pub const TSV_HEADER: &str = "loop\tround\treset\tnode\thead\tkind\toutcome\tconflicts\tvars\tcone_own\tcone_target\tsides\tfanins_merged\tsince_recycle\tregion\n";
 
 impl SweepCall {
     /// The row as a line of tab separated values, with the newline.
     #[must_use]
     pub fn tsv_line(&self) -> String {
         format!(
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
             self.loop_no,
             self.round,
             u8::from(self.reset),
@@ -85,7 +92,8 @@ impl SweepCall {
             self.cone_target,
             self.sides,
             self.fanins_merged,
-            self.since_recycle
+            self.since_recycle,
+            self.region
         )
     }
 }
@@ -114,6 +122,118 @@ pub fn sides_label(head_const: bool, head_leaf: bool, own: u8, head: u8) -> &'st
             (2, 2) => "impl-impl",
             (0, _) | (_, 0) => "mixed",
             _ => "gold-impl",
+        }
+    }
+}
+
+/// No scope: a latch without a name, or no latch read.
+pub const NO_SCOPE: u32 = u32::MAX;
+
+/// The instance paths of the register names of the latches of the search AIG, as one tree of
+/// segments: the scope of a name is its path less its last segment (the register), read with
+/// [`HierPath`] and the separator `.`. A scope is a node of the tree (0 is the top), so the
+/// common prefix of two scopes is their lowest common ancestor and a call folds a leaf in
+/// `O(depth)`. Built once per run with the log on, in the order of the latches.
+#[derive(Default, Debug)]
+pub struct ScopeTable {
+    parent: Vec<u32>,
+    depth: Vec<u32>,
+    seg: Vec<Box<str>>,
+    latch: Vec<u32>,
+}
+
+impl ScopeTable {
+    /// The table of the names of the latches, by latch index (an empty name has no scope).
+    #[must_use]
+    pub fn new(names: &[String]) -> ScopeTable {
+        let mut t = ScopeTable {
+            parent: vec![0],
+            depth: vec![0],
+            seg: vec![Box::from("")],
+            latch: Vec::with_capacity(names.len()),
+        };
+        let mut child: HashMap<(u32, String), u32> = HashMap::new();
+        for name in names {
+            let at = if name.is_empty() {
+                NO_SCOPE
+            } else {
+                let path = HierPath::parse(Form::Sdc('.'), name).unwrap_or_else(|_| HierPath::root());
+                let segs: Vec<&str> = path.segments().collect();
+                let mut at = 0u32;
+                for s in segs.iter().take(segs.len().saturating_sub(1)) {
+                    at = *child.entry((at, (*s).to_owned())).or_insert_with(|| {
+                        let id = u32::try_from(t.parent.len()).unwrap_or(u32::MAX);
+                        t.parent.push(at);
+                        t.depth.push(t.depth[at as usize] + 1);
+                        t.seg.push(Box::from(*s));
+                        id
+                    });
+                }
+                at
+            };
+            t.latch.push(at);
+        }
+        t
+    }
+
+    /// The scope of latch `i`, [`NO_SCOPE`] when it has no name.
+    #[must_use]
+    pub fn latch(&self, i: u32) -> u32 {
+        self.latch.get(i as usize).copied().unwrap_or(NO_SCOPE)
+    }
+
+    /// The longest common prefix of two scopes ([`NO_SCOPE`] is the identity).
+    #[must_use]
+    pub fn common(&self, mut a: u32, mut b: u32) -> u32 {
+        if a == NO_SCOPE {
+            return b;
+        }
+        if b == NO_SCOPE {
+            return a;
+        }
+        while a != b {
+            if self.depth[a as usize] >= self.depth[b as usize] {
+                a = self.parent[a as usize];
+            } else {
+                b = self.parent[b as usize];
+            }
+        }
+        a
+    }
+
+    /// The segments of a scope joined with `.`; `<top>` for the top of the design.
+    fn render(&self, mut at: u32) -> String {
+        if at == 0 {
+            return "<top>".to_owned();
+        }
+        let mut rev = Vec::new();
+        while at != 0 {
+            rev.push(&*self.seg[at as usize]);
+            at = self.parent[at as usize];
+        }
+        rev.reverse();
+        rev.join(".")
+    }
+
+    /// The `region` column from the common scope of the gold latches and of the impl latches
+    /// read: `-` when no latch is read, the path when the gold and impl prefixes are the same
+    /// (after the merge of the latch classes a cone usually reads both), else
+    /// `gold:<p>|impl:<p>` (`-` for a side that is not read).
+    #[must_use]
+    pub fn label(&self, [gold, imp]: [u32; 2]) -> String {
+        let text = |s: u32| {
+            if s == NO_SCOPE {
+                "-".to_owned()
+            } else {
+                self.render(s)
+            }
+        };
+        if gold == NO_SCOPE && imp == NO_SCOPE {
+            "-".to_owned()
+        } else if gold == imp {
+            text(gold)
+        } else {
+            format!("gold:{}|impl:{}", text(gold), text(imp))
         }
     }
 }
@@ -666,12 +786,13 @@ mod tests {
             sides: "gold-impl",
             fanins_merged: 1,
             since_recycle: 9,
+            region: "u.core".into(),
         };
         let line = c.tsv_line();
         assert_eq!(line.matches('\t').count(), TSV_HEADER.matches('\t').count());
         assert_eq!(
             line,
-            "1\t2\t0\t3\t4\tclass\tunsat\t5\t6\t7\t8\tgold-impl\t1\t9\n"
+            "1\t2\t0\t3\t4\tclass\tunsat\t5\t6\t7\t8\tgold-impl\t1\t9\tu.core\n"
         );
     }
 

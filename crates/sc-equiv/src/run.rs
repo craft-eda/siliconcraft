@@ -2274,7 +2274,11 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
     let progress = match &sweep_log {
         Some(l) => {
             let mut sides = vec![0u8; red.aig.latches().len()];
-            for (id, side, _) in red.names.iter() {
+            let mut names = vec![String::new(); sides.len()];
+            for (id, side, name) in red.names.iter() {
+                if let Some(n) = names.get_mut(id.index()) {
+                    name.clone_into(n);
+                }
                 if let Some(s) = sides.get_mut(id.index()) {
                     *s = match side {
                         Side::Gold => 1,
@@ -2282,7 +2286,7 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
                     };
                 }
             }
-            progress.with_sweep_log(sides, |e| l.event(e))
+            progress.with_sweep_log(sides, &names, |e| l.event(e))
         }
         None => progress,
     };

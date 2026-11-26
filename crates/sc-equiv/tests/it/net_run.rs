@@ -1682,7 +1682,14 @@ fn the_sweep_log_is_written_and_changes_no_result() {
         header.starts_with("loop\tround\treset\tnode\thead\tkind\toutcome"),
         "{header}"
     );
+    assert!(header.ends_with("\tsince_recycle\tregion"), "{header}");
     let rows: Vec<Vec<&str>> = lines.map(|l| l.split('\t').collect()).collect();
+    // Every row has the columns of the header, and a region (`-` when no latch is read).
+    assert!(
+        rows.iter()
+            .all(|r| r.len() == header.split('\t').count() && !r[14].is_empty()),
+        "{rows:?}"
+    );
     let phases: Vec<serde_json::Value> = b
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
