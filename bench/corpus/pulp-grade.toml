@@ -39,3 +39,10 @@ targets = [14509, 16121, 17089, 18056, 19023]
 period_ps = 20926
 area_um2 = 57076
 source = "20261126T070621Z, cacd03ce70a5c6bee4ee6e8bd21ecb68a7a80727: 1.1 times the largest target or achieved period and the largest area of the points at 14509 16121 17089 18056 19023 ps, rounded up"
+
+[[reference]]
+variant = "ibex.minimal"
+targets = [7484, 8315, 8814, 9313, 9812]
+period_ps = 10794
+area_um2 = 149342
+source = "20261126T084706Z, 399af19f658c2adb4215aa593d6aff4cdeee311c: 1.1 times the largest target or achieved period and the largest area of the points at 7484 8315 8814 9313 9812 ps, rounded up"
