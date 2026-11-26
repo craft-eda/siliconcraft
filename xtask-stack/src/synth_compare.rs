@@ -435,6 +435,7 @@ fn ours_options(
         signoff: o.buffering == Buffering::Full,
         keep_netlist: o.buffering != Buffering::Full,
         windows: None,
+        abc_scripts: false,
     })
 }
 

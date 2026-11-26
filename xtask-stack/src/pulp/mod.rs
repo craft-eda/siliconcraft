@@ -11,6 +11,7 @@ pub(crate) use elaborate::{load_average, physical_cores};
 pub(crate) mod buffering;
 pub(crate) mod endpoints;
 pub(crate) mod epfl;
+pub(crate) mod epfl_gap;
 pub(crate) mod filelist;
 pub(crate) mod front;
 pub(crate) mod grade;
@@ -212,6 +213,12 @@ pub enum Action {
         /// class); a call that uses it leaves the class open.
         #[arg(long, value_name = "N", default_value_t = 20000, requires = "windows")]
         window_conflicts: u64,
+        /// EPFL corpus only, a research table: per circuit, the AIG before and after
+        /// `synth.logic_opt`, each command of its scripts, and published ABC scripts run on its
+        /// input, each with the LUT-6 count of our cover or of ABC's mapper
+        /// (`pulp/epfl_gap.rs`). Printed after each circuit; nothing is recorded.
+        #[arg(long)]
+        abc_scripts: bool,
     },
     /// Names the targets whose newest result is out of date: no result, a dirty one, a commit
     /// that is not on `--main`, or a change to the inputs of the sweeps since that commit.
@@ -614,6 +621,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             windows,
             window_seed,
             window_conflicts,
+            abc_scripts,
         } => synth::run(
             root,
             &synth::Options {
@@ -652,6 +660,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                     seed: *window_seed,
                     conflicts: *window_conflicts,
                 }),
+                abc_scripts: *abc_scripts,
             },
         )
         .map(|_| ()),

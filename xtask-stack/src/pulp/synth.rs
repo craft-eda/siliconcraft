@@ -361,6 +361,8 @@ pub(crate) struct Options {
     pub keep_netlist: bool,
     /// Sample windows of the logic and find their exact optimum (`--windows`).
     pub windows: Option<super::windows::WindowsRun>,
+    /// Print the research table of `pulp/epfl_gap.rs` per EPFL circuit.
+    pub abc_scripts: bool,
 }
 
 impl Options {
@@ -2393,6 +2395,12 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
                     Ok((o, lut6)) => {
                         outputs.insert("aig".to_owned(), o);
                         outputs.insert("lut6".to_owned(), lut6);
+                        if env.o.abc_scripts {
+                            match super::epfl_gap::table(&work, &v.id, &v.top, 3000) {
+                                Ok(t) => print!("{t}"),
+                                Err(e) => println!("{}: abc scripts: {e:#}", v.id),
+                            }
+                        }
                     }
                     Err(e) => {
                         let (row, fail) = failed_step("aig", Status::Error, format!("{e:#}"));
@@ -3385,6 +3393,7 @@ mod tests {
             signoff: false,
             keep_netlist: false,
             windows: None,
+            abc_scripts: false,
         };
         let areas = BTreeMap::new();
         let env = Env {
@@ -3490,6 +3499,7 @@ mod tests {
             signoff: false,
             keep_netlist: false,
             windows: None,
+            abc_scripts: false,
         };
         let (o, o2) = (mk(None), mk(Some(9000)));
         let areas = BTreeMap::new();
@@ -3588,6 +3598,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             signoff: false,
             keep_netlist: false,
             windows: None,
+            abc_scripts: false,
         };
         let areas = BTreeMap::new();
         let env = Env {
@@ -3716,6 +3727,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             signoff: false,
             keep_netlist: false,
             windows: None,
+            abc_scripts: false,
         };
         let err = run(tmp.path(), &o).unwrap_err();
         let text = format!("{err:#}");
@@ -3748,6 +3760,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             signoff: true,
             keep_netlist: false,
             windows: None,
+            abc_scripts: false,
         };
         let text = format!("{:#}", run(tmp.path(), &o).unwrap_err());
         assert!(text.contains("--signoff needs --buffering full"), "{text}");
@@ -3779,6 +3792,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             signoff: true,
             keep_netlist: false,
             windows: None,
+            abc_scripts: false,
         };
         let text = format!("{:#}", run(tmp.path(), &o).unwrap_err());
         assert!(
@@ -3877,6 +3891,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             signoff: false,
             keep_netlist: false,
             windows: None,
+            abc_scripts: false,
         };
         let text = format!("{:#}", run(tmp.path(), &o).unwrap_err());
         assert!(
@@ -3910,6 +3925,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             signoff: false,
             keep_netlist: false,
             windows: None,
+            abc_scripts: false,
         };
         let text = format!("{:#}", run(tmp.path(), &o).unwrap_err());
         assert!(text.contains("--set run.threads is refused"), "{text}");
@@ -4012,6 +4028,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             signoff: false,
             keep_netlist: false,
             windows: None,
+            abc_scripts: false,
         };
         // The default flow has exactly one `synth.map`, for area.
         let v = o.steps();
@@ -4350,6 +4367,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             signoff: false,
             keep_netlist: false,
             windows: None,
+            abc_scripts: false,
         };
         assert!(!o.steps().contains(&EQUIV_RECORD_STEP));
         o.equiv = Some(EquivRun {
@@ -4636,6 +4654,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             signoff: false,
             keep_netlist: false,
             windows: None,
+            abc_scripts: false,
         };
         let areas = BTreeMap::new();
         let env = Env {
@@ -4737,6 +4756,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             signoff: false,
             keep_netlist: false,
             windows: None,
+            abc_scripts: false,
         };
         let areas = BTreeMap::new();
         let env = Env {
@@ -4960,6 +4980,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             signoff: false,
             keep_netlist: false,
             windows: None,
+            abc_scripts: false,
         };
         let steps = o.steps();
         let at = |n: &str| steps.iter().position(|s| *s == n).unwrap();
