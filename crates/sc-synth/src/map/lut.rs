@@ -3,8 +3,8 @@
 //!
 //! This is an objective on the cut store of the mapper engine (`engine/cuts.rs`), not a cell
 //! library match: the candidates of a node are its kept cuts as the engine enumerates them, with
-//! the price of one unit for each ([`Unit`], area flow of Manohararajah et al.) in `Size` mode
-//! and the arrival ranking [`LutDepth`] (the label of a node is the least over its cuts of one
+//! the price of one unit for each (`Unit`, area flow of Manohararajah et al.) in `Size` mode
+//! and the arrival ranking `LutDepth` (the label of a node is the least over its cuts of one
 //! plus the greatest label of a leaf, the labelling of Cong and Ding 1994, here over the kept
 //! priority cuts of Mishchenko et al. 2007 and so the best over those cuts, not the `FlowMap`
 //! optimum) in `Depth` mode. The passes then follow Mishchenko, Cho, Chatterjee and Brayton
