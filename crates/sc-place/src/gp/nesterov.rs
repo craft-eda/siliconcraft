@@ -832,6 +832,39 @@ impl<'a> Solver<'a> {
         }
     }
 
+    /// Takes the two gradients of a snapshot again at the sizes, fillers and target density the
+    /// density model has now, and the overflow and smoothing with them. The first step of a
+    /// run that goes on from the snapshot is the steplength `|v - v_prev| / |g_v - g_prev|` and
+    /// its backtracking test `|v_hat - v| / |g_hat - g_v|` (ePlace15 Algorithm 2 lines 5 and
+    /// 12): both read the gradient change of two points of one density field. A snapshot taken
+    /// before [`Density::inflate`] holds gradients of the old field, so `g_hat - g_v` carries
+    /// the change of the field and the test shrinks the step to the backtracking limit.
+    ///
+    /// # Errors
+    ///
+    /// `PLC0403` for a non-finite state, and the errors of the density model.
+    pub(crate) fn refresh(
+        &mut self,
+        r: &mut Resume,
+        knobs: &GlobalKnobs,
+    ) -> Result<(), Diagnostic> {
+        let (bw, bh) = self.density.bin_size();
+        if let Some(w) = r.weights.as_deref() {
+            self.apply_weights(w);
+        }
+        r.tau = self.charge(&r.v)?;
+        r.gam = gamma_scaled(r.tau, bw.max(bh), knobs.gamma_scale);
+        self.wire(r.gam, r.weights.as_deref())?;
+        r.g_v = self.precondition(r.lambda);
+        self.check_gradient(&r.g_v, r.iters)?;
+        self.charge(&r.v_prev)?;
+        self.wire(r.gam, r.weights.as_deref())?;
+        r.g_prev = self.precondition(r.lambda);
+        self.check_gradient(&r.g_prev, r.iters)?;
+        self.put(&r.v);
+        Ok(())
+    }
+
     /// Takes the sizes of the density model after [`Density::inflate`]: the area of each
     /// variable (the preconditioner) and the bounds of the fillers, which shrank. Objects keep
     /// the bounds of their true size.
@@ -1248,5 +1281,52 @@ mod tests {
                 [8.0 / 7.0, 8.0 / 7.0]
             ]
         );
+    }
+
+    #[test]
+    fn a_refreshed_snapshot_holds_the_gradients_of_the_sizes_it_goes_on_with() {
+        let m = four();
+        let knobs = GlobalKnobs::default();
+        let mut env = Env::default();
+        let (mut s, _) = setup(&m, Init::Center, &knobs, &env).unwrap();
+        let phase = Phase {
+            stop: -1.0,
+            max_iters: 50,
+            lambda: None,
+            buffer: 0,
+            prefix: "place.global",
+            per_iter: 1,
+            iter_base: 0,
+            rows: None,
+        };
+        let (_, paused) = descend_with(
+            &mut s,
+            &phase,
+            Some(10.0),
+            None,
+            &mut None,
+            &knobs,
+            &mut env,
+        )
+        .unwrap();
+        let snap = paused.unwrap();
+        // The cells grow to twice the area and the fillers shrink to nothing.
+        s.density.inflate(&m, &[2.0, 2.0, 2.0, 2.0]);
+        s.density.set_fillers(0);
+        s.resize();
+        let mut fresh = snap.clone();
+        s.refresh(&mut fresh, &knobs).unwrap();
+        assert_ne!(
+            fresh.g_v, snap.g_v,
+            "the gradient of the old sizes is replaced"
+        );
+        assert_ne!(fresh.g_prev, snap.g_prev);
+        // The gradient at `v` is the one a fresh evaluation of the new model gives.
+        let tau = s.charge(&snap.v).unwrap();
+        s.wire(fresh.gam, None).unwrap();
+        assert_eq!(fresh.g_v, s.precondition(snap.lambda));
+        assert_eq!(fresh.tau, tau);
+        assert_eq!(fresh.lambda, snap.lambda, "the penalty factor stays");
+        assert_eq!(fresh.v, snap.v);
     }
 }

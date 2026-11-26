@@ -647,6 +647,7 @@ pub(crate) fn run(
         let mut best: Option<Best> = None;
         let mut no_gain = 0;
         let onward: Option<Resume>;
+        let mut refresh_onward = false;
         loop {
             summary.passes += 1;
             let pass = summary.passes;
@@ -756,15 +757,18 @@ pub(crate) fn run(
                     summary.spent = b.spent;
                     summary.target = b.target;
                 }
+                refresh_onward = !keep_state;
                 onward = Some(if keep_state { state } else { snap.clone() });
                 break;
             }
             s.resize();
+            let mut from = snap.clone();
+            s.refresh(&mut from, knobs)?;
             let (d, next) = go(
                 s,
                 weigher,
                 Some(k.check_overflow),
-                Some(snap.clone()),
+                Some(from),
                 &mut tally,
                 env,
             )?;
@@ -777,7 +781,10 @@ pub(crate) fn run(
                 break;
             }
         }
-        if let Some(from) = onward {
+        if let Some(mut from) = onward {
+            if refresh_onward {
+                s.refresh(&mut from, knobs)?;
+            }
             let (d, _) = go(s, weigher, None, Some(from), &mut tally, env)?;
             last = d;
         }
