@@ -81,7 +81,7 @@ use sc_equiv_aig::{Aig, Init, Lit, RailMap};
 use sc_sat::{BatSolver, Lit as SLit, Model, SatResult, SatSolver};
 
 use super::sweeplog::{
-    CONE_CAP, ExhaustedPair, NO_SCOPE, ScopeTable, SweepCall, SweepEnd, sides_label,
+    CONE_CAP, ExhaustedPair, NO_SCOPE, REGION_DEPTH, ScopeTable, SweepCall, SweepEnd, sides_label,
 };
 use super::{
     Induction, Item, Lanes, PHASE_ROW_CALLS, Parents, PhaseProgress, Rel, RoundLog, Run,
@@ -602,6 +602,12 @@ struct Sweep<'r> {
     /// gold members and of its impl members ([`class_leaf_scopes`]).
     scopes: Option<Arc<ScopeTable>>,
     leaf_scope: Vec<[u32; 2]>,
+    /// Scratch of the region column, reused by every call: the latch leaves of the cones, and
+    /// per side the leaf count per scope with the list of the scopes it touched (reset by that
+    /// list, so a call costs in proportion to its cones).
+    leaf_buf: Vec<u32>,
+    scope_count: [Vec<u32>; 2],
+    scope_touched: [Vec<u32>; 2],
     /// The nodes of the call that is made.
     ctx: CallCtx,
     /// The pairs whose call ran out of conflicts.
@@ -771,6 +777,9 @@ impl<'r> Sweep<'r> {
             mask: Vec::new(),
             scopes: None,
             leaf_scope: Vec::new(),
+            leaf_buf: Vec::new(),
+            scope_count: [Vec::new(), Vec::new()],
+            scope_touched: [Vec::new(), Vec::new()],
             ctx: CallCtx::default(),
             open: Vec::new(),
         };
@@ -1360,6 +1369,7 @@ impl<'r> Sweep<'r> {
         }
         self.logging = true;
         if let Some((table, leaf)) = scopes {
+            self.scope_count = [vec![0; table.len()], vec![0; table.len()]];
             self.scopes = Some(table);
             self.leaf_scope = leaf;
         }
@@ -1375,9 +1385,9 @@ impl<'r> Sweep<'r> {
         self.mask = mask;
     }
 
-    /// The AND nodes of the cone of `g` in `out`, at most [`CONE_CAP`]; with `acc` it folds the
-    /// scopes of the latch leaves it reads into it (gold, impl), in the same bounded walk.
-    fn cone_ands(&mut self, g: G, mut acc: Option<&mut [u32; 2]>) -> u32 {
+    /// The AND nodes of the cone of `g` in `out`, at most [`CONE_CAP`]; with `leaves` it pushes
+    /// the latch leaves it reads, in the same bounded walk.
+    fn cone_ands(&mut self, g: G, mut leaves: Option<&mut Vec<u32>>) -> u32 {
         self.walk_epoch = self.walk_epoch.wrapping_add(1);
         if self.walk.len() < self.out.nodes.len() {
             self.walk.resize(self.out.nodes.len(), 0);
@@ -1396,15 +1406,47 @@ impl<'r> Sweep<'r> {
                 }
                 stack.push(node(a));
                 stack.push(node(b));
-            } else if let (GNode::Leaf(Leaf::Latch(i)), Some(acc), Some(t)) =
-                (self.out.nodes[k], acc.as_deref_mut(), &self.scopes)
-                && let Some(s) = self.leaf_scope.get(i as usize)
+            } else if let (GNode::Leaf(Leaf::Latch(i)), Some(leaves)) =
+                (self.out.nodes[k], leaves.as_deref_mut())
             {
-                acc[0] = t.common(acc[0], s[0]);
-                acc[1] = t.common(acc[1], s[1]);
+                leaves.push(i);
             }
         }
         ands
+    }
+
+    /// The `region` column of a call from the latch leaves of its cones: each leaf once, by the
+    /// scope of its gold and of its impl members cut to [`REGION_DEPTH`]. Memory is the scratch
+    /// (sized by the scopes once); work is the leaves of the cones.
+    fn region_label(&mut self, leaves: &mut Vec<u32>) -> String {
+        let Some(t) = self.scopes.clone() else {
+            return "-".to_owned();
+        };
+        leaves.sort_unstable();
+        leaves.dedup();
+        for &i in leaves.iter() {
+            let Some(s) = self.leaf_scope.get(i as usize) else {
+                continue;
+            };
+            for (side, &sc) in s.iter().enumerate() {
+                if sc == NO_SCOPE {
+                    continue;
+                }
+                let d = t.at_depth(sc, REGION_DEPTH);
+                let c = &mut self.scope_count[side][d as usize];
+                if *c == 0 {
+                    self.scope_touched[side].push(d);
+                }
+                *c += 1;
+            }
+        }
+        let mut counts: [Vec<(u32, u32)>; 2] = [Vec::new(), Vec::new()];
+        for (side, out) in counts.iter_mut().enumerate() {
+            for d in self.scope_touched[side].drain(..) {
+                out.push((d, std::mem::take(&mut self.scope_count[side][d as usize])));
+            }
+        }
+        t.label([&counts[0], &counts[1]])
     }
 
     /// Reports a call that ended to the log sink.
@@ -1416,13 +1458,12 @@ impl<'r> Sweep<'r> {
             since,
             limit,
         } = end;
-        let mut at = [NO_SCOPE; 2];
-        let cone_own = self.cone_ands(x, Some(&mut at));
-        let cone_target = self.cone_ands(y, Some(&mut at));
-        let region = self
-            .scopes
-            .as_ref()
-            .map_or_else(|| "-".to_owned(), |t| t.label(at));
+        let mut leaves = std::mem::take(&mut self.leaf_buf);
+        leaves.clear();
+        let cone_own = self.cone_ands(x, Some(&mut leaves));
+        let cone_target = self.cone_ands(y, Some(&mut leaves));
+        let region = self.region_label(&mut leaves);
+        self.leaf_buf = leaves;
         let (k, head) = (self.ctx.node as usize, self.ctx.head as usize);
         let fanins_merged = match self.r.nodes[k] {
             GNode::And(a, b) => u8::from(self.merged[node(a)]) + u8::from(self.merged[node(b)]),
@@ -4024,7 +4065,7 @@ mod tests {
     }
 
     #[test]
-    fn the_region_of_a_call_is_the_common_scope_of_the_latches_both_cones_read() {
+    fn the_region_of_a_call_counts_the_latches_both_cones_read_per_scope_and_side() {
         // Gold latches 0 and 1 are in `top.a`, gold 2 in `top.b`, impl 3 in `top.c`.
         let names: Vec<String> = [
             "top.a.r0_reg",
@@ -4062,28 +4103,45 @@ mod tests {
                 .clone()
         };
         // The cone of the node reads latches 0, 1 and 3 and the one of its head 0, 1 and 2:
-        // the gold prefix is that of both cones (`top`), not that of the node alone (`top.a`).
-        assert_eq!(region_of(across), "gold:top|impl:top.c");
+        // four latches once each: two in `top.a`, one in `top.b` (gold), one in `top.c` (impl).
+        assert_eq!(
+            region_of(across),
+            "gold:top.a=2,top.b=1;n=3|impl:top.c=1;n=1"
+        );
         // The calls of the nodes that are equal to the leaf of latch 0 read `top.a` only, and
         // only gold latches.
-        assert!(log.calls.iter().any(|c| c.region == "gold:top.a|impl:-"));
+        assert!(
+            log.calls
+                .iter()
+                .any(|c| c.region == "gold:top.a=2;n=2|impl:-")
+        );
     }
 
     #[test]
     fn a_region_label_has_the_forms_of_its_column() {
-        let names: Vec<String> = ["a.b.c.r_reg", "a.b.d.r_reg", "a.x_reg", "y_reg", ""]
-            .map(String::from)
-            .to_vec();
+        let names: Vec<String> = [
+            "a.b.c.r_reg",
+            "a.b.d.r_reg",
+            "a.x_reg",
+            "y_reg",
+            "a.z.r_reg",
+        ]
+        .map(String::from)
+        .to_vec();
         let t = ScopeTable::new(&names);
-        let s = |i: u32| t.latch(i);
-        assert_eq!(t.label([NO_SCOPE, NO_SCOPE]), "-");
-        assert_eq!(t.label([s(0), s(0)]), "a.b.c");
-        assert_eq!(t.label([t.common(s(0), s(1)), NO_SCOPE]), "gold:a.b|impl:-");
-        assert_eq!(t.label([t.common(s(0), s(2)), t.common(s(2), s(1))]), "a");
-        // A register at the top of the design, and a latch without a name.
-        assert_eq!(t.label([s(3), s(3)]), "<top>");
-        assert_eq!(s(4), NO_SCOPE);
-        assert_eq!(t.label([t.common(s(3), s(0)), s(2)]), "gold:<top>|impl:a");
+        let d = |i: u32| t.at_depth(t.latch(i), REGION_DEPTH);
+        // Deep scopes are cut to two segments; shallow ones stay; the top is `<top>`.
+        let (ab, a, top, az) = (d(0), d(2), d(3), d(4));
+        assert_eq!(d(1), ab);
+        assert_ne!(ab, a);
+        assert_ne!(az, ab);
+        // No leaf on a side: `-`.
+        assert_eq!(t.label([&[], &[]]), "gold:-|impl:-");
+        // Counts in order, ties by name, at most three scopes, the total over all of them.
+        assert_eq!(
+            t.label([&[(ab, 5), (a, 5), (top, 2), (az, 1)], &[(top, 4)]]),
+            "gold:a=5,a.b=5,<top>=2;n=13|impl:<top>=4;n=4"
+        );
     }
 
     #[test]

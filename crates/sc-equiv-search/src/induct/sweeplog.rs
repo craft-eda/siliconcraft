@@ -64,9 +64,8 @@ pub struct SweepCall {
     pub fanins_merged: u8,
     /// The calls since the solver was made again.
     pub since_recycle: u64,
-    /// The region of the design the two cones read (see [`ScopeTable::label`]): the longest
-    /// common instance path of the register names of the latch leaves of both cones, `-` for
-    /// none.
+    /// The scopes the two cones read their registers from (see [`ScopeTable::label`]): the longest
+    /// top scopes per side with their leaf counts, `-` for a side without.
     pub region: String,
 }
 
@@ -132,7 +131,7 @@ pub const NO_SCOPE: u32 = u32::MAX;
 /// The instance paths of the register names of the latches of the search AIG, as one tree of
 /// segments: the scope of a name is its path less its last segment (the register), read with
 /// [`HierPath`] and the separator `.`. A scope is a node of the tree (0 is the top), so the
-/// common prefix of two scopes is their lowest common ancestor and a call folds a leaf in
+/// common prefix of two scopes is their lowest common ancestor and a call counts a leaf in
 /// `O(depth)`. Built once per run with the log on, in the order of the latches.
 #[derive(Default, Debug)]
 pub struct ScopeTable {
@@ -216,28 +215,56 @@ impl ScopeTable {
         rev.join(".")
     }
 
-    /// The `region` column from the common scope of the gold latches and of the impl latches
-    /// read: `-` when no latch is read, the path when the gold and impl prefixes are the same
-    /// (after the merge of the latch classes a cone usually reads both), else
-    /// `gold:<p>|impl:<p>` (`-` for a side that is not read).
+    /// The number of scopes (the size of a per-scope count array).
     #[must_use]
-    pub fn label(&self, [gold, imp]: [u32; 2]) -> String {
-        let text = |s: u32| {
-            if s == NO_SCOPE {
-                "-".to_owned()
-            } else {
-                self.render(s)
-            }
-        };
-        if gold == NO_SCOPE && imp == NO_SCOPE {
-            "-".to_owned()
-        } else if gold == imp {
-            text(gold)
-        } else {
-            format!("gold:{}|impl:{}", text(gold), text(imp))
+    pub fn len(&self) -> usize {
+        self.parent.len()
+    }
+
+    /// Whether the table has only the top scope.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.parent.len() <= 1
+    }
+
+    /// The ancestor of scope `s` at depth `d` (`s` itself when it is not deeper).
+    #[must_use]
+    pub fn at_depth(&self, mut s: u32, d: u32) -> u32 {
+        while self.depth[s as usize] > d {
+            s = self.parent[s as usize];
         }
+        s
+    }
+
+    /// The `region` column: per side the scopes (to depth [`REGION_DEPTH`]) that hold most
+    /// of the register leaves the two cones read, as `gold:<scope>=<n>,..;n=<total>|impl:..`.
+    /// `counts` is per side the `(scope, leaves)` pairs; the top [`REGION_TOP`] by count, ties
+    /// by scope name, are written and `n` is the leaves of the side (`-` for a side without).
+    #[must_use]
+    pub fn label(&self, counts: [&[(u32, u32)]; 2]) -> String {
+        let side = |name: &str, c: &[(u32, u32)]| {
+            if c.is_empty() {
+                return format!("{name}:-");
+            }
+            let total: u64 = c.iter().map(|&(_, n)| u64::from(n)).sum();
+            let mut v: Vec<(u32, String)> = c.iter().map(|&(s, n)| (n, self.render(s))).collect();
+            v.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            let top: Vec<String> = v
+                .iter()
+                .take(REGION_TOP)
+                .map(|(n, r)| format!("{r}={n}"))
+                .collect();
+            format!("{name}:{};n={total}", top.join(","))
+        };
+        format!("{}|{}", side("gold", counts[0]), side("impl", counts[1]))
     }
 }
+
+/// The depth of the scopes the `region` column counts leaves by.
+pub const REGION_DEPTH: u32 = 2;
+
+/// The scopes per side the `region` column lists.
+pub const REGION_TOP: usize = 3;
 
 /// A pair whose call ran out of conflicts: literals of the swept graph.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
