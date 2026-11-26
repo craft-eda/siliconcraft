@@ -21,6 +21,7 @@ pub mod engine;
 mod fold;
 pub mod gates;
 pub mod import;
+pub mod lut;
 pub mod multi;
 pub mod net_region;
 pub mod netlist;

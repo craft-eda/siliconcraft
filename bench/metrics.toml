@@ -16889,3 +16889,59 @@ label = "aig: levels after logic_opt"
 unit = ""
 digits = 0
 better = "none"
+
+[[metric]]
+key = "lut6.size.luts"
+stage = "synth"
+label = "lut6 size: LUT-6 count"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5.0 }
+
+[[metric]]
+key = "lut6.size.levels"
+stage = "synth"
+label = "lut6 size: LUT-6 levels"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5.0 }
+
+[[metric]]
+key = "lut6.size.seconds"
+stage = "synth"
+label = "lut6 size: time of the LUT-6 cover"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 25.0 }
+host_bound = true
+
+[[metric]]
+key = "lut6.depth.luts"
+stage = "synth"
+label = "lut6 depth: LUT-6 count"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5.0 }
+
+[[metric]]
+key = "lut6.depth.levels"
+stage = "synth"
+label = "lut6 depth: LUT-6 levels"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5.0 }
+
+[[metric]]
+key = "lut6.depth.seconds"
+stage = "synth"
+label = "lut6 depth: time of the LUT-6 cover"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 25.0 }
+host_bound = true

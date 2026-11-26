@@ -2272,7 +2272,7 @@ fn stop_step(o: &Options) -> Option<String> {
 /// The output `aig` of an EPFL row: the two-input ANDs and the levels of the AIG of the Bit IR in
 /// the checkpoint of `synth.logic_opt` (an XOR counted as three ANDs, as `bench aig-stats`
 /// counts). The circuits are one module, so per module and inlined agree.
-fn aig_output(env: &Env, work: &Path, top: &str) -> Result<serde_json::Value> {
+fn aig_output(env: &Env, work: &Path, top: &str) -> Result<(serde_json::Value, serde_json::Value)> {
     use sc_bit::{BIT, BitIr};
     let run = work.join("run-opt");
     let cp = std::fs::read_dir(run.join("checkpoints"))
@@ -2290,10 +2290,43 @@ fn aig_output(env: &Env, work: &Path, top: &str) -> Result<serde_json::Value> {
         .context("the checkpoint of the step opt has no Bit IR")?;
     let stats = crate::aig_stats::analyse(ir, top, None, scratch.path(), 1)?;
     let _ = env;
-    Ok(serde_json::json!({
-        "ands": stats.per_module.plain.ands,
-        "levels": stats.per_module.plain.levels,
-    }))
+    let lut6 = lut6_output(ir, top)?;
+    Ok((
+        serde_json::json!({
+            "ands": stats.per_module.plain.ands,
+            "levels": stats.per_module.plain.levels,
+        }),
+        lut6,
+    ))
+}
+
+/// The output `lut6` of an EPFL row: the LUT-6 cover of the Bit IR after `synth.logic_opt` in
+/// both modes (`size`: least tables; `depth`: least levels over the kept cuts, then least
+/// tables), each with the seconds it took, and checked against the Bit IR by simulation. A
+/// table that differs from its cone is an error of the row.
+fn lut6_output(ir: &sc_bit::BitIr, top: &str) -> Result<serde_json::Value> {
+    use sc_synth::map::lut::{LutMode, LutOpts, lut_check, lut_cover};
+    let m = ir
+        .modules()
+        .into_iter()
+        .find(|&m| ir.module_name(m) == top)
+        .with_context(|| format!("no module `{top}` in the Bit IR"))?;
+    let mut out = serde_json::Map::new();
+    for (name, mode) in [("size", LutMode::Size), ("depth", LutMode::Depth)] {
+        let t = std::time::Instant::now();
+        let cover = lut_cover(ir, m, mode, &LutOpts::default());
+        let secs = t.elapsed().as_secs_f64();
+        lut_check(ir, m, &cover, 16, 0x5C_E9F1).map_err(|e| anyhow::anyhow!("lut6 {name}: {e}"))?;
+        out.insert(
+            name.to_owned(),
+            serde_json::json!({
+                "luts": cover.luts.len(),
+                "levels": cover.levels,
+                "seconds": secs,
+            }),
+        );
+    }
+    Ok(serde_json::Value::Object(out))
 }
 
 /// The constraint file of the variant in the package; with an overlay of the corpus
@@ -2348,8 +2381,9 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
             let (mut steps, mut failed, mut outputs) = run_steps(env, v, &work, &sets);
             if env.o.corpus == Corpus::Epfl && failed.is_none() {
                 match aig_output(env, &work, &v.top) {
-                    Ok(o) => {
+                    Ok((o, lut6)) => {
                         outputs.insert("aig".to_owned(), o);
+                        outputs.insert("lut6".to_owned(), lut6);
                     }
                     Err(e) => {
                         let (row, fail) = failed_step("aig", Status::Error, format!("{e:#}"));
@@ -2729,6 +2763,20 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             })
             .collect();
         print!("\n{}", super::epfl::report(reference, &ours));
+        let luts: Vec<_> = sweep
+            .rows
+            .iter()
+            .map(|r| {
+                let id = r
+                    .design_id
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned();
+                (id, super::epfl::lut6_of(&r.outputs))
+            })
+            .collect();
+        print!("\n{}", super::epfl::gap_report(reference, &luts));
     }
     if let Some(dir) = out_dir {
         sweep.carry_issues(&dir);

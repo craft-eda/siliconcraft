@@ -406,6 +406,152 @@ pub(crate) fn report(reference: &Reference, rows: &[(String, Option<Ours>)]) -> 
     text
 }
 
+/// Our LUT-6 cover of one circuit in one mode.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct OurCover {
+    pub luts: u64,
+    pub levels: u64,
+    pub seconds: f64,
+}
+
+/// Our LUT-6 covers of one circuit: the least-tables mode and the least-levels mode.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct OurLut6 {
+    pub size: OurCover,
+    pub depth: OurCover,
+}
+
+/// The output `lut6` of a row of the sweep.
+pub(crate) fn lut6_of(
+    outputs: &std::collections::BTreeMap<String, serde_json::Value>,
+) -> Option<OurLut6> {
+    let one = |mode: &str| -> Option<OurCover> {
+        let v = outputs.get("lut6")?.get(mode)?;
+        Some(OurCover {
+            luts: v.get("luts")?.as_u64()?,
+            levels: v.get("levels")?.as_u64()?,
+            seconds: v.get("seconds")?.as_f64()?,
+        })
+    };
+    Some(OurLut6 {
+        size: one("size")?,
+        depth: one("depth")?,
+    })
+}
+
+/// The ratio `ours / theirs` as text, `-` without a value.
+fn ratio(ours: u64, theirs: u64) -> f64 {
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "counts of a table that fits f64"
+    )]
+    {
+        ours as f64 / theirs as f64
+    }
+}
+
+/// The gap table: per circuit our LUT-6 count and levels in size mode beside the best-size row
+/// and in depth mode beside the best-depth row, with the ratios (ours over published; below 1 is
+/// better than the published best), then the sums and the geometric means over the circuits
+/// that have a value, and the seconds of the two covers (a measurement of this run, not a
+/// result). The `orig` columns are the row of the suite for ABC `if -K 6` on the distributed
+/// circuit.
+pub(crate) fn gap_report(reference: &Reference, rows: &[(String, Option<OurLut6>)]) -> String {
+    let mut text = String::new();
+    let _ = writeln!(
+        text,
+        "{:<10} | {:>7} {:>5} {:>7} {:>5} {:>6} {:>6} | {:>7} {:>5} {:>7} {:>5} {:>6} {:>6} | {:>7} {:>5} | {:>6}",
+        "circuit",
+        "sz_lut",
+        "lev",
+        "best_sz",
+        "lev",
+        "x_lut",
+        "x_lev",
+        "dp_lut",
+        "lev",
+        "best_dp",
+        "lev",
+        "x_lut",
+        "x_lev",
+        "orig",
+        "lev",
+        "secs"
+    );
+    let mut sum = [0u64; 4];
+    let mut sum_ref = [0u64; 4];
+    let mut logs = [0f64; 4];
+    let mut count = 0u32;
+    for (id, ours) in rows {
+        let Some(row) = reference.get(id) else {
+            continue;
+        };
+        let Some(o) = ours else {
+            let _ = writeln!(text, "{id:<10} | -");
+            continue;
+        };
+        let xs = [
+            ratio(o.size.luts, row.best_size.luts),
+            ratio(o.size.levels, row.best_size.levels),
+            ratio(o.depth.luts, row.best_depth.luts),
+            ratio(o.depth.levels, row.best_depth.levels),
+        ];
+        let mine = [o.size.luts, o.size.levels, o.depth.luts, o.depth.levels];
+        let theirs = [
+            row.best_size.luts,
+            row.best_size.levels,
+            row.best_depth.luts,
+            row.best_depth.levels,
+        ];
+        for k in 0..4 {
+            sum[k] += mine[k];
+            sum_ref[k] += theirs[k];
+            logs[k] += xs[k].ln();
+        }
+        count += 1;
+        let _ = writeln!(
+            text,
+            "{id:<10} | {:>7} {:>5} {:>7} {:>5} {:>6.2} {:>6.2} | {:>7} {:>5} {:>7} {:>5} {:>6.2} {:>6.2} | {:>7} {:>5} | {:>6.1}",
+            o.size.luts,
+            o.size.levels,
+            row.best_size.luts,
+            row.best_size.levels,
+            xs[0],
+            xs[1],
+            o.depth.luts,
+            o.depth.levels,
+            row.best_depth.luts,
+            row.best_depth.levels,
+            xs[2],
+            xs[3],
+            row.original.luts,
+            row.original.levels,
+            o.size.seconds + o.depth.seconds
+        );
+    }
+    if count > 0 {
+        let g = |k: usize| (logs[k] / f64::from(count)).exp();
+        let _ = writeln!(
+            text,
+            "{:<10} | {:>7} {:>5} {:>7} {:>5} {:>6.2} {:>6.2} | {:>7} {:>5} {:>7} {:>5} {:>6.2} {:>6.2}   (sums; ratios are geometric means over {count})",
+            "total",
+            sum[0],
+            sum[1],
+            sum_ref[0],
+            sum_ref[1],
+            g(0),
+            g(1),
+            sum[2],
+            sum[3],
+            sum_ref[2],
+            sum_ref[3],
+            g(2),
+            g(3)
+        );
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -602,6 +748,58 @@ source = { repo = "R", path = "best_results/README.md", commit = "82d8cc69104192
         );
         let t = report(&r, &[("adder".to_owned(), None)]);
         assert!(t.lines().nth(1).unwrap().contains("- "));
+    }
+
+    #[test]
+    fn the_gap_table_has_the_sign_of_the_ratio_and_totals() {
+        let r = Reference::parse(ROW).unwrap();
+        let better = OurLut6 {
+            size: OurCover {
+                luts: 100,
+                levels: 126,
+                seconds: 1.0,
+            },
+            depth: OurCover {
+                luts: 400,
+                levels: 6,
+                seconds: 2.0,
+            },
+        };
+        let t = gap_report(&r, &[("adder".to_owned(), Some(better))]);
+        let cells: Vec<&str> = t.lines().nth(1).unwrap().split_whitespace().collect();
+        // Fewer LUTs than the best-size row (129): ratio below 1; more levels than the best-depth
+        // row (5): ratio above 1.
+        assert_eq!(
+            cells,
+            [
+                "adder", "|", "100", "126", "129", "126", "0.78", "1.00", "|", "400", "6", "339",
+                "5", "1.18", "1.20", "|", "254", "51", "|", "3.0"
+            ]
+        );
+        let total: Vec<&str> = t.lines().nth(2).unwrap().split_whitespace().collect();
+        assert_eq!(total[2..6], ["100", "126", "129", "126"]);
+        let none = gap_report(&r, &[("adder".to_owned(), None)]);
+        assert!(none.lines().nth(1).unwrap().ends_with("| -"));
+    }
+
+    #[test]
+    fn lut6_counts_are_read_from_the_outputs_of_a_row() {
+        let mut o = std::collections::BTreeMap::new();
+        assert_eq!(lut6_of(&o), None);
+        o.insert(
+            "lut6".to_owned(),
+            serde_json::json!({"size": {"luts": 3, "levels": 2, "seconds": 0.5}}),
+        );
+        assert_eq!(lut6_of(&o), None);
+        o.insert(
+            "lut6".to_owned(),
+            serde_json::json!({
+                "size": {"luts": 3, "levels": 2, "seconds": 0.5},
+                "depth": {"luts": 4, "levels": 1, "seconds": 0.25}
+            }),
+        );
+        let got = lut6_of(&o).unwrap();
+        assert_eq!((got.size.luts, got.depth.levels), (3, 1));
     }
 
     #[test]

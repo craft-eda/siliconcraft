@@ -3191,3 +3191,12 @@ volume = "17(4)"
 pages = "897-918"
 year = 2016
 doi = "10.1007/s11081-016-9332-3"
+
+[cong94]
+authors = ["Jason Cong", "Yuzheng Ding"]
+title = "FlowMap: an optimal technology mapping algorithm for delay optimization in lookup-table based FPGA designs"
+venue = "IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems"
+volume = "13(1)"
+pages = "1-12"
+year = 1994
+doi = "10.1109/43.273754"
