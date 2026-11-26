@@ -85,6 +85,10 @@ pub struct FanIn {
     /// The edge (0 rise, 1 fall) its output has on the path, which is the edge at the path pin
     /// of the stage's driver; `None` for the worse of the two.
     pub edge: Option<usize>,
+    /// The worst setup slack in ps through each of `sinks` (`f64::INFINITY` for none); empty when
+    /// the caller does not know them. A larger input pin of the stage's driver slows the other
+    /// sinks of this net, and the gain of a move counts what they lose.
+    pub slack_ps: Vec<f64>,
 }
 
 /// The stage behind the path sink: the cell the path enters there and leaves through its output
@@ -135,6 +139,9 @@ pub struct Side {
     pub limits: Limits,
     /// The smallest transition limit of its sinks in ps (`f64::INFINITY` for none).
     pub sink_trans_ps: f64,
+    /// The worst setup slack in ps through each of `sinks` (`f64::INFINITY` for none); empty when
+    /// the caller does not know them ([`FanIn::slack_ps`]).
+    pub slack_ps: Vec<f64>,
 }
 
 /// One stage of a path: the driver instance and its net.

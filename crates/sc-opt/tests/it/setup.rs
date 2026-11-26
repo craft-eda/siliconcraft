@@ -259,6 +259,7 @@ fn fanin(libs: &LibSet, pin: f64) -> FanIn {
         limits: Limits::NONE,
         sink_trans_ps: f64::INFINITY,
         edge: None,
+        slack_ps: Vec::new(),
     }
 }
 
@@ -702,6 +703,7 @@ fn side(libs: &LibSet, pin: f64, max_cap: f64) -> Side {
             ..Limits::NONE
         },
         sink_trans_ps: f64::INFINITY,
+        slack_ps: Vec::new(),
     }
 }
 
@@ -970,4 +972,71 @@ fn the_setup_time_of_a_flop_is_read_at_the_slew_the_net_gives() {
     // 6 ps lost in front, the setup time 3 ps less and 1 ps more for the 2 ps of slew.
     let g = candidates(&s, &f.env(), &Dirs::new()).unwrap()[0].gain_fs;
     assert_eq!(g, 10_000 - 6_000 + 3_000 - 1_000);
+}
+
+/// The path pin of `INV1` becomes the 3 fF pin of `INV2`: the buffer in front goes from 14 to 20
+/// ps, and every other sink of its net arrives 6 ps later. The path stage gains 4 ps (see
+/// `upsize_gain_includes_the_fanin_and_the_score_is_gain_per_area`).
+fn fan_slack(other: f64) -> (Fix, Stage) {
+    let f = fix(Limits::NONE, &[]);
+    let mut s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0); 3]);
+    let mut fi = fanin(&f.libs, 1.0);
+    fi.slack_ps = vec![-10.0, other];
+    s.fanin = Some(fi);
+    (f, s)
+}
+
+#[test]
+fn a_side_sink_of_the_fanin_with_room_leaves_the_gain_as_it_is() {
+    let (f, s) = fan_slack(100.0);
+    let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
+    assert_eq!(c.len(), 1);
+    assert_eq!(c[0].gain_fs, 4000);
+}
+
+#[test]
+fn a_side_sink_of_the_fanin_that_ends_below_the_path_lowers_the_gain() {
+    // The other sink has -2 ps and ends at -8 ps; the path ends at -6 ps. The worst slack goes
+    // from -10 to -8 ps: 2 ps.
+    let (f, s) = fan_slack(-2.0);
+    let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
+    assert_eq!(c.len(), 1);
+    assert_eq!(c[0].gain_fs, 2000);
+}
+
+#[test]
+fn a_resize_that_helps_its_path_but_breaks_a_side_sink_is_rejected() {
+    // The other sink has -9 ps and ends at -15 ps: the worst slack falls from -10 to -15 ps.
+    let (f, s) = fan_slack(-9.0);
+    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap(), []);
+}
+
+#[test]
+fn a_sink_of_a_side_input_net_counts_like_one_of_the_path_net() {
+    let f = fix(Limits::NONE, &[]);
+    let mut s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0); 3]);
+    let mut sd = side(&f.libs, 1.0, 100.0);
+    sd.slack_ps = vec![-10.0, -9.0];
+    s.sides = vec![sd];
+    // The stage gains 10 ps, the other sink of the side net loses 6 ps (-9 to -15 ps).
+    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap(), []);
+    s.sides[0].slack_ps = vec![-10.0, 50.0];
+    assert_eq!(
+        candidates(&s, &f.env(), &Dirs::new()).unwrap()[0].gain_fs,
+        10_000
+    );
+}
+
+#[test]
+fn a_swap_counts_the_slowdown_of_the_other_sinks_of_the_nets() {
+    let mut f = fix(Limits::NONE, &[]);
+    f.lib.pins = vec![(0, 1.0), (1, 4.0)];
+    let mut s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0)]);
+    let mut fi = fanin(&f.libs, 1.0);
+    fi.slack_ps = vec![-10.0, -3.0];
+    s.fanin = Some(fi);
+    // The path net goes from 3 to 6 fF: 14 to 23 ps, 9 ps later at its other sink.
+    let l = swap_loads(&s, &f.env(), 0, 1).unwrap().unwrap();
+    assert_eq!(l.others_now_ps, -3.0);
+    assert_eq!(l.others_after_ps, -12.0);
 }

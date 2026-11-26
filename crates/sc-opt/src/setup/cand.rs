@@ -337,6 +337,64 @@ fn next_gain(
     })
 }
 
+/// The slack of the sinks of a net in front of the resized cell, other than the pins of the
+/// resized cell itself, before and after the net's stage goes from one detail to another: the
+/// least slack now, and the least slack once each sink's arrival has changed by the cell delay
+/// plus the wire delay to it, on the worse of the two edges (the stage rule of the path sink).
+/// Both are `f64::INFINITY` for sinks without a known slack. The slew that the stage of such a
+/// sink then reads is not followed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Others {
+    now: f64,
+    after: f64,
+}
+
+impl Others {
+    const NONE: Others = Others {
+        now: f64::INFINITY,
+        after: f64::INFINITY,
+    };
+
+    fn of(slack: &[f64], skip: &[usize], old: &StageDetail, new: &StageDetail) -> Others {
+        let mut o = Others::NONE;
+        for (j, &sl) in slack.iter().enumerate() {
+            if skip.contains(&j) || !sl.is_finite() {
+                continue;
+            }
+            let mut delta = f64::NEG_INFINITY;
+            for e in 0..2 {
+                let at = |d: &StageDetail| {
+                    d.delay_ps[e] + d.sink[e].get(j).map_or(0.0, |w| w.delay_ps).max(0.0)
+                };
+                let (a, b) = (at(old), at(new));
+                if a.is_finite() && b.is_finite() {
+                    delta = delta.max(b - a);
+                }
+            }
+            if !delta.is_finite() {
+                delta = 0.0;
+            }
+            o.now = o.now.min(sl);
+            o.after = o.after.min(sl - delta);
+        }
+        o
+    }
+
+    fn join(self, other: Others) -> Others {
+        Others {
+            now: self.now.min(other.now),
+            after: self.after.min(other.after),
+        }
+    }
+}
+
+/// The gain in ps of a move that gains `gain` ps on the path of slack `path_ps`, counted by its
+/// effect on the worst slack of the path and of the other sinks of the nets in front: the least
+/// slack after minus the least slack before. It is `gain` when no other sink gets near.
+fn net_gain(path_ps: f64, gain: f64, o: Others) -> f64 {
+    (path_ps + gain).min(o.after) - path_ps.min(o.now)
+}
+
 fn claims(s: &Stage) -> Claims {
     Claims {
         inst: s.inst,
@@ -429,10 +487,11 @@ pub fn candidates(s: &Stage, env: &Env<'_>, dirs: &Dirs) -> Result<Vec<Candidate
         ) {
             continue;
         }
-        let Some((fan, mut load)) = fanin_gain(s, env, cand, &cd, fan_cur.as_ref())? else {
+        let Some((fan, mut load, fan_others)) = fanin_gain(s, env, cand, &cd, fan_cur.as_ref())?
+        else {
             continue;
         };
-        let Some(sides) = side_loads(s, env, cand, &side_cur)? else {
+        let Some((sides, side_others)) = side_loads(s, env, cand, &side_cur)? else {
             continue;
         };
         load.extend(sides);
@@ -440,6 +499,9 @@ pub fn candidates(s: &Stage, env: &Env<'_>, dirs: &Dirs) -> Result<Vec<Candidate
         let seq = flop_gain(s, env, cand)?;
         let behind = next_gain(s, env, (&now.detail, s.crit), (&new.detail, s.crit))?;
         let gain = d_cur - new.path_ps + fan + seq + behind;
+        // The other sinks of the nets in front slow down with the larger pins: the move is
+        // scored by its effect on the worst slack of the path and of those sinks.
+        let gain = net_gain(s.slack_ps, gain, fan_others.join(side_others));
         let (Some(gain_fs), Some(area)) = (
             to_fs(gain),
             area_fp(cd.area_um2 - cur.area_um2, env.site_um2),
@@ -529,6 +591,10 @@ pub struct SwapLoads {
     pub gain_a_ps: f64,
     /// The same for the net of pin `b`.
     pub gain_b_ps: f64,
+    /// The least slack in ps of the other sinks of the two nets now (`f64::INFINITY` for none).
+    pub others_now_ps: f64,
+    /// The same once the stage in front of each net carries the capacitance of the other pin.
+    pub others_after_ps: f64,
 }
 
 /// What a swap of the input pins `a` (the path pin of the stage) and `b` of its driver puts on the
@@ -550,6 +616,8 @@ pub fn swap_loads(
         loads: Vec::with_capacity(2),
         gain_a_ps: 0.0,
         gain_b_ps: 0.0,
+        others_now_ps: f64::INFINITY,
+        others_after_ps: f64::INFINITY,
     };
     if let Some(f) = &s.fanin {
         let Some(pb) = env.cells.pin_data(s, NetRef::Path, s.cell, b) else {
@@ -577,6 +645,9 @@ pub fn swap_loads(
             return Ok(None);
         }
         out.gain_a_ps = old.path_ps - new.path_ps;
+        let o = Others::of(&f.slack_ps, &[f.pin], &old.detail, &new.detail);
+        out.others_now_ps = out.others_now_ps.min(o.now);
+        out.others_after_ps = out.others_after_ps.min(o.after);
         out.loads.push(load);
     }
     if let Some((i, sd)) = s
@@ -615,6 +686,10 @@ pub fn swap_loads(
             return Ok(None);
         }
         out.gain_b_ps = old.path_ps - new.path_ps;
+        let skip: Vec<usize> = sd.pins.iter().map(|p| p.0).collect();
+        let o = Others::of(&sd.slack_ps, &skip, &old.detail, &new.detail);
+        out.others_now_ps = out.others_now_ps.min(o.now);
+        out.others_after_ps = out.others_after_ps.min(o.after);
         out.loads.push(load);
     }
     Ok(Some(out))
@@ -699,14 +774,14 @@ fn dnet_gain(s: &Stage, env: &Env<'_>, cand: LibCellId) -> Result<DnetGain, Diag
 }
 
 /// The estimate of the stage in front of each side input now; `None` when one cannot be judged.
-fn sides_now(s: &Stage, env: &Env<'_>) -> Result<Option<Vec<StageEst>>, Diagnostic> {
+fn sides_now(s: &Stage, env: &Env<'_>) -> Result<Option<Vec<Probe>>, Diagnostic> {
     let mut out = Vec::with_capacity(s.sides.len());
     for sd in &s.sides {
         let drv = (sd.cell, sd.out_pin, sd.driver, sd.port);
         let Some(p) = probe_net(env, drv, sd.at, &sd.sinks, 0, None)? else {
             return Ok(None);
         };
-        out.push(p.est);
+        out.push(p);
     }
     Ok(Some(out))
 }
@@ -743,8 +818,9 @@ fn side_loads(
     s: &Stage,
     env: &Env<'_>,
     cand: LibCellId,
-    cur: &[StageEst],
-) -> Result<Option<Vec<FanLoad>>, Diagnostic> {
+    cur: &[Probe],
+) -> Result<Option<(Vec<FanLoad>, Others)>, Diagnostic> {
+    let mut others = Others::NONE;
     let mut out = Vec::with_capacity(s.sides.len());
     for (i, (sd, now)) in s.sides.iter().zip(cur).enumerate() {
         let mut sinks = sd.sinks.clone();
@@ -752,21 +828,24 @@ fn side_loads(
             return Ok(None);
         };
         let drv = (sd.cell, sd.out_pin, sd.driver, sd.port);
-        let Some(est) = probe_net(env, drv, sd.at, &sinks, 0, None)?.map(|p| p.est) else {
+        let Some(new) = probe_net(env, drv, sd.at, &sinks, 0, None)? else {
             return Ok(None);
         };
+        let est = new.est;
         let at = |e: StageEst| Shares::of(&sd.limits, e, sd.sink_trans_ps, env.limit_share);
         let load = FanLoad {
             driver: sd.driver,
-            before: at(*now),
+            before: at(now.est),
             after: at(est),
         };
         if !load.accepts(est) || est.worst_slew_ps > pin_trans * env.limit_share {
             return Ok(None);
         }
+        let skip: Vec<usize> = sd.pins.iter().map(|p| p.0).collect();
+        others = others.join(Others::of(&sd.slack_ps, &skip, &now.detail, &new.detail));
         out.push(load);
     }
-    Ok(Some(out))
+    Ok(Some((out, others)))
 }
 
 /// The gain on the fan-in stage when the driver becomes `cand` with the data `cd` for the path
@@ -780,9 +859,9 @@ fn fanin_gain(
     cand: LibCellId,
     cd: &CellData,
     old: Option<&Probe>,
-) -> Result<Option<(f64, Vec<FanLoad>)>, Diagnostic> {
+) -> Result<Option<(f64, Vec<FanLoad>, Others)>, Diagnostic> {
     let (Some(f), Some(old)) = (&s.fanin, old) else {
-        return Ok(Some((0.0, Vec::new())));
+        return Ok(Some((0.0, Vec::new(), Others::NONE)));
     };
     let mut fs = f.sinks.clone();
     if let Some(p) = fs.get_mut(f.pin) {
@@ -809,7 +888,10 @@ fn fanin_gain(
     {
         return Ok(None);
     }
-    Ok(Some((old.path_ps - fe.path_ps, vec![load])))
+    let mut skip = vec![f.pin];
+    skip.extend(f.ties.iter().map(|t| t.0));
+    let others = Others::of(&f.slack_ps, &skip, &old.detail, &fe.detail);
+    Ok(Some((old.path_ps - fe.path_ps, vec![load], others)))
 }
 
 /// Whether every moved sink of a split still ends no worse than the path. A moved sink is reached

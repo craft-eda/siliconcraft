@@ -439,6 +439,7 @@ impl Reader<'_> {
                 })
                 .collect::<Option<_>>()?;
             let (port, cell, out_pin, lim) = self.driver_of(f, &ns, &nl)?;
+            let slack_ps = self.sink_slacks(&ns.sink_vertex);
             out.push(Side {
                 port,
                 cell,
@@ -449,10 +450,23 @@ impl Reader<'_> {
                 pins: mine,
                 limits: lim,
                 sink_trans_ps: sink_trans(&nl),
+                slack_ps,
             });
             generic.push(nl.generic);
         }
         Some((out, generic))
+    }
+
+    /// The worst late slack through each of the sink vertices (`f64::INFINITY` for none).
+    fn sink_slacks(&self, vertices: &[u32]) -> Vec<f64> {
+        vertices
+            .iter()
+            .map(|&v| {
+                self.tr
+                    .slack(VertexId(v), El::Late)
+                    .map_or(f64::INFINITY, |s| s[0].min(s[1]))
+            })
+            .collect()
     }
 
     /// The driver of net `f` as a stage in front of an input pin: its input port, its cell and
@@ -548,6 +562,7 @@ impl Reader<'_> {
         let Some(ties) = ties else {
             return (None, None);
         };
+        let slack_ps = self.sink_slacks(&fns.sink_vertex);
         (
             Some(FanIn {
                 port,
@@ -561,6 +576,7 @@ impl Reader<'_> {
                 limits: lim,
                 sink_trans_ps: sink_trans(&fnl),
                 edge,
+                slack_ps,
             }),
             Some(fnl.generic),
         )

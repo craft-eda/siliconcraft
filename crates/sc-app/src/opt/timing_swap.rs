@@ -105,7 +105,8 @@ pub(super) fn best_swap(
         // the arc of `a`; the gain is the one of the path, as for a resize or a split.
         let path = pa.slack_ps + da - db2 + sl.gain_a_ps;
         let other = o.slack_ps + db - da2 + sl.gain_b_ps;
-        let gain = path.min(other) - pa.slack_ps;
+        // The other sinks of the two input nets slow down with the trade of the pin loads.
+        let gain = path.min(other).min(sl.others_after_ps) - pa.slack_ps.min(sl.others_now_ps);
         if gain > 0.0 && best.as_ref().is_none_or(|b| gain > b.0) {
             best = Some((gain, o, sl.loads));
         }

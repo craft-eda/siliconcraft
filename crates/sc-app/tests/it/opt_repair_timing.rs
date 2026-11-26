@@ -656,17 +656,17 @@ fn an_endpoint_without_gain_for_patience_passes_gets_its_best_state_back() {
         .collect();
     assert_eq!(
         state,
-        [(true, false), (true, false), (true, false), (false, true)],
+        [(true, false), (true, false), (false, true), (false, true)],
         "{out}"
     );
-    // The last pass did not gain: the figures after it are worse than after the third.
+    // The later passes did not gain: the total after the last is worse than after the second.
     assert!(
-        f(&rounds[3]["after"]["setup_wns_ps"]) < f(&rounds[2]["after"]["setup_wns_ps"]),
+        f(&rounds[3]["after"]["setup_tns_ps"]) < f(&rounds[1]["after"]["setup_tns_ps"]),
         "{out}"
     );
-    assert_eq!(out["end"], rounds[2]["after"], "{out}");
-    assert_eq!(out["kept_rounds"], 3, "{out}");
-    assert_eq!(out["undone_rounds"], 1, "{out}");
+    assert_eq!(out["end"], rounds[1]["after"], "{out}");
+    assert_eq!(out["kept_rounds"], 2, "{out}");
+    assert_eq!(out["undone_rounds"], 2, "{out}");
     let given_up = cs.iter().filter(|c| *c == "OPT0115").count();
     assert_eq!(given_up, 1, "{cs:?}");
     // The default patience reaches the same design by the restore at the end of the phase.
