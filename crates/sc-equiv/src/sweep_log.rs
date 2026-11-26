@@ -1,4 +1,5 @@
-//! The files of the log of the sweep calls (`equiv.sweep_log`): `sweep-calls.tsv`, one row per
+//! The files of the log of the sweep calls (`equiv.sweep_log`): `latches.tsv` (the register
+//! name of each latch leaf of the dumps), `sweep-calls.tsv`, one row per
 //! solver call of the sweeps of the induction (streamed through a buffer of 64 KiB), and one
 //! dump `sweep-<loop>-<round>[-reset].bin` per sweep with the swept graph and the pairs whose
 //! call ran out of conflicts (`sc_equiv_search::induct::write_dump`). A run overwrites these
@@ -51,6 +52,23 @@ impl SweepLog {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             slot.get_or_insert_with(|| fail(name, &e));
         }
+    }
+
+    /// Writes `latches.tsv`: per latch of the search AIG (the `latch<k>` leaves of the dumps)
+    /// its side (`gold`, `impl`, or `-`) and register name with the bit (`-` for none).
+    pub(crate) fn write_latches(&self, sides: &[u8], names: &[String]) {
+        let mut out = String::from("latch\tside\tname\n");
+        for (k, (s, n)) in sides.iter().zip(names).enumerate() {
+            let side = match s {
+                1 => "gold",
+                2 => "impl",
+                _ => "-",
+            };
+            let name = if n.is_empty() { "-" } else { n.as_str() };
+            out.push_str(&format!("{k}\t{side}\t{name}\n"));
+        }
+        let r = std::fs::write(self.dir.join("latches.tsv"), out);
+        self.note("latches.tsv", r);
     }
 
     /// Handles one event of the sweep, on the thread of the loop.

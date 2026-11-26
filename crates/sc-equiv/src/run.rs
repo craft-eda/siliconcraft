@@ -2286,6 +2286,7 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
                     };
                 }
             }
+            l.write_latches(&sides, &names);
             progress.with_sweep_log(sides, &names, |e| l.event(e))
         }
         None => progress,

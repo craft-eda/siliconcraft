@@ -1725,6 +1725,34 @@ fn the_sweep_log_is_written_and_changes_no_result() {
     assert_eq!(dumps, phases.len());
 }
 
+/// `latches.tsv` of the sweep log names each latch of the search AIG: a gold and an impl row per
+/// register bit of the pipeline, with the register name and its bit.
+#[test]
+fn the_sweep_log_names_the_latches() {
+    let d = tempfile::tempdir().unwrap();
+    let mut job = clocked(d.path(), "net_pipe", PIPE);
+    let log = d.path().join("log");
+    job.sweep_log = Some(log.clone());
+    let r = run_netlist(&job, &runner(d.path(), "accept"), &meter());
+    assert!(r.diagnostics.iter().all(|x| x.code().as_str() != "EQV0031"));
+    let t = std::fs::read_to_string(log.join("latches.tsv")).unwrap();
+    let mut lines = t.lines();
+    assert_eq!(lines.next(), Some("latch\tside\tname"));
+    let rows: Vec<Vec<&str>> = lines.map(|l| l.split('\t').collect()).collect();
+    assert!(rows.iter().all(|r| r.len() == 3), "{t}");
+    for (i, r) in rows.iter().enumerate() {
+        assert_eq!(r[0], i.to_string(), "{t}");
+    }
+    // The impl side has the flops `res_q_reg[0]` and `op_q_reg[1]` of the netlist.
+    for want in ["res_q_reg[0]", "op_q_reg[1]"] {
+        assert!(
+            rows.iter().any(|r| r[1] == "impl" && r[2].ends_with(want)),
+            "{want}: {t}"
+        );
+    }
+    assert!(rows.iter().filter(|r| r[1] == "gold").count() >= 4, "{t}");
+}
+
 /// A sweep log that cannot be written is the warning `EQV0031`, not the error `EQV0013` of a
 /// file of the run directory, and the run has the same verdict and the same rows.
 #[test]
