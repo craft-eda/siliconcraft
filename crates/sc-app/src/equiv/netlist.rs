@@ -237,6 +237,7 @@ fn run_with(ctx: &mut Ctx, p: &NetlistParams, host: &dyn Host) -> Result<Checked
         record: p.record.as_ref().map(Into::into),
         constants: set.constants.clone(),
         ignored_outputs: set.ignored_outputs.clone(),
+        sweep_log: set.sweep_log.clone(),
     };
     check(ctx, p, &job, runner.as_ref())
 }

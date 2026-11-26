@@ -65,6 +65,7 @@ fn job(dir: &Path, case: &str, steps: u32, checker: Checker) -> NetlistJob {
         record: None,
         constants: vec![],
         ignored_outputs: vec![],
+        sweep_log: None,
     }
 }
 

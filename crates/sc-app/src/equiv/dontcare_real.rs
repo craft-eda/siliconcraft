@@ -203,6 +203,7 @@ fn check(gold: &Synth, net: &Synth, rules: Rules, checker: Checker, out: &Path) 
         record: None,
         constants: vec![],
         ignored_outputs: vec![],
+        sweep_log: None,
     };
     std::fs::create_dir_all(out.join("run")).unwrap();
     let runner = ProcessRunner::from_env(Job::default())

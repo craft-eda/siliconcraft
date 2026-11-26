@@ -251,6 +251,7 @@ fn run_with(ctx: &mut Ctx, p: &FrontendParams, host: &dyn Host) -> Result<Checke
         gold_mul: set.gold_mul,
         constants: set.constants.clone(),
         ignored_outputs: set.ignored_outputs.clone(),
+        sweep_log: set.sweep_log.clone(),
     };
     check(ctx, p, &job, runner.as_ref())
 }

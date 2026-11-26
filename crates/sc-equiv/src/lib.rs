@@ -18,6 +18,7 @@ pub mod ric3;
 mod roots;
 pub mod run;
 pub mod runner;
+mod sweep_log;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod verdict;

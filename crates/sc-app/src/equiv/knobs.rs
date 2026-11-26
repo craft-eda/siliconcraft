@@ -97,6 +97,14 @@ sc_api::knobs! {
         /// that both sides have is never left out: naming one is `EQV0359`. The default is the
         /// empty list.
         ignore_outputs: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
+        /// The folder (the first entry) for the log of the solver calls of the sweep of the induction, a diagnostic
+        /// that changes no result. The run writes `sweep-calls.tsv` there (one row per call:
+        /// loop, round, node, head, kind, outcome, conflicts, solver variables, cone sizes,
+        /// sides, merged fanins, calls since the solver was made again) and, for each sweep,
+        /// a dump `sweep-<loop>-<round>[-reset].bin` of the swept graph and the pairs whose
+        /// call ran out of conflicts, for `cargo xtask sweep-probe`. The default is the empty list: no
+        /// log, and the sweep does none of its work.
+        sweep_log: Vec<String> = Vec::<String>::new(), any, proposed, experimental, non_semantic;
     }
 }
 
@@ -131,6 +139,8 @@ pub struct Settings {
     pub constants: Vec<(String, bool)>,
     /// The outputs of the implementation left out, in the order given.
     pub ignored_outputs: Vec<String>,
+    /// The folder of the log of the sweep calls, if given.
+    pub sweep_log: Option<std::path::PathBuf>,
 }
 
 /// Reads the knobs `equiv.*` and checks them.
@@ -199,6 +209,7 @@ pub fn settings(values: &KnobValues) -> Result<Settings, Diagnostic> {
             .map(|(port, v)| (port.clone(), v == "1"))
             .collect(),
         ignored_outputs: k.ignore_outputs.clone(),
+        sweep_log: k.sweep_log.first().map(std::path::PathBuf::from),
     })
 }
 

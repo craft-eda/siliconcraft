@@ -253,6 +253,7 @@ fn run_case_checked(
         gold_mul: sc_equiv::model::blast::mul::MulArch::default(),
         constants: vec![],
         ignored_outputs: vec![],
+        sweep_log: None,
     };
     let r = run_frontend(
         &job,
@@ -485,6 +486,7 @@ fn x_load_job(dir: &Path, stored: u8) -> sc_equiv::run::FrontendJob {
         gold_mul: sc_equiv::model::blast::mul::MulArch::default(),
         constants: vec![],
         ignored_outputs: vec![],
+        sweep_log: None,
     }
 }
 

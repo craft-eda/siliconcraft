@@ -177,6 +177,9 @@ pub struct FrontendJob {
     /// The outputs of the implementation left out (`equiv.ignore_outputs`, see
     /// `MiterSpec::ignored_outputs`).
     pub ignored_outputs: Vec<String>,
+    /// The folder of the log of the sweep calls (`equiv.sweep_log`), if any: a diagnostic that
+    /// changes no result (see `sweep_log`).
+    pub sweep_log: Option<PathBuf>,
 }
 
 /// The phases of a run, in the order they begin. A run opens `read` first and then, as far as
@@ -350,6 +353,9 @@ pub struct NetlistJob {
     /// The outputs of the implementation left out (`equiv.ignore_outputs`, see
     /// `MiterSpec::ignored_outputs`).
     pub ignored_outputs: Vec<String>,
+    /// The folder of the log of the sweep calls (`equiv.sweep_log`), if any: a diagnostic that
+    /// changes no result (see `sweep_log`).
+    pub sweep_log: Option<PathBuf>,
 }
 
 /// The implementation input of a run.
@@ -386,6 +392,7 @@ struct Params<'a> {
     record: Option<&'a Path>,
     constants: &'a [(String, bool)],
     ignored_outputs: &'a [String],
+    sweep_log: Option<&'a Path>,
 }
 
 impl<'a> Params<'a> {
@@ -414,6 +421,7 @@ impl<'a> Params<'a> {
             record: None,
             constants: &j.constants,
             ignored_outputs: &j.ignored_outputs,
+            sweep_log: j.sweep_log.as_deref(),
         }
     }
 
@@ -442,6 +450,7 @@ impl<'a> Params<'a> {
             record: j.record.as_deref(),
             constants: &j.constants,
             ignored_outputs: &j.ignored_outputs,
+            sweep_log: j.sweep_log.as_deref(),
         }
     }
 }
@@ -1008,7 +1017,7 @@ fn row_line(row: &Row) -> String {
         ),
         Row::Drop(_) => String::new(),
         Row::Phase(p) => format!(
-            "{{\"row\":\"phase\",\"loop\":{},\"round\":{},\"reset\":{},\"kind\":\"{}\",\"group\":{},\"groups\":{},\"group_vars\":{},\"hyps\":{},\"calls\":{},\"sat\":{},\"exhausted\":{},\"unsat\":{},\"solver_vars_max\":{},\"drops\":{},\"retries\":{},\"refines\":{},\"merges\":{},\"ands\":{},\"swept\":{},\"ms\":{},\"slowest_call_us\":{}}}\n",
+            "{{\"row\":\"phase\",\"loop\":{},\"round\":{},\"reset\":{},\"kind\":\"{}\",\"group\":{},\"groups\":{},\"group_vars\":{},\"hyps\":{},\"calls\":{},\"sat\":{},\"exhausted\":{},\"unsat\":{},\"solver_vars_max\":{},\"conflicts_unsat\":{},\"conflicts_sat\":{},\"conflicts_exhausted\":{},\"kept_unsat\":{},\"kept_sat\":{},\"drops\":{},\"retries\":{},\"refines\":{},\"merges\":{},\"ands\":{},\"swept\":{},\"ms\":{},\"slowest_call_us\":{}}}\n",
             p.loop_no,
             p.round,
             p.reset,
@@ -1022,6 +1031,11 @@ fn row_line(row: &Row) -> String {
             p.exhausted,
             p.unsat,
             p.solver_vars_max,
+            p.conflicts_unsat,
+            p.conflicts_sat,
+            p.conflicts_exhausted,
+            p.kept_unsat,
+            p.kept_sat,
             p.drops,
             p.retries,
             p.refines,
@@ -2227,6 +2241,14 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
     // The first drop of each candidate, for the fate column of `facts.tsv`.
     let fates: std::sync::Mutex<std::collections::BTreeMap<Candidate, crate::facts::Drop>> =
         std::sync::Mutex::default();
+    let sweep_log = match cx.p.sweep_log.map(crate::sweep_log::SweepLog::open) {
+        Some(Ok(l)) => Some(l),
+        Some(Err(d)) => {
+            st.diags.push(d);
+            None
+        }
+        None => None,
+    };
     let progress = Progress::new(|r| {
         append_row(&rounds_path, r);
         match r {
@@ -2248,6 +2270,22 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
             Row::Phase(_) => {}
         }
     });
+    // The side of each latch of the search AIG, for the rows of the sweep log.
+    let progress = match &sweep_log {
+        Some(l) => {
+            let mut sides = vec![0u8; red.aig.latches().len()];
+            for (id, side, _) in red.names.iter() {
+                if let Some(s) = sides.get_mut(id.index()) {
+                    *s = match side {
+                        Side::Gold => 1,
+                        Side::Impl => 2,
+                    };
+                }
+            }
+            progress.with_sweep_log(sides, |e| l.event(e))
+        }
+        None => progress,
+    };
     let staged = induct_covered_on(
         &sim,
         &red.aig,
@@ -2260,6 +2298,10 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
         &cover,
         Some(&progress),
     );
+    drop(progress);
+    if let Some(d) = sweep_log.and_then(crate::sweep_log::SweepLog::finish) {
+        st.diags.push(d);
+    }
     let stop = staged.stop;
     let mut loops: Vec<(String, &Induction)> = Vec::new();
     match &staged.paired {

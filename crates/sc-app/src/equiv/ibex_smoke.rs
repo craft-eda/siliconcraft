@@ -123,6 +123,7 @@ fn ibex_small_smoke() {
         record: None,
         constants: vec![],
         ignored_outputs: vec![],
+        sweep_log: None,
     };
     let runner: Box<dyn Runner> = match ProcessRunner::from_env(Job::default()) {
         Ok(r) => Box::new(r),

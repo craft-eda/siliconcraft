@@ -1501,6 +1501,11 @@ fn check_phase_rows(all: &[serde_json::Value], text: &str) {
             "exhausted",
             "unsat",
             "solver_vars_max",
+            "conflicts_unsat",
+            "conflicts_sat",
+            "conflicts_exhausted",
+            "kept_unsat",
+            "kept_sat",
             "drops",
             "retries",
             "refines",
@@ -1619,6 +1624,94 @@ fn the_rounds_of_the_loops_are_written_one_line_each() {
         .find(|(n, _)| n == "rounds-paired")
         .map_or_else(|| count_of(&r, "rounds"), |c| c.1);
     assert_eq!(total, counted, "{text}");
+}
+
+/// The rows of `rounds.jsonl` without the two times, which are measurements.
+fn counters(text: &str) -> Vec<serde_json::Value> {
+    text.lines()
+        .map(|l| {
+            let mut v: serde_json::Value = serde_json::from_str(l).unwrap();
+            let o = v.as_object_mut().unwrap();
+            o.remove("ms");
+            o.remove("slowest_call_us");
+            v
+        })
+        .collect()
+}
+
+/// `equiv.sweep_log`: the run writes one row per sweep call and a dump per sweep, the rows
+/// sum to the counts of the sweep rows of `rounds.jsonl`, the dumps parse, and the run without
+/// the log has the same rows of `rounds.jsonl` and the same verdict.
+#[test]
+fn the_sweep_log_is_written_and_changes_no_result() {
+    use sc_equiv::search::induct::{parse_dump, probe};
+    let plain = tempfile::tempdir().unwrap();
+    let rn = runner(plain.path(), "accept");
+    let base = run_netlist(
+        &netlist_job(plain.path(), "net_adders", ADDERS),
+        &rn,
+        &meter(),
+    );
+    let d = tempfile::tempdir().unwrap();
+    let rn = runner(d.path(), "accept");
+    let mut job = netlist_job(d.path(), "net_adders", ADDERS);
+    let log = d.path().join("log");
+    job.sweep_log = Some(log.clone());
+    let r = run_netlist(&job, &rn, &meter());
+    assert_eq!(r.verdict.status(), base.verdict.status());
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Equivalent,
+        "{:?}",
+        r.diagnostics
+    );
+    assert!(r.diagnostics.iter().all(|x| x.code().as_str() != "EQV0013"));
+    let a = std::fs::read_to_string(plain.path().join("equiv/rounds.jsonl")).unwrap();
+    let b = std::fs::read_to_string(d.path().join("equiv/rounds.jsonl")).unwrap();
+    assert_eq!(counters(&a), counters(&b));
+    assert!(!plain.path().join("log").exists());
+    // The rows: the header, then one row per sweep call, as many as the sweep rows count.
+    let calls = std::fs::read_to_string(log.join("sweep-calls.tsv")).unwrap();
+    let mut lines = calls.lines();
+    let header = lines.next().unwrap();
+    assert!(
+        header.starts_with("loop\tround\treset\tnode\thead\tkind\toutcome"),
+        "{header}"
+    );
+    let rows: Vec<Vec<&str>> = lines.map(|l| l.split('\t').collect()).collect();
+    let phases: Vec<serde_json::Value> = b
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .filter(|r: &serde_json::Value| r["row"] == "phase" && r["kind"] == "sweep")
+        .collect();
+    let sum = |k: &str| phases.iter().map(|p| p[k].as_u64().unwrap()).sum::<u64>();
+    assert!(sum("calls") > 0, "{b}");
+    assert_eq!(rows.len() as u64, sum("calls"));
+    for (outcome, key) in [
+        ("unsat", "unsat"),
+        ("sat", "sat"),
+        ("exhausted", "exhausted"),
+    ] {
+        let n = rows.iter().filter(|r| r[6] == outcome).count() as u64;
+        assert_eq!(n, sum(key), "{outcome}");
+        let c: u64 = rows
+            .iter()
+            .filter(|r| r[6] == outcome)
+            .map(|r| r[7].parse::<u64>().unwrap())
+            .sum();
+        assert_eq!(c, sum(&format!("conflicts_{outcome}")), "{outcome}");
+    }
+    // One dump per sweep, each readable and probed at two limits.
+    let mut dumps = 0;
+    for e in std::fs::read_dir(&log).unwrap() {
+        let p = e.unwrap().path();
+        if p.extension().is_some_and(|x| x == "bin") {
+            let dump = parse_dump(&std::fs::read(&p).unwrap()).unwrap();
+            assert_eq!(probe(&dump, &[1, 1000]).len(), dump.pairs.len() * 2);
+            dumps += 1;
+        }
+    }
+    assert_eq!(dumps, phases.len());
 }
 
 /// The lines of `drops.tsv` that drop a "never x" claim (a candidate of an x rail).

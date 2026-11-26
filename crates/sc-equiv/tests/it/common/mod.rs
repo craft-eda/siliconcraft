@@ -137,6 +137,7 @@ pub fn job(dir: &Path, gold: &str, text: &str) -> FrontendJob {
         gold_mul: sc_equiv::model::blast::mul::MulArch::default(),
         constants: vec![],
         ignored_outputs: vec![],
+        sweep_log: None,
     }
 }
 
@@ -249,6 +250,7 @@ pub fn netlist_job(dir: &Path, gold: &str, text: &str) -> sc_equiv::run::Netlist
         record: None,
         constants: f.constants.clone(),
         ignored_outputs: f.ignored_outputs.clone(),
+        sweep_log: None,
     }
 }
 
