@@ -278,10 +278,12 @@ impl ResourceModel {
     /// Panics on a summed model or a layer beyond the model.
     #[must_use]
     pub fn use_of(&self, d: &dyn DemandView, layer: usize, tile: Tile) -> f64 {
-        let cap = match (&self.cap, d.basis()) {
-            (Capacity::Layered { tile: t, .. }, Basis::Tile) => t,
-            (Capacity::Layered { .. }, Basis::Edge) => self.edge().expect("layered"),
-            (Capacity::Summed(..), _) => panic!("a summed model has no layers"),
+        let Capacity::Layered { tile: t, edge: e } = &self.cap else {
+            panic!("a summed model has no layers");
+        };
+        let cap = match d.basis() {
+            Basis::Tile => t,
+            Basis::Edge => e.get_or_init(|| Arc::new(t.edges())),
         };
         let num = i128::from(d.get(layer, tile)) << TRACK_FRAC_BITS;
         let len = cap.length(layer, tile);

@@ -222,8 +222,8 @@ fn a_demand_on_edges_is_divided_by_the_edge_capacity_and_a_demand_of_tiles_by_th
             frac: 0,
             basis,
         };
-        for l in 0..2 {
-            let dem: Vec<u32> = layers[l].iter().map(|&v| v as u32).collect();
+        for (l, values) in layers.iter().enumerate() {
+            let dem: Vec<u32> = values.iter().map(|&v| v as u32).collect();
             assert_eq!(
                 m.layer_use(&d, l),
                 layer_use(over, l, &dem),
