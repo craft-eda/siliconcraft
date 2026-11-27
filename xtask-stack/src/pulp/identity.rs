@@ -308,16 +308,21 @@ fn checkpoint_digests(
 }
 
 /// The digest of the checkpoint of `step` in its run folder `dir` (`run-<step>`): the manifest
-/// without the tool version, or the alias file of a query step as bytes. `scratch` is a folder
-/// for the copy that the checkpoint reader opens.
+/// without the tool version with the paths of `folders` normalised, or the alias file of a query
+/// step as bytes. `scratch` is a folder for the copy that the checkpoint reader opens.
 ///
 /// # Errors
 /// A checkpoint or alias that is missing or cannot be read.
-pub(crate) fn checkpoint_digest_of(dir: &Path, step: &str, scratch: &Path) -> Result<String> {
+pub(crate) fn checkpoint_digest_of(
+    dir: &Path,
+    step: &str,
+    scratch: &Path,
+    folders: &Folders,
+) -> Result<String> {
     let ckpt = dir.join("checkpoints");
     let sckpt = ckpt.join(format!("{step}.sckpt"));
     if sckpt.is_file() {
-        return Ok(checkpoint_digests(&sckpt, scratch)?.0);
+        return Ok(checkpoint_digests(&sckpt, scratch, folders)?.0);
     }
     let alias = ckpt.join(format!("{step}.alias"));
     let bytes = std::fs::read(&alias)

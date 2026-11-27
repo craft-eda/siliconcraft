@@ -53,17 +53,21 @@ pub(crate) fn keyed(
 /// # Errors
 /// A folder that exists and cannot be read.
 pub(crate) fn read_steps(
+    root: &Path,
     run_dir: &Path,
     steps: &[String],
     scratch: &Path,
 ) -> Result<Vec<StepView>> {
+    // Each run is normalised against its own folder, so two runs of one point in different
+    // folders give the same digest for the same content.
+    let folders = super::identity::Folders::of(run_dir, root);
     let mut out = Vec::new();
     for s in steps {
         let dir = run_dir.join(format!("run-{s}"));
         if !dir.is_dir() {
             continue;
         }
-        let checkpoint = super::identity::checkpoint_digest_of(&dir, s, scratch)?;
+        let checkpoint = super::identity::checkpoint_digest_of(&dir, s, scratch, &folders)?;
         let rows = crate::place::ispd::metrics(&dir)?;
         out.push(StepView {
             step: s.clone(),
@@ -342,8 +346,9 @@ mod tests {
             dir.path().join(name).join("run-check")
         };
         let (a, b, c) = (make("a", b"one"), make("b", b"one"), make("c", b"two"));
+        let folders = super::super::identity::Folders::of(dir.path(), dir.path());
         let digest = |d: &Path| {
-            super::super::identity::checkpoint_digest_of(d, "check", dir.path()).unwrap()
+            super::super::identity::checkpoint_digest_of(d, "check", dir.path(), &folders).unwrap()
         };
         assert_eq!(digest(&a), digest(&b));
         assert_ne!(digest(&a), digest(&c));
@@ -351,7 +356,8 @@ mod tests {
             super::super::identity::checkpoint_digest_of(
                 &dir.path().join("none"),
                 "check",
-                dir.path()
+                dir.path(),
+                &folders
             )
             .is_err()
         );

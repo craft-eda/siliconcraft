@@ -1323,8 +1323,8 @@ fn explain_text(
             .last()
             .map(|r| r.steps.iter().map(|s| s.step.clone()).collect())
             .unwrap_or_default();
-        let va = explain::read_steps(&root.join(&a.log_dir), &steps, &scratch)?;
-        let vb = explain::read_steps(&root.join(&b.log_dir), &steps, &scratch)?;
+        let va = explain::read_steps(root, &root.join(&a.log_dir), &steps, &scratch)?;
+        let vb = explain::read_steps(root, &root.join(&b.log_dir), &steps, &scratch)?;
         let d = explain::first_difference(&steps, &va, &vb);
         let both = steps
             .iter()
