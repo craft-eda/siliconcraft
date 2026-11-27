@@ -1002,11 +1002,29 @@ fn side_sdc(copies: usize, period: u32, z_delay: u32) -> String {
         let x = if k == 0 { String::new() } else { k.to_string() };
         write!(
             s,
-            "set_input_delay 0 -clock clk [get_ports {{a{x} b{x} d{x}* w{x}*}}]\nset_output_delay 0 -clock clk [get_ports {{y{x} s{x} c{x}}}]\nset_output_delay {z_delay} -clock clk [get_ports z{x}]\nset_load 2 [get_ports {{y{x} s{x} c{x} z{x}}}]\n"
+            "set_input_delay 0 -clock clk [get_ports {{a{x} b{x} d{x}* w{x}*}}]\nset_output_delay 0 -clock clk [get_ports {{y{x} s{x} c{x}}}]\nset_output_delay {z_delay} -clock clk [get_ports z{x}]\nset_load 2 [get_ports {{y{x} s{x} c{x} z{x}}}]\nset_load 40 [get_ports c{x}]\n"
         )
         .unwrap();
     }
     s
+}
+
+/// The period that makes the carry path of the area map of `split_side_design` miss by 70 ps:
+/// its delay, read from a run at a loose clock, less the margin (see `split_critical_period` in
+/// `synth_map.rs`). The side path `z` has no output delay, so it keeps slack at that period.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a period of a few hundred ps, checked above the margin"
+)]
+fn split_period() -> u32 {
+    const LOOSE: u32 = 350;
+    let reg = registry();
+    let mut c = sdc_ctx(&reg, split_side_design(1), &side_sdc(1, LOOSE, 0));
+    call(&reg, &mut c).unwrap();
+    let delay = f64::from(LOOSE) - m1_wns(&c);
+    assert!(delay > 70.0, "the path delay {delay} ps");
+    (delay - 70.0).round() as u32
 }
 
 fn num(v: &Value) -> f64 {
@@ -1020,22 +1038,27 @@ fn ha_count(c: &Ctx) -> usize {
         .count()
 }
 
-/// The delay remap splits the half adder (the carry path is critical and the split is faster)
-/// and its sizing and cover leave the half adder's outputs with slack (the worst slack is the
-/// side path `z`). The area remap, with groups, two-output seeds and the regions of cells that
-/// read the same nets joined, puts a half adder back: less area, still met.
+/// The carry path misses and the delay remap recovers it by covering the logic behind the
+/// half adder again, which leaves slack. The area remap, with groups, two-output seeds and the
+/// regions of cells that read the same nets joined, takes area back and keeps the half adder:
+/// less area, still met.
 #[test]
-fn the_area_remap_puts_back_a_half_adder_the_delay_remap_split_where_there_is_slack() {
+fn the_area_remap_takes_area_back_where_the_delay_remap_left_slack() {
     let reg = registry();
-    let mut c = sdc_ctx(&reg, split_side_design(1), &side_sdc(1, 500, 250));
+    let mut c = sdc_ctx(&reg, split_side_design(1), &side_sdc(1, split_period(), 0));
     call(&reg, &mut c).unwrap();
     knob(&mut c, "opt.remap_timing.enabled", KnobValue::Bool(true));
     assert_eq!(ha_count(&c), 1, "the area map made a half adder");
     let out = remap(&mut c);
+    assert!(
+        wns(&out["start"]["wns_ps"]) < 0.0,
+        "the carry path misses: {out}"
+    );
     let round = &out["rounds"][0];
+    assert!(round["replaced"].as_u64().unwrap() >= 1, "{out}");
     assert_eq!(
-        round["multi_output_replaced"], 1,
-        "the round split it: {out}"
+        round["multi_output_replaced"], 0,
+        "the half adder stays: {out}"
     );
     assert!(
         wns(&round["after"]["wns_ps"]) > 0.0,
@@ -1056,13 +1079,13 @@ fn the_area_remap_puts_back_a_half_adder_the_delay_remap_split_where_there_is_sl
     assert!((num(&out["end"]["area_um2"]) - area_of(&c)).abs() < 1e-6);
 }
 
-/// Two independent split half adders, so two regions. The cover of one is made to look larger
-/// than its cells (the test hook of the scoped map): that region is left as it is and counted,
-/// the other is spliced and gets its half adder back.
+/// Two independent half adders on missed carry paths, so two regions. The cover of one is made
+/// to look larger than its cells (the test hook of the scoped map): that region is left as it is
+/// and counted, the other is spliced and takes its area back.
 #[test]
 fn a_region_whose_cover_is_larger_is_left_while_a_smaller_one_is_spliced() {
     let reg = registry();
-    let mut c = sdc_ctx(&reg, split_side_design(2), &side_sdc(2, 500, 250));
+    let mut c = sdc_ctx(&reg, split_side_design(2), &side_sdc(2, split_period(), 0));
     call(&reg, &mut c).unwrap();
     knob(&mut c, "opt.remap_timing.enabled", KnobValue::Bool(true));
     assert_eq!(ha_count(&c), 2);
@@ -1077,7 +1100,7 @@ fn a_region_whose_cover_is_larger_is_left_while_a_smaller_one_is_spliced() {
     assert_eq!(
         ha_count(&c),
         1,
-        "one half adder is back, the other stays split: {out}"
+        "one region is spliced, the other is left: {out}"
     );
     assert!(num(&area["area_delta_um2"]) < 0.0, "{out}");
 }
