@@ -623,6 +623,7 @@ impl<'a, O: Objective> State<'a, O> {
             imp: vec![[Imp::None; 2]; n_nodes],
             refs: vec![[0; 2]; n_nodes],
             grefs: vec![0; st.groups.len()],
+            arr: vec![[0; 2]; n_nodes],
             ties: 0,
         };
         (st, g)
@@ -836,6 +837,7 @@ impl<'a, O: Objective> State<'a, O> {
             led.imp[n][p] = imp;
             self.ok[n][p] = self.obj.is_some(&value);
         }
+        self.refresh_arr(led, n);
     }
 
     /// The area-flow pass. A node's value reads only the values of the leaves of its candidates,
@@ -1253,6 +1255,8 @@ impl<O: Objective> State<'_, O> {
             }
             let cur = l.imp(n, p);
             let mut best = (self.release(l, n, p, cur), cur);
+            // The arrival and width of the best, found when a tie asks for them.
+            let mut best_key = None;
             for opt in self.options(l, n, p) {
                 if opt == cur {
                     continue;
@@ -1260,16 +1264,106 @@ impl<O: Objective> State<'_, O> {
                 let a = self.trial(l, n, p, opt);
                 if a < best.0 - self.obj.tie() {
                     best = (a, opt);
+                    best_key = None;
+                } else if a <= best.0 + self.obj.tie() && Self::by_tie(opt) {
+                    // The same area: the one that arrives earlier, then the one that reads
+                    // fewer signals. The earlier candidate stays on a full tie.
+                    let key = self.key(l, n, p, opt);
+                    let held = *best_key.get_or_insert_with(|| self.key(l, n, p, best.1));
+                    if key < held {
+                        best = (a.min(best.0), opt);
+                        best_key = Some(key);
+                    }
                 }
             }
             l.put_imp(n, p, best.1);
             self.acquire(l, n, p, best.1);
+            let arr = self.arrival(l, n, p, best.1);
+            l.put_arr(n, p, arr);
         }
         if let Some(gi) = decide {
             self.decide(l, gi, None);
         }
         if self.group_at[n] == NO_GROUP {
             self.swap(l, n, None);
+        }
+        self.refresh_arr(l, n);
+    }
+
+    /// Whether a tie may take `imp`: a cell, a wire or a group. An inverter is taken only by a
+    /// saving. The phases of a node are then never an inverter on a wire (the complement of a wire
+    /// is a wire, which a free inverter ties with), the state the writers cannot follow.
+    fn by_tie(imp: Imp) -> bool {
+        matches!(imp, Imp::Cand(_) | Imp::Group(_))
+    }
+
+    /// The tie key of implementing phase `p` of node `n` by `imp`: its arrival, then the number
+    /// of signals it reads. Of two implementations of equal area the smaller key is kept. ABC
+    /// orders cuts of equal area by their number of leaves (`If_CutCompareArea` in `ifCut.c` of
+    /// YosysHQ/abc at 6c5104934c; its older form `If_ManSortCompare_old` adds the delay last);
+    /// the arrival stands first here because the EPFL covers are better that way (the page
+    /// `technology-mapping`, section LUT cover).
+    fn key(&self, l: &mut impl Ledger, n: usize, p: usize, imp: Imp) -> (u32, usize) {
+        (self.arrival(l, n, p, imp), self.width(n, p, imp))
+    }
+
+    /// The number of signals that `imp` reads.
+    fn width(&self, n: usize, p: usize, imp: Imp) -> usize {
+        match imp {
+            Imp::Group(g) => usize::from(self.groups[g as usize].len),
+            _ => usize::from(self.children(n, p, imp).len),
+        }
+    }
+
+    /// The arrival of phase `p` of node `n` implemented by `imp`, from the arrivals of what it
+    /// reads: a cell is one level after its latest input, a wire has the arrival of its input,
+    /// an inverter that costs something is one level and a free one (the complement of a table)
+    /// none.
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "l is the ledger, n a node, p a phase, i a candidate and c its decode"
+    )]
+    fn arrival(&self, l: &mut impl Ledger, n: usize, p: usize, imp: Imp) -> u32 {
+        let mut latest = 0;
+        match imp {
+            Imp::None | Imp::Source => return 0,
+            Imp::Inv => {
+                let other = l.arr(n, 1 - p);
+                return other.saturating_add(u32::from(self.inv_price(n, p) > 0.0));
+            }
+            Imp::Group(g) => {
+                let info = &self.groups[g as usize];
+                for lit in &info.ins[..usize::from(info.len)] {
+                    latest =
+                        latest.max(l.arr(self.loc(lit.node().raw()), usize::from(lit.is_compl())));
+                }
+            }
+            Imp::Cand(i) => {
+                let c = self.cand(n, i as usize);
+                match c.kind {
+                    Kind::Alias { leaf, flip } => {
+                        return l.arr(self.loc(leaf), p ^ usize::from(flip));
+                    }
+                    Kind::Gate { .. } => {
+                        for lit in c.inputs() {
+                            latest = latest.max(
+                                l.arr(self.loc(lit.node().raw()), usize::from(lit.is_compl())),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        latest.saturating_add(1)
+    }
+
+    /// Sets the arrival of both phases of node `n` from their implementations, the phase that
+    /// is not an inverter first.
+    fn refresh_arr(&self, l: &mut impl Ledger, n: usize) {
+        for p in Self::phase_order(l, n) {
+            let imp = l.imp(n, p);
+            let a = self.arrival(l, n, p, imp);
+            l.put_arr(n, p, a);
         }
     }
 
@@ -1322,6 +1416,14 @@ impl<O: Objective> State<'_, O> {
                     let a = self.trial(led, n, p, opt);
                     if a < best.0 - self.obj.tie() {
                         best = (a, opt);
+                    } else if a <= best.0 + self.obj.tie() && best.1 != opt && Self::by_tie(opt) {
+                        // The same area: the one that arrives earlier, then the one that
+                        // reads fewer signals.
+                        let held = self.mark_of(m, n, p, best.1);
+                        let wider = self.width(n, p, opt) < self.width(n, p, best.1);
+                        if mark < held || (mark == held && wider) {
+                            best = (a.min(best.0), opt);
+                        }
                     }
                 }
                 led.imp[n][p] = best.1;

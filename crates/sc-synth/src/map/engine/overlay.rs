@@ -8,12 +8,12 @@
 //! - for each count it touched: the value at the start and the lowest slack of its
 //!   comparisons (`v - k` for a comparison `v <= k`, the value after the step for `dec`, the
 //!   value before for `inc`);
-//! - for each implementation it touched: the value at the start (every write is preceded by a
-//!   read of the entry, and a first touch is recorded as a read in any case);
-//! - the net change of each count, the final value of each implementation that changed, and the
-//!   ties found.
+//! - for each implementation and each arrival it touched: the value at the start (every write is
+//!   preceded by a read of the entry, and a first touch is recorded as a read in any case);
+//! - the net change of each count, the final value of each implementation and arrival that
+//!   changed, and the ties found.
 //!
-//! All four lists are sorted by entry inside the task that made them. The hash tables are never
+//! All six lists are sorted by entry inside the task that made them. The hash tables are never
 //! iterated: the entries are kept in the order of their first touch and sorted at the end, so
 //! nothing depends on the layout of a table.
 
@@ -42,20 +42,22 @@ pub(super) struct CRead {
 pub(super) struct Eval {
     pub(super) creads: Vec<CRead>,
     pub(super) ireads: Vec<(u32, Imp)>,
+    pub(super) areads: Vec<(u32, u32)>,
     pub(super) cwrites: Vec<(u32, i32)>,
     pub(super) iwrites: Vec<(u32, Imp)>,
+    pub(super) awrites: Vec<(u32, u32)>,
     pub(super) ties: u64,
 }
 
 impl Eval {
     /// The number of entries read.
     pub(super) fn reads(&self) -> usize {
-        self.creads.len() + self.ireads.len()
+        self.creads.len() + self.ireads.len() + self.areads.len()
     }
 
     /// Whether the evaluation changes anything in the ledger (ties aside).
     pub(super) fn changed(&self) -> bool {
-        !self.cwrites.is_empty() || !self.iwrites.is_empty()
+        !self.cwrites.is_empty() || !self.iwrites.is_empty() || !self.awrites.is_empty()
     }
 }
 
@@ -72,7 +74,7 @@ const SLOTS: usize = 256;
 /// A table that grew beyond this many slots (or records) is cut back when it is cleared, so one
 /// huge evaluation does not make every later one clear and probe a big table, and a thread keeps
 /// at most `KEEP_SLOTS` slots of 12 bytes and `KEEP_SLOTS` records of at most 20 bytes for each
-/// of the two tables (about 1.1 MiB in all).
+/// of the three tables (about 1.6 MiB in all).
 const KEEP_SLOTS: usize = 1 << 14;
 
 impl<T> Map<T> {
@@ -153,10 +155,16 @@ struct IEnt {
     cur: Imp,
 }
 
+struct AEnt {
+    start: u32,
+    cur: u32,
+}
+
 /// The tables of one evaluation, kept by the thread between evaluations.
 struct Scratch {
     counts: Map<CEnt>,
     imps: Map<IEnt>,
+    arrs: Map<AEnt>,
 }
 
 thread_local! {
@@ -182,6 +190,7 @@ impl<'a> Overlay<'a> {
             .unwrap_or_else(|| Scratch {
                 counts: Map::new(),
                 imps: Map::new(),
+                arrs: Map::new(),
             });
         Overlay {
             base,
@@ -212,12 +221,21 @@ impl<'a> Overlay<'a> {
                 e.iwrites.push((*key, i.cur));
             }
         }
+        for (key, a) in &self.scratch.arrs.ents {
+            e.areads.push((*key, a.start));
+            if a.cur != a.start {
+                e.awrites.push((*key, a.cur));
+            }
+        }
+        e.areads.sort_unstable_by_key(|r| r.0);
+        e.awrites.sort_unstable_by_key(|r| r.0);
         e.creads.sort_unstable_by_key(|r| r.key);
         e.ireads.sort_unstable_by_key(|r| r.0);
         e.cwrites.sort_unstable_by_key(|r| r.0);
         e.iwrites.sort_unstable_by_key(|r| r.0);
         self.scratch.counts.clear();
         self.scratch.imps.clear();
+        self.scratch.arrs.clear();
         POOL.with(|p| *p.borrow_mut() = Some(self.scratch));
         e
     }
@@ -240,6 +258,15 @@ impl<'a> Overlay<'a> {
             IEnt { start: v, cur: v }
         });
         &mut self.scratch.imps.ents[i].1
+    }
+
+    fn arr_ent(&mut self, key: u32) -> &mut AEnt {
+        let base = self.base;
+        let i = self.scratch.arrs.index(key, || {
+            let v = base.arr_key(key);
+            AEnt { start: v, cur: v }
+        });
+        &mut self.scratch.arrs.ents[i].1
     }
 
     fn gkey(&self, g: usize) -> u32 {
@@ -301,6 +328,16 @@ impl Ledger for Overlay<'_> {
         self.imp_ent(k).cur = v;
     }
 
+    fn arr(&mut self, n: usize, p: usize) -> u32 {
+        let k = ckey(n, p);
+        self.arr_ent(k).cur
+    }
+
+    fn put_arr(&mut self, n: usize, p: usize, v: u32) {
+        let k = ckey(n, p);
+        self.arr_ent(k).cur = v;
+    }
+
     fn tie(&mut self) {
         self.ties += 1;
     }
@@ -324,6 +361,11 @@ impl Global {
         self.imp[(key >> 1) as usize][(key & 1) as usize]
     }
 
+    /// The arrival of the entry `key` (`2 * n + p`).
+    pub(super) fn arr_key(&self, key: u32) -> u32 {
+        self.arr[(key >> 1) as usize][(key & 1) as usize]
+    }
+
     /// Applies the writes of `e`: integer adds on the counts, stores on the implementations, and
     /// its ties.
     pub(super) fn apply(&mut self, e: &Eval) {
@@ -339,6 +381,9 @@ impl Global {
         }
         for &(key, v) in &e.iwrites {
             self.imp[(key >> 1) as usize][(key & 1) as usize] = v;
+        }
+        for &(key, v) in &e.awrites {
+            self.arr[(key >> 1) as usize][(key & 1) as usize] = v;
         }
         self.ties += e.ties;
     }

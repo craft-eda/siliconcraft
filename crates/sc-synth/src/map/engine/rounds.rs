@@ -13,8 +13,8 @@
 //!   started, global commits plus earlier writes of the window) is 0, or when every comparison
 //!   that was made on it was false by a margin (`slack > 0`) that the shift does not use up
 //!   (`slack + d > 0`);
-//! - an implementation read is valid when the value at the node's turn (the last earlier write
-//!   of the window, else the global value) is the value that was read.
+//! - an implementation or arrival read is valid when the value at the node's turn (the last
+//!   earlier write of the window, else the global value) is the value that was read.
 //!
 //! Counts enter an evaluation only through comparisons (the `Ledger` has no getter), so an
 //! evaluation whose reads are all valid took the same decisions and prices as the serial pass
@@ -41,14 +41,15 @@
 //! which holds at most `prefix_cost` nodes (every cost is at least 1; a window holds one node at
 //! least). An evaluation holds 12 bytes for each count or implementation read and 8 or 12 for each
 //! write, at most the walk of one node (its cone), which the serial pass makes as well; the
-//! storage of a committed evaluation is freed at once. Each thread keeps two overlay tables for
+//! storage of a committed evaluation is freed at once. Each thread keeps three overlay tables for
 //! the life of the thread: a record is at most 20 bytes and the slots 12 bytes with at least
 //! two slots for each record, so about 40 to 70 bytes for each entry touched while the evaluation
 //! runs; a table cut back after an evaluation to at most `2^14` slots and `2^14` records
-//! (about 0.6 MiB), so at most about 1.1 MiB a thread stays allocated. The check keeps two
-//! small vectors a thread (the shifts and the implementations of the reads of one node). The
+//! (about 0.5 MiB), so at most about 1.6 MiB a thread stays allocated. The check keeps three
+//! small vectors a thread (the shifts, the implementations and the arrivals of the reads of one
+//! node). The
 //! bound is `prefix_cost * W * 24 + threads * W * 70` bytes while a round runs, with `W` the
-//! largest walk, plus those 1.1 MiB a thread.
+//! largest walk, plus those 1.6 MiB a thread.
 
 #![allow(
     clippy::cast_possible_truncation,
@@ -299,7 +300,8 @@ fn first_failure(led: &Global, evals: &[Eval], changed: &[usize], head: usize) -
 thread_local! {
     /// The shifts of the count reads and the implementations at the turn of the node that a
     /// thread checks, kept between checks. Cut back when one check made them large.
-    static CHECK: RefCell<(Vec<i64>, Vec<Imp>)> = const { RefCell::new((Vec::new(), Vec::new())) };
+    static CHECK: RefCell<(Vec<i64>, Vec<Imp>, Vec<u32>)> =
+        const { RefCell::new((Vec::new(), Vec::new(), Vec::new())) };
 }
 
 /// The capacity above which the scratch of a check is cut back.
@@ -309,7 +311,7 @@ const KEEP_CHECK: usize = 1 << 12;
 /// evaluations at the positions `earlier` (ascending, all before `head + i`) applied.
 fn valid(led: &Global, evals: &[Eval], head: usize, earlier: &[usize], i: usize) -> bool {
     CHECK.with(|c| {
-        let (d, cur) = &mut *c.borrow_mut();
+        let (d, cur, arr) = &mut *c.borrow_mut();
         let e = &evals[i];
         // The shift of each count read and the value of each implementation read at the turn:
         // the global state now, then the writes of the earlier nodes.
@@ -321,6 +323,8 @@ fn valid(led: &Global, evals: &[Eval], head: usize, earlier: &[usize], i: usize)
         );
         cur.clear();
         cur.extend(e.ireads.iter().map(|&(k, _)| led.imp_key(k)));
+        arr.clear();
+        arr.extend(e.areads.iter().map(|&(k, _)| led.arr_key(k)));
         for &j in earlier {
             let w = &evals[j - head];
             // Probe the shorter list into the longer one; both orders find the same pairs.
@@ -350,18 +354,35 @@ fn valid(led: &Global, evals: &[Eval], head: usize, earlier: &[usize], i: usize)
                     }
                 }
             }
+            if w.awrites.len() <= e.areads.len() {
+                for &(key, val) in &w.awrites {
+                    if let Ok(k) = e.areads.binary_search_by_key(&key, |r| r.0) {
+                        arr[k] = val;
+                    }
+                }
+            } else {
+                for (k, r) in e.areads.iter().enumerate() {
+                    if let Ok(x) = w.awrites.binary_search_by_key(&r.0, |c| c.0) {
+                        arr[k] = w.awrites[x].1;
+                    }
+                }
+            }
         }
         let ok = e
             .creads
             .iter()
             .zip(d.iter())
             .all(|(r, &d)| d == 0 || (r.slack > 0 && i64::from(r.slack) + d > 0))
-            && e.ireads.iter().zip(cur.iter()).all(|(r, c)| r.1 == *c);
+            && e.ireads.iter().zip(cur.iter()).all(|(r, c)| r.1 == *c)
+            && e.areads.iter().zip(arr.iter()).all(|(r, c)| r.1 == *c);
         if d.capacity() > KEEP_CHECK {
             *d = Vec::new();
         }
         if cur.capacity() > KEEP_CHECK {
             *cur = Vec::new();
+        }
+        if arr.capacity() > KEEP_CHECK {
+            *arr = Vec::new();
         }
         ok
     })
@@ -382,6 +403,9 @@ mod tests {
         /// The flag is whether the implementation is this one.
         Is(usize, usize, Imp),
         Put(usize, usize, Imp),
+        /// The flag is whether the arrival is this one.
+        ArrIs(usize, usize, u32),
+        PutArr(usize, usize, u32),
         Tie,
         If(Vec<Op>),
         IfNot(Vec<Op>),
@@ -400,6 +424,8 @@ mod tests {
                 GDec(g) => *flag = l.group_dec(*g),
                 Is(n, p, v) => *flag = l.imp(*n, *p) == *v,
                 Put(n, p, v) => l.put_imp(*n, *p, *v),
+                ArrIs(n, p, v) => *flag = l.arr(*n, *p) == *v,
+                PutArr(n, p, v) => l.put_arr(*n, *p, *v),
                 Tie => l.tie(),
                 If(b) => {
                     if *flag {
@@ -430,6 +456,7 @@ mod tests {
             imp: vec![[Imp::None; 2]; refs.len()],
             refs: refs.to_vec(),
             grefs: grefs.to_vec(),
+            arr: vec![[0; 2]; refs.len()],
             ties: 0,
         }
     }
@@ -601,6 +628,36 @@ mod tests {
     }
 
     #[test]
+    fn an_arrival_read_is_invalid_after_an_earlier_node_changed_it() {
+        // Node 1 reads the arrival that node 0 changes; it puts a mark on the way it saw it.
+        // In one window node 1 is evaluated against the old value and must be evaluated again.
+        let s = Scripts(vec![
+            vec![PutArr(0, 0, 2)],
+            vec![
+                ArrIs(0, 0, 2),
+                If(vec![Put(1, 0, A)]),
+                IfNot(vec![Put(1, 0, B)]),
+            ],
+        ]);
+        let start = state(&[[0, 0], [0, 0]], &[]);
+        let want = serial(&start, &s);
+        assert_eq!(want.imp[1][0], A);
+        let [_, _, all] = check(&start, &s);
+        assert_eq!(all.reevaluations, 1, "{all:?}");
+    }
+
+    #[test]
+    fn a_node_that_writes_the_arrival_it_has_changes_nothing() {
+        let s = Scripts(vec![
+            vec![PutArr(0, 0, 0)],
+            vec![ArrIs(0, 0, 0), If(vec![Put(1, 0, A)])],
+        ]);
+        let start = state(&[[0, 0], [0, 0]], &[]);
+        let [_, _, all] = check(&start, &s);
+        assert_eq!((all.reevaluations, all.changed), (0, 1), "{all:?}");
+    }
+
+    #[test]
     fn the_prefix_of_one_node_commits_every_node_in_its_own_round() {
         let s = Scripts((0..6).map(|n| vec![Inc(n, 0)]).collect());
         let start = state(&[[0, 0]; 6], &[]);
@@ -647,7 +704,7 @@ mod tests {
                 let mut ops = Vec::new();
                 for _ in 0..=rnd(5) {
                     let (n, p) = (rnd(entries), rnd(2));
-                    let leaf = match rnd(6) {
+                    let leaf = match rnd(7) {
                         0 => Inc(n, p),
                         1 if near_zero => {
                             // A step down only after a step up on the same entry, so the count
@@ -664,12 +721,13 @@ mod tests {
                             GDec(g)
                         }
                         4 => GDec(rnd(2)),
+                        6 => ArrIs(n, p, rnd(3) as u32),
                         _ => Is(n, p, imps[rnd(imps.len())]),
                     };
                     ops.push(leaf);
                     if rnd(2) == 0 {
                         let put = Put(rnd(entries), rnd(2), imps[rnd(imps.len())]);
-                        let body = vec![put, Tie];
+                        let body = vec![put, PutArr(rnd(entries), rnd(2), rnd(3) as u32), Tie];
                         ops.push(if rnd(2) == 0 { If(body) } else { IfNot(body) });
                     }
                 }

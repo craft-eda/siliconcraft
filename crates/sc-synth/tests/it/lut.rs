@@ -120,7 +120,7 @@ fn go(
     need: &BTreeSet<u32>,
     done: &mut BTreeMap<u32, usize>,
     outs: &[NodeId],
-    best: &mut (usize, u32),
+    best: &mut BTreeMap<usize, u32>,
 ) {
     let Some(&next) = need.iter().find(|r| !done.contains_key(r)) else {
         let mut lv = BTreeMap::new();
@@ -133,8 +133,8 @@ fn go(
             .iter()
             .filter(|(n, j)| support(&cuts.mappable(NodeId::new(**n))[**j]).len() >= 2)
             .count();
-        best.0 = best.0.min(tables);
-        best.1 = best.1.min(d);
+        let at = best.entry(tables).or_insert(u32::MAX);
+        *at = (*at).min(d);
         return;
     };
     let n = NodeId::new(next);
@@ -151,18 +151,27 @@ fn go(
     }
 }
 
-/// The least table count and the least level count over every choice of a cut for each needed
-/// node, from all the cuts of at most `k` leaves.
-fn brute(ir: &BitIr, m: BModuleId, k: u8, outs: &[NodeId]) -> (usize, u32) {
+/// The least level count for each table count over every choice of a cut for each needed node,
+/// from all the cuts of at most `k` leaves.
+fn brute_front(ir: &BitIr, m: BModuleId, k: u8, outs: &[NodeId]) -> BTreeMap<usize, u32> {
     let cuts = enumerate(ir, m, k, 4096);
     let need: BTreeSet<u32> = outs
         .iter()
         .filter(|o| is_logic(ir, **o))
         .map(|o| o.raw())
         .collect();
-    let mut best = (usize::MAX, u32::MAX);
+    let mut best = BTreeMap::new();
     go(ir, &cuts, &need, &mut BTreeMap::new(), outs, &mut best);
     best
+}
+
+/// The least table count and the least level count over every choice of a cut for each needed
+/// node, from all the cuts of at most `k` leaves.
+fn brute(ir: &BitIr, m: BModuleId, k: u8, outs: &[NodeId]) -> (usize, u32) {
+    let front = brute_front(ir, m, k, outs);
+    let tables = front.keys().next().copied().unwrap_or(usize::MAX);
+    let levels = front.values().min().copied().unwrap_or(u32::MAX);
+    (tables, levels)
 }
 
 fn outs_of(ir: &BitIr, m: BModuleId, outs: usize) -> Vec<NodeId> {
@@ -401,5 +410,27 @@ fn a_cover_with_wires_of_both_phases_is_simulated_equal() {
                     .unwrap_or_else(|e| panic!("seed {seed} {mode:?} k {k}: {e}"));
             }
         }
+    }
+}
+
+/// Of the covers with the least table count, size mode takes one with the least levels when the
+/// tables tie: equal exact area is decided by the arrival of the cut's leaves. These seeds are
+/// ones where the rule that keeps the current cut on a tie ends with more levels at the same
+/// table count (a search over 600 seeds found 17 of them, and one with the rule of the arrival).
+#[test]
+fn size_mode_breaks_a_tie_of_tables_by_the_arrival() {
+    for seed in [89u64, 114, 149, 179, 194, 257, 269, 328] {
+        let (gates, outs) = (8 + (seed % 7) as usize, 1 + (seed % 2) as usize);
+        let (ir, m) = random(seed, 6, gates, outs);
+        let o = outs_of(&ir, m, outs);
+        let front = brute_front(&ir, m, K, &o);
+        let (&tables, &levels) = front.iter().next().unwrap();
+        let size = determinism_check(|| lut_cover(&ir, m, LutMode::Size, &small_opts()).unwrap());
+        lut_check(&ir, m, &size, 4, seed).unwrap();
+        assert_eq!(size.luts.len(), tables, "seed {seed}: tables");
+        assert_eq!(
+            size.levels, levels,
+            "seed {seed}: levels at the least tables"
+        );
     }
 }

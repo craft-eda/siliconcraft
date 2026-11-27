@@ -1201,11 +1201,14 @@ fn a_decoded_mux4_costs_less_than_a_mux4() {
     assert_eq!(cells, ["a222oi_1", "nand2_1", "nand2_1"]);
     assert_eq!(area, best);
     // The balanced tree of pairs has no node that holds three terms, and the cover has no
-    // choice of another association (the AIG is the one it gets): a221o_1 over an a22o_1,
-    // 18.77 um2, 1.25 um2 above the best known. Still far below the mux4 cell.
+    // choice of another association (the AIG is the one it gets): two covers cost 18.77 um2,
+    // 1.25 um2 above the best known, an a221o_1 over an a22o_1 and a nand2_1 over two a22oi_1.
+    // Both have two levels, so the tie goes to the one that reads fewer signals at the root,
+    // the nand2_1. Still far below the mux4 cell.
     let (cells, area) = cells_of_decoded(true);
-    assert_eq!(cells, ["a221o_1", "a22o_1"]);
+    assert_eq!(cells, ["a22oi_1", "a22oi_1", "nand2_1"]);
     assert_eq!(area, area_of("a221o_1") + area_of("a22o_1"));
+    assert_eq!(area, 2 * area_of("a22oi_1") + area_of("nand2_1"));
     assert!(area > best && area < area_of("mux4_2"));
 }
 

@@ -1302,3 +1302,98 @@ fn the_default_path_gives_one_cover_at_every_thread_count() {
     }
     assert!(groups_seen > 0, "no multi-output group in the fixtures");
 }
+
+// ---- the tie of equal cost -------------------------------------------------------------------
+
+/// The cover of `ir` for `outputs` with one unit per cell and two exact passes, in `mode`.
+fn unit_cover(ir: &BitIr, m: BModuleId, outputs: &[Lit], mode: ExactMode) -> CoverResult {
+    let cuts = priced_cuts(ir, m);
+    let input = CoverInput {
+        ir,
+        module: m,
+        cuts: &cuts,
+        lib: lib(),
+        demands: outputs,
+        groups: &[],
+        exact: 2,
+        flop_qn: &[],
+        timed: None,
+        live: None,
+        chunk_cost: TASK_COST,
+    };
+    cover_with(&input, &PerCell, mode).unwrap()
+}
+
+/// The levels of cells of a cover: the longest chain of gates (a source is level 0).
+fn levels(cover: &crate::map::cover::Cover) -> u32 {
+    use std::collections::BTreeMap;
+    fn depth(
+        cover: &crate::map::cover::Cover,
+        at: &BTreeMap<u32, usize>,
+        memo: &mut BTreeMap<u32, u32>,
+        l: Lit,
+    ) -> u32 {
+        let Some(&i) = at.get(&l.raw()) else {
+            return 0;
+        };
+        if let Some(&d) = memo.get(&l.raw()) {
+            return d;
+        }
+        let d = 1 + cover.gates[i]
+            .inputs
+            .iter()
+            .map(|x| depth(cover, at, memo, *x))
+            .max()
+            .unwrap_or(0);
+        memo.insert(l.raw(), d);
+        d
+    }
+    let at: BTreeMap<u32, usize> = cover
+        .gates
+        .iter()
+        .enumerate()
+        .map(|(i, g)| (g.root.raw(), i))
+        .collect();
+    let mut memo = BTreeMap::new();
+    cover
+        .gates
+        .iter()
+        .map(|g| depth(cover, &at, &mut memo, g.root))
+        .max()
+        .unwrap_or(0)
+}
+
+/// With one unit per cell, a tie of equal cost is decided by the arrival: on these circuits the
+/// covers have no more cells than before and fewer levels (the last column of each case is the
+/// number of levels when the current choice stays on a tie). The cover is the same serially and in
+/// rounds at 1, 2 and 8 threads.
+#[test]
+fn a_tie_of_equal_cost_takes_the_shallower_cover() {
+    // (seed, cells, levels now, levels with the rule that keeps the current choice)
+    let cases = [
+        (24u64, 7, 2, 3),
+        (26, 9, 2, 3),
+        (30, 7, 3, 4),
+        (39, 10, 3, 4),
+        (44, 12, 4, 5),
+    ];
+    for (seed, cells, now, before) in cases {
+        let (ir, m, outs) = random_circuit_outputs(seed, 14 + (seed % 9) as usize);
+        let serial = unit_cover(&ir, m, &outs, ExactMode::Serial);
+        assert_eq!(serial.cover.gates.len(), cells, "seed {seed}: cells");
+        assert_eq!(
+            levels(&serial.cover),
+            now,
+            "seed {seed}: levels (before: {before})"
+        );
+        for threads in [1, 2, 8] {
+            let rounds =
+                sc_kernel::run_at(threads, || unit_cover(&ir, m, &outs, ExactMode::Rounds(1)))
+                    .unwrap();
+            assert!(
+                same_cover(&rounds, &serial),
+                "seed {seed} at {threads} threads"
+            );
+        }
+    }
+}

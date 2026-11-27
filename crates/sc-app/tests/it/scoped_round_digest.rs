@@ -261,7 +261,7 @@ const BASELINE: &[(&str, &str)] = &[
     ),
     (
         "chain.relaxed.map_noncritical",
-        "56f7df3cf911fa82be7e73b9125ccb8b5be0ec46777855a091487089c691fd65",
+        "4d6c326c7665f76bc4af079187307fc8d8052ec0f482dd31786baac0d03e822a",
     ),
     (
         "ripple_constant.tight.remap_timing",
@@ -309,7 +309,7 @@ const BASELINE: &[(&str, &str)] = &[
     ),
     (
         "parallel.relaxed.map_noncritical",
-        "5b79251165958b59c0444f694b151c61d87d6cea6c18830ab86397ddf04f5e34",
+        "aad99de0f08229f5bda26040f4557ccbd89496059ab8b244d9da0d90a164f214",
     ),
     (
         "parallel.tight.remap_timing.small_regions",
