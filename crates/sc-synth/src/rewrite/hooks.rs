@@ -2,7 +2,7 @@
 //!
 //! [`Hooks`] is a plain value that every caller builds with [`Hooks::current`]. In a normal
 //! build it holds nothing and every fault is off. With the feature `testing` the faults are
-//! fields, set for the calling thread by the functions of [`Hooks`] that return an [`Armed`]
+//! fields, set for the calling thread by the functions of [`Hooks`] that return an `Armed`
 //! guard; the fault ends when the guard is dropped, also on a panic. A thread that sets nothing
 //! never sees the faults of another, so the result of a command does not depend on what else
 //! runs in the process. A command copies the faults once, on its own thread, when it calls
