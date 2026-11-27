@@ -396,6 +396,7 @@ mod tests {
         let mark = an.mark(&mut db, &mut [&mut *st]);
         let _g7 = swap(&mut db, &mut st, g1, "g7", 8);
         an.release(&mut db, mark, &mut [&mut *st]).unwrap();
+        st.at(db.snapshot().epoch);
         an.give_back(&db, st);
         // The next user gets every gate, with the names of the design: what a fresh build gives.
         let st = an

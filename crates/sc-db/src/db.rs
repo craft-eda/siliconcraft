@@ -656,7 +656,9 @@ impl Db {
         if m.db != self.id || m.era != self.era || !self.marks.iter().any(|o| o.id == m.id) {
             return Err(DbError::StaleMark);
         }
-        let first = m.at.checked_sub(self.trimmed).ok_or(DbError::MarkMismatch)?;
+        let first =
+            m.at.checked_sub(self.trimmed)
+                .ok_or(DbError::MarkMismatch)?;
         usize::try_from(first).map_err(|_| DbError::MarkMismatch)
     }
 
@@ -667,8 +669,11 @@ impl Db {
     /// # Errors
     /// [`DbError::StaleMark`] when the mark is not open on this database; [`DbError::MarkMismatch`]
     /// when the journal holds fewer groups than the mark was opened on, or the first group after
-    /// it was not committed after it. The database is not changed then. The mark ends in every
-    /// case.
+    /// it was not committed after it. No group is taken back then. The mark ends in every case.
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "a mark is used once: the call ends it"
+    )]
     pub fn back_to(&mut self, mark: Mark) -> Result<usize, DbError> {
         let first = self.open_mark(&mark)?;
         // The marks opened after this one are over with it.
@@ -700,6 +705,10 @@ impl Db {
     ///
     /// # Errors
     /// [`DbError::StaleMark`] when the mark is not open on this database.
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "a mark is used once: the call ends it"
+    )]
     pub fn release_mark(&mut self, mark: Mark) -> Result<(), DbError> {
         self.open_mark(&mark)?;
         self.marks.retain(|o| o.id != mark.id);
@@ -909,8 +918,8 @@ impl Db {
     fn trim(&mut self) {
         let mut extra = self.applied.saturating_sub(self.undo_limit);
         // The groups from the oldest open mark on stay.
-        if let Some(m) = self.marks.first() {
-            let held = usize::try_from(m.at.saturating_sub(self.trimmed)).unwrap_or(usize::MAX);
+        if let Some(at) = self.marks.iter().map(|m| m.at).min() {
+            let held = usize::try_from(at.saturating_sub(self.trimmed)).unwrap_or(usize::MAX);
             extra = extra.min(held);
         }
         if extra > 0 {

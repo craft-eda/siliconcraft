@@ -495,7 +495,9 @@ impl sc_pass::Analysis for NetlistTiming {
     }
 
     fn sync(&mut self, db: &Db, env: &mut Env) -> Result<sc_pass::Refresh, Diagnostic> {
-        if db.changes_since(self.epoch).is_none() {
+        // A provider with a trial placement refreshes (the overlay grows at the centroids of
+        // the fan-in), which is no fresh build: it is made again.
+        if self.trial.is_some() || db.changes_since(self.epoch).is_none() {
             return Ok(sc_pass::Refresh::Rebuild);
         }
         NetlistTiming::sync(self, db, &env.job)?;

@@ -1327,12 +1327,9 @@ impl Session {
             output = None;
         }
         self.source_changed();
-        // Nothing crosses a step: the values of the analyses go, and a failed or cancelled step
-        // drops first what it left leased or half synced.
+        // Nothing crosses a step: the values of the analyses go, what a failed or cancelled step
+        // left leased or half synced with them.
         self.analyses = sc_pass::take(&mut self.ctx.env);
-        if failed {
-            self.analyses.fail();
-        }
         self.analyses.end_step();
         let (diags, metrics) = self.ctx.env.events.take_sorted();
         let backends = std::mem::take(&mut self.ctx.env.backends);

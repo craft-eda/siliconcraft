@@ -1,5 +1,10 @@
 use super::*;
 
+thread_local! {
+    /// The file that `Count` reads, for a test.
+    static INPUT: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
 /// An analysis that follows the commits, with a name counter that a mark takes back.
 #[derive(Debug)]
 struct Count {
@@ -49,7 +54,10 @@ impl Analysis for Count {
     const NAME: &'static str = "count";
     type Scope = ();
     type Knobs = Knobs;
-    fn build(db: &Db, _: &mut Env, _: &(), k: &Knobs) -> Result<Count, Diagnostic> {
+    fn inputs((): &(), _: &Knobs) -> Vec<std::path::PathBuf> {
+        INPUT.with(|i| i.borrow().iter().cloned().collect())
+    }
+    fn build(db: &Db, _: &mut Env, (): &(), k: &Knobs) -> Result<Count, Diagnostic> {
         Ok(Count {
             at: db.snapshot().epoch,
             knob: k.knob,
@@ -183,12 +191,15 @@ fn a_leased_value_comes_back_and_a_lease_that_is_lost_is_dropped() {
     commit(&mut db, "a");
     an.give_back(&db, l);
     let v = an.get::<Count>(&db, &mut env, (), knobs(1)).unwrap();
-    assert_eq!(v.names, 7, "the value that was given back is the one served");
+    assert_eq!(
+        v.names, 7,
+        "the value that was given back is the one served"
+    );
     // A lease that a failing command did not give back is dropped, not served later.
     let l = an.lease::<Count>(&db, &mut env, (), knobs(1)).unwrap();
     drop(l);
     an.fail();
-    assert!(an.held().is_empty());
+    assert_eq!(an.held(), Vec::<&str>::new());
     let v = an.get::<Count>(&db, &mut env, (), knobs(1)).unwrap();
     assert_eq!(v.names, 0);
 }
@@ -211,7 +222,7 @@ fn a_failed_command_drops_its_lease_and_a_good_one_keeps_what_it_gave_back() {
     });
     assert!(r.is_err());
     let held = run_command(&mut env, |_, an| Ok(an.held())).unwrap();
-    assert!(held.is_empty());
+    assert_eq!(held, Vec::<&str>::new());
     run_command(&mut env, |env, an| {
         let l = an.lease::<Count>(&db, env, (), knobs(1))?;
         an.give_back(&db, l);
@@ -220,9 +231,11 @@ fn a_failed_command_drops_its_lease_and_a_good_one_keeps_what_it_gave_back() {
     .unwrap();
     let held = run_command(&mut env, |_, an| Ok(an.held())).unwrap();
     assert_eq!(held, ["count"]);
-    end_step(&mut env);
+    let mut an = take(&mut env);
+    an.end_step();
+    put_back(&mut env, an, Ok(())).unwrap();
     let held = run_command(&mut env, |_, an| Ok(an.held())).unwrap();
-    assert!(held.is_empty());
+    assert_eq!(held, Vec::<&str>::new());
 }
 
 #[cfg(debug_assertions)]
@@ -292,4 +305,32 @@ fn a_mark_the_database_refuses_leaves_the_hooks_alone() {
     let e = an.back_to(&mut db, mark, &mut [&mut *l]).unwrap_err();
     assert_eq!(e.code().as_str(), "DB0044");
     assert_eq!(l.names, 4);
+}
+
+#[test]
+fn a_value_built_from_a_file_that_changed_is_never_served() {
+    let (db, mut env, mut an) = ctx();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("kit.rc");
+    std::fs::write(&file, "r 1").unwrap();
+    INPUT.with(|i| *i.borrow_mut() = Some(file.clone()));
+    an.get::<Count>(&db, &mut env, (), knobs(1)).unwrap();
+    // The same database, epoch and knobs, and the same file: the value is served again.
+    an.get::<Count>(&db, &mut env, (), knobs(1)).unwrap();
+    assert_eq!((one(&an).builds, one(&an).reused), (1, 1));
+    // The files of a step cannot change while it runs: the digest is read once for the step.
+    std::fs::write(&file, "r 2").unwrap();
+    an.get::<Count>(&db, &mut env, (), knobs(1)).unwrap();
+    assert_eq!((one(&an).builds, one(&an).reused), (1, 2));
+    // The next step reads the file again: the content changed, so it is another key and the
+    // value is built again.
+    an.forget_inputs();
+    an.get::<Count>(&db, &mut env, (), knobs(1)).unwrap();
+    assert_eq!((one(&an).builds, one(&an).rebuilds), (2, 1));
+    // A file that is gone is a key of its own, never the one of the file that was there.
+    std::fs::remove_file(&file).unwrap();
+    an.forget_inputs();
+    an.get::<Count>(&db, &mut env, (), knobs(1)).unwrap();
+    assert_eq!(one(&an).builds, 3);
+    INPUT.with(|i| *i.borrow_mut() = None);
 }

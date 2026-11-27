@@ -273,6 +273,13 @@ impl EngineState {
         self.view.pop_layer();
     }
 
+    /// The writer says the state mirrors the database at `epoch`: it patched the commits that
+    /// changed gates, pins or names ([`EngineState::push_commit`]), and the commits since that
+    /// changed none of them (a resize keeps the pins and the nets).
+    pub fn at(&mut self, epoch: Epoch) {
+        self.epoch = epoch;
+    }
+
     /// Puts the gates `exclude` took out back into the lists.
     fn restore_excluded(&mut self) {
         let mut back: BTreeMap<u32, Vec<GateInst>> = BTreeMap::new();
@@ -419,7 +426,7 @@ impl Analysis for EngineState {
         db: &sc_db::Db,
         _: &mut sc_kernel::Env,
         fixed: &BTreeSet<String>,
-        _: &(),
+        (): &(),
     ) -> Result<EngineState, Diagnostic> {
         let snap = db.snapshot();
         let mut st = EngineState::new(&snap.design, fixed.clone())?;
@@ -442,11 +449,12 @@ impl Analysis for EngineState {
         Ok(Refresh::Rebuild)
     }
 
-    fn settle(&mut self, epoch: Epoch) {
+    fn settle(&mut self, _: Epoch) {
+        // The epoch is the writer's to declare ([`EngineState::at`]): a commit it did not
+        // account for leaves the state behind the database, and the next lease builds it again.
         self.restore_excluded();
         self.marks.clear();
         self.commits.clear();
-        self.epoch = epoch;
     }
 }
 

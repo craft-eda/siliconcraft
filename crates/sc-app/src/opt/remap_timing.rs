@@ -40,12 +40,12 @@ use sc_check::CheckKnobs;
 use sc_core::id::{InstId, LibCellId};
 use sc_db::MasterRef;
 use sc_kernel::Ctx;
-use sc_pass::{Analyses, Mark};
 use sc_opt::OptRemapTimingKnobs;
 use sc_opt::codes::{
     REMAP_AREA_UNDONE, REMAP_MET, REMAP_NO_GAIN, REMAP_NO_GATE, REMAP_NO_SLACK,
     REMAP_RECOVER_UNDO_FAILED, REMAP_ROUND_LIMIT, REMAP_UNDO_FAILED,
 };
+use sc_pass::{Analyses, Mark};
 use sc_sat::SatKnobs;
 use sc_synth::{
     CutRank, DontUse, MapKnobs, MapOpts, MatchLib, RegionRun, Relax, SynthKnobs, TimerError,
@@ -362,10 +362,10 @@ params = {}
 /// The remap of the critical region on the design of `ctx`, rounds included, for a caller that
 /// reads the times of the result.
 pub(crate) fn run_rounds(ctx: &mut Ctx) -> Result<(), Diagnostic> {
-    let mut an = sc_pass::take(&mut ctx.env);
+    // The database may be a scratch one that goes after the call, so nothing is kept for the step.
+    let mut an = Analyses::new();
     let mut rows = Rows::new(0);
-    let r = body(ctx, &mut an, &mut rows).map(|_| ());
-    sc_pass::put_back(&mut ctx.env, an, r)
+    body(ctx, &mut an, &mut rows).map(|_| ())
 }
 
 /// The rows of the loop (`remap_timing.iter`): the start as iteration 0, one row per round and
@@ -483,11 +483,7 @@ fn area_delta(before: &sc_db::Design, after: &sc_db::Design, rep: &ScopeReport) 
     clippy::cast_precision_loss,
     reason = "the rounds and the area remap in order; counts of a row"
 )]
-fn body(
-    ctx: &mut Ctx,
-    an: &mut Analyses,
-    rows: &mut Rows,
-) -> Result<RemapTimingOut, Diagnostic> {
+fn body(ctx: &mut Ctx, an: &mut Analyses, rows: &mut Rows) -> Result<RemapTimingOut, Diagnostic> {
     let rk = OptRemapTimingKnobs::from_values(&ctx.env.knobs)?;
     let map = MapKnobs::from_values(&ctx.env.knobs)?;
     let synth = SynthKnobs::from_values(&ctx.env.knobs)?;
@@ -565,6 +561,7 @@ fn body(
             "the design has no worst setup slack under the step model: nothing is remapped",
         ));
         "no_slack".clone_into(&mut out.stop);
+        an.give_back(&ctx.db, prov);
         return Ok(out);
     };
     let rounds = u32::try_from(rk.rounds).unwrap_or(u32::MAX);
@@ -580,6 +577,7 @@ fn body(
         ));
         "met".clone_into(&mut out.stop);
         rows.finish(ctx, "met", &cur);
+        an.give_back(&ctx.db, prov);
         return Ok(out);
     }
     // The epsilon of `wns_range` is the measured error of the timer of the model, or the
@@ -658,7 +656,7 @@ fn body(
         let planned = rewrite_round(
             &ctx.env,
             &mut *prov,
-            &mut *st,
+            &mut st,
             &snap,
             &mut t,
             &lib,
@@ -725,6 +723,7 @@ fn body(
         let (remap_f, splice_delta) = if spliced {
             let delta = area_delta(&snap.design, t.design(), &rep);
             let change = t.commit("opt.remap_timing remap");
+            st.at(ctx.db.snapshot().epoch);
             round_notes.extend(change.notes);
             let sync_phase = ctx.env.live.phase("sync");
             prov.sync(&ctx.db, &ctx.env.job)?;
@@ -776,6 +775,7 @@ fn body(
         drop(size_phase);
         let f = if resized.resized > 0 {
             let change = t.commit("opt.remap_timing size");
+            st.at(ctx.db.snapshot().epoch);
             round_notes.extend(change.notes);
             let sync_phase = ctx.env.live.phase("sync");
             prov.sync(&ctx.db, &ctx.env.job)?;
@@ -839,7 +839,7 @@ fn body(
                 gain_target: tk.gain_target,
                 base: f,
             };
-            recovery = recover_area(ctx, an, &mut prov, &st, &cands, &input, &mut blocked)?;
+            recovery = recover_area(ctx, an, &mut prov, &mut st, &cands, &input, &mut blocked)?;
             if recovery.cells > 0 {
                 after.area_um2 += recovery.area_delta_um2;
                 after.wns_ps = recovery.figures.wns_ps;
@@ -946,7 +946,7 @@ fn body(
         let planned = rewrite_round(
             &ctx.env,
             &mut *prov,
-            &mut *st,
+            &mut st,
             &snap,
             &mut t,
             &lib,
@@ -981,6 +981,7 @@ fn body(
                 emit_notes(&mut ctx.env, &rep, &mut noted_epsilon);
                 let delta = area_delta(&snap.design, t.design(), &rep);
                 let change = t.commit("opt.remap_timing");
+                st.at(ctx.db.snapshot().epoch);
                 let commit_notes = change.notes;
                 prov.sync(&ctx.db, &ctx.env.job)?;
                 let f = prov.figures()?;
@@ -1144,7 +1145,7 @@ fn recover_area(
     ctx: &mut Ctx,
     an: &mut Analyses,
     prov: &mut NetlistTiming,
-    st: &EngineState,
+    st: &mut EngineState,
     cands: &[InstId],
     input: &RecoverIn<'_>,
     blocked: &mut sc_opt::Blocked,
@@ -1208,6 +1209,7 @@ fn recover_area(
             }
         }
         let change = t.commit("opt.remap_timing recover");
+        st.at(ctx.db.snapshot().epoch);
         prov.sync(&ctx.db, &ctx.env.job)?;
         let f = prov.figures()?;
         if !no_worse(&f, &base) {
@@ -1237,7 +1239,10 @@ fn recover_area(
 /// The mark of the round, which is used once.
 fn round_mark(mark: &mut Option<Mark>) -> Result<Mark, Diagnostic> {
     mark.take().ok_or_else(|| {
-        Diagnostic::new(REMAP_UNDO_FAILED, "the round has no mark to take back or keep")
+        Diagnostic::new(
+            REMAP_UNDO_FAILED,
+            "the round has no mark to take back or keep",
+        )
     })
 }
 

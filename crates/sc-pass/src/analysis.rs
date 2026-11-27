@@ -5,8 +5,10 @@
 //! ([`take`] and [`put_back`]). It holds one value per analysis type, for the life of a step.
 //!
 //! - The key is the database (`Db::id`, so a fork or a recovered database never sees another's
-//!   value), its generation, the scope of the value and every knob value it was built with,
-//!   compared by value. A key that differs replaces the value before the new one is built.
+//!   value), its generation, the scope of the value, every knob value it was built with,
+//!   compared by value, and the digest of each input file it reads ([`Analysis::inputs`]: a
+//!   Liberty, LEF, SDC or kit RC file that is no part of the database), read once for a step.
+//!   A key that differs replaces the value before the new one is built.
 //! - A value is stale when its epoch is not the epoch of the database, nothing else. A stale
 //!   value syncs from the log ([`Analysis::sync`]) or is built again; nothing is preserved by
 //!   default. A value its writer patches in the same edit is given its epoch when the lease
@@ -25,6 +27,7 @@ use std::any::{Any, TypeId};
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::ops::{Deref, DerefMut};
+use std::path::{Path, PathBuf};
 
 use sc_api::diag::Diagnostic;
 use sc_core::id::Epoch;
@@ -32,6 +35,14 @@ use sc_db::Db;
 use sc_kernel::Env;
 
 use crate::codes::{ANALYSIS_BEHIND, ANALYSIS_BUSY};
+
+/// The digest of the content of `p`, `None` when it cannot be read.
+fn digest_of(p: &Path) -> Option<[u8; 32]> {
+    let mut hasher = blake3::Hasher::new();
+    let mut file = std::fs::File::open(p).ok()?;
+    std::io::copy(&mut file, &mut hasher).ok()?;
+    Some(*hasher.finalize().as_bytes())
+}
 
 /// What a sync made of a value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +65,9 @@ pub struct Key<S, K> {
     pub scope: S,
     /// Every knob value it was built with.
     pub knobs: K,
+    /// The files it reads besides the database, with the digest of their content (`None` for a
+    /// file that cannot be read): a file that changed is another key.
+    pub inputs: Vec<(PathBuf, Option<[u8; 32]>)>,
 }
 
 /// The hooks of a value that goes back with the journal. The defaults do nothing, for a value
@@ -78,6 +92,14 @@ pub trait Analysis: Rollback + Send + Sync + Sized + 'static {
     type Scope: Clone + PartialEq + Debug + Send + Sync + 'static;
     /// Every knob value the value is built with.
     type Knobs: Clone + PartialEq + Debug + Send + Sync + 'static;
+
+    /// The files the value reads that are no part of the database (a library, a technology or
+    /// constraint file, the RC of a kit). The manager digests them at every request and the
+    /// digests are part of the key, so a value built from a file that changed is never served.
+    /// The default is none.
+    fn inputs(_scope: &Self::Scope, _knobs: &Self::Knobs) -> Vec<PathBuf> {
+        Vec::new()
+    }
 
     /// Builds the value on the current snapshot of `db`.
     ///
@@ -108,9 +130,10 @@ pub trait Analysis: Rollback + Send + Sync + Sized + 'static {
     /// What the analysis reports; the value is then dropped.
     fn sync(&mut self, db: &Db, env: &mut Env) -> Result<Refresh, Diagnostic>;
 
-    /// The writer of a value that it patches itself is done and the database is at `epoch`:
-    /// the value is at that epoch. Called when a lease is given back. The default does nothing,
-    /// for a value that syncs itself.
+    /// The holder of a lease gives it back and the database is at `epoch`. A value that its
+    /// writer patches puts its own state in order here and keeps the epoch the writer declared;
+    /// a value that is behind `epoch` is synced or built again at the next request. The default
+    /// does nothing.
     fn settle(&mut self, _epoch: Epoch) {}
 }
 
@@ -133,6 +156,8 @@ impl<A> Deref for Synced<'_, A> {
 pub struct Lease<A: Analysis> {
     value: Box<A>,
     key: Key<A::Scope, A::Knobs>,
+    /// The number of the lease: a value comes back only to the slot that gave it out.
+    serial: u64,
 }
 
 impl<A: Analysis> Deref for Lease<A> {
@@ -190,6 +215,8 @@ struct Slot {
     name: &'static str,
     key: Box<dyn Any + Send + Sync>,
     state: State,
+    /// Moves with every build and every lease of the slot.
+    serial: u64,
 }
 
 /// The analyses of a session, one value per type.
@@ -197,6 +224,10 @@ struct Slot {
 pub struct Analyses {
     slots: Vec<Slot>,
     stats: BTreeMap<&'static str, Stats>,
+    next_serial: u64,
+    /// The digest of each input file, read once for a step: the input files of a step cannot
+    /// change while it runs (the step key covers them), so no request reads a file again.
+    digests: BTreeMap<PathBuf, Option<[u8; 32]>>,
 }
 
 impl Debug for Analyses {
@@ -257,6 +288,16 @@ impl Analyses {
         let key = Key {
             db: db.id(),
             generation: snap.design.generation,
+            inputs: A::inputs(&scope, &knobs)
+                .into_iter()
+                .map(|p| {
+                    let d = *self
+                        .digests
+                        .entry(p.clone())
+                        .or_insert_with(|| digest_of(&p));
+                    (p, d)
+                })
+                .collect(),
             scope,
             knobs,
         };
@@ -327,7 +368,9 @@ impl Analyses {
             name: A::NAME,
             key: Box::new(key),
             state: State::Idle(Box::new(value)),
+            serial: self.next_serial,
         });
+        self.next_serial += 1;
         Ok(self.slots.len() - 1)
     }
 
@@ -375,13 +418,16 @@ impl Analyses {
         let State::Idle(v) = std::mem::replace(&mut self.slots[i].state, State::Leased) else {
             return Err(Self::busy::<A>());
         };
+        let serial = self.next_serial;
+        self.next_serial += 1;
+        self.slots[i].serial = serial;
         let value = v.downcast::<A>().map_err(|_| Self::busy::<A>())?;
         let key = self.slots[i]
             .key
             .downcast_ref::<Key<A::Scope, A::Knobs>>()
             .cloned()
             .ok_or_else(Self::busy::<A>)?;
-        Ok(Lease { value, key })
+        Ok(Lease { value, key, serial })
     }
 
     /// Puts a leased value back, at the epoch of `db` (its writer is done:
@@ -396,10 +442,23 @@ impl Analyses {
             .key
             .downcast_ref::<Key<A::Scope, A::Knobs>>()
             .is_some_and(|k| *k == lease.key);
-        if same && matches!(slot.state, State::Leased) {
+        if same && slot.serial == lease.serial && matches!(slot.state, State::Leased) {
             lease.value.settle(db.snapshot().epoch);
             slot.state = State::Idle(lease.value);
         }
+    }
+
+    /// Ends a lease without keeping the value: the value is dropped and its slot is gone, for a
+    /// value the caller will not need again in the step.
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "the lease ends with the call, and its value is dropped"
+    )]
+    pub fn discard<A: Analysis>(&mut self, lease: Lease<A>) {
+        let id = TypeId::of::<A>();
+        self.slots.retain(|s| {
+            !(s.type_id == id && s.serial == lease.serial && matches!(s.state, State::Leased))
+        });
     }
 
     /// Drops what a failed or cancelled command may have left half done: every value that is
@@ -408,9 +467,17 @@ impl Analyses {
         self.slots.retain(|s| matches!(s.state, State::Idle(_)));
     }
 
-    /// The end of a step: nothing crosses it, so every value goes.
+    /// The end of a step: nothing crosses it, so every value goes, and the files are digested
+    /// again in the next step.
     pub fn end_step(&mut self) {
         self.slots.clear();
+        self.forget_inputs();
+    }
+
+    /// The next request digests every input file again. The values stay: a value built from a
+    /// file whose content changed has another key, so it is built again.
+    pub(crate) fn forget_inputs(&mut self) {
+        self.digests.clear();
     }
 
     /// Opens a mark on the journal of `db` and tells the hooks of the values the caller leased.
@@ -484,18 +551,6 @@ pub fn put_back<T>(
     }
     env.analyses = Some(Box::new(an));
     r
-}
-
-/// The end of a step: drops every value of the analyses in `env`, and the manager with it.
-pub fn end_step(env: &mut Env) {
-    env.analyses = None;
-}
-
-/// Drops what a failed step left leased or half synced.
-pub fn fail(env: &mut Env) {
-    let mut an = take(env);
-    an.fail();
-    env.analyses = Some(Box::new(an));
 }
 
 #[cfg(test)]

@@ -8,9 +8,9 @@
 use sc_api::knob::{KnobValue, KnobValues, Knobs as _};
 use sc_app::ProviderOpts;
 use sc_app::{NetlistTiming, ProviderScope, StepFigures, step_model};
-use sc_pass::Analyses;
 use sc_core::id::{InstId, NetId};
 use sc_kernel::{Ctx, run_at};
+use sc_pass::Analyses;
 use sc_synth::net_region::{NetView, design_gates, import_region};
 use sc_synth::{Bounds, CellLine, DelayMode, LitNets, MatchDelay, MatchLib, NoWire};
 use sc_timing::TimingKnobs;
@@ -103,8 +103,12 @@ fn a_provider_the_manager_syncs_equals_a_fresh_build_and_is_served_once() {
     let mut c = mapped();
     let nets = live_nets(&c);
     let mut an = Analyses::new();
+    // The remap sets knobs of the step: they are part of the key, so they are set first.
+    remap(&mut c);
+    c.db.undo().unwrap();
+    c.db.discard_redo();
     leased_bits(&mut an, &mut c, &nets);
-    // Edits the manager did not see: a remap and its take-back, then the remap again.
+    // Edits the manager did not see: the remap and its take-back, then the remap again.
     remap(&mut c);
     c.db.undo().unwrap();
     c.db.discard_redo();
@@ -137,14 +141,13 @@ fn a_provider_of_another_database_or_other_knobs_is_never_served() {
     let fnets = live_nets(&forked);
     leased_bits(&mut an, &mut forked, &fnets);
     assert_eq!(an.stats()[0].1.builds, 2);
-    // A knob value that differs gives another key: the value is built again.
-    let mut other = Ctx::new(forked.db.fork());
-    other.env.knobs = c.env.knobs.clone();
-    knob(&mut other, "timing.gain_target", KnobValue::Float(6.0));
-    let onets = live_nets(&other);
-    leased_bits(&mut an, &mut other, &onets);
-    assert_eq!(an.stats()[0].1.builds, 3);
-    assert_eq!(an.stats()[0].1.reused, 0);
+    // A knob value that differs gives another key, in the same database: built again.
+    let before = an.stats()[0].1;
+    knob(&mut forked, "timing.gain_target", KnobValue::Float(6.0));
+    leased_bits(&mut an, &mut forked, &fnets);
+    let after = an.stats()[0].1;
+    assert_eq!(after.builds, before.builds + 1);
+    assert_eq!(after.reused, before.reused);
 }
 
 #[test]

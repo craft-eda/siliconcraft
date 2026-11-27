@@ -5430,11 +5430,13 @@ dependencies = [
 name = "sc-pass"
 version = "0.0.0"
 dependencies = [
+ "blake3",
  "sc-api",
  "sc-core",
  "sc-db",
  "sc-kernel",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

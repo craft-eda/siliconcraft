@@ -13,8 +13,7 @@ mod meta;
 mod run;
 
 pub use analysis::{
-    Analyses, Analysis, Key, Lease, Mark, Refresh, Rollback, Stats, Synced, end_step, fail, put_back,
-    take,
+    Analyses, Analysis, Key, Lease, Mark, Refresh, Rollback, Stats, Synced, put_back, take,
 };
 pub use codes::CODES;
 pub use facts::{Derived, walk};

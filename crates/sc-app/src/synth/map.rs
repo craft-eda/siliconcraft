@@ -455,13 +455,28 @@ fn scoped_with(
     t.remove_extension(&LIT_NETS);
     let _ = t.commit("synth.map");
     let after = ctx.db.snapshot();
+    st.at(after.epoch);
     // The netlist is committed: a timer that fails now only leaves the slack out.
-    let worst_after = scoped::provider(&mut ctx.env, &after)
-        .and_then(|mut prov| {
-            scoped::worst_gate_slack(&mut prov, &after.design, &fixed, &ctx.env.job)
-        })
-        .ok()
-        .flatten();
+    // The provider of the plan is behind the netlist now: the manager makes it again (and never
+    // holds two), and the value goes when the slack is read.
+    an.give_back(&ctx.db, prov);
+    an.give_back(&ctx.db, st);
+    let knobs = ctx.env.knobs.clone();
+    let worst_after = match an.lease::<crate::NetlistTiming>(
+        &ctx.db,
+        &mut ctx.env,
+        crate::ProviderScope::Synth,
+        knobs,
+    ) {
+        Ok(mut p) => {
+            let w = scoped::worst_gate_slack(&mut p, &after.design, &fixed, &ctx.env.job)
+                .ok()
+                .flatten();
+            an.discard(p);
+            w
+        }
+        Err(_) => None,
+    };
     out.relaxed = Some(report.relaxed);
     out.scope = Some(ScopeOut {
         regions: report.regions,
@@ -476,8 +491,6 @@ fn scoped_with(
     out.netlist = netlist_stats(&ctx.db);
     record(ctx, &out);
     record_scope(ctx, &report, worst_after);
-    an.give_back(&ctx.db, st);
-    an.give_back(&ctx.db, prov);
     Ok(out)
 }
 
