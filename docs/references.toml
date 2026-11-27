@@ -3256,3 +3256,30 @@ title = "ISPD 2015 Benchmarks with Fence Regions and Routing Blockages for Detai
 venue = "ISPD 2015"
 year = 2015
 doi = "10.1145/2717764.2723572"
+
+[cocke70]
+authors = ["John Cocke"]
+title = "Global common subexpression elimination"
+venue = "SIGPLAN Notices, vol. 5, no. 7"
+pages = "20-24"
+year = 1970
+doi = "10.1145/390013.808480"
+note = "Not read; cited for the technique."
+
+[click95]
+authors = ["Cliff Click"]
+title = "Global code motion/global value numbering"
+venue = "ACM SIGPLAN Conference on Programming Language Design and Implementation (PLDI)"
+pages = "246-257"
+year = 1995
+doi = "10.1145/207110.207154"
+note = "Not read; cited for the technique."
+
+[alpern88]
+authors = ["Bowen Alpern", "Mark N. Wegman", "F. Kenneth Zadeck"]
+title = "Detecting equality of variables in programs"
+venue = "ACM SIGPLAN-SIGACT Symposium on Principles of Programming Languages (POPL)"
+pages = "1-11"
+year = 1988
+doi = "10.1145/73560.73561"
+note = "Not read; cited for the option that is not used."

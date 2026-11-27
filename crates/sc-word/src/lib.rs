@@ -16,6 +16,7 @@ pub mod fuzz;
 pub mod ids;
 pub mod ir;
 pub mod knobs;
+pub mod numbering;
 pub mod op;
 pub mod rank;
 pub mod seqname;
@@ -34,6 +35,7 @@ pub use ext::{WORD, WORD_GOLDEN};
 pub use ids::{MAX_WIDTH, NONE, OpId, StrId, ValueId, WModuleId};
 pub use ir::{RegShape, Role, WordIr};
 pub use knobs::WordKnobs;
+pub use numbering::{Numbering, ValueKey, ValueTable, is_numbered, number_module};
 pub use op::{OpKind, OpSpec, Pred, Reset, ResetKind, SrcSpan};
 pub use rank::ValueRank;
 #[cfg(any(test, feature = "testing"))]

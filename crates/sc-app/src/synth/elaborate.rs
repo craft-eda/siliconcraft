@@ -13,7 +13,9 @@ use sc_frontend::rtl::{RTL, Rtl};
 use sc_frontend::slang;
 use sc_kernel::Ctx;
 use sc_pass::run_pass;
-use sc_synth::{NarrowDivisions, ShareComparators, TakeControls, WordRefinement, WordSubject};
+use sc_synth::{
+    NarrowDivisions, ShareComparators, TakeControls, ValueNumbering, WordRefinement, WordSubject,
+};
 use sc_word::{VerifyOptions, WordKnobs, verify};
 use sc_worker::WorkerEnv;
 use schemars::JsonSchema;
@@ -244,6 +246,7 @@ fn finish(
         TakeControls::META.name,
         NarrowDivisions::META.name,
         ShareComparators::META.name,
+        ValueNumbering::META.name,
     ]);
     for named in &plan.passes {
         match named.name.as_str() {
@@ -304,6 +307,28 @@ fn finish(
                     ctx.env.events.metric(
                         None,
                         &format!("synth.elaborate.share_compare.{name}"),
+                        f64::from(v),
+                    );
+                }
+            }
+            n if n == ValueNumbering::META.name => {
+                // Equal values of a module become one value, checked by the runner like the passes before.
+                let mut numbering = ValueNumbering::default();
+                if let Err(e) =
+                    run_pass(&mut ctx.env, &mut numbering, &mut subject, &WordRefinement)
+                {
+                    diags.push(e);
+                    return Err(fail(ctx, diags, "numbering the values"));
+                }
+                for (name, v) in [
+                    ("numbered", numbering.counts.numbered),
+                    ("merged", numbering.counts.merged),
+                    ("cyclic", numbering.counts.cyclic),
+                    ("tree_cuts", numbering.counts.tree_cuts),
+                ] {
+                    ctx.env.events.metric(
+                        None,
+                        &format!("synth.elaborate.value_numbering.{name}"),
                         f64::from(v),
                     );
                 }

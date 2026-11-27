@@ -53,6 +53,7 @@ mod share_compare;
 mod specialise;
 mod stored;
 mod sweep;
+mod value_numbering;
 mod windows;
 mod wires;
 mod word;

@@ -61,7 +61,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use sc_api::diag::Diagnostic;
 use sc_kernel::Env;
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
-use sc_word::{Bits, OpId, OpKind, OpSpec, Pred, ValueId, WModuleId, WordIr};
+use sc_word::{Bits, OpId, OpKind, OpSpec, Pred, ValueId, ValueKey, ValueTable, WModuleId, WordIr};
 
 use crate::codes::SYN0001;
 use crate::narrow::{Key, conjuncts, constant, key, result};
@@ -97,7 +97,6 @@ pub struct ShareCounts {
     pub removed: u32,
 }
 
-type SKey = (u8, [u32; 2], Vec<u32>, u32);
 type CmpKey = ((u32, u32, u32), (u32, u32, u32));
 
 /// The set of values of a field of `w` bits, all of them.
@@ -269,7 +268,7 @@ struct Work<'a> {
     ir: &'a mut WordIr,
     m: WModuleId,
     uses: HashMap<u32, u32>,
-    strash: HashMap<SKey, ValueId>,
+    strash: ValueTable,
     candidates: Vec<ValueId>,
     /// The ordering compares that read the same operand pair, as `share` groups them.
     cmp_keys: HashSet<CmpKey>,
@@ -292,7 +291,7 @@ impl Work<'_> {
         self.uses.get(&v.raw()).copied().unwrap_or(0)
     }
 
-    fn skey(&self, op: OpId) -> Option<SKey> {
+    fn skey(&self, op: OpId) -> Option<ValueKey> {
         let k = self.ir.op_kind(op);
         if !is_pure(k) || self.ir.op_results(op).len() != 1 {
             return None;
@@ -301,10 +300,10 @@ impl Work<'_> {
         let w = self.width(v);
         if k == OpKind::Const {
             let c = constant(self.ir, v)?;
-            return Some((k.code(), words(c), Vec::new(), w));
+            return Some(ValueKey::plain(k, words(c), &[], w));
         }
-        let args = self.ir.op_args(op).iter().map(|a| a.raw()).collect();
-        Some((k.code(), self.ir.op_attr(op), args, w))
+        let args: Vec<u32> = self.ir.op_args(op).iter().map(|a| a.raw()).collect();
+        Some(ValueKey::plain(k, self.ir.op_attr(op), &args, w))
     }
 
     /// The pair of operands that an ordering compare stands for, and whether it is the complement
@@ -329,7 +328,7 @@ impl Work<'_> {
         }
         for op in ops {
             if let Some(k) = self.skey(op) {
-                self.strash.entry(k).or_insert_with(|| result(self.ir, op));
+                self.strash.intern(k, result(self.ir, op));
             }
             if let Some(p) = self.ir.icmp_pred(op)
                 && self.use_count(result(self.ir, op)) > 0
@@ -351,10 +350,10 @@ impl Work<'_> {
         width: u32,
         made: &mut Vec<OpId>,
     ) -> Result<ValueId, Diagnostic> {
-        let k: SKey = (
-            kind.code(),
+        let k = ValueKey::plain(
+            kind,
             attr,
-            args.iter().map(|a| a.raw()).collect(),
+            &args.iter().map(|a| a.raw()).collect::<Vec<_>>(),
             width,
         );
         let ord = (kind == OpKind::Icmp)
@@ -363,10 +362,10 @@ impl Work<'_> {
             .and_then(|p| self.canon(p, args[0], args[1]));
         let joins = ord.is_some_and(|(ck, _)| self.cmp_keys.contains(&ck));
         if let Some(v) = self.strash.get(&k)
-            && self.ir.is_alive(self.ir.value_op(*v))
+            && self.ir.is_alive(self.ir.value_op(v))
         {
             self.joined |= ord.is_some();
-            return Ok(*v);
+            return Ok(v);
         }
         self.joined |= joins;
         let spec = match kind {
@@ -407,23 +406,23 @@ impl Work<'_> {
         made.push(op);
         self.made_total += 1;
         let v = result(self.ir, op);
-        self.strash.insert(k, v);
+        self.strash.replace(k, v);
         Ok(v)
     }
 
     fn konst(&mut self, width: u32, val: u64, made: &mut Vec<OpId>) -> Result<ValueId, Diagnostic> {
-        let k: SKey = (OpKind::Const.code(), words(val), Vec::new(), width);
+        let k = ValueKey::plain(OpKind::Const, words(val), &[], width);
         if let Some(v) = self.strash.get(&k)
-            && self.ir.is_alive(self.ir.value_op(*v))
+            && self.ir.is_alive(self.ir.value_op(v))
         {
-            return Ok(*v);
+            return Ok(v);
         }
         let bits = Bits::from_u64(width, val)?;
         let op = self.ir.add_op(self.m, OpSpec::Const(&bits), None, None)?;
         made.push(op);
         self.made_total += 1;
         let v = result(self.ir, op);
-        self.strash.insert(k, v);
+        self.strash.replace(k, v);
         Ok(v)
     }
 
@@ -653,7 +652,7 @@ impl Work<'_> {
             for op in &arm.made {
                 if let Some(k) = self.skey(*op) {
                     let v = result(self.ir, *op);
-                    if self.strash.get(&k) == Some(&v) {
+                    if self.strash.get(&k) == Some(v) {
                         self.strash.remove(&k);
                     }
                 }
@@ -961,7 +960,7 @@ fn share_module(ir: &mut WordIr, m: WModuleId, counts: &mut ShareCounts) -> Resu
         ir,
         m,
         uses: HashMap::new(),
-        strash: HashMap::new(),
+        strash: ValueTable::new(),
         candidates: Vec::new(),
         cmp_keys: HashSet::new(),
         joined: false,

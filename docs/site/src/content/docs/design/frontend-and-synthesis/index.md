@@ -40,5 +40,6 @@ flowchart LR
 14. [Clock gating](/design/frontend-and-synthesis/clock-gating/): the step that puts clock gates in front of registers that share an enable, its self-check and its classes.
 15. [Simulation kernel](/design/frontend-and-synthesis/simulation-kernel/): the bit-parallel evaluation that the self-checks and the replay of a trace share.
 16. [Scan insertion](/design/frontend-and-synthesis/scan-insertion/): the scan chain record and the scan rule check.
+17. [Word IR optimisation](/design/frontend-and-synthesis/word-optimisation/): the passes that rewrite the Word IR before it is frozen, starting with value numbering.
 
 The solver behind equivalence checks is on [SAT solving](/design/platform/sat-solving/).

@@ -2111,10 +2111,10 @@ guide = "synthesis/datapath#common-subexpressions"
 name = "Word-level common-subexpression extraction with undo"
 need = "Share common subexpressions across arithmetic, select and Boolean nodes, with an undo when sharing hurts."
 reference = "none"
-status = "planned"
+status = "in-progress"
 issues = [242]
 own = true
-note = "Expected impact: medium to high. Own design."
+note = "`synth.elaborate` merges the equal values of each Word IR module (same kind, attributes, width, region tag and operands, with commuted operands and mirrored compares equal) before it freezes the golden, and keeps every arithmetic mark; there is no undo when a merge hurts and no merge across modules. Expected impact: medium to high. Own design."
 
 [[capability]]
 guide = "synthesis/datapath#resource-sharing"

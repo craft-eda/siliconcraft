@@ -47,6 +47,7 @@ pub mod stored;
 pub mod sweep;
 pub mod timing;
 pub mod tops;
+pub mod value_numbering;
 pub mod word;
 
 pub use check::{
@@ -115,4 +116,5 @@ pub use timing::{
     SpanWire, TimingProvider, TrialWire, WireModel, WlmWire, wire_model,
 };
 pub use tops::{CopyMode, TOPS, Tops, applied_in, blocks_in, is_module_of, word_ids_of};
+pub use value_numbering::{NumberingCounts, ValueNumbering, value_numbering};
 pub use word::{WordRefinement, WordSubject};

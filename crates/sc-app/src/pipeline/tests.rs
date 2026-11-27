@@ -301,7 +301,7 @@ fn the_canonical_text_is_the_same_for_every_spelling() {
 fn the_default_text_names_every_pass_in_order() {
     assert_eq!(
         default_text("synth.elaborate").as_deref(),
-        Some("word(take_controls,narrow_divisions,share_comparators)")
+        Some("word(take_controls,narrow_divisions,share_comparators,value_numbering)")
     );
     assert_eq!(
         default_text("synth.remove_unread").as_deref(),
