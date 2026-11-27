@@ -3,7 +3,7 @@ title: sc-cli
 description: The sc command line.
 ---
 
-Layer 5.
+Layer 6.
 
 `sc-cli` owns the `sc` command line:
 

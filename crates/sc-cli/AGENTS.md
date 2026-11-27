@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Layer 5, see `xtask/layers.toml`. Owns the `sc` command line: the clap command tree generated from the registry (`args.rs`), output and exit codes, `sc explain`, `sc run` (`run.rs`, `tui/app.rs`) and `sc watch` (`lib.rs`, `main.rs`).
+Layer 6, see `xtask/layers.toml`. Owns the `sc` command line: the clap command tree generated from the registry (`args.rs`), output and exit codes, `sc explain`, `sc run` (`run.rs`, `tui/app.rs`) and `sc watch` (`lib.rs`, `main.rs`).
 
 - It holds no engine or command logic. A command is added to the registry in `sc-app`, and the CLI picks it up.
 - Design pages: `design/tools-and-ui/flows-and-step-hashes.mdx`, `design/tools-and-ui/run-directory-and-resume.mdx`, `design/tools-and-ui/terminal-ui.mdx` (run reporting, the terminal UI, the interactive session and `sc watch`), `design/tools-and-ui/command-help.mdx`.

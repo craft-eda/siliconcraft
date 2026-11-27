@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Layer 5. `sc serve CHECKPOINT --run DIR`: the HTTP service that gives a viewer the tile pyramid and the inspection queries of one checkpoint. The tile routes come from `sc-tiles`, the queries from `sc-app::inspect`. Design page: `design/tools-and-ui/view-server.md`.
+Layer 6. `sc serve CHECKPOINT --run DIR`: the HTTP service that gives a viewer the tile pyramid and the inspection queries of one checkpoint. The tile routes come from `sc-tiles`, the queries from `sc-app::inspect`. Design page: `design/tools-and-ui/view-server.md`.
 
 ## Invariants
 

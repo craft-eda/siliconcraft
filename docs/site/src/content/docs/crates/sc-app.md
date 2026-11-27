@@ -3,7 +3,7 @@ title: sc-app
 description: The command registry, sessions and the flow runner.
 ---
 
-Layer 4.
+Layer 5.
 
 `sc-app` owns:
 

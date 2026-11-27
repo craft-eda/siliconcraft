@@ -1,6 +1,6 @@
 # sc-ui
 
-Layer 6 native workstation: docking panels, toolbar, preferences and the layout canvas over a design that `sc serve` gives it. Design page: `design/tools-and-ui/native-workstation.md`.
+Layer 7 native workstation: docking panels, toolbar, preferences and the layout canvas over a design that `sc serve` gives it. Design page: `design/tools-and-ui/native-workstation.md`.
 
 - Shared docking, themes and native menu integration belong to sc-craft-adapter. Styles, fill patterns and the viewport belong to sc-render.
 - Everything that waits for the network (HTTP calls, starting a server, `ssh`) runs on a thread of `session.rs` or the fetch threads of `tiles/`. The UI thread reads shared state, sends requests and takes answers. Never call the client from `ui()`.

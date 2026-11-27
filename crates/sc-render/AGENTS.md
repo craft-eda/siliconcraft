@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Layer 6 drawing for the workstation: presentation styles (`style.rs`), fill patterns (`fill_pattern.rs`) and the viewport (`viewport.rs`). The tile pyramid viewer lives in `sc-ui`.
+Layer 7 drawing for the workstation: presentation styles (`style.rs`), fill patterns (`fill_pattern.rs`) and the viewport (`viewport.rs`). The tile pyramid viewer lives in `sc-ui`.
 
 ## Invariants
 
