@@ -18,6 +18,7 @@ resvg = { version = "=0.45.1", default-features = false }
 nix = { version = "0.31.3", default-features = false, features = ["process", "resource", "signal"] }
 parquet = { version = "60.0.0", default-features = false }
 pulldown-cmark = { version = "0.13.4", default-features = false }
+regex = { version = "1.13.1", default-features = false, features = ["std", "unicode"] }
 sc-alloc-probe = { path = "../crates/sc-alloc-probe" }
 sc-api = { path = "../crates/sc-api" }
 sc-bit = { path = "../crates/sc-bit" }

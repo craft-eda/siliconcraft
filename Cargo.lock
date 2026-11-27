@@ -8125,6 +8125,7 @@ dependencies = [
  "nix",
  "parquet",
  "pulldown-cmark",
+ "regex",
  "resvg",
  "sc-aiger",
  "sc-alloc-probe",

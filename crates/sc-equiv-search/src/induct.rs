@@ -82,13 +82,17 @@ mod rootx;
 mod step;
 mod sweepexport;
 mod sweeplog;
+mod sweepsupport;
 #[doc(hidden)]
 pub use sweepexport::{ExportedPair, LEAVES_HEADER, PairLeaves, export_pairs, pair_leaves};
 #[doc(hidden)]
 pub use sweeplog::{
     CONE_CAP, Dump, DumpError, ExhaustedPair, NO_SCOPE, PROBE_HEADER, ProbeRow, ScopeTable,
-    SweepCall, SweepEnd, SweepEvent, TSV_HEADER, parse_dump, probe, sides_label, write_dump,
+    SweepCall, SweepEnd, SweepEvent, TSV_HEADER, parse_dump, probe, probe_lits, sides_label,
+    write_dump,
 };
+#[doc(hidden)]
+pub use sweepsupport::{SIM, Support, SupportRow, cone_latches, support_rows};
 
 pub use prov::Witness;
 use prov::{Fold, Parents, Prov};

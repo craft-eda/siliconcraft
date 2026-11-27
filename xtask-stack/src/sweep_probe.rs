@@ -8,14 +8,15 @@
 //! clauses of the calls before it. The rows go to `probe.tsv` in the folder, in the order of the
 //! dumps, pairs and limits (the same at any thread count), and a summary per limit is printed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use clap::Args;
 use sc_equiv_search::induct::{
-    LEAVES_HEADER, PROBE_HEADER, ProbeRow, export_pairs, pair_leaves, parse_dump, probe,
+    LEAVES_HEADER, PROBE_HEADER, ProbeRow, SupportRow, cone_latches, export_pairs, pair_leaves,
+    parse_dump, probe, probe_lits, support_rows,
 };
 
 /// `cargo xtask sweep-probe` arguments.
@@ -28,7 +29,7 @@ pub struct Options {
         long,
         value_delimiter = ',',
         value_name = "N",
-        required_unless_present_any = ["export", "leaves"]
+        required_unless_present_any = ["export", "leaves", "support", "consts"]
     )]
     limits: Vec<u64>,
     /// Instead of solving, write each pair of `--pairs` as `<node>-<head>.aag` (a miter) and
@@ -42,6 +43,33 @@ pub struct Options {
     /// (`file`, `node`, `head`, `leaves`, `inputs`, `latches` as runs of latch indices).
     #[arg(long, value_name = "FILE", conflicts_with = "export")]
     leaves: Option<PathBuf>,
+    /// Instead of solving, write the closed nodes of every dump to this TSV: the nodes whose
+    /// cone reads only latches of the words of `--words` (`latches.tsv` of the folder names
+    /// them), with their words, cone, the calls of `sweep-calls.tsv` that name them and a
+    /// signature of random simulation. Next to it, `<FILE>.equal.tsv` lists the nodes with the
+    /// same latches and signature (same function when the solver agrees) with the outcome of a
+    /// fresh solver at each of `--limits` (none: not solved) and whether the real run asked
+    /// the pair.
+    #[arg(long, value_name = "FILE", requires = "words")]
+    support: Option<PathBuf>,
+    /// The latch names (a regular expression, unanchored, on the names of `latches.tsv`) that
+    /// are the words of `--support`; a word is a name without its last index.
+    #[arg(long, value_name = "REGEX")]
+    words: Option<String>,
+    /// `--support`: list nodes that read inputs too (the inputs count as leaves).
+    #[arg(long)]
+    inputs: bool,
+    /// `--support`: the most words a node may read to be listed.
+    #[arg(long, default_value_t = 3)]
+    max_words: usize,
+    /// `--support`: the fewest AND nodes a listed cone has.
+    #[arg(long, default_value_t = 20)]
+    min_ands: u32,
+    /// Instead of solving, count the exhausted calls against the constant of `sweep-calls.tsv`
+    /// by the registers (names without any index) their node reads, and write the counts to this
+    /// TSV.
+    #[arg(long, value_name = "FILE")]
+    consts: Option<PathBuf>,
     /// The threads; 0 is the available parallelism.
     #[arg(long, default_value_t = 0)]
     threads: usize,
@@ -153,6 +181,387 @@ fn export(o: &Options, out: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
+/// `latches.tsv`: latch index to name.
+fn read_latches(dir: &std::path::Path) -> Result<HashMap<u32, String>> {
+    let p = dir.join("latches.tsv");
+    let text = std::fs::read_to_string(&p).with_context(|| format!("reading {}", p.display()))?;
+    let mut out = HashMap::new();
+    for (i, l) in text.lines().enumerate().skip(1) {
+        let mut f = l.split('\t');
+        let (Some(k), Some(_side), Some(name)) = (f.next(), f.next(), f.next()) else {
+            bail!(
+                "{}: line {}: need `latch<TAB>side<TAB>name`",
+                p.display(),
+                i + 1
+            );
+        };
+        out.insert(
+            k.parse()
+                .with_context(|| format!("{} line {}", p.display(), i + 1))?,
+            name.to_owned(),
+        );
+    }
+    Ok(out)
+}
+
+/// One row of `sweep-calls.tsv`, the columns the diagnosis reads.
+struct Call {
+    loop_no: u32,
+    round: u32,
+    reset: bool,
+    outcome: String,
+    sides: String,
+}
+
+fn read_calls(dir: &std::path::Path) -> Result<Vec<Call>> {
+    let p = dir.join("sweep-calls.tsv");
+    let text = std::fs::read_to_string(&p).with_context(|| format!("reading {}", p.display()))?;
+    let mut out = Vec::new();
+    for (i, l) in text.lines().enumerate().skip(1) {
+        let f: Vec<&str> = l.split('\t').collect();
+        if f.len() < 12 {
+            bail!("{}: line {}: too few columns", p.display(), i + 1);
+        }
+        let n = |k: usize| -> Result<u64> {
+            f[k].parse()
+                .with_context(|| format!("{} line {}", p.display(), i + 1))
+        };
+        out.push(Call {
+            loop_no: u32::try_from(n(0)?)?,
+            round: u32::try_from(n(1)?)?,
+            reset: n(2)? != 0,
+            outcome: f[6].to_owned(),
+            sides: f[11].to_owned(),
+        });
+    }
+    Ok(out)
+}
+
+/// The name without its last `[..]`.
+fn strip_last(name: &str) -> &str {
+    match (name.ends_with(']'), name.rfind('[')) {
+        (true, Some(i)) => &name[..i],
+        _ => name,
+    }
+}
+
+/// The name without any trailing `[..]`.
+fn strip_all(name: &str) -> &str {
+    let mut n = name;
+    while n.ends_with(']') {
+        match n.rfind('[') {
+            Some(i) => n = &n[..i],
+            None => break,
+        }
+    }
+    n
+}
+
+fn dump_files(dir: &std::path::Path) -> Result<Vec<PathBuf>> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .with_context(|| format!("reading {}", dir.display()))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "bin"))
+        .collect();
+    files.sort();
+    if files.is_empty() {
+        bail!("no sweep-*.bin in {}", dir.display());
+    }
+    Ok(files)
+}
+
+/// The exhausted pairs of a dump by the nodes they name (`x` and `y` of the pair).
+fn exhausted_by_node(dump: &sc_equiv_search::induct::Dump) -> HashMap<u32, Vec<usize>> {
+    let mut m: HashMap<u32, Vec<usize>> = HashMap::new();
+    for (i, p) in dump.pairs.iter().enumerate() {
+        m.entry(p.x >> 1).or_default().push(i);
+        if p.y >> 1 != p.x >> 1 {
+            m.entry(p.y >> 1).or_default().push(i);
+        }
+    }
+    m
+}
+
+/// The closed nodes of the words, and the pairs of them that are the same function.
+///
+/// The `node` and `head` of a call row are nodes of the region graph before the sweep, the dump
+/// holds the swept graph, so a node of the dump is tied to the calls only through its exhausted
+/// pairs (their literals `x`, `y` are in the swept graph). A pair of equal nodes of the swept
+/// graph that the sweep did ask can only have run out of conflicts (a proof would have merged
+/// them), so it is listed with the exhausted pairs or it was not asked.
+fn support(o: &Options, out: &std::path::Path) -> Result<()> {
+    let re = regex::Regex::new(o.words.as_deref().context("--support needs --words")?)
+        .context("--words")?;
+    let names = read_latches(&o.dir)?;
+    // The words: the names that match, without their last index, numbered in name order.
+    let mut word_names: Vec<String> = names
+        .values()
+        .filter(|n| re.is_match(n))
+        .map(|n| strip_last(n).to_owned())
+        .collect();
+    word_names.sort();
+    word_names.dedup();
+    let word_of: HashMap<&str, u32> = word_names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.as_str(), u32::try_from(i).unwrap_or(u32::MAX)))
+        .collect();
+    let latch_word: HashMap<u32, u32> = names
+        .iter()
+        .filter(|(_, n)| re.is_match(n))
+        .filter_map(|(k, n)| word_of.get(strip_last(n)).map(|w| (*k, *w)))
+        .collect();
+    println!(
+        "words: {}, latches in them: {}",
+        word_names.len(),
+        latch_word.len()
+    );
+    let mut text =
+        String::from("file\tnode\twords\tleaves\tands\tdepth\tfanout\tsig\texhausted_pairs\n");
+    let mut eq = String::from(
+        "file\twords\ta\tb\tinv\tands_a\tands_b\tfanout_a\tfanout_b\tleaves\tsolver\tequal\texhausted_ab\texh_a\texh_b\n",
+    );
+    let mut tot = (0usize, 0usize, 0usize, 0usize);
+    let last = o.limits.last().copied();
+    for f in dump_files(&o.dir)? {
+        let name = f
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let dump = parse_dump(&std::fs::read(&f).with_context(|| format!("reading {name}"))?)
+            .with_context(|| format!("{name} is not a sweep dump"))?;
+        let exh = exhausted_by_node(&dump);
+        let rows = sc_kernel::run_at(o.threads, || {
+            support_rows(
+                &dump,
+                &latch_word,
+                word_names.len(),
+                o.max_words,
+                o.min_ands,
+                o.inputs,
+            )
+        })
+        .map_err(|d| anyhow::anyhow!("{}", d.message))?;
+        let wlist = |r: &SupportRow| {
+            r.words
+                .iter()
+                .map(|&w| word_names[w as usize].as_str())
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let n_exh = |n: u32| exh.get(&n).map_or(0, Vec::len);
+        // `c` exhausted pairs against the constant and `o` against another node.
+        let exh_desc = |n: u32| {
+            let list = exh.get(&n).map_or(&[][..], Vec::as_slice);
+            let c = list
+                .iter()
+                .filter(|&&i| dump.pairs[i].x >> 1 == 0 || dump.pairs[i].y >> 1 == 0)
+                .count();
+            format!("c{c}o{}", list.len() - c)
+        };
+        for r in &rows {
+            let _ = writeln!(
+                text,
+                "{name}\t{}\t{}\t{}\t{}\t{}\t{}\t{:016x}{:016x}\t{}",
+                r.node,
+                wlist(r),
+                r.latches.len() + r.inputs.len(),
+                r.ands,
+                r.depth,
+                r.fanout,
+                r.sig[0],
+                r.sig[1],
+                n_exh(r.node)
+            );
+        }
+        // Groups: same leaves and signature. Each round compares the first of every group
+        // with the others at all limits; the nodes the last limit does not prove equal to it
+        // make the next group.
+        let mut by_sig: BTreeMap<
+            (Vec<u32>, Vec<u32>, [u64; sc_equiv_search::induct::SIM]),
+            Vec<&SupportRow>,
+        > = BTreeMap::new();
+        for r in &rows {
+            by_sig
+                .entry((r.latches.clone(), r.inputs.clone(), r.sig))
+                .or_default()
+                .push(r);
+        }
+        let mut groups: Vec<Vec<&SupportRow>> =
+            by_sig.into_values().filter(|g| g.len() > 1).collect();
+        tot.0 += rows.len();
+        tot.1 += groups.len();
+        while !groups.is_empty() {
+            let pairs: Vec<(&SupportRow, &SupportRow)> = groups
+                .iter()
+                .flat_map(|g| g[1..].iter().map(|m| (g[0], *m)))
+                .collect();
+            let lits: Vec<(u32, u32)> = pairs
+                .iter()
+                .map(|(a, b)| (a.node * 2, b.node * 2 + u32::from(a.inv != b.inv)))
+                .collect();
+            let solved = if o.limits.is_empty() {
+                vec![Vec::new(); lits.len()]
+            } else {
+                sc_kernel::run_at(o.threads, || probe_lits(&dump, &lits, &o.limits))
+                    .map_err(|d| anyhow::anyhow!("{}", d.message))?
+            };
+            let mut next: Vec<Vec<&SupportRow>> = Vec::new();
+            let mut at = 0;
+            for g in &groups {
+                let mut rest = Vec::new();
+                for m in &g[1..] {
+                    let (a, b) = pairs[at];
+                    let res = &solved[at];
+                    at += 1;
+                    tot.2 += 1;
+                    let equal = res.last().is_some_and(|r| r.0 == "unsat");
+                    if !equal {
+                        rest.push(*m);
+                    }
+                    if res.last().is_some_and(|r| r.0 == "sat") {
+                        continue;
+                    }
+                    tot.3 += usize::from(equal);
+                    let solver = o
+                        .limits
+                        .iter()
+                        .zip(res)
+                        .map(|(l, (out, c))| format!("{l}={out}/{c}"))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let both: Vec<String> = exh
+                        .get(&a.node)
+                        .into_iter()
+                        .flatten()
+                        .map(|&i| &dump.pairs[i])
+                        .filter(|p| (p.x >> 1 == b.node) || (p.y >> 1 == b.node))
+                        .map(|p| format!("{}-{}:{}/{}", p.node, p.head, p.conflicts, p.limit))
+                        .collect();
+                    let _ = writeln!(
+                        eq,
+                        "{name}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                        wlist(a),
+                        a.node,
+                        b.node,
+                        u8::from(a.inv != b.inv),
+                        a.ands,
+                        b.ands,
+                        a.fanout,
+                        b.fanout,
+                        a.latches.len() + a.inputs.len(),
+                        if solver.is_empty() {
+                            "-".into()
+                        } else {
+                            solver
+                        },
+                        if res.is_empty() {
+                            "?"
+                        } else if equal {
+                            "yes"
+                        } else {
+                            "open"
+                        },
+                        if both.is_empty() {
+                            "no".into()
+                        } else {
+                            both.join(";")
+                        },
+                        exh_desc(a.node),
+                        exh_desc(b.node),
+                    );
+                }
+                if rest.len() > 1 {
+                    next.push(rest);
+                }
+            }
+            groups = if last.is_some() { next } else { Vec::new() };
+        }
+    }
+    std::fs::write(out, text).with_context(|| format!("writing {}", out.display()))?;
+    let eqp = PathBuf::from(format!("{}.equal.tsv", out.display()));
+    std::fs::write(&eqp, eq).with_context(|| format!("writing {}", eqp.display()))?;
+    println!(
+        "{} closed nodes, {} groups of equal signature, {} pairs solved, {} proved equal at the last limit",
+        tot.0, tot.1, tot.2, tot.3
+    );
+    println!("rows: {} and {}", out.display(), eqp.display());
+    Ok(())
+}
+
+/// The exhausted calls against the constant, by the registers their node reads.
+fn consts(o: &Options, out: &std::path::Path) -> Result<()> {
+    let names = read_latches(&o.dir)?;
+    let calls = read_calls(&o.dir)?;
+    let mut hist: BTreeMap<String, (u32, u32)> = BTreeMap::new();
+    let mut total = 0u32;
+    for f in dump_files(&o.dir)? {
+        let name = f
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let dump = parse_dump(&std::fs::read(&f).with_context(|| format!("reading {name}"))?)
+            .with_context(|| format!("{name} is not a sweep dump"))?;
+        // The exhausted calls against the constant: the pair is the node of the swept graph
+        // against node 0 (the sweep log has the node of the region graph, not of this one).
+        let nodes: Vec<u32> = dump
+            .pairs
+            .iter()
+            .filter_map(|p| match (p.x >> 1, p.y >> 1) {
+                (0, n) | (n, 0) if n != 0 => Some(n),
+                _ => None,
+            })
+            .collect();
+        let logged = calls
+            .iter()
+            .filter(|c| (c.loop_no, c.round, c.reset) == (dump.loop_no, dump.round, dump.reset))
+            .filter(|c| c.sides == "const" && c.outcome == "exhausted")
+            .count();
+        println!(
+            "{name}: {} exhausted pairs against the constant ({logged} exhausted const calls logged)",
+            nodes.len()
+        );
+        let sigs = sc_kernel::run_at(o.threads, || {
+            sc_kernel::try_map_costed(&nodes, |_| 1, |_, &n| Ok(cone_latches(&dump, n)))
+                .unwrap_or_default()
+        })
+        .map_err(|d| anyhow::anyhow!("{}", d.message))?;
+        for ls in sigs {
+            total += 1;
+            let mut regs: Vec<&str> = ls
+                .iter()
+                .map(|k| names.get(k).map_or("?", |n| strip_all(n)))
+                .collect();
+            regs.sort_unstable();
+            regs.dedup();
+            let leafless = regs.is_empty();
+            let key = if leafless {
+                "(no latch)".to_owned()
+            } else {
+                regs.join(",")
+            };
+            let e = hist.entry(key).or_default();
+            e.0 += 1;
+            e.1 += u32::try_from(ls.len()).unwrap_or(u32::MAX);
+        }
+    }
+    let mut v: Vec<(&String, &(u32, u32))> = hist.iter().collect();
+    v.sort_by(|a, b| b.1.0.cmp(&a.1.0).then(a.0.cmp(b.0)));
+    let mut text = String::from("nodes\tlatches_total\tregisters\n");
+    for (k, (n, l)) in &v {
+        let _ = writeln!(text, "{n}\t{l}\t{k}");
+    }
+    std::fs::write(out, text).with_context(|| format!("writing {}", out.display()))?;
+    println!(
+        "{total} exhausted const nodes, {} register sets, written to {}",
+        v.len(),
+        out.display()
+    );
+    for (k, (n, _)) in v.iter().take(15) {
+        let k: String = k.chars().take(150).collect();
+        println!("{n}\t{k}");
+    }
+    Ok(())
+}
+
 /// Writes the leaf sets of all the open pairs of all the dumps.
 fn leaves(o: &Options, out: &std::path::Path) -> Result<()> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(&o.dir)
@@ -194,6 +603,12 @@ pub fn run(o: &Options) -> Result<()> {
     }
     if let Some(out) = &o.leaves {
         return leaves(o, out);
+    }
+    if let Some(out) = &o.support {
+        return support(o, out);
+    }
+    if let Some(out) = &o.consts {
+        return consts(o, out);
     }
     let mut files: Vec<PathBuf> = std::fs::read_dir(&o.dir)
         .with_context(|| format!("reading {}", o.dir.display()))?
@@ -276,6 +691,12 @@ mod tests {
             export: None,
             pairs: None,
             leaves: None,
+            support: None,
+            words: None,
+            max_words: 3,
+            inputs: false,
+            min_ands: 20,
+            consts: None,
             threads: 1,
         };
         assert!(run(&o).unwrap_err().to_string().contains("no sweep-*.bin"));
@@ -291,10 +712,45 @@ mod tests {
             export: None,
             pairs: None,
             leaves: None,
+            support: None,
+            words: None,
+            max_words: 3,
+            inputs: false,
+            min_ands: 20,
+            consts: None,
             threads: 1,
         };
         let e = format!("{:#}", run(&o).unwrap_err());
         assert!(e.contains("not a sweep dump"), "{e}");
+    }
+
+    #[test]
+    fn a_word_is_a_name_without_its_last_index() {
+        assert_eq!(strip_last("u.pmpaddr_q[3][17]"), "u.pmpaddr_q[3]");
+        assert_eq!(strip_all("u.pmpaddr_q[3][17]"), "u.pmpaddr_q");
+        assert_eq!(strip_last("u.x"), "u.x");
+        assert_eq!(strip_all("u.x"), "u.x");
+        assert_eq!(strip_all("u.x[2]y"), "u.x[2]y");
+    }
+
+    #[test]
+    fn a_folder_without_latch_names_is_an_error() {
+        let d = tempfile::tempdir().unwrap();
+        let e = read_latches(d.path()).unwrap_err();
+        assert!(format!("{e:#}").contains("latches.tsv"), "{e:#}");
+        std::fs::write(d.path().join("latches.tsv"), "latch\tside\tname\n7\tgold\n").unwrap();
+        assert!(
+            read_latches(d.path())
+                .unwrap_err()
+                .to_string()
+                .contains("need")
+        );
+        std::fs::write(
+            d.path().join("latches.tsv"),
+            "latch\tside\tname\n7\tgold\tr[0]\n",
+        )
+        .unwrap();
+        assert_eq!(read_latches(d.path()).unwrap()[&7], "r[0]");
     }
 
     #[test]

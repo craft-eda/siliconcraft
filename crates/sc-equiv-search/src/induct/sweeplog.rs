@@ -677,6 +677,29 @@ pub fn probe(dump: &Dump, limits: &[u64]) -> Vec<ProbeRow> {
     done.unwrap_or_default().into_iter().flatten().collect()
 }
 
+/// Solves each literal pair `(x, y)` of `pairs` (literals of the graph of `dump`: `2 * node`,
+/// plus 1 for the complement) at each of `limits`, each in a solver of its own, for the
+/// outcome and the conflicts. The result is in the order of the pairs, then of the limits, the
+/// same at any thread count. Memory: as [`probe`].
+#[must_use]
+pub fn probe_lits(
+    dump: &Dump,
+    pairs: &[(u32, u32)],
+    limits: &[u64],
+) -> Vec<Vec<(&'static str, u64)>> {
+    let done = sc_kernel::try_map_costed(
+        pairs,
+        |_| 1,
+        |_, &(x, y)| {
+            Ok(limits
+                .iter()
+                .map(|&l| probe_pair(&dump.nodes, x, y, NONE, l))
+                .collect::<Vec<_>>())
+        },
+    );
+    done.unwrap_or_default()
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "tests")]
 mod tests {
