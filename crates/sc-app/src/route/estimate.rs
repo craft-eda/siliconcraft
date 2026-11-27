@@ -8,30 +8,27 @@ use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
 use sc_core::names::NameLookup as _;
-use sc_db::library::model::LayerKind;
 use sc_format::IO0002;
-use sc_grid::capacity::{CapacityMap, Demand, LayerInput, TRACK_FRAC_BITS, overflow_stats};
-use sc_grid::congestion::{
-    CongestionEstimator as _, CostClass, DirtySet, LayerDetail, Need, admits,
-};
-use sc_grid::layers::{RoutingLayer, blockers, routing_layers};
+use sc_grid::CongestionAnalysis;
+use sc_grid::SourceFactory as _;
+use sc_grid::capacity::{CapacityMap, Demand, TRACK_FRAC_BITS, overflow_stats};
+use sc_grid::congestion::CongestionEstimator as _;
+use sc_grid::layers::RoutingLayer;
 use sc_grid::resource::ResourceModel;
-use sc_kernel::{Ctx, try_map};
+use sc_kernel::{Ctx, Env, try_map};
 use sc_place::rudy::ModelView;
+use sc_place::{ModelSource, SharedView};
 use sc_place::{PlaceModel, hpwl};
-use sc_route::PatternEstimator;
-use sc_route::codes::{ESTIMATE_NEEDS, PIN_LAYER};
-use sc_route::reserve::{Reserve, local_use, reserve_capacity, reserve_uniform};
-use sc_route::{
-    LogisticCost, Negotiation, PatternDp, RouteEstimateKnobs, RouteGlobalKnobs, RouteGrid,
-    RouteMazeKnobs, RouterParts, SteinerTopology,
+use sc_route::host::{
+    PatternHost, PatternScope, RouterSpec, pattern_provider, usable_capacity as usable_with,
 };
-use sc_steiner::SteinerKnobs;
+use sc_route::{PatternEstimator, RouteGlobalKnobs, RouteMazeKnobs};
 use sc_timing::TimingKnobs;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
-use crate::place::maps::{PeakTile, TopOut, die, die_grid, top_metrics, top_out};
+use crate::place::maps::{PeakTile, TopOut, top_metrics, top_out};
 use crate::place::wire_ratio::{Capacities, ratio, show};
 use crate::registry::Registry;
 
@@ -156,26 +153,6 @@ pub struct RouteEstimated {
     pub demand_ratio: Option<f64>,
     /// The demand over the HPWL; `null` without wire.
     pub detour_factor: Option<f64>,
-}
-
-/// What `route.estimate` reads of a provider: the demand of every layer, at the cost of a step.
-const ESTIMATE_NEED: Need = Need {
-    layers: LayerDetail::PerLayer,
-    max_cost: CostClass::PerStep,
-};
-
-/// Refuses a provider that cannot give what `route.estimate` reads (`RTE0048`).
-fn check_estimator(meta: &sc_grid::congestion::EstimatorMeta) -> Result<(), Diagnostic> {
-    if admits(meta, &ESTIMATE_NEED) {
-        return Ok(());
-    }
-    Err(Diagnostic::new(
-        ESTIMATE_NEEDS,
-        format!(
-            "the estimator `{}` gives {:?} demand at cost {:?} and `route.estimate` needs {:?} demand at cost {:?} or below",
-            meta.id, meta.layers, meta.cost, ESTIMATE_NEED.layers, ESTIMATE_NEED.max_cost
-        ),
-    ))
 }
 
 /// The rows of grid cells per task of the map file.
@@ -352,29 +329,110 @@ params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
 
     fn run(&self, ctx: &mut Ctx, p: RouteEstimateParams) -> Result<RouteEstimated, Diagnostic> {
         let snap = ctx.db.snapshot();
-        let mut prep = prepare(ctx, &snap, &p, None)?;
-        let view = model_view(&prep.model);
-        let meta = prep.est.meta();
-        check_estimator(&meta)?;
-        {
-            let _p = ctx.env.live.phase(meta.phase);
-            prep.est
-                .update(&view, DirtySet::All, &prep.res, &ctx.env.job)?;
-        }
-        summarize(ctx, "route.estimate", &prep, &snap.design, &p)
+        let scope = scope_of(&ctx.env, p.tile_um, &p.min_layer, &p.max_layer)?;
+        let knobs = ctx.env.knobs.clone();
+        // The estimate is a value of the analysis store: built on this snapshot (its update is
+        // inside the phase of the provider) and read here. A value the store serves again
+        // emits the notes of its build again, so the output does not depend on reuse.
+        let mut an = sc_kernel::take(&mut ctx.env);
+        let r = an
+            .get::<EstimateAnalysis>(&ctx.db, &mut ctx.env, scope, knobs)
+            .and_then(|a| {
+                for n in a.replayed_notes() {
+                    ctx.env.emit(n.clone());
+                }
+                let x = a.extra();
+                let parts = Parts {
+                    est: a.estimator(),
+                    res: a.resource(),
+                    model: &x.placement,
+                    layers: &x.layers,
+                    dbu: x.dbu,
+                };
+                summarize(ctx, "route.estimate", &parts, &snap.design, &p)
+            });
+        sc_kernel::put_back(&mut ctx.env, an, r)
     }
 }
 
-/// What `route.estimate` and `route.global` share: the router over the capacity of the grid,
-/// the placement model it reads and the routing layers.
+/// The analysis of `route.estimate`: the provider `pattern` over the placement model.
+pub(super) type EstimateAnalysis = CongestionAnalysis<PatternHost<ModelSource>>;
+
+/// What the estimate covers: the grid and layers of the step and the trees of the timer.
+pub(super) fn scope_of(
+    env: &Env,
+    tile_um: f64,
+    min_layer: &str,
+    max_layer: &str,
+) -> Result<PatternScope, Diagnostic> {
+    let tk = TimingKnobs::from_values(&env.knobs)?;
+    Ok(PatternScope {
+        tile_um,
+        min_layer: min_layer.to_owned(),
+        max_layer: max_layer.to_owned(),
+        pd_degree: usize::try_from(tk.pd_degree).unwrap_or(usize::MAX),
+        pd_alpha: tk.pd_alpha,
+    })
+}
+
+/// What `summarize` reads of a routed step.
+pub(super) struct Parts<'a> {
+    pub est: &'a PatternEstimator,
+    pub res: &'a ResourceModel,
+    pub model: &'a PlaceModel,
+    pub layers: &'a [RoutingLayer],
+    pub dbu: u32,
+}
+
+/// What `route.global` builds: the router over the capacity of the grid, the placement model it
+/// reads and the routing layers.
 pub(super) struct Prepared {
     /// The provider `pattern` over the router of the step.
     pub est: PatternEstimator,
     /// The resource model: the capacity the router plans with.
     pub res: ResourceModel,
-    pub model: PlaceModel,
+    pub model: Arc<PlaceModel>,
     pub layers: Vec<RoutingLayer>,
     pub dbu: u32,
+}
+
+impl Prepared {
+    /// What the output of the step reads.
+    pub(super) fn parts(&self) -> Parts<'_> {
+        Parts {
+            est: &self.est,
+            res: &self.res,
+            model: &self.model,
+            layers: &self.layers,
+            dbu: self.dbu,
+        }
+    }
+}
+
+/// The usable capacity: the routing layers of a step and the capacity map a router works on.
+pub(crate) use sc_grid::usable::Capacity;
+
+/// The capacity that `route.estimate`, `route.global` and the wire ratio of `place.check` read
+/// (`sc_route::host::usable_capacity`) over the pins of the placement model.
+///
+/// # Errors
+/// The errors of the die, the grid, the layers and the capacity, and the reserve.
+pub(crate) fn usable_capacity(
+    env: &mut Env,
+    snap: &sc_db::Snapshot,
+    model: &PlaceModel,
+    spec: (f64, &str, &str),
+    pin_note: bool,
+) -> Result<Capacity, Diagnostic> {
+    usable_with(
+        env,
+        &snap.design,
+        &model_view(model),
+        model.dbu_per_um,
+        spec,
+        pin_note,
+        &mut Vec::new(),
+    )
 }
 
 /// The placed nets of `model`.
@@ -382,301 +440,47 @@ pub(super) fn model_view(model: &PlaceModel) -> ModelView<'_> {
     ModelView::new(model, &model.objs.at, &model.objs.orient)
 }
 
-/// Builds the router of `p` on the snapshot: the layers, the capacity (coarsened by
-/// `route.estimate.coarsen`), the costs and the trees, and the negotiation of `full`
-/// (the `route.global` and `route.maze` knobs when `full` is given, else their defaults,
-/// which the estimate never reads). Emits the notes of the model, the layers and the pins.
+/// Builds the router of `route.global` on the snapshot with the builders of the analysis host of
+/// `route.estimate` (the capacity, the costs and the trees are the same code): the negotiation
+/// of `full` is the `route.global` and `route.maze` knobs. Emits the notes of the model, the
+/// layers and the pins.
 pub(super) fn prepare(
-    ctx: &mut Ctx,
+    env: &mut Env,
     snap: &sc_db::Snapshot,
-    p: &RouteEstimateParams,
-    full: Option<(RouteGlobalKnobs, RouteMazeKnobs)>,
+    scope: &PatternScope,
+    full: (RouteGlobalKnobs, RouteMazeKnobs),
 ) -> Result<Prepared, Diagnostic> {
-    let knobs = RouteEstimateKnobs::from_values(&ctx.env.knobs)?;
-    let tk = TimingKnobs::from_values(&ctx.env.knobs)?;
-    let d = &snap.design;
-    let (model, notes) = PlaceModel::build(snap, &ctx.env.job)?;
-    let dbu = model.dbu_per_um;
-    for n in notes {
-        ctx.env.emit(n);
+    let mut notes = Vec::new();
+    let opened = ModelSource::open(snap, &env.job)?;
+    for n in opened.notes {
+        env.emit(n);
     }
-    let Capacity { layers, cap } = usable_capacity(
-        ctx,
-        snap,
-        &model,
-        (p.tile_um, &p.min_layer, &p.max_layer),
+    let model = opened.extra;
+    let dbu = opened.dbu_per_um;
+    let cap = usable_with(
+        env,
+        &snap.design,
+        &SharedView(Arc::clone(&model)),
+        dbu,
+        (scope.tile_um, &scope.min_layer, &scope.max_layer),
         true,
+        &mut notes,
     )?;
-    let Some(libs) = d.libs.clone() else {
-        return Err(Diagnostic::new(
-            sc_grid::codes::NOT_A_ROUTING_LAYER,
-            "no library is loaded, so there are no routing layers",
-        ));
+    let spec = RouterSpec {
+        tile_um: scope.tile_um,
+        pd_degree: scope.pd_degree,
+        pd_alpha: scope.pd_alpha,
+        full: Some(full),
+        design: &snap.design,
     };
-    // The pins: on the lowest routing layer of the library, as an index into the layers
-    // of the estimate (below 0 when it is under `min_layer`).
-    let all = libs.layers();
-    let routing: Vec<usize> = (0..all.len())
-        .filter(|&i| all[i].kind == LayerKind::Routing)
-        .collect();
-    let first = layers[0].id.index();
-    let below = routing.iter().take_while(|&&i| i < first).count();
-    let pin_layer = -i32::try_from(below).unwrap_or(i32::MAX);
-    let res = ResourceModel::new(cap);
-    // The router plans on the edge capacity of the model: one capacity, one use function.
-    let grid = RouteGrid::from_model(&res)?;
-    let via_dbu = via_cost_dbu(knobs.via_gcells, p.tile_um, knobs.coarsen, dbu);
-    let (extra, no_r) = layer_extra(all, &layers, knobs.layer_r_weight);
-    if !no_r.is_empty() {
-        ctx.env.emit(Diagnostic::new(
-            sc_route::codes::LAYER_NO_R,
-            format!(
-                "the routing layers {} have no resistance, so wire costs the same on every layer",
-                no_r.join(", ")
-            ),
-        ));
-    }
-    let base =
-        LogisticCost::new(knobs.congestion_weight, knobs.slope, via_dbu).with_layer_extra(extra);
-    let (gk, mk) = full.unwrap_or_default();
-    let negotiation =
-        Negotiation::from_knobs(&gk, &mk, base.clone(), via_dbu, row_units(&layers, dbu));
-    let router = PatternEstimator::pattern(RouterParts {
-        grid,
-        cost: Box::new(base),
-        topology: Box::new(SteinerTopology::new(SteinerKnobs::new(
-            usize::try_from(tk.pd_degree).unwrap_or(usize::MAX),
-            tk.pd_alpha,
-        ))?),
-        assign: Box::new(PatternDp),
-        pin_layer,
-        z: knobs.z,
-        window: sc_route::router::WINDOW,
-        negotiation,
-    });
+    let (est, res, layers) = pattern_provider(env, cap, dbu, &spec, &mut notes)?;
     Ok(Prepared {
-        est: router,
+        est,
         res,
         model,
         layers,
         dbu,
     })
-}
-
-/// The units of the loop rows of routing: the DBU per um and the layer names, lowest first.
-fn row_units(layers: &[RoutingLayer], dbu: u32) -> sc_route::RowUnits {
-    sc_route::RowUnits {
-        dbu_per_um: dbu,
-        layers: layers.iter().map(|l| l.name.clone()).collect(),
-    }
-}
-
-/// The usable capacity: the routing layers of a step and the capacity map the global router
-/// works on.
-pub(crate) struct Capacity {
-    /// The routing layers from the lowest to the highest, with their tracks.
-    pub layers: Vec<RoutingLayer>,
-    /// The free tracks of the grid (blockers taken out, merged by `route.estimate.coarsen`, the
-    /// share that `route.estimate.reserve_*` keeps for pins and local wiring taken out).
-    pub cap: CapacityMap,
-}
-
-/// The capacity that `route.estimate`, `route.global` and the wire ratio of `place.check` read:
-/// the layers from `min` to `max`, the free tracks of a grid of `tile_um` `GCell`s over the die
-/// without the blockers, coarsened and reserved by the knobs `route.estimate.*`. Emits the
-/// notes of the layers and the blockers, and the note `RTE0007` with `pin_note`.
-///
-/// # Errors
-/// The errors of the die, the grid, the layers and the capacity.
-pub(crate) fn usable_capacity(
-    ctx: &mut Ctx,
-    snap: &sc_db::Snapshot,
-    model: &PlaceModel,
-    (tile_um, min, max): (f64, &str, &str),
-    pin_note: bool,
-) -> Result<Capacity, Diagnostic> {
-    let knobs = RouteEstimateKnobs::from_values(&ctx.env.knobs)?;
-    let d = &snap.design;
-    let area = die(d)?;
-    let Some(libs) = d.libs.clone() else {
-        return Err(Diagnostic::new(
-            sc_grid::codes::NOT_A_ROUTING_LAYER,
-            format!("no library is loaded, so `{min}` is not a routing layer"),
-        ));
-    };
-    let (layers, layer_notes) = routing_layers(d, &libs, area, min, max)?;
-    let fine = die_grid(d, tile_um, model.dbu_per_um)?;
-    for n in layer_notes {
-        ctx.env.emit(n);
-    }
-    if pin_note {
-        let all = libs.layers();
-        if let Some(first) = all.iter().find(|l| l.kind == LayerKind::Routing) {
-            ctx.env.emit(Diagnostic::new(
-                PIN_LAYER,
-                format!(
-                    "pins are taken on `{}`, the lowest routing layer of the library",
-                    first.name
-                ),
-            ));
-        }
-    }
-    let ids: Vec<_> = layers.iter().map(|l| l.id).collect();
-    let (shapes, shape_notes) = blockers(d, &libs, &ids)?;
-    for n in shape_notes {
-        ctx.env.emit(n);
-    }
-    ctx.env
-        .job
-        .charge(shapes.iter().map(|s| s.len() as u64).sum())?;
-    let inputs: Vec<LayerInput<'_>> = layers
-        .iter()
-        .zip(&shapes)
-        .map(|(l, s)| LayerInput {
-            id: l.id,
-            tracks: &l.tracks,
-            shapes: s,
-        })
-        .collect();
-    let mut cap = CapacityMap::build(&fine, &inputs)?;
-    ctx.env.job.charge((fine.len() * layers.len()) as u64)?;
-    let factor = usize::try_from(knobs.coarsen).unwrap_or(1);
-    if factor > 1 {
-        cap = cap.coarsen(factor, factor);
-    }
-    apply_reserve(ctx, &knobs, &layers, model, &mut cap)?;
-    Ok(Capacity { layers, cap })
-}
-
-/// Takes the capacity pins and local wiring will use out of `cap` (the soft capacity of
-/// `route.estimate.reserve_*`), on the grid of `cap`; notes it as `RTE0034`.
-fn apply_reserve(
-    ctx: &mut Ctx,
-    knobs: &RouteEstimateKnobs,
-    layers: &[RoutingLayer],
-    model: &PlaceModel,
-    cap: &mut CapacityMap,
-) -> Result<(), Diagnostic> {
-    let names: Vec<&str> = layers.iter().map(|l| l.name.as_str()).collect();
-    let mut on = vec![knobs.reserve_layers.is_empty(); layers.len()];
-    for want in &knobs.reserve_layers {
-        let Some(i) = names.iter().position(|n| n == want) else {
-            return Err(Diagnostic::new(
-                sc_route::codes::RESERVE_LAYER,
-                format!(
-                    "`{want}` in `route.estimate.reserve_layers` is not a routing layer of the estimate ({})",
-                    names.join(", ")
-                ),
-            ));
-        };
-        on[i] = true;
-    }
-    if knobs.reserve_max >= 1.0 && knobs.reserve_min >= 1.0 {
-        return Ok(());
-    }
-    if knobs.reserve_min > knobs.reserve_max {
-        return Err(Diagnostic::new(
-            sc_route::codes::RESERVE_ORDER,
-            format!(
-                "`route.estimate.reserve_min` ({}) is above `reserve_max` ({})",
-                knobs.reserve_min, knobs.reserve_max
-            ),
-        ));
-    }
-    let r = Reserve {
-        max: knobs.reserve_max,
-        min: knobs.reserve_min,
-        mid: knobs.reserve_mid,
-        slope: knobs.reserve_slope,
-        rudy_weight: knobs.reserve_rudy_weight,
-        layers: on,
-    };
-    // Uniform share: no pin or wire counts, no congestion, no ratio array.
-    let counts = if r.min >= r.max {
-        reserve_uniform(cap, &r);
-        None
-    } else {
-        let view = model_view(model);
-        let used = local_use(cap.grid(), &view)?;
-        reserve_capacity(cap, &used, &r);
-        Some((
-            used.pins.iter().map(|&p| u128::from(p)).sum::<u128>(),
-            used.wire.iter().map(|&w| u128::from(w)).sum::<u128>()
-                >> sc_route::reserve::WIRE_FRAC_BITS,
-        ))
-    };
-    let on: Vec<&str> = names
-        .iter()
-        .zip(&r.layers)
-        .filter(|&(_, &o)| o)
-        .map(|(n, _)| *n)
-        .collect();
-    let what = match counts {
-        Some((pins, wire)) => format!(
-            "{pins} pins and {wire} DBU of wire spread over the nets; logistic ratio around {} with slope {}",
-            r.mid, r.slope
-        ),
-        None => "the same share in every GCell".to_owned(),
-    };
-    ctx.env.emit(Diagnostic::new(
-        sc_route::codes::RESERVE,
-        format!(
-            "the capacity of {} keeps {} to {} of its free tracks ({what})",
-            on.join(", "),
-            r.min,
-            r.max,
-        ),
-    ));
-    Ok(())
-}
-
-/// The cost of one via level in DBU of wire: `via_gcells` sides of the `GCell` of the grid routed.
-fn via_cost_dbu(via_gcells: f64, tile_um: f64, coarsen: i64, dbu_per_um: u32) -> u64 {
-    #[allow(clippy::cast_precision_loss, reason = "a small factor")]
-    let side_um = tile_um * coarsen as f64;
-    let v = (via_gcells * side_um * f64::from(dbu_per_um)).round_ties_even();
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "a knob of at most 10000 GCell sides"
-    )]
-    let v = v.max(0.0) as u64;
-    v
-}
-
-/// What one DBU of wire costs more on each routing layer, `weight * R / Rmax` in `1/256`, and the
-/// layers without a resistance. With such a layer, or with weight 0, the term is off.
-fn layer_extra(
-    all: &[sc_db::library::model::Layer],
-    layers: &[sc_grid::layers::RoutingLayer],
-    weight: f64,
-) -> (Vec<u32>, Vec<String>) {
-    if weight <= 0.0 {
-        return (Vec::new(), Vec::new());
-    }
-    let no_r: Vec<String> = layers
-        .iter()
-        .filter(|l| !all[l.id.index()].r_kohm_per_um.is_some_and(|r| r > 0.0))
-        .map(|l| format!("`{}`", l.name))
-        .collect();
-    if !no_r.is_empty() {
-        return (Vec::new(), no_r);
-    }
-    let r: Vec<f64> = layers
-        .iter()
-        .map(|l| all[l.id.index()].r_kohm_per_um.unwrap_or(0.0))
-        .collect();
-    let top = r.iter().copied().fold(0.0, f64::max);
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "a small positive cost, below the range of the knob times 256"
-    )]
-    let extra = r
-        .iter()
-        .map(|v| (weight * v / top * f64::from(sc_route::cost::UNIT)).round_ties_even() as u32)
-        .collect();
-    (extra, Vec::new())
 }
 
 /// The output of a routed `prep` and its metrics under `prefix` (`route.estimate` or
@@ -688,11 +492,11 @@ fn layer_extra(
 pub(super) fn summarize(
     ctx: &mut Ctx,
     prefix: &str,
-    prep: &Prepared,
+    prep: &Parts<'_>,
     d: &sc_db::Design,
     p: &RouteEstimateParams,
 ) -> Result<RouteEstimated, Diagnostic> {
-    let (router, model, layers, dbu) = (prep.est.router(), &prep.model, &prep.layers, prep.dbu);
+    let (router, model, layers, dbu) = (prep.est.router(), prep.model, prep.layers, prep.dbu);
     let totals = router.totals()?;
     let grid = router.grid();
     let cap = grid.cap();
@@ -878,107 +682,4 @@ pub(super) fn summarize(
         peak_utilisation_tile: PeakTile::of(g, s.peak_utilisation_tile, dbu),
         top: top_out(&s.top),
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use sc_core::geom::Point;
-    use sc_core::id::LayerId;
-    use sc_db::library::model::{Layer, LayerKind};
-    use sc_grid::capacity::TrackLayer;
-    use sc_grid::layers::RoutingLayer;
-
-    use super::{check_estimator, layer_extra, via_cost_dbu};
-
-    #[test]
-    fn route_estimate_refuses_a_summed_map_and_a_sign_off_cost() {
-        use sc_grid::congestion::{CostClass, EstimatorMeta, LayerDetail, UpdateKind};
-        let meta = |layers, cost| EstimatorMeta {
-            id: "stub",
-            layers,
-            update: UpdateKind::Rebuild,
-            cost,
-            phase: "congestion.estimate.pattern",
-        };
-        assert!(check_estimator(&meta(LayerDetail::PerLayer, CostClass::InLoop)).is_ok());
-        let e = check_estimator(&meta(LayerDetail::Summed, CostClass::InLoop)).unwrap_err();
-        assert_eq!(e.code().as_str(), "RTE0048");
-        assert_eq!(
-            e.message,
-            "the estimator `stub` gives Summed demand at cost InLoop and `route.estimate` needs PerLayer demand at cost PerStep or below"
-        );
-        let e = check_estimator(&meta(LayerDetail::PerLayer, CostClass::SignOff)).unwrap_err();
-        assert!(e.message.contains("at cost SignOff"), "{}", e.message);
-    }
-
-    fn layer(name: &str, r: Option<f64>) -> Layer {
-        Layer {
-            name: name.to_owned(),
-            kind: LayerKind::Routing,
-            direction: None,
-            pitch: Point { x: 1, y: 1 },
-            offset: Point { x: 0, y: 0 },
-            width: 1,
-            r_kohm_per_um: r,
-            c_ff_per_um: None,
-            via_r_kohm: None,
-        }
-    }
-
-    fn routing(all: &[Layer]) -> Vec<RoutingLayer> {
-        all.iter()
-            .enumerate()
-            .map(|(k, l)| RoutingLayer {
-                id: LayerId::new(u32::try_from(k).unwrap_or(0)),
-                name: l.name.clone(),
-                tracks: TrackLayer {
-                    horizontal: k % 2 == 0,
-                    patterns: Vec::new(),
-                    bloat: 0,
-                },
-                from_pitch: false,
-            })
-            .collect()
-    }
-
-    #[test]
-    fn the_term_of_a_layer_follows_its_resistance() {
-        let all = [
-            layer("a", Some(0.8)),
-            layer("b", Some(0.2)),
-            layer("c", Some(0.05)),
-        ];
-        // 0.5 * R / 0.8 in 1/256.
-        assert_eq!(
-            layer_extra(&all, &routing(&all), 0.5),
-            (vec![128, 32, 8], Vec::new())
-        );
-        // Weight 0 is off, with no note.
-        assert_eq!(
-            layer_extra(&all, &routing(&all), 0.0),
-            (Vec::new(), Vec::new())
-        );
-    }
-
-    #[test]
-    fn a_layer_without_a_resistance_turns_the_term_off_and_is_named() {
-        let all = [
-            layer("a", Some(0.8)),
-            layer("b", None),
-            layer("c", Some(0.0)),
-        ];
-        assert_eq!(
-            layer_extra(&all, &routing(&all), 0.5),
-            (Vec::new(), vec!["`b`".to_owned(), "`c`".to_owned()])
-        );
-    }
-
-    #[test]
-    fn the_via_cost_scales_with_the_grid() {
-        assert_eq!(via_cost_dbu(0.435, 6.9, 1, 1000), 3002);
-        assert_eq!(via_cost_dbu(0.435, 0.57, 1, 1000), 248);
-        // Coarsening doubles the side.
-        assert_eq!(via_cost_dbu(0.435, 6.9, 2, 1000), 6003);
-        assert_eq!(via_cost_dbu(0.0, 6.9, 1, 1000), 0);
-    }
 }

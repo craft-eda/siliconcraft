@@ -3,9 +3,12 @@
 
 use sc_core::geom::Point;
 use sc_grid::capacity::{RATIO_ONE, TRACK_FRAC_BITS};
+use sc_grid::congestion::PlacedView;
+use sc_grid::reserve::{Reserve, congestion, local_use, reserve_capacity, reserve_uniform};
 use sc_kernel::run_at;
-use sc_route::reserve::{Reserve, congestion, local_use, reserve_capacity, reserve_uniform};
-use sc_route::router::{NET_GRAIN, PlacedView};
+
+/// The nets per task of the pass over the nets (a private constant of the module).
+const NET_GRAIN: usize = 1024;
 
 use crate::common::{grid, pt, tile_cap};
 

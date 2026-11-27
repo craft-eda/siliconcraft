@@ -27,6 +27,7 @@ pub mod lg;
 pub mod mixed;
 pub mod model;
 pub mod rudy;
+pub mod source;
 pub mod weights;
 
 /// The fixtures of the integration tests, for tests of private items.
@@ -49,4 +50,5 @@ pub use hpwl::{HpwlSplit, HpwlSum, hpwl, hpwl_f64, hpwl_per_net, hpwl_split};
 pub use lg::{FreeSites, LG_CHARGE_BATCH, LgStats, Scope, Window, legalize, legalize_weighted};
 pub use mixed::{MixedStats, MlgStats};
 pub use model::{ObjSrc, ObjTable, PinOrigin, PinRef, PlaceModel, PortPins, RowModel, Segment};
+pub use source::{ModelPlacement, ModelSource, SharedView};
 pub use weights::{MomentumWeights, NetWeigher, criticality, incident_weight, momentum};

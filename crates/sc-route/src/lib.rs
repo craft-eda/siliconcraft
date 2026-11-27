@@ -23,11 +23,11 @@ pub mod cost;
 pub mod detailed;
 pub mod estimator;
 pub mod grid;
+pub mod host;
 pub mod knobs;
 pub mod maze;
 pub mod negotiate;
 pub mod pattern;
-pub mod reserve;
 pub mod router;
 pub mod rows;
 pub mod schedule;
@@ -39,6 +39,7 @@ pub use codes::CODES;
 pub use cost::{CostModel, LogisticCost, NthuCost};
 pub use estimator::PatternEstimator;
 pub use grid::{DemandMap, GIdx, Leg, RouteGrid};
+pub use host::{PatternExtra, PatternHost, PatternScope};
 pub use knobs::{
     RouteDetailedKnobs, RouteEstimateKnobs, RouteGlobalKnobs, RouteMazeKnobs, RoutePinAccessKnobs,
 };

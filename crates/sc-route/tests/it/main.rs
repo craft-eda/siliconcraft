@@ -9,6 +9,7 @@
 )]
 
 mod access;
+mod analysis;
 mod common;
 mod detailed;
 mod edges;

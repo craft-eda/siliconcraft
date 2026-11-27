@@ -299,7 +299,7 @@ fn wire_ratio(
         ));
         return Ok(None);
     };
-    let capacity = usable_capacity(ctx, snap, model, (tile, lo, hi), false)?;
+    let capacity = usable_capacity(&mut ctx.env, snap, model, (tile, lo, hi), false)?;
     let caps = Capacities::of(&capacity, model.region, model.dbu_per_um)?;
     let per_um = f64::from(model.dbu_per_um);
     let (x_um, y_um) = (x_dbu / per_um, y_dbu / per_um);

@@ -501,3 +501,174 @@ fn the_estimate_reports_the_ratios_and_the_use_of_each_layer() {
     assert_eq!(get("route.estimate.wire_ratio"), hpwl / cap);
     assert_eq!(get("route.estimate.demand_ratio"), demand / cap);
 }
+
+#[test]
+fn the_estimate_is_a_value_of_the_analysis_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = placed(dir.path());
+    let p = json!({"tile_um": 2.0, "min_layer": "met1", "max_layer": "met3"});
+    let first = estimate(&mut ctx, p.clone()).unwrap();
+    let stats = |ctx: &sc_kernel::Ctx| {
+        ctx.env
+            .analyses
+            .stats()
+            .into_iter()
+            .find(|s| s.0 == "route_estimate")
+            .unwrap()
+            .1
+    };
+    let s = stats(&ctx);
+    assert_eq!((s.builds, s.reused, s.rebuilds), (1, 0, 0));
+    // The same request on the same epoch is served by the value, with the same output.
+    let again = estimate(&mut ctx, p).unwrap();
+    assert_eq!(first, again);
+    let s = stats(&ctx);
+    assert_eq!((s.builds, s.reused), (1, 1));
+    // Another grid is another scope: the value is built again.
+    estimate(
+        &mut ctx,
+        json!({"tile_um": 4.0, "min_layer": "met1", "max_layer": "met3"}),
+    )
+    .unwrap();
+    let s = stats(&ctx);
+    assert_eq!((s.builds, s.rebuilds), (2, 1));
+}
+
+/// An edit of the placed design, the same in the context that estimated before it and in a fresh
+/// one that did not.
+#[derive(Clone, Copy, Debug)]
+enum Edit {
+    /// The first instance goes to the middle of the die.
+    Move,
+    /// Special wiring on `met1` across the die.
+    SpecialWiring,
+}
+
+fn edit(ctx: &mut sc_kernel::Ctx, what: Edit) {
+    use sc_core::geom::{Orient, Point};
+    use sc_core::id::{InstId, LayerId, NetId};
+    use sc_db::{PlaceStatus, RouteKind, Seg};
+    let snap = ctx.db.snapshot();
+    let d = &snap.design;
+    let die = d.die.unwrap();
+    let mid = Point {
+        x: i32::midpoint(die.lo.x, die.hi.x),
+        y: i32::midpoint(die.lo.y, die.hi.y),
+    };
+    let mut t = ctx.db.begin();
+    match what {
+        Edit::Move => {
+            t.place(InstId::new(0), mid, Orient::N, PlaceStatus::Placed)
+                .unwrap();
+        }
+        Edit::SpecialWiring => {
+            let met1 = d
+                .libs
+                .as_ref()
+                .unwrap()
+                .layers()
+                .iter()
+                .position(|l| l.name == "met1")
+                .unwrap();
+            let seg = Seg {
+                kind: RouteKind::Special,
+                ..Seg::wire(
+                    NetId::new(0),
+                    LayerId::new(u32::try_from(met1).unwrap()),
+                    Point {
+                        x: die.lo.x,
+                        y: mid.y,
+                    },
+                    Point {
+                        x: die.hi.x,
+                        y: mid.y,
+                    },
+                    2000,
+                )
+            };
+            t.add_seg(seg).unwrap();
+        }
+    }
+    let _ = t.commit("edit");
+}
+
+fn estimated_after(what: Edit, reserve: bool, stay: bool) -> (Value, Value, u64) {
+    let p = json!({"tile_um": 2.0, "min_layer": "met1", "max_layer": "met3"});
+    let dir = tempfile::tempdir().unwrap();
+    let setup = |ctx: &mut sc_kernel::Ctx| {
+        if reserve {
+            let k = &mut ctx.env.knobs;
+            k.insert("route.estimate.reserve_max".into(), KnobValue::Float(0.9));
+            k.insert("route.estimate.reserve_min".into(), KnobValue::Float(0.5));
+        }
+    };
+    // The context that estimated before the edit and is served by the store after it.
+    let mut live = placed(dir.path());
+    setup(&mut live);
+    if stay {
+        estimate(&mut live, p.clone()).unwrap();
+    }
+    edit(&mut live, what);
+    let _ = live.env.events.take_sorted();
+    let got = estimate(&mut live, p.clone()).unwrap();
+    let rebuilds = live
+        .env
+        .analyses
+        .stats()
+        .into_iter()
+        .find(|s| s.0 == "route_estimate")
+        .unwrap()
+        .1
+        .rebuilds;
+    // A fresh context with the same edit before its only estimate.
+    let mut fresh = placed(dir.path());
+    setup(&mut fresh);
+    edit(&mut fresh, what);
+    let _ = fresh.env.events.take_sorted();
+    let want = estimate(&mut fresh, p).unwrap();
+    (got, want, rebuilds)
+}
+
+#[test]
+fn an_estimate_after_an_edit_is_the_estimate_of_a_fresh_context() {
+    for (what, reserve) in [
+        (Edit::Move, false),
+        (Edit::Move, true),
+        (Edit::SpecialWiring, false),
+    ] {
+        let (got, want, rebuilds) = estimated_after(what, reserve, true);
+        assert_eq!(got, want, "{what:?}, reserve {reserve}");
+        assert_eq!(rebuilds, 1, "{what:?}: the value is built again");
+    }
+}
+
+#[test]
+fn a_move_changes_the_wirelength_the_output_reads() {
+    // The edit is not a no-op: the hpwl of the placement and the estimate move with it.
+    let dir = tempfile::tempdir().unwrap();
+    let p = json!({"tile_um": 2.0, "min_layer": "met1", "max_layer": "met3"});
+    let mut ctx = placed(dir.path());
+    let before = estimate(&mut ctx, p.clone()).unwrap();
+    edit(&mut ctx, Edit::Move);
+    let after = estimate(&mut ctx, p).unwrap();
+    assert_ne!(before["hpwl_um"], after["hpwl_um"]);
+    assert_ne!(before["wirelength_um"], after["wirelength_um"]);
+}
+
+#[test]
+fn the_notes_of_a_served_value_are_the_notes_of_a_build() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = json!({"tile_um": 2.0, "min_layer": "met1", "max_layer": "met3"});
+    let mut ctx = placed(dir.path());
+    let notes = |ctx: &mut sc_kernel::Ctx| {
+        let (d, _) = ctx.env.events.take_sorted();
+        d.into_iter()
+            .map(|x| (x.2.code().as_str().to_owned(), x.2.message))
+            .collect::<Vec<_>>()
+    };
+    estimate(&mut ctx, p.clone()).unwrap();
+    let built = notes(&mut ctx);
+    assert!(built.iter().any(|n| n.0 == "RTE0007"), "{built:?}");
+    estimate(&mut ctx, p).unwrap();
+    assert_eq!(notes(&mut ctx), built);
+}

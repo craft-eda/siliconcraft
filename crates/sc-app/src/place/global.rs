@@ -468,7 +468,7 @@ fn usable_dbu(
     let (Some(t), Some(lo), Some(hi)) = (p.tile_um, &p.min_layer, &p.max_layer) else {
         return Ok(0.0);
     };
-    let c = usable_capacity(ctx, snap, model, (t, lo, hi), false)?;
+    let c = usable_capacity(&mut ctx.env, snap, model, (t, lo, hi), false)?;
     let caps = Capacities::of(&c, model.region, model.dbu_per_um)?;
     Ok(caps.usable_sum_um(None) * f64::from(model.dbu_per_um))
 }

@@ -1,31 +1,12 @@
 //! What the commands that report a map of tiles share: the grid over the die and the output of
 //! a tile and of the highest shares.
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::Rect;
-use sc_db::Design;
 use sc_grid::TileGrid;
-use sc_grid::codes::NO_TILE_AREA;
 use sc_grid::rank::{TOP_PER_MILLE, TopShare};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-/// The die of `d`.
-///
-/// # Errors
-/// `GRD0001` without a die.
-pub(crate) fn die(d: &Design) -> Result<Rect, Diagnostic> {
-    d.die
-        .ok_or_else(|| Diagnostic::new(NO_TILE_AREA, "the design has no die area"))
-}
-
-/// The grid of square tiles of `tile_um` microns over the die of `d`.
-///
-/// # Errors
-/// `GRD0001` without a die, the errors of [`TileGrid::square_um`].
-pub(crate) fn die_grid(d: &Design, tile_um: f64, dbu_per_um: u32) -> Result<TileGrid, Diagnostic> {
-    TileGrid::square_um(die(d)?, tile_um, dbu_per_um)
-}
+pub(crate) use sc_grid::usable::{die, die_grid};
 
 /// A tile of the grid.
 #[derive(Debug, Serialize, JsonSchema)]

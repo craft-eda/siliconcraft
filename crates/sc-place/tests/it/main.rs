@@ -13,6 +13,7 @@ mod mixed;
 mod model;
 mod overlay;
 mod pin_density;
+mod placement_source;
 mod routability;
 mod rudy;
 mod wa;

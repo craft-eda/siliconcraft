@@ -5,7 +5,7 @@
 //! with `cong = pin density + w * RUDY` of the tile and a logistic ratio that falls from a
 //! largest to a least share as the congestion rises,
 //! `ratio = min + (max - min) / (1 + exp((cong - mid) * k))`. The hard capacity is the free
-//! tracks of `sc-grid`. RUDY is Spindler and Johannes's rectangular uniform wire density.
+//! tracks of the capacity map. RUDY is Spindler and Johannes's rectangular uniform wire density.
 //!
 //! Units: the pin density of a tile is its pins over its routing sites (the product of the
 //! tracks of the lowest horizontal and the lowest vertical layer in it); the RUDY term is the
@@ -21,12 +21,14 @@
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
+use crate::TileGrid;
+use crate::capacity::{CapacityMap, RATIO_ONE, TRACK_FRAC_BITS};
+use crate::congestion::PlacedView;
 use sc_api::diag::Diagnostic;
-use sc_grid::TileGrid;
-use sc_grid::capacity::{CapacityMap, RATIO_ONE, TRACK_FRAC_BITS};
 use sc_kernel::{for_chunks_mut, try_map};
 
-use crate::router::{NET_GRAIN, PlacedView};
+/// The nets per task of the pass over the nets. A data partition, not derived from the thread count.
+const NET_GRAIN: usize = 1024;
 
 /// Fractional bits of [`LocalUse::wire`].
 pub const WIRE_FRAC_BITS: u32 = 8;
@@ -158,7 +160,7 @@ pub fn congestion(cap: &CapacityMap, u: &LocalUse, rudy_weight: f64) -> Vec<f64>
         for (k, v) in chunk.iter_mut().enumerate() {
             let t = start + k;
             #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
-            let tile = t as sc_grid::Tile;
+            let tile = t as crate::Tile;
             let tr = |l: Option<usize>| l.map_or(0, |l| cap.tracks(l, tile));
             // Tracks in 1/256: sites = th * tv / 256^2.
             let sites =

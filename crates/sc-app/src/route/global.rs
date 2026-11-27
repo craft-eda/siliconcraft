@@ -13,7 +13,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use super::estimate::{
-    Prepared, RouteEstimateParams, RouteEstimated, model_view, prepare, summarize,
+    Prepared, RouteEstimateParams, RouteEstimated, model_view, prepare, scope_of, summarize,
 };
 use super::groute::{GViaRow, GWire, Groute, GrouteGrid, GrouteLayer};
 use crate::registry::Registry;
@@ -183,7 +183,8 @@ params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
         let gk = RouteGlobalKnobs::from_values(&ctx.env.knobs)?;
         let mk = RouteMazeKnobs::from_values(&ctx.env.knobs)?;
         let snap = ctx.db.snapshot();
-        let mut prep = prepare(ctx, &snap, &p, Some((gk, mk)))?;
+        let scope = scope_of(&ctx.env, p.tile_um, &p.min_layer, &p.max_layer)?;
+        let mut prep = prepare(&mut ctx.env, &snap, &scope, (gk, mk))?;
         let note = prep.est.router().negotiation_settings().note();
         ctx.env.emit(note);
         // The rows carry the lowest layers only when there are more than a row holds.
@@ -197,7 +198,7 @@ params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
                 .router_mut()
                 .route_with(&view, &ctx.env.job, &ctx.env.live)?
         };
-        let routes = summarize(ctx, "route.global", &prep, &snap.design, &p)?;
+        let routes = summarize(ctx, "route.global", &prep.parts(), &snap.design, &p)?;
         let dbu = prep.dbu;
         for d in rep.diagnostics() {
             ctx.env.emit(d);
