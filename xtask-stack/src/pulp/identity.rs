@@ -129,10 +129,10 @@ pub(crate) fn set_sink(sink: Option<(PathBuf, String)>) {
 
 /// The failures of [`capture`] since the last call.
 pub(crate) fn take_errors() -> Vec<String> {
-    ERRORS
-        .lock()
-        .map(|mut e| std::mem::take(&mut *e))
-        .unwrap_or_else(|p| vec![format!("the error list is poisoned: {p}")])
+    ERRORS.lock().map_or_else(
+        |poisoned| vec![format!("the error list is poisoned: {poisoned}")],
+        |mut errors| std::mem::take(&mut *errors),
+    )
 }
 
 /// The digest of a checkpoint: its manifest without the tool version, and the input chain hash.
@@ -399,19 +399,19 @@ pub(crate) fn thread_differences(rec: &Record, label: &str, a: u32, b: u32) -> O
 }
 
 /// The first line that differs between two compared texts, with its number.
-pub(crate) fn first_line_difference(a: &str, b: &str) -> String {
-    let (mut x, mut y) = (a.lines(), b.lines());
-    let mut n = 0;
+pub(crate) fn first_line_difference(left: &str, right: &str) -> String {
+    let (mut lines_left, mut lines_right) = (left.lines(), right.lines());
+    let mut number = 0;
     loop {
-        n += 1;
-        match (x.next(), y.next()) {
-            (Some(l), Some(m)) if l == m => {}
+        number += 1;
+        match (lines_left.next(), lines_right.next()) {
+            (Some(one), Some(other)) if one == other => {}
             (None, None) => return "same lines".to_owned(),
-            (l, m) => {
+            (one, other) => {
                 return format!(
-                    "line {n}: `{}` and `{}`",
-                    l.unwrap_or("<end>"),
-                    m.unwrap_or("<end>")
+                    "line {number}: `{}` and `{}`",
+                    one.unwrap_or("<end>"),
+                    other.unwrap_or("<end>")
                 );
             }
         }
@@ -640,53 +640,15 @@ pub(crate) fn run(root: &Path, args: &Args) -> Result<()> {
     let mut diffs = Vec::new();
     for threads in [1, args.threads] {
         for (variant, ps) in &points {
-            let tag = format!("{threads}");
-            let dir = work.join(format!("{variant}-{ps}-{tag}"));
-            let _ = std::fs::remove_dir_all(&logs);
-            let _ = std::fs::remove_dir_all(&dir);
-            let before = sweep_files(root)?;
-            set_sink(Some((dir.clone(), tag)));
-            let load_start = load_average();
-            let sweep = pnr::run(root, &options(variant, *ps, threads, &logs));
-            set_sink(None);
-            let errors = take_errors();
-            sweep.with_context(|| format!("{variant} at {ps} ps, {threads} threads"))?;
-            // The result file of this run is the one that was not there before. It is deleted:
-            // the grade of the fronts reads the newest file of this folder.
-            let file = sweep_files(root)?
-                .into_iter()
-                .find(|f| !before.contains(f))
-                .context("the run wrote no result file")?;
-            let sweep = pnr::Sweep::parse(&std::fs::read_to_string(&file)?)?;
-            std::fs::remove_file(&file)?;
-            let row = sweep
-                .rows
-                .first()
-                .with_context(|| format!("{variant}: the sweep has no row"))?;
-            if row.status.as_str() != "ok" {
-                bail!(
-                    "{variant} at {ps} ps, {threads} threads: {} at step `{}`: {}",
-                    row.status.as_str(),
-                    row.failed_step.as_deref().unwrap_or("-"),
-                    row.first_error.as_deref().unwrap_or("-")
-                );
-            }
-            let run = row
-                .runs
-                .first()
-                .with_context(|| format!("{variant}: the row has no run"))?;
+            let (row, errors, hashes) = one_run(root, work, (variant, *ps), threads, &logs)?;
             let label = front_label(variant, *ps);
-            cost.rows
-                .push(cost_row(&label, run, (load_start, load_average())));
+            cost.rows.push(row);
             diffs.extend(
                 errors
                     .into_iter()
                     .map(|e| format!("{label}@{threads}: {e}")),
             );
-            // One folder per run, so one file: the digests of the run.
-            for p in read_sink(&dir)?.into_values() {
-                record.points.insert(format!("{label}@{threads}"), p);
-            }
+            record.points.insert(format!("{label}@{threads}"), hashes);
         }
     }
     for (variant, ps) in &points {
@@ -715,6 +677,59 @@ pub(crate) fn run(root: &Path, args: &Args) -> Result<()> {
     fail_on(&diffs, "the identity check found differences")?;
     println!("identity: {} points, digests equal", record.points.len());
     Ok(())
+}
+
+/// Runs one point at one thread count with the sink set. Gives the cost row, the failures of
+/// the capture and the digests of the run (one folder per run, so one file).
+fn one_run(
+    root: &Path,
+    work: &Path,
+    point: (&str, u64),
+    threads: u32,
+    logs: &Path,
+) -> Result<(CostRow, Vec<String>, PointHashes)> {
+    let (variant, ps) = point;
+    let tag = format!("{threads}");
+    let dir = work.join(format!("{variant}-{ps}-{tag}"));
+    let _ = std::fs::remove_dir_all(logs);
+    let _ = std::fs::remove_dir_all(&dir);
+    let before = sweep_files(root)?;
+    set_sink(Some((dir.clone(), tag)));
+    let load_start = load_average();
+    let sweep = pnr::run(root, &options(variant, ps, threads, logs));
+    set_sink(None);
+    let errors = take_errors();
+    sweep.with_context(|| format!("{variant} at {ps} ps, {threads} threads"))?;
+    // The result file of this run is the one that was not there before. It is deleted: the
+    // grade of the fronts reads the newest file of this folder.
+    let file = sweep_files(root)?
+        .into_iter()
+        .find(|f| !before.contains(f))
+        .context("the run wrote no result file")?;
+    let sweep = pnr::Sweep::parse(&std::fs::read_to_string(&file)?)?;
+    std::fs::remove_file(&file)?;
+    let row = sweep
+        .rows
+        .first()
+        .with_context(|| format!("{variant}: the sweep has no row"))?;
+    if row.status.as_str() != "ok" {
+        bail!(
+            "{variant} at {ps} ps, {threads} threads: {} at step `{}`: {}",
+            row.status.as_str(),
+            row.failed_step.as_deref().unwrap_or("-"),
+            row.first_error.as_deref().unwrap_or("-")
+        );
+    }
+    let run = row
+        .runs
+        .first()
+        .with_context(|| format!("{variant}: the row has no run"))?;
+    let cost = cost_row(&front_label(variant, ps), run, (load_start, load_average()));
+    let hashes = read_sink(&dir)?
+        .into_values()
+        .next()
+        .with_context(|| format!("{variant} at {ps} ps, {threads} threads: no digests written"))?;
+    Ok((cost, errors, hashes))
 }
 
 /// The result files of the front runs of ours (`<stamp>-sc-frontat-sky130.json`) under the
@@ -866,7 +881,7 @@ mod tests {
     #[test]
     fn compare_names_the_first_differing_step_and_file() {
         let base = rec(&[("p@1", point(vec![step("a", "1"), step("b", "2")], "v"))]);
-        assert!(compare(&base, &base.clone()).is_empty());
+        assert_eq!(compare(&base, &base.clone()), Vec::<String>::new());
         let edit = |f: &dyn Fn(&mut PointHashes)| {
             let mut r = base.clone();
             f(r.points.get_mut("p@1").unwrap());
