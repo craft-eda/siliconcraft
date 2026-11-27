@@ -82,7 +82,7 @@ The nix profile of `runner` lives on the cache disk, at `/nix/var/nix/profiles/p
 
 ### Cache upkeep
 
-`bench` starts with `cargo xtask cache --gcroots --synth` and ends, whatever happened, with `nix-collect-garbage --max-freed 50G`. The gcroots keep the live closure, so the collection removes only store paths that no run needs. `CARGO_HOME`, `CARGO_TARGET_DIR` and `SCCACHE_DIR` are on the cache disk; the dev shell sets `RUSTC_WRAPPER=sccache`.
+`bench` starts with `cargo xtask cache --gcroots --synth` and ends, whatever happened, with `nix-collect-garbage --max-freed 50G`. The gcroots keep the live closure, so the collection removes only store paths that no run needs. `CARGO_HOME`, `CARGO_TARGET_DIR` and `SCCACHE_DIR` are on the cache disk; the dev shell sets `RUSTC_WRAPPER` to its sccache wrapper (incremental compilations bypass sccache).
 
 ### Run folders
 

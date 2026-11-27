@@ -44,7 +44,7 @@ The built commit is the one in `target/.donor-built`; the second form names the 
 
 ## Build hosts
 
-The NAS and `dev` run agent worktrees and merges; `dev` also runs the GitHub runner. Each host has one sccache server, from the dev shell's sccache (the `nixpkgs` of `flake.lock`), as a user service. `RUSTC_WRAPPER = "sccache"` comes from the dev shell; a client that finds no server starts one itself (sccache has no setting against it), so the cache settings live in the sccache config file, which every server reads, and not only in the unit:
+The NAS and `dev` run agent worktrees and merges; `dev` also runs the GitHub runner. Each host has one sccache server, from the dev shell's sccache (the `nixpkgs` of `flake.lock`), as a user service. `RUSTC_WRAPPER` comes from the dev shell: a small wrapper that runs an incremental compilation (a workspace crate in the dev profile, which sccache cannot cache) with rustc directly and every other call through sccache, so incremental builds of several worktrees do not queue at the one server; a client that finds no server starts one itself (sccache has no setting against it), so the cache settings live in the sccache config file, which every server reads, and not only in the unit:
 
 ```sh
 nix build --inputs-from . nixpkgs#sccache --out-link ~/.local/state/gcroots/sccache

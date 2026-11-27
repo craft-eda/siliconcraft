@@ -107,6 +107,19 @@
           nativeLibraries = with pkgs; lib.optionals stdenv.hostPlatform.isLinux [
             libxkbcommon wayland libGL vulkan-loader libX11 libXcursor libXi libXrandr
           ];
+          # The rustc wrapper of the dev shells. sccache cannot cache an incremental
+          # compilation (the workspace crates in the dev profile), but it still queues it
+          # through its one server, where builds of several worktrees waited minutes for a
+          # slot. Such a call runs rustc directly; every other call (registry crates,
+          # release builds) goes through sccache as before.
+          rustcWrapper = pkgs.writeShellScript "sc-rustc-wrapper" ''
+            for arg in "$@"; do
+              case "$arg" in
+                incremental=*|-Cincremental=*) exec "$@" ;;
+              esac
+            done
+            exec ${pkgs.sccache}/bin/sccache "$@"
+          '';
         in rec {
         default = pkgs.mkShell ({
           packages = with pkgs; [
@@ -142,9 +155,9 @@
           SC_IHP_IO = self.packages.${pkgs.stdenv.hostPlatform.system}.ihp-io;
           # The OpenROAD pad test `skywater130_coyote_tc`: the reference of the I/O ring gate.
           SC_OPENROAD_PAD_TEST = self.packages.${pkgs.stdenv.hostPlatform.system}.openroad-pad-test;
-          # Every build goes through sccache; the cache directory and size come
-          # from the environment (CI sets them in the runner unit).
-          RUSTC_WRAPPER = "sccache";
+          # Every cacheable build goes through sccache (see `rustcWrapper`); the cache
+          # directory and size come from the environment (CI sets them in the runner unit).
+          RUSTC_WRAPPER = "${rustcWrapper}";
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=mold";
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=mold";
         } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
