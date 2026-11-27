@@ -243,10 +243,19 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
     let mut rows = Vec::new();
     cargo(root, target, &build)?;
     let mut counter = u64::from(std::process::id()) * 1000;
+    let mut warmed: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     for p in points {
         let path = root.join(p.file);
         let original = std::fs::read_to_string(&path)?;
         let mut runs = Vec::new();
+        // The test build of a crate starts warm: its test profile is built once, untimed.
+        if warmed.insert(p.krate) {
+            cargo(
+                root,
+                target,
+                &["nextest", "run", "-p", p.krate, "--no-run", "--locked"],
+            )?;
+        }
         for _ in 0..opts.runs {
             counter += 1;
             let new = edited(&original, p, counter)?;
