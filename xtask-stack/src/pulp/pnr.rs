@@ -1261,9 +1261,9 @@ pub(crate) struct Options {
     /// Steps whose run folder, with its checkpoint, is kept besides the last one that finished.
     pub keep_steps: Vec<String>,
     /// The folder of the logs and run folders of the sweep, an absolute path. None: a folder
-    /// named by the start time of the sweep under `out/corpus/`. The identity check gives a fixed
-    /// one, because the paths of the run folder (the constraint file of the flow) are in the
-    /// checkpoints and the events, so two runs compare only from the same path.
+    /// named by the start time of the sweep under `out/corpus/`. The identity check gives one
+    /// of its own: the result file of the sweep goes into it (not into the shared scratch
+    /// folder), so runs at the same time never meet.
     pub logs: Option<PathBuf>,
     /// The clock period in ps of every variant (`--period-ps`), instead of the one of the
     /// manifest: a measurement, refused with `--record`.
@@ -3807,6 +3807,9 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         issues: BTreeMap::new(),
     };
     print!("\n{}", sweep.summary());
+    // An explicit folder of logs belongs to one run (the identity check), so the result file goes
+    // into it and runs at the same time never meet in the shared scratch folder.
+    let out_dir = out_dir.map(|d| if o.logs.is_some() { logs.clone() } else { d });
     if let Some(dir) = out_dir {
         sweep.carry_issues(&dir);
         let path = sweep.write(&dir)?;

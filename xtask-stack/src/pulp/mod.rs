@@ -437,9 +437,12 @@ pub enum Action {
         /// The thread count to compare with 1. Default: the physical cores of the host.
         #[arg(long, value_name = "N")]
         threads: Option<u32>,
-        /// A point (`design.variant`) of the list; repeatable. Default: all three.
+        /// A point (`design.variant`) of the list; repeatable. Default: `ibex.minimal` only.
         #[arg(long = "variant", value_name = "ID")]
         variants: Vec<String>,
+        /// Run all three points (for a merge batch) when no `--variant` is given.
+        #[arg(long)]
+        full: bool,
         /// Write the digests to this file.
         #[arg(long, value_name = "FILE")]
         out: Option<PathBuf>,
@@ -819,6 +822,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
         Action::Identity {
             threads,
             variants,
+            full,
             out,
             against,
             cost_out,
@@ -829,6 +833,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             &identity::Args {
                 threads: threads.unwrap_or_else(elaborate::physical_cores),
                 variants: variants.clone(),
+                full: *full,
                 out: out.clone(),
                 against: against.clone(),
                 cost_out: cost_out.clone(),

@@ -3,9 +3,9 @@
 //! A change that must not change a result (a refactor, the removal of dead code) is proved by
 //! running the points below before and after it and comparing what each step wrote:
 //!
-//! - the checkpoint of every step: the digest of its manifest without the tool version (the
-//!   section sizes, the chunk hashes, the high-water marks, the facts) and the checkpoint hash
-//!   of the input chain; the alias file of a query step as bytes;
+//! - the checkpoint of every step: the digest of its manifest without the tool version and the
+//!   input chain hash (the section sizes, the chunk hashes, the high-water marks, the facts);
+//!   the alias file of a query step as bytes;
 //! - `events.jsonl` of the step, line by line, without the fields of [`EXCLUDED_EVENT_FIELDS`];
 //! - `metrics.parquet` of the step, without the metrics [`excluded_metric`] names;
 //! - every file the flow wrote under `out/` (the netlist, the DEF, the guides).
@@ -14,6 +14,12 @@
 //! digest never compares equal. Not covered: the printed output of a step (`--print-output`),
 //! whose counters that are no metrics (for example the rebuild counts of `opt.remap_timing`)
 //! are checked by their own tests.
+//!
+//! The folder of a run is private to it (a fresh folder under the workspace), and the digests do
+//! not depend on it: before it is digested, the text of an events file, an alias file and every
+//! file under `out/` has the path of the run folder replaced by [`CANONICAL_LOGS`] and the path
+//! of the workspace by [`CANONICAL_ROOT`] ([`Folders`]), so two runs of one point in two folders
+//! digest alike and the stored record, taken in the canonical folder, stays valid.
 //!
 //! [`excluded_metric`] and [`EXCLUDED_EVENT_FIELDS`] are the one exclusion list of the pass
 //! infrastructure: values that differ between two runs by nature (wall time, memory) or between
@@ -30,13 +36,142 @@ use std::sync::Mutex;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest as _, Sha256};
 
 use super::elaborate::{git, load_average, sha256_hex};
 use super::pnr;
 use super::set::Corpus;
 
-/// Where [`capture`] writes, when set: the folder and the tag of the run (`1`, `8`).
-static SINK: Mutex<Option<(PathBuf, String)>> = Mutex::new(None);
+/// Where [`capture`] writes, when set: the folder and the tag of the run (`1`, `8`), and the
+/// folders whose paths are left out of the digests.
+static SINK: Mutex<Option<(PathBuf, String, Folders)>> = Mutex::new(None);
+
+/// The folder every run folder is taken to be: the one the stored records were taken in.
+pub(crate) const CANONICAL_LOGS: &str = "/var/tmp/sc-identity-logs";
+
+/// What the target folder and the home folder are taken to be.
+pub(crate) const CANONICAL_TARGET: &str = "/sc-target";
+pub(crate) const CANONICAL_HOME: &str = "/home/user";
+
+/// What the workspace path is taken to be.
+pub(crate) const CANONICAL_ROOT: &str = "/sc-workspace";
+
+/// The absolute paths that differ between two runs of one point and are put in the files a run
+/// writes: the folder of its logs and run folders, and the workspace root (the folder of the
+/// logs is below it, so it is replaced first).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Folders {
+    pub logs: PathBuf,
+    pub root: PathBuf,
+    /// The home folder and the target folder of the build, left out as well, so a digest does not
+    /// depend on the machine. Empty paths are skipped.
+    pub home: PathBuf,
+    pub target: PathBuf,
+}
+
+/// The digits and letters of a Nix store hash (no `e`, `o`, `t`, `u`).
+fn is_store_hash_char(b: u8) -> bool {
+    b.is_ascii_digit() || (b.is_ascii_lowercase() && !matches!(b, b'e' | b'o' | b't' | b'u'))
+}
+
+/// `data` with the hash of every `/nix/store/<32 characters>-` replaced by 32 zeros.
+fn mask_store_hashes(data: &[u8]) -> Vec<u8> {
+    const PREFIX: &[u8] = b"/nix/store/";
+    let mut out = Vec::with_capacity(data.len());
+    let mut i = 0;
+    while i < data.len() {
+        let end = i + PREFIX.len() + 33;
+        if data[i..].starts_with(PREFIX)
+            && end <= data.len()
+            && data[i + PREFIX.len()..end - 1]
+                .iter()
+                .all(|b| is_store_hash_char(*b))
+            && data[end - 1] == b'-'
+        {
+            out.extend_from_slice(PREFIX);
+            out.extend_from_slice(&[b'0'; 32]);
+            i = end - 1;
+        } else {
+            out.push(data[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+impl Folders {
+    /// `data` with the paths replaced by the canonical ones.
+    pub(crate) fn bytes(&self, data: &[u8]) -> Vec<u8> {
+        let mut out = data.to_vec();
+        for (from, to) in [
+            (&self.logs, CANONICAL_LOGS),
+            (&self.root, CANONICAL_ROOT),
+            (&self.target, CANONICAL_TARGET),
+            (&self.home, CANONICAL_HOME),
+        ] {
+            let from = from.to_string_lossy();
+            if !from.is_empty() {
+                out = replace_all(&out, from.as_bytes(), to.as_bytes());
+            }
+        }
+        mask_store_hashes(&out)
+    }
+
+    /// The folders of this process: the logs folder and the workspace root as given, the home
+    /// folder (`HOME`) and the target folder (`CARGO_TARGET_DIR`, else the folder two levels
+    /// above this executable).
+    pub(crate) fn of(logs: &Path, root: &Path) -> Folders {
+        let target = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::current_exe()
+                    .ok()?
+                    .ancestors()
+                    .nth(2)
+                    .map(Path::to_path_buf)
+            })
+            .unwrap_or_default();
+        Folders {
+            logs: logs.to_owned(),
+            root: root.to_owned(),
+            home: std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_default(),
+            target,
+        }
+    }
+
+    /// `text` with the paths replaced by the canonical ones.
+    pub(crate) fn text(&self, text: &str) -> String {
+        String::from_utf8_lossy(&self.bytes(text.as_bytes())).into_owned()
+    }
+}
+
+/// `data` with every `from` replaced by `to` (not overlapping, from the left).
+fn replace_all(data: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
+    let Some(&first) = from.first() else {
+        return data.to_vec();
+    };
+    let mut out = Vec::with_capacity(data.len());
+    let mut i = 0;
+    while i < data.len() {
+        // Copy up to the next byte that can start `from`.
+        let next = data[i..].iter().position(|b| *b == first).map(|n| i + n);
+        let Some(at) = next else {
+            out.extend_from_slice(&data[i..]);
+            break;
+        };
+        out.extend_from_slice(&data[i..at]);
+        if data[at..].starts_with(from) {
+            out.extend_from_slice(to);
+            i = at + from.len();
+        } else {
+            out.push(first);
+            i = at + 1;
+        }
+    }
+    out
+}
 
 /// The failures of [`capture`] since the last [`take_errors`].
 static ERRORS: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -75,8 +210,6 @@ pub(crate) struct StepHashes {
     pub step: String,
     /// The content of the checkpoint (without the tool version), or the alias file.
     pub checkpoint: String,
-    /// The checkpoint hash of the input chain (empty for a query step with an alias file).
-    pub chain: String,
     pub events: String,
     pub metrics: String,
     /// The metrics without those of [`THREAD_DEPENDENT_METRIC_PREFIXES`].
@@ -121,7 +254,7 @@ pub(crate) struct Cost {
 }
 
 /// Makes the flows write the digests of their runs to `dir` (`None`: stop).
-pub(crate) fn set_sink(sink: Option<(PathBuf, String)>) {
+pub(crate) fn set_sink(sink: Option<(PathBuf, String, Folders)>) {
     if let Ok(mut g) = SINK.lock() {
         *g = sink;
     }
@@ -135,21 +268,43 @@ pub(crate) fn take_errors() -> Vec<String> {
     )
 }
 
-/// The digest of a checkpoint: its manifest without the tool version, and the input chain hash.
-fn checkpoint_digests(path: &Path, scratch: &Path) -> Result<(String, String)> {
-    let r = sc_db::checkpoint::Reader::open_copy(path, scratch)
-        .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+/// The digest of a checkpoint: its manifest without the tool version and the input chain hash,
+/// with the hash of every chunk that holds a path of [`Folders`] taken over its normalised
+/// bytes (the library of a flow holds the path of its source, so the chunk hash of the file
+/// differs from root to root). Returns the sections that had such a chunk, with the count, for
+/// the detail file.
+///
+/// The input chain hash is not digested: it is a hash of the knob values, which include the
+/// paths of the run folder and of the workspace, and a hash cannot be normalised. The content
+/// of every step is digested, which a changed knob changes with it.
+fn checkpoint_digests(
+    path: &Path,
+    scratch: &Path,
+    folders: &Folders,
+) -> Result<(String, Vec<(String, usize)>)> {
+    let fail = |e: &dyn std::fmt::Display| anyhow::anyhow!("{}: {e}", path.display());
+    let r = sc_db::checkpoint::Reader::open_copy(path, scratch).map_err(|e| fail(&e))?;
     let mut m = r.manifest().clone();
     m.tool_version.clear();
-    // The input chain hash holds the knob values, and one of them is the path of the
-    // constraint file in the run folder, so it differs from run to run: it is recorded, not
-    // compared.
-    let chain = m.hash.to_string();
     m.hash = sc_db::checkpoint::CheckpointHash::root(b"");
-    let bytes = m
-        .encode()
-        .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
-    Ok((sha256_hex(&bytes), chain))
+    let mut changed = Vec::new();
+    for s in &mut m.sections {
+        let mut n = 0;
+        for (i, c) in s.chunks.iter_mut().enumerate() {
+            let i = u32::try_from(i).map_err(|e| fail(&e))?;
+            let bytes = r.chunk(&s.name, i).map_err(|e| fail(&e))?;
+            let norm = folders.bytes(bytes);
+            if norm != bytes {
+                c.0 = Sha256::digest(&norm).into();
+                n += 1;
+            }
+        }
+        if n > 0 {
+            changed.push((s.name.clone(), n));
+        }
+    }
+    let bytes = m.encode().map_err(|e| fail(&e))?;
+    Ok((sha256_hex(&bytes), changed))
 }
 
 /// The digest of the checkpoint of `step` in its run folder `dir` (`run-<step>`): the manifest
@@ -234,22 +389,36 @@ pub(crate) fn metrics_lines(
 }
 
 /// The digests of one step folder `run_dir/run-<step>`. Every file must be there and read.
-fn step_hashes(run_dir: &Path, step: &str, scratch: &Path, detail: &Path) -> Result<StepHashes> {
+fn step_hashes(
+    run_dir: &Path,
+    step: &str,
+    scratch: &Path,
+    detail: &Path,
+    folders: &Folders,
+) -> Result<StepHashes> {
+    use std::fmt::Write as _;
     let dir = run_dir.join(format!("run-{step}"));
     let ckpt = dir.join("checkpoints");
     let sckpt = ckpt.join(format!("{step}.sckpt"));
-    let (checkpoint, chain) = if sckpt.is_file() {
-        checkpoint_digests(&sckpt, scratch)?
+    let checkpoint = if sckpt.is_file() {
+        let (digest, changed) = checkpoint_digests(&sckpt, scratch, folders)?;
+        let mut text = String::new();
+        for (name, n) in &changed {
+            let _ = writeln!(text, "{name}\t{n}");
+        }
+        std::fs::write(detail.join(format!("{step}.paths.txt")), text)?;
+        digest
     } else {
         let alias = ckpt.join(format!("{step}.alias"));
         let bytes = std::fs::read(&alias)
             .with_context(|| format!("step `{step}` has no checkpoint: {}", alias.display()))?;
-        (sha256_hex(&bytes), String::new())
+        sha256_hex(&folders.bytes(&bytes))
     };
     // The compared text stays beside the digests, so a difference can be shown.
     let path = dir.join("events.jsonl");
-    let events =
-        events_lines(&std::fs::read_to_string(&path).with_context(|| path.display().to_string())?)?;
+    let events = events_lines(
+        &folders.text(&std::fs::read_to_string(&path).with_context(|| path.display().to_string())?),
+    )?;
     std::fs::write(detail.join(format!("{step}.events.txt")), &events)?;
     let rows = crate::place::ispd::metrics(&dir)?;
     let metrics = metrics_lines(&rows, true);
@@ -257,7 +426,6 @@ fn step_hashes(run_dir: &Path, step: &str, scratch: &Path, detail: &Path) -> Res
     Ok(StepHashes {
         step: step.to_owned(),
         checkpoint,
-        chain,
         events: sha256_hex(events.as_bytes()),
         metrics: sha256_hex(metrics.as_bytes()),
         metrics_threads: sha256_hex(metrics_lines(&rows, false).as_bytes()),
@@ -265,12 +433,17 @@ fn step_hashes(run_dir: &Path, step: &str, scratch: &Path, detail: &Path) -> Res
 }
 
 /// Every file under `dir`, by path relative to it, as a digest.
-fn file_digests(dir: &Path) -> Result<BTreeMap<String, String>> {
-    fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<String, String>) -> Result<()> {
+fn file_digests(dir: &Path, folders: &Folders) -> Result<BTreeMap<String, String>> {
+    fn walk(
+        base: &Path,
+        dir: &Path,
+        folders: &Folders,
+        out: &mut BTreeMap<String, String>,
+    ) -> Result<()> {
         for e in std::fs::read_dir(dir).with_context(|| dir.display().to_string())? {
             let p = e?.path();
             if p.is_dir() {
-                walk(base, &p, out)?;
+                walk(base, &p, folders, out)?;
             } else {
                 let rel = p
                     .strip_prefix(base)
@@ -278,27 +451,32 @@ fn file_digests(dir: &Path) -> Result<BTreeMap<String, String>> {
                     .to_string_lossy()
                     .into_owned();
                 let bytes = std::fs::read(&p).with_context(|| p.display().to_string())?;
-                out.insert(rel, sha256_hex(&bytes));
+                out.insert(rel, sha256_hex(&folders.bytes(&bytes)));
             }
         }
         Ok(())
     }
     let mut out = BTreeMap::new();
-    walk(dir, dir, &mut out)?;
+    walk(dir, dir, folders, &mut out)?;
     Ok(out)
 }
 
 /// The digests of the run folders of `run_dir`, with the texts kept in `detail`.
-fn point_hashes(run_dir: &Path, steps: &[&str], detail: &Path) -> Result<PointHashes> {
+fn point_hashes(
+    run_dir: &Path,
+    steps: &[&str],
+    detail: &Path,
+    folders: &Folders,
+) -> Result<PointHashes> {
     let scratch = tempfile::tempdir()?;
     std::fs::create_dir_all(detail)?;
     let steps = steps
         .iter()
-        .map(|s| step_hashes(run_dir, s, scratch.path(), detail))
+        .map(|s| step_hashes(run_dir, s, scratch.path(), detail, folders))
         .collect::<Result<Vec<_>>>()?;
     Ok(PointHashes {
         steps,
-        files: file_digests(&run_dir.join("out"))?,
+        files: file_digests(&run_dir.join("out"), folders)?,
     })
 }
 
@@ -306,11 +484,11 @@ fn point_hashes(run_dir: &Path, steps: &[&str], detail: &Path) -> Result<PointHa
 /// set. Called by the flows before they delete the folders. `steps` is the flow in order. A
 /// failure is kept for [`take_errors`], and the command fails on it.
 pub(crate) fn capture(label: &str, run_dir: &Path, steps: &[&str]) {
-    let Some((dir, tag)) = SINK.lock().ok().and_then(|g| g.clone()) else {
+    let Some((dir, tag, folders)) = SINK.lock().ok().and_then(|g| g.clone()) else {
         return;
     };
     let name = format!("{}@{tag}", label.replace('/', "_"));
-    let result = point_hashes(run_dir, steps, &dir.join(&name)).and_then(|point| {
+    let result = point_hashes(run_dir, steps, &dir.join(&name), &folders).and_then(|point| {
         std::fs::write(
             dir.join(format!("{name}.json")),
             serde_json::to_string_pretty(&point)?,
@@ -363,7 +541,6 @@ fn compare_point(b: &PointHashes, n: &PointHashes, threads: bool) -> Option<Stri
         };
         for (what, same) in [
             ("checkpoint", bs.checkpoint == ns.checkpoint),
-            ("chain hash", bs.chain == ns.chain),
             ("events", bs.events == ns.events),
             ("metrics", metrics.0 == metrics.1),
         ] {
@@ -491,6 +668,24 @@ pub(crate) const POINTS: [(&str, u64); 3] = [
     ("serial_link.default", 3500),
 ];
 
+/// The point that runs when no variant is named and `--full` is not given.
+pub(crate) const DEFAULT_POINT: &str = "ibex.minimal";
+
+/// The points of `POINTS` that `variants` and `full` ask for.
+pub(crate) fn chosen(variants: &[String], full: bool) -> Vec<(&'static str, u64)> {
+    POINTS
+        .iter()
+        .copied()
+        .filter(|(v, _)| {
+            if variants.is_empty() {
+                full || *v == DEFAULT_POINT
+            } else {
+                variants.iter().any(|a| a == v)
+            }
+        })
+        .collect()
+}
+
 /// The label a flow gives a front run of `variant` at `ps`.
 pub(crate) fn front_label(variant: &str, ps: u64) -> String {
     format!("{variant}/front-at-{ps}")
@@ -547,6 +742,8 @@ pub(crate) fn fail_on(lines: &[String], what: &str) -> Result<()> {
 pub(crate) struct Args {
     pub threads: u32,
     pub variants: Vec<String>,
+    /// All of [`POINTS`] when no variant is named (default: [`DEFAULT_POINT`] only).
+    pub full: bool,
     pub out: Option<PathBuf>,
     pub against: Option<PathBuf>,
     pub cost_out: Option<PathBuf>,
@@ -589,52 +786,49 @@ fn options(variant: &str, ps: u64, threads: u32, logs: &Path) -> pnr::Options {
     }
 }
 
-/// The folder of the logs and run folders of every run. It is fixed, because its path is in the
-/// checkpoints and the events (the constraint file of the flow), so two runs compare only from
-/// the same path.
-const LOGS: &str = "/var/tmp/sc-identity-logs";
-
-/// The lock file of [`LOGS`]: two runs at once would delete each other's folders.
-struct Lock(PathBuf);
-
-impl Lock {
-    fn take() -> Result<Lock> {
-        let path = PathBuf::from(format!("{LOGS}.lock"));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(mut f) => {
-                use std::io::Write as _;
-                writeln!(f, "{}", std::process::id())?;
-                Ok(Lock(path))
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => bail!(
-                "another identity run holds {}; if none runs, delete the file",
-                path.display()
-            ),
-            Err(e) => Err(e).with_context(|| path.display().to_string()),
-        }
-    }
+/// A fresh folder for the logs and run folders of the runs of one command, under the ignored
+/// `out/` of the workspace. Every command has its own, so runs of several commands go at once;
+/// the path of the folder is in the checkpoints and the events, and [`Folders`] takes it out of
+/// the digests.
+fn run_folder(base: &Path) -> Result<tempfile::TempDir> {
+    std::fs::create_dir_all(base).with_context(|| base.display().to_string())?;
+    tempfile::Builder::new()
+        .prefix("identity-")
+        .tempdir_in(base)
+        .with_context(|| format!("the run folder in {}", base.display()))
 }
 
-impl Drop for Lock {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
+/// Runs the same command line in a release build and ends this process with its exit code: the
+/// digests of a debug build are the same, but its hashing is slow.
+fn rerun_release(root: &Path) -> Result<()> {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    eprintln!("bench corpus identity: building and running the release build");
+    let status = std::process::Command::new(cargo)
+        .current_dir(root)
+        .args([
+            "run",
+            "--quiet",
+            "--release",
+            "--package",
+            "xtask-stack",
+            "--",
+        ])
+        .args(&args)
+        .status()
+        .context("cannot run cargo")?;
+    std::process::exit(status.code().unwrap_or(1));
 }
 
 /// Runs the points at 1 and `args.threads` threads and checks and stores what the arguments say.
 pub(crate) fn run(root: &Path, args: &Args) -> Result<()> {
+    if cfg!(debug_assertions) {
+        return rerun_release(root);
+    }
     if args.threads < 2 {
         bail!("--threads must be 2 or more: the check compares 1 thread with N");
     }
-    let points: Vec<(&str, u64)> = POINTS
-        .iter()
-        .copied()
-        .filter(|(v, _)| args.variants.is_empty() || args.variants.iter().any(|a| a == v))
-        .collect();
+    let points = chosen(&args.variants, args.full);
     if points.is_empty() {
         bail!(
             "no point: the variants are {}",
@@ -643,8 +837,8 @@ pub(crate) fn run(root: &Path, args: &Args) -> Result<()> {
     }
     let temp = tempfile::tempdir().context("the folder of the digests")?;
     let work: &Path = args.details.as_deref().unwrap_or_else(|| temp.path());
-    let _lock = Lock::take()?;
-    let logs = PathBuf::from(LOGS);
+    let run = run_folder(&root.join("out"))?;
+    let folders = Folders::of(run.path(), root);
     let mut record = Record {
         version: VERSION,
         commit: commit(root),
@@ -658,7 +852,7 @@ pub(crate) fn run(root: &Path, args: &Args) -> Result<()> {
     let mut diffs = Vec::new();
     for threads in [1, args.threads] {
         for (variant, ps) in &points {
-            let (row, errors, hashes) = one_run(root, work, (variant, *ps), threads, &logs)?;
+            let (row, errors, hashes) = one_run(root, work, (variant, *ps), threads, &folders)?;
             let label = front_label(variant, *ps);
             cost.rows.push(row);
             diffs.extend(
@@ -704,25 +898,25 @@ fn one_run(
     work: &Path,
     point: (&str, u64),
     threads: u32,
-    logs: &Path,
+    folders: &Folders,
 ) -> Result<(CostRow, Vec<String>, PointHashes)> {
+    let logs = folders.logs.as_path();
     let (variant, ps) = point;
     let tag = format!("{threads}");
     let dir = work.join(format!("{variant}-{ps}-{tag}"));
     let _ = std::fs::remove_dir_all(logs);
     let _ = std::fs::remove_dir_all(&dir);
-    let before = sweep_files(root)?;
-    set_sink(Some((dir.clone(), tag)));
+    set_sink(Some((dir.clone(), tag, folders.clone())));
     let load_start = load_average();
     let sweep = pnr::run(root, &options(variant, ps, threads, logs));
     set_sink(None);
     let errors = take_errors();
     sweep.with_context(|| format!("{variant} at {ps} ps, {threads} threads"))?;
-    // The result file of this run is the one that was not there before. It is deleted: the
-    // grade of the fronts reads the newest file of this folder.
-    let file = sweep_files(root)?
+    // The result file of this run is in its own folder (an explicit `logs` is private to the
+    // run), and is the only one there.
+    let file = sweep_files(logs)?
         .into_iter()
-        .find(|f| !before.contains(f))
+        .next()
         .context("the run wrote no result file")?;
     let sweep = pnr::Sweep::parse(&std::fs::read_to_string(&file)?)?;
     std::fs::remove_file(&file)?;
@@ -750,10 +944,9 @@ fn one_run(
     Ok((cost, errors, hashes))
 }
 
-/// The result files of the front runs of ours (`<stamp>-sc-frontat-sky130.json`) under the
-/// scratch folder of the corpus.
-fn sweep_files(root: &Path) -> Result<Vec<PathBuf>> {
-    let dir = root.join(Corpus::Pulp.scratch_dir()).join(pnr::target_for(
+/// The result files of the front runs of ours (`<stamp>-sc-frontat-sky130.json`) below `logs`.
+fn sweep_files(logs: &Path) -> Result<Vec<PathBuf>> {
+    let dir = logs.join(pnr::target_for(
         pnr::Flow::Ours,
         super::kit::Kit::Sky130,
         pnr::FrontMode::FrontAt,
@@ -790,7 +983,6 @@ mod tests {
         StepHashes {
             step: name.to_owned(),
             checkpoint: c.to_owned(),
-            chain: "h".to_owned(),
             events: "e".to_owned(),
             metrics: "m".to_owned(),
             metrics_threads: "t".to_owned(),
@@ -910,10 +1102,6 @@ mod tests {
             ["p@1: step `b`: the metrics differs"]
         );
         assert_eq!(
-            edit(&|p| p.steps[0].chain = "x".into()),
-            ["p@1: step `a`: the chain hash differs"]
-        );
-        assert_eq!(
             edit(&|p| p.steps[0].events = "x".into()),
             ["p@1: step `a`: the events differs"]
         );
@@ -980,16 +1168,16 @@ mod tests {
         let detail = t.path().join("detail");
         std::fs::create_dir_all(&detail).unwrap();
         // No folder at all.
-        assert!(step_hashes(t.path(), "a", t.path(), &detail).is_err());
+        assert!(step_hashes(t.path(), "a", t.path(), &detail, &Folders::default()).is_err());
         // An alias and the events, but no metrics.
         let dir = t.path().join("run-a");
         std::fs::create_dir_all(dir.join("checkpoints")).unwrap();
         std::fs::write(dir.join("checkpoints/a.alias"), "x\ny\nz\n").unwrap();
         std::fs::write(dir.join("events.jsonl"), "{\"step\":\"a\"}\n").unwrap();
-        assert!(step_hashes(t.path(), "a", t.path(), &detail).is_err());
+        assert!(step_hashes(t.path(), "a", t.path(), &detail, &Folders::default()).is_err());
         // An events file that does not parse.
         std::fs::write(dir.join("events.jsonl"), "{oops\n").unwrap();
-        assert!(step_hashes(t.path(), "a", t.path(), &detail).is_err());
+        assert!(step_hashes(t.path(), "a", t.path(), &detail, &Folders::default()).is_err());
     }
 
     #[test]
@@ -998,10 +1186,10 @@ mod tests {
         std::fs::create_dir_all(t.path().join("sub")).unwrap();
         std::fs::write(t.path().join("netlist.v"), "a").unwrap();
         std::fs::write(t.path().join("sub/front.def"), "b").unwrap();
-        let d = file_digests(t.path()).unwrap();
+        let d = file_digests(t.path(), &Folders::default()).unwrap();
         assert_eq!(d.keys().collect::<Vec<_>>(), ["netlist.v", "sub/front.def"]);
         assert_ne!(d["netlist.v"], d["sub/front.def"]);
-        assert!(file_digests(&t.path().join("none")).is_err());
+        assert!(file_digests(&t.path().join("none"), &Folders::default()).is_err());
     }
 
     #[test]
@@ -1031,5 +1219,119 @@ mod tests {
             first_line_difference("a\n", "a\nb\n"),
             "line 2: `<end>` and `b`"
         );
+    }
+
+    fn folders(logs: &Path, root: &Path) -> Folders {
+        Folders {
+            logs: logs.to_owned(),
+            root: root.to_owned(),
+            ..Folders::default()
+        }
+    }
+
+    #[test]
+    fn events_of_two_run_folders_digest_equal_and_a_real_difference_is_found() {
+        let line = |logs: &str, v: u32| {
+            format!(
+                r#"{{"step":"s","message":"read {logs}/ibex/flow.sdc","count":{v},"root":"/work/a/siliconcraft"}}"#
+            )
+        };
+        let a = folders(
+            Path::new("/x/out/identity-aaa"),
+            Path::new("/work/a/siliconcraft"),
+        );
+        let b = folders(
+            Path::new("/much/longer/other/place/identity-b"),
+            Path::new("/work/a/siliconcraft"),
+        );
+        let ea = events_lines(&a.text(&line("/x/out/identity-aaa", 1))).unwrap();
+        let eb = events_lines(&b.text(&line("/much/longer/other/place/identity-b", 1))).unwrap();
+        assert_eq!(ea, eb);
+        assert!(
+            ea.contains("/var/tmp/sc-identity-logs/ibex/flow.sdc"),
+            "{ea}"
+        );
+        let ec = events_lines(&b.text(&line("/much/longer/other/place/identity-b", 2))).unwrap();
+        assert_ne!(ea, ec);
+    }
+
+    #[test]
+    fn files_of_two_run_folders_digest_equal_and_a_real_difference_is_found() {
+        let write = |dir: &Path, body: &str| {
+            std::fs::create_dir_all(dir.join("out/sub")).unwrap();
+            std::fs::write(dir.join("out/netlist.v"), body).unwrap();
+            std::fs::write(dir.join("out/sub/front.def"), "same").unwrap();
+        };
+        let t = tempfile::tempdir().unwrap();
+        let (da, db) = (t.path().join("aaa"), t.path().join("longer-name-b"));
+        write(&da, &format!("// {}/x.sdc\nwire a;", da.display()));
+        write(&db, &format!("// {}/x.sdc\nwire a;", db.display()));
+        let fa = file_digests(&da.join("out"), &folders(&da, t.path())).unwrap();
+        let fb = file_digests(&db.join("out"), &folders(&db, t.path())).unwrap();
+        assert_eq!(fa, fb);
+        write(&db, &format!("// {}/x.sdc\nwire b;", db.display()));
+        let fb = file_digests(&db.join("out"), &folders(&db, t.path())).unwrap();
+        assert_ne!(fa["netlist.v"], fb["netlist.v"]);
+        assert_eq!(fa["sub/front.def"], fb["sub/front.def"]);
+    }
+
+    #[test]
+    fn the_worktree_root_is_replaced_after_the_run_folder() {
+        let f = folders(Path::new("/w/root/out/id-1"), Path::new("/w/root"));
+        assert_eq!(
+            f.text("/w/root/out/id-1/a and /w/root/bench/b"),
+            format!("{CANONICAL_LOGS}/a and {CANONICAL_ROOT}/bench/b")
+        );
+        assert_eq!(f.text("nothing"), "nothing");
+    }
+
+    #[test]
+    fn the_run_folder_is_unique_and_not_the_canonical_one() {
+        let t = tempfile::tempdir().unwrap();
+        let a = run_folder(t.path()).unwrap();
+        let b = run_folder(t.path()).unwrap();
+        assert_ne!(a.path(), b.path());
+        assert_ne!(a.path(), Path::new(CANONICAL_LOGS));
+        assert!(a.path().starts_with(t.path()));
+    }
+
+    #[test]
+    fn digests_do_not_depend_on_the_machine() {
+        let on = |root: &str, home: &str, target: &str, hash: &str| {
+            Folders {
+                logs: PathBuf::from(format!("{root}/out/identity-x")),
+                root: PathBuf::from(root),
+                home: PathBuf::from(home),
+                target: PathBuf::from(target),
+            }
+            .text(&format!(
+                "{root}/out/identity-x/a {home}/.cache/b {target}/release/sc /nix/store/{hash}-lib/x"
+            ))
+        };
+        let h1 = "0123456789abcdfghijklmnpqrsvwxyz";
+        let h2 = "zyxwvsrqpnmlkjihgfdcba9876543210";
+        let a = on("/home/ann/w/sc", "/home/ann", "/build/t1", h1);
+        let b = on("/srv/ci/other/root", "/home/bob", "/mnt/tt", h2);
+        assert_eq!(a, b);
+        for p in ["/home/ann", "/srv/ci", "/build/t1", h1] {
+            assert!(!a.contains(p), "{a}");
+        }
+        assert!(a.contains("/nix/store/00000000000000000000000000000000-lib/x"));
+        // A real difference stays.
+        let c = on("/srv/ci/other/root", "/home/bob", "/mnt/tt", h2).replace("lib", "lob");
+        assert_ne!(a, c);
+    }
+
+    #[test]
+    fn the_default_point_is_ibex_and_full_or_a_name_asks_for_more() {
+        let names = |v: &[&str], full| -> Vec<&str> {
+            chosen(&v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(), full)
+                .iter()
+                .map(|p| p.0)
+                .collect()
+        };
+        assert_eq!(names(&[], false), ["ibex.minimal"]);
+        assert_eq!(names(&[], true).len(), POINTS.len());
+        assert_eq!(names(&["cvfpu.fp32_fma"], false), ["cvfpu.fp32_fma"]);
     }
 }
