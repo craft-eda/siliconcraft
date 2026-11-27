@@ -274,6 +274,7 @@ export default defineConfig({
                 "design/routing/rule-data",
                 "design/routing/global-routing",
                 "design/routing/estimate",
+                "design/routing/congestion-model",
                 "design/routing/detailed-routing",
                 "design/routing/rule-checker",
                 "design/routing/antenna-check",
