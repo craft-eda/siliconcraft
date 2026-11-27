@@ -1,0 +1,46 @@
+{
+  "design": "cvfpu.fp32_fma",
+  "kit": "sky130",
+  "commit": "b64bfedb58856c4deb281bf0ca05152782f7a478",
+  "reference": [
+    20926.0,
+    57076.0
+  ],
+  "points": [
+    {
+      "period_ps": 14509,
+      "achieved_ps": 16503.210137446422,
+      "area_um2": 47102.67519999838,
+      "overflow": 0.0
+    },
+    {
+      "period_ps": 16121,
+      "achieved_ps": 16039.311,
+      "area_um2": 51649.535999997526,
+      "overflow": 0.0
+    },
+    {
+      "period_ps": 17089,
+      "achieved_ps": 16967.539985785006,
+      "area_um2": 46259.36639999812,
+      "overflow": 0.0
+    },
+    {
+      "period_ps": 18056,
+      "achieved_ps": 17947.672,
+      "area_um2": 43009.999999997905,
+      "overflow": 0.0
+    },
+    {
+      "period_ps": 19023,
+      "achieved_ps": 18932.978,
+      "area_um2": 40362.46079999872,
+      "overflow": 0.0
+    }
+  ],
+  "hypervolume": 64919738.757663846,
+  "best_met_ps": 16121,
+  "best_achieved_ps": 16039.311,
+  "non_monotone": 0,
+  "inversions": 1
+}
