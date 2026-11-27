@@ -311,3 +311,34 @@ impl DemandMap {
         Ok(())
     }
 }
+
+impl sc_grid::congestion::DemandView for DemandMap {
+    fn detail(&self) -> sc_grid::congestion::LayerDetail {
+        sc_grid::congestion::LayerDetail::PerLayer
+    }
+
+    fn layers(&self) -> usize {
+        self.v.len().checked_div(self.tiles).unwrap_or(0)
+    }
+
+    fn tiles(&self) -> usize {
+        self.tiles
+    }
+
+    fn frac_bits(&self) -> u32 {
+        0
+    }
+
+    fn get(&self, layer: usize, tile: sc_grid::Tile) -> u64 {
+        u64::from(DemandMap::get(self, layer, tile as usize))
+    }
+
+    fn slice(&self, layer: usize) -> std::borrow::Cow<'_, [u64]> {
+        std::borrow::Cow::Owned(
+            self.v[layer * self.tiles..(layer + 1) * self.tiles]
+                .iter()
+                .map(|a| u64::from(a.load(Ordering::Relaxed)))
+                .collect(),
+        )
+    }
+}

@@ -37,7 +37,7 @@ const TRACK_FRAC: u32 = sc_grid::capacity::TRACK_FRAC_BITS;
 ///
 /// The determinism contract: every method is a pure function of its arguments, so a route
 /// does not depend on the thread count or on the order in which nets are costed.
-pub trait CostModel: Sync {
+pub trait CostModel: Send + Sync {
     /// The multiplier of one DBU of wire on `layer` in a `GCell` with `tracks` free tracks
     /// (1/256 track) of length `along` DBU that already holds `demand` DBU of wire and has
     /// the history `history` (in [`UNIT`] per overflowed iteration, 0 outside rip-up and

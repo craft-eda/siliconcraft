@@ -79,7 +79,7 @@ fn um(v: f64, dbu: u32) -> f64 {
 
 /// The stored route of every net of `prep` with at least two pins.
 fn stored(prep: &Prepared) -> Groute {
-    let r = &prep.router;
+    let r = prep.est.router();
     let g = r.grid();
     let [ax, ay] = g.tiles().axis();
     let mut out = Groute::new(GrouteGrid {
@@ -184,16 +184,18 @@ params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
         let mk = RouteMazeKnobs::from_values(&ctx.env.knobs)?;
         let snap = ctx.db.snapshot();
         let mut prep = prepare(ctx, &snap, &p, Some((gk, mk)))?;
-        let note = prep.router.negotiation_settings().note();
+        let note = prep.est.router().negotiation_settings().note();
         ctx.env.emit(note);
         // The rows carry the lowest layers only when there are more than a row holds.
-        let layers = prep.router.negotiation_settings().rows.layers.len();
+        let layers = prep.est.router().negotiation_settings().rows.layers.len();
         if let Some(n) = sc_route::rows::layers_note(layers) {
             ctx.env.emit(n);
         }
         let rep = {
             let view = model_view(&prep.model);
-            prep.router.route_with(&view, &ctx.env.job, &ctx.env.live)?
+            prep.est
+                .router_mut()
+                .route_with(&view, &ctx.env.job, &ctx.env.live)?
         };
         let routes = summarize(ctx, "route.global", &prep, &snap.design, &p)?;
         let dbu = prep.dbu;
@@ -235,7 +237,7 @@ params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
                 ev.metric(k, "route.global.iter.maze_retries", it.maze_retries as f64);
             }
         }
-        let nets_maze = prep.router.maze_nets().len() as u64;
+        let nets_maze = prep.est.router().maze_nets().len() as u64;
         #[allow(clippy::cast_precision_loss, reason = "counts")]
         {
             let ev = &mut ctx.env.events;

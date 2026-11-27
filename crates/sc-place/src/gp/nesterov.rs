@@ -80,7 +80,7 @@ use crate::codes::{
 };
 use crate::gp::density::Density;
 use crate::gp::init::{Init, bounds, start};
-use crate::gp::routability::RouteMap;
+use crate::gp::routability::Route;
 use crate::gp::rows::{Figures, RowPlan, RowTrack};
 use crate::gp::schedule::{buffered_mu, gamma_scaled, lambda0, scaled_change};
 use crate::gp::{GpState, filler, wa};
@@ -200,7 +200,7 @@ pub fn global_routable(
     init: Init,
     knobs: &GlobalKnobs,
     weigher: Option<&mut dyn NetWeigher>,
-    route: &RouteMap,
+    route: &mut Route<'_>,
     env: &mut Env,
 ) -> Result<GpResult, Diagnostic> {
     let route = knobs
@@ -218,7 +218,7 @@ fn inner(
     knobs: &GlobalKnobs,
     weigher: Option<&mut dyn NetWeigher>,
     after_macros: Option<AfterMacros<'_>>,
-    route: Option<&RouteMap>,
+    route: Option<&mut Route<'_>>,
     env: &mut Env,
 ) -> Result<GpResult, Diagnostic> {
     let track = RowTrack::new(knobs.rows);
@@ -239,7 +239,7 @@ fn inner_tracked(
     knobs: &GlobalKnobs,
     weigher: Option<&mut dyn NetWeigher>,
     after_macros: Option<AfterMacros<'_>>,
-    route: Option<&RouteMap>,
+    route: Option<&mut Route<'_>>,
     track: &RowTrack,
     env: &mut Env,
 ) -> Result<GpResult, Diagnostic> {

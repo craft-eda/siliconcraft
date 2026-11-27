@@ -1,5 +1,5 @@
 //! The diagnostic codes of this crate. Ranges: `GRD000x` tile grid and track capacity,
-//! `GRD001x` routing layers and tracks from the design.
+//! `GRD001x` routing layers and tracks from the design, `GRD002x` the resource model and RUDY.
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -32,6 +32,17 @@ pub const VIA_WITHOUT_SHAPES: Code = Code::note("GRD0016");
 /// A routing layer has no tracks in its preferred direction and its LEF pitch and offset make
 /// none over the area.
 pub const NO_DEFAULT_TRACKS: Code = Code::error("GRD0017");
+
+/// A per-tile array given to the resource model does not have one value per tile.
+pub const MODEL_SIZE: Code = Code::error("GRD0021");
+/// A coarsening factor of the resource model is 0.
+pub const COARSEN_FACTOR: Code = Code::error("GRD0022");
+/// A net box of the RUDY provider leaves the tile grid.
+pub const RUDY_OUTSIDE: Code = Code::error("GRD0023");
+/// The wire of the nets is beyond the fixed-point range of the RUDY demand.
+pub const RUDY_TOO_LARGE: Code = Code::error("GRD0024");
+/// The RUDY provider is given a grid that is not uniform.
+pub const RUDY_NOT_UNIFORM: Code = Code::error("GRD0025");
 
 /// Every code of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -104,6 +115,31 @@ pub const CODES: &[CodeInfo] = &[
         code: NO_DEFAULT_TRACKS,
         summary: "a routing layer has no tracks and its LEF pitch and offset make none",
         explanation: "The design has no track pattern on a routing layer in its preferred direction, and the track rule of the floorplan on the layer's `PITCH` and `OFFSET` makes none over the die: the offset is negative, past the die side, or no track whose half width stays inside fits. The message names the layer and the cause. Give the layer tracks with `floorplan.tracks`. Severity: error.",
+    },
+    CodeInfo {
+        code: MODEL_SIZE,
+        summary: "a per-tile array of the resource model has the wrong size",
+        explanation: "The resource model holds the free track length of each tile over all layers (summed form) or the track length before blockages, and the array given has not one value per tile of the grid (or the fractional bits are above 30). The message gives the sizes. Severity: error.",
+    },
+    CodeInfo {
+        code: COARSEN_FACTOR,
+        summary: "a coarsening factor of the resource model is 0",
+        explanation: "A coarser grid merges `fx` by `fy` tiles of the grid, and a factor of 0 merges none. The message gives both factors. Severity: error.",
+    },
+    CodeInfo {
+        code: RUDY_OUTSIDE,
+        summary: "a net box of the RUDY provider is outside the tile grid",
+        explanation: "The RUDY demand of a net is spread over the box of its pins, and the box leaves the tile grid, so part of its wire would have no tile. The message gives the count of such nets and the first one by index. Severity: error.",
+    },
+    CodeInfo {
+        code: RUDY_TOO_LARGE,
+        summary: "wire demand of the RUDY provider beyond its fixed-point range",
+        explanation: "The demand of a tile is kept in fixed point in 63 bits and the total wire of the nets is beyond that range, so a tile could overflow. Severity: error.",
+    },
+    CodeInfo {
+        code: RUDY_NOT_UNIFORM,
+        summary: "the RUDY provider needs a uniform tile grid",
+        explanation: "RUDY adds each net as at most nine blocks of tiles with one share each, which needs tiles of one size (the last column and row may be narrower). The grid given has tiles of several sizes. Severity: error.",
     },
 ];
 

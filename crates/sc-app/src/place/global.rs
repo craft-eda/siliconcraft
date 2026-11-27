@@ -1,21 +1,25 @@
 //! `place.global`: electrostatic global placement with Nesterov's method, and mixed-size
 //! placement with macro legalisation for a design with movable macros.
 
+use std::sync::Arc;
+
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
 use sc_core::geom::Point;
 use sc_db::PlaceStatus;
-use sc_grid::capacity::{CapacityMap, Demand, LayerInput, TRACK_FRAC_BITS, overflow_stats};
+use sc_grid::capacity::{CapacityMap, Demand, LayerInput, overflow_stats};
 use sc_grid::layers::{blockers, routing_layers};
+use sc_grid::resource::ResourceModel;
+use sc_grid::rudy::RudyEstimator;
 use sc_grid::tiles::TileGrid;
 use sc_kernel::{Backend, Ctx, round_dbu};
 use sc_place::codes::{ROUTABILITY_NO_LIBRARY, ROUTABILITY_UNSUPPORTED};
 use sc_place::knobs::{PlaceGlobalKnobs, PlaceMlgKnobs, PlaceRoutabilityKnobs, PlaceTimingKnobs};
 use sc_place::rudy::{DEMAND_FRAC_BITS, rudy};
 use sc_place::{
-    GpResult, Init, NetWeigher, ObjSrc, PlaceModel, RouteMap, global, global_routable, hpwl,
+    GpResult, Init, NetWeigher, ObjSrc, PlaceModel, Route, global, global_routable, hpwl,
 };
 use sc_timing::{TimingKnobs, WireKnobs};
 use schemars::JsonSchema;
@@ -213,9 +217,9 @@ params = { init = "center" }
         ]})
         .with_plain_strings(&["min_layer", "max_layer"])
         .with_see_also(&["place.legalize", "place.check", "floorplan.init"])
-        .with_diagnostics(&["PLC0401", "PLC0402", "PLC0403", "PLC0409", "PLC0410", "PLC0411", "PLC0412", "PLC0413", "PLC0416", "PLC0502", "PLC0503", "PLC0504", "PLC0802", "PLC0803", "PLC0804", "PLC0805", "PLC0806", "PLC0807", "KRN0002", "KRN0003"])
+        .with_diagnostics(&["PLC0401", "PLC0402", "PLC0403", "PLC0409", "PLC0410", "PLC0411", "PLC0412", "PLC0413", "PLC0416", "PLC0417", "PLC0502", "PLC0503", "PLC0504", "PLC0802", "PLC0803", "PLC0804", "PLC0805", "PLC0806", "PLC0807", "KRN0002", "KRN0003"])
         .with_phases(&["model", "density", "global", "commit"])
-        .with_optional_phases(&["timer", "mlg", "filler", "cgp"])
+        .with_optional_phases(&["timer", "mlg", "filler", "cgp", "congestion.estimate.rudy", "congestion.estimate.pattern", "congestion.estimate.global"])
         .with_progress(&[
             ("global", "iterations"),
             ("filler", "iterations"),
@@ -284,20 +288,15 @@ params = { init = "center" }
         } else {
             None
         };
-        let r = if let (true, Some((grid, cap, nominal))) = (routable, &capacity) {
-            // The wire ratio of the passes divides by the capacity the global router counts.
-            let usable = match (p.tile_um, &p.min_layer, &p.max_layer) {
-                (Some(t), Some(lo), Some(hi)) => {
-                    let c = usable_capacity(ctx, &snap, &model, (t, lo, hi), false)?;
-                    let caps = Capacities::of(&c, model.region, model.dbu_per_um)?;
-                    caps.usable_sum_um(None) * f64::from(model.dbu_per_um)
-                }
-                _ => 0.0,
-            };
-            let map = RouteMap::new(grid.clone(), cap.lengths(), TRACK_FRAC_BITS)
-                .with_nominal(nominal.lengths())
+        let r = if let (true, Some((_grid, cap, nominal))) = (routable, &capacity) {
+            let usable = usable_dbu(ctx, &snap, &model, &p)?;
+            let res = ResourceModel::new(Arc::clone(cap))
+                .with_nominal(nominal.clone())?
                 .with_usable_dbu(usable);
-            global_routable(&model, init, &knobs, dynamic, &map, &mut ctx.env)?
+            // The provider of the passes is RUDY: its map is the one `place.rudy` gives.
+            let mut est = RudyEstimator::new();
+            let mut route = Route::new(&res, &mut est)?;
+            global_routable(&model, init, &knobs, dynamic, &mut route, &mut ctx.env)?
         } else {
             global(&model, init, &knobs, dynamic, &mut ctx.env)?
         };
@@ -413,7 +412,7 @@ fn capacity(
     model: &PlaceModel,
     p: &PlaceGlobalParams,
     env: &mut sc_kernel::Env,
-) -> Result<(TileGrid, CapacityMap, CapacityMap), Diagnostic> {
+) -> Result<(TileGrid, Arc<CapacityMap>, Vec<i64>), Diagnostic> {
     let (Some(tile_um), Some(min), Some(max)) = (p.tile_um, &p.min_layer, &p.max_layer) else {
         return Err(Diagnostic::new(
             ROUTABILITY_UNSUPPORTED,
@@ -455,7 +454,23 @@ fn capacity(
         .map(|l| LayerInput { shapes: &[], ..*l })
         .collect();
     let nominal = CapacityMap::build(&grid, &open)?;
-    Ok((grid, cap, nominal))
+    Ok((grid, Arc::new(cap), nominal.lengths()))
+}
+
+/// The capacity the global router counts, in DBU: what the wire ratio of the routability passes
+/// divides by; 0 without the tile and the layers.
+fn usable_dbu(
+    ctx: &mut Ctx,
+    snap: &sc_db::Snapshot,
+    model: &PlaceModel,
+    p: &PlaceGlobalParams,
+) -> Result<f64, Diagnostic> {
+    let (Some(t), Some(lo), Some(hi)) = (p.tile_um, &p.min_layer, &p.max_layer) else {
+        return Ok(0.0);
+    };
+    let c = usable_capacity(ctx, snap, model, (t, lo, hi), false)?;
+    let caps = Capacities::of(&c, model.region, model.dbu_per_um)?;
+    Ok(caps.usable_sum_um(None) * f64::from(model.dbu_per_um))
 }
 
 /// The solver phases that have a net weigher, with the metric prefix and the iterations of

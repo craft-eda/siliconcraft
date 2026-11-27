@@ -60,7 +60,7 @@ An even faster estimate for maps.
 ### Choosing an estimator
 
 <GuideSection id="choosing-an-estimator">
-Selecting the estimator per design.
+Every congestion map comes from one of three estimators: `rudy` (the wire of each net spread over its box, the map of `place.rudy`), `pattern` (the routing estimate of `route.estimate`) and `global` (the maze router). The routability passes of `place.global` read `rudy`; `route.estimate` reads `pattern`. To compare two maps on one placement, run `place.congestion` (RUDY) and `route.estimate` (pattern routes) with the same `tile_um` and layers, and compare their overflow and top utilisation. A step that needs more than its estimator gives is refused with an error that names both; see [congestion model](/design/routing/congestion-model/) for what each estimator keeps and costs.
 </GuideSection>
 
 ### Smoothed scoring

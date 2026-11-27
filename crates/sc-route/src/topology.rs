@@ -9,7 +9,7 @@ use sc_steiner::{Lut, SteinerKnobs, Tree, steiner};
 ///
 /// The determinism contract: the tree is a pure function of the pins (in the order given) and
 /// the source's settings, so a net's tree can be built again bit for bit.
-pub trait TopologySource: Sync {
+pub trait TopologySource: Send + Sync {
     /// The tree over `pins`, pin 0 the root. `buf` is working space.
     fn tree(&self, pins: &[Point], buf: &mut Vec<(Point, u32)>) -> Tree;
 }

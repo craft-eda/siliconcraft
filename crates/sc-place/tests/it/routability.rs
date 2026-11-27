@@ -17,12 +17,61 @@ use common::{design, model, synthetic};
 use sc_api::diag::Diagnostic;
 use sc_api::knob::Knobs;
 use sc_grid::TileGrid;
+use sc_grid::resource::ResourceModel;
+use sc_grid::rudy::RudyEstimator;
 use sc_kernel::{Env, Job, run_at};
 use sc_place::gp::filler;
 use sc_place::gp::routability::{Measured, congestion, next_ratios, utilisation};
 use sc_place::knobs::{GlobalKnobs, RoutabilityKnobs};
 use sc_place::rudy::{DEMAND_FRAC_BITS, rudy};
-use sc_place::{Density, GpState, Init, NetWeigher, PlaceModel, RouteMap, global, global_routable};
+use sc_place::{Density, GpState, Init, NetWeigher, PlaceModel, Route, global, global_routable};
+
+/// The model the passes read, from the free track length of each tile.
+type RouteMap = ResourceModel;
+
+fn route_map(grid: TileGrid, cap: Vec<i64>, frac: u32) -> ResourceModel {
+    ResourceModel::summed(grid, cap, frac).unwrap()
+}
+
+/// `utilisation` with the provider `rudy`.
+fn util_of(
+    m: &PlaceModel,
+    x: &[f64],
+    y: &[f64],
+    map: &ResourceModel,
+    scale: f64,
+) -> Result<Vec<f64>, sc_api::diag::Diagnostic> {
+    let mut est = RudyEstimator::new();
+    let mut route = Route::new(map, &mut est)?;
+    utilisation(m, x, y, &mut route, &Job::new(None), scale)
+}
+
+/// `Measured::take` with the provider `rudy`.
+fn take_of(
+    m: &PlaceModel,
+    x: &[f64],
+    y: &[f64],
+    map: &ResourceModel,
+    scale: f64,
+) -> Result<Measured, sc_api::diag::Diagnostic> {
+    let mut est = RudyEstimator::new();
+    let mut route = Route::new(map, &mut est)?;
+    Measured::take(m, x, y, &mut route, &Job::new(None), scale)
+}
+
+/// `global_routable` with the provider `rudy`.
+fn routable(
+    m: &PlaceModel,
+    init: Init,
+    k: &GlobalKnobs,
+    w: Option<&mut dyn NetWeigher>,
+    map: &ResourceModel,
+    env: &mut sc_kernel::Env,
+) -> Result<sc_place::GpResult, sc_api::diag::Diagnostic> {
+    let mut est = RudyEstimator::new();
+    let mut route = Route::new(map, &mut est)?;
+    global_routable(m, init, k, w, &mut route, env)
+}
 
 const FRAC: u32 = 8;
 
@@ -38,7 +87,7 @@ fn grid_of(m: &PlaceModel, tile: i32) -> TileGrid {
 /// A map with the same free track length in every tile.
 fn flat(grid: TileGrid, per_tile: i64) -> RouteMap {
     let n = grid.len();
-    RouteMap::new(grid, vec![per_tile; n], FRAC)
+    route_map(grid, vec![per_tile; n], FRAC)
 }
 
 fn knobs() -> RoutabilityKnobs {
@@ -158,7 +207,7 @@ fn rc_is_the_mean_of_the_top_half_percent_and_one_percent() {
     .unwrap();
     let mut cap = vec![10; g.len()];
     cap[0] = 0;
-    let map = RouteMap::new(g, cap, FRAC);
+    let map = route_map(g, cap, FRAC);
     let mut util = vec![0.5; map.grid().len()];
     util[7] = 3.0;
     util[8] = 2.0;
@@ -179,8 +228,8 @@ fn utilisation_is_rudy_over_capacity_times_the_scale() {
     };
     let cap = 1 << 20;
     let map = flat(g, cap);
-    let u1 = utilisation(&m, &x, &y, &map, 1.0).unwrap();
-    let u2 = utilisation(&m, &x, &y, &map, 1.6).unwrap();
+    let u1 = util_of(&m, &x, &y, &map, 1.0).unwrap();
+    let u2 = util_of(&m, &x, &y, &map, 1.6).unwrap();
     let pos = m.objs.at.clone();
     let d = rudy(&m, &pos, &m.objs.orient, map.grid()).unwrap();
     let t = (0..u1.len()).max_by_key(|&t| d.demand[t]).unwrap();
@@ -309,7 +358,7 @@ fn run_rounds(
             seed: 3,
             ..Env::default()
         };
-        let r = global_routable(m, Init::Center, k, None, map, &mut env).unwrap();
+        let r = routable(m, Init::Center, k, None, map, &mut env).unwrap();
         let (diags, met) = env.events.take_sorted();
         let mut out: Vec<u64> = r.x.iter().chain(&r.y).map(|v| v.to_bits()).collect();
         out.push(r.tau.to_bits());
@@ -401,7 +450,7 @@ fn off_is_the_plain_solver_bit_for_bit() {
     let mut e1 = Env::default();
     let a = global(&m, Init::Center, &k, None, &mut e1).unwrap();
     let mut e2 = Env::default();
-    let b = global_routable(&m, Init::Center, &k, None, &map, &mut e2).unwrap();
+    let b = routable(&m, Init::Center, &k, None, &map, &mut e2).unwrap();
     assert!(bits(&a) == bits(&b));
     assert_eq!(a.iters, b.iters);
     let (d, _) = e2.events.take_sorted();
@@ -562,8 +611,8 @@ fn tiles_without_a_cell_or_with_a_heavy_blockage_are_not_scored() {
     };
     let n = g.len();
     let cap = vec![1 << 20; n];
-    let open = RouteMap::new(g.clone(), cap.clone(), FRAC);
-    let base = utilisation(&m, &x, &y, &open, 1.0).unwrap();
+    let open = route_map(g.clone(), cap.clone(), FRAC);
+    let base = util_of(&m, &x, &y, &open, 1.0).unwrap();
     let held: Vec<usize> = (0..n).filter(|&t| base[t] != NOT_SCORED).collect();
     assert!(
         !held.is_empty() && held.len() < n,
@@ -572,11 +621,13 @@ fn tiles_without_a_cell_or_with_a_heavy_blockage_are_not_scored() {
     let t = held[0];
     let mut free = cap.clone();
     free[t] = (cap[t] as f64 * 0.15) as i64;
-    let heavy = RouteMap::new(g.clone(), free.clone(), FRAC).with_nominal(cap.clone());
-    assert_eq!(utilisation(&m, &x, &y, &heavy, 1.0).unwrap()[t], NOT_SCORED);
+    let heavy = route_map(g.clone(), free.clone(), FRAC)
+        .with_nominal(cap.clone())
+        .unwrap();
+    assert_eq!(util_of(&m, &x, &y, &heavy, 1.0).unwrap()[t], NOT_SCORED);
     free[t] = (cap[t] as f64 * 0.25) as i64;
-    let light = RouteMap::new(g, free, FRAC).with_nominal(cap);
-    let u = utilisation(&m, &x, &y, &light, 1.0).unwrap();
+    let light = route_map(g, free, FRAC).with_nominal(cap).unwrap();
+    let u = util_of(&m, &x, &y, &light, 1.0).unwrap();
     assert!(u[t] >= 0.0);
     let rc = congestion(&base, &open);
     let top = base.iter().copied().fold(0.0, f64::max);
@@ -602,7 +653,7 @@ fn a_knob_out_of_range_is_plc0409() {
         let mut k = rounds_knobs();
         f(&mut k.routability);
         let mut env = Env::default();
-        let e = global_routable(&m, Init::Center, &k, None, &map, &mut env).unwrap_err();
+        let e = routable(&m, Init::Center, &k, None, &map, &mut env).unwrap_err();
         assert_eq!(e.code().as_str(), "PLC0409", "{name}");
         assert!(e.message.starts_with(name), "{}", e.message);
     }
@@ -613,7 +664,7 @@ fn a_macro_design_is_plc0410() {
     let m = model(&design(&common::synthetic_mixed(200, 2, 5))).0;
     let map = flat(grid_of(&m, 16), 1000);
     let mut env = Env::default();
-    let e = global_routable(&m, Init::Center, &rounds_knobs(), None, &map, &mut env).unwrap_err();
+    let e = routable(&m, Init::Center, &rounds_knobs(), None, &map, &mut env).unwrap_err();
     assert_eq!(e.code().as_str(), "PLC0410");
     assert!(e.message.contains("movable macro"), "{}", e.message);
 }
@@ -670,7 +721,7 @@ fn weighted_bits(m: &PlaceModel, map: &RouteMap, k: &GlobalKnobs) -> (Vec<u64>, 
         ..Env::default()
     };
     let mut w = Steps::default();
-    let r = global_routable(m, Init::Center, k, Some(&mut w), map, &mut env).unwrap();
+    let r = routable(m, Init::Center, k, Some(&mut w), map, &mut env).unwrap();
     let mut out: Vec<u64> = r.x.iter().chain(&r.y).map(|v| v.to_bits()).collect();
     out.push(r.tau.to_bits());
     (out, w.calls, w.phases)
@@ -691,7 +742,7 @@ fn a_weigher_runs_with_the_rounds() {
         seed: 3,
         ..Env::default()
     };
-    let plain = global_routable(&m, Init::Center, &k, None, &map, &mut env).unwrap();
+    let plain = routable(&m, Init::Center, &k, None, &map, &mut env).unwrap();
     let plain: Vec<u64> = plain
         .x
         .iter()
@@ -769,8 +820,8 @@ fn the_ratios_are_looked_up_where_the_map_was_measured() {
     let (_, hot) = tile_of_first_cell(&m, &probe, &x, &y);
     let mut cap = vec![1_i64 << 40; grid.len()];
     cap[hot] = 1;
-    let map = RouteMap::new(grid, cap, FRAC);
-    let measured = Measured::take(&m, &x, &y, &map, 1.0).unwrap();
+    let map = route_map(grid, cap, FRAC);
+    let measured = take_of(&m, &x, &y, &map, 1.0).unwrap();
     let prev = vec![1.0; n];
     let (r, s) = measured.ratios(&m, &map, &prev, &knobs(), 1e18, None);
     assert_eq!(r[first], 3.0, "{s:?}");
@@ -786,7 +837,7 @@ fn the_ratios_are_looked_up_where_the_map_was_measured() {
             sy[i] = f64::from(m.region.lo.y);
         }
     }
-    let util = utilisation(&m, &x, &y, &map, 1.0).unwrap();
+    let util = util_of(&m, &x, &y, &map, 1.0).unwrap();
     let (stale, _) = next_ratios(&m, (&sx, &sy), &util, &map, &prev, &knobs(), 1e18, None);
     assert_eq!(stale[first], 1.0);
 }
@@ -816,7 +867,7 @@ fn a_pass_cut_off_by_the_iteration_limit_ends_the_run() {
         ..k
     };
     let mut env = Env::default();
-    let r = global_routable(&m, Init::Center, &limited, None, &map, &mut env).unwrap();
+    let r = routable(&m, Init::Center, &limited, None, &map, &mut env).unwrap();
     let (diags, _) = env.events.take_sorted();
     let d = diags
         .iter()
@@ -843,7 +894,7 @@ fn a_run_that_ends_before_the_check_overflow_says_so() {
         ..rounds_knobs()
     };
     let mut env = Env::default();
-    global_routable(&m, Init::Center, &k, None, &map, &mut env).unwrap();
+    routable(&m, Init::Center, &k, None, &map, &mut env).unwrap();
     let (diags, _) = env.events.take_sorted();
     let d = diags
         .iter()
@@ -979,10 +1030,10 @@ fn rows_of_run_as(
             "gp".into(),
             "place.global",
             &["density", "global"],
-            &[],
+            &["congestion.estimate.rudy"],
             &[("global", "iterations")],
         );
-        global_routable(m, Init::Center, k, None, map, &mut env).unwrap()
+        routable(m, Init::Center, k, None, map, &mut env).unwrap()
     });
     (log.items(), r)
 }
@@ -1101,4 +1152,67 @@ fn every_pass_has_a_wire_ratio_over_the_usable_capacity() {
     for (a, b) in values.iter().zip(&values4) {
         assert!((4.0 * a - b).abs() < 4.0e-4, "{a} {b}");
     }
+}
+
+/// A provider that gives per-layer demand at the cost of a step.
+struct Stub {
+    layers: sc_grid::congestion::LayerDetail,
+    cost: sc_grid::congestion::CostClass,
+}
+
+impl sc_grid::congestion::CongestionEstimator for Stub {
+    fn meta(&self) -> sc_grid::congestion::EstimatorMeta {
+        sc_grid::congestion::EstimatorMeta {
+            id: "stub",
+            layers: self.layers,
+            update: sc_grid::congestion::UpdateKind::Rebuild,
+            cost: self.cost,
+        }
+    }
+    fn update(
+        &mut self,
+        _: &dyn sc_grid::congestion::PlacedView,
+        _: sc_grid::congestion::DirtySet<'_>,
+        _: &ResourceModel,
+        _: &Job,
+    ) -> Result<sc_grid::congestion::Changed, sc_api::diag::Diagnostic> {
+        unreachable!("refused before any update")
+    }
+    fn demand(&self) -> &dyn sc_grid::congestion::DemandView {
+        &sc_grid::congestion::NoDemand
+    }
+    fn state_digest(&self) -> [u8; 32] {
+        [0; 32]
+    }
+}
+
+#[test]
+fn the_passes_refuse_a_provider_that_gives_per_layer_demand_or_costs_a_step() {
+    use sc_grid::congestion::{CostClass, LayerDetail};
+    let map = flat(grid_of(&synth(300), 16), 1000);
+    for (layers, cost, what) in [
+        (
+            LayerDetail::PerLayer,
+            CostClass::InLoop,
+            "gives PerLayer demand at cost InLoop",
+        ),
+        (
+            LayerDetail::Summed,
+            CostClass::PerStep,
+            "gives Summed demand at cost PerStep",
+        ),
+    ] {
+        let mut est = Stub { layers, cost };
+        let e = Route::new(&map, &mut est).err().expect("refused");
+        assert_eq!(e.code().as_str(), "PLC0417");
+        let want = format!(
+            "the estimator `stub` {what} and the routability passes need Summed demand at cost InLoop or below"
+        );
+        assert!(e.message.contains(&want), "{}", e.message);
+    }
+    let mut ok = Stub {
+        layers: LayerDetail::Summed,
+        cost: CostClass::InLoop,
+    };
+    assert!(Route::new(&map, &mut ok).is_ok());
 }

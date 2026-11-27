@@ -705,7 +705,7 @@ pub fn for_demand(
 /// demand the context reads, never on the thread count or on other nets routed at the same
 /// time. The in-pass dynamic program ([`PatternDp`]) is the first implementation; a post-pass
 /// on stored routes is another.
-pub trait LayerAssign: Sync {
+pub trait LayerAssign: Send + Sync {
     /// Routes `net` with the context `ctx` and writes one record per tree edge to `out`
     /// (cleared first), in the order of `net.edges`. Returns the cost of the route.
     fn assign(

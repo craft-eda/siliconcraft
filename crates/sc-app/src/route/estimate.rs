@@ -7,21 +7,26 @@ use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _,
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
-use sc_core::geom::{Orient, Point};
 use sc_core::names::NameLookup as _;
 use sc_db::library::model::LayerKind;
 use sc_format::IO0002;
 use sc_grid::capacity::{
     CapacityMap, Demand, LayerInput, TRACK_FRAC_BITS, layer_use, overflow_stats,
 };
+use sc_grid::congestion::{
+    CongestionEstimator as _, CostClass, DirtySet, LayerDetail, Need, admits,
+};
 use sc_grid::layers::{RoutingLayer, blockers, routing_layers};
+use sc_grid::resource::ResourceModel;
 use sc_kernel::{Ctx, try_map};
+use sc_place::rudy::ModelView;
 use sc_place::{PlaceModel, hpwl};
-use sc_route::codes::PIN_LAYER;
+use sc_route::PatternEstimator;
+use sc_route::codes::{ESTIMATE_NEEDS, PIN_LAYER};
 use sc_route::reserve::{Reserve, local_use, reserve_capacity, reserve_uniform};
 use sc_route::{
-    LogisticCost, Negotiation, PatternDp, PatternRouter, PlacedView, RouteEstimateKnobs,
-    RouteGlobalKnobs, RouteGrid, RouteMazeKnobs, RouterParts, SteinerTopology,
+    LogisticCost, Negotiation, PatternDp, RouteEstimateKnobs, RouteGlobalKnobs, RouteGrid,
+    RouteMazeKnobs, RouterParts, SteinerTopology,
 };
 use sc_steiner::SteinerKnobs;
 use sc_timing::TimingKnobs;
@@ -155,34 +160,24 @@ pub struct RouteEstimated {
     pub detour_factor: Option<f64>,
 }
 
-/// The placed nets of the placement model: each pin at the centre of its shapes, rounded down
-/// to whole database units.
-pub(super) struct ModelView<'a> {
-    m: &'a PlaceModel,
-    pos: &'a [Point],
-    orient: &'a [Orient],
-}
+/// What `route.estimate` reads of a provider: the demand of every layer, at the cost of a step.
+const ESTIMATE_NEED: Need = Need {
+    layers: LayerDetail::PerLayer,
+    max_cost: CostClass::PerStep,
+};
 
-impl PlacedView for ModelView<'_> {
-    fn net_count(&self) -> usize {
-        self.m.net_count()
+/// Refuses a provider that cannot give what `route.estimate` reads (`RTE0048`).
+fn check_estimator(meta: &sc_grid::congestion::EstimatorMeta) -> Result<(), Diagnostic> {
+    if admits(meta, &ESTIMATE_NEED) {
+        return Ok(());
     }
-
-    fn pins(&self, net: usize, out: &mut Vec<Point>) {
-        out.clear();
-        for p in self.m.nets.row(net) {
-            let (obj, slot) = (p.obj as usize, p.slot as usize);
-            let off = self.m.pin_off2(obj, slot, self.orient[obj]);
-            let at = |v: i32, o: i64| {
-                // Twice the position, halved and rounded down: within the 32-bit die.
-                i32::try_from((2 * i64::from(v) + o).div_euclid(2)).unwrap_or(i32::MAX)
-            };
-            out.push(Point {
-                x: at(self.pos[obj].x, off[0]),
-                y: at(self.pos[obj].y, off[1]),
-            });
-        }
-    }
+    Err(Diagnostic::new(
+        ESTIMATE_NEEDS,
+        format!(
+            "the estimator `{}` gives {:?} demand at cost {:?} and `route.estimate` needs {:?} demand at cost {:?} or below",
+            meta.id, meta.layers, meta.cost, ESTIMATE_NEED.layers, ESTIMATE_NEED.max_cost
+        ),
+    ))
 }
 
 /// The rows of grid cells per task of the map file.
@@ -247,7 +242,7 @@ const NETS_PER_TASK: usize = 1024;
 /// The net file: a comment with the units, a header, then one line per net with a tree edge,
 /// in net order.
 fn nets_text(
-    router: &PatternRouter,
+    router: &sc_route::PatternRouter,
     model: &PlaceModel,
     d: &sc_db::Design,
     names: &[String],
@@ -317,6 +312,7 @@ impl Command<Ctx> for RouteEstimateCmd {
             &[],
         )
         .with_outputs(&["map_out", "nets_out"])
+        .with_optional_phases(&["congestion.estimate.pattern"])
         .with_plain_strings(&["min_layer", "max_layer"])
         .with_description(
             "Lays a grid of square GCells of `tile_um` microns over the die (merged by `route.estimate.coarsen`) and counts the routing capacity of each GCell on the routing layers from `min_layer` to `max_layer`, as `place.congestion` does. Each net gets the Steiner tree of the timer's `steiner` wire model on its pins (`timing.pd_degree`, `timing.pd_alpha`). Each tree edge is routed on the grid as an L shape, or as one straight piece when its ends share a row or column, with the layer of each piece chosen by dynamic programming over the tree: the cost is the wire length times a factor that rises as a GCell runs out of free tracks (`route.estimate.congestion_weight`, `route.estimate.slope`), plus `route.estimate.via_gcells` per via level at bends and in the via stack at each tree node, the pin layer included.\n\n\
@@ -360,7 +356,13 @@ params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
         let snap = ctx.db.snapshot();
         let mut prep = prepare(ctx, &snap, &p, None)?;
         let view = model_view(&prep.model);
-        prep.router.estimate(&view, &ctx.env.job)?;
+        let meta = prep.est.meta();
+        check_estimator(&meta)?;
+        {
+            let _p = ctx.env.live.phase(meta.phase());
+            prep.est
+                .update(&view, DirtySet::All, &prep.res, &ctx.env.job)?;
+        }
         summarize(ctx, "route.estimate", &prep, &snap.design, &p)
     }
 }
@@ -368,7 +370,10 @@ params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
 /// What `route.estimate` and `route.global` share: the router over the capacity of the grid,
 /// the placement model it reads and the routing layers.
 pub(super) struct Prepared {
-    pub router: PatternRouter,
+    /// The provider `pattern` over the router of the step.
+    pub est: PatternEstimator,
+    /// The resource model: the capacity the router plans with.
+    pub res: ResourceModel,
     pub model: PlaceModel,
     pub layers: Vec<RoutingLayer>,
     pub dbu: u32,
@@ -376,11 +381,7 @@ pub(super) struct Prepared {
 
 /// The placed nets of `model`.
 pub(super) fn model_view(model: &PlaceModel) -> ModelView<'_> {
-    ModelView {
-        m: model,
-        pos: &model.objs.at,
-        orient: &model.objs.orient,
-    }
+    ModelView::new(model, &model.objs.at, &model.objs.orient)
 }
 
 /// Builds the router of `p` on the snapshot: the layers, the capacity (coarsened by
@@ -440,7 +441,7 @@ pub(super) fn prepare(
     let (gk, mk) = full.unwrap_or_default();
     let negotiation =
         Negotiation::from_knobs(&gk, &mk, base.clone(), via_dbu, row_units(&layers, dbu));
-    let router = PatternRouter::new(RouterParts {
+    let router = PatternEstimator::pattern(RouterParts {
         grid,
         cost: Box::new(base),
         topology: Box::new(SteinerTopology::new(SteinerKnobs::new(
@@ -454,7 +455,8 @@ pub(super) fn prepare(
         negotiation,
     });
     Ok(Prepared {
-        router,
+        est: router,
+        res: ResourceModel::new(cap),
         model,
         layers,
         dbu,
@@ -690,13 +692,22 @@ pub(super) fn summarize(
     d: &sc_db::Design,
     p: &RouteEstimateParams,
 ) -> Result<RouteEstimated, Diagnostic> {
-    let (router, model, layers, dbu) = (&prep.router, &prep.model, &prep.layers, prep.dbu);
+    let (router, model, layers, dbu) = (prep.est.router(), &prep.model, &prep.layers, prep.dbu);
     let totals = router.totals()?;
     let grid = router.grid();
     let cap = grid.cap();
     let g = cap.grid();
     let nl = grid.layers();
-    let demand: Vec<Vec<u32>> = (0..nl).map(|l| router.demand().layer(l)).collect();
+    let dv = prep.est.demand();
+    // The demand of a router is a `u32` per tile; the view lends it as `u64`.
+    let demand: Vec<Vec<u32>> = (0..nl)
+        .map(|l| {
+            dv.slice(l)
+                .iter()
+                .map(|&v| u32::try_from(v).unwrap_or(u32::MAX))
+                .collect()
+        })
+        .collect();
     let mut sum = vec![0_i64; g.len()];
     let caps = Capacities::from_edges(layers, cap, model.region, dbu)?;
     let mut layers_out = Vec::with_capacity(nl);
@@ -877,7 +888,27 @@ mod tests {
     use sc_grid::capacity::TrackLayer;
     use sc_grid::layers::RoutingLayer;
 
-    use super::{layer_extra, via_cost_dbu};
+    use super::{check_estimator, layer_extra, via_cost_dbu};
+
+    #[test]
+    fn route_estimate_refuses_a_summed_map_and_a_sign_off_cost() {
+        use sc_grid::congestion::{CostClass, EstimatorMeta, LayerDetail, UpdateKind};
+        let meta = |layers, cost| EstimatorMeta {
+            id: "stub",
+            layers,
+            update: UpdateKind::Rebuild,
+            cost,
+        };
+        assert!(check_estimator(&meta(LayerDetail::PerLayer, CostClass::InLoop)).is_ok());
+        let e = check_estimator(&meta(LayerDetail::Summed, CostClass::InLoop)).unwrap_err();
+        assert_eq!(e.code().as_str(), "RTE0048");
+        assert_eq!(
+            e.message,
+            "the estimator `stub` gives Summed demand at cost InLoop and `route.estimate` needs PerLayer demand at cost PerStep or below"
+        );
+        let e = check_estimator(&meta(LayerDetail::PerLayer, CostClass::SignOff)).unwrap_err();
+        assert!(e.message.contains("at cost SignOff"), "{}", e.message);
+    }
 
     fn layer(name: &str, r: Option<f64>) -> Layer {
         Layer {

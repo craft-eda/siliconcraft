@@ -12,6 +12,7 @@ mod access;
 mod common;
 mod detailed;
 mod edges;
+mod estimator;
 mod maze;
 mod pattern;
 mod reserve;

@@ -1,7 +1,7 @@
 //! The diagnostic codes of this crate. Range: `RTE0001` to `RTE0008` the routing estimate
 //! (`RTE0006` is retired and never reused), `RTE0009` to `RTE0011` rip-up and reroute,
 //! `RTE0012` to `RTE0018` pin access (`RTE0019` is retired and never reused), `RTE0020` to
-//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0038` wrong-way wiring, `RTE0037` and `RTE0039` are retired and never reused, `RTE0040` a clip too large, `RTE0041` the stop of the repair, `RTE0042` the layers of the row detail, `RTE0043` saved rows of the repair, `RTE0045` and `RTE0046` the wire and demand against the usable capacity.
+//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0038` wrong-way wiring, `RTE0037` and `RTE0039` are retired and never reused, `RTE0040` a clip too large, `RTE0041` the stop of the repair, `RTE0042` the layers of the row detail, `RTE0043` saved rows of the repair, `RTE0045` and `RTE0046` the wire and demand against the usable capacity, `RTE0047` and `RTE0048` the congestion estimator providers.
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -95,6 +95,10 @@ pub const NO_TRACK_IN_GCELL: Code = Code::warning("RTE0044");
 pub const DEMAND_SUMMARY: Code = Code::note("RTE0045");
 /// The demand and the use of one routing layer.
 pub const DEMAND_LAYER: Code = Code::note("RTE0046");
+/// The resource model given to an estimator is on another grid or has other layers than its router.
+pub const ESTIMATOR_MODEL: Code = Code::error("RTE0047");
+/// The estimator given to `route.estimate` does not give what it reads.
+pub const ESTIMATE_NEEDS: Code = Code::error("RTE0048");
 
 /// Every code of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -177,6 +181,16 @@ pub const CODES: &[CodeInfo] = &[
         code: DEMAND_LAYER,
         summary: "demand and use of a routing layer",
         explanation: "One line for each routing layer of the run: its direction, the demand over the usable capacity, the raw capacity, the 95th percentile and the peak of the use of the GCells that have capacity on the layer (demand over free track length of the GCell edge), and the overflow in um and in GCells. Severity: note.",
+    },
+    CodeInfo {
+        code: ESTIMATOR_MODEL,
+        summary: "resource model does not match the estimator",
+        explanation: "A congestion estimator of `sc-route` routes on the grid and the layers it was built with, and the resource model of the update has another grid or another number of layers, so its capacity is not the one the router plans with. The message gives both sizes. Severity: error.",
+    },
+    CodeInfo {
+        code: ESTIMATE_NEEDS,
+        summary: "the estimator does not give what route.estimate reads",
+        explanation: "`route.estimate` reads the demand of every layer and tile of the final routes at the cost of a step, and the estimator given gives a summed demand or costs more. The message names the estimator, what it gives and what the step needs. There is no fallback to another map. Severity: error.",
     },
     CodeInfo {
         code: LAYER_NO_R,

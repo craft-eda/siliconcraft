@@ -13,6 +13,7 @@ workspace = true
 sc-api = { path = "../sc-api" }
 sc-core = { path = "../sc-core" }
 sc-db = { path = "../sc-db" }
+blake3 = "1.8.7"
 sc-kernel = { path = "../sc-kernel" }
 
 [[test]]

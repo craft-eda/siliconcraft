@@ -42,7 +42,7 @@ pub use check::{
 pub use codes::CODES;
 pub use dp::{DpStats, WEIGHT_MAX, WEIGHT_ONE, detailed, detailed_weighted};
 pub use gp::{
-    AfterMacros, Density, FillerPlan, GpResult, GpState, Init, RouteMap, global, global_routable,
+    AfterMacros, Density, FillerPlan, GpResult, GpState, Init, Route, global, global_routable,
     global_with, wa,
 };
 pub use hpwl::{HpwlSplit, HpwlSum, hpwl, hpwl_f64, hpwl_per_net, hpwl_split};

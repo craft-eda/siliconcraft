@@ -7,14 +7,22 @@
 //! - [`layers`]: the routing layers of a design with their tracks, and the shapes that block
 //!   them (routing blockages, obstructions, special wiring).
 //! - [`rank`]: ranking the tiles of a map and the mean of its highest shares.
+//! - [`resource`]: the resource model, capacity, charges, units and the one use function.
+//! - [`congestion`]: the congestion estimator interface (`PlacedView`, `DemandView`,
+//!   `CongestionEstimator`) and ACE.
+//! - [`rudy`]: the RUDY wire demand and the provider `rudy`.
 //! - [`codes`]: the diagnostic codes (`GRD`).
 
 pub mod capacity;
 pub mod codes;
+pub mod congestion;
 pub mod layers;
 pub mod rank;
+pub mod resource;
+pub mod rudy;
 pub mod tiles;
 
 pub use capacity::CapacityMap;
 pub use codes::CODES;
+pub use resource::ResourceModel;
 pub use tiles::{Tile, TileGrid};

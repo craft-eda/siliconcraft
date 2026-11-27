@@ -150,6 +150,8 @@ pub const PIN_DENSITY_ADJUST: Code = Code::note("PLC0414");
 pub const PIN_DENSITY_SKIPPED: Code = Code::note("PLC0415");
 /// The wire ratio of each routability pass.
 pub const ROUTABILITY_WIRE_RATIO: Code = Code::note("PLC0416");
+/// The estimator given to the routability passes does not give what they read.
+pub const ROUTABILITY_ESTIMATOR: Code = Code::error("PLC0417");
 
 /// A knob of mixed-size placement is out of range.
 pub const BAD_MIXED_KNOB: Code = Code::error("PLC0501");
@@ -568,6 +570,11 @@ pub const CODES: &[CodeInfo] = &[
         code: PIN_DENSITY_SKIPPED,
         summary: "pin density area adjustment left out",
         explanation: "`place.global.pin_density` is on and the movable area with the adjustment would be over the target density times the whitespace, so no cell is changed and placement goes on at the true sizes. The message gives the area with the adjustment and the capacity. Lower the target density to fit it or turn the knob off. Severity: note.",
+    },
+    CodeInfo {
+        code: ROUTABILITY_ESTIMATOR,
+        summary: "the congestion estimator does not fit the routability passes",
+        explanation: "The routability passes read a summed demand map at a cost a placement loop can afford, and the estimator given gives per-layer demand or costs more per update. The message names the estimator, what it gives and what the passes need. Choose a provider that gives it; there is no fallback to another map. Severity: error.",
     },
     CodeInfo {
         code: ROUTABILITY_WIRE_RATIO,

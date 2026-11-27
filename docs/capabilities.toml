@@ -1520,6 +1520,15 @@ issues = [223]
 note = "Expected impact: medium to high. Own design."
 
 [[capability]]
+guide = "routing/global-routing#choosing-an-estimator"
+name = "Congestion estimator interface"
+need = "One interface for every congestion map"
+reference = "grt"
+status = "done"
+issues = [1597]
+note = "One resource model and one provider trait; the RUDY, pattern routing and global routing maps are providers, read by the routability passes of global placement and by `route.estimate`; a step that gets a provider it cannot read is refused."
+
+[[capability]]
 guide = "routing/global-routing#congestion-estimation"
 name = "Fast global route for congestion estimation"
 need = "Low-effort routing for maps"

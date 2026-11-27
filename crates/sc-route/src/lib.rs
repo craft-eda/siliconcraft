@@ -21,6 +21,7 @@ pub mod codes;
 pub mod connection;
 pub mod cost;
 pub mod detailed;
+pub mod estimator;
 pub mod grid;
 pub mod knobs;
 pub mod maze;
@@ -36,6 +37,7 @@ pub mod topology;
 
 pub use codes::CODES;
 pub use cost::{CostModel, LogisticCost, NthuCost};
+pub use estimator::PatternEstimator;
 pub use grid::{DemandMap, GIdx, Leg, RouteGrid};
 pub use knobs::{
     RouteDetailedKnobs, RouteEstimateKnobs, RouteGlobalKnobs, RouteMazeKnobs, RoutePinAccessKnobs,

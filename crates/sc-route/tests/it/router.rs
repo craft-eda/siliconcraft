@@ -15,7 +15,7 @@ use sc_steiner::SteinerKnobs;
 use crate::common::{grid, pt};
 
 /// Nets as lists of pins.
-pub(crate) struct Nets(Vec<Vec<Point>>);
+pub(crate) struct Nets(pub(crate) Vec<Vec<Point>>);
 
 impl Nets {
     pub(crate) fn of(nets: Vec<Vec<Point>>) -> Self {
@@ -31,6 +31,19 @@ impl PlacedView for Nets {
     fn pins(&self, net: usize, out: &mut Vec<Point>) {
         out.clear();
         out.extend_from_slice(&self.0[net]);
+    }
+}
+
+pub(crate) fn router_parts(g: &RouteGrid, window: usize) -> RouterParts {
+    RouterParts {
+        grid: g.clone(),
+        cost: Box::new(LogisticCost::new(4.0, 1.0, 20)),
+        topology: Box::new(SteinerTopology::new(SteinerKnobs::new(11, 0.45)).unwrap()),
+        assign: Box::new(PatternDp),
+        pin_layer: -1,
+        z: true,
+        window,
+        negotiation: negotiation(),
     }
 }
 
@@ -115,7 +128,7 @@ fn the_rip_up_pass_moves_a_net_off_an_overflowed_row() {
 }
 
 /// A tight 12 by 12 grid of three layers and random nets.
-fn random_case(seed: u64, nets: usize) -> (RouteGrid, Nets, u64) {
+pub(crate) fn random_case(seed: u64, nets: usize) -> (RouteGrid, Nets, u64) {
     let blocked: Vec<Vec<Rect>> = (0..3)
         .map(|l| {
             if l % 2 == 0 {
@@ -142,7 +155,7 @@ fn random_case(seed: u64, nets: usize) -> (RouteGrid, Nets, u64) {
     (g, view, s)
 }
 
-fn next(s: &mut u64) -> u64 {
+pub(crate) fn next(s: &mut u64) -> u64 {
     *s = s.wrapping_add(0x9e37_79b9_7f4a_7c15);
     let mut z = *s;
     z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -150,7 +163,7 @@ fn next(s: &mut u64) -> u64 {
     z ^ (z >> 31)
 }
 
-fn point(s: &mut u64, side: u64) -> Point {
+pub(crate) fn point(s: &mut u64, side: u64) -> Point {
     pt(
         i32::try_from(next(s) % side).unwrap(),
         i32::try_from(next(s) % side).unwrap(),

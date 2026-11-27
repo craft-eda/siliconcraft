@@ -5314,6 +5314,7 @@ dependencies = [
 name = "sc-grid"
 version = "0.0.0"
 dependencies = [
+ "blake3",
  "sc-api",
  "sc-core",
  "sc-db",
@@ -5537,6 +5538,7 @@ dependencies = [
 name = "sc-route"
 version = "0.0.0"
 dependencies = [
+ "blake3",
  "libm",
  "postcard",
  "rstar",

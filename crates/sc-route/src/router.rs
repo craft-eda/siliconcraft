@@ -1,4 +1,4 @@
-//! The engine: [`PlacedView`], the [`GlobalRouter`] trait and its first implementation,
+//! The engine: [`PlacedView`] (of `sc-grid`), the [`GlobalRouter`] trait and its first implementation,
 //! [`PatternRouter`], the routing estimate.
 //!
 //! **Passes.**
@@ -56,6 +56,7 @@ use crate::pattern::{
     net_lengths, pattern_wires,
 };
 use crate::topology::TopologySource;
+pub use sc_grid::congestion::PlacedView;
 
 /// The nets per chunk of the first pass. A data partition, not derived from the thread count.
 pub const NET_GRAIN: usize = 1024;
@@ -143,19 +144,6 @@ impl Batcher {
         self.marked.clear();
         true
     }
-}
-
-/// The placed nets the router reads: pin positions per net.
-///
-/// The determinism contract: the pins of a net are the same, in the same order, for the same
-/// placement, whatever the thread count or the order of the calls.
-pub trait PlacedView: Sync {
-    /// The number of nets. Net indices run from 0.
-    fn net_count(&self) -> usize;
-
-    /// Writes the pin positions of `net` into `out`, cleared first. Pin 0 is the root of the
-    /// tree.
-    fn pins(&self, net: usize, out: &mut Vec<Point>);
 }
 
 /// What a reroute does with the dirty nets.
