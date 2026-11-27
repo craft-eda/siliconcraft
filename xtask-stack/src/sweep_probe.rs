@@ -289,6 +289,10 @@ fn exhausted_by_node(dump: &sc_equiv_search::induct::Dump) -> HashMap<u32, Vec<u
 /// pairs (their literals `x`, `y` are in the swept graph). A pair of equal nodes of the swept
 /// graph that the sweep did ask can only have run out of conflicts (a proof would have merged
 /// them), so it is listed with the exhausted pairs or it was not asked.
+/// The nodes that share latches, inputs and signature.
+type SigKey = (Vec<u32>, Vec<u32>, [u64; sc_equiv_search::induct::SIM]);
+
+#[allow(clippy::too_many_lines)]
 fn support(o: &Options, out: &std::path::Path) -> Result<()> {
     let re = regex::Regex::new(o.words.as_deref().context("--support needs --words")?)
         .context("--words")?;
@@ -351,12 +355,12 @@ fn support(o: &Options, out: &std::path::Path) -> Result<()> {
         let n_exh = |n: u32| exh.get(&n).map_or(0, Vec::len);
         // `c` exhausted pairs against the constant and `o` against another node.
         let exh_desc = |n: u32| {
-            let list = exh.get(&n).map_or(&[][..], Vec::as_slice);
-            let c = list
+            let exh_list = exh.get(&n).map_or(&[][..], Vec::as_slice);
+            let c = exh_list
                 .iter()
                 .filter(|&&i| dump.pairs[i].x >> 1 == 0 || dump.pairs[i].y >> 1 == 0)
                 .count();
-            format!("c{c}o{}", list.len() - c)
+            format!("c{c}o{}", exh_list.len() - c)
         };
         for r in &rows {
             let _ = writeln!(
@@ -376,10 +380,7 @@ fn support(o: &Options, out: &std::path::Path) -> Result<()> {
         // Groups: same leaves and signature. Each round compares the first of every group
         // with the others at all limits; the nodes the last limit does not prove equal to it
         // make the next group.
-        let mut by_sig: BTreeMap<
-            (Vec<u32>, Vec<u32>, [u64; sc_equiv_search::induct::SIM]),
-            Vec<&SupportRow>,
-        > = BTreeMap::new();
+        let mut by_sig: BTreeMap<SigKey, Vec<&SupportRow>> = BTreeMap::new();
         for r in &rows {
             by_sig
                 .entry((r.latches.clone(), r.inputs.clone(), r.sig))
@@ -422,7 +423,7 @@ fn support(o: &Options, out: &std::path::Path) -> Result<()> {
                         continue;
                     }
                     tot.3 += usize::from(equal);
-                    let solver = o
+                    let outcome = o
                         .limits
                         .iter()
                         .zip(res)
@@ -449,10 +450,10 @@ fn support(o: &Options, out: &std::path::Path) -> Result<()> {
                         a.fanout,
                         b.fanout,
                         a.latches.len() + a.inputs.len(),
-                        if solver.is_empty() {
+                        if outcome.is_empty() {
                             "-".into()
                         } else {
-                            solver
+                            outcome
                         },
                         if res.is_empty() {
                             "?"
