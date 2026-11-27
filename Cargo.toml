@@ -126,6 +126,9 @@ publish = false
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+# An item that is `pub` in a private module and not re-exported is `pub(crate)`. Files that still
+# have such items carry an `allow` and are listed in `xtask/ratchet.toml`.
+unreachable_pub = "warn"
 unused = { level = "deny", priority = -1 }
 
 [workspace.lints.clippy]

@@ -2,6 +2,10 @@
 //! `EQV` codes, the budgets and the `Runner` trait.
 //!
 //! The crates `sc-equiv*` are isolated: see `AGENTS.md`.
+#![allow(
+    unreachable_pub,
+    reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
+)]
 
 pub mod budget;
 pub mod cert;

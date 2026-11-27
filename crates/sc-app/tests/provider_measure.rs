@@ -20,6 +20,10 @@
     clippy::disallowed_methods,
     reason = "a measurement: it prints the seconds of each read, nothing reads them back"
 )]
+#![allow(
+    unreachable_pub,
+    reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
+)]
 
 use std::time::Instant;
 

@@ -10,6 +10,10 @@
     clippy::too_many_lines,
     reason = "one function per UPF command reads its option table; the plural of a name is a list of it"
 )]
+#![allow(
+    unreachable_pub,
+    reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
+)]
 
 mod cmd;
 pub mod codes;

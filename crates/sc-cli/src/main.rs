@@ -1,4 +1,8 @@
 //! The `sc` binary.
+#![allow(
+    unreachable_pub,
+    reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
+)]
 
 use std::process::ExitCode;
 

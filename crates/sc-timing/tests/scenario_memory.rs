@@ -8,6 +8,10 @@
     clippy::many_single_char_names,
     reason = "a test fixture"
 )]
+#![allow(
+    unreachable_pub,
+    reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
+)]
 
 #[path = "it/common/mod.rs"]
 mod common;

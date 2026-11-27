@@ -16,6 +16,10 @@
 //! - [`knobs`]: the knob namespaces: `place.global`, `place.mlg` and `place.dp`.
 //!
 //! Engines read a model and return new position arrays; the command layer commits them once.
+#![allow(
+    unreachable_pub,
+    reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
+)]
 
 pub mod check;
 pub mod codes;

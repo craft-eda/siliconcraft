@@ -3,6 +3,10 @@
 //! The command tree is generated from the registry (see [`args`]). [`run`](fn@run) takes the
 //! registry, the build id, the arguments and the two output streams, so tests can inject
 //! all of them.
+#![allow(
+    unreachable_pub,
+    reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
+)]
 
 pub mod args;
 pub mod endview;

@@ -14,6 +14,10 @@
 //!
 //! These checks look at our own work inside the synthesis passes. They are never the
 //! verdict; sign-off is the external checker.
+#![allow(
+    unreachable_pub,
+    reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
+)]
 
 pub mod cnf;
 pub mod codes;

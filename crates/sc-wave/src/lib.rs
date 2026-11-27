@@ -2,6 +2,10 @@
 //!
 //! The file is read in passes over a list of signals; the whole trace is never held in memory.
 //! See [`Wave`], [`ActivityOptions`] and [`SampleOptions`], and `AGENTS.md`.
+#![allow(
+    unreachable_pub,
+    reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
+)]
 
 mod acc;
 pub mod activity;

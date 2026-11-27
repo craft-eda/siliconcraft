@@ -8,6 +8,10 @@
     clippy::redundant_closure_for_method_calls,
     reason = "test code"
 )]
+#![allow(
+    unreachable_pub,
+    reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
+)]
 
 // The test commands and helpers of the `sc-app` integration tests: the fixture of the core.
 #[path = "../../../sc-app/tests/it/common/mod.rs"]

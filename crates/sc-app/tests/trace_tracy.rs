@@ -3,6 +3,10 @@
 //!
 //! The subscriber is global, so this file is its own test binary with one test.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
+#![allow(
+    unreachable_pub,
+    reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
+)]
 
 use std::io::Write;
 use std::sync::{Arc, Mutex};

@@ -1,4 +1,8 @@
 //! `sc-ui [--local CHECKPOINT [--live]] [--socket PATH] [--remote HOST RUN_DIR [--start CHECKPOINT [--live-work DIR]]]`
+#![allow(
+    unreachable_pub,
+    reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
+)]
 
 use sc_ui::{LocalSpec, OpenSpec, RemoteSpec, RemoteStart};
 

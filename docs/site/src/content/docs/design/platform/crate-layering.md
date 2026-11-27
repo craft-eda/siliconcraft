@@ -38,6 +38,28 @@ The GDS parts that need no database are `sc-gds` (layer 1, depends on `sc-api`, 
 
 The test data that several crates share is `sc-testdata` (layer 0, no dependencies): the kit paths read from the `SC_*` variables, and the fixtures of `crates/sc-io/testdata/`, which it includes with `include_str!`. The files stay where the help examples and the guide name them. A crate takes it as a dev-dependency only; the equivalence group never reaches it, so it has no `shared` entry.
 
+## Command layer and the application core
+
+Layer 4 is for command crates (`sc-cmd-*`): a command body (params, output, metadata, the glue that reads several domain crates) and the `APP` codes only its commands raise. A command crate defines no pass and no analysis. `sc-app` (layer 5) is the session, the registry, the flow runner, prepare and help, and it registers the command crates; `sc-cli`, `sc-server` and `sc-tcl` are layer 6 and the viewer crates layer 7. The equivalence group may reach no crate on layer 4 or above (`forbidden-layer`). A pass, a subject or a check (`sc-pass`) lives in a domain crate on layer 2 or 3; a domain crate reads another domain through a trait of its own and the binding lives in the crate that may depend on both.
+
+`cargo xtask layers` checks it (`[app]` in `xtask/layers.toml`, `xtask/src/layers/roles.rs`):
+
+- The top-level files and folders of `crates/sc-app/src` are named in `modules` (they stay) or in `[app.pending]` (they move to a command crate or a domain crate, each with the slice that moves it). A new file that neither list names fails, and so does a listed name that does not exist, so a move deletes its entry in the same commit.
+- A syntax scan of every crate that has a layer, outside `tests/` and `#[cfg(test)]` code, finds the impls of the role traits. `impl Command` or `ErasedCommand` of `sc_api` is allowed in a layer-4 crate, in `sc-api` (the blanket impl) and in the files that `commands` and `pending` name; `impl Pass`, `Subject` or `Check` of `sc_pass` is allowed in layers 2 and 3. The trait is resolved through `use` trees, renames, groups, globs, `extern crate` and full paths. A re-export of the trait under another crate's name is not followed; there is none, and adding one is a change of the table.
+- The registry stamps each command with the crate whose entry registered it (`CrateEntry` in `sc-api`; the loop in `sc-app` calls `Registry::enter` before each entry, so a command crate cannot name itself). `sc-app` may register only `db.migrate` and the `pass.*` commands under its own stamp; any other command stamped `sc-app` is `APP0055`. The commands that have not moved yet are stamped `sc-app (pending)`. The stamp is not part of the schema hash or of a step key.
+
+The scan reads about 1,500 files in parallel and takes about 2 seconds.
+
+## Debts that may only shrink
+
+`xtask/ratchet.toml` records debts that a rule now forbids (`cargo xtask ratchet`, run by `ci`). A new debt fails the check, and so does a paid one until the table is lowered, so the record never grows and never goes stale.
+
+- std `HashMap` and `HashSet` outside test code: the iteration order of these types changes from run to run, so no output may depend on it. New code uses `sc_core::sorted::{SortedMap, SortedSet}` (hash lookup, iteration in key order), `BTreeMap` or an index map. The file list is the files that still name them.
+- `unreachable_pub` is `warn` for the workspace. An item that is `pub` in a private module and not re-exported is `pub(crate)`. A crate root that still has such items carries an `allow(unreachable_pub)` and is listed; the test, bench and example roots carry it without a ratchet.
+- The attributes that allow or expect `clippy::too_many_lines` and `clippy::too_many_arguments`: a count that may only go down.
+
+Evidence for the rule: a clippy `disallowed-types` entry for the hash collections would also fire in test code and has no switch to skip it, so the scan is on the syntax tree. What would change it: a clippy option to exempt test code.
+
 ## Evidence
 
 The timer and the synthesis crate use one thing from the readers' text code: the wildcard matcher (`glob::Pattern`). It lives in `sc-text`, so neither crate has a normal edge to `sc-io`. Their other uses of `sc-io` are in tests: `sdc::read`, `sdc::PortNames` and `verilog::{read, load, write}`, which are dev-dependencies. Their test data comes from `sc-testdata`. A change in `sc-io` no longer reaches the libraries of `sc-timing`, `sc-synth` or `sc-opt` (`sc-opt` reaches `sc-io` only through `sc-synth`). Measured as lines of Rust in `src/` (`find crates/<crate>/src -name '*.rs' | xargs cat | wc -l`): `sc-timing` 79k, `sc-synth` 46k and `sc-opt` 6.5k lines are not rebuilt, and not checked by clippy, for a change in a reader. Their test builds still run, because a reader change can change a test input.

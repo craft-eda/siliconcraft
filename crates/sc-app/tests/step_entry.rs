@@ -4,6 +4,10 @@
 //! The subscriber is global (the pool threads of the run must see it), so this file is its
 //! own test binary with one test, and no other test of the crate shares its process.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
+#![allow(
+    unreachable_pub,
+    reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
+)]
 
 #[path = "it/common/mod.rs"]
 mod common;

@@ -5,6 +5,10 @@
 //! the checkpoint step store and the run directory, the diagnostic sinks (terminal, JSONL,
 //! Parquet, SARIF), the severity policy, the build id and the code tables.
 //! [`run::execute`] runs a flow from the check to the run directory.
+#![allow(
+    unreachable_pub,
+    reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
+)]
 
 pub mod buildid;
 pub(crate) mod builtin;

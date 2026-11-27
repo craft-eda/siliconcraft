@@ -6,6 +6,10 @@
 //! GUI) use [`ClockTreeRecord`] and [`Tree`] only: lookups by pin, port and net are binary
 //! searches, the nodes of a tree are columns in breadth-first order. See the design page
 //! `design/cts/tree-building`.
+#![allow(
+    unreachable_pub,
+    reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
+)]
 
 pub mod adopt;
 pub mod codes;

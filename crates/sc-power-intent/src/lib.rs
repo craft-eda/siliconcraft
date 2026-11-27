@@ -1,5 +1,9 @@
 //! The power intent of a design: the record, the view of the design for the UPF reader, the
 //! read, and the hook that keeps the names of the record valid.
+#![allow(
+    unreachable_pub,
+    reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
+)]
 
 pub mod codes;
 mod guard;

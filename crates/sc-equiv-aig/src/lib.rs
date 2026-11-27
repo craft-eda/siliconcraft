@@ -1,5 +1,9 @@
 //! The and-inverter graph of the equivalence checker: the builder, the name tables, the AIGER
 //! writer and the trace evaluation.
+#![allow(
+    unreachable_pub,
+    reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
+)]
 
 pub mod aig;
 pub mod names;

@@ -7,6 +7,10 @@
 //! `puts` writes to the run log. A failed command is a Tcl error with
 //! `-errorcode {SC <code> <step path>}`. See the design page `design/platform/flow-scripts`
 //! and the coverage page of the Tcl commands.
+#![allow(
+    unreachable_pub,
+    reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
+)]
 
 mod convert;
 mod coverage;

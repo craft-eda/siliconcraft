@@ -1,4 +1,8 @@
 //! The untrusted search: engines, candidate lemmas, the witness and bounded model checking.
+#![allow(
+    unreachable_pub,
+    reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
+)]
 
 pub mod bmc;
 pub mod candidate;

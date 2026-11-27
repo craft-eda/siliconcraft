@@ -1,4 +1,8 @@
 //! Readers, loaders and writers for external formats that map into the database: the LEF, Verilog, SDC, Bookshelf and DEF formats and the GDS stream.
+#![allow(
+    unreachable_pub,
+    reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
+)]
 
 pub mod bookshelf;
 pub mod codes;

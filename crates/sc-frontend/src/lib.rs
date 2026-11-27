@@ -25,6 +25,10 @@
 //!   tree for a read and one select per element for a write, and an array above
 //!   `frontend.array_warn_bits` is `RTL0212` (`lower::array`). A conditional with a z arm is a
 //!   tri-state driver, `word.tristate` (`lower::tristate`).
+#![allow(
+    unreachable_pub,
+    reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
+)]
 
 pub mod codes;
 pub mod constructs;

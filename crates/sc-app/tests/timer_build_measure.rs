@@ -36,6 +36,10 @@
     clippy::cast_precision_loss,
     reason = "a measurement: it prints times, nothing reads them back"
 )]
+#![allow(
+    unreachable_pub,
+    reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
+)]
 
 use std::fmt::Write as _;
 use std::hash::{DefaultHasher, Hasher};

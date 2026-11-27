@@ -15,6 +15,10 @@
 //! - [`knobs`]: the knobs `route.estimate.*`, `route.global.*`, `route.maze.*` and
 //!   `route.pin_access.*`; [`codes`]:
 //!   the diagnostic codes (`RTE`).
+#![allow(
+    unreachable_pub,
+    reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
+)]
 
 pub mod access;
 pub mod codes;

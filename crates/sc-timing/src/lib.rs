@@ -21,6 +21,10 @@
 //! - `skew`: the clock latency and skew queries.
 //!
 //! Results are bit-identical at any thread count. Values are `f64` in ps, fF and kOhm.
+#![allow(
+    unreachable_pub,
+    reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
+)]
 
 pub mod build;
 pub mod checks;

@@ -38,6 +38,10 @@
 //!   results must be placed by task key, never by completion order.
 //! - Count work in work units with [`Job::charge`] at serial points, never in wall-clock
 //!   time.
+#![allow(
+    unreachable_pub,
+    reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
+)]
 
 pub mod analysis;
 pub mod backend;

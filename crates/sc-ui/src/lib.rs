@@ -1,5 +1,9 @@
 //! Native workstation: docking panels, toolbar and preferences around the layout canvas of a
 //! served design (tiles over HTTP, see `design/tools-and-ui/native-workstation`).
+#![allow(
+    unreachable_pub,
+    reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
+)]
 mod app;
 mod canvas;
 mod client;

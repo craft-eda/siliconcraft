@@ -16,6 +16,10 @@
 //! - [`codes`]: the `SYN` diagnostic codes.
 //!
 //! The self-check is a check of our own work. Sign-off stays with the external checker.
+#![allow(
+    unreachable_pub,
+    reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
+)]
 
 pub mod adders;
 pub mod arith;

@@ -17,6 +17,10 @@
     clippy::format_collect,
     reason = "test helpers unwrap, the oracle and the generators are long, and the measure tests print floats"
 )]
+#![allow(
+    unreachable_pub,
+    reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
+)]
 
 mod activity;
 mod common;

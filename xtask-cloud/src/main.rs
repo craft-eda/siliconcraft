@@ -1,4 +1,8 @@
 //! `cargo xtask cloud`: the VM of the scheduled benchmark. See `AGENTS.md`.
+#![allow(
+    unreachable_pub,
+    reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
+)]
 
 mod startup;
 mod vm;

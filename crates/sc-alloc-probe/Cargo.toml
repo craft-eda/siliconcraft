@@ -10,6 +10,9 @@ publish = false
 # with the root `Cargo.toml`.
 [lints.rust]
 unsafe_code = "deny"
+# An item that is `pub` in a private module and not re-exported is `pub(crate)`. Files that still
+# have such items carry an `allow` and are listed in `xtask/ratchet.toml`.
+unreachable_pub = "warn"
 unsafe_op_in_unsafe_fn = "deny"
 unused = { level = "deny", priority = -1 }
 
