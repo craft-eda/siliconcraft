@@ -11,7 +11,8 @@ use sc_bit::BitIr;
 use sc_check::CheckOpts;
 use sc_core::id::{InstId, ModuleId, NetId};
 use sc_db::Snapshot;
-use sc_kernel::Env;
+use sc_kernel::{Ctx, Env};
+use sc_pass::{Analyses, Lease};
 use sc_synth::codes::SYN0507;
 use sc_synth::net_region::{GateInst, design_gates};
 use sc_synth::rewrite::{
@@ -23,7 +24,7 @@ use sc_synth::{
     Relax,
 };
 
-use super::provider::NetlistTiming;
+use super::provider::{NetlistTiming, ProviderScope};
 use super::scoped_hook::ScopedHooks;
 
 impl RoundTiming for NetlistTiming {
@@ -166,8 +167,44 @@ pub(crate) fn worst_gate_slack(
     Ok(worst)
 }
 
+/// The state and the provider of a scoped map, leased from `an`: the gates of the design (the
+/// leaf names of the cells the RTL instantiates stay out of regions), then the provider of
+/// synthesis on its netlist, then the marked cells and nets taken out of the gate lists
+/// (`set_dont_touch`), whose notes are emitted here. Give both back with
+/// [`sc_pass::Analyses::give_back`] when the command is done.
+///
+/// # Errors
+/// The errors of the state and of the provider.
+pub(crate) fn prepare(
+    ctx: &mut Ctx,
+    an: &mut Analyses,
+    snap: &Snapshot,
+    bit: &BitIr,
+) -> Result<(Lease<NetlistTiming>, Lease<EngineState>), Diagnostic> {
+    let design = &snap.design;
+    if design.libs.as_deref().is_none() {
+        return Err(Diagnostic::new(
+            SYN0507,
+            "the design holds no library set: run `lib.load` first",
+        ));
+    }
+    let gates_phase = ctx.env.live.phase("region_gates");
+    let mut st = an.lease::<EngineState>(&ctx.db, &mut ctx.env, fixed_names(bit), ())?;
+    drop(gates_phase);
+    let bounds_phase = ctx.env.live.phase("bounds");
+    let knobs = ctx.env.knobs.clone();
+    let prov = an.lease::<NetlistTiming>(&ctx.db, &mut ctx.env, ProviderScope::Synth, knobs)?;
+    drop(bounds_phase);
+    // The marked cells and nets of `set_dont_touch` are no gates of a region.
+    let blocked = exclude_marked(&mut st, design, &prov.dont_touch());
+    for d in blocked.diagnostics("synth.map", design, design) {
+        ctx.env.emit(d);
+    }
+    Ok((prov, st))
+}
+
 /// `synth.map` with `map.scope = critical | noncritical`: one round of [`rewrite_round`] with
-/// the rewrite the scope names, on a provider and a state made for this command.
+/// the rewrite the scope names, on the provider and the state of [`prepare`].
 ///
 /// # Errors
 /// As [`rewrite_round`], and the errors of the provider.
@@ -179,7 +216,8 @@ pub(crate) fn plan(
     env: &mut Env,
     snap: &Snapshot,
     t: &mut sc_db::Txn<'_>,
-    bit: &BitIr,
+    prov: &mut NetlistTiming,
+    st: &mut EngineState,
     lib: &MatchLib,
     map: &MapKnobs,
     opts: &MapOpts,
@@ -193,17 +231,6 @@ pub(crate) fn plan(
             "the design holds no library set: run `lib.load` first",
         )));
     };
-    let gates_phase = env.live.phase("region_gates");
-    let mut st = EngineState::new(design, fixed_names(bit)).map_err(one)?;
-    drop(gates_phase);
-    let bounds_phase = env.live.phase("bounds");
-    let mut prov = provider(env, snap).map_err(one)?;
-    drop(bounds_phase);
-    // The marked cells and nets of `set_dont_touch` are no gates of a region.
-    let blocked = exclude_marked(&mut st, design, &prov.dont_touch());
-    for d in blocked.diagnostics("synth.map", design, design) {
-        env.emit(d);
-    }
     let pk = ProviderKnobs::from_values(&env.knobs).map_err(one)?;
     #[allow(
         clippy::expect_used,
@@ -252,8 +279,8 @@ pub(crate) fn plan(
     let rw: &dyn sc_synth::rewrite::RegionGenerator = if crit { &critical } else { &area };
     rewrite_round(
         env,
-        &mut prov,
-        &mut st,
+        prov,
+        st,
         snap,
         t,
         lib,
@@ -271,6 +298,7 @@ mod tests {
 
     use sc_core::id::{InstId, ModuleId, NetId};
     use sc_db::{Db, MasterRef};
+    use sc_pass::Rollback;
     use sc_synth::net_region::design_gates;
     use sc_synth::rewrite::{EngineState, ScopeReport};
 
@@ -322,6 +350,7 @@ mod tests {
         let none = BTreeSet::new();
         let start = db.snapshot();
         let mut st = EngineState::new(&start.design, none.clone()).unwrap();
+        st.on_mark(1);
         let gates0 = st.gates().to_vec();
         let names0 = st.names().clone();
         assert_eq!(names0, sc_synth::next_names(&start.design));
@@ -330,33 +359,92 @@ mod tests {
         let gates1 = st.gates().to_vec();
         assert_eq!(gates1, fresh(&db));
         assert_ne!(gates1, gates0);
+        st.on_mark(2);
         let _g8 = swap(&mut db, &mut st, g7, "g8", 9);
         let gates2 = st.gates().to_vec();
         assert_eq!(gates2, fresh(&db));
         assert_ne!(gates2, gates1);
         assert_eq!(st.names().get(&0), Some(&9));
-        // The newest commit goes first: the state is the one after the first commit, not the
+        // The newest mark goes first: the state is the one after the first commit, not the
         // one before it.
-        st.pop_commit();
+        st.on_back_to(2, &db);
         assert_eq!(st.gates(), gates1);
         assert_eq!(st.names().get(&0), Some(&8));
-        st.pop_commit();
+        st.on_back_to(1, &db);
         assert_eq!(st.gates(), gates0);
         assert_eq!(*st.names(), names0);
-        // Nothing is left to take off.
-        st.pop_commit();
+        // A mark that is not open takes nothing off.
+        st.on_back_to(1, &db);
         assert_eq!(st.gates(), gates0);
     }
 
     #[test]
-    fn a_kept_commit_has_no_undo_record() {
+    fn a_state_the_manager_serves_equals_a_fresh_one() {
+        use sc_pass::Analyses;
+        let (mut db, g0, g1) = chain(1);
+        let (mut env, mut an) = (sc_kernel::Env::default(), Analyses::new());
+        let none = BTreeSet::new();
+        let fresh = |db: &Db| {
+            let st = EngineState::new(&db.snapshot().design, BTreeSet::new()).unwrap();
+            (st.gates().to_vec(), st.names().clone())
+        };
+        let mut st = an
+            .lease::<EngineState>(&db, &mut env, none.clone(), ())
+            .unwrap();
+        // A gate taken out for the loop, a round patched in under a mark and kept.
+        st.exclude(&db.snapshot().design, &[g0]);
+        let mark = an.mark(&mut db, &mut [&mut *st]);
+        let _g7 = swap(&mut db, &mut st, g1, "g7", 8);
+        an.release(&mut db, mark, &mut [&mut *st]).unwrap();
+        an.give_back(&db, st);
+        // The next user gets every gate, with the names of the design: what a fresh build gives.
+        let st = an
+            .lease::<EngineState>(&db, &mut env, none.clone(), ())
+            .unwrap();
+        assert_eq!((st.gates().to_vec(), st.names().clone()), fresh(&db));
+        an.give_back(&db, st);
+        // A commit the state was not patched with: built again, and equal to a fresh one.
+        let mut t = db.begin();
+        t.add_module("other");
+        let _ = t.commit("other");
+        let st = an.lease::<EngineState>(&db, &mut env, none, ()).unwrap();
+        assert_eq!((st.gates().to_vec(), st.names().clone()), fresh(&db));
+        assert_eq!(an.stats()[0].1.rebuilds, 1);
+        an.give_back(&db, st);
+    }
+
+    #[test]
+    fn a_state_whose_round_was_taken_back_is_the_state_before_it() {
+        use sc_pass::Analyses;
+        let (mut db, g0, g1) = chain(1);
+        let (mut env, mut an) = (sc_kernel::Env::default(), Analyses::new());
+        let mut st = an
+            .lease::<EngineState>(&db, &mut env, BTreeSet::new(), ())
+            .unwrap();
+        let (gates0, names0) = (st.gates().to_vec(), st.names().clone());
+        st.exclude(&db.snapshot().design, &[g0]);
+        let mark = an.mark(&mut db, &mut [&mut *st]);
+        let _g7 = swap(&mut db, &mut st, g1, "g7", 8);
+        assert_ne!(st.gates(), gates0);
+        assert_eq!(an.back_to(&mut db, mark, &mut [&mut *st]).unwrap(), 1);
+        an.give_back(&db, st);
+        // After the take-back and the return the state is the one before the round.
+        let st = an
+            .lease::<EngineState>(&db, &mut env, BTreeSet::new(), ())
+            .unwrap();
+        assert_eq!((st.gates().to_vec(), st.names().clone()), (gates0, names0));
+    }
+
+    #[test]
+    fn a_released_mark_leaves_no_undo_record() {
         let (mut db, _g0, g1) = chain(1);
         let start = db.snapshot();
         let mut st = EngineState::new(&start.design, BTreeSet::new()).unwrap();
+        st.on_mark(1);
         let _g7 = swap(&mut db, &mut st, g1, "g7", 8);
         let after = st.gates().to_vec();
-        st.keep();
-        st.pop_commit();
+        st.on_release(1);
+        st.on_back_to(1, &db);
         assert_eq!(st.gates(), after);
         assert_eq!(st.names().get(&0), Some(&8));
     }

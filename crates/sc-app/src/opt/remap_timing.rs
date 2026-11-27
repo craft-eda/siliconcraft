@@ -40,6 +40,7 @@ use sc_check::CheckKnobs;
 use sc_core::id::{InstId, LibCellId};
 use sc_db::MasterRef;
 use sc_kernel::Ctx;
+use sc_pass::{Analyses, Mark};
 use sc_opt::OptRemapTimingKnobs;
 use sc_opt::codes::{
     REMAP_AREA_UNDONE, REMAP_MET, REMAP_NO_GAIN, REMAP_NO_GATE, REMAP_NO_SLACK,
@@ -56,7 +57,7 @@ use serde::{Deserialize, Serialize};
 use super::timing_repair::design_area;
 use crate::builtin::fail;
 use crate::registry::Registry;
-use crate::synth::provider::{NetlistTiming, SlackBudget, StepFigures};
+use crate::synth::provider::{NetlistTiming, ProviderScope, SlackBudget, StepFigures};
 use crate::synth::rewrite::{RoundView, drivers_of, in_tree_regime, size_by_gain, topo_order};
 use crate::synth::scoped::exclude_marked;
 use crate::synth::scoped_hook::ScopedHooks;
@@ -337,24 +338,34 @@ params = {}
     }
 
     fn run(&self, ctx: &mut Ctx, _: RemapTimingParams) -> Result<RemapTimingOut, Diagnostic> {
-        let mut commits = 0_u32;
+        let mut an = sc_pass::take(&mut ctx.env);
         let mut rows = Rows::new(0);
-        match body(ctx, &mut commits, &mut rows) {
-            Ok(o) => Ok(o),
-            Err(e) => {
+        // The commits of the rounds, to take back when the command fails.
+        let start = an.mark(&mut ctx.db, &mut []);
+        let r = match body(ctx, &mut an, &mut rows) {
+            Ok(o) => an.release(&mut ctx.db, start, &mut []).map(|()| o),
+            Err(mut e) => {
                 rows.fail(ctx);
-                Err(super::undo_commits(ctx, commits, e))
+                if let Err(u) = an.back_to(&mut ctx.db, start, &mut []) {
+                    e.message = format!(
+                        "{} (and the commits of the earlier rounds could not be taken back: {})",
+                        e.message, u.message
+                    );
+                }
+                Err(e)
             }
-        }
+        };
+        sc_pass::put_back(&mut ctx.env, an, r)
     }
 }
 
 /// The remap of the critical region on the design of `ctx`, rounds included, for a caller that
 /// reads the times of the result.
 pub(crate) fn run_rounds(ctx: &mut Ctx) -> Result<(), Diagnostic> {
-    let mut commits = 0_u32;
+    let mut an = sc_pass::take(&mut ctx.env);
     let mut rows = Rows::new(0);
-    body(ctx, &mut commits, &mut rows).map(|_| ())
+    let r = body(ctx, &mut an, &mut rows).map(|_| ());
+    sc_pass::put_back(&mut ctx.env, an, r)
 }
 
 /// The rows of the loop (`remap_timing.iter`): the start as iteration 0, one row per round and
@@ -472,7 +483,11 @@ fn area_delta(before: &sc_db::Design, after: &sc_db::Design, rep: &ScopeReport) 
     clippy::cast_precision_loss,
     reason = "the rounds and the area remap in order; counts of a row"
 )]
-fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTimingOut, Diagnostic> {
+fn body(
+    ctx: &mut Ctx,
+    an: &mut Analyses,
+    rows: &mut Rows,
+) -> Result<RemapTimingOut, Diagnostic> {
     let rk = OptRemapTimingKnobs::from_values(&ctx.env.knobs)?;
     let map = MapKnobs::from_values(&ctx.env.knobs)?;
     let synth = SynthKnobs::from_values(&ctx.env.knobs)?;
@@ -524,8 +539,10 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
         .ext::<BitIr>(&BIT)
         .map(fixed_names)
         .unwrap_or_default();
-    let mut prov = NetlistTiming::for_model_in(&ctx.db, &ctx.env)?;
-    let timing_notes: Vec<Diagnostic> = sc_synth::TimingProvider::notes(&prov).to_vec();
+    let knobs = ctx.env.knobs.clone();
+    let mut prov =
+        an.lease::<NetlistTiming>(&ctx.db, &mut ctx.env, ProviderScope::StepModel, knobs)?;
+    let timing_notes: Vec<Diagnostic> = sc_synth::TimingProvider::notes(&*prov).to_vec();
     for n in timing_notes {
         ctx.env.emit(n);
     }
@@ -610,7 +627,7 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
         .self_check
         .then(|| crate::synth::check_opts(ctx, &check, &sat));
     let critical = RemapGenerator::critical(run(opts.multi_output), select.clone(), halo);
-    let mut st = EngineState::new(&snap0.design, fixed)?;
+    let mut st = an.lease::<EngineState>(&ctx.db, &mut ctx.env, fixed, ())?;
     // The marked cells and nets are no gates of a region and are not sized.
     let marks = prov.dont_touch();
     let mut blocked = exclude_marked(&mut st, &snap0.design, &marks);
@@ -634,11 +651,14 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
             .live
             .progress(u64::from(round), u64::from(rounds) + 1);
         let snap = ctx.db.snapshot();
+        // The commits of the round (the remap, the sizing) go back together with the gates and
+        // names of the state, or stay together.
+        let mut mark = Some(an.mark(&mut ctx.db, &mut [&mut *st]));
         let mut t = ctx.db.begin();
         let planned = rewrite_round(
             &ctx.env,
-            &mut prov,
-            &mut st,
+            &mut *prov,
+            &mut *st,
             &snap,
             &mut t,
             &lib,
@@ -660,6 +680,7 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
             Planned::Noop(NoopWhy::Unchanged, rep) => (rep, false),
             Planned::Noop(why, rep) => {
                 drop(t);
+                an.release(&mut ctx.db, round_mark(&mut mark)?, &mut [&mut *st])?;
                 emit_notes(&mut ctx.env, &rep, &mut noted_epsilon);
                 // A region whose cover reads a constant is left as it is. When that stops the
                 // round, the regions are cut four times smaller and the round is planned again
@@ -699,14 +720,11 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
             .saturating_sub(u64::from(rep.multi_before));
         // The remap alone is the first commit of the round: its figures are read before the
         // sizing. A round with nothing spliced has the figures of the start of the round.
-        let mut round_commits = 0u32;
         // The notes of the commits of a round are emitted when the round is kept.
         let mut round_notes: Vec<Diagnostic> = Vec::new();
         let (remap_f, splice_delta) = if spliced {
             let delta = area_delta(&snap.design, t.design(), &rep);
             let change = t.commit("opt.remap_timing remap");
-            *commits += 1;
-            round_commits += 1;
             round_notes.extend(change.notes);
             let sync_phase = ctx.env.live.phase("sync");
             prov.sync(&ctx.db, &ctx.env.job)?;
@@ -751,9 +769,6 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
                 Ok(s) => s,
                 Err(e) => {
                     drop(t);
-                    if spliced {
-                        st.pop_commit();
-                    }
                     return Err(e);
                 }
             }
@@ -761,8 +776,6 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
         drop(size_phase);
         let f = if resized.resized > 0 {
             let change = t.commit("opt.remap_timing size");
-            *commits += 1;
-            round_commits += 1;
             round_notes.extend(change.notes);
             let sync_phase = ctx.env.live.phase("sync");
             prov.sync(&ctx.db, &ctx.env.job)?;
@@ -775,6 +788,7 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
             f0
         } else {
             drop(t);
+            an.release(&mut ctx.db, round_mark(&mut mark)?, &mut [&mut *st])?;
             out.rounds.push(no_edit_round(&rep, cur));
             ctx.env.emit(Diagnostic::new(
                 REMAP_NO_GATE,
@@ -802,7 +816,7 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
         let mut f_wns = f.wns_fixed;
         let mut recovery = Recovery::default();
         if kept {
-            st.keep();
+            an.release(&mut ctx.db, round_mark(&mut mark)?, &mut [&mut *st])?;
             for n in round_notes {
                 ctx.env.emit(n);
             }
@@ -825,7 +839,7 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
                 gain_target: tk.gain_target,
                 base: f,
             };
-            recovery = recover_area(ctx, &mut prov, &st, &cands, &input, commits, &mut blocked)?;
+            recovery = recover_area(ctx, an, &mut prov, &st, &cands, &input, &mut blocked)?;
             if recovery.cells > 0 {
                 after.area_um2 += recovery.area_delta_um2;
                 after.wns_ps = recovery.figures.wns_ps;
@@ -880,7 +894,15 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
             continue;
         }
         // Not better: take the round back and end the rounds.
-        undo_round(ctx, &mut st, &mut prov, commits, spliced, round_commits)?;
+        take_back(
+            ctx,
+            an,
+            round_mark(&mut mark)?,
+            &mut prov,
+            &mut [&mut *st],
+            &REMAP_UNDO_FAILED,
+            "a remap round",
+        )?;
         out.undone_rounds += 1;
         ctx.env.emit(Diagnostic::new(
             REMAP_NO_GAIN,
@@ -919,11 +941,12 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
         );
         let _phase = ctx.env.live.phase("remap");
         let snap = ctx.db.snapshot();
+        let mark = an.mark(&mut ctx.db, &mut [&mut *st]);
         let mut t = ctx.db.begin();
         let planned = rewrite_round(
             &ctx.env,
-            &mut prov,
-            &mut st,
+            &mut *prov,
+            &mut *st,
             &snap,
             &mut t,
             &lib,
@@ -940,6 +963,7 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
             }
             Ok(Planned::Noop(_, rep)) => {
                 drop(t);
+                an.release(&mut ctx.db, mark, &mut [&mut *st])?;
                 emit_notes(&mut ctx.env, &rep, &mut noted_epsilon);
                 if rep.skipped_larger > 0 {
                     out.area_remap = Some(AreaRemapOut {
@@ -957,7 +981,6 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
                 emit_notes(&mut ctx.env, &rep, &mut noted_epsilon);
                 let delta = area_delta(&snap.design, t.design(), &rep);
                 let change = t.commit("opt.remap_timing");
-                *commits += 1;
                 let commit_notes = change.notes;
                 prov.sync(&ctx.db, &ctx.env.job)?;
                 let f = prov.figures()?;
@@ -989,12 +1012,20 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
                 });
                 if kept {
                     cur = after;
-                    st.keep();
+                    an.release(&mut ctx.db, mark, &mut [&mut *st])?;
                     for n in commit_notes {
                         ctx.env.emit(n);
                     }
                 } else {
-                    undo_round(ctx, &mut st, &mut prov, commits, true, 1)?;
+                    take_back(
+                        ctx,
+                        an,
+                        mark,
+                        &mut prov,
+                        &mut [&mut *st],
+                        &REMAP_UNDO_FAILED,
+                        "a remap round",
+                    )?;
                     ctx.env.emit(Diagnostic::new(
                         REMAP_AREA_UNDONE,
                         format!(
@@ -1024,6 +1055,8 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
         .map(|(k, v)| (k.to_owned(), v))
         .collect();
     rows.finish(ctx, stop, &cur);
+    an.give_back(&ctx.db, st);
+    an.give_back(&ctx.db, prov);
     Ok(out)
 }
 
@@ -1109,11 +1142,11 @@ fn below_floor(libs: &sc_db::LibSet, floor: Option<LibCellId>, to: LibCellId) ->
 /// The errors of the timer and the transaction.
 fn recover_area(
     ctx: &mut Ctx,
+    an: &mut Analyses,
     prov: &mut NetlistTiming,
     st: &EngineState,
     cands: &[InstId],
     input: &RecoverIn<'_>,
-    commits: &mut u32,
     blocked: &mut sc_opt::Blocked,
 ) -> Result<Recovery, Diagnostic> {
     let _phase = ctx.env.live.phase("recover");
@@ -1166,6 +1199,7 @@ fn recover_area(
         if picks.is_empty() {
             break;
         }
+        let mark = an.mark(&mut ctx.db, &mut []);
         let mut t = ctx.db.begin();
         for &(i, to) in &picks {
             if let Err(e) = t.set_master(i, MasterRef::LibCell(to)) {
@@ -1174,20 +1208,21 @@ fn recover_area(
             }
         }
         let change = t.commit("opt.remap_timing recover");
-        *commits += 1;
         prov.sync(&ctx.db, &ctx.env.job)?;
         let f = prov.figures()?;
         if !no_worse(&f, &base) {
-            undo_commit(
+            take_back(
                 ctx,
+                an,
+                mark,
                 prov,
-                commits,
-                1,
+                &mut [],
                 &REMAP_RECOVER_UNDO_FAILED,
                 "a pass of the area recovery",
             )?;
             break;
         }
+        an.release(&mut ctx.db, mark, &mut [])?;
         for n in change.notes {
             ctx.env.emit(n);
         }
@@ -1199,40 +1234,32 @@ fn recover_area(
     Ok(out)
 }
 
-/// Takes the newest `n` commits back (the database, then one sync of the provider); `code` is
-/// the error when the database cannot undo one and `what` names them.
-fn undo_commit(
+/// The mark of the round, which is used once.
+fn round_mark(mark: &mut Option<Mark>) -> Result<Mark, Diagnostic> {
+    mark.take().ok_or_else(|| {
+        Diagnostic::new(REMAP_UNDO_FAILED, "the round has no mark to take back or keep")
+    })
+}
+
+/// Takes the commits since `mark` back (the database and the hooks of `held`, then one sync of
+/// the provider); `code` is the error when the database cannot take them back and `what` names
+/// them.
+fn take_back(
     ctx: &mut Ctx,
+    an: &mut Analyses,
+    mark: Mark,
     prov: &mut NetlistTiming,
-    commits: &mut u32,
-    n: u32,
+    held: &mut [&mut dyn sc_pass::Rollback],
     code: &Code,
     what: &str,
 ) -> Result<(), Diagnostic> {
-    for _ in 0..n {
-        ctx.db.undo().map_err(|e| {
-            Diagnostic::new(code.clone(), format!("{what} could not be taken back: {e}"))
-        })?;
-        *commits -= 1;
-    }
-    ctx.db.discard_redo();
+    an.back_to(&mut ctx.db, mark, held).map_err(|e| {
+        Diagnostic::new(
+            code.clone(),
+            format!("{what} could not be taken back: {}", e.message),
+        )
+    })?;
     prov.sync(&ctx.db, &ctx.env.job)
-}
-
-/// Takes the newest commit back: the database, the state of the rounds and the provider.
-fn undo_round(
-    ctx: &mut Ctx,
-    st: &mut EngineState,
-    prov: &mut NetlistTiming,
-    commits: &mut u32,
-    spliced: bool,
-    n: u32,
-) -> Result<(), Diagnostic> {
-    undo_commit(ctx, prov, commits, n, &REMAP_UNDO_FAILED, "a remap round")?;
-    if spliced {
-        st.pop_commit();
-    }
-    Ok(())
 }
 
 #[cfg(test)]

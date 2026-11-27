@@ -1,0 +1,503 @@
+//! The analysis manager: derived views of the database (a timer, the gate lists of a rewrite)
+//! with a key, an epoch, a sync from the change log and a rollback hook.
+//!
+//! One [`Analyses`] lives in the session and goes to a command through the environment
+//! ([`take`] and [`put_back`]). It holds one value per analysis type, for the life of a step.
+//!
+//! - The key is the database (`Db::id`, so a fork or a recovered database never sees another's
+//!   value), its generation, the scope of the value and every knob value it was built with,
+//!   compared by value. A key that differs replaces the value before the new one is built.
+//! - A value is stale when its epoch is not the epoch of the database, nothing else. A stale
+//!   value syncs from the log ([`Analysis::sync`]) or is built again; nothing is preserved by
+//!   default. A value its writer patches in the same edit is given its epoch when the lease
+//!   comes back ([`Analysis::settle`]).
+//! - [`Analyses::get`] syncs and lends a shared [`Synced`] value: workers get that and never a
+//!   value behind the epoch. [`Analyses::lease`] moves the value out for one `&mut` holder;
+//!   [`Analyses::give_back`] puts it back at a serial point. A value asked for while it is out
+//!   is a bug: a debug build panics, a release build returns `PAS0001`.
+//! - A value that was leased or syncing when a command failed is dropped
+//!   ([`Analyses::fail`]), never reused half synced.
+//! - A [`Mark`] ties a point of the journal to the hooks of the leased values ([`Rollback`]):
+//!   [`Analyses::back_to`] takes the groups back and calls each hook, so the derived state goes
+//!   back with the database.
+
+use std::any::{Any, TypeId};
+use std::collections::BTreeMap;
+use std::fmt::Debug;
+use std::ops::{Deref, DerefMut};
+
+use sc_api::diag::Diagnostic;
+use sc_core::id::Epoch;
+use sc_db::Db;
+use sc_kernel::Env;
+
+use crate::codes::{ANALYSIS_BEHIND, ANALYSIS_BUSY};
+
+/// What a sync made of a value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refresh {
+    /// The value is at the epoch of the database now.
+    Synced,
+    /// The change log does not reach the value, or the change is one it cannot take: the
+    /// manager builds it again.
+    Rebuild,
+}
+
+/// The identity of a value: what it was built from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Key<S, K> {
+    /// `Db::id` of the database.
+    pub db: u64,
+    /// The generation of the design (it moves with a compaction).
+    pub generation: u32,
+    /// The part of the design or the model the value covers.
+    pub scope: S,
+    /// Every knob value it was built with.
+    pub knobs: K,
+}
+
+/// The hooks of a value that goes back with the journal. The defaults do nothing, for a value
+/// that has no history of its own.
+pub trait Rollback {
+    /// A mark with number `id` was opened: the value notes the state it has.
+    fn on_mark(&mut self, _id: u64) {}
+
+    /// The database took the groups since mark `id` back and is at `db` now: the value goes
+    /// back to the state it noted.
+    fn on_back_to(&mut self, _id: u64, _db: &Db) {}
+
+    /// Mark `id` was released: the groups since it are kept, and the note can go.
+    fn on_release(&mut self, _id: u64) {}
+}
+
+/// A derived view of the database.
+pub trait Analysis: Rollback + Send + Sync + Sized + 'static {
+    /// The name, for messages and the order of the report.
+    const NAME: &'static str;
+    /// The part of the design or the model the value covers.
+    type Scope: Clone + PartialEq + Debug + Send + Sync + 'static;
+    /// Every knob value the value is built with.
+    type Knobs: Clone + PartialEq + Debug + Send + Sync + 'static;
+
+    /// Builds the value on the current snapshot of `db`.
+    ///
+    /// # Errors
+    /// What the analysis reports.
+    fn build(
+        db: &Db,
+        env: &mut Env,
+        scope: &Self::Scope,
+        knobs: &Self::Knobs,
+    ) -> Result<Self, Diagnostic>;
+
+    /// The epoch the value is at.
+    fn epoch(&self) -> Epoch;
+
+    /// Whether the value is the one a fresh build on `snap` would give, with no sync: by default
+    /// when its epoch is the epoch of `snap`. A value that carries more than the design (the
+    /// history of a loop) checks that too.
+    fn current(&self, snap: &sc_db::Snapshot) -> bool {
+        self.epoch() == snap.epoch
+    }
+
+    /// Brings the value from its epoch to the epoch of `db`, from the change log of `db`, or
+    /// says it must be built again. A value its writer patches says [`Refresh::Rebuild`] when
+    /// its epoch is not that of `db`: a commit it did not patch is one it cannot take.
+    ///
+    /// # Errors
+    /// What the analysis reports; the value is then dropped.
+    fn sync(&mut self, db: &Db, env: &mut Env) -> Result<Refresh, Diagnostic>;
+
+    /// The writer of a value that it patches itself is done and the database is at `epoch`:
+    /// the value is at that epoch. Called when a lease is given back. The default does nothing,
+    /// for a value that syncs itself.
+    fn settle(&mut self, _epoch: Epoch) {}
+}
+
+/// A shared value, synced to the epoch it was lent at. Workers of a parallel phase get this and
+/// nothing else, so none can read a value behind the epoch.
+#[derive(Debug)]
+pub struct Synced<'a, A>(&'a A);
+
+impl<A> Deref for Synced<'_, A> {
+    type Target = A;
+    fn deref(&self) -> &A {
+        self.0
+    }
+}
+
+/// A value moved out for one holder, to give back with [`Analyses::give_back`]. A lease that is
+/// dropped instead leaves its slot out, and [`Analyses::fail`] or the end of the step drops it.
+#[derive(Debug)]
+#[must_use = "a lease is given back with `Analyses::give_back`"]
+pub struct Lease<A: Analysis> {
+    value: Box<A>,
+    key: Key<A::Scope, A::Knobs>,
+}
+
+impl<A: Analysis> Deref for Lease<A> {
+    type Target = A;
+    fn deref(&self) -> &A {
+        &self.value
+    }
+}
+
+impl<A: Analysis> DerefMut for Lease<A> {
+    fn deref_mut(&mut self) -> &mut A {
+        &mut self.value
+    }
+}
+
+/// A point of the journal, for the values leased at it.
+#[derive(Debug)]
+#[must_use = "an open mark pins the journal until it is released or used"]
+pub struct Mark {
+    db: sc_db::Mark,
+}
+
+impl Mark {
+    /// The number of the mark, the `id` of the hooks.
+    #[must_use]
+    pub fn id(&self) -> u64 {
+        self.db.id()
+    }
+}
+
+/// What the manager did with one analysis type.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Stats {
+    /// Values built, the first and the rebuilds.
+    pub builds: u64,
+    /// Values synced from the log.
+    pub syncs: u64,
+    /// Builds that replaced a value: a sync said so, the key changed or a half synced value was
+    /// found.
+    pub rebuilds: u64,
+    /// Requests served by a value already at the epoch.
+    pub reused: u64,
+}
+
+enum State {
+    Idle(Box<dyn Any + Send + Sync>),
+    /// The value is out in a lease.
+    Leased,
+    /// A sync started and did not finish.
+    Syncing,
+}
+
+struct Slot {
+    type_id: TypeId,
+    name: &'static str,
+    key: Box<dyn Any + Send + Sync>,
+    state: State,
+}
+
+/// The analyses of a session, one value per type.
+#[derive(Default)]
+pub struct Analyses {
+    slots: Vec<Slot>,
+    stats: BTreeMap<&'static str, Stats>,
+}
+
+impl Debug for Analyses {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Analyses")
+            .field(
+                "slots",
+                &self.slots.iter().map(|s| s.name).collect::<Vec<_>>(),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+impl Analyses {
+    /// An empty manager.
+    #[must_use]
+    pub fn new() -> Analyses {
+        Analyses::default()
+    }
+
+    /// What the manager did with each analysis type, in name order.
+    #[must_use]
+    pub fn stats(&self) -> Vec<(&'static str, Stats)> {
+        self.stats.iter().map(|(k, v)| (*k, *v)).collect()
+    }
+
+    /// The names of the analyses that hold a value or a lease, in the order they were first made.
+    #[must_use]
+    pub fn held(&self) -> Vec<&'static str> {
+        self.slots.iter().map(|s| s.name).collect()
+    }
+
+    fn busy<A: Analysis>() -> Diagnostic {
+        debug_assert!(
+            false,
+            "analysis {} asked for while it is leased or half synced",
+            A::NAME
+        );
+        Diagnostic::new(
+            ANALYSIS_BUSY,
+            format!(
+                "analysis {} asked for while it is leased or half synced",
+                A::NAME
+            ),
+        )
+    }
+
+    /// The slot of `A` brought to the epoch of `db`, built when there is none, the key differs
+    /// or the sync says so. Returns its index.
+    fn ready<A: Analysis>(
+        &mut self,
+        db: &Db,
+        env: &mut Env,
+        scope: A::Scope,
+        knobs: A::Knobs,
+    ) -> Result<usize, Diagnostic> {
+        let snap = db.snapshot();
+        let key = Key {
+            db: db.id(),
+            generation: snap.design.generation,
+            scope,
+            knobs,
+        };
+        let id = TypeId::of::<A>();
+        let mut rebuilt = false;
+        if let Some(i) = self.slots.iter().position(|s| s.type_id == id) {
+            let same = self.slots[i]
+                .key
+                .downcast_ref::<Key<A::Scope, A::Knobs>>()
+                .is_some_and(|k| *k == key);
+            match &self.slots[i].state {
+                State::Leased if same => return Err(Self::busy::<A>()),
+                // A value of another key goes before the new one is built, so two values of one
+                // type are never alive; a lease of it that comes back finds the key changed and
+                // is dropped. A half synced value is dropped, never reused.
+                State::Leased | State::Syncing => {
+                    self.slots.remove(i);
+                    rebuilt = true;
+                }
+                State::Idle(_) if !same => {
+                    self.slots.remove(i);
+                    rebuilt = true;
+                }
+                State::Idle(_) => {
+                    // The value is out of its slot while it syncs: an error leaves `Syncing`.
+                    let State::Idle(v) =
+                        std::mem::replace(&mut self.slots[i].state, State::Syncing)
+                    else {
+                        return Err(Self::busy::<A>());
+                    };
+                    let mut v = v.downcast::<A>().map_err(|_| Self::busy::<A>())?;
+                    if v.current(&snap) {
+                        self.stats.entry(A::NAME).or_default().reused += 1;
+                        self.slots[i].state = State::Idle(v);
+                        return Ok(i);
+                    }
+                    match v.sync(db, env)? {
+                        Refresh::Synced => {
+                            if v.epoch() != snap.epoch {
+                                return Err(Diagnostic::new(
+                                    ANALYSIS_BEHIND,
+                                    format!(
+                                        "analysis {} is at epoch {} after its sync, the database at {}",
+                                        A::NAME,
+                                        v.epoch().0,
+                                        snap.epoch.0
+                                    ),
+                                ));
+                            }
+                            self.stats.entry(A::NAME).or_default().syncs += 1;
+                            self.slots[i].state = State::Idle(v);
+                            return Ok(i);
+                        }
+                        Refresh::Rebuild => {
+                            self.slots.remove(i);
+                            rebuilt = true;
+                        }
+                    }
+                }
+            }
+        }
+        let value = A::build(db, env, &key.scope, &key.knobs)?;
+        let st = self.stats.entry(A::NAME).or_default();
+        st.builds += 1;
+        st.rebuilds += u64::from(rebuilt);
+        self.slots.push(Slot {
+            type_id: id,
+            name: A::NAME,
+            key: Box::new(key),
+            state: State::Idle(Box::new(value)),
+        });
+        Ok(self.slots.len() - 1)
+    }
+
+    /// The value of `A` for `scope` and `knobs`, synced to the epoch of `db`.
+    ///
+    /// # Errors
+    /// `PAS0001` when the value is leased, the errors of the build and the sync, `PAS0002` when
+    /// a sync leaves the value behind.
+    ///
+    /// # Panics
+    /// In a debug build, when the value is leased.
+    pub fn get<A: Analysis>(
+        &mut self,
+        db: &Db,
+        env: &mut Env,
+        scope: A::Scope,
+        knobs: A::Knobs,
+    ) -> Result<Synced<'_, A>, Diagnostic> {
+        let i = self.ready::<A>(db, env, scope, knobs)?;
+        match &self.slots[i].state {
+            State::Idle(v) => v
+                .downcast_ref::<A>()
+                .map(Synced)
+                .ok_or_else(Self::busy::<A>),
+            _ => Err(Self::busy::<A>()),
+        }
+    }
+
+    /// Moves the value of `A` out for one holder, synced to the epoch of `db`. Give it back with
+    /// [`Analyses::give_back`] at a serial point.
+    ///
+    /// # Errors
+    /// As [`Analyses::get`]; a second lease of the key is `PAS0001`.
+    ///
+    /// # Panics
+    /// In a debug build, when the value is leased.
+    pub fn lease<A: Analysis>(
+        &mut self,
+        db: &Db,
+        env: &mut Env,
+        scope: A::Scope,
+        knobs: A::Knobs,
+    ) -> Result<Lease<A>, Diagnostic> {
+        let i = self.ready::<A>(db, env, scope, knobs)?;
+        let State::Idle(v) = std::mem::replace(&mut self.slots[i].state, State::Leased) else {
+            return Err(Self::busy::<A>());
+        };
+        let value = v.downcast::<A>().map_err(|_| Self::busy::<A>())?;
+        let key = self.slots[i]
+            .key
+            .downcast_ref::<Key<A::Scope, A::Knobs>>()
+            .cloned()
+            .ok_or_else(Self::busy::<A>)?;
+        Ok(Lease { value, key })
+    }
+
+    /// Puts a leased value back, at the epoch of `db` (its writer is done:
+    /// [`Analysis::settle`]). A value whose slot is gone (the key changed, or the step failed)
+    /// is dropped.
+    pub fn give_back<A: Analysis>(&mut self, db: &Db, mut lease: Lease<A>) {
+        let id = TypeId::of::<A>();
+        let Some(slot) = self.slots.iter_mut().find(|s| s.type_id == id) else {
+            return;
+        };
+        let same = slot
+            .key
+            .downcast_ref::<Key<A::Scope, A::Knobs>>()
+            .is_some_and(|k| *k == lease.key);
+        if same && matches!(slot.state, State::Leased) {
+            lease.value.settle(db.snapshot().epoch);
+            slot.state = State::Idle(lease.value);
+        }
+    }
+
+    /// Drops what a failed or cancelled command may have left half done: every value that is
+    /// leased or syncing.
+    pub fn fail(&mut self) {
+        self.slots.retain(|s| matches!(s.state, State::Idle(_)));
+    }
+
+    /// The end of a step: nothing crosses it, so every value goes.
+    pub fn end_step(&mut self) {
+        self.slots.clear();
+    }
+
+    /// Opens a mark on the journal of `db` and tells the hooks of the values the caller leased.
+    pub fn mark(&mut self, db: &mut Db, held: &mut [&mut dyn Rollback]) -> Mark {
+        let m = db.mark();
+        for h in held.iter_mut() {
+            h.on_mark(m.id());
+        }
+        Mark { db: m }
+    }
+
+    /// Takes back the groups since `mark` and calls the hooks of the leased values, so their
+    /// state is the one at the mark. Returns the number of groups taken back.
+    ///
+    /// # Errors
+    /// The error of the database (`DB0044`, `DB0045`); the hooks are not called then.
+    pub fn back_to(
+        &mut self,
+        db: &mut Db,
+        mark: Mark,
+        held: &mut [&mut dyn Rollback],
+    ) -> Result<usize, Diagnostic> {
+        let id = mark.id();
+        let n = db.back_to(mark.db).map_err(Diagnostic::from)?;
+        for h in held.iter_mut() {
+            h.on_back_to(id, db);
+        }
+        Ok(n)
+    }
+
+    /// Ends `mark`: the groups since it are kept.
+    ///
+    /// # Errors
+    /// `DB0044` when the mark is not open.
+    pub fn release(
+        &mut self,
+        db: &mut Db,
+        mark: Mark,
+        held: &mut [&mut dyn Rollback],
+    ) -> Result<(), Diagnostic> {
+        let id = mark.id();
+        db.release_mark(mark.db).map_err(Diagnostic::from)?;
+        for h in held.iter_mut() {
+            h.on_release(id);
+        }
+        Ok(())
+    }
+}
+
+/// The analyses of the session, taken out of `env` for a command that needs `env` besides them.
+/// Give them back with [`put_back`].
+pub fn take(env: &mut Env) -> Analyses {
+    env.analyses
+        .take()
+        .and_then(|b| b.downcast::<Analyses>().ok())
+        .map_or_else(Analyses::new, |b| *b)
+}
+
+/// Puts `an` back into `env` after a command with result `r`, and drops what the command left
+/// leased or half synced when it failed. Returns `r`.
+///
+/// # Errors
+/// Those of `r`.
+pub fn put_back<T>(
+    env: &mut Env,
+    mut an: Analyses,
+    r: Result<T, Diagnostic>,
+) -> Result<T, Diagnostic> {
+    if r.is_err() {
+        an.fail();
+    }
+    env.analyses = Some(Box::new(an));
+    r
+}
+
+/// The end of a step: drops every value of the analyses in `env`, and the manager with it.
+pub fn end_step(env: &mut Env) {
+    env.analyses = None;
+}
+
+/// Drops what a failed step left leased or half synced.
+pub fn fail(env: &mut Env) {
+    let mut an = take(env);
+    an.fail();
+    env.analyses = Some(Box::new(an));
+}
+
+#[cfg(test)]
+#[path = "analysis_tests.rs"]
+mod tests;

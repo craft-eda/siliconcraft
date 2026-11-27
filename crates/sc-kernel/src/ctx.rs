@@ -103,6 +103,10 @@ pub struct Env {
     /// The hierarchy state of a served view: an `Arc<sc_app::hier::ViewHier>` (the index of the
     /// recorded hierarchy, built once, and the colours and selection). A session leaves it `None`.
     pub hier: Option<Arc<dyn Any + Send + Sync>>,
+    /// The analyses of the session (`sc_pass::Analyses`), kept for the life of a step: the session
+    /// puts them here and a command takes them with `sc_pass::take` and `sc_pass::put_back`. This crate cannot
+    /// name the type.
+    pub analyses: Option<Box<dyn Any + Send + Sync>>,
     /// The step's folder for worker job directories. It exists while the step runs.
     pub scratch: Option<PathBuf>,
 }

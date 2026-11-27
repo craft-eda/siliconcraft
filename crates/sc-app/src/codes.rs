@@ -1639,6 +1639,11 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_kernel::CODES],
         },
         CrateCodes {
+            krate: "sc-pass",
+            about: "The pass contract and the analysis manager (`PAS`).",
+            codes: &[sc_pass::CODES],
+        },
+        CrateCodes {
             krate: "sc-format",
             about: "File access (`IO`).",
             codes: &[sc_format::CODES],

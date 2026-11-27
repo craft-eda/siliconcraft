@@ -337,11 +337,7 @@ fn netlist_counts(d: &sc_db::Design, fixed: &BTreeSet<String>) -> Mapping {
     out
 }
 
-/// `synth.map` with `map.scope = critical | noncritical`.
-#[allow(
-    clippy::too_many_lines,
-    reason = "plan, check, store and report in order"
-)]
+/// `synth.map` with `map.scope = critical | noncritical`, on the analyses of the session.
 fn run_scoped(
     ctx: &mut Ctx,
     snap: &sc_db::Snapshot,
@@ -351,10 +347,45 @@ fn run_scoped(
     opts: &MapOpts,
     checks: Option<&CheckOpts>,
 ) -> Result<Mapping, Diagnostic> {
+    let mut an = sc_pass::take(&mut ctx.env);
+    let r = scoped_with(ctx, &mut an, snap, bit, lib, map, opts, checks);
+    sc_pass::put_back(&mut ctx.env, an, r)
+}
+
+/// [`run_scoped`] with the analyses taken out of the environment.
+#[allow(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    reason = "plan, check, store and report in order"
+)]
+fn scoped_with(
+    ctx: &mut Ctx,
+    an: &mut sc_pass::Analyses,
+    snap: &sc_db::Snapshot,
+    bit: &BitIr,
+    lib: &MatchLib,
+    map: &MapKnobs,
+    opts: &MapOpts,
+    checks: Option<&CheckOpts>,
+) -> Result<Mapping, Diagnostic> {
+    let (mut prov, mut st) = match scoped::prepare(ctx, an, snap, bit) {
+        Ok(x) => x,
+        Err(d) => return Err(fail(ctx, vec![d], "mapping the scope")),
+    };
     let mut t = ctx.db.begin();
     // The regions are checked one by one before the commit (`SYN0429`), not the whole netlist.
     let fixed = sc_synth::rewrite::fixed_names(bit);
-    let planned = match scoped::plan(&mut ctx.env, snap, &mut t, bit, lib, map, opts, checks) {
+    let planned = match scoped::plan(
+        &mut ctx.env,
+        snap,
+        &mut t,
+        &mut prov,
+        &mut st,
+        lib,
+        map,
+        opts,
+        checks,
+    ) {
         Ok(p) => p,
         Err(diags) => {
             drop(t);
@@ -404,6 +435,8 @@ fn run_scoped(
             out.netlist = netlist_stats(&ctx.db);
             record(ctx, &out);
             record_scope(ctx, &rep, rep.worst_slack_before_ps);
+            an.give_back(&ctx.db, st);
+            an.give_back(&ctx.db, prov);
             return Ok(out);
         }
         sc_synth::rewrite::Planned::Spliced(rep) => rep,
@@ -443,6 +476,8 @@ fn run_scoped(
     out.netlist = netlist_stats(&ctx.db);
     record(ctx, &out);
     record_scope(ctx, &report, worst_after);
+    an.give_back(&ctx.db, st);
+    an.give_back(&ctx.db, prov);
     Ok(out)
 }
 

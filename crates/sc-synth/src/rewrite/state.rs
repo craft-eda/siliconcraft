@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
 use sc_bit::BitIr;
-use sc_core::id::{InstId, ModuleId, NetId};
+use sc_core::id::{Epoch, InstId, ModuleId, NetId};
+use sc_pass::{Analysis, Refresh, Rollback};
 
 use super::report::ScopeReport;
 use crate::net_region::{GateInst, NetView, design_gates, gate_inst};
@@ -109,9 +110,10 @@ fn put_in(list: &mut Vec<GateInst>, mut items: Vec<GateInst>) {
 /// What carries across rounds of a loop: the gates of each module, the net view and the next
 /// names. A commit patches each from the instances it created and deleted
 /// ([`EngineState::push_commit`]); the patch is a layer over the state before it, with an undo
-/// record on a stack ([`EngineState::pop_commit`] takes the newest off in reverse order, and
-/// [`EngineState::keep`] drops the record of the newest), so a loop never reads the design
-/// again.
+/// record on a stack (a mark of the analysis manager, [`Rollback`], takes the commits since it
+/// off in reverse order; the records exist only while a mark is open), so a loop never reads the
+/// design again. It is an analysis ([`Analysis`]): the writer patches it, and it is never synced
+/// from the change log, so a state that is not at the epoch of the database is built again.
 ///
 /// Work and memory: a round patches the sorted gate lists in place: the first changed gate of
 /// each touched module is found by binary search, and the deleted gates are taken out and the
@@ -126,8 +128,15 @@ pub struct EngineState {
     pub(super) view: NetView,
     pub(super) names: BTreeMap<u32, u32>,
     fixed: BTreeSet<String>,
-    /// The undo records of the commits not yet kept, oldest first.
+    /// The undo records of the commits since the oldest open mark, oldest first.
     commits: Vec<Undo>,
+    /// The open marks: their number and how many undo records there were when they opened.
+    marks: Vec<(u64, usize)>,
+    /// The gates `exclude` took out of the lists, with their module, to put back at the end of
+    /// the loop: the state of the next user holds every gate.
+    excluded: Vec<(ModuleId, GateInst)>,
+    /// The epoch of the database the state mirrors.
+    epoch: Epoch,
 }
 
 impl EngineState {
@@ -142,6 +151,9 @@ impl EngineState {
             names: next_names(d),
             fixed,
             commits: Vec::new(),
+            marks: Vec::new(),
+            excluded: Vec::new(),
+            epoch: Epoch(0),
         })
     }
 
@@ -158,7 +170,10 @@ impl EngineState {
         let mut count = 0usize;
         for (m, ids) in by_module {
             if let Some(list) = self.list(ModuleId::new(m)) {
-                count += take_out(list, &ids).len();
+                let gone = take_out(list, &ids);
+                count += gone.len();
+                self.excluded
+                    .extend(gone.into_iter().map(|g| (ModuleId::new(m), g)));
             }
         }
         self.gates.retain(|(_, g)| !g.is_empty());
@@ -212,14 +227,16 @@ impl EngineState {
             .any(|(_, g)| g.binary_search_by_key(&i.raw(), |x| x.inst.raw()).is_ok())
     }
 
-    /// The newest commit is kept: its undo record is dropped.
-    pub fn keep(&mut self) {
-        self.commits.pop();
+    /// Takes the undo records down to `depth` off, newest first: gates, view and names are as
+    /// they were before the commit that made the record at `depth`.
+    fn pop_to(&mut self, depth: usize) {
+        while self.commits.len() > depth {
+            self.pop_commit();
+        }
     }
 
-    /// Takes the newest commit that is not kept off: gates, view and names are as they were
-    /// before it. Nothing when there is none.
-    pub fn pop_commit(&mut self) {
+    /// Takes the newest commit that is not kept off.
+    fn pop_commit(&mut self) {
         let Some(u) = self.commits.pop() else {
             return;
         };
@@ -254,6 +271,17 @@ impl EngineState {
             }
         }
         self.view.pop_layer();
+    }
+
+    /// Puts the gates `exclude` took out back into the lists.
+    fn restore_excluded(&mut self) {
+        let mut back: BTreeMap<u32, Vec<GateInst>> = BTreeMap::new();
+        for (m, g) in std::mem::take(&mut self.excluded) {
+            back.entry(m.raw()).or_default().push(g);
+        }
+        for (m, gates) in back {
+            put_in(self.list_or_new(ModuleId::new(m)), gates);
+        }
     }
 
     /// The gate list of module `m`, when it has one.
@@ -346,12 +374,79 @@ impl EngineState {
             .map(|m| (*m, self.names.get(m).copied()))
             .collect();
         self.names.extend(names);
-        self.commits.push(Undo {
-            removed,
-            created: report.created_ids.clone(),
-            names: before_names,
-        });
+        // The record is for a take-back by a mark; with none open nothing can use it.
+        if !self.marks.is_empty() {
+            self.commits.push(Undo {
+                removed,
+                created: report.created_ids.clone(),
+                names: before_names,
+            });
+        }
         Ok(())
+    }
+}
+
+impl Rollback for EngineState {
+    fn on_mark(&mut self, id: u64) {
+        self.marks.push((id, self.commits.len()));
+    }
+
+    fn on_back_to(&mut self, id: u64, db: &sc_db::Db) {
+        if let Some(at) = self.marks.iter().position(|m| m.0 == id) {
+            let depth = self.marks[at].1;
+            self.marks.truncate(at);
+            self.pop_to(depth);
+        }
+        self.epoch = db.snapshot().epoch;
+    }
+
+    fn on_release(&mut self, id: u64) {
+        self.marks.retain(|m| m.0 != id);
+        // The records of the commits since an outer mark stay for it.
+        if self.marks.is_empty() {
+            self.commits.clear();
+        }
+    }
+}
+
+impl Analysis for EngineState {
+    const NAME: &'static str = "engine_state";
+    /// The leaf names of the cells the RTL instantiates: the gates read them.
+    type Scope = BTreeSet<String>;
+    type Knobs = ();
+
+    fn build(
+        db: &sc_db::Db,
+        _: &mut sc_kernel::Env,
+        fixed: &BTreeSet<String>,
+        _: &(),
+    ) -> Result<EngineState, Diagnostic> {
+        let snap = db.snapshot();
+        let mut st = EngineState::new(&snap.design, fixed.clone())?;
+        st.epoch = snap.epoch;
+        Ok(st)
+    }
+
+    fn epoch(&self) -> Epoch {
+        self.epoch
+    }
+
+    fn current(&self, snap: &sc_db::Snapshot) -> bool {
+        // The name counters carry the history of the loop: a state is the one a fresh build
+        // would give only when they are the ones of the design.
+        self.epoch == snap.epoch && self.names == next_names(&snap.design)
+    }
+
+    fn sync(&mut self, _: &sc_db::Db, _: &mut sc_kernel::Env) -> Result<Refresh, Diagnostic> {
+        // The writer patches the state; a commit it did not patch is one it cannot take.
+        Ok(Refresh::Rebuild)
+    }
+
+    fn settle(&mut self, epoch: Epoch) {
+        self.restore_excluded();
+        self.marks.clear();
+        self.commits.clear();
+        self.epoch = epoch;
     }
 }
 
