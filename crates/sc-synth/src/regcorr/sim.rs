@@ -337,7 +337,7 @@ fn run_one(m: &Model, f: &mut Fold, r: &Run<'_>) -> u32 {
 
 /// Runs the simulation of module `m` and returns its candidate classes. Two runs fold into one
 /// key per register, so a candidate holds in every sampled step of both: run 1 draws the
-/// listed resets (`base.forced`) at random in every step, with the stop rule of before (3 stable
+/// listed resets (`base.forced`) at random in every step, with a stop rule (3 stable
 /// rounds, at most `MAX_ROUNDS_RANDOM`); run 2 holds them active for the reset phase and
 /// inactive after it, for at least `MIN_ROUNDS` and at most `MAX_ROUNDS` rounds, ending
 /// when nothing changed for half of its rounds. Both are traces of the module from its start

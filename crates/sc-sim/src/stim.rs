@@ -98,7 +98,7 @@ pub struct Stimulus<S> {
     /// The steps in which every reset input is active in all lanes.
     pub reset_steps: usize,
     /// The lanes (bits of a word) in which a reset input stays random after the reset steps.
-    /// No caller outside the tests sets it yet.
+    /// Both candidate simulations set it.
     pub minority: u64,
 }
 
