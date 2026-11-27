@@ -139,6 +139,7 @@ fn rand_word(k: u32, w: usize) -> u64 {
 /// reads inputs is closed too (the inputs get random patterns like the latches, and the row
 /// lists them in `inputs`).
 #[must_use]
+#[allow(clippy::many_single_char_names, clippy::too_many_lines, clippy::implicit_hasher)]
 pub fn support_rows(
     dump: &Dump,
     latch_word: &HashMap<u32, u32>,

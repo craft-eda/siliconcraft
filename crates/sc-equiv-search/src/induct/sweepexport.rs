@@ -20,7 +20,7 @@
 //! Cost per pair: time and memory in proportion to its cone. The pairs run in parallel and the
 //! results are in the order of the pairs, at any thread count.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use super::step::{GNode, Leaf};
@@ -46,11 +46,11 @@ struct Cone {
     leaves: Vec<u32>,
 }
 
-fn cone_of(nodes: &[GNode], root: u32, mark: &mut HashMap<u32, ()>) -> Cone {
+fn cone_of(nodes: &[GNode], root: u32, mark: &mut HashSet<u32>) -> Cone {
     let mut c = Cone::default();
     let mut stack = vec![root >> 1];
     while let Some(n) = stack.pop() {
-        if mark.insert(n, ()).is_some() {
+        if !mark.insert(n) {
             continue;
         }
         match nodes.get(n as usize) {
@@ -69,6 +69,7 @@ fn cone_of(nodes: &[GNode], root: u32, mark: &mut HashMap<u32, ()>) -> Cone {
 }
 
 /// Whether the AND node `r` is XOR-shaped (`.0`) or MUX-shaped (`.1`).
+#[allow(clippy::many_single_char_names)]
 fn shape(nodes: &[GNode], r: u32) -> (bool, bool) {
     let Some(GNode::And(a, b)) = nodes.get(r as usize) else {
         return (false, false);
@@ -113,10 +114,11 @@ fn depths(nodes: &[GNode], ands: &[u32], depth: &mut HashMap<u32, u32>) {
 }
 
 /// The miter and the report of the pair `x`, `y`.
+#[allow(clippy::many_single_char_names, clippy::too_many_lines)]
 fn export_one(dump: &Dump, node: u32, head: u32, x: u32, y: u32) -> ExportedPair {
     let nodes = &dump.nodes;
-    let mut mx = HashMap::new();
-    let mut my = HashMap::new();
+    let mut mx = HashSet::new();
+    let mut my = HashSet::new();
     let cx = cone_of(nodes, x, &mut mx);
     let cy = cone_of(nodes, y, &mut my);
     let mut ands: Vec<u32> = cx.ands.iter().chain(&cy.ands).copied().collect();
@@ -190,8 +192,8 @@ fn export_one(dump: &Dump, node: u32, head: u32, x: u32, y: u32) -> ExportedPair
     let mut depth = HashMap::new();
     depths(nodes, &ands, &mut depth);
     let d = |l: u32| depth.get(&(l >> 1)).copied().unwrap_or(0);
-    let shared_ands = cx.ands.iter().filter(|n| my.contains_key(n)).count();
-    let shared_leaves = cx.leaves.iter().filter(|n| my.contains_key(n)).count();
+    let shared_ands = cx.ands.iter().filter(|n| my.contains(n)).count();
+    let shared_leaves = cx.leaves.iter().filter(|n| my.contains(n)).count();
     let count = |c: &Cone| {
         c.ands.iter().fold((0, 0), |(xo, mx), &n| {
             let (a, b) = shape(nodes, n);
@@ -300,7 +302,7 @@ pub fn pair_leaves(dump: &Dump) -> Vec<PairLeaves> {
         &dump.pairs,
         |_| 1,
         |_, p| {
-            let mut m = HashMap::new();
+            let mut m = HashSet::new();
             let cx = cone_of(&dump.nodes, p.x, &mut m);
             let cy = cone_of(&dump.nodes, p.y, &mut m);
             let mut latches = Vec::new();
@@ -383,6 +385,7 @@ mod tests {
     }
 
     /// Evaluates the output of an ASCII AIGER file with one output on an input assignment.
+    #[allow(clippy::many_single_char_names)]
     fn eval_aag(aag: &str, bits: u32) -> bool {
         let mut lines = aag.lines();
         let h: Vec<usize> = lines
@@ -417,9 +420,8 @@ mod tests {
     /// Evaluates a literal of the dump.
     fn eval_dump(d: &Dump, g: u32, bits: u32) -> bool {
         let v = match d.nodes[(g >> 1) as usize] {
-            GNode::Zero => false,
             GNode::Leaf(Leaf::In0(k)) => (bits >> k) & 1 == 1,
-            GNode::Leaf(_) => false,
+            GNode::Zero | GNode::Leaf(_) => false,
             GNode::And(a, b) => eval_dump(d, a, bits) && eval_dump(d, b, bits),
         };
         v ^ (g & 1 == 1)
@@ -449,7 +451,7 @@ mod tests {
         }
         // Mutation: a flipped polarity of y changes the output.
         let flipped = (0..8).any(|bits| {
-            eval_aag(&p.aag, bits) != (eval_dump(&d, 12, bits) ^ eval_dump(&d, 14 ^ 1, bits))
+            eval_aag(&p.aag, bits) != (eval_dump(&d, 12, bits) ^ eval_dump(&d, 0b1111, bits))
         });
         assert!(flipped);
     }
