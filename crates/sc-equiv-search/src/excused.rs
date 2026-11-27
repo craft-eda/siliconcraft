@@ -318,9 +318,18 @@ fn excused_run(
             }
         });
     };
-    sample_run(model, rounds, steps, seed, kind, &mut |st: &Step<'_>| check(st, false));
+    sample_run(model, rounds, steps, seed, kind, &mut |st: &Step<'_>| {
+        check(st, false)
+    });
     if kind == RunKind::Random {
-        sample_run(model, rounds, steps, seed, RunKind::Held, &mut |st: &Step<'_>| check(st, true));
+        sample_run(
+            model,
+            rounds,
+            steps,
+            seed,
+            RunKind::Held,
+            &mut |st: &Step<'_>| check(st, true),
+        );
     }
     let lit = |k: usize| Lit::new(regs[k].0, false);
     let candidates = cands
