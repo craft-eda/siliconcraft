@@ -33,6 +33,7 @@ pub(crate) mod opt;
 pub(crate) mod param_path;
 mod passes;
 pub mod phases;
+mod pipeline;
 pub(crate) mod place;
 pub mod policy;
 pub mod prepare;

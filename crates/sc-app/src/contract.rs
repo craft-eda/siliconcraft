@@ -26,14 +26,45 @@ fn missing_fact(d: &Diagnostic) -> Option<Fact> {
     serde_json::from_value(d.payload.get("fact")?.clone()).ok()
 }
 
-/// The meta of every command a step runs, in order: pre hooks, the command, post hooks.
+/// The facts of one command of a step.
+struct CommandFacts {
+    requires: Vec<Fact>,
+    provides: Vec<Fact>,
+    invalidates: Vec<Fact>,
+}
+
+/// The facts of every command a step runs, in order: pre hooks, the command, post hooks. The
+/// command of a step with a `pipeline` key has the facts that `walk` derives from its prologue,
+/// the passes of the pipeline and its epilogue; every other command has its declared facts. This
+/// one function serves the checks of `prepare`, the facts recorded at the save of a step, and
+/// every question the contract answers, so the two cannot differ.
 fn metas<'a>(
     reg: &'a Registry,
     step: &'a Step,
-) -> impl Iterator<Item = (&'a str, sc_api::command::CommandMeta)> + 'a {
-    parts(step)
-        .into_iter()
-        .filter_map(|p| reg.command(p.command).map(|c| (p.command, c.meta())))
+) -> impl Iterator<Item = (&'a str, CommandFacts)> + 'a {
+    parts(step).into_iter().filter_map(move |p| {
+        let meta = reg.command(p.command)?.meta();
+        let named = (p.place == "step")
+            .then_some(step.pipeline.as_deref())
+            .flatten()
+            .and_then(|t| crate::pipeline::check(reg, step.path.as_str(), p.command, t).ok());
+        let facts = match named {
+            Some(c) => {
+                let d = c.facts(&meta.prologue, &meta.epilogue);
+                CommandFacts {
+                    requires: d.requires.iter().collect(),
+                    provides: d.provides.iter().collect(),
+                    invalidates: d.invalidates.iter().collect(),
+                }
+            }
+            None => CommandFacts {
+                requires: meta.requires.to_vec(),
+                provides: meta.provides.to_vec(),
+                invalidates: meta.invalidates.to_vec(),
+            },
+        };
+        Some((p.command, facts))
+    })
 }
 
 /// True if the step is a query: its command and every hook are registered queries, and no
@@ -74,10 +105,10 @@ pub fn apply(reg: &Registry, step: &Step, before: FactSet) -> Result<FactSet, Di
             .with_payload(json!({ "fact": f.name() }))
             .with_step(Some(step.path.as_str().to_owned())));
         }
-        for f in meta.provides {
+        for f in &meta.provides {
             now.insert(*f);
         }
-        for f in meta.invalidates {
+        for f in &meta.invalidates {
             now.remove(*f);
         }
     }
@@ -87,9 +118,7 @@ pub fn apply(reg: &Registry, step: &Step, before: FactSet) -> Result<FactSet, Di
 /// The facts the step and its hooks would provide, ignoring what they invalidate.
 #[must_use]
 pub fn provides(reg: &Registry, step: &Step) -> FactSet {
-    metas(reg, step)
-        .flat_map(|(_, m)| m.provides.iter().copied())
-        .collect()
+    metas(reg, step).flat_map(|(_, m)| m.provides).collect()
 }
 
 /// Whether `fact`, provided before the steps `between` (nearest to the requiring step

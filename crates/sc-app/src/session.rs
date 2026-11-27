@@ -33,6 +33,8 @@ use sc_worker::Workers;
 mod interactive;
 mod interactive_actions;
 mod interactive_history;
+#[cfg(test)]
+mod pipeline_tests;
 mod script;
 pub use interactive::{
     InteractiveAdmissionError, InteractiveDisposition, InteractiveReadiness, InteractiveRecovery,
@@ -441,10 +443,24 @@ fn run_hook(reg: &Registry, ctx: &mut Ctx, hook: &Hook) -> Result<(), Diagnostic
 
 /// Runs the pre hooks, the command and the post hooks of a step. The first error stops it.
 fn run_parts(reg: &Registry, ctx: &mut Ctx, step: &Step) -> Result<Value, Diagnostic> {
+    // The pipeline is the step's own: its hooks run their commands with the default passes.
+    let plan = ctx.env.pipeline.take();
     for h in &step.pre {
         run_hook(reg, ctx, h)?;
     }
-    let out = run_command(reg, ctx, &step.command, step.params.clone())?;
+    ctx.env.pipeline = plan;
+    let out = run_command(reg, ctx, &step.command, step.params.clone());
+    ctx.env.pipeline = None;
+    let out = out?;
+    if let Some((pass, knob)) = ctx.env.unread_option() {
+        return Err(Diagnostic::new(
+            codes::PIPELINE_OPTION_UNREAD,
+            format!(
+                "step `{}`: the option of pass `{pass}` that sets knob `{knob}` was not read by the pass",
+                step.path.as_str()
+            ),
+        ));
+    }
     for h in &step.post {
         run_hook(reg, ctx, h)?;
     }
@@ -485,6 +501,7 @@ fn out_of(
         step: path.to_owned(),
         body: EventBody::StepBegin {
             command: step.command.clone(),
+            pipeline: crate::config::non_default_pipeline(step),
         },
     }];
     events.extend(diags.into_iter().map(|(task, seq, d)| Event {
@@ -1282,6 +1299,13 @@ impl Session {
             scratch: Some(scratch_dir.to_path_buf()),
             ..Env::default()
         };
+        let mut pipeline_error = None;
+        if let Some(text) = &step.pipeline {
+            match crate::pipeline::check(&self.reg, path, &step.command, text) {
+                Ok(c) => self.ctx.env.pipeline = Some(Arc::new(c.plan())),
+                Err(d) => pipeline_error = Some(d),
+            }
+        }
         self.ctx.env.live = live.clone();
         self.ctx.env.events.set_live(live.clone());
         if !self.stream_unseen && !self.stream.sees_step(path) {
@@ -1301,9 +1325,12 @@ impl Session {
             let reg = Arc::clone(&self.reg);
             let ctx = &mut self.ctx;
             let span = ctx.env.live.step_span();
-            let ran = cx
-                .pool
-                .install(|| span.in_scope(|| run_parts(&reg, ctx, step)));
+            let ran = match pipeline_error {
+                Some(d) => Err(d),
+                None => cx
+                    .pool
+                    .install(|| span.in_scope(|| run_parts(&reg, ctx, step))),
+            };
             match ran {
                 Ok(v) => output = Some(v),
                 Err(d) => {

@@ -484,6 +484,7 @@ impl ClockGatePass<'_> {
     ])
     .with_phases(&["take", "keys", "group", "share", "apply", "self_check"])
     .with_facts(&[Fact::Bit, Fact::Library], &[], &[Fact::Netlist])
+    .with_gate("synth.clock_gate.enable")
     .with_check(CheckKind::Output {
         by: OutputBy::Prove {
             conflicts: "sat.inproc_conflicts",

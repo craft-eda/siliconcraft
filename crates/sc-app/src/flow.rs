@@ -60,6 +60,11 @@ pub struct StepDef {
     #[serde(default, skip_serializing_if = "toml::Table::is_empty")]
     #[schemars(with = "serde_json::Map<String, serde_json::Value>")]
     pub knobs: toml::Table,
+    /// The passes the command runs in this step, as text: an anchor and a list of passes with
+    /// options, such as `bit(clock_gate{min_width=2})`. Only commands with a default pipeline
+    /// take it (`sc help <command>` shows it). Absent, the command runs its default pipeline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipeline: Option<String>,
     /// False skips the step but keeps it in the tree. Its children take its input.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub enabled: bool,
@@ -211,6 +216,10 @@ pub struct Step {
     pub params: Value,
     /// Knob values for this step.
     pub knobs: toml::Table,
+    /// The canonical text of the `pipeline` key, checked against the command, or `None`
+    /// for a step that runs the default pipeline of its command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipeline: Option<String>,
     /// False if the step is skipped. Its children take its input.
     pub enabled: bool,
     /// The index of the step whose output this step works on.
@@ -407,6 +416,12 @@ impl Flow {
                     ));
                 }
             }
+            let pipeline = match &sd.pipeline {
+                Some(text) => {
+                    Some(crate::pipeline::check(reg, name, &sd.command, text)?.canonical())
+                }
+                None => None,
+            };
             let input = match &sd.after {
                 Some(after) => match index.get(after) {
                     Some(&j) => Some(j),
@@ -428,6 +443,7 @@ impl Flow {
                 command: sd.command,
                 params,
                 knobs: sd.knobs,
+                pipeline,
                 enabled: sd.enabled,
                 input,
                 pre,
@@ -486,6 +502,7 @@ impl Flow {
                 command: st.command.clone(),
                 params,
                 knobs: st.knobs.clone(),
+                pipeline: st.pipeline.clone(),
                 enabled: st.enabled,
                 after,
                 pre: hooks(&st.pre)?,

@@ -8,8 +8,10 @@
 
 mod facts;
 mod meta;
+mod pipeline;
 mod run;
 
 pub use facts::{Derived, walk};
 pub use meta::{CheckKind, InPassRule, IrKind, OutputBy, Part, PassMeta, Units};
+pub use pipeline::{Item, Nest, ParseError, PassSpec, Pipeline};
 pub use run::{Check, Mismatch, Pass, PassReport, SelfCheck, Subject, SubjectCodes, run_pass};

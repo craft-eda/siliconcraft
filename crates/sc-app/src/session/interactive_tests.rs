@@ -113,6 +113,7 @@ mod tests {
             command: "test.readonly".into(),
             params: serde_json::json!({"action":action}),
             knobs: toml::Table::new(),
+            pipeline: None,
             enabled: true,
             input: None,
             pre: Vec::new(),

@@ -604,6 +604,7 @@ impl Worker {
             command: body.command,
             params: body.params,
             knobs: toml::Table::new(),
+            pipeline: None,
             enabled: true,
             input: None,
             pre: Vec::new(),

@@ -162,6 +162,52 @@ fn the_step_gates_registers_and_commits() {
     assert!(bit_of(&c).content_eq(&ir));
 }
 
+/// The plan of a step that names `clock_gate` with these options.
+fn plan(options: &[(&str, KnobValue)]) -> Arc<sc_api::pipeline::PipelinePlan> {
+    Arc::new(sc_api::pipeline::PipelinePlan {
+        passes: vec![sc_api::pipeline::PassPlan {
+            name: "clock_gate".to_owned(),
+            options: options
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), v.clone()))
+                .collect(),
+        }],
+    })
+}
+
+#[test]
+fn a_pass_option_wins_over_the_knob_of_the_step_for_that_pass() {
+    let reg = registry();
+    // The step knob `min_width = 3` gates the group of five bits (the test above).
+    let mut c = ctx(&reg, true, Some(design()), true);
+    c.env.pipeline = Some(plan(&[("synth.clock_gate.min_width", KnobValue::Int(6))]));
+    let out = gate(&reg, &mut c).unwrap();
+    assert_eq!(
+        out["gates"], 0,
+        "a group of five bits is below the width 6: {out}"
+    );
+    assert_eq!(c.env.unread_option(), None, "the pass read its option");
+    // An option below the step knob gates as the knob does.
+    let mut c = ctx(&reg, true, Some(design()), true);
+    c.env.pipeline = Some(plan(&[("synth.clock_gate.min_width", KnobValue::Int(2))]));
+    assert_eq!(gate(&reg, &mut c).unwrap()["gates"], 1);
+    // The knob of the step is untouched: a step without a pipeline reads it.
+    let mut c = ctx(&reg, true, Some(design()), true);
+    assert_eq!(gate(&reg, &mut c).unwrap()["gates"], 1);
+}
+
+#[test]
+fn an_option_on_a_knob_the_pass_does_not_read_is_reported_after_the_step() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(design()), true);
+    c.env.pipeline = Some(plan(&[("sat.inproc_conflicts", KnobValue::Int(5))]));
+    gate(&reg, &mut c).unwrap();
+    assert_eq!(
+        c.env.unread_option(),
+        Some(("clock_gate".to_owned(), "sat.inproc_conflicts".to_owned()))
+    );
+}
+
 #[test]
 fn with_the_knob_off_the_step_changes_nothing_with_syn1215() {
     let reg = registry();

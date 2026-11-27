@@ -188,6 +188,7 @@ impl HoldConstants {
         &[],
         &[sc_api::fact::Fact::Netlist],
     )
+    .with_gate("synth.hold_constants")
     .with_check(CheckKind::Claims {
         in_pass: InPassRule::DropUndecided,
         conflicts: "sat.inproc_conflicts",

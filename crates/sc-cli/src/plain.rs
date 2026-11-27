@@ -673,6 +673,7 @@ mod tests {
     fn step(status: StepStatus, extra: Vec<Event>) -> Vec<Event> {
         let mut v = vec![ev(EventBody::StepBegin {
             command: "t.cmd".into(),
+            pipeline: None,
         })];
         v.extend(extra);
         v.push(ev(EventBody::StepEnd {
@@ -1195,6 +1196,7 @@ mod tests {
             "repair",
             EventBody::StepBegin {
                 command: "opt.timing_repair".into(),
+                pipeline: None,
             },
         )];
         v.extend(extra);

@@ -800,6 +800,7 @@ fn ordinary_timing_exports_and_mutating_hooks_are_whole_commands() {
             command: command.into(),
             params,
             knobs: toml::Table::new(),
+            pipeline: None,
             enabled: true,
             input: None,
             pre: vec![],

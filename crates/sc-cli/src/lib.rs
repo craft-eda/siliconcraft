@@ -411,14 +411,14 @@ fn help_command(reg: &Registry, build: &BuildId, m: &ArgMatches, host: &Host, io
         Diagnostic::new(
             sc_app::codes::HELP_TOPIC_UNKNOWN,
             format!(
-                "`{what}` is not a command, a knob or a built-in command; `sc help` lists the \
-                 commands and `sc help knob` the knobs"
+                "`{what}` is not a command, a knob, a pass or a built-in command; `sc help` lists the \
+                 commands, `sc help knob` the knobs and `sc help pass` the passes"
             ),
         )
     };
     let result = match words.first().map(String::as_str) {
         None => Ok(format!(
-            "Usage: sc help <command>\n       sc help knob <name>\n\nThe commands. `sc help \
+            "Usage: sc help <command>\n       sc help knob <name>\n       sc help pass <name>\n\nThe commands. `sc help \
              <command>` shows the full help of one; `sc <command> --help` shows the same.\n\n\
              {}\nThe built-in commands `run`, `watch`, `explain` and `help` are described by \
              `sc help <name>`.\n",
@@ -432,6 +432,14 @@ fn help_command(reg: &Registry, build: &BuildId, m: &ArgMatches, host: &Host, io
             Some([name]) => help::knob(reg, name, fmt).ok_or_else(|| unknown(name)),
             Some(rest) => Err(unknown(&rest.join(" "))),
         },
+        Some("pass") if words.len() == 1 => Ok(format!(
+            "The passes that a step can name in its `pipeline` key. `sc help pass <name>` \
+             shows the full help of one.\n\n{}",
+            help::pass_list(fmt)
+        )),
+        Some("pass") if words.len() == 2 && help::pass_names().contains(&words[1].as_str()) => {
+            help::pass(reg, &words[1], fmt).ok_or_else(|| unknown(&words[1]))
+        }
         Some(_) => {
             let id = words.join(".");
             help::command(reg, &id, fmt)
@@ -501,6 +509,7 @@ fn run_command(
             command: id.to_owned(),
             params,
             knobs: toml::Table::new(),
+            pipeline: None,
             enabled: true,
             input: None,
             pre: Vec::new(),

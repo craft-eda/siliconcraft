@@ -547,6 +547,7 @@ mod tests {
             step: "place.global".into(),
             body: EventBody::StepBegin {
                 command: "place.global".into(),
+                pipeline: None,
             },
         }
     }
@@ -1069,6 +1070,7 @@ mod tests {
         v.record(
             &at(EventBody::StepBegin {
                 command: "opt.timing_repair".into(),
+                pipeline: None,
             }),
             0,
         );

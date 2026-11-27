@@ -613,6 +613,7 @@ impl RegisterCorrespondence {
     .with_codes(&["SYN1101", "SYN1102", "SYN1103", "SYN1120"])
     .with_facts(&[Fact::Bit], &[], &[Fact::Netlist])
     .with_after(&["hold_constants"])
+    .with_gate("synth.seq_sweep")
     .with_check(CheckKind::Claims {
         in_pass: InPassRule::DropUndecided,
         conflicts: "sat.inproc_conflicts",

@@ -15,6 +15,7 @@ Layer 2, see `xtask/layers.toml`. Owns the compute kernels and their runtime: `J
 - `/clippy.toml` is workspace-wide. It bans the `rayon` and `std::thread` calls whose result depends on the split, the thread count or completion order (`sum`, `reduce`, `fold`, `spawn`, `scope`, `broadcast`, `available_parallelism` and the like), and `Instant::now` and `SystemTime::now`. Clippy rejects them in the gate.
 - Work is counted in work units with `Job::charge` at serial points, never in wall-clock time.
 - `Env` remains Send+Sync.
+- `Env::pipeline` is the plan of the `pipeline` key of the step; a command reads it with `pipeline_plan` (the default order without a key) and takes the knob values of a pass with `pass_knobs`, which `unread_option` checks after the command.
 - Every kernel has a CPU reference backend. A backend fallback warns, and under `--hermetic` it is the error `KRN0008`.
 
 ## Recurring mistakes

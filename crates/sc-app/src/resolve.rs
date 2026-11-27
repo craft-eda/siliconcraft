@@ -140,11 +140,19 @@ pub(crate) fn namespaces<'a>(reg: &'a Registry, step: &'a crate::flow::Step) -> 
             commands.push(command);
         }
     }
-    commands
+    let mut out: Vec<&str> = commands
         .iter()
         .filter_map(|c| reg.command(c))
         .flat_map(|c| c.meta().knobs.iter().copied())
-        .collect()
+        .collect();
+    // The passes of a named pipeline add their own namespaces to the command's, so the knobs
+    // of a generic pass are both visible to the step and in its key.
+    if let Some(text) = &step.pipeline
+        && let Ok(p) = crate::pipeline::check(reg, step.path.as_str(), &step.command, text)
+    {
+        out.extend(p.namespaces());
+    }
+    out
 }
 
 /// True if semantic knob `name` is readable by a command with these namespaces.
@@ -158,6 +166,42 @@ pub(crate) fn readable(name: &str, namespaces: &[&str]) -> bool {
 
 fn in_step(d: Diagnostic, step: &str) -> Diagnostic {
     d.with_step(Some(step.to_owned()))
+}
+
+/// The checks of the `pipeline` keys that need the knob values: a `--set` of a knob that a pass
+/// option of the step also sets (`APP0122`), and the passes named against their enable knobs
+/// (`APP0120`, `APP0121`). `steps` holds the knob tables of the steps.
+fn pipelines(
+    reg: &Registry,
+    flow: &Flow,
+    base: &KnobValues,
+    steps: &[BTreeMap<String, KnobValue>],
+    set: &BTreeMap<String, KnobValue>,
+) -> Result<(), Diagnostic> {
+    for (st, table) in flow.steps.iter().zip(steps) {
+        let Some(text) = &st.pipeline else { continue };
+        let step = st.path.as_str();
+        let p = crate::pipeline::check(reg, step, &st.command, text)?;
+        for knob in p.option_knobs() {
+            if set.contains_key(knob) {
+                return Err(in_step(
+                    Diagnostic::new(
+                        codes::PIPELINE_SET_CONFLICT,
+                        format!(
+                            "knob `{knob}` is set by `--set` and by a pass option of step `{step}`"
+                        ),
+                    ),
+                    step,
+                ));
+            }
+        }
+        let mut values = base.clone();
+        for (k, v) in table.iter().chain(set) {
+            values.insert(k.clone(), v.clone());
+        }
+        p.check_gates(step, &values)?;
+    }
+    Ok(())
 }
 
 /// The resolved knobs of a flow.
@@ -254,6 +298,7 @@ pub fn resolve(
         steps.push(table);
     }
     let chosen = check_set(reg, set)?;
+    pipelines(reg, flow, &base, &steps, &chosen)?;
     let mut global = base.clone();
     for (k, v) in &chosen {
         global.insert(k.clone(), v.clone());

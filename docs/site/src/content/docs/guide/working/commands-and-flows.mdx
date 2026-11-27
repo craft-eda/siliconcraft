@@ -33,6 +33,25 @@ Knobs switch steps on and off without changing the flow file.
 A window of the step tree, hooks and inserted steps.
 </GuideSection>
 
+### Change the passes of a step
+
+<GuideSection id="change-the-passes-of-a-step" written>
+A command that runs several passes lists them in `sc help <command>`. A step can name the passes it wants in its `pipeline` key, in order, with options for each:
+
+```toml
+[[step]]
+path = "gate"
+command = "synth.clock_gate"
+pipeline = "bit(clock_gate{min_width=2})"
+```
+
+- To leave a pass out, name the others. Leave out a pass that has an enable knob only after you switch the knob off (`synth.hold_constants` and `synth.seq_sweep` for `hold_constants` and `regcorr`); the flow stops at `prepare` otherwise.
+- To change a setting for one pass only, write it as an option: `clock_gate{min_width=2}` sets `synth.clock_gate.min_width` for that pass and leaves the knob alone for every other step. Setting the same knob with `--set` as well is an error.
+- To see what a pass can do, run `sc help pass <name>`. It lists the options, the knob each one sets and the check of the pass.
+
+A step with a `pipeline` key has its own hash, also when the key spells out the default list, so a checkpoint of a step without the key is not reused. The grammar is on the [flow file](/reference/flow-file/) page, and every pass has a page in the [pass reference](/reference/passes/).
+</GuideSection>
+
 ## Watching a run
 
 <GuideSection id="watching-a-run">

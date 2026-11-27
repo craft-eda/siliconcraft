@@ -5,7 +5,8 @@
 Layer 2, see `xtask/layers.toml` (same-layer use of `sc-kernel`, for `Env` and `Job`). Owns the contract of a pass and the one runner that runs it:
 
 - `run.rs`: `Subject` (the IR side: verifier, size metrics, whole-subject work, `SubjectCodes`, self-check knobs), `Pass`, `Check`, `Mismatch`, `run_pass` and `PassReport`. `run_pass` verifies the input, keeps it as a clone, runs the pass, verifies the whole result, checks it against the input, records the metrics and charges the work, and puts the input back on any error;
-- `meta.rs`: `PassMeta` (built in a `const`: id, IR, parts read and written, knobs, option table, codes, metrics, phases, facts, `after`, `hostable`, check, units), `CheckKind` (`Output`, `Claims`, `Exempt`), `OutputBy`, `InPassRule`, `IrKind`, `Units`;
+- `meta.rs`: `PassMeta` (built in a `const`: id, IR, parts read and written, knobs, option table, codes, metrics, phases, facts, `after`, `hostable`, `gate` (the enable knob), check, units), `CheckKind` (`Output`, `Claims`, `Exempt`), `OutputBy`, `InPassRule`, `IrKind`, `Units`;
+- `pipeline.rs`: the text of the `pipeline` key of a flow step: `Pipeline::parse` (grammar, column of the first problem), the tree (`Item`, `PassSpec`, `Nest`) and `canonical`, the one printer of the text that the step key holds; `IrKind::anchor` and `unit_kinds`. It knows no pass and no knob; `sc-app` `pipeline.rs` checks the text against the registry;
 - `facts.rs`: `walk`, the facts of a command from its prologue, its passes and its epilogue.
 
 The crate knows no IR and no diagnostic code of an IR. Subjects are newtypes in the crate that owns the IR (`sc-synth`: `WordSubject`, `BitSubject`). The default pipelines of the commands and the checks that tie them to a command are in `sc-app` (`passes.rs`). Design page: `design/platform/pass-infrastructure.md`.

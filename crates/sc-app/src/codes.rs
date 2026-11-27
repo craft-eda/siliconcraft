@@ -162,6 +162,10 @@ pub(crate) const PASS_ID: Code = Code::error("APP0050");
 pub(crate) const PASS_ID_TWICE: Code = Code::error("APP0051");
 /// A pass is run before a pass it consumes.
 pub(crate) const PASS_AFTER: Code = Code::error("APP0052");
+/// The enable knob of a pass is unknown, not boolean, or not declared by the pass.
+pub(crate) const PASS_GATE: Code = Code::error("APP0054");
+/// A pass id is the name of an anchor or of a unit kind.
+pub(crate) const PASS_ID_RESERVED: Code = Code::error("APP0053");
 
 /// A flow file cannot be read.
 pub(crate) const FLOW_READ: Code = Code::error("APP0101");
@@ -179,6 +183,39 @@ pub(crate) const FLOW_WRITE: Code = Code::error("APP0106");
 pub(crate) const SELECT_UNKNOWN: Code = Code::error("APP0107");
 /// `--from` and `--to` select no step.
 pub(crate) const SELECT_EMPTY: Code = Code::error("APP0108");
+
+/// A pipeline text does not follow the grammar.
+pub(crate) const PIPELINE_SYNTAX: Code = Code::error("APP0109");
+/// A step has a `pipeline` key and its command runs no pipeline.
+pub(crate) const PIPELINE_NONE: Code = Code::error("APP0110");
+/// The anchor of a pipeline is not the IR of its command.
+pub(crate) const PIPELINE_ANCHOR: Code = Code::error("APP0111");
+/// A pipeline names a pass that no command registers.
+pub(crate) const PIPELINE_PASS_UNKNOWN: Code = Code::error("APP0112");
+/// A pipeline names a pass of another IR than its anchor.
+pub(crate) const PIPELINE_PASS_IR: Code = Code::error("APP0113");
+/// A nest names a unit kind that the IR of the pipeline does not have.
+pub(crate) const PIPELINE_UNIT: Code = Code::error("APP0114");
+/// A nest holds a pass that works on the whole subject.
+pub(crate) const PIPELINE_NEST: Code = Code::error("APP0115");
+/// A pass in a pipeline is given an option it does not have.
+pub(crate) const PIPELINE_OPTION: Code = Code::error("APP0116");
+/// A pipeline names a pass that its command does not run.
+pub(crate) const PIPELINE_NOT_HOSTED: Code = Code::error("APP0117");
+/// A pipeline names a pass twice.
+pub(crate) const PIPELINE_TWICE: Code = Code::error("APP0118");
+/// A pipeline runs a pass before a pass it consumes.
+pub(crate) const PIPELINE_AFTER: Code = Code::error("APP0119");
+/// A pipeline names a pass whose enable knob is off for the step.
+pub(crate) const PIPELINE_GATE_OFF: Code = Code::error("APP0120");
+/// A pipeline leaves out a pass whose enable knob is on for the step.
+pub(crate) const PIPELINE_GATE_ON: Code = Code::error("APP0121");
+/// `--set` gives a knob that a pass option of a step also sets.
+pub(crate) const PIPELINE_SET_CONFLICT: Code = Code::error("APP0122");
+/// A pass option was not read by its pass.
+pub(crate) const PIPELINE_OPTION_UNREAD: Code = Code::error("APP0123");
+/// The passes of a pipeline need a fact that an earlier pass broke.
+pub(crate) const PIPELINE_FACTS: Code = Code::error("APP0124");
 
 /// A knob name is unknown.
 pub(crate) const KNOB_UNKNOWN: Code = Code::error("APP0201");
@@ -862,6 +899,96 @@ pub const CODES: &[CodeInfo] = &[
         code: SELECT_EMPTY,
         summary: "`--from` and `--to` select no step",
         explanation: "No step lies on the input chain of `--to` and also at or below `--from`. Pick a `--from` that is on the chain of `--to`. Severity: error.",
+    },
+    CodeInfo {
+        code: PASS_GATE,
+        summary: "the enable knob of a pass is not a boolean knob that the pass declares",
+        explanation: "`PassMeta::gate` names the knob that switches a pass on, and a pipeline names the pass if and only if the knob is on. The knob must exist, be boolean, be declared among the knobs of the pass and be one that other commands replay. The message names the command, the pass and the knob. Severity: error.",
+    },
+    CodeInfo {
+        code: PASS_ID_RESERVED,
+        summary: "a pass id is the name of an anchor or of a unit kind",
+        explanation: "A pass is registered under an id that a pipeline text uses for an anchor (`word`, `bit`, `netlist`, `placed`) or for a unit kind (`modules`, `scopes`, `regions`, `cones`, `nets`, `windows`), so the text `bit(scopes)` could not tell a pass from a nest. Rename the pass. The message names the command and the id. Severity: error.",
+    },
+    CodeInfo {
+        code: PIPELINE_SYNTAX,
+        summary: "a pipeline text does not follow the grammar",
+        explanation: "The `pipeline` key of a step holds text that is not `anchor(list)`, with passes `name` or `name{key=value, ...}` and nests `unit(list)`. A value is a boolean, an integer, a float, a string or an array of strings. The message gives the column of the first problem and what was expected. Fix the text; `reference/flow-file` gives the grammar. Severity: error.",
+    },
+    CodeInfo {
+        code: PIPELINE_NONE,
+        summary: "a pipeline on a command that runs none",
+        explanation: "A step has a `pipeline` key, and its command does not run passes that a flow can name. Remove the key, or use a command that lists a default pipeline in `sc help <command>`. The message names the step and the command. Severity: error.",
+    },
+    CodeInfo {
+        code: PIPELINE_ANCHOR,
+        summary: "the anchor of a pipeline is not the IR of its command",
+        explanation: "The anchor of the pipeline (`word`, `bit`, `netlist` or `placed`) names another IR than the one the command works on. The message names both. Use the anchor the command gives in its default pipeline. Severity: error.",
+    },
+    CodeInfo {
+        code: PIPELINE_PASS_UNKNOWN,
+        summary: "a pipeline names an unknown pass",
+        explanation: "The name in the pipeline is no pass of any command. `sc help pass` lists the passes. The message names the pass and the column. Severity: error.",
+    },
+    CodeInfo {
+        code: PIPELINE_PASS_IR,
+        summary: "a pass is of another IR than the anchor",
+        explanation: "A pass in the pipeline works on another IR than the anchor of the pipeline names, so it could not run on the subject the pipeline holds. The message names the pass, its IR and the anchor. Severity: error.",
+    },
+    CodeInfo {
+        code: PIPELINE_UNIT,
+        summary: "a nest names a unit kind the IR does not have",
+        explanation: "A nest `unit(...)` names a kind of unit that the IR of the pipeline does not split into (`bit`: `scopes`, `regions`, `cones`; `netlist`: `regions`, `nets`; `placed`: `windows`; `word`: `modules`). The message names the kind and the IR. Severity: error.",
+    },
+    CodeInfo {
+        code: PIPELINE_NEST,
+        summary: "a pass that works on the whole subject is nested",
+        explanation: "A pass inside a nest runs once per unit and so must propose plans per unit. The pass named works on the whole subject. Move it out of the nest. The message names the pass. Severity: error.",
+    },
+    CodeInfo {
+        code: PIPELINE_OPTION,
+        summary: "a pass is given an option it does not have",
+        explanation: "The pass has no option of that name. `sc help pass <name>` lists its options with the knob each one sets. The message names the pass, the option and the options it has. Severity: error.",
+    },
+    CodeInfo {
+        code: PIPELINE_NOT_HOSTED,
+        summary: "a pipeline names a pass the command does not run",
+        explanation: "The pass exists, but the command of the step does not run it, so it cannot be named in the pipeline of that step. The message names the command and the passes it runs. Severity: error.",
+    },
+    CodeInfo {
+        code: PIPELINE_TWICE,
+        summary: "a pipeline names a pass twice",
+        explanation: "Each pass runs at most once in a pipeline, because its metrics carry its name. The message names the pass. Severity: error.",
+    },
+    CodeInfo {
+        code: PIPELINE_AFTER,
+        summary: "a pipeline runs a pass before a pass it consumes",
+        explanation: "The pass uses the result of another pass of the same pipeline, which `PassMeta::after` lists, and the pipeline runs it first. Put the consumed pass before it. The message names both. Severity: error.",
+    },
+    CodeInfo {
+        code: PIPELINE_GATE_OFF,
+        summary: "a pipeline names a pass whose enable knob is off",
+        explanation: "The pass runs only when its enable knob is on, and the knob is off for the step, so the pipeline would name a pass that does not run. Turn the knob on or leave the pass out. The knob stays the one source that other commands read to replay the pass, so it is never set by the pipeline. The message names the pass and the knob. Severity: error.",
+    },
+    CodeInfo {
+        code: PIPELINE_GATE_ON,
+        summary: "a pipeline leaves out a pass whose enable knob is on",
+        explanation: "The enable knob of the pass is on for the step, and the pipeline does not name the pass, so a command that replays the knob would expect work that was not done. Name the pass or turn the knob off. The message names the pass and the knob. Severity: error.",
+    },
+    CodeInfo {
+        code: PIPELINE_SET_CONFLICT,
+        summary: "`--set` gives a knob that a pass option sets",
+        explanation: "A step names a pass with an option that sets a knob, and `--set` sets the same knob, so neither could win without the reader knowing. Remove one of them. The message names the knob and the step. Severity: error.",
+    },
+    CodeInfo {
+        code: PIPELINE_OPTION_UNREAD,
+        summary: "a pass option was not read",
+        explanation: "A pass in the pipeline was given an option, and the pass finished without reading the knob. An option is never ignored silently. The message names the pass and the knob. Severity: error.",
+    },
+    CodeInfo {
+        code: PIPELINE_FACTS,
+        summary: "the passes of a pipeline need a fact that an earlier pass broke",
+        explanation: "A pass in the pipeline requires a design fact that an earlier pass of the same pipeline invalidates and no pass makes again. The message names the fact. Severity: error.",
     },
     CodeInfo {
         code: KNOB_UNKNOWN,

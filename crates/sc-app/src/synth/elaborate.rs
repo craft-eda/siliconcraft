@@ -239,60 +239,77 @@ fn finish(
         regions: design.dp_regions.clone(),
         onehot_conflicts: onehot,
     };
-    let mut pass = TakeControls::default();
-    if let Err(e) = run_pass(&mut ctx.env, &mut pass, &mut subject, &WordRefinement) {
-        diags.push(e);
-        return Err(fail(ctx, diags, "taking the register controls"));
-    }
-    for (name, v) in [
-        ("registers", pass.counts.registers),
-        ("holds", pass.counts.holds),
-        ("resets", pass.counts.resets),
-        ("resets_under_enable", pass.counts.resets_under_enable),
-        ("unproven", pass.counts.unproven),
-        ("folded", pass.counts.folded),
-        ("fold_unproven", pass.counts.fold_unproven),
-        ("hold_arms", pass.counts.hold_arms),
-    ] {
-        ctx.env.events.metric(
-            None,
-            &format!("synth.elaborate.controls.{name}"),
-            f64::from(v),
-        );
-    }
-    diags.append(&mut pass.notes);
-    // Divisions whose result only a guard lets through get a dividend of the width the guard
-    // allows, checked by the runner like the controls.
-    let mut narrow = NarrowDivisions::default();
-    if let Err(e) = run_pass(&mut ctx.env, &mut narrow, &mut subject, &WordRefinement) {
-        diags.push(e);
-        return Err(fail(ctx, diags, "narrowing the divisions"));
-    }
-    ctx.env.events.metric(
-        None,
-        "synth.elaborate.narrow.divisions",
-        f64::from(narrow.counts.divisions),
-    );
-    // The arms of a select that its condition specialises, and the compares that they and the
-    // module repeat, are made once, checked by the runner like the passes before.
-    let mut share = ShareComparators::default();
-    if let Err(e) = run_pass(&mut ctx.env, &mut share, &mut subject, &WordRefinement) {
-        diags.push(e);
-        return Err(fail(ctx, diags, "sharing the comparators"));
-    }
-    for (name, v) in [
-        ("arms", share.counts.arms),
-        ("folds", share.counts.folds),
-        ("over_budget", share.counts.over_budget),
-        ("or_pairs", share.counts.or_pairs),
-        ("shared", share.counts.shared),
-        ("removed", share.counts.removed),
-    ] {
-        ctx.env.events.metric(
-            None,
-            &format!("synth.elaborate.share_compare.{name}"),
-            f64::from(v),
-        );
+    // The passes run in the order of the step's pipeline, or of the default one.
+    let plan = ctx.env.pipeline_plan(&[
+        TakeControls::META.name,
+        NarrowDivisions::META.name,
+        ShareComparators::META.name,
+    ]);
+    for named in &plan.passes {
+        match named.name.as_str() {
+            n if n == TakeControls::META.name => {
+                let mut pass = TakeControls::default();
+                if let Err(e) = run_pass(&mut ctx.env, &mut pass, &mut subject, &WordRefinement) {
+                    diags.push(e);
+                    return Err(fail(ctx, diags, "taking the register controls"));
+                }
+                for (name, v) in [
+                    ("registers", pass.counts.registers),
+                    ("holds", pass.counts.holds),
+                    ("resets", pass.counts.resets),
+                    ("resets_under_enable", pass.counts.resets_under_enable),
+                    ("unproven", pass.counts.unproven),
+                    ("folded", pass.counts.folded),
+                    ("fold_unproven", pass.counts.fold_unproven),
+                    ("hold_arms", pass.counts.hold_arms),
+                ] {
+                    ctx.env.events.metric(
+                        None,
+                        &format!("synth.elaborate.controls.{name}"),
+                        f64::from(v),
+                    );
+                }
+                diags.append(&mut pass.notes);
+            }
+            n if n == NarrowDivisions::META.name => {
+                // Divisions whose result only a guard lets through get a dividend of the width the guard
+                // allows, checked by the runner like the controls.
+                let mut narrow = NarrowDivisions::default();
+                if let Err(e) = run_pass(&mut ctx.env, &mut narrow, &mut subject, &WordRefinement) {
+                    diags.push(e);
+                    return Err(fail(ctx, diags, "narrowing the divisions"));
+                }
+                ctx.env.events.metric(
+                    None,
+                    "synth.elaborate.narrow.divisions",
+                    f64::from(narrow.counts.divisions),
+                );
+            }
+            n if n == ShareComparators::META.name => {
+                // The arms of a select that its condition specialises, and the compares that they and the
+                // module repeat, are made once, checked by the runner like the passes before.
+                let mut share = ShareComparators::default();
+                if let Err(e) = run_pass(&mut ctx.env, &mut share, &mut subject, &WordRefinement) {
+                    diags.push(e);
+                    return Err(fail(ctx, diags, "sharing the comparators"));
+                }
+                for (name, v) in [
+                    ("arms", share.counts.arms),
+                    ("folds", share.counts.folds),
+                    ("over_budget", share.counts.over_budget),
+                    ("or_pairs", share.counts.or_pairs),
+                    ("shared", share.counts.shared),
+                    ("removed", share.counts.removed),
+                ] {
+                    ctx.env.events.metric(
+                        None,
+                        &format!("synth.elaborate.share_compare.{name}"),
+                        f64::from(v),
+                    );
+                }
+            }
+            _ => {}
+        }
     }
     let ir = subject.ir;
     let modules = ir.modules();

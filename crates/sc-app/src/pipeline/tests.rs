@@ -1,0 +1,489 @@
+//! The checks of the `pipeline` key: one test per code, with the details of its message, the
+//! canonical text, the step key and the lock.
+
+use sc_api::fact::{Fact, FactSet};
+use sc_pass::CheckKind;
+
+use super::*;
+use crate::buildid::BuildId;
+use crate::config::{
+    Identity, config_lock, non_default_pipeline, step_hashes, step_key_bytes, step_knobs,
+};
+use crate::flow::Flow;
+use crate::resolve::{namespaces, resolve};
+
+fn reg() -> Registry {
+    Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap()
+}
+
+fn step_text(command: &str, pipeline: &str) -> String {
+    format!("[[step]]\npath = \"s\"\ncommand = \"{command}\"\npipeline = {pipeline:?}\n")
+}
+
+/// The code of the error of a flow with one step that names `pipeline`.
+fn code(command: &str, pipeline: &str) -> String {
+    match Flow::parse(&step_text(command, pipeline), "f.toml", &reg()) {
+        Ok(f) => panic!("{pipeline}: parsed as {:?}", f.steps[0].pipeline),
+        Err(d) => d.code().as_str().to_owned(),
+    }
+}
+
+fn message(command: &str, pipeline: &str) -> String {
+    Flow::parse(&step_text(command, pipeline), "f.toml", &reg())
+        .unwrap_err()
+        .message
+}
+
+#[test]
+fn a_pipeline_that_breaks_the_grammar_is_app0109_with_its_column() {
+    assert_eq!(code("synth.clock_gate", "bit(clock_gate"), "APP0109");
+    let m = message("synth.clock_gate", "bit(clock_gate{min_width=})");
+    assert!(m.contains("column 26") && m.contains("not a value"), "{m}");
+    assert!(m.contains("step `s`"), "{m}");
+    let m = message("synth.clock_gate", "gate(clock_gate)");
+    assert!(m.contains("column 1") && m.contains("not an anchor"), "{m}");
+}
+
+#[test]
+fn a_pipeline_on_a_command_that_runs_none_is_app0110() {
+    assert_eq!(code("place.global", "placed(x)"), "APP0110");
+    let m = message("db.stats", "bit(clock_gate)");
+    assert!(m.contains("command `db.stats` runs no pipeline"), "{m}");
+}
+
+#[test]
+fn an_anchor_of_another_ir_is_app0111() {
+    assert_eq!(code("synth.clock_gate", "word(clock_gate)"), "APP0111");
+    let m = message("synth.elaborate", "bit(take_controls)");
+    assert!(
+        m.contains("anchored on `bit`") && m.contains("works on `word`"),
+        "{m}"
+    );
+}
+
+#[test]
+fn a_name_that_is_no_pass_is_app0112() {
+    assert_eq!(code("synth.clock_gate", "bit(clock_gat)"), "APP0112");
+    let m = message("synth.clock_gate", "bit(clock_gat)");
+    assert!(m.contains("`clock_gat` is not a pass"), "{m}");
+}
+
+#[test]
+fn a_pass_of_another_ir_than_the_anchor_is_app0113() {
+    assert_eq!(code("synth.clock_gate", "bit(take_controls)"), "APP0113");
+    let m = message("synth.clock_gate", "bit(take_controls)");
+    assert!(m.contains("works on the `word` IR, not on `bit`"), "{m}");
+}
+
+#[test]
+fn a_unit_kind_the_ir_does_not_have_is_app0114() {
+    assert_eq!(
+        code("synth.clock_gate", "bit(windows(clock_gate))"),
+        "APP0114"
+    );
+    let m = message("synth.clock_gate", "bit(nets(clock_gate))");
+    assert!(
+        m.contains("no unit kind `nets`") && m.contains("scopes, regions, cones"),
+        "{m}"
+    );
+}
+
+#[test]
+fn a_pass_of_the_whole_subject_in_a_nest_is_app0115() {
+    assert_eq!(
+        code("synth.clock_gate", "bit(scopes(clock_gate))"),
+        "APP0115"
+    );
+    let m = message("synth.clock_gate", "bit(cones(clock_gate))");
+    assert!(m.contains("`clock_gate` works on the whole subject"), "{m}");
+}
+
+#[test]
+fn an_option_the_pass_does_not_have_is_app0116() {
+    assert_eq!(
+        code("synth.clock_gate", "bit(clock_gate{enable=true})"),
+        "APP0116"
+    );
+    let m = message("synth.clock_gate", "bit(clock_gate{width=2})");
+    assert!(
+        m.contains("no option `width`") && m.contains("min_width"),
+        "{m}"
+    );
+    let m = message("synth.remove_unread", "bit(hold_constants{k=1})");
+    assert!(m.contains("it has none"), "{m}");
+}
+
+#[test]
+fn a_value_out_of_the_knob_range_is_the_api0004_of_the_knob() {
+    assert_eq!(
+        code("synth.clock_gate", "bit(clock_gate{min_width=0})"),
+        "API0004"
+    );
+    assert_eq!(
+        code("synth.clock_gate", "bit(clock_gate{min_width=true})"),
+        "API0004"
+    );
+    let d = Flow::parse(
+        &step_text("synth.clock_gate", "bit(clock_gate{min_width=0})"),
+        "f.toml",
+        &reg(),
+    )
+    .unwrap_err();
+    assert_eq!(d.step.as_deref(), Some("s"));
+    assert!(
+        d.message.contains("synth.clock_gate.min_width"),
+        "{}",
+        d.message
+    );
+}
+
+#[test]
+fn a_pass_the_command_does_not_run_is_app0117() {
+    assert_eq!(code("synth.remove_unread", "bit(clock_gate)"), "APP0117");
+    let m = message("synth.remove_unread", "bit(clock_gate)");
+    assert!(
+        m.contains("does not run pass `clock_gate`")
+            && m.contains("hold_constants, regcorr, remove_unread"),
+        "{m}"
+    );
+}
+
+#[test]
+fn a_pass_twice_is_app0118() {
+    let p = "bit(remove_unread, remove_unread)";
+    assert_eq!(code("synth.remove_unread", p), "APP0118");
+    assert!(message("synth.remove_unread", p).contains("pass `remove_unread` twice"));
+}
+
+#[test]
+fn a_pass_before_the_pass_it_consumes_is_app0119() {
+    assert_eq!(
+        code("synth.remove_unread", "bit(remove_unread, hold_constants)"),
+        "APP0119"
+    );
+    let m = message(
+        "synth.elaborate",
+        "word(share_comparators, narrow_divisions)",
+    );
+    assert!(
+        m.contains("runs pass `share_comparators` before `narrow_divisions`"),
+        "{m}"
+    );
+    // A pass may leave out the one it consumes.
+    let ok = step_text("synth.elaborate", "word(share_comparators)");
+    assert!(Flow::parse(&ok, "f.toml", &reg()).is_ok());
+}
+
+#[test]
+fn a_fact_needed_after_an_earlier_pass_broke_it_is_app0124() {
+    const BREAK: PassMeta = PassMeta::new("a", "x", IrKind::Bit)
+        .with_facts(&[Fact::Bit], &[], &[Fact::Netlist])
+        .with_check(CheckKind::Exempt { reason: "x" });
+    const NEED: PassMeta = PassMeta::new("b", "x", IrKind::Bit)
+        .with_facts(&[Fact::Netlist], &[], &[])
+        .with_check(CheckKind::Exempt { reason: "x" });
+    let reg = reg();
+    let ok = check(&reg, "s", "synth.remove_unread", "bit(remove_unread)").unwrap();
+    let bad = Checked {
+        metas: vec![&BREAK, &NEED],
+        ..ok.clone()
+    };
+    let none = FrameFacts::NONE;
+    let d = bad.fact_order("s", &none, &none).unwrap();
+    assert_eq!(d.code().as_str(), "APP0124");
+    assert!(d.message.contains("needs fact `netlist`"), "{}", d.message);
+    assert!(ok.fact_order("s", &none, &none).is_none());
+}
+
+/// The result of `resolve` for one `remove_unread` step with `knobs` in `[knobs.synth]`.
+fn gates(knobs: &str, pipeline: &str) -> Result<(), (String, String)> {
+    let reg = reg();
+    let text = format!(
+        "[knobs.synth]\nself_check = true\n{knobs}\n{}",
+        step_text("synth.remove_unread", pipeline)
+    );
+    let flow = Flow::parse(&text, "f.toml", &reg).unwrap();
+    resolve(&reg, &flow, &[])
+        .map(|_| ())
+        .map_err(|d| (d.code().as_str().to_owned(), d.message))
+}
+
+#[test]
+fn a_pass_named_with_its_enable_knob_off_is_app0120() {
+    let all = "bit(hold_constants, regcorr, remove_unread)";
+    assert!(gates("", all).is_ok());
+    let (c, m) = gates("hold_constants = false", all).unwrap_err();
+    assert_eq!(c, "APP0120");
+    assert!(
+        m.contains("pass `hold_constants`") && m.contains("`synth.hold_constants` is off"),
+        "{m}"
+    );
+    let (c, m) = gates("seq_sweep = false", all).unwrap_err();
+    assert_eq!(c, "APP0120");
+    assert!(
+        m.contains("pass `regcorr`") && m.contains("`synth.seq_sweep`"),
+        "{m}"
+    );
+}
+
+#[test]
+fn a_pass_left_out_with_its_enable_knob_on_is_app0121() {
+    let (c, m) = gates("", "bit(regcorr, remove_unread)").unwrap_err();
+    assert_eq!(c, "APP0121");
+    assert!(m.contains("leaves out pass `hold_constants`"), "{m}");
+    // With both knobs off the pass is left out; the pass without a gate may always be.
+    assert!(
+        gates(
+            "hold_constants = false\nseq_sweep = false",
+            "bit(remove_unread)"
+        )
+        .is_ok()
+    );
+    assert!(gates("", "bit(hold_constants, regcorr)").is_ok());
+}
+
+#[test]
+fn a_set_of_the_knob_of_a_pass_option_is_app0122() {
+    let reg = reg();
+    let flow = Flow::parse(
+        &step_text("synth.clock_gate", "bit(clock_gate{min_width=2})"),
+        "f.toml",
+        &reg,
+    )
+    .unwrap();
+    let set = [("synth.clock_gate.min_width".to_owned(), KnobValue::Int(3))];
+    let d = resolve(&reg, &flow, &set).unwrap_err();
+    assert_eq!(d.code().as_str(), "APP0122");
+    assert!(
+        d.message.contains("`synth.clock_gate.min_width`") && d.message.contains("step `s`"),
+        "{}",
+        d.message
+    );
+    // Another knob is no conflict, and the same knob in the table of the step is none either:
+    // the option wins over it.
+    let other = [(
+        "synth.clock_gate.implication".to_owned(),
+        KnobValue::Bool(false),
+    )];
+    assert!(resolve(&reg, &flow, &other).is_ok());
+    let text = format!(
+        "{}[step.knobs.synth.clock_gate]\nmin_width = 5\n",
+        step_text("synth.clock_gate", "bit(clock_gate{min_width=2})")
+    );
+    let flow = Flow::parse(&text, "f.toml", &reg).unwrap();
+    assert!(resolve(&reg, &flow, &[]).is_ok());
+}
+
+#[test]
+fn the_canonical_text_is_the_same_for_every_spelling() {
+    let reg = reg();
+    let a = check(
+        &reg,
+        "s",
+        "synth.clock_gate",
+        "bit( clock_gate { min_width = 2 , implication = true } )",
+    )
+    .unwrap()
+    .canonical();
+    let b = check(
+        &reg,
+        "s",
+        "synth.clock_gate",
+        "bit(clock_gate{implication=true,min_width=2})",
+    )
+    .unwrap()
+    .canonical();
+    assert_eq!(a, "bit(clock_gate{implication=true,min_width=2})");
+    assert_eq!(a, b);
+}
+
+#[test]
+fn the_default_text_names_every_pass_in_order() {
+    assert_eq!(
+        default_text("synth.elaborate").as_deref(),
+        Some("word(take_controls,narrow_divisions,share_comparators)")
+    );
+    assert_eq!(
+        default_text("synth.remove_unread").as_deref(),
+        Some("bit(hold_constants,regcorr,remove_unread)")
+    );
+    assert_eq!(
+        default_text("synth.clock_gate").as_deref(),
+        Some("bit(clock_gate)")
+    );
+    assert_eq!(default_text("db.stats"), None);
+}
+
+#[test]
+fn the_namespaces_of_a_default_pipeline_are_those_of_the_command() {
+    let reg = reg();
+    for host in crate::passes::PIPELINES {
+        let plain = format!("[[step]]\npath = \"s\"\ncommand = \"{}\"\n", host.command);
+        let named = step_text(host.command, &default_text(host.command).unwrap());
+        let (a, b) = (
+            Flow::parse(&plain, "f.toml", &reg).unwrap(),
+            Flow::parse(&named, "f.toml", &reg).unwrap(),
+        );
+        let set = |f: &Flow| {
+            let mut v: Vec<String> = namespaces(&reg, &f.steps[0])
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+            v.sort();
+            v.dedup();
+            v
+        };
+        assert_eq!(set(&a), set(&b), "{}", host.command);
+    }
+}
+
+fn hash_of(text: &str) -> String {
+    let reg = reg();
+    let flow = Flow::parse(text, "f.toml", &reg).unwrap();
+    let res = resolve(&reg, &flow, &[]).unwrap();
+    let h = step_hashes(&reg, &flow, &res, &[0]).unwrap();
+    h.hashes[0].unwrap().to_string()
+}
+
+fn clock_gate_step(extra: &str) -> String {
+    format!("[[step]]\npath = \"s\"\ncommand = \"synth.clock_gate\"\n{extra}")
+}
+
+#[test]
+fn a_step_without_the_key_hashes_as_before_and_with_the_key_differently() {
+    let plain = clock_gate_step("");
+    let reg = reg();
+    let flow = Flow::parse(&plain, "f.toml", &reg).unwrap();
+    let res = resolve(&reg, &flow, &[]).unwrap();
+    let knobs = step_knobs(&reg, &flow.steps[0], &res.for_step(&reg, &flow, 0));
+    // The key of a step without `pipeline` has no field for it.
+    let bytes = step_key_bytes(&flow.steps[0], &knobs, &serde_json::json!({}));
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(!text.contains("pipeline"), "{text}");
+    let named = clock_gate_step("pipeline = \"bit(clock_gate)\"\n");
+    assert_ne!(
+        hash_of(&plain),
+        hash_of(&named),
+        "an explicit default pipeline is hashed"
+    );
+    let other = clock_gate_step("pipeline = \"bit(clock_gate{min_width=2})\"\n");
+    assert_ne!(hash_of(&named), hash_of(&other));
+    // The same options in another spelling and order give the same hash.
+    let a = clock_gate_step("pipeline = \"bit(clock_gate{min_width=2,implication=false})\"\n");
+    let b =
+        clock_gate_step("pipeline = \"bit( clock_gate{ implication = false, min_width = 2 } )\"\n");
+    assert_eq!(hash_of(&a), hash_of(&b));
+    assert_ne!(hash_of(&a), hash_of(&other));
+}
+
+#[test]
+fn the_text_in_the_step_key_is_the_canonical_text_pinned() {
+    let reg = reg();
+    let text = step_text(
+        "synth.clock_gate",
+        "bit(clock_gate{min_width=2,implication=false})",
+    );
+    let flow = Flow::parse(&text, "f.toml", &reg).unwrap();
+    assert_eq!(
+        flow.steps[0].pipeline.as_deref(),
+        Some("bit(clock_gate{implication=false,min_width=2})")
+    );
+    let res = resolve(&reg, &flow, &[]).unwrap();
+    let knobs = step_knobs(&reg, &flow.steps[0], &res.for_step(&reg, &flow, 0));
+    let bytes = step_key_bytes(&flow.steps[0], &knobs, &serde_json::json!({}));
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(
+        text.contains(r#""pipeline":"bit(clock_gate{implication=false,min_width=2})""#),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_lock_and_the_record_name_a_pipeline_only_when_it_is_not_the_default() {
+    let reg = reg();
+    let id = Identity {
+        tool: "t".into(),
+        arch: "a".into(),
+        isa: "i".into(),
+        workers: std::collections::BTreeMap::new(),
+    };
+    let lock_of = |flow: &Flow| {
+        let res = resolve(&reg, flow, &[]).unwrap();
+        let hashes = step_hashes(&reg, flow, &res, &[0]).unwrap();
+        config_lock(&reg, flow, &[0], &res, &hashes, &id).unwrap()
+    };
+    let named = Flow::parse(&step_text("synth.clock_gate", "bit(clock_gate)"), "f", &reg).unwrap();
+    assert_eq!(non_default_pipeline(&named.steps[0]), None);
+    let lock = lock_of(&named);
+    assert_eq!(lock.steps["s"].pipeline, None);
+    assert!(
+        !serde_json::to_string(&lock.steps["s"])
+            .unwrap()
+            .contains("pipeline")
+    );
+    let other = Flow::parse(
+        &step_text("synth.clock_gate", "bit(clock_gate{min_width=2})"),
+        "f",
+        &reg,
+    )
+    .unwrap();
+    assert_eq!(
+        non_default_pipeline(&other.steps[0]).as_deref(),
+        Some("bit(clock_gate{min_width=2})")
+    );
+    assert_eq!(
+        lock_of(&other).steps["s"].pipeline.as_deref(),
+        Some("bit(clock_gate{min_width=2})")
+    );
+}
+
+#[test]
+fn the_facts_of_the_default_pipeline_are_those_of_the_command() {
+    let reg = reg();
+    for host in crate::passes::PIPELINES {
+        let meta = reg.command(host.command).unwrap().meta();
+        let c = check(
+            &reg,
+            "s",
+            host.command,
+            &default_text(host.command).unwrap(),
+        )
+        .unwrap();
+        let d = c.facts(&meta.prologue, &meta.epilogue);
+        let set = |l: &[Fact]| l.iter().copied().collect::<FactSet>();
+        assert_eq!(d.requires, set(meta.requires), "{}", host.command);
+        assert_eq!(d.provides, set(meta.provides), "{}", host.command);
+        assert_eq!(d.invalidates, set(meta.invalidates), "{}", host.command);
+    }
+}
+
+#[test]
+fn the_facts_of_a_step_are_the_walk_over_the_passes_it_names() {
+    let reg = reg();
+    // `remove_unread` alone needs `bit` and breaks `netlist`, as the whole command does.
+    let flow = Flow::parse(
+        &step_text("synth.remove_unread", "bit(remove_unread)"),
+        "f.toml",
+        &reg,
+    )
+    .unwrap();
+    let mut before = FactSet::new();
+    before.insert(Fact::Bit);
+    before.insert(Fact::Netlist);
+    let after = crate::contract::apply(&reg, &flow.steps[0], before).unwrap();
+    assert!(after.contains(Fact::Bit) && !after.contains(Fact::Netlist));
+    let e = crate::contract::apply(&reg, &flow.steps[0], FactSet::new()).unwrap_err();
+    assert_eq!(e.code().as_str(), "APP0701");
+    // The prologue of `synth.elaborate` provides `word` before its passes, so `word(...)` of
+    // passes that need `word` is satisfied by the step alone.
+    let flow = Flow::parse(
+        &step_text("synth.elaborate", "word(share_comparators)"),
+        "f.toml",
+        &reg,
+    )
+    .unwrap();
+    let mut rtl = FactSet::new();
+    rtl.insert(Fact::Rtl);
+    let after = crate::contract::apply(&reg, &flow.steps[0], rtl);
+    assert!(after.is_ok_and(|f| f.contains(Fact::Word)));
+}
