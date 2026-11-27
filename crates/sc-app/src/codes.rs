@@ -1739,6 +1739,11 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_aiger::CODES],
         },
         CrateCodes {
+            krate: "sc-blif",
+            about: "BLIF reading (`BLF`).",
+            codes: &[sc_blif::CODES],
+        },
+        CrateCodes {
             krate: "sc-bit",
             about: "The Bit IR and the AIGER conversions (`BIT`).",
             codes: &[sc_bit::CODES],

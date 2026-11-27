@@ -122,6 +122,7 @@ mod tests {
             ("sc-tiles", vec!["TIL"]),
             ("sc-word", vec!["WRD"]),
             ("sc-aiger", vec!["BIT"]),
+            ("sc-blif", vec!["BLF"]),
             ("sc-bit", vec!["BIT"]),
             ("sc-worker", vec!["WRK"]),
             ("sc-sat", vec!["SAT"]),

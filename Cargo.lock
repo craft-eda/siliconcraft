@@ -4877,6 +4877,7 @@ dependencies = [
  "sc-alloc-probe",
  "sc-api",
  "sc-bit",
+ "sc-blif",
  "sc-bookshelf",
  "sc-buffer",
  "sc-check",
@@ -4953,6 +4954,15 @@ dependencies = [
  "sc-irtext",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "sc-blif"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "sc-aiger",
+ "sc-api",
 ]
 
 [[package]]
@@ -8102,6 +8112,7 @@ dependencies = [
  "sc-api",
  "sc-app",
  "sc-bit",
+ "sc-blif",
  "sc-bookshelf",
  "sc-buffer",
  "sc-check",

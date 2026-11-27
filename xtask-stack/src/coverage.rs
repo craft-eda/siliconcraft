@@ -218,6 +218,18 @@ pub const FORMATS: &[Format] = &[
         edition: "",
     },
     Format {
+        name: "BLIF",
+        table: sc_blif::CONSTRUCTS,
+        inventory: sc_blif::INVENTORY,
+        page: "blif.md",
+        title: "BLIF coverage",
+        source: "sc_blif::CONSTRUCTS",
+        versions: sc_blif::VERSIONS,
+        writes: &[],
+        reference: "Berkeley Logic Interchange Format (BLIF), University of California Berkeley, July 28, 1992. Rows with the version extra are commands that files of lsils/benchmarks have and the reference does not show.",
+        edition: "1992-07-28",
+    },
+    Format {
         name: "VCD",
         table: sc_wave::CONSTRUCTS,
         inventory: sc_wave::INVENTORY,

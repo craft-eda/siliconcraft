@@ -1,0 +1,62 @@
+# BLIF inventory: the constructs of the Berkeley Logic Interchange Format reference, one per line, tab separated.
+# name: the construct, as in the construct table (sc_blif::CONSTRUCTS).
+# context: the part of the file.
+# version: 1992-07-28, the reference, or extra for a command that real files have and the reference does not show; its reference column says where it was found.
+# reference: Berkeley Logic Interchange Format (BLIF), University of California Berkeley, July 28, 1992 (11 pages): the section and page. The extra rows cite the files of lsils/benchmarks at commit 82d8cc6910419298e713a46644ed59fd3df53038.
+# note: empty.
+name	context	version	reference	note
+.model	model	1992-07-28	section 1 Models, p. 1	
+.inputs	model	1992-07-28	section 1 Models, p. 1	
+.outputs	model	1992-07-28	section 1 Models, p. 1	
+.clock	model	1992-07-28	section 1 Models, p. 1	
+.end	model	1992-07-28	section 1 Models, p. 2	
+further models	model	extra	section 1 Models, p. 2 (the reference returns the first model); no file of best_results/size has a second one	
+comment	syntax	1992-07-28	section 1 Models, p. 2	
+line continuation	syntax	1992-07-28	section 1 Models, p. 2	
+.names	logic gate	1992-07-28	section 2 Logic Gates, p. 2	
+constant	logic gate	1992-07-28	section 2 Logic Gates, p. 3	
+.exdc	external don't care	1992-07-28	section 3 External Don't Cares, p. 3	
+.latch	latch	1992-07-28	section 4 Flip flops and latches, p. 4	
+.gate	library gate	1992-07-28	section 5 Library Gates, p. 4	
+.mlatch	library gate	1992-07-28	section 5 Library Gates, p. 4	
+.subckt	model reference	1992-07-28	section 6 Model (subcircuit) references, p. 6	
+.search	subfile reference	1992-07-28	section 7 Subfile References, p. 7	
+.start_kiss	fsm description	1992-07-28	section 8 Finite State Machine Descriptions, p. 7	
+.end_kiss	fsm description	1992-07-28	section 8 Finite State Machine Descriptions, p. 7	
+.i	fsm description	1992-07-28	section 8 Finite State Machine Descriptions, p. 7	
+.o	fsm description	1992-07-28	section 8 Finite State Machine Descriptions, p. 7	
+.p	fsm description	1992-07-28	section 8 Finite State Machine Descriptions, p. 7	
+.s	fsm description	1992-07-28	section 8 Finite State Machine Descriptions, p. 7	
+.r	fsm description	1992-07-28	section 8 Finite State Machine Descriptions, p. 7	
+.latch_order	fsm description	1992-07-28	section 8 Finite State Machine Descriptions, p. 7	
+.code	fsm description	1992-07-28	section 8 Finite State Machine Descriptions, p. 8	
+.cycle	clock constraint	1992-07-28	section 9 Clock Constraints, p. 9	
+.clock_event	clock constraint	1992-07-28	section 9 Clock Constraints, p. 9	
+.area	delay constraint	1992-07-28	section 10 Delay Constraints, p. 10	
+.delay	delay constraint	1992-07-28	section 10 Delay Constraints, p. 10	
+.wire_load_slope	delay constraint	1992-07-28	section 10 Delay Constraints, p. 10	
+.wire	delay constraint	1992-07-28	section 10 Delay Constraints, p. 10	
+.input_arrival	delay constraint	1992-07-28	section 10 Delay Constraints, p. 10	
+.default_input_arrival	delay constraint	1992-07-28	section 10 Delay Constraints, p. 10	
+.output_required	delay constraint	1992-07-28	section 10 Delay Constraints, p. 10	
+.default_output_required	delay constraint	1992-07-28	section 10 Delay Constraints, p. 10	
+.input_drive	delay constraint	1992-07-28	section 10 Delay Constraints, p. 10	
+.default_input_drive	delay constraint	1992-07-28	section 10 Delay Constraints, p. 10	
+.max_input_load	delay constraint	1992-07-28	section 10 Delay Constraints, p. 10	
+.default_max_input_load	delay constraint	1992-07-28	section 10 Delay Constraints, p. 10	
+.output_load	delay constraint	1992-07-28	section 10 Delay Constraints, p. 10	
+.default_output_load	delay constraint	1992-07-28	section 10 Delay Constraints, p. 10	
+.id	extension	extra	best_results/size/arbiter_size_2026.blif: one line per signal name, before .inputs and after .end; not in the reference	
+.default_arrival	extension	extra	best_results/size/arbiter_size_2026.blif, after .outputs; not in the reference	
+.default_drive	extension	extra	best_results/size/arbiter_size_2026.blif, after .outputs; not in the reference	
+.default_required	extension	extra	best_results/size/arbiter_size_2026.blif, after .outputs; not in the reference	
+.default_slope	extension	extra	best_results/size/arbiter_size_2026.blif, after .outputs; not in the reference	
+.default_input_load	extension	extra	best_results/size/arbiter_size_2026.blif, after .outputs; not in the reference	
+.default_input_fanout_load	extension	extra	best_results/size/arbiter_size_2026.blif, after .outputs; not in the reference	
+.default_input_ext_pins	extension	extra	best_results/size/arbiter_size_2026.blif, after .outputs; not in the reference	
+.default_output_fanout_load	extension	extra	best_results/size/arbiter_size_2026.blif, after .outputs; not in the reference	
+.default_output_ext_pins	extension	extra	best_results/size/arbiter_size_2026.blif, after .outputs; not in the reference	
+.default_max_transition	extension	extra	best_results/size/arbiter_size_2026.blif, after .outputs; not in the reference	
+.default_max_fanout	extension	extra	best_results/size/arbiter_size_2026.blif, after .outputs; not in the reference	
+.scale_internal_power	extension	extra	best_results/size/arbiter_size_2026.blif, after .outputs; not in the reference	
+.scale_switching_power	extension	extra	best_results/size/arbiter_size_2026.blif, after .outputs; not in the reference	

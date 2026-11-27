@@ -173,6 +173,12 @@ venue = "FMV Technical Report 11/2, JKU Linz"
 year = 2011
 doi = "10.35011/fmvtr.2011-2"
 
+[blif92]
+title = "Berkeley Logic Interchange Format (BLIF)"
+venue = "University of California, Berkeley"
+year = 1992
+note = "July 28, 1992"
+
 [circt-comb]
 title = "Comb Dialect Rationale"
 venue = "LLVM CIRCT, docs/Dialects/Comb/RationaleComb.md"

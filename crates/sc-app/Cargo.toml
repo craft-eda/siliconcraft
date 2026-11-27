@@ -45,6 +45,7 @@ regex-automata = { version = "0.4.18", default-features = false, features = [
 
 sc-api = { path = "../sc-api" }
 sc-aiger = { path = "../sc-aiger" }
+sc-blif = { path = "../sc-blif" }
 sc-bit = { path = "../sc-bit" }
 sc-buffer = { path = "../sc-buffer" }
 sc-size = { path = "../sc-size" }
