@@ -29,7 +29,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::{Code, Diagnostic};
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
@@ -56,7 +56,6 @@ use serde::{Deserialize, Serialize};
 
 use super::timing_repair::design_area;
 use crate::builtin::fail;
-use crate::registry::Registry;
 use crate::synth::provider::{NetlistTiming, ProviderScope, SlackBudget, StepFigures};
 use crate::synth::rewrite::{
     RoundView, Sized, drivers_of, in_tree_regime, size_by_gain, topo_order,
@@ -68,7 +67,7 @@ use sc_synth::rewrite::{
     RoundTiming, Rounds, ScopeReport, Selector, Verdict, fixed_names,
 };
 
-pub(super) fn add(reg: &mut Registry) {
+pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(RemapTimingCmd));
 }
 

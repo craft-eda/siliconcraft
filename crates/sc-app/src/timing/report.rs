@@ -5,7 +5,7 @@ use std::io::BufWriter;
 use std::io::Write as _;
 use std::path::Path as FsPath;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_kernel::Ctx;
@@ -22,12 +22,11 @@ use serde::{Deserialize, Serialize};
 use super::query::{CheckParam, path_out};
 use super::summary::{ScenarioFigures, scenario_figures};
 use super::{KNOBS, one_scenario_of, scenario_of, timer};
-use crate::registry::Registry;
 
 /// The most decimals a text report takes.
 const MAX_DIGITS: u32 = 12;
 
-pub(super) fn add(reg: &mut Registry) {
+pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(ReportCmd));
 }
 

@@ -3,7 +3,7 @@
 //! The planning is in `sc-floorplan`; this command checks nothing itself. It applies the plan
 //! in one transaction, after the whole plan exists, so a failed run opens none.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_core::geom::{Orient, Rect};
@@ -13,8 +13,6 @@ use sc_kernel::Ctx;
 use sc_pins::{PinBoundary, PinRecord, PinRequest};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-
-use crate::registry::Registry;
 
 pub mod finish_io;
 pub mod halo;
@@ -31,7 +29,7 @@ pub mod write_pin_rules;
 
 use tracks::TrackRuleParam;
 
-pub(crate) fn add(reg: &mut Registry) {
+pub(crate) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(InitCmd));
     pdn::add(reg);
     pins::add(reg);

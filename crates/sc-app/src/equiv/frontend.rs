@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_api::live::Live;
@@ -29,9 +29,8 @@ use super::runner::ProcessRunner;
 use super::slang::{SlangAst, run as run_slang};
 use crate::builtin::fail;
 use crate::codes::{EQUIV_FILE, EQUIV_NO_BUNDLE, EQUIV_NO_GOLDEN};
-use crate::registry::Registry;
 
-pub(super) fn add(reg: &mut Registry) {
+pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(FrontendCmd));
 }
 

@@ -1,6 +1,6 @@
 //! `design.flatten` and `design.block`: the flat view of a hierarchical netlist and the blocks.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::{Fact, SYNTH_CONTRACTS};
 use sc_core::names::NameLookup;
@@ -9,10 +9,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::codes::BLOCK_UNKNOWN;
-use crate::registry::Registry;
 
 /// Adds the hierarchy commands to `reg`.
-pub(crate) fn add(reg: &mut Registry) {
+pub(crate) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(FlattenCmd));
     reg.add(Box::new(BlockCmd));
 }

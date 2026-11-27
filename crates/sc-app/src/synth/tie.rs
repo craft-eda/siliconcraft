@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs;
@@ -27,7 +27,6 @@ use crate::codes::{
     TIE_CELL_CHOICE, TIE_CELL_EXCLUDED, TIE_CELL_FLAGGED, TIE_CONSTANT_DRIVEN, TIE_NO_CELL,
     TIE_UNPLACED,
 };
-use crate::registry::Registry;
 
 sc_api::knobs! {
     /// Knobs of tie insertion.
@@ -41,7 +40,7 @@ sc_api::knobs! {
     }
 }
 
-pub(super) fn add(reg: &mut Registry) {
+pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     sc_api::command::Registry::add_knobs(reg, TieKnobs::defs());
     reg.add(Box::new(InsertTiesCmd));
 }

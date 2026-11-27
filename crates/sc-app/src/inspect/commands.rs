@@ -10,9 +10,7 @@
 //! (`APP1415`), never clamped, a walk above its work budget is `APP1417`, an index that cannot be
 //! built is `APP1419`, and an object that does not exist is `APP1416`.
 
-use sc_api::command::{
-    Command, CommandKind, CommandMeta, Example, Registry as _, Serving, Stability,
-};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Serving, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_kernel::Ctx;
@@ -28,14 +26,13 @@ use super::{
 use crate::codes::{
     INSPECT_AMBIGUOUS, INSPECT_BUDGET, INSPECT_INDEX, INSPECT_INVALID, INSPECT_NOT_FOUND,
 };
-use crate::registry::Registry;
 
 /// Rows in a page when `limit` is not given.
 pub(super) const DEFAULT_PAGE: u32 = 100;
 /// Other pins listed per net of an instance when `nearest` is not given.
 const DEFAULT_NEAREST: usize = 32;
 
-pub(crate) fn add_all(reg: &mut Registry) {
+pub(crate) fn add_all(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(FindCmd));
     reg.add(Box::new(ObjectCmd));
 }

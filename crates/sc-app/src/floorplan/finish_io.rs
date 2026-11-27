@@ -7,7 +7,7 @@
 //! row and no net is made: the router, the placer, the timer and the netlist writers see nothing
 //! of the ring nets. A failed step changes nothing.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_core::geom::Orient;
@@ -19,9 +19,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::pins::context;
-use crate::registry::Registry;
 
-pub(crate) fn add(reg: &mut Registry) {
+pub(crate) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(FinishIoCmd));
 }
 

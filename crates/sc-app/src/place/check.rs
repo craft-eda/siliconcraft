@@ -1,6 +1,6 @@
 //! `place.check`: the wirelength and the legality of the committed placement.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_core::units::DbuPerMicron;
@@ -16,10 +16,9 @@ use serde::{Deserialize, Serialize};
 
 use super::rowfill::{Layout, check_cover, check_taps, has_taps};
 use super::wire_ratio::{Capacities, ratio, show};
-use crate::registry::Registry;
 use crate::route::estimate::usable_capacity;
 
-pub(super) fn add(reg: &mut Registry) {
+pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(PlaceCheckCmd));
 }
 

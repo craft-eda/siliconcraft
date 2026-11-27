@@ -41,7 +41,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
@@ -78,11 +78,10 @@ use super::remove_guard;
 use super::repair::{apply_placed, buffer_list};
 use super::source::{Buf, Skip, Source};
 use crate::builtin::fail;
-use crate::registry::Registry;
 use sc_opt::HierState;
 use sc_timing::StepTimers;
 
-pub(super) fn add(reg: &mut Registry) {
+pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(RebufferCmd));
 }
 

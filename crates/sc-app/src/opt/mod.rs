@@ -9,8 +9,6 @@
 //! `opt.repair_design`, and `trial_def.rs` writes the trial placement the command ends on as
 //! DEF (`def_out`).
 
-use crate::registry::Registry;
-
 mod buffer;
 mod buffer_rows;
 
@@ -44,7 +42,7 @@ mod timing_swap;
 mod trial_def;
 
 /// Adds the commands of the stage to `reg`.
-pub(crate) fn add_all(reg: &mut Registry) {
+pub(crate) fn add_all(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     buffer::add(reg);
     remove::add(reg);
     rebuffer::add(reg);

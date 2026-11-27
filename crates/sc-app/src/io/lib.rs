@@ -1,6 +1,6 @@
 //! `lib.load`: loads compiled libraries into the design.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::{Diagnostic, Severity};
 use sc_api::fact::Fact;
 use sc_db::library::{
@@ -14,9 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::builtin::blake3_text;
 use crate::codes::NO_LIBRARY;
-use crate::registry::Registry;
 
-pub(super) fn add(reg: &mut Registry) {
+pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(LibLoadCmd));
     reg.add(Box::new(LibIoCellsCmd));
 }

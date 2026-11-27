@@ -19,7 +19,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_core::geom::{Orient, Point};
@@ -34,7 +34,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::codes::TIE_SPLIT_SKIPPED;
 use crate::opt::{ChangedPlaced, Moved, place_cells, stats, undo_commits};
-use crate::registry::Registry;
 
 /// Rows of a table per unit of the parallel scans.
 const BLOCK: u32 = 1 << 16;
@@ -42,7 +41,7 @@ const BLOCK: u32 = 1 << 16;
 /// The prefix of the names of the new cells and nets.
 const PREFIX: &str = "tie_split_";
 
-pub(super) fn add(reg: &mut Registry) {
+pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(SplitTiesCmd));
 }
 

@@ -12,7 +12,7 @@ pub mod slang;
 mod cert_real;
 
 /// Adds the equivalence commands to `reg`.
-pub(crate) fn add_all(reg: &mut crate::registry::Registry) {
+pub(crate) fn add_all(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     frontend::add(reg);
     netlist::add(reg);
 }

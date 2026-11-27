@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
@@ -28,10 +28,9 @@ use serde::{Deserialize, Serialize};
 use super::maps::{die, die_grid};
 use super::timing_weights::{self, TimerWeigher};
 use super::wire_ratio::Capacities;
-use crate::registry::Registry;
 use crate::route::estimate::usable_capacity;
 
-pub(super) fn add(reg: &mut Registry) {
+pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     sc_api::command::Registry::add_knobs(reg, PlaceGlobalKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, PlaceMlgKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, PlaceTimingKnobs::defs());

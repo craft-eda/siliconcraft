@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
@@ -17,12 +17,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::BuildId;
 use crate::builtin::{blake3_text, fail};
-use crate::registry::Registry;
 
 /// The corner name of the synthetic library set.
 const CORNER: &str = "bookshelf";
 
-pub(super) fn add(reg: &mut Registry, build: &BuildId) {
+pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>, build: &BuildId) {
     reg.add(Box::new(ReadBookshelfCmd {
         build: build.clone(),
     }));

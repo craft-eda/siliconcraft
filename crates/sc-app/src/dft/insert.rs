@@ -6,7 +6,7 @@
 //! system has no free text); the numbers and choices are the knobs `dft.chains`,
 //! `dft.max_length`, `dft.mix`, `dft.gate_test_enable` and `dft.reset_fix`.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs;
@@ -22,9 +22,8 @@ use serde::{Deserialize, Serialize};
 use super::DftKnobs;
 use super::check::UnscannedOut;
 use crate::builtin::fail;
-use crate::registry::Registry;
 
-pub(super) fn add(reg: &mut Registry) {
+pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(InsertCmd));
 }
 

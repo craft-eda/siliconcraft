@@ -17,7 +17,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_core::id::NetId;
@@ -37,12 +37,11 @@ use serde::{Deserialize, Serialize};
 
 use super::groute::{GViaRow, GWire, Groute, GrouteGrid, GrouteLayer};
 use crate::place::maps::{die, die_grid};
-use crate::registry::Registry;
 
 /// Nets per task of the conversion.
 const NET_GRAIN: usize = 1 << 10;
 
-pub(super) fn add(reg: &mut Registry) {
+pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(ReadGuidesCmd));
 }
 

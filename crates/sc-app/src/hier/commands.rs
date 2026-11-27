@@ -3,9 +3,7 @@
 //! agent see the same colours; a change gives a new version and a new tile group name.
 //! In a session without a server the state lives for the call only.
 
-use sc_api::command::{
-    Command, CommandKind, CommandMeta, Example, Registry as _, Serving, Stability,
-};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Serving, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_kernel::Ctx;
@@ -14,9 +12,8 @@ use serde::{Deserialize, Serialize};
 
 use super::colour::{ColourState, Entry, Op};
 use crate::codes::INSPECT_INVALID;
-use crate::registry::Registry;
 
-pub(crate) fn add_all(reg: &mut Registry) {
+pub(crate) fn add_all(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(ColourCmd));
     reg.add(Box::new(SelectCmd));
 }

@@ -5,8 +5,6 @@ use sc_api::diag::Diagnostic;
 use sc_api::knob::Knobs;
 use sc_synth::{NoScanTwin, ScanMap};
 
-use crate::registry::Registry;
-
 mod check;
 mod insert;
 mod reorder;
@@ -50,7 +48,7 @@ sc_api::knobs! {
 }
 
 /// Adds the knobs of the design for test to `reg`.
-pub(crate) fn add_all(reg: &mut Registry) {
+pub(crate) fn add_all(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     sc_api::command::Registry::add_knobs(reg, DftKnobs::defs());
     check::add(reg);
     insert::add(reg);

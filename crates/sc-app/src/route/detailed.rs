@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::API0003;
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
@@ -37,9 +37,8 @@ use serde::{Deserialize, Serialize};
 use super::check::{RuleCount, check_design, layer_name, rule_counts, tally, violations_text};
 use super::groute::{GROUTE, Groute};
 use super::pin_access::{Built, build, inst_name};
-use crate::registry::Registry;
 
-pub(super) fn add(reg: &mut Registry) {
+pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add_knobs(RouteDetailedKnobs::defs());
     reg.add(Box::new(RouteDetailedCmd));
 }

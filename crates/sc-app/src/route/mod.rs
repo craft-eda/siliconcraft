@@ -1,8 +1,6 @@
 //! The routing commands: `route.antenna_check`, `route.check`, `route.detailed`, `route.estimate`, `route.extract`, `route.global`,
 //! `route.pin_access`, `io.write_guides` and `io.read_guides`, and the `groute` extension.
 
-use crate::registry::Registry;
-
 mod anatomy;
 mod antenna;
 mod check;
@@ -20,7 +18,7 @@ pub use check::ScopeParam;
 pub(crate) use check::layer_name;
 
 /// Adds the routing commands and their knobs to `reg`.
-pub(crate) fn add_all(reg: &mut Registry) {
+pub(crate) fn add_all(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     use sc_api::knob::Knobs as _;
     sc_api::command::Registry::add_knobs(reg, sc_route::RouteEstimateKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, sc_route::RouteGlobalKnobs::defs());

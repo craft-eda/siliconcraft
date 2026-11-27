@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_equiv::run::{BlackBoxEntry, NetlistJob, run_netlist_observed};
@@ -25,10 +25,9 @@ use super::knobs::{default_notes, settings};
 use super::meter::JobMeter;
 use crate::builtin::fail;
 use crate::codes::{EQUIV_FILE, EQUIV_NETLIST_NO_BUNDLE, EQUIV_NO_LIBERTY};
-use crate::registry::Registry;
 use crate::synth::elaborate::BlackBoxParam;
 
-pub(super) fn add(reg: &mut Registry) {
+pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(NetlistCmd));
 }
 

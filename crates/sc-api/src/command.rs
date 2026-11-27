@@ -516,6 +516,12 @@ fn decode_params<T: serde::de::DeserializeOwned>(
 
 /// A place to register commands.
 pub trait Registry<C> {
+    /// Names the crate whose entry registers what follows. The loop that calls the entries of
+    /// the crates calls it before each entry, and the registry stamps the commands added after
+    /// it with that crate. A command crate cannot name itself: the stamp is the entry's, never a
+    /// name that a command declares.
+    fn enter(&mut self, krate: &'static str);
+
     /// Adds a command.
     fn add(&mut self, cmd: Box<dyn ErasedCommand<C>>);
 
@@ -524,6 +530,30 @@ pub trait Registry<C> {
 
     /// Adds diagnostic code descriptions.
     fn add_codes(&mut self, codes: &[CodeInfo]);
+}
+
+/// One crate's codes: the crate name, what the codes are for and its code tables.
+pub struct CrateCodes {
+    /// The crate name, which is also its directory under `crates`.
+    pub krate: &'static str,
+    /// What the codes are for.
+    pub about: &'static str,
+    /// The code tables of the crate.
+    pub codes: &'static [&'static [CodeInfo]],
+}
+
+/// The entry of a crate that registers commands: its codes and the function that adds its
+/// commands. `A` is what the function needs besides the registry (the build id).
+pub struct CrateEntry<C, A> {
+    /// The crate name, which is also its directory under `crates`. The registry stamps the
+    /// commands of `register` with it.
+    pub krate: &'static str,
+    /// What the crate registers.
+    pub about: &'static str,
+    /// The code tables of the crate.
+    pub codes: &'static [&'static [CodeInfo]],
+    /// Adds the commands of the crate.
+    pub register: fn(&mut dyn Registry<C>, &A),
 }
 
 /// True if `id` matches `^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$`.
@@ -656,6 +686,7 @@ mod tests {
     fn registry_takes_boxed_commands() {
         struct Names(Vec<&'static str>);
         impl Registry<Counter> for Names {
+            fn enter(&mut self, _krate: &'static str) {}
             fn add(&mut self, cmd: Box<dyn ErasedCommand<Counter>>) {
                 self.0.push(cmd.meta().id);
             }

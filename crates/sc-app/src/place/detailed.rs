@@ -1,6 +1,6 @@
 //! `place.detailed`: global swap and local re-ordering on a legal placement.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
@@ -11,9 +11,7 @@ use sc_place::{ObjSrc, PlaceModel, detailed_weighted, hpwl};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::registry::Registry;
-
-pub(super) fn add(reg: &mut Registry) {
+pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(PlaceDetailedCmd));
 }
 

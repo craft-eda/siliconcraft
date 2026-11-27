@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs;
@@ -15,7 +15,6 @@ use sc_power::{ACTIVITY, Activity, ActivitySource, Annotation, Group, InstPower,
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::registry::Registry;
 use crate::timing::timer_without_model;
 
 /// The knob namespaces of `power.report`: the timer without the buffered-net model, and the power knobs.
@@ -33,7 +32,7 @@ mod wave_code_tests;
 #[cfg(test)]
 mod wave_tests;
 
-pub(crate) fn add_all(reg: &mut Registry) {
+pub(crate) fn add_all(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(ReportCmd));
     replay::add(reg);
 }

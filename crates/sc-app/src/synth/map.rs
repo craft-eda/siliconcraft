@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::knob::Knobs;
 use sc_bit::BModuleId;
@@ -30,9 +30,8 @@ use super::scoped;
 use super::stats::{NetlistStats, netlist_stats};
 use crate::builtin::fail;
 use crate::dft::DftKnobs;
-use crate::registry::Registry;
 
-pub(super) fn add(reg: &mut Registry) {
+pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     sc_api::command::Registry::add_knobs(reg, HierKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, ProviderKnobs::defs());
     reg.add(Box::new(MapCmd));

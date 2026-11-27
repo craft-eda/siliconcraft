@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
@@ -44,13 +44,12 @@ use super::source::{self, NetJob, Skip, Source};
 use super::trial_def;
 use crate::builtin::fail;
 use crate::place::trial::trial_placement;
-use crate::registry::Registry;
 use crate::synth::stats::{NetlistStats, netlist_stats};
 use sc_opt::HierState;
 use sc_timing::StepTimers;
 use sc_timing::stage::StageWire;
 
-pub(super) fn add(reg: &mut Registry) {
+pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(BufferCmd));
     reg.add(Box::new(RepairDesignCmd));
     reg.add(Box::new(BufferTreesCmd));

@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs;
@@ -13,8 +13,6 @@ use sc_kernel::{Backend, Ctx};
 use sc_timing::{Timer, TimingKnobs, WireKnobs};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-
-use crate::registry::Registry;
 
 mod accept;
 mod attr;
@@ -33,7 +31,7 @@ mod tests;
 pub mod tiles;
 
 /// Adds the clock tree commands to `reg`.
-pub(crate) fn add_all(reg: &mut Registry) {
+pub(crate) fn add_all(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(cmd::CheckCmd));
     reg.add(Box::new(cmd::BuildCmd));
     reg.add(Box::new(refine::RefineCmd));

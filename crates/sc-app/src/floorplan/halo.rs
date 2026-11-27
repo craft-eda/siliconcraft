@@ -1,6 +1,6 @@
 //! `floorplan.macro_halos`: fix the placed macros and keep cells out of a halo around each.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_core::geom::Point;
@@ -10,9 +10,7 @@ use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::registry::Registry;
-
-pub(crate) fn add(reg: &mut Registry) {
+pub(crate) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(MacroHalosCmd));
 }
 

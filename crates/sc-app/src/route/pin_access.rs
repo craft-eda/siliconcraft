@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
@@ -32,12 +32,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::place::maps::die;
-use crate::registry::Registry;
 
 /// The rows per task when reading the instance and pin tables.
 const INST_GRAIN: u32 = 1 << 14;
 
-pub(super) fn add(reg: &mut Registry) {
+pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add_knobs(RoutePinAccessKnobs::defs());
     reg.add(Box::new(RoutePinAccessCmd));
 }

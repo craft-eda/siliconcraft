@@ -1,5 +1,6 @@
 //! The diagnostic codes of this crate, and the list of all code tables.
 
+use sc_api::command::CrateCodes;
 use sc_api::diag::{Code, CodeInfo};
 
 /// The codes of the timing commands that a bad request of the viewer raises: a request the caller
@@ -164,6 +165,8 @@ pub(crate) const PASS_ID_TWICE: Code = Code::error("APP0051");
 pub(crate) const PASS_AFTER: Code = Code::error("APP0052");
 /// The enable knob of a pass is unknown, not boolean, or not declared by the pass.
 pub(crate) const PASS_GATE: Code = Code::error("APP0054");
+/// A command stamped `sc-app` is not one of the commands `sc-app` may register.
+pub(crate) const COMMAND_OWNER: Code = Code::error("APP0055");
 /// A pass id is the name of an anchor or of a unit kind.
 pub(crate) const PASS_ID_RESERVED: Code = Code::error("APP0053");
 
@@ -904,6 +907,11 @@ pub const CODES: &[CodeInfo] = &[
         code: PASS_GATE,
         summary: "the enable knob of a pass is not a boolean knob that the pass declares",
         explanation: "`PassMeta::gate` names the knob that switches a pass on, and a pipeline names the pass if and only if the knob is on. The knob must exist, be boolean, be declared among the knobs of the pass and be one that other commands replay. The message names the command, the pass and the knob. Severity: error.",
+    },
+    CodeInfo {
+        code: COMMAND_OWNER,
+        summary: "a command is registered by sc-app itself",
+        explanation: "The registry stamps each command with the crate whose entry registered it. `sc-app` registers only `db.migrate` and the `pass.<ir>` commands itself; every other command belongs to a command crate. The message names the command. Severity: error.",
     },
     CodeInfo {
         code: PASS_ID_RESERVED,
@@ -1706,16 +1714,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A flow script printed a line. The run log records it as this note, with the line as the message. Severity: note.",
     },
 ];
-
-/// One crate's codes: the crate name, what the codes are for and its code tables.
-pub struct CrateCodes {
-    /// The crate name, which is also its directory under `crates`.
-    pub krate: &'static str,
-    /// What the codes are for.
-    pub about: &'static str,
-    /// The code tables of the crate.
-    pub codes: &'static [&'static [CodeInfo]],
-}
 
 /// The code tables of the five `sc-equiv*` crates that raise codes, from `sc_equiv::ALL_CODES`.
 fn equiv_codes() -> Vec<CrateCodes> {

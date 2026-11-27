@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_core::geom::{Orient, Point, Rect};
@@ -22,9 +22,7 @@ use sc_pins::{PinAt, PinBoundary, PinRecord, PinRequest, PinRules, codes};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::registry::Registry;
-
-pub(crate) fn add(reg: &mut Registry) {
+pub(crate) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(PinRulesCmd));
     reg.add(Box::new(PlacePinCmd));
     reg.add(Box::new(RemovePinsCmd));

@@ -4,7 +4,7 @@
 //! The command only stores them (`Txn::set_scenarios`); the checks of the names are the ones
 //! of `sc_db::scenarios::check`, so an unknown corner or mode is an error here.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_db::ScenarioDef;
@@ -12,9 +12,7 @@ use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::registry::Registry;
-
-pub(super) fn add(reg: &mut Registry) {
+pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(ScenariosCmd));
 }
 

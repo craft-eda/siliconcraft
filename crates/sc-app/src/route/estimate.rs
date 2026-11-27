@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
@@ -30,9 +30,8 @@ use std::sync::Arc;
 
 use crate::place::maps::{PeakTile, TopOut, top_metrics, top_out};
 use crate::place::wire_ratio::{Capacities, ratio, show};
-use crate::registry::Registry;
 
-pub(super) fn add(reg: &mut Registry) {
+pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(RouteEstimateCmd));
 }
 

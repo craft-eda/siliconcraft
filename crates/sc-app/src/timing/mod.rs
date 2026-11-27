@@ -11,8 +11,6 @@ use sc_api::knob::Knobs;
 use sc_kernel::{Backend, Ctx};
 use sc_timing::{Buffered, El, Scenario, Timer, TimingKnobs, WireKnobs};
 
-use crate::registry::Registry;
-
 pub(crate) mod buffered;
 pub(crate) mod clocks;
 mod drc;
@@ -40,7 +38,7 @@ const KNOBS: &[&str] = &[
 pub(crate) const KNOBS_NO_MODEL: &[&str] = &["timing", "wire", "kernel.backend.sta"];
 
 /// Adds the timing commands to `reg`.
-pub(crate) fn add_all(reg: &mut Registry) {
+pub(crate) fn add_all(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     report::add(reg);
     summary::add(reg);
     drc::add(reg);

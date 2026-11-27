@@ -1,7 +1,5 @@
 //! The synthesis commands: `rtl.read`, `synth.elaborate`, `synth.lower`, `synth.remove_unread`, `synth.logic_opt`, `synth.clock_gate`, `synth.datapath`, `synth.map` and `synth.insert_ties`, and the timing provider of synthesis (`provider`).
 
-use crate::registry::Registry;
-
 pub mod adder_truth;
 mod check;
 mod clock_gate;
@@ -24,7 +22,7 @@ pub mod stats;
 pub(crate) mod tie;
 
 /// Adds the synthesis commands to `reg`.
-pub(crate) fn add_all(reg: &mut Registry) {
+pub(crate) fn add_all(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     rtl::add(reg);
     elaborate::add(reg);
     check::add(reg);

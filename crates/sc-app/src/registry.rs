@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::command::{CommandKind, CommandMeta, ErasedCommand, ExampleKind, valid_id};
+use sc_api::command::{CommandKind, CommandMeta, CrateEntry, ErasedCommand, ExampleKind, valid_id};
 use sc_api::diag::{CodeInfo, Diagnostic};
 use sc_api::fact::FactSet;
 use sc_api::knob::{KnobDef, Knobs};
@@ -58,7 +58,67 @@ pub struct Registry {
     commands: BTreeMap<String, Box<dyn ErasedCommand<Ctx>>>,
     knobs: BTreeMap<String, KnobDef>,
     codes: BTreeMap<String, CodeInfo>,
+    /// The crate whose entry registered each command, by command ID. Kept out of the schema
+    /// hash and of the step key.
+    owners: BTreeMap<String, &'static str>,
+    /// The crate that `enter` named last.
+    current: &'static str,
     problems: Vec<Diagnostic>,
+}
+
+/// The stamp of what `sc-app` registers itself.
+pub(crate) const OWNER_APP: &str = "sc-app";
+/// The stamp of the commands that still live in `sc-app` and move to a command crate (the
+/// `[app.pending]` modules of `xtask/layers.toml`). A slice that moves a module deletes its
+/// part of [`pending`].
+pub(crate) const OWNER_PENDING: &str = "sc-app (pending)";
+
+/// The commands `sc-app` registers under its own stamp.
+fn infrastructure(reg: &mut dyn sc_api::command::Registry<Ctx>, _build: &BuildId) {
+    crate::builtin::add_infrastructure(reg);
+}
+
+/// The commands of the modules that have not moved yet.
+fn pending(reg: &mut dyn sc_api::command::Registry<Ctx>, build: &BuildId) {
+    crate::builtin::add_pending(reg, build);
+    crate::io::add_all(reg, build);
+    crate::synth::add_all(reg);
+    crate::dft::add_all(reg);
+    crate::hierarchy::add(reg);
+    crate::floorplan::add(reg);
+    crate::cts::add_all(reg);
+    crate::opt::add_all(reg);
+    crate::place::add_all(reg);
+    crate::finish::add_all(reg);
+    crate::route::add_all(reg);
+    crate::timing::add_all(reg);
+    crate::power::add_all(reg);
+    crate::inspect::add_all(reg);
+    crate::hier::add_all(reg);
+    crate::equiv::add_all(reg);
+}
+
+/// The one list of the crates that register commands, in registration order.
+pub(crate) fn entries() -> [CrateEntry<Ctx, BuildId>; 2] {
+    [
+        CrateEntry {
+            krate: OWNER_APP,
+            about: "The infrastructure commands of the application core.",
+            codes: &[],
+            register: infrastructure,
+        },
+        CrateEntry {
+            krate: OWNER_PENDING,
+            about: "The commands that have not moved to a command crate yet.",
+            codes: &[],
+            register: pending,
+        },
+    ]
+}
+
+/// Whether `sc-app` may register command `id` under its own stamp.
+fn app_owns(id: &str) -> bool {
+    id == "db.migrate" || id.starts_with("pass.")
 }
 
 impl Default for Registry {
@@ -112,6 +172,8 @@ impl Registry {
             commands: BTreeMap::new(),
             knobs: BTreeMap::new(),
             codes: BTreeMap::new(),
+            owners: BTreeMap::new(),
+            current: "",
             problems: Vec::new(),
         }
     }
@@ -179,22 +241,14 @@ impl Registry {
         sc_api::command::Registry::add_knobs(&mut reg, ClockGateKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, all_defs());
         sc_api::command::Registry::add_knobs(&mut reg, vec![sc_kernel::backend_knob("sta")]);
-        crate::builtin::add_all(&mut reg, build);
-        crate::io::add_all(&mut reg, build);
-        crate::synth::add_all(&mut reg);
-        crate::dft::add_all(&mut reg);
-        crate::hierarchy::add(&mut reg);
-        crate::floorplan::add(&mut reg);
-        crate::cts::add_all(&mut reg);
-        crate::opt::add_all(&mut reg);
-        crate::place::add_all(&mut reg);
-        crate::finish::add_all(&mut reg);
-        crate::route::add_all(&mut reg);
-        crate::timing::add_all(&mut reg);
-        crate::power::add_all(&mut reg);
-        crate::inspect::add_all(&mut reg);
-        crate::hier::add_all(&mut reg);
-        crate::equiv::add_all(&mut reg);
+        for entry in entries() {
+            sc_api::command::Registry::enter(&mut reg, entry.krate);
+            for table in entry.codes {
+                sc_api::command::Registry::add_codes(&mut reg, table);
+            }
+            (entry.register)(&mut reg, build);
+        }
+        sc_api::command::Registry::enter(&mut reg, "test");
         extra(&mut reg);
         reg.finish()
     }
@@ -214,6 +268,14 @@ impl Registry {
     }
 
     fn check(&self) -> Option<Diagnostic> {
+        for (id, owner) in &self.owners {
+            if *owner == OWNER_APP && !app_owns(id) {
+                return Some(err(
+                    codes::COMMAND_OWNER,
+                    format!("command `{id}` is registered by `sc-app` itself"),
+                ));
+            }
+        }
         for id in self.commands.keys() {
             if let Some(other) = longer_key(&self.commands, id) {
                 return Some(err(
@@ -431,6 +493,12 @@ impl Registry {
         None
     }
 
+    /// The crate whose entry registered command `id`, if registered.
+    #[must_use]
+    pub fn owner(&self, id: &str) -> Option<&'static str> {
+        self.owners.get(id).copied()
+    }
+
     /// The command `id`, if registered.
     #[must_use]
     pub fn command(&self, id: &str) -> Option<&dyn ErasedCommand<Ctx>> {
@@ -496,7 +564,12 @@ impl sc_api::command::Registry<Ctx> for Registry {
             ));
         } else {
             self.commands.insert(id.to_owned(), cmd);
+            self.owners.insert(id.to_owned(), self.current);
         }
+    }
+
+    fn enter(&mut self, krate: &'static str) {
+        self.current = krate;
     }
 
     fn add_knobs(&mut self, defs: Vec<KnobDef>) {
@@ -782,6 +855,48 @@ mod tests {
         assert_eq!(backend.default, KnobValue::Str("cpu".into()));
         let grain = reg.knob("timing.grain").expect("grain knob");
         assert_eq!(grain.default, KnobValue::Int(4));
+    }
+
+    #[test]
+    fn a_command_stamped_sc_app_must_be_infrastructure() {
+        use sc_api::command::Registry as _;
+        let build = BuildId::from_parts("0.0.0", None, false);
+        let err = Registry::standard_with_extra(&build, |reg| {
+            reg.enter("sc-app");
+            reg.add(Box::new(Cmd(meta("zzz.owned_by_the_app"))));
+        })
+        .err()
+        .expect("a command of sc-app itself is refused");
+        assert_eq!(err.code().as_str(), "APP0055");
+        assert!(
+            err.message.contains("zzz.owned_by_the_app"),
+            "{}",
+            err.message
+        );
+        // A command crate may register under its own stamp.
+        let reg = Registry::standard_with_extra(&build, |reg| {
+            reg.enter("sc-cmd-front");
+            reg.add(Box::new(Cmd(meta("zzz.owned_by_a_crate"))));
+        })
+        .unwrap();
+        assert_eq!(reg.owner("zzz.owned_by_a_crate"), Some("sc-cmd-front"));
+    }
+
+    #[test]
+    fn the_entries_stamp_what_they_register() {
+        let reg = Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap();
+        assert_eq!(reg.owner("db.migrate"), Some("sc-app"));
+        assert_eq!(reg.owner("db.stats"), Some("sc-app (pending)"));
+        assert_eq!(reg.owner("synth.map"), Some("sc-app (pending)"));
+        assert_eq!(reg.owner("no.such_command"), None);
+        for cmd in reg.commands() {
+            let owner = reg.owner(cmd.meta().id).unwrap();
+            assert!(
+                owner == "sc-app" || owner == "sc-app (pending)",
+                "{}",
+                cmd.meta().id
+            );
+        }
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! `io.write_cell_models`: race-free Verilog models of the library cells.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_format::IO0002;
@@ -10,12 +10,10 @@ use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::registry::Registry;
-
 /// The rows of instances that one chunk of the scan for the cells in use covers.
 const SCAN_ROWS: u32 = 1 << 16;
 
-pub(super) fn add(reg: &mut Registry) {
+pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(WriteCellModelsCmd));
 }
 

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::{Diagnostic, Severity};
 use sc_api::fact::{Fact, FrameFacts};
 use sc_api::knob::Knobs;
@@ -23,9 +23,8 @@ use serde::{Deserialize, Serialize};
 
 use super::rtl::contract;
 use crate::builtin::fail;
-use crate::registry::Registry;
 
-pub(super) fn add(reg: &mut Registry) {
+pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(ElaborateCmd));
 }
 

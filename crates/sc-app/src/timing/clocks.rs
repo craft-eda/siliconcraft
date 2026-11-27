@@ -1,7 +1,7 @@
 //! `timing.clock_latency` and `timing.clock_skew`: the latency of the clocks at their clock
 //! pins and the skew of each clock, read from `sc_timing::skew`.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_kernel::Ctx;
@@ -12,9 +12,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{KNOBS, scenario_of, timer};
-use crate::registry::Registry;
 
-pub(super) fn add(reg: &mut Registry) {
+pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(LatencyCmd));
     reg.add(Box::new(SkewCmd));
 }

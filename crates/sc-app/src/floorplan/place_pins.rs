@@ -24,7 +24,7 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use rayon::prelude::*;
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_core::geom::{Orient, Point, Rect};
@@ -38,9 +38,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::pins::{boundary_of, context, resolved, stored_geometry, top_ports};
-use crate::registry::Registry;
 
-pub(crate) fn add(reg: &mut Registry) {
+pub(crate) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(PlacePinsCmd));
 }
 

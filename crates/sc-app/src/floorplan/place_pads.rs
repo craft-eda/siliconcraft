@@ -6,7 +6,7 @@
 //! transaction: the signal pads move and are fixed, the supply pads are created, placed and
 //! fixed, with their supply pins connected to nothing.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_db::{MasterRef, PlaceStatus};
@@ -16,9 +16,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::pins::{PinRequireParam, context};
-use crate::registry::Registry;
 
-pub(crate) fn add(reg: &mut Registry) {
+pub(crate) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(PlacePadsCmd));
 }
 

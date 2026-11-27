@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::{Diagnostic, Severity};
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
@@ -14,12 +14,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::buildid::BuildId;
 use crate::codes;
-use crate::registry::Registry;
 
 /// Adds the built-in commands to `reg`.
-pub(crate) fn add_all(reg: &mut Registry, build: &BuildId) {
-    reg.add(Box::new(StatsCmd));
+pub(crate) fn add_infrastructure(reg: &mut dyn sc_api::command::Registry<Ctx>) {
     reg.add(Box::new(MigrateCmd));
+}
+
+/// The commands of this file that move to a command crate (`db.stats`, `design.uniquify`,
+/// `lib.build`).
+pub(crate) fn add_pending(reg: &mut dyn sc_api::command::Registry<Ctx>, build: &BuildId) {
+    reg.add(Box::new(StatsCmd));
     reg.add(Box::new(UniquifyCmd));
     reg.add(Box::new(LibBuildCmd {
         build: build.clone(),
@@ -441,6 +445,8 @@ mod tests {
 
     use super::*;
     use crate::BuildId;
+    use crate::registry::Registry;
+    use sc_api::command::Registry as _;
 
     fn ctx_with_insts() -> Ctx {
         let mut db = Db::new();

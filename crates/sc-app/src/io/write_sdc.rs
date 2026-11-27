@@ -4,7 +4,7 @@
 //! they were read. A design with several modes needs the mode named. The command is serial: its
 //! work is one pass over the commands, which are few against the design.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_kernel::Ctx;
@@ -12,9 +12,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::codes::{SDC_WRITE_MODE_UNKNOWN, SDC_WRITE_MODE_UNNAMED};
-use crate::registry::Registry;
 
-pub(super) fn add(reg: &mut Registry) {
+pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(WriteSdcCmd));
 }
 

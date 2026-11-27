@@ -1,7 +1,6 @@
 //! The commands that read and write design files, one module per format.
 
 use crate::BuildId;
-use crate::registry::Registry;
 
 mod bookshelf;
 mod cell_models;
@@ -46,7 +45,7 @@ pub(crate) fn replaced_note(
 }
 
 /// Adds the commands of every format to `reg`.
-pub(crate) fn add_all(reg: &mut Registry, build: &BuildId) {
+pub(crate) fn add_all(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>, build: &BuildId) {
     bookshelf::add(reg, build);
     cell_models::add(reg);
     def::add(reg);
