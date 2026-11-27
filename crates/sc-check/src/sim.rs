@@ -4,6 +4,7 @@
     reason = "literals and nodes read best as a, b, n, x, y"
 )]
 
+use std::cell::RefCell;
 use std::marker::PhantomData;
 use std::ops::Deref;
 use std::sync::Arc;
@@ -177,103 +178,92 @@ fn topo_ascending(ir: &BitIr, ix: &LocalIndex) -> Result<Option<Topo>, Diagnosti
     }))
 }
 
-/// [`topo_in`] by a walk from every node, for a module where a gate reads a higher number.
+/// [`topo_in`] by the walk of [`sc_bit::post_order`], for a module where a gate reads a higher
+/// number. The first fanin that is deleted or in another module is the error, unless the walk
+/// found a loop before it.
 fn topo_walk(ir: &BitIr, ix: &LocalIndex) -> Result<Topo, Diagnostic> {
-    let mut edges = vec![[SRC, 0]; ix.len()];
-    // 0 unseen, 1 on the stack, 2 done; by local number.
-    let mut state = vec![0u8; ix.len()];
-    let mut level = vec![0u32; ix.len()];
-    let mut order = Vec::with_capacity(ix.len().saturating_sub(1));
-    let mut ks = Vec::with_capacity(ix.len().saturating_sub(1));
-    let mut counts = vec![1u32];
-    for k in 1..ix.len() {
-        if state[k] != 0 {
-            continue;
+    let first: RefCell<Option<Diagnostic>> = RefCell::new(None);
+    let refuse = |d: Diagnostic| {
+        first.borrow_mut().get_or_insert(d);
+    };
+    let dep = |k: usize, slot: usize| -> Option<usize> {
+        let n = ix.node(k);
+        if !matches!(ir.node_kind(n), NodeKind::And | NodeKind::Xor) {
+            return None;
         }
-        // The node, its local number, the next fanin to look at, the level so far.
-        let mut stack = vec![(ix.node(k), k, 0usize, 0u32)];
-        state[k] = 1;
-        while let Some(&(n, kn, next, _)) = stack.last() {
-            let gate = matches!(ir.node_kind(n), NodeKind::And | NodeKind::Xor);
-            if gate && next < 2 {
-                let child = ir.fanins(n)[next].node();
-                if let Some(top) = stack.last_mut() {
-                    top.2 += 1;
-                    if child.raw() == 0 {
-                        top.3 = top.3.max(1);
-                    }
-                }
-                if child.raw() == 0 {
-                    continue;
-                }
-                if !ir.is_alive(child) {
-                    return Err(Diagnostic::new(
-                        CHK0105,
-                        format!("{n} uses the deleted node {child}"),
-                    ));
-                }
-                let Some(kc) = ix.get(child) else {
-                    return Err(Diagnostic::new(
-                        CHK0106,
-                        format!("{n} uses {child}, which is in another module"),
-                    ));
+        let child = ir.fanins(n)[slot].node();
+        if child.raw() == 0 {
+            return None;
+        }
+        if !ir.is_alive(child) {
+            refuse(Diagnostic::new(
+                CHK0105,
+                format!("{n} uses the deleted node {child}"),
+            ));
+            return None;
+        }
+        let kc = ix.get(child);
+        if kc.is_none() {
+            refuse(Diagnostic::new(
+                CHK0106,
+                format!("{n} uses {child}, which is in another module"),
+            ));
+        }
+        kc
+    };
+    let walked = sc_bit::post_order(ix.len(), |k| k >= 1, dep);
+    if let Some(d) = first.take() {
+        return Err(d);
+    }
+    let ks = walked.map_err(|l| {
+        Diagnostic::new(
+            CHK0102,
+            format!("{} is on a combinational loop", ix.node(l.node)),
+        )
+    })?;
+    let mut edges = vec![[SRC, 0]; ix.len()];
+    let mut level = vec![0u32; ix.len()];
+    let mut counts = vec![1u32];
+    let mut order = Vec::with_capacity(ks.len());
+    for &kn in &ks {
+        let n = ix.node(kn);
+        order.push(n);
+        let kind = ir.node_kind(n);
+        edges[kn] = match kind {
+            NodeKind::And | NodeKind::Xor => {
+                let edge = |l: Lit| {
+                    ix.get(l.node()).map_or(0, |k| {
+                        (u32::try_from(k).unwrap_or(0) << 1) | u32::from(l.is_compl())
+                    })
                 };
-                match state[kc] {
-                    0 => {
-                        state[kc] = 1;
-                        stack.push((child, kc, 0, 0));
-                    }
-                    1 => {
-                        return Err(Diagnostic::new(
-                            CHK0102,
-                            format!("{child} is on a combinational loop"),
-                        ));
-                    }
-                    _ => {
-                        if let Some(top) = stack.last_mut() {
-                            top.3 = top.3.max(level[kc] + 1);
-                        }
-                    }
-                }
-            } else {
-                state[kn] = 2;
-                edges[kn] = match ir.node_kind(n) {
-                    kind @ (NodeKind::And | NodeKind::Xor) => {
-                        let edge = |l: Lit| {
-                            ix.get(l.node()).map_or(0, |k| {
-                                (u32::try_from(k).unwrap_or(0) << 1) | u32::from(l.is_compl())
-                            })
-                        };
-                        let [x, y] = ir.fanins(n);
-                        [
-                            edge(x),
-                            edge(y) | if kind == NodeKind::Xor { XOR_BIT } else { 0 },
-                        ]
-                    }
-                    NodeKind::Const0 => [CONST, 0],
-                    _ => [SRC, 0],
-                };
-                let l = stack.last().map_or(0, |f| f.3);
-                level[kn] = l;
-                order.push(n);
-                ks.push(u32::try_from(kn).unwrap_or(u32::MAX));
-                if ir.node_kind(n) != NodeKind::Const0 {
-                    let l = l as usize;
-                    if l >= counts.len() {
-                        counts.resize(l + 1, 0);
-                    }
-                    counts[l] += 1;
-                }
-                stack.pop();
-                if let Some(parent) = stack.last_mut() {
-                    parent.3 = parent.3.max(l + 1);
-                }
+                let [x, y] = ir.fanins(n);
+                level[kn] = [x, y]
+                    .iter()
+                    .map(|l| ix.get(l.node()).map_or(1, |kc| level[kc] + 1))
+                    .max()
+                    .unwrap_or(0);
+                [
+                    edge(x),
+                    edge(y) | if kind == NodeKind::Xor { XOR_BIT } else { 0 },
+                ]
             }
+            NodeKind::Const0 => [CONST, 0],
+            _ => [SRC, 0],
+        };
+        if kind != NodeKind::Const0 {
+            let l = level[kn] as usize;
+            if l >= counts.len() {
+                counts.resize(l + 1, 0);
+            }
+            counts[l] += 1;
         }
     }
     Ok(Topo {
         order,
-        ks,
+        ks: ks
+            .iter()
+            .map(|&k| u32::try_from(k).unwrap_or(u32::MAX))
+            .collect(),
         edges,
         level,
         counts,

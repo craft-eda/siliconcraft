@@ -232,47 +232,28 @@ impl Model {
     )]
     fn topo_once(&mut self) -> Option<Option<usize>> {
         let n = self.kind.len();
-        let mut state = vec![0u8; n];
-        let mut order = Vec::new();
+        let walked = sc_bit::post_order(n, |k| self.is_item(k), |g, i| Some(self.item_reads(g)[i]));
+        let order = match walked {
+            Ok(order) => order,
+            Err(l) => {
+                // The loop is the path from the node where it closes.
+                let flop = l
+                    .path
+                    .iter()
+                    .find(|&&k| self.kind[k] == Kind::Reg)
+                    .map(|&k| self.reg_of[k] as usize)?;
+                return Some(Some(flop));
+            }
+        };
         self.pos.fill(u32::MAX);
-        let mut stack: Vec<(usize, u8)> = Vec::new();
-        for root in 0..n {
-            if !self.is_item(root) || state[root] != 0 {
-                continue;
-            }
-            state[root] = 1;
-            stack.push((root, 0));
-            while let Some(&mut (g, ref mut i)) = stack.last_mut() {
-                if *i < 2 {
-                    let c = self.item_reads(g)[usize::from(*i)];
-                    *i += 1;
-                    if self.is_item(c) {
-                        match state[c] {
-                            0 => {
-                                state[c] = 1;
-                                stack.push((c, 0));
-                            }
-                            1 => {
-                                // The loop is the stack from `c` up.
-                                let at = stack.iter().position(|&(k, _)| k == c)?;
-                                let flop = stack[at..]
-                                    .iter()
-                                    .find(|&&(k, _)| self.kind[k] == Kind::Reg)
-                                    .map(|&(k, _)| self.reg_of[k] as usize)?;
-                                return Some(Some(flop));
-                            }
-                            _ => {}
-                        }
-                    }
-                } else {
-                    state[g] = 2;
-                    self.pos[g] = u32::try_from(order.len()).ok()?;
-                    order.push(u32::try_from(g).ok()?);
-                    stack.pop();
-                }
-            }
+        for (at, &g) in order.iter().enumerate() {
+            self.pos[g] = u32::try_from(at).ok()?;
         }
-        self.order = order;
+        self.order = order
+            .into_iter()
+            .map(u32::try_from)
+            .collect::<Result<_, _>>()
+            .ok()?;
         Some(None)
     }
 

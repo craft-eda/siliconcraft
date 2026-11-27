@@ -7,3 +7,4 @@
 mod digest;
 mod flat;
 mod merge;
+mod order;

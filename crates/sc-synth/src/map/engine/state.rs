@@ -2287,39 +2287,15 @@ impl<O: Objective> State<'_, O> {
 /// The logic nodes of the module with fanins first (node IDs): a depth-first post-order from the
 /// lowest node ID, so the order is fixed by the IR.
 pub(in crate::map) fn topological(ir: &BitIr, cuts: &Cuts) -> Vec<u32> {
-    let logic = |n: NodeId| !cuts.mappable(n).is_empty();
-    let at = |n: NodeId| cuts.index(n).expect("a node the cuts know");
-    let mut state = vec![0u8; cuts.known().len()];
-    let mut order = Vec::new();
-    for root in cuts.nodes() {
-        if !logic(root) || state[at(root)] != 0 {
-            continue;
-        }
-        // A node is marked when it is entered, not when it is pushed: a fanin that another
-        // fanin of the same node reads must come out first, so the fanins are taken one at a
-        // time (`next` is the fanin to look at) and a node is emitted after all of them.
-        let mut stack = vec![(root, 0usize)];
-        state[at(root)] = 1;
-        while let Some(&mut (n, ref mut next)) = stack.last_mut() {
-            let fanins = ir.fanins(n);
-            let mut entered = None;
-            while *next < fanins.len() {
-                let c = fanins[*next].node();
-                *next += 1;
-                if logic(c) && state[at(c)] == 0 {
-                    entered = Some(c);
-                    break;
-                }
-            }
-            if let Some(c) = entered {
-                state[at(c)] = 1;
-                stack.push((c, 0));
-            } else {
-                stack.pop();
-                state[at(n)] = 2;
-                order.push(n.raw());
-            }
-        }
-    }
-    order
+    let ids = cuts.known();
+    let node = |i: usize| NodeId::new(ids[i]);
+    let logic = |i: usize| !cuts.mappable(node(i)).is_empty();
+    let dep = |i: usize, k: usize| cuts.index(ir.fanins(node(i))[k].node());
+    // The IR has no loop; a loop gives no order, and the cover then finds no implementation
+    // for the nodes on it.
+    sc_bit::post_order(ids.len(), logic, dep)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|i| ids[i])
+        .collect()
 }

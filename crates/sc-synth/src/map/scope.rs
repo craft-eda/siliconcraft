@@ -426,7 +426,8 @@ pub fn cover_region(
 /// The nodes of a region with the nodes they read first. A node reads a node of the region
 /// directly or through a leaf that is a wire to a region root (`alias`, by node). Nodes come in
 /// ascending ID order wherever that is already a valid order, so the order of a region whose
-/// IDs are topological does not change. Iterative, with a table the size of the region.
+/// IDs are topological does not change. The order is `sc_bit::post_order`, with a table the
+/// size of the region.
 ///
 /// # Errors
 /// A message when the nodes read each other in a loop.
@@ -444,42 +445,14 @@ fn topological_nodes(
                 .and_then(|r| nodes.binary_search(&r.node()).ok()),
         }
     };
-    // 0 not seen, 1 on the stack, 2 done.
-    let mut state = vec![0u8; nodes.len()];
-    let mut out = Vec::with_capacity(nodes.len());
-    let mut stack: Vec<(usize, usize)> = Vec::new();
-    for start in 0..nodes.len() {
-        if state[start] != 0 {
-            continue;
-        }
-        state[start] = 1;
-        stack.push((start, 0));
-        while let Some(&(i, k)) = stack.last() {
-            if k == 2 {
-                state[i] = 2;
-                out.push(nodes[i]);
-                stack.pop();
-                continue;
-            }
-            if let Some(top) = stack.last_mut() {
-                top.1 += 1;
-            }
-            match dep(i, k) {
-                Some(j) if state[j] == 1 => {
-                    return Err(format!(
-                        "node {} of the region reads itself through the region",
-                        nodes[j].raw()
-                    ));
-                }
-                Some(j) if state[j] == 0 => {
-                    state[j] = 1;
-                    stack.push((j, 0));
-                }
-                _ => {}
-            }
-        }
-    }
-    Ok(out)
+    sc_bit::post_order(nodes.len(), |_| true, dep)
+        .map(|order| order.into_iter().map(|i| nodes[i]).collect())
+        .map_err(|l| {
+            format!(
+                "node {} of the region reads itself through the region",
+                nodes[l.node].raw()
+            )
+        })
 }
 
 /// The scratch literal of module literal `l`: through the node map, or through the root a
