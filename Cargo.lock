@@ -5693,6 +5693,7 @@ dependencies = [
  "sc-pass",
  "sc-sat",
  "sc-sim",
+ "sc-synth",
  "sc-testdata",
  "sc-text",
  "sc-verilog",

@@ -743,6 +743,10 @@ pub(crate) fn fail_on(lines: &[String], what: &str) -> Result<()> {
     bail!("{what}:\n  {}", lines.join("\n  "))
 }
 
+/// The thread count of the stored base (`bench/corpus/identity-base.json` holds the points at 1
+/// and at this count), the default of `--threads`, so a run on any box compares against it.
+pub(crate) const BASE_THREADS: u32 = 8;
+
 /// The arguments of the command.
 pub(crate) struct Args {
     pub threads: u32,

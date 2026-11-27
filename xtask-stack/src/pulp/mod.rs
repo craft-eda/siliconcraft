@@ -434,7 +434,7 @@ pub enum Action {
     /// two thread counts); `--out` stores them; `--cost-out` stores the CPU time and the peak
     /// resident set of each run. Needs `nix develop .#ref`. Not part of CI.
     Identity {
-        /// The thread count to compare with 1. Default: the physical cores of the host.
+        /// The thread count to compare with 1. Default: 8, the count of the stored base.
         #[arg(long, value_name = "N")]
         threads: Option<u32>,
         /// A point (`design.variant`) of the list; repeatable. Default: `ibex.minimal` only.
@@ -831,7 +831,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
         } => identity::run(
             root,
             &identity::Args {
-                threads: threads.unwrap_or_else(elaborate::physical_cores),
+                threads: threads.unwrap_or(identity::BASE_THREADS),
                 variants: variants.clone(),
                 full: *full,
                 out: out.clone(),
