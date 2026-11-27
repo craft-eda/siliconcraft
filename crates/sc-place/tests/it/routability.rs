@@ -193,7 +193,7 @@ fn the_added_area_is_rationed_by_one_factor() {
 }
 
 #[test]
-fn rc_is_the_mean_of_the_top_half_percent_and_one_percent() {
+fn rc_is_the_mean_of_the_four_ace_shares() {
     let m = synth(200);
     // 200 tiles with free tracks: the 0.5 percent is 1 tile, the 1 percent is 2 tiles.
     let g = TileGrid::new(
@@ -214,8 +214,12 @@ fn rc_is_the_mean_of_the_top_half_percent_and_one_percent() {
     // A tile with no free track never counts, whatever its value.
     util[0] = 100.0;
     let _ = &m;
-    // 199 ranked tiles: 0.5 percent is 1 tile (3.0), 1 percent is 2 tiles (mean 2.5).
-    assert_eq!(congestion(&util, &map), f64::midpoint(3.0, 2.5));
+    // 199 ranked tiles: 0.5 percent is 1 tile (3.0), 1 percent is 2 tiles (mean 2.5), 2 percent
+    // is 4 tiles (3, 2 and two of 0.5: mean 1.5) and 5 percent is 10 tiles (3, 2 and eight of
+    // 0.5: mean 0.9). RC is the mean of the four (`RePlAce` Eq. 14 with every weight 1).
+    let want = (3.0 + 2.5 + 1.5 + 0.9) / 4.0;
+    let got = congestion(&util, &map);
+    assert!((got - want).abs() < 1e-12, "RC {got}, want {want}");
 }
 
 #[test]

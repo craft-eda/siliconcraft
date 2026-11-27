@@ -15,9 +15,10 @@
 //!    (`Resume` of the solver). The run goes on to the check overflow (0.3).
 //! 2. A pass measures the utilisation of every scored tile, a tile with a movable cell centre
 //!    and a blockage below 0.8: RUDY demand over the free track length of all routing layers,
-//!    times `rudy_scale` ([`utilisation`]). RC is the mean of ACE(0.5) and
-//!    ACE(1), the mean utilisation of the 0.5 and of the 1 percent most utilised tiles
-//!    ([`congestion`]; ACE is GLARE, DAC 2012). Below `target_rc` the passes end and the run goes
+//!    times `rudy_scale` ([`utilisation`]). RC is the mean of ACE(0.5), ACE(1), ACE(2) and
+//!    ACE(5), the mean utilisation of the 0.5, 1, 2 and 5 percent most utilised tiles
+//!    ([`congestion`]; ACE is GLARE, DAC 2012, the mean of the four is Eq. 14 of `RePlAce` with
+//!    every weight 1). Below `target_rc` the passes end and the run goes
 //!    on from the check as it is.
 //! 3. A pass that gains (more than `stall_gain` of the lowest RC so far) records the sizes, the
 //!    fillers and the target density in force: they are the placement just measured.
@@ -246,9 +247,9 @@ pub fn utilisation(
     Ok(util)
 }
 
-/// The congestion measure RC: the mean of ACE(0.5) and ACE(1), the mean utilisation of the 0.5
-/// and of the 1 percent most utilised tiles with a free track (the weights 1, 1, 0, 0 of the
-/// open implementation of `RePlAce`; the shares are those of GLARE, DAC 2012), over the scored
+/// The congestion measure RC: the mean of ACE(0.5), ACE(1), ACE(2) and ACE(5), the mean
+/// utilisation of the 0.5, 1, 2 and 5 percent most utilised tiles with a free track (the shares
+/// of GLARE, DAC 2012, with the weights 1 of `RePlAce` Eq. 14), over the scored
 /// tiles ([`NOT_SCORED`] ones are left out). 0 without scored tiles.
 #[must_use]
 pub fn congestion(util: &[f64], res: &ResourceModel) -> f64 {

@@ -265,11 +265,11 @@ pub fn ace_of(util: &[f64], has_capacity: &(dyn Fn(usize) -> bool + Sync)) -> [T
     top_shares(&ranked[..live])
 }
 
-/// RC, the congestion measure of `RePlAce` (Eq. 14 and 15): the mean of the first two shares
-/// of ACE, ACE(0.5) and ACE(1), the weights 1, 1, 0, 0 of its open implementation.
+/// RC, the congestion measure of `RePlAce` (Eq. 14 and 15): the mean of the four shares of
+/// ACE, ACE(0.5), ACE(1), ACE(2) and ACE(5), the weights 1 of Eq. 14.
 #[must_use]
 pub fn rc_of(top: &[TopShare; 4]) -> f64 {
-    f64::midpoint(top[0].mean, top[1].mean)
+    top.iter().map(|t| t.mean).sum::<f64>() / 4.0
 }
 
 /// ACE of the summed use of `d` over `res`, over the tiles `scored` holds. `scale` multiplies
