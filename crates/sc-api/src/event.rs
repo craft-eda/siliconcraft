@@ -38,6 +38,10 @@ pub enum EventBody {
     StepBegin {
         /// The command the step runs.
         command: String,
+        /// The canonical pipeline of the step, only when it differs from the default
+        /// pipeline of the command.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pipeline: Option<String>,
     },
     /// A diagnostic raised inside a step.
     Diagnostic {
@@ -453,6 +457,7 @@ mod tests {
             step: "a".into(),
             body: EventBody::StepBegin {
                 command: "place.run".into(),
+                pipeline: None,
             },
         };
         let s = serde_json::to_string(&e).unwrap();

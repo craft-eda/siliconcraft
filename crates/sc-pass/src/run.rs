@@ -9,7 +9,8 @@
 //!    subject and the command commits once;
 //! 3. runs the [`Pass`];
 //! 4. verifies the result, and refuses a bad one with `bad_result`. The whole subject is
-//!    verified;
+//!    verified, unless [`Subject::touched`] names no unit: the result then holds the rows of
+//!    the input, which passed, so the verifier is not run (a debug build runs it and asserts);
 //! 5. checks the result against the input through a [`Check`], on the pattern count of the
 //!    self-check knobs of the subject, unless the self-check is off (`unchecked` note) or the
 //!    pass is [`CheckKind::Exempt`];
@@ -63,6 +64,14 @@ pub trait Subject: Clone {
     /// much, and the whole subject is charged, not the part a pass touched.
     fn work(&self) -> u64;
 
+    /// The units of the subject that differ from `since`, an older clone of it, sorted, or
+    /// `None` when they are not known (then the whole subject counts as touched). A unit is
+    /// a chunk of rows of the IR (`sc_db::unit`), by construction of the copy-on-write storage:
+    /// a unit that is not listed holds the same rows in both values. Everything the verifier
+    /// reads must be covered: a subject that holds more than the IR (region tables, library
+    /// sets, options) returns `None` when one of them differs.
+    fn touched(&self, since: &Self) -> Option<Vec<u32>>;
+
     /// The codes of the runner for this IR.
     fn codes() -> SubjectCodes;
 
@@ -75,14 +84,19 @@ pub trait Subject: Clone {
 
 /// A pass on a subject.
 pub trait Pass<S: Subject> {
+    /// What the pass hands to the check of its own result: the facts it proved and applied, the
+    /// edits it made. It is returned by one run and read by the check of that run only, so a
+    /// record of an earlier run cannot be read. `()` for a pass whose check needs nothing.
+    type Evidence;
+
     /// The static description of the pass.
     fn meta(&self) -> PassMeta;
 
-    /// Edits `subject` in place.
+    /// Edits `subject` in place and returns the evidence of the check.
     ///
     /// # Errors
     /// Any diagnostic that makes the pass fail. The runner restores the subject.
-    fn run(&mut self, subject: &mut S, env: &mut Env) -> Result<(), Diagnostic>;
+    fn run(&mut self, subject: &mut S, env: &mut Env) -> Result<Self::Evidence, Diagnostic>;
 }
 
 /// One value that does not refine.
@@ -102,7 +116,11 @@ pub struct Mismatch {
 
 /// The check of the result of a pass: whether the result refines the input.
 pub trait Check<S> {
-    /// Compares `after` with `before` on `patterns` patterns drawn from `env`.
+    /// The evidence of the pass that this check reads; the runner takes it from the same run.
+    type Evidence;
+
+    /// Compares `after` with `before` on `patterns` patterns drawn from `env`, given the
+    /// `evidence` of the run that made `after`.
     ///
     /// Returns the values that do not refine (empty when `after` refines `before`), in a
     /// fixed order. An output that stays open within the budget is a note or warning the check
@@ -115,6 +133,7 @@ pub trait Check<S> {
         &self,
         before: &S,
         after: &S,
+        evidence: &Self::Evidence,
         env: &Env,
         patterns: u32,
     ) -> Result<Vec<Mismatch>, Diagnostic>;
@@ -129,6 +148,8 @@ pub struct PassReport {
     pub patterns: u32,
     /// The work units charged to the job.
     pub work: u64,
+    /// The number of units the pass changed ([`Subject::touched`]), `None` when not known.
+    pub touched: Option<usize>,
 }
 
 /// The most mismatches a failed check reports.
@@ -151,7 +172,7 @@ pub fn run_pass<S, P, C>(
 where
     S: Subject,
     P: Pass<S>,
-    C: Check<S>,
+    C: Check<S, Evidence = P::Evidence>,
 {
     let meta = pass.meta();
     let codes = S::codes();
@@ -196,11 +217,21 @@ fn run_checked<S, P, C>(
 where
     S: Subject,
     P: Pass<S>,
-    C: Check<S>,
+    C: Check<S, Evidence = P::Evidence>,
 {
     let name = meta.name;
-    pass.run(subject, env)?;
-    let output_errors = errors(&subject.verify());
+    let evidence = pass.run(subject, env)?;
+    let touched = subject.touched(before);
+    let output_errors = if matches!(&touched, Some(units) if units.is_empty()) {
+        // The rows are those of the verified input.
+        debug_assert!(
+            errors(&subject.verify()).is_empty(),
+            "pass {name} touched no unit"
+        );
+        Vec::new()
+    } else {
+        errors(&subject.verify())
+    };
     if !output_errors.is_empty() {
         return Err(refuse(
             env,
@@ -221,7 +252,7 @@ where
         let check_cost = cost.saturating_mul(u64::from(patterns));
         env.job.charge(check_cost)?;
         work = work.saturating_add(check_cost);
-        let mut found = check.check(before, subject, env, patterns)?;
+        let mut found = check.check(before, subject, &evidence, env, patterns)?;
         if !found.is_empty() {
             found.truncate(MAX_REPORTED);
             let mut diags = found
@@ -254,6 +285,7 @@ where
         pass: name,
         patterns,
         work,
+        touched: touched.map(|u| u.len()),
     })
 }
 

@@ -735,12 +735,256 @@ fn command_page(reg: &Registry, id: &str) -> Option<Page> {
         title: "Examples",
         blocks,
     });
+    if let Some(host) = crate::pipeline::hosted(id) {
+        let mut blocks = vec![Block::Para(format!(
+            "The command runs the passes below in this order, written `{}`. A step names its own list in the `pipeline` key, with options for the passes; `sc help pass <name>` shows a pass.",
+            crate::pipeline::default_text(id).unwrap_or_default()
+        ))];
+        blocks.push(Block::Items(
+            host.passes
+                .iter()
+                .map(|m| Item {
+                    label: m.name.to_owned(),
+                    lines: vec![m.summary.to_owned()],
+                })
+                .collect(),
+        ));
+        let at = sections
+            .iter()
+            .position(|x| x.title == "Examples")
+            .unwrap_or(sections.len());
+        sections.insert(
+            at,
+            Section {
+                title: "Pipeline",
+                blocks,
+            },
+        );
+    }
     if !meta.see_also.is_empty() {
         sections.push(Section {
             title: "See also",
             blocks: vec![Block::Commands(
                 meta.see_also.iter().map(|s| (*s).to_owned()).collect(),
             )],
+        });
+    }
+    Some(Page { sections })
+}
+
+fn fact_names(facts: &[sc_api::fact::Fact]) -> String {
+    if facts.is_empty() {
+        "none".to_owned()
+    } else {
+        facts
+            .iter()
+            .map(|f| f.name())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+fn check_text(c: sc_pass::CheckKind) -> String {
+    use sc_pass::{CheckKind, InPassRule, OutputBy};
+    match c {
+        CheckKind::Output {
+            by: OutputBy::Simulate { patterns },
+        } => format!(
+            "output check by simulation on the patterns of `{patterns}`: a difference rejects the result"
+        ),
+        CheckKind::Output {
+            by: OutputBy::Prove { conflicts },
+        } => format!(
+            "output check by a proof within `{conflicts}` conflicts: a difference rejects the result, an open output is a warning"
+        ),
+        CheckKind::Claims { in_pass, conflicts } => format!(
+            "claim proof within `{conflicts}` conflicts: the pass {}, and the check fails on an open or refuted claim",
+            match in_pass {
+                InPassRule::DropUndecided =>
+                    "drops a claim it cannot decide, with what rests on it",
+                InPassRule::FailUndecided => "fails on a claim it cannot decide",
+            }
+        ),
+        CheckKind::Exempt { reason } => format!("no check: {reason}"),
+    }
+}
+
+/// The page of pass `name`.
+#[allow(clippy::too_many_lines, reason = "one block per section of the page")]
+fn pass_page(reg: &Registry, name: &str) -> Option<Page> {
+    use sc_pass::Units;
+    let meta = crate::passes::PIPELINES
+        .iter()
+        .flat_map(|p| p.passes.iter())
+        .find(|m| m.name == name)?;
+    let hosts: Vec<&str> = crate::passes::PIPELINES
+        .iter()
+        .filter(|p| p.passes.iter().any(|m| m.name == name))
+        .map(|p| p.command)
+        .collect();
+    let mut sections = vec![
+        Section {
+            title: "Name",
+            blocks: vec![Block::Para(format!("{name} - {}", meta.summary))],
+        },
+        Section {
+            title: "Synopsis",
+            blocks: vec![Block::Code(format!(
+                "pipeline = \"{}({name})\"",
+                meta.ir.anchor()
+            ))],
+        },
+    ];
+    let mut props = vec![
+        Item {
+            label: "IR".to_owned(),
+            lines: vec![meta.ir.anchor().to_owned()],
+        },
+        Item {
+            label: "units".to_owned(),
+            lines: vec![match meta.units {
+                Units::Whole => "the whole subject: the pass cannot run in a nest".to_owned(),
+                Units::PerUnit => "per unit: the pass can run in a nest".to_owned(),
+            }],
+        },
+        Item {
+            label: "check".to_owned(),
+            lines: vec![check_text(meta.check)],
+        },
+        Item {
+            label: "hostable".to_owned(),
+            lines: vec![
+                if meta.hostable {
+                    "yes: a generic `pass.<ir>` command may run it"
+                } else {
+                    "no: only the commands below run it"
+                }
+                .to_owned(),
+            ],
+        },
+    ];
+    if let Some(g) = meta.gate {
+        props.push(Item {
+            label: "enabled by".to_owned(),
+            lines: vec![format!(
+                "knob `{g}`: a pipeline names the pass if and only if the knob is on"
+            )],
+        });
+    }
+    if !meta.after.is_empty() {
+        props.push(Item {
+            label: "after".to_owned(),
+            lines: vec![format!(
+                "it consumes the result of {}; when a pipeline names them, they come first",
+                meta.after.join(", ")
+            )],
+        });
+    }
+    sections.push(Section {
+        title: "Properties",
+        blocks: vec![Block::Items(props)],
+    });
+    let options: Vec<Item> = meta
+        .options
+        .iter()
+        .map(|(o, k)| Item {
+            label: (*o).to_owned(),
+            lines: vec![format!(
+                "sets knob `{k}`{}",
+                reg.knob(k).map_or(String::new(), |d| format!(
+                    ": {} Default: {}.",
+                    d.doc.trim(),
+                    knob_value_text(&d.default)
+                ))
+            )],
+        })
+        .collect();
+    sections.push(Section {
+        title: "Options",
+        blocks: if options.is_empty() {
+            vec![Block::Para("The pass has no options.".to_owned())]
+        } else {
+            vec![
+                Block::Para(
+                    "An option is written in braces after the pass, as in `name{option=value}`. It sets the knob for this pass only, and it wins over the step and flow values. A `--set` of the same knob is an error."
+                        .to_owned(),
+                ),
+                Block::Items(options),
+            ]
+        },
+    });
+    sections.push(Section {
+        title: "Facts",
+        blocks: vec![Block::Items(vec![
+            Item {
+                label: "requires".to_owned(),
+                lines: vec![fact_names(meta.facts.requires)],
+            },
+            Item {
+                label: "provides".to_owned(),
+                lines: vec![fact_names(meta.facts.provides)],
+            },
+            Item {
+                label: "invalidates".to_owned(),
+                lines: vec![fact_names(meta.facts.invalidates)],
+            },
+        ])],
+    });
+    if !meta.codes.is_empty() {
+        sections.push(Section {
+            title: "Diagnostics",
+            blocks: vec![
+                Block::Para("`sc explain CODE` gives the details of a code.".to_owned()),
+                Block::Items(
+                    meta.codes
+                        .iter()
+                        .map(|c| Item {
+                            label: (*c).to_owned(),
+                            lines: vec![
+                                reg.code(c)
+                                    .map_or_else(String::new, |i| i.summary.to_owned()),
+                            ],
+                        })
+                        .collect(),
+                ),
+            ],
+        });
+    }
+    sections.push(Section {
+        title: "Run by",
+        blocks: vec![Block::Commands(
+            hosts.iter().map(|h| (*h).to_owned()).collect(),
+        )],
+    });
+    let mut blocks = Vec::new();
+    for h in &hosts {
+        let Some(cmd) = reg.command(h) else { continue };
+        for (n, e) in cmd.meta().examples.iter().enumerate() {
+            let ExampleKind::Flow(toml) = e.kind else {
+                continue;
+            };
+            if !toml.contains("pipeline") || !toml.contains(name) {
+                continue;
+            }
+            blocks.push(Block::Para(format!("{}.", e.title.trim_end_matches('.'))));
+            blocks.push(Block::Code(format!(
+                "# flow.toml\n{}\n\nsc run flow.toml --print-output",
+                toml.trim()
+            )));
+            if let Some(out) = recorded().get(&example_key(h, n)) {
+                if out.trim().is_empty() {
+                    blocks.push(Block::Para("It prints nothing.".to_owned()));
+                } else {
+                    blocks.push(Block::Para("Output:".to_owned()));
+                    blocks.push(Block::Code(out.trim_end().to_owned()));
+                }
+            }
+        }
+    }
+    if !blocks.is_empty() {
+        sections.push(Section {
+            title: "Examples",
+            blocks,
         });
     }
     Some(Page { sections })
@@ -809,6 +1053,55 @@ fn knob_page(reg: &Registry, name: &str) -> Option<Page> {
 #[must_use]
 pub fn command(reg: &Registry, id: &str, fmt: Format) -> Option<String> {
     command_page(reg, id).map(|p| render(&p, fmt))
+}
+
+/// The help of pass `name`, or `None` if there is no such pass.
+#[must_use]
+pub fn pass(reg: &Registry, name: &str, fmt: Format) -> Option<String> {
+    pass_page(reg, name).map(|p| render(&p, fmt))
+}
+
+/// The ids of every pass that a command runs, in the order of the commands.
+#[must_use]
+pub fn pass_names() -> Vec<&'static str> {
+    crate::passes::PIPELINES
+        .iter()
+        .flat_map(|p| p.passes.iter().map(|m| m.name))
+        .collect()
+}
+
+/// The list of passes with their summaries and the command that runs each.
+#[must_use]
+pub fn pass_list(fmt: Format) -> String {
+    let rows: Vec<(&str, &str, &str)> = crate::passes::PIPELINES
+        .iter()
+        .flat_map(|p| p.passes.iter().map(|m| (m.name, m.summary, p.command)))
+        .collect();
+    match fmt {
+        Format::Text { width, .. } => {
+            let width = width.max(40);
+            let pad = rows.iter().map(|r| r.0.len()).max().unwrap_or(0) + 2;
+            let mut out = String::new();
+            for (n, summary, command) in rows {
+                let gap = " ".repeat(pad - n.len());
+                let first = format!("  {n}{gap}");
+                out.push_str(&wrap(
+                    &format!("{summary} ({command})"),
+                    width,
+                    2 + pad,
+                    Some(&first),
+                ));
+            }
+            out
+        }
+        Format::Markdown { link } => {
+            let mut out = String::new();
+            for (n, summary, command) in rows {
+                let _ = writeln!(out, "- `{n}`: {summary} ([`{command}`]({}))", link(command));
+            }
+            out
+        }
+    }
 }
 
 /// The help of knob `name`, or `None` if there is no such knob.

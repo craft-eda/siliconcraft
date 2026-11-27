@@ -250,8 +250,8 @@ fn run_wave(
 /// grown from them and cut by cost, each covered (in parallel, in waves) and spliced into `t`
 /// (serially, in region order), each checked by simulation before the transaction commits.
 /// `snap` is the design the round reads (the state of `prov` and `st`); `t` is a transaction
-/// on it. When the round spliced something, `st` is patched (an undone round calls
-/// [`EngineState::pop_commit`]).
+/// on it. When the round spliced something, `st` is patched (a mark that is taken back, with the
+/// hooks of `st`, undoes it).
 ///
 /// The provider is read serially for the times of each region; the covers and the region checks
 /// run in parallel (`sc_kernel::try_map`, results in region order); the splices run serially in

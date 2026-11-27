@@ -90,6 +90,31 @@ impl Subject for BitSubject {
         u64::from(self.ir.node_count()).max(1)
     }
 
+    /// The chunks of the Bit IR that differ ([`BitIr::changed_units`]). The verifier also reads
+    /// the region table, the library set, the tops and the kept modules: when one of them
+    /// differs the units are not known.
+    fn touched(&self, since: &Self) -> Option<Vec<u32>> {
+        let same_libs = match (&self.libs, &since.libs) {
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same_libs
+            || self.tops != since.tops
+            || self.kept != since.kept
+            || self.regions.changed_since(&since.regions)
+        {
+            return None;
+        }
+        let units = self.ir.changed_units(&since.ir);
+        // The full diff of the plan: no unit means the same rows.
+        debug_assert!(
+            !units.is_empty() || self.ir.content_eq(&since.ir),
+            "a column is missing from changed_units"
+        );
+        Some(units)
+    }
+
     fn codes() -> SubjectCodes {
         crate::passes::runner_codes()
     }
@@ -169,6 +194,8 @@ impl RemoveUnread {
 }
 
 impl Pass<BitSubject> for RemoveUnread {
+    type Evidence = ();
+
     fn meta(&self) -> PassMeta {
         Self::META
     }
@@ -281,10 +308,13 @@ fn blank_dead(
 pub struct BitRefinement;
 
 impl Check<BitSubject> for BitRefinement {
+    type Evidence = ();
+
     fn check(
         &self,
         before: &BitSubject,
         after: &BitSubject,
+        (): &(),
         env: &Env,
         _patterns: u32,
     ) -> Result<Vec<Mismatch>, Diagnostic> {
@@ -342,5 +372,56 @@ impl Check<BitSubject> for BitRefinement {
             ));
         }
         Ok(Vec::new())
+    }
+}
+
+#[cfg(test)]
+mod touched_tests {
+    use std::sync::Arc;
+
+    use sc_core::id::NameId;
+    use sc_pass::Subject;
+
+    use super::*;
+
+    fn subject() -> BitSubject {
+        BitSubject {
+            ir: BitIr::new(),
+            regions: DpRegionTable::default(),
+            libs: None,
+            tops: Vec::new(),
+            kept: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_clone_touched_nothing_and_an_edit_names_its_units() {
+        let mut s = subject();
+        let since = s.clone();
+        assert_eq!(s.touched(&since), Some(vec![]));
+        let m = s.ir.add_module("top");
+        s.ir.add_input(m, "a", 0).unwrap();
+        let units = s.touched(&since).unwrap();
+        assert!(units.len() > 1, "{units:?}");
+    }
+
+    #[test]
+    fn what_the_verifier_reads_besides_the_ir_makes_the_units_unknown() {
+        let since = subject();
+        let mut s = since.clone();
+        s.tops.push(BModuleId::new(0));
+        assert_eq!(s.touched(&since), None, "tops");
+        let mut s = since.clone();
+        s.kept.push(BModuleId::new(0));
+        assert_eq!(s.touched(&since), None, "kept");
+        let mut s = since.clone();
+        s.regions.name.push(NameId::new(0));
+        assert_eq!(s.touched(&since), None, "regions");
+        let mut s = since.clone();
+        s.libs = Some(Arc::new(sc_db::LibSet {
+            corner: "c".to_owned(),
+            libs: vec![],
+        }));
+        assert_eq!(s.touched(&since), None, "libs");
     }
 }

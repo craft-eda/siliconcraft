@@ -1716,6 +1716,7 @@ mod tests {
         app.handle(
             UiMsg::Record(ev(sc_api::event::EventBody::StepBegin {
                 command: "t.cmd".into(),
+                pipeline: None,
             })),
             0,
         );
@@ -1816,6 +1817,7 @@ mod tests {
         for m in [
             ev(sc_api::event::EventBody::StepBegin {
                 command: "t.cmd".into(),
+                pipeline: None,
             }),
             warn(1),
             warn(2),
@@ -2661,6 +2663,7 @@ mod tests {
             };
             tx.send(ev(sc_api::event::EventBody::StepBegin {
                 command: "t.quick".into(),
+                pipeline: None,
             }))
             .unwrap();
             tx.send(ev(sc_api::event::EventBody::Diagnostic {

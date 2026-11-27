@@ -564,6 +564,7 @@ impl ScriptRun {
             command: call.command.to_owned(),
             params,
             knobs: toml::Table::new(),
+            pipeline: None,
             enabled: true,
             input: None,
             pre: Vec::new(),

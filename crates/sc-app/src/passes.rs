@@ -12,7 +12,7 @@ use sc_api::command::CommandMeta;
 use sc_api::diag::{Code, Diagnostic};
 use sc_api::fact::{Fact, FactSet, FrameFacts};
 use sc_api::knob::KnobDef;
-use sc_pass::{CheckKind, PassMeta, SubjectCodes, walk};
+use sc_pass::{CheckKind, IrKind, PassMeta, SubjectCodes, walk};
 use sc_synth::{
     ClockGatePass, HoldConstants, NarrowDivisions, RegisterCorrespondence, RemoveUnread,
     ShareComparators, TakeControls, runner_codes,
@@ -85,6 +85,10 @@ fn err(code: Code, message: String) -> Option<Diagnostic> {
 
 /// Checks one pipeline against the meta of its command and the knob registry. The first
 /// problem found.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one check for each case, in the order of the codes"
+)]
 pub(crate) fn check_pipeline(
     id: &str,
     meta: &CommandMeta,
@@ -169,6 +173,21 @@ pub(crate) fn check_pipeline(
         if let Some(d) = check_options(id, pass, knobs) {
             return Some(d);
         }
+        if let Some(gate) = pass.gate {
+            let boolean = knobs
+                .get(gate)
+                .is_some_and(|d| matches!(d.ty, sc_api::knob::KnobType::Bool));
+            let declared = pass.knobs.iter().any(|ns| under(ns, gate));
+            let replayed = REPLAYED.iter().any(|ns| under(ns, gate));
+            if !boolean || !declared || !replayed {
+                return err(
+                    codes::PASS_GATE,
+                    format!(
+                        "the enable knob `{gate}` of pass `{name}` of command `{id}` is unknown, not boolean, not declared by the pass or not replayed"
+                    ),
+                );
+            }
+        }
         if let Some(k) = pass.check_knob() {
             let declared = pass.knobs.iter().any(|ns| under(ns, k));
             if !declared || !knobs.contains_key(k) {
@@ -196,6 +215,17 @@ fn check_id(id: &str, i: usize, passes: &[PassMeta]) -> Option<Diagnostic> {
         return err(
             codes::PASS_ID,
             format!("pass id `{name}` of command `{id}` is not a lower case name"),
+        );
+    }
+    if [IrKind::Word, IrKind::Bit, IrKind::Netlist, IrKind::Placed]
+        .iter()
+        .any(|ir| ir.anchor() == name || ir.unit_kinds().contains(&name))
+    {
+        return err(
+            codes::PASS_ID_RESERVED,
+            format!(
+                "pass id `{name}` of command `{id}` is the name of an anchor or of a unit kind"
+            ),
         );
     }
     if passes[..i].iter().any(|p| p.name == name) {
@@ -512,6 +542,40 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn a_pass_id_that_is_an_anchor_or_a_unit_kind_is_app0053() {
+        for bad in [
+            "bit", "word", "netlist", "placed", "scopes", "cones", "windows", "nets",
+        ] {
+            let m =
+                PassMeta::new(bad, "x", IrKind::Bit).with_check(CheckKind::Exempt { reason: "x" });
+            assert_eq!(
+                check("synth.clock_gate", &[m]).as_deref(),
+                Some("APP0053"),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_enable_knob_that_is_unknown_not_boolean_or_undeclared_is_app0054() {
+        for gate in [
+            "synth.clock_gate.nope",
+            "synth.clock_gate.min_width",
+            "sat.inproc_conflicts",
+        ] {
+            assert_eq!(
+                clock_gate(|m| m.with_gate(gate)).as_deref(),
+                Some("APP0054"),
+                "{gate}"
+            );
+        }
+        assert_eq!(
+            clock_gate(|m| m.with_gate("synth.clock_gate.enable")).as_deref(),
+            None
+        );
     }
 
     #[test]

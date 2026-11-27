@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::{Arc, Mutex};
 
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -288,6 +289,10 @@ pub struct KnobValues {
     values: BTreeMap<String, KnobValue>,
     #[serde(skip)]
     given: std::collections::BTreeSet<String>,
+    /// The options of a pass overlay and whether each was read ([`KnobValues::with_options`]).
+    #[serde(skip)]
+    #[schemars(skip)]
+    watch: Option<Arc<Mutex<BTreeMap<String, bool>>>>,
 }
 
 impl PartialEq for KnobValues {
@@ -306,7 +311,50 @@ impl KnobValues {
     /// The value of `name`, if set.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&KnobValue> {
+        self.saw(name);
         self.values.get(name)
+    }
+
+    /// Records a read of `name` when this set is a pass overlay.
+    fn saw(&self, name: &str) {
+        if let Some(w) = &self.watch
+            && let Ok(mut m) = w.lock()
+            && let Some(read) = m.get_mut(name)
+        {
+            *read = true;
+        }
+    }
+
+    /// A copy with each of `options` set and marked as given, which records whether the pass
+    /// that holds the copy read it ([`KnobValues::unread`]). The option of a pass in a pipeline
+    /// takes this form: it wins over the step and flow values for that pass only.
+    #[must_use]
+    pub fn with_options(&self, options: &[(String, KnobValue)]) -> KnobValues {
+        let mut out = self.clone();
+        let mut seen = BTreeMap::new();
+        for (name, v) in options {
+            out.values.insert(name.clone(), v.clone());
+            out.given.insert(name.clone());
+            seen.insert(name.clone(), false);
+        }
+        out.watch = Some(Arc::new(Mutex::new(seen)));
+        out
+    }
+
+    /// The options of [`KnobValues::with_options`] that nothing read, in name order, through
+    /// this set or a copy of it.
+    #[must_use]
+    pub fn unread(&self) -> Vec<String> {
+        self.watch
+            .as_ref()
+            .and_then(|w| w.lock().ok())
+            .map(|m| {
+                m.iter()
+                    .filter(|(_, read)| !**read)
+                    .map(|(n, _)| n.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// Sets `name` to `v`.
@@ -323,6 +371,7 @@ impl KnobValues {
     /// True if `name` was given a value, not only left at its default.
     #[must_use]
     pub fn is_given(&self, name: &str) -> bool {
+        self.saw(name);
         self.given.contains(name)
     }
 

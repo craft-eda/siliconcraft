@@ -5,7 +5,8 @@
 Layer 2, see `xtask/layers.toml` (same-layer use of `sc-kernel`, for `Env` and `Job`). Owns the contract of a pass and the one runner that runs it:
 
 - `run.rs`: `Subject` (the IR side: verifier, size metrics, whole-subject work, `SubjectCodes`, self-check knobs), `Pass`, `Check`, `Mismatch`, `run_pass` and `PassReport`. `run_pass` verifies the input, keeps it as a clone, runs the pass, verifies the whole result, checks it against the input, records the metrics and charges the work, and puts the input back on any error;
-- `meta.rs`: `PassMeta` (built in a `const`: id, IR, parts read and written, knobs, option table, codes, metrics, phases, facts, `after`, `hostable`, check, units), `CheckKind` (`Output`, `Claims`, `Exempt`), `OutputBy`, `InPassRule`, `IrKind`, `Units`;
+- `meta.rs`: `PassMeta` (built in a `const`: id, IR, parts read and written, knobs, option table, codes, metrics, phases, facts, `after`, `hostable`, `gate` (the enable knob), check, units), `CheckKind` (`Output`, `Claims`, `Exempt`), `OutputBy`, `InPassRule`, `IrKind`, `Units`;
+- `pipeline.rs`: the text of the `pipeline` key of a flow step: `Pipeline::parse` (grammar, column of the first problem), the tree (`Item`, `PassSpec`, `Nest`) and `canonical`, the one printer of the text that the step key holds; `IrKind::anchor` and `unit_kinds`. It knows no pass and no knob; `sc-app` `pipeline.rs` checks the text against the registry;
 - `facts.rs`: `walk`, the facts of a command from its prologue, its passes and its epilogue.
 
 The crate knows no IR and no diagnostic code of an IR. Subjects are newtypes in the crate that owns the IR (`sc-synth`: `WordSubject`, `BitSubject`). The default pipelines of the commands and the checks that tie them to a command are in `sc-app` (`passes.rs`). Design page: `design/platform/pass-infrastructure.md`.
@@ -15,9 +16,11 @@ Depends on `sc-api` and `sc-kernel`. Test: `nix develop -c cargo nextest run -p 
 ## Invariants
 
 - The input of a pass is the clone the runner keeps, never the journal of the database.
-- The whole subject is verified, and the work charge is the whole subject, before and after, and again for each pattern of the check.
+- What a pass hands to the check of its own result is its `Pass::Evidence`: `run` returns it, `Check::Evidence` is the same type, and the runner passes the value of that run to the check. A pass keeps no record shared with its check, so a check never reads the record of an earlier run; a run that fails has no evidence and its check does not run.
+- The whole result is verified unless no unit changed (`Subject::touched`), and the work charge is the whole subject, before and after, and again for each pattern of the check.
 - On any error the subject is as it was before the call.
 - The metrics of a pass are `<prefix>.<pass>.*`, with the prefix of the subject; the order of the metrics is fixed.
+- `Subject::touched(&since)` gives the units that differ from the input clone, or `None` when unknown (the subject holds more than the IR and one of the other parts differs). A subject must cover everything its verifier reads. With no unit the result is the verified input, so `run_pass` does not run the verifier on it (a debug build runs it and asserts); `PassReport::touched` is the number of units. A subject that returns `Some(vec![])` for a result that differs lets a bad result pass.
 - A pass has no clock: the cost is in work units.
 - A check kind states what the check does; the runner does not change a verdict by kind. An open output of an `Output` check is a note or warning that the check raises itself; a `Claims` check fails on an open or refuted claim.
 

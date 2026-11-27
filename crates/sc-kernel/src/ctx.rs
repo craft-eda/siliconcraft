@@ -9,9 +9,11 @@ use sc_api::diag::Diagnostic;
 use sc_api::event::EventBuf;
 use sc_api::knob::{KnobValue, KnobValues};
 use sc_api::live::Live;
+use sc_api::pipeline::PipelinePlan;
 use sc_db::Db;
 
 use crate::TaskKey;
+use crate::analysis::Analyses;
 use crate::backend::{Backend, select_backend};
 use crate::job::Job;
 use crate::rng::Rng;
@@ -65,6 +67,12 @@ pub struct Env {
     pub knobs: KnobValues,
     /// The step path.
     pub step: String,
+    /// The passes of the `pipeline` key of the step, checked; `None` for a step that runs the
+    /// default pipeline of its command.
+    pub pipeline: Option<Arc<PipelinePlan>>,
+    /// The knob values handed to passes with options ([`Env::pass_knobs`]), which record the
+    /// options that were read.
+    pub pass_knobs: Vec<(String, KnobValues)>,
     /// The run seed.
     pub seed: u64,
     /// True in `--hermetic` mode.
@@ -103,11 +111,45 @@ pub struct Env {
     /// The hierarchy state of a served view: an `Arc<sc_app::hier::ViewHier>` (the index of the
     /// recorded hierarchy, built once, and the colours and selection). A session leaves it `None`.
     pub hier: Option<Arc<dyn Any + Send + Sync>>,
+    /// The derived views of the database that the step keeps (typed: [`crate::analysis`]). They
+    /// live for the step: the environment of the next step starts with none.
+    pub analyses: Analyses,
     /// The step's folder for worker job directories. It exists while the step runs.
     pub scratch: Option<PathBuf>,
 }
 
 impl Env {
+    /// The passes the command runs in this step: those of the step's pipeline, or `default` in
+    /// order with no options.
+    #[must_use]
+    pub fn pipeline_plan(&self, default: &[&str]) -> PipelinePlan {
+        match &self.pipeline {
+            Some(p) => (**p).clone(),
+            None => PipelinePlan::of_names(default),
+        }
+    }
+
+    /// The knob values pass `pass` reads: the step's values with the options of the pass in the
+    /// pipeline of the step. A step without a pipeline gives the step's values. An option that
+    /// the pass does not read is found by [`Env::unread_option`] at the end of the step.
+    pub fn pass_knobs(&mut self, pass: &str) -> KnobValues {
+        let Some(plan) = self.pipeline.clone() else {
+            return self.knobs.clone();
+        };
+        let values = plan.values_of(pass, &self.knobs);
+        self.pass_knobs.push((pass.to_owned(), values.clone()));
+        values
+    }
+
+    /// The first option of a pass in the pipeline that its pass did not read: the pass and the
+    /// knob name.
+    #[must_use]
+    pub fn unread_option(&self) -> Option<(String, String)> {
+        self.pass_knobs
+            .iter()
+            .find_map(|(p, v)| v.unread().into_iter().next().map(|k| (p.clone(), k)))
+    }
+
     /// The random stream of `task` in this step.
     ///
     /// The same task key gives the same stream on every call. An iterative engine must

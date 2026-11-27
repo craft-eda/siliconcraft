@@ -226,6 +226,53 @@ pub struct Db {
     log_len: usize,
     id: u64,
     derived: DerivedCache,
+    /// The marks that are open, oldest first: they pin the journal groups from `at` on.
+    marks: Vec<OpenMark>,
+    /// The marks opened so far, for their identity.
+    next_mark: u64,
+    /// Counts the events that end every open mark (a step boundary, a recovery, a compaction, a
+    /// checkpoint load).
+    era: u64,
+    /// The groups `trim` dropped so far, so a mark names a group by a number that trimming does
+    /// not move.
+    trimmed: u64,
+}
+
+/// An open mark, as the database keeps it.
+#[derive(Debug, Clone, Copy)]
+struct OpenMark {
+    id: u64,
+    /// The groups applied at the mark, counted from the first group ever, trimmed or not.
+    at: u64,
+}
+
+/// A point of the journal a caller can come back to: the groups committed after it are taken
+/// back by [`Db::back_to`]. While it is open the journal keeps the groups from it on, so the
+/// undo limit may be exceeded for the life of the mark. A mark ends with [`Db::back_to`] or
+/// [`Db::release_mark`], or when the history ends (a step boundary, a command recovery, a
+/// compaction, a checkpoint load).
+#[derive(Debug, PartialEq, Eq)]
+#[must_use = "an open mark pins the journal until it is released or used"]
+pub struct Mark {
+    db: u64,
+    era: u64,
+    id: u64,
+    at: u64,
+    epoch: Epoch,
+}
+
+impl Mark {
+    /// The number that tells this mark from the others of its database.
+    #[must_use]
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// The epoch the database was at when the mark was opened.
+    #[must_use]
+    pub fn epoch(&self) -> Epoch {
+        self.epoch
+    }
 }
 
 /// Private recovery owners, transferred only by the opaque command capability.
@@ -365,6 +412,10 @@ impl Db {
             log_len: CHANGE_LOG_LEN,
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             derived: DerivedCache::default(),
+            marks: Vec::new(),
+            next_mark: 0,
+            era: 0,
+            trimmed: 0,
         }
     }
 
@@ -583,6 +634,88 @@ impl Db {
         self.names.get(id.raw())
     }
 
+    /// Opens a mark at the current point of the journal. The groups committed after it can be
+    /// taken back together with [`Db::back_to`]; until the mark ends, `trim` keeps them.
+    pub fn mark(&mut self) -> Mark {
+        let id = self.next_mark;
+        self.next_mark += 1;
+        let at = self.trimmed + self.applied as u64;
+        self.marks.push(OpenMark { id, at });
+        Mark {
+            db: self.id,
+            era: self.era,
+            id,
+            at,
+            epoch: self.current.epoch,
+        }
+    }
+
+    /// The index in the journal of the group a mark was opened before, with the mark checked
+    /// against the database.
+    fn open_mark(&self, m: &Mark) -> Result<usize, DbError> {
+        if m.db != self.id || m.era != self.era || !self.marks.iter().any(|o| o.id == m.id) {
+            return Err(DbError::StaleMark);
+        }
+        let first =
+            m.at.checked_sub(self.trimmed)
+                .ok_or(DbError::MarkMismatch)?;
+        usize::try_from(first).map_err(|_| DbError::MarkMismatch)
+    }
+
+    /// Takes back every group committed since `mark`, newest first (each is an undo that
+    /// publishes an epoch), discards the redo tail and ends the mark. Returns how many groups
+    /// were taken back.
+    ///
+    /// # Errors
+    /// [`DbError::StaleMark`] when the mark is not open on this database; [`DbError::MarkMismatch`]
+    /// when the journal holds fewer groups than the mark was opened on, or the first group after
+    /// it was not committed after it. No group is taken back then. The mark ends in every case.
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "a mark is used once: the call ends it"
+    )]
+    pub fn back_to(&mut self, mark: Mark) -> Result<usize, DbError> {
+        let first = self.open_mark(&mark)?;
+        // The marks opened after this one are over with it.
+        self.marks.retain(|o| o.id < mark.id);
+        // The group before the mark is older than it and the group after it is newer: the
+        // journal at the mark is the one the mark was opened on.
+        let intact = self.applied >= first
+            && first
+                .checked_sub(1)
+                .is_none_or(|i| self.history[i].epoch.0 <= mark.epoch.0)
+            && self
+                .history
+                .get(first)
+                .is_none_or(|g| g.epoch.0 > mark.epoch.0);
+        if !intact {
+            self.trim();
+            return Err(DbError::MarkMismatch);
+        }
+        let n = self.applied - first;
+        for _ in 0..n {
+            self.undo()?;
+        }
+        self.discard_redo();
+        self.trim();
+        Ok(n)
+    }
+
+    /// Ends `mark` and keeps the groups committed since: the undo limit applies to them again.
+    ///
+    /// # Errors
+    /// [`DbError::StaleMark`] when the mark is not open on this database.
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "a mark is used once: the call ends it"
+    )]
+    pub fn release_mark(&mut self, mark: Mark) -> Result<(), DbError> {
+        self.open_mark(&mark)?;
+        self.marks.retain(|o| o.id != mark.id);
+        self.trim();
+        Ok(())
+    }
+
     /// Discards unapplied journal groups without publishing a change.
     pub fn discard_redo(&mut self) {
         self.history.truncate(self.applied);
@@ -597,7 +730,7 @@ impl Db {
             return Err(DbError::NothingToUndo);
         };
         let design = self.history[i].before.clone();
-        let dirty = self.history[i].dirty();
+        let dirty = self.history[i].dirty().reversed();
         self.applied = i;
         let epoch = self.publish(design);
         self.log_change(epoch, &dirty);
@@ -644,6 +777,8 @@ impl Db {
         let mut d = Dirty::default();
         // The log is in epoch order.
         let first = self.log.partition_point(|(e, _)| e.0 <= since.0);
+        let mut life = crate::journal::Lifetimes::default();
+        let mut whole: Vec<&'static str> = Vec::new();
         for (_, x) in self.log.range(first..) {
             for &rect in &x.regions {
                 d.add_region(rect);
@@ -657,6 +792,16 @@ impl Db {
             d.ports.extend_from_slice(&x.ports);
             d.dp_regions.extend_from_slice(&x.dp_regions);
             d.extensions.extend_from_slice(&x.extensions);
+            d.ext_units.extend_from_slice(&x.ext_units);
+            d.moved.extend_from_slice(&x.moved);
+            d.footprint.extend_from_slice(&x.footprint);
+            life.apply(x);
+            // An epoch that set an extension and names no unit of it changed all of it.
+            whole.extend(
+                x.extensions
+                    .iter()
+                    .filter(|n| !x.ext_units.iter().any(|(m, _)| m == *n)),
+            );
             d.all_placement |= x.all_placement;
             d.floorplan |= x.floorplan;
             d.constraints |= x.constraints;
@@ -674,6 +819,11 @@ impl Db {
         d.dp_regions.dedup();
         d.extensions.sort_unstable();
         d.extensions.dedup();
+        d.ext_units.retain(|(n, _)| !whole.contains(n));
+        d.ext_units.sort_unstable();
+        d.ext_units.dedup();
+        life.finish(&mut d);
+        d.normalise_insts();
         Some(d)
     }
 
@@ -699,10 +849,13 @@ impl Db {
         }
     }
 
-    /// Empties the change log: it holds the epochs after the current one.
+    /// Empties the change log: it holds the epochs after the current one. Every open mark ends
+    /// with it: each event that starts the log again also replaces or clears the journal.
     fn restart_log(&mut self) {
         self.log.clear();
         self.log_floor = self.last_epoch;
+        self.marks.clear();
+        self.era += 1;
     }
 
     /// Returns the ID of `s`, adding it to the name store when new.
@@ -780,10 +933,16 @@ impl Db {
     }
 
     fn trim(&mut self) {
-        let extra = self.applied.saturating_sub(self.undo_limit);
+        let mut extra = self.applied.saturating_sub(self.undo_limit);
+        // The groups from the oldest open mark on stay.
+        if let Some(at) = self.marks.iter().map(|m| m.at).min() {
+            let held = usize::try_from(at.saturating_sub(self.trimmed)).unwrap_or(usize::MAX);
+            extra = extra.min(held);
+        }
         if extra > 0 {
             self.history.drain(..extra);
             self.applied -= extra;
+            self.trimmed += extra as u64;
         }
     }
 }
@@ -1076,6 +1235,7 @@ mod tests {
             topology: true,
             names: true,
             insts: vec![inst],
+            moved: vec![inst],
             nets: vec![net],
             regions: vec![sc_core::geom::Rect::new(pt(-30, -10), pt(60, 27))],
             ..Dirty::default()
@@ -1097,6 +1257,7 @@ mod tests {
             floorplan: true,
             insts: vec![inst],
             nets: vec![net],
+            moved: vec![inst],
             regions: vec![sc_core::geom::Rect::new(pt(-100, -200), pt(100, 200))],
             ..Dirty::default()
         };
@@ -1107,6 +1268,31 @@ mod tests {
         assert_eq!(db.redo().unwrap().dirty, expected_first);
         assert_eq!(db.redo().unwrap().dirty, expected_second);
         assert_eq!(db.changes_since(before_undo), Some(expected_union));
+    }
+
+    #[test]
+    fn an_epoch_that_names_no_unit_makes_the_whole_extension_changed_over_a_span() {
+        use crate::journal::invalidation_tests::{DEF, Tracked};
+        let mut db = Db::new();
+        let start = db.snapshot().epoch;
+        let mut t = db.begin();
+        t.set_extension(std::sync::Arc::new(Tracked(1))).unwrap();
+        let _ = t.commit("new");
+        let mid = db.snapshot().epoch;
+        let mut t = db.begin();
+        t.set_extension(std::sync::Arc::new(Tracked(2))).unwrap();
+        let _ = t.commit("units");
+        // One epoch names units: they are listed.
+        let d = db.changes_since(mid).unwrap();
+        assert_eq!(d.ext_units, vec![("test", 1), ("test", 2)]);
+        // A later epoch that removes the value names none: the whole extension changed.
+        let mut t = db.begin();
+        t.remove_extension(&DEF);
+        let _ = t.commit("remove");
+        let d = db.changes_since(mid).unwrap();
+        assert_eq!(d.extensions, vec!["test"]);
+        assert!(d.ext_units.is_empty(), "{:?}", d.ext_units);
+        assert_eq!(db.changes_since(start).unwrap().ext_units, vec![]);
     }
 
     #[test]
@@ -1686,6 +1872,100 @@ mod tests {
         db.undo().unwrap();
         db.undo().unwrap();
         assert_eq!(db.undo().unwrap_err(), DbError::NothingToUndo);
+    }
+
+    fn add_module(db: &mut Db, name: &str) {
+        let mut t = db.begin();
+        t.add_module(name);
+        let _ = t.commit("c");
+    }
+
+    #[test]
+    fn back_to_takes_back_the_groups_after_the_mark_only() {
+        let mut db = Db::new();
+        add_module(&mut db, "a");
+        let at = db.snapshot();
+        let mark = db.mark();
+        add_module(&mut db, "b");
+        add_module(&mut db, "c");
+        assert_eq!(db.back_to(mark), Ok(2));
+        let now = db.snapshot();
+        assert!(now.design.content_eq(&at.design));
+        // Each undo published an epoch: the epoch moved on, the design is the old one.
+        assert!(now.epoch.0 > at.epoch.0);
+        assert_eq!(db.history().len(), 1);
+        // The redo tail is gone.
+        assert_eq!(db.redo().unwrap_err(), DbError::NothingToRedo);
+        // The change log names what the take-back changed.
+        assert!(db.changes_since(at.epoch).is_some());
+    }
+
+    #[test]
+    fn an_open_mark_keeps_its_groups_against_the_undo_limit() {
+        let mut db = Db::new();
+        db.set_undo_limit(1);
+        add_module(&mut db, "a");
+        let mark = db.mark();
+        for k in 0..3 {
+            add_module(&mut db, &format!("m{k}"));
+        }
+        // The limit is 1; the three groups of the mark stay, and so does the one before it
+        // (only the groups before the mark may go, and `a` is the one before it: dropped).
+        assert_eq!(db.history().len(), 3);
+        assert_eq!(db.back_to(mark), Ok(3));
+        assert_eq!(db.history().len(), 0);
+        // Released marks give the limit back.
+        let mark = db.mark();
+        for k in 0..3 {
+            add_module(&mut db, &format!("n{k}"));
+        }
+        assert_eq!(db.history().len(), 3);
+        db.release_mark(mark).unwrap();
+        assert_eq!(db.history().len(), 1);
+    }
+
+    #[test]
+    fn a_mark_that_is_closed_foreign_or_from_before_a_step_is_refused() {
+        let mut db = Db::new();
+        let mut other = Db::new();
+        let foreign = other.mark();
+        assert_eq!(db.back_to(foreign), Err(DbError::StaleMark));
+        let old = db.mark();
+        db.start_step();
+        assert_eq!(db.back_to(old), Err(DbError::StaleMark));
+        let mark = db.mark();
+        let id = mark.id();
+        db.release_mark(mark).unwrap();
+        // A mark of the same number, forged by opening again, is another mark.
+        let again = db.mark();
+        assert_ne!(again.id(), id);
+        db.release_mark(again).unwrap();
+    }
+
+    #[test]
+    fn a_mark_refuses_a_journal_that_went_back_below_it() {
+        let mut db = Db::new();
+        add_module(&mut db, "a");
+        let mark = db.mark();
+        add_module(&mut db, "b");
+        // A plain undo takes back the group of the mark and one more.
+        db.undo().unwrap();
+        db.undo().unwrap();
+        let before = db.snapshot();
+        assert_eq!(db.back_to(mark), Err(DbError::MarkMismatch));
+        assert!(db.snapshot().design.content_eq(&before.design));
+    }
+
+    #[test]
+    fn a_mark_refuses_a_journal_whose_next_group_is_not_the_one_committed_after_it() {
+        let mut db = Db::new();
+        add_module(&mut db, "a");
+        let mark = db.mark();
+        // The group before the mark is taken back and another is committed in its place: the
+        // count of the journal is the mark's, but the group before the mark is newer than it.
+        db.undo().unwrap();
+        add_module(&mut db, "b");
+        assert_eq!(db.back_to(mark), Err(DbError::MarkMismatch));
     }
 
     #[test]

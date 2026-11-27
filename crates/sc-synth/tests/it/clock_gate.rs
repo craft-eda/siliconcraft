@@ -80,7 +80,7 @@ fn run_with(
     let mut s = subject(ir);
     let mut pass = ClockGatePass::new(lib, opts(min_width));
     // Every pass test is also a self-check test: the result goes through the refinement.
-    let check = ClockGateRefinement::new(pass.record(), reproof(1000));
+    let check = ClockGateRefinement::new(reproof(1000));
     run_pass(&mut env(), &mut pass, &mut s, &check).unwrap();
     assert_eq!(check.undecided(), 0);
     let verified = s.verify();
@@ -375,7 +375,7 @@ fn without_a_gate_cell_every_register_is_in_one_class() {
                 .to_owned()
         )]
     );
-    assert_eq!(pass.record().lock().unwrap().takes.len(), 0);
+    assert_eq!(pass.record().takes.len(), 0);
 }
 
 #[test]
@@ -387,7 +387,7 @@ fn registers_behind_an_rtl_gate_in_latch_form_get_a_chain_of_two() {
     d.bus("r", 3, g, Some(e));
     let (s, pass) = run(d.ir, 3);
     assert_eq!(pass.report.rtl_gates_taken, 1);
-    assert_eq!(pass.record().lock().unwrap().takes.len(), 1);
+    assert_eq!(pass.record().takes.len(), 1);
     let gs = gates(&s.ir, m);
     let names: Vec<&str> = gs.iter().map(|g| g.0.as_str()).collect();
     assert_eq!(names, ["cg_lat", "clock_gate_0"]);
@@ -437,7 +437,6 @@ fn a_reset_that_wins_over_the_enable_is_ored_into_the_gate_enable() {
     }
     let (s, pass) = run(d.ir, 3);
     let record = pass.record();
-    let record = record.lock().unwrap();
     let ors = record
         .ops
         .iter()
@@ -479,8 +478,6 @@ fn a_reset_under_the_enable_is_left_out_of_the_key() {
     let record = pass.record();
     assert!(
         !record
-            .lock()
-            .unwrap()
             .ops
             .iter()
             .any(|o| matches!(o, sc_synth::GateOp::Or { .. }))
@@ -640,8 +637,6 @@ fn reset_gate(make: impl FnOnce(&mut BitIr, BModuleId, Lit, Lit) -> Lit) {
     let (s, pass) = run(d.ir, 3);
     let ors = pass
         .record()
-        .lock()
-        .unwrap()
         .ops
         .iter()
         .filter(|o| matches!(o, sc_synth::GateOp::Or { .. }))

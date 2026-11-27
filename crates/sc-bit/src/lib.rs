@@ -42,6 +42,8 @@ mod kill_tests;
 #[cfg(test)]
 mod origin_tests;
 #[cfg(test)]
+mod unit_tests;
+#[cfg(test)]
 mod verify_tests;
 #[cfg(test)]
 mod wires_tests;
@@ -61,6 +63,7 @@ pub use ids::{BInstId, BModuleId, BPortId, BStrId, CellId, MAX_NODES, NONE, Node
 pub use ir::note_visits;
 #[cfg(any(test, feature = "testing"))]
 pub use ir::rows_visited;
+pub use ir::{ARITH_UNIT, COLUMNS, column_name};
 pub use ir::{BitIr, BitMark, DffSpec, Hits, SeqInfo, SetReset, UseIndex};
 pub use kind::{ASYNC_SETS, BitPortDir, CellKind, NodeKind, SYNC_SETS};
 pub use lit::Lit;

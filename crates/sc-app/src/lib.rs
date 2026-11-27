@@ -33,6 +33,7 @@ pub(crate) mod opt;
 pub(crate) mod param_path;
 mod passes;
 pub mod phases;
+mod pipeline;
 pub(crate) mod place;
 pub mod policy;
 pub mod prepare;
@@ -69,7 +70,7 @@ pub use opt::{
 pub use place::trial::{TrialPlacement, trial_budget, trial_placement};
 #[doc(hidden)]
 pub use synth::adder_truth::BenchTruth;
-pub use synth::provider::{NetlistTiming, ProviderOpts};
+pub use synth::provider::{NetlistTiming, ProviderOpts, ProviderScope, StepFigures};
 pub use synth::scoped_hook;
 pub use timing::step_model;
 

@@ -116,16 +116,17 @@ fn help_command() -> Command {
     Command::new("help")
         .about("Show the full help of a command or a knob")
         .long_about(
-            "Show the help of a command (`sc help place.legalize` or `sc help place legalize`) \
-             or of a knob (`sc help knob place.global.max_iters`). Without a topic it lists \
-             the commands; `sc help knob` lists the knobs. The text is the same as `sc <command> \
+            "Show the help of a command (`sc help place.legalize` or `sc help place legalize`), \
+             of a knob (`sc help knob place.global.max_iters`) or of a pass \
+             (`sc help pass clock_gate`). Without a topic it lists the commands; `sc help \
+             knob` lists the knobs and `sc help pass` the passes. The text is the same as `sc <command> \
              --help` and the generated command reference.",
         )
         .arg(
             Arg::new("topic")
                 .value_name("TOPIC")
                 .num_args(0..)
-                .help("A command, `knob` and a knob name, or a built-in command such as `run`"),
+                .help("A command, `knob` and a knob name, `pass` and a pass name, or a built-in command such as `run`"),
         )
 }
 

@@ -410,6 +410,12 @@ fn generate(root: &Path, cli: &Command) -> Result<()> {
         .map(|(n, t)| (n.as_str(), t.clone()))
         .collect();
     write_pages(&out.join("commands"), &command_refs)?;
+    let pass_files = pass_pages(&reg);
+    let pass_refs: Vec<(&str, String)> = pass_files
+        .iter()
+        .map(|(n, t)| (n.as_str(), t.clone()))
+        .collect();
+    write_pages(&out.join("passes"), &pass_refs)?;
     let generated = site_dir(root).join("generated");
     std::fs::create_dir_all(&generated)
         .with_context(|| format!("cannot create {}", generated.display()))?;
@@ -1064,6 +1070,27 @@ fn command_pages(reg: &Registry) -> Vec<(String, String)> {
     pages
 }
 
+/// The index of the pass pages and one page per pass, rendered by the same code as
+/// `sc help pass <name>` (`sc_app::help`). The pages are hidden from the sidebar, so the index is
+/// the way in.
+fn pass_pages(reg: &Registry) -> Vec<(String, String)> {
+    let fmt = sc_app::help::Format::Markdown { link: command_link };
+    let mut index = header("Passes", "sc_app::help");
+    index.push_str(
+        "A pass is one transforming step inside a command. A flow step names the passes of its command, in order and with options, in its `pipeline` key; the grammar is on the [flow file](/reference/flow-file/) page. Each pass has a page with its IR, check, options, facts and diagnostics. `sc help pass <name>` prints the same text.\n\n",
+    );
+    index.push_str(&sc_app::help::pass_list(fmt));
+    let mut pages = vec![("index.md".to_owned(), index)];
+    for name in sc_app::help::pass_names() {
+        let body = sc_app::help::pass(reg, name, fmt).unwrap_or_default();
+        let page = format!(
+            "---\ntitle: {name}\nsidebar:\n  hidden: true\n---\n\n{MARKER}\n\nThis page is generated from the pass descriptions. `sc help pass {name}` prints the same text. Do not edit it.\n\n{body}"
+        );
+        pages.push((format!("{name}.md"), page));
+    }
+    pages
+}
+
 /// The type and allowed values of a knob.
 fn knob_type(ty: &KnobType) -> String {
     match ty {
@@ -1139,7 +1166,44 @@ fn flow_page() -> String {
         "A flow is a TOML file. It has an optional `[knobs]` table and a list of `[[step]]` \
 tables in run order. Each step takes the output of the previous step, or of the step named by \
 `after`. A disabled step is skipped, and its children take its input.\n\n\
-Knob values follow the precedence rule in the knob reference.\n\n",
+Knob values follow the precedence rule in the knob reference.\n\n\
+## Pipeline\n\n\
+A step may name the passes its command runs, in the `pipeline` key. Only a command with a \
+default pipeline takes it: `sc help <command>` shows the default, and the [passes](/reference/passes/) \
+have their own pages. Without the key the command runs its default pipeline, and the step is \
+hashed as before.\n\n\
+```toml\n\
+[[step]]\n\
+path = \"gate\"\n\
+command = \"synth.clock_gate\"\n\
+pipeline = \"bit(clock_gate{min_width=2})\"\n\
+```\n\n\
+The text is an anchor, the IR of the command (`word`, `bit`, `netlist` or `placed`), and a list of \
+passes in parentheses. A pass may have options in braces. A nest `unit(...)` runs its list per \
+unit of the IR (`bit`: `scopes`, `regions`, `cones`; `netlist`: `regions`, `nets`; `placed`: \
+`windows`; `word`: `modules`) and holds only passes that work per unit.\n\n\
+```text\n\
+pipeline := anchor \"(\" list \")\"\n\
+list     := item (\",\" item)*\n\
+item     := pass | nest\n\
+pass     := name options?\n\
+options  := \"{\" opt (\",\" opt)* \"}\"\n\
+opt      := key \"=\" value\n\
+nest     := unit \"(\" list \")\"\n\
+```\n\n\
+A value is a boolean, an integer, a float, a string or an array of strings. Spaces are free.\n\n\
+- An option sets one knob of its pass, for that pass only. It is checked and ranged like any knob \
+and wins over the step table and the flow `[knobs]`. `--set` of the same knob is an error, and a \
+pass that does not read its option is an error. A knob that another command replays (`equiv.*`, \
+`synth.hold_constants`, `synth.seq_sweep`, `synth.clock_gate.enable`, `hier.*`) is never an \
+option; set it as a knob.\n\
+- The passes keep the order of `after`: a pass that consumes the result of another comes later. A \
+pass appears at most once.\n\
+- A pass with an enable knob is named if and only if the knob is on for the step.\n\
+- The step key holds the canonical text (no spaces, options sorted by name, floats exact, arrays in \
+the order given) whenever the key is present, also when it spells out the default pipeline. \
+`config.lock` and the `step_begin` event name the pipeline only when it differs from the default.\n\
+- The facts of the step are those of its command frame and the passes named, walked in order.\n\n",
     );
     let schema = schemars::schema_for!(sc_app::flow::FlowFile);
     render_schema(&mut out, "FlowFile", schema.as_value());

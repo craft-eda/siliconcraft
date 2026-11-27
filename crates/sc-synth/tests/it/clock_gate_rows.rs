@@ -181,7 +181,7 @@ fn gate(ir: &WordIr, controls: bool) -> Outcome {
     flops.sort();
     let mut b: BitSubject = subject(l.bit);
     let mut cg = ClockGatePass::new(match_lib(), opts(4));
-    let check = ClockGateRefinement::new(cg.record(), reproof(1000));
+    let check = ClockGateRefinement::new(reproof(1000));
     run_pass(&mut env(), &mut cg, &mut b, &check).unwrap();
     Outcome {
         gates: cg.report.gates,

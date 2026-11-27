@@ -51,7 +51,7 @@ fn run(
         kept,
     };
     let mut pass = HoldConstants::new(inputs);
-    run_pass(&mut env(), &mut pass, &mut s, &BitRefinement).unwrap();
+    run_pass(&mut env(), &mut pass, &mut s, &Plain).unwrap();
     (s, pass)
 }
 
@@ -751,7 +751,7 @@ fn run_with(
     };
     let mut pass = HoldConstants::new(want());
     setup(&mut pass);
-    run_pass(&mut env(), &mut pass, &mut s, &BitRefinement).unwrap();
+    run_pass(&mut env(), &mut pass, &mut s, &Plain).unwrap();
     (s, pass)
 }
 
@@ -1021,7 +1021,7 @@ fn the_round_bound_is_a_fault_and_leaves_the_bit_ir_alone() {
     };
     let mut pass = HoldConstants::new(want());
     pass.round_limit = Some(2);
-    let err = run_pass(&mut env(), &mut pass, &mut s, &BitRefinement).unwrap_err();
+    let err = run_pass(&mut env(), &mut pass, &mut s, &Plain).unwrap_err();
     assert_eq!(*err.code(), SYN0915);
     assert!(err.message.contains("bound of 2 rounds"), "{}", err.message);
     assert_eq!(
@@ -1462,12 +1462,14 @@ fn the_refinement_catches_a_wrong_propagation_and_a_claim_that_is_not_proved_aga
     let mut after = before.clone();
     let (mut pass, refinement): (HoldConstants, HoldRefinement) =
         HoldConstants::proving(want(), check_opts(10_000, true));
-    sc_pass::Pass::run(&mut pass, &mut after, &mut env()).unwrap();
-    refinement.check(&before, &after, &env(), 0).unwrap();
+    let proof = sc_pass::Pass::run(&mut pass, &mut after, &mut env()).unwrap();
+    refinement
+        .check(&before, &after, &proof, &env(), 0)
+        .unwrap();
     // A claim that the input refutes is not proved again.
     let (other, _) = hold_and(true);
     let e = refinement
-        .check(&subject(other), &after, &env(), 0)
+        .check(&subject(other), &after, &proof, &env(), 0)
         .unwrap_err();
     assert_eq!(*e.code(), SYN0914, "{e:?}");
     assert!(e.message.contains("not proved again"), "{}", e.message);
@@ -1480,7 +1482,9 @@ fn the_refinement_catches_a_wrong_propagation_and_a_claim_that_is_not_proved_aga
         .find(|&p| after.ir.port_info(p).dir == BitPortDir::Out)
         .unwrap();
     after.ir.set_port_driver(t, o, Lit::TRUE).unwrap();
-    let e = refinement.check(&before, &after, &env(), 0).unwrap_err();
+    let e = refinement
+        .check(&before, &after, &proof, &env(), 0)
+        .unwrap_err();
     assert_eq!(*e.code(), SYN0914, "{e:?}");
     assert!(
         e.message
@@ -1836,7 +1840,7 @@ fn a_dropped_port_bit_and_a_dropped_register_are_unknown_in_the_rounds_again() {
     ir.add_output(t, "o", 0, o).unwrap();
     let mut pass = HoldConstants::new(want());
     let mut s = subject(ir);
-    run_pass(&mut env(), &mut pass, &mut s, &BitRefinement).unwrap();
+    run_pass(&mut env(), &mut pass, &mut s, &Plain).unwrap();
     let facts = pass.facts.clone();
     let all = rounds(&s.ir, &facts, Options::default()).unwrap();
     let held = |r: &sc_synth::hold::rounds::Rounds| {
@@ -1892,4 +1896,22 @@ fn the_cross_module_proof_does_not_depend_on_the_threads() {
         rows
     });
     assert!(out.iter().any(|r| r.contains("replaced")), "{out:?}");
+}
+
+/// The check of a pass that only analysed (no proof): nothing may change.
+struct Plain;
+
+impl sc_pass::Check<BitSubject> for Plain {
+    type Evidence = Option<sc_synth::ProofSet>;
+
+    fn check(
+        &self,
+        before: &BitSubject,
+        after: &BitSubject,
+        _: &Option<sc_synth::ProofSet>,
+        env: &Env,
+        patterns: u32,
+    ) -> Result<Vec<sc_pass::Mismatch>, sc_api::diag::Diagnostic> {
+        BitRefinement.check(before, after, &(), env, patterns)
+    }
 }

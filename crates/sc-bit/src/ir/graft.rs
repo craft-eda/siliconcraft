@@ -10,6 +10,7 @@
 //! any more.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 
@@ -86,7 +87,7 @@ impl BitIr {
             if *self.insts.alive.get(i) {
                 self.insts.alive.set(i, false);
                 let callee = *self.insts.callee.get(i) as usize;
-                if let Some(c) = self.mod_ports.get_mut(callee) {
+                if let Some(c) = self.ports_mut(callee) {
                     c[3] = c[3].saturating_sub(1);
                 }
             }
@@ -109,11 +110,11 @@ impl BitIr {
             for &w in &old.wires {
                 self.wires.module.set(w, grave.raw());
             }
-            if let Some(rows) = self.rows.get_mut(m.index()) {
+            if let Some(rows) = self.rows_mut(m.index()) {
                 rows.wires.clear();
                 rows.wire_owners.clear();
             }
-            if let Some(rows) = self.rows.get_mut(grave.index()) {
+            if let Some(rows) = self.rows_mut(grave.index()) {
                 rows.wires.clone_from(&old.wires);
             }
         }
@@ -123,7 +124,7 @@ impl BitIr {
             .map(|(k, _)| *k)
             .collect();
         for k in keys {
-            self.arith.remove(&k);
+            Arc::make_mut(&mut self.arith).remove(&k);
         }
         // The nodes: one new row for each live node of the part, in its order.
         let pnodes = part.nodes_of(pm);
@@ -203,7 +204,7 @@ impl BitIr {
             self.cells.dp_region.push(*part.cells.dp_region.get(r));
             self.cells.origin.push(*part.cells.origin.get(r));
             self.cells.master_start.push(master);
-            if let Some(rows) = self.rows.get_mut(m.index()) {
+            if let Some(rows) = self.rows_mut(m.index()) {
                 rows.cells.push(id);
             }
             cmap[r as usize] = id;
@@ -226,10 +227,10 @@ impl BitIr {
             self.insts.name.push(name);
             self.insts.pins.push([start, n_in]);
             self.insts.origin.push(*part.insts.origin.get(r));
-            if let Some(rows) = self.rows.get_mut(m.index()) {
+            if let Some(rows) = self.rows_mut(m.index()) {
                 rows.insts.push(id);
             }
-            if let Some(c) = self.mod_ports.get_mut(callee as usize) {
+            if let Some(c) = self.ports_mut(callee as usize) {
                 c[3] += 1;
             }
             imap[r as usize] = id;

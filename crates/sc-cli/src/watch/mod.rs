@@ -385,6 +385,7 @@ mod tests {
             step: step.into(),
             body: EventBody::StepBegin {
                 command: "t.cmd".into(),
+                pipeline: None,
             },
         }
     }

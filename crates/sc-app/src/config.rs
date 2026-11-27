@@ -390,14 +390,28 @@ fn hook_json(h: &Hook) -> Value {
 /// Params, hooks and input files change the outputs too, so they ride along with the knobs.
 #[must_use]
 pub fn step_key_bytes(step: &Step, knobs: &BTreeMap<String, KnobValue>, inputs: &Value) -> Vec<u8> {
-    let key = json!({
+    let mut key = json!({
         "inputs": inputs,
         "knobs": knobs,
         "params": step.params,
         "post": step.post.iter().map(hook_json).collect::<Vec<_>>(),
         "pre": step.pre.iter().map(hook_json).collect::<Vec<_>>(),
     });
+    // The field exists only for a step with a `pipeline` key (also one that spells out the
+    // default), so a flow without the key keeps its hashes. The text is the canonical one,
+    // printed from the checked option values.
+    if let (Some(text), Some(map)) = (&step.pipeline, key.as_object_mut()) {
+        map.insert("pipeline".to_owned(), Value::String(text.clone()));
+    }
     canonical_bytes(&key)
+}
+
+/// The canonical pipeline of a step when it differs from the default pipeline of its command.
+/// The record of a run names a pipeline only then, so the records of today stay as they are.
+#[must_use]
+pub fn non_default_pipeline(step: &Step) -> Option<String> {
+    let text = step.pipeline.as_ref()?;
+    (crate::pipeline::default_text(&step.command).as_deref() != Some(text)).then(|| text.clone())
 }
 
 /// The checkpoint hash and the input digests of the steps of a flow, by step index.
@@ -484,6 +498,10 @@ pub struct StepLock {
     pub hash: String,
     /// The resolved semantic knobs of the step.
     pub knobs: BTreeMap<String, KnobValue>,
+    /// The canonical pipeline of the step, only when it differs from the default pipeline of
+    /// its command.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pipeline: Option<String>,
     /// The digests of the input files: a JSON object keyed `<where>.<param>`. Each value is a
     /// digest string, or a list of them for a list parameter.
     pub inputs: Value,
@@ -557,6 +575,7 @@ pub fn config_lock(
                 command: step.command.clone(),
                 hash: h.to_string(),
                 knobs: step_knobs(reg, step, &res.for_step(reg, flow, i)),
+                pipeline: non_default_pipeline(step),
                 inputs: inputs.clone(),
             },
         );

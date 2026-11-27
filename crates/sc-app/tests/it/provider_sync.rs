@@ -7,8 +7,9 @@
 
 use sc_api::knob::{KnobValue, KnobValues, Knobs as _};
 use sc_app::ProviderOpts;
-use sc_app::{NetlistTiming, step_model};
+use sc_app::{NetlistTiming, ProviderScope, StepFigures, step_model};
 use sc_core::id::{InstId, NetId};
+use sc_kernel::Analyses;
 use sc_kernel::{Ctx, run_at};
 use sc_synth::net_region::{NetView, design_gates, import_region};
 use sc_synth::{Bounds, CellLine, DelayMode, LitNets, MatchDelay, MatchLib, NoWire};
@@ -83,6 +84,70 @@ fn sync_after_an_undo_equals_the_provider_before_the_splice() {
     assert_eq!(bits(&back), bits(&start));
     assert_eq!(p.table_rebuilds(), 0);
     assert!(p.timer_rebuilds().is_empty(), "{:?}", p.timer_rebuilds());
+}
+
+/// The slack bits of every live net of the provider the manager serves for the step model.
+fn leased_bits(an: &mut Analyses, c: &mut Ctx, nets: &[NetId]) -> (Vec<u64>, StepFigures) {
+    let knobs = c.env.knobs.clone();
+    let mut l = an
+        .lease::<NetlistTiming>(&c.db, &mut c.env, ProviderScope::StepModel, knobs)
+        .unwrap();
+    let bits = bits(&l.net_slack_ready(nets, &c.env.job).unwrap());
+    let figures = l.figures().unwrap();
+    an.give_back(&c.db, l);
+    (bits, figures)
+}
+
+#[test]
+fn a_provider_the_manager_syncs_equals_a_fresh_build_and_is_served_once() {
+    let mut c = mapped();
+    let nets = live_nets(&c);
+    let mut an = Analyses::new();
+    // The remap sets knobs of the step: they are part of the key, so they are set first.
+    remap(&mut c);
+    c.db.undo().unwrap();
+    c.db.discard_redo();
+    leased_bits(&mut an, &mut c, &nets);
+    // Edits the manager did not see: the remap and its take-back, then the remap again.
+    remap(&mut c);
+    c.db.undo().unwrap();
+    c.db.discard_redo();
+    remap(&mut c);
+    let live = live_nets(&c);
+    let (got, figures) = leased_bits(&mut an, &mut c, &live);
+    let mut fresh = NetlistTiming::for_model(&c.db.snapshot(), &c.env).unwrap();
+    assert_eq!(
+        got,
+        bits(&fresh.net_slack_ready(&live, &c.env.job).unwrap())
+    );
+    assert_eq!(figures, fresh.figures().unwrap());
+    let s = an.stats();
+    assert_eq!(s.len(), 1);
+    assert_eq!((s[0].1.builds, s[0].1.syncs, s[0].1.rebuilds), (1, 1, 0));
+    // The same epoch again: served without a sync.
+    leased_bits(&mut an, &mut c, &live);
+    assert_eq!(an.stats()[0].1.reused, 1);
+}
+
+#[test]
+fn a_provider_of_another_database_or_other_knobs_is_never_served() {
+    let mut c = mapped();
+    let nets = live_nets(&c);
+    let mut an = Analyses::new();
+    leased_bits(&mut an, &mut c, &nets);
+    // A fork is another database, so another value.
+    let mut forked = Ctx::new(c.db.fork());
+    forked.env.knobs = c.env.knobs.clone();
+    let fnets = live_nets(&forked);
+    leased_bits(&mut an, &mut forked, &fnets);
+    assert_eq!(an.stats()[0].1.builds, 2);
+    // A knob value that differs gives another key, in the same database: built again.
+    let before = an.stats()[0].1;
+    knob(&mut forked, "timing.gain_target", KnobValue::Float(6.0));
+    leased_bits(&mut an, &mut forked, &fnets);
+    let after = an.stats()[0].1;
+    assert_eq!(after.builds, before.builds + 1);
+    assert_eq!(after.reused, before.reused);
 }
 
 #[test]

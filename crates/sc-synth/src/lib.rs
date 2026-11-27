@@ -55,7 +55,7 @@ pub use check::{
 };
 pub use clock_gate::{
     ClassCount, ClockGateOpts, ClockGatePass, ClockGateRefinement, EqualOpen, GateClass, GateEn,
-    GateOp, GateRecord, GateReport, RelKind, Relation, SharedRecord, Why, enables_kept_for_gating,
+    GateOp, GateRecord, GateReport, RelKind, Relation, Why, enables_kept_for_gating,
 };
 pub use codes::CODES;
 pub use controls::{
@@ -63,7 +63,7 @@ pub use controls::{
     Unproven, holds::verify_holds, take_controls, take_controls_with, verify_controls,
 };
 pub use equiv_record::{EQUIV_RECORD, EquivRecord, RecordKind, RecordRow};
-pub use hold::{Facts, HoldConstants, HoldInputs};
+pub use hold::{Facts, HoldConstants, HoldInputs, ProofSet};
 pub use knobs::{
     ClockGateKnobs, DatapathKnobs, EquivPortKnobs, HierKnobs, LogicOptKnobs, MapKnobs,
     ProviderKnobs, SynthKnobs, WireTrialKnobs,

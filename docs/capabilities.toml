@@ -1939,6 +1939,15 @@ issues = []
 note = "sc-app `flow.rs`, `run.rs`; step hashes and contracts"
 
 [[capability]]
+guide = "working/commands-and-flows#change-the-passes-of-a-step"
+name = "Pass pipelines in flow files"
+need = "Name, order and configure the passes of a step in the flow file"
+reference = "MLIR pass pipeline text"
+status = "done"
+issues = [1568]
+note = "A step names the passes of its command in the `pipeline` key, with options for each pass; the step key holds the canonical text; the commands `synth.elaborate`, `synth.remove_unread` and `synth.clock_gate` take it."
+
+[[capability]]
 guide = "working/commands-and-flows#enabling-and-disabling-steps"
 name = "Steps enabled or disabled by knob"
 need = "Switch steps at run time"

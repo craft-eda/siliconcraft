@@ -1,0 +1,397 @@
+//! The `pipeline` key of a flow step: the check of its text against the registry, its canonical
+//! form, the plan a command runs and the checks that need the knob values of the step.
+//!
+//! The text is read by `sc_pass::Pipeline`. This module knows the passes of the commands
+//! (`passes.rs`), so it can say whether a pass exists, whether the command of the step runs it
+//! and whether each option fits its knob. A step without the key runs the default pipeline of
+//! its command and is hashed as before.
+
+use sc_api::diag::{Code, Diagnostic};
+use sc_api::fact::FrameFacts;
+use sc_api::knob::{KnobValue, KnobValues};
+use sc_api::pipeline::{PassPlan, PipelinePlan};
+use sc_pass::{Derived, IrKind, Item, PassMeta, Pipeline, Units, walk};
+
+use crate::codes;
+use crate::passes::{PIPELINES, Pipeline as Hosted};
+use crate::registry::Registry;
+
+/// The default pipeline of `command`, if the command runs one.
+pub(crate) fn hosted(command: &str) -> Option<&'static Hosted> {
+    PIPELINES.iter().find(|p| p.command == command)
+}
+
+/// The meta of the pass called `name`, whichever command runs it.
+fn pass_meta(name: &str) -> Option<&'static PassMeta> {
+    PIPELINES
+        .iter()
+        .flat_map(|p| p.passes.iter())
+        .find(|m| m.name == name)
+}
+
+/// The IR a command works on: that of the first pass of its default pipeline.
+fn command_ir(host: &Hosted) -> IrKind {
+    host.passes.first().map_or(IrKind::Bit, |p| p.ir)
+}
+
+/// The canonical text of the default pipeline of `command`: the passes in order, no options.
+pub(crate) fn default_text(command: &str) -> Option<String> {
+    let host = hosted(command)?;
+    let items = host
+        .passes
+        .iter()
+        .map(|p| {
+            Item::Pass(sc_pass::PassSpec {
+                name: p.name.to_owned(),
+                options: Vec::new(),
+                column: 0,
+            })
+        })
+        .collect();
+    Some(
+        Pipeline {
+            anchor: command_ir(host),
+            items,
+        }
+        .canonical(),
+    )
+}
+
+/// A pipeline checked against its command: the passes exist, are run by the command and fit
+/// their options, whose values are the checked values of their knobs.
+#[derive(Debug, Clone)]
+pub(crate) struct Checked {
+    command: String,
+    pipeline: Pipeline,
+    /// The metas of the passes in the order they run.
+    metas: Vec<&'static PassMeta>,
+}
+
+fn err(code: Code, step: &str, message: String) -> Diagnostic {
+    let d = Diagnostic::new(code, message);
+    if step.is_empty() {
+        d
+    } else {
+        d.with_step(Some(step.to_owned()))
+    }
+}
+
+/// Checks the `pipeline` text of a step that runs `command`. `step` names the step in the
+/// messages (empty for none).
+///
+/// # Errors
+/// `APP0109` to `APP0119` and `APP0124`, and `API0004` for a value that does not fit the knob
+/// of an option.
+pub(crate) fn check(
+    reg: &Registry,
+    step: &str,
+    command: &str,
+    text: &str,
+) -> Result<Checked, Diagnostic> {
+    let Some(host) = hosted(command) else {
+        return Err(err(
+            codes::PIPELINE_NONE,
+            step,
+            format!("step `{step}` has a `pipeline` key, but command `{command}` runs no pipeline"),
+        ));
+    };
+    let mut pipeline = Pipeline::parse(text).map_err(|e| {
+        err(
+            codes::PIPELINE_SYNTAX,
+            step,
+            format!(
+                "pipeline of step `{step}`, column {}: {}",
+                e.column, e.message
+            ),
+        )
+    })?;
+    let ir = command_ir(host);
+    if pipeline.anchor != ir {
+        return Err(err(
+            codes::PIPELINE_ANCHOR,
+            step,
+            format!(
+                "pipeline of step `{step}` is anchored on `{}`, but command `{command}` works on `{}`",
+                pipeline.anchor.anchor(),
+                ir.anchor()
+            ),
+        ));
+    }
+    let mut metas = Vec::new();
+    items(
+        reg,
+        step,
+        command,
+        host,
+        &mut pipeline.items,
+        false,
+        &mut metas,
+    )?;
+    for (i, m) in metas.iter().enumerate() {
+        if metas[..i].iter().any(|o| o.name == m.name) {
+            return Err(err(
+                codes::PIPELINE_TWICE,
+                step,
+                format!("pipeline of step `{step}` names pass `{}` twice", m.name),
+            ));
+        }
+        for a in m.after {
+            if metas[i + 1..].iter().any(|o| o.name == *a) {
+                return Err(err(
+                    codes::PIPELINE_AFTER,
+                    step,
+                    format!(
+                        "pipeline of step `{step}` runs pass `{}` before `{a}`, which it consumes",
+                        m.name
+                    ),
+                ));
+            }
+        }
+    }
+    let checked = Checked {
+        command: command.to_owned(),
+        pipeline,
+        metas,
+    };
+    if let Some(meta) = reg
+        .command(command)
+        .map(sc_api::command::ErasedCommand::meta)
+        && let Some(d) = checked.fact_order(step, &meta.prologue, &meta.epilogue)
+    {
+        return Err(d);
+    }
+    Ok(checked)
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "one check for each case of a pass in the list"
+)]
+fn items(
+    reg: &Registry,
+    step: &str,
+    command: &str,
+    host: &Hosted,
+    list: &mut [Item],
+    nested: bool,
+    metas: &mut Vec<&'static PassMeta>,
+) -> Result<(), Diagnostic> {
+    let ir = command_ir(host);
+    for item in list {
+        match item {
+            Item::Nest(n) => {
+                if !ir.unit_kinds().contains(&n.unit.as_str()) {
+                    return Err(err(
+                        codes::PIPELINE_UNIT,
+                        step,
+                        format!(
+                            "pipeline of step `{step}`, column {}: the `{}` IR has no unit kind `{}`; it has {}",
+                            n.column,
+                            ir.anchor(),
+                            n.unit,
+                            ir.unit_kinds().join(", ")
+                        ),
+                    ));
+                }
+                items(reg, step, command, host, &mut n.items, true, metas)?;
+            }
+            Item::Pass(p) => {
+                let Some(meta) = pass_meta(&p.name) else {
+                    return Err(err(
+                        codes::PIPELINE_PASS_UNKNOWN,
+                        step,
+                        format!(
+                            "pipeline of step `{step}`, column {}: `{}` is not a pass",
+                            p.column, p.name
+                        ),
+                    ));
+                };
+                if meta.ir != ir {
+                    return Err(err(
+                        codes::PIPELINE_PASS_IR,
+                        step,
+                        format!(
+                            "pipeline of step `{step}`, column {}: pass `{}` works on the `{}` IR, not on `{}`",
+                            p.column,
+                            meta.name,
+                            meta.ir.anchor(),
+                            ir.anchor()
+                        ),
+                    ));
+                }
+                if !host.passes.iter().any(|m| m.name == meta.name) {
+                    let have: Vec<&str> = host.passes.iter().map(|m| m.name).collect();
+                    return Err(err(
+                        codes::PIPELINE_NOT_HOSTED,
+                        step,
+                        format!(
+                            "pipeline of step `{step}`, column {}: command `{command}` does not run pass `{}`; it runs {}",
+                            p.column,
+                            meta.name,
+                            have.join(", ")
+                        ),
+                    ));
+                }
+                if nested && meta.units == Units::Whole {
+                    return Err(err(
+                        codes::PIPELINE_NEST,
+                        step,
+                        format!(
+                            "pipeline of step `{step}`, column {}: pass `{}` works on the whole subject and cannot run in a nest",
+                            p.column, meta.name
+                        ),
+                    ));
+                }
+                for (name, value) in &mut p.options {
+                    let Some((_, knob)) = meta.options.iter().find(|(o, _)| o == name) else {
+                        let have: Vec<&str> = meta.options.iter().map(|(o, _)| *o).collect();
+                        return Err(err(
+                            codes::PIPELINE_OPTION,
+                            step,
+                            format!(
+                                "pipeline of step `{step}`: pass `{}` has no option `{name}`; it has {}",
+                                meta.name,
+                                if have.is_empty() {
+                                    "none".to_owned()
+                                } else {
+                                    have.join(", ")
+                                }
+                            ),
+                        ));
+                    };
+                    let Some(def) = reg.knob(knob) else {
+                        return Err(err(
+                            codes::PASS_OPTION_KNOB,
+                            step,
+                            format!(
+                                "option `{name}` of pass `{}` sets unknown knob `{knob}`",
+                                meta.name
+                            ),
+                        ));
+                    };
+                    *value = def
+                        .check(value)
+                        .map_err(|d| d.with_step((!step.is_empty()).then(|| step.to_owned())))?;
+                }
+                metas.push(meta);
+            }
+        }
+    }
+    Ok(())
+}
+
+impl Checked {
+    /// The canonical text of the pipeline.
+    pub(crate) fn canonical(&self) -> String {
+        self.pipeline.canonical()
+    }
+
+    /// The knob namespaces of the passes, which the step reads besides those of its command.
+    pub(crate) fn namespaces(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.metas.iter().flat_map(|m| m.knobs.iter().copied())
+    }
+
+    /// The knobs that pass options set, by full name.
+    pub(crate) fn option_knobs(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        for (m, p) in self.metas.iter().zip(self.pipeline.passes()) {
+            for (name, _) in &p.options {
+                if let Some((_, knob)) = m.options.iter().find(|(o, _)| o == name) {
+                    out.push(*knob);
+                }
+            }
+        }
+        out
+    }
+
+    /// The plan a command runs: the passes in order with the checked options by knob name.
+    pub(crate) fn plan(&self) -> PipelinePlan {
+        let mut passes = Vec::new();
+        for (m, p) in self.metas.iter().zip(self.pipeline.passes()) {
+            let mut options: Vec<(String, KnobValue)> = p
+                .options
+                .iter()
+                .filter_map(|(name, v)| {
+                    m.options
+                        .iter()
+                        .find(|(o, _)| o == name)
+                        .map(|(_, knob)| ((*knob).to_owned(), v.clone()))
+                })
+                .collect();
+            options.sort_by(|a, b| a.0.cmp(&b.0));
+            passes.push(PassPlan {
+                name: m.name.to_owned(),
+                options,
+            });
+        }
+        PipelinePlan { passes }
+    }
+
+    /// The facts of the step command: the walk over its prologue, the passes and its epilogue.
+    pub(crate) fn facts(&self, prologue: &FrameFacts, epilogue: &FrameFacts) -> Derived {
+        let mut parts = vec![*prologue];
+        parts.extend(self.metas.iter().map(|m| m.facts));
+        parts.push(*epilogue);
+        walk(&parts)
+    }
+
+    /// `APP0124` when a pass needs a fact that an earlier part of the step broke.
+    pub(crate) fn fact_order(
+        &self,
+        step: &str,
+        prologue: &FrameFacts,
+        epilogue: &FrameFacts,
+    ) -> Option<Diagnostic> {
+        let got = self.facts(prologue, epilogue);
+        got.unsatisfiable.iter().next().map(|f| {
+            err(
+                codes::PIPELINE_FACTS,
+                step,
+                format!(
+                    "pipeline of step `{step}` needs fact `{}` after an earlier pass broke it",
+                    f.name()
+                ),
+            )
+        })
+    }
+
+    /// Checks the passes of the pipeline against the enable knobs of the step: a pass whose
+    /// knob is off must not be named, and a pass whose knob is on must be.
+    ///
+    /// # Errors
+    /// `APP0120` and `APP0121`.
+    pub(crate) fn check_gates(&self, step: &str, values: &KnobValues) -> Result<(), Diagnostic> {
+        let Some(host) = hosted(&self.command) else {
+            return Ok(());
+        };
+        for m in host.passes {
+            let Some(gate) = m.gate else { continue };
+            let on = matches!(values.get(gate), Some(KnobValue::Bool(true)));
+            let named = self.metas.iter().any(|n| n.name == m.name);
+            if named && !on {
+                return Err(err(
+                    codes::PIPELINE_GATE_OFF,
+                    step,
+                    format!(
+                        "pipeline of step `{step}` names pass `{}`, but knob `{gate}` is off for the step",
+                        m.name
+                    ),
+                ));
+            }
+            if !named && on {
+                return Err(err(
+                    codes::PIPELINE_GATE_ON,
+                    step,
+                    format!(
+                        "pipeline of step `{step}` leaves out pass `{}`, but knob `{gate}` is on for the step",
+                        m.name
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

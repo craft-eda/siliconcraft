@@ -199,6 +199,33 @@ path = "gate"
 command = "synth.clock_gate"
 "#,
             ).with_worker(),
+            Example::flow(
+                "Name the pass of the step and give it an option, which wins for that pass only",
+                r#"[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "rtl"
+command = "rtl.read"
+params = { sources = ["crates/sc-app/help/data/sel_reg.sv"], compilation_unit = "single" }
+
+[[step]]
+path = "elaborate"
+command = "synth.elaborate"
+params = { top = ["sel_reg"] }
+
+[[step]]
+path = "lower"
+command = "synth.lower"
+
+[[step]]
+path = "gate"
+command = "synth.clock_gate"
+pipeline = "bit(clock_gate{min_width=2})"
+"#,
+            ).with_worker(),
         ]})
         .with_see_also(&["synth.lower", "synth.logic_opt", "synth.map", "synth.check"])
         .with_diagnostics(&[
@@ -229,7 +256,9 @@ command = "synth.clock_gate"
     )]
     fn run(&self, ctx: &mut Ctx, _: ClockGateParams) -> Result<ClockGating, Diagnostic> {
         ctx.env.job.check()?;
-        let knobs = ClockGateKnobs::from_values(&ctx.env.knobs)?;
+        // The options of the pass in the pipeline of the step win for this pass only.
+        let pass_values = ctx.env.pass_knobs(ClockGatePass::META.name);
+        let knobs = ClockGateKnobs::from_values(&pass_values)?;
         if !knobs.enable {
             ctx.env.emit(Diagnostic::new(
                 SYN1215,
@@ -300,7 +329,7 @@ command = "synth.clock_gate"
                 reproof,
             },
         );
-        let refinement = ClockGateRefinement::new(pass.record(), reproof);
+        let refinement = ClockGateRefinement::new(reproof);
         run_pass(&mut ctx.env, &mut pass, &mut subject, &refinement)?;
         let report = &pass.report;
         let out = ClockGating {

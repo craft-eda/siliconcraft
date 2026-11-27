@@ -860,7 +860,7 @@ fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
             return Err(r.malformed("bit.arith.role_tag", "the signals are not in order"));
         }
         last = Some(key);
-        ir.arith
+        Arc::make_mut(&mut ir.arith)
             .entry(key.0)
             .or_default()
             .push((role, Lit::from_raw(l)));
@@ -973,6 +973,10 @@ impl Extension for BitIr {
         other
             .downcast_ref::<BitIr>()
             .is_some_and(|o| BitIr::content_eq(self, o))
+    }
+
+    fn changed_units(&self, since: &dyn Extension) -> Option<Vec<u32>> {
+        Some(BitIr::changed_units(self, since.downcast_ref::<BitIr>()?))
     }
 
     /// Counts and retags dead rows too: a dead node or cell keeps its tag until a dissolve or

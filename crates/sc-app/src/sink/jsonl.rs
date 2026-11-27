@@ -69,6 +69,7 @@ mod tests {
                 step: "a".into(),
                 body: EventBody::StepBegin {
                     command: "db.stats".into(),
+                    pipeline: None,
                 },
             },
             Event {

@@ -261,6 +261,7 @@ mod tests {
             step: "a".into(),
             body: EventBody::StepBegin {
                 command: "db.stats".into(),
+                pipeline: None,
             },
         };
         let build = BuildId::from_parts("0.0.0", None, false);

@@ -594,6 +594,10 @@ impl Extension for WordIr {
         ])
     }
 
+    fn changed_units(&self, since: &dyn Extension) -> Option<Vec<u32>> {
+        Some(WordIr::changed_units(self, since.downcast_ref::<WordIr>()?))
+    }
+
     fn content_eq(&self, other: &dyn Extension) -> bool {
         other
             .downcast_ref::<WordIr>()

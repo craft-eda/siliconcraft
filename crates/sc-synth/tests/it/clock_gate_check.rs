@@ -7,20 +7,22 @@
     reason = "tests; literals read best as a, b, e, m"
 )]
 
+use std::sync::Arc;
+
 use sc_api::knob::Knobs;
 use sc_bit::{BModuleId, BitIr, Lit, SetReset};
 use sc_kernel::Env;
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta, PassReport, run_pass};
 use sc_synth::SynthKnobs;
 use sc_synth::{
-    BitSubject, ClockGateOpts, ClockGatePass, ClockGateRefinement, GateOp, RelKind, Relation,
-    SharedRecord, Why,
+    BitSubject, ClockGateOpts, ClockGatePass, ClockGateRefinement, GateOp, GateRecord, RelKind,
+    Relation, Why,
 };
 
 use super::clock_gate::{Fx, by_name, fx, gates, opts, out, reproof, seq_by_name, subject};
 use super::common::fixture::match_lib;
 
-type Edit = Box<dyn Fn(&mut BitSubject, &SharedRecord)>;
+type Edit = Box<dyn Fn(&mut BitSubject, &mut GateRecord)>;
 
 /// A pass that runs the clock gate pass and then edits its result.
 struct Corrupt<'a> {
@@ -29,6 +31,8 @@ struct Corrupt<'a> {
 }
 
 impl Pass<BitSubject> for Corrupt<'_> {
+    type Evidence = Arc<GateRecord>;
+
     fn meta(&self) -> PassMeta {
         PassMeta::new("clock_gate", "a test pass", IrKind::Bit).with_check(CheckKind::Output {
             by: OutputBy::Simulate {
@@ -41,10 +45,11 @@ impl Pass<BitSubject> for Corrupt<'_> {
         &mut self,
         subject: &mut BitSubject,
         env: &mut Env,
-    ) -> Result<(), sc_api::diag::Diagnostic> {
-        self.inner.run(subject, env)?;
-        (self.edit)(subject, &self.inner.record());
-        Ok(())
+    ) -> Result<Arc<GateRecord>, sc_api::diag::Diagnostic> {
+        let ran = self.inner.run(subject, env)?;
+        let mut record: GateRecord = (*ran).clone();
+        (self.edit)(subject, &mut record);
+        Ok(Arc::new(record))
     }
 }
 
@@ -73,7 +78,7 @@ fn go(ir: BitIr, min_width: u32, conflicts: u64, edit: Edit) -> Run {
             ..opts(min_width)
         },
     );
-    let check = ClockGateRefinement::new(pass.record(), reproof(conflicts));
+    let check = ClockGateRefinement::new(reproof(conflicts));
     let mut gate = Corrupt { inner: pass, edit };
     let before = subject(ir);
     let mut after = before.clone();
@@ -141,7 +146,7 @@ fn a_changed_ir_with_an_empty_record_fails() {
         shared().ir,
         3,
         1000,
-        Box::new(|_, rec| *rec.lock().unwrap() = sc_synth::GateRecord::default()),
+        Box::new(|_, rec| *rec = sc_synth::GateRecord::default()),
     );
     assert_eq!(
         r.failed(),
@@ -200,7 +205,7 @@ fn a_recorded_move_onto_a_gate_of_another_enable_fails() {
             // in the record.
             let seq = seq_by_name(&s.ir, top(), "b[0]");
             s.ir.set_dff_controls(&[(seq, out(&g[0].1), None)]).unwrap();
-            for op in &mut rec.lock().unwrap().ops {
+            for op in &mut rec.ops {
                 if let GateOp::Move { seq: q, gate, .. } = op
                     && *q == seq
                 {
@@ -230,7 +235,7 @@ fn a_recorded_take_that_is_not_in_gate_form_fails() {
         d.ir,
         3,
         1000,
-        Box::new(move |_, rec| rec.lock().unwrap().takes[0].clk = clk2),
+        Box::new(move |_, rec| rec.takes[0].clk = clk2),
     );
     assert_eq!(
         r.failed(),
@@ -257,7 +262,7 @@ fn a_recorded_move_behind_a_gate_of_another_clock_fails() {
             assert_eq!(g[0].1.clk, Some(clk), "gate 0 is on `clk`");
             let seq = seq_by_name(&s.ir, top(), "b[0]");
             s.ir.set_dff_controls(&[(seq, out(&g[0].1), None)]).unwrap();
-            for op in &mut rec.lock().unwrap().ops {
+            for op in &mut rec.ops {
                 if let GateOp::Move { seq: q, gate, .. } = op
                     && *q == seq
                 {
@@ -282,7 +287,7 @@ fn equal_move(en0: Lit, e: Lit) -> Edit {
         let b0 = seq_by_name(&s.ir, top(), "b[0]");
         let g0 = out(&gates(&s.ir, top())[0].1);
         s.ir.set_dff_controls(&[(b0, g0, None)]).unwrap();
-        let mut r = rec.lock().unwrap();
+        let r = rec;
         let i = u32::try_from(r.relations.len()).unwrap();
         r.relations.push(Relation {
             m: top(),
@@ -342,7 +347,7 @@ fn implied_move(en0: Lit, e: Lit) -> Edit {
         let b0 = seq_by_name(&s.ir, top(), "b[0]");
         let g0 = out(&gates(&s.ir, top())[0].1);
         s.ir.set_dff_controls(&[(b0, g0, Some(en0))]).unwrap();
-        let mut r = rec.lock().unwrap();
+        let r = rec;
         let i = u32::try_from(r.relations.len()).unwrap();
         r.relations.push(Relation {
             m: top(),
@@ -455,7 +460,7 @@ fn open_run_n(n: u32, conflicts: u64) -> Run {
             let c0 = seq_by_name(&s.ir, top(), "c[0]");
             let g0 = out(&gates(&s.ir, top())[0].1);
             s.ir.set_dff_controls(&[(c0, g0, Some(e1))]).unwrap();
-            let mut r = rec.lock().unwrap();
+            let r = rec;
             r.relations.push(Relation {
                 m: top(),
                 kind: RelKind::Implies,
@@ -526,7 +531,7 @@ fn a_record_that_cannot_be_applied_is_syn1211() {
         3,
         1000,
         Box::new(|_, rec| {
-            for op in &mut rec.lock().unwrap().ops {
+            for op in &mut rec.ops {
                 if let GateOp::Move { gate, .. } = op {
                     *gate = 7;
                 }

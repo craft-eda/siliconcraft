@@ -366,6 +366,37 @@ path = "sweep"
 command = "synth.remove_unread"
 "#,
             ).with_worker(),
+            Example::flow(
+                "Run only the removal, with the two proofs off",
+                r#"[knobs.synth]
+hold_constants = false
+seq_sweep = false
+
+[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "rtl"
+command = "rtl.read"
+params = { sources = ["crates/sc-app/help/data/unread_reg.sv"], compilation_unit = "single" }
+
+[[step]]
+path = "elaborate"
+command = "synth.elaborate"
+params = { top = ["unread_reg"] }
+
+[[step]]
+path = "lower"
+command = "synth.lower"
+
+[[step]]
+path = "sweep"
+command = "synth.remove_unread"
+pipeline = "bit(remove_unread)"
+"#,
+            ).with_worker(),
         ]})
         .with_see_also(&["synth.lower", "synth.logic_opt", "synth.check"])
         .with_diagnostics(&[
@@ -417,7 +448,16 @@ command = "synth.remove_unread"
                 .map(|w| applied_in(bit, w, design.ext::<Tops>(&TOPS)))
                 .unwrap_or_default(),
         };
-        let held = if SynthKnobs::from_values(&ctx.env.knobs)?.hold_constants {
+        // The passes of the step: `after` keeps their order, so a pipeline can only leave some out
+        // (the enable knobs agree with it, checked when the flow is prepared).
+        let plan = ctx.env.pipeline_plan(&[
+            HoldConstants::META.name,
+            RegisterCorrespondence::META.name,
+            RemoveUnread::META.name,
+        ]);
+        let held = if plan.has(HoldConstants::META.name)
+            && SynthKnobs::from_values(&ctx.env.knobs)?.hold_constants
+        {
             hold_step(ctx, &mut subject)?
         } else {
             HoldCounts::default()
@@ -436,7 +476,11 @@ command = "synth.remove_unread"
                 None => false,
             }
         });
-        let (seq, rows, gold) = seq_sweep(ctx, &mut subject, flat)?;
+        let (seq, rows, gold) = if plan.has(RegisterCorrespondence::META.name) {
+            seq_sweep(ctx, &mut subject, flat)?
+        } else {
+            (SeqSweep::default(), Vec::new(), None)
+        };
         let entries = record_entries(bit, gold.as_deref(), &held.proven, &rows, flat);
         let facts = held.proven.len() + rows.len();
         if facts > 0
@@ -452,7 +496,9 @@ command = "synth.remove_unread"
             ));
         }
         let mut pass = RemoveUnread::default();
-        run_pass(&mut ctx.env, &mut pass, &mut subject, &BitRefinement)?;
+        if plan.has(RemoveUnread::META.name) {
+            run_pass(&mut ctx.env, &mut pass, &mut subject, &BitRefinement)?;
+        }
         let out = UnreadRemoval {
             modules: u32::try_from(pass.removed.iter().filter(|r| r.registers > 0).count())
                 .unwrap_or(u32::MAX),
@@ -486,7 +532,9 @@ command = "synth.remove_unread"
         for d in pass.notes() {
             ctx.env.emit(d);
         }
-        if pass.removed.is_empty() && out.seq.proved_const + out.seq.merged == 0 {
+        // Without the removal pass in the pipeline, the hold step is what can have changed the IR.
+        let held_changes = !plan.has(RemoveUnread::META.name) && held.replaced + held.folded > 0;
+        if pass.removed.is_empty() && out.seq.proved_const + out.seq.merged == 0 && !held_changes {
             return Ok(out);
         }
         let mut t = ctx.db.begin();

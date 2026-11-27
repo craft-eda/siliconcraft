@@ -1121,6 +1121,17 @@ pub struct DpRegionTable {
 pub type DpPorts = Arc<[crate::dp_region::PortNet]>;
 
 impl DpRegionTable {
+    /// True when a column differs from `since`, an older clone: some chunk is not the same
+    /// allocation (`Column::changed_chunks`). False means the two hold the same rows.
+    #[must_use]
+    pub fn changed_since(&self, since: &DpRegionTable) -> bool {
+        !self.name.changed_chunks(&since.name).is_empty()
+            || !self.alive.changed_chunks(&since.alive).is_empty()
+            || !self.record.changed_chunks(&since.record).is_empty()
+            || !self.ports.changed_chunks(&since.ports).is_empty()
+            || !self.addends.changed_chunks(&since.addends).is_empty()
+    }
+
     /// The number of rows, including dead ones.
     #[must_use]
     pub fn len(&self) -> u32 {

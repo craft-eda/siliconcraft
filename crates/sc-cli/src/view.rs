@@ -379,7 +379,7 @@ impl View {
 
     fn record_with(&mut self, e: &Event, t_ms: u64, timed: bool) {
         match &e.body {
-            EventBody::StepBegin { command } => self.begin(&e.step, command, t_ms, timed),
+            EventBody::StepBegin { command, .. } => self.begin(&e.step, command, t_ms, timed),
             EventBody::Diagnostic { diagnostic, .. } => {
                 match diagnostic.severity() {
                     Severity::Error => self.status.errors += 1,
@@ -1111,6 +1111,7 @@ mod tests {
             step: step.into(),
             body: EventBody::StepBegin {
                 command: "t.cmd".into(),
+                pipeline: None,
             },
         }
     }

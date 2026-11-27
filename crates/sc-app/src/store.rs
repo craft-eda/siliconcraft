@@ -225,7 +225,7 @@ fn wrong_hash(step: &StepPath, got: CheckpointHash, want: CheckpointHash) -> Dia
         STORE_HASH,
         format!(
             "the stored checkpoint for step `{}` has hash {got}, expected {want}: a knob, param, \
-             input file or the step path changed",
+             input file, pipeline or the step path changed",
             step.as_str()
         ),
     );
