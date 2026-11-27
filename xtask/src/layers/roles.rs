@@ -203,7 +203,7 @@ impl Names {
 
 /// Whether the attributes make the item test code: `#[test]`, `#[cfg(test)]` and a `cfg` that
 /// names `test` and no `not`.
-fn is_test(attrs: &[Attribute]) -> bool {
+pub(crate) fn is_test(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|a| {
         if a.path().is_ident("test") {
             return true;

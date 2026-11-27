@@ -4,6 +4,7 @@
 
 mod affected;
 mod bot;
+mod buildtime;
 mod cache;
 mod ci;
 pub mod claim;
@@ -19,6 +20,7 @@ mod layers;
 mod lints;
 mod local_ci;
 mod merge;
+mod ratchet;
 mod runner;
 mod stack;
 mod targetsize;
@@ -119,6 +121,31 @@ pub enum Command {
     },
     /// Check crate dependencies against the layer table in `xtask/layers.toml`.
     Layers,
+    /// Measure the rebuild time of a one-line edit in command bodies of `sc-app` and in the
+    /// domain crates `sc-timing`, `sc-db` and `sc-synth`: the build of `sc` (with the
+    /// `sc-server` and `sc-tcl` tail) and of the test binaries of the crate, median of the runs,
+    /// as JSON. Needs a clean tree for the edited files and a target folder of its own.
+    BuildTime {
+        /// The target folder (default `<workspace>/target/build-time`).
+        #[arg(long)]
+        target_dir: Option<std::path::PathBuf>,
+        /// Runs per point; the median is the figure.
+        #[arg(long, default_value_t = 3)]
+        runs: usize,
+        /// Only these points (default: all).
+        #[arg(long)]
+        only: Vec<String>,
+        /// Also write the rows to this file.
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
+    /// Check the ratchets in `xtask/ratchet.toml` (debts that may only shrink); `--bless` lowers
+    /// them to what the code holds and never raises one.
+    Ratchet {
+        /// Rewrite the table.
+        #[arg(long)]
+        bless: bool,
+    },
     /// Steps of the scheduled benchmark that the GitHub App performs: open the results pull
     /// request, check it before the merge, start the next attempt of a run without a VM.
     Bot {
@@ -280,6 +307,24 @@ pub fn run(cli: Cli) -> Result<()> {
         }
         Command::LocalCi { rev } => local_ci::run(&std::env::current_dir()?, &rev),
         Command::Layers => layers::check(&workspace_root()),
+        Command::BuildTime {
+            target_dir,
+            runs,
+            only,
+            out,
+        } => {
+            let root = workspace_root();
+            buildtime::run(
+                &root,
+                &buildtime::Options {
+                    target_dir: target_dir.unwrap_or_else(|| root.join("target/build-time")),
+                    runs,
+                    only,
+                    out,
+                },
+            )
+        }
+        Command::Ratchet { bless } => ratchet::run(&workspace_root(), bless),
         Command::Labels { prune } => labels::sync(&workspace_root(), prune),
         Command::TargetName => {
             eprintln!("{}", claim::name_own(&workspace_root())?);

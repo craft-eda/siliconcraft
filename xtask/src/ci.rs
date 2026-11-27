@@ -13,7 +13,8 @@ use anyhow::{Context, Result};
 
 use crate::affected::{self, Selection};
 use crate::{
-    cache, cmd, conflict, examples, layers, lints, stack, testcache, trailers, workspace_root,
+    cache, cmd, conflict, examples, layers, lints, ratchet, stack, testcache, trailers,
+    workspace_root,
 };
 
 /// The fixed seed of property tests in CI.
@@ -125,6 +126,7 @@ pub fn run(mode: &Mode, test_cache: bool) -> Result<()> {
     dependency_policy()?;
     isolated_tests(&root)?;
     layers::check(&root)?;
+    ratchet::check(&root)?;
     if sel.is_full() || sel.crates.contains("xtask-stack") {
         stack::run("coverage", &[])?;
     } else {

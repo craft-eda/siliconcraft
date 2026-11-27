@@ -230,6 +230,10 @@ pub fn check(root: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn is_test_attrs(attrs: &[syn::Attribute]) -> bool {
+    roles::is_test(attrs)
+}
+
 fn violations(table: &Table, meta: &Metadata) -> Vec<String> {
     let mut out = Vec::new();
     for (krate, deps) in &table.same_layer {

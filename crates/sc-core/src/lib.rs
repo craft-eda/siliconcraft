@@ -14,4 +14,5 @@ pub mod hier_name;
 pub mod id;
 pub mod names;
 pub mod reg_name;
+pub mod sorted;
 pub mod units;
