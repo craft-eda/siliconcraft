@@ -40,8 +40,16 @@ fn remap(c: &mut Ctx) -> Value {
 }
 
 fn remap_with(c: &mut Ctx, threads: usize) -> Value {
+    remap_hooked(c, threads, || {})
+}
+
+/// The command at `threads` threads, with `hooks` run first on the thread that runs the command
+/// (the hooks of `sc_app::scoped_hook` belong to a thread); they are cleared after the run.
+fn remap_hooked(c: &mut Ctx, threads: usize, hooks: impl FnOnce() + Send) -> Value {
     let reg = registry();
     sc_kernel::run_at(threads, || {
+        let _reset = sc_app::scoped_hook::Reset;
+        hooks();
         reg.command("opt.remap_timing")
             .unwrap()
             .run_json(c, json!({}))
@@ -145,10 +153,10 @@ fn a_region_whose_cover_reads_a_constant_is_cut_smaller_and_the_round_goes_on() 
     // tie insertion: the region is left as it is. Here the hook makes every region of more than
     // 8 gates read a constant: the one region of the adder is left, the round has no region, the
     // regions are cut smaller and the round goes on with the small ones.
-    sc_app::scoped_hook::constant_cover_above(Some(8));
     let mut c = mapped(300);
-    let out = remap(&mut c);
-    sc_app::scoped_hook::constant_cover_above(None);
+    let out = remap_hooked(&mut c, 1, || {
+        sc_app::scoped_hook::constant_cover_above(Some(8));
+    });
     assert_ne!(out["stop"], "no_gate", "{out}");
     assert!(out["kept_rounds"].as_u64().unwrap() >= 1, "{out}");
     assert!(
@@ -1058,9 +1066,9 @@ fn a_region_whose_cover_is_larger_is_left_while_a_smaller_one_is_spliced() {
     call(&reg, &mut c).unwrap();
     knob(&mut c, "opt.remap_timing.enabled", KnobValue::Bool(true));
     assert_eq!(ha_count(&c), 2);
-    sc_app::scoped_hook::inflate_cover_of_region(Some(0));
-    let out = remap(&mut c);
-    sc_app::scoped_hook::inflate_cover_of_region(None);
+    let out = remap_hooked(&mut c, 1, || {
+        sc_app::scoped_hook::inflate_cover_of_region(Some(0));
+    });
     let area = &out["area_remap"];
     assert_eq!(area["regions"], 2, "{out}");
     assert_eq!(area["regions_kept"], 1, "{out}");

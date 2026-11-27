@@ -15,7 +15,7 @@ use sc_kernel::Env;
 use sc_synth::codes::SYN0507;
 use sc_synth::net_region::{GateInst, design_gates};
 use sc_synth::rewrite::{
-    EngineState, Hooks, Planned, RemapGenerator, RoundTiming, Selector, fixed_names, rewrite_round,
+    EngineState, Planned, RemapGenerator, RoundTiming, Selector, fixed_names, rewrite_round,
 };
 use sc_synth::timing::{BufferedWire, WireModel, wire_model};
 use sc_synth::{
@@ -24,27 +24,7 @@ use sc_synth::{
 };
 
 use super::provider::NetlistTiming;
-
-/// The test faults of the round, read from `scoped_hook`.
-pub(crate) struct ScopedHooks;
-
-impl Hooks for ScopedHooks {
-    fn begin_round(&self) {
-        super::scoped_hook::begin_round();
-    }
-
-    fn armed(&self) -> bool {
-        super::scoped_hook::armed()
-    }
-
-    fn inflated(&self, index: usize) -> f64 {
-        super::scoped_hook::inflated(index)
-    }
-
-    fn constant_cover(&self, gates: usize) -> bool {
-        super::scoped_hook::constant_cover(gates)
-    }
-}
+use super::scoped_hook::ScopedHooks;
 
 impl RoundTiming for NetlistTiming {
     fn gate_slack_ready(
@@ -281,7 +261,7 @@ pub(crate) fn plan(
         opts,
         bound,
         checks,
-        &ScopedHooks,
+        &ScopedHooks::current(),
     )
 }
 

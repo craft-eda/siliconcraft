@@ -647,8 +647,7 @@ fn a_critical_map_with_nothing_critical_keeps_the_epoch_and_says_so() {
     );
 }
 
-/// The hook of `sc_app::scoped_hook` is process-wide; nextest runs each test in a process of its
-/// own, so no other test sees it.
+/// The hook of `sc_app::scoped_hook` belongs to the thread that sets it, so no other test sees it.
 #[test]
 fn a_failing_region_check_is_syn0429_and_leaves_the_design_unchanged() {
     let reg = registry();
@@ -663,6 +662,26 @@ fn a_failing_region_check_is_syn0429_and_leaves_the_design_unchanged() {
     assert_eq!(err.code().as_str(), "SYN0429", "{}", err.message);
     assert_eq!(c.db.snapshot().epoch, before, "the transaction is dropped");
     assert_eq!(insts(&c), before_insts);
+}
+
+/// A hook set by one test does not reach a scoped map that runs on another thread of the same
+/// process (the tests of one binary share a process under `cargo test`).
+#[test]
+fn a_hook_set_on_one_thread_does_not_reach_a_scoped_map_on_another() {
+    sc_app::scoped_hook::corrupt_next_splice(true);
+    // `run_at` runs the closure on a thread of a pool, not on this one.
+    let other = sc_kernel::run_at(1, || {
+        let reg = registry();
+        let mut c = timed_ctx(&reg, 10);
+        call(&reg, &mut c).unwrap();
+        knob(&mut c, "map.critical_slack", KnobValue::Float(1e9));
+        scoped(&mut c, &reg, "critical", "slack").map(|_| ())
+    })
+    .unwrap();
+    sc_app::scoped_hook::corrupt_next_splice(false);
+    if let Err(e) = other {
+        panic!("{}: {}", e.code().as_str(), e.message);
+    }
 }
 
 #[test]

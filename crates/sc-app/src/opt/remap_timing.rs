@@ -58,7 +58,8 @@ use crate::builtin::fail;
 use crate::registry::Registry;
 use crate::synth::provider::{NetlistTiming, SlackBudget, StepFigures};
 use crate::synth::rewrite::{RoundView, drivers_of, in_tree_regime, size_by_gain, topo_order};
-use crate::synth::scoped::{ScopedHooks, exclude_marked};
+use crate::synth::scoped::exclude_marked;
+use crate::synth::scoped_hook::ScopedHooks;
 use crate::timing::step_model::StepModel;
 use sc_synth::rewrite::{
     EngineState, NoopWhy, Planned, RemapGenerator, ScopeReport, Selector, fixed_names,
@@ -647,7 +648,7 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
             &opts,
             bound,
             checks.as_ref(),
-            &ScopedHooks,
+            &ScopedHooks::current(),
         );
         let planned = match planned {
             Ok(p) => p,
@@ -932,7 +933,7 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
             &opts,
             bound,
             checks.as_ref(),
-            &ScopedHooks,
+            &ScopedHooks::current(),
         );
         match planned {
             Err(diags) => {
