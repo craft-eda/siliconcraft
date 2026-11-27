@@ -131,7 +131,7 @@ fn pin2(m: &PlaceModel, pos: &[Point], orient: &[Orient], obj: usize, slot: usiz
 /// nets at their positions. Ports have no area; a pin outside the grid counts in the nearest
 /// tile.
 ///
-/// Integer additions into atomic counters, in tasks of [`GRAIN`] objects or nets, so the
+/// Integer additions into atomic counters, in tasks of `GRAIN` objects or nets, so the
 /// result does not depend on the thread count or the order of the tasks. Memory: 8 bytes per
 /// tile and 4 per tile.
 ///
