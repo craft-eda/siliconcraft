@@ -87,13 +87,27 @@ pub(crate) struct BandViol {
     pub violations: u64,
 }
 
+/// The iteration 0 violations binned by the window use of one provider.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ProviderViol {
+    pub bands: [BandViol; 5],
+    /// Spearman's rank correlation of the window use (117 um) with the violations of the
+    /// `GCell`s of the group.
+    pub spearman: f64,
+    /// The error of the band means as a predictor of the violations per `GCell` (see
+    /// `band_error`): 0 is perfect.
+    pub band_error: f64,
+}
+
 /// Iteration 0 violations of one group.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct GroupViol {
     pub violations: u64,
     pub per_gcell: f64,
-    pub bands: [BandViol; 5],
-    /// The violations per band times the kept share of the band; none without a kept-share table.
+    /// By provider: `place.rudy`, `route.estimate` and `route.global`.
+    pub by_provider: BTreeMap<String, ProviderViol>,
+    /// The `route.global` violations per band times the kept share of the band (the table is of
+    /// that provider); none without a kept-share table.
     pub predicted_residual_by_band: Option<[f64; 5]>,
     pub predicted_residual: Option<f64>,
 }
@@ -235,6 +249,10 @@ pub(crate) fn assemble(
         .context("no route.global provider")?;
     let k117 = WINDOWS[0].1;
     let use117 = super::window_use(&pl, gsum, k117);
+    let uses: Vec<(String, Vec<f64>)> = sums
+        .iter()
+        .map(|(p, s)| (p.id.clone(), super::window_use(&pl, s, k117)))
+        .collect();
     let near_dbu = (NEAR_PIN_UM * inp.dbu_per_um as f64).round() as i64;
     let region_mask = &masks[0].1;
     let mut row0 = None;
@@ -243,7 +261,7 @@ pub(crate) fn assemble(
         let vg = super::per_gcell(&pl, v0);
         let mut gv = BTreeMap::new();
         for (name, mask) in &masks {
-            let (cells, viol) = super::by_band(&use117, &vg, mask);
+            let (_, viol) = super::by_band(&use117, &vg, mask);
             let total: f64 = viol.iter().sum();
             let (pred, pred_total) = match kept {
                 Some(k) => {
@@ -258,10 +276,23 @@ pub(crate) fn assemble(
                 GroupViol {
                     violations: total as u64,
                     per_gcell: if gc > 0 { total / gc as f64 } else { 0.0 },
-                    bands: std::array::from_fn(|b| BandViol {
-                        gcells: cells[b],
-                        violations: viol[b] as u64,
-                    }),
+                    by_provider: uses
+                        .iter()
+                        .map(|(id, u)| {
+                            let (c, v) = super::by_band(u, &vg, mask);
+                            (
+                                id.clone(),
+                                ProviderViol {
+                                    bands: std::array::from_fn(|b| BandViol {
+                                        gcells: c[b],
+                                        violations: v[b] as u64,
+                                    }),
+                                    spearman: super::spearman(u, &vg, mask),
+                                    band_error: super::band_error(u, &vg, mask),
+                                },
+                            )
+                        })
+                        .collect(),
                     predicted_residual_by_band: pred,
                     predicted_residual: pred_total,
                 },
@@ -709,31 +740,34 @@ pub(crate) fn report_text(name: &str, s: &RouteScore) -> String {
     if let Some(r) = &s.row0 {
         let _ = writeln!(t, "  iteration 0: {} violations", r.violations);
         for (g, gv) in &r.groups {
-            let bands: Vec<String> = gv
-                .bands
-                .iter()
-                .enumerate()
-                .map(|(i, b)| {
-                    format!(
-                        "{} {} GCells {} viol ({:.2}/GCell)",
-                        BAND_NAMES[i],
-                        b.gcells,
-                        b.violations,
-                        if b.gcells > 0 {
-                            b.violations as f64 / b.gcells as f64
-                        } else {
-                            0.0
-                        }
-                    )
-                })
-                .collect();
-            let _ = writeln!(
-                t,
-                "    {g}: {} ({:.2}/GCell); {}",
-                gv.violations,
-                gv.per_gcell,
-                bands.join("; ")
-            );
+            let _ = writeln!(t, "    {g}: {} ({:.2}/GCell)", gv.violations, gv.per_gcell);
+            for (id, pv) in &gv.by_provider {
+                let bands: Vec<String> = pv
+                    .bands
+                    .iter()
+                    .enumerate()
+                    .map(|(i, b)| {
+                        format!(
+                            "{} {} GCells {} viol ({:.2}/GCell)",
+                            BAND_NAMES[i],
+                            b.gcells,
+                            b.violations,
+                            if b.gcells > 0 {
+                                b.violations as f64 / b.gcells as f64
+                            } else {
+                                0.0
+                            }
+                        )
+                    })
+                    .collect();
+                let _ = writeln!(
+                    t,
+                    "      {id}: Spearman {:.3}, band error {:.3}; {}",
+                    pv.spearman,
+                    pv.band_error,
+                    bands.join("; ")
+                );
+            }
             if let Some(p) = gv.predicted_residual {
                 let _ = writeln!(t, "      predicted residual {p:.0}");
             }

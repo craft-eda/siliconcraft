@@ -75,6 +75,60 @@ fn a_shifted_window_changes_the_counts() {
     assert_ne!(shifted, band_counts(&pl, &p, 8));
 }
 
+/// Spearman's rho: 1 for the same order, -1 for the reverse, ties take mean ranks, and a mask
+/// leaves `GCell`s out. With a tie, x = 1, 2, 2, 4 has ranks 1, 2.5, 2.5, 4 against 1 to 4 for
+/// y = 1, 2, 3, 4: rho = 0.9486833 (the square root of 0.9).
+#[test]
+fn spearman_on_hand_series() {
+    let all = [true; 4];
+    let x = [1.0, 2.0, 3.0, 4.0];
+    assert!((spearman(&x, &x, &all) - 1.0).abs() < 1e-12);
+    assert!((spearman(&x, &[4.0, 3.0, 2.0, 1.0], &all) + 1.0).abs() < 1e-12);
+    let t = spearman(&[1.0, 2.0, 2.0, 4.0], &x, &all);
+    assert!((t - 0.948_683_298_050_513_8).abs() < 1e-12, "{t}");
+    assert_eq!(spearman(&[1.0; 4], &x, &all), 0.0);
+    // The mask leaves the odd one out: the other three agree.
+    assert!((spearman(&[1.0, 9.0, 2.0, 3.0], &x, &[true, false, true, true]) - 1.0).abs() < 1e-12);
+}
+
+/// The band error: with two bands of use, the violations 1 and 3 in the low band (mean 2) and 10
+/// in the high one: errors 1 + 1 + 0 over 14 violations.
+#[test]
+fn the_band_error_is_the_misses_of_the_band_means() {
+    let use_w = [0.1, 0.1, 0.9];
+    let viol = [1.0, 3.0, 10.0];
+    assert!((band_error(&use_w, &viol, &[true; 3]) - 2.0 / 14.0).abs() < 1e-12);
+    assert_eq!(band_error(&use_w, &[0.0; 3], &[true; 3]), 0.0);
+}
+
+/// Each provider bins the violations by its own window use: a provider that sees the use of
+/// the left half as 0.9 and the right as 0.1 has the violations of the left half in its top band.
+#[test]
+fn the_violations_are_binned_by_each_providers_own_use() {
+    let v0 = vec![short_at(Some(0)); 4];
+    let opts = RouteOptions {
+        level: 2,
+        ..RouteOptions::default()
+    };
+    let r0 = assemble(&inputs(Some(v0), None), &opts, &envelope(), None)
+        .unwrap()
+        .row0
+        .unwrap();
+    let g = &r0.groups["all"];
+    // `place.congestion` has no demand in these inputs (use 0): every GCell in the lowest
+    // band; `route.global` has 0.8 everywhere: the band 0.8-0.85.
+    let rudy = &g.by_provider["place.rudy"];
+    assert_eq!(rudy.bands[0].violations, 4);
+    assert_eq!(rudy.bands[3].gcells, 0);
+    let global = &g.by_provider["route.global"];
+    assert_eq!(
+        (global.bands[3].gcells, global.bands[3].violations),
+        (1600, 4)
+    );
+    // The estimate has 0.4 everywhere: the lowest band.
+    assert_eq!(g.by_provider["route.estimate"].bands[0].violations, 4);
+}
+
 #[test]
 fn the_window_sum_is_clipped_at_the_die() {
     let v: Vec<f64> = (0..9).map(f64::from).collect();
@@ -593,6 +647,7 @@ fn the_study_tables_are_reproduced() {
     let r0 = s.row0.as_ref().unwrap();
     assert_eq!(r0.violations, 365_050);
     let g = &r0.groups["all"];
+    let g = &g.by_provider["route.global"];
     let n: Vec<u64> = g.bands.iter().map(|b| b.gcells).collect();
     assert_eq!(n, [62_289, 21_257, 11_832, 7_317, 9_195]);
     // The study's two lowest rows: 0.69 and 1.14 per GCell over 32,323 and 29,966 GCells.

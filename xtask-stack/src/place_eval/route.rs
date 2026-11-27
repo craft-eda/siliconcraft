@@ -920,6 +920,68 @@ pub(crate) fn by_band(use_w: &[f64], viol: &[f64], mask: &[bool]) -> ([u64; 5], 
     (n, v)
 }
 
+/// Spearman's rank correlation of two series over the `GCell`s of a mask (ties take the mean of
+/// their ranks): how well the order of the window use predicts the order of the violations.
+/// 0 when a series is constant or the mask holds fewer than two `GCell`s.
+pub(crate) fn spearman(x: &[f64], y: &[f64], mask: &[bool]) -> f64 {
+    let idx: Vec<usize> = (0..x.len()).filter(|&i| mask[i]).collect();
+    if idx.len() < 2 {
+        return 0.0;
+    }
+    let ranks = |v: &dyn Fn(usize) -> f64| -> Vec<f64> {
+        let mut order: Vec<usize> = (0..idx.len()).collect();
+        order.sort_by(|&a, &b| v(idx[a]).total_cmp(&v(idx[b])).then(a.cmp(&b)));
+        let mut r = vec![0.0; idx.len()];
+        let mut i = 0;
+        while i < order.len() {
+            let mut j = i;
+            while j + 1 < order.len() && v(idx[order[j + 1]]).total_cmp(&v(idx[order[i]])).is_eq() {
+                j += 1;
+            }
+            let mean = (i + j) as f64 / 2.0 + 1.0;
+            for &k in &order[i..=j] {
+                r[k] = mean;
+            }
+            i = j + 1;
+        }
+        r
+    };
+    let (a, b) = (ranks(&|i| x[i]), ranks(&|i| y[i]));
+    let n = a.len() as f64;
+    let (ma, mb) = (a.iter().sum::<f64>() / n, b.iter().sum::<f64>() / n);
+    let (mut sab, mut saa, mut sbb) = (0.0, 0.0, 0.0);
+    for (u, w) in a.iter().zip(&b) {
+        sab += (u - ma) * (w - mb);
+        saa += (u - ma) * (u - ma);
+        sbb += (w - mb) * (w - mb);
+    }
+    if saa > 0.0 && sbb > 0.0 {
+        sab / (saa * sbb).sqrt()
+    } else {
+        0.0
+    }
+}
+
+/// The error of the band means as a predictor of the violations of a `GCell`: the sum over the
+/// `GCell`s of a mask of the absolute difference between its violations and the mean of its band,
+/// over the sum of the violations (0 is a perfect prediction, 1 is a prediction as bad as
+/// saying nothing about the shape).
+pub(crate) fn band_error(use_w: &[f64], viol: &[f64], mask: &[bool]) -> f64 {
+    let (n, v) = by_band(use_w, viol, mask);
+    let total: f64 = v.iter().sum();
+    if total <= 0.0 {
+        return 0.0;
+    }
+    let mut err = 0.0;
+    for i in 0..use_w.len() {
+        if mask[i] {
+            let b = band_of(use_w[i]);
+            err += (viol[i] - v[b] / n[b] as f64).abs();
+        }
+    }
+    err / total
+}
+
 /// One class (rule) and layer of the violations.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ClassLayer {
