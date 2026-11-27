@@ -282,3 +282,14 @@ fn a_record_with_a_bad_header_or_ignored_lines_is_reported() {
     let good = record_codes("equiv-record 1\nconst q 0\n");
     assert!(!has(&good, "EQV0026") && !has(&good, "EQV0027"), "{good:?}");
 }
+
+/// The x rate samples `SIM_STEPS` steps after the reset phase, however long the phase is.
+#[test]
+fn x_rate_samples_after_a_long_reset_phase() {
+    let d = tempfile::tempdir().unwrap();
+    let rn = no_runner();
+    let r = run_netlist(&job(d.path(), "hold_sync", 20), &rn, &meter());
+    for b in r.verdict.bits() {
+        assert!(b.sim_steps > 0, "{}: no sampled step", b.port);
+    }
+}

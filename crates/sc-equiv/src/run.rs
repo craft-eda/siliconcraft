@@ -1773,7 +1773,7 @@ fn execute(cx: &Ctx<'_>, st: &mut State) {
         cover_model,
         &m.cover,
         job.sim_rounds,
-        SIM_STEPS,
+        SIM_STEPS + job.reset_steps.max(1),
         job.seed,
         job.reset_steps as usize,
     );
