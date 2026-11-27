@@ -1,6 +1,10 @@
 //! Repository helpers: `cargo xtask <command>`. This package is the driver. It depends on no
 //! `sc-*` crate, so it builds in seconds. The commands that need the platform crates are in the
 //! package `xtask-stack`; the driver forwards them to it (`xtask/src/stack.rs`).
+#![allow(
+    unreachable_pub,
+    reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
+)]
 
 mod affected;
 mod bot;
@@ -128,7 +132,7 @@ pub enum Command {
     BuildTime {
         /// The target folder (default `<workspace>/target/build-time`).
         #[arg(long)]
-        target_dir: Option<std::path::PathBuf>,
+        target_dir: Option<PathBuf>,
         /// Runs per point; the median is the figure.
         #[arg(long, default_value_t = 3)]
         runs: usize,
@@ -137,7 +141,7 @@ pub enum Command {
         only: Vec<String>,
         /// Also write the rows to this file.
         #[arg(long)]
-        out: Option<std::path::PathBuf>,
+        out: Option<PathBuf>,
     },
     /// Check the ratchets in `xtask/ratchet.toml` (debts that may only shrink); `--bless` lowers
     /// them to what the code holds and never raises one.
@@ -259,6 +263,25 @@ pub enum Command {
     },
 }
 
+/// `cargo xtask build-time`.
+fn run_build_time(
+    target_dir: Option<PathBuf>,
+    runs: usize,
+    only: Vec<String>,
+    out: Option<PathBuf>,
+) -> Result<()> {
+    let root = workspace_root();
+    buildtime::run(
+        &root,
+        &buildtime::Options {
+            target_dir: target_dir.unwrap_or_else(|| root.join("target/build-time")),
+            runs,
+            only,
+            out,
+        },
+    )
+}
+
 /// Runs the command line of the driver.
 ///
 /// # Errors
@@ -312,18 +335,7 @@ pub fn run(cli: Cli) -> Result<()> {
             runs,
             only,
             out,
-        } => {
-            let root = workspace_root();
-            buildtime::run(
-                &root,
-                &buildtime::Options {
-                    target_dir: target_dir.unwrap_or_else(|| root.join("target/build-time")),
-                    runs,
-                    only,
-                    out,
-                },
-            )
-        }
+        } => run_build_time(target_dir, runs, only, out),
         Command::Ratchet { bless } => ratchet::run(&workspace_root(), bless),
         Command::Labels { prune } => labels::sync(&workspace_root(), prune),
         Command::TargetName => {

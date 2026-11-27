@@ -13,6 +13,7 @@
 //! runs is the figure and every run is in the record, with the load average at its start and
 //! end. The record is JSON rows on stdout; with `--out` also in a file.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command as Process;
 use std::time::Instant;
@@ -92,7 +93,7 @@ pub const POINTS: &[Point] = &[
         krate: "sc-timing",
         file: "crates/sc-timing/src/graph/mod.rs",
         after: "",
-        func: "pub fn is_pad_net(",
+        func: "pub fn level_verts(",
     },
     Point {
         name: "domain:sc-db",
@@ -140,8 +141,8 @@ pub fn edited(text: &str, point: &Point, n: u64) -> Result<String> {
             .with_context(|| format!("{}: no function body after `{}`", point.name, point.func))?
         + 2;
     let mut out = String::with_capacity(text.len() + 40);
-    out.push_str(&text[..=open - 1]);
-    out.push_str(&format!(" std::hint::black_box({n}u64);"));
+    out.push_str(&text[..open]);
+    let _ = write!(out, " std::hint::black_box({n}u64);");
     out.push_str(&text[open..]);
     Ok(out)
 }
@@ -178,6 +179,10 @@ fn loadavg() -> f64 {
         .unwrap_or(0.0)
 }
 
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the time of a build is the measurement of this command"
+)]
 fn cargo(root: &Path, target: &Path, args: &[&str]) -> Result<f64> {
     let t = Instant::now();
     let status = Process::new("cargo")
@@ -237,7 +242,7 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
     let build = ["build", "-p", "sc-cli", "--bin", "sc", "--locked"];
     let mut rows = Vec::new();
     cargo(root, target, &build)?;
-    let mut counter = std::process::id() as u64 * 1000;
+    let mut counter = u64::from(std::process::id()) * 1000;
     for p in points {
         let path = root.join(p.file);
         let original = std::fs::read_to_string(&path)?;

@@ -21,6 +21,7 @@
 //! the syntax tree, files in parallel.
 
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -162,7 +163,12 @@ pub fn scan_text(text: &str, in_test_dir: bool) -> Result<(bool, bool, usize, us
     let mut v = Visitor::default();
     let file_is_test = in_test_dir || is_test_attrs(&file.attrs);
     v.visit_file(&file);
-    Ok((v.hash && !file_is_test, v.unreachable, v.lines, v.args))
+    Ok((
+        v.hash && !file_is_test,
+        v.unreachable && !in_test_dir,
+        v.lines,
+        v.args,
+    ))
 }
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -183,7 +189,13 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+type Row = (String, Result<(bool, bool, usize, usize), String>);
+
 /// The scan of the workspace crates (`crates/*`, `xtask*`).
+#[allow(
+    clippy::disallowed_methods,
+    reason = "tooling: the rows are joined in file order, so the thread count changes no output"
+)]
 pub fn scan(root: &Path) -> Result<Found> {
     let mut roots: Vec<PathBuf> = Vec::new();
     for entry in std::fs::read_dir(root.join("crates"))? {
@@ -201,7 +213,6 @@ pub fn scan(root: &Path) -> Result<Found> {
     }
     let threads = std::thread::available_parallelism().map_or(1, usize::from);
     let chunk = files.len().div_ceil(threads).max(1);
-    type Row = (String, Result<(bool, bool, usize, usize), String>);
     let rows: Vec<Row> = std::thread::scope(|s| {
         let handles: Vec<_> = files
             .chunks(chunk)
@@ -319,6 +330,10 @@ fn read_table(root: &Path) -> Result<Table> {
 }
 
 /// The check, run by `layers` (and so by `ci`).
+#[allow(
+    clippy::disallowed_methods,
+    reason = "a progress figure on stderr, never a result"
+)]
 pub fn check(root: &Path) -> Result<()> {
     let table = read_table(root)?;
     let started = std::time::Instant::now();
@@ -370,31 +385,28 @@ pub fn blessed(table: &Table, found: &Found) -> Result<Table> {
 
 const HEADER: &str = "# Ratchets (see `src/ratchet.rs`): debts that may only shrink. `cargo xtask ratchet --bless`\n# rewrites this file from the code and refuses to raise a count or add a file.\n\n";
 
-fn render(table: &Table) -> Result<String> {
+fn render(table: &Table) -> String {
     let mut out = String::from(HEADER);
-    out.push_str(&format!("too-many-lines = {}\n", table.too_many_lines));
-    out.push_str(&format!(
-        "too-many-arguments = {}\n\n",
-        table.too_many_arguments
-    ));
+    let _ = writeln!(out, "too-many-lines = {}", table.too_many_lines);
+    let _ = write!(out, "too-many-arguments = {}\n\n", table.too_many_arguments);
     for (key, list) in [
         ("hash-collections", &table.hash_collections),
         ("unreachable-pub", &table.unreachable_pub),
     ] {
         let mut sorted = list.clone();
         sorted.sort();
-        out.push_str(&format!("{key} = ["));
+        let _ = write!(out, "{key} = [");
         if !sorted.is_empty() {
             out.push('\n');
         }
         for f in &sorted {
-            out.push_str(&format!("  {f:?},\n"));
+            let _ = writeln!(out, "  {f:?},");
         }
         out.push_str("]\n\n");
     }
     out.truncate(out.trim_end().len());
     out.push('\n');
-    Ok(out)
+    out
 }
 
 /// `cargo xtask ratchet [--bless]`.
@@ -414,7 +426,7 @@ pub fn run(root: &Path, bless: bool) -> Result<()> {
             too_many_arguments: found.too_many_arguments,
         }
     };
-    std::fs::write(root.join(FILE), render(&new)?)?;
+    std::fs::write(root.join(FILE), render(&new))?;
     eprintln!("ratchet: wrote {FILE}");
     Ok(())
 }
@@ -503,7 +515,10 @@ mod tests {
         assert_eq!(v.len(), 2, "{v:?}");
         assert!(v.iter().any(|m| m.starts_with("b.rs no longer")));
         assert!(v.iter().any(|m| m.contains("lower it")));
-        assert!(compare(&table(&["a.rs"], 5, 2), &found(&["a.rs"], 5, 2)).is_empty());
+        assert_eq!(
+            compare(&table(&["a.rs"], 5, 2), &found(&["a.rs"], 5, 2)),
+            Vec::<String>::new()
+        );
     }
 
     #[test]

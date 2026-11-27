@@ -290,7 +290,7 @@ impl Roles<'_, '_> {
         };
         let ctx = self.ctx;
         let line = imp.impl_token.span.start().line;
-        let (ok, rule) = match role {
+        let (ok, reason) = match role {
             Role::Command => (
                 ctx.may_hold_commands(),
                 "a command lives in a command crate (or in the files `[app] commands` and `[app.pending]` name)",
@@ -302,7 +302,7 @@ impl Roles<'_, '_> {
         };
         if !ok {
             self.out.push(format!(
-                "{}:{line}: `impl {name}` in {} (L{}): {rule}",
+                "{}:{line}: `impl {name}` in {} (L{}): {reason}",
                 ctx.shown, ctx.krate, ctx.layer
             ));
         }
@@ -443,7 +443,12 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>, problems: &mut Vec<String>) {
 }
 
 /// The layout of the `[app]` crate and the role scan of every crate with a layer.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "a progress figure on stderr, never a result"
+)]
 pub(super) fn violations(root: &Path, table: &Table, meta: &Metadata) -> Vec<String> {
+    let started = std::time::Instant::now();
     let Some(app) = &table.app else {
         return Vec::new();
     };
@@ -461,7 +466,7 @@ pub(super) fn violations(root: &Path, table: &Table, meta: &Metadata) -> Vec<Str
             ));
         }
     }
-    let mut jobs: Vec<(String, u8, PathBuf, String)> = Vec::new();
+    let mut jobs: Vec<Job> = Vec::new();
     for pkg in &members {
         let Some(&layer) = table.layers.get(&pkg.name) else {
             continue;
@@ -488,86 +493,102 @@ pub(super) fn violations(root: &Path, table: &Table, meta: &Metadata) -> Vec<Str
             jobs.push((pkg.name.clone(), layer, f, src.display().to_string()));
         }
     }
+    out.extend(scan_files(root, app, &jobs));
+    eprintln!(
+        "layering: role scan took {} ms",
+        started.elapsed().as_millis()
+    );
+    out
+}
+
+/// A file's findings and the out-of-line modules it declares.
+struct FileScan {
+    file: PathBuf,
+    found: Vec<String>,
+    mods: Vec<(Vec<PathBuf>, bool)>,
+}
+
+/// The files to scan: crate name, layer, file and the `src` folder of the crate.
+type Job = (String, u8, PathBuf, String);
+
+/// Scans the files, in parallel; the findings come in file order, so the output does not depend
+/// on the thread count. A file that a `#[cfg(test)] mod name;` declaration pulls in is test
+/// code, and so is every file that file declares.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "tooling: the findings are joined in file order, so the thread count changes no output"
+)]
+fn scan_files(root: &Path, app: &App, jobs: &[Job]) -> Vec<String> {
     let threads = std::thread::available_parallelism().map_or(1, usize::from);
     let chunk = jobs.len().div_ceil(threads).max(1);
-    type Scanned = Vec<(PathBuf, Vec<String>, Vec<(Vec<PathBuf>, bool)>)>;
-    let results: Vec<Scanned> = std::thread::scope(|s| {
+    let results: Vec<Vec<FileScan>> = std::thread::scope(|s| {
         let handles: Vec<_> = jobs
             .chunks(chunk)
-            .map(|part| {
-                s.spawn(move || {
-                    let mut found: Scanned = Vec::new();
-                    for (krate, layer, file, src) in part {
-                        let Ok(text) = std::fs::read_to_string(file) else {
-                            found.push((
-                                file.clone(),
-                                vec![format!("cannot read {}", file.display())],
-                                Vec::new(),
-                            ));
-                            continue;
-                        };
-                        let rel = file
-                            .strip_prefix(src)
-                            .unwrap_or(file)
-                            .to_string_lossy()
-                            .replace('\\', "/");
-                        let shown = file
-                            .strip_prefix(root)
-                            .unwrap_or(file)
-                            .display()
-                            .to_string();
-                        let ctx = FileCtx {
-                            app,
-                            krate,
-                            layer: *layer,
-                            rel: &rel,
-                            shown: &shown,
-                        };
-                        found.push((
-                            file.clone(),
-                            scan_source(&ctx, &text),
-                            declared_mods(file, &text),
-                        ));
-                    }
-                    found
-                })
-            })
+            .map(|part| s.spawn(move || part.iter().map(|j| scan_job(root, app, j)).collect()))
             .collect();
         handles
             .into_iter()
             .map(|h| h.join().unwrap_or_default())
             .collect()
     });
-    // A file that a `#[cfg(test)] mod name;` declaration pulls in is test code, and so is every
-    // file that file declares.
-    let all: Vec<(PathBuf, Vec<String>, Vec<(Vec<PathBuf>, bool)>)> =
-        results.into_iter().flatten().collect();
+    let all: Vec<FileScan> = results.into_iter().flatten().collect();
     let mut test_files: BTreeSet<PathBuf> = BTreeSet::new();
     let mut queue: Vec<PathBuf> = Vec::new();
-    for (_, _, mods) in &all {
-        for (cands, test) in mods {
+    for f in &all {
+        for (cands, test) in &f.mods {
             if *test {
                 queue.extend(cands.iter().cloned());
             }
         }
     }
     let by_file: BTreeMap<&PathBuf, &Vec<(Vec<PathBuf>, bool)>> =
-        all.iter().map(|(f, _, m)| (f, m)).collect();
+        all.iter().map(|f| (&f.file, &f.mods)).collect();
     while let Some(f) = queue.pop() {
         if test_files.insert(f.clone())
             && let Some(mods) = by_file.get(&f)
         {
-            for (cands, _) in mods.iter() {
+            for (cands, _) in *mods {
                 queue.extend(cands.iter().cloned());
             }
         }
     }
-    for (file, found, _) in &all {
-        if !test_files.contains(file) {
-            out.extend(found.iter().cloned());
-        }
+    all.iter()
+        .filter(|f| !test_files.contains(&f.file))
+        .flat_map(|f| f.found.iter().cloned())
+        .collect()
+}
+
+fn scan_job(root: &Path, app: &App, job: &Job) -> FileScan {
+    let (krate, layer, file, src) = job;
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return FileScan {
+            file: file.clone(),
+            found: vec![format!("cannot read {}", file.display())],
+            mods: Vec::new(),
+        };
+    };
+    let rel = file
+        .strip_prefix(src)
+        .unwrap_or(file)
+        .to_string_lossy()
+        .replace('\\', "/");
+    let shown = file
+        .strip_prefix(root)
+        .unwrap_or(file)
+        .display()
+        .to_string();
+    let ctx = FileCtx {
+        app,
+        krate,
+        layer: *layer,
+        rel: &rel,
+        shown: &shown,
+    };
+    FileScan {
+        file: file.clone(),
+        found: scan_source(&ctx, &text),
+        mods: declared_mods(file, &text),
     }
-    out
 }
 
 #[cfg(test)]
@@ -616,8 +637,11 @@ mod tests {
 
     #[test]
     fn a_pass_in_a_domain_crate_is_fine() {
-        assert!(scan("sc-synth", 3, "regcorr/mod.rs", PASS).is_empty());
-        assert!(scan("sc-pass", 2, "run.rs", PASS).is_empty());
+        assert_eq!(
+            scan("sc-synth", 3, "regcorr/mod.rs", PASS),
+            Vec::<String>::new()
+        );
+        assert_eq!(scan("sc-pass", 2, "run.rs", PASS), Vec::<String>::new());
     }
 
     #[test]
@@ -631,13 +655,16 @@ mod tests {
 
     #[test]
     fn a_command_in_a_command_crate_is_fine() {
-        assert!(scan("sc-cmd-timing", 4, "opt/buffer.rs", CMD).is_empty());
+        assert_eq!(
+            scan("sc-cmd-timing", 4, "opt/buffer.rs", CMD),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
     fn commands_stay_in_the_listed_files_of_sc_app() {
-        assert!(scan("sc-app", 5, "builtin.rs", CMD).is_empty());
-        assert!(scan("sc-app", 5, "passes.rs", CMD).is_empty());
+        assert_eq!(scan("sc-app", 5, "builtin.rs", CMD), Vec::<String>::new());
+        assert_eq!(scan("sc-app", 5, "passes.rs", CMD), Vec::<String>::new());
         assert!(
             scan("sc-app", 5, "opt/buffer.rs", CMD).is_empty(),
             "pending"
@@ -651,7 +678,7 @@ mod tests {
     fn sc_api_may_implement_its_own_blanket_command() {
         let text =
             "impl<C, T: crate::command::Command<C>> crate::command::ErasedCommand<C> for T {}\n";
-        assert!(scan("sc-api", 0, "command.rs", text).is_empty());
+        assert_eq!(scan("sc-api", 0, "command.rs", text), Vec::<String>::new());
     }
 
     #[test]
@@ -687,12 +714,15 @@ mod tests {
     #[test]
     fn test_code_and_other_traits_are_not_findings() {
         let text = "#[cfg(test)]\nmod tests {\n use sc_pass::Pass;\n impl Pass<S> for X {}\n}\n";
-        assert!(scan("sc-app", 5, "a.rs", text).is_empty());
+        assert_eq!(scan("sc-app", 5, "a.rs", text), Vec::<String>::new());
         let text = "use crossterm::Command;\nimpl Command for SetScrollRegion {}\n";
-        assert!(scan("sc-cli", 6, "a.rs", text).is_empty());
+        assert_eq!(scan("sc-cli", 6, "a.rs", text), Vec::<String>::new());
         let text = "use sc_api::command::Command;\nimpl Command<C> for X {}\nmod m { use crossterm::Command; impl Command for Y {} }\n";
         assert_eq!(scan("sc-cli", 6, "a.rs", text).len(), 1);
-        assert!(scan("sc-timing", 3, "a.rs", "impl Drop for X {}\n").is_empty());
+        assert_eq!(
+            scan("sc-timing", 3, "a.rs", "impl Drop for X {}\n"),
+            Vec::<String>::new()
+        );
     }
 
     #[test]

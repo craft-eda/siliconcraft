@@ -214,12 +214,7 @@ pub fn check(root: &Path) -> Result<()> {
     violations.extend(library_names(&meta));
     violations.extend(mutation_feature_violations(&meta));
     violations.extend(scan_packages(root, &table, &meta));
-    let started = std::time::Instant::now();
     violations.extend(roles::violations(root, &table, &meta));
-    eprintln!(
-        "layering: role scan took {} ms",
-        started.elapsed().as_millis()
-    );
     for v in &violations {
         eprintln!("layering: {v}");
     }
