@@ -38,10 +38,30 @@ use sc_db::Db;
 
 /// The digest of the content of `p`, `None` when it cannot be read.
 fn digest_of(p: &Path) -> Option<[u8; 32]> {
-    let mut hasher = blake3::Hasher::new();
+    use std::io::Read;
+    let mut d = sc_core::digest::Digest::new("sc.kernel.analysis.input");
     let mut file = std::fs::File::open(p).ok()?;
-    std::io::copy(&mut file, &mut hasher).ok()?;
-    Some(*hasher.finalize().as_bytes())
+    // Blocks of a fixed size (a short read is filled up), so the same content gives the same
+    // digest whatever sizes the reads return.
+    let mut buf = vec![0u8; 1 << 16];
+    loop {
+        let mut n = 0;
+        while n < buf.len() {
+            let k = file.read(&mut buf[n..]).ok()?;
+            if k == 0 {
+                break;
+            }
+            n += k;
+        }
+        if n == 0 {
+            break;
+        }
+        d.bytes(&buf[..n]);
+        if n < buf.len() {
+            break;
+        }
+    }
+    Some(d.finish())
 }
 
 /// What a sync made of a value.
