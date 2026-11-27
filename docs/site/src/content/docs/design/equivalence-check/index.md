@@ -65,7 +65,7 @@ No other group crate may use an external crate.
 
 As a dev-dependency only: `sc-alloc-probe`.
 
-Forbidden to the group: `sc-synth`, `sc-libbuild`, `sc-frontend`, `sc-floorplan`, `sc-place`, `sc-io`, and every crate on layer 4 or above (`sc-app`, `sc-cli` and the UI crates), directly, through any crate or as a dev-dependency. A crate that no list names is forbidden too, `sc-timing` among them.
+Forbidden to the group: `sc-synth`, `sc-libbuild`, `sc-frontend`, `sc-floorplan`, `sc-place`, `sc-io`, and every crate on layer 4 or above (the command crates, `sc-app`, `sc-cli` and the UI crates), directly, through any crate or as a dev-dependency. A crate that no list names is forbidden too, `sc-timing` among them.
 
 Some crates are used in part. For these `xtask/layers.toml` (`[isolated.equiv.paths.<crate>]`) lists the only paths, after the crate name, that the sources of a group crate may use. A crate with an empty list may not be named at all. The lists are:
 

@@ -68,13 +68,13 @@
 "sc-equiv-net" = 3
 "sc-equiv-search" = 3
 "sc-equiv-cert" = 3
-"sc-app" = 4
-"sc-cli" = 5
-"sc-server" = 5
-"sc-tcl" = 5
-"sc-render" = 6
-"sc-craft-adapter" = 6
-"sc-ui" = 6
+"sc-app" = 5
+"sc-cli" = 6
+"sc-server" = 6
+"sc-tcl" = 6
+"sc-render" = 7
+"sc-craft-adapter" = 7
+"sc-ui" = 7
 
 [same-layer]
 "sc-cli" = ["sc-server", "sc-tcl"]
@@ -121,6 +121,78 @@
 "sc-equiv-word" = ["sc-equiv-model"]
 "sc-equiv-model" = ["sc-equiv-aig"]
 "sc-equiv-search" = ["sc-equiv-aig", "sc-sat", "sc-check"]
+
+# The command layer and `sc-app` (see `src/layers/roles.rs`). Layer `command-layer` holds the
+# command crates (`sc-cmd-*`): command bodies, no passes. `sc-app` (layer 5) only holds the
+# session, the registry, the flow runner, prepare and help, and registers the command crates.
+# Two checks. (1) The top-level files and folders of `crates/<crate>/src` must be named in
+# `modules` or `pending`; a name that does not exist is an error too, so a moved module leaves
+# the table in the commit that moves it. (2) A syntax scan of every workspace crate that has a
+# layer, outside `#[cfg(test)]` code and `tests/`: `impl Command`/`ErasedCommand` of `sc_api`
+# only in a crate of `command-layer`, in `sc-api` (its blanket impl) and in the files of
+# `commands` and `pending` of `sc-app`; `impl Pass`/`Subject`/`Check` of `sc_pass` only in crates
+# of `pass-layers`. `[app.pending]` names the slice that moves each module.
+[app]
+crate = "sc-app"
+command-layer = 4
+pass-layers = [2, 3]
+# The places in `sc-app/src` (a file or a folder) that stay in `sc-app`.
+modules = [
+  "builtin.rs",
+  "codes.rs",
+  "config.rs",
+  "contract.rs",
+  "flow.rs",
+  "help.rs",
+  "knobs.rs",
+  "lib.rs",
+  "normalize.rs",
+  "param_path.rs",
+  "passes.rs",
+  "phases.rs",
+  "pipeline",
+  "pipeline.rs",
+  "policy.rs",
+  "prepare.rs",
+  "registry.rs",
+  "resolve.rs",
+  "run.rs",
+  "rundir.rs",
+  "script",
+  "sections.rs",
+  "served.rs",
+  "session",
+  "session.rs",
+  "sink",
+  "store.rs",
+  "stream",
+  "trace.rs",
+]
+# The files of `modules` that may hold commands (`db.migrate`, the `pass.<ir>` commands).
+commands = ["builtin.rs", "passes.rs"]
+
+# Places that are still in `sc-app` and move to a command crate or a domain crate, each with the
+# slice that moves it. They may hold commands until they move.
+[app.pending]
+"buildid.rs" = "RF17"
+"cts" = "RF21"
+"dft" = "RF22"
+"equiv" = "RF19"
+"finish" = "RF21"
+"floorplan" = "RF21"
+"floorplan.rs" = "RF21"
+"grid.rs" = "RF17"
+"hier" = "RF18"
+"hierarchy.rs" = "RF19"
+"inspect" = "RF18"
+"io" = "RF19"
+"opt" = "RF23"
+"place" = "RF21"
+"power" = "RF20"
+"route" = "RF21"
+"served_timing.rs" = "RF20"
+"synth" = "RF22"
+"timing" = "RF20"
 
 # The equivalence checker owns the meaning of its verdict and shares only plumbing, except for
 # names: `sc_core::reg_name` is used by `sc-equiv-search` (`regpair`) and by `sc-equiv-model`

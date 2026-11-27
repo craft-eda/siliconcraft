@@ -11,6 +11,7 @@ use serde::Deserialize;
 
 use crate::cmd;
 
+mod roles;
 mod scan;
 
 #[derive(Deserialize)]
@@ -24,6 +25,9 @@ struct Table {
     isolated: BTreeMap<String, Isolated>,
     #[serde(default)]
     readers: Readers,
+    /// The command layer and `sc-app` (see `roles.rs`).
+    #[serde(default)]
+    app: Option<roles::App>,
 }
 
 /// The crates that read or write a file format, and the crates that may use them as a normal
@@ -210,6 +214,12 @@ pub fn check(root: &Path) -> Result<()> {
     violations.extend(library_names(&meta));
     violations.extend(mutation_feature_violations(&meta));
     violations.extend(scan_packages(root, &table, &meta));
+    let started = std::time::Instant::now();
+    violations.extend(roles::violations(root, &table, &meta));
+    eprintln!(
+        "layering: role scan took {} ms",
+        started.elapsed().as_millis()
+    );
     for v in &violations {
         eprintln!("layering: {v}");
     }
