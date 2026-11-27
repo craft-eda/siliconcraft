@@ -65,7 +65,12 @@ impl SweepLog {
                 _ => "-",
             };
             let name = if n.is_empty() { "-" } else { n.as_str() };
-            out.push_str(&format!("{k}\t{side}\t{name}\n"));
+            out.push_str(k.to_string().as_str());
+            out.push('\t');
+            out.push_str(side);
+            out.push('\t');
+            out.push_str(name);
+            out.push('\n');
         }
         let r = std::fs::write(self.dir.join("latches.tsv"), out);
         self.note("latches.tsv", r);
