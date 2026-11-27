@@ -1814,6 +1814,24 @@ volume = "34"
 pages = "349-356"
 year = 1965
 
+[golumbic76]
+authors = ["Martin Charles Golumbic"]
+title = "Combinatorial Merging"
+venue = "IEEE Transactions on Computers"
+volume = "C-25(11)"
+pages = "1164-1167"
+year = 1976
+doi = "10.1109/tc.1976.1674574"
+
+[oklobdzija96]
+authors = ["Vojin G. Oklobdzija", "David Villeger", "Simon S. Liu"]
+title = "A Method for Speed Optimized Partial Product Reduction and Generation of Fast Parallel Multipliers Using an Algorithmic Approach"
+venue = "IEEE Transactions on Computers"
+volume = "45(3)"
+pages = "294-306"
+year = 1996
+doi = "10.1109/12.485568"
+
 [bernstein86]
 authors = ["Robert Bernstein"]
 title = "Multiplication by Integer Constants"

@@ -2660,3 +2660,210 @@ fn without_a_gate_cell_gating_keeps_the_library_carriers() {
         sc_synth::carriers(&lib)
     );
 }
+
+// ---- n-ary gates by arrival ---------------------------------------------------------------------
+
+/// The n-ary `and`, `or` and `xor` combine the two earliest literals first (Golumbic), so the
+/// depth of the result is the bound of the greedy merge, and ties go by literal ID.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "tests; the draws and counts are small"
+)]
+mod arrival {
+    use super::*;
+    use sc_bit::name_key;
+    use sc_check::{CheckOpts, check_comb, pair};
+    use sc_kernel::Job;
+    use sc_sat::{BatSolver, Budget};
+    use std::collections::{BTreeMap, BinaryHeap};
+
+    /// The arrival of a literal in AIG levels: an AND is one level, an XOR two (three ANDs).
+    fn level(bit: &BitIr, memo: &mut BTreeMap<u32, u32>, l: Lit) -> u32 {
+        let n = l.node();
+        if let Some(v) = memo.get(&n.raw()) {
+            return *v;
+        }
+        let v = match bit.node_kind(n) {
+            kind @ (NodeKind::And | NodeKind::Xor) => {
+                let [a, b] = bit.fanins(n);
+                let d = if kind == NodeKind::Xor { 2 } else { 1 };
+                d + level(bit, memo, a).max(level(bit, memo, b))
+            }
+            _ => 0,
+        };
+        memo.insert(n.raw(), v);
+        v
+    }
+
+    /// The least depth of a tree of gates of delay `d` over operands that arrive at `arr`
+    /// (Golumbic 1976): merge the two earliest, `max(a, b) + d`.
+    fn bound(arr: &[u32], d: u32) -> u32 {
+        let mut heap: BinaryHeap<std::cmp::Reverse<u32>> =
+            arr.iter().map(|a| std::cmp::Reverse(*a)).collect();
+        while heap.len() > 1 {
+            let (a, b) = (heap.pop().unwrap().0, heap.pop().unwrap().0);
+            heap.push(std::cmp::Reverse(a.max(b) + d));
+        }
+        heap.pop().unwrap().0
+    }
+
+    /// A one-bit value that arrives `len` AND levels late: a chain of `len` ANDs over fresh
+    /// inputs.
+    fn late(ir: &mut WordIr, m: WModuleId, tag: usize, len: u32) -> ValueId {
+        let mut v = input(ir, m, &format!("x{tag}_0"), 1);
+        for k in 1..=len {
+            let f = input(ir, m, &format!("x{tag}_{k}"), 1);
+            v = nary(ir, m, OpKind::And, &[v, f]);
+        }
+        v
+    }
+
+    fn top(bit: &BitIr) -> BModuleId {
+        module(bit, "top")
+    }
+
+    fn rng(s: &mut u64) -> u64 {
+        *s ^= *s << 13;
+        *s ^= *s >> 7;
+        *s ^= *s << 17;
+        *s
+    }
+
+    /// The depth of `kind` over operands that arrive at random times is the Golumbic bound of
+    /// their arrivals. The count-balanced tree misses it on most draws.
+    #[test]
+    fn the_depth_is_the_golumbic_bound_on_random_arrivals() {
+        let mut s = 0x2545_f491_4f6c_dd1du64;
+        for (kind, d) in [(OpKind::And, 1), (OpKind::Or, 1), (OpKind::Xor, 2)] {
+            for trial in 0..40 {
+                let n = 2 + (rng(&mut s) % 10) as usize;
+                let mut ir = WordIr::new();
+                let m = ir.add_module("top").unwrap();
+                let ops: Vec<ValueId> = (0..n)
+                    .map(|k| late(&mut ir, m, k, (rng(&mut s) % 7) as u32))
+                    .collect();
+                let y = nary(&mut ir, m, kind, &ops);
+                output(&mut ir, m, "y", y);
+                let l = lowered(&ir);
+                let mut memo = BTreeMap::new();
+                let arr: Vec<u32> = ops
+                    .iter()
+                    .map(|v| level(&l.bit, &mut memo, l.map.get(*v).unwrap()[0]))
+                    .collect();
+                let got = level(&l.bit, &mut memo, l.map.get(y).unwrap()[0]);
+                assert_eq!(
+                    got,
+                    bound(&arr, d),
+                    "{kind:?}, trial {trial}, arrivals {arr:?}"
+                );
+            }
+        }
+    }
+
+    /// One tie: three inputs arrive together, so the two with the smallest literal IDs meet
+    /// first and the third joins the result.
+    #[test]
+    fn ties_are_broken_by_literal_id() {
+        for kind in [OpKind::And, OpKind::Or, OpKind::Xor] {
+            let mut ir = WordIr::new();
+            let m = ir.add_module("top").unwrap();
+            let ins: Vec<ValueId> = (0..3)
+                .map(|k| input(&mut ir, m, &format!("i{k}"), 1))
+                .collect();
+            let y = nary(&mut ir, m, kind, &ins);
+            output(&mut ir, m, "y", y);
+            let l = lowered(&ir);
+            let mut lits: Vec<Lit> = ins.iter().map(|v| l.map.get(*v).unwrap()[0]).collect();
+            lits.sort();
+            let root = l.map.get(y).unwrap()[0].node();
+            let [a, b] = l.bit.fanins(root);
+            // The root reads the third literal and the gate of the two smallest.
+            // (An OR is an AND of complements: compare the nodes.)
+            let is_input = |x: Lit| lits.iter().any(|l| l.node() == x.node());
+            let (inner, outer) = if is_input(a) { (b, a) } else { (a, b) };
+            assert_eq!(outer.node(), lits[2].node(), "{kind:?}");
+            let [p, q] = l.bit.fanins(inner.node());
+            let mut pq = [p.node(), q.node()];
+            pq.sort();
+            assert_eq!(pq, [lits[0].node(), lits[1].node()], "{kind:?}");
+        }
+    }
+
+    /// The result is the function of the left fold, proved by the sweep of `sc-check` (SAT)
+    /// for the three gates, and the unit and the constant operands fold away.
+    #[test]
+    fn the_function_is_that_of_the_chain() {
+        for kind in [OpKind::And, OpKind::Or, OpKind::Xor] {
+            let build = |chain: bool| {
+                let mut ir = WordIr::new();
+                let m = ir.add_module("top").unwrap();
+                let ops: Vec<ValueId> = (0..7)
+                    .map(|k| late(&mut ir, m, k, (k as u32 * 3) % 4))
+                    .collect();
+                let y = if chain {
+                    ops[1..]
+                        .iter()
+                        .fold(ops[0], |acc, o| nary(&mut ir, m, kind, &[acc, *o]))
+                } else {
+                    nary(&mut ir, m, kind, &ops)
+                };
+                output(&mut ir, m, "y", y);
+                lowered(&ir)
+            };
+            let (tree, chain) = (build(false), build(true));
+            let (ma, mb) = (top(&tree.bit), top(&chain.bit));
+            let pairs = pair(
+                &sc_check::comb_cut(&tree.bit, ma),
+                &sc_check::comb_cut(&chain.bit, mb),
+                &name_key(&tree.bit, ma),
+                &name_key(&chain.bit, mb),
+            )
+            .unwrap();
+            let opts = CheckOpts {
+                sim_words: 4,
+                budget: Budget::conflicts(1_000_000),
+                escalation: 0,
+                members: 1,
+                local: false,
+                seed: 5,
+            };
+            let rep = check_comb(
+                (&tree.bit, ma),
+                (&chain.bit, mb),
+                &pairs,
+                &opts,
+                &mut BatSolver::new(),
+                &Job::default(),
+            )
+            .unwrap();
+            assert!(rep.all_equal(), "{kind:?}");
+        }
+    }
+
+    /// Negative case: an operand that is a constant or repeats folds, and a single operand is
+    /// itself, so no gate is made where the rule has nothing to merge.
+    #[test]
+    fn nothing_is_merged_for_one_operand_or_a_unit() {
+        let mut ir = WordIr::new();
+        let m = ir.add_module("top").unwrap();
+        let a = input(&mut ir, m, "a", 1);
+        let ones = konst(&mut ir, m, 1, 1);
+        let zero = konst(&mut ir, m, 1, 0);
+        let one = nary(&mut ir, m, OpKind::And, &[a, ones, ones]);
+        let two = nary(&mut ir, m, OpKind::Or, &[a, a, zero]);
+        let three = nary(&mut ir, m, OpKind::Xor, &[a, zero, zero]);
+        for (k, v) in [one, two, three].into_iter().enumerate() {
+            output(&mut ir, m, &format!("y{k}"), v);
+        }
+        let l = lowered(&ir);
+        let a = l.map.get(a).unwrap()[0];
+        for v in [one, two, three] {
+            assert_eq!(l.map.get(v).unwrap()[0], a);
+        }
+        let t = top(&l.bit);
+        assert_eq!(
+            count(&l.bit, t, NodeKind::And) + count(&l.bit, t, NodeKind::Xor),
+            0
+        );
+    }
+}

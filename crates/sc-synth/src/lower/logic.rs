@@ -10,6 +10,9 @@
     reason = "literals and modules read best as a, b, g, l, m, r, s"
 )]
 
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
 use sc_bit::{BModuleId, Lit};
 use sc_core::id::DpRegionId;
 use sc_word::{OpId, OpKind};
@@ -70,6 +73,8 @@ impl Lowerer<'_> {
             return Ok(hit);
         }
         let r = self.bit.and(m, x, y, dp)?;
+        let at = 1 + self.level(x).max(self.level(y));
+        self.levels.insert(r.node().raw(), at);
         self.strash.insert(key, r);
         Ok(r)
     }
@@ -108,6 +113,8 @@ impl Lowerer<'_> {
             hit
         } else {
             let r = self.bit.xor(m, x, y, dp)?;
+            let at = 2 + self.level(x).max(self.level(y));
+            self.levels.insert(r.node().raw(), at);
             self.strash.insert(key, r);
             r
         };
@@ -142,9 +149,18 @@ impl Lowerer<'_> {
         }
     }
 
-    /// The gate `g` over `items` as a balanced tree: the list is cut in the middle, the
-    /// first half is the smaller one, and the depth is the base-2 logarithm of the length,
-    /// rounded up.
+    /// The arrival of a literal, in AIG levels: the depth of the gates the helpers made below
+    /// it, an XOR counting two (three ANDs, two levels deep). Inputs, constants and register
+    /// outputs arrive at 0. This is the measure of ABC `balance`.
+    pub(crate) fn level(&self, l: Lit) -> u32 {
+        self.levels.get(&l.node().raw()).copied().unwrap_or(0)
+    }
+
+    /// The gate `g` over `items` as a tree that combines the two earliest literals first
+    /// (Golumbic 1976): the two with the least [`Lowerer::level`], ties by the literal ID, are
+    /// joined and the result goes back into the set. All gates of a tree have the same delay,
+    /// so this is the tree of least depth for the arrivals, `max(a, b) + d` at each gate. With
+    /// equal arrivals it is the balanced tree of the same depth.
     pub(crate) fn tree(
         &mut self,
         g: Gate,
@@ -156,10 +172,20 @@ impl Lowerer<'_> {
             [] => Ok(g.identity()),
             [x] => Ok(*x),
             _ => {
-                let (l, r) = items.split_at(items.len() / 2);
-                let a = self.tree(g, m, l, dp)?;
-                let b = self.tree(g, m, r, dp)?;
-                self.gate(g, m, a, b, dp)
+                let mut heap: BinaryHeap<Reverse<(u32, u32)>> = items
+                    .iter()
+                    .map(|l| Reverse((self.level(*l), l.raw())))
+                    .collect();
+                loop {
+                    let Some(Reverse((_, a))) = heap.pop() else {
+                        return Ok(g.identity());
+                    };
+                    let Some(Reverse((_, b))) = heap.pop() else {
+                        return Ok(Lit::from_raw(a));
+                    };
+                    let r = self.gate(g, m, Lit::from_raw(a), Lit::from_raw(b), dp)?;
+                    heap.push(Reverse((self.level(r), r.raw())));
+                }
             }
         }
     }

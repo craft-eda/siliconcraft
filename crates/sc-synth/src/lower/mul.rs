@@ -31,6 +31,9 @@
     reason = "literals read best as a, b, c, p, x"
 )]
 
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
 use sc_bit::{BModuleId, Lit};
 use sc_core::id::DpRegionId;
 use sc_word::OpId;
@@ -252,6 +255,58 @@ impl Lowerer<'_> {
         Ok(next)
     }
 
+    /// The counter tree by arrival (Oklobdzija, Villeger and Liu 1996): the columns from the
+    /// least significant one, each reduced to at most two bits. A column holds its own bits
+    /// and the carries of the column below, which are all made by then. While it has more than
+    /// two bits, the counter takes the three earliest by [`Lowerer::level`], ties by the
+    /// literal ID: a full adder, or a half adder on the two earliest when three are left. The
+    /// sum goes back into the column and the carry into the next one, so a late bit meets
+    /// few counters. The two bits that stay are in order of arrival.
+    fn arrival_columns(
+        &mut self,
+        m: BModuleId,
+        cols: Vec<Vec<Lit>>,
+        dp: Option<DpRegionId>,
+    ) -> R<Vec<Vec<Lit>>> {
+        let w = cols.len();
+        let mut next: Vec<Vec<Lit>> = Vec::with_capacity(w);
+        let mut carries: Vec<Lit> = Vec::new();
+        for bits in cols {
+            let mut heap: BinaryHeap<Reverse<(u32, u32)>> = bits
+                .into_iter()
+                .chain(std::mem::take(&mut carries))
+                .map(|l| Reverse((self.level(l), l.raw())))
+                .collect();
+            let pop = |heap: &mut BinaryHeap<Reverse<(u32, u32)>>| {
+                heap.pop().map(|Reverse((_, l))| Lit::from_raw(l))
+            };
+            while heap.len() > 2 {
+                let (Some(a), Some(b)) = (pop(&mut heap), pop(&mut heap)) else {
+                    break;
+                };
+                let (s, c) = if heap.len() == 1 {
+                    // Three bits are left: a half adder leaves two.
+                    let (s, c) = self.half_adder(m, a, b, dp)?;
+                    self.log_cell((a, b, Lit::FALSE), (s, c));
+                    (s, c)
+                } else {
+                    let Some(x) = pop(&mut heap) else { break };
+                    let (s, c) = self.full_adder(m, a, b, x, dp)?;
+                    self.log_cell((a, b, x), (s, c));
+                    (s, c)
+                };
+                heap.push(Reverse((self.level(s), s.raw())));
+                carries.push(c);
+            }
+            let mut col = Vec::with_capacity(2);
+            while let Some(l) = pop(&mut heap) {
+                col.push(l);
+            }
+            next.push(col);
+        }
+        Ok(next)
+    }
+
     /// The `width` low bits of the sum of the matrix: the constant is placed, the Dadda tree
     /// reduces the columns to two rows, and the Brent-Kung adder adds them.
     pub(crate) fn sum_matrix(
@@ -266,10 +321,14 @@ impl Lowerer<'_> {
             }
         }
         let mut cols = mat.cols;
-        let mut h = cols.iter().map(Vec::len).max().unwrap_or(0);
-        while h > 2 {
-            cols = self.dadda_stage(m, cols, target(h), dp)?;
-            h = cols.iter().map(Vec::len).max().unwrap_or(0);
+        if self.arrival_order {
+            cols = self.arrival_columns(m, cols, dp)?;
+        } else {
+            let mut h = cols.iter().map(Vec::len).max().unwrap_or(0);
+            while h > 2 {
+                cols = self.dadda_stage(m, cols, target(h), dp)?;
+                h = cols.iter().map(Vec::len).max().unwrap_or(0);
+            }
         }
         let row = |k: usize| -> Vec<Lit> {
             cols.iter()

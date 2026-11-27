@@ -272,6 +272,10 @@ pub(crate) struct Lowerer<'a> {
     /// helpers reuse a gate that exists. Only looked up, never iterated, so it cannot reach an
     /// output. It is empty between modules and while placeholders are resolved.
     pub(crate) strash: HashMap<StrashKey, Lit>,
+    /// The AIG level of each gate the helpers made in the module being lowered, by node
+    /// number (an AND is one level, an XOR two); a node that is not here (an input, a register
+    /// output, a placeholder) is at level 0. Looked up only, and emptied with `strash`.
+    pub(crate) levels: HashMap<u32, u32>,
     /// The live ops of each module, by module index, in ID order.
     pub(crate) ops_by_module: Vec<Vec<OpId>>,
     vals: Vec<Option<Vec<Lit>>>,
@@ -294,6 +298,8 @@ pub(crate) struct Lowerer<'a> {
     /// Which trees are planned (`LowerOpts::trees`).
     pub(crate) trees_mode: Trees,
     pub(crate) tree_skip: BTreeSet<OpId>,
+    /// Whether the counter trees reduce by arrival (`datapath.tree_order`).
+    pub(crate) arrival_order: bool,
     /// The record and the extra roles of the tree being summed, taken by its final adder.
     pub(crate) pending_tree: Option<PendingTree>,
     /// The arithmetic regions opened so far.
@@ -380,6 +386,7 @@ pub fn lower_live(
         l.adders = opts.adders;
         l.arrays = opts.arrays;
         l.trees_mode = opts.trees;
+        l.arrival_order = opts.datapath.tree_order == "arrival";
         l.log_trees = opts.tree_proof.is_some();
         l.chain_roots.clone_from(&opts.chain_roots);
         l
@@ -436,6 +443,7 @@ impl<'a> Lowerer<'a> {
             carriers: crate::map::seq::carriers(lib),
             bit: BitIr::new(),
             strash: HashMap::new(),
+            levels: HashMap::new(),
             ops_by_module,
             vals: vec![None; word.value_count() as usize],
             bmods: BTreeMap::new(),
@@ -449,6 +457,7 @@ impl<'a> Lowerer<'a> {
             trees: BTreeMap::new(),
             trees_mode: Trees::All,
             tree_skip: BTreeSet::new(),
+            arrival_order: false,
             pending_tree: None,
             arith_new: Vec::new(),
             arith_addends: Vec::new(),
@@ -551,6 +560,7 @@ impl<'a> Lowerer<'a> {
         self.failed = false;
         let mark = self.bit.mark();
         self.strash.clear();
+        self.levels.clear();
         let b = self.bit.add_module(self.word.module_name(wm));
         self.bmods.insert(wm, b);
         let mut md = ModState {
