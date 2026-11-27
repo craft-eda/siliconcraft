@@ -255,13 +255,21 @@ fn u64_at(b: &[u8], at: usize) -> u64 {
 }
 
 impl Archive {
-    /// Opens the file at `path` by mapping it in place. The archive must never be modified in
-    /// place; a new build replaces the file by rename (`OwnedWriter`).
+    /// Opens the file at `path` by mapping a private copy of it. The copy is an unlinked file
+    /// in the directory of `path` (the same file system, never a memory-backed temporary
+    /// directory), so another process that truncates or rewrites the original cannot fault the
+    /// reader. Resident memory is the pages the reader touches, not the size of the archive;
+    /// the disk holds one extra copy while the archive is open.
     ///
     /// # Errors
-    /// `Io` when the file cannot be read, `Malformed` when it does not follow the format.
+    /// `Io` when the file is not a regular file or cannot be read or copied, `Malformed` when
+    /// it does not follow the format.
     pub fn open(path: &Path) -> Result<Archive, ArchiveError> {
-        let map = Mapped::immutable(path)?;
+        let scratch = match path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
+        let map = Mapped::copy_of(path, scratch)?;
         Archive::parse(Bytes::Map(map))
     }
 

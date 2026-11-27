@@ -590,3 +590,31 @@ fn tiny_pin_is_an_exact_vector_at_zmax() {
             .any(|(l, _)| *l == Layer::on(Kind::Pins, 0))
     );
 }
+
+#[test]
+fn an_opened_archive_survives_truncation_of_its_file() {
+    let d = design(Some(100_000), &grid_instances(12), 0);
+    let mut bytes = Vec::new();
+    build(&d, &mut bytes, &BuildOptions::default()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.sctiles");
+    std::fs::write(&path, &bytes).unwrap();
+    let archive = Archive::open(&path).unwrap();
+    let before: Vec<_> = archive
+        .ids()
+        .map(|(id, g)| (id, g, archive.get(id, g).unwrap().to_vec()))
+        .collect();
+    assert!(before.len() > 1);
+    // The private copy is unlinked: the directory still holds only the archive.
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    // Another handle shortens the file in place after the open.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(1)
+        .unwrap();
+    for (id, g, blob) in &before {
+        assert_eq!(archive.get(*id, *g).unwrap(), blob.as_slice());
+    }
+}

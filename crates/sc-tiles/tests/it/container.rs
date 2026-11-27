@@ -42,3 +42,10 @@ fn sc_tiles_test_archive() -> Vec<u8> {
     .unwrap();
     out
 }
+
+#[test]
+fn open_refuses_a_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = Archive::open(dir.path()).err().unwrap();
+    assert!(matches!(e, ArchiveError::Io(_)), "{e:?}");
+}
