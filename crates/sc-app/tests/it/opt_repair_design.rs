@@ -766,9 +766,9 @@ fn analysis(c: &Ctx, name: &str) -> sc_kernel::Stats {
 }
 
 /// The command leases one timer and one hierarchy index from the manager, builds each once
-/// however many rounds it runs, and holds neither after it.
+/// however many rounds it runs, and gives both back for the step after it.
 #[test]
-fn a_repair_leases_one_timer_and_one_index_and_holds_none_after_it() {
+fn a_repair_leases_one_timer_and_one_index_and_keeps_both_after_it() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start(dir.path(), 1);
     place(&reg, &mut c);
@@ -778,11 +778,7 @@ fn a_repair_leases_one_timer_and_one_index_and_holds_none_after_it() {
         assert_eq!(s.builds, 1, "{name}: {s:?}");
         assert_eq!(s.rebuilds, 0, "{name}: {s:?}");
     }
-    assert!(
-        c.env.analyses.held().is_empty(),
-        "{:?}",
-        c.env.analyses.held()
-    );
+    assert_eq!(c.env.analyses.held(), ["step_timers", "hier_state"]);
 }
 
 /// A command stopped by its budget leaves no lease in the manager, wherever it stopped.
@@ -812,38 +808,116 @@ fn a_stopped_repair_drops_its_leases() {
     assert!(analysis(&c, "step_timers").builds > 1);
 }
 
-/// The key of a timer is every knob it is built with, and a value that comes back serves no
-/// second command: another knob value, or the same one, is built again.
+/// The key of a timer is every knob its values are built with; the limit margin of a command is
+/// no part of it.
 #[test]
-fn a_timer_is_keyed_by_its_knobs_and_serves_one_command() {
+fn a_timer_is_keyed_by_its_knobs_and_not_by_the_limit_margin() {
     use sc_api::knob::Knobs as _;
     use sc_timing::{StepCfg, StepTimers, TimingKnobs, WireKnobs};
     let dir = tempfile::tempdir().unwrap();
     let (_reg, mut c) = start(dir.path(), 1);
     let tk = TimingKnobs::from_values(&c.env.knobs).unwrap();
     let wk = WireKnobs::from_values(&c.env.knobs).unwrap();
-    let cfg = |slew: f64| StepCfg {
+    let cfg = |margin: f64| StepCfg {
         tk: &tk,
         wk: &wk,
         fanout_fallback: None,
-        margin: sc_timing::drc::LimitMargin::of_percent(slew, 0.0),
+        margin: sc_timing::drc::LimitMargin::of_percent(margin, 0.0),
     };
     let mut an = sc_kernel::Analyses::new();
-    let lease = |an: &mut sc_kernel::Analyses, c: &mut Ctx, slew: f64| {
-        an.lease::<StepTimers>(&c.db, &mut c.env, "test", cfg(slew).key(11, false))
-            .unwrap()
+    // One request that reads the timer, on the committed placement, and gives it back.
+    let read = |an: &mut sc_kernel::Analyses, c: &mut Ctx, margin: f64, bound: u32| {
+        let mut l = an
+            .lease::<StepTimers>(&c.db, &mut c.env, (), cfg(margin).key(bound, false))
+            .unwrap();
+        let snap = c.db.snapshot();
+        let at = sc_db::DesignPlacement::of(c.db.id(), &snap);
+        l.get(&c.db, &at, &cfg(margin), &c.env.job).unwrap();
+        an.give_back(&c.db, l);
     };
-    let l = lease(&mut an, &mut c, 0.0);
-    an.give_back(&c.db, l);
-    let l = lease(&mut an, &mut c, 0.0);
-    an.give_back(&c.db, l);
-    let l = lease(&mut an, &mut c, 10.0);
-    an.give_back(&c.db, l);
-    let s = an
-        .stats()
-        .into_iter()
-        .find(|(n, _)| *n == "step_timers")
-        .unwrap()
-        .1;
-    assert_eq!((s.builds, s.rebuilds, s.reused), (3, 2, 0), "{s:?}");
+    let stats = |an: &sc_kernel::Analyses| {
+        let s = an
+            .stats()
+            .into_iter()
+            .find(|(n, _)| *n == "step_timers")
+            .unwrap()
+            .1;
+        (s.builds, s.rebuilds, s.syncs)
+    };
+    read(&mut an, &mut c, 0.0, 11);
+    assert_eq!(stats(&an), (1, 0, 0));
+    // The limit margin steers the queries only: it is no part of the key, so the value is served
+    // again (synced, as it was given back by the holder and not by the end of a step).
+    read(&mut an, &mut c, 0.0, 11);
+    read(&mut an, &mut c, 10.0, 11);
+    assert_eq!(stats(&an), (1, 0, 2));
+    // The strip bound is built into the estimator: another bound is another key and a new value.
+    read(&mut an, &mut c, 10.0, 12);
+    assert_eq!(stats(&an), (2, 1, 2));
+}
+
+/// The hierarchy index crosses the end of a step over a placement (no pin, port or net changes,
+/// so the index of the design before describes the design after) and is built again over an
+/// edit of the netlist; the marks and the work of the command that had it are cleared.
+#[test]
+fn the_hierarchy_index_crosses_a_placement_and_not_a_netlist_edit() {
+    use sc_core::geom::{Orient, Point};
+    use sc_opt::HierState;
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start(dir.path(), 1);
+    place(&reg, &mut c);
+    let mut an = sc_kernel::Analyses::new();
+    let step = |an: &mut sc_kernel::Analyses, c: &mut Ctx| -> u64 {
+        let l = an.lease::<HierState>(&c.db, &mut c.env, (), false).unwrap();
+        let mut hs = l;
+        let snap = c.db.snapshot();
+        let libs = snap.design.libs.as_deref().unwrap();
+        let hier = hs.get(snap.epoch, &snap.design, libs).unwrap();
+        hs.keep(hier, snap.epoch);
+        let built = hs.built();
+        an.give_back(&c.db, hs);
+        built
+    };
+    assert_eq!(step(&mut an, &mut c), 1);
+    // A placement: the index moves on to the new epoch and is served as it is.
+    let i = inst(&c.db.snapshot().design, "d");
+    let mut t = c.db.begin();
+    t.place(
+        i,
+        Point { x: 5_000, y: 5_000 },
+        Orient::N,
+        PlaceStatus::Placed,
+    )
+    .unwrap();
+    let _ = t.commit("move");
+    let end = an.end_of_step(&c.db, &mut c.env, &|n| n == "hier_state");
+    assert_eq!(end.kept.len(), 1);
+    assert_eq!(step(&mut an, &mut c), 1, "the index was built again");
+    // A netlist edit: the index is dropped and the next use builds it.
+    let mut t = c.db.begin();
+    t.add_module("extra");
+    let _ = t.commit("module");
+    let end = an.end_of_step(&c.db, &mut c.env, &|n| n == "hier_state");
+    assert_eq!(end.kept.len(), 1);
+    assert_eq!(
+        step(&mut an, &mut c),
+        2,
+        "the index of the old netlist was served"
+    );
+}
+
+/// A command that stops after its trees, with no repair, gives its timer and its index back too,
+/// so the step after it finds them: a value that a command leaves leased is dropped at the end
+/// of the step.
+#[test]
+fn the_trees_only_command_gives_its_values_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start(dir.path(), 1);
+    place(&reg, &mut c);
+    run(&reg, &mut c, "opt.buffer_trees", 1);
+    assert_eq!(c.env.analyses.held(), ["step_timers", "hier_state"]);
+    // The next command, on the committed placement, is served by them: no timer is built.
+    let before = analysis(&c, "step_timers").builds;
+    run(&reg, &mut c, "opt.repair_design", 1);
+    assert_eq!(analysis(&c, "step_timers").builds, before);
 }

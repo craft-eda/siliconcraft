@@ -186,8 +186,17 @@ pub(crate) const EXCLUDED_EVENT_FIELDS: [&str; 1] = ["meter"];
 
 /// Prefixes of metric names whose values differ between a resumed and an uninterrupted run:
 /// the work of the analyses (`analysis.*`, from the analysis manager) and the analysis counters
-/// that commands write (`opt.buffer.repair.timer.*`).
-pub(crate) const EXCLUDED_METRIC_PREFIXES: [&str; 2] = ["analysis.", "opt.buffer.repair.timer."];
+/// that commands write from a timer or an index that a step before may have built
+/// (`opt.buffer.repair.timer.*`, `opt.repair_timing.timer.*`, `opt.repair_timing.sync.*`, the
+/// `hier` counters of `opt.buffer.repair` and `opt.repair_timing`).
+pub(crate) const EXCLUDED_METRIC_PREFIXES: [&str; 6] = [
+    "analysis.",
+    "opt.buffer.repair.timer.",
+    "opt.buffer.repair.hier.",
+    "opt.repair_timing.timer.",
+    "opt.repair_timing.sync.",
+    "opt.repair_timing.hier.",
+];
 
 /// Suffixes of metric names that are host measurements: wall time and resident set.
 pub(crate) const EXCLUDED_METRIC_SUFFIXES: [&str; 5] =
@@ -1133,6 +1142,10 @@ mod tests {
         for n in [
             "analysis.timer.work",
             "opt.buffer.repair.timer.builds",
+            "opt.buffer.repair.hier.builds",
+            "opt.repair_timing.timer.nets_rebuilt",
+            "opt.repair_timing.sync.rebuilds",
+            "opt.repair_timing.hier.patches",
             "route.detailed.repair.wall_ns",
             "route.detailed.mem.global.rss_kib",
         ] {

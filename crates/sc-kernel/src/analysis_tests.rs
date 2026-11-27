@@ -71,7 +71,11 @@ impl Analysis for Count {
     fn epoch(&self) -> Epoch {
         self.at
     }
-    fn sync(&mut self, db: &Db, _: &mut Env) -> Result<Refresh, Diagnostic> {
+    fn bytes(&self) -> u64 {
+        64
+    }
+    fn sync(&mut self, db: &Db, env: &mut Env) -> Result<Refresh, Diagnostic> {
+        env.job.charge_analysis(Self::NAME, 5)?;
         if self.fail {
             return Err(Diagnostic::new(ANALYSIS_BUSY, "the sync failed"));
         }
@@ -232,10 +236,111 @@ fn a_failed_command_drops_its_lease_and_a_good_one_keeps_what_it_gave_back() {
     let held = run_command(&mut env, |_, an| Ok(an.held())).unwrap();
     assert_eq!(held, ["count"]);
     let mut an = take(&mut env);
-    an.end_step();
+    let end = an.end_of_step(&db, &mut env, &|_| false);
     put_back(&mut env, an, Ok(())).unwrap();
+    assert_eq!(end.notes.len() + end.kept.len(), 0);
     let held = run_command(&mut env, |_, an| Ok(an.held())).unwrap();
     assert_eq!(held, Vec::<&str>::new());
+}
+
+/// A value the next step declares is synced to the epoch at the end of the step, charged to the
+/// meter and not to the budget, served as it is in the next step and reported once.
+#[test]
+fn a_declared_value_is_synced_at_the_end_of_the_step_and_served_in_the_next() {
+    let (mut db, mut env, mut an) = ctx();
+    env.job = crate::Job::new(Some(1));
+    let l = an.lease::<Count>(&db, &mut env, (), knobs(1)).unwrap();
+    an.give_back(&db, l);
+    commit(&mut db, "a");
+    let end = an.end_of_step(&db, &mut env, &|n| n == "count");
+    assert_eq!(end.kept, [("count", 64)]);
+    assert_eq!(end.notes.len(), 0);
+    // The sync was charged to the meter: the budget of one unit is untouched.
+    assert_eq!(env.job.analysis_work(), [("count", 5)]);
+    assert_eq!(env.job.progress().done, 0);
+    // The next step: the value is at the epoch and is reused, not built or synced again.
+    an.begin_step(&db);
+    let before = an.report();
+    assert_eq!(
+        before,
+        [(
+            "count",
+            Stats {
+                builds: 1,
+                syncs: 1,
+                rebuilds: 0,
+                reused: 0
+            }
+        )]
+    );
+    let v = an.get::<Count>(&db, &mut env, (), knobs(1)).unwrap();
+    assert_eq!((v.syncs, v.epoch()), (1, db.snapshot().epoch));
+    assert_eq!(
+        an.report(),
+        [(
+            "count",
+            Stats {
+                builds: 0,
+                syncs: 0,
+                rebuilds: 0,
+                reused: 1
+            }
+        )]
+    );
+}
+
+#[test]
+fn an_undeclared_value_and_a_value_of_another_database_do_not_cross() {
+    let (db, mut env, mut an) = ctx();
+    an.get::<Count>(&db, &mut env, (), knobs(1)).unwrap();
+    let end = an.end_of_step(&db, &mut env, &|_| false);
+    assert_eq!(end.kept.len(), 0);
+    assert!(an.is_empty());
+    an.get::<Count>(&db, &mut env, (), knobs(1)).unwrap();
+    // The next step runs on another database: the value of the first is gone before any request.
+    let other = Db::new();
+    assert_ne!(other.id(), db.id());
+    an.begin_step(&other);
+    assert!(an.is_empty());
+}
+
+#[test]
+fn a_failed_sync_at_the_end_of_the_step_drops_the_value_with_a_note_and_a_cancel_too() {
+    let (mut db, mut env, mut an) = ctx();
+    let fail = Knobs {
+        knob: 1,
+        lazy: false,
+        fail: true,
+    };
+    an.get::<Count>(&db, &mut env, (), fail).unwrap();
+    commit(&mut db, "a");
+    let end = an.end_of_step(&db, &mut env, &|_| true);
+    assert!(end.kept.is_empty() && an.is_empty());
+    assert_eq!(end.notes.len(), 1);
+    assert_eq!(end.notes[0].code().as_str(), "KRN0012");
+    assert!(end.notes[0].message.contains("count"), "{:?}", end.notes);
+    // A cancelled job fails the sync of the meter the same way.
+    an.get::<Count>(&db, &mut env, (), knobs(2)).unwrap();
+    commit(&mut db, "b");
+    env.job.cancel();
+    let end = an.end_of_step(&db, &mut env, &|_| true);
+    assert!(an.is_empty());
+    assert_eq!(end.notes.len(), 1);
+    assert!(
+        end.notes[0].message.contains("cancelled"),
+        "{:?}",
+        end.notes
+    );
+}
+
+#[test]
+fn a_value_that_is_leased_at_the_end_of_the_step_is_dropped() {
+    let (db, mut env, mut an) = ctx();
+    let l = an.lease::<Count>(&db, &mut env, (), knobs(1)).unwrap();
+    let end = an.end_of_step(&db, &mut env, &|_| true);
+    assert!(end.kept.is_empty() && an.is_empty());
+    an.give_back(&db, l);
+    assert!(an.is_empty());
 }
 
 #[cfg(debug_assertions)]

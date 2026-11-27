@@ -617,6 +617,28 @@ impl NetSegments {
         self.work
     }
 
+    /// The bytes the index holds: the arrays of the build and the rows the patches laid over
+    /// them. A map is counted by its entries.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        use std::mem::size_of;
+        self.parent_inst.len() * size_of::<Option<InstId>>()
+            + self.port_of.len() * size_of::<((u32, u32, i32), PortId)>()
+            + self.pin_of.len() * size_of::<((u32, u32, i32), PinId)>()
+            + (self.base_pins.offsets.len() + self.base_pins.items.len()) * size_of::<u32>()
+            + (self.base_ports.offsets.len() + self.base_ports.items.len()) * size_of::<u32>()
+            + self
+                .pin_rows
+                .values()
+                .map(|v| size_of::<u32>() + v.len() * size_of::<PinId>())
+                .sum::<usize>()
+            + self
+                .port_rows
+                .values()
+                .map(|v| size_of::<u32>() + v.len() * size_of::<PortId>())
+                .sum::<usize>()
+    }
+
     /// Patches the index by the commit `delta` describes. Returns `false` and changes nothing
     /// when the delta needs a new build ([`HierDelta::needs_rebuild`]).
     pub fn apply(&mut self, delta: &HierDelta) -> bool {

@@ -197,6 +197,11 @@ pub struct CommandMeta {
     /// The metrics shown on the result line of a step and in the status line, in order. A
     /// name twice is refused (`APP0032`).
     pub summary_metrics: &'static [&'static str],
+    /// The analyses (by `Analysis::NAME`) the command leases from the analysis manager. A value
+    /// of one of them stays after the step before this command, brought to the epoch of the
+    /// design, so the command finds it ready; the values no next step names are dropped at the
+    /// end of their step.
+    pub analyses: &'static [&'static str],
     /// Whether the viewer server may run the command on a served view (`POST
     /// /v1/{cid}/cmd/{id}`) and whether it then reads the served timer. Only a query can be
     /// served (`APP0034`).
@@ -258,6 +263,7 @@ impl CommandMeta {
             optional_phases: &[],
             progress: &[],
             summary_metrics: &[],
+            analyses: &[],
             serving: Serving::No,
             keeps_power_intent: false,
         }
@@ -377,6 +383,13 @@ impl CommandMeta {
         progress: &'static [(&'static str, &'static str)],
     ) -> Self {
         self.progress = progress;
+        self
+    }
+
+    /// Sets the analyses the command leases. See [`CommandMeta::analyses`].
+    #[must_use]
+    pub const fn with_analyses(mut self, names: &'static [&'static str]) -> Self {
+        self.analyses = names;
         self
     }
 

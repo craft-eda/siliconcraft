@@ -1830,6 +1830,13 @@ impl Timer {
         Ok(self.sv[s].latch_rounds)
     }
 
+    /// The bytes the value arrays of the scenarios hold (arrivals, requirements, slews and
+    /// tags); the graph, the delays and the wire models are not counted.
+    #[must_use]
+    pub fn value_bytes(&self) -> u64 {
+        self.sv.iter().map(|s| s.vals.bytes() as u64).sum()
+    }
+
     /// The endpoints, in vertex order.
     #[must_use]
     pub fn endpoints(&self) -> &[Endpoint] {

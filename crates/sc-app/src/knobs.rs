@@ -9,7 +9,7 @@ sc_api::knobs! {
         seed: i64 = 1, range(0, i64::MAX), proposed, stable, semantic;
         /// Worker threads. 0 uses all cores.
         threads: i64 = 0, range(0, 4096), proposed, stable, non_semantic;
-        /// Work units a step may use. 0 means no limit.
+        /// Work units a step may use. 0 means no limit. The work of the analyses that a step leases (the timer of a repair step: its build, its sync and its update) is not counted: it goes to a meter, so the budget stops a step at the same point whether its timer was built or kept from the step before.
         work_budget: i64 = 0, range(0, i64::MAX), proposed, stable, non_semantic;
         /// How much a step may spend before it stops on its own rules: `low` ends a lost case
         /// early, `normal` is the default, `high` spends at least as long as `normal`. A step

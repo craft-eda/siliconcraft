@@ -504,6 +504,12 @@ impl sc_kernel::Analysis for NetlistTiming {
         self.epoch
     }
 
+    /// A value of this type lives for one command, so no step end keeps it and no figure is
+    /// taken.
+    fn bytes(&self) -> u64 {
+        0
+    }
+
     fn sync(&mut self, db: &Db, env: &mut Env) -> Result<sc_kernel::Refresh, Diagnostic> {
         // A provider with a trial placement refreshes (the overlay grows at the centroids of
         // the fan-in), which is no fresh build: it is made again.

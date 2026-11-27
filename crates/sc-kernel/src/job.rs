@@ -1,8 +1,9 @@
 //! Jobs: work-unit budgets, cancellation and progress.
 
+use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use sc_api::diag::Diagnostic;
 
@@ -23,6 +24,39 @@ struct Inner {
     budget: Option<u64>,
     done: AtomicU64,
     total: AtomicU64,
+    /// The work of the analyses, by name: it counts toward no budget.
+    meter: Mutex<BTreeMap<&'static str, u64>>,
+    /// Set on a meter view: where its charges go.
+    sink: Option<Sink>,
+}
+
+/// The job and the analysis a meter view charges.
+#[derive(Debug)]
+struct Sink {
+    root: Arc<Inner>,
+    name: &'static str,
+}
+
+impl Inner {
+    fn new(cancelled: Arc<AtomicBool>, budget: Option<u64>, sink: Option<Sink>) -> Arc<Inner> {
+        Arc::new(Inner {
+            cancelled,
+            budget,
+            done: AtomicU64::new(0),
+            total: AtomicU64::new(0),
+            meter: Mutex::new(BTreeMap::new()),
+            sink,
+        })
+    }
+
+    fn add_meter(&self, name: &'static str, units: u64) {
+        let mut m = self
+            .meter
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let c = m.entry(name).or_insert(0);
+        *c = c.saturating_add(units);
+    }
 }
 
 /// A long-running command with a work budget, cancellation and progress.
@@ -53,12 +87,7 @@ impl Job {
     /// A new job with an optional budget in work units.
     #[must_use]
     pub fn new(budget: Option<u64>) -> Self {
-        Self(Arc::new(Inner {
-            cancelled: Arc::new(AtomicBool::new(false)),
-            budget,
-            done: AtomicU64::new(0),
-            total: AtomicU64::new(0),
-        }))
+        Self(Inner::new(Arc::new(AtomicBool::new(false)), budget, None))
     }
 
     /// A job for one task: it has its own budget and counters but shares this job's
@@ -69,12 +98,54 @@ impl Job {
     /// [`Job::progress`] at a serial point if it needs a total.
     #[must_use]
     pub fn child(&self, budget: Option<u64>) -> Self {
-        Self(Arc::new(Inner {
-            cancelled: Arc::clone(&self.0.cancelled),
-            budget,
-            done: AtomicU64::new(0),
-            total: AtomicU64::new(0),
-        }))
+        Self(Inner::new(Arc::clone(&self.0.cancelled), budget, None))
+    }
+
+    /// A view of this job for the analysis `name`: it shares the cancellation, has no budget,
+    /// and every charge goes to the meter of this job under `name` ([`Job::charge_analysis`]),
+    /// never to the work the budget counts. A timer or an estimator that takes a `&Job` and is
+    /// given the view cannot charge the step by mistake. A view of a view charges the same job.
+    #[must_use]
+    pub fn meter(&self, name: &'static str) -> Self {
+        let root = match &self.0.sink {
+            Some(s) => Arc::clone(&s.root),
+            None => Arc::clone(&self.0),
+        };
+        Self(Inner::new(
+            Arc::clone(&self.0.cancelled),
+            None,
+            Some(Sink { root, name }),
+        ))
+    }
+
+    /// Adds work units of the analysis `name` to the meter. The meter has no budget and no
+    /// limit; the cancel check is that of [`Job::charge`].
+    ///
+    /// # Errors
+    /// `KRN0003` when the job is cancelled.
+    pub fn charge_analysis(&self, name: &'static str, units: u64) -> Result<(), Diagnostic> {
+        self.check()?;
+        let root = match &self.0.sink {
+            Some(s) => &s.root,
+            None => &self.0,
+        };
+        root.add_meter(name, units);
+        Ok(())
+    }
+
+    /// The work charged to the meter of this job, by analysis name in name order.
+    #[must_use]
+    pub fn analysis_work(&self) -> Vec<(&'static str, u64)> {
+        let root = match &self.0.sink {
+            Some(s) => &s.root,
+            None => &self.0,
+        };
+        root.meter
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|(k, v)| (*k, *v))
+            .collect()
     }
 
     /// Cancels the job, every clone of it, its parent and its other children.
@@ -102,7 +173,24 @@ impl Job {
     pub fn charge(&self, units: u64) -> Result<(), Diagnostic> {
         self.charge_checked(units).map_err(|e| match e {
             JobChargeError::Cancelled => Diagnostic::new(codes::CANCELLED, "job cancelled"),
-            JobChargeError::Budget => Diagnostic::new(codes::BUDGET, "work budget exhausted"),
+            JobChargeError::Budget => {
+                let d = Diagnostic::new(codes::BUDGET, "work budget exhausted");
+                let work = self.analysis_work();
+                if work.is_empty() {
+                    d
+                } else {
+                    // What the analyses of the step charged to the meter, so a stop is read with
+                    // both numbers. A step that does not stop raises nothing.
+                    let total: u64 = work.iter().map(|(_, u)| *u).sum();
+                    let by: serde_json::Map<String, serde_json::Value> = work
+                        .into_iter()
+                        .map(|(n, u)| (n.to_owned(), u.into()))
+                        .collect();
+                    d.with_payload(serde_json::json!({
+                        "meter": { "units": total, "analyses": by }
+                    }))
+                }
+            }
         })
     }
 
@@ -116,6 +204,10 @@ impl Job {
     pub fn charge_checked(&self, units: u64) -> Result<(), JobChargeError> {
         if self.is_cancelled() {
             return Err(JobChargeError::Cancelled);
+        }
+        if let Some(s) = &self.0.sink {
+            s.root.add_meter(s.name, units);
+            return Ok(());
         }
         let before = self
             .0
@@ -379,5 +471,63 @@ mod tests {
         job.charge(u64::MAX).unwrap();
         job.charge(u64::MAX).unwrap();
         assert!(job.check().is_ok());
+    }
+
+    #[test]
+    fn a_meter_view_charges_the_meter_and_never_the_budget() {
+        let job = Job::new(Some(5));
+        let view = job.meter("timer");
+        // Far above the budget of the step: the view has none.
+        view.charge(1_000).unwrap();
+        view.meter("other").charge_checked(3).unwrap();
+        job.charge_analysis("timer", 1).unwrap();
+        assert_eq!(job.progress().done, 0);
+        assert_eq!(job.remaining(), Some(5));
+        // Name order, one entry per analysis; a view of a view charges the same job.
+        assert_eq!(job.analysis_work(), vec![("other", 3), ("timer", 1_001)]);
+        assert_eq!(view.analysis_work(), job.analysis_work());
+    }
+
+    #[test]
+    fn a_meter_charge_sees_the_cancellation_of_the_job() {
+        let job = Job::default();
+        let view = job.meter("timer");
+        job.cancel();
+        assert_eq!(view.charge(1).unwrap_err().code().as_str(), "KRN0003");
+        assert_eq!(
+            job.charge_analysis("timer", 1).unwrap_err().code().as_str(),
+            "KRN0003"
+        );
+        assert_eq!(job.analysis_work(), vec![]);
+    }
+
+    #[test]
+    fn a_budget_stop_carries_the_meter_and_a_plain_stop_nothing() {
+        let job = Job::new(Some(10));
+        let e = job.charge(11).unwrap_err();
+        assert_eq!(e.code().as_str(), "KRN0002");
+        assert!(e.payload.is_null(), "{:?}", e.payload);
+        job.meter("timer").charge(7).unwrap();
+        job.charge_analysis("hier", 2).unwrap();
+        let e = job.charge(1).unwrap_err();
+        assert_eq!(e.message, "work budget exhausted");
+        assert_eq!(
+            e.payload,
+            serde_json::json!({"meter": {"units": 9, "analyses": {"hier": 2, "timer": 7}}})
+        );
+    }
+
+    #[test]
+    fn the_meter_counts_charges_made_on_pool_threads() {
+        use rayon::prelude::*;
+        let job = Job::new(Some(1));
+        crate::run_at(8, || {
+            (0..64).into_par_iter().for_each(|_| {
+                job.meter("timer").charge(3).unwrap();
+            });
+        })
+        .unwrap();
+        assert_eq!(job.analysis_work(), vec![("timer", 192)]);
+        assert_eq!(job.progress().done, 0);
     }
 }

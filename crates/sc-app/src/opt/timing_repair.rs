@@ -466,6 +466,7 @@ params = {}
 "#,
         )] })
         .with_see_also(&["opt.repair_design", "place.legalize", "timing.report"])
+        .with_analyses(&["step_timers", "hier_state"])
         .with_diagnostics(&[
             "OPT0090", "OPT0091",
             "APP1426",
@@ -1834,10 +1835,10 @@ fn body(
     let mut timers = an.lease::<StepTimers>(
         &ctx.db,
         &mut ctx.env,
-        "opt.repair_timing",
+        (),
         cfg.key(u32::try_from(hk.threshold).unwrap_or(u32::MAX), false),
     )?;
-    let mut hs = an.lease::<HierState>(&ctx.db, &mut ctx.env, "opt.repair_timing", false)?;
+    let mut hs = an.lease::<HierState>(&ctx.db, &mut ctx.env, (), false)?;
     let mut dirs = Dirs::new();
     let mut changed: BTreeSet<InstId> = BTreeSet::new();
     // The rounds kept by their own figures, in order.
@@ -2644,8 +2645,8 @@ fn body(
     hs.emit_blocked(&mut ctx.env, "opt.repair_timing", &end.design);
     if start.is_none() {
         // No baseline row was sent, so there is no loop to stop.
-        an.discard(timers);
-        an.discard(hs);
+        an.give_back(&ctx.db, timers);
+        an.give_back(&ctx.db, hs);
         if let Some(pl) = placer {
             an.discard(pl);
         }
@@ -2748,8 +2749,8 @@ fn body(
         }
         ev.metric(None, "opt.repair_timing.end.tns_ps", out.end.setup_tns_ps);
     }
-    an.discard(timers);
-    an.discard(hs);
+    an.give_back(&ctx.db, timers);
+    an.give_back(&ctx.db, hs);
     if let Some(pl) = placer {
         an.discard(pl);
     }

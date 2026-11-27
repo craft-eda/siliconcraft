@@ -67,7 +67,7 @@ pub mod view;
 pub mod waves;
 
 pub use analysis::{
-    Analyses, Analysis, Key, Lease, Mark, Refresh, Rollback, Stats, Synced, put_back, take,
+    Analyses, Analysis, Key, Lease, Mark, Refresh, Rollback, Stats, StepEnd, Synced, put_back, take,
 };
 pub use backend::{Backend, backend_knob, opt_out_knob, select_backend};
 pub use chunks::for_chunks_mut;

@@ -438,6 +438,12 @@ impl Analysis for EngineState {
         self.epoch
     }
 
+    /// A value of this type lives for one command, so no step end keeps it and no figure is
+    /// taken.
+    fn bytes(&self) -> u64 {
+        0
+    }
+
     fn current(&self, snap: &sc_db::Snapshot) -> bool {
         // The name counters carry the history of the loop: a state is the one a fresh build
         // would give only when they are the ones of the design.

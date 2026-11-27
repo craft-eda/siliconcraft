@@ -5,6 +5,7 @@
 )]
 
 mod adder_truth;
+mod analysis_steps;
 mod buffered_reference;
 mod command_history;
 mod command_rollback;

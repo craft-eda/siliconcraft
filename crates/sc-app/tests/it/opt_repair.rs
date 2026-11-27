@@ -409,8 +409,8 @@ fn the_repair_is_the_same_at_1_8_and_16_threads() {
     }
 }
 
-/// A run that runs out of work in a later round takes its commits back: over a sweep of
-/// budgets, one stops after a round has committed, and the design is then the one it was.
+/// A run that stops in a later round takes its commits back: the run is cancelled when its
+/// first row arrives, after a round has committed, and the design is then the one it was.
 #[test]
 fn a_failure_after_a_commit_takes_the_commits_back() {
     let v = format!(
@@ -419,38 +419,20 @@ fn a_failure_after_a_commit_takes_the_commits_back() {
         heavy("w", "", 20)
     );
     let sdc = "set_max_capacitance 0.0055 [get_pins p/Y]\n";
-    let mut budget = 10_i64;
-    let mut hit = false;
-    while budget < 400_000_000 && !hit {
-        let dir = tempfile::tempdir().unwrap();
-        let (reg, mut c) = setup_with(dir.path(), &v, 1000, sdc);
-        c.env.job = sc_kernel::Job::new(Some(u64::try_from(budget).unwrap()));
-        let before = c.db.snapshot().epoch;
-        match call(&reg, &mut c, "opt.buffer", json!({})) {
-            Ok(_) => break,
-            Err(e) => {
-                let moved = c.db.snapshot().epoch != before;
-                if moved {
-                    // Commits were made and taken back: the cells are the ones of the input.
-                    assert_eq!(
-                        cell_of(&c, "d"),
-                        INV,
-                        "{}: {}",
-                        e.code().as_str(),
-                        e.message
-                    );
-                    assert_eq!(cell_of(&c, "p"), INV);
-                    assert_eq!(new_buffers(&c, "top"), 0);
-                    hit = true;
-                }
-            }
-        }
-        budget += budget / 8 + 1;
-    }
-    assert!(
-        hit,
-        "no budget stopped the run after a commit (last {budget})"
-    );
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = setup_with(dir.path(), &v, 1000, sdc);
+    let log = std::sync::Arc::new(crate::common::StreamLog::default());
+    log.cancel_on_first_row(c.env.job.clone());
+    c.env.live = crate::common::live_to(&reg, "s", "opt.buffer", &log);
+    let _s = c.env.live.step_span().entered();
+    let before = c.db.snapshot().epoch;
+    let e = call(&reg, &mut c, "opt.buffer", json!({})).unwrap_err();
+    assert_eq!(e.code().as_str(), "KRN0003", "{}", e.message);
+    // Commits were made and taken back: the cells are the ones of the input.
+    assert_ne!(c.db.snapshot().epoch, before, "no round committed");
+    assert_eq!(cell_of(&c, "d"), INV);
+    assert_eq!(cell_of(&c, "p"), INV);
+    assert_eq!(new_buffers(&c, "top"), 0);
 }
 
 /// Runs `opt.buffer` on `overloaded()` with a live handle that has the phases of the command

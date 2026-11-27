@@ -63,7 +63,7 @@ sc_api::knobs! {
     }
 }
 
-fn meta(
+pub fn meta(
     id: &'static str,
     knobs: &'static [&'static str],
     requires: &'static [Fact],
@@ -461,18 +461,33 @@ pub type LoopValues = Vec<(u32, Vec<f64>)>;
 
 /// Collects the stream of a run, for the tests that call commands on a context.
 #[derive(Default)]
-pub struct StreamLog(std::sync::Mutex<Vec<sc_app::stream::StreamEvent>>);
+pub struct StreamLog {
+    events: std::sync::Mutex<Vec<sc_app::stream::StreamEvent>>,
+    /// The job to cancel when the first row of a loop arrives.
+    cancel_on_row: std::sync::Mutex<Option<sc_kernel::Job>>,
+}
 
 impl sc_app::stream::StreamListener for StreamLog {
     fn event(&self, e: &sc_app::stream::StreamEvent) {
-        self.0.lock().unwrap().push(e.clone());
+        if matches!(e, sc_app::stream::StreamEvent::Row { .. })
+            && let Some(job) = self.cancel_on_row.lock().unwrap().take()
+        {
+            job.cancel();
+        }
+        self.events.lock().unwrap().push(e.clone());
     }
 }
 
 impl StreamLog {
+    /// Cancels `job` when the first row of a loop arrives: the run stops at its next check, in the
+    /// loop, after the round of that row.
+    pub fn cancel_on_first_row(&self, job: sc_kernel::Job) {
+        *self.cancel_on_row.lock().unwrap() = Some(job);
+    }
+
     /// The events so far.
     pub fn events(&self) -> Vec<sc_app::stream::StreamEvent> {
-        self.0.lock().unwrap().clone()
+        self.events.lock().unwrap().clone()
     }
 
     /// The phase marks of step `step`: `+a/b` when the phase `b` in `a` opens, `-a/b` when it

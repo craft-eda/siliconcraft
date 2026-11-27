@@ -1,10 +1,12 @@
 //! The hierarchy index of a repair command as an analysis of the manager: built once, patched by
 //! every commit of the command, leased by the command for its whole run.
 //!
-//! The value is patched by its writer (`keep` with the commit that came since), so it never
-//! syncs from the log: a value that comes back is built again at the next request, and the
-//! index inside it is only used at the epoch it describes (`get`). The marks, the blocked fixes
-//! and the counters belong to one command and are never served to another.
+//! The index is patched by its writer (`keep` with the commit that came since) and is only used
+//! at the epoch it describes (`get`). The value crosses a step: its sync ([`Analysis::sync`])
+//! moves the index on over the commits since that touch no pin, port or net (a placement) and
+//! drops it over any other, and clears what belongs to one command (the marks, the blocked fixes
+//! and the work counters), so a command never sees the state of another. A value that comes back
+//! with no commit since is served as it is.
 
 use sc_api::diag::Diagnostic;
 use sc_core::id::Epoch;
@@ -178,12 +180,12 @@ impl Rollback for HierState {}
 
 impl Analysis for HierState {
     const NAME: &'static str = "hier_state";
-    /// The command the value serves.
-    type Scope = &'static str;
+    /// The value serves any command: the key is whether a new index is built at every use.
+    type Scope = ();
     /// Whether a new index is built at every use.
     type Knobs = bool;
 
-    fn build(db: &Db, _: &mut Env, _: &&'static str, fresh: &bool) -> Result<Self, Diagnostic> {
+    fn build(db: &Db, _: &mut Env, (): &(), fresh: &bool) -> Result<Self, Diagnostic> {
         Ok(HierState::new(*fresh, db.snapshot().epoch))
     }
 
@@ -191,14 +193,57 @@ impl Analysis for HierState {
         self.epoch
     }
 
-    /// The value serves one command, never a second one at the same epoch.
+    fn bytes(&self) -> u64 {
+        self.slot.as_ref().map_or(0, |(_, idx)| idx.bytes() as u64)
+    }
+
+    /// Never current: the state of the command that had the value is cleared by [`sync`], so the
+    /// next command starts as on a new one.
+    ///
+    /// [`sync`]: Analysis::sync
     fn current(&self, _: &sc_db::Snapshot) -> bool {
         false
     }
 
-    /// The writer patches the index with its own commits and the marks belong to one command,
-    /// so a value that comes back is built again.
-    fn sync(&mut self, _: &Db, _: &mut Env) -> Result<Refresh, Diagnostic> {
-        Ok(Refresh::Rebuild)
+    /// Clears the marks, the blocked fixes and the work counters of the command that had the
+    /// value, and brings the index to the epoch of `db` over the commits that change no pin,
+    /// port or net; any other commit, or a log that does not reach, drops the index. The work is
+    /// charged to the meter: the clearing and the move are constant work, so none is.
+    fn sync(&mut self, db: &Db, _: &mut Env) -> Result<Refresh, Diagnostic> {
+        let epoch = db.snapshot().epoch;
+        self.slot = self.slot.take().and_then(|(at, idx)| {
+            if at == epoch {
+                return Some((at, idx));
+            }
+            let d = db.changes_since(at)?;
+            placement_only(&d).then_some((epoch, idx))
+        });
+        self.commit = None;
+        self.dont_touch = None;
+        self.blocked = Blocked::default();
+        self.seen = self
+            .slot
+            .as_ref()
+            .map_or_else(HierWork::default, |(_, i)| i.work());
+        self.seen_built = self.built;
+        self.epoch = epoch;
+        Ok(Refresh::Synced)
     }
+}
+
+/// Whether the commits of `d` change no pin, port, net, instance or library: the hierarchy index
+/// of the design before them describes the design after them.
+fn placement_only(d: &sc_db::Dirty) -> bool {
+    !(d.topology
+        || d.library
+        || d.names
+        || d.netlist
+        || d.constraints
+        || !d.nets.is_empty()
+        || !d.port_nets.is_empty()
+        || !d.ports.is_empty()
+        || !d.added.is_empty()
+        || !d.removed.is_empty()
+        || !d.footprint.is_empty()
+        || !d.dp_regions.is_empty())
 }

@@ -761,6 +761,7 @@ params = {}
 "#,
         )] })
         .with_see_also(&["opt.remove_buffers", "opt.buffer_trees", "opt.repair_design"])
+        .with_analyses(&["step_timers", "hier_state"])
         .with_diagnostics(&[
             "OPT0001", "OPT0002", "OPT0003", "OPT0004", "OPT0010", "OPT0011", "OPT0012", "OPT0013",
             "OPT0021", "OPT0022", "OPT0023", "OPT0028", "OPT0029", "OPT0030", "OPT0116", "OPT0094",
@@ -843,7 +844,7 @@ fn body(
     let routed = remove::routed_nets(&snap0.design);
     let members = remove::tree_members(&hier0, &routed, &guard, &set);
     drop(set);
-    let mut hs = an.lease::<HierState>(&ctx.db, &mut ctx.env, "opt.rebuffer", false)?;
+    let mut hs = an.lease::<HierState>(&ctx.db, &mut ctx.env, (), false)?;
     hs.keep(hier0, snap0.epoch);
     let modules: Vec<ModuleId> = (0..snap0.design.modules.len()).map(ModuleId::new).collect();
     let mut names = Names::scan(&snap0.design, &modules);
@@ -861,7 +862,7 @@ fn body(
     let mut timers = an.lease::<StepTimers>(
         &ctx.db,
         &mut ctx.env,
-        "opt.rebuffer",
+        (),
         cfg.key(u32::try_from(hk.threshold).unwrap_or(u32::MAX), false),
     )?;
     let dp_sinks = u32::try_from(bk.dp_sinks).unwrap_or(u32::MAX);
@@ -1434,8 +1435,8 @@ fn body(
         ctx.env.emit(n);
     }
     record(ctx, &out);
-    an.discard(timers);
-    an.discard(hs);
+    an.give_back(&ctx.db, timers);
+    an.give_back(&ctx.db, hs);
     Ok(out)
 }
 

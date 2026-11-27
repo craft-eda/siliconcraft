@@ -201,6 +201,26 @@ pub struct Session {
     failed_checkpoint: Option<sc_db::CommandCheckpoint>,
     /// `APP0423` was raised: the stream did not see a step of this session.
     stream_unseen: bool,
+    /// Which analyses stay at the end of the step that runs.
+    keep: Keep,
+}
+
+/// Which analysis values stay after the step that runs: all of them (an interactive session or
+/// a script, where the next command is not known; one value per analysis type), or those the
+/// next step of the flow names (`CommandMeta::analyses`).
+#[derive(Clone, Copy, Debug)]
+enum Keep {
+    All,
+    Declared(&'static [&'static str]),
+}
+
+impl Keep {
+    fn names(self, analysis: &str) -> bool {
+        match self {
+            Keep::All => true,
+            Keep::Declared(names) => names.contains(&analysis),
+        }
+    }
 }
 
 /// The folder that holds the scratch folders of the steps. Without a work directory it is a
@@ -620,6 +640,7 @@ impl Session {
             recovery: interactive::RecoveryState::default(),
             failed_checkpoint: None,
             stream_unseen: false,
+            keep: Keep::All,
         };
         Ok((session, loaded.notes))
     }
@@ -654,6 +675,7 @@ impl Session {
             recovery: interactive::RecoveryState::default(),
             failed_checkpoint: None,
             stream_unseen: false,
+            keep: Keep::All,
         })
     }
 
@@ -981,6 +1003,58 @@ impl Session {
         events.extend(end);
     }
 
+    /// The end of the analyses of a step: the values the next step names (`self.keep`) are
+    /// brought to the epoch of the design, charged to the meter of the step, and stay; every
+    /// other value goes. The sync cannot change the step: a failure is a note (`KRN0012`). The
+    /// step then reports what the manager did, as the metrics `analysis.<name>.*` (work on the
+    /// meter, builds, syncs, reused requests and the bytes of a value that stays).
+    fn end_analyses(ctx: &mut Ctx, keep: Keep, failed: bool) {
+        let mut an = sc_kernel::take(&mut ctx.env);
+        if failed {
+            // The step failed: nothing derived from its design stays.
+            ctx.env.analyses = sc_kernel::Analyses::new();
+            return;
+        }
+        let end = an.end_of_step(&ctx.db, &mut ctx.env, &|n| keep.names(n));
+        for note in end.notes {
+            ctx.env.emit(note);
+        }
+        let work = ctx.env.job.analysis_work();
+        let stats = an.report();
+        let mut names: Vec<&'static str> = stats.iter().map(|r| r.0).collect();
+        names.extend(work.iter().map(|w| w.0));
+        names.sort_unstable();
+        names.dedup();
+        for name in names {
+            let st = stats
+                .iter()
+                .find(|r| r.0 == name)
+                .map(|r| r.1)
+                .unwrap_or_default();
+            let units = work.iter().find(|w| w.0 == name).map_or(0, |w| w.1);
+            let bytes = end.kept.iter().find(|k| k.0 == name).map(|k| k.1);
+            if units == 0 && bytes.is_none() && st == sc_kernel::Stats::default() {
+                continue;
+            }
+            #[allow(clippy::cast_precision_loss, reason = "counts for metrics")]
+            let rows = [
+                ("work", Some(units as f64)),
+                ("builds", Some(st.builds as f64)),
+                ("syncs", Some(st.syncs as f64)),
+                ("reused", Some(st.reused as f64)),
+                ("bytes", bytes.map(|b| b as f64)),
+            ];
+            for (what, v) in rows {
+                if let Some(v) = v {
+                    ctx.env
+                        .events
+                        .metric(None, &format!("analysis.{name}.{what}"), v);
+                }
+            }
+        }
+        ctx.env.analyses = an;
+    }
+
     /// Drops the live handles of the command context, so the `step` span closes with the
     /// handle of the caller.
     fn end_step(&mut self) {
@@ -1218,6 +1292,15 @@ impl Session {
         };
         self.ctx.db.start_step();
         self.source_changed();
+        // The analyses the next enabled step of the flow names stay.
+        self.keep = Keep::Declared(
+            p.steps[k + 1..]
+                .iter()
+                .map(|&n| &flow.steps[n])
+                .find(|st| st.enabled)
+                .and_then(|st| self.reg.command(&st.command))
+                .map_or(&[], |c| c.meta().analyses),
+        );
         let mut result = self.run_checked_step(
             cx,
             flow,
@@ -1233,6 +1316,7 @@ impl Session {
             ExecutionAccess::ReadWrite,
             live,
         );
+        self.keep = Keep::All;
         if result.failed {
             if let Err(d) = self.restore(flow, p, i) {
                 self.accepted = None;
@@ -1289,6 +1373,9 @@ impl Session {
         if let Some(c) = &self.cancel {
             c.attach(&job, path);
         }
+        // The analyses cross the step: what the step before kept for this one is served when
+        // its key and epoch match.
+        let analyses = std::mem::take(&mut self.ctx.env.analyses);
         self.ctx.env = Env {
             job,
             knobs,
@@ -1297,8 +1384,10 @@ impl Session {
             hermetic: cx.hermetic,
             workers: Some(Arc::clone(&self.workers) as Arc<dyn Any + Send + Sync>),
             scratch: Some(scratch_dir.to_path_buf()),
+            analyses,
             ..Env::default()
         };
+        self.ctx.env.analyses.begin_step(&self.ctx.db);
         let mut pipeline_error = None;
         if let Some(text) = &step.pipeline {
             match crate::pipeline::check(&self.reg, path, &step.command, text) {
@@ -1348,6 +1437,10 @@ impl Session {
             output = None;
         }
         self.source_changed();
+        // The sync runs in the pool of the run, so it uses the threads the step was given.
+        let keep = self.keep;
+        cx.pool
+            .install(|| Self::end_analyses(&mut self.ctx, keep, failed));
         let (diags, metrics) = self.ctx.env.events.take_sorted();
         let backends = std::mem::take(&mut self.ctx.env.backends);
         let mut diags: Vec<SeqDiag> = diags
@@ -1367,6 +1460,10 @@ impl Session {
         if !failed && let Err(d) = self.save(flow, p, i, in_facts, pass, origin) {
             push_late(&mut diags, d, path);
             failed = true;
+        }
+        if failed {
+            // The design goes back to the input of the step: nothing derived from it stays.
+            self.ctx.env.analyses = sc_kernel::Analyses::new();
         }
         CheckedExecution {
             diags,

@@ -5360,6 +5360,7 @@ dependencies = [
  "sc-api",
  "sc-core",
  "sc-db",
+ "serde_json",
  "tempfile",
 ]
 

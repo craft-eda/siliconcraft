@@ -205,6 +205,7 @@ params = {}
 "#,
         )] })
         .with_see_also(&["place.trial", "timing.drc", "design.uniquify"])
+        .with_analyses(&["step_timers", "hier_state"])
         .with_diagnostics(&[
             "OPT0090", "OPT0091",
             "APP1426",
@@ -320,6 +321,7 @@ params = {}
 "#,
         )] })
         .with_see_also(&["opt.buffer", "opt.remove_buffers", "place.legalize", "timing.drc"])
+        .with_analyses(&["step_timers", "hier_state"])
         .with_diagnostics(&[
             "OPT0090", "OPT0091",
             "APP1426",
@@ -956,19 +958,13 @@ fn run_body(
         fanout_fallback: fallback,
         margin: sc_timing::drc::LimitMargin::of_percent(bk.slew_margin, bk.cap_margin),
     };
-    let scope = match (ex.trees_only, ex.logical) {
-        (true, true) => "opt.logical_trees",
-        (true, false) => "opt.buffer_trees",
-        _ if committed => "opt.repair_design",
-        _ => "opt.buffer",
-    };
     let timers = an.lease::<StepTimers>(
         &ctx.db,
         &mut ctx.env,
-        scope,
+        (),
         cfg.key(u32::try_from(hk.threshold).unwrap_or(u32::MAX), per_round),
     )?;
-    let hier_state = an.lease::<HierState>(&ctx.db, &mut ctx.env, scope, per_round)?;
+    let hier_state = an.lease::<HierState>(&ctx.db, &mut ctx.env, (), per_round)?;
     let mut st = RepairState {
         overlay: ov,
         timers,
@@ -1068,6 +1064,8 @@ fn run_body(
         let end = ctx.db.snapshot();
         st.hier.emit_blocked(&mut ctx.env, tin.label, &end.design);
         record(ctx, &out);
+        an.give_back(&ctx.db, st.timers);
+        an.give_back(&ctx.db, st.hier);
         return Ok(out);
     }
     // The repair of the violations that are left.
@@ -1154,8 +1152,8 @@ fn run_body(
     // trial placement file is made, so they are not held at once.
     let st_commits = st.commits;
     let ov = st.overlay.take();
-    an.discard(st.timers);
-    an.discard(st.hier);
+    an.give_back(&ctx.db, st.timers);
+    an.give_back(&ctx.db, st.hier);
     if let Some(path) = def_out {
         let commits = commits + st_commits;
         if let Some(ov) = ov {

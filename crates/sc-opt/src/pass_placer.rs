@@ -403,6 +403,12 @@ impl Analysis for PassPlacer {
         self.epoch
     }
 
+    /// A value of this type lives for one command, so no step end keeps it and no figure is
+    /// taken.
+    fn bytes(&self) -> u64 {
+        0
+    }
+
     /// The value serves one command, never a second one at the same epoch.
     fn current(&self, _: &sc_db::Snapshot) -> bool {
         false

@@ -337,30 +337,18 @@ fn a_run_that_fails_in_the_loop_stops_with_failed() {
         heavy("w", "", 20)
     );
     let sdc = "set_max_capacitance 0.0055 [get_pins p/Y]\n";
-    let mut budget = 10_i64;
-    let mut hit = false;
-    while budget < 400_000_000 && !hit {
-        let dir = tempfile::tempdir().unwrap();
-        let (reg, mut c) = setup_with(dir.path(), &v, 1000, sdc);
-        c.env.job = sc_kernel::Job::new(Some(u64::try_from(budget).unwrap()));
-        let log = Arc::new(StreamLog::default());
-        c.env.live = crate::common::live_to(&reg, "s", "opt.buffer", &log);
-        let _s = c.env.live.step_span().entered();
-        let r = call(&reg, &mut c, "opt.buffer", json!({}));
-        let (rows, stops, _) = log.loop_events(buffer_iter().name);
-        match r {
-            Ok(_) => {
-                assert_eq!(stops, ["clean"]);
-                break;
-            }
-            Err(_) if rows.is_empty() => assert!(stops.is_empty(), "{stops:?}"),
-            Err(_) => {
-                assert_eq!(stops, ["failed"], "{rows:?}");
-                assert_eq!(rows[0].0, 0);
-                hit = true;
-            }
-        }
-        budget += budget / 8 + 1;
-    }
-    assert!(hit, "no budget stopped the run in the loop (last {budget})");
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = setup_with(dir.path(), &v, 1000, sdc);
+    // The run is cancelled when its first row arrives, so it stops in the loop, at the next
+    // charge of the timer (the work of the timer is on the meter, which the budget of the step
+    // does not count, but the meter sees a cancel).
+    let log = Arc::new(StreamLog::default());
+    log.cancel_on_first_row(c.env.job.clone());
+    c.env.live = crate::common::live_to(&reg, "s", "opt.buffer", &log);
+    let _s = c.env.live.step_span().entered();
+    let e = call(&reg, &mut c, "opt.buffer", json!({})).unwrap_err();
+    assert_eq!(e.code().as_str(), "KRN0003", "{}", e.message);
+    let (rows, stops, _) = log.loop_events(buffer_iter().name);
+    assert_eq!(stops, ["failed"], "{rows:?}");
+    assert_eq!(rows[0].0, 0);
 }

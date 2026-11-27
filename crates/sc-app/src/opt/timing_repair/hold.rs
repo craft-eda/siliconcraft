@@ -1218,10 +1218,10 @@ pub(super) fn body(
     let mut timers = an.lease::<StepTimers>(
         &ctx.db,
         &mut ctx.env,
-        "opt.repair_timing",
+        (),
         cfg.key(u32::try_from(hk.threshold).unwrap_or(u32::MAX), false),
     )?;
-    let mut hs = an.lease::<HierState>(&ctx.db, &mut ctx.env, "opt.repair_timing", false)?;
+    let mut hs = an.lease::<HierState>(&ctx.db, &mut ctx.env, (), false)?;
     let zero = Figures {
         setup_wns_ps: None,
         setup_tns_ps: 0.0,
@@ -1708,6 +1708,8 @@ pub(super) fn body(
     let Some(start) = start else {
         // No baseline row was sent, so there is no loop to stop.
         out.hold = Some(extra);
+        an.give_back(&ctx.db, timers);
+        an.give_back(&ctx.db, hs);
         return Ok(out);
     };
     // The placement of the changed cells.
@@ -1927,7 +1929,7 @@ pub(super) fn body(
             out.end.hold_tns_ps,
         );
     }
-    an.discard(timers);
-    an.discard(hs);
+    an.give_back(&ctx.db, timers);
+    an.give_back(&ctx.db, hs);
     Ok(out)
 }

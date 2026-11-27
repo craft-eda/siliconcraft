@@ -1,20 +1,28 @@
-//! The timer of a repair command as an analysis of the manager: one placement view, one
-//! parasitics estimator and one timer, leased by the command for its whole run.
+//! The timer of a repair command as an analysis of the manager: one parasitics estimator and one
+//! timer, leased by the command for its whole run and kept for the next step.
 //!
 //! The first [`StepTimers::get`] builds the timer ([`Timer::from_db`]), every later call syncs it
 //! with the commits and the moves since ([`Timer::sync`], which syncs the estimator). The
 //! placement is the holder's (a trial overlay that grows with the buffers placed, or the
-//! committed one), so it is no part of the key and the value never serves a second command: a
-//! value that comes back is built again at the next request ([`Analysis::sync`] says
-//! [`Refresh::Rebuild`]). The key holds every knob the timer is built with, so a command with
-//! other knob values never sees this value.
+//! committed one), so it is no part of the key; the value remembers which of the two it was
+//! last timed at. The key holds every knob the timer is built with, so a command with other
+//! knob values never sees this value.
+//!
+//! Across steps: a value last timed at the committed placement is brought to the epoch of the
+//! database when its step ends ([`Analysis::sync`]: the sync of the timer and the propagation it
+//! left pending, on the committed placement), so the next step finds the timer a fresh build on
+//! that snapshot would give, bit for bit (`tests/it/step_timers.rs`). A value last timed at a trial overlay
+//! cannot be synced to the committed placement, and is dropped. Every charge of the timer goes
+//! to the meter ([`sc_kernel::Job::meter`]), in a step that builds and in a step that reuses, so
+//! the work a step charges to its budget is the same either way. The notes of the build are kept
+//! and served again by the first [`StepTimers::get`] of each step.
 //!
 //! Memory: one timer and one estimator for the command (their bounds are in `timer` and
-//! `para`).
+//! `para`); [`Analysis::bytes`] counts the values of the scenarios.
 
 use sc_api::diag::Diagnostic;
 use sc_core::id::Epoch;
-use sc_db::{Db, PlacementView, Snapshot};
+use sc_db::{Db, DesignPlacement, PlacementView, Snapshot};
 use sc_kernel::{Analysis, Env, Job, Refresh, Rollback};
 
 use crate::drc::{DrcGuard, DrcNets, DrcReport, LimitMargin};
@@ -37,14 +45,15 @@ pub struct StepCfg<'a> {
 impl StepCfg<'_> {
     /// The key of the timers built from this configuration: `bound` is the load terminal count
     /// from which the estimator takes the strip bound of a wire, `per_call` the reference path
-    /// of the tests (a new estimator and timer at every call).
+    /// of the tests (a new estimator and timer at every call). The fanout fallback and the limit
+    /// margin are no part of the key: they steer the design-rule queries and no value of the
+    /// timer, and every call sets them again, so commands that differ only in them share one
+    /// timer.
     #[must_use]
     pub fn key(&self, bound: u32, per_call: bool) -> StepKey {
         StepKey {
             tk: self.tk.clone(),
             wk: self.wk.clone(),
-            fanout_fallback: self.fanout_fallback,
-            margin: self.margin,
             bound,
             per_call,
         }
@@ -58,10 +67,6 @@ pub struct StepKey {
     pub tk: TimingKnobs,
     /// The wire knobs.
     pub wk: WireKnobs,
-    /// The fanout limit a net with none takes.
-    pub fanout_fallback: Option<f64>,
-    /// What the repair multiplies the limits by.
-    pub margin: LimitMargin,
     /// The nets with at least this many load terminals get the strip bound of their wire
     /// (`Estimator::bounded`, `TIM0419`).
     pub bound: u32,
@@ -81,6 +86,12 @@ pub struct StepTimers {
     /// at every call).
     built: u64,
     epoch: Epoch,
+    /// Whether the last call timed the committed placement of the database.
+    committed: bool,
+    /// The notes of the build of the timer, which the first call of a later step serves again.
+    build_notes: Vec<Diagnostic>,
+    /// Whether the next call serves `build_notes`: the value comes from an earlier step.
+    notes_due: bool,
 }
 
 /// A timer on `snap` at the positions of `at` (the trial overlay, or the committed placement),
@@ -123,6 +134,9 @@ impl StepTimers {
             seen: (IncrStats::default(), ParaStats::default()),
             built: 0,
             epoch,
+            committed: false,
+            build_notes: Vec::new(),
+            notes_due: false,
         }
     }
 
@@ -146,16 +160,20 @@ impl StepTimers {
         cfg: &StepCfg<'_>,
         job: &Job,
     ) -> Result<(&mut Timer, Vec<Diagnostic>), Diagnostic> {
+        let meter = job.meter(<StepTimers as Analysis>::NAME);
+        self.committed = at.id() == DesignPlacement::id_of(db.id());
         let r = obtain(
             &mut self.timer,
             &mut self.para,
             &mut self.seen,
             &mut self.built,
+            &mut self.build_notes,
+            &mut self.notes_due,
             self.per_call,
             db,
             at,
             cfg,
-            job,
+            &meter,
         )?;
         self.epoch = db.snapshot().epoch;
         Ok(r)
@@ -200,16 +218,20 @@ impl StepTimers {
         round: u32,
     ) -> Result<(DrcGuard<'_>, Vec<Diagnostic>, DrcReport), Diagnostic> {
         let timing = env.live.phase("timing");
+        let meter = env.job.meter(<StepTimers as Analysis>::NAME);
+        self.committed = at.id() == DesignPlacement::id_of(db.id());
         let (tm, notes) = obtain(
             &mut self.timer,
             &mut self.para,
             &mut self.seen,
             &mut self.built,
+            &mut self.build_notes,
+            &mut self.notes_due,
             self.per_call,
             db,
             at,
             cfg,
-            &env.job,
+            &meter,
         )?;
         drop(timing);
         let rules = env.live.phase("rules");
@@ -232,10 +254,11 @@ impl StepTimers {
     }
 }
 
-/// The timer of `timer` at the latest snapshot of `db` and the positions of `at`, and the notes
-/// of a build (of the build and of its full update); none after a sync. On the per-call path,
-/// `seen` starts again at 0 with the new timer. The fields of [`StepTimers`] come apart, so a
-/// caller can hold the timer and read the estimator.
+/// The timer at the latest snapshot of `db` and the positions of `at`, and the notes of a build
+/// (of the build and of its full update), or of the first call of a step after one that kept the
+/// value (the notes of the build, and those of the timer now); none after a sync. On the
+/// per-call path, `seen` starts again at 0 with the new timer. The fields of [`StepTimers`]
+/// come apart, so a caller can hold the timer and read the estimator.
 #[allow(
     clippy::too_many_arguments,
     reason = "the fields of `StepTimers` borrowed apart, then the database, placement, knobs and job"
@@ -245,6 +268,8 @@ fn obtain<'t>(
     para: &mut Estimator,
     seen: &mut (IncrStats, ParaStats),
     built: &mut u64,
+    build_notes: &mut Vec<Diagnostic>,
+    notes_due: &mut bool,
     per_call: bool,
     db: &Db,
     at: &dyn PlacementView,
@@ -258,15 +283,25 @@ fn obtain<'t>(
         return Ok((timer.insert(t), notes));
     }
     if let Some(t) = timer {
+        // What steers the design-rule queries is the caller's, not the timer's.
+        t.set_fanout_fallback(cfg.fanout_fallback);
+        t.set_limit_margin(cfg.margin);
         t.sync(db, at, para, job)?;
+        if std::mem::take(notes_due) {
+            let mut notes = build_notes.clone();
+            notes.extend(t.notes()?.iter().cloned());
+            return Ok((t, notes));
+        }
         return Ok((t, Vec::new()));
     }
     let (mut t, mut notes) = Timer::from_db(db, at, para, cfg.tk, cfg.wk, job)?;
     t.set_fanout_fallback(cfg.fanout_fallback);
     t.set_limit_margin(cfg.margin);
     t.update_full(job)?;
+    build_notes.clone_from(&notes);
     notes.extend(t.notes()?.iter().cloned());
     *built += 1;
+    *notes_due = false;
     Ok((timer.insert(t), notes))
 }
 
@@ -330,16 +365,11 @@ impl Rollback for StepTimers {}
 
 impl Analysis for StepTimers {
     const NAME: &'static str = "step_timers";
-    /// The command the value serves.
-    type Scope = &'static str;
+    /// The value serves any command: the key is the knobs.
+    type Scope = ();
     type Knobs = StepKey;
 
-    fn build(
-        db: &Db,
-        _: &mut Env,
-        _: &&'static str,
-        knobs: &StepKey,
-    ) -> Result<StepTimers, Diagnostic> {
+    fn build(db: &Db, _: &mut Env, (): &(), knobs: &StepKey) -> Result<StepTimers, Diagnostic> {
         Ok(StepTimers::new(
             knobs.per_call,
             knobs.bound,
@@ -351,14 +381,37 @@ impl Analysis for StepTimers {
         self.epoch
     }
 
-    /// The value serves one command, never a second one at the same epoch.
-    fn current(&self, _: &sc_db::Snapshot) -> bool {
-        false
+    fn bytes(&self) -> u64 {
+        self.timer.as_ref().map_or(0, Timer::value_bytes)
     }
 
-    /// The placement is the holder's and no part of the key, so the value serves one command: a
-    /// value that comes back is built again.
-    fn sync(&mut self, _: &Db, _: &mut Env) -> Result<Refresh, Diagnostic> {
-        Ok(Refresh::Rebuild)
+    /// A value the timer of which was built and last timed at the committed placement is at the
+    /// epoch only when its timer and estimator were synced and fully updated there: the first
+    /// call of the next step then has nothing left to do.
+    fn current(&self, snap: &sc_db::Snapshot) -> bool {
+        self.timer.is_some() && self.epoch == snap.epoch && self.notes_due && !self.per_call
+    }
+
+    /// The timer and the estimator are synced to the committed placement of `db`, charged to the
+    /// meter, then brought up to date (the propagation the sync left pending), so the value is
+    /// what a build and a full update on this snapshot give. A value that was never built, the reference path of the tests and a value
+    /// last timed at a trial overlay are built again.
+    fn sync(&mut self, db: &Db, env: &mut Env) -> Result<Refresh, Diagnostic> {
+        let Some(timer) = self.timer.as_mut() else {
+            return Ok(Refresh::Rebuild);
+        };
+        if self.per_call || !self.committed {
+            return Ok(Refresh::Rebuild);
+        }
+        let snap = db.snapshot();
+        let job = env.job.meter(Self::NAME);
+        let at = DesignPlacement::of(db.id(), &snap);
+        timer.sync(db, &at, &mut self.para, &job)?;
+        timer.update(&job)?;
+        self.epoch = snap.epoch;
+        self.notes_due = true;
+        // The work of this sync belongs to no round of the next step.
+        self.seen = self.now();
+        Ok(Refresh::Synced)
     }
 }

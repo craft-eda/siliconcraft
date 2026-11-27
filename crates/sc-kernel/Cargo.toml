@@ -13,6 +13,7 @@ sc-api = { path = "../sc-api" }
 rayon = "1.12.0"
 sc-core = { path = "../sc-core" }
 sc-db = { path = "../sc-db" }
+serde_json = { workspace = true }
 
 [dev-dependencies]
 sc-alloc-probe = { path = "../sc-alloc-probe" }
