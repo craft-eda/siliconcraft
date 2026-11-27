@@ -104,7 +104,8 @@ sc_api::knobs! {
         /// loop, round, node, head, kind, outcome, conflicts, solver variables, cone sizes,
         /// sides, merged fanins, calls since the solver was made again) and, for each sweep,
         /// a dump `sweep-<loop>-<round>[-reset].bin` of the swept graph and the pairs whose
-        /// call ran out of conflicts, for `cargo xtask sweep-probe`. The default is the empty list: no
+        /// call ran out of conflicts, and `latches.tsv` (latch, side and register name), for
+        /// `cargo xtask sweep-probe`. The default is the empty list: no
         /// log, and the sweep does none of its work.
         sweep_log: Vec<String> = Vec::<String>::new(), any, proposed, experimental, non_semantic;
     }
