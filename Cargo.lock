@@ -4901,6 +4901,7 @@ dependencies = [
  "sc-liberty",
  "sc-macro",
  "sc-opt",
+ "sc-pass",
  "sc-pins",
  "sc-place",
  "sc-power",
@@ -5416,6 +5417,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-pass"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
+ "sc-kernel",
+ "serde_json",
+]
+
+[[package]]
 name = "sc-pins"
 version = "0.0.0"
 dependencies = [
@@ -5666,6 +5676,7 @@ dependencies = [
  "sc-io",
  "sc-kernel",
  "sc-libbuild",
+ "sc-pass",
  "sc-sat",
  "sc-sim",
  "sc-testdata",

@@ -19,8 +19,8 @@ use sc_synth::LiveProgress;
 use sc_synth::codes::{SYN0005, SYN0414, SYN0506, SYN0507, SYN0546};
 use sc_synth::net_region::design_gates;
 use sc_synth::{
-    CostKind, DontUse, HierKnobs, LIT_NETS, MapKnobs, MapOpts, MatchLib, ProviderKnobs,
-    StoredLitNets, SynthKnobs, check_netlist_with, map_design_live,
+    DontUse, HierKnobs, LIT_NETS, MapKnobs, MapOpts, MatchLib, ProviderKnobs, StoredLitNets,
+    SynthKnobs, check_netlist_with, map_design_live,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -660,7 +660,7 @@ command = "synth.map"
         ctx.env.job.charge(u64::from(bit.node_count()).max(1))?;
         #[allow(
             clippy::expect_used,
-            reason = "the knob registry keeps map.cut_size in 2..=6, map.priority_cuts in 1..=64 and map.cost_model in its one_of list"
+            reason = "the knob registry keeps map.cut_size in 2..=6, map.priority_cuts in 1..=64"
         )]
         let opts = MapOpts {
             cut_size: u8::try_from(map.cut_size).expect("map.cut_size is in 2..=6"),
@@ -668,8 +668,6 @@ command = "synth.map"
                 .expect("map.priority_cuts is in 1..=64"),
             node_limit: MAX_NODES,
             multi_output: map.multi_output == "on",
-            cost_model: CostKind::parse(&map.cost_model)
-                .expect("the knob registry keeps map.cost_model in its one_of list"),
             scan,
             exact_passes: 2,
         };

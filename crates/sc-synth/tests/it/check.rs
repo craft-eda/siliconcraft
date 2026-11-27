@@ -14,13 +14,14 @@ use sc_check::CheckOpts;
 use sc_core::id::InstId;
 use sc_db::{Db, Design, MasterRef};
 use sc_kernel::Job;
+use sc_pass::run_pass;
 use sc_sat::Budget;
 use sc_synth::codes::{SYN0518, SYN0527, SYN0528, SYN0530, SYN0533, SYN0543};
 use sc_synth::map::units::UNIT_COST;
 use sc_synth::{
     BitRefinement, BitSubject, Checked, DatapathKnobs, LitNets, LowerOpts, MapOpts, RemoveUnread,
     check_golden, check_golden_inlined, check_golden_with, check_netlist, lower, map_design,
-    propagate_port_constants, run_pass,
+    propagate_port_constants,
 };
 use sc_word::{OpId, OpKind, OpSpec, Reset, ResetKind, ValueId, WModuleId, WordIr};
 

@@ -12,8 +12,9 @@ use sc_bit::{BModuleId, BitIr, DffSpec, Lit, NodeKind, SetReset};
 use sc_core::id::LibCellId;
 use sc_db::DpRegionTable;
 use sc_kernel::Env;
+use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta, Subject, run_pass};
 use sc_synth::codes::{SYN0601, SYN0603, SYN0604, SYN0605, SYN0606};
-use sc_synth::{BitRefinement, BitSubject, Pass, RemoveUnread, Subject, SynthKnobs, run_pass};
+use sc_synth::{BitRefinement, BitSubject, RemoveUnread, SynthKnobs};
 
 fn env() -> Env {
     let mut env = Env::default();
@@ -264,8 +265,12 @@ fn a_second_run_changes_nothing_and_the_result_is_the_same_each_time() {
 struct KillAndEdit;
 
 impl Pass<BitSubject> for KillAndEdit {
-    fn name(&self) -> &'static str {
-        "kill_and_edit"
+    fn meta(&self) -> PassMeta {
+        PassMeta::new("kill_and_edit", "a test pass", IrKind::Bit).with_check(CheckKind::Output {
+            by: OutputBy::Simulate {
+                patterns: "synth.self_check_patterns",
+            },
+        })
     }
     fn run(&mut self, s: &mut BitSubject, _: &mut Env) -> Result<(), Diagnostic> {
         let unread = s.ir.unread_nodes()?;
@@ -308,8 +313,14 @@ fn a_pass_that_changes_more_than_liveness_is_syn0606() {
 struct RepointAndKill(sc_bit::NodeId);
 
 impl Pass<BitSubject> for RepointAndKill {
-    fn name(&self) -> &'static str {
-        "repoint_and_kill"
+    fn meta(&self) -> PassMeta {
+        PassMeta::new("repoint_and_kill", "a test pass", IrKind::Bit).with_check(
+            CheckKind::Output {
+                by: OutputBy::Simulate {
+                    patterns: "synth.self_check_patterns",
+                },
+            },
+        )
     }
     fn run(&mut self, s: &mut BitSubject, _: &mut Env) -> Result<(), Diagnostic> {
         s.ir.replace_uses(Lit::new(self.0, false), Lit::FALSE)?;
@@ -373,8 +384,12 @@ fn a_live_flop_keeps_what_its_control_pins_read() {
 struct AddNode;
 
 impl Pass<BitSubject> for AddNode {
-    fn name(&self) -> &'static str {
-        "add_node"
+    fn meta(&self) -> PassMeta {
+        PassMeta::new("add_node", "a test pass", IrKind::Bit).with_check(CheckKind::Output {
+            by: OutputBy::Simulate {
+                patterns: "synth.self_check_patterns",
+            },
+        })
     }
     fn run(&mut self, s: &mut BitSubject, _: &mut Env) -> Result<(), Diagnostic> {
         let m = s.ir.modules()[0];
@@ -398,8 +413,12 @@ fn a_pass_that_adds_a_node_is_syn0604() {
 struct Revive(BitIr);
 
 impl Pass<BitSubject> for Revive {
-    fn name(&self) -> &'static str {
-        "revive"
+    fn meta(&self) -> PassMeta {
+        PassMeta::new("revive", "a test pass", IrKind::Bit).with_check(CheckKind::Output {
+            by: OutputBy::Simulate {
+                patterns: "synth.self_check_patterns",
+            },
+        })
     }
     fn run(&mut self, s: &mut BitSubject, _: &mut Env) -> Result<(), Diagnostic> {
         s.ir = self.0.clone();

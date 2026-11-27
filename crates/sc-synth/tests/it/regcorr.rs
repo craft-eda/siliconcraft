@@ -11,11 +11,12 @@ use sc_bit::{BModuleId, BitIr, DffSpec, Lit, SetReset};
 use sc_check::CheckOpts;
 use sc_db::DpRegionTable;
 use sc_kernel::Env;
+use sc_pass::run_pass;
 use sc_sat::Budget;
 use sc_synth::inline::inline_flat;
 use sc_synth::{
     BitRefinement, BitSubject, GoldBase, HoldInputs, RegisterCorrespondence, RemoveUnread,
-    SynthKnobs, run_pass,
+    SynthKnobs,
 };
 
 use super::flat_sweep::{design, flat_top, names, same_behaviour_from};

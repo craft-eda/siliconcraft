@@ -71,6 +71,7 @@ sc-gds = { path = "../sc-gds" }
 sc-io = { path = "../sc-io" }
 sc-verilog = { path = "../sc-verilog" }
 sc-kernel = { path = "../sc-kernel" }
+sc-pass = { path = "../sc-pass" }
 sc-libbuild = { path = "../sc-libbuild" }
 sc-liberty = { path = "../sc-liberty" }
 sc-opt = { path = "../sc-opt" }

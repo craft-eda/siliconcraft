@@ -30,7 +30,6 @@ use crate::codes::{
     SYN0902, SYN0903, SYN0904, SYN0905, SYN0906, SYN0907, SYN0908, SYN0909, SYN0910, SYN0911,
     SYN0916,
 };
-use crate::runner::Pass;
 use crate::sweep::BitSubject;
 pub use apply::{HoldRecord, HoldRefinement};
 pub use check::{Held, HoldCheck};
@@ -38,6 +37,7 @@ pub use facts::{ClockFact, Fact, Facts, HoldInputs, ResetFact};
 pub use fixpoint::{ModState, ModuleHold, Stats, Val};
 pub use prove::{Hyp, ProofSet};
 pub use rounds::{PortHyp, RoundStats};
+use sc_pass::{CheckKind, InPassRule, IrKind, Pass, PassMeta};
 
 /// The deepest chain of registers that the synchroniser rule follows.
 const SYNC_DEPTH: u32 = 8;
@@ -165,9 +165,38 @@ impl HoldConstants {
     }
 }
 
+impl HoldConstants {
+    /// The description of the pass. The claim proof of the check is the one of
+    /// `HoldRefinement`; a claim that is undecided in the pass is dropped (`SYN0913`).
+    pub const META: PassMeta = PassMeta::new(
+        "hold_constants",
+        "Replace the registers that only hold their reset value by that constant",
+        IrKind::Bit,
+    )
+    .with_parts(&[sc_api::fact::Fact::Bit], &[sc_api::fact::Fact::Bit])
+    .with_knobs(&["synth", "equiv.resets", "equiv.clock", "check", "sat"])
+    .with_codes(&[
+        "SYN0901", "SYN0902", "SYN0903", "SYN0904", "SYN0905", "SYN0906", "SYN0907", "SYN0908",
+        "SYN0909", "SYN0910", "SYN0911", "SYN0912", "SYN0913", "SYN0914", "SYN0915", "SYN0916",
+    ])
+    .with_metrics(&["rounds", "dirty_round_<k>"])
+    .with_phases(&[
+        "facts", "fixpoint", "proof", "rewrite", "reprove", "rebuild",
+    ])
+    .with_facts(
+        &[sc_api::fact::Fact::Bit],
+        &[],
+        &[sc_api::fact::Fact::Netlist],
+    )
+    .with_check(CheckKind::Claims {
+        in_pass: InPassRule::DropUndecided,
+        conflicts: "sat.inproc_conflicts",
+    });
+}
+
 impl Pass<BitSubject> for HoldConstants {
-    fn name(&self) -> &'static str {
-        "hold_constants"
+    fn meta(&self) -> PassMeta {
+        Self::META
     }
 
     #[allow(clippy::too_many_lines, reason = "one pass in phases, each commented")]

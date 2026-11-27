@@ -41,7 +41,6 @@ use sc_synth::{
 use sc_timing::{TimingKnobs, WireKnobs};
 
 use super::{NetlistTiming, ProviderOpts, Tables};
-use crate::timing::step_model::StepModel;
 
 fn pin(name: &str, dir: PinDirection, function: Option<Function>) -> MasterPin {
     MasterPin {
@@ -1001,7 +1000,7 @@ fn an_m1_provider_gives_the_hand_computed_gain_arrival() {
     let (db, _, sinks) = fanout_fixture(30);
     let snap = db.snapshot();
     let c = m1_ctx();
-    let mut p = NetlistTiming::for_model(&snap, StepModel::M1, &c.env).unwrap();
+    let mut p = NetlistTiming::for_model(&snap, &c.env).unwrap();
     assert_eq!(p.delay(), DelayMode::Gain);
     // By hand, from the library and the fits: the input delay of `a` is 100 ps, the driver arc
     // is read at the gain target 4 (`10 + 2 * 4`), and the 30 fF of its net are above that

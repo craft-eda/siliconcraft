@@ -31,6 +31,7 @@ pub mod knobs;
 pub mod normalize;
 pub(crate) mod opt;
 pub(crate) mod param_path;
+mod passes;
 pub mod phases;
 pub(crate) mod place;
 pub mod policy;
@@ -70,7 +71,7 @@ pub use place::trial::{TrialPlacement, trial_budget, trial_placement};
 pub use synth::adder_truth::BenchTruth;
 pub use synth::provider::{NetlistTiming, ProviderOpts};
 pub use synth::scoped_hook;
-pub use timing::step_model::StepModel;
+pub use timing::step_model;
 
 /// The folder of this crate, read at run time: `env!` keeps the path of the worktree whose build
 /// was cloned for a new worktree (`cargo xtask ci` checks that tests do not use it).

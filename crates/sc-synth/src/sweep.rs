@@ -30,12 +30,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
+use sc_api::fact::Fact;
 use sc_bit::{BModuleId, BitIr, BitPortDir, Lit, NodeId, NodeKind};
 use sc_db::DpRegionTable;
 use sc_kernel::Env;
 
 use crate::codes::{SYN0601, SYN0603, SYN0604, SYN0605, SYN0606, SYN0607};
-use crate::runner::{Mismatch, Pass, Refinement, Subject};
+use sc_api::knob::KnobValues;
+use sc_pass::{
+    Check, CheckKind, IrKind, Mismatch, OutputBy, Pass, PassMeta, SelfCheck, Subject, SubjectCodes,
+};
 
 /// A Bit IR with the datapath region table its verifier needs.
 #[derive(Clone, Debug)]
@@ -84,6 +88,14 @@ impl Subject for BitSubject {
 
     fn work(&self) -> u64 {
         u64::from(self.ir.node_count()).max(1)
+    }
+
+    fn codes() -> SubjectCodes {
+        crate::passes::runner_codes()
+    }
+
+    fn self_check(knobs: &KnobValues) -> Result<SelfCheck, Diagnostic> {
+        crate::passes::self_check(knobs)
     }
 }
 
@@ -136,9 +148,29 @@ impl RemoveUnread {
     }
 }
 
+impl RemoveUnread {
+    /// The description of the pass.
+    pub const META: PassMeta = PassMeta::new(
+        "remove_unread",
+        "Remove the registers, latches and clock gates that nothing reads, and the gates that fed only them",
+        IrKind::Bit,
+    )
+    .with_parts(&[Fact::Bit], &[Fact::Bit])
+    .with_knobs(&["synth"])
+    .with_codes(&["SYN0601", "SYN0603", "SYN0604", "SYN0605", "SYN0606", "SYN0607"])
+    .with_phases(&["unread", "unread_check"])
+    .with_facts(&[Fact::Bit], &[], &[Fact::Netlist])
+    .with_after(&["hold_constants", "regcorr"])
+    .with_check(CheckKind::Output {
+        by: OutputBy::Simulate {
+            patterns: "synth.self_check_patterns",
+        },
+    });
+}
+
 impl Pass<BitSubject> for RemoveUnread {
-    fn name(&self) -> &'static str {
-        "remove_unread"
+    fn meta(&self) -> PassMeta {
+        Self::META
     }
 
     fn run(&mut self, subject: &mut BitSubject, env: &mut Env) -> Result<(), Diagnostic> {
@@ -248,7 +280,7 @@ fn blank_dead(
 #[derive(Debug, Default, Clone, Copy)]
 pub struct BitRefinement;
 
-impl Refinement<BitSubject> for BitRefinement {
+impl Check<BitSubject> for BitRefinement {
     fn check(
         &self,
         before: &BitSubject,

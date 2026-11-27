@@ -1,0 +1,325 @@
+//! The pass runner: the one way a pass runs.
+//!
+//! [`run_pass`] does, in order:
+//!
+//! 1. verifies the input ([`Subject::verify`]), and refuses a bad one with the code
+//!    `bad_input` of the subject;
+//! 2. keeps the input as an explicit value, a clone of the subject: the input of a pass is
+//!    never read from a journal, because several passes of a command run on one working
+//!    subject and the command commits once;
+//! 3. runs the [`Pass`];
+//! 4. verifies the result, and refuses a bad one with `bad_result`. The whole subject is
+//!    verified;
+//! 5. checks the result against the input through a [`Check`], on the pattern count of the
+//!    self-check knobs of the subject, unless the self-check is off (`unchecked` note) or the
+//!    pass is [`CheckKind::Exempt`];
+//! 6. records the size metrics before and after, and the work, and charges the job.
+//!
+//! Any failure restores the subject to its state before the call. The check is a check of our
+//! own work. Sign-off is the external checker.
+//!
+//! A pass has no clock: its cost is work units, which are the same on every machine.
+
+use sc_api::diag::{Code, Diagnostic, Severity};
+use sc_api::knob::KnobValues;
+use sc_kernel::Env;
+
+use crate::meta::{CheckKind, PassMeta};
+
+/// The codes a subject gives the runner. The runner knows no IR, so the IR names its own.
+#[derive(Debug, Clone)]
+pub struct SubjectCodes {
+    /// The prefix of the metrics of a pass: `<prefix>.<pass>.<name>`.
+    pub metric_prefix: &'static str,
+    /// The input fails the verifier.
+    pub bad_input: Code,
+    /// The result fails the verifier.
+    pub bad_result: Code,
+    /// The result does not refine the input.
+    pub mismatch: Code,
+    /// Note: the result was not compared with the input.
+    pub unchecked: Code,
+}
+
+/// Whether and how a subject is compared with its input, from the knobs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelfCheck {
+    /// Compare the result with the input.
+    pub on: bool,
+    /// The number of patterns of the comparison.
+    pub patterns: u32,
+}
+
+/// The IR a pass edits, with what the runner needs to know about it.
+pub trait Subject: Clone {
+    /// The diagnostics of the IR verifier. Errors make the IR bad.
+    fn verify(&self) -> Vec<Diagnostic>;
+
+    /// Size metrics, as `(name, value)` in a fixed order. The runner records them before and
+    /// after the pass as `<prefix>.<pass>.<name>_before` and `<prefix>.<pass>.<name>_after`.
+    fn metrics(&self) -> Vec<(&'static str, f64)>;
+
+    /// The size of the subject in work units. One run of the subject on one pattern costs this
+    /// much, and the whole subject is charged, not the part a pass touched.
+    fn work(&self) -> u64;
+
+    /// The codes of the runner for this IR.
+    fn codes() -> SubjectCodes;
+
+    /// The self-check settings from the knob values of the step.
+    ///
+    /// # Errors
+    /// `API0003` for a knob that is missing or has a bad value.
+    fn self_check(knobs: &KnobValues) -> Result<SelfCheck, Diagnostic>;
+}
+
+/// A pass on a subject.
+pub trait Pass<S: Subject> {
+    /// The static description of the pass.
+    fn meta(&self) -> PassMeta;
+
+    /// Edits `subject` in place.
+    ///
+    /// # Errors
+    /// Any diagnostic that makes the pass fail. The runner restores the subject.
+    fn run(&mut self, subject: &mut S, env: &mut Env) -> Result<(), Diagnostic>;
+}
+
+/// One value that does not refine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mismatch {
+    /// The unit that was compared, such as a module name.
+    pub unit: String,
+    /// What was compared inside the unit, such as an output name.
+    pub what: String,
+    /// The index of the first pattern that shows it.
+    pub pattern: u32,
+    /// The value before the pass, as text.
+    pub before: String,
+    /// The value after the pass, as text.
+    pub after: String,
+}
+
+/// The check of the result of a pass: whether the result refines the input.
+pub trait Check<S> {
+    /// Compares `after` with `before` on `patterns` patterns drawn from `env`.
+    ///
+    /// Returns the values that do not refine (empty when `after` refines `before`), in a
+    /// fixed order. An output that stays open within the budget is a note or warning the check
+    /// emits itself and no mismatch.
+    ///
+    /// # Errors
+    /// The codes of the subject for a pair that cannot be paired or an output that cannot be
+    /// evaluated, and the error of a claim that is open or refuted.
+    fn check(
+        &self,
+        before: &S,
+        after: &S,
+        env: &Env,
+        patterns: u32,
+    ) -> Result<Vec<Mismatch>, Diagnostic>;
+}
+
+/// What a pass run did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PassReport {
+    /// The name of the pass.
+    pub pass: &'static str,
+    /// The number of patterns of the check, 0 when it was off.
+    pub patterns: u32,
+    /// The work units charged to the job.
+    pub work: u64,
+}
+
+/// The most mismatches a failed check reports.
+const MAX_REPORTED: usize = 16;
+
+/// Runs `pass` on `subject` as the module docs say.
+///
+/// # Errors
+/// The `bad_input` code when the input is bad, `bad_result` when the result is bad,
+/// `mismatch` when the result does not refine the input (the first mismatch is the error, the
+/// others are emitted), whatever the check returns, `KRN0002` or `KRN0003` from the job,
+/// `API0003` for a bad knob value, and whatever the pass returns. On any error `subject` is
+/// as it was before the call.
+pub fn run_pass<S, P, C>(
+    env: &mut Env,
+    pass: &mut P,
+    subject: &mut S,
+    check: &C,
+) -> Result<PassReport, Diagnostic>
+where
+    S: Subject,
+    P: Pass<S>,
+    C: Check<S>,
+{
+    let meta = pass.meta();
+    let codes = S::codes();
+    let self_check = S::self_check(&env.knobs)?;
+    env.job.check()?;
+    let input_errors = errors(&subject.verify());
+    if !input_errors.is_empty() {
+        return Err(refuse(
+            env,
+            input_errors,
+            meta.name,
+            "input",
+            &codes.bad_input,
+        ));
+    }
+    let before = subject.clone();
+    match run_checked(
+        env, pass, &meta, subject, &before, check, &codes, self_check,
+    ) {
+        Ok(report) => Ok(report),
+        Err(e) => {
+            *subject = before;
+            Err(e)
+        }
+    }
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the private step of run_pass with its already resolved inputs"
+)]
+fn run_checked<S, P, C>(
+    env: &mut Env,
+    pass: &mut P,
+    meta: &PassMeta,
+    subject: &mut S,
+    before: &S,
+    check: &C,
+    codes: &SubjectCodes,
+    self_check: SelfCheck,
+) -> Result<PassReport, Diagnostic>
+where
+    S: Subject,
+    P: Pass<S>,
+    C: Check<S>,
+{
+    let name = meta.name;
+    pass.run(subject, env)?;
+    let output_errors = errors(&subject.verify());
+    if !output_errors.is_empty() {
+        return Err(refuse(
+            env,
+            output_errors,
+            name,
+            "result",
+            &codes.bad_result,
+        ));
+    }
+    let cost = before.work().saturating_add(subject.work());
+    env.job.charge(cost)?;
+    let mut work = cost;
+    let mut patterns = 0u32;
+    if matches!(meta.check, CheckKind::Exempt { .. }) {
+        // The reason is in help; there is nothing to compare and nothing to note.
+    } else if self_check.on {
+        patterns = self_check.patterns;
+        let check_cost = cost.saturating_mul(u64::from(patterns));
+        env.job.charge(check_cost)?;
+        work = work.saturating_add(check_cost);
+        let mut found = check.check(before, subject, env, patterns)?;
+        if !found.is_empty() {
+            found.truncate(MAX_REPORTED);
+            let mut diags = found
+                .iter()
+                .map(|m| mismatch_diag(&codes.mismatch, name, m));
+            let first = diags.next();
+            for d in diags {
+                env.emit(d);
+            }
+            if let Some(first) = first {
+                return Err(first);
+            }
+        }
+    } else {
+        env.emit(Diagnostic::new(
+            codes.unchecked.clone(),
+            format!("pass {name} was not compared with its input"),
+        ));
+    }
+    record(
+        env,
+        codes.metric_prefix,
+        name,
+        before,
+        subject,
+        patterns,
+        work,
+    );
+    Ok(PassReport {
+        pass: name,
+        patterns,
+        work,
+    })
+}
+
+fn errors(diags: &[Diagnostic]) -> Vec<Diagnostic> {
+    diags
+        .iter()
+        .filter(|d| d.severity() == Severity::Error)
+        .cloned()
+        .collect()
+}
+
+/// Emits the verifier errors and gives the runner error that summarises them.
+fn refuse(env: &mut Env, errs: Vec<Diagnostic>, pass: &str, side: &str, code: &Code) -> Diagnostic {
+    let n = errs.len();
+    for d in errs {
+        env.emit(d);
+    }
+    Diagnostic::new(
+        code.clone(),
+        format!("the {side} of pass {pass} fails the verifier with {n} errors"),
+    )
+    .with_payload(serde_json::json!({ "pass": pass, "errors": n }))
+}
+
+fn mismatch_diag(code: &Code, pass: &str, m: &Mismatch) -> Diagnostic {
+    Diagnostic::new(
+        code.clone(),
+        format!(
+            "pass {pass} changed {} of {} on pattern {}: before {}, after {}",
+            m.what, m.unit, m.pattern, m.before, m.after
+        ),
+    )
+    .with_payload(serde_json::json!({
+        "pass": pass,
+        "unit": m.unit,
+        "what": m.what,
+        "pattern": m.pattern,
+        "before": m.before,
+        "after": m.after,
+    }))
+}
+
+fn record<S: Subject>(
+    env: &mut Env,
+    prefix: &str,
+    pass: &str,
+    before: &S,
+    after: &S,
+    patterns: u32,
+    work: u64,
+) {
+    for (n, v) in before.metrics() {
+        env.events
+            .metric(None, &format!("{prefix}.{pass}.{n}_before"), v);
+    }
+    for (n, v) in after.metrics() {
+        env.events
+            .metric(None, &format!("{prefix}.{pass}.{n}_after"), v);
+    }
+    env.events.metric(
+        None,
+        &format!("{prefix}.{pass}.self_check_patterns"),
+        f64::from(patterns),
+    );
+    // Work units are exact in a float up to 2^53, far above any budget.
+    #[allow(clippy::cast_precision_loss)]
+    env.events
+        .metric(None, &format!("{prefix}.{pass}.work"), work as f64);
+}

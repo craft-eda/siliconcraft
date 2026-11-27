@@ -12,12 +12,12 @@ use sc_api::diag::Diagnostic;
 use sc_bit::BitIr;
 use sc_db::{Db, DpRegionTable};
 use sc_kernel::Job;
+use sc_pass::run_pass;
 use sc_synth::codes::SYN0530;
 use sc_synth::map::units::UNIT_COST;
 use sc_synth::{
     BitRefinement, BitSubject, Checked, DatapathKnobs, HoldConstants, HoldInputs, LowerOpts,
     MapOpts, RemoveUnread, check_golden_hooked, lower, map_design, propagate_port_constants,
-    run_pass,
 };
 use sc_word::{Bits, OpId, OpKind, OpSpec, Reset, ResetKind, ValueId, WModuleId, WordIr};
 

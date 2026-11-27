@@ -44,8 +44,8 @@ use super::prove::{Verdict, cone_cost, prove};
 use super::record::{GateOp, GateRecord, RelKind, Relation, SharedRecord, Why, apply_record};
 use crate::codes::{SYN1211, SYN1212};
 use crate::map::gates::{TakenGate, apply_takes};
-use crate::runner::{Mismatch, Refinement};
 use crate::sweep::BitSubject;
+use sc_pass::{Check, Mismatch};
 
 /// The move records of one chunk of the parallel check 4.
 const CHUNK: usize = 4096;
@@ -289,7 +289,7 @@ struct Chunk {
     uses: BTreeMap<u32, (SeqId, u32)>,
 }
 
-impl Refinement<BitSubject> for ClockGateRefinement {
+impl Check<BitSubject> for ClockGateRefinement {
     fn check(
         &self,
         before: &BitSubject,

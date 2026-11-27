@@ -13,8 +13,8 @@ use sc_bit::{BModuleId, BitIr, DffSpec, Lit, NodeKind, SeqId, SeqInfo, SetReset}
 use sc_check::CheckOpts;
 use sc_db::DpRegionTable;
 use sc_kernel::Env;
+use sc_pass::{Subject, run_pass};
 use sc_sat::Budget;
-use sc_synth::runner::{Subject, run_pass};
 use sc_synth::{
     BitSubject, ClockGateOpts, ClockGatePass, ClockGateRefinement, DontUse, GateClass, MatchLib,
     SynthKnobs,

@@ -13,8 +13,9 @@ use sc_api::knob::Knobs;
 use sc_bit::{BModuleId, BitIr, DffSpec, Lit, SetReset};
 use sc_db::DpRegionTable;
 use sc_kernel::Env;
+use sc_pass::{Check, run_pass};
 use sc_synth::codes::{SYN0903, SYN0904, SYN0909, SYN0910, SYN0911, SYN0916};
-use sc_synth::{BitRefinement, BitSubject, HoldConstants, HoldInputs, SynthKnobs, run_pass};
+use sc_synth::{BitRefinement, BitSubject, HoldConstants, HoldInputs, SynthKnobs};
 
 fn env() -> Env {
     let mut env = Env::default();
@@ -1109,9 +1110,9 @@ fn the_rounds_do_not_depend_on_the_threads() {
 use sc_bit::{BitPortDir, NodeId};
 use sc_check::CheckOpts;
 use sc_sat::Budget;
+use sc_synth::RemoveUnread;
 use sc_synth::codes::{SYN0122, SYN0912, SYN0914};
 use sc_synth::hold::{HoldRefinement, Hyp};
-use sc_synth::{Refinement, RemoveUnread};
 
 fn check_opts(conflicts: u64, local: bool) -> CheckOpts {
     CheckOpts {
@@ -1461,7 +1462,7 @@ fn the_refinement_catches_a_wrong_propagation_and_a_claim_that_is_not_proved_aga
     let mut after = before.clone();
     let (mut pass, refinement): (HoldConstants, HoldRefinement) =
         HoldConstants::proving(want(), check_opts(10_000, true));
-    sc_synth::Pass::run(&mut pass, &mut after, &mut env()).unwrap();
+    sc_pass::Pass::run(&mut pass, &mut after, &mut env()).unwrap();
     refinement.check(&before, &after, &env(), 0).unwrap();
     // A claim that the input refutes is not proved again.
     let (other, _) = hold_and(true);

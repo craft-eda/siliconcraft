@@ -50,8 +50,8 @@ use sc_api::diag::Diagnostic;
 use sc_kernel::Env;
 use sc_word::{Bits, OpId, OpKind, OpSpec, Pred, ValueId, ValueRank, WModuleId, WordIr};
 
-use crate::runner::Pass;
 use crate::word::WordSubject;
+use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
 
 /// The most ops that the walk from a division up its private path visits.
 pub const WALK: usize = 16;
@@ -502,9 +502,27 @@ pub struct NarrowDivisions {
     pub counts: NarrowCounts,
 }
 
+impl NarrowDivisions {
+    /// The description of the pass.
+    pub const META: PassMeta = PassMeta::new(
+        "narrow_divisions",
+        "Give a division that is only seen through a guard the dividend width its interval needs",
+        IrKind::Word,
+    )
+    .with_parts(&[sc_api::fact::Fact::Word], &[sc_api::fact::Fact::Word])
+    .with_knobs(&["synth"])
+    .with_facts(&[sc_api::fact::Fact::Word], &[], &[])
+    .with_after(&["take_controls"])
+    .with_check(CheckKind::Output {
+        by: OutputBy::Simulate {
+            patterns: "synth.self_check_patterns",
+        },
+    });
+}
+
 impl Pass<WordSubject> for NarrowDivisions {
-    fn name(&self) -> &'static str {
-        "narrow_divisions"
+    fn meta(&self) -> PassMeta {
+        Self::META
     }
 
     fn run(&mut self, subject: &mut WordSubject, _env: &mut Env) -> Result<(), Diagnostic> {

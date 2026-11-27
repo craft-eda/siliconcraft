@@ -22,10 +22,11 @@ use sc_bit::{BitIr, Lit, SeqInfo, SetReset};
 use sc_db::{Db, DpRegionTable, LibSet, LoadedLib};
 use sc_kernel::{Env, Job};
 use sc_libbuild::{LibInputs, SourceFile, build};
+use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta, run_pass};
 use sc_synth::lower::check::self_check;
 use sc_synth::{
-    ControlCounts, DontUse, LowerOpts, Lowered, MatchLib, Pass, ProofBudget, SynthKnobs,
-    TakeControls, WordRefinement, WordSubject, lower, run_pass, take_controls, take_controls_with,
+    ControlCounts, DontUse, LowerOpts, Lowered, MatchLib, ProofBudget, SynthKnobs, TakeControls,
+    WordRefinement, WordSubject, lower, take_controls, take_controls_with,
 };
 
 use crate::common;
@@ -534,8 +535,12 @@ fn an_asynchronous_register_takes_its_holds_but_no_second_reset() {
 struct Wrong;
 
 impl Pass<WordSubject> for Wrong {
-    fn name(&self) -> &'static str {
-        "wrong"
+    fn meta(&self) -> PassMeta {
+        PassMeta::new("wrong", "a test pass", IrKind::Word).with_check(CheckKind::Output {
+            by: OutputBy::Simulate {
+                patterns: "synth.self_check_patterns",
+            },
+        })
     }
 
     fn run(&mut self, s: &mut WordSubject, _env: &mut Env) -> Result<(), sc_api::diag::Diagnostic> {
@@ -1535,8 +1540,12 @@ fn an_enable_stays_where_the_rows_do_not_hold_or_a_reset_acts_under_it() {
 struct DropHold(ValueId);
 
 impl Pass<WordSubject> for DropHold {
-    fn name(&self) -> &'static str {
-        "drop_hold"
+    fn meta(&self) -> PassMeta {
+        PassMeta::new("drop_hold", "a test pass", IrKind::Word).with_check(CheckKind::Output {
+            by: OutputBy::Simulate {
+                patterns: "synth.self_check_patterns",
+            },
+        })
     }
 
     fn run(&mut self, s: &mut WordSubject, _env: &mut Env) -> Result<(), Diagnostic> {

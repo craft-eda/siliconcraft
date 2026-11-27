@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::{Diagnostic, Severity};
+use sc_api::fact::{Fact, FrameFacts};
 use sc_api::knob::Knobs;
 use sc_frontend::codes::{BLACK_BOX_DUPLICATE, BLACK_BOX_ENTRY, NO_RTL, NO_TOP, PARAM_OVERRIDE};
 use sc_frontend::elab_bundle::ElabBundle;
@@ -11,9 +12,8 @@ use sc_frontend::lower::{BlackBox, LowerOptions, lower_black_boxes};
 use sc_frontend::rtl::{RTL, Rtl};
 use sc_frontend::slang;
 use sc_kernel::Ctx;
-use sc_synth::{
-    NarrowDivisions, ShareComparators, TakeControls, WordRefinement, WordSubject, run_pass,
-};
+use sc_pass::run_pass;
+use sc_synth::{NarrowDivisions, ShareComparators, TakeControls, WordRefinement, WordSubject};
 use sc_word::{VerifyOptions, WordKnobs, verify};
 use sc_worker::WorkerEnv;
 use schemars::JsonSchema;
@@ -120,9 +120,13 @@ params = { top = ["mac4"] }
             ).with_worker(),
         ]})
         .with_see_also(&["rtl.read", "lib.load"])
-        .with_diagnostics(&["RTL0008", "RTL0009", "RTL0010", "RTL0110", "RTL0266", "RTL0267", "RTL0268", "RTL0269", "RTL0270", "RTL0271", "RTL0272", "RTL0273", "RTL0274", "RTL0011", "RTL0012", "RTL0401", "RTL0302", "RTL0411", "RTL0412", "RTL0414", "RTL0415", "RTL0416", "RTL0417", "RTL0418", "RTL0419", "RTL0420", "RTL0421", "RTL0422", "RTL0423", "RTL0424", "WRK0101", "SYN0001", "SYN0002", "SYN0003", "SYN0004", "SYN0005", "SYN0006", "SYN0114", "SYN0115", "SYN0116"])
+        .with_diagnostics(&["RTL0008", "RTL0009", "RTL0010", "RTL0110", "RTL0266", "RTL0267", "RTL0268", "RTL0269", "RTL0270", "RTL0271", "RTL0272", "RTL0273", "RTL0274", "RTL0011", "RTL0012", "RTL0401", "RTL0302", "RTL0411", "RTL0412", "RTL0414", "RTL0415", "RTL0416", "RTL0417", "RTL0418", "RTL0419", "RTL0420", "RTL0421", "RTL0422", "RTL0423", "RTL0424", "WRK0101", "SYN0001", "SYN0002", "SYN0003", "SYN0004", "SYN0005", "SYN0006", "SYN0114", "SYN0115", "SYN0116", "SYN0117", "SYN0118", "SYN0119"])
         .with_undoable(true)
         .with_cancellable(true)
+        .with_frame(
+            FrameFacts::new(&[Fact::Rtl], &[Fact::Word], &[]),
+            FrameFacts::NONE,
+        )
         .with_facts(
             contract("synth.elaborate").requires,
             contract("synth.elaborate").provides,

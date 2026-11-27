@@ -9,15 +9,17 @@ use std::sync::Arc;
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
+use sc_api::fact::{Fact, FrameFacts};
 use sc_api::knob::Knobs as _;
 use sc_bit::{BIT, BitIr};
 use sc_check::{CheckKnobs, CheckOpts, MEMBER_TRIES};
 use sc_kernel::{Ctx, TaskKey};
+use sc_pass::run_pass;
 use sc_sat::{Budget, SatKnobs};
 use sc_synth::codes::{SYN1213, SYN1214, SYN1215};
 use sc_synth::{
     BitSubject, ClockGateKnobs, ClockGateOpts, ClockGatePass, ClockGateRefinement, DontUse,
-    GateClass, GateReport, MatchLib, TOPS, Tops, applied_in, run_pass, tops_in,
+    GateClass, GateReport, MatchLib, TOPS, Tops, applied_in, tops_in,
 };
 use sc_word::{WORD, WordIr};
 use schemars::JsonSchema;
@@ -200,7 +202,7 @@ command = "synth.clock_gate"
         ]})
         .with_see_also(&["synth.lower", "synth.logic_opt", "synth.map", "synth.check"])
         .with_diagnostics(&[
-            "SYN0001", "SYN0005", "SYN0006",
+            "SYN0001", "SYN0002", "SYN0005", "SYN0006",
             "SYN1201", "SYN1202", "SYN1203", "SYN1204", "SYN1205", "SYN1206", "SYN1207",
             "SYN1208", "SYN1209", "SYN1210", "SYN1217",
             "SYN1211", "SYN1212", "SYN1213", "SYN1214", "SYN1215", "SYN1216",
@@ -210,6 +212,10 @@ command = "synth.clock_gate"
         .with_phases(&["keys", "group", "share", "apply", "self_check"])
         .with_optional_phases(&["take"])
         .with_summary(&["synth.clock_gate.gates", "synth.clock_gate.gated_bits"])
+        .with_frame(
+            FrameFacts::new(&[Fact::Library], &[], &[]),
+            FrameFacts::NONE,
+        )
         .with_facts(
             contract("synth.clock_gate").requires,
             contract("synth.clock_gate").provides,

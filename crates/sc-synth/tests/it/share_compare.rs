@@ -17,10 +17,11 @@ use sc_api::knob::Knobs as _;
 use sc_db::{Db, DpRegionTable, LibSet, LoadedLib};
 use sc_kernel::Env;
 use sc_libbuild::{LibInputs, SourceFile, build};
+use sc_pass::run_pass;
 use sc_synth::lower::check::self_check;
 use sc_synth::{
     DontUse, LowerOpts, MatchLib, ShareComparators, ShareCounts, SynthKnobs, WordRefinement,
-    WordSubject, lower, run_pass, share_comparators,
+    WordSubject, lower, share_comparators,
 };
 use sc_word::{Bits, Evaluator, OpId, OpKind, OpSpec, Pred, ValueId, WModuleId, WordIr, refines};
 

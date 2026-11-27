@@ -33,7 +33,7 @@ mod timed;
 pub mod units;
 
 pub use copies::{ModIndex, copy_nets_by_name, copy_origins, same_structure};
-pub use cost::{CostKind, CostModel, MinArea, Site};
+pub use cost::{CostModel, MinArea, Site};
 pub use cover::{
     Cover, CoverTiming, FlopComplement, Gate, Relax, cover, cover_demands, cover_groups,
     cover_groups_counted, cover_passes, cover_timed, cover_timed_groups,
@@ -77,8 +77,6 @@ pub struct MapOpts {
     /// Keep the small cuts the ranking drops and find the pairs of nodes that a cell with
     /// several outputs computes together (`map.multi_output`), and let the cover take them.
     pub multi_output: bool,
-    /// The price of the cover and of the cut ranking (`map.cost_model`).
-    pub cost_model: CostKind,
     /// The test-ready mapping (`dft.scan`): flops map to scan cells. `None` maps as without it.
     pub scan: Option<ScanMap>,
     /// The exact area passes of the cover after the area-flow pass: 2 for the netlist of the flow,
@@ -93,7 +91,6 @@ impl Default for MapOpts {
             priority_cuts: 8,
             node_limit: MAX_NODES,
             multi_output: true,
-            cost_model: CostKind::default(),
             scan: None,
             exact_passes: 2,
         }
@@ -332,15 +329,10 @@ fn area_cover(
     chunk_cost: u64,
     live: Option<&Live>,
 ) -> Result<(Cover, multi::PairStats, [RoundStats; 2]), Diagnostic> {
-    // The kind is matched once per module, so the loops over cuts are monomorphised; the model
-    // is built once and ranks the cuts and prices the cover.
-    let (cuts, mut stats, groups, mapper) = match opts.cost_model {
-        CostKind::Area => {
-            let cost = MinArea::new(lib);
-            let (cuts, stats, groups) = area_cuts(ir, m, opts, lib, &cost, chunk_cost, live);
-            (cuts, stats, groups, opts.cost_model.mapper_with(cost))
-        }
-    };
+    // The model is built once and ranks the cuts and prices the cover.
+    let cost = MinArea::new(lib);
+    let (cuts, mut stats, groups) = area_cuts(ir, m, opts, lib, &cost, chunk_cost, live);
+    let mapper = engine::area_mapper_with(cost);
     let input = CoverInput {
         ir,
         module: m,
@@ -534,17 +526,15 @@ fn map_seq_windows(
             let costs: Vec<u64> = items.iter().map(|x| x.2.len() as u64).collect();
             let mut done = by_share(&costs, None, |k, chunk_cost| {
                 let (m, p, nodes) = items[k];
-                match opts.cost_model {
-                    CostKind::Area => p.price_in(
-                        work_ref,
-                        m,
-                        lib,
-                        nodes,
-                        (opts.cut_size, opts.priority_cuts),
-                        &MinArea::new(lib),
-                        chunk_cost,
-                    ),
-                }
+                p.price_in(
+                    work_ref,
+                    m,
+                    lib,
+                    nodes,
+                    (opts.cut_size, opts.priority_cuts),
+                    &MinArea::new(lib),
+                    chunk_cost,
+                )
             })
             .map_err(|d| vec![d])?
             .into_iter();

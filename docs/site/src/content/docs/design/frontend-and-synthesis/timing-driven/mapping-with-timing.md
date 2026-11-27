@@ -211,7 +211,7 @@ At 0.5 to 0.6 times the design period the remap used to stop at once (`OPT0085`)
 | `cvfpu.fp32_fma` | 16.8 | 25.942 at 33161 | 18.235 at 54732 |
 | | 21.0 | 19.941 at 39736 | 19.700 at 39782 |
 
-The error of the model M1 against the judge, as the longest path after the buffer trees and sizing minus the longest path of M1 at the end of the rounds (target minus worst slack), is 0.23 ns optimistic on `ibex.minimal` at 8.45 ns and 0.24 to 1.07 ns pessimistic at the other points (shares of the M1 path: +2.6 % to -8.4 %). The error is a bias that follows the length of the path, not one distance. The epsilon of the method is the error of the timer [@singh88], so a band of the largest error (1070 ps, tried as `StepModel::measured_error`) was measured against `map.critical_range` 0.1:
+The error of the model M1 against the judge, as the longest path after the buffer trees and sizing minus the longest path of M1 at the end of the rounds (target minus worst slack), is 0.23 ns optimistic on `ibex.minimal` at 8.45 ns and 0.24 to 1.07 ns pessimistic at the other points (shares of the M1 path: +2.6 % to -8.4 %). The error is a bias that follows the length of the path, not one distance. The epsilon of the method is the error of the timer [@singh88], so a band of the largest error (1070 ps, tried as the measured error of the step model) was measured against `map.critical_range` 0.1:
 
 | Design | Target ns | 0.1 times the worst slack | 1070 ps |
 |---|---|---|---|

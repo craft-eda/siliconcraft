@@ -29,7 +29,8 @@ use sc_word::{
 };
 
 use crate::codes::{SYN0003, SYN0004};
-use crate::runner::{Mismatch, Refinement, Subject};
+use sc_api::knob::KnobValues;
+use sc_pass::{Check, Mismatch, SelfCheck, Subject, SubjectCodes};
 
 /// A Word IR with what its verifier needs.
 #[derive(Clone, Debug)]
@@ -84,6 +85,14 @@ impl Subject for WordSubject {
             .map(|m| self.ir.ops_of(m).len() as u64)
             .sum::<u64>();
         ops.max(1)
+    }
+
+    fn codes() -> SubjectCodes {
+        crate::passes::runner_codes()
+    }
+
+    fn self_check(knobs: &KnobValues) -> Result<SelfCheck, Diagnostic> {
+        crate::passes::self_check(knobs)
     }
 }
 
@@ -265,7 +274,7 @@ fn lookup(vals: &[(ValueId, Val)], v: ValueId) -> Option<&Val> {
         .map(|i| &vals[i].1)
 }
 
-impl Refinement<WordSubject> for WordRefinement {
+impl Check<WordSubject> for WordRefinement {
     #[allow(
         clippy::too_many_lines,
         reason = "pairing, then values, then the next state of the registers"

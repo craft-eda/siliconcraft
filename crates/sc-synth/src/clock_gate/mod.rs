@@ -77,9 +77,10 @@ use crate::codes::{
 use crate::map::gates::take_clock_gates_with;
 use crate::map::seq::gate_shape;
 use crate::matchlib::MatchLib;
-use crate::runner::Pass;
 use crate::sweep::BitSubject;
 use key::{Key, Outcome, Trace};
+use sc_api::fact::Fact;
+use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
 use share::{Fate, ShareOpts, Shared};
 
 /// The registers of one chunk of the parallel look.
@@ -457,9 +458,42 @@ impl ClockGatePass<'_> {
     }
 }
 
+impl ClockGatePass<'_> {
+    /// The description of the pass. The implication proofs stay inside the pass; the check
+    /// proves the relations again within `sat.inproc_conflicts`, and an open one is a note
+    /// (`SYN1212`).
+    pub const META: PassMeta = PassMeta::new(
+        "clock_gate",
+        "Put a clock gate in front of the registers that share an enable",
+        IrKind::Bit,
+    )
+    .with_parts(&[Fact::Bit, Fact::Library], &[Fact::Bit])
+    .with_knobs(&["synth", "sat"])
+    .with_options(&[
+        ("min_width", "synth.clock_gate.min_width"),
+        ("implication", "synth.clock_gate.implication"),
+        (
+            "implication_conflicts",
+            "synth.clock_gate.implication_conflicts",
+        ),
+        ("max_candidates", "synth.clock_gate.max_candidates"),
+    ])
+    .with_codes(&[
+        "SYN1201", "SYN1202", "SYN1203", "SYN1204", "SYN1205", "SYN1206", "SYN1207", "SYN1208",
+        "SYN1209", "SYN1210", "SYN1211", "SYN1212", "SYN1216", "SYN1217",
+    ])
+    .with_phases(&["take", "keys", "group", "share", "apply", "self_check"])
+    .with_facts(&[Fact::Bit, Fact::Library], &[], &[Fact::Netlist])
+    .with_check(CheckKind::Output {
+        by: OutputBy::Prove {
+            conflicts: "sat.inproc_conflicts",
+        },
+    });
+}
+
 impl Pass<BitSubject> for ClockGatePass<'_> {
-    fn name(&self) -> &'static str {
-        "clock_gate"
+    fn meta(&self) -> PassMeta {
+        Self::META
     }
 
     fn run(&mut self, subject: &mut BitSubject, env: &mut Env) -> Result<(), Diagnostic> {

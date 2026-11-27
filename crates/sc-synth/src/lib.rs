@@ -1,8 +1,8 @@
-//! The synthesis passes and the runner they share.
+//! The synthesis passes and the subjects they run on.
 //!
-//! - [`runner::run_pass`]: verify the input, run a [`runner::Pass`], verify the result,
-//!   self-check it against the input through a [`runner::Refinement`], record metrics and
-//!   charge the job.
+//! - `sc_pass::run_pass`: the one runner. It verifies the input, runs a `sc_pass::Pass`, verifies
+//!   the result, checks it against the input through a `sc_pass::Check`, records metrics and
+//!   charges the job. `passes` gives the two subjects below their codes and self-check knobs.
 //! - [`sweep`]: the Bit IR subject and the removal of registers that nothing reads.
 //! - [`word`]: the Word IR subject and its refinement check on fixed-seed random patterns.
 //! - [`knobs`]: the knob sets of the synthesis commands.
@@ -34,11 +34,12 @@ pub mod lower;
 pub mod map;
 pub mod matchlib;
 pub mod narrow;
+mod passes;
+pub use passes::runner_codes;
 pub mod prefix;
 pub mod progress;
 pub mod regcorr;
 pub mod rewrite;
-pub mod runner;
 pub mod share_compare;
 pub mod shared;
 pub mod specialise;
@@ -75,19 +76,19 @@ pub use logic_opt::{
 pub use lower::{LowerOpts, Lowered, Trees, ValueMap, lower, lower_live, lower_with};
 pub use map::net_region;
 pub use map::{
-    AreaFlowEngine, BuildCounts, CellLine, CostKind, CostModel, Cover, CoverEngine, CoverInput,
-    CoverTiming, Critical, Cut, CutDump, CutMatcher, CutRank, CutTimes, Cuts, DFF_NODES,
-    DelayInputs, FS_INF, Fs, GATE_NODES, Gate, MapOpts, Mapped, MatchDelay, MinArea, ModIndex,
-    ModuleTimes, MuxBind, NetlistStats, NoScanTwin, PinBind, Priced, Region, RegionCover,
-    RegionRun, Relax, RoundStats, ScanCounts, ScanMap, SeqBinding, SeqMap, SeqPending, Site,
-    Spliced, TableLine, TimerError, carriers, carriers_for_gating, check_netlist,
-    check_netlist_units, check_netlist_with, copy_nets_by_name, copy_origins, cover, cover_demands,
-    cover_groups, cover_passes, cover_region, cover_timed, cover_timed_groups, critical_epsilon,
-    cut_aig, cut_dump, cut_matches, distinct, enumerate, enumerate_priced, enumerate_slot_nodes,
-    enumerate_timed, enumerate_timed_slots, fs_of_ps, import, is_buffer, map_design,
-    map_design_live, map_design_with, map_seq, map_seq_build, map_seq_build_scan, map_seq_cuts,
-    map_seq_priced, map_seq_within, next_names, no_buffer, same_structure, scalar_ports, splice,
-    take_clock_gates, uninstantiated, write,
+    AreaFlowEngine, BuildCounts, CellLine, CostModel, Cover, CoverEngine, CoverInput, CoverTiming,
+    Critical, Cut, CutDump, CutMatcher, CutRank, CutTimes, Cuts, DFF_NODES, DelayInputs, FS_INF,
+    Fs, GATE_NODES, Gate, MapOpts, Mapped, MatchDelay, MinArea, ModIndex, ModuleTimes, MuxBind,
+    NetlistStats, NoScanTwin, PinBind, Priced, Region, RegionCover, RegionRun, Relax, RoundStats,
+    ScanCounts, ScanMap, SeqBinding, SeqMap, SeqPending, Site, Spliced, TableLine, TimerError,
+    carriers, carriers_for_gating, check_netlist, check_netlist_units, check_netlist_with,
+    copy_nets_by_name, copy_origins, cover, cover_demands, cover_groups, cover_passes,
+    cover_region, cover_timed, cover_timed_groups, critical_epsilon, cut_aig, cut_dump,
+    cut_matches, distinct, enumerate, enumerate_priced, enumerate_slot_nodes, enumerate_timed,
+    enumerate_timed_slots, fs_of_ps, import, is_buffer, map_design, map_design_live,
+    map_design_with, map_seq, map_seq_build, map_seq_build_scan, map_seq_cuts, map_seq_priced,
+    map_seq_within, next_names, no_buffer, same_structure, scalar_ports, splice, take_clock_gates,
+    uninstantiated, write,
 };
 pub use matchlib::{
     ArcDelay, AreaEstimate, DelayEstimate, DontUse, Excluded, FlopTwin, Match, MatchLib,
@@ -99,7 +100,6 @@ pub use progress::{CheckProgress, LiveProgress};
 pub use regcorr::base::GoldBase;
 pub use regcorr::check::{Copies, Occurrences, Placement, add_copies, occurrences_of};
 pub use regcorr::{ModuleSweep, RegisterCorrespondence, SeqRefinement};
-pub use runner::{Mismatch, Pass, PassReport, Refinement, Subject, run_pass};
 pub use share_compare::{ShareComparators, ShareCounts, share_comparators};
 pub use specialise::{
     EqPremise, Equated, Forced, ModuleConstants, Premise, Propagated, check_propagation,

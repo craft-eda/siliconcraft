@@ -42,7 +42,7 @@ use sc_db::library::PinDirection;
 use sc_db::{Db, Design, MasterRef, PlacementOverlay, PortDir, Snapshot};
 use sc_kernel::{Env, Job};
 
-use crate::timing::step_model::StepModel;
+use crate::timing::step_model;
 use sc_synth::WireTrialKnobs;
 
 use crate::place::trial::trial_placement;
@@ -809,11 +809,7 @@ impl NetlistTiming {
     ///
     /// # Errors
     /// The errors of [`NetlistTiming::new`] and of reading the knobs.
-    pub fn for_model(
-        snap: &Snapshot,
-        model: StepModel,
-        env: &Env,
-    ) -> Result<NetlistTiming, Diagnostic> {
+    pub fn for_model(snap: &Snapshot, env: &Env) -> Result<NetlistTiming, Diagnostic> {
         let tk = TimingKnobs::from_values(&env.knobs)?;
         let wk = WireKnobs::from_values(&env.knobs)?;
         NetlistTiming::new(
@@ -821,9 +817,9 @@ impl NetlistTiming {
             &tk,
             &wk,
             ProviderOpts {
-                delay: model.delay_mode(),
+                delay: step_model::delay_mode(),
             },
-            model.wire(),
+            step_model::wire(),
             LitNets::default(),
             &env.job,
         )
@@ -834,7 +830,7 @@ impl NetlistTiming {
     ///
     /// # Errors
     /// As [`NetlistTiming::for_model`].
-    pub fn for_model_in(db: &Db, model: StepModel, env: &Env) -> Result<NetlistTiming, Diagnostic> {
+    pub fn for_model_in(db: &Db, env: &Env) -> Result<NetlistTiming, Diagnostic> {
         let tk = TimingKnobs::from_values(&env.knobs)?;
         let wk = WireKnobs::from_values(&env.knobs)?;
         NetlistTiming::build(
@@ -843,9 +839,9 @@ impl NetlistTiming {
             &wk,
             None,
             ProviderOpts {
-                delay: model.delay_mode(),
+                delay: step_model::delay_mode(),
             },
-            model.wire(),
+            step_model::wire(),
             LitNets::default(),
             None,
             Some(db),

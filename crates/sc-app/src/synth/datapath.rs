@@ -42,8 +42,8 @@ use sc_synth::datapath::{AdderSite, Pick, Skip, adder_sites, rebuild};
 use sc_synth::prefix::AdderArch;
 use sc_synth::timing::ModuleNets;
 use sc_synth::{
-    CostKind, DatapathKnobs, DontUse, FS_INF, Fs, LitNets, MapKnobs, MapOpts, MatchLib, SynthKnobs,
-    fs_of_ps, map_design,
+    DatapathKnobs, DontUse, FS_INF, Fs, LitNets, MapKnobs, MapOpts, MatchLib, SynthKnobs, fs_of_ps,
+    map_design,
 };
 use sc_timing::{TimingKnobs, WireKnobs};
 use schemars::JsonSchema;
@@ -54,7 +54,7 @@ use super::provider::NetlistTiming;
 use super::rtl::contract;
 use crate::builtin::fail;
 use crate::registry::Registry;
-use crate::timing::step_model::StepModel;
+use crate::timing::step_model;
 
 pub(super) fn add(reg: &mut Registry) {
     reg.add(Box::new(DatapathCmd));
@@ -293,7 +293,7 @@ struct Trial {
 /// The map options of the flow from the knobs, with `exact` exact passes.
 #[allow(
     clippy::expect_used,
-    reason = "the knob registry keeps map.cut_size in 2..=6, map.priority_cuts in 1..=64 and map.cost_model in its one_of list"
+    reason = "the knob registry keeps map.cut_size in 2..=6, map.priority_cuts in 1..=64"
 )]
 fn map_opts(map: &MapKnobs, exact: u8) -> MapOpts {
     MapOpts {
@@ -301,8 +301,6 @@ fn map_opts(map: &MapKnobs, exact: u8) -> MapOpts {
         priority_cuts: u16::try_from(map.priority_cuts).expect("map.priority_cuts is in 1..=64"),
         node_limit: sc_bit::MAX_NODES,
         multi_output: map.multi_output == "on",
-        cost_model: CostKind::parse(&map.cost_model)
-            .expect("the knob registry keeps map.cost_model in its one_of list"),
         scan: None,
         exact_passes: exact,
     }
@@ -334,16 +332,15 @@ fn trial(
     remapped?;
     let snap = fork.snapshot();
     let nets = mapped.stats.lit_nets.clone();
-    // The times are those of the step model of the flow (`StepModel::M1`: the delay of each arc
+    // The times are those of the step model of the flow (`step_model`: the delay of each arc
     // at its gain, a net above the gain target priced as an ideal buffer tree), not the tables
     // at the loads of a netlist that has no buffer trees and no sizing yet.
-    let model = StepModel::M1;
     let prov = super::provider::build_provider(
         &mut ctx.env,
         &snap,
         mapped.stats.lit_nets,
-        model.delay_mode(),
-        model.wire(),
+        step_model::delay_mode(),
+        step_model::wire(),
     )?;
     Ok(Trial { prov, nets })
 }
@@ -469,7 +466,7 @@ impl Command<Ctx> for DatapathCmd {
         )
         .with_description(
             "Chooses the prefix architecture of every adder region of the Bit IR from the arrival times at its operands and the required times at its results, and rebuilds the region as that architecture. The step runs on the flat Bit IR after `synth.logic_opt` and `io.read_sdc` and before `synth.map`, and does nothing when `datapath.select` is off.\n\n\
-            The estimate is a trial map of the whole Bit IR with the area-flow pass only (no exact pass, no check), followed by the timing remap of the flow (`opt.remap_timing`, its rounds), timed with the step model of the flow (`StepModel::M1`, the one `opt.remap_timing` uses: the delay of each arc at its gain, an ideal buffer tree on a net above the gain target) with the constraints of the design and no wire; the tables at the real loads of a netlist with no buffer trees and no sizing read several ns too slow on the late paths. Each adder region reads from it the arrival at its operand role nets and the required time and load at its result role nets. Each candidate of the region, at most `datapath.max_candidates` of the catalogue of prefix graphs (the Pareto set by levels, fanout, tracks and cells, with Brent-Kung always in), is built alone, mapped as `synth.map` maps and timed by the netlist timer with those times at its operands and results. The region takes the candidate of least area that meets every required time, else the one with the best worst slack, ties by area and then by the order of the catalogue. A region without a constraint takes the smallest candidate.\n\n\
+            The estimate is a trial map of the whole Bit IR with the area-flow pass only (no exact pass, no check), followed by the timing remap of the flow (`opt.remap_timing`, its rounds), timed with the step model of the flow (`step_model`, the one `opt.remap_timing` uses: the delay of each arc at its gain, an ideal buffer tree on a net above the gain target) with the constraints of the design and no wire; the tables at the real loads of a netlist with no buffer trees and no sizing read several ns too slow on the late paths. Each adder region reads from it the arrival at its operand role nets and the required time and load at its result role nets. Each candidate of the region, at most `datapath.max_candidates` of the catalogue of prefix graphs (the Pareto set by levels, fanout, tracks and cells, with Brent-Kung always in), is built alone, mapped as `synth.map` maps and timed by the netlist timer with those times at its operands and results. The region takes the candidate of least area that meets every required time, else the one with the best worst slack, ties by area and then by the order of the catalogue. A region without a constraint takes the smallest candidate.\n\n\
             The regions are chosen against times that assume the others stay as they are, so a second trial map judges the choice: a region that moved to an architecture with more levels than the one it had and then misses a required time at its results goes back to its architecture. The regions that change are rebuilt in one batch: the new adders are built in the Bit IR with the region tag, each is compared with the region it replaces by simulation on the operand role nodes (all zeros, all ones, full propagate, a carry generated or killed at each bit, and random patterns; a difference is `SYN1401` and the design is as it was), the readers of the old results move to the new ones and the old gates are removed. A region whose boundary is not intact is left as lowered and counted by reason (`SYN1402`): the boundary check requires that every gate of the region reads only gates of the region, operand role nodes or constants, and that the logic outside reads only its sum and carry-out role nodes.\n\n\
             The command fails on any error and leaves the design as it was. It does not map the design: `synth.map` does, from the Bit IR this step leaves.",
         )

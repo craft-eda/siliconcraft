@@ -198,11 +198,6 @@ fn contract_and_knobs() {
     let knob = |n: &str| reg.knob(n).unwrap().default.clone();
     assert_eq!(knob("check.sim_words"), KnobValue::Int(16));
     assert_eq!(knob("synth.self_check"), KnobValue::Bool(true));
-    assert_eq!(
-        knob("datapath.default_adder"),
-        KnobValue::Str("brent_kung".into())
-    );
-    assert!(reg.knob("datapath.default_multiplier").is_some());
 }
 
 #[test]

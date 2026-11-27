@@ -61,8 +61,9 @@ use crate::codes::{SYN0114, SYN0115, SYN0116};
 
 mod arms;
 pub mod holds;
-use crate::runner::Pass;
 use crate::word::WordSubject;
+use sc_api::fact::Fact;
+use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
 
 /// What [`take_controls`] did, counted in registers (Word IR ops) and bits.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1125,9 +1126,27 @@ pub struct TakeControls {
     pub notes: Vec<Diagnostic>,
 }
 
+impl TakeControls {
+    /// The description of the pass.
+    pub const META: PassMeta = PassMeta::new(
+        "take_controls",
+        "Make the hold multiplexers and constant reset branches of each register its enable and synchronous reset",
+        IrKind::Word,
+    )
+    .with_parts(&[Fact::Word], &[Fact::Word])
+    .with_knobs(&["synth"])
+    .with_codes(&["SYN0114", "SYN0115", "SYN0116", "SYN0117", "SYN0118", "SYN0119"])
+    .with_facts(&[Fact::Word], &[], &[])
+    .with_check(CheckKind::Output {
+        by: OutputBy::Simulate {
+            patterns: "synth.self_check_patterns",
+        },
+    });
+}
+
 impl Pass<WordSubject> for TakeControls {
-    fn name(&self) -> &'static str {
-        "take_controls"
+    fn meta(&self) -> PassMeta {
+        Self::META
     }
 
     fn run(&mut self, subject: &mut WordSubject, env: &mut Env) -> Result<(), Diagnostic> {

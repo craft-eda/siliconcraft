@@ -51,26 +51,6 @@ pub trait CostModel: Send + Sync {
     fn tie(&self) -> f64;
 }
 
-/// The values of the knob `map.cost_model`. [`CostKind::mapper`] (in `engine.rs`) gives the
-/// engine and the model of a kind together.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum CostKind {
-    /// [`MinArea`]: the Liberty area of each cell.
-    #[default]
-    Area,
-}
-
-impl CostKind {
-    /// The kind a knob value names.
-    #[must_use]
-    pub fn parse(name: &str) -> Option<CostKind> {
-        match name {
-            "area" => Some(CostKind::Area),
-            _ => None,
-        }
-    }
-}
-
 /// The tie tolerance of [`MinArea`] in um2.
 pub const AREA_TIE: f64 = 1e-9;
 

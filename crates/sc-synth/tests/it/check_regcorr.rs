@@ -11,13 +11,14 @@ use sc_api::diag::Diagnostic;
 use sc_bit::BitIr;
 use sc_db::{Db, DpRegionTable};
 use sc_kernel::Job;
+use sc_pass::run_pass;
 use sc_synth::map::units::UNIT_COST;
 use std::sync::Arc;
 
 use sc_synth::{
     BitRefinement, BitSubject, Checked, DatapathKnobs, GoldBase, HoldInputs, LowerOpts, MapOpts,
     RegisterCorrespondence, RelationKind, RelationRow, RemoveUnread, SeqRelations, SynthKnobs,
-    check_golden_hooked, lower, map_design, propagate_port_constants, run_pass,
+    check_golden_hooked, lower, map_design, propagate_port_constants,
 };
 use sc_word::{Bits, OpId, OpKind, OpSpec, ValueId, WordIr};
 

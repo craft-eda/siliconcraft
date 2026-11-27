@@ -11,7 +11,7 @@
     reason = "tests; clk, q, e are the roles of the nets"
 )]
 
-use sc_synth::runner::run_pass;
+use sc_pass::run_pass;
 use sc_synth::{
     BitSubject, ClockGatePass, ClockGateRefinement, GateClass, LowerOpts, TakeControls,
     WordRefinement, WordSubject, carriers_for_gating, lower,

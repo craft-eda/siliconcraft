@@ -1,0 +1,244 @@
+//! The static description of a pass.
+
+use sc_api::fact::{Fact, FrameFacts};
+
+/// A part of the design that a pass reads or writes: the fact that names it.
+pub type Part = Fact;
+
+/// The IR a pass works on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IrKind {
+    /// The Word IR.
+    Word,
+    /// The Bit IR.
+    Bit,
+    /// The netlist in the database.
+    Netlist,
+    /// The placed design.
+    Placed,
+}
+
+/// How an output check of an optimiser decides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputBy {
+    /// By simulation on patterns; `patterns` is the knob that gives their count.
+    Simulate {
+        /// The full name of the knob.
+        patterns: &'static str,
+    },
+    /// By a proof within a conflict budget; `conflicts` is the knob that gives it.
+    Prove {
+        /// The full name of the knob.
+        conflicts: &'static str,
+    },
+}
+
+/// What a pass that applies claims does with a claim it cannot decide, before it applies
+/// anything. The runner never keeps an unproved applied claim either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InPassRule {
+    /// The claim, and what rests on it, is dropped.
+    DropUndecided,
+    /// The pass fails.
+    FailUndecided,
+}
+
+/// What the runner expects of the check of the result of a pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckKind {
+    /// Output check of an optimiser: a difference proved, or found by simulation and confirmed
+    /// by replay, rejects the result and fails the step; an output that is open within the
+    /// budget is a warning and a count.
+    Output {
+        /// How the check decides.
+        by: OutputBy,
+    },
+    /// Claim proof of a pass that applies facts (hold constants, register relations): the
+    /// check proves the applied set again and fails the step on any open or refuted claim.
+    Claims {
+        /// What the pass does with an undecided claim before it applies anything.
+        in_pass: InPassRule,
+        /// The knob that gives the conflict budget of the proofs.
+        conflicts: &'static str,
+    },
+    /// No check; the reason is shown in help.
+    Exempt {
+        /// Why the pass needs none.
+        reason: &'static str,
+    },
+}
+
+/// Whether a pass works on the whole subject or proposes plans per unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Units {
+    /// The pass runs once on the whole subject.
+    Whole,
+    /// The pass proposes a plan for each unit of the subject.
+    PerUnit,
+}
+
+/// The static description of a pass. Built with [`PassMeta::new`] and the `with_*` methods, so
+/// a new field cannot be skipped by a struct literal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PassMeta {
+    /// The pass id: lower case letters, digits and underscores, starting with a letter. It is
+    /// the name in the metrics `<prefix>.<name>.*` and in messages.
+    pub name: &'static str,
+    /// The one-line summary shown in help.
+    pub summary: &'static str,
+    /// The IR the pass edits.
+    pub ir: IrKind,
+    /// The parts the pass reads.
+    pub reads: &'static [Part],
+    /// The parts the pass writes. The contract of the command that runs it covers each one.
+    pub writes: &'static [Part],
+    /// The knobs the pass reads, as full names or namespaces. Each must match a knob namespace
+    /// of the command.
+    pub knobs: &'static [&'static str],
+    /// The options of the pass in a pipeline: the option name and the full name of the knob it
+    /// sets. Semantic knobs only, each one in `knobs`.
+    pub options: &'static [(&'static str, &'static str)],
+    /// The diagnostic codes the pass raises, besides the codes of its subject. Each must be in
+    /// the diagnostics of the command.
+    pub codes: &'static [&'static str],
+    /// The metrics the pass records, as names below `<prefix>.<name>.`, besides the size
+    /// metrics of its subject.
+    pub metrics: &'static [&'static str],
+    /// The phases the pass opens. Each must be a phase or optional phase of the command.
+    pub phases: &'static [&'static str],
+    /// The facts the pass needs, provides and breaks.
+    pub facts: FrameFacts,
+    /// The passes whose results this one consumes, in the same pipeline.
+    pub after: &'static [&'static str],
+    /// Whether a generic pass command may run the pass.
+    pub hostable: bool,
+    /// The check of the result.
+    pub check: CheckKind,
+    /// Whether the pass works on the whole subject or per unit.
+    pub units: Units,
+}
+
+impl PassMeta {
+    /// A pass with no knob, code, metric, phase or fact, working on the whole subject, not
+    /// hostable. Its check is [`CheckKind::Exempt`] with no reason; every pass sets its own
+    /// with [`PassMeta::with_check`].
+    #[must_use]
+    pub const fn new(name: &'static str, summary: &'static str, ir: IrKind) -> PassMeta {
+        PassMeta {
+            name,
+            summary,
+            ir,
+            reads: &[],
+            writes: &[],
+            knobs: &[],
+            options: &[],
+            codes: &[],
+            metrics: &[],
+            phases: &[],
+            facts: FrameFacts::NONE,
+            after: &[],
+            hostable: false,
+            check: CheckKind::Exempt { reason: "" },
+            units: Units::Whole,
+        }
+    }
+
+    /// The parts the pass reads and writes.
+    #[must_use]
+    pub const fn with_parts(mut self, reads: &'static [Part], writes: &'static [Part]) -> Self {
+        self.reads = reads;
+        self.writes = writes;
+        self
+    }
+
+    /// The knobs the pass reads.
+    #[must_use]
+    pub const fn with_knobs(mut self, knobs: &'static [&'static str]) -> Self {
+        self.knobs = knobs;
+        self
+    }
+
+    /// The option table of the pass.
+    #[must_use]
+    pub const fn with_options(mut self, options: &'static [(&'static str, &'static str)]) -> Self {
+        self.options = options;
+        self
+    }
+
+    /// The codes the pass raises.
+    #[must_use]
+    pub const fn with_codes(mut self, codes: &'static [&'static str]) -> Self {
+        self.codes = codes;
+        self
+    }
+
+    /// The metrics the pass records.
+    #[must_use]
+    pub const fn with_metrics(mut self, metrics: &'static [&'static str]) -> Self {
+        self.metrics = metrics;
+        self
+    }
+
+    /// The phases the pass opens.
+    #[must_use]
+    pub const fn with_phases(mut self, phases: &'static [&'static str]) -> Self {
+        self.phases = phases;
+        self
+    }
+
+    /// The facts of the pass.
+    #[must_use]
+    pub const fn with_facts(
+        mut self,
+        requires: &'static [Fact],
+        provides: &'static [Fact],
+        invalidates: &'static [Fact],
+    ) -> Self {
+        self.facts = FrameFacts::new(requires, provides, invalidates);
+        self
+    }
+
+    /// The passes whose results this one consumes.
+    #[must_use]
+    pub const fn with_after(mut self, after: &'static [&'static str]) -> Self {
+        self.after = after;
+        self
+    }
+
+    /// Marks the pass as one a generic pass command may run.
+    #[must_use]
+    pub const fn hostable(mut self) -> Self {
+        self.hostable = true;
+        self
+    }
+
+    /// The check of the result.
+    #[must_use]
+    pub const fn with_check(mut self, check: CheckKind) -> Self {
+        self.check = check;
+        self
+    }
+
+    /// The units the pass works on.
+    #[must_use]
+    pub const fn with_units(mut self, units: Units) -> Self {
+        self.units = units;
+        self
+    }
+
+    /// The knob that gives the pattern count or the budget of the check, if the check has one.
+    #[must_use]
+    pub const fn check_knob(&self) -> Option<&'static str> {
+        match self.check {
+            CheckKind::Output {
+                by: OutputBy::Simulate { patterns },
+            } => Some(patterns),
+            CheckKind::Output {
+                by: OutputBy::Prove { conflicts },
+            }
+            | CheckKind::Claims { conflicts, .. } => Some(conflicts),
+            CheckKind::Exempt { .. } => None,
+        }
+    }
+}

@@ -1,7 +1,7 @@
 //! `opt.remap_timing`: step 2 of the synthesis flow, the round loop of the critical remap
 //! (Singh et al. 1988: remap the epsilon-critical region and judge the whole round).
 //!
-//! The timer is the provider of the step model M1 (`StepModel`): gain mode, no wire, no
+//! The timer is the provider of the step model M1 (`step_model`): gain mode, no wire, no
 //! buffered-net model. A round is one `rewrite_round` with the critical `RemapGenerator` (the gates within
 //! epsilon of the worst slack, grown by `map.scope_halo`, covered for delay and then for area
 //! under the required times, with cells that have two outputs as candidates beside
@@ -60,7 +60,7 @@ use crate::synth::provider::{NetlistTiming, SlackBudget, StepFigures};
 use crate::synth::rewrite::{RoundView, drivers_of, in_tree_regime, size_by_gain, topo_order};
 use crate::synth::scoped::exclude_marked;
 use crate::synth::scoped_hook::ScopedHooks;
-use crate::timing::step_model::StepModel;
+use crate::timing::step_model;
 use sc_synth::rewrite::{
     EngineState, NoopWhy, Planned, RemapGenerator, ScopeReport, Selector, fixed_names,
     rewrite_round,
@@ -477,7 +477,6 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
     let map = MapKnobs::from_values(&ctx.env.knobs)?;
     let synth = SynthKnobs::from_values(&ctx.env.knobs)?;
     let tk = TimingKnobs::from_values(&ctx.env.knobs)?;
-    let model = StepModel::M1;
     let zero = RemapFigures {
         wns_ps: None,
         tns_ps: 0.0,
@@ -486,7 +485,7 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
     };
     let mut out = RemapTimingOut {
         enabled: rk.enabled,
-        model: model.name().to_owned(),
+        model: step_model::NAME.to_owned(),
         start: zero,
         end: zero,
         rounds: Vec::new(),
@@ -505,7 +504,7 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
         Ok(d) => d,
         Err(diags) => return Err(fail(ctx, diags, "reading synth.dont_use")),
     };
-    for n in model.notes(&ctx.env.knobs, &tk) {
+    for n in step_model::notes(&ctx.env.knobs, &tk) {
         ctx.env.emit(n);
     }
     let snap0 = ctx.db.snapshot();
@@ -525,7 +524,7 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
         .ext::<BitIr>(&BIT)
         .map(fixed_names)
         .unwrap_or_default();
-    let mut prov = NetlistTiming::for_model_in(&ctx.db, model, &ctx.env)?;
+    let mut prov = NetlistTiming::for_model_in(&ctx.db, &ctx.env)?;
     let timing_notes: Vec<Diagnostic> = sc_synth::TimingProvider::notes(&prov).to_vec();
     for n in timing_notes {
         ctx.env.emit(n);
@@ -568,8 +567,8 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
     }
     // The epsilon of `wns_range` is the measured error of the timer of the model, or the
     // registered range with `SYN0465`, noted once per command.
-    let wire = model.wire();
-    let line = model.region_model(libs0, &lib, &tk);
+    let wire = step_model::wire();
+    let line = step_model::region_model(libs0, &lib, &tk);
     let run = |groups: bool| RegionRun {
         model: &line,
         wire: &*wire,
@@ -581,14 +580,14 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
         },
         groups,
     };
-    let measured: Option<TimerError> = model.measured_error();
+    let measured: Option<TimerError> = step_model::measured_error();
     let select = Selector {
         mode: map.critical.clone(),
         slack_ps: map.critical_slack,
         percent: map.critical_percent,
         range: map.critical_range,
         range_given: ctx.env.knobs.is_given("map.critical_range"),
-        model: model.name().to_owned(),
+        model: step_model::NAME.to_owned(),
         measured,
     };
     #[allow(
@@ -602,7 +601,6 @@ fn body(ctx: &mut Ctx, commits: &mut u32, rows: &mut Rows) -> Result<RemapTiming
         priority_cuts: u16::try_from(map.priority_cuts).unwrap_or(8),
         node_limit: sc_bit::MAX_NODES,
         multi_output: map.multi_output == "on",
-        cost_model: sc_synth::CostKind::parse(&map.cost_model).unwrap_or(sc_synth::CostKind::Area),
         scan: None,
         exact_passes: 2,
     };

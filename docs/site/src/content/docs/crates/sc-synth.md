@@ -1,24 +1,23 @@
 ---
 title: sc-synth
-description: The synthesis passes and the runner they share.
+description: The synthesis passes and the subjects they run on.
 ---
 
 Layer 3. It may use any crate of a lower layer.
 
 `sc-synth` owns the synthesis passes. It holds:
 
-- the pass runner: every pass runs through it,
-- the Word IR side of the runner: a subject and a refinement check,
+- the subjects of the pass runner of [sc-pass](/crates/sc-pass/) for the Word IR and the Bit IR, and the refinement check of each,
 - the lowering of the Word IR to the Bit IR (`lower`) and its self-check,
 - the logic optimisation (`logic_opt`): jobs, the `abc` worker exchange, the area estimate and the pass that checks and splices the answers,
 - the knob sets of the synthesis commands,
 - the codes (prefix `SYN`).
 
-It depends on `sc-api`, `sc-bit`, `sc-check`, `sc-core`, `sc-db`, `sc-kernel`, `sc-sat`, `sc-text`, `sc-word` and `sc-worker`. The lowering is on [Bit lowering](/design/frontend-and-synthesis/bit-lowering/) and the logic optimisation on [Logic optimisation](/design/frontend-and-synthesis/logic-optimisation/).
+It depends on `sc-api`, `sc-bit`, `sc-check`, `sc-core`, `sc-db`, `sc-kernel`, `sc-pass`, `sc-sat`, `sc-text`, `sc-word` and `sc-worker`. The lowering is on [Bit lowering](/design/frontend-and-synthesis/bit-lowering/) and the logic optimisation on [Logic optimisation](/design/frontend-and-synthesis/logic-optimisation/).
 
 ## The pass runner
 
-One runner runs every pass. For each pass it:
+One runner, in `sc-pass`, runs every pass. For each pass it:
 
 1. verifies the input and refuses a bad one (`SYN0006`);
 2. runs the pass;

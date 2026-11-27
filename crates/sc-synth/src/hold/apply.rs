@@ -26,9 +26,9 @@ use super::facts::HoldInputs;
 use super::prove::{Dropped, Hyp, Proof, ProofSet, Prover};
 use super::rounds::{Options as RoundOptions, rounds};
 use crate::codes::{SYN0901, SYN0912, SYN0914};
-use crate::runner::{Mismatch, Refinement};
 use crate::specialise::{Propagated, check_propagation, propagate_port_constants_in};
 use crate::sweep::BitSubject;
+use sc_pass::{Check, Mismatch};
 
 /// The final proven set of the last run, shared between the pass and its refinement.
 #[derive(Clone, Debug, Default)]
@@ -303,7 +303,7 @@ pub struct HoldRefinement {
     pub(super) opts: CheckOpts,
 }
 
-impl Refinement<BitSubject> for HoldRefinement {
+impl Check<BitSubject> for HoldRefinement {
     fn check(
         &self,
         before: &BitSubject,

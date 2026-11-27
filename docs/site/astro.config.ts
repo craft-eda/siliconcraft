@@ -104,6 +104,7 @@ export default defineConfig({
                 "design/platform/extension-sections",
                 "design/platform/hierarchy-record",
                 "design/platform/content-identity",
+                "design/platform/pass-infrastructure",
                 "design/platform/kernel-allocation",
                 "design/platform/command-recovery",
                 "design/platform/worker-processes",

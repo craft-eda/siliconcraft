@@ -131,6 +131,38 @@ pub(crate) const PARAM_LABEL: Code = Code::error("APP0036");
 /// A command has the name of a function of the flow script core.
 pub(crate) const COMMAND_SCRIPT_RESERVED: Code = Code::error("APP0037");
 
+/// A pass reads a knob outside the namespaces of its command.
+pub(crate) const PASS_KNOB: Code = Code::error("APP0038");
+/// A pass raises a code its command does not list.
+pub(crate) const PASS_CODE: Code = Code::error("APP0039");
+/// A pass opens a phase its command does not list.
+pub(crate) const PASS_PHASE: Code = Code::error("APP0040");
+/// A pass writes a part the contract of its command does not cover.
+pub(crate) const PASS_WRITES: Code = Code::error("APP0041");
+/// A pass names an option twice.
+pub(crate) const PASS_OPTION_TWICE: Code = Code::error("APP0042");
+/// A pass option sets a knob that is not known or not declared by the pass.
+pub(crate) const PASS_OPTION_KNOB: Code = Code::error("APP0043");
+/// A pass option sets a knob that is not semantic.
+pub(crate) const PASS_OPTION_CLASS: Code = Code::error("APP0044");
+/// A pass option sets a knob that another command replays.
+pub(crate) const PASS_OPTION_REPLAYED: Code = Code::error("APP0045");
+/// The facts of a command differ from those of its passes.
+pub(crate) const PASS_FACTS: Code = Code::error("APP0046");
+/// The check of a pass names a knob the pass does not declare.
+pub(crate) const PASS_CHECK_KNOB: Code = Code::error("APP0047");
+
+/// A pass requires a fact that an earlier part of its command broke.
+pub(crate) const PASS_FACT_ORDER: Code = Code::error("APP0048");
+/// A pass without a check gives no reason.
+pub(crate) const PASS_EXEMPT: Code = Code::error("APP0049");
+/// A pass id is not a lower case name.
+pub(crate) const PASS_ID: Code = Code::error("APP0050");
+/// A pass is in a pipeline twice.
+pub(crate) const PASS_ID_TWICE: Code = Code::error("APP0051");
+/// A pass is run before a pass it consumes.
+pub(crate) const PASS_AFTER: Code = Code::error("APP0052");
+
 /// A flow file cannot be read.
 pub(crate) const FLOW_READ: Code = Code::error("APP0101");
 /// A step path is not valid.
@@ -1415,6 +1447,81 @@ pub const CODES: &[CodeInfo] = &[
         code: SCRIPT_CHECKPOINT_NAME,
         summary: "a checkpoint name of a script is not valid",
         explanation: "`checkpoint.save` names the checkpoint with dot-separated segments of lower-case letters, digits and underscores, each starting with a letter, like a step path. The message names the name. Severity: error.",
+    },
+    CodeInfo {
+        code: PASS_KNOB,
+        summary: "a pass reads a knob outside the namespaces of its command",
+        explanation: "A pass of the default pipeline of a command lists a knob (`PassMeta::knobs`) that no knob namespace of the command (`CommandMeta::knobs`) covers, so the step hash would not hold the value the pass reads. Add the namespace to the command or take the knob out of the pass. The message names the command, the pass and the knob. Severity: error.",
+    },
+    CodeInfo {
+        code: PASS_CODE,
+        summary: "a pass raises a code its command does not list",
+        explanation: "A pass of the default pipeline of a command lists a diagnostic code (`PassMeta::codes`) that is not in the diagnostics of the command (`CommandMeta::diagnostics`), so help would not show a code the step can raise. Add the code to the command. The message names the command, the pass and the code. Severity: error.",
+    },
+    CodeInfo {
+        code: PASS_PHASE,
+        summary: "a pass opens a phase its command does not list",
+        explanation: "A pass of the default pipeline of a command lists a phase (`PassMeta::phases`) that is neither a phase nor an optional phase of the command, so the terminal view would not show it. Add the phase to the command. The message names the command, the pass and the phase. Severity: error.",
+    },
+    CodeInfo {
+        code: PASS_WRITES,
+        summary: "a pass writes a part the contract of its command does not cover",
+        explanation: "A pass of the default pipeline of a command writes a part (`PassMeta::writes`, a fact) that the command neither requires, provides nor invalidates, so the contract of the step would not say the design changes there. Add the fact to the contract of the command. The message names the command, the pass and the fact. Severity: error.",
+    },
+    CodeInfo {
+        code: PASS_OPTION_TWICE,
+        summary: "a pass names an option twice",
+        explanation: "The option table of a pass (`PassMeta::options`) has one option name twice. An option is one name for one knob. The message names the pass and the option. Severity: error.",
+    },
+    CodeInfo {
+        code: PASS_OPTION_KNOB,
+        summary: "a pass option sets a knob that is not known or not declared by the pass",
+        explanation: "The option table of a pass gives an option the full name of a knob that no knob of the registry has, or that no entry of the knobs of the pass (`PassMeta::knobs`) covers. Fix the name or add the knob to the pass. The message names the pass, the option and the knob. Severity: error.",
+    },
+    CodeInfo {
+        code: PASS_OPTION_CLASS,
+        summary: "a pass option sets a knob that is not semantic",
+        explanation: "The option table of a pass gives an option the name of a knob that is not semantic, or a run knob (`run.*`) or a diagnostics knob (`diag.*`). Such a knob does not belong in the step key and cannot be set for one pass. Set it for the whole run. The message names the pass, the option and the knob. Severity: error.",
+    },
+    CodeInfo {
+        code: PASS_OPTION_REPLAYED,
+        summary: "a pass option sets a knob that another command replays",
+        explanation: "The option table of a pass gives an option the name of a knob that `synth.check` reads to replay what the pass did (`equiv.*`, `hier.*`, `synth.hold_constants`, `synth.seq_sweep`, `synth.clock_gate.enable`). The two commands must read one value, so the knob stays a flow or step knob. The message names the pass, the option and the knob. Severity: error.",
+    },
+    CodeInfo {
+        code: PASS_FACTS,
+        summary: "the facts of a command differ from those of its passes",
+        explanation: "The facts derived from the prologue of a command, the passes of its default pipeline and its epilogue (the walk of `sc-pass`) are not the facts the command declares with `with_facts`. Make the two agree: the frame facts of the command and the facts of its passes are the one source. The message names the command and the list that differs. Severity: error.",
+    },
+    CodeInfo {
+        code: PASS_CHECK_KNOB,
+        summary: "the check of a pass names a knob the pass does not declare",
+        explanation: "The check of a pass (`PassMeta::check`) names a knob for its pattern count or its conflict budget that no knob of the registry has, or that no entry of the knobs of the pass covers. Fix the name or add the knob to the pass. The message names the pass and the knob. Severity: error.",
+    },
+    CodeInfo {
+        code: PASS_FACT_ORDER,
+        summary: "a pass requires a fact that an earlier part of its command broke",
+        explanation: "In the prologue, the passes and the epilogue of a command, a part requires a fact that an earlier part broke and no part made again, so no run can satisfy the pipeline. Reorder the passes or make the fact again. The message names the command and the fact. Severity: error.",
+    },
+    CodeInfo {
+        code: PASS_EXEMPT,
+        summary: "a pass without a check gives no reason",
+        explanation: "A pass of the default pipeline of a command has the check kind `Exempt` with an empty reason, so help would not say why nothing compares its result. Give the reason, or give the pass a check. The message names the command and the pass. Severity: error.",
+    },
+    CodeInfo {
+        code: PASS_ID,
+        summary: "a pass id is not a lower case name",
+        explanation: "The id of a pass (`PassMeta::name`) is not made of lower case letters, digits and underscores starting with a letter. It is the name in the metrics `<prefix>.<pass>.*`. The message names the command and the id. Severity: error.",
+    },
+    CodeInfo {
+        code: PASS_ID_TWICE,
+        summary: "a pass is in a pipeline twice",
+        explanation: "Two passes of the default pipeline of a command have one id, so their metrics would collide. The message names the command and the id. Severity: error.",
+    },
+    CodeInfo {
+        code: PASS_AFTER,
+        summary: "a pass is run before a pass it consumes",
+        explanation: "A pass lists in `PassMeta::after` a pass that is not earlier in the default pipeline of its command. The pass consumes the result of the listed one, so it must run after it. The message names the command, the pass and the missing one. Severity: error.",
     },
     CodeInfo {
         code: COMMAND_SCRIPT_RESERVED,

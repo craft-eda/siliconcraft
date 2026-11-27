@@ -264,6 +264,9 @@ impl Registry {
                 return Some(d);
             }
         }
+        if let Some(d) = self.check_passes() {
+            return Some(d);
+        }
         for name in self.knobs.keys() {
             if let Some(other) = longer_key(&self.knobs, name) {
                 return Some(err(
@@ -310,6 +313,22 @@ impl Registry {
             }
         }
         None
+    }
+
+    /// Checks the default pipeline of each command that runs passes against its command.
+    fn check_passes(&self) -> Option<Diagnostic> {
+        crate::passes::PIPELINES.iter().find_map(|p| {
+            // A registry built by a test may lack a command; the standard registry has every
+            // one (`every_pipeline_agrees_with_its_command`).
+            let cmd = self.commands.get(p.command)?;
+            crate::passes::check_pipeline(
+                p.command,
+                &cmd.meta(),
+                p.passes,
+                &(p.subject)(),
+                &self.knobs,
+            )
+        })
     }
 
     /// Checks the help text of one command: the summary, the description, the examples, the

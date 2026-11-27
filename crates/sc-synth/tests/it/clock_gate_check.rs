@@ -10,8 +10,8 @@
 use sc_api::knob::Knobs;
 use sc_bit::{BModuleId, BitIr, Lit, SetReset};
 use sc_kernel::Env;
+use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta, PassReport, run_pass};
 use sc_synth::SynthKnobs;
-use sc_synth::runner::{Pass, PassReport, run_pass};
 use sc_synth::{
     BitSubject, ClockGateOpts, ClockGatePass, ClockGateRefinement, GateOp, RelKind, Relation,
     SharedRecord, Why,
@@ -29,8 +29,12 @@ struct Corrupt<'a> {
 }
 
 impl Pass<BitSubject> for Corrupt<'_> {
-    fn name(&self) -> &'static str {
-        "clock_gate"
+    fn meta(&self) -> PassMeta {
+        PassMeta::new("clock_gate", "a test pass", IrKind::Bit).with_check(CheckKind::Output {
+            by: OutputBy::Simulate {
+                patterns: "synth.self_check_patterns",
+            },
+        })
     }
 
     fn run(

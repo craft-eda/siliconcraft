@@ -65,9 +65,10 @@ use self::base::{GoldBase, Status, Want};
 use self::induct::Rel;
 use self::model::Model;
 use crate::codes::{SYN1101, SYN1102, SYN1103, SYN1120};
-use crate::runner::{Mismatch, Pass, Refinement};
 use crate::stored::{RelationKind, RelationRow};
 use crate::sweep::BitSubject;
+use sc_api::fact::Fact;
+use sc_pass::{Check, CheckKind, InPassRule, IrKind, Mismatch, Pass, PassMeta};
 
 /// A proved relation of one register, by node ID.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -599,9 +600,28 @@ fn unread_regs(ir: &BitIr, mods: &[BModuleId]) -> BTreeSet<NodeId> {
         .unwrap_or_default()
 }
 
+impl RegisterCorrespondence {
+    /// The description of the pass. The id keeps the metric names `synth.regcorr.*`. The
+    /// relations are proved by induction, and an obligation that is undecided is dropped.
+    pub const META: PassMeta = PassMeta::new(
+        "regcorr",
+        "Merge the constant and the equal or opposite registers that induction proves",
+        IrKind::Bit,
+    )
+    .with_parts(&[Fact::Bit], &[Fact::Bit])
+    .with_knobs(&["synth", "equiv.reset_steps", "check", "sat"])
+    .with_codes(&["SYN1101", "SYN1102", "SYN1103", "SYN1120"])
+    .with_facts(&[Fact::Bit], &[], &[Fact::Netlist])
+    .with_after(&["hold_constants"])
+    .with_check(CheckKind::Claims {
+        in_pass: InPassRule::DropUndecided,
+        conflicts: "sat.inproc_conflicts",
+    });
+}
+
 impl Pass<BitSubject> for RegisterCorrespondence {
-    fn name(&self) -> &'static str {
-        "regcorr"
+    fn meta(&self) -> PassMeta {
+        Self::META
     }
 
     fn run(&mut self, subject: &mut BitSubject, env: &mut Env) -> Result<(), Diagnostic> {
@@ -704,7 +724,7 @@ fn table(model: &Model, set: &ModuleSet) -> Result<Vec<Rel>, NodeId> {
     Ok(rel)
 }
 
-impl Refinement<BitSubject> for SeqRefinement {
+impl Check<BitSubject> for SeqRefinement {
     fn check(
         &self,
         before: &BitSubject,

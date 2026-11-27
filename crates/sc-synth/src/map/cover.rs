@@ -43,10 +43,10 @@ use sc_bit::{BModuleId, BitIr, Lit};
 use sc_check::comb_cut;
 use sc_core::id::LibCellId;
 
-use super::cost::CostKind;
 use super::cuts::Cuts;
 use super::delay::Fs;
 use super::engine::CoverInput;
+use super::engine::area_mapper;
 use super::multi::Group;
 use super::timed::DelayInputs;
 use crate::matchlib::MatchLib;
@@ -328,7 +328,7 @@ pub fn cover_groups_counted(
         live: None,
         chunk_cost: sc_kernel::TASK_COST,
     };
-    let r = CostKind::Area.mapper(lib).cover(&input)?;
+    let r = area_mapper(lib).cover(&input)?;
     Ok((r.cover, r.stats.ties))
 }
 
@@ -408,5 +408,5 @@ pub fn cover_timed_groups(
         live: None,
         chunk_cost: sc_kernel::TASK_COST,
     };
-    Ok(CostKind::Area.mapper(lib).cover(&input)?.cover)
+    Ok(area_mapper(lib).cover(&input)?.cover)
 }

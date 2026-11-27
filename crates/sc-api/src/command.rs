@@ -5,7 +5,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::diag::{CodeInfo, Diagnostic};
-use crate::fact::Fact;
+use crate::fact::{Fact, FrameFacts};
 use crate::knob::KnobDef;
 
 /// Whether a command reads or changes the design.
@@ -175,6 +175,13 @@ pub struct CommandMeta {
     /// The design facts the command breaks. A fact it neither provides nor invalidates
     /// is kept.
     pub invalidates: &'static [Fact],
+    /// The facts of the body of the command before its passes: what it reads and makes before
+    /// the first pass runs. Empty for a command without passes. With `epilogue` and the passes
+    /// of the command's default pipeline it adds up to `requires`, `provides` and `invalidates`
+    /// (`APP0046`).
+    pub prologue: FrameFacts,
+    /// The facts of the body of the command after its last pass.
+    pub epilogue: FrameFacts,
     /// The phases the command opens with `Live::phase`, in the order it opens them. A name
     /// twice is refused (`APP0031`). The terminal view lists them before they start.
     pub phases: &'static [&'static str],
@@ -245,6 +252,8 @@ impl CommandMeta {
             requires: &[],
             provides: &[],
             invalidates: &[],
+            prologue: FrameFacts::NONE,
+            epilogue: FrameFacts::NONE,
             phases: &[],
             optional_phases: &[],
             progress: &[],
@@ -375,6 +384,15 @@ impl CommandMeta {
     #[must_use]
     pub const fn with_summary(mut self, names: &'static [&'static str]) -> Self {
         self.summary_metrics = names;
+        self
+    }
+
+    /// Sets the facts of the body of the command around its passes (see
+    /// [`CommandMeta::prologue`]).
+    #[must_use]
+    pub const fn with_frame(mut self, prologue: FrameFacts, epilogue: FrameFacts) -> Self {
+        self.prologue = prologue;
+        self.epilogue = epilogue;
         self
     }
 

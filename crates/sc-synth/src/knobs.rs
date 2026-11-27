@@ -63,11 +63,6 @@ sc_api::knobs! {
 sc_api::knobs! {
     /// Knobs of the datapath lowering.
     pub struct DatapathKnobs in "datapath" {
-        /// The adder structure that lowering uses for every width.
-        default_adder: String = "brent_kung", one_of("brent_kung"), literature("Brent and Kung, IEEE Transactions on Computers, 1982"), experimental, semantic;
-        /// The multiplier structure that lowering uses for every width: an AND array of
-        /// partial products, reduced by a Dadda tree and added by a Brent-Kung adder.
-        default_multiplier: String = "and_array_dadda_brent_kung", one_of("and_array_dadda_brent_kung"), literature("Dadda, Alta Frequenza, 1965; Brent and Kung, IEEE Transactions on Computers, 1982"), experimental, semantic;
         /// Whether lowering marks every adder and carry chain as an arithmetic region with
         /// boundary roles, so that later passes keep their structure. Off: the arithmetic is
         /// ordinary logic, and the synthesis-only area is the lowest.
@@ -201,11 +196,6 @@ sc_api::knobs! {
         /// they arrive no later (pass D) or meet the required times (area recovery). A scoped map
         /// takes none, whatever this says.
         multi_output: String = "on", one_of("off", "on"), proposed, experimental, semantic;
-        /// The cover and its price: `area` the area-flow cover that minimises the Liberty area of
-        /// each cell, with the area flow of the leaves shared among their uses and ties within
-        /// 1e-9 um2. A scoped map covers its regions with the delay objectives of the same
-        /// engine whatever this says.
-        cost_model: String = "area", one_of("area"), proposed, experimental, semantic;
         /// The target stage gain `h_t` of the delay of a match, `p + g*h_t` (fanout of 4).
         gain: f64 = 4.0, range(1.5, 16.0), literature("Sutherland, Sproull and Harris, Logical Effort, 1999, the fanout-of-4 point"), experimental, semantic;
         /// Whether a node whose load exceeds `map.gain` times the input capacitance of its cell
@@ -386,16 +376,6 @@ mod tests {
     fn names_defaults_and_ranges_follow_the_plan() {
         assert_eq!(by("synth.self_check").default, KnobValue::Bool(true));
         assert_eq!(by("synth.self_check_patterns").default, KnobValue::Int(64));
-        assert_eq!(
-            by("datapath.default_adder").ty,
-            KnobType::Choice {
-                values: vec!["brent_kung".into()]
-            }
-        );
-        assert_eq!(
-            by("datapath.default_multiplier").default,
-            KnobValue::Str("and_array_dadda_brent_kung".into())
-        );
         assert_eq!(by("hier.mode").default, KnobValue::Str("flat".into()));
         assert_eq!(by("hier.share_min_gates").default, KnobValue::Int(1000));
         assert_eq!(by("map.cut_size").default, KnobValue::Int(6));
@@ -413,14 +393,6 @@ mod tests {
 
     #[test]
     fn provenance_and_class() {
-        assert!(matches!(
-            by("datapath.default_adder").provenance,
-            Provenance::Literature(_)
-        ));
-        assert!(matches!(
-            by("datapath.default_multiplier").provenance,
-            Provenance::Literature(c) if c.contains("Dadda")
-        ));
         assert_eq!(by("map.cut_size").provenance, Provenance::Proposed);
         for d in all() {
             assert_eq!(d.class, KnobClass::Semantic, "{}", d.name);

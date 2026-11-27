@@ -14,11 +14,10 @@ use sc_bit::{BInstId, BModuleId, BitIr, BitPortDir, DffSpec, Lit, NodeKind, SetR
 use sc_check::CheckOpts;
 use sc_db::DpRegionTable;
 use sc_kernel::Env;
+use sc_pass::run_pass;
 use sc_sat::Budget;
 use sc_synth::inline::inline_flat;
-use sc_synth::{
-    BitRefinement, BitSubject, HoldConstants, HoldInputs, RemoveUnread, SynthKnobs, run_pass,
-};
+use sc_synth::{BitRefinement, BitSubject, HoldConstants, HoldInputs, RemoveUnread, SynthKnobs};
 
 fn env() -> Env {
     let mut env = Env::default();

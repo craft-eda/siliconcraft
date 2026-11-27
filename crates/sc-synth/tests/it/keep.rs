@@ -11,11 +11,9 @@ use sc_api::knob::Knobs;
 use sc_bit::{BModuleId, BitIr, BitPortDir, DffSpec, Lit};
 use sc_db::DpRegionTable;
 use sc_kernel::Env;
+use sc_pass::{Check, run_pass};
 use sc_synth::codes::{SYN0122, SYN0126, SYN0127, SYN0603, SYN0607};
-use sc_synth::{
-    BitRefinement, BitSubject, Refinement, RemoveUnread, SynthKnobs, propagate_port_constants,
-    run_pass,
-};
+use sc_synth::{BitRefinement, BitSubject, RemoveUnread, SynthKnobs, propagate_port_constants};
 
 fn driver(ir: &BitIr, m: BModuleId, name: &str) -> Lit {
     ir.ports_of(m)

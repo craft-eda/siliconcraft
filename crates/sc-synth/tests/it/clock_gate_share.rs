@@ -8,7 +8,7 @@
 )]
 
 use sc_bit::{BModuleId, BitIr, DffSpec, Lit, SetReset};
-use sc_synth::runner::{Subject, run_pass};
+use sc_pass::{Subject, run_pass};
 use sc_synth::{
     BitSubject, ClockGateOpts, ClockGatePass, ClockGateRefinement, GateClass, RelKind, Relation,
 };

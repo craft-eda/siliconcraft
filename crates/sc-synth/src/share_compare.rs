@@ -60,11 +60,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use sc_api::diag::Diagnostic;
 use sc_kernel::Env;
+use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
 use sc_word::{Bits, OpId, OpKind, OpSpec, Pred, ValueId, WModuleId, WordIr};
 
 use crate::codes::SYN0001;
 use crate::narrow::{Key, conjuncts, constant, key, result};
-use crate::runner::Pass;
 use crate::word::WordSubject;
 
 /// The widest field that a fact bounds, in bits: a set of values is a `u64` bitmask.
@@ -1001,9 +1001,28 @@ pub struct ShareComparators {
     pub counts: ShareCounts,
 }
 
+impl ShareComparators {
+    /// The description of the pass.
+    pub const META: PassMeta = PassMeta::new(
+        "share_comparators",
+        "Share the comparators of the arms of a select and fold the ones a guard decides",
+        IrKind::Word,
+    )
+    .with_parts(&[sc_api::fact::Fact::Word], &[sc_api::fact::Fact::Word])
+    .with_knobs(&["synth"])
+    .with_codes(&["SYN0001"])
+    .with_facts(&[sc_api::fact::Fact::Word], &[], &[])
+    .with_after(&["narrow_divisions"])
+    .with_check(CheckKind::Output {
+        by: OutputBy::Simulate {
+            patterns: "synth.self_check_patterns",
+        },
+    });
+}
+
 impl Pass<WordSubject> for ShareComparators {
-    fn name(&self) -> &'static str {
-        "share_comparators"
+    fn meta(&self) -> PassMeta {
+        Self::META
     }
 
     fn run(&mut self, subject: &mut WordSubject, _env: &mut Env) -> Result<(), Diagnostic> {

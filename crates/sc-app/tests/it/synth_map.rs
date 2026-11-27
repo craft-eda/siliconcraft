@@ -1051,28 +1051,17 @@ fn resolved(reg: &Registry, knobs: &str) -> Result<(), Diagnostic> {
 }
 
 #[test]
-fn the_cost_model_knob_has_one_value_and_the_gain_knobs_are_gone() {
+fn a_flow_that_still_sets_a_removed_knob_is_refused() {
     let reg = registry();
-    assert_eq!(
-        reg.knob("map.cost_model").unwrap().default,
-        KnobValue::Str("area".into())
-    );
-    assert!(reg.knob("map.global_gain").is_none());
-    resolved(&reg, "\"map.cost_model\" = \"area\"").unwrap();
-}
-
-#[test]
-fn a_flow_that_still_sets_a_removed_gain_knob_or_value_is_refused() {
-    let reg = registry();
-    let e = resolved(&reg, "\"map.global_gain\" = 2.0").unwrap_err();
-    assert_eq!(e.code().as_str(), "APP0201");
-    assert!(e.message.contains("map.global_gain"), "{}", e.message);
-    let e = resolved(&reg, "\"map.cost_model\" = \"gain\"").unwrap_err();
-    assert_eq!(e.code().as_str(), "API0004");
-    assert_eq!(
-        e.message,
-        "knob `map.cost_model` expects one of [area], got string \"gain\""
-    );
+    for name in [
+        "map.global_gain",
+        "map.cost_model",
+        "datapath.default_adder",
+    ] {
+        let e = resolved(&reg, &format!("\"{name}\" = 2.0")).unwrap_err();
+        assert_eq!(e.code().as_str(), "APP0201", "{name}");
+        assert!(e.message.contains(name), "{}", e.message);
+    }
 }
 
 /// `leaf` is a flop on `a ^ b`; `top` has two instances of it in series and no cell of its own.
@@ -1434,7 +1423,7 @@ fn m1_arc(c: &Ctx, cell: &str, from: u16, to: Option<u16>, load_ff: f64) -> i64 
     let snap = c.db.snapshot();
     let libs = snap.design.libs.as_deref().unwrap();
     let lib = sc_synth::MatchLib::new(libs, &sc_synth::DontUse::default()).unwrap();
-    let model = sc_app::StepModel::M1.region_model(libs, &lib, &sc_timing::TimingKnobs::default());
+    let model = sc_app::step_model::region_model(libs, &lib, &sc_timing::TimingKnobs::default());
     let id = libs.cell(&format!("sky130_fd_sc_hd__{cell}")).unwrap();
     let d = match to {
         Some(t) => model.arc_delay(id, from, t, load_ff),
@@ -1445,7 +1434,7 @@ fn m1_arc(c: &Ctx, cell: &str, from: u16, to: Option<u16>, load_ff: f64) -> i64 
 
 /// The worst slack of the M1 provider of the committed design, in ps.
 fn m1_wns(c: &Ctx) -> f64 {
-    let mut p = sc_app::NetlistTiming::for_model_in(&c.db, sc_app::StepModel::M1, &c.env).unwrap();
+    let mut p = sc_app::NetlistTiming::for_model_in(&c.db, &c.env).unwrap();
     p.figures().unwrap().wns_ps.unwrap()
 }
 

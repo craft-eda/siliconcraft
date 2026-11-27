@@ -100,6 +100,41 @@ impl Fact {
     }
 }
 
+/// The facts one part of a command needs, provides and breaks: the body of the command before
+/// or after its passes (`CommandMeta::with_frame`), or one pass.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FrameFacts {
+    /// Facts that must hold before the part runs.
+    pub requires: &'static [Fact],
+    /// Facts that hold after the part.
+    pub provides: &'static [Fact],
+    /// Facts the part breaks.
+    pub invalidates: &'static [Fact],
+}
+
+impl FrameFacts {
+    /// No fact.
+    pub const NONE: FrameFacts = FrameFacts {
+        requires: &[],
+        provides: &[],
+        invalidates: &[],
+    };
+
+    /// The three lists.
+    #[must_use]
+    pub const fn new(
+        requires: &'static [Fact],
+        provides: &'static [Fact],
+        invalidates: &'static [Fact],
+    ) -> FrameFacts {
+        FrameFacts {
+            requires,
+            provides,
+            invalidates,
+        }
+    }
+}
+
 /// What a synthesis command needs, provides and breaks (spec section 9). The `CommandMeta`
 /// of each `synth.*` command uses its row of [`SYNTH_CONTRACTS`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

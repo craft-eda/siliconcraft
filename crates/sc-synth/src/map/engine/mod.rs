@@ -29,7 +29,7 @@ use sc_api::diag::Diagnostic;
 use sc_api::live::Live;
 use sc_bit::{BModuleId, BitIr, Lit};
 
-use super::cost::{CostKind, CostModel, MinArea};
+use super::cost::{CostModel, MinArea};
 use super::cover::Cover;
 use super::cuts::Cuts;
 use super::multi::Group;
@@ -155,7 +155,7 @@ pub struct EngineStats {
     pub exact: [RoundStats; 2],
 }
 
-/// An engine with the cost model it runs on, as `map.cost_model` selects them together.
+/// An engine with the cost model it runs on: the area-flow engine on the cell area.
 pub struct Mapper<'a> {
     engine: Box<dyn CoverEngine + 'a>,
 }
@@ -176,20 +176,17 @@ impl Mapper<'_> {
     }
 }
 
-impl CostKind {
-    /// The engine and the model of this kind over the usable library.
-    #[must_use]
-    pub fn mapper(self, lib: &MatchLib) -> Mapper<'_> {
-        self.mapper_with(MinArea::new(lib))
-    }
+/// The engine and the model over the usable library.
+#[must_use]
+pub fn area_mapper(lib: &MatchLib) -> Mapper<'_> {
+    area_mapper_with(MinArea::new(lib))
+}
 
-    /// As [`CostKind::mapper`], with the area model the caller already has (the caller that
-    /// also ranks cuts with it builds it once).
-    #[must_use]
-    pub fn mapper_with<'a>(self, cost: MinArea<'a>) -> Mapper<'a> {
-        let engine: Box<dyn CoverEngine + 'a> = match self {
-            CostKind::Area => Box::new(AreaFlowEngine::new(cost)),
-        };
-        Mapper { engine }
+/// As [`area_mapper`], with the area model the caller already has (the caller that also ranks
+/// cuts with it builds it once).
+#[must_use]
+pub fn area_mapper_with(cost: MinArea<'_>) -> Mapper<'_> {
+    Mapper {
+        engine: Box::new(AreaFlowEngine::new(cost)),
     }
 }

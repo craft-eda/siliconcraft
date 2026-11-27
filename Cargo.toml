@@ -40,6 +40,7 @@ default-members = [
   "crates/sc-macro",
   "crates/sc-mmap",
   "crates/sc-opt",
+  "crates/sc-pass",
   "crates/sc-grid",
   "crates/sc-pins",
   "crates/sc-place",

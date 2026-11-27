@@ -7,7 +7,7 @@
 
 use sc_api::knob::{KnobValue, KnobValues, Knobs as _};
 use sc_app::ProviderOpts;
-use sc_app::{NetlistTiming, StepModel};
+use sc_app::{NetlistTiming, step_model};
 use sc_core::id::{InstId, NetId};
 use sc_kernel::{Ctx, run_at};
 use sc_synth::net_region::{NetView, design_gates, import_region};
@@ -51,14 +51,14 @@ fn remap(c: &mut Ctx) {
 #[test]
 fn sync_after_a_splice_equals_a_fresh_provider() {
     let mut c = mapped();
-    let mut p = NetlistTiming::for_model_in(&c.db, StepModel::M1, &c.env).unwrap();
+    let mut p = NetlistTiming::for_model_in(&c.db, &c.env).unwrap();
     let before = c.db.snapshot().epoch;
     remap(&mut c);
     assert_ne!(c.db.snapshot().epoch, before);
     p.sync(&c.db, &c.env.job).unwrap();
     let nets = live_nets(&c);
     let got = p.net_slack_ready(&nets, &c.env.job).unwrap();
-    let mut fresh = NetlistTiming::for_model(&c.db.snapshot(), StepModel::M1, &c.env).unwrap();
+    let mut fresh = NetlistTiming::for_model(&c.db.snapshot(), &c.env).unwrap();
     let want = fresh.net_slack_ready(&nets, &c.env.job).unwrap();
     assert!(got.iter().any(|s| s.is_finite()));
     assert_eq!(bits(&got), bits(&want));
@@ -72,7 +72,7 @@ fn sync_after_a_splice_equals_a_fresh_provider() {
 fn sync_after_an_undo_equals_the_provider_before_the_splice() {
     let mut c = mapped();
     let nets = live_nets(&c);
-    let mut p = NetlistTiming::for_model_in(&c.db, StepModel::M1, &c.env).unwrap();
+    let mut p = NetlistTiming::for_model_in(&c.db, &c.env).unwrap();
     let start = p.net_slack_ready(&nets, &c.env.job).unwrap();
     remap(&mut c);
     p.sync(&c.db, &c.env.job).unwrap();
@@ -90,7 +90,7 @@ fn slack_reads_are_the_same_at_any_thread_count() {
     let c = mapped();
     let nets = live_nets(&c);
     let read = || {
-        let mut p = NetlistTiming::for_model(&c.db.snapshot(), StepModel::M1, &c.env).unwrap();
+        let mut p = NetlistTiming::for_model(&c.db.snapshot(), &c.env).unwrap();
         bits(&p.net_slack_ready(&nets, &c.env.job).unwrap())
     };
     let one = run_at(1, read).unwrap();
@@ -105,7 +105,7 @@ fn the_m1_region_model_reads_the_gain_target_and_the_fanout_term() {
         gain_target: 6.0,
         ..TimingKnobs::default()
     };
-    let m1 = StepModel::M1.region_model(libs, &lib, &tk);
+    let m1 = step_model::region_model(libs, &lib, &tk);
     let at6 = CellLine::new(libs, &lib, 6.0, true);
     let at4 = CellLine::new(libs, &lib, 4.0, true);
     let cell = libs.cell("sky130_fd_sc_hd__nand2_1").unwrap();
@@ -124,7 +124,7 @@ fn a_given_map_gain_fanout_term_or_buffered_says_so_with_app1439() {
         k.insert(r.name.clone(), r.default.clone());
     }
     let tk = TimingKnobs::default();
-    let notes = StepModel::M1.notes(&k, &tk);
+    let notes = step_model::notes(&k, &tk);
     assert!(notes.is_empty(), "{notes:?}");
     k.insert("map.gain".into(), KnobValue::Float(5.0));
     k.mark_given("map.gain");
@@ -139,7 +139,7 @@ fn a_given_map_gain_fanout_term_or_buffered_says_so_with_app1439() {
     k.mark_given("timing.delay_calc");
     k.insert("timing.wire".into(), KnobValue::Str("steiner".into()));
     k.mark_given("timing.wire");
-    let notes = StepModel::M1.notes(&k, &tk);
+    let notes = step_model::notes(&k, &tk);
     assert_eq!(notes.len(), 5, "{notes:?}");
     for n in &notes {
         assert_eq!(n.code().as_str(), "APP1439");
@@ -170,7 +170,7 @@ fn a_given_map_gain_fanout_term_or_buffered_says_so_with_app1439() {
         gain_target: 6.0,
         ..TimingKnobs::default()
     };
-    let notes = StepModel::M1.notes(&k, &tk6);
+    let notes = step_model::notes(&k, &tk6);
     assert!(
         notes[0].message.contains("`timing.gain_target` = 6;"),
         "{}",
@@ -192,11 +192,11 @@ fn bounds_bits(b: &Bounds) -> Vec<Vec<u64>> {
 #[test]
 fn the_times_of_a_region_after_a_splice_equal_a_fresh_provider() {
     let mut c = mapped();
-    let mut p = NetlistTiming::for_model_in(&c.db, StepModel::M1, &c.env).unwrap();
+    let mut p = NetlistTiming::for_model_in(&c.db, &c.env).unwrap();
     remap(&mut c);
     p.sync(&c.db, &c.env.job).unwrap();
     assert_eq!(p.table_rebuilds(), 0);
-    let mut fresh = NetlistTiming::for_model(&c.db.snapshot(), StepModel::M1, &c.env).unwrap();
+    let mut fresh = NetlistTiming::for_model(&c.db.snapshot(), &c.env).unwrap();
     let snap = c.db.snapshot();
     let d = &snap.design;
     let view = NetView::new(d);

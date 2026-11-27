@@ -7,8 +7,9 @@ use sc_api::diag::Diagnostic;
 use sc_api::knob::Knobs;
 use sc_db::DpRegionTable;
 use sc_kernel::Env;
+use sc_pass::{Check, CheckKind, IrKind, OutputBy, Pass, PassMeta, Subject, run_pass};
 use sc_synth::codes::{SYN0002, SYN0003, SYN0004};
-use sc_synth::{Pass, Refinement, Subject, SynthKnobs, WordRefinement, WordSubject, run_pass};
+use sc_synth::{SynthKnobs, WordRefinement, WordSubject};
 use sc_word::{Bits, OpId, OpKind, OpSpec, ValueId, WModuleId, WordIr};
 
 const TOP: &str = "top";
@@ -111,8 +112,12 @@ fn design() -> Design {
 struct Edit<F>(F);
 
 impl<F: FnMut(&mut WordIr)> Pass<WordSubject> for Edit<F> {
-    fn name(&self) -> &'static str {
-        "edit"
+    fn meta(&self) -> PassMeta {
+        PassMeta::new("edit", "a test pass", IrKind::Word).with_check(CheckKind::Output {
+            by: OutputBy::Simulate {
+                patterns: "synth.self_check_patterns",
+            },
+        })
     }
 
     fn run(&mut self, s: &mut WordSubject, _: &mut Env) -> Result<(), Diagnostic> {

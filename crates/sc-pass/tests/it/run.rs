@@ -5,12 +5,19 @@
 
 use std::cell::Cell;
 
-use sc_api::diag::{Diagnostic, Severity};
-use sc_api::knob::{KnobValue, Knobs};
+use sc_api::diag::{API0003, Code, Diagnostic, Severity};
+use sc_api::knob::{KnobValue, KnobValues};
 use sc_kernel::{Env, Job};
-use sc_synth::codes::{SYN0001, SYN0002, SYN0005, SYN0006};
-use sc_synth::{Mismatch, Pass, Refinement, Subject, SynthKnobs, run_pass};
-use sc_word::codes::WRD0105;
+use sc_pass::{
+    Check, CheckKind, IrKind, Mismatch, OutputBy, Pass, PassMeta, SelfCheck, Subject, SubjectCodes,
+    run_pass,
+};
+
+const TST0001: Code = Code::error("TST0001");
+const TST0002: Code = Code::error("TST0002");
+const TST0003: Code = Code::error("TST0003");
+const TST0004: Code = Code::note("TST0004");
+const TST0100: Code = Code::error("TST0100");
 
 #[derive(Clone, Debug, PartialEq)]
 struct Toy {
@@ -23,7 +30,7 @@ impl Subject for Toy {
         if self.valid {
             vec![]
         } else {
-            vec![Diagnostic::new(WRD0105, "toy is invalid")]
+            vec![Diagnostic::new(TST0100, "toy is invalid")]
         }
     }
 
@@ -33,6 +40,28 @@ impl Subject for Toy {
 
     fn work(&self) -> u64 {
         10
+    }
+
+    fn codes() -> SubjectCodes {
+        SubjectCodes {
+            metric_prefix: "toy",
+            bad_input: TST0001,
+            bad_result: TST0002,
+            mismatch: TST0003,
+            unchecked: TST0004,
+        }
+    }
+
+    fn self_check(knobs: &KnobValues) -> Result<SelfCheck, Diagnostic> {
+        let on = match knobs.get("toy.self_check") {
+            Some(KnobValue::Bool(b)) => *b,
+            _ => return Err(Diagnostic::new(API0003, "toy.self_check is missing")),
+        };
+        let patterns = match knobs.get("toy.patterns") {
+            Some(KnobValue::Int(n)) => u32::try_from(*n).unwrap(),
+            _ => return Err(Diagnostic::new(API0003, "toy.patterns is missing")),
+        };
+        Ok(SelfCheck { on, patterns })
     }
 }
 
@@ -55,8 +84,12 @@ impl SetTo {
 }
 
 impl Pass<Toy> for SetTo {
-    fn name(&self) -> &'static str {
-        "toy"
+    fn meta(&self) -> PassMeta {
+        PassMeta::new("toy", "a toy pass", IrKind::Bit).with_check(CheckKind::Output {
+            by: OutputBy::Simulate {
+                patterns: "toy.patterns",
+            },
+        })
     }
 
     fn run(&mut self, subject: &mut Toy, _: &mut Env) -> Result<(), Diagnostic> {
@@ -85,7 +118,7 @@ impl SameValue {
     }
 }
 
-impl Refinement<Toy> for SameValue {
+impl Check<Toy> for SameValue {
     fn check(
         &self,
         before: &Toy,
@@ -111,9 +144,9 @@ impl Refinement<Toy> for SameValue {
 
 fn env() -> Env {
     let mut env = Env::default();
-    for d in SynthKnobs::defs() {
-        env.knobs.insert(d.name, d.default);
-    }
+    env.knobs
+        .insert("toy.self_check".into(), KnobValue::Bool(true));
+    env.knobs.insert("toy.patterns".into(), KnobValue::Int(64));
     env.step = "t".into();
     env.seed = 7;
     env
@@ -162,10 +195,10 @@ fn metrics_are_recorded_before_and_after_in_a_fixed_order() {
     assert_eq!(
         got,
         vec![
-            ("synth.toy.value_before", 4.0),
-            ("synth.toy.value_after", 4.0),
-            ("synth.toy.self_check_patterns", 64.0),
-            ("synth.toy.work", 1300.0),
+            ("toy.toy.value_before", 4.0),
+            ("toy.toy.value_after", 4.0),
+            ("toy.toy.self_check_patterns", 64.0),
+            ("toy.toy.work", 1300.0),
         ]
     );
 }
@@ -173,8 +206,7 @@ fn metrics_are_recorded_before_and_after_in_a_fixed_order() {
 #[test]
 fn the_pattern_count_knob_reaches_the_check_and_the_work() {
     let mut env = env();
-    env.knobs
-        .insert("synth.self_check_patterns".into(), KnobValue::Int(5));
+    env.knobs.insert("toy.patterns".into(), KnobValue::Int(5));
     let check = SameValue::new(1);
     let r = run_pass(&mut env, &mut SetTo::new(4), &mut good(), &check).unwrap();
     assert_eq!(check.seen_patterns.get(), Some(5));
@@ -186,7 +218,7 @@ fn the_pattern_count_knob_reaches_the_check_and_the_work() {
 fn with_the_self_check_off_the_check_is_skipped_and_a_note_says_so() {
     let mut env = env();
     env.knobs
-        .insert("synth.self_check".into(), KnobValue::Bool(false));
+        .insert("toy.self_check".into(), KnobValue::Bool(false));
     let check = SameValue::new(1);
     let mut toy = good();
     // A pass that changes the value passes, because nothing compares it.
@@ -197,7 +229,7 @@ fn with_the_self_check_off_the_check_is_skipped_and_a_note_says_so() {
     assert_eq!(toy.value, 9);
     let (diags, _) = env.events.take_sorted();
     assert_eq!(diags.len(), 1);
-    assert_eq!(diags[0].2.code().as_str(), SYN0005.as_str());
+    assert_eq!(diags[0].2.code().as_str(), TST0004.as_str());
     assert_eq!(diags[0].2.severity(), Severity::Note);
     assert!(diags[0].2.message.contains("toy"));
 }
@@ -207,7 +239,7 @@ fn a_result_that_does_not_refine_fails_and_restores_the_subject() {
     let mut env = env();
     let mut toy = good();
     let err = run_pass(&mut env, &mut SetTo::new(5), &mut toy, &SameValue::new(3)).unwrap_err();
-    assert_eq!(err.code().as_str(), SYN0002.as_str());
+    assert_eq!(err.code().as_str(), TST0003.as_str());
     assert!(err.message.contains("value 0 of toy"), "{}", err.message);
     assert!(err.message.contains("pattern 3"));
     assert_eq!(err.payload["before"], "4");
@@ -215,7 +247,7 @@ fn a_result_that_does_not_refine_fails_and_restores_the_subject() {
     assert_eq!(err.payload["pass"], "toy");
     assert_eq!(toy, good());
     // The first mismatch is the error; the other two are emitted.
-    assert_eq!(codes(&mut env), vec!["SYN0002", "SYN0002"]);
+    assert_eq!(codes(&mut env), vec!["TST0003", "TST0003"]);
 }
 
 #[test]
@@ -240,10 +272,10 @@ fn an_invalid_input_is_refused_before_the_pass_runs() {
     };
     let mut pass = SetTo::new(4);
     let err = run_pass(&mut env, &mut pass, &mut toy, &SameValue::new(1)).unwrap_err();
-    assert_eq!(err.code().as_str(), SYN0006.as_str());
+    assert_eq!(err.code().as_str(), TST0001.as_str());
     assert!(!pass.ran.get());
     assert_eq!(err.payload["errors"], 1);
-    assert_eq!(codes(&mut env), vec!["WRD0105"]);
+    assert_eq!(codes(&mut env), vec!["TST0100"]);
 }
 
 #[test]
@@ -254,12 +286,12 @@ fn an_invalid_result_is_refused_and_the_subject_restored() {
     pass.valid = false;
     let check = SameValue::new(1);
     let err = run_pass(&mut env, &mut pass, &mut toy, &check).unwrap_err();
-    assert_eq!(err.code().as_str(), SYN0001.as_str());
+    assert_eq!(err.code().as_str(), TST0002.as_str());
     assert!(err.message.contains("result of pass toy"));
     assert_eq!(toy, good());
     // The self-check never ran on an invalid result.
     assert_eq!(check.seen_patterns.get(), None);
-    assert_eq!(codes(&mut env), vec!["WRD0105"]);
+    assert_eq!(codes(&mut env), vec!["TST0100"]);
 }
 
 #[test]
@@ -267,7 +299,7 @@ fn an_error_of_the_pass_is_returned_and_the_subject_restored() {
     let mut env = env();
     let mut toy = good();
     let mut pass = SetTo::new(8);
-    pass.fail = Some(Diagnostic::new(WRD0105, "pass failed"));
+    pass.fail = Some(Diagnostic::new(TST0100, "pass failed"));
     let err = run_pass(&mut env, &mut pass, &mut toy, &SameValue::new(1)).unwrap_err();
     assert_eq!(err.message, "pass failed");
     assert_eq!(toy, good());
@@ -328,4 +360,63 @@ fn two_runs_give_the_same_events() {
     let a = run();
     assert_ne!(a.len(), 0);
     assert_eq!(a, run());
+}
+
+/// A pass with no check: nothing is compared and no note is raised, whatever the knobs say.
+struct Unchecked(SetTo);
+
+impl Pass<Toy> for Unchecked {
+    fn meta(&self) -> PassMeta {
+        PassMeta::new("toy", "a toy pass", IrKind::Bit).with_check(CheckKind::Exempt {
+            reason: "the pass only renames",
+        })
+    }
+
+    fn run(&mut self, subject: &mut Toy, env: &mut Env) -> Result<(), Diagnostic> {
+        self.0.run(subject, env)
+    }
+}
+
+#[test]
+fn an_exempt_pass_is_not_compared_and_raises_no_note() {
+    for on in [true, false] {
+        let mut env = env();
+        env.knobs
+            .insert("toy.self_check".into(), KnobValue::Bool(on));
+        let check = SameValue::new(1);
+        let mut toy = good();
+        let r = run_pass(&mut env, &mut Unchecked(SetTo::new(9)), &mut toy, &check).unwrap();
+        assert_eq!(check.seen_patterns.get(), None);
+        assert_eq!(r.patterns, 0);
+        assert_eq!(r.work, 20);
+        assert_eq!(toy.value, 9);
+        assert_eq!(codes(&mut env), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn the_metric_prefix_and_the_codes_come_from_the_subject() {
+    let mut bad_env = env();
+    let mut toy = Toy {
+        value: 4,
+        valid: false,
+    };
+    let err = run_pass(
+        &mut bad_env,
+        &mut SetTo::new(4),
+        &mut toy,
+        &SameValue::new(1),
+    )
+    .unwrap_err();
+    assert_eq!(err.code().as_str(), "TST0001");
+    let mut ok_env = env();
+    run_pass(
+        &mut ok_env,
+        &mut SetTo::new(4),
+        &mut good(),
+        &SameValue::new(1),
+    )
+    .unwrap();
+    let (_, metrics) = ok_env.events.take_sorted();
+    assert!(metrics.iter().all(|m| m.name.starts_with("toy.toy.")));
 }
