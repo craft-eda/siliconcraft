@@ -99,6 +99,13 @@ pub const DB0042: Code = Code::error("DB0042");
 /// Code `DB0043`: an instance name is empty or has an empty level.
 pub const DB0043: Code = Code::error("DB0043");
 
+/// Code `DB0044`: a mark cannot be used: it is closed, of another database or from before a
+/// step boundary.
+pub const DB0044: Code = Code::error("DB0044");
+
+/// Code `DB0045`: the journal does not hold what a mark was opened on.
+pub const DB0045: Code = Code::error("DB0045");
+
 /// Code `DB0201`: cell defined in two libraries.
 pub const DB0201: Code = Code::error("DB0201");
 /// Code `DB0202`: libraries differ in database units.
@@ -184,6 +191,14 @@ pub enum DbError {
     /// The redo history is empty.
     #[error("nothing to redo")]
     NothingToRedo,
+    /// A mark is closed, belongs to another database or predates a step boundary, a command
+    /// recovery, a compaction or a checkpoint load.
+    #[error("the mark is not open on this database")]
+    StaleMark,
+    /// The journal no longer holds the groups a mark was opened on (a group was taken back
+    /// below the mark, or the group after it is not the one it was opened before).
+    #[error("the journal does not hold the groups of the mark")]
+    MarkMismatch,
     /// A generation tag does not match the current one.
     #[error("stale ID: generation {got}, expected {expected}")]
     StaleId {
@@ -510,6 +525,8 @@ impl DbError {
             DbError::LengthMismatch { .. } => DB0003,
             DbError::NothingToUndo => DB0004,
             DbError::NothingToRedo => DB0005,
+            DbError::StaleMark => DB0044,
+            DbError::MarkMismatch => DB0045,
             DbError::StaleId { .. } => DB0006,
             DbError::WrongModule { .. } => DB0007,
             DbError::BitRange => DB0008,
@@ -824,6 +841,16 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "Flatten reached an instance whose name is empty, or, in a design that was flattened before, whose name has an empty level (`a//b`, `a/`, `/a`), so the name is not a path of instance names. The message names the instance and its module. The call had no effect. Rename the instance in the netlist. Severity: error.",
     },
     CodeInfo {
+        code: DB0044,
+        summary: "mark is not open on this database",
+        explanation: "`Db::back_to` or `Db::release_mark` was given a mark that is closed already, was opened on another database, or was opened before a step boundary, a command recovery, a compaction or a checkpoint load, which end every open mark. The call had no effect. Open a new mark. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0045,
+        summary: "journal does not hold the groups of the mark",
+        explanation: "`Db::back_to` was given an open mark whose groups the journal no longer holds: more groups were taken back than were committed since the mark, or the group after the mark is not the one that was committed after it. The call had no effect. This is a bug of the caller. Severity: error.",
+    },
+    CodeInfo {
         code: DB0042,
         summary: "through points and through edges differ in number",
         explanation: "A timing exception given to the database has a different number of `-through` lists and `-through` edges (`through` and `through_rf`). Each list needs one edge selection, so a list would be left without an edge or an edge without a list. The message gives the two numbers. The call had no effect. Give one edge for each list. Severity: error.",
@@ -1058,6 +1085,8 @@ mod tests {
             },
             DbError::NothingToUndo,
             DbError::NothingToRedo,
+            DbError::StaleMark,
+            DbError::MarkMismatch,
             DbError::StaleId {
                 expected: 1,
                 got: 0,

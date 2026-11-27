@@ -16,6 +16,7 @@ Depends on `sc-api` and `sc-kernel`. Test: `nix develop -c cargo nextest run -p 
 ## Invariants
 
 - The input of a pass is the clone the runner keeps, never the journal of the database.
+- What a pass hands to the check of its own result is its `Pass::Evidence`: `run` returns it, `Check::Evidence` is the same type, and the runner passes the value of that run to the check. A pass keeps no record shared with its check, so a check never reads the record of an earlier run; a run that fails has no evidence and its check does not run.
 - The whole result is verified unless no unit changed (`Subject::touched`), and the work charge is the whole subject, before and after, and again for each pattern of the check.
 - On any error the subject is as it was before the call.
 - The metrics of a pass are `<prefix>.<pass>.*`, with the prefix of the subject; the order of the metrics is fixed.

@@ -54,7 +54,7 @@ mod model;
 mod sim;
 
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, Lit, NodeId};
@@ -425,8 +425,8 @@ fn pairs_of(sets: &[(BModuleId, ModuleSet)]) -> Vec<(Lit, Lit)> {
         .collect()
 }
 
-/// The proved sets that the pass hands to its refinement.
-pub type Record = Arc<Mutex<Vec<(BModuleId, ModuleSet)>>>;
+/// The proved sets that the pass hands to its refinement: the evidence of one run.
+pub type Record = Vec<(BModuleId, ModuleSet)>;
 
 /// A relation of the last run, by name.
 #[derive(Clone, Debug)]
@@ -453,7 +453,6 @@ pub struct RegisterCorrespondence {
     opts: CheckOpts,
     gold: Arc<GoldBase>,
     flat: bool,
-    record: Record,
     /// The relations of the last run by name, sorted by module and register.
     rows: Vec<Row>,
     /// What the last run did, by module in ID order, modules with a flop only.
@@ -470,22 +469,15 @@ impl RegisterCorrespondence {
         gold: Arc<GoldBase>,
         flat: bool,
     ) -> (RegisterCorrespondence, SeqRefinement) {
-        let record: Record = Arc::new(Mutex::new(Vec::new()));
         (
             RegisterCorrespondence {
                 opts,
                 gold: gold.clone(),
                 flat,
-                record: record.clone(),
                 rows: Vec::new(),
                 modules: Vec::new(),
             },
-            SeqRefinement {
-                record,
-                opts,
-                gold,
-                flat,
-            },
+            SeqRefinement { opts, gold, flat },
         )
     }
 
@@ -621,16 +613,15 @@ impl RegisterCorrespondence {
 }
 
 impl Pass<BitSubject> for RegisterCorrespondence {
+    type Evidence = Record;
+
     fn meta(&self) -> PassMeta {
         Self::META
     }
 
-    fn run(&mut self, subject: &mut BitSubject, env: &mut Env) -> Result<(), Diagnostic> {
+    fn run(&mut self, subject: &mut BitSubject, env: &mut Env) -> Result<Record, Diagnostic> {
         self.modules.clear();
         self.rows.clear();
-        if let Ok(mut r) = self.record.lock() {
-            r.clear();
-        }
         let ir = &subject.ir;
         let kept: BTreeSet<u32> = subject.kept.iter().map(|m| m.raw()).collect();
         let mods: Vec<BModuleId> = ir
@@ -689,10 +680,7 @@ impl Pass<BitSubject> for RegisterCorrespondence {
         if !pairs.is_empty() {
             subject.ir.replace_uses_many(&pairs)?;
         }
-        if let Ok(mut r) = self.record.lock() {
-            *r = sets;
-        }
-        Ok(())
+        Ok(sets)
     }
 }
 
@@ -700,7 +688,6 @@ impl Pass<BitSubject> for RegisterCorrespondence {
 /// the result is the input with the proved registers replaced.
 #[derive(Debug)]
 pub struct SeqRefinement {
-    record: Record,
     opts: CheckOpts,
     gold: Arc<GoldBase>,
     flat: bool,
@@ -726,15 +713,17 @@ fn table(model: &Model, set: &ModuleSet) -> Result<Vec<Rel>, NodeId> {
 }
 
 impl Check<BitSubject> for SeqRefinement {
+    type Evidence = Record;
+
     fn check(
         &self,
         before: &BitSubject,
         after: &BitSubject,
+        sets: &Record,
         env: &Env,
         _patterns: u32,
     ) -> Result<Vec<Mismatch>, Diagnostic> {
         let fail = |what: String| Err(Diagnostic::new(SYN1103, what));
-        let sets = self.record.lock().map(|r| r.clone()).unwrap_or_default();
         if sets.is_empty() {
             return if before.ir.content_eq(&after.ir) {
                 Ok(Vec::new())
@@ -743,7 +732,7 @@ impl Check<BitSubject> for SeqRefinement {
             };
         }
         let job = &env.job;
-        let verdicts = try_map(&sets, |_, (m, set)| {
+        let verdicts = try_map(sets, |_, (m, set)| {
             let Some(model) = Model::new(&before.ir, *m) else {
                 return Ok(Err("the module has no model".to_owned()));
             };
@@ -775,7 +764,7 @@ impl Check<BitSubject> for SeqRefinement {
             return fail(format!("the final set is not proved again: {why}"));
         }
         let mut expect = before.ir.clone();
-        expect.replace_uses_many(&pairs_of(&sets))?;
+        expect.replace_uses_many(&pairs_of(sets))?;
         if !expect.content_eq(&after.ir) {
             return fail(
                 "the result is not the input with the proved registers replaced".to_owned(),

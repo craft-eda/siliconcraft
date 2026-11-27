@@ -112,6 +112,8 @@ fn design() -> Design {
 struct Edit<F>(F);
 
 impl<F: FnMut(&mut WordIr)> Pass<WordSubject> for Edit<F> {
+    type Evidence = ();
+
     fn meta(&self) -> PassMeta {
         PassMeta::new("edit", "a test pass", IrKind::Word).with_check(CheckKind::Output {
             by: OutputBy::Simulate {
@@ -382,7 +384,9 @@ fn a_module_that_cannot_be_evaluated_is_syn0004() {
     let mut cyc = d.s.clone();
     let and = find(&cyc.ir, m, OpKind::And);
     cyc.ir.set_arg(and, 0, val(&cyc.ir, and)).unwrap();
-    let err = WordRefinement.check(&cyc, &d.s, &env(), 4).unwrap_err();
+    let err = WordRefinement
+        .check(&cyc, &d.s, &(), &env(), 4)
+        .unwrap_err();
     assert_eq!(err.code().as_str(), SYN0004.as_str());
     assert!(
         err.message.contains("top before the pass"),
@@ -391,7 +395,9 @@ fn a_module_that_cannot_be_evaluated_is_syn0004() {
     );
     assert_eq!(err.payload["code"], "WRD0104");
     // And the other way round.
-    let err = WordRefinement.check(&d.s, &cyc, &env(), 4).unwrap_err();
+    let err = WordRefinement
+        .check(&d.s, &cyc, &(), &env(), 4)
+        .unwrap_err();
     assert_eq!(err.payload["side"], "after");
     d.s = cyc;
 }

@@ -521,6 +521,8 @@ impl NarrowDivisions {
 }
 
 impl Pass<WordSubject> for NarrowDivisions {
+    type Evidence = ();
+
     fn meta(&self) -> PassMeta {
         Self::META
     }

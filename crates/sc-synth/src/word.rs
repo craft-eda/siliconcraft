@@ -293,6 +293,8 @@ fn lookup(vals: &[(ValueId, Val)], v: ValueId) -> Option<&Val> {
 }
 
 impl Check<WordSubject> for WordRefinement {
+    type Evidence = ();
+
     #[allow(
         clippy::too_many_lines,
         reason = "pairing, then values, then the next state of the registers"
@@ -301,6 +303,7 @@ impl Check<WordSubject> for WordRefinement {
         &self,
         before: &WordSubject,
         after: &WordSubject,
+        (): &(),
         env: &Env,
         patterns: u32,
     ) -> Result<Vec<Mismatch>, Diagnostic> {

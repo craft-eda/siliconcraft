@@ -39,12 +39,12 @@ fn share(
             reproof: reproof(1000),
         },
     );
-    let check = ClockGateRefinement::new(pass.record(), reproof(1000));
+    let check = ClockGateRefinement::new(reproof(1000));
     run_pass(&mut env(), &mut pass, &mut s, &check).unwrap();
     assert_eq!(check.undecided(), 0);
     let verified = s.verify();
     assert!(verified.is_empty(), "{verified:#?}");
-    let relations = pass.record().lock().unwrap().relations.clone();
+    let relations = pass.record().relations.clone();
     Done { s, pass, relations }
 }
 

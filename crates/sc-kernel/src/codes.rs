@@ -18,6 +18,12 @@ pub const POOL: Code = Code::error("KRN0005");
 pub(crate) const INVALID: Code = Code::error("KRN0006");
 /// A size limit is exceeded.
 pub(crate) const LIMIT: Code = Code::error("KRN0007");
+/// A value of the analysis store is out or half synced and was asked for again.
+pub(crate) const ANALYSIS_BUSY: Code = Code::error("KRN0009");
+/// An analysis returned from its sync behind the epoch of the database.
+pub(crate) const ANALYSIS_BEHIND: Code = Code::error("KRN0010");
+/// The analysis store holds a value of another type than the one its slot names.
+pub(crate) const ANALYSIS_TYPE: Code = Code::error("KRN0011");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -78,6 +84,21 @@ pub const CODES: &[CodeInfo] = &[
                       message names the limit. Split the input or reduce its size. \
                       Severity: error.",
     },
+    CodeInfo {
+        code: ANALYSIS_BUSY,
+        summary: "analysis asked for while it is leased or half synced",
+        explanation: "The analysis store keeps one value per analysis type. A lease takes the value out for one holder and gives it back at a serial point; until then, and after a sync that failed, the value is not there to read or to lease again. A command asked for the analysis in that state, which is a bug of the command: a lease must be given back before the next request. A debug build stops at the call instead. The message names the analysis. Severity: error.",
+    },
+    CodeInfo {
+        code: ANALYSIS_BEHIND,
+        summary: "analysis is behind the database after its sync",
+        explanation: "An analysis reported that it is synced to the database, and its own epoch is not the epoch of the database. The store never serves such a value. The message names the analysis and the two epochs. This is a bug of the analysis. Severity: error.",
+    },
+    CodeInfo {
+        code: ANALYSIS_TYPE,
+        summary: "analysis store holds a value of another type",
+        explanation: "The slot that the analysis store keeps for an analysis type holds a value or a key of another type. The store never falls back to another value. The message names the analysis. This is a bug of the store. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -93,6 +114,6 @@ mod tests {
             assert!(seen.insert(c.code.as_str().to_owned()), "duplicate");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
-        assert_eq!(CODES.len(), 8);
+        assert_eq!(CODES.len(), 11);
     }
 }

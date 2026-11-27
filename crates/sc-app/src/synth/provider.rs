@@ -459,6 +459,52 @@ pub struct NetlistTiming {
     table_rebuilds: u64,
 }
 
+/// What a provider of the analysis manager covers: the model of the step or the provider of
+/// synthesis. The knobs of the key are every knob value of the step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProviderScope {
+    /// The provider of the step model of `opt.remap_timing` ([`NetlistTiming::for_model_in`]),
+    /// bound to the database so a sync patches it.
+    StepModel,
+    /// The provider of `synth.map` with a scope (`scoped::provider`): the delay mode and the
+    /// wire model of `synth.provider.*`, with a trial placement when the wire model is placed.
+    Synth,
+}
+
+impl sc_kernel::Rollback for NetlistTiming {}
+
+impl sc_kernel::Analysis for NetlistTiming {
+    const NAME: &'static str = "netlist_timing";
+    type Scope = ProviderScope;
+    type Knobs = sc_api::knob::KnobValues;
+
+    fn build(
+        db: &Db,
+        env: &mut Env,
+        scope: &ProviderScope,
+        _: &sc_api::knob::KnobValues,
+    ) -> Result<NetlistTiming, Diagnostic> {
+        match scope {
+            ProviderScope::StepModel => NetlistTiming::for_model_in(db, env),
+            ProviderScope::Synth => super::scoped::provider(env, &db.snapshot()),
+        }
+    }
+
+    fn epoch(&self) -> Epoch {
+        self.epoch
+    }
+
+    fn sync(&mut self, db: &Db, env: &mut Env) -> Result<sc_kernel::Refresh, Diagnostic> {
+        // A provider with a trial placement refreshes (the overlay grows at the centroids of
+        // the fan-in), which is no fresh build: it is made again.
+        if self.trial.is_some() || db.changes_since(self.epoch).is_none() {
+            return Ok(sc_kernel::Refresh::Rebuild);
+        }
+        NetlistTiming::sync(self, db, &env.job)?;
+        Ok(sc_kernel::Refresh::Synced)
+    }
+}
+
 /// The figures of the timer at its latest sync: the worst (over the scenarios) and total
 /// negative (summed over them) setup slack, in fixed point (what two states compare by) and in ps.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

@@ -337,11 +337,7 @@ fn netlist_counts(d: &sc_db::Design, fixed: &BTreeSet<String>) -> Mapping {
     out
 }
 
-/// `synth.map` with `map.scope = critical | noncritical`.
-#[allow(
-    clippy::too_many_lines,
-    reason = "plan, check, store and report in order"
-)]
+/// `synth.map` with `map.scope = critical | noncritical`, on the analyses of the session.
 fn run_scoped(
     ctx: &mut Ctx,
     snap: &sc_db::Snapshot,
@@ -351,10 +347,45 @@ fn run_scoped(
     opts: &MapOpts,
     checks: Option<&CheckOpts>,
 ) -> Result<Mapping, Diagnostic> {
+    let mut an = sc_kernel::take(&mut ctx.env);
+    let r = scoped_with(ctx, &mut an, snap, bit, lib, map, opts, checks);
+    sc_kernel::put_back(&mut ctx.env, an, r)
+}
+
+/// [`run_scoped`] with the analyses taken out of the environment.
+#[allow(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    reason = "plan, check, store and report in order"
+)]
+fn scoped_with(
+    ctx: &mut Ctx,
+    an: &mut sc_kernel::Analyses,
+    snap: &sc_db::Snapshot,
+    bit: &BitIr,
+    lib: &MatchLib,
+    map: &MapKnobs,
+    opts: &MapOpts,
+    checks: Option<&CheckOpts>,
+) -> Result<Mapping, Diagnostic> {
+    let (mut prov, mut st) = match scoped::prepare(ctx, an, snap, bit) {
+        Ok(x) => x,
+        Err(d) => return Err(fail(ctx, vec![d], "mapping the scope")),
+    };
     let mut t = ctx.db.begin();
     // The regions are checked one by one before the commit (`SYN0429`), not the whole netlist.
     let fixed = sc_synth::rewrite::fixed_names(bit);
-    let planned = match scoped::plan(&mut ctx.env, snap, &mut t, bit, lib, map, opts, checks) {
+    let planned = match scoped::plan(
+        &mut ctx.env,
+        snap,
+        &mut t,
+        &mut prov,
+        &mut st,
+        lib,
+        map,
+        opts,
+        checks,
+    ) {
         Ok(p) => p,
         Err(diags) => {
             drop(t);
@@ -404,6 +435,8 @@ fn run_scoped(
             out.netlist = netlist_stats(&ctx.db);
             record(ctx, &out);
             record_scope(ctx, &rep, rep.worst_slack_before_ps);
+            an.give_back(&ctx.db, st);
+            an.give_back(&ctx.db, prov);
             return Ok(out);
         }
         sc_synth::rewrite::Planned::Spliced(rep) => rep,
@@ -422,13 +455,28 @@ fn run_scoped(
     t.remove_extension(&LIT_NETS);
     let _ = t.commit("synth.map");
     let after = ctx.db.snapshot();
+    st.at(after.epoch);
     // The netlist is committed: a timer that fails now only leaves the slack out.
-    let worst_after = scoped::provider(&mut ctx.env, &after)
-        .and_then(|mut prov| {
-            scoped::worst_gate_slack(&mut prov, &after.design, &fixed, &ctx.env.job)
-        })
-        .ok()
-        .flatten();
+    // The provider of the plan is behind the netlist now: the manager makes it again (and never
+    // holds two), and the value goes when the slack is read.
+    an.give_back(&ctx.db, prov);
+    an.give_back(&ctx.db, st);
+    let knobs = ctx.env.knobs.clone();
+    let worst_after = match an.lease::<crate::NetlistTiming>(
+        &ctx.db,
+        &mut ctx.env,
+        crate::ProviderScope::Synth,
+        knobs,
+    ) {
+        Ok(mut p) => {
+            let w = scoped::worst_gate_slack(&mut p, &after.design, &fixed, &ctx.env.job)
+                .ok()
+                .flatten();
+            an.discard(p);
+            w
+        }
+        Err(_) => None,
+    };
     out.relaxed = Some(report.relaxed);
     out.scope = Some(ScopeOut {
         regions: report.regions,

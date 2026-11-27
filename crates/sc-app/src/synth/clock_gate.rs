@@ -329,7 +329,7 @@ pipeline = "bit(clock_gate{min_width=2})"
                 reproof,
             },
         );
-        let refinement = ClockGateRefinement::new(pass.record(), reproof);
+        let refinement = ClockGateRefinement::new(reproof);
         run_pass(&mut ctx.env, &mut pass, &mut subject, &refinement)?;
         let report = &pass.report;
         let out = ClockGating {

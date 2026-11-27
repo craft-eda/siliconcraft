@@ -1021,6 +1021,8 @@ impl ShareComparators {
 }
 
 impl Pass<WordSubject> for ShareComparators {
+    type Evidence = ();
+
     fn meta(&self) -> PassMeta {
         Self::META
     }

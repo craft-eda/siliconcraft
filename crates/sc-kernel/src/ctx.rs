@@ -13,6 +13,7 @@ use sc_api::pipeline::PipelinePlan;
 use sc_db::Db;
 
 use crate::TaskKey;
+use crate::analysis::Analyses;
 use crate::backend::{Backend, select_backend};
 use crate::job::Job;
 use crate::rng::Rng;
@@ -110,6 +111,9 @@ pub struct Env {
     /// The hierarchy state of a served view: an `Arc<sc_app::hier::ViewHier>` (the index of the
     /// recorded hierarchy, built once, and the colours and selection). A session leaves it `None`.
     pub hier: Option<Arc<dyn Any + Send + Sync>>,
+    /// The derived views of the database that the step keeps (typed: [`crate::analysis`]). They
+    /// live for the step: the environment of the next step starts with none.
+    pub analyses: Analyses,
     /// The step's folder for worker job directories. It exists while the step runs.
     pub scratch: Option<PathBuf>,
 }

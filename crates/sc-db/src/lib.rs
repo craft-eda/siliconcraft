@@ -50,7 +50,9 @@ pub use constraints::Constraints;
 pub use corners::{Corner, match_cells};
 pub use csr::Csr;
 pub use db::HistoryState;
-pub use db::{CHANGE_LOG_LEN, Change, Db, DbSourceIdentity, HighWater, Snapshot, SnapshotSource};
+pub use db::{
+    CHANGE_LOG_LEN, Change, Db, DbSourceIdentity, HighWater, Mark, Snapshot, SnapshotSource,
+};
 pub use design::{Design, SegsByLayer, port_bit_names};
 pub use error::{CODES, DbError, ShapeRule};
 pub use ext::{Absorbed, CommitCx, ExtReader, Extension, ExtensionDef, SectionRegistry};

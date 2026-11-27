@@ -265,6 +265,8 @@ fn a_second_run_changes_nothing_and_the_result_is_the_same_each_time() {
 struct KillAndEdit;
 
 impl Pass<BitSubject> for KillAndEdit {
+    type Evidence = ();
+
     fn meta(&self) -> PassMeta {
         PassMeta::new("kill_and_edit", "a test pass", IrKind::Bit).with_check(CheckKind::Output {
             by: OutputBy::Simulate {
@@ -313,6 +315,8 @@ fn a_pass_that_changes_more_than_liveness_is_syn0606() {
 struct RepointAndKill(sc_bit::NodeId);
 
 impl Pass<BitSubject> for RepointAndKill {
+    type Evidence = ();
+
     fn meta(&self) -> PassMeta {
         PassMeta::new("repoint_and_kill", "a test pass", IrKind::Bit).with_check(
             CheckKind::Output {
@@ -384,6 +388,8 @@ fn a_live_flop_keeps_what_its_control_pins_read() {
 struct AddNode;
 
 impl Pass<BitSubject> for AddNode {
+    type Evidence = ();
+
     fn meta(&self) -> PassMeta {
         PassMeta::new("add_node", "a test pass", IrKind::Bit).with_check(CheckKind::Output {
             by: OutputBy::Simulate {
@@ -413,6 +419,8 @@ fn a_pass_that_adds_a_node_is_syn0604() {
 struct Revive(BitIr);
 
 impl Pass<BitSubject> for Revive {
+    type Evidence = ();
+
     fn meta(&self) -> PassMeta {
         PassMeta::new("revive", "a test pass", IrKind::Bit).with_check(CheckKind::Output {
             by: OutputBy::Simulate {
