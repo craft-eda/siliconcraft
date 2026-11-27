@@ -87,6 +87,24 @@ impl Subject for WordSubject {
         ops.max(1)
     }
 
+    /// The chunks of the Word IR that differ ([`WordIr::changed_units`]); not known when the
+    /// region table or the one-hot budget of the verifier differs.
+    fn touched(&self, since: &Self) -> Option<Vec<u32>> {
+        if self.onehot_conflicts != since.onehot_conflicts
+            || self.ir.role() != since.ir.role()
+            || self.regions.changed_since(&since.regions)
+        {
+            return None;
+        }
+        let units = self.ir.changed_units(&since.ir);
+        // The full diff of the plan: no unit means the same rows.
+        debug_assert!(
+            !units.is_empty() || self.ir.content_eq(&since.ir),
+            "a column is missing from changed_units"
+        );
+        Some(units)
+    }
+
     fn codes() -> SubjectCodes {
         crate::passes::runner_codes()
     }
@@ -410,5 +428,45 @@ impl Check<WordSubject> for WordRefinement {
             }
         }
         Ok(found)
+    }
+}
+
+#[cfg(test)]
+mod touched_tests {
+    use sc_core::id::NameId;
+    use sc_pass::Subject;
+
+    use super::*;
+
+    fn subject() -> WordSubject {
+        WordSubject {
+            ir: WordIr::new(),
+            regions: sc_db::DpRegionTable::default(),
+            onehot_conflicts: 0,
+        }
+    }
+
+    #[test]
+    fn a_clone_touched_nothing_and_an_edit_names_its_units() {
+        let mut s = subject();
+        let since = s.clone();
+        assert_eq!(s.touched(&since), Some(vec![]));
+        s.ir.add_module("top").unwrap();
+        let units = s.touched(&since).unwrap();
+        assert!(units.len() > 1, "{units:?}");
+    }
+
+    #[test]
+    fn what_the_verifier_reads_besides_the_ir_makes_the_units_unknown() {
+        let since = subject();
+        let mut s = since.clone();
+        s.onehot_conflicts = 5;
+        assert_eq!(s.touched(&since), None, "one-hot budget");
+        let mut s = since.clone();
+        s.regions.name.push(NameId::new(0));
+        assert_eq!(s.touched(&since), None, "regions");
+        let mut s = since.clone();
+        s.ir = s.ir.golden();
+        assert_eq!(s.touched(&since), None, "role");
     }
 }

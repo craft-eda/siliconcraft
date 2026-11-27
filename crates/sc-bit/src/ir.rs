@@ -25,7 +25,9 @@ use crate::lit::Lit;
 use crate::wires::{Wire, WireMember, WireTable, member_row};
 
 mod graft;
+mod units;
 mod uses;
+pub use units::{ARITH_UNIT, COLUMNS, column_name};
 #[cfg(test)]
 pub(crate) use uses::entries_read;
 pub use uses::{Hits, UseIndex};
@@ -174,6 +176,9 @@ pub(crate) struct TriTable {
     pub module: Column<u32>,
 }
 
+/// The boundary literals of the arithmetic regions by (module, region).
+pub(crate) type ArithMap = BTreeMap<(u32, u32), Vec<(Role, Lit)>>;
+
 /// The rows of one module in each table, live and dead, in ID order. Not stored: the loader
 /// derives them and the builders append to them, so a per-module query visits the rows of
 /// its module only. Rows are never removed or moved to another module (a kill only clears
@@ -316,19 +321,19 @@ pub struct BitIr {
     pub(crate) wires: WireTable,
     pub(crate) strings: Column<Arc<str>>,
     pub(crate) scope_rows: ScopeTable,
-    interner: BTreeMap<Arc<str>, u32>,
+    interner: Arc<BTreeMap<Arc<str>, u32>>,
     /// Per module: the number of input ports, of output ports (tri-state ports excluded), of
     /// tri-state ports, and of live instances of the module.
-    mod_ports: Vec<[u32; 4]>,
+    mod_ports: Arc<Vec<[u32; 4]>>,
     /// Per module: its rows of every table ([`ModRows`]).
-    rows: Vec<ModRows>,
+    rows: Arc<Vec<Arc<ModRows>>>,
     /// Per (module, name, is input): the last bit of that name, by the builder's rule that
     /// bits ascend.
-    port_bits: BTreeMap<(u32, u32, bool), u32>,
+    port_bits: Arc<BTreeMap<(u32, u32, bool), u32>>,
     /// The boundary literals of the arithmetic regions by (module, region), sorted by role.
     /// A role literal is a signal whose node is live; the node keeps its function when a pass
     /// moves its readers.
-    pub(crate) arith: BTreeMap<(u32, u32), Vec<(Role, Lit)>>,
+    pub(crate) arith: Arc<ArithMap>,
     /// Lowers the node limit, so a test can reach it.
     #[cfg(test)]
     max_nodes: u32,
@@ -464,11 +469,11 @@ impl BitIr {
             wires,
             strings,
             scope_rows: ScopeTable::default(),
-            interner,
-            mod_ports,
-            rows,
-            port_bits,
-            arith: BTreeMap::new(),
+            interner: Arc::new(interner),
+            mod_ports: Arc::new(mod_ports),
+            rows: Arc::new(rows.into_iter().map(Arc::new).collect()),
+            port_bits: Arc::new(port_bits),
+            arith: Arc::new(BTreeMap::new()),
             #[cfg(test)]
             max_nodes: MAX_NODES,
         }
@@ -479,6 +484,23 @@ impl BitIr {
         self.max_nodes = n;
     }
 
+    /// The row lists of module `m`, copied for this value first when a clone shares them.
+    fn rows_mut(&mut self, m: usize) -> Option<&mut ModRows> {
+        if m >= self.rows.len() {
+            return None;
+        }
+        Some(Arc::make_mut(&mut Arc::make_mut(&mut self.rows)[m]))
+    }
+
+    /// The port and instance counters of module `m`, copied for this value first when a clone
+    /// shares them.
+    fn ports_mut(&mut self, m: usize) -> Option<&mut [u32; 4]> {
+        if m >= self.mod_ports.len() {
+            return None;
+        }
+        Arc::make_mut(&mut self.mod_ports).get_mut(m)
+    }
+
     fn intern(&mut self, s: &str) -> u32 {
         if let Some(&id) = self.interner.get(s) {
             return id;
@@ -486,7 +508,7 @@ impl BitIr {
         let id = self.strings.len();
         let a: Arc<str> = Arc::from(s);
         self.strings.push(Arc::clone(&a));
-        self.interner.insert(a, id);
+        Arc::make_mut(&mut self.interner).insert(a, id);
         id
     }
 
@@ -593,7 +615,7 @@ impl BitIr {
         self.nodes.module.push(module);
         self.nodes.dp_region.push(dp);
         self.nodes.origin.push(0);
-        if let Some(r) = self.rows.get_mut(module as usize) {
+        if let Some(r) = self.rows_mut(module as usize) {
             r.nodes.push(id);
         }
         NodeId::new(id)
@@ -614,7 +636,7 @@ impl BitIr {
         self.ports.vector.push(0);
         self.ports.module.push(m.raw());
         self.ports.name.push(name);
-        if let Some(r) = self.rows.get_mut(m.index()) {
+        if let Some(r) = self.rows_mut(m.index()) {
             r.ports.push(id);
         }
         let col = match dir {
@@ -624,10 +646,9 @@ impl BitIr {
             BitPortDir::Inout => None,
         };
         if let Some(col) = col {
-            self.mod_ports[m.index()][col] += 1;
+            Arc::make_mut(&mut self.mod_ports)[m.index()][col] += 1;
         }
-        self.port_bits
-            .insert((m.raw(), name, dir == BitPortDir::In), bit);
+        Arc::make_mut(&mut self.port_bits).insert((m.raw(), name, dir == BitPortDir::In), bit);
         BPortId::new(id)
     }
 
@@ -639,8 +660,8 @@ impl BitIr {
         let id = self.modules.alive.push(true);
         self.modules.name.push(name);
         self.modules.scopes.push(1);
-        self.mod_ports.push([0; 4]);
-        self.rows.push(ModRows::default());
+        Arc::make_mut(&mut self.mod_ports).push([0; 4]);
+        Arc::make_mut(&mut self.rows).push(Arc::default());
         BModuleId::new(id)
     }
 
@@ -1147,7 +1168,7 @@ impl BitIr {
         self.cells.kind.push(kind);
         self.cells.libcell.push(cell.raw());
         self.cells.module.push(m.raw());
-        if let Some(r) = self.rows.get_mut(m.index()) {
+        if let Some(r) = self.rows_mut(m.index()) {
             r.cells.push(id);
         }
         self.cells.n_out.push(n_out);
@@ -1278,7 +1299,7 @@ impl BitIr {
         self.wires.name.push(name);
         self.wires.members.push([start, count]);
         let owners = self.wire_owner_keys(row);
-        if let Some(r) = self.rows.get_mut(m.index()) {
+        if let Some(r) = self.rows_mut(m.index()) {
             r.wires.push(row);
             for k in owners {
                 r.wire_owners.entry(k).or_insert(row);
@@ -1301,7 +1322,7 @@ impl BitIr {
         self.tris.data.push(data.raw());
         self.tris.en.push(en.raw());
         self.tris.module.push(m.raw());
-        if let Some(r) = self.rows.get_mut(m.index()) {
+        if let Some(r) = self.rows_mut(m.index()) {
             r.tris.push(id);
         }
         self.push_port(m, name, bit, BitPortDir::TriOut, id);
@@ -1407,13 +1428,13 @@ impl BitIr {
         let id = self.insts.alive.push(true);
         self.insts.callee.push(callee.raw());
         self.insts.module.push(m.raw());
-        if let Some(r) = self.rows.get_mut(m.index()) {
+        if let Some(r) = self.rows_mut(m.index()) {
             r.insts.push(id);
         }
         self.insts.name.push(name);
         self.insts.pins.push([start, n_in]);
         self.insts.origin.push(0);
-        if let Some(c) = self.mod_ports.get_mut(callee.index()) {
+        if let Some(c) = self.ports_mut(callee.index()) {
             c[3] += 1;
         }
         let outs = (0..n_out)
@@ -1486,7 +1507,7 @@ impl BitIr {
             wires: Vec::new(),
             wire_owners: std::collections::BTreeMap::new(),
         };
-        self.rows.get(m.index()).unwrap_or(&EMPTY)
+        self.rows.get(m.index()).map_or(&EMPTY, |r| &**r)
     }
 
     /// The number of rows of module `m` in all tables, live and dead.
@@ -2036,7 +2057,12 @@ impl BitIr {
             .iter()
             .map(|&(o, n)| (o.node().raw(), (o, n)))
             .collect();
-        for ports in self.arith.values_mut() {
+        let hit =
+            |ports: &Vec<(Role, Lit)>| ports.iter().any(|(_, l)| map.contains_key(&l.node().raw()));
+        if !self.arith.values().any(hit) {
+            return;
+        }
+        for ports in Arc::make_mut(&mut self.arith).values_mut() {
             for (_, l) in ports.iter_mut() {
                 if let Some(&(old, new)) = map.get(&l.node().raw()) {
                     *l = Lit::from_raw(new.raw() ^ ((l.raw() ^ old.raw()) & 1));
@@ -2834,7 +2860,7 @@ impl BitIr {
         self.kill_outputs(Owner::Inst(inst.raw()), &inst.to_string(), &outs)?;
         self.insts.alive.set(inst.raw(), false);
         let callee = *self.insts.callee.get(inst.raw()) as usize;
-        if let Some(c) = self.mod_ports.get_mut(callee) {
+        if let Some(c) = self.ports_mut(callee) {
             c[3] = c[3].saturating_sub(1);
         }
         Ok(())
@@ -2848,10 +2874,10 @@ impl BitIr {
             return;
         }
         self.insts.callee.set(inst, callee.raw());
-        if let Some(c) = self.mod_ports.get_mut(old) {
+        if let Some(c) = self.ports_mut(old) {
             c[3] = c[3].saturating_sub(1);
         }
-        if let Some(c) = self.mod_ports.get_mut(callee.index()) {
+        if let Some(c) = self.ports_mut(callee.index()) {
             c[3] += 1;
         }
     }
@@ -2868,7 +2894,7 @@ impl BitIr {
             if *self.insts.alive.get(i) {
                 self.insts.alive.set(i, false);
                 let callee = *self.insts.callee.get(i) as usize;
-                if let Some(c) = self.mod_ports.get_mut(callee) {
+                if let Some(c) = self.ports_mut(callee) {
                     c[3] = c[3].saturating_sub(1);
                 }
             }
@@ -2888,7 +2914,7 @@ impl BitIr {
             .map(|(k, _)| *k)
             .collect();
         for k in keys {
-            self.arith.remove(&k);
+            Arc::make_mut(&mut self.arith).remove(&k);
         }
         self.modules.alive.set(m.raw(), false);
     }
@@ -2908,9 +2934,11 @@ impl BitIr {
     fn retag_rows(&mut self, from: DpRegionId, to: Option<DpRegionId>) -> u32 {
         let mut n = 0;
         // The roles of a dissolved or merged region go with it: the region it was is gone.
-        let had = self.arith.len();
-        self.arith.retain(|(_, r), _| *r != from.raw());
-        n += u32::try_from(had - self.arith.len()).unwrap_or(u32::MAX);
+        if self.arith.keys().any(|(_, r)| *r == from.raw()) {
+            let had = self.arith.len();
+            Arc::make_mut(&mut self.arith).retain(|(_, r), _| *r != from.raw());
+            n += u32::try_from(had - self.arith.len()).unwrap_or(u32::MAX);
+        }
         for i in 0..self.nodes.dp_region.len() {
             if *self.nodes.dp_region.get(i) == Some(from) {
                 self.nodes.dp_region.set(i, to);
@@ -2947,9 +2975,11 @@ impl BitIr {
     pub fn set_arith_ports(&mut self, m: BModuleId, r: DpRegionId, mut ports: Vec<(Role, Lit)>) {
         ports.sort_unstable();
         if ports.is_empty() {
-            self.arith.remove(&(m.raw(), r.raw()));
+            if self.arith.contains_key(&(m.raw(), r.raw())) {
+                Arc::make_mut(&mut self.arith).remove(&(m.raw(), r.raw()));
+            }
         } else {
-            self.arith.insert((m.raw(), r.raw()), ports);
+            Arc::make_mut(&mut self.arith).insert((m.raw(), r.raw()), ports);
         }
     }
 
@@ -3354,7 +3384,7 @@ impl BitIr {
         self.wires.name.push(name);
         self.wires.members.push([start, count]);
         let owners = self.wire_owner_keys(row);
-        let r = &mut self.rows[m.index()];
+        let r = Arc::make_mut(&mut Arc::make_mut(&mut self.rows)[m.index()]);
         r.wires.push(row);
         for k in owners {
             r.wire_owners.entry(k).or_insert(row);

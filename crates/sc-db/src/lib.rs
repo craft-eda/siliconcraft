@@ -14,6 +14,8 @@ pub mod design;
 pub mod dont_touch;
 pub mod dp_region;
 pub use dp_region::{Addend, Addends, ArithKind, ArithRecord, Ext, Role};
+#[cfg(test)]
+mod dirty_insts_tests;
 pub mod error;
 pub mod ext;
 pub mod flatten;
@@ -41,7 +43,7 @@ pub mod txn;
 pub mod uniquify;
 pub mod view;
 
-pub use column::{Column, ColumnError};
+pub use column::{Column, ColumnError, unit, unit_parts};
 pub use command_checkpoint::{CommandCheckpoint, CommandRollbackError, RollbackIdentity};
 pub use compact::Remap;
 pub use constraints::Constraints;

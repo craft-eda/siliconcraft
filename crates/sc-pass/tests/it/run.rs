@@ -42,6 +42,10 @@ impl Subject for Toy {
         10
     }
 
+    fn touched(&self, since: &Self) -> Option<Vec<u32>> {
+        Some(if self == since { vec![] } else { vec![0] })
+    }
+
     fn codes() -> SubjectCodes {
         SubjectCodes {
             metric_prefix: "toy",
@@ -419,4 +423,30 @@ fn the_metric_prefix_and_the_codes_come_from_the_subject() {
     .unwrap();
     let (_, metrics) = ok_env.events.take_sorted();
     assert!(metrics.iter().all(|m| m.name.starts_with("toy.toy.")));
+}
+
+#[test]
+fn the_report_counts_the_units_the_pass_changed() {
+    let mut env = env();
+    let mut toy = good();
+    let r = run_pass(&mut env, &mut SetTo::new(4), &mut toy, &SameValue::new(1)).unwrap();
+    assert_eq!(r.touched, Some(0));
+    // A pass that changes nothing is not verified again: the result is the verified input.
+    let r = run_pass(&mut env, &mut SetTo::new(4), &mut toy, &SameValue::new(1)).unwrap();
+    assert_eq!(r.touched, Some(0));
+    let mut env = self::env();
+    let mut toy = good();
+    let r = run_pass(&mut env, &mut SetTo::new(5), &mut toy, &SameValue::new(0)).unwrap();
+    assert_eq!(r.touched, Some(1));
+}
+
+#[test]
+fn a_changed_result_is_verified_whole() {
+    let mut env = env();
+    let mut toy = good();
+    let mut pass = SetTo::new(4);
+    pass.valid = false;
+    let err = run_pass(&mut env, &mut pass, &mut toy, &SameValue::new(1)).unwrap_err();
+    assert_eq!(err.code().as_str(), "TST0002");
+    assert_eq!(toy, good());
 }

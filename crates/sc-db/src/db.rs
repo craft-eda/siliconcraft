@@ -597,7 +597,7 @@ impl Db {
             return Err(DbError::NothingToUndo);
         };
         let design = self.history[i].before.clone();
-        let dirty = self.history[i].dirty();
+        let dirty = self.history[i].dirty().reversed();
         self.applied = i;
         let epoch = self.publish(design);
         self.log_change(epoch, &dirty);
@@ -644,6 +644,8 @@ impl Db {
         let mut d = Dirty::default();
         // The log is in epoch order.
         let first = self.log.partition_point(|(e, _)| e.0 <= since.0);
+        let mut life = crate::journal::Lifetimes::default();
+        let mut whole: Vec<&'static str> = Vec::new();
         for (_, x) in self.log.range(first..) {
             for &rect in &x.regions {
                 d.add_region(rect);
@@ -657,6 +659,16 @@ impl Db {
             d.ports.extend_from_slice(&x.ports);
             d.dp_regions.extend_from_slice(&x.dp_regions);
             d.extensions.extend_from_slice(&x.extensions);
+            d.ext_units.extend_from_slice(&x.ext_units);
+            d.moved.extend_from_slice(&x.moved);
+            d.footprint.extend_from_slice(&x.footprint);
+            life.apply(x);
+            // An epoch that set an extension and names no unit of it changed all of it.
+            whole.extend(
+                x.extensions
+                    .iter()
+                    .filter(|n| !x.ext_units.iter().any(|(m, _)| m == *n)),
+            );
             d.all_placement |= x.all_placement;
             d.floorplan |= x.floorplan;
             d.constraints |= x.constraints;
@@ -674,6 +686,11 @@ impl Db {
         d.dp_regions.dedup();
         d.extensions.sort_unstable();
         d.extensions.dedup();
+        d.ext_units.retain(|(n, _)| !whole.contains(n));
+        d.ext_units.sort_unstable();
+        d.ext_units.dedup();
+        life.finish(&mut d);
+        d.normalise_insts();
         Some(d)
     }
 
@@ -1076,6 +1093,7 @@ mod tests {
             topology: true,
             names: true,
             insts: vec![inst],
+            moved: vec![inst],
             nets: vec![net],
             regions: vec![sc_core::geom::Rect::new(pt(-30, -10), pt(60, 27))],
             ..Dirty::default()
@@ -1097,6 +1115,7 @@ mod tests {
             floorplan: true,
             insts: vec![inst],
             nets: vec![net],
+            moved: vec![inst],
             regions: vec![sc_core::geom::Rect::new(pt(-100, -200), pt(100, 200))],
             ..Dirty::default()
         };
@@ -1107,6 +1126,31 @@ mod tests {
         assert_eq!(db.redo().unwrap().dirty, expected_first);
         assert_eq!(db.redo().unwrap().dirty, expected_second);
         assert_eq!(db.changes_since(before_undo), Some(expected_union));
+    }
+
+    #[test]
+    fn an_epoch_that_names_no_unit_makes_the_whole_extension_changed_over_a_span() {
+        use crate::journal::invalidation_tests::{DEF, Tracked};
+        let mut db = Db::new();
+        let start = db.snapshot().epoch;
+        let mut t = db.begin();
+        t.set_extension(std::sync::Arc::new(Tracked(1))).unwrap();
+        let _ = t.commit("new");
+        let mid = db.snapshot().epoch;
+        let mut t = db.begin();
+        t.set_extension(std::sync::Arc::new(Tracked(2))).unwrap();
+        let _ = t.commit("units");
+        // One epoch names units: they are listed.
+        let d = db.changes_since(mid).unwrap();
+        assert_eq!(d.ext_units, vec![("test", 1), ("test", 2)]);
+        // A later epoch that removes the value names none: the whole extension changed.
+        let mut t = db.begin();
+        t.remove_extension(&DEF);
+        let _ = t.commit("remove");
+        let d = db.changes_since(mid).unwrap();
+        assert_eq!(d.extensions, vec!["test"]);
+        assert!(d.ext_units.is_empty(), "{:?}", d.ext_units);
+        assert_eq!(db.changes_since(start).unwrap().ext_units, vec![]);
     }
 
     #[test]

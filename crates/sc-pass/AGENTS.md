@@ -15,9 +15,10 @@ Depends on `sc-api` and `sc-kernel`. Test: `nix develop -c cargo nextest run -p 
 ## Invariants
 
 - The input of a pass is the clone the runner keeps, never the journal of the database.
-- The whole subject is verified, and the work charge is the whole subject, before and after, and again for each pattern of the check.
+- The whole result is verified unless no unit changed (`Subject::touched`), and the work charge is the whole subject, before and after, and again for each pattern of the check.
 - On any error the subject is as it was before the call.
 - The metrics of a pass are `<prefix>.<pass>.*`, with the prefix of the subject; the order of the metrics is fixed.
+- `Subject::touched(&since)` gives the units that differ from the input clone, or `None` when unknown (the subject holds more than the IR and one of the other parts differs). A subject must cover everything its verifier reads. With no unit the result is the verified input, so `run_pass` does not run the verifier on it (a debug build runs it and asserts); `PassReport::touched` is the number of units. A subject that returns `Some(vec![])` for a result that differs lets a bad result pass.
 - A pass has no clock: the cost is in work units.
 - A check kind states what the check does; the runner does not change a verdict by kind. An open output of an `Output` check is a note or warning that the check raises itself; a `Claims` check fails on an open or refuted claim.
 

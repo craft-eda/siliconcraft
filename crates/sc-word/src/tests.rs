@@ -2143,3 +2143,42 @@ fn the_array_read_mark_is_set_only_on_a_onehot_mux_and_is_checked() {
         report.diags
     );
 }
+
+#[test]
+fn changed_units_name_the_chunks_an_edit_wrote() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", 8);
+    for i in 0..70_000 {
+        input(&mut ir, m, &format!("i{i}"), 1);
+    }
+    assert_eq!(ir.changed_units(&ir.clone()), Vec::<u32>::new());
+    let named = |ir: &WordIr, since: &WordIr| -> Vec<(&'static str, usize)> {
+        ir.changed_units(since)
+            .into_iter()
+            .map(|u| (crate::units::column_name(u), sc_db::unit_parts(u).1))
+            .collect()
+    };
+    let since = ir.clone();
+    let n = nary(&mut ir, m, OpKind::Not, &[a]).unwrap();
+    // The op is a new row in the last chunk of the op columns; chunk 0 is shared.
+    let units = named(&ir, &since);
+    assert!(units.contains(&("ops_kind", 1)), "{units:?}");
+    // The operand pool is a column of its own, with its own chunks: the new operand is in its
+    // chunk 0. Every column of the op rows has only chunk 1.
+    assert!(units.contains(&("args_value", 0)), "{units:?}");
+    assert!(
+        units
+            .iter()
+            .filter(|(c, _)| c.starts_with("ops_"))
+            .all(|&(_, c)| c == 1),
+        "{units:?}"
+    );
+    let since = ir.clone();
+    ir.kill_op(n).unwrap();
+    assert_eq!(named(&ir, &since), vec![("ops_alive", 1)]);
+    assert_eq!(
+        Extension::changed_units(&ir, &since),
+        Some(ir.changed_units(&since))
+    );
+}

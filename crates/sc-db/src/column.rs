@@ -29,6 +29,27 @@ pub enum ColumnError {
     },
 }
 
+/// The unit number of chunk `chunk` of column `column`: the column in the upper 16 bits and
+/// the chunk in the lower 16. A column of the default chunk size has at most 65 536 chunks.
+///
+/// # Panics
+///
+/// In a debug build, when `chunk` does not fit 16 bits.
+#[must_use]
+pub fn unit(column: u16, chunk: usize) -> u32 {
+    debug_assert!(chunk <= 0xFFFF, "chunk {chunk} does not fit a unit");
+    (u32::from(column) << 16) | u32::try_from(chunk & 0xFFFF).unwrap_or(0xFFFF)
+}
+
+/// The column and the chunk of a unit made by [`unit()`].
+#[must_use]
+pub fn unit_parts(unit: u32) -> (u16, usize) {
+    (
+        u16::try_from(unit >> 16).unwrap_or(u16::MAX),
+        (unit & 0xFFFF) as usize,
+    )
+}
+
 type Chunk<T> = Arc<Vec<T>>;
 type Node<T> = Arc<Vec<Chunk<T>>>;
 
@@ -256,6 +277,51 @@ impl<T: Clone, const CHUNK: usize, const FANOUT: usize> Column<T, CHUNK, FANOUT>
         self.len = len;
     }
 
+    /// The chunks of `self` that are not the same allocation as the chunk of `since`, in
+    /// ascending order: a chunk past the end of either column counts as changed.
+    ///
+    /// A chunk that is the same allocation holds the same rows. The converse does not hold: a
+    /// chunk that was written is a copy only while `since` still shares it, so `since` must be
+    /// a clone taken before the edits (the write of a shared chunk copies it, and the copy is
+    /// what this finds). Writing a row to its old value also counts as a change.
+    #[must_use]
+    pub fn changed_chunks(&self, since: &Self) -> Vec<usize> {
+        let mut out = Vec::new();
+        if Arc::ptr_eq(&self.top, &since.top) {
+            return out;
+        }
+        let n = self.chunk_count().max(since.chunk_count());
+        let mut i = 0;
+        while i < n {
+            let node = i / FANOUT;
+            // Whole directory node shared: skip its chunks at once.
+            if let (Some(a), Some(b)) = (self.top.get(node), since.top.get(node))
+                && Arc::ptr_eq(a, b)
+                && i % FANOUT == 0
+                && (node + 1) * FANOUT <= n.min(self.chunk_count()).min(since.chunk_count())
+            {
+                i += FANOUT;
+                continue;
+            }
+            if !self.shares_chunk_with(since, i) {
+                out.push(i);
+            }
+            i += 1;
+        }
+        out
+    }
+
+    /// Appends the units of the chunks that [`Column::changed_chunks`] finds to `out`: the
+    /// unit of chunk `i` of the column numbered `column` (the owner numbers its columns) is
+    /// `column << 16 | i`, see [`unit()`].
+    pub fn push_changed_units(&self, since: &Self, column: u16, out: &mut Vec<u32>) {
+        out.extend(
+            self.changed_chunks(since)
+                .into_iter()
+                .map(|i| unit(column, i)),
+        );
+    }
+
     /// True when chunk `i` is the same allocation in `self` and `other`.
     ///
     /// Returns false when either column has no chunk `i`.
@@ -303,6 +369,28 @@ mod tests {
         for (i, shared) in [(0, true), (1, false), (2, true), (3, true)] {
             assert_eq!(a.shares_chunk_with(&b, i), shared, "chunk {i}");
         }
+    }
+
+    #[test]
+    fn changed_chunks_names_written_chunks_and_growth() {
+        let mut a: Column<u32, 4, 2> = Column::new();
+        for i in 0..20u32 {
+            a.push(i);
+        }
+        let since = a.clone();
+        assert_eq!(a.changed_chunks(&since), Vec::<usize>::new());
+        a.set(5, 99); // chunk 1
+        a.set(17, 99); // chunk 4, another directory node
+        assert_eq!(a.changed_chunks(&since), vec![1, 4]);
+        a.push(20); // chunk 5 is new
+        a.push(21);
+        a.push(22);
+        a.push(23);
+        a.push(24); // chunk 6 is new
+        assert_eq!(a.changed_chunks(&since), vec![1, 4, 5, 6]);
+        let mut b = since.clone();
+        b.truncate(6);
+        assert_eq!(b.changed_chunks(&since), vec![1, 2, 3, 4]);
     }
 
     #[test]

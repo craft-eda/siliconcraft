@@ -3885,6 +3885,11 @@ mod tests {
                 ports: vec![port],
                 dp_regions: vec![dp, dp2],
                 extensions: vec!["test"],
+                ext_units: vec![],
+                moved: vec![u0],
+                footprint: vec![u0],
+                added: vec![u2],
+                removed: vec![u1],
                 all_placement: true,
                 floorplan: true,
                 constraints: true,
@@ -3895,7 +3900,13 @@ mod tests {
             assert_eq!(db.changes_since(start_epoch), Some(expected.clone()));
             let after = db.snapshot().design;
             assert!(!before.content_eq(&after));
-            assert_eq!(db.undo().unwrap().dirty, expected);
+            // An undo reports what the group created as removed and what it deleted as added.
+            let reversed = crate::Dirty {
+                added: expected.removed.clone(),
+                removed: expected.added.clone(),
+                ..expected.clone()
+            };
+            assert_eq!(db.undo().unwrap().dirty, reversed);
             let undone = db.snapshot().design;
             assert!(before.content_eq(&undone));
             assert!(undone.libs.is_none());
@@ -3904,7 +3915,13 @@ mod tests {
             assert!(undone.region_rects.is_empty());
             assert_eq!(undone.insts.group_of(u0), None);
             assert_eq!(db.redo().unwrap().dirty, expected);
-            assert_eq!(db.changes_since(change.epoch), Some(expected));
+            // The span of the undo and the redo: u2 is deleted and restored (read again as
+            // added), u1 was deleted at both ends and is in neither list.
+            let span = crate::Dirty {
+                removed: vec![],
+                ..expected
+            };
+            assert_eq!(db.changes_since(change.epoch), Some(span));
             let redone = db.snapshot().design;
             assert!(after.content_eq(&redone));
             assert!(redone.libs.is_some());
