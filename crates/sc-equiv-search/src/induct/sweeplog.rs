@@ -236,9 +236,9 @@ impl ScopeTable {
         s
     }
 
-    /// The `region` column: per side the scopes (to depth [`REGION_DEPTH`]) that hold most
+    /// The `region` column: per side the scopes (to depth `REGION_DEPTH`) that hold most
     /// of the register leaves the two cones read, as `gold:<scope>=<n>,..;n=<total>|impl:..`.
-    /// `counts` is per side the `(scope, leaves)` pairs; the top [`REGION_TOP`] by count, ties
+    /// `counts` is per side the `(scope, leaves)` pairs; the top `REGION_TOP` by count, ties
     /// by scope name, are written and `n` is the leaves of the side (`-` for a side without).
     #[must_use]
     pub fn label(&self, counts: [&[(u32, u32)]; 2]) -> String {
