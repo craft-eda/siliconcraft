@@ -964,8 +964,8 @@ pub(crate) fn spearman(x: &[f64], y: &[f64], mask: &[bool]) -> f64 {
 
 /// The error of the band means as a predictor of the violations of a `GCell`: the sum over the
 /// `GCell`s of a mask of the absolute difference between its violations and the mean of its band,
-/// over the sum of the violations (0 is a perfect prediction, 1 is a prediction as bad as
-/// saying nothing about the shape).
+/// over the sum of the violations. 0 is a perfect prediction; the error grows with the spread of
+/// the violations inside a band, and it can pass 1.
 pub(crate) fn band_error(use_w: &[f64], viol: &[f64], mask: &[bool]) -> f64 {
     let (n, v) = by_band(use_w, viol, mask);
     let total: f64 = v.iter().sum();

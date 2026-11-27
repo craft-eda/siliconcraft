@@ -1,60 +1,56 @@
 # The share of the iteration 0 violations of a band that is left after the repair of
 # `route.detailed` (`bench place-eval --route`): one row per band of the use of the 117 um
 # window around the GCell (`route.global` demand over free track length), with the run it
-# comes from. Level 3 of the command writes the rows of its run; a row is replaced by a
-# reviewed change.
-#
-# The first rows are the convergence run of the route fundamental study: ibex.full, the placement
-# of keep-ibexfull-f76e8acf04-run2, iterations 0 to 5 of the router of the time (365,050 violations
-# at iteration 0, 92,414 after iteration 5). The study gave six bands; the row "lt0.6" is the
-# two lower ones taken together by their violation counts (0.0 and 0.3 percent kept of 56,464).
+# comes from (design, commit of the tool, iterations, kit and GCell side). A kept share above 1
+# is a band where the repair adds violations. Level 3 of the command writes the rows of its
+# run; the rows are replaced by a reviewed change.
 
 [[row]]
 band = "lt0.6"
-kept = 0.0018
+kept = 0.046027
 design = "ibex.full"
-commit = "f76e8acf04"
+commit = "678a11de56cf93d54a24f777023e05530e02ee4c"
 iterations = 5
 kit = "sky130"
 tile_um = 6.9
-source = "route fundamental study, convergence run; the bands 0 to 0.5 and 0.5 to 0.6 taken together"
+source = "ibex.full of main 3c47336e44 (placed.def after CTS), bench place-eval --route 3 --iterations 5, 8 threads"
 
 [[row]]
 band = "0.6-0.7"
-kept = 0.029
+kept = 0.217951
 design = "ibex.full"
-commit = "f76e8acf04"
+commit = "678a11de56cf93d54a24f777023e05530e02ee4c"
 iterations = 5
 kit = "sky130"
 tile_um = 6.9
-source = "route fundamental study, convergence run"
+source = "ibex.full of main 3c47336e44 (placed.def after CTS), bench place-eval --route 3 --iterations 5, 8 threads"
 
 [[row]]
 band = "0.7-0.8"
-kept = 0.22
+kept = 0.647294
 design = "ibex.full"
-commit = "f76e8acf04"
+commit = "678a11de56cf93d54a24f777023e05530e02ee4c"
 iterations = 5
 kit = "sky130"
 tile_um = 6.9
-source = "route fundamental study, convergence run"
+source = "ibex.full of main 3c47336e44 (placed.def after CTS), bench place-eval --route 3 --iterations 5, 8 threads"
 
 [[row]]
 band = "0.8-0.85"
-kept = 0.331
+kept = 1.074672
 design = "ibex.full"
-commit = "f76e8acf04"
+commit = "678a11de56cf93d54a24f777023e05530e02ee4c"
 iterations = 5
 kit = "sky130"
 tile_um = 6.9
-source = "route fundamental study, convergence run"
+source = "ibex.full of main 3c47336e44 (placed.def after CTS), bench place-eval --route 3 --iterations 5, 8 threads"
 
 [[row]]
 band = "ge0.85"
-kept = 0.428
+kept = 1.087998
 design = "ibex.full"
-commit = "f76e8acf04"
+commit = "678a11de56cf93d54a24f777023e05530e02ee4c"
 iterations = 5
 kit = "sky130"
 tile_um = 6.9
-source = "route fundamental study, convergence run"
+source = "ibex.full of main 3c47336e44 (placed.def after CTS), bench place-eval --route 3 --iterations 5, 8 threads"
