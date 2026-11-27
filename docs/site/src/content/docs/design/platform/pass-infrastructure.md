@@ -52,7 +52,7 @@ No maintained Rust crate is a pass manager for IRs that a project owns. The crat
 | `pliron` | 0.20.0, 2026-10-17, Apache-2.0 | It would replace the IRs by a generic operation graph, which costs memory and speed at millions of gates; its API is not stable |
 | `melior` | MLIR C API bindings | It needs a C++ toolchain and gives the IR of MLIR, not ours |
 
-The structure follows the pass manager of MLIR [@mlir-passes, @lattner21]: a pass with a static description and options, statistics as metrics and a verifier after each pass. It differs where our IRs differ: they are columnar and specific to a domain, a pass edits a working value and the command commits once, and the result is the same at any thread count.
+The structure follows the pass manager of MLIR [@mlir-passes; @lattner21]: a pass with a static description and options, statistics as metrics and a verifier after each pass. It differs where our IRs differ: they are columnar and specific to a domain, a pass edits a working value and the command commits once, and the result is the same at any thread count.
 
 ## What would change it
 
