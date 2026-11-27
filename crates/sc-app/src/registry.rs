@@ -98,6 +98,41 @@ fn pending(reg: &mut dyn sc_api::command::Registry<Ctx>, build: &BuildId) {
     crate::equiv::add_all(reg);
 }
 
+/// The knobs of the application and of the domain crates.
+fn add_standard_knobs(reg: &mut Registry) {
+    sc_api::command::Registry::add_knobs(reg, RunKnobs::defs());
+    sc_api::command::Registry::add_knobs(reg, DiagKnobs::defs());
+    sc_api::command::Registry::add_knobs(reg, LibFitKnobs::defs());
+    sc_api::command::Registry::add_knobs(reg, LibSyntheticKnobs::defs());
+    sc_api::command::Registry::add_knobs(reg, WordKnobs::defs());
+    sc_api::command::Registry::add_knobs(reg, WorkerKnobs::defs());
+    sc_api::command::Registry::add_knobs(reg, FrontendKnobs::defs());
+    sc_api::command::Registry::add_knobs(reg, SlangKnobs::defs());
+    sc_api::command::Registry::add_knobs(reg, TimingKnobs::defs());
+    sc_api::command::Registry::add_knobs(reg, WireKnobs::defs());
+    sc_api::command::Registry::add_knobs(reg, HfnKnobs::defs());
+    sc_api::command::Registry::add_knobs(reg, SdfKnobs::defs());
+    sc_api::command::Registry::add_knobs(reg, sc_power::PowerKnobs::defs());
+    sc_api::command::Registry::add_knobs(reg, sc_opt::OptKnobs::defs());
+    sc_api::command::Registry::add_knobs(reg, sc_opt::OptBufferKnobs::defs());
+    sc_api::command::Registry::add_knobs(reg, sc_opt::OptRepairTimingKnobs::defs());
+    sc_api::command::Registry::add_knobs(reg, sc_opt::OptRemapTimingKnobs::defs());
+    sc_api::command::Registry::add_knobs(reg, sc_opt::OptRebufferKnobs::defs());
+    sc_api::command::Registry::add_knobs(reg, sc_cts::CtsKnobs::defs());
+    sc_api::command::Registry::add_knobs(reg, sc_cts::CtsClusterKnobs::defs());
+    sc_api::command::Registry::add_knobs(reg, sc_cts::CtsRefineKnobs::defs());
+    sc_api::command::Registry::add_knobs(reg, DpKnobs::defs());
+    sc_api::command::Registry::add_knobs(reg, SynthKnobs::defs());
+    sc_api::command::Registry::add_knobs(reg, DatapathKnobs::defs());
+    sc_api::command::Registry::add_knobs(reg, MapKnobs::defs());
+    sc_api::command::Registry::add_knobs(reg, CheckKnobs::defs());
+    sc_api::command::Registry::add_knobs(reg, SatKnobs::defs());
+    sc_api::command::Registry::add_knobs(reg, LogicOptKnobs::defs());
+    sc_api::command::Registry::add_knobs(reg, ClockGateKnobs::defs());
+    sc_api::command::Registry::add_knobs(reg, all_defs());
+    sc_api::command::Registry::add_knobs(reg, vec![sc_kernel::backend_knob("sta")]);
+}
+
 /// The one list of the crates that register commands, in registration order.
 pub(crate) fn entries() -> [CrateEntry<Ctx, BuildId>; 2] {
     [
@@ -210,37 +245,7 @@ impl Registry {
                 sc_api::command::Registry::add_codes(&mut reg, table);
             }
         }
-        sc_api::command::Registry::add_knobs(&mut reg, RunKnobs::defs());
-        sc_api::command::Registry::add_knobs(&mut reg, DiagKnobs::defs());
-        sc_api::command::Registry::add_knobs(&mut reg, LibFitKnobs::defs());
-        sc_api::command::Registry::add_knobs(&mut reg, LibSyntheticKnobs::defs());
-        sc_api::command::Registry::add_knobs(&mut reg, WordKnobs::defs());
-        sc_api::command::Registry::add_knobs(&mut reg, WorkerKnobs::defs());
-        sc_api::command::Registry::add_knobs(&mut reg, FrontendKnobs::defs());
-        sc_api::command::Registry::add_knobs(&mut reg, SlangKnobs::defs());
-        sc_api::command::Registry::add_knobs(&mut reg, TimingKnobs::defs());
-        sc_api::command::Registry::add_knobs(&mut reg, WireKnobs::defs());
-        sc_api::command::Registry::add_knobs(&mut reg, HfnKnobs::defs());
-        sc_api::command::Registry::add_knobs(&mut reg, SdfKnobs::defs());
-        sc_api::command::Registry::add_knobs(&mut reg, sc_power::PowerKnobs::defs());
-        sc_api::command::Registry::add_knobs(&mut reg, sc_opt::OptKnobs::defs());
-        sc_api::command::Registry::add_knobs(&mut reg, sc_opt::OptBufferKnobs::defs());
-        sc_api::command::Registry::add_knobs(&mut reg, sc_opt::OptRepairTimingKnobs::defs());
-        sc_api::command::Registry::add_knobs(&mut reg, sc_opt::OptRemapTimingKnobs::defs());
-        sc_api::command::Registry::add_knobs(&mut reg, sc_opt::OptRebufferKnobs::defs());
-        sc_api::command::Registry::add_knobs(&mut reg, sc_cts::CtsKnobs::defs());
-        sc_api::command::Registry::add_knobs(&mut reg, sc_cts::CtsClusterKnobs::defs());
-        sc_api::command::Registry::add_knobs(&mut reg, sc_cts::CtsRefineKnobs::defs());
-        sc_api::command::Registry::add_knobs(&mut reg, DpKnobs::defs());
-        sc_api::command::Registry::add_knobs(&mut reg, SynthKnobs::defs());
-        sc_api::command::Registry::add_knobs(&mut reg, DatapathKnobs::defs());
-        sc_api::command::Registry::add_knobs(&mut reg, MapKnobs::defs());
-        sc_api::command::Registry::add_knobs(&mut reg, CheckKnobs::defs());
-        sc_api::command::Registry::add_knobs(&mut reg, SatKnobs::defs());
-        sc_api::command::Registry::add_knobs(&mut reg, LogicOptKnobs::defs());
-        sc_api::command::Registry::add_knobs(&mut reg, ClockGateKnobs::defs());
-        sc_api::command::Registry::add_knobs(&mut reg, all_defs());
-        sc_api::command::Registry::add_knobs(&mut reg, vec![sc_kernel::backend_knob("sta")]);
+        add_standard_knobs(&mut reg);
         for entry in entries() {
             sc_api::command::Registry::enter(&mut reg, entry.krate);
             for table in entry.codes {
@@ -267,15 +272,20 @@ impl Registry {
         Ok(self)
     }
 
-    fn check(&self) -> Option<Diagnostic> {
-        for (id, owner) in &self.owners {
-            if *owner == OWNER_APP && !app_owns(id) {
-                return Some(err(
-                    codes::COMMAND_OWNER,
-                    format!("command `{id}` is registered by `sc-app` itself"),
-                ));
-            }
-        }
+    /// The first command that `sc-app` registered under its own stamp and may not.
+    fn check_owners(&self) -> Option<Diagnostic> {
+        let (id, _) = self
+            .owners
+            .iter()
+            .find(|(id, owner)| **owner == OWNER_APP && !app_owns(id))?;
+        Some(err(
+            codes::COMMAND_OWNER,
+            format!("command `{id}` is registered by `sc-app` itself"),
+        ))
+    }
+
+    /// The first command ID that is a prefix of another or a function of the flow script core.
+    fn check_ids(&self) -> Option<Diagnostic> {
         for id in self.commands.keys() {
             if let Some(other) = longer_key(&self.commands, id) {
                 return Some(err(
@@ -289,6 +299,13 @@ impl Registry {
                     format!("command `{id}` has the name of a flow script function"),
                 ));
             }
+        }
+        None
+    }
+
+    fn check(&self) -> Option<Diagnostic> {
+        if let Some(d) = self.check_owners().or_else(|| self.check_ids()) {
+            return Some(d);
         }
         for (id, cmd) in &self.commands {
             let meta = cmd.meta();
