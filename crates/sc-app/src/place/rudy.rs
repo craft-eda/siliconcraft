@@ -324,9 +324,10 @@ mod tests {
         // at x = 18) lie right of it: 48 + 4.
         assert_eq!(rows[0][5], "20");
         assert_eq!(rows[1][5], "52");
-        // The 19 pins of the 8 nets are all counted once.
-        let pins: u32 = rows.iter().map(|r| r[6].parse::<u32>().unwrap()).sum();
-        assert_eq!(pins, 19);
+        // The 19 pins of the 8 nets, each at its cell centre plus the offset of the `.nets`
+        // file: n0 (x = 1, 3, 3), n1 (5, 9) and n2 (5, 9) lie left of x = 10, 7 pins; n3 (13,
+        // 15, 15), n4 (13, 17), n5 (17, 11), n6 (15, 13) and n7 (17, 12, 19) right of it, 12.
+        assert_eq!((rows[0][6], rows[1][6]), ("7", "12"));
     }
 
     /// The tile counts do not depend on the size of the tasks: one object or net per task,
