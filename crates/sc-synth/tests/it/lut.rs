@@ -351,3 +351,55 @@ fn a_function_of_one_input_needs_no_table() {
         lut_check(&ir, m, &c, 4, 1).unwrap();
     }
 }
+
+/// Nodes that are wires or constants (`a ^ a`, `b & !b`) make cones that are wires to an input
+/// in one phase and read in the other: the engine puts its inverter on the end of the wire, and
+/// the literals that read the node name that inverter, which is no table. This is the smallest
+/// circuit that a search over random circuits found.
+#[test]
+fn the_other_phase_of_a_wire_is_the_complement_of_its_end() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let n3 = ir.and(m, a, b, None).unwrap();
+    let n4 = ir.xor(m, a, a, None).unwrap();
+    let n5 = ir.and(m, b, n3, None).unwrap();
+    let n6 = ir.and(m, b, b.not(), None).unwrap();
+    let n7 = ir.and(m, n4.not(), n5, None).unwrap();
+    let n8 = ir.and(m, n6.not(), n7.not(), None).unwrap();
+    let n9 = ir.and(m, n8.not(), n8.not(), None).unwrap();
+    ir.add_output(m, "o", 0, n9).unwrap();
+    ir.add_output(m, "o", 1, n8).unwrap();
+    for k in 2..=6u8 {
+        for mode in [LutMode::Size, LutMode::Depth] {
+            let opts = LutOpts {
+                k,
+                ..LutOpts::default()
+            };
+            let c = lut_cover(&ir, m, mode, &opts).unwrap();
+            lut_check(&ir, m, &c, 4, 1).unwrap_or_else(|e| panic!("{mode:?} k {k}: {e}"));
+        }
+    }
+}
+
+/// Circuits over few inputs hold many cuts that depend on one input or none, so nodes are wires
+/// to a leaf or its complement, and a wire's complement phase is used beside it: every table of
+/// the cover must still equal its cone, in both modes and for the table sizes of the cover.
+#[test]
+fn a_cover_with_wires_of_both_phases_is_simulated_equal() {
+    for seed in 0..400u64 {
+        let (ir, m) = random(seed, 3 + (seed % 3) as u32, 12 + (seed % 40) as usize, 3);
+        for mode in [LutMode::Size, LutMode::Depth] {
+            for k in [2u8, 3, 4, 6] {
+                let opts = LutOpts {
+                    k,
+                    ..LutOpts::default()
+                };
+                let c = lut_cover(&ir, m, mode, &opts).unwrap();
+                lut_check(&ir, m, &c, 4, seed)
+                    .unwrap_or_else(|e| panic!("seed {seed} {mode:?} k {k}: {e}"));
+            }
+        }
+    }
+}

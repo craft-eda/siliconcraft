@@ -44,7 +44,7 @@ use sc_core::id::LibCellId;
 use sc_kernel::TASK_COST;
 
 use super::cost::{AREA_TIE, CostModel, Site};
-use super::cover::Relax;
+use super::cover::{Cover, Relax};
 use super::cuts::{Cut, CutMatcher, Unit};
 use super::delay::{Fs, add};
 use super::engine::body::{Body, Kind};
@@ -367,24 +367,41 @@ pub fn lut_cover(
     Ok(assemble(&covered, &demands, mode))
 }
 
+/// What carries each literal that a wire or an inverter of the engine implements: the literal at
+/// the end of the wire. A complement of a table or a cut point is the literal itself; the
+/// inverter of the engine costs and delays nothing and is no table. On a wire's other phase it
+/// is a gate that reads the end of the wire and the literals that read the node name it as their
+/// signal, so that literal is the complement of the gate's input; on the phase of a table it
+/// reads that table's own node, a table absorbs the complement and there is nothing to carry.
+fn carries(cover: &Cover) -> BTreeMap<u32, Lit> {
+    let mut carry: BTreeMap<u32, Lit> = BTreeMap::new();
+    for &(a, b) in &cover.wires {
+        carry.insert(a.raw(), b);
+    }
+    for g in &cover.gates {
+        if g.cell == INVERTER
+            && let [input] = g.inputs[..]
+            && input.node() != g.root.node()
+        {
+            carry.insert(g.root.raw(), input.not());
+        }
+    }
+    carry
+}
+
 /// The tables, outputs and levels of a cover of the engine.
 ///
 /// The gates of the cover are tables over the nodes of their cuts; a node that a wire carries
 /// reads as the node or constant at the end of the wire, and a complement is the inverter of
-/// the engine, so the inputs of a table are followed through both, and the table is changed
+/// the engine (on a table it is the complement of the node, on a wire it is a gate that reads
+/// the end of the wire), so the inputs of a table are followed through both, and the table is changed
 /// to read them: a complemented input swaps the rows, a constant input fixes them, two inputs
 /// on one node merge. A table that is then a constant or one input is a wire like the others
 /// (this does not happen unless a node's own wire chain ends on a node the cuts did not see as
 /// equal). The gates come in ascending node order, which is dependency order.
 fn assemble(covered: &Covered, demands: &[Lit], mode: LutMode) -> LutCover {
     let cover = &covered.cover;
-    // What carries each literal that a wire implements: the literal at the end of the wire. A
-    // complement of a table or a cut point is the literal itself; the inverter of the engine
-    // costs and delays nothing and is no table.
-    let mut carry: BTreeMap<u32, Lit> = BTreeMap::new();
-    for &(a, b) in &cover.wires {
-        carry.insert(a.raw(), b);
-    }
+    let carry = carries(cover);
     // The nodes that became a wire after their table was adjusted.
     let mut repl: BTreeMap<u32, Lit> = BTreeMap::new();
     let follow = |repl: &BTreeMap<u32, Lit>, mut l: Lit| -> Lit {

@@ -340,6 +340,78 @@ fn seq_instance_names() {
     }
 }
 
+/// Nodes that are wires to an input in one phase and read in the other (the circuit of the LUT
+/// cover test `the_other_phase_of_a_wire_is_the_complement_of_its_end`): the cell mapper puts
+/// an inverter on the end of the wire, and the written netlist, simulated and read back from
+/// Verilog, computes the Bit IR.
+#[test]
+fn the_other_phase_of_a_wire_maps_to_an_inverter_on_its_end() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = input(&mut ir, m, "a", 0);
+    let b = input(&mut ir, m, "b", 0);
+    let n3 = ir.and(m, a, b, None).unwrap();
+    let n4 = ir.xor(m, a, a, None).unwrap();
+    let n5 = ir.and(m, b, n3, None).unwrap();
+    let n6 = ir.and(m, b, b.not(), None).unwrap();
+    let n7 = ir.and(m, n4.not(), n5, None).unwrap();
+    let n8 = ir.and(m, n6.not(), n7.not(), None).unwrap();
+    let n9 = ir.and(m, n8.not(), n8.not(), None).unwrap();
+    ir.add_output(m, "o", 0, n9).unwrap();
+    ir.add_output(m, "p", 0, n8).unwrap();
+    let _ = mapped(&ir);
+}
+
+/// Random circuits over two to four inputs hold nodes that are wires or constants in one phase
+/// and are read in both: every one maps to a netlist that computes the Bit IR (the seeds
+/// include those that broke the LUT cover).
+#[test]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "a test: seeds and input counts are small"
+)]
+fn random_circuits_with_wires_map_to_netlists_that_simulate() {
+    for seed in (0..300u64).chain([1635]) {
+        let mut z = seed;
+        let mut next = || {
+            z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut x = z;
+            x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            (x ^ (x >> 31)) as usize
+        };
+        let mut ir = BitIr::new();
+        let m = ir.add_module("top");
+        let inputs = 2 + seed as usize % 3;
+        let mut pool: Vec<Lit> = (0..inputs)
+            .map(|i| input(&mut ir, m, "i", i as u32))
+            .collect();
+        for _ in 0..8 + seed as usize % 30 {
+            let n = pool.len();
+            let mut pick = || {
+                let l = pool[if next() % 2 == 0 {
+                    n - 1 - next() % n.min(4)
+                } else {
+                    next() % n
+                }];
+                if next() % 2 == 0 { l.not() } else { l }
+            };
+            let (a, b) = (pick(), pick());
+            let g = if next() % 4 == 0 {
+                ir.xor(m, a, b, None).unwrap()
+            } else {
+                ir.and(m, a, b, None).unwrap()
+            };
+            pool.push(g);
+        }
+        let n = pool.len();
+        for o in 0..3 {
+            ir.add_output(m, "o", o as u32, pool[n - 1 - o]).unwrap();
+        }
+        let _ = mapped(&ir);
+    }
+}
+
 #[test]
 fn gates_ports_and_constants() {
     let (db, out) = mapped(&and_design());
