@@ -178,6 +178,19 @@ fn the_pin_gap_follows_the_layer_and_the_distance() {
         wide.locate(&at(u16::try_from(top).unwrap(), pin.rect)).gap,
         None
     );
+    // The routing layer above that cut reaches the pin through it: the pin counts (a wire on
+    // `met1` over an `li1` pin); two layers up it does not.
+    assert_eq!(kinds[cut + 1], LayerKind::Routing);
+    assert_eq!(
+        wide.locate(&at(u16::try_from(cut + 1).unwrap(), pin.rect))
+            .gap,
+        Some(0)
+    );
+    assert_eq!(
+        wide.locate(&at(u16::try_from(cut + 3).unwrap(), pin.rect))
+            .gap,
+        None
+    );
     // The cut above the pin layer joins it: the pin counts.
     assert_eq!(
         wide.locate(&at(u16::try_from(cut).unwrap(), pin.rect)).gap,

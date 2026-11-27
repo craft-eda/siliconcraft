@@ -5,10 +5,12 @@
 //! The rules:
 //!
 //! - The distance of a violation to a pin shape is the Chebyshev gap between their rectangles
-//!   (0 when they touch or overlap) on the layer of the violation. A violation on a cut layer
-//!   (a via rule) is measured to the pin shapes of the routing layers directly below and above
-//!   it, which the cut connects. A pin shape of another layer is not near it, however close it
-//!   lies in plan view.
+//!   (0 when they touch or overlap). A violation on a routing layer is measured to the pin
+//!   shapes of that layer and of the routing layer directly below it through one cut (a wire on
+//!   `met1` reaches an `li1` pin through `mcon`). A violation on a cut layer (a via rule) is
+//!   measured to the pin shapes of the routing layers directly below and above it, which the
+//!   cut connects. A pin shape of any other layer is not near it, however close it lies in
+//!   plan view.
 //! - A signal pin shape is a fixed shape of a cell (not an obstruction) whose owner is a net
 //!   that is not a supply net, or an unconnected signal pin of an instance.
 //! - A violation involves a supply when one of its owners is a supply net or the unconnected
@@ -150,7 +152,16 @@ impl Locator {
         let kind = |l: usize| libs.layers().get(l).map(|x| x.kind);
         let layers = (0..libs.layers().len())
             .map(|l| match kind(l) {
-                Some(LayerKind::Routing) => vec![u16::try_from(l).unwrap_or(u16::MAX)],
+                Some(LayerKind::Routing) => {
+                    let below = l.checked_sub(2).filter(|&b| {
+                        kind(l - 1) == Some(LayerKind::Cut) && kind(b) == Some(LayerKind::Routing)
+                    });
+                    [Some(l), below]
+                        .into_iter()
+                        .flatten()
+                        .map(|n| u16::try_from(n).unwrap_or(u16::MAX))
+                        .collect()
+                }
                 Some(LayerKind::Cut) => [l.checked_sub(1), Some(l + 1)]
                     .into_iter()
                     .flatten()
