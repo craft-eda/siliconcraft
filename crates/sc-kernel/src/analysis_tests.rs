@@ -164,7 +164,7 @@ fn a_sync_that_stays_behind_is_never_served() {
     an.get::<Count>(&db, &mut env, (), lazy.clone()).unwrap();
     commit(&mut db, "a");
     let e = an.get::<Count>(&db, &mut env, (), lazy).unwrap_err();
-    assert_eq!(e.code().as_str(), "PAS0002");
+    assert_eq!(e.code().as_str(), "KRN0010");
 }
 
 #[test]
@@ -253,7 +253,7 @@ fn a_second_lease_of_one_key_is_pas0001() {
     let (db, mut env, mut an) = ctx();
     let _first = an.lease::<Count>(&db, &mut env, (), knobs(1)).unwrap();
     let e = an.lease::<Count>(&db, &mut env, (), knobs(1)).unwrap_err();
-    assert_eq!(e.code().as_str(), "PAS0001");
+    assert_eq!(e.code().as_str(), "KRN0009");
     assert!(an.get::<Count>(&db, &mut env, (), knobs(1)).is_err());
 }
 
@@ -333,4 +333,16 @@ fn a_value_built_from_a_file_that_changed_is_never_served() {
     an.get::<Count>(&db, &mut env, (), knobs(1)).unwrap();
     assert_eq!(one(&an).builds, 3);
     INPUT.with(|i| *i.borrow_mut() = None);
+}
+
+#[test]
+fn a_slot_that_holds_a_value_of_another_type_is_an_error_not_a_fallback() {
+    let (db, mut env, mut an) = ctx();
+    an.get::<Count>(&db, &mut env, (), knobs(1)).unwrap();
+    // Break the store: the key of the slot of `Count` is of another type.
+    an.slots[0].key = Box::new(7u8);
+    let e = an.get::<Count>(&db, &mut env, (), knobs(1)).unwrap_err();
+    assert_eq!(e.code().as_str(), "KRN0011");
+    let e = an.lease::<Count>(&db, &mut env, (), knobs(1)).unwrap_err();
+    assert_eq!(e.code().as_str(), "KRN0011");
 }

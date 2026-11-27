@@ -6,16 +6,10 @@
 //! [`run_pass`] the runner. The crate knows no IR and no diagnostic code of an IR: the subject
 //! names the codes and the self-check knobs.
 
-mod analysis;
-pub mod codes;
 mod facts;
 mod meta;
 mod run;
 
-pub use analysis::{
-    Analyses, Analysis, Key, Lease, Mark, Refresh, Rollback, Stats, Synced, put_back, take,
-};
-pub use codes::CODES;
 pub use facts::{Derived, walk};
 pub use meta::{CheckKind, InPassRule, IrKind, OutputBy, Part, PassMeta, Units};
 pub use run::{Check, Mismatch, Pass, PassReport, SelfCheck, Subject, SubjectCodes, run_pass};

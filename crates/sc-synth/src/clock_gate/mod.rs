@@ -58,7 +58,7 @@ mod record;
 mod share;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::PoisonError;
+use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 use sc_api::live::Live;
@@ -68,7 +68,7 @@ use sc_kernel::{Env, Job, sort_by, try_map};
 
 pub use check::ClockGateRefinement;
 use record::apply_ops;
-pub use record::{GateEn, GateOp, GateRecord, RelKind, Relation, SharedRecord, Why};
+pub use record::{GateEn, GateOp, GateRecord, RelKind, Relation, Why};
 
 use crate::codes::{
     SYN0130, SYN1201, SYN1202, SYN1203, SYN1204, SYN1205, SYN1206, SYN1207, SYN1208, SYN1209,
@@ -266,7 +266,9 @@ impl Counts {
 pub struct ClockGatePass<'a> {
     lib: &'a MatchLib,
     opts: ClockGateOpts,
-    record: SharedRecord,
+    /// The record of the last run, for a caller that reads what it did (the check gets its own
+    /// copy of the pointer from the run).
+    last: Arc<GateRecord>,
     /// What the last run did.
     pub report: GateReport,
     /// The new gates of each module of `report.classes`.
@@ -280,16 +282,16 @@ impl<'a> ClockGatePass<'a> {
         ClockGatePass {
             lib,
             opts,
-            record: SharedRecord::default(),
+            last: Arc::default(),
             report: GateReport::default(),
             gates_by_module: Vec::new(),
         }
     }
 
-    /// The record the refinement reads (shared, filled by `run`).
+    /// What the last run did, in the order it did it.
     #[must_use]
-    pub fn record(&self) -> SharedRecord {
-        self.record.clone()
+    pub fn record(&self) -> &GateRecord {
+        &self.last
     }
 
     /// One note per non-empty class per module (module order, then class order). When the
@@ -492,17 +494,24 @@ impl ClockGatePass<'_> {
 }
 
 impl Pass<BitSubject> for ClockGatePass<'_> {
+    type Evidence = Arc<GateRecord>;
+
     fn meta(&self) -> PassMeta {
         Self::META
     }
 
-    fn run(&mut self, subject: &mut BitSubject, env: &mut Env) -> Result<(), Diagnostic> {
+    fn run(
+        &mut self,
+        subject: &mut BitSubject,
+        env: &mut Env,
+    ) -> Result<Arc<GateRecord>, Diagnostic> {
         self.report = GateReport::default();
         self.gates_by_module.clear();
+        self.last = Arc::default();
         let mut record = GateRecord::default();
-        let result = self.build(subject, &mut record, &env.live, &env.job);
-        *self.record.lock().unwrap_or_else(PoisonError::into_inner) = record;
-        result
+        self.build(subject, &mut record, &env.live, &env.job)?;
+        self.last = Arc::new(record);
+        Ok(Arc::clone(&self.last))
     }
 }
 

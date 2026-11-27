@@ -256,7 +256,7 @@ fn the_unread_check_reads_the_rule_of_the_boundary() {
     let mut kept_before = before.clone();
     kept_before.kept = vec![t.leaf];
     let e = BitRefinement
-        .check(&kept_before, &after, &env(), 0)
+        .check(&kept_before, &after, &(), &env(), 0)
         .unwrap_err();
     assert!([SYN0603, SYN0607].contains(e.code()), "{e:?}");
 }

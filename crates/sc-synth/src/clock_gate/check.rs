@@ -33,7 +33,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, Lit, NodeKind, SeqId, SeqInfo};
@@ -41,7 +41,7 @@ use sc_check::CheckOpts;
 use sc_kernel::{Env, try_map, try_map_costed};
 
 use super::prove::{Verdict, cone_cost, prove};
-use super::record::{GateOp, GateRecord, RelKind, Relation, SharedRecord, Why, apply_record};
+use super::record::{GateOp, GateRecord, RelKind, Relation, Why, apply_record};
 use crate::codes::{SYN1211, SYN1212};
 use crate::map::gates::{TakenGate, apply_takes};
 use crate::sweep::BitSubject;
@@ -61,22 +61,20 @@ struct Open {
 /// The self-check of the clock gate pass.
 #[derive(Debug)]
 pub struct ClockGateRefinement {
-    record: SharedRecord,
     reproof: CheckOpts,
     open: Mutex<Vec<Open>>,
 }
 
 impl ClockGateRefinement {
-    /// A check of the result against `record`, with the options of the re-proof.
+    /// A check of the result of a run against its record, with the options of the re-proof.
     #[must_use]
-    pub fn new(record: SharedRecord, reproof: CheckOpts) -> ClockGateRefinement {
+    pub fn new(reproof: CheckOpts) -> ClockGateRefinement {
         // The text of `SYN1212` names the conflicts of one query, so there is no escalation.
         let reproof = CheckOpts {
             escalation: 0,
             ..reproof
         };
         ClockGateRefinement {
-            record,
             reproof,
             open: Mutex::new(Vec::new()),
         }
@@ -290,23 +288,22 @@ struct Chunk {
 }
 
 impl Check<BitSubject> for ClockGateRefinement {
+    type Evidence = Arc<GateRecord>;
+
     fn check(
         &self,
         before: &BitSubject,
         after: &BitSubject,
+        evidence: &Arc<GateRecord>,
         env: &Env,
         _patterns: u32,
     ) -> Result<Vec<Mismatch>, Diagnostic> {
+        let rec: &GateRecord = evidence;
         let _phase = env.live.phase("self_check");
         self.open
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clear();
-        let rec = self
-            .record
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
         // 1. An empty record changes nothing.
         if rec.takes.is_empty() && rec.ops.is_empty() {
             return if before.ir.content_eq(&after.ir) {
@@ -328,7 +325,7 @@ impl Check<BitSubject> for ClockGateRefinement {
         }
         // 3. The record applied to the input is the result, element by element and node by node.
         let mut expect = before.ir.clone();
-        if let Err(e) = apply_record(&mut expect, &rec) {
+        if let Err(e) = apply_record(&mut expect, rec) {
             return Err(fail(&format!(
                 "the record cannot be applied to the input: {}",
                 e.message
@@ -367,7 +364,7 @@ impl Check<BitSubject> for ClockGateRefinement {
             let hi = (lo + CHUNK).min(moves.len());
             let mut chunk = Chunk::default();
             for &(seq, gate, why) in &moves[lo..hi] {
-                match move_failure(&rec, &mid, &after.ir, seq, why) {
+                match move_failure(rec, &mid, &after.ir, seq, why) {
                     Err(reason) => {
                         chunk.failure = Some(reason);
                         break;
@@ -389,7 +386,7 @@ impl Check<BitSubject> for ClockGateRefinement {
                 uses.entry(i).or_insert(u);
             }
         }
-        self.reprove(&after.ir, &rec, (&uses, &gate_names), &env.job)?;
+        self.reprove(&after.ir, rec, (&uses, &gate_names), &env.job)?;
         Ok(Vec::new())
     }
 }
@@ -487,7 +484,7 @@ impl ClockGateRefinement {
     reason = "tests; literals read best as e, f, r, s"
 )]
 mod tests {
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     use sc_bit::{DffSpec, SetReset};
 
@@ -548,19 +545,16 @@ mod tests {
         let before = subject(fx.ir);
         let mut after = before.clone();
         apply_record(&mut after.ir, &rec).unwrap();
-        let check = ClockGateRefinement::new(
-            Arc::new(Mutex::new(rec)),
-            sc_check::CheckOpts {
-                sim_words: 4,
-                budget: sc_sat::Budget::conflicts(1000),
-                escalation: 0,
-                members: 1,
-                local: false,
-                seed: 7,
-            },
-        );
+        let check = ClockGateRefinement::new(sc_check::CheckOpts {
+            sim_words: 4,
+            budget: sc_sat::Budget::conflicts(1000),
+            escalation: 0,
+            members: 1,
+            local: false,
+            seed: 7,
+        });
         check
-            .check(&before, &after, &Env::default(), 0)
+            .check(&before, &after, &Arc::new(rec), &Env::default(), 0)
             .map(|_| ())
             .map_err(|e| e.message)
     }

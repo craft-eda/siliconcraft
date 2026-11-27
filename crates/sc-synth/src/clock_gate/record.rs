@@ -4,17 +4,12 @@
 //! second half; the refinement of the pass applies the whole record to the input again, so the
 //! two sides are made by the same calls.
 
-use std::sync::{Arc, Mutex};
-
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, Lit, NodeId, SeqId};
 
 use crate::codes::SYN1216;
 
 use crate::map::gates::{TakenGate, apply_takes};
-
-/// The record the refinement reads, filled by the pass.
-pub type SharedRecord = Arc<Mutex<GateRecord>>;
 
 /// What one run of the pass did, in the order it did it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

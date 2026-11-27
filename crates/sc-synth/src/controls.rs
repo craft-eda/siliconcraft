@@ -1145,6 +1145,8 @@ impl TakeControls {
 }
 
 impl Pass<WordSubject> for TakeControls {
+    type Evidence = ();
+
     fn meta(&self) -> PassMeta {
         Self::META
     }

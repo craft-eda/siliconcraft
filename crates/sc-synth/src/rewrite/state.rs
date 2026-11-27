@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use sc_api::diag::Diagnostic;
 use sc_bit::BitIr;
 use sc_core::id::{Epoch, InstId, ModuleId, NetId};
-use sc_pass::{Analysis, Refresh, Rollback};
+use sc_kernel::{Analysis, Refresh, Rollback};
 
 use super::report::ScopeReport;
 use crate::net_region::{GateInst, NetView, design_gates, gate_inst};

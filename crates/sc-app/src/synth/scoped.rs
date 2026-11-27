@@ -11,8 +11,8 @@ use sc_bit::BitIr;
 use sc_check::CheckOpts;
 use sc_core::id::{InstId, ModuleId, NetId};
 use sc_db::Snapshot;
+use sc_kernel::{Analyses, Lease};
 use sc_kernel::{Ctx, Env};
-use sc_pass::{Analyses, Lease};
 use sc_synth::codes::SYN0507;
 use sc_synth::net_region::{GateInst, design_gates};
 use sc_synth::rewrite::{
@@ -171,7 +171,7 @@ pub(crate) fn worst_gate_slack(
 /// leaf names of the cells the RTL instantiates stay out of regions), then the provider of
 /// synthesis on its netlist, then the marked cells and nets taken out of the gate lists
 /// (`set_dont_touch`), whose notes are emitted here. Give both back with
-/// [`sc_pass::Analyses::give_back`] when the command is done.
+/// [`sc_kernel::Analyses::give_back`] when the command is done.
 ///
 /// # Errors
 /// The errors of the state and of the provider.
@@ -298,7 +298,7 @@ mod tests {
 
     use sc_core::id::{InstId, ModuleId, NetId};
     use sc_db::{Db, MasterRef};
-    use sc_pass::Rollback;
+    use sc_kernel::Rollback;
     use sc_synth::net_region::design_gates;
     use sc_synth::rewrite::{EngineState, ScopeReport};
 
@@ -380,7 +380,7 @@ mod tests {
 
     #[test]
     fn a_state_the_manager_serves_equals_a_fresh_one() {
-        use sc_pass::Analyses;
+        use sc_kernel::Analyses;
         let (mut db, g0, g1) = chain(1);
         let (mut env, mut an) = (sc_kernel::Env::default(), Analyses::new());
         let none = BTreeSet::new();
@@ -416,7 +416,7 @@ mod tests {
 
     #[test]
     fn a_state_whose_round_was_taken_back_is_the_state_before_it() {
-        use sc_pass::Analyses;
+        use sc_kernel::Analyses;
         let (mut db, g0, g1) = chain(1);
         let (mut env, mut an) = (sc_kernel::Env::default(), Analyses::new());
         let mut st = an

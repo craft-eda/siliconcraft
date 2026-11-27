@@ -84,6 +84,8 @@ impl SetTo {
 }
 
 impl Pass<Toy> for SetTo {
+    type Evidence = ();
+
     fn meta(&self) -> PassMeta {
         PassMeta::new("toy", "a toy pass", IrKind::Bit).with_check(CheckKind::Output {
             by: OutputBy::Simulate {
@@ -119,10 +121,13 @@ impl SameValue {
 }
 
 impl Check<Toy> for SameValue {
+    type Evidence = ();
+
     fn check(
         &self,
         before: &Toy,
         after: &Toy,
+        (): &(),
         _: &Env,
         patterns: u32,
     ) -> Result<Vec<Mismatch>, Diagnostic> {
@@ -366,6 +371,8 @@ fn two_runs_give_the_same_events() {
 struct Unchecked(SetTo);
 
 impl Pass<Toy> for Unchecked {
+    type Evidence = ();
+
     fn meta(&self) -> PassMeta {
         PassMeta::new("toy", "a toy pass", IrKind::Bit).with_check(CheckKind::Exempt {
             reason: "the pass only renames",
@@ -419,4 +426,67 @@ fn the_metric_prefix_and_the_codes_come_from_the_subject() {
     .unwrap();
     let (_, metrics) = ok_env.events.take_sorted();
     assert!(metrics.iter().all(|m| m.name.starts_with("toy.toy.")));
+}
+
+/// A pass whose evidence is the number of its run, and a check that records what it was given.
+struct Counting {
+    runs: u32,
+    fail_on: Option<u32>,
+}
+
+impl Pass<Toy> for Counting {
+    type Evidence = u32;
+
+    fn meta(&self) -> PassMeta {
+        PassMeta::new("toy", "a toy pass", IrKind::Bit).with_check(CheckKind::Output {
+            by: OutputBy::Simulate {
+                patterns: "toy.patterns",
+            },
+        })
+    }
+
+    fn run(&mut self, subject: &mut Toy, _: &mut Env) -> Result<u32, Diagnostic> {
+        self.runs += 1;
+        subject.value += 1;
+        if self.fail_on == Some(self.runs) {
+            return Err(Diagnostic::new(API0003, "the run fails"));
+        }
+        Ok(self.runs)
+    }
+}
+
+struct Sees(Cell<Vec<u32>>);
+
+impl Check<Toy> for Sees {
+    type Evidence = u32;
+
+    fn check(
+        &self,
+        _: &Toy,
+        _: &Toy,
+        evidence: &u32,
+        _: &Env,
+        _: u32,
+    ) -> Result<Vec<Mismatch>, Diagnostic> {
+        let mut seen = self.0.take();
+        seen.push(*evidence);
+        self.0.set(seen);
+        Ok(vec![])
+    }
+}
+
+#[test]
+fn the_check_reads_the_evidence_of_its_own_run_and_a_failed_run_leaves_none() {
+    let mut env = env();
+    let mut pass = Counting {
+        runs: 0,
+        fail_on: Some(2),
+    };
+    let check = Sees(Cell::new(Vec::new()));
+    let mut s = good();
+    run_pass(&mut env, &mut pass, &mut s, &check).unwrap();
+    // The second run fails: the check is not called, and no evidence of run 1 is kept for it.
+    run_pass(&mut env, &mut pass, &mut s, &check).unwrap_err();
+    run_pass(&mut env, &mut pass, &mut s, &check).unwrap();
+    assert_eq!(check.0.take(), [1, 3]);
 }

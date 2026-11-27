@@ -169,6 +169,8 @@ impl RemoveUnread {
 }
 
 impl Pass<BitSubject> for RemoveUnread {
+    type Evidence = ();
+
     fn meta(&self) -> PassMeta {
         Self::META
     }
@@ -281,10 +283,13 @@ fn blank_dead(
 pub struct BitRefinement;
 
 impl Check<BitSubject> for BitRefinement {
+    type Evidence = ();
+
     fn check(
         &self,
         before: &BitSubject,
         after: &BitSubject,
+        (): &(),
         env: &Env,
         _patterns: u32,
     ) -> Result<Vec<Mismatch>, Diagnostic> {

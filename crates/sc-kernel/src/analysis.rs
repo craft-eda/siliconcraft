@@ -1,8 +1,9 @@
 //! The analysis manager: derived views of the database (a timer, the gate lists of a rewrite)
 //! with a key, an epoch, a sync from the change log and a rollback hook.
 //!
-//! One [`Analyses`] lives in the session and goes to a command through the environment
-//! ([`take`] and [`put_back`]). It holds one value per analysis type, for the life of a step.
+//! One [`Analyses`] is a field of the environment of a step ([`Env::analyses`]): typed, never an
+//! untyped slot. A command that needs the environment besides it takes it out ([`take`]) and puts
+//! it back ([`put_back`]). It holds one value per analysis type, for the life of a step.
 //!
 //! - The key is the database (`Db::id`, so a fork or a recovered database never sees another's
 //!   value), its generation, the scope of the value, every knob value it was built with,
@@ -16,7 +17,7 @@
 //! - [`Analyses::get`] syncs and lends a shared [`Synced`] value: workers get that and never a
 //!   value behind the epoch. [`Analyses::lease`] moves the value out for one `&mut` holder;
 //!   [`Analyses::give_back`] puts it back at a serial point. A value asked for while it is out
-//!   is a bug: a debug build panics, a release build returns `PAS0001`.
+//!   is a bug: a debug build panics, a release build returns `KRN0009`.
 //! - A value that was leased or syncing when a command failed is dropped
 //!   ([`Analyses::fail`]), never reused half synced.
 //! - A [`Mark`] ties a point of the journal to the hooks of the leased values ([`Rollback`]):
@@ -29,12 +30,11 @@ use std::fmt::Debug;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 
+use crate::codes::{ANALYSIS_BEHIND, ANALYSIS_BUSY, ANALYSIS_TYPE};
+use crate::ctx::Env;
 use sc_api::diag::Diagnostic;
 use sc_core::id::Epoch;
 use sc_db::Db;
-use sc_kernel::Env;
-
-use crate::codes::{ANALYSIS_BEHIND, ANALYSIS_BUSY};
 
 /// The digest of the content of `p`, `None` when it cannot be read.
 fn digest_of(p: &Path) -> Option<[u8; 32]> {
@@ -260,6 +260,16 @@ impl Analyses {
         self.slots.iter().map(|s| s.name).collect()
     }
 
+    fn mismatch<A: Analysis>() -> Diagnostic {
+        Diagnostic::new(
+            ANALYSIS_TYPE,
+            format!(
+                "the slot of analysis {} holds a value of another type",
+                A::NAME
+            ),
+        )
+    }
+
     fn busy<A: Analysis>() -> Diagnostic {
         debug_assert!(
             false,
@@ -304,10 +314,13 @@ impl Analyses {
         let id = TypeId::of::<A>();
         let mut rebuilt = false;
         if let Some(i) = self.slots.iter().position(|s| s.type_id == id) {
+            // A key of another type in the slot of this type is a fault of the store, never a
+            // reason to build again.
             let same = self.slots[i]
                 .key
                 .downcast_ref::<Key<A::Scope, A::Knobs>>()
-                .is_some_and(|k| *k == key);
+                .map(|k| *k == key)
+                .ok_or_else(Self::mismatch::<A>)?;
             match &self.slots[i].state {
                 State::Leased if same => return Err(Self::busy::<A>()),
                 // A value of another key goes before the new one is built, so two values of one
@@ -328,7 +341,7 @@ impl Analyses {
                     else {
                         return Err(Self::busy::<A>());
                     };
-                    let mut v = v.downcast::<A>().map_err(|_| Self::busy::<A>())?;
+                    let mut v = v.downcast::<A>().map_err(|_| Self::mismatch::<A>())?;
                     if v.current(&snap) {
                         self.stats.entry(A::NAME).or_default().reused += 1;
                         self.slots[i].state = State::Idle(v);
@@ -377,7 +390,7 @@ impl Analyses {
     /// The value of `A` for `scope` and `knobs`, synced to the epoch of `db`.
     ///
     /// # Errors
-    /// `PAS0001` when the value is leased, the errors of the build and the sync, `PAS0002` when
+    /// `KRN0009` when the value is leased, the errors of the build and the sync, `KRN0010` when
     /// a sync leaves the value behind.
     ///
     /// # Panics
@@ -394,7 +407,7 @@ impl Analyses {
             State::Idle(v) => v
                 .downcast_ref::<A>()
                 .map(Synced)
-                .ok_or_else(Self::busy::<A>),
+                .ok_or_else(Self::mismatch::<A>),
             _ => Err(Self::busy::<A>()),
         }
     }
@@ -403,7 +416,7 @@ impl Analyses {
     /// [`Analyses::give_back`] at a serial point.
     ///
     /// # Errors
-    /// As [`Analyses::get`]; a second lease of the key is `PAS0001`.
+    /// As [`Analyses::get`]; a second lease of the key is `KRN0009`.
     ///
     /// # Panics
     /// In a debug build, when the value is leased.
@@ -421,12 +434,12 @@ impl Analyses {
         let serial = self.next_serial;
         self.next_serial += 1;
         self.slots[i].serial = serial;
-        let value = v.downcast::<A>().map_err(|_| Self::busy::<A>())?;
+        let value = v.downcast::<A>().map_err(|_| Self::mismatch::<A>())?;
         let key = self.slots[i]
             .key
             .downcast_ref::<Key<A::Scope, A::Knobs>>()
             .cloned()
-            .ok_or_else(Self::busy::<A>)?;
+            .ok_or_else(Self::mismatch::<A>)?;
         Ok(Lease { value, key, serial })
     }
 
@@ -530,10 +543,7 @@ impl Analyses {
 /// The analyses of the session, taken out of `env` for a command that needs `env` besides them.
 /// Give them back with [`put_back`].
 pub fn take(env: &mut Env) -> Analyses {
-    env.analyses
-        .take()
-        .and_then(|b| b.downcast::<Analyses>().ok())
-        .map_or_else(Analyses::new, |b| *b)
+    std::mem::take(&mut env.analyses)
 }
 
 /// Puts `an` back into `env` after a command with result `r`, and drops what the command left
@@ -549,7 +559,7 @@ pub fn put_back<T>(
     if r.is_err() {
         an.fail();
     }
-    env.analyses = Some(Box::new(an));
+    env.analyses = an;
     r
 }
 

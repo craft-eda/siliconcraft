@@ -535,6 +535,8 @@ fn an_asynchronous_register_takes_its_holds_but_no_second_reset() {
 struct Wrong;
 
 impl Pass<WordSubject> for Wrong {
+    type Evidence = ();
+
     fn meta(&self) -> PassMeta {
         PassMeta::new("wrong", "a test pass", IrKind::Word).with_check(CheckKind::Output {
             by: OutputBy::Simulate {
@@ -1540,6 +1542,8 @@ fn an_enable_stays_where_the_rows_do_not_hold_or_a_reset_acts_under_it() {
 struct DropHold(ValueId);
 
 impl Pass<WordSubject> for DropHold {
+    type Evidence = ();
+
     fn meta(&self) -> PassMeta {
         PassMeta::new("drop_hold", "a test pass", IrKind::Word).with_check(CheckKind::Output {
             by: OutputBy::Simulate {

@@ -347,9 +347,9 @@ fn run_scoped(
     opts: &MapOpts,
     checks: Option<&CheckOpts>,
 ) -> Result<Mapping, Diagnostic> {
-    let mut an = sc_pass::take(&mut ctx.env);
+    let mut an = sc_kernel::take(&mut ctx.env);
     let r = scoped_with(ctx, &mut an, snap, bit, lib, map, opts, checks);
-    sc_pass::put_back(&mut ctx.env, an, r)
+    sc_kernel::put_back(&mut ctx.env, an, r)
 }
 
 /// [`run_scoped`] with the analyses taken out of the environment.
@@ -360,7 +360,7 @@ fn run_scoped(
 )]
 fn scoped_with(
     ctx: &mut Ctx,
-    an: &mut sc_pass::Analyses,
+    an: &mut sc_kernel::Analyses,
     snap: &sc_db::Snapshot,
     bit: &BitIr,
     lib: &MatchLib,

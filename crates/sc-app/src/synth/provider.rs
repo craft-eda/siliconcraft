@@ -471,9 +471,9 @@ pub enum ProviderScope {
     Synth,
 }
 
-impl sc_pass::Rollback for NetlistTiming {}
+impl sc_kernel::Rollback for NetlistTiming {}
 
-impl sc_pass::Analysis for NetlistTiming {
+impl sc_kernel::Analysis for NetlistTiming {
     const NAME: &'static str = "netlist_timing";
     type Scope = ProviderScope;
     type Knobs = sc_api::knob::KnobValues;
@@ -494,14 +494,14 @@ impl sc_pass::Analysis for NetlistTiming {
         self.epoch
     }
 
-    fn sync(&mut self, db: &Db, env: &mut Env) -> Result<sc_pass::Refresh, Diagnostic> {
+    fn sync(&mut self, db: &Db, env: &mut Env) -> Result<sc_kernel::Refresh, Diagnostic> {
         // A provider with a trial placement refreshes (the overlay grows at the centroids of
         // the fan-in), which is no fresh build: it is made again.
         if self.trial.is_some() || db.changes_since(self.epoch).is_none() {
-            return Ok(sc_pass::Refresh::Rebuild);
+            return Ok(sc_kernel::Refresh::Rebuild);
         }
         NetlistTiming::sync(self, db, &env.job)?;
-        Ok(sc_pass::Refresh::Synced)
+        Ok(sc_kernel::Refresh::Synced)
     }
 }
 

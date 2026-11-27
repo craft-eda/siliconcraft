@@ -199,9 +199,6 @@ pub struct Session {
     failed_checkpoint: Option<sc_db::CommandCheckpoint>,
     /// `APP0423` was raised: the stream did not see a step of this session.
     stream_unseen: bool,
-    /// The analyses of the step that runs (derived views of the database with their keys); they
-    /// go to the command in its environment and are dropped when the step ends.
-    analyses: sc_pass::Analyses,
 }
 
 /// The folder that holds the scratch folders of the steps. Without a work directory it is a
@@ -606,7 +603,6 @@ impl Session {
             recovery: interactive::RecoveryState::default(),
             failed_checkpoint: None,
             stream_unseen: false,
-            analyses: sc_pass::Analyses::new(),
         };
         Ok((session, loaded.notes))
     }
@@ -641,7 +637,6 @@ impl Session {
             recovery: interactive::RecoveryState::default(),
             failed_checkpoint: None,
             stream_unseen: false,
-            analyses: sc_pass::Analyses::new(),
         })
     }
 
@@ -1287,7 +1282,6 @@ impl Session {
             scratch: Some(scratch_dir.to_path_buf()),
             ..Env::default()
         };
-        self.ctx.env.analyses = Some(Box::new(std::mem::take(&mut self.analyses)));
         self.ctx.env.live = live.clone();
         self.ctx.env.events.set_live(live.clone());
         if !self.stream_unseen && !self.stream.sees_step(path) {
@@ -1327,10 +1321,6 @@ impl Session {
             output = None;
         }
         self.source_changed();
-        // Nothing crosses a step: the values of the analyses go, what a failed or cancelled step
-        // left leased or half synced with them.
-        self.analyses = sc_pass::take(&mut self.ctx.env);
-        self.analyses.end_step();
         let (diags, metrics) = self.ctx.env.events.take_sorted();
         let backends = std::mem::take(&mut self.ctx.env.backends);
         let mut diags: Vec<SeqDiag> = diags

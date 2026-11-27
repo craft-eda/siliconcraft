@@ -14,7 +14,6 @@
 //! same, because both are derived from the input by the same deterministic steps).
 
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex};
 
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, Lit, NodeId};
@@ -29,22 +28,6 @@ use crate::codes::{SYN0901, SYN0912, SYN0914};
 use crate::specialise::{Propagated, check_propagation, propagate_port_constants_in};
 use crate::sweep::BitSubject;
 use sc_pass::{Check, Mismatch};
-
-/// The final proven set of the last run, shared between the pass and its refinement.
-#[derive(Clone, Debug, Default)]
-pub struct HoldRecord(Arc<Mutex<Option<ProofSet>>>);
-
-impl HoldRecord {
-    pub(super) fn set(&self, s: Option<ProofSet>) {
-        if let Ok(mut g) = self.0.lock() {
-            *g = s;
-        }
-    }
-
-    pub(super) fn get(&self) -> Option<ProofSet> {
-        self.0.lock().ok().and_then(|g| g.clone())
-    }
-}
 
 /// Replaces the registers of `claims` by their constants in `ir` and propagates the constants
 /// across the modules. Returns the Bit IR after the substitution alone (the reference of the
@@ -202,7 +185,7 @@ pub(super) fn run_proof(
     env: &mut Env,
     opts: &CheckOpts,
 ) -> Result<(), Diagnostic> {
-    h.record.set(None);
+    h.proof = None;
     // R and H of the rounds across modules, with the test hooks added.
     let claims: Vec<(BModuleId, NodeId, bool)> = h
         .claims
@@ -248,7 +231,7 @@ pub(super) fn run_proof(
     h.notes.extend(proof.notes);
     h.proof_rounds = proof.rounds;
     h.proof_queries = proof.queries;
-    h.record.set(Some(proof.set.clone()));
+    h.proof = Some(proof.set.clone());
     let claims = proof.set.all_claims();
     if claims.is_empty() {
         return Ok(());
@@ -298,21 +281,23 @@ pub(super) fn run_proof(
 /// The self-check of [`HoldConstants`]; see the module documentation.
 #[derive(Debug, Clone)]
 pub struct HoldRefinement {
-    pub(super) record: HoldRecord,
     pub(super) inputs: HoldInputs,
     pub(super) opts: CheckOpts,
 }
 
 impl Check<BitSubject> for HoldRefinement {
+    type Evidence = Option<ProofSet>;
+
     fn check(
         &self,
         before: &BitSubject,
         after: &BitSubject,
+        evidence: &Option<ProofSet>,
         env: &Env,
         _patterns: u32,
     ) -> Result<Vec<Mismatch>, Diagnostic> {
         let fail = |what: String| Err(Diagnostic::new(SYN0914, what));
-        let Some(set) = self.record.get().filter(|s| !s.is_empty()) else {
+        let Some(set) = evidence.as_ref().filter(|s| !s.is_empty()) else {
             return if before.ir.content_eq(&after.ir) {
                 Ok(Vec::new())
             } else {
@@ -322,7 +307,7 @@ impl Check<BitSubject> for HoldRefinement {
         let (tops, kept) = (&before.tops, &before.kept);
         let reprove_phase = env.live.phase("reprove");
         let prover = Prover::new(&before.ir, &self.inputs, (tops, kept), &self.opts);
-        match prover.verify(&set, &env.job) {
+        match prover.verify(set, &env.job) {
             Err(d) if *d.code() == SYN0912 => {
                 return fail(format!("the final set is not proved again: {}", d.message));
             }

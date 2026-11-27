@@ -40,12 +40,12 @@ use sc_check::CheckKnobs;
 use sc_core::id::{InstId, LibCellId};
 use sc_db::MasterRef;
 use sc_kernel::Ctx;
+use sc_kernel::{Analyses, Mark};
 use sc_opt::OptRemapTimingKnobs;
 use sc_opt::codes::{
     REMAP_AREA_UNDONE, REMAP_MET, REMAP_NO_GAIN, REMAP_NO_GATE, REMAP_NO_SLACK,
     REMAP_RECOVER_UNDO_FAILED, REMAP_ROUND_LIMIT, REMAP_UNDO_FAILED,
 };
-use sc_pass::{Analyses, Mark};
 use sc_sat::SatKnobs;
 use sc_synth::{
     CutRank, DontUse, MapKnobs, MapOpts, MatchLib, RegionRun, Relax, SynthKnobs, TimerError,
@@ -338,7 +338,7 @@ params = {}
     }
 
     fn run(&self, ctx: &mut Ctx, _: RemapTimingParams) -> Result<RemapTimingOut, Diagnostic> {
-        let mut an = sc_pass::take(&mut ctx.env);
+        let mut an = sc_kernel::take(&mut ctx.env);
         let mut rows = Rows::new(0);
         // The commits of the rounds, to take back when the command fails.
         let start = an.mark(&mut ctx.db, &mut []);
@@ -355,7 +355,7 @@ params = {}
                 Err(e)
             }
         };
-        sc_pass::put_back(&mut ctx.env, an, r)
+        sc_kernel::put_back(&mut ctx.env, an, r)
     }
 }
 
@@ -1254,7 +1254,7 @@ fn take_back(
     an: &mut Analyses,
     mark: Mark,
     prov: &mut NetlistTiming,
-    held: &mut [&mut dyn sc_pass::Rollback],
+    held: &mut [&mut dyn sc_kernel::Rollback],
     code: &Code,
     what: &str,
 ) -> Result<(), Diagnostic> {

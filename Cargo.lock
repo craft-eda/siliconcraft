@@ -5351,6 +5351,7 @@ dependencies = [
 name = "sc-kernel"
 version = "0.0.0"
 dependencies = [
+ "blake3",
  "divan",
  "proptest",
  "rayon",
@@ -5358,6 +5359,7 @@ dependencies = [
  "sc-api",
  "sc-core",
  "sc-db",
+ "tempfile",
 ]
 
 [[package]]
@@ -5430,13 +5432,9 @@ dependencies = [
 name = "sc-pass"
 version = "0.0.0"
 dependencies = [
- "blake3",
  "sc-api",
- "sc-core",
- "sc-db",
  "sc-kernel",
  "serde_json",
- "tempfile",
 ]
 
 [[package]]

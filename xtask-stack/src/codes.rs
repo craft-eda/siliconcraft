@@ -104,7 +104,6 @@ mod tests {
         let prefixes = [
             ("sc-api", vec!["API"]),
             ("sc-kernel", vec!["KRN"]),
-            ("sc-pass", vec!["PAS"]),
             ("sc-format", vec!["IO"]),
             ("sc-liberty", vec!["LIB"]),
             ("sc-verilog", vec!["VLG"]),

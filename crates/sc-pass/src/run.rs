@@ -75,14 +75,19 @@ pub trait Subject: Clone {
 
 /// A pass on a subject.
 pub trait Pass<S: Subject> {
+    /// What the pass hands to the check of its own result: the facts it proved and applied, the
+    /// edits it made. It is returned by one run and read by the check of that run only, so a
+    /// record of an earlier run cannot be read. `()` for a pass whose check needs nothing.
+    type Evidence;
+
     /// The static description of the pass.
     fn meta(&self) -> PassMeta;
 
-    /// Edits `subject` in place.
+    /// Edits `subject` in place and returns the evidence of the check.
     ///
     /// # Errors
     /// Any diagnostic that makes the pass fail. The runner restores the subject.
-    fn run(&mut self, subject: &mut S, env: &mut Env) -> Result<(), Diagnostic>;
+    fn run(&mut self, subject: &mut S, env: &mut Env) -> Result<Self::Evidence, Diagnostic>;
 }
 
 /// One value that does not refine.
@@ -102,7 +107,11 @@ pub struct Mismatch {
 
 /// The check of the result of a pass: whether the result refines the input.
 pub trait Check<S> {
-    /// Compares `after` with `before` on `patterns` patterns drawn from `env`.
+    /// The evidence of the pass that this check reads; the runner takes it from the same run.
+    type Evidence;
+
+    /// Compares `after` with `before` on `patterns` patterns drawn from `env`, given the
+    /// `evidence` of the run that made `after`.
     ///
     /// Returns the values that do not refine (empty when `after` refines `before`), in a
     /// fixed order. An output that stays open within the budget is a note or warning the check
@@ -115,6 +124,7 @@ pub trait Check<S> {
         &self,
         before: &S,
         after: &S,
+        evidence: &Self::Evidence,
         env: &Env,
         patterns: u32,
     ) -> Result<Vec<Mismatch>, Diagnostic>;
@@ -151,7 +161,7 @@ pub fn run_pass<S, P, C>(
 where
     S: Subject,
     P: Pass<S>,
-    C: Check<S>,
+    C: Check<S, Evidence = P::Evidence>,
 {
     let meta = pass.meta();
     let codes = S::codes();
@@ -196,10 +206,10 @@ fn run_checked<S, P, C>(
 where
     S: Subject,
     P: Pass<S>,
-    C: Check<S>,
+    C: Check<S, Evidence = P::Evidence>,
 {
     let name = meta.name;
-    pass.run(subject, env)?;
+    let evidence = pass.run(subject, env)?;
     let output_errors = errors(&subject.verify());
     if !output_errors.is_empty() {
         return Err(refuse(
@@ -221,7 +231,7 @@ where
         let check_cost = cost.saturating_mul(u64::from(patterns));
         env.job.charge(check_cost)?;
         work = work.saturating_add(check_cost);
-        let mut found = check.check(before, subject, env, patterns)?;
+        let mut found = check.check(before, subject, &evidence, env, patterns)?;
         if !found.is_empty() {
             found.truncate(MAX_REPORTED);
             let mut diags = found

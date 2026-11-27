@@ -31,7 +31,7 @@ use crate::codes::{
     SYN0916,
 };
 use crate::sweep::BitSubject;
-pub use apply::{HoldRecord, HoldRefinement};
+pub use apply::HoldRefinement;
 pub use check::{Held, HoldCheck};
 pub use facts::{ClockFact, Fact, Facts, HoldInputs, ResetFact};
 pub use fixpoint::{ModState, ModuleHold, Stats, Val};
@@ -96,8 +96,8 @@ pub struct HoldConstants {
     notes: Vec<Diagnostic>,
     /// With a budget, the pass proves the claims and rewrites; without, it only analyses.
     opts: Option<CheckOpts>,
-    /// The final proven set, read by [`HoldRefinement`].
-    record: HoldRecord,
+    /// The final proven set of the last run (the evidence of its check).
+    proof: Option<ProofSet>,
     /// The rounds of the prover in the last run.
     pub proof_rounds: u32,
     /// The SAT queries of the prover in the last run.
@@ -134,11 +134,7 @@ impl HoldConstants {
             opts: Some(opts),
             ..HoldConstants::default()
         };
-        let refinement = HoldRefinement {
-            record: pass.record.clone(),
-            inputs,
-            opts,
-        };
+        let refinement = HoldRefinement { inputs, opts };
         (pass, refinement)
     }
 
@@ -146,8 +142,8 @@ impl HoldConstants {
     /// value; empty when the pass only analysed.
     #[must_use]
     pub fn proven(&self) -> Vec<(BModuleId, NodeId, bool)> {
-        self.record
-            .get()
+        self.proof
+            .as_ref()
             .map(|s| {
                 s.claims
                     .iter()
@@ -195,12 +191,18 @@ impl HoldConstants {
 }
 
 impl Pass<BitSubject> for HoldConstants {
+    type Evidence = Option<ProofSet>;
+
     fn meta(&self) -> PassMeta {
         Self::META
     }
 
     #[allow(clippy::too_many_lines, reason = "one pass in phases, each commented")]
-    fn run(&mut self, subject: &mut BitSubject, env: &mut Env) -> Result<(), Diagnostic> {
+    fn run(
+        &mut self,
+        subject: &mut BitSubject,
+        env: &mut Env,
+    ) -> Result<Option<ProofSet>, Diagnostic> {
         env.job.check()?;
         let ir = &subject.ir;
         self.notes.clear();
@@ -213,13 +215,13 @@ impl Pass<BitSubject> for HoldConstants {
         self.proof_queries = 0;
         self.replaced = 0;
         self.folded = 0;
-        self.record.set(None);
+        self.proof = None;
         if self.inputs.resets.is_empty() {
             self.notes.push(Diagnostic::new(
                 SYN0903,
                 "`equiv.resets` is empty: no register is claimed to hold its reset value",
             ));
-            return Ok(());
+            return Ok(None);
         }
         let facts_phase = env.live.phase("facts");
         self.notes.extend(table_notes(ir, &self.inputs));
@@ -308,7 +310,7 @@ impl Pass<BitSubject> for HoldConstants {
         if let Some(opts) = self.opts {
             apply::run_proof(self, subject, env, &opts)?;
         }
-        Ok(())
+        Ok(self.proof.clone())
     }
 }
 
