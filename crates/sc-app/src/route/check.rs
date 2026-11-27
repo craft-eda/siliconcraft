@@ -77,11 +77,14 @@ pub struct RouteCheckParams {
     #[serde(default)]
     pub violations_out: Option<String>,
     /// A file with one line per violation, in the order of `violations_out`: the gap in DBU to
-    /// the nearest signal pin shape of a cell and the master under the centre of the rectangle,
-    /// each empty when there is none (no pin shape within half a micron, no cell under the
-    /// centre). A viewer server writes no file, so it refuses this (`APP1421`).
+    /// the nearest signal pin shape of a cell on the layer of the violation (empty when none
+    /// is within half a micron), whether a supply is involved, and the master under the centre
+    /// of the rectangle (empty when none). A viewer server writes no file, so it refuses this (`APP1421`).
     #[serde(default)]
     pub anatomy_out: Option<String>,
+    /// A file with one line per placed library instance: its master and its box in DBU.
+    #[serde(default)]
+    pub instances_out: Option<String>,
 }
 
 /// The violations of one rule kind.
@@ -343,12 +346,12 @@ impl Command<Ctx> for RouteCheckCmd {
             &[],
             &[],
         )
-        .with_outputs(&["violations_out", "anatomy_out"])
+        .with_outputs(&["violations_out", "anatomy_out", "instances_out"])
         .with_serving(sc_api::command::Serving::Job)
         .with_description(
             "Checks the shapes of the design against the routing rules of the library: shorts (`DRC0001`, cuts `DRC0002`), minimum width (`DRC0003`), metal spacing by width and parallel run length (`DRC0004`), end-of-line spacing (`DRC0005`), cut spacing (`DRC0006`), via enclosure (`DRC0007`), minimum area (`DRC0008`), minimum enclosed area (`DRC0009`), minimum step (`DRC0010`), the manufacturing grid (`DRC0011`), non-sufficient metal overlap (`DRC0012`), `LEF58` end-of-line spacing (`DRC0013`), end-of-line keep-out (`DRC0014`), corner spacing (`DRC0015`), rect only (`DRC0016`), cut class spacing (`DRC0017`) and enclosure (`DRC0018`), minimum cut (`DRC0019`) and wires in the preferred direction off the tracks (`DRC0020`). The shapes are the regular and special wiring, the pins and obstructions of placed cells, the I/O pins and the routing blockages. A cell pin without a net belongs to the supply net that `floorplan.supply_nets` connects it to.\n\n\
             `scope` decides which shapes are the check's own: `routed` (regular wiring, the scope of the reference checker), `wiring` (regular and special wiring) or `all`. A pair of two shapes outside the scope is not checked, and a shape rule needs a part of the polygon in the scope. Stored rules that are not checked are notes (`DRC0101`).\n\n\
-            `require` is `clean` or `report`. With `clean`, each rule kind with violations is one error with its count and the first rectangles. With `report`, one note `DRC0090` gives the counts and the step succeeds. `violations_out` writes every violation. `anatomy_out` writes, per violation in the same order, the gap in DBU to the nearest signal pin shape of a cell (none within half a micron: empty) and the master under the centre of its rectangle (none: empty). It changes nothing.\n\n\
+            `require` is `clean` or `report`. With `clean`, each rule kind with violations is one error with its count and the first rectangles. With `report`, one note `DRC0090` gives the counts and the step succeeds. `violations_out` writes every violation. `anatomy_out` writes, per violation in the same order, the gap in DBU to the nearest signal pin shape of a cell on the layer of the violation (a via rule: on the routing layers it joins; none within half a micron: empty), whether a supply is involved and the master under the centre of its rectangle (none: empty). `instances_out` writes the master and box of each placed instance. It changes nothing.\n\n\
             A viewer server runs the check of a scope once per content id, as the job `drc:<scope>` of the view: the first request starts it and is answered with the state of the job until the result is there, and later requests read that result. `design.find` lists its violations as the objects of kind `marker`. A served request may not write `violations_out` (`APP1421`).",
         )
         .with_examples(const { &[Example::flow(
@@ -413,6 +416,10 @@ params = { require = "report", scope = "routed" }
         }
         if let Some(path) = &p.anatomy_out {
             std::fs::write(path, super::anatomy::anatomy_text(d, libs, violations)?)
+                .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {path}: {e}")))?;
+        }
+        if let Some(path) = &p.instances_out {
+            std::fs::write(path, super::anatomy::instances_text(d, libs))
                 .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {path}: {e}")))?;
         }
         // A served check keeps its tally; a session counts once here.
@@ -506,10 +513,10 @@ params = { require = "report", scope = "routed" }
     }
 
     fn served_job(&self, p: &RouteCheckParams) -> Result<Option<String>, Diagnostic> {
-        if p.violations_out.is_some() || p.anatomy_out.is_some() {
+        if p.violations_out.is_some() || p.anatomy_out.is_some() || p.instances_out.is_some() {
             return Err(Diagnostic::new(
                 crate::codes::SERVED_NO_FILE,
-                "a served view writes no file; leave out `violations_out` and `anatomy_out`",
+                "a served view writes no file; leave out `violations_out`, `anatomy_out` and `instances_out`",
             ));
         }
         Ok(Some(crate::served::JobKey::Drc(p.scope).text()))

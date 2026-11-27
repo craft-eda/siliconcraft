@@ -66,19 +66,24 @@ fn the_anatomy_file_names_the_cell_under_each_violation() {
         1,
     );
     let mut ctx = loaded(&shorted, dir.path());
-    let (viol, anat) = (dir.path().join("v.tsv"), dir.path().join("a.tsv"));
+    let (viol, anat, inst) = (
+        dir.path().join("v.tsv"),
+        dir.path().join("a.tsv"),
+        dir.path().join("i.tsv"),
+    );
     run(
         &standard(),
         "route.check",
         &mut ctx,
         json!({"require": "report", "scope": "routed",
                "violations_out": viol.display().to_string(),
-               "anatomy_out": anat.display().to_string()}),
+               "anatomy_out": anat.display().to_string(),
+               "instances_out": inst.display().to_string()}),
     )
     .unwrap();
     let v = std::fs::read_to_string(&viol).unwrap();
     let a = std::fs::read_to_string(&anat).unwrap();
-    assert_eq!(a.lines().next().unwrap(), "pin_gap\tcell");
+    assert_eq!(a.lines().next().unwrap(), "pin_gap\tsupply\tcell");
     // One line per violation, in the same order.
     assert_eq!(a.lines().count(), v.lines().count());
     assert_eq!(
@@ -86,12 +91,97 @@ fn the_anatomy_file_names_the_cell_under_each_violation() {
         3,
         "header and two pieces of the short: {v}"
     );
-    let line = a.lines().nth(1).unwrap();
-    let (gap, cell) = line.split_once('\t').unwrap();
-    assert_eq!(cell, "sky130_fd_sc_hd__xor2_1", "{line}");
+    // The short is on met3, where the cells have no pin shape: no gap, however near an li1 pin
+    // lies in plan view. It involves no supply and lies over the `xor2_1`.
+    let f: Vec<&str> = a.lines().nth(1).unwrap().split('\t').collect();
+    assert_eq!(f, ["", "0", "sky130_fd_sc_hd__xor2_1"]);
+    // The instance file has the box of that cell: 3.22 by 2.72 um at (3.68, 21.76).
+    let i = std::fs::read_to_string(&inst).unwrap();
     assert!(
-        gap.is_empty() || gap.parse::<i64>().unwrap() <= 500,
-        "{line}"
+        i.lines()
+            .any(|l| l == "sky130_fd_sc_hd__xor2_1\t3680\t21760\t6900\t24480"),
+        "{i}"
+    );
+}
+
+/// The gap to a pin shape is measured on the layer of the violation, to the shapes of the
+/// routing layers a cut joins, and not to a shape of another layer: a violation on the shape
+/// has gap 0, one 0.25 um beside it has 250 DBU (and none when only 0.2 um is looked for), one
+/// on another routing layer has none, and one on the cut layer above it has 0.
+#[test]
+fn the_pin_gap_follows_the_layer_and_the_distance() {
+    use sc_core::geom::{Point, Rect};
+    use sc_db::library::LayerKind;
+    use sc_drc::anatomy::{Locator, cell_boxes, signal_pin_shapes};
+    use sc_drc::{Owner, Rule, Violation};
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = loaded(ROUTED, dir.path());
+    let snap = ctx.db.snapshot();
+    let d = &snap.design;
+    let libs = d.libs.as_deref().unwrap();
+    let pins = sc_floorplan::pdn::supply::supply_pins(d).unwrap();
+    let nets: Vec<u32> = pins.iter().map(|s| s.net.raw()).collect();
+    let supply = |_: u32, pin: &str| {
+        pins.iter()
+            .find(|s| s.pins.iter().any(|p| p == pin))
+            .map(|s| s.net.raw())
+    };
+    let shapes = signal_pin_shapes(d, libs, &supply, &nets).unwrap();
+    let pin = *shapes.first().expect("a cell pin shape");
+    let kinds: Vec<_> = libs.layers().iter().map(|l| l.kind).collect();
+    let top = kinds
+        .iter()
+        .rposition(|k| *k == LayerKind::Routing)
+        .unwrap();
+    assert_ne!(usize::from(pin.layer), top);
+    let cut = usize::from(pin.layer) + 1;
+    assert_eq!(
+        kinds[cut],
+        LayerKind::Cut,
+        "the layer above a pin layer is a cut"
+    );
+    let boxes = cell_boxes(d, libs);
+    let at = |layer: u16, rect: Rect| Violation {
+        layer,
+        rect,
+        rule: Rule::Short,
+        owners: [Some(Owner::Net(0)), None],
+        measure: None,
+    };
+    let w = pin.rect.hi.x - pin.rect.lo.x;
+    let beside = Rect {
+        lo: Point {
+            x: pin.rect.hi.x + 250,
+            y: pin.rect.lo.y,
+        },
+        hi: Point {
+            x: pin.rect.hi.x + 250 + w,
+            y: pin.rect.hi.y,
+        },
+    };
+    let dbu = libs.dbu_per_micron();
+    let wide = Locator::new(libs, dbu, &shapes, &boxes, 500).unwrap();
+    let narrow = Locator::new(libs, dbu, &shapes, &boxes, 200).unwrap();
+    // Another pin shape may lie nearer to `beside` than 250: take the measured value as the
+    // answer of the nearest, and require that it is at most 250 and that the narrow locator
+    // finds none exactly when it is above 200.
+    let touching = at(pin.layer, pin.rect);
+    assert_eq!(wide.locate(&touching).gap, Some(0));
+    let gap = wide.locate(&at(pin.layer, beside)).gap.unwrap();
+    assert!(gap <= 250, "{gap}");
+    assert_eq!(
+        narrow.locate(&at(pin.layer, beside)).gap.is_some(),
+        gap <= 200
+    );
+    // Another routing layer: the pin shape under it does not count.
+    assert_eq!(
+        wide.locate(&at(u16::try_from(top).unwrap(), pin.rect)).gap,
+        None
+    );
+    // The cut above the pin layer joins it: the pin counts.
+    assert_eq!(
+        wide.locate(&at(u16::try_from(cut).unwrap(), pin.rect)).gap,
+        Some(0)
     );
 }
 

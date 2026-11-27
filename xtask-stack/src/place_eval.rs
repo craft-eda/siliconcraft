@@ -2288,6 +2288,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
                         &s,
                         &p.name,
                         &crate::ref_designs::repo_commit(root),
+                        o.kit.id(),
                         &format!("bench place-eval --route 3 --iterations {}", ro.iterations),
                     )?;
                     let f = work.join("kept-share.toml");

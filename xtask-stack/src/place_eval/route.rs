@@ -28,7 +28,6 @@
 )]
 
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -45,8 +44,6 @@ const EDGE_MARGIN: usize = 3;
 /// How near a violation must be to a signal pin shape to count as "near it", in microns: the
 /// distance of the notes' anatomy. Whether it is tied to the kit's spacing is open.
 pub(crate) const NEAR_PIN_UM: f64 = 0.2;
-/// The nets that are supply in the owners column of a violation.
-const POWER_NETS: [&str; 4] = ["VPWR", "VGND", "VDD", "VSS"];
 /// The fraction bits of the demand column of the RUDY map.
 const DEMAND_FRAC_BITS: u32 = 16;
 /// The fraction bits of the free tracks of a map.
@@ -73,6 +70,8 @@ pub(crate) struct TileMap {
     pub ny: usize,
     /// The tile side in DBU.
     pub tile_dbu: i64,
+    /// The lower-left corner of tile (0, 0) in DBU: the origin of the grid.
+    pub origin: [i64; 2],
     pub layers: Vec<String>,
     /// Per layer and tile: free tracks times 2^8.
     pub free: Vec<Vec<i64>>,
@@ -150,11 +149,11 @@ pub(crate) fn parse_tile_map(text: &str) -> Result<TileMap> {
     if cells.len() != nx * ny {
         bail!("the map has {} tiles, not {nx} x {ny}", cells.len());
     }
-    let tile_dbu = if nx > 1 {
+    let (tile_dbu, origin) = if nx > 1 {
         let a = cells.iter().find(|c| c.0 == 0 && c.1 == 0);
         let b = cells.iter().find(|c| c.0 == 1 && c.1 == 0);
         match (a, b) {
-            (Some(a), Some(b)) => b.2 - a.2,
+            (Some(a), Some(b)) => (b.2 - a.2, [a.2, a.3]),
             _ => bail!("the map lacks tile (0, 0) or (1, 0)"),
         }
     } else {
@@ -164,6 +163,7 @@ pub(crate) fn parse_tile_map(text: &str) -> Result<TileMap> {
         nx,
         ny,
         tile_dbu,
+        origin,
         layers,
         free: vec![vec![0; nx * ny]; n],
         dem: if per_layer {
@@ -280,12 +280,13 @@ impl Psum {
     }
 }
 
-/// The value at `q` of the sorted values: the notes' rule, index `floor(q n)` clipped.
+/// The value at `q` of the sorted values: the smallest value that a share `q` of them do not
+/// exceed (index `ceil(q n) - 1`). The one rule of every percentile of the report.
 pub(crate) fn percentile(sorted: &[f64], q: f64) -> f64 {
     if sorted.is_empty() {
         return 0.0;
     }
-    sorted[((q * sorted.len() as f64) as usize).min(sorted.len() - 1)]
+    sorted[((q * sorted.len() as f64).ceil() as usize).clamp(1, sorted.len()) - 1]
 }
 
 fn sorted(mut v: Vec<f64>) -> Vec<f64> {
@@ -301,6 +302,8 @@ pub(crate) struct Place {
     pub nx: usize,
     pub ny: usize,
     pub tile_dbu: i64,
+    /// The lower-left corner of the grid in DBU.
+    pub origin: [i64; 2],
     pub dbu_per_um: i64,
     /// The cell area in DBU squared.
     pub area: Vec<f64>,
@@ -310,11 +313,12 @@ pub(crate) struct Place {
 }
 
 impl Place {
-    pub(crate) fn new(r: &RudyMap, tile_dbu: i64, dbu_per_um: i64) -> Place {
+    pub(crate) fn new(r: &RudyMap, tile_dbu: i64, origin: [i64; 2], dbu_per_um: i64) -> Place {
         Place {
             nx: r.nx,
             ny: r.ny,
             tile_dbu,
+            origin,
             dbu_per_um,
             area: r.area.iter().map(|&a| a as f64).collect(),
             pins: r.pins.iter().map(|&p| f64::from(p)).collect(),
@@ -426,11 +430,7 @@ fn layer_use(name: &str, dem: &[f64], free: &[f64]) -> LayerUse {
         }
     }
     let s = sorted(uses);
-    let p95 = if s.is_empty() {
-        0.0
-    } else {
-        s[((0.95 * s.len() as f64).ceil() as usize).clamp(1, s.len()) - 1]
-    };
+    let p95 = percentile(&s, 0.95);
     LayerUse {
         layer: name.to_owned(),
         mean: if sf > 0.0 { sd / sf } else { 0.0 },
@@ -467,6 +467,10 @@ pub(crate) fn provider_score(p: &Provider, n: usize) -> ProviderScore {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Envelope {
+    /// The kit of the clean designs.
+    pub kit: String,
+    /// The `GCell` side of the grid they were measured on, in microns.
+    pub tile_um: f64,
     pub w117: BTreeMap<String, f64>,
     pub w3: BTreeMap<String, f64>,
     /// Where the numbers come from.
@@ -487,9 +491,30 @@ impl Envelope {
         Ok(e)
     }
 
-    fn of(&self, window: &str) -> &BTreeMap<String, f64> {
-        if window == "w3" { &self.w3 } else { &self.w117 }
+    fn of(&self, window: &str) -> Result<&BTreeMap<String, f64>> {
+        match window {
+            "w117" => Ok(&self.w117),
+            "w3" => Ok(&self.w3),
+            _ => bail!("the envelope has no window `{window}`"),
+        }
     }
+
+    /// The envelope holds for this kit and `GCell` side; a difference is an error that names
+    /// both values.
+    pub(crate) fn check(&self, kit: &str, tile_um: f64) -> Result<()> {
+        same_grid("the envelope", &self.kit, self.tile_um, kit, tile_um)
+    }
+}
+
+/// Refuses a data file made for another kit or `GCell` side.
+fn same_grid(what: &str, kit: &str, tile_um: f64, want_kit: &str, want_tile_um: f64) -> Result<()> {
+    if kit != want_kit {
+        bail!("{what} is for the kit `{kit}`, the placement is of the kit `{want_kit}`");
+    }
+    if (tile_um - want_tile_um).abs() > 1e-9 {
+        bail!("{what} is for GCells of {tile_um} um, the grid has {want_tile_um} um");
+    }
+    Ok(())
 }
 
 /// The metrics of a window, in the order of the tables.
@@ -567,8 +592,8 @@ pub(crate) fn group_mask(pl: &Place, boxes: &[[i64; 4]]) -> Vec<bool> {
     for y in 0..pl.ny {
         for x in 0..pl.nx {
             let (cx, cy) = (
-                (x as i64) * pl.tile_dbu + pl.tile_dbu / 2,
-                (y as i64) * pl.tile_dbu + pl.tile_dbu / 2,
+                pl.origin[0] + (x as i64) * pl.tile_dbu + pl.tile_dbu / 2,
+                pl.origin[1] + (y as i64) * pl.tile_dbu + pl.tile_dbu / 2,
             );
             m[y * pl.nx + x] = boxes
                 .iter()
@@ -605,7 +630,7 @@ pub(crate) fn group_score(
         let mut cols: Vec<Vec<f64>> = vec![Vec::new(); WINDOW_METRICS.len()];
         let mut over = vec![0_u64; WINDOW_METRICS.len() + 1];
         let mut n = 0_u64;
-        let limit = envelope.of(wname);
+        let limit = envelope.of(wname)?;
         for y in m..pl.ny.saturating_sub(m) {
             for x in m..pl.nx.saturating_sub(m) {
                 if !mask[y * pl.nx + x] {
@@ -699,8 +724,12 @@ pub(crate) struct KeptRow {
     /// The share of the iteration 0 violations of the band that are left after `iterations`.
     pub kept: f64,
     pub design: String,
+    /// The commit of the tool (placement, global router, detailed router) that made the row.
     pub commit: String,
     pub iterations: u32,
+    /// The kit and the `GCell` side in microns of the run.
+    pub kit: String,
+    pub tile_um: f64,
     pub source: String,
 }
 
@@ -719,6 +748,28 @@ impl KeptTable {
             }
         }
         Ok(t)
+    }
+
+    /// The rows are for this kit, `GCell` side and number of iterations; a difference between
+    /// a row and the run, or between two rows, is an error that names both values.
+    pub(crate) fn check(&self, kit: &str, tile_um: f64, iterations: u32) -> Result<()> {
+        for r in &self.row {
+            same_grid(
+                &format!("the kept-share row `{}`", r.band),
+                &r.kit,
+                r.tile_um,
+                kit,
+                tile_um,
+            )?;
+            if r.iterations != iterations {
+                bail!(
+                    "the kept-share row `{}` is after {} iterations, the run asks for {iterations}",
+                    r.band,
+                    r.iterations
+                );
+            }
+        }
+        Ok(())
     }
 
     /// The kept share of `band`; a missing row is an error that names the band.
@@ -772,9 +823,9 @@ pub(crate) struct Viol {
 pub(crate) fn parse_violations(viol: &str, anatomy: Option<&str>) -> Result<Vec<Viol>> {
     let mut a = anatomy.map(|t| t.lines());
     if let Some(a) = a.as_mut()
-        && a.next() != Some("pin_gap\tcell")
+        && a.next() != Some("pin_gap\tsupply\tcell")
     {
-        bail!("the anatomy file has no `pin_gap<TAB>cell` header");
+        bail!("the anatomy file has no `pin_gap<TAB>supply<TAB>cell` header");
     }
     let mut lines = viol.lines();
     if lines
@@ -787,17 +838,25 @@ pub(crate) fn parse_violations(viol: &str, anatomy: Option<&str>) -> Result<Vec<
     for (i, l) in lines.enumerate() {
         let f: Vec<&str> = l.split('\t').collect();
         let c = |k: usize| field::<i64>(&f, k, i + 2);
-        let (gap, cell) = match a.as_mut() {
+        let (gap, power, cell) = match a.as_mut() {
             Some(a) => {
                 let al = a
                     .next()
                     .with_context(|| format!("the anatomy file ends before violation {i}"))?;
-                let (g, m) = al.split_once('\t').context("an anatomy line has no tab")?;
+                let af: Vec<&str> = al.split('\t').collect();
+                let [g, sup, m] = af[..] else {
+                    bail!("an anatomy line has not three fields: `{al}`");
+                };
                 (
                     if g.is_empty() {
                         None
                     } else {
                         Some(g.parse().context("a pin gap")?)
+                    },
+                    match sup {
+                        "0" => false,
+                        "1" => true,
+                        _ => bail!("the supply flag of an anatomy line is `{sup}`"),
                     },
                     if m.is_empty() {
                         None
@@ -806,9 +865,8 @@ pub(crate) fn parse_violations(viol: &str, anatomy: Option<&str>) -> Result<Vec<
                     },
                 )
             }
-            None => (None, None),
+            None => (None, false, None),
         };
-        let owners = f.get(7).copied().unwrap_or("");
         out.push(Viol {
             rule: f
                 .get(1)
@@ -820,11 +878,7 @@ pub(crate) fn parse_violations(viol: &str, anatomy: Option<&str>) -> Result<Vec<
                 .to_string(),
             lo: [c(3)?, c(4)?],
             hi: [c(5)?, c(6)?],
-            power: owners.split(' ').any(|o| {
-                POWER_NETS.contains(&o)
-                    || o.starts_with("(unconnected p")
-                    || o.starts_with("(unconnected g")
-            }),
+            power,
             pin_gap: gap,
             cell,
         });
@@ -839,8 +893,8 @@ pub(crate) fn parse_violations(viol: &str, anatomy: Option<&str>) -> Result<Vec<
 
 /// The `GCell` of the lower-left corner of a violation marker.
 pub(crate) fn gcell_of(pl: &Place, v: &Viol) -> usize {
-    let x = (v.lo[0].max(0) / pl.tile_dbu) as usize;
-    let y = (v.lo[1].max(0) / pl.tile_dbu) as usize;
+    let x = ((v.lo[0] - pl.origin[0]).max(0) / pl.tile_dbu) as usize;
+    let y = ((v.lo[1] - pl.origin[1]).max(0) / pl.tile_dbu) as usize;
     y.min(pl.ny - 1) * pl.nx + x.min(pl.nx - 1)
 }
 
@@ -943,18 +997,18 @@ pub(crate) struct Inst {
     pub area: f64,
 }
 
-pub(crate) fn by_master(
-    pl: &Place,
-    v: &[Viol],
-    insts: &[Inst],
-    vg: &[f64],
-    region: &[bool],
-) -> Vec<MasterRow> {
-    let psum = Psum::new(pl.nx, pl.ny, vg);
+/// Per master the violations observed under its instances and the number expected from the
+/// density of the violations around them: the violations of the 3 x 3 `GCell`s of an instance
+/// per area, times its area. Both counts are of the located violations (those with a master
+/// under them), so a violation over no cell is in neither.
+pub(crate) fn by_master(pl: &Place, v: &[Viol], insts: &[Inst], region: &[bool]) -> Vec<MasterRow> {
+    let located: Vec<Viol> = v.iter().filter(|x| x.cell.is_some()).cloned().collect();
+    let vg = per_gcell(pl, &located);
+    let psum = Psum::new(pl.nx, pl.ny, &vg);
     let tile2 = (pl.tile_dbu * pl.tile_dbu) as f64;
     let at = |c: [i64; 2]| {
-        let x = ((c[0].max(0) / pl.tile_dbu) as usize).min(pl.nx - 1);
-        let y = ((c[1].max(0) / pl.tile_dbu) as usize).min(pl.ny - 1);
+        let x = (((c[0] - pl.origin[0]).max(0) / pl.tile_dbu) as usize).min(pl.nx - 1);
+        let y = (((c[1] - pl.origin[1]).max(0) / pl.tile_dbu) as usize).min(pl.ny - 1);
         (x, y)
     };
     let mut obs: BTreeMap<&str, u64> = BTreeMap::new();
@@ -1000,93 +1054,27 @@ pub(crate) fn by_master(
 // ---------------------------------------------------------------------------------------------
 // Instances of the DEF and sizes of the LEF.
 
-/// The sizes of the macros of a LEF text, in microns: `MACRO name ... SIZE w BY h ;`.
-pub(crate) fn lef_sizes(text: &str) -> BTreeMap<String, [f64; 2]> {
-    let mut out = BTreeMap::new();
-    let mut cur: Option<String> = None;
-    for l in text.lines() {
-        let t: Vec<&str> = l.split_whitespace().collect();
-        match t.as_slice() {
-            ["MACRO", name, ..] => cur = Some((*name).to_owned()),
-            ["SIZE", w, "BY", h, ..] => {
-                if let (Some(m), Ok(w), Ok(h)) = (cur.take(), w.parse(), h.parse()) {
-                    out.insert(m, [w, h]);
-                }
-            }
-            _ => {}
-        }
+/// Reads `instances_out`: per placed instance its master and box in DBU.
+pub(crate) fn parse_instances(text: &str) -> Result<Vec<Inst>> {
+    let mut lines = text.lines();
+    if lines.next() != Some("master\txlo\tylo\txhi\tyhi") {
+        bail!("the instance file has no `master xlo ylo xhi yhi` header");
     }
-    out
-}
-
-/// The units of a DEF (`UNITS DISTANCE MICRONS n`), its component lines and the lines it could
-/// not read. Placed components only.
-pub(crate) fn def_components(
-    text: &str,
-    sizes: &BTreeMap<String, [f64; 2]>,
-    dbu_per_um: i64,
-) -> (Vec<Inst>, u64) {
     let mut out = Vec::new();
-    let mut skipped = 0;
-    let mut on = false;
-    for l in text.lines() {
-        let t: Vec<&str> = l.split_whitespace().collect();
-        if t.first() == Some(&"COMPONENTS") {
-            on = true;
-            continue;
-        }
-        if t.first() == Some(&"END") && t.get(1) == Some(&"COMPONENTS") {
-            break;
-        }
-        if !on || t.first() != Some(&"-") {
-            continue;
-        }
-        let parsed = (|| {
-            let master = *t.get(2)?;
-            let p = t.iter().position(|s| *s == "(")?;
-            let x: i64 = t.get(p + 1)?.parse().ok()?;
-            let y: i64 = t.get(p + 2)?.parse().ok()?;
-            let o = *t.get(p + 4)?;
-            let [w, h] = *sizes.get(master)?;
-            let (w, h) = if matches!(o, "E" | "W" | "FE" | "FW") {
-                (h, w)
-            } else {
-                (w, h)
-            };
-            let (w, h) = (w * dbu_per_um as f64, h * dbu_per_um as f64);
-            Some(Inst {
-                master: master.to_owned(),
-                centre: [x + (w / 2.0) as i64, y + (h / 2.0) as i64],
-                area: w * h,
-            })
-        })();
-        match parsed {
-            Some(i) => out.push(i),
-            None => skipped += 1,
-        }
+    for (i, l) in lines.enumerate() {
+        let f: Vec<&str> = l.split('\t').collect();
+        let c = |k: usize| field::<i64>(&f, k, i + 2);
+        let (x0, y0, x1, y1) = (c(1)?, c(2)?, c(3)?, c(4)?);
+        out.push(Inst {
+            master: f
+                .first()
+                .context("an instance line has no master")?
+                .to_string(),
+            centre: [i64::midpoint(x0, x1), i64::midpoint(y0, y1)],
+            area: ((x1 - x0) * (y1 - y0)) as f64,
+        });
     }
-    (out, skipped)
-}
-
-/// `UNITS DISTANCE MICRONS n` of a DEF text.
-pub(crate) fn def_units(text: &str) -> Result<i64> {
-    for l in text.lines().take(200) {
-        let t: Vec<&str> = l.split_whitespace().collect();
-        if let ["UNITS", "DISTANCE", "MICRONS", n, ..] = t.as_slice() {
-            return n.parse().context("the DEF units");
-        }
-    }
-    bail!("the DEF has no UNITS line in its first 200 lines")
-}
-
-/// The first `lines` bytes of a file as text, for the header of a DEF.
-pub(crate) fn read_head(path: &Path, bytes: usize) -> Result<String> {
-    use std::io::Read as _;
-    let mut f = std::fs::File::open(path).with_context(|| path.display().to_string())?;
-    let mut b = vec![0_u8; bytes];
-    let n = f.read(&mut b)?;
-    b.truncate(n);
-    Ok(String::from_utf8_lossy(&b).into_owned())
+    Ok(out)
 }
 
 /// The row site area of a kit in square microns (the `unithd` site of the sky130 HD library,

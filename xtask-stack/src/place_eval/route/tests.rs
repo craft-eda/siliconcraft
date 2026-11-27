@@ -10,6 +10,7 @@ fn place(nx: usize, ny: usize, tile: i64) -> Place {
         nx,
         ny,
         tile_dbu: tile,
+        origin: [0, 0],
         dbu_per_um: 1000,
         area: vec![0.0; nx * ny],
         pins: vec![0.0; nx * ny],
@@ -107,10 +108,9 @@ fn use_per_layer_and_ace_on_a_hand_distribution() {
 
 const VIOL: &str = "code\trule\tlayer\txlo\tylo\txhi\tyhi\towners\n\
 DRC0001\tshort\tmet1\t900\t900\t1100\t1100\ta b\n\
-DRC0006\tmetal_spacing\tmet2\t3100\t50\t3200\t90\tVPWR n7\n\
+DRC0006\tmetal_spacing\tmet2\t3100\t50\t3200\t90\t(unconnected power pins) n7\n\
 DRC0001\tshort\tmet1\t3999\t3999\t4000\t4000\tc d\n";
-const ANAT: &str =
-    "pin_gap\tcell\n0\tsky130_fd_sc_hd__nand2_1\n\t\n250\tsky130_fd_sc_hd__a21oi_1\n";
+const ANAT: &str = "pin_gap\tsupply\tcell\n0\t0\tsky130_fd_sc_hd__nand2_1\n\t1\t\n250\t0\tsky130_fd_sc_hd__a21oi_1\n";
 
 /// Markers land in the `GCell` of their lower-left corner, whatever their centre: the first has
 /// its centre at (1000, 1000), in `GCell` (1, 1), and its corner in (0, 0). The third lies at the
@@ -130,7 +130,8 @@ fn markers_are_binned_by_their_lower_left_corner() {
         ("short", "met1", Some(0), false)
     );
     assert_eq!(v[1].cell, None);
-    assert!(v[1].power, "VPWR among the owners");
+    assert!(v[1].power, "the supply flag of the anatomy file");
+    assert!(!v[0].power && !v[2].power);
     assert_eq!(v[2].cell.as_deref(), Some("sky130_fd_sc_hd__a21oi_1"));
     let g = per_gcell(&pl, &v);
     let mut want = vec![0.0; 16];
@@ -150,9 +151,12 @@ fn markers_are_binned_by_their_lower_left_corner() {
 
 #[test]
 fn the_anatomy_file_must_match_the_violations() {
-    assert!(parse_violations(VIOL, Some("pin_gap\tcell\n0\tx\n")).is_err());
-    assert!(parse_violations(VIOL, Some("gap\tcell\n")).is_err());
-    let long = format!("{ANAT}1\ty\n");
+    assert!(parse_violations(VIOL, Some("pin_gap\tsupply\tcell\n0\t0\tx\n")).is_err());
+    assert!(parse_violations(VIOL, Some("gap\tsupply\tcell\n")).is_err());
+    // The supply flag is 0 or 1, and a line has three fields.
+    let bad = ANAT.replacen("\t1\t\n", "\t2\t\n", 1);
+    assert!(parse_violations(VIOL, Some(&bad)).is_err());
+    let long = format!("{ANAT}1\t0\ty\n");
     assert!(parse_violations(VIOL, Some(&long)).is_err());
     assert!(parse_violations("rule\n", None).is_err());
 }
@@ -189,7 +193,7 @@ fn anatomy_counts_touching_and_near_pins() {
 
 fn row(band: &str, kept: f64) -> String {
     format!(
-        "[[row]]\nband = \"{band}\"\nkept = {kept}\ndesign = \"d\"\ncommit = \"c\"\niterations = 5\nsource = \"s\"\n"
+        "[[row]]\nband = \"{band}\"\nkept = {kept}\ndesign = \"d\"\ncommit = \"c\"\niterations = 5\nkit = \"sky130\"\ntile_um = 6.9\nsource = \"s\"\n"
     )
 }
 
@@ -253,24 +257,23 @@ fn a_rudy_map_is_read() {
     let r = parse_rudy_map(t).unwrap();
     assert_eq!((r.nx, r.ny), (2, 1));
     assert_eq!((r.rudy[0], r.area[1], r.pins[0]), (131_072, 7, 3));
-    let pl = Place::new(&r, 10, 1000);
+    let pl = Place::new(&r, 10, [0, 0], 1000);
     assert_eq!(pl.rudy[0], 2.0);
     assert!(parse_rudy_map("column\trow\n").is_err());
 }
 
 #[test]
-fn lef_sizes_and_def_components_are_read() {
-    let lef = "MACRO a\n  SIZE 1 BY 2 ;\nEND a\nMACRO b\n  SIZE 3 BY 4 ;\nEND b\n";
-    let sizes = lef_sizes(lef);
-    assert_eq!(sizes["a"], [1.0, 2.0]);
-    let def = "UNITS DISTANCE MICRONS 1000 ;\nCOMPONENTS 3 ;\n - u1 a + PLACED ( 1000 2000 ) N ;\n - u2 b + FIXED ( 0 0 ) E ;\n - u3 zz + PLACED ( 0 0 ) N ;\nEND COMPONENTS\n";
-    assert_eq!(def_units(def).unwrap(), 1000);
-    let (i, skipped) = def_components(def, &sizes, 1000);
-    assert_eq!(skipped, 1);
-    assert_eq!(i[0].centre, [1500, 3000]);
-    assert_eq!(i[0].area, 2_000_000.0);
-    // A sideways instance swaps width and height.
-    assert_eq!(i[1].centre, [2000, 1500]);
+fn the_instance_file_is_read() {
+    let t = "master\txlo\tylo\txhi\tyhi\na\t1000\t2000\t2000\t4000\nb\t0\t0\t3000\t1000\n";
+    let i = parse_instances(t).unwrap();
+    assert_eq!(i.len(), 2);
+    assert_eq!(
+        (i[0].master.as_str(), i[0].centre, i[0].area),
+        ("a", [1500, 3000], 2_000_000.0)
+    );
+    assert_eq!(i[1].centre, [1500, 500]);
+    assert!(parse_instances("master\n").is_err());
+    assert!(parse_instances("master\txlo\tylo\txhi\tyhi\na\t1\n").is_err());
 }
 
 #[test]
@@ -280,32 +283,146 @@ fn a_region_is_four_integers() {
     assert!(parse_region("5,0,5,9").is_err());
 }
 
-/// Two masters with instances in the middle `GCell`, which holds all 6 violations around them:
-/// the expected count of each is 6 / (3 tiles of 1e6) times 5e5 = 1; one master saw 5, the other 1.
+/// A uniform case: every tile of a 3 x 3 grid has 4 located violations (two of each master) and
+/// two instances that fill it (600,000 and 400,000 square DBU of a tile of 1,000,000). The
+/// violations per area are the same everywhere, so the expected counts add up to the observed
+/// ones: the ratios average 1 by area. Violations over no cell (5 of them in one tile) are in
+/// neither count and change nothing.
 #[test]
-fn a_master_with_more_violations_than_its_place_predicts_is_above_one() {
-    let pl = place(3, 1, 1000);
-    let vg = vec![0.0, 6.0, 0.0];
-    let at = |m: &str| Inst {
-        master: m.to_owned(),
-        centre: [1500, 500],
-        area: 1_000_000.0 / 2.0,
-    };
-    let insts = [at("a"), at("b")];
+fn the_observed_over_expected_ratios_average_one_on_a_uniform_case() {
+    let pl = place(3, 3, 1000);
     let mut v = Vec::new();
-    for (cell, n) in [("a", 5), ("b", 1)] {
-        for _ in 0..n {
-            let mut x = short_at(None);
-            x.cell = Some(cell.to_owned());
-            v.push(x);
+    let mut insts = Vec::new();
+    for ty in 0..3_i64 {
+        for tx in 0..3_i64 {
+            for (k, cell) in ["a", "b", "a", "b"].iter().enumerate() {
+                let mut x = short_at(None);
+                x.lo = [tx * 1000 + 10 * k as i64, ty * 1000];
+                x.hi = [x.lo[0] + 5, x.lo[1] + 5];
+                x.cell = Some((*cell).to_owned());
+                v.push(x);
+            }
+            for (cell, area) in [("a", 600_000.0), ("b", 400_000.0)] {
+                insts.push(Inst {
+                    master: cell.to_owned(),
+                    centre: [tx * 1000 + 500, ty * 1000 + 500],
+                    area,
+                });
+            }
         }
     }
-    let r = by_master(&pl, &v, &insts, &vg, &[false, true, false]);
+    for _ in 0..5 {
+        let mut x = short_at(None);
+        x.lo = [10, 10];
+        x.hi = [15, 15];
+        v.push(x);
+    }
+    let r = by_master(&pl, &v, &insts, &[false; 9]);
+    let obs: f64 = r.iter().map(|m| m.violations as f64).sum();
+    let exp: f64 = r
+        .iter()
+        .map(|m| m.violations as f64 / m.observed_over_expected)
+        .sum();
+    assert_eq!(obs, 36.0);
+    assert!((obs / exp - 1.0).abs() < 1e-12, "{obs} {exp}");
+    // By master: 18 observed against 21.6 and 14.4 expected.
     assert_eq!(r.len(), 2);
-    assert_eq!(r[0].master, "a");
-    assert_eq!(r[0].observed_over_expected, 5.0);
-    assert_eq!(r[1].observed_over_expected, 1.0);
-    assert_eq!(r[0].in_region, 1.0);
+    let ratio = |m: &str| {
+        r.iter()
+            .find(|x| x.master == m)
+            .unwrap()
+            .observed_over_expected
+    };
+    assert!((ratio("a") - 18.0 / 21.6).abs() < 1e-12);
+    assert!((ratio("b") - 18.0 / 14.4).abs() < 1e-12);
+}
+
+/// The grid does not start at the origin: a die with its lower-left corner at (1,000,000,
+/// 2,000,000) DBU has its `GCell`s from there, in the bins, the region and the masters.
+#[test]
+fn a_grid_with_another_origin_bins_from_its_own_corner() {
+    let mut pl = place(4, 4, 1000);
+    pl.origin = [1_000_000, 2_000_000];
+    let mut x = short_at(None);
+    x.lo = [1_000_900, 2_001_100];
+    x.hi = [1_000_950, 2_001_150];
+    // The `GCell` (0, 1): column 0, row 1.
+    assert_eq!(gcell_of(&pl, &x), 4);
+    // A region in the same coordinates holds the `GCell`s by their centres.
+    let m = group_mask(&pl, &[[1_000_000, 2_000_000, 1_002_000, 2_001_000]]);
+    let held: Vec<usize> = (0..16).filter(|&i| m[i]).collect();
+    assert_eq!(held, [0, 1]);
+    // An instance at the corner of the second column is in that column.
+    let insts = [Inst {
+        master: "a".to_owned(),
+        centre: [1_001_500, 2_000_500],
+        area: 1.0,
+    }];
+    let mut v = short_at(None);
+    v.lo = [1_001_100, 2_000_100];
+    v.hi = [1_001_150, 2_000_150];
+    v.cell = Some("a".to_owned());
+    let r = by_master(&pl, &[v], &insts, &[false; 16]);
+    // One violation in the tile of the instance, a window of 3 x 2 tiles at the die edge:
+    // expected 1 / (6 * 1e6) * 1, so the ratio is 6e6.
+    assert!(
+        (r[0].observed_over_expected - 6e6).abs() < 1e-3,
+        "{}",
+        r[0].observed_over_expected
+    );
+}
+
+/// The map keeps its origin: the corner of tile (0, 0).
+#[test]
+fn the_tile_map_keeps_its_origin() {
+    let t = "column\trow\tx\ty\tdemand\tcapacity\tmet1\n0\t0\t500\t700\t0\t0\t0\n1\t0\t600\t700\t0\t0\t0\n";
+    let m = parse_tile_map(t).unwrap();
+    assert_eq!((m.origin, m.tile_dbu), ([500, 700], 100));
+}
+
+/// One quantile rule for the whole report: the smallest value that a share of the values does
+/// not exceed. Over 1 to 10: the median is 5, the 90th 9, the 95th 10 (the same as the layer's
+/// 95th percentile).
+#[test]
+fn one_quantile_rule() {
+    let s: Vec<f64> = (1..=10).map(f64::from).collect();
+    assert_eq!(
+        [
+            percentile(&s, 0.5),
+            percentile(&s, 0.9),
+            percentile(&s, 0.95),
+            percentile(&s, 0.99)
+        ],
+        [5.0, 9.0, 10.0, 10.0]
+    );
+    let n = 200;
+    let p = Provider {
+        id: "t".to_owned(),
+        layers: vec!["met1".to_owned()],
+        free: vec![vec![200.0; n]],
+        dem: vec![(0..n).map(|i| i as f64).collect()],
+    };
+    let u: Vec<f64> = (0..n).map(|i| i as f64 / 200.0).collect();
+    assert_eq!(provider_score(&p, n).layers[0].p95, percentile(&u, 0.95));
+}
+
+#[test]
+fn the_data_files_must_match_the_kit_the_grid_and_the_iterations() {
+    let mut e = envelope();
+    e.check("sky130", 6.9).unwrap();
+    let err = format!("{:#}", e.check("asap7", 6.9).unwrap_err());
+    assert!(err.contains("sky130") && err.contains("asap7"), "{err}");
+    let err = format!("{:#}", e.check("sky130", 0.57).unwrap_err());
+    assert!(err.contains("6.9") && err.contains("0.57"), "{err}");
+    assert!(e.of("w999").is_err());
+    e.kit = "asap7".to_owned();
+    assert!(e.check("asap7", 6.9).is_ok());
+    let t = KeptTable::parse(&row("lt0.6", 0.1)).unwrap();
+    t.check("sky130", 6.9, 5).unwrap();
+    let err = format!("{:#}", t.check("sky130", 6.9, 3).unwrap_err());
+    assert!(err.contains('5') && err.contains('3'), "{err}");
+    assert!(t.check("asap7", 6.9, 5).is_err());
+    assert!(t.check("sky130", 4.0, 5).is_err());
 }
 
 fn inputs(viol0: Option<Vec<Viol>>, viol_n: Option<(u32, Vec<Viol>)>) -> Inputs {
@@ -315,6 +432,7 @@ fn inputs(viol0: Option<Vec<Viol>>, viol_n: Option<(u32, Vec<Viol>)>) -> Inputs 
         nx,
         ny,
         tile_dbu: 1000,
+        origin: [0, 0],
         layers: vec!["met1".to_owned()],
         free: vec![vec![256 * 10; n]],
         dem: vec![vec![dem; n]],
@@ -347,6 +465,8 @@ fn envelope() -> Envelope {
             .collect::<BTreeMap<_, _>>()
     };
     Envelope {
+        kit: "sky130".to_owned(),
+        tile_um: 6.9,
         w117: m(0.1),
         w3: m(0.1),
         source: "test".to_owned(),
@@ -399,7 +519,7 @@ fn the_score_is_the_same_twice_and_reports_the_levels() {
         (1, 0.25)
     );
     // The kept-share rows of the run: the band with violations only.
-    let rows = kept_rows(&a, "d", "c", "s").unwrap();
+    let rows = kept_rows(&a, "d", "c", "sky130", "s").unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!((rows[0].band.as_str(), rows[0].kept), ("0.8-0.85", 0.25));
     let back = KeptTable::parse(&kept_toml(&rows).unwrap()).unwrap();

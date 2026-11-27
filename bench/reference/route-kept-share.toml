@@ -15,6 +15,8 @@ kept = 0.0018
 design = "ibex.full"
 commit = "f76e8acf04"
 iterations = 5
+kit = "sky130"
+tile_um = 6.9
 source = "route fundamental study, convergence run; the bands 0 to 0.5 and 0.5 to 0.6 taken together"
 
 [[row]]
@@ -23,6 +25,8 @@ kept = 0.029
 design = "ibex.full"
 commit = "f76e8acf04"
 iterations = 5
+kit = "sky130"
+tile_um = 6.9
 source = "route fundamental study, convergence run"
 
 [[row]]
@@ -31,6 +35,8 @@ kept = 0.22
 design = "ibex.full"
 commit = "f76e8acf04"
 iterations = 5
+kit = "sky130"
+tile_um = 6.9
 source = "route fundamental study, convergence run"
 
 [[row]]
@@ -39,6 +45,8 @@ kept = 0.331
 design = "ibex.full"
 commit = "f76e8acf04"
 iterations = 5
+kit = "sky130"
+tile_um = 6.9
 source = "route fundamental study, convergence run"
 
 [[row]]
@@ -47,4 +55,6 @@ kept = 0.428
 design = "ibex.full"
 commit = "f76e8acf04"
 iterations = 5
+kit = "sky130"
+tile_um = 6.9
 source = "route fundamental study, convergence run"

@@ -32,6 +32,7 @@
     reason = "geometry: the sides l, r, b, t, the rectangles a, b and the polygon p"
 )]
 
+pub mod anatomy;
 pub mod antenna;
 pub mod check;
 pub mod codes;

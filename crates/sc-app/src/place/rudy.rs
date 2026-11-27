@@ -6,9 +6,8 @@ use sc_api::fact::Fact;
 use sc_db::MasterRef;
 use sc_db::library::model::MasterClass;
 use sc_format::IO0002;
-use sc_grid::tiles::TileGrid;
 use sc_kernel::{Ctx, try_map};
-use sc_place::rudy::{DEMAND_FRAC_BITS, RudyMap, demand_stats, rudy};
+use sc_place::rudy::{DEMAND_FRAC_BITS, RudyMap, demand_stats, rudy, tile_counts};
 use sc_place::{ObjSrc, PlaceModel};
 use std::fmt::Write as _;
 
@@ -39,41 +38,19 @@ pub struct PlaceRudyParams {
 /// The rows of the map file per task.
 const ROWS_PER_TASK: usize = 64;
 
-/// Per tile, the area of the cells with their centre in it (DBU squared; filler cells,
-/// class `CORE SPACER`, and ports excluded) and the pins of the nets at their pin positions.
-/// One serial pass over the objects and the pins with integer additions: the same order of
-/// work as the map itself and no larger than building the model.
-fn tile_counts(model: &PlaceModel, d: &sc_db::Design, grid: &TileGrid) -> (Vec<u64>, Vec<u32>) {
-    let [ax, ay] = grid.axis();
-    let mut area = vec![0_u64; grid.len()];
-    let mut pins = vec![0_u32; grid.len()];
-    let objs = &model.objs;
-    for i in 0..objs.len() {
-        let ObjSrc::Inst(id) = objs.src[i] else {
-            continue;
-        };
-        if let (MasterRef::LibCell(c), Some(libs)) =
-            (*d.insts.master.get(id.raw()), d.libs.as_deref())
-            && libs.master(c).class == MasterClass::CoreSpacer
-        {
-            continue;
-        }
-        let (w, h) = objs.size(i, objs.orient[i]);
-        let cx = i64::from(objs.at[i].x) + i64::from(w) / 2;
-        let cy = i64::from(objs.at[i].y) + i64::from(h) / 2;
-        let k = grid.index(ax.at(cx), ay.at(cy));
-        area[k] += u64::try_from(i64::from(w) * i64::from(h)).unwrap_or(0);
-    }
-    for n in 0..model.net_count() {
-        for p in model.nets.row(n) {
-            let o = p.obj as usize;
-            let off = model.pin_off2(o, p.slot as usize, objs.orient[o]);
-            let x = i64::midpoint(2 * i64::from(objs.at[o].x), off[0]);
-            let y = i64::midpoint(2 * i64::from(objs.at[o].y), off[1]);
-            pins[grid.index(ax.at(x), ay.at(y))] += 1;
-        }
-    }
-    (area, pins)
+/// The objects that count no area: the filler cells (class `CORE SPACER`).
+fn fillers(model: &PlaceModel, d: &sc_db::Design) -> Vec<bool> {
+    (0..model.objs.len())
+        .map(|i| {
+            let ObjSrc::Inst(id) = model.objs.src[i] else {
+                return false;
+            };
+            matches!(
+                (*d.insts.master.get(id.raw()), d.libs.as_deref()),
+                (MasterRef::LibCell(c), Some(libs)) if libs.master(c).class == MasterClass::CoreSpacer
+            )
+        })
+        .collect()
 }
 
 /// The map file: a header, then one line per tile in tile order.
@@ -193,7 +170,9 @@ params = { tile_um = 10.0 }
         let s = demand_stats(&map, dbu);
         ctx.env.job.charge(grid.len() as u64)?;
         if let Some(out) = &p.map_out {
-            let (area, pins) = tile_counts(&model, &snap.design, &grid);
+            let skip = fillers(&model, &snap.design);
+            let (area, pins) =
+                tile_counts(&model, &model.objs.at, &model.objs.orient, &skip, &grid)?;
             let text = map_text(&map, &area, &pins)?;
             std::fs::write(out, text)
                 .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {out}: {e}")))?;
@@ -348,6 +327,44 @@ mod tests {
         // The 19 pins of the 8 nets are all counted once.
         let pins: u32 = rows.iter().map(|r| r[6].parse::<u32>().unwrap()).sum();
         assert_eq!(pins, 19);
+    }
+
+    /// The tile counts do not depend on the size of the tasks: one object or net per task,
+    /// three, and all of them give the same numbers, and the area and pins add up.
+    #[test]
+    fn the_tile_counts_are_the_same_for_any_task_size() {
+        let reg = standard();
+        let (ctx, _dir) = loaded(&reg);
+        let snap = ctx.db.snapshot();
+        let (model, _) = sc_place::PlaceModel::build(&snap, &ctx.env.job).unwrap();
+        let grid = crate::place::maps::die_grid(&snap.design, 7.0, model.dbu_per_um).unwrap();
+        let skip = vec![false; model.objs.len()];
+        let run = |grain| {
+            sc_place::rudy::tile_counts_grained(
+                &model,
+                &model.objs.at,
+                &model.objs.orient,
+                &skip,
+                &grid,
+                grain,
+            )
+            .unwrap()
+        };
+        let base = run(1);
+        assert_eq!(run(3), base);
+        assert_eq!(run(1000), base);
+        assert_eq!(base.1.iter().sum::<u32>(), 19);
+        // A skipped object has no area.
+        let mut one = skip.clone();
+        one[0] = true;
+        let (area, _) =
+            sc_place::rudy::tile_counts(&model, &model.objs.at, &model.objs.orient, &one, &grid)
+                .unwrap();
+        assert_eq!(
+            area.iter().sum::<u64>() + 8,
+            base.0.iter().sum::<u64>(),
+            "a0 is 4 by 2"
+        );
     }
 
     #[test]

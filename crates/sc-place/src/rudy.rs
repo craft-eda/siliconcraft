@@ -126,6 +126,87 @@ fn pin2(m: &PlaceModel, pos: &[Point], orient: &[Orient], obj: usize, slot: usiz
     ]
 }
 
+/// The cells and the pins per tile: for every tile of `grid` the area (DBU squared) of the
+/// objects with their centre in it, leaving out those with `skip[object]`, and the pins of the
+/// nets at their positions. Ports have no area; a pin outside the grid counts in the nearest
+/// tile.
+///
+/// Integer additions into atomic counters, in tasks of [`GRAIN`] objects or nets, so the
+/// result does not depend on the thread count or the order of the tasks. Memory: 8 bytes per
+/// tile and 4 per tile.
+///
+/// # Errors
+/// The error of the parallel map.
+///
+/// # Panics
+/// Panics when `pos`, `orient` or `skip` has fewer entries than the model has objects.
+pub fn tile_counts(
+    m: &PlaceModel,
+    pos: &[Point],
+    orient: &[Orient],
+    skip: &[bool],
+    grid: &TileGrid,
+) -> Result<(Vec<u64>, Vec<u32>), Diagnostic> {
+    tile_counts_grained(m, pos, orient, skip, grid, GRAIN)
+}
+
+/// [`tile_counts`] with the tasks of `grain` objects or nets (the result is the same for any
+/// grain; a test says so).
+///
+/// # Errors
+/// The error of the parallel map.
+///
+/// # Panics
+/// As [`tile_counts`]; also when `grain` is 0.
+pub fn tile_counts_grained(
+    m: &PlaceModel,
+    pos: &[Point],
+    orient: &[Orient],
+    skip: &[bool],
+    grid: &TileGrid,
+    grain: usize,
+) -> Result<(Vec<u64>, Vec<u32>), Diagnostic> {
+    use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+    assert!(
+        pos.len() >= m.objs.len() && orient.len() >= m.objs.len() && skip.len() >= m.objs.len(),
+        "one position, orientation and skip flag per object"
+    );
+    let [ax, ay] = grid.axis();
+    let area: Vec<AtomicU64> = (0..grid.len()).map(|_| AtomicU64::new(0)).collect();
+    let pins: Vec<AtomicU32> = (0..grid.len()).map(|_| AtomicU32::new(0)).collect();
+    let objs: Vec<usize> = (0..m.objs.len()).step_by(grain).collect();
+    sc_kernel::try_map(&objs, |_, &start| {
+        for i in start..(start + grain).min(m.objs.len()) {
+            if skip[i] || !matches!(m.objs.src[i], crate::model::ObjSrc::Inst(_)) {
+                continue;
+            }
+            let (w, h) = m.objs.size(i, orient[i]);
+            let cx = i64::from(pos[i].x) + i64::from(w) / 2;
+            let cy = i64::from(pos[i].y) + i64::from(h) / 2;
+            let a = u64::try_from(i64::from(w) * i64::from(h)).unwrap_or(0);
+            area[grid.index(ax.at(cx), ay.at(cy))].fetch_add(a, Relaxed);
+        }
+        Ok(())
+    })?;
+    let nets: Vec<usize> = (0..m.net_count()).step_by(grain).collect();
+    sc_kernel::try_map(&nets, |_, &start| {
+        for n in start..(start + grain).min(m.net_count()) {
+            for p in m.nets.row(n) {
+                let o = p.obj as usize;
+                let off = m.pin_off2(o, p.slot as usize, orient[o]);
+                let x = i64::midpoint(2 * i64::from(pos[o].x), off[0]);
+                let y = i64::midpoint(2 * i64::from(pos[o].y), off[1]);
+                pins[grid.index(ax.at(x), ay.at(y))].fetch_add(1, Relaxed);
+            }
+        }
+        Ok(())
+    })?;
+    Ok((
+        area.iter().map(|a| a.load(Relaxed)).collect(),
+        pins.iter().map(|p| p.load(Relaxed)).collect(),
+    ))
+}
+
 /// The RUDY map of the nets of `m` at `pos` with `orient`.
 ///
 /// # Errors

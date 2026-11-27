@@ -106,8 +106,6 @@ pub(crate) struct Row0 {
     pub by_class_layer: Vec<super::ClassLayer>,
     /// The masters, when the DEF and the LEF were read.
     pub masters: Vec<super::MasterRow>,
-    /// The components of the DEF that could not be read as placed instances of a LEF macro.
-    pub components_skipped: u64,
     /// The distance (um) that "near a pin" means.
     pub near_pin_um: f64,
 }
@@ -166,7 +164,7 @@ pub(crate) struct Inputs {
     /// Iteration 0, and the violations after `repair_iterations`.
     pub viol0: Option<Vec<Viol>>,
     pub viol_n: Option<(u32, Vec<Viol>)>,
-    pub insts: Option<(Vec<super::Inst>, u64)>,
+    pub insts: Option<Vec<super::Inst>>,
 }
 
 /// The score of the inputs. A pure function: the same inputs give the same score.
@@ -200,7 +198,7 @@ pub(crate) fn assemble(
             bail!("the map of {name} is not on the grid of route.global");
         }
     }
-    let pl = Place::new(&inp.rudy, t.tile_dbu, inp.dbu_per_um);
+    let pl = Place::new(&inp.rudy, t.tile_dbu, t.origin, inp.dbu_per_um);
     let n = t.nx * t.ny;
     let provs = [
         Provider::of_rudy("place.rudy", &inp.congestion),
@@ -274,11 +272,11 @@ pub(crate) fn assemble(
             notes
                 .push("no anatomy: the pin gap and the cell of a violation are missing".to_owned());
         }
-        let (masters, skipped) = if let Some((i, s)) = &inp.insts {
-            (super::by_master(&pl, v0, i, &vg, region_mask), *s)
+        let masters = if let Some(i) = &inp.insts {
+            super::by_master(&pl, v0, i, region_mask)
         } else {
-            notes.push("no LEF or DEF components: no per-master anatomy".to_owned());
-            (Vec::new(), 0)
+            notes.push("no instance file: no per-master anatomy".to_owned());
+            Vec::new()
         };
         if kept.is_none() {
             notes.push("no kept-share table: no predicted residual".to_owned());
@@ -288,7 +286,6 @@ pub(crate) fn assemble(
             groups: gv,
             by_class_layer: super::by_class_layer(&pl, v0, region_mask, near_dbu),
             masters,
-            components_skipped: skipped,
             near_pin_um: NEAR_PIN_UM,
         });
         v0g = Some(vg);
@@ -355,6 +352,7 @@ pub(crate) fn kept_rows(
     s: &RouteScore,
     design: &str,
     commit: &str,
+    kit: &str,
     source: &str,
 ) -> Result<Vec<KeptRow>> {
     let r = s.repair.as_ref().context("no level 3 result")?;
@@ -375,6 +373,8 @@ pub(crate) fn kept_rows(
             design: design.to_owned(),
             commit: commit.to_owned(),
             iterations: r.iterations,
+            kit: kit.to_owned(),
+            tile_um: s.grid.tile_um,
             source: source.to_owned(),
         })
         .collect())
@@ -399,6 +399,7 @@ const ESTIMATE_MAP: &str = "out/estimate.tsv";
 const GLOBAL_MAP: &str = "out/global.tsv";
 const VIOLATIONS: &str = "out/violations.tsv";
 const ANATOMY: &str = "out/anatomy.tsv";
+const INSTANCES: &str = "out/instances.tsv";
 
 /// The flow of a level run: the maps of the providers, and `route.detailed` when `detailed`.
 /// With `maps` false only the global route and the detailed route run.
@@ -459,7 +460,7 @@ pub(crate) fn level_flow(
         steps.push((
             "detailed",
             "route.detailed",
-            json!({"violations_out": VIOLATIONS, "anatomy_out": ANATOMY}),
+            json!({"violations_out": VIOLATIONS, "anatomy_out": ANATOMY, "instances_out": INSTANCES}),
         ));
     }
     let mut t = String::new();
@@ -546,8 +547,6 @@ pub(crate) fn run_levels(
         .ok()
         .map(|t| KeptTable::parse(&t))
         .transpose()?;
-    let head = super::read_head(def, 1 << 16)?;
-    let dbu_per_um = super::def_units(&head)?;
     let mut cost = BTreeMap::new();
     let detailed = opts.level >= 2;
     let d1 = work.join("route-a");
@@ -590,15 +589,24 @@ pub(crate) fn run_levels(
         None
     };
     let insts = if detailed {
-        instances(def, kit, dbu_per_um)
+        Some(super::parse_instances(&read(&d1, INSTANCES)?)?)
     } else {
         None
     };
+    let global = super::parse_tile_map(&read(&d1, GLOBAL_MAP)?)?;
+    // The DBU per micron follow from the `GCell` side in both units.
+    #[allow(clippy::cast_possible_truncation, reason = "a small whole number")]
+    let dbu_per_um = (global.tile_dbu as f64 / grid.tile_um).round() as i64;
+    let side_um = global.tile_dbu as f64 / dbu_per_um as f64;
+    envelope.check(kit.id(), side_um)?;
+    if let Some(k) = &kept {
+        k.check(kit.id(), side_um, opts.iterations)?;
+    }
     let inp = Inputs {
         rudy: super::parse_rudy_map(&read(&d1, RUDY_MAP)?)?,
         congestion: super::parse_tile_map(&read(&d1, CONGESTION_MAP)?)?,
         estimate: super::parse_tile_map(&read(&d1, ESTIMATE_MAP)?)?,
-        global: super::parse_tile_map(&read(&d1, GLOBAL_MAP)?)?,
+        global,
         dbu_per_um,
         site_um2: super::site_um2(kit),
         viol0,
@@ -612,17 +620,6 @@ pub(crate) fn run_levels(
         s.passes_ran = Some(t.contains("PLC0412"));
     }
     Ok(s)
-}
-
-/// The placed components of the DEF with the macro sizes of the platform LEF, when `SC_ORFS` is
-/// set and the files read.
-fn instances(def: &Path, kit: crate::pulp::kit::Kit, dbu: i64) -> Option<(Vec<super::Inst>, u64)> {
-    let orfs = std::env::var_os("SC_ORFS").map(PathBuf::from)?;
-    let (platform, lefs) = crate::place_eval::platform_files(kit);
-    let lef =
-        std::fs::read_to_string(orfs.join("flow/platforms").join(platform).join(lefs[1])).ok()?;
-    let text = std::fs::read_to_string(def).ok()?;
-    Some(super::def_components(&text, &super::lef_sizes(&lef), dbu))
 }
 
 // ---------------------------------------------------------------------------------------------

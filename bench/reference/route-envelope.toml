@@ -7,6 +7,8 @@
 # dens: cell area share; pins: signal pins per um2; rudy: RUDY wire per um2 (um/um2);
 # wpp: wire per pin (um); use15: demand over free track length of met1 to met5.
 source = "route fundamental study, ibex.minimal and cv32e40p.default, maximum over windows"
+kit = "sky130"
+tile_um = 6.9
 
 [w117]
 dens = 0.768

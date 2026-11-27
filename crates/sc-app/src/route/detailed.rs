@@ -55,6 +55,9 @@ pub struct RouteDetailedParams {
     /// (`anatomy_out`), in the order of `violations_out`.
     #[serde(default)]
     pub anatomy_out: Option<String>,
+    /// A file with one line per placed library instance: its master and its box in DBU.
+    #[serde(default)]
+    pub instances_out: Option<String>,
     /// A file that takes the state of the repair after each finished row, replaced each time
     /// (`route.detailed.save_rows`).
     #[serde(default)]
@@ -781,7 +784,7 @@ impl Command<Ctx> for RouteDetailedCmd {
             &["route.detailed", "route.pin_access", "run.effort"],
             &["rows_in"],
         )
-        .with_outputs(&["violations_out", "anatomy_out", "rows_out"])
+        .with_outputs(&["violations_out", "anatomy_out", "instances_out", "rows_out"])
         .with_phases(PHASES)
         .with_optional_phases(OPTIONAL_PHASES)
         .with_description(
@@ -1028,6 +1031,10 @@ params = { }
         if let Some(path) = &p.anatomy_out {
             let t = super::anatomy::anatomy_text(d, &libs, &violations)?;
             std::fs::write(path, t)
+                .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {path}: {e}")))?;
+        }
+        if let Some(path) = &p.instances_out {
+            std::fs::write(path, super::anatomy::instances_text(d, &libs))
                 .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {path}: {e}")))?;
         }
         let rules = rule_counts(&libs, &tally(&violations)?);
