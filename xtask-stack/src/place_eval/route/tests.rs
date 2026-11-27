@@ -17,7 +17,7 @@ fn place(nx: usize, ny: usize, tile: i64) -> Place {
     }
 }
 
-/// One layer, every GCell with `free` DBU of free track and `dem(x, y)` DBU of wire.
+/// One layer, every `GCell` with `free` DBU of free track and `dem(x, y)` DBU of wire.
 fn provider(nx: usize, ny: usize, free: f64, dem: impl Fn(usize, usize) -> f64) -> Provider {
     let mut d = Vec::new();
     for y in 0..ny {
@@ -56,7 +56,7 @@ fn bands_on_a_hand_grid_for_both_windows() {
     assert_eq!(band_counts(&pl, &p, 1), [17 * 34, 34, 0, 0, 16 * 34]);
 }
 
-/// The control of the test above: with every window shifted by one GCell the counts differ, so
+/// The control of the test above: with every window shifted by one `GCell` the counts differ, so
 /// the test sees a shift.
 #[test]
 fn a_shifted_window_changes_the_counts() {
@@ -112,9 +112,9 @@ DRC0001\tshort\tmet1\t3999\t3999\t4000\t4000\tc d\n";
 const ANAT: &str =
     "pin_gap\tcell\n0\tsky130_fd_sc_hd__nand2_1\n\t\n250\tsky130_fd_sc_hd__a21oi_1\n";
 
-/// Markers land in the GCell of their lower-left corner, whatever their centre: the first has
-/// its centre at (1000, 1000), in GCell (1, 1), and its corner in (0, 0). The third lies at the
-/// last unit of the die, in GCell (3, 3).
+/// Markers land in the `GCell` of their lower-left corner, whatever their centre: the first has
+/// its centre at (1000, 1000), in `GCell` (1, 1), and its corner in (0, 0). The third lies at the
+/// last unit of the die, in `GCell` (3, 3).
 #[test]
 fn markers_are_binned_by_their_lower_left_corner() {
     let pl = place(4, 4, 1000);
@@ -139,7 +139,7 @@ fn markers_are_binned_by_their_lower_left_corner() {
     want[15] = 1.0; // (3, 3)
     assert_eq!(g, want);
     // The class and the layer stay with the count.
-    let c = by_class_layer(&pl, &v, &vec![true; 16], 200);
+    let c = by_class_layer(&pl, &v, &[true; 16], 200);
     assert_eq!(
         c.iter()
             .map(|x| (x.rule.as_str(), x.layer.as_str(), x.count))
@@ -238,7 +238,7 @@ fn a_tile_map_with_layer_demand_is_read() {
 fn a_congestion_map_has_no_layer_demand() {
     let text = "column\trow\tx\ty\tdemand\tcapacity\tmet1\tmet2\n0\t0\t0\t0\t65536\t5\t256\t256\n1\t0\t100\t0\t0\t0\t0\t0\n";
     let m = parse_tile_map(text).unwrap();
-    assert!(m.dem.is_empty());
+    assert_eq!(m.dem.len(), 0);
     assert!(Provider::of_layers("t", &m).is_err());
     let p = Provider::of_rudy("place.rudy", &m);
     assert_eq!(p.dem[0], [1.0, 0.0]);
@@ -280,7 +280,7 @@ fn a_region_is_four_integers() {
     assert!(parse_region("5,0,5,9").is_err());
 }
 
-/// Two masters with instances in the middle GCell, which holds all 6 violations around them:
+/// Two masters with instances in the middle `GCell`, which holds all 6 violations around them:
 /// the expected count of each is 6 / (3 tiles of 1e6) times 5e5 = 1; one master saw 5, the other 1.
 #[test]
 fn a_master_with_more_violations_than_its_place_predicts_is_above_one() {
@@ -444,9 +444,9 @@ fn the_share_outside_the_envelope_counts_windows_above_the_maximum() {
 /// `SC_ROUTE_REPRO_GMAP` the global route map of the study (`route-hot/gmap.tsv`) and
 /// `SC_ROUTE_REPRO_VIOL` its iteration 0 violations (`droute-ibexfull/map/viol.json`, unpacked).
 /// The study's convergence table (`conv.txt`) gives, per band of the 117 um window use over the
-/// whole die, the GCells and the iteration 0 violations per GCell: 62,289 (the two lowest rows
-/// of the study together), 21,257, 11,832, 7,317 and 9,195 GCells, and 2.22, 5.55, 10.23 and
-/// 13.16 per GCell in the upper four (the study bins a marker by its centre, we by its lower-left
+/// whole die, the `GCell`s and the iteration 0 violations per `GCell`: 62,289 (the two lowest rows
+/// of the study together), 21,257, 11,832, 7,317 and 9,195 `GCell`s, and 2.22, 5.55, 10.23 and
+/// 13.16 per `GCell` in the upper four (the study bins a marker by its centre, we by its lower-left
 /// corner, as the reference checker counts it: 10.22 in the fourth band, so the limit is 0.015).
 #[test]
 #[ignore = "needs the files of the route fundamental study"]

@@ -260,9 +260,9 @@ pub enum Suite {
         #[arg(long, value_name = "DIR")]
         macros: Option<PathBuf>,
         /// Score the routability of each placement at LEVEL: 1 reads the maps of `place.rudy`,
-        /// `place.congestion`, `route.estimate` and `route.global` (use per layer, ACE, GCells
-        /// per use band on 117 um and 3 x 3 GCell windows, wire per pin, the share outside the
-        /// clean envelope); 2 adds one iteration 0 of `route.detailed` (violations per GCell by
+        /// `place.congestion`, `route.estimate` and `route.global` (use per layer, ACE, `GCell`s
+        /// per use band on 117 um and 3 x 3 `GCell` windows, wire per pin, the share outside the
+        /// clean envelope); 2 adds one iteration 0 of `route.detailed` (violations per `GCell` by
         /// class and layer, anatomy, predicted residual); 3 runs `--iterations` of the repair
         /// and reports the real residual per band. Each level contains the one before.
         #[arg(long, value_name = "LEVEL", value_parser = clap::value_parser!(u8).range(1..=3))]

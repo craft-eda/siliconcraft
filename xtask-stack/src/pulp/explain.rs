@@ -113,7 +113,7 @@ pub(crate) fn first_difference(
 ) -> Difference {
     let mut compared = 0;
     for s in order {
-        let (Some(a), Some(b)) = (
+        let (Some(before), Some(after)) = (
             control.iter().find(|v| &v.step == s),
             change.iter().find(|v| &v.step == s),
         ) else {
@@ -121,18 +121,21 @@ pub(crate) fn first_difference(
         };
         compared += 1;
         let keys: std::collections::BTreeSet<_> =
-            a.metrics.keys().chain(b.metrics.keys()).collect();
+            before.metrics.keys().chain(after.metrics.keys()).collect();
         let deltas: Vec<Delta> = keys
             .into_iter()
             .filter_map(|k| {
-                let (x, y) = (a.metrics.get(k).copied(), b.metrics.get(k).copied());
-                (x.map(f64::to_bits) != y.map(f64::to_bits)).then(|| Delta {
+                let (was, now) = (
+                    before.metrics.get(k).copied(),
+                    after.metrics.get(k).copied(),
+                );
+                (was.map(f64::to_bits) != now.map(f64::to_bits)).then(|| Delta {
                     name: match k.1 {
-                        Some(i) => format!("{}[{i}]", k.0),
+                        Some(iter) => format!("{}[{iter}]", k.0),
                         None => k.0.clone(),
                     },
-                    control: x,
-                    change: y,
+                    control: was,
+                    change: now,
                 })
             })
             .collect();
@@ -144,11 +147,11 @@ pub(crate) fn first_difference(
                 differing,
             };
         }
-        if a.checkpoint != b.checkpoint {
+        if before.checkpoint != after.checkpoint {
             return Difference::Checkpoint {
                 step: s.clone(),
-                control: a.checkpoint.clone(),
-                change: b.checkpoint.clone(),
+                control: before.checkpoint.clone(),
+                change: after.checkpoint.clone(),
             };
         }
     }

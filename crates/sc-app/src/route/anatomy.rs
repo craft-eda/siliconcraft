@@ -124,35 +124,35 @@ pub(super) fn anatomy_text(
     // The cells: footprint and master name.
     let mut foot = Vec::new();
     let mut names: Vec<&str> = Vec::new();
-    let t = &d.insts;
-    for r in 0..t.len() {
-        if !*t.alive.get(r) {
+    let insts = &d.insts;
+    for r in 0..insts.len() {
+        if !*insts.alive.get(r) {
             continue;
         }
-        let MasterRef::LibCell(c) = *t.master.get(r) else {
+        let MasterRef::LibCell(cell) = *insts.master.get(r) else {
             continue;
         };
-        if c.raw() >= libs.cell_count() {
+        if cell.raw() >= libs.cell_count() {
             continue;
         }
-        let m = libs.master(c);
-        let (w, h) = if sideways(*t.orient.get(r)) {
-            (m.size.y, m.size.x)
+        let master = libs.master(cell);
+        let (width, height) = if sideways(*insts.orient.get(r)) {
+            (master.size.y, master.size.x)
         } else {
-            (m.size.x, m.size.y)
+            (master.size.x, master.size.y)
         };
         let at = Point {
-            x: *t.x.get(r),
-            y: *t.y.get(r),
+            x: *insts.x.get(r),
+            y: *insts.y.get(r),
         };
         foot.push(Rect {
             lo: at,
             hi: Point {
-                x: at.x + w,
-                y: at.y + h,
+                x: at.x + width,
+                y: at.y + height,
             },
         });
-        names.push(m.name.as_str());
+        names.push(master.name.as_str());
     }
     let cells = Buckets::new(side, foot);
     let chunks: Vec<&[Violation]> = violations.chunks(GRAIN).collect();
@@ -168,7 +168,7 @@ pub(super) fn anatomy_text(
                     best = Some(g);
                 }
             });
-            let (cx, cy) = ((x0 + x1) / 2, (y0 + y1) / 2);
+            let (cx, cy) = (i64::midpoint(x0, x1), i64::midpoint(y0, y1));
             let mut under: Option<u32> = None;
             cells.near(cx, cy, cx, cy, |i, r| {
                 let inside = i64::from(r.lo.x) <= cx

@@ -1284,6 +1284,7 @@ fn explain_text(
     change: &grade::FrontGrade,
 ) -> Result<String> {
     use super::super::explain;
+    use std::fmt::Write as _;
     let design = &change.design;
     let sweeps = [
         sweep_of_commit(root, o, &control.commit, design)
@@ -1310,10 +1311,11 @@ fn explain_text(
             row_at(&sweeps[0], p.period_ps),
             row_at(&sweeps[1], p.period_ps),
         ) else {
-            text.push_str(&format!(
-                "  explain {design} at {} ps: no row in both sweeps\n",
+            let _ = writeln!(
+                text,
+                "  explain {design} at {} ps: no row in both sweeps",
                 p.period_ps
-            ));
+            );
             continue;
         };
         let steps: Vec<String> = b
@@ -1345,7 +1347,8 @@ fn explain_text(
 /// See [`grade_summary`].
 #[allow(
     clippy::disallowed_methods,
-    reason = "the stamp of a result file names when it ran; no result reads it"
+    clippy::too_many_lines,
+    reason = "the stamp of a result file names when it ran; no result reads it; the grade, its control and the explanation of each design in one place"
 )]
 fn grade_text(root: &std::path::Path, o: &Options, args: &GradeArgs, head: &str) -> Result<String> {
     use std::fmt::Write as _;

@@ -170,6 +170,10 @@ pub(crate) struct Inputs {
 }
 
 /// The score of the inputs. A pure function: the same inputs give the same score.
+#[allow(
+    clippy::too_many_lines,
+    reason = "the three levels, one after the other"
+)]
 pub(crate) fn assemble(
     inp: &Inputs,
     opts: &RouteOptions,
@@ -270,12 +274,11 @@ pub(crate) fn assemble(
             notes
                 .push("no anatomy: the pin gap and the cell of a violation are missing".to_owned());
         }
-        let (masters, skipped) = match &inp.insts {
-            Some((i, s)) => (super::by_master(&pl, v0, i, &vg, region_mask), *s),
-            None => {
-                notes.push("no LEF or DEF components: no per-master anatomy".to_owned());
-                (Vec::new(), 0)
-            }
+        let (masters, skipped) = if let Some((i, s)) = &inp.insts {
+            (super::by_master(&pl, v0, i, &vg, region_mask), *s)
+        } else {
+            notes.push("no LEF or DEF components: no per-master anatomy".to_owned());
+            (Vec::new(), 0)
         };
         if kept.is_none() {
             notes.push("no kept-share table: no predicted residual".to_owned());
@@ -630,6 +633,7 @@ fn pct(v: f64) -> String {
 }
 
 /// The text the command prints for a score.
+#[allow(clippy::too_many_lines, reason = "one block of lines per level")]
 pub(crate) fn report_text(name: &str, s: &RouteScore) -> String {
     let mut t = String::new();
     let _ = writeln!(

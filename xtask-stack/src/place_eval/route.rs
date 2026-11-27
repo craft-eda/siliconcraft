@@ -1,11 +1,11 @@
 //! The routability score of a placement, levels 1 to 3 of `bench place-eval --route`.
 //!
 //! Level 1 reads the maps of `place.rudy`, `place.congestion`, `route.estimate` and
-//! `route.global` and reports, per provider, the use of each layer, ACE, and the GCells per use
-//! band on windows of 17 x 17 GCells (about 117 um) and 3 x 3 GCells, with the window metrics
+//! `route.global` and reports, per provider, the use of each layer, ACE, and the `GCell`s per use
+//! band on windows of 17 x 17 `GCell`s (about 117 um) and 3 x 3 `GCell`s, with the window metrics
 //! of the placement (cell density, pins, RUDY, wire per pin) and their share outside the clean
 //! envelope (`bench/reference/route-envelope.toml`). Level 2 adds one iteration 0 of
-//! `route.detailed`: the violations per GCell by class and layer, their anatomy and the
+//! `route.detailed`: the violations per `GCell` by class and layer, their anatomy and the
 //! predicted residual (the iteration 0 violations per band times the kept share of the band,
 //! `bench/reference/route-kept-share.toml`). Level 3 runs `route.detailed` for N iterations and
 //! reports the real residual per band; it writes the kept-share rows of the run.
@@ -13,14 +13,15 @@
 //! The method is our own (the notes of the route fundamental study); ACE is `sc_grid::rank`.
 //!
 //! Everything here is a pure function of the files `sc` writes, read in file order, so the
-//! result does not depend on the thread count of `sc`. The passes over the GCells are serial:
-//! they cost O(GCells) and O(violations), a few seconds against the minutes of the `sc` run
+//! result does not depend on the thread count of `sc`. The passes over the `GCell`s are serial:
+//! they cost O(`GCell`s) and O(violations), a few seconds against the minutes of the `sc` run
 //! before them.
 
 #![allow(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
     clippy::many_single_char_names,
     clippy::similar_names,
     reason = "counts and ratios of a report"
@@ -32,13 +33,13 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-/// The use bands of a GCell, by the use of the window around it: the edges between them.
+/// The use bands of a `GCell`, by the use of the window around it: the edges between them.
 pub(crate) const BAND_EDGES: [f64; 4] = [0.6, 0.7, 0.8, 0.85];
 /// The names of the bands, lowest first.
 pub(crate) const BAND_NAMES: [&str; 5] = ["lt0.6", "0.6-0.7", "0.7-0.8", "0.8-0.85", "ge0.85"];
-/// The windows: the name and the radius in GCells (a radius of 8 is 17 x 17 GCells).
+/// The windows: the name and the radius in `GCell`s (a radius of 8 is 17 x 17 `GCell`s).
 pub(crate) const WINDOWS: [(&str, usize); 2] = [("w117", 8), ("w3", 1)];
-/// A statistics window keeps this many GCells (and the radius) from the edge of the die, so it
+/// A statistics window keeps this many `GCell`s (and the radius) from the edge of the die, so it
 /// lies whole inside it, as the clean-design tables of the notes did.
 const EDGE_MARGIN: usize = 3;
 /// How near a violation must be to a signal pin shape to count as "near it", in microns: the
@@ -87,6 +88,9 @@ fn field<T: std::str::FromStr>(f: &[&str], k: usize, line: usize) -> Result<T> {
         .with_context(|| format!("line {line}: column {k} is missing or not a number"))
 }
 
+/// One line of a tile map: column, row, x, y, demand, free tracks and demand per layer.
+type MapRow = (usize, usize, i64, i64, i64, Vec<i64>, Vec<i64>);
+
 /// Reads a tile map: header lines, then `column row x y demand capacity <layers> [<layer
 /// demands>]`.
 pub(crate) fn parse_tile_map(text: &str) -> Result<TileMap> {
@@ -100,8 +104,8 @@ pub(crate) fn parse_tile_map(text: &str) -> Result<TileMap> {
         bail!("the map header is not `column row x y demand capacity ...`");
     }
     let rest = &names[6..];
-    let (n, per_layer) = if rest.len() % 2 == 0
-        && rest.len() > 0
+    let (n, per_layer) = if rest.len().is_multiple_of(2)
+        && !rest.is_empty()
         && rest[rest.len() / 2..]
             .iter()
             .zip(&rest[..rest.len() / 2])
@@ -112,7 +116,7 @@ pub(crate) fn parse_tile_map(text: &str) -> Result<TileMap> {
         (rest.len(), false)
     };
     let layers: Vec<String> = rest[..n].iter().map(|s| (*s).to_owned()).collect();
-    let mut cells: Vec<(usize, usize, i64, i64, i64, Vec<i64>, Vec<i64>)> = Vec::new();
+    let mut cells: Vec<MapRow> = Vec::new();
     for (i, l) in lines {
         let f: Vec<&str> = l.split('\t').collect();
         let line = i + 1;
@@ -243,7 +247,7 @@ pub(crate) fn parse_rudy_map(text: &str) -> Result<RudyMap> {
 // ---------------------------------------------------------------------------------------------
 // Window sums.
 
-/// Prefix sums of one value per GCell.
+/// Prefix sums of one value per `GCell`.
 pub(crate) struct Psum {
     nx: usize,
     ny: usize,
@@ -264,8 +268,8 @@ impl Psum {
         Psum { nx, ny, s }
     }
 
-    /// The sum over the window of radius `k` around GCell `(x, y)`, clipped at the die, and its
-    /// GCell count.
+    /// The sum over the window of radius `k` around `GCell` `(x, y)`, clipped at the die, and its
+    /// `GCell` count.
     pub(crate) fn win(&self, x: usize, y: usize, k: usize) -> (f64, usize) {
         let (x0, x1) = (x.saturating_sub(k), (x + k + 1).min(self.nx));
         let (y0, y1) = (y.saturating_sub(k), (y + k + 1).min(self.ny));
@@ -292,7 +296,7 @@ fn sorted(mut v: Vec<f64>) -> Vec<f64> {
 // ---------------------------------------------------------------------------------------------
 // The placement and a provider on one grid.
 
-/// What the placement gives on the grid: per GCell.
+/// What the placement gives on the grid: per `GCell`.
 pub(crate) struct Place {
     pub nx: usize,
     pub ny: usize,
@@ -321,6 +325,11 @@ impl Place {
                 .collect(),
         }
     }
+}
+
+/// The sum over the layers per `GCell`.
+fn sum_layers(v: &[Vec<f64>], n: usize) -> Vec<f64> {
+    (0..n).map(|i| v.iter().map(|l| l[i]).sum()).collect()
 }
 
 /// A source of congestion on the grid: free track length and wire demand per layer, in DBU.
@@ -374,10 +383,6 @@ impl Provider {
             ],
         }
     }
-
-    fn total(&self, v: &[Vec<f64>], n: usize) -> Vec<f64> {
-        (0..n).map(|i| v.iter().map(|l| l[i]).sum()).collect()
-    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -389,10 +394,10 @@ pub(crate) struct LayerUse {
     pub layer: String,
     /// Demand over free track length over the die.
     pub mean: f64,
-    /// The smallest use that 95 percent of the GCells with free tracks do not exceed.
+    /// The smallest use that 95 percent of the `GCell`s with free tracks do not exceed.
     pub p95: f64,
     pub peak: f64,
-    /// GCells with demand and no free track (not in `p95` and `peak`).
+    /// `GCell`s with demand and no free track (not in `p95` and `peak`).
     pub blocked_gcells: u64,
 }
 
@@ -401,7 +406,7 @@ pub(crate) struct LayerUse {
 pub(crate) struct ProviderScore {
     pub layers: Vec<LayerUse>,
     pub all: LayerUse,
-    /// The mean use of the top 0.5, 1, 2 and 5 percent of the GCells (`sc_grid::rank`).
+    /// The mean use of the top 0.5, 1, 2 and 5 percent of the `GCell`s (`sc_grid::rank`).
     pub ace: [f64; 4],
 }
 
@@ -442,8 +447,8 @@ pub(crate) fn provider_score(p: &Provider, n: usize) -> ProviderScore {
         .enumerate()
         .map(|(k, name)| layer_use(name, &p.dem[k], &p.free[k]))
         .collect();
-    let dem = p.total(&p.dem, n);
-    let free = p.total(&p.free, n);
+    let dem = sum_layers(&p.dem, n);
+    let free = sum_layers(&p.free, n);
     let all = layer_use("all", &dem, &free);
     let mut ranked: Vec<(f64, usize)> = (0..n)
         .filter_map(|i| use_of(dem[i], free[i]).map(|u| (u, i)))
@@ -526,13 +531,13 @@ impl WinSums {
             area: ps(&pl.area),
             pins: ps(&pl.pins),
             rudy: ps(&pl.rudy),
-            dem: ps(&p.total(&p.dem, n)),
-            free: ps(&p.total(&p.free, n)),
+            dem: ps(&sum_layers(&p.dem, n)),
+            free: ps(&sum_layers(&p.free, n)),
         }
     }
 }
 
-/// The score of a group of GCells on one window size.
+/// The score of a group of `GCell`s on one window size.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct WindowScore {
     /// The windows in the statistics (whole inside the die, centre in the group).
@@ -542,11 +547,11 @@ pub(crate) struct WindowScore {
     /// The share of the windows above the clean maximum, per metric, and `any` for a window
     /// above it on one metric or more.
     pub outside_envelope: BTreeMap<String, f64>,
-    /// The GCells of the group per use band of the window around them, per provider.
+    /// The `GCell`s of the group per use band of the window around them, per provider.
     pub bands: BTreeMap<String, [u64; 5]>,
 }
 
-/// One group of GCells: the region or the rest, or all.
+/// One group of `GCell`s: the region or the rest, or all.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct GroupScore {
     pub gcells: u64,
@@ -556,7 +561,7 @@ pub(crate) struct GroupScore {
     pub w3: WindowScore,
 }
 
-/// The GCells of a group, as a mask.
+/// The `GCell`s of a group, as a mask.
 pub(crate) fn group_mask(pl: &Place, boxes: &[[i64; 4]]) -> Vec<bool> {
     let mut m = vec![false; pl.nx * pl.ny];
     for y in 0..pl.ny {
@@ -669,7 +674,7 @@ pub(crate) fn group_score(
     })
 }
 
-/// The window use of every GCell (radius `k`, clipped at the die) for a provider.
+/// The window use of every `GCell` (radius `k`, clipped at the die) for a provider.
 pub(crate) fn window_use(pl: &Place, s: &WinSums, k: usize) -> Vec<f64> {
     let mut u = vec![0.0; pl.nx * pl.ny];
     for y in 0..pl.ny {
@@ -766,10 +771,10 @@ pub(crate) struct Viol {
 /// optional: without it a violation has no gap and no cell.
 pub(crate) fn parse_violations(viol: &str, anatomy: Option<&str>) -> Result<Vec<Viol>> {
     let mut a = anatomy.map(|t| t.lines());
-    if let Some(a) = a.as_mut() {
-        if a.next() != Some("pin_gap\tcell") {
-            bail!("the anatomy file has no `pin_gap<TAB>cell` header");
-        }
+    if let Some(a) = a.as_mut()
+        && a.next() != Some("pin_gap\tcell")
+    {
+        bail!("the anatomy file has no `pin_gap<TAB>cell` header");
     }
     let mut lines = viol.lines();
     if lines
@@ -824,22 +829,22 @@ pub(crate) fn parse_violations(viol: &str, anatomy: Option<&str>) -> Result<Vec<
             cell,
         });
     }
-    if let Some(a) = a.as_mut() {
-        if a.next().is_some() {
-            bail!("the anatomy file has more lines than the violation file");
-        }
+    if let Some(a) = a.as_mut()
+        && a.next().is_some()
+    {
+        bail!("the anatomy file has more lines than the violation file");
     }
     Ok(out)
 }
 
-/// The GCell of the lower-left corner of a violation marker.
+/// The `GCell` of the lower-left corner of a violation marker.
 pub(crate) fn gcell_of(pl: &Place, v: &Viol) -> usize {
     let x = (v.lo[0].max(0) / pl.tile_dbu) as usize;
     let y = (v.lo[1].max(0) / pl.tile_dbu) as usize;
     y.min(pl.ny - 1) * pl.nx + x.min(pl.nx - 1)
 }
 
-/// Violations per GCell.
+/// Violations per `GCell`.
 pub(crate) fn per_gcell(pl: &Place, v: &[Viol]) -> Vec<f64> {
     let mut a = vec![0.0; pl.nx * pl.ny];
     for x in v {
@@ -848,7 +853,7 @@ pub(crate) fn per_gcell(pl: &Place, v: &[Viol]) -> Vec<f64> {
     a
 }
 
-/// Iteration 0 per band: the GCells and the violations of each band, for the GCells of a mask.
+/// Iteration 0 per band: the `GCell`s and the violations of each band, for the `GCell`s of a mask.
 pub(crate) fn by_band(use_w: &[f64], viol: &[f64], mask: &[bool]) -> ([u64; 5], [f64; 5]) {
     let (mut n, mut v) = ([0_u64; 5], [0.0; 5]);
     for i in 0..use_w.len() {
@@ -873,7 +878,7 @@ pub(crate) struct ClassLayer {
     pub near_pin: f64,
     /// Share with a supply net among the owners.
     pub power: f64,
-    /// Share in the group `region` (all of the GCells when no region is given).
+    /// Share in the group `region` (all of the `GCell`s when no region is given).
     pub in_region: f64,
 }
 
@@ -925,7 +930,7 @@ pub(crate) struct MasterRow {
     pub in_region: f64,
     pub violations: u64,
     pub per_instance: f64,
-    /// Observed over expected from the violation density of the 3 x 3 GCells around each
+    /// Observed over expected from the violation density of the 3 x 3 `GCell`s around each
     /// instance times its area.
     pub observed_over_expected: f64,
 }

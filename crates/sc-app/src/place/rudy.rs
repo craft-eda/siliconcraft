@@ -54,10 +54,9 @@ fn tile_counts(model: &PlaceModel, d: &sc_db::Design, grid: &TileGrid) -> (Vec<u
         };
         if let (MasterRef::LibCell(c), Some(libs)) =
             (*d.insts.master.get(id.raw()), d.libs.as_deref())
+            && libs.master(c).class == MasterClass::CoreSpacer
         {
-            if libs.master(c).class == MasterClass::CoreSpacer {
-                continue;
-            }
+            continue;
         }
         let (w, h) = objs.size(i, objs.orient[i]);
         let cx = i64::from(objs.at[i].x) + i64::from(w) / 2;
@@ -69,8 +68,8 @@ fn tile_counts(model: &PlaceModel, d: &sc_db::Design, grid: &TileGrid) -> (Vec<u
         for p in model.nets.row(n) {
             let o = p.obj as usize;
             let off = model.pin_off2(o, p.slot as usize, objs.orient[o]);
-            let x = (2 * i64::from(objs.at[o].x) + off[0]) / 2;
-            let y = (2 * i64::from(objs.at[o].y) + off[1]) / 2;
+            let x = i64::midpoint(2 * i64::from(objs.at[o].x), off[0]);
+            let y = i64::midpoint(2 * i64::from(objs.at[o].y), off[1]);
             pins[grid.index(ax.at(x), ay.at(y))] += 1;
         }
     }
