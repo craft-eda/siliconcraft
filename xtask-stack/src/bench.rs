@@ -259,6 +259,25 @@ pub enum Suite {
         /// `<name>.lib`, read by both tools next to the kit.
         #[arg(long, value_name = "DIR")]
         macros: Option<PathBuf>,
+        /// Score the routability of each placement at LEVEL: 1 reads the maps of `place.rudy`,
+        /// `place.congestion`, `route.estimate` and `route.global` (use per layer, ACE, GCells
+        /// per use band on 117 um and 3 x 3 GCell windows, wire per pin, the share outside the
+        /// clean envelope); 2 adds one iteration 0 of `route.detailed` (violations per GCell by
+        /// class and layer, anatomy, predicted residual); 3 runs `--iterations` of the repair
+        /// and reports the real residual per band. Each level contains the one before.
+        #[arg(long, value_name = "LEVEL", value_parser = clap::value_parser!(u8).range(1..=3))]
+        route: Option<u8>,
+        /// A box of the hot region, `X0,Y0,X1,Y1` in DBU; repeatable (the union). The score
+        /// reports it next to the rest. With `--route` only.
+        #[arg(long = "region", value_name = "X0,Y0,X1,Y1", requires = "route")]
+        regions: Vec<String>,
+        /// The iterations of the repair of level 3.
+        #[arg(long, value_name = "N", default_value_t = 5, requires = "route")]
+        iterations: u32,
+        /// The log of the `place.global` that made a placement, `NAME=FILE`; its `PLC0412` says
+        /// whether the routability passes ran. Repeatable. With `--route` only.
+        #[arg(long = "place-log", value_name = "NAME=FILE", requires = "route")]
+        place_logs: Vec<String>,
     },
     /// Our global router (`route.global`) against `OpenROAD`'s `global_route` on the same placed
     /// DEFs: overflow, wirelength between `GCell` centres and in `OpenROAD`'s reported form, vias,
@@ -1365,7 +1384,26 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             timeout,
             mem_cap_gib,
             macros,
+            route,
+            regions,
+            iterations,
+            place_logs,
         } => {
+            let route = match route {
+                Some(level) => Some(crate::place_eval::route::run::RouteOptions {
+                    level: *level,
+                    regions: regions
+                        .iter()
+                        .map(|r| crate::place_eval::route::run::parse_region(r))
+                        .collect::<anyhow::Result<_>>()?,
+                    iterations: *iterations,
+                    place_logs: place_logs
+                        .iter()
+                        .map(|l| crate::place_eval::route::run::parse_place_log(l))
+                        .collect::<anyhow::Result<_>>()?,
+                }),
+                None => None,
+            };
             return crate::place_eval::run(
                 root,
                 &crate::place_eval::Options {
@@ -1378,6 +1416,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     timeout_s: *timeout,
                     mem_cap_gib: *mem_cap_gib,
                     macros: macros.clone(),
+                    route,
                 },
             )
             .map(|_| ());

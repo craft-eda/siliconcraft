@@ -34,12 +34,14 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
+pub(crate) mod route;
+
 use crate::pulp::kit::{Kit, WireRcRow};
 use crate::ref_synth::{CONFIG, Config};
 use crate::synth_area::{LibCells, liberty_files_cells};
 
 /// The version of the result file.
-const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 2;
 
 /// The wall time limit of each scoring run when `--timeout` is omitted, in seconds.
 const DEFAULT_TIMEOUT_S: u64 = 1800;
@@ -153,6 +155,8 @@ pub(crate) struct Options {
     pub mem_cap_gib: Option<u64>,
     /// The folder of the generated macro views (`--macros`).
     pub macros: Option<PathBuf>,
+    /// The routability score of a placement (`--route`), none for the row of level 0.
+    pub route: Option<route::run::RouteOptions>,
 }
 
 /// The views of the memory macros in `dir`: per `<name>.sclib`, sorted by name, the library and
@@ -1623,6 +1627,9 @@ pub(crate) struct Row {
     /// The per-net lengths of `route.estimate` against `OpenROAD`'s global route.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimate_lengths: Option<LengthAgreement>,
+    /// The routability score of the placement, levels 1 to 3 (`--route`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<route::run::RouteScore>,
 }
 
 /// The result file.
@@ -2250,6 +2257,48 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             }
             _ => None,
         };
+        let route_score = match &o.route {
+            Some(ro) => {
+                let grid = route.as_ref().with_context(|| {
+                    format!("--route needs a routing grid; {kit_name} has none")
+                })?;
+                let t0 = crate::pulp::load_average();
+                let s = route::run::run_levels(
+                    root,
+                    &exe,
+                    &sc,
+                    &work,
+                    &p.name,
+                    def,
+                    o.kit,
+                    &kit.sclibs,
+                    grid,
+                    threads,
+                    limits,
+                    ro,
+                )
+                .with_context(|| format!("{}: --route {}", p.name, ro.level))?;
+                print!("{}", route::run::report_text(&p.name, &s));
+                println!(
+                    "  digest of the score without its costs: {}",
+                    route::run::digest(&s)?
+                );
+                if s.repair.is_some() {
+                    let rows = route::run::kept_rows(
+                        &s,
+                        &p.name,
+                        &crate::ref_designs::repo_commit(root),
+                        &format!("bench place-eval --route 3 --iterations {}", ro.iterations),
+                    )?;
+                    let f = work.join("kept-share.toml");
+                    std::fs::write(&f, route::run::kept_toml(&rows)?)?;
+                    println!("  kept-share rows of this run: {}", f.display());
+                }
+                println!("  load average before the level runs: {t0}");
+                Some(s)
+            }
+            None => None,
+        };
         rows.push(Row {
             name: p.name.clone(),
             def: def.display().to_string(),
@@ -2264,6 +2313,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             congestion,
             estimate_congestion,
             estimate_lengths,
+            route: route_score,
         });
     }
     let results = Results {
@@ -2834,6 +2884,7 @@ dont_use = []
                 congestion: None,
                 estimate_congestion: None,
                 estimate_lengths: None,
+                route: None,
             }],
         }
     }

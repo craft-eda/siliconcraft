@@ -1319,6 +1319,16 @@ status = "planned"
 issues = [120]
 
 [[capability]]
+guide = "placement/global-placement#routability"
+name = "Routability score of a placement"
+need = "Score the routability of a placed design in the units of the router: use per layer, ACE, GCells per use band, window metrics against the clean envelope, the violations of one detailed routing iteration and the predicted residual"
+reference = "none"
+status = "done"
+issues = [1596]
+own = true
+note = "`bench place-eval --route 1|2|3` reads the maps of the RUDY, estimate and global route providers, one iteration 0 of the detailed router with its anatomy, and the real residual of the repair."
+
+[[capability]]
 guide = "placement/buffering-and-repair#sizing-and-threshold-voltage"
 name = "Gate sizing and threshold-voltage assignment"
 need = "Move-based sizing with cost and rollback"

@@ -3232,9 +3232,27 @@ venue = "MLIR documentation, Pass Management"
 url = "https://mlir.llvm.org/docs/PassManagement/"
 
 [lattner21]
-authors = ["Chris Lattner", "Mehdi Amini", "Uday Bondhugula", "Albert Cohen", "Andy Davis", "Jacques Pienaar", "River Riddle", "Tatiana Shpeisman", "Nicolas Vasilache", "Oleksandr Zinenko"]
+authors = [
+  "Chris Lattner",
+  "Mehdi Amini",
+  "Uday Bondhugula",
+  "Albert Cohen",
+  "Andy Davis",
+  "Jacques Pienaar",
+  "River Riddle",
+  "Tatiana Shpeisman",
+  "Nicolas Vasilache",
+  "Oleksandr Zinenko",
+]
 title = "MLIR: Scaling Compiler Infrastructure for Domain Specific Computation"
 venue = "IEEE/ACM International Symposium on Code Generation and Optimization (CGO)"
 pages = "2-14"
 year = 2021
 doi = "10.1109/CGO51591.2021.9370308"
+
+[ispd15bench]
+authors = ["Ismail S. Bustany", "David Chinnery", "Joseph R. Shinnerl", "Vladimir Yutsis"]
+title = "ISPD 2015 Benchmarks with Fence Regions and Routing Blockages for Detailed-Routing-Driven Placement"
+venue = "ISPD 2015"
+year = 2015
+doi = "10.1145/2717764.2723572"

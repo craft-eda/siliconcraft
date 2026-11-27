@@ -1,0 +1,23 @@
+# The clean envelope of the routability score (`bench place-eval --route`): the largest value
+# of each window metric over the windows of the two sky130 designs that route to zero violations,
+# ibex.minimal and cv32e40p.default (die interior; GCells of 6.9 um; windows whole inside the die).
+# Source: the route fundamental study, `env.py` on the placements of the corpus run
+# 20261122T185100Z-sc-pnr-sky130, with the global route map of `route.global` for the use.
+#
+# dens: cell area share; pins: signal pins per um2; rudy: RUDY wire per um2 (um/um2);
+# wpp: wire per pin (um); use15: demand over free track length of met1 to met5.
+source = "route fundamental study, ibex.minimal and cv32e40p.default, maximum over windows"
+
+[w117]
+dens = 0.768
+pins = 0.332
+rudy = 3.565
+wpp = 19.466
+use15 = 0.802
+
+[w3]
+dens = 1.083
+pins = 0.565
+rudy = 4.613
+wpp = 622.282
+use15 = 0.887
