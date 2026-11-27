@@ -461,7 +461,7 @@ pub struct NetlistTiming {
 
 /// What a provider of the analysis manager covers: the model of the step or the provider of
 /// synthesis. The knobs of the key are every knob value of the step.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ProviderScope {
     /// The provider of the step model of `opt.remap_timing` ([`NetlistTiming::for_model_in`]),
     /// bound to the database so a sync patches it.
@@ -469,6 +469,9 @@ pub enum ProviderScope {
     /// The provider of `synth.map` with a scope (`scoped::provider`): the delay mode and the
     /// wire model of `synth.provider.*`, with a trial placement when the wire model is placed.
     Synth,
+    /// The provider of a trial map of `synth.datapath`: the step model on the fork the trial
+    /// was mapped into, with the table of the literals of its nets.
+    Trial(Box<LitNets>),
 }
 
 impl sc_kernel::Rollback for NetlistTiming {}
@@ -487,6 +490,13 @@ impl sc_kernel::Analysis for NetlistTiming {
         match scope {
             ProviderScope::StepModel => NetlistTiming::for_model_in(db, env),
             ProviderScope::Synth => super::scoped::provider(env, &db.snapshot()),
+            ProviderScope::Trial(nets) => build_provider(
+                env,
+                &db.snapshot(),
+                (**nets).clone(),
+                step_model::delay_mode(),
+                step_model::wire(),
+            ),
         }
     }
 

@@ -25,7 +25,8 @@ pub mod regions;
 pub mod size_input;
 #[doc(hidden)]
 pub use place_changed::{ChangedPlaced, place_changed_cells};
-pub(crate) use place_changed::{Moved, place_cells, stats};
+pub(crate) use place_changed::{place_cells, stats};
+pub(crate) use sc_opt::pass_placer::Moved;
 mod rebuffer;
 #[doc(hidden)]
 pub use rebuffer::run_failing_after_level;

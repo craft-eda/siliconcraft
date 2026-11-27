@@ -544,3 +544,57 @@ fn no_candidate_of_the_ranking_is_the_ripple_adder() {
     assert!(!cands.is_empty(), "{out}");
     assert!(cands.iter().all(|x| x["arch"] != "ripple"), "{out}");
 }
+
+/// What the analysis manager did with `name`, zero for a type it never saw.
+fn stats(c: &Ctx, name: &str) -> sc_kernel::Stats {
+    c.env
+        .analyses
+        .stats()
+        .into_iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, s)| s)
+        .unwrap_or_default()
+}
+
+/// Each trial map leases its timing provider from the manager and drops it once its times are
+/// read, so the step holds none after it.
+#[test]
+fn each_trial_map_leases_its_provider_and_drops_it_after_its_times_are_read() {
+    let mut c = marked(&sdc(400), true);
+    let out = datapath(&mut c, 1);
+    assert_eq!(out["trials"], 2, "{out}");
+    let s = stats(&c, "netlist_timing");
+    assert_eq!(s.builds, 2, "{s:?}");
+    assert!(
+        !c.env.analyses.held().contains(&"netlist_timing"),
+        "{:?}",
+        c.env.analyses.held()
+    );
+}
+
+/// A step that fails after it leased a provider leaves none behind.
+#[test]
+fn a_failed_step_drops_the_provider_of_its_trial() {
+    let mut c = marked(&sdc(400), true);
+    let mut budget = 2_000_u64;
+    let reg = registry();
+    loop {
+        c.env.job = sc_kernel::Job::new(Some(budget));
+        let r = reg
+            .command("synth.datapath")
+            .unwrap()
+            .run_json(&mut c, json!({}));
+        match r {
+            Ok(_) => break,
+            Err(_) => {
+                assert!(
+                    !c.env.analyses.held().contains(&"netlist_timing"),
+                    "budget {budget}: {:?}",
+                    c.env.analyses.held()
+                );
+            }
+        }
+        budget += budget / 2;
+        assert!(budget < 1 << 40, "the step never finished");
+    }
+}

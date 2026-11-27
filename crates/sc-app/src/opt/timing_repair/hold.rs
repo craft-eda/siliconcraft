@@ -768,7 +768,7 @@ fn edit_hold(
     };
     let hier = hs.get(snap.epoch, design, libs)?;
     let work = hier.index().work();
-    hs.record(ctx, "opt.repair_timing", round, work);
+    hs.record(&mut ctx.env, "opt.repair_timing", round, work);
     let mut plans: Vec<BufferPlan> = m.inserts.iter().map(|i| i.plan.clone()).collect();
     plans.sort_by_key(|p| p.net);
     let sizes: Vec<ResizePlan> = m.sizes.iter().map(|s| s.plan).collect();
@@ -879,7 +879,7 @@ impl HoldRun<'_, '_> {
         &mut self,
         ctx: &mut Ctx,
         hs: &mut HierState,
-        timers: &mut Timers,
+        timers: &mut StepTimers,
         commits: &mut u32,
         n: usize,
     ) -> Result<bool, Diagnostic> {
@@ -1047,7 +1047,7 @@ struct Now {
 
 fn read_now(
     ctx: &mut Ctx,
-    timers: &mut Timers,
+    timers: &mut StepTimers,
     cfg: &TimerCfg<'_>,
 ) -> Result<(Now, Snapshot), Diagnostic> {
     let snap = ctx.db.snapshot();
@@ -1073,7 +1073,7 @@ fn read_now(
 fn remove_surplus(
     ctx: &mut Ctx,
     hs: &mut HierState,
-    timers: &mut Timers,
+    timers: &mut StepTimers,
     cfg: &TimerCfg<'_>,
     commits: &mut u32,
     hold0: &[(usize, f64)],
@@ -1167,6 +1167,7 @@ fn remove_surplus(
 )]
 pub(super) fn body(
     ctx: &mut Ctx,
+    an: &mut sc_kernel::Analyses,
     p: &RepairTimingParams,
     commits: &mut u32,
 ) -> Result<RepairTimingOut, Diagnostic> {
@@ -1214,8 +1215,13 @@ pub(super) fn body(
         fanout_fallback: fallback,
         margin: sc_timing::drc::LimitMargin::of_percent(bk.slew_margin, bk.cap_margin),
     };
-    let mut timers = Timers::new(false, u32::try_from(hk.threshold).unwrap_or(u32::MAX));
-    let mut hs = HierState::new(false);
+    let mut timers = an.lease::<StepTimers>(
+        &ctx.db,
+        &mut ctx.env,
+        "opt.repair_timing",
+        cfg.key(u32::try_from(hk.threshold).unwrap_or(u32::MAX), false),
+    )?;
+    let mut hs = an.lease::<HierState>(&ctx.db, &mut ctx.env, "opt.repair_timing", false)?;
     let zero = Figures {
         setup_wns_ps: None,
         setup_tns_ps: 0.0,
@@ -1383,7 +1389,7 @@ pub(super) fn body(
         let mut left = LeftCount::default();
         let with_move = evals.iter().filter(|e| !matches!(e, Eval::Left(_))).count() as u64;
         let (mut moves, _) = admit(evals, &mut left);
-        let marks = hs.marks(tr.timer());
+        let marks = hs.marks(|| tr.timer().dont_touch());
         if !marks.is_empty() {
             let mut g = sc_opt::Guard::new(&snap.design, &marks);
             moves.inserts.retain(|i| {
@@ -1404,7 +1410,7 @@ pub(super) fn body(
         count(ctx, round, "candidates", with_move);
         count(ctx, round, "moves", moves.len() as u64);
         drop(guard);
-        timers.record(ctx, "opt.repair_timing.timer", round);
+        timers.record(&mut ctx.env, "opt.repair_timing.timer", round);
         let mut ro = RoundOut {
             phase: "hold".to_owned(),
             endpoints: hv.len() as u64,
@@ -1483,7 +1489,7 @@ pub(super) fn body(
             let bins1 = bins_of(tr1, El::Early);
             drop(guard);
             drop(sync);
-            timers.record(ctx, "opt.repair_timing.sync", round);
+            timers.record(&mut ctx.env, "opt.repair_timing.sync", round);
             if (hold_harm_now.endpoints == 0 && setup_harm.endpoints == 0)
                 || retries >= HARM_RETRIES
             {
@@ -1698,7 +1704,7 @@ pub(super) fn body(
         drop(live);
     }
     let end = ctx.db.snapshot();
-    hs.emit_blocked(ctx, "opt.repair_timing", &end.design);
+    hs.emit_blocked(&mut ctx.env, "opt.repair_timing", &end.design);
     let Some(start) = start else {
         // No baseline row was sent, so there is no loop to stop.
         out.hold = Some(extra);
@@ -1921,5 +1927,7 @@ pub(super) fn body(
             out.end.hold_tns_ps,
         );
     }
+    an.discard(timers);
+    an.discard(hs);
     Ok(out)
 }

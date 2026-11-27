@@ -126,7 +126,7 @@ fn keep_name(k: Keep) -> &'static str {
 
 /// The epoch a commit started from, the epoch it made and what it changed in the hierarchy
 /// index.
-pub(super) type Commit = (sc_core::id::Epoch, sc_core::id::Epoch, HierDelta);
+pub(super) use sc_opt::Commit;
 
 /// Takes out the trees of the marked buffers of `snap` (the latest snapshot of `ctx.db`)
 /// whose root or nets are in `only` (every tree when `None`), in one transaction checked by

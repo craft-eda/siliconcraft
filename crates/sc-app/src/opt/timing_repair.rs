@@ -95,15 +95,15 @@ mod hold;
 pub use hold::HoldOut;
 
 use super::buffer::undo_commits;
-use super::drc_view::{TimerCfg, Timers};
-use super::place_changed::{
-    ChangedPlaced, Moved, PassPlacer, emit_moves, manhattan, place_cells, require_legal, stats,
-};
-use super::repair::HierState;
+use super::drc_view::TimerCfg;
+use super::place_changed::{ChangedPlaced, emit_moves, place_cells, require_legal, stats};
 use super::timing_stage::{Read, Reader, StageCells, edges, pins};
 use super::timing_swap::{SwapPlan, best_swap};
 use crate::builtin::fail;
 use crate::registry::Registry;
+use sc_opt::HierState;
+use sc_opt::pass_placer::{Moved, PassPlacer, manhattan};
+use sc_timing::StepTimers;
 
 pub(super) fn add(reg: &mut Registry) {
     reg.add(Box::new(RepairTimingCmd));
@@ -499,14 +499,16 @@ params = {}
                 "`max_rounds` is given with `mode = \"setup\"`, which reads `opt.repair_timing.passes`",
             ));
         }
+        let mut an = sc_kernel::take(&mut ctx.env);
         let r = match p.mode {
-            Mode::Setup => body(ctx, &p, &mut commits),
-            Mode::Hold => hold::body(ctx, &p, &mut commits),
+            Mode::Setup => body(ctx, &mut an, &p, &mut commits),
+            Mode::Hold => hold::body(ctx, &mut an, &p, &mut commits),
         };
-        match r {
+        let r = match r {
             Ok(o) => Ok(o),
             Err(e) => Err(undo_commits(ctx, commits, e)),
-        }
+        };
+        sc_kernel::put_back(&mut ctx.env, an, r)
     }
 }
 
@@ -1247,7 +1249,7 @@ fn edit(
     };
     let hier = hs.get(snap.epoch, design, libs)?;
     let work = hier.index().work();
-    hs.record(ctx, "opt.repair_timing", round, work);
+    hs.record(&mut ctx.env, "opt.repair_timing", round, work);
     let mut names = if splits.is_empty() {
         Names::none()
     } else {
@@ -1475,7 +1477,7 @@ fn put_back_to(
                     .chain(k.placed.iter().map(|c| c.inst))
             })
             .collect();
-        pl.refresh(ctx, &back)?;
+        pl.refresh(&ctx.db, &back)?;
     }
     for k in &kept[to..] {
         out.rounds[k.row].kept = false;
@@ -1559,7 +1561,7 @@ fn place_bounded(
             }
             emit_moves(ctx, &pl.cells, pl.dbu_per_um);
         }
-        let dist = |c: &super::place_changed::Moved| manhattan(start[&c.inst].0, c.to);
+        let dist = |c: &Moved| manhattan(start[&c.inst].0, c.to);
         // The cells taken back count with 0: they stand on their start.
         let mut dists: Vec<i64> = pl.cells.iter().map(dist).collect();
         dists.extend(std::iter::repeat_n(0, reverted_from.len()));
@@ -1766,6 +1768,7 @@ fn roll_to(
 )]
 fn body(
     ctx: &mut Ctx,
+    an: &mut sc_kernel::Analyses,
     p: &RepairTimingParams,
     commits: &mut u32,
 ) -> Result<RepairTimingOut, Diagnostic> {
@@ -1829,8 +1832,13 @@ fn body(
     let stage_budget = u32::try_from(rk.stage_budget).unwrap_or(u32::MAX);
     let patience = u32::try_from(rk.endpoint_patience).unwrap_or(u32::MAX);
     let total_patience = u32::try_from(rk.total_patience).unwrap_or(u32::MAX);
-    let mut timers = Timers::new(false, u32::try_from(hk.threshold).unwrap_or(u32::MAX));
-    let mut hs = HierState::new(false);
+    let mut timers = an.lease::<StepTimers>(
+        &ctx.db,
+        &mut ctx.env,
+        "opt.repair_timing",
+        cfg.key(u32::try_from(hk.threshold).unwrap_or(u32::MAX), false),
+    )?;
+    let mut hs = an.lease::<HierState>(&ctx.db, &mut ctx.env, "opt.repair_timing", false)?;
     let mut dirs = Dirs::new();
     let mut changed: BTreeSet<InstId> = BTreeSet::new();
     // The rounds kept by their own figures, in order.
@@ -1898,7 +1906,7 @@ fn body(
     // With `legalize_changed` each pass places the cells it resized on one model of the design,
     // so the pass is judged on the placement it keeps.
     let mut placer = if p.legalize_changed {
-        Some(PassPlacer::new(ctx)?)
+        Some(an.lease::<PassPlacer>(&ctx.db, &mut ctx.env, "opt.repair_timing", ())?)
     } else {
         None
     };
@@ -2029,7 +2037,7 @@ fn body(
                     &mut out,
                     cycle_kept0,
                     cycle_kept0,
-                    placer.as_mut(),
+                    placer.as_deref_mut(),
                 )?;
                 changed = t.changed;
                 out.end = begin.out();
@@ -2062,7 +2070,7 @@ fn body(
                 },
             );
         }
-        let marks = hs.marks(tr.timer());
+        let marks = hs.marks(|| tr.timer().dont_touch());
         first = false;
         // The endpoint of the pass: the one of the pass before while it is below the margin and
         // not given up, else the worst one that is not given up. A new endpoint starts from the
@@ -2112,7 +2120,7 @@ fn body(
                             &mut out,
                             plen,
                             cycle_kept0,
-                            placer.as_mut(),
+                            placer.as_deref_mut(),
                         )?;
                         (changed, dirs) = (t.changed, t.dirs);
                         drop(live);
@@ -2158,7 +2166,7 @@ fn body(
                         &mut out,
                         to,
                         cycle_kept0,
-                        placer.as_mut(),
+                        placer.as_deref_mut(),
                     )?;
                     (changed, dirs) = (t.changed, t.dirs);
                     drop(live);
@@ -2241,7 +2249,7 @@ fn body(
                     &mut out,
                     to,
                     cycle_kept0,
-                    placer.as_mut(),
+                    placer.as_deref_mut(),
                 )?;
                 (changed, dirs) = (t.changed, t.dirs);
             }
@@ -2258,7 +2266,7 @@ fn body(
         count(ctx, round, "candidates", prop.with_candidate);
         count(ctx, round, "moves", prop.moves.len() as u64);
         count(ctx, round, "limit_pins", prop.limit_pins);
-        timers.record(ctx, "opt.repair_timing.timer", round);
+        timers.record(&mut ctx.env, "opt.repair_timing.timer", round);
         let mut ro = RoundOut {
             phase: phase.name().to_owned(),
             endpoints: prop.endpoints,
@@ -2327,16 +2335,21 @@ fn body(
         let mut pass_commits = 1_u32;
         let mut pass_moves: Vec<Moved> = Vec::new();
         let mut far = 0_u64;
-        if let Some(pl) = placer.as_mut() {
+        if let Some(pl) = placer.as_deref_mut() {
             let _lg = ctx.env.live.phase("legalize");
-            pl.add(ctx, &buffers)?;
+            pl.add(&ctx.db, &buffers)?;
             let cells: Vec<InstId> = plans
                 .iter()
                 .map(|m| m.inst)
                 .chain(buffers.iter().copied())
                 .collect();
             let before = ctx.db.snapshot().epoch;
-            let r = pl.place(ctx, &cells, "opt.repair_timing place the cells of a pass")?;
+            let r = pl.place(
+                &mut ctx.db,
+                &mut ctx.env,
+                &cells,
+                "opt.repair_timing place the cells of a pass",
+            )?;
             placements += u64::from(!cells.is_empty());
             if r.did {
                 *commits += 1;
@@ -2373,7 +2386,7 @@ fn body(
         let bins1 = bins_of(tr1, El::Late);
         drop(guard);
         drop(sync);
-        timers.record(ctx, "opt.repair_timing.sync", round);
+        timers.record(&mut ctx.env, "opt.repair_timing.sync", round);
         ro.after = f1.out();
         let w = |f: &Fp| f.wns.unwrap_or(i64::MAX);
         // The worst-slack phase keeps every pass without hold harm until the endpoint is given
@@ -2453,14 +2466,14 @@ fn body(
             } else {
                 roll_to(ctx, &mut hs, commits, *commits - pass_commits)?;
             }
-            if let Some(pl) = placer.as_mut() {
+            if let Some(pl) = placer.as_deref_mut() {
                 pl.remove(&buffers);
                 let back: Vec<InstId> = plans
                     .iter()
                     .map(|m| m.inst)
                     .chain(pass_moves.iter().map(|c| c.inst))
                     .collect();
-                pl.refresh(ctx, &back)?;
+                pl.refresh(&ctx.db, &back)?;
             }
             drop(undo);
             out.undone_rounds += 1;
@@ -2559,7 +2572,7 @@ fn body(
                             &mut out,
                             to,
                             cycle_kept0,
-                            placer.as_mut(),
+                            placer.as_deref_mut(),
                         )?;
                         (changed, dirs) = (t.changed, t.dirs);
                     }
@@ -2611,7 +2624,7 @@ fn body(
             &mut out,
             b.kept_len,
             cycle_kept0,
-            placer.as_mut(),
+            placer.as_deref_mut(),
         )?;
         changed = t.changed;
         out.end = b.fp.out();
@@ -2629,14 +2642,19 @@ fn body(
         ));
     }
     let end = ctx.db.snapshot();
-    hs.emit_blocked(ctx, "opt.repair_timing", &end.design);
+    hs.emit_blocked(&mut ctx.env, "opt.repair_timing", &end.design);
     if start.is_none() {
         // No baseline row was sent, so there is no loop to stop.
+        an.discard(timers);
+        an.discard(hs);
+        if let Some(pl) = placer {
+            an.discard(pl);
+        }
         return Ok(out);
     }
     if let Some(pl) = placer.as_ref() {
         let _p = ctx.env.live.phase("legalize");
-        let wire = pl.finish(ctx)?;
+        let wire = pl.finish(&ctx.db, &ctx.env)?;
         out.after_placement = Some(out.end);
         out.placement_kept_rounds = Some(kept.len() as u64);
         out.placements_tried = placements;
@@ -2730,6 +2748,11 @@ fn body(
             ev.metric(None, "opt.repair_timing.end.wns_ps", w);
         }
         ev.metric(None, "opt.repair_timing.end.tns_ps", out.end.setup_tns_ps);
+    }
+    an.discard(timers);
+    an.discard(hs);
+    if let Some(pl) = placer {
+        an.discard(pl);
     }
     Ok(out)
 }

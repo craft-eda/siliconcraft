@@ -638,6 +638,21 @@ fn an_error_in_a_later_level_restores_the_epoch() {
     assert_eq!(text(&c.db.snapshot().design), before);
     assert_ne!(c.db.snapshot().epoch, e0);
     let _ = emitted(&mut c);
+    // The timer and the index of the failed run were leased from the manager and are gone.
+    let built = |n: &str| {
+        c.env
+            .analyses
+            .stats()
+            .into_iter()
+            .find(|(m, _)| *m == n)
+            .map_or(0, |(_, s)| s.builds)
+    };
+    assert_eq!((built("step_timers"), built("hier_state")), (1, 1));
+    assert!(
+        c.env.analyses.held().is_empty(),
+        "{:?}",
+        c.env.analyses.held()
+    );
 }
 
 /// The chain `a -> b1 -> b2 -> f0, f1`, planned by hand for the wrong-edit tests.

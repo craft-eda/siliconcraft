@@ -48,6 +48,7 @@ pub mod sdf;
 pub mod skew;
 pub mod source;
 pub mod stage;
+pub mod step;
 #[cfg(test)]
 mod testdb;
 pub mod timer;
@@ -63,5 +64,6 @@ pub use path::{Path, PathFilter};
 pub use prop::wire::Buffered;
 pub use ready::{TimingGuard, TimingReady};
 pub use source::TimingSource;
+pub use step::{StepCfg, StepKey, StepTimers};
 pub use timer::Timer;
 pub use types::{ArcId, ClockId, El, NetIdx, Rf, Scenario, TagId, VertexId};

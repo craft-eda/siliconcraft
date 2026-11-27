@@ -26,18 +26,19 @@ use std::collections::{BTreeMap, BTreeSet};
 use sc_api::diag::Diagnostic;
 use sc_buffer::{BuildKnobs, Sizes};
 use sc_core::geom::Orient;
-use sc_core::id::{Epoch, InstId, LibCellId, ModuleId, PinId, PortId};
-use sc_db::{Design, LibSet, PlacementOverlay};
+use sc_core::id::{InstId, LibCellId, ModuleId, PinId, PortId};
+use sc_db::{LibSet, PlacementOverlay};
 use sc_kernel::{CommitKey, Ctx, commit_round, try_map_costed};
 use sc_opt::codes::{
     BUFFERED, LEFT_CAPACITANCE, LEFT_FANOUT, LEFT_GAIN, LEFT_NO_MOVE, LEFT_TRANSITION, NO_MOVE,
     PORT_BUFFER, ROUND_LIMIT,
 };
 use sc_opt::{
-    BufferPlan, Entry, Hier, HierDelta, HierWork, Names, NetSegments, ResizePlan, apply, build_net,
-    port_buffer, verify,
+    BufferPlan, Entry, HierDelta, HierState, Names, ResizePlan, apply, build_net, port_buffer,
+    verify,
 };
 use sc_synth::DontUse;
+use sc_timing::StepTimers;
 use sc_timing::cons::DrcClass;
 use sc_timing::drc::{DrcRecord, DrcReport};
 use sc_timing::{Timer, TimingKnobs, WireKnobs};
@@ -45,8 +46,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use super::buffer_rows::Rows;
-use super::drc_view::{DrcCounts, Ready, TimerCfg, Timers};
-use super::remove::Commit;
+use super::drc_view::{DrcCounts, Ready, TimerCfg};
 use super::source::{Buf, NetJob, Source};
 use sc_timing::stage::{StageCalc, StageWire};
 
@@ -144,7 +144,7 @@ pub(super) struct RepairState {
     /// The trial placement with the buffers placed, `None` for logical.
     pub overlay: Option<PlacementOverlay>,
     /// The estimator and the timer of the command.
-    pub timers: Timers,
+    pub timers: sc_kernel::Lease<StepTimers>,
     /// The drivers that got a tree or were tried.
     pub buffered: BTreeSet<Drv>,
     /// The drivers whose tree attempt gave notes, which name why the net is left.
@@ -164,142 +164,9 @@ pub(super) struct RepairState {
     /// makes them (`opt.repair_design`), instead of placed on the trial overlay after it.
     pub place: bool,
     /// The hierarchy index of the command.
-    pub hier: HierState,
+    pub hier: sc_kernel::Lease<HierState>,
     /// The rows of the loop (`buffer.iter`).
     pub rows: Rows,
-}
-
-/// The hierarchy index of a command: built once, patched by every commit.
-#[derive(Default)]
-pub(super) struct HierState {
-    /// Build a new index at every use, the reference of the tests (`run_timer_per_round`).
-    pub fresh: bool,
-    /// The index with the epoch of the design it describes.
-    slot: Option<(Epoch, NetSegments)>,
-    /// The work of the index at the last record, for the metrics of a round.
-    seen: HierWork,
-    /// The commit that the index has not been patched by yet.
-    pub commit: Option<Commit>,
-    /// The objects `set_dont_touch` marks, read from the first timer of the command.
-    dont_touch: Option<sc_db::dont_touch::DontTouch>,
-    /// The fixes the marked objects stopped, for the notes at the end of the command.
-    pub blocked: sc_opt::Blocked,
-    /// The indices built so far, and the count at the last record: an index built since starts
-    /// its work at zero, so the metrics of a round count it whole.
-    built: u64,
-    seen_built: u64,
-}
-
-impl HierState {
-    /// An empty state; `fresh` builds a new index at every use.
-    pub(super) fn new(fresh: bool) -> Self {
-        Self {
-            fresh,
-            ..Self::default()
-        }
-    }
-
-    /// The marked objects of the command: read from `timer` on the first call.
-    pub(super) fn marks(&mut self, timer: &sc_timing::Timer) -> sc_db::dont_touch::DontTouch {
-        self.dont_touch
-            .get_or_insert_with(|| timer.dont_touch())
-            .clone()
-    }
-
-    /// The marked objects read so far: empty before the first timer of the command.
-    pub(super) fn known_marks(&self) -> sc_db::dont_touch::DontTouch {
-        self.dont_touch.clone().unwrap_or_default()
-    }
-
-    /// Emits `OPT0090` for each object that stopped a fix since the last call, in object
-    /// order, and forgets them: an object is named once per command.
-    pub(super) fn emit_blocked(&mut self, ctx: &mut Ctx, step: &str, design: &Design) {
-        let blocked = std::mem::take(&mut self.blocked);
-        for d in blocked.diagnostics(step, design, design) {
-            ctx.env.emit(d);
-        }
-    }
-
-    /// Drops the index and the commit that has not patched it: the next use builds a new one.
-    /// For an undo of an edit that changed pins or nets.
-    pub(super) fn reset(&mut self) {
-        self.slot = None;
-        self.commit = None;
-    }
-
-    /// The hierarchy of `design`, the design at `epoch`: the index of the command when it
-    /// describes this epoch, else a new build.
-    ///
-    /// # Errors
-    /// `OPT0003` from a build.
-    pub(super) fn get<'a>(
-        &mut self,
-        epoch: Epoch,
-        design: &'a Design,
-        libs: &'a LibSet,
-    ) -> Result<Hier<'a>, Diagnostic> {
-        match self.slot.take() {
-            Some((at, idx)) if at == epoch && !self.fresh => {
-                Ok(Hier::from_index(design, libs, idx))
-            }
-            _ => {
-                self.built += 1;
-                Hier::new(design, libs)
-            }
-        }
-    }
-
-    /// Keeps the index of `hier` for the next use, patched by the commit that came since
-    /// (`commit`; the design was at `epoch` before it). An edit the patch does not cover drops
-    /// the index: the next use builds a new one.
-    pub(super) fn keep(&mut self, hier: Hier<'_>, epoch: Epoch) {
-        let mut idx = hier.into_index();
-        self.slot = match self.commit.take() {
-            // A commit patches the index only when it started from the epoch the index
-            // describes; any other commit drops the index.
-            Some((base, e, delta)) if base == epoch => idx.apply(&delta).then_some((e, idx)),
-            Some(_) => None,
-            None => Some((epoch, idx)),
-        };
-    }
-
-    /// Moves the index on over a commit that changes no pin, port or net (a placement): the
-    /// index of the design at `from` describes the design at `to`. Any other state is left.
-    pub(super) fn advance(&mut self, from: Epoch, to: Epoch) {
-        if self.commit.is_none()
-            && let Some((at, _)) = self.slot.as_mut()
-            && *at == from
-        {
-            *at = to;
-        }
-    }
-
-    /// Records the work of the index since the last record as the metrics
-    /// `<prefix>.hier.*` of `round`: builds and patches, the pins and ports the
-    /// patches looked at and the rows they changed.
-    pub(super) fn record(&mut self, ctx: &mut Ctx, prefix: &str, round: u32, now: HierWork) {
-        // A new index at every use starts its count at zero.
-        let was = if self.fresh || self.built != self.seen_built {
-            HierWork::default()
-        } else {
-            self.seen
-        };
-        let rows = [
-            ("builds", was.builds, now.builds),
-            ("patches", was.patches, now.patches),
-            ("touched", was.touched, now.touched),
-            ("rows", was.rows, now.rows),
-        ];
-        for (name, old, new) in rows {
-            #[allow(clippy::cast_precision_loss, reason = "counts for metrics")]
-            let v = new.saturating_sub(old) as f64;
-            ctx.env
-                .events
-                .metric(Some(round), &format!("{prefix}.hier.{name}"), v);
-        }
-        self.seen = now;
-        self.seen_built = self.built;
-    }
 }
 
 /// `sc_opt::apply` with every new buffer marked as inserted by a repair step and, with `place`,
@@ -1101,9 +968,9 @@ pub(super) fn repair(
             fanout_fallback: inp.fanout_fallback,
             margin: inp.margin,
         };
-        let (guard, timer_notes, rep) = st.timers.round(ctx, at, &cfg, round)?;
+        let (guard, timer_notes, rep) = st.timers.round(&mut ctx.env, &ctx.db, at, &cfg, round)?;
         let tm = Ready::of(&guard);
-        let marks = st.hier.marks(tm.timer());
+        let marks = st.hier.marks(|| tm.timer().dont_touch());
         let counts = DrcCounts::of(&rep);
         if round == 1 && inp.first_notes {
             for n in timer_notes {
@@ -1148,7 +1015,8 @@ pub(super) fn repair(
         let viols = group(&rep);
         let hier = st.hier.get(snap.epoch, design, libs)?;
         let hier_now = hier.index().work();
-        st.hier.record(ctx, "opt.buffer.repair", round, hier_now);
+        st.hier
+            .record(&mut ctx.env, "opt.buffer.repair", round, hier_now);
         let source = Source {
             timer: tm,
             at,

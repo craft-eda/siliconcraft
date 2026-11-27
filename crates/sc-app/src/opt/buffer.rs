@@ -33,13 +33,12 @@ use sc_timing::{HfnKnobs, TimingKnobs, WireKnobs};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::drc_view::{DrcCounts, Ready, TimerCfg, Timers, knobs as timer_knobs};
+use super::drc_view::{DrcCounts, Ready, TimerCfg, knobs as timer_knobs};
 use super::place_changed::{ChangedPlaced, place_changed};
 use super::recover::{RecoverIn, RecoveryOut, recover};
 use super::remove::{Commit, RemovalOut, inserted, remove_trees};
 use super::repair::{
-    Drv, HierState, RepairIn, RepairOut, RepairState, apply_placed, buffer_list, no_tree_why,
-    repair,
+    Drv, RepairIn, RepairOut, RepairState, apply_placed, buffer_list, no_tree_why, repair,
 };
 use super::source::{self, NetJob, Skip, Source};
 use super::trial_def;
@@ -47,6 +46,8 @@ use crate::builtin::fail;
 use crate::place::trial::trial_placement;
 use crate::registry::Registry;
 use crate::synth::stats::{NetlistStats, netlist_stats};
+use sc_opt::HierState;
+use sc_timing::StepTimers;
 use sc_timing::stage::StageWire;
 
 pub(super) fn add(reg: &mut Registry) {
@@ -797,9 +798,24 @@ fn run(
     )
 }
 
-#[allow(clippy::too_many_lines, reason = "the steps of the command in order")]
+/// The command on the analyses of the session: the timer and the hierarchy index of the command
+/// are leased from them, and what a failed command leaves out is dropped.
 fn run_inner(
     ctx: &mut Ctx,
+    per_round: bool,
+    committed: bool,
+    def_out: Option<&str>,
+    ex: &mut Extra<'_>,
+) -> Result<BufferOut, Diagnostic> {
+    let mut an = sc_kernel::take(&mut ctx.env);
+    let r = run_body(ctx, &mut an, per_round, committed, def_out, ex);
+    sc_kernel::put_back(&mut ctx.env, an, r)
+}
+
+#[allow(clippy::too_many_lines, reason = "the steps of the command in order")]
+fn run_body(
+    ctx: &mut Ctx,
+    an: &mut sc_kernel::Analyses,
     per_round: bool,
     committed: bool,
     def_out: Option<&str>,
@@ -935,9 +951,28 @@ fn run_inner(
     } else {
         super::buffer_rows::Rows::default()
     };
+    let cfg = TimerCfg {
+        tk: &tk2,
+        wk: &wk,
+        fanout_fallback: fallback,
+        margin: sc_timing::drc::LimitMargin::of_percent(bk.slew_margin, bk.cap_margin),
+    };
+    let scope = match (ex.trees_only, ex.logical) {
+        (true, true) => "opt.logical_trees",
+        (true, false) => "opt.buffer_trees",
+        _ if committed => "opt.repair_design",
+        _ => "opt.buffer",
+    };
+    let timers = an.lease::<StepTimers>(
+        &ctx.db,
+        &mut ctx.env,
+        scope,
+        cfg.key(u32::try_from(hk.threshold).unwrap_or(u32::MAX), per_round),
+    )?;
+    let hier_state = an.lease::<HierState>(&ctx.db, &mut ctx.env, scope, per_round)?;
     let mut st = RepairState {
         overlay: ov,
-        timers: Timers::new(per_round, u32::try_from(hk.threshold).unwrap_or(u32::MAX)),
+        timers,
         buffered: BTreeSet::new(),
         noted: BTreeSet::new(),
         tree_why: BTreeMap::new(),
@@ -946,14 +981,8 @@ fn run_inner(
         port_buffered: BTreeSet::new(),
         commits: 0,
         place: committed,
-        hier: HierState::new(per_round),
+        hier: hier_state,
         rows,
-    };
-    let cfg = TimerCfg {
-        tk: &tk2,
-        wk: &wk,
-        fanout_fallback: fallback,
-        margin: sc_timing::drc::LimitMargin::of_percent(bk.slew_margin, bk.cap_margin),
     };
     let tin = TreeIn {
         ok: &ok,
@@ -1038,7 +1067,7 @@ fn run_inner(
             *o = st.overlay.take();
         }
         let end = ctx.db.snapshot();
-        st.hier.emit_blocked(ctx, tin.label, &end.design);
+        st.hier.emit_blocked(&mut ctx.env, tin.label, &end.design);
         record(ctx, &out);
         return Ok(out);
     }
@@ -1116,18 +1145,20 @@ fn run_inner(
         rep.left
     };
     let end = ctx.db.snapshot();
-    st.hier.emit_blocked(ctx, tin.label, &end.design);
+    st.hier.emit_blocked(&mut ctx.env, tin.label, &end.design);
     if def_out.is_none()
         && let Some(o) = ex.overlay_out.take()
     {
         *o = st.overlay.take();
     }
+    // The command needs the timer and the index no more; they go before the flat copy of the
+    // trial placement file is made, so they are not held at once.
+    let st_commits = st.commits;
+    let ov = st.overlay.take();
+    an.discard(st.timers);
+    an.discard(st.hier);
     if let Some(path) = def_out {
-        // The placement `drc_after` was read on; the timers go first, so they and the flat copy
-        // of the file are not held at once.
-        let commits = commits + st.commits;
-        let ov = st.overlay.take();
-        drop(st);
+        let commits = commits + st_commits;
         if let Some(ov) = ov {
             match trial_def::write_trial_def(&ctx.db, &ov, path) {
                 Ok(notes) => {
@@ -1240,7 +1271,7 @@ fn stale(
     // round follows to put it back. `threshold`: the net has at least `timing.hfn.threshold`
     // load terminals. `stage`: one stage of the largest allowed buffer cannot carry it, the rule
     // of the selection itself.
-    let marks = st.hier.marks(tm);
+    let marks = st.hier.marks(|| tm.dont_touch());
     let flats_of = |tm: &sc_timing::Timer, t: &sc_opt::remove::Tree| -> Vec<u32> {
         let mut flats: Vec<u32> = std::iter::once(t.root)
             .chain(t.nets.iter().copied())
@@ -1494,7 +1525,7 @@ fn trees(
     for n in notes {
         ctx.env.emit(n);
     }
-    let marks = st.hier.marks(tm);
+    let marks = st.hier.marks(|| tm.dont_touch());
     let before = sc_timing::drc::DrcNets::All;
     let rep = tm
         .drc_ready(sc_timing::Scenario(0))?
@@ -1705,7 +1736,7 @@ fn trees(
         }
     }
     // The repair rounds count the timer's work from here.
-    st.timers.settle();
+    st.timers.settle_seen();
     st.created.extend(applied.buffers.iter().map(|b| b.0));
     st.changed.extend(applied.buffers.iter().map(|b| b.0));
     st.buffered.extend(buffered);

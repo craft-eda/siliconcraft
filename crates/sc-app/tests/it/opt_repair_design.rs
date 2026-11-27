@@ -753,3 +753,97 @@ fn a_failure_in_the_placement_of_the_changed_cells_takes_every_commit_back() {
     assert_eq!(c.db.history().len(), depth);
     assert_eq!(cells(&c.db.snapshot().design), want);
 }
+
+/// What the analysis manager did with `name`, zero for a type it never saw.
+fn analysis(c: &Ctx, name: &str) -> sc_kernel::Stats {
+    c.env
+        .analyses
+        .stats()
+        .into_iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, s)| s)
+        .unwrap_or_default()
+}
+
+/// The command leases one timer and one hierarchy index from the manager, builds each once
+/// however many rounds it runs, and holds neither after it.
+#[test]
+fn a_repair_leases_one_timer_and_one_index_and_holds_none_after_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start(dir.path(), 1);
+    place(&reg, &mut c);
+    run(&reg, &mut c, "opt.repair_design", 1);
+    for name in ["step_timers", "hier_state"] {
+        let s = analysis(&c, name);
+        assert_eq!(s.builds, 1, "{name}: {s:?}");
+        assert_eq!(s.rebuilds, 0, "{name}: {s:?}");
+    }
+    assert!(
+        c.env.analyses.held().is_empty(),
+        "{:?}",
+        c.env.analyses.held()
+    );
+}
+
+/// A command stopped by its budget leaves no lease in the manager, wherever it stopped.
+#[test]
+fn a_stopped_repair_drops_its_leases() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start(dir.path(), 1);
+    run(&reg, &mut c, "opt.buffer", 1);
+    run(&reg, &mut c, "opt.remove_buffers", 1);
+    place(&reg, &mut c);
+    let mut budget = 1000_u64;
+    let mut stopped = 0;
+    loop {
+        c.env.job = sc_kernel::Job::new(Some(budget));
+        if call(&reg, &mut c, "opt.repair_design", json!({})).is_ok() {
+            break;
+        }
+        stopped += 1;
+        assert!(
+            c.env.analyses.held().is_empty(),
+            "budget {budget}: {:?}",
+            c.env.analyses.held()
+        );
+        budget += budget / 2;
+    }
+    assert!(stopped > 0, "no budget stopped the run");
+    assert!(analysis(&c, "step_timers").builds > 1);
+}
+
+/// The key of a timer is every knob it is built with, and a value that comes back serves no
+/// second command: another knob value, or the same one, is built again.
+#[test]
+fn a_timer_is_keyed_by_its_knobs_and_serves_one_command() {
+    use sc_api::knob::Knobs as _;
+    use sc_timing::{StepCfg, StepTimers, TimingKnobs, WireKnobs};
+    let dir = tempfile::tempdir().unwrap();
+    let (_reg, mut c) = start(dir.path(), 1);
+    let tk = TimingKnobs::from_values(&c.env.knobs).unwrap();
+    let wk = WireKnobs::from_values(&c.env.knobs).unwrap();
+    let cfg = |slew: f64| StepCfg {
+        tk: &tk,
+        wk: &wk,
+        fanout_fallback: None,
+        margin: sc_timing::drc::LimitMargin::of_percent(slew, 0.0),
+    };
+    let mut an = sc_kernel::Analyses::new();
+    let lease = |an: &mut sc_kernel::Analyses, c: &mut Ctx, slew: f64| {
+        an.lease::<StepTimers>(&c.db, &mut c.env, "test", cfg(slew).key(11, false))
+            .unwrap()
+    };
+    let l = lease(&mut an, &mut c, 0.0);
+    an.give_back(&c.db, l);
+    let l = lease(&mut an, &mut c, 0.0);
+    an.give_back(&c.db, l);
+    let l = lease(&mut an, &mut c, 10.0);
+    an.give_back(&c.db, l);
+    let s = an
+        .stats()
+        .into_iter()
+        .find(|(n, _)| *n == "step_timers")
+        .unwrap()
+        .1;
+    assert_eq!((s.builds, s.rebuilds, s.reused), (3, 2, 0), "{s:?}");
+}

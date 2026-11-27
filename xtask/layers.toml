@@ -93,7 +93,7 @@
 "sc-synth" = ["sc-sat", "sc-check", "sc-dft"]
 "sc-route" = ["sc-sat", "sc-drc"]
 "sc-extract" = ["sc-drc"]
-"sc-opt" = ["sc-synth"]
+"sc-opt" = ["sc-synth", "sc-place"]
 "sc-power" = ["sc-timing"]
 "sc-replay" = ["sc-power"]
 "sc-irtext" = ["sc-db"]

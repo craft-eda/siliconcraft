@@ -2148,3 +2148,52 @@ fn a_cycle_that_gains_is_followed_by_another_until_one_gains_nothing() {
     assert_eq!(second["kept_rounds"], 0, "{second}");
     assert_eq!(codes(&mut c).iter().filter(|c| *c == "OPT0120").count(), 0);
 }
+
+/// What the analysis manager did with `name`, zero for a type it never saw.
+fn analysis(c: &Ctx, name: &str) -> sc_kernel::Stats {
+    c.env
+        .analyses
+        .stats()
+        .into_iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, s)| s)
+        .unwrap_or_default()
+}
+
+/// The setup mode leases one timer, one hierarchy index and, with `legalize_changed`, one
+/// placement model of the passes, builds each once however many passes it runs, and holds none
+/// after it.
+#[test]
+fn the_setup_mode_leases_each_analysis_once_and_holds_none_after_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start(dir.path(), 60, 1.0, "");
+    let out = run(&reg, &mut c, 1, json!({"legalize_changed": true}));
+    assert!(out["placements_tried"].as_u64().unwrap() >= 1, "{out}");
+    for name in ["step_timers", "hier_state", "pass_placer"] {
+        let s = analysis(&c, name);
+        assert_eq!(s.builds, 1, "{name}: {s:?}");
+    }
+    assert!(
+        c.env.analyses.held().is_empty(),
+        "{:?}",
+        c.env.analyses.held()
+    );
+}
+
+/// The hold mode leases its timer and index the same way.
+#[test]
+fn the_hold_mode_leases_its_timer_and_index_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start(dir.path(), 60, 1.0, "");
+    run(&reg, &mut c, 1, json!({"mode": "hold"}));
+    for name in ["step_timers", "hier_state"] {
+        let s = analysis(&c, name);
+        assert_eq!(s.builds, 1, "{name}: {s:?}");
+    }
+    assert_eq!(analysis(&c, "pass_placer").builds, 0);
+    assert!(
+        c.env.analyses.held().is_empty(),
+        "{:?}",
+        c.env.analyses.held()
+    );
+}

@@ -50,11 +50,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::adder_truth::{Spec, Truth};
-use super::provider::NetlistTiming;
+use super::provider::{NetlistTiming, ProviderScope};
 use super::rtl::contract;
 use crate::builtin::fail;
 use crate::registry::Registry;
-use crate::timing::step_model;
 
 pub(super) fn add(reg: &mut Registry) {
     reg.add(Box::new(DatapathCmd));
@@ -286,7 +285,7 @@ struct Times {
 
 /// A trial map timed: the provider, its table and the netlist design.
 struct Trial {
-    prov: NetlistTiming,
+    prov: sc_kernel::Lease<NetlistTiming>,
     nets: LitNets,
 }
 
@@ -309,6 +308,7 @@ fn map_opts(map: &MapKnobs, exact: u8) -> MapOpts {
 /// Maps `bit` with `opts` into a fork of the database and times the netlist: the estimate.
 fn trial(
     ctx: &mut Ctx,
+    an: &mut sc_kernel::Analyses,
     bit: &BitIr,
     lib: &MatchLib,
     libs: &LibSet,
@@ -330,17 +330,16 @@ fn trial(
     let remapped = crate::opt::remap_rounds(ctx);
     fork = std::mem::replace(&mut ctx.db, saved);
     remapped?;
-    let snap = fork.snapshot();
     let nets = mapped.stats.lit_nets.clone();
     // The times are those of the step model of the flow (`step_model`: the delay of each arc
     // at its gain, a net above the gain target priced as an ideal buffer tree), not the tables
     // at the loads of a netlist that has no buffer trees and no sizing yet.
-    let prov = super::provider::build_provider(
+    let knobs = ctx.env.knobs.clone();
+    let prov = an.lease::<NetlistTiming>(
+        &fork,
         &mut ctx.env,
-        &snap,
-        mapped.stats.lit_nets,
-        step_model::delay_mode(),
-        step_model::wire(),
+        ProviderScope::Trial(Box::new(mapped.stats.lit_nets)),
+        knobs,
     )?;
     Ok(Trial { prov, nets })
 }
@@ -524,6 +523,21 @@ command = "synth.datapath"
         reason = "one command: knobs, estimate, rank, judge, rebuild, commit"
     )]
     fn run(&self, ctx: &mut Ctx, _: DatapathParams) -> Result<Datapath, Diagnostic> {
+        let mut an = sc_kernel::take(&mut ctx.env);
+        let r = datapath(ctx, &mut an);
+        sc_kernel::put_back(&mut ctx.env, an, r)
+    }
+}
+
+/// The step on the analyses of the session: the provider of each trial map is leased from them
+/// and dropped when its times are read.
+#[allow(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    reason = "one command: knobs, estimate, rank, judge, rebuild, commit"
+)]
+fn datapath(ctx: &mut Ctx, an: &mut sc_kernel::Analyses) -> Result<Datapath, Diagnostic> {
+    {
         ctx.env.job.check()?;
         let knobs = DatapathKnobs::from_values(&ctx.env.knobs)?;
         let mut out = Datapath {
@@ -623,8 +637,9 @@ command = "synth.datapath"
 
         // The estimate: the trial map with the area-flow pass only, timed.
         let estimate = ctx.env.live.phase("estimate");
-        let mut first = trial(ctx, bit, &lib, libs, &map_opts(&map, 0))?;
+        let mut first = trial(ctx, an, bit, &lib, libs, &map_opts(&map, 0))?;
         let times = site_times(ctx, &mut first, &sites)?;
+        an.discard(first.prov);
         drop(estimate);
         out.trials = 1;
 
@@ -738,7 +753,7 @@ command = "synth.datapath"
             let judge = ctx.env.live.phase("judge");
             let mut ir = bit.clone();
             rebuilt = rebuild(&mut ir, &sites, &picks, seed)?;
-            let mut second = trial(ctx, &ir, &lib, libs, &map_opts(&map, 0))?;
+            let mut second = trial(ctx, an, &ir, &lib, libs, &map_opts(&map, 0))?;
             out.trials = 2;
             let mut undone: Vec<usize> = Vec::new();
             for (k, p) in picks.iter().enumerate() {
@@ -770,6 +785,7 @@ command = "synth.datapath"
                 }
             }
             drop(judge);
+            an.discard(second.prov);
             out.undone = undone.len() as u64;
             undone_sites = undone.iter().map(|&k| picks[k].site).collect();
             if undone.is_empty() {

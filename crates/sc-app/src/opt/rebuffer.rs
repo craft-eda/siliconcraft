@@ -73,12 +73,14 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::buffer::step_dbu;
-use super::drc_view::{Ready, TimerCfg, Timers, knobs as timer_knobs};
+use super::drc_view::{Ready, TimerCfg, knobs as timer_knobs};
 use super::remove_guard;
-use super::repair::{HierState, apply_placed, buffer_list};
+use super::repair::{apply_placed, buffer_list};
 use super::source::{Buf, Skip, Source};
 use crate::builtin::fail;
 use crate::registry::Registry;
+use sc_opt::HierState;
+use sc_timing::StepTimers;
 
 pub(super) fn add(reg: &mut Registry) {
     reg.add(Box::new(RebufferCmd));
@@ -794,16 +796,19 @@ pub fn run_failing_after_level(ctx: &mut Ctx, n: u32) -> Result<RebufferOut, Dia
 }
 
 fn run_with(ctx: &mut Ctx, fail_after: Option<u32>) -> Result<RebufferOut, Diagnostic> {
+    let mut an = sc_kernel::take(&mut ctx.env);
     let mut commits = 0_u32;
-    match body(ctx, &mut commits, fail_after) {
+    let r = match body(ctx, &mut an, &mut commits, fail_after) {
         Ok(o) => Ok(o),
         Err(e) => Err(super::buffer::undo_commits(ctx, commits, e)),
-    }
+    };
+    sc_kernel::put_back(&mut ctx.env, an, r)
 }
 
 #[allow(clippy::too_many_lines, reason = "the steps of the command in order")]
 fn body(
     ctx: &mut Ctx,
+    an: &mut sc_kernel::Analyses,
     commits: &mut u32,
     fail_after: Option<u32>,
 ) -> Result<RebufferOut, Diagnostic> {
@@ -839,7 +844,7 @@ fn body(
     let routed = remove::routed_nets(&snap0.design);
     let members = remove::tree_members(&hier0, &routed, &guard, &set);
     drop(set);
-    let mut hs = HierState::new(false);
+    let mut hs = an.lease::<HierState>(&ctx.db, &mut ctx.env, "opt.rebuffer", false)?;
     hs.keep(hier0, snap0.epoch);
     let modules: Vec<ModuleId> = (0..snap0.design.modules.len()).map(ModuleId::new).collect();
     let mut names = Names::scan(&snap0.design, &modules);
@@ -854,7 +859,12 @@ fn body(
         fanout_fallback: fallback,
         margin: sc_timing::drc::LimitMargin::of_percent(bk.slew_margin, bk.cap_margin),
     };
-    let mut timers = Timers::new(false, u32::try_from(hk.threshold).unwrap_or(u32::MAX));
+    let mut timers = an.lease::<StepTimers>(
+        &ctx.db,
+        &mut ctx.env,
+        "opt.rebuffer",
+        cfg.key(u32::try_from(hk.threshold).unwrap_or(u32::MAX), false),
+    )?;
     let dp_sinks = u32::try_from(bk.dp_sinks).unwrap_or(u32::MAX);
 
     // The setup and the roots, from the timer on the placement as it is.
@@ -1425,6 +1435,8 @@ fn body(
         ctx.env.emit(n);
     }
     record(ctx, &out);
+    an.discard(timers);
+    an.discard(hs);
     Ok(out)
 }
 

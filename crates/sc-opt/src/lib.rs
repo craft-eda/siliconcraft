@@ -20,9 +20,11 @@ pub mod buffers;
 pub mod codes;
 pub mod edit;
 pub mod guard;
+pub mod hier_state;
 mod isolate;
 pub mod knobs;
 pub mod names;
+pub mod pass_placer;
 pub mod plan;
 pub mod port;
 pub mod rebuffer;
@@ -38,6 +40,7 @@ pub use buffers::{site_widths, usable_buffers, width_in_sites};
 pub use codes::CODES;
 pub use edit::{Applied, apply, buffer_pins};
 pub use guard::{Blocked, Fix, Guard, Object};
+pub use hier_state::{Commit, HierState};
 pub use knobs::{
     OptBufferKnobs, OptKnobs, OptRebufferKnobs, OptRemapTimingKnobs, OptRepairTimingKnobs,
 };
