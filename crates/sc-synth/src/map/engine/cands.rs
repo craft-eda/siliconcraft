@@ -34,7 +34,7 @@ use sc_kernel::{
     BATCH_CHUNKS_PER_THREAD, cost_ranges_by, for_ranges_mut, map_range, row_offsets, threads,
 };
 
-use crate::map::cuts::{Cut, CutMatcher, Cuts};
+use crate::map::engine::cuts::{Cut, CutMatcher, Cuts};
 use crate::matchlib::{Excluded, MatchLib, MultiCell};
 
 /// How a candidate implements a phase of a node.

@@ -45,11 +45,11 @@ use sc_kernel::TASK_COST;
 
 use super::cost::{AREA_TIE, CostModel, Site};
 use super::cover::{Cover, Relax};
-use super::cuts::{Cut, CutMatcher, Unit};
 use super::delay::{Fs, add};
 use super::engine::body::{Body, Kind};
 use super::engine::cands::{CellSet, Packed, node_candidates, reduce};
-use super::engine::cuts::{Limits, Ranking, enumerate};
+use super::engine::cuts::{Cut, CutMatcher, Unit};
+use super::engine::cuts::{Limits, Ranking, enumerate_ranked};
 use super::engine::state::{Covered, Run, Shape, cover_run, exact_mode};
 use super::objective::AreaObjective;
 use super::timed::{Arrivals, delay_passes};
@@ -328,8 +328,8 @@ pub fn lut_cover(
         slot: false,
     };
     let cuts = match mode {
-        LutMode::Size => enumerate(&body, &Unit, lim, TASK_COST).0,
-        LutMode::Depth => enumerate(&body, &LutDepth, lim, TASK_COST).0,
+        LutMode::Size => enumerate_ranked(&body, &Unit, lim, TASK_COST).0,
+        LutMode::Depth => enumerate_ranked(&body, &LutDepth, lim, TASK_COST).0,
     };
     let demands = demands_of(ir, m);
     let area = AreaObjective::new(&UnitCost, &[]);

@@ -520,3 +520,66 @@ fn priced_flow_is_cell_area_plus_leaf_flow() {
     let c2 = &cuts.mappable(n2.node())[0];
     assert!((c2.flow() - 2.0 * and2).abs() < 1e-9, "{}", c2.flow());
 }
+
+// ---- the cut store as an analysis --------------------------------------------------------------
+
+fn as_rows(cuts: &Cuts) -> Vec<(u32, Vec<u32>, u64)> {
+    all_cuts(cuts)
+        .map(|(n, c)| (n.raw(), key(c), c.tt()))
+        .collect()
+}
+
+fn commit_ir(db: &mut sc_db::Db, ir: &BitIr) {
+    let mut t = db.begin();
+    t.set_extension(Arc::new(ir.clone())).unwrap();
+    let _ = t.commit("ir");
+}
+
+#[test]
+fn the_cut_store_serves_the_enumeration_and_follows_the_bit_extension() {
+    use sc_kernel::{Analyses, Env};
+    use sc_synth::{CutKnobs, CutStore};
+
+    let knobs = CutKnobs { k: 6, keep: 8 };
+    let (ir, m) = random_circuit(3, 150);
+    let mut db = sc_db::Db::new();
+    let (mut env, mut an) = (Env::default(), Analyses::new());
+
+    // No Bit IR in the design: the code of `synth.map` for the same case.
+    let e = an.get::<CutStore>(&db, &mut env, (), knobs).unwrap_err();
+    assert_eq!(*e.code(), sc_synth::codes::SYN0506);
+
+    commit_ir(&mut db, &ir);
+    let want = as_rows(&enumerate(&ir, m, 6, 8));
+    let store = an.get::<CutStore>(&db, &mut env, (), knobs).unwrap();
+    assert_eq!(as_rows(store.of(m).unwrap()), want);
+    assert_ne!(want.len(), 0);
+
+    // The same request at the same epoch is served, and so is one after a commit that does not
+    // touch the extension.
+    let _ = an.get::<CutStore>(&db, &mut env, (), knobs).unwrap();
+    let mut t = db.begin();
+    t.add_module("other");
+    let _ = t.commit("module");
+    let store = an.get::<CutStore>(&db, &mut env, (), knobs).unwrap();
+    assert_eq!(as_rows(store.of(m).unwrap()), want);
+    let s = an.stats().into_iter().find(|s| s.0 == "cuts").unwrap().1;
+    assert_eq!((s.builds, s.reused, s.syncs), (1, 1, 1), "{s:?}");
+
+    // A new Bit IR is built again, and other limits are another key.
+    let (ir2, m2) = random_circuit(4, 150);
+    commit_ir(&mut db, &ir2);
+    let store = an.get::<CutStore>(&db, &mut env, (), knobs).unwrap();
+    assert_eq!(
+        as_rows(store.of(m2).unwrap()),
+        as_rows(&enumerate(&ir2, m2, 6, 8))
+    );
+    let small = CutKnobs { k: 3, keep: 2 };
+    let store = an.get::<CutStore>(&db, &mut env, (), small).unwrap();
+    assert_eq!(
+        as_rows(store.of(m2).unwrap()),
+        as_rows(&enumerate(&ir2, m2, 3, 2))
+    );
+    let s = an.stats().into_iter().find(|s| s.0 == "cuts").unwrap().1;
+    assert_eq!(s.builds, 3, "{s:?}");
+}

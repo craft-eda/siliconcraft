@@ -4,7 +4,7 @@
 //! cut: the nodes that only the root uses, down to the leaves of the cut. The cone is computed
 //! in the Bit IR of the module, so it counts XAG gates (an AND and an XOR each cost 1), the
 //! basis of [`super::optimum`]. The cuts are the priority cuts of the mapper's cut
-//! enumeration (`map::cuts::enumerate`: 8 kept per node, Mishchenko, Chatterjee and Brayton,
+//! enumeration (`map::enumerate`: 8 kept per node, Mishchenko, Chatterjee and Brayton,
 //! ICCAD 2007), the same set a cut-based rewrite tries.
 //!
 //! `gain = |cone| - optimum`. The cone can be replaced by a circuit of `optimum` gates over the
@@ -26,7 +26,7 @@ use sc_bit::{BModuleId, BitIr, NodeId, NodeKind};
 use sc_kernel::{Job, map_range};
 
 use super::{Class, ExactOpts, Optimum, class_of, optimum};
-use crate::map::cuts::{Cuts, enumerate};
+use crate::map::{Cuts, enumerate};
 
 /// What to sample.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

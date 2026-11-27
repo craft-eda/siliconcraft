@@ -23,7 +23,7 @@ use super::state::{ExactMode, Probe, cover_on, cover_with, group_roots, visit_pr
 use super::{CoverInput, CoverResult};
 use crate::map::cost::{MinArea, Site};
 use crate::map::cover::cover;
-use crate::map::cuts::{Cuts, Unit, enumerate, priced, priced_in};
+use crate::map::engine::cuts::{Cuts, Unit, enumerate, priced, priced_in};
 use crate::map::multi::{Group, find_in};
 use crate::map::seq::depths;
 use crate::matchlib::MatchLib;
@@ -417,7 +417,7 @@ fn a_unit_price_through_the_cut_store_gives_the_known_lut_count() {
         keep: 8,
         slot: false,
     };
-    let (small, stats) = engine_cuts::enumerate(&body, &Unit, lim, 1);
+    let (small, stats) = engine_cuts::enumerate_ranked(&body, &Unit, lim, 1);
     assert!(
         stats.split_waves > 0,
         "the sources are cut into chunks: {stats:?}"

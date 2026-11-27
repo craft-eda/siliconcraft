@@ -19,9 +19,9 @@ use sc_db::{Design, LibSet, MasterRef, Txn};
 
 use super::MapOpts;
 use super::cover::{CoverTiming, Gate, Relax};
-use super::cuts::{CutRank, CutTimes, enumerate_timed_slots_with};
 use super::delay::{FS_INF, Fs, MatchDelay, ModuleTimes};
 use super::engine::CoverInput;
+use super::engine::cuts::{CutRank, CutTimes, enumerate_timed_slots_with};
 use super::netlist::{check_outputs, gate_pins};
 use super::timed::DelayInputs;
 use crate::codes::{SYN0416, SYN0431, SYN0461, SYN0465, SYN0534};

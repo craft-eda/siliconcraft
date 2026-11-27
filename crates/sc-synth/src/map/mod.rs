@@ -14,7 +14,6 @@ pub mod budget;
 pub mod copies;
 pub mod cost;
 pub mod cover;
-pub mod cuts;
 pub mod delay;
 pub mod dump;
 pub mod engine;
@@ -38,12 +37,13 @@ pub use cover::{
     Cover, CoverTiming, FlopComplement, Gate, Relax, cover, cover_demands, cover_groups,
     cover_groups_counted, cover_passes, cover_timed, cover_timed_groups,
 };
-pub use cuts::{
-    Cut, CutMatcher, CutRank, CutTimes, Cuts, cut_matches, enumerate, enumerate_priced,
-    enumerate_priced_nodes, enumerate_slot_nodes, enumerate_timed, enumerate_timed_slots,
-};
 pub use delay::{CellLine, FS_INF, Fs, MatchDelay, ModuleTimes, TableLine, fs_of_ps};
 pub use dump::{CutDump, cut_aig, cut_dump, distinct};
+pub use engine::cuts::{
+    Cut, CutKnobs, CutMatcher, CutRank, CutStore, CutTimes, Cuts, MAX_LEAVES, MULTI_K, cut_matches,
+    enumerate, enumerate_priced, enumerate_priced_nodes, enumerate_slot_nodes, enumerate_timed,
+    enumerate_timed_slots,
+};
 pub use engine::{
     AreaFlowEngine, CoverEngine, CoverInput, CoverResult, EngineStats, Mapper, RoundStats,
 };
@@ -380,7 +380,7 @@ fn area_cuts<C: CostModel>(
 ) -> (Cuts, multi::PairStats, Vec<multi::Group>) {
     let cuts_phase = engine::state::phase(live, "cuts");
     let lim = (opts.cut_size, opts.priority_cuts, opts.multi_output);
-    let (cuts, _) = cuts::priced(ir, m, &ir.nodes_of(m), lim, cost, chunk_cost);
+    let (cuts, _) = engine::cuts::priced(ir, m, &ir.nodes_of(m), lim, cost, chunk_cost);
     drop(cuts_phase);
     if opts.multi_output {
         let _pairs_phase = engine::state::phase(live, "pairs");

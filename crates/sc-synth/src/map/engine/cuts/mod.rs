@@ -12,7 +12,7 @@
 //!
 //! [`Ranking`] is what the enumeration asks of a ranking and nothing of what the ranking
 //! stands for: the price of a function, the share of a leaf's value, and for a ranking by
-//! arrival the arrival of a cut and of a node. Area flow ([`super::super::cuts`]), a unit price
+//! arrival the arrival of a cut and of a node. Area flow ([`rank`]), a unit price
 //! and the arrival ranking are its implementations; the calls are static (the enumeration is
 //! generic over the ranking, no `dyn` in the loop over cuts).
 //!
@@ -41,7 +41,25 @@ use sc_bit::{BitIr, Lit, NodeId};
 use sc_kernel::{WaveStats, map_range, run_waves};
 
 use super::body::{Body, Kind};
-use crate::map::cuts::{Cut, Cuts, MAX_LEAVES, MULTI_K, row_mask};
+mod analysis;
+mod api;
+mod matcher;
+mod rank;
+mod store;
+
+pub use analysis::{CutKnobs, CutStore};
+pub use api::{
+    enumerate, enumerate_priced, enumerate_priced_nodes, enumerate_slot_nodes, enumerate_timed,
+    enumerate_timed_slots,
+};
+pub(in crate::map) use api::{
+    enumerate_priced_with, enumerate_timed_slots_with, priced, priced_in,
+};
+pub use matcher::{CutMatcher, cut_matches};
+pub(in crate::map) use rank::Unit;
+pub use rank::{CutRank, CutTimes};
+use store::row_mask;
+pub use store::{Cut, Cuts, MAX_LEAVES, MULTI_K};
 
 /// What the enumeration asks of the ranking of cuts.
 pub(in crate::map) trait Ranking: Sync {
@@ -116,7 +134,7 @@ struct Out<A> {
 }
 
 /// The cuts of the nodes of `body`, over its waves.
-pub(in crate::map) fn enumerate<R: Ranking>(
+pub(in crate::map) fn enumerate_ranked<R: Ranking>(
     body: &Body<'_>,
     rank: &R,
     limits: Limits,

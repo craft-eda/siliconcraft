@@ -43,10 +43,10 @@ use sc_bit::{BModuleId, BitIr, Lit};
 use sc_check::comb_cut;
 use sc_core::id::LibCellId;
 
-use super::cuts::Cuts;
 use super::delay::Fs;
 use super::engine::CoverInput;
 use super::engine::area_mapper;
+use super::engine::cuts::Cuts;
 use super::multi::Group;
 use super::timed::DelayInputs;
 use crate::matchlib::MatchLib;

@@ -34,7 +34,7 @@ use super::{CoverInput, CoverResult, EngineStats};
 use crate::codes::{SYN0401, SYN0405, SYN0407, SYN0408};
 use crate::map::cost::Site;
 use crate::map::cover::{Cover, FlopComplement, Gate};
-use crate::map::cuts::{Cuts, MAX_LEAVES};
+use crate::map::engine::cuts::{Cuts, MAX_LEAVES};
 use crate::map::multi::Group;
 use crate::matchlib::{Excluded, FlopTwin, Reason};
 

@@ -29,9 +29,9 @@ use sc_api::diag::Diagnostic;
 use sc_api::live::Live;
 use sc_bit::{BModuleId, BitIr, Lit};
 
+use self::cuts::Cuts;
 use super::cost::{CostModel, MinArea};
 use super::cover::Cover;
-use super::cuts::Cuts;
 use super::multi::Group;
 use super::objective::area_cover;
 use super::timed::{DelayInputs, delay_cover};

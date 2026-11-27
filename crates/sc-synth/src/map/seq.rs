@@ -45,9 +45,9 @@ use sc_db::library::{ClockGate, FnVar, Function, GateEdge, GateTest};
 use sc_kernel::{TASK_COST, cost_ranges_by, map_range, row_offsets};
 
 use super::cost::{CostModel, MinArea};
-use super::cuts::{Cuts, enumerate_priced_with, priced_in};
 use super::engine::body::Body;
 use super::engine::cands::Matchers;
+use super::engine::cuts::{Cuts, enumerate_priced_with, priced_in};
 use super::engine::pass::forward;
 use super::scan::{MuxBind, NoScanTwin, ScanCounts, ScanMap, ScanMode, ScanNames, ScanPins};
 use crate::codes::{SYN0402, SYN0403, SYN0404, SYN0406, SYN0409};
@@ -1156,7 +1156,7 @@ impl Pricer<'_> {
         v
     }
 
-    fn flow_with(&self, matcher: &mut super::cuts::CutMatcher, l: Lit) -> f64 {
+    fn flow_with(&self, matcher: &mut super::engine::cuts::CutMatcher, l: Lit) -> f64 {
         let n = l.node();
         let inv = self.lib.inverter().1;
         let mut best = f64::INFINITY;
@@ -1168,7 +1168,7 @@ impl Pricer<'_> {
                 (1u64 << (1u32 << k)) - 1
             };
             let tt = if l.is_compl() { !c.tt() & mask } else { c.tt() };
-            let cut = super::cuts::Cut::new(c.leaves(), tt);
+            let cut = super::engine::cuts::Cut::new(c.leaves(), tt);
             let cell = matcher
                 .matches(&cut, self.lib)
                 .iter()
@@ -2016,7 +2016,7 @@ mod tests {
         let r = ir.add_input(m, "r", 0).unwrap();
         let o = ir.and(m, e.not(), r.not(), None).unwrap().not();
         ir.add_output(m, "o", 0, o).unwrap();
-        let cuts = crate::map::cuts::enumerate_priced(&ir, m, 6, 8, &ml);
+        let cuts = crate::map::enumerate_priced(&ir, m, 6, 8, &ml);
         let mut pricer = Pricer {
             lib: &ml,
             cuts: &cuts,

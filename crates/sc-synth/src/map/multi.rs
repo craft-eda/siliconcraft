@@ -1,6 +1,6 @@
 //! Pair records and groups for multi-output matching.
 //!
-//! After the cuts of a module are enumerated ([`enumerate_slot_nodes`](super::cuts::enumerate_slot_nodes)
+//! After the cuts of a module are enumerated ([`enumerate_slot_nodes`](super::enumerate_slot_nodes)
 //! keeps the small cuts that the ranking would drop), every kept cut of 2 or 3 leaves of a logic
 //! node becomes a [`PairRecord`] in one sorted vector. Records over one leaf set are found by
 //! binary search. For every leaf set with two or more nodes, the library's multi-output cells
@@ -30,7 +30,7 @@ use sc_kernel::{
     TASK_COST, compact, cost_ranges_by, for_ranges_mut, map_range, row_offsets, sort_by_key,
 };
 
-use super::cuts::{Cuts, MULTI_K};
+use super::engine::cuts::{Cuts, MULTI_K};
 use crate::matchlib::MatchLib;
 
 /// A kept cut of a logic node with at most [`MULTI_K`] leaves.
