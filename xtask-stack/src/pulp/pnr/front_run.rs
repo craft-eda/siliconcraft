@@ -956,6 +956,8 @@ pub(crate) fn summary(root: &std::path::Path, o: &Options, args: &GradeArgs) -> 
 pub(crate) struct GradeArgs {
     pub control: Option<String>,
     pub change: Option<String>,
+    /// Name the first step that differs between the control and the change at each point.
+    pub explain: bool,
 }
 
 /// The stored grades of `design` in `dirs`, newest first by file name.
@@ -1247,6 +1249,95 @@ fn compare_stored(
     grade::compare(control, change)
 }
 
+/// The newest sweep of `--front-at` of `commit` that has `design`.
+fn sweep_of_commit(
+    root: &std::path::Path,
+    o: &Options,
+    commit: &str,
+    design: &str,
+) -> Option<super::Sweep> {
+    let target = super::target_for(super::Flow::Ours, o.kit, FrontMode::FrontAt);
+    let dirs = [
+        root.join(o.corpus.results_dir()),
+        root.join(o.corpus.scratch_dir()),
+    ];
+    files_newest_first(&dirs, target)
+        .iter()
+        .filter_map(|f| read(f).and_then(|t| super::Sweep::parse(&t)).ok())
+        .find(|s| {
+            s.siliconcraft_commit == commit
+                && s.rows
+                    .iter()
+                    .any(|r| r.design_id.trim_start_matches("pulp/") == design)
+        })
+}
+
+/// `--explain`: per target point of `change`, the first step that differs between the run of
+/// `control` and the run of `change` (the rows of the newest sweep of each commit).
+///
+/// # Errors
+/// A sweep of a commit that cannot be found, or a run folder that cannot be read.
+fn explain_text(
+    root: &std::path::Path,
+    o: &Options,
+    control: &grade::FrontGrade,
+    change: &grade::FrontGrade,
+) -> Result<String> {
+    use super::super::explain;
+    let design = &change.design;
+    let sweeps = [
+        sweep_of_commit(root, o, &control.commit, design)
+            .with_context(|| format!("no sweep of commit {} has {design}", control.commit))?,
+        sweep_of_commit(root, o, &change.commit, design)
+            .with_context(|| format!("no sweep of commit {} has {design}", change.commit))?,
+    ];
+    let row_at = |s: &super::Sweep, ps: u64| {
+        s.rows
+            .iter()
+            .find(|r| {
+                r.front_index.is_none()
+                    && r.design_id.trim_start_matches("pulp/") == design.as_str()
+                    && r.clock_period_ps == Some(ps)
+                    && r.status == Status::Ok
+            })
+            .cloned()
+    };
+    let scratch = root.join("target/explain");
+    std::fs::create_dir_all(&scratch)?;
+    let mut text = String::new();
+    for p in &change.points {
+        let (Some(a), Some(b)) = (
+            row_at(&sweeps[0], p.period_ps),
+            row_at(&sweeps[1], p.period_ps),
+        ) else {
+            text.push_str(&format!(
+                "  explain {design} at {} ps: no row in both sweeps\n",
+                p.period_ps
+            ));
+            continue;
+        };
+        let steps: Vec<String> = b
+            .runs
+            .last()
+            .map(|r| r.steps.iter().map(|s| s.step.clone()).collect())
+            .unwrap_or_default();
+        let va = explain::read_steps(&root.join(&a.log_dir), &steps, &scratch)?;
+        let vb = explain::read_steps(&root.join(&b.log_dir), &steps, &scratch)?;
+        let d = explain::first_difference(&steps, &va, &vb);
+        let both = steps
+            .iter()
+            .filter(|s| va.iter().any(|v| &v.step == *s) && vb.iter().any(|v| &v.step == *s))
+            .count();
+        text.push_str(&explain::render(
+            design,
+            p.period_ps,
+            &d,
+            steps.len() - both,
+        ));
+    }
+    Ok(text)
+}
+
 /// The text of [`grade_summary`] for the commit under test `head`; the grades are stored as a
 /// side effect.
 ///
@@ -1310,6 +1401,12 @@ fn grade_text(root: &std::path::Path, o: &Options, args: &GradeArgs, head: &str)
                     Ok(cmp) => {
                         text.push_str(&cmp.report());
                         verdicts.push(cmp.change());
+                        if args.explain {
+                            match explain_text(root, o, &c, g) {
+                                Ok(t) => text.push_str(&t),
+                                Err(e) => failed.push(format!("{}: explain: {e:#}", g.design)),
+                            }
+                        }
                     }
                     Err(e) => failed.push(format!("{e:#}")),
                 }
@@ -2095,6 +2192,7 @@ pub(super) mod tests {
             &GradeArgs {
                 control: Some("abc".into()),
                 change: None,
+                explain: false,
             },
         )
         .unwrap_err()
@@ -2185,6 +2283,7 @@ pub(super) mod tests {
         let args = GradeArgs {
             control: Some("abc".into()),
             change: None,
+            explain: false,
         };
         let t = grade_text(tmp.path(), &o, &args, "def").unwrap();
         assert!(t.contains("control abc against change def"), "{t}");
@@ -2197,6 +2296,7 @@ pub(super) mod tests {
         let args = GradeArgs {
             control: Some("abc".into()),
             change: Some("def".into()),
+            explain: false,
         };
         let t = grade_text(tmp.path(), &o, &args, "def").unwrap();
         assert!(t.contains("hypervolume"), "{t}");
@@ -2205,6 +2305,7 @@ pub(super) mod tests {
         let args = GradeArgs {
             control: Some("def".into()),
             change: Some("abc".into()),
+            explain: false,
         };
         let t = grade_text(tmp.path(), &o, &args, "def").unwrap();
         assert!(t.contains(": shrinks"), "{t}");
@@ -2450,10 +2551,12 @@ pub(super) mod tests {
             GradeArgs {
                 control: Some("abc".into()),
                 change: Some("abc".into()),
+                explain: false,
             },
             GradeArgs {
                 control: Some(f.clone()),
                 change: Some(f.clone()),
+                explain: false,
             },
         ] {
             let e = format!(
@@ -2495,6 +2598,7 @@ pub(super) mod tests {
         let args = GradeArgs {
             control: Some(files[0].to_str().unwrap().into()),
             change: Some(files[1].to_str().unwrap().into()),
+            explain: false,
         };
         let t = grade_text(tmp.path(), &o, &args, "abc").unwrap();
         assert!(t.contains("grows"), "{t}");
@@ -2519,6 +2623,7 @@ pub(super) mod tests {
         let args = GradeArgs {
             control: Some("abc".into()),
             change: None,
+            explain: false,
         };
         grade_text(tmp.path(), &o, &args, "def").unwrap()
     }

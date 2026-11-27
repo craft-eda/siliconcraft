@@ -13,6 +13,7 @@ pub(crate) mod endpoints;
 pub(crate) mod epfl;
 pub(crate) mod epfl_best;
 pub(crate) mod epfl_gap;
+pub(crate) mod explain;
 pub(crate) mod filelist;
 pub(crate) mod front;
 pub(crate) mod grade;
@@ -404,6 +405,13 @@ pub enum Action {
             conflicts_with = "record"
         )]
         change: Option<String>,
+        /// With `--front-summary` and a control: for each target point of the change, the first
+        /// step whose results differ between the control run and the change run, with that
+        /// step's numbers for both (`metrics.parquet`, then the checkpoint digest). The steps
+        /// are read from the run folders of both sweeps, so both ran with `--keep-steps` for
+        /// the steps to compare; a step that is not kept is counted and skipped.
+        #[arg(long, requires = "front_summary")]
+        explain: bool,
         /// Replay the RTL trace of `ibex.minimal` (sky130 only) on our netlist, in the same run:
         /// at the end of the flow, per program (`loop_mem`, `muldiv`), a `power.replay` and a
         /// `power.report` on the routed design (`replay_route_<program>`, `power_route_<program>`,
@@ -735,6 +743,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             front_summary,
             control,
             change,
+            explain,
             rtl_trace,
         } => {
             let mut options = pnr::Options {
@@ -800,6 +809,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                     &pnr::GradeArgs {
                         control: control.clone(),
                         change: change.clone(),
+                        explain: *explain,
                     },
                 )
             } else {
