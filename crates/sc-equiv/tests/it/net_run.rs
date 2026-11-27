@@ -476,6 +476,8 @@ fn stats_hold_the_model_sizes_and_the_candidate_sources() {
     assert_eq!(count("register-pairs"), 1);
     assert_eq!(count("bads"), 1);
     assert_eq!(count("cover-targets"), 1);
+    // The search AIG keeps the reset input, so the second run of the candidate simulation holds it.
+    assert_eq!(count("sim-reset-inputs"), 1);
     assert!(count("ands") > 0 && count("inputs") >= 2);
     assert!(
         count("candidates")

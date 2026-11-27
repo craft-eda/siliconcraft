@@ -2207,8 +2207,10 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
     // and the lanes of the induction.
     let sim = hold_of(m, cx.p.reset_steps);
     let pm = cx.live.phase("sim-model");
-    let _ = sim.get(&red.aig);
+    let n_resets = sim.get(&red.aig).reset_inputs();
     drop(pm);
+    st.counts
+        .push(("sim-reset-inputs".to_owned(), n_resets as u64));
     let facts = std::mem::take(&mut st.facts);
     let rtl = crate::facts::expand(m, &facts, &red);
     rtl_counts(st, &facts, &rtl);
