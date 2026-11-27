@@ -14,6 +14,7 @@ use sc_bit::{BIT, BitIr, DffSpec};
 use sc_db::{Db, LibSet, LoadedLib};
 use sc_kernel::Ctx;
 use sc_libbuild::{LibInputs, SourceFile, build};
+use sc_synth::rewrite::Hooks;
 use serde_json::{Value, json};
 
 pub(crate) fn registry() -> Arc<Registry> {
@@ -647,7 +648,7 @@ fn a_critical_map_with_nothing_critical_keeps_the_epoch_and_says_so() {
     );
 }
 
-/// The hook of `sc_app::scoped_hook` belongs to the thread that sets it, so no other test sees it.
+/// The fault of `sc_synth::rewrite::Hooks` belongs to the thread that sets it, so no other test sees it.
 #[test]
 fn a_failing_region_check_is_syn0429_and_leaves_the_design_unchanged() {
     let reg = registry();
@@ -656,9 +657,9 @@ fn a_failing_region_check_is_syn0429_and_leaves_the_design_unchanged() {
     let before_insts = insts(&c);
     let before = c.db.snapshot().epoch;
     knob(&mut c, "map.critical_slack", KnobValue::Float(1e9));
-    sc_app::scoped_hook::corrupt_next_splice(true);
+    let fault = Hooks::corrupt_splices();
     let err = scoped(&mut c, &reg, "critical", "slack").unwrap_err();
-    sc_app::scoped_hook::corrupt_next_splice(false);
+    drop(fault);
     assert_eq!(err.code().as_str(), "SYN0429", "{}", err.message);
     assert_eq!(c.db.snapshot().epoch, before, "the transaction is dropped");
     assert_eq!(insts(&c), before_insts);
@@ -668,7 +669,7 @@ fn a_failing_region_check_is_syn0429_and_leaves_the_design_unchanged() {
 /// process (the tests of one binary share a process under `cargo test`).
 #[test]
 fn a_hook_set_on_one_thread_does_not_reach_a_scoped_map_on_another() {
-    sc_app::scoped_hook::corrupt_next_splice(true);
+    let fault = Hooks::corrupt_splices();
     // `run_at` runs the closure on a thread of a pool, not on this one.
     let other = sc_kernel::run_at(1, || {
         let reg = registry();
@@ -678,7 +679,7 @@ fn a_hook_set_on_one_thread_does_not_reach_a_scoped_map_on_another() {
         scoped(&mut c, &reg, "critical", "slack").map(|_| ())
     })
     .unwrap();
-    sc_app::scoped_hook::corrupt_next_splice(false);
+    drop(fault);
     if let Err(e) = other {
         panic!("{}: {}", e.code().as_str(), e.message);
     }

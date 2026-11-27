@@ -1,25 +1,210 @@
-//! Test faults of a round. The caller passes a [`Hooks`]; the provided methods do nothing, so a
-//! caller that arms no fault implements none.
+//! Test faults of the rewrite engine and the splice of the logic optimiser.
+//!
+//! [`Hooks`] is a plain value that every caller builds with [`Hooks::current`]. In a normal
+//! build it holds nothing and every fault is off. With the feature `testing` the faults are
+//! fields, set for the calling thread by the functions of [`Hooks`] that return an [`Armed`]
+//! guard; the fault ends when the guard is dropped, also on a panic. A thread that sets nothing
+//! never sees the faults of another, so the result of a command does not depend on what else
+//! runs in the process. A command copies the faults once, on its own thread, when it calls
+//! [`Hooks::current`], and the workers of a wave read that copy. A command that runs on a pool
+//! thread (`sc_kernel::run_at`) needs its faults set on that thread, inside the closure.
 
-/// The faults a test may arm inside a round. A method that is not overridden does nothing.
-pub trait Hooks: Sync {
+#[cfg(feature = "testing")]
+use std::cell::Cell;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// What a thread has set.
+#[cfg(feature = "testing")]
+#[derive(Clone, Copy)]
+struct Settings {
+    corrupt: bool,
+    /// The first round (counted from 1) in which the corruption acts; 0 is every round.
+    from_round: u32,
+    /// The rounds started since the corruption was set.
+    round: u32,
+    /// The region whose cover the area gate sees as too large; -1 none.
+    inflate: i64,
+    /// Regions of more than this many gates have a cover that reads a constant; -1 none.
+    const_above: i64,
+    /// The jobs the splice of the logic optimiser prepares in one batch; 0 is the default.
+    splice_window: usize,
+}
+
+#[cfg(feature = "testing")]
+const OFF: Settings = Settings {
+    corrupt: false,
+    from_round: 0,
+    round: 0,
+    inflate: -1,
+    const_above: -1,
+    splice_window: 0,
+};
+
+#[cfg(feature = "testing")]
+thread_local! {
+    static SETTINGS: Cell<Settings> = const { Cell::new(OFF) };
+}
+
+/// The faults a test may arm inside a round. All are off unless a test sets one (feature
+/// `testing`).
+#[derive(Debug, Default)]
+pub struct Hooks {
+    #[cfg(feature = "testing")]
+    set: Option<Settings>,
+    round: AtomicU32,
+}
+
+#[cfg(feature = "testing")]
+impl std::fmt::Debug for Settings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Settings")
+            .field("corrupt", &self.corrupt)
+            .field("from_round", &self.from_round)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Hooks {
+    /// The faults that the calling thread has set (none in a normal build).
+    #[must_use]
+    pub fn current() -> Hooks {
+        #[cfg(feature = "testing")]
+        {
+            let set = SETTINGS.with(Cell::get);
+            Hooks {
+                round: AtomicU32::new(set.round),
+                set: Some(set),
+            }
+        }
+        #[cfg(not(feature = "testing"))]
+        Hooks::default()
+    }
+
     /// A round starts.
-    fn begin_round(&self) {}
+    pub fn begin_round(&self) {
+        self.round.fetch_add(1, Ordering::Relaxed);
+        #[cfg(feature = "testing")]
+        update(|s| s.round = s.round.saturating_add(1));
+    }
 
     /// Whether the first splice of each wave loses the connections of its first new gate before
     /// the region check reads the netlist.
-    fn armed(&self) -> bool {
+    #[must_use]
+    pub fn armed(&self) -> bool {
+        #[cfg(feature = "testing")]
+        if let Some(s) = &self.set {
+            return s.corrupt && self.round.load(Ordering::Relaxed) >= s.from_round;
+        }
         false
     }
 
     /// The area added to the cover of region `index` (by its place in the plan) before the gate
     /// of the area recovery.
-    fn inflated(&self, _index: usize) -> f64 {
+    #[must_use]
+    pub fn inflated(&self, index: usize) -> f64 {
+        #[cfg(feature = "testing")]
+        if let Some(s) = &self.set
+            && s.inflate == i64::try_from(index).unwrap_or(-2)
+        {
+            return 1.0e6;
+        }
+        let _ = index;
         0.0
     }
 
     /// Whether the cover of a region of `gates` gates is made to read a constant.
-    fn constant_cover(&self, _gates: usize) -> bool {
+    #[must_use]
+    pub fn constant_cover(&self, gates: usize) -> bool {
+        #[cfg(feature = "testing")]
+        if let Some(s) = &self.set {
+            return s.const_above >= 0 && i64::try_from(gates).unwrap_or(i64::MAX) > s.const_above;
+        }
+        let _ = gates;
         false
+    }
+
+    /// The jobs of one batch of the splice of the logic optimiser, when a test sets it.
+    #[must_use]
+    pub fn splice_window() -> Option<usize> {
+        #[cfg(feature = "testing")]
+        {
+            let w = SETTINGS.with(Cell::get).splice_window;
+            (w > 0).then_some(w)
+        }
+        #[cfg(not(feature = "testing"))]
+        None
+    }
+}
+
+#[cfg(feature = "testing")]
+fn update(f: impl FnOnce(&mut Settings)) {
+    SETTINGS.with(|s| {
+        let mut v = s.get();
+        f(&mut v);
+        s.set(v);
+    });
+}
+
+/// The faults of a thread as they were before a test set one; dropping it puts them back.
+#[cfg(feature = "testing")]
+#[must_use = "the fault ends when the guard is dropped"]
+pub struct Armed {
+    before: Settings,
+}
+
+#[cfg(feature = "testing")]
+impl Drop for Armed {
+    fn drop(&mut self) {
+        SETTINGS.with(|s| s.set(self.before));
+    }
+}
+
+#[cfg(feature = "testing")]
+fn arm(f: impl FnOnce(&mut Settings)) -> Armed {
+    let before = SETTINGS.with(Cell::get);
+    update(f);
+    Armed { before }
+}
+
+#[cfg(feature = "testing")]
+impl Hooks {
+    /// Every splice loses the connections of its first new gate (the region check must fail),
+    /// in every round, for the calling thread.
+    pub fn corrupt_splices() -> Armed {
+        arm(|s| {
+            s.from_round = 0;
+            s.round = 0;
+            s.corrupt = true;
+        })
+    }
+
+    /// As [`Hooks::corrupt_splices`], from round `round` of a loop of rounds (counted from 1).
+    pub fn corrupt_from_round(round: u32) -> Armed {
+        arm(|s| {
+            s.from_round = round;
+            s.round = 0;
+            s.corrupt = true;
+        })
+    }
+
+    /// The cover of region `index` of every plan looks a million um2 larger to the gate of the
+    /// area recovery.
+    pub fn inflate_cover_of_region(index: usize) -> Armed {
+        let v = i64::try_from(index).unwrap_or(i64::MAX);
+        arm(|s| s.inflate = v)
+    }
+
+    /// The cover of every region of more than `gates` gates reads a constant (a cover that
+    /// ties a pin of a cell does, as the cover of a large region of `ibex.minimal` at a tight
+    /// target does).
+    pub fn constant_cover_above(gates: usize) -> Armed {
+        let v = i64::try_from(gates).unwrap_or(i64::MAX);
+        arm(|s| s.const_above = v)
+    }
+
+    /// The splice of the rounds of the logic optimiser that this thread runs prepares batches of
+    /// `window` jobs (at least 1): the result must not depend on it.
+    pub fn splice_window_of(window: usize) -> Armed {
+        arm(|s| s.splice_window = window.max(1))
     }
 }

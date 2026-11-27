@@ -2,7 +2,7 @@
 //! (Singh et al. 1988: remap the epsilon-critical region and judge the whole round).
 //!
 //! The timer is the provider of the step model M1 (`step_model`): gain mode, no wire, no
-//! buffered-net model. A round is one `rewrite_round` with the critical `RemapGenerator` (the gates within
+//! buffered-net model. A round is one round of the round driver (`sc_synth::rewrite::run_rounds`) with the critical `RemapGenerator` (the gates within
 //! epsilon of the worst slack, grown by `map.scope_halo`, covered for delay and then for area
 //! under the required times, with cells that have two outputs as candidates beside
 //! single-output cells), then the gain sizing of the cells the round created and of the cells
@@ -39,8 +39,8 @@ use sc_buffer::Sizes;
 use sc_check::CheckKnobs;
 use sc_core::id::{InstId, LibCellId};
 use sc_db::MasterRef;
+use sc_kernel::Analyses;
 use sc_kernel::Ctx;
-use sc_kernel::{Analyses, Mark};
 use sc_opt::OptRemapTimingKnobs;
 use sc_opt::codes::{
     REMAP_AREA_UNDONE, REMAP_MET, REMAP_NO_GAIN, REMAP_NO_GATE, REMAP_NO_SLACK,
@@ -58,13 +58,14 @@ use super::timing_repair::design_area;
 use crate::builtin::fail;
 use crate::registry::Registry;
 use crate::synth::provider::{NetlistTiming, ProviderScope, SlackBudget, StepFigures};
-use crate::synth::rewrite::{RoundView, drivers_of, in_tree_regime, size_by_gain, topo_order};
+use crate::synth::rewrite::{
+    RoundView, Sized, drivers_of, in_tree_regime, size_by_gain, topo_order,
+};
 use crate::synth::scoped::exclude_marked;
-use crate::synth::scoped_hook::ScopedHooks;
 use crate::timing::step_model;
 use sc_synth::rewrite::{
-    EngineState, NoopWhy, Planned, RemapGenerator, ScopeReport, Selector, fixed_names,
-    rewrite_round,
+    EngineState, Flow, Next, NoopWhy, RemapGenerator, RoundEdit, RoundError, RoundHooks,
+    RoundTiming, Rounds, ScopeReport, Selector, Verdict, fixed_names,
 };
 
 pub(super) fn add(reg: &mut Registry) {
@@ -464,20 +465,6 @@ fn two_output_cells(d: &sc_db::Design) -> u64 {
     n
 }
 
-/// The area change of a spliced round: the cells made less the cells replaced, in um^2. The
-/// sizing, which is its own transaction, adds its own change.
-fn area_delta(before: &sc_db::Design, after: &sc_db::Design, rep: &ScopeReport) -> f64 {
-    let area = |d: &sc_db::Design, i: InstId| -> f64 {
-        match (*d.insts.master.get(i.raw()), d.libs.as_deref()) {
-            (MasterRef::LibCell(c), Some(l)) => l.master(c).area_um2.unwrap_or(0.0),
-            _ => 0.0,
-        }
-    };
-    let made: f64 = rep.created_ids.iter().map(|x| area(after, x.1)).sum();
-    let gone: f64 = rep.deleted_ids.iter().map(|x| area(before, x.1)).sum();
-    made - gone
-}
-
 #[allow(
     clippy::too_many_lines,
     clippy::cast_precision_loss,
@@ -545,7 +532,7 @@ fn body(ctx: &mut Ctx, an: &mut Analyses, rows: &mut Rows) -> Result<RemapTiming
     let f0 = prov.figures()?;
     let area0 = design_area(&snap0)?;
     let two0 = two_output_cells(&snap0.design);
-    let mut cur = RemapFigures {
+    let cur = RemapFigures {
         wns_ps: f0.wns_ps,
         tns_ps: f0.tns_ps,
         area_um2: area0,
@@ -554,8 +541,8 @@ fn body(ctx: &mut Ctx, an: &mut Analyses, rows: &mut Rows) -> Result<RemapTiming
     out.start = cur;
     out.end = cur;
     // The figures after the last kept round: what the area remap is judged against.
-    let mut base_figs = f0;
-    let Some(mut wns_fs) = f0.wns_fixed else {
+    let base_figs = f0;
+    let Some(wns_fs) = f0.wns_fixed else {
         ctx.env.emit(Diagnostic::new(
             REMAP_NO_SLACK,
             "the design has no worst setup slack under the step model: nothing is remapped",
@@ -610,7 +597,7 @@ fn body(ctx: &mut Ctx, an: &mut Analyses, rows: &mut Rows) -> Result<RemapTiming
         clippy::cast_possible_truncation,
         reason = "the knob registry keeps map.scope_halo in 0..=8 and map.region_cost above 0"
     )]
-    let (halo, mut bound) = (map.scope_halo as u32, map.region_cost as u64);
+    let (halo, bound) = (map.scope_halo as u32, map.region_cost as u64);
     let opts = MapOpts {
         cut_size: u8::try_from(map.cut_size).unwrap_or(4),
         priority_cuts: u16::try_from(map.priority_cuts).unwrap_or(8),
@@ -634,287 +621,47 @@ fn body(ctx: &mut Ctx, an: &mut Analyses, rows: &mut Rows) -> Result<RemapTiming
     // timer build again. The regions grow from the other gates, so the constants of a design do
     // not stop the remap.
     out.constant_gates = st.exclude_constants(&snap0.design, |n| prov.net_is_constant(n));
+    let mut rounds_of = Rounds {
+        limit: rounds,
+        generator: &critical,
+        lib: &lib,
+        opts: &opts,
+        region_cost: bound,
+        checks: checks.as_ref(),
+        phase: Some("remap"),
+        label: "opt.remap_timing remap",
+        undo: Some((REMAP_UNDO_FAILED, "a remap round")),
+    };
     let mut noted_epsilon = false;
-    let mut made: BTreeSet<InstId> = BTreeSet::new();
-    let mut round = 0u32;
-    let stop: &str;
-    loop {
-        if round >= rounds {
-            stop = "limit";
-            break;
-        }
-        round += 1;
-        let _phase = ctx.env.live.phase("remap");
-        ctx.env
-            .live
-            .progress(u64::from(round), u64::from(rounds) + 1);
-        let snap = ctx.db.snapshot();
-        // The commits of the round (the remap, the sizing) go back together with the gates and
-        // names of the state, or stay together.
-        let mut mark = Some(an.mark(&mut ctx.db, &mut [&mut *st]));
-        let mut t = ctx.db.begin();
-        let planned = rewrite_round(
-            &ctx.env,
-            &mut *prov,
-            &mut st,
-            &snap,
-            &mut t,
-            &lib,
-            &critical,
-            &opts,
-            bound,
-            checks.as_ref(),
-            &ScopedHooks::current(),
-        );
-        let planned = match planned {
-            Ok(p) => p,
-            Err(diags) => {
-                drop(t);
+    let (ended, cur, made, base_figs) = {
+        let mut hooks = RemapRounds {
+            prov: &mut prov,
+            st: &mut st,
+            rows: &mut *rows,
+            out: &mut out,
+            cur,
+            base_figs,
+            wns_fs,
+            made: BTreeSet::new(),
+            blocked: &mut blocked,
+            noted_epsilon: &mut noted_epsilon,
+            marks: &marks,
+            sizes: &sizes,
+            gain_target: tk.gain_target,
+            pending: None,
+        };
+        let ended = match sc_synth::rewrite::run_rounds(ctx, an, &mut rounds_of, &mut hooks) {
+            Ok(e) => e,
+            Err(RoundError::Round(diags)) => {
                 return Err(fail(ctx, diags, "remapping the critical region"));
             }
+            Err(RoundError::Hook(d)) => return Err(d),
         };
-        // A round whose regions all have the cells their cover gives still sizes them.
-        let (rep, spliced) = match planned {
-            Planned::Noop(NoopWhy::Unchanged, rep) => (rep, false),
-            Planned::Noop(why, rep) => {
-                drop(t);
-                an.release(&mut ctx.db, round_mark(&mut mark)?, &mut [&mut *st])?;
-                emit_notes(&mut ctx.env, &rep, &mut noted_epsilon);
-                // A region whose cover reads a constant is left as it is. When that stops the
-                // round, the regions are cut four times smaller and the round is planned again
-                // (no commit), so only the parts that read a constant are left: at most
-                // log4 of `map.region_cost` retries, and the smaller bound stays for the rest.
-                if matches!(why, NoopWhy::NoRegion) && rep.constant_left > 0 && bound > 1 {
-                    bound = (bound / 4).max(1);
-                    round -= 1;
-                    continue;
-                }
-                let what = match why {
-                    NoopWhy::NoGate(n) => format!("no gate is in the scope ({n} gates)"),
-                    NoopWhy::NoRegion => format!(
-                        "none of {} regions was remapped: {} could not be read, {} need a buffer the libraries lack, {} read a constant net of the timer or have a cover that reads a constant ({} of them the cover)",
-                        rep.found,
-                        rep.unreadable,
-                        rep.no_buffer,
-                        rep.constant_left,
-                        rep.constant_cover
-                    ),
-                    NoopWhy::Unchanged => String::new(),
-                };
-                out.rounds.push(no_edit_round(&rep, cur));
-                ctx.env.emit(Diagnostic::new(
-                    REMAP_NO_GATE,
-                    format!("round {round} of the remap made no edit: {what}; the rounds end"),
-                ));
-                round -= 1;
-                stop = "no_gate";
-                break;
-            }
-            Planned::Spliced(rep) => (rep, true),
-        };
-        emit_notes(&mut ctx.env, &rep, &mut noted_epsilon);
-        let created: Vec<InstId> = rep.created_ids.iter().map(|x| x.1).collect();
-        let after_two = (cur.two_output_cells + u64::from(rep.multi_after))
-            .saturating_sub(u64::from(rep.multi_before));
-        // The remap alone is the first commit of the round: its figures are read before the
-        // sizing. A round with nothing spliced has the figures of the start of the round.
-        // The notes of the commits of a round are emitted when the round is kept.
-        let mut round_notes: Vec<Diagnostic> = Vec::new();
-        let (remap_f, splice_delta) = if spliced {
-            let delta = area_delta(&snap.design, t.design(), &rep);
-            let change = t.commit("opt.remap_timing remap");
-            st.at(ctx.db.snapshot().epoch);
-            round_notes.extend(change.notes);
-            let sync_phase = ctx.env.live.phase("sync");
-            prov.sync(&ctx.db, &ctx.env.job)?;
-            let f0 = prov.figures()?;
-            drop(sync_phase);
-            (Some(f0), delta)
-        } else {
-            drop(t);
-            (None, 0.0)
-        };
-        let after_remap = match remap_f {
-            Some(f0) => RemapFigures {
-                wns_ps: f0.wns_ps,
-                tns_ps: f0.tns_ps,
-                area_um2: cur.area_um2 + splice_delta,
-                two_output_cells: after_two,
-            },
-            None => cur,
-        };
-        // Size what the round touched: the second commit of the round.
-        let size_phase = ctx.env.live.phase("size");
-        let mut t = ctx.db.begin();
-        // The cells of the regions left as they are and the drivers of the leaf nets only grow.
-        let mut grow_only: Vec<InstId> = rep.unchanged_ids.clone();
-        grow_only.extend(drivers_of(t.design(), st.view(), &rep.leaf_nets, &|i| {
-            st.is_gate(i)
-        }));
-        grow_only.retain(|&i| {
-            let free = !marks.inst(i);
-            if !free {
-                blocked.add(sc_opt::Object::Inst(i), sc_opt::Fix::Resize);
-            }
-            free
-        });
-        let resized = {
-            let pl = |n| prov.port_load_ff(n);
-            let rv = RoundView {
-                nets: st.view(),
-                port_load: &pl,
-            };
-            match size_by_gain(&mut t, &rv, &sizes, &created, &grow_only, tk.gain_target) {
-                Ok(s) => s,
-                Err(e) => {
-                    drop(t);
-                    return Err(e);
-                }
-            }
-        };
-        drop(size_phase);
-        let f = if resized.resized > 0 {
-            let change = t.commit("opt.remap_timing size");
-            st.at(ctx.db.snapshot().epoch);
-            round_notes.extend(change.notes);
-            let sync_phase = ctx.env.live.phase("sync");
-            prov.sync(&ctx.db, &ctx.env.job)?;
-            let f1 = prov.figures()?;
-            drop(sync_phase);
-            f1
-        } else if let Some(f0) = remap_f {
-            // Nothing to size: the figures after the remap are those of the round.
-            drop(t);
-            f0
-        } else {
-            drop(t);
-            an.release(&mut ctx.db, round_mark(&mut mark)?, &mut [&mut *st])?;
-            out.rounds.push(no_edit_round(&rep, cur));
-            ctx.env.emit(Diagnostic::new(
-                REMAP_NO_GATE,
-                format!(
-                    "round {round} of the remap made no edit: every one of {} regions has the cells its cover gives and no cell needs another size; the rounds end",
-                    rep.unchanged
-                ),
-            ));
-            round -= 1;
-            stop = "no_gate";
-            break;
-        };
-        let mut after = RemapFigures {
-            wns_ps: f.wns_ps,
-            tns_ps: f.tns_ps,
-            area_um2: cur.area_um2 + splice_delta + resized.area_delta_um2,
-            two_output_cells: after_two,
-        };
-        let kept = match (Some(wns_fs), f.wns_fixed) {
-            (Some(b), Some(a)) => round_kept(b, a),
-            _ => false,
-        };
-        // The round is judged on its figures after the sizing, once. A kept round then gives
-        // back the area that the sizing spent where there is slack.
-        let mut f_wns = f.wns_fixed;
-        let mut recovery = Recovery::default();
-        if kept {
-            an.release(&mut ctx.db, round_mark(&mut mark)?, &mut [&mut *st])?;
-            for n in round_notes {
-                ctx.env.emit(n);
-            }
-            let mut cands = created.clone();
-            cands.extend(resized.changed.iter().copied());
-            // A cell that only grew has the master it had before the round as its floor.
-            let made_now: BTreeSet<InstId> = created.iter().copied().collect();
-            let floors: BTreeMap<InstId, LibCellId> = resized
-                .changed
-                .iter()
-                .filter(|i| !made_now.contains(i))
-                .filter_map(|&i| match *snap.design.insts.master.get(i.raw()) {
-                    MasterRef::LibCell(c) => Some((i, c)),
-                    MasterRef::Module(_) => None,
-                })
-                .collect();
-            let input = RecoverIn {
-                sizes: &sizes,
-                floors: &floors,
-                gain_target: tk.gain_target,
-                base: f,
-            };
-            recovery = recover_area(ctx, an, &mut prov, &mut st, &cands, &input, &mut blocked)?;
-            if recovery.cells > 0 {
-                after.area_um2 += recovery.area_delta_um2;
-                after.wns_ps = recovery.figures.wns_ps;
-                after.tns_ps = recovery.figures.tns_ps;
-                f_wns = recovery.figures.wns_fixed;
-            }
-        }
-        let moves = [
-            f64::from(rep.regions),
-            f64::from(rep.replaced),
-            f64::from(rep.created),
-            f64::from(resized.resized),
-            f64::from(rep.multi_output_replaced()),
-        ];
-        out.rounds.push(RemapRound {
-            regions: rep.regions,
-            replaced: rep.replaced,
-            created: rep.created,
-            resized: resized.resized,
-            recovered: recovery.cells,
-            recovered_area_um2: recovery.area_delta_um2,
-            unchanged: rep.unchanged,
-            constant_left: rep.constant_left,
-            constant_cover: rep.constant_cover,
-            found: rep.found,
-            unreadable: rep.unreadable,
-            no_buffer: rep.no_buffer,
-            skipped_larger: rep.skipped_larger,
-            multi_output_replaced: rep.multi_output_replaced(),
-            kept,
-            after_remap,
-            after,
-        });
-        rows.put(ctx, round, if kept { 1.0 } else { 0.0 }, &after, moves);
-        if kept {
-            out.kept_rounds += 1;
-            wns_fs = f_wns.unwrap_or(wns_fs);
-            base_figs = if recovery.cells > 0 {
-                recovery.figures
-            } else {
-                f
-            };
-            cur = after;
-            for (_, i) in &rep.deleted_ids {
-                made.remove(i);
-            }
-            made.extend(created);
-            if START_RULE.done(wns_fs) {
-                stop = "met";
-                break;
-            }
-            continue;
-        }
-        // Not better: take the round back and end the rounds.
-        take_back(
-            ctx,
-            an,
-            round_mark(&mut mark)?,
-            &mut prov,
-            &mut [&mut *st],
-            &REMAP_UNDO_FAILED,
-            "a remap round",
-        )?;
-        out.undone_rounds += 1;
-        ctx.env.emit(Diagnostic::new(
-            REMAP_NO_GAIN,
-            format!(
-                "round {round} of the remap was undone: worst slack {} -> {} ps",
-                show_ps(cur.wns_ps),
-                show_ps(after.wns_ps)
-            ),
-        ));
-        stop = "no_gain";
-        break;
-    }
+        (ended, hooks.cur, hooks.made, hooks.base_figs)
+    };
+    let (stop, round) = (ended.stop, ended.rounds);
+    let bound = rounds_of.region_cost;
+    let mut cur = cur;
     if stop == "limit" && out.kept_rounds > 0 {
         ctx.env.emit(Diagnostic::new(
             REMAP_ROUND_LIMIT,
@@ -939,107 +686,34 @@ fn body(ctx: &mut Ctx, an: &mut Analyses, rows: &mut Rows) -> Result<RemapTiming
             opts.multi_output,
             true,
         );
-        let _phase = ctx.env.live.phase("remap");
-        let snap = ctx.db.snapshot();
-        let mark = an.mark(&mut ctx.db, &mut [&mut *st]);
-        let mut t = ctx.db.begin();
-        let planned = rewrite_round(
-            &ctx.env,
-            &mut *prov,
-            &mut st,
-            &snap,
-            &mut t,
-            &lib,
-            &area,
-            &opts,
-            bound,
-            checks.as_ref(),
-            &ScopedHooks::current(),
-        );
-        match planned {
-            Err(diags) => {
-                drop(t);
-                return Err(fail(ctx, diags, "the area remap"));
-            }
-            Ok(Planned::Noop(_, rep)) => {
-                drop(t);
-                an.release(&mut ctx.db, mark, &mut [&mut *st])?;
-                emit_notes(&mut ctx.env, &rep, &mut noted_epsilon);
-                if rep.skipped_larger > 0 {
-                    out.area_remap = Some(AreaRemapOut {
-                        regions: rep.regions,
-                        regions_kept: 0,
-                        regions_skipped: rep.skipped_larger,
-                        replaced: 0,
-                        created: 0,
-                        kept: false,
-                        area_delta_um2: 0.0,
-                    });
-                }
-            }
-            Ok(Planned::Spliced(rep)) => {
-                emit_notes(&mut ctx.env, &rep, &mut noted_epsilon);
-                let delta = area_delta(&snap.design, t.design(), &rep);
-                let change = t.commit("opt.remap_timing");
-                st.at(ctx.db.snapshot().epoch);
-                let commit_notes = change.notes;
-                prov.sync(&ctx.db, &ctx.env.job)?;
-                let f = prov.figures()?;
-                let after_area = cur.area_um2 + delta;
-                let kept = area_kept(&f, &base_figs, area_fp(cur.area_um2), area_fp(after_area));
-                let after = RemapFigures {
-                    wns_ps: f.wns_ps,
-                    tns_ps: f.tns_ps,
-                    area_um2: after_area,
-                    two_output_cells: (cur.two_output_cells + u64::from(rep.multi_after))
-                        .saturating_sub(u64::from(rep.multi_before)),
-                };
-                let moves = [
-                    f64::from(rep.regions),
-                    f64::from(rep.replaced),
-                    f64::from(rep.created),
-                    0.0,
-                    0.0,
-                ];
-                rows.put(ctx, round + 1, if kept { 1.0 } else { 0.0 }, &after, moves);
-                out.area_remap = Some(AreaRemapOut {
-                    regions: rep.regions,
-                    regions_kept: rep.spliced,
-                    regions_skipped: rep.skipped_larger,
-                    replaced: rep.replaced,
-                    created: rep.created,
-                    kept,
-                    area_delta_um2: delta,
-                });
-                if kept {
-                    cur = after;
-                    an.release(&mut ctx.db, mark, &mut [&mut *st])?;
-                    for n in commit_notes {
-                        ctx.env.emit(n);
-                    }
-                } else {
-                    take_back(
-                        ctx,
-                        an,
-                        mark,
-                        &mut prov,
-                        &mut [&mut *st],
-                        &REMAP_UNDO_FAILED,
-                        "a remap round",
-                    )?;
-                    ctx.env.emit(Diagnostic::new(
-                        REMAP_AREA_UNDONE,
-                        format!(
-                            "the area remap was undone: worst slack {} -> {} ps, area {:.3} -> {:.3} um2",
-                            show_ps(cur.wns_ps),
-                            show_ps(after.wns_ps),
-                            cur.area_um2,
-                            after_area
-                        ),
-                    ));
-                }
-            }
+        let mut area_rounds = Rounds {
+            limit: 1,
+            generator: &area,
+            lib: &lib,
+            opts: &opts,
+            region_cost: bound,
+            checks: checks.as_ref(),
+            phase: Some("remap"),
+            label: "opt.remap_timing",
+            undo: Some((REMAP_UNDO_FAILED, "a remap round")),
+        };
+        let mut hooks = AreaRemap {
+            prov: &mut prov,
+            st: &mut st,
+            rows: &mut *rows,
+            out: &mut out,
+            cur,
+            base_figs,
+            noted_epsilon: &mut noted_epsilon,
+            round,
+            pending: None,
+        };
+        match sc_synth::rewrite::run_rounds(ctx, an, &mut area_rounds, &mut hooks) {
+            Ok(_) => {}
+            Err(RoundError::Round(diags)) => return Err(fail(ctx, diags, "the area remap")),
+            Err(RoundError::Hook(d)) => return Err(d),
         }
+        cur = hooks.cur;
     }
     out.end = cur;
     {
@@ -1059,6 +733,466 @@ fn body(ctx: &mut Ctx, an: &mut Analyses, rows: &mut Rows) -> Result<RemapTiming
     an.give_back(&ctx.db, st);
     an.give_back(&ctx.db, prov);
     Ok(out)
+}
+
+/// What the sizing and the figures of a round left for its judge.
+struct Pending {
+    created: Vec<InstId>,
+    resized: Sized,
+    after_remap: RemapFigures,
+    after: RemapFigures,
+    /// The figures of the timer after the sizing.
+    f: StepFigures,
+}
+
+/// The rounds of the critical remap: what they keep across rounds and the sizing, the judge and
+/// the bookkeeping of a round, for the round driver.
+struct RemapRounds<'a> {
+    prov: &'a mut NetlistTiming,
+    st: &'a mut EngineState,
+    rows: &'a mut Rows,
+    out: &'a mut RemapTimingOut,
+    cur: RemapFigures,
+    /// The figures after the last kept round: what the area remap is judged against.
+    base_figs: StepFigures,
+    wns_fs: i64,
+    /// The cells the kept rounds made.
+    made: BTreeSet<InstId>,
+    blocked: &'a mut sc_opt::Blocked,
+    noted_epsilon: &'a mut bool,
+    marks: &'a sc_db::dont_touch::DontTouch,
+    sizes: &'a Sizes,
+    gain_target: f64,
+    pending: Option<Pending>,
+}
+
+impl RemapRounds<'_> {
+    fn push_round(
+        &mut self,
+        rep: &ScopeReport,
+        p: &Pending,
+        recovery: &Recovery,
+        kept: bool,
+    ) -> RemapFigures {
+        let mut after = p.after;
+        if recovery.cells > 0 {
+            after.area_um2 += recovery.area_delta_um2;
+            after.wns_ps = recovery.figures.wns_ps;
+            after.tns_ps = recovery.figures.tns_ps;
+        }
+        self.out.rounds.push(RemapRound {
+            regions: rep.regions,
+            replaced: rep.replaced,
+            created: rep.created,
+            resized: p.resized.resized,
+            recovered: recovery.cells,
+            recovered_area_um2: recovery.area_delta_um2,
+            unchanged: rep.unchanged,
+            constant_left: rep.constant_left,
+            constant_cover: rep.constant_cover,
+            found: rep.found,
+            unreadable: rep.unreadable,
+            no_buffer: rep.no_buffer,
+            skipped_larger: rep.skipped_larger,
+            multi_output_replaced: rep.multi_output_replaced(),
+            kept,
+            after_remap: p.after_remap,
+            after,
+        });
+        after
+    }
+}
+
+impl RoundHooks for RemapRounds<'_> {
+    fn parts(&mut self) -> (&mut dyn RoundTiming, &mut EngineState) {
+        (&mut *self.prov, &mut *self.st)
+    }
+
+    fn begin(&mut self, cx: &Ctx, round: u32, limit: u32) {
+        cx.env.live.progress(u64::from(round), u64::from(limit) + 1);
+    }
+
+    fn sizes_unchanged(&self) -> bool {
+        true
+    }
+
+    fn notes(&mut self, env: &mut sc_kernel::Env, _: Option<&NoopWhy>, rep: &ScopeReport) {
+        emit_notes(env, rep, self.noted_epsilon);
+    }
+
+    fn replan(&mut self, _: &NoopWhy, rep: &ScopeReport, region_cost: u64) -> Option<u64> {
+        // A region whose cover reads a constant is left as it is. When that stops the round,
+        // the regions are cut four times smaller and the round is planned again (no commit), so
+        // only the parts that read a constant are left: at most log4 of `map.region_cost`
+        // retries, and the smaller bound stays for the rest.
+        (rep.constant_left > 0 && region_cost > 1).then(|| (region_cost / 4).max(1))
+    }
+
+    fn no_edit(&mut self, cx: &mut Ctx, round: u32, why: Option<&NoopWhy>, rep: &ScopeReport) {
+        let what = match why {
+            Some(NoopWhy::NoGate(n)) => format!("no gate is in the scope ({n} gates)"),
+            Some(NoopWhy::NoRegion) => format!(
+                "none of {} regions was remapped: {} could not be read, {} need a buffer the libraries lack, {} read a constant net of the timer or have a cover that reads a constant ({} of them the cover)",
+                rep.found, rep.unreadable, rep.no_buffer, rep.constant_left, rep.constant_cover
+            ),
+            Some(NoopWhy::Unchanged) => String::new(),
+            None => format!(
+                "every one of {} regions has the cells its cover gives and no cell needs another size",
+                rep.unchanged
+            ),
+        };
+        self.out.rounds.push(no_edit_round(rep, self.cur));
+        cx.env.emit(Diagnostic::new(
+            REMAP_NO_GATE,
+            format!("round {round} of the remap made no edit: {what}; the rounds end"),
+        ));
+    }
+
+    fn after_splice(
+        &mut self,
+        cx: &mut Ctx,
+        _: &mut Analyses,
+        edit: &mut RoundEdit<'_>,
+    ) -> Result<Flow, Diagnostic> {
+        let rep = edit.rep;
+        let created: Vec<InstId> = rep.created_ids.iter().map(|x| x.1).collect();
+        let after_two = (self.cur.two_output_cells + u64::from(rep.multi_after))
+            .saturating_sub(u64::from(rep.multi_before));
+        // The remap alone is the first commit of the round: its figures are read before the
+        // sizing. A round with nothing spliced has the figures of the start of the round.
+        let remap_f = if edit.spliced {
+            let _sync = cx.env.live.phase("sync");
+            Some(self.prov.figures()?)
+        } else {
+            None
+        };
+        let after_remap = match remap_f {
+            Some(f0) => RemapFigures {
+                wns_ps: f0.wns_ps,
+                tns_ps: f0.tns_ps,
+                area_um2: self.cur.area_um2 + edit.splice_delta,
+                two_output_cells: after_two,
+            },
+            None => self.cur,
+        };
+        // Size what the round touched: the second commit of the round.
+        let size_phase = cx.env.live.phase("size");
+        let mut t = cx.db.begin();
+        // The cells of the regions left as they are and the drivers of the leaf nets only grow.
+        let mut grow_only: Vec<InstId> = rep.unchanged_ids.clone();
+        let st = &*self.st;
+        grow_only.extend(drivers_of(t.design(), st.view(), &rep.leaf_nets, &|i| {
+            st.is_gate(i)
+        }));
+        let (marks, blocked) = (self.marks, &mut *self.blocked);
+        grow_only.retain(|&i| {
+            let free = !marks.inst(i);
+            if !free {
+                blocked.add(sc_opt::Object::Inst(i), sc_opt::Fix::Resize);
+            }
+            free
+        });
+        let resized = {
+            let prov = &*self.prov;
+            let pl = |n| prov.port_load_ff(n);
+            let rv = RoundView {
+                nets: st.view(),
+                port_load: &pl,
+            };
+            match size_by_gain(
+                &mut t,
+                &rv,
+                self.sizes,
+                &created,
+                &grow_only,
+                self.gain_target,
+            ) {
+                Ok(s) => s,
+                Err(e) => {
+                    drop(t);
+                    return Err(e);
+                }
+            }
+        };
+        drop(size_phase);
+        let f = if resized.resized > 0 {
+            let change = t.commit("opt.remap_timing size");
+            self.st.at(cx.db.snapshot().epoch);
+            edit.notes.extend(change.notes);
+            let _sync = cx.env.live.phase("sync");
+            self.prov.sync(&cx.db, &cx.env.job)?;
+            self.prov.figures()?
+        } else if let Some(f0) = remap_f {
+            // Nothing to size: the figures after the remap are those of the round.
+            drop(t);
+            f0
+        } else {
+            drop(t);
+            return Ok(Flow::NoEdit);
+        };
+        let after = RemapFigures {
+            wns_ps: f.wns_ps,
+            tns_ps: f.tns_ps,
+            area_um2: self.cur.area_um2 + edit.splice_delta + resized.area_delta_um2,
+            two_output_cells: after_two,
+        };
+        self.pending = Some(Pending {
+            created,
+            resized,
+            after_remap,
+            after,
+            f,
+        });
+        Ok(Flow::Judge)
+    }
+
+    fn judge(&mut self, _: &mut Ctx, _: &mut Analyses) -> Result<Verdict, Diagnostic> {
+        let Some(p) = &self.pending else {
+            return Ok(Verdict::TakeBack);
+        };
+        // The round is judged on its figures after the sizing, once.
+        Ok(match p.f.wns_fixed {
+            Some(a) if round_kept(self.wns_fs, a) => Verdict::Keep,
+            _ => Verdict::TakeBack,
+        })
+    }
+
+    fn kept(
+        &mut self,
+        cx: &mut Ctx,
+        an: &mut Analyses,
+        edit: &mut RoundEdit<'_>,
+    ) -> Result<Next, Diagnostic> {
+        let Some(p) = self.pending.take() else {
+            return Ok(Next::Stop("no_gate"));
+        };
+        let rep = edit.rep;
+        for n in edit.notes.drain(..) {
+            cx.env.emit(n);
+        }
+        // A kept round gives back the area that the sizing spent where there is slack.
+        let mut cands = p.created.clone();
+        cands.extend(p.resized.changed.iter().copied());
+        // A cell that only grew has the master it had before the round as its floor.
+        let made_now: BTreeSet<InstId> = p.created.iter().copied().collect();
+        let floors: BTreeMap<InstId, LibCellId> = p
+            .resized
+            .changed
+            .iter()
+            .filter(|i| !made_now.contains(i))
+            .filter_map(|&i| match *edit.snap.design.insts.master.get(i.raw()) {
+                MasterRef::LibCell(c) => Some((i, c)),
+                MasterRef::Module(_) => None,
+            })
+            .collect();
+        let input = RecoverIn {
+            sizes: self.sizes,
+            floors: &floors,
+            gain_target: self.gain_target,
+            base: p.f,
+        };
+        let recovery = recover_area(cx, an, self.prov, self.st, &cands, &input, self.blocked)?;
+        let f_wns = if recovery.cells > 0 {
+            recovery.figures.wns_fixed
+        } else {
+            p.f.wns_fixed
+        };
+        let after = self.push_round(rep, &p, &recovery, true);
+        let moves = [
+            f64::from(rep.regions),
+            f64::from(rep.replaced),
+            f64::from(rep.created),
+            f64::from(p.resized.resized),
+            f64::from(rep.multi_output_replaced()),
+        ];
+        self.rows.put(cx, edit.round, 1.0, &after, moves);
+        self.out.kept_rounds += 1;
+        self.wns_fs = f_wns.unwrap_or(self.wns_fs);
+        self.base_figs = if recovery.cells > 0 {
+            recovery.figures
+        } else {
+            p.f
+        };
+        self.cur = after;
+        for (_, i) in &rep.deleted_ids {
+            self.made.remove(i);
+        }
+        self.made.extend(p.created);
+        Ok(if START_RULE.done(self.wns_fs) {
+            Next::Stop("met")
+        } else {
+            Next::Go
+        })
+    }
+
+    fn undone(&mut self, cx: &mut Ctx, edit: &mut RoundEdit<'_>) -> Result<Next, Diagnostic> {
+        let Some(p) = self.pending.take() else {
+            return Ok(Next::Stop("no_gain"));
+        };
+        let rep = edit.rep;
+        let after = self.push_round(rep, &p, &Recovery::default(), false);
+        let moves = [
+            f64::from(rep.regions),
+            f64::from(rep.replaced),
+            f64::from(rep.created),
+            f64::from(p.resized.resized),
+            f64::from(rep.multi_output_replaced()),
+        ];
+        self.rows.put(cx, edit.round, 0.0, &after, moves);
+        self.out.undone_rounds += 1;
+        cx.env.emit(Diagnostic::new(
+            REMAP_NO_GAIN,
+            format!(
+                "round {} of the remap was undone: worst slack {} -> {} ps",
+                edit.round,
+                show_ps(self.cur.wns_ps),
+                show_ps(after.wns_ps)
+            ),
+        ));
+        Ok(Next::Stop("no_gain"))
+    }
+}
+
+/// What the area remap decided about its round.
+struct AreaPending {
+    kept: bool,
+    after: RemapFigures,
+    after_area: f64,
+}
+
+/// The one round of the area remap, for the round driver: kept only when the figures are no
+/// worse and the area is smaller.
+struct AreaRemap<'a> {
+    prov: &'a mut NetlistTiming,
+    st: &'a mut EngineState,
+    rows: &'a mut Rows,
+    out: &'a mut RemapTimingOut,
+    cur: RemapFigures,
+    base_figs: StepFigures,
+    noted_epsilon: &'a mut bool,
+    /// The rounds of the loop before it: the area remap is the row after them.
+    round: u32,
+    pending: Option<AreaPending>,
+}
+
+impl RoundHooks for AreaRemap<'_> {
+    fn parts(&mut self) -> (&mut dyn RoundTiming, &mut EngineState) {
+        (&mut *self.prov, &mut *self.st)
+    }
+
+    fn notes(&mut self, env: &mut sc_kernel::Env, _: Option<&NoopWhy>, rep: &ScopeReport) {
+        emit_notes(env, rep, self.noted_epsilon);
+    }
+
+    fn replan(&mut self, _: &NoopWhy, _: &ScopeReport, _: u64) -> Option<u64> {
+        None
+    }
+
+    fn no_edit(&mut self, _: &mut Ctx, _: u32, _: Option<&NoopWhy>, rep: &ScopeReport) {
+        if rep.skipped_larger > 0 {
+            self.out.area_remap = Some(AreaRemapOut {
+                regions: rep.regions,
+                regions_kept: 0,
+                regions_skipped: rep.skipped_larger,
+                replaced: 0,
+                created: 0,
+                kept: false,
+                area_delta_um2: 0.0,
+            });
+        }
+    }
+
+    fn after_splice(
+        &mut self,
+        cx: &mut Ctx,
+        _: &mut Analyses,
+        edit: &mut RoundEdit<'_>,
+    ) -> Result<Flow, Diagnostic> {
+        let rep = edit.rep;
+        let f = self.prov.figures()?;
+        let after_area = self.cur.area_um2 + edit.splice_delta;
+        let kept = area_kept(
+            &f,
+            &self.base_figs,
+            area_fp(self.cur.area_um2),
+            area_fp(after_area),
+        );
+        let after = RemapFigures {
+            wns_ps: f.wns_ps,
+            tns_ps: f.tns_ps,
+            area_um2: after_area,
+            two_output_cells: (self.cur.two_output_cells + u64::from(rep.multi_after))
+                .saturating_sub(u64::from(rep.multi_before)),
+        };
+        let moves = [
+            f64::from(rep.regions),
+            f64::from(rep.replaced),
+            f64::from(rep.created),
+            0.0,
+            0.0,
+        ];
+        self.rows.put(
+            cx,
+            self.round + 1,
+            if kept { 1.0 } else { 0.0 },
+            &after,
+            moves,
+        );
+        self.out.area_remap = Some(AreaRemapOut {
+            regions: rep.regions,
+            regions_kept: rep.spliced,
+            regions_skipped: rep.skipped_larger,
+            replaced: rep.replaced,
+            created: rep.created,
+            kept,
+            area_delta_um2: edit.splice_delta,
+        });
+        self.pending = Some(AreaPending {
+            kept,
+            after,
+            after_area,
+        });
+        Ok(Flow::Judge)
+    }
+
+    fn judge(&mut self, _: &mut Ctx, _: &mut Analyses) -> Result<Verdict, Diagnostic> {
+        Ok(if self.pending.as_ref().is_some_and(|p| p.kept) {
+            Verdict::Keep
+        } else {
+            Verdict::TakeBack
+        })
+    }
+
+    fn kept(
+        &mut self,
+        cx: &mut Ctx,
+        _: &mut Analyses,
+        edit: &mut RoundEdit<'_>,
+    ) -> Result<Next, Diagnostic> {
+        if let Some(p) = self.pending.take() {
+            self.cur = p.after;
+        }
+        for n in edit.notes.drain(..) {
+            cx.env.emit(n);
+        }
+        Ok(Next::Go)
+    }
+
+    fn undone(&mut self, cx: &mut Ctx, _: &mut RoundEdit<'_>) -> Result<Next, Diagnostic> {
+        if let Some(p) = self.pending.take() {
+            cx.env.emit(Diagnostic::new(
+                REMAP_AREA_UNDONE,
+                format!(
+                    "the area remap was undone: worst slack {} -> {} ps, area {:.3} -> {:.3} um2",
+                    show_ps(self.cur.wns_ps),
+                    show_ps(p.after.wns_ps),
+                    self.cur.area_um2,
+                    p.after_area
+                ),
+            ));
+        }
+        Ok(Next::Go)
+    }
 }
 
 /// Emits the notes of a round, the note about the epsilon (`SYN0461`, `SYN0465`) once.
@@ -1236,23 +1370,13 @@ fn recover_area(
     Ok(out)
 }
 
-/// The mark of the round, which is used once.
-fn round_mark(mark: &mut Option<Mark>) -> Result<Mark, Diagnostic> {
-    mark.take().ok_or_else(|| {
-        Diagnostic::new(
-            REMAP_UNDO_FAILED,
-            "the round has no mark to take back or keep",
-        )
-    })
-}
-
 /// Takes the commits since `mark` back (the database and the hooks of `held`, then one sync of
 /// the provider); `code` is the error when the database cannot take them back and `what` names
 /// them.
 fn take_back(
     ctx: &mut Ctx,
     an: &mut Analyses,
-    mark: Mark,
+    mark: sc_kernel::Mark,
     prov: &mut NetlistTiming,
     held: &mut [&mut dyn sc_kernel::Rollback],
     code: &Code,

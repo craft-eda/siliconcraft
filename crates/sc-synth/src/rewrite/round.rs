@@ -57,6 +57,13 @@ pub trait RoundTiming {
     /// Whether net `n` is a constant of the timer (a tie, a case analysis or a value propagated
     /// from them).
     fn net_is_constant(&self, n: NetId) -> bool;
+
+    /// Brings the timer to the latest commit of `db` (after a commit or a take-back of the
+    /// driver). Work: the edit.
+    ///
+    /// # Errors
+    /// The errors of the timer.
+    fn sync(&mut self, db: &sc_db::Db, job: &Job) -> Result<(), Diagnostic>;
 }
 
 /// One region of a module, read and timed, ready to cover.
@@ -80,7 +87,7 @@ struct Wave<'a> {
     checks: Option<&'a CheckOpts>,
     live: &'a sc_api::live::Live,
     before: &'a sc_db::Design,
-    hooks: &'a dyn Hooks,
+    hooks: &'a Hooks,
 }
 
 /// Whether the cover `c` of region `p` has less area than the cells it replaces, with the
@@ -266,7 +273,7 @@ fn run_wave(
     clippy::too_many_lines,
     reason = "the steps of one round, in order"
 )]
-pub fn rewrite_round(
+pub(super) fn rewrite_round(
     env: &Env,
     prov: &mut dyn RoundTiming,
     st: &mut EngineState,
@@ -277,7 +284,7 @@ pub fn rewrite_round(
     opts: &MapOpts,
     region_cost: u64,
     checks: Option<&CheckOpts>,
-    hooks: &dyn Hooks,
+    hooks: &Hooks,
 ) -> Result<Planned, Vec<Diagnostic>> {
     let one = |d: Diagnostic| vec![d];
     hooks.begin_round();

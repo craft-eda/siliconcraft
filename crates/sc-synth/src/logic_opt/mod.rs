@@ -710,26 +710,11 @@ const SCAN_PARTS: u32 = 64;
 /// per thread. The result does not depend on it.
 const PREPARE_AHEAD: usize = 4;
 
-thread_local! {
-    static WINDOW_OVERRIDE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
-}
-
 /// The number of jobs prepared in one batch.
 fn splice_window() -> usize {
-    WINDOW_OVERRIDE
-        .with(std::cell::Cell::get)
+    crate::rewrite::Hooks::splice_window()
         .unwrap_or_else(|| threads() * PREPARE_AHEAD)
         .max(1)
-}
-
-/// Runs `f` with batches of `window` jobs in the splice of the rounds that `f` runs on this
-/// thread. For tests that the batch size does not change the result.
-#[doc(hidden)]
-pub fn with_splice_window<R>(window: usize, f: impl FnOnce() -> R) -> R {
-    let old = WINDOW_OVERRIDE.with(|c| c.replace(Some(window)));
-    let r = f();
-    WINDOW_OVERRIDE.with(|c| c.set(old));
-    r
 }
 
 /// One round: cuts the jobs, runs them, splices the accepted answers in job order.

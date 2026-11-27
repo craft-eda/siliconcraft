@@ -20,7 +20,6 @@ pub(crate) mod rewrite;
 mod rtl;
 pub(crate) mod scoped;
 #[doc(hidden)]
-pub mod scoped_hook;
 pub mod stats;
 pub(crate) mod tie;
 

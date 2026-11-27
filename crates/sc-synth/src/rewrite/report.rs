@@ -72,7 +72,7 @@ pub enum NoopWhy {
     Unchanged,
 }
 
-/// The outcome of [`super::rewrite_round`]: the transaction to commit, or nothing to do.
+/// The outcome of `rewrite_round`: the transaction to commit, or nothing to do.
 #[allow(clippy::large_enum_variant, reason = "one value per round")]
 pub enum Planned {
     /// Nothing to remap: why, and what was looked at.

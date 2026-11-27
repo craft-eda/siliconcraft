@@ -346,7 +346,10 @@ fn the_splice_batch_size_does_not_change_the_result() {
             (ir, names, format!("{:?} {:?}", r.splice, r.after))
         };
         match window {
-            Some(w) => sc_synth::logic_opt::with_splice_window(w, go),
+            Some(w) => {
+                let _window = sc_synth::rewrite::Hooks::splice_window_of(w);
+                go()
+            }
             None => go(),
         }
     };

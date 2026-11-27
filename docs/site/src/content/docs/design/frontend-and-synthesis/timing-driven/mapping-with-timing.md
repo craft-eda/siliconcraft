@@ -142,12 +142,12 @@ The epsilon of `wns_range` is `map.critical_range` times the magnitude of the wo
 
 ### Where the round lives
 
-The scoped round is the region path of the timing remap, in `crates/sc-synth/src/rewrite/`, with the remap as its one generator. It is not the plug-in interface of a window engine that would replace it; `RegionGenerator` is not grown for other generators. `synth.map` with `map.scope = critical | noncritical` and the loop of `opt.remap_timing` both call `rewrite_round`, so there is one splice and one region check for both.
+The scoped round is the region path of the timing remap, in `crates/sc-synth/src/rewrite/`, with the remap as its one generator. It is not the plug-in interface of a window engine that would replace it; `RegionGenerator` is not grown for other generators. `synth.map` with `map.scope = critical | noncritical` and the loop of `opt.remap_timing` both run the round driver (`run_rounds`: a mark per round, the plan and splices of `rewrite_round`, the commit and sync, then the hooks `after_splice`, `judge` and `replan` of the command), so there is one splice, one region check and one loop for both.
 
 - `EngineState` holds what a loop of rounds carries: the gates of each module, the net view and the next names, with a stack of undo records (`push_commit` per spliced round, `pop_commit` takes the newest off, `keep` drops its record). A caller takes gates out of it with `exclude` (the marked cells of `set_dont_touch`, found by `sc-app`, which depends on the optimiser) and `exclude_constants`.
 - `RemapGenerator` says where a round starts (`seeds`), how far its regions grow (`halo`, `siblings`), whether a cover that is not smaller is dropped (`shrink_only`) and how a region is covered (`cover_region`). It is the critical remap or the area recovery.
 - `RoundTiming` is what a round reads of the timer: the slack of each gate, the times of a region and the constants of the timer. `sc-app` implements it on the netlist provider, because `sc-synth` never depends on `sc-timing`.
-- `Hooks` are the test faults of a round; `sc-app` passes the faults of `scoped_hook`, all off unless a test sets one.
+- `Hooks` are the test faults of a round and of the splice of the logic optimiser: they exist only in a build with the feature `testing`, are set for one thread and end when their guard drops.
 - A round reads the regions in module order, cuts them by `map.region_cost`, reads and times them in waves of four times the thread count (serial, the provider needs `&mut`), covers each wave in parallel, splices serially in region order and checks each region by simulation before the transaction commits. The netlist, the events and the metrics are the same at any thread count; `tests/it/scoped_round_digest.rs` fixes them by digest at a tight and a relaxed target.
 
 ### Step 2: the round loop

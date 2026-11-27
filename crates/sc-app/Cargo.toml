@@ -124,6 +124,8 @@ sc-equiv-rtl = { path = "../sc-equiv-rtl", features = ["mutation-controls"] }
 sc-frontend = { path = "../sc-frontend", features = ["testing"] }
 sc-io = { path = "../sc-io" }
 sc-sdf = { path = "../sc-sdf", features = ["testing"] }
+# The test faults of the rewrite round (`sc_synth::rewrite::Hooks`).
+sc-synth = { path = "../sc-synth", features = ["testing"] }
 sc-testdata = { path = "../sc-testdata" }
 # The compressed reference run of `tests/it/parasitics_commands.rs`.
 zstd = { version = "0.13.3", default-features = false }

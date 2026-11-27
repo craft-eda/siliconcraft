@@ -438,7 +438,7 @@ fn the_round_is_the_same_at_any_thread_count_with_more_regions_than_threads() {
             _ => one.out["rounds"][0]["regions"].as_u64().unwrap(),
         };
         assert!(regions > 16, "{regions} regions");
-        for n in [4, 16] {
+        for n in [4, 8, 16] {
             let run = at_threads(n, wide, 40, client, Some(SMALL_REGIONS));
             assert_eq!(run.text, one.text, "{n} threads");
         }
@@ -452,7 +452,7 @@ fn the_round_is_the_same_at_any_thread_count_with_more_regions_than_threads() {
             _ => one.out["kept_rounds"].as_u64().unwrap(),
         };
         assert!(edits > 0, "no edit: {}", one.out);
-        for n in [4, 16] {
+        for n in [4, 8, 16] {
             assert_eq!(
                 at_threads(n, chain, 40, client, Some(1)).text,
                 one.text,

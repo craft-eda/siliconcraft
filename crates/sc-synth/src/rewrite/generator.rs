@@ -32,6 +32,14 @@ pub trait RegionGenerator: Sync {
         slack_ps: &[f64],
         worst: Option<f64>,
     ) -> (Vec<Vec<InstId>>, Vec<Diagnostic>);
+    /// How the regions of a round are laid out.
+    fn layout(&self) -> super::Layout {
+        super::Layout::Disjoint
+    }
+    /// Where a round takes its seeds from.
+    fn seeding(&self) -> super::Seeding {
+        super::Seeding::WholeEachRound
+    }
     /// The levels of fan-in gates the regions grow by.
     fn halo(&self) -> u32;
     /// Whether gates that read the same two nets belong to one region (a cover with groups

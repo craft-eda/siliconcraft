@@ -1,7 +1,7 @@
 //! The scoped rewrites of the netlist as the commands run them: `synth.map` with
 //! `map.scope = critical | noncritical` and the round loop of `opt.remap_timing`. The round
-//! itself is `sc_synth::rewrite::rewrite_round`; this module holds what needs the timer and the
-//! commands: the provider, the marked cells (`set_dont_touch`) and the test hooks.
+//! itself is `sc_synth::rewrite::run_rounds`; this module holds what needs the timer and the
+//! commands: the provider, the marked cells (`set_dont_touch`) and the generator of the scope.
 
 use std::collections::BTreeSet;
 
@@ -16,7 +16,8 @@ use sc_kernel::{Ctx, Env};
 use sc_synth::codes::SYN0507;
 use sc_synth::net_region::{GateInst, design_gates};
 use sc_synth::rewrite::{
-    EngineState, Planned, RemapGenerator, RoundTiming, Selector, fixed_names, rewrite_round,
+    Ended, EngineState, RemapGenerator, RoundError, RoundHooks, RoundTiming, Rounds, Selector,
+    fixed_names, run_rounds,
 };
 use sc_synth::timing::{BufferedWire, WireModel, wire_model};
 use sc_synth::{
@@ -25,7 +26,6 @@ use sc_synth::{
 };
 
 use super::provider::{NetlistTiming, ProviderScope};
-use super::scoped_hook::ScopedHooks;
 
 impl RoundTiming for NetlistTiming {
     fn gate_slack_ready(
@@ -49,6 +49,10 @@ impl RoundTiming for NetlistTiming {
 
     fn net_is_constant(&self, n: NetId) -> bool {
         NetlistTiming::net_is_constant(self, n)
+    }
+
+    fn sync(&mut self, db: &sc_db::Db, job: &sc_kernel::Job) -> Result<(), Diagnostic> {
+        NetlistTiming::sync(self, db, job)
     }
 }
 
@@ -203,27 +207,26 @@ pub(crate) fn prepare(
     Ok((prov, st))
 }
 
-/// `synth.map` with `map.scope = critical | noncritical`: one round of [`rewrite_round`] with
-/// the rewrite the scope names, on the provider and the state of [`prepare`].
+/// `synth.map` with `map.scope = critical | noncritical`: one round of the round driver with the
+/// rewrite the scope names, with the provider and the state of [`prepare`] held by `hooks`.
 ///
 /// # Errors
-/// As [`rewrite_round`], and the errors of the provider.
+/// As [`run_rounds`].
 #[allow(
     clippy::too_many_arguments,
     reason = "the steps of one scoped map, in order"
 )]
-pub(crate) fn plan(
-    env: &mut Env,
-    snap: &Snapshot,
-    t: &mut sc_db::Txn<'_>,
-    prov: &mut NetlistTiming,
-    st: &mut EngineState,
+pub(crate) fn run(
+    ctx: &mut Ctx,
+    an: &mut Analyses,
     lib: &MatchLib,
     map: &MapKnobs,
     opts: &MapOpts,
     checks: Option<&CheckOpts>,
-) -> Result<Planned, Vec<Diagnostic>> {
-    let one = |d: Diagnostic| vec![d];
+    hooks: &mut dyn RoundHooks,
+) -> Result<Ended, RoundError> {
+    let one = |d: Diagnostic| RoundError::Round(vec![d]);
+    let snap = ctx.db.snapshot();
     let design = &snap.design;
     let Some(lib_set) = design.libs.as_deref() else {
         return Err(one(Diagnostic::new(
@@ -231,6 +234,7 @@ pub(crate) fn plan(
             "the design holds no library set: run `lib.load` first",
         )));
     };
+    let env = &ctx.env;
     let pk = ProviderKnobs::from_values(&env.knobs).map_err(one)?;
     #[allow(
         clippy::expect_used,
@@ -277,19 +281,18 @@ pub(crate) fn plan(
     let critical = RemapGenerator::critical(run, select.clone(), halo);
     let area = RemapGenerator::area(run, select, None, false, false);
     let rw: &dyn sc_synth::rewrite::RegionGenerator = if crit { &critical } else { &area };
-    rewrite_round(
-        env,
-        prov,
-        st,
-        snap,
-        t,
+    let mut rounds = Rounds {
+        limit: 1,
+        generator: rw,
         lib,
-        rw,
         opts,
-        bound,
+        region_cost: bound,
         checks,
-        &ScopedHooks::current(),
-    )
+        phase: None,
+        label: "synth.map",
+        undo: None,
+    };
+    run_rounds(ctx, an, &mut rounds, hooks)
 }
 
 #[cfg(test)]

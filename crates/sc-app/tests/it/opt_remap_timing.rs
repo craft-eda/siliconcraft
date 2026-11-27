@@ -12,6 +12,7 @@ use sc_api::knob::KnobValue;
 use sc_core::id::{InstId, NetId};
 use sc_db::{MasterRef, Txn};
 use sc_kernel::Ctx;
+use sc_synth::rewrite::{Armed, Hooks};
 use serde_json::{Value, json};
 
 use super::synth_map::{
@@ -40,16 +41,19 @@ fn remap(c: &mut Ctx) -> Value {
 }
 
 fn remap_with(c: &mut Ctx, threads: usize) -> Value {
-    remap_hooked(c, threads, || {})
+    remap_hooked(c, threads, || None)
 }
 
 /// The command at `threads` threads, with `hooks` run first on the thread that runs the command
-/// (the hooks of `sc_app::scoped_hook` belong to a thread); they are cleared after the run.
-fn remap_hooked(c: &mut Ctx, threads: usize, hooks: impl FnOnce() + Send) -> Value {
+/// (the faults of `Hooks` belong to a thread); the guard it returns lives for the run.
+fn remap_hooked(
+    c: &mut Ctx,
+    threads: usize,
+    hooks: impl FnOnce() -> Option<Armed> + Send,
+) -> Value {
     let reg = registry();
     sc_kernel::run_at(threads, || {
-        let _reset = sc_app::scoped_hook::Reset;
-        hooks();
+        let _fault = hooks();
         reg.command("opt.remap_timing")
             .unwrap()
             .run_json(c, json!({}))
@@ -154,9 +158,7 @@ fn a_region_whose_cover_reads_a_constant_is_cut_smaller_and_the_round_goes_on() 
     // 8 gates read a constant: the one region of the adder is left, the round has no region, the
     // regions are cut smaller and the round goes on with the small ones.
     let mut c = mapped(300);
-    let out = remap_hooked(&mut c, 1, || {
-        sc_app::scoped_hook::constant_cover_above(Some(8));
-    });
+    let out = remap_hooked(&mut c, 1, || Some(Hooks::constant_cover_above(8)));
     assert_ne!(out["stop"], "no_gate", "{out}");
     assert!(out["kept_rounds"].as_u64().unwrap() >= 1, "{out}");
     assert!(
@@ -333,13 +335,13 @@ fn a_failing_region_check_in_round_2_undoes_every_round() {
     let log = Arc::new(StreamLog::default());
     c.env.live = live_to(&reg, "s", "opt.remap_timing", &log);
     let _s = c.env.live.step_span().entered();
-    sc_app::scoped_hook::corrupt_from_round(2);
+    let fault = Hooks::corrupt_from_round(2);
     let err = reg
         .command("opt.remap_timing")
         .unwrap()
         .run_json(&mut c, json!({}))
         .unwrap_err();
-    sc_app::scoped_hook::corrupt_next_splice(false);
+    drop(fault);
     assert_eq!(err.code().as_str(), "SYN0429", "{}", err.message);
     assert!(start.design.content_eq(&c.db.snapshot().design));
     assert_eq!(applied(&c), n);
@@ -357,13 +359,13 @@ fn a_failure_in_round_1_stops_after_the_baseline_row() {
     let log = Arc::new(StreamLog::default());
     c.env.live = live_to(&reg, "s", "opt.remap_timing", &log);
     let _s = c.env.live.step_span().entered();
-    sc_app::scoped_hook::corrupt_from_round(1);
+    let fault = Hooks::corrupt_from_round(1);
     let err = reg
         .command("opt.remap_timing")
         .unwrap()
         .run_json(&mut c, json!({}))
         .unwrap_err();
-    sc_app::scoped_hook::corrupt_next_splice(false);
+    drop(fault);
     assert_eq!(err.code().as_str(), "SYN0429", "{}", err.message);
     let (rows, stops, _) = log.loop_events("remap_timing.iter");
     assert_eq!(rows.len(), 1);
@@ -1089,9 +1091,7 @@ fn a_region_whose_cover_is_larger_is_left_while_a_smaller_one_is_spliced() {
     call(&reg, &mut c).unwrap();
     knob(&mut c, "opt.remap_timing.enabled", KnobValue::Bool(true));
     assert_eq!(ha_count(&c), 2);
-    let out = remap_hooked(&mut c, 1, || {
-        sc_app::scoped_hook::inflate_cover_of_region(Some(0));
-    });
+    let out = remap_hooked(&mut c, 1, || Some(Hooks::inflate_cover_of_region(0)));
     let area = &out["area_remap"];
     assert_eq!(area["regions"], 2, "{out}");
     assert_eq!(area["regions_kept"], 1, "{out}");

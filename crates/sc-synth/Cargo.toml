@@ -9,6 +9,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# The faults of `rewrite::Hooks` that a test sets (off in every other build).
+testing = []
+
 [[bin]]
 name = "sc-fake-abc"
 path = "src/bin/sc_fake_abc.rs"
@@ -35,6 +39,7 @@ serde_json = { workspace = true }
 tracing = "0.1.44"
 
 [dev-dependencies]
+sc-synth = { path = ".", features = ["testing"] }
 sc-io = { path = "../sc-io" }
 sc-testdata = { path = "../sc-testdata" }
 sc-verilog = { path = "../sc-verilog" }

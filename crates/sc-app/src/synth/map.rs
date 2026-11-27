@@ -337,6 +337,149 @@ fn netlist_counts(d: &sc_db::Design, fixed: &BTreeSet<String>) -> Mapping {
     out
 }
 
+/// What the one round of a scoped map left.
+#[allow(clippy::large_enum_variant, reason = "one value per command")]
+enum Done {
+    /// Nothing changed.
+    Noop(sc_synth::rewrite::ScopeReport),
+    /// The netlist was committed: the report, and the counts of the netlist as spliced.
+    Spliced(sc_synth::rewrite::ScopeReport, Mapping),
+}
+
+/// The one round of a scoped map, for the round driver: no sizing, a judge that keeps, and the
+/// outcome of the command.
+struct MapRound<'a> {
+    prov: &'a mut crate::NetlistTiming,
+    st: &'a mut sc_synth::rewrite::EngineState,
+    map: &'a MapKnobs,
+    fixed: &'a BTreeSet<String>,
+    checks_on: bool,
+    done: Option<Done>,
+}
+
+impl sc_synth::rewrite::RoundHooks for MapRound<'_> {
+    fn parts(
+        &mut self,
+    ) -> (
+        &mut dyn sc_synth::rewrite::RoundTiming,
+        &mut sc_synth::rewrite::EngineState,
+    ) {
+        (&mut *self.prov, &mut *self.st)
+    }
+
+    fn notes(
+        &mut self,
+        env: &mut sc_kernel::Env,
+        why: Option<&sc_synth::rewrite::NoopWhy>,
+        rep: &sc_synth::rewrite::ScopeReport,
+    ) {
+        use sc_synth::rewrite::NoopWhy;
+        let map = self.map;
+        let none = |what: String| {
+            Diagnostic::new(
+                SYN0414,
+                format!(
+                    "map.scope = {} with map.critical = {}: {what}; the netlist is unchanged",
+                    map.scope, map.critical,
+                ),
+            )
+        };
+        match why {
+            Some(NoopWhy::NoGate(gates)) => env.emit(
+                none(format!("no gate is in the scope ({gates} gates)")).with_payload(
+                    serde_json::json!({
+                        "scope": map.scope, "critical": map.critical, "gates": gates,
+                    }),
+                ),
+            ),
+            Some(NoopWhy::NoRegion) => {
+                env.emit(none("no region could be read".to_owned()));
+            }
+            Some(NoopWhy::Unchanged) | None => {}
+        }
+        for n in &rep.notes {
+            env.emit(n.clone());
+        }
+        if why.is_none() && !self.checks_on {
+            env.emit(Diagnostic::new(
+                SYN0005,
+                "pass synth.map was not compared with its input",
+            ));
+        }
+    }
+
+    fn before_commit(
+        &mut self,
+        t: &mut sc_db::Txn<'_>,
+        rep: &sc_synth::rewrite::ScopeReport,
+    ) -> Result<(), Diagnostic> {
+        let out = netlist_counts(t.design(), self.fixed);
+        // The splices reuse freed nets, so the literal table of an earlier map is out of date.
+        t.remove_extension(&LIT_NETS);
+        self.done = Some(Done::Spliced(rep.clone(), out));
+        Ok(())
+    }
+
+    fn committed(&mut self, _: &mut Ctx) -> Result<(), Diagnostic> {
+        // The provider is behind the netlist now: the manager makes it again, and the value
+        // goes when the slack is read.
+        Ok(())
+    }
+
+    fn replan(
+        &mut self,
+        _: &sc_synth::rewrite::NoopWhy,
+        _: &sc_synth::rewrite::ScopeReport,
+        _: u64,
+    ) -> Option<u64> {
+        None
+    }
+
+    fn no_edit(
+        &mut self,
+        _: &mut Ctx,
+        _: u32,
+        _: Option<&sc_synth::rewrite::NoopWhy>,
+        rep: &sc_synth::rewrite::ScopeReport,
+    ) {
+        self.done = Some(Done::Noop(rep.clone()));
+    }
+
+    fn after_splice(
+        &mut self,
+        _: &mut Ctx,
+        _: &mut sc_kernel::Analyses,
+        _: &mut sc_synth::rewrite::RoundEdit<'_>,
+    ) -> Result<sc_synth::rewrite::Flow, Diagnostic> {
+        Ok(sc_synth::rewrite::Flow::Judge)
+    }
+
+    fn judge(
+        &mut self,
+        _: &mut Ctx,
+        _: &mut sc_kernel::Analyses,
+    ) -> Result<sc_synth::rewrite::Verdict, Diagnostic> {
+        Ok(sc_synth::rewrite::Verdict::Keep)
+    }
+
+    fn kept(
+        &mut self,
+        _: &mut Ctx,
+        _: &mut sc_kernel::Analyses,
+        _: &mut sc_synth::rewrite::RoundEdit<'_>,
+    ) -> Result<sc_synth::rewrite::Next, Diagnostic> {
+        Ok(sc_synth::rewrite::Next::Go)
+    }
+
+    fn undone(
+        &mut self,
+        _: &mut Ctx,
+        _: &mut sc_synth::rewrite::RoundEdit<'_>,
+    ) -> Result<sc_synth::rewrite::Next, Diagnostic> {
+        Ok(sc_synth::rewrite::Next::Stop("undone"))
+    }
+}
+
 /// `synth.map` with `map.scope = critical | noncritical`, on the analyses of the session.
 fn run_scoped(
     ctx: &mut Ctx,
@@ -372,55 +515,30 @@ fn scoped_with(
         Ok(x) => x,
         Err(d) => return Err(fail(ctx, vec![d], "mapping the scope")),
     };
-    let mut t = ctx.db.begin();
     // The regions are checked one by one before the commit (`SYN0429`), not the whole netlist.
     let fixed = sc_synth::rewrite::fixed_names(bit);
-    let planned = match scoped::plan(
-        &mut ctx.env,
-        snap,
-        &mut t,
-        &mut prov,
-        &mut st,
-        lib,
+    let mut hooks = MapRound {
+        prov: &mut prov,
+        st: &mut st,
         map,
-        opts,
-        checks,
-    ) {
-        Ok(p) => p,
-        Err(diags) => {
-            drop(t);
-            return Err(fail(ctx, diags, "mapping the scope"));
-        }
+        fixed: &fixed,
+        checks_on: checks.is_some(),
+        done: None,
     };
-    let report = match planned {
-        sc_synth::rewrite::Planned::Noop(why, rep) => {
-            // No change: the transaction is dropped, so the epoch stays.
-            drop(t);
-            let none = |what: String| {
-                Diagnostic::new(
-                    SYN0414,
-                    format!(
-                        "map.scope = {} with map.critical = {}: {what}; the netlist is unchanged",
-                        map.scope, map.critical,
-                    ),
-                )
-            };
-            match why {
-                sc_synth::rewrite::NoopWhy::NoGate(gates) => ctx.env.emit(
-                    none(format!("no gate is in the scope ({gates} gates)")).with_payload(
-                        serde_json::json!({
-                            "scope": map.scope, "critical": map.critical, "gates": gates,
-                        }),
-                    ),
-                ),
-                sc_synth::rewrite::NoopWhy::NoRegion => {
-                    ctx.env.emit(none("no region could be read".to_owned()));
-                }
-                sc_synth::rewrite::NoopWhy::Unchanged => {}
-            }
-            for n in &rep.notes {
-                ctx.env.emit(n.clone());
-            }
+    if let Err(e) = scoped::run(ctx, an, lib, map, opts, checks, &mut hooks) {
+        return Err(match e {
+            sc_synth::rewrite::RoundError::Round(diags) => fail(ctx, diags, "mapping the scope"),
+            sc_synth::rewrite::RoundError::Hook(d) => d,
+        });
+    }
+    // Every end of the loop calls a hook that sets it.
+    let done = hooks
+        .done
+        .take()
+        .unwrap_or_else(|| Done::Noop(sc_synth::rewrite::ScopeReport::default()));
+    let (report, mut out) = match done {
+        Done::Noop(rep) => {
+            // No change: the transaction was dropped, so the epoch stays.
             let mut out = netlist_counts(&snap.design, &fixed);
             out.scope = Some(ScopeOut {
                 regions: rep.regions,
@@ -439,21 +557,8 @@ fn scoped_with(
             an.give_back(&ctx.db, prov);
             return Ok(out);
         }
-        sc_synth::rewrite::Planned::Spliced(rep) => rep,
+        Done::Spliced(rep, out) => (rep, out),
     };
-    for note in &report.notes {
-        ctx.env.emit(note.clone());
-    }
-    if checks.is_none() {
-        ctx.env.emit(Diagnostic::new(
-            SYN0005,
-            "pass synth.map was not compared with its input",
-        ));
-    }
-    let mut out = netlist_counts(t.design(), &fixed);
-    // The splices reuse freed nets, so the literal table of an earlier map is out of date.
-    t.remove_extension(&LIT_NETS);
-    let _ = t.commit("synth.map");
     let after = ctx.db.snapshot();
     st.at(after.epoch);
     // The netlist is committed: a timer that fails now only leaves the slack out.

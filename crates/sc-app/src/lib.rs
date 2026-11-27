@@ -71,7 +71,6 @@ pub use place::trial::{TrialPlacement, trial_budget, trial_placement};
 #[doc(hidden)]
 pub use synth::adder_truth::BenchTruth;
 pub use synth::provider::{NetlistTiming, ProviderOpts, ProviderScope, StepFigures};
-pub use synth::scoped_hook;
 pub use timing::step_model;
 
 /// The folder of this crate, read at run time: `env!` keeps the path of the worktree whose build

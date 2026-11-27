@@ -7,25 +7,34 @@
 //!
 //! One round reads the regions from the netlist as it is now (`net_region`), covers them apart
 //! under the times of a [`RoundTiming`], splices the covers into one transaction in region order
-//! and checks each region by simulation before the transaction commits ([`rewrite_round`]).
+//! and checks each region by simulation before the transaction commits (`rewrite_round`).
 //!
 //! - [`EngineState`] carries the gates of each module, the net view and the next names across
 //!   the rounds of a loop, with one undo record;
 //! - [`RegionGenerator`] says where a round starts, how far its regions grow and how one is
 //!   covered; [`RemapGenerator`] is the timing remap (the critical region, the area recovery);
-//! - [`Hooks`] are the test faults a caller may arm (`sc-app` passes the faults of its test
-//!   hook, all off unless a test sets one);
+//! - [`run_rounds`] is the round driver: the loop over `rewrite_round` with a mark per round,
+//!   the commit and sync of the splices, and the [`RoundHooks`] of the caller (`after_splice`,
+//!   `judge`, `replan`);
+//! - [`Hooks`] are the test faults, all off unless a test sets one (feature `testing`);
 //! - the callers keep what needs the timer and the commands: the provider, `dont_touch` and
 //!   the sizing of the cells a round made.
 
+mod driver;
 mod generator;
 mod hooks;
 mod report;
 mod round;
 mod state;
 
+pub use driver::{
+    Ended, Flow, Layout, Next, RoundEdit, RoundError, RoundHooks, Rounds, Seeding, Verdict,
+    area_delta, run_rounds,
+};
 pub use generator::{RegionGenerator, RemapGenerator, Selector};
+#[cfg(feature = "testing")]
+pub use hooks::Armed;
 pub use hooks::Hooks;
 pub use report::{NoopWhy, Planned, ScopeReport};
-pub use round::{RoundTiming, rewrite_round};
+pub use round::RoundTiming;
 pub use state::{EngineState, fixed_names};
