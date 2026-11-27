@@ -9,7 +9,8 @@
 //!    subject and the command commits once;
 //! 3. runs the [`Pass`];
 //! 4. verifies the result, and refuses a bad one with `bad_result`. The whole subject is
-//!    verified;
+//!    verified, unless [`Subject::touched`] names no unit: the result then holds the rows of
+//!    the input, which passed, so the verifier is not run (a debug build runs it and asserts);
 //! 5. checks the result against the input through a [`Check`], on the pattern count of the
 //!    self-check knobs of the subject, unless the self-check is off (`unchecked` note) or the
 //!    pass is [`CheckKind::Exempt`];
@@ -62,6 +63,14 @@ pub trait Subject: Clone {
     /// The size of the subject in work units. One run of the subject on one pattern costs this
     /// much, and the whole subject is charged, not the part a pass touched.
     fn work(&self) -> u64;
+
+    /// The units of the subject that differ from `since`, an older clone of it, sorted, or
+    /// `None` when they are not known (then the whole subject counts as touched). A unit is
+    /// a chunk of rows of the IR (`sc_db::unit`), by construction of the copy-on-write storage:
+    /// a unit that is not listed holds the same rows in both values. Everything the verifier
+    /// reads must be covered: a subject that holds more than the IR (region tables, library
+    /// sets, options) returns `None` when one of them differs.
+    fn touched(&self, since: &Self) -> Option<Vec<u32>>;
 
     /// The codes of the runner for this IR.
     fn codes() -> SubjectCodes;
@@ -129,6 +138,8 @@ pub struct PassReport {
     pub patterns: u32,
     /// The work units charged to the job.
     pub work: u64,
+    /// The number of units the pass changed ([`Subject::touched`]), `None` when not known.
+    pub touched: Option<usize>,
 }
 
 /// The most mismatches a failed check reports.
@@ -200,7 +211,17 @@ where
 {
     let name = meta.name;
     pass.run(subject, env)?;
-    let output_errors = errors(&subject.verify());
+    let touched = subject.touched(before);
+    let output_errors = if matches!(&touched, Some(units) if units.is_empty()) {
+        // The rows are those of the verified input.
+        debug_assert!(
+            errors(&subject.verify()).is_empty(),
+            "pass {name} touched no unit"
+        );
+        Vec::new()
+    } else {
+        errors(&subject.verify())
+    };
     if !output_errors.is_empty() {
         return Err(refuse(
             env,
@@ -254,6 +275,7 @@ where
         pass: name,
         patterns,
         work,
+        touched: touched.map(|u| u.len()),
     })
 }
 

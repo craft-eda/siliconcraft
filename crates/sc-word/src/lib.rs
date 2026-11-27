@@ -20,6 +20,7 @@ pub mod op;
 pub mod rank;
 pub mod seqname;
 pub mod text;
+pub mod units;
 pub mod verify;
 
 pub use attach::{Attach, InoutPort, Member, MemberOf, WordHier};

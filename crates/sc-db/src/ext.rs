@@ -76,6 +76,15 @@ pub trait Extension: Any + Send + Sync + std::fmt::Debug {
         false
     }
 
+    /// The units of this value that differ from `since`, the value before an edit, sorted and
+    /// without repeats; `None` when the value does not name units or `since` is another type.
+    /// A unit is an `u32` of the extension's own numbering (for the IRs: the column and the
+    /// chunk of rows, see `sc_db::unit`). A unit that is not listed holds the same rows in
+    /// both values (the same allocation). The default names no units.
+    fn changed_units(&self, _since: &dyn Extension) -> Option<Vec<u32>> {
+        None
+    }
+
     /// The value with every row ID renumbered by a compaction, or `None` when it names no row.
     /// A value that names a row the compaction dropped must not keep the reference.
     ///

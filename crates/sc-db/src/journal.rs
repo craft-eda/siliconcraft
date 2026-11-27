@@ -584,6 +584,29 @@ pub struct Dirty {
     pub dp_regions: Vec<DpRegionId>,
     /// The names of the extensions that were set, retagged or removed, sorted.
     pub extensions: Vec<&'static str>,
+    /// The units of the extensions in `extensions` that changed, as `(extension name, unit)`,
+    /// sorted and without repeats (`Extension::changed_units`, from the value before and the
+    /// value after of each set). An extension of `extensions` with no entry here changed in a
+    /// way it does not name (it has no units, it was added or removed, or it was set to the
+    /// same allocation): a reader treats all of it as changed.
+    pub ext_units: Vec<(&'static str, u32)>,
+    /// The instances whose place may have changed: location, orientation or placement status
+    /// (`Op::Place`, which also fixes and unfixes). Sorted, without repeats, every one also in
+    /// `insts`. An instance that was removed in the same span is not listed.
+    pub moved: Vec<InstId>,
+    /// The instances whose footprint may have changed: the master was set (sizing, swaps). The
+    /// same rules as `moved`; an instance may be in both.
+    pub footprint: Vec<InstId>,
+    /// The instances created (`Op::AddInst`) or restored (an undo of a delete): read the row
+    /// again, it may be known already. Sorted, without repeats, every one also in
+    /// `insts`, none in `removed`. An instance created and removed in the same span is in
+    /// neither.
+    pub added: Vec<InstId>,
+    /// The instances deleted: `Op::DeleteInst` and the instances of `Op::DeleteModules`. The
+    /// same rules as `added`; the row is valid in the design before the change. A rebuild
+    /// signal (`all_placement`, `floorplan`, `netlist`, `changes_since` returning `None`) still
+    /// stands for what these lists do not name; no old positions are kept.
+    pub removed: Vec<InstId>,
     /// True when a bulk operation changed placement of any number of instances.
     pub all_placement: bool,
     /// True when the die area, a row, a track pattern, an I/O pin, a blockage or a region
@@ -621,6 +644,7 @@ impl Group {
     )]
     pub fn dirty(&self) -> Dirty {
         let mut d = Dirty::default();
+        let mut whole: Vec<&'static str> = Vec::new();
         for op in &self.ops {
             d.topology |= matches!(
                 op,
@@ -742,16 +766,26 @@ impl Group {
                     insts, nets, ports, ..
                 } => {
                     d.insts.extend(insts.iter());
+                    d.removed.extend(insts.iter());
                     d.nets.extend(nets.iter());
                     d.port_nets.extend(nets.iter());
                     d.ports.extend(ports.iter());
                 }
-                Op::AddInst { id, .. } => d.insts.push(*id),
+                Op::AddInst { id, .. } => {
+                    d.insts.push(*id);
+                    d.added.push(*id);
+                }
                 Op::AddNet { id, .. } => d.nets.push(*id),
+                Op::Place { inst, .. } => {
+                    d.insts.push(*inst);
+                    d.moved.push(*inst);
+                }
+                Op::SetMaster { inst, .. } => {
+                    d.insts.push(*inst);
+                    d.footprint.push(*inst);
+                }
                 Op::AddPin { inst, .. }
-                | Op::Place { inst, .. }
                 | Op::SetInstGroup { inst, .. }
-                | Op::SetMaster { inst, .. }
                 | Op::SetInstDpRegion { inst, .. }
                 | Op::SetInstOrigin { inst, .. } => d.insts.push(*inst),
                 Op::Connect {
@@ -762,14 +796,27 @@ impl Group {
                 }
                 Op::DeleteInst { inst, nets } => {
                     d.insts.push(*inst);
+                    d.removed.push(*inst);
                     d.nets.extend(nets);
                 }
                 Op::DeleteNets { nets } => {
                     d.nets.extend(nets);
                     d.port_nets.extend(nets);
                 }
-                Op::SetExtension { name, .. } | Op::RemoveExtension { name, .. } => {
+                Op::SetExtension { name, value, prev } => {
                     d.extensions.push(*name);
+                    let units = prev
+                        .as_ref()
+                        .and_then(|prev| value.changed_units(&***prev))
+                        .filter(|u| !u.is_empty());
+                    match units {
+                        Some(units) => d.ext_units.extend(units.into_iter().map(|u| (*name, u))),
+                        None => whole.push(*name),
+                    }
+                }
+                Op::RemoveExtension { name, .. } => {
+                    d.extensions.push(*name);
+                    whole.push(*name);
                 }
                 Op::ReplacePlaceColumns { .. } | Op::Bulk(_) => d.all_placement = true,
             }
@@ -835,11 +882,109 @@ impl Group {
         d.dp_regions.dedup();
         d.extensions.sort_unstable();
         d.extensions.dedup();
+        // An op that names no unit makes the whole extension changed, whatever units the
+        // other ops of the group named.
+        d.ext_units.retain(|(n, _)| !whole.contains(n));
+        d.ext_units.sort_unstable();
+        d.ext_units.dedup();
+        if d.netlist {
+            // A bulk transaction lists no instance: the netlist flag stands for all of them.
+            d.moved.clear();
+            d.footprint.clear();
+            d.added.clear();
+            d.removed.clear();
+        }
+        d.normalise_insts();
         d
     }
 }
 
+/// The life of the instances over a span of epochs, in order: what the lists `added` and
+/// `removed` of each epoch say about an instance depends on what came before.
+#[derive(Default)]
+pub(crate) struct Lifetimes {
+    /// Not there at the start, there now.
+    created: std::collections::BTreeSet<InstId>,
+    /// There at the start, deleted now.
+    deleted: std::collections::BTreeSet<InstId>,
+    /// There at the start, deleted and then restored (an undo): read again, as added.
+    restored: std::collections::BTreeSet<InstId>,
+    /// Created and deleted inside the span: in no list.
+    vanished: std::collections::BTreeSet<InstId>,
+}
+
+impl Lifetimes {
+    /// Takes the next epoch of the span.
+    pub(crate) fn apply(&mut self, x: &Dirty) {
+        for i in &x.removed {
+            if self.created.remove(i) {
+                self.vanished.insert(*i);
+            } else {
+                self.restored.remove(i);
+                self.deleted.insert(*i);
+            }
+        }
+        for i in &x.added {
+            if self.vanished.remove(i) {
+                self.created.insert(*i);
+            } else if self.deleted.remove(i) {
+                self.restored.insert(*i);
+            } else {
+                self.created.insert(*i);
+            }
+        }
+    }
+
+    /// Sets `added`, `removed` and drops the lists of a vanished instance from `d`.
+    pub(crate) fn finish(self, d: &mut Dirty) {
+        d.added = self.created.into_iter().chain(self.restored).collect();
+        d.removed = self.deleted.into_iter().collect();
+        d.moved.retain(|i| !self.vanished.contains(i));
+        d.footprint.retain(|i| !self.vanished.contains(i));
+    }
+}
+
 impl Dirty {
+    /// Sorts the lists of instances and makes them agree: an instance that is in `added` and
+    /// in `removed` (created and deleted inside the span) is in neither, and a removed
+    /// instance is not in `moved` or `footprint`. Every instance of the lists is in `insts`.
+    pub(crate) fn normalise_insts(&mut self) {
+        for l in [
+            &mut self.insts,
+            &mut self.moved,
+            &mut self.footprint,
+            &mut self.added,
+            &mut self.removed,
+        ] {
+            l.sort_unstable();
+            l.dedup();
+        }
+        let both: Vec<InstId> = self
+            .added
+            .iter()
+            .filter(|i| self.removed.binary_search(i).is_ok())
+            .copied()
+            .collect();
+        self.added.retain(|i| both.binary_search(i).is_err());
+        self.removed.retain(|i| both.binary_search(i).is_err());
+        let gone = |i: &InstId| both.binary_search(i).is_ok();
+        let removed = std::mem::take(&mut self.removed);
+        self.moved
+            .retain(|i| removed.binary_search(i).is_err() && !gone(i));
+        self.footprint
+            .retain(|i| removed.binary_search(i).is_err() && !gone(i));
+        self.removed = removed;
+    }
+
+    /// The change as seen by an undo: what the group added is removed and what it removed is
+    /// added; the other lists name the same instances.
+    pub(crate) fn reversed(mut self) -> Dirty {
+        std::mem::swap(&mut self.added, &mut self.removed);
+        // What the group moved or sized on an instance it created is gone with it.
+        self.normalise_insts();
+        self
+    }
+
     pub(crate) fn add_region(&mut self, rect: Rect) {
         if let Some(first) = self.regions.first_mut() {
             *first = first.union(&rect);
@@ -931,6 +1076,78 @@ pub(crate) mod invalidation_tests {
         }
     }
 
+    /// An extension that names units: the value itself and the value it replaces.
+    #[derive(Debug)]
+    pub(crate) struct Tracked(pub(crate) u32);
+    impl Extension for Tracked {
+        fn def(&self) -> &'static ExtensionDef {
+            &DEF
+        }
+        fn sections(&self) -> Result<Vec<RawSection<'_>>, CheckpointError> {
+            Ok(vec![])
+        }
+        fn content_eq(&self, o: &dyn Extension) -> bool {
+            o.downcast_ref::<Tracked>().is_some_and(|o| o.0 == self.0)
+        }
+        fn retag(&self, _: DpRegionId, _: Option<DpRegionId>) -> Option<Arc<dyn Extension>> {
+            None
+        }
+        fn dp_region_modules(&self, _: DpRegionId) -> Vec<u32> {
+            vec![]
+        }
+        fn dp_region_tag_end(&self) -> u32 {
+            0
+        }
+        fn changed_units(&self, since: &dyn Extension) -> Option<Vec<u32>> {
+            let o = since.downcast_ref::<Tracked>()?;
+            Some(if o.0 == self.0 {
+                vec![]
+            } else {
+                vec![o.0, self.0]
+            })
+        }
+    }
+
+    #[test]
+    fn a_set_of_a_tracking_extension_lists_its_units() {
+        let base = Design::default();
+        let set = |value: u32, prev: Option<u32>| Op::SetExtension {
+            name: "test",
+            value: Arc::new(Tracked(value)),
+            prev: prev.map(|p| Box::new(Arc::new(Tracked(p)) as Arc<dyn Extension>)),
+        };
+        let dirty = |ops: Vec<Op>| {
+            Group {
+                label: "x".to_owned(),
+                ops,
+                before: base.clone(),
+                after: base.clone(),
+                epoch: Epoch(1),
+            }
+            .dirty()
+        };
+        // 3 replaces 7: both units; sorted and without repeats over two sets of one group.
+        let d = dirty(vec![set(3, Some(7)), set(7, Some(3))]);
+        assert_eq!(d.extensions, vec!["test"]);
+        assert_eq!(d.ext_units, vec![("test", 3), ("test", 7)]);
+        // A new value names no unit: the reader takes all of it as changed.
+        let d = dirty(vec![set(3, None)]);
+        assert_eq!(d.extensions, vec!["test"]);
+        assert_eq!(d.ext_units, vec![]);
+        // The same value again names none either.
+        let d = dirty(vec![set(3, Some(3))]);
+        assert_eq!(d.ext_units, vec![]);
+        // One op that names no unit makes the whole extension changed: the units of the
+        // other ops of the group are dropped.
+        let removed = || Op::RemoveExtension {
+            name: "test",
+            prev: Arc::new(Tracked(3)),
+        };
+        let d = dirty(vec![set(3, Some(7)), removed(), set(9, None)]);
+        assert_eq!(d.extensions, vec!["test"]);
+        assert!(d.ext_units.is_empty(), "{:?}", d.ext_units);
+    }
+
     #[test]
     #[allow(
         clippy::too_many_lines,
@@ -976,7 +1193,7 @@ pub(crate) mod invalidation_tests {
                     master,
                     id: i,
                 },
-                d!(topology: true, names: true, insts: vec![i]),
+                d!(topology: true, names: true, insts: vec![i], added: vec![i]),
             ),
             (
                 Op::AddNet {
@@ -1012,7 +1229,7 @@ pub(crate) mod invalidation_tests {
                     orient: Orient::N,
                     status: PlaceStatus::Placed,
                 },
-                d!(insts: vec![i]),
+                d!(insts: vec![i], moved: vec![i]),
             ),
             (
                 Op::SetMaster {
@@ -1020,14 +1237,14 @@ pub(crate) mod invalidation_tests {
                     master,
                     prev: master,
                 },
-                d!(topology: true, insts: vec![i]),
+                d!(topology: true, insts: vec![i], footprint: vec![i]),
             ),
             (
                 Op::DeleteInst {
                     inst: i,
                     nets: vec![n],
                 },
-                d!(topology: true, names: true, insts: vec![i], nets: vec![n]),
+                d!(topology: true, names: true, insts: vec![i], removed: vec![i], nets: vec![n]),
             ),
             (
                 Op::SetNetConstant {
@@ -1082,7 +1299,7 @@ pub(crate) mod invalidation_tests {
                     nets: Box::new(vec![n]),
                     ports: Box::new(vec![port]),
                 },
-                d!(insts: vec![i], nets: vec![n], port_nets: vec![n], ports: vec![port]),
+                d!(insts: vec![i], removed: vec![i], nets: vec![n], port_nets: vec![n], ports: vec![port]),
             ),
             (
                 Op::DeleteNets { nets: vec![n] },
