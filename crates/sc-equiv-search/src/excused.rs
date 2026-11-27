@@ -294,9 +294,9 @@ fn excused_run(
 
     // Run 3: the exact check, without hashing. Per candidate: (wrong, differ).
     // The candidates come from the run with the reset at random; the run with the reset held
-    // (when the model has one) checks them too, so a candidate that it refutes is dropped.
+    // (when the model has one) only refutes: it sets the wrong bit, never the differ bit.
     let mut verdict = vec![(false, false); cands.len()];
-    let mut check = |st: &Step<'_>| {
+    let mut check = |st: &Step<'_>, held: bool| {
         for_chunks_mut(&mut verdict, CHUNK, |start, chunk| {
             for (i, v) in chunk.iter_mut().enumerate() {
                 let (a, b, gi) = cands[start + i];
@@ -308,7 +308,9 @@ fn excused_run(
                     if d == 0 {
                         continue;
                     }
-                    v.1 = true;
+                    if !held {
+                        v.1 = true;
+                    }
                     if known(st, regs[guards[gi]], w) & d != 0 {
                         v.0 = true;
                     }
@@ -316,9 +318,9 @@ fn excused_run(
             }
         });
     };
-    sample_run(model, rounds, steps, seed, kind, &mut check);
+    sample_run(model, rounds, steps, seed, kind, &mut |st: &Step<'_>| check(st, false));
     if kind == RunKind::Random {
-        sample_run(model, rounds, steps, seed, RunKind::Held, &mut check);
+        sample_run(model, rounds, steps, seed, RunKind::Held, &mut |st: &Step<'_>| check(st, true));
     }
     let lit = |k: usize| Lit::new(regs[k].0, false);
     let candidates = cands
