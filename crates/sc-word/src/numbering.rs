@@ -130,7 +130,23 @@ impl ValueKey {
             attr = [0, 0];
             bits = ir.const_bits(op).words().to_vec();
         }
-        let mut args: Vec<u32> = ir.op_args(op).into_iter().map(number).collect();
+        let args: Vec<u32> = ir.op_args(op).into_iter().map(number).collect();
+        Some(ValueKey::of_parts(kind, attr, width, region, args, bits))
+    }
+
+    /// The key of an op made of these parts, with the same normal form as [`ValueKey::of`]: an
+    /// `icmp` is keyed by the predicate with the smaller code of its mirror pair (the operands
+    /// swap with it), and the operands of a commutative op are sorted. `region` is the raw
+    /// region tag, or [`crate::NONE`]; `bits` the words of a constant, empty for any other op.
+    #[must_use]
+    pub fn of_parts(
+        kind: OpKind,
+        mut attr: [u32; 2],
+        width: u32,
+        region: u32,
+        mut args: Vec<u32>,
+        bits: Vec<u32>,
+    ) -> ValueKey {
         if kind == OpKind::Icmp
             && let Some(p) = Pred::from_code(attr[0])
         {
@@ -143,14 +159,14 @@ impl ValueKey {
         if commutes(kind, attr[0]) {
             args.sort_unstable();
         }
-        Some(ValueKey {
+        ValueKey {
             kind: kind.code(),
             attr,
             width,
             region,
             args,
             bits,
-        })
+        }
     }
 
     /// The key of an op of this shape, as given: no region tag, no sorting of operands. For a

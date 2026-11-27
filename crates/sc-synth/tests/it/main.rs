@@ -6,6 +6,7 @@
 
 mod answer;
 mod budget;
+mod canonicalise;
 mod check;
 mod check_clock_gate;
 mod check_hold;

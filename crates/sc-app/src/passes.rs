@@ -14,8 +14,8 @@ use sc_api::fact::{Fact, FactSet, FrameFacts};
 use sc_api::knob::KnobDef;
 use sc_pass::{CheckKind, IrKind, PassMeta, SubjectCodes, walk};
 use sc_synth::{
-    ClockGatePass, HoldConstants, NarrowDivisions, RegisterCorrespondence, RemoveUnread,
-    ShareComparators, TakeControls, ValueNumbering, runner_codes,
+    Canonicalise, ClockGatePass, HoldConstants, NarrowDivisions, RegisterCorrespondence,
+    RemoveUnread, ShareComparators, TakeControls, ValueNumbering, runner_codes,
 };
 
 use crate::codes;
@@ -39,6 +39,7 @@ pub(crate) static PIPELINES: &[Pipeline] = &[
             NarrowDivisions::META,
             ShareComparators::META,
             ValueNumbering::META,
+            Canonicalise::META,
         ],
         subject: runner_codes,
     },
@@ -66,6 +67,7 @@ const REPLAYED: &[&str] = &[
     "synth.hold_constants",
     "synth.seq_sweep",
     "synth.clock_gate.enable",
+    "synth.word",
 ];
 
 /// True when `name` is `ns` or below it.

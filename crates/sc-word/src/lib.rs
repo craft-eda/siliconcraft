@@ -10,6 +10,7 @@ pub mod bits;
 pub mod codes;
 pub mod eval;
 pub mod ext;
+pub mod fold;
 #[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
 pub mod fuzz;
@@ -32,6 +33,7 @@ pub use eval::{
     eval_comb, latch_next, latch_next_lanes, refines, reg_next, reg_next_lanes,
 };
 pub use ext::{WORD, WORD_GOLDEN};
+pub use fold::{FoldGraph, FoldPlan, FoldStats, Rule};
 pub use ids::{MAX_WIDTH, NONE, OpId, StrId, ValueId, WModuleId};
 pub use ir::{RegShape, Role, WordIr};
 pub use knobs::WordKnobs;

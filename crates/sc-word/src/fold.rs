@@ -1,0 +1,1271 @@
+//! Canonicalisation and constant folding of the Word IR: the rules and the graph that applies
+//! them to one module.
+//!
+//! The rules are peephole rewrites in the sense of McKeeman (1965) and of the canonicalisation
+//! of MLIR and CIRCT's `comb` dialect: a constant folds, an identity drops an operand, a bit
+//! move is one slice or concat, a select with equal arms is its arm, and a compare has one
+//! canonical predicate. Every rule is an equality on the Word semantics (or, for
+//! [`Rule::DontcareArm`], a refinement of a free value), so a rewritten module refines the
+//! module before it.
+//!
+//! [`FoldGraph::load`] reads one module into a dense local graph with one node for each value.
+//! [`FoldGraph::run`] visits the combinational nodes in a topological order and rebuilds each
+//! through `FoldGraph::mk`, the one constructor: it folds all-constant operands with the
+//! reference evaluator (so a result with a don't-care bit is never folded), applies the first
+//! rule that matches and otherwise interns the node in a table keyed by [`ValueKey`], so folding
+//! and common subexpression elimination are one fixed point. A rule builds what it needs with
+//! the same constructor, so its operands are already in normal form and the result is too.
+//! [`FoldGraph::plan`] lists what to add, replace and kill, and [`FoldPlan::apply`] makes the
+//! edits.
+//!
+//! - Marks. A node that carries a datapath region tag, a `onehot_mux` that is the read of an
+//!   array and every state, port and instance node is frozen: rules do not see through it, it
+//!   is never rewritten or interned, and it is never killed. So no tag is changed, and no
+//!   array read is folded or lost. A rule never turns one arithmetic op into two.
+//! - Words on a cycle, and every op that reads one, are not visited and keep their ops.
+//! - Dead code. An op that lost its last reader to a rewrite is killed, with the ops that only
+//!   it read. An op that had no reader before the pass is left as it is.
+//! - Work. The constructor counts its calls; past `64 * nodes + 4096` it stops applying rules
+//!   and only interns ([`FoldStats::over_budget`]), and the rules nest at most [`MAX_DEPTH`]
+//!   deep. Both are work bounds, not quality gates, and never time.
+
+#![allow(
+    clippy::many_single_char_names,
+    clippy::doc_markdown,
+    reason = "a, b, x, y are operands, w a width, n a node, t a term; the names of authors in the page"
+)]
+
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap, HashMap};
+
+use sc_api::diag::Diagnostic;
+
+use crate::bits::Bits;
+use crate::eval::eval_comb;
+use crate::ids::{NONE, OpId, ValueId, WModuleId};
+use crate::ir::WordIr;
+use crate::numbering::{ValueKey, ValueTable, is_numbered};
+use crate::op::{OpKind, OpSpec, Pred};
+use crate::rank::ValueRank;
+
+/// The deepest nesting of rule applications: a rule builds a term and the term folds.
+pub const MAX_DEPTH: u32 = 48;
+
+macro_rules! rules {
+    ($($variant:ident => $name:literal),* $(,)?) => {
+        /// A rewrite rule. Each has its own unit test and its own count.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum Rule {
+            $(
+                #[doc = concat!("The rule `", $name, "`.")]
+                $variant,
+            )*
+        }
+
+        impl Rule {
+            /// Every rule, in declaration order.
+            pub const ALL: &'static [Rule] = &[$(Rule::$variant),*];
+
+            /// The name that metrics and tests use.
+            #[must_use]
+            pub const fn name(self) -> &'static str {
+                match self {
+                    $(Rule::$variant => $name,)*
+                }
+            }
+        }
+    };
+}
+
+rules! {
+    ConstFold => "const_fold",
+    AndZero => "and_zero",
+    AndOnes => "and_ones",
+    AndSelf => "and_self",
+    AndNotSelf => "and_not_self",
+    OrOnes => "or_ones",
+    OrZero => "or_zero",
+    OrSelf => "or_self",
+    OrNotSelf => "or_not_self",
+    OrEqUlt => "or_eq_ult",
+    XorZero => "xor_zero",
+    XorSelf => "xor_self",
+    AddZero => "add_zero",
+    SubZero => "sub_zero",
+    SubSelf => "sub_self",
+    MulOne => "mul_one",
+    MulZero => "mul_zero",
+    ShiftZero => "shift_zero",
+    DoubleNot => "double_not",
+    DoubleNeg => "double_neg",
+    SliceFull => "slice_full",
+    SliceOfSlice => "slice_of_slice",
+    SliceOfConcat => "slice_of_concat",
+    SliceOfZext => "slice_of_zext",
+    SliceOfSext => "slice_of_sext",
+    ConcatFlatten => "concat_flatten",
+    ConcatAdjacent => "concat_adjacent",
+    ZextOfZext => "zext_of_zext",
+    ReplicateOne => "replicate_one",
+    MuxConstSelect => "mux_const_select",
+    MuxSame => "mux_same",
+    MuxBool => "mux_bool",
+    MuxNotBool => "mux_not_bool",
+    MuxNotSelect => "mux_not_select",
+    MuxNested => "mux_nested",
+    DontcareArm => "dontcare_arm",
+    OnehotConst => "onehot_const",
+    PredNe => "pred_ne",
+    PredUgt => "pred_ugt",
+    PredUge => "pred_uge",
+    PredUle => "pred_ule",
+    PredSgt => "pred_sgt",
+    PredSge => "pred_sge",
+    PredSle => "pred_sle",
+    CmpSelf => "cmp_self",
+    UltZero => "ult_zero",
+    ZeroUlt => "zero_ult",
+    UltOne => "ult_one",
+    OnesUlt => "ones_ult",
+    UltOnes => "ult_ones",
+    EqZext => "eq_zext",
+    EqConcat => "eq_concat",
+    SltZero => "slt_zero",
+}
+
+/// The number of rules.
+const RULES: usize = Rule::ALL.len();
+
+/// What a rule returns.
+enum Out {
+    /// An existing node.
+    Node(u32),
+    /// A constant.
+    Const(Bits),
+    /// A term, which is folded in turn.
+    Term(Term),
+}
+
+/// An op that is not built yet: its kind, attributes, width and operand nodes.
+#[derive(Clone, Debug)]
+struct Term {
+    kind: OpKind,
+    attr: [u32; 2],
+    width: u32,
+    args: Vec<u32>,
+}
+
+impl Term {
+    fn new(kind: OpKind, attr: [u32; 2], width: u32, args: Vec<u32>) -> Term {
+        Term {
+            kind,
+            attr,
+            width,
+            args,
+        }
+    }
+
+    fn nary(kind: OpKind, width: u32, args: Vec<u32>) -> Term {
+        Term::new(kind, [0, 0], width, args)
+    }
+
+    fn not(width: u32, a: u32) -> Term {
+        Term::nary(OpKind::Not, width, vec![a])
+    }
+
+    fn slice(a: u32, low: u32, width: u32) -> Term {
+        Term::new(OpKind::Slice, [low, 0], width, vec![a])
+    }
+
+    fn icmp(pred: Pred, a: u32, b: u32) -> Term {
+        Term::new(OpKind::Icmp, [u32::from(pred.code()), 0], 1, vec![a, b])
+    }
+}
+
+/// The value 0 of `w` bits.
+fn zeros(w: u32) -> Bits {
+    Bits::zero(w)
+}
+
+/// The value with every one of `w` bits set.
+fn ones(w: u32) -> Bits {
+    let n = (w as usize).div_ceil(32);
+    let mut words = vec![u32::MAX; n];
+    if !w.is_multiple_of(32)
+        && let Some(last) = words.last_mut()
+    {
+        *last = (1u32 << (w % 32)) - 1;
+    }
+    Bits::from_raw(w, words)
+}
+
+/// Bits `lo` to `lo + w` of `b`.
+fn bits_range(b: &Bits, lo: u32, w: u32) -> Bits {
+    let n = (w as usize).div_ceil(32);
+    let mut words = vec![0u32; n];
+    for i in 0..w {
+        if b.bit(lo + i) {
+            words[(i / 32) as usize] |= 1 << (i % 32);
+        }
+    }
+    Bits::from_raw(w, words)
+}
+
+fn is_all(b: &Bits, one: bool) -> bool {
+    (0..b.width()).all(|i| b.bit(i) == one)
+}
+
+/// The op of `kind` over constant operands, evaluated with the reference evaluator, when every
+/// bit of the result is cared about.
+fn eval_const(kind: OpKind, attr: [u32; 2], width: u32, args: &[&Bits]) -> Option<Bits> {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("fold").ok()?;
+    let mut vals = Vec::with_capacity(args.len());
+    for b in args {
+        let op = ir.add_op(m, OpSpec::Const(b), None, None).ok()?;
+        vals.push(ValueId::new(ir.op_results(op).start));
+    }
+    let spec = match kind {
+        OpKind::Icmp => OpSpec::Icmp {
+            pred: Pred::from_code(attr[0])?,
+            a: *vals.first()?,
+            b: *vals.get(1)?,
+        },
+        OpKind::Slice => OpSpec::Slice {
+            a: *vals.first()?,
+            low: attr[0],
+            width,
+        },
+        OpKind::Replicate => OpSpec::Replicate {
+            a: *vals.first()?,
+            count: attr[0],
+        },
+        OpKind::Zext | OpKind::Sext => OpSpec::Ext {
+            kind,
+            a: *vals.first()?,
+            width,
+        },
+        OpKind::Mux => OpSpec::Mux {
+            sel: *vals.first()?,
+            t: *vals.get(1)?,
+            f: *vals.get(2)?,
+        },
+        OpKind::OnehotMux => OpSpec::OnehotMux {
+            sel: *vals.first()?,
+            data: vals.get(1..)?,
+        },
+        k if is_numbered(k) && k != OpKind::Const => OpSpec::Nary { kind, args: &vals },
+        _ => return None,
+    };
+    let op = ir.add_op(m, spec, None, None).ok()?;
+    let out = ValueId::new(ir.op_results(op).start);
+    let all = eval_comb(&ir, m, &[]).ok()?;
+    let (_, v) = all.into_iter().find(|(id, _)| *id == out)?;
+    v.is_known().then_some(v.bits)
+}
+
+/// What a run did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FoldStats {
+    /// How often each rule fired, by [`Rule::ALL`] position.
+    pub fired: [u32; RULES],
+    /// Combinational nodes that were visited.
+    pub visited: u32,
+    /// Combinational nodes that were not: on a word cycle or reading one.
+    pub cyclic: u32,
+    /// Whether the work bound was reached, so some rules were not tried.
+    pub over_budget: bool,
+}
+
+impl Default for FoldStats {
+    fn default() -> Self {
+        FoldStats {
+            fired: [0; RULES],
+            visited: 0,
+            cyclic: 0,
+            over_budget: false,
+        }
+    }
+}
+
+impl FoldStats {
+    /// How often `rule` fired.
+    #[must_use]
+    pub fn count(&self, rule: Rule) -> u32 {
+        self.fired[rule as usize]
+    }
+
+    /// Adds `other` to this.
+    pub fn add(&mut self, other: &FoldStats) {
+        for (a, b) in self.fired.iter_mut().zip(&other.fired) {
+            *a += *b;
+        }
+        self.visited += other.visited;
+        self.cyclic += other.cyclic;
+        self.over_budget |= other.over_budget;
+    }
+
+    /// The number of rule applications.
+    #[must_use]
+    pub fn total(&self) -> u32 {
+        self.fired.iter().sum()
+    }
+}
+
+/// A reference to a value in a plan: one that exists, or the result of the `i`-th new op.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ref {
+    /// A value of the module.
+    Old(ValueId),
+    /// The result of `FoldPlan::new_ops[i]`.
+    New(usize),
+}
+
+/// An op to add.
+#[derive(Clone, Debug)]
+pub struct NewOp {
+    kind: OpKind,
+    attr: [u32; 2],
+    width: u32,
+    args: Vec<Ref>,
+    bits: Option<Bits>,
+}
+
+/// The edits of one module: ops to add, values to replace and ops to kill.
+#[derive(Clone, Debug, Default)]
+pub struct FoldPlan {
+    /// The ops to add, in an order in which every operand is made before it is read.
+    pub new_ops: Vec<NewOp>,
+    /// `(old, new)` for every value that another replaces, in increasing order of `old`.
+    pub replace: Vec<(ValueId, Ref)>,
+    /// The ops that nothing reads any more, in increasing order.
+    pub dead: Vec<OpId>,
+}
+
+impl FoldPlan {
+    /// Whether the plan changes nothing.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.new_ops.is_empty() && self.replace.is_empty() && self.dead.is_empty()
+    }
+
+    /// Makes the edits in module `m`: adds the ops, makes the readers read the new values and
+    /// kills the dead ops.
+    ///
+    /// # Errors
+    /// The diagnostics of the edits of the Word IR, which only a fault of the rules causes.
+    pub fn apply(&self, ir: &mut WordIr, m: WModuleId) -> Result<(), Diagnostic> {
+        let mut made: Vec<ValueId> = Vec::with_capacity(self.new_ops.len());
+        let get = |made: &[ValueId], r: Ref| match r {
+            Ref::Old(v) => v,
+            Ref::New(i) => made[i],
+        };
+        for n in &self.new_ops {
+            let args: Vec<ValueId> = n.args.iter().map(|r| get(&made, *r)).collect();
+            let spec = match n.kind {
+                OpKind::Const => match &n.bits {
+                    Some(b) => OpSpec::Const(b),
+                    None => continue,
+                },
+                OpKind::Icmp => OpSpec::Icmp {
+                    pred: Pred::from_code(n.attr[0]).unwrap_or(Pred::Eq),
+                    a: args[0],
+                    b: args[1],
+                },
+                OpKind::Slice => OpSpec::Slice {
+                    a: args[0],
+                    low: n.attr[0],
+                    width: n.width,
+                },
+                OpKind::Replicate => OpSpec::Replicate {
+                    a: args[0],
+                    count: n.attr[0],
+                },
+                OpKind::Zext | OpKind::Sext => OpSpec::Ext {
+                    kind: n.kind,
+                    a: args[0],
+                    width: n.width,
+                },
+                OpKind::Mux => OpSpec::Mux {
+                    sel: args[0],
+                    t: args[1],
+                    f: args[2],
+                },
+                OpKind::OnehotMux => OpSpec::OnehotMux {
+                    sel: args[0],
+                    data: &args[1..],
+                },
+                kind => OpSpec::Nary { kind, args: &args },
+            };
+            let op = ir.add_op(m, spec, None, None)?;
+            made.push(ValueId::new(ir.op_results(op).start));
+        }
+        let map: BTreeMap<ValueId, ValueId> = self
+            .replace
+            .iter()
+            .map(|(old, new)| (*old, get(&made, *new)))
+            .collect();
+        ir.replace_uses_map(&map)?;
+        ir.kill_ops(&self.dead)
+    }
+}
+
+/// The module as a graph of values, and the table that folds and merges them.
+#[derive(Debug)]
+pub struct FoldGraph {
+    kind: Vec<OpKind>,
+    attr: Vec<[u32; 2]>,
+    width: Vec<u32>,
+    args: Vec<Vec<u32>>,
+    /// The index in `consts` of a constant node, or `NONE`.
+    konst: Vec<u32>,
+    consts: Vec<Bits>,
+    /// The node that stands for this one after the pass; itself when nothing replaces it.
+    rep: Vec<u32>,
+    /// A node the rules do not see through and that is never rewritten.
+    frozen: Vec<bool>,
+    /// The ops that read the value, counting new nodes.
+    readers: Vec<u32>,
+    /// The value and the op of each node of the module, in node order.
+    old_value: Vec<ValueId>,
+    old_op: Vec<OpId>,
+    /// Whether the op of the node may be killed when nothing reads it.
+    killable: Vec<bool>,
+    /// The readers a node had before the pass, from every op.
+    first_readers: Vec<u32>,
+    /// The nodes read by the ops that stay as they are.
+    root_args: Vec<u32>,
+    /// The combinational nodes in the order they are visited.
+    order: Vec<u32>,
+    table: ValueTable,
+    stats: FoldStats,
+    work: u64,
+    budget: u64,
+    depth: u32,
+}
+
+impl FoldGraph {
+    /// Reads module `m` of `ir`.
+    #[must_use]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one walk that fills the columns of the graph and the order of the visit"
+    )]
+    pub fn load(ir: &WordIr, m: WModuleId) -> FoldGraph {
+        let ops = ir.ops_of(m);
+        let rank = ValueRank::of_results(ir, &ops);
+        let n = rank.len();
+        let mut g = FoldGraph {
+            kind: vec![OpKind::Input; n],
+            attr: vec![[0, 0]; n],
+            width: vec![0; n],
+            args: vec![Vec::new(); n],
+            konst: vec![NONE; n],
+            consts: Vec::new(),
+            rep: (0..u32::try_from(n).unwrap_or(u32::MAX)).collect(),
+            frozen: vec![true; n],
+            readers: vec![0; n],
+            old_value: vec![ValueId::new(0); n],
+            old_op: vec![OpId::new(0); n],
+            killable: vec![false; n],
+            first_readers: vec![0; n],
+            root_args: Vec::new(),
+            order: Vec::new(),
+            table: ValueTable::new(),
+            stats: FoldStats::default(),
+            work: 0,
+            budget: 64 * n as u64 + 4096,
+            depth: 0,
+        };
+        let node = |v: ValueId| rank.rank(v.raw());
+        // The position of the op that makes each node, and which ops are combinational.
+        let mut pos_of = vec![usize::MAX; n];
+        let mut pure_op = vec![false; ops.len()];
+        for (i, op) in ops.iter().enumerate() {
+            let results = ir.op_results(*op);
+            let kind = ir.op_kind(*op);
+            let one = results.len() == 1;
+            let tagged = ir.op_dp_region(*op).is_some();
+            let array = ir.is_array_read(*op);
+            pure_op[i] = is_numbered(kind) && one;
+            for r in results {
+                let Some(k) = node(ValueId::new(r)) else {
+                    continue;
+                };
+                let k = k as usize;
+                pos_of[k] = i;
+                g.kind[k] = kind;
+                g.attr[k] = ir.op_attr(*op);
+                g.width[k] = ir.value_width(ValueId::new(r));
+                g.old_value[k] = ValueId::new(r);
+                g.old_op[k] = *op;
+                g.frozen[k] = !pure_op[i] || tagged || array;
+                g.killable[k] =
+                    one && ((pure_op[i] && !tagged && !array) || kind == OpKind::DontCare);
+                if pure_op[i] {
+                    g.args[k] = ir.op_args(*op).into_iter().filter_map(&node).collect();
+                }
+                if kind == OpKind::Const && !tagged {
+                    g.konst[k] = u32::try_from(g.consts.len()).unwrap_or(NONE);
+                    g.consts.push(ir.const_bits(*op));
+                }
+            }
+        }
+        for op in &ops {
+            for a in ir.op_args(*op) {
+                if let Some(k) = node(a) {
+                    g.first_readers[k as usize] += 1;
+                }
+            }
+        }
+        g.readers.clone_from(&g.first_readers);
+        // Visiting order: Kahn over the combinational ops, lowest op first.
+        let mut pending = vec![0u32; ops.len()];
+        let mut users: Vec<Vec<usize>> = vec![Vec::new(); ops.len()];
+        for (i, op) in ops.iter().enumerate() {
+            if !pure_op[i] {
+                continue;
+            }
+            for a in ir.op_args(*op) {
+                let Some(k) = node(a) else { continue };
+                let p = pos_of[k as usize];
+                if p != usize::MAX && pure_op[p] {
+                    pending[i] += 1;
+                    users[p].push(i);
+                }
+            }
+        }
+        let mut ready: BinaryHeap<Reverse<usize>> = (0..ops.len())
+            .filter(|i| pure_op[*i] && pending[*i] == 0)
+            .map(Reverse)
+            .collect();
+        let mut visited = vec![false; ops.len()];
+        while let Some(Reverse(i)) = ready.pop() {
+            visited[i] = true;
+            let v = ir.op_results(ops[i]).start;
+            if let Some(k) = node(ValueId::new(v)) {
+                g.order.push(k);
+            }
+            for u in &users[i] {
+                pending[*u] -= 1;
+                if pending[*u] == 0 {
+                    ready.push(Reverse(*u));
+                }
+            }
+        }
+        for (i, op) in ops.iter().enumerate() {
+            if pure_op[i] && !visited[i] {
+                g.stats.cyclic += 1;
+                if let Some(k) = node(ValueId::new(ir.op_results(*op).start)) {
+                    g.killable[k as usize] = false;
+                }
+            }
+        }
+        // The ops that stay: every op that cannot be killed, and the ones nothing read.
+        for (i, op) in ops.iter().enumerate() {
+            let stays = if pure_op[i] || ir.op_results(*op).len() == 1 {
+                node(ValueId::new(ir.op_results(*op).start)).is_none_or(|k| {
+                    let k = k as usize;
+                    !g.killable[k] || g.first_readers[k] == 0
+                })
+            } else {
+                true
+            };
+            if stays {
+                for a in ir.op_args(*op) {
+                    if let Some(k) = node(a) {
+                        g.root_args.push(k);
+                    }
+                }
+            }
+        }
+        g
+    }
+
+    /// The number of nodes of the module before the run.
+    #[must_use]
+    pub fn old_nodes(&self) -> usize {
+        self.old_value.len()
+    }
+
+    // ----- reading the graph -----
+
+    /// The kind that a rule sees: a frozen node is a leaf.
+    fn vk(&self, n: u32) -> OpKind {
+        if self.frozen[n as usize] {
+            OpKind::Input
+        } else {
+            self.kind[n as usize]
+        }
+    }
+
+    fn cb(&self, n: u32) -> Option<&Bits> {
+        let k = self.konst[n as usize];
+        (!self.frozen[n as usize] && k != NONE).then(|| &self.consts[k as usize])
+    }
+
+    fn is_zero(&self, n: u32) -> bool {
+        self.cb(n).is_some_and(|b| is_all(b, false))
+    }
+
+    fn is_ones(&self, n: u32) -> bool {
+        self.cb(n).is_some_and(|b| is_all(b, true))
+    }
+
+    fn is_value(&self, n: u32, v: u64) -> bool {
+        self.cb(n).is_some_and(|b| {
+            b.width() <= 64 && (0..b.width()).all(|i| b.bit(i) == (v >> i & 1 == 1))
+                || b.width() > 64 && v == 0 && is_all(b, false)
+        })
+    }
+
+    fn w(&self, n: u32) -> u32 {
+        self.width[n as usize]
+    }
+
+    /// The operands of `n` when it is an unfrozen op of `kind`.
+    fn as_op(&self, n: u32, kind: OpKind) -> Option<&[u32]> {
+        (self.vk(n) == kind).then(|| self.args[n as usize].as_slice())
+    }
+
+    /// `x` when `n` is `not x`.
+    fn not_of(&self, n: u32) -> Option<u32> {
+        self.as_op(n, OpKind::Not).map(|a| a[0])
+    }
+
+    // ----- building -----
+
+    fn push(&mut self, kind: OpKind, attr: [u32; 2], width: u32, args: Vec<u32>) -> u32 {
+        let id = u32::try_from(self.kind.len()).unwrap_or(u32::MAX);
+        for a in &args {
+            self.readers[*a as usize] += 1;
+        }
+        self.kind.push(kind);
+        self.attr.push(attr);
+        self.width.push(width);
+        self.args.push(args);
+        self.konst.push(NONE);
+        self.rep.push(id);
+        self.frozen.push(false);
+        self.readers.push(0);
+        self.killable.push(true);
+        id
+    }
+
+    /// The node of the constant `bits`.
+    fn konst(&mut self, bits: Bits) -> u32 {
+        let key = ValueKey::of_const(&bits);
+        if let Some(v) = self.table.get(&key) {
+            return v.raw();
+        }
+        let id = self.push(OpKind::Const, [0, 0], bits.width(), Vec::new());
+        self.konst[id as usize] = u32::try_from(self.consts.len()).unwrap_or(NONE);
+        self.consts.push(bits);
+        self.table.replace(key, ValueId::new(id));
+        id
+    }
+
+    fn key_of(t: &Term) -> ValueKey {
+        ValueKey::of_parts(t.kind, t.attr, t.width, NONE, t.args.clone(), Vec::new())
+    }
+
+    /// The node of `t` as it is: the node that has its key, or a new one (`id` when given).
+    fn intern(&mut self, t: Term, id: Option<u32>) -> u32 {
+        let key = Self::key_of(&t);
+        if let Some(v) = self.table.get(&key) {
+            return v.raw();
+        }
+        let node = match id {
+            Some(i) => {
+                self.args[i as usize] = t.args;
+                i
+            }
+            None => self.push(t.kind, t.attr, t.width, t.args),
+        };
+        self.table.replace(key, ValueId::new(node));
+        node
+    }
+
+    /// The node for the op `t`: folded, rewritten by the first rule that matches, or interned.
+    /// `id` is the node of an existing op that `t` is the form of, which a term that no rule
+    /// changes keeps.
+    fn mk(&mut self, t: Term, id: Option<u32>) -> u32 {
+        self.work += 1;
+        if self.work > self.budget {
+            self.stats.over_budget = true;
+        }
+        if !self.stats.over_budget && self.depth < MAX_DEPTH {
+            self.depth += 1;
+            let hit = self.fold(&t);
+            let done = hit.map(|(rule, out)| {
+                self.stats.fired[rule as usize] += 1;
+                match out {
+                    Out::Node(n) => n,
+                    Out::Const(b) => self.konst(b),
+                    Out::Term(t2) => self.mk(t2, None),
+                }
+            });
+            self.depth -= 1;
+            if let Some(n) = done {
+                return n;
+            }
+        }
+        self.intern(t, id)
+    }
+
+    /// Visits every combinational node and rebuilds it.
+    pub fn run(&mut self) {
+        let order = std::mem::take(&mut self.order);
+        for k in &order {
+            self.visit(*k);
+        }
+        self.order = order;
+    }
+
+    fn visit(&mut self, n: u32) {
+        let i = n as usize;
+        self.stats.visited += 1;
+        let args: Vec<u32> = self.args[i].iter().map(|a| self.rep[*a as usize]).collect();
+        if self.frozen[i] {
+            self.args[i] = args;
+            return;
+        }
+        let r = if self.kind[i] == OpKind::Const {
+            let key = ValueKey::of_const(&self.consts[self.konst[i] as usize]);
+            self.table.intern(key, ValueId::new(n)).raw()
+        } else {
+            let t = Term::new(self.kind[i], self.attr[i], self.width[i], args);
+            self.mk(t, Some(n))
+        };
+        self.rep[i] = r;
+    }
+
+    /// What the run did.
+    #[must_use]
+    pub fn stats(&self) -> &FoldStats {
+        &self.stats
+    }
+
+    // ----- the plan -----
+
+    /// The edits that make the module the graph.
+    #[must_use]
+    pub fn plan(&self) -> FoldPlan {
+        let total = self.kind.len();
+        let old = self.old_value.len();
+        let mut live = vec![false; total];
+        let mut stack: Vec<u32> = self
+            .root_args
+            .iter()
+            .map(|a| self.rep[*a as usize])
+            .collect();
+        while let Some(n) = stack.pop() {
+            if std::mem::replace(&mut live[n as usize], true) {
+                continue;
+            }
+            for a in &self.args[n as usize] {
+                stack.push(self.rep[*a as usize]);
+            }
+        }
+        let mut plan = FoldPlan::default();
+        let mut slot: HashMap<u32, usize> = HashMap::new();
+        for (n, alive) in live.iter().enumerate().take(total).skip(old) {
+            if !alive {
+                continue;
+            }
+            let args = self.args[n]
+                .iter()
+                .map(|a| self.reference(self.rep[*a as usize], &slot))
+                .collect();
+            slot.insert(u32::try_from(n).unwrap_or(NONE), plan.new_ops.len());
+            plan.new_ops.push(NewOp {
+                kind: self.kind[n],
+                attr: self.attr[n],
+                width: self.width[n],
+                args,
+                bits: (self.konst[n] != NONE).then(|| self.consts[self.konst[n] as usize].clone()),
+            });
+        }
+        for (n, alive) in live.iter().enumerate().take(old) {
+            let r = self.rep[n];
+            // A value that only dead ops read goes to a new op that nothing needs: no entry.
+            if r as usize != n && ((r as usize) < old || live[r as usize]) {
+                plan.replace
+                    .push((self.old_value[n], self.reference(r, &slot)));
+            }
+            if self.killable[n] && !alive && (self.first_readers[n] > 0 || r as usize != n) {
+                plan.dead.push(self.old_op[n]);
+            }
+        }
+        plan.dead.sort_unstable();
+        plan.dead.dedup();
+        plan
+    }
+
+    fn reference(&self, n: u32, slot: &HashMap<u32, usize>) -> Ref {
+        if (n as usize) < self.old_value.len() {
+            Ref::Old(self.old_value[n as usize])
+        } else {
+            Ref::New(slot.get(&n).copied().unwrap_or(0))
+        }
+    }
+
+    // ----- the rules -----
+
+    /// The first rule that matches `t`.
+    fn fold(&mut self, t: &Term) -> Option<(Rule, Out)> {
+        if t.kind != OpKind::Const
+            && !t.args.is_empty()
+            && let Some(b) = self.const_fold(t)
+        {
+            return Some((Rule::ConstFold, Out::Const(b)));
+        }
+        match t.kind {
+            OpKind::And => self.fold_and(t),
+            OpKind::Or => self.fold_or(t),
+            OpKind::Xor => self.fold_xor(t),
+            OpKind::Add => self.fold_add(t),
+            OpKind::Sub => self.fold_sub(t),
+            OpKind::Mul => self.fold_mul(t),
+            OpKind::Shl | OpKind::ShrU | OpKind::ShrS => self.fold_shift(t),
+            OpKind::Not => self
+                .as_op(t.args[0], OpKind::Not)
+                .map(|a| (Rule::DoubleNot, Out::Node(a[0]))),
+            OpKind::Neg => self
+                .as_op(t.args[0], OpKind::Neg)
+                .map(|a| (Rule::DoubleNeg, Out::Node(a[0]))),
+            OpKind::Slice => self.fold_slice(t),
+            OpKind::Concat => self.fold_concat(t),
+            OpKind::Zext => self.as_op(t.args[0], OpKind::Zext).map(|a| {
+                (
+                    Rule::ZextOfZext,
+                    Out::Term(Term::new(OpKind::Zext, [0, 0], t.width, vec![a[0]])),
+                )
+            }),
+            OpKind::Replicate if t.attr[0] == 1 => Some((Rule::ReplicateOne, Out::Node(t.args[0]))),
+            OpKind::Mux => self.fold_mux(t),
+            OpKind::OnehotMux => self.fold_onehot(t),
+            OpKind::Icmp => self.fold_icmp(t),
+            _ => None,
+        }
+    }
+
+    fn const_fold(&self, t: &Term) -> Option<Bits> {
+        let bits: Vec<&Bits> = t
+            .args
+            .iter()
+            .map(|a| self.cb(*a))
+            .collect::<Option<Vec<_>>>()?;
+        eval_const(t.kind, t.attr, t.width, &bits)
+    }
+
+    /// The result of an operator over `rest` after operands were dropped: the identity when
+    /// none are left, the operand when one is, else the operator over them.
+    fn left(kind: OpKind, width: u32, rest: Vec<u32>, empty: Bits) -> Out {
+        match rest.len() {
+            0 => Out::Const(empty),
+            1 => Out::Node(rest[0]),
+            _ => Out::Term(Term::nary(kind, width, rest)),
+        }
+    }
+
+    /// The operands of `t` that are not the constant for which `drop` holds, when some are.
+    fn without(&self, t: &Term, drop: &dyn Fn(&FoldGraph, u32) -> bool) -> Option<Vec<u32>> {
+        let rest: Vec<u32> = t.args.iter().copied().filter(|a| !drop(self, *a)).collect();
+        (rest.len() < t.args.len()).then_some(rest)
+    }
+
+    /// The operands of `t` with repeats removed, when there are some.
+    fn deduped(t: &Term) -> Option<Vec<u32>> {
+        let mut rest: Vec<u32> = Vec::with_capacity(t.args.len());
+        for a in &t.args {
+            if !rest.contains(a) {
+                rest.push(*a);
+            }
+        }
+        (rest.len() < t.args.len()).then_some(rest)
+    }
+
+    /// Whether two operands of `t` are a value and its `not`.
+    fn has_complement(&self, t: &Term) -> bool {
+        t.args
+            .iter()
+            .any(|a| self.not_of(*a).is_some_and(|x| t.args.contains(&x)))
+    }
+
+    fn fold_and(&mut self, t: &Term) -> Option<(Rule, Out)> {
+        let w = t.width;
+        if t.args.iter().any(|a| self.is_zero(*a)) {
+            return Some((Rule::AndZero, Out::Const(zeros(w))));
+        }
+        if let Some(rest) = self.without(t, &|g, a| g.is_ones(a)) {
+            return Some((Rule::AndOnes, Self::left(OpKind::And, w, rest, ones(w))));
+        }
+        if let Some(rest) = Self::deduped(t) {
+            return Some((Rule::AndSelf, Self::left(OpKind::And, w, rest, ones(w))));
+        }
+        if self.has_complement(t) {
+            return Some((Rule::AndNotSelf, Out::Const(zeros(w))));
+        }
+        None
+    }
+
+    fn fold_or(&mut self, t: &Term) -> Option<(Rule, Out)> {
+        let w = t.width;
+        if t.args.iter().any(|a| self.is_ones(*a)) {
+            return Some((Rule::OrOnes, Out::Const(ones(w))));
+        }
+        if let Some(rest) = self.without(t, &|g, a| g.is_zero(a)) {
+            return Some((Rule::OrZero, Self::left(OpKind::Or, w, rest, zeros(w))));
+        }
+        if let Some(rest) = Self::deduped(t) {
+            return Some((Rule::OrSelf, Self::left(OpKind::Or, w, rest, zeros(w))));
+        }
+        if self.has_complement(t) {
+            return Some((Rule::OrNotSelf, Out::Const(ones(w))));
+        }
+        self.or_eq_ult(t)
+    }
+
+    /// `or(eq(a, b), ult(a, b))` is `not ult(b, a)` and `or(eq(a, b), ult(b, a))` is
+    /// `not ult(a, b)`.
+    fn or_eq_ult(&mut self, t: &Term) -> Option<(Rule, Out)> {
+        if t.width != 1 {
+            return None;
+        }
+        let pred = |g: &FoldGraph, n: u32, p: Pred| -> Option<(u32, u32)> {
+            let a = g.as_op(n, OpKind::Icmp)?;
+            (Pred::from_code(g.attr[n as usize][0]) == Some(p)).then(|| (a[0], a[1]))
+        };
+        for (i, e) in t.args.iter().enumerate() {
+            let Some((a, b)) = pred(self, *e, Pred::Eq) else {
+                continue;
+            };
+            for (j, l) in t.args.iter().enumerate() {
+                if i == j {
+                    continue;
+                }
+                let Some((p, q)) = pred(self, *l, Pred::Ult) else {
+                    continue;
+                };
+                let (x, y) = if (p, q) == (a, b) || (p, q) == (b, a) {
+                    // ult(p, q) with {p, q} = {a, b}: eq or ult(p, q) is not ult(q, p).
+                    (q, p)
+                } else {
+                    continue;
+                };
+                let lt = self.mk(Term::icmp(Pred::Ult, x, y), None);
+                let n = self.mk(Term::not(1, lt), None);
+                let mut rest: Vec<u32> = t
+                    .args
+                    .iter()
+                    .enumerate()
+                    .filter(|(k, _)| *k != i && *k != j)
+                    .map(|(_, a)| *a)
+                    .collect();
+                rest.push(n);
+                return Some((Rule::OrEqUlt, Self::left(OpKind::Or, 1, rest, zeros(1))));
+            }
+        }
+        None
+    }
+
+    fn fold_xor(&mut self, t: &Term) -> Option<(Rule, Out)> {
+        let w = t.width;
+        if let Some(rest) = self.without(t, &|g, a| g.is_zero(a)) {
+            return Some((Rule::XorZero, Self::left(OpKind::Xor, w, rest, zeros(w))));
+        }
+        for (i, a) in t.args.iter().enumerate() {
+            if let Some(j) = t.args[i + 1..].iter().position(|b| b == a) {
+                let j = i + 1 + j;
+                let rest: Vec<u32> = t
+                    .args
+                    .iter()
+                    .enumerate()
+                    .filter(|(k, _)| *k != i && *k != j)
+                    .map(|(_, a)| *a)
+                    .collect();
+                return Some((Rule::XorSelf, Self::left(OpKind::Xor, w, rest, zeros(w))));
+            }
+        }
+        None
+    }
+
+    fn fold_add(&mut self, t: &Term) -> Option<(Rule, Out)> {
+        let w = t.width;
+        let rest = self.without(t, &|g, a| g.is_zero(a))?;
+        Some((Rule::AddZero, Self::left(OpKind::Add, w, rest, zeros(w))))
+    }
+
+    fn fold_sub(&mut self, t: &Term) -> Option<(Rule, Out)> {
+        let (a, b) = (t.args[0], t.args[1]);
+        if self.is_zero(b) {
+            return Some((Rule::SubZero, Out::Node(a)));
+        }
+        (a == b).then(|| (Rule::SubSelf, Out::Const(zeros(t.width))))
+    }
+
+    fn fold_mul(&mut self, t: &Term) -> Option<(Rule, Out)> {
+        let (a, b) = (t.args[0], t.args[1]);
+        if self.is_zero(a) || self.is_zero(b) {
+            return Some((Rule::MulZero, Out::Const(zeros(t.width))));
+        }
+        if self.is_value(b, 1) {
+            return Some((Rule::MulOne, Out::Node(a)));
+        }
+        self.is_value(a, 1).then_some((Rule::MulOne, Out::Node(b)))
+    }
+
+    fn fold_shift(&mut self, t: &Term) -> Option<(Rule, Out)> {
+        self.is_zero(t.args[1])
+            .then(|| (Rule::ShiftZero, Out::Node(t.args[0])))
+    }
+
+    fn fold_slice(&mut self, t: &Term) -> Option<(Rule, Out)> {
+        let (x, low, w) = (t.args[0], t.attr[0], t.width);
+        if low == 0 && w == self.w(x) {
+            return Some((Rule::SliceFull, Out::Node(x)));
+        }
+        match self.vk(x) {
+            OpKind::Slice => {
+                let (y, l2) = (self.args[x as usize][0], self.attr[x as usize][0]);
+                Some((Rule::SliceOfSlice, Out::Term(Term::slice(y, l2 + low, w))))
+            }
+            OpKind::Concat => {
+                let parts = self.args[x as usize].clone();
+                let mut pieces: Vec<u32> = Vec::new();
+                let mut off = 0u32;
+                for p in parts.iter().rev() {
+                    let wp = self.w(*p);
+                    let lo = low.max(off);
+                    let hi = (low + w).min(off + wp);
+                    if lo < hi {
+                        let piece = self.mk(Term::slice(*p, lo - off, hi - lo), None);
+                        pieces.push(piece);
+                    }
+                    off += wp;
+                }
+                pieces.reverse();
+                let out = if pieces.len() == 1 {
+                    Out::Node(pieces[0])
+                } else {
+                    Out::Term(Term::nary(OpKind::Concat, w, pieces))
+                };
+                Some((Rule::SliceOfConcat, out))
+            }
+            OpKind::Zext => {
+                let y = self.args[x as usize][0];
+                let wy = self.w(y);
+                if low + w <= wy {
+                    Some((Rule::SliceOfZext, Out::Term(Term::slice(y, low, w))))
+                } else if low >= wy {
+                    Some((Rule::SliceOfZext, Out::Const(zeros(w))))
+                } else {
+                    None
+                }
+            }
+            OpKind::Sext => {
+                let y = self.args[x as usize][0];
+                let wy = self.w(y);
+                if low + w <= wy {
+                    Some((Rule::SliceOfSext, Out::Term(Term::slice(y, low, w))))
+                } else if low >= wy {
+                    let sign = self.mk(Term::slice(y, wy - 1, 1), None);
+                    Some((
+                        Rule::SliceOfSext,
+                        Out::Term(Term::new(OpKind::Replicate, [w, 0], w, vec![sign])),
+                    ))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn fold_concat(&mut self, t: &Term) -> Option<(Rule, Out)> {
+        if t.args.iter().any(|a| self.vk(*a) == OpKind::Concat) {
+            let mut flat: Vec<u32> = Vec::new();
+            for a in &t.args {
+                match self.as_op(*a, OpKind::Concat) {
+                    Some(parts) => flat.extend_from_slice(parts),
+                    None => flat.push(*a),
+                }
+            }
+            return Some((
+                Rule::ConcatFlatten,
+                Out::Term(Term::nary(OpKind::Concat, t.width, flat)),
+            ));
+        }
+        // Two neighbours that are adjacent slices of one value: the upper one starts where the
+        // lower one ends.
+        for i in 0..t.args.len() - 1 {
+            let (hi, lo) = (t.args[i], t.args[i + 1]);
+            let (Some(a), Some(b)) = (self.as_op(hi, OpKind::Slice), self.as_op(lo, OpKind::Slice))
+            else {
+                continue;
+            };
+            if a[0] != b[0] || self.attr[hi as usize][0] != self.attr[lo as usize][0] + self.w(lo) {
+                continue;
+            }
+            let joined = self.mk(
+                Term::slice(a[0], self.attr[lo as usize][0], self.w(hi) + self.w(lo)),
+                None,
+            );
+            let mut rest = t.args[..i].to_vec();
+            rest.push(joined);
+            rest.extend_from_slice(&t.args[i + 2..]);
+            return Some((
+                Rule::ConcatAdjacent,
+                Self::left(OpKind::Concat, t.width, rest, zeros(t.width)),
+            ));
+        }
+        None
+    }
+
+    fn fold_mux(&mut self, t: &Term) -> Option<(Rule, Out)> {
+        let (s, a, b) = (t.args[0], t.args[1], t.args[2]);
+        if let Some(c) = self.cb(s) {
+            let one = c.bit(0);
+            return Some((Rule::MuxConstSelect, Out::Node(if one { a } else { b })));
+        }
+        if a == b {
+            return Some((Rule::MuxSame, Out::Node(a)));
+        }
+        if t.width == 1 && self.is_ones(a) && self.is_zero(b) {
+            return Some((Rule::MuxBool, Out::Node(s)));
+        }
+        if t.width == 1 && self.is_zero(a) && self.is_ones(b) {
+            return Some((Rule::MuxNotBool, Out::Term(Term::not(1, s))));
+        }
+        if let Some(x) = self.not_of(s) {
+            return Some((
+                Rule::MuxNotSelect,
+                Out::Term(Term::nary(OpKind::Mux, t.width, vec![x, b, a])),
+            ));
+        }
+        if let Some(m) = self.as_op(a, OpKind::Mux)
+            && m[0] == s
+        {
+            let inner = m[1];
+            return Some((
+                Rule::MuxNested,
+                Out::Term(Term::nary(OpKind::Mux, t.width, vec![s, inner, b])),
+            ));
+        }
+        if let Some(m) = self.as_op(b, OpKind::Mux)
+            && m[0] == s
+        {
+            let inner = m[2];
+            return Some((
+                Rule::MuxNested,
+                Out::Term(Term::nary(OpKind::Mux, t.width, vec![s, a, inner])),
+            ));
+        }
+        // A free value that only this select reads takes the value of the other arm.
+        let free = |g: &FoldGraph, n: u32| {
+            g.kind[n as usize] == OpKind::DontCare && g.readers[n as usize] == 1
+        };
+        if free(self, a) {
+            return Some((Rule::DontcareArm, Out::Node(b)));
+        }
+        free(self, b).then_some((Rule::DontcareArm, Out::Node(a)))
+    }
+
+    fn fold_onehot(&mut self, t: &Term) -> Option<(Rule, Out)> {
+        let c = self.cb(t.args[0])?;
+        let set: Vec<u32> = (0..c.width()).filter(|i| c.bit(*i)).collect();
+        if let [i] = set[..] {
+            return Some((Rule::OnehotConst, Out::Node(t.args[1 + i as usize])));
+        }
+        None
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one arm for each predicate and each compare rule"
+    )]
+    fn fold_icmp(&mut self, t: &Term) -> Option<(Rule, Out)> {
+        let (a, b) = (t.args[0], t.args[1]);
+        let w = self.w(a);
+        let pred = Pred::from_code(t.attr[0])?;
+        let flip = |g: &mut FoldGraph, rule, p, x, y, neg: bool| {
+            let c = g.mk(Term::icmp(p, x, y), None);
+            let out = if neg {
+                Out::Term(Term::not(1, c))
+            } else {
+                Out::Node(c)
+            };
+            Some((rule, out))
+        };
+        match pred {
+            Pred::Ne => return flip(self, Rule::PredNe, Pred::Eq, a, b, true),
+            Pred::Ugt => return flip(self, Rule::PredUgt, Pred::Ult, b, a, false),
+            Pred::Uge => return flip(self, Rule::PredUge, Pred::Ult, a, b, true),
+            Pred::Ule => return flip(self, Rule::PredUle, Pred::Ult, b, a, true),
+            Pred::Sgt => return flip(self, Rule::PredSgt, Pred::Slt, b, a, false),
+            Pred::Sge => return flip(self, Rule::PredSge, Pred::Slt, a, b, true),
+            Pred::Sle => return flip(self, Rule::PredSle, Pred::Slt, b, a, true),
+            Pred::Eq | Pred::Ult | Pred::Slt => {}
+        }
+        if a == b {
+            let v = u64::from(pred == Pred::Eq);
+            return Some((
+                Rule::CmpSelf,
+                Out::Const(Bits::from_u64(1, v).unwrap_or_else(|_| zeros(1))),
+            ));
+        }
+        match pred {
+            Pred::Ult => {
+                if self.is_zero(b) {
+                    return Some((Rule::UltZero, Out::Const(zeros(1))));
+                }
+                if self.is_ones(a) {
+                    return Some((Rule::OnesUlt, Out::Const(zeros(1))));
+                }
+                if self.is_zero(a) {
+                    let z = self.konst(zeros(w));
+                    let e = self.mk(Term::icmp(Pred::Eq, b, z), None);
+                    return Some((Rule::ZeroUlt, Out::Term(Term::not(1, e))));
+                }
+                if self.is_value(b, 1) {
+                    let z = self.konst(zeros(w));
+                    return Some((Rule::UltOne, Out::Term(Term::icmp(Pred::Eq, a, z))));
+                }
+                if self.is_ones(b) {
+                    let e = self.mk(Term::icmp(Pred::Eq, a, b), None);
+                    return Some((Rule::UltOnes, Out::Term(Term::not(1, e))));
+                }
+                None
+            }
+            Pred::Slt => (self.is_zero(b) && w > 0)
+                .then(|| (Rule::SltZero, Out::Term(Term::slice(a, w - 1, 1)))),
+            Pred::Eq => {
+                let (x, c) = if self.cb(b).is_some() { (a, b) } else { (b, a) };
+                let cv = self.cb(c)?.clone();
+                if let Some(y) = self.as_op(x, OpKind::Zext).map(|p| p[0]) {
+                    let wy = self.w(y);
+                    if (wy..cv.width()).any(|i| cv.bit(i)) {
+                        return Some((Rule::EqZext, Out::Const(zeros(1))));
+                    }
+                    let low = self.konst(bits_range(&cv, 0, wy));
+                    return Some((Rule::EqZext, Out::Term(Term::icmp(Pred::Eq, y, low))));
+                }
+                if let Some(parts) = self.as_op(x, OpKind::Concat).map(<[u32]>::to_vec) {
+                    let mut eqs = Vec::with_capacity(parts.len());
+                    let mut off = 0u32;
+                    for p in parts.iter().rev() {
+                        let wp = self.w(*p);
+                        let piece = self.konst(bits_range(&cv, off, wp));
+                        eqs.push(self.mk(Term::icmp(Pred::Eq, *p, piece), None));
+                        off += wp;
+                    }
+                    eqs.reverse();
+                    return Some((Rule::EqConcat, Out::Term(Term::nary(OpKind::And, 1, eqs))));
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+}

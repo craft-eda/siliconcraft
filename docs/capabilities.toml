@@ -409,8 +409,9 @@ guide = "synthesis/logic-optimisation#word-level-optimisation"
 name = "Word-level optimisation (constant folding, sharing, mux trees)"
 need = "Word-level restructuring"
 reference = "Yosys opt passes"
-status = "planned"
+status = "in-progress"
 issues = [67]
+note = "`synth.elaborate` folds the constants of each Word IR module, drops identities, joins bit moves, simplifies selects and gives every compare one canonical predicate, before it freezes the golden, and keeps every arithmetic mark; a switch turns the pass off. No range or sharing rules yet."
 
 [[capability]]
 guide = "synthesis/datapath#finding-arithmetic"

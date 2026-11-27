@@ -282,6 +282,19 @@ sc_api::knobs! {
 }
 
 sc_api::knobs! {
+    /// The switches of the Word IR passes of `synth.elaborate`.
+    pub struct WordPassKnobs in "synth.word" {
+        /// Run the pass `value_numbering`: equal values of a module become one value. Off, the
+        /// pass is not in the default pipeline, and a pipeline that names it is `APP0120`.
+        value_numbering: bool = true, any, proposed, experimental, semantic;
+        /// Run the pass `canonicalise`: constant folding, identities, bit moves, selects and
+        /// canonical compares of the Word IR. Off, the pass is not in the default pipeline,
+        /// and a pipeline that names it is `APP0120`.
+        canonicalise: bool = true, any, proposed, experimental, semantic;
+    }
+}
+
+sc_api::knobs! {
     /// Knobs of the clock gate insertion.
     pub struct ClockGateKnobs in "synth.clock_gate" {
         /// Insert clock gates in front of registers that share a clock and an enable. On, the
@@ -321,6 +334,7 @@ mod tests {
         v.extend(MapKnobs::defs());
         v.extend(LogicOptKnobs::defs());
         v.extend(ClockGateKnobs::defs());
+        v.extend(WordPassKnobs::defs());
         v
     }
 

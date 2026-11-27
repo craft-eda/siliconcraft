@@ -40,6 +40,7 @@ pub mod matchlib;
 pub mod narrow;
 mod passes;
 pub use passes::runner_codes;
+pub mod canonicalise;
 pub mod prefix;
 pub mod progress;
 pub mod regcorr;
@@ -54,6 +55,7 @@ pub mod tops;
 pub mod value_numbering;
 pub mod word;
 
+pub use canonicalise::{CanonCounts, Canonicalise, canonicalise};
 pub use check::{
     Checked, GoldMode, GoldenBit, TreeCounts, check_golden, check_golden_held, check_golden_hooked,
     check_golden_inlined, check_golden_shared, check_golden_units, check_golden_with, golden_bit,
@@ -71,7 +73,7 @@ pub use equiv_record::{EQUIV_RECORD, EquivRecord, RecordKind, RecordRow};
 pub use hold::{Facts, HoldConstants, HoldInputs, ProofSet};
 pub use knobs::{
     ClockGateKnobs, DatapathKnobs, EquivPortKnobs, HierKnobs, LogicOptKnobs, MapKnobs,
-    ProviderKnobs, SynthKnobs, WireTrialKnobs,
+    ProviderKnobs, SynthKnobs, WireTrialKnobs, WordPassKnobs,
 };
 pub use logic_opt::{
     AbcExchange, JobStatus, LogicOptOpts, OptReport, PlanStats, RefusalStats, ResultCache,

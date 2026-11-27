@@ -3301,3 +3301,21 @@ pages = "1-11"
 year = 1988
 doi = "10.1145/73560.73561"
 note = "Not read; cited for the option that is not used."
+
+[mckeeman65]
+authors = ["William M. McKeeman"]
+title = "Peephole optimization"
+venue = "Communications of the ACM, vol. 8, no. 7"
+pages = "443-444"
+year = 1965
+doi = "10.1145/364995.365000"
+note = "Not read; cited for the technique."
+
+[lopes15]
+authors = ["Nuno P. Lopes", "David Menendez", "Santosh Nagarakatte", "John Regehr"]
+title = "Provably correct peephole optimizations with Alive"
+venue = "ACM SIGPLAN Conference on Programming Language Design and Implementation (PLDI)"
+pages = "22-32"
+year = 2015
+doi = "10.1145/2737924.2737965"
+note = "Not read; cited for proving each rule at each width."

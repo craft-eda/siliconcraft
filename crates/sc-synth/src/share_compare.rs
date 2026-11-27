@@ -26,13 +26,9 @@
 //!    the condition of the arm holds, the field is in the set and the clone equals the original;
 //!    where it does not hold, the select takes another arm (the evaluator reads a select that is
 //!    not one-hot as unknown), so the arm is not seen.
-//! 3. Identities. `or(eq(a, b), ugt(a, b))` is `uge(a, b)`, and `or(eq, ult)` is `ule`
-//!    (also with the operands swapped, which turns `ugt` into `ult`).
-//! 4. Sharing. An unsigned compare is `ult(x, y)` or its complement: `ugt(a, b) = ult(b, a)`,
-//!    `uge(a, b) = not ult(a, b)`, `ule(a, b) = not ult(b, a)`. The compares of one module with
-//!    the same `(x, y)` (operands up to `slice` ops) are one `ult` and one `not`; the lowering
-//!    makes one carry chain for `uge` and `ult` of the same operands, so that is one arithmetic
-//!    region instead of two.
+//!
+//! The identity `or(eq, ugt) = uge` and the sharing of the compares of one operand pair are
+//! rules of `canonicalise` (`or_eq_ult` and the canonical predicates).
 //!
 //! The arithmetic marks. The regions of a comparator are made by the lowering (one region of
 //! kind `CarryOut` for each `icmp` it lowers), from the op that survives; a duplicate that this
@@ -89,10 +85,6 @@ pub struct ShareCounts {
     pub folds: u32,
     /// Arms left as they are because they exceeded a budget.
     pub over_budget: u32,
-    /// `or` of a compare and its equality that became one compare.
-    pub or_pairs: u32,
-    /// Compares that became another compare or its complement.
-    pub shared: u32,
     /// Ops removed because nothing read them.
     pub removed: u32,
 }
@@ -744,128 +736,6 @@ impl Work<'_> {
         Some((merged, oa[0], oa[1]))
     }
 
-    fn or_pairs(&mut self, ops: &[OpId]) -> Result<(), Diagnostic> {
-        let mut map: BTreeMap<ValueId, ValueId> = BTreeMap::new();
-        for op in ops {
-            if self.ir.op_kind(*op) != OpKind::Or
-                || self.ir.op_args(*op).len() != 2
-                || self.ir.op_dp_region(*op).is_some()
-            {
-                continue;
-            }
-            let args = self.ir.op_args(*op);
-            let Some((merged, x, y)) = self.pair_merge(args[0], args[1]) else {
-                continue;
-            };
-            let mut made = Vec::new();
-            let v = self.build(
-                OpKind::Icmp,
-                [u32::from(merged.code()), 0],
-                &[x, y],
-                1,
-                &mut made,
-            )?;
-            for m in &made {
-                self.candidates.push(result(self.ir, *m));
-            }
-            map.insert(result(self.ir, *op), v);
-        }
-        self.counts.or_pairs += u32::try_from(map.len()).unwrap_or(u32::MAX);
-        self.replace(&map)
-    }
-
-    fn replace(&mut self, map: &BTreeMap<ValueId, ValueId>) -> Result<(), Diagnostic> {
-        if map.is_empty() {
-            return Ok(());
-        }
-        self.ir.replace_uses_map(map)?;
-        for (old, new) in map {
-            let c = self.uses.remove(&old.raw()).unwrap_or(0);
-            *self.uses.entry(new.raw()).or_insert(0) += c;
-            self.candidates.push(*old);
-        }
-        Ok(())
-    }
-
-    /// One `ult` of equal operands, and the complement.
-    fn share(&mut self) -> Result<(), Diagnostic> {
-        type G = ((u32, u32, u32), (u32, u32, u32));
-        struct M {
-            op: OpId,
-            x: ValueId,
-            y: ValueId,
-            neg: bool,
-        }
-        let mut groups: BTreeMap<G, Vec<M>> = BTreeMap::new();
-        for op in self.ir.ops_of(self.m) {
-            if self.ir.op_kind(op) != OpKind::Icmp || self.use_count(result(self.ir, op)) == 0 {
-                continue;
-            }
-            let Some(p) = self.ir.icmp_pred(op) else {
-                continue;
-            };
-            // A tagged compare keeps its region: it is neither replaced nor a stand-in.
-            if self.ir.op_dp_region(op).is_some() {
-                continue;
-            }
-            let a = self.ir.op_args(op);
-            let (x, y, neg) = match p {
-                Pred::Ult => (a[0], a[1], false),
-                Pred::Ugt => (a[1], a[0], false),
-                Pred::Uge => (a[0], a[1], true),
-                Pred::Ule => (a[1], a[0], true),
-                _ => continue,
-            };
-            groups
-                .entry((pairs_key(self.ir, x), pairs_key(self.ir, y)))
-                .or_default()
-                .push(M { op, x, y, neg });
-        }
-        let mut map: BTreeMap<ValueId, ValueId> = BTreeMap::new();
-        for (_, members) in groups {
-            if members.len() < 2 {
-                continue;
-            }
-            let mut made = Vec::new();
-            let rep = if let Some(m) = members.iter().find(|m| !m.neg) {
-                result(self.ir, m.op)
-            } else {
-                let lt = u32::from(Pred::Ult.code());
-                self.build(
-                    OpKind::Icmp,
-                    [lt, 0],
-                    &[members[0].x, members[0].y],
-                    1,
-                    &mut made,
-                )?
-            };
-            let mut inv: Option<ValueId> = None;
-            for m in &members {
-                let own = result(self.ir, m.op);
-                if own == rep {
-                    continue;
-                }
-                let to = if m.neg {
-                    if let Some(i) = inv {
-                        i
-                    } else {
-                        let i = self.build(OpKind::Not, [0, 0], &[rep], 1, &mut made)?;
-                        inv = Some(i);
-                        i
-                    }
-                } else {
-                    rep
-                };
-                map.insert(own, to);
-            }
-            for m in &made {
-                self.candidates.push(result(self.ir, *m));
-            }
-        }
-        self.counts.shared += u32::try_from(map.len()).unwrap_or(u32::MAX);
-        self.replace(&map)
-    }
-
     /// Removes the ops that nothing reads any more.
     fn sweep(&mut self) -> Result<(), Diagnostic> {
         let mut dead: Vec<OpId> = Vec::new();
@@ -969,10 +839,6 @@ fn share_module(ir: &mut WordIr, m: WModuleId, counts: &mut ShareCounts) -> Resu
     };
     w.index();
     w.arms(&ops)?;
-    let now = w.ir.ops_of(m);
-    w.or_pairs(&now)?;
-    w.sweep()?;
-    w.share()?;
     w.sweep()
 }
 

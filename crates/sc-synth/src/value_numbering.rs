@@ -96,6 +96,7 @@ impl ValueNumbering {
     .with_knobs(&["synth"])
     .with_facts(&[sc_api::fact::Fact::Word], &[], &[])
     .with_after(&["share_comparators"])
+    .with_gate("synth.word.value_numbering")
     .with_check(CheckKind::Output {
         by: OutputBy::Simulate {
             patterns: "synth.self_check_patterns",

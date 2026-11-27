@@ -14,7 +14,8 @@ use sc_frontend::slang;
 use sc_kernel::Ctx;
 use sc_pass::run_pass;
 use sc_synth::{
-    NarrowDivisions, ShareComparators, TakeControls, ValueNumbering, WordRefinement, WordSubject,
+    Canonicalise, NarrowDivisions, ShareComparators, TakeControls, ValueNumbering, WordPassKnobs,
+    WordRefinement, WordSubject,
 };
 use sc_word::{VerifyOptions, WordKnobs, verify};
 use sc_worker::WorkerEnv;
@@ -241,12 +242,20 @@ fn finish(
         onehot_conflicts: onehot,
     };
     // The passes run in the order of the step's pipeline, or of the default one.
-    let plan = ctx.env.pipeline_plan(&[
+    // A pass with a switch (`synth.word.*`) is in the default list only while its knob is on.
+    let switches = WordPassKnobs::from_values(&ctx.env.knobs)?;
+    let mut default = vec![
         TakeControls::META.name,
         NarrowDivisions::META.name,
         ShareComparators::META.name,
-        ValueNumbering::META.name,
-    ]);
+    ];
+    if switches.value_numbering {
+        default.push(ValueNumbering::META.name);
+    }
+    if switches.canonicalise {
+        default.push(Canonicalise::META.name);
+    }
+    let plan = ctx.env.pipeline_plan(&default);
     for named in &plan.passes {
         match named.name.as_str() {
             n if n == TakeControls::META.name => {
@@ -299,8 +308,6 @@ fn finish(
                     ("arms", share.counts.arms),
                     ("folds", share.counts.folds),
                     ("over_budget", share.counts.over_budget),
-                    ("or_pairs", share.counts.or_pairs),
-                    ("shared", share.counts.shared),
                     ("removed", share.counts.removed),
                 ] {
                     ctx.env.events.metric(
@@ -329,6 +336,37 @@ fn finish(
                         None,
                         &format!("synth.elaborate.value_numbering.{name}"),
                         f64::from(v),
+                    );
+                }
+            }
+            n if n == Canonicalise::META.name => {
+                // Constants fold and every op takes its canonical form, checked by the runner like the
+                // passes before.
+                let mut canon = Canonicalise::default();
+                if let Err(e) = run_pass(&mut ctx.env, &mut canon, &mut subject, &WordRefinement) {
+                    diags.push(e);
+                    return Err(fail(ctx, diags, "canonicalising the ops"));
+                }
+                let c = &canon.counts;
+                for (name, v) in [
+                    ("visited", c.stats.visited),
+                    ("cyclic", c.stats.cyclic),
+                    ("added", c.added),
+                    ("killed", c.killed),
+                    ("arith_removed", c.arith_removed()),
+                    ("over_budget", u32::from(c.stats.over_budget)),
+                ] {
+                    ctx.env.events.metric(
+                        None,
+                        &format!("synth.elaborate.canonicalise.{name}"),
+                        f64::from(v),
+                    );
+                }
+                for rule in sc_word::Rule::ALL {
+                    ctx.env.events.metric(
+                        None,
+                        &format!("synth.elaborate.canonicalise.rule.{}", rule.name()),
+                        f64::from(c.stats.count(*rule)),
                     );
                 }
             }
@@ -478,6 +516,7 @@ mod tests {
             .chain(SlangKnobs::defs())
             .chain(WordKnobs::defs())
             .chain(sc_synth::SynthKnobs::defs())
+            .chain(sc_synth::WordPassKnobs::defs())
         {
             c.env.knobs.insert(d.name, d.default);
         }

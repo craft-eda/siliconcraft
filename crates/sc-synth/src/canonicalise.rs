@@ -1,0 +1,153 @@
+//! Canonicalisation and constant folding of the Word IR: a Word IR pass.
+//!
+//! The rules and the graph that applies them are in [`sc_word::fold`] (the module page lists
+//! them). This pass reads each module into a graph, folds it and applies the plan.
+//!
+//! - Marks. Rules never see through an op with a datapath region tag or through the read of an
+//!   array, never change a tag and never kill one. A rule never turns one arithmetic op into two.
+//!   `arith_removed` counts the arithmetic ops (`add`, `sub`, `mul`, `neg`, divisions, shifts
+//!   and order compares) that the pass removed on balance, so a fold that drops an adder is
+//!   visible.
+//! - Free values. Every rule is an equality on the Word semantics except `dontcare_arm`, which
+//!   resolves a free value that only one select reads to the other arm: a refinement.
+//! - Cost and parallelism. Each module is folded on its own, in parallel, costed by its op
+//!   count (`try_map_costed`), from a read-only view: the graph is a dense local copy. The plans
+//!   are applied one module after the other in module order, which is serial and edit-sized (the
+//!   new ops, one `replace_uses_map` and one `kill_ops` per module). Inside a module the visit
+//!   is in topological order, which is inherently ordered. Peak memory is one graph per thread
+//!   (threads times the largest module) plus the plans. The output is the same at any thread
+//!   count: the visit order, the table and the plans follow op order.
+
+use sc_api::diag::Diagnostic;
+use sc_kernel::{Env, try_map_costed};
+use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
+use sc_word::{FoldGraph, FoldStats, OpKind, Pred, WModuleId, WordIr};
+
+use crate::word::WordSubject;
+
+/// What [`canonicalise`] did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CanonCounts {
+    /// The rules and the work of the run, summed over the modules.
+    pub stats: FoldStats,
+    /// Ops added.
+    pub added: u32,
+    /// Ops killed.
+    pub killed: u32,
+    /// Arithmetic ops before and after, so `before - after` is what the pass removed.
+    pub arith_before: u32,
+    /// Arithmetic ops after the pass.
+    pub arith_after: u32,
+}
+
+impl CanonCounts {
+    /// The arithmetic ops removed on balance.
+    #[must_use]
+    pub fn arith_removed(&self) -> u32 {
+        self.arith_before.saturating_sub(self.arith_after)
+    }
+}
+
+/// The arithmetic ops of the modules: the ones that `synth.lower` makes a region for.
+fn arith_ops(ir: &WordIr, modules: &[WModuleId]) -> u32 {
+    let mut n = 0u32;
+    for m in modules {
+        for op in ir.ops_of(*m) {
+            let arith = match ir.op_kind(op) {
+                OpKind::Add
+                | OpKind::Sub
+                | OpKind::Mul
+                | OpKind::Neg
+                | OpKind::DivU
+                | OpKind::DivS
+                | OpKind::ModU
+                | OpKind::ModS
+                | OpKind::Shl
+                | OpKind::ShrU
+                | OpKind::ShrS => true,
+                OpKind::Icmp => !matches!(ir.icmp_pred(op), Some(Pred::Eq | Pred::Ne)),
+                _ => false,
+            };
+            n += u32::from(arith);
+        }
+    }
+    n
+}
+
+/// Folds and canonicalises every module of `word`. Returns the new Word IR and the counts.
+///
+/// # Errors
+/// A diagnostic of the Word IR edits, which only a fault of a rule can cause.
+pub fn canonicalise(word: &WordIr) -> Result<(WordIr, CanonCounts), Diagnostic> {
+    let modules: Vec<WModuleId> = word
+        .modules()
+        .into_iter()
+        .filter(|m| !word.is_library(*m))
+        .collect();
+    let plans = try_map_costed(
+        &modules,
+        |m| word.ops_of(*m).len() as u64,
+        |_, m| {
+            let mut g = FoldGraph::load(word, *m);
+            g.run();
+            Ok((g.plan(), g.stats().clone()))
+        },
+    )?;
+    let mut ir = word.clone();
+    let mut counts = CanonCounts {
+        arith_before: arith_ops(word, &modules),
+        ..CanonCounts::default()
+    };
+    for (m, (plan, stats)) in modules.iter().zip(plans) {
+        counts.stats.add(&stats);
+        if plan.is_empty() {
+            continue;
+        }
+        counts.added += u32::try_from(plan.new_ops.len()).unwrap_or(u32::MAX);
+        counts.killed += u32::try_from(plan.dead.len()).unwrap_or(u32::MAX);
+        plan.apply(&mut ir, *m)?;
+    }
+    counts.arith_after = arith_ops(&ir, &modules);
+    Ok((ir, counts))
+}
+
+/// The pass of [`canonicalise`] for the runner.
+#[derive(Debug, Default)]
+pub struct Canonicalise {
+    /// What the last run did.
+    pub counts: CanonCounts,
+}
+
+impl Canonicalise {
+    /// The description of the pass.
+    pub const META: PassMeta = PassMeta::new(
+        "canonicalise",
+        "Fold constants and put the ops of each Word IR module in canonical form",
+        IrKind::Word,
+    )
+    .with_parts(&[sc_api::fact::Fact::Word], &[sc_api::fact::Fact::Word])
+    .with_knobs(&["synth"])
+    .with_facts(&[sc_api::fact::Fact::Word], &[], &[])
+    .with_after(&["value_numbering"])
+    .with_gate("synth.word.canonicalise")
+    .with_check(CheckKind::Output {
+        by: OutputBy::Simulate {
+            patterns: "synth.self_check_patterns",
+        },
+    });
+}
+
+impl Pass<WordSubject> for Canonicalise {
+    type Evidence = ();
+
+    fn meta(&self) -> PassMeta {
+        Self::META
+    }
+
+    fn run(&mut self, subject: &mut WordSubject, _env: &mut Env) -> Result<(), Diagnostic> {
+        let (ir, counts) = canonicalise(&subject.ir)?;
+        subject.ir = ir;
+        self.counts = counts;
+        Ok(())
+    }
+}
