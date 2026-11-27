@@ -51,6 +51,10 @@ pub struct RouteDetailedParams {
     /// A file for every violation after the pass, as `route.check` writes it.
     #[serde(default)]
     pub violations_out: Option<String>,
+    /// A file with the anatomy of each violation after the pass, as `route.check` writes it
+    /// (`anatomy_out`), in the order of `violations_out`.
+    #[serde(default)]
+    pub anatomy_out: Option<String>,
     /// A file that takes the state of the repair after each finished row, replaced each time
     /// (`route.detailed.save_rows`).
     #[serde(default)]
@@ -777,7 +781,7 @@ impl Command<Ctx> for RouteDetailedCmd {
             &["route.detailed", "route.pin_access", "run.effort"],
             &["rows_in"],
         )
-        .with_outputs(&["violations_out", "rows_out"])
+        .with_outputs(&["violations_out", "anatomy_out", "rows_out"])
         .with_phases(PHASES)
         .with_optional_phases(OPTIONAL_PHASES)
         .with_description(
@@ -1018,6 +1022,11 @@ params = { }
         let d = &snap.design;
         if let Some(path) = &p.violations_out {
             let t = violations_text(d, &libs, &violations);
+            std::fs::write(path, t)
+                .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {path}: {e}")))?;
+        }
+        if let Some(path) = &p.anatomy_out {
+            let t = super::anatomy::anatomy_text(d, &libs, &violations)?;
             std::fs::write(path, t)
                 .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {path}: {e}")))?;
         }

@@ -56,6 +56,46 @@ fn a_clean_design_has_no_violations_and_changes_nothing() {
 }
 
 #[test]
+fn the_anatomy_file_names_the_cell_under_each_violation() {
+    let dir = tempfile::tempdir().unwrap();
+    // The short of the next test moved right, over `x1` (an `xor2_1` at (3.68, 21.76) um,
+    // 3.22 um wide), where the first one lies over no cell.
+    let shorted = ROUTED.replacen(
+        "NEW met1 ( 3910 17510 ) M1M2_PR ;",
+        "NEW met1 ( 3910 17510 ) M1M2_PR\n      NEW met3 ( 4000 22100 ) ( 4500 * ) ;",
+        1,
+    );
+    let mut ctx = loaded(&shorted, dir.path());
+    let (viol, anat) = (dir.path().join("v.tsv"), dir.path().join("a.tsv"));
+    run(
+        &standard(),
+        "route.check",
+        &mut ctx,
+        json!({"require": "report", "scope": "routed",
+               "violations_out": viol.display().to_string(),
+               "anatomy_out": anat.display().to_string()}),
+    )
+    .unwrap();
+    let v = std::fs::read_to_string(&viol).unwrap();
+    let a = std::fs::read_to_string(&anat).unwrap();
+    assert_eq!(a.lines().next().unwrap(), "pin_gap\tcell");
+    // One line per violation, in the same order.
+    assert_eq!(a.lines().count(), v.lines().count());
+    assert_eq!(
+        v.lines().count(),
+        3,
+        "header and two pieces of the short: {v}"
+    );
+    let line = a.lines().nth(1).unwrap();
+    let (gap, cell) = line.split_once('\t').unwrap();
+    assert_eq!(cell, "sky130_fd_sc_hd__xor2_1", "{line}");
+    assert!(
+        gap.is_empty() || gap.parse::<i64>().unwrap() <= 500,
+        "{line}"
+    );
+}
+
+#[test]
 fn a_short_is_reported_with_its_code_layer_and_rectangle() {
     let dir = tempfile::tempdir().unwrap();
     let shorted = ROUTED.replacen(

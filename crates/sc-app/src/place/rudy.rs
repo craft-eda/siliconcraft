@@ -3,9 +3,15 @@
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
-use sc_kernel::Ctx;
-use sc_place::PlaceModel;
-use sc_place::rudy::{demand_stats, rudy};
+use sc_db::MasterRef;
+use sc_db::library::model::MasterClass;
+use sc_format::IO0002;
+use sc_grid::tiles::TileGrid;
+use sc_kernel::{Ctx, try_map};
+use sc_place::rudy::{DEMAND_FRAC_BITS, RudyMap, demand_stats, rudy};
+use sc_place::{ObjSrc, PlaceModel};
+use std::fmt::Write as _;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -23,6 +29,77 @@ pub struct PlaceRudyParams {
     /// The side of a square tile in microns, rounded to whole database units. There is no
     /// default.
     pub tile_um: f64,
+    /// A tab-separated file of every tile: column, row, lower-left corner, the demand, the area
+    /// of the cells whose centre lies in the tile and the pins of the nets in it. Nothing is
+    /// written without it.
+    #[serde(default)]
+    pub map_out: Option<String>,
+}
+
+/// The rows of the map file per task.
+const ROWS_PER_TASK: usize = 64;
+
+/// Per tile, the area of the cells with their centre in it (DBU squared; filler cells,
+/// class `CORE SPACER`, and ports excluded) and the pins of the nets at their pin positions.
+/// One serial pass over the objects and the pins with integer additions: the same order of
+/// work as the map itself and no larger than building the model.
+fn tile_counts(model: &PlaceModel, d: &sc_db::Design, grid: &TileGrid) -> (Vec<u64>, Vec<u32>) {
+    let [ax, ay] = grid.axis();
+    let mut area = vec![0_u64; grid.len()];
+    let mut pins = vec![0_u32; grid.len()];
+    let objs = &model.objs;
+    for i in 0..objs.len() {
+        let ObjSrc::Inst(id) = objs.src[i] else {
+            continue;
+        };
+        if let (MasterRef::LibCell(c), Some(libs)) =
+            (*d.insts.master.get(id.raw()), d.libs.as_deref())
+        {
+            if libs.master(c).class == MasterClass::CoreSpacer {
+                continue;
+            }
+        }
+        let (w, h) = objs.size(i, objs.orient[i]);
+        let cx = i64::from(objs.at[i].x) + i64::from(w) / 2;
+        let cy = i64::from(objs.at[i].y) + i64::from(h) / 2;
+        let k = grid.index(ax.at(cx), ay.at(cy));
+        area[k] += u64::try_from(i64::from(w) * i64::from(h)).unwrap_or(0);
+    }
+    for n in 0..model.net_count() {
+        for p in model.nets.row(n) {
+            let o = p.obj as usize;
+            let off = model.pin_off2(o, p.slot as usize, objs.orient[o]);
+            let x = (2 * i64::from(objs.at[o].x) + off[0]) / 2;
+            let y = (2 * i64::from(objs.at[o].y) + off[1]) / 2;
+            pins[grid.index(ax.at(x), ay.at(y))] += 1;
+        }
+    }
+    (area, pins)
+}
+
+/// The map file: a header, then one line per tile in tile order.
+fn map_text(map: &RudyMap, area: &[u64], pins: &[u32]) -> Result<String, Diagnostic> {
+    let g = &map.grid;
+    let head = format!(
+        "# demand: DBU of wire times 2^{DEMAND_FRAC_BITS}; cell_area: DBU squared of the cells (not fillers) with their centre in the tile; pins: the pins of the nets at the tile; x, y: the lower-left corner in DBU\ncolumn\trow\tx\ty\tdemand\tcell_area\tpins\n"
+    );
+    let chunks: Vec<usize> = (0..g.ny().div_ceil(ROWS_PER_TASK)).collect();
+    let parts = try_map(&chunks, |_, &c| {
+        let mut t = String::new();
+        for j in c * ROWS_PER_TASK..((c + 1) * ROWS_PER_TASK).min(g.ny()) {
+            for i in 0..g.nx() {
+                let k = g.index(i, j);
+                let at = g.tile(i, j).lo;
+                let _ = writeln!(
+                    t,
+                    "{i}\t{j}\t{}\t{}\t{}\t{}\t{}",
+                    at.x, at.y, map.demand[k], area[k], pins[k]
+                );
+            }
+        }
+        Ok(t)
+    })?;
+    Ok(head + &parts.concat())
 }
 
 /// The output of `place.rudy`.
@@ -63,6 +140,7 @@ impl Command<Ctx> for PlaceRudyCmd {
         .with_description(
             "Lays a grid of square tiles of `tile_um` microns over the die and spreads the wire of each net evenly over the bounding box of its pins (RUDY), so a tile holds the wire of the nets whose boxes cover it, in proportion to the area covered. The demand of all tiles is the half-perimeter wirelength.\n\n\
             It reports demand, not overflow: the density of a tile is its wire over its area, in um of wire per square um (the last column and row can be narrower than a tile). The output gives the peak density and its tile, and the mean density of the densest 0.5, 1, 2 and 5 percent of the tiles. The metrics are `place.rudy.peak`, `place.rudy.top_0_5`, `place.rudy.top_1`, `place.rudy.top_2`, `place.rudy.top_5` and `place.rudy.total_um`.\n\n\
+            `map_out` writes every tile to a tab-separated file: the demand (DBU of wire times 2^16), the area of the cells whose centre lies in the tile (filler cells of class `CORE SPACER` and ports left out, DBU squared) and the pins of the nets at the tile.\n\n\
             `tile_um` has no default and is rounded to whole database units; a size below one unit is an error (`GRD0002`), as is a grid of more than 2^24 tiles (`GRD0003`). A design without a die area is an error (`GRD0001`), as is a pin outside the die (`PLC0904`). It changes no design state.",
         )
         .with_examples(const { &[
@@ -95,8 +173,9 @@ params = { tile_um = 10.0 }
 "#,
             ),
         ]})
+        .with_outputs(&["map_out"])
         .with_see_also(&["place.check", "place.global"])
-        .with_diagnostics(&["GRD0001", "GRD0002", "GRD0003", "PLC0904", "PLC0905", "PLC0001"])
+        .with_diagnostics(&["GRD0001", "GRD0002", "GRD0003", "PLC0904", "PLC0905", "PLC0001", "IO0002"])
         .with_summary(&["place.rudy.peak", "place.rudy.top_1"])
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Floorplan, Fact::Placed], &[], &[])
     }
@@ -114,6 +193,12 @@ params = { tile_um = 10.0 }
         ctx.env.job.charge(model.net_count() as u64)?;
         let s = demand_stats(&map, dbu);
         ctx.env.job.charge(grid.len() as u64)?;
+        if let Some(out) = &p.map_out {
+            let (area, pins) = tile_counts(&model, &snap.design, &grid);
+            let text = map_text(&map, &area, &pins)?;
+            std::fs::write(out, text)
+                .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {out}: {e}")))?;
+        }
 
         let mut metric = |name: &str, v: f64| ctx.env.events.metric(None, name, v);
         metric("place.rudy.peak", s.peak);
@@ -231,6 +316,39 @@ mod tests {
         assert_eq!(m[0].1, 0.35);
         assert_eq!(m[5].1, 53.0);
         assert_eq!(ctx.db.snapshot().epoch, epoch);
+    }
+
+    #[test]
+    fn place_rudy_map_out_counts_area_and_pins_per_tile() {
+        let reg = standard();
+        let (mut ctx, dir) = loaded(&reg);
+        let f = dir.path().join("rudy.tsv");
+        let out = run(
+            &reg,
+            "place.rudy",
+            &mut ctx,
+            json!({"tile_um": 10.0, "map_out": f.display().to_string()}),
+        )
+        .unwrap();
+        assert_eq!(out["total_um"], 53.0);
+        let text = std::fs::read_to_string(&f).unwrap();
+        let rows: Vec<Vec<&str>> = text
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.starts_with("column"))
+            .map(|l| l.split('\t').collect())
+            .collect();
+        assert_eq!(rows.len(), 2);
+        // Demand 18 and 35 DBU of wire (times 2^16), as the output pins down.
+        assert_eq!(rows[0][4], (18 * 65536).to_string());
+        assert_eq!(rows[1][4], (35 * 65536).to_string());
+        // Cell centres: a0 and a1 (4 by 2 at x = 2) and the terminal p0 (2 by 2 at x = 0) lie
+        // left of x = 10: 16 + 4 square DBU; a2 to a7 (12 + 12 + 8 + 4 + 4 + 8) and p1 (2 by 2
+        // at x = 18) lie right of it: 48 + 4.
+        assert_eq!(rows[0][5], "20");
+        assert_eq!(rows[1][5], "52");
+        // The 19 pins of the 8 nets are all counted once.
+        let pins: u32 = rows.iter().map(|r| r[6].parse::<u32>().unwrap()).sum();
+        assert_eq!(pins, 19);
     }
 
     #[test]

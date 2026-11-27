@@ -3,6 +3,7 @@
 
 use crate::registry::Registry;
 
+mod anatomy;
 mod antenna;
 mod check;
 mod detailed;
