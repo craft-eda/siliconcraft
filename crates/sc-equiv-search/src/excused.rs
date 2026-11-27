@@ -319,7 +319,7 @@ fn excused_run(
         });
     };
     sample_run(model, rounds, steps, seed, kind, &mut |st: &Step<'_>| {
-        check(st, false)
+        check(st, false);
     });
     if kind == RunKind::Random {
         sample_run(
