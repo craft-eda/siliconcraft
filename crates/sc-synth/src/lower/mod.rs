@@ -298,8 +298,6 @@ pub(crate) struct Lowerer<'a> {
     /// Which trees are planned (`LowerOpts::trees`).
     pub(crate) trees_mode: Trees,
     pub(crate) tree_skip: BTreeSet<OpId>,
-    /// Whether the counter trees reduce by arrival (`datapath.tree_order`).
-    pub(crate) arrival_order: bool,
     /// The record and the extra roles of the tree being summed, taken by its final adder.
     pub(crate) pending_tree: Option<PendingTree>,
     /// The arithmetic regions opened so far.
@@ -386,7 +384,6 @@ pub fn lower_live(
         l.adders = opts.adders;
         l.arrays = opts.arrays;
         l.trees_mode = opts.trees;
-        l.arrival_order = opts.datapath.tree_order == "arrival";
         l.log_trees = opts.tree_proof.is_some();
         l.chain_roots.clone_from(&opts.chain_roots);
         l
@@ -457,7 +454,6 @@ impl<'a> Lowerer<'a> {
             trees: BTreeMap::new(),
             trees_mode: Trees::All,
             tree_skip: BTreeSet::new(),
-            arrival_order: false,
             pending_tree: None,
             arith_new: Vec::new(),
             arith_addends: Vec::new(),

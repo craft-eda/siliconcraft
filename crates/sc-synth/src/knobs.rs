@@ -72,13 +72,6 @@ sc_api::knobs! {
         /// boundary signals, so that logic optimisation keeps its row grouping. Off: the read is
         /// ordinary logic.
         array_marks: bool = true, any, proposed, experimental, semantic;
-        /// The order in which the counter tree of a sum reduces the bits of a column: `dadda`
-        /// (the stages of Dadda 1965: the oldest bits of the column, the fewest counters of
-        /// each stage) or `arrival` (Oklobdzija, Villeger and Liu 1996: the columns from the
-        /// least significant one, each counter takes the three earliest bits of the column by
-        /// AIG level, ties by literal ID, and a carry joins the next column at its own level).
-        /// The tree is the same sum either way; only the depth and the wiring differ.
-        tree_order: String = "dadda", one_of("dadda", "arrival"), proposed, experimental, semantic;
         /// Whether `synth.datapath` chooses the architecture of every adder region of the Bit IR
         /// from the arrival and required times of a trial map. Off: every adder stays the
         /// Brent-Kung adder of the lowering and the step changes nothing.
