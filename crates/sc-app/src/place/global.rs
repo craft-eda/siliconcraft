@@ -217,7 +217,7 @@ params = { init = "center" }
         ]})
         .with_plain_strings(&["min_layer", "max_layer"])
         .with_see_also(&["place.legalize", "place.check", "floorplan.init"])
-        .with_diagnostics(&["PLC0401", "PLC0402", "PLC0403", "PLC0409", "PLC0410", "PLC0411", "PLC0412", "PLC0413", "PLC0416", "PLC0417", "PLC0502", "PLC0503", "PLC0504", "PLC0802", "PLC0803", "PLC0804", "PLC0805", "PLC0806", "PLC0807", "KRN0002", "KRN0003"])
+        .with_diagnostics(&["PLC0401", "PLC0402", "PLC0403", "PLC0409", "PLC0410", "PLC0411", "PLC0412", "PLC0413", "PLC0416", "PLC0417", "PLC0904", "PLC0905", "PLC0906", "PLC0502", "PLC0503", "PLC0504", "PLC0802", "PLC0803", "PLC0804", "PLC0805", "PLC0806", "PLC0807", "KRN0002", "KRN0003"])
         .with_phases(&["model", "density", "global", "commit"])
         .with_optional_phases(&["timer", "mlg", "filler", "cgp", "congestion.estimate.rudy", "congestion.estimate.pattern", "congestion.estimate.global"])
         .with_progress(&[

@@ -1,7 +1,7 @@
 //! The diagnostic codes of this crate. Range: `RTE0001` to `RTE0008` the routing estimate
 //! (`RTE0006` is retired and never reused), `RTE0009` to `RTE0011` rip-up and reroute,
 //! `RTE0012` to `RTE0018` pin access (`RTE0019` is retired and never reused), `RTE0020` to
-//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0038` wrong-way wiring, `RTE0037` and `RTE0039` are retired and never reused, `RTE0040` a clip too large, `RTE0041` the stop of the repair, `RTE0042` the layers of the row detail, `RTE0043` saved rows of the repair, `RTE0045` and `RTE0046` the wire and demand against the usable capacity, `RTE0047` and `RTE0048` the congestion estimator providers.
+//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0038` wrong-way wiring, `RTE0037` and `RTE0039` are retired and never reused, `RTE0040` a clip too large, `RTE0041` the stop of the repair, `RTE0042` the layers of the row detail, `RTE0043` saved rows of the repair, `RTE0045` and `RTE0046` the wire and demand against the usable capacity, `RTE0047` to `RTE0049` the congestion estimator providers.
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -99,6 +99,8 @@ pub const DEMAND_LAYER: Code = Code::note("RTE0046");
 pub const ESTIMATOR_MODEL: Code = Code::error("RTE0047");
 /// The estimator given to `route.estimate` does not give what it reads.
 pub const ESTIMATE_NEEDS: Code = Code::error("RTE0048");
+/// An update of an estimator names dirty nets for a view with another net count.
+pub const ESTIMATOR_NET_COUNT: Code = Code::error("RTE0049");
 
 /// Every code of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -186,6 +188,11 @@ pub const CODES: &[CodeInfo] = &[
         code: ESTIMATOR_MODEL,
         summary: "resource model does not match the estimator",
         explanation: "A congestion estimator of `sc-route` routes on the grid and the layers it was built with, and the resource model of the update has another grid or another number of layers, so its capacity is not the one the router plans with. The message gives both sizes. Severity: error.",
+    },
+    CodeInfo {
+        code: ESTIMATOR_NET_COUNT,
+        summary: "dirty nets for a view with another net count",
+        explanation: "An estimator keeps one route per net of the view it last estimated, and an update with a list of dirty nets cannot take a view with more or fewer nets, because the nets added or removed have no old route to replace. Update with every net dirty (`DirtySet::All`) instead. The message gives both counts. Severity: error.",
     },
     CodeInfo {
         code: ESTIMATE_NEEDS,

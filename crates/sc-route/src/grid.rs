@@ -15,14 +15,15 @@
 //! in, as the route is stored and written; a leg inside one `GCell` crosses no edge. Capacity
 //! is the edge view of the capacity map ([`CapacityMap::edges`]).
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
-use sc_grid::{CapacityMap, TileGrid};
+use sc_grid::{CapacityMap, ResourceModel, TileGrid};
 
 use crate::codes::{
-    DEMAND_RANGE, GRID_TOO_LARGE, NO_LAYER_PAIR, PIN_OUTSIDE_GRID, TOO_MANY_LAYERS,
+    DEMAND_RANGE, ESTIMATOR_MODEL, GRID_TOO_LARGE, NO_LAYER_PAIR, PIN_OUTSIDE_GRID, TOO_MANY_LAYERS,
 };
 
 /// A `GCell` column or row.
@@ -34,7 +35,7 @@ pub const MAX_LAYERS: usize = 32;
 /// The routing grid: the capacity map and what the router reads of it.
 #[derive(Clone, Debug)]
 pub struct RouteGrid {
-    cap: CapacityMap,
+    cap: Arc<CapacityMap>,
     horizontal: Vec<bool>,
     /// The lowest horizontal and the lowest vertical layer.
     lowest: [u8; 2],
@@ -58,6 +59,29 @@ impl RouteGrid {
     /// # Errors
     /// As [`RouteGrid::new`].
     pub fn from_edges(cap: CapacityMap) -> Result<RouteGrid, Diagnostic> {
+        RouteGrid::from_shared(Arc::new(cap))
+    }
+
+    /// The router's view of the edge capacity of `res`, the capacity the use function of the
+    /// model divides by: the one map, shared and not copied.
+    ///
+    /// # Errors
+    /// `RTE0047` for a model without layers; else as [`RouteGrid::new`].
+    pub fn from_model(res: &ResourceModel) -> Result<RouteGrid, Diagnostic> {
+        let Some(edge) = res.edge() else {
+            return Err(Diagnostic::new(
+                ESTIMATOR_MODEL,
+                "the resource model has no layers, so there is no capacity to route on",
+            ));
+        };
+        RouteGrid::from_shared(Arc::clone(edge))
+    }
+
+    /// The edge capacity `cap`, shared.
+    ///
+    /// # Errors
+    /// As [`RouteGrid::new`].
+    pub fn from_shared(cap: Arc<CapacityMap>) -> Result<RouteGrid, Diagnostic> {
         let g = cap.grid();
         if g.nx() > usize::from(GIdx::MAX) || g.ny() > usize::from(GIdx::MAX) {
             return Err(Diagnostic::new(
@@ -103,6 +127,12 @@ impl RouteGrid {
     /// along the layer.
     #[must_use]
     pub fn cap(&self) -> &CapacityMap {
+        &self.cap
+    }
+
+    /// The same capacity map, shared.
+    #[must_use]
+    pub fn cap_shared(&self) -> &Arc<CapacityMap> {
         &self.cap
     }
 
@@ -327,6 +357,10 @@ impl sc_grid::congestion::DemandView for DemandMap {
 
     fn frac_bits(&self) -> u32 {
         0
+    }
+
+    fn basis(&self) -> sc_grid::congestion::Basis {
+        sc_grid::congestion::Basis::Edge
     }
 
     fn get(&self, layer: usize, tile: sc_grid::Tile) -> u64 {

@@ -127,9 +127,9 @@ fn the_rip_up_pass_moves_a_net_off_an_overflowed_row() {
     assert_eq!(one.ripped(), &[] as &[u32]);
 }
 
-/// A tight 12 by 12 grid of three layers and random nets.
-pub(crate) fn random_case(seed: u64, nets: usize) -> (RouteGrid, Nets, u64) {
-    let blocked: Vec<Vec<Rect>> = (0..3)
+/// The blockages of the tight 12 by 12 grid of three layers of [`random_case`].
+pub(crate) fn random_blocked() -> Vec<Vec<Rect>> {
+    (0..3)
         .map(|l| {
             if l % 2 == 0 {
                 (0..12)
@@ -141,8 +141,11 @@ pub(crate) fn random_case(seed: u64, nets: usize) -> (RouteGrid, Nets, u64) {
                     .collect()
             }
         })
-        .collect();
-    let g = grid(12, 12, 3, &blocked);
+        .collect()
+}
+
+/// `nets` random nets of two to five pins on the 1200 DBU die, and the generator state after them.
+pub(crate) fn random_nets(seed: u64, nets: usize) -> (Nets, u64) {
     let mut s = seed;
     let view = Nets(
         (0..nets)
@@ -152,6 +155,13 @@ pub(crate) fn random_case(seed: u64, nets: usize) -> (RouteGrid, Nets, u64) {
             })
             .collect(),
     );
+    (view, s)
+}
+
+/// A tight 12 by 12 grid of three layers and random nets.
+pub(crate) fn random_case(seed: u64, nets: usize) -> (RouteGrid, Nets, u64) {
+    let g = grid(12, 12, 3, &random_blocked());
+    let (view, s) = random_nets(seed, nets);
     (g, view, s)
 }
 
@@ -885,11 +895,9 @@ fn wires_of(r: &PatternRouter, net: usize) -> (Vec<sc_route::GridRun>, Vec<sc_ro
     (a, b)
 }
 
-/// A 16 by 16 grid of four layers with 3 tracks per GCell, and nets of 2 to 4 pins inside a
-/// window of 6 by 6 GCells, the windows drawn closer to the centre: congested in the middle,
-/// free at the rim.
-pub(crate) fn hotspot_case(seed: u64, nets: usize) -> (RouteGrid, Nets) {
-    let blocked: Vec<Vec<Rect>> = (0..4)
+/// The blockages of the grid of [`hotspot_case`].
+pub(crate) fn hotspot_blocked() -> Vec<Vec<Rect>> {
+    (0..4)
         .map(|l| {
             if l % 2 == 0 {
                 (0..16)
@@ -901,8 +909,14 @@ pub(crate) fn hotspot_case(seed: u64, nets: usize) -> (RouteGrid, Nets) {
                     .collect()
             }
         })
-        .collect();
-    let g = grid(16, 16, 4, &blocked);
+        .collect()
+}
+
+/// A 16 by 16 grid of four layers with 3 tracks per GCell, and nets of 2 to 4 pins inside a
+/// window of 6 by 6 GCells, the windows drawn closer to the centre: congested in the middle,
+/// free at the rim.
+pub(crate) fn hotspot_case(seed: u64, nets: usize) -> (RouteGrid, Nets) {
+    let g = grid(16, 16, 4, &hotspot_blocked());
     let mut s = seed;
     let view = Nets(
         (0..nets)

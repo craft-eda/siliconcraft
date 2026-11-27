@@ -202,6 +202,7 @@ fn a_consumer_is_refused_a_provider_that_gives_less_or_costs_more() {
         layers,
         update: UpdateKind::Rebuild,
         cost,
+        phase: "congestion.estimate.rudy",
     };
     let per_layer = Need {
         layers: LayerDetail::PerLayer,
@@ -223,6 +224,34 @@ fn a_consumer_is_refused_a_provider_that_gives_less_or_costs_more() {
     assert!(!admits(
         &meta(LayerDetail::PerLayer, CostClass::SignOff),
         &per_layer
+    ));
+}
+
+#[test]
+fn a_summed_need_is_met_by_a_per_layer_provider_by_summing_its_layers() {
+    let meta = |layers, cost| EstimatorMeta {
+        id: "stub",
+        layers,
+        update: UpdateKind::Rebuild,
+        cost,
+        phase: "congestion.estimate.pattern",
+    };
+    let summed = Need {
+        layers: LayerDetail::Summed,
+        max_cost: CostClass::InLoop,
+    };
+    assert!(admits(
+        &meta(LayerDetail::Summed, CostClass::InLoop),
+        &summed
+    ));
+    assert!(admits(
+        &meta(LayerDetail::PerLayer, CostClass::InLoop),
+        &summed
+    ));
+    // The cost still decides.
+    assert!(!admits(
+        &meta(LayerDetail::PerLayer, CostClass::PerStep),
+        &summed
     ));
 }
 

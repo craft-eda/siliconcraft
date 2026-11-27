@@ -16,14 +16,16 @@
 //! [`DemandView::slice`].
 
 use sc_api::diag::Diagnostic;
+use std::sync::Arc;
+
 use sc_grid::congestion::{
-    Changed, CongestionEstimator, CostClass, DemandView, DirtySet, EstimatorMeta, LayerDetail,
-    PlacedView, UpdateKind,
+    Changed, CongestionEstimator, CostClass, DemandView, DirtySet, ESTIMATE_PHASES, EstimatorMeta,
+    LayerDetail, PlacedView, UpdateKind,
 };
 use sc_grid::resource::ResourceModel;
 use sc_kernel::Job;
 
-use crate::codes::ESTIMATOR_MODEL;
+use crate::codes::{ESTIMATOR_MODEL, ESTIMATOR_NET_COUNT};
 use crate::router::{GlobalRouter, Mode, PatternRouter, RouterParts, State};
 
 /// The provider `pattern`: the routing estimate, pattern routes with layer assignment.
@@ -32,6 +34,8 @@ pub struct PatternEstimator {
     mode: Mode,
     id: &'static str,
     cost: CostClass,
+    phase: &'static str,
+    routed: bool,
 }
 
 impl PatternEstimator {
@@ -43,6 +47,8 @@ impl PatternEstimator {
             mode: Mode::Estimate,
             id: "pattern",
             cost: CostClass::InLoop,
+            phase: ESTIMATE_PHASES[1],
+            routed: false,
         }
     }
 
@@ -54,6 +60,8 @@ impl PatternEstimator {
             mode: Mode::Full,
             id: "global",
             cost: CostClass::SignOff,
+            phase: ESTIMATE_PHASES[2],
+            routed: false,
         }
     }
 
@@ -74,20 +82,43 @@ impl PatternEstimator {
         self.router
     }
 
+    /// The model must be the one the router plans on: the same grid, the same layers and the
+    /// same edge capacity (a pointer test first, else equality of the maps).
     fn check(&self, res: &ResourceModel) -> Result<(), Diagnostic> {
         let g = self.router.grid();
-        let plan = res.plan().map_or(0, |c| c.layers().len());
-        if res.grid() != g.tiles() || plan != g.layers() {
+        let Some(edge) = res.edge() else {
             return Err(Diagnostic::new(
                 ESTIMATOR_MODEL,
                 format!(
-                    "the estimator `{}` routes {} layers on {} by {} tiles and the resource model has {plan} layers on {} by {} tiles",
+                    "the estimator `{}` routes {} layers and the resource model has none",
+                    self.id,
+                    g.layers()
+                ),
+            ));
+        };
+        let layers = edge.layers().len();
+        if res.grid() != g.tiles() || layers != g.layers() {
+            return Err(Diagnostic::new(
+                ESTIMATOR_MODEL,
+                format!(
+                    "the estimator `{}` routes {} layers on {} by {} tiles and the resource model has {layers} layers on {} by {} tiles",
                     self.id,
                     g.layers(),
                     g.tiles().nx(),
                     g.tiles().ny(),
                     res.grid().nx(),
                     res.grid().ny()
+                ),
+            ));
+        }
+        if !Arc::ptr_eq(edge, g.cap_shared()) && **edge != **g.cap_shared() {
+            return Err(Diagnostic::new(
+                ESTIMATOR_MODEL,
+                format!(
+                    "the estimator `{}` plans on another capacity than the resource model (the same {layers} layers on {} by {} tiles, with other free tracks: another reserve or other blockers)",
+                    self.id,
+                    g.tiles().nx(),
+                    g.tiles().ny()
                 ),
             ));
         }
@@ -102,6 +133,7 @@ impl CongestionEstimator for PatternEstimator {
             layers: LayerDetail::PerLayer,
             update: UpdateKind::ExactIncremental,
             cost: self.cost,
+            phase: self.phase,
         }
     }
 
@@ -113,6 +145,20 @@ impl CongestionEstimator for PatternEstimator {
         job: &Job,
     ) -> Result<Changed, Diagnostic> {
         self.check(res)?;
+        if let DirtySet::Nets(_) = dirty
+            && self.routed
+            && view.net_count() != self.router.net_count()
+        {
+            return Err(Diagnostic::new(
+                ESTIMATOR_NET_COUNT,
+                format!(
+                    "the estimator `{}` has {} nets and the view has {}; update with every net dirty",
+                    self.id,
+                    self.router.net_count(),
+                    view.net_count()
+                ),
+            ));
+        }
         let nets = match dirty {
             DirtySet::All => {
                 // A fresh estimate: every net, and for `global` the negotiation after it.
@@ -124,6 +170,7 @@ impl CongestionEstimator for PatternEstimator {
             }
             DirtySet::Nets(n) => self.router.reroute(view, n, self.mode, job)?,
         };
+        self.routed = true;
         Ok(Changed { nets })
     }
 

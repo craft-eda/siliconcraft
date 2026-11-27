@@ -10,9 +10,7 @@ use sc_api::knob::Knobs as _;
 use sc_core::names::NameLookup as _;
 use sc_db::library::model::LayerKind;
 use sc_format::IO0002;
-use sc_grid::capacity::{
-    CapacityMap, Demand, LayerInput, TRACK_FRAC_BITS, layer_use, overflow_stats,
-};
+use sc_grid::capacity::{CapacityMap, Demand, LayerInput, TRACK_FRAC_BITS, overflow_stats};
 use sc_grid::congestion::{
     CongestionEstimator as _, CostClass, DirtySet, LayerDetail, Need, admits,
 };
@@ -359,7 +357,7 @@ params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
         let meta = prep.est.meta();
         check_estimator(&meta)?;
         {
-            let _p = ctx.env.live.phase(meta.phase());
+            let _p = ctx.env.live.phase(meta.phase);
             prep.est
                 .update(&view, DirtySet::All, &prep.res, &ctx.env.job)?;
         }
@@ -424,7 +422,9 @@ pub(super) fn prepare(
     let first = layers[0].id.index();
     let below = routing.iter().take_while(|&&i| i < first).count();
     let pin_layer = -i32::try_from(below).unwrap_or(i32::MAX);
-    let grid = RouteGrid::new(&cap)?;
+    let res = ResourceModel::new(cap);
+    // The router plans on the edge capacity of the model: one capacity, one use function.
+    let grid = RouteGrid::from_model(&res)?;
     let via_dbu = via_cost_dbu(knobs.via_gcells, p.tile_um, knobs.coarsen, dbu);
     let (extra, no_r) = layer_extra(all, &layers, knobs.layer_r_weight);
     if !no_r.is_empty() {
@@ -456,7 +456,7 @@ pub(super) fn prepare(
     });
     Ok(Prepared {
         est: router,
-        res: ResourceModel::new(cap),
+        res,
         model,
         layers,
         dbu,
@@ -728,7 +728,7 @@ pub(super) fn summarize(
         over_all += over;
         over_cnt += cnt;
         dem_all += dem;
-        let used = layer_use(cap, l, dl);
+        let used = prep.res.layer_use(dv, l);
         let usable_um = um(cap.free_total(l), TRACK_FRAC_BITS, dbu);
         layers_out.push(EstimateLayer {
             raw_capacity_um: caps.raw_um(&caps.layers[l]),
@@ -898,6 +898,7 @@ mod tests {
             layers,
             update: UpdateKind::Rebuild,
             cost,
+            phase: "congestion.estimate.pattern",
         };
         assert!(check_estimator(&meta(LayerDetail::PerLayer, CostClass::InLoop)).is_ok());
         let e = check_estimator(&meta(LayerDetail::Summed, CostClass::InLoop)).unwrap_err();

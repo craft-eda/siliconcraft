@@ -172,7 +172,8 @@ fn centre_tile(m: &PlaceModel, res: &ResourceModel, x: f64, y: f64, i: usize) ->
 /// `markTilesWithMovableArea` and `ignoreEdgeRatio`); any other tile is [`NOT_SCORED`].
 ///
 /// # Errors
-/// The errors of the provider (`GRD0023` to `GRD0025` for `rudy`).
+/// `PLC0904` (a pin outside the grid, with its object), `PLC0905` and `PLC0906` for the map of
+/// `rudy`; the errors of another provider.
 pub fn utilisation(
     m: &PlaceModel,
     x: &[f64],
@@ -199,8 +200,19 @@ pub fn utilisation(
     });
     let res = route.res;
     let view = ModelView::new(m, &pos, &m.objs.orient);
-    route.est.update(&view, DirtySet::All, res, job)?;
+    if let Err(e) = route.est.update(&view, DirtySet::All, res, job) {
+        // The errors of the RUDY map of a placement are `PLC0904` to `PLC0906`, with the pin and
+        // its object named: the same map again gives that error.
+        let code = e.code().as_str();
+        if matches!(code, "GRD0023" | "GRD0024" | "GRD0025")
+            && let Err(placed) = crate::rudy::rudy(m, &pos, &m.objs.orient, res.grid())
+        {
+            return Err(placed);
+        }
+        return Err(e);
+    }
     let demand = route.est.demand();
+    let basis = demand.basis();
     let layers: Vec<_> = (0..demand.layers()).map(|l| demand.slice(l)).collect();
     // The tiles that hold a movable cell centre. Every task only sets flags, so the mask does
     // not depend on the order of the tasks.
@@ -222,12 +234,12 @@ pub fn utilisation(
             let t = start + k;
             #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
             let tile = t as Tile;
-            if res.length_sum(tile) > 0
+            if res.length_on(basis, tile) > 0
                 && res.blockage(tile) < IGNORE_BLOCKAGE
                 && held[t].load(Ordering::Relaxed)
             {
                 let v: u64 = layers.iter().map(|s| s[t]).sum();
-                *u = res.use_scaled(demand.frac_bits(), v, tile, scale);
+                *u = res.use_scaled((demand.frac_bits(), basis), v, tile, scale);
             }
         }
     });
@@ -592,7 +604,7 @@ pub(crate) fn run(
             summary.passes += 1;
             let pass = summary.passes;
             let measured = {
-                let _p = env.live.phase(route.est.meta().phase());
+                let _p = env.live.phase(route.est.meta().phase);
                 Measured::take(m, &s.st.x, &s.st.y, route, &env.job, k.rudy_scale)?
             };
             let rc = measured.rc(route.res);

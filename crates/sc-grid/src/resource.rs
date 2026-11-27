@@ -1,143 +1,97 @@
-//! The resource model: capacity, charges, units and use, defined once.
+//! The resource model: the capacity every consumer and every router plans with, and the use of
+//! a demand over it, defined once.
 //!
-//! A [`ResourceModel`] holds the capacity a router plans with (free tracks per tile and layer
-//! after the reserve of the step), the share of each tile that blockages take, the charges
-//! (empty) and the calibration of the model. The capacity per tile is `CUGR`'s free tracks per
-//! `GCell`; the edge capacity (the smaller free tracks of two neighbouring `GCells`, NTHU-Route 2.0,
-//! NCTU-GR 2.0, CUGR) is derived from it when asked ([`ResourceModel::edge`]) and not kept. The
-//! one use function is [`ResourceModel::use_of`]: demand over free track length, with the
-//! rule of [`crate::capacity`] for a tile without capacity.
+//! A [`ResourceModel`] holds the free tracks per tile and layer after the reserve of the step
+//! (`CUGR`'s free tracks per `GCell`), the share of each tile that blockages take and the usable
+//! capacity of a wire ratio. The edge capacity (the smaller free tracks of two neighbouring
+//! `GCells`, NTHU-Route 2.0, NCTU-GR 2.0, CUGR) is derived from the tile capacity once, on first
+//! use, and kept: the router plans on that same map ([`RouteGrid::from_model` in `sc-route`]), so
+//! the capacity of the router and the capacity of the use function are one object.
+//!
+//! # Use
+//!
+//! The use of a demand is its length over the free track length it was counted against. A demand
+//! on the edges of a router ([`Basis::Edge`]) is divided by the edge capacity of its layer
+//! ([`ResourceModel::use_of`], [`ResourceModel::layer_use`]); a demand of the tiles
+//! ([`Basis::Tile`], RUDY) is divided by the tile capacity ([`ResourceModel::use_summed`]). A tile
+//! without capacity is infinite with demand and NaN without. The demand of a provider says which
+//! basis it has ([`DemandView::basis`]), so there is one rule and no second use function.
 //!
 //! # Memory
 //!
 //! For `L` layers and `T` tiles a layered model holds `4 L T` bytes (the free tracks of the
-//! plan, one `u32` per tile and layer) and, when the share of blockages is given, `8 T` bytes
-//! (the track length of every tile before blockages, one `i64`); the charges are empty and
-//! hold nothing. A model known by its summed free length only ([`ResourceModel::summed`])
-//! holds `8 T` bytes and, with blockages, `8 T` more. Nothing depends on the nets or on the
-//! thread count. [`memory_bound`] states it and `bytes` counts it; a test keeps the two equal.
+//! tile capacity, one `u32` per tile and layer), `4 L T` more once the edge capacity is derived
+//! (shared with the router, never copied), and `8 T` bytes when the share of blockages is
+//! given (the track length of every tile before blockages, one `i64`). A model known by its
+//! summed free length only ([`ResourceModel::summed`]) holds `8 T` bytes and, with blockages, `8 T`
+//! more. Nothing depends on the nets or on the thread count. [`memory_bound`] states it and
+//! `bytes` counts it; a test keeps the two equal.
 //!
-//! The grid of a design of 10 million nets is about 4 million `GCells` (`T = 4 * 10^6`) on 8
-//! layers: the plan is 128 MB and the share of blockages 32 MB, 160 MB in all, a few
-//! percent of the demand maps of a provider (`4 L T` for the first pass and the same again for
+//! A design of 10 million nets has about 4 million `GCells` (`T = 4 * 10^6`); on 8 layers the
+//! tile capacity is 128 MB, the edge capacity 128 MB and the share of blockages 32 MB, 288 MB in
+//! all, against the demand maps of a provider (`4 L T` for the first pass and the same again for
 //! the current demand of `pattern`) and far below the trees and routes of the nets.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use sc_api::diag::Diagnostic;
 use sc_kernel::tree_reduce;
 
-use crate::capacity::{CapacityMap, TRACK_FRAC_BITS, coarsen_sum};
+use crate::capacity::{CapacityMap, LayerUse, TRACK_FRAC_BITS, coarsen_sum};
 use crate::codes::{COARSEN_FACTOR, MODEL_SIZE};
-use crate::congestion::DemandView;
+use crate::congestion::{Basis, DemandView};
+use crate::rank::rank_desc;
 use crate::tiles::{Tile, TileGrid};
-
-/// The classes of capacity that a charge takes out of a tile before wires are routed: the
-/// access of pins, the nets inside a tile, vias and the power stack.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum ChargeClass {
-    /// The wiring that reaches the pins.
-    PinAccess,
-    /// The wire of nets that stay inside one tile.
-    LocalNet,
-    /// The via stacks.
-    Via,
-    /// The metal of the power grid.
-    PowerStack,
-}
-
-/// What the capacity is charged before any wire is routed: one `u32` array of DBU per class
-/// and layer in use. Empty: the reserve is applied to the capacity as it always was.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Charges {
-    arrays: Vec<(ChargeClass, usize, Vec<u32>)>,
-}
-
-impl Charges {
-    /// True when nothing is charged.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.arrays.is_empty()
-    }
-
-    /// The charge of `layer` in `tile`, summed over the classes, in DBU.
-    #[must_use]
-    pub fn get(&self, layer: usize, tile: Tile) -> u64 {
-        self.arrays
-            .iter()
-            .filter(|(_, l, _)| *l == layer)
-            .map(|(_, _, v)| u64::from(v[tile as usize]))
-            .sum()
-    }
-
-    /// The bytes held.
-    #[must_use]
-    pub fn bytes(&self) -> usize {
-        self.arrays.iter().map(|(_, _, v)| v.len() * 4).sum()
-    }
-}
-
-/// The coefficients of the model with their published source. Empty: the model has none.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Calibration {
-    rows: Vec<(String, String)>,
-}
-
-impl Calibration {
-    /// True when the model has no coefficient.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.rows.is_empty()
-    }
-}
 
 #[derive(Clone, Debug)]
 enum Capacity {
-    /// Free tracks per tile and layer.
-    Layered(Arc<CapacityMap>),
+    /// Free tracks per tile and layer, and the edge view derived from them on first use.
+    Layered {
+        tile: Arc<CapacityMap>,
+        edge: OnceLock<Arc<CapacityMap>>,
+    },
     /// The free track length over all layers per tile, with `frac_bits` fractional bits.
     Summed(Vec<i64>, u32),
 }
 
-/// The bytes a layered model of `layers` layers and `tiles` tiles holds, with the share of
-/// blockages when `nominal` is set; with `layers == 0` the summed model of [`ResourceModel::summed`].
+/// The bytes a model of `layers` layers and `tiles` tiles holds, with the edge capacity derived
+/// when `edge` is set and the share of blockages when `nominal` is set; with `layers == 0` the
+/// summed model of [`ResourceModel::summed`].
 #[must_use]
-pub fn memory_bound(layers: usize, tiles: usize, nominal: bool) -> usize {
+pub fn memory_bound(layers: usize, tiles: usize, nominal: bool, edge: bool) -> usize {
     let cap = if layers == 0 {
         8 * tiles
     } else {
-        4 * layers * tiles
+        4 * layers * tiles * (1 + usize::from(edge))
     };
     cap + if nominal { 8 * tiles } else { 0 }
 }
 
-/// Capacity, charges and calibration on one tile grid, and the use of a demand over them.
+/// Capacity on one tile grid, and the use of a demand over it.
 #[derive(Clone, Debug)]
 pub struct ResourceModel {
     grid: TileGrid,
     cap: Capacity,
     nominal: Option<Vec<i64>>,
     usable: Option<f64>,
-    charges: Charges,
-    calib: Calibration,
 }
 
 /// The tiles per task of a pass over the tiles.
 const TILE_GRAIN: usize = 1 << 14;
 
 impl ResourceModel {
-    /// The model of the capacity `plan` that a router plans with, after the reserve of the
-    /// step. Charges and calibration are empty.
+    /// The model of the tile capacity `tile`, after the reserve of the step.
     #[must_use]
-    pub fn new(plan: impl Into<Arc<CapacityMap>>) -> ResourceModel {
-        let plan: Arc<CapacityMap> = plan.into();
+    pub fn new(tile: impl Into<Arc<CapacityMap>>) -> ResourceModel {
+        let tile: Arc<CapacityMap> = tile.into();
         ResourceModel {
-            grid: plan.grid().clone(),
-            cap: Capacity::Layered(plan),
+            grid: tile.grid().clone(),
+            cap: Capacity::Layered {
+                tile,
+                edge: OnceLock::new(),
+            },
             nominal: None,
             usable: None,
-            charges: Charges::default(),
-            calib: Calibration::default(),
         }
     }
 
@@ -167,8 +121,6 @@ impl ResourceModel {
             cap: Capacity::Summed(lengths, frac_bits),
             nominal: None,
             usable: None,
-            charges: Charges::default(),
-            calib: Calibration::default(),
         })
     }
 
@@ -210,45 +162,35 @@ impl ResourceModel {
     #[must_use]
     pub fn layers(&self) -> usize {
         match &self.cap {
-            Capacity::Layered(c) => c.layers().len(),
+            Capacity::Layered { tile, .. } => tile.layers().len(),
             Capacity::Summed(..) => 0,
         }
     }
 
-    /// The capacity the router plans with: free tracks per tile and layer after the reserve.
-    /// `None` for a summed model.
+    /// The free tracks per tile and layer after the reserve. `None` for a summed model.
     #[must_use]
-    pub fn plan(&self) -> Option<&CapacityMap> {
+    pub fn tile(&self) -> Option<&CapacityMap> {
         match &self.cap {
-            Capacity::Layered(c) => Some(c),
+            Capacity::Layered { tile, .. } => Some(tile),
             Capacity::Summed(..) => None,
         }
     }
 
-    /// The edge capacity of the plan, derived now ([`CapacityMap::edges`]): `4 L T` transient
-    /// bytes, not kept. `None` for a summed model.
+    /// The edge capacity, the one a router plans on: derived from the tile capacity on first use
+    /// ([`CapacityMap::edges`]) and then shared. `None` for a summed model.
     #[must_use]
-    pub fn edge(&self) -> Option<CapacityMap> {
-        self.plan().map(CapacityMap::edges)
-    }
-
-    /// The charges.
-    #[must_use]
-    pub fn charges(&self) -> &Charges {
-        &self.charges
-    }
-
-    /// The calibration.
-    #[must_use]
-    pub fn calibration(&self) -> &Calibration {
-        &self.calib
+    pub fn edge(&self) -> Option<&Arc<CapacityMap>> {
+        match &self.cap {
+            Capacity::Layered { tile, edge } => Some(edge.get_or_init(|| Arc::new(tile.edges()))),
+            Capacity::Summed(..) => None,
+        }
     }
 
     /// The fractional bits of [`ResourceModel::length_sum`].
     #[must_use]
     pub fn frac_bits(&self) -> u32 {
         match &self.cap {
-            Capacity::Layered(_) => TRACK_FRAC_BITS,
+            Capacity::Layered { .. } => TRACK_FRAC_BITS,
             Capacity::Summed(_, f) => *f,
         }
     }
@@ -258,13 +200,34 @@ impl ResourceModel {
     #[must_use]
     pub fn length_sum(&self, tile: Tile) -> i64 {
         match &self.cap {
-            Capacity::Layered(c) => (0..c.layers().len()).map(|l| c.length(l, tile)).sum(),
+            Capacity::Layered { tile: c, .. } => {
+                (0..c.layers().len()).map(|l| c.length(l, tile)).sum()
+            }
             Capacity::Summed(v, _) => v[tile as usize],
         }
     }
 
+    /// The free track length of the edges into `tile` over all layers, the capacity of a demand
+    /// on edges; for a summed model, the tile capacity.
+    #[must_use]
+    pub fn edge_length_sum(&self, tile: Tile) -> i64 {
+        match self.edge() {
+            Some(e) => (0..e.layers().len()).map(|l| e.length(l, tile)).sum(),
+            None => self.length_sum(tile),
+        }
+    }
+
+    /// The capacity a demand of `basis` is counted against, over all layers.
+    #[must_use]
+    pub fn length_on(&self, basis: Basis, tile: Tile) -> i64 {
+        match basis {
+            Basis::Tile => self.length_sum(tile),
+            Basis::Edge => self.edge_length_sum(tile),
+        }
+    }
+
     /// The share of the tracks of `tile` that is blocked, from 0 to 1; 1 for a tile with no
-    /// track; 0 when the model has no nominal capacity.
+    /// track; 0 for a tile with tracks when the model has no nominal capacity.
     #[must_use]
     pub fn blockage(&self, tile: Tile) -> f64 {
         let c = self.length_sum(tile);
@@ -307,20 +270,21 @@ impl ResourceModel {
         t / f64::from(1_u32 << self.frac_bits())
     }
 
-    /// The use of `tile` on `layer` of the plan: the demand `d` and the charges over the free
-    /// track length. A tile without capacity is infinite with demand and NaN without
-    /// ([`crate::capacity::overflow_stats`] leaves such tiles out).
+    /// The use of `tile` on `layer` by the demand `d`: its demand over the free track length of
+    /// the layer, on the edge capacity for a demand on edges and the tile capacity for a demand
+    /// of tiles. A tile without capacity is infinite with demand and NaN without.
     ///
     /// # Panics
-    /// Panics on a summed model or a layer beyond the plan.
+    /// Panics on a summed model or a layer beyond the model.
     #[must_use]
     pub fn use_of(&self, d: &dyn DemandView, layer: usize, tile: Tile) -> f64 {
-        let Capacity::Layered(c) = &self.cap else {
-            panic!("a summed model has no layers");
+        let cap = match (&self.cap, d.basis()) {
+            (Capacity::Layered { tile: t, .. }, Basis::Tile) => t,
+            (Capacity::Layered { .. }, Basis::Edge) => self.edge().expect("layered"),
+            (Capacity::Summed(..), _) => panic!("a summed model has no layers"),
         };
-        let v = d.get(layer, tile) + self.charges.get(layer, tile);
-        let len = c.length(layer, tile);
-        let num = i128::from(v) << TRACK_FRAC_BITS;
+        let num = i128::from(d.get(layer, tile)) << TRACK_FRAC_BITS;
+        let len = cap.length(layer, tile);
         #[allow(clippy::cast_precision_loss, reason = "a ratio")]
         if len > 0 {
             num as f64 / (i128::from(len) << d.frac_bits()) as f64
@@ -331,29 +295,71 @@ impl ResourceModel {
         }
     }
 
+    /// The use of one layer: the peak and the 95th percentile, the smallest value that at least
+    /// 95 percent of the tiles with capacity do not exceed, over the tiles with capacity only.
+    /// It is the figure `route.estimate` reports per layer. One value per tile in parallel,
+    /// ranked with [`rank_desc`], so it does not depend on the thread count.
+    ///
+    /// # Panics
+    /// Panics on a summed model or a layer beyond the model.
+    #[must_use]
+    pub fn layer_use(&self, d: &dyn DemandView, layer: usize) -> LayerUse {
+        let n = self.grid.len();
+        let mut util: Vec<(f64, usize)> = vec![(f64::NEG_INFINITY, 0); n];
+        sc_kernel::for_chunks_mut(&mut util, TILE_GRAIN, |start, chunk| {
+            for (k, v) in chunk.iter_mut().enumerate() {
+                let t = start + k;
+                #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
+                let u = self.use_of(d, layer, t as Tile);
+                *v = (if u.is_finite() { u } else { f64::NEG_INFINITY }, t);
+            }
+        });
+        rank_desc(&mut util);
+        // Descending, so the tiles without capacity are last.
+        let n = util.partition_point(|v| v.0.is_finite());
+        if n == 0 {
+            return LayerUse {
+                tiles: 0,
+                p95: 0.0,
+                peak: 0.0,
+            };
+        }
+        LayerUse {
+            tiles: n,
+            p95: util[n - (n * 95).div_ceil(100)].0,
+            peak: util[0].0,
+        }
+    }
+
     /// The use of `tile` over all layers: `scale` times the demand `v` of the tile (summed
-    /// over layers, with `demand_frac` fractional bits) over its free track length. The
-    /// operations are `scale * (v * 2^f) / (c * 2^g)` in `f64`, the order of the placement
+    /// over layers, with `demand_frac` fractional bits) over its free track length on `basis`.
+    /// The operations are `scale * (v * 2^f) / (c * 2^g)` in `f64`, the order of the placement
     /// passes, so the bits do not change. The caller checks that the tile has capacity.
     #[must_use]
-    pub fn use_scaled(&self, demand_frac: u32, v: u64, tile: Tile, scale: f64) -> f64 {
+    pub fn use_scaled(
+        &self,
+        (demand_frac, basis): (u32, Basis),
+        v: u64,
+        tile: Tile,
+        scale: f64,
+    ) -> f64 {
         let up = f64::from(1_u32 << self.frac_bits());
         let down = f64::from(1_u32 << demand_frac);
         #[allow(clippy::cast_precision_loss, reason = "a length below 2^53")]
-        let (d, c) = (v as f64, self.length_sum(tile) as f64);
+        let (d, c) = (v as f64, self.length_on(basis, tile) as f64);
         scale * (d * up) / (c * down)
     }
 
-    /// [`ResourceModel::use_scaled`] with scale 1: the use of `tile` summed over the layers
-    /// of `d`, charges not included.
+    /// [`ResourceModel::use_scaled`] with scale 1: the use of `tile` summed over the layers of
+    /// `d`.
     #[must_use]
     pub fn use_summed(&self, d: &dyn DemandView, tile: Tile) -> f64 {
         let v: u64 = (0..d.layers()).map(|l| d.get(l, tile)).sum();
-        self.use_scaled(d.frac_bits(), v, tile, 1.0)
+        self.use_scaled((d.frac_bits(), d.basis()), v, tile, 1.0)
     }
 
-    /// The model on a grid `fx` by `fy` times coarser: plan, nominal capacity and usable
-    /// capacity merged.
+    /// The model on a grid `fx` by `fy` times coarser: tile capacity, nominal capacity and usable
+    /// capacity merged; the edge capacity is derived again on the coarse grid.
     ///
     /// # Errors
     /// `GRD0022` for a factor of 0.
@@ -365,37 +371,41 @@ impl ResourceModel {
             ));
         }
         let cap = match &self.cap {
-            Capacity::Layered(c) => Capacity::Layered(Arc::new(c.coarsen(fx, fy))),
+            Capacity::Layered { tile, .. } => Capacity::Layered {
+                tile: Arc::new(tile.coarsen(fx, fy)),
+                edge: OnceLock::new(),
+            },
             Capacity::Summed(v, f) => Capacity::Summed(coarsen_sum(&self.grid, v, fx, fy), *f),
         };
-        let grid = self.grid.coarsen(fx, fy);
         Ok(ResourceModel {
-            grid,
+            grid: self.grid.coarsen(fx, fy),
             cap,
             nominal: self
                 .nominal
                 .as_ref()
                 .map(|n| coarsen_sum(&self.grid, n, fx, fy)),
             usable: self.usable,
-            charges: Charges::default(),
-            calib: self.calib.clone(),
         })
     }
 
-    /// The bytes held by the arrays of the model.
+    /// The bytes held by the arrays of the model: the edge capacity counts once it is derived.
     #[must_use]
     pub fn bytes(&self) -> usize {
         let cap = match &self.cap {
-            Capacity::Layered(c) => c.layers().iter().map(|l| 4 * l.tracks.len()).sum(),
+            Capacity::Layered { tile, edge } => {
+                let one = |c: &CapacityMap| -> usize {
+                    c.layers().iter().map(|l| 4 * l.tracks.len()).sum()
+                };
+                one(tile) + edge.get().map_or(0, |e| one(e))
+            }
             Capacity::Summed(v, _) => 8 * v.len(),
         };
-        cap + self.nominal.as_ref().map_or(0, |n| 8 * n.len()) + self.charges.bytes()
+        cap + self.nominal.as_ref().map_or(0, |n| 8 * n.len())
     }
 
     /// A digest of what the model holds: the grid edges, the free tracks, the share of
-    /// blockages, the usable capacity, the charges and the calibration, in canonical bytes. It
-    /// stands for the declared inputs of the model (the technology LEF, the tracks and, later,
-    /// the calibration table) in the key of an analysis.
+    /// blockages and the usable capacity, in canonical bytes. It stands for the declared input
+    /// files of the model in the key of an analysis.
     #[must_use]
     pub fn inputs_digest(&self) -> [u8; 32] {
         let mut h = blake3::Hasher::new();
@@ -407,9 +417,10 @@ impl ResourceModel {
             }
         }
         match &self.cap {
-            Capacity::Layered(c) => {
+            Capacity::Layered { tile, .. } => {
                 h.update(&[1]);
-                for l in c.layers() {
+                h.update(&(tile.layers().len() as u64).to_le_bytes());
+                for l in tile.layers() {
                     h.update(&[u8::from(l.horizontal)]);
                     for t in &l.tracks {
                         h.update(&t.to_le_bytes());
@@ -432,19 +443,8 @@ impl ResourceModel {
         }
         if let Some(u) = self.usable {
             h.update(&[4]);
-            h.update(&u.to_bits().to_le_bytes());
-        }
-        for (class, layer, v) in &self.charges.arrays {
-            h.update(&[5, *class as u8]);
-            h.update(&(*layer as u64).to_le_bytes());
-            for x in v {
-                h.update(&x.to_le_bytes());
-            }
-        }
-        for (k, s) in &self.calib.rows {
-            h.update(&[6]);
-            h.update(k.as_bytes());
-            h.update(s.as_bytes());
+            // `-0.0` and `0.0` are one value.
+            h.update(&(u + 0.0).to_bits().to_le_bytes());
         }
         *h.finalize().as_bytes()
     }

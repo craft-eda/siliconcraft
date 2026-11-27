@@ -41,10 +41,17 @@ pub trait PlacedView: Sync {
     /// coordinates of RUDY). The default is `pins` times 2; a view that knows half units
     /// overrides it.
     fn pins_doubled(&self, net: usize, out: &mut Vec<Point2>) {
-        let mut p = Vec::new();
-        self.pins(net, &mut p);
-        out.clear();
-        out.extend(p.iter().map(|q| [2 * i64::from(q.x), 2 * i64::from(q.y)]));
+        // One scratch list per thread, so the default allocates nothing per net.
+        thread_local! {
+            static SCRATCH: std::cell::RefCell<Vec<Point>> =
+                const { std::cell::RefCell::new(Vec::new()) };
+        }
+        SCRATCH.with(|s| {
+            let mut p = s.borrow_mut();
+            self.pins(net, &mut p);
+            out.clear();
+            out.extend(p.iter().map(|q| [2 * i64::from(q.x), 2 * i64::from(q.y)]));
+        });
     }
 }
 
@@ -111,6 +118,8 @@ pub struct EstimatorMeta {
     pub update: UpdateKind,
     /// How much it costs.
     pub cost: CostClass,
+    /// The phase a consumer opens around an update, one of [`ESTIMATE_PHASES`].
+    pub phase: &'static str,
 }
 
 /// What a consumer needs of a provider.
@@ -122,12 +131,22 @@ pub struct Need {
     pub max_cost: CostClass,
 }
 
-/// True when the provider described by `meta` gives what `need` asks for. A consumer that is
-/// refused raises a code of its own when its step is prepared; there is no silent fallback to a
-/// weaker map.
+/// True when the provider described by `meta` gives what `need` asks for: a summed need is met
+/// by a provider of either detail (the layers are summed), a per-layer need only by a per-layer
+/// provider, and the cost is at most the need's. A consumer that is refused raises a code of
+/// its own when its step is prepared; there is no silent fallback to a weaker map.
 #[must_use]
 pub fn admits(meta: &EstimatorMeta, need: &Need) -> bool {
-    meta.layers == need.layers && meta.cost <= need.max_cost
+    (meta.layers == need.layers || need.layers == LayerDetail::Summed) && meta.cost <= need.max_cost
+}
+
+/// What a demand is counted on, which decides the capacity it is divided by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Basis {
+    /// Per tile (RUDY): divided by the free track length of the tile.
+    Tile,
+    /// Per edge into the tile (a router): divided by the free track length of the edge.
+    Edge,
 }
 
 /// The demand of a provider, read only. Per layer: DBU of wire on the edge into the tile, the
@@ -140,6 +159,10 @@ pub trait DemandView: Sync {
     fn layers(&self) -> usize;
     /// The tiles of every layer.
     fn tiles(&self) -> usize;
+    /// What the demand is counted on. The default is the tile.
+    fn basis(&self) -> Basis {
+        Basis::Tile
+    }
     /// The fractional bits of a value: 0 for the demand of a router, the fixed point of RUDY
     /// otherwise.
     fn frac_bits(&self) -> u32;
@@ -174,9 +197,11 @@ pub trait CongestionEstimator: Send {
     fn meta(&self) -> EstimatorMeta;
 
     /// After the call the state equals a fresh estimate of `view`, at any thread count.
-    /// `dirty` names the nets that moved since the last call; a provider whose
-    /// [`UpdateKind`] is `Rebuild` ignores it, and the first call routes every net whatever
-    /// `dirty` says.
+    /// `dirty` names the nets that moved since the last call; a net whose pin count changed is a
+    /// dirty net like any other. A provider whose [`UpdateKind`] is `Rebuild` ignores `dirty`,
+    /// and the first call routes every net whatever `dirty` says. A view with another net count
+    /// than the last call needs [`DirtySet::All`]; an incremental provider refuses `Nets` for it
+    /// with a code of its own.
     ///
     /// `job` is the budget and cancel of the step; the charge sink of the analysis core
     /// replaces it where the provider is hosted as an analysis.
@@ -251,16 +276,16 @@ pub fn ace(
         for (k, u) in chunk.iter_mut().enumerate() {
             #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
             let t = (start + k) as Tile;
-            if res.length_sum(t) > 0 && scored(t) {
+            if res.length_on(d.basis(), t) > 0 && scored(t) {
                 let v: u64 = layers.iter().map(|s| s[start + k]).sum();
-                *u = res.use_scaled(d.frac_bits(), v, t, scale);
+                *u = res.use_scaled((d.frac_bits(), d.basis()), v, t, scale);
             }
         }
     });
     ace_of(&util, &|t| {
         #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
         let t = t as Tile;
-        res.length_sum(t) > 0
+        res.length_on(d.basis(), t) > 0
     })
 }
 
@@ -293,15 +318,3 @@ pub const ESTIMATE_PHASES: [&str; 3] = [
     "congestion.estimate.pattern",
     "congestion.estimate.global",
 ];
-
-impl EstimatorMeta {
-    /// The phase name of the provider, one of [`ESTIMATE_PHASES`].
-    #[must_use]
-    pub fn phase(&self) -> &'static str {
-        match self.id {
-            "rudy" => ESTIMATE_PHASES[0],
-            "pattern" => ESTIMATE_PHASES[1],
-            _ => ESTIMATE_PHASES[2],
-        }
-    }
-}

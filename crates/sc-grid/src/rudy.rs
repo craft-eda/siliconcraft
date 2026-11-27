@@ -37,8 +37,8 @@ use sc_kernel::{FixedAccum, Job, for_chunks_mut};
 
 use crate::codes::{RUDY_NOT_UNIFORM, RUDY_OUTSIDE, RUDY_TOO_LARGE};
 use crate::congestion::{
-    Changed, CongestionEstimator, CostClass, DemandView, DirtySet, EstimatorMeta, LayerDetail,
-    NoDemand, PlacedView, UpdateKind,
+    Changed, CongestionEstimator, CostClass, DemandView, DirtySet, ESTIMATE_PHASES, EstimatorMeta,
+    LayerDetail, NoDemand, PlacedView, UpdateKind,
 };
 use crate::resource::ResourceModel;
 use crate::tiles::Tile;
@@ -440,6 +440,7 @@ impl CongestionEstimator for RudyEstimator {
             layers: LayerDetail::Summed,
             update: UpdateKind::Rebuild,
             cost: CostClass::InLoop,
+            phase: ESTIMATE_PHASES[0],
         }
     }
 

@@ -1167,6 +1167,7 @@ impl sc_grid::congestion::CongestionEstimator for Stub {
             layers: self.layers,
             update: sc_grid::congestion::UpdateKind::Rebuild,
             cost: self.cost,
+            phase: "congestion.estimate.pattern",
         }
     }
     fn update(
@@ -1187,19 +1188,19 @@ impl sc_grid::congestion::CongestionEstimator for Stub {
 }
 
 #[test]
-fn the_passes_refuse_a_provider_that_gives_per_layer_demand_or_costs_a_step() {
+fn the_passes_refuse_a_provider_that_costs_more_than_a_loop_can_afford() {
     use sc_grid::congestion::{CostClass, LayerDetail};
     let map = flat(grid_of(&synth(300), 16), 1000);
     for (layers, cost, what) in [
         (
             LayerDetail::PerLayer,
-            CostClass::InLoop,
-            "gives PerLayer demand at cost InLoop",
+            CostClass::PerStep,
+            "gives PerLayer demand at cost PerStep",
         ),
         (
             LayerDetail::Summed,
-            CostClass::PerStep,
-            "gives Summed demand at cost PerStep",
+            CostClass::SignOff,
+            "gives Summed demand at cost SignOff",
         ),
     ] {
         let mut est = Stub { layers, cost };
@@ -1210,9 +1211,37 @@ fn the_passes_refuse_a_provider_that_gives_per_layer_demand_or_costs_a_step() {
         );
         assert!(e.message.contains(&want), "{}", e.message);
     }
-    let mut ok = Stub {
-        layers: LayerDetail::Summed,
-        cost: CostClass::InLoop,
-    };
-    assert!(Route::new(&map, &mut ok).is_ok());
+    // A per-layer provider at the cost of a loop is read by summing its layers.
+    for layers in [LayerDetail::Summed, LayerDetail::PerLayer] {
+        let mut ok = Stub {
+            layers,
+            cost: CostClass::InLoop,
+        };
+        assert!(Route::new(&map, &mut ok).is_ok());
+    }
+}
+
+#[test]
+fn a_pin_outside_the_grid_is_plc0904_with_its_object_through_the_passes() {
+    let m = synth(300);
+    // A grid over the lower-left quarter of the die: pins lie outside it.
+    let r = m.region;
+    let part = sc_core::geom::Rect::new(
+        r.lo,
+        sc_core::geom::Point {
+            x: r.lo.x + (r.hi.x - r.lo.x) / 4,
+            y: r.lo.y + (r.hi.y - r.lo.y) / 4,
+        },
+    );
+    let map = flat(TileGrid::new(part, 16, 16).unwrap(), 1000);
+    let (x, y): (Vec<f64>, Vec<f64>) = (0..m.objs.len())
+        .map(|i| (f64::from(m.objs.at[i].x), f64::from(m.objs.at[i].y)))
+        .unzip();
+    let e = util_of(&m, &x, &y, &map, 1.0).unwrap_err();
+    assert_eq!(e.code().as_str(), "PLC0904");
+    assert!(e.message.contains("; first: a pin of "), "{}", e.message);
+    // A grid that is not uniform is PLC0906.
+    let g = TileGrid::from_edges(&[0, 10, 15, 30], &[0, 10]).unwrap();
+    let e = util_of(&m, &x, &y, &flat(g, 1000), 1.0).unwrap_err();
+    assert_eq!(e.code().as_str(), "PLC0906");
 }
