@@ -586,7 +586,7 @@ impl Density {
                 let (tw, th) = m.objs.size(i, m.objs.orient[i]);
                 let (tw, th) = (f64::from(tw), f64::from(th));
                 let (ow, oh) = self.base[i];
-                let r = ratio[i].max(1.0);
+                let r = ratio[i].max(0.0);
                 let s = libm::sqrt(r);
                 *o = [
                     ow * s,

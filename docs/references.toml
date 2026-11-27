@@ -433,6 +433,54 @@ volume = "38"
 pages = "325-340"
 year = 1987
 
+[netmoving25]
+authors = ["Wenchao Li", "Hongxi Wu", "Duanxiang Liu", "Xingquan Li", "Wenxing Zhu"]
+title = "Differentiable Net-Moving and Local Congestion Mitigation for Routability-Driven Global Placement"
+note = "The copy read does not print its venue or year."
+
+[xplace24]
+authors = [
+  "Lixin Liu",
+  "Bangqi Fu",
+  "Shiju Lin",
+  "Jinwei Liu",
+  "Evangeline F.Y. Young",
+  "Martin D.F. Wong",
+]
+title = "Xplace: An Extremely Fast and Extensible Placement Framework"
+
+[crisp09]
+authors = [
+  "Jarrod A. Roy",
+  "Natarajan Viswanathan",
+  "Gi-Joon Nam",
+  "Charles J. Alpert",
+  "Igor L. Markov",
+]
+title = "CRISP: Congestion Reduction by Iterated Spreading during Placement"
+year = 2009
+
+[polar14]
+authors = ["Tao Lin", "Chris Chu"]
+title = "POLAR 2.0: An Effective Routability-Driven Placer"
+
+[ntuplace4dr18]
+authors = [
+  "Chau-Chin Huang",
+  "Hsin-Ying Lee",
+  "Bo-Qiao Lin",
+  "Sheng-Wei Yang",
+  "Chin-Hao Chang",
+  "Szu-To Chen",
+  "Yao-Wen Chang",
+  "Tung-Chieh Chen",
+  "Ismail Bustany",
+]
+title = "NTUplace4dr: A Detailed-Routing-Driven Placer for Mixed-Size Circuit Designs With Technology and Region Constraints"
+venue = "IEEE TCAD"
+volume = "37(3)"
+year = 2018
+
 # Timing, delay and routing trees
 
 [flute08]

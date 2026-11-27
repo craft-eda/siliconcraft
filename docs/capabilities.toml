@@ -987,7 +987,7 @@ need = "Padding and expansion from congestion maps"
 reference = "gpl -routability_driven"
 status = "in-progress"
 issues = [73, 1161]
-note = "`place.global` with `place.routability.enabled` inflates cells in congested tiles of a RUDY map inside the placement loop, with the defaults of gpl; off by default and not for mixed-size placement."
+note = "`place.global` with `place.routability.enabled` inflates cells in congested tiles of a RUDY map inside the placement loop, in bounded steps with deflation of the cells that leave congested tiles, and keeps the pass of the lowest routing cost; off by default and not for mixed-size placement."
 
 [[capability]]
 guide = "placement/global-placement#demand-and-capacity"

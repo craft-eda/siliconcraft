@@ -6,6 +6,8 @@
     clippy::float_cmp,
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::needless_range_loop,
     clippy::manual_assert_eq,
     clippy::many_single_char_names,
     reason = "tests; hand values compared exactly, bit vectors compared without printing"
@@ -21,7 +23,9 @@ use sc_grid::resource::ResourceModel;
 use sc_grid::rudy::RudyEstimator;
 use sc_kernel::{Env, Job, run_at};
 use sc_place::gp::filler;
-use sc_place::gp::routability::{Measured, congestion, next_ratios, utilisation};
+use sc_place::gp::routability::{
+    Inflation, Measured, Rationed, Sizing, Verdict, congestion, next_sizes, utilisation,
+};
 use sc_place::knobs::{GlobalKnobs, RoutabilityKnobs};
 use sc_place::rudy::{DEMAND_FRAC_BITS, rudy};
 use sc_place::{Density, GpState, Init, NetWeigher, PlaceModel, Route, global, global_routable};
@@ -46,7 +50,7 @@ fn util_of(
     utilisation(m, x, y, &mut route, &Job::new(None), scale)
 }
 
-/// `Measured::take` with the provider `rudy`.
+/// `Measured::take` with the provider `rudy`, at the level of the knobs.
 fn take_of(
     m: &PlaceModel,
     x: &[f64],
@@ -54,9 +58,28 @@ fn take_of(
     map: &ResourceModel,
     scale: f64,
 ) -> Result<Measured, sc_api::diag::Diagnostic> {
+    take_level(
+        m,
+        x,
+        y,
+        map,
+        scale,
+        RoutabilityKnobs::default().min_congestion,
+    )
+}
+
+/// `Measured::take` with the provider `rudy` and the level `level`.
+fn take_level(
+    m: &PlaceModel,
+    x: &[f64],
+    y: &[f64],
+    map: &ResourceModel,
+    scale: f64,
+    level: f64,
+) -> Result<Measured, sc_api::diag::Diagnostic> {
     let mut est = RudyEstimator::new();
     let mut route = Route::new(map, &mut est)?;
-    Measured::take(m, x, y, &mut route, &Job::new(None), scale)
+    Measured::take(m, x, y, &mut route, &Job::new(None), scale, level)
 }
 
 /// `global_routable` with the provider `rudy`.
@@ -106,90 +129,361 @@ fn tile_of_first_cell(m: &PlaceModel, map: &RouteMap, x: &[f64], y: &[f64]) -> (
     (i, t)
 }
 
-fn cells_at_origin(m: &PlaceModel) -> (Vec<f64>, Vec<f64>) {
-    (vec![0.0; m.objs.len()], vec![0.0; m.objs.len()])
+/// A hand model: four cells in four tiles of a map of 8 DBU tiles, every other movable cell in a
+/// tile of its own far from them, and the density model of the design.
+struct Hand {
+    m: PlaceModel,
+    map: RouteMap,
+    d: Density,
+    cells: [usize; 4],
+    x: Vec<f64>,
+    y: Vec<f64>,
+    plan: usize,
 }
 
-#[test]
-fn the_ratio_is_the_utilisation_over_the_floor_to_the_exponent_and_capped() {
-    let m = synth(200);
-    let map = flat(grid_of(&m, 16), 1000);
-    let (x, y) = cells_at_origin(&m);
-    let prev = vec![1.0; m.objs.len()];
-    let (first, t) = tile_of_first_cell(&m, &map, &x, &y);
-    let mut util = vec![0.0; map.grid().len()];
-    let k = knobs();
-    // 1.2 / 0.95 squared.
-    util[t] = 1.2;
-    let (r, _) = next_ratios(&m, (&x, &y), &util, &map, &prev, &k, 1e18, None);
-    let want = (1.2_f64 / 0.95).powf(2.0);
-    assert!((r[first] - want).abs() < 1e-12, "{} {want}", r[first]);
-    // Below the floor: no change. Fixed objects never change.
-    util[t] = 0.9;
-    let (r, s) = next_ratios(&m, (&x, &y), &util, &map, &prev, &k, 1e18, None);
-    assert!(r.iter().all(|&v| v == 1.0));
-    assert_eq!(s.added, 0.0);
-    // 1.9 / 0.95 squared is 4: capped at max_ratio 3.
-    util[t] = 1.9;
-    let (r, s) = next_ratios(&m, (&x, &y), &util, &map, &prev, &k, 1e18, None);
-    assert_eq!(r[first], 3.0);
-    assert_eq!(s.max, 3.0);
-    let fixed = (0..m.objs.len()).find(|&i| !m.objs.movable[i]).unwrap();
-    assert_eq!(r[fixed], 1.0);
-}
+/// The tile `(i, j)` of the hand model.
+const HOME: (usize, usize) = (4, 4);
 
-#[test]
-fn ratios_accumulate_over_passes_and_the_cap_is_per_pass() {
+fn hand() -> Hand {
     let m = synth(200);
-    let map = flat(grid_of(&m, 16), 1000);
-    let (x, y) = cells_at_origin(&m);
-    let (first, t) = tile_of_first_cell(&m, &map, &x, &y);
-    let mut util = vec![0.0; map.grid().len()];
-    util[t] = 1.2;
-    let k = knobs();
-    let mut prev = vec![1.0; m.objs.len()];
-    prev[first] = 1.5;
-    let (r, _) = next_ratios(&m, (&x, &y), &util, &map, &prev, &k, 1e18, None);
-    let dr = (1.2_f64 / 0.95).powf(2.0);
-    assert!((r[first] - 1.5 * dr).abs() < 1e-12, "{}", r[first]);
-    // A cell out of the hot tiles keeps its earlier ratio.
-    let other = (0..m.objs.len())
-        .find(|&i| m.objs.movable[i] && i != first)
-        .unwrap();
-    let mut prev = vec![1.0; m.objs.len()];
-    prev[other] = 1.7;
-    let none = vec![0.0; map.grid().len()];
-    let (r, _) = next_ratios(&m, (&x, &y), &none, &map, &prev, &k, 1e18, None);
-    assert_eq!(r[other], 1.7);
-    // The cap is on the ratio of one pass, not on the accumulated one.
-    util[t] = 1.9;
-    prev[first] = 2.0;
-    let (r, _) = next_ratios(&m, (&x, &y), &util, &map, &prev, &k, 1e18, None);
-    assert_eq!(r[first], 6.0);
-}
-
-#[test]
-fn the_added_area_is_rationed_by_one_factor() {
-    let m = synth(200);
-    let map = flat(grid_of(&m, 16), 1000);
-    let (x, y) = cells_at_origin(&m);
-    let prev = vec![1.0; m.objs.len()];
-    let mut util = vec![0.0; map.grid().len()];
-    let (_, t) = tile_of_first_cell(&m, &map, &x, &y);
-    util[t] = 1.9;
-    let k = knobs();
-    let (full, s) = next_ratios(&m, (&x, &y), &util, &map, &prev, &k, 1e18, None);
-    assert_eq!(s.scale, 1.0);
-    let total = s.added;
-    assert!(total > 0.0);
-    let (half, s2) = next_ratios(&m, (&x, &y), &util, &map, &prev, &k, total / 2.0, None);
-    assert!((s2.scale - 0.5).abs() < 1e-12, "{}", s2.scale);
-    assert!((s2.added - total / 2.0).abs() < total * 1e-9);
-    // The excess of every ratio is halved, not the ratios.
-    for i in 0..full.len() {
-        assert!((half[i] - 1.0 - (full[i] - 1.0) / 2.0).abs() < 1e-12);
+    let map = flat(grid_of(&m, 8), 1000);
+    let gk = GlobalKnobs {
+        target_density: 0.9,
+        ..GlobalKnobs::default()
+    };
+    let plan = filler::plan(&m, &gk).unwrap();
+    let d = Density::new(&m, &plan, &gk).unwrap();
+    let movable: Vec<usize> = (0..m.objs.len()).filter(|&i| m.objs.movable[i]).collect();
+    let cells = [movable[0], movable[1], movable[2], movable[3]];
+    let g = map.grid();
+    let corner = |(i, j): (usize, usize)| {
+        (
+            f64::from(g.x_span(i).0) + 1.0,
+            f64::from(g.y_span(j).0) + 1.0,
+        )
+    };
+    let mut x = vec![0.0; m.objs.len()];
+    let mut y = vec![0.0; m.objs.len()];
+    for &i in &movable {
+        (x[i], y[i]) = corner(HOME);
     }
-    assert_eq!(s2.max, 2.0);
+    for (k, &i) in cells.iter().enumerate() {
+        (x[i], y[i]) = corner((k, 0));
+    }
+    Hand {
+        m,
+        map,
+        d,
+        cells,
+        x,
+        y,
+        plan: plan.count,
+    }
+}
+
+impl Hand {
+    /// The utilisation of every tile: `base`, with `set` tiles at their value.
+    fn util(&self, base: f64, set: &[((usize, usize), f64)]) -> Vec<f64> {
+        let g = self.map.grid();
+        let mut u = vec![base; g.len()];
+        for &((i, j), v) in set {
+            u[g.index(i, j)] = v;
+        }
+        u
+    }
+
+    /// The tile `k` of the four cells: `(k, 0)`.
+    fn t(k: usize) -> (usize, usize) {
+        (k, 0)
+    }
+
+    fn state(&self) -> Inflation {
+        Inflation::start(self.m.objs.len(), self.plan, self.d.target())
+    }
+
+    fn next(&self, util: &[f64], st: &Inflation, allowed: f64) -> (Inflation, Rationed) {
+        let k = knobs();
+        let sz = Sizing {
+            m: &self.m,
+            map: &self.map,
+            k: &k,
+            base: &self.d,
+        };
+        next_sizes(&sz, (&self.x, &self.y), util, st, allowed)
+    }
+
+    /// The area `sum a_i (r_i - 1)` of a state, from the base sizes.
+    fn added(&self, st: &Inflation) -> f64 {
+        (0..self.m.objs.len())
+            .filter(|&i| self.m.objs.movable[i])
+            .map(|i| {
+                let (w, h) = self.d.base_size(i);
+                w * h * (st.ratio[i] - 1.0)
+            })
+            .sum()
+    }
+}
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-12 * b.abs().max(1.0)
+}
+
+/// The momentum rule of Eq. 11 and 12, written out for one cell.
+fn momentum(prev: f64, step0: f64, c0: f64, m0: f64, c: f64, mean: f64) -> (f64, f64) {
+    let delta = if c < mean && c0 > m0 {
+        -(c0 * mean - c * m0) / (m0 * mean)
+    } else {
+        1.0
+    };
+    let dr = 0.4 * step0 + 0.6 * delta * c;
+    ((prev + dr).clamp(0.9, 3.0), dr)
+}
+
+#[test]
+fn momentum_follows_the_published_steps_and_deflates_a_cell_that_left_the_hot_tiles() {
+    let h = hand();
+    let n = h.map.grid().len() as f64;
+    let c = |u: f64| (u / 0.95 - 1.0).max(0.0);
+    // Pass 1: the first step is the congestion itself (r_0 = 1, dr_1 = C_1).
+    let u1 = h.util(
+        0.5,
+        &[(Hand::t(0), 1.9), (Hand::t(1), 1.425), (Hand::t(2), 0.5)],
+    );
+    let (s1, r1) = h.next(&u1, &h.state(), 1e18);
+    let cs = [c(1.9), c(1.425), 0.0, 0.0];
+    for k in 0..4 {
+        let want = (1.0 + cs[k]).clamp(0.9, 3.0);
+        assert!(
+            close(s1.ratio[h.cells[k]], want),
+            "{k}: {}",
+            s1.ratio[h.cells[k]]
+        );
+        assert!(close(s1.step[h.cells[k]], cs[k]));
+    }
+    let mean1 = (c(1.9) + c(1.425)) / n;
+    assert!(close(s1.mean, mean1), "{} {mean1}", s1.mean);
+    assert_eq!(r1.freed, 0.0);
+    // Pass 2: every other tile is hot, so the mean is high; the first cell is in a tile with
+    // little congestion, below the mean, and was above the mean: it deflates by delta.
+    let mut set: Vec<((usize, usize), f64)> = vec![];
+    let g = h.map.grid();
+    for j in 1..g.ny() {
+        for i in 0..g.nx() {
+            if (i, j) != HOME {
+                set.push(((i, j), 1.9));
+            }
+        }
+    }
+    set.push((Hand::t(0), 1.045));
+    set.push((Hand::t(1), 1.9));
+    set.push((Hand::t(2), 1.2));
+    let u2 = h.util(1.9, &set);
+    let (s2, _) = h.next(&u2, &s1, 1e18);
+    let mean2 = {
+        let tot: f64 = u2.iter().map(|&u| c(u)).sum();
+        tot / n
+    };
+    // The third cell was not above the mean before (it had no congestion) and is below it now:
+    // its `delta` stays 1, since Eq. 12 deflates only a cell that left a tile above the mean.
+    for k in 0..3 {
+        let c1 = cs[k];
+        let c2 = c([1.045, 1.9, 1.2][k]);
+        let (want, dr) = momentum(
+            s1.ratio[h.cells[k]],
+            s1.step[h.cells[k]],
+            c1,
+            mean1,
+            c2,
+            mean2,
+        );
+        assert!(
+            close(s2.ratio[h.cells[k]], want),
+            "{k}: {} {want}",
+            s2.ratio[h.cells[k]]
+        );
+        assert!(
+            close(s2.step[h.cells[k]], dr),
+            "{k}: {} {dr}",
+            s2.step[h.cells[k]]
+        );
+    }
+    assert_eq!(
+        s2.ratio[h.cells[0]], 0.9,
+        "the cell that left the hot tiles shrinks to the floor"
+    );
+    assert!(s2.ratio[h.cells[1]] > s1.ratio[h.cells[1]] - 1e-12);
+}
+
+#[test]
+fn a_cell_that_left_the_hot_tiles_is_deflated_and_its_area_returns_as_fillers() {
+    let h = hand();
+    let fa = h.d.filler_area_one();
+    // Pass 1: the home tile of the cells is hot, every other tile is cool: the cells grow and
+    // use up fillers.
+    let u1 = h.util(0.5, &[(HOME, 1.9)]);
+    let (s1, r1) = h.next(&u1, &h.state(), 1e18);
+    assert!(r1.added > 0.0);
+    let taken = (r1.added / fa).floor() as usize;
+    assert_eq!(s1.fillers, h.plan - taken.min(h.plan));
+    assert!(s1.fillers < h.plan, "the pass uses fillers");
+    // Pass 2: every other tile is hot, so the mean congestion is high, and the home tile is
+    // below it: the cells that were above the mean before deflate, and the freed area comes back
+    // as fillers.
+    let u2 = h.util(1.9, &[(HOME, 1.045)]);
+    let (s2, r2) = h.next(&u2, &s1, 1e18);
+    assert!(r2.freed > 0.0 && r2.added < 0.0, "{r2:?}");
+    assert!(s2.spent < s1.spent);
+    let back = (s2.spent.max(0.0) / fa).floor() as usize;
+    assert_eq!(s2.fillers, h.plan - back.min(h.plan));
+    assert!(s2.fillers > s1.fillers, "{} {}", s2.fillers, s1.fillers);
+    assert!(s2.ratio.iter().all(|&r| r >= 0.9 - 1e-12));
+}
+
+#[test]
+fn a_pass_that_asks_for_more_than_allowed_adds_exactly_what_is_allowed() {
+    let h = hand();
+    // Four cells ask for area; every other cell has no congestion and keeps its size.
+    let util = h.util(
+        0.95,
+        &[
+            (Hand::t(0), 1.9),
+            (Hand::t(1), 1.9),
+            (Hand::t(2), 1.9),
+            (Hand::t(3), 1.9),
+        ],
+    );
+    let (full, rf) = h.next(&util, &h.state(), 1e18);
+    assert_eq!(rf.scale, 1.0);
+    let ask = h.added(&full);
+    assert!(ask > 0.0 && close(ask, rf.wanted));
+    for share in [0.5, 0.25, 0.01] {
+        let allowed = ask * share;
+        let (cut, r) = h.next(&util, &h.state(), allowed);
+        assert!(close(r.scale, share), "{} {share}", r.scale);
+        assert!(
+            (r.added - allowed).abs() <= 1e-9 * allowed,
+            "{} {allowed}",
+            r.added
+        );
+        let got = h.added(&cut);
+        assert!((got - allowed).abs() <= 1e-9 * allowed, "{got} {allowed}");
+    }
+}
+
+#[test]
+fn the_area_a_cell_frees_is_credited_to_the_cut_of_the_others() {
+    let h = hand();
+    // Pass 1: the first cell is in a hot tile and grows to twice its area.
+    let u1 = h.util(0.5, &[(Hand::t(0), 1.9)]);
+    let (s1, _) = h.next(&u1, &h.state(), 1e18);
+    assert_eq!(s1.ratio[h.cells[0]], 2.0);
+    // Pass 2: it is in a cool tile among hot ones and deflates, every other cell asks for 0.6 of
+    // its area. The net area of the pass is cut to half of what is asked: what the first cell
+    // frees is counted, so the net is the allowed area and not that less the freed one.
+    let u2 = h.util(1.9, &[(Hand::t(0), 1.045)]);
+    let (_, full) = h.next(&u2, &s1, 1e18);
+    assert!(
+        full.freed > 0.0 && full.wanted > 100.0 * full.freed,
+        "{full:?}"
+    );
+    let allowed = (full.wanted - full.freed) / 2.0;
+    let (cut, r) = h.next(&u2, &s1, allowed);
+    assert!(r.scale < 1.0);
+    assert!(
+        (r.added - allowed).abs() <= 1e-9 * allowed,
+        "{} {allowed}",
+        r.added
+    );
+    let net = h.added(&cut) - h.added(&s1);
+    assert!((net - allowed).abs() <= 1e-9 * allowed, "{net} {allowed}");
+}
+
+#[test]
+fn a_state_is_a_mark_the_same_pass_from_a_clone_gives_the_same_bits() {
+    let h = hand();
+    let util = h.util(0.6, &[(Hand::t(0), 2.0), (Hand::t(1), 1.5)]);
+    let (s1, _) = h.next(&util, &h.state(), 1e18);
+    let mark = s1.clone();
+    let (s2, _) = h.next(&util, &s1, 1e18);
+    let (s3, _) = h.next(&util, &s2, 1e18);
+    let (again, _) = h.next(&util, &mark, 1e18);
+    let (again, _) = h.next(&util, &again, 1e18);
+    assert_eq!(again, s3);
+    let bits = |s: &Inflation| s.ratio.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+    assert_eq!(bits(&again), bits(&s3));
+}
+
+#[test]
+fn no_cell_leaves_the_bounds_after_any_number_of_passes() {
+    let h = hand();
+    let g = h.map.grid().len();
+    // A fixed seed; the utilisation of every tile changes at every pass.
+    let mut s = 0x2545_f491_4f6c_dd1d_u64;
+    let mut next = move || {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        (s >> 11) as f64 / (1_u64 << 53) as f64
+    };
+    let (lo, hi) = (knobs().ratio_min, knobs().ratio_max);
+    let mut st = h.state();
+    for pass in 0..40 {
+        let util: Vec<f64> = (0..g).map(|_| next() * 4.0).collect();
+        let allowed = if pass % 3 == 0 { 1e18 } else { 5.0 };
+        st = h.next(&util, &st, allowed).0;
+        for i in 0..h.m.objs.len() {
+            let r = st.ratio[i];
+            if h.m.objs.movable[i] {
+                assert!(r >= lo - 1e-12 && r <= hi + 1e-12, "pass {pass}: {r}");
+            } else {
+                assert_eq!(r, 1.0, "a fixed object never changes");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_best_pass_is_the_lowest_routing_cost_and_the_wire_breaks_a_tie() {
+    let low_cost_high_rc = Verdict {
+        cost: 5,
+        hpwl: 90.0,
+        rc: 2.0,
+    };
+    let high_cost_low_rc = Verdict {
+        cost: 9,
+        hpwl: 10.0,
+        rc: 1.0,
+    };
+    assert!(low_cost_high_rc.beats(&high_cost_low_rc));
+    assert!(!high_cost_low_rc.beats(&low_cost_high_rc));
+    let tie = Verdict {
+        hpwl: 80.0,
+        ..low_cost_high_rc
+    };
+    assert!(tie.beats(&low_cost_high_rc));
+    assert!(!low_cost_high_rc.beats(&tie));
+    assert!(!tie.beats(&tie));
+}
+
+#[test]
+fn the_routing_cost_is_the_use_above_the_level_times_the_capacity_in_whole_units() {
+    let m = synth(300);
+    let map = flat(grid_of(&m, 16), 1000);
+    let s = GpState::new(&m, 0);
+    let k = knobs();
+    let meas = take_level(&m, &s.x, &s.y, &map, 4.0, k.min_congestion).unwrap();
+    let util = util_of(&m, &s.x, &s.y, &map, 4.0).unwrap();
+    let want: u64 = util
+        .iter()
+        .filter(|&&u| u > k.min_congestion)
+        .map(|&u| ((u - k.min_congestion) * 1000.0).round() as u64)
+        .sum();
+    assert!(want > 0, "the scale makes some tiles hot");
+    let v = meas.judge(&map, 1.0);
+    assert_eq!(v.cost, want);
+    // A tile with no free track costs nothing, whatever its value: a level of 100 costs 0.
+    let none = take_level(&m, &s.x, &s.y, &map, 4.0, 1.0e12).unwrap();
+    assert_eq!(none.judge(&map, 1.0).cost, 0);
 }
 
 #[test]
@@ -553,7 +847,7 @@ fn as_f64(v: &toml::Value) -> f64 {
 fn the_defaults_are_those_of_gpl() {
     let table = gpl_values();
     let rows = table["value"].as_array().unwrap();
-    assert!(rows.len() >= 13, "every knob of the rule is listed");
+    assert!(rows.len() >= 10, "every knob of the rule is listed");
     let k = RoutabilityKnobs::default();
     let defs = sc_place::knobs::PlaceRoutabilityKnobs::defs();
     for r in rows {
@@ -568,11 +862,8 @@ fn the_defaults_are_those_of_gpl() {
             "check_overflow" => k.check_overflow,
             "max_density" => k.max_density,
             "target_rc" => k.target_rc,
-            "coef" => k.coef,
-            "max_ratio" => k.max_ratio,
             "min_congestion" => k.min_congestion,
             "budget" => k.budget,
-            "budget_passes" => k.budget_passes as f64,
             "stall_gain" => k.stall_gain,
             "stall_rounds" => k.stall_rounds as f64,
             "max_rounds" => k.max_rounds as f64,
@@ -600,6 +891,30 @@ fn the_defaults_are_those_of_gpl() {
         sc_place::gp::routability::IGNORE_BLOCKAGE,
         as_f64(&ignore["value"])
     );
+}
+
+/// The defaults of the momentum rule are the values of the paper (Differentiable Net-Moving and
+/// Local Congestion Mitigation, section III-B: alpha 0.4, ratio from 0.9; the largest ratio is that of `gpl`) and the area one pass
+/// adds is the 1 percent of the core of CRISP (ICCAD 2009, p. 4), in the engine and in the
+/// registry.
+#[test]
+fn the_momentum_defaults_are_those_of_the_paper_and_the_pass_area_is_that_of_crisp() {
+    let k = RoutabilityKnobs::default();
+    assert_eq!((k.momentum, k.ratio_min, k.ratio_max), (0.4, 0.9, 3.0));
+    assert_eq!(k.pass_area, 0.01);
+    let defs = sc_place::knobs::PlaceRoutabilityKnobs::defs();
+    for (name, want) in [
+        ("momentum", 0.4),
+        ("ratio_min", 0.9),
+        ("ratio_max", 3.0),
+        ("pass_area", 0.01),
+    ] {
+        let def = defs
+            .iter()
+            .find(|d| d.name == format!("place.routability.{name}"))
+            .unwrap();
+        assert_eq!(def.default, sc_api::knob::KnobValue::Float(want), "{name}");
+    }
 }
 
 /// A tile with a blockage at or above the ignore ratio, or without a movable cell centre, is not
@@ -648,10 +963,13 @@ fn a_knob_out_of_range_is_plc0409() {
             (|k: &mut RoutabilityKnobs| k.budget = 0.0) as fn(&mut RoutabilityKnobs),
         ),
         ("check_overflow", |k| k.check_overflow = 1.5),
-        ("max_ratio", |k| k.max_ratio = 0.5),
+        ("pass_area", |k| k.pass_area = 0.0),
         ("rudy_scale", |k| k.rudy_scale = f64::NAN),
         ("stall_rounds", |k| k.stall_rounds = 0),
-        ("budget_passes", |k| k.budget_passes = 0),
+        ("pass_area", |k| k.pass_area = 1.5),
+        ("momentum", |k| k.momentum = 1.5),
+        ("ratio_min", |k| k.ratio_min = 0.0),
+        ("ratio_max", |k| k.ratio_max = 0.5),
         ("snapshot_overflow", |k| k.snapshot_overflow = 0.2),
     ] {
         let mut k = rounds_knobs();
@@ -826,12 +1144,24 @@ fn the_ratios_are_looked_up_where_the_map_was_measured() {
     cap[hot] = 1;
     let map = route_map(grid, cap, FRAC);
     let measured = take_of(&m, &x, &y, &map, 1.0).unwrap();
-    let prev = vec![1.0; n];
-    let (r, s) = measured.ratios(&m, &map, &prev, &knobs(), 1e18, None);
-    assert_eq!(r[first], 3.0, "{s:?}");
+    let gk = GlobalKnobs {
+        target_density: 0.7,
+        ..GlobalKnobs::default()
+    };
+    let d = Density::new(&m, &filler::plan(&m, &gk).unwrap(), &gk).unwrap();
+    let st = Inflation::start(n, 0, 0.7);
+    let k = knobs();
+    let sz = Sizing {
+        m: &m,
+        map: &map,
+        k: &k,
+        base: &d,
+    };
+    let (r, s) = measured.next(&sz, &st, 1e18);
+    assert_eq!(r.ratio[first], knobs().ratio_max, "{s:?}");
     // The cells of the other tiles are not inflated.
     let other = (0..n).find(|&i| m.objs.movable[i] && i != first).unwrap();
-    assert_eq!(r[other], 1.0);
+    assert_eq!(r.ratio[other], 1.0);
     // The same utilisation read at the positions of another placement (every cell at the
     // corner, as the snapshot of a pause could be) gives the first cell nothing.
     let (mut sx, mut sy) = (vec![0.0; n], vec![0.0; n]);
@@ -842,8 +1172,8 @@ fn the_ratios_are_looked_up_where_the_map_was_measured() {
         }
     }
     let util = util_of(&m, &x, &y, &map, 1.0).unwrap();
-    let (stale, _) = next_ratios(&m, (&sx, &sy), &util, &map, &prev, &knobs(), 1e18, None);
-    assert_eq!(stale[first], 1.0);
+    let (stale, _) = next_sizes(&sz, (&sx, &sy), &util, &st, 1e18);
+    assert_eq!(stale.ratio[first], 1.0);
 }
 
 #[test]
@@ -949,14 +1279,44 @@ fn kept_and_rcs(diags: &[Diagnostic]) -> (usize, f64, Vec<f64>) {
         .split("RC by pass ")
         .nth(1)
         .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
         .split(' ')
         .map(|v| v.parse().unwrap())
         .collect();
     (kept, rc_kept, rcs)
 }
 
+/// The routing cost of every pass and of the pass kept, from the note of the run.
+fn kept_and_costs(diags: &[Diagnostic]) -> (u64, Vec<u64>) {
+    let d = diags
+        .iter()
+        .find(|d| d.code().as_str() == "PLC0412")
+        .unwrap();
+    let kept = d
+        .message
+        .split("routing cost ")
+        .nth(1)
+        .unwrap()
+        .split(' ')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let costs = d
+        .message
+        .split("routing cost by pass ")
+        .nth(1)
+        .unwrap()
+        .split(' ')
+        .map(|v| v.parse().unwrap())
+        .collect();
+    (kept, costs)
+}
+
 #[test]
-fn the_sizes_kept_are_those_of_the_pass_with_the_lowest_rc() {
+fn the_pass_kept_is_the_one_with_the_lowest_routing_cost() {
     let m = synth(3000);
     let map = calibrated(&m, 12, 1.6);
     let mut k = rounds_knobs();
@@ -964,15 +1324,56 @@ fn the_sizes_kept_are_those_of_the_pass_with_the_lowest_rc() {
     k.routability.stall_rounds = 5;
     let (_, _, diags) = run_rounds(&m, &map, &k, 2);
     let (kept, rc_kept, rcs) = kept_and_rcs(&diags);
+    let (cost_kept, costs) = kept_and_costs(&diags);
     assert!(rcs.len() >= 3, "{rcs:?}");
-    let best = rcs.iter().copied().fold(f64::INFINITY, f64::min);
-    // The first lowest, to three decimals as the note writes it.
-    assert!((rc_kept - best).abs() < 1e-3, "{rc_kept} {best} {rcs:?}");
-    assert_eq!(
-        kept,
-        1 + rcs.iter().position(|&v| (v - best).abs() < 1e-9).unwrap()
-    );
-    let _ = (congestion, Measured::take);
+    assert_eq!(costs.len(), rcs.len());
+    // The pass kept has the lowest routing cost (the first of equal ones, whose wire may
+    // differ), and its RC is the one the note gives for it.
+    let best = costs.iter().copied().min().unwrap();
+    assert_eq!(cost_kept, best, "{costs:?}");
+    assert_eq!(costs[kept - 1], best, "{kept} {costs:?}");
+    assert!((rc_kept - rcs[kept - 1]).abs() < 1e-3, "{rc_kept} {rcs:?}");
+}
+
+/// The kept state comes back: a run that goes on after its best pass ends with the sizes of that
+/// pass, so its positions are those of a run that stops at the best pass. The passes of the
+/// first run inflate again after the best pass (the last one was never measured), so a run
+/// that left those sizes in force would end elsewhere.
+#[test]
+fn the_state_of_the_best_pass_comes_back_before_the_last_run() {
+    let m = synth(3000);
+    let map = calibrated(&m, 12, 1.6);
+    let mut found = None;
+    // A run whose best pass is not its last: the cost does not fall at every pass.
+    for (pass_area, stall_gain) in [
+        (0.01, 0.0),
+        (0.05, 0.0),
+        (0.2, 0.0),
+        (0.05, 0.2),
+        (0.2, 0.2),
+    ] {
+        let mut k = rounds_knobs();
+        k.routability.max_rounds = 12;
+        k.routability.stall_rounds = 12;
+        k.routability.stall_gain = stall_gain;
+        k.routability.pass_area = pass_area;
+        k.routability.ratio_max = 3.0;
+        let (out, _, diags) = run_rounds(&m, &map, &k, 2);
+        let (kept, _, _) = kept_and_rcs(&diags);
+        let passes = passes_of(&diags);
+        if kept < passes {
+            found = Some((k, out, kept));
+            break;
+        }
+    }
+    let (mut k, all, kept) = found.expect("a run with a best pass before its last");
+    // The same run stopped at the best pass: its passes are the first `kept` of the long run, and
+    // it ends at the pass `kept` after inflating once more, so it too depends on the restore.
+    k.routability.max_rounds = kept;
+    let (stopped, _, diags) = run_rounds(&m, &map, &k, 2);
+    assert_eq!(passes_of(&diags), kept);
+    let positions = |v: &[u64]| v[..2 * m.objs.len()].to_vec();
+    assert_eq!(positions(&all), positions(&stopped));
 }
 
 #[test]

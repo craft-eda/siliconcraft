@@ -23,16 +23,6 @@ value = 1.01
 source = "src/gpl/include/gpl/Replace.h:102 routabilityTargetRcMetric"
 
 [[value]]
-knob = "coef"
-value = 2.0
-source = "src/gpl/include/gpl/Replace.h:103 routabilityInflationRatioCoef"
-
-[[value]]
-knob = "max_ratio"
-value = 3.0
-source = "src/gpl/include/gpl/Replace.h:104 routabilityMaxInflationRatio"
-
-[[value]]
 knob = "min_congestion"
 value = 0.95
 source = "src/gpl/include/gpl/Replace.h:105 routabilityMinCongestionForInflation"
@@ -41,11 +31,6 @@ source = "src/gpl/include/gpl/Replace.h:105 routabilityMinCongestionForInflation
 knob = "budget"
 value = 0.30
 source = "src/gpl/include/gpl/Replace.h:111 routabilityMaxInflationTotal"
-
-[[value]]
-knob = "budget_passes"
-value = 6
-source = "src/gpl/src/routeBase.h:248 kBudgetPasses"
 
 [[value]]
 knob = "stall_gain"

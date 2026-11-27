@@ -5,10 +5,8 @@
 //! `RePlAce` (TCAD 2019, section V-D, p. 9, Algorithm 5) interrupts the Nesterov loop at a
 //! density overflow, measures the routing congestion, inflates the cells of congested tiles,
 //! goes back and places again, within a budget of inflated area, until RC is below 1.01 (p. 9;
-//! the default of `target_rc` too).
-//! The per-pass rule is the superlinear inflation of Eq. 12 (p. 8): the area ratio is the
-//! congestion to a power, bounded, and the sides grow by its square root. `gpl` of `OpenROAD`
-//! (`nesterovPlace.cpp`, `routeBase.cpp`) implements it as follows, and so do we:
+//! the default of `target_rc` too). The passes of `gpl` of `OpenROAD` (`nesterovPlace.cpp`,
+//! `routeBase.cpp`) are the frame, and so are ours; the per-cell rule is not theirs (below).
 //!
 //! 1. The first run goes to the snapshot overflow (0.6) and saves the whole state of the loop
 //!    there once: positions, momentum, gradients, penalty factor, step and weights
@@ -18,24 +16,39 @@
 //!    times `rudy_scale` ([`utilisation`]). RC is the mean of ACE(0.5), ACE(1), ACE(2) and
 //!    ACE(5), the mean utilisation of the 0.5, 1, 2 and 5 percent most utilised tiles
 //!    ([`congestion`]; ACE is GLARE, DAC 2012, the mean of the four is Eq. 14 of `RePlAce` with
-//!    every weight 1). Below `target_rc` the passes end and the run goes
-//!    on from the check as it is.
-//! 3. A pass that gains (more than `stall_gain` of the lowest RC so far) records the sizes, the
-//!    fillers and the target density in force: they are the placement just measured.
-//! 4. The tile ratio is `min((u / min_congestion)^coef, max_ratio)` for `u` at least
-//!    `min_congestion`; a cell takes the ratio of the tile of its centre and the ratios of the
-//!    passes multiply. The area asked for, `sum a_i prev_i (dr_i - 1)`, is cut by one factor on
-//!    `dr - 1` to at most one `budget_passes`th of `budget` times the movable area before the
-//!    first pass, and to what is left of the budget (`scaleInflationToBudget`).
-//! 5. The cells grow ([`crate::gp::Density::inflate`], the box keeps its centre). The fillers
-//!    of the added area are removed from the end of the list ([`crate::gp::Density::set_fillers`]).
-//!    When more than one filler of area is left, the target density becomes (cells + remaining
-//!    fillers) / whitespace ([`crate::gp::Density::set_target`]).
-//! 6. The passes end when the target density is above `max_density`, at `max_rounds`, after
-//!    `stall_rounds` passes without a gain, or when the budget is spent. The sizes, fillers and
-//!    target density of the best recorded pass come back (the pass inflated last was never
-//!    measured). Otherwise the next pass goes back to the snapshot and on to the check.
-//! 7. The last run goes from the snapshot to `overflow_stop`.
+//!    every weight 1). Below `target_rc` the passes end and the run goes on from the check as it
+//!    is.
+//! 3. The pass is judged by its routing cost ([`Verdict`]): the use above the level
+//!    `min_congestion` summed over the tiles in track length, the wire cost of Xplace-Route
+//!    (TCAD, Eq. 26b) on the summed map. The pass of the lowest cost, the shorter wire on a tie,
+//!    is the best pass and its state ([`Inflation`]) is kept: it is the placement just measured.
+//! 4. The next state comes from the momentum rule with deflation (Differentiable Net-Moving and
+//!    Local Congestion Mitigation, section III-B, Eq. 11 and 12): the congestion of the cell is
+//!    `C = max(0, u / min_congestion - 1)` of the tile of its centre (Xplace-Route, Eq. 23, with
+//!    the capacity at the level), the step is `dr = alpha dr_prev + (1 - alpha) delta C` (the
+//!    first step is `C`), and the ratio is `clamp(r_prev + dr, ratio_min, ratio_max)`. `delta`
+//!    is 1, and negative when the cell is now in a tile with a congestion above 0 and below the
+//!    mean and was in one above the mean: only then does `delta C` pull the step down, so only
+//!    then does a cell shrink. A cell that moved to a tile with no congestion (`C` 0) has no
+//!    `delta C` and keeps `alpha dr_prev`, as the paper prints it.
+//!    The defaults are `alpha` 0.4 and the floor 0.9 of the
+//!    paper and the ceiling 3, ours (the paper has 2, `RePlAce` 2.5; measured on the design
+//!    page); a ratio does not multiply across passes.
+//! 5. The area one pass adds is `pass_area` of the core (CRISP, ICCAD 2009, p. 4: 1 percent) net
+//!    of the area it frees, and what is left of the budget `budget` of the movable area before
+//!    the first pass, whichever is less: the growth steps of all cells are cut by one factor
+//!    (`gpl` has the same cut, `scaleInflationToBudget`).
+//! 6. The cells change size ([`crate::gp::Density::inflate`], the box keeps its centre). The
+//!    fillers follow the net area added so far: removed from the end of the list for added area,
+//!    put back for freed area ([`crate::gp::Density::set_fillers`]). When more than one filler
+//!    of area is not covered, the target density becomes (cells + remaining fillers) /
+//!    whitespace ([`crate::gp::Density::set_target`]).
+//! 7. The passes end when the target density is above `max_density`, at `max_rounds`, after
+//!    `stall_rounds` passes without a relative gain of `stall_gain` in the routing cost, when
+//!    the budget is spent, or when a pass changes no size. The state of the best pass comes back
+//!    (the pass inflated last was never measured). Otherwise the next pass goes back to the
+//!    snapshot and on to the check.
+//! 8. The last run goes from the snapshot to `overflow_stop`.
 //!
 //! # Our choices
 //!
@@ -49,27 +62,35 @@
 //! - Tiles are scored and inflated as in `gpl` (`markTilesWithMovableArea`, `ignoreEdgeRatio`
 //!   0.8): only those with a movable cell centre and a blockage below [`IGNORE_BLOCKAGE`].
 //!   `gpl` can also weight the nets of congested tiles (off by default); we weight no net.
+//! - The congestion is the summed RUDY use on the level `min_congestion`, not the overflow of
+//!   a router: the paper takes it from a global route. The level is the one the passes of `gpl`
+//!   act at. The quotients of `delta` need both means above 0: a pass with a mean of 0 takes
+//!   `delta` 1 (Eq. 12 divides by both).
+//! - The best pass is judged by the routing cost, and the stall rule counts the gain of the same
+//!   measure (the gain of RC ends the passes early, see the design page). RC is reported and
+//!   stops the passes at `target_rc`.
 //! - `gpl` rounds the sides to whole units; we keep them real. A removed filler has size 0
 //!   instead of leaving the variable list, so the vectors of the snapshot stay valid; it has no
 //!   charge and no force.
 //! - The ratio is by the tile of the cell centre. Fixed objects and macros are never inflated;
 //!   the mixed-size flow does not run passes.
-//! - A pass that inflates nothing ends the passes (a run again would give the same state).
 //!
 //! # Cost, parallelism and memory
 //!
-//! The map is RUDY (O(pins + tiles), per net chunk, integer sums), the utilisation and the
-//! ratios are per tile and per cell (`for_chunks_mut`), the sums are `tree_reduce` and the
-//! ranking is the stable parallel sort of `sc-grid`, so the result does not depend on the thread
-//! count. The loop over passes is serial: at most `max_rounds` steps, each of a constant number
-//! of passes over the cells and tiles, between runs of the (parallel) solver; it is edit-sized
-//! next to the iterations. The memory is a constant number of `f64` per object and filler and
-//! per tile and does not grow with the passes: the snapshot and the state at the check (the loop
-//! state, about 10 vectors of 16 bytes per variable each), the ratios of the pass and of the best
-//! pass (8 bytes per object each), transient arrays of 8 to 48 bytes per object while a pass is
-//! built, and 8 bytes of utilisation and 16 bytes of ranking per tile. A pass costs the
-//! iterations from the snapshot overflow to the check overflow; the last run costs those from the
-//! snapshot to the stop.
+//! The map is RUDY (O(pins + tiles), per net chunk, integer sums), the utilisation, the cost and
+//! the ratios are per tile and per cell (`for_chunks_mut`), the sums are `tree_reduce` (the cost
+//! is an integer sum), so the result does not depend on the thread count. The loop over passes
+//! is serial: at most `max_rounds` steps, each of a constant number of passes over the cells
+//! and tiles, between runs of the (parallel) solver; it is edit-sized next to the iterations.
+//! The state of a pass ([`Inflation`]) is three `f64` per object (ratio, step, congestion) and
+//! the best pass keeps a second one: 48 bytes per object, and the measured pass keeps a copy of
+//! the positions it was measured at (16 bytes per object) and its utilisation (8 bytes per
+//! tile). The rest is a constant number of
+//! `f64` per object and filler and per tile and does not grow with the passes: the snapshot and
+//! the state at the check (the loop state, about 10 vectors of 16 bytes per variable each),
+//! transient arrays of 8 to 48 bytes per object while a pass is built, and 8 bytes of
+//! utilisation per tile. A pass costs the iterations from the snapshot overflow to the check
+//! overflow; the last run costs those from the snapshot to the stop.
 
 #![allow(
     clippy::many_single_char_names,
@@ -81,7 +102,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
 use sc_grid::congestion::{
-    CongestionEstimator, CostClass, DirtySet, LayerDetail, Need, ace_of, admits, rc_of,
+    Basis, CongestionEstimator, CostClass, DirtySet, LayerDetail, Need, ace_of, admits, rc_of,
 };
 use sc_grid::resource::ResourceModel;
 use sc_grid::tiles::Tile;
@@ -183,6 +204,18 @@ pub fn utilisation(
     job: &Job,
     scale: f64,
 ) -> Result<Vec<f64>, Diagnostic> {
+    utilisation_basis(m, x, y, route, job, scale).map(|(u, _)| u)
+}
+
+/// [`utilisation`] with the basis of the demand the tiles were read on.
+fn utilisation_basis(
+    m: &PlaceModel,
+    x: &[f64],
+    y: &[f64],
+    route: &mut Route<'_>,
+    job: &Job,
+    scale: f64,
+) -> Result<(Vec<f64>, Basis), Diagnostic> {
     let n = m.objs.len();
     let mut pos = vec![Point { x: 0, y: 0 }; n];
     for_chunks_mut(&mut pos, GRAIN, |start, chunk| {
@@ -244,7 +277,7 @@ pub fn utilisation(
             }
         }
     });
-    Ok(util)
+    Ok((util, basis))
 }
 
 /// The congestion measure RC: the mean of ACE(0.5), ACE(1), ACE(2) and ACE(5), the mean
@@ -267,11 +300,12 @@ pub struct Measured {
     x: Vec<f64>,
     y: Vec<f64>,
     util: Vec<f64>,
+    cost: u64,
 }
 
 impl Measured {
     /// Measures the utilisation ([`utilisation`]) of the lower-left corners `x`, `y` and keeps
-    /// them.
+    /// them, with the routing cost of the map ([`Verdict`]) at the level `level`.
     ///
     /// # Errors
     /// The errors of [`utilisation`].
@@ -282,11 +316,15 @@ impl Measured {
         route: &mut Route<'_>,
         job: &Job,
         scale: f64,
+        level: f64,
     ) -> Result<Self, Diagnostic> {
+        let (util, basis) = utilisation_basis(m, x, y, route, job, scale)?;
+        let cost = routing_cost(&util, route.res, basis, level);
         Ok(Self {
             x: x.to_vec(),
             y: y.to_vec(),
-            util: utilisation(m, x, y, route, job, scale)?,
+            util,
+            cost,
         })
     }
 
@@ -296,103 +334,316 @@ impl Measured {
         congestion(&self.util, map)
     }
 
-    /// The area ratios of the next pass ([`next_ratios`]) with the cells at the positions the
-    /// map was measured on.
+    /// The verdict of the pass this was measured at, with the HPWL `hpwl` of its placement.
     #[must_use]
-    pub fn ratios(
-        &self,
-        m: &PlaceModel,
-        map: &ResourceModel,
-        prev: &[f64],
-        k: &RoutabilityKnobs,
-        allowed: f64,
-        base: Option<&Density>,
-    ) -> (Vec<f64>, Rationed) {
-        next_ratios(
-            m,
-            (&self.x, &self.y),
-            &self.util,
-            map,
-            prev,
-            k,
-            allowed,
-            base,
-        )
+    pub fn judge(&self, map: &ResourceModel, hpwl: f64) -> Verdict {
+        Verdict {
+            cost: self.cost,
+            hpwl,
+            rc: self.rc(map),
+        }
+    }
+
+    /// The state of the next pass ([`next_sizes`]) with the cells at the positions the map was
+    /// measured on.
+    #[must_use]
+    pub fn next(&self, sz: &Sizing<'_>, st: &Inflation, allowed: f64) -> (Inflation, Rationed) {
+        next_sizes(sz, (&self.x, &self.y), &self.util, st, allowed)
+    }
+}
+
+/// The routing cost of a map: `sum_t max(0, D(t) - level Cap(t))` over the scored tiles, in
+/// track length (DBU), each tile rounded to a whole unit before the integer sum, so it does not
+/// depend on the thread count. It is the wire cost of Xplace-Route (TCAD, Eq. 26b) on the
+/// summed map, with the capacity at the level the passes act at.
+fn routing_cost(util: &[f64], res: &ResourceModel, basis: Basis, level: f64) -> u64 {
+    // One entry per block of tiles, not per tile: the tiles of a block are read in order.
+    const BLOCK: usize = 4096;
+    let blocks: Vec<usize> = (0..util.len().div_ceil(BLOCK)).collect();
+    tree_reduce(
+        &blocks,
+        1,
+        |c| {
+            let mut sum = 0_u64;
+            for &b in c {
+                let lo = b * BLOCK;
+                for (k, &u) in util[lo..((b + 1) * BLOCK).min(util.len())]
+                    .iter()
+                    .enumerate()
+                {
+                    let t = lo + k;
+                    #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
+                    let cap = res.length_on(basis, t as Tile);
+                    if u > level && cap > 0 {
+                        #[allow(
+                            clippy::cast_precision_loss,
+                            clippy::cast_possible_truncation,
+                            clippy::cast_sign_loss,
+                            reason = "a length below 2^53, a non-negative excess"
+                        )]
+                        let v = ((u - level) * cap as f64).round() as u64;
+                        sum = sum.saturating_add(v);
+                    }
+                }
+            }
+            sum
+        },
+        u64::saturating_add,
+    )
+    .unwrap_or(0)
+}
+
+/// The verdict of a measured pass: the routing cost first, the HPWL to break ties, RC reported.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Verdict {
+    /// The routing cost of the map (module docs, step 3), in DBU.
+    pub cost: u64,
+    /// The HPWL of the placement the map was measured on, in DBU.
+    pub hpwl: f64,
+    /// The congestion measure RC of the map.
+    pub rc: f64,
+}
+
+impl Verdict {
+    /// Whether `self` is a better pass than `other`: a lower cost, or the same cost and a
+    /// shorter wire.
+    #[must_use]
+    pub fn beats(&self, other: &Verdict) -> bool {
+        self.cost < other.cost || (self.cost == other.cost && self.hpwl < other.hpwl)
+    }
+}
+
+/// Everything a pass changes, and nothing else. A clone is a mark: with the solver `Resume` it
+/// is a whole state to go back to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Inflation {
+    /// The inflations applied to get here (0 before the first).
+    pub pass: usize,
+    /// The area ratio `r_i` of every object, 1 for a fixed object and a macro.
+    pub ratio: Vec<f64>,
+    /// The step `dr_i` the rule asked for in the last pass (before the cut of the growth by
+    /// one factor), empty before the first.
+    pub step: Vec<f64>,
+    /// The congestion `C_i` of the last measured pass, empty before the first.
+    pub cong: Vec<f64>,
+    /// The mean congestion `Cbar` of the scored tiles of the last measured pass.
+    pub mean: f64,
+    /// The area added so far, after deflation.
+    pub spent: f64,
+    /// The fillers that carry charge.
+    pub fillers: usize,
+    /// The target density in force.
+    pub target: f64,
+    /// The target density before the first pass.
+    pub target0: f64,
+}
+
+impl Inflation {
+    /// The state before the first pass: every ratio 1, `fillers` fillers, target density
+    /// `target`.
+    #[must_use]
+    pub fn start(n: usize, fillers: usize, target: f64) -> Self {
+        Self {
+            pass: 0,
+            ratio: vec![1.0; n],
+            step: Vec::new(),
+            cong: Vec::new(),
+            mean: 0.0,
+            spent: 0.0,
+            fillers,
+            target,
+            target0: target,
+        }
     }
 }
 
 /// What one pass of inflation asked for and got.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rationed {
-    /// The area the rule asked for, `sum a_i (dr_i - 1)` over the movable cells.
+    /// The area the rule asked to add, `sum a_i (r_i - prev_i)` over the cells that grow.
     pub wanted: f64,
-    /// The area added, after rationing.
+    /// The area the rule frees, `sum a_i (prev_i - r_i)` over the cells that shrink.
+    pub freed: f64,
+    /// The cells that shrink.
+    pub shrunk: usize,
+    /// The net area added, after rationing: `scale * wanted - freed`.
     pub added: f64,
-    /// The factor on the excess of every ratio of the pass, at most 1.
+    /// The factor on every growth step, at most 1.
     pub scale: f64,
-    /// The largest accumulated area ratio.
+    /// The largest ratio.
     pub max: f64,
 }
 
-/// The accumulated area ratios after one more pass: `prev` times `1 + s (dr - 1)`, where `dr`
-/// is `min((u / min_congestion)^coef, max_ratio)` for the utilisation `u` of the tile of the
-/// centre of the cell (a cell with `u` below `min_congestion` has `dr` 1) and `s` is one factor
-/// so that the area added in this pass, `sum a_i prev_i (dr_i - 1)` with `a_i` the base area, is
-/// at most `allowed` (`gpl`, `scaleInflationToBudget`). The cells are at the lower-left corners
-/// `x`, `y`. Returns the ratios, one per object, and what the rationing did.
-#[must_use]
-#[allow(clippy::too_many_arguments, reason = "the arguments of one rule")]
-pub fn next_ratios(
-    m: &PlaceModel,
+/// The congestion `C = max(0, u / u0 - 1)` of a tile with utilisation `u` at the level `u0`
+/// (Xplace-Route, Eq. 23, with the capacity taken at the level). A tile that is not scored has
+/// none: `None`.
+fn congestion_of(u: f64, level: f64) -> Option<f64> {
+    (u >= 0.0).then(|| (u / level - 1.0).max(0.0))
+}
+
+/// The mean `Cbar` of the congestion over the scored tiles.
+fn mean_congestion(util: &[f64], level: f64) -> f64 {
+    let (sum, n) = tree_reduce(
+        util,
+        GRAIN,
+        |c| {
+            c.iter().fold((0.0, 0_usize), |(s, n), &u| {
+                congestion_of(u, level).map_or((s, n), |v| (s + v, n + 1))
+            })
+        },
+        |a, b| (a.0 + b.0, a.1 + b.1),
+    )
+    .unwrap_or((0.0, 0));
+    #[allow(clippy::cast_precision_loss, reason = "a tile count")]
+    if n == 0 { 0.0 } else { sum / n as f64 }
+}
+
+/// What a pass reads to size the cells: the model, the map the tiles of the cells come from, the
+/// knobs and the density model with the base sizes.
+#[derive(Clone, Copy)]
+pub struct Sizing<'a> {
+    /// The placement model.
+    pub m: &'a PlaceModel,
+    /// The resource model of the map.
+    pub map: &'a ResourceModel,
+    /// The knobs of the passes.
+    pub k: &'a RoutabilityKnobs,
+    /// The density model (base sizes, fillers, whitespace).
+    pub base: &'a Density,
+}
+
+/// The ratio each cell asks for, its step and its congestion, and the mean congestion of the
+/// scored tiles: the momentum rule with deflation (module docs) on the cells at `(x, y)`.
+fn ask_steps(
+    sz: &Sizing<'_>,
     (x, y): (&[f64], &[f64]),
     util: &[f64],
-    map: &ResourceModel,
-    prev: &[f64],
-    k: &RoutabilityKnobs,
-    allowed: f64,
-    base: Option<&Density>,
-) -> (Vec<f64>, Rationed) {
-    let n = m.objs.len();
-    let mut dr = vec![1.0; n];
-    for_chunks_mut(&mut dr, GRAIN, |start, chunk| {
-        for (j, r) in chunk.iter_mut().enumerate() {
+    st: &Inflation,
+) -> (Vec<[f64; 3]>, f64) {
+    let (m, k) = (sz.m, sz.k);
+    let level = k.min_congestion;
+    let mean = mean_congestion(util, level);
+    let first = st.cong.is_empty();
+    let alpha = k.momentum;
+    let mut ask = vec![[1.0_f64, 0.0, 0.0]; m.objs.len()];
+    for_chunks_mut(&mut ask, GRAIN, |start, chunk| {
+        for (j, o) in chunk.iter_mut().enumerate() {
             let i = start + j;
             if !m.objs.movable[i] {
                 continue;
             }
-            let t = centre_tile(m, map, x[i], y[i], i);
-            let u = util[t];
-            if u >= k.min_congestion {
-                *r = libm::pow(u / k.min_congestion, k.coef).min(k.max_ratio);
-            }
-        }
-    });
-    let mut extra = vec![0.0; n];
-    for_chunks_mut(&mut extra, GRAIN, |start, chunk| {
-        for (j, e) in chunk.iter_mut().enumerate() {
-            let i = start + j;
-            if m.objs.movable[i] && dr[i] > 1.0 {
-                let (w, h) = if let Some(d) = base {
-                    d.base_size(i)
+            let prev = st.ratio[i];
+            let t = centre_tile(m, sz.map, x[i], y[i], i);
+            let ci = congestion_of(util[t], level).unwrap_or(0.0);
+            // Eq. 11 and 12: the step is the congestion at the first pass (`dr_1 = C_1`), then
+            // the momentum of the last step and the congestion times `delta`.
+            let dr = if first {
+                ci
+            } else {
+                let (c0, m0) = (st.cong[i], st.mean);
+                // The cell is below the mean and was above it: `delta` is negative and the step
+                // deflates. The quotients need both means above 0 (ours; Eq. 12 divides by
+                // both).
+                let delta = if ci < mean && c0 > m0 && m0 > 0.0 && mean > 0.0 {
+                    -(c0 * mean - ci * m0) / (m0 * mean)
                 } else {
-                    let (w, h) = m.objs.size(i, m.objs.orient[i]);
-                    (f64::from(w), f64::from(h))
+                    1.0
                 };
-                *e = w * h * prev[i] * (dr[i] - 1.0);
+                alpha * st.step[i] + (1.0 - alpha) * delta * ci
+            };
+            *o = [(prev + dr).clamp(k.ratio_min, k.ratio_max), dr, ci];
+        }
+    });
+    (ask, mean)
+}
+
+/// The area the asks add (`wanted`), the area they free and the cells that shrink.
+fn area_of_asks(sz: &Sizing<'_>, ask: &[[f64; 3]], st: &Inflation) -> (f64, f64, usize) {
+    let mut area = vec![0.0; ask.len()];
+    for_chunks_mut(&mut area, GRAIN, |start, chunk| {
+        for (j, a) in chunk.iter_mut().enumerate() {
+            let i = start + j;
+            if sz.m.objs.movable[i] {
+                let (w, h) = sz.base.base_size(i);
+                *a = w * h * (ask[i][0] - st.ratio[i]);
             }
         }
     });
-    let wanted = tree_reduce(&extra, GRAIN, |c| c.iter().sum::<f64>(), |a, b| a + b).unwrap_or(0.0);
-    let scale = if wanted > allowed {
-        (allowed / wanted).max(0.0)
+    tree_reduce(
+        &area,
+        GRAIN,
+        |c| {
+            c.iter().fold((0.0, 0.0, 0_usize), |(g, f, n), &a| {
+                if a > 0.0 {
+                    (g + a, f, n)
+                } else {
+                    (g, f - a, n + usize::from(a < 0.0))
+                }
+            })
+        },
+        |a, b| (a.0 + b.0, a.1 + b.1, a.2 + b.2),
+    )
+    .unwrap_or((0.0, 0.0, 0))
+}
+
+/// The fillers that stay and the target density once `spent` area is added in all: whole fillers
+/// are taken for the net area, a freed area puts them back, and with area not covered by
+/// fillers the target density is the share of the whitespace that cells and fillers fill.
+fn fillers_and_target(base: &Density, st: &Inflation, spent: f64) -> (usize, f64) {
+    let (plan_fillers, _) = base.fillers();
+    let fa = base.filler_area_one();
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a non-negative count, bounded by the plan"
+    )]
+    let taken = if fa > 0.0 {
+        ((spent.max(0.0) / fa).floor() as usize).min(plan_fillers)
+    } else {
+        0
+    };
+    let fillers = plan_fillers - taken;
+    #[allow(clippy::cast_precision_loss, reason = "a filler count")]
+    let target = if spent - taken as f64 * fa > fa {
+        (base.base_area() + spent + fa * fillers as f64) / base.whitespace()
+    } else {
+        st.target0
+    };
+    (fillers, target)
+}
+
+/// The state of the next pass from the state `st` that was measured (`util` at the cell
+/// positions `x`, `y`): the momentum rule with deflation (module docs). A cell takes the
+/// congestion of the tile of its centre; the sides grow by the square root of the ratio
+/// ([`Density::inflate`]). The growth steps of the pass are cut by one factor so that the net
+/// area added is at most `allowed`; a cell that shrinks frees area, which the cut counts. The
+/// fillers follow the net area and the target density rises when they are used up. Parallel per
+/// cell and per tile, sums in a fixed tree.
+#[must_use]
+pub fn next_sizes(
+    sz: &Sizing<'_>,
+    pos: (&[f64], &[f64]),
+    util: &[f64],
+    st: &Inflation,
+    allowed: f64,
+) -> (Inflation, Rationed) {
+    let (ask, mean) = ask_steps(sz, pos, util, st);
+    let (wanted, freed, shrunk) = area_of_asks(sz, &ask, st);
+    let scale = if wanted > allowed + freed {
+        ((allowed + freed) / wanted).max(0.0)
     } else {
         1.0
     };
-    let mut ratio = vec![1.0; n];
+    let mut ratio = vec![1.0; ask.len()];
     for_chunks_mut(&mut ratio, GRAIN, |start, chunk| {
         for (j, r) in chunk.iter_mut().enumerate() {
             let i = start + j;
-            *r = prev[i] * (1.0 + scale * (dr[i] - 1.0));
+            let prev = st.ratio[i];
+            *r = if ask[i][0] > prev {
+                prev + scale * (ask[i][0] - prev)
+            } else {
+                ask[i][0]
+            };
         }
     });
     let max = tree_reduce(
@@ -402,11 +653,26 @@ pub fn next_ratios(
         f64::max,
     )
     .unwrap_or(1.0);
+    let added = scale * wanted - freed;
+    let spent = st.spent + added;
+    let (fillers, target) = fillers_and_target(sz.base, st, spent);
     (
-        ratio,
+        Inflation {
+            pass: st.pass + 1,
+            ratio,
+            step: ask.iter().map(|o| o[1]).collect(),
+            cong: ask.iter().map(|o| o[2]).collect(),
+            mean,
+            spent,
+            fillers,
+            target,
+            target0: st.target0,
+        },
         Rationed {
             wanted,
-            added: wanted * scale,
+            freed,
+            shrunk,
+            added,
             scale,
             max,
         },
@@ -467,28 +733,20 @@ impl Tally {
     }
 }
 
-/// The sizes of the pass with the lowest RC so far, which the run goes back to when the passes
-/// end without reaching the target.
-struct Best {
-    pass: usize,
-    rc: f64,
-    ratios: Vec<f64>,
-    target: f64,
-    fillers: usize,
-    spent: f64,
-}
-
 /// What the passes did, for the note.
 struct Summary {
     passes: usize,
     kept: usize,
     rc_first: f64,
     rc_kept: f64,
+    cost_kept: u64,
     spent: f64,
     target: f64,
     stop: Stop,
     /// RC of each pass, the first first.
     rcs: Vec<f64>,
+    /// The routing cost of each pass, the first first.
+    costs: Vec<u64>,
     /// The HPWL in DBU of the positions each pass measured, the first first.
     wires: Vec<f64>,
 }
@@ -553,10 +811,12 @@ pub(crate) fn run(
         kept: 0,
         rc_first: 0.0,
         rc_kept: 0.0,
+        cost_kept: 0,
         spent: 0.0,
         target: s.density.target(),
         stop: Stop::MaxIters,
         rcs: Vec::new(),
+        costs: Vec::new(),
         wires: Vec::new(),
     };
     // The first descent saves the whole loop state at the snapshot overflow, the next goes on
@@ -590,14 +850,13 @@ pub(crate) fn run(
         ));
         let base_area = s.density.base_area();
         let budget = k.budget * base_area;
-        let per_pass = budget / k.budget_passes as f64;
-        let ws = s.density.whitespace();
-        let filler_area = s.density.filler_area_one();
         let (plan_fillers, _) = s.density.fillers();
-        let mut live = plan_fillers;
-        let mut prev = vec![1.0; n];
-        let mut spent = 0.0;
-        let mut best: Option<Best> = None;
+        #[allow(clippy::cast_precision_loss, reason = "an area below 2^53")]
+        let cap_pass = k.pass_area * m.region.area() as f64;
+        let mut st = Inflation::start(n, plan_fillers, s.density.target());
+        // The pass number, the state and the verdict of the best pass by routing cost.
+        let mut best: Option<(usize, Inflation, Verdict)> = None;
+        let mut cost_ref = f64::INFINITY;
         let mut no_gain = 0;
         let onward: Option<Resume>;
         let mut refresh_onward = false;
@@ -606,16 +865,26 @@ pub(crate) fn run(
             let pass = summary.passes;
             let measured = {
                 let _p = env.live.phase(route.est.meta().phase);
-                Measured::take(m, &s.st.x, &s.st.y, route, &env.job, k.rudy_scale)?
+                Measured::take(
+                    m,
+                    &s.st.x,
+                    &s.st.y,
+                    route,
+                    &env.job,
+                    k.rudy_scale,
+                    k.min_congestion,
+                )?
             };
-            let rc = measured.rc(route.res);
-            env.events.metric(
-                Some(u32::try_from(pass).unwrap_or(u32::MAX)),
-                "place.routability.rc",
-                rc,
-            );
+            let verdict = measured.judge(route.res, s.hpwl());
+            let rc = verdict.rc;
+            let tag = Some(u32::try_from(pass).unwrap_or(u32::MAX));
+            env.events.metric(tag, "place.routability.rc", rc);
+            #[allow(clippy::cast_precision_loss, reason = "a cost below 2^53")]
+            env.events
+                .metric(tag, "place.routability.cost", verdict.cost as f64);
             summary.rcs.push(rc);
-            summary.wires.push(s.hpwl());
+            summary.wires.push(verdict.hpwl);
+            summary.costs.push(verdict.cost);
             if pass == 1 {
                 summary.rc_first = rc;
             }
@@ -624,65 +893,54 @@ pub(crate) fn run(
                 summary.stop = Stop::Target;
                 summary.kept = pass;
                 summary.rc_kept = rc;
-                summary.spent = spent;
+                summary.cost_kept = verdict.cost;
+                summary.spent = st.spent;
                 summary.target = s.density.target();
                 onward = Some(state);
                 break;
             }
-            // The sizes of the placement just measured, kept when RC gained.
-            if best
-                .as_ref()
-                .is_none_or(|b| (b.rc - rc) > b.rc * k.stall_gain)
-            {
-                best = Some(Best {
-                    pass,
-                    rc,
-                    ratios: prev.clone(),
-                    target: s.density.target(),
-                    fillers: live,
-                    spent,
-                });
+            // The state of the placement just measured, kept when its routing cost is lower.
+            if best.as_ref().is_none_or(|b| verdict.beats(&b.2)) {
+                best = Some((pass, st.clone(), verdict));
+            }
+            // The stop rule counts the passes without a gain in the routing cost, the measure the
+            // best pass is judged by (ours; `gpl` counts RC).
+            #[allow(clippy::cast_precision_loss, reason = "a cost below 2^53")]
+            let cost = verdict.cost as f64;
+            if cost_ref.is_infinite() || (cost_ref - cost) > cost_ref * k.stall_gain {
+                cost_ref = cost;
                 no_gain = 0;
             } else {
                 no_gain += 1;
             }
-            let allowed = per_pass.min(budget - spent);
-            let (ratios, r) = measured.ratios(m, route.res, &prev, k, allowed, Some(&s.density));
+            let allowed = cap_pass.min(budget - st.spent).max(0.0);
+            let sz = Sizing {
+                m,
+                map: route.res,
+                k,
+                base: &s.density,
+            };
+            let (next, r) = measured.next(&sz, &st, allowed);
+            #[allow(clippy::cast_precision_loss, reason = "a count and an area below 2^53")]
+            {
+                env.events.metric(tag, "place.routability.freed", r.freed);
+                env.events
+                    .metric(tag, "place.routability.shrunk", r.shrunk as f64);
+            }
             let ended;
             let mut keep_state = false;
-            if r.wanted <= 0.0 {
-                // Nothing to inflate: the sizes stay and a run again would give the same state.
+            if r.wanted <= 0.0 && r.freed <= 0.0 {
+                // Nothing to change: the sizes stay and a run again would give the same state.
                 ended = Some(Stop::Nothing);
-                keep_state = best.as_ref().is_some_and(|b| b.pass == pass);
+                keep_state = best.as_ref().is_some_and(|b| b.0 == pass);
             } else {
-                let spent_all = budget * (1.0 - 1e-9);
-                let budget_spent = if r.wanted <= allowed {
-                    spent + r.wanted >= spent_all
-                } else {
-                    spent + allowed >= spent_all
-                };
-                spent += r.added;
-                s.density.inflate(m, &ratios);
-                prev = ratios;
-                // The fillers of the added area go first; the area they do not cover raises the
-                // target density to what cells and fillers fill of the whitespace.
-                let removed = if filler_area > 0.0 {
-                    #[allow(
-                        clippy::cast_possible_truncation,
-                        clippy::cast_sign_loss,
-                        reason = "a non-negative count, bounded by the fillers"
-                    )]
-                    let c = (r.added / filler_area).floor() as usize;
-                    c.min(live)
-                } else {
-                    0
-                };
-                live -= removed;
-                s.density.set_fillers(live);
-                if r.added - removed as f64 * filler_area > filler_area {
-                    let t = (s.density.movable_area() + filler_area * live as f64) / ws;
-                    s.density.set_target(m, t);
+                let budget_spent = next.spent >= budget * (1.0 - 1e-9);
+                s.density.inflate(m, &next.ratio);
+                s.density.set_fillers(next.fillers);
+                if (s.density.target() - next.target).abs() > 0.0 {
+                    s.density.set_target(m, next.target);
                 }
+                st = next;
                 ended = if s.density.target() > k.max_density {
                     Some(Stop::MaxDensity)
                 } else if pass >= k.max_rounds {
@@ -700,18 +958,19 @@ pub(crate) fn run(
                 // Back to the sizes of the best measured pass.
                 let b = best.as_ref();
                 if !keep_state && let Some(b) = b {
-                    s.density.inflate(m, &b.ratios);
-                    s.density.set_fillers(b.fillers);
-                    if (s.density.target() - b.target).abs() > 0.0 {
-                        s.density.set_target(m, b.target);
+                    s.density.inflate(m, &b.1.ratio);
+                    s.density.set_fillers(b.1.fillers);
+                    if (s.density.target() - b.1.target).abs() > 0.0 {
+                        s.density.set_target(m, b.1.target);
                     }
                     s.resize();
                 }
                 if let Some(b) = b {
-                    summary.kept = b.pass;
-                    summary.rc_kept = b.rc;
-                    summary.spent = b.spent;
-                    summary.target = b.target;
+                    summary.kept = b.0;
+                    summary.rc_kept = b.2.rc;
+                    summary.cost_kept = b.2.cost;
+                    summary.spent = b.1.spent;
+                    summary.target = b.1.target;
                 }
                 refresh_onward = !keep_state;
                 onward = Some(if keep_state { state } else { snap.clone() });
@@ -729,8 +988,8 @@ pub(crate) fn run(
                 env,
             )?;
             last = d;
-            if let Some(st) = next {
-                state = st;
+            if let Some(chk) = next {
+                state = chk;
             } else {
                 summary.stop = Stop::MaxIters;
                 onward = None;
@@ -749,9 +1008,10 @@ pub(crate) fn run(
         env.emit(Diagnostic::new(
             ROUTABILITY_ROUNDS,
             format!(
-                "{} inflation passes, pass {} kept, RC {:.3} to {:.3}, added area {:.2} percent of the movable area, target density {:.4}, ended at {}; RC by pass {}",
+                "{} inflation passes, pass {} kept (routing cost {} DBU), RC {:.3} to {:.3}, added area {:.2} percent of the movable area, target density {:.4}, ended at {}; RC by pass {}; routing cost by pass {}",
                 summary.passes,
                 summary.kept,
+                summary.cost_kept,
                 summary.rc_first,
                 summary.rc_kept,
                 if s.density.base_area() > 0.0 {
@@ -765,6 +1025,12 @@ pub(crate) fn run(
                     .rcs
                     .iter()
                     .map(|v| format!("{v:.3}"))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                summary
+                    .costs
+                    .iter()
+                    .map(u64::to_string)
                     .collect::<Vec<_>>()
                     .join(" ")
             ),
