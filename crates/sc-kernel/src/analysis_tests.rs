@@ -316,10 +316,52 @@ fn a_value_whose_sync_fails_before_the_step_is_dropped() {
         lazy: false,
         fail: true,
     };
-    an.get::<Count>(&db, &mut env, (), fail).unwrap();
+    an.get::<Count>(&db, &mut env, (), fail.clone()).unwrap();
     commit(&mut db, "a");
-    an.prepare(&db, &mut env, &|_| true);
+    let notes = an.prepare(&db, &mut env, &|_| true);
     assert!(an.is_empty());
+    // One note, with its own code, that names the analysis and the code of the failure.
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].code().as_str(), "KRN0012");
+    assert!(notes[0].message.contains("count"), "{}", notes[0].message);
+    assert!(notes[0].message.contains("KRN0009"), "{}", notes[0].message);
+    // The request builds a new value.
+    an.get::<Count>(&db, &mut env, (), fail).unwrap();
+    assert_eq!(an.stats()[0].1.builds, 2);
+}
+
+/// A cancel during the sync drops the value it hit, raises no note and stops the syncs.
+#[test]
+fn a_cancel_during_the_sync_before_a_step_stops_it_and_gives_no_note() {
+    let (mut db, mut env, mut an) = ctx();
+    an.get::<Count>(&db, &mut env, (), knobs(1)).unwrap();
+    commit(&mut db, "a");
+    env.job.cancel();
+    let notes = an.prepare(&db, &mut env, &|_| true);
+    assert!(notes.is_empty());
+    assert!(an.is_empty());
+    assert_eq!(env.job.analysis_work(), vec![]);
+}
+
+/// A value whose key no longer holds is not synced: the request drops it.
+#[test]
+fn a_value_whose_input_file_changed_is_not_synced_before_the_step() {
+    let (mut db, mut env, mut an) = ctx();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("in.txt");
+    std::fs::write(&file, "one").unwrap();
+    INPUT.with(|i| *i.borrow_mut() = Some(file.clone()));
+    an.get::<Count>(&db, &mut env, (), knobs(1)).unwrap();
+    commit(&mut db, "a");
+    an.forget_inputs();
+    std::fs::write(&file, "two").unwrap();
+    let notes = an.prepare(&db, &mut env, &|_| true);
+    INPUT.with(|i| *i.borrow_mut() = None);
+    assert!(notes.is_empty());
+    // Nothing was synced or charged, and the value is still there for the request to drop.
+    assert_eq!(env.job.analysis_work(), vec![]);
+    assert!(!an.is_empty());
+    assert_eq!(an.stats()[0].1.syncs, 0);
 }
 
 #[test]

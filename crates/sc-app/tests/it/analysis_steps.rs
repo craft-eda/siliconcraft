@@ -5,6 +5,7 @@
 
 use crate::common;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use common::{build, flow_of, meta, opts, registry_with};
@@ -12,11 +13,17 @@ use sc_api::command::{Command, CommandMeta};
 use sc_api::diag::Diagnostic;
 use sc_api::event::{Event, EventBody, Metric, StepStatus};
 use sc_app::flow::Flow;
-use sc_app::session::{RunReport, Session};
+use sc_app::session::{CancelHandle, RunReport, Session};
 use sc_app::sink::{MemorySink, Sink};
 use sc_core::id::Epoch;
 use sc_db::Db;
 use sc_kernel::{Analysis, Ctx, Env, Refresh, Rollback};
+
+/// What the sync of `Cache` does besides its work, for the tests of a sync that fails or is
+/// cancelled. The sync runs on a pool thread, so the faults are process-wide; the tests run one
+/// to a process (`cargo nextest`) and a test sets only its own.
+static FAIL_SYNC: AtomicBool = AtomicBool::new(false);
+static CANCEL_IN_SYNC: Mutex<Option<CancelHandle>> = Mutex::new(None);
 
 /// A derived value of the design that charges the meter for what it builds and syncs.
 #[derive(Debug)]
@@ -50,6 +57,12 @@ impl Analysis for Cache {
     fn sync(&mut self, db: &Db, env: &mut Env) -> Result<Refresh, Diagnostic> {
         if db.changes_since(self.at).is_none() {
             return Ok(Refresh::Rebuild);
+        }
+        if FAIL_SYNC.load(Ordering::SeqCst) {
+            return Err(Diagnostic::new(sc_kernel::codes::POOL, "the sync failed"));
+        }
+        if let Some(h) = CANCEL_IN_SYNC.lock().unwrap().as_ref() {
+            h.request();
         }
         env.job.meter(Self::NAME).charge(3)?;
         self.at = db.snapshot().epoch;
@@ -242,36 +255,48 @@ fn the_meter_is_not_the_budget_of_the_step_and_a_stop_reads_both() {
     );
 }
 
-/// A resumed run (the input of the step loaded from the store, a database of its own) stops
-/// where the straight run stops: what the analyses charge is on the meter, never on the budget.
+/// The run of `steps` straight, and the run of its first step followed by a run from the second
+/// (the input of the step loaded from the store, a database of its own): the report and the sink
+/// of the second step in each.
+fn straight_and_resumed(steps: &[(&str, &str, &str)]) -> [(bool, Shared); 2] {
+    let (r, straight) = run(steps);
+    let mut sess = session();
+    let first = sess.run_flow(&flow(&steps[..1]), &opts(), &mut []).unwrap();
+    assert!(first.ok);
+    let sink = Shared::default();
+    let from_b = sc_app::prepare::RunOptions {
+        from: Some("b".into()),
+        ..opts()
+    };
+    let resumed = sess
+        .run_flow(&flow(steps), &from_b, &mut [Box::new(sink.clone())])
+        .unwrap();
+    [(r.ok, straight), (resumed.ok, sink)]
+}
+
+/// A resumed run stops where the straight run stops, and runs where it runs: what the analyses
+/// charge is on the meter, never on the budget. The straight run reuses the value of the first
+/// step (no work), the resumed run builds it (7 units on the meter) before the same command
+/// charges 10. Under a budget of 12 the command fits in both, and a meter that was charged to the
+/// budget would stop the resumed run only (7 + 10 > 12); under a budget of 9 both stop at the
+/// charge of the command.
 #[test]
 fn a_resumed_run_stops_where_a_straight_run_stops() {
-    let steps = [
-        ("a", "t.use", ""),
-        ("b", "t.use", "knobs = { \"run.work_budget\" = 9 }"),
-    ];
-    let straight = {
-        let (r, s) = run(&steps);
-        assert!(!r.ok);
-        s
-    };
-    let resumed = {
-        let mut sess = session();
-        let f = flow(&steps[..1]);
-        let ok = sess.run_flow(&f, &opts(), &mut []).unwrap();
-        assert!(ok.ok);
-        let sink = Shared::default();
-        let two = flow(&steps);
-        let from_b = sc_app::prepare::RunOptions {
-            from: Some("b".into()),
-            ..opts()
-        };
-        let r = sess
-            .run_flow(&two, &from_b, &mut [Box::new(sink.clone())])
-            .unwrap();
-        assert!(!r.ok);
-        sink
-    };
+    let budget = |n: u32| format!("knobs = {{ \"run.work_budget\" = {n} }}");
+    let fits = budget(12);
+    let [straight, resumed] = straight_and_resumed(&[("a", "t.use", ""), ("b", "t.use", &fits)]);
+    assert!(straight.0 && resumed.0);
+    // The same counts of the step, but the work: the meter says which run built the value.
+    assert_eq!(counts(&straight.1, "b")[..4], [0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(counts(&resumed.1, "b")[..4], [7.0, 1.0, 0.0, 0.0]);
+    assert_eq!(
+        straight.1.diagnostics("b").len(),
+        resumed.1.diagnostics("b").len()
+    );
+
+    let tight = budget(9);
+    let [straight, resumed] = straight_and_resumed(&[("a", "t.use", ""), ("b", "t.use", &tight)]);
+    assert!(!straight.0 && !resumed.0);
     let stop = |s: &Shared| {
         let d = s
             .diagnostics("b")
@@ -280,13 +305,57 @@ fn a_resumed_run_stops_where_a_straight_run_stops() {
             .unwrap();
         (d.code().as_str().to_owned(), d.message.clone(), d.payload)
     };
-    let (a, b) = (stop(&straight), stop(&resumed));
+    let (a, b) = (stop(&straight.1), stop(&resumed.1));
     assert_eq!((&a.0, &a.1), (&b.0, &b.1));
-    // The straight run reused the value; the resumed run built it. Only the meter says so.
+    // Only the meter in the payload tells the two apart: the straight run reused the value.
     assert!(a.2.is_null(), "{}", a.2);
     assert_eq!(b.2["meter"]["units"], 7);
     // A failed step keeps nothing and reports nothing of its analyses.
-    assert_eq!(counts(&straight, "b"), [-1.0; 5]);
+    assert_eq!(counts(&straight.1, "b"), [-1.0; 5]);
+}
+
+/// A value whose sync fails before the step that reads it is dropped with the note `KRN0012`
+/// on that step, and the step builds a new one and goes on.
+#[test]
+fn a_failed_sync_before_a_step_gives_a_note_and_a_rebuild() {
+    FAIL_SYNC.store(true, Ordering::SeqCst);
+    let (r, s) = run(&[("a", "t.use", ""), ("b", "t.bump", ""), ("c", "t.use", "")]);
+    FAIL_SYNC.store(false, Ordering::SeqCst);
+    assert!(r.ok, "{r:?}");
+    let notes: Vec<_> = s
+        .diagnostics("c")
+        .into_iter()
+        .filter(|d| d.code().as_str() == "KRN0012")
+        .collect();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].message.contains("cache"), "{}", notes[0].message);
+    assert!(notes[0].message.contains("KRN0005"), "{}", notes[0].message);
+    // The value was built again: no sync reached it, and the rebuild is on the meter.
+    assert_eq!(counts(&s, "c")[..3], [7.0, 1.0, 0.0]);
+    assert!(s.diagnostics("a").is_empty() && s.diagnostics("b").is_empty());
+}
+
+/// A cancel during the sync before a step stops the sync and the step, and raises no note: the
+/// sync runs on a job that the cancel handle reaches.
+#[test]
+fn a_cancel_during_the_sync_before_a_step_stops_it() {
+    let handle = CancelHandle::default();
+    *CANCEL_IN_SYNC.lock().unwrap() = Some(handle.clone());
+    let sink = Shared::default();
+    let r = session()
+        .with_cancel(handle.clone())
+        .run_flow(
+            &flow(&[("a", "t.use", ""), ("b", "t.bump", ""), ("c", "t.use", "")]),
+            &opts(),
+            &mut [Box::new(sink.clone())],
+        )
+        .unwrap();
+    *CANCEL_IN_SYNC.lock().unwrap() = None;
+    assert!(handle.requested());
+    assert!(!r.ok);
+    let c = sink.diagnostics("c");
+    assert!(c.iter().any(|d| d.code().as_str() == "KRN0003"), "{c:?}");
+    assert!(c.iter().all(|d| d.code().as_str() != "KRN0012"), "{c:?}");
 }
 
 /// Every analysis a command names is one that exists: a name that is not the `NAME` of an

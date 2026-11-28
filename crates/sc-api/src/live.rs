@@ -106,6 +106,10 @@ macro_rules! values_event {
     };
 }
 
+/// Phases that the session opens around the work it does for a step, outside its command (so no
+/// command lists them): `analyses`, the sync of the kept analysis values before the step.
+pub const SESSION_PHASES: &[&str] = &["analyses"];
+
 impl Live {
     /// The handle of the step `step` of run `run_id`, running `command`. It makes the `step`
     /// span (the session calls this once per step). `phases` are the phase names the command
@@ -212,7 +216,8 @@ impl Live {
     ///
     /// # Panics
     ///
-    /// In debug builds, if `name` is in neither phase list of the handle.
+    /// In debug builds, if `name` is in neither phase list of the handle and not one of
+    /// [`SESSION_PHASES`].
     pub fn phase(&self, name: &'static str) -> PhaseGuard {
         self.phase_total(name, 0)
     }
@@ -221,7 +226,8 @@ impl Live {
     ///
     /// # Panics
     ///
-    /// In debug builds, if `name` is in neither phase list of the handle.
+    /// In debug builds, if `name` is in neither phase list of the handle and not one of
+    /// [`SESSION_PHASES`].
     pub fn phase_total(&self, name: &'static str, total: u64) -> PhaseGuard {
         let Some(inner) = &self.inner else {
             return PhaseGuard {
@@ -231,7 +237,9 @@ impl Live {
             };
         };
         debug_assert!(
-            inner.phases.contains(&name) || inner.optional.contains(&name),
+            inner.phases.contains(&name)
+                || inner.optional.contains(&name)
+                || SESSION_PHASES.contains(&name),
             "phase `{name}` is not listed in the meta of the command of step `{}`",
             inner.step
         );

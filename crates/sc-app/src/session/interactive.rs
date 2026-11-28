@@ -436,7 +436,13 @@ impl Session {
             design: expected.design,
             marker: self.marker(),
         };
-        self.prepare_analyses(&cx, &flow.steps[0].command);
+        let live = self.live_for(&flow, 0);
+        self.prepare_analyses(
+            &cx,
+            &flow.steps[0].command,
+            flow.steps[0].path.as_str(),
+            &live,
+        );
         let checkpoint = self.ctx.db.begin_command_checkpoint();
         let step = &flow.steps[0];
         let scratch = match self.step_scratch(step.path.as_str()) {
@@ -446,7 +452,6 @@ impl Session {
                 return Err(d.into());
             }
         };
-        let live = self.live_for(&flow, 0);
         let mut execution = self.run_checked_step(
             &cx,
             &flow,

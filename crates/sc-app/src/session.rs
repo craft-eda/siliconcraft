@@ -206,6 +206,8 @@ pub struct Session {
     /// What the analyses of the coming step were charged before it started (the sync of a kept
     /// value, before the change log restarts), for the meter of that step.
     pre_work: Vec<(&'static str, u64)>,
+    /// The notes of that sync (a value dropped because its sync failed), emitted by the step.
+    pre_notes: Vec<Diagnostic>,
 }
 
 /// Which analysis values stay after the step that runs: all of them (an interactive session or
@@ -645,6 +647,7 @@ impl Session {
             stream_unseen: false,
             keep: Keep::All,
             pre_work: Vec::new(),
+            pre_notes: Vec::new(),
         };
         Ok((session, loaded.notes))
     }
@@ -681,6 +684,7 @@ impl Session {
             stream_unseen: false,
             keep: Keep::All,
             pre_work: Vec::new(),
+            pre_notes: Vec::new(),
         })
     }
 
@@ -1010,8 +1014,11 @@ impl Session {
 
     /// Before a step starts, and before the change log of the database restarts, syncs the kept
     /// values that its command names, in the pool of the run. The work is kept for the meter of
-    /// the step ([`Session::pre_work`]); a command that names no analysis pays nothing.
-    fn prepare_analyses(&mut self, cx: &RunCx, command: &str) {
+    /// the step ([`Session::pre_work`]); a command that names no analysis pays nothing. The sync
+    /// runs on a job of its own that the cancel handle reaches (a cancel stops it), inside the
+    /// phase `analyses` of the step, so `phases.json` shows its cost. A value whose sync fails
+    /// is dropped with the note `KRN0012` on the step.
+    fn prepare_analyses(&mut self, cx: &RunCx, command: &str, path: &str, live: &Live) {
         let wants = self
             .reg
             .command(command)
@@ -1019,17 +1026,23 @@ impl Session {
         if wants.is_empty() {
             return;
         }
+        let job = Job::new(None);
+        if let Some(c) = &self.cancel {
+            c.attach(&job, path);
+        }
+        let _phase = live.phase("analyses");
         let ctx = &mut self.ctx;
-        let work = cx.pool.install(|| {
+        let (work, notes) = cx.pool.install(|| {
             let mut an = sc_kernel::take(&mut ctx.env);
-            let saved = std::mem::replace(&mut ctx.env.job, Job::new(None));
-            an.prepare(&ctx.db, &mut ctx.env, &|n| wants.contains(&n));
+            let saved = std::mem::replace(&mut ctx.env.job, job);
+            let notes = an.prepare(&ctx.db, &mut ctx.env, &|n| wants.contains(&n));
             let work = ctx.env.job.analysis_work();
             ctx.env.job = saved;
             ctx.env.analyses = an;
-            work
+            (work, notes)
         });
         self.pre_work.extend(work);
+        self.pre_notes.extend(notes);
     }
 
     /// The end of the analyses of a step: a value that may cross a step and that the next step
@@ -1318,7 +1331,7 @@ impl Session {
                 return out_of(step, diags, Vec::new(), BTreeMap::new(), true, None);
             }
         };
-        self.prepare_analyses(cx, &step.command);
+        self.prepare_analyses(cx, &step.command, path, live);
         self.ctx.db.start_step();
         self.source_changed();
         // The analyses the next enabled step of the flow names stay.
@@ -1440,6 +1453,9 @@ impl Session {
         for n in notes {
             self.ctx.env.emit(n);
         }
+        for n in std::mem::take(&mut self.pre_notes) {
+            self.ctx.env.emit(n);
+        }
         let mut output = None;
         let mut failed = false;
         if step.enabled {
@@ -1469,7 +1485,8 @@ impl Session {
             output = None;
         }
         self.source_changed();
-        // The sync runs in the pool of the run, so it uses the threads the step was given.
+        // The end of the analyses chooses the values that stay and writes the metrics; it syncs
+        // nothing (the sync is `prepare_analyses`, before the step that reads the value).
         let keep = self.keep;
         cx.pool
             .install(|| Self::end_analyses(&mut self.ctx, keep, failed));

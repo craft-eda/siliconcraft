@@ -36,7 +36,7 @@ use std::fmt::Debug;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 
-use crate::codes::{ANALYSIS_BEHIND, ANALYSIS_BUSY, ANALYSIS_TYPE};
+use crate::codes::{ANALYSIS_BEHIND, ANALYSIS_BUSY, ANALYSIS_SYNC, ANALYSIS_TYPE, CANCELLED};
 use crate::ctx::Env;
 use sc_api::diag::Diagnostic;
 use sc_core::id::Epoch;
@@ -279,26 +279,59 @@ struct Slot {
     /// The bytes the value holds ([`Analysis::bytes`]).
     size: fn(&(dyn Any + Send + Sync)) -> u64,
     /// Syncs the value to the epoch of the database: whether it is still there.
-    sync_now: fn(&mut Slot, &Db, &mut Env) -> Option<bool>,
+    sync_now: fn(&mut Slot, &Db, &mut Env) -> Result<Option<bool>, Diagnostic>,
+    /// Whether the key of the value still holds without the knobs of the step that has not
+    /// started: the generation of the design, and the digest of each input file (read through
+    /// the given function).
+    key_holds: fn(&Slot, u32, &mut dyn FnMut(&Path) -> Option<[u8; 32]>) -> bool,
 }
 
-/// Syncs the value in `slot` (of type `A`) to the epoch of `db`: `None` when it is dropped (the
-/// sync says it must be built again, or fails), else whether the sync had work to do.
-fn sync_slot<A: Analysis>(slot: &mut Slot, db: &Db, env: &mut Env) -> Option<bool> {
+/// Whether the key of the value of type `A` in `slot` holds for `generation` and the files as
+/// `digest` reads them. The knobs are the stored ones: the step that reads the value has not
+/// started, so its knob values are not known here and the request that serves the value
+/// compares them.
+fn key_holds_slot<A: Analysis>(
+    slot: &Slot,
+    generation: u32,
+    digest: &mut dyn FnMut(&Path) -> Option<[u8; 32]>,
+) -> bool {
+    let Some(k) = slot.key.downcast_ref::<Key<A::Scope, A::Knobs>>() else {
+        return false;
+    };
+    k.generation == generation
+        && A::inputs(&k.scope, &k.knobs)
+            .into_iter()
+            .map(|p| {
+                let d = digest(&p);
+                (p, d)
+            })
+            .eq(k.inputs.iter().cloned())
+}
+
+/// Syncs the value in `slot` (of type `A`) to the epoch of `db`: `Ok(None)` when it is dropped
+/// because the sync says it must be built again, else whether the sync had work to do. The error
+/// of a sync that failed (the value is dropped too).
+fn sync_slot<A: Analysis>(
+    slot: &mut Slot,
+    db: &Db,
+    env: &mut Env,
+) -> Result<Option<bool>, Diagnostic> {
     let snap = db.snapshot();
     let State::Idle(v) = std::mem::replace(&mut slot.state, State::Syncing) else {
-        return None;
+        return Ok(None);
     };
-    let mut v = v.downcast::<A>().ok()?;
+    let Ok(mut v) = v.downcast::<A>() else {
+        return Ok(None);
+    };
     let work = !v.current(&snap);
     if work {
-        match v.sync(db, env) {
-            Ok(Refresh::Synced) if v.epoch() == snap.epoch => {}
-            _ => return None,
+        match v.sync(db, env)? {
+            Refresh::Synced if v.epoch() == snap.epoch => {}
+            _ => return Ok(None),
         }
     }
     slot.state = State::Idle(v);
-    Some(work)
+    Ok(Some(work))
 }
 
 /// The bytes of a value of type `A`.
@@ -492,6 +525,7 @@ impl Analyses {
             crosses: A::CROSSES_STEPS,
             size: size_of_value::<A>,
             sync_now: sync_slot::<A>,
+            key_holds: key_holds_slot::<A>,
         });
         self.next_serial += 1;
         Ok(self.slots.len() - 1)
@@ -624,26 +658,63 @@ impl Analyses {
 
     /// Before the next step starts (the change log of the database does not reach across the
     /// start of a step): syncs the values that `wants` names, charged to the meter of `env.job`.
-    /// A value whose sync fails or says it must be built again is dropped; the request that
-    /// would have served it builds a new one. Values `wants` does not name are left alone, so
-    /// a step pays nothing for a value that its command does not read.
-    pub fn prepare(&mut self, db: &Db, env: &mut Env, wants: &dyn Fn(&'static str) -> bool) {
+    /// A value whose key no longer holds (another generation of the design, a changed input
+    /// file) is left as it is, since the request that would serve it drops it, and it is not
+    /// synced. A value whose sync says it must be built again is dropped; one whose sync fails
+    /// is dropped too, with a `KRN0012` note in the result (the request builds a new one). A
+    /// cancel (`KRN0003`) stops the syncs: the value it hit is dropped, the others are left, and
+    /// the step that follows sees the cancel itself. Values `wants` does not name are left
+    /// alone, so a step pays nothing for a value that its command does not read.
+    pub fn prepare(
+        &mut self,
+        db: &Db,
+        env: &mut Env,
+        wants: &dyn Fn(&'static str) -> bool,
+    ) -> Vec<Diagnostic> {
         let id = db.id();
+        let generation = db.snapshot().design.generation;
         let mut slots = std::mem::take(&mut self.slots);
         let stats = &mut self.stats;
+        let digests = &mut self.digests;
+        let mut notes = Vec::new();
+        let mut cancelled = false;
         slots.retain_mut(|s| {
-            if !wants(s.name) || s.db != id {
+            if cancelled || !wants(s.name) || s.db != id {
+                return true;
+            }
+            let holds = (s.key_holds)(s, generation, &mut |p: &Path| {
+                *digests
+                    .entry(p.to_path_buf())
+                    .or_insert_with(|| digest_of(p))
+            });
+            if !holds {
                 return true;
             }
             match (s.sync_now)(s, db, env) {
-                Some(work) => {
+                Ok(Some(work)) => {
                     stats.entry(s.name).or_default().syncs += u64::from(work);
                     true
                 }
-                None => false,
+                Ok(None) => false,
+                Err(e) => {
+                    if e.code().as_str() == CANCELLED.as_str() {
+                        cancelled = true;
+                    } else {
+                        notes.push(Diagnostic::new(
+                            ANALYSIS_SYNC,
+                            format!(
+                                "analysis {} was dropped before the step: its sync failed with {}",
+                                s.name,
+                                e.code().as_str()
+                            ),
+                        ));
+                    }
+                    false
+                }
             }
         });
         self.slots = slots;
+        notes
     }
 
     /// Whether any value is held (idle, leased or half synced).
