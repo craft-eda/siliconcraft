@@ -494,9 +494,17 @@ pub(crate) fn level_flow(
             json!({"violations_out": VIOLATIONS, "anatomy_out": ANATOMY, "instances_out": INSTANCES}),
         ));
     }
+    // The capacity of the estimate and of the global route is the one the kit plans with.
+    let reserve = match &g.reserve {
+        Some(r) => format!("knobs = {}\n", toml::Value::try_from(r.knobs())?),
+        None => String::new(),
+    };
     let mut t = String::new();
     for (path, command, params) in steps {
         t += &step_text(path, command, &params)?;
+        if matches!(path, "estimate" | "global") {
+            t += &reserve;
+        }
         t.push('\n');
     }
     Ok(t)

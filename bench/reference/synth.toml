@@ -146,11 +146,12 @@ cts_max_slew_ps = 400.0
 route_tile_um = 6.9
 route_min_layer = "met1"
 route_max_layer = "met5"
-# The capacity reserve of the global router on this kit: 0.8 of the free tracks at every tile
-# (`route.estimate.reserve_max` and `reserve_min`) instead of the knob default 0.9. On ibex.minimal
-# at placement density 0.6 it takes the detailed router from 3 009 to 2 413 violations after 32
-# repair iterations for 0.4 % more global wire, with no overflow.
-route_reserve = { max = 0.8, min = 0.8 }
+# The capacity reserve of the global router on this kit: none (`route.estimate.reserve_max` and
+# `reserve_min` at 1) instead of the knob default 0.9. The capacity counts the power stack pads
+# whole and the pin accesses as static demand, which the reserve stood for. On a fixed placement
+# of ibex.minimal against the reserve 0.8: first pass of the detailed router 12 084 against
+# 13 200, final wire 683 against 723 mm, global route overflow 0.
+route_reserve = { max = 1.0, min = 1.0 }
 # The target density of both global placements of `bench corpus pnr` (`place.global.target_density`;
 # the knob default is 1.0): 0.6, the value the reference flow uses on these designs. Against 0.7 it
 # takes ibex.minimal from 7 712 to 3 009 detailed-route violations after 32 repair iterations.

@@ -5645,9 +5645,9 @@ mod tests {
         let g = crate::pulp::kit::route_kit(&cfg, Kit::Sky130)
             .unwrap()
             .unwrap();
-        // sky130 sets the reserve of the global router to 0.8; the rest is the plain grid.
+        // sky130 plans without a reserve (the capacity counts the pads and the pins); the rest is the plain grid.
         let reserve = g.reserve.clone().unwrap();
-        assert_eq!((reserve.max, reserve.min), (Some(0.8), Some(0.8)));
+        assert_eq!((reserve.max, reserve.min), (Some(1.0), Some(1.0)));
         assert_eq!((reserve.mid, reserve.slope), (None, None));
         assert_eq!(reserve.layers.len(), 0);
         assert_eq!(crate::place_eval::RouteGrid { reserve: None, ..g }, grid());

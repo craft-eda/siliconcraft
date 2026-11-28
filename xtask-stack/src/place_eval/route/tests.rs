@@ -660,3 +660,56 @@ fn the_study_tables_are_reproduced() {
         );
     }
 }
+
+#[test]
+fn the_level_flow_gives_the_kit_reserve_to_the_capacity_steps_only() {
+    use crate::place_eval::{ReserveKit, RouteGrid};
+    let grid = |reserve| RouteGrid {
+        tile_um: 6.9,
+        min_layer: "met1".to_owned(),
+        max_layer: "met5".to_owned(),
+        reserve,
+    };
+    let flow = |g: &RouteGrid| {
+        let t = super::run::level_flow(&[], std::path::Path::new("p.def"), g, true, true).unwrap();
+        toml::from_str::<toml::Table>(&t).unwrap()
+    };
+    let kit = ReserveKit {
+        max: Some(0.85),
+        min: Some(0.85),
+        mid: None,
+        slope: None,
+        rudy_weight: None,
+        layers: vec![],
+    };
+    let f = flow(&grid(Some(kit)));
+    let steps = f["step"].as_array().unwrap();
+    for s in steps {
+        let path = s["path"].as_str().unwrap();
+        let want = matches!(path, "estimate" | "global");
+        let knobs = s.get("knobs");
+        assert_eq!(knobs.is_some(), want, "step {path}");
+        if want {
+            let k = knobs.unwrap();
+            assert_eq!(
+                k["route.estimate.reserve_max"].as_float(),
+                Some(0.85),
+                "{path}"
+            );
+            assert_eq!(
+                k["route.estimate.reserve_min"].as_float(),
+                Some(0.85),
+                "{path}"
+            );
+        }
+    }
+    // A kit without a reserve leaves the knobs at their registered values.
+    let f = flow(&grid(None));
+    assert!(
+        f["step"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s.get("knobs").is_none())
+    );
+}

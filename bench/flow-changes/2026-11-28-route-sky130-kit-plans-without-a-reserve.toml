@@ -1,0 +1,4 @@
+subject = "perf(route): the sky130 kit plans the global route without a capacity reserve"
+date = "2026-11-28"
+text = "The capacity of the global route counts power stack pads whole and pin accesses as static demand, so the sky130 kit reserve 0.8 is dropped (1.0). On the fixed placements of the fraction-rule flow (global route and detailed route to zero violations): ibex.minimal first pass 16 344 to 12 084, final wire 680 to 683 mm; cv32e40p.default first pass 19 659 to 14 117, final wire 884 to 883 mm; against the pad rule with 0.8 the wire is 709 to 683 mm and 909 to 883 mm. ibex.full global route overflow 58 654 to 7 um."
+stages = ["routing"]

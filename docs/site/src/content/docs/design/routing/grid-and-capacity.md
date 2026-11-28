@@ -102,18 +102,20 @@ The capacity charges each pin access as static demand in the tile that holds the
 
 Why `met1` and not a whole track per pad. The 752 844 access vias of ibex.full have a `met1` pad of 0.29 by 0.23 um. A whole-track rule for the pads would block 47.6 % of the `met1` tracks and the fraction rule 13.2 % of the raw length, but the pins are not spread evenly (9.0 per tile on the average, 17 at the 90th percentile, 42 at most) and the uniform reserve of 0.8 is the same in every tile. Of the `met1` violations 47 % lie within 0.1 um of an access pad (short 40 %, spacing 7 %), 0.5 % at an obstruction, none at a rail, and tiles with 16 or more pins have 12.8 violations on the average at a use of 0.8 to 0.9 against 0.8 for tiles with up to three pins (pad rule only: 10.0 against 0.5).
 
-The rule is measured as three arms of one build base: the fraction rule (`431cdf321f`), the pad rule, and the pad rule with the static demand (the reserve is 0.8 on the other layers in all arms). Inputs: ibex.minimal and cv32e40p.default routed from one fixed placement (the one made with the fraction rule), sky130, tiles of 6.9 um over `met1` to `met5`, 8 threads; `route.global` and `route.detailed` to the end.
+The rule is measured as four arms of one build base: the fraction rule (`431cdf321f`), the pad rule, the pad rule with the static demand, and the pad rule with the static demand and no reserve on any layer (the first three plan with the reserve 0.8 on the layers that take one). Inputs: ibex.minimal and cv32e40p.default routed from one fixed placement (the one made with the fraction rule), sky130, tiles of 6.9 um over `met1` to `met5`, 8 threads; `route.global` and `route.detailed` to the end.
 
 | Design | Arm | `route.global` iterations, demand (um), detour, overflow kept (um) | first pass, passes to zero | final wire (mm), vias | wire per layer `met1` / `met2` / `met3` / `met4` (mm) |
 |---|---|---|---|---|---|
 | ibex.minimal | fraction | 20, 639 368, 1.217, 0 | 16 344, 62 | 680, 131 680 | 191 / 236 / 149 / 100 |
 | ibex.minimal | pad | 40, 678 580, 1.292, 0 | 18 033, 16 | 709, 136 949 | 219 / 243 / 145 / 99 |
 | ibex.minimal | pad and static demand | 18, 697 872, 1.329, 7 339 | 13 200, 13 | 723, 139 151 | 211 / 255 / 151 / 104 |
+| ibex.minimal | pad, static demand, no reserve | 28, 645 620, 1.229, 0 | 12 084, 39 | 683, 133 209 | 180 / 232 / 151 / 113 |
 | cv32e40p.default | fraction | 19, 834 506, 1.250, 0 | 19 659, 22 | 884, 181 860 | 247 / 308 / 196 / 130 |
 | cv32e40p.default | pad | 31, 870 295, 1.304, 0 | 22 407, 14 | 909, 187 511 | 276 / 314 / 187 / 128 |
 | cv32e40p.default | pad and static demand | 16, 889 025, 1.332, 8 328 | 16 521, 10 | 921, 189 447 | 265 / 329 / 190 / 134 |
+| cv32e40p.default | pad, static demand, no reserve | 19, 836 848, 1.254, 0 | 14 117, 32 | 883, 182 480 | 229 / 299 / 200 / 146 |
 
-The static demand takes the first pass of the detailed router down by 27 % and 26 % against the pad rule and the passes to zero from 16 to 13 and from 14 to 10. It does not bring the final wire back to the fraction rule's: against the pad rule the wire grows by 1.9 % and 1.3 %, against the fraction rule by 6.4 % and 4.1 %. By layer the wire leaves `met1` (-3.8 % and -3.9 % against the pad rule) for `met2` to `met4` (+4 to +5 %). The cause is the capacity itself: the `met1` usable capacity of ibex.minimal falls from 358 098 to 242 409 um (the pins take 3.45 um of a track each, the fraction rule on the real pad footprint 2.15 um), the global router leaves 7 339 um of overflow spread over all five layers, not on tiles without capacity (100 `met1` edges have none and carry no demand), and the wire that cannot use `met1` near the pins goes up and detours (detour factor 1.292 to 1.329). A smaller unit shows the trade (ibex.minimal, cv32e40p.default; the reserve left off `met1` as above):
+With the reserve 0.8 the static demand takes the first pass of the detailed router down by 27 % and 26 % against the pad rule and the passes to zero from 16 to 13 and from 14 to 10. It does not bring the final wire back to the fraction rule's (the next subsection does): against the pad rule the wire grows by 1.9 % and 1.3 %, against the fraction rule by 6.4 % and 4.1 %. By layer the wire leaves `met1` (-3.8 % and -3.9 % against the pad rule) for `met2` to `met4` (+4 to +5 %). The cause is the capacity itself: the `met1` usable capacity of ibex.minimal falls from 358 098 to 242 409 um (the pins take 3.45 um of a track each, the fraction rule on the real pad footprint 2.15 um), the global router leaves 7 339 um of overflow spread over all five layers, not on tiles without capacity (100 `met1` edges have none and carry no demand), and the wire that cannot use `met1` near the pins goes up and detours (detour factor 1.292 to 1.329). A smaller unit shows the trade (ibex.minimal, cv32e40p.default; the reserve left off `met1` as above):
 
 | Unit (tracks per pin) | first pass | passes to zero | final wire (mm) | `route.global` overflow kept |
 |---|---|---|---|---|
@@ -123,7 +125,34 @@ The static demand takes the first pass of the detailed router down by 27 % and 2
 
 The first pass falls as the unit grows and the wire does not fall with it, so no unit reaches the wire of the fraction rule (680 and 884 mm). The unit is the paper's 0.5: it gives the lowest first pass and the fewest passes, at the same wire as 0.25. With the static demand on top of the 0.8 reserve of `met1` (no reserve removed) the capacity of `met1` is 155 338 um, the final wire of ibex.minimal 747 mm and 24 563 um of overflow is left, so the reserve is not kept on that layer.
 
-*ibex.full, one placement.* `route.global` on the post-CTS placed DEF, then `bench place-eval --route 2` (iteration 0 of `route.detailed`) for the pad rule and for the pad rule with the static demand.
+### The reserve
+
+The kit plans without a capacity reserve (`route_reserve` of `bench/reference/synth.toml` is 1.0). The 0.8 it had before came from a measurement on ibex.minimal at a placement density of 0.6 (first pass of the detailed router after 32 repair iterations from 3 009 to 2 413 violations, 0.4 % more global wire), made when the capacity counted neither the power stack pads nor the pins; it follows the reference flow's uniform capacity adjustment of 0.2 on every layer [@orfs-sky130hd-fastroute]; SPRoute 2.0 gives about 0.9 as the share left at low congestion [@sproute2-22]. Neither source derives the value from what it covers. With the pads blocked whole on `met2` and `met3` and the pins charged on `met1`, the reserve charges the same objects again, and the arms without it route with the wire of the fraction rule:
+
+| Design | Reserve on the other layers | first pass, passes to zero | final wire (mm), vias | `route.global` iterations, overflow kept (um) |
+|---|---|---|---|---|
+| ibex.minimal | 0.8 | 13 200, 13 | 723, 139 151 | 18, 7 339 |
+| ibex.minimal | 0.76 | 14 433, 14 | 748, 141 598 | 29, 11 168 |
+| ibex.minimal | none | 12 084, 39 | 683, 133 209 | 28, 0 |
+| cv32e40p.default | 0.8 | 16 521, 10 | 921, 189 447 | 16, 8 328 |
+| cv32e40p.default | none | 14 117, 32 | 883, 182 480 | 19, 0 |
+
+Against the fraction rule (680 and 884 mm) the final wire is 0.4 % more and 0.1 % less, the first pass of the detailed router 26 % and 28 % lower (16 344 and 19 659 for the fraction rule). The passes to zero are more (39 and 32 against 62 and 22 for the fraction rule, 16 and 14 for the pad rule): the first rows leave few violations and the last passes clear a tail of a few shorts. ibex.full on the post-CTS placement, `route.global` only: overflow kept 6.9 um after 54 iterations against 58 654 um (pad rule, 26 iterations) and 254 422 um (pad and static demand with 0.8); demand 14.063 m and detour 1.289 against 14.667 m and 1.344 (pad rule) and 14.400 m and 1.320 (fraction rule); `met1` to `met5` use p95 0.953, 1.000, 1.000, 1.000, 1.000; iteration 0 violations of the pipeline 271 368 against 375 239 (pad rule) and 267 371 (pad and static demand with 0.8).
+
+The metal of the signal vias does not give a value for it. In the routed DEF of ibex.minimal the metal pads of the signal vias, taken with the blocking rule of the capacity (a track is blocked where the pad grown by the bloat holds it strictly inside; the track a via sits on is not counted), block 32 % of the `met2`, 23 % of the `met3` and 12 % of the `met4` free track length of the capacity before the reserve (130 902 of 406 206 um, 58 175 of 251 212, 22 626 of 194 561); in the DEF after iteration 0 of ibex.full 31 %, 24 % and 14 % (2.30, 1.09 and 0.49 m of 7.44, 4.58 and 3.57 m). That is the share of 0.75 left on `met2` to `met4` and it is more than the reserve of 0.8, but a reserve of 0.76 gave the worst wire of the arms above (748 mm) and 11 168 um of overflow: the global router counts no via demand, and a reserve that stands for it spends the capacity before the wire needs it, where the detailed router moves its wire and vias together.
+
+How well the map agrees with the violations (`bench place-eval --route 2` on the ibex.full placement: the Spearman rank correlation of the violations of the first pass per GCell with the use of the provider, and the band error, see the [global routing](/design/routing/global-routing/) page). The scorer applied the knob default 0.9 before it passed the kit reserve to the estimate and the global route; the first three rows are scored with 0.9, the last with the kit's 1.0:
+
+| Arm | iteration 0 violations | `route.global` Spearman, band error | `route.estimate` Spearman, band error | `place.rudy` Spearman, band error |
+|---|---|---|---|---|
+| fraction | 322 569 | 0.450, 1.070 | 0.434, 1.103 | 0.401, 1.303 |
+| pad | 335 164 | 0.451, 1.072 | 0.401, 1.132 | 0.370, 1.258 |
+| pad and static demand | 258 911 | 0.497, 1.005 | 0.403, 1.066 | 0.374, 1.157 |
+| pad, static demand, no reserve | 270 786 | 0.518, 0.975 | 0.446, 1.057 | 0.395, 1.222 |
+
+The map of the global route ranks the GCells best without the reserve, and the violations per GCell at a global use below 0.6, 0.6 to 0.7, 0.7 to 0.8, 0.8 to 0.85 and above are 0.58, 1.36, 3.15, 6.33 and 12.49 (0.99, 2.28, 5.17, 9.91 and 18.65 for the pad rule). The iteration 0 violations by rule and layer without the reserve: `met1` shorts 98 816 and spacing 24 413, `met2` 83 200 and 20 070, `met3` 12 663 and 9 276, `met4` 13 944 and 6 586: the `met1` shorts are the fewest of the arms, the upper layers have more of them than with the reserve, as the wire is freer to go up.
+
+*ibex.full, one placement, the first three arms of the scorer.* `route.global` on the post-CTS placed DEF, then `bench place-eval --route 2` (iteration 0 of `route.detailed`) for the pad rule and for the pad rule with the static demand (reserve 0.8 in the pipeline, 0.9 in the scorer).
 
 | ibex.full | pad | pad and static demand |
 |---|---|---|
