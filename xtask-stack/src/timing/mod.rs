@@ -79,7 +79,7 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
 use self::correlate::{Script, ToolOut, parse_tool, sc_endpoints, script};
-use self::extract::{Net, max_elmore, parse_spef};
+use self::extract::{Net, max_elmore, nets_of, read_spef};
 use self::stats::{Matched, match_by_name, median, quantile, spearman};
 use crate::ref_designs::{Pinned, pinned_designs};
 
@@ -1179,7 +1179,7 @@ fn design(t: &Tools, d: &Pinned) -> Result<Results> {
     let _ = compare("SPEF, sc correlate lumped vs OpenSTA", &m);
     let m = match_by_name(&est.slack, &sta_spef.slack);
     (r.estimate_rho, r.estimate_median_abs_ps) = compare("SPEF, sc estimate vs OpenSTA", &m);
-    let ours = parse_spef(&std::fs::read_to_string(&spef)?).context("our SPEF")?;
+    let ours = nets_of(&read_spef(&std::fs::read_to_string(&spef)?, "our SPEF")?)?;
     let unit_c = f64::midpoint(unit[1], unit[3]);
     let len_um: BTreeMap<String, f64> = ours
         .iter()
@@ -1211,7 +1211,10 @@ fn design(t: &Tools, d: &Pinned) -> Result<Results> {
     // The same delay calculation on both sides: the difference is the wire model.
     let m = match_by_name(&sta_spef.slack, &or.slack);
     let _ = compare("OpenROAD trees vs OpenSTA our SPEF", &m);
-    let theirs = parse_spef(&std::fs::read_to_string(&or_spef)?).context("OpenROAD SPEF")?;
+    let theirs = nets_of(&read_spef(
+        &std::fs::read_to_string(&or_spef)?,
+        "OpenROAD SPEF",
+    )?)?;
     nets(&ours, &theirs, &sta_pre.pin_cap, &mut r);
 
     // Per endpoint, for the design pages and the issues.

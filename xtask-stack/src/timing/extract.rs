@@ -2,12 +2,10 @@
 //! placed DEF against ours, per net the total wire capacitance and the largest Elmore delay
 //! from the driver to a sink.
 //!
-//! The files are read here only to compare them; this is not a SPEF reader of the platform
-//! (`sc-io` has none, the standard is not held). It reads what the two writers emit: the
-//! header units, an optional `*NAME_MAP`, and per `*D_NET` the `*CONN`, `*CAP` (ground
-//! capacitors only) and `*RES` sections. A name is unescaped (a backslash is dropped and the
-//! character after it kept), and a pin `<instance>:<pin>` becomes `<instance>/<pin>`, so the
-//! names of both files and of `OpenSTA` meet.
+//! The files are read by `sc_spef::read`; [`nets_of`] flattens them to [`Net`]s of ground
+//! capacitors (a coupling capacitor is refused) and resistors. A pin `<instance>:<pin>` is
+//! `<instance>/<pin>` and an internal node `<net>/<n>`, so the names of both files and of
+//! `OpenSTA` meet.
 //!
 //! The Elmore delay is computed on the RC tree rooted at the driver, with the library input
 //! capacitance at every cell sink and none at a port (Rubinstein, Penfield and Horowitz,
@@ -17,7 +15,7 @@
 
 use std::collections::BTreeMap;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 
 /// One net of a SPEF file, in fF and kOhm.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -57,146 +55,96 @@ pub fn unescape(s: &str) -> String {
     out
 }
 
-/// The byte index of the last `:` in `s` that no backslash escapes.
-fn last_delimiter(s: &str) -> Option<usize> {
-    let b = s.as_bytes();
-    let mut found = None;
-    let mut i = 0;
-    while i < b.len() {
-        match b[i] {
-            b'\\' => i += 1,
-            b':' => found = Some(i),
-            _ => {}
-        }
-        i += 1;
-    }
-    found
-}
-
-/// The scale of a unit line (`*C_UNIT 1 PF`) to fF or kOhm.
-fn unit(words: &[&str], table: &[(&str, f64)]) -> Result<f64> {
-    let [_, n, u] = words else {
-        bail!("bad unit line {words:?}");
-    };
-    let n: f64 = n.parse().with_context(|| format!("bad unit {n}"))?;
-    let s = table
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case(u))
-        .with_context(|| format!("unknown unit {u}"))?
-        .1;
-    Ok(n * s)
-}
-
-/// Reads the nets of a SPEF file.
+/// Reads a SPEF file with the reader of the platform; the notes it raises are dropped.
 ///
 /// # Errors
-/// A unit, number or section line that is not of the forms above, a coupling capacitor, a
-/// `*NAME_MAP` entry that is missing.
-#[allow(
-    clippy::many_single_char_names,
-    reason = "w is a line's words, a and b its nodes"
-)]
-pub fn parse_spef(text: &str) -> Result<Vec<Net>> {
-    let mut c_scale = 1.0;
-    let mut r_scale = 1.0;
-    let mut map: BTreeMap<String, String> = BTreeMap::new();
-    let mut nets: Vec<Net> = Vec::new();
-    let mut section = "";
-    // The raw name of the current net, for its internal nodes.
-    let name_of = |map: &BTreeMap<String, String>, t: &str| -> Result<String> {
-        if let Some(rest) = t.strip_prefix('*') {
-            let raw = map
-                .get(rest)
-                .with_context(|| format!("no name map entry *{rest}"))?;
-            Ok(raw.clone())
-        } else {
-            Ok(t.to_owned())
-        }
-    };
-    // A node: a pin `inst:pin` becomes `inst/pin`, an internal node `net:n` stays, both
-    // unescaped; a port is its name.
-    let node = |map: &BTreeMap<String, String>, t: &str| -> Result<String> {
-        match last_delimiter(t) {
-            Some(i) => {
-                let head = name_of(map, &t[..i])?;
-                Ok(format!("{}/{}", unescape(&head), unescape(&t[i + 1..])))
-            }
-            None => Ok(unescape(&name_of(map, t)?)),
-        }
-    };
-    for (ln, line) in text.lines().enumerate() {
-        let w: Vec<&str> = line.split_whitespace().collect();
-        let at = || format!("line {}", ln + 1);
-        match w.as_slice() {
-            ["*C_UNIT", ..] => c_scale = unit(&w, &[("FF", 1.0), ("PF", 1e3)]).with_context(at)?,
-            ["*R_UNIT", ..] => {
-                r_scale = unit(&w, &[("OHM", 1e-3), ("KOHM", 1.0)]).with_context(at)?;
-            }
-            ["*NAME_MAP"] => section = "*NAME_MAP",
-            ["*PORTS"] => section = "*PORTS",
-            [id, name] if section == "*NAME_MAP" && id.starts_with('*') => {
-                map.insert(id[1..].to_owned(), (*name).to_owned());
-            }
-            ["*D_NET", name, _total] => {
-                nets.push(Net {
-                    name: unescape(&name_of(&map, name)?),
-                    ..Net::default()
-                });
-                section = "";
-            }
-            ["*CONN" | "*CAP" | "*RES"] => section = w[0],
-            ["*END"] => section = "",
-            [kind, pin, dir, ..] if section == "*CONN" => {
-                let net = nets.last_mut().with_context(at)?;
-                let name = node(&map, pin)?;
-                let drives = matches!((*kind, *dir), ("*I", "O") | ("*P", "I"));
-                if drives && net.driver.is_none() {
-                    net.driver = Some(name);
-                } else {
-                    net.sinks.push(name);
-                }
-            }
-            [_, a, v] if section == "*CAP" => {
-                let c: f64 = v.parse().with_context(at)?;
-                let n = node(&map, a)?;
-                nets.last_mut()
-                    .with_context(at)?
-                    .caps
-                    .push((n, c * c_scale));
-            }
-            [_, _, _, _] if section == "*CAP" => bail!("{}: a coupling capacitor", at()),
-            [_, a, b, v] if section == "*RES" => {
-                let r: f64 = v.parse().with_context(at)?;
-                let (a, b) = (node(&map, a)?, node(&map, b)?);
-                nets.last_mut()
-                    .with_context(at)?
-                    .res
-                    .push((a, b, r * r_scale));
-            }
-            _ => {}
+/// The first diagnostics of the reader, with their codes, when the file is not read.
+pub fn read_spef(text: &str, file: &str) -> Result<sc_spef::Spef> {
+    match sc_spef::read(text.as_bytes(), file) {
+        Ok((spef, _notes)) => Ok(spef),
+        Err(diags) => {
+            let shown: Vec<String> = diags
+                .iter()
+                .take(3)
+                .map(|d| format!("{}: {}", d.code().as_str(), d.message))
+                .collect();
+            bail!("{file}: {}", shown.join("; "))
         }
     }
-    Ok(nets)
+}
+
+/// The name of a node of net `net`: a pin is `<instance>/<pin>`, an internal node
+/// `<net>/<n>`, a port its name.
+fn node_name(node: &sc_spef::SpefNode, net: &str) -> String {
+    match node {
+        sc_spef::SpefNode::Port(p) => p.clone(),
+        sc_spef::SpefNode::Pin { inst, pin } => format!("{inst}/{pin}"),
+        sc_spef::SpefNode::Internal(n) => format!("{net}/{n}"),
+    }
+}
+
+/// The nets of a SPEF file as [`Net`]s: a bus bit net is named `<name>[<bit>]`, and the first
+/// driving connection is the driver (an output pin or an input port).
+///
+/// # Errors
+/// A coupling capacitor: the comparison is of ground capacitance only.
+pub fn nets_of(spef: &sc_spef::Spef) -> Result<Vec<Net>> {
+    use sc_spef::{SpefConn, SpefDir};
+    let mut out = Vec::with_capacity(spef.nets.len());
+    for n in &spef.nets {
+        let name = n
+            .bit
+            .map_or_else(|| n.name.clone(), |b| format!("{}[{b}]", n.name));
+        let mut net = Net {
+            name,
+            ..Net::default()
+        };
+        for c in &n.conns {
+            let (node, drives) = match c {
+                SpefConn::Port { name, dir, .. } => (name.clone(), *dir == SpefDir::Input),
+                SpefConn::Pin { inst, pin, dir, .. } => {
+                    (format!("{inst}/{pin}"), *dir == SpefDir::Output)
+                }
+            };
+            if drives && net.driver.is_none() {
+                net.driver = Some(node);
+            } else {
+                net.sinks.push(node);
+            }
+        }
+        for c in &n.caps {
+            if c.b.is_some() {
+                bail!("net {}: a coupling capacitor", net.name);
+            }
+            net.caps.push((node_name(&c.a, &net.name), c.ff));
+        }
+        for (a, b, r) in &n.res {
+            net.res
+                .push((node_name(a, &net.name), node_name(b, &net.name), *r));
+        }
+        out.push(net);
+    }
+    Ok(out)
 }
 
 /// The Liberty cell of every instance pin of a `*CONN` section that names one with `*D`, by pin
-/// name as [`parse_spef`] gives it. A file with a name map is not read here.
-pub fn sink_cells(text: &str) -> Result<BTreeMap<String, String>> {
+/// name as [`nets_of`] gives it.
+pub fn sink_cells(spef: &sc_spef::Spef) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
-    for line in text.lines() {
-        let w: Vec<&str> = line.split_whitespace().collect();
-        if let ["*I", pin, _dir, rest @ ..] = w.as_slice()
-            && let Some(i) = rest.iter().position(|x| *x == "*D")
-        {
-            let cell = rest
-                .get(i + 1)
-                .with_context(|| format!("bad line {line}"))?;
-            let at = last_delimiter(pin).with_context(|| format!("bad pin {pin}"))?;
-            let name = format!("{}/{}", unescape(&pin[..at]), unescape(&pin[at + 1..]));
-            out.insert(name, (*cell).to_owned());
+    for n in &spef.nets {
+        for c in &n.conns {
+            if let sc_spef::SpefConn::Pin {
+                inst,
+                pin,
+                cell: Some(cell),
+                ..
+            } = c
+            {
+                out.insert(format!("{inst}/{pin}"), cell.clone());
+            }
         }
     }
-    Ok(out)
+    out
 }
 
 /// The largest Elmore delay in ps from the driver to a sink, with `pin_cap` (fF by pin name)
@@ -289,16 +237,18 @@ pub fn max_elmore(net: &Net, pin_cap: &BTreeMap<String, f64>) -> Option<f64> {
 mod tests {
     use super::*;
 
+    const HEADER: &str = "*SPEF \"ieee 1481-1999\"\n*DESIGN \"t\"\n*DIVIDER /\n*DELIMITER :\n\
+        *BUS_DELIMITER [ ]\n*T_UNIT 1 NS\n";
     const UNITS: &str = "*C_UNIT 1 PF\n*R_UNIT 1 OHM\n";
 
     #[test]
     fn names_units_and_the_name_map_are_read() {
         let text = format!(
-            "{UNITS}*NAME_MAP\n*1 g\\[2\\]\\.q[1]\n*2 u\\[1\\]\n\n\
+            "{HEADER}{UNITS}*NAME_MAP\n*1 g\\[2\\]\\.q[1]\n*2 u\\[1\\]\n\n\
              *D_NET *1 0.003\n*CONN\n*I *2:X O *D buf\n*P y O\n*CAP\n1 *1:0 0.001\n\
              2 *2:X 0.002\n*RES\n1 *2:X *1:0 500\n2 *1:0 y 1000\n*END\n"
         );
-        let nets = parse_spef(&text).unwrap();
+        let nets = nets_of(&read_spef(&text, "t.spef").unwrap()).unwrap();
         assert_eq!(nets.len(), 1);
         let n = &nets[0];
         assert_eq!(n.name, "g[2].q[1]");
@@ -313,9 +263,16 @@ mod tests {
             ("u[1]/X".to_owned(), "g[2].q[1]/0".to_owned(), 0.5)
         );
         assert!((n.total_c() - 3.0).abs() < 1e-12);
-        assert!(parse_spef("*C_UNIT 1 XF\n").is_err());
-        assert!(parse_spef("*D_NET *9 1\n").is_err());
-        assert!(parse_spef("*D_NET n 1\n*CAP\n1 a b 2\n").is_err());
+        let bad = |units: &str, body: &str| read_spef(&format!("{HEADER}{units}{body}"), "t.spef");
+        assert!(bad("*C_UNIT 1 XF\n*R_UNIT 1 OHM\n", "").is_err());
+        assert!(bad(UNITS, "*D_NET *9 1\n*END\n").is_err());
+        // A coupling capacitor is read by the reader and refused by the comparison.
+        let coupled = bad(
+            UNITS,
+            "*D_NET a 2\n*CONN\n*P a I\n*CAP\n1 a:1 b:1 2\n*END\n*D_NET b 2\n*CONN\n*P b I\n*CAP\n1 b:1 a:1 2\n*END\n",
+        )
+        .unwrap();
+        assert!(nets_of(&coupled).is_err());
     }
 
     #[test]

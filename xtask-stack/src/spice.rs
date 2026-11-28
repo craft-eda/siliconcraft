@@ -38,7 +38,7 @@ use sc_timing::wire::pi::pi_model;
 use sc_timing::wire::sink::{Drive, SinkOut, sink_ceff};
 use serde::{Deserialize, Serialize};
 
-use crate::timing::extract::{self, parse_spef};
+use crate::timing::extract;
 
 /// The supply of the `tt_025C_1v80` corner of the tables.
 const VDD: f64 = 1.8;
@@ -725,8 +725,9 @@ fn run_stage(
             let path = list_dir.join(f);
             let text =
                 std::fs::read_to_string(&path).with_context(|| path.display().to_string())?;
-            let cells = extract::sink_cells(&text)?;
-            let nets = parse_spef(&text).with_context(|| path.display().to_string())?;
+            let spef = extract::read_spef(&text, &path.display().to_string())?;
+            let cells = extract::sink_cells(&spef);
+            let nets = extract::nets_of(&spef).with_context(|| path.display().to_string())?;
             let e = nets
                 .iter()
                 .find(|x| x.name == *n)
@@ -1127,7 +1128,8 @@ fn row_text(r: &Row) -> String {
 mod tests {
     use super::*;
 
-    const SPEF: &str = "*SPEF \"ieee 1481-1999\"\n*C_UNIT 1 FF\n*R_UNIT 1 KOHM\n\
+    const SPEF: &str = "*SPEF \"ieee 1481-1999\"\n*DESIGN \"t\"\n*DIVIDER /\n*DELIMITER :\n\
+        *BUS_DELIMITER [ ]\n*T_UNIT 1 NS\n*C_UNIT 1 FF\n*R_UNIT 1 KOHM\n\
         *D_NET a\\.b/n 3.0\n*CONN\n*I a\\.b/u0:Y O *D sky130_fd_sc_hd__inv_1\n\
         *I a\\.b/u1:A I *C 1 2 *D sky130_fd_sc_hd__buf_1\n*I u2:B1 I *D sky130_fd_sc_hd__o21ai_0\n\
         *CAP\n1 a\\.b/n:1 1.0\n2 a\\.b/u1:A 2.0\n*RES\n1 a\\.b/u0:Y a\\.b/n:1 0.5\n\
@@ -1135,7 +1137,7 @@ mod tests {
 
     #[test]
     fn the_cells_of_the_sinks_come_from_the_connections() {
-        let cells = extract::sink_cells(SPEF).unwrap();
+        let cells = extract::sink_cells(&extract::read_spef(SPEF, "t.spef").unwrap());
         assert_eq!(cells["a.b/u1/A"], "sky130_fd_sc_hd__buf_1");
         assert_eq!(cells["u2/B1"], "sky130_fd_sc_hd__o21ai_0");
         assert_eq!(cells["a.b/u0/Y"], "sky130_fd_sc_hd__inv_1");
@@ -1143,8 +1145,9 @@ mod tests {
 
     #[test]
     fn a_net_of_a_spef_becomes_a_tree_from_its_driver() {
-        let cells = extract::sink_cells(SPEF).unwrap();
-        let nets = parse_spef(SPEF).unwrap();
+        let spef = extract::read_spef(SPEF, "t.spef").unwrap();
+        let cells = extract::sink_cells(&spef);
+        let nets = extract::nets_of(&spef).unwrap();
         let net = Network::from_spef(&nets[0], &cells).unwrap();
         // The resistor of a node to itself is dropped.
         assert_eq!((net.node_count, net.res.len(), net.sinks.len()), (4, 3, 2));
