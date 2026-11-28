@@ -1,8 +1,8 @@
 //! The jobs of a served view: the computations a viewer server runs once per content id in the
 //! background and keeps for the requests of the view. A job has a key (`timing`, or `drc:<scope>`
 //! for the rule check of one scope), a build that makes its model from the snapshot, and a model
-//! that the commands of the view read (`Env::timer` for the timer, `Env::served` by key for every
-//! job).
+//! that the commands of the view read (`Env::provided`, by type: the timer model, and the rule check
+//! of each scope by key).
 //!
 //! Nothing here reads a clock or starts a thread: the server owns the state machine around a job
 //! (`sc-server::job`), the same for every key. A build is cancelled through its [`Job`].
@@ -46,8 +46,11 @@ pub trait ServedModel: Send + Sync + 'static {
     fn lost(&self) -> Option<Lost> {
         None
     }
-    /// The model as `Any`, for `Env::served`.
+    /// The model as `Any`, for the host that holds it by its concrete type.
     fn into_any(self: Arc<Self>) -> Arc<dyn Any + Send + Sync>;
+    /// Puts the model into the provided values of a command under its own type and `key` (the
+    /// text of its [`JobKey`]): the commands of the view read it by that type.
+    fn provide(self: Arc<Self>, key: &str, into: &mut sc_kernel::provided::Provided);
 }
 
 /// The key of a served job.

@@ -80,7 +80,7 @@ pub(crate) struct Rig {
 impl Rig {
     /// Gives `c` the workers of the rig.
     pub(crate) fn attach(&self, c: &mut Ctx) {
-        c.env.workers = Some(Arc::new(self.workers.clone()));
+        c.env.provided.put(Arc::new(self.workers.clone()));
         c.env.scratch = Some(self.scratch.clone());
     }
 }
@@ -124,7 +124,7 @@ pub(crate) fn ctx(reg: &Registry, rig: Option<&Rig>, libs: bool) -> Ctx {
     knobs.insert("place.timing.enabled".to_owned(), KnobValue::Bool(false));
     c.env.knobs = knobs;
     if let Some(r) = rig {
-        c.env.workers = Some(Arc::new(r.workers.clone()));
+        c.env.provided.put(Arc::new(r.workers.clone()));
         c.env.scratch = Some(r.scratch.clone());
     }
     if libs {

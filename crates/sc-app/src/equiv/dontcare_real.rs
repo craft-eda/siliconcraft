@@ -104,7 +104,7 @@ fn synth(source: &str, top: &str) -> Synth {
     }
     c.env.knobs = knobs;
     let manifest = std::env::var("SC_WORKERS").expect("SC_WORKERS (nix develop .#synth)");
-    c.env.workers = Some(Arc::new(
+    c.env.provided.put(Arc::new(
         sc_worker::Workers::from_manifest(Path::new(&manifest)).unwrap(),
     ));
     c.env.scratch = Some(scratch);

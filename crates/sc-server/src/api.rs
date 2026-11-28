@@ -249,7 +249,7 @@ fn needed_job(
 ///
 /// The command runs on the blocking pool in a `Ctx` over the snapshot of the view (read-only,
 /// `Db::from_snapshot`), with the registry defaults of the knobs, the knobs of the view and the
-/// models of the jobs of the view that are ready (`Env::served`, the timer also as `Env::timer`).
+/// models of the jobs of the view that are ready (`Env::provided`).
 /// A command that needs a job (the timer, or the job its parameters name) is answered with the
 /// state of that job (`202` while it builds, `409` when it failed) until the model is ready; one
 /// that does not never starts a build. Nothing here is specific to a command.
@@ -310,9 +310,9 @@ async fn cmd_run(
         max_shapes: config.limits.max_shapes,
         max_work: config.max_work,
     };
-    let net_index = Arc::clone(&view.net_index) as Arc<dyn std::any::Any + Send + Sync>;
-    let object_index = Arc::clone(&view.object_index) as Arc<dyn std::any::Any + Send + Sync>;
-    let hier = Arc::clone(&view.hier) as Arc<dyn std::any::Any + Send + Sync>;
+    let net_index = Arc::clone(&view.net_index);
+    let object_index = Arc::clone(&view.object_index);
+    let hier = Arc::clone(&view.hier);
     let name = name.to_owned();
     let cid = view.cid.clone();
     let work = tokio::task::spawn_blocking(move || {
@@ -328,17 +328,13 @@ async fn cmd_run(
         let mut ctx = sc_kernel::Ctx::new(sc_db::Db::from_snapshot(&view.snapshot));
         ctx.env.knobs = knobs;
         for (k, m) in served {
-            let any = m.into_any();
-            if k == JobKey::Timing.text() {
-                ctx.env.timer = Some(Arc::clone(&any));
-            }
-            ctx.env.served.insert(k, any);
+            m.provide(&k, &mut ctx.env.provided);
         }
         ctx.env.query_limits = Some(limits);
         ctx.env.served_view = true;
-        ctx.env.net_index = Some(net_index);
-        ctx.env.object_index = Some(object_index);
-        ctx.env.hier = Some(hier);
+        ctx.env.provided.put(net_index);
+        ctx.env.provided.put(object_index);
+        ctx.env.provided.put(hier);
         let cmd = registry
             .command(&name)
             .ok_or_else(|| ApiError::not_found("unknown command"))?;

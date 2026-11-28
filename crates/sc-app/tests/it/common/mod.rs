@@ -328,9 +328,8 @@ impl Command<Ctx> for SeeEnv {
             .expect("the step has a scratch folder");
         let workers = ctx
             .env
-            .workers
-            .as_ref()
-            .and_then(|w| w.downcast_ref::<sc_worker::Workers>())
+            .provided
+            .get_ref::<sc_worker::Workers>()
             .expect("the step has the workers");
         let stale = scratch.join("marker").exists();
         std::fs::write(scratch.join("marker"), b"x").expect("the scratch folder exists");

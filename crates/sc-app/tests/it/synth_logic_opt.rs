@@ -144,7 +144,7 @@ fn ctx(reg: &Registry, libs: bool, bit: Option<BitIr>, rig: Option<&Rig>) -> Ctx
     knobs.insert("hier.mode".into(), KnobValue::Str("shared".into()));
     c.env.knobs = knobs;
     if let Some(r) = rig {
-        c.env.workers = Some(Arc::new(r.workers.clone()));
+        c.env.provided.put(Arc::new(r.workers.clone()));
         c.env.scratch = Some(r.scratch.clone());
     }
     let mut t = c.db.begin();

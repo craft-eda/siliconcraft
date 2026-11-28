@@ -1,6 +1,5 @@
 //! The command context: the database plus the environment of a step.
 
-use std::any::Any;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -14,6 +13,7 @@ use sc_db::Db;
 
 use crate::TaskKey;
 use crate::analysis::Analyses;
+use crate::provided::Provided;
 use crate::backend::{Backend, select_backend};
 use crate::job::Job;
 use crate::rng::Rng;
@@ -84,33 +84,17 @@ pub struct Env {
     pub live: Live,
     /// The backend that ran, by kernel name.
     pub backends: BTreeMap<String, String>,
-    /// The pinned workers. The app puts an `Arc<sc_worker::Workers>` here; this crate
-    /// cannot name the type.
-    pub workers: Option<Arc<dyn Any + Send + Sync>>,
-    /// The timer of a served view. The viewer server puts an `Arc<sc_app::served_timing::TimerModel>`
-    /// here; the timing commands use it instead of building one. This crate cannot name the type.
-    pub timer: Option<Arc<dyn Any + Send + Sync>>,
-    /// The results of the served jobs of a view that are ready, by job key (`drc:all`, for
-    /// example). The viewer server puts them here; a command served on a job reads its result
-    /// from here. A session leaves it empty. This crate cannot name the types.
-    pub served: BTreeMap<String, Arc<dyn Any + Send + Sync>>,
+    /// The values the host puts in, by type (typed: [`crate::provided`]): the pinned
+    /// `sc_worker::Workers` of a session, and on a served view the timer model, the results of
+    /// the served jobs by key (`drc:all`, for example; a command served on a job reads its result
+    /// from here, a session has none), the net index, the name index and the hierarchy state.
+    pub provided: Provided,
     /// The command runs on a served view (the viewer server sets it): a result of a job that is
-    /// not in `served` is not ready, rather than made for the call.
+    /// not provided is not ready, rather than made for the call.
     pub served_view: bool,
     /// The bounds the viewer server puts on a query command: the command refuses a request above
     /// them. A session leaves it `None`, so the command line has none.
     pub query_limits: Option<QueryLimits>,
-    /// The net index of a served view: an `Arc<sc_app::inspect::LazyNetIndex>`, built once by
-    /// the first query that starts from a net. A session leaves it `None` and a command builds
-    /// the index for its call. This crate cannot name the type.
-    pub net_index: Option<Arc<dyn Any + Send + Sync>>,
-    /// The name index of a served view: an `Arc<sc_app::inspect::ObjectIndex>`, built once by
-    /// the first query that needs a name. A session leaves it `None` and a command builds the
-    /// index for its call.
-    pub object_index: Option<Arc<dyn Any + Send + Sync>>,
-    /// The hierarchy state of a served view: an `Arc<sc_app::hier::ViewHier>` (the index of the
-    /// recorded hierarchy, built once, and the colours and selection). A session leaves it `None`.
-    pub hier: Option<Arc<dyn Any + Send + Sync>>,
     /// The derived views of the database that the step keeps (typed: [`crate::analysis`]). They
     /// live for the step: the environment of the next step starts with none.
     pub analyses: Analyses,

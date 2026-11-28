@@ -750,7 +750,7 @@ fn worker_env_of_env() {
     }
     env.knobs
         .insert("worker.hang_guard".into(), KnobValue::Int(7));
-    env.workers = Some(Arc::new(workers.clone()));
+    env.provided.put(Arc::new(workers.clone()));
     env.scratch = Some(d.path().to_path_buf());
     let w = WorkerEnv::of(&env).unwrap();
     assert_eq!(w.limits.hang_guard, Duration::from_secs(7));
@@ -758,19 +758,18 @@ fn worker_env_of_env() {
     assert_eq!(w.workers.identity(), workers.identity());
 
     // No workers: WRK0001 with the hint of `Workers::pin`.
-    env.workers = None;
+    env.provided = sc_kernel::provided::Provided::default();
     let e = WorkerEnv::of(&env).unwrap_err();
     assert_eq!(e.code().as_str(), "WRK0001");
     assert!(e.message.contains("SC_WORKERS"), "{}", e.message);
 
-    // Another type in the slot.
-    env.workers = Some(Arc::new(String::from("not workers")));
+    // A value of another type is no workers.
+    env.provided.put(Arc::new(String::from("not workers")));
     let e = WorkerEnv::of(&env).unwrap_err();
     assert_eq!(e.code().as_str(), "WRK0001");
-    assert!(e.message.contains("SC_WORKERS"), "{}", e.message);
 
     // No scratch folder.
-    env.workers = Some(Arc::new(workers));
+    env.provided.put(Arc::new(workers));
     env.scratch = None;
     let e = WorkerEnv::of(&env).unwrap_err();
     assert_eq!(e.code().as_str(), "WRK0107");

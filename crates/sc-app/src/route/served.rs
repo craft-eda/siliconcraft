@@ -694,6 +694,10 @@ impl ServedModel for DrcModel {
     fn into_any(self: Arc<Self>) -> Arc<dyn std::any::Any + Send + Sync> {
         self
     }
+
+    fn provide(self: Arc<Self>, key: &str, into: &mut sc_kernel::provided::Provided) {
+        into.put_keyed(key, self);
+    }
 }
 
 /// The edge of a bin in DBU for a library of `dbu_per_um`.
@@ -749,9 +753,8 @@ pub fn build(
 pub fn model_for(ctx: &sc_kernel::Ctx, scope: ScopeParam) -> Result<Arc<DrcModel>, Diagnostic> {
     if let Some(m) = ctx
         .env
-        .served
-        .get(&crate::served::JobKey::Drc(scope).text())
-        .and_then(|m| Arc::clone(m).downcast::<DrcModel>().ok())
+        .provided
+        .get_keyed::<DrcModel>(&crate::served::JobKey::Drc(scope).text())
     {
         return Ok(m);
     }

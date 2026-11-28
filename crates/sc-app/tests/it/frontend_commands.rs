@@ -78,7 +78,7 @@ fn ctx(reg: &Registry, with: Option<(&sc_worker::Workers, &Path)>) -> Ctx {
     }
     c.env.knobs = knobs;
     if let Some((w, scratch)) = with {
-        c.env.workers = Some(Arc::new(w.clone()));
+        c.env.provided.put(Arc::new(w.clone()));
         c.env.scratch = Some(scratch.to_path_buf());
     }
     c

@@ -3,7 +3,7 @@
 //! as data, so the command line, the viewer server (`POST /v1/{cid}/cmd/{name}`) and a script read
 //! the same numbers.
 //!
-//! Both read the name index of the view (`Env::object_index`, built once per view); a session keeps
+//! Both read the name index of the view (`Env::provided` (by type), built once per view); a session keeps
 //! the indexes of the last snapshot it read ([`super::session`]). The commands that start from a
 //! net use the net index the same way. The bounds are those of the server when it sets
 //! `Env::query_limits`, else the defaults of [`Limits`]. A request above a bound is refused
@@ -107,11 +107,7 @@ fn page_size(limit: Option<u32>) -> usize {
 /// The shared build runs on the rayon pool and is never waited on from a pool thread: a served
 /// command runs on a thread of its own (the blocking pool).
 fn with_index<R>(ctx: &Ctx, d: &sc_db::Design, f: impl FnOnce(&NetIndex) -> R) -> R {
-    let lazy = ctx
-        .env
-        .net_index
-        .as_ref()
-        .and_then(|a| std::sync::Arc::clone(a).downcast::<LazyNetIndex>().ok());
+    let lazy = ctx.env.provided.get::<LazyNetIndex>();
     match lazy {
         Some(l) => f(l.get(d)),
         None => f(&session::nets(&ctx.db, &ctx.db.snapshot())),
@@ -128,12 +124,7 @@ enum Names {
 
 impl Names {
     fn of(ctx: &Ctx, snap: &sc_db::Snapshot) -> Names {
-        match ctx
-            .env
-            .object_index
-            .as_ref()
-            .and_then(|a| std::sync::Arc::clone(a).downcast::<ObjectIndex>().ok())
-        {
+        match ctx.env.provided.get::<ObjectIndex>() {
             Some(l) => Names::Shared(l),
             None => Names::Local(session::names(&ctx.db, snap)),
         }

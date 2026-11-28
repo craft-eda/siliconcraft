@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::sync::Arc;
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
@@ -388,9 +387,8 @@ params = { require = "report", scope = "routed" }
         // A served view hands over the result of its rule check of this scope; a session checks.
         let served = ctx
             .env
-            .served
-            .get(&crate::served::JobKey::Drc(p.scope).text())
-            .and_then(|m| Arc::clone(m).downcast::<super::served::DrcModel>().ok());
+            .provided
+            .get_keyed::<super::served::DrcModel>(&crate::served::JobKey::Drc(p.scope).text());
         let own;
         let (n_shapes, n_polys, n_windows, violations): (u64, u64, u64, &[Violation]) =
             if let Some(m) = &served {

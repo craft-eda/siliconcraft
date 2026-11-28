@@ -4,7 +4,6 @@
 //! the selected steps of a checked flow one after the other and sends their events and metrics
 //! to the sinks.
 
-use std::any::Any;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1424,11 +1423,11 @@ impl Session {
             step: path.to_owned(),
             seed: scx.seed,
             hermetic: cx.hermetic,
-            workers: Some(Arc::clone(&self.workers) as Arc<dyn Any + Send + Sync>),
             scratch: Some(scratch_dir.to_path_buf()),
             analyses,
             ..Env::default()
         };
+        self.ctx.env.provided.put(Arc::clone(&self.workers));
         self.ctx.env.analyses.begin_step(&self.ctx.db);
         for (name, units) in std::mem::take(&mut self.pre_work) {
             let _ = self.ctx.env.job.charge_analysis(name, units);

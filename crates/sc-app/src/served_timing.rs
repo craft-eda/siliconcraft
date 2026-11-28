@@ -1,6 +1,6 @@
 //! The timer of a served checkpoint: one timer per content id, built once from the snapshot with
 //! the defaults of the timing knobs. The timing commands read it (`timing::timer`, through
-//! `Env::timer`); nothing else is computed here.
+//! `Env::provided` (by type)); nothing else is computed here.
 //!
 //! [`build`] runs one full update and keeps the timer in a [`TimerModel`]. Nothing here reads a
 //! clock or starts a thread: the server owns the state machine around it (`sc-server::timing`). A
@@ -271,6 +271,10 @@ impl crate::served::ServedModel for TimerModel {
 
     fn into_any(self: std::sync::Arc<Self>) -> std::sync::Arc<dyn std::any::Any + Send + Sync> {
         self
+    }
+
+    fn provide(self: std::sync::Arc<Self>, _key: &str, into: &mut sc_kernel::provided::Provided) {
+        into.put(self);
     }
 }
 

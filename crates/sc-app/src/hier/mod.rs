@@ -188,9 +188,5 @@ impl ViewHier {
 /// session (its index is built for the call).
 #[must_use]
 pub fn of(ctx: &sc_kernel::Ctx) -> Arc<ViewHier> {
-    ctx.env
-        .hier
-        .as_ref()
-        .and_then(|a| Arc::clone(a).downcast::<ViewHier>().ok())
-        .unwrap_or_default()
+    ctx.env.provided.get::<ViewHier>().unwrap_or_default()
 }

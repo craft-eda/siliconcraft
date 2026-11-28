@@ -185,7 +185,7 @@ struct Fixture {
 fn fixture(extra: usize) -> Fixture {
     let mut ctx = Ctx::new(flat(extra));
     let view = Arc::new(ViewHier::default());
-    ctx.env.hier = Some(Arc::clone(&view) as Arc<dyn std::any::Any + Send + Sync>);
+    ctx.env.provided.put(Arc::clone(&view));
     Fixture {
         ctx,
         reg: Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap(),
@@ -534,7 +534,7 @@ fn a_design_without_a_recorded_hierarchy_says_so() {
     t.set_top(Some(top)).unwrap();
     let _ = t.commit("d");
     f.ctx = Ctx::new(db);
-    f.ctx.env.hier = Some(Arc::new(ViewHier::default()));
+    f.ctx.env.provided.put(Arc::new(ViewHier::default()));
     let e = f
         .run("design.object", json!({"ref": "hier:0"}))
         .unwrap_err();
@@ -1543,7 +1543,7 @@ fn cva6_like() -> Fixture {
     let _ = t.commit("flat");
     let mut ctx = Ctx::new(db);
     let view = Arc::new(ViewHier::default());
-    ctx.env.hier = Some(Arc::clone(&view) as Arc<dyn std::any::Any + Send + Sync>);
+    ctx.env.provided.put(Arc::clone(&view));
     Fixture {
         ctx,
         reg: Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap(),

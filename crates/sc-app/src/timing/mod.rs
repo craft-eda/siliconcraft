@@ -76,7 +76,7 @@ pub(crate) fn timer(ctx: &mut Ctx) -> Result<TimerRef, Diagnostic> {
 }
 
 /// The timer a command works on: one it built for the committed design, or the timer of the
-/// served view, which the viewer server puts in `Env::timer`. A served timer is already
+/// served view, which the viewer server puts in `Env::provided` (by type). A served timer is already
 /// updated and is shared by the requests of its view, so a command holds it for its run only.
 pub(crate) enum TimerRef {
     /// Built for this command.
@@ -106,11 +106,9 @@ impl std::ops::DerefMut for TimerRef {
 
 /// The timer model of a served view in the environment, if the viewer server put one there.
 pub(crate) fn served_model(ctx: &Ctx) -> Option<Arc<crate::served_timing::TimerModel>> {
-    ctx.env.timer.as_ref().and_then(|t| {
-        Arc::clone(t)
-            .downcast::<crate::served_timing::TimerModel>()
-            .ok()
-    })
+    ctx.env
+        .provided
+        .get::<crate::served_timing::TimerModel>()
 }
 
 fn busy(_: crate::served_timing::Busy) -> Diagnostic {

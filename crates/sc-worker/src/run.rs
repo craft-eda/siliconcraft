@@ -64,14 +64,13 @@ impl<'a> WorkerEnv<'a> {
     ///
     /// # Errors
     ///
-    /// `WRK0001` when `env.workers` is empty or does not hold a [`Workers`]; the message
+    /// `WRK0001` when `env.provided` holds no [`Workers`]; the message
     /// names `SC_WORKERS`, as [`Workers::pin`] does without a manifest. `WRK0107` when
     /// `env.scratch` is empty. `API0003` as in [`Limits::from_knobs`].
     pub fn of(env: &'a Env) -> Result<WorkerEnv<'a>, Diagnostic> {
         let workers = env
-            .workers
-            .as_deref()
-            .and_then(|w| w.downcast_ref::<Workers>())
+            .provided
+            .get_ref::<Workers>()
             .ok_or_else(|| {
                 Diagnostic::new(
                     codes::NOT_PINNED,
