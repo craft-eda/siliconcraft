@@ -533,6 +533,106 @@ impl Graph {
         Graph::fill(vec![0, n], true, spec)
     }
 
+    /// A graph of `n` nodes given in an order where every fanin comes first (as for
+    /// [`Graph::ordered`]), sorted by level so that [`Graph::evaluate`] runs the wide levels in
+    /// parallel. Returns the graph and the slot of every node: row `slot[i]` holds node `i`.
+    /// `spec(i)` is node `i` with its fanins as edges to node numbers
+    /// (`Edge::new(Id::of_slot(i), inv)`); the specs are made in parallel.
+    ///
+    /// Serial part, once per graph: the pass that gives each node its level and slot (a few
+    /// operations per node, no allocation per node). Memory: the graph, the specs and the slot
+    /// map, 12 bytes per node more than [`Graph::placed`].
+    ///
+    /// # Errors
+    /// [`BuildError::NotBefore`] for the lowest node that reads itself or a later node, and
+    /// those of [`Graph::placed`].
+    pub fn levelled(
+        n: usize,
+        spec: impl Fn(usize) -> Spec + Sync,
+    ) -> Result<(Graph, Vec<u32>), BuildError> {
+        let n32 = u32::try_from(n).map_err(|_| BuildError::TooManyNodes)?;
+        let specs: Vec<Spec> = map_range(n, &spec);
+        let fanins = |s: &Spec| -> ([Edge; MAX_TABLE_INPUTS], usize) {
+            let z = Edge::new(Id::of_slot(0), false);
+            let mut f = [z; MAX_TABLE_INPUTS];
+            let k = match *s {
+                Spec::Input | Spec::Zero => 0,
+                Spec::And(a, b) | Spec::Xor(a, b) => {
+                    f[0] = a;
+                    f[1] = b;
+                    2
+                }
+                Spec::Mux(a, b, c) => {
+                    f[..3].copy_from_slice(&[a, b, c]);
+                    3
+                }
+                Spec::Prev(a) => {
+                    f[0] = a;
+                    1
+                }
+                Spec::Table { k, fan, .. } => {
+                    f = fan;
+                    usize::from(k).min(MAX_TABLE_INPUTS)
+                }
+            };
+            (f, k)
+        };
+        let mut level = vec![0u32; n];
+        let mut counts: Vec<u32> = vec![0];
+        for (i, s) in specs.iter().enumerate() {
+            let (f, k) = fanins(s);
+            let mut l = 0u32;
+            for e in &f[..k] {
+                let j = e.id().index();
+                if j >= i {
+                    return Err(BuildError::NotBefore(i));
+                }
+                l = l.max(level[j] + 1);
+            }
+            if l == 0 && !matches!(s, Spec::Input | Spec::Zero) {
+                l = 1;
+            }
+            level[i] = l;
+            if l as usize >= counts.len() {
+                counts.resize(l as usize + 1, 0);
+            }
+            counts[l as usize] += 1;
+        }
+        let mut next: Vec<u32> = Vec::with_capacity(counts.len());
+        let mut at = 0u32;
+        for &c in &counts {
+            next.push(at);
+            at += c;
+        }
+        let mut slot = vec![0u32; n];
+        let mut by_slot = vec![0u32; n];
+        for i in 0..n {
+            let l = level[i] as usize;
+            slot[i] = next[l];
+            by_slot[next[l] as usize] = i as u32;
+            next[l] += 1;
+        }
+        let remap = |e: Edge| Edge::new(Id::of_slot(slot[e.id().index()] as usize), e.inv());
+        let placed = |s: usize| match specs[by_slot[s] as usize] {
+            Spec::Input => Spec::Input,
+            Spec::Zero => Spec::Zero,
+            Spec::And(a, b) => Spec::And(remap(a), remap(b)),
+            Spec::Xor(a, b) => Spec::Xor(remap(a), remap(b)),
+            Spec::Mux(a, b, c) => Spec::Mux(remap(a), remap(b), remap(c)),
+            Spec::Prev(a) => Spec::Prev(remap(a)),
+            Spec::Table { tt, k, fan } => {
+                let mut f = fan;
+                for e in &mut f[..usize::from(k).min(MAX_TABLE_INPUTS)] {
+                    *e = remap(*e);
+                }
+                Spec::Table { tt, k, fan: f }
+            }
+        };
+        let g = Graph::placed(&counts, placed)?;
+        debug_assert_eq!(g.len(), n32 as usize);
+        Ok((g, slot))
+    }
+
     #[allow(
         clippy::too_many_lines,
         reason = "the nodes, the programs, the fanins of the tables and the check of one fill, in order"

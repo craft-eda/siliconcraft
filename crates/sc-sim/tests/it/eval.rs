@@ -261,3 +261,61 @@ fn slots_out_of_order_are_refused() {
     let mut vals = Values::new(&g, 1).unwrap();
     g.evaluate_slots(&mut vals, &[2, 1]);
 }
+
+#[test]
+fn a_levelled_graph_has_the_values_of_the_ordered_one_at_any_thread_count() {
+    use crate::common::{Rng, random_graph};
+    use sc_kernel::run_at;
+    let mut rng = Rng(91);
+    for case in 0..30 {
+        let specs = random_graph(&mut rng, 6, 80 + case, case % 2 == 0);
+        let e = |f: &(usize, bool)| Edge::new(Id::of_slot(f.0), f.1);
+        let spec = |i: usize| match &specs[i] {
+            Spec::Input => sc_sim::Spec::Input,
+            Spec::Zero => sc_sim::Spec::Zero,
+            Spec::And(a, b) => sc_sim::Spec::And(e(a), e(b)),
+            Spec::Xor(a, b) => sc_sim::Spec::Xor(e(a), e(b)),
+            Spec::Mux(a, b, c) => sc_sim::Spec::Mux(e(a), e(b), e(c)),
+            Spec::Table(tt, f) => {
+                let f: Vec<Edge> = f.iter().map(e).collect();
+                sc_sim::Spec::table(*tt, &f)
+            }
+        };
+        let ordered = Graph::ordered(specs.len(), spec).unwrap();
+        let (lev, slot) = Graph::levelled(specs.len(), spec).unwrap();
+        let fill = |g: &Graph, at: &dyn Fn(usize) -> usize| {
+            let mut v = Values::new(g, 3).unwrap();
+            let mut r = Rng(5);
+            for (i, s) in specs.iter().enumerate() {
+                if matches!(s, Spec::Input) {
+                    for w in v.row_mut(at(i)) {
+                        *w = r.next();
+                    }
+                }
+            }
+            g.evaluate(&mut v);
+            v
+        };
+        let want = fill(&ordered, &|i| i);
+        for t in [1, 8] {
+            let got = run_at(t, || fill(&lev, &|i| slot[i] as usize)).unwrap();
+            for i in 0..specs.len() {
+                assert_eq!(
+                    got.row(slot[i] as usize),
+                    want.row(i),
+                    "case {case} node {i}"
+                );
+            }
+        }
+    }
+    let selfish = |i: usize| {
+        sc_sim::Spec::And(
+            Edge::new(Id::of_slot(i), false),
+            Edge::new(Id::of_slot(0), false),
+        )
+    };
+    assert_eq!(
+        Graph::levelled(3, selfish).err(),
+        Some(BuildError::NotBefore(0))
+    );
+}
