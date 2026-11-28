@@ -55,6 +55,7 @@ pub fn tile_cap(nx: i32, ny: i32, layers: usize, blocked: &[Vec<Rect>]) -> Capac
             id: sc_core::id::LayerId::new(u32::try_from(l).unwrap()),
             tracks: t,
             shapes: blocked.get(l).unwrap_or(&empty),
+            pads: &[],
         })
         .collect();
     CapacityMap::build(&tiles, &inputs).unwrap()

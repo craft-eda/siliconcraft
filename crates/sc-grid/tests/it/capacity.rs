@@ -89,11 +89,17 @@ fn free_tracks_fill_each_tile_by_its_length() {
     // Die 25 by 20, tiles of 10: columns 10, 10, 5. Tracks at y 5 and 15, and one on the upper
     // edge, which belongs to the last row.
     let g = grid(25, 20, 10);
-    let c = layer_free(&g, &horizontal(vec![pat(5, 2, 10), pat(20, 1, 0)], 0), &[]).unwrap();
+    let c = layer_free(
+        &g,
+        &horizontal(vec![pat(5, 2, 10), pat(20, 1, 0)], 0),
+        &[],
+        &[],
+    )
+    .unwrap();
     assert_eq!(c.free, [10, 10, 5, 20, 20, 10]);
     assert_eq!((c.tracks, c.total, c.blocked), (3, 75, 0));
     // A track on a tile edge belongs to the tile above it.
-    let c = layer_free(&g, &horizontal(vec![pat(10, 1, 0)], 0), &[]).unwrap();
+    let c = layer_free(&g, &horizontal(vec![pat(10, 1, 0)], 0), &[], &[]).unwrap();
     assert_eq!(c.free, [0, 0, 0, 10, 10, 5]);
 }
 
@@ -102,22 +108,90 @@ fn a_shape_blocks_the_tracks_inside_it_grown_by_the_bloat() {
     let g = grid(25, 20, 10);
     let layer = |bloat| horizontal(vec![pat(5, 2, 10)], bloat);
     // Across the track at y 5 from x 2 to 7.
-    let c = layer_free(&g, &layer(0), &[rect(2, 4, 7, 6)]).unwrap();
+    let c = layer_free(&g, &layer(0), &[rect(2, 4, 7, 6)], &[]).unwrap();
     assert_eq!(c.free, [5, 10, 5, 10, 10, 5]);
     assert_eq!(c.blocked, 5);
     // A shape whose edge lies on the track does not block it; grown by 1 it does, along the
     // track too (1 to 8).
     let edge = rect(2, 5, 7, 8);
-    let c = layer_free(&g, &layer(0), &[edge]).unwrap();
+    let c = layer_free(&g, &layer(0), &[edge], &[]).unwrap();
     assert_eq!(c.free[0], 10);
-    let c = layer_free(&g, &layer(1), &[edge]).unwrap();
+    let c = layer_free(&g, &layer(1), &[edge], &[]).unwrap();
     assert_eq!(c.free[0], 3);
     // A shape exactly the bloat away stays clear: y 7 to 9 with bloat 2 is 2 from the track.
-    let c = layer_free(&g, &layer(2), &[rect(2, 7, 7, 9)]).unwrap();
+    let c = layer_free(&g, &layer(2), &[rect(2, 7, 7, 9)], &[]).unwrap();
     assert_eq!(c.free[0], 10);
     // With bloat 3 it blocks x -1 to 10, clipped to the die: the whole first tile.
-    let c = layer_free(&g, &layer(3), &[rect(2, 7, 7, 9)]).unwrap();
+    let c = layer_free(&g, &layer(3), &[rect(2, 7, 7, 9)], &[]).unwrap();
     assert_eq!(c.free[..2], [0, 10]);
+}
+
+#[test]
+fn a_pad_takes_the_track_whole_in_each_tile_it_reaches() {
+    // Tracks at y 5 and 15, tiles of 10 along x (4 tiles) and across (2 rows), bloat 2.
+    let g = grid(40, 20, 10);
+    let layer = horizontal(vec![pat(5, 2, 10)], 2);
+    let pad = rect(12, 4, 14, 6);
+    // As a shape the 2 wide pad grown by the bloat takes 6 of 10 of tile 1 on the track at 5.
+    let c = layer_free(&g, &layer, &[pad], &[]).unwrap();
+    assert_eq!(c.free, [10, 4, 10, 10, 10, 10, 10, 10]);
+    // As a pad it takes the track over the whole tile; the track at 15 and the rest stay.
+    let c = layer_free(&g, &layer, &[], &[pad]).unwrap();
+    assert_eq!(c.free, [10, 0, 10, 10, 10, 10, 10, 10]);
+    assert_eq!(c.blocked, 10);
+}
+
+#[test]
+fn a_pad_within_the_spacing_blocks_and_one_at_the_spacing_does_not() {
+    let g = grid(40, 20, 10);
+    let layer = horizontal(vec![pat(5, 2, 10)], 2);
+    // 1 above the track at 5: closer than the bloat of 2.
+    let c = layer_free(&g, &layer, &[], &[rect(12, 6, 14, 8)]).unwrap();
+    assert_eq!(c.free[1], 0);
+    // 2 above it: exactly the spacing, the track stays free.
+    let c = layer_free(&g, &layer, &[], &[rect(12, 7, 14, 9)]).unwrap();
+    assert_eq!(c.free[1], 10);
+    assert_eq!(c.blocked, 0);
+}
+
+#[test]
+fn a_pad_reaching_across_a_tile_edge_blocks_both_tiles() {
+    let g = grid(40, 20, 10);
+    let layer = horizontal(vec![pat(5, 2, 10)], 2);
+    // Grown by 2 it ends exactly on the edge at 10: only tile 0.
+    let c = layer_free(&g, &layer, &[], &[rect(2, 4, 8, 6)]).unwrap();
+    assert_eq!(c.free[..3], [0, 10, 10]);
+    // Grown to 11: tile 1 as well, though the pad itself lies in tile 0.
+    let c = layer_free(&g, &layer, &[], &[rect(2, 4, 9, 6)]).unwrap();
+    assert_eq!(c.free[..3], [0, 0, 10]);
+}
+
+#[test]
+fn a_wide_pad_blocks_the_neighbouring_tracks() {
+    // Tracks at 5, 15, 25, bloat 4: a pad from y 8 to 22 grown to 4..26 holds all three.
+    let g = grid(30, 30, 10);
+    let layer = horizontal(vec![pat(5, 3, 10)], 4);
+    let c = layer_free(&g, &layer, &[], &[rect(12, 8, 14, 22)]).unwrap();
+    let blocked: Vec<usize> = (0..9).filter(|&i| c.free[i] == 0).collect();
+    // Along the tracks it reaches 8..18: columns 0 and 1.
+    assert_eq!(blocked, [0, 1, 3, 4, 6, 7]);
+    // With bloat 3 it is 5..25: the tracks at 5 and 25 lie on the edge and stay free.
+    let layer = horizontal(vec![pat(5, 3, 10)], 3);
+    let c = layer_free(&g, &layer, &[], &[rect(12, 8, 14, 22)]).unwrap();
+    let blocked: Vec<usize> = (0..9).filter(|&i| c.free[i] == 0).collect();
+    assert_eq!(blocked, [3, 4]);
+}
+
+#[test]
+fn pads_on_vertical_tracks_block_whole_tiles_along_y() {
+    let g = grid(20, 40, 10);
+    let layer = TrackLayer {
+        horizontal: false,
+        ..horizontal(vec![pat(5, 2, 10)], 2)
+    };
+    let c = layer_free(&g, &layer, &[], &[rect(4, 12, 6, 14)]).unwrap();
+    // Tile order is row-major by y: the pad is in the second row, first column.
+    assert_eq!(c.free, [10, 10, 0, 10, 10, 10, 10, 10]);
 }
 
 #[test]
@@ -125,13 +199,13 @@ fn long_shapes_cross_whole_tiles_and_the_narrow_last_one() {
     let g = grid(45, 10, 10);
     let layer = horizontal(vec![pat(5, 1, 0)], 0);
     // x 3 to 44: 7 of the first tile, all of the next three, 4 of the last (5 wide).
-    let c = layer_free(&g, &layer, &[rect(3, 0, 44, 10)]).unwrap();
+    let c = layer_free(&g, &layer, &[rect(3, 0, 44, 10)], &[]).unwrap();
     assert_eq!(c.free, [3, 0, 0, 0, 1]);
     // A shape beyond the die is clipped to it.
-    let c = layer_free(&g, &layer, &[rect(-50, 0, 12, 10)]).unwrap();
+    let c = layer_free(&g, &layer, &[rect(-50, 0, 12, 10)], &[]).unwrap();
     assert_eq!(c.free, [0, 8, 10, 10, 5]);
     // A shape ending on a tile edge leaves the next tile whole.
-    let c = layer_free(&g, &layer, &[rect(10, 0, 30, 10)]).unwrap();
+    let c = layer_free(&g, &layer, &[rect(10, 0, 30, 10)], &[]).unwrap();
     assert_eq!(c.free, [10, 0, 0, 10, 5]);
 }
 
@@ -148,7 +222,7 @@ fn overlapping_shapes_block_a_track_once() {
         rect(12, 0, 14, 10),
         rect(20, 0, 22, 10),
     ];
-    let c = layer_free(&g, &layer, &shapes).unwrap();
+    let c = layer_free(&g, &layer, &shapes, &[]).unwrap();
     assert_eq!(c.free, [2, 6, 3]);
     assert_eq!(c.blocked, 14);
 }
@@ -163,10 +237,10 @@ fn vertical_tracks_fill_tile_columns() {
         patterns: vec![pat(2, 2, 2), pat(25, 1, 0)],
         bloat: 0,
     };
-    let c = layer_free(&g, &layer, &[]).unwrap();
+    let c = layer_free(&g, &layer, &[], &[]).unwrap();
     assert_eq!(c.free, [20, 0, 10, 20, 0, 10, 10, 0, 5]);
     // A shape over x 3 to 5 from y 8 to 12 blocks the track at 4 there: 2 of row 0, 2 of row 1.
-    let c = layer_free(&g, &layer, &[rect(3, 8, 5, 12)]).unwrap();
+    let c = layer_free(&g, &layer, &[rect(3, 8, 5, 12)], &[]).unwrap();
     assert_eq!(c.free, [18, 0, 10, 18, 0, 10, 10, 0, 5]);
 }
 
@@ -188,11 +262,13 @@ fn two_layers() -> CapacityMap {
                 id: LayerId::new(2),
                 tracks: &h,
                 shapes: &sh,
+                pads: &[],
             },
             LayerInput {
                 id: LayerId::new(4),
                 tracks: &v,
                 shapes: &sv,
+                pads: &[],
             },
         ],
     )
@@ -230,11 +306,13 @@ fn the_map_counts_free_tracks_per_layer() {
                 id: LayerId::new(0),
                 tracks: &h,
                 shapes: &[],
+                pads: &[],
             },
             LayerInput {
                 id: LayerId::new(1),
                 tracks: &v,
                 shapes: &[],
+                pads: &[],
             },
         ],
     )
@@ -251,6 +329,7 @@ fn the_map_counts_free_tracks_per_layer() {
             id: LayerId::new(0),
             tracks: &horizontal(vec![pat(5, 1, 0)], 0),
             shapes: &[rect(0, 0, 3, 10)],
+            pads: &[],
         }],
     )
     .unwrap();
@@ -266,6 +345,7 @@ fn coarse_views_keep_the_free_length() {
             id: LayerId::new(0),
             tracks: &horizontal(vec![pat(5, 1, 0)], 0),
             shapes: &[rect(0, 0, 3, 10)],
+            pads: &[],
         }],
     )
     .unwrap();
@@ -322,6 +402,7 @@ fn ties_of_overflow_and_utilisation_take_the_first_tile() {
             id: LayerId::new(0),
             tracks: &horizontal(vec![pat(5, 1, 0)], 0),
             shapes: &[],
+            pads: &[],
         }],
     )
     .unwrap();
@@ -380,7 +461,7 @@ fn capacity_matches_a_brute_force_count_at_any_thread_count() {
     let layer = horizontal(vec![pat(1, 70, 3), pat(4, 30, 6)], 2);
     let tracks = track_positions(0, 211, &layer.patterns).unwrap();
     let want = brute(&g, &tracks, 2, &shapes);
-    let got = determinism_check(|| layer_free(&g, &layer, &shapes).unwrap());
+    let got = determinism_check(|| layer_free(&g, &layer, &shapes, &[]).unwrap());
     assert_eq!(got.free, want);
     assert_eq!(got.total - got.blocked, want.iter().sum::<i64>());
     // The same shapes mirrored across the diagonal on vertical tracks give the transposed map.
@@ -393,7 +474,7 @@ fn capacity_matches_a_brute_force_count_at_any_thread_count() {
         horizontal: false,
         ..layer
     };
-    let got_v = determinism_check(|| layer_free(&gt, &v, &mirrored).unwrap());
+    let got_v = determinism_check(|| layer_free(&gt, &v, &mirrored, &[]).unwrap());
     for i in 0..g.nx() {
         for j in 0..g.ny() {
             assert_eq!(
@@ -421,11 +502,13 @@ fn open_layers() -> CapacityMap {
                 id: LayerId::new(2),
                 tracks: &h,
                 shapes: &[],
+                pads: &[],
             },
             LayerInput {
                 id: LayerId::new(4),
                 tracks: &v,
                 shapes: &[],
+                pads: &[],
             },
         ],
     )
@@ -534,6 +617,7 @@ fn layer_use_is_the_percentile_and_the_peak_over_the_tiles_with_capacity() {
             id: LayerId::new(0),
             tracks: &horizontal(vec![pat(5, 1, 0)], 0),
             shapes: &[rect(0, 0, 10, 10)],
+            pads: &[],
         }],
     )
     .unwrap();
@@ -553,6 +637,7 @@ fn layer_use_is_the_percentile_and_the_peak_over_the_tiles_with_capacity() {
             id: LayerId::new(0),
             tracks: &horizontal(vec![pat(5, 1, 0)], 0),
             shapes: &[],
+            pads: &[],
         }],
     )
     .unwrap();

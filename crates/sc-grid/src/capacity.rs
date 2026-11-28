@@ -16,6 +16,15 @@
 //! `bloat`. Overlapping shapes block a part of a track once: the pieces of each track are
 //! merged before they are subtracted.
 //!
+//! A pad (the metal landing pad of a special via, such as the stack of the power grid) blocks
+//! differently: a wire cannot cross it and the pad recurs along the track, so the track is dead
+//! for through traffic in every tile the pad, grown by `bloat`, reaches. The track counts as
+//! blocked over the whole of each such tile, not over the pad's length. This is the supply rule
+//! of TritonRoute-WXL (A. B. Kahng, L. Wang, B. Xu, TCAD 2022, section III-A "Routing resource modeling",
+//! 1) Supply, p. 3, Fig. 3): a via with a wide enclosure blocks its neighbouring tracks, so the
+//! supply is adjusted by the track-to-via pitch, the spacing between the enclosure and a
+//! neighbouring wire. The paper gives no equation for it; `bloat` is that spacing here.
+//!
 //! Work, per layer: one pass over the shapes counts the tracks each one covers, a scan gives
 //! the offset of each shape's pieces, and the pieces are written by index in parallel, then
 //! sorted by track (stable parallel sort). The tiles are filled one row of tiles across the
@@ -156,7 +165,8 @@ pub struct LayerFree {
 }
 
 /// The free track length of one layer on `grid`: its tracks minus what `shapes` block, exact in
-/// DBU per tile.
+/// DBU per tile, and minus the whole tiles of every track a pad in `pads` blocks (see the module
+/// documentation).
 #[allow(
     clippy::many_single_char_names,
     reason = "spans and coordinates of the tracks: s, e, t, k, r, n"
@@ -169,6 +179,7 @@ pub fn layer_free(
     grid: &TileGrid,
     layer: &TrackLayer,
     shapes: &[Rect],
+    pads: &[Rect],
 ) -> Result<LayerFree, Diagnostic> {
     let [ax, ay] = grid.axis();
     let (along, cross) = if layer.horizontal { (ax, ay) } else { (ay, ax) };
@@ -177,19 +188,30 @@ pub fn layer_free(
     let bloat = i64::from(layer.bloat.max(0));
     let tr = &tracks;
     // Per shape: the first covered track and the count, with the span along the tracks.
-    let mut cover = vec![(0_u32, 0_u32, 0, 0); shapes.len()];
+    let mut cover = vec![(0_u32, 0_u32, 0, 0); shapes.len() + pads.len()];
     for_chunks_mut(&mut cover, GRAIN, |start, chunk| {
         for (k, c) in chunk.iter_mut().enumerate() {
-            let r = shapes[start + k];
+            let at = start + k;
+            let is_pad = at >= shapes.len();
+            let r = if is_pad {
+                pads[at - shapes.len()]
+            } else {
+                shapes[at]
+            };
             let (a0, a1, c0, c1) = if layer.horizontal {
                 (r.lo.x, r.hi.x, r.lo.y, r.hi.y)
             } else {
                 (r.lo.y, r.hi.y, r.lo.x, r.hi.x)
             };
-            let lo = (i64::from(a0) - bloat).max(along.lo());
-            let hi = (i64::from(a1) + bloat).min(along.hi());
+            let mut lo = (i64::from(a0) - bloat).max(along.lo());
+            let mut hi = (i64::from(a1) + bloat).min(along.hi());
             if lo >= hi {
                 continue;
+            }
+            if is_pad {
+                // The pad takes the track over every tile it reaches, whole.
+                lo = along.start(along.at(lo));
+                hi = along.start(along.last(hi) + 1);
             }
             let (below, above) = (i64::from(c0) - bloat, i64::from(c1) + bloat);
             let k0 = tr.partition_point(|&t| i64::from(t) <= below);
@@ -390,8 +412,10 @@ pub struct LayerInput<'a> {
     pub id: LayerId,
     /// Its tracks.
     pub tracks: &'a TrackLayer,
-    /// The shapes that block them.
+    /// The shapes that block them, by the free-length fraction.
     pub shapes: &'a [Rect],
+    /// The pads that block them whole: the metal of special vias (see the module documentation).
+    pub pads: &'a [Rect],
 }
 
 /// The capacity of one layer: free tracks per tile in fixed point.
@@ -435,7 +459,7 @@ impl CapacityMap {
     pub fn build(grid: &TileGrid, layers: &[LayerInput<'_>]) -> Result<CapacityMap, Diagnostic> {
         let mut out = Vec::with_capacity(layers.len());
         for l in layers {
-            let f = layer_free(grid, l.tracks, l.shapes)?;
+            let f = layer_free(grid, l.tracks, l.shapes, l.pads)?;
             let [ax, ay] = grid.axis();
             let mut tracks = vec![0_u32; grid.len()];
             for_chunks_mut(&mut tracks, TILE_GRAIN, |start, chunk| {

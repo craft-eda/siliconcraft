@@ -139,6 +139,7 @@ fn a_pattern_leg_and_a_maze_step_cost_the_same_on_an_edge_next_to_a_short_tile()
             id: sc_core::id::LayerId::new(u32::try_from(l).unwrap()),
             tracks: t,
             shapes: &empty,
+            pads: &[],
         })
         .collect();
     let g = RouteGrid::new(&CapacityMap::build(&tiles, &inputs).unwrap()).unwrap();

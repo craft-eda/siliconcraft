@@ -8,7 +8,7 @@ use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_format::IO0002;
 use sc_grid::capacity::{CapacityMap, Demand, LayerInput, TRACK_FRAC_BITS, overflow_stats};
-use sc_grid::layers::{blockers, routing_layers};
+use sc_grid::layers::{Blockers, blockers, routing_layers};
 use sc_kernel::{Ctx, try_map};
 use sc_place::PlaceModel;
 use sc_place::rudy::{DEMAND_FRAC_BITS, rudy};
@@ -214,7 +214,11 @@ params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
         ctx.env.job.charge(model.net_count() as u64)?;
         drop(model);
         let ids: Vec<_> = layers.iter().map(|l| l.id).collect();
-        let (shapes, shape_notes) = blockers(d, &libs, &ids)?;
+        let Blockers {
+            shapes,
+            pads,
+            notes: shape_notes,
+        } = blockers(d, &libs, &ids)?;
         for n in shape_notes {
             ctx.env.emit(n);
         }
@@ -223,11 +227,12 @@ params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
             .charge(shapes.iter().map(|s| s.len() as u64).sum())?;
         let inputs: Vec<LayerInput<'_>> = layers
             .iter()
-            .zip(&shapes)
-            .map(|(l, s)| LayerInput {
+            .zip(shapes.iter().zip(&pads))
+            .map(|(l, (s, p))| LayerInput {
                 id: l.id,
                 tracks: &l.tracks,
                 shapes: s,
+                pads: p,
             })
             .collect();
         let cap = CapacityMap::build(&grid, &inputs)?;
@@ -260,9 +265,9 @@ params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
         let layers_out = layers
             .iter()
             .zip(cap.layers())
-            .zip(&shapes)
+            .zip(shapes.iter().zip(&pads))
             .enumerate()
-            .map(|(k, ((l, m), sh))| {
+            .map(|(k, ((l, m), (sh, pd)))| {
                 #[allow(clippy::cast_precision_loss, reason = "a length for reporting")]
                 let capacity_um = cap.free_total(k) as f64 / frac / f64::from(dbu);
                 LayerOut {
@@ -275,7 +280,7 @@ params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
                     .to_owned(),
                     tracks_from: if l.from_pitch { "pitch" } else { "design" }.to_owned(),
                     tracks: m.track_count as u64,
-                    shapes: sh.len() as u64,
+                    shapes: (sh.len() + pd.len()) as u64,
                     capacity_um,
                     blocked_um: um(m.blocked_dbu, dbu),
                 }

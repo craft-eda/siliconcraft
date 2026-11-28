@@ -22,7 +22,7 @@ use crate::TileGrid;
 use crate::capacity::{CapacityMap, LayerInput};
 use crate::codes::NO_TILE_AREA;
 use crate::congestion::PlacedView;
-use crate::layers::{RoutingLayer, blockers, routing_layers};
+use crate::layers::{Blockers, RoutingLayer, blockers, routing_layers};
 use crate::reserve::{Reserve, WIRE_FRAC_BITS, local_use, reserve_capacity, reserve_uniform};
 
 /// The die of `d`.
@@ -174,18 +174,23 @@ pub fn usable_capacity(
         emit(Item::PinLayer(first.name.clone()));
     }
     let ids: Vec<_> = layers.iter().map(|l| l.id).collect();
-    let (shapes, shape_notes) = blockers(d, &libs, &ids)?;
+    let Blockers {
+        shapes,
+        pads,
+        notes: shape_notes,
+    } = blockers(d, &libs, &ids)?;
     for n in shape_notes {
         emit(Item::Note(n));
     }
     job.charge(shapes.iter().map(|s| s.len() as u64).sum())?;
     let inputs: Vec<LayerInput<'_>> = layers
         .iter()
-        .zip(&shapes)
-        .map(|(l, s)| LayerInput {
+        .zip(shapes.iter().zip(&pads))
+        .map(|(l, (s, p))| LayerInput {
             id: l.id,
             tracks: &l.tracks,
             shapes: s,
+            pads: p,
         })
         .collect();
     let mut cap = CapacityMap::build(&fine, &inputs)?;

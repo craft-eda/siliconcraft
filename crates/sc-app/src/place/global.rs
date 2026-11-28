@@ -10,7 +10,7 @@ use sc_api::knob::Knobs as _;
 use sc_core::geom::Point;
 use sc_db::PlaceStatus;
 use sc_grid::capacity::{CapacityMap, Demand, LayerInput, overflow_stats};
-use sc_grid::layers::{blockers, routing_layers};
+use sc_grid::layers::{Blockers, blockers, routing_layers};
 use sc_grid::resource::ResourceModel;
 use sc_grid::rudy::RudyEstimator;
 use sc_grid::tiles::TileGrid;
@@ -433,24 +433,33 @@ fn capacity(
         env.emit(n);
     }
     let ids: Vec<_> = layers.iter().map(|l| l.id).collect();
-    let (shapes, shape_notes) = blockers(d, &libs, &ids)?;
+    let Blockers {
+        shapes,
+        pads,
+        notes: shape_notes,
+    } = blockers(d, &libs, &ids)?;
     for n in shape_notes {
         env.emit(n);
     }
     let inputs: Vec<LayerInput<'_>> = layers
         .iter()
-        .zip(&shapes)
-        .map(|(l, s)| LayerInput {
+        .zip(shapes.iter().zip(&pads))
+        .map(|(l, (s, p))| LayerInput {
             id: l.id,
             tracks: &l.tracks,
             shapes: s,
+            pads: p,
         })
         .collect();
     let cap = CapacityMap::build(&grid, &inputs)?;
     // The same tracks without the blockers: the blockage of a tile is what they take of it.
     let open: Vec<LayerInput<'_>> = inputs
         .iter()
-        .map(|l| LayerInput { shapes: &[], ..*l })
+        .map(|l| LayerInput {
+            shapes: &[],
+            pads: &[],
+            ..*l
+        })
         .collect();
     let nominal = CapacityMap::build(&grid, &open)?;
     Ok((grid, Arc::new(cap), nominal.lengths()))

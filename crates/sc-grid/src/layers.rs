@@ -14,7 +14,8 @@
 //!
 //! The blocking shapes of a layer are the routing blockages on it, the obstruction shapes of
 //! the placed instances, and the special wiring: the metal of special segments and of special
-//! vias. Pins and regular wiring do not block.
+//! vias. Pins and regular wiring do not block. The metal of special vias is a pad ([`Blockers`]):
+//! it blocks by the whole-track rule of `capacity`, the rest by the free-length fraction.
 //!
 //! Work: one parallel pass per table (blockages, instances, segments, vias), in fixed chunks,
 //! each chunk listing its shapes in row order; the lists are joined in chunk order and sorted by
@@ -284,21 +285,30 @@ fn via_shapes(d: &Design, libs: &LibSet, slot: &[Option<u32>]) -> (Vec<ViaShapes
     (lib, design)
 }
 
-/// The blocking shapes of each layer of `layers` (in that order), and a note for special vias
-/// whose definition has no rectangles. See the module docs.
+/// The blocking shapes of each layer, split by the rule that counts them.
+#[derive(Clone, Debug, Default)]
+pub struct Blockers {
+    /// Per layer: blockages, instance obstructions and special segments, counted by the
+    /// free-length fraction.
+    pub shapes: Vec<Vec<Rect>>,
+    /// Per layer: the metal pads of special vias, which block a track whole in each tile they
+    /// reach (see `capacity`).
+    pub pads: Vec<Vec<Rect>>,
+    /// A note for special vias whose definition has no rectangles.
+    pub notes: Vec<Diagnostic>,
+}
+
+/// The blocking shapes of each layer of `layers` (in that order). See the module docs.
 ///
 /// # Errors
 /// The first error of a pass (none today; the passes skip shapes that leave the 32-bit range).
-pub fn blockers(
-    d: &Design,
-    libs: &LibSet,
-    layers: &[LayerId],
-) -> Result<(Vec<Vec<Rect>>, Vec<Diagnostic>), Diagnostic> {
+pub fn blockers(d: &Design, libs: &LibSet, layers: &[LayerId]) -> Result<Blockers, Diagnostic> {
     shapes_of_layers(d, libs, layers, true)
 }
 
 /// The routing blockages and the special wiring of each layer of `layers`: [`blockers`] without
-/// the obstructions of the instances. For a pass that reads the shapes of each cell itself.
+/// the obstructions of the instances, pads and shapes together. For a pass that reads the shapes
+/// of each cell itself.
 ///
 /// # Errors
 /// As [`blockers`].
@@ -307,7 +317,41 @@ pub fn fixed_wiring(
     libs: &LibSet,
     layers: &[LayerId],
 ) -> Result<(Vec<Vec<Rect>>, Vec<Diagnostic>), Diagnostic> {
-    shapes_of_layers(d, libs, layers, false)
+    let b = shapes_of_layers(d, libs, layers, false)?;
+    let all = b
+        .shapes
+        .into_iter()
+        .zip(b.pads)
+        .map(|(mut s, p)| {
+            s.extend(p);
+            s
+        })
+        .collect();
+    Ok((all, b.notes))
+}
+
+/// The listed `(slot, rect)` pairs split by layer slot, in list order within a layer.
+fn by_layer(lists: &[Vec<(u32, Rect)>], n: usize) -> Vec<Vec<Rect>> {
+    let mut all = join(lists, (0, EMPTY));
+    sort_by(&mut all, |a, b| a.0.cmp(&b.0));
+    let mut out = Vec::with_capacity(n);
+    for k in 0..n {
+        #[allow(clippy::cast_possible_truncation, reason = "a layer slot")]
+        let k = k as u32;
+        let (s, e) = (
+            all.partition_point(|x| x.0 < k),
+            all.partition_point(|x| x.0 <= k),
+        );
+        let mut v = vec![EMPTY; e - s];
+        let src = &all[s..e];
+        for_chunks_mut(&mut v, 1 << 14, |start, chunk| {
+            for (i, r) in chunk.iter_mut().enumerate() {
+                *r = src[start + i].1;
+            }
+        });
+        out.push(v);
+    }
+    out
 }
 
 #[allow(
@@ -320,7 +364,7 @@ fn shapes_of_layers(
     libs: &LibSet,
     layers: &[LayerId],
     obstructions: bool,
-) -> Result<(Vec<Vec<Rect>>, Vec<Diagnostic>), Diagnostic> {
+) -> Result<Blockers, Diagnostic> {
     let mut slot: Vec<Option<u32>> = vec![None; libs.layers().len()];
     for (k, l) in layers.iter().enumerate() {
         if let Some(s) = slot.get_mut(l.index()) {
@@ -402,7 +446,7 @@ fn shapes_of_layers(
         }
     };
     let special = |r: u32| *w.alive.get(r) && *w.kind.get(r) == RouteKind::Special;
-    lists.extend(pass(w.len() as usize, |r, v| {
+    let pad_lists = pass(w.len() as usize, |r, v| {
         #[allow(clippy::cast_possible_truncation, reason = "a row of the table")]
         let r = r as u32;
         if !special(r) {
@@ -414,7 +458,7 @@ fn shapes_of_layers(
                 v.push((k, q));
             }
         }
-    })?);
+    })?;
     let mut notes = Vec::new();
     let bare: Vec<Vec<u32>> = pass(w.len() as usize, |r, v| {
         #[allow(clippy::cast_possible_truncation, reason = "a row of the table")]
@@ -440,25 +484,12 @@ fn shapes_of_layers(
             ),
         ));
     }
-    let mut all = join(&lists, (0, EMPTY));
+    let shapes = by_layer(&lists, layers.len());
     drop(lists);
-    sort_by(&mut all, |a, b| a.0.cmp(&b.0));
-    let mut out = Vec::with_capacity(layers.len());
-    for k in 0..layers.len() {
-        #[allow(clippy::cast_possible_truncation, reason = "a layer slot")]
-        let k = k as u32;
-        let (s, e) = (
-            all.partition_point(|x| x.0 < k),
-            all.partition_point(|x| x.0 <= k),
-        );
-        let mut v = vec![EMPTY; e - s];
-        let src = &all[s..e];
-        for_chunks_mut(&mut v, 1 << 14, |start, chunk| {
-            for (i, r) in chunk.iter_mut().enumerate() {
-                *r = src[start + i].1;
-            }
-        });
-        out.push(v);
-    }
-    Ok((out, notes))
+    let pads = by_layer(&pad_lists, layers.len());
+    Ok(Blockers {
+        shapes,
+        pads,
+        notes,
+    })
 }
