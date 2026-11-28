@@ -25,7 +25,7 @@ use sc_timing::{TimingKnobs, WireKnobs};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::maps::{die, die_grid};
+use super::maps::{die, die_grid, pads_as_shapes};
 use super::timing_weights::{self, TimerWeigher};
 use super::wire_ratio::Capacities;
 use crate::route::estimate::usable_capacity;
@@ -441,14 +441,15 @@ fn capacity(
     for n in shape_notes {
         env.emit(n);
     }
+    let shapes = pads_as_shapes(shapes, pads);
     let inputs: Vec<LayerInput<'_>> = layers
         .iter()
-        .zip(shapes.iter().zip(&pads))
-        .map(|(l, (s, p))| LayerInput {
+        .zip(&shapes)
+        .map(|(l, s)| LayerInput {
             id: l.id,
             tracks: &l.tracks,
             shapes: s,
-            pads: p,
+            pads: &[],
         })
         .collect();
     let cap = CapacityMap::build(&grid, &inputs)?;

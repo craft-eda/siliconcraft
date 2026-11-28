@@ -15,7 +15,7 @@ use sc_place::rudy::{DEMAND_FRAC_BITS, rudy};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::maps::{PeakTile, TopOut, die, die_grid, top_metrics, top_out};
+use super::maps::{PeakTile, TopOut, die, die_grid, pads_as_shapes, top_metrics, top_out};
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(PlaceCongestionCmd));
@@ -222,17 +222,18 @@ params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
         for n in shape_notes {
             ctx.env.emit(n);
         }
+        let shapes = pads_as_shapes(shapes, pads);
         ctx.env
             .job
-            .charge(shapes.iter().chain(&pads).map(|s| s.len() as u64).sum())?;
+            .charge(shapes.iter().map(|s| s.len() as u64).sum())?;
         let inputs: Vec<LayerInput<'_>> = layers
             .iter()
-            .zip(shapes.iter().zip(&pads))
-            .map(|(l, (s, p))| LayerInput {
+            .zip(&shapes)
+            .map(|(l, s)| LayerInput {
                 id: l.id,
                 tracks: &l.tracks,
                 shapes: s,
-                pads: p,
+                pads: &[],
             })
             .collect();
         let cap = CapacityMap::build(&grid, &inputs)?;
@@ -265,9 +266,9 @@ params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
         let layers_out = layers
             .iter()
             .zip(cap.layers())
-            .zip(shapes.iter().zip(&pads))
+            .zip(&shapes)
             .enumerate()
-            .map(|(k, ((l, m), (sh, pd)))| {
+            .map(|(k, ((l, m), sh))| {
                 #[allow(clippy::cast_precision_loss, reason = "a length for reporting")]
                 let capacity_um = cap.free_total(k) as f64 / frac / f64::from(dbu);
                 LayerOut {
@@ -280,7 +281,7 @@ params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
                     .to_owned(),
                     tracks_from: if l.from_pitch { "pitch" } else { "design" }.to_owned(),
                     tracks: m.track_count as u64,
-                    shapes: (sh.len() + pd.len()) as u64,
+                    shapes: sh.len() as u64,
                     capacity_um,
                     blocked_um: um(m.blocked_dbu, dbu),
                 }

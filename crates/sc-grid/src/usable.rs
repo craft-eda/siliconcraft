@@ -213,7 +213,6 @@ pub fn usable_capacity(
         let on_pin_layer = cell_pins_on(d, &libs, pin_layer);
         let cell_pin = |pin: PinId| on_pin_layer.get(pin.index()).copied().unwrap_or(false);
         let pins = pin_counts(cap.grid(), view, Some(&cell_pin))?;
-        job.charge(pins.len() as u64)?;
         cap.charge(a, &pins, PIN_ACCESS_UNIT);
     }
     let factor = usize::try_from(p.coarsen).unwrap_or(1);

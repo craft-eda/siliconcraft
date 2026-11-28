@@ -1,6 +1,7 @@
 //! What the commands that report a map of tiles share: the grid over the die and the output of
 //! a tile and of the highest shares.
 
+use sc_core::geom::Rect;
 use sc_grid::TileGrid;
 use sc_grid::rank::{TOP_PER_MILLE, TopShare};
 use schemars::JsonSchema;
@@ -79,4 +80,19 @@ mod tests {
         assert_eq!(top_metric("place.rudy", 50), "place.rudy.top_5");
         assert_eq!(top_metric("place.congestion", 10), "place.congestion.top_1");
     }
+}
+
+/// The blocking shapes of each layer as the placement maps count them: the pads of special vias
+/// join the other shapes, so a pad takes the free-length fraction of a track like any shape.
+/// The router capacity (`sc_grid::usable`) blocks a track whole in each tile a pad reaches; the
+/// maps of placement do not read it yet.
+pub(crate) fn pads_as_shapes(shapes: Vec<Vec<Rect>>, pads: Vec<Vec<Rect>>) -> Vec<Vec<Rect>> {
+    shapes
+        .into_iter()
+        .zip(pads)
+        .map(|(mut s, p)| {
+            s.extend(p);
+            s
+        })
+        .collect()
 }
