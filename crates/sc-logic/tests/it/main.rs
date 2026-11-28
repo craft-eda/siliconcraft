@@ -1,0 +1,14 @@
+//! Integration tests of the sc-logic crate: one binary, one module per area.
+#![allow(
+    clippy::many_single_char_names,
+    reason = "literals, networks and tables read best as a, b, c, f, g, n, x, y"
+)]
+#![allow(
+    unreachable_pub,
+    reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
+)]
+
+mod net;
+mod parity;
+mod strash;
+mod tt;

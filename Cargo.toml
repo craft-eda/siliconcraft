@@ -38,6 +38,7 @@ default-members = [
   "crates/sc-irtext",
   "crates/sc-kernel",
   "crates/sc-libbuild",
+  "crates/sc-logic",
   "crates/sc-macro",
   "crates/sc-mmap",
   "crates/sc-opt",

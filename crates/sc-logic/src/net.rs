@@ -1,0 +1,541 @@
+//! The XAG: AND and XOR gates with complemented edges, hashed when a gate is made.
+//!
+//! Source: mockturtle `include/mockturtle/networks/xag.hpp` (`xag_network`, `create_and`,
+//! `create_xor`) and `algorithms/cleanup.hpp` (`cleanup_dangling`), `lsils/mockturtle` at
+//! `a3f817de4005ee6ae12b4dd1ffcf4a4f910691d7`; ABC `src/aig/gia/giaHash.c` (`Gia_ManHashAnd`,
+//! `Gia_ManHashXorReal`) and `src/base/abci/abcStrash.c` (`Abc_NtkStrash`: the network is built
+//! again from the outputs through the hashing builders, so only what an output reads is kept),
+//! `YosysHQ/abc` at `6c5104934c90eb3cdef9ea063318f7588908a185`. The folds and the key are in
+//! [`crate::strash`].
+//!
+//! Layout: node 0 is the constant 0, nodes `1..=n` the inputs and the gates follow in creation
+//! order. A gate reads only lower nodes, so the node number is a topological order and the IDs
+//! are dense. The same calls give the same network.
+//!
+//! Restructured against the sources: one table keyed by the normalised gate instead of an
+//! intrusive table or a node map; a gate kind (AND or XOR) in the row; `cleanup_dangling` and
+//! `Abc_NtkStrash` are the one function [`Xag::cleanup_dangling`] (a rebuild from the outputs
+//! through the builders). The XOR is not an ABC object in `Abc_Ntk` (`strash` makes three ANDs);
+//! [`Xag::recover_xors`] makes it again from the shape.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use sc_aiger::{Aig, AigAnd};
+
+use crate::lit::Lit;
+use crate::strash::{Fold, StrashTable, fold_and, fold_and_two_level, fold_xor, xor_shape};
+
+/// The kind of a gate.
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
+pub enum Kind {
+    /// `a & b`.
+    And,
+    /// `a ^ b`, stored with uncomplemented operands.
+    Xor,
+}
+
+/// A gate: its kind, its operands in literal order and its tag.
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+pub struct Gate {
+    /// The kind.
+    pub kind: Kind,
+    /// The operands, `fanins[0] <= fanins[1]`.
+    pub fanins: [Lit; 2],
+    /// The tag it hashes in (0 for none).
+    pub tag: u32,
+}
+
+/// Why a file is not a combinational network.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NetError(pub String);
+
+impl fmt::Display for NetError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NetError {}
+
+/// The price of a 2-input AND and of a 2-input XOR, in any unit.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Prices {
+    /// An AND.
+    pub and2: f64,
+    /// An XOR.
+    pub xor2: f64,
+}
+
+impl Prices {
+    /// One for each: a gate count.
+    #[must_use]
+    pub const fn unit() -> Prices {
+        Prices {
+            and2: 1.0,
+            xor2: 1.0,
+        }
+    }
+}
+
+/// An XAG with complemented edges and structural hashing on creation.
+#[derive(Clone, Debug)]
+pub struct Xag {
+    n_inputs: u32,
+    gates: Vec<Gate>,
+    outputs: Vec<Lit>,
+    table: StrashTable,
+    two_level: bool,
+}
+
+impl Xag {
+    /// A network with `n_inputs` inputs and no gate or output. The two-level identities of
+    /// [`fold_and_two_level`] are off, as in the `strash` command of ABC and in mockturtle.
+    #[must_use]
+    pub fn new(n_inputs: u32) -> Xag {
+        Xag {
+            n_inputs,
+            gates: Vec::new(),
+            outputs: Vec::new(),
+            table: StrashTable::new(),
+            two_level: false,
+        }
+    }
+
+    /// The same network with the two-level identities on or off for the gates made from now on.
+    #[must_use]
+    pub fn with_two_level(mut self, on: bool) -> Xag {
+        self.two_level = on;
+        self
+    }
+
+    /// The number of inputs.
+    #[must_use]
+    pub fn num_inputs(&self) -> u32 {
+        self.n_inputs
+    }
+
+    /// The number of gates.
+    #[must_use]
+    pub fn num_gates(&self) -> u32 {
+        u32::try_from(self.gates.len()).unwrap_or(u32::MAX)
+    }
+
+    /// The number of nodes: the constant, the inputs and the gates. Node numbers are below it.
+    #[must_use]
+    pub fn num_nodes(&self) -> u32 {
+        1 + self.n_inputs + self.num_gates()
+    }
+
+    /// Input `i` as a literal.
+    ///
+    /// # Panics
+    /// When `i` is not below the number of inputs.
+    #[must_use]
+    pub fn input(&self, i: u32) -> Lit {
+        assert!(i < self.n_inputs, "input {i} of {}", self.n_inputs);
+        Lit::new(1 + i, false)
+    }
+
+    /// The gate of `node`, `None` for the constant and the inputs.
+    #[must_use]
+    pub fn gate(&self, node: u32) -> Option<&Gate> {
+        let at = node.checked_sub(1 + self.n_inputs)?;
+        self.gates.get(at as usize)
+    }
+
+    /// The gates in node order, which is a topological order, with their node numbers.
+    pub fn gates(&self) -> impl Iterator<Item = (u32, &Gate)> {
+        let base = 1 + self.n_inputs;
+        (base..).zip(&self.gates)
+    }
+
+    /// The outputs.
+    #[must_use]
+    pub fn outputs(&self) -> &[Lit] {
+        &self.outputs
+    }
+
+    /// Adds an output.
+    pub fn add_output(&mut self, l: Lit) {
+        self.outputs.push(l);
+    }
+
+    /// The operands of `node` when it is an AND gate.
+    fn and_fanins(&self, node: u32) -> Option<[Lit; 2]> {
+        self.gate(node)
+            .filter(|g| g.kind == Kind::And)
+            .map(|g| g.fanins)
+    }
+
+    fn make(&mut self, fold: Fold) -> Lit {
+        match fold {
+            Fold::Lit(l) => l,
+            Fold::Gate { key, flip } => {
+                let node = if let Some(hit) = self.table.get(&key) {
+                    hit
+                } else {
+                    let [a, b] = key.fanins();
+                    let node = Lit::new(self.num_nodes(), false);
+                    self.gates.push(Gate {
+                        kind: if key.is_xor() { Kind::Xor } else { Kind::And },
+                        fanins: [a, b],
+                        tag: key.tag(),
+                    });
+                    self.table.insert(key, node);
+                    node
+                };
+                node.not_if(flip)
+            }
+        }
+    }
+
+    /// `a & b` in tag 0.
+    pub fn and(&mut self, a: Lit, b: Lit) -> Lit {
+        self.and_tagged(a, b, 0)
+    }
+
+    /// `a & b` hashed in `tag`.
+    pub fn and_tagged(&mut self, a: Lit, b: Lit, tag: u32) -> Lit {
+        let fold = if self.two_level {
+            fold_and_two_level(a, b, tag, &|n| self.and_fanins(n))
+        } else {
+            fold_and(a, b, tag)
+        };
+        self.make(fold)
+    }
+
+    /// `a ^ b` in tag 0.
+    pub fn xor(&mut self, a: Lit, b: Lit) -> Lit {
+        self.xor_tagged(a, b, 0)
+    }
+
+    /// `a ^ b` hashed in `tag`.
+    pub fn xor_tagged(&mut self, a: Lit, b: Lit, tag: u32) -> Lit {
+        let fold = fold_xor(a, b, tag);
+        self.make(fold)
+    }
+
+    /// `a | b`.
+    pub fn or(&mut self, a: Lit, b: Lit) -> Lit {
+        self.and(a.not(), b.not()).not()
+    }
+
+    /// `s ? t : f`, as `(s & t) | (!s & f)`.
+    pub fn mux(&mut self, s: Lit, t: Lit, f: Lit) -> Lit {
+        let on = self.and(s, t);
+        let off = self.and(s.not(), f);
+        self.or(on, off)
+    }
+
+    /// The nodes that the outputs read, in the order of a depth-first walk from the first output
+    /// (operands in order, an operand before its gate). Inputs and the constant are not listed.
+    #[must_use]
+    pub fn reachable(&self) -> Vec<u32> {
+        let mut seen = vec![false; self.num_nodes() as usize];
+        let mut out = Vec::new();
+        let mut stack: Vec<(u32, u8)> = Vec::new();
+        for &o in &self.outputs {
+            stack.push((o.node(), 0));
+            while let Some(&mut (n, ref mut k)) = stack.last_mut() {
+                let Some(g) = self.gate(n) else {
+                    stack.pop();
+                    continue;
+                };
+                if seen[n as usize] && *k == 0 {
+                    stack.pop();
+                    continue;
+                }
+                seen[n as usize] = true;
+                if *k == 2 {
+                    out.push(n);
+                    stack.pop();
+                    continue;
+                }
+                let c = g.fanins[usize::from(*k)].node();
+                *k += 1;
+                if self.gate(c).is_some() && !seen[c as usize] {
+                    stack.push((c, 0));
+                }
+            }
+        }
+        out
+    }
+
+    /// The network built again from the outputs through the hashing builders: only the gates
+    /// that an output reads stay, equal gates merge, and the gates come in the order of
+    /// [`Xag::reachable`] (`cleanup_dangling` of mockturtle, `Abc_NtkStrash` of ABC). The two
+    /// levels setting is kept.
+    #[must_use]
+    pub fn cleanup_dangling(&self) -> Xag {
+        self.rebuild(|_, _, _, _| None)
+    }
+
+    /// Rebuilds from the outputs. `special(src, node, map)` may give the literal of a gate in the
+    /// new network (or `None` for the plain copy); `map` has every operand node that was built.
+    fn rebuild(
+        &self,
+        special: impl Fn(&Xag, u32, &mut Xag, &BTreeMap<u32, Lit>) -> Option<Lit>,
+    ) -> Xag {
+        let mut out = Xag::new(self.n_inputs).with_two_level(self.two_level);
+        let mut map: BTreeMap<u32, Lit> = BTreeMap::new();
+        map.insert(0, Lit::FALSE);
+        for i in 0..self.n_inputs {
+            map.insert(1 + i, out.input(i));
+        }
+        let at = |map: &BTreeMap<u32, Lit>, l: Lit| map[&l.node()].not_if(l.is_compl());
+        for n in self.reachable() {
+            let Some(&g) = self.gate(n) else { continue };
+            let l = special(self, n, &mut out, &map).unwrap_or_else(|| {
+                let [a, b] = [at(&map, g.fanins[0]), at(&map, g.fanins[1])];
+                match g.kind {
+                    Kind::And => out.and_tagged(a, b, g.tag),
+                    Kind::Xor => out.xor_tagged(a, b, g.tag),
+                }
+            });
+            map.insert(n, l);
+        }
+        for &o in &self.outputs {
+            let l = at(&map, o);
+            out.add_output(l);
+        }
+        out
+    }
+
+    /// The readers of each node: gate operands and outputs, one per edge.
+    fn reads(&self) -> Vec<u32> {
+        let mut r = vec![0u32; self.num_nodes() as usize];
+        for g in &self.gates {
+            for l in g.fanins {
+                r[l.node() as usize] += 1;
+            }
+        }
+        for l in &self.outputs {
+            r[l.node() as usize] += 1;
+        }
+        r
+    }
+
+    /// Makes an XOR gate of every XOR shape (an AND of the complements of two ANDs with
+    /// complementary operand pairs, [`xor_shape`]) whose replacement does not cost more, and
+    /// cleans up. The XOR replaces the top and every reader of the top reads it. An inner AND
+    /// that another gate or an output reads stays for that reader. The price of the shape is
+    /// the AND of the top and the inner ANDs only the top reads, against one XOR, so with
+    /// [`Prices::unit`] a shape with at most one shared inner AND becomes an XOR.
+    #[must_use]
+    pub fn recover_xors(&self, prices: Prices) -> Xag {
+        let reads = self.reads();
+        self.rebuild(|src, n, out, map| {
+            let g = src.gate(n)?;
+            if g.kind != Kind::And {
+                return None;
+            }
+            let s = xor_shape(g.fanins, &|m| src.and_fanins(m))?;
+            let private = s
+                .inner
+                .iter()
+                .filter(|&&i| reads[i as usize] == 1 && src.gate(i).is_some_and(|x| x.tag == g.tag))
+                .count();
+            #[allow(clippy::cast_precision_loss, reason = "a count of at most two")]
+            let gain = prices.and2 * (1.0 + private as f64) - prices.xor2;
+            if gain <= 0.0 {
+                return None;
+            }
+            let at = |l: Lit| map[&l.node()].not_if(l.is_compl());
+            let (x, y) = (at(s.x), at(s.y));
+            Some(out.xor_tagged(x, y, g.tag))
+        })
+        .cleanup_dangling()
+    }
+}
+
+/// Reads an AIGER model as a network: the outputs are read through the hashing builders, so
+/// the result is strashed and holds only what an output reads (`strash` of ABC).
+///
+/// # Errors
+/// A latch, bad state, constraint, justice or fairness property, a gate that reads an undefined
+/// variable or a loop: the network is combinational.
+pub fn from_aig(aig: &Aig) -> Result<Xag, NetError> {
+    if !aig.latches.is_empty()
+        || !aig.bad.is_empty()
+        || !aig.constraints.is_empty()
+        || !aig.justice.is_empty()
+        || !aig.fairness.is_empty()
+    {
+        return Err(NetError(
+            "the file has latches or properties; the network is combinational".to_owned(),
+        ));
+    }
+    let n = u32::try_from(aig.inputs.len()).map_err(|_| NetError("too many inputs".to_owned()))?;
+    let mut x = Xag::new(n);
+    let mut var: BTreeMap<u32, Lit> = BTreeMap::new();
+    for (i, &l) in (0..n).zip(&aig.inputs) {
+        var.insert(l >> 1, x.input(i));
+    }
+    let defs: BTreeMap<u32, &AigAnd> = aig.ands.iter().map(|g| (g.lhs >> 1, g)).collect();
+    let lit = |var: &BTreeMap<u32, Lit>, l: u32| -> Option<Lit> {
+        if l >> 1 == 0 {
+            return Some(Lit::from_raw(l));
+        }
+        var.get(&(l >> 1)).map(|b| b.not_if(l & 1 == 1))
+    };
+    for &o in &aig.outputs {
+        // Iterative post-order over the definitions, operands in order.
+        let mut stack = vec![o >> 1];
+        while let Some(&v) = stack.last() {
+            if v == 0 || var.contains_key(&v) {
+                stack.pop();
+                continue;
+            }
+            let g = defs
+                .get(&v)
+                .ok_or_else(|| NetError(format!("variable {v} is not defined")))?;
+            let missing: Vec<u32> = [g.rhs0, g.rhs1]
+                .iter()
+                .map(|l| l >> 1)
+                .filter(|c| *c != 0 && !var.contains_key(c))
+                .collect();
+            if missing.is_empty() {
+                let (Some(a), Some(b)) = (lit(&var, g.rhs0), lit(&var, g.rhs1)) else {
+                    return Err(NetError(format!(
+                        "variable {v} reads an undefined variable"
+                    )));
+                };
+                let r = x.and(a, b);
+                var.insert(v, r);
+                stack.pop();
+            } else {
+                if stack.len() > aig.ands.len() + 1 {
+                    return Err(NetError("the gates make a loop".to_owned()));
+                }
+                for c in missing.into_iter().rev() {
+                    stack.push(c);
+                }
+            }
+        }
+        let l = lit(&var, o).ok_or_else(|| NetError("undefined output".to_owned()))?;
+        x.add_output(l);
+    }
+    Ok(x)
+}
+
+impl Xag {
+    /// The network as an AIGER model: inputs `1..=n`, each XOR as three ANDs
+    /// (`!(!(a & b) & !(!a & !b))`), the gates in node order.
+    #[must_use]
+    pub fn to_aig(&self) -> Aig {
+        let mut ands: Vec<AigAnd> = Vec::new();
+        let mut map: Vec<u32> = vec![0; self.num_nodes() as usize];
+        for i in 0..self.n_inputs {
+            map[(1 + i) as usize] = 2 * (1 + i);
+        }
+        let at = |map: &[u32], l: Lit| map[l.node() as usize] ^ u32::from(l.is_compl());
+        let mut next = self.n_inputs + 1;
+        let mut push = |ands: &mut Vec<AigAnd>, a: u32, b: u32| -> u32 {
+            let lhs = 2 * next;
+            next += 1;
+            let (hi, lo) = if a >= b { (a, b) } else { (b, a) };
+            ands.push(AigAnd {
+                lhs,
+                rhs0: hi,
+                rhs1: lo,
+            });
+            lhs
+        };
+        for (n, g) in self.gates() {
+            let (a, b) = (at(&map, g.fanins[0]), at(&map, g.fanins[1]));
+            map[n as usize] = match g.kind {
+                Kind::And => push(&mut ands, a, b),
+                Kind::Xor => {
+                    let p = push(&mut ands, a, b);
+                    let q = push(&mut ands, a ^ 1, b ^ 1);
+                    push(&mut ands, p ^ 1, q ^ 1)
+                }
+            };
+        }
+        let outputs = self.outputs.iter().map(|&l| at(&map, l)).collect();
+        Aig {
+            max_var: next - 1,
+            inputs: (1..=self.n_inputs).map(|i| 2 * i).collect(),
+            outputs,
+            ands,
+            ..Aig::default()
+        }
+    }
+
+    /// The values of every output over the rows of the input words: `inputs[i]` is the words of
+    /// input `i`, all of one length; the result has one row of words for each output.
+    ///
+    /// # Panics
+    /// When the input rows are not one per input or differ in length.
+    #[must_use]
+    pub fn simulate(&self, inputs: &[Vec<u64>]) -> Vec<Vec<u64>> {
+        assert_eq!(inputs.len(), self.n_inputs as usize, "one row per input");
+        let words = inputs.first().map_or(1, Vec::len);
+        assert!(inputs.iter().all(|r| r.len() == words), "equal rows");
+        let mut v: Vec<Vec<u64>> = Vec::with_capacity(self.num_nodes() as usize);
+        v.push(vec![0; words]);
+        v.extend(inputs.iter().cloned());
+        let val = |v: &[Vec<u64>], l: Lit, w: usize| {
+            v[l.node() as usize][w] ^ if l.is_compl() { u64::MAX } else { 0 }
+        };
+        for (_, g) in self.gates() {
+            let row: Vec<u64> = (0..words)
+                .map(|w| {
+                    let (a, b) = (val(&v, g.fanins[0], w), val(&v, g.fanins[1], w));
+                    match g.kind {
+                        Kind::And => a & b,
+                        Kind::Xor => a ^ b,
+                    }
+                })
+                .collect();
+            v.push(row);
+        }
+        self.outputs
+            .iter()
+            .map(|&o| (0..words).map(|w| val(&v, o, w)).collect())
+            .collect()
+    }
+}
+
+/// Whether `a` and `b` are the same network from the outputs: same inputs and outputs, and the
+/// gates match one for one, kind by kind, with the operands in either order. Node numbers and
+/// gates no output reads do not count.
+#[must_use]
+pub fn isomorphic(a: &Xag, b: &Xag) -> bool {
+    if a.n_inputs != b.n_inputs || a.outputs.len() != b.outputs.len() {
+        return false;
+    }
+    let mut done: BTreeMap<u32, u32> = BTreeMap::new();
+    a.outputs.iter().zip(&b.outputs).all(|(&x, &y)| {
+        x.is_compl() == y.is_compl() && same_node(a, b, x.node(), y.node(), &mut done)
+    })
+}
+
+fn same_node(a: &Xag, b: &Xag, x: u32, y: u32, done: &mut BTreeMap<u32, u32>) -> bool {
+    match (a.gate(x), b.gate(y)) {
+        (None, None) => x == y,
+        (Some(gx), Some(gy)) => {
+            if let Some(&m) = done.get(&x) {
+                return m == y;
+            }
+            if gx.kind != gy.kind || gx.tag != gy.tag {
+                return false;
+            }
+            let pair = |p: [Lit; 2], q: [Lit; 2], done: &mut BTreeMap<u32, u32>| {
+                p[0].is_compl() == q[0].is_compl()
+                    && p[1].is_compl() == q[1].is_compl()
+                    && same_node(a, b, p[0].node(), q[0].node(), done)
+                    && same_node(a, b, p[1].node(), q[1].node(), done)
+            };
+            let [f0, f1] = gx.fanins;
+            let ok = pair(gx.fanins, gy.fanins, done)
+                || pair([f0, f1], [gy.fanins[1], gy.fanins[0]], done);
+            if ok {
+                done.insert(x, y);
+            }
+            ok
+        }
+        _ => false,
+    }
+}

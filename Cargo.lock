@@ -5396,6 +5396,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-logic"
+version = "0.0.0"
+dependencies = [
+ "sc-aiger",
+ "sc-api",
+]
+
+[[package]]
 name = "sc-macro"
 version = "0.0.0"
 dependencies = [

@@ -1,0 +1,156 @@
+//! The parity harness, and the structural hashing against the recorded output of ABC.
+
+use std::path::PathBuf;
+
+use sc_logic::net::from_aig;
+use sc_logic::parity::{
+    Compare, Recipe, Verdict, check, data_dir, equivalent, raw_inputs, regenerate, rows, run,
+};
+use sc_logic::{Lit, Xag};
+
+#[test]
+fn strash_is_node_for_node_the_output_of_abc_strash() {
+    let reports = check(&data_dir(), "strash", Compare::Isomorphic, &from_aig).unwrap();
+    assert_eq!(reports.len(), raw_inputs().len());
+    for r in &reports {
+        assert_eq!(r.verdict, Verdict::Isomorphic, "{}", r.name);
+        assert_eq!(r.ours, r.reference, "{}", r.name);
+    }
+}
+
+#[test]
+fn the_recorded_rows_name_their_source() {
+    let rs = rows(&data_dir(), "strash").unwrap();
+    assert_eq!(rs.len(), raw_inputs().len());
+    for r in rs {
+        assert!(
+            r.command.contains("strash") && r.command.contains("{in}"),
+            "{}",
+            r.name
+        );
+        assert_eq!(r.tool, "abc");
+        assert_eq!(r.commit.len(), 40, "{}", r.name);
+        assert!(r.input.exists() && r.expected.exists());
+    }
+}
+
+/// The port with its first output negated: a different function and a different network.
+fn wrong(aig: &sc_aiger::Aig) -> Result<Xag, sc_logic::NetError> {
+    let x = from_aig(aig)?;
+    let mut y = Xag::new(x.num_inputs());
+    // Copy by the builders, then negate the first output.
+    let y = {
+        let mut map = vec![Lit::FALSE; x.num_nodes() as usize];
+        for i in 0..x.num_inputs() {
+            map[(1 + i) as usize] = y.input(i);
+        }
+        for (n, g) in x.gates() {
+            let a = map[g.fanins[0].node() as usize].not_if(g.fanins[0].is_compl());
+            let b = map[g.fanins[1].node() as usize].not_if(g.fanins[1].is_compl());
+            map[n as usize] = match g.kind {
+                sc_logic::Kind::And => y.and(a, b),
+                sc_logic::Kind::Xor => y.xor(a, b),
+            };
+        }
+        for (k, o) in x.outputs().iter().enumerate() {
+            let l = map[o.node() as usize].not_if(o.is_compl());
+            y.add_output(if k == 0 { l.not() } else { l });
+        }
+        y
+    };
+    Ok(y)
+}
+
+#[test]
+fn a_port_with_a_wrong_output_fails_both_comparisons() {
+    for how in [Compare::Isomorphic, Compare::Equivalent] {
+        let e = check(&data_dir(), "strash", how, &wrong).unwrap_err();
+        assert!(
+            e.contains("dup_and") && e.contains("adder4"),
+            "{how:?}: {e}"
+        );
+    }
+    let reports = run(&data_dir(), "strash", Compare::Equivalent, &wrong).unwrap();
+    assert!(
+        reports
+            .iter()
+            .all(|r| matches!(r.verdict, Verdict::Different(_)))
+    );
+}
+
+#[test]
+fn equivalent_is_exhaustive_up_to_sixteen_inputs_and_sampled_above() {
+    let build = |n: u32, flip_last: bool| {
+        let mut x = Xag::new(n);
+        let mut acc = x.input(0);
+        for i in 1..n {
+            let l = x.input(i);
+            acc = x.xor(acc, l);
+        }
+        x.add_output(if flip_last { acc.not() } else { acc });
+        x
+    };
+    assert_eq!(
+        equivalent(&build(16, false), &build(16, false)),
+        Ok((true, true))
+    );
+    assert_eq!(
+        equivalent(&build(16, false), &build(16, true)),
+        Ok((false, true))
+    );
+    assert_eq!(
+        equivalent(&build(20, false), &build(20, false)),
+        Ok((true, false))
+    );
+    assert_eq!(
+        equivalent(&build(20, false), &build(20, true)),
+        Ok((false, false))
+    );
+    assert!(equivalent(&build(3, false), &build(4, false)).is_err());
+    // A difference on one row of 2^16 is found by the exhaustive run.
+    let mut a = Xag::new(16);
+    let mut all = Lit::TRUE;
+    for i in 0..16 {
+        let l = a.input(i);
+        all = a.and(all, l);
+    }
+    a.add_output(all);
+    let mut b = Xag::new(16);
+    b.add_output(Lit::FALSE);
+    assert_eq!(equivalent(&a, &b), Ok((false, true)));
+}
+
+#[test]
+fn an_index_with_another_header_is_refused() {
+    let dir: PathBuf = std::env::temp_dir().join(format!("sc-logic-parity-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("p")).unwrap();
+    std::fs::write(dir.join("p/index.tsv"), "name\tinput\n").unwrap();
+    assert!(rows(&dir, "p").unwrap_err().contains("header"));
+    std::fs::write(
+        dir.join("p/index.tsv"),
+        "name\tinput\texpected\ttool\tcommand\tcommit\tdate\na\tb\n",
+    )
+    .unwrap();
+    assert!(rows(&dir, "p").unwrap_err().contains("7 fields"));
+    assert!(rows(&dir, "missing").is_err());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Rewrites `tests/data/strash` with the ABC of the nix pin. Run by hand after a change of the
+/// inputs or of the pin:
+/// `nix develop .#ref -c cargo nextest run -p sc-logic --run-ignored only`.
+#[test]
+#[ignore = "runs ABC: needs SC_ABC (nix develop .#ref)"]
+fn regenerate_strash_rows_with_abc() {
+    let abc = PathBuf::from(std::env::var("SC_ABC").expect("SC_ABC is set by `nix develop .#ref`"))
+        .join("bin")
+        .join("abc");
+    let recipe = Recipe {
+        tool: &abc,
+        tool_name: "abc",
+        script: "read_aiger {in}; strash; write_aiger {out}",
+        commit: "bd23a971519f70b1a8dbb8d0a2c0574eeb69af69",
+        date: "2026-11-28",
+    };
+    regenerate(&data_dir(), "strash", &recipe, &raw_inputs()).unwrap();
+}
