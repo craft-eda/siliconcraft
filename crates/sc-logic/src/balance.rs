@@ -21,6 +21,11 @@
 //! Where ABC and mockturtle agree (sorting by level, the left bound of the equal-level leaves,
 //! the search for a gate that exists already, the sorted insertion) one function serves both.
 //!
+//! Against the recorded rows of `xag_balance` (`tests/data/mt_xag_balance`, AND-only inputs)
+//! the port has the same function, size and depth on 9 of 11 rows. Where both references
+//! disagree the port follows ABC: `and_heavy_a` has one gate more and `rand_a` one level more
+//! than mockturtle, which reads the fanout of the network it changes (see the departures).
+//!
 //! Departures, each stated:
 //! - Arrival times are an input. ABC reads them from a timing manager and the library delay of
 //!   a NAND; here they are the levels of the inputs, unit delay when absent

@@ -17,6 +17,7 @@ stdenv.mkDerivation {
       -Iinclude \
       -isystem lib/fmt -isystem lib/kitty -isystem lib/lorina -isystem lib/rang \
       -isystem lib/parallel_hashmap -isystem lib/json -isystem lib/abcesop \
+      -isystem lib/bill -isystem lib/percy -isystem lib/abcsat -DDISABLE_NAUTY -DABC_NAMESPACE=pabc \
       -DLIN64 -DABC_NO_USE_READLINE \
       ${./driver.cpp} lib/abcesop/*.cpp -w -o mockturtle-driver
     runHook postBuild

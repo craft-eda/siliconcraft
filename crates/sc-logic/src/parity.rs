@@ -272,19 +272,41 @@ pub fn check(
     }
 }
 
+/// The name of the tool of the rows of the mockturtle driver (`nix/mockturtle-driver`).
+pub const MOCKTURTLE: &str = "mockturtle";
+
+/// The commit of mockturtle of the nix pin (`nix/mockturtle-src.nix`).
+pub const MOCKTURTLE_COMMIT: &str = "a3f817de4005ee6ae12b4dd1ffcf4a4f910691d7";
+
 /// How a tool is run to make the reference rows.
 #[derive(Clone, Copy, Debug)]
 pub struct Recipe<'a> {
     /// The binary.
     pub tool: &'a Path,
-    /// The name of the tool in the rows.
+    /// The name of the tool in the rows. [`MOCKTURTLE`] runs the driver as `tool <script> <in>
+    /// <out>`, with the pass name as the script.
     pub tool_name: &'a str,
-    /// The text after `-c`, with `{in}` and `{out}` for the files.
+    /// The text after `-c`, with `{in}` and `{out}` for the files. For the mockturtle driver,
+    /// the name of the pass.
     pub script: &'a str,
     /// The commit of the tool.
     pub commit: &'a str,
     /// The day of the run.
     pub date: &'a str,
+}
+
+impl<'a> Recipe<'a> {
+    /// The recipe of a pass of the mockturtle driver, at the pinned commit of mockturtle.
+    #[must_use]
+    pub fn mockturtle(driver: &'a Path, pass: &'a str, date: &'a str) -> Recipe<'a> {
+        Recipe {
+            tool: driver,
+            tool_name: MOCKTURTLE,
+            script: pass,
+            commit: MOCKTURTLE_COMMIT,
+            date,
+        }
+    }
 }
 
 /// Records the rows of `pass`: writes each input, runs the tool as a process with the script of
@@ -308,10 +330,14 @@ pub fn regenerate(
         let text = recipe.script.replace("{in}", &inp).replace("{out}", &outp);
         // Run in the folder with plain file names: ABC finds the format by the text after the
         // first dot of the path.
-        let run = Command::new(recipe.tool)
-            .current_dir(&base)
-            .arg("-c")
-            .arg(&text)
+        let mut cmd = Command::new(recipe.tool);
+        cmd.current_dir(&base);
+        if recipe.tool_name == MOCKTURTLE {
+            cmd.arg(&text).arg(&inp).arg(&outp);
+        } else {
+            cmd.arg("-c").arg(&text);
+        }
+        let run = cmd
             .output()
             .map_err(|e| format!("{}: {e}", recipe.tool.display()))?;
         if !run.status.success() || !base.join(&outp).exists() {

@@ -12,6 +12,7 @@ mod balance;
 mod cut;
 mod factor;
 mod isop;
+mod mockturtle;
 mod net;
 mod par_sweep;
 mod parity;
