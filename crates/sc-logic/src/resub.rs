@@ -1,0 +1,687 @@
+//! ABC `resub`: resubstitution of each node by the divisors of its window, with truth tables.
+//!
+//! Source: ABC `src/base/abci/abcResub.c` (`Abc_NtkResubstitute`, `Abc_ManResubEval`,
+//! `Abc_ManResubSimulate`, `Abc_ManResubDivsS`, `Abc_ManResubDivsD`, `Abc_ManResubDivs0`,
+//! `Abc_ManResubDivs1`, `Abc_ManResubDivs12`, `Abc_ManResubDivs2`, `Abc_ManResubDivs3`, the
+//! `Abc_ManResubQuit*` graph makers), the command in `src/base/abcc/abcResub.c`
+//! (`Abc_CommandResubstitute`: `-K`, `-N`, `-M`, `-z`, `-l`) and `bool/dec/decAbc.c`
+//! (`Dec_GraphToNetwork`, `Dec_GraphUpdateNetwork`), `berkeley-abc/abc` at
+//! `bd23a971519f70b1a8dbb8d0a2c0574eeb69af69`.
+//!
+//! For each AND node, in id order and once: a reconvergence-driven cut of at most `K` leaves
+//! ([`crate::cut::reconv_cut`]), the MFFC above it and the divisors ([`crate::window`]), the
+//! truth tables of the divisors over the leaves, then the tries in the order of ABC: the constant,
+//! one divisor, one gate of two unate divisors (`N >= 1`), a gate of three (`N >= 2`), two
+//! gates (`N >= 2`) and three gates (`N >= 3`). The first function found is built and replaces
+//! the node when it saves at least `min_saved` nodes. Divisors above the level that the node may
+//! have (`update_level`) are not used.
+//!
+//! Restructured against the source: the simulation words are `u64` (the bits above `2^K` repeat
+//! the pattern of the leaves, which gives the same decisions), the gate checks are written on
+//! literals (a divisor with a polarity) instead of one branch for each combination of
+//! complements, and the marks are epochs. The observability don't-cares (`-F`), the dump of
+//! problems (`-P`, `-D`) and the statistics print are not ported; the care set of ABC is all
+//! ones without `-F`. With `min_saved` 0 (`-z`) the result equals `min_saved` 1, because every
+//! form that is found saves at least one node (the tries stop before they could save none).
+
+use crate::cut::reconv_cut;
+use crate::dec::{DecShape, build};
+use crate::inc::IncAig;
+use crate::lit::Lit;
+use crate::net::{NetError, Xag};
+use crate::rwr::{from_inc, to_inc};
+use crate::window::{DivLimits, Divisors, Marks, collect_divisors, mffc_cone};
+
+/// `ABC_RS_DIV1_MAX`: the size of the simulation store, so the most divisors.
+const DIV1_MAX: usize = 150;
+/// `ABC_RS_DIV2_MAX`: the most pairs of divisors of one kind.
+const DIV2_MAX: usize = 500;
+/// The fanouts of a node with more fanouts than this are not divisors.
+const DIV_FANOUT_STOP: usize = 100;
+/// The nodes with more fanouts are skipped (`Abc_NtkResubstitute`).
+const NODE_FANOUT_MAX: usize = 1000;
+/// `ABC_INFINITY`: the required level without the level rule.
+const INFINITY: i64 = 1_000_000_000;
+
+/// The options of [`resub`]; the defaults are those of the ABC command.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct ResubParams {
+    /// The most leaves of the cut (`-K`, 4 to 16).
+    pub cut_max: u32,
+    /// The most nodes of the new function (`-N`, 0 to 3).
+    pub steps_max: u32,
+    /// The least number of saved nodes (`-M`; 0 with `-z`).
+    pub min_saved: i64,
+    /// Keep the levels (`-l` turns it off).
+    pub update_level: bool,
+}
+
+impl Default for ResubParams {
+    fn default() -> ResubParams {
+        ResubParams {
+            cut_max: 8,
+            steps_max: 1,
+            min_saved: 1,
+            update_level: true,
+        }
+    }
+}
+
+impl ResubParams {
+    /// The options of the recipe: `-K cut_max -N steps_max`.
+    #[must_use]
+    pub fn new(cut_max: u32, steps_max: u32) -> ResubParams {
+        ResubParams {
+            cut_max,
+            steps_max,
+            ..ResubParams::default()
+        }
+    }
+
+    /// The same with `-z`.
+    #[must_use]
+    pub fn zeros(self) -> ResubParams {
+        ResubParams {
+            min_saved: 0,
+            ..self
+        }
+    }
+}
+
+/// The counts of a run (`Abc_ManResubPrint`).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct ResubStats {
+    /// Nodes looked at.
+    pub considered: u32,
+    /// Nodes replaced.
+    pub replaced: u32,
+    /// The sum of the gains of the replaced nodes.
+    pub gained: u32,
+    /// Nodes found constant.
+    pub constants: u32,
+    /// Nodes found equal to a divisor.
+    pub divisors: u32,
+    /// One OR gate of two divisors.
+    pub or1: u32,
+    /// One AND gate of two divisors.
+    pub and1: u32,
+    /// An OR of three divisors.
+    pub or2: u32,
+    /// An AND of three divisors.
+    pub and2: u32,
+    /// A divisor ORed with an AND of two.
+    pub or_and: u32,
+    /// A divisor ANDed with an OR of two.
+    pub and_or: u32,
+    /// An OR of two ANDs of two divisors.
+    pub or_2ands: u32,
+}
+
+/// A divisor with a polarity: `idx` is its place in the divisor list.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct DLit {
+    idx: usize,
+    c: bool,
+}
+
+impl DLit {
+    fn not(self) -> DLit {
+        DLit {
+            idx: self.idx,
+            c: !self.c,
+        }
+    }
+}
+
+/// An edge of the graph: a node (the leaves first) and a complement.
+type Edge = (usize, bool);
+
+/// `Dec_Graph_t`: leaves (nodes of the network) and AND nodes over them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Graph {
+    konst: bool,
+    leaves: Vec<u32>,
+    nodes: Vec<[Edge; 2]>,
+    root: Edge,
+}
+
+impl Graph {
+    fn constant(one: bool) -> Graph {
+        Graph {
+            konst: true,
+            leaves: Vec::new(),
+            nodes: Vec::new(),
+            root: (0, !one),
+        }
+    }
+
+    fn and(&mut self, a: Edge, b: Edge) -> Edge {
+        self.nodes.push([a, b]);
+        (self.leaves.len() + self.nodes.len() - 1, false)
+    }
+
+    /// `Dec_GraphAddNodeOr`: an AND of the complements, complemented.
+    fn or(&mut self, a: Edge, b: Edge) -> Edge {
+        self.nodes.push([(a.0, !a.1), (b.0, !b.1)]);
+        (self.leaves.len() + self.nodes.len() - 1, true)
+    }
+
+    fn gate(&mut self, a: Edge, b: Edge, or: bool) -> Edge {
+        if or { self.or(a, b) } else { self.and(a, b) }
+    }
+}
+
+impl DecShape for Graph {
+    fn num_leaves(&self) -> usize {
+        self.leaves.len()
+    }
+
+    fn is_const(&self) -> bool {
+        self.konst
+    }
+
+    fn root(&self) -> Edge {
+        self.root
+    }
+
+    fn num_and(&self) -> usize {
+        self.nodes.len()
+    }
+
+    fn and_edges(&self, k: usize) -> [Edge; 2] {
+        self.nodes[k]
+    }
+}
+
+/// The state of one evaluation (`Abc_ManRes_t`).
+struct Eval<'a> {
+    aig: &'a IncAig,
+    divs: Divisors,
+    nw: usize,
+    /// The simulation of every divisor and the MFFC, normalised to a zero in bit 0.
+    sims: Vec<u64>,
+    /// The bit 0 of the node before the normalisation (`fPhase`).
+    phase: Vec<bool>,
+    root: usize,
+    n_mffc: i64,
+    required: i64,
+    up1: Vec<DLit>,
+    un1: Vec<DLit>,
+    b1: Vec<DLit>,
+    up2: Vec<[DLit; 2]>,
+    un2: Vec<[DLit; 2]>,
+    stats: &'a mut ResubStats,
+}
+
+fn mask(c: bool) -> u64 {
+    if c { u64::MAX } else { 0 }
+}
+
+impl Eval<'_> {
+    fn word(&self, idx: usize, w: usize) -> u64 {
+        self.sims[idx * self.nw + w]
+    }
+
+    fn lw(&self, l: DLit, w: usize) -> u64 {
+        self.word(l.idx, w) ^ mask(l.c)
+    }
+
+    fn r(&self, w: usize) -> u64 {
+        self.word(self.root, w)
+    }
+
+    fn all(&self, f: impl Fn(usize) -> bool) -> bool {
+        (0..self.nw).all(f)
+    }
+
+    /// The function of a pair as `Abc_ManResubDivs2` and `Divs3` read it: the AND of the two
+    /// literals, except that two complemented literals stand for the OR of the divisors.
+    fn pair(&self, p: [DLit; 2], w: usize) -> u64 {
+        if p[0].c && p[1].c {
+            self.word(p[0].idx, w) | self.word(p[1].idx, w)
+        } else {
+            self.lw(p[0], w) & self.lw(p[1], w)
+        }
+    }
+
+    fn level(&self, l: DLit) -> u32 {
+        self.aig.level(self.divs.nodes[l.idx])
+    }
+
+    fn edge(&self, i: usize, l: DLit) -> Edge {
+        (i, self.phase[l.idx] ^ l.c)
+    }
+
+    fn reg(&self, i: usize, l: DLit) -> Edge {
+        (i, self.phase[l.idx])
+    }
+
+    fn start(&self, lits: &[DLit]) -> Graph {
+        Graph {
+            konst: false,
+            leaves: lits.iter().map(|l| self.divs.nodes[l.idx]).collect(),
+            nodes: Vec::new(),
+            root: (0, false),
+        }
+    }
+
+    /// The end of the `Abc_ManResubQuit*` makers: the root phase complements the graph.
+    fn finish(&self, mut g: Graph, root: Edge) -> Graph {
+        g.root = root;
+        if self.phase[self.root] {
+            g.root.1 = !g.root.1;
+        }
+        g
+    }
+
+    fn simulate(&mut self, n_leaves: usize) {
+        let nodes = self.divs.nodes.clone();
+        let total = nodes.len();
+        let nw = self.nw;
+        self.sims = vec![0; total * nw];
+        let mut pos = std::collections::BTreeMap::new();
+        for (j, &n) in nodes.iter().enumerate() {
+            pos.insert(n, j);
+            if j < n_leaves {
+                for w in 0..nw {
+                    let mut word = 0u64;
+                    for b in 0..64 {
+                        if ((w * 64 + b) >> j) & 1 == 1 {
+                            word |= 1 << b;
+                        }
+                    }
+                    self.sims[j * nw + w] = word;
+                }
+                continue;
+            }
+            let f = self.aig.fanins(n).unwrap_or([Lit::FALSE; 2]);
+            let at = |l: Lit| {
+                *pos.get(&l.node())
+                    .unwrap_or_else(|| panic!("{n} {f:?} nodes {nodes:?} leaves {n_leaves}"))
+            };
+            let (a, b) = (at(f[0]), at(f[1]));
+            for w in 0..nw {
+                self.sims[j * nw + w] = (self.sims[a * nw + w] ^ mask(f[0].is_compl()))
+                    & (self.sims[b * nw + w] ^ mask(f[1].is_compl()));
+            }
+        }
+        // normalise
+        self.phase = vec![false; total];
+        for j in 0..total {
+            let ph = self.sims[j * nw] & 1 == 1;
+            self.phase[j] = ph;
+            if ph {
+                for w in 0..nw {
+                    self.sims[j * nw + w] = !self.sims[j * nw + w];
+                }
+            }
+        }
+    }
+
+    /// `Abc_ManResubQuit`.
+    fn quit(&self) -> Option<Graph> {
+        if !self.all(|w| self.r(w) == 0) {
+            return None;
+        }
+        Some(Graph::constant(self.phase[self.root]))
+    }
+
+    /// `Abc_ManResubDivs0`.
+    fn divs0(&self) -> Option<Graph> {
+        for j in 0..self.divs.count {
+            if self.all(|w| self.word(j, w) == self.r(w)) {
+                let l = DLit { idx: j, c: false };
+                let mut g = self.start(&[l]);
+                let e = self.edge(0, l);
+                g.root = e;
+                return Some(self.finish(g, e));
+            }
+        }
+        None
+    }
+
+    /// `Abc_ManResubDivsS`.
+    fn divs_s(&mut self) {
+        self.up1.clear();
+        self.un1.clear();
+        self.b1.clear();
+        for j in 0..self.divs.count {
+            let d = DLit { idx: j, c: false };
+            if i64::from(self.level(d)) > self.required - 1 {
+                continue;
+            }
+            if self.all(|w| self.lw(d, w) & !self.r(w) == 0) {
+                self.up1.push(d);
+                continue;
+            }
+            if self.all(|w| self.lw(d.not(), w) & !self.r(w) == 0) {
+                self.up1.push(d.not());
+                continue;
+            }
+            if self.all(|w| !self.lw(d, w) & self.r(w) == 0) {
+                self.un1.push(d);
+                continue;
+            }
+            if self.all(|w| self.lw(d, w) & self.r(w) == 0) {
+                self.un1.push(d.not());
+                continue;
+            }
+            self.b1.push(d);
+        }
+    }
+
+    /// `Abc_ManResubDivsD`.
+    fn divs_d(&mut self) {
+        self.up2.clear();
+        self.un2.clear();
+        let b = self.b1.clone();
+        let lim = self.required - 2;
+        for (i, &o0) in b.iter().enumerate() {
+            if i64::from(self.level(o0)) > lim {
+                continue;
+            }
+            for &o1 in &b[i + 1..] {
+                if i64::from(self.level(o1)) > lim {
+                    continue;
+                }
+                let (d0, d1) = (o0.idx, o1.idx);
+                let wd = |s: &Eval<'_>, x: usize, w: usize| s.word(x, w);
+                if self.up2.len() < DIV2_MAX {
+                    let nr = |s: &Eval<'_>, w: usize| !s.r(w);
+                    if self.all(|w| wd(self, d0, w) & wd(self, d1, w) & nr(self, w) == 0) {
+                        self.up2.push([o0, o1]);
+                    }
+                    if self.all(|w| !wd(self, d0, w) & wd(self, d1, w) & nr(self, w) == 0) {
+                        self.up2.push([o0.not(), o1]);
+                    }
+                    if self.all(|w| wd(self, d0, w) & !wd(self, d1, w) & nr(self, w) == 0) {
+                        self.up2.push([o0, o1.not()]);
+                    }
+                    if self.all(|w| (wd(self, d0, w) | wd(self, d1, w)) & nr(self, w) == 0) {
+                        self.up2.push([o0.not(), o1.not()]);
+                    }
+                }
+                if self.un2.len() < DIV2_MAX {
+                    if self.all(|w| !(wd(self, d0, w) & wd(self, d1, w)) & self.r(w) == 0) {
+                        self.un2.push([o0, o1]);
+                    }
+                    if self.all(|w| !(!wd(self, d0, w) & wd(self, d1, w)) & self.r(w) == 0) {
+                        self.un2.push([o0.not(), o1]);
+                    }
+                    if self.all(|w| !(wd(self, d0, w) & !wd(self, d1, w)) & self.r(w) == 0) {
+                        self.un2.push([o0, o1.not()]);
+                    }
+                    if self.all(|w| !(wd(self, d0, w) | wd(self, d1, w)) & self.r(w) == 0) {
+                        self.un2.push([o0.not(), o1.not()]);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `Abc_ManResubQuit1`.
+    fn quit1(&self, o0: DLit, o1: DLit, or: bool) -> Graph {
+        let mut g = self.start(&[o0, o1]);
+        let e = g.gate(self.edge(0, o0), self.edge(1, o1), or);
+        self.finish(g, e)
+    }
+
+    /// `Abc_ManResubQuit21`.
+    fn quit21(&self, o: [DLit; 3], or: bool) -> Graph {
+        let mut g = self.start(&o);
+        let e = g.gate(self.edge(0, o[0]), self.edge(1, o[1]), or);
+        let e = g.gate(self.edge(2, o[2]), e, or);
+        self.finish(g, e)
+    }
+
+    /// The gate of a pair in the graph: an OR of the plain divisors for two complemented
+    /// literals, else an AND of the literals (`Abc_ManResubQuit2`, `Quit3`).
+    fn pair_edge(&self, g: &mut Graph, i: usize, p: [DLit; 2]) -> Edge {
+        if p[0].c && p[1].c {
+            g.or(self.reg(i, p[0]), self.reg(i + 1, p[1]))
+        } else {
+            g.and(self.edge(i, p[0]), self.edge(i + 1, p[1]))
+        }
+    }
+
+    /// `Abc_ManResubQuit2`.
+    fn quit2(&self, o: [DLit; 3], or: bool) -> Graph {
+        let mut g = self.start(&o);
+        let e0 = self.edge(0, o[0]);
+        let prev = self.pair_edge(&mut g, 1, [o[1], o[2]]);
+        let e = g.gate(e0, prev, or);
+        self.finish(g, e)
+    }
+
+    /// `Abc_ManResubQuit3`.
+    fn quit3(&self, p0: [DLit; 2], p1: [DLit; 2], or: bool) -> Graph {
+        let mut g = self.start(&[p0[0], p0[1], p1[0], p1[1]]);
+        let a = self.pair_edge(&mut g, 0, p0);
+        let b = self.pair_edge(&mut g, 2, p1);
+        let e = g.gate(a, b, or);
+        self.finish(g, e)
+    }
+
+    /// `Abc_ManResubDivs1`.
+    fn divs1(&mut self) -> Option<Graph> {
+        let up = self.up1.clone();
+        for (i, &o0) in up.iter().enumerate() {
+            for &o1 in &up[i + 1..] {
+                if self.all(|w| self.lw(o0, w) | self.lw(o1, w) == self.r(w)) {
+                    self.stats.or1 += 1;
+                    return Some(self.quit1(o0, o1, true));
+                }
+            }
+        }
+        let un = self.un1.clone();
+        for (i, &o0) in un.iter().enumerate() {
+            for &o1 in &un[i + 1..] {
+                if self.all(|w| self.lw(o0, w) & self.lw(o1, w) == self.r(w)) {
+                    self.stats.and1 += 1;
+                    return Some(self.quit1(o0, o1, false));
+                }
+            }
+        }
+        None
+    }
+
+    /// The three divisors of a triple ordered as `Quit21` wants them: the one of the highest
+    /// level last; `None` when two share the highest level (ABC skips the triple).
+    fn order3(&self, o: [DLit; 3]) -> Option<[DLit; 3]> {
+        let lv = [self.level(o[0]), self.level(o[1]), self.level(o[2])];
+        let max = lv[0].max(lv[1]).max(lv[2]);
+        let at: Vec<usize> = (0..3).filter(|&k| lv[k] == max).collect();
+        if at.len() != 1 {
+            return None;
+        }
+        let m = at[0];
+        let rest: Vec<DLit> = (0..3).filter(|&k| k != m).map(|k| o[k]).collect();
+        Some([rest[0], rest[1], o[m]])
+    }
+
+    /// `Abc_ManResubDivs12`.
+    fn divs12(&mut self) -> Option<Graph> {
+        let up = self.up1.clone();
+        for i in 0..up.len() {
+            for k in i + 1..up.len() {
+                for j in k + 1..up.len() {
+                    let o = [up[i], up[k], up[j]];
+                    if self.all(|w| {
+                        self.lw(o[0], w) | self.lw(o[1], w) | self.lw(o[2], w) == self.r(w)
+                    }) {
+                        if let Some(q) = self.order3(o) {
+                            self.stats.or2 += 1;
+                            return Some(self.quit21(q, true));
+                        }
+                    }
+                }
+            }
+        }
+        let un = self.un1.clone();
+        for i in 0..un.len() {
+            for k in i + 1..un.len() {
+                for j in k + 1..un.len() {
+                    let o = [un[i], un[k], un[j]];
+                    if self.all(|w| {
+                        self.lw(o[0], w) & self.lw(o[1], w) & self.lw(o[2], w) == self.r(w)
+                    }) {
+                        if let Some(q) = self.order3(o) {
+                            self.stats.and2 += 1;
+                            return Some(self.quit21(q, false));
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// `Abc_ManResubDivs2`.
+    fn divs2(&mut self) -> Option<Graph> {
+        let (up1, up2) = (self.up1.clone(), self.up2.clone());
+        for &o0 in &up1 {
+            for &p in &up2 {
+                if self.all(|w| self.lw(o0, w) | self.pair(p, w) == self.r(w)) {
+                    self.stats.or_and += 1;
+                    return Some(self.quit2([o0, p[0], p[1]], true));
+                }
+            }
+        }
+        let (un1, un2) = (self.un1.clone(), self.un2.clone());
+        for &o0 in &un1 {
+            for &p in &un2 {
+                if self.all(|w| self.lw(o0, w) & self.pair(p, w) == self.r(w)) {
+                    self.stats.and_or += 1;
+                    return Some(self.quit2([o0, p[0], p[1]], false));
+                }
+            }
+        }
+        None
+    }
+
+    /// `Abc_ManResubDivs3` (the AND-of-ORs half is commented out in ABC).
+    fn divs3(&mut self) -> Option<Graph> {
+        let up2 = self.up2.clone();
+        for (i, &p0) in up2.iter().enumerate() {
+            for &p1 in &up2[i + 1..] {
+                if self.all(|w| self.pair(p0, w) | self.pair(p1, w) == self.r(w)) {
+                    self.stats.or_2ands += 1;
+                    return Some(self.quit3(p0, p1, true));
+                }
+            }
+        }
+        None
+    }
+
+    /// `Abc_ManResubEval` after the divisors: the graph and its gain.
+    fn run(&mut self, steps: u32) -> Option<(Graph, i64)> {
+        if let Some(g) = self.quit() {
+            self.stats.constants += 1;
+            return Some((g, self.n_mffc));
+        }
+        if let Some(g) = self.divs0() {
+            self.stats.divisors += 1;
+            return Some((g, self.n_mffc));
+        }
+        if steps == 0 || self.n_mffc == 1 {
+            return None;
+        }
+        self.divs_s();
+        if let Some(g) = self.divs1() {
+            return Some((g, self.n_mffc - 1));
+        }
+        if steps == 1 || self.n_mffc == 2 {
+            return None;
+        }
+        if let Some(g) = self.divs12() {
+            return Some((g, self.n_mffc - 2));
+        }
+        self.divs_d();
+        if let Some(g) = self.divs2() {
+            return Some((g, self.n_mffc - 2));
+        }
+        if steps == 2 || self.n_mffc == 3 {
+            return None;
+        }
+        self.divs3().map(|g| (g, self.n_mffc - 3))
+    }
+}
+
+/// Resubstitutes `x` (`Abc_NtkResubstitute`): one pass over the nodes.
+///
+/// # Errors
+/// A network with an XOR gate, or options outside the ranges of the command.
+pub fn resub(x: &Xag, params: ResubParams) -> Result<(Xag, ResubStats), NetError> {
+    if !(4..=16).contains(&params.cut_max) || params.steps_max > 3 {
+        return Err(NetError("resub: K is 4 to 16 and N is 0 to 3".to_owned()));
+    }
+    let mut aig = to_inc(x)?;
+    if params.update_level {
+        aig.start_reverse_levels();
+    }
+    let k = params.cut_max as usize;
+    let nw = ((1usize << k) / 64).max(1);
+    let mut stats = ResubStats::default();
+    let mut marks = Marks::new();
+    let n_ids = aig.num_ids();
+    for id in 0..n_ids {
+        if !aig.is_and(id) || aig.num_fanouts(id) > NODE_FANOUT_MAX {
+            continue;
+        }
+        let Some(leaves) = reconv_cut(&aig, id, k, 100_000) else {
+            continue;
+        };
+        stats.considered += 1;
+        let required = if params.update_level {
+            aig.required_level(id)
+        } else {
+            INFINITY
+        };
+        let mffc = mffc_cone(&mut aig, id, &leaves);
+        let Some(divs) = collect_divisors(
+            &aig,
+            id,
+            &leaves,
+            &mffc,
+            required,
+            DivLimits {
+                capacity: DIV1_MAX,
+                max_leaves: k,
+                fanout_stop: DIV_FANOUT_STOP,
+            },
+            &mut marks,
+        ) else {
+            continue;
+        };
+        let root = divs.nodes.len() - 1;
+        let mut ev = Eval {
+            aig: &aig,
+            divs,
+            nw,
+            sims: Vec::new(),
+            phase: Vec::new(),
+            root,
+            n_mffc: i64::try_from(mffc.len()).unwrap_or(i64::MAX),
+            required,
+            up1: Vec::new(),
+            un1: Vec::new(),
+            b1: Vec::new(),
+            up2: Vec::new(),
+            un2: Vec::new(),
+            stats: &mut stats,
+        };
+        ev.simulate(leaves.len());
+        let Some((graph, gain)) = ev.run(params.steps_max) else {
+            continue;
+        };
+        if gain < params.min_saved {
+            continue;
+        }
+        let lits: Vec<Lit> = graph.leaves.iter().map(|&n| Lit::new(n, false)).collect();
+        let new = build(&mut aig, &graph, &lits, false);
+        aig.replace(id, new, params.update_level);
+        stats.replaced += 1;
+        stats.gained += u32::try_from(gain).unwrap_or(0);
+    }
+    Ok((from_inc(&aig), stats))
+}

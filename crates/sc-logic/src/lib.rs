@@ -33,11 +33,13 @@ pub mod net;
 pub mod npn;
 pub mod parity;
 pub mod refactor;
+pub mod resub;
 pub mod rwr;
 mod rwr_data;
 pub mod strash;
 pub mod sweep;
 pub mod tt;
+pub mod window;
 
 pub use balance::{BalanceParams, balance, depth, levels};
 pub use fraig::{FraigParams, fraig};

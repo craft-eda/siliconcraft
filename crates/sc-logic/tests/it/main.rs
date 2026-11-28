@@ -15,6 +15,7 @@ mod isop;
 mod net;
 mod parity;
 mod refactor;
+mod resub;
 mod rwr;
 mod strash;
 mod sweep;

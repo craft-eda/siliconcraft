@@ -179,6 +179,49 @@ fn regenerate_balance_rows_with_abc() {
     .unwrap();
 }
 
+/// Rewrites `tests/data/resub_*` (`resub` after `strash`) with the ABC of the nix pin: the
+/// default options, the recipe `-K 6 -N 2` with and without `-z`, and `-K 8 -N 3`.
+#[test]
+#[ignore = "runs ABC: needs SC_ABC (nix develop .#ref)"]
+fn regenerate_resub_rows_with_abc() {
+    let abc = PathBuf::from(std::env::var("SC_ABC").expect("SC_ABC is set by `nix develop .#ref`"))
+        .join("bin")
+        .join("abc");
+    for (pass, script) in [
+        (
+            "resub_default",
+            "read_aiger {in}; strash; resub; write_aiger {out}",
+        ),
+        (
+            "resub_k6n2",
+            "read_aiger {in}; strash; resub -K 6 -N 2; write_aiger {out}",
+        ),
+        (
+            "resub_k6n2_z",
+            "read_aiger {in}; strash; resub -K 6 -N 2 -z; write_aiger {out}",
+        ),
+        (
+            "resub_k8n3",
+            "read_aiger {in}; strash; resub -K 8 -N 3; write_aiger {out}",
+        ),
+    ] {
+        let recipe = Recipe {
+            tool: &abc,
+            tool_name: "abc",
+            script,
+            commit: "bd23a971519f70b1a8dbb8d0a2c0574eeb69af69",
+            date: "2026-11-28",
+        };
+        regenerate(
+            &data_dir(),
+            pass,
+            &recipe,
+            &sc_logic::parity::rewrite_inputs(),
+        )
+        .unwrap();
+    }
+}
+
 /// Rewrites `tests/data/rewrite` and `tests/data/rewrite_z` (`rewrite` and `rewrite -z` after
 /// `strash`) with the ABC of the nix pin.
 #[test]
