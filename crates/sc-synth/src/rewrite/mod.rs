@@ -18,10 +18,14 @@
 //!   are the target and the generator): the loop over `rewrite_round` with a mark per round,
 //!   the commit and sync of the splices, and the [`RoundHooks`] of the caller (`after_splice`,
 //!   `judge`, `replan`);
+//! - [`BitTarget`] is the Bit IR as a target of the same driver (`Layout::Claims`, dirty seeding),
+//!   [`BitFold`] its first generator and [`RewriteRefinement`] the check of a pass that adds nodes;
 //! - [`Hooks`] are the test faults, all off unless a test sets one (feature `testing`);
 //! - the callers keep what needs the timer and the commands: the provider, `dont_touch` and
 //!   the sizing of the cells a round made.
 
+mod bit;
+mod bit_check;
 mod driver;
 mod generator;
 mod hooks;
@@ -29,6 +33,10 @@ mod report;
 mod round;
 mod state;
 
+pub use bit::{
+    BitCfg, BitFold, BitRepl, BitSpliced, BitTarget, BitWindow, FoldReport, fold_constants,
+};
+pub use bit_check::RewriteRefinement;
 pub use driver::{
     Ended, Flow, Next, RoundEdit, RoundError, RoundHooks, Rounds, Verdict, area_delta, run_rounds,
 };

@@ -49,8 +49,8 @@ mod store;
 
 pub use analysis::{CutKnobs, CutStore};
 pub use api::{
-    enumerate, enumerate_priced, enumerate_priced_nodes, enumerate_slot_nodes, enumerate_timed,
-    enumerate_timed_slots,
+    enumerate, enumerate_nodes, enumerate_priced, enumerate_priced_nodes, enumerate_slot_nodes,
+    enumerate_timed, enumerate_timed_slots,
 };
 pub(in crate::map) use api::{
     enumerate_priced_with, enumerate_timed_slots_with, priced, priced_in,

@@ -51,6 +51,7 @@ mod prefix;
 mod regcorr;
 mod repeater;
 mod reuse;
+mod rewrite_bit;
 mod scan_check;
 mod scan_map;
 mod scope;

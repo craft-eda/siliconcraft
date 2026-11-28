@@ -41,8 +41,8 @@ pub use delay::{CellLine, FS_INF, Fs, MatchDelay, ModuleTimes, TableLine, fs_of_
 pub use dump::{CutDump, cut_aig, cut_dump, distinct};
 pub use engine::cuts::{
     Cut, CutKnobs, CutMatcher, CutRank, CutStore, CutTimes, Cuts, MAX_LEAVES, MULTI_K, cut_matches,
-    enumerate, enumerate_priced, enumerate_priced_nodes, enumerate_slot_nodes, enumerate_timed,
-    enumerate_timed_slots,
+    enumerate, enumerate_nodes, enumerate_priced, enumerate_priced_nodes, enumerate_slot_nodes,
+    enumerate_timed, enumerate_timed_slots,
 };
 pub use engine::{
     AreaFlowEngine, CoverEngine, CoverInput, CoverResult, EngineStats, Mapper, RoundStats,
