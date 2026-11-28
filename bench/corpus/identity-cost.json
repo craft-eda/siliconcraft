@@ -1,60 +1,24 @@
 {
   "version": 1,
-  "commit": "a421ce23550a13961a5e1d1bb8e9e3f724a1194f",
+  "commit": "125a8db8072006f11c64627e0d2c3c5f56f8d5f4",
   "rows": [
     {
       "point": "ibex.minimal/front-at-8000",
       "threads": 1,
-      "cpu_s": 446.5,
-      "wall_s": 603.3,
-      "max_rss_mib": 952,
-      "loadavg_start": "206.43 111.49 85.47",
-      "loadavg_end": "57.28 35.57 34.89"
-    },
-    {
-      "point": "cvfpu.fp32_fma/front-at-20000",
-      "threads": 1,
-      "cpu_s": 112.0,
-      "wall_s": 319.0,
-      "max_rss_mib": 359,
-      "loadavg_start": "57.28 35.57 34.89",
-      "loadavg_end": "39.02 47.52 41.25"
-    },
-    {
-      "point": "serial_link.default/front-at-3500",
-      "threads": 1,
-      "cpu_s": 346.4,
-      "wall_s": 353.7,
-      "max_rss_mib": 364,
-      "loadavg_start": "39.02 47.52 41.25",
-      "loadavg_end": "9.94 20.87 31.07"
+      "cpu_s": 345.6,
+      "wall_s": 347.6,
+      "max_rss_mib": 1723,
+      "loadavg_start": "13.07 7.48 18.55",
+      "loadavg_end": "14.70 8.84 11.02"
     },
     {
       "point": "ibex.minimal/front-at-8000",
       "threads": 8,
-      "cpu_s": 608.0,
-      "wall_s": 156.3,
-      "max_rss_mib": 993,
-      "loadavg_start": "9.94 20.87 31.07",
-      "loadavg_end": "16.33 18.63 28.55"
-    },
-    {
-      "point": "cvfpu.fp32_fma/front-at-20000",
-      "threads": 8,
-      "cpu_s": 135.6,
-      "wall_s": 42.7,
-      "max_rss_mib": 383,
-      "loadavg_start": "16.33 18.63 28.55",
-      "loadavg_end": "18.10 18.49 27.96"
-    },
-    {
-      "point": "serial_link.default/front-at-3500",
-      "threads": 8,
-      "cpu_s": 476.0,
-      "wall_s": 104.0,
-      "max_rss_mib": 392,
-      "loadavg_start": "18.10 18.49 27.96",
-      "loadavg_end": "12.06 16.47 26.24"
+      "cpu_s": 540.1,
+      "wall_s": 164.6,
+      "max_rss_mib": 1810,
+      "loadavg_start": "14.70 8.84 11.02",
+      "loadavg_end": "36.12 16.49 13.35"
     }
   ],
   "build_time": {
