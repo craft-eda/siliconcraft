@@ -33,6 +33,7 @@ pub mod isop;
 pub mod lit;
 pub mod net;
 pub mod npn;
+pub mod par_sweep;
 pub mod parity;
 pub mod refactor;
 pub mod resub;
@@ -47,6 +48,7 @@ pub use balance::{BalanceParams, balance, depth, levels};
 pub use fraig::{FraigParams, fraig};
 pub use functional_reduction::{FrParams, FrStats, functional_reduction};
 pub use lit::Lit;
+pub use par_sweep::{ParParams, ParStats, par_fraig};
 pub use net::{Gate, Kind, NetError, Prices, Xag, from_aig, isomorphic};
 pub use strash::{
     AndFanins, Fold, StrashKey, StrashTable, XorShape, fold_and, fold_and_two_level, fold_xor,

@@ -17,7 +17,7 @@ use std::fmt;
 
 use sc_api::diag::Diagnostic;
 use sc_kernel::Job;
-use sc_sat::{BatSolver, Budget, Lit as SatLit, SatResult, SatSolver, Var, gates};
+use sc_sat::{BatSolver, Budget, Lit as SatLit, Model, SatResult, SatSolver, Var, gates};
 use sc_sim::{Edge, Graph, Id, Spec, Values, mix};
 
 use crate::inc::{IncAig, Obj};
@@ -192,6 +192,13 @@ impl Sim {
         self.vals.row_mut(node as usize)
     }
 
+    /// Recomputes the rows of `nodes` (ascending) only, from the rows of their fanins: the cone of
+    /// the nodes whose inputs changed. The slot of a node is its number (an ordered graph).
+    pub(crate) fn eval_nodes(&mut self, nodes: &[u32]) {
+        let slots: Vec<usize> = nodes.iter().map(|&n| n as usize).collect();
+        self.graph.evaluate_slots(&mut self.vals, &slots);
+    }
+
     /// Computes every gate row from the input rows.
     pub(crate) fn eval(&mut self) {
         self.graph.evaluate(&mut self.vals);
@@ -316,6 +323,62 @@ impl Cnf {
     ) -> Result<SatResult, SweepError> {
         let budget = conflicts.map_or(Budget::UNLIMITED, Budget::conflicts);
         Ok(self.solver.solve(assumptions, budget, job)?)
+    }
+}
+
+/// The answer of one pair query.
+pub(crate) enum PairResult {
+    /// Equal (up to the complement asked for) on every input.
+    Proved,
+    /// A model of the loaded cones on which the two differ.
+    Cex(Model),
+    /// A call left open by the conflict budget.
+    Open,
+}
+
+impl Cnf {
+    /// Adds the clauses `a == b` (`a == !b` when `opposite`): a pair proved earlier helps the
+    /// later queries of this solver.
+    pub(crate) fn equate(&mut self, a: Var, b: Var, opposite: bool) {
+        let (pa, na) = (SatLit::pos(a), SatLit::neg(a));
+        let (pb, nb) = if opposite {
+            (SatLit::neg(b), SatLit::pos(b))
+        } else {
+            (SatLit::pos(b), SatLit::neg(b))
+        };
+        self.clause(&[na, pb]);
+        self.clause(&[pa, nb]);
+    }
+
+    /// `Cec4_ManSolveTwo`: are the nodes `n0 < n1` equal up to `fcompl`? The first call asks for
+    /// `n0 = 0, n1 = !fcompl`, the second (not for the constant) for the other direction; a
+    /// model of either is a counter-example, a call over the budget leaves the pair open.
+    pub(crate) fn pair(
+        &mut self,
+        gate: &dyn Fn(u32) -> Option<(Kind, [Lit; 2])>,
+        n0: u32,
+        n1: u32,
+        fcompl: bool,
+        conflicts: Option<u64>,
+        job: &Job,
+    ) -> Result<PairResult, SweepError> {
+        let v0 = self.var_of(n0, gate);
+        let v1 = self.var_of(n1, gate);
+        let first = [SatLit::neg(v0), SatLit::new(v1, !fcompl)];
+        match self.solve(&first, conflicts, job)? {
+            SatResult::Sat(m) => return Ok(PairResult::Cex(m)),
+            SatResult::Exhausted => return Ok(PairResult::Open),
+            SatResult::Unsat(_) => {}
+        }
+        if n0 > 0 {
+            let second = [SatLit::pos(v0), SatLit::new(v1, fcompl)];
+            match self.solve(&second, conflicts, job)? {
+                SatResult::Sat(m) => return Ok(PairResult::Cex(m)),
+                SatResult::Exhausted => return Ok(PairResult::Open),
+                SatResult::Unsat(_) => {}
+            }
+        }
+        Ok(PairResult::Proved)
     }
 }
 

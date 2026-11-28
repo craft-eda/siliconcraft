@@ -13,6 +13,7 @@ mod cut;
 mod factor;
 mod isop;
 mod net;
+mod par_sweep;
 mod parity;
 mod refactor;
 mod resub;

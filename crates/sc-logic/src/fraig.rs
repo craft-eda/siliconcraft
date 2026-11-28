@@ -34,13 +34,13 @@
 use std::cmp::Ordering;
 
 use sc_kernel::Job;
-use sc_sat::{Lit as SatLit, Model, SatResult};
+use sc_sat::Model;
 
 use crate::lit::Lit;
 use crate::net::{Kind, Xag};
-use crate::sweep::{Cnf, Rng, Sim, Sweep, SweepError, SweepStats, xag_gate};
+use crate::sweep::{Cnf, PairResult, Rng, Sim, Sweep, SweepError, SweepStats, xag_gate};
 
-const NONE: u32 = u32::MAX;
+pub(crate) const NONE: u32 = u32::MAX;
 
 /// The parameters (`Cec4_ManSetParams`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,33 +106,62 @@ enum Pair {
     Open,
 }
 
-struct Man<'a> {
-    x: &'a Xag,
-    p: FraigParams,
-    n: u32,
-    n_in: u32,
-    sim: Sim,
-    rng: Rng,
+pub(crate) struct Man<'a> {
+    pub(crate) x: &'a Xag,
+    pub(crate) p: FraigParams,
+    pub(crate) n: u32,
+    pub(crate) n_in: u32,
+    pub(crate) sim: Sim,
+    pub(crate) rng: Rng,
     /// The pattern bits of the inputs that hold a pattern (`vSimsPi`), `words` per input node.
-    present: Vec<u64>,
+    pub(crate) present: Vec<u64>,
     /// The last pattern bit used (`iPatsPi`).
-    pats: usize,
-    repr: Vec<u32>,
-    next: Vec<u32>,
-    color: Vec<bool>,
-    proved: Vec<bool>,
-    failed: Vec<bool>,
-    dirty: bool,
+    pub(crate) pats: usize,
+    pub(crate) repr: Vec<u32>,
+    pub(crate) next: Vec<u32>,
+    pub(crate) color: Vec<bool>,
+    pub(crate) proved: Vec<bool>,
+    pub(crate) failed: Vec<bool>,
+    pub(crate) dirty: bool,
     /// Bit 0: the node was given the value 0; bit 1: the value 1 (`fMark0`, `fMark1`).
-    mark: Vec<u8>,
-    cands: Vec<u32>,
-    pos_read: usize,
-    pos_write: usize,
-    stats: SweepStats,
+    pub(crate) mark: Vec<u8>,
+    pub(crate) cands: Vec<u32>,
+    pub(crate) pos_read: usize,
+    pub(crate) pos_write: usize,
+    pub(crate) stats: SweepStats,
+}
+
+impl<'a> Man<'a> {
+    /// The state of the simulation stage for `x`: no classes yet.
+    pub(crate) fn new(x: &'a Xag, p: FraigParams) -> Result<Man<'a>, SweepError> {
+        let n = x.num_nodes();
+        let n_in = x.num_inputs();
+        Ok(Man {
+            x,
+            p,
+            n,
+            n_in,
+            sim: Sim::new(x, p.words)?,
+            rng: Rng::new(p.seed),
+            present: vec![0; (n_in as usize + 1) * p.words],
+            pats: 0,
+            repr: vec![NONE; n as usize],
+            next: vec![NONE; n as usize],
+            color: vec![false; n as usize],
+            proved: vec![false; n as usize],
+            failed: vec![false; n as usize],
+            dirty: false,
+            mark: vec![0; n as usize],
+            cands: Vec::new(),
+            pos_read: 0,
+            pos_write: 0,
+            stats: SweepStats::default(),
+        })
+    }
 }
 
 impl Man<'_> {
-    fn phase(&self, n: u32) -> bool {
+    pub(crate) fn phase(&self, n: u32) -> bool {
         self.sim.row(n)[0] & 1 == 1
     }
 
@@ -141,7 +170,7 @@ impl Man<'_> {
     }
 
     /// Equal values, or opposite values, on every pattern (`Cec4_ObjSimEqual`).
-    fn sim_equal(&self, a: u32, b: u32) -> bool {
+    pub(crate) fn sim_equal(&self, a: u32, b: u32) -> bool {
         self.cmp_sig(a, b) == Ordering::Equal
     }
 
@@ -160,7 +189,7 @@ impl Man<'_> {
 
     /// Splits the nodes of `members` (ascending) by their values: a group of two or more is a
     /// class with its lowest node as representative (`Cec4_RefineOneClass`).
-    fn refine_members(&mut self, members: &[u32]) {
+    pub(crate) fn refine_members(&mut self, members: &[u32]) {
         for &m in members {
             self.repr[m as usize] = NONE;
             self.next[m as usize] = NONE;
@@ -184,7 +213,7 @@ impl Man<'_> {
         }
     }
 
-    fn class_of(&self, head: u32) -> Vec<u32> {
+    pub(crate) fn class_of(&self, head: u32) -> Vec<u32> {
         let mut v = vec![head];
         let mut m = self.next[head as usize];
         while m != NONE {
@@ -203,7 +232,7 @@ impl Man<'_> {
     }
 
     /// A round of simulation: the classes whose members differ are split (`Cec4_ManSimulate`).
-    fn simulate(&mut self) {
+    pub(crate) fn simulate(&mut self) {
         self.sim.eval();
         self.dirty = false;
         let mut flagged = Vec::new();
@@ -234,11 +263,11 @@ impl Man<'_> {
         self.pats = 0;
     }
 
-    fn input_bit(&self, node: u32, bit: usize) -> bool {
+    pub(crate) fn input_bit(&self, node: u32, bit: usize) -> bool {
         self.sim.row(node)[bit / 64] >> (bit % 64) & 1 == 1
     }
 
-    fn flip_input_bit(&mut self, node: u32, bit: usize) {
+    pub(crate) fn flip_input_bit(&mut self, node: u32, bit: usize) {
         self.sim.row_mut(node)[bit / 64] ^= 1u64 << (bit % 64);
     }
 
@@ -569,7 +598,7 @@ impl Man<'_> {
 
     /// The simulation of `Cec4_ManPerformSweeping`: one round makes the classes, `rounds` more
     /// split them, then the guided rounds.
-    fn simulation_stage(&mut self) {
+    pub(crate) fn simulation_stage(&mut self) {
         self.simulate_inputs();
         self.init_classes();
         for _ in 0..self.p.rounds {
@@ -688,24 +717,12 @@ impl Sweeper<'_> {
         }
         let nw = &self.nw;
         let gate = |n: u32| xag_gate(nw, n);
-        let v0 = self.cnf.var_of(n0, &gate);
-        let v1 = self.cnf.var_of(n1, &gate);
         self.m.stats.sat_calls += 1;
-        let first = [SatLit::neg(v0), SatLit::new(v1, !fcompl)];
-        match self.cnf.solve(&first, limit, job)? {
-            SatResult::Sat(model) => return Ok(self.counter_example(n0, n1, &model)),
-            SatResult::Exhausted => return Ok(Pair::Open),
-            SatResult::Unsat(_) => {}
+        match self.cnf.pair(&gate, n0, n1, fcompl, limit, job)? {
+            PairResult::Cex(model) => Ok(self.counter_example(n0, n1, &model)),
+            PairResult::Open => Ok(Pair::Open),
+            PairResult::Proved => Ok(Pair::Proved),
         }
-        if n0 > 0 {
-            let second = [SatLit::pos(v0), SatLit::new(v1, fcompl)];
-            match self.cnf.solve(&second, limit, job)? {
-                SatResult::Sat(model) => return Ok(self.counter_example(n0, n1, &model)),
-                SatResult::Exhausted => return Ok(Pair::Open),
-                SatResult::Unsat(_) => {}
-            }
-        }
-        Ok(Pair::Proved)
     }
 
     /// A counter-example becomes the next pattern; when the words are full the classes are
@@ -743,29 +760,8 @@ pub fn fraig(x: &Xag, p: &FraigParams, job: &Job) -> Result<Sweep<SweepStats>, S
         words: p.words.max(1),
         ..*p
     };
-    let n = x.num_nodes();
-    let n_in = x.num_inputs();
-    let man = Man {
-        x,
-        p,
-        n,
-        n_in,
-        sim: Sim::new(x, p.words)?,
-        rng: Rng::new(p.seed),
-        present: vec![0; (n_in as usize + 1) * p.words],
-        pats: 0,
-        repr: vec![NONE; n as usize],
-        next: vec![NONE; n as usize],
-        color: vec![false; n as usize],
-        proved: vec![false; n as usize],
-        failed: vec![false; n as usize],
-        dirty: false,
-        mark: vec![0; n as usize],
-        cands: Vec::new(),
-        pos_read: 0,
-        pos_write: 0,
-        stats: SweepStats::default(),
-    };
+    let (n, n_in) = (x.num_nodes(), x.num_inputs());
+    let man = Man::new(x, p)?;
     let mut s = Sweeper {
         m: man,
         nw: Xag::new(n_in),
