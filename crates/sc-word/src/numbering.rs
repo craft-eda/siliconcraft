@@ -22,7 +22,9 @@
 //! no order to number them in). The representative of a class is its lowest value, so the result
 //! does not depend on the order in which the module was walked.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
+
+use sc_core::sorted::SortedMap;
 
 use sc_core::id::DpRegionId;
 
@@ -33,7 +35,7 @@ use crate::op::{OpKind, Pred};
 use crate::rank::ValueRank;
 
 /// The key of a value: what makes two ops one.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ValueKey {
     kind: u8,
     attr: [u32; 2],
@@ -182,7 +184,7 @@ impl ValueKey {
 /// A table from keys to the first value that had them.
 #[derive(Clone, Debug, Default)]
 pub struct ValueTable {
-    map: HashMap<ValueKey, ValueId>,
+    map: SortedMap<ValueKey, ValueId>,
 }
 
 impl ValueTable {
@@ -200,7 +202,7 @@ impl ValueTable {
 
     /// Records `v` as the value of `key` when the key has none, and returns the value of the key.
     pub fn intern(&mut self, key: ValueKey, v: ValueId) -> ValueId {
-        *self.map.entry(key).or_insert(v)
+        *self.map.get_or_insert_with(key, || v)
     }
 
     /// Makes `v` the value of `key`, whatever the key had.
