@@ -1,0 +1,466 @@
+//! Priority k-feasible cuts with truth tables.
+//!
+//! A cut of a node is a set of at most `k` nodes (its leaves) such that every path from an
+//! input to the node passes a leaf; its table is the function of the node over the leaves, with
+//! leaf `i` (the leaves are sorted by node number) as variable `i`. The cuts of a gate are the
+//! merges of one cut of each fanin that have at most `k` leaves, without the cuts that another
+//! cut dominates (a cut whose leaves are a subset), plus the trivial cut of the node itself.
+//!
+//! Two orders of the cut list are ported, because a rewriting pass takes the first cut that
+//! gives the best gain and so depends on the order ([`CutOrder`]):
+//!
+//! - `CutOrder::Abc`: ABC `src/opt/cut/cutNode.c` (`Cut_NodeComputeCuts`,
+//!   `Cut_NodeDoComputeCuts`, `Cut_CutFilterOne`, `Cut_CutProcessTwo`), `cutMerge.c`
+//!   (`Cut_CutMergeTwo`), `cutTruth.c` (`Cut_TruthCompute`) and `abcCut.c`
+//!   (`Abc_NodeGetCutsRecursive`), `YosysHQ/abc` at `6c5104934c90eb3cdef9ea063318f7588908a185`.
+//!   The list holds the trivial cut first, then the cuts by number of leaves, in the order they
+//!   were found; at most `limit` cuts. Cuts are computed on demand and kept until
+//!   [`CutStore::forget`], as ABC keeps them by node number while the network changes.
+//! - `CutOrder::Mockturtle`: `include/mockturtle/algorithms/cut_enumeration.hpp`
+//!   (`merge_cuts2`) and `utils/cuts.hpp` (`cut_set::insert`, `is_dominated`, `limit`),
+//!   `lsils/mockturtle` at `a3f817de4005ee6ae12b4dd1ffcf4a4f910691d7`. The list is sorted by
+//!   number of leaves (a new cut goes before the cuts of its size), at most 25 cuts are held
+//!   while merging, `limit - 1` are kept and the trivial cut is last.
+//!
+//! Restructured against the sources: cuts are plain values (up to 6 leaves and a `u64` table)
+//! in one vector for each node, the table is computed with [`crate::tt::expand`] and the graph
+//! is a trait so the same code runs on the append-only [`crate::Xag`] and on a network that
+//! changes. The signature of a cut is a filter only (as in both sources): a result never depends
+//! on it. The sort key of mockturtle's `cut_enumeration_update_cut` is the default (the number
+//! of leaves).
+
+use crate::lit::Lit;
+use crate::net::{Kind, Xag};
+use crate::tt::expand;
+
+/// The most leaves of a cut.
+pub const MAX_LEAVES: usize = 6;
+
+/// A cut: sorted leaves and the function of the node over them.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Cut {
+    leaves: [u32; MAX_LEAVES],
+    len: u8,
+    sign: u64,
+    tt: u64,
+}
+
+impl Cut {
+    fn new(leaves: &[u32], tt: u64) -> Cut {
+        let mut l = [0; MAX_LEAVES];
+        l[..leaves.len()].copy_from_slice(leaves);
+        let sign = leaves.iter().fold(0, |s, &n| s | (1u64 << (n % 64)));
+        Cut {
+            leaves: l,
+            len: u8::try_from(leaves.len()).unwrap_or(0),
+            sign,
+            tt,
+        }
+    }
+
+    /// The leaves, sorted by node number.
+    #[must_use]
+    pub fn leaves(&self) -> &[u32] {
+        &self.leaves[..usize::from(self.len)]
+    }
+
+    /// The number of leaves.
+    #[must_use]
+    pub fn num_leaves(&self) -> usize {
+        usize::from(self.len)
+    }
+
+    /// The function of the node over the leaves: row `r` is bit `r`, leaf `i` is bit `i` of
+    /// `r`; only the low `2^num_leaves` bits are used.
+    #[must_use]
+    pub fn truth(&self) -> u64 {
+        self.tt
+    }
+
+    /// Whether the cut is the node itself.
+    #[must_use]
+    pub fn is_trivial(&self, node: u32) -> bool {
+        self.len == 1 && self.leaves[0] == node
+    }
+
+    /// Whether the leaves of `self` are among the leaves of `other`.
+    #[must_use]
+    pub fn dominates(&self, other: &Cut) -> bool {
+        if self.len > other.len || self.sign & other.sign != self.sign {
+            return false;
+        }
+        let o = other.leaves();
+        self.leaves().iter().all(|l| o.binary_search(l).is_ok())
+    }
+}
+
+/// The order of the cut list of a node.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum CutOrder {
+    /// ABC: trivial cut, then by number of leaves in the order found.
+    Abc,
+    /// mockturtle: by number of leaves, newest first, trivial cut last.
+    Mockturtle,
+}
+
+/// The parameters of a cut computation.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct CutParams {
+    /// The most leaves of a cut, at most [`MAX_LEAVES`].
+    pub k: u8,
+    /// The most cuts of a node, with the trivial cut.
+    pub limit: usize,
+    /// The order of the list.
+    pub order: CutOrder,
+}
+
+impl CutParams {
+    /// The parameters of `Abc_NtkStartCutManForRewrite` (`src/base/abci/abcRewrite.c`): 4
+    /// leaves, 250 cuts, dominated cuts filtered.
+    #[must_use]
+    pub const fn abc_rewrite() -> CutParams {
+        CutParams {
+            k: 4,
+            limit: 250,
+            order: CutOrder::Abc,
+        }
+    }
+
+    /// The defaults of `cut_enumeration_params` (`cut_enumeration.hpp`): 4 leaves, 25 cuts.
+    #[must_use]
+    pub const fn mockturtle() -> CutParams {
+        CutParams {
+            k: 4,
+            limit: 25,
+            order: CutOrder::Mockturtle,
+        }
+    }
+}
+
+/// What a cut computation reads of a network.
+pub trait CutGraph {
+    /// The kind and the fanins of the gate `node`; `None` for the constant and the inputs.
+    fn cut_gate(&self, node: u32) -> Option<(Kind, [Lit; 2])>;
+}
+
+impl CutGraph for Xag {
+    fn cut_gate(&self, node: u32) -> Option<(Kind, [Lit; 2])> {
+        self.gate(node).map(|g| (g.kind, g.fanins))
+    }
+}
+
+/// The mockturtle cut set holds this many cuts while merging (`network_cuts::max_cut_num`).
+const MT_CAPACITY: usize = 26;
+
+/// The cuts of the nodes of a network.
+#[derive(Clone, Debug)]
+pub struct CutStore {
+    params: CutParams,
+    sets: Vec<Option<Vec<Cut>>>,
+    limit_hits: u64,
+}
+
+impl CutStore {
+    /// An empty store.
+    ///
+    /// # Panics
+    /// When `params.k` is 0 or above [`MAX_LEAVES`], or `params.limit` is 0.
+    #[must_use]
+    pub fn new(params: CutParams) -> CutStore {
+        assert!(
+            (1..=MAX_LEAVES).contains(&usize::from(params.k)) && params.limit > 0,
+            "cut parameters {params:?}"
+        );
+        CutStore {
+            params,
+            sets: Vec::new(),
+            limit_hits: 0,
+        }
+    }
+
+    /// The parameters.
+    #[must_use]
+    pub fn params(&self) -> CutParams {
+        self.params
+    }
+
+    /// How many nodes reached the limit of cuts (ABC `nCutsLimit`).
+    #[must_use]
+    pub fn limit_hits(&self) -> u64 {
+        self.limit_hits
+    }
+
+    fn slot(&mut self, node: u32) -> &mut Option<Vec<Cut>> {
+        let i = node as usize;
+        if self.sets.len() <= i {
+            self.sets.resize(i + 1, None);
+        }
+        &mut self.sets[i]
+    }
+
+    /// The cuts of `node`, `None` when they are not computed (or the node is a constant in the
+    /// ABC order).
+    #[must_use]
+    pub fn get(&self, node: u32) -> Option<&[Cut]> {
+        self.sets.get(node as usize)?.as_deref()
+    }
+
+    /// Gives an input the cut of itself (`Cut_NodeSetTriv`, `add_unit_cut`).
+    pub fn set_input(&mut self, node: u32) {
+        *self.slot(node) = Some(vec![Cut::new(&[node], 0b10)]);
+    }
+
+    /// Gives the constant its set: the empty cut in the mockturtle order (`add_zero_cut`), no
+    /// set in the ABC order (the constant has no cuts there).
+    pub fn set_constant(&mut self, node: u32) {
+        if self.params.order == CutOrder::Mockturtle {
+            *self.slot(node) = Some(vec![Cut::new(&[], 0)]);
+        }
+    }
+
+    /// Drops the cuts of `node`, so they are computed again from the fanins.
+    pub fn forget(&mut self, node: u32) {
+        if let Some(s) = self.sets.get_mut(node as usize) {
+            *s = None;
+        }
+    }
+
+    /// Computes the cuts of the gate `node` from the sets of its fanins (a missing set counts
+    /// as no cuts) and stores them. `ABC` `Abc_NodeGetCuts`.
+    ///
+    /// # Panics
+    /// When `node` is not a gate of `g`.
+    pub fn compute<G: CutGraph>(&mut self, g: &G, node: u32) -> &[Cut] {
+        let Some((kind, f)) = g.cut_gate(node) else {
+            // Not a gate: the cuts it has, if any, stay as they are.
+            return self.get(node).unwrap_or_default();
+        };
+        let l0: Vec<Cut> = self.get(f[0].node()).unwrap_or_default().to_vec();
+        let l1: Vec<Cut> = self.get(f[1].node()).unwrap_or_default().to_vec();
+        let have = (
+            self.get(f[0].node()).is_some(),
+            self.get(f[1].node()).is_some(),
+        );
+        let set = match self.params.order {
+            CutOrder::Abc => self.compute_abc(node, kind, f, &l0, &l1, have.0 && have.1),
+            CutOrder::Mockturtle => self.compute_mt(node, kind, f, &l0, &l1),
+        };
+        self.slot(node).insert(set)
+    }
+
+    /// Computes the cuts of `node` and of every fanin below it that has none, fanin 0 first
+    /// (`Abc_NodeGetCutsRecursive`), without recursion in the host stack.
+    pub fn compute_recursive<G: CutGraph>(&mut self, g: &G, node: u32) {
+        // Post-order with an explicit stack: (node, fanins pushed).
+        let mut stack = vec![(node, false)];
+        while let Some((n, expanded)) = stack.pop() {
+            if self.get(n).is_some() {
+                continue;
+            }
+            let Some((_, f)) = g.cut_gate(n) else {
+                continue;
+            };
+            if expanded {
+                self.compute(g, n);
+            } else {
+                stack.push((n, true));
+                stack.push((f[1].node(), false));
+                stack.push((f[0].node(), false));
+            }
+        }
+    }
+
+    fn cut_table(kind: Kind, fa: Lit, fb: Lit, merged: &[u32], a: &Cut, b: &Cut) -> u64 {
+        let pos = |c: &Cut| -> Vec<u8> {
+            c.leaves()
+                .iter()
+                .map(|l| {
+                    let p = merged.iter().position(|m| m == l).unwrap_or(0);
+                    u8::try_from(p).unwrap_or(0)
+                })
+                .collect()
+        };
+        let n = u8::try_from(merged.len()).unwrap_or(0);
+        let full = if n >= 6 {
+            u64::MAX
+        } else {
+            (1u64 << (1u32 << n)) - 1
+        };
+        let mut ta = expand(a.tt, n, &pos(a));
+        let mut tb = expand(b.tt, n, &pos(b));
+        if fa.is_compl() {
+            ta = !ta & full;
+        }
+        if fb.is_compl() {
+            tb = !tb & full;
+        }
+        match kind {
+            Kind::And => ta & tb,
+            Kind::Xor => ta ^ tb,
+        }
+    }
+
+    fn merge(&self, a: &Cut, b: &Cut) -> Option<Vec<u32>> {
+        let k = usize::from(self.params.k);
+        let (x, y) = (a.leaves(), b.leaves());
+        let mut out = Vec::with_capacity(k);
+        let (mut i, mut j) = (0, 0);
+        while i < x.len() || j < y.len() {
+            let v = match (x.get(i), y.get(j)) {
+                (Some(&p), Some(&q)) if p == q => {
+                    i += 1;
+                    j += 1;
+                    p
+                }
+                (Some(&p), Some(&q)) if p < q => {
+                    i += 1;
+                    p
+                }
+                (Some(&p), None) => {
+                    i += 1;
+                    p
+                }
+                (_, Some(&q)) => {
+                    j += 1;
+                    q
+                }
+                (None, None) => break,
+            };
+            if out.len() == k {
+                return None;
+            }
+            out.push(v);
+        }
+        Some(out)
+    }
+
+    /// `Cut_NodeComputeCuts` for one node.
+    fn compute_abc(
+        &mut self,
+        node: u32,
+        kind: Kind,
+        f: [Lit; 2],
+        l0: &[Cut],
+        l1: &[Cut],
+        both: bool,
+    ) -> Vec<Cut> {
+        let k = usize::from(self.params.k);
+        // Buckets by number of leaves, index 1..=k.
+        let mut buckets: Vec<Vec<Cut>> = vec![Vec::new(); k + 1];
+        buckets[1].push(Cut::new(&[node], 0b10));
+        let mut n_cuts = 1usize;
+        if both {
+            let small0 = l0.iter().take_while(|c| c.num_leaves() < k).count();
+            let small1 = l1.iter().take_while(|c| c.num_leaves() < k).count();
+            let (s0, big0) = l0.split_at(small0);
+            let (s1, big1) = l1.split_at(small1);
+            let mut pairs: Vec<(&Cut, &Cut)> = Vec::new();
+            for a in s0 {
+                for b in s1 {
+                    pairs.push((a, b));
+                }
+            }
+            for a in s0 {
+                for b in big1 {
+                    if a.sign & b.sign == a.sign {
+                        pairs.push((a, b));
+                    }
+                }
+            }
+            for b in s1 {
+                for a in big0 {
+                    if a.sign & b.sign == b.sign {
+                        pairs.push((a, b));
+                    }
+                }
+            }
+            for a in big0 {
+                for b in big1 {
+                    if a.sign == b.sign && a.leaves() == b.leaves() {
+                        pairs.push((a, b));
+                    }
+                }
+            }
+            for (a, b) in pairs {
+                let Some(merged) = self.merge(a, b) else {
+                    continue;
+                };
+                let mut cut = Cut::new(&merged, 0);
+                // Filter: dominated by a cut of at most the same size, from 2 leaves up.
+                let len = cut.num_leaves();
+                if (2..=len).any(|s| buckets[s].iter().any(|t| t.dominates(&cut))) {
+                    continue;
+                }
+                // Remove the larger cuts this one dominates.
+                for bucket in buckets.iter_mut().skip(len + 1) {
+                    let before = bucket.len();
+                    bucket.retain(|t| !cut.dominates(t));
+                    n_cuts -= before - bucket.len();
+                }
+                cut.tt = Self::cut_table(kind, f[0], f[1], &merged, a, b);
+                buckets[len].push(cut);
+                n_cuts += 1;
+                if n_cuts == self.params.limit {
+                    self.limit_hits += 1;
+                    break;
+                }
+            }
+        }
+        buckets.into_iter().flatten().collect()
+    }
+
+    /// `merge_cuts2` of mockturtle for one node.
+    fn compute_mt(
+        &mut self,
+        node: u32,
+        kind: Kind,
+        f: [Lit; 2],
+        l0: &[Cut],
+        l1: &[Cut],
+    ) -> Vec<Cut> {
+        let mut set: Vec<Cut> = Vec::new();
+        for a in l0 {
+            for b in l1 {
+                let Some(merged) = self.merge(a, b) else {
+                    continue;
+                };
+                let mut cut = Cut::new(&merged, 0);
+                if set.iter().any(|t| t.dominates(&cut)) {
+                    continue;
+                }
+                cut.tt = Self::cut_table(kind, f[0], f[1], &merged, a, b);
+                // Remove the cuts the new one dominates, then insert before the first cut that
+                // is not smaller (lower bound on the number of leaves).
+                set.retain(|t| !cut.dominates(t));
+                let at = set.partition_point(|t| t.num_leaves() < cut.num_leaves());
+                if set.len() == MT_CAPACITY {
+                    if at == set.len() {
+                        continue;
+                    }
+                    set.pop();
+                }
+                set.insert(at, cut);
+            }
+        }
+        set.truncate(self.params.limit - 1);
+        if set.len() > 1 || set.first().is_some_and(|c| c.num_leaves() > 1) {
+            set.push(Cut::new(&[node], 0b10));
+        }
+        set
+    }
+}
+
+/// The cuts of every node of `xag`, in node order: the constant and the inputs first (the
+/// order of `cut_enumeration`, and `Abc_NtkCuts` for the ABC order).
+#[must_use]
+pub fn enumerate(xag: &Xag, params: CutParams) -> CutStore {
+    let mut s = CutStore::new(params);
+    s.set_constant(0);
+    for i in 0..xag.num_inputs() {
+        s.set_input(1 + i);
+    }
+    for n in 1 + xag.num_inputs()..xag.num_nodes() {
+        s.compute(xag, n);
+    }
+    s
+}

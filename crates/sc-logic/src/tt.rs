@@ -201,3 +201,59 @@ macro_rules! binop {
 binop!(BitAnd, bitand, &);
 binop!(BitOr, bitor, |);
 binop!(BitXor, bitxor, ^);
+
+/// The rows where variable `i < 6` is 0, in one word.
+const ZEROS: [u64; 6] = [
+    0x5555_5555_5555_5555,
+    0x3333_3333_3333_3333,
+    0x0F0F_0F0F_0F0F_0F0F,
+    0x00FF_00FF_00FF_00FF,
+    0x0000_FFFF_0000_FFFF,
+    0x0000_0000_FFFF_FFFF,
+];
+
+/// `f` with variables `i` and `i + 1` exchanged (`i + 1 < 6`).
+fn swap_adjacent(f: u64, i: usize) -> u64 {
+    let a = !ZEROS[i] & ZEROS[i + 1];
+    let s = 1u32 << i;
+    (f & !(a | (a << s))) | ((f & a) << s) | ((f >> s) & a)
+}
+
+/// The function `f` of `pos.len()` variables (low `2^len` bits) as a function of `n` variables,
+/// where variable `j` of `f` becomes variable `pos[j]` (`pos` strictly increasing, below `n`,
+/// `n <= 6`); the result does not depend on the other variables. This is the stretch of a cut
+/// table to the leaves of a merged cut. Source: ABC `src/misc/extra/extraUtilTruth.c`
+/// `Extra_TruthStretch` (`YosysHQ/abc` at `6c5104934c90eb3cdef9ea063318f7588908a185`): the same
+/// adjacent swaps, the phase mask is a position list.
+///
+/// # Panics
+/// When `pos` is not strictly increasing below `n` or `n > 6`.
+#[must_use]
+pub fn expand(f: u64, n: u8, pos: &[u8]) -> u64 {
+    assert!(n <= 6, "{n} variables do not fit a word");
+    assert!(
+        pos.windows(2).all(|w| w[0] < w[1]) && pos.last().is_none_or(|&p| p < n),
+        "positions {pos:?} of {n} variables"
+    );
+    let m = pos.len();
+    let mut f = if m >= 6 {
+        f
+    } else {
+        f & ((1u64 << (1u32 << m)) - 1)
+    };
+    // Repeat the table over the variables it does not read, so the swaps see a function of
+    // all six variables.
+    for s in m..6 {
+        f |= f << (1u32 << s);
+    }
+    for (j, &p) in pos.iter().enumerate().rev() {
+        for q in j..usize::from(p) {
+            f = swap_adjacent(f, q);
+        }
+    }
+    if n < 6 {
+        f & ((1u64 << (1u32 << n)) - 1)
+    } else {
+        f
+    }
+}
