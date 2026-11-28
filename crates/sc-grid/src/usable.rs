@@ -182,7 +182,7 @@ pub fn usable_capacity(
     for n in shape_notes {
         emit(Item::Note(n));
     }
-    job.charge(shapes.iter().map(|s| s.len() as u64).sum())?;
+    job.charge(shapes.iter().chain(&pads).map(|s| s.len() as u64).sum())?;
     let inputs: Vec<LayerInput<'_>> = layers
         .iter()
         .zip(shapes.iter().zip(&pads))

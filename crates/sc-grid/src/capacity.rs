@@ -20,10 +20,12 @@
 //! differently: a wire cannot cross it and the pad recurs along the track, so the track is dead
 //! for through traffic in every tile the pad, grown by `bloat`, reaches. The track counts as
 //! blocked over the whole of each such tile, not over the pad's length. This is the supply rule
-//! of TritonRoute-WXL (A. B. Kahng, L. Wang, B. Xu, TCAD 2022, section III-A "Routing resource modeling",
-//! 1) Supply, p. 3, Fig. 3): a via with a wide enclosure blocks its neighbouring tracks, so the
-//! supply is adjusted by the track-to-via pitch, the spacing between the enclosure and a
-//! neighbouring wire. The paper gives no equation for it; `bloat` is that spacing here.
+//! of TritonRoute-WXL (A. B. Kahng, L. Wang, B. Xu, TCAD 2022, section III-A, "Routing
+//! resource modeling", the paragraph "Supply", p. 3, Fig. 3): a via with a wide enclosure
+//! blocks its neighbouring tracks, so the supply is adjusted by the track-to-via pitch, the
+//! spacing between the enclosure and a neighbouring wire. The paper gives no equation for it;
+//! `bloat` is that spacing here. The rule is applied per built tile, so it depends on the tile
+//! size of the grid it is built on.
 //!
 //! Work, per layer: one pass over the shapes counts the tracks each one covers, a scan gives
 //! the offset of each shape's pieces, and the pieces are written by index in parallel, then
@@ -164,30 +166,16 @@ pub struct LayerFree {
     pub blocked: i64,
 }
 
-/// The free track length of one layer on `grid`: its tracks minus what `shapes` block, exact in
-/// DBU per tile, and minus the whole tiles of every track a pad in `pads` blocks (see the module
-/// documentation).
-#[allow(
-    clippy::many_single_char_names,
-    reason = "spans and coordinates of the tracks: s, e, t, k, r, n"
-)]
-///
-/// # Errors
-/// `GRD0004` and `GRD0005` from [`track_positions`]; `GRD0006` when the shapes cover more than
-/// [`MAX_PIECES`] track pieces.
-pub fn layer_free(
-    grid: &TileGrid,
+/// Per shape and then per pad: the first covered track and the count, with the span along the
+/// tracks (a pad's span is widened to whole tiles).
+fn covers(
     layer: &TrackLayer,
+    along: &Axis,
+    tr: &[Dbu],
     shapes: &[Rect],
     pads: &[Rect],
-) -> Result<LayerFree, Diagnostic> {
-    let [ax, ay] = grid.axis();
-    let (along, cross) = if layer.horizontal { (ax, ay) } else { (ay, ax) };
-    #[allow(clippy::cast_possible_truncation, reason = "the area is in Dbu")]
-    let tracks = track_positions(cross.lo() as Dbu, cross.hi() as Dbu, &layer.patterns)?;
+) -> Vec<(u32, u32, Dbu, Dbu)> {
     let bloat = i64::from(layer.bloat.max(0));
-    let tr = &tracks;
-    // Per shape: the first covered track and the count, with the span along the tracks.
     let mut cover = vec![(0_u32, 0_u32, 0, 0); shapes.len() + pads.len()];
     for_chunks_mut(&mut cover, GRAIN, |start, chunk| {
         for (k, c) in chunk.iter_mut().enumerate() {
@@ -225,6 +213,32 @@ pub fn layer_free(
             }
         }
     });
+    cover
+}
+
+/// The free track length of one layer on `grid`: its tracks minus what `shapes` block, exact in
+/// DBU per tile, and minus the whole tiles of every track a pad in `pads` blocks (see the module
+/// documentation).
+#[allow(
+    clippy::many_single_char_names,
+    reason = "spans and coordinates of the tracks: s, e, t, k, r, n"
+)]
+///
+/// # Errors
+/// `GRD0004` and `GRD0005` from [`track_positions`]; `GRD0006` when the shapes cover more than
+/// [`MAX_PIECES`] track pieces.
+pub fn layer_free(
+    grid: &TileGrid,
+    layer: &TrackLayer,
+    shapes: &[Rect],
+    pads: &[Rect],
+) -> Result<LayerFree, Diagnostic> {
+    let [ax, ay] = grid.axis();
+    let (along, cross) = if layer.horizontal { (ax, ay) } else { (ay, ax) };
+    #[allow(clippy::cast_possible_truncation, reason = "the area is in Dbu")]
+    let tracks = track_positions(cross.lo() as Dbu, cross.hi() as Dbu, &layer.patterns)?;
+    let cover = covers(layer, along, &tracks, shapes, pads);
+    let tr = &tracks;
     let pieces = pieces(&cover)?;
     drop(cover);
     let rows = row_starts(tr, cross);

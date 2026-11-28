@@ -224,7 +224,7 @@ params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
         }
         ctx.env
             .job
-            .charge(shapes.iter().map(|s| s.len() as u64).sum())?;
+            .charge(shapes.iter().chain(&pads).map(|s| s.len() as u64).sum())?;
         let inputs: Vec<LayerInput<'_>> = layers
             .iter()
             .zip(shapes.iter().zip(&pads))

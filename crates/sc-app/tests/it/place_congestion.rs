@@ -136,6 +136,24 @@ fn tracks_minus_blockage_and_stripe_by_hand() {
     assert_eq!(ctx.db.snapshot().epoch, epoch);
 }
 
+/// The work a run charges is the nets of the placement model, the blocking shapes and pads of
+/// the layers, and one unit per tile and layer. The via pads are in the count: `layer_free`
+/// processes them like shapes. Adding `met3` to a run on `met2` adds its stripe and the metal
+/// of the via, two units, and one unit for each of the two tiles.
+#[test]
+fn the_work_charged_counts_the_shapes_and_the_pads() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = placed(dir.path());
+    let mut work = |max_layer: &str| {
+        ctx.env.job = sc_kernel::Job::new(None);
+        let p = json!({"tile_um": 15.0, "min_layer": "met2", "max_layer": max_layer});
+        congestion(&mut ctx, p).unwrap();
+        ctx.env.job.progress().done
+    };
+    let (met2, both) = (work("met2"), work("met3"));
+    assert_eq!(both - met2, 2 + 2);
+}
+
 /// The cells' obstructions on `li1` block its tracks.
 #[test]
 fn cell_obstructions_block() {

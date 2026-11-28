@@ -330,6 +330,10 @@ pub fn fixed_wiring(
     Ok((all, b.notes))
 }
 
+#[allow(
+    clippy::many_single_char_names,
+    reason = "a slice of the sorted list: s, e, k, v"
+)]
 /// The listed `(slot, rect)` pairs split by layer slot, in list order within a layer.
 fn by_layer(lists: &[Vec<(u32, Rect)>], n: usize) -> Vec<Vec<Rect>> {
     let mut all = join(lists, (0, EMPTY));

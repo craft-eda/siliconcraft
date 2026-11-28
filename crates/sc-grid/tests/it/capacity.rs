@@ -416,21 +416,35 @@ fn ties_of_overflow_and_utilisation_take_the_first_tile() {
     assert_eq!((s.peak_utilisation, s.peak_utilisation_tile), (2.0, (0, 0)));
 }
 
-/// The capacity by brute force: every unit of every track against every grown shape.
-fn brute(g: &TileGrid, tracks: &[i32], bloat: i32, shapes: &[Rect]) -> Vec<i64> {
+/// The capacity by brute force: every unit of every track against every grown shape, and
+/// against every grown pad over the whole tiles its grown extent reaches.
+fn brute(g: &TileGrid, tracks: &[i32], bloat: i32, shapes: &[Rect], pads: &[Rect]) -> Vec<i64> {
     let a = g.area();
     let mut out = vec![0_i64; g.len()];
     for &t in tracks {
         let j = g.axis()[1].at(i64::from(t));
         for x in a.lo.x..a.hi.x {
-            let blocked = shapes.iter().any(|r| {
+            let i = g.axis()[0].at(i64::from(x));
+            let by_shape = shapes.iter().any(|r| {
                 t > r.lo.y - bloat
                     && t < r.hi.y + bloat
                     && x >= r.lo.x - bloat
                     && x < r.hi.x + bloat
             });
-            if !blocked {
-                let i = g.axis()[0].at(i64::from(x));
+            // A pad takes the track in every tile column that its grown span, clipped to the
+            // die, touches.
+            let by_pad = pads.iter().any(|r| {
+                let (lo, hi) = (
+                    i64::from(r.lo.x - bloat).max(i64::from(a.lo.x)),
+                    i64::from(r.hi.x + bloat).min(i64::from(a.hi.x)),
+                );
+                t > r.lo.y - bloat
+                    && t < r.hi.y + bloat
+                    && lo < hi
+                    && i >= g.axis()[0].at(lo)
+                    && i <= g.axis()[0].last(hi)
+            });
+            if !by_shape && !by_pad {
                 out[g.index(i, j)] += 1;
             }
         }
@@ -460,10 +474,47 @@ fn capacity_matches_a_brute_force_count_at_any_thread_count() {
         .collect();
     let layer = horizontal(vec![pat(1, 70, 3), pat(4, 30, 6)], 2);
     let tracks = track_positions(0, 211, &layer.patterns).unwrap();
-    let want = brute(&g, &tracks, 2, &shapes);
+    let want = brute(&g, &tracks, 2, &shapes, &[]);
     let got = determinism_check(|| layer_free(&g, &layer, &shapes, &[]).unwrap());
     assert_eq!(got.free, want);
     assert_eq!(got.total - got.blocked, want.iter().sum::<i64>());
+    // The same shapes with pads among them: pads clipped at every die edge, a pad that lies on
+    // a shape and on another pad, and many small ones. The pads are the same at any thread
+    // count and the free length is the brute-force count.
+    let mut pads: Vec<Rect> = (0..400)
+        .map(|_| {
+            let (x, y) = (next(520) - 8, next(230) - 8);
+            rect(x, y, x + next(6) + 1, y + next(14) + 1)
+        })
+        .collect();
+    pads.extend([
+        rect(-6, 20, 3, 30),
+        rect(500, 100, 512, 104),
+        rect(200, -5, 204, 3),
+        rect(300, 208, 305, 220),
+        // On a shape and on the pad below.
+        shapes[0],
+        rect(
+            shapes[0].lo.x,
+            shapes[0].lo.y,
+            shapes[0].lo.x + 2,
+            shapes[0].hi.y + 5,
+        ),
+        rect(
+            shapes[0].lo.x + 1,
+            shapes[0].lo.y - 1,
+            shapes[0].hi.x + 1,
+            shapes[0].hi.y,
+        ),
+    ]);
+    let want_p = brute(&g, &tracks, 2, &shapes, &pads);
+    let got_p = determinism_check(|| layer_free(&g, &layer, &shapes, &pads).unwrap());
+    assert_eq!(got_p.free, want_p);
+    assert_eq!(got_p.total - got_p.blocked, want_p.iter().sum::<i64>());
+    assert!(
+        got_p.blocked > got.blocked,
+        "the pads block more than the shapes alone"
+    );
     // The same shapes mirrored across the diagonal on vertical tracks give the transposed map.
     let gt = TileGrid::new(rect(0, 0, 211, 503), 13, 17).unwrap();
     let mirrored: Vec<Rect> = shapes
@@ -475,12 +526,23 @@ fn capacity_matches_a_brute_force_count_at_any_thread_count() {
         ..layer
     };
     let got_v = determinism_check(|| layer_free(&gt, &v, &mirrored, &[]).unwrap());
+    let mirrored_pads: Vec<Rect> = pads
+        .iter()
+        .map(|r| rect(r.lo.y, r.lo.x, r.hi.y, r.hi.x))
+        .collect();
+    let got_mirrored_pads =
+        determinism_check(|| layer_free(&gt, &v, &mirrored, &mirrored_pads).unwrap());
     for i in 0..g.nx() {
         for j in 0..g.ny() {
             assert_eq!(
                 got_v.free[gt.index(j, i)],
                 want[g.index(i, j)],
                 "({i}, {j})"
+            );
+            assert_eq!(
+                got_mirrored_pads.free[gt.index(j, i)],
+                want_p[g.index(i, j)],
+                "pads ({i}, {j})"
             );
         }
     }
