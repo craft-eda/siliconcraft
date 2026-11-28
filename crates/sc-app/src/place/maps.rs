@@ -70,18 +70,6 @@ pub(crate) fn top_metrics(prefix: &str) -> [String; 4] {
     TOP_PER_MILLE.map(|pm| top_metric(prefix, pm))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::top_metric;
-
-    #[test]
-    fn share_metric_names() {
-        assert_eq!(top_metric("place.rudy", 5), "place.rudy.top_0_5");
-        assert_eq!(top_metric("place.rudy", 50), "place.rudy.top_5");
-        assert_eq!(top_metric("place.congestion", 10), "place.congestion.top_1");
-    }
-}
-
 /// The blocking shapes of each layer as the placement maps count them: the pads of special vias
 /// join the other shapes, so a pad takes the free-length fraction of a track like any shape.
 /// The router capacity (`sc_grid::usable`) blocks a track whole in each tile a pad reaches; the
@@ -95,4 +83,16 @@ pub(crate) fn pads_as_shapes(shapes: Vec<Vec<Rect>>, pads: Vec<Vec<Rect>>) -> Ve
             s
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::top_metric;
+
+    #[test]
+    fn share_metric_names() {
+        assert_eq!(top_metric("place.rudy", 5), "place.rudy.top_0_5");
+        assert_eq!(top_metric("place.rudy", 50), "place.rudy.top_5");
+        assert_eq!(top_metric("place.congestion", 10), "place.congestion.top_1");
+    }
 }
