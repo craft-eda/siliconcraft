@@ -609,7 +609,7 @@ impl Graph {
         for i in 0..n {
             let l = level[i] as usize;
             slot[i] = next[l];
-            by_slot[next[l] as usize] = i as u32;
+            by_slot[next[l] as usize] = u32::try_from(i).unwrap_or(n32);
             next[l] += 1;
         }
         let remap = |e: Edge| Edge::new(Id::of_slot(slot[e.id().index()] as usize), e.inv());

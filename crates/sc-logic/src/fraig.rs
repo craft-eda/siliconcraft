@@ -255,7 +255,7 @@ impl Man<'_> {
         let this = &*self;
         let differing = sc_kernel::compact(this.n as usize, |i| {
             let r = this.repr[i];
-            i > this.n_in as usize && r != NONE && !this.sim_equal(r, i as u32)
+            i > this.n_in as usize && r != NONE && !this.sim_equal(r, u32::try_from(i).unwrap_or(0))
         });
         let mut flagged = Vec::new();
         for i in differing {
