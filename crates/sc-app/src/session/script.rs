@@ -162,6 +162,7 @@ impl Session {
             Ok(x) => x,
             Err(d) => return failed(d),
         };
+        self.prepare_analyses(&cx.cx, &step.command);
         self.ctx.db.start_step();
         self.source_changed();
         let mut checkpoint = self.ctx.db.begin_command_checkpoint();

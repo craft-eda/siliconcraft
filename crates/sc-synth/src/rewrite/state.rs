@@ -418,6 +418,7 @@ impl Rollback for EngineState {
 
 impl Analysis for EngineState {
     const NAME: &'static str = "engine_state";
+    const CROSSES_STEPS: bool = false;
     /// The leaf names of the cells the RTL instantiates: the gates read them.
     type Scope = BTreeSet<String>;
     type Knobs = ();
@@ -438,8 +439,7 @@ impl Analysis for EngineState {
         self.epoch
     }
 
-    /// A value of this type lives for one command, so no step end keeps it and no figure is
-    /// taken.
+    /// Not counted: a value of this type never crosses a step, so no figure is reported.
     fn bytes(&self) -> u64 {
         0
     }

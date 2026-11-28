@@ -391,6 +391,7 @@ impl Rollback for PassPlacer {}
 
 impl Analysis for PassPlacer {
     const NAME: &'static str = "pass_placer";
+    const CROSSES_STEPS: bool = false;
     /// The command the value serves.
     type Scope = &'static str;
     type Knobs = ();
@@ -403,8 +404,7 @@ impl Analysis for PassPlacer {
         self.epoch
     }
 
-    /// A value of this type lives for one command, so no step end keeps it and no figure is
-    /// taken.
+    /// Not counted: a value of this type never crosses a step, so no figure is reported.
     fn bytes(&self) -> u64 {
         0
     }

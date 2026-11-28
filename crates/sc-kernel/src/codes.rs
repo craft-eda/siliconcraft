@@ -25,9 +25,6 @@ pub(crate) const ANALYSIS_BEHIND: Code = Code::error("KRN0010");
 /// The analysis store holds a value of another type than the one its slot names.
 pub(crate) const ANALYSIS_TYPE: Code = Code::error("KRN0011");
 
-/// A value kept for the next step was dropped at the end of its step.
-pub(crate) const ANALYSIS_DROPPED: Code = Code::note("KRN0012");
-
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -102,11 +99,6 @@ pub const CODES: &[CodeInfo] = &[
         summary: "analysis store holds a value of another type",
         explanation: "The slot that the analysis store keeps for an analysis type holds a value or a key of another type. The store never falls back to another value. The message names the analysis. This is a bug of the store. Severity: error.",
     },
-    CodeInfo {
-        code: ANALYSIS_DROPPED,
-        summary: "analysis dropped at the end of a step",
-        explanation: "An analysis value that the next step may use is brought to the epoch of the database when a step ends. That sync failed or was cancelled, so the value was dropped and the next step builds it again. The step itself is not changed: its result and its checkpoint are the same. The message names the analysis and the reason. Severity: note.",
-    },
 ];
 
 #[cfg(test)]
@@ -122,6 +114,6 @@ mod tests {
             assert!(seen.insert(c.code.as_str().to_owned()), "duplicate");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
-        assert_eq!(CODES.len(), 12);
+        assert_eq!(CODES.len(), 11);
     }
 }

@@ -52,6 +52,7 @@ impl Rollback for Count {
 
 impl Analysis for Count {
     const NAME: &'static str = "count";
+    const CROSSES_STEPS: bool = true;
     type Scope = ();
     type Knobs = Knobs;
     fn inputs((): &(), _: &Knobs) -> Vec<std::path::PathBuf> {
@@ -87,6 +88,31 @@ impl Analysis for Count {
         }
         self.syncs += 1;
         Ok(Refresh::Synced)
+    }
+}
+
+/// An analysis that keeps a history and does not cross a step.
+#[derive(Debug)]
+struct Local;
+
+impl Rollback for Local {}
+
+impl Analysis for Local {
+    const NAME: &'static str = "local";
+    const CROSSES_STEPS: bool = false;
+    type Scope = ();
+    type Knobs = ();
+    fn build(_: &Db, _: &mut Env, (): &(), (): &()) -> Result<Local, Diagnostic> {
+        Ok(Local)
+    }
+    fn epoch(&self) -> Epoch {
+        Epoch(0)
+    }
+    fn bytes(&self) -> u64 {
+        0
+    }
+    fn sync(&mut self, _: &Db, _: &mut Env) -> Result<Refresh, Diagnostic> {
+        Ok(Refresh::Rebuild)
     }
 }
 
@@ -236,43 +262,36 @@ fn a_failed_command_drops_its_lease_and_a_good_one_keeps_what_it_gave_back() {
     let held = run_command(&mut env, |_, an| Ok(an.held())).unwrap();
     assert_eq!(held, ["count"]);
     let mut an = take(&mut env);
-    let end = an.end_of_step(&db, &mut env, &|_| false);
+    let end = an.end_of_step(&db, &|_| false);
     put_back(&mut env, an, Ok(())).unwrap();
-    assert_eq!(end.notes.len() + end.kept.len(), 0);
+    assert_eq!(end.kept.len(), 0);
     let held = run_command(&mut env, |_, an| Ok(an.held())).unwrap();
     assert_eq!(held, Vec::<&str>::new());
 }
 
-/// A value the next step declares is synced to the epoch at the end of the step, charged to the
-/// meter and not to the budget, served as it is in the next step and reported once.
+/// A value that may cross and that the next step names stays as it is; before the next step
+/// starts, the values its command names are synced, on the meter and not on the budget, and the
+/// request that serves one finds it at the epoch.
 #[test]
-fn a_declared_value_is_synced_at_the_end_of_the_step_and_served_in_the_next() {
+fn a_declared_value_stays_and_is_synced_before_the_step_that_reads_it() {
     let (mut db, mut env, mut an) = ctx();
     env.job = crate::Job::new(Some(1));
     let l = an.lease::<Count>(&db, &mut env, (), knobs(1)).unwrap();
     an.give_back(&db, l);
     commit(&mut db, "a");
-    let end = an.end_of_step(&db, &mut env, &|n| n == "count");
+    let end = an.end_of_step(&db, &|n| n == "count");
     assert_eq!(end.kept, [("count", 64)]);
-    assert_eq!(end.notes.len(), 0);
-    // The sync was charged to the meter: the budget of one unit is untouched.
+    // The end of the step pays nothing, and a command that does not name the value pays nothing.
+    assert_eq!(env.job.analysis_work(), vec![]);
+    an.prepare(&db, &mut env, &|_| false);
+    assert_eq!(env.job.analysis_work(), vec![]);
+    // A command that names it: the sync is charged to the meter, the budget of one unit is
+    // untouched.
+    an.prepare(&db, &mut env, &|n| n == "count");
     assert_eq!(env.job.analysis_work(), [("count", 5)]);
     assert_eq!(env.job.progress().done, 0);
-    // The next step: the value is at the epoch and is reused, not built or synced again.
+    db.start_step();
     an.begin_step(&db);
-    let before = an.report();
-    assert_eq!(
-        before,
-        [(
-            "count",
-            Stats {
-                builds: 1,
-                syncs: 1,
-                rebuilds: 0,
-                reused: 0
-            }
-        )]
-    );
     let v = an.get::<Count>(&db, &mut env, (), knobs(1)).unwrap();
     assert_eq!((v.syncs, v.epoch()), (1, db.snapshot().epoch));
     assert_eq!(
@@ -280,8 +299,8 @@ fn a_declared_value_is_synced_at_the_end_of_the_step_and_served_in_the_next() {
         [(
             "count",
             Stats {
-                builds: 0,
-                syncs: 0,
+                builds: 1,
+                syncs: 1,
                 rebuilds: 0,
                 reused: 1
             }
@@ -290,22 +309,7 @@ fn a_declared_value_is_synced_at_the_end_of_the_step_and_served_in_the_next() {
 }
 
 #[test]
-fn an_undeclared_value_and_a_value_of_another_database_do_not_cross() {
-    let (db, mut env, mut an) = ctx();
-    an.get::<Count>(&db, &mut env, (), knobs(1)).unwrap();
-    let end = an.end_of_step(&db, &mut env, &|_| false);
-    assert_eq!(end.kept.len(), 0);
-    assert!(an.is_empty());
-    an.get::<Count>(&db, &mut env, (), knobs(1)).unwrap();
-    // The next step runs on another database: the value of the first is gone before any request.
-    let other = Db::new();
-    assert_ne!(other.id(), db.id());
-    an.begin_step(&other);
-    assert!(an.is_empty());
-}
-
-#[test]
-fn a_failed_sync_at_the_end_of_the_step_drops_the_value_with_a_note_and_a_cancel_too() {
+fn a_value_whose_sync_fails_before_the_step_is_dropped() {
     let (mut db, mut env, mut an) = ctx();
     let fail = Knobs {
         knob: 1,
@@ -314,30 +318,35 @@ fn a_failed_sync_at_the_end_of_the_step_drops_the_value_with_a_note_and_a_cancel
     };
     an.get::<Count>(&db, &mut env, (), fail).unwrap();
     commit(&mut db, "a");
-    let end = an.end_of_step(&db, &mut env, &|_| true);
-    assert!(end.kept.is_empty() && an.is_empty());
-    assert_eq!(end.notes.len(), 1);
-    assert_eq!(end.notes[0].code().as_str(), "KRN0012");
-    assert!(end.notes[0].message.contains("count"), "{:?}", end.notes);
-    // A cancelled job fails the sync of the meter the same way.
-    an.get::<Count>(&db, &mut env, (), knobs(2)).unwrap();
-    commit(&mut db, "b");
-    env.job.cancel();
-    let end = an.end_of_step(&db, &mut env, &|_| true);
+    an.prepare(&db, &mut env, &|_| true);
     assert!(an.is_empty());
-    assert_eq!(end.notes.len(), 1);
-    assert!(
-        end.notes[0].message.contains("cancelled"),
-        "{:?}",
-        end.notes
-    );
+}
+
+#[test]
+fn an_undeclared_value_a_value_of_another_database_and_a_value_that_cannot_cross_are_dropped() {
+    let (db, mut env, mut an) = ctx();
+    an.get::<Count>(&db, &mut env, (), knobs(1)).unwrap();
+    let end = an.end_of_step(&db, &|_| false);
+    assert_eq!(end.kept.len(), 0);
+    assert!(an.is_empty());
+    an.get::<Count>(&db, &mut env, (), knobs(1)).unwrap();
+    // The next step runs on another database: the value of the first is gone before any request.
+    let other = Db::new();
+    assert_ne!(other.id(), db.id());
+    an.begin_step(&other);
+    assert!(an.is_empty());
+    // A value of a type that keeps a history does not cross, even when the next step names it.
+    an.get::<Local>(&db, &mut env, (), ()).unwrap();
+    let end = an.end_of_step(&db, &|_| true);
+    assert_eq!(end.kept.len(), 0);
+    assert!(an.is_empty());
 }
 
 #[test]
 fn a_value_that_is_leased_at_the_end_of_the_step_is_dropped() {
     let (db, mut env, mut an) = ctx();
     let l = an.lease::<Count>(&db, &mut env, (), knobs(1)).unwrap();
-    let end = an.end_of_step(&db, &mut env, &|_| true);
+    let end = an.end_of_step(&db, &|_| true);
     assert!(end.kept.is_empty() && an.is_empty());
     an.give_back(&db, l);
     assert!(an.is_empty());

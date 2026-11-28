@@ -205,7 +205,7 @@ params = {}
 "#,
         )] })
         .with_see_also(&["place.trial", "timing.drc", "design.uniquify"])
-        .with_analyses(&["step_timers", "hier_state"])
+        .with_analyses(&["step_timers"])
         .with_diagnostics(&[
             "OPT0090", "OPT0091",
             "APP1426",
@@ -321,7 +321,7 @@ params = {}
 "#,
         )] })
         .with_see_also(&["opt.buffer", "opt.remove_buffers", "place.legalize", "timing.drc"])
-        .with_analyses(&["step_timers", "hier_state"])
+        .with_analyses(&["step_timers"])
         .with_diagnostics(&[
             "OPT0090", "OPT0091",
             "APP1426",

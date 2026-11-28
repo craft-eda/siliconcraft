@@ -22,10 +22,10 @@
 //!   ([`Analyses::fail`]), never reused half synced.
 //! - A value may cross a step. The session moves the store from the environment of one step to
 //!   the next, [`Analyses::begin_step`] drops what belongs to another database, and
-//!   [`Analyses::end_of_step`] brings each value the next step declares to the epoch of the
-//!   database, charged to the meter of the step that ends ([`crate::Job::meter`]). A value is
-//!   then the one a fresh build would give, bit for bit: that is the rule each analysis that
-//!   crosses a step is tested against.
+//!   [`Analyses::end_of_step`] keeps the values that may cross ([`Analysis::CROSSES_STEPS`]) and
+//!   that the next step names. The request that serves a kept value syncs it, charged to the
+//!   meter ([`crate::Job::meter`]), so a value is the one a fresh build would give, bit for bit:
+//!   that is the rule each analysis that crosses a step is tested against.
 //! - A [`Mark`] ties a point of the journal to the hooks of the leased values ([`Rollback`]):
 //!   [`Analyses::back_to`] takes the groups back and calls each hook, so the derived state goes
 //!   back with the database.
@@ -36,7 +36,7 @@ use std::fmt::Debug;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 
-use crate::codes::{ANALYSIS_BEHIND, ANALYSIS_BUSY, ANALYSIS_DROPPED, ANALYSIS_TYPE};
+use crate::codes::{ANALYSIS_BEHIND, ANALYSIS_BUSY, ANALYSIS_TYPE};
 use crate::ctx::Env;
 use sc_api::diag::Diagnostic;
 use sc_core::id::Epoch;
@@ -114,6 +114,10 @@ pub trait Rollback {
 pub trait Analysis: Rollback + Send + Sync + Sized + 'static {
     /// The name, for messages and the order of the report.
     const NAME: &'static str;
+    /// Whether a value may stay across the end of a step. Only a value that is a pure function
+    /// of the snapshot and its knobs may (a synced value equals a fresh build, bit for bit, and
+    /// a test says so); a value that carries the history of a command may not.
+    const CROSSES_STEPS: bool;
     /// The part of the design or the model the value covers.
     type Scope: Clone + PartialEq + Debug + Send + Sync + 'static;
     /// Every knob value the value is built with.
@@ -246,27 +250,11 @@ impl Stats {
     }
 }
 
-/// What the end of a step did with the values the store held: the notes for the diagnostics
-/// of the step.
+/// What the end of a step kept.
 #[derive(Debug, Default)]
 pub struct StepEnd {
-    /// One note for each value that was dropped because its sync failed or was cancelled.
-    pub notes: Vec<Diagnostic>,
     /// The bytes of each value kept, by name.
     pub kept: Vec<(&'static str, u64)>,
-}
-
-/// The type-specific part of a slot at the end of a step.
-type EndSync = fn(&mut Slot, &Db, &mut Env) -> End;
-
-/// What became of a value at the end of a step.
-enum End {
-    /// Kept, at the epoch, holding this many bytes; `synced` when the sync had work to do.
-    Kept { bytes: u64, synced: bool },
-    /// Dropped: the sync said so.
-    Rebuild,
-    /// Dropped: the sync failed.
-    Failed(Box<Diagnostic>),
 }
 
 enum State {
@@ -286,30 +274,36 @@ struct Slot {
     serial: u64,
     /// `Db::id` of the database the value was built for.
     db: u64,
-    /// The sync of the value at the end of a step.
-    end: EndSync,
+    /// Whether the value may cross the end of a step ([`Analysis::CROSSES_STEPS`]).
+    crosses: bool,
+    /// The bytes the value holds ([`Analysis::bytes`]).
+    size: fn(&(dyn Any + Send + Sync)) -> u64,
+    /// Syncs the value to the epoch of the database: whether it is still there.
+    sync_now: fn(&mut Slot, &Db, &mut Env) -> Option<bool>,
 }
 
-/// The sync of the value in `slot` at the end of a step, for the analysis type `A`.
-fn end_sync<A: Analysis>(slot: &mut Slot, db: &Db, env: &mut Env) -> End {
+/// Syncs the value in `slot` (of type `A`) to the epoch of `db`: `None` when it is dropped (the
+/// sync says it must be built again, or fails), else whether the sync had work to do.
+fn sync_slot<A: Analysis>(slot: &mut Slot, db: &Db, env: &mut Env) -> Option<bool> {
     let snap = db.snapshot();
     let State::Idle(v) = std::mem::replace(&mut slot.state, State::Syncing) else {
-        return End::Rebuild;
+        return None;
     };
-    let Ok(mut v) = v.downcast::<A>() else {
-        return End::Failed(Box::new(Analyses::mismatch::<A>()));
-    };
-    let synced = !v.current(&snap);
-    if synced {
+    let mut v = v.downcast::<A>().ok()?;
+    let work = !v.current(&snap);
+    if work {
         match v.sync(db, env) {
             Ok(Refresh::Synced) if v.epoch() == snap.epoch => {}
-            Ok(_) => return End::Rebuild,
-            Err(d) => return End::Failed(Box::new(d)),
+            _ => return None,
         }
     }
-    let bytes = v.bytes();
     slot.state = State::Idle(v);
-    End::Kept { bytes, synced }
+    Some(work)
+}
+
+/// The bytes of a value of type `A`.
+fn size_of_value<A: Analysis>(v: &(dyn Any + Send + Sync)) -> u64 {
+    v.downcast_ref::<A>().map_or(0, A::bytes)
 }
 
 /// The analyses of a session, one value per type.
@@ -495,7 +489,9 @@ impl Analyses {
             state: State::Idle(Box::new(value)),
             serial: self.next_serial,
             db: db.id(),
-            end: end_sync::<A>,
+            crosses: A::CROSSES_STEPS,
+            size: size_of_value::<A>,
+            sync_now: sync_slot::<A>,
         });
         self.next_serial += 1;
         Ok(self.slots.len() - 1)
@@ -604,48 +600,50 @@ impl Analyses {
         self.forget_inputs();
     }
 
-    /// The end of a step, with the database as the step left it. A value that `keep` names is
-    /// brought to the epoch of the database (a sync charged to the meter of `env.job`) and
-    /// stays for the next step; every other value is dropped, so is one that is leased,
-    /// half synced, of another database or whose sync fails or says it must be built again. The
-    /// sync cannot change the step: a failure is a note.
-    pub fn end_of_step(
-        &mut self,
-        db: &Db,
-        env: &mut Env,
-        keep: &dyn Fn(&'static str) -> bool,
-    ) -> StepEnd {
+    /// The end of a step, with the database as the step left it. A value that `keep` names and
+    /// that may cross a step ([`Analysis::CROSSES_STEPS`]) stays for the next step, as it is: it
+    /// is synced by the request that serves it, never here, so a step pays nothing for a value
+    /// that no later step reads. Every other value is dropped, and so is one that is leased, half
+    /// synced or of another database.
+    pub fn end_of_step(&mut self, db: &Db, keep: &dyn Fn(&'static str) -> bool) -> StepEnd {
         let mut out = StepEnd::default();
+        let id = db.id();
+        self.slots.retain(|s| {
+            let State::Idle(v) = &s.state else {
+                return false;
+            };
+            if !s.crosses || !keep(s.name) || s.db != id {
+                return false;
+            }
+            out.kept.push((s.name, (s.size)(&**v)));
+            true
+        });
+        self.forget_inputs();
+        out
+    }
+
+    /// Before the next step starts (the change log of the database does not reach across the
+    /// start of a step): syncs the values that `wants` names, charged to the meter of `env.job`.
+    /// A value whose sync fails or says it must be built again is dropped; the request that
+    /// would have served it builds a new one. Values `wants` does not name are left alone, so
+    /// a step pays nothing for a value that its command does not read.
+    pub fn prepare(&mut self, db: &Db, env: &mut Env, wants: &dyn Fn(&'static str) -> bool) {
         let id = db.id();
         let mut slots = std::mem::take(&mut self.slots);
         let stats = &mut self.stats;
         slots.retain_mut(|s| {
-            if !keep(s.name) || s.db != id || !matches!(s.state, State::Idle(_)) {
-                return false;
+            if !wants(s.name) || s.db != id {
+                return true;
             }
-            match (s.end)(s, db, env) {
-                End::Kept { bytes, synced } => {
-                    stats.entry(s.name).or_default().syncs += u64::from(synced);
-                    out.kept.push((s.name, bytes));
+            match (s.sync_now)(s, db, env) {
+                Some(work) => {
+                    stats.entry(s.name).or_default().syncs += u64::from(work);
                     true
                 }
-                End::Rebuild => false,
-                End::Failed(d) => {
-                    out.notes.push(Diagnostic::new(
-                        ANALYSIS_DROPPED,
-                        format!(
-                            "analysis {} was dropped at the end of the step: {}",
-                            s.name, d.message
-                        ),
-                    ));
-                    false
-                }
+                None => false,
             }
         });
-        // A value synced at the end of the step is served from the next epoch on as it is.
         self.slots = slots;
-        self.forget_inputs();
-        out
     }
 
     /// Whether any value is held (idle, leased or half synced).

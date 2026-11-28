@@ -1830,11 +1830,34 @@ impl Timer {
         Ok(self.sv[s].latch_rounds)
     }
 
-    /// The bytes the value arrays of the scenarios hold (arrivals, requirements, slews and
-    /// tags); the graph, the delays and the wire models are not counted.
+    /// The bytes the timer holds, each array at the size of its rows: the values and the arc
+    /// delays of the scenarios, the per-vertex, per-arc and per-net arrays of the graph, and the
+    /// wire models (a model behind a shared pointer is counted at the size of its row). The
+    /// rows of the fanin and fanout tables and the tables inside a model are not counted
+    /// apart from their arcs and nets.
     #[must_use]
     pub fn value_bytes(&self) -> u64 {
-        self.sv.iter().map(|s| s.vals.bytes() as u64).sum()
+        use std::mem::size_of;
+        let scenarios: usize = self
+            .sv
+            .iter()
+            .map(|s| s.vals.bytes() + s.arc_delay.bytes())
+            .sum();
+        let g = &self.graph;
+        let graph = (g.vlevel.len() + g.src_vertex.len()) * size_of::<u32>()
+            + g.vertex_src.len() * size_of::<crate::source::SrcPin>()
+            + g.arcs.len()
+                * (2 * size_of::<u32>()
+                    + size_of::<crate::graph::ArcKind>()
+                    + 2
+                    + 2 * size_of::<u32>())
+            + g.models.len() * size_of::<crate::delay::ArcModel>()
+            + g.nets.driver.len() * 2 * size_of::<u32>();
+        let wire = self.wire.as_ref().map_or(0, |w| {
+            w.nets.len() * size_of::<Option<std::sync::Arc<crate::para::NetWire>>>()
+                + w.nets.iter().flatten().count() * size_of::<crate::para::NetWire>()
+        });
+        (scenarios + graph + wire) as u64
     }
 
     /// The endpoints, in vertex order.

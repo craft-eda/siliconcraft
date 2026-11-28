@@ -3146,29 +3146,61 @@ mod step_timers {
     }
 
     /// One step of a command that reads the timer: leases it, reads it on the committed
-    /// placement, gives it back. Returns what the reads show, as bits and text.
-    fn read(an: &mut Analyses, env: &mut Env, db: &Db, c: &Cfg) -> (Vec<u64>, String) {
+    /// placement, gives it back. Returns what the reads show, as bits and text, and the notes
+    /// the first call served. The timer has no pending frontier and is not in the partial mode
+    /// when the request returns it, before any reader brings it up to date.
+    fn read_full(
+        an: &mut Analyses,
+        env: &mut Env,
+        db: &Db,
+        c: &Cfg,
+    ) -> (Vec<u64>, String, Vec<String>) {
         let mut l = an
             .lease::<StepTimers>(db, env, (), c.step().key(11, false))
             .unwrap();
         let snap = db.snapshot();
         let at = DesignPlacement::of(db.id(), &snap);
         let out = {
-            let (t, _) = l.get(db, &at, &c.step(), &env.job).unwrap();
-            state(t)
+            let (t, notes) = l.get(db, &at, &c.step(), &env.job).unwrap();
+            assert!(!t.is_partial(), "the partial mode was not ended");
+            assert!(!t.forward_pending(), "the forward frontier is pending");
+            let (bits, text) = state(t);
+            let notes = notes
+                .iter()
+                .map(|n| format!("{} {}", n.code().as_str(), n.message))
+                .collect();
+            (bits, text, notes)
         };
         an.give_back(db, l);
         out
     }
 
-    /// A step that edits the design and ends: the value is synced at the end.
-    fn edit_and_end(an: &mut Analyses, env: &mut Env, d: &mut Design, es: &[Edit]) -> usize {
+    fn read(an: &mut Analyses, env: &mut Env, db: &Db, c: &Cfg) -> (Vec<u64>, String) {
+        let (a, b, _) = read_full(an, env, db, c);
+        (a, b)
+    }
+
+    /// The notes of a fresh timer on the committed placement: those of its build and of its values.
+    fn fresh_notes(db: &Db, c: &Cfg) -> Vec<String> {
+        let snap = db.snapshot();
+        let at = DesignPlacement::of(db.id(), &snap);
+        let mut para = sc_timing::Estimator::bounded(11);
+        let (mut t, mut notes) =
+            Timer::from_db(db, &at, &mut para, &c.tk, &c.wk, &Job::new(None)).unwrap();
+        t.update_full(&Job::new(None)).unwrap();
+        notes.extend(t.notes().unwrap().iter().cloned());
+        notes
+            .iter()
+            .map(|n| format!("{} {}", n.code().as_str(), n.message))
+            .collect()
+    }
+
+    /// A step that edits the design and ends: the value stays, as it is.
+    fn edit_and_end(an: &mut Analyses, d: &mut Design, es: &[Edit]) -> usize {
         for &e in es {
             apply(d, e);
         }
-        an.end_of_step(&d.db, env, &|n| n == "step_timers")
-            .kept
-            .len()
+        an.end_of_step(&d.db, &|n| n == "step_timers").kept.len()
     }
 
     /// (1) A timer kept across the end of a step, after a random edit sequence, holds what a
@@ -3184,17 +3216,26 @@ mod step_timers {
             read(&mut an, &mut env, &d.db, &c);
             assert_eq!(an.stats()[0].1.builds, 1);
             for (round, es) in edits(seed, 24).chunks(4).enumerate() {
-                assert_eq!(edit_and_end(&mut an, &mut env, &mut d, es), 1);
+                assert_eq!(edit_and_end(&mut an, &mut d, es), 1);
                 an.begin_step(&d.db);
-                let got = read(&mut an, &mut env, &d.db, &c);
+                let got = read_full(&mut an, &mut env, &d.db, &c);
                 let want = state(&mut fresh(&d.db, &c.tk));
                 assert!(got.0 == want.0, "seed {seed} round {round}: values differ");
                 assert_eq!(got.1, want.1, "seed {seed} round {round}: reports differ");
+                // The notes are those of a fresh timer, also after edits.
+                assert_eq!(
+                    got.2,
+                    fresh_notes(&d.db, &c),
+                    "seed {seed} round {round}: notes differ"
+                );
             }
             // Every request was served by the value: one build, no rebuild.
             let s = an.stats()[0].1;
             assert_eq!((s.builds, s.rebuilds), (1, 0), "{s:?}");
-            assert!(s.syncs > 0 && s.reused > 0, "{s:?}");
+            assert!(s.syncs > 0, "{s:?}");
+            // A request with no edit since is served as it is.
+            read(&mut an, &mut env, &d.db, &c);
+            assert_eq!(an.stats()[0].1.reused, 1);
             // Syncing is the meter's work, the budget of the step has none of it.
             assert_ne!(env.job.analysis_work(), vec![]);
             assert_eq!(env.job.progress().done, 0);
@@ -3210,7 +3251,7 @@ mod step_timers {
         let (mut an, mut env) = (Analyses::new(), Env::default());
         read(&mut an, &mut env, &d.db, &c);
         let es = edits(5, 12);
-        edit_and_end(&mut an, &mut env, &mut d, &es[..6]);
+        edit_and_end(&mut an, &mut d, &es[..6]);
         an.begin_step(&d.db);
         read(&mut an, &mut env, &d.db, &c);
         // A fresh timer on the same snapshot, then the same edits for both.
@@ -3249,28 +3290,99 @@ mod step_timers {
         assert_same_state(&mut g, &mut fresh(&d.db, &c.tk), "the fresh sync");
     }
 
-    /// (2) The same at 1, 8 and 16 threads.
+    /// (2) The same at 1, 8 and 16 threads, each equal to a fresh build.
     #[test]
     fn a_kept_timer_is_the_same_at_any_thread_count() {
         let c = Cfg::new();
-        let mut seen: Vec<(Vec<u64>, String)> = Vec::new();
         for n in [1, 8, 16] {
-            let r = run_at(n, || {
+            run_at(n, || {
                 let mut d = design(800, 7, libs());
                 let (mut an, mut env) = (Analyses::new(), Env::default());
                 read(&mut an, &mut env, &d.db, &c);
                 for es in edits(7, 12).chunks(4) {
-                    edit_and_end(&mut an, &mut env, &mut d, es);
+                    edit_and_end(&mut an, &mut d, es);
                     an.begin_step(&d.db);
+                    let got = read(&mut an, &mut env, &d.db, &c);
+                    let want = state(&mut fresh(&d.db, &c.tk));
+                    assert!(
+                        got.0 == want.0,
+                        "{n} threads: values differ from a fresh build"
+                    );
+                    assert_eq!(got.1, want.1, "{n} threads: reports differ");
                 }
-                read(&mut an, &mut env, &d.db, &c)
             })
             .unwrap();
-            seen.push(r);
         }
-        assert!(seen[0].0 == seen[1].0 && seen[0].0 == seen[2].0);
-        assert_eq!(seen[0].1, seen[1].1);
-        assert_eq!(seen[0].1, seen[2].1);
+    }
+
+    /// The partial mode of `opt.rebuffer` (`bring_partial`, no `end_partial` in production)
+    /// does not cross a step: the request that serves the value ends it and the value is the
+    /// fresh one.
+    #[test]
+    fn a_timer_given_back_in_the_partial_mode_is_served_whole() {
+        let c = Cfg::new();
+        let mut d = design(800, 9, libs());
+        let (mut an, mut env) = (Analyses::new(), Env::default());
+        read(&mut an, &mut env, &d.db, &c);
+        let es = edits(9, 16);
+        for chunk in es.chunks(4) {
+            for &e in chunk {
+                apply(&mut d, e);
+            }
+            // A command that syncs the timer and brings only a stage of it up to date.
+            let mut l = an
+                .lease::<StepTimers>(&d.db, &mut env, (), c.step().key(11, false))
+                .unwrap();
+            let snap = d.db.snapshot();
+            let at = DesignPlacement::of(d.db.id(), &snap);
+            {
+                let (t, _) = l.get(&d.db, &at, &c.step(), &env.job).unwrap();
+                let n = u32::try_from(t.graph().vertices()).unwrap();
+                let low: Vec<VertexId> = (0..n)
+                    .map(VertexId)
+                    .filter(|v| t.graph().is_live(v.0) && t.graph().vlevel[v.0 as usize] <= 2)
+                    .collect();
+                let high: Vec<VertexId> = (0..n)
+                    .map(VertexId)
+                    .filter(|v| t.graph().is_live(v.0) && t.graph().vlevel[v.0 as usize] == 4)
+                    .collect();
+                t.bring_partial(&low, &high, 1, 2, &Job::new(None)).unwrap();
+                assert!(t.is_partial());
+            }
+            an.give_back(&d.db, l);
+            assert_eq!(an.end_of_step(&d.db, &|n| n == "step_timers").kept.len(), 1);
+            an.begin_step(&d.db);
+            let got = read(&mut an, &mut env, &d.db, &c);
+            let want = state(&mut fresh(&d.db, &c.tk));
+            assert!(got.0 == want.0, "the values differ from a fresh build");
+            assert_eq!(got.1, want.1);
+        }
+    }
+
+    /// Every charge of the timer goes to the meter: a budget that the work of a sync would
+    /// exceed many times is not touched, whether the sync is the manager's or the holder's.
+    #[test]
+    fn no_work_of_the_timer_reaches_the_budget_of_the_step() {
+        let c = Cfg::new();
+        let mut d = design(800, 4, libs());
+        let (mut an, mut env) = (Analyses::new(), Env::default());
+        read(&mut an, &mut env, &d.db, &c);
+        env.job = Job::new(Some(1));
+        for es in edits(4, 12).chunks(4) {
+            edit_and_end(&mut an, &mut d, es);
+            an.begin_step(&d.db);
+            // A holder that also reads through a job of its own, as the repair commands do.
+            let mut l = an
+                .lease::<StepTimers>(&d.db, &mut env, (), c.step().key(11, false))
+                .unwrap();
+            let snap = d.db.snapshot();
+            let at = DesignPlacement::of(d.db.id(), &snap);
+            let (t, _) = l.get(&d.db, &at, &c.step(), &env.job).unwrap();
+            t.forward_ready(&StepTimers::meter(&env.job)).unwrap();
+            an.give_back(&d.db, l);
+        }
+        assert_eq!(env.job.progress().done, 0);
+        assert!(env.job.analysis_work().iter().map(|w| w.1).sum::<u64>() > 1);
     }
 
     /// The comparison can fail: a timer that missed an edit differs from a fresh one, so the
@@ -3306,8 +3418,9 @@ mod step_timers {
             .unwrap();
         l.get(&d.db, &overlay, &c.step(), &env.job).unwrap();
         an.give_back(&d.db, l);
-        let end = an.end_of_step(&d.db, &mut env, &|n| n == "step_timers");
-        assert!(end.kept.is_empty() && end.notes.is_empty(), "{end:?}");
+        an.end_of_step(&d.db, &|n| n == "step_timers");
+        // It cannot be synced to the committed placement: the sync before the next step drops it.
+        an.prepare(&d.db, &mut env, &|n| n == "step_timers");
         assert!(an.is_empty());
     }
 }

@@ -52,7 +52,7 @@ impl<'a> Ready<'a> {
     /// # Errors
     /// The errors of `Timer::forward_ready` and `Timer::drc_ready`.
     pub(super) fn guard<'t>(tm: &'t mut Timer, job: &Job) -> Result<DrcGuard<'t>, Diagnostic> {
-        tm.forward_ready(job)?;
+        tm.forward_ready(&sc_timing::StepTimers::meter(job))?;
         tm.drc_ready(sc_timing::Scenario(0))
     }
 

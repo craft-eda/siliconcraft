@@ -478,6 +478,7 @@ impl sc_kernel::Rollback for NetlistTiming {}
 
 impl sc_kernel::Analysis for NetlistTiming {
     const NAME: &'static str = "netlist_timing";
+    const CROSSES_STEPS: bool = false;
     type Scope = ProviderScope;
     type Knobs = sc_api::knob::KnobValues;
 
@@ -504,8 +505,7 @@ impl sc_kernel::Analysis for NetlistTiming {
         self.epoch
     }
 
-    /// A value of this type lives for one command, so no step end keeps it and no figure is
-    /// taken.
+    /// Not counted: a value of this type never crosses a step, so no figure is reported.
     fn bytes(&self) -> u64 {
         0
     }

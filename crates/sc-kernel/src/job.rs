@@ -98,7 +98,13 @@ impl Job {
     /// [`Job::progress`] at a serial point if it needs a total.
     #[must_use]
     pub fn child(&self, budget: Option<u64>) -> Self {
-        Self(Inner::new(Arc::clone(&self.0.cancelled), budget, None))
+        // A child of a meter view charges the same analysis of the same job, with the budget it
+        // is given, which a view has none of: the work stays on the meter.
+        let sink = self.0.sink.as_ref().map(|k| Sink {
+            root: Arc::clone(&k.root),
+            name: k.name,
+        });
+        Self(Inner::new(Arc::clone(&self.0.cancelled), budget, sink))
     }
 
     /// A view of this job for the analysis `name`: it shares the cancellation, has no budget,
@@ -529,5 +535,16 @@ mod tests {
         .unwrap();
         assert_eq!(job.analysis_work(), vec![("timer", 192)]);
         assert_eq!(job.progress().done, 0);
+    }
+
+    #[test]
+    fn a_child_of_a_meter_view_charges_the_meter_and_not_a_budget() {
+        let job = Job::new(Some(5));
+        let child = job.meter("timer").child(Some(1));
+        child.charge(100).unwrap();
+        assert_eq!(job.analysis_work(), vec![("timer", 100)]);
+        assert_eq!(job.progress().done, 0);
+        child.cancel();
+        assert_eq!(child.charge(1).unwrap_err().code().as_str(), "KRN0003");
     }
 }

@@ -203,6 +203,9 @@ pub struct Session {
     stream_unseen: bool,
     /// Which analyses stay at the end of the step that runs.
     keep: Keep,
+    /// What the analyses of the coming step were charged before it started (the sync of a kept
+    /// value, before the change log restarts), for the meter of that step.
+    pre_work: Vec<(&'static str, u64)>,
 }
 
 /// Which analysis values stay after the step that runs: all of them (an interactive session or
@@ -641,6 +644,7 @@ impl Session {
             failed_checkpoint: None,
             stream_unseen: false,
             keep: Keep::All,
+            pre_work: Vec::new(),
         };
         Ok((session, loaded.notes))
     }
@@ -676,6 +680,7 @@ impl Session {
             failed_checkpoint: None,
             stream_unseen: false,
             keep: Keep::All,
+            pre_work: Vec::new(),
         })
     }
 
@@ -1003,11 +1008,37 @@ impl Session {
         events.extend(end);
     }
 
-    /// The end of the analyses of a step: the values the next step names (`self.keep`) are
-    /// brought to the epoch of the design, charged to the meter of the step, and stay; every
-    /// other value goes. The sync cannot change the step: a failure is a note (`KRN0012`). The
-    /// step then reports what the manager did, as the metrics `analysis.<name>.*` (work on the
-    /// meter, builds, syncs, reused requests and the bytes of a value that stays).
+    /// Before a step starts, and before the change log of the database restarts, syncs the kept
+    /// values that its command names, in the pool of the run. The work is kept for the meter of
+    /// the step ([`Session::pre_work`]); a command that names no analysis pays nothing.
+    fn prepare_analyses(&mut self, cx: &RunCx, command: &str) {
+        let wants = self
+            .reg
+            .command(command)
+            .map_or(&[][..], |c| c.meta().analyses);
+        if wants.is_empty() {
+            return;
+        }
+        let ctx = &mut self.ctx;
+        let work = cx.pool.install(|| {
+            let mut an = sc_kernel::take(&mut ctx.env);
+            let saved = std::mem::replace(&mut ctx.env.job, Job::new(None));
+            an.prepare(&ctx.db, &mut ctx.env, &|n| wants.contains(&n));
+            let work = ctx.env.job.analysis_work();
+            ctx.env.job = saved;
+            ctx.env.analyses = an;
+            work
+        });
+        self.pre_work.extend(work);
+    }
+
+    /// The end of the analyses of a step: a value that may cross a step and that the next step
+    /// names stays as it is (an interactive step or a script keeps every such value, since the
+    /// next command is not known); every other value goes. Nothing is synced here: the request
+    /// that serves a kept value syncs it, on the meter, so a step pays nothing for a value that
+    /// no later step reads. The step reports what the manager did, as the metrics
+    /// `analysis.<name>.*` (work on the meter, builds, syncs, reused requests and the bytes of a
+    /// value that stays).
     fn end_analyses(ctx: &mut Ctx, keep: Keep, failed: bool) {
         let mut an = sc_kernel::take(&mut ctx.env);
         if failed {
@@ -1015,10 +1046,7 @@ impl Session {
             ctx.env.analyses = sc_kernel::Analyses::new();
             return;
         }
-        let end = an.end_of_step(&ctx.db, &mut ctx.env, &|n| keep.names(n));
-        for note in end.notes {
-            ctx.env.emit(note);
-        }
+        let end = an.end_of_step(&ctx.db, &|n| keep.names(n));
         let work = ctx.env.job.analysis_work();
         let stats = an.report();
         let mut names: Vec<&'static str> = stats.iter().map(|r| r.0).collect();
@@ -1290,6 +1318,7 @@ impl Session {
                 return out_of(step, diags, Vec::new(), BTreeMap::new(), true, None);
             }
         };
+        self.prepare_analyses(cx, &step.command);
         self.ctx.db.start_step();
         self.source_changed();
         // The analyses the next enabled step of the flow names stay.
@@ -1388,6 +1417,9 @@ impl Session {
             ..Env::default()
         };
         self.ctx.env.analyses.begin_step(&self.ctx.db);
+        for (name, units) in std::mem::take(&mut self.pre_work) {
+            let _ = self.ctx.env.job.charge_analysis(name, units);
+        }
         let mut pipeline_error = None;
         if let Some(text) = &step.pipeline {
             match crate::pipeline::check(&self.reg, path, &step.command, text) {

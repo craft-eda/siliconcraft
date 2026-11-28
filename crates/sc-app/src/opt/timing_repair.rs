@@ -466,7 +466,7 @@ params = {}
 "#,
         )] })
         .with_see_also(&["opt.repair_design", "place.legalize", "timing.report"])
-        .with_analyses(&["step_timers", "hier_state"])
+        .with_analyses(&["step_timers"])
         .with_diagnostics(&[
             "OPT0090", "OPT0091",
             "APP1426",

@@ -28,6 +28,7 @@ impl Rollback for Cache {}
 
 impl Analysis for Cache {
     const NAME: &'static str = "cache";
+    const CROSSES_STEPS: bool = true;
     type Scope = ();
     type Knobs = ();
 
@@ -207,13 +208,14 @@ fn a_value_that_no_next_step_names_is_dropped_and_built_again() {
 }
 
 #[test]
-fn a_value_is_synced_at_the_end_of_the_step_that_edits_and_charged_to_the_meter() {
+fn a_value_is_synced_before_the_step_that_reads_it_and_charged_to_its_meter() {
     let (r, s) = run(&[("a", "t.use", ""), ("b", "t.bump", ""), ("c", "t.use", "")]);
     assert!(r.ok, "{r:?}");
-    // `b` edits the design: its end brings the value on, three units on the meter of `b`.
-    assert_eq!(counts(&s, "b"), [3.0, 0.0, 1.0, 0.0, 16.0]);
-    // `c` finds it at the epoch.
-    assert_eq!(counts(&s, "c")[..4], [0.0, 0.0, 0.0, 1.0]);
+    // `b` edits the design and pays nothing for the value: it stays as it is.
+    assert_eq!(counts(&s, "b"), [0.0, 0.0, 0.0, 0.0, 16.0]);
+    // `c` reads it: before the step starts the value is synced, three units on the meter of `c`,
+    // and the request finds it at the epoch.
+    assert_eq!(counts(&s, "c")[..4], [3.0, 0.0, 1.0, 1.0]);
 }
 
 #[test]
@@ -295,7 +297,7 @@ fn the_analyses_the_commands_name_exist() {
         .unwrap()
         .finish()
         .unwrap();
-    let known = ["step_timers", "hier_state"];
+    let known = ["step_timers"];
     let mut named = std::collections::BTreeSet::new();
     for c in reg.commands() {
         for n in c.meta().analyses {
@@ -309,5 +311,4 @@ fn the_analyses_the_commands_name_exist() {
     }
     assert_eq!(named.len(), known.len());
     assert_eq!(<sc_timing::StepTimers as Analysis>::NAME, known[0]);
-    assert_eq!(<sc_opt::HierState as Analysis>::NAME, known[1]);
 }

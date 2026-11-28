@@ -436,6 +436,7 @@ impl Session {
             design: expected.design,
             marker: self.marker(),
         };
+        self.prepare_analyses(&cx, &flow.steps[0].command);
         let checkpoint = self.ctx.db.begin_command_checkpoint();
         let step = &flow.steps[0];
         let scratch = match self.step_scratch(step.path.as_str()) {

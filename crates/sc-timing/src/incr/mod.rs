@@ -628,6 +628,13 @@ impl Timer {
         self.forward_ready(job)
     }
 
+    /// Whether the timer is in the partial mode of [`Timer::bring_partial`]: part of the forward
+    /// frontier is pending on purpose, until [`Timer::end_partial`].
+    #[must_use]
+    pub fn is_partial(&self) -> bool {
+        self.partial
+    }
+
     /// Whether some arrival or slew is not up to date in some scenario: the timer is stale or
     /// failed, or the forward frontier, the borrow of latches or the check of the tag IDs is
     /// pending.

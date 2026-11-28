@@ -204,6 +204,17 @@ impl Default for Estimator {
 }
 
 impl Estimator {
+    /// The bytes the entries of the cache hold, each counted at the size of its row (the
+    /// models behind a shared pointer are counted once per entry that holds one).
+    #[must_use]
+    pub fn bytes(&self) -> u64 {
+        use std::mem::size_of;
+        let rows = self.entries.len() * size_of::<Option<Entry>>()
+            + self.log.len() * size_of::<NetId>()
+            + self.fallbacks.len() * size_of::<(u32, Vec<Fallback>)>();
+        rows as u64
+    }
+
     /// An empty estimator with no cursor, at version 0.
     #[must_use]
     pub fn new() -> Estimator {

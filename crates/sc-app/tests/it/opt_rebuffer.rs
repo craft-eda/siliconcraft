@@ -950,3 +950,60 @@ fn without_the_isolation_a_large_net_keeps_its_tree() {
         "before {before} after {after}"
     );
 }
+
+/// What a run leaves of the design, as text.
+fn design_text(c: &Ctx) -> Vec<String> {
+    let d = c.db.snapshot().design;
+    let mut text = Vec::new();
+    for i in 0..d.insts.len() {
+        let i = InstId::new(i);
+        if d.insts.is_alive(i) {
+            let nets: Vec<String> = d
+                .pins_of(i)
+                .into_iter()
+                .map(|p| format!("{:?}", d.pins.net.get(p.raw())))
+                .collect();
+            text.push(format!(
+                "{} {} {nets:?} {:?}",
+                d.name(*d.insts.name.get(i.raw())),
+                cell_of(&d, i),
+                d.insts.status.get(i.raw()),
+            ));
+        }
+    }
+    text
+}
+
+/// `opt.rebuffer` leaves its timer in the partial mode (`bring_partial`, no end in production):
+/// the command after it, on the kept timer, gives what it gives on a timer built for it.
+#[test]
+fn a_repair_after_a_rebuffer_on_the_kept_timer_equals_one_on_a_new_timer() {
+    let mut runs = Vec::new();
+    for keep in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let (reg, mut c) = chains_placed(dir.path(), 4);
+        rebuffer(&reg, &mut c, 1);
+        if keep {
+            let mut held = c.env.analyses.held();
+            held.sort_unstable();
+            assert_eq!(held, ["hier_state", "step_timers"]);
+        } else {
+            c.env.analyses = sc_kernel::Analyses::new();
+        }
+        let out = call(&reg, &mut c, "opt.repair_design", json!({})).unwrap();
+        let stats = c
+            .env
+            .analyses
+            .stats()
+            .into_iter()
+            .find(|(n, _)| *n == "step_timers")
+            .map(|(_, s)| s)
+            .unwrap_or_default();
+        runs.push((out.to_string(), design_text(&c), stats.builds));
+    }
+    assert_eq!(runs[0].0, runs[1].0);
+    assert_eq!(runs[0].1, runs[1].1);
+    // The kept timer served the second command; the other run built a new one (the analyses
+    // were reset, so its count starts again at 1 for it).
+    assert_eq!(runs[0].2, 1, "the second command built a timer");
+}

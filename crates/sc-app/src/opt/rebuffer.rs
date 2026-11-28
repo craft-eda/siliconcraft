@@ -761,7 +761,7 @@ params = {}
 "#,
         )] })
         .with_see_also(&["opt.remove_buffers", "opt.buffer_trees", "opt.repair_design"])
-        .with_analyses(&["step_timers", "hier_state"])
+        .with_analyses(&["step_timers"])
         .with_diagnostics(&[
             "OPT0001", "OPT0002", "OPT0003", "OPT0004", "OPT0010", "OPT0011", "OPT0012", "OPT0013",
             "OPT0021", "OPT0022", "OPT0023", "OPT0028", "OPT0029", "OPT0030", "OPT0116", "OPT0094",
@@ -1099,7 +1099,13 @@ fn body(
             .iter()
             .filter_map(|&p| tm.pin_vertex(p))
             .collect();
-        tm.bring_partial(&starts, &stops, PARTIAL_BEYOND, lo, &ctx.env.job)?;
+        tm.bring_partial(
+            &starts,
+            &stops,
+            PARTIAL_BEYOND,
+            lo,
+            &sc_timing::StepTimers::meter(&ctx.env.job),
+        )?;
         // 1. The trees of the roots, in parallel.
         let hier = hs.get(snap.epoch, &snap.design, libs)?;
         let prepared: Vec<Result<Prepared, Why>> = {
