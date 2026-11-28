@@ -495,7 +495,7 @@ fn step_hashes(
         let alias = ckpt.join(format!("{step}.alias"));
         let bytes = std::fs::read(&alias)
             .with_context(|| format!("step `{step}` has no checkpoint: {}", alias.display()))?;
-        sha256_hex(&folders.bytes(&bytes))
+        alias_digest(&bytes, folders).with_context(|| alias.display().to_string())?
     };
     // The compared text stays beside the digests, so a difference can be shown.
     let path = dir.join("events.jsonl");
@@ -513,6 +513,18 @@ fn step_hashes(
         metrics: sha256_hex(metrics.as_bytes()),
         metrics_threads: sha256_hex(metrics_lines(&rows, false).as_bytes()),
     })
+}
+
+/// The digest of a `<step>.alias` file: the step that holds the design. The two hashes of the
+/// file are not digested: they chain the knob values, which include the paths of the run
+/// folder and of the workspace, and a hash cannot be normalised. The design itself is digested
+/// at the step that holds it.
+fn alias_digest(bytes: &[u8], folders: &Folders) -> Result<String> {
+    let text = String::from_utf8_lossy(bytes);
+    let Some(source) = text.lines().find_map(|l| l.strip_prefix("source ")) else {
+        bail!("the alias names no source step");
+    };
+    Ok(sha256_hex(folders.text(source).as_bytes()))
 }
 
 /// Every file under `dir`, by path relative to it, as a digest.
@@ -1270,6 +1282,20 @@ mod tests {
         // An events file that does not parse.
         std::fs::write(dir.join("events.jsonl"), "{oops\n").unwrap();
         assert!(step_hashes(t.path(), "a", t.path(), &detail, &Folders::default()).is_err());
+    }
+
+    #[test]
+    fn an_alias_digests_its_source_step_and_not_the_chain_hashes() {
+        let f = Folders::default();
+        let alias = |h: &str, source: &str| {
+            format!("hash {h}\nsource {source}\nsource_hash {h}\n").into_bytes()
+        };
+        let a = alias_digest(&alias("aa", "opt"), &f).unwrap();
+        // Another chain hash (another folder length) gives the same digest.
+        assert_eq!(a, alias_digest(&alias("bbbb", "opt"), &f).unwrap());
+        // Another source step is a difference.
+        assert_ne!(a, alias_digest(&alias("aa", "map"), &f).unwrap());
+        assert!(alias_digest(b"hash aa\n", &f).is_err());
     }
 
     #[test]
