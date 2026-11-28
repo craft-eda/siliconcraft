@@ -9,6 +9,7 @@
 mod facts;
 mod meta;
 mod pipeline;
+pub mod rewrite;
 mod run;
 
 pub use facts::{Derived, walk};
