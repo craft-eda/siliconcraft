@@ -480,7 +480,7 @@ fn the_arms_of_a_onehot_mux_take_the_value_their_condition_allows() {
     assert_eq!(count(&after, OpKind::Mux), 0);
     assert_eq!(
         count(&after, OpKind::Icmp),
-        count(&b.ir, OpKind::Icmp) - 1 + 0
+        count(&b.ir, OpKind::Icmp) - 1
     );
     exhaustive(&b.ir, &after);
 }
@@ -628,13 +628,13 @@ fn a_full_decoder_and_a_sparse_group_share_their_predecoders() {
 #[test]
 fn a_single_eq_values_apart_and_a_cheaper_plain_form_are_left_plain() {
     let one = module(4, &|b, w| eqs(b, w, &[3]));
-    assert!(groups(&one.ir).is_empty());
+    assert_eq!(groups(&one.ir).len(), 0);
     let apart = module(4, &|b, _| {
         let (x, y) = (b.input("x", 4), b.input("y", 4));
         let (c1, c2) = (b.k(4, 1), b.k(4, 2));
         vec![b.cmp(Pred::Eq, x, c1), b.cmp(Pred::Eq, y, c2)]
     });
-    assert!(groups(&apart.ir).is_empty());
+    assert_eq!(groups(&apart.ir).len(), 0);
     // Two constants of two bits: the plain form has 2 gates, any split has as many.
     let small = module(2, &|b, w| eqs(b, w, &[1, 2]));
     let g = groups(&small.ir);
