@@ -42,6 +42,7 @@ mod passes;
 pub use passes::runner_codes;
 pub mod canonicalise;
 pub mod prefix;
+pub mod prefix_scan;
 pub mod progress;
 pub mod regcorr;
 pub mod rewrite;

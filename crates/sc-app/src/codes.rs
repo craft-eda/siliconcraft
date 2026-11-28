@@ -385,6 +385,8 @@ pub const SDF_WRITE_MODES: Code = Code::error("APP1445");
 pub const BLOCK_UNKNOWN: Code = Code::error("APP1446");
 /// `synth.datapath` could not map or time a candidate adder alone.
 pub const ADDER_TRUTH_FAILED: Code = Code::error("APP1450");
+/// `synth.lower` could not map the logic that the scan structures cover.
+pub const SCAN_AREA_FAILED: Code = Code::note("APP1451");
 
 // `APP1301` (a flow script has an extension whose front end the build does not have) is retired
 // and never reused: every build has the Tcl front end.
@@ -1324,6 +1326,11 @@ pub const CODES: &[CodeInfo] = &[
         code: ADDER_TRUTH_FAILED,
         summary: "a candidate adder could not be mapped and timed alone",
         explanation: "`synth.datapath` ranks each candidate adder by mapping it alone with the area map of the flow and timing it with the netlist timer. The map, the constraints or the timer failed for one candidate; the message names the candidate, the part that failed and its reason. The step stops with this diagnostic and the design is as it was. Report it with the design and the step knobs. Severity: error.",
+    },
+    CodeInfo {
+        code: SCAN_AREA_FAILED,
+        summary: "the area of the scan structures could not be measured",
+        explanation: "With `synth.word.scan_area` on, `synth.lower` maps the logic that the chains and prefix patterns of the Word IR cover, alone and with the area map of the flow, to report its area. The scratch circuit or the map failed; the message gives the reason. The areas are left out of the output and the lowering is not affected. Severity: note.",
     },
     CodeInfo {
         code: BLOCK_UNKNOWN,

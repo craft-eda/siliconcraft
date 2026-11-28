@@ -17411,3 +17411,275 @@ unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5.0 }
+
+[[metric]]
+key = "lower.scans.groups"
+stage = "synth"
+label = "lower: scans, chain groups"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.scans.lanes"
+stage = "synth"
+label = "lower: scans, chains, every lane"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.scans.steps"
+stage = "synth"
+label = "lower: scans, chain steps"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.scans.general"
+stage = "synth"
+label = "lower: scans, groups of g|(p&c)"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.scans.and_scan"
+stage = "synth"
+label = "lower: scans, groups of and-scans"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.scans.or_scan"
+stage = "synth"
+label = "lower: scans, groups of or-scans"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.scans.steps_2_3"
+stage = "synth"
+label = "lower: scans, groups of 2 to 3 steps"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.scans.steps_4_7"
+stage = "synth"
+label = "lower: scans, groups of 4 to 7 steps"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.scans.steps_8_15"
+stage = "synth"
+label = "lower: scans, groups of 8 to 15 steps"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.scans.steps_16_31"
+stage = "synth"
+label = "lower: scans, groups of 16 to 31 steps"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.scans.steps_32_63"
+stage = "synth"
+label = "lower: scans, groups of 32 to 63 steps"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.scans.steps_64_up"
+stage = "synth"
+label = "lower: scans, groups of 64 steps or more"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.scans.widest"
+stage = "synth"
+label = "lower: scans, most steps of a chain"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.scans.circular"
+stage = "synth"
+label = "lower: scans, circular groups"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.scans.unclean"
+stage = "synth"
+label = "lower: scans, groups with an inner node read elsewhere"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.scans.neg"
+stage = "synth"
+label = "lower: scans, negations"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.scans.increment"
+stage = "synth"
+label = "lower: scans, increments"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.scans.decrement"
+stage = "synth"
+label = "lower: scans, decrements"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.scans.cond_negate"
+stage = "synth"
+label = "lower: scans, conditional negates"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.scans.abs"
+stage = "synth"
+label = "lower: scans, absolute values"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.scans.isolate_lowest"
+stage = "synth"
+label = "lower: scans, x & -x"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.scans.clear_lowest"
+stage = "synth"
+label = "lower: scans, x & (x - 1)"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.scans.set_lowest_clear"
+stage = "synth"
+label = "lower: scans, x | (x + 1)"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.scans.mask_up_to"
+stage = "synth"
+label = "lower: scans, x ^ (x - 1)"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.scans.mask_below"
+stage = "synth"
+label = "lower: scans, !x & (x - 1)"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.scans.pattern_bits"
+stage = "synth"
+label = "lower: scans, pattern bits"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.scans.marked_patterns"
+stage = "synth"
+label = "lower: scans, marked patterns"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.scans.chain_ands"
+stage = "synth"
+label = "lower: scans, chain logic, and-nodes"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.scans.chain_area_um2"
+stage = "synth"
+label = "lower: scans, chain logic, area mapped alone"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "lower.scans.pattern_area_um2"
+stage = "synth"
+label = "lower: scans, patterns, area mapped alone"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "lower.scans.chain_area_general_um2"
+stage = "synth"
+label = "lower: scans, chain logic of general groups, area mapped alone"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "lower.scans.chain_area_and_um2"
+stage = "synth"
+label = "lower: scans, chain logic of and-scans, area mapped alone"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "lower.scans.chain_area_or_um2"
+stage = "synth"
+label = "lower: scans, chain logic of or-scans, area mapped alone"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "lower.scans.chain_area_long_um2"
+stage = "synth"
+label = "lower: scans, chains of 8 steps or more, area mapped alone"
+unit = "um2"
+digits = 1
+better = "none"

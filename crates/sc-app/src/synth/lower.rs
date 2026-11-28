@@ -22,8 +22,8 @@ use sc_synth::shared::{
 };
 use sc_synth::{
     ClockGateKnobs, DatapathKnobs, DontUse, HierKnobs, LowerOpts, MatchLib, SynthKnobs, TOPS, Tops,
-    blocks_in, check_propagation, enables_kept_for_gating, lower_live, propagate_port_constants,
-    tops_in, word_ids_of,
+    WordPassKnobs, blocks_in, check_propagation, enables_kept_for_gating, lower_live,
+    propagate_port_constants, tops_in, word_ids_of,
 };
 use sc_word::{VerifyOptions, WORD, WordIr, verify};
 use schemars::JsonSchema;
@@ -31,6 +31,7 @@ use serde::{Deserialize, Serialize};
 
 use super::lower_inline::{InlineIn, Inlining, inline_in};
 use super::rtl::contract;
+use super::scan_probe::{AreaCtx, ScanReport, probe};
 use crate::builtin::fail;
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
@@ -80,6 +81,9 @@ pub struct Lowering {
     /// The inlining that follows the lowering (and the merge): the instances copied into their
     /// parents as `hier.mode` says.
     pub inline: Inlining,
+    /// The (G, P) chains and prefix-AND/OR patterns of the Word IR, with `synth.word.count_scans`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scans: Option<ScanReport>,
 }
 
 struct LowerCmd;
@@ -116,6 +120,7 @@ fn counts(bit: &BitIr) -> Lowering {
         contents: None,
         occurrences: None,
         inline: Inlining::default(),
+        scans: None,
     };
     let n = |x: usize| u32::try_from(x).unwrap_or(u32::MAX);
     for m in bit.modules() {
@@ -390,7 +395,7 @@ command = "synth.lower"
         .with_undoable(true)
         .with_cancellable(true)
         .with_phases(&["verify_input", "lower", "verify_result", "commit"])
-        .with_optional_phases(&["self_check", "merge", "propagation_check", "inline_plan", "inline_build", "inline_verify"])
+        .with_optional_phases(&["self_check", "merge", "propagation_check", "inline_plan", "inline_build", "inline_verify", "scans"])
         .with_progress(&[("lower", "modules"), ("self_check", "modules")])
         .with_summary(&["synth.lower.flops", "synth.lower.and_nodes"])
         .with_facts(
@@ -452,7 +457,7 @@ command = "synth.lower"
                 arith_regions: (marks || arrays).then_some(arith_base),
                 adders: marks,
                 arrays,
-                ..LowerOpts::for_flow(datapath, gating, &lib)
+                ..LowerOpts::for_flow(datapath.clone(), gating, &lib)
             },
             &|d, n| ctx.env.live.progress(d, n),
             &ctx.env.live,
@@ -534,6 +539,20 @@ command = "synth.lower"
         };
         let mut out = counts(&lowered.bit);
         trees(&mut out, &lowered);
+        let words = WordPassKnobs::from_values(&ctx.env.knobs)?;
+        if words.count_scans {
+            let _scans = ctx.env.live.phase("scans");
+            let area = words.scan_area.then_some(AreaCtx {
+                libs,
+                lib: &lib,
+                datapath: &datapath,
+            });
+            let (report, notes) = probe(word, area.as_ref())?;
+            for n in notes {
+                ctx.env.emit(n);
+            }
+            out.scans = Some(report);
+        }
         if let Some((contents, occurrences)) = shared {
             out.contents = Some(contents);
             out.occurrences = Some(occurrences);

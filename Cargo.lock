@@ -5704,6 +5704,7 @@ dependencies = [
  "sc-io",
  "sc-kernel",
  "sc-libbuild",
+ "sc-logic",
  "sc-pass",
  "sc-sat",
  "sc-sim",

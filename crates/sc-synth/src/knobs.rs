@@ -299,6 +299,14 @@ sc_api::knobs! {
         /// one operator on selected operands, where the estimated area falls. Off, the pass is
         /// not in the default pipeline, and a pipeline that names it is `APP0120`.
         share_exclusive: bool = false, any, proposed, experimental, semantic;
+        /// Count the (G, P) chains (priority encoders, leading-one detectors, arbiters) and the
+        /// prefix-AND/OR patterns (negation, increment, decrement, conditional negate, lowest-set-bit
+        /// formulas) of the Word IR in `synth.lower` and report them. Read-only: nothing is
+        /// changed. Off by default: a normal run pays nothing; the benchmark turns it on.
+        count_scans: bool = false, any, proposed, experimental, semantic;
+        /// With `synth.word.count_scans`, also map the logic that those structures cover, alone,
+        /// and report its area. Off by default (it maps scratch circuits).
+        scan_area: bool = false, any, proposed, experimental, semantic;
     }
 }
 

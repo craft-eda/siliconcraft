@@ -473,3 +473,68 @@ fn a_block_over_two_parameter_sets_is_applied_by_one_lower() {
     let tops = snap.design.ext::<sc_synth::Tops>(&sc_synth::TOPS).unwrap();
     assert_eq!(tops.applied(), [ids[0], ids[1]]);
 }
+
+/// A four-step priority chain `c[k] = g[k] | (p[k] & c[k-1])` and `-x` over four bits.
+fn chain_design() -> WordIr {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let g = input(&mut ir, m, "g", 4);
+    let p = input(&mut ir, m, "p", 4);
+    let cin = input(&mut ir, m, "cin", 1);
+    let bit = |ir: &mut WordIr, v: ValueId, low: u32| {
+        let op = ir
+            .add_op(
+                m,
+                OpSpec::Slice {
+                    a: v,
+                    low,
+                    width: 1,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        ValueId::new(ir.op_results(op).start)
+    };
+    let mut prev = cin;
+    let mut cs = Vec::new();
+    for k in 0..4 {
+        let (gk, pk) = (bit(&mut ir, g, k), bit(&mut ir, p, k));
+        let a = nary(&mut ir, m, OpKind::And, &[pk, prev]);
+        prev = nary(&mut ir, m, OpKind::Or, &[gk, a]);
+        cs.push(prev);
+    }
+    cs.reverse();
+    let all = nary(&mut ir, m, OpKind::Concat, &cs);
+    output(&mut ir, m, "c", all);
+    let neg = nary(&mut ir, m, OpKind::Neg, &[g]);
+    output(&mut ir, m, "n", neg);
+    ir
+}
+
+#[test]
+fn the_step_counts_the_chains_and_patterns_and_maps_their_area() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(chain_design()));
+    for knob in ["synth.word.count_scans", "synth.word.scan_area"] {
+        c.env.knobs.insert(knob.to_owned(), KnobValue::Bool(true));
+    }
+    let out = call(&reg, &mut c, json!({})).unwrap();
+    let s = &out["scans"];
+    assert_eq!(s["groups"], 1, "{s}");
+    assert_eq!(s["general"], 1, "{s}");
+    assert_eq!(s["steps"], 4, "{s}");
+    assert_eq!(s["steps_4_7"], 1, "{s}");
+    assert_eq!(s["neg"], 1, "{s}");
+    assert_eq!(s["pattern_bits"], 4, "{s}");
+    assert!(s["chain_area_um2"].as_f64().unwrap() > 0.0, "{s}");
+    assert!(s["pattern_area_um2"].as_f64().unwrap() > 0.0, "{s}");
+}
+
+#[test]
+fn the_count_is_off_by_default() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(chain_design()));
+    let out = call(&reg, &mut c, json!({})).unwrap();
+    assert!(out.get("scans").is_none(), "{out}");
+}

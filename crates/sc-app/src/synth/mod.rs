@@ -11,6 +11,7 @@ mod lower;
 mod lower_inline;
 mod map;
 mod marks;
+mod scan_probe;
 pub(crate) use map::check_opts;
 pub mod provider;
 mod remove_unread;
