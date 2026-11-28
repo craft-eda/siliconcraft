@@ -578,9 +578,18 @@ fn registers_that_read_one_constant_table_fold_it_once() {
     // folded once, and each reader folds its own byte.
     let n = 128u32;
     let ex = table_readers(n);
-    super::super::FOLD_BITS.with(|c| c.set(0));
-    let l = lowered(&ex);
-    let work = super::super::FOLD_BITS.with(std::cell::Cell::get);
+    let probes = sc_word::Probes::counting();
+    let l = crate::lower::lower_counted(
+        &ex,
+        &crate::lower::eval::OPTS,
+        None,
+        &[],
+        &|| Ok(()),
+        probes.clone(),
+    )
+    .unwrap();
+    let work = probes.fold_bits.get();
+    assert!(work > 0, "the probe counted nothing");
     assert_clean(&l);
     let table = u64::from(8 * n);
     assert!(

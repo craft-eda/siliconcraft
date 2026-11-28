@@ -363,6 +363,7 @@ impl BuildCtx {
     }
 
     fn build_one(&self, snapshot: Arc<Snapshot>) {
+        #[cfg(feature = "testing")]
         assert!(
             !self.hooks.panic_build.swap(false, Ordering::SeqCst),
             "injected builder panic"
@@ -548,6 +549,7 @@ impl Worker {
                 ))
             } else {
                 let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    #[cfg(feature = "testing")]
                     assert!(
                         !self.hooks.panic_job.swap(false, Ordering::SeqCst),
                         "injected session panic"

@@ -141,6 +141,16 @@ impl DbuPerMicron {
     /// in `i32`.
     #[allow(clippy::cast_possible_truncation)] // range is checked just before the cast
     pub fn to_dbu_ceil(self, microns: f64) -> Result<Dbu, UnitError> {
+        self.to_dbu_ceil_counted(microns, &Probe::off())
+    }
+
+    /// [`DbuPerMicron::to_dbu_ceil`], counting its step into `probe`.
+    ///
+    /// # Errors
+    /// As [`DbuPerMicron::to_dbu_ceil`].
+    #[allow(clippy::cast_possible_truncation)] // range is checked just before the cast
+    pub fn to_dbu_ceil_counted(self, microns: f64, probe: &Probe) -> Result<Dbu, UnitError> {
+        probe.add(1);
         let scale = f64::from(self.0);
         let product = microns * scale;
         let near = product.round_ties_even();

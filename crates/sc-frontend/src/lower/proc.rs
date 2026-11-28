@@ -1139,13 +1139,6 @@ fn level(cx: &Cx<'_>, e: u32, var: u32) -> R<Option<bool>> {
     }
 }
 
-// The bits folded by `fold_bits`, counted per thread: tests check that the work does not
-// repeat for every reader of one constant table.
-#[cfg(test)]
-thread_local! {
-    pub(crate) static FOLD_BITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
 /// A value that `fold_bits` has already folded, in this call or an earlier one.
 fn folded<'a>(
     vals: &'a BTreeMap<ValueId, Bits>,
@@ -1227,8 +1220,7 @@ fn fold_bits(
             Step::Alias(x, y) => {
                 open.remove(&x);
                 let b = folded(&vals, cache, y)?.clone();
-                #[cfg(test)]
-                FOLD_BITS.with(|c| c.set(c.get() + u64::from(b.width())));
+                ir.probes().fold_bits.add(u64::from(b.width()));
                 cache.insert(x, b);
             }
             Step::Exit(x) => {
@@ -1282,8 +1274,7 @@ fn fold_bits(
                         (lo..(lo + w).min(b.width())).map(|i| b.bit(i)).collect()
                     }
                 };
-                #[cfg(test)]
-                FOLD_BITS.with(|c| c.set(c.get() + out.len() as u64));
+                ir.probes().fold_bits.add(out.len() as u64);
                 vals.insert(x, bits_from(&out)?);
             }
         }

@@ -144,6 +144,8 @@ pub struct Probes {
     pub fold_pops: Probe,
     /// The steps of the signal walk of the bit split (counted by the lowering of the frontend).
     pub root_steps: Probe,
+    /// The bits folded by `fold_bits` (counted by the lowering of the frontend).
+    pub fold_bits: Probe,
 }
 
 impl Probes {
@@ -155,6 +157,7 @@ impl Probes {
             sparse: Probe::counting(),
             fold_pops: Probe::counting(),
             root_steps: Probe::counting(),
+            fold_bits: Probe::counting(),
         }
     }
 }
