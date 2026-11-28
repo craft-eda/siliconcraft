@@ -65,7 +65,7 @@ pub(crate) fn table(
     let mut s = String::from(HEADER);
     for (lname, ind) in loops {
         // The x evidence by item id: one map per loop, so a row costs one lookup.
-        let x_of: std::collections::HashMap<u32, &sc_equiv_search::induct::RootX> =
+        let x_of: std::collections::BTreeMap<u32, &sc_equiv_search::induct::RootX> =
             ind.root_x.iter().map(|x| (x.id, x)).collect();
         for r in &ind.roots {
             let d = &r.dropped;

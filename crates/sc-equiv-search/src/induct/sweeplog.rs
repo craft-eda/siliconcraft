@@ -15,7 +15,7 @@
 //! the graph for all its pairs, so the memory is the threads times that table plus one solver.
 //! The rows are in the order of the pairs and the limits, at any thread count.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 
 use sc_core::hier_name::{Form, HierPath};
@@ -151,7 +151,7 @@ impl ScopeTable {
             seg: vec![Box::from("")],
             latch: Vec::with_capacity(names.len()),
         };
-        let mut child: HashMap<(u32, String), u32> = HashMap::new();
+        let mut child: BTreeMap<(u32, String), u32> = BTreeMap::new();
         for name in names {
             let at = if name.is_empty() {
                 NO_SCOPE
