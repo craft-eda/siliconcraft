@@ -23,6 +23,7 @@ pub mod balance;
 pub mod cut;
 pub mod fixtures;
 pub mod inc;
+pub mod isop;
 pub mod lit;
 pub mod net;
 pub mod npn;

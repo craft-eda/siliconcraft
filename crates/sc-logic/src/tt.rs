@@ -118,6 +118,19 @@ impl Tt {
         self.words[w] = (self.words[w] & !(1 << b)) | (u64::from(v) << b);
     }
 
+    /// Whether the table is the constant 0.
+    #[must_use]
+    pub fn is_zero(&self) -> bool {
+        self.words.iter().all(|&w| w == 0)
+    }
+
+    /// Whether the table is the constant 1.
+    #[must_use]
+    pub fn is_one(&self) -> bool {
+        let m = self.mask();
+        self.words.iter().all(|&w| w == m)
+    }
+
     /// The number of rows at 1.
     #[must_use]
     pub fn count_ones(&self) -> u32 {
