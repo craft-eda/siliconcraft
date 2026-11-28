@@ -32,6 +32,11 @@ struct Linear {
     /// The delay of the stage behind through its path pin is `8 + next_k * the slew at the pin`
     /// (a model that reads the slew of the path pin, as the timer does).
     next_k: f64,
+    /// Each sink of an inverter has a wire delay of this many ps per fF of its capacitance and
+    /// ps/fF of the resistance of the driver.
+    wire_k: f64,
+    /// The cells that have it.
+    wire_on: Vec<LibCellId>,
 }
 
 impl Linear {
@@ -44,6 +49,8 @@ impl Linear {
             slew_k: 0.0,
             sink_k: 0.0,
             next_k: 0.0,
+            wire_k: 0.0,
+            wire_on: vec![cell(libs, "INV1"), cell(libs, "INV2")],
             params: vec![
                 p("INV1", 10.0, 2.0),
                 p("INV2", 12.0, 1.0),
@@ -78,6 +85,13 @@ impl StageModel for Linear {
         for e in 0..2 {
             for (w, k) in d.sink[e].iter_mut().zip(sinks) {
                 w.slew_ps += self.sink_k * k.cap_ff;
+            }
+        }
+        if self.wire_on.contains(&c) {
+            for e in 0..2 {
+                for (w, k) in d.sink[e].iter_mut().zip(sinks) {
+                    w.delay_ps += self.wire_k * res * k.cap_ff;
+                }
             }
         }
         d.delay_ps[1] *= self.fall_x;
@@ -348,7 +362,12 @@ fn the_gain_is_read_on_the_edge_of_the_path() {
     let mut f = fix(Limits::NONE, &[]);
     f.model.fall_x = 3.0;
     let gain = |edge: Option<usize>, fan_edge: Option<usize>| {
-        let mut s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0); 3]);
+        // The other sinks have room: the gain is that of the path.
+        let mut s = stage(
+            &f.libs,
+            "INV1",
+            vec![sink(4.0, -10.0), sink(4.0, 100.0), sink(4.0, 100.0)],
+        );
         s.edge = edge;
         let mut fi = fanin(&f.libs, 1.0);
         fi.edge = fan_edge;
@@ -897,7 +916,11 @@ fn the_gain_counts_the_slew_the_stage_behind_the_path_sink_gets() {
     f.model.slew_by_res = true;
     f.model.next_k = 0.5;
     let gain = |next: bool| {
-        let mut s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0); 3]);
+        let mut s = stage(
+            &f.libs,
+            "INV1",
+            vec![sink(4.0, -10.0), sink(4.0, 100.0), sink(4.0, 100.0)],
+        );
         if next {
             s.next = Some(next_stage(&f.libs));
         }
@@ -1011,12 +1034,14 @@ fn a_resize_that_helps_its_path_but_breaks_a_side_sink_is_rejected() {
     assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap(), []);
 }
 
-/// `INV2` drives a 1 fF path sink and a 2 fF other sink (load 3 fF); the path pin of `INV1` is 2
-/// fF smaller for the buffer in front. As `INV1` the stage takes 16 ps instead of 15 at every
-/// sink, and the buffer in front gains 6 ps: the path gains 5 ps.
+/// `INV2` drives a 1 fF path sink and a 4 fF other sink (load 5 fF), each with a wire delay of 2
+/// ps per fF and ps/fF of the driver. As `INV1` the cell takes 3 ps more and the wire to the path
+/// sink 2 ps more; the buffer in front gains 6 ps, which every sink of the cell shares. The path
+/// gains 1 ps; the other sink, whose wire grows by 8 ps, ends 5 ps later.
 fn down_slack(other: f64) -> (Fix, Stage) {
-    let f = fix(Limits::NONE, &[]);
-    let mut s = stage(&f.libs, "INV2", vec![sink(1.0, -10.0), sink(2.0, other)]);
+    let mut f = fix(Limits::NONE, &[]);
+    f.model.wire_k = 2.0;
+    let mut s = stage(&f.libs, "INV2", vec![sink(1.0, -10.0), sink(4.0, other)]);
     s.fanin = Some(fanin(&f.libs, 3.0));
     (f, s)
 }
@@ -1027,15 +1052,27 @@ fn a_downsize_that_slows_an_other_sink_with_room_keeps_its_gain() {
     let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
     assert_eq!(c.len(), 1);
     assert_eq!(resize(&c[0]), (cell(&f.libs, "INV1"), Dir::Down));
-    assert_eq!(c[0].gain_fs, 5000);
+    assert_eq!(c[0].gain_fs, 1000);
 }
 
 #[test]
 fn a_downsize_that_helps_its_path_but_breaks_an_other_sink_of_the_driver_is_rejected() {
-    // The other sink has -10.5 ps and the slower stage takes it to -11.5 ps: the worst slack
-    // of the path and the sinks goes from -10.5 to -11.5 ps, though the path gains 5 ps.
-    let (f, s) = down_slack(-10.5);
+    // The other sink has the slack of the path and ends 5 ps later, though the path gains 1 ps.
+    let (f, s) = down_slack(-10.0);
     assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap(), []);
+}
+
+#[test]
+fn the_gain_of_the_stage_in_front_is_shared_by_the_other_sinks_of_the_driver() {
+    // The same stage with equal sinks: the buffer in front gains 6 ps for every sink and the
+    // wire of each grows alike, so a sink with the slack of the path keeps the gain.
+    let mut f = fix(Limits::NONE, &[]);
+    f.model.wire_k = 2.0;
+    let mut s = stage(&f.libs, "INV2", vec![sink(1.0, -10.0), sink(1.0, -10.0)]);
+    s.fanin = Some(fanin(&f.libs, 3.0));
+    let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
+    assert_eq!(c.len(), 1);
+    assert!(c[0].gain_fs > 0, "{c:?}");
 }
 
 #[test]

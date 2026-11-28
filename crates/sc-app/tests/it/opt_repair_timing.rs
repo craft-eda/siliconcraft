@@ -438,13 +438,19 @@ fn a_placement_that_takes_rounds_back_ends_with_a_row_of_the_final_figures() {
     let (reg, mut c) = start_u(dir.path(), &chains(6), &sdc(0.4, ""), true, 0.85);
     knob(&mut c, "wire.signal_r_kohm_per_um", KnobValue::Float(0.3));
     knob(&mut c, "wire.signal_c_ff_per_um", KnobValue::Float(0.3));
-    // The passes of resizes alone; the first two gain and the next two do not, so the endpoint is
-    // given up after the fourth and the state after the second comes back.
+    // The passes of resizes alone; the first three gain and the fourth does not, so the endpoint
+    // is given up after it and the state after the third comes back. A margin no pass reaches
+    // keeps the undo of a pass that lost more than it predicted out of the way.
     knob(&mut c, "opt.repair_timing.passes", KnobValue::Int(4));
     knob(
         &mut c,
+        "opt.repair_timing.setup_margin",
+        KnobValue::Float(1.0e6),
+    );
+    knob(
+        &mut c,
         "opt.repair_timing.endpoint_patience",
-        KnobValue::Int(2),
+        KnobValue::Int(1),
     );
     knob(
         &mut c,
@@ -453,8 +459,8 @@ fn a_placement_that_takes_rounds_back_ends_with_a_row_of_the_final_figures() {
     );
     let (out, log) = run_rows(&reg, &mut c, json!({"legalize_changed": true}));
     // Passes were put back with the best state of their endpoint.
-    assert_eq!(out["undone_rounds"], 2, "{out}");
-    assert_eq!(out["placement_kept_rounds"], 2, "{out}");
+    assert_eq!(out["undone_rounds"], 1, "{out}");
+    assert_eq!(out["placement_kept_rounds"], 3, "{out}");
     let (rows, stops) = check_loop(&log, sk);
     assert_eq!(stops.len(), 1, "{out}");
     let n = rows.len();
@@ -640,6 +646,13 @@ fn an_endpoint_without_gain_for_patience_passes_gets_its_best_state_back() {
         knob(&mut c, "wire.signal_r_kohm_per_um", KnobValue::Float(0.3));
         knob(&mut c, "wire.signal_c_ff_per_um", KnobValue::Float(0.3));
         knob(&mut c, "opt.repair_timing.passes", KnobValue::Int(4));
+        // A pass that loses more than it predicted is undone at once; a margin no pass reaches
+        // leaves the put back of the best state to the patience, which this test is about.
+        knob(
+            &mut c,
+            "opt.repair_timing.setup_margin",
+            KnobValue::Float(1.0e6),
+        );
         knob(
             &mut c,
             "opt.repair_timing.endpoint_patience",
@@ -649,7 +662,7 @@ fn an_endpoint_without_gain_for_patience_passes_gets_its_best_state_back() {
         let cs = codes(&mut c);
         (out, cs, text(&c.db.snapshot().design))
     };
-    let (out, cs, netlist) = run_with(2);
+    let (out, cs, netlist) = run_with(1);
     let rounds = out["rounds"].as_array().unwrap();
     assert_eq!(rounds.len(), 4, "{out}");
     let state: Vec<(bool, bool)> = rounds
@@ -658,17 +671,17 @@ fn an_endpoint_without_gain_for_patience_passes_gets_its_best_state_back() {
         .collect();
     assert_eq!(
         state,
-        [(true, false), (true, false), (false, true), (false, true)],
+        [(true, false), (true, false), (true, false), (false, true)],
         "{out}"
     );
-    // The later passes did not gain: the total after the last is worse than after the second.
+    // The last pass did not gain: the total after it is worse than after the third.
     assert!(
-        f(&rounds[3]["after"]["setup_tns_ps"]) < f(&rounds[1]["after"]["setup_tns_ps"]),
+        f(&rounds[3]["after"]["setup_tns_ps"]) < f(&rounds[2]["after"]["setup_tns_ps"]),
         "{out}"
     );
-    assert_eq!(out["end"], rounds[1]["after"], "{out}");
-    assert_eq!(out["kept_rounds"], 2, "{out}");
-    assert_eq!(out["undone_rounds"], 2, "{out}");
+    assert_eq!(out["end"], rounds[2]["after"], "{out}");
+    assert_eq!(out["kept_rounds"], 3, "{out}");
+    assert_eq!(out["undone_rounds"], 1, "{out}");
     let given_up = cs.iter().filter(|c| *c == "OPT0115").count();
     assert_eq!(given_up, 1, "{cs:?}");
     // The default patience reaches the same design by the restore at the end of the phase.
@@ -697,7 +710,8 @@ fn legalize_changed_places_the_resized_cells() {
     let (reg, mut c) = start(dir.path(), 60, 1.0, "");
     let out = run(&reg, &mut c, 1, json!({"legalize_changed": true}));
     assert!(out["upsized"].as_u64().unwrap() >= 1, "{out}");
-    assert_eq!(out["legalized"]["cells"], 1, "{out}");
+    // The kept passes (upsizes and one split) place two cells.
+    assert_eq!(out["legalized"]["cells"], 2, "{out}");
     assert!(out["after_placement"].is_object(), "{out}");
     assert_eq!(out["undone"], false, "{out}");
     assert!(out["placements_tried"].as_u64().unwrap() >= 1, "{out}");
@@ -1814,9 +1828,9 @@ fn a_pin_swap_moves_the_path_to_the_faster_pin() {
         let (off, _) = run_with(false);
         assert_eq!(out["swapped_pins"], swaps, "{cell} {late_on_a}: {out}");
         assert_eq!(off["swapped_pins"], 0, "{off}");
-        // A later cycle may resize too: the swap makes the resizes of the run with it no more.
+        // The swap pays: the run with it ends no worse (a later cycle may resize too).
         assert!(
-            off["upsized"].as_u64() >= out["upsized"].as_u64(),
+            f(&out["end"]["setup_wns_ps"]) >= f(&off["end"]["setup_wns_ps"]),
             "{out} {off}"
         );
         assert_eq!(pin_net(&c, "x", fast), "c5", "{cell} {late_on_a}");

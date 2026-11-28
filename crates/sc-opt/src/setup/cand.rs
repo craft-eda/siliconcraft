@@ -356,6 +356,18 @@ impl Others {
     };
 
     fn of(slack: &[f64], skip: &[usize], old: &StageDetail, new: &StageDetail) -> Others {
+        Others::shifted(slack, skip, old, new, 0.0)
+    }
+
+    /// [`Others::of`] with every sink arriving `earlier_ps` earlier: the gain of the stage in front
+    /// of the cell, which every sink of the cell shares (a loss when negative).
+    fn shifted(
+        slack: &[f64],
+        skip: &[usize],
+        old: &StageDetail,
+        new: &StageDetail,
+        earlier_ps: f64,
+    ) -> Others {
         let mut o = Others::NONE;
         for (j, &sl) in slack.iter().enumerate() {
             if skip.contains(&j) || !sl.is_finite() {
@@ -374,6 +386,7 @@ impl Others {
             if !delta.is_finite() {
                 delta = 0.0;
             }
+            delta -= earlier_ps;
             o.now = o.now.min(sl);
             o.after = o.after.min(sl - delta);
         }
@@ -503,7 +516,7 @@ pub fn candidates(s: &Stage, env: &Env<'_>, dirs: &Dirs) -> Result<Vec<Candidate
         // The other sinks of the nets in front slow down with the larger pins, and the other
         // sinks of the driver's own net with a slower stage (a smaller cell): the move is
         // scored by its effect on the worst slack of the path and of those sinks.
-        let outs = Others::of(&sink_slack, &[s.crit], &now.detail, &new.detail);
+        let outs = Others::shifted(&sink_slack, &[s.crit], &now.detail, &new.detail, fan);
         let gain = net_gain(s.slack_ps, gain, fan_others.join(side_others).join(outs));
         let (Some(gain_fs), Some(area)) = (
             to_fs(gain),
