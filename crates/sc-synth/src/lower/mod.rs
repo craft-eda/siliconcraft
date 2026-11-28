@@ -28,6 +28,7 @@ pub use cmp::DecoderFault;
 mod div;
 mod hier;
 mod logic;
+pub mod scan;
 mod mul;
 pub mod prove;
 mod select;
@@ -87,6 +88,14 @@ pub struct LowerOpts {
     /// The work counters of the Bit IR the lowering builds; off by default. A test turns them on
     /// to read the rows the passes of the wires visited.
     pub probes: sc_bit::Probes,
+    /// Lower an increment, a decrement and a negation as a prefix scan and an xor
+    /// (`synth.word.lower_scans`, `lower/scan.rs`). Off for the golden side of `synth.check`,
+    /// which keeps the adder form, so the two sides are built apart.
+    pub scans: bool,
+    /// A fault in the scan lowering, for the tests that must fail (`ScanFault::None` in every
+    /// flow).
+    #[doc(hidden)]
+    pub scan_fault: scan::ScanFault,
 }
 
 /// Which sums [`LowerOpts::trees`] lowers as one counter tree.
@@ -113,6 +122,8 @@ impl Default for LowerOpts {
             chain_roots: BTreeSet::new(),
             decoder_fault: None,
             probes: sc_bit::Probes::default(),
+            scans: false,
+            scan_fault: scan::ScanFault::None,
         }
     }
 }
@@ -134,6 +145,8 @@ impl LowerOpts {
             chain_roots: BTreeSet::new(),
             decoder_fault: None,
             probes: sc_bit::Probes::default(),
+            scans: false,
+            scan_fault: scan::ScanFault::None,
         }
     }
 
@@ -326,6 +339,9 @@ pub(crate) struct Lowerer<'a> {
     pub(crate) log_trees: bool,
     /// The roots lowered as chained adders (`LowerOpts::chain_roots`).
     pub(crate) chain_roots: BTreeSet<OpId>,
+    /// Whether increments, decrements and negations are lowered as scans.
+    pub(crate) scans: bool,
+    pub(crate) scan_fault: scan::ScanFault,
     /// Whether the adders of the Dadda stage are logged now: while the matrix of a logged tree
     /// is summed.
     pub(crate) log_cells: bool,
@@ -405,6 +421,8 @@ pub fn lower_live(
         l.decoder_sharing = opts.datapath.decoder_sharing;
         l.log_trees = opts.tree_proof.is_some();
         l.chain_roots.clone_from(&opts.chain_roots);
+        l.scans = opts.scans;
+        l.scan_fault = opts.scan_fault;
         l
     };
     let order = {
@@ -482,6 +500,8 @@ impl<'a> Lowerer<'a> {
             arith_count: BTreeMap::new(),
             log_trees: false,
             chain_roots: BTreeSet::new(),
+            scans: false,
+            scan_fault: scan::ScanFault::None,
             log_cells: false,
             cell_log: Vec::new(),
             last_rows: None,

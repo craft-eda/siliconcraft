@@ -34,6 +34,7 @@ mod keep;
 mod logic_opt;
 mod lower;
 mod lower_arith;
+mod lower_scan;
 mod lower_measure;
 mod lower_mul;
 mod lower_tree;

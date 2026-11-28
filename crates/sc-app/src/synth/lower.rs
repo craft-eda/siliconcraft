@@ -448,6 +448,7 @@ command = "synth.lower"
         let marks = datapath.arith_marks;
         let arrays = datapath.array_marks;
         let arith_base = design.dp_regions.len().max(ctx.db.high_water().dp_regions);
+        let scans = WordPassKnobs::from_values(&ctx.env.knobs)?.lower_scans;
         let mut lowered = match lower_live(
             word,
             libs,
@@ -457,6 +458,7 @@ command = "synth.lower"
                 arith_regions: (marks || arrays).then_some(arith_base),
                 adders: marks,
                 arrays,
+                scans,
                 ..LowerOpts::for_flow(datapath.clone(), gating, &lib)
             },
             &|d, n| ctx.env.live.progress(d, n),

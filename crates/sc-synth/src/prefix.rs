@@ -682,6 +682,9 @@ pub enum Leaf {
     Bit(Lit, Lit),
     /// The carry-in: `g` is the literal and `p` is 0.
     Cin(Lit),
+    /// A position given by its generate and propagate directly: the leaf of an AND or OR scan
+    /// (increment, decrement, negation), where the pair is not made from two operand bits.
+    Gp(Lit, Lit),
 }
 
 /// A prefix graph with the gates made so far.
@@ -735,7 +738,7 @@ impl Prefix {
         let l = if c < self.leaves.len() {
             match self.leaves[c] {
                 Leaf::Bit(a, b) => s.and(a, b)?,
-                Leaf::Cin(l) => l,
+                Leaf::Cin(l) | Leaf::Gp(l, _) => l,
             }
         } else {
             let (hi, lo) = self.graph.combs[c - self.leaves.len()];
@@ -761,6 +764,7 @@ impl Prefix {
             match self.leaves[c] {
                 Leaf::Bit(a, b) => s.xor(a, b)?,
                 Leaf::Cin(_) => Lit::FALSE,
+                Leaf::Gp(_, p) => p,
             }
         } else {
             let (hi, lo) = self.graph.combs[c - self.leaves.len()];
@@ -794,6 +798,31 @@ impl Prefix {
             sum.push(s.xor(p, carry)?);
         }
         Ok(sum)
+    }
+
+    /// The scan value into each of the `width` positions whose first is at position `off`:
+    /// the generate of the prefix below it, `FALSE` into position 0 when `off` is 0. For an
+    /// AND scan the leaves are `Gp(FALSE, x_j)` behind a `Cin(TRUE)`, for an OR scan `Gp(x_j,
+    /// TRUE)`.
+    ///
+    /// # Errors
+    /// The sink's.
+    pub fn scan_into<S: GateSink>(
+        &mut self,
+        s: &mut S,
+        width: usize,
+        off: usize,
+    ) -> Result<Vec<Lit>, S::Error> {
+        let mut out = Vec::with_capacity(width);
+        for i in 0..width {
+            out.push(if i + off == 0 {
+                Lit::FALSE
+            } else {
+                let top = self.graph.top[i + off - 1];
+                self.generate(s, top)?
+            });
+        }
+        Ok(out)
     }
 
     /// The carry out of the top position.
