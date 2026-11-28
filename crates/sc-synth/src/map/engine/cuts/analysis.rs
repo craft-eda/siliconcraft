@@ -5,7 +5,7 @@
 //! The key is the database, its generation and the limits. The cuts
 //! are ranked by one unit each ([`enumerate`]): a ranking by a cost model or by arrival reads a
 //! library and arrival times that are no part of the database, so a store made with one is no
-//! analysis of the database and stays with its caller ([`enumerate_priced`] and the others).
+//! analysis of the database and stays with its caller ([`enumerate_priced`](super::api::enumerate_priced) and the others).
 //! A commit that does not set the extension leaves the store as it is; one that does makes the
 //! manager build it again (the units of the extension that changed are not read before the
 //! change tracking of the IR names them).
