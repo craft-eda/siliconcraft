@@ -5401,6 +5401,9 @@ version = "0.0.0"
 dependencies = [
  "sc-aiger",
  "sc-api",
+ "sc-kernel",
+ "sc-sat",
+ "sc-sim",
 ]
 
 [[package]]

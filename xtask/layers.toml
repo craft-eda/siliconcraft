@@ -18,7 +18,6 @@
 "sc-mmap" = 1
 "sc-word" = 1
 "sc-aiger" = 1
-"sc-logic" = 1
 "sc-blif" = 1
 "sc-bit" = 1
 "sc-irtext" = 1
@@ -61,6 +60,7 @@
 "sc-route" = 3
 "sc-drc" = 3
 "sc-cts" = 3
+"sc-logic" = 3
 "sc-equiv" = 3
 "sc-equiv-aig" = 3
 "sc-equiv-rtl" = 3
@@ -87,7 +87,7 @@
 "sc-word" = ["sc-db", "sc-irtext"]
 "sc-bit" = ["sc-aiger", "sc-db", "sc-irtext"]
 "sc-blif" = ["sc-aiger"]
-"sc-logic" = ["sc-aiger"]
+"sc-logic" = ["sc-sat"]
 "sc-check" = ["sc-sat"]
 "sc-dft" = ["sc-sat", "sc-replay"]
 "sc-floorplan" = ["sc-drc"]
