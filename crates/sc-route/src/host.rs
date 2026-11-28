@@ -34,7 +34,10 @@ use sc_grid::{Host, Hosting, SourceFactory};
 use sc_kernel::Env;
 use sc_steiner::SteinerKnobs;
 
-use crate::codes::{ESTIMATE_NEEDS, LAYER_NO_R, PIN_LAYER, RESERVE, RESERVE_LAYER, RESERVE_ORDER};
+use crate::codes::{
+    ESTIMATE_NEEDS, LAYER_NO_R, PIN_LAYER, RESERVE, RESERVE_ACCESS_LAYER, RESERVE_LAYER,
+    RESERVE_ORDER,
+};
 use crate::estimator::PatternEstimator;
 use crate::grid::RouteGrid;
 use crate::knobs::{RouteEstimateKnobs, RouteGlobalKnobs, RouteMazeKnobs};
@@ -146,6 +149,12 @@ fn item_note(i: Item) -> Diagnostic {
         Item::PinLayer(name) => Diagnostic::new(
             PIN_LAYER,
             format!("pins are taken on `{name}`, the lowest routing layer of the library"),
+        ),
+        Item::ReserveOnAccessLayer(name) => Diagnostic::new(
+            RESERVE_ACCESS_LAYER,
+            format!(
+                "`{name}` in `route.estimate.reserve_layers` is the layer the pin accesses land on: its pins are static demand and it takes no reserve"
+            ),
         ),
         Item::Reserve(n) => {
             let what = match n.counts {

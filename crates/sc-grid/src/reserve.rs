@@ -25,6 +25,7 @@ use crate::TileGrid;
 use crate::capacity::{CapacityMap, RATIO_ONE, TRACK_FRAC_BITS};
 use crate::congestion::PlacedView;
 use sc_api::diag::Diagnostic;
+use sc_core::id::PinId;
 use sc_kernel::{for_chunks_mut, try_map};
 
 /// The nets per task of the pass over the nets. A data partition, not derived from the thread count.
@@ -92,9 +93,8 @@ impl Reserve {
     reason = "box corners and tile indices"
 )]
 pub fn local_use(grid: &TileGrid, view: &dyn PlacedView) -> Result<LocalUse, Diagnostic> {
-    let n = grid.len();
-    let pins: Vec<AtomicU32> = (0..n).map(|_| AtomicU32::new(0)).collect();
-    let wire: Vec<AtomicU64> = (0..n).map(|_| AtomicU64::new(0)).collect();
+    let pins = pin_counts(grid, view, None)?;
+    let wire: Vec<AtomicU64> = (0..grid.len()).map(|_| AtomicU64::new(0)).collect();
     let [ax, ay] = grid.axis();
     let nets = view.net_count();
     let ids: Vec<usize> = (0..nets.div_ceil(NET_GRAIN)).collect();
@@ -102,15 +102,13 @@ pub fn local_use(grid: &TileGrid, view: &dyn PlacedView) -> Result<LocalUse, Dia
         let mut p = Vec::new();
         for net in c * NET_GRAIN..((c + 1) * NET_GRAIN).min(nets) {
             view.pins(net, &mut p);
+            if p.len() < 2 {
+                continue;
+            }
             let (mut x0, mut y0, mut x1, mut y1) = (i64::MAX, i64::MAX, i64::MIN, i64::MIN);
             for q in &p {
                 let (x, y) = (i64::from(q.x), i64::from(q.y));
-                let t = grid.index(ax.at(x), ay.at(y));
-                pins[t].fetch_add(1, Ordering::Relaxed);
                 (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
-            }
-            if p.len() < 2 {
-                continue;
             }
             let (w, h) = (x1 - x0, y1 - y0);
             let hpwl = w + h;
@@ -141,18 +139,25 @@ pub fn local_use(grid: &TileGrid, view: &dyn PlacedView) -> Result<LocalUse, Dia
         Ok(())
     })?;
     Ok(LocalUse {
-        pins: pins.into_iter().map(AtomicU32::into_inner).collect(),
+        pins,
         wire: wire.into_iter().map(AtomicU64::into_inner).collect(),
     })
 }
 
-/// The pins of `view` per tile of `grid` (a pin on a tile edge belongs to the upper tile): the
-/// pins of [`local_use`] without the wire. One parallel pass over chunks of nets, integer adds,
-/// so the counts do not depend on the thread count; memory 4 bytes per tile.
+/// The pins of `view` per tile of `grid` (a pin on a tile edge belongs to the upper tile).
+///
+/// With `None` every pin of every net counts (the pins of [`local_use`]); with `Some(cell_pin)`
+/// only the pins that need access (`PlacedView::access_pins`: the cell pins for which
+/// `cell_pin` holds, on nets with two pins or more). One parallel pass over chunks of nets,
+/// integer adds, so the counts do not depend on the thread count; memory 4 bytes per tile.
 ///
 /// # Errors
 /// None today; the signature leaves room for a spent budget.
-pub fn pin_counts(grid: &TileGrid, view: &dyn PlacedView) -> Result<Vec<u32>, Diagnostic> {
+pub fn pin_counts(
+    grid: &TileGrid,
+    view: &dyn PlacedView,
+    cell_pin: Option<&(dyn Fn(PinId) -> bool + Sync)>,
+) -> Result<Vec<u32>, Diagnostic> {
     let pins: Vec<AtomicU32> = (0..grid.len()).map(|_| AtomicU32::new(0)).collect();
     let [ax, ay] = grid.axis();
     let nets = view.net_count();
@@ -160,7 +165,10 @@ pub fn pin_counts(grid: &TileGrid, view: &dyn PlacedView) -> Result<Vec<u32>, Di
     try_map(&ids, |_, &c| {
         let mut p = Vec::new();
         for net in c * NET_GRAIN..((c + 1) * NET_GRAIN).min(nets) {
-            view.pins(net, &mut p);
+            match cell_pin {
+                Some(f) => view.access_pins(net, f, &mut p),
+                None => view.pins(net, &mut p),
+            }
             for q in &p {
                 let t = grid.index(ax.at(i64::from(q.x)), ay.at(i64::from(q.y)));
                 pins[t].fetch_add(1, Ordering::Relaxed);

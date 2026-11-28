@@ -1,7 +1,7 @@
 //! The diagnostic codes of this crate. Range: `RTE0001` to `RTE0008` the routing estimate
 //! (`RTE0006` is retired and never reused), `RTE0009` to `RTE0011` rip-up and reroute,
 //! `RTE0012` to `RTE0018` pin access (`RTE0019` is retired and never reused), `RTE0020` to
-//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0038` wrong-way wiring, `RTE0037` and `RTE0039` are retired and never reused, `RTE0040` a clip too large, `RTE0041` the stop of the repair, `RTE0042` the layers of the row detail, `RTE0043` saved rows of the repair, `RTE0045` and `RTE0046` the wire and demand against the usable capacity, `RTE0047` to `RTE0049` the congestion estimator providers.
+//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0038` wrong-way wiring, `RTE0037` and `RTE0039` are retired and never reused, `RTE0040` a clip too large, `RTE0041` the stop of the repair, `RTE0042` the layers of the row detail, `RTE0043` saved rows of the repair, `RTE0045` and `RTE0046` the wire and demand against the usable capacity, `RTE0047` to `RTE0049` the congestion estimator providers, `RTE0050` the reserve asked for on the layer of the pin accesses.
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -101,6 +101,8 @@ pub const ESTIMATOR_MODEL: Code = Code::error("RTE0047");
 pub const ESTIMATE_NEEDS: Code = Code::error("RTE0048");
 /// An update of an estimator names dirty nets for a view with another net count.
 pub const ESTIMATOR_NET_COUNT: Code = Code::error("RTE0049");
+/// `route.estimate.reserve_layers` names the layer the pin accesses land on.
+pub const RESERVE_ACCESS_LAYER: Code = Code::warning("RTE0050");
 
 /// Every code of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -143,6 +145,11 @@ pub const CODES: &[CodeInfo] = &[
         code: RESERVE_ORDER,
         summary: "reserve minimum above maximum",
         explanation: "`route.estimate.reserve_min` is above `reserve_max`, so the share of free tracks would rise with the pins and the wire instead of falling. The message gives both values. Set `reserve_min` to at most `reserve_max`. Severity: error.",
+    },
+    CodeInfo {
+        code: RESERVE_ACCESS_LAYER,
+        summary: "reserve asked for on the layer of the pin accesses",
+        explanation: "A name in `route.estimate.reserve_layers` is the routing layer that the pin accesses land on (the layer above the pin layer of the library, `met1` on sky130). That layer takes no reserve: each pin access is static demand of half a track in its tile instead, so the reserve would count the pins twice. The reserve is not applied to it; the other layers named are. The message names the layer. Remove the name to silence the warning. Severity: warning.",
     },
     CodeInfo {
         code: WRONG_WAY_RULES,

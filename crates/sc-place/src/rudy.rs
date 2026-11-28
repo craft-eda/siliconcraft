@@ -11,11 +11,12 @@
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Orient, Point};
+use sc_core::id::PinId;
 use sc_grid::congestion::{PlacedView, Point2};
 use sc_kernel::for_chunks_mut;
 
 use crate::codes::{DEMAND_TOO_LARGE, NOT_UNIFORM, PIN_OUTSIDE_TILES};
-use crate::model::PlaceModel;
+use crate::model::{PinOrigin, PlaceModel};
 pub use sc_grid::rudy::{DEMAND_FRAC_BITS, DemandStats, NetBox, RudyError, RudyMap, demand_stats};
 use sc_grid::tiles::TileGrid;
 
@@ -54,6 +55,34 @@ impl PlacedView for ModelView<'_> {
     fn pins(&self, net: usize, out: &mut Vec<Point>) {
         out.clear();
         for p in self.m.nets.row(net) {
+            let q = pin2(
+                self.m,
+                self.pos,
+                self.orient,
+                p.obj as usize,
+                p.slot as usize,
+            );
+            let at = |v2: i64| i32::try_from(v2.div_euclid(2)).unwrap_or(i32::MAX);
+            out.push(Point {
+                x: at(q[0]),
+                y: at(q[1]),
+            });
+        }
+    }
+
+    fn access_pins(&self, net: usize, cell_pin: &dyn Fn(PinId) -> bool, out: &mut Vec<Point>) {
+        out.clear();
+        // A net with one placed pin (or none) has nothing to connect; a port is not a cell.
+        if self.m.nets.row(net).len() < 2 {
+            return;
+        }
+        for p in self.m.nets.row(net) {
+            let PinOrigin::Inst(pin) = self.m.pin_origin[p.slot as usize] else {
+                continue;
+            };
+            if !cell_pin(pin) {
+                continue;
+            }
             let q = pin2(
                 self.m,
                 self.pos,

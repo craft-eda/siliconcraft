@@ -682,3 +682,43 @@ fn the_notes_of_a_served_value_are_the_notes_of_a_build() {
     estimate(&mut ctx, p).unwrap();
     assert_eq!(notes(&mut ctx), built);
 }
+
+#[test]
+fn a_reserve_asked_for_on_the_access_layer_is_a_warning_and_is_not_applied() {
+    let p = json!({"tile_um": 6.9, "min_layer": "met1", "max_layer": "met5"});
+    let run_with = |max: f64, layers: &[&str]| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = placed(dir.path());
+        let k = &mut ctx.env.knobs;
+        k.insert("route.estimate.reserve_max".into(), KnobValue::Float(max));
+        k.insert("route.estimate.reserve_min".into(), KnobValue::Float(max));
+        k.insert(
+            "route.estimate.reserve_layers".into(),
+            KnobValue::List(layers.iter().map(|s| (*s).to_owned()).collect()),
+        );
+        let out = estimate(&mut ctx, p.clone()).unwrap();
+        let (diags, _) = ctx.env.events.take_sorted();
+        let found: Vec<(String, String)> = diags
+            .iter()
+            .filter(|d| d.2.code().as_str() == "RTE0050")
+            .map(|d| (format!("{:?}", d.2.severity()), d.2.message.clone()))
+            .collect();
+        (out, found)
+    };
+    let cap = |v: &Value, l: usize| v["layers"][l]["capacity_um"].as_f64().unwrap();
+    let (named, found) = run_with(0.9, &["met1", "met2"]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].0.contains("Warning"), "{}", found[0].0);
+    assert!(found[0].1.contains("`met1`"), "{}", found[0].1);
+    assert!(found[0].1.contains("takes no reserve"), "{}", found[0].1);
+    // met2 takes the reserve, met1 does not.
+    let (off, _) = run_with(1.0, &[]);
+    assert_eq!(cap(&named, 0), cap(&off, 0));
+    assert!(cap(&named, 1) < cap(&off, 1));
+    // Naming no layer asks for every layer, and naming another layer only asks for that one:
+    // nothing to warn about in either.
+    let (_, none) = run_with(0.9, &[]);
+    assert!(none.is_empty(), "{none:?}");
+    let (_, other) = run_with(0.9, &["met2"]);
+    assert!(other.is_empty(), "{other:?}");
+}

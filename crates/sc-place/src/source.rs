@@ -12,7 +12,7 @@ use std::sync::{Arc, OnceLock};
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
-use sc_core::id::{Epoch, InstId, NetId};
+use sc_core::id::{Epoch, InstId, NetId, PinId};
 use sc_db::{Db, Snapshot};
 use sc_grid::congestion::{PlacedView, Point2};
 use sc_grid::{Opened, PlacementSource, SourceFactory};
@@ -44,6 +44,10 @@ impl PlacedView for SharedView {
 
     fn pins_doubled(&self, net: usize, out: &mut Vec<Point2>) {
         self.view().pins_doubled(net, out);
+    }
+
+    fn access_pins(&self, net: usize, cell_pin: &dyn Fn(PinId) -> bool, out: &mut Vec<Point>) {
+        self.view().access_pins(net, cell_pin, out);
     }
 }
 

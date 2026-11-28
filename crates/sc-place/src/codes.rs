@@ -394,7 +394,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WIRE_RATIO,
         summary: "wire ratio of the placement",
-        explanation: "`place.check` divided its half-perimeter wirelength by the usable routing capacity: the free track length of the routing layers of `min_layer` to `max_layer` on the grid of `tile_um` GCells, as the global router counts it (blockers taken out, `route.estimate.coarsen` and the reserve of `route.estimate.reserve_*` applied). The message gives the ratio for all wire, for the horizontal wire against the horizontal layers and for the vertical wire against the vertical layers, with the usable and the raw capacity (the track length of the core, before blockers and reserve). Severity: note.",
+        explanation: "`place.check` divided its half-perimeter wirelength by the usable routing capacity: the free track length of the routing layers of `min_layer` to `max_layer` on the grid of `tile_um` GCells, as the global router counts it (blockers taken out, the pin accesses charged as static demand, `route.estimate.coarsen` and the reserve of `route.estimate.reserve_*` applied). The message gives the ratio for all wire, for the horizontal wire against the horizontal layers and for the vertical wire against the vertical layers, with the usable and the raw capacity (the track length of the core, before blockers and reserve). Severity: note.",
     },
     CodeInfo {
         code: NO_WIRE_RATIO,

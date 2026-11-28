@@ -4,6 +4,7 @@
     reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
 )]
 
+mod access;
 mod check;
 mod common;
 mod degenerate;

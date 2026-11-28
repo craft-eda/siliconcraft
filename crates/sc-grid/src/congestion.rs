@@ -16,6 +16,7 @@ use std::borrow::Cow;
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
+use sc_core::id::PinId;
 use sc_kernel::{GRAIN, Job, for_chunks_mut, tree_reduce};
 
 use crate::rank::{TopShare, rank_desc, top_shares};
@@ -36,6 +37,17 @@ pub trait PlacedView: Sync {
     /// Writes the pin positions of `net` into `out`, cleared first. Pin 0 is the root of the
     /// tree.
     fn pins(&self, net: usize, out: &mut Vec<Point>);
+
+    /// Writes into `out`, cleared first, the pins of `net` that need access: the pins of cells
+    /// for which `cell_pin` holds, on a net with two pins or more. The default is every pin of
+    /// such a net, for a view with no database pins behind it; a placement model overrides it.
+    fn access_pins(&self, net: usize, cell_pin: &dyn Fn(PinId) -> bool, out: &mut Vec<Point>) {
+        let _ = cell_pin;
+        self.pins(net, out);
+        if out.len() < 2 {
+            out.clear();
+        }
+    }
 
     /// The same pins with every coordinate doubled, so a pin on a half unit is exact (the
     /// coordinates of RUDY). The default is `pins` times 2; a view that knows half units

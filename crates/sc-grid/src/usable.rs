@@ -18,9 +18,11 @@
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Rect;
+use sc_core::id::{LayerId, LibCellId, PinId};
 use sc_db::Design;
-use sc_db::library::model::LayerKind;
-use sc_kernel::Job;
+use sc_db::library::model::{LayerKind, PinUse};
+use sc_db::tables::MasterRef;
+use sc_kernel::{Job, for_chunks_mut};
 
 use crate::TileGrid;
 use crate::capacity::{CapacityMap, LayerInput};
@@ -119,6 +121,8 @@ pub enum Item {
     PinLayer(String),
     /// The reserve is on.
     Reserve(ReserveNote),
+    /// `reserve_layers` names the layer the pin accesses land on, which takes no reserve.
+    ReserveOnAccessLayer(String),
 }
 
 /// Why a build stopped.
@@ -202,30 +206,85 @@ pub fn usable_capacity(
         .collect();
     let mut cap = CapacityMap::build(&fine, &inputs)?;
     job.charge((fine.len() * layers.len()) as u64)?;
+    // The pins are charged on the fine grid, where a pin is one tile's share; the merge of
+    // tiles then adds the shares up, so the coarse capacity does not depend on the factor.
+    let access = access_layer(&libs, &layers);
+    if let Some((pin_layer, a)) = access {
+        let on_pin_layer = cell_pins_on(d, &libs, pin_layer);
+        let cell_pin = |pin: PinId| on_pin_layer.get(pin.index()).copied().unwrap_or(false);
+        let pins = pin_counts(cap.grid(), view, Some(&cell_pin))?;
+        job.charge(pins.len() as u64)?;
+        cap.charge(a, &pins, PIN_ACCESS_UNIT);
+    }
     let factor = usize::try_from(p.coarsen).unwrap_or(1);
     if factor > 1 {
         cap = cap.coarsen(factor, factor);
     }
-    let access = access_layer(&libs, &layers);
-    apply_reserve(p.reserve, &layers, access, view, &mut cap, emit)?;
-    if let Some(a) = access {
-        let pins = pin_counts(cap.grid(), view)?;
-        cap.charge(a, &pins, PIN_ACCESS_UNIT);
-    }
+    apply_reserve(
+        p.reserve,
+        &layers,
+        access.map(|(_, a)| a),
+        view,
+        &mut cap,
+        emit,
+    )?;
     Ok(Capacity { layers, cap })
 }
 
 /// The layer a pin access lands on: the routing layer above the pin layer (the lowest routing
-/// layer of the library), when it is a layer of the step.
-fn access_layer(libs: &sc_db::LibSet, layers: &[RoutingLayer]) -> Option<usize> {
-    let upper = libs
+/// layer of the library), when it is a layer of the step. Gives the pin layer and the index of
+/// the access layer in `layers`.
+fn access_layer(libs: &sc_db::LibSet, layers: &[RoutingLayer]) -> Option<(LayerId, usize)> {
+    let mut routing = libs
         .layers()
         .iter()
-        .filter(|l| l.kind == LayerKind::Routing)
-        .nth(1)?;
-    layers
-        .iter()
-        .position(|l| libs.layers()[l.id.index()].name == upper.name)
+        .enumerate()
+        .filter(|(_, l)| l.kind == LayerKind::Routing);
+    let (pin, _) = routing.next()?;
+    let (upper, _) = routing.next()?;
+    let a = layers.iter().position(|l| l.id.index() == upper)?;
+    #[allow(clippy::cast_possible_truncation, reason = "a layer of the library")]
+    Some((LayerId::new(pin as u32), a))
+}
+
+/// For each pin row of the design, whether it is a pin of a library cell (not a supply pin) with a shape on
+/// `layer`: the pins that a pin access starts from. Ports, pins of modules and pins of cells
+/// on other layers are false. One parallel pass over the pins; 1 byte per pin.
+#[must_use]
+pub fn cell_pins_on(d: &Design, libs: &sc_db::LibSet, layer: LayerId) -> Vec<bool> {
+    // Per cell, the sorted names of its pins on the layer.
+    let mut on: Vec<Vec<&str>> = Vec::new();
+    for c in 0..libs.cell_count() {
+        let mut names: Vec<&str> = libs
+            .master(LibCellId::new(c))
+            .pins
+            .iter()
+            .filter(|mp| {
+                !matches!(mp.use_, PinUse::Power | PinUse::Ground)
+                    && mp.shapes.iter().any(|s| s.layer == layer)
+            })
+            .map(|mp| mp.name.as_str())
+            .collect();
+        names.sort_unstable();
+        on.push(names);
+    }
+    let mut out = vec![false; d.pins.len() as usize];
+    for_chunks_mut(&mut out, sc_kernel::GRAIN, |start, chunk| {
+        for (k, v) in chunk.iter_mut().enumerate() {
+            #[allow(clippy::cast_possible_truncation, reason = "a row of the table")]
+            let r = (start + k) as u32;
+            if !*d.pins.alive.get(r) {
+                continue;
+            }
+            let inst = d.pins.inst.get(r).raw();
+            let MasterRef::LibCell(cell) = *d.insts.master.get(inst) else {
+                continue;
+            };
+            let port: &str = d.names.get(d.pins.port.get(r).raw());
+            *v = on[cell.index()].binary_search(&port).is_ok();
+        }
+    });
+    out
 }
 
 /// Takes the capacity pins and local wiring will use out of `cap`, on the grid of `cap`.
@@ -251,6 +310,10 @@ fn apply_reserve(
     // The pins of the access layer are static demand (`PIN_ACCESS_UNIT` each), so the share
     // for pins and local wiring is not taken from that layer a second time.
     if let Some(a) = access {
+        // A reserve asked for by name on this layer is not applied: say so.
+        if on[a] && !params.layers.is_empty() {
+            emit(Item::ReserveOnAccessLayer(layers[a].name.clone()));
+        }
         on[a] = false;
     }
     if params.max >= 1.0 && params.min >= 1.0 {

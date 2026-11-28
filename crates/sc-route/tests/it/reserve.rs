@@ -176,13 +176,16 @@ fn a_pin_access_is_half_a_track_of_static_demand_in_its_tile() {
     assert_eq!(PIN_ACCESS_UNIT, 1 << (TRACK_FRAC_BITS - 1));
     let g = grid(3, 1, 2, &[]);
     let tc = tile_cap(3, 1, 2, &[]);
-    let pins = pin_counts(g.tiles(), &nets()).unwrap();
-    assert_eq!(pins, [4, 1, 2]);
+    // Every pin counts for the reserve; the access demand leaves out the net of one pin (the
+    // upper corner pin of the last tile).
+    assert_eq!(pin_counts(g.tiles(), &nets(), None).unwrap(), [4, 1, 2]);
+    let pins = pin_counts(g.tiles(), &nets(), Some(&|_| true)).unwrap();
+    assert_eq!(pins, [4, 1, 1]);
     let mut c = tc.clone();
     c.charge(0, &pins, PIN_ACCESS_UNIT);
-    // 10 tracks a tile: 4 pins take 2, 1 pin takes half a track, 2 pins take 1.
+    // 10 tracks a tile: 4 pins take 2, 1 pin takes half a track, and so does 1.
     let one = 1_u32 << TRACK_FRAC_BITS;
-    assert_eq!(c.layers()[0].tracks, [8 * one, 19 * one / 2, 9 * one]);
+    assert_eq!(c.layers()[0].tracks, [8 * one, 19 * one / 2, 19 * one / 2]);
     // The other layer and the counts of the hard capacity stay as they are.
     assert_eq!(c.layers()[1], tc.layers()[1]);
     assert_eq!(c.layers()[0].track_count, tc.layers()[0].track_count);
@@ -191,7 +194,6 @@ fn a_pin_access_is_half_a_track_of_static_demand_in_its_tile() {
 
 #[test]
 fn static_demand_beyond_the_free_tracks_leaves_none_and_never_wraps() {
-    let g = grid(3, 1, 2, &[]);
     let mut c = tile_cap(3, 1, 2, &[]);
     c.charge(1, &[100, 21, 20], PIN_ACCESS_UNIT);
     // Tile 0: 50 tracks asked of 10; tile 1: 10.5 of 10; tile 2: exactly the 10.
@@ -201,7 +203,6 @@ fn static_demand_beyond_the_free_tracks_leaves_none_and_never_wraps() {
     d.charge(0, &[0, 1, 0], PIN_ACCESS_UNIT);
     assert_eq!(d.layers()[0].tracks[0], 10 << TRACK_FRAC_BITS);
     assert_eq!(d.layers()[0].tracks[2], 10 << TRACK_FRAC_BITS);
-    assert_eq!(g.tiles().len(), 3);
 }
 
 #[test]
@@ -215,8 +216,12 @@ fn pin_counts_are_the_same_at_any_thread_count_and_agree_with_the_local_use() {
             })
             .collect(),
     );
-    let one = run_at(1, || pin_counts(g.tiles(), &n).unwrap()).unwrap();
-    let many = run_at(8, || pin_counts(g.tiles(), &n).unwrap()).unwrap();
-    assert_eq!(one, many);
-    assert_eq!(one, local_use(g.tiles(), &n).unwrap().pins);
+    let all = |t: usize| run_at(t, || pin_counts(g.tiles(), &n, None).unwrap()).unwrap();
+    let access =
+        |t: usize| run_at(t, || pin_counts(g.tiles(), &n, Some(&|_| true)).unwrap()).unwrap();
+    assert_eq!(all(1), all(8));
+    assert_eq!(access(1), access(8));
+    assert_eq!(all(1), local_use(g.tiles(), &n).unwrap().pins);
+    // Every net here has two pins, so the two counts agree.
+    assert_eq!(all(1), access(1));
 }

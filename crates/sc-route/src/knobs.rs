@@ -32,7 +32,8 @@ sc_api::knobs! {
         /// The share of the free tracks of a GCell that the router plans with where pins and
         /// local wiring use nothing (the soft capacity of SPRoute 2.0: about 90 % of the hard
         /// capacity at low congestion). The rest is left for pin access and local wires, and
-        /// the overflow is counted against what is planned with. 1 with `reserve_min` 1 turns the reserve off.
+        /// the overflow is counted against what is planned with. 1 with `reserve_min` 1 turns the
+        /// reserve off.
         /// The layer the pin accesses land on takes no reserve: its pins are static demand.
         reserve_max: f64 = 0.9, range(0.0, 1.0), literature("sproute2-22"), experimental, semantic;
         /// The share left under the heaviest local use (the bottom line of the logistic ratio
