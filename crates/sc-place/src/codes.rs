@@ -539,7 +539,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BAD_ROUTABILITY_KNOB,
         summary: "routability knob out of range",
-        explanation: "A knob of `place.routability` is outside its range: `check_overflow` from 0 to 1, `snapshot_overflow` from `check_overflow` to 1, `target_rc`, `min_congestion` and `rudy_scale` above 0, `momentum` from 0 to 1, `ratio_min` from 0.01 to 1, `ratio_max` at least 1, `pass_area`, `budget` and `max_density` above 0 and at most 1, `stall_rounds` at least 1, `stall_gain` from 0 to 1, none NaN. The message names the knob and its value. Severity: error.",
+        explanation: "A knob of `place.routability` is outside its range: `check_overflow` from 0 to 1, `target_rc`, `min_congestion` and `rudy_scale` above 0, `momentum` from 0 to 1, `ratio_min` from 0.01 to 1, `ratio_max` at least 1, `pass_area`, `budget` and `max_density` above 0 and at most 1, `stall_rounds` at least 1, `stall_gain` from 0 to 1, none NaN. The message names the knob and its value. Severity: error.",
     },
     CodeInfo {
         code: ROUTABILITY_UNSUPPORTED,

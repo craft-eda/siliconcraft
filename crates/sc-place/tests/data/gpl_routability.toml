@@ -3,11 +3,6 @@
 # `knob` is the suffix of a `place.routability.*` knob; `source` names where the value is.
 
 [[value]]
-knob = "snapshot_overflow"
-value = 0.6
-source = "src/gpl/include/gpl/Replace.h:100 routabilitySnapshotOverflow"
-
-[[value]]
 knob = "check_overflow"
 value = 0.3
 source = "src/gpl/include/gpl/Replace.h:99 routabilityCheckOverflow"

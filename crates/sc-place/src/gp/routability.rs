@@ -8,9 +8,9 @@
 //! the default of `target_rc` too). The passes of `gpl` of `OpenROAD` (`nesterovPlace.cpp`,
 //! `routeBase.cpp`) are the frame, and so are ours; the per-cell rule is not theirs (below).
 //!
-//! 1. The first run goes to the snapshot overflow (0.6) and saves the whole state of the loop
-//!    there once: positions, momentum, gradients, penalty factor, step and weights
-//!    (`Resume` of the solver). The run goes on to the check overflow (0.3).
+//! 1. The first run goes to the check overflow (0.3) and pauses there with the whole state of the
+//!    loop: positions, momentum, gradients, penalty factor, step and weights (`Resume` of the
+//!    solver).
 //! 2. A pass measures the utilisation of every scored tile, a tile with a movable cell centre
 //!    and a blockage below 0.8: RUDY demand over the free track length of all routing layers,
 //!    times `rudy_scale` ([`utilisation`]). RC is the mean of ACE(0.5), ACE(1), ACE(2) and
@@ -46,9 +46,14 @@
 //! 7. The passes end when the target density is above `max_density`, at `max_rounds`, after
 //!    `stall_rounds` passes without a relative gain of `stall_gain` in the routing cost, when
 //!    the budget is spent, or when a pass changes no size. The state of the best pass comes back
-//!    (the pass inflated last was never measured). Otherwise the next pass goes back to the
-//!    snapshot and on to the check.
-//! 8. The last run goes from the snapshot to `overflow_stop`.
+//!    (the pass inflated last was never measured). Otherwise the next pass goes on from the
+//!    placement just measured, with the placement state of the start taken again at the new sizes
+//!    (Xplace-Route, TCAD, sections VII-B to VII-D: "re-initializes the placement state
+//!    (including density weight, WA coefficient, Nesterov optimizer, etc)"): the penalty factor
+//!    from the gradients as at the first start, the smoothing from the overflow, no momentum and
+//!    the reference step `v - z_step g`. The paper gives no values; these are those of our own
+//!    start. The pass runs to the check overflow again.
+//! 8. The last run goes from the state of the best pass (positions and sizes) to `overflow_stop`.
 //!
 //! # Our choices
 //!
@@ -70,7 +75,7 @@
 //!   measure (the gain of RC ends the passes early, see the design page). RC is reported and
 //!   stops the passes at `target_rc`.
 //! - `gpl` rounds the sides to whole units; we keep them real. A removed filler has size 0
-//!   instead of leaving the variable list, so the vectors of the snapshot stay valid; it has no
+//!   instead of leaving the variable list, so the vectors of a paused state stay valid; it has no
 //!   charge and no force.
 //! - The ratio is by the tile of the cell centre. Fixed objects and macros are never inflated;
 //!   the mixed-size flow does not run passes.
@@ -86,11 +91,11 @@
 //! the best pass keeps a second one: 48 bytes per object, and the measured pass keeps a copy of
 //! the positions it was measured at (16 bytes per object) and its utilisation (8 bytes per
 //! tile). The rest is a constant number of
-//! `f64` per object and filler and per tile and does not grow with the passes: the snapshot and
-//! the state at the check (the loop state, about 10 vectors of 16 bytes per variable each),
+//! `f64` per object and filler and per tile and does not grow with the passes: the state at the check and
+//! the state of the best pass (the loop state, about 10 vectors of 16 bytes per variable each),
 //! transient arrays of 8 to 48 bytes per object while a pass is built, and 8 bytes of
-//! utilisation per tile. A pass costs the iterations from the snapshot overflow to the check
-//! overflow; the last run costs those from the snapshot to the stop.
+//! utilisation per tile. A pass costs the few iterations that bring the inflated placement back
+//! to the check overflow; the last run costs those from the best state to the stop.
 
 #![allow(
     clippy::many_single_char_names,
@@ -712,8 +717,8 @@ impl Stop {
     }
 }
 
-/// The run: the iterations of all descents, in order. A descent that goes on from a snapshot
-/// counts only the iterations it ran.
+/// The run: the iterations of all descents, in order. A descent that goes on from a paused
+/// state counts only the iterations it ran.
 struct Tally {
     total: usize,
     backtracks: Vec<u32>,
@@ -780,7 +785,7 @@ pub(crate) fn run(
         first_hit: 0,
         hit_count: 0,
     };
-    // One descent: from the start or from a snapshot, to `stop`, pausing at `pause`.
+    // One descent: from the start or from a paused state, to `stop`, pausing at `pause`.
     let go = |s: &mut Solver<'_>,
               weigher: &mut Option<&mut dyn NetWeigher>,
               pause: Option<f64>,
@@ -819,28 +824,11 @@ pub(crate) fn run(
         costs: Vec::new(),
         wires: Vec::new(),
     };
-    // The first descent saves the whole loop state at the snapshot overflow, the next goes on
-    // from it to the check overflow.
-    let (mut last, snap) = go(s, weigher, Some(k.snapshot_overflow), None, &mut tally, env)?;
-    let mut paused = None;
-    let snap = if let Some(snap) = snap {
-        let (d, check) = go(
-            s,
-            weigher,
-            Some(k.check_overflow),
-            Some(snap.clone()),
-            &mut tally,
-            env,
-        )?;
-        last = d;
-        paused = check;
-        Some(snap)
-    } else {
-        None
-    };
+    // The first descent goes to the check overflow and pauses there with the whole loop state.
+    let (mut last, paused) = go(s, weigher, Some(k.check_overflow), None, &mut tally, env)?;
     // A run that ended before the check overflow has nothing to measure.
     let reached = paused.is_some();
-    if let (Some(snap), Some(mut state)) = (snap, paused) {
+    if let Some(mut state) = paused {
         env.emit(Diagnostic::new(
             RUDY_SCALE_NOTE,
             format!(
@@ -856,6 +844,7 @@ pub(crate) fn run(
         let mut st = Inflation::start(n, plan_fillers, s.density.target());
         // The pass number, the state and the verdict of the best pass by routing cost.
         let mut best: Option<(usize, Inflation, Verdict)> = None;
+        let mut best_resume: Option<Resume> = None;
         let mut cost_ref = f64::INFINITY;
         let mut no_gain = 0;
         let onward: Option<Resume>;
@@ -902,6 +891,7 @@ pub(crate) fn run(
             // The state of the placement just measured, kept when its routing cost is lower.
             if best.as_ref().is_none_or(|b| verdict.beats(&b.2)) {
                 best = Some((pass, st.clone(), verdict));
+                best_resume = Some(state.clone());
             }
             // The stop rule counts the passes without a gain in the routing cost, the measure the
             // best pass is judged by (ours; `gpl` counts RC).
@@ -973,12 +963,18 @@ pub(crate) fn run(
                     summary.target = b.1.target;
                 }
                 refresh_onward = !keep_state;
-                onward = Some(if keep_state { state } else { snap.clone() });
+                onward = Some(if keep_state {
+                    state
+                } else {
+                    best_resume.take().unwrap_or(state)
+                });
                 break;
             }
             s.resize();
-            let mut from = snap.clone();
-            s.refresh(&mut from, knobs)?;
+            // The next pass goes on from the placement just measured with the placement state of
+            // the start taken again at the new sizes (`Solver::reinit`).
+            let mut from = state.clone();
+            s.reinit(&mut from, knobs)?;
             let (d, next) = go(
                 s,
                 weigher,

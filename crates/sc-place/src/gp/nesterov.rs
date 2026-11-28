@@ -868,6 +868,41 @@ impl<'a> Solver<'a> {
     /// Takes the sizes of the density model after [`Density::inflate`]: the area of each
     /// variable (the preconditioner) and the bounds of the fillers, which shrank. Objects keep
     /// the bounds of their true size.
+    /// Takes the placement state of the start again at the positions of `r` and the sizes now in
+    /// force: the penalty factor from the gradients (`lambda_0` times `lambda0_scale`), the
+    /// smoothing from the overflow, no momentum (`u = v`, `a = 1`) and the reference point
+    /// `v_prev = v - z_step g`, with the gradients at both. Xplace-Route re-initialises the density
+    /// weight, the WA coefficient and the optimiser after each inflation (TCAD, section VII-C); it
+    /// gives no values, these are those of our own start.
+    ///
+    /// # Errors
+    ///
+    /// `PLC0403` for a non-finite state, and the errors of the density model.
+    pub(crate) fn reinit(&mut self, r: &mut Resume, knobs: &GlobalKnobs) -> Result<(), Diagnostic> {
+        let (bw, bh) = self.density.bin_size();
+        if let Some(w) = r.weights.as_deref() {
+            self.apply_weights(w);
+        }
+        r.tau = self.charge(&r.v)?;
+        r.gam = gamma_scaled(r.tau, bw.max(bh), knobs.gamma_scale);
+        self.wire(r.gam, r.weights.as_deref())?;
+        r.lambda = lambda0(&self.gw, &self.gn) * knobs.lambda0_scale;
+        finite(r.lambda, r.iters, "the penalty factor")?;
+        r.g_v = self.precondition(r.lambda);
+        self.check_gradient(&r.g_v, r.iters)?;
+        r.hpwl_prev = self.hpwl();
+        r.u = r.v.clone();
+        r.a = 1.0;
+        r.v_prev = self.step(&r.v, &r.g_v, knobs.z_step);
+        self.check_positions(&r.v_prev, r.iters)?;
+        self.charge(&r.v_prev)?;
+        self.wire(r.gam, r.weights.as_deref())?;
+        r.g_prev = self.precondition(r.lambda);
+        self.check_gradient(&r.g_prev, r.iters)?;
+        self.put(&r.v);
+        Ok(())
+    }
+
     pub(crate) fn resize(&mut self) {
         let (density, live) = (&self.density, &self.live);
         let first = self.st.fillers.start;
@@ -1328,5 +1363,60 @@ mod tests {
         assert_eq!(fresh.tau, tau);
         assert_eq!(fresh.lambda, snap.lambda, "the penalty factor stays");
         assert_eq!(fresh.v, snap.v);
+    }
+
+    #[test]
+    fn a_reinitialised_state_is_the_state_of_the_start_at_the_new_sizes() {
+        let m = four();
+        let knobs = GlobalKnobs::default();
+        let mut env = Env::default();
+        let (mut s, _) = setup(&m, Init::Center, &knobs, &env).unwrap();
+        let phase = Phase {
+            stop: -1.0,
+            max_iters: 50,
+            lambda: None,
+            buffer: 0,
+            prefix: "place.global",
+            per_iter: 1,
+            iter_base: 0,
+            rows: None,
+        };
+        let (_, paused) = descend_with(
+            &mut s,
+            &phase,
+            Some(10.0),
+            None,
+            &mut None,
+            &knobs,
+            &mut env,
+        )
+        .unwrap();
+        let state = paused.unwrap();
+        s.density.inflate(&m, &[2.0, 2.0, 2.0, 2.0]);
+        s.density.set_fillers(0);
+        s.resize();
+        let mut r = state.clone();
+        s.reinit(&mut r, &knobs).unwrap();
+        // The positions stay; the momentum is gone and the reference point is the one of the
+        // start, `v - z_step g`.
+        assert_eq!(r.v, state.v);
+        assert_eq!(r.u, state.v);
+        assert_eq!(r.a, 1.0);
+        assert_eq!(r.v_prev, s.step(&r.v, &r.g_v, knobs.z_step));
+        assert_ne!(r.v_prev, state.v_prev);
+        // The penalty factor and the smoothing are those of a start at these sizes and
+        // positions.
+        let (bw, bh) = s.density.bin_size();
+        let tau = s.charge(&state.v).unwrap();
+        assert_eq!(r.tau, tau);
+        assert_eq!(r.gam, gamma_scaled(tau, bw.max(bh), knobs.gamma_scale));
+        s.wire(r.gam, None).unwrap();
+        assert_eq!(
+            r.lambda,
+            lambda0(&s.gw, &s.gn) * knobs.lambda0_scale,
+            "the penalty factor is taken again"
+        );
+        assert_ne!(r.lambda, state.lambda);
+        assert_eq!(r.g_v, s.precondition(r.lambda));
     }
 }

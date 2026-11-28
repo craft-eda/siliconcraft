@@ -847,7 +847,7 @@ fn as_f64(v: &toml::Value) -> f64 {
 fn the_defaults_are_those_of_gpl() {
     let table = gpl_values();
     let rows = table["value"].as_array().unwrap();
-    assert!(rows.len() >= 10, "every knob of the rule is listed");
+    assert!(rows.len() >= 9, "every knob of the rule is listed");
     let k = RoutabilityKnobs::default();
     let defs = sc_place::knobs::PlaceRoutabilityKnobs::defs();
     for r in rows {
@@ -858,7 +858,6 @@ fn the_defaults_are_those_of_gpl() {
         );
         let want = as_f64(&r["value"]);
         let got = match name {
-            "snapshot_overflow" => k.snapshot_overflow,
             "check_overflow" => k.check_overflow,
             "max_density" => k.max_density,
             "target_rc" => k.target_rc,
@@ -970,7 +969,6 @@ fn a_knob_out_of_range_is_plc0409() {
         ("momentum", |k| k.momentum = 1.5),
         ("ratio_min", |k| k.ratio_min = 0.0),
         ("ratio_max", |k| k.ratio_max = 0.5),
-        ("snapshot_overflow", |k| k.snapshot_overflow = 0.2),
     ] {
         let mut k = rounds_knobs();
         f(&mut k.routability);
@@ -1195,9 +1193,9 @@ fn a_pass_cut_off_by_the_iteration_limit_ends_the_run() {
     )
     .unwrap()
     .iters;
-    // The limit falls inside the first pass: it cannot reach the check overflow again.
+    // The limit falls inside the second pass: it cannot reach the check overflow again.
     let limited = GlobalKnobs {
-        max_iters: to_check + 5,
+        max_iters: to_check + 1,
         ..k
     };
     let mut env = Env::default();
@@ -1377,10 +1375,10 @@ fn the_state_of_the_best_pass_comes_back_before_the_last_run() {
 }
 
 #[test]
-fn a_pass_starts_from_the_snapshot_not_from_the_check() {
-    // Every pass runs from the snapshot at 0.6 to the check at 0.3 again, so the iteration
-    // numbers of the metrics of the passes repeat the iterations of the first one in length:
-    // the run is as many iterations longer than the plain run as its passes ran.
+fn a_pass_goes_on_from_the_check_with_the_state_of_the_start_taken_again() {
+    // A pass goes on from the placement just measured, so it costs the few iterations that bring
+    // the inflated cells back to the check overflow: the run is longer than the plain run by at
+    // least one iteration per pass and by far less than a whole run per pass.
     let m = synth(3000);
     let map = calibrated(&m, 12, 1.6);
     let mut k = rounds_knobs();
@@ -1401,7 +1399,7 @@ fn a_pass_starts_from_the_snapshot_not_from_the_check() {
     )
     .unwrap()
     .iters;
-    // A pass is at least the iterations from 0.6 to 0.3 (never zero, never a whole run).
+    // A pass is at least one iteration and never a whole run.
     assert!(iters > plain + (passes - 1), "{iters} {plain} {passes}");
     assert!(iters < plain * passes, "{iters} {plain} {passes}");
 }

@@ -420,9 +420,6 @@ impl PlaceGlobalKnobs {
 pub struct RoutabilityKnobs {
     /// Whether `place.global` inflates cells in congested tiles. Default off.
     pub enabled: bool,
-    /// The overflow at which the whole state of the loop is saved once; every pass goes back to
-    /// it. Default 0.6, `gpl` `-routability_snapshot_overflow`. At least `check_overflow`.
-    pub snapshot_overflow: f64,
     /// The density overflow at which the congestion is measured and the cells are inflated.
     /// Default 0.3, `gpl` `-routability_check_overflow` (`RePlAce` p. 8 starts at 0.2).
     pub check_overflow: f64,
@@ -468,7 +465,6 @@ impl Default for RoutabilityKnobs {
     fn default() -> Self {
         Self {
             enabled: false,
-            snapshot_overflow: 0.6,
             check_overflow: 0.3,
             target_rc: 1.01,
             min_congestion: 0.95,
@@ -511,19 +507,12 @@ impl RoutabilityKnobs {
     /// `PLC0409` naming the first knob out of range (NaN included).
     pub fn check(&self) -> Result<(), Diagnostic> {
         let pos = |v: f64| v > 0.0 && v.is_finite();
-        let checks: [(&str, f64, bool, &str); 12] = [
+        let checks: [(&str, f64, bool, &str); 11] = [
             (
                 "check_overflow",
                 self.check_overflow,
                 (0.0..=1.0).contains(&self.check_overflow),
                 "from 0 to 1",
-            ),
-            (
-                "snapshot_overflow",
-                self.snapshot_overflow,
-                (0.0..=1.0).contains(&self.snapshot_overflow)
-                    && self.snapshot_overflow >= self.check_overflow,
-                "from check_overflow to 1",
             ),
             (
                 "target_rc",
@@ -609,8 +598,6 @@ sc_api::knobs! {
     pub struct PlaceRoutabilityKnobs in "place.routability" {
         /// Whether `place.global` inflates the cells of congested tiles and places again. Off by default.
         enabled: bool = false, any, proposed, experimental, semantic;
-        /// The overflow at which the whole loop state is saved once, to which every pass goes back.
-        snapshot_overflow: f64 = 0.6, range(0.0, 1.0), literature("OpenROAD gpl, option -routability_snapshot_overflow"), experimental, semantic;
         /// The density overflow at which the congestion is measured and the cells are inflated.
         check_overflow: f64 = 0.3, range(0.0, 1.0), literature("OpenROAD gpl, option -routability_check_overflow; RePlAce TCAD 2019 p. 8 uses 0.2"), experimental, semantic;
         /// The congestion measure RC at or below which no cell is inflated.
@@ -648,7 +635,6 @@ impl PlaceRoutabilityKnobs {
         let count = |v: i64| usize::try_from(v).unwrap_or(if v < 0 { 0 } else { usize::MAX });
         RoutabilityKnobs {
             enabled: self.enabled,
-            snapshot_overflow: self.snapshot_overflow,
             check_overflow: self.check_overflow,
             target_rc: self.target_rc,
             min_congestion: self.min_congestion,
