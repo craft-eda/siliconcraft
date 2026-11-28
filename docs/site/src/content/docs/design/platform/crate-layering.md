@@ -62,18 +62,22 @@ Evidence for the rule: a clippy `disallowed-types` entry for the hash collection
 
 ## Rebuild time of a one-line edit
 
-`cargo xtask build-time` puts `std::hint::black_box(<n>u64);` as the first statement of one function, builds `sc` (`cargo build -p sc-cli --bin sc`, which includes the `sc-server` and `sc-tcl` tail) and the test binaries of the crate that holds the function (`cargo nextest run -p <crate> --no-run`), and restores the file. Dev profile, incremental, no compiler cache, a target folder of its own. The table gives the figures at this base (one run per point, in seconds, with the load average at the start and the end; the box was shared and the load was between 24 and 214, so the figures show the order of magnitude and are not a base for a comparison; a slice repeats the points on a quiet box, back to back, three runs):
+`cargo xtask build-time` puts `std::hint::black_box(<n>u64);` as the first statement of one function, builds `sc` (`cargo build -p sc-cli --bin sc`, which includes the `sc-server` and `sc-tcl` tail) and the test binaries of the crate that holds the function (`cargo nextest run -p <crate> --no-run`), and restores the file. Dev profile, incremental, no compiler cache, a target folder of its own. The base is recorded in `bench/corpus/identity-cost.json` under `build_time` (`cargo xtask build-time --record bench/corpus/identity-cost.json` sets it), at commit `9f5bcd6801`: one run per point, in seconds, with the load average at the start and the end. The box was shared and the load was between 43 and 168, so the figures show the order of magnitude and are not a base for a comparison; a slice repeats the points on a quiet box, back to back, three runs. The same record holds `app_test_build_s` (104 s, the median test build of the `sc-app` points) and the `sc-app` lines (127,987 in `src/`, 56,946 in `tests/`).
 
 | Point | Edited crate | `sc` build | Test build of the crate | Load |
 |---|---|---|---|---|
-| `opt.repair_timing` (command body) | `sc-app` | 47 | 186 | 39 to 55 |
-| `place.global` (command body) | `sc-app` | 140 | 123 | 64 to 65 |
-| `io.write_verilog` (command body) | `sc-app` | 84 | 141 | 72 to 55 |
-| `level_verts` (domain function) | `sc-timing` | 46, 52 | 122 | 111 to 118, 59 to 56 |
-| `content_eq` (domain function) | `sc-db` | 65, 69 | 57 | 57 to 58, 52 to 46 |
-| `cover_is_current` (domain function) | `sc-synth` | 151, 28 | 39 | 53 to 85, 32 to 24 |
+| `opt.repair_timing` (command body) | `sc-app` | 58 | 72 | 150 to 126 |
+| `synth.map` (command body) | `sc-app` | 25 | 31 | 81 to 63 |
+| `cts.refine` (command body) | `sc-app` | 34 | 52 | 57 to 50 |
+| `route.detailed` (command body) | `sc-app` | 96 | 144 | 69 to 66 |
+| `place.global` (command body) | `sc-app` | 36 | 104 | 63 to 140 |
+| `timing.report` (command body) | `sc-app` | 107 | 277 | 166 to 168 |
+| `io.write_verilog` (command body) | `sc-app` | 152 | 321 | 150 to 88 |
+| `sc-timing` (domain function) | `sc-timing` | 67 | 69 | 120 to 136 |
+| `sc-db` (domain function) | `sc-db` | 37 | 21 | 51 to 44 |
+| `sc-synth` (domain function) | `sc-synth` | 103 | 117 | 71 to 83 |
 
-Two figures are given where the point was run twice. The first test build of each crate in the first pass includes the cold build of the test profile and is left out; the test figure is from the second pass, except `place.global` and `io.write_verilog`, whose test profile was warm. A body edit in a domain crate rebuilds the crates above it incrementally, so the cost is the incremental compile of the edited crate and the link of `sc`, not a rebuild of the dependents. Every command body of `sc-app` is in one crate, so the five command groups share one compile unit; a command crate is split further only when its `sc` build after the move is not clearly below the base of the same point.
+A body edit in a domain crate rebuilds the crates above it incrementally, so the cost is the incremental compile of the edited crate and the link of `sc`, not a rebuild of the dependents. Every command body of `sc-app` is in one crate, so the five command groups share one compile unit; a command crate is split further only when its `sc` build after the move is not clearly below the base of the same point.
 
 ## Evidence
 

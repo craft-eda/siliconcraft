@@ -142,6 +142,10 @@ pub enum Command {
         /// Also write the rows to this file.
         #[arg(long)]
         out: Option<PathBuf>,
+        /// Set `build_time` (the rows, `app_test_build_s` and the `sc-app` lines) in this cost
+        /// record, for example `bench/corpus/identity-cost.json`.
+        #[arg(long)]
+        record: Option<PathBuf>,
     },
     /// Check the ratchets in `xtask/ratchet.toml` (debts that may only shrink); `--bless` lowers
     /// them to what the code holds and never raises one.
@@ -269,6 +273,7 @@ fn run_build_time(
     runs: usize,
     only: Vec<String>,
     out: Option<PathBuf>,
+    record: Option<PathBuf>,
 ) -> Result<()> {
     let root = workspace_root();
     buildtime::run(
@@ -278,6 +283,7 @@ fn run_build_time(
             runs,
             only,
             out,
+            record,
         },
     )
 }
@@ -335,7 +341,8 @@ pub fn run(cli: Cli) -> Result<()> {
             runs,
             only,
             out,
-        } => run_build_time(target_dir, runs, only, out),
+            record,
+        } => run_build_time(target_dir, runs, only, out, record),
         Command::Ratchet { bless } => ratchet::run(&workspace_root(), bless),
         Command::Labels { prune } => labels::sync(&workspace_root(), prune),
         Command::TargetName => {

@@ -251,6 +251,9 @@ pub(crate) struct Cost {
     pub version: u32,
     pub commit: String,
     pub rows: Vec<CostRow>,
+    /// The build-time base, set by `cargo xtask build-time --record`; a new cost record keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_time: Option<serde_json::Value>,
 }
 
 /// Makes the flows write the digests of their runs to `dir` (`None`: stop).
@@ -857,6 +860,11 @@ pub(crate) fn run(root: &Path, args: &Args) -> Result<()> {
         version: VERSION,
         commit: record.commit.clone(),
         rows: Vec::new(),
+        build_time: args
+            .cost_out
+            .as_deref()
+            .and_then(|p| load::<Cost>(p).ok())
+            .and_then(|c| c.build_time),
     };
     let mut diffs = Vec::new();
     for threads in [1, args.threads] {

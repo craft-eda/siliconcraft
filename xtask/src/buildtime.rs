@@ -164,7 +164,7 @@ struct Run {
 }
 
 #[derive(Serialize)]
-struct Row {
+pub struct Row {
     point: String,
     krate: String,
     build_s: f64,
@@ -214,6 +214,8 @@ pub struct Options {
     pub runs: usize,
     pub only: Vec<String>,
     pub out: Option<PathBuf>,
+    /// The cost record (`bench/corpus/identity-cost.json`) that takes the base as `build_time`.
+    pub record: Option<PathBuf>,
 }
 
 /// Runs the points.
@@ -304,7 +306,84 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
     if let Some(out) = &opts.out {
         std::fs::write(out, format!("{json}\n"))?;
     }
+    if let Some(record) = &opts.record {
+        let text = std::fs::read_to_string(record)
+            .with_context(|| format!("cannot read {}", record.display()))?;
+        let build = base(&rows, root, &commit_of(root)?)?;
+        std::fs::write(record, merged(&text, build)?)?;
+        eprintln!("build-time: base written to {}", record.display());
+    }
     Ok(())
+}
+
+fn commit_of(root: &Path) -> Result<String> {
+    let out = Process::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(root)
+        .output()?;
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// The lines of the `.rs` files under `dir` (0 when the folder is missing).
+fn rs_lines(dir: &Path) -> Result<u64> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Ok(0);
+    };
+    let mut paths: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    let mut n = 0;
+    for p in paths {
+        if p.is_dir() {
+            n += rs_lines(&p)?;
+        } else if p.extension().is_some_and(|e| e == "rs") {
+            n += std::fs::read_to_string(&p)?.lines().count() as u64;
+        }
+    }
+    Ok(n)
+}
+
+/// The base for the cost record: the rows of the points, the median test build of the `sc-app`
+/// points (`app_test_build_s`) and the lines of `sc-app` (`src` and `tests`).
+fn base(rows: &[Row], root: &Path, commit: &str) -> Result<serde_json::Value> {
+    let app: Vec<f64> = rows
+        .iter()
+        .filter(|r| r.krate == "sc-app")
+        .map(|r| r.test_build_s)
+        .collect();
+    let lines = serde_json::json!({
+        "sc_app_src": rs_lines(&root.join("crates/sc-app/src"))?,
+        "sc_app_tests": rs_lines(&root.join("crates/sc-app/tests"))?,
+    });
+    let rows: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|r| {
+            serde_json::json!({
+                "point": r.point, "krate": r.krate,
+                "build_s": r.build_s, "test_build_s": r.test_build_s,
+                "loadavg_start": r.runs.first().map(|x| x.loadavg_start),
+                "loadavg_end": r.runs.last().map(|x| x.loadavg_end),
+            })
+        })
+        .collect();
+    Ok(serde_json::json!({
+        "commit": commit,
+        "rows": rows,
+        "app_test_build_s": median(&app),
+        "lines": lines,
+    }))
+}
+
+/// The text of a cost record with `build_time` set to `build`; every other key stays.
+///
+/// # Errors
+/// The text is not a JSON object.
+pub fn merged(text: &str, build: serde_json::Value) -> Result<String> {
+    let mut v: serde_json::Value = serde_json::from_str(text)?;
+    let Some(o) = v.as_object_mut() else {
+        bail!("the cost record is not a JSON object");
+    };
+    o.insert("build_time".to_owned(), build);
+    Ok(serde_json::to_string_pretty(&v)? + "\n")
 }
 
 #[cfg(test)]
@@ -360,6 +439,41 @@ mod tests {
             let out = edited(&text, p, 1).unwrap_or_else(|e| panic!("{e}"));
             assert!(out.len() > text.len(), "{}", p.name);
         }
+    }
+
+    #[test]
+    fn merging_sets_build_time_and_keeps_the_other_keys() {
+        let out = merged(
+            r#"{"version":1,"rows":[{"point":"p"}]}"#,
+            serde_json::json!({"app_test_build_s": 12.5}),
+        )
+        .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["version"], 1);
+        assert_eq!(v["rows"][0]["point"], "p");
+        assert!((v["build_time"]["app_test_build_s"].as_f64().unwrap() - 12.5).abs() < 1e-9);
+        // A second merge replaces, not appends.
+        let again = merged(&out, serde_json::json!({"app_test_build_s": 1.0})).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&again).unwrap();
+        assert!((v["build_time"]["app_test_build_s"].as_f64().unwrap() - 1.0).abs() < 1e-9);
+        assert!(merged("[]", serde_json::json!({})).is_err());
+    }
+
+    #[test]
+    fn the_base_has_the_rows_and_the_lines_of_sc_app() {
+        let root = crate::xtask_dir().parent().unwrap().to_path_buf();
+        let row = |krate: &str, t: f64| Row {
+            point: "p".into(),
+            krate: krate.into(),
+            build_s: 1.0,
+            test_build_s: t,
+            runs: vec![],
+        };
+        let rows = [row("sc-app", 10.0), row("sc-db", 99.0), row("sc-app", 30.0)];
+        let b = base(&rows, &root, "c").unwrap();
+        assert!((b["app_test_build_s"].as_f64().unwrap() - 30.0).abs() < 1e-9);
+        assert!(b["lines"]["sc_app_src"].as_u64().unwrap() > 1000);
+        assert_eq!(b["rows"].as_array().unwrap().len(), 3);
     }
 
     #[test]

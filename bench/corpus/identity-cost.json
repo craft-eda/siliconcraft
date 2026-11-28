@@ -56,5 +56,95 @@
       "loadavg_start": "18.10 18.49 27.96",
       "loadavg_end": "12.06 16.47 26.24"
     }
-  ]
+  ],
+  "build_time": {
+    "commit": "9f5bcd6801450010bff2a0bb7197bc1b87af4e90",
+    "rows": [
+      {
+        "point": "opt.repair_timing",
+        "krate": "sc-app",
+        "build_s": 57.808802533,
+        "test_build_s": 72.368290817,
+        "loadavg_start": 149.56,
+        "loadavg_end": 125.68
+      },
+      {
+        "point": "synth.map",
+        "krate": "sc-app",
+        "build_s": 25.462106603,
+        "test_build_s": 31.403146346,
+        "loadavg_start": 80.89,
+        "loadavg_end": 62.79
+      },
+      {
+        "point": "cts.refine",
+        "krate": "sc-app",
+        "build_s": 33.687087941,
+        "test_build_s": 51.799581962,
+        "loadavg_start": 56.55,
+        "loadavg_end": 50.45
+      },
+      {
+        "point": "route.detailed",
+        "krate": "sc-app",
+        "build_s": 95.897170414,
+        "test_build_s": 143.880158939,
+        "loadavg_start": 68.72,
+        "loadavg_end": 65.7
+      },
+      {
+        "point": "place.global",
+        "krate": "sc-app",
+        "build_s": 35.79804378,
+        "test_build_s": 103.676955551,
+        "loadavg_start": 63.39,
+        "loadavg_end": 140.21
+      },
+      {
+        "point": "timing.report",
+        "krate": "sc-app",
+        "build_s": 107.321239144,
+        "test_build_s": 277.222655076,
+        "loadavg_start": 165.66,
+        "loadavg_end": 168.15
+      },
+      {
+        "point": "io.write_verilog",
+        "krate": "sc-app",
+        "build_s": 152.139501824,
+        "test_build_s": 320.718159725,
+        "loadavg_start": 150.38,
+        "loadavg_end": 88.31
+      },
+      {
+        "point": "domain:sc-timing",
+        "krate": "sc-timing",
+        "build_s": 67.427308162,
+        "test_build_s": 68.951854443,
+        "loadavg_start": 120.47,
+        "loadavg_end": 136.25
+      },
+      {
+        "point": "domain:sc-db",
+        "krate": "sc-db",
+        "build_s": 37.184047141,
+        "test_build_s": 20.633287772,
+        "loadavg_start": 50.56,
+        "loadavg_end": 43.82
+      },
+      {
+        "point": "domain:sc-synth",
+        "krate": "sc-synth",
+        "build_s": 102.542316564,
+        "test_build_s": 117.250620476,
+        "loadavg_start": 71.12,
+        "loadavg_end": 83.03
+      }
+    ],
+    "app_test_build_s": 103.676955551,
+    "lines": {
+      "sc_app_src": 127987,
+      "sc_app_tests": 56946
+    }
+  }
 }
