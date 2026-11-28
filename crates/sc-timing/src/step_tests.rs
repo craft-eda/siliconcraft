@@ -43,7 +43,7 @@ fn read(an: &mut Analyses, env: &mut Env, db: &Db) -> Vec<u64> {
     let at = DesignPlacement::of(db.id(), &snap);
     let out = {
         let (t, _) = l.get(db, &at, &cfg, &env.job).unwrap();
-        t.update(&env.job).unwrap();
+        t.update(&StepTimers::meter(&env.job)).unwrap();
         slacks(t, &PINS)
     };
     an.give_back(db, l);

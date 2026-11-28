@@ -470,6 +470,7 @@ params = {}
 "#,
         )] })
         .with_see_also(&["opt.buffer", "opt.repair_design", "opt.remove_buffers", "place.legalize"])
+        .with_analyses(&["step_timers"])
         .with_diagnostics(&[
             "OPT0090", "OPT0091",
             "APP1426",
@@ -578,6 +579,7 @@ params = {}
 "#,
         )] })
         .with_see_also(&["opt.buffer_trees", "opt.buffer", "opt.remove_buffers", "design.uniquify"])
+        .with_analyses(&["step_timers"])
         .with_diagnostics(&[
             "OPT0090", "OPT0091",
             "APP1426",

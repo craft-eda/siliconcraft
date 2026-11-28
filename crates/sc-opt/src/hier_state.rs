@@ -193,9 +193,10 @@ impl Analysis for HierState {
         self.epoch
     }
 
-    /// The bytes of the index it holds (it is not kept after its step).
+    /// The index does not cross a step ([`Analysis::CROSSES_STEPS`] is false), so no figure of
+    /// a kept value is ever reported.
     fn bytes(&self) -> u64 {
-        self.slot.as_ref().map_or(0, |(_, idx)| idx.bytes() as u64)
+        0
     }
 
     /// The value serves one command, never a second one at the same epoch.
