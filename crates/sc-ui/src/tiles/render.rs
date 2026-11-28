@@ -202,7 +202,7 @@ fn render_with(
         meta,
         2,
         1 << 26,
-        Arc::new(|| {}),
+        crate::testwait::repaint(),
     );
     let mut groups = vec![sc_tiles::PLACEMENT, CTREE_GROUP];
     if drc_draw.is_some() {
@@ -222,7 +222,9 @@ fn render_with(
     };
     let view = [f64::from(SIZE); 2];
     let mut plan = core.plan(&cam, view, 1.0, 0.0);
-    for t in 1..2000 {
+    let mut t = 0;
+    crate::testwait::until("the tiles of the groups", || {
+        t += 1;
         core.poll(f64::from(t));
         plan = core.plan(&cam, view, 1.0, f64::from(t));
         let mut has = |g: u16| {
@@ -235,10 +237,10 @@ fn render_with(
             && (drc_draw.is_none() || has(DRC_GROUP))
             && (hier_draw.is_none() || has(HIER_GROUP))
         {
-            break;
+            return Some(());
         }
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
+        None
+    });
     assert!(
         plan.draws.iter().any(|d| d.group == CTREE_GROUP),
         "the plan draws the clock tree"
@@ -639,16 +641,12 @@ fn settle(
     what: &str,
     done: impl Fn(&crate::model::Connected) -> bool,
 ) {
-    for _ in 0..6000 {
+    crate::testwait::until(what, || {
         let now = c.now();
         c.hier.touch(now);
         c.pump();
-        if done(c) {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    panic!("the served view never gave {what}");
+        done(c).then_some(())
+    });
 }
 
 /// Plans the view of `c` at `cam` with the hierarchy group of the state of the server (and the
@@ -668,7 +666,9 @@ fn served_hier_plan(
         c.core.set_groups(&[HIER_GROUP]);
     }
     let view = [f64::from(SIZE); 2];
-    for t in 1..6000 {
+    let mut t = 0;
+    crate::testwait::until(&format!("the tiles of {name}"), || {
+        t += 1;
         let now = f64::from(t) * 0.005;
         c.core.poll(now);
         let plan = c.core.plan(cam, view, ppp, now);
@@ -682,11 +682,10 @@ fn served_hier_plan(
                 .iter()
                 .all(|d| c.core.loaded(HIER_GROUP, d.source).is_some())
         {
-            return plan;
+            return Some(plan);
         }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    panic!("the tiles of {name} were never loaded");
+        None
+    })
 }
 
 /// Draws the plan of `c` at `cam` and `ppp` physical pixels a point with the canvas's own paint
@@ -1286,7 +1285,7 @@ fn measure_the_whole_die_with_every_group() {
         meta.clone(),
         sc_tiles::http::CLIENT_CONNECTIONS,
         cap,
-        Arc::new(|| {}),
+        crate::testwait::repaint(),
     );
     let mut groups = vec![sc_tiles::PLACEMENT];
     groups.extend(meta.groups.iter().copied());
@@ -1526,17 +1525,16 @@ fn render_raster(cam: &super::Camera) -> Option<(Vec<u8>, usize, u64)> {
         drc: Vec::new(),
         hier: Vec::new(),
     };
-    let mut core = Core::new(Arc::new(src), meta, 2, 1 << 26, Arc::new(|| {}));
+    let mut core = Core::new(Arc::new(src), meta, 2, 1 << 26, crate::testwait::repaint());
     let view = [f64::from(SIZE); 2];
     let mut plan = core.plan(cam, view, 1.0, 0.0);
-    for t in 1..2000 {
+    let mut t = 0;
+    crate::testwait::until("the sharp raster tiles", || {
+        t += 1;
         core.poll(f64::from(t));
         plan = core.plan(cam, view, 1.0, f64::from(t));
-        if plan.sharp {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
+        plan.sharp.then_some(())
+    });
     assert!(
         plan.sharp && !plan.draws.is_empty(),
         "the raster tiles are loaded"
@@ -1763,7 +1761,7 @@ fn render_io_cells(dark: bool) -> Option<(Vec<u8>, sc_render::RenderStyle)> {
         meta,
         2,
         1 << 26,
-        Arc::new(|| {}),
+        crate::testwait::repaint(),
     );
     let cam = super::Camera {
         center: [512_000.0, 512_000.0],
@@ -1771,14 +1769,13 @@ fn render_io_cells(dark: bool) -> Option<(Vec<u8>, sc_render::RenderStyle)> {
     };
     let view = [f64::from(SIZE); 2];
     let mut plan = core.plan(&cam, view, 1.0, 0.0);
-    for t in 1..2000 {
+    let mut t = 0;
+    crate::testwait::until("the sharp tiles", || {
+        t += 1;
         core.poll(f64::from(t));
         plan = core.plan(&cam, view, 1.0, f64::from(t));
-        if plan.sharp && !plan.draws.is_empty() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
+        (plan.sharp && !plan.draws.is_empty()).then_some(())
+    });
     assert!(plan.sharp && !plan.draws.is_empty(), "the tiles are loaded");
     let style = crate::view_style::resolve(&[], dark, crate::view_style::LayerScheme::Generated);
     let cb = TileCallback {

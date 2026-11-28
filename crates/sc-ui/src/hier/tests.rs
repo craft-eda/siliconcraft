@@ -1383,13 +1383,10 @@ fn the_legend_reads_the_pages_after_the_first() {
 fn the_window_gives_the_card_the_build_of_a_ready_timer_only() {
     let (mut c, _dir, _running) =
         crate::timing::tests::connected_with(sc_server::testing::write_hier_checkpoint);
-    for _ in 0..4000 {
+    crate::testwait::until("the timing state and the top", || {
         c.pump();
-        if c.timing.state.is_some() && c.hier.top.is_some() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+        (c.timing.state.is_some() && c.hier.top.is_some()).then_some(())
+    });
     assert!(c.timing.state.is_some(), "the timing state came");
     c.timing.state = Some(crate::timing::wire::StateWire {
         state: "not_run".into(),

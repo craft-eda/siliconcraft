@@ -2910,7 +2910,7 @@ mod tests {
             meta,
             2,
             1 << 26,
-            std::sync::Arc::new(|| {}),
+            crate::testwait::repaint(),
         );
         c.drc.set_scope(crate::drc::wire::Scope::Wiring);
         c.drc.set_state(
@@ -2935,7 +2935,9 @@ mod tests {
             .set_groups(&[sc_tiles::PLACEMENT, crate::tiles::DRC_GROUP]);
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 400.0));
         let mut plan = c.core.plan(&c.cam, [400.0, 400.0], 1.0, 0.0);
-        for t in 1..2000 {
+        let mut t = 0;
+        crate::testwait::until("the tiles of the placement and the rule check", || {
+            t += 1;
             c.core.poll(f64::from(t));
             plan = c.core.plan(&c.cam, [400.0, 400.0], 1.0, f64::from(t));
             let loaded = |g: u16, c: &mut Connected| {
@@ -2943,11 +2945,9 @@ mod tests {
                     .iter()
                     .any(|d| d.group == g && c.core.loaded(g, d.source).is_some())
             };
-            if loaded(sc_tiles::PLACEMENT, &mut c) && loaded(crate::tiles::DRC_GROUP, &mut c) {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
+            (loaded(sc_tiles::PLACEMENT, &mut c) && loaded(crate::tiles::DRC_GROUP, &mut c))
+                .then_some(())
+        });
         let centre = Pos2::new(200.0, 200.0);
         assert!(
             cell_row_at(&mut c, rect, centre, 1.0, &plan).is_some(),

@@ -24,6 +24,8 @@ mod session;
 mod settings;
 mod slot;
 mod snap;
+#[cfg(test)]
+mod testwait;
 mod tiles;
 mod timing;
 mod toolbar;

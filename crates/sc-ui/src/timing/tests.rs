@@ -1276,7 +1276,7 @@ fn the_panels_and_the_canvas_draw_every_state_without_panicking() {
     let ck = write_checkpoint(dir.path());
     let run = run_dir(dir.path(), "run");
     let running = start(&options(&ck, &run));
-    let repaint: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+    let repaint: Arc<dyn Fn() + Send + Sync> = crate::testwait::repaint();
     let session =
         crate::session::Session::open_socket(&running.sock, Arc::clone(&repaint)).unwrap();
     let mut c = Connected::new(session, repaint);
@@ -1454,7 +1454,7 @@ pub(crate) fn connected_with(
     let ck = write(dir.path());
     let run = run_dir(dir.path(), "run");
     let running = start(&options(&ck, &run));
-    let repaint: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+    let repaint: Arc<dyn Fn() + Send + Sync> = crate::testwait::repaint();
     let session =
         crate::session::Session::open_socket(&running.sock, Arc::clone(&repaint)).unwrap();
     let mut c = Connected::new(session, repaint);

@@ -473,15 +473,13 @@ fn level1_tiles() -> [TileId; 4] {
 
 fn wait_until(core: &mut Core, mut done: impl FnMut(&mut Core) -> bool) -> bool {
     let (cam, view) = level1();
-    for step in 0..1500 {
+    let mut step = 0;
+    crate::testwait::until("the state of the core", || {
+        step += 1;
         core.poll(f64::from(step));
         core.plan(&cam, view, 1.0, f64::from(step));
-        if done(core) {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    false
+        done(core).then_some(true)
+    })
 }
 
 /// A script with the root and the four tiles of level 1 for `cid`, labelled with `tag`.
