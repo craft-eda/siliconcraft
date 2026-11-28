@@ -306,7 +306,7 @@ fn the_level_rule_keeps_the_depth_that_the_pass_without_it_gives_up() {
 
 // ---- the windows ----
 
-/// The IncAig of a network with its outputs.
+/// The `IncAig` of a network with its outputs.
 fn inc_of(x: &Xag) -> IncAig {
     let mut a = IncAig::new(x.num_inputs());
     for _ in 0..x.outputs().len() {

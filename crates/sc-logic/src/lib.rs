@@ -8,6 +8,8 @@
 //!   transform that gives the canonical form.
 //! - [`mod@balance`]: arrival-driven balancing of AND and XOR supergates (ports of ABC `balance` and
 //!   mockturtle `xag_balance`).
+//! - [`window`], [`resub`]: windows of the node passes (reconvergence cut, MFFC, divisors) and
+//!   the port of ABC `resub`.
 //! - [`parity`]: runs a port on recorded inputs and compares it with the output of the
 //!   published tool that was recorded for it.
 //!

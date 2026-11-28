@@ -160,11 +160,11 @@ pub fn collect_divisors(
             stack.push((f[0].node(), false));
         }
     }
-    let room = capacity.saturating_sub(max_leaves);
-    if nodes.len() - leaves.len() + mffc.len() >= room {
+    let slots = capacity.saturating_sub(max_leaves);
+    if nodes.len() - leaves.len() + mffc.len() >= slots {
         return None;
     }
-    let limit = room - (nodes.len() - leaves.len() + mffc.len());
+    let limit = slots - (nodes.len() - leaves.len() + mffc.len());
     // the fanouts of the divisors, the list grows while it is walked
     let mut counter = 0usize;
     let mut i = 0;

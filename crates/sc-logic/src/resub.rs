@@ -109,9 +109,9 @@ pub struct ResubStats {
     pub or2: u32,
     /// An AND of three divisors.
     pub and2: u32,
-    /// A divisor ORed with an AND of two.
+    /// A divisor in an OR with an AND of two.
     pub or_and: u32,
-    /// A divisor ANDed with an OR of two.
+    /// A divisor in an AND with an OR of two.
     pub and_or: u32,
     /// An OR of two ANDs of two divisors.
     pub or_2ands: u32,
@@ -508,11 +508,10 @@ impl Eval<'_> {
                     let o = [up[i], up[k], up[j]];
                     if self.all(|w| {
                         self.lw(o[0], w) | self.lw(o[1], w) | self.lw(o[2], w) == self.r(w)
-                    }) {
-                        if let Some(q) = self.order3(o) {
-                            self.stats.or2 += 1;
-                            return Some(self.quit21(q, true));
-                        }
+                    }) && let Some(q) = self.order3(o)
+                    {
+                        self.stats.or2 += 1;
+                        return Some(self.quit21(q, true));
                     }
                 }
             }
@@ -524,11 +523,10 @@ impl Eval<'_> {
                     let o = [un[i], un[k], un[j]];
                     if self.all(|w| {
                         self.lw(o[0], w) & self.lw(o[1], w) & self.lw(o[2], w) == self.r(w)
-                    }) {
-                        if let Some(q) = self.order3(o) {
-                            self.stats.and2 += 1;
-                            return Some(self.quit21(q, false));
-                        }
+                    }) && let Some(q) = self.order3(o)
+                    {
+                        self.stats.and2 += 1;
+                        return Some(self.quit21(q, false));
                     }
                 }
             }
