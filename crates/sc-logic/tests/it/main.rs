@@ -10,6 +10,7 @@
 
 mod balance;
 mod cut;
+mod factor;
 mod isop;
 mod net;
 mod parity;

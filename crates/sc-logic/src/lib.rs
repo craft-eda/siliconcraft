@@ -21,6 +21,7 @@
 
 pub mod balance;
 pub mod cut;
+pub mod factor;
 pub mod fixtures;
 pub mod inc;
 pub mod isop;
