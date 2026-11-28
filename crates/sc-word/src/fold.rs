@@ -53,7 +53,7 @@ mod arms;
 mod compare;
 mod narrowing;
 pub use arms::{ARM_CLONES, ARM_VISITS, FIELD_BITS, MODULE_CLONES};
-pub use compare::{FoldMutation, FoldOpts};
+pub use compare::{FoldFlag, FoldMutation, FoldOpts};
 pub use narrowing::{NarrowOpts, NarrowRule, NarrowStats};
 
 /// The deepest nesting of rule applications: a rule builds a term and the term folds.
@@ -816,10 +816,10 @@ impl FoldGraph {
             self.visit(*k);
         }
         self.order = order;
-        if self.opts.arms {
+        if self.opts.has(FoldFlag::Arms) {
             self.specialise_arms();
         }
-        if self.opts.sub_compare {
+        if self.opts.has(FoldFlag::SubCompare) {
             self.fuse_sub_compare();
         }
     }

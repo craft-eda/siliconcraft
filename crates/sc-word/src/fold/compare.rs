@@ -19,7 +19,7 @@
 //!   41(11), 1992, 1484-1488, DOI 10.1109/12.177318; not held, not read): per bit `a_i ^ b_i ^ k_i`
 //!   must equal the carry into bit `i` of a sum equal to `k`, `(a_{i-1} & b_{i-1}) |
 //!   ((a_{i-1} | b_{i-1}) & !k_{i-1})`, 0 at bit 0. It fires when the sum has no other reader; with
-//!   another reader only under [`FoldOpts::add_eq_shared`] (a timing rule).
+//!   another reader only under [`FoldFlag::AddEqShared`] (a timing rule).
 //! - Rule 12c, `ult(add(zext(x), zext(y)), c)` where the sum does not wrap: the compare is the top
 //!   bit of `x + y + !c + 1` on `w + 1` bits (a sum of four addends in carry-save form and one
 //!   carry chain), when the sum has no other reader.
@@ -28,6 +28,7 @@
 //!   addend.
 
 use crate::bits::Bits;
+use crate::ids::ValueId;
 use crate::numbering::ValueKey;
 use crate::op::{OpKind, Pred};
 
@@ -55,41 +56,76 @@ pub enum FoldMutation {
     ArmComplement,
 }
 
+/// One of the compare rules.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FoldFlag {
+    /// Rule 6: specialise the arms of a select under its condition.
+    Arms,
+    /// Rule 10: `slice(shl(1, x), i, 1)` is `eq(x, i)`; shifts by a constant are bit moves.
+    Decoders,
+    /// Rule 11: one order of the operands of a minimum and a maximum.
+    MinMax,
+    /// Rule 12a: `ult`/`slt` and `sub` of one pair read one subtract.
+    SubCompare,
+    /// Rule 12b: `eq(add(a, b), k)` by the carry-free test, when the sum has one reader.
+    AddEq,
+    /// Rule 12b for a sum with other readers (timing).
+    AddEqShared,
+    /// Rule 12c: `ult(add(zext, zext), c)` as a borrow.
+    AddUlt,
+}
+
+impl FoldFlag {
+    const fn bit(self) -> u8 {
+        1 << self as u8
+    }
+}
+
 /// Which of the compare rules are on. The default is all off: the rules of before.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FoldOpts {
-    /// Rule 6: specialise the arms of a select under its condition.
-    pub arms: bool,
-    /// Rule 10: `slice(shl(1, x), i, 1)` is `eq(x, i)`; shifts by a constant are bit moves.
-    pub decoders: bool,
-    /// Rule 11: one order of the operands of a minimum and a maximum.
-    pub min_max: bool,
-    /// Rule 12a: `ult`/`slt` and `sub` of one pair read one subtract.
-    pub sub_compare: bool,
-    /// Rule 12b: `eq(add(a, b), k)` by the carry-free test, when the sum has one reader.
-    pub add_eq: bool,
-    /// Rule 12b for a sum with other readers (timing).
-    pub add_eq_shared: bool,
-    /// Rule 12c: `ult(add(zext, zext), c)` as a borrow.
-    pub add_ult: bool,
+    flags: u8,
     /// A fault for the tests of the rules.
     pub mutation: Option<FoldMutation>,
 }
 
 impl FoldOpts {
-    /// Every rule of the area arm on.
+    /// Every rule of the area arm on (the timing arm of rule 12b stays off).
     #[must_use]
     pub const fn all() -> FoldOpts {
         FoldOpts {
-            arms: true,
-            decoders: true,
-            min_max: true,
-            sub_compare: true,
-            add_eq: true,
-            add_eq_shared: false,
-            add_ult: true,
+            flags: FoldFlag::Arms.bit()
+                | FoldFlag::Decoders.bit()
+                | FoldFlag::MinMax.bit()
+                | FoldFlag::SubCompare.bit()
+                | FoldFlag::AddEq.bit()
+                | FoldFlag::AddUlt.bit(),
             mutation: None,
         }
+    }
+
+    /// `self` with `flag` on or off.
+    #[must_use]
+    pub const fn with(mut self, flag: FoldFlag, on: bool) -> FoldOpts {
+        if on {
+            self.flags |= flag.bit();
+        } else {
+            self.flags &= !flag.bit();
+        }
+        self
+    }
+
+    /// `self` with the fault `m`.
+    #[must_use]
+    pub const fn mutated(mut self, m: FoldMutation) -> FoldOpts {
+        self.mutation = Some(m);
+        self
+    }
+
+    /// Whether `flag` is on.
+    #[must_use]
+    pub const fn has(self, flag: FoldFlag) -> bool {
+        self.flags & flag.bit() != 0
     }
 }
 
@@ -110,7 +146,7 @@ impl FoldGraph {
 
     /// Rule 10 on `slice(x, low, 1)`.
     pub(super) fn decoder_slice(&mut self, x: u32, low: u32, w: u32) -> Option<(Rule, Out)> {
-        if !self.opts.decoders || w != 1 || self.vk(x) != OpKind::Shl {
+        if !self.opts.has(FoldFlag::Decoders) || w != 1 || self.vk(x) != OpKind::Shl {
             return None;
         }
         let (one, amount) = (self.args[x as usize][0], self.args[x as usize][1]);
@@ -136,7 +172,7 @@ impl FoldGraph {
 
     /// Rule 11 on `mux(s, a, b)`.
     pub(super) fn min_max(&mut self, t: &Term) -> Option<(Rule, Out)> {
-        if !self.opts.min_max {
+        if !self.opts.has(FoldFlag::MinMax) {
             return None;
         }
         let (s, a, b) = (t.args[0], t.args[1], t.args[2]);
@@ -163,7 +199,7 @@ impl FoldGraph {
 
     /// Rule 12b on `eq(a, b)` where one side is a two-operand `add`.
     pub(super) fn add_eq(&mut self, a: u32, b: u32) -> Option<(Rule, Out)> {
-        if !self.opts.add_eq {
+        if !self.opts.has(FoldFlag::AddEq) {
             return None;
         }
         for (s, k) in [(a, b), (b, a)] {
@@ -171,7 +207,7 @@ impl FoldGraph {
                 continue;
             };
             if ops.len() != 2
-                || self.readers[s as usize] > 1 && !self.opts.add_eq_shared
+                || self.readers[s as usize] > 1 && !self.opts.has(FoldFlag::AddEqShared)
                 || self.cb(s).is_some()
             {
                 continue;
@@ -206,7 +242,7 @@ impl FoldGraph {
 
     /// Rule 12c on `ult(a, b)`.
     pub(super) fn add_ult(&mut self, a: u32, b: u32) -> Option<(Rule, Out)> {
-        if !self.opts.add_ult {
+        if !self.opts.has(FoldFlag::AddUlt) {
             return None;
         }
         let ops = self.as_op(a, OpKind::Add)?;
@@ -236,7 +272,7 @@ impl FoldGraph {
 
     /// Shifts by a constant as bit moves.
     pub(super) fn const_shift(&mut self, t: &Term) -> Option<(Rule, Out)> {
-        if !self.opts.decoders || t.kind == OpKind::Shl {
+        if !self.opts.has(FoldFlag::Decoders) || t.kind == OpKind::Shl {
             return None;
         }
         let (a, w) = (t.args[0], t.width);
@@ -292,7 +328,7 @@ impl FoldGraph {
                     vec![a, b],
                     Vec::new(),
                 );
-                let Some(c) = self.table.get(&key).map(|v| v.raw()) else {
+                let Some(c) = self.table.get(&key).map(ValueId::raw) else {
                     continue;
                 };
                 let ci = c as usize;

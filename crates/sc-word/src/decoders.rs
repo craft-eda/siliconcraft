@@ -132,7 +132,7 @@ pub fn decoder_groups(ir: &WordIr, ops: &[OpId]) -> Vec<DecoderGroup> {
             _ => continue,
         };
         let w = ir.value_width(x);
-        if w < 2 || w > MAX_WIDTH {
+        if !(2..=MAX_WIDTH).contains(&w) {
             continue;
         }
         by.entry(x).or_default().push(Member {

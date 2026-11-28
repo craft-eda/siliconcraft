@@ -40,8 +40,8 @@ pub use eval::{
 pub use ext::{WORD, WORD_GOLDEN};
 pub use facts::{FactRule, Facts};
 pub use fold::{
-    FoldGraph, FoldMutation, FoldOpts, FoldPlan, FoldStats, NarrowOpts, NarrowRule, NarrowStats,
-    Rule,
+    FoldFlag, FoldGraph, FoldMutation, FoldOpts, FoldPlan, FoldStats, NarrowOpts, NarrowRule,
+    NarrowStats, Rule,
 };
 pub use ids::{MAX_WIDTH, NONE, OpId, StrId, ValueId, WModuleId};
 pub use ir::{RegShape, Role, WordIr};

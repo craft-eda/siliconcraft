@@ -15,7 +15,7 @@
 use sc_synth::lower::check::self_check;
 use sc_synth::{CanonCounts, DecoderFault, LowerOpts, canonicalise_with, lower};
 use sc_word::{
-    FoldMutation, FoldOpts, OpKind, OpSpec, Pred, Rule, ValueId, WordIr, decoder_groups,
+    FoldFlag, FoldMutation, FoldOpts, OpKind, OpSpec, Pred, Rule, ValueId, WordIr, decoder_groups,
 };
 
 use crate::common::fixture::{libs, match_lib};
@@ -76,10 +76,7 @@ fn check(
 
 /// The mutated rule fires and the oracle rejects the result at some width of `small`.
 fn rejected(rule: Rule, m: FoldMutation, small: std::ops::RangeInclusive<u32>, build: Build<'_>) {
-    let opts = FoldOpts {
-        mutation: Some(m),
-        ..FoldOpts::all()
-    };
+    let opts = FoldOpts::all().mutated(m);
     let mut found = false;
     for w in small {
         let b = module(w, build);
@@ -120,10 +117,7 @@ fn decoder_slice_is_an_equality_with_the_index() {
 
 #[test]
 fn decoder_slice_is_off_with_the_option() {
-    let off = FoldOpts {
-        decoders: false,
-        ..all()
-    };
+    let off = all().with(FoldFlag::Decoders, false);
     check(Rule::DecoderSlice, false, off, 2..=3, &[], &decoder);
 }
 
@@ -386,10 +380,7 @@ fn a_sum_with_another_reader_keeps_its_adder_unless_the_timing_arm_is_on() {
     for (_, _, after) in &r {
         assert_eq!(count(after, OpKind::Add), 1);
     }
-    let timing = FoldOpts {
-        add_eq_shared: true,
-        ..all()
-    };
+    let timing = all().with(FoldFlag::AddEqShared, true);
     check(Rule::AddEqCarryFree, true, timing, 1..=4, &[8], shared);
 }
 
@@ -596,10 +587,7 @@ fn arms_at_a_wide_width_are_proved() {
 
 #[test]
 fn arm_mutation_is_rejected() {
-    let opts = FoldOpts {
-        mutation: Some(FoldMutation::ArmComplement),
-        ..all()
-    };
+    let opts = all().mutated(FoldMutation::ArmComplement);
     let b = module(0, &|b, _| arms(b, true));
     let (after, counts) = run(&b, opts);
     assert!(

@@ -297,10 +297,10 @@ impl FoldGraph {
                     && vw == self.w(x)
                 {
                     let hit = k < (1u64 << vw) && set >> k & 1 == 1;
-                    let verdict = if !hit {
-                        Some(false)
-                    } else {
+                    let verdict = if hit {
                         set.is_power_of_two().then_some(true)
+                    } else {
+                        Some(false)
                     };
                     if let Some(eq) = verdict {
                         arm.folds += 1;

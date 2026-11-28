@@ -347,16 +347,17 @@ fn finish(
             n if n == Canonicalise::META.name => {
                 // Constants fold and every op takes its canonical form, checked by the runner like the
                 // passes before.
-                let mut canon = Canonicalise::with(sc_word::FoldOpts {
-                    arms: switches.arm_specialise,
-                    decoders: switches.compare_rules,
-                    min_max: switches.compare_rules,
-                    sub_compare: switches.compare_rules,
-                    add_eq: switches.compare_rules,
-                    add_eq_shared: switches.add_eq_shared,
-                    add_ult: switches.compare_rules,
-                    mutation: None,
-                });
+                let rules = switches.compare_rules;
+                let mut canon = Canonicalise::with(
+                    sc_word::FoldOpts::default()
+                        .with(sc_word::FoldFlag::Arms, switches.arm_specialise)
+                        .with(sc_word::FoldFlag::Decoders, rules)
+                        .with(sc_word::FoldFlag::MinMax, rules)
+                        .with(sc_word::FoldFlag::SubCompare, rules)
+                        .with(sc_word::FoldFlag::AddEq, rules)
+                        .with(sc_word::FoldFlag::AddEqShared, switches.add_eq_shared)
+                        .with(sc_word::FoldFlag::AddUlt, rules),
+                );
                 if let Err(e) = run_pass(&mut ctx.env, &mut canon, &mut subject, &WordRefinement) {
                     diags.push(e);
                     return Err(fail(ctx, diags, "canonicalising the ops"));
