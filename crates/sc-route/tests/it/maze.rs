@@ -909,3 +909,99 @@ fn parts_that_meet_in_the_gcell_of_a_pin_are_not_joined_by_the_pin() {
     }
     assert!(ripped > 1000, "{ripped}");
 }
+
+/// A digest of a route: the runs and vias in order.
+fn digest(runs: &[GridRun], vias: &[GVia]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut put = |v: u64| {
+        h ^= v;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    };
+    for r in runs {
+        for v in [r.layer.into(), r.line.into(), r.lo.into(), r.hi.into()] {
+            put(v);
+        }
+    }
+    put(u64::MAX);
+    for v in vias {
+        for x in [v.layer.into(), v.x.into(), v.y.into()] {
+            put(x);
+        }
+    }
+    h
+}
+
+/// The route of `pins` on a grid of 60 by 50 GCells with random demand, and its digest.
+fn many_pin_route(pins: &[(u16, u16)], seed: u64) -> (Vec<GridRun>, Vec<GVia>, RouteGrid) {
+    let g = grid(60, 50, 4, &[]);
+    let nt = g.tiles().len();
+    let demand = DemandMap::new(4, nt);
+    let history = vec![0; 4 * nt];
+    let mut rng = Rng(seed);
+    for l in 0..4 {
+        for t in 0..nt {
+            demand.add(l, t, i64::try_from(rng.below(1500)).unwrap());
+        }
+    }
+    let cost = NthuCost::new(&LogisticCost::new(4.0, 1.0, 20), 3);
+    let c = ctx(&g, &cost, &demand, &history);
+    let u = MazeUnits::new(&g, &cost);
+    let bx = MazeBox::around(pins, 1, &g);
+    let (mut runs, mut vias) = (Vec::new(), Vec::new());
+    let mut work = MazeWork::default();
+    route_net(&c, &u, (bx, 4), pins, &mut work, &mut runs, &mut vias);
+    (runs, vias, g)
+}
+
+fn random_pins(n: usize, seed: u64) -> Vec<(u16, u16)> {
+    let mut rng = Rng(seed);
+    (0..n)
+        .map(|_| {
+            (
+                u16::try_from(rng.below(60)).unwrap(),
+                u16::try_from(rng.below(50)).unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_net_of_more_pins_than_the_nearest_pin_rule_takes_connects_them_all() {
+    // 1500 pins (above the 1024 of the nearest pin rule, which aims at the first pin left in
+    // column, row order) over many blocks of the tree index: every pin is on the route, and
+    // the route is the one the search made before the index and the cursor (a digest taken
+    // there), so a different aim or start set shows.
+    let pins = random_pins(1500, 11);
+    let (runs, vias, g) = many_pin_route(&pins, 3);
+    let mut cells = pins.clone();
+    cells.sort_unstable();
+    cells.dedup();
+    assert!(cells.len() > 1024, "{}", cells.len());
+    assert!(connects(&g, &runs, &vias, &cells));
+    assert_eq!(
+        digest(&runs, &vias),
+        3_560_708_639_565_220_444,
+        "{} runs, {} vias",
+        runs.len(),
+        vias.len()
+    );
+}
+
+#[test]
+fn a_net_of_forty_pins_over_many_blocks_has_the_route_of_the_scan_of_its_whole_tree() {
+    // 40 pins on a grid of 60 by 50 GCells: the nearest pin rule and a tree over several blocks
+    // of the index. The digest is that of the search that scanned the whole tree.
+    let pins = random_pins(40, 5);
+    let (runs, vias, g) = many_pin_route(&pins, 9);
+    let mut cells = pins.clone();
+    cells.sort_unstable();
+    cells.dedup();
+    assert!(connects(&g, &runs, &vias, &cells));
+    assert_eq!(
+        digest(&runs, &vias),
+        17_526_043_325_730_549_762,
+        "{} runs, {} vias",
+        runs.len(),
+        vias.len()
+    );
+}

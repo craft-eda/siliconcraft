@@ -15,7 +15,8 @@
 //! Robust Global Router for Modern Designs", IEEE TCAD 2010, doi 10.1109/TCAD.2010.2061590).
 //! The first search starts at the `GCell` of pin 0 on every layer, at the cost of the via
 //! stack from the pin layer. Each later search starts from the nodes of the tree whose
-//! heuristic is within 8 cheapest steps of the least, at cost 0. A search aims at the
+//! heuristic is within 8 cheapest steps of the least, at cost 0, found by block of the tree
+//! so that a search does not look at the whole tree. A search aims at the
 //! unconnected pin nearest to the pin connected last (above 1024 pins, at the first in column,
 //! row order) and stops at the first `GCell` of any unconnected pin it reaches, where the via
 //! stack down to the pin layer is added before it may stop. A pin `GCell` that a path crosses
@@ -350,6 +351,114 @@ pub struct MazeWork {
     part_left: Vec<bool>,
     /// Per pin: the kept part that holds it, or `NONE`.
     pin_part: Vec<u32>,
+    /// The pins of the kept parts as (part, pin), sorted.
+    part_pins: Vec<(u32, u32)>,
+    /// The tree nodes by block of the box, for the start nodes of a search.
+    index: TreeIndex,
+}
+
+/// The side of a block of the tree index, in `GCell`s.
+const BLOCK: usize = 16;
+
+/// The nodes of the tree of a net, by block of `BLOCK` by `BLOCK` `GCell`s of the box, so that
+/// the start nodes of a search come from the blocks near its aim and not from the whole tree:
+/// the cost of a search then does not grow with the nodes of the tree, which for a net of tens
+/// of thousands of pins would make its searches the square of its pins. A block holds the
+/// positions of its nodes in the list of tree nodes.
+#[derive(Debug, Default)]
+struct TreeIndex {
+    blocks: Vec<Vec<u32>>,
+    /// The blocks that hold a node.
+    used: Vec<u32>,
+    /// Block columns.
+    nbx: usize,
+    /// The lower bound of the heuristic of each used block, and the block.
+    order: Vec<(u64, u32)>,
+    /// The positions picked for a search.
+    hit: Vec<u32>,
+}
+
+impl TreeIndex {
+    /// Empties the index for a box of `bw` columns and `bh` rows.
+    fn reset(&mut self, bw: usize, bh: usize) {
+        for &b in &self.used {
+            self.blocks[b as usize].clear();
+        }
+        self.used.clear();
+        self.nbx = bw.div_ceil(BLOCK);
+        let need = self.nbx * bh.div_ceil(BLOCK);
+        if self.blocks.len() < need {
+            self.blocks.resize_with(need, Vec::new);
+        }
+    }
+
+    /// Adds the node at position `pos` of the tree list, in column `x`, row `y`.
+    fn add(&mut self, x: usize, y: usize, pos: u32) {
+        let b = (y / BLOCK) * self.nbx + x / BLOCK;
+        if self.blocks[b].is_empty() {
+            self.used.push(u32::try_from(b).unwrap_or(0));
+        }
+        self.blocks[b].push(pos);
+    }
+
+    /// The positions of the nodes whose heuristic `h` is within `reach` of the least, in
+    /// ascending order, in `self.hit`. `aim` is the columns and rows of the box the heuristic
+    /// aims at (low x, low y, high x, high y), `xy` the column and row of a position. `h` falls
+    /// with the distance to the aim on each axis, so a block is no nearer than its cell
+    /// nearest to the aim; blocks are looked at by that bound and the rest are left.
+    fn near(
+        &mut self,
+        h: impl Fn(usize, usize) -> u64,
+        aim: (usize, usize, usize, usize),
+        reach: u64,
+        xy: impl Fn(u32) -> (usize, usize),
+    ) {
+        self.hit.clear();
+        self.order.clear();
+        let nbx = self.nbx;
+        for &b in &self.used {
+            let (bx, by) = (b as usize % nbx * BLOCK, b as usize / nbx * BLOCK);
+            let near = |lo: usize, hi: usize, a0: usize, a1: usize| {
+                if hi < a0 {
+                    hi
+                } else if lo > a1 {
+                    lo
+                } else {
+                    lo.max(a0)
+                }
+            };
+            let (cx, cy) = (
+                near(bx, bx + BLOCK - 1, aim.0, aim.2),
+                near(by, by + BLOCK - 1, aim.1, aim.3),
+            );
+            self.order.push((h(cx, cy), b));
+        }
+        self.order.sort_unstable();
+        // The least heuristic of any node: blocks by their bound, until a bound passes it.
+        let mut hmin = u64::MAX;
+        for &(lb, b) in &self.order {
+            if lb > hmin {
+                break;
+            }
+            for &p in &self.blocks[b as usize] {
+                let (x, y) = xy(p);
+                hmin = hmin.min(h(x, y));
+            }
+        }
+        let limit = hmin.saturating_add(reach);
+        for &(lb, b) in &self.order {
+            if lb > limit {
+                break;
+            }
+            for &p in &self.blocks[b as usize] {
+                let (x, y) = xy(p);
+                if h(x, y) <= limit {
+                    self.hit.push(p);
+                }
+            }
+        }
+        self.hit.sort_unstable();
+    }
 }
 
 impl MazeWork {
@@ -374,6 +483,13 @@ impl MazeWork {
         }
         self.epoch += 1;
         self.epoch
+    }
+
+    /// Adds node `v` of the box (`cells` per layer, `bw` columns) to the tree.
+    fn push_node(&mut self, v: usize, cells: usize, bw: usize) {
+        let pos = u32::try_from(self.nodes.len()).unwrap_or(u32::MAX);
+        self.nodes.push(u32::try_from(v).unwrap_or(0));
+        self.index.add(v % cells % bw, v % cells / bw, pos);
     }
 
     fn next_net(&mut self) -> u32 {
@@ -592,6 +708,7 @@ pub fn route_net_kept(
     }
     let net = w.next_net();
     w.nodes.clear();
+    w.index.reset(bw, bh);
     w.path.clear();
     let (x0, y0) = (usize::from(bx.lo.0), usize::from(bx.lo.1));
     let cell_of = |v: usize| (v % cells % bw, v % cells / bw, v / cells);
@@ -610,6 +727,7 @@ pub fn route_net_kept(
     w.part_left.clear();
     w.pin_part.clear();
     w.pin_part.resize(w.pins.len(), NONE);
+    w.part_pins.clear();
     let mut first = true;
     // The pin connected last; the next search aims at the unconnected pin nearest to it.
     let mut last = root;
@@ -637,6 +755,13 @@ pub fn route_net_kept(
             w.part_box.push(b);
             w.part_left.push(true);
         }
+        for p in 0..w.pins.len() {
+            if w.pin_part[p] != NONE {
+                w.part_pins
+                    .push((w.pin_part[p], u32::try_from(p).unwrap_or(0)));
+            }
+        }
+        w.part_pins.sort_unstable();
         let rootp = k.root.map(|j| j as usize);
         for j in 0..k.parts() {
             let lo = if j == 0 {
@@ -648,7 +773,7 @@ pub fn route_net_kept(
                 let v = w.part_nodes[q] as usize;
                 if Some(j) == rootp {
                     w.tree[v] = net;
-                    w.nodes.push(u32::try_from(v).unwrap_or(0));
+                    w.push_node(v, cells, bw);
                 } else {
                     w.ctag[v] = net;
                     w.cid[v] = u32::try_from(j).unwrap_or(0);
@@ -658,20 +783,33 @@ pub fn route_net_kept(
         if let Some(j) = rootp {
             w.part_left[j] = false;
             first = false;
-            for p in 0..w.pins.len() {
-                if w.pin_part[p] as usize == j {
-                    w.done[p] = true;
-                }
+            for &(_, p) in pins_of_part(&w.part_pins, j) {
+                w.done[p as usize] = true;
             }
         }
     }
     let stack = |l: usize| stack_cost(ctx, units, l);
     let pops_before = w.search.pops;
     let reach = SOURCE_SLACK * units.step();
+    // The pins left stop a search: their `GCell`s carry the epoch of the net until the pin is
+    // connected, so a search does not mark them again (a net of tens of thousands of pins would
+    // otherwise spend its time on the marks).
+    let epoch = w.next_epoch();
+    for k in 0..w.pins.len() {
+        if w.done[k] || w.pin_part[k] != NONE {
+            continue;
+        }
+        let (i, j) = w.pins[k];
+        let c = (usize::from(j) - y0) * bw + (usize::from(i) - x0);
+        w.target[c] = epoch;
+        w.pin[c] = u32::try_from(k).unwrap_or(u32::MAX);
+    }
+    // Above `NEAREST_MAX` pins the aim is the first pin left in column, row order; the pins
+    // before this one are connected or in a kept part, and stay so.
+    let mut first_left = 0;
     loop {
         // The pins left and the parts left: every one stops a search; the nearest to the last
         // pin connected is the aim.
-        let epoch = w.next_epoch();
         let mut aim: Option<(MazeBox, u32)> = None;
         let near = w.pins.len() <= NEAREST_MAX;
         let dist = |b: MazeBox| {
@@ -680,20 +818,34 @@ pub fn route_net_kept(
             };
             d(last.0, b.lo.0, b.hi.0) + d(last.1, b.lo.1, b.hi.1)
         };
-        for (k, &(i, j)) in w.pins.iter().enumerate() {
-            if w.done[k] || w.pin_part[k] != NONE {
-                continue;
+        if near {
+            for (k, &(i, j)) in w.pins.iter().enumerate() {
+                if w.done[k] || w.pin_part[k] != NONE {
+                    continue;
+                }
+                let b = MazeBox {
+                    lo: (i, j),
+                    hi: (i, j),
+                };
+                let d = dist(b);
+                if aim.is_none_or(|(_, best)| d < best) {
+                    aim = Some((b, d));
+                }
             }
-            let c = (usize::from(j) - y0) * bw + (usize::from(i) - x0);
-            w.target[c] = epoch;
-            w.pin[c] = u32::try_from(k).unwrap_or(u32::MAX);
-            let b = MazeBox {
-                lo: (i, j),
-                hi: (i, j),
-            };
-            let d = if near { dist(b) } else { 0 };
-            if aim.is_none_or(|(_, best)| d < best) {
-                aim = Some((b, d));
+        } else {
+            while first_left < w.pins.len()
+                && (w.done[first_left] || w.pin_part[first_left] != NONE)
+            {
+                first_left += 1;
+            }
+            if let Some(&(i, j)) = w.pins.get(first_left) {
+                aim = Some((
+                    MazeBox {
+                        lo: (i, j),
+                        hi: (i, j),
+                    },
+                    0,
+                ));
             }
         }
         for (j, &b) in w.part_box.iter().enumerate() {
@@ -727,22 +879,14 @@ pub fn route_net_kept(
         } else {
             // The tree nodes near the aim start the search: those within `reach` of the
             // nearest. A start node far away would take a longer path to the aim.
-            let hmin = w
-                .nodes
-                .iter()
-                .map(|&v| {
-                    let (x, y, _) = cell_of(v as usize);
-                    h(x, y)
-                })
-                .min()
-                .unwrap_or(0);
-            for &v in &w.nodes {
-                let vu = v as usize;
-                let (x, y, _) = cell_of(vu);
-                let hv = h(x, y);
-                if hv > hmin + reach {
-                    continue;
-                }
+            let nodes = &w.nodes;
+            w.index.near(h, (ax, ay, ax2, ay2), reach, |p| {
+                let (x, y, _) = cell_of(nodes[p as usize] as usize);
+                (x, y)
+            });
+            for &p in &w.index.hit {
+                let v = nodes[p as usize];
+                let (x, y, _) = cell_of(v as usize);
                 hold(x, y);
                 w.sources.push((v, 0));
             }
@@ -799,19 +943,17 @@ pub fn route_net_kept(
                     w.ctag[u] = 0;
                     if w.tree[u] != net {
                         w.tree[u] = net;
-                        w.nodes.push(w.part_nodes[q]);
+                        w.push_node(u, cells, bw);
                     }
                 }
                 w.part_left[j] = false;
-                for p in 0..w.pins.len() {
-                    if w.pin_part[p] as usize == j {
-                        w.done[p] = true;
-                    }
+                for &(_, p) in pins_of_part(&w.part_pins, j) {
+                    w.done[p as usize] = true;
                 }
             }
             if w.tree[v] != net {
                 w.tree[v] = net;
-                w.nodes.push(u32::try_from(v).unwrap_or(0));
+                w.push_node(v, cells, bw);
             }
             let (x, y, _) = cell_of(v);
             if w.target[y * bw + x] == epoch {
@@ -820,6 +962,7 @@ pub fn route_net_kept(
                     last = w.pins[k];
                 }
                 w.done[k] = true;
+                w.target[y * bw + x] = 0;
             }
             let Some(p) = w.search.parent(u32::try_from(v).unwrap_or(0)) else {
                 break;
@@ -870,8 +1013,9 @@ pub fn route_net_kept(
     // The stack of each pin from the lowest routing layer up to the lowest layer of the route
     // in its GCell, as vias: a search may start or stop on any layer at the price of the
     // stack, so the stack is part of the route whatever layer it reached.
+    let cover = Cover::new(grid, runs, vias);
     for &c in &w.pins {
-        if let Some(top) = lowest_at(grid, runs, vias, c) {
+        if let Some(top) = cover.lowest(c) {
             for l in 0..top {
                 vias.push(GVia {
                     layer: l,
@@ -906,32 +1050,42 @@ pub fn for_wire_demand(grid: &RouteGrid, runs: &[GridRun], mut f: impl FnMut(usi
     }
 }
 
-/// The lowest layer of the route at `GCell` `(x, y)`: of the runs that cover it and the vias
-/// in it.
-fn lowest_at(
-    grid: &RouteGrid,
-    runs: &[GridRun],
-    vias: &[GVia],
-    (x, y): (GIdx, GIdx),
-) -> Option<u8> {
-    let mut lo: Option<u8> = None;
-    let mut keep = |l: u8| lo = Some(lo.map_or(l, |m| m.min(l)));
-    for r in runs {
-        let (line, along) = if grid.horizontal(usize::from(r.layer)) {
-            (y, x)
-        } else {
-            (x, y)
-        };
-        if r.line == line && r.lo <= along && along <= r.hi {
-            keep(r.layer);
+/// The entries of part `j` in the sorted list of (part, pin).
+fn pins_of_part(v: &[(u32, u32)], j: usize) -> &[(u32, u32)] {
+    let j = u32::try_from(j).unwrap_or(u32::MAX);
+    let lo = v.partition_point(|e| e.0 < j);
+    let hi = v.partition_point(|e| e.0 <= j);
+    &v[lo..hi]
+}
+
+/// The layers of a route by `GCell`, sorted: for the lowest layer of the route at any `GCell`
+/// by search, so that a net of many pins does not scan its whole route for each pin.
+struct Cover(Vec<(u32, u8)>);
+
+impl Cover {
+    /// The cells of the runs and of the vias, each with its layer.
+    fn new(grid: &RouteGrid, runs: &[GridRun], vias: &[GVia]) -> Cover {
+        let key = |x: GIdx, y: GIdx| (u32::from(y) << 16) | u32::from(x);
+        let mut v: Vec<(u32, u8)> = Vec::new();
+        for r in runs {
+            if grid.horizontal(usize::from(r.layer)) {
+                v.extend((r.lo..=r.hi).map(|x| (key(x, r.line), r.layer)));
+            } else {
+                v.extend((r.lo..=r.hi).map(|y| (key(r.line, y), r.layer)));
+            }
         }
+        v.extend(vias.iter().map(|b| (key(b.x, b.y), b.layer)));
+        v.sort_unstable();
+        Cover(v)
     }
-    for v in vias {
-        if (v.x, v.y) == (x, y) {
-            keep(v.layer);
-        }
+
+    /// The lowest layer of the route at `GCell` `(x, y)`: of the runs that cover it and the vias
+    /// in it.
+    fn lowest(&self, (x, y): (GIdx, GIdx)) -> Option<u8> {
+        let k = (u32::from(y) << 16) | u32::from(x);
+        let i = self.0.partition_point(|e| e.0 < k);
+        self.0.get(i).filter(|e| e.0 == k).map(|e| e.1)
     }
-    lo
 }
 
 /// The lengths of a route in wires and vias (a maze route) into `out`, by the rule of a stored
@@ -966,8 +1120,9 @@ pub fn wire_lengths(
     seen.sort_unstable();
     seen.dedup();
     if !runs.is_empty() || !vias.is_empty() {
+        let cover = Cover::new(grid, runs, vias);
         for &c in &seen {
-            if let Some(l) = lowest_at(grid, runs, vias, c) {
+            if let Some(l) = cover.lowest(c) {
                 let top = i32::from(l);
                 if top > pin_layer {
                     out.vias += u64::from((top - pin_layer).unsigned_abs());
@@ -981,4 +1136,95 @@ pub fn wire_lengths(
     w.runs.extend_from_slice(runs);
     out.runs = union_runs(grid, &mut w.runs, &mut w.splits, &mut out.grid);
     out.length.copy_from_slice(&out.grid);
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "small counts and coordinates of a test"
+)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::TreeIndex;
+
+    /// A heuristic that falls with the distance to the aim box on each axis, with unequal steps
+    /// per column and row, as the prefix sums of the units are.
+    fn h(aim: (usize, usize, usize, usize)) -> impl Fn(usize, usize) -> u64 {
+        move |x, y| {
+            let d = |v: usize, lo: usize, hi: usize| {
+                (lo.saturating_sub(v) + v.saturating_sub(hi)) as u64
+            };
+            3 * d(x, aim.0, aim.2) + 5 * d(y, aim.1, aim.3)
+        }
+    }
+
+    fn lcg(s: &mut u64) -> usize {
+        *s = s
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (*s >> 33) as usize
+    }
+
+    #[test]
+    fn the_start_nodes_are_those_of_a_scan_of_the_whole_tree() {
+        let (bw, bh) = (70, 55);
+        let mut s = 5;
+        for case in 0..200 {
+            let n = 1 + lcg(&mut s) % 400;
+            let nodes: Vec<(usize, usize)> = (0..n)
+                .map(|_| (lcg(&mut s) % bw, lcg(&mut s) % bh))
+                .collect();
+            let (x0, y0) = (lcg(&mut s) % bw, lcg(&mut s) % bh);
+            let aim = (
+                x0,
+                y0,
+                (x0 + lcg(&mut s) % 4).min(bw - 1),
+                (y0 + lcg(&mut s) % 4).min(bh - 1),
+            );
+            let reach = (lcg(&mut s) % 60) as u64;
+            let mut index = TreeIndex::default();
+            index.reset(bw, bh);
+            for (p, &(x, y)) in nodes.iter().enumerate() {
+                index.add(x, y, p as u32);
+            }
+            index.near(h(aim), aim, reach, |p| nodes[p as usize]);
+            let hf = h(aim);
+            let least = nodes.iter().map(|&(x, y)| hf(x, y)).min().unwrap();
+            let want: Vec<u32> = (0..n as u32)
+                .filter(|&p| {
+                    let (x, y) = nodes[p as usize];
+                    hf(x, y) <= least + reach
+                })
+                .collect();
+            assert_eq!(index.hit, want, "case {case}");
+        }
+    }
+
+    #[test]
+    fn a_search_looks_at_the_nodes_near_its_aim_and_not_at_the_whole_tree() {
+        // 90 000 nodes on a 300 by 300 box, the aim in a corner: the blocks far from it are
+        // left by their bound, so the nodes looked at stay a small share of the tree.
+        let (bw, bh) = (300, 300);
+        let mut index = TreeIndex::default();
+        index.reset(bw, bh);
+        let nodes: Vec<(usize, usize)> = (0..bw * bh).map(|v| (v % bw, v / bw)).collect();
+        for (p, &(x, y)) in nodes.iter().enumerate() {
+            index.add(x, y, p as u32);
+        }
+        let aim = (0, 0, 1, 1);
+        let looked = Cell::new(0_u64);
+        index.near(h(aim), aim, 16, |p| {
+            looked.set(looked.get() + 1);
+            nodes[p as usize]
+        });
+        assert!(index.hit.len() > 1);
+        assert!(
+            looked.get() < 4000,
+            "{} of {} nodes",
+            looked.get(),
+            nodes.len()
+        );
+    }
 }
