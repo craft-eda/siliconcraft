@@ -203,3 +203,61 @@ fn a_placed_graph_refuses_a_fanin_that_is_not_on_an_earlier_level() {
     );
     assert_eq!(Graph::placed(&[], ok).map(|g| g.len()), Ok(0));
 }
+
+#[test]
+fn evaluating_the_slots_of_a_cone_equals_a_full_evaluation_after_an_input_changes() {
+    use crate::common::{Mode, Rng, build_mode, inputs_of, random_graph};
+    let mut rng = Rng(77);
+    for case in 0..40 {
+        let specs = random_graph(&mut rng, 5, 50, case % 2 == 0);
+        for mode in [Mode::Placed, Mode::Ordered] {
+            let (g, ids) = build_mode(&specs, mode);
+            let mut vals = Values::new(&g, 3).unwrap();
+            for (i, s) in specs.iter().enumerate() {
+                if matches!(s, Spec::Input) {
+                    for w in vals.row_mut(g.slot(ids[i])) {
+                        *w = rng.next();
+                    }
+                }
+            }
+            g.evaluate(&mut vals);
+            // Change the first input; the cone is every node that reads it, transitively.
+            let first = specs.iter().position(|s| matches!(s, Spec::Input)).unwrap();
+            assert!(inputs_of(&specs) > 0);
+            for w in vals.row_mut(g.slot(ids[first])) {
+                *w = rng.next();
+            }
+            let mut dirty = vec![false; specs.len()];
+            dirty[first] = true;
+            for (i, s) in specs.iter().enumerate() {
+                let fan: Vec<usize> = match s {
+                    Spec::And(a, b) | Spec::Xor(a, b) => vec![a.0, b.0],
+                    Spec::Mux(a, b, c) => vec![a.0, b.0, c.0],
+                    Spec::Table(_, f) => f.iter().map(|x| x.0).collect(),
+                    _ => vec![],
+                };
+                if fan.iter().any(|&f| dirty[f]) {
+                    dirty[i] = true;
+                }
+            }
+            let mut slots: Vec<usize> = (0..specs.len())
+                .filter(|&i| dirty[i] && i != first)
+                .map(|i| g.slot(ids[i]))
+                .collect();
+            slots.sort_unstable();
+            let mut full = vals.clone();
+            g.evaluate(&mut full);
+            g.evaluate_slots(&mut vals, &slots);
+            assert_eq!(vals, full, "case {case} {mode:?}");
+        }
+    }
+}
+
+#[test]
+#[should_panic(expected = "slots must ascend")]
+fn slots_out_of_order_are_refused() {
+    let specs = vec![Spec::Input, Spec::Input, Spec::And((0, false), (1, false))];
+    let (g, _) = build(&specs);
+    let mut vals = Values::new(&g, 1).unwrap();
+    g.evaluate_slots(&mut vals, &[2, 1]);
+}

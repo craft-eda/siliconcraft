@@ -324,6 +324,36 @@ pub(crate) fn ordered_body(
 }
 
 impl Graph {
+    /// Evaluates only the nodes at `slots` (strictly ascending), in that order, on the calling
+    /// thread: the re-simulation of a cone after some input rows changed. An input row is left
+    /// as it is. The rows the nodes read must be current: `slots` is closed under the fanins
+    /// that depend on a changed input (the transitive fanin of the cone, inputs aside), or the
+    /// rows outside it are untouched since the last evaluation. Ascending slots are a valid
+    /// order for an ordered graph and for a placed one (a fanin is on an earlier level, so on a
+    /// lower slot). The cost is the nodes named, not the graph.
+    ///
+    /// The values at the slots are those a full [`Graph::evaluate`] gives when the closure
+    /// condition holds.
+    ///
+    /// # Panics
+    /// When `values` is not of this graph, a slot is not a node of it, or the slots do not ascend.
+    pub fn evaluate_slots(&self, values: &mut Values, slots: &[usize]) {
+        let w = values.words;
+        assert_eq!(values.rows, self.len(), "values of another graph");
+        if w == 0 {
+            return;
+        }
+        let carry: &[u8] = &values.carry;
+        let g = (&self.fan[..], &self.progs[..]);
+        let mut last = None;
+        for &s in slots {
+            assert!(last.is_none_or(|l| l < s), "slots must ascend");
+            last = Some(s);
+            let (done, rest) = values.data.split_at_mut(s * w);
+            eval_node(&self.nodes[s], g, done, carry, &mut rest[..w], w);
+        }
+    }
+
     /// Evaluates every node above the inputs into `values`, level by level; the rows of the
     /// inputs are as the caller filled them.
     ///
