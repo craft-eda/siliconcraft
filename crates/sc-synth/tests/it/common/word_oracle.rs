@@ -218,36 +218,11 @@ pub fn copy(ir: &WordIr, free: Free, probe: Option<(ValueId, u64)>) -> Copy {
                 })),
                 k @ (OpKind::Zext | OpKind::Sext) => Some(b.ext(k, args[0], w)),
                 OpKind::Mux => Some(b.mux(args[0], args[1], args[2])),
-                OpKind::OnehotMux => {
-                    let v = b.op(OpSpec::OnehotMux {
-                        sel: args[0],
-                        data: &args[1..],
-                    });
-                    if free == Free::All {
-                        // Exactly one bit set: `sel != 0 && sel & (sel - 1) == 0`.
-                        let sw = ir.value_width(ir.op_args(op)[0]);
-                        let (z, one) = (b.k(sw, 0), b.k(sw, 1));
-                        let nz = b.cmp(Pred::Ne, args[0], z);
-                        let dec = b.n2(OpKind::Sub, args[0], one);
-                        let low = b.n2(OpKind::And, args[0], dec);
-                        let single = b.cmp(Pred::Eq, low, z);
-                        let ok = b.n2(OpKind::And, nz, single);
-                        let fresh = b.input(&format!("dc{}", dcs.len()), w);
-                        dcs.push((fresh, w));
-                        Some(b.mux(ok, v, fresh))
-                    } else {
-                        Some(v)
-                    }
-                }
+                OpKind::OnehotMux => Some(onehot(&mut b, ir, op, &args, w, free, &mut dcs)),
                 k @ (OpKind::DivU | OpKind::DivS | OpKind::ModU | OpKind::ModS)
                     if free == Free::All =>
                 {
-                    let v = b.nary(k, &args);
-                    let z = b.k(w, 0);
-                    let zero = b.cmp(Pred::Eq, args[1], z);
-                    let fresh = b.input(&format!("dc{}", dcs.len()), w);
-                    dcs.push((fresh, w));
-                    Some(b.mux(zero, fresh, v))
+                    Some(division(&mut b, k, &args, w, &mut dcs))
                 }
                 k => Some(b.nary(k, &args)),
             };
@@ -255,19 +230,8 @@ pub fn copy(ir: &WordIr, free: Free, probe: Option<(ValueId, u64)>) -> Copy {
                 if let Some((pv, mask)) = probe
                     && pv == value(ir, op)
                 {
-                    let xs = if let Some(x) = probe_input {
-                        x
-                    } else {
-                        let x = b.input("xs", w);
-                        probe_input = Some(x);
-                        x
-                    };
-                    let full = if w >= 64 { u64::MAX } else { (1u64 << w) - 1 };
-                    let keep = b.k(w, mask & full);
-                    let drop = b.k(w, !mask & full);
-                    let lo = b.n2(OpKind::And, n, keep);
-                    let hi = b.n2(OpKind::And, xs, drop);
-                    n = b.n2(OpKind::Or, lo, hi);
+                    let xs = *probe_input.get_or_insert_with(|| b.input("xs", w));
+                    n = probed(&mut b, n, xs, w, mask);
                 }
                 map.insert(value(ir, op).raw(), n);
             }
@@ -283,6 +247,62 @@ pub fn copy(ir: &WordIr, free: Free, probe: Option<(ValueId, u64)>) -> Copy {
         b.out("xs_out", x);
     }
     Copy { ir: b.ir, dcs, map }
+}
+
+/// A one-hot mux; with `Free::All` a select that is not one-hot gives a fresh input.
+fn onehot(
+    b: &mut B,
+    ir: &WordIr,
+    op: OpId,
+    args: &[ValueId],
+    w: u32,
+    free: Free,
+    dcs: &mut Vec<(ValueId, u32)>,
+) -> ValueId {
+    let v = b.op(OpSpec::OnehotMux {
+        sel: args[0],
+        data: &args[1..],
+    });
+    if free != Free::All {
+        return v;
+    }
+    // Exactly one bit set: `sel != 0 && sel & (sel - 1) == 0`.
+    let sw = ir.value_width(ir.op_args(op)[0]);
+    let (z, one) = (b.k(sw, 0), b.k(sw, 1));
+    let nz = b.cmp(Pred::Ne, args[0], z);
+    let dec = b.n2(OpKind::Sub, args[0], one);
+    let low = b.n2(OpKind::And, args[0], dec);
+    let single = b.cmp(Pred::Eq, low, z);
+    let ok = b.n2(OpKind::And, nz, single);
+    let fresh = b.input(&format!("dc{}", dcs.len()), w);
+    dcs.push((fresh, w));
+    b.mux(ok, v, fresh)
+}
+
+/// A division or remainder whose result for a zero divisor is a fresh input.
+fn division(
+    b: &mut B,
+    k: OpKind,
+    args: &[ValueId],
+    w: u32,
+    dcs: &mut Vec<(ValueId, u32)>,
+) -> ValueId {
+    let v = b.nary(k, args);
+    let z = b.k(w, 0);
+    let zero = b.cmp(Pred::Eq, args[1], z);
+    let fresh = b.input(&format!("dc{}", dcs.len()), w);
+    dcs.push((fresh, w));
+    b.mux(zero, fresh, v)
+}
+
+/// `(n & mask) | (xs & !mask)` at width `w`.
+fn probed(b: &mut B, n: ValueId, xs: ValueId, w: u32, mask: u64) -> ValueId {
+    let full = if w >= 64 { u64::MAX } else { (1u64 << w) - 1 };
+    let keep = b.k(w, mask & full);
+    let drop = b.k(w, !mask & full);
+    let lo = b.n2(OpKind::And, n, keep);
+    let hi = b.n2(OpKind::And, xs, drop);
+    b.n2(OpKind::Or, lo, hi)
 }
 
 pub fn inputs_of(ir: &WordIr) -> Vec<(String, ValueId, u32)> {
