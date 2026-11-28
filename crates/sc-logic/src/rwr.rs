@@ -573,7 +573,7 @@ pub(crate) fn to_inc(x: &Xag) -> Result<IncAig, NetError> {
     for (id, g) in x.gates() {
         if g.kind != Kind::And {
             return Err(NetError(
-                "rewrite works on AIGs: the network has an XOR gate".to_owned(),
+                "the node passes work on AIGs: the network has an XOR gate".to_owned(),
             ));
         }
         let f = |l: Lit| map[l.node() as usize].not_if(l.is_compl());

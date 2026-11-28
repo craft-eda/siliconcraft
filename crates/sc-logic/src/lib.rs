@@ -30,6 +30,7 @@ pub mod lit;
 pub mod net;
 pub mod npn;
 pub mod parity;
+pub mod refactor;
 pub mod rwr;
 mod rwr_data;
 pub mod strash;

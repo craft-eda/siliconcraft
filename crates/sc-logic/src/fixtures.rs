@@ -269,6 +269,47 @@ fn and_heavy(name: &str, seed: u64, n: u32, ng: u32) -> (String, Aig) {
     (name.to_owned(), r.finish(outs))
 }
 
+/// A seeded sum of products over `n` inputs: `cubes` cubes of `lits` literals, each built from
+/// its own gates in a chain, joined by a chain of ORs, the cubes of two outputs sharing nothing.
+fn two_level(name: &str, seed: u64, n: u32, cubes: u32, lits: u32) -> (String, Aig) {
+    let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut next = move || {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        s
+    };
+    let mut r = Raw::new(n);
+    let mut outs = Vec::new();
+    for _ in 0..2 {
+        let mut sum = 1u32;
+        for _ in 0..cubes {
+            let mut acc = 0u32;
+            for k in 0..lits {
+                let l = Raw::input((next() % u64::from(n)) as u32) ^ u32::from(next() % 2 == 0);
+                acc = if k == 0 { l } else { r.and(acc, l) };
+            }
+            sum = if sum == 1 { acc } else { r.or(sum, acc) };
+        }
+        outs.push(sum);
+    }
+    (name.to_owned(), r.finish(outs))
+}
+
+/// The inputs of the recorded rows of refactoring: those of the rewriting, sums of products
+/// and wider random networks.
+#[must_use]
+pub fn refactor_inputs() -> Vec<(String, Aig)> {
+    let mut v = rewrite_inputs();
+    v.push(two_level("sop_a", 11, 6, 8, 3));
+    v.push(two_level("sop_b", 12, 8, 14, 4));
+    v.push(two_level("sop_c", 13, 10, 24, 5));
+    v.push(two_level("sop_d", 14, 12, 40, 4));
+    v.push(random("rand_f", 6, 40, 3000));
+    v.push(random("rand_g", 7, 24, 1500));
+    v
+}
+
 /// The inputs of the recorded rows of balancing: those of the structural hashing and the
 /// chains and AND-heavy networks that balancing changes.
 #[must_use]

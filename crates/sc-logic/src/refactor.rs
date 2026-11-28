@@ -1,0 +1,229 @@
+//! Refactoring of AIG cones by collapse and re-factoring: a port of ABC `refactor`.
+//!
+//! Source: ABC `src/base/abci/abcRefactor.c` (`Abc_NtkRefactor`, `Abc_NodeRefactor`,
+//! `Abc_NodeConeTruth`), `src/base/abci/abcReconv.c` (the cut, here
+//! [`crate::cut::reconv_cut`]), `src/bool/kit/kitGraph.c` (`Kit_TruthToGraph`, here
+//! [`crate::factor::truth_to_graph`]), `kitIsop.c` ([`crate::isop`]), `kitFactor.c` and `kitSop.c`
+//! ([`crate::factor`]), `src/bool/dec/decAbc.c` (`Dec_GraphToNetworkCount`,
+//! `Dec_GraphUpdateNetwork`, here [`crate::dec`]), and the command `Abc_CommandRefactor`
+//! (`src/base/abcc/abcRewrite.c`: defaults and the meaning of `-z`), all of `berkeley-abc/abc`
+//! at `bd23a971519f70b1a8dbb8d0a2c0574eeb69af69`. The method is Mishchenko, Chatterjee and
+//! Brayton, "DAG-aware AIG rewriting", DAC 2006 for the pricing; the cone, the cover and the
+//! factoring are the ones of ABC named above.
+//!
+//! What the pass does. Each AND node, in id order and once (nodes made by the pass are not
+//! visited; nodes with more than 1000 fanouts are skipped), gets a reconvergence-driven cut of at
+//! most `node_size_max` leaves. The function of the cone over the cut is computed as a truth
+//! table, converted to an ISOP (the smaller of the function and its complement) and factored
+//! algebraically into a graph. A constant cone is replaced by the constant at once. Otherwise the
+//! graph is priced in the current network: a node that exists already is free unless it is in the
+//! maximum fanout-free cone (MFFC) of the root, which is freed by the replacement; with
+//! `update_level` the root may not rise above its required level. The root is replaced when the
+//! gain (nodes freed minus nodes added) is at least `min_saved` (`-z`: 0).
+//!
+//! Restructured against the source: the truth table is a [`Tt`] of the cut size, the manager is
+//! a local value, the graph and the network are shared with `rewrite` ([`crate::dec`],
+//! [`IncAig`]). A cut with a function the ISOP or the factoring cannot take (the source's memory
+//! limits) is skipped; the source reads a null graph there. Not ported: don't cares (`-d`, the
+//! containing cone) and the node-level traces. The pass reads and writes AIGs: a network with
+//! an XOR gate is refused (use [`crate::Xag::to_aig`] and [`crate::from_aig`]).
+
+use crate::cut::reconv_cut;
+use crate::dec;
+use crate::factor::{DecGraph, truth_to_graph};
+use crate::inc::IncAig;
+use crate::lit::Lit;
+use crate::net::{NetError, Xag};
+use crate::rwr::{from_inc, to_inc};
+use crate::tt::Tt;
+use std::collections::BTreeMap;
+
+/// The most leaves of a cone the source accepts (`Abc_CommandRefactor`).
+pub const MAX_CONE_LEAVES: usize = 15;
+
+/// The fanout limit of the cut (`Abc_NtkManCutStart(.., 2, 1000)`: the first number).
+const NODE_FANOUT_STOP: usize = 2;
+
+/// Nodes with more fanouts than this are not refactored.
+const FANOUT_LIMIT: usize = 1000;
+
+/// The options of [`refactor`] (the switches of the command).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct RefactorParams {
+    /// The most leaves of the cone (`-N`, 10).
+    pub node_size_max: usize,
+    /// The fewest nodes a replacement must save (`-M`, 1).
+    pub min_saved: i64,
+    /// Keep the levels: the root may not rise above its required level (`-l`, on).
+    pub update_level: bool,
+    /// Take replacements without gain (`-z`); also set when `min_saved` is 0.
+    pub use_zeros: bool,
+}
+
+impl Default for RefactorParams {
+    fn default() -> RefactorParams {
+        RefactorParams {
+            node_size_max: 10,
+            min_saved: 1,
+            update_level: true,
+            use_zeros: false,
+        }
+    }
+}
+
+impl RefactorParams {
+    /// The command with `-z`.
+    #[must_use]
+    pub fn zeros() -> RefactorParams {
+        RefactorParams {
+            use_zeros: true,
+            ..RefactorParams::default()
+        }
+    }
+}
+
+/// The counts of a run (`Abc_NtkManRefPrintStats`).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct RefactorStats {
+    /// Nodes looked at.
+    pub considered: u32,
+    /// Nodes replaced.
+    pub refactored: u32,
+    /// The sum of the gains of the replaced nodes.
+    pub gained: u32,
+}
+
+/// The function of the cone of `root` over `leaves` (variable `i` is `leaves[i]`).
+fn cone_truth(aig: &IncAig, root: u32, leaves: &[u32]) -> Tt {
+    let n = u8::try_from(leaves.len()).unwrap_or(u8::MAX);
+    let mut memo: BTreeMap<u32, Tt> = BTreeMap::new();
+    for (i, &l) in leaves.iter().enumerate() {
+        memo.insert(l, Tt::var(n, u8::try_from(i).unwrap_or(0)));
+    }
+    // postorder without recursion
+    let mut stack = vec![(root, false)];
+    while let Some((id, done)) = stack.pop() {
+        if memo.contains_key(&id) {
+            continue;
+        }
+        let Some(f) = aig.fanins(id) else {
+            memo.insert(id, Tt::zero(n));
+            continue;
+        };
+        if done {
+            let get = |l: Lit| {
+                let t = memo.get(&l.node()).cloned().unwrap_or_else(|| Tt::zero(n));
+                if l.is_compl() { !t } else { t }
+            };
+            let t = &get(f[0]) & &get(f[1]);
+            memo.insert(id, t);
+        } else {
+            stack.push((id, true));
+            stack.push((f[1].node(), false));
+            stack.push((f[0].node(), false));
+        }
+    }
+    memo.remove(&root).unwrap_or_else(|| Tt::zero(n))
+}
+
+struct Rf {
+    aig: IncAig,
+    params: RefactorParams,
+    stats: RefactorStats,
+}
+
+struct Found {
+    graph: DecGraph,
+    leaves: Vec<Lit>,
+}
+
+impl Rf {
+    /// `Abc_NodeRefactor`: the graph to put in place of `node`, or `None`.
+    fn best_for(&mut self, node: u32) -> Option<Found> {
+        self.stats.considered += 1;
+        let required = if self.params.update_level {
+            self.aig.required_level(node)
+        } else {
+            i64::MAX
+        };
+        let ids = reconv_cut(&self.aig, node, self.params.node_size_max, NODE_FANOUT_STOP);
+        let n = u8::try_from(ids.len()).ok()?;
+        let t = cone_truth(&self.aig, node, &ids);
+        let leaves: Vec<Lit> = ids.iter().map(|&i| Lit::new(i, false)).collect();
+        if t.is_zero() || t.is_one() {
+            // always accepted: the constant
+            self.aig.next_trav();
+            let saved = i64::from(self.aig.mffc_label(node, &[]));
+            self.stats.gained += u32::try_from(saved).unwrap_or(0);
+            self.stats.refactored += 1;
+            let mut graph = if t.is_zero() {
+                DecGraph::const0()
+            } else {
+                DecGraph::const1()
+            };
+            graph.leaves = u32::from(n);
+            return Some(Found { graph, leaves });
+        }
+        let graph = truth_to_graph(&t)?;
+        self.aig.next_trav();
+        let saved = i64::from(self.aig.mffc_label(node, &ids));
+        let added = dec::count_new(&self.aig, node, &graph, &leaves, saved, required)?;
+        let min_saved = if self.params.use_zeros {
+            0
+        } else {
+            self.params.min_saved
+        };
+        if saved - added < min_saved {
+            return None;
+        }
+        self.stats.gained += u32::try_from(saved - added).unwrap_or(0);
+        self.stats.refactored += 1;
+        Some(Found { graph, leaves })
+    }
+
+    fn run(&mut self) {
+        let n_ids = self.aig.num_ids();
+        for id in 0..n_ids {
+            if !self.aig.is_and(id) || self.aig.num_fanouts(id) > FANOUT_LIMIT {
+                continue;
+            }
+            let Some(found) = self.best_for(id) else {
+                continue;
+            };
+            let new = dec::build(&mut self.aig, &found.graph, &found.leaves, false);
+            self.aig.replace(id, new, self.params.update_level);
+        }
+    }
+}
+
+/// Refactors `x` (`Abc_NtkRefactor`): one pass over the nodes.
+///
+/// # Errors
+/// A network with an XOR gate, or `node_size_max` outside `2..=15`.
+pub fn refactor(x: &Xag, params: RefactorParams) -> Result<(Xag, RefactorStats), NetError> {
+    if !(2..=MAX_CONE_LEAVES).contains(&params.node_size_max) {
+        return Err(NetError(format!(
+            "the cone size is {}: it must be 2 to {MAX_CONE_LEAVES}",
+            params.node_size_max
+        )));
+    }
+    let mut params = params;
+    // `Abc_CommandRefactor`: -z sets M to 0 and M of 0 sets -z
+    if params.use_zeros {
+        params.min_saved = 0;
+    }
+    if params.min_saved == 0 {
+        params.use_zeros = true;
+    }
+    let mut aig = to_inc(x)?;
+    if params.update_level {
+        aig.start_reverse_levels();
+    }
+    let mut rf = Rf {
+        aig,
+        params,
+        stats: RefactorStats::default(),
+    };
+    rf.run();
+    Ok((from_inc(&rf.aig), rf.stats))
+}
