@@ -429,8 +429,9 @@ fn strip_event(v: &mut Value, in_budget_stop: bool) {
             // A stop without a meter has no payload or a null one; one whose meter was removed
             // has an empty one. All three are the same stop.
             if is_stop
-                && o.get("payload")
-                    .is_some_and(|p| p.is_null() || p.as_object().is_some_and(|m| m.is_empty()))
+                && o.get("payload").is_some_and(|p| {
+                    p.is_null() || p.as_object().is_some_and(serde_json::Map::is_empty)
+                })
             {
                 o.remove("payload");
             }

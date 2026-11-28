@@ -338,7 +338,7 @@ fn a_cancel_during_the_sync_before_a_step_stops_it_and_gives_no_note() {
     commit(&mut db, "a");
     env.job.cancel();
     let notes = an.prepare(&db, &mut env, &|_| true);
-    assert!(notes.is_empty());
+    assert_eq!(notes.len(), 0);
     assert!(an.is_empty());
     assert_eq!(env.job.analysis_work(), vec![]);
 }
@@ -357,7 +357,7 @@ fn a_value_whose_input_file_changed_is_not_synced_before_the_step() {
     std::fs::write(&file, "two").unwrap();
     let notes = an.prepare(&db, &mut env, &|_| true);
     INPUT.with(|i| *i.borrow_mut() = None);
-    assert!(notes.is_empty());
+    assert_eq!(notes.len(), 0);
     // Nothing was synced or charged, and the value is still there for the request to drop.
     assert_eq!(env.job.analysis_work(), vec![]);
     assert!(!an.is_empty());

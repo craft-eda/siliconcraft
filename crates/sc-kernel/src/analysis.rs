@@ -265,6 +265,9 @@ enum State {
     Syncing,
 }
 
+/// The digest of an input file, `None` when it cannot be read.
+type Digester<'a> = dyn FnMut(&Path) -> Option<[u8; 32]> + 'a;
+
 struct Slot {
     type_id: TypeId,
     name: &'static str,
@@ -283,18 +286,14 @@ struct Slot {
     /// Whether the key of the value still holds without the knobs of the step that has not
     /// started: the generation of the design, and the digest of each input file (read through
     /// the given function).
-    key_holds: fn(&Slot, u32, &mut dyn FnMut(&Path) -> Option<[u8; 32]>) -> bool,
+    key_holds: fn(&Slot, u32, &mut Digester<'_>) -> bool,
 }
 
 /// Whether the key of the value of type `A` in `slot` holds for `generation` and the files as
 /// `digest` reads them. The knobs are the stored ones: the step that reads the value has not
 /// started, so its knob values are not known here and the request that serves the value
 /// compares them.
-fn key_holds_slot<A: Analysis>(
-    slot: &Slot,
-    generation: u32,
-    digest: &mut dyn FnMut(&Path) -> Option<[u8; 32]>,
-) -> bool {
+fn key_holds_slot<A: Analysis>(slot: &Slot, generation: u32, digest: &mut Digester<'_>) -> bool {
     let Some(k) = slot.key.downcast_ref::<Key<A::Scope, A::Knobs>>() else {
         return false;
     };
