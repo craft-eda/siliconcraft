@@ -332,4 +332,4 @@ pub fn regenerate(
     std::fs::write(base.join("index.tsv"), index).map_err(|e| e.to_string())
 }
 
-pub use crate::fixtures::raw_inputs;
+pub use crate::fixtures::{balance_inputs, raw_inputs};

@@ -6,6 +6,8 @@
 //!   `cleanup_dangling`, XOR recovery, AIGER in and out and simulation.
 //! - [`tt`], [`npn`]: truth tables of any size, and NPN classes of up to 6 variables with the
 //!   transform that gives the canonical form.
+//! - [`mod@balance`]: arrival-driven balancing of AND and XOR supergates (ports of ABC `balance` and
+//!   mockturtle `xag_balance`).
 //! - [`parity`]: runs a port on recorded inputs and compares it with the output of the
 //!   published tool that was recorded for it.
 //!
@@ -17,6 +19,7 @@
     reason = "literals, networks and tables read best as a, b, c, f, g, n, x, y"
 )]
 
+pub mod balance;
 pub mod fixtures;
 pub mod lit;
 pub mod net;
@@ -25,6 +28,7 @@ pub mod parity;
 pub mod strash;
 pub mod tt;
 
+pub use balance::{BalanceParams, balance, depth, levels};
 pub use lit::Lit;
 pub use net::{Gate, Kind, NetError, Prices, Xag, from_aig, isomorphic};
 pub use strash::{

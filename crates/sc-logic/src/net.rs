@@ -18,7 +18,7 @@
 //! through the builders). The XOR is not an ABC object in `Abc_Ntk` (`strash` makes three ANDs);
 //! [`Xag::recover_xors`] makes it again from the shape.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use sc_aiger::{Aig, AigAnd};
@@ -216,6 +216,26 @@ impl Xag {
         self.make(fold)
     }
 
+    /// The literal that `a & b` in `tag` would be, when it exists already in the network or
+    /// folds to a literal (`Abc_AigAndLookup`, `has_and` of mockturtle); nothing is created.
+    #[must_use]
+    pub fn has_and(&self, a: Lit, b: Lit, tag: u32) -> Option<Lit> {
+        self.lookup(fold_and(a, b, tag))
+    }
+
+    /// As [`Xag::has_and`] for `a ^ b` (`has_xor` of mockturtle).
+    #[must_use]
+    pub fn has_xor(&self, a: Lit, b: Lit, tag: u32) -> Option<Lit> {
+        self.lookup(fold_xor(a, b, tag))
+    }
+
+    fn lookup(&self, fold: Fold) -> Option<Lit> {
+        match fold {
+            Fold::Lit(l) => Some(l),
+            Fold::Gate { key, flip } => self.table.get(&key).map(|n| n.not_if(flip)),
+        }
+    }
+
     /// `a | b`.
     pub fn or(&mut self, a: Lit, b: Lit) -> Lit {
         self.and(a.not(), b.not()).not()
@@ -379,6 +399,7 @@ pub fn from_aig(aig: &Aig) -> Result<Xag, NetError> {
         }
         var.get(&(l >> 1)).map(|b| b.not_if(l & 1 == 1))
     };
+    let mut open: BTreeSet<u32> = BTreeSet::new();
     for &o in &aig.outputs {
         // Iterative post-order over the definitions, operands in order.
         let mut stack = vec![o >> 1];
@@ -405,7 +426,8 @@ pub fn from_aig(aig: &Aig) -> Result<Xag, NetError> {
                 var.insert(v, r);
                 stack.pop();
             } else {
-                if stack.len() > aig.ands.len() + 1 {
+                // A variable that is on top again with an operand still missing is on a loop.
+                if !open.insert(v) {
                     return Err(NetError("the gates make a loop".to_owned()));
                 }
                 for c in missing.into_iter().rev() {

@@ -1,0 +1,12 @@
+name	input	expected	tool	command	commit	date
+dup_and	dup_and_in.aig	dup_and_out.aig	abc	read_aiger {in}; strash; balance; write_aiger {out}	bd23a971519f70b1a8dbb8d0a2c0574eeb69af69	2026-11-28
+adder4	adder4_in.aig	adder4_out.aig	abc	read_aiger {in}; strash; balance; write_aiger {out}	bd23a971519f70b1a8dbb8d0a2c0574eeb69af69	2026-11-28
+mult3	mult3_in.aig	mult3_out.aig	abc	read_aiger {in}; strash; balance; write_aiger {out}	bd23a971519f70b1a8dbb8d0a2c0574eeb69af69	2026-11-28
+parity8	parity8_in.aig	parity8_out.aig	abc	read_aiger {in}; strash; balance; write_aiger {out}	bd23a971519f70b1a8dbb8d0a2c0574eeb69af69	2026-11-28
+rand_a	rand_a_in.aig	rand_a_out.aig	abc	read_aiger {in}; strash; balance; write_aiger {out}	bd23a971519f70b1a8dbb8d0a2c0574eeb69af69	2026-11-28
+rand_b	rand_b_in.aig	rand_b_out.aig	abc	read_aiger {in}; strash; balance; write_aiger {out}	bd23a971519f70b1a8dbb8d0a2c0574eeb69af69	2026-11-28
+and_chain	and_chain_in.aig	and_chain_out.aig	abc	read_aiger {in}; strash; balance; write_aiger {out}	bd23a971519f70b1a8dbb8d0a2c0574eeb69af69	2026-11-28
+and_special	and_special_in.aig	and_special_out.aig	abc	read_aiger {in}; strash; balance; write_aiger {out}	bd23a971519f70b1a8dbb8d0a2c0574eeb69af69	2026-11-28
+and_heavy_a	and_heavy_a_in.aig	and_heavy_a_out.aig	abc	read_aiger {in}; strash; balance; write_aiger {out}	bd23a971519f70b1a8dbb8d0a2c0574eeb69af69	2026-11-28
+and_heavy_b	and_heavy_b_in.aig	and_heavy_b_out.aig	abc	read_aiger {in}; strash; balance; write_aiger {out}	bd23a971519f70b1a8dbb8d0a2c0574eeb69af69	2026-11-28
+and_heavy_c	and_heavy_c_in.aig	and_heavy_c_out.aig	abc	read_aiger {in}; strash; balance; write_aiger {out}	bd23a971519f70b1a8dbb8d0a2c0574eeb69af69	2026-11-28

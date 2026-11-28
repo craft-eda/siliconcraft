@@ -8,6 +8,7 @@
     reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
 )]
 
+mod balance;
 mod net;
 mod parity;
 mod strash;

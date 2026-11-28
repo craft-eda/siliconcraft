@@ -159,6 +159,54 @@ fn a_file_with_a_latch_or_an_undefined_variable_is_refused() {
 }
 
 #[test]
+fn a_loop_is_refused_and_a_deep_shared_dag_is_read() {
+    use sc_aiger::AigAnd;
+    // Variables 3 and 4 read each other.
+    let looped = Aig {
+        max_var: 4,
+        inputs: vec![2, 4],
+        outputs: vec![6],
+        ands: vec![
+            AigAnd {
+                lhs: 6,
+                rhs0: 8,
+                rhs1: 2,
+            },
+            AigAnd {
+                lhs: 8,
+                rhs0: 6,
+                rhs1: 4,
+            },
+        ],
+        ..Aig::default()
+    };
+    assert!(from_aig(&looped).unwrap_err().0.contains("loop"));
+    // g[k] = g[k-1] & !g[k-2]: every gate is read by the next two, so a walk that stacks an
+    // operand once for each reader would outgrow the number of gates.
+    let n = 60u32;
+    let mut ands = Vec::new();
+    let (mut p, mut q) = (2u32, 4u32);
+    for k in 0..n {
+        let lhs = 2 * (3 + k);
+        ands.push(AigAnd {
+            lhs,
+            rhs0: p.max(q ^ 1),
+            rhs1: p.min(q ^ 1),
+        });
+        (q, p) = (p, lhs);
+    }
+    let dag = Aig {
+        max_var: 2 + n,
+        inputs: vec![2, 4],
+        outputs: vec![p],
+        ands,
+        ..Aig::default()
+    };
+    let x = from_aig(&dag).unwrap();
+    assert_eq!(x.num_gates(), n);
+}
+
+#[test]
 fn cleanup_drops_what_no_output_reads() {
     let mut x = Xag::new(3);
     let (a, b, c) = (x.input(0), x.input(1), x.input(2));

@@ -154,3 +154,27 @@ fn regenerate_strash_rows_with_abc() {
     };
     regenerate(&data_dir(), "strash", &recipe, &raw_inputs()).unwrap();
 }
+
+/// Rewrites `tests/data/balance` with the ABC of the nix pin (`balance` with its defaults).
+/// Run by hand: `nix develop .#ref -c cargo nextest run -p sc-logic --run-ignored only`.
+#[test]
+#[ignore = "runs ABC: needs SC_ABC (nix develop .#ref)"]
+fn regenerate_balance_rows_with_abc() {
+    let abc = PathBuf::from(std::env::var("SC_ABC").expect("SC_ABC is set by `nix develop .#ref`"))
+        .join("bin")
+        .join("abc");
+    let recipe = Recipe {
+        tool: &abc,
+        tool_name: "abc",
+        script: "read_aiger {in}; strash; balance; write_aiger {out}",
+        commit: "bd23a971519f70b1a8dbb8d0a2c0574eeb69af69",
+        date: "2026-11-28",
+    };
+    regenerate(
+        &data_dir(),
+        "balance",
+        &recipe,
+        &sc_logic::parity::balance_inputs(),
+    )
+    .unwrap();
+}

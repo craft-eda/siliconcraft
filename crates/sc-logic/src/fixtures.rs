@@ -186,3 +186,88 @@ pub fn raw_inputs() -> Vec<(String, Aig)> {
         random("rand_b", 2, 14, 300),
     ]
 }
+
+/// A chain of 16 ANDs over 16 inputs.
+fn and_chain() -> (String, Aig) {
+    let mut r = Raw::new(16);
+    let mut acc = Raw::input(0);
+    for i in 1..16 {
+        acc = r.and(acc, Raw::input(i));
+    }
+    ("and_chain".to_owned(), r.finish(vec![acc]))
+}
+
+/// A chain that holds a leaf in both polarities, one in one polarity twice, and a chain whose
+/// inner gate has a second reader.
+fn and_special() -> (String, Aig) {
+    let mut r = Raw::new(8);
+    let x = Raw::input;
+    let c0 = r.and(x(0), x(1));
+    let c1 = r.and(c0, x(2));
+    let conflict = r.and(c1, x(0) ^ 1);
+    let dup = r.and(c1, x(1));
+    let mut shared = x(3);
+    let mut inner = 0;
+    for i in 4..8 {
+        shared = r.and(shared, x(i));
+        if i == 5 {
+            inner = shared;
+        }
+    }
+    let other = r.and(inner, x(0));
+    let or_chain = {
+        let a = r.or(x(0), x(1));
+        let b = r.or(a, x(2));
+        r.or(b, x(3))
+    };
+    (
+        "and_special".to_owned(),
+        r.finish(vec![conflict, dup, shared, other, or_chain]),
+    )
+}
+
+/// A seeded random AIG that mostly joins plain literals, so AND supergates and shared gates
+/// are common.
+fn and_heavy(name: &str, seed: u64, n: u32, ng: u32) -> (String, Aig) {
+    let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut next = move || {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        s
+    };
+    let mut r = Raw::new(n);
+    let mut pool: Vec<u32> = (0..n).map(Raw::input).collect();
+    // Gates nobody reads yet: taken first, so most gates have one reader.
+    let mut open: Vec<u32> = Vec::new();
+    for _ in 0..ng {
+        let mut pick = || {
+            let c = u32::from(next() % 8 == 0);
+            if !open.is_empty() && next() % 4 != 0 {
+                let k = (next() % open.len().min(4) as u64) as usize;
+                open.remove(open.len() - 1 - k) ^ c
+            } else {
+                pool[(next() % pool.len() as u64) as usize] ^ c
+            }
+        };
+        let (a, b) = (pick(), pick());
+        let g = r.and(a, b);
+        pool.push(g);
+        open.push(g);
+    }
+    let outs: Vec<u32> = (0..6usize).map(|k| pool[pool.len() - 1 - 3 * k]).collect();
+    (name.to_owned(), r.finish(outs))
+}
+
+/// The inputs of the recorded rows of balancing: those of the structural hashing and the
+/// chains and AND-heavy networks that balancing changes.
+#[must_use]
+pub fn balance_inputs() -> Vec<(String, Aig)> {
+    let mut v = raw_inputs();
+    v.push(and_chain());
+    v.push(and_special());
+    v.push(and_heavy("and_heavy_a", 3, 12, 160));
+    v.push(and_heavy("and_heavy_b", 4, 20, 400));
+    v.push(and_heavy("and_heavy_c", 5, 9, 120));
+    v
+}
