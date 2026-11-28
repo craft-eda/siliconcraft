@@ -213,7 +213,16 @@ impl crate::occurrence::HierSource for Children<'_> {
 
 /// `rec` with the guarded set of the design `d` computed again, or `None` when it is the same.
 pub(crate) fn guard_update(d: &Design, rec: &HierRecord) -> Option<HierRecord> {
-    let g = guarded_set(d, rec, &Probe::off());
+    guard_update_counted(d, rec, &Probe::off())
+}
+
+/// As [`guard_update`], counting the rows of the tables it scans into `scan`.
+pub(crate) fn guard_update_counted(
+    d: &Design,
+    rec: &HierRecord,
+    scan: &Probe,
+) -> Option<HierRecord> {
+    let g = guarded_set(d, rec, scan);
     let same = rec.guarded().len() == g.len()
         && rec
             .guarded()
@@ -3636,6 +3645,30 @@ mod tests {
             "{for_unflatten} rows of {total}"
         );
         assert_eq!(live_modules(&h).len(), 302);
+    }
+
+    /// The guarded set is computed with one pass over the instances and the modules, whatever
+    /// the number of kept modules, and with none when no block is marked.
+    #[test]
+    fn the_guarded_set_scans_each_table_once_and_not_at_all_without_a_block() {
+        let mut db = many_kept(300);
+        let d = db.snapshot().design;
+        let scan = Probe::counting();
+        assert!(
+            guard_update_counted(&d, &record_of(&d).cloned().unwrap_or_default(), &scan).is_none()
+        );
+        assert_eq!(scan.get(), 0, "a design with no block is not scanned");
+        for k in 0..300 {
+            block(&mut db, &format!("k{k}")).unwrap();
+        }
+        let d = db.snapshot().design;
+        let total = table_rows(&d);
+        let scan = Probe::counting();
+        // The guarded set of the record as it stands is the one it holds: nothing to replace.
+        assert!(guard_update_counted(&d, rec(&d), &scan).is_none());
+        let rows = scan.get();
+        assert!(rows >= 300, "{rows}: the probe counted nothing");
+        assert!(rows <= 2 * total, "{rows} rows of {total}");
     }
 
     /// Every row of the record names, by its derived flat key, a net the flat design has.
