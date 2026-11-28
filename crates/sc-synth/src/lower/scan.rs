@@ -136,32 +136,44 @@ impl Lowerer<'_> {
         // The carry into bit i reads the bits below it only: w - 1 leaves, and for the AND scans
         // the carry-in of 1 below them.
         let fault = self.scan_fault;
-        let (leaves, off): (Vec<Leaf>, usize) = match form {
-            Form::Inc | Form::Dec if fault == ScanFault::WrongOperator => (
-                xs.iter().take(w - 1).map(|b| Leaf::Gp(*b, Lit::TRUE)).collect(),
-                0,
-            ),
-            Form::Inc | Form::Dec => {
-                let mut v = vec![Leaf::Cin(Lit::TRUE)];
-                v.extend(xs.iter().take(w - 1).map(|b| {
-                    Leaf::Gp(Lit::FALSE, if form == Form::Inc { *b } else { b.not() })
-                }));
-                (v, 1)
-            }
-            Form::Neg => (
-                xs.iter()
-                    .take(w - 1)
-                    .map(|b| Leaf::Gp(*b, Lit::TRUE))
-                    .collect(),
-                0,
-            ),
-        };
+        let (leaves, off): (Vec<Leaf>, usize) =
+            match form {
+                Form::Inc | Form::Dec if fault == ScanFault::WrongOperator => (
+                    xs.iter()
+                        .take(w - 1)
+                        .map(|b| Leaf::Gp(*b, Lit::TRUE))
+                        .collect(),
+                    0,
+                ),
+                Form::Inc | Form::Dec => {
+                    let mut v = vec![Leaf::Cin(Lit::TRUE)];
+                    v.extend(xs.iter().take(w - 1).map(|b| {
+                        Leaf::Gp(Lit::FALSE, if form == Form::Inc { *b } else { b.not() })
+                    }));
+                    (v, 1)
+                }
+                Form::Neg => (
+                    xs.iter()
+                        .take(w - 1)
+                        .map(|b| Leaf::Gp(*b, Lit::TRUE))
+                        .collect(),
+                    0,
+                ),
+            };
         let carries = if leaves.is_empty() {
             vec![Lit::FALSE; w]
         } else {
             let graph = PrefixGraph::brent_kung(leaves.len());
             let mut pre = Prefix::new(leaves, graph);
-            pre.scan_into(&mut Site { lw: self, m, dp: tag }, w, off)?
+            pre.scan_into(
+                &mut Site {
+                    lw: self,
+                    m,
+                    dp: tag,
+                },
+                w,
+                off,
+            )?
         };
         let mut sum = Vec::with_capacity(w);
         for (b, c) in xs.iter().zip(&carries) {

@@ -8,6 +8,7 @@
     clippy::expect_used,
     clippy::many_single_char_names,
     clippy::cast_possible_truncation,
+    clippy::len_zero,
     reason = "tests"
 )]
 
@@ -188,7 +189,8 @@ fn a_wrong_prefix_operator_is_found() {
             .iter()
             .any(|s| matches!(s, OutStatus::Differs(_)))
     );
-    assert!(!self_check(&ir, &bad, 8, 3).unwrap().is_empty());
+    let found = self_check(&ir, &bad, 8, 3).unwrap();
+    assert!(found.len() > 0, "the self-check sees the fault");
 }
 
 #[test]
@@ -201,7 +203,8 @@ fn a_wrong_xor_is_found() {
             .iter()
             .any(|s| matches!(s, OutStatus::Differs(_)))
     );
-    assert!(!self_check(&ir, &bad, 8, 3).unwrap().is_empty());
+    let found = self_check(&ir, &bad, 8, 3).unwrap();
+    assert!(found.len() > 0, "the self-check sees the fault");
 }
 
 #[test]
@@ -216,7 +219,7 @@ fn the_arithmetic_mark_is_kept() {
     let mut regions = Vec::new();
     for scans in [false, true] {
         let o = LowerOpts {
-            arith_regions: Some(db.snapshot().design.dp_regions.len() as u32),
+            arith_regions: Some(db.snapshot().design.dp_regions.len()),
             ..opts(scans, ScanFault::None)
         };
         let l = lowered(&ir, &o);
@@ -232,5 +235,9 @@ fn the_arithmetic_mark_is_kept() {
     // and neg.
     assert!(regions[0].len() >= 3);
     assert_eq!(regions[1].len(), 3, "{:?}", regions[1]);
-    assert!(regions[1].iter().all(|(_, k, w)| *k == sc_db::ArithKind::Add && *w == 8));
+    assert!(
+        regions[1]
+            .iter()
+            .all(|(_, k, w)| *k == sc_db::ArithKind::Add && *w == 8)
+    );
 }
