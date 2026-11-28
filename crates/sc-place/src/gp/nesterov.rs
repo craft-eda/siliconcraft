@@ -302,6 +302,7 @@ fn inner_tracked(
         prefix: "place.global",
         per_iter,
         iter_base: 0,
+        pass: false,
         rows: Some(track.plan(0, true)),
     };
     let mut weigher = weigher;
@@ -374,6 +375,9 @@ pub(crate) struct Phase<'p> {
     /// The iterations of the run before this phase, added to the iteration number of its
     /// metrics (routability rounds run several descents in one phase).
     pub(crate) iter_base: usize,
+    /// The descent is an inflation pass that goes on from a restarted state: the weigher is
+    /// told ([`NetWeigher::pass`]).
+    pub(crate) pass: bool,
     /// The rows of the descent (`place.global.iter`); `None` sends none.
     pub(crate) rows: Option<RowPlan<'p>>,
 }
@@ -519,6 +523,9 @@ pub(crate) fn descend_with(
         }
         if let (Some(w), Some(state)) = (weigher.as_deref_mut(), r.weigher.as_deref()) {
             w.restore(state);
+        }
+        if let (Some(w), true) = (weigher.as_deref_mut(), phase.pass) {
+            w.pass();
         }
         s.put(&v);
     } else {
@@ -1332,6 +1339,7 @@ mod tests {
             prefix: "place.global",
             per_iter: 1,
             iter_base: 0,
+            pass: false,
             rows: None,
         };
         let (_, paused) = descend_with(
@@ -1379,6 +1387,7 @@ mod tests {
             prefix: "place.global",
             per_iter: 1,
             iter_base: 0,
+            pass: false,
             rows: None,
         };
         let (_, paused) = descend_with(

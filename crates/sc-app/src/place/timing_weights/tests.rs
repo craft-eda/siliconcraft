@@ -301,6 +301,27 @@ fn weigher_schedule_hand_values() {
         .filter(|&i| w.due(i, if i < 7 { 0.6 } else { 0.4 }))
         .collect();
     assert_eq!(cgp, [7, 17, 27]);
+    // The first iteration of an inflation pass updates and the interval counts from there; a
+    // pass before the start is found changes nothing.
+    let mut w = make(1, 0.5, 15);
+    let mut got = Vec::new();
+    for i in 1..=40 {
+        if i == 4 || i == 9 {
+            w.pass();
+        }
+        if w.due(i, 0.3) {
+            got.push(i);
+        }
+    }
+    // First update at 1 (the start); the pass at 4 updates and goes on every 3 iterations
+    // (4, 7), the pass at 9 does the same (9, 12, ..., 39).
+    assert_eq!(got, [1, 4, 7, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36, 39]);
+    let mut w = make(1, 0.5, 15);
+    w.pass();
+    assert!(w.due(1, 0.3), "the start itself");
+    let mut w = make(1, 0.5, 15);
+    w.pass();
+    assert!(!w.due(1, 0.9), "no start yet, so the pass changes nothing");
 }
 
 #[test]

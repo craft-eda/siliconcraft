@@ -48,6 +48,12 @@ pub trait NetWeigher {
         None
     }
 
+    /// Called, after [`NetWeigher::restore`], when the descent that goes on is a pass of
+    /// routability inflation: the cells changed size and the solver started again, so the run
+    /// has far fewer iterations than a run without passes and the weights of the schedule by
+    /// iterations would go stale. The default does nothing.
+    fn pass(&mut self) {}
+
     /// Puts back a state of [`NetWeigher::save`] of the same weigher.
     fn restore(&mut self, _state: &dyn std::any::Any) {}
 

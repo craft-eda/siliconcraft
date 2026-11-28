@@ -896,6 +896,8 @@ sc_api::knobs! {
         start_overflow: f64 = 0.5, range(0.0, 1.0), measured("ibex-small and cdc-fifo-gray, design page timing-driven-placement"), experimental, semantic;
         /// Timing is evaluated and the weights updated every this many iterations after the
         /// first update (DP4-22 section IV-B, p. 943).
+        /// A descent that is a routability inflation pass updates at its first iteration and
+        /// every 3 iterations instead (ours, design page timing-driven-placement).
         interval: i64 = 15, range(1, 1_000_000), literature("DP4-22 section IV-B, p. 943; DP4-23 section V-B, p. 3383"), experimental, semantic;
         /// The decay `alpha` of the velocity of the log weights; the weight of the new
         /// criticality is `1 - alpha` (DP4-23 section III-C and section V-B, pp. 3379 and 3383).

@@ -207,6 +207,7 @@ pub(crate) fn run_with(
             &mut s,
             &Phase {
                 iter_base: 0,
+                pass: false,
                 stop: f64::NEG_INFINITY,
                 max_iters: knobs.filler_iters,
                 lambda: Some(mgp.lambda),
@@ -248,6 +249,7 @@ pub(crate) fn run_with(
             &mut s,
             &Phase {
                 iter_base: 0,
+                pass: false,
                 stop: knobs.cgp_overflow_stop,
                 max_iters: cgp_max,
                 lambda: Some(mgp.lambda),
@@ -366,6 +368,7 @@ fn mgp<'a>(
         &mut s,
         &Phase {
             iter_base: 0,
+            pass: false,
             stop: knobs.overflow_stop,
             max_iters: mgp_max,
             lambda: None,

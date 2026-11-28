@@ -926,6 +926,7 @@ pub(crate) fn run(
               weigher: &mut Option<&mut dyn NetWeigher>,
               pause: Option<f64>,
               from: Option<Resume>,
+              pass: bool,
               tally: &mut Tally,
               env: &mut Env|
      -> Result<(Descent, Option<Resume>), Diagnostic> {
@@ -940,6 +941,7 @@ pub(crate) fn run(
             prefix: base.prefix,
             per_iter: base.per_iter,
             iter_base,
+            pass,
             rows: base.rows.map(|r| r.rebased(iter_base, fresh)),
         };
         let _p = env.live.phase("global");
@@ -961,7 +963,15 @@ pub(crate) fn run(
         wires: Vec::new(),
     };
     // The first descent goes to the check overflow and pauses there with the whole loop state.
-    let (mut last, paused) = go(s, weigher, Some(k.check_overflow), None, &mut tally, env)?;
+    let (mut last, paused) = go(
+        s,
+        weigher,
+        Some(k.check_overflow),
+        None,
+        false,
+        &mut tally,
+        env,
+    )?;
     // A run that ended before the check overflow has nothing to measure.
     let reached = paused.is_some();
     if let Some(mut state) = paused {
@@ -1101,6 +1111,7 @@ pub(crate) fn run(
                 weigher,
                 Some(k.check_overflow),
                 Some(from),
+                true,
                 &mut tally,
                 env,
             )?;
@@ -1117,7 +1128,7 @@ pub(crate) fn run(
             if refresh_onward {
                 s.refresh(&mut from, knobs)?;
             }
-            let (d, _) = go(s, weigher, None, Some(from), &mut tally, env)?;
+            let (d, _) = go(s, weigher, None, Some(from), false, &mut tally, env)?;
             last = d;
         }
     }
