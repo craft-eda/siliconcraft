@@ -258,6 +258,7 @@ pub fn text(data: &[u8]) {
 /// # Panics
 /// Panics when `n` is not a node of `ir`.
 #[must_use]
+#[doc(hidden)]
 pub fn with_node_module(ir: &BitIr, n: crate::NodeId, m: crate::BModuleId) -> BitIr {
     let mut nodes = ir.nodes.clone();
     nodes.module.set(n.raw(), m.raw());

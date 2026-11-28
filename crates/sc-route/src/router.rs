@@ -440,6 +440,7 @@ impl PatternRouter {
 
     /// The first-pass demand `D1`.
     #[must_use]
+    #[doc(hidden)]
     pub fn first_demand(&self) -> &DemandMap {
         &self.d1
     }

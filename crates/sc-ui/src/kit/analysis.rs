@@ -281,7 +281,8 @@ impl AnalysisState {
 
     /// The old result stays on screen under this state, dimmed.
     #[must_use]
-    pub fn dims_body(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn dims_body(&self) -> bool {
         matches!(self, Self::Stale { .. })
     }
 }

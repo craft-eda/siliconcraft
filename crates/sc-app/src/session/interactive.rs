@@ -272,6 +272,7 @@ impl Session {
     }
 
     #[must_use]
+    #[doc(hidden)]
     pub fn accepted_facts(&self) -> Option<FactSet> {
         self.accepted.as_ref().map(|seed| seed.facts)
     }

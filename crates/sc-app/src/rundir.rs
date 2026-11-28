@@ -161,7 +161,8 @@ impl RunDir {
 
     /// The `trace.log` file.
     #[must_use]
-    pub fn trace_log(&self) -> PathBuf {
+    #[cfg(test)]
+    pub(crate) fn trace_log(&self) -> PathBuf {
         self.root.join("trace.log")
     }
 

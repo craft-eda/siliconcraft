@@ -269,6 +269,7 @@ pub enum Expr {
 impl Expr {
     /// The edges of an interval with the published defaults (6.5.2 b, c).
     #[must_use]
+    #[doc(hidden)]
     pub fn interval_edges(edges: &[Edge]) -> (Edge, Edge) {
         match edges {
             [] => (Edge::Posedge, Edge::Posedge),

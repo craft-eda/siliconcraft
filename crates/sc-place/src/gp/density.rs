@@ -733,12 +733,14 @@ impl Density {
 
     /// The density of the fixed and dark charge alone.
     #[must_use]
+    #[doc(hidden)]
     pub fn fixed_density(&self) -> Vec<f64> {
         self.fixed.iter().map(|&v| CHARGE_SCALE.to_f64(v)).collect()
     }
 
     /// The density of the movable objects alone (the fillers left out).
     #[must_use]
+    #[doc(hidden)]
     pub fn movable_density(&self) -> Vec<f64> {
         self.mov.iter().map(|&v| CHARGE_SCALE.to_f64(v)).collect()
     }
@@ -751,12 +753,14 @@ impl Density {
 
     /// The `x` component of the field of the last [`Density::field`] (`-d psi / dx`).
     #[must_use]
+    #[doc(hidden)]
     pub fn field_x(&self) -> &[f64] {
         &self.ex
     }
 
     /// The `y` component of the field of the last [`Density::field`] (`-d psi / dy`).
     #[must_use]
+    #[doc(hidden)]
     pub fn field_y(&self) -> &[f64] {
         &self.ey
     }

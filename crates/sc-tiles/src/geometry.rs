@@ -82,7 +82,7 @@ impl Notes {
     }
 
     /// The nonzero counts, by name, in a fixed order.
-    pub fn list(&self) -> Vec<(&'static str, u64)> {
+    pub(crate) fn list(&self) -> Vec<(&'static str, u64)> {
         [
             ("no_die", self.no_die),
             ("unplaced_instances", self.unplaced_instances),

@@ -392,6 +392,7 @@ pub mod gate {
     }
 
     /// Opens the gate for good.
+    #[doc(hidden)]
     pub fn disarm() {
         ARMED.store(false, Ordering::SeqCst);
     }
@@ -407,6 +408,7 @@ pub mod gate {
     }
 
     /// The next build panics.
+    #[doc(hidden)]
     pub fn panic_next() {
         PANIC.store(true, Ordering::SeqCst);
     }
@@ -437,6 +439,7 @@ pub mod gate {
     ///
     /// # Panics
     /// When no build has finished.
+    #[doc(hidden)]
     pub fn panic_while_leased() {
         let model = crate::hub::lock(&MODEL).clone().expect("a finished timer");
         let _ = std::thread::Builder::new()
@@ -457,6 +460,7 @@ pub mod gate {
     /// # Panics
     /// When no build has finished.
     #[must_use]
+    #[doc(hidden)]
     pub fn hold_timer() -> Hold {
         let model = crate::hub::lock(&MODEL).clone().expect("a finished timer");
         let (tx, rx) = mpsc::channel::<()>();

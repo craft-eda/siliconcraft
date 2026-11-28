@@ -231,7 +231,8 @@ impl<T: Clone, const CHUNK: usize, const FANOUT: usize> Column<T, CHUNK, FANOUT>
     ///
     /// [`ColumnError::ChunkOutOfRange`] when `i` is past the last chunk, and
     /// [`ColumnError::ChunkLength`] when `data` does not have the old chunk's length.
-    pub fn replace_chunk(
+    #[cfg(test)]
+    pub(crate) fn replace_chunk(
         &mut self,
         i: usize,
         data: Arc<Vec<T>>,

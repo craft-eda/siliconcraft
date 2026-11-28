@@ -110,7 +110,8 @@ impl Viewport {
     }
 
     /// Zoom about a screen point. Invalid factors have no effect.
-    pub fn zoom_at(&mut self, factor: f64, pointer: egui::Pos2) {
+    #[cfg(test)]
+    pub(crate) fn zoom_at(&mut self, factor: f64, pointer: egui::Pos2) {
         if !factor.is_finite() || factor <= 0.0 || !pointer.is_finite() {
             return;
         }

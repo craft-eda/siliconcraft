@@ -157,6 +157,7 @@ impl Segments {
 
     /// The largest number of fixed port boundaries on one segment.
     #[must_use]
+    #[doc(hidden)]
     pub fn max_fixed_ports(&self) -> usize {
         self.segs
             .iter()

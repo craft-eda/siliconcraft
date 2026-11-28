@@ -987,6 +987,7 @@ impl ClockTreeRecord {
     /// The nodes of the pins of instance `inst` (buffers and gates by their input pin, sinks
     /// by their pin), by the instance's own pin list and the index.
     #[must_use]
+    #[doc(hidden)]
     pub fn nodes_of_inst(&self, d: &sc_db::Design, inst: sc_core::id::InstId) -> Vec<NodeRef> {
         crate::netlist::inst_pins(d, inst)
             .filter_map(|p| self.find(Obj::Pin(p)))

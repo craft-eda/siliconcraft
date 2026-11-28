@@ -91,6 +91,7 @@ pub fn merge_equal_with_equal_digests(
 /// class and depth equal: the test hook of a wrong compare (`same_body` that says yes for two
 /// different modules), for the tests that show a check does not rest on the merge.
 #[cfg(any(test, feature = "testing"))]
+#[doc(hidden)]
 pub fn merge_equal_with_wrong_compare(
     ir: &mut BitIr,
     par: &impl Par,

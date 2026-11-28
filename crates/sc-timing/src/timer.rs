@@ -499,6 +499,7 @@ impl Timer {
     /// The estimator (`Estimator::id`) and its version the wire models of the timer are of,
     /// `None` before the first build from an estimator and after a failed sync.
     #[must_use]
+    #[doc(hidden)]
     pub fn para_cursor(&self) -> Option<(u64, u64)> {
         self.para_at
     }

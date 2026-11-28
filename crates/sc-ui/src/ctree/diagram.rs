@@ -72,7 +72,8 @@ impl Frame {
     /// The time in ps at screen y.
     #[cfg(test)]
     #[must_use]
-    pub fn t_at(&self, y: f32) -> f64 {
+    #[cfg(test)]
+    pub(crate) fn t_at(&self, y: f32) -> f64 {
         f64::from((y - self.rect.top() - self.lens.y_off) / self.lens.y_scale) * 1000.0
     }
 

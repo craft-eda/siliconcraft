@@ -136,7 +136,8 @@ pub fn fmt_value(value: f64) -> String {
 /// are whole, two when one is 1 or more, else three); a missing value is `-`. A column with a
 /// value that is not finite or is huge falls back to [`fmt_value`].
 #[must_use]
-pub fn fmt_column(values: &[Option<f64>]) -> Vec<String> {
+#[cfg(test)]
+pub(crate) fn fmt_column(values: &[Option<f64>]) -> Vec<String> {
     let present: Vec<f64> = values.iter().flatten().copied().collect();
     let plain = present.iter().all(|v| v.is_finite() && v.abs() < 1e15);
     let decimals = if present.iter().all(|v| v.fract() == 0.0) {

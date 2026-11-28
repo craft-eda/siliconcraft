@@ -385,6 +385,7 @@ impl Index {
 
     /// The bytes the entries take.
     #[must_use]
+    #[doc(hidden)]
     pub fn key_bytes(&self) -> usize {
         self.bins.entries() * std::mem::size_of::<u32>()
     }

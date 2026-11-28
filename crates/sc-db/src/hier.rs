@@ -166,6 +166,7 @@ fn scope_text(occ: &Occurrences<ModuleId>, o: u32) -> String {
 /// # Errors
 /// [`PrefixError::Shared`] for a shared module, or [`PrefixError::Check`] carrying the
 /// caller's error unchanged.
+#[doc(hidden)]
 pub fn module_prefixes_checked<E>(
     d: &Design,
     check: impl FnMut() -> Result<(), E>,

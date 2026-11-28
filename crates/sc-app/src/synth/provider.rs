@@ -1163,12 +1163,14 @@ impl NetlistTiming {
     /// The trial placement a placed wire model times on, with the instances that a refresh
     /// put at the centroid of their fan-in; `None` for a lumped model.
     #[must_use]
+    #[doc(hidden)]
     pub fn trial_overlay(&self) -> Option<&PlacementOverlay> {
         self.trial.as_ref().map(|t| &*t.overlay)
     }
 
     /// The timer the provider reads, for the queries that take `&mut` (lazy values). Do not
     /// change its design or constraints.
+    #[doc(hidden)]
     pub fn timer_mut(&mut self) -> &mut Timer {
         &mut self.timer
     }

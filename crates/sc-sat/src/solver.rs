@@ -50,6 +50,7 @@ impl SatResult {
     /// The diagnostic that describes an [`SatResult::Exhausted`] result, for callers that
     /// report it. `what` names the query.
     #[must_use]
+    #[doc(hidden)]
     pub fn exhausted_diagnostic(what: &str) -> Diagnostic {
         Diagnostic::new(
             codes::EXHAUSTED,

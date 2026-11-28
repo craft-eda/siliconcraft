@@ -20,10 +20,6 @@
 //! Two ways to build a [`Sandbox`]: [`Sandbox::new`] for readers (the commands are a static
 //! table, the dispatch is ours) and [`Sandbox::with_commands`] for a front end that dispatches
 //! every command itself (`sc-tcl`).
-#![allow(
-    unreachable_pub,
-    reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
-)]
 
 mod convert;
 mod coverage;

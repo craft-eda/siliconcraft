@@ -1,9 +1,13 @@
 //! Generation-tagged IDs: tags that go stale when the design is compacted.
 
+#[cfg(test)]
 use sc_api::diag::ObjRef;
-use sc_core::id::{GenId, InstId, ModuleId, NetId, PinId};
+use sc_core::id::GenId;
+#[cfg(test)]
+use sc_core::id::{InstId, ModuleId, NetId, PinId};
 
 use crate::db::Snapshot;
+#[cfg(test)]
 use crate::error::DbError;
 
 impl Snapshot {
@@ -16,6 +20,7 @@ impl Snapshot {
         }
     }
 
+    #[cfg(test)]
     fn check_gen(&self, generation: u32) -> Result<(), DbError> {
         let expected = self.design.generation;
         if generation == expected {
@@ -33,7 +38,8 @@ impl Snapshot {
     /// # Errors
     /// [`DbError::StaleId`] when the generation differs, [`DbError::OutOfRange`] when the
     /// row does not exist, [`DbError::Dead`] when it is a tombstone.
-    pub fn resolve_module(&self, g: GenId<ModuleId>) -> Result<ModuleId, DbError> {
+    #[cfg(test)]
+    pub(crate) fn resolve_module(&self, g: GenId<ModuleId>) -> Result<ModuleId, DbError> {
         self.check_gen(g.generation)?;
         let t = &self.design.modules;
         if g.id.raw() >= t.len() {
@@ -50,7 +56,8 @@ impl Snapshot {
     /// # Errors
     /// [`DbError::StaleId`] when the generation differs, [`DbError::OutOfRange`] when the
     /// row does not exist, [`DbError::Dead`] when it is a tombstone.
-    pub fn resolve_inst(&self, g: GenId<InstId>) -> Result<InstId, DbError> {
+    #[cfg(test)]
+    pub(crate) fn resolve_inst(&self, g: GenId<InstId>) -> Result<InstId, DbError> {
         self.check_gen(g.generation)?;
         let t = &self.design.insts;
         if g.id.raw() >= t.len() {
@@ -67,7 +74,8 @@ impl Snapshot {
     /// # Errors
     /// [`DbError::StaleId`] when the generation differs, [`DbError::OutOfRange`] when the
     /// row does not exist, [`DbError::Dead`] when it is a tombstone.
-    pub fn resolve_net(&self, g: GenId<NetId>) -> Result<NetId, DbError> {
+    #[cfg(test)]
+    pub(crate) fn resolve_net(&self, g: GenId<NetId>) -> Result<NetId, DbError> {
         self.check_gen(g.generation)?;
         let t = &self.design.nets;
         if g.id.raw() >= t.len() {
@@ -84,7 +92,8 @@ impl Snapshot {
     /// # Errors
     /// [`DbError::StaleId`] when the generation differs, [`DbError::OutOfRange`] when the
     /// row does not exist, [`DbError::Dead`] when it is a tombstone.
-    pub fn resolve_pin(&self, g: GenId<PinId>) -> Result<PinId, DbError> {
+    #[cfg(test)]
+    pub(crate) fn resolve_pin(&self, g: GenId<PinId>) -> Result<PinId, DbError> {
         self.check_gen(g.generation)?;
         let t = &self.design.pins;
         if g.id.raw() >= t.len() {

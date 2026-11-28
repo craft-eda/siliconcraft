@@ -375,7 +375,8 @@ impl Marks {
 
     /// True when every entry of every array equals the one of `o`, for the tests.
     #[cfg(test)]
-    pub fn same_cells(&self, o: &Marks) -> bool {
+    #[cfg(test)]
+    pub(crate) fn same_cells(&self, o: &Marks) -> bool {
         let pins =
             |m: &Marks| -> Vec<(u32, u32)> { m.pin.iter().map(|p| (p.short, p.space)).collect() };
         let ww = |m: &Marks| -> Vec<(Vec<u32>, Vec<u32>)> {

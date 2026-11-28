@@ -78,6 +78,7 @@ impl Raster {
 
     /// Every sample as coverage, one byte each.
     #[must_use]
+    #[doc(hidden)]
     pub fn to_coverage(&self) -> Box<[u8; RASTER_LEN]> {
         let mut data = crate::zeroed_raster();
         for (pair, b) in data.as_chunks_mut::<2>().0.iter_mut().zip(self.0.iter()) {

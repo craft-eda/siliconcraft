@@ -117,6 +117,7 @@ impl DontUse {
     /// cell stays in the design, because an explicit choice wins over `dont_use`; `instance`
     /// names the RTL instance for the message.
     #[must_use]
+    #[doc(hidden)]
     pub fn fixed_cell_note(&self, m: &Master, instance: &str) -> Option<Diagnostic> {
         let why = unusable_reason(m, self)?;
         let code = if why == Reason::Special {

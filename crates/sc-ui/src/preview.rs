@@ -51,7 +51,8 @@ impl Image {
 
     /// The image as 8 bit RGBA bytes.
     #[must_use]
-    pub fn rgba8(&self) -> Vec<u8> {
+    #[cfg(test)]
+    pub(crate) fn rgba8(&self) -> Vec<u8> {
         self.px
             .iter()
             .flat_map(|p| {

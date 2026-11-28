@@ -231,7 +231,8 @@ impl Reader {
 
     /// The number of chunks verified so far.
     #[must_use]
-    pub fn verified_chunks(&self) -> usize {
+    #[cfg(test)]
+    pub(crate) fn verified_chunks(&self) -> usize {
         self.state
             .iter()
             .flatten()

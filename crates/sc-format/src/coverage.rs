@@ -139,7 +139,8 @@ pub struct Report {
 impl Report {
     /// True if every entry has a row and every row has an entry.
     #[must_use]
-    pub fn is_clean(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn is_clean(&self) -> bool {
         self.unclassified.is_empty() && self.stray.is_empty()
     }
 

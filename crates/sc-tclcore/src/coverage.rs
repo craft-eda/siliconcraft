@@ -10,7 +10,7 @@ use sc_api::construct_table;
 use sc_api::coverage::{Construct, Support};
 
 /// The context of every row: a command.
-pub const COMMAND: &str = "command";
+pub(crate) const COMMAND: &str = "command";
 
 /// The inventory: the commands of the Tcl 8.6 manual.
 pub const INVENTORY: &str = include_str!("../data/tcl86-commands.tsv");

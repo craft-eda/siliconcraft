@@ -1070,6 +1070,7 @@ impl Tech {
     /// spacing table of cut classes, as the checker asks of them. The classic cut spacing
     /// is not asked here.
     #[must_use]
+    #[doc(hidden)]
     pub fn cut_pair_violates(&self, l: usize, a: Rect, b: Rect) -> bool {
         self.cut_tables_hit(l, a, b, true, || true)
     }

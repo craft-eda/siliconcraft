@@ -725,6 +725,7 @@ impl Graph {
 
     /// The words of the programs of the tables: equal tables of a placed graph share one.
     #[must_use]
+    #[doc(hidden)]
     pub fn program_len(&self) -> usize {
         self.progs.len()
     }

@@ -125,7 +125,8 @@ impl RcTree {
 
     /// The total capacitance in fF: wire and pins, summed in node order.
     #[must_use]
-    pub fn total_c(&self) -> f64 {
+    #[cfg(test)]
+    pub(crate) fn total_c(&self) -> f64 {
         self.c.iter().sum()
     }
 }

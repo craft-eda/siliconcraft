@@ -40,6 +40,7 @@ impl HpwlSum {
 
     /// The total in whole DBU, or `None` when a pin sits on a half unit and the total does too.
     #[must_use]
+    #[doc(hidden)]
     pub fn whole_dbu(self) -> Option<i64> {
         (self.twice_dbu % 2 == 0).then_some(self.twice_dbu / 2)
     }

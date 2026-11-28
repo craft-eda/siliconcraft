@@ -336,6 +336,7 @@ pub struct CondToggles {
 impl CondToggles {
     /// True when an item or default has path-dependent attributes.
     #[must_use]
+    #[doc(hidden)]
     pub fn has_paths(&self) -> bool {
         let items = self.items.iter().map(|i| &i.body);
         let defaults = self.defaults.iter().map(|d| &d.body);

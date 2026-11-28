@@ -30,7 +30,8 @@ pub const INDETERMINATE_SECS: f64 = 1.4;
 
 /// The easing of things that appear or answer input.
 #[must_use]
-pub fn ease_out(t: f32) -> f32 {
+#[cfg(test)]
+pub(crate) fn ease_out(t: f32) -> f32 {
     easing::cubic_out(t.clamp(0.0, 1.0))
 }
 

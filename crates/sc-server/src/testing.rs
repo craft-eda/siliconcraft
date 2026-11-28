@@ -499,6 +499,7 @@ pub fn start(opts: &Options) -> Running {
 /// A placed design with `rows` rows of cells of several widths and `width` DBU across, one macro,
 /// pins with shapes, nets that chain the cells and some blockages, written to `dir/demo.sckpt`
 /// (its library is `dir/demo.sclib`). A demonstration for the viewers; the layout is made up.
+#[doc(hidden)]
 pub fn write_demo_checkpoint(dir: &Path, rows: i32, width: i32) -> PathBuf {
     use sc_core::id::LayerId;
     use sc_db::library::{
@@ -834,6 +835,7 @@ pub fn big_net_db(dir: &Path, loads: u32) -> Db {
 }
 
 /// [`big_net_db`] written as a checkpoint `dir/big.sckpt`.
+#[doc(hidden)]
 pub fn write_big_net_checkpoint(dir: &Path, loads: u32) -> PathBuf {
     let db = big_net_db(dir, loads);
     let facts = sc_api::fact::FactSet::default();

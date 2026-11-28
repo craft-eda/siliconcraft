@@ -40,11 +40,11 @@ use super::Ctx;
 use crate::op::OpKind;
 
 /// The most nodes of one bit graph (2^27, proposed); above it the word cycle stands.
-pub const MAX_NODES: usize = 1 << 27;
+pub(super) const MAX_NODES: usize = 1 << 27;
 
 /// The most `u64` words of one summary (2^26, proposed, 512 MiB), for the live sets of the
 /// dataflow and, separately, for the numbers of the classes (two to a word).
-pub const MAX_SUMMARY_WORDS: usize = 1 << 26;
+pub(super) const MAX_SUMMARY_WORDS: usize = 1 << 26;
 
 /// The bounds of the search. Above one of them the word cycle stands.
 #[derive(Copy, Clone, Debug)]

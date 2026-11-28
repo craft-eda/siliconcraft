@@ -204,7 +204,8 @@ impl Composer {
 
     /// The candidates in the open popup as `(value, description)`.
     #[cfg(test)]
-    pub fn popup_items(&self) -> Vec<(&str, &str)> {
+    #[cfg(test)]
+    pub(crate) fn popup_items(&self) -> Vec<(&str, &str)> {
         self.popup.as_ref().map_or_else(Vec::new, |p| {
             p.items()
                 .iter()

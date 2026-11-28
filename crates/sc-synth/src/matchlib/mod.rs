@@ -1013,6 +1013,7 @@ impl MatchLib {
 
     /// Every cell that some call of [`MatchLib::matches`] can return, by `LibCellId`.
     #[must_use]
+    #[doc(hidden)]
     pub fn matchable(&self) -> Vec<LibCellId> {
         let all: BTreeSet<LibCellId> = self.classes.values().flatten().map(|m| m.cell).collect();
         all.into_iter().collect()

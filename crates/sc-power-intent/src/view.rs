@@ -774,7 +774,7 @@ impl DesignView for DesignViewOf {
 
 /// The error for a design with no library set.
 #[must_use]
-pub fn no_library() -> Diagnostic {
+pub(crate) fn no_library() -> Diagnostic {
     Diagnostic::new(
         NO_LIBRARY,
         "the design has no library set: run `lib.load` first".to_owned(),

@@ -1183,6 +1183,7 @@ fn piece(
 ///
 /// # Errors
 /// As [`plan_job`].
+#[doc(hidden)]
 pub fn plan_assigned(
     ir: &BitIr,
     job_gates: &[u32],

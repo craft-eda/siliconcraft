@@ -390,7 +390,8 @@ impl<'a> Overlay<'a> {
     }
 
     /// A tree edge: an elbow in the colour of its arrival; `on` draws the selected one heavier.
-    pub fn tree_edge(&self, a: Pos2, b: Pos2, color: Color32, on: bool) {
+    #[cfg(test)]
+    pub(crate) fn tree_edge(&self, a: Pos2, b: Pos2, color: Color32, on: bool) {
         self.painter.add(Shape::line(
             elbow(a, b).to_vec(),
             Stroke::new(if on { 2.0 } else { 1.2 }, color),

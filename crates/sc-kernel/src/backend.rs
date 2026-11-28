@@ -42,6 +42,7 @@ pub fn backend_knob(kernel: &str) -> KnobDef {
 
 /// The knob that lets `kernel` give up determinism: `kernel.nondeterministic.<kernel>`.
 #[must_use]
+#[doc(hidden)]
 pub fn opt_out_knob(kernel: &str) -> KnobDef {
     KnobDef {
         name: format!("kernel.nondeterministic.{kernel}"),

@@ -530,6 +530,7 @@ pub fn legs(m: &ClientMeta, screen: (u32, u32)) -> Vec<Cam> {
 /// The unique tiles the built-in route fetches on a screen of `screen` physical pixels, in the
 /// order of first use. A client that keeps every tile fetches exactly these.
 #[must_use]
+#[doc(hidden)]
 pub fn route_tiles(meta: &ClientMeta, screen: (u32, u32)) -> Vec<crate::TileId> {
     let (sw, sh) = (f64::from(screen.0), f64::from(screen.1));
     let mut seen = std::collections::HashSet::new();

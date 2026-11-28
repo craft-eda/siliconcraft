@@ -303,6 +303,7 @@ impl Store {
 
     /// The least shape of the polygon of each shape.
     #[must_use]
+    #[doc(hidden)]
     pub fn polygon_of(&self) -> &[u32] {
         &self.poly
     }
@@ -336,6 +337,7 @@ impl Store {
         clippy::cast_possible_truncation,
         reason = "shape counts are below 2^32"
     )]
+    #[doc(hidden)]
     pub fn visit_anchors(&self, f: impl Fn(Point) + Sync) -> Result<(), Diagnostic> {
         let n = self.shapes.len();
         let ranges: Vec<(usize, usize)> = (0..n)

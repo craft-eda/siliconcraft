@@ -480,6 +480,7 @@ impl ScriptRun {
 
     /// The checkpoint hash of the design in memory, `None` after a lost design (`APP1314`).
     #[must_use]
+    #[doc(hidden)]
     pub fn design_hash(&self) -> Option<String> {
         self.session.script_hash().map(|h| h.to_string())
     }

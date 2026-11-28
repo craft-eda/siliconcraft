@@ -365,7 +365,8 @@ pub(crate) fn remap(
 impl Design {
     /// The network of `net` in the RC corner `rc_corner`, if one is stored.
     #[must_use]
-    pub fn rc_net(&self, rc_corner: &str, net: NetId) -> Option<&Arc<RcNet>> {
+    #[cfg(test)]
+    pub(crate) fn rc_net(&self, rc_corner: &str, net: NetId) -> Option<&Arc<RcNet>> {
         self.parasitics
             .iter()
             .find(|p| p.rc_corner == rc_corner)

@@ -152,6 +152,7 @@ impl<M: Copy> Occurrences<M> {
     ///
     /// # Errors
     /// As [`Occurrences::path`].
+    #[doc(hidden)]
     pub fn path_of_cut(&self, c: &Cut<M>) -> Result<HierPath, SegError> {
         if c.parent == NO_PARENT {
             return Ok(HierPath::root());

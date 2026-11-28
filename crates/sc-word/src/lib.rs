@@ -4,10 +4,6 @@
 //! stored in a design as the extension [`ext::WORD`] and as its frozen copy
 //! [`ext::WORD_GOLDEN`], and read and written through checkpoint sections. [`verify()`] checks
 //! the invariants of a value, and [`eval_comb`] evaluates a module, the one Word IR interpreter.
-#![allow(
-    unreachable_pub,
-    reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
-)]
 
 pub mod attach;
 pub mod bits;

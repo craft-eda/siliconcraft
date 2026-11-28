@@ -253,6 +253,7 @@ pub struct TreeBuilder {
 impl TreeBuilder {
     /// A builder that holds the rows of `t`; its new rows go after them.
     #[must_use]
+    #[doc(hidden)]
     pub fn from_tree(t: &Tree) -> TreeBuilder {
         TreeBuilder {
             pool: Pool::from_strings(t.strings.clone()),
@@ -414,6 +415,7 @@ impl HierRecord {
 
     /// The record with `tree` in place of the tree and the same markers.
     #[must_use]
+    #[doc(hidden)]
     pub fn with_tree(&self, tree: Tree) -> HierRecord {
         HierRecord {
             markers: self.markers.clone(),
@@ -511,6 +513,7 @@ impl HierRecord {
     /// The record with the definition `def` a block. The guarded set is not changed; see
     /// [`HierRecord::with_guarded`].
     #[must_use]
+    #[doc(hidden)]
     pub fn with_block(&self, def: &str) -> HierRecord {
         let mut blocks = self.markers.block_texts();
         blocks.push(def.to_owned());
@@ -526,6 +529,7 @@ impl HierRecord {
 
     /// The record with no block. The guarded set is not changed.
     #[must_use]
+    #[doc(hidden)]
     pub fn without_blocks(&self) -> HierRecord {
         HierRecord {
             markers: Markers::build(

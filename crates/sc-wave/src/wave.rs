@@ -60,6 +60,7 @@ pub struct Timescale {
 impl Timescale {
     /// Seconds per tick.
     #[must_use]
+    #[doc(hidden)]
     pub fn seconds_per_tick(self) -> f64 {
         f64::from(self.factor) * 10f64.powi(i32::from(self.exponent))
     }

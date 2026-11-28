@@ -235,7 +235,8 @@ impl WindowGraph {
     /// A pin node of net `id` at `at` under the grid node of layer `layer` there, for the tests of
     /// the search.
     #[cfg(test)]
-    pub fn push_test_pin(&mut self, kit: &Kit<'_>, id: u32, layer: u8, at: Point) -> u32 {
+    #[cfg(test)]
+    pub(crate) fn push_test_pin(&mut self, kit: &Kit<'_>, id: u32, layer: u8, at: Point) -> u32 {
         let node = self.grid_node(kit, usize::from(layer), at).unwrap();
         let k = self.pins.nodes.len() as u32;
         self.pins.nodes.push(PinNode {

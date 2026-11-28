@@ -211,6 +211,7 @@ pub fn legs(
 
 /// Adds the DBU length of the route `r` of one tree edge to `len` per layer: the legs, and the
 /// parts inside a `GCell` that no leg carries ([`add_cross_lengths`]).
+#[doc(hidden)]
 pub fn add_lengths(
     grid: &RouteGrid,
     r: &EdgeRec,
@@ -666,6 +667,7 @@ pub fn net_vias(net: &NetTree<'_>, recs: &[EdgeRec], pin_layer: i32) -> u64 {
 /// The cost of a routed net by the definition of the module docs, independent of the program:
 /// the wire cost of every leg, the vias at the bends and the stacks at the nodes.
 #[must_use]
+#[doc(hidden)]
 pub fn route_cost(ctx: &DpCtx<'_>, net: &NetTree<'_>, recs: &[EdgeRec]) -> u64 {
     let mut c = net_vias(net, recs, ctx.pin_layer) * ctx.cost.via();
     for (e, r) in net.edges.iter().zip(recs) {
