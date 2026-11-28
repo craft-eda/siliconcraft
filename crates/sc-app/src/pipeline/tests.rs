@@ -161,12 +161,9 @@ fn a_pass_before_the_pass_it_consumes_is_app0119() {
         code("synth.remove_unread", "bit(remove_unread, hold_constants)"),
         "APP0119"
     );
-    let m = message(
-        "synth.elaborate",
-        "word(share_comparators, narrow_divisions)",
-    );
+    let m = message("synth.elaborate", "word(share_comparators, narrow)");
     assert!(
-        m.contains("runs pass `share_comparators` before `narrow_divisions`"),
+        m.contains("runs pass `share_comparators` before `narrow`"),
         "{m}"
     );
     // A pass may leave out the one it consumes.
@@ -301,7 +298,7 @@ fn the_canonical_text_is_the_same_for_every_spelling() {
 fn the_default_text_names_every_pass_in_order() {
     assert_eq!(
         default_text("synth.elaborate").as_deref(),
-        Some("word(take_controls,narrow_divisions,share_comparators,value_numbering,canonicalise)")
+        Some("word(take_controls,narrow,share_comparators,value_numbering,canonicalise)")
     );
     assert_eq!(
         default_text("synth.remove_unread").as_deref(),

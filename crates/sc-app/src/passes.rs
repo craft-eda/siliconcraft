@@ -14,8 +14,8 @@ use sc_api::fact::{Fact, FactSet, FrameFacts};
 use sc_api::knob::KnobDef;
 use sc_pass::{CheckKind, IrKind, PassMeta, SubjectCodes, walk};
 use sc_synth::{
-    Canonicalise, ClockGatePass, HoldConstants, NarrowDivisions, RegisterCorrespondence,
-    RemoveUnread, ShareComparators, TakeControls, ValueNumbering, runner_codes,
+    Canonicalise, ClockGatePass, HoldConstants, Narrow, RegisterCorrespondence, RemoveUnread,
+    ShareComparators, TakeControls, ValueNumbering, runner_codes,
 };
 
 use crate::codes;
@@ -36,7 +36,7 @@ pub(crate) static PIPELINES: &[Pipeline] = &[
         command: "synth.elaborate",
         passes: &[
             TakeControls::META,
-            NarrowDivisions::META,
+            Narrow::META,
             ShareComparators::META,
             ValueNumbering::META,
             Canonicalise::META,
@@ -511,7 +511,7 @@ mod tests {
     #[test]
     fn a_fact_required_after_it_was_broken_is_app0048() {
         let first = TakeControls::META.with_facts(&[Fact::Word], &[], &[Fact::Netlist]);
-        let second = NarrowDivisions::META.with_facts(&[Fact::Netlist], &[], &[]);
+        let second = Narrow::META.with_facts(&[Fact::Netlist], &[], &[]);
         assert_eq!(
             check("synth.elaborate", &[first, second]).as_deref(),
             Some("APP0048")

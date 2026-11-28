@@ -2154,7 +2154,7 @@ need = "Propagate value ranges to narrow operators and selectors."
 reference = "none"
 status = "in-progress"
 issues = [246, 753]
-note = "Unsigned divide and remainder only: a dividend bounded by a guarding compare is narrowed to its interval."
+note = "`synth.elaborate` finds the known bits, the unsigned range and the demanded bits of every Word IR value (a free value has none) and narrows sums, differences, products, negations, left shifts, compares, shift amounts and the dividends of unsigned divisions to the bits that their values and readers need, and a value whose demanded bits are known to a constant; a dividend bounded by a guarding compare is narrowed to its interval; a switch turns the facts off. Registers, instance outputs and the facts of ports across modules are not used."
 
 [[capability]]
 guide = "synthesis/datapath#constant-multipliers"

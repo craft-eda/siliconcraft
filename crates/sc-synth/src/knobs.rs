@@ -291,6 +291,10 @@ sc_api::knobs! {
         /// canonical compares of the Word IR. Off, the pass is not in the default pipeline,
         /// and a pipeline that names it is `APP0120`.
         canonicalise: bool = true, any, proposed, experimental, semantic;
+        /// Narrow ops by known bits, value ranges and demanded bits (the pass `narrow`). Off,
+        /// the pass narrows only the dividends of guarded divisions. The pass is in the
+        /// default pipeline either way.
+        narrow: bool = true, any, proposed, experimental, semantic;
     }
 }
 

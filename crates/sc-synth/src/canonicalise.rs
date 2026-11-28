@@ -25,7 +25,7 @@
 use sc_api::diag::Diagnostic;
 use sc_kernel::{Env, try_map_costed};
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
-use sc_word::{FoldGraph, FoldStats, OpKind, Pred, WModuleId, WordIr};
+use sc_word::{FoldGraph, FoldPlan, FoldStats, OpKind, Pred, WModuleId, WordIr};
 
 use crate::word::WordSubject;
 
@@ -53,7 +53,7 @@ impl CanonCounts {
 }
 
 /// The arithmetic ops of the modules: the ones that `synth.lower` makes a region for.
-fn arith_ops(ir: &WordIr, modules: &[WModuleId]) -> u32 {
+pub(crate) fn arith_ops(ir: &WordIr, modules: &[WModuleId]) -> u32 {
     let mut n = 0u32;
     for m in modules {
         for op in ir.ops_of(*m) {
@@ -78,6 +78,43 @@ fn arith_ops(ir: &WordIr, modules: &[WModuleId]) -> u32 {
     n
 }
 
+/// Applies the plans of the modules, one module after the other in module order (serial and
+/// edit-sized), and puts each module that got an op in topological order again. The orders are
+/// found in parallel on the edited value; the rows are rewritten in module order. Other modules
+/// are not touched. Returns the new Word IR with the ops added and killed.
+///
+/// # Errors
+/// A diagnostic of the Word IR edits, which only a fault of a rule can cause.
+pub(crate) fn apply_plans(
+    word: &WordIr,
+    modules: &[WModuleId],
+    plans: &[FoldPlan],
+) -> Result<(WordIr, u32, u32), Diagnostic> {
+    let mut ir = word.clone();
+    let (mut added_ops, mut killed_ops) = (0u32, 0u32);
+    let mut grown: Vec<WModuleId> = Vec::new();
+    for (m, plan) in modules.iter().zip(plans) {
+        if plan.is_empty() {
+            continue;
+        }
+        added_ops += u32::try_from(plan.new_ops.len()).unwrap_or(u32::MAX);
+        killed_ops += u32::try_from(plan.dead.len()).unwrap_or(u32::MAX);
+        if !plan.new_ops.is_empty() {
+            grown.push(*m);
+        }
+        plan.apply(&mut ir, *m)?;
+    }
+    let orders = try_map_costed(
+        &grown,
+        |m| ir.ops_of(*m).len() as u64,
+        |_, m| Ok(ir.topological_order(*m)),
+    )?;
+    for (m, order) in grown.iter().zip(&orders) {
+        ir.reorder_module(*m, order)?;
+    }
+    Ok((ir, added_ops, killed_ops))
+}
+
 /// Folds and canonicalises every module of `word`. Returns the new Word IR and the counts.
 ///
 /// # Errors
@@ -97,36 +134,18 @@ pub fn canonicalise(word: &WordIr) -> Result<(WordIr, CanonCounts), Diagnostic> 
             Ok((g.plan(), g.stats().clone()))
         },
     )?;
-    let mut ir = word.clone();
     let mut counts = CanonCounts {
         arith_before: arith_ops(word, &modules),
         ..CanonCounts::default()
     };
-    let mut added: Vec<WModuleId> = Vec::new();
-    for (m, (plan, stats)) in modules.iter().zip(plans) {
+    let mut folds = Vec::with_capacity(plans.len());
+    for (plan, stats) in plans {
         counts.stats.add(&stats);
-        if plan.is_empty() {
-            continue;
-        }
-        counts.added += u32::try_from(plan.new_ops.len()).unwrap_or(u32::MAX);
-        counts.killed += u32::try_from(plan.dead.len()).unwrap_or(u32::MAX);
-        if !plan.new_ops.is_empty() {
-            added.push(*m);
-        }
-        plan.apply(&mut ir, *m)?;
+        folds.push(plan);
     }
-    // The ops the plans added come after their readers: put each module that got some in
-    // order again. The orders are found in parallel on the edited value; the rows are rewritten
-    // one module after the other, in module order. Other modules are not touched.
-    let grown: Vec<WModuleId> = added.into_iter().collect();
-    let orders = try_map_costed(
-        &grown,
-        |m| ir.ops_of(*m).len() as u64,
-        |_, m| Ok(ir.topological_order(*m)),
-    )?;
-    for (m, order) in grown.iter().zip(&orders) {
-        ir.reorder_module(*m, order)?;
-    }
+    let (ir, added, killed) = apply_plans(word, &modules, &folds)?;
+    counts.added = added;
+    counts.killed = killed;
     counts.arith_after = arith_ops(&ir, &modules);
     Ok((ir, counts))
 }

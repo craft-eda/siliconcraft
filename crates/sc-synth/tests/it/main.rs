@@ -44,6 +44,8 @@ mod multi_cover;
 mod multi_delay;
 mod multi_pairs;
 mod narrow;
+mod narrow_facts;
+mod narrow_rules;
 mod net_region;
 mod prefix;
 mod regcorr;

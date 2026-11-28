@@ -102,7 +102,7 @@ pub use matchlib::{
     MatchedOutput, MultiCell, MultiLeftOut, MultiMatch, MultiOutput, MultiReason, Reason,
     RegionBuffer, ScanMux, best_tie, tie_cell, tie_output, usable,
 };
-pub use narrow::{NarrowCounts, NarrowDivisions, narrow_divisions};
+pub use narrow::{Narrow, NarrowCounts, narrow};
 pub use progress::{CheckProgress, LiveProgress};
 pub use regcorr::base::GoldBase;
 pub use regcorr::check::{Copies, Occurrences, Placement, add_copies, occurrences_of};

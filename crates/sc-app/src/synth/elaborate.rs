@@ -14,7 +14,7 @@ use sc_frontend::slang;
 use sc_kernel::Ctx;
 use sc_pass::run_pass;
 use sc_synth::{
-    Canonicalise, NarrowDivisions, ShareComparators, TakeControls, ValueNumbering, WordPassKnobs,
+    Canonicalise, Narrow, ShareComparators, TakeControls, ValueNumbering, WordPassKnobs,
     WordRefinement, WordSubject,
 };
 use sc_word::{VerifyOptions, WordKnobs, verify};
@@ -246,7 +246,7 @@ fn finish(
     let switches = WordPassKnobs::from_values(&ctx.env.knobs)?;
     let mut default = vec![
         TakeControls::META.name,
-        NarrowDivisions::META.name,
+        Narrow::META.name,
         ShareComparators::META.name,
     ];
     if switches.value_numbering {
@@ -282,19 +282,46 @@ fn finish(
                 }
                 diags.append(&mut pass.notes);
             }
-            n if n == NarrowDivisions::META.name => {
-                // Divisions whose result only a guard lets through get a dividend of the width the guard
-                // allows, checked by the runner like the controls.
-                let mut narrow = NarrowDivisions::default();
+            n if n == Narrow::META.name => {
+                // Ops narrow to the bits that their values and readers need, and a division whose result
+                // only a guard lets through gets the dividend width the guard allows, checked by the
+                // runner like the controls.
+                let mut narrow = Narrow {
+                    facts: switches.narrow,
+                    ..Narrow::default()
+                };
                 if let Err(e) = run_pass(&mut ctx.env, &mut narrow, &mut subject, &WordRefinement) {
                     diags.push(e);
-                    return Err(fail(ctx, diags, "narrowing the divisions"));
+                    return Err(fail(ctx, diags, "narrowing the ops"));
                 }
-                ctx.env.events.metric(
-                    None,
-                    "synth.elaborate.narrow.divisions",
-                    f64::from(narrow.counts.divisions),
-                );
+                let c = &narrow.counts;
+                for (name, v) in [
+                    ("divisions", f64::from(c.stats.divisions)),
+                    (
+                        "dividend_bits",
+                        f64::from(u32::try_from(c.stats.dividend_bits).unwrap_or(u32::MAX)),
+                    ),
+                    (
+                        "bits",
+                        f64::from(u32::try_from(c.stats.bits).unwrap_or(u32::MAX)),
+                    ),
+                    ("visited", f64::from(c.visited)),
+                    ("cyclic", f64::from(c.cyclic)),
+                    ("added", f64::from(c.added)),
+                    ("killed", f64::from(c.killed)),
+                    ("arith_removed", f64::from(c.arith_removed())),
+                ] {
+                    ctx.env
+                        .events
+                        .metric(None, &format!("synth.elaborate.narrow.{name}"), v);
+                }
+                for rule in sc_word::NarrowRule::ALL {
+                    ctx.env.events.metric(
+                        None,
+                        &format!("synth.elaborate.narrow.rule.{}", rule.name()),
+                        f64::from(c.stats.count(*rule)),
+                    );
+                }
             }
             n if n == ShareComparators::META.name => {
                 // The arms of a select that its condition specialises, and the compares that they and the

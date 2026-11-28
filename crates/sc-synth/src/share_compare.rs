@@ -11,7 +11,7 @@
 //!    data operand `i` being the bit `i`. A conjunct (an operand of a one-bit `and`, flattened) of
 //!    a condition that is an `icmp eq`/`ne` of a field with a constant, or a bit of a field or its
 //!    `not`, bounds the field to a set of values. A field is a value up to its `slice` ops (the
-//!    key of `narrow.rs`) of at most [`FIELD_BITS`] bits, so a set is a `u64` bitmask. The `1` arm
+//!    key of `guards.rs`) of at most [`FIELD_BITS`] bits, so a set is a `u64` bitmask. The `1` arm
 //!    of a `mux` has the conjuncts of its select; its `0` arm has the complement of the select
 //!    when the select is one `eq` or `ne`.
 //! 2. Specialising. The arm is cloned through the values that depend on the field, which
@@ -42,7 +42,7 @@
 //! module and never reads through an instance.
 //!
 //! Cost: the pass is serial, one module at a time, because the edits go to the shared columns
-//! of the Word IR (`narrow.rs` and `controls.rs` are serial for the same reason). It reads each
+//! of the Word IR (`guards.rs` and `controls.rs` are serial for the same reason). It reads each
 //! module once (the use counts and the hash of its ops), and an arm costs at most
 //! [`ARM_VISITS`] values; the work is the size of the module plus the arms it specialises. A
 //! module with no `icmp` and no select is not read at all.
@@ -60,8 +60,8 @@ use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
 use sc_word::{Bits, OpId, OpKind, OpSpec, Pred, ValueId, ValueKey, ValueTable, WModuleId, WordIr};
 
 use crate::codes::SYN0001;
-use crate::narrow::{Key, conjuncts, constant, key, result};
 use crate::word::WordSubject;
+use sc_word::guards::{Key, conjuncts, constant, key, result};
 
 /// The widest field that a fact bounds, in bits: a set of values is a `u64` bitmask.
 pub const FIELD_BITS: u32 = 6;
@@ -877,7 +877,7 @@ impl ShareComparators {
     .with_knobs(&["synth"])
     .with_codes(&["SYN0001"])
     .with_facts(&[sc_api::fact::Fact::Word], &[], &[])
-    .with_after(&["narrow_divisions"])
+    .with_after(&["narrow"])
     .with_check(CheckKind::Output {
         by: OutputBy::Simulate {
             patterns: "synth.self_check_patterns",

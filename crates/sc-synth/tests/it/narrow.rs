@@ -1,4 +1,4 @@
-//! The narrowing of guarded divisions (`narrow_divisions`): which divisions it narrows, that the
+//! The narrowing of guarded divisions (the pass `narrow` with the facts off): which divisions it narrows, that the
 //! result is the same function as the input on every value (exhaustive with the reference
 //! evaluator at 6 bits, a SAT proof of the lowered circuits at 12 bits), and the size.
 
@@ -19,7 +19,8 @@ use sc_kernel::Job;
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_sat::{BatSolver, Budget};
 use sc_synth::lower::check::self_check;
-use sc_synth::{DontUse, LowerOpts, Lowered, MatchLib, NarrowCounts, lower, narrow_divisions};
+use sc_synth::{DontUse, LowerOpts, Lowered, MatchLib, lower, narrow};
+use sc_word::NarrowOpts;
 use sc_word::{
     Bits, Evaluator, OpId, OpKind, OpSpec, Pred, ValueId, VerifyOptions, WModuleId, WordIr,
     refines, verify,
@@ -216,8 +217,19 @@ fn guarded(w: u32, c: u64, kind: OpKind, shape: Shape) -> (WordIr, [ValueId; 3],
     (ir, [p, s, x], div)
 }
 
+/// The divisions narrowed and the dividend bits that became constant 0.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct NarrowCounts {
+    divisions: u32,
+    bits: u64,
+}
+
 fn narrowed(ir: &WordIr) -> (WordIr, NarrowCounts) {
-    let (after, counts) = narrow_divisions(ir).unwrap();
+    let (after, c) = narrow(ir, NarrowOpts::default()).unwrap();
+    let counts = NarrowCounts {
+        divisions: c.stats.divisions,
+        bits: c.stats.dividend_bits,
+    };
     let report = verify(&after, &regions(), &VerifyOptions::structural(1000));
     assert!(report.diags.is_empty(), "{:#?}", report.diags);
     (after, counts)
@@ -225,7 +237,18 @@ fn narrowed(ir: &WordIr) -> (WordIr, NarrowCounts) {
 
 /// The dividend of `div` in `ir` as (zero extension source width), if it is
 /// `zext(slice(_, 0, k))`, or `Some(0)` for the constant 0.
-fn narrow_width(ir: &WordIr, div: OpId) -> Option<u32> {
+fn narrow_width(ir: &WordIr, _before: OpId) -> Option<u32> {
+    // The pass makes a new division op (the fixtures have one), so it is found by its kind.
+    let div = ir
+        .ops_of(ir.modules()[0])
+        .into_iter()
+        .find(|o| {
+            matches!(
+                ir.op_kind(*o),
+                OpKind::DivU | OpKind::ModU | OpKind::DivS | OpKind::ModS
+            )
+        })
+        .unwrap();
     let d = ir.op_args(div)[0];
     let op = ir.value_op(d);
     match ir.op_kind(op) {

@@ -6,3 +6,4 @@
 
 pub mod fixture;
 pub mod netlist_sim;
+pub mod word_oracle;
