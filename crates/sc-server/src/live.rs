@@ -59,6 +59,13 @@ pub struct LiveOptions {
 /// Faults injected into one server, for the tests of its guards. Each is armed for the next job or
 /// the next build of this server only, so servers of one process never see each other's faults.
 /// Nothing arms them in a product build.
+#[cfg_attr(
+    not(feature = "testing"),
+    allow(
+        dead_code,
+        reason = "read only by the injected faults of a testing build"
+    )
+)]
 #[derive(Debug, Default)]
 pub struct Hooks {
     panic_job: AtomicBool,
@@ -328,6 +335,13 @@ struct BuildCtx {
     error: Mutex<Option<Value>>,
     /// The files of the live views by path, so views of one content id share one file.
     files: Mutex<HashMap<PathBuf, Weak<OwnedFile>>>,
+    #[cfg_attr(
+        not(feature = "testing"),
+        allow(
+            dead_code,
+            reason = "read only by the injected faults of a testing build"
+        )
+    )]
     hooks: Arc<Hooks>,
 }
 
@@ -467,6 +481,13 @@ struct Worker {
     busy: Arc<AtomicBool>,
     counter: u64,
     instance: String,
+    #[cfg_attr(
+        not(feature = "testing"),
+        allow(
+            dead_code,
+            reason = "read only by the injected faults of a testing build"
+        )
+    )]
     hooks: Arc<Hooks>,
 }
 
