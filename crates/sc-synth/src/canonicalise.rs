@@ -10,6 +10,9 @@
 //!   visible.
 //! - Free values. Every rule is an equality on the Word semantics except `dontcare_arm`, which
 //!   resolves a free value that only one select reads to the other arm: a refinement.
+//! - Order. A plan adds its ops at the end of the module, so after the plans every op is put
+//!   after the combinational ops it reads by [`WordIr::topological`] (new IDs, serial, one copy
+//!   of the design, only when some op was added).
 //! - Cost and parallelism. Each module is folded on its own, in parallel, costed by its op
 //!   count (`try_map_costed`), from a read-only view: the graph is a dense local copy. The plans
 //!   are applied one module after the other in module order, which is serial and edit-sized (the
@@ -106,6 +109,10 @@ pub fn canonicalise(word: &WordIr) -> Result<(WordIr, CanonCounts), Diagnostic> 
         counts.added += u32::try_from(plan.new_ops.len()).unwrap_or(u32::MAX);
         counts.killed += u32::try_from(plan.dead.len()).unwrap_or(u32::MAX);
         plan.apply(&mut ir, *m)?;
+    }
+    // The ops the plans added come after their readers: put every module in order again.
+    if counts.added > 0 {
+        ir = ir.topological()?;
     }
     counts.arith_after = arith_ops(&ir, &modules);
     Ok((ir, counts))

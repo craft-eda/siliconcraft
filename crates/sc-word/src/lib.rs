@@ -19,6 +19,7 @@ pub mod ir;
 pub mod knobs;
 pub mod numbering;
 pub mod op;
+pub mod order;
 pub mod rank;
 pub mod seqname;
 pub mod text;

@@ -1585,3 +1585,65 @@ fn an_op_that_a_fold_made_unread_goes_with_the_new_op_it_was_replaced_by() {
         verified(&after);
     }
 }
+
+/// Every op that reads in the same cycle comes after the combinational ops it reads.
+fn assert_operands_precede(ir: &WordIr, what: &str) {
+    for m in ir.modules() {
+        let ops = ir.ops_of(m);
+        let pos: std::collections::HashMap<u32, usize> = ops
+            .iter()
+            .enumerate()
+            .flat_map(|(i, o)| ir.op_results(*o).map(move |r| (r, i)))
+            .collect();
+        for (i, op) in ops.iter().enumerate() {
+            if matches!(
+                ir.op_kind(*op),
+                OpKind::Reg | OpKind::Latch | OpKind::ClockGate | OpKind::Inst
+            ) {
+                continue;
+            }
+            for a in ir.op_args(*op) {
+                let p = ops[pos[&a.raw()]];
+                if !matches!(
+                    ir.op_kind(p),
+                    OpKind::Reg
+                        | OpKind::Latch
+                        | OpKind::ClockGate
+                        | OpKind::Inst
+                        | OpKind::Input
+                        | OpKind::DontCare
+                ) {
+                    assert!(pos[&a.raw()] < i, "{what}: {op} reads {a} of a later op");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_ops_that_a_rule_adds_come_before_their_readers() {
+    // `uge(a, b)` becomes `not(ult(a, b))`: two new ops that the output and a register read.
+    for w in [2u32, 8] {
+        let mut b = B::new();
+        let clk = b.input("clk", 1);
+        let a = b.input("a", w);
+        let c = b.input("b", w);
+        let g = b.cmp(Pred::Uge, a, c);
+        let n = b.n1(OpKind::Not, g);
+        let r = b.op(OpSpec::Reg {
+            name: "q",
+            clk,
+            d: n,
+            en: None,
+            reset: None,
+        });
+        b.out("g", g);
+        b.out("q", r);
+        let (after, counts) = run(&b.ir);
+        assert!(counts.added > 0);
+        assert_operands_precede(&after, "after canonicalise");
+        verified(&after);
+    }
+    let (after, _) = run(&busy());
+    assert_operands_precede(&after, "busy");
+}

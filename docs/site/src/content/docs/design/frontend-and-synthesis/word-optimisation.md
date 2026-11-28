@@ -48,6 +48,7 @@ The module is read into a dense graph with one node for each value. The combinat
 - **Canonical predicates.** Every unsigned order compare is `ult(x, y)` or its `not`, every signed one `slt(x, y)` or its `not`, and `ne` is `not eq`: `ugt(a, b)` is `ult(b, a)`, `uge(a, b)` is `not ult(a, b)`, `ule(a, b)` is `not ult(b, a)`. The compares of one operand pair are then one op and one `not`, and the lowering makes one carry chain for them. `or(eq(a, b), ult(a, b))` is `not ult(b, a)`. `sgt(x, 0)` is not the sign bit (it also needs `x != 0`), so only `slt(x, 0)` and `sge(x, 0)` read it.
 - **Free values.** Every rule is an equality on the Word semantics but one: `dontcare_arm` makes `mux(s, d, b)` the value `b` when the `dontcare` `d` has no other reader, which resolves the free value. With another reader the free value is shared and the rule does not fire. A `onehot_mux` folds only when its select is a constant with exactly one bit set; a constant beside a variable bit may give a select that is not one-hot, which is a free value.
 - **Marks.** A node with a datapath region tag, a `onehot_mux` that is the read of an array and every state, port and instance op are frozen: rules do not see through them, they are never rewritten, merged or killed, so no tag or array flag changes. No rule makes two arithmetic ops from one. An op that lost its last reader to a rewrite is killed with the ops only it read, but an op that had no reader before is left; `synth.elaborate.canonicalise.arith_removed` counts the arithmetic ops (`add`, `sub`, `mul`, `neg`, divisions, shifts, order compares) removed on balance, which makes the fold of an adder visible.
+- **Order.** A plan adds its ops at the end of a module, after their readers. After the plans, `WordIr::topological` (`sc-word` `order.rs`) rebuilds the value with every combinational op before the ops that read it: a stable depth-first order over the operands. Registers, latches, clock gates and instances do not pull their operands, and they, the ports and every source keep their order, which the pairing of state by name and of instances by position relies on. The IDs are new; strings, constants, names, marks, places, `inout` ports and attach lists are kept. It runs once, serial, only when some op was added.
 - **Cycles.** An op on a cycle of words, and every op that reads one, is not visited (`canonicalise.cyclic`).
 - **Work.** The constructor counts its calls and stops applying rules past `64 * nodes + 4096` (`canonicalise.over_budget`), and rules nest at most 48 deep. Both bound work, never time.
 
@@ -82,14 +83,27 @@ Paired runs of `bench corpus synth` (sky130, `--buffering off`), `canonicalise` 
 
 | Variant | Ops off | Ops on | AND off | AND on | Cells off | Cells on | Area off (um2) | Area on (um2) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `ibex.minimal` | 5908 | 5094 | 27387 | 27332 | 11870 | 11746 | 108140.0 | 107819.7 |
-| `cvfpu.fp32_fma` | 815 | 722 | 8059 | 7982 | 5435 | 5448 | 33063.0 | 33039.2 |
-| `serial_link.default` | 2764 | 2208 | 18850 | 18845 | 9638 | 9887 | 98099.1 | 98853.6 |
+| `ibex.minimal` | 5908 | 5094 | 27387 | 27332 | 11870 | 11848 | 108140.0 | 107843.4 |
+| `cvfpu.fp32_fma` | 815 | 722 | 8059 | 7982 | 5435 | 5453 | 33063.0 | 33103.0 |
+| `serial_link.default` | 2764 | 2208 | 18850 | 18845 | 9638 | 9731 | 98099.1 | 98788.5 |
 | `cv32e40p.default` | 7511 | 6860 | 49726 | 47664 | 18857 | 18712 | 154817.2 | 154031.5 |
 
-The pass removes 8 to 20 percent of the Word ops and 0 to 4 percent of the AND nodes. Area is 0.3 percent lower on `ibex.minimal`, 0.1 percent on `cvfpu.fp32_fma` and 0.5 percent on `cv32e40p.default`; `serial_link.default` is 0.8 percent larger (2.6 percent more cells). The Bit lowerer folded most of what the rules fold, so the effect is in what it does not: the AND nodes of `cv32e40p.default` fall 4.1 percent. The 20 circuits of the EPFL suite (`--corpus epfl`) give the same LUT-6 counts and levels on and off.
+The pass removes 8 to 20 percent of the Word ops and 0 to 4 percent of the AND nodes. Area is 0.3 percent lower on `ibex.minimal` and 0.5 percent on `cv32e40p.default`, 0.1 percent higher on `cvfpu.fp32_fma` and 0.7 percent higher on `serial_link.default` (1.0 percent more cells). The Bit lowerer folded most of what the rules fold, so the effect is in what it does not: the AND nodes of `cv32e40p.default` fall 4.1 percent. The 20 circuits of the EPFL suite (`--corpus epfl`) give the same LUT-6 counts and levels on and off (measured before the topological order was added).
 
-The loss of `serial_link.default` is not a rule: with all rules of the identity and constant group off the cells are 9584 (less than with the pass off), with the compare group off 9763, with all but the canonical predicates off 9640, and the AND nodes are 18845 to 18874 in every one of them. The same AND count gives cells from 9584 to 9887 (3 percent) when only the order of the ops changes (the identity rules drop an operand that the lowerer drops too), so the swing is the sensitivity of the logic optimisation and the map to the order of the nodes, not a structure that a rule makes worse. A run that measures the order sensitivity of those steps on its own is the follow-up.
+`serial_link.default`, traced step by step (canonicalise on and off, ops in topological order):
+
+| Step | Off | On |
+| --- | ---: | ---: |
+| AND nodes after `synth.lower` | 18850 | 18845 |
+| datapath regions | 28 | 26 |
+| `synth.logic_opt` input, AND | 17952 | 17949 |
+| `synth.logic_opt` input, area (um2) | 66859 | 66848 |
+| `synth.logic_opt` jobs, accepted | 30, 12 | 29, 15 |
+| `synth.logic_opt` output, AND | 14115 | 14229 |
+| `synth.logic_opt` output, area (um2) | 52722 | 53171 |
+| cells after `synth.map` | 9638 | 9731 |
+
+The input of the logic optimisation is 3 ANDs and 11 um2 smaller with the pass on, and its output is 114 ANDs and 449 um2 larger: the step that turns equal sizes into a loss is `synth.logic_opt` (the ABC window jobs), not the lowering or the map. Switching off one group of rules at a time (cells with the group off, on is 9731): the canonical predicates, the selects, the bit moves, the sum and xor identities and `or_eq_ult` change nothing; the compares against constants (`cmp_self`, `ult_*`, `eq_zext`, `eq_concat`, `slt_zero`) give 9760 and a logic optimisation output of 14136; the `and`/`or` identities 9683 and 14196. So three groups of rules that each only remove a handful of ANDs move the output of the logic optimisation by 40 to 115 ANDs in both directions. The order of the ops matters the same way: the same graph with the new ops appended at the end of the module (before `WordIr::topological`) gave 9887 cells and in topological order 9731. With the pass off, putting the ops in topological order (and in the order of the operands reversed) changes nothing: 9638 in all three, because the frontend's order is already topological. The cause is the sensitivity of the window jobs of `synth.logic_opt` to small differences in the input; no tie order of a named pass has been found, which needs the result of each job (the per-job record) on both sides. No rule is frozen on this evidence: a rule that is wrong would change the function, and these change its structure by a few ANDs.
 
 ## What would change it
 

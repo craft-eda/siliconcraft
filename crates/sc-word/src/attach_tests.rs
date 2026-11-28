@@ -970,3 +970,12 @@ fn a_deep_hierarchy_is_flattened_to_the_bottom() {
         "{flat:?}"
     );
 }
+
+#[test]
+fn the_topological_form_keeps_the_ports_and_the_attach_list() {
+    let m = model();
+    let t = m.ir.topological().unwrap();
+    assert_eq!(t.inout_ports(m.top), m.ir.inout_ports(m.top));
+    assert_eq!(t.attach_entries(m.top), m.ir.attach_entries(m.top));
+    assert!(crate::text::structurally_equal(&t, &m.ir));
+}
