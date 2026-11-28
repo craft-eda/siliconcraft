@@ -121,6 +121,8 @@ pub(crate) const HELP_SEE_ALSO_DUPLICATE: Code = Code::error("APP0030");
 pub(crate) const PHASE_DUPLICATE: Code = Code::error("APP0031");
 /// A command lists a summary metric twice.
 pub(crate) const SUMMARY_DUPLICATE: Code = Code::error("APP0032");
+/// A command lists a summary metric that depends on a value that crosses steps.
+pub(crate) const SUMMARY_CROSS_STEP: Code = Code::error("APP0056");
 /// A command gives a progress unit to a phase it does not list.
 pub(crate) const PROGRESS_UNKNOWN_PHASE: Code = Code::error("APP0033");
 /// A command that is not a query is marked servable.
@@ -851,6 +853,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SUMMARY_DUPLICATE,
         summary: "command lists a summary metric twice",
         explanation: "The `summary_metrics` list of a command holds the same metric name more than once. List each name once. Severity: error.",
+    },
+    CodeInfo {
+        code: SUMMARY_CROSS_STEP,
+        summary: "summary metric depends on a value that crosses steps",
+        explanation: "The `summary_metrics` list of a command names a metric whose name starts with one of the prefixes of `CROSS_STEP_METRIC_PREFIXES`: the work of the analysis manager or of a timer that the step before may have kept. Such a metric differs between a run that goes on from a checkpoint and one that does not, so the result line would too. Show another metric. Severity: error.",
     },
     CodeInfo {
         code: PROGRESS_UNKNOWN_PHASE,

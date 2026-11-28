@@ -22,7 +22,7 @@
 //! digest alike and the stored record, taken in the canonical folder, stays valid.
 //!
 //! [`excluded_metric`] and [`EXCLUDED_EVENT_FIELDS`] are the one exclusion list of the pass
-//! infrastructure: values that differ between two runs by nature (wall time, memory) or between
+//! infrastructure (its prefixes are `sc_app::registry::CROSS_STEP_METRIC_PREFIXES`): values that differ between two runs by nature (wall time, memory) or between
 //! a resumed and an uninterrupted run (analysis work).
 //!
 //! The flows call [`capture`] right before they delete the run folders of a variant; it does
@@ -184,27 +184,17 @@ const VERSION: u32 = 1;
 /// no times.
 pub(crate) const EXCLUDED_EVENT_FIELDS: [&str; 1] = ["meter"];
 
-/// Prefixes of metric names whose values differ between a resumed and an uninterrupted run:
-/// the work of the analyses (`analysis.*`, from the analysis manager) and the analysis counters
-/// that commands write from a timer or an index that a step before may have built
-/// (`opt.buffer.repair.timer.*`, `opt.repair_timing.timer.*`, `opt.repair_timing.sync.*`, the
-/// `hier` counters of `opt.buffer.repair` and `opt.repair_timing`).
-pub(crate) const EXCLUDED_METRIC_PREFIXES: [&str; 6] = [
-    "analysis.",
-    "opt.buffer.repair.timer.",
-    "opt.buffer.repair.hier.",
-    "opt.repair_timing.timer.",
-    "opt.repair_timing.sync.",
-    "opt.repair_timing.hier.",
-];
-
 /// Suffixes of metric names that are host measurements: wall time and resident set.
 pub(crate) const EXCLUDED_METRIC_SUFFIXES: [&str; 5] =
     [".wall_ns", ".wall_s", ".cpu_s", ".rss_kib", ".max_rss_mib"];
 
 /// Whether the metric `name` is left out of the identity check.
+///
+/// The prefixes of the metrics that depend on a value that crosses steps are the list of
+/// `sc_app::registry::CROSS_STEP_METRIC_PREFIXES`, the one list that the test of a resumed flow
+/// reads too.
 pub(crate) fn excluded_metric(name: &str) -> bool {
-    EXCLUDED_METRIC_PREFIXES.iter().any(|p| name.starts_with(p))
+    sc_app::registry::cross_step_metric(name)
         || EXCLUDED_METRIC_SUFFIXES.iter().any(|p| name.ends_with(p))
 }
 
@@ -426,7 +416,8 @@ pub(crate) fn checkpoint_digest_of(
 fn strip_event(v: &mut Value, in_budget_stop: bool) {
     match v {
         Value::Object(o) => {
-            let stop = in_budget_stop || o.get("code").and_then(Value::as_str) == Some("KRN0002");
+            let is_stop = o.get("code").and_then(Value::as_str) == Some("KRN0002");
+            let stop = in_budget_stop || is_stop;
             if stop {
                 for f in EXCLUDED_EVENT_FIELDS {
                     o.remove(f);
@@ -434,6 +425,14 @@ fn strip_event(v: &mut Value, in_budget_stop: bool) {
             }
             for x in o.values_mut() {
                 strip_event(x, stop);
+            }
+            // A stop without a meter has no payload or a null one; one whose meter was removed
+            // has an empty one. All three are the same stop.
+            if is_stop
+                && o.get("payload")
+                    .is_some_and(|p| p.is_null() || p.as_object().is_some_and(|m| m.is_empty()))
+            {
+                o.remove("payload");
             }
         }
         Value::Array(a) => {
@@ -1142,10 +1141,8 @@ mod tests {
         for n in [
             "analysis.timer.work",
             "opt.buffer.repair.timer.builds",
-            "opt.buffer.repair.hier.builds",
             "opt.repair_timing.timer.nets_rebuilt",
             "opt.repair_timing.sync.rebuilds",
-            "opt.repair_timing.hier.patches",
             "route.detailed.repair.wall_ns",
             "route.detailed.mem.global.rss_kib",
         ] {
@@ -1154,6 +1151,9 @@ mod tests {
         for n in [
             "synth.map.area_um2",
             "synth.wallace.cells",
+            // The hierarchy index is built by the command, never kept across a step.
+            "opt.buffer.repair.hier.builds",
+            "opt.repair_timing.hier.patches",
             "route.detailed.ctr.phase.count",
             "opt.remap_timing.table_rebuilds",
             "wall_clock_cells",
@@ -1220,6 +1220,24 @@ mod tests {
             events_lines(&other("SYN0002", 1)).unwrap()
         );
         assert!(events_lines("{not json").is_err());
+    }
+
+    #[test]
+    fn a_stop_with_no_meter_equals_one_whose_meter_was_removed() {
+        let with = |payload: &str| {
+            format!(r#"{{"step":"s","diagnostic":{{"code":"KRN0002","payload":{payload}}}}}"#)
+        };
+        let bare = r#"{"step":"s","diagnostic":{"code":"KRN0002"}}"#;
+        let a = events_lines(&with(r#"{"meter":{"units":3}}"#)).unwrap();
+        assert_eq!(a, events_lines(&with("null")).unwrap());
+        assert_eq!(a, events_lines(bare).unwrap());
+        // Another payload of a stop is still compared, and another code keeps its payload.
+        assert_ne!(a, events_lines(&with(r#"{"x":1}"#)).unwrap());
+        let other = r#"{"step":"s","diagnostic":{"code":"SYN0001","payload":null}}"#;
+        assert_ne!(
+            events_lines(other).unwrap(),
+            events_lines(r#"{"step":"s","diagnostic":{"code":"SYN0001"}}"#).unwrap()
+        );
     }
 
     #[test]

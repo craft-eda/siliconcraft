@@ -163,7 +163,32 @@ impl Default for Registry {
     }
 }
 
-/// Checks that the phases and the summary metrics of a command hold no name twice.
+/// Prefixes of metric names whose values depend on whether the step before kept an analysis
+/// value for this step (a value of an analysis that crosses steps, `Analysis::CROSSES_STEPS`), so
+/// they differ between a straight run and a resumed one. They are `analysis.` (what the manager
+/// reports of itself) and the counts of the timer of `opt.buffer` and `opt.repair_timing`
+/// (`sc_timing::StepTimers`, the one value that crosses steps): its work per round and the work
+/// of its syncs. The other counters that commands write (`<command>.repair.hier.*`, of
+/// `sc_opt::HierState`) come from values that do not cross steps and are not in the list. The
+/// identity check of `bench corpus identity` and the test of a resumed flow leave these metrics
+/// out, and no summary metric of a command may start with one (`APP0056`).
+pub const CROSS_STEP_METRIC_PREFIXES: [&str; 4] = [
+    "analysis.",
+    "opt.buffer.repair.timer.",
+    "opt.repair_timing.timer.",
+    "opt.repair_timing.sync.",
+];
+
+/// Whether the metric `name` depends on a value that crosses steps.
+#[must_use]
+pub fn cross_step_metric(name: &str) -> bool {
+    CROSS_STEP_METRIC_PREFIXES
+        .iter()
+        .any(|p| name.starts_with(p))
+}
+
+/// Checks that the phases and the summary metrics of a command hold no name twice, and that no
+/// summary metric depends on a value that crosses steps.
 fn check_live_lists(id: &str, meta: &CommandMeta) -> Option<Diagnostic> {
     let all: Vec<&str> = meta
         .phases
@@ -194,6 +219,15 @@ fn check_live_lists(id: &str, meta: &CommandMeta) -> Option<Diagnostic> {
             return Some(err(
                 codes::SUMMARY_DUPLICATE,
                 format!("command `{id}` lists summary metric `{name}` twice"),
+            ));
+        }
+        if cross_step_metric(name) {
+            return Some(err(
+                codes::SUMMARY_CROSS_STEP,
+                format!(
+                    "command `{id}` lists summary metric `{name}`, which depends on a value \
+                     that crosses steps"
+                ),
             ));
         }
     }
@@ -1201,6 +1235,25 @@ mod tests {
         let e = with(vec![bad]).err().unwrap();
         assert_eq!(e.code().as_str(), "APP0035");
         assert!(e.message.contains("`a.b`"), "{}", e.message);
+    }
+
+    #[test]
+    fn a_summary_metric_of_a_value_that_crosses_steps_is_app0056() {
+        let mut ok = meta("a.b");
+        ok.summary_metrics = &["opt.buffer.repair.hier.builds", "hpwl"];
+        assert!(with(vec![ok]).is_ok());
+        for name in [
+            "analysis.step_timers.work",
+            "opt.buffer.repair.timer.rebuilds",
+            "opt.repair_timing.timer.built",
+            "opt.repair_timing.sync.rows",
+        ] {
+            let mut m = meta("a.b");
+            m.summary_metrics = std::slice::from_ref(Box::leak(Box::new(name)));
+            let e = with(vec![m]).err().unwrap();
+            assert_eq!(e.code().as_str(), "APP0056", "{name}");
+            assert!(e.message.contains(name), "{}", e.message);
+        }
     }
 
     #[test]

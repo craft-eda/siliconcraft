@@ -1,7 +1,8 @@
 //! A two-step repair flow on a generated sky130 design (needs `SC_SKY130_HD`), run straight and
 //! stopped after its first step and resumed: the second step reads a timer kept across the step
 //! in the first run and builds its own in the second, and everything the flow records agrees
-//! except what the analysis manager reports about itself (`analysis.*`).
+//! except the metrics of `sc_app::registry::CROSS_STEP_METRIC_PREFIXES` (what the analysis
+//! manager reports about itself and the counts of the kept timer).
 #![allow(
     clippy::unwrap_used,
     clippy::manual_assert_eq,
@@ -62,7 +63,9 @@ impl Memory {
         let m = self.0.lock().unwrap();
         m.metrics
             .iter()
-            .filter(|x| steps.contains(&x.step.as_str()) && !x.name.starts_with("analysis."))
+            .filter(|x| {
+                steps.contains(&x.step.as_str()) && !sc_app::registry::cross_step_metric(&x.name)
+            })
             .map(|x| (x.step.clone(), x.iter, x.name.clone(), x.value.to_bits()))
             .collect()
     }
