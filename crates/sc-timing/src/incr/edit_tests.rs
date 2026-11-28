@@ -95,7 +95,7 @@ pub(crate) fn remove_buf(db: &mut Db, name: &str) {
 }
 
 /// The setup and hold slacks of the named pins, as bits, and the worst slacks.
-fn slacks(t: &mut Timer, names: &[&str]) -> Vec<u64> {
+pub(crate) fn slacks(t: &mut Timer, names: &[&str]) -> Vec<u64> {
     let mut out = Vec::new();
     for n in names {
         let v = t.vertex(n).unwrap();
@@ -111,7 +111,7 @@ fn slacks(t: &mut Timer, names: &[&str]) -> Vec<u64> {
     out
 }
 
-const PINS: [&str; 4] = ["out0", "out1", "f1/D", "g3/A"];
+pub(crate) const PINS: [&str; 4] = ["out0", "out1", "f1/D", "g3/A"];
 
 /// A fresh timer of `db` reads what `t` reads.
 pub(crate) fn assert_fresh(t: &mut Timer, db: &Db) {

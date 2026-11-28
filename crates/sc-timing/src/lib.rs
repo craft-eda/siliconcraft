@@ -54,6 +54,8 @@ pub mod source;
 pub mod stage;
 pub mod step;
 #[cfg(test)]
+mod step_tests;
+#[cfg(test)]
 mod testdb;
 pub mod timer;
 pub mod types;

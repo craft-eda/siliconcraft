@@ -1613,6 +1613,12 @@ impl Timer {
                 .collect();
             nets.extend(more);
         }
+        #[cfg(test)]
+        if let Some(k) = SKIP_DIRTY_NET.with(std::cell::Cell::get)
+            && let Some(&n) = nets.iter().nth(k)
+        {
+            nets.remove(&n);
+        }
         job.charge((verts.len() + nets.len()) as u64)?;
         let list: Vec<u32> = nets.into_iter().collect();
         self.mark_nets(&list, verts, &ends, Some((placement, para)))?;
@@ -2421,6 +2427,10 @@ fn para_difference(para: &Estimator, fresh: &Estimator) -> Option<String> {
 
 #[cfg(test)]
 thread_local! {
+    /// A test hook, the mutation of a sync: the rank, among the dirty nets of a local update,
+    /// of the net that the sync leaves out.
+    pub(crate) static SKIP_DIRTY_NET: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
     /// Tests: the estimator of each timer the helpers below made, by estimator ID, so every
     /// sync of a timer gets the estimator it was built with, as an optimiser holds it.
     static PARAS: std::cell::RefCell<BTreeMap<u64, Estimator>> =

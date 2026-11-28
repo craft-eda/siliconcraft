@@ -3164,6 +3164,9 @@ mod step_timers {
             let (t, notes) = l.get(db, &at, &c.step(), &env.job).unwrap();
             assert!(!t.is_partial(), "the partial mode was not ended");
             assert!(!t.forward_pending(), "the forward frontier is pending");
+            // `state` brings the values up to date before it reads them, which would hide a
+            // value that the request left pending: nothing is pending before it.
+            assert!(!t.values_pending(), "a value is pending");
             let (bits, text) = state(t);
             let notes = notes
                 .iter()
@@ -3240,6 +3243,44 @@ mod step_timers {
             assert_ne!(env.job.analysis_work(), vec![]);
             assert_eq!(env.job.progress().done, 0);
         }
+    }
+
+    /// (1) over buffer inserts and removals, with the steps of the session between them: the
+    /// kept timer is synced before the change log of the database restarts (`prepare`, then
+    /// `Db::start_step`), and then equals a fresh timer on the new snapshot, bit for bit.
+    #[test]
+    fn a_kept_timer_equals_a_fresh_one_over_buffer_edits_and_restarted_logs() {
+        let c = Cfg::new();
+        let mut d = design(800, 13, libs());
+        let (mut an, mut env) = (Analyses::new(), Env::default());
+        read(&mut an, &mut env, &d.db, &c);
+        let mut unused = fresh(&d.db, &c.tk);
+        let plan = [
+            Topology::Insert,
+            Topology::Insert,
+            Topology::Remove,
+            Topology::Insert,
+            Topology::Remove,
+            Topology::Insert,
+        ];
+        for (i, kind) in plan.into_iter().enumerate() {
+            let k = i as u64 + 1;
+            assert!(
+                apply_topology(&mut d, &mut unused, kind, 17 * k, 29 * k),
+                "step {i}: {kind:?} changed nothing"
+            );
+            assert_eq!(an.end_of_step(&d.db, &|n| n == "step_timers").kept.len(), 1);
+            an.prepare(&d.db, &mut env, &|n| n == "step_timers");
+            d.db.start_step();
+            an.begin_step(&d.db);
+            let got = read_full(&mut an, &mut env, &d.db, &c);
+            let want = state(&mut fresh(&d.db, &c.tk));
+            assert!(got.0 == want.0, "step {i} ({kind:?}): values differ");
+            assert_eq!(got.1, want.1, "step {i} ({kind:?}): reports differ");
+            assert_eq!(got.2, fresh_notes(&d.db, &c), "step {i}: notes differ");
+        }
+        let s = an.stats()[0].1;
+        assert_eq!((s.builds, s.rebuilds), (1, 0), "{s:?}");
     }
 
     /// The edits of the next step cost the kept timer the work of a fresh timer synced to the
