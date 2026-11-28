@@ -36,9 +36,10 @@
 )]
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap, HashMap};
+use std::collections::{BTreeMap, BinaryHeap};
 
 use sc_api::diag::Diagnostic;
+use sc_core::sorted::SortedMap;
 
 use crate::bits::Bits;
 use crate::eval::eval_comb;
@@ -447,15 +448,20 @@ pub struct FoldGraph {
 impl FoldGraph {
     /// Reads module `m` of `ir`.
     #[must_use]
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one walk that fills the columns of the graph and the order of the visit"
-    )]
     pub fn load(ir: &WordIr, m: WModuleId) -> FoldGraph {
         let ops = ir.ops_of(m);
         let rank = ValueRank::of_results(ir, &ops);
-        let n = rank.len();
-        let mut g = FoldGraph {
+        let mut g = FoldGraph::empty(rank.len());
+        let (pos_of, pure_op) = g.fill_nodes(ir, &ops, &rank);
+        g.count_readers(ir, &ops, &rank);
+        g.visiting_order(ir, &ops, &rank, &pos_of, &pure_op);
+        g.find_roots(ir, &ops, &rank, &pure_op);
+        g
+    }
+
+    /// A graph of `n` nodes, none filled in.
+    fn empty(n: usize) -> FoldGraph {
+        FoldGraph {
             kind: vec![OpKind::Input; n],
             attr: vec![[0, 0]; n],
             width: vec![0; n],
@@ -476,10 +482,19 @@ impl FoldGraph {
             work: 0,
             budget: 64 * n as u64 + 4096,
             depth: 0,
-        };
+        }
+    }
+
+    /// Fills the columns of every node. Returns the position of the op that makes each node,
+    /// and which ops are combinational.
+    fn fill_nodes(
+        &mut self,
+        ir: &WordIr,
+        ops: &[OpId],
+        rank: &ValueRank,
+    ) -> (Vec<usize>, Vec<bool>) {
         let node = |v: ValueId| rank.rank(v.raw());
-        // The position of the op that makes each node, and which ops are combinational.
-        let mut pos_of = vec![usize::MAX; n];
+        let mut pos_of = vec![usize::MAX; rank.len()];
         let mut pure_op = vec![false; ops.len()];
         for (i, op) in ops.iter().enumerate() {
             let results = ir.op_results(*op);
@@ -494,32 +509,49 @@ impl FoldGraph {
                 };
                 let k = k as usize;
                 pos_of[k] = i;
-                g.kind[k] = kind;
-                g.attr[k] = ir.op_attr(*op);
-                g.width[k] = ir.value_width(ValueId::new(r));
-                g.old_value[k] = ValueId::new(r);
-                g.old_op[k] = *op;
-                g.frozen[k] = !pure_op[i] || tagged || array;
-                g.killable[k] =
+                self.kind[k] = kind;
+                self.attr[k] = ir.op_attr(*op);
+                self.width[k] = ir.value_width(ValueId::new(r));
+                self.old_value[k] = ValueId::new(r);
+                self.old_op[k] = *op;
+                self.frozen[k] = !pure_op[i] || tagged || array;
+                self.killable[k] =
                     one && ((pure_op[i] && !tagged && !array) || kind == OpKind::DontCare);
                 if pure_op[i] {
-                    g.args[k] = ir.op_args(*op).into_iter().filter_map(&node).collect();
+                    self.args[k] = ir.op_args(*op).into_iter().filter_map(&node).collect();
                 }
                 if kind == OpKind::Const && !tagged {
-                    g.konst[k] = u32::try_from(g.consts.len()).unwrap_or(NONE);
-                    g.consts.push(ir.const_bits(*op));
+                    self.konst[k] = u32::try_from(self.consts.len()).unwrap_or(NONE);
+                    self.consts.push(ir.const_bits(*op));
                 }
             }
         }
-        for op in &ops {
+        (pos_of, pure_op)
+    }
+
+    /// The readers of each node before the pass, from every op.
+    fn count_readers(&mut self, ir: &WordIr, ops: &[OpId], rank: &ValueRank) {
+        for op in ops {
             for a in ir.op_args(*op) {
-                if let Some(k) = node(a) {
-                    g.first_readers[k as usize] += 1;
+                if let Some(k) = rank.rank(a.raw()) {
+                    self.first_readers[k as usize] += 1;
                 }
             }
         }
-        g.readers.clone_from(&g.first_readers);
-        // Visiting order: Kahn over the combinational ops, lowest op first.
+        self.readers.clone_from(&self.first_readers);
+    }
+
+    /// The visiting order: Kahn over the combinational ops, lowest op first. The ops that
+    /// never become ready sit on a word cycle or read one: they are counted and not killed.
+    fn visiting_order(
+        &mut self,
+        ir: &WordIr,
+        ops: &[OpId],
+        rank: &ValueRank,
+        pos_of: &[usize],
+        pure_op: &[bool],
+    ) {
+        let node = |v: ValueId| rank.rank(v.raw());
         let mut pending = vec![0u32; ops.len()];
         let mut users: Vec<Vec<usize>> = vec![Vec::new(); ops.len()];
         for (i, op) in ops.iter().enumerate() {
@@ -544,7 +576,7 @@ impl FoldGraph {
             visited[i] = true;
             let v = ir.op_results(ops[i]).start;
             if let Some(k) = node(ValueId::new(v)) {
-                g.order.push(k);
+                self.order.push(k);
             }
             for u in &users[i] {
                 pending[*u] -= 1;
@@ -555,18 +587,23 @@ impl FoldGraph {
         }
         for (i, op) in ops.iter().enumerate() {
             if pure_op[i] && !visited[i] {
-                g.stats.cyclic += 1;
+                self.stats.cyclic += 1;
                 if let Some(k) = node(ValueId::new(ir.op_results(*op).start)) {
-                    g.killable[k as usize] = false;
+                    self.killable[k as usize] = false;
                 }
             }
         }
-        // The ops that stay: every op that cannot be killed, and the ones nothing read.
+    }
+
+    /// The nodes read by the ops that stay: every op that cannot be killed, and the ones that
+    /// nothing read.
+    fn find_roots(&mut self, ir: &WordIr, ops: &[OpId], rank: &ValueRank, pure_op: &[bool]) {
+        let node = |v: ValueId| rank.rank(v.raw());
         for (i, op) in ops.iter().enumerate() {
             let stays = if pure_op[i] || ir.op_results(*op).len() == 1 {
                 node(ValueId::new(ir.op_results(*op).start)).is_none_or(|k| {
                     let k = k as usize;
-                    !g.killable[k] || g.first_readers[k] == 0
+                    !self.killable[k] || self.first_readers[k] == 0
                 })
             } else {
                 true
@@ -574,12 +611,11 @@ impl FoldGraph {
             if stays {
                 for a in ir.op_args(*op) {
                     if let Some(k) = node(a) {
-                        g.root_args.push(k);
+                        self.root_args.push(k);
                     }
                 }
             }
         }
-        g
     }
 
     /// The number of nodes of the module before the run.
@@ -768,7 +804,7 @@ impl FoldGraph {
             }
         }
         let mut plan = FoldPlan::default();
-        let mut slot: HashMap<u32, usize> = HashMap::new();
+        let mut slot: SortedMap<u32, usize> = SortedMap::new();
         for (n, alive) in live.iter().enumerate().take(total).skip(old) {
             if !alive {
                 continue;
@@ -802,7 +838,7 @@ impl FoldGraph {
         plan
     }
 
-    fn reference(&self, n: u32, slot: &HashMap<u32, usize>) -> Ref {
+    fn reference(&self, n: u32, slot: &SortedMap<u32, usize>) -> Ref {
         if (n as usize) < self.old_value.len() {
             Ref::Old(self.old_value[n as usize])
         } else {
@@ -1181,32 +1217,11 @@ impl FoldGraph {
         None
     }
 
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one arm for each predicate and each compare rule"
-    )]
     fn fold_icmp(&mut self, t: &Term) -> Option<(Rule, Out)> {
         let (a, b) = (t.args[0], t.args[1]);
-        let w = self.w(a);
         let pred = Pred::from_code(t.attr[0])?;
-        let flip = |g: &mut FoldGraph, rule, p, x, y, neg: bool| {
-            let c = g.mk(Term::icmp(p, x, y), None);
-            let out = if neg {
-                Out::Term(Term::not(1, c))
-            } else {
-                Out::Node(c)
-            };
-            Some((rule, out))
-        };
-        match pred {
-            Pred::Ne => return flip(self, Rule::PredNe, Pred::Eq, a, b, true),
-            Pred::Ugt => return flip(self, Rule::PredUgt, Pred::Ult, b, a, false),
-            Pred::Uge => return flip(self, Rule::PredUge, Pred::Ult, a, b, true),
-            Pred::Ule => return flip(self, Rule::PredUle, Pred::Ult, b, a, true),
-            Pred::Sgt => return flip(self, Rule::PredSgt, Pred::Slt, b, a, false),
-            Pred::Sge => return flip(self, Rule::PredSge, Pred::Slt, a, b, true),
-            Pred::Sle => return flip(self, Rule::PredSle, Pred::Slt, b, a, true),
-            Pred::Eq | Pred::Ult | Pred::Slt => {}
+        if let Some(hit) = self.canonical_predicate(pred, a, b) {
+            return Some(hit);
         }
         if a == b {
             let v = u64::from(pred == Pred::Eq);
@@ -1216,56 +1231,86 @@ impl FoldGraph {
             ));
         }
         match pred {
-            Pred::Ult => {
-                if self.is_zero(b) {
-                    return Some((Rule::UltZero, Out::Const(zeros(1))));
-                }
-                if self.is_ones(a) {
-                    return Some((Rule::OnesUlt, Out::Const(zeros(1))));
-                }
-                if self.is_zero(a) {
-                    let z = self.konst(zeros(w));
-                    let e = self.mk(Term::icmp(Pred::Eq, b, z), None);
-                    return Some((Rule::ZeroUlt, Out::Term(Term::not(1, e))));
-                }
-                if self.is_value(b, 1) {
-                    let z = self.konst(zeros(w));
-                    return Some((Rule::UltOne, Out::Term(Term::icmp(Pred::Eq, a, z))));
-                }
-                if self.is_ones(b) {
-                    let e = self.mk(Term::icmp(Pred::Eq, a, b), None);
-                    return Some((Rule::UltOnes, Out::Term(Term::not(1, e))));
-                }
-                None
+            Pred::Ult => self.fold_ult(a, b),
+            Pred::Slt => {
+                let w = self.w(a);
+                (self.is_zero(b) && w > 0)
+                    .then(|| (Rule::SltZero, Out::Term(Term::slice(a, w - 1, 1))))
             }
-            Pred::Slt => (self.is_zero(b) && w > 0)
-                .then(|| (Rule::SltZero, Out::Term(Term::slice(a, w - 1, 1)))),
-            Pred::Eq => {
-                let (x, c) = if self.cb(b).is_some() { (a, b) } else { (b, a) };
-                let cv = self.cb(c)?.clone();
-                if let Some(y) = self.as_op(x, OpKind::Zext).map(|p| p[0]) {
-                    let wy = self.w(y);
-                    if (wy..cv.width()).any(|i| cv.bit(i)) {
-                        return Some((Rule::EqZext, Out::Const(zeros(1))));
-                    }
-                    let low = self.konst(bits_range(&cv, 0, wy));
-                    return Some((Rule::EqZext, Out::Term(Term::icmp(Pred::Eq, y, low))));
-                }
-                if let Some(parts) = self.as_op(x, OpKind::Concat).map(<[u32]>::to_vec) {
-                    let mut eqs = Vec::with_capacity(parts.len());
-                    let mut off = 0u32;
-                    for p in parts.iter().rev() {
-                        let wp = self.w(*p);
-                        let piece = self.konst(bits_range(&cv, off, wp));
-                        eqs.push(self.mk(Term::icmp(Pred::Eq, *p, piece), None));
-                        off += wp;
-                    }
-                    eqs.reverse();
-                    return Some((Rule::EqConcat, Out::Term(Term::nary(OpKind::And, 1, eqs))));
-                }
-                None
-            }
+            Pred::Eq => self.fold_eq(a, b),
             _ => None,
         }
+    }
+
+    /// `ne`, `ugt`, `uge`, `ule`, `sgt`, `sge` and `sle` as `eq`, `ult` or `slt`, swapped or
+    /// complemented.
+    fn canonical_predicate(&mut self, pred: Pred, a: u32, b: u32) -> Option<(Rule, Out)> {
+        let (rule, p, x, y, neg) = match pred {
+            Pred::Ne => (Rule::PredNe, Pred::Eq, a, b, true),
+            Pred::Ugt => (Rule::PredUgt, Pred::Ult, b, a, false),
+            Pred::Uge => (Rule::PredUge, Pred::Ult, a, b, true),
+            Pred::Ule => (Rule::PredUle, Pred::Ult, b, a, true),
+            Pred::Sgt => (Rule::PredSgt, Pred::Slt, b, a, false),
+            Pred::Sge => (Rule::PredSge, Pred::Slt, a, b, true),
+            Pred::Sle => (Rule::PredSle, Pred::Slt, b, a, true),
+            Pred::Eq | Pred::Ult | Pred::Slt => return None,
+        };
+        let c = self.mk(Term::icmp(p, x, y), None);
+        let out = if neg {
+            Out::Term(Term::not(1, c))
+        } else {
+            Out::Node(c)
+        };
+        Some((rule, out))
+    }
+
+    /// `ult(a, b)` against a constant bound.
+    fn fold_ult(&mut self, a: u32, b: u32) -> Option<(Rule, Out)> {
+        let w = self.w(a);
+        if self.is_zero(b) {
+            return Some((Rule::UltZero, Out::Const(zeros(1))));
+        }
+        if self.is_ones(a) {
+            return Some((Rule::OnesUlt, Out::Const(zeros(1))));
+        }
+        if self.is_zero(a) {
+            let z = self.konst(zeros(w));
+            let e = self.mk(Term::icmp(Pred::Eq, b, z), None);
+            return Some((Rule::ZeroUlt, Out::Term(Term::not(1, e))));
+        }
+        if self.is_value(b, 1) {
+            let z = self.konst(zeros(w));
+            return Some((Rule::UltOne, Out::Term(Term::icmp(Pred::Eq, a, z))));
+        }
+        if self.is_ones(b) {
+            let e = self.mk(Term::icmp(Pred::Eq, a, b), None);
+            return Some((Rule::UltOnes, Out::Term(Term::not(1, e))));
+        }
+        None
+    }
+
+    /// `eq` of a zero extension or a concat with a constant.
+    fn fold_eq(&mut self, a: u32, b: u32) -> Option<(Rule, Out)> {
+        let (x, c) = if self.cb(b).is_some() { (a, b) } else { (b, a) };
+        let cv = self.cb(c)?.clone();
+        if let Some(y) = self.as_op(x, OpKind::Zext).map(|p| p[0]) {
+            let wy = self.w(y);
+            if (wy..cv.width()).any(|i| cv.bit(i)) {
+                return Some((Rule::EqZext, Out::Const(zeros(1))));
+            }
+            let low = self.konst(bits_range(&cv, 0, wy));
+            return Some((Rule::EqZext, Out::Term(Term::icmp(Pred::Eq, y, low))));
+        }
+        let parts = self.as_op(x, OpKind::Concat).map(<[u32]>::to_vec)?;
+        let mut eqs = Vec::with_capacity(parts.len());
+        let mut off = 0u32;
+        for p in parts.iter().rev() {
+            let wp = self.w(*p);
+            let piece = self.konst(bits_range(&cv, off, wp));
+            eqs.push(self.mk(Term::icmp(Pred::Eq, *p, piece), None));
+            off += wp;
+        }
+        eqs.reverse();
+        Some((Rule::EqConcat, Out::Term(Term::nary(OpKind::And, 1, eqs))))
     }
 }

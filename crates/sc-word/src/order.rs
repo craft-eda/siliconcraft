@@ -13,9 +13,8 @@
 //! strings and the constants are untouched and the cost is that of the module. The port rows
 //! stay (the verifier requires them), so an output port still comes before the moved ops.
 
-use std::collections::HashMap;
-
 use sc_api::diag::Diagnostic;
+use sc_core::sorted::SortedMap;
 
 use crate::attach::MEMBER_PORT;
 use crate::ids::{NONE, OpId, ValueId, WModuleId};
@@ -137,9 +136,9 @@ impl WordIr {
             .collect();
         let base_op = self.ops_alive.len();
         let mut next_value = self.values_op.len();
-        let mut op_map: HashMap<u32, u32> = HashMap::with_capacity(moved.len());
+        let mut op_map: SortedMap<u32, u32> = SortedMap::new();
         // The new value of each value of a moved op; a port value keeps its ID.
-        let mut value_map: HashMap<u32, u32> = HashMap::new();
+        let mut value_map: SortedMap<u32, u32> = SortedMap::new();
         for (i, op) in moved.iter().enumerate() {
             op_map.insert(op.raw(), base_op + u32::try_from(i).unwrap_or(NONE));
             for r in self.op_results(*op) {
@@ -194,7 +193,9 @@ impl WordIr {
             for i in start..start + count {
                 let [kind, a] = *self.wires.member_a.get(i);
                 if kind != MEMBER_PORT {
-                    self.wires.member_a.set(i, [kind, op_map[&a]]);
+                    self.wires
+                        .member_a
+                        .set(i, [kind, op_map.get(&a).copied().unwrap_or(a)]);
                 }
             }
         }

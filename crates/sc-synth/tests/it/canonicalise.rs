@@ -12,7 +12,6 @@
     clippy::expect_used,
     clippy::many_single_char_names,
     clippy::cast_possible_truncation,
-    clippy::too_many_lines,
     reason = "tests; a, b are operands, s a select, t a one-hot select, w a width"
 )]
 
