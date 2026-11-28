@@ -411,7 +411,7 @@ need = "Word-level restructuring"
 reference = "Yosys opt passes"
 status = "in-progress"
 issues = [67]
-note = "`synth.elaborate` folds the constants of each Word IR module, drops identities, joins bit moves, simplifies selects and gives every compare one canonical predicate, before it freezes the golden, and keeps every arithmetic mark; a switch turns the pass off. No range or sharing rules yet."
+note = "`synth.elaborate` folds the constants of each Word IR module, drops identities, joins bit moves, simplifies selects and gives every compare one canonical predicate, before it freezes the golden, and keeps every arithmetic mark; a switch turns the pass off. The arms of a select are specialised where the clone joins a compare, decoders, minimum and maximum and add-and-compare have rules, and the lowering shares the predecoders of a decoder group."
 
 [[capability]]
 guide = "synthesis/datapath#finding-arithmetic"
