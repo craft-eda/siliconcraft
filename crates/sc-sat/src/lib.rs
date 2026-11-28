@@ -6,6 +6,7 @@
 //! - [`BatSolver`]: the in-process engine.
 //! - Budgets count conflicts, never time. Each call also charges its work to an
 //!   `sc_kernel::Job`, which can cancel it or limit the total.
+//! - [`gates`]: the clauses of an AND and an XOR gate, for any circuit type.
 //! - [`benchset`]: generated query sets used to measure the budget default.
 //!
 //! The same clauses, calls and budgets give the same results at any thread count: a solver
@@ -14,6 +15,7 @@
 pub mod batsat_backend;
 pub mod benchset;
 pub mod codes;
+pub mod gates;
 pub mod knobs;
 pub mod solver;
 pub mod types;
