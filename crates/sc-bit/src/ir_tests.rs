@@ -1553,14 +1553,14 @@ fn per_module_queries_visit_the_rows_of_their_module_only() {
     // The rows of `small`: 3 inputs and gates, 2 cell outputs, 1 instance output (nodes), 4
     // ports, 1 cell, 1 instance, 1 tri-state node.
     assert_eq!(ir.module_rows(small), 6 + 4 + 1 + 1 + 1);
-    let before = crate::ir::rows_visited();
+    ir.set_probes(crate::Probes::counting());
     let got = query_of(&ir, small);
-    assert_eq!(crate::ir::rows_visited() - before, ir.module_rows(small));
+    assert_eq!(ir.probes().rows.get(), ir.module_rows(small));
     assert_eq!(got, scan_of(&ir, small));
     // The name key of a module visits its ports once.
-    let before = crate::ir::rows_visited();
+    let before = ir.probes().rows.get();
     let key = name_key(&ir, small);
-    assert_eq!(crate::ir::rows_visited() - before, 4);
+    assert_eq!(ir.probes().rows.get() - before, 4);
     assert_eq!(
         key(&CutPoint::Tri {
             tri: ir.tris_of(small)[0],

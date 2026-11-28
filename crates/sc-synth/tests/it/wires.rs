@@ -622,13 +622,21 @@ fn wide_pass_through(n: u32) -> (WordIr, WModuleId) {
     (ir, top)
 }
 
-/// The rows that the wire passes looked at on this thread while `f` ran (`sc_bit::rows_visited`,
-/// which the passes feed with every scan of a list for one member): the work, which does not
-/// depend on the load of the machine.
-fn work<T>(f: impl FnOnce() -> T) -> (u64, T) {
-    let before = sc_bit::rows_visited();
-    let out = f();
-    (sc_bit::rows_visited() - before, out)
+/// The rows that the wire passes looked at while `f` ran with the counters it is given (the
+/// probes of the Bit IR, which the passes feed with every scan of a list for one member): the
+/// work, which does not depend on the load of the machine.
+fn work<T>(f: impl FnOnce(&sc_bit::Probes) -> T) -> (u64, T) {
+    let probes = sc_bit::Probes::counting();
+    let out = f(&probes);
+    (probes.rows.get(), out)
+}
+
+/// The options of the lowering with the counters `p`.
+fn counted(p: &sc_bit::Probes) -> LowerOpts {
+    LowerOpts {
+        probes: p.clone(),
+        ..LowerOpts::default()
+    }
 }
 
 /// The work at `n` and at `2n` bits: at most `per_bit` rows for each bit, and not more than
@@ -653,7 +661,7 @@ fn assert_linear(what: &str, n: u32, per_bit: u64, run: impl Fn(u32) -> u64) {
 fn lowering_the_pins_of_a_wide_inout_costs_the_bits_not_their_square() {
     assert_linear("lower", 5_000, 4, |n| {
         let (w, _) = wide_pass_through(n);
-        let (rows, l) = work(|| lower(&w, libs(), match_lib(), &LowerOpts::default()).unwrap());
+        let (rows, l) = work(|p| lower(&w, libs(), match_lib(), &counted(p)).unwrap());
         assert!(l.bit.modules().len() >= 2);
         rows
     });
@@ -663,7 +671,7 @@ fn lowering_the_pins_of_a_wide_inout_costs_the_bits_not_their_square() {
 fn lowering_many_pad_wires_costs_the_wires_not_their_square() {
     assert_linear("lower", 5_000, 4, |n| {
         let (w, _) = many_pads(n);
-        work(|| lower(&w, libs(), match_lib(), &LowerOpts::default()).unwrap()).0
+        work(|p| lower(&w, libs(), match_lib(), &counted(p)).unwrap()).0
     });
 }
 
@@ -671,8 +679,12 @@ fn lowering_many_pad_wires_costs_the_wires_not_their_square() {
 fn mapping_many_pad_wires_costs_the_wires_not_their_square() {
     assert_linear("map", 5_000, 40, |n| {
         let (w, _) = many_pads(n);
-        let l = lower(&w, libs(), match_lib(), &LowerOpts::default()).unwrap();
-        work(|| mapped(&l.bit)).0
+        let mut l = lower(&w, libs(), match_lib(), &LowerOpts::default()).unwrap();
+        work(|p| {
+            l.bit.set_probes(p.clone());
+            mapped(&l.bit)
+        })
+        .0
     });
 }
 
@@ -684,7 +696,8 @@ fn reading_many_pad_wires_back_costs_the_wires_not_their_square() {
         let db = mapped(&l.bit);
         let snap = db.snapshot();
         let d = &snap.design;
-        let (rows, (back, _)) = work(|| sc_synth::import(d, d.top.unwrap(), false).unwrap());
+        let (rows, (back, _)) =
+            work(|p| sc_synth::import_counted(d, d.top.unwrap(), false, p.clone()).unwrap());
         assert_eq!(back.wires_of(back.modules()[0]).len(), n as usize);
         rows
     });

@@ -11,7 +11,7 @@
     reason = "operands a, b and y of the generated modules"
 )]
 
-use super::super::{LowerOptions, lower};
+use super::super::{LowerOptions, lower_counted};
 use crate::exchange::build::ExBuilder;
 use crate::exchange::model::{BinOp, Exchange};
 
@@ -59,9 +59,10 @@ fn design(n: u32) -> Exchange {
 /// The op rows that the Word IR visits while lowering `n` modules.
 fn rows(n: u32) -> u64 {
     let ex = design(n);
-    let before = sc_word::ir::rows_visited();
-    lower(&ex, &OPTS, None).unwrap_or_else(|d| panic!("{d:#?}"));
-    sc_word::ir::rows_visited() - before
+    let probes = sc_word::Probes::counting();
+    lower_counted(&ex, &OPTS, None, &[], &|| Ok(()), probes.clone())
+        .unwrap_or_else(|d| panic!("{d:#?}"));
+    probes.rows.get()
 }
 
 #[test]

@@ -15,7 +15,20 @@
 
 use sc_frontend::exchange::build::ExBuilder;
 use sc_frontend::exchange::model::{BinOp, Exchange, VarKind};
-use sc_frontend::lower::{LowerOptions, lower};
+use sc_frontend::lower::{LowerOptions, lower_counted};
+
+/// The lowering of `ex` with the counters `probes` on its Word IR.
+fn lower(ex: &Exchange, probes: &sc_word::Probes) -> sc_frontend::lower::Lowered {
+    lower_counted(
+        ex,
+        &LowerOptions::defaults(),
+        None,
+        &[],
+        &|| Ok(()),
+        probes.clone(),
+    )
+    .unwrap()
+}
 
 /// `wire t; assign t = 1'b0;` and `n` outputs `y_k = t & a`.
 fn design(n: u32) -> Exchange {
@@ -40,11 +53,9 @@ fn design(n: u32) -> Exchange {
 /// The rows that the IR visits while lowering `n` users.
 fn rows(n: u32) -> u64 {
     let ex = design(n);
-    let before = sc_word::ir::rows_visited();
-    let l = lower(&ex, &LowerOptions::defaults(), None).unwrap();
-    let rows = sc_word::ir::rows_visited() - before;
-    drop(l);
-    rows
+    let probes = sc_word::Probes::counting();
+    drop(lower(&ex, &probes));
+    probes.rows.get()
 }
 
 #[test]
@@ -132,11 +143,9 @@ fn fields(n: u32) -> Exchange {
 /// The steps of the signal walk that lowering `n` such registers makes.
 fn steps(n: u32) -> u64 {
     let ex = fields(n);
-    let before = sc_frontend::lower::root_steps();
-    let l = lower(&ex, &LowerOptions::defaults(), None).unwrap();
-    let steps = sc_frontend::lower::root_steps() - before;
-    drop(l);
-    steps
+    let probes = sc_word::Probes::counting();
+    drop(lower(&ex, &probes));
+    probes.root_steps.get()
 }
 
 fn steps_of_the_signal_walk_grow_linearly_with_the_registers_of_a_module() {
@@ -188,11 +197,9 @@ fn chain(n: u32, descending: bool) -> Exchange {
 /// The pops of the worklist that lowering the chain of `n` muxes makes.
 fn pops(n: u32, descending: bool) -> u64 {
     let ex = chain(n, descending);
-    let before = sc_frontend::lower::refold_pops();
-    let l = lower(&ex, &LowerOptions::defaults(), None).unwrap();
-    let pops = sc_frontend::lower::refold_pops() - before;
-    drop(l);
-    pops
+    let probes = sc_word::Probes::counting();
+    drop(lower(&ex, &probes));
+    probes.fold_pops.get()
 }
 
 fn pops_of_the_worklist_grow_linearly_with_a_chain_of_folded_muxes() {

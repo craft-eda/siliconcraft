@@ -1850,7 +1850,10 @@ pub(crate) fn remove_dead_ops(cx: &mut Cx<'_>) -> R<()> {
         .collect();
     let mut dead: Vec<sc_word::OpId> = Vec::new();
     // An op is found by its rank among the ops of the module.
-    let op_rank = ValueRank::new(ops.iter().map(|o| o.raw()).collect());
+    let op_rank = ValueRank::counted(
+        ops.iter().map(|o| o.raw()).collect(),
+        &cx.ir.probes().sparse,
+    );
     let mut gone = vec![false; ops.len()];
     while let Some(o) = work.pop() {
         let Some(k) = op_rank.rank(o.raw()) else {

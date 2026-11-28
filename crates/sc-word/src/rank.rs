@@ -7,6 +7,8 @@
 //! larger than the module, so the rank is found by binary search instead. The table is
 //! never more than a small multiple of the number of values, whatever the IDs are.
 
+use sc_core::work::Probe;
+
 use crate::ids::OpId;
 use crate::ir::WordIr;
 
@@ -17,22 +19,10 @@ const SLACK: usize = 64;
 
 const ABSENT: u32 = u32::MAX;
 
-#[cfg(any(test, feature = "testing"))]
-thread_local! {
-    static SPARSE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
-/// The lookups on this thread that were answered by binary search or by hashing and not by a
-/// dense table, for the tests that bound the cost of a pass.
-#[cfg(any(test, feature = "testing"))]
-#[must_use]
-pub fn sparse_lookups() -> u64 {
-    SPARSE.with(std::cell::Cell::get)
-}
-
 /// The values of a module in increasing order, each with its rank.
 #[derive(Clone, Debug)]
 pub struct ValueRank {
+    probe: Probe,
     vals: Vec<u32>,
     /// The lowest value ID, when the table is used.
     base: u32,
@@ -44,6 +34,12 @@ impl ValueRank {
     /// The ranks of `vals`, which must be sorted and without repeats.
     #[must_use]
     pub fn new(vals: Vec<u32>) -> ValueRank {
+        ValueRank::counted(vals, &Probe::off())
+    }
+
+    /// [`ValueRank::new`], counting into `probe` each lookup that a table does not answer.
+    #[must_use]
+    pub fn counted(vals: Vec<u32>, probe: &Probe) -> ValueRank {
         debug_assert!(
             vals.windows(2).all(|w| w[0] < w[1]),
             "values must be increasing"
@@ -60,7 +56,12 @@ impl ValueRank {
                 }
             }
         }
-        ValueRank { vals, base, table }
+        ValueRank {
+            probe: probe.clone(),
+            vals,
+            base,
+            table,
+        }
     }
 
     /// The ranks of the results of the ops `ops` of one module.
@@ -71,7 +72,7 @@ impl ValueRank {
             vals.sort_unstable();
             vals.dedup();
         }
-        ValueRank::new(vals)
+        ValueRank::counted(vals, &ir.probes().sparse)
     }
 
     /// The number of values.
@@ -97,8 +98,7 @@ impl ValueRank {
     #[inline]
     pub fn rank(&self, v: u32) -> Option<u32> {
         if self.table.is_empty() {
-            #[cfg(any(test, feature = "testing"))]
-            SPARSE.with(|c| c.set(c.get() + 1));
+            self.probe.add(1);
             return self
                 .vals
                 .binary_search(&v)
@@ -114,6 +114,7 @@ impl ValueRank {
 /// not, so the table is never more than a small multiple of the number of IDs.
 #[derive(Debug)]
 pub(crate) struct IdSet {
+    probe: Probe,
     base: u32,
     bits: Vec<u64>,
     spill: Option<std::collections::HashSet<u32>>,
@@ -121,9 +122,11 @@ pub(crate) struct IdSet {
 
 impl IdSet {
     /// The set of `ids`, in any order and with repeats.
-    pub(crate) fn new(ids: &[u32]) -> IdSet {
+    pub(crate) fn new(ids: &[u32], probe: &Probe) -> IdSet {
+        let probe = probe.clone();
         let (Some(&lo), Some(&hi)) = (ids.iter().min(), ids.iter().max()) else {
             return IdSet {
+                probe,
                 base: 0,
                 bits: Vec::new(),
                 spill: None,
@@ -137,12 +140,14 @@ impl IdSet {
                 bits[off / 64] |= 1 << (off % 64);
             }
             IdSet {
+                probe,
                 base: lo,
                 bits,
                 spill: None,
             }
         } else {
             IdSet {
+                probe,
                 base: 0,
                 bits: Vec::new(),
                 spill: Some(ids.iter().copied().collect()),
@@ -154,8 +159,7 @@ impl IdSet {
     #[inline]
     pub(crate) fn contains(&self, id: u32) -> bool {
         if let Some(h) = &self.spill {
-            #[cfg(any(test, feature = "testing"))]
-            SPARSE.with(|c| c.set(c.get() + 1));
+            self.probe.add(1);
             return h.contains(&id);
         }
         let Some(off) = id.checked_sub(self.base) else {
@@ -174,37 +178,37 @@ mod tests {
 
     #[test]
     fn dense_values_never_search() {
-        let before = sparse_lookups();
-        let r = ValueRank::new((1000..1000 + 5000).collect());
+        let probe = Probe::counting();
+        let r = ValueRank::counted((1000..1000 + 5000).collect(), &probe);
         for v in 990..6010 {
             let want = (1000..6000).contains(&v).then(|| v - 1000);
             assert_eq!(r.rank(v), want);
         }
-        assert_eq!(sparse_lookups(), before);
+        assert_eq!(probe.get(), 0);
     }
 
     #[test]
     fn sparse_values_search_and_agree() {
-        let before = sparse_lookups();
+        let probe = Probe::counting();
         let vals: Vec<u32> = (0..100).map(|i| i * 1_000_000).collect();
-        let r = ValueRank::new(vals);
+        let r = ValueRank::counted(vals, &probe);
         assert_eq!(r.rank(7_000_000), Some(7));
         assert_eq!(r.rank(7_000_001), None);
         assert_eq!(r.rank(u32::MAX), None);
-        assert_eq!(sparse_lookups(), before + 3);
+        assert_eq!(probe.get(), 3);
     }
 
     #[test]
     fn id_sets_agree_dense_and_sparse() {
-        let before = sparse_lookups();
-        let dense = IdSet::new(&[10, 12, 12, 70, 11]);
+        let probe = Probe::counting();
+        let dense = IdSet::new(&[10, 12, 12, 70, 11], &probe);
         let hits: Vec<u32> = (0..100).filter(|i| dense.contains(*i)).collect();
         assert_eq!(hits, [10, 11, 12, 70]);
-        assert_eq!(sparse_lookups(), before);
-        let sparse = IdSet::new(&[3, 4_000_000_000]);
+        assert_eq!(probe.get(), 0);
+        let sparse = IdSet::new(&[3, 4_000_000_000], &probe);
         assert!(sparse.contains(3) && sparse.contains(4_000_000_000) && !sparse.contains(4));
-        assert_eq!(sparse_lookups(), before + 3);
-        assert!(!IdSet::new(&[]).contains(0));
+        assert_eq!(probe.get(), 3);
+        assert!(!IdSet::new(&[], &probe).contains(0));
     }
 
     #[test]

@@ -436,10 +436,6 @@ pub(super) fn const_sp(cx: &mut Cx<'_>, w: u32, v: u128, sp: Option<SrcSpan<'_>>
     emit_sp(cx, OpSpec::Const(&bits), sp)
 }
 
-/// The number of worklist pops of [`refold`] since the process started (test builds only).
-#[cfg(any(test, feature = "testing"))]
-pub(crate) static REFOLD_POPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 /// The value an operand stands for after the folds so far: follows `rep` to its end. A
 /// replacement is never a value that has one itself, so the walk is at most one step longer
 /// than `rep`; a longer walk is a loop of replacements and `RTL0264`.
@@ -502,8 +498,7 @@ pub(super) fn refold(cx: &mut Cx<'_>, seeds: &[ValueId]) -> R<bool> {
     let mut killed: HashSet<OpId> = HashSet::new();
     let mut order: Vec<OpId> = Vec::new();
     while let Some(op) = work.pop() {
-        #[cfg(any(test, feature = "testing"))]
-        REFOLD_POPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        cx.ir.probes().fold_pops.add(1);
         if killed.contains(&op) {
             continue;
         }

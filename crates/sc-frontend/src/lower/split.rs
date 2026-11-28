@@ -185,10 +185,6 @@ struct BitOps {
     roots: BTreeMap<(u32, u32), (u32, u32)>,
 }
 
-/// The steps of `root_bit` since the process started (test builds and the `testing` feature).
-#[cfg(any(test, feature = "testing"))]
-pub(crate) static ROOT_STEPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 /// The signal that bit `j` of `v` is, as a (value, bit) that is not made by a `slice`, a
 /// `concat` or a `mux` whose two data bits are the same signal. `cache` holds the answers, and
 /// a bit is its own signal while its sources are being worked out, so a bit that depends on
@@ -225,8 +221,7 @@ pub(super) fn root_bit(
     // (value, bit, whether its sources are done)
     let mut stack = vec![(v0, j0, false)];
     while let Some((v, j, done)) = stack.pop() {
-        #[cfg(any(test, feature = "testing"))]
-        ROOT_STEPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        ir.probes().root_steps.add(1);
         let key = (v.raw(), j);
         if !done && cache.contains_key(&key) {
             continue;
@@ -585,7 +580,10 @@ pub(super) fn split_cycles(cx: &mut Cx<'_>) -> Result<(), Diagnostic> {
         .filter(|o| bitwise(cx.ir, *o) || opaque(cx.ir, *o))
         .collect();
     // The ops are in ID order, so an op finds its index by its rank.
-    let rank = ValueRank::new(ops.iter().map(|o| o.raw()).collect());
+    let rank = ValueRank::counted(
+        ops.iter().map(|o| o.raw()).collect(),
+        &cx.ir.probes().sparse,
+    );
     let index = |o: OpId| rank.rank(o.raw()).unwrap_or(u32::MAX);
     // The edges run from the op that makes a value to the op that reads it.
     let mut edges: Vec<(u32, u32)> = Vec::new();

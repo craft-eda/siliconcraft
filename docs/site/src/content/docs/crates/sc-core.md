@@ -12,4 +12,4 @@ Layer 0. It may be used by every crate.
 - physical units and the conversion from microns to database units (`units.rs`),
 - interned names and paths (`names.rs`).
 
-It has no runtime dependencies. `serde` and `schemars` are optional features that add `Serialize`, `Deserialize` and `JsonSchema`. The `work-count` feature is test support and product builds never enable it.
+It has no runtime dependencies. `serde` and `schemars` are optional features that add `Serialize`, `Deserialize` and `JsonSchema`. `work::Probe` is the one counter of work for tests that bound the cost of a pass: a shared atomic that the owner of the work holds, off by default.

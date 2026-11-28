@@ -6,7 +6,7 @@
 )]
 
 use super::*;
-use crate::ir::{UseIndex, entries_read, slots_scanned};
+use crate::ir::UseIndex;
 use crate::*;
 
 /// The scope tree of the fixtures: 0 is the root of 1 and 2, 2 of 3, 4 and 5.
@@ -333,10 +333,17 @@ fn cost(pad: usize) -> (u64, u64, usize) {
     let answer = answer(&mut Lcg(3), &job);
     let prep = prepare_splice(&ir, &job, &answer, &FlatScopes).unwrap();
     let mut idx = UseIndex::new(prep.tracked(&job));
+    ir.set_probes(Probes::counting());
     idx.scan(&ir);
-    let (s0, e0) = (slots_scanned(), entries_read());
+    let (s0, e0) = (ir.probes().slots.get(), ir.probes().entries.get());
+    // The counters count: the scan of the whole design visited its slots.
+    assert!(s0 >= pad as u64, "{s0} slots scanned next to {pad} gates");
     splice_prepared(&mut ir, &mut idx, &job, &answer, Some(&prep), &FlatScopes).unwrap();
-    (slots_scanned() - s0, entries_read() - e0, idx.tracked())
+    (
+        ir.probes().slots.get() - s0,
+        ir.probes().entries.get() - e0,
+        idx.tracked(),
+    )
 }
 
 #[test]

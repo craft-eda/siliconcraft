@@ -117,7 +117,11 @@ fn build() -> BuildId {
     BuildId::from_parts("0.0.0", Some("0123456789abcdef"), false)
 }
 
-fn live_options(work: &std::path::Path, ring: usize) -> LiveOptions {
+fn live_options(
+    work: &std::path::Path,
+    ring: usize,
+    hooks: &std::sync::Arc<sc_server::Hooks>,
+) -> LiveOptions {
     let mut reg = Registry::standard(&build()).unwrap();
     reg.add(Box::new(Move));
     reg.add(Box::new(Count));
@@ -136,12 +140,15 @@ fn live_options(work: &std::path::Path, ring: usize) -> LiveOptions {
         work: work.to_owned(),
         history_commands: 20,
         observations: ring,
+        hooks: std::sync::Arc::clone(hooks),
     }
 }
 
 struct Live {
     _dir: tempfile::TempDir,
     server: Running,
+    /// The faults this server can be made to raise.
+    hooks: std::sync::Arc<sc_server::Hooks>,
 }
 
 fn setup_with(ring: usize, tweak: impl FnOnce(&mut Options)) -> Live {
@@ -149,10 +156,15 @@ fn setup_with(ring: usize, tweak: impl FnOnce(&mut Options)) -> Live {
     let ck = write_checkpoint(dir.path());
     let run = run_dir(dir.path(), "run");
     let mut opts = options(&ck, &run);
-    opts.live = Some(live_options(&dir.path().join("work"), ring));
+    let hooks = std::sync::Arc::new(sc_server::Hooks::default());
+    opts.live = Some(live_options(&dir.path().join("work"), ring, &hooks));
     tweak(&mut opts);
     let server = start(&opts);
-    Live { _dir: dir, server }
+    Live {
+        _dir: dir,
+        server,
+        hooks,
+    }
 }
 
 fn setup() -> Live {
@@ -660,7 +672,7 @@ fn a_panic_of_a_job_or_a_build_does_not_leave_the_server_stuck() {
     let server = &live.server;
     // A panic of the builder: the build error says so, `building` is false again and the next
     // build works.
-    sc_server::PANIC_BUILD.store(true, std::sync::atomic::Ordering::SeqCst);
+    live.hooks.panic_next_build();
     let s0 = status(server);
     let (code, _) = post(server, "/v1/command", &mv(&s0["key"], 2000, 200));
     assert_eq!(code, 200);
@@ -679,7 +691,7 @@ fn a_panic_of_a_job_or_a_build_does_not_leave_the_server_stuck() {
     assert_eq!(s2["build_error"], Value::Null, "{s2}");
     // A panic of the session thread: that job is 500, the slot is free, and later jobs are 503
     // with the reason.
-    sc_server::PANIC_JOB.store(true, std::sync::atomic::Ordering::SeqCst);
+    live.hooks.panic_next_job();
     let (code, e) = post(server, "/v1/command", &mv(&s2["key"], 4000, 200));
     assert_eq!(code, 500, "{e}");
     assert_eq!(e["error"]["code"], "session_panicked");

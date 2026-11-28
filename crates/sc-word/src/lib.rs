@@ -44,13 +44,11 @@ pub use fold::{
     NarrowStats, Rule,
 };
 pub use ids::{MAX_WIDTH, NONE, OpId, StrId, ValueId, WModuleId};
-pub use ir::{RegShape, Role, WordIr};
+pub use ir::{Probes, RegShape, Role, WordIr};
 pub use knobs::WordKnobs;
 pub use numbering::{Numbering, ValueKey, ValueTable, is_numbered, number_module};
 pub use op::{OpKind, OpSpec, Pred, Reset, ResetKind, SrcSpan};
 pub use rank::ValueRank;
-#[cfg(any(test, feature = "testing"))]
-pub use rank::sparse_lookups;
 pub use seqname::{Overlaps, bit_count, bit_names, overlap};
 pub use text::{MAX_CONST_WORDS, MAX_TEXT_BYTES, parse, print};
 pub use verify::{OneHot, OneHotProver, Report, StructuralProver, VerifyOptions, verify};

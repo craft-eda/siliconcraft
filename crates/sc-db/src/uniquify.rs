@@ -92,26 +92,31 @@ pub(crate) struct Index {
 
 impl Index {
     pub(crate) fn new(d: &Design) -> Self {
+        Self::counted(d, &sc_core::work::Probe::off())
+    }
+
+    /// [`Index::new`], counting the rows of every table it scans into `scan`.
+    pub(crate) fn counted(d: &Design, scan: &sc_core::work::Probe) -> Self {
         let mut ix = Self::default();
-        for i in crate::flatten::rows(d.nets.len()).filter(|&i| *d.nets.alive.get(i)) {
+        for i in crate::flatten::rows(d.nets.len(), scan).filter(|&i| *d.nets.alive.get(i)) {
             ix.nets
                 .entry(*d.nets.parent.get(i))
                 .or_default()
                 .push(NetId::new(i));
         }
-        for i in crate::flatten::rows(d.ports.len()).filter(|&i| *d.ports.alive.get(i)) {
+        for i in crate::flatten::rows(d.ports.len(), scan).filter(|&i| *d.ports.alive.get(i)) {
             ix.ports
                 .entry(*d.ports.module.get(i))
                 .or_default()
                 .push(PortId::new(i));
         }
-        for i in crate::flatten::rows(d.buses.len()).filter(|&i| *d.buses.alive.get(i)) {
+        for i in crate::flatten::rows(d.buses.len(), scan).filter(|&i| *d.buses.alive.get(i)) {
             ix.buses
                 .entry(*d.buses.module.get(i))
                 .or_default()
                 .push(sc_core::id::BusId::new(i));
         }
-        for i in crate::flatten::rows(d.insts.len()).filter(|&i| *d.insts.alive.get(i)) {
+        for i in crate::flatten::rows(d.insts.len(), scan).filter(|&i| *d.insts.alive.get(i)) {
             ix.insts
                 .entry(*d.insts.parent.get(i))
                 .or_default()

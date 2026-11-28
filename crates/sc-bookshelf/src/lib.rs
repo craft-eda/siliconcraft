@@ -13,7 +13,7 @@ pub mod model;
 pub mod read;
 pub mod scan;
 
-pub use advice::scale_advice;
+pub use advice::{scale_advice, scale_advice_counted};
 pub use codes::{
     BKS0001, BKS0002, BKS0003, BKS0004, BKS0005, BKS0006, BKS0007, BKS0110, BKS0111, BKS0112,
     BKS0118, CODES,

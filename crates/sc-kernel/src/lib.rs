@@ -65,6 +65,8 @@ pub mod sort;
 mod testing;
 pub mod view;
 pub mod waves;
+#[cfg(test)]
+mod work_tests;
 
 pub use analysis::{
     Analyses, Analysis, Key, Lease, Mark, Refresh, Rollback, Stats, StepEnd, Synced, put_back, take,

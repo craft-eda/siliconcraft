@@ -8,7 +8,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::super::{LowerOptions, lower};
+use super::super::{LowerOptions, lower, lower_counted};
 use crate::exchange::build::{ExBuilder, ModBuilder, span};
 use crate::exchange::model::{Exchange, Expr};
 
@@ -129,15 +129,20 @@ fn scaling_bits_report() {
 fn passes_find_values_in_a_table() {
     for n in [64, 1024] {
         let ex = vars(n);
-        let before = sc_word::sparse_lookups();
-        let l = lower(&ex, &OPTS, None).unwrap_or_else(|d| panic!("{d:#?}"));
+        let probes = sc_word::Probes::counting();
+        let l = lower_counted(&ex, &OPTS, None, &[], &|| Ok(()), probes.clone())
+            .unwrap_or_else(|d| panic!("{d:#?}"));
         let r = sc_word::verify(
             &l.ir,
             &sc_db::Design::new().dp_regions,
             &sc_word::VerifyOptions::structural(0),
         );
         assert!(r.diags.is_empty(), "{:?}", r.diags);
-        let sparse = sc_word::sparse_lookups() - before;
+        let sparse = probes.sparse.get();
         assert_eq!(sparse, 0, "{sparse} lookups by search or hash at n = {n}");
+        // The counter of the IR is the one of the test: a lookup by search counts into it.
+        let control = sc_word::ValueRank::counted(vec![0, 5_000_000], &l.ir.probes().sparse);
+        assert_eq!(control.rank(3), None);
+        assert_eq!(probes.sparse.get(), 1);
     }
 }

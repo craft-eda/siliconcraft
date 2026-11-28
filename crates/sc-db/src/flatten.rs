@@ -47,6 +47,7 @@ use sc_core::geom::Point;
 use sc_core::hier_name::{self, Form, HierPath, SegError};
 use sc_core::id::{DpRegionId, InstId, ModuleId, NetId, PortId};
 use sc_core::names::NameLookup;
+use sc_core::work::Probe;
 
 use crate::db::Db;
 use crate::design::Design;
@@ -79,16 +80,10 @@ const NO_BIT: i32 = i32::MIN;
 /// A flat net name to the local name of the net that carries it in one scope.
 type OldLocal = HashMap<(String, Option<i32>), (String, Option<i32>)>;
 
-#[cfg(test)]
-thread_local! {
-    static SCANNED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
 /// The rows `0..n` of a table. Every pass over a whole table of the design goes through it,
 /// so a test can count the rows a call scans.
-pub(crate) fn rows(n: u32) -> std::ops::Range<u32> {
-    #[cfg(test)]
-    SCANNED.with(|c| c.set(c.get() + u64::from(n)));
+pub(crate) fn rows(n: u32, scan: &Probe) -> std::ops::Range<u32> {
+    scan.add(u64::from(n));
     0..n
 }
 
@@ -131,7 +126,7 @@ pub fn merged_note(names: &[String]) -> Diagnostic {
 /// of that module; the occurrences of a definition are the sum over its copies. A count stops at
 /// 2, which is all the rule needs. A pass over the instances and the modules happens only when a
 /// block is marked.
-fn guarded_set(d: &Design, rec: &HierRecord) -> Vec<(String, String)> {
+fn guarded_set(d: &Design, rec: &HierRecord, scan: &Probe) -> Vec<(String, String)> {
     if blocks(rec).next().is_none() {
         return Vec::new();
     }
@@ -139,7 +134,7 @@ fn guarded_set(d: &Design, rec: &HierRecord) -> Vec<(String, String)> {
     // One entry per instance of a module: parent to child.
     let mut children: Vec<Vec<u32>> = vec![Vec::new(); n];
     let mut has_parent = vec![false; n];
-    for i in rows(d.insts.len()).filter(|&i| *d.insts.alive.get(i)) {
+    for i in rows(d.insts.len(), scan).filter(|&i| *d.insts.alive.get(i)) {
         if let MasterRef::Module(c) = *d.insts.master.get(i) {
             let p = d.insts.parent.get(i).index();
             if p < n && c.index() < n && *d.modules.alive.get(idx(p)) {
@@ -218,7 +213,7 @@ impl crate::occurrence::HierSource for Children<'_> {
 
 /// `rec` with the guarded set of the design `d` computed again, or `None` when it is the same.
 pub(crate) fn guard_update(d: &Design, rec: &HierRecord) -> Option<HierRecord> {
-    let g = guarded_set(d, rec);
+    let g = guarded_set(d, rec, &Probe::off());
     let same = rec.guarded().len() == g.len()
         && rec
             .guarded()
@@ -393,19 +388,27 @@ fn encode_err(e: impl std::fmt::Display) -> DbError {
 ///
 /// It makes `txn` a bulk transaction ([`Txn::bulk`](crate::Txn::bulk)), whether or not it
 /// finds work.
+pub fn flatten(txn: &mut Txn) -> Result<Flattened, DbError> {
+    flatten_counted(txn, &Probe::off())
+}
+
+/// As [`flatten`], counting the rows of the tables it scans into `scan`.
+///
+/// # Errors
+/// As [`flatten`].
 #[allow(
     clippy::too_many_lines,
     clippy::many_single_char_names,
     reason = "one pass per table, kept in order"
 )]
-pub fn flatten(txn: &mut Txn) -> Result<Flattened, DbError> {
+pub fn flatten_counted(txn: &mut Txn, scan: &Probe) -> Result<Flattened, DbError> {
     txn.bulk();
     let d = txn.design().clone();
     let top = d.top.ok_or(DbError::NoTop)?;
     let old = record_of(&d).cloned().unwrap_or_default();
     let reflat = old.is_flat();
     let old_index = old.path_index();
-    let ix = Index::new(&d);
+    let ix = Index::counted(&d, scan);
     let none: Vec<InstId> = Vec::new();
     let insts_of = |m: ModuleId| ix.insts.get(&m).unwrap_or(&none);
     let mod_name = |m: ModuleId| d.name(*d.modules.name.get(m.raw())).to_owned();
@@ -835,7 +838,7 @@ pub fn flatten(txn: &mut Txn) -> Result<Flattened, DbError> {
     let expanded: HashSet<ModuleId> = scopes.iter().skip(1).map(|s| s.module).collect();
     let mut retained: HashSet<ModuleId> = HashSet::new();
     let mut work: Vec<ModuleId> = Vec::new();
-    for m in rows(d.modules.len()).map(ModuleId::new) {
+    for m in rows(d.modules.len(), scan).map(ModuleId::new) {
         if !d.modules.is_alive(m) || m == top || expanded.contains(&m) {
             continue;
         }
@@ -1228,12 +1231,20 @@ pub fn unflatten(d: &Design) -> Result<Design, DbError> {
 ///
 /// # Errors
 /// As [`unflatten`].
+pub fn unflatten_db(d: &Design) -> Result<Db, DbError> {
+    unflatten_db_counted(d, &Probe::off())
+}
+
+/// As [`unflatten_db`], counting the rows of the tables it scans into `scan`.
+///
+/// # Errors
+/// As [`unflatten`].
 #[allow(
     clippy::too_many_lines,
     clippy::many_single_char_names,
     reason = "one pass per table, kept in order"
 )]
-pub fn unflatten_db(d: &Design) -> Result<Db, DbError> {
+pub fn unflatten_db_counted(d: &Design, scan: &Probe) -> Result<Db, DbError> {
     let top = d.top.ok_or(DbError::NoTop)?;
     let rec = record_of(d)
         .filter(|r| r.is_flat())
@@ -1242,7 +1253,7 @@ pub fn unflatten_db(d: &Design) -> Result<Db, DbError> {
     let insts = rec.insts();
     let n = insts.len();
     let index = rec.path_index();
-    let ix = Index::new(d);
+    let ix = Index::counted(d, scan);
     let no_i: Vec<InstId> = Vec::new();
     let no_n: Vec<NetId> = Vec::new();
     let no_p: Vec<PortId> = Vec::new();
@@ -1494,7 +1505,7 @@ pub fn unflatten_db(d: &Design) -> Result<Db, DbError> {
     // Names. The first group of a module name, in tree order, keeps the name unless a kept
     // module has it. The others, and those, are `<module>_<k>` with the smallest `k` from 1 that
     // no module of the record, no kept module and no library cell has.
-    let kept_mods: Vec<ModuleId> = rows(d.modules.len())
+    let kept_mods: Vec<ModuleId> = rows(d.modules.len(), scan)
         .map(ModuleId::new)
         .filter(|&m| d.modules.is_alive(m) && m != top)
         .collect();
@@ -1717,7 +1728,7 @@ mod tests {
     use sc_api::diag::Diagnostic;
     use sc_core::id::LibCellId;
 
-    use super::{SCANNED, *};
+    use super::*;
     use crate::checkpoint::{CheckpointHash, read_owned, write};
     use crate::error::{DB0022, DB0023, DB0024};
     use crate::ext::{Extension, SectionRegistry};
@@ -3591,10 +3602,6 @@ mod tests {
         u64::from(d.modules.len() + d.insts.len() + d.nets.len() + d.ports.len() + d.buses.len())
     }
 
-    fn scanned() -> u64 {
-        SCANNED.with(std::cell::Cell::get)
-    }
-
     #[test]
     fn flatten_and_unflatten_scan_each_table_once_whatever_the_number_of_kept_modules() {
         let mut db = many_kept(300);
@@ -3602,17 +3609,28 @@ mod tests {
             block(&mut db, &format!("k{k}")).unwrap();
         }
         let total = table_rows(&db.snapshot().design);
-        SCANNED.with(|c| c.set(0));
-        let r = flatten_db(&mut db).unwrap();
+        let scan = Probe::counting();
+        let mut t = db.begin();
+        let r = flatten_counted(&mut t, &scan).unwrap();
+        let _ = t.commit("flatten");
         assert_eq!(r.scopes, 1);
-        let for_flatten = scanned();
-        // The index (every table once) and two passes over the modules, nothing per module.
+        let for_flatten = scan.get();
+        // The index (every table once) and two passes over the modules, nothing per module. The
+        // probe counts: the pass over the modules is at least one scan of them.
+        assert!(
+            for_flatten >= 300,
+            "{for_flatten}: the probe counted nothing"
+        );
         assert!(for_flatten <= 2 * total, "{for_flatten} rows of {total}");
         let flat = db.snapshot().design;
         let total = table_rows(&flat);
-        SCANNED.with(|c| c.set(0));
-        let h = unflatten(&flat).unwrap();
-        let for_unflatten = scanned();
+        let scan = Probe::counting();
+        let h = unflatten_db_counted(&flat, &scan)
+            .unwrap()
+            .snapshot()
+            .design;
+        let for_unflatten = scan.get();
+        assert!(for_unflatten > 0, "the probe counted nothing");
         assert!(
             for_unflatten <= 2 * total,
             "{for_unflatten} rows of {total}"

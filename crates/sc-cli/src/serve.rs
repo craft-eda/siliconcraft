@@ -71,6 +71,7 @@ pub(super) fn serve(
             .copied()
             .unwrap_or(sc_app::session::DEFAULT_MAX_ACCEPTED_COMMANDS),
         observations: 4096,
+        hooks: Arc::default(),
     });
     let opts = sc_server::Options {
         checkpoint: PathBuf::from(required(args, "checkpoint")),

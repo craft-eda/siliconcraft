@@ -28,7 +28,6 @@ serde_json = { workspace = true }
 sc-format = { path = "../sc-format", features = ["testing"] }
 proptest = "1.12.0"
 sc-testdata = { path = "../sc-testdata" }
-sc-core = { path = "../sc-core", features = ["work-count"] }
 
 [[test]]
 name = "it"

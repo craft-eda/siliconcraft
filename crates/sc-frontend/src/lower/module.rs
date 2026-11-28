@@ -136,7 +136,8 @@ fn function_pins(f: &Function) -> Vec<usize> {
 /// The errors of every module that fails and the notes and warnings of the run, sorted by place.
 #[allow(
     clippy::too_many_lines,
-    reason = "one pass over the modules, black boxes and lowered modules side by side"
+    clippy::too_many_arguments,
+    reason = "one pass over the modules, black boxes and lowered modules side by side; the run state and the counters of its IR"
 )]
 pub(crate) fn lower_modules(
     ex: &Exchange,
@@ -146,10 +147,12 @@ pub(crate) fn lower_modules(
     fold: &mut Fold,
     diags: &mut Vec<Diagnostic>,
     check: &dyn Fn() -> Result<(), Diagnostic>,
+    probes: sc_word::Probes,
 ) -> Result<(WordIr, Vec<WModuleId>), Errors> {
     let names = module_names(ex);
     let layouts = Layouts::new(ex);
     let mut ir = WordIr::new();
+    ir.set_probes(probes);
     // `None` for a module that did not lower.
     let mut callees: Vec<Option<Callee>> = Vec::with_capacity(ex.modules.len());
     let mut cells: BTreeMap<String, Callee> = BTreeMap::new();

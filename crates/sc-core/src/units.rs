@@ -1,6 +1,7 @@
 //! Physical units and micron to DBU conversion.
 
 use crate::geom::Dbu;
+use crate::work::Probe;
 use core::fmt;
 use core::ops::{Add, Sub};
 
@@ -108,9 +109,17 @@ impl DbuPerMicron {
     /// # Errors
     /// Returns [`UnitError::Overflow`] when the result does not fit in `i32`, and
     /// [`UnitError::NotExact`] when the value is not a whole number of DBU.
-    #[allow(clippy::cast_possible_truncation)] // range is checked just before the cast
     pub fn to_dbu(self, microns: f64) -> Result<Dbu, UnitError> {
-        work::step();
+        self.to_dbu_counted(microns, &Probe::off())
+    }
+
+    /// [`DbuPerMicron::to_dbu`], counting its step into `probe`.
+    ///
+    /// # Errors
+    /// As [`DbuPerMicron::to_dbu`].
+    #[allow(clippy::cast_possible_truncation)] // range is checked just before the cast
+    pub fn to_dbu_counted(self, microns: f64, probe: &Probe) -> Result<Dbu, UnitError> {
+        probe.add(1);
         let scale = f64::from(self.0);
         let product = microns * scale;
         let rounded = product.round_ties_even();
@@ -132,7 +141,6 @@ impl DbuPerMicron {
     /// in `i32`.
     #[allow(clippy::cast_possible_truncation)] // range is checked just before the cast
     pub fn to_dbu_ceil(self, microns: f64) -> Result<Dbu, UnitError> {
-        work::step();
         let scale = f64::from(self.0);
         let product = microns * scale;
         let near = product.round_ties_even();
@@ -155,7 +163,14 @@ impl DbuPerMicron {
     /// this scale. The work is linear in the number of digits.
     #[must_use]
     pub fn exact_scale_needed(self, microns: f64) -> Option<u64> {
-        work::step();
+        self.exact_scale_needed_counted(microns, &Probe::off())
+    }
+
+    /// [`DbuPerMicron::exact_scale_needed`], counting its steps into `probe`: the call and each
+    /// turn of the loop that takes the common multiple.
+    #[must_use]
+    pub fn exact_scale_needed_counted(self, microns: f64, probe: &Probe) -> Option<u64> {
+        probe.add(1);
         if !microns.is_finite() {
             return None;
         }
@@ -175,40 +190,22 @@ impl DbuPerMicron {
             .checked_pow(den2)?
             .checked_mul(5_u128.checked_pow(den5)?)?;
         let scale = u128::from(self.0);
-        let lcm = scale / gcd(scale, den) * den;
+        let lcm = scale / gcd(scale, den, probe) * den;
         u64::try_from(lcm).ok()
     }
 
     /// [`DbuPerMicron::exact_scale_needed`] when it is at most `max`.
     #[must_use]
     pub fn exact_scale(self, microns: f64, max: u32) -> Option<u32> {
-        self.exact_scale_needed(microns)
+        self.exact_scale_counted(microns, max, &Probe::off())
+    }
+
+    /// [`DbuPerMicron::exact_scale`], counting its steps into `probe`.
+    #[must_use]
+    pub fn exact_scale_counted(self, microns: f64, max: u32, probe: &Probe) -> Option<u32> {
+        self.exact_scale_needed_counted(microns, probe)
             .and_then(|s| u32::try_from(s).ok())
             .filter(|s| *s <= max)
-    }
-}
-
-/// A per-thread count of conversion steps: calls of [`DbuPerMicron::to_dbu`] and
-/// [`DbuPerMicron::exact_scale_needed`] and the loop turns inside them. It is deterministic,
-/// so a test can bound the work of a path without a clock. Counting is off unless the `work-count`
-/// feature is on, so other builds pay nothing.
-pub mod work {
-    #[cfg(feature = "work-count")]
-    thread_local! {
-        static STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    }
-
-    #[inline]
-    pub(super) fn step() {
-        #[cfg(feature = "work-count")]
-        STEPS.with(|s| s.set(s.get() + 1));
-    }
-
-    /// The steps counted on this thread so far.
-    #[cfg(feature = "work-count")]
-    #[must_use]
-    pub fn steps() -> u64 {
-        STEPS.with(std::cell::Cell::get)
     }
 }
 
@@ -222,9 +219,9 @@ fn factors_of_five(mut n: u64) -> u32 {
     c
 }
 
-fn gcd(mut a: u128, mut b: u128) -> u128 {
+fn gcd(mut a: u128, mut b: u128, probe: &Probe) -> u128 {
     while b != 0 {
-        work::step();
+        probe.add(1);
         (a, b) = (b, a % b);
     }
     a

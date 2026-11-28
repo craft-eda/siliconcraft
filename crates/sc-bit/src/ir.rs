@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 use sc_core::id::{DpRegionId, LibCellId};
+use sc_core::work::Probe;
 use sc_db::Column;
 use sc_db::Role;
 use sc_db::error::{DB0001, DB0002};
@@ -28,8 +29,6 @@ mod graft;
 mod units;
 mod uses;
 pub use units::{ARITH_UNIT, COLUMNS, column_name};
-#[cfg(test)]
-pub(crate) use uses::entries_read;
 pub use uses::{Hits, UseIndex};
 
 /// Whether a control sets or resets its element.
@@ -196,57 +195,29 @@ pub(crate) struct ModRows {
     wire_owners: std::collections::BTreeMap<(u8, u32), u32>,
 }
 
-#[cfg(any(test, feature = "testing"))]
-thread_local! {
-    /// The rows that the per-module queries visited on this thread, for the tests that pin
-    /// their cost.
-    static ROWS_VISITED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+/// The counters that the cost tests of the passes read: the work of a pass in rows, slots and
+/// list entries, which does not depend on the load of the machine. They are off unless a test
+/// turns them on ([`BitIr::set_probes`]) and count from any thread into the same counters.
+#[derive(Clone, Debug, Default)]
+pub struct Probes {
+    /// The rows that the per-module queries and the wire lookups visited.
+    pub rows: Probe,
+    /// The slots that whole-design scans visited.
+    pub slots: Probe,
+    /// The list entries that the edits of a use index read.
+    pub entries: Probe,
 }
 
-/// Counts one row visited by a per-module query (tests only).
-#[inline]
-fn visit() {
-    #[cfg(any(test, feature = "testing"))]
-    ROWS_VISITED.with(|c| c.set(c.get() + 1));
-}
-
-#[cfg(test)]
-thread_local! {
-    /// The slots that whole-design scans visited on this thread, for the tests that pin the
-    /// cost of the indexed edits.
-    static SLOTS_SCANNED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
-/// Counts one slot visited by a scan (tests only).
-#[inline]
-fn scanned() {
-    #[cfg(test)]
-    SLOTS_SCANNED.with(|c| c.set(c.get() + 1));
-}
-
-/// Counts `n` rows that a pass outside this crate looked at to answer one query (a scan of a
-/// list for one member). Costs nothing without the `testing` feature.
-#[inline]
-pub fn note_visits(n: u64) {
-    #[cfg(any(test, feature = "testing"))]
-    ROWS_VISITED.with(|c| c.set(c.get() + n));
-    #[cfg(not(any(test, feature = "testing")))]
-    let _ = n;
-}
-
-/// The slots the scans visited on this thread so far (tests only).
-#[cfg(test)]
-pub(crate) fn slots_scanned() -> u64 {
-    SLOTS_SCANNED.with(std::cell::Cell::get)
-}
-
-/// The rows the per-module queries visited on this thread so far (tests only: the `testing`
-/// feature). The measure of the cost tests of the passes that use them: it does not depend on
-/// the load of the machine.
-#[cfg(any(test, feature = "testing"))]
-#[must_use]
-pub fn rows_visited() -> u64 {
-    ROWS_VISITED.with(std::cell::Cell::get)
+impl Probes {
+    /// Counters that count, from zero.
+    #[must_use]
+    pub fn counting() -> Probes {
+        Probes {
+            rows: Probe::counting(),
+            slots: Probe::counting(),
+            entries: Probe::counting(),
+        }
+    }
 }
 
 /// The tables of the unread walk across the instance tree ([`BitIr::unread_nodes_across`]).
@@ -334,6 +305,8 @@ pub struct BitIr {
     /// A role literal is a signal whose node is live; the node keeps its function when a pass
     /// moves its readers.
     pub(crate) arith: Arc<ArithMap>,
+    /// The work counters of the cost tests; off by default.
+    probes: Probes,
     /// Lowers the node limit, so a test can reach it.
     #[cfg(test)]
     max_nodes: u32,
@@ -474,9 +447,29 @@ impl BitIr {
             rows: Arc::new(rows.into_iter().map(Arc::new).collect()),
             port_bits: Arc::new(port_bits),
             arith: Arc::new(BTreeMap::new()),
+            probes: Probes::default(),
             #[cfg(test)]
             max_nodes: MAX_NODES,
         }
+    }
+
+    /// Turns the work counters on (or off, with `Probes::default()`): a test reads them after a
+    /// pass, which may run on other threads. Clones of this value count into the same counters.
+    pub fn set_probes(&mut self, probes: Probes) {
+        self.probes = probes;
+    }
+
+    /// The work counters of this value.
+    #[must_use]
+    pub fn probes(&self) -> &Probes {
+        &self.probes
+    }
+
+    /// Counts `n` rows that a pass outside this crate looked at to answer one query (a scan of
+    /// a list for one member). A counter that is off costs one branch.
+    #[inline]
+    pub fn note_visits(&self, n: u64) {
+        self.probes.rows.add(n);
     }
 
     #[cfg(test)]
@@ -1518,11 +1511,11 @@ impl BitIr {
     }
 
     /// The rows of `list` for which `keep` holds, visiting `list` only.
-    fn pick<T>(list: &[u32], keep: impl Fn(u32) -> bool, make: fn(u32) -> T) -> Vec<T> {
+    fn pick<T>(&self, list: &[u32], keep: impl Fn(u32) -> bool, make: fn(u32) -> T) -> Vec<T> {
         list.iter()
             .copied()
             .filter(|&i| {
-                visit();
+                self.probes.rows.add(1);
                 keep(i)
             })
             .map(make)
@@ -1533,7 +1526,7 @@ impl BitIr {
     /// the rows of the module, not the design.
     #[must_use]
     pub fn nodes_of(&self, m: BModuleId) -> Vec<NodeId> {
-        Self::pick(
+        self.pick(
             &self.rows_of(m).nodes,
             |i| *self.nodes.alive.get(i),
             NodeId::new,
@@ -1543,7 +1536,7 @@ impl BitIr {
     /// The ports of a module, in ID order. The cost follows the rows of the module.
     #[must_use]
     pub fn ports_of(&self, m: BModuleId) -> Vec<BPortId> {
-        Self::pick(
+        self.pick(
             &self.rows_of(m).ports,
             |i| *self.ports.dir.get(i) != BitPortDir::Inout,
             BPortId::new,
@@ -1554,7 +1547,7 @@ impl BitIr {
     /// an `inout` port is not an input or an output. The cost follows the rows of the module.
     #[must_use]
     pub fn inouts_of(&self, m: BModuleId) -> Vec<BPortId> {
-        Self::pick(
+        self.pick(
             &self.rows_of(m).ports,
             |i| *self.ports.dir.get(i) == BitPortDir::Inout,
             BPortId::new,
@@ -1565,7 +1558,7 @@ impl BitIr {
     /// module.
     #[must_use]
     pub fn cells_of(&self, m: BModuleId) -> Vec<CellId> {
-        Self::pick(
+        self.pick(
             &self.rows_of(m).cells,
             |i| *self.cells.alive.get(i),
             CellId::new,
@@ -1576,7 +1569,7 @@ impl BitIr {
     /// module.
     #[must_use]
     pub fn insts_of(&self, m: BModuleId) -> Vec<BInstId> {
-        Self::pick(
+        self.pick(
             &self.rows_of(m).insts,
             |i| *self.insts.alive.get(i),
             BInstId::new,
@@ -1587,7 +1580,7 @@ impl BitIr {
     /// the module.
     #[must_use]
     pub fn tris_of(&self, m: BModuleId) -> Vec<TriId> {
-        Self::pick(
+        self.pick(
             &self.rows_of(m).tris,
             |i| *self.tris.alive.get(i),
             TriId::new,
@@ -1851,6 +1844,7 @@ impl BitIr {
 
     /// Every slot of a live row among the rows in `from..to` of each table.
     fn slots_between(&self, from: BitMark, to: BitMark) -> impl Iterator<Item = Slot> + '_ {
+        let slots = self.probes.slots.clone();
         let fanins = (from.nodes..to.nodes)
             .filter(|&i| {
                 *self.nodes.alive.get(i)
@@ -1898,7 +1892,7 @@ impl BitIr {
             .chain(insts)
             .chain(ports)
             .chain(tris)
-            .inspect(|_| scanned())
+            .inspect(move |_| slots.add(1))
     }
 
     /// The number of slots the scan from `from` visits.
@@ -3475,7 +3469,7 @@ impl BitIr {
             .wires
             .iter()
             .map(|w| {
-                visit();
+                self.probes.rows.add(1);
                 Wire {
                     name: self.str(BStrId::new(*self.wires.name.get(*w))),
                     members: self.wires.members_of(*w),
@@ -3516,7 +3510,7 @@ impl BitIr {
             Owner::Inst(i) => ((1, i), *self.insts.module.get(i)),
             _ => return None,
         };
-        visit();
+        self.probes.rows.add(1);
         let w = self.rows.get(module as usize)?.wire_owners.get(&key)?;
         Some(self.str(BStrId::new(*self.wires.name.get(*w))).to_owned())
     }

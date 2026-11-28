@@ -84,6 +84,9 @@ pub struct LowerOpts {
     pub chain_roots: BTreeSet<OpId>,
     /// A fault of the decoder sharing for the tests of `decoders`: never set by a flow.
     pub decoder_fault: Option<DecoderFault>,
+    /// The work counters of the Bit IR the lowering builds; off by default. A test turns them on
+    /// to read the rows the passes of the wires visited.
+    pub probes: sc_bit::Probes,
 }
 
 /// Which sums [`LowerOpts::trees`] lowers as one counter tree.
@@ -109,6 +112,7 @@ impl Default for LowerOpts {
             tree_proof: None,
             chain_roots: BTreeSet::new(),
             decoder_fault: None,
+            probes: sc_bit::Probes::default(),
         }
     }
 }
@@ -129,6 +133,7 @@ impl LowerOpts {
             tree_proof: None,
             chain_roots: BTreeSet::new(),
             decoder_fault: None,
+            probes: sc_bit::Probes::default(),
         }
     }
 
@@ -391,6 +396,7 @@ pub fn lower_live(
         if let Some(c) = &opts.carriers {
             l.carriers = c.clone();
         }
+        l.bit.set_probes(opts.probes.clone());
         l.arith_base = opts.arith_regions;
         l.adders = opts.adders;
         l.arrays = opts.arrays;

@@ -36,18 +36,6 @@ mod driver;
 mod eval;
 pub(crate) mod expr;
 
-/// The number of worklist pops of the fold after resolve since the process started.
-#[cfg(feature = "testing")]
-#[must_use]
-pub fn refold_pops() -> u64 {
-    expr::REFOLD_POPS.load(std::sync::atomic::Ordering::Relaxed)
-}
-/// The steps of the signal walk of the bit split since the process started.
-#[cfg(feature = "testing")]
-#[must_use]
-pub fn root_steps() -> u64 {
-    split::ROOT_STEPS.load(std::sync::atomic::Ordering::Relaxed)
-}
 mod lvalue;
 mod module;
 mod name;
@@ -379,6 +367,30 @@ pub fn lower_black_boxes(
     black_boxes: &[BlackBox],
     check: &dyn Fn() -> Result<(), Diagnostic>,
 ) -> Result<Lowered, Vec<Diagnostic>> {
+    lower_counted(
+        ex,
+        opts,
+        libs,
+        black_boxes,
+        check,
+        sc_word::Probes::default(),
+    )
+}
+
+/// [`lower_black_boxes`] with the work counters `probes` set on the Word IR it builds, so a test
+/// reads the rows, lookups, fold pops and signal steps of the lowering. The counters are off in
+/// every other entry.
+///
+/// # Errors
+/// As [`lower_black_boxes`].
+pub fn lower_counted(
+    ex: &Exchange,
+    opts: &LowerOptions,
+    libs: Option<&LibSet>,
+    black_boxes: &[BlackBox],
+    check: &dyn Fn() -> Result<(), Diagnostic>,
+    probes: sc_word::Probes,
+) -> Result<Lowered, Vec<Diagnostic>> {
     check().map_err(|d| vec![d])?;
     let mut diags = classify(ex, black_boxes);
     if diags.iter().any(|d| d.severity() == Severity::Error) {
@@ -403,6 +415,7 @@ pub fn lower_black_boxes(
         &mut fold,
         &mut diags,
         &module_check,
+        probes,
     );
     if let Some(d) = stopped.take() {
         return Err(vec![d]);

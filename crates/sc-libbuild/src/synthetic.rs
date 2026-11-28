@@ -11,6 +11,7 @@ use sc_core::geom::{Dbu, Point, Rect};
 use sc_core::id::SiteId;
 use sc_core::id::{FootprintId, LayerId};
 use sc_core::units::DbuPerMicron;
+use sc_core::work::Probe;
 use sc_db::library::format::{self, Meta};
 use sc_db::library::model::{
     ArcKind, DelayKind, Direction, Fit, FittedDelay, InputDigest, InputRole, Layer, LayerKind,
@@ -102,14 +103,19 @@ impl SyntheticKnobs {
 
 /// Converts a length in Bookshelf units to DBU, reporting `LB0007` or `LB0002`.
 fn conv(dbu: DbuPerMicron, v: f64, what: &str, ctx: &mut Ctx) -> Dbu {
+    conv_counted(dbu, v, what, ctx, &Probe::off())
+}
+
+/// [`conv`], counting the steps of the conversion and of the advice into `probe`.
+fn conv_counted(dbu: DbuPerMicron, v: f64, what: &str, ctx: &mut Ctx, probe: &Probe) -> Dbu {
     if !v.is_finite() {
         ctx.emit(LB0007, format!("{what} is not finite"), None);
         return 0;
     }
-    match dbu.to_dbu(v) {
+    match dbu.to_dbu_counted(v, probe) {
         Ok(d) => d,
         Err(e) => {
-            let hint = sc_bookshelf::scale_advice(dbu, v, &e);
+            let hint = sc_bookshelf::scale_advice_counted(dbu, v, &e, probe);
             ctx.emit(LB0002, format!("{what}: {e}{hint}"), None);
             0
         }
@@ -554,15 +560,15 @@ mod tests {
         assert!(!m.contains("use "), "{m}");
     }
 
-    /// The conversion steps (`sc_core::units::work`) that `n` inexact values cost.
+    /// The conversion steps that `n` inexact values cost.
     fn advice_steps(n: u32) -> u64 {
         let dbu = DbuPerMicron::new(1).unwrap();
         let mut ctx = Ctx::new();
-        let before = sc_core::units::work::steps();
+        let probe = Probe::counting();
         for i in 0..n {
-            conv(dbu, f64::from(i) + 0.333_333_3, "v", &mut ctx);
+            conv_counted(dbu, f64::from(i) + 0.333_333_3, "v", &mut ctx, &probe);
         }
-        sc_core::units::work::steps() - before
+        probe.get()
     }
 
     #[test]
@@ -570,6 +576,11 @@ mod tests {
         let small = advice_steps(1_000);
         let large = advice_steps(100_000);
         println!("steps: 1000 values {small}, 100000 values {large}");
+        // The probe counts: at least the conversion and the search of each value.
+        assert!(
+            small >= 1_000 * 2,
+            "{small} steps: the probe counted nothing"
+        );
         // A per-value cost that does not depend on the count: 100x the values cost 100x the steps.
         assert_eq!(
             large,

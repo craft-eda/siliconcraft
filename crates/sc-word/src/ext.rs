@@ -514,6 +514,7 @@ fn load(
         intern: Arc::new(intern),
         ports: Arc::new(ports),
         mod_ops: Arc::new(mod_ops.into_iter().map(Arc::new).collect()),
+        probes: crate::ir::Probes::default(),
         wires: crate::attach::Wires {
             inout_module,
             inout_name,

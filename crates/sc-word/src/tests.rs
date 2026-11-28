@@ -1934,7 +1934,9 @@ fn module_edit_rows(others: u32) -> [u64; 5] {
         chain_module(&mut ir, &format!("o{k}"), 10);
     }
     let (m, ops) = chain_module(&mut ir, "m", 10);
-    let rows = crate::ir::rows_visited;
+    ir.set_probes(crate::Probes::counting());
+    let probe = ir.probes().rows.clone();
+    let rows = || probe.get();
     let input_value = ValueId::new(ir.op_results(ir.ops_of(m)[0]).start);
     let mut out = [0; 5];
     let before = rows();

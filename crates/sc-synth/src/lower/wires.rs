@@ -142,7 +142,7 @@ impl Lowerer<'_> {
                         sc_word::MemberOf::Pin { inst, pin } => {
                             let callee = sc_word::WModuleId::new(word.op_attr(inst)[0]);
                             let ports = word.inout_ports(callee);
-                            sc_bit::note_visits(ports.len() as u64);
+                            self.bit.note_visits(ports.len() as u64);
                             let Some(p) = ports.get(pin as usize) else {
                                 self.wire_error(
                                     md,

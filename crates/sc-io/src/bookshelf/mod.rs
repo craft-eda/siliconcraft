@@ -5,7 +5,7 @@ pub mod load;
 pub mod write;
 
 // Crate-private aliases keep the `crate::bookshelf::` paths of the loader and the writer valid.
-pub(crate) use sc_bookshelf::{masters, model, scale_advice};
+pub(crate) use sc_bookshelf::{masters, model, scale_advice_counted};
 
 pub use crate::codes::{
     BKS0101, BKS0102, BKS0103, BKS0104, BKS0105, BKS0106, BKS0107, BKS0108, BKS0109, BKS0113,

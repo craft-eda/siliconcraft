@@ -16,12 +16,13 @@ use sc_api::diag::{Code, Diagnostic};
 use sc_core::geom::{Dbu, Orient, Point, Rect};
 use sc_core::id::{LibCellId, PinId};
 use sc_core::units::DbuPerMicron;
+use sc_core::work::Probe;
 use sc_db::library::Site;
 use sc_db::{DbError, LibSet, MasterRef, PlaceStatus, Txn};
 
 use crate::bookshelf::masters::Masters;
 use crate::bookshelf::model::{Bookshelf, BsOrient, Fixed, NodeKind};
-use crate::bookshelf::scale_advice;
+use crate::bookshelf::scale_advice_counted;
 use crate::codes::{
     BKS0101, BKS0102, BKS0103, BKS0104, BKS0105, BKS0106, BKS0107, BKS0108, BKS0109, BKS0113,
     BKS0114, BKS0116, BKS0119,
@@ -135,10 +136,21 @@ fn is_sideways(o: Orient) -> bool {
 }
 
 fn conv(dbu: DbuPerMicron, v: f64, what: &str, errs: &mut Errors) -> Option<Dbu> {
-    match dbu.to_dbu(v) {
+    conv_counted(dbu, v, what, errs, &Probe::off())
+}
+
+/// [`conv`], counting the steps of the conversion and of the advice into `probe`.
+fn conv_counted(
+    dbu: DbuPerMicron,
+    v: f64,
+    what: &str,
+    errs: &mut Errors,
+    probe: &Probe,
+) -> Option<Dbu> {
+    match dbu.to_dbu_counted(v, probe) {
         Ok(d) => Some(d),
         Err(e) => {
-            let advice = scale_advice(dbu, v, &e);
+            let advice = scale_advice_counted(dbu, v, &e, probe);
             errs.push(Diagnostic::new(BKS0109, format!("{what}: {e}{advice}")));
             None
         }
@@ -688,9 +700,17 @@ mod tests {
         for i in 0..100_000_u32 {
             // Every value is different and not a whole DBU; the last digits are not a
             // multiple of 2 or 5, so no scale up to the maximum is exact.
-            let before = sc_core::units::work::steps();
-            assert_eq!(conv(dbu, f64::from(i) + 0.333_333_3, "v", &mut errs), None);
-            let used = sc_core::units::work::steps() - before;
+            let probe = Probe::counting();
+            assert_eq!(
+                conv_counted(dbu, f64::from(i) + 0.333_333_3, "v", &mut errs, &probe),
+                None
+            );
+            let used = probe.get();
+            // The counter counts: a conversion, its advice and the turns of the search.
+            assert!(
+                used >= 4,
+                "{used} steps for value {i}: the probe counted nothing"
+            );
             assert!(used <= MAX_STEPS_PER_VALUE, "{used} steps for value {i}");
         }
         let list = errs.finish();

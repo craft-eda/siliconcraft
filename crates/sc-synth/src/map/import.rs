@@ -567,7 +567,21 @@ pub fn import(
     top: ModuleId,
     flatten: bool,
 ) -> Result<(BitIr, BModuleId), Vec<Diagnostic>> {
-    import_one(d, top, flatten, (None, None), false)
+    import_counted(d, top, flatten, sc_bit::Probes::default())
+}
+
+/// As [`import`], with the work counters `probes` set on the Bit IR it builds, so a test reads
+/// the rows the import visited.
+///
+/// # Errors
+/// As [`import`].
+pub fn import_counted(
+    d: &Design,
+    top: ModuleId,
+    flatten: bool,
+    probes: sc_bit::Probes,
+) -> Result<(BitIr, BModuleId), Vec<Diagnostic>> {
+    import_one(d, top, flatten, (None, None), false, probes)
         .map(|(ir, m, _, _)| (ir, m))
         .map_err(|e| vec![e])
 }
@@ -578,6 +592,7 @@ fn import_one(
     flatten: bool,
     (hints, test): (Option<&Hints>, Option<&TestMode>),
     keep_nets: bool,
+    probes: sc_bit::Probes,
 ) -> Res<(BitIr, BModuleId, NetLits, Vec<SharedPort>)> {
     let Some(libs) = d.libs.as_deref() else {
         return Err(Diagnostic::new(
@@ -591,7 +606,11 @@ fn import_one(
         libs,
         ix: Index::new(d),
         flatten,
-        ir: BitIr::new(),
+        ir: {
+            let mut ir = BitIr::new();
+            ir.set_probes(probes);
+            ir
+        },
         combs: BTreeMap::new(),
         seqs: BTreeMap::new(),
         tris: BTreeMap::new(),
@@ -1506,14 +1525,14 @@ impl Imp<'_> {
         // callee, so a net costs its own members and not a pass over all of them.
         let mut ports_by_net: BTreeMap<u32, Vec<&PortRow>> = BTreeMap::new();
         for p in ports.iter().filter(|p| p.dir == PortDir::Inout) {
-            sc_bit::note_visits(1);
+            self.ir.note_visits(1);
             if let Some(n) = p.net {
                 ports_by_net.entry(n.raw()).or_default().push(p);
             }
         }
         let mut members_by_net: BTreeMap<u32, Vec<&Member>> = BTreeMap::new();
         for (k, m) in &sc.wire_members {
-            sc_bit::note_visits(1);
+            self.ir.note_visits(1);
             members_by_net.entry(*k).or_default().push(m);
         }
         let mut inouts: BTreeMap<u32, BTreeMap<(String, u32), sc_bit::BPortId>> = BTreeMap::new();
@@ -1521,13 +1540,13 @@ impl Imp<'_> {
             let n = NetId::new(net);
             let mut members: Vec<(u8, WireMember)> = Vec::new();
             for p in ports_by_net.get(&net).into_iter().flatten() {
-                sc_bit::note_visits(1);
+                self.ir.note_visits(1);
                 if let Some(id) = sc.inout_ids.get(&(p.name.clone(), p.bit_u32)) {
                     members.push((0, WireMember::Port(*id)));
                 }
             }
             for m in members_by_net.get(&net).into_iter().flatten().copied() {
-                sc_bit::note_visits(1);
+                self.ir.note_visits(1);
                 let lost = |what: &str| {
                     Diagnostic::new(
                         SYN0515,
@@ -3244,6 +3263,7 @@ pub(crate) fn compare_netlist(
         false,
         (Some(&hints), func.as_ref()),
         cover.is_some(),
+        sc_bit::Probes::default(),
     )
     .map_err(|e| vec![e])?;
     drop(import_span);

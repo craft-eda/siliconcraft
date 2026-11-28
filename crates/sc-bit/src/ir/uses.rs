@@ -20,26 +20,6 @@ use crate::ids::{BModuleId, NodeId};
 use crate::kind::NodeKind;
 use crate::lit::Lit;
 
-#[cfg(test)]
-thread_local! {
-    /// The list entries that edits read on this thread, for the tests that pin their cost.
-    static ENTRIES_READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
-#[inline]
-fn read_entries(n: usize) {
-    #[cfg(test)]
-    ENTRIES_READ.with(|c| c.set(c.get() + n as u64));
-    #[cfg(not(test))]
-    let _ = n;
-}
-
-/// The list entries the edits read on this thread so far (tests only).
-#[cfg(test)]
-pub(crate) fn entries_read() -> u64 {
-    ENTRIES_READ.with(std::cell::Cell::get)
-}
-
 /// The slots that read tracked nodes, found by one part of a scan. See
 /// [`UseIndex::scan_part`].
 #[derive(Debug, Default)]
@@ -152,7 +132,7 @@ impl UseIndex {
         let Some(l) = self.lists.get_mut(&node) else {
             return Vec::new();
         };
-        read_entries(l.len());
+        ir.probes().entries.add(l.len() as u64);
         l.retain(|&s| ir.slot_reads(s, node));
         l.sort_unstable();
         l.dedup();

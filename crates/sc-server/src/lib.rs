@@ -14,9 +14,7 @@ pub mod testing;
 
 #[cfg(feature = "testing")]
 pub use job::gate;
-pub use live::LiveOptions;
-#[cfg(feature = "testing")]
-pub use live::{PANIC_BUILD, PANIC_JOB};
+pub use live::{Hooks, LiveOptions};
 
 use std::convert::Infallible;
 use std::io;

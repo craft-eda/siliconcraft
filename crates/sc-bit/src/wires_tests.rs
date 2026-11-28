@@ -512,15 +512,14 @@ fn the_flat_copy_has_the_same_wires_at_every_thread_count_and_block_size() {
 
 // ----- the cost: an index for each module, not a pass over all wires for each row -----
 
-/// The rows that the per-module queries and the wire lookups visited on this thread while `f`
-/// ran: the work, which does not depend on the load of the host.
-fn work<T>(f: impl FnOnce() -> T) -> (u64, T) {
-    let before = crate::ir::rows_visited() + crate::ir::slots_scanned();
-    let out = f();
-    (
-        crate::ir::rows_visited() + crate::ir::slots_scanned() - before,
-        out,
-    )
+/// The rows that the per-module queries and the wire lookups visited, and the slots that scans
+/// visited, while `f` ran on `ir` (and on the values derived from it, which count into the
+/// counters of their source): the work, which does not depend on the load of the host.
+fn work<T>(ir: &mut BitIr, f: impl FnOnce(&mut BitIr) -> T) -> (u64, T) {
+    ir.set_probes(crate::Probes::counting());
+    let out = f(ir);
+    let p = ir.probes();
+    (p.rows.get() + p.slots.get(), out)
 }
 
 /// The flat copy of pads on their own wires costs the wires: at most `PER_BIT` rows for each
@@ -548,7 +547,9 @@ fn the_flat_copy_of_many_pad_wires_costs_the_wires_not_their_square() {
             )
             .unwrap();
         }
-        let (rows, r) = work(|| inline_all(&ir, top).unwrap_or_else(|e| panic!("{e:?}")));
+        let (rows, r) = work(&mut ir, |ir| {
+            inline_all(ir, top).unwrap_or_else(|e| panic!("{e:?}"))
+        });
         let flat = r.0;
         assert_eq!(flat.inouts_of(flat.modules()[0]).len(), n as usize);
         assert_eq!(flat.wires_of(flat.modules()[0]).len(), n as usize);
@@ -633,7 +634,7 @@ fn kill_work(wired: bool) -> u64 {
             .0
         })
         .collect();
-    work(|| {
+    work(&mut ir, |ir| {
         for c in free {
             ir.kill_cell(c).unwrap();
         }

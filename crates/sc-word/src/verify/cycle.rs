@@ -181,7 +181,7 @@ impl Graph {
         let mut vals: Vec<u32> = ops.iter().flat_map(|o| ctx.results_of(*o)).collect();
         vals.sort_unstable();
         vals.dedup();
-        let rank = ValueRank::new(vals);
+        let rank = ValueRank::counted(vals, &ir.probes().sparse);
         let node = |v: u32| rank.rank(v);
         // The edges are produced twice, so that no list of pairs and no global sort is needed:
         // the first pass counts the edges of each source, the second places each target in

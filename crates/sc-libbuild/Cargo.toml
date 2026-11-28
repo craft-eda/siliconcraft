@@ -31,8 +31,6 @@ testing = ["sc-liberty/testing"]
 sc-io = { path = "../sc-io" }
 sc-testdata = { path = "../sc-testdata" }
 sc-liberty = { path = "../sc-liberty", features = ["testing"] }
-# `work::steps` counts the unit conversion work, for a test that bounds it without a clock.
-sc-core = { path = "../sc-core", features = ["work-count"] }
 rayon = "1.12.0"
 proptest = "1.12.0"
 

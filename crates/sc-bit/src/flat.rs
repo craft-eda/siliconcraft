@@ -1543,6 +1543,8 @@ impl<'a> FlatPlan<'a> {
             strings,
             st.interner,
         );
+        // A copy counts into the counters of its source.
+        ir.set_probes(src.probes().clone());
         // The scope tree: one scope for each occurrence, parents first.
         for (o, occ) in self.occs.iter().enumerate() {
             let _ = o;

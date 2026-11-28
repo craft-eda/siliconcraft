@@ -52,6 +52,30 @@ pub struct LiveOptions {
     pub history_commands: usize,
     /// The most stream events the ring keeps.
     pub observations: usize,
+    /// Faults the tests of the guards inject into this server (none by default).
+    pub hooks: Arc<Hooks>,
+}
+
+/// Faults injected into one server, for the tests of its guards. Each is armed for the next job or
+/// the next build of this server only, so servers of one process never see each other's faults.
+/// Nothing arms them in a product build.
+#[derive(Debug, Default)]
+pub struct Hooks {
+    panic_job: AtomicBool,
+    panic_build: AtomicBool,
+}
+
+#[cfg(feature = "testing")]
+impl Hooks {
+    /// Makes the next job of the session thread panic.
+    pub fn panic_next_job(&self) {
+        self.panic_job.store(true, Ordering::SeqCst);
+    }
+
+    /// Makes the next build of a pyramid panic.
+    pub fn panic_next_build(&self) {
+        self.panic_build.store(true, Ordering::SeqCst);
+    }
 }
 
 /// The state a command or an action is issued against, as clients send it.
@@ -304,14 +328,8 @@ struct BuildCtx {
     error: Mutex<Option<Value>>,
     /// The files of the live views by path, so views of one content id share one file.
     files: Mutex<HashMap<PathBuf, Weak<OwnedFile>>>,
+    hooks: Arc<Hooks>,
 }
-
-/// Make the next job, or the next build, of this process panic (tests of the guards).
-#[cfg(feature = "testing")]
-pub static PANIC_JOB: AtomicBool = AtomicBool::new(false);
-/// See [`PANIC_JOB`].
-#[cfg(feature = "testing")]
-pub static PANIC_BUILD: AtomicBool = AtomicBool::new(false);
 
 fn panic_text(e: &(dyn std::any::Any + Send)) -> String {
     e.downcast_ref::<&str>()
@@ -345,9 +363,8 @@ impl BuildCtx {
     }
 
     fn build_one(&self, snapshot: Arc<Snapshot>) {
-        #[cfg(feature = "testing")]
         assert!(
-            !PANIC_BUILD.swap(false, Ordering::SeqCst),
+            !self.hooks.panic_build.swap(false, Ordering::SeqCst),
             "injected builder panic"
         );
         match crate::pyramid::build_by_content(&self.folder, &snapshot.design, self.threads) {
@@ -449,6 +466,7 @@ struct Worker {
     busy: Arc<AtomicBool>,
     counter: u64,
     instance: String,
+    hooks: Arc<Hooks>,
 }
 
 fn rejected(status: StatusCode, code: &'static str, message: &str) -> ApiError {
@@ -530,9 +548,8 @@ impl Worker {
                 ))
             } else {
                 let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    #[cfg(feature = "testing")]
                     assert!(
-                        !PANIC_JOB.swap(false, Ordering::SeqCst),
+                        !self.hooks.panic_job.swap(false, Ordering::SeqCst),
                         "injected session panic"
                     );
                     match kind {
@@ -679,6 +696,7 @@ impl Live {
             note: Mutex::new(None),
             error: Mutex::new(None),
             files: Mutex::new(HashMap::new()),
+            hooks: Arc::clone(&opts.hooks),
         });
         let busy = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel::<Job>();
@@ -702,6 +720,7 @@ impl Live {
             busy: Arc::clone(&busy),
             counter: 0,
             instance: instance.clone(),
+            hooks: Arc::clone(&opts.hooks),
         };
         let worker_thread = spawn("sc-serve-session", move || worker.run(&rx)).map_err(io_err)?;
         Ok(Live {

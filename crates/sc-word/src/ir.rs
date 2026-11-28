@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 use sc_core::id::DpRegionId;
+use sc_core::work::Probe;
 use sc_db::Column;
 
 use crate::bits::Bits;
@@ -90,6 +91,8 @@ pub struct WordIr {
     pub(crate) mod_ops: Arc<Vec<Arc<Vec<u32>>>>,
     /// The `inout` ports and the attach lists, beside the graph (`attach.rs`).
     pub(crate) wires: crate::attach::Wires,
+    /// The work counters of the cost tests; off by default.
+    pub(crate) probes: Probes,
 }
 
 impl Default for WordIr {
@@ -127,32 +130,63 @@ impl Shape<'_> {
     }
 }
 
-thread_local! {
-    /// The op rows that the edits and queries of one module visited, for the tests that bound
-    /// the cost of a pass by the size of its module.
-    #[cfg(any(test, feature = "testing"))]
-    static SCANNED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+/// The counters that the cost tests of the passes read: the work of a pass in op rows read and in
+/// lookups that a table did not answer, which does not depend on the load of the machine. They
+/// are off unless a test turns them on ([`WordIr::set_probes`]) and count from any thread into
+/// the same counters; clones of the IR count into them too.
+#[derive(Clone, Debug, Default)]
+pub struct Probes {
+    /// The op rows that the edits and queries of one module visited.
+    pub rows: Probe,
+    /// The lookups answered by binary search or by hashing and not by a dense table.
+    pub sparse: Probe,
+    /// The worklist pops of the fold after resolve (counted by the lowering of the frontend).
+    pub fold_pops: Probe,
+    /// The steps of the signal walk of the bit split (counted by the lowering of the frontend).
+    pub root_steps: Probe,
 }
 
-/// A column whose `get` reads are counted in a test build, so a loop over the rows of the
-/// whole design through `get` shows in `rows_visited`; `iter` and `chunk` are not counted.
-/// It is a plain column otherwise.
+impl Probes {
+    /// Counters that count, from zero.
+    #[must_use]
+    pub fn counting() -> Probes {
+        Probes {
+            rows: Probe::counting(),
+            sparse: Probe::counting(),
+            fold_pops: Probe::counting(),
+            root_steps: Probe::counting(),
+        }
+    }
+}
+
+/// A column whose `get` reads count into a probe, so a loop over the rows of the whole design
+/// through `get` shows in [`Probes::rows`]; `iter` and `chunk` are not counted. It is a plain
+/// column while the probe is off.
 #[derive(Clone, Debug)]
-pub(crate) struct Counted<T: Clone>(Column<T>);
+pub(crate) struct Counted<T: Clone> {
+    col: Column<T>,
+    probe: Probe,
+}
 
 impl<T: Clone> Counted<T> {
     pub(crate) fn new() -> Self {
-        Counted(Column::new())
+        Counted {
+            col: Column::new(),
+            probe: Probe::off(),
+        }
     }
 
     pub(crate) fn from_column(c: Column<T>) -> Self {
-        Counted(c)
+        Counted {
+            col: c,
+            probe: Probe::off(),
+        }
     }
 
-    /// The row `row`; a read counts as one visited row in a test build.
+    /// The row `row`; a read counts as one visited row.
     pub(crate) fn get(&self, row: u32) -> &T {
-        count_scan();
-        self.0.get(row)
+        self.probe.add(1);
+        self.col.get(row)
     }
 }
 
@@ -160,28 +194,14 @@ impl<T: Clone> std::ops::Deref for Counted<T> {
     type Target = Column<T>;
 
     fn deref(&self) -> &Column<T> {
-        &self.0
+        &self.col
     }
 }
 
 impl<T: Clone> std::ops::DerefMut for Counted<T> {
     fn deref_mut(&mut self) -> &mut Column<T> {
-        &mut self.0
+        &mut self.col
     }
-}
-
-/// Counts one visited op row in a test build.
-#[inline]
-fn count_scan() {
-    #[cfg(any(test, feature = "testing"))]
-    SCANNED.with(|c| c.set(c.get() + 1));
-}
-
-/// The op rows visited so far by the edits and queries of one module, on this thread.
-#[cfg(any(test, feature = "testing"))]
-#[must_use]
-pub fn rows_visited() -> u64 {
-    SCANNED.with(std::cell::Cell::get)
 }
 
 fn err(code: sc_api::diag::Code, msg: impl Into<String>) -> Diagnostic {
@@ -257,7 +277,22 @@ impl WordIr {
             ports: Arc::new(Vec::new()),
             mod_ops: Arc::new(Vec::new()),
             wires: crate::attach::Wires::new(),
+            probes: Probes::default(),
         }
+    }
+
+    /// Turns the work counters on (or off, with `Probes::default()`): a test reads them after a
+    /// pass, which may run on other threads. Clones of this value count into the same counters.
+    pub fn set_probes(&mut self, probes: Probes) {
+        self.ops_alive.probe = probes.rows.clone();
+        self.ops_module.probe = probes.rows.clone();
+        self.probes = probes;
+    }
+
+    /// The work counters of this value.
+    #[must_use]
+    pub fn probes(&self) -> &Probes {
+        &self.probes
     }
 
     /// A copy with the role `Golden`.
@@ -1399,8 +1434,8 @@ impl WordIr {
             owners.insert(self.op_module(*op).raw());
             dead_ids.extend(self.op_results(*op));
         }
-        let dying = IdSet::new(&dying_ids);
-        let dead_value = IdSet::new(&dead_ids);
+        let dying = IdSet::new(&dying_ids, &self.probes.sparse);
+        let dead_value = IdSet::new(&dead_ids, &self.probes.sparse);
         for o in owners
             .iter()
             .flat_map(|m| self.mod_ops[*m as usize].iter().copied())
