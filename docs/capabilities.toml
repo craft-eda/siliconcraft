@@ -4008,9 +4008,9 @@ guide = "routing/global-routing#capacity-and-detailed-routability"
 name = "Detailed-routability-aware routing capacity"
 need = "Count routing capacity from free tracks and deduct pin-access needs."
 reference = "grt (simpler: percent adjustments per layer or region)"
-status = "planned"
+status = "in-progress"
 issues = [438]
-note = "Expected impact: high. Published source: CUGR DAC 2020 (variant of)."
+note = "The usable capacity takes special via pads out of the tracks whole and charges each pin access as static demand of half a track on the layer above the pin layer; the other layers keep the uniform reserve. No access-point analysis in global routing."
 
 [[capability]]
 guide = "routing/global-routing#tree-topology"

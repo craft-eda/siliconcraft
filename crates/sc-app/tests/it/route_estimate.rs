@@ -255,12 +255,14 @@ fn the_weight_of_a_layer_moves_wire_up_and_a_dear_via_keeps_it_low() {
     let upper = |v: &[f64]| v[2..].iter().sum::<f64>();
     let flat = layer_wire(0.0, 0.1);
     let weighted = layer_wire(50.0, 0.1);
-    assert_eq!(upper(&flat), 0.0, "{flat:?}");
+    // `met1` carries the static demand of the pins, so the flat wire may use `met3` too, never
+    // the two layers above it.
+    assert_eq!(flat[3..].iter().sum::<f64>(), 0.0, "{flat:?}");
     assert!(upper(&weighted) > 100.0, "{weighted:?}");
     assert!(weighted[0] < flat[0], "{weighted:?} {flat:?}");
     // A via that costs more than the wire saves keeps the same wire low.
     let dear = layer_wire(50.0, 100.0);
-    assert_eq!(upper(&dear), 0.0, "{dear:?}");
+    assert_eq!(dear[3..].iter().sum::<f64>(), 0.0, "{dear:?}");
 }
 
 #[test]
@@ -294,10 +296,12 @@ fn the_reserve_takes_free_tracks_from_the_chosen_layers_and_notes_it() {
     let (all, codes) = run_with(0.9, &[]);
     let all = all.unwrap();
     assert!(codes.iter().any(|c| c == "RTE0034"), "{codes:?}");
-    for l in 0..5 {
+    for l in 1..5 {
         assert!(cap(&all, l) < cap(&off, l), "layer {l}");
         assert!(cap(&all, l) >= 0.5 * cap(&off, l), "layer {l}");
     }
+    // The layer pins land on takes static demand instead of the reserve.
+    assert_eq!(cap(&all, 0), cap(&off, 0));
     // Only met2 and met3: the others keep every free track.
     let (some, _) = run_with(0.9, &["met2", "met3"]);
     let some = some.unwrap();
@@ -334,10 +338,15 @@ fn the_reserve_derates_the_gcells_once_and_the_edges_come_after() {
     let cap = |v: &Value, l: usize| v["layers"][l]["capacity_um"].as_f64().unwrap();
     let (off, off_map) = run_with(1.0);
     let (half, half_map) = run_with(0.5);
-    for l in 0..5 {
+    for l in 1..5 {
         let ratio = cap(&half, l) / cap(&off, l);
         assert!((ratio - 0.5).abs() < 0.01, "layer {l}: {ratio}");
     }
+    assert_eq!(
+        cap(&half, 0),
+        cap(&off, 0),
+        "met1 takes static demand, no reserve"
+    );
     // The map holds the edge view: the free tracks of every edge, 0 in the first column of a
     // horizontal layer; each edge of the derated map is a half of the edge without reserve, to
     // a rounding step.
@@ -358,7 +367,8 @@ fn the_reserve_derates_the_gcells_once_and_the_edges_come_after() {
             assert_eq!(x[6], 0.0);
             assert_eq!(y[6], 0.0);
         }
-        for l in 6..11 {
+        assert_eq!(y[6], x[6], "met1 has no reserve");
+        for l in 7..11 {
             assert!(y[l] <= x[l] / 2.0 + 1.0, "{} {}", y[l], x[l]);
             assert!(y[l] >= x[l] / 2.0 - 2.0, "{} {}", y[l], x[l]);
         }

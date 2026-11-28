@@ -1,6 +1,9 @@
 //! The usable capacity of a routing step: the routing layers from a lowest to a highest one, the
 //! free tracks of a grid of square tiles over the die without the blockers, merged by a factor
-//! and with the share that pins and local wiring will use (the reserve) taken out.
+//! and with the share that pins and local wiring will use (the reserve) taken out. On the layer
+//! a pin access lands on (the routing layer above the pin layer) the pins are static demand
+//! instead: half a track each in the tile that holds the pin (see [`crate::reserve`]), and that
+//! layer takes no reserve.
 //!
 //! The builder reads the design of a snapshot, the placement through a [`PlacedView`] (only the
 //! reserve with a shaped ratio does) and plain parameters; it holds no knob and raises no code
@@ -9,8 +12,9 @@
 //! reserve are [`UsableError`] variants a routing crate gives its own codes.
 //!
 //! Work: the capacity map is built per layer and tile in parallel (`CapacityMap::build`), the
-//! reserve is one parallel pass over the nets (see [`crate::reserve`]). Memory: the map, and the
-//! reserve's arrays (about 32 bytes per tile on the shaped path).
+//! reserve and the pin count are one parallel pass over the nets each (see [`crate::reserve`]).
+//! Memory: the map, the pin count (4 bytes per tile) and the reserve's arrays (about 32 bytes
+//! per tile on the shaped path).
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Rect;
@@ -23,7 +27,10 @@ use crate::capacity::{CapacityMap, LayerInput};
 use crate::codes::NO_TILE_AREA;
 use crate::congestion::PlacedView;
 use crate::layers::{Blockers, RoutingLayer, blockers, routing_layers};
-use crate::reserve::{Reserve, WIRE_FRAC_BITS, local_use, reserve_capacity, reserve_uniform};
+use crate::reserve::{
+    PIN_ACCESS_UNIT, Reserve, WIRE_FRAC_BITS, local_use, pin_counts, reserve_capacity,
+    reserve_uniform,
+};
 
 /// The die of `d`.
 ///
@@ -199,14 +206,33 @@ pub fn usable_capacity(
     if factor > 1 {
         cap = cap.coarsen(factor, factor);
     }
-    apply_reserve(p.reserve, &layers, view, &mut cap, emit)?;
+    let access = access_layer(&libs, &layers);
+    apply_reserve(p.reserve, &layers, access, view, &mut cap, emit)?;
+    if let Some(a) = access {
+        let pins = pin_counts(cap.grid(), view)?;
+        cap.charge(a, &pins, PIN_ACCESS_UNIT);
+    }
     Ok(Capacity { layers, cap })
+}
+
+/// The layer a pin access lands on: the routing layer above the pin layer (the lowest routing
+/// layer of the library), when it is a layer of the step.
+fn access_layer(libs: &sc_db::LibSet, layers: &[RoutingLayer]) -> Option<usize> {
+    let upper = libs
+        .layers()
+        .iter()
+        .filter(|l| l.kind == LayerKind::Routing)
+        .nth(1)?;
+    layers
+        .iter()
+        .position(|l| libs.layers()[l.id.index()].name == upper.name)
 }
 
 /// Takes the capacity pins and local wiring will use out of `cap`, on the grid of `cap`.
 fn apply_reserve(
     params: &ReserveParams,
     layers: &[RoutingLayer],
+    access: Option<usize>,
     view: &dyn PlacedView,
     cap: &mut CapacityMap,
     emit: &mut dyn FnMut(Item),
@@ -221,6 +247,11 @@ fn apply_reserve(
             });
         };
         on[i] = true;
+    }
+    // The pins of the access layer are static demand (`PIN_ACCESS_UNIT` each), so the share
+    // for pins and local wiring is not taken from that layer a second time.
+    if let Some(a) = access {
+        on[a] = false;
     }
     if params.max >= 1.0 && params.min >= 1.0 {
         return Ok(());

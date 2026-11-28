@@ -33,6 +33,7 @@ sc_api::knobs! {
         /// local wiring use nothing (the soft capacity of SPRoute 2.0: about 90 % of the hard
         /// capacity at low congestion). The rest is left for pin access and local wires, and
         /// the overflow is counted against what is planned with. 1 with `reserve_min` 1 turns the reserve off.
+        /// The layer the pin accesses land on takes no reserve: its pins are static demand.
         reserve_max: f64 = 0.9, range(0.0, 1.0), literature("sproute2-22"), experimental, semantic;
         /// The share left under the heaviest local use (the bottom line of the logistic ratio
         /// of the soft capacity). The default equals `reserve_max`, so every GCell keeps the same
@@ -50,7 +51,7 @@ sc_api::knobs! {
         /// Proposed: our own value, see the global routing page.
         reserve_rudy_weight: f64 = 1.0, range(0.0, 1000.0), proposed, experimental, semantic;
         /// The routing layers the reserve applies to, by name. Empty: all layers of the
-        /// estimate. A name that is not one of them is `RTE0035`. Proposed: a kit chooses
+        /// estimate except the one the pin accesses land on (static demand instead). A name that is not one of them is `RTE0035`. Proposed: a kit chooses
         /// its hot layers from its own measurement.
         reserve_layers: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
     }

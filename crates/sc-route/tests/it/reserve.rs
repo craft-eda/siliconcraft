@@ -4,7 +4,9 @@
 use sc_core::geom::Point;
 use sc_grid::capacity::{RATIO_ONE, TRACK_FRAC_BITS};
 use sc_grid::congestion::PlacedView;
-use sc_grid::reserve::{Reserve, congestion, local_use, reserve_capacity, reserve_uniform};
+use sc_grid::reserve::{
+    PIN_ACCESS_UNIT, Reserve, congestion, local_use, pin_counts, reserve_capacity, reserve_uniform,
+};
 use sc_kernel::run_at;
 
 /// The nets per task of the pass over the nets (a private constant of the module).
@@ -166,4 +168,55 @@ fn a_ratio_of_one_changes_nothing_and_only_the_chosen_layers_are_derated() {
     let share = |t: usize| f64::from(c.layers()[1].tracks[t]) / f64::from(tc.layers()[1].tracks[t]);
     assert!(share(0) < share(2));
     assert_eq!(tc.layers()[1].tracks[0], 10 << TRACK_FRAC_BITS);
+}
+
+#[test]
+fn a_pin_access_is_half_a_track_of_static_demand_in_its_tile() {
+    // The unit of the unified resource model: half a track per pin access.
+    assert_eq!(PIN_ACCESS_UNIT, 1 << (TRACK_FRAC_BITS - 1));
+    let g = grid(3, 1, 2, &[]);
+    let tc = tile_cap(3, 1, 2, &[]);
+    let pins = pin_counts(g.tiles(), &nets()).unwrap();
+    assert_eq!(pins, [4, 1, 2]);
+    let mut c = tc.clone();
+    c.charge(0, &pins, PIN_ACCESS_UNIT);
+    // 10 tracks a tile: 4 pins take 2, 1 pin takes half a track, 2 pins take 1.
+    let one = 1_u32 << TRACK_FRAC_BITS;
+    assert_eq!(c.layers()[0].tracks, [8 * one, 19 * one / 2, 9 * one]);
+    // The other layer and the counts of the hard capacity stay as they are.
+    assert_eq!(c.layers()[1], tc.layers()[1]);
+    assert_eq!(c.layers()[0].track_count, tc.layers()[0].track_count);
+    assert_eq!(c.layers()[0].blocked_dbu, tc.layers()[0].blocked_dbu);
+}
+
+#[test]
+fn static_demand_beyond_the_free_tracks_leaves_none_and_never_wraps() {
+    let g = grid(3, 1, 2, &[]);
+    let mut c = tile_cap(3, 1, 2, &[]);
+    c.charge(1, &[100, 21, 20], PIN_ACCESS_UNIT);
+    // Tile 0: 50 tracks asked of 10; tile 1: 10.5 of 10; tile 2: exactly the 10.
+    assert_eq!(c.layers()[1].tracks, [0, 0, 0]);
+    // A tile that the pins do not reach is not charged.
+    let mut d = tile_cap(3, 1, 2, &[]);
+    d.charge(0, &[0, 1, 0], PIN_ACCESS_UNIT);
+    assert_eq!(d.layers()[0].tracks[0], 10 << TRACK_FRAC_BITS);
+    assert_eq!(d.layers()[0].tracks[2], 10 << TRACK_FRAC_BITS);
+    assert_eq!(g.tiles().len(), 3);
+}
+
+#[test]
+fn pin_counts_are_the_same_at_any_thread_count_and_agree_with_the_local_use() {
+    let g = grid(3, 1, 2, &[]);
+    let n = Nets(
+        (0..2 * NET_GRAIN + 300)
+            .map(|k| {
+                let k = i32::try_from(k).unwrap();
+                vec![pt(1 + k % 97, 1 + k % 89), pt(120 + k % 171, 5 + k % 61)]
+            })
+            .collect(),
+    );
+    let one = run_at(1, || pin_counts(g.tiles(), &n).unwrap()).unwrap();
+    let many = run_at(8, || pin_counts(g.tiles(), &n).unwrap()).unwrap();
+    assert_eq!(one, many);
+    assert_eq!(one, local_use(g.tiles(), &n).unwrap().pins);
 }

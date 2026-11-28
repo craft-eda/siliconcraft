@@ -623,6 +623,28 @@ impl CapacityMap {
         );
     }
 
+    /// Takes static demand out of layer `layer`: `count[t] * unit` free tracks (with
+    /// [`TRACK_FRAC_BITS`] fractional bits) of every tile `t`, down to none; the capacity never
+    /// wraps. This is the static demand of the unified resource model of TritonRoute-WXL: the
+    /// demand of fixed objects and pin accesses sits in the tile and counts against its
+    /// supply. The track count and the blocked length of the hard capacity stay as they are.
+    ///
+    /// # Panics
+    /// Panics when `count` has another length than the grid or `layer` is not a layer.
+    pub fn charge(&mut self, layer: usize, count: &[u32], unit: u32) {
+        assert_eq!(count.len(), self.grid.len(), "one count per tile");
+        for_chunks_mut(
+            &mut self.layers[layer].tracks,
+            TILE_GRAIN,
+            |start, chunk| {
+                for (k, v) in chunk.iter_mut().enumerate() {
+                    let d = u64::from(count[start + k]) * u64::from(unit);
+                    *v = u32::try_from(u64::from(*v).saturating_sub(d)).unwrap_or(u32::MAX);
+                }
+            },
+        );
+    }
+
     /// [`derate`](Self::derate) with the same `ratio` in every tile, without a ratio array.
     ///
     /// # Panics

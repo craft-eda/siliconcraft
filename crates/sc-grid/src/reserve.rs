@@ -33,6 +33,11 @@ const NET_GRAIN: usize = 1024;
 /// Fractional bits of [`LocalUse::wire`].
 pub const WIRE_FRAC_BITS: u32 = 8;
 
+/// The static demand of one pin access, in tracks with [`TRACK_FRAC_BITS`] fractional bits: half
+/// a track. A pin connected inside its tile and its partner share one track; a pin connected
+/// outside takes half with its virtual boundary pin (TritonRoute-WXL, Sec. IV-A2).
+pub const PIN_ACCESS_UNIT: u32 = 1 << (TRACK_FRAC_BITS - 1);
+
 /// Pins and wire per tile, in tile order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalUse {
@@ -139,6 +144,31 @@ pub fn local_use(grid: &TileGrid, view: &dyn PlacedView) -> Result<LocalUse, Dia
         pins: pins.into_iter().map(AtomicU32::into_inner).collect(),
         wire: wire.into_iter().map(AtomicU64::into_inner).collect(),
     })
+}
+
+/// The pins of `view` per tile of `grid` (a pin on a tile edge belongs to the upper tile): the
+/// pins of [`local_use`] without the wire. One parallel pass over chunks of nets, integer adds,
+/// so the counts do not depend on the thread count; memory 4 bytes per tile.
+///
+/// # Errors
+/// None today; the signature leaves room for a spent budget.
+pub fn pin_counts(grid: &TileGrid, view: &dyn PlacedView) -> Result<Vec<u32>, Diagnostic> {
+    let pins: Vec<AtomicU32> = (0..grid.len()).map(|_| AtomicU32::new(0)).collect();
+    let [ax, ay] = grid.axis();
+    let nets = view.net_count();
+    let ids: Vec<usize> = (0..nets.div_ceil(NET_GRAIN)).collect();
+    try_map(&ids, |_, &c| {
+        let mut p = Vec::new();
+        for net in c * NET_GRAIN..((c + 1) * NET_GRAIN).min(nets) {
+            view.pins(net, &mut p);
+            for q in &p {
+                let t = grid.index(ax.at(i64::from(q.x)), ay.at(i64::from(q.y)));
+                pins[t].fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        Ok(())
+    })?;
+    Ok(pins.into_iter().map(AtomicU32::into_inner).collect())
 }
 
 /// The length of `[a, b]` inside `[lo, hi]`.

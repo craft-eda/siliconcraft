@@ -65,7 +65,9 @@ fn the_wire_ratio_divides_the_hpwl_by_the_usable_capacity_of_route_estimate() {
     .unwrap();
     let w = &out["wire"];
     let usable = w["usable_um"].as_f64().unwrap();
-    assert_eq!(usable, est["capacity_um"].as_f64().unwrap());
+    // The two sum the layers in another order; the pin demand puts half tracks in the sum.
+    let cap = est["capacity_um"].as_f64().unwrap();
+    assert!((usable - cap).abs() < 1e-9 * cap, "{usable} {cap}");
     let hp = out["hpwl_um"].as_f64().unwrap();
     assert_eq!(w["wire_ratio"].as_f64().unwrap(), hp / usable);
     // met1 is horizontal and met2 vertical: the split capacities are the layers'.
