@@ -299,11 +299,17 @@ impl<H: Host> Rollback for CongestionAnalysis<H> {}
 
 impl<H: Host> Analysis for CongestionAnalysis<H> {
     const NAME: &'static str = H::NAME;
+    const CROSSES_STEPS: bool = false;
     type Scope = H::Scope;
     type Knobs = KnobValues;
 
     fn inputs(scope: &H::Scope, knobs: &KnobValues) -> Vec<PathBuf> {
         H::inputs(scope, knobs)
+    }
+
+    /// Not counted: a value of this type never crosses a step, so no figure is reported.
+    fn bytes(&self) -> u64 {
+        0
     }
 
     fn build(

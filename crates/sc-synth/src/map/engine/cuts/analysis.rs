@@ -58,6 +58,7 @@ impl Rollback for CutStore {}
 
 impl Analysis for CutStore {
     const NAME: &'static str = "cuts";
+    const CROSSES_STEPS: bool = false;
     /// The whole Bit IR.
     type Scope = ();
     type Knobs = CutKnobs;
@@ -83,6 +84,11 @@ impl Analysis for CutStore {
 
     fn epoch(&self) -> Epoch {
         self.epoch
+    }
+
+    /// Not counted: a value of this type never crosses a step, so no figure is reported.
+    fn bytes(&self) -> u64 {
+        0
     }
 
     fn current(&self, snap: &Snapshot) -> bool {

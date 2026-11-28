@@ -58,6 +58,8 @@ pub(crate) struct Fold {
     peaks: Peaks,
     /// The ops built as their value instead of an op (`expr::fold_op`).
     folded: u64,
+    /// The work counters that the Word IR of the run counts into.
+    probes: sc_word::Probes,
 }
 
 /// The largest sizes that a lowering met, for measuring the limits of the frontend.
@@ -88,6 +90,19 @@ fn unknown_message(count: u64) -> String {
 }
 
 impl Fold {
+    /// A run whose Word IR counts its work into `probes`.
+    pub(crate) fn with_probes(probes: sc_word::Probes) -> Self {
+        Self {
+            probes,
+            ..Self::default()
+        }
+    }
+
+    /// The counters of the run.
+    pub(crate) fn probes(&self) -> sc_word::Probes {
+        self.probes.clone()
+    }
+
     /// Records an op that was built as its value.
     pub(crate) fn note_folded(&mut self) {
         self.folded += 1;

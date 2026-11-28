@@ -396,7 +396,7 @@ pub fn lower_counted(
     if diags.iter().any(|d| d.severity() == Severity::Error) {
         return Err(diags);
     }
-    let mut fold = Fold::default();
+    let mut fold = Fold::with_probes(probes);
     let stopped = std::cell::RefCell::new(None);
     let module_check = || {
         // After a failed check the run only unwinds: the check is not asked again.
@@ -415,7 +415,6 @@ pub fn lower_counted(
         &mut fold,
         &mut diags,
         &module_check,
-        probes,
     );
     if let Some(d) = stopped.take() {
         return Err(vec![d]);
