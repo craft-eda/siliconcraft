@@ -133,55 +133,50 @@ impl Lowerer<'_> {
         let m = md.b;
         let open = self.open_arith(ArithKind::Add, m, w, dp);
         let tag = open.map_or(dp, |(id, _)| Some(id));
-        // The carry into bit i reads the bits below it only: w - 1 leaves, and for the AND scans
-        // the carry-in of 1 below them.
+        // One leaf for every bit, the graph the adder form takes. The AND scan of an increment
+        // has `g_0 = x_0` and `p_j = x_j` (the carry into bit 0 is 1); the OR scan of a negation
+        // and of a decrement has `g_j = x_j` and `p_j = 1`, and the decrement is the complement
+        // of the xor, `x - 1 = !(x ^ OR_{j<i} x_j)` per bit.
         let fault = self.scan_fault;
-        let (leaves, off): (Vec<Leaf>, usize) =
-            match form {
-                Form::Inc | Form::Dec if fault == ScanFault::WrongOperator => (
-                    xs.iter()
-                        .take(w - 1)
-                        .map(|b| Leaf::Gp(*b, Lit::TRUE))
-                        .collect(),
-                    0,
-                ),
-                Form::Inc | Form::Dec => {
-                    let mut v = vec![Leaf::Cin(Lit::TRUE)];
-                    v.extend(xs.iter().take(w - 1).map(|b| {
-                        Leaf::Gp(Lit::FALSE, if form == Form::Inc { *b } else { b.not() })
-                    }));
-                    (v, 1)
+        let and_scan = form == Form::Inc && fault != ScanFault::WrongOperator;
+        let leaves: Vec<Leaf> = xs
+            .iter()
+            .enumerate()
+            .map(|(j, b)| {
+                if and_scan {
+                    if j == 0 {
+                        Leaf::Gp(*b, Lit::FALSE)
+                    } else {
+                        Leaf::Gp(Lit::FALSE, *b)
+                    }
+                } else {
+                    Leaf::Gp(*b, Lit::TRUE)
                 }
-                Form::Neg => (
-                    xs.iter()
-                        .take(w - 1)
-                        .map(|b| Leaf::Gp(*b, Lit::TRUE))
-                        .collect(),
-                    0,
-                ),
-            };
-        let carries = if leaves.is_empty() {
-            vec![Lit::FALSE; w]
-        } else {
-            let graph = PrefixGraph::brent_kung(leaves.len());
-            let mut pre = Prefix::new(leaves, graph);
-            pre.scan_into(
-                &mut Site {
-                    lw: self,
-                    m,
-                    dp: tag,
-                },
-                w,
-                off,
-            )?
-        };
+            })
+            .collect();
+        let graph = PrefixGraph::brent_kung(leaves.len());
+        let mut pre = Prefix::new(leaves, graph);
+        let mut carries = pre.scan_into(
+            &mut Site {
+                lw: self,
+                m,
+                dp: tag,
+            },
+            w,
+            0,
+        )?;
+        if form == Form::Inc {
+            // The carry into bit 0 of `x + 1` is 1.
+            carries[0] = Lit::TRUE;
+        }
         let mut sum = Vec::with_capacity(w);
         for (b, c) in xs.iter().zip(&carries) {
-            sum.push(if fault == ScanFault::WrongXor {
+            let s = if fault == ScanFault::WrongXor {
                 self.or(m, *b, *c, tag)?
             } else {
                 self.xor(m, *b, *c, tag)?
-            });
+            };
+            sum.push(if form == Form::Dec { s.not() } else { s });
         }
         if open.is_some() {
             let (a, bb, cin): (Vec<Lit>, Vec<Lit>, Lit) = match form {

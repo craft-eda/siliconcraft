@@ -231,13 +231,57 @@ fn the_arithmetic_mark_is_kept() {
         );
     }
     // Every scan is one Add region of its width. The scan form shares the gates of equal
-    // results (`x + 1` and `x - -1`), so it opens one region for each distinct result: inc, dec
-    // and neg.
+    // results (`x + 1` and `x - -1`), so it opens one region for each distinct result: the
+    // increment, and the negation with the decrement, which is its complement.
     assert!(regions[0].len() >= 3);
-    assert_eq!(regions[1].len(), 3, "{:?}", regions[1]);
+    assert_eq!(regions[1].len(), 2, "{:?}", regions[1]);
     assert!(
         regions[1]
             .iter()
             .all(|(_, k, w)| *k == sc_db::ArithKind::Add && *w == 8)
     );
+}
+
+/// The module of one op of the family on `x` of `width` bits.
+fn single(width: u32, form: &str) -> WordIr {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let op = ir
+        .add_op(m, OpSpec::Input { name: "x", width }, None, None)
+        .unwrap();
+    let x = value(&ir, op);
+    let one = konst(&mut ir, m, width, 1);
+    let y = match form {
+        "inc" => nary(&mut ir, m, OpKind::Add, &[x, one]),
+        "dec" => nary(&mut ir, m, OpKind::Sub, &[x, one]),
+        _ => nary(&mut ir, m, OpKind::Neg, &[x]),
+    };
+    ir.add_op(
+        m,
+        OpSpec::Output {
+            name: "y",
+            value: y,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    ir
+}
+
+#[test]
+fn the_scan_form_never_makes_more_gates_than_the_adder_form() {
+    for width in [8u32, 16, 32] {
+        let count = |form: &str, scans: bool| {
+            let l = lowered(&single(width, form), &opts(scans, ScanFault::None));
+            l.bit.node_count()
+        };
+        // Never more gates than the adder form: the engine folds the constants of the adder
+        // form to the same AND scan for an increment, and the OR scan of a decrement and a
+        // negation has no propagate terms.
+        for form in ["inc", "dec", "neg"] {
+            assert!(count(form, true) <= count(form, false), "{form} at {width}");
+        }
+        assert!(count("neg", true) < count("neg", false), "neg at {width}");
+    }
 }
