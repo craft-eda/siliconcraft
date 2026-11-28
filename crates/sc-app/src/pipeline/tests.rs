@@ -161,13 +161,13 @@ fn a_pass_before_the_pass_it_consumes_is_app0119() {
         code("synth.remove_unread", "bit(remove_unread, hold_constants)"),
         "APP0119"
     );
-    let m = message("synth.elaborate", "word(share_comparators, narrow)");
+    let m = message("synth.elaborate", "word(value_numbering, narrow)");
     assert!(
-        m.contains("runs pass `share_comparators` before `narrow`"),
+        m.contains("runs pass `value_numbering` before `narrow`"),
         "{m}"
     );
     // A pass may leave out the one it consumes.
-    let ok = step_text("synth.elaborate", "word(share_comparators)");
+    let ok = step_text("synth.elaborate", "word(value_numbering)");
     assert!(Flow::parse(&ok, "f.toml", &reg()).is_ok());
 }
 
@@ -299,7 +299,7 @@ fn the_default_text_names_every_pass_in_order() {
     assert_eq!(
         default_text("synth.elaborate").as_deref(),
         Some(
-            "word(take_controls,narrow,share_comparators,value_numbering,canonicalise,share_exclusive)"
+            "word(take_controls,narrow,value_numbering,canonicalise,share_exclusive)"
         )
     );
     assert_eq!(
@@ -476,7 +476,7 @@ fn the_facts_of_a_step_are_the_walk_over_the_passes_it_names() {
     // The prologue of `synth.elaborate` provides `word` before its passes, so `word(...)` of
     // passes that need `word` is satisfied by the step alone.
     let flow = Flow::parse(
-        &step_text("synth.elaborate", "word(share_comparators)"),
+        &step_text("synth.elaborate", "word(value_numbering)"),
         "f.toml",
         &reg,
     )

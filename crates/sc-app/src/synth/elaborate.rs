@@ -14,7 +14,7 @@ use sc_frontend::slang;
 use sc_kernel::Ctx;
 use sc_pass::run_pass;
 use sc_synth::{
-    Canonicalise, Narrow, ShareComparators, ShareExclusive, TakeControls, ValueNumbering,
+    Canonicalise, Narrow, ShareExclusive, TakeControls, ValueNumbering,
     WordPassKnobs, WordRefinement, WordSubject,
 };
 use sc_word::{VerifyOptions, WordKnobs, verify};
@@ -244,11 +244,7 @@ fn finish(
     // The passes run in the order of the step's pipeline, or of the default one.
     // A pass with a switch (`synth.word.*`) is in the default list only while its knob is on.
     let switches = WordPassKnobs::from_values(&ctx.env.knobs)?;
-    let mut default = vec![
-        TakeControls::META.name,
-        Narrow::META.name,
-        ShareComparators::META.name,
-    ];
+    let mut default = vec![TakeControls::META.name, Narrow::META.name];
     if switches.value_numbering {
         default.push(ValueNumbering::META.name);
     }
@@ -326,27 +322,6 @@ fn finish(
                     );
                 }
             }
-            n if n == ShareComparators::META.name => {
-                // The arms of a select that its condition specialises, and the compares that they and the
-                // module repeat, are made once, checked by the runner like the passes before.
-                let mut share = ShareComparators::default();
-                if let Err(e) = run_pass(&mut ctx.env, &mut share, &mut subject, &WordRefinement) {
-                    diags.push(e);
-                    return Err(fail(ctx, diags, "sharing the comparators"));
-                }
-                for (name, v) in [
-                    ("arms", share.counts.arms),
-                    ("folds", share.counts.folds),
-                    ("over_budget", share.counts.over_budget),
-                    ("removed", share.counts.removed),
-                ] {
-                    ctx.env.events.metric(
-                        None,
-                        &format!("synth.elaborate.share_compare.{name}"),
-                        f64::from(v),
-                    );
-                }
-            }
             n if n == ValueNumbering::META.name => {
                 // Equal values of a module become one value, checked by the runner like the passes before.
                 let mut numbering = ValueNumbering::default();
@@ -372,13 +347,23 @@ fn finish(
             n if n == Canonicalise::META.name => {
                 // Constants fold and every op takes its canonical form, checked by the runner like the
                 // passes before.
-                let mut canon = Canonicalise::default();
+                let mut canon = Canonicalise::with(sc_word::FoldOpts {
+                    arms: switches.arm_specialise,
+                    decoders: switches.compare_rules,
+                    min_max: switches.compare_rules,
+                    sub_compare: switches.compare_rules,
+                    add_eq: switches.compare_rules,
+                    add_eq_shared: switches.add_eq_shared,
+                    add_ult: switches.compare_rules,
+                    mutation: None,
+                });
                 if let Err(e) = run_pass(&mut ctx.env, &mut canon, &mut subject, &WordRefinement) {
                     diags.push(e);
                     return Err(fail(ctx, diags, "canonicalising the ops"));
                 }
                 let c = &canon.counts;
                 for (name, v) in [
+                    ("arm_over_budget", c.stats.arm_over_budget),
                     ("visited", c.stats.visited),
                     ("cyclic", c.stats.cyclic),
                     ("added", c.added),
@@ -439,6 +424,24 @@ fn finish(
     }
     let ir = subject.ir;
     let modules = ir.modules();
+    {
+        // The decoders that the lowering builds through shared predecoders: groups of `eq` of
+        // one value with two or more constants, where the gate count of a split wins.
+        let (mut groups, mut shared) = (0u32, 0u32);
+        for m in modules.iter().filter(|m| !ir.is_library(**m)) {
+            for g in sc_word::decoder_groups(&ir, &ir.ops_of(*m)) {
+                groups += 1;
+                shared += u32::from(g.shared());
+            }
+        }
+        for (name, v) in [("decoder_candidates", groups), ("decoder_groups", shared)] {
+            ctx.env.events.metric(
+                None,
+                &format!("synth.elaborate.value_numbering.{name}"),
+                f64::from(v),
+            );
+        }
+    }
     let op_total: usize = modules.iter().map(|m| ir.ops_of(*m).len()).sum();
     let instance_total = instance_ops(&ir, &modules);
     let top_ids: Vec<u32> = lowered.tops.iter().map(|m| m.raw()).collect();

@@ -25,7 +25,7 @@
 use sc_api::diag::Diagnostic;
 use sc_kernel::{Env, try_map_costed};
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
-use sc_word::{FoldGraph, FoldPlan, FoldStats, OpKind, Pred, WModuleId, WordIr};
+use sc_word::{FoldGraph, FoldOpts, FoldPlan, FoldStats, OpKind, Pred, WModuleId, WordIr};
 
 use crate::word::WordSubject;
 
@@ -120,6 +120,17 @@ pub(crate) fn apply_plans(
 /// # Errors
 /// A diagnostic of the Word IR edits, which only a fault of a rule can cause.
 pub fn canonicalise(word: &WordIr) -> Result<(WordIr, CanonCounts), Diagnostic> {
+    canonicalise_with(word, FoldOpts::all())
+}
+
+/// [`canonicalise`] with the compare rules of `opts` (rules 6, 10, 11 and 12).
+///
+/// # Errors
+/// A diagnostic of the Word IR edits, which only a fault of a rule can cause.
+pub fn canonicalise_with(
+    word: &WordIr,
+    opts: FoldOpts,
+) -> Result<(WordIr, CanonCounts), Diagnostic> {
     let modules: Vec<WModuleId> = word
         .modules()
         .into_iter()
@@ -130,6 +141,7 @@ pub fn canonicalise(word: &WordIr) -> Result<(WordIr, CanonCounts), Diagnostic> 
         |m| word.ops_of(*m).len() as u64,
         |_, m| {
             let mut g = FoldGraph::load(word, *m);
+            g.set_opts(opts);
             g.run();
             Ok((g.plan(), g.stats().clone()))
         },
@@ -151,10 +163,29 @@ pub fn canonicalise(word: &WordIr) -> Result<(WordIr, CanonCounts), Diagnostic> 
 }
 
 /// The pass of [`canonicalise`] for the runner.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Canonicalise {
+    /// The compare rules that are on.
+    pub opts: FoldOpts,
     /// What the last run did.
     pub counts: CanonCounts,
+}
+
+impl Default for Canonicalise {
+    fn default() -> Self {
+        Canonicalise::with(FoldOpts::all())
+    }
+}
+
+impl Canonicalise {
+    /// The pass with the compare rules of `opts`.
+    #[must_use]
+    pub fn with(opts: FoldOpts) -> Canonicalise {
+        Canonicalise {
+            opts,
+            counts: CanonCounts::default(),
+        }
+    }
 }
 
 impl Canonicalise {
@@ -184,7 +215,7 @@ impl Pass<WordSubject> for Canonicalise {
     }
 
     fn run(&mut self, subject: &mut WordSubject, _env: &mut Env) -> Result<(), Diagnostic> {
-        let (ir, counts) = canonicalise(&subject.ir)?;
+        let (ir, counts) = canonicalise_with(&subject.ir, self.opts)?;
         subject.ir = ir;
         self.counts = counts;
         Ok(())

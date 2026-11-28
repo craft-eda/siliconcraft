@@ -72,6 +72,10 @@ sc_api::knobs! {
         /// boundary signals, so that logic optimisation keeps its row grouping. Off: the read is
         /// ordinary logic.
         array_marks: bool = true, any, proposed, experimental, semantic;
+        /// Whether the lowering builds the equalities of one value with two or more constants (the
+        /// outputs of a decoder) through shared predecoders, when that has fewer gates than one
+        /// AND tree for each constant. Off: one tree for each constant.
+        decoder_sharing: bool = true, any, proposed, experimental, semantic;
         /// Whether `synth.datapath` chooses the architecture of every adder region of the Bit IR
         /// from the arrival and required times of a trial map. Off: every adder stays the
         /// Brent-Kung adder of the lowering and the step changes nothing.
@@ -291,6 +295,17 @@ sc_api::knobs! {
         /// canonical compares of the Word IR. Off, the pass is not in the default pipeline,
         /// and a pipeline that names it is `APP0120`.
         canonicalise: bool = true, any, proposed, experimental, semantic;
+        /// Specialise the arms of a select under its condition where the clone joins a compare
+        /// that the module has (rule 6 of `canonicalise`).
+        arm_specialise: bool = true, any, proposed, experimental, semantic;
+        /// The compare rules of `canonicalise`: decoders (`slice(shl(1, x), i, 1)` is
+        /// `eq(x, i)`) and shifts by a constant as bit moves, one order of minimum and maximum, a
+        /// compare and a subtract of one pair as one subtract, `eq` of a sum without a carry chain
+        /// and `ult` of a sum as a borrow (rules 10 to 12).
+        compare_rules: bool = true, any, proposed, experimental, semantic;
+        /// Rule 12b also for a sum that other ops read: the compare no longer waits for the
+        /// carry (a timing rule).
+        add_eq_shared: bool = false, any, proposed, experimental, semantic;
         /// Narrow ops by known bits, value ranges and demanded bits (the pass `narrow`). Off,
         /// the pass narrows only the dividends of guarded divisions. The pass is in the
         /// default pipeline either way.

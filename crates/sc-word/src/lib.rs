@@ -8,6 +8,7 @@
 pub mod attach;
 pub mod bits;
 pub mod codes;
+pub mod decoders;
 pub mod eval;
 pub mod ext;
 pub mod facts;
@@ -31,13 +32,17 @@ pub mod verify;
 pub use attach::{Attach, InoutPort, Member, MemberOf, WordHier};
 pub use bits::Bits;
 pub use codes::CODES;
+pub use decoders::{DecoderGroup, decoder_groups};
 pub use eval::{
     Evaluator, GateNext, LaneVal, Lanes, ParallelEvaluator, PlaneVals, Val, clock_gate_next,
     eval_comb, latch_next, latch_next_lanes, refines, reg_next, reg_next_lanes,
 };
 pub use ext::{WORD, WORD_GOLDEN};
 pub use facts::{FactRule, Facts};
-pub use fold::{FoldGraph, FoldPlan, FoldStats, NarrowOpts, NarrowRule, NarrowStats, Rule};
+pub use fold::{
+    FoldGraph, FoldMutation, FoldOpts, FoldPlan, FoldStats, NarrowOpts, NarrowRule, NarrowStats,
+    Rule,
+};
 pub use ids::{MAX_WIDTH, NONE, OpId, StrId, ValueId, WModuleId};
 pub use ir::{RegShape, Role, WordIr};
 pub use knobs::WordKnobs;

@@ -46,7 +46,6 @@ pub mod prefix_scan;
 pub mod progress;
 pub mod regcorr;
 pub mod rewrite;
-pub mod share_compare;
 pub mod share_exclusive;
 pub mod shared;
 pub mod specialise;
@@ -57,7 +56,7 @@ pub mod tops;
 pub mod value_numbering;
 pub mod word;
 
-pub use canonicalise::{CanonCounts, Canonicalise, canonicalise};
+pub use canonicalise::{CanonCounts, Canonicalise, canonicalise, canonicalise_with};
 pub use check::{
     Checked, GoldMode, GoldenBit, TreeCounts, check_golden, check_golden_held, check_golden_hooked,
     check_golden_inlined, check_golden_shared, check_golden_units, check_golden_with, golden_bit,
@@ -82,7 +81,7 @@ pub use logic_opt::{
     ReuseStats, WindowSettings, jobs, logic_opt, logic_opt_cached, logic_opt_live,
     logic_opt_planned, logic_opt_with,
 };
-pub use lower::{LowerOpts, Lowered, Trees, ValueMap, lower, lower_live, lower_with};
+pub use lower::{DecoderFault, LowerOpts, Lowered, Trees, ValueMap, lower, lower_live, lower_with};
 pub use map::net_region;
 pub use map::{
     AreaFlowEngine, BuildCounts, CellLine, CostModel, Cover, CoverEngine, CoverInput, CoverTiming,
@@ -109,7 +108,6 @@ pub use progress::{CheckProgress, LiveProgress};
 pub use regcorr::base::GoldBase;
 pub use regcorr::check::{Copies, Occurrences, Placement, add_copies, occurrences_of};
 pub use regcorr::{ModuleSweep, RegisterCorrespondence, SeqRefinement};
-pub use share_compare::{ShareComparators, ShareCounts, share_comparators};
 pub use share_exclusive::{ExclusiveCounts, ShareExclusive, ShareOpts, share_exclusive};
 pub use specialise::{
     EqPremise, Equated, Forced, ModuleConstants, Premise, Propagated, check_propagation,

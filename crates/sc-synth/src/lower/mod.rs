@@ -24,6 +24,7 @@ mod arith;
 mod bits;
 pub mod check;
 mod cmp;
+pub use cmp::DecoderFault;
 mod div;
 mod hier;
 mod logic;
@@ -81,6 +82,8 @@ pub struct LowerOpts {
     /// Roots of addend trees that are lowered as chained adders although `trees` would make
     /// a tree of them (never a tree with a product): the trees the proof could not prove.
     pub chain_roots: BTreeSet<OpId>,
+    /// A fault of the decoder sharing for the tests of `decoders`: never set by a flow.
+    pub decoder_fault: Option<DecoderFault>,
 }
 
 /// Which sums [`LowerOpts::trees`] lowers as one counter tree.
@@ -105,6 +108,7 @@ impl Default for LowerOpts {
             trees: Trees::All,
             tree_proof: None,
             chain_roots: BTreeSet::new(),
+            decoder_fault: None,
         }
     }
 }
@@ -124,6 +128,7 @@ impl LowerOpts {
             trees: Trees::All,
             tree_proof: None,
             chain_roots: BTreeSet::new(),
+            decoder_fault: None,
         }
     }
 
@@ -298,6 +303,12 @@ pub(crate) struct Lowerer<'a> {
     /// Which trees are planned (`LowerOpts::trees`).
     pub(crate) trees_mode: Trees,
     pub(crate) tree_skip: BTreeSet<OpId>,
+    /// The `eq` ops of the module that are built through shared predecoders (`lower/cmp.rs`).
+    pub(crate) decoders: BTreeMap<OpId, cmp::DecoderPlan>,
+    /// The fault of the decoder sharing, a test hook.
+    pub(crate) decoder_fault: Option<DecoderFault>,
+    /// Whether the decoders are built through shared predecoders (`datapath.decoder_sharing`).
+    pub(crate) decoder_sharing: bool,
     /// The record and the extra roles of the tree being summed, taken by its final adder.
     pub(crate) pending_tree: Option<PendingTree>,
     /// The arithmetic regions opened so far.
@@ -384,6 +395,8 @@ pub fn lower_live(
         l.adders = opts.adders;
         l.arrays = opts.arrays;
         l.trees_mode = opts.trees;
+        l.decoder_fault = opts.decoder_fault;
+        l.decoder_sharing = opts.datapath.decoder_sharing;
         l.log_trees = opts.tree_proof.is_some();
         l.chain_roots.clone_from(&opts.chain_roots);
         l
@@ -454,6 +467,9 @@ impl<'a> Lowerer<'a> {
             trees: BTreeMap::new(),
             trees_mode: Trees::All,
             tree_skip: BTreeSet::new(),
+            decoders: BTreeMap::new(),
+            decoder_fault: None,
+            decoder_sharing: true,
             pending_tree: None,
             arith_new: Vec::new(),
             arith_addends: Vec::new(),
@@ -724,6 +740,7 @@ impl<'a> Lowerer<'a> {
     fn lower_body(&mut self, md: &mut ModState, body: &[OpId]) {
         let n = body.len();
         self.plan_trees(md.w, body);
+        self.plan_decoders(md.w, body);
         let mut remaining = vec![0usize; n];
         let mut waiting: BTreeMap<ValueId, Vec<usize>> = BTreeMap::new();
         let mut ready = BinaryHeap::new();

@@ -6,6 +6,7 @@
 
 mod answer;
 mod budget;
+mod canon_compare;
 mod canonicalise;
 mod check;
 mod check_clock_gate;
@@ -57,7 +58,6 @@ mod scan_map;
 mod scope;
 mod seq;
 mod seq_relations;
-mod share_compare;
 mod share_exclusive;
 mod specialise;
 mod stored;

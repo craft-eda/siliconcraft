@@ -49,7 +49,11 @@ use crate::numbering::{ValueKey, ValueTable, is_numbered};
 use crate::op::{OpKind, OpSpec, Pred};
 use crate::rank::ValueRank;
 
+mod arms;
+mod compare;
 mod narrowing;
+pub use arms::{ARM_CLONES, ARM_VISITS, FIELD_BITS, MODULE_CLONES};
+pub use compare::{FoldMutation, FoldOpts};
 pub use narrowing::{NarrowOpts, NarrowRule, NarrowStats};
 
 /// The deepest nesting of rule applications: a rule builds a term and the term folds.
@@ -135,6 +139,13 @@ rules! {
     EqZext => "eq_zext",
     EqConcat => "eq_concat",
     SltZero => "slt_zero",
+    ArmSpecialise => "arm_specialise",
+    DecoderSlice => "decoder_slice",
+    ShiftConst => "shift_const",
+    MinMaxOrder => "min_max_order",
+    SubCompare => "sub_compare",
+    AddEqCarryFree => "add_eq_carry_free",
+    AddUltBorrow => "add_ult_borrow",
 }
 
 /// The number of rules.
@@ -279,6 +290,8 @@ pub struct FoldStats {
     pub cyclic: u32,
     /// Whether the work bound was reached, so some rules were not tried.
     pub over_budget: bool,
+    /// Arms of selects left as they are because they exceeded a bound of rule 6.
+    pub arm_over_budget: u32,
 }
 
 impl Default for FoldStats {
@@ -288,6 +301,7 @@ impl Default for FoldStats {
             visited: 0,
             cyclic: 0,
             over_budget: false,
+            arm_over_budget: 0,
         }
     }
 }
@@ -307,6 +321,7 @@ impl FoldStats {
         self.visited += other.visited;
         self.cyclic += other.cyclic;
         self.over_budget |= other.over_budget;
+        self.arm_over_budget += other.arm_over_budget;
     }
 
     /// The number of rule applications.
@@ -450,6 +465,9 @@ pub struct FoldGraph {
     work: u64,
     budget: u64,
     depth: u32,
+    opts: FoldOpts,
+    /// Set while an arm of rule 6 is built.
+    join: Option<arms::Join>,
 }
 
 impl FoldGraph {
@@ -491,6 +509,8 @@ impl FoldGraph {
             work: 0,
             budget: 64 * n as u64 + 4096,
             depth: 0,
+            opts: FoldOpts::default(),
+            join: None,
         }
     }
 
@@ -743,7 +763,13 @@ impl FoldGraph {
     fn intern(&mut self, t: Term, id: Option<u32>) -> u32 {
         let key = Self::key_of(&t);
         if let Some(v) = self.table.get(&key) {
-            return v.raw();
+            let hit = v.raw();
+            let order = t.kind == OpKind::Icmp
+                && matches!(Pred::from_code(t.attr[0]), Some(Pred::Ult | Pred::Slt));
+            if order && let Some(j) = &mut self.join {
+                j.joined |= hit < j.start && j.live.get(hit as usize).copied().unwrap_or(false);
+            }
+            return hit;
         }
         let node = match id {
             Some(i) => {
@@ -790,6 +816,12 @@ impl FoldGraph {
             self.visit(*k);
         }
         self.order = order;
+        if self.opts.arms {
+            self.specialise_arms();
+        }
+        if self.opts.sub_compare {
+            self.fuse_sub_compare();
+        }
     }
 
     fn visit(&mut self, n: u32) {
@@ -818,25 +850,27 @@ impl FoldGraph {
 
     // ----- the plan -----
 
-    /// The edits that make the module the graph.
-    #[must_use]
-    pub fn plan(&self) -> FoldPlan {
-        let total = self.kind.len();
-        let old = self.old_value.len();
-        let mut live = vec![false; total];
-        let mut stack: Vec<u32> = self
-            .root_args
-            .iter()
-            .map(|a| self.rep[*a as usize])
-            .collect();
+    /// The nodes that the module reads: from the roots, through the final nodes.
+    pub(crate) fn live_nodes(&self) -> Vec<bool> {
+        let mut live = vec![false; self.kind.len()];
+        let mut stack: Vec<u32> = self.root_args.iter().map(|a| self.fin(*a)).collect();
         while let Some(n) = stack.pop() {
             if std::mem::replace(&mut live[n as usize], true) {
                 continue;
             }
             for a in &self.args[n as usize] {
-                stack.push(self.rep[*a as usize]);
+                stack.push(self.fin(*a));
             }
         }
+        live
+    }
+
+    /// The edits that make the module the graph.
+    #[must_use]
+    pub fn plan(&self) -> FoldPlan {
+        let total = self.kind.len();
+        let old = self.old_value.len();
+        let live = self.live_nodes();
         let mut plan = FoldPlan::default();
         let mut slot: SortedMap<u32, usize> = SortedMap::new();
         for (n, alive) in live.iter().enumerate().take(total).skip(old) {
@@ -845,7 +879,7 @@ impl FoldGraph {
             }
             let args = self.args[n]
                 .iter()
-                .map(|a| self.reference(self.rep[*a as usize], &slot))
+                .map(|a| self.reference(self.fin(*a), &slot))
                 .collect();
             slot.insert(u32::try_from(n).unwrap_or(NONE), plan.new_ops.len());
             plan.new_ops.push(NewOp {
@@ -857,7 +891,7 @@ impl FoldGraph {
             });
         }
         for (n, alive) in live.iter().enumerate().take(old) {
-            let r = self.rep[n];
+            let r = self.fin(u32::try_from(n).unwrap_or(NONE));
             // A value that only dead ops read goes to a new op that nothing needs: no entry.
             if r as usize != n && ((r as usize) < old || live[r as usize]) {
                 plan.replace
@@ -897,7 +931,9 @@ impl FoldGraph {
             OpKind::Add => self.fold_add(t),
             OpKind::Sub => self.fold_sub(t),
             OpKind::Mul => self.fold_mul(t),
-            OpKind::Shl | OpKind::ShrU | OpKind::ShrS => self.fold_shift(t),
+            OpKind::Shl | OpKind::ShrU | OpKind::ShrS => {
+                self.fold_shift(t).or_else(|| self.const_shift(t))
+            }
             OpKind::Not => self
                 .as_op(t.args[0], OpKind::Not)
                 .map(|a| (Rule::DoubleNot, Out::Node(a[0]))),
@@ -1096,6 +1132,9 @@ impl FoldGraph {
         if low == 0 && w == self.w(x) {
             return Some((Rule::SliceFull, Out::Node(x)));
         }
+        if let Some(hit) = self.decoder_slice(x, low, w) {
+            return Some(hit);
+        }
         match self.vk(x) {
             OpKind::Slice => {
                 let (y, l2) = (self.args[x as usize][0], self.attr[x as usize][0]);
@@ -1232,6 +1271,9 @@ impl FoldGraph {
                 Out::Term(Term::nary(OpKind::Mux, t.width, vec![s, a, inner])),
             ));
         }
+        if let Some(hit) = self.min_max(t) {
+            return Some(hit);
+        }
         // A free value that only this select reads takes the value of the other arm.
         let free = |g: &FoldGraph, n: u32| {
             g.kind[n as usize] == OpKind::DontCare && g.readers[n as usize] == 1
@@ -1271,7 +1313,7 @@ impl FoldGraph {
                 (self.is_zero(b) && w > 0)
                     .then(|| (Rule::SltZero, Out::Term(Term::slice(a, w - 1, 1))))
             }
-            Pred::Eq => self.fold_eq(a, b),
+            Pred::Eq => self.fold_eq(a, b).or_else(|| self.add_eq(a, b)),
             _ => None,
         }
     }
@@ -1320,7 +1362,7 @@ impl FoldGraph {
             let e = self.mk(Term::icmp(Pred::Eq, a, b), None);
             return Some((Rule::UltOnes, Out::Term(Term::not(1, e))));
         }
-        None
+        self.add_ult(a, b)
     }
 
     /// `eq` of a zero extension or a concat with a constant.
