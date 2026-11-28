@@ -325,7 +325,6 @@ fn divisor(sop: &[Cube], n_lits: u32) -> Option<Vec<Cube>> {
     }
     let mut d = sop.to_vec();
     zero_kernel(&mut d, n_lits);
-    debug_assert!(!d.is_empty());
     Some(d)
 }
 
@@ -333,7 +332,6 @@ fn divisor(sop: &[Cube], n_lits: u32) -> Option<Vec<Cube>> {
 /// split in halves (the smaller half first).
 fn trivial_cube(g: &mut DecGraph, cube: Cube, start: u32, end: u32) -> DecEdge {
     let lits: Vec<u32> = (start..end).filter(|&i| has(cube, i)).collect();
-    debug_assert!(!lits.is_empty());
     if lits.len() == 1 {
         return DecEdge {
             node: lits[0] / 2,
@@ -358,7 +356,7 @@ fn trivial(g: &mut DecGraph, cubes: &[Cube], n_lits: u32) -> DecEdge {
 }
 
 /// `Kit_SopFactorLF_rec`: factors by the best literal of the simple cube.
-fn factor_lf(g: &mut DecGraph, sop: &mut Vec<Cube>, simple: Cube, n_lits: u32) -> DecEdge {
+fn factor_lf(g: &mut DecGraph, sop: &mut [Cube], simple: Cube, n_lits: u32) -> DecEdge {
     let Some(l) = best_literal(sop, n_lits, simple) else {
         // The source takes literal -1 here. A cover without a repeated literal in the cube
         // does not reach this point (the quotient cube comes from a repeated literal).
@@ -378,13 +376,11 @@ fn factor_lf(g: &mut DecGraph, sop: &mut Vec<Cube>, simple: Cube, n_lits: u32) -
 }
 
 /// `Kit_SopFactor_rec`.
-fn factor_rec(g: &mut DecGraph, sop: &mut Vec<Cube>, n_lits: u32) -> DecEdge {
-    debug_assert!(!sop.is_empty());
+fn factor_rec(g: &mut DecGraph, sop: &mut [Cube], n_lits: u32) -> DecEdge {
     let Some(div) = divisor(sop, n_lits) else {
         return trivial(g, sop, n_lits);
     };
     let (mut quo, _) = divide(sop, &div);
-    debug_assert!(!quo.is_empty());
     if quo.len() == 1 {
         let q = quo[0];
         return factor_lf(g, sop, q, n_lits);
@@ -412,7 +408,10 @@ fn factor_rec(g: &mut DecGraph, sop: &mut Vec<Cube>, n_lits: u32) -> DecEdge {
 /// With 16 or more variables.
 #[must_use]
 pub fn factor(cover: &[Cube], complemented: bool, n: u8) -> DecGraph {
-    assert!(n < 16, "{n} variables: the division marks cubes with bit 31");
+    assert!(
+        n < 16,
+        "{n} variables: the division marks cubes with bit 31"
+    );
     if cover.is_empty() {
         return DecGraph {
             leaves: u32::from(n),

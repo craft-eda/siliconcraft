@@ -100,7 +100,7 @@ fn graphs_of_random_functions_up_to_ten_variables_keep_the_function() {
             let mut f = Tt::zero(n);
             let density = 2 + k % 5;
             for r in 0..(1usize << n) {
-                f.set(r, xorshift(&mut s) % density == 0);
+                f.set(r, xorshift(&mut s).is_multiple_of(density));
             }
             let g: DecGraph = truth_to_graph(&f).unwrap();
             assert_eq!(g.truth(), f, "n {n} case {k}");

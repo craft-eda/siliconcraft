@@ -508,7 +508,8 @@ impl Rw<'_> {
             let mut gain_cur = -1i64;
             let mut graph_best: Option<usize> = None;
             for (gi, g) in self.lib.subgraphs(class).iter().enumerate() {
-                let Some(added) = dec::count_new(&self.aig, node, g, &leaves, saved, required) else {
+                let Some(added) = dec::count_new(&self.aig, node, g, &leaves, saved, required)
+                else {
                     continue;
                 };
                 if gain_cur < saved - added {

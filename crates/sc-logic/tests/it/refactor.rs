@@ -111,7 +111,9 @@ fn the_pass_shrinks_what_strash_leaves_and_never_deepens_it() {
 
 #[test]
 fn another_cone_size_still_keeps_the_function() {
-    let small = ["adder4", "mult3", "parity8", "rand_a", "rand_b", "sop_a", "sop_b"];
+    let small = [
+        "adder4", "mult3", "parity8", "rand_a", "rand_b", "sop_a", "sop_b",
+    ];
     for r in rows(&data_dir(), "refactor")
         .unwrap()
         .iter()
@@ -280,9 +282,9 @@ fn the_cut_of_a_chain_goes_down_to_the_inputs_up_to_the_limit() {
     let a = chain(8, None);
     let root = a.output(0).node();
     // every step costs one new leaf; the limit stops it
-    let leaves = reconv_cut(&a, root, 4, 2);
+    let leaves = reconv_cut(&a, root, 4, 2).unwrap();
     assert_eq!(leaves.len(), 4);
-    let leaves = reconv_cut(&a, root, 10, 2);
+    let leaves = reconv_cut(&a, root, 10, 2).unwrap();
     assert_eq!(leaves.len(), 8);
     assert!(leaves.iter().all(|&l| !a.is_and(l)));
 }
@@ -293,8 +295,8 @@ fn a_leaf_with_many_fanouts_is_not_expanded_when_it_brings_two_new_leaves() {
     let a = chain(5, Some(1));
     let root = a.output(0).node();
     // with the fanout stop at 1 the shared node (two fanouts) stays a leaf
-    let stop1 = reconv_cut(&a, root, 10, 1);
-    let stop2 = reconv_cut(&a, root, 10, 2);
+    let stop1 = reconv_cut(&a, root, 10, 1).unwrap();
+    let stop2 = reconv_cut(&a, root, 10, 2).unwrap();
     assert!(stop1.len() < stop2.len(), "{stop1:?} {stop2:?}");
     assert!(stop1.iter().any(|&l| a.is_and(l)));
     assert!(stop2.iter().all(|&l| !a.is_and(l)));
@@ -310,7 +312,7 @@ fn a_reconvergent_leaf_costs_nothing_and_is_taken_first() {
     let ac = n.and(a, c);
     let r = n.and(ab, ac);
     n.set_output(0, r);
-    let leaves = reconv_cut(&n, r.node(), 10, 2);
+    let leaves = reconv_cut(&n, r.node(), 10, 2).unwrap();
     // ab and ac both cost 2: ab goes first (the first of equal cost and level), its fanins a and
     // b join at the end; then ac costs 1 (a is inside) and c joins
     assert_eq!(leaves, vec![a.node(), b.node(), c.node()]);

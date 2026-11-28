@@ -146,7 +146,7 @@ impl Rf {
         } else {
             i64::MAX
         };
-        let ids = reconv_cut(&self.aig, node, self.params.node_size_max, NODE_FANOUT_STOP);
+        let ids = reconv_cut(&self.aig, node, self.params.node_size_max, NODE_FANOUT_STOP)?;
         let n = u8::try_from(ids.len()).ok()?;
         let t = cone_truth(&self.aig, node, &ids);
         let leaves: Vec<Lit> = ids.iter().map(|&i| Lit::new(i, false)).collect();

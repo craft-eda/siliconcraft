@@ -114,7 +114,9 @@ fn rec(on: &Tt, on_dc: &Tt, store: &mut Store, one_word: bool) -> Option<Cover> 
             func: Tt::one(n),
         });
     }
-    let var = (0..n).rev().find(|&v| on.depends_on(v) || on_dc.depends_on(v))?;
+    let var = (0..n)
+        .rev()
+        .find(|&v| on.depends_on(v) || on_dc.depends_on(v))?;
     let one_word = one_word || var < 5;
     let on0 = on.cofactor(var, false);
     let on1 = on.cofactor(var, true);
@@ -152,7 +154,10 @@ fn rec(on: &Tt, on_dc: &Tt, store: &mut Store, one_word: bool) -> Option<Cover> 
 pub fn isop_between(on: &Tt, on_dc: &Tt) -> Option<Cover> {
     assert_eq!(on.num_vars(), on_dc.num_vars(), "tables of different sizes");
     assert!(on.num_vars() <= MAX_VARS, "{} variables", on.num_vars());
-    assert!((on & &!on_dc.clone()).is_zero(), "on-set outside the care set");
+    assert!(
+        (on & &!on_dc.clone()).is_zero(),
+        "on-set outside the care set"
+    );
     rec(on, on_dc, &mut Store { used: 0 }, false)
 }
 

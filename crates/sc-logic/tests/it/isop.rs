@@ -76,7 +76,7 @@ fn random_functions_of_five_to_eight_variables_get_a_prime_irredundant_cover() {
         for _ in 0..40 {
             let mut f = Tt::zero(n);
             for r in 0..(1usize << n) {
-                f.set(r, xorshift(&mut s) % 3 == 0);
+                f.set(r, xorshift(&mut s).is_multiple_of(3));
             }
             let r = isop(&f, false).unwrap();
             check_prime_irredundant(&f, &r.cubes);
@@ -88,7 +88,7 @@ fn random_functions_of_five_to_eight_variables_get_a_prime_irredundant_cover() {
 fn the_cubes_are_among_the_brute_force_prime_implicants() {
     let f = Tt::from_u64(4, 0b0110_1001_1111_0000);
     let primes: Vec<Cube> = all_cubes(4).into_iter().filter(|&c| prime(c, &f)).collect();
-    assert!(!primes.is_empty());
+    assert_ne!(primes.len(), 0);
     for c in isop(&f, false).unwrap().cubes {
         assert!(primes.contains(&c));
     }
@@ -100,10 +100,7 @@ fn constants_and_literals_have_the_covers_of_abc() {
     let one = isop(&Tt::one(3), true).unwrap();
     assert_eq!(one.cubes, vec![0]);
     assert!(!one.complemented);
-    assert_eq!(
-        isop(&Tt::var(3, 1), false).unwrap().cubes,
-        vec![pos_bit(1)]
-    );
+    assert_eq!(isop(&Tt::var(3, 1), false).unwrap().cubes, vec![pos_bit(1)]);
     assert_eq!(
         isop(&!Tt::var(3, 1), false).unwrap().cubes,
         vec![neg_bit(1)]
@@ -120,10 +117,7 @@ fn cube_order_follows_the_recursion() {
     assert_eq!(cover_function(&r.cubes, 3), f);
     assert_eq!(
         r.cubes,
-        vec![
-            neg_bit(0) | pos_bit(2),
-            pos_bit(0) | pos_bit(1),
-        ]
+        vec![neg_bit(0) | pos_bit(2), pos_bit(0) | pos_bit(1),]
     );
 }
 

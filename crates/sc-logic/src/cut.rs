@@ -505,11 +505,10 @@ fn leaf_cost(g: &IncAig, visited: &[u32], node: u32, fanin_stop: usize) -> u32 {
 /// construction zone is a short list of node numbers, not a mark on every node, so a call costs
 /// in proportion to the cone.
 ///
-/// # Panics
-/// When `root` is not an AND node.
+/// `None` when `root` is not an AND node.
 #[must_use]
-pub fn reconv_cut(g: &IncAig, root: u32, size_max: usize, fanin_stop: usize) -> Vec<u32> {
-    let f = g.fanins(root).expect("the root of a cut is an AND node");
+pub fn reconv_cut(g: &IncAig, root: u32, size_max: usize, fanin_stop: usize) -> Option<Vec<u32>> {
+    let f = g.fanins(root)?;
     let mut visited: Vec<u32> = vec![root, f[0].node(), f[1].node()];
     let mut leaves: Vec<u32> = vec![f[0].node(), f[1].node()];
     loop {
@@ -528,10 +527,10 @@ pub fn reconv_cut(g: &IncAig, root: u32, size_max: usize, fanin_stop: usize) -> 
             }
         }
         let Some(b) = best else {
-            return leaves;
+            return Some(leaves);
         };
         if leaves.len() - 1 + best_cost as usize > size_max {
-            return leaves;
+            return Some(leaves);
         }
         leaves.retain(|&l| l != b);
         if let Some(bf) = g.fanins(b) {
