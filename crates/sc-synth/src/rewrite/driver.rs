@@ -17,13 +17,16 @@
 //! region cost: the round is planned again with no commit. The loop ends on the round limit, on
 //! a stop of the hooks or when a round makes no edit.
 //!
-//! The driver is serial between the steps above and holds nothing that grows with the design;
-//! the parallel work and its bound (one wave of regions) are those of `rewrite_round`.
+//! The count of rounds, the limit and the replan are `sc_pass::rewrite::drive`. The driver is
+//! serial between the steps above and holds nothing that grows with the design; the parallel work
+//! and its bound (one wave of regions) are those of `run_round` on the netlist target.
 
 use sc_api::diag::{Code, Diagnostic};
 use sc_check::CheckOpts;
 use sc_db::Snapshot;
 use sc_kernel::{Analyses, Ctx, Env};
+pub use sc_pass::rewrite::Ended;
+use sc_pass::rewrite::{Layout, Seeding, Step, drive};
 
 use super::generator::RegionGenerator;
 use super::hooks::Hooks;
@@ -31,22 +34,6 @@ use super::report::{NoopWhy, Planned, ScopeReport};
 use super::round::{RoundTiming, rewrite_round};
 use super::state::EngineState;
 use crate::{MapOpts, MatchLib};
-
-/// How the regions of a round are laid out.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Layout {
-    /// Regions grown from the seeds and cut apart by cost: no two regions share a gate, so
-    /// every region reads only the state at the start of the round and the splices go in region
-    /// order. Waves of `4 * threads` regions.
-    Disjoint,
-}
-
-/// Where a round takes its seeds from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Seeding {
-    /// From the slack of every gate, read again in each round.
-    WholeEachRound,
-}
 
 /// What the hooks say about a round after they have judged it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,15 +187,6 @@ pub struct Rounds<'a> {
     pub undo: Option<(Code, &'static str)>,
 }
 
-/// How a loop ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Ended {
-    /// The stop code: `limit`, `no_gate` or the code of the hooks.
-    pub stop: &'static str,
-    /// The rounds that count (a round that made no edit does not).
-    pub rounds: u32,
-}
-
 /// Why a loop failed.
 #[derive(Debug)]
 pub enum RoundError {
@@ -264,143 +242,151 @@ fn take_back(
 
 /// Runs the rounds of `r` with `h`.
 ///
+/// The loop is `sc_pass::rewrite::drive`; one round is the mark, the plan and splices of
+/// `rewrite_round` (the generic wave engine on the netlist target), the commit, the hooks and
+/// the judge.
+///
 /// # Errors
 /// [`RoundError::Round`] for the plan, a splice or a region check; [`RoundError::Hook`] for the
 /// rest. The database holds what the failed round committed under its open mark; the caller
 /// fails the step.
-#[allow(
-    clippy::too_many_lines,
-    reason = "the steps of the loop in order, see the module"
-)]
 pub fn run_rounds(
     cx: &mut Ctx,
     an: &mut Analyses,
     r: &mut Rounds<'_>,
     h: &mut dyn RoundHooks,
 ) -> Result<Ended, RoundError> {
-    let hooks = Hooks::current();
     debug_assert_eq!(r.generator.layout(), Layout::Disjoint);
     debug_assert_eq!(r.generator.seeding(), Seeding::WholeEachRound);
-    let mut round = 0u32;
-    loop {
-        if round >= r.limit {
-            return Ok(Ended {
-                stop: "limit",
-                rounds: round,
-            });
-        }
-        round += 1;
-        let _phase = r.phase.map(|p| cx.env.live.phase(p));
-        h.begin(cx, round, r.limit);
-        let snap = cx.db.snapshot();
-        let mark = {
-            let (_, st) = h.parts();
-            an.mark(&mut cx.db, &mut [st])
-        };
-        let mut t = cx.db.begin();
-        let planned = {
-            let (prov, st) = h.parts();
-            rewrite_round(
-                &cx.env,
-                prov,
-                st,
-                &snap,
-                &mut t,
-                r.lib,
-                r.generator,
-                r.opts,
-                r.region_cost,
-                r.checks,
-                &hooks,
-            )
-        };
-        let planned = match planned {
-            Ok(p) => p,
-            Err(diags) => {
-                drop(t);
-                return Err(RoundError::Round(diags));
-            }
-        };
-        let (rep, spliced) = match planned {
-            Planned::Noop(NoopWhy::Unchanged, rep) if h.sizes_unchanged() => (rep, false),
-            Planned::Noop(why, rep) => {
-                drop(t);
-                {
-                    let (_, st) = h.parts();
-                    an.release(&mut cx.db, mark, &mut [st])?;
-                }
-                h.notes(&mut cx.env, Some(&why), &rep);
-                if matches!(why, NoopWhy::NoRegion)
-                    && let Some(cost) = h.replan(&why, &rep, r.region_cost)
-                {
-                    r.region_cost = cost;
-                    round -= 1;
-                    continue;
-                }
-                h.no_edit(cx, round, Some(&why), &rep);
-                return Ok(Ended {
-                    stop: "no_gate",
-                    rounds: round - 1,
-                });
-            }
-            Planned::Spliced(rep) => (rep, true),
-        };
-        h.notes(&mut cx.env, None, &rep);
-        let mut notes: Vec<Diagnostic> = Vec::new();
-        let splice_delta = if spliced {
-            h.before_commit(&mut t, &rep)?;
-            let delta = area_delta(&snap.design, t.design(), &rep);
-            let change = t.commit(r.label);
-            notes.extend(change.notes);
-            let epoch = cx.db.snapshot().epoch;
-            h.parts().1.at(epoch);
-            h.committed(cx)?;
-            delta
-        } else {
+    let limit = r.limit;
+    drive(limit, Seeding::WholeEachRound, |round, _| {
+        one_round(cx, an, r, h, round)
+    })
+}
+
+/// One round of [`run_rounds`].
+#[allow(
+    clippy::too_many_lines,
+    reason = "the steps of one round in order, see the module"
+)]
+fn one_round(
+    cx: &mut Ctx,
+    an: &mut Analyses,
+    r: &mut Rounds<'_>,
+    h: &mut dyn RoundHooks,
+    round: u32,
+) -> Result<Step<()>, RoundError> {
+    let hooks = Hooks::current();
+    let _phase = r.phase.map(|p| cx.env.live.phase(p));
+    h.begin(cx, round, r.limit);
+    let snap = cx.db.snapshot();
+    let mark = {
+        let (_, st) = h.parts();
+        an.mark(&mut cx.db, &mut [st])
+    };
+    let mut t = cx.db.begin();
+    let planned = {
+        let (prov, st) = h.parts();
+        rewrite_round(
+            &cx.env,
+            prov,
+            st,
+            &snap,
+            &mut t,
+            r.lib,
+            r.generator,
+            r.opts,
+            r.region_cost,
+            r.checks,
+            &hooks,
+        )
+    };
+    let planned = match planned {
+        Ok(p) => p,
+        Err(diags) => {
             drop(t);
-            0.0
-        };
-        let mut edit = RoundEdit {
-            round,
-            snap: &snap,
-            rep: &rep,
-            spliced,
-            splice_delta,
-            notes: &mut notes,
-        };
-        if h.after_splice(cx, an, &mut edit)? == Flow::NoEdit {
+            return Err(RoundError::Round(diags));
+        }
+    };
+    let (rep, spliced) = match planned {
+        Planned::Noop(NoopWhy::Unchanged, rep) if h.sizes_unchanged() => (rep, false),
+        Planned::Noop(why, rep) => {
+            drop(t);
             {
                 let (_, st) = h.parts();
                 an.release(&mut cx.db, mark, &mut [st])?;
             }
-            h.no_edit(cx, round, None, &rep);
-            return Ok(Ended {
+            h.notes(&mut cx.env, Some(&why), &rep);
+            if matches!(why, NoopWhy::NoRegion)
+                && let Some(cost) = h.replan(&why, &rep, r.region_cost)
+            {
+                r.region_cost = cost;
+                return Ok(Step::Replan);
+            }
+            h.no_edit(cx, round, Some(&why), &rep);
+            return Ok(Step::End {
                 stop: "no_gate",
-                rounds: round - 1,
+                counted: false,
             });
         }
-        let next = match h.judge(cx, an)? {
-            Verdict::Keep => {
-                {
-                    let (_, st) = h.parts();
-                    an.release(&mut cx.db, mark, &mut [st])?;
-                }
-                h.kept(cx, an, &mut edit)?
-            }
-            Verdict::TakeBack => {
-                let Some((code, what)) = &r.undo else {
-                    // A loop with no undo whose judge takes a round back: a fault of the hooks.
-                    return Err(RoundError::Round(Vec::new()));
-                };
-                take_back(cx, an, mark, h, code, what)?;
-                h.undone(cx, &mut edit)?
-            }
-        };
-        if let Next::Stop(stop) = next {
-            return Ok(Ended {
-                stop,
-                rounds: round,
-            });
+        Planned::Spliced(rep) => (rep, true),
+    };
+    h.notes(&mut cx.env, None, &rep);
+    let mut notes: Vec<Diagnostic> = Vec::new();
+    let splice_delta = if spliced {
+        h.before_commit(&mut t, &rep)?;
+        let delta = area_delta(&snap.design, t.design(), &rep);
+        let change = t.commit(r.label);
+        notes.extend(change.notes);
+        let epoch = cx.db.snapshot().epoch;
+        h.parts().1.at(epoch);
+        h.committed(cx)?;
+        delta
+    } else {
+        drop(t);
+        0.0
+    };
+    let mut edit = RoundEdit {
+        round,
+        snap: &snap,
+        rep: &rep,
+        spliced,
+        splice_delta,
+        notes: &mut notes,
+    };
+    if h.after_splice(cx, an, &mut edit)? == Flow::NoEdit {
+        {
+            let (_, st) = h.parts();
+            an.release(&mut cx.db, mark, &mut [st])?;
         }
+        h.no_edit(cx, round, None, &rep);
+        return Ok(Step::End {
+            stop: "no_gate",
+            counted: false,
+        });
     }
+    let next = match h.judge(cx, an)? {
+        Verdict::Keep => {
+            {
+                let (_, st) = h.parts();
+                an.release(&mut cx.db, mark, &mut [st])?;
+            }
+            h.kept(cx, an, &mut edit)?
+        }
+        Verdict::TakeBack => {
+            let Some((code, what)) = &r.undo else {
+                // A loop with no undo whose judge takes a round back: a fault of the hooks.
+                return Err(RoundError::Round(Vec::new()));
+            };
+            take_back(cx, an, mark, h, code, what)?;
+            h.undone(cx, &mut edit)?
+        }
+    };
+    Ok(match next {
+        Next::Stop(stop) => Step::End {
+            stop,
+            counted: true,
+        },
+        Next::Go => Step::Go(Vec::new()),
+    })
 }

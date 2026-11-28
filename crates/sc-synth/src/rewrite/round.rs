@@ -1,4 +1,11 @@
-//! One round of a scoped rewrite.
+//! One round of a scoped rewrite, as the netlist target of the generic driver
+//! (`sc_pass::rewrite`).
+//!
+//! [`NetTarget`] is the netlist side: the regions of the round, their import and timing
+//! (serial, `prepare`), the splice of a cover into the transaction and the report. [`NetGen`]
+//! is the generator side: the cover of one region (parallel) and the region check (parallel).
+//! The layout is `Disjoint` and the seeding `WholeEachRound`: the regions share no gate, so
+//! the splices go in region order and the netlist is the same at any thread count.
 
 use std::collections::BTreeSet;
 
@@ -8,6 +15,9 @@ use sc_core::id::{InstId, ModuleId, NetId};
 use sc_core::names::NameLookup;
 use sc_db::Snapshot;
 use sc_kernel::{Env, Job};
+use sc_pass::rewrite::{
+    Fail, Gain, Generator, Layout, Phases, Priority, RoundCfg, Seeding, Target, run_round,
+};
 
 use super::generator::RegionGenerator;
 use super::hooks::Hooks;
@@ -21,10 +31,6 @@ use crate::net_region::{
 use crate::timing::{Bounds, ModuleNets};
 use crate::{MapOpts, MatchLib, ModuleTimes, RegionCover, no_buffer, splice};
 use sc_bit::Lit;
-
-/// The regions of a wave, as a multiple of the thread count: enough that work stealing has
-/// many small tasks, few enough that a wave stays small.
-const WAVE_PER_THREAD: usize = 4;
 
 /// What a round reads of the timer. The provider of `sc-app` implements it on the netlist timer;
 /// this crate never depends on `sc-timing`.
@@ -67,7 +73,7 @@ pub trait RoundTiming {
 }
 
 /// One region of a module, read and timed, ready to cover.
-struct Prepared {
+pub(super) struct Prepared {
     /// The place of the region in the plan, for its patterns.
     index: usize,
     module: ModuleId,
@@ -78,7 +84,9 @@ struct Prepared {
     const_leaf: bool,
 }
 
-/// What a wave of the plan holds besides the regions.
+/// What the round holds besides the regions: the references that the target and the generator
+/// share.
+#[derive(Clone, Copy)]
 struct Wave<'a> {
     libs: &'a sc_db::LibSet,
     lib: &'a MatchLib,
@@ -134,34 +142,180 @@ fn two_output_cells(d: &sc_db::Design, insts: impl Iterator<Item = InstId>) -> u
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
-/// Covers, splices and checks the regions of `wave` (in this order of regions) into `t`. A region
-/// whose cover is the cells it has, or reads a constant, is left as it is and counted.
-fn run_wave(
-    t: &mut sc_db::Txn<'_>,
-    w: &Wave<'_>,
-    wave: &[Prepared],
-    names: &mut Names<'_>,
-    report: &mut ScopeReport,
-) -> Result<(), Vec<Diagnostic>> {
-    let one = |d: Diagnostic| vec![d];
-    let cover_phase = w.live.phase("cover");
-    let covers: Vec<RegionCover> = sc_kernel::try_map(wave, |_, p| {
-        w.rw.rewrite(&p.region, &p.times, w.lib, w.opts)
-    })
-    .map_err(one)?;
-    drop(cover_phase);
-    // The buffer of the cover's cells is looked up once. A region whose cover needs a buffer
-    // for an output and finds none is left as it is, and says so.
-    let buffer = w.lib.buffer();
-    let mut kept: Vec<(&Prepared, &RegionCover)> = Vec::with_capacity(wave.len());
-    for (p, c) in wave.iter().zip(&covers) {
+/// What a splice leaves for its check: the new gates of the region, read back from the
+/// transaction (only when the round checks).
+pub(super) struct Spliced {
+    after: Option<NetRegion>,
+}
+
+/// The netlist as the target of a round: see the module.
+pub(super) struct NetTarget<'a, 'b> {
+    w: Wave<'a>,
+    env: &'a Env,
+    prov: &'a mut dyn RoundTiming,
+    st: &'a EngineState,
+    t: &'a mut sc_db::Txn<'b>,
+    names: Names<'a>,
+    report: ScopeReport,
+    region_cost: u64,
+    slack_len: usize,
+    regions: Vec<(ModuleId, Vec<InstId>)>,
+}
+
+impl NetTarget<'_, '_> {
+    /// The seeds of the round from the slack of the gates and the regions grown from them, cut
+    /// by cost, in module order. Serial: the timer is read here.
+    fn plan(&mut self) -> Result<(), Fail> {
+        let one = |d: Diagnostic| vec![d];
+        let (env, design, rw) = (self.env, self.w.before, self.w.rw);
+        let bounds_phase = env.live.phase("bounds");
+        let st = self.st;
+        let slack = self
+            .prov
+            .gate_slack_ready(&st.gates, &env.job)
+            .map_err(one)?;
+        let worst = slack
+            .iter()
+            .copied()
+            .filter(|s| s.is_finite())
+            .min_by(f64::total_cmp);
+        let (seeds, selector_notes) = rw.seeds(design, &st.gates, &slack, worst);
+        drop(bounds_phase);
+        // The regions, in module order: the components of the grown seeds, cut by cost.
+        let grow_phase = env.live.phase("grow");
+        let mut regions: Vec<(ModuleId, Vec<InstId>)> = Vec::new();
+        for ((m, gates), seeds) in st.gates.iter().zip(&seeds) {
+            for r in grow_with(design, gates, seeds, rw.halo(), rw.siblings()) {
+                for part in split_by_cost(design, gates, &r, self.region_cost) {
+                    regions.push((*m, part));
+                }
+            }
+        }
+        drop(grow_phase);
+        self.report = ScopeReport {
+            worst_slack_before_ps: worst,
+            notes: selector_notes,
+            ..ScopeReport::default()
+        };
+        self.report.found = u32::try_from(regions.len()).unwrap_or(u32::MAX);
+        self.slack_len = slack.len();
+        self.regions = regions;
+        Ok(())
+    }
+
+    /// Reads region `index` from the netlist as it was before any splice (a region touches no
+    /// gate of another) and times it by the provider. `None` for a region that cannot be read
+    /// (`SYN0432`, `SYN0433`): it is left as it is and says so.
+    fn prepare_one(&mut self, index: usize) -> Result<Option<Prepared>, Fail> {
+        let one = |d: Diagnostic| vec![d];
+        let (env, design) = (self.env, self.w.before);
+        let (m, g) = &self.regions[index];
+        let import_phase = env.live.phase("import");
+        let region = match import_region(design, &self.st.view, *m, g) {
+            Ok(r) => r,
+            // A region of constant gates only (`SYN0432`) or with a cell of mixed constant
+            // outputs (`SYN0433`) is left as it is, and says so.
+            Err(d)
+                if d.code().as_str() == crate::codes::SYN0432.as_str()
+                    || d.code().as_str() == crate::codes::SYN0433.as_str() =>
+            {
+                self.report.notes.push(d);
+                self.report.unreadable += 1;
+                return Ok(None);
+            }
+            Err(d) => return Err(one(d)),
+        };
+        let gate_ids: Vec<InstId> = region.region.gates.iter().map(|x| x.1).collect();
+        drop(import_phase);
+        let bounds_phase = env.live.phase("bounds");
+        let b = self
+            .prov
+            .times_in(
+                &region.nets,
+                &gate_ids,
+                &region.region.leaves,
+                &region.outputs,
+                &env.job,
+            )
+            .map_err(one)?;
+        let const_leaf = region
+            .leaf_nets
+            .iter()
+            .any(|&n| self.prov.net_is_constant(n));
+        drop(bounds_phase);
+        let times = ModuleTimes::from_bounds(&b);
+        if times.missing > 0 {
+            self.report.notes.push(
+                Diagnostic::new(
+                    SYN0418,
+                    format!(
+                        "module {}: {} of {} leaves of the region have no arrival time and are taken at time 0",
+                        design.name(*design.modules.name.get(m.raw())),
+                        times.missing,
+                        region.region.leaves.len()
+                    ),
+                )
+                .with_payload(serde_json::json!({
+                    "module": design.name(*design.modules.name.get(m.raw())),
+                    "missing": times.missing, "leaves": region.region.leaves.len(),
+                })),
+            );
+        }
+        Ok(Some(Prepared {
+            index,
+            module: *m,
+            region,
+            times,
+            const_leaf,
+        }))
+    }
+}
+
+impl Target for NetTarget<'_, '_> {
+    type Site = usize;
+    type Window = Prepared;
+    type Replacement = RegionCover;
+    type Spliced = Spliced;
+
+    /// Serial (the provider needs `&mut`; the reads are small against the covers).
+    fn prepare(&mut self, _first: usize, sites: &[usize]) -> Result<Vec<Option<Prepared>>, Fail> {
+        let mut wave: Vec<Option<Prepared>> = Vec::with_capacity(sites.len());
+        for &i in sites {
+            wave.push(self.prepare_one(i)?);
+        }
+        if let Some(o) = self.w.checks {
+            let words = u64::from(o.sim_words);
+            let nodes: u64 = wave
+                .iter()
+                .flatten()
+                .map(|p| u64::from(p.region.ir.node_count()))
+                .sum();
+            if wave.iter().any(Option::is_some) {
+                self.env
+                    .job
+                    .charge(nodes.max(1).saturating_mul(words))
+                    .map_err(|d| vec![d])?;
+            }
+        }
+        Ok(wave)
+    }
+
+    /// Classifies the cover of `p` and splices it. A region whose cover is the cells it has,
+    /// or reads a constant, is left as it is and counted.
+    fn splice(&mut self, p: &Prepared, c: RegionCover) -> Result<Option<Spliced>, Fail> {
+        let one = |d: Diagnostic| vec![d];
+        let w = self.w;
+        // The buffer of the cover's cells is looked up once. A region whose cover needs a buffer
+        // for an output and finds none is left as it is, and says so.
+        let buffer = w.lib.buffer();
         if buffer.is_none() && !c.feeds.is_empty() {
-            let name = t
-                .name(*t.design().modules.name.get(p.module.raw()))
+            let name = self
+                .t
+                .name(*self.t.design().modules.name.get(p.module.raw()))
                 .to_owned();
-            report.notes.push(no_buffer(&name, c.feeds.len()));
-            report.no_buffer += 1;
-            continue;
+            self.report.notes.push(no_buffer(&name, c.feeds.len()));
+            self.report.no_buffer += 1;
+            return Ok(None);
         }
         // A cover that drives an output from a constant or reads one, and a region that reads
         // a constant net of the timer, is left to the logic optimisation: an edit there makes
@@ -173,51 +327,49 @@ fn run_wave(
             || c.feeds.iter().any(|(_, s)| s.node().raw() == 0)
             || w.hooks.constant_cover(p.region.region.gates.len());
         if p.const_leaf || const_cover {
-            report.constant_left += 1;
-            report.constant_cover += u32::from(const_cover);
-            continue;
+            self.report.constant_left += 1;
+            self.report.constant_cover += u32::from(const_cover);
+            return Ok(None);
         }
-        report.regions += 1;
-        report.leaf_nets.extend(p.region.leaf_nets.iter().copied());
-        if cover_is_current(w.before, &p.region, c) {
-            report.unchanged += 1;
-            report
+        self.report.regions += 1;
+        self.report
+            .leaf_nets
+            .extend(p.region.leaf_nets.iter().copied());
+        if cover_is_current(w.before, &p.region, &c) {
+            self.report.unchanged += 1;
+            self.report
                 .unchanged_ids
                 .extend(p.region.region.gates.iter().map(|g| g.1));
-            continue;
+            return Ok(None);
         }
         // A rewrite that only shrinks never makes a region bigger: a cover with at least the
         // area of the cells it replaces (and the buffers of its feeds) leaves the region as it
         // is.
-        if w.rw.shrink_only() && !shrinks(w, p, c, buffer) {
-            report.skipped_larger += 1;
-            continue;
+        if w.rw.shrink_only() && !shrinks(&w, p, &c, buffer) {
+            self.report.skipped_larger += 1;
+            return Ok(None);
         }
-        report.spliced += 1;
-        kept.push((p, c));
-    }
-    let wave: Vec<&Prepared> = kept.iter().map(|k| k.0).collect();
-    let mut afters: Vec<NetRegion> = Vec::new();
-    for &(p, c) in &kept {
+        self.report.spliced += 1;
         let splice_phase = w.live.phase("splice");
-        let next = names.next(p.module);
+        let next = self.names.next(p.module);
         let s = splice(
             &p.region.ir,
-            t,
+            self.t,
             w.libs,
             buffer,
             &p.region.nets,
             &p.region.region,
             &p.region.outputs,
-            c,
+            &c,
             next,
         )
         .map_err(one)?;
+        let report = &mut self.report;
         report.replaced += u32::try_from(s.deleted.len()).unwrap_or(u32::MAX);
         report.created += u32::try_from(s.created.len()).unwrap_or(u32::MAX);
         report.relaxed += c.timing.as_ref().map_or(0, |x| x.relaxed);
         report.multi_before += two_output_cells(w.before, s.deleted.iter().copied());
-        report.multi_after += two_output_cells(t.design(), s.created.iter().map(|c| c.0));
+        report.multi_after += two_output_cells(self.t.design(), s.created.iter().map(|c| c.0));
         report
             .created_ids
             .extend(s.created.iter().map(|c| (p.module, c.0)));
@@ -227,30 +379,75 @@ fn run_wave(
         if w.hooks.armed()
             && let Some(first) = s.created.first()
         {
-            for pin in t.design().pins_of(first.0) {
-                t.connect(pin, None).map_err(|e| one(Diagnostic::from(e)))?;
+            for pin in self.t.design().pins_of(first.0) {
+                self.t
+                    .connect(pin, None)
+                    .map_err(|e| one(Diagnostic::from(e)))?;
             }
         }
         drop(splice_phase);
-        if w.checks.is_some() {
+        let after = if w.checks.is_some() {
             let _check = w.live.phase("check");
             // The new gates, read from the netlist as the transaction now has it, by the
             // instances the splice made, never by a name (the names of an open transaction
             // are not those of the database).
             let ids: Vec<InstId> = s.created.iter().map(|c| c.0).collect();
-            afters.push(import_after(t.design(), &p.region, p.module, &ids).map_err(one)?);
+            Some(import_after(self.t.design(), &p.region, p.module, &ids).map_err(one)?)
+        } else {
+            None
+        };
+        Ok(Some(Spliced { after }))
+    }
+}
+
+/// The generator side of the netlist target: the cover of a region and the check of its splice.
+pub(super) struct NetGen<'a> {
+    w: Wave<'a>,
+}
+
+impl<'a, 'b> Generator<NetTarget<'a, 'b>> for NetGen<'_> {
+    fn layout(&self) -> Layout {
+        Layout::Disjoint
+    }
+
+    fn seeding(&self) -> Seeding {
+        Seeding::WholeEachRound
+    }
+
+    fn phases(&self) -> Phases {
+        Phases {
+            rewrite: "cover",
+            check: "check",
         }
     }
-    if let Some(o) = w.checks {
-        let _check = w.live.phase("check");
-        // Each region on patterns of its own, fixed by the run seed and the region number.
-        let results = sc_kernel::try_map(&wave, |k, _| {
-            let seed = o.seed.wrapping_add(wave[k].index as u64);
-            check_region(&wave[k].region, &afters[k], &CheckOpts { seed, ..*o })
-        });
-        results.map_err(one)?;
+
+    fn checks(&self) -> bool {
+        self.w.checks.is_some()
     }
-    Ok(())
+
+    fn seeds(
+        &self,
+        t: &mut NetTarget<'a, 'b>,
+        _dirty: Option<&[usize]>,
+    ) -> Result<Vec<(usize, Priority)>, Fail> {
+        t.plan()?;
+        Ok((0..t.regions.len()).map(|i| (i, Priority(0))).collect())
+    }
+
+    fn rewrite(&self, p: &Prepared) -> Result<Option<(RegionCover, Gain)>, Diagnostic> {
+        let w = &self.w;
+        w.rw.rewrite(&p.region, &p.times, w.lib, w.opts)
+            .map(|c| Some((c, Gain(0))))
+    }
+
+    fn check(&self, p: &Prepared, s: &Spliced) -> Result<(), Diagnostic> {
+        let (Some(o), Some(after)) = (self.w.checks, s.after.as_ref()) else {
+            return Ok(());
+        };
+        // Each region on patterns of its own, fixed by the run seed and the region number.
+        let seed = o.seed.wrapping_add(p.index as u64);
+        check_region(&p.region, after, &CheckOpts { seed, ..*o })
+    }
 }
 
 /// One round of a scoped rewrite: the seeds of `rw` from the slack of the gates, the regions
@@ -270,8 +467,7 @@ fn run_wave(
 /// The diagnostics of the timer, the covers, the splices and the region checks.
 #[allow(
     clippy::too_many_arguments,
-    clippy::too_many_lines,
-    reason = "the steps of one round, in order"
+    reason = "the inputs of one round; the driver takes them as it finds them"
 )]
 pub(super) fn rewrite_round(
     env: &Env,
@@ -286,47 +482,15 @@ pub(super) fn rewrite_round(
     checks: Option<&CheckOpts>,
     hooks: &Hooks,
 ) -> Result<Planned, Vec<Diagnostic>> {
-    let one = |d: Diagnostic| vec![d];
     hooks.begin_round();
     let design = &snap.design;
     let Some(lib_set) = design.libs.as_deref() else {
-        return Err(one(Diagnostic::new(
+        return Err(vec![Diagnostic::new(
             SYN0507,
             "the design holds no library set: run `lib.load` first",
-        )));
+        )]);
     };
-    let bounds_phase = env.live.phase("bounds");
-    let job = &env.job;
-    let slack = prov.gate_slack_ready(&st.gates, job).map_err(one)?;
-    let worst = slack
-        .iter()
-        .copied()
-        .filter(|s| s.is_finite())
-        .min_by(f64::total_cmp);
-    let (seeds, selector_notes) = rw.seeds(design, &st.gates, &slack, worst);
-    drop(bounds_phase);
-    // The regions, in module order: the components of the grown seeds, cut by cost.
-    let grow_phase = env.live.phase("grow");
-    let mut regions: Vec<(ModuleId, Vec<InstId>)> = Vec::new();
-    for ((m, gates), seeds) in st.gates.iter().zip(&seeds) {
-        for r in grow_with(design, gates, seeds, rw.halo(), rw.siblings()) {
-            for part in split_by_cost(design, gates, &r, region_cost) {
-                regions.push((*m, part));
-            }
-        }
-    }
-    drop(grow_phase);
-    let mut report = ScopeReport {
-        worst_slack_before_ps: worst,
-        notes: selector_notes,
-        ..ScopeReport::default()
-    };
-    report.found = u32::try_from(regions.len()).unwrap_or(u32::MAX);
-    if regions.is_empty() {
-        return Ok(Planned::Noop(NoopWhy::NoGate(slack.len()), report));
-    }
-    let mut names = Names::new(&st.names);
-    let w = Wave {
+    let wave = Wave {
         libs: lib_set,
         lib,
         opts,
@@ -336,85 +500,35 @@ pub(super) fn rewrite_round(
         before: design,
         hooks,
     };
-    let size = sc_kernel::threads().max(1) * WAVE_PER_THREAD;
-    let mut done = 0usize;
-    while done < regions.len() {
-        let end = (done + size).min(regions.len());
-        // Serial (the provider needs `&mut`; the reads are small against the covers): the regions
-        // are read from the netlist as it was before any splice (a region touches no gate of
-        // another) and timed by the provider.
-        let mut wave: Vec<Prepared> = Vec::with_capacity(end - done);
-        for (at, (m, g)) in regions[done..end].iter().enumerate() {
-            let import_phase = env.live.phase("import");
-            let region = match import_region(design, &st.view, *m, g) {
-                Ok(r) => r,
-                // A region of constant gates only (`SYN0432`) or with a cell of mixed constant outputs
-                // (`SYN0433`) is left as it is, and says so.
-                Err(d)
-                    if d.code().as_str() == crate::codes::SYN0432.as_str()
-                        || d.code().as_str() == crate::codes::SYN0433.as_str() =>
-                {
-                    report.notes.push(d);
-                    report.unreadable += 1;
-                    continue;
-                }
-                Err(d) => return Err(one(d)),
-            };
-            let gate_ids: Vec<InstId> = region.region.gates.iter().map(|x| x.1).collect();
-            drop(import_phase);
-            let bounds_phase = env.live.phase("bounds");
-            let b = prov
-                .times_in(
-                    &region.nets,
-                    &gate_ids,
-                    &region.region.leaves,
-                    &region.outputs,
-                    &env.job,
-                )
-                .map_err(one)?;
-            let const_leaf = region.leaf_nets.iter().any(|&n| prov.net_is_constant(n));
-            drop(bounds_phase);
-            let times = ModuleTimes::from_bounds(&b);
-            if times.missing > 0 {
-                report.notes.push(
-                    Diagnostic::new(
-                        SYN0418,
-                        format!(
-                            "module {}: {} of {} leaves of the region have no arrival time and are taken at time 0",
-                            design.name(*design.modules.name.get(m.raw())),
-                            times.missing,
-                            region.region.leaves.len()
-                        ),
-                    )
-                    .with_payload(serde_json::json!({
-                        "module": design.name(*design.modules.name.get(m.raw())),
-                        "missing": times.missing, "leaves": region.region.leaves.len(),
-                    })),
-                );
-            }
-            wave.push(Prepared {
-                index: done + at,
-                module: *m,
-                region,
-                times,
-                const_leaf,
-            });
+    let (report, moved) = {
+        let mut target = NetTarget {
+            w: wave,
+            env,
+            prov,
+            st: &*st,
+            t,
+            names: Names::new(&st.names),
+            report: ScopeReport::default(),
+            region_cost,
+            slack_len: 0,
+            regions: Vec::new(),
+        };
+        run_round(
+            &mut target,
+            &NetGen { w: wave },
+            &env.live,
+            None,
+            &RoundCfg::default(),
+        )?;
+        if target.regions.is_empty() {
+            return Ok(Planned::Noop(
+                NoopWhy::NoGate(target.slack_len),
+                target.report,
+            ));
         }
-        if !wave.is_empty() {
-            if checks.is_some() {
-                let words = checks.map_or(0, |o| u64::from(o.sim_words));
-                let nodes: u64 = wave
-                    .iter()
-                    .map(|p| u64::from(p.region.ir.node_count()))
-                    .sum();
-                env.job
-                    .charge(nodes.max(1).saturating_mul(words))
-                    .map_err(one)?;
-            }
-            run_wave(t, &w, &wave, &mut names, &mut report)?;
-        }
-        done = end;
-    }
+        (target.report, target.names.moved)
+    };
+    let mut report = report;
     report.leaf_nets.sort_unstable();
     report.leaf_nets.dedup();
     report.unchanged_ids.sort_unstable();
@@ -427,8 +541,7 @@ pub(super) fn rewrite_round(
         };
         return Ok(Planned::Noop(why, report));
     }
-    let moved = names.moved;
     st.push_commit(design, t.design(), moved, &report)
-        .map_err(one)?;
+        .map_err(|d| vec![d])?;
     Ok(Planned::Spliced(report))
 }

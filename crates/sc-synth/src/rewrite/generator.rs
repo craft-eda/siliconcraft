@@ -12,6 +12,7 @@ use sc_api::diag::Diagnostic;
 use sc_core::id::{InstId, ModuleId};
 use sc_db::library::PinDirection;
 use sc_db::{Design, MasterRef};
+use sc_pass::rewrite::{Layout, Seeding};
 
 use crate::net_region::{GateInst, NetRegion};
 use crate::{
@@ -33,12 +34,12 @@ pub trait RegionGenerator: Sync {
         worst: Option<f64>,
     ) -> (Vec<Vec<InstId>>, Vec<Diagnostic>);
     /// How the regions of a round are laid out.
-    fn layout(&self) -> super::Layout {
-        super::Layout::Disjoint
+    fn layout(&self) -> Layout {
+        Layout::Disjoint
     }
     /// Where a round takes its seeds from.
-    fn seeding(&self) -> super::Seeding {
-        super::Seeding::WholeEachRound
+    fn seeding(&self) -> Seeding {
+        Seeding::WholeEachRound
     }
     /// The levels of fan-in gates the regions grow by.
     fn halo(&self) -> u32;

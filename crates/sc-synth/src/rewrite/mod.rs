@@ -13,7 +13,9 @@
 //!   the rounds of a loop, with one undo record;
 //! - [`RegionGenerator`] says where a round starts, how far its regions grow and how one is
 //!   covered; [`RemapGenerator`] is the timing remap (the critical region, the area recovery);
-//! - [`run_rounds`] is the round driver: the loop over `rewrite_round` with a mark per round,
+//! - [`run_rounds`] is the round loop of the netlist target on the generic driver of
+//!   `sc_pass::rewrite` (`drive` for the loop, `run_round` for the waves; `NetTarget` and `NetGen`
+//!   are the target and the generator): the loop over `rewrite_round` with a mark per round,
 //!   the commit and sync of the splices, and the [`RoundHooks`] of the caller (`after_splice`,
 //!   `judge`, `replan`);
 //! - [`Hooks`] are the test faults, all off unless a test sets one (feature `testing`);
@@ -28,8 +30,7 @@ mod round;
 mod state;
 
 pub use driver::{
-    Ended, Flow, Layout, Next, RoundEdit, RoundError, RoundHooks, Rounds, Seeding, Verdict,
-    area_delta, run_rounds,
+    Ended, Flow, Next, RoundEdit, RoundError, RoundHooks, Rounds, Verdict, area_delta, run_rounds,
 };
 pub use generator::{RegionGenerator, RemapGenerator, Selector};
 #[cfg(feature = "testing")]
@@ -37,4 +38,5 @@ pub use hooks::Armed;
 pub use hooks::Hooks;
 pub use report::{NoopWhy, Planned, ScopeReport};
 pub use round::RoundTiming;
+pub use sc_pass::rewrite::{Layout, Seeding};
 pub use state::{EngineState, fixed_names};
