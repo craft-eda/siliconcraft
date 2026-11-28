@@ -1,0 +1,842 @@
+//! SAT sweeping: the port of ABC `&fraig -x`.
+//!
+//! Source: `berkeley-abc/abc` at `bd23a971519f70b1a8dbb8d0a2c0574eeb69af69`,
+//! `src/proof/cec/cecSatG2.c`: `Cec4_ManSetParams` (the defaults), `Cec4_ManPerformSweeping` (the
+//! flow), `Cec4_RefineInit`, `Cec4_RefineClasses`, `Cec4_RefineOneClass` (the candidate classes),
+//! `Cec4_ManSimulate` (a round of simulation), `Cec4_ManGeneratePatterns` and
+//! `Cec4_ManGeneratePatterns_rec` (the guided simulation), `Cec4_ManPackAddPattern` (patterns packed
+//! into the words), `Cec4_ManFindRepr`, `Cec4_ManSolveTwo` and `Cec4_ManSweepNode` (the SAT
+//! checks). The command `&fraig -x` is `Abc_CommandAbc9Fraig` in `src/base/abci/abc.c`.
+//! Basis: `[@mishchenko05; @mishchenko06c]` (`docs/references.toml`).
+//!
+//! The flow: random simulation gives candidate classes (nodes with equal values, or opposite
+//! values, on every pattern; the representative is the lowest node); guided simulation makes
+//! patterns that tell the members of a class apart from the structure; then the nodes are taken
+//! in order, each is built in the new hashed network and, when it has a representative, a SAT
+//! query with a conflict budget decides the pair. A proof merges the node; a counter-example is
+//! a new pattern (it refines the classes at the next simulation); a pair the budget leaves open
+//! stays apart and is counted.
+//!
+//! Restructured against the source:
+//! - the simulation is `sc-sim` over the whole network; where ABC re-simulates the cone of the
+//!   nodes it compares (`Cec4_ManSimulate_rec`), the whole graph is evaluated when a row is
+//!   needed after new counter-examples (the same values, more work per counter-example);
+//! - one solver (`sc-sat`), no solver type; the conflict budget is of the call, the job is the
+//!   caller's;
+//! - the counter-example holds the inputs of the cones of the two nodes (the other inputs keep
+//!   their random bits, as in ABC);
+//! - the "failed" mark is kept on the node of the new network (ABC sets it on the number of the
+//!   old network and reads it on the new one);
+//! - nodes with another tag are never merged (the key of the hashing holds the tag);
+//! - the seeds of the generator differ from ABC's, so the patterns differ; with every SAT call
+//!   decided the merges depend only on the classes (see the parity test).
+
+use std::cmp::Ordering;
+
+use sc_kernel::Job;
+use sc_sat::{Lit as SatLit, Model, SatResult};
+
+use crate::lit::Lit;
+use crate::net::{Kind, Xag};
+use crate::sweep::{Cnf, Rng, Sim, Sweep, SweepError, SweepStats, xag_gate};
+
+const NONE: u32 = u32::MAX;
+
+/// The parameters (`Cec4_ManSetParams`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FraigParams {
+    /// The words of 64 patterns of the simulation (`nWords`).
+    pub words: usize,
+    /// The rounds of random simulation after the first (`nRounds`).
+    pub rounds: usize,
+    /// The rounds of guided simulation (`nGenIters`).
+    pub gen_iters: usize,
+    /// The guided simulation stops when a round makes fewer patterns than `tries / iters_max`
+    /// (`nItersMax`).
+    pub iters_max: usize,
+    /// The conflict budget of a SAT call (`nBTLimit`); a node next to a node whose pair was
+    /// left open gets a tenth of it. `None`: no limit but the job.
+    pub conflicts: Option<u64>,
+    /// The calls after which the solver may be dropped (`nCallsRecycle`).
+    pub recycle_calls: u32,
+    /// The variables above which it is dropped (`nSatVarMax`; 0: never).
+    pub sat_vars: usize,
+    /// The seed of the pattern generator.
+    pub seed: u64,
+}
+
+impl Default for FraigParams {
+    fn default() -> Self {
+        FraigParams {
+            words: 4,
+            rounds: 10,
+            gen_iters: 100,
+            iters_max: 2000,
+            conflicts: Some(1_000_000),
+            recycle_calls: 500,
+            sat_vars: 1000,
+            seed: 1,
+        }
+    }
+}
+
+/// What a step of the explicit stack of `gen_rec` does next.
+enum Step {
+    Return(bool),
+    Tail(u32, bool),
+    Call(u32, bool, Cont),
+}
+
+/// The work of a call after its first child.
+#[derive(Clone, Copy)]
+enum Cont {
+    AndTrue {
+        f1: Lit,
+    },
+    Xor {
+        f1: Lit,
+        value: bool,
+        first_false: bool,
+    },
+}
+
+enum Pair {
+    Proved,
+    Disproved,
+    Open,
+}
+
+struct Man<'a> {
+    x: &'a Xag,
+    p: FraigParams,
+    n: u32,
+    n_in: u32,
+    sim: Sim,
+    rng: Rng,
+    /// The pattern bits of the inputs that hold a pattern (`vSimsPi`), `words` per input node.
+    present: Vec<u64>,
+    /// The last pattern bit used (`iPatsPi`).
+    pats: usize,
+    repr: Vec<u32>,
+    next: Vec<u32>,
+    color: Vec<bool>,
+    proved: Vec<bool>,
+    failed: Vec<bool>,
+    dirty: bool,
+    /// Bit 0: the node was given the value 0; bit 1: the value 1 (`fMark0`, `fMark1`).
+    mark: Vec<u8>,
+    cands: Vec<u32>,
+    pos_read: usize,
+    pos_write: usize,
+    stats: SweepStats,
+}
+
+impl Man<'_> {
+    fn phase(&self, n: u32) -> bool {
+        self.sim.row(n)[0] & 1 == 1
+    }
+
+    fn flip(&self, n: u32) -> u64 {
+        if self.phase(n) { u64::MAX } else { 0 }
+    }
+
+    /// Equal values, or opposite values, on every pattern (`Cec4_ObjSimEqual`).
+    fn sim_equal(&self, a: u32, b: u32) -> bool {
+        self.cmp_sig(a, b) == Ordering::Equal
+    }
+
+    /// The order of the values with the first pattern (all inputs 0) made 0.
+    fn cmp_sig(&self, a: u32, b: u32) -> Ordering {
+        let (fa, fb) = (self.flip(a), self.flip(b));
+        let (ra, rb) = (self.sim.row(a), self.sim.row(b));
+        for w in 0..self.sim.words() {
+            let o = (ra[w] ^ fa).cmp(&(rb[w] ^ fb));
+            if o != Ordering::Equal {
+                return o;
+            }
+        }
+        Ordering::Equal
+    }
+
+    /// Splits the nodes of `members` (ascending) by their values: a group of two or more is a
+    /// class with its lowest node as representative (`Cec4_RefineOneClass`).
+    fn refine_members(&mut self, members: &[u32]) {
+        for &m in members {
+            self.repr[m as usize] = NONE;
+            self.next[m as usize] = NONE;
+        }
+        let mut order = members.to_vec();
+        order.sort_by(|&a, &b| self.cmp_sig(a, b));
+        let mut i = 0;
+        while i < order.len() {
+            let mut j = i + 1;
+            while j < order.len() && self.sim_equal(order[i], order[j]) {
+                j += 1;
+            }
+            if j - i >= 2 {
+                let head = order[i];
+                for k in i + 1..j {
+                    self.repr[order[k] as usize] = head;
+                    self.next[order[k - 1] as usize] = order[k];
+                }
+            }
+            i = j;
+        }
+    }
+
+    fn class_of(&self, head: u32) -> Vec<u32> {
+        let mut v = vec![head];
+        let mut m = self.next[head as usize];
+        while m != NONE {
+            v.push(m);
+            m = self.next[m as usize];
+        }
+        v
+    }
+
+    /// The first classes: every node in one class, split by the values (`Cec4_RefineInit`).
+    fn init_classes(&mut self) {
+        self.sim.eval();
+        self.dirty = false;
+        let all: Vec<u32> = (0..self.n).collect();
+        self.refine_members(&all);
+    }
+
+    /// A round of simulation: the classes whose members differ are split (`Cec4_ManSimulate`).
+    fn simulate(&mut self) {
+        self.sim.eval();
+        self.dirty = false;
+        let mut flagged = Vec::new();
+        for i in self.n_in + 1..self.n {
+            let r = self.repr[i as usize];
+            if r == NONE || self.color[r as usize] || self.sim_equal(r, i) {
+                continue;
+            }
+            self.color[r as usize] = true;
+            flagged.push(r);
+        }
+        for r in flagged {
+            self.color[r as usize] = false;
+            let members = self.class_of(r);
+            self.refine_members(&members);
+        }
+    }
+
+    /// New random words in the inputs; the first pattern stays all 0 (`Cec4_ManSimulateCis`).
+    fn simulate_inputs(&mut self) {
+        for i in 1..=self.n_in {
+            for w in 0..self.sim.words() {
+                let v = self.rng.word();
+                self.sim.row_mut(i)[w] = v;
+            }
+            self.sim.row_mut(i)[0] <<= 1;
+        }
+        self.pats = 0;
+    }
+
+    fn input_bit(&self, node: u32, bit: usize) -> bool {
+        self.sim.row(node)[bit / 64] >> (bit % 64) & 1 == 1
+    }
+
+    fn flip_input_bit(&mut self, node: u32, bit: usize) {
+        self.sim.row_mut(node)[bit / 64] ^= 1u64 << (bit % 64);
+    }
+
+    fn present_bit(&self, node: u32, bit: usize) -> bool {
+        self.present[node as usize * self.sim.words() + bit / 64] >> (bit % 64) & 1 == 1
+    }
+
+    fn clear_present(&mut self) {
+        self.present.iter_mut().for_each(|w| *w = 0);
+    }
+
+    /// `Cec4_ManPackAddPatternTry`: the pattern in bit `bit` when no input of it holds another.
+    fn pack_try(&mut self, bit: usize, lits: &[(u32, bool)]) -> bool {
+        for &(n, v) in lits {
+            if self.present_bit(n, bit) && self.input_bit(n, bit) != v {
+                return false;
+            }
+        }
+        let words = self.sim.words();
+        for &(n, v) in lits {
+            self.present[n as usize * words + bit / 64] |= 1u64 << (bit % 64);
+            if self.input_bit(n, bit) != v {
+                self.flip_input_bit(n, bit);
+            }
+        }
+        true
+    }
+
+    /// `Cec4_ManPackAddPatterns`: the patterns with one input of the pattern flipped, next to it.
+    fn pack_neighbours(&mut self, bit: usize, lits: &[(u32, bool)]) {
+        let limit = lits.len().min(64 * self.sim.words() - 1);
+        for k in 0..limit {
+            let local = (bit + k + 1) % limit + 1;
+            for (i, &(n, v)) in lits.iter().enumerate() {
+                if self.present_bit(n, local) {
+                    continue;
+                }
+                let want = v ^ (i == k);
+                if self.input_bit(n, local) != want {
+                    self.flip_input_bit(n, local);
+                }
+            }
+        }
+    }
+
+    /// `Cec4_ManPackAddPattern`: the number of tries used, or all the bits when none was free.
+    fn pack_add(&mut self, lits: &[(u32, bool)], extend: bool) -> usize {
+        let total = 64 * self.sim.words();
+        let mut k = 1;
+        while k < total - 1 {
+            self.pats += 1;
+            if self.pats == total - 1 {
+                self.pats = 1;
+            }
+            if self.pack_try(self.pats, lits) {
+                if extend {
+                    self.pack_neighbours(self.pats, lits);
+                }
+                return k;
+            }
+            k += 1;
+        }
+        self.pats = k;
+        if self.pack_try(self.pats, lits) && extend {
+            self.pack_neighbours(self.pats, lits);
+        }
+        total
+    }
+
+    fn lit_has(&self, f: Lit, v: bool) -> bool {
+        let m = self.mark[f.node() as usize];
+        if v ^ f.is_compl() {
+            m & 2 != 0
+        } else {
+            m & 1 != 0
+        }
+    }
+
+    fn assigned(&self, f: Lit) -> bool {
+        self.mark[f.node() as usize] != 0
+    }
+
+    /// `Cec4_ObjFan0IsImpliedValue`: the fanin `f` is a gate that its marked fanins force to
+    /// the value `v` at the literal.
+    fn implied(&self, f: Lit, v: bool) -> bool {
+        if f.node() <= self.n_in {
+            return false;
+        }
+        let v = v ^ f.is_compl();
+        let Some((_, g)) = xag_gate(self.x, f.node()) else {
+            return false;
+        };
+        if v {
+            self.lit_has(g[0], true) && self.lit_has(g[1], true)
+        } else {
+            self.lit_has(g[0], false) || self.lit_has(g[1], false)
+        }
+    }
+
+    /// `Cec4_ManGeneratePatterns_rec` on an explicit stack (a deep network does not overflow
+    /// the call stack): gives `node` the value `value` and the nodes it needs, down to inputs,
+    /// which go to `pat`; `false` on a conflict.
+    fn gen_rec(
+        &mut self,
+        node: u32,
+        value: bool,
+        pat: &mut Vec<(u32, bool)>,
+        visit: &mut Vec<u32>,
+    ) -> bool {
+        let mut conts: Vec<Cont> = Vec::new();
+        let mut step = self.gen_enter(node, value, pat, visit);
+        loop {
+            let ret = match step {
+                Step::Return(b) => b,
+                Step::Tail(n, v) => {
+                    step = self.gen_enter(n, v, pat, visit);
+                    continue;
+                }
+                Step::Call(n, v, c) => {
+                    conts.push(c);
+                    step = self.gen_enter(n, v, pat, visit);
+                    continue;
+                }
+            };
+            // A result goes to the caller that waits for it; a conflict goes through all.
+            if !ret {
+                return false;
+            }
+            match conts.pop() {
+                None => return true,
+                Some(c) => step = self.gen_resume(c),
+            }
+        }
+    }
+
+    /// The part of a call before its first child.
+    fn gen_enter(
+        &mut self,
+        node: u32,
+        value: bool,
+        pat: &mut Vec<(u32, bool)>,
+        visit: &mut Vec<u32>,
+    ) -> Step {
+        self.mark[node as usize] |= if value { 2 } else { 1 };
+        visit.push(node);
+        let Some((kind, g)) = xag_gate(self.x, node) else {
+            if node != 0 {
+                pat.push((node, value));
+            }
+            return Step::Return(true);
+        };
+        let (f0, f1) = (g[0], g[1]);
+        if kind == Kind::Xor {
+            let (a0, a1) = (self.assigned(f0), self.assigned(f1));
+            if a0 && a1 {
+                return Step::Return(value == (self.lit_has(f0, true) ^ self.lit_has(f1, true)));
+            }
+            if a0 {
+                return Step::Tail(f1.node(), value ^ self.lit_has(f0, true));
+            }
+            if a1 {
+                return Step::Tail(f0.node(), value ^ self.lit_has(f1, true));
+            }
+            let first_false = self.rng.word() & 1 == 1;
+            return Step::Call(
+                f0.node(),
+                !first_false,
+                Cont::Xor {
+                    f1,
+                    value,
+                    first_false,
+                },
+            );
+        }
+        if value {
+            if self.lit_has(f0, false) || self.lit_has(f1, false) {
+                return Step::Return(false);
+            }
+            if !self.lit_has(f0, true) {
+                return Step::Call(f0.node(), !f0.is_compl(), Cont::AndTrue { f1 });
+            }
+            return self.gen_resume(Cont::AndTrue { f1 });
+        }
+        if self.lit_has(f0, true) && self.lit_has(f1, true) {
+            return Step::Return(false);
+        }
+        if self.lit_has(f0, false) || self.lit_has(f1, false) {
+            return Step::Return(true);
+        }
+        let (n0, n1) = (f0.node(), f1.node());
+        let (c0, c1) = (f0.is_compl(), f1.is_compl());
+        if self.lit_has(f0, true) {
+            return Step::Tail(n1, c1);
+        }
+        if self.lit_has(f1, true) {
+            return Step::Tail(n0, c0);
+        }
+        if self.implied(f0, false) {
+            Step::Tail(n0, c0)
+        } else if self.implied(f1, false) || self.implied(f0, true) {
+            Step::Tail(n1, c1)
+        } else if self.implied(f1, true) {
+            Step::Tail(n0, c0)
+        } else if self.rng.word() & 1 == 1 {
+            Step::Tail(n1, c1)
+        } else {
+            Step::Tail(n0, c0)
+        }
+    }
+
+    /// The part of a call after its first child gave `true`.
+    fn gen_resume(&self, c: Cont) -> Step {
+        match c {
+            Cont::AndTrue { f1 } => {
+                if self.lit_has(f1, true) {
+                    Step::Return(true)
+                } else {
+                    Step::Tail(f1.node(), !f1.is_compl())
+                }
+            }
+            Cont::Xor {
+                f1,
+                value,
+                first_false,
+            } => {
+                // The second operand takes the value that completes the XOR, unless it has
+                // one: then it decides.
+                let need = if first_false { value } else { !value };
+                if self.lit_has(f1, !need) {
+                    Step::Return(false)
+                } else if self.lit_has(f1, need) {
+                    Step::Return(true)
+                } else {
+                    Step::Tail(f1.node(), need)
+                }
+            }
+        }
+    }
+
+    /// `Cec4_ManGeneratePatternOne`: a pattern with `repr = rv` and `cand = cv`.
+    fn gen_one(
+        &mut self,
+        repr: u32,
+        rv: bool,
+        cand: u32,
+        cv: bool,
+        pat: &mut Vec<(u32, bool)>,
+    ) -> bool {
+        if repr == 0 && rv {
+            return false;
+        }
+        pat.clear();
+        let mut visit = Vec::new();
+        let ok = (repr == 0 || self.gen_rec(repr, rv, pat, &mut visit))
+            && self.gen_rec(cand, cv, pat, &mut visit);
+        for n in visit {
+            self.mark[n as usize] = 0;
+        }
+        ok
+    }
+
+    fn cand_start(&mut self) {
+        self.cands = (1..self.n)
+            .filter(|&i| self.repr[i as usize] != NONE)
+            .collect();
+        for i in 0..self.cands.len() {
+            let j = self.rng.below(self.cands.len());
+            self.cands.swap(i, j);
+        }
+        self.pos_read = 0;
+        self.pos_write = 0;
+    }
+
+    /// `Cec4_ManCandIterNext`: the next node that still has a representative, or 0.
+    fn cand_next(&mut self) -> u32 {
+        while !self.cands.is_empty() {
+            let c = self.cands[self.pos_read];
+            let keep = self.repr[c as usize] != NONE;
+            if keep {
+                self.cands[self.pos_write] = c;
+                self.pos_write += 1;
+            }
+            self.pos_read += 1;
+            if self.pos_read == self.cands.len() {
+                self.cands.truncate(self.pos_write);
+                self.pos_write = 0;
+                self.pos_read = 0;
+            }
+            if keep {
+                return c;
+            }
+        }
+        0
+    }
+
+    /// `Cec4_ManGeneratePatterns`: patterns that tell a node from its representative; `true`
+    /// while it is worth another round.
+    fn generate(&mut self) -> bool {
+        let words = self.sim.words();
+        let n_pats = 100 * 64 * words;
+        let (mut count, mut tries) = (0usize, n_pats);
+        self.pats = 0;
+        self.clear_present();
+        let mut pat = Vec::new();
+        for i in 0..n_pats {
+            let c = self.cand_next();
+            if c == 0 {
+                continue;
+            }
+            let r = self.repr[c as usize];
+            let (cv, rv) = (self.phase(c), self.phase(r));
+            let mut ok = self.gen_one(r, rv, c, !cv, &mut pat);
+            if !ok {
+                ok = self.gen_one(r, !rv, c, cv, &mut pat);
+            }
+            if ok {
+                let ret = self.pack_add(&pat, true);
+                count += 1;
+                if ret == 64 * words || count == 8 * 64 * words {
+                    tries = i;
+                    break;
+                }
+            }
+        }
+        self.stats.guided += u32::try_from(count).unwrap_or(u32::MAX);
+        count >= tries / self.p.iters_max.max(1)
+    }
+
+    /// The simulation of `Cec4_ManPerformSweeping`: one round makes the classes, `rounds` more
+    /// split them, then the guided rounds.
+    fn simulation_stage(&mut self) {
+        self.simulate_inputs();
+        self.init_classes();
+        for _ in 0..self.p.rounds {
+            self.simulate_inputs();
+            self.simulate();
+        }
+        self.cand_start();
+        let mut go = true;
+        for _ in 0..self.p.gen_iters {
+            if !go {
+                break;
+            }
+            self.simulate_inputs();
+            go = self.generate();
+            self.simulate();
+        }
+        self.pats = 0;
+        self.clear_present();
+    }
+
+    /// The rows are those of the current input bits (`Cec4_ManSimulate_rec` for the whole graph).
+    fn fresh(&mut self) {
+        if self.dirty {
+            self.sim.eval();
+            self.dirty = false;
+        }
+    }
+
+    /// `Cec4_ManFindRepr`: the representative, or an earlier member of its class that has the
+    /// values of `i` on all the patterns so far.
+    fn find_repr(&mut self, i: u32) -> Option<u32> {
+        let r = self.repr[i as usize];
+        self.fresh();
+        if self.sim_equal(i, r) {
+            return Some(r);
+        }
+        let mut m = self.next[r as usize];
+        while m != NONE && m != i {
+            if !(self.proved[m as usize] || self.failed[m as usize]) && self.sim_equal(i, m) {
+                return Some(m);
+            }
+            m = self.next[m as usize];
+        }
+        None
+    }
+}
+
+struct Sweeper<'a> {
+    m: Man<'a>,
+    nw: Xag,
+    cnf: Cnf,
+    calls_since: u32,
+    fails: Vec<bool>,
+}
+
+impl Sweeper<'_> {
+    fn failed_new(&self, n: u32) -> bool {
+        self.fails.get(n as usize).copied().unwrap_or(false)
+    }
+
+    fn set_failed_new(&mut self, n: u32) {
+        if n as usize >= self.fails.len() {
+            self.fails.resize(n as usize + 1, false);
+        }
+        self.fails[n as usize] = true;
+    }
+
+    /// The inputs of the cone of `a` and `b` in the new network with their model values.
+    fn cone_pattern(&self, a: u32, b: u32, model: &Model) -> Vec<(u32, bool)> {
+        let mut seen = vec![false; self.nw.num_nodes() as usize];
+        let mut stack = vec![a, b];
+        let mut out = Vec::new();
+        while let Some(n) = stack.pop() {
+            if std::mem::replace(&mut seen[n as usize], true) {
+                continue;
+            }
+            match self.nw.gate(n) {
+                Some(g) => stack.extend(g.fanins.iter().map(|l| l.node())),
+                None if n > 0 => {
+                    let v = self.cnf.known(n).is_some_and(|v| model.value(v));
+                    out.push((n, v));
+                }
+                None => {}
+            }
+        }
+        out.sort_unstable();
+        out
+    }
+
+    /// `Cec4_ManSolveTwo`: the pair of new nodes `n0`, `n1` is equal up to `fcompl`, or not.
+    fn solve_two(
+        &mut self,
+        mut n0: u32,
+        mut n1: u32,
+        fcompl: bool,
+        job: &Job,
+    ) -> Result<Pair, SweepError> {
+        if n1 < n0 {
+            std::mem::swap(&mut n0, &mut n1);
+        }
+        let limit = self.m.p.conflicts.map(|c| {
+            if self.failed_new(n0) || self.failed_new(n1) {
+                (c / 10).max(1)
+            } else {
+                c
+            }
+        });
+        self.calls_since += 1;
+        if self.calls_since > self.m.p.recycle_calls
+            && self.cnf.num_used() > self.m.p.sat_vars
+            && self.m.p.sat_vars > 0
+        {
+            self.cnf.reset();
+            self.calls_since = 0;
+            self.m.stats.recycled += 1;
+        }
+        let nw = &self.nw;
+        let gate = |n: u32| xag_gate(nw, n);
+        let v0 = self.cnf.var_of(n0, &gate);
+        let v1 = self.cnf.var_of(n1, &gate);
+        self.m.stats.sat_calls += 1;
+        let first = [SatLit::neg(v0), SatLit::new(v1, !fcompl)];
+        match self.cnf.solve(&first, limit, job)? {
+            SatResult::Sat(model) => return Ok(self.counter_example(n0, n1, &model)),
+            SatResult::Exhausted => return Ok(Pair::Open),
+            SatResult::Unsat(_) => {}
+        }
+        if n0 > 0 {
+            let second = [SatLit::pos(v0), SatLit::new(v1, fcompl)];
+            match self.cnf.solve(&second, limit, job)? {
+                SatResult::Sat(model) => return Ok(self.counter_example(n0, n1, &model)),
+                SatResult::Exhausted => return Ok(Pair::Open),
+                SatResult::Unsat(_) => {}
+            }
+        }
+        Ok(Pair::Proved)
+    }
+
+    /// A counter-example becomes the next pattern; when the words are full the classes are
+    /// split (`Cec4_ManSweepNode`).
+    fn counter_example(&mut self, n0: u32, n1: u32, model: &Model) -> Pair {
+        let pat = self.cone_pattern(n0, n1, model);
+        self.m.stats.patterns += 1;
+        self.m.pats += 1;
+        let bit = self.m.pats;
+        for (n, v) in pat {
+            if self.m.input_bit(n, bit) != v {
+                self.m.flip_input_bit(n, bit);
+            }
+        }
+        self.m.dirty = true;
+        if self.m.pats == 64 * self.m.sim.words() - 2 {
+            self.m.simulate();
+            self.m.pats = 0;
+            self.m.clear_present();
+        }
+        Pair::Disproved
+    }
+}
+
+/// SAT sweeping of `x` (ABC `&fraig -x`): the nodes proved equal, or equal to the constant, are
+/// merged. The result is hashed and has no dead node.
+///
+/// A pair that the conflict budget leaves open is counted in `open` and not merged. The result
+/// computes the same function at every output as `x`.
+///
+/// # Errors
+/// `KRN0002` or `KRN0003` of the job, or a network the simulation cannot hold.
+pub fn fraig(x: &Xag, p: &FraigParams, job: &Job) -> Result<Sweep<SweepStats>, SweepError> {
+    let p = FraigParams {
+        words: p.words.max(1),
+        ..*p
+    };
+    let n = x.num_nodes();
+    let n_in = x.num_inputs();
+    let man = Man {
+        x,
+        p,
+        n,
+        n_in,
+        sim: Sim::new(x, p.words)?,
+        rng: Rng::new(p.seed),
+        present: vec![0; (n_in as usize + 1) * p.words],
+        pats: 0,
+        repr: vec![NONE; n as usize],
+        next: vec![NONE; n as usize],
+        color: vec![false; n as usize],
+        proved: vec![false; n as usize],
+        failed: vec![false; n as usize],
+        dirty: false,
+        mark: vec![0; n as usize],
+        cands: Vec::new(),
+        pos_read: 0,
+        pos_write: 0,
+        stats: SweepStats::default(),
+    };
+    let mut s = Sweeper {
+        m: man,
+        nw: Xag::new(n_in),
+        cnf: Cnf::new(),
+        calls_since: 0,
+        fails: Vec::new(),
+    };
+    s.m.simulation_stage();
+    let phase: Vec<bool> = (0..n).map(|i| s.m.phase(i)).collect();
+    let count = |f: &dyn Fn(u32) -> bool| {
+        u32::try_from((0..n).filter(|&i| f(i)).count()).unwrap_or(u32::MAX)
+    };
+    s.m.stats.candidates = count(&|i| s.m.repr[i as usize] != NONE);
+    s.m.stats.classes = count(&|i| s.m.repr[i as usize] == NONE && s.m.next[i as usize] != NONE);
+    // The sweep, in node order.
+    let mut val: Vec<Lit> = vec![Lit::FALSE; n as usize];
+    for i in 0..n_in {
+        val[i as usize + 1] = s.nw.input(i);
+    }
+    let tag = |i: u32| x.gate(i).map_or(0, |g| g.tag);
+    for i in n_in + 1..n {
+        let Some(g) = x.gate(i) else { continue };
+        let a = val[g.fanins[0].node() as usize].not_if(g.fanins[0].is_compl());
+        let b = val[g.fanins[1].node() as usize].not_if(g.fanins[1].is_compl());
+        let v = match g.kind {
+            Kind::And => s.nw.and_tagged(a, b, g.tag),
+            Kind::Xor => s.nw.xor_tagged(a, b, g.tag),
+        };
+        val[i as usize] = v;
+        if let Some(ng) = s.nw.gate(v.node()) {
+            let (f0, f1) = (ng.fanins[0].node(), ng.fanins[1].node());
+            if s.failed_new(f0) || s.failed_new(f1) {
+                s.set_failed_new(v.node());
+            }
+        }
+        if s.m.repr[i as usize] == NONE {
+            continue;
+        }
+        let Some(r) = s.m.find_repr(i) else { continue };
+        if r != 0 && tag(r) != tag(i) {
+            s.m.stats.tag_skipped += 1;
+            continue;
+        }
+        let rel = phase[i as usize] ^ phase[r as usize];
+        let rv = val[r as usize];
+        if v.node() == rv.node() {
+            s.m.proved[i as usize] = true;
+            s.m.stats.structural += 1;
+            continue;
+        }
+        let fcompl = v.is_compl() ^ rv.is_compl() ^ rel;
+        match s.solve_two(rv.node(), v.node(), fcompl, job)? {
+            Pair::Proved => {
+                s.m.proved[i as usize] = true;
+                s.m.stats.proved += 1;
+                val[i as usize] = rv.not_if(rel);
+            }
+            Pair::Disproved => s.m.stats.disproved += 1,
+            Pair::Open => {
+                s.m.stats.open += 1;
+                s.m.failed[i as usize] = true;
+                s.set_failed_new(v.node());
+            }
+        }
+    }
+    for o in x.outputs() {
+        let l = val[o.node() as usize].not_if(o.is_compl());
+        s.nw.add_output(l);
+    }
+    Ok(Sweep {
+        xag: s.nw.cleanup_dangling(),
+        stats: s.m.stats,
+    })
+}

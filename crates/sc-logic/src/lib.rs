@@ -24,6 +24,8 @@ pub mod cut;
 pub mod dec;
 pub mod factor;
 pub mod fixtures;
+pub mod fraig;
+pub mod functional_reduction;
 pub mod inc;
 pub mod isop;
 pub mod lit;
@@ -34,13 +36,17 @@ pub mod refactor;
 pub mod rwr;
 mod rwr_data;
 pub mod strash;
+pub mod sweep;
 pub mod tt;
 
 pub use balance::{BalanceParams, balance, depth, levels};
+pub use fraig::{FraigParams, fraig};
+pub use functional_reduction::{FrParams, FrStats, functional_reduction};
 pub use lit::Lit;
 pub use net::{Gate, Kind, NetError, Prices, Xag, from_aig, isomorphic};
 pub use strash::{
     AndFanins, Fold, StrashKey, StrashTable, XorShape, fold_and, fold_and_two_level, fold_xor,
     xor_shape,
 };
+pub use sweep::{Sweep, SweepError, SweepStats};
 pub use tt::Tt;

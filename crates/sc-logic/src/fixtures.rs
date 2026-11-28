@@ -336,3 +336,122 @@ pub fn rewrite_inputs() -> Vec<(String, Aig)> {
     v.push(random("rand_e", 5, 24, 2000));
     v
 }
+
+/// A 6-bit adder twice in one network, once as a ripple chain and once with every carry as a
+/// flat sum of products of generates and propagates: equal functions, different structure.
+fn adder_pair() -> (String, Aig) {
+    const BITS: usize = 6;
+    let mut r = Raw::new(2 * BITS as u32);
+    let x: Vec<u32> = (0..BITS as u32).map(Raw::input).collect();
+    let y: Vec<u32> = (0..BITS as u32)
+        .map(|i| Raw::input(BITS as u32 + i))
+        .collect();
+    let mut outs = Vec::new();
+    let mut carry = 0u32;
+    let mut g = Vec::new();
+    let mut p = Vec::new();
+    for i in 0..BITS {
+        let t = r.xor(x[i], y[i]);
+        p.push(t);
+        g.push(r.and(x[i], y[i]));
+        outs.push(r.xor(t, carry));
+        let pc = r.and(t, carry);
+        carry = r.or(g[i], pc);
+    }
+    outs.push(carry);
+    // Flat carries: c(i+1) = OR over j <= i of g[j] & p[j+1] & ... & p[i].
+    let mut flat: Vec<u32> = vec![0];
+    for i in 0..BITS {
+        let mut terms = Vec::new();
+        for j in 0..=i {
+            let mut t = g[j];
+            for &pk in &p[j + 1..=i] {
+                t = r.and(t, pk);
+            }
+            terms.push(t);
+        }
+        let mut c = terms[0];
+        for &t in &terms[1..] {
+            c = r.or(c, t);
+        }
+        flat.push(c);
+    }
+    for i in 0..BITS {
+        outs.push(r.xor(p[i], flat[i]));
+    }
+    outs.push(flat[BITS]);
+    ("adder_pair".to_owned(), r.finish(outs))
+}
+
+/// A 3x3 multiplier twice: the bits of a column are added first to last, and last to first.
+fn mult_pair() -> (String, Aig) {
+    let mut r = Raw::new(6);
+    let mut outs = Vec::new();
+    for reverse in [false, true] {
+        let mut cols: Vec<Vec<u32>> = vec![vec![]; 6];
+        for i in 0..3 {
+            for j in 0..3 {
+                let pp = r.and(Raw::input(i), Raw::input(3 + j));
+                cols[(i + j) as usize].push(pp);
+            }
+        }
+        let mut carry_in: Vec<u32> = Vec::new();
+        for col in &cols {
+            let mut bits = col.clone();
+            bits.append(&mut carry_in);
+            let mut next = Vec::new();
+            while bits.len() > 1 {
+                let (p, q) = if reverse {
+                    (bits.pop().unwrap_or(0), bits.pop().unwrap_or(0))
+                } else {
+                    (bits.remove(0), bits.remove(0))
+                };
+                let s = r.xor(p, q);
+                let c = r.and(p, q);
+                if reverse {
+                    bits.insert(0, s);
+                } else {
+                    bits.push(s);
+                }
+                next.push(c);
+            }
+            outs.push(bits.first().copied().unwrap_or(0));
+            carry_in = next;
+        }
+    }
+    ("mult_pair".to_owned(), r.finish(outs))
+}
+
+/// An AND of eight inputs written in two association orders, and a constant 0 hidden in the
+/// product of two cones.
+fn assoc_pair() -> (String, Aig) {
+    let mut r = Raw::new(8);
+    let v: Vec<u32> = (0..8).map(Raw::input).collect();
+    let mut left = v[0];
+    for &x in &v[1..] {
+        left = r.and(left, x);
+    }
+    let mut right = v[7];
+    for &x in v[..7].iter().rev() {
+        right = r.and(x, right);
+    }
+    let a = r.and(v[0], v[1]);
+    let b = r.and(v[0], v[1] ^ 1);
+    let zero = r.and(a, b);
+    let xo = r.or(left, zero);
+    (
+        "assoc_pair".to_owned(),
+        r.finish(vec![left, right, xo, zero]),
+    )
+}
+
+/// The inputs of the recorded rows of the SAT sweeping: the rows of the hashing and networks
+/// that hold equal functions in different structures.
+#[must_use]
+pub fn sweep_inputs() -> Vec<(String, Aig)> {
+    let mut v = raw_inputs();
+    v.push(adder_pair());
+    v.push(mult_pair());
+    v.push(assoc_pair());
+    v
+}

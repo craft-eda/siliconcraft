@@ -1,0 +1,325 @@
+//! The parts the two sweepers share ([`mod@crate::fraig`] and [`mod@crate::functional_reduction`]): the
+//! error, the counts, a seeded generator, the simulation of a network over `sc-sim`, and the CNF
+//! of a network made on demand over `sc-sat`.
+//!
+//! Source: ABC `src/proof/cec/cecSatG2.c` (`Cec4_ObjGetCnfVar`: one variable per node, made when
+//! a query reaches it, the clauses of the gate with it; `Cec4_ManSatSolverRecycle`),
+//! `berkeley-abc/abc` at `bd23a971519f70b1a8dbb8d0a2c0574eeb69af69`; mockturtle
+//! `include/mockturtle/algorithms/circuit_validator.hpp` (`add_clauses_for_2input_gate`,
+//! `restart`), `lsils/mockturtle` at `a3f817de4005ee6ae12b4dd1ffcf4a4f910691d7`.
+//!
+//! Restructured against the sources: one solver trait (`sc-sat`) instead of the solvers of the
+//! tools; the simulation is `sc-sim` (the whole graph is evaluated when a row is needed after new
+//! patterns, where ABC and mockturtle re-simulate a cone or a node); the CNF is made without a
+//! recursion (an explicit stack), so a deep network does not overflow the stack.
+
+use std::fmt;
+
+use sc_api::diag::Diagnostic;
+use sc_kernel::Job;
+use sc_sat::{BatSolver, Budget, Lit as SatLit, SatResult, SatSolver, Var, gates};
+use sc_sim::{Edge, Graph, Id, Spec, Values, mix};
+
+use crate::inc::{IncAig, Obj};
+use crate::lit::Lit;
+use crate::net::{Gate, Kind, Xag};
+
+/// Why a sweep stopped.
+#[derive(Clone, Debug)]
+pub enum SweepError {
+    /// The job of the caller was cancelled or went over its budget (`KRN0003`, `KRN0002`).
+    Job(Diagnostic),
+    /// The simulation graph could not be made (a network too large for it).
+    Sim(String),
+    /// The network has a gate or a tag the sweeper does not take (XOR gates and tags need the
+    /// immutable sweeper).
+    Unsupported(String),
+}
+
+impl fmt::Display for SweepError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SweepError::Job(d) => write!(f, "{}", d.message),
+            SweepError::Sim(m) | SweepError::Unsupported(m) => f.write_str(m),
+        }
+    }
+}
+
+impl std::error::Error for SweepError {}
+
+impl From<Diagnostic> for SweepError {
+    fn from(d: Diagnostic) -> Self {
+        SweepError::Job(d)
+    }
+}
+
+/// What a sweep did. Every pair that a SAT call did not decide is counted in `open` and is not
+/// merged.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SweepStats {
+    /// The classes of two nodes or more when the SAT part started.
+    pub classes: u32,
+    /// The nodes that had a representative when the SAT part started (the constant class
+    /// included).
+    pub candidates: u32,
+    /// The SAT queries of a pair (one pair is one or two solver calls).
+    pub sat_calls: u32,
+    /// Pairs proved equal: merged.
+    pub proved: u32,
+    /// Pairs the solver told apart: a counter-example refines the classes.
+    pub disproved: u32,
+    /// Pairs the conflict budget left open: counted, never merged.
+    pub open: u32,
+    /// Nodes that the hashing of the new network had already made equal to their
+    /// representative: merged without a call.
+    pub structural: u32,
+    /// Pairs not tried because the two nodes carry another tag.
+    pub tag_skipped: u32,
+    /// Counter-example patterns added to the simulation.
+    pub patterns: u32,
+    /// Patterns made from the classes by the guided simulation.
+    pub guided: u32,
+    /// Times the solver was dropped and the clauses made again.
+    pub recycled: u32,
+}
+
+/// The answer of a sweep: the reduced network and what was done.
+#[derive(Clone, Debug)]
+pub struct Sweep<S> {
+    /// The reduced network: the proved nodes merged, the dead nodes removed.
+    pub xag: Xag,
+    /// The counts.
+    pub stats: S,
+}
+
+/// `SplitMix64` (the finaliser of `sc-sim`, one generator for the crate).
+#[derive(Clone, Debug)]
+pub(crate) struct Rng(u64);
+
+impl Rng {
+    pub(crate) fn new(seed: u64) -> Rng {
+        Rng(seed)
+    }
+
+    pub(crate) fn word(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(sc_sim::GOLDEN);
+        mix(self.0)
+    }
+
+    /// A number below `n` (`n > 0`).
+    pub(crate) fn below(&mut self, n: usize) -> usize {
+        usize::try_from(self.word() % (n as u64)).unwrap_or(0)
+    }
+}
+
+/// The simulation of a network: `sc-sim` rows of words, the row of a node at its own number.
+pub(crate) struct Sim {
+    graph: Graph,
+    vals: Values,
+    words: usize,
+}
+
+impl Sim {
+    /// A simulation of `x` over `words` words of 64 patterns, all zero.
+    pub(crate) fn new(x: &Xag, words: usize) -> Result<Sim, SweepError> {
+        let n_in = x.num_inputs();
+        let edge = |l: Lit| Edge::new(Id::of_slot(l.node() as usize), l.is_compl());
+        Sim::build(x.num_nodes() as usize, words, |slot| {
+            let node = u32::try_from(slot).unwrap_or(u32::MAX);
+            if node == 0 {
+                Spec::Zero
+            } else if node <= n_in {
+                Spec::Input
+            } else {
+                match x.gate(node) {
+                    Some(Gate {
+                        kind: Kind::And,
+                        fanins,
+                        ..
+                    }) => Spec::And(edge(fanins[0]), edge(fanins[1])),
+                    Some(Gate {
+                        kind: Kind::Xor,
+                        fanins,
+                        ..
+                    }) => Spec::Xor(edge(fanins[0]), edge(fanins[1])),
+                    None => Spec::Zero,
+                }
+            }
+        })
+    }
+
+    /// A simulation of the AND nodes of `a` as they are now (every id in an order where fanins
+    /// come first, as a network made by the builders is). The constant of `IncAig` is 1: row 0
+    /// stays zero, and an edge to it is complemented, so the rows of the nodes are right; a
+    /// caller that compares a row with the constant takes row 0 as zeros for the constant 1.
+    /// Outputs and dead objects are zero rows.
+    pub(crate) fn from_inc(a: &IncAig, words: usize) -> Result<Sim, SweepError> {
+        let edge = |l: Lit| {
+            Edge::new(
+                Id::of_slot(l.node() as usize),
+                l.is_compl() ^ (l.node() == 0),
+            )
+        };
+        Sim::build(a.num_ids() as usize, words, |slot| {
+            let id = u32::try_from(slot).unwrap_or(u32::MAX);
+            match a.obj(id) {
+                Obj::Input => Spec::Input,
+                Obj::And(f) => Spec::And(edge(f[0]), edge(f[1])),
+                _ => Spec::Zero,
+            }
+        })
+    }
+
+    fn build(
+        n: usize,
+        words: usize,
+        spec: impl Fn(usize) -> Spec + Sync,
+    ) -> Result<Sim, SweepError> {
+        let graph = Graph::ordered(n, spec).map_err(|e| SweepError::Sim(e.to_string()))?;
+        let vals = Values::try_new(&graph, words).map_err(|e| SweepError::Sim(e.to_string()))?;
+        Ok(Sim { graph, vals, words })
+    }
+
+    pub(crate) fn words(&self) -> usize {
+        self.words
+    }
+
+    pub(crate) fn row(&self, node: u32) -> &[u64] {
+        self.vals.row(node as usize)
+    }
+
+    pub(crate) fn row_mut(&mut self, node: u32) -> &mut [u64] {
+        self.vals.row_mut(node as usize)
+    }
+
+    /// Computes every gate row from the input rows.
+    pub(crate) fn eval(&mut self) {
+        self.graph.evaluate(&mut self.vals);
+    }
+}
+
+const NO_VAR: u32 = u32::MAX;
+
+/// The CNF of a network, made on demand in one solver.
+pub(crate) struct Cnf {
+    solver: BatSolver,
+    var: Vec<u32>,
+    used: Vec<u32>,
+    clauses: usize,
+}
+
+impl Cnf {
+    pub(crate) fn new() -> Cnf {
+        Cnf {
+            solver: BatSolver::new(),
+            var: Vec::new(),
+            used: Vec::new(),
+            clauses: 0,
+        }
+    }
+
+    /// The nodes that have a variable.
+    pub(crate) fn num_used(&self) -> usize {
+        self.used.len()
+    }
+
+    /// The clauses made since the last reset.
+    pub(crate) fn num_clauses(&self) -> usize {
+        self.clauses
+    }
+
+    /// Drops every variable and clause: the next query makes the cones again.
+    pub(crate) fn reset(&mut self) {
+        self.solver.reset();
+        for &n in &self.used {
+            self.var[n as usize] = NO_VAR;
+        }
+        self.used.clear();
+        self.clauses = 0;
+    }
+
+    fn clause(&mut self, lits: &[SatLit]) {
+        self.solver.add_clause(lits);
+        self.clauses += 1;
+    }
+
+    fn set(&mut self, node: u32) -> Var {
+        if node as usize >= self.var.len() {
+            self.var.resize(node as usize + 1, NO_VAR);
+        }
+        let v = self.solver.new_var();
+        self.var[node as usize] = v.0;
+        self.used.push(node);
+        v
+    }
+
+    /// The variable of `node` if it has one.
+    pub(crate) fn known(&self, node: u32) -> Option<Var> {
+        match self.var.get(node as usize) {
+            Some(&v) if v != NO_VAR => Some(Var(v)),
+            _ => None,
+        }
+    }
+
+    /// The solver variable of `node`, with the clauses of its cone made if they were not.
+    /// `gate` gives the kind and the operands of a gate node and `None` for the constant and
+    /// an input (the constant is made false).
+    pub(crate) fn var_of(
+        &mut self,
+        node: u32,
+        gate: &dyn Fn(u32) -> Option<(Kind, [Lit; 2])>,
+    ) -> Var {
+        let mut stack = vec![node];
+        while let Some(&top) = stack.last() {
+            if self.known(top).is_some() {
+                stack.pop();
+                continue;
+            }
+            let Some((kind, f)) = gate(top) else {
+                let v = self.set(top);
+                if top == 0 {
+                    self.clause(&[SatLit::neg(v)]);
+                }
+                stack.pop();
+                continue;
+            };
+            let missing: Vec<u32> = f
+                .iter()
+                .map(|l| l.node())
+                .filter(|&n| self.known(n).is_none())
+                .collect();
+            if !missing.is_empty() {
+                stack.extend(missing);
+                continue;
+            }
+            let lit =
+                |s: &Cnf, l: Lit| SatLit::new(s.known(l.node()).unwrap_or(Var(0)), !l.is_compl());
+            let (a, b) = (lit(self, f[0]), lit(self, f[1]));
+            let v = self.set(top);
+            let o = SatLit::pos(v);
+            match kind {
+                Kind::And => gates::add_and(&mut self.solver, o, a, b),
+                Kind::Xor => gates::add_xor(&mut self.solver, o, a, b),
+            }
+            self.clauses += if kind == Kind::And { 3 } else { 4 };
+            stack.pop();
+        }
+        self.known(node).unwrap_or(Var(0))
+    }
+
+    /// Solves under `assumptions` with a conflict budget (`None`: only the job limits it).
+    pub(crate) fn solve(
+        &mut self,
+        assumptions: &[SatLit],
+        conflicts: Option<u64>,
+        job: &Job,
+    ) -> Result<SatResult, SweepError> {
+        let budget = conflicts.map_or(Budget::UNLIMITED, Budget::conflicts);
+        Ok(self.solver.solve(assumptions, budget, job)?)
+    }
+}
+
+/// The kind and operands of a gate of `x`, `None` for the constant and the inputs.
+pub(crate) fn xag_gate(x: &Xag, node: u32) -> Option<(Kind, [Lit; 2])> {
+    x.gate(node).map(|g| (g.kind, g.fanins))
+}

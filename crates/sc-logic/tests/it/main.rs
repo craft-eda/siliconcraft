@@ -17,4 +17,5 @@ mod parity;
 mod refactor;
 mod rwr;
 mod strash;
+mod sweep;
 mod tt;
