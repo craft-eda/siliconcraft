@@ -515,3 +515,17 @@ fn a_divisor_at_the_required_level_is_not_used_for_a_gate() {
         }
     }
 }
+
+#[test]
+fn a_replacement_that_saves_fewer_nodes_than_the_minimum_is_not_taken() {
+    let x = or_form();
+    let two = ResubParams {
+        min_saved: 2,
+        ..ResubParams::new(4, 1)
+    };
+    // the gate form saves one node: taken with the default minimum of 1, not with 2
+    let (y, s) = resub(&x, two).unwrap();
+    assert_eq!((s.replaced, y.num_gates()), (0, x.num_gates()));
+    let (y, s) = run_stats(&x, 4, 1);
+    assert_eq!((s.replaced, y.num_gates()), (1, x.num_gates() - 1));
+}
