@@ -49,6 +49,9 @@ use crate::numbering::{ValueKey, ValueTable, is_numbered};
 use crate::op::{OpKind, OpSpec, Pred};
 use crate::rank::ValueRank;
 
+mod narrowing;
+pub use narrowing::{NarrowOpts, NarrowRule, NarrowStats};
+
 /// The deepest nesting of rule applications: a rule builds a term and the term folds.
 pub const MAX_DEPTH: u32 = 48;
 
@@ -436,6 +439,10 @@ pub struct FoldGraph {
     first_readers: Vec<u32>,
     /// The nodes read by the ops that stay as they are.
     root_args: Vec<u32>,
+    /// The nodes read by every op that is no combinational op with one result.
+    sink_args: Vec<u32>,
+    /// The width that `narrow` gives the arithmetic op of each node (see `narrowing.rs`).
+    narrow_k: Vec<u32>,
     /// The combinational nodes in the order they are visited.
     order: Vec<u32>,
     table: ValueTable,
@@ -476,6 +483,8 @@ impl FoldGraph {
             killable: vec![false; n],
             first_readers: vec![0; n],
             root_args: Vec::new(),
+            sink_args: Vec::new(),
+            narrow_k: Vec::new(),
             order: Vec::new(),
             table: ValueTable::new(),
             stats: FoldStats::default(),
@@ -600,6 +609,15 @@ impl FoldGraph {
     fn find_roots(&mut self, ir: &WordIr, ops: &[OpId], rank: &ValueRank, pure_op: &[bool]) {
         let node = |v: ValueId| rank.rank(v.raw());
         for (i, op) in ops.iter().enumerate() {
+            if !pure_op[i] {
+                for a in ir.op_args(*op) {
+                    if let Some(k) = node(a) {
+                        self.sink_args.push(k);
+                    }
+                }
+            }
+        }
+        for (i, op) in ops.iter().enumerate() {
             let stays = if pure_op[i] || ir.op_results(*op).len() == 1 {
                 node(ValueId::new(ir.op_results(*op).start)).is_none_or(|k| {
                     let k = k as usize;
@@ -615,6 +633,22 @@ impl FoldGraph {
                     }
                 }
             }
+        }
+    }
+
+    /// The dense view that the analysis of [`crate::facts`] reads. Call it before a run: the
+    /// view is of the nodes that the module has.
+    #[must_use]
+    pub fn dense(&self) -> crate::facts::Dense<'_> {
+        crate::facts::Dense {
+            kind: &self.kind,
+            attr: &self.attr,
+            width: &self.width,
+            args: &self.args,
+            konst: &self.konst,
+            consts: &self.consts,
+            order: &self.order,
+            sinks: &self.sink_args,
         }
     }
 

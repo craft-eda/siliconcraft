@@ -3319,3 +3319,22 @@ pages = "22-32"
 year = 2015
 doi = "10.1145/2737924.2737965"
 note = "Not read; cited for proving each rule at each width."
+
+[budiu00]
+authors = ["Mihai Budiu", "Majd Sakr", "Kip Walker", "Seth Copen Goldstein"]
+title = "BitValue Inference: Detecting and Exploiting Narrow Bitwidth Computations"
+venue = "Euro-Par 2000 Parallel Processing, Lecture Notes in Computer Science"
+pages = "969-979"
+year = 2000
+doi = "10.1007/3-540-44520-x_137"
+note = "Not read; cited for the known-zero and known-one bits of a value."
+
+[mahlke01]
+authors = ["Scott Mahlke", "Rajiv Ravindran", "Michael Schlansker", "Robert Schreiber", "Timothy Sherwood"]
+title = "Bitwidth Cognizant Architecture Synthesis of Custom Hardware Accelerators"
+venue = "IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems"
+volume = "20(11)"
+pages = "1355-1371"
+year = 2001
+doi = "10.1109/43.959864"
+note = "Not read; cited for the backward analysis of the bits of a value that its readers need."
