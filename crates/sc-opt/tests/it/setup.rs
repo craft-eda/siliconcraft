@@ -1011,6 +1011,46 @@ fn a_resize_that_helps_its_path_but_breaks_a_side_sink_is_rejected() {
     assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap(), []);
 }
 
+/// `INV2` drives a 1 fF path sink and a 2 fF other sink (load 3 fF); the path pin of `INV1` is 2
+/// fF smaller for the buffer in front. As `INV1` the stage takes 16 ps instead of 15 at every
+/// sink, and the buffer in front gains 6 ps: the path gains 5 ps.
+fn down_slack(other: f64) -> (Fix, Stage) {
+    let f = fix(Limits::NONE, &[]);
+    let mut s = stage(&f.libs, "INV2", vec![sink(1.0, -10.0), sink(2.0, other)]);
+    s.fanin = Some(fanin(&f.libs, 3.0));
+    (f, s)
+}
+
+#[test]
+fn a_downsize_that_slows_an_other_sink_with_room_keeps_its_gain() {
+    let (f, s) = down_slack(100.0);
+    let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
+    assert_eq!(c.len(), 1);
+    assert_eq!(resize(&c[0]), (cell(&f.libs, "INV1"), Dir::Down));
+    assert_eq!(c[0].gain_fs, 5000);
+}
+
+#[test]
+fn a_downsize_that_helps_its_path_but_breaks_an_other_sink_of_the_driver_is_rejected() {
+    // The other sink has -10.5 ps and the slower stage takes it to -11.5 ps: the worst slack
+    // of the path and the sinks goes from -10.5 to -11.5 ps, though the path gains 5 ps.
+    let (f, s) = down_slack(-10.5);
+    assert_eq!(candidates(&s, &f.env(), &Dirs::new()).unwrap(), []);
+}
+
+#[test]
+fn an_upsize_does_not_lose_to_an_other_sink_of_the_driver_it_speeds_up() {
+    // The upsize makes every sink of the stage earlier: an other sink at the slack of the
+    // path leaves the gain as it is.
+    let f = fix(Limits::NONE, &[]);
+    let s = stage(&f.libs, "INV1", vec![sink(4.0, -10.0), sink(4.0, -10.0)]);
+    let c = candidates(&s, &f.env(), &Dirs::new()).unwrap();
+    assert_eq!(c.len(), 1);
+    assert_eq!(resize(&c[0]).1, Dir::Up);
+    // 10 + 2 * 8 = 26 ps as `INV1`, 12 + 8 = 20 ps as `INV2`.
+    assert_eq!(c[0].gain_fs, 6000);
+}
+
 #[test]
 fn a_sink_of_a_side_input_net_counts_like_one_of_the_path_net() {
     let f = fix(Limits::NONE, &[]);

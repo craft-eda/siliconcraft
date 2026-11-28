@@ -458,6 +458,7 @@ pub fn candidates(s: &Stage, env: &Env<'_>, dirs: &Dirs) -> Result<Vec<Candidate
         None => None,
     };
     let fanout: f64 = s.sinks.iter().map(|k| k.fanout).sum();
+    let sink_slack: Vec<f64> = s.sinks.iter().map(|k| k.slack_ps).collect();
     let Some(side_cur) = sides_now(s, env)? else {
         return Ok(Vec::new());
     };
@@ -499,9 +500,11 @@ pub fn candidates(s: &Stage, env: &Env<'_>, dirs: &Dirs) -> Result<Vec<Candidate
         let seq = flop_gain(s, env, cand)?;
         let behind = next_gain(s, env, (&now.detail, s.crit), (&new.detail, s.crit))?;
         let gain = d_cur - new.path_ps + fan + seq + behind;
-        // The other sinks of the nets in front slow down with the larger pins: the move is
+        // The other sinks of the nets in front slow down with the larger pins, and the other
+        // sinks of the driver's own net with a slower stage (a smaller cell): the move is
         // scored by its effect on the worst slack of the path and of those sinks.
-        let gain = net_gain(s.slack_ps, gain, fan_others.join(side_others));
+        let outs = Others::of(&sink_slack, &[s.crit], &now.detail, &new.detail);
+        let gain = net_gain(s.slack_ps, gain, fan_others.join(side_others).join(outs));
         let (Some(gain_fs), Some(area)) = (
             to_fs(gain),
             area_fp(cd.area_um2 - cur.area_um2, env.site_um2),
