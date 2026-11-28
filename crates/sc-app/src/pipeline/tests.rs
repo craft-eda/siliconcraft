@@ -298,9 +298,7 @@ fn the_canonical_text_is_the_same_for_every_spelling() {
 fn the_default_text_names_every_pass_in_order() {
     assert_eq!(
         default_text("synth.elaborate").as_deref(),
-        Some(
-            "word(take_controls,narrow,value_numbering,canonicalise,share_exclusive)"
-        )
+        Some("word(take_controls,narrow,value_numbering,canonicalise,share_exclusive)")
     );
     assert_eq!(
         default_text("synth.remove_unread").as_deref(),

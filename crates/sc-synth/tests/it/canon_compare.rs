@@ -478,10 +478,7 @@ fn the_arms_of_a_onehot_mux_take_the_value_their_condition_allows() {
     // `m == 1` takes `x`, `m == 2` takes `y`: the select folds in both arms and goes.
     assert_eq!(counts.stats.count(Rule::ArmSpecialise), 2);
     assert_eq!(count(&after, OpKind::Mux), 0);
-    assert_eq!(
-        count(&after, OpKind::Icmp),
-        count(&b.ir, OpKind::Icmp) - 1
-    );
+    assert_eq!(count(&after, OpKind::Icmp), count(&b.ir, OpKind::Icmp) - 1);
     exhaustive(&b.ir, &after);
 }
 

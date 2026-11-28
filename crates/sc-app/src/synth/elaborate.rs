@@ -14,8 +14,8 @@ use sc_frontend::slang;
 use sc_kernel::Ctx;
 use sc_pass::run_pass;
 use sc_synth::{
-    Canonicalise, Narrow, ShareExclusive, TakeControls, ValueNumbering,
-    WordPassKnobs, WordRefinement, WordSubject,
+    Canonicalise, Narrow, ShareExclusive, TakeControls, ValueNumbering, WordPassKnobs,
+    WordRefinement, WordSubject,
 };
 use sc_word::{VerifyOptions, WordKnobs, verify};
 use sc_worker::WorkerEnv;
