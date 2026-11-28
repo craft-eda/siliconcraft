@@ -9,7 +9,6 @@
 
 #![allow(
     clippy::many_single_char_names,
-    clippy::too_many_lines,
     clippy::cast_possible_truncation,
     clippy::similar_names,
     clippy::needless_range_loop,
@@ -200,56 +199,9 @@ pub fn transfer(kind: OpKind, attr: [u32; 2], w: u32, a: &[&Fv], mutant: Option<
         }
         OpKind::Mul => mul2(a[0], a[1], w, m(R::MulTrailing), m(R::MulRange)),
         OpKind::DivU | OpKind::ModU => div(kind, a[0], a[1], w, m(R::DivRange), m(R::ModRange)),
-        OpKind::And => {
-            let (mut zero, mut one) = (l::zeros(w), l::ones(w));
-            for x in a {
-                zero = l::or(&zero, &x.zero);
-                one = if m(R::AndKnown) {
-                    l::or(&one, &x.one)
-                } else {
-                    l::and(&one, &x.one)
-                };
-            }
-            if m(R::AndKnown) {
-                one = l::and_not(&one, &zero);
-            }
-            let hi = a.iter().map(|x| x.hi).min().unwrap_or(u64::MAX);
-            Fv::from_kb(w, zero, one).with_iv(Some((0, hi)))
-        }
-        OpKind::Or => {
-            let (mut zero, mut one) = (l::ones(w), l::zeros(w));
-            for x in a {
-                zero = if m(R::OrKnown) {
-                    l::or(&zero, &x.zero)
-                } else {
-                    l::and(&zero, &x.zero)
-                };
-                one = l::or(&one, &x.one);
-            }
-            if m(R::OrKnown) {
-                zero = l::and_not(&zero, &one);
-            }
-            let lo = a.iter().map(|x| x.lo).max().unwrap_or(0);
-            Fv::from_kb(w, zero, one).with_iv(Some((lo, u64::MAX)))
-        }
-        OpKind::Xor => {
-            let mut known = if m(R::XorKnown) {
-                l::zeros(w)
-            } else {
-                l::ones(w)
-            };
-            let mut val = l::zeros(w);
-            for x in a {
-                let k = l::or(&x.zero, &x.one);
-                known = if m(R::XorKnown) {
-                    l::or(&known, &k)
-                } else {
-                    l::and(&known, &k)
-                };
-                val = l::xor(&val, &x.one);
-            }
-            Fv::from_kb(w, l::and_not(&known, &val), l::and(&known, &val))
-        }
+        OpKind::And => bit_and(a, w, m(R::AndKnown)),
+        OpKind::Or => bit_or(a, w, m(R::OrKnown)),
+        OpKind::Xor => bit_xor(a, w, m(R::XorKnown)),
         OpKind::Not => {
             if m(R::NotKnown) {
                 a[0].clone()
@@ -266,131 +218,190 @@ pub fn transfer(kind: OpKind, attr: [u32; 2], w: u32, a: &[&Fv], mutant: Option<
             m(R::OrderKnown),
         ),
         OpKind::Shl | OpKind::ShrU | OpKind::ShrS => shift(kind, a[0], a[1], w, mutant),
-        OpKind::Slice => {
-            let at = attr[0] + u32::from(m(R::SliceKnown));
-            let f = Fv::from_kb(
-                w,
-                l::extract(&a[0].zero, at, w),
-                l::extract(&a[0].one, at, w),
-            );
-            if attr[0] == 0 && a[0].w <= 64 && a[0].hi <= wmax(w) {
-                f.with_iv(Some((a[0].lo, a[0].hi)))
-            } else {
-                f
-            }
-        }
-        OpKind::Concat => {
-            let (mut zero, mut one) = (l::zeros(w), l::zeros(w));
-            let (mut lo, mut hi) = (0u64, 0u64);
-            let mut at = w;
-            let ordered: Vec<&&Fv> = if m(R::ConcatKnown) {
-                a.iter().rev().collect()
-            } else {
-                a.iter().collect()
-            };
-            for x in ordered {
-                at -= x.w;
-                l::insert(&mut zero, at, &x.zero, x.w);
-                l::insert(&mut one, at, &x.one, x.w);
-                if w <= 64 {
-                    lo |= x.lo << at;
-                    hi |= x.hi << at;
-                }
-            }
-            let f = Fv::from_kb(w, zero, one);
-            f.with_iv((w <= 64).then_some((lo, hi)))
-        }
-        OpKind::Replicate => {
-            let (mut zero, mut one) = (l::zeros(w), l::zeros(w));
-            let copies = if m(R::ReplicateKnown) { 1 } else { attr[0] };
-            for i in 0..copies {
-                l::insert(&mut zero, i * a[0].w, &a[0].zero, a[0].w);
-                l::insert(&mut one, i * a[0].w, &a[0].one, a[0].w);
-            }
-            if m(R::ReplicateKnown) {
-                // The copies that are not made read as known zero.
-                let mut z = l::ones(w);
-                z = l::and_not(&z, &one);
-                zero = z;
-            }
-            Fv::from_kb(w, zero, one)
-        }
-        OpKind::Zext => {
-            let (mut zero, mut one) = (l::zeros(w), l::zeros(w));
-            l::insert(&mut zero, 0, &a[0].zero, a[0].w);
-            l::insert(&mut one, 0, &a[0].one, a[0].w);
-            if m(R::ZextKnown) {
-                l::set_range(&mut one, a[0].w, w - a[0].w);
-            } else {
-                l::set_range(&mut zero, a[0].w, w - a[0].w);
-            }
-            let f = Fv::from_kb(w, zero, one);
-            if m(R::ZextKnown) {
-                return f;
-            }
-            f.with_iv((w <= 64).then_some((a[0].lo, a[0].hi)))
-        }
-        OpKind::Sext => {
-            let (mut zero, mut one) = (l::zeros(w), l::zeros(w));
-            l::insert(&mut zero, 0, &a[0].zero, a[0].w);
-            l::insert(&mut one, 0, &a[0].one, a[0].w);
-            let fill = a[0].w..w;
-            let sign = if m(R::SextKnown) {
-                Some(false)
-            } else {
-                a[0].msb()
-            };
-            match sign {
-                Some(false) => l::set_range(&mut zero, fill.start, fill.len() as u32),
-                Some(true) => l::set_range(&mut one, fill.start, fill.len() as u32),
-                None => {}
-            }
-            let f = Fv::from_kb(w, zero, one);
-            if w <= 64 && sign == Some(false) {
-                f.with_iv(Some((a[0].lo, a[0].hi)))
-            } else {
-                f
-            }
-        }
-        OpKind::Mux => {
-            let (s, t, f) = (a[0], a[1], a[2]);
-            match s.small_value() {
-                Some(1) => t.clone(),
-                Some(_) => f.clone(),
-                None => {
-                    let (zero, one) = if m(R::MuxKnown) {
-                        let one = l::or(&t.one, &f.one);
-                        (l::and_not(&l::or(&t.zero, &f.zero), &one), one)
-                    } else {
-                        (l::and(&t.zero, &f.zero), l::and(&t.one, &f.one))
-                    };
-                    let r = Fv::from_kb(w, zero, one);
-                    if m(R::MuxKnown) {
-                        return r;
-                    }
-                    r.with_iv((w <= 64).then_some((t.lo.min(f.lo), t.hi.max(f.hi))))
-                }
-            }
-        }
-        OpKind::OnehotMux => {
-            let sel = a[0];
-            let one_hot = sel.is_known() && l::popcount(&sel.one) == 1;
-            if one_hot && !m(R::OnehotFull) {
-                let i = l::lowest(&sel.one).unwrap_or(0) as usize;
-                a[1 + i].clone()
-            } else if m(R::OnehotFull) {
-                let mut zero = l::ones(w);
-                let mut one = l::ones(w);
-                for d in &a[1..] {
-                    zero = l::and(&zero, &d.zero);
-                    one = l::and(&one, &d.one);
-                }
-                Fv::from_kb(w, zero, one)
-            } else {
-                Fv::full(w)
-            }
-        }
+        OpKind::Slice => slice_of(a, attr, w, m(R::SliceKnown)),
+        OpKind::Concat => concat(a, w, m(R::ConcatKnown)),
+        OpKind::Replicate => replicate(a, attr, w, m(R::ReplicateKnown)),
+        OpKind::Zext => zext(a, w, m(R::ZextKnown)),
+        OpKind::Sext => sext(a, w, m(R::SextKnown)),
+        OpKind::Mux => mux(a, w, m(R::MuxKnown)),
+        OpKind::OnehotMux => onehot_mux(a, w, m(R::OnehotFull)),
         _ => Fv::full(w),
+    }
+}
+
+fn bit_and(a: &[&Fv], w: u32, broken: bool) -> Fv {
+    let (mut zero, mut one) = (l::zeros(w), l::ones(w));
+    for x in a {
+        zero = l::or(&zero, &x.zero);
+        one = if broken {
+            l::or(&one, &x.one)
+        } else {
+            l::and(&one, &x.one)
+        };
+    }
+    if broken {
+        one = l::and_not(&one, &zero);
+    }
+    let hi = a.iter().map(|x| x.hi).min().unwrap_or(u64::MAX);
+    Fv::from_kb(w, zero, one).with_iv(Some((0, hi)))
+}
+
+fn bit_or(a: &[&Fv], w: u32, broken: bool) -> Fv {
+    let (mut zero, mut one) = (l::ones(w), l::zeros(w));
+    for x in a {
+        zero = if broken {
+            l::or(&zero, &x.zero)
+        } else {
+            l::and(&zero, &x.zero)
+        };
+        one = l::or(&one, &x.one);
+    }
+    if broken {
+        zero = l::and_not(&zero, &one);
+    }
+    let lo = a.iter().map(|x| x.lo).max().unwrap_or(0);
+    Fv::from_kb(w, zero, one).with_iv(Some((lo, u64::MAX)))
+}
+
+fn bit_xor(a: &[&Fv], w: u32, broken: bool) -> Fv {
+    let mut known = if broken { l::zeros(w) } else { l::ones(w) };
+    let mut val = l::zeros(w);
+    for x in a {
+        let k = l::or(&x.zero, &x.one);
+        known = if broken {
+            l::or(&known, &k)
+        } else {
+            l::and(&known, &k)
+        };
+        val = l::xor(&val, &x.one);
+    }
+    Fv::from_kb(w, l::and_not(&known, &val), l::and(&known, &val))
+}
+
+fn slice_of(a: &[&Fv], attr: [u32; 2], w: u32, broken: bool) -> Fv {
+    let at = attr[0] + u32::from(broken);
+    let f = Fv::from_kb(
+        w,
+        l::extract(&a[0].zero, at, w),
+        l::extract(&a[0].one, at, w),
+    );
+    if attr[0] == 0 && a[0].w <= 64 && a[0].hi <= wmax(w) {
+        f.with_iv(Some((a[0].lo, a[0].hi)))
+    } else {
+        f
+    }
+}
+
+fn concat(a: &[&Fv], w: u32, broken: bool) -> Fv {
+    let (mut zero, mut one) = (l::zeros(w), l::zeros(w));
+    let (mut lo, mut hi) = (0u64, 0u64);
+    let mut at = w;
+    let ordered: Vec<&&Fv> = if broken {
+        a.iter().rev().collect()
+    } else {
+        a.iter().collect()
+    };
+    for x in ordered {
+        at -= x.w;
+        l::insert(&mut zero, at, &x.zero, x.w);
+        l::insert(&mut one, at, &x.one, x.w);
+        if w <= 64 {
+            lo |= x.lo << at;
+            hi |= x.hi << at;
+        }
+    }
+    let f = Fv::from_kb(w, zero, one);
+    f.with_iv((w <= 64).then_some((lo, hi)))
+}
+
+fn replicate(a: &[&Fv], attr: [u32; 2], w: u32, broken: bool) -> Fv {
+    let (mut zero, mut one) = (l::zeros(w), l::zeros(w));
+    let copies = if broken { 1 } else { attr[0] };
+    for i in 0..copies {
+        l::insert(&mut zero, i * a[0].w, &a[0].zero, a[0].w);
+        l::insert(&mut one, i * a[0].w, &a[0].one, a[0].w);
+    }
+    if broken {
+        // The copies that are not made read as known zero.
+        let mut z = l::ones(w);
+        z = l::and_not(&z, &one);
+        zero = z;
+    }
+    Fv::from_kb(w, zero, one)
+}
+
+fn zext(a: &[&Fv], w: u32, broken: bool) -> Fv {
+    let (mut zero, mut one) = (l::zeros(w), l::zeros(w));
+    l::insert(&mut zero, 0, &a[0].zero, a[0].w);
+    l::insert(&mut one, 0, &a[0].one, a[0].w);
+    if broken {
+        l::set_range(&mut one, a[0].w, w - a[0].w);
+    } else {
+        l::set_range(&mut zero, a[0].w, w - a[0].w);
+    }
+    let f = Fv::from_kb(w, zero, one);
+    if broken {
+        return f;
+    }
+    f.with_iv((w <= 64).then_some((a[0].lo, a[0].hi)))
+}
+
+fn sext(a: &[&Fv], w: u32, broken: bool) -> Fv {
+    let (mut zero, mut one) = (l::zeros(w), l::zeros(w));
+    l::insert(&mut zero, 0, &a[0].zero, a[0].w);
+    l::insert(&mut one, 0, &a[0].one, a[0].w);
+    let fill = a[0].w..w;
+    let sign = if broken { Some(false) } else { a[0].msb() };
+    match sign {
+        Some(false) => l::set_range(&mut zero, fill.start, fill.len() as u32),
+        Some(true) => l::set_range(&mut one, fill.start, fill.len() as u32),
+        None => {}
+    }
+    let f = Fv::from_kb(w, zero, one);
+    if w <= 64 && sign == Some(false) {
+        f.with_iv(Some((a[0].lo, a[0].hi)))
+    } else {
+        f
+    }
+}
+
+fn mux(a: &[&Fv], w: u32, broken: bool) -> Fv {
+    let (s, t, f) = (a[0], a[1], a[2]);
+    match s.small_value() {
+        Some(1) => t.clone(),
+        Some(_) => f.clone(),
+        None => {
+            let (zero, one) = if broken {
+                let one = l::or(&t.one, &f.one);
+                (l::and_not(&l::or(&t.zero, &f.zero), &one), one)
+            } else {
+                (l::and(&t.zero, &f.zero), l::and(&t.one, &f.one))
+            };
+            let r = Fv::from_kb(w, zero, one);
+            if broken {
+                return r;
+            }
+            r.with_iv((w <= 64).then_some((t.lo.min(f.lo), t.hi.max(f.hi))))
+        }
+    }
+}
+
+fn onehot_mux(a: &[&Fv], w: u32, broken: bool) -> Fv {
+    let sel = a[0];
+    let one_hot = sel.is_known() && l::popcount(&sel.one) == 1;
+    if one_hot && !broken {
+        let i = l::lowest(&sel.one).unwrap_or(0) as usize;
+        a[1 + i].clone()
+    } else if broken {
+        let mut zero = l::ones(w);
+        let mut one = l::ones(w);
+        for d in &a[1..] {
+            zero = l::and(&zero, &d.zero);
+            one = l::and(&one, &d.one);
+        }
+        Fv::from_kb(w, zero, one)
+    } else {
+        Fv::full(w)
     }
 }
 

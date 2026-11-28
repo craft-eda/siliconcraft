@@ -29,7 +29,6 @@
 
 #![allow(
     clippy::many_single_char_names,
-    clippy::too_many_lines,
     clippy::cast_possible_truncation,
     clippy::similar_names,
     clippy::needless_range_loop,
@@ -153,188 +152,221 @@ fn concat_offsets(d: &Dense<'_>, args: &[u32], w: u32) -> Vec<u32> {
         .collect()
 }
 
+/// One node and what its readers demand of it.
+struct Node<'a> {
+    d: &'a Dense<'a>,
+    fwd: &'a [Fv],
+    i: usize,
+    dm: &'a [u64],
+    m: &'a dyn Fn(R) -> bool,
+}
+
+fn all(d: &Dense<'_>, dem: &mut [Vec<u64>], a: u32) {
+    dem[a as usize] = l::ones(d.width[a as usize]);
+}
+
+fn give(dem: &mut [Vec<u64>], a: u32, mask: &[u64]) {
+    let t = &mut dem[a as usize];
+    *t = l::or(t, mask);
+}
+
 fn backward(d: &Dense<'_>, fwd: &[Fv], visited: &[bool], mutant: Option<R>) -> Vec<Vec<u64>> {
     let m = |r: R| mutant == Some(r);
     let n = d.kind.len();
     let mut dem: Vec<Vec<u64>> = (0..n).map(|i| l::zeros(d.width[i])).collect();
-    let all = |dem: &mut Vec<Vec<u64>>, a: u32| {
-        dem[a as usize] = l::ones(d.width[a as usize]);
-    };
     for a in d.sinks {
-        all(&mut dem, *a);
+        all(d, &mut dem, *a);
     }
     // A combinational op that was not visited reads its operands whole.
     for i in 0..n {
         if !visited[i] && !d.args[i].is_empty() {
             for a in &d.args[i] {
-                all(&mut dem, *a);
+                all(d, &mut dem, *a);
             }
         }
     }
     for &k in d.order.iter().rev() {
         let i = k as usize;
-        let w = d.width[i];
         let dm = dem[i].clone();
         if l::is_zero(&dm) {
             continue;
         }
-        let args = &d.args[i];
-        let give = |dem: &mut Vec<Vec<u64>>, a: u32, mask: &[u64]| {
-            let t = &mut dem[a as usize];
-            *t = l::or(t, mask);
+        let node = Node {
+            d,
+            fwd,
+            i,
+            dm: &dm,
+            m: &m,
         };
-        let high = l::highest(&dm).unwrap_or(0);
-        let low_bit = l::lowest(&dm).unwrap_or(0);
-        match d.kind[i] {
-            OpKind::Add | OpKind::Sub | OpKind::Neg | OpKind::Mul => {
-                let keep = if m(R::DemandAdd) { high } else { high + 1 };
-                let mask = l::low(w, keep);
+        demand_node(&node, &mut dem);
+    }
+    dem
+}
+
+fn demand_node(nd: &Node<'_>, dem: &mut [Vec<u64>]) {
+    let Node { d, fwd, i, dm, m } = *nd;
+    let w = d.width[i];
+    let args = &d.args[i];
+    let high = l::highest(dm).unwrap_or(0);
+    let low_bit = l::lowest(dm).unwrap_or(0);
+    match d.kind[i] {
+        OpKind::Add | OpKind::Sub | OpKind::Neg | OpKind::Mul => {
+            let keep = if m(R::DemandAdd) { high } else { high + 1 };
+            let mask = l::low(w, keep);
+            for a in args {
+                give(dem, *a, &mask);
+            }
+        }
+        OpKind::Shl => {
+            let b = &fwd[args[1] as usize];
+            let mask = match b.small_value() {
+                Some(c) if c < u64::from(w) => l::shr(dm, w, c as u32),
+                Some(_) => l::zeros(w),
+                None => l::low(w, high + 1),
+            };
+            give(dem, args[0], &mask);
+            if !m(R::DemandShl) {
+                all(d, dem, args[1]);
+            }
+        }
+        OpKind::ShrU | OpKind::ShrS => {
+            let b = &fwd[args[1] as usize];
+            let signed = d.kind[i] == OpKind::ShrS;
+            let mut mask = match b.small_value() {
+                Some(c) if c < u64::from(w) => l::shl(dm, w, c as u32),
+                Some(_) => l::zeros(w),
+                None => {
+                    let from = low_bit + u32::from(m(R::DemandShr));
+                    let mut x = l::ones(w);
+                    let keep = l::low(w, from.min(w));
+                    x = l::and_not(&x, &keep);
+                    x
+                }
+            };
+            if signed && !m(R::DemandShr) {
+                // The fill is the sign bit.
+                l::put(&mut mask, w - 1, true);
+            }
+            give(dem, args[0], &mask);
+            all(d, dem, args[1]);
+        }
+        OpKind::And | OpKind::Or => {
+            let is_and = d.kind[i] == OpKind::And;
+            for (j, a) in args.iter().enumerate() {
+                let mut mask = dm.to_vec();
+                for (o, b) in args.iter().enumerate() {
+                    if o == j || d.konst[*b as usize] == NONE {
+                        continue;
+                    }
+                    let f = &fwd[*b as usize];
+                    // Where a constant operand is 0 (`and`) or 1 (`or`), the result does
+                    // not depend on this operand.
+                    let settled = if is_and { &f.zero } else { &f.one };
+                    mask = if (is_and && m(R::DemandAnd)) || (!is_and && m(R::DemandOr)) {
+                        l::and(&mask, settled)
+                    } else {
+                        l::and_not(&mask, settled)
+                    };
+                }
+                give(dem, *a, &mask);
+            }
+        }
+        OpKind::Xor | OpKind::Not => {
+            for a in args {
+                give(dem, *a, dm);
+            }
+        }
+        OpKind::AndR | OpKind::OrR | OpKind::XorR | OpKind::Icmp => {
+            if !m(R::DemandAll) {
                 for a in args {
-                    give(&mut dem, *a, &mask);
-                }
-            }
-            OpKind::Shl => {
-                let b = &fwd[args[1] as usize];
-                let mask = match b.small_value() {
-                    Some(c) if c < u64::from(w) => l::shr(&dm, w, c as u32),
-                    Some(_) => l::zeros(w),
-                    None => l::low(w, high + 1),
-                };
-                give(&mut dem, args[0], &mask);
-                if !m(R::DemandShl) {
-                    all(&mut dem, args[1]);
-                }
-            }
-            OpKind::ShrU | OpKind::ShrS => {
-                let b = &fwd[args[1] as usize];
-                let signed = d.kind[i] == OpKind::ShrS;
-                let mut mask = match b.small_value() {
-                    Some(c) if c < u64::from(w) => l::shl(&dm, w, c as u32),
-                    Some(_) => l::zeros(w),
-                    None => {
-                        let from = low_bit + u32::from(m(R::DemandShr));
-                        let mut x = l::ones(w);
-                        let keep = l::low(w, from.min(w));
-                        x = l::and_not(&x, &keep);
-                        x
-                    }
-                };
-                if signed && !m(R::DemandShr) {
-                    // The fill is the sign bit.
-                    l::put(&mut mask, w - 1, true);
-                }
-                give(&mut dem, args[0], &mask);
-                all(&mut dem, args[1]);
-            }
-            OpKind::And | OpKind::Or => {
-                let is_and = d.kind[i] == OpKind::And;
-                for (j, a) in args.iter().enumerate() {
-                    let mut mask = dm.clone();
-                    for (o, b) in args.iter().enumerate() {
-                        if o == j || d.konst[*b as usize] == NONE {
-                            continue;
-                        }
-                        let f = &fwd[*b as usize];
-                        // Where a constant operand is 0 (`and`) or 1 (`or`), the result does
-                        // not depend on this operand.
-                        let settled = if is_and { &f.zero } else { &f.one };
-                        mask = if (is_and && m(R::DemandAnd)) || (!is_and && m(R::DemandOr)) {
-                            l::and(&mask, settled)
-                        } else {
-                            l::and_not(&mask, settled)
-                        };
-                    }
-                    give(&mut dem, *a, &mask);
-                }
-            }
-            OpKind::Xor | OpKind::Not => {
-                for a in args {
-                    give(&mut dem, *a, &dm);
-                }
-            }
-            OpKind::AndR | OpKind::OrR | OpKind::XorR | OpKind::Icmp => {
-                if !m(R::DemandAll) {
-                    for a in args {
-                        all(&mut dem, *a);
-                    }
-                }
-            }
-            OpKind::DivU | OpKind::DivS | OpKind::ModU | OpKind::ModS => {
-                if !m(R::DemandAll) {
-                    for a in args {
-                        all(&mut dem, *a);
-                    }
-                }
-            }
-            OpKind::Slice => {
-                let a = args[0];
-                let low = if m(R::DemandSlice) { 0 } else { d.attr[i][0] };
-                let mut mask = l::zeros(d.width[a as usize]);
-                l::insert(&mut mask, low, &dm, w);
-                give(&mut dem, a, &mask);
-            }
-            OpKind::Concat => {
-                let offs = concat_offsets(d, args, w);
-                let offs: Vec<u32> = if m(R::DemandConcat) {
-                    offs.into_iter().rev().collect()
-                } else {
-                    offs
-                };
-                for (a, at) in args.iter().zip(offs) {
-                    let wa = d.width[*a as usize];
-                    give(&mut dem, *a, &l::extract(&dm, at, wa));
-                }
-            }
-            OpKind::Replicate => {
-                let a = args[0];
-                let wa = d.width[a as usize];
-                let copies = if m(R::DemandReplicate) {
-                    1
-                } else {
-                    d.attr[i][0]
-                };
-                let mut mask = l::zeros(wa);
-                for j in 0..copies {
-                    mask = l::or(&mask, &l::extract(&dm, j * wa, wa));
-                }
-                give(&mut dem, a, &mask);
-            }
-            OpKind::Zext | OpKind::Sext => {
-                let a = args[0];
-                let wa = d.width[a as usize];
-                let mut mask = l::extract(&dm, 0, wa);
-                if d.kind[i] == OpKind::Sext && !m(R::DemandExt) && high >= wa {
-                    l::put(&mut mask, wa - 1, true);
-                }
-                give(&mut dem, a, &mask);
-            }
-            OpKind::Mux => {
-                if !m(R::DemandMux) {
-                    all(&mut dem, args[0]);
-                }
-                let sel = &fwd[args[0] as usize];
-                let sel_const = d.konst[args[0] as usize] != NONE;
-                let pick = if sel_const { sel.small_value() } else { None };
-                if pick != Some(0) {
-                    give(&mut dem, args[1], &dm);
-                }
-                if pick != Some(1) {
-                    give(&mut dem, args[2], &dm);
-                }
-            }
-            OpKind::OnehotMux => {
-                all(&mut dem, args[0]);
-                for a in &args[1..] {
-                    give(&mut dem, *a, &dm);
-                }
-            }
-            _ => {
-                // Any other kind (a port or a state op that was visited by mistake): whole.
-                for a in args {
-                    all(&mut dem, *a);
+                    all(d, dem, *a);
                 }
             }
         }
+        OpKind::DivU | OpKind::DivS | OpKind::ModU | OpKind::ModS => {
+            if !m(R::DemandAll) {
+                for a in args {
+                    all(d, dem, *a);
+                }
+            }
+        }
+        _ => demand_struct(nd, dem),
     }
-    dem
+}
+
+fn demand_struct(nd: &Node<'_>, dem: &mut [Vec<u64>]) {
+    let Node { d, fwd, i, dm, m } = *nd;
+    let w = d.width[i];
+    let args = &d.args[i];
+    let high = l::highest(dm).unwrap_or(0);
+    match d.kind[i] {
+        OpKind::Slice => {
+            let a = args[0];
+            let low = if m(R::DemandSlice) { 0 } else { d.attr[i][0] };
+            let mut mask = l::zeros(d.width[a as usize]);
+            l::insert(&mut mask, low, dm, w);
+            give(dem, a, &mask);
+        }
+        OpKind::Concat => {
+            let offs = concat_offsets(d, args, w);
+            let offs: Vec<u32> = if m(R::DemandConcat) {
+                offs.into_iter().rev().collect()
+            } else {
+                offs
+            };
+            for (a, at) in args.iter().zip(offs) {
+                let wa = d.width[*a as usize];
+                give(dem, *a, &l::extract(dm, at, wa));
+            }
+        }
+        OpKind::Replicate => {
+            let a = args[0];
+            let wa = d.width[a as usize];
+            let copies = if m(R::DemandReplicate) {
+                1
+            } else {
+                d.attr[i][0]
+            };
+            let mut mask = l::zeros(wa);
+            for j in 0..copies {
+                mask = l::or(&mask, &l::extract(dm, j * wa, wa));
+            }
+            give(dem, a, &mask);
+        }
+        OpKind::Zext | OpKind::Sext => {
+            let a = args[0];
+            let wa = d.width[a as usize];
+            let mut mask = l::extract(dm, 0, wa);
+            if d.kind[i] == OpKind::Sext && !m(R::DemandExt) && high >= wa {
+                l::put(&mut mask, wa - 1, true);
+            }
+            give(dem, a, &mask);
+        }
+        OpKind::Mux => {
+            if !m(R::DemandMux) {
+                all(d, dem, args[0]);
+            }
+            let sel = &fwd[args[0] as usize];
+            let sel_const = d.konst[args[0] as usize] != NONE;
+            let pick = if sel_const { sel.small_value() } else { None };
+            if pick != Some(0) {
+                give(dem, args[1], dm);
+            }
+            if pick != Some(1) {
+                give(dem, args[2], dm);
+            }
+        }
+        OpKind::OnehotMux => {
+            all(d, dem, args[0]);
+            for a in &args[1..] {
+                give(dem, *a, dm);
+            }
+        }
+        _ => {
+            // Any other kind (a port or a state op that was visited by mistake): whole.
+            for a in args {
+                all(d, dem, *a);
+            }
+        }
+    }
 }

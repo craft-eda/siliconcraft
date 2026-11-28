@@ -7,7 +7,6 @@
     clippy::expect_used,
     clippy::many_single_char_names,
     clippy::cast_possible_truncation,
-    clippy::too_many_lines,
     reason = "tests; a, b are operands, s a select, w a width"
 )]
 
@@ -161,7 +160,7 @@ pub struct Copy {
     /// The free inputs and their widths.
     pub dcs: Vec<(ValueId, u32)>,
     /// The value of the copy for each value of the original, by raw ID.
-    pub map: std::collections::HashMap<u32, ValueId>,
+    pub map: std::collections::BTreeMap<u32, ValueId>,
 }
 
 /// A copy of the module with the free values of `free` as inputs. With `probe = (v, mask)` the
@@ -170,7 +169,7 @@ pub struct Copy {
 pub fn copy(ir: &WordIr, free: Free, probe: Option<(ValueId, u64)>) -> Copy {
     let m = ir.modules()[0];
     let mut b = B::new();
-    let mut map: std::collections::HashMap<u32, ValueId> = std::collections::HashMap::new();
+    let mut map: std::collections::BTreeMap<u32, ValueId> = std::collections::BTreeMap::new();
     let mut dcs = Vec::new();
     let mut probe_input: Option<ValueId> = None;
     // The pass appends the ops it makes, so a reader may come before its operand: copy in an

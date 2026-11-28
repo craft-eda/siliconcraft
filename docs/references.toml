@@ -3330,7 +3330,13 @@ doi = "10.1007/3-540-44520-x_137"
 note = "Not read; cited for the known-zero and known-one bits of a value."
 
 [mahlke01]
-authors = ["Scott Mahlke", "Rajiv Ravindran", "Michael Schlansker", "Robert Schreiber", "Timothy Sherwood"]
+authors = [
+  "Scott Mahlke",
+  "Rajiv Ravindran",
+  "Michael Schlansker",
+  "Robert Schreiber",
+  "Timothy Sherwood",
+]
 title = "Bitwidth Cognizant Architecture Synthesis of Custom Hardware Accelerators"
 venue = "IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems"
 volume = "20(11)"

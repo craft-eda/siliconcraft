@@ -119,6 +119,14 @@ impl NarrowStats {
     }
 }
 
+/// What the analysis knows of one node: the facts of the module and the width that the guards
+/// of a division give its dividend.
+#[derive(Clone, Copy)]
+struct Seen<'a> {
+    facts: Option<&'a Facts>,
+    guard: u32,
+}
+
 impl FoldGraph {
     /// Narrows the ops of the module. `facts` is [`Facts::compute`] of [`FoldGraph::dense`] of
     /// this graph before the call, and `guards` is [`crate::guards::dividend_widths`] of its
@@ -140,8 +148,10 @@ impl FoldGraph {
             let args: Vec<u32> = self.args[i].iter().map(|a| self.rep[*a as usize]).collect();
             let old = std::mem::take(&mut self.args[i]);
             self.args[i].clone_from(&args);
+            let guard = guards.get(i).copied().unwrap_or(NONE);
+            let seen = Seen { facts, guard };
             if !self.frozen[i]
-                && let Some(r) = self.narrow_node(k, &old, &args, facts, guards, opts, &mut st)
+                && let Some(r) = self.narrow_node(k, &old, &args, seen, opts, &mut st)
             {
                 self.rep[i] = r;
                 // The old node keeps its operands: nothing reads it any more.
@@ -152,24 +162,19 @@ impl FoldGraph {
         st
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the node, its operands before and after the visit, the facts, the guards, the options and the counts"
-    )]
     fn narrow_node(
         &mut self,
         n: u32,
         old: &[u32],
         args: &[u32],
-        facts: Option<&Facts>,
-        guards: &[u32],
+        seen: Seen<'_>,
         opts: NarrowOpts,
         st: &mut NarrowStats,
     ) -> Option<u32> {
         let kind = self.kind[n as usize];
-        let guard = guards.get(n as usize).copied().unwrap_or(NONE);
+        let Seen { facts, guard } = seen;
         let Some(f) = facts else {
-            return self.dividend(n, old, args, None, guard, opts, st);
+            return self.dividend(n, old, args, Seen { facts: None, guard }, opts, st);
         };
         if kind == OpKind::Const || l::is_zero(f.demanded(n)) {
             return None;
@@ -187,7 +192,7 @@ impl FoldGraph {
             }
             OpKind::ShrU | OpKind::ShrS => self.amount(n, old, args, f, opts, st),
             OpKind::Icmp => self.icmp_prefix(n, old, args, f, opts, st),
-            OpKind::DivU | OpKind::ModU => self.dividend(n, old, args, Some(f), guard, opts, st),
+            OpKind::DivU | OpKind::ModU => self.dividend(n, old, args, seen, opts, st),
             _ => None,
         }
     }
@@ -417,20 +422,16 @@ impl FoldGraph {
         Some(self.mk(Term::icmp(pred, a, b), None))
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the node, its operands before and after the visit, the facts, the guard, the options and the counts"
-    )]
     fn dividend(
         &mut self,
         n: u32,
         old: &[u32],
         args: &[u32],
-        f: Option<&Facts>,
-        guard: u32,
+        seen: Seen<'_>,
         opts: NarrowOpts,
         st: &mut NarrowStats,
     ) -> Option<u32> {
+        let Seen { facts: f, guard } = seen;
         let i = n as usize;
         let (kind, w) = (self.kind[i], self.width[i]);
         if !matches!(kind, OpKind::DivU | OpKind::ModU) {
