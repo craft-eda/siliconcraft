@@ -12,5 +12,6 @@ mod balance;
 mod cut;
 mod net;
 mod parity;
+mod rwr;
 mod strash;
 mod tt;

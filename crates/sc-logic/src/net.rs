@@ -369,6 +369,60 @@ impl Xag {
     }
 }
 
+/// The node order of ABC for a model whose gates are in order: the gates are read in file
+/// order and hashed (`Io_ReadAiger`: a copy takes the id of the first), then the network is
+/// made again by a depth-first walk from the outputs that takes the fanin with the lower id
+/// first (`Abc_NtkRestrash`, `Abc_NtkDfs`), so the node numbers are the ids of ABC after
+/// `read_aiger; strash`. `None` when a gate reads a variable that is defined later.
+fn in_abc_order(aig: &Aig, n: u32) -> Option<Xag> {
+    let mut x0 = Xag::new(n);
+    let mut var: BTreeMap<u32, Lit> = BTreeMap::new();
+    for (i, &l) in (0..n).zip(&aig.inputs) {
+        var.insert(l >> 1, x0.input(i));
+    }
+    let lit = |var: &BTreeMap<u32, Lit>, l: u32| -> Option<Lit> {
+        if l >> 1 == 0 {
+            return Some(Lit::from_raw(l));
+        }
+        var.get(&(l >> 1)).map(|b| b.not_if(l & 1 == 1))
+    };
+    let mut ands: Vec<&AigAnd> = aig.ands.iter().collect();
+    ands.sort_by_key(|g| g.lhs);
+    for g in ands {
+        let (a, b) = (lit(&var, g.rhs0)?, lit(&var, g.rhs1)?);
+        let r = x0.and(a, b);
+        var.insert(g.lhs >> 1, r);
+    }
+    let mut x = Xag::new(n);
+    let mut done: Vec<Option<Lit>> = vec![None; x0.num_nodes() as usize];
+    done[0] = Some(Lit::FALSE);
+    for i in 0..n {
+        done[(1 + i) as usize] = Some(x.input(i));
+    }
+    for &o in &aig.outputs {
+        let root = lit(&var, o)?;
+        let mut stack = vec![(root.node(), false)];
+        while let Some((v, expanded)) = stack.pop() {
+            if done[v as usize].is_some() {
+                continue;
+            }
+            let g = x0.gate(v)?;
+            if expanded {
+                let f = |l: Lit| done[l.node() as usize].map(|d| d.not_if(l.is_compl()));
+                let r = x.and(f(g.fanins[0])?, f(g.fanins[1])?);
+                done[v as usize] = Some(r);
+            } else {
+                stack.push((v, true));
+                stack.push((g.fanins[1].node(), false));
+                stack.push((g.fanins[0].node(), false));
+            }
+        }
+        let d = done[root.node() as usize]?;
+        x.add_output(d.not_if(root.is_compl()));
+    }
+    Some(x)
+}
+
 /// Reads an AIGER model as a network: the outputs are read through the hashing builders, so
 /// the result is strashed and holds only what an output reads (`strash` of ABC).
 ///
@@ -387,6 +441,9 @@ pub fn from_aig(aig: &Aig) -> Result<Xag, NetError> {
         ));
     }
     let n = u32::try_from(aig.inputs.len()).map_err(|_| NetError("too many inputs".to_owned()))?;
+    if let Some(x) = in_abc_order(aig, n) {
+        return Ok(x);
+    }
     let mut x = Xag::new(n);
     let mut var: BTreeMap<u32, Lit> = BTreeMap::new();
     for (i, &l) in (0..n).zip(&aig.inputs) {

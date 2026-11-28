@@ -178,3 +178,38 @@ fn regenerate_balance_rows_with_abc() {
     )
     .unwrap();
 }
+
+/// Rewrites `tests/data/rewrite` and `tests/data/rewrite_z` (`rewrite` and `rewrite -z` after
+/// `strash`) with the ABC of the nix pin.
+#[test]
+#[ignore = "runs ABC: needs SC_ABC (nix develop .#ref)"]
+fn regenerate_rewrite_rows_with_abc() {
+    let abc = PathBuf::from(std::env::var("SC_ABC").expect("SC_ABC is set by `nix develop .#ref`"))
+        .join("bin")
+        .join("abc");
+    for (pass, script) in [
+        (
+            "rewrite",
+            "read_aiger {in}; strash; rewrite; write_aiger {out}",
+        ),
+        (
+            "rewrite_z",
+            "read_aiger {in}; strash; rewrite -z; write_aiger {out}",
+        ),
+    ] {
+        let recipe = Recipe {
+            tool: &abc,
+            tool_name: "abc",
+            script,
+            commit: "bd23a971519f70b1a8dbb8d0a2c0574eeb69af69",
+            date: "2026-11-28",
+        };
+        regenerate(
+            &data_dir(),
+            pass,
+            &recipe,
+            &sc_logic::parity::rewrite_inputs(),
+        )
+        .unwrap();
+    }
+}

@@ -67,11 +67,16 @@ fn dup_and() -> (String, Aig) {
 
 /// A 4-bit ripple adder with its carries built twice.
 fn adder4() -> (String, Aig) {
-    let mut r = Raw::new(8);
+    adder("adder4", 4)
+}
+
+/// An `n`-bit ripple adder with its carries built twice.
+fn adder(name: &str, n: u32) -> (String, Aig) {
+    let mut r = Raw::new(2 * n);
     let mut sums = Vec::new();
     let mut carry = 0u32;
-    for i in 0..4 {
-        let (x, y) = (Raw::input(i), Raw::input(4 + i));
+    for i in 0..n {
+        let (x, y) = (Raw::input(i), Raw::input(n + i));
         let t = r.xor(x, y);
         sums.push(r.xor(t, carry));
         let g = r.and(x, y);
@@ -83,23 +88,28 @@ fn adder4() -> (String, Aig) {
         let _ = (g_again, p_again);
     }
     sums.push(carry);
-    ("adder4".to_owned(), r.finish(sums))
+    (name.to_owned(), r.finish(sums))
 }
 
 /// A 3x3 array multiplier with the partial products made once for each use.
 fn mult3() -> (String, Aig) {
-    let mut r = Raw::new(6);
-    let mut cols: Vec<Vec<u32>> = vec![vec![]; 6];
-    for i in 0..3 {
-        for j in 0..3 {
-            let (x, y) = (Raw::input(i), Raw::input(3 + j));
+    mult("mult3", 3)
+}
+
+/// An `n` by `n` array multiplier with the partial products made once for each use.
+fn mult(name: &str, n: u32) -> (String, Aig) {
+    let mut r = Raw::new(2 * n);
+    let mut cols: Vec<Vec<u32>> = vec![vec![]; (2 * n) as usize];
+    for i in 0..n {
+        for j in 0..n {
+            let (x, y) = (Raw::input(i), Raw::input(n + j));
             let pp = r.and(x, y);
             cols[(i + j) as usize].push(pp);
         }
     }
     let mut outs = Vec::new();
     let mut carry_in: Vec<u32> = Vec::new();
-    for col in cols.iter().take(6) {
+    for col in &cols {
         let mut bits = col.clone();
         bits.append(&mut carry_in);
         let mut next = Vec::new();
@@ -113,7 +123,7 @@ fn mult3() -> (String, Aig) {
         outs.push(bits.first().copied().unwrap_or(0));
         carry_in = next;
     }
-    ("mult3".to_owned(), r.finish(outs))
+    (name.to_owned(), r.finish(outs))
 }
 
 /// Parity of eight inputs, built as two trees over the same inputs.
@@ -269,5 +279,19 @@ pub fn balance_inputs() -> Vec<(String, Aig)> {
     v.push(and_heavy("and_heavy_a", 3, 12, 160));
     v.push(and_heavy("and_heavy_b", 4, 20, 400));
     v.push(and_heavy("and_heavy_c", 5, 9, 120));
+    v
+}
+
+/// The inputs of the recorded rows of the rewriting: those of the hashing, larger arithmetic
+/// and larger random networks.
+#[must_use]
+pub fn rewrite_inputs() -> Vec<(String, Aig)> {
+    let mut v = raw_inputs();
+    v.push(adder("adder8", 8));
+    v.push(mult("mult4", 4));
+    v.push(mult("mult6", 6));
+    v.push(random("rand_c", 3, 16, 800));
+    v.push(random("rand_d", 4, 12, 500));
+    v.push(random("rand_e", 5, 24, 2000));
     v
 }
