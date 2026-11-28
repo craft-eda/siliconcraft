@@ -47,6 +47,7 @@ pub(crate) fn new_ctx() -> Ctx {
         .chain(sc_place::knobs::PlaceRoutabilityKnobs::defs())
         .chain(PlaceTimingKnobs::defs())
         .chain(DpKnobs::defs())
+        .chain(sc_route::RouteEstimateKnobs::defs())
         .chain(sc_place::knobs::LgKnobs::defs())
         .chain(TimingKnobs::defs())
         .chain(WireKnobs::defs())

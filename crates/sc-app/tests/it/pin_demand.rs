@@ -171,6 +171,52 @@ fn the_pin_charge_does_not_depend_on_the_coarsening() {
     assert!(off * 20 < fine, "fine {fine}, coarse {coarse}");
 }
 
+/// The blockers are built once and the pins are counted per placement: `UsableBase::at` is the
+/// capacity of `usable_capacity` for the same placement, bit for bit, for the placement of the
+/// model and for a placement with no pin, so the pin charge follows the view and nothing else.
+#[test]
+fn a_base_gives_the_capacity_of_each_placement_it_is_asked_for() {
+    let ctx = placed();
+    let m = model(&ctx);
+    let snap = ctx.db.snapshot();
+    let reserve = ReserveParams {
+        max: 1.0,
+        min: 1.0,
+        mid: 0.5,
+        slope: 4.0,
+        rudy_weight: 1.0,
+        layers: Vec::new(),
+    };
+    let p = UsableParams {
+        tile_um: 6.9,
+        min_layer: "met1",
+        max_layer: "met5",
+        coarsen: 1,
+        reserve: &reserve,
+        pin_note: false,
+    };
+    let job = Job::new(None);
+    let base = sc_grid::usable::usable_base(&snap.design, m.dbu_per_um, &p, &job, &mut |_| {})
+        .unwrap_or_else(|_| panic!("the base of the fixture"));
+    let placed = SharedView(Arc::clone(&m));
+    let whole = capacity(&ctx, &m, false, 1);
+    let empty = capacity(&ctx, &m, true, 1);
+    let at = |v: &dyn PlacedView| base.at(v, &mut |_| {}).unwrap_or_else(|_| panic!("at"));
+    assert_eq!(at(&placed).cap, whole.cap);
+    assert_eq!(at(&NoPins).cap, empty.cap);
+    assert_ne!(whole.cap, empty.cap, "the pins take capacity");
+    // The base is not changed by a call: the same view again gives the same capacity.
+    assert_eq!(at(&placed).cap, whole.cap);
+    // No blocker of the placement is in the nominal capacity, so it is above the capacity.
+    let nominal = base.nominal().unwrap();
+    assert!(
+        nominal
+            .iter()
+            .zip(whole.cap.lengths())
+            .all(|(n, c)| *n >= c)
+    );
+}
+
 /// The pins of ports of nets with two pins or more, per tile of `grid`.
 fn ports_per_tile(m: &Arc<PlaceModel>, grid: &sc_grid::TileGrid) -> Vec<u32> {
     let [ax, ay] = grid.axis();

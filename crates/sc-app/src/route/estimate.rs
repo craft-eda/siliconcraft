@@ -435,7 +435,7 @@ pub(crate) fn usable_capacity(
 }
 
 /// The placed nets of `model`.
-pub(super) fn model_view(model: &PlaceModel) -> ModelView<'_> {
+pub(crate) fn model_view(model: &PlaceModel) -> ModelView<'_> {
     ModelView::new(model, &model.objs.at, &model.objs.orient)
 }
 

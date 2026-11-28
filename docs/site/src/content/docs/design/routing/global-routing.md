@@ -388,9 +388,9 @@ The refinement stage reaches a fixed point after a few iterations (the same few 
 
 | Placement | `rip_connections` | Global route iterations | Rows to 0 violations | Detailed route CPU (s) |
 | --- | --- | --- | --- | --- |
-| alternative (`target_rc` 1.7, `rudy_scale` 1.6) | on | 15 | 2 violations at row 64 | 21 120 |
-| alternative (`target_rc` 1.7, `rudy_scale` 1.6) | on, stall rule 8 over 1 percent | | 2 violations at row 64 | 19 163 |
-| alternative (`target_rc` 1.7, `rudy_scale` 1.6) | off | 19 | 53 | 8 714 |
+| alternative (`target_rc` 1.7, RUDY scale 1.6) | on | 15 | 2 violations at row 64 | 21 120 |
+| alternative (`target_rc` 1.7, RUDY scale 1.6) | on, stall rule 8 over 1 percent | | 2 violations at row 64 | 19 163 |
+| alternative (`target_rc` 1.7, RUDY scale 1.6) | off | 19 | 53 | 8 714 |
 | default (`gpl` values) | on | 16 | 43 | 5 362 |
 | default (`gpl` values) | off | 21 | 47 | 6 485 |
 

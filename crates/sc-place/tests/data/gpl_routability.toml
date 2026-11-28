@@ -18,11 +18,6 @@ value = 1.01
 source = "src/gpl/include/gpl/Replace.h:102 routabilityTargetRcMetric"
 
 [[value]]
-knob = "min_congestion"
-value = 0.95
-source = "src/gpl/include/gpl/Replace.h:105 routabilityMinCongestionForInflation"
-
-[[value]]
 knob = "budget"
 value = 0.30
 source = "src/gpl/include/gpl/Replace.h:111 routabilityMaxInflationTotal"
@@ -41,11 +36,6 @@ source = "src/gpl/src/routeBase.h:260 max_routability_no_improvement_"
 knob = "max_rounds"
 value = 50
 source = "src/gpl/src/routeBase.h:261 max_routability_revert_"
-
-[[value]]
-knob = "rudy_scale"
-value = 1.25
-source = "src/grt/src/Rudy.cpp:57 wire_width_ = (1 / pitch_terms) * 1.25"
 
 # Constants without a knob.
 [[constant]]

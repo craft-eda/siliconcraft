@@ -24,6 +24,12 @@ fn def_text() -> String {
 fn placed(dir: &std::path::Path) -> sc_kernel::Ctx {
     let reg = standard();
     let mut ctx = new_ctx();
+    // The hand values are of the capacity with no reserve, as the kits of the flows set it.
+    for k in ["route.estimate.reserve_max", "route.estimate.reserve_min"] {
+        ctx.env
+            .knobs
+            .insert(k.to_owned(), sc_api::knob::KnobValue::Float(1.0));
+    }
     run(
         &reg,
         "lib.load",
@@ -68,18 +74,22 @@ fn tracks_minus_blockage_and_stripe_by_hand() {
     let layers = out["layers"].as_array().unwrap();
     // met2: 65 vertical tracks from the DEF, x = 0.23 + 0.46 k; 33 in the first column. The
     // blockage over x 0 to 1 um, grown by the pitch less half the width (0.46 - 0.07 um),
-    // covers the tracks at 0.23, 0.69 and 1.15 um over the whole height. The via's met2 shape
-    // (0.28 by 0.37 um), grown the same, covers the tracks at 19.55, 20.01 and 20.47 um over
-    // 1.15 um of height: the second column keeps 32 * 10.88 - 3.45 um, 8110.8 / 256 tracks of
-    // 10.88 um, rounded down.
+    // covers the tracks at 0.23, 0.69 and 1.15 um over the whole height. The via's met2 pad
+    // (0.28 by 0.37 um), grown the same, reaches the tracks at 19.55, 20.01 and 20.47 um and
+    // blocks them whole in its tile (the supply rule of the usable capacity, not the fraction
+    // of the tile that the pad covers): the second column keeps 29 of its 32 tracks.
     assert_eq!(layers[0]["name"], "met2");
     assert_eq!(layers[0]["direction"], "vertical");
     assert_eq!(layers[0]["tracks_from"], "design");
     assert_eq!(layers[0]["tracks"], 65);
     assert_eq!(layers[0]["shapes"], 2);
-    let met2 = (30.0 * 10_880.0 + 8110.0 * 10_880.0 / 256.0) / 1000.0;
-    assert!((layers[0]["capacity_um"].as_f64().unwrap() - met2).abs() < 1e-9);
-    assert!((layers[0]["blocked_um"].as_f64().unwrap() - (3.0 * 10.88 + 3.45)).abs() < 1e-9);
+    let met2 = (30.0 + 29.0) * 10.88;
+    assert!(
+        (layers[0]["capacity_um"].as_f64().unwrap() - met2).abs() < 1e-9,
+        "{} {met2}",
+        layers[0]
+    );
+    assert!((layers[0]["blocked_um"].as_f64().unwrap() - (3.0 * 10.88 + 3.0 * 10.88)).abs() < 1e-9);
     // met3: no tracks in the DEF; from the pitch 0.68 and offset 0.34 um, 16 tracks. The
     // stripe over y 5.2 to 5.68 um, grown by 0.68 - 0.15 um, covers the tracks at 5.1 and
     // 5.78 um over the whole width; the via's met3 shape lies on the same tracks and counts
@@ -116,9 +126,9 @@ fn tracks_minus_blockage_and_stripe_by_hand() {
     assert_eq!(&row0[6..], ["7680", "3584"]);
     let row1: Vec<&str> = lines[3].split('\t').collect();
     assert_eq!(&row1[..4], ["1", "0", "15000", "0"]);
-    assert_eq!(&row1[6..], ["8110", "3584"]);
+    assert_eq!(&row1[6..], ["7424", "3584"]);
     // Capacity of tile 1: the free tracks times their length, in DBU times 2^8.
-    assert_eq!(row1[5], (8110 * 10_880 + 3584 * 14_900).to_string());
+    assert_eq!(row1[5], (7424 * 10_880 + 3584 * 14_900).to_string());
     // One note for the layer without tracks, none for the other.
     let (diags, metrics) = ctx.env.events.take_sorted();
     let diags: Vec<_> = diags.into_iter().map(|d| d.2).collect();

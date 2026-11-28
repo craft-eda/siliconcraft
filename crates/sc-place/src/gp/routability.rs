@@ -1,4 +1,4 @@
-//! Routability-driven global placement: cell inflation rounds with a RUDY map.
+//! Routability-driven global placement: cell inflation rounds with the estimate of a router.
 //!
 //! # The method
 //!
@@ -11,21 +11,24 @@
 //! 1. The first run goes to the check overflow (0.3) and pauses there with the whole state of the
 //!    loop: positions, momentum, gradients, penalty factor, step and weights (`Resume` of the
 //!    solver).
-//! 2. A pass measures the utilisation of every scored tile, a tile with a movable cell centre
-//!    and a blockage below 0.8: RUDY demand over the free track length of all routing layers,
-//!    times `rudy_scale` ([`utilisation`]). RC is the mean of ACE(0.5), ACE(1), ACE(2) and
-//!    ACE(5), the mean utilisation of the 0.5, 1, 2 and 5 percent most utilised tiles
-//!    ([`congestion`]; ACE is GLARE, DAC 2012, the mean of the four is Eq. 14 of `RePlAce` with
-//!    every weight 1). Below `target_rc` the passes end and the run goes on from the check as it
-//!    is.
-//! 3. The pass is judged by its routing cost ([`Verdict`]): the use above the level
-//!    `min_congestion` summed over the tiles in track length, the wire cost of Xplace-Route
-//!    (TCAD, Eq. 26b) on the summed map. The pass of the lowest cost, the shorter wire on a tie,
-//!    is the best pass and its state ([`Inflation`]) is kept: it is the placement just measured.
+//! 2. A pass measures the placement with the router's estimate ([`Provision`]: per layer, the
+//!    demand on the edges of the tiles over the usable capacity the router plans with, built for
+//!    the placement it measures, with the pins of its cells as static demand). The use of a
+//!    scored tile, a tile with a movable cell centre and a blockage below 0.8, is the demand
+//!    summed over the layers over the capacity summed over the layers, on the edges into the
+//!    tile (`Xplace`, TCAD, Eq. 23 before its `- 1`; [`utilisation`]). RC is the mean of
+//!    ACE(0.5), ACE(1), ACE(2) and ACE(5), the mean utilisation of the 0.5, 1, 2 and 5 percent
+//!    most utilised tiles ([`congestion`]; ACE is GLARE, DAC 2012, the mean of the four is
+//!    Eq. 14 of `RePlAce` with every weight 1). Below `target_rc` the passes end and the run goes
+//!    on from the check as it is.
+//! 3. The pass is judged by its routing cost ([`Verdict`]): the wire cost of Xplace-Route (TCAD,
+//!    Eq. 26b), the demand above the capacity of every edge of every layer times the wire width
+//!    of the layer. The pass of the lowest cost, the shorter wire on a tie, is the best pass and
+//!    its state ([`Inflation`]) is kept: it is the placement just measured.
 //! 4. The next state comes from the momentum rule with deflation (Differentiable Net-Moving and
 //!    Local Congestion Mitigation, section III-B, Eq. 11 and 12): the congestion of the cell is
-//!    `C = max(0, u / min_congestion - 1)` of the tile of its centre (Xplace-Route, Eq. 23, with
-//!    the capacity at the level), the step is `dr = alpha dr_prev + (1 - alpha) delta C` (the
+//!    `C = max(0, u - 1)` of the tile of its centre (Xplace-Route, Eq. 23), the step is
+//!    `dr = alpha dr_prev + (1 - alpha) delta C` (the
 //!    first step is `C`), and the ratio is `clamp(r_prev + dr, ratio_min, ratio_max)`. `delta`
 //!    is 1, and negative when the cell is now in a tile with a congestion above 0 and below the
 //!    mean and was in one above the mean: only then does `delta C` pull the step down, so only
@@ -57,19 +60,20 @@
 //!
 //! # Our choices
 //!
-//! - The map is RUDY, as in `gpl` (its default; `-routability_use_grt` is opt-in and ORFS does
-//!   not pass it). `gpl` deposits `1.25 / sum(1 / pitch)` of wire width over the tile area and
-//!   divides by the tile's unblocked share; ours is the demand in length over the free track
-//!   length of the router's `GCell` grid, which is the same quantity, so `rudy_scale` is the 1.25
-//!   (`grt::Rudy`, `wire_width_`). The blockage is the share of the nominal track length that
-//!   obstructions take ([`ResourceModel::blockage`]); `gpl` takes it from the router's capacity
-//!   reductions, which also hold the layer adjustments.
+//! - The map is the router's: the provider `pattern` of `route.estimate` on the capacity
+//!   `route.global` plans on, so placement and routing count one capacity. `gpl` reads RUDY by
+//!   default and its own router with `-routability_use_grt`; `RePlAce` calls a global router
+//!   at 20 percent overflow. The use of a tile is the reading of Xplace-Route (Eq. 23), over
+//!   the layers summed; the worst use of an edge or a layer (`RePlAce`, Eq. 11 and 12) and the
+//!   use averaged over a window of tiles were measured and lost on closure (design page).
+//!   The blockage of a tile is the share of the nominal track length that obstructions and the
+//!   pins take ([`ResourceModel::blockage`]); `gpl` takes it from its router's capacity
+//!   reductions, which also hold layer adjustments.
 //! - Tiles are scored and inflated as in `gpl` (`markTilesWithMovableArea`, `ignoreEdgeRatio`
 //!   0.8): only those with a movable cell centre and a blockage below [`IGNORE_BLOCKAGE`].
 //!   `gpl` can also weight the nets of congested tiles (off by default); we weight no net.
-//! - The congestion is the summed RUDY use on the level `min_congestion`, not the overflow of
-//!   a router: the paper takes it from a global route. The level is the one the passes of `gpl`
-//!   act at. The quotients of `delta` need both means above 0: a pass with a mean of 0 takes
+//! - The congestion has the level 1 (use above the capacity), not a fitted level: the
+//!   quotients of `delta` need both means above 0: a pass with a mean of 0 takes
 //!   `delta` 1 (Eq. 12 divides by both).
 //! - The best pass is judged by the routing cost, and the stall rule counts the gain of the same
 //!   measure (the gain of RC ends the passes early, see the design page). RC is reported and
@@ -82,20 +86,25 @@
 //!
 //! # Cost, parallelism and memory
 //!
-//! The map is RUDY (O(pins + tiles), per net chunk, integer sums), the utilisation, the cost and
-//! the ratios are per tile and per cell (`for_chunks_mut`), the sums are `tree_reduce` (the cost
-//! is an integer sum), so the result does not depend on the thread count. The loop over passes
-//! is serial: at most `max_rounds` steps, each of a constant number of passes over the cells
-//! and tiles, between runs of the (parallel) solver; it is edit-sized next to the iterations.
-//! The state of a pass ([`Inflation`]) is three `f64` per object (ratio, step, congestion) and
-//! the best pass keeps a second one: 48 bytes per object, and the measured pass keeps a copy of
-//! the positions it was measured at (16 bytes per object) and its utilisation (8 bytes per
-//! tile). The rest is a constant number of
-//! `f64` per object and filler and per tile and does not grow with the passes: the state at the check and
-//! the state of the best pass (the loop state, about 10 vectors of 16 bytes per variable each),
-//! transient arrays of 8 to 48 bytes per object while a pass is built, and 8 bytes of
-//! utilisation per tile. A pass costs the few iterations that bring the inflated placement back
-//! to the check overflow; the last run costs those from the best state to the stop.
+//! The map is the estimate of a router (parallel inside it, integer demand per layer and edge,
+//! the same at any thread count) on a capacity built for the placement (one pass over the nets
+//! for the pins, parallel per net chunk, integer counts). The use, the cost and the ratios are
+//! per tile and per cell (`for_chunks_mut`), the sums are `tree_reduce` or integer, so the
+//! result does not depend on the thread count. The loop over passes is serial: at most
+//! `max_rounds` steps, each of a constant number of passes over the cells and tiles and one
+//! estimate, between runs of the (parallel) solver; the estimate is a part of one thread in
+//! three of its wall time (design page) and does not grow with the passes. The state of a pass
+//! ([`Inflation`]) is three `f64` per object (ratio, step, congestion) and the best pass keeps
+//! a second one: 48 bytes per object, and the measured pass keeps a copy of the positions it was
+//! measured at (16 bytes per object) and its utilisation (8 bytes per tile). The provision holds
+//! the capacity and the router of the last measurement (`8 L T` bytes of capacity per layer and
+//! tile with the edge view, and the router of `sc-route`), replaced at the next one. The rest
+//! is a constant number of `f64` per object and filler and per tile and does not grow with the
+//! passes: the state at the check and the state of the best pass (the loop state, about 10
+//! vectors of 16 bytes per variable each), transient arrays of 8 to 48 bytes per object while a
+//! pass is built, and 16 bytes per tile for the sums of the use. A pass costs the few iterations
+//! that bring the inflated placement back to the check overflow; the last run costs those from
+//! the best state to the stop.
 
 #![allow(
     clippy::many_single_char_names,
@@ -106,16 +115,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
+use sc_grid::TileGrid;
+use sc_grid::capacity::TRACK_FRAC_BITS;
 use sc_grid::congestion::{
-    Basis, CongestionEstimator, CostClass, DirtySet, LayerDetail, Need, ace_of, admits, rc_of,
+    Basis, CongestionEstimator, CostClass, DemandView, DirtySet, EstimatorMeta, LayerDetail, Need,
+    PlacedView, ace_of, admits, rc_of,
 };
 use sc_grid::resource::ResourceModel;
 use sc_grid::tiles::Tile;
 use sc_kernel::{Env, GRAIN, Job, for_chunks_mut, tree_reduce};
 
-use crate::codes::{
-    ROUTABILITY_ESTIMATOR, ROUTABILITY_ROUNDS, ROUTABILITY_WIRE_RATIO, RUDY_SCALE_NOTE,
-};
+use crate::codes::{ROUTABILITY_ESTIMATOR, ROUTABILITY_ROUNDS, ROUTABILITY_WIRE_RATIO};
 use crate::gp::density::Density;
 use crate::gp::nesterov::{Descent, Phase, Resume, Solver, descend_with};
 use crate::knobs::{GlobalKnobs, RoutabilityKnobs};
@@ -131,30 +141,111 @@ pub const IGNORE_BLOCKAGE: f64 = 0.8;
 /// [`IGNORE_BLOCKAGE`] or more, or no movable cell centre in it.
 pub const NOT_SCORED: f64 = sc_grid::congestion::NOT_SCORED;
 
-/// What the routability passes read: the resource model and the provider of the congestion map,
-/// handed in by the caller. The passes need a summed map that a loop can afford
-/// ([`Route::NEED`]); any other provider is refused when the step is prepared (`PLC0417`).
-pub struct Route<'a> {
+/// The codes of a provider that a pin outside the grid raises; the passes ask the placement
+/// model again for the text with the pin and its object.
+const PIN_OUTSIDE: [&str; 4] = ["GRD0023", "GRD0024", "GRD0025", "RTE0004"];
+
+/// What the passes read of a congestion map: the capacity and the demand of a placement, per
+/// layer, on the grid the router plans on. A provider that builds the capacity from the
+/// placement (the pins of the cells are static demand) does it in [`Provision::update`].
+pub trait Provision: Send {
+    /// What the provider is.
+    fn meta(&self) -> EstimatorMeta;
+
+    /// The tile grid of every map.
+    fn grid(&self) -> &TileGrid;
+
+    /// Estimates the placement `view`; the capacity and the demand after the call are those of
+    /// that placement.
+    ///
+    /// # Errors
+    /// The errors of the provider.
+    fn update(&mut self, view: &dyn PlacedView, job: &Job) -> Result<(), Diagnostic>;
+
+    /// The resource model of the last update.
+    fn res(&self) -> &ResourceModel;
+
+    /// The demand of the last update.
+    fn demand(&self) -> &dyn DemandView;
+
+    /// The wire width of each layer in DBU, lowest first.
+    fn widths(&self) -> &[i64];
+
+    /// The free track length of the edges over all layers of the last update, in DBU: the
+    /// usable capacity that a wire ratio divides by.
+    fn usable_dbu(&self) -> f64;
+}
+
+/// A provision with one capacity for every placement: a resource model and the provider on it.
+pub struct Fixed<'a> {
     res: &'a ResourceModel,
     est: &'a mut dyn CongestionEstimator,
+    widths: Vec<i64>,
+}
+
+impl<'a> Fixed<'a> {
+    /// The provider `est` over `res`, with the wire width of each layer.
+    pub fn new(
+        res: &'a ResourceModel,
+        est: &'a mut dyn CongestionEstimator,
+        widths: Vec<i64>,
+    ) -> Self {
+        Fixed { res, est, widths }
+    }
+}
+
+impl Provision for Fixed<'_> {
+    fn meta(&self) -> EstimatorMeta {
+        self.est.meta()
+    }
+
+    fn grid(&self) -> &TileGrid {
+        self.res.grid()
+    }
+
+    fn update(&mut self, view: &dyn PlacedView, job: &Job) -> Result<(), Diagnostic> {
+        self.est
+            .update(view, DirtySet::All, self.res, job)
+            .map(|_| ())
+    }
+
+    fn res(&self) -> &ResourceModel {
+        self.res
+    }
+
+    fn demand(&self) -> &dyn DemandView {
+        self.est.demand()
+    }
+
+    fn widths(&self) -> &[i64] {
+        &self.widths
+    }
+
+    fn usable_dbu(&self) -> f64 {
+        self.res.usable_dbu()
+    }
+}
+
+/// What the passes read: the provision of the congestion map, handed in by the caller. The
+/// passes need a per-layer map that a loop can afford ([`Route::NEED`]); any other provider is
+/// refused when the step is prepared (`PLC0417`).
+pub struct Route<'a> {
+    prov: &'a mut dyn Provision,
 }
 
 impl<'a> Route<'a> {
     /// What the passes need of a provider.
     pub const NEED: Need = Need {
-        layers: LayerDetail::Summed,
+        layers: LayerDetail::PerLayer,
         max_cost: CostClass::InLoop,
     };
 
-    /// The passes over `res` with the map of `est`.
+    /// The passes over the map of `prov`.
     ///
     /// # Errors
-    /// `PLC0417` when the provider does not give a summed map at in-loop cost.
-    pub fn new(
-        res: &'a ResourceModel,
-        est: &'a mut dyn CongestionEstimator,
-    ) -> Result<Route<'a>, Diagnostic> {
-        let meta = est.meta();
+    /// `PLC0417` when the provider does not give a per-layer map at in-loop cost.
+    pub fn new(prov: &'a mut dyn Provision) -> Result<Route<'a>, Diagnostic> {
+        let meta = prov.meta();
         if !admits(&meta, &Route::NEED) {
             return Err(Diagnostic::new(
                 ROUTABILITY_ESTIMATOR,
@@ -168,59 +259,135 @@ impl<'a> Route<'a> {
                 ),
             ));
         }
-        Ok(Route { res, est })
+        Ok(Route { prov })
     }
 
-    /// The resource model.
+    /// The name of the phase a measurement runs in.
+    #[must_use]
+    pub fn phase(&self) -> &'static str {
+        self.prov.meta().phase
+    }
+
+    /// The usable capacity of the last measurement in DBU.
+    #[must_use]
+    pub fn usable_dbu(&self) -> f64 {
+        self.prov.usable_dbu()
+    }
+
+    /// The resource model of the last measurement.
     #[must_use]
     pub fn res(&self) -> &ResourceModel {
-        self.res
+        self.prov.res()
     }
 }
 
 /// The tile of the centre of movable object `i` at the lower-left corner `x`, `y`.
-fn centre_tile(m: &PlaceModel, res: &ResourceModel, x: f64, y: f64, i: usize) -> usize {
-    let [ax, ay] = res.grid().axis();
+fn centre_tile(m: &PlaceModel, grid: &TileGrid, x: f64, y: f64, i: usize) -> usize {
+    let [ax, ay] = grid.axis();
     let (w, h) = m.objs.size(i, m.objs.orient[i]);
     #[allow(clippy::cast_possible_truncation, reason = "inside the region")]
     let (cx, cy) = (
         (x + f64::from(w) / 2.0) as i64,
         (y + f64::from(h) / 2.0) as i64,
     );
-    res.grid().index(
+    grid.index(
         ax.at(cx.clamp(ax.lo(), ax.hi())),
         ay.at(cy.clamp(ay.lo(), ay.hi())),
     )
 }
 
-/// The scaled utilisation of every tile at the lower-left corners `x`, `y`: the demand of the
-/// provider over the free track length, times `scale`. A tile is scored only when it has a
+/// The use of every tile from the per-layer map: the demand summed over the layers over the
+/// capacity summed over the layers, both on the edges into the tile (Xplace-Route, TCAD,
+/// Eq. 23 before the `- 1`). A tile without capacity has 0. One integer sum per tile and layer
+/// (demand and capacity in `2^-TRACK_FRAC_BITS` DBU), so the use does not depend on the thread
+/// count.
+fn tile_use(res: &ResourceModel, d: &dyn DemandView) -> Vec<f64> {
+    let n = res.grid().len();
+    let (mut dem, mut cap) = (vec![0_u64; n], vec![0_u64; n]);
+    for l in 0..d.layers() {
+        let s = d.slice(l);
+        for_chunks_mut(&mut dem, GRAIN, |start, chunk| {
+            for (o, v) in chunk.iter_mut().enumerate() {
+                *v += s[start + o] << TRACK_FRAC_BITS;
+            }
+        });
+        if let Some(e) = res.edge() {
+            for_chunks_mut(&mut cap, GRAIN, |start, chunk| {
+                for (o, v) in chunk.iter_mut().enumerate() {
+                    #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
+                    let t = (start + o) as Tile;
+                    *v += u64::try_from(e.length(l, t)).unwrap_or(0);
+                }
+            });
+        }
+    }
+    let mut out = vec![0.0_f64; n];
+    for_chunks_mut(&mut out, GRAIN, |start, chunk| {
+        for (o, v) in chunk.iter_mut().enumerate() {
+            let (dd, cc) = (dem[start + o], cap[start + o]);
+            #[allow(clippy::cast_precision_loss, reason = "a length below 2^53")]
+            if cc > 0 {
+                *v = dd as f64 / cc as f64;
+            }
+        }
+    });
+    out
+}
+
+/// The routing cost of a map: the wire cost of Xplace-Route (TCAD, Eq. 26b),
+/// `sum_{l,t} max(Dmd - Cap, 0) A_wire,l`, with the overflow in DBU of wire over every layer and
+/// edge and the area of a unit of wire the layer's width in DBU. Each overflow is rounded to a
+/// whole DBU before the integer sum, so it does not depend on the thread count.
+fn routing_cost(res: &ResourceModel, d: &dyn DemandView, widths: &[i64]) -> u64 {
+    // One entry per block of tiles, not per tile: the tiles of a block are read in order.
+    const BLOCK: usize = 4096;
+    let Some(edge) = res.edge() else {
+        return 0;
+    };
+    let n = res.grid().len();
+    let blocks: Vec<usize> = (0..n.div_ceil(BLOCK)).collect();
+    let mut total = 0_u64;
+    for l in 0..d.layers() {
+        let s = d.slice(l);
+        let w = u64::try_from(widths.get(l).copied().unwrap_or(1)).unwrap_or(1);
+        let sum = tree_reduce(
+            &blocks,
+            1,
+            |c| {
+                let mut sum = 0_u64;
+                for &b in c {
+                    for t in b * BLOCK..((b + 1) * BLOCK).min(n) {
+                        #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
+                        let cap = u64::try_from(edge.length(l, t as Tile)).unwrap_or(0);
+                        let over = (s[t] << TRACK_FRAC_BITS).saturating_sub(cap) >> TRACK_FRAC_BITS;
+                        sum = sum.saturating_add(over);
+                    }
+                }
+                sum
+            },
+            u64::saturating_add,
+        )
+        .unwrap_or(0);
+        total = total.saturating_add(sum.saturating_mul(w));
+    }
+    total
+}
+
+/// The utilisation of every tile at the lower-left corners `x`, `y`, from the per-layer map of
+/// the placement ([`Route`]) and the cost of the map. A tile is scored only when it has a
 /// movable cell centre and a blockage below [`IGNORE_BLOCKAGE`] (`gpl`
 /// `markTilesWithMovableArea` and `ignoreEdgeRatio`); any other tile is [`NOT_SCORED`].
 ///
 /// # Errors
 /// `PLC0904` (a pin outside the grid, with its object), `PLC0905` and `PLC0906` for the map of
-/// `rudy`; the errors of another provider.
-pub fn utilisation(
+/// `rudy`; the errors of the provider.
+fn measure(
     m: &PlaceModel,
     x: &[f64],
     y: &[f64],
     route: &mut Route<'_>,
     job: &Job,
-    scale: f64,
-) -> Result<Vec<f64>, Diagnostic> {
-    utilisation_basis(m, x, y, route, job, scale).map(|(u, _)| u)
-}
-
-/// [`utilisation`] with the basis of the demand the tiles were read on.
-fn utilisation_basis(
-    m: &PlaceModel,
-    x: &[f64],
-    y: &[f64],
-    route: &mut Route<'_>,
-    job: &Job,
-    scale: f64,
-) -> Result<(Vec<f64>, Basis), Diagnostic> {
+) -> Result<(Vec<f64>, u64), Diagnostic> {
     let n = m.objs.len();
     let mut pos = vec![Point { x: 0, y: 0 }; n];
     for_chunks_mut(&mut pos, GRAIN, |start, chunk| {
@@ -237,52 +404,64 @@ fn utilisation_basis(
             };
         }
     });
-    let res = route.res;
     let view = ModelView::new(m, &pos, &m.objs.orient);
-    if let Err(e) = route.est.update(&view, DirtySet::All, res, job) {
+    if let Err(e) = route.prov.update(&view, job) {
         // The errors of the RUDY map of a placement are `PLC0904` to `PLC0906`, with the pin and
         // its object named: the same map again gives that error.
-        let code = e.code().as_str();
-        if matches!(code, "GRD0023" | "GRD0024" | "GRD0025")
-            && let Err(placed) = crate::rudy::rudy(m, &pos, &m.objs.orient, res.grid())
+        if PIN_OUTSIDE.contains(&e.code().as_str())
+            && let Err(placed) = crate::rudy::rudy(m, &pos, &m.objs.orient, route.prov.grid())
         {
             return Err(placed);
         }
         return Err(e);
     }
-    let demand = route.est.demand();
-    let basis = demand.basis();
-    let layers: Vec<_> = (0..demand.layers()).map(|l| demand.slice(l)).collect();
+    let res = route.prov.res();
+    let demand = route.prov.demand();
+    let cost = routing_cost(res, demand, route.prov.widths());
+    let raw = tile_use(res, demand);
+    let grid = res.grid();
     // The tiles that hold a movable cell centre. Every task only sets flags, so the mask does
     // not depend on the order of the tasks.
-    let held: Vec<AtomicBool> = (0..res.grid().len())
-        .map(|_| AtomicBool::new(false))
-        .collect();
+    let held: Vec<AtomicBool> = (0..grid.len()).map(|_| AtomicBool::new(false)).collect();
     let mut idx = vec![0_u8; n];
     for_chunks_mut(&mut idx, GRAIN, |start, chunk| {
         for (k, _) in chunk.iter_mut().enumerate() {
             let i = start + k;
             if m.objs.movable[i] {
-                held[centre_tile(m, res, x[i], y[i], i)].store(true, Ordering::Relaxed);
+                held[centre_tile(m, grid, x[i], y[i], i)].store(true, Ordering::Relaxed);
             }
         }
     });
-    let mut util = vec![NOT_SCORED; res.grid().len()];
+    let mut util = vec![NOT_SCORED; grid.len()];
     for_chunks_mut(&mut util, GRAIN, |start, chunk| {
         for (k, u) in chunk.iter_mut().enumerate() {
             let t = start + k;
             #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
             let tile = t as Tile;
-            if res.length_on(basis, tile) > 0
+            if res.length_on(Basis::Edge, tile) > 0
                 && res.blockage(tile) < IGNORE_BLOCKAGE
                 && held[t].load(Ordering::Relaxed)
             {
-                let v: u64 = layers.iter().map(|s| s[t]).sum();
-                *u = res.use_scaled((demand.frac_bits(), basis), v, tile, scale);
+                *u = raw[t];
             }
         }
     });
-    Ok((util, basis))
+    Ok((util, cost))
+}
+
+/// The utilisation of every scored tile of the placement at `x`, `y` (the map of the router per layer, see the module documentation).
+///
+/// # Errors
+/// `PLC0904` (a pin outside the grid, with its object), `PLC0905` and `PLC0906` for the map of
+/// `rudy`; the errors of the provider.
+pub fn utilisation(
+    m: &PlaceModel,
+    x: &[f64],
+    y: &[f64],
+    route: &mut Route<'_>,
+    job: &Job,
+) -> Result<Vec<f64>, Diagnostic> {
+    measure(m, x, y, route, job).map(|(u, _)| u)
 }
 
 /// The congestion measure RC: the mean of ACE(0.5), ACE(1), ACE(2) and ACE(5), the mean
@@ -294,7 +473,7 @@ pub fn congestion(util: &[f64], res: &ResourceModel) -> f64 {
     rc_of(&ace_of(util, &|t| {
         #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
         let t = t as Tile;
-        res.length_sum(t) > 0
+        res.length_on(Basis::Edge, t) > 0
     }))
 }
 
@@ -306,11 +485,12 @@ pub struct Measured {
     y: Vec<f64>,
     util: Vec<f64>,
     cost: u64,
+    rc: f64,
 }
 
 impl Measured {
     /// Measures the utilisation ([`utilisation`]) of the lower-left corners `x`, `y` and keeps
-    /// them, with the routing cost of the map ([`Verdict`]) at the level `level`.
+    /// them, with the routing cost of the map ([`Verdict`]).
     ///
     /// # Errors
     /// The errors of [`utilisation`].
@@ -320,32 +500,31 @@ impl Measured {
         y: &[f64],
         route: &mut Route<'_>,
         job: &Job,
-        scale: f64,
-        level: f64,
     ) -> Result<Self, Diagnostic> {
-        let (util, basis) = utilisation_basis(m, x, y, route, job, scale)?;
-        let cost = routing_cost(&util, route.res, basis, level);
+        let (util, cost) = measure(m, x, y, route, job)?;
+        let rc = congestion(&util, route.res());
         Ok(Self {
             x: x.to_vec(),
             y: y.to_vec(),
             util,
             cost,
+            rc,
         })
     }
 
     /// The congestion measure RC of the map ([`congestion`]).
     #[must_use]
-    pub fn rc(&self, map: &ResourceModel) -> f64 {
-        congestion(&self.util, map)
+    pub fn rc(&self) -> f64 {
+        self.rc
     }
 
     /// The verdict of the pass this was measured at, with the HPWL `hpwl` of its placement.
     #[must_use]
-    pub fn judge(&self, map: &ResourceModel, hpwl: f64) -> Verdict {
+    pub fn judge(&self, hpwl: f64) -> Verdict {
         Verdict {
             cost: self.cost,
             hpwl,
-            rc: self.rc(map),
+            rc: self.rc,
         }
     }
 
@@ -355,47 +534,6 @@ impl Measured {
     pub fn next(&self, sz: &Sizing<'_>, st: &Inflation, allowed: f64) -> (Inflation, Rationed) {
         next_sizes(sz, (&self.x, &self.y), &self.util, st, allowed)
     }
-}
-
-/// The routing cost of a map: `sum_t max(0, D(t) - level Cap(t))` over the scored tiles, in
-/// track length (DBU), each tile rounded to a whole unit before the integer sum, so it does not
-/// depend on the thread count. It is the wire cost of Xplace-Route (TCAD, Eq. 26b) on the
-/// summed map, with the capacity at the level the passes act at.
-fn routing_cost(util: &[f64], res: &ResourceModel, basis: Basis, level: f64) -> u64 {
-    // One entry per block of tiles, not per tile: the tiles of a block are read in order.
-    const BLOCK: usize = 4096;
-    let blocks: Vec<usize> = (0..util.len().div_ceil(BLOCK)).collect();
-    tree_reduce(
-        &blocks,
-        1,
-        |c| {
-            let mut sum = 0_u64;
-            for &b in c {
-                let lo = b * BLOCK;
-                for (k, &u) in util[lo..((b + 1) * BLOCK).min(util.len())]
-                    .iter()
-                    .enumerate()
-                {
-                    let t = lo + k;
-                    #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
-                    let cap = res.length_on(basis, t as Tile);
-                    if u > level && cap > 0 {
-                        #[allow(
-                            clippy::cast_precision_loss,
-                            clippy::cast_possible_truncation,
-                            clippy::cast_sign_loss,
-                            reason = "a length below 2^53, a non-negative excess"
-                        )]
-                        let v = ((u - level) * cap as f64).round() as u64;
-                        sum = sum.saturating_add(v);
-                    }
-                }
-            }
-            sum
-        },
-        u64::saturating_add,
-    )
-    .unwrap_or(0)
 }
 
 /// The verdict of a measured pass: the routing cost first, the HPWL to break ties, RC reported.
@@ -479,21 +617,20 @@ pub struct Rationed {
     pub max: f64,
 }
 
-/// The congestion `C = max(0, u / u0 - 1)` of a tile with utilisation `u` at the level `u0`
-/// (Xplace-Route, Eq. 23, with the capacity taken at the level). A tile that is not scored has
-/// none: `None`.
-fn congestion_of(u: f64, level: f64) -> Option<f64> {
-    (u >= 0.0).then(|| (u / level - 1.0).max(0.0))
+/// The congestion `C = max(0, u - 1)` of a tile with use `u`, the demand over the capacity
+/// (Xplace-Route, Eq. 23). A tile that is not scored has none: `None`.
+fn congestion_of(u: f64) -> Option<f64> {
+    (u >= 0.0).then(|| (u - 1.0).max(0.0))
 }
 
 /// The mean `Cbar` of the congestion over the scored tiles.
-fn mean_congestion(util: &[f64], level: f64) -> f64 {
+fn mean_congestion(util: &[f64]) -> f64 {
     let (sum, n) = tree_reduce(
         util,
         GRAIN,
         |c| {
             c.iter().fold((0.0, 0_usize), |(s, n), &u| {
-                congestion_of(u, level).map_or((s, n), |v| (s + v, n + 1))
+                congestion_of(u).map_or((s, n), |v| (s + v, n + 1))
             })
         },
         |a, b| (a.0 + b.0, a.1 + b.1),
@@ -510,7 +647,7 @@ pub struct Sizing<'a> {
     /// The placement model.
     pub m: &'a PlaceModel,
     /// The resource model of the map.
-    pub map: &'a ResourceModel,
+    pub grid: &'a TileGrid,
     /// The knobs of the passes.
     pub k: &'a RoutabilityKnobs,
     /// The density model (base sizes, fillers, whitespace).
@@ -526,8 +663,7 @@ fn ask_steps(
     st: &Inflation,
 ) -> (Vec<[f64; 3]>, f64) {
     let (m, k) = (sz.m, sz.k);
-    let level = k.min_congestion;
-    let mean = mean_congestion(util, level);
+    let mean = mean_congestion(util);
     let first = st.cong.is_empty();
     let alpha = k.momentum;
     let mut ask = vec![[1.0_f64, 0.0, 0.0]; m.objs.len()];
@@ -538,8 +674,8 @@ fn ask_steps(
                 continue;
             }
             let prev = st.ratio[i];
-            let t = centre_tile(m, sz.map, x[i], y[i], i);
-            let ci = congestion_of(util[t], level).unwrap_or(0.0);
+            let t = centre_tile(m, sz.grid, x[i], y[i], i);
+            let ci = congestion_of(util[t]).unwrap_or(0.0);
             // Eq. 11 and 12: the step is the congestion at the first pass (`dr_1 = C_1`), then
             // the momentum of the last step and the congestion times `delta`.
             let dr = if first {
@@ -697,7 +833,7 @@ pub enum Stop {
     Budget,
     /// The target density rose above `max_density`.
     MaxDensity,
-    /// No cell is in a tile at or above `min_congestion`.
+    /// No cell is in a tile above its capacity.
     Nothing,
     /// The iteration limit or the work budget.
     MaxIters,
@@ -829,13 +965,6 @@ pub(crate) fn run(
     // A run that ended before the check overflow has nothing to measure.
     let reached = paused.is_some();
     if let Some(mut state) = paused {
-        env.emit(Diagnostic::new(
-            RUDY_SCALE_NOTE,
-            format!(
-                "routability-driven placement reads RUDY utilisation times rudy_scale {} (design page global-placement)",
-                k.rudy_scale
-            ),
-        ));
         let base_area = s.density.base_area();
         let budget = k.budget * base_area;
         let (plan_fillers, _) = s.density.fillers();
@@ -853,18 +982,10 @@ pub(crate) fn run(
             summary.passes += 1;
             let pass = summary.passes;
             let measured = {
-                let _p = env.live.phase(route.est.meta().phase);
-                Measured::take(
-                    m,
-                    &s.st.x,
-                    &s.st.y,
-                    route,
-                    &env.job,
-                    k.rudy_scale,
-                    k.min_congestion,
-                )?
+                let _p = env.live.phase(route.phase());
+                Measured::take(m, &s.st.x, &s.st.y, route, &env.job)?
             };
-            let verdict = measured.judge(route.res, s.hpwl());
+            let verdict = measured.judge(s.hpwl());
             let rc = verdict.rc;
             let tag = Some(u32::try_from(pass).unwrap_or(u32::MAX));
             env.events.metric(tag, "place.routability.rc", rc);
@@ -906,7 +1027,7 @@ pub(crate) fn run(
             let allowed = cap_pass.min(budget - st.spent).max(0.0);
             let sz = Sizing {
                 m,
-                map: route.res,
+                grid: route.res().grid(),
                 k,
                 base: &s.density,
             };
@@ -1031,7 +1152,7 @@ pub(crate) fn run(
                     .join(" ")
             ),
         ));
-        let usable = route.res.usable_dbu();
+        let usable = route.usable_dbu();
         let dbu = f64::from(m.dbu_per_um);
         env.emit(Diagnostic::new(
             ROUTABILITY_WIRE_RATIO,

@@ -207,10 +207,35 @@ pub fn usable_capacity(
     design: &Design,
     view: &dyn PlacedView,
     dbu_per_um: u32,
-    (tile_um, min, max): (f64, &str, &str),
+    spec: (f64, &str, &str),
     pin_note: bool,
     notes: &mut Vec<Diagnostic>,
 ) -> Result<Capacity, Diagnostic> {
+    let base = usable_base(env, design, dbu_per_um, spec, pin_note, notes)?;
+    let mut made = Vec::new();
+    let r = usable_at(&base, view, &mut made);
+    // The notes come out in the order they were made, before an error if there is one.
+    for n in made {
+        env.emit(n.clone());
+        notes.push(n);
+    }
+    r
+}
+
+/// The part of [`usable_capacity`] that does not depend on the placement: the layers and the
+/// blockers, for a caller that asks for the capacity of many placements ([`usable_at`]). Emits
+/// the notes as they are produced and appends a copy of each to `notes`.
+///
+/// # Errors
+/// The errors of the die, the grid, the layers and the capacity.
+pub fn usable_base(
+    env: &mut Env,
+    design: &Design,
+    dbu_per_um: u32,
+    (tile_um, min, max): (f64, &str, &str),
+    pin_note: bool,
+    notes: &mut Vec<Diagnostic>,
+) -> Result<sc_grid::usable::UsableBase, Diagnostic> {
     let knobs = RouteEstimateKnobs::from_values(&env.knobs)?;
     let reserve = reserve_params(&knobs);
     let p = UsableParams {
@@ -222,15 +247,28 @@ pub fn usable_capacity(
         pin_note,
     };
     let mut made = Vec::new();
-    let r = sc_grid::usable::usable_capacity(design, view, dbu_per_um, &p, &env.job, &mut |i| {
+    let r = sc_grid::usable::usable_base(design, dbu_per_um, &p, &env.job, &mut |i| {
         made.push(item_note(i));
     });
-    // The notes come out in the order they were made, before an error if there is one.
     for n in made {
         env.emit(n.clone());
         notes.push(n);
     }
     r.map_err(usable_error)
+}
+
+/// The capacity of the placement `view` on a base ([`usable_base`]). The notes of the reserve
+/// are appended to `notes`, not emitted.
+///
+/// # Errors
+/// `RTE0035`, `RTE0036` and the errors of the pin count.
+pub fn usable_at(
+    base: &sc_grid::usable::UsableBase,
+    view: &dyn PlacedView,
+    notes: &mut Vec<Diagnostic>,
+) -> Result<Capacity, Diagnostic> {
+    base.at(view, &mut |i| notes.push(item_note(i)))
+        .map_err(usable_error)
 }
 
 /// What the router of a step is built on.
@@ -261,7 +299,28 @@ pub fn pattern_provider(
     notes: &mut Vec<Diagnostic>,
 ) -> Result<(PatternEstimator, ResourceModel, Vec<RoutingLayer>), Diagnostic> {
     let knobs = RouteEstimateKnobs::from_values(&env.knobs)?;
-    let Capacity { layers, cap } = cap;
+    let mut made = Vec::new();
+    let r = pattern_provider_with(&knobs, cap, dbu, spec, &mut made);
+    for n in made {
+        env.emit(n.clone());
+        notes.push(n);
+    }
+    r
+}
+
+/// [`pattern_provider`] with the knobs given, which emits nothing: the notes it makes are
+/// appended to `notes`, for a caller that builds the provider again and reports once.
+///
+/// # Errors
+/// The errors of the grid and the trees.
+pub fn pattern_provider_with(
+    knobs: &RouteEstimateKnobs,
+    cap: Capacity,
+    dbu: u32,
+    spec: &RouterSpec<'_>,
+    notes: &mut Vec<Diagnostic>,
+) -> Result<(PatternEstimator, ResourceModel, Vec<RoutingLayer>), Diagnostic> {
+    let Capacity { layers, cap, .. } = cap;
     let Some(libs) = spec.design.libs.clone() else {
         return Err(Diagnostic::new(
             sc_grid::codes::NOT_A_ROUTING_LAYER,
@@ -290,7 +349,6 @@ pub fn pattern_provider(
                 no_r.join(", ")
             ),
         );
-        env.emit(n.clone());
         notes.push(n);
     }
     let base =

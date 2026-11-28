@@ -426,9 +426,6 @@ pub struct RoutabilityKnobs {
     /// The congestion measure RC below which no cell is inflated and the passes end. Default
     /// 1.01, `gpl` `-routability_target_rc_metric` (`RePlAce` p. 9 stops at the same value).
     pub target_rc: f64,
-    /// The scaled utilisation below which a tile inflates nothing. Default 0.95, the `gpl`
-    /// inflation rule.
-    pub min_congestion: f64,
     /// The weight of the last step in the momentum of the inflation ratio, from 0 to 1.
     /// Default 0.4, Differentiable Net-Moving and Local Congestion Mitigation, section III-B.
     pub momentum: f64,
@@ -454,11 +451,6 @@ pub struct RoutabilityKnobs {
     /// The relative gain of the routing cost that counts as a gain, from 0 to 1. Default 0.005,
     /// the value of `gpl` (which counts the gain of RC).
     pub stall_gain: f64,
-    /// The factor on the RUDY utilisation (demand over the free tracks of all layers) before
-    /// the rule above is applied, above 0. Default 1.25, the factor of the wire width of the
-    /// RUDY of `gpl` (`grt::Rudy`): its wire has 1.25 times the harmonic mean pitch over the
-    /// layers, ours is demand over the free track length of the layers, so the same quantity.
-    pub rudy_scale: f64,
 }
 
 impl Default for RoutabilityKnobs {
@@ -467,7 +459,6 @@ impl Default for RoutabilityKnobs {
             enabled: false,
             check_overflow: 0.3,
             target_rc: 1.01,
-            min_congestion: 0.95,
             momentum: 0.4,
             ratio_min: 0.9,
             ratio_max: 3.0,
@@ -477,7 +468,6 @@ impl Default for RoutabilityKnobs {
             max_rounds: 50,
             stall_rounds: 3,
             stall_gain: 0.005,
-            rudy_scale: 1.25,
         }
     }
 }
@@ -507,7 +497,7 @@ impl RoutabilityKnobs {
     /// `PLC0409` naming the first knob out of range (NaN included).
     pub fn check(&self) -> Result<(), Diagnostic> {
         let pos = |v: f64| v > 0.0 && v.is_finite();
-        let checks: [(&str, f64, bool, &str); 11] = [
+        let checks: [(&str, f64, bool, &str); 9] = [
             (
                 "check_overflow",
                 self.check_overflow,
@@ -518,12 +508,6 @@ impl RoutabilityKnobs {
                 "target_rc",
                 self.target_rc,
                 pos(self.target_rc),
-                "above 0 and finite",
-            ),
-            (
-                "min_congestion",
-                self.min_congestion,
-                pos(self.min_congestion),
                 "above 0 and finite",
             ),
             (
@@ -568,12 +552,6 @@ impl RoutabilityKnobs {
                 (0.0..=1.0).contains(&self.stall_gain),
                 "from 0 to 1",
             ),
-            (
-                "rudy_scale",
-                self.rudy_scale,
-                pos(self.rudy_scale),
-                "above 0 and finite",
-            ),
         ];
         if let Some((name, v, _, range)) = checks.iter().find(|c| !c.2) {
             return Err(Diagnostic::new(
@@ -602,8 +580,6 @@ sc_api::knobs! {
         check_overflow: f64 = 0.3, range(0.0, 1.0), literature("OpenROAD gpl, option -routability_check_overflow; RePlAce TCAD 2019 p. 8 uses 0.2"), experimental, semantic;
         /// The congestion measure RC at or below which no cell is inflated.
         target_rc: f64 = 1.01, range(0.0, 1.0e6), literature("OpenROAD gpl, option -routability_target_rc_metric; RePlAce TCAD 2019 p. 9"), experimental, semantic;
-        /// The scaled utilisation below which a tile inflates nothing.
-        min_congestion: f64 = 0.95, range(0.0, 1.0e6), literature("OpenROAD gpl, routability inflation rule"), experimental, semantic;
         /// The weight of the last step in the momentum of the inflation ratio.
         momentum: f64 = 0.4, range(0.0, 1.0), literature("Differentiable Net-Moving and Local Congestion Mitigation, section III-B, Eq. 11: alpha 0.4"), experimental, semantic;
         /// The smallest area ratio of a cell.
@@ -622,8 +598,6 @@ sc_api::knobs! {
         stall_rounds: i64 = 3, range(1, 1000), literature("OpenROAD gpl, routability stop rule"), experimental, semantic;
         /// The relative gain of the routing cost that resets the stall count.
         stall_gain: f64 = 0.005, range(0.0, 1.0), literature("OpenROAD gpl, routability stop rule"), experimental, semantic;
-        /// The factor on the RUDY utilisation before the inflation rule is applied; the default is the wire width factor of the RUDY of gpl.
-        rudy_scale: f64 = 1.25, range(0.0, 1.0e6), literature("OpenROAD gpl, grt::Rudy wire width factor"), experimental, semantic;
     }
 }
 
@@ -637,7 +611,6 @@ impl PlaceRoutabilityKnobs {
             enabled: self.enabled,
             check_overflow: self.check_overflow,
             target_rc: self.target_rc,
-            min_congestion: self.min_congestion,
             momentum: self.momentum,
             ratio_min: self.ratio_min,
             ratio_max: self.ratio_max,
@@ -647,7 +620,6 @@ impl PlaceRoutabilityKnobs {
             max_rounds: count(self.max_rounds),
             stall_rounds: count(self.stall_rounds),
             stall_gain: self.stall_gain,
-            rudy_scale: self.rudy_scale,
         }
     }
 }

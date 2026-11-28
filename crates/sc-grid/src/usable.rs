@@ -58,6 +58,8 @@ pub struct Capacity {
     /// The free tracks of the grid (blockers taken out, merged, the share the reserve keeps for
     /// pins and local wiring taken out).
     pub cap: CapacityMap,
+    /// The blocking shapes of each layer, pads included, as a count.
+    pub shapes: Vec<usize>,
 }
 
 /// The settings of the reserve (the soft capacity of `SPRoute` 2.0).
@@ -151,20 +153,105 @@ impl From<Diagnostic> for UsableError {
         UsableError::Diag(d)
     }
 }
+/// The part of the usable capacity that does not depend on the placement: the routing layers,
+/// the free tracks of the fine grid without the pin charge, and which pins of the design are
+/// the cell pins that a pin access starts from. [`UsableBase::at`] takes a placement and gives
+/// the capacity of it, so a loop that moves the cells builds the blockers once.
+///
+/// Memory: the fine capacity map (`4 L T` bytes) and one byte per pin row.
+#[derive(Debug)]
+pub struct UsableBase {
+    layers: Vec<RoutingLayer>,
+    fine: CapacityMap,
+    /// The access layer and, per pin row, whether it is a cell pin on the pin layer.
+    access: Option<(usize, Vec<bool>)>,
+    shapes: Vec<usize>,
+    params: ReserveParams,
+    coarsen: i64,
+}
 
-/// The usable capacity of the snapshot `design` with the placement `view` (pins in DBU,
-/// `dbu_per_um` per micron), reporting through `emit`.
+impl UsableBase {
+    /// The routing layers from the lowest to the highest.
+    #[must_use]
+    pub fn layers(&self) -> &[RoutingLayer] {
+        &self.layers
+    }
+
+    /// The track length of each tile before any blockage, merged like the capacity, in DBU with
+    /// `TRACK_FRAC_BITS` fractional bits (the nominal capacity of a `ResourceModel`).
+    ///
+    /// # Errors
+    /// The errors of the capacity build.
+    pub fn nominal(&self) -> Result<Vec<i64>, Diagnostic> {
+        let open: Vec<LayerInput<'_>> = self
+            .layers
+            .iter()
+            .map(|l| LayerInput {
+                id: l.id,
+                tracks: &l.tracks,
+                shapes: &[],
+                pads: &[],
+            })
+            .collect();
+        let mut open = CapacityMap::build(self.fine.grid(), &open)?;
+        let factor = usize::try_from(self.coarsen).unwrap_or(1);
+        if factor > 1 {
+            open = open.coarsen(factor, factor);
+        }
+        Ok(open.lengths())
+    }
+
+    /// The usable capacity of the placement `view`: the pin charge counted on it, merged, the
+    /// reserve applied, reporting through `emit`. Equal, bit for bit, to [`usable_capacity`] of
+    /// the same design and placement.
+    ///
+    /// # Errors
+    /// The errors of the reserve.
+    pub fn at(
+        &self,
+        view: &dyn PlacedView,
+        emit: &mut dyn FnMut(Item),
+    ) -> Result<Capacity, UsableError> {
+        let mut cap = self.fine.clone();
+        // The pins are charged on the fine grid, where a pin is one tile's share; the merge of
+        // tiles then adds the shares up, so the coarse capacity does not depend on the factor.
+        if let Some((a, on_pin_layer)) = &self.access {
+            let cell_pin = |pin: PinId| on_pin_layer.get(pin.index()).copied().unwrap_or(false);
+            let pins = pin_counts(cap.grid(), view, Some(&cell_pin))?;
+            cap.charge(*a, &pins, PIN_ACCESS_UNIT);
+        }
+        let factor = usize::try_from(self.coarsen).unwrap_or(1);
+        if factor > 1 {
+            cap = cap.coarsen(factor, factor);
+        }
+        apply_reserve(
+            &self.params,
+            &self.layers,
+            self.access.as_ref().map(|(a, _)| *a),
+            view,
+            &mut cap,
+            emit,
+        )?;
+        Ok(Capacity {
+            layers: self.layers.clone(),
+            cap,
+            shapes: self.shapes.clone(),
+        })
+    }
+}
+
+/// The part of the usable capacity of the snapshot `design` that does not depend on the
+/// placement ([`UsableBase`]), reporting the layers and the blockers through `emit`.
 ///
 /// # Errors
-/// The errors of the die, the grid, the layers and the capacity, and the two of the reserve.
-pub fn usable_capacity(
+/// The errors of the die, the grid, the layers and the capacity.
+pub fn usable_base(
     d: &Design,
-    view: &dyn PlacedView,
     dbu_per_um: u32,
     p: &UsableParams<'_>,
     job: &Job,
     emit: &mut dyn FnMut(Item),
-) -> Result<Capacity, UsableError> {
+) -> Result<UsableBase, UsableError> {
     let (min, max) = (p.min_layer, p.max_layer);
     let area = die(d)?;
     let Some(libs) = d.libs.clone() else {
@@ -204,30 +291,39 @@ pub fn usable_capacity(
             pads: p,
         })
         .collect();
-    let mut cap = CapacityMap::build(&fine, &inputs)?;
+    let cap = CapacityMap::build(&fine, &inputs)?;
     job.charge((fine.len() * layers.len()) as u64)?;
-    // The pins are charged on the fine grid, where a pin is one tile's share; the merge of
-    // tiles then adds the shares up, so the coarse capacity does not depend on the factor.
-    let access = access_layer(&libs, &layers);
-    if let Some((pin_layer, a)) = access {
-        let on_pin_layer = cell_pins_on(d, &libs, pin_layer);
-        let cell_pin = |pin: PinId| on_pin_layer.get(pin.index()).copied().unwrap_or(false);
-        let pins = pin_counts(cap.grid(), view, Some(&cell_pin))?;
-        cap.charge(a, &pins, PIN_ACCESS_UNIT);
-    }
-    let factor = usize::try_from(p.coarsen).unwrap_or(1);
-    if factor > 1 {
-        cap = cap.coarsen(factor, factor);
-    }
-    apply_reserve(
-        p.reserve,
-        &layers,
-        access.map(|(_, a)| a),
-        view,
-        &mut cap,
-        emit,
-    )?;
-    Ok(Capacity { layers, cap })
+    let access =
+        access_layer(&libs, &layers).map(|(pin_layer, a)| (a, cell_pins_on(d, &libs, pin_layer)));
+    let counts = shapes
+        .iter()
+        .zip(&pads)
+        .map(|(s, p)| s.len() + p.len())
+        .collect();
+    Ok(UsableBase {
+        layers,
+        fine: cap,
+        access,
+        shapes: counts,
+        params: p.reserve.clone(),
+        coarsen: p.coarsen,
+    })
+}
+
+/// The usable capacity of the snapshot `design` with the placement `view` (pins in DBU,
+/// `dbu_per_um` per micron), reporting through `emit`.
+///
+/// # Errors
+/// The errors of the die, the grid, the layers and the capacity, and the two of the reserve.
+pub fn usable_capacity(
+    d: &Design,
+    view: &dyn PlacedView,
+    dbu_per_um: u32,
+    p: &UsableParams<'_>,
+    job: &Job,
+    emit: &mut dyn FnMut(Item),
+) -> Result<Capacity, UsableError> {
+    usable_base(d, dbu_per_um, p, job, emit)?.at(view, emit)
 }
 
 /// The layer a pin access lands on: the routing layer above the pin layer (the lowest routing

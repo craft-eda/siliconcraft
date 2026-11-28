@@ -7,15 +7,16 @@ use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_format::IO0002;
-use sc_grid::capacity::{CapacityMap, Demand, LayerInput, TRACK_FRAC_BITS, overflow_stats};
-use sc_grid::layers::{Blockers, blockers, routing_layers};
+use sc_grid::capacity::{CapacityMap, Demand, TRACK_FRAC_BITS, overflow_stats};
+use sc_grid::usable::Capacity;
 use sc_kernel::{Ctx, try_map};
 use sc_place::PlaceModel;
 use sc_place::rudy::{DEMAND_FRAC_BITS, rudy};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::maps::{PeakTile, TopOut, die, die_grid, pads_as_shapes, top_metrics, top_out};
+use super::maps::{PeakTile, TopOut, top_metrics, top_out};
+use crate::route::estimate::usable_capacity;
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(PlaceCongestionCmd));
@@ -146,7 +147,7 @@ impl Command<Ctx> for PlaceCongestionCmd {
             "Measure routing capacity and the overflow of the wire demand per tile",
             CommandKind::Query,
             Stability::Experimental,
-            &[],
+            &["route.estimate"],
             &[],
         )
         .with_outputs(&["map_out"])
@@ -192,52 +193,29 @@ params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
     )]
     fn run(&self, ctx: &mut Ctx, p: PlaceCongestionParams) -> Result<PlaceCongested, Diagnostic> {
         let snap = ctx.db.snapshot();
-        let d = &snap.design;
-        let area = die(d)?;
-        let Some(libs) = d.libs.clone() else {
-            return Err(Diagnostic::new(
-                sc_grid::codes::NOT_A_ROUTING_LAYER,
-                format!(
-                    "no library is loaded, so `{}` is not a routing layer",
-                    p.min_layer
-                ),
-            ));
-        };
-        let (layers, layer_notes) = routing_layers(d, &libs, area, &p.min_layer, &p.max_layer)?;
         let (model, notes) = PlaceModel::build(&snap, &ctx.env.job)?;
         let dbu = model.dbu_per_um;
-        let grid = die_grid(d, p.tile_um, dbu)?;
-        for n in notes.into_iter().chain(layer_notes) {
+        for n in notes {
             ctx.env.emit(n);
         }
+        // The capacity the router plans on: blockers out, the cell pins as static demand, the
+        // reserve of `route.estimate`.
+        let usable = usable_capacity(
+            &mut ctx.env,
+            &snap,
+            &model,
+            (p.tile_um, &p.min_layer, &p.max_layer),
+            false,
+        )?;
+        let Capacity {
+            layers,
+            cap,
+            shapes,
+        } = usable;
+        let grid = cap.grid().clone();
         let map = rudy(&model, &model.objs.at, &model.objs.orient, &grid)?;
         ctx.env.job.charge(model.net_count() as u64)?;
         drop(model);
-        let ids: Vec<_> = layers.iter().map(|l| l.id).collect();
-        let Blockers {
-            shapes,
-            pads,
-            notes: shape_notes,
-        } = blockers(d, &libs, &ids)?;
-        for n in shape_notes {
-            ctx.env.emit(n);
-        }
-        let shapes = pads_as_shapes(shapes, pads);
-        ctx.env
-            .job
-            .charge(shapes.iter().map(|s| s.len() as u64).sum())?;
-        let inputs: Vec<LayerInput<'_>> = layers
-            .iter()
-            .zip(&shapes)
-            .map(|(l, s)| LayerInput {
-                id: l.id,
-                tracks: &l.tracks,
-                shapes: s,
-                pads: &[],
-            })
-            .collect();
-        let cap = CapacityMap::build(&grid, &inputs)?;
-        ctx.env.job.charge((grid.len() * layers.len()) as u64)?;
         let demand = Demand {
             values: &map.demand,
             frac_bits: DEMAND_FRAC_BITS,
@@ -268,7 +246,7 @@ params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
             .zip(cap.layers())
             .zip(&shapes)
             .enumerate()
-            .map(|(k, ((l, m), sh))| {
+            .map(|(k, ((l, m), &sh))| {
                 #[allow(clippy::cast_precision_loss, reason = "a length for reporting")]
                 let capacity_um = cap.free_total(k) as f64 / frac / f64::from(dbu);
                 LayerOut {
@@ -281,7 +259,7 @@ params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
                     .to_owned(),
                     tracks_from: if l.from_pitch { "pitch" } else { "design" }.to_owned(),
                     tracks: m.track_count as u64,
-                    shapes: sh.len() as u64,
+                    shapes: sh as u64,
                     capacity_um,
                     blocked_um: um(m.blocked_dbu, dbu),
                 }

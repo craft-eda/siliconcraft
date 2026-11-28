@@ -138,8 +138,6 @@ pub const WORK_BUDGET: Code = Code::note("PLC0408");
 pub const BAD_ROUTABILITY_KNOB: Code = Code::error("PLC0409");
 /// Routability-driven placement was asked for and cannot run.
 pub const ROUTABILITY_UNSUPPORTED: Code = Code::error("PLC0410");
-/// Routability-driven placement uses the factor `rudy_scale` on the RUDY utilisation.
-pub const RUDY_SCALE_NOTE: Code = Code::note("PLC0411");
 /// What the inflation rounds of routability-driven placement did.
 pub const ROUTABILITY_ROUNDS: Code = Code::note("PLC0412");
 /// Routability-driven placement was asked for and the design has no library.
@@ -539,17 +537,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BAD_ROUTABILITY_KNOB,
         summary: "routability knob out of range",
-        explanation: "A knob of `place.routability` is outside its range: `check_overflow` from 0 to 1, `target_rc`, `min_congestion` and `rudy_scale` above 0, `momentum` from 0 to 1, `ratio_min` from 0.01 to 1, `ratio_max` at least 1, `pass_area`, `budget` and `max_density` above 0 and at most 1, `stall_rounds` at least 1, `stall_gain` from 0 to 1, none NaN. The message names the knob and its value. Severity: error.",
+        explanation: "A knob of `place.routability` is outside its range: `check_overflow` from 0 to 1, `target_rc` above 0, `momentum` from 0 to 1, `ratio_min` from 0.01 to 1, `ratio_max` at least 1, `pass_area`, `budget` and `max_density` above 0 and at most 1, `stall_rounds` at least 1, `stall_gain` from 0 to 1, none NaN. The message names the knob and its value. Severity: error.",
     },
     CodeInfo {
         code: ROUTABILITY_UNSUPPORTED,
         summary: "routability-driven placement cannot run here",
         explanation: "`place.routability.enabled` is on and the run cannot inflate cells by congestion: the design has a movable macro (mixed-size placement) or the step gave no routing grid (`tile_um`, `min_layer`, `max_layer`). The message names the cause. Nothing is placed. Turn the knob off or change the step. Severity: error.",
-    },
-    CodeInfo {
-        code: RUDY_SCALE_NOTE,
-        summary: "routability-driven placement scale",
-        explanation: "Routability-driven placement reads the wire demand as RUDY over the free track length of all routing layers; `place.routability.rudy_scale` multiplies it before the published rule is applied. Its default is the wire width factor 1.25 of the RUDY of `gpl`; any other value is a choice of the user. Raised once per run that reaches the check overflow with the overflow still above the stop, not by a run that ends before it; the message gives the value. Severity: note.",
     },
     CodeInfo {
         code: ROUTABILITY_ROUNDS,

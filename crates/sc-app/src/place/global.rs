@@ -1,19 +1,14 @@
 //! `place.global`: electrostatic global placement with Nesterov's method, and mixed-size
 //! placement with macro legalisation for a design with movable macros.
 
-use std::sync::Arc;
-
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
 use sc_core::geom::Point;
 use sc_db::PlaceStatus;
-use sc_grid::capacity::{CapacityMap, Demand, LayerInput, overflow_stats};
-use sc_grid::layers::{Blockers, blockers, routing_layers};
-use sc_grid::resource::ResourceModel;
-use sc_grid::rudy::RudyEstimator;
-use sc_grid::tiles::TileGrid;
+use sc_grid::capacity::{CapacityMap, Demand, overflow_stats};
+use sc_grid::usable::UsableBase;
 use sc_kernel::{Backend, Ctx, round_dbu};
 use sc_place::codes::{ROUTABILITY_NO_LIBRARY, ROUTABILITY_UNSUPPORTED};
 use sc_place::knobs::{PlaceGlobalKnobs, PlaceMlgKnobs, PlaceRoutabilityKnobs, PlaceTimingKnobs};
@@ -21,14 +16,13 @@ use sc_place::rudy::{DEMAND_FRAC_BITS, rudy};
 use sc_place::{
     GpResult, Init, NetWeigher, ObjSrc, PlaceModel, Route, global, global_routable, hpwl,
 };
+use sc_route::host::{usable_at, usable_base};
 use sc_timing::{TimingKnobs, WireKnobs};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::maps::{die, die_grid, pads_as_shapes};
+use super::provision::PatternProvision;
 use super::timing_weights::{self, TimerWeigher};
-use super::wire_ratio::Capacities;
-use crate::route::estimate::usable_capacity;
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     sc_api::command::Registry::add_knobs(reg, PlaceGlobalKnobs::defs());
@@ -150,7 +144,7 @@ impl Command<Ctx> for PlaceGlobalCmd {
             A design with a movable object taller than a row is placed in mixed size: every object is placed to `place.global.overflow_stop`, the macros are legalised by simulated annealing with the knobs `place.mlg.*` (`PLC0502` if macros still overlap, `PLC0503` for a macro that cannot sit on the rows), `place.global.filler_iters` iterations place the fillers alone, and the standard cells are placed again with the macros fixed, to `place.global.cgp_overflow_stop` (`PLC0504` at the iteration limit). The macros are committed on rows and sites. Their metrics are `place.mlg.*`, `place.global.filler.*` and `place.global.cgp.*`.\n\n\
             The metrics `place.global.hpwl`, `place.global.overflow`, `place.global.lambda` and `place.global.backtracks` carry the iteration number. `place.global.work` is the work of the solver in work units, and `place.hpwl.dbu` is the wirelength of the committed positions.\n\n\
             With `place.timing.enabled` the nets are weighted by timing criticality (DREAMPlace 4.0, Liao et al., DATE 2022 and IEEE TCAD 2023). From the first iteration that starts at a density overflow of at most `place.timing.start_overflow` (and not before iteration `place.timing.start_iter`) on, every `place.timing.interval` iterations, the placement is timed with the Steiner wire model (whatever `timing.wire` says; the `timing.*` and `wire.*` knobs apply), and the log weight of each net moves by a velocity that mixes the old velocity (`place.timing.alpha`) and the slack ratio of the net to the worst slack. A weight stops at `place.timing.weight_max`. The metrics `place.timing.wns`, `place.timing.tns`, `place.timing.weighted` and `place.timing.capped` carry the iteration (in mixed size the second phase uses `place.timing.cgp.` instead of `place.timing.`, and the schedule restarts there). `place.timing.work` is the work of the timer, which `place.global.work` and the work budget include. A design with no constraints is placed without weights and gives the note `PLC0807`; `PLC0802`, `PLC0803` (no phase reached `start_iter`), `PLC0805` (no iteration from there on started at `start_overflow`) and `PLC0806` (every update saw a worst setup slack of zero or more) warn when no weight can change, and `PLC0804` notes that `timing.wire` is not used. The timer reads the `timing` and `wire` knobs of the step. A port with no I/O pin has no place for the timer: the run stops with `TIM0401`, so the pins are placed first (`floorplan.place_pins`). With `place.routability.enabled` too, every inflation round times again at the positions it starts from.\n\n\
-            With `place.routability.enabled` the run follows the routability passes of OpenROAD `gpl` (RePlAce, Cheng et al., IEEE TCAD 2019, section V-C and V-D, and the `gpl` source). The run goes to the density overflow `place.routability.check_overflow`, pauses with the whole state of the loop and measures the congestion there: RUDY wire demand over the free track length of the routing layers from `min_layer` to `max_layer` on tiles of `tile_um` (all three params are needed, `PLC0410` without them, `PLC0413` without a library), times `place.routability.rudy_scale` (the wire width factor 1.25 of `gpl` by default, noted by `PLC0411` once per run that reaches the check overflow above the stop). Only tiles with a movable cell centre and a blockage below 0.8 are scored and inflated. The congestion measure RC is the mean of the mean utilisation of the 0.5, 1, 2 and 5 percent most utilised tiles (RePlAce Eq. 14, every weight 1). While RC is at or above `place.routability.target_rc` a pass changes the area ratio of every cell by the momentum rule with deflation (Differentiable Net-Moving and Local Congestion Mitigation, section III-B): the congestion of a cell is `max(0, u / min_congestion - 1)` of the tile of its centre, its step is `momentum` times the last step plus `1 - momentum` times the congestion (the first step is the congestion), a cell now in a tile with a congestion above 0 and below the mean that was in one above the mean deflates (a cell that moves to a tile with no congestion keeps the momentum of its last step), and the ratio stays between `ratio_min` and `ratio_max` and does not multiply across passes. One factor cuts the growth of all cells so that the net area of a pass, less the area that deflation frees, is at most `pass_area` of the core and at most what is left of `budget` of the movable area before the first pass; the fillers follow the net area and, once they are used up, the target density rises to what cells and fillers fill of the whitespace (at most `max_density`); the next pass goes on from the placement just measured with the placement state of the start taken again at the new sizes (Xplace-Route: the penalty factor, the smoothing and the optimiser; the values are those of the first start) and runs to the check again. The passes end at `target_rc` (the run then goes on from the check as it is), `max_rounds`, `stall_rounds` passes without a relative gain of `stall_gain` in the routing cost, a spent budget, `max_density` or a pass that changes no size; the state of the pass with the lowest routing cost (the use above `min_congestion` summed over the tiles, in DBU) comes back and the run goes on from that pass (its sizes and its placement) to `overflow_stop`. `PLC0412` summarises the passes; the metrics `place.routability.rc`, `place.routability.cost`, `place.routability.freed` (the area deflation frees) and `place.routability.shrunk` (the cells that shrink) carry the pass number. `PLC0416` gives the wire ratio of each pass: the exact HPWL of the positions the pass measured over the usable routing capacity of the global router (the capacity `route.global` works on with the same layers and tile, see `place.check`). The knobs are checked (`PLC0409`) whenever `place.routability.enabled` is on. A design with a movable macro is `PLC0410`.\n\n\
+            With `place.routability.enabled` the run follows the routability passes of OpenROAD `gpl` (RePlAce, Cheng et al., IEEE TCAD 2019, section V-C and V-D, and the `gpl` source). The run goes to the density overflow `place.routability.check_overflow`, pauses with the whole state of the loop and measures the congestion there: the pattern estimate of the global router (`route.estimate`: the knobs `route.estimate.*` and `timing.pd_*` apply) of the placement over the routing layers from `min_layer` to `max_layer` on tiles of `tile_um` (all three params are needed, `PLC0410` without them, `PLC0413` without a library), per layer, against the usable capacity of the router (blockers out, the cell pins as static demand, the capacity `route.global` plans on, counted again for every placement). The use of a tile is the summed demand over the summed capacity of the edges into it. Only tiles with a movable cell centre and a blockage below 0.8 are scored and inflated. The congestion measure RC is the mean of the mean utilisation of the 0.5, 1, 2 and 5 percent most utilised tiles (RePlAce Eq. 14, every weight 1). While RC is at or above `place.routability.target_rc` a pass changes the area ratio of every cell by the momentum rule with deflation (Differentiable Net-Moving and Local Congestion Mitigation, section III-B): the congestion of a cell is `max(0, u - 1)` of the tile of its centre, its step is `momentum` times the last step plus `1 - momentum` times the congestion (the first step is the congestion), a cell now in a tile with a congestion above 0 and below the mean that was in one above the mean deflates (a cell that moves to a tile with no congestion keeps the momentum of its last step), and the ratio stays between `ratio_min` and `ratio_max` and does not multiply across passes. One factor cuts the growth of all cells so that the net area of a pass, less the area that deflation frees, is at most `pass_area` of the core and at most what is left of `budget` of the movable area before the first pass; the fillers follow the net area and, once they are used up, the target density rises to what cells and fillers fill of the whitespace (at most `max_density`); the next pass goes on from the placement just measured with the placement state of the start taken again at the new sizes (Xplace-Route: the penalty factor, the smoothing and the optimiser; the values are those of the first start) and runs to the check again. The passes end at `target_rc` (the run then goes on from the check as it is), `max_rounds`, `stall_rounds` passes without a relative gain of `stall_gain` in the routing cost, a spent budget, `max_density` or a pass that changes no size; the state of the pass with the lowest routing cost (the wire cost of Xplace-Route, Eq. 26b: the demand above the capacity of every edge of every layer times the wire width of the layer) comes back and the run goes on from that pass (its sizes and its placement) to `overflow_stop`. `PLC0412` summarises the passes; the metrics `place.routability.rc`, `place.routability.cost`, `place.routability.freed` (the area deflation frees) and `place.routability.shrunk` (the cells that shrink) carry the pass number. `PLC0416` gives the wire ratio of each pass: the exact HPWL of the positions the pass measured over the usable routing capacity of the global router (the capacity `route.global` works on with the same layers and tile, see `place.check`). The knobs are checked (`PLC0409`) whenever `place.routability.enabled` is on. A design with a movable macro is `PLC0410`.\n\n\
             Positions are rounded to database units and committed with status `Placed`. Orientations do not change. The result is not legal: run `place.legalize` next. The run gives the same bits at any thread count. A failed or cancelled run changes nothing.",
         )
         .with_examples(const { &[
@@ -216,7 +210,7 @@ params = { init = "center" }
         ]})
         .with_plain_strings(&["min_layer", "max_layer"])
         .with_see_also(&["place.legalize", "place.check", "floorplan.init"])
-        .with_diagnostics(&["PLC0401", "PLC0402", "PLC0403", "PLC0409", "PLC0410", "PLC0411", "PLC0412", "PLC0413", "PLC0416", "PLC0417", "PLC0904", "PLC0905", "PLC0906", "PLC0502", "PLC0503", "PLC0504", "PLC0802", "PLC0803", "PLC0804", "PLC0805", "PLC0806", "PLC0807", "KRN0002", "KRN0003"])
+        .with_diagnostics(&["PLC0401", "PLC0402", "PLC0403", "PLC0409", "PLC0410", "PLC0412", "PLC0413", "PLC0416", "PLC0417", "PLC0904", "PLC0905", "PLC0906", "PLC0502", "PLC0503", "PLC0504", "PLC0802", "PLC0803", "PLC0804", "PLC0805", "PLC0806", "PLC0807", "KRN0002", "KRN0003"])
         .with_phases(&["model", "density", "global", "commit"])
         .with_optional_phases(&["timer", "mlg", "filler", "cgp", "congestion.estimate.rudy", "congestion.estimate.pattern", "congestion.estimate.global"])
         .with_progress(&[
@@ -280,21 +274,24 @@ params = { init = "center" }
         let dynamic = weigher.as_mut().map(|w| w as &mut dyn NetWeigher);
         let routable = knobs.routability.rounds_for(knobs.overflow_stop);
         let tiles_given = p.tile_um.is_some() && p.min_layer.is_some() && p.max_layer.is_some();
-        // The capacity is built once for the inflation rounds and for the congestion of the
-        // result. Its build is parallel per layer and tile (`CapacityMap::build`).
-        let capacity = if routable || tiles_given {
+        // The blockers of the capacity are built once, for the passes and for the congestion of
+        // the result. The pins of the cells are counted per placement (`UsableBase::at`).
+        let mut base = if routable || tiles_given {
             Some(capacity(&snap, &model, &p, &mut ctx.env)?)
         } else {
             None
         };
-        let r = if let (true, Some((_grid, cap, nominal))) = (routable, &capacity) {
-            let usable = usable_dbu(ctx, &snap, &model, &p)?;
-            let res = ResourceModel::new(Arc::clone(cap))
-                .with_nominal(nominal.clone())?
-                .with_usable_dbu(usable);
-            // The provider of the passes is RUDY: its map is the one `place.rudy` gives.
-            let mut est = RudyEstimator::new();
-            let mut route = Route::new(&res, &mut est)?;
+        let mut provision: Option<PatternProvision> = None;
+        let r = if routable && let (Some(b), Some(tile_um)) = (base.take(), p.tile_um) {
+            // The map of the passes is the router's estimate on the usable capacity, per layer.
+            let prov = provision.insert(PatternProvision::new(
+                &mut ctx.env,
+                &snap,
+                &model,
+                b,
+                tile_um,
+            )?);
+            let mut route = Route::new(prov)?;
             global_routable(&model, init, &knobs, dynamic, &mut route, &mut ctx.env)?
         } else {
             global(&model, init, &knobs, dynamic, &mut ctx.env)?
@@ -305,11 +302,11 @@ params = { init = "center" }
         let work = ctx.env.job.progress().done - work0;
         let (pos, cells) = rounded(&model, &r);
         let wire = hpwl(&model, &pos, &model.objs.orient);
-        let congestion_overflow = match &capacity {
-            Some((grid, cap, _)) if tiles_given => {
-                Some(congestion_overflow(&ctx.env.job, &model, &pos, grid, cap)?)
-            }
-            _ => None,
+        let congestion_overflow = if tiles_given {
+            let basis = (provision.as_ref(), base.as_ref());
+            result_overflow(&ctx.env.job, &model, &pos, basis)?
+        } else {
+            None
         };
 
         if cells > 0 {
@@ -381,6 +378,23 @@ fn commit(ctx: &mut Ctx, model: &PlaceModel, pos: &[Point]) -> Result<(), Diagno
     Ok(())
 }
 
+/// The overflow of the result `pos` against the usable capacity of its pins: the capacity of
+/// the provision of the passes, else of the base of the blockers; `None` without either.
+fn result_overflow(
+    job: &sc_kernel::Job,
+    model: &PlaceModel,
+    pos: &[Point],
+    (provision, base): (Option<&PatternProvision>, Option<&UsableBase>),
+) -> Result<Option<f64>, Diagnostic> {
+    let view = sc_place::rudy::ModelView::new(model, pos, &model.objs.orient);
+    let cap = match (provision, base) {
+        (Some(p), _) => p.capacity_at(&view)?,
+        (None, Some(b)) => usable_at(b, &view, &mut Vec::new())?.cap,
+        (None, None) => return Ok(None),
+    };
+    congestion_overflow(job, model, pos, cap.grid(), &cap).map(Some)
+}
+
 /// The RUDY demand above the capacity of the placement `pos`, summed over the tiles, in um (the
 /// `overflow_um` of `place.congestion`). RUDY is parallel per net and the stats per tile, both
 /// sized by the design.
@@ -388,7 +402,7 @@ fn congestion_overflow(
     job: &sc_kernel::Job,
     model: &PlaceModel,
     pos: &[Point],
-    grid: &TileGrid,
+    grid: &sc_grid::TileGrid,
     cap: &CapacityMap,
 ) -> Result<f64, Diagnostic> {
     let map = rudy(model, pos, &model.objs.orient, grid)?;
@@ -400,18 +414,20 @@ fn congestion_overflow(
     Ok(overflow_stats(cap, demand, model.dbu_per_um).overflow_um)
 }
 
-/// The tile grid of the params over the die and the free track capacity of each tile over the
-/// routing layers.
+/// The blockers of the capacity of the params, built once: the layers from `min_layer` to
+/// `max_layer` and their free tracks over the tiles of `tile_um` without the blockers. The cell
+/// pins are static demand once a placement is given ([`UsableBase::at`]). The notes of the layers
+/// and the blockers are emitted.
 ///
 /// # Errors
-/// `PLC0410` without `tile_um`, `min_layer` and `max_layer`, `PLC0413` without a library; the errors of the grid, the layers
-/// and the capacity.
+/// `PLC0410` without `tile_um`, `min_layer` and `max_layer`, `PLC0413` without a library; the
+/// errors of the grid, the layers and the capacity.
 fn capacity(
     snap: &sc_db::Snapshot,
     model: &PlaceModel,
     p: &PlaceGlobalParams,
     env: &mut sc_kernel::Env,
-) -> Result<(TileGrid, Arc<CapacityMap>, Vec<i64>), Diagnostic> {
+) -> Result<UsableBase, Diagnostic> {
     let (Some(tile_um), Some(min), Some(max)) = (p.tile_um, &p.min_layer, &p.max_layer) else {
         return Err(Diagnostic::new(
             ROUTABILITY_UNSUPPORTED,
@@ -419,67 +435,20 @@ fn capacity(
         ));
     };
     let _p = env.live.phase("model");
-    let d = &snap.design;
-    let Some(libs) = d.libs.clone() else {
+    if snap.design.libs.is_none() {
         return Err(Diagnostic::new(
             ROUTABILITY_NO_LIBRARY,
             "place.routability.enabled is on and no library is loaded, so there are no routing layers",
         ));
-    };
-    let area = die(d)?;
-    let (layers, notes) = routing_layers(d, &libs, area, min, max)?;
-    let grid = die_grid(d, tile_um, model.dbu_per_um)?;
-    for n in notes {
-        env.emit(n);
     }
-    let ids: Vec<_> = layers.iter().map(|l| l.id).collect();
-    let Blockers {
-        shapes,
-        pads,
-        notes: shape_notes,
-    } = blockers(d, &libs, &ids)?;
-    for n in shape_notes {
-        env.emit(n);
-    }
-    let shapes = pads_as_shapes(shapes, pads);
-    let inputs: Vec<LayerInput<'_>> = layers
-        .iter()
-        .zip(&shapes)
-        .map(|(l, s)| LayerInput {
-            id: l.id,
-            tracks: &l.tracks,
-            shapes: s,
-            pads: &[],
-        })
-        .collect();
-    let cap = CapacityMap::build(&grid, &inputs)?;
-    // The same tracks without the blockers: the blockage of a tile is what they take of it.
-    let open: Vec<LayerInput<'_>> = inputs
-        .iter()
-        .map(|l| LayerInput {
-            shapes: &[],
-            pads: &[],
-            ..*l
-        })
-        .collect();
-    let nominal = CapacityMap::build(&grid, &open)?;
-    Ok((grid, Arc::new(cap), nominal.lengths()))
-}
-
-/// The capacity the global router counts, in DBU: what the wire ratio of the routability passes
-/// divides by; 0 without the tile and the layers.
-fn usable_dbu(
-    ctx: &mut Ctx,
-    snap: &sc_db::Snapshot,
-    model: &PlaceModel,
-    p: &PlaceGlobalParams,
-) -> Result<f64, Diagnostic> {
-    let (Some(t), Some(lo), Some(hi)) = (p.tile_um, &p.min_layer, &p.max_layer) else {
-        return Ok(0.0);
-    };
-    let c = usable_capacity(&mut ctx.env, snap, model, (t, lo, hi), false)?;
-    let caps = Capacities::of(&c, model.region, model.dbu_per_um)?;
-    Ok(caps.usable_sum_um(None) * f64::from(model.dbu_per_um))
+    usable_base(
+        env,
+        &snap.design,
+        model.dbu_per_um,
+        (tile_um, min, max),
+        false,
+        &mut Vec::new(),
+    )
 }
 
 /// The solver phases that have a net weigher, with the metric prefix and the iterations of
