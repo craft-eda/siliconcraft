@@ -34,6 +34,7 @@
 use std::sync::OnceLock;
 
 use crate::cut::{CutGraph, CutParams, CutStore};
+use crate::dec::{self, DecShape};
 use crate::inc::{IncAig, Obj};
 use crate::lit::Lit;
 use crate::net::{Kind, NetError, Xag};
@@ -193,6 +194,25 @@ pub struct Graph {
     konst: bool,
     root: Edge,
     nodes: Vec<[Edge; 2]>,
+}
+
+impl DecShape for Graph {
+    fn num_leaves(&self) -> usize {
+        4
+    }
+    fn is_const(&self) -> bool {
+        self.konst
+    }
+    fn root(&self) -> (usize, bool) {
+        (usize::from(self.root.0), self.root.1)
+    }
+    fn num_and(&self) -> usize {
+        self.nodes.len()
+    }
+    fn and_edges(&self, k: usize) -> [(usize, bool); 2] {
+        let [a, b] = self.nodes[k];
+        [(usize::from(a.0), a.1), (usize::from(b.0), b.1)]
+    }
 }
 
 impl Graph {
@@ -437,69 +457,7 @@ struct Rw<'a> {
     stats: RewriteStats,
 }
 
-fn not_cond(l: Lit, c: bool) -> Lit {
-    l.not_if(c)
-}
-
 impl Rw<'_> {
-    /// `Dec_GraphToNetworkCount`: the number of nodes the graph adds, or `None` when it is more
-    /// than `node_max`, would be the root itself, or exceeds the level.
-    fn count(
-        &self,
-        root: u32,
-        g: &Graph,
-        leaves: &[Lit; 4],
-        node_max: i64,
-        level_max: i64,
-    ) -> Option<i64> {
-        if g.konst || usize::from(g.root.0) < 4 {
-            return Some(0);
-        }
-        let n = 4 + g.nodes.len();
-        let mut func: Vec<Option<Lit>> = vec![None; n];
-        let mut level = vec![0i64; n];
-        for i in 0..4 {
-            func[i] = Some(leaves[i]);
-            level[i] = i64::from(self.aig.level(leaves[i].node()));
-        }
-        let mut counter = 0i64;
-        for (k, [e0, e1]) in g.nodes.iter().enumerate() {
-            let (i0, i1) = (usize::from(e0.0), usize::from(e1.0));
-            let mut and = None;
-            let (mut a0, mut a1) = (Lit::FALSE, Lit::FALSE);
-            if let (Some(f0), Some(f1)) = (func[i0], func[i1]) {
-                a0 = not_cond(f0, e0.1);
-                a1 = not_cond(f1, e1.1);
-                and = self.aig.and_lookup(a0, a1);
-                if and.is_some_and(|l| l.node() == root) {
-                    return None;
-                }
-            }
-            if and.is_none_or(|l| self.aig.is_trav_current(l.node())) {
-                counter += 1;
-                if counter > node_max {
-                    return None;
-                }
-            }
-            let mut new_level = 1 + level[i0].max(level[i1]);
-            if let Some(l) = and {
-                if l.node() == 0 {
-                    new_level = 0;
-                } else if l.node() == a0.node() {
-                    new_level = i64::from(self.aig.level(a0.node()));
-                } else if l.node() == a1.node() {
-                    new_level = i64::from(self.aig.level(a1.node()));
-                }
-            }
-            if new_level > level_max {
-                return None;
-            }
-            func[4 + k] = and;
-            level[4 + k] = new_level;
-        }
-        Some(counter)
-    }
-
     /// `Rwr_NodeRewrite`: the best cut and subgraph of `node`.
     fn best_for(&mut self, node: u32) -> Option<Best> {
         self.stats.considered += 1;
@@ -550,7 +508,7 @@ impl Rw<'_> {
             let mut gain_cur = -1i64;
             let mut graph_best: Option<usize> = None;
             for (gi, g) in self.lib.subgraphs(class).iter().enumerate() {
-                let Some(added) = self.count(node, g, &leaves, saved, required) else {
+                let Some(added) = dec::count_new(&self.aig, node, g, &leaves, saved, required) else {
                     continue;
                 };
                 if gain_cur < saved - added {
@@ -572,25 +530,6 @@ impl Rw<'_> {
         best
     }
 
-    /// `Dec_GraphToNetwork` with the root complemented by `compl`.
-    fn build(&mut self, g: &Graph, leaves: &[Lit; 4], compl: bool) -> Lit {
-        let rc = g.root.1 ^ compl;
-        if g.konst {
-            return not_cond(Lit::new(0, false), rc);
-        }
-        if usize::from(g.root.0) < 4 {
-            return not_cond(leaves[usize::from(g.root.0)], rc);
-        }
-        let mut func: Vec<Lit> = leaves.to_vec();
-        for [e0, e1] in &g.nodes {
-            let a = not_cond(func[usize::from(e0.0)], e0.1);
-            let b = not_cond(func[usize::from(e1.0)], e1.1);
-            let l = self.aig.and(a, b);
-            func.push(l);
-        }
-        not_cond(func[usize::from(g.root.0)], rc)
-    }
-
     fn run(&mut self) {
         let n_ids = self.aig.num_ids();
         for id in 0..n_ids {
@@ -608,7 +547,7 @@ impl Rw<'_> {
             }
             let lib = self.lib;
             let g = &lib.subgraphs(best.class)[best.graph];
-            let new = self.build(g, &best.leaves, best.compl);
+            let new = dec::build(&mut self.aig, g, &best.leaves, best.compl);
             self.aig.replace(id, new, self.params.update_level);
             self.stats.rewritten += 1;
             self.stats.gained += u32::try_from(best.gain).unwrap_or(0);
@@ -618,7 +557,7 @@ impl Rw<'_> {
 
 /// Reads `x` into the mutable network with the ids of ABC: the constant, the inputs, the
 /// outputs, then the AND nodes in the order of `x`.
-fn to_inc(x: &Xag) -> Result<IncAig, NetError> {
+pub(crate) fn to_inc(x: &Xag) -> Result<IncAig, NetError> {
     let x = x.cleanup_dangling();
     let n = x.num_inputs();
     let mut a = IncAig::new(n);
@@ -650,7 +589,7 @@ fn to_inc(x: &Xag) -> Result<IncAig, NetError> {
 }
 
 /// Writes the network back as a hashed [`Xag`] of the nodes the outputs read.
-fn from_inc(a: &IncAig) -> Xag {
+pub(crate) fn from_inc(a: &IncAig) -> Xag {
     let n = a.num_inputs();
     let mut x = Xag::new(n);
     let mut map: Vec<Lit> = vec![Lit::FALSE; a.num_ids() as usize];

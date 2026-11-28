@@ -21,6 +21,7 @@
 //! Invariant the source relies on and that holds for a cover from ISOP: no cube is empty in a
 //! cover with more than one cube (no cube contains another).
 
+use crate::dec::DecShape;
 use crate::isop::{Cube, isop};
 use crate::tt::Tt;
 
@@ -140,6 +141,25 @@ impl DecGraph {
         }
         let r = t[self.root.node as usize].clone();
         if self.root.compl { !r } else { r }
+    }
+}
+
+impl DecShape for DecGraph {
+    fn num_leaves(&self) -> usize {
+        self.leaves as usize
+    }
+    fn is_const(&self) -> bool {
+        self.konst
+    }
+    fn root(&self) -> (usize, bool) {
+        (self.root.node as usize, self.root.compl)
+    }
+    fn num_and(&self) -> usize {
+        self.nodes.len()
+    }
+    fn and_edges(&self, k: usize) -> [(usize, bool); 2] {
+        let [a, b] = self.nodes[k];
+        [(a.node as usize, a.compl), (b.node as usize, b.compl)]
     }
 }
 

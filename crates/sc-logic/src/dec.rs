@@ -1,0 +1,109 @@
+//! Pricing and building of a decomposition graph in an [`IncAig`]: the one copy for the passes
+//! that replace a cone by a graph (`rewrite`, `refactor`).
+//!
+//! Source: ABC `src/bool/dec/decAbc.c` (`Dec_GraphToNetworkCount`, `Dec_GraphToNetwork`),
+//! `berkeley-abc/abc` at `bd23a971519f70b1a8dbb8d0a2c0574eeb69af69`. A graph is anything with
+//! leaves, AND nodes in creation order, and a root edge ([`DecShape`]): the 4-input subgraphs of
+//! the rewriting library and the factored forms of [`crate::factor`].
+
+use crate::inc::IncAig;
+use crate::lit::Lit;
+
+/// The shape of a decomposition graph. Nodes are numbered leaves first (`0..num_leaves`), then
+/// the AND nodes in creation order. An edge is a node and a complement bit.
+pub trait DecShape {
+    /// The number of leaves.
+    fn num_leaves(&self) -> usize;
+    /// Whether the graph is a constant (the complement of the root says which).
+    fn is_const(&self) -> bool;
+    /// The root edge.
+    fn root(&self) -> (usize, bool);
+    /// The number of AND nodes.
+    fn num_and(&self) -> usize;
+    /// The two edges of AND node `k`.
+    fn and_edges(&self, k: usize) -> [(usize, bool); 2];
+}
+
+/// `Dec_GraphToNetworkCount`: the number of nodes the graph adds to `aig` when its leaves are
+/// `leaves`, the nodes of the current traversal id (the MFFC of the root) counting as new. `None`
+/// when more than `node_max` nodes would be added, when a node would be the root itself or when
+/// a node would be above `level_max`. A graph that is a constant or a leaf adds nothing.
+#[must_use]
+pub fn count_new<G: DecShape>(
+    aig: &IncAig,
+    root: u32,
+    g: &G,
+    leaves: &[Lit],
+    node_max: i64,
+    level_max: i64,
+) -> Option<i64> {
+    if g.is_const() || g.root().0 < g.num_leaves() {
+        return Some(0);
+    }
+    let nl = g.num_leaves();
+    let n = nl + g.num_and();
+    let mut func: Vec<Option<Lit>> = vec![None; n];
+    let mut level = vec![0i64; n];
+    for i in 0..nl {
+        func[i] = Some(leaves[i]);
+        level[i] = i64::from(aig.level(leaves[i].node()));
+    }
+    let mut counter = 0i64;
+    for k in 0..g.num_and() {
+        let [(i0, c0), (i1, c1)] = g.and_edges(k);
+        let mut and = None;
+        let (mut a0, mut a1) = (Lit::FALSE, Lit::FALSE);
+        if let (Some(f0), Some(f1)) = (func[i0], func[i1]) {
+            a0 = f0.not_if(c0);
+            a1 = f1.not_if(c1);
+            and = aig.and_lookup(a0, a1);
+            if and.is_some_and(|l| l.node() == root) {
+                return None;
+            }
+        }
+        if and.is_none_or(|l| aig.is_trav_current(l.node())) {
+            counter += 1;
+            if counter > node_max {
+                return None;
+            }
+        }
+        let mut new_level = 1 + level[i0].max(level[i1]);
+        if let Some(l) = and {
+            if l.node() == 0 {
+                new_level = 0;
+            } else if l.node() == a0.node() {
+                new_level = i64::from(aig.level(a0.node()));
+            } else if l.node() == a1.node() {
+                new_level = i64::from(aig.level(a1.node()));
+            }
+        }
+        if new_level > level_max {
+            return None;
+        }
+        func[nl + k] = and;
+        level[nl + k] = new_level;
+    }
+    Some(counter)
+}
+
+/// `Dec_GraphToNetwork`: builds the graph over `leaves` in `aig` (hashing, so existing nodes
+/// are reused) and returns the root, complemented when `compl`.
+pub fn build<G: DecShape>(aig: &mut IncAig, g: &G, leaves: &[Lit], compl: bool) -> Lit {
+    let (r, rc) = g.root();
+    let rc = rc ^ compl;
+    if g.is_const() {
+        return Lit::new(0, false).not_if(rc);
+    }
+    if r < g.num_leaves() {
+        return leaves[r].not_if(rc);
+    }
+    let mut func: Vec<Lit> = leaves[..g.num_leaves()].to_vec();
+    for k in 0..g.num_and() {
+        let [(i0, c0), (i1, c1)] = g.and_edges(k);
+        let a = func[i0].not_if(c0);
+        let b = func[i1].not_if(c1);
+        let l = aig.and(a, b);
+        func.push(l);
+    }
+    func[r].not_if(rc)
+}

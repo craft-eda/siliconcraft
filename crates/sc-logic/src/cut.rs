@@ -29,6 +29,7 @@
 //! on it. The sort key of mockturtle's `cut_enumeration_update_cut` is the default (the number
 //! of leaves).
 
+use crate::inc::IncAig;
 use crate::lit::Lit;
 use crate::net::{Kind, Xag};
 use crate::tt::expand;
@@ -463,4 +464,83 @@ pub fn enumerate(xag: &Xag, params: CutParams) -> CutStore {
         s.compute(xag, n);
     }
     s
+}
+
+/// The cost of taking `node` out of the leaves of a reconvergence-driven cut
+/// (`Abc_NodeGetLeafCostOne`): the number of leaves it brings in, or 999 when it cannot be
+/// expanded.
+fn leaf_cost(g: &IncAig, visited: &[u32], node: u32, fanin_stop: usize) -> u32 {
+    let Some(f) = g.fanins(node) else {
+        // an input (or the constant) cannot be expanded
+        return 999;
+    };
+    let new = |l: Lit| u32::from(!visited.contains(&l.node()));
+    let cost = new(f[0]) + new(f[1]);
+    if cost < 2 {
+        return cost;
+    }
+    if g.num_fanouts(node) > fanin_stop {
+        return 999;
+    }
+    cost
+}
+
+/// A reconvergence-driven cut of `root` with at most `size_max` leaves, as ABC builds it
+/// (`Abc_NodeFindCut` without the containing cone).
+///
+/// The cut starts as the two fanins of the root. Each step removes the leaf that brings in the
+/// fewest new leaves (a leaf with a fanin already inside the construction zone costs less; the
+/// leaf of the higher level wins a tie, the first one in the list wins a tie of the level;
+/// leaves with more than `fanin_stop` fanouts that bring two new leaves are not expanded), puts
+/// its fanins at the end of the list and stops when the best leaf would take the cut above
+/// `size_max`. The order of the returned leaves is the order of the source (the variable order
+/// of the function of the cone).
+///
+/// Source: ABC `src/base/abci/abcReconv.c` (`Abc_NodeFindCut`, `Abc_NodeBuildCutLevelOne_int`,
+/// `Abc_NodeGetLeafCostOne`), `berkeley-abc/abc` at `bd23a971519f70b1a8dbb8d0a2c0574eeb69af69`.
+/// The method is Mishchenko, Chatterjee and Brayton, "DAG-aware AIG rewriting", DAC 2006, and
+/// Mishchenko and Brayton, "Scalable don't-care-based logic optimization and resynthesis",
+/// FPGA 2009, for the cut. The two-level variant of the source (`Abc_NodeBuildCutLevelTwo_int`,
+/// unused there) and the containing cone for don't cares are not ported. Restructured: the
+/// construction zone is a short list of node numbers, not a mark on every node, so a call costs
+/// in proportion to the cone.
+///
+/// # Panics
+/// When `root` is not an AND node.
+#[must_use]
+pub fn reconv_cut(g: &IncAig, root: u32, size_max: usize, fanin_stop: usize) -> Vec<u32> {
+    let f = g.fanins(root).expect("the root of a cut is an AND node");
+    let mut visited: Vec<u32> = vec![root, f[0].node(), f[1].node()];
+    let mut leaves: Vec<u32> = vec![f[0].node(), f[1].node()];
+    loop {
+        let mut best_cost = 100u32;
+        let mut best: Option<u32> = None;
+        for &leaf in &leaves {
+            let cost = leaf_cost(g, &visited, leaf, fanin_stop);
+            if best_cost > cost
+                || (best_cost == cost && best.is_some_and(|b| g.level(leaf) > g.level(b)))
+            {
+                best_cost = cost;
+                best = Some(leaf);
+            }
+            if best_cost == 0 {
+                break;
+            }
+        }
+        let Some(b) = best else {
+            return leaves;
+        };
+        if leaves.len() - 1 + best_cost as usize > size_max {
+            return leaves;
+        }
+        leaves.retain(|&l| l != b);
+        if let Some(bf) = g.fanins(b) {
+            for l in bf {
+                if !visited.contains(&l.node()) {
+                    visited.push(l.node());
+                    leaves.push(l.node());
+                }
+            }
+        }
+    }
 }
