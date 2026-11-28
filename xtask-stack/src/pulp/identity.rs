@@ -373,7 +373,11 @@ fn checkpoint_digests(
             // Digested with its `.offsets` section.
         } else {
             let all = &raw[&s.name];
-            let norm = folders.bytes(all);
+            let norm = if s.name == "constraints.bytes" {
+                constraints_view(all, folders).map_err(|e| fail(&e))?
+            } else {
+                folders.bytes(all)
+            };
             if norm != *all {
                 changed.push((s.name.clone(), 1));
             }
@@ -513,6 +517,19 @@ fn step_hashes(
         metrics: sha256_hex(metrics.as_bytes()),
         metrics_threads: sha256_hex(metrics_lines(&rows, false).as_bytes()),
     })
+}
+
+/// The constraints section with the paths of its files normalised: the files are encoded
+/// again from their normalised names, because the postcard encoding of a name starts with its
+/// length, which depends on the length of the paths in it.
+fn constraints_view(bytes: &[u8], folders: &Folders) -> Result<Vec<u8>> {
+    let mut c = sc_db::constraints::Constraints::from_bytes(bytes)
+        .map_err(|e| anyhow::anyhow!("constraints.bytes {e}"))?;
+    for f in &mut c.files {
+        *f = folders.text(f);
+    }
+    let out = c.to_bytes().context("constraints.bytes does not encode")?;
+    Ok(folders.bytes(&out))
 }
 
 /// The digest of a `<step>.alias` file: the step that holds the design. The two hashes of the
@@ -1282,6 +1299,24 @@ mod tests {
         // An events file that does not parse.
         std::fs::write(dir.join("events.jsonl"), "{oops\n").unwrap();
         assert!(step_hashes(t.path(), "a", t.path(), &detail, &Folders::default()).is_err());
+    }
+
+    #[test]
+    fn constraints_digest_the_names_of_their_files_and_not_the_length_of_the_workspace_path() {
+        let view = |root: &str| {
+            let c = sc_db::constraints::Constraints {
+                files: vec![format!("{root}/bench/default.sdc")],
+                file_modes: vec![sc_db::constraints::DEFAULT_MODE.to_owned()],
+                cmds: Vec::new(),
+            };
+            let f = folders(Path::new("/var/tmp/logs-x"), Path::new(root));
+            constraints_view(&c.to_bytes().unwrap(), &f).unwrap()
+        };
+        assert_eq!(
+            view("/w/a"),
+            view("/work/siliconcraft/worktrees/agent-0123456789abcdef")
+        );
+        assert!(constraints_view(b"\x02\xff", &Folders::default()).is_err());
     }
 
     #[test]
