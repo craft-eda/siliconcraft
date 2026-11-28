@@ -31,16 +31,53 @@ fn xorshift(s: &mut u64) -> u64 {
 fn redundant_net(seed: u64, inputs: u32, gates: usize) -> Xag {
     let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
     let mut x = Xag::new(inputs);
-    let mut pool: Vec<Lit> = (0..inputs).map(|i| x.input(i)).collect();
+    let ins: Vec<Lit> = (0..inputs).map(|i| x.input(i)).collect();
+    let mut pool = ins.clone();
+    grow(&mut x, &mut s, &mut pool, &ins, gates);
+    for (k, &l) in pool.iter().enumerate().skip(ins.len()) {
+        if k % 5 == 0 {
+            x.add_output(l);
+        }
+    }
+    x.cleanup_dangling()
+}
+
+/// [`redundant_net`] as many independent blocks of `block` gates, each over 24 of the inputs:
+/// cones stay as small as in a design of modules, so the work grows with the network.
+fn blocked_net(seed: u64, inputs: u32, gates: usize, block: usize) -> Xag {
+    let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut x = Xag::new(inputs);
+    let mut left = gates;
+    while left > 0 {
+        let ins: Vec<Lit> = (0..24)
+            .map(|_| x.input((xorshift(&mut s) % u64::from(inputs)) as u32))
+            .collect();
+        let mut pool = ins.clone();
+        let n = block.min(left);
+        grow(&mut x, &mut s, &mut pool, &ins, n);
+        for (k, &l) in pool.iter().enumerate().skip(ins.len()) {
+            if k % 5 == 0 {
+                x.add_output(l);
+            }
+        }
+        left -= n;
+    }
+    x.cleanup_dangling()
+}
+
+/// Adds about `gates` gates to `pool` (the literals a new gate may read, `ins` the inputs of the
+/// wide ANDs).
+fn grow(x: &mut Xag, s: &mut u64, pool: &mut Vec<Lit>, ins: &[Lit], gates: usize) {
+    let target = pool.len() + gates;
     let pick = |s: &mut u64, pool: &[Lit]| {
         let span = pool.len().min(300);
         let l = pool[pool.len() - 1 - (xorshift(s) % span as u64) as usize];
         l.not_if(xorshift(s) & 1 == 1)
     };
-    while pool.len() < gates + inputs as usize {
-        match xorshift(&mut s) % 8 {
+    while pool.len() < target {
+        match xorshift(s) % 8 {
             0 => {
-                let l = pick(&mut s, &pool);
+                let l = pick(s, pool);
                 if let Some(g) = x.gate(l.node()).copied() {
                     let (f0, f1) = (g.fanins[0], g.fanins[1]);
                     let inner_gate = x.gate(f0.node()).copied();
@@ -61,11 +98,10 @@ fn redundant_net(seed: u64, inputs: u32, gates: usize) -> Xag {
                 }
             }
             1 => {
-                let k = 10 + (xorshift(&mut s) % 6) as usize;
+                let k = 10 + (xorshift(s) % 6) as usize;
                 let ops: Vec<Lit> = (0..k)
                     .map(|_| {
-                        x.input((xorshift(&mut s) % u64::from(inputs)) as u32)
-                            .not_if(xorshift(&mut s) & 1 == 1)
+                        ins[(xorshift(s) % ins.len() as u64) as usize].not_if(xorshift(s) & 1 == 1)
                     })
                     .collect();
                 let chain = |skip: Option<usize>, x: &mut Xag| {
@@ -77,14 +113,14 @@ fn redundant_net(seed: u64, inputs: u32, gates: usize) -> Xag {
                     }
                     f
                 };
-                let skip = (xorshift(&mut s) % k as u64) as usize;
-                let (a, b) = (chain(None, &mut x), chain(Some(skip), &mut x));
+                let skip = (xorshift(s) % k as u64) as usize;
+                let (a, b) = (chain(None, x), chain(Some(skip), x));
                 pool.push(a);
                 pool.push(b);
             }
             _ => {
-                let (a, b) = (pick(&mut s, &pool), pick(&mut s, &pool));
-                let g = if xorshift(&mut s) % 4 == 0 {
+                let (a, b) = (pick(s, pool), pick(s, pool));
+                let g = if xorshift(s) % 4 == 0 {
                     x.xor(a, b)
                 } else {
                     x.and(a, b)
@@ -93,12 +129,6 @@ fn redundant_net(seed: u64, inputs: u32, gates: usize) -> Xag {
             }
         }
     }
-    for (k, &l) in pool.iter().enumerate().skip(inputs as usize) {
-        if k % 5 == 0 {
-            x.add_output(l);
-        }
-    }
-    x.cleanup_dangling()
 }
 
 fn dump(x: &Xag) -> String {
@@ -379,7 +409,9 @@ fn status_kb(key: &str) -> u64 {
 fn measure_par_sweep() {
     use std::sync::atomic::{AtomicBool, Ordering};
     let env = |k: &str| std::env::var(k).ok();
-    let gates: usize = env("SC_PAR_GATES").and_then(|s| s.parse().ok()).unwrap_or(100_000);
+    let gates: usize = env("SC_PAR_GATES")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(100_000);
     let threads: Vec<usize> = env("SC_PAR_THREADS")
         .unwrap_or_else(|| "1,16".into())
         .split(',')
@@ -388,7 +420,7 @@ fn measure_par_sweep() {
     let cost: u64 = env("SC_PAR_SHARD")
         .and_then(|s| s.parse().ok())
         .unwrap_or(1 << 14);
-    let x = redundant_net(7, 256, gates);
+    let x = blocked_net(7, 256, gates, 2_000);
     eprintln!("network: {} gates", x.num_gates());
     let p = ParParams {
         shard_cost: cost,

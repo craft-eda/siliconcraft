@@ -48,8 +48,8 @@ pub use balance::{BalanceParams, balance, depth, levels};
 pub use fraig::{FraigParams, fraig};
 pub use functional_reduction::{FrParams, FrStats, functional_reduction};
 pub use lit::Lit;
-pub use par_sweep::{ParParams, ParStats, par_fraig};
 pub use net::{Gate, Kind, NetError, Prices, Xag, from_aig, isomorphic};
+pub use par_sweep::{ParParams, ParStats, par_fraig};
 pub use strash::{
     AndFanins, Fold, StrashKey, StrashTable, XorShape, fold_and, fold_and_two_level, fold_xor,
     xor_shape,
