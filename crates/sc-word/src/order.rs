@@ -1,28 +1,31 @@
 //! The topological form of a Word IR: every op after the combinational ops it reads.
 //!
-//! The ops of a module are rows that are never reordered, and an edit that makes an op adds a
-//! row at the end, so a pass that rewrites ops leaves readers before their operands.
-//! [`WordIr::topological`] rebuilds the value with fresh IDs in a stable order: the ops keep
-//! their order, except that a combinational op that a later op reads is placed before its first
-//! reader (a depth-first walk over the operands, in operand order). Registers, latches, clock
-//! gates and instances do not pull their operands: they read in the next cycle or across a
+//! The rows of a module are never reordered, and an edit that makes an op adds a row at the
+//! end, so a pass that rewrites ops leaves readers before their operands.
+//! [`WordIr::topological_order`] gives, for one module and read-only, a stable order: the ops
+//! keep their order, except that a combinational op that a later op reads is placed before its
+//! first reader (a depth-first walk over the operands, in operand order). Registers, latches,
+//! clock gates and instances do not pull their operands: they read in the next cycle or across a
 //! module, so they, the ports and every other source keep their place and their order, which
-//! the pairing of state by name and of instances by position relies on. Killed ops and killed
-//! modules' rows are dropped; strings and constants are shared, so names and constant ranges
-//! stay as they are.
+//! the pairing of state by name and of instances by position relies on.
+//! [`WordIr::reorder_module`] puts one module in an order: it kills the rows of its ops and adds
+//! them again at the end of the tables in that order, with new IDs, so the other modules, the
+//! strings and the constants are untouched and the cost is that of the module. The port rows
+//! stay (the verifier requires them), so an output port still comes before the moved ops.
 
-use std::sync::Arc;
+use std::collections::HashMap;
 
 use sc_api::diag::Diagnostic;
 
-use crate::attach::{Member, MemberOf, ModWires};
+use crate::attach::MEMBER_PORT;
 use crate::ids::{NONE, OpId, ValueId, WModuleId};
 use crate::ir::WordIr;
 use crate::numbering::is_numbered;
-use crate::op::OpKind;
+use crate::op::{OpKind, SrcSpan};
 use crate::rank::ValueRank;
 
-/// Whether an op of this kind reads its operands in the same cycle, so they come first.
+/// Whether an op of this kind reads its operands in the same cycle, so they come first. A port
+/// row does not move, so an output pulls nothing.
 fn pulls(k: OpKind) -> bool {
     !matches!(
         k,
@@ -31,6 +34,7 @@ fn pulls(k: OpKind) -> bool {
             | OpKind::ClockGate
             | OpKind::Inst
             | OpKind::Input
+            | OpKind::Output
             | OpKind::DontCare
             | OpKind::Const
     )
@@ -93,110 +97,107 @@ fn order_of(ir: &WordIr, m: WModuleId) -> Vec<OpId> {
 }
 
 impl WordIr {
-    /// A copy with the ops of every module in topological order (see the module
-    /// documentation). Op and value IDs are new; the modules, strings, constants, names, marks,
-    /// source places, `inout` ports and attach lists are the same.
+    /// The live ops of module `m` in topological order (see the module documentation), read
+    /// only, so modules can be ordered in parallel.
+    #[must_use]
+    pub fn topological_order(&self, m: WModuleId) -> Vec<OpId> {
+        order_of(self, m)
+    }
+
+    /// Puts the live ops of module `m` in `order`, which must list each of them once (as
+    /// [`WordIr::topological_order`] does): the rows of the ops that are no port are killed and
+    /// added again at the end of the tables, with new op and value IDs, in that order. Ports
+    /// are rows that the verifier keeps (`WRD0120`: input `i` stays operand `i` of an instance,
+    /// port indices count every row), so they stay where they are: an output port still comes
+    /// before the ops that were moved, and its operand is the new value. Operands, names,
+    /// marks, source places and the `inout` ports and attach lists of the module are kept; the
+    /// attach members that name an instance follow it. Other modules are not touched.
     ///
     /// # Errors
-    /// The diagnostics of the edits that rebuild the `inout` ports and the attach lists, which
-    /// only a fault of this function can cause.
-    pub fn topological(&self) -> Result<WordIr, Diagnostic> {
-        let mut n = WordIr::new();
-        n.role = self.role;
-        n.strings = self.strings.clone();
-        n.intern = self.intern.clone();
-        n.consts_words = self.consts_words.clone();
-        let modules = self.modules_alive.len();
-        for i in 0..modules {
-            n.modules_name.push(*self.modules_name.get(i));
-            n.modules_alive.push(*self.modules_alive.get(i));
-            n.modules_library.push(*self.modules_library.get(i));
-            Arc::make_mut(&mut n.ports).push(Vec::new());
-            Arc::make_mut(&mut n.mod_ops).push(Arc::new(Vec::new()));
-            Arc::make_mut(&mut n.wires.by_module).push(ModWires::default());
+    /// `WRD0003` on a golden value, `WRD0103` when the module does not exist, or when `order`
+    /// is not a permutation of the live ops of the module.
+    pub fn reorder_module(&mut self, m: WModuleId, order: &[OpId]) -> Result<(), Diagnostic> {
+        self.check_editable()?;
+        self.check_module(m)?;
+        let mut live = self.ops_of(m);
+        let mut given = order.to_vec();
+        live.sort_unstable();
+        given.sort_unstable();
+        if live != given {
+            return Err(Diagnostic::new(
+                crate::codes::WRD0103,
+                format!("the order is not a permutation of the live ops of {m}"),
+            ));
         }
-        let orders: Vec<Vec<OpId>> = (0..modules)
-            .map(|i| {
-                if *self.modules_alive.get(i) {
-                    order_of(self, WModuleId::new(i))
-                } else {
-                    Vec::new()
-                }
-            })
+        let is_port = |k: OpKind| matches!(k, OpKind::Input | OpKind::Output);
+        let moved: Vec<OpId> = order
+            .iter()
+            .copied()
+            .filter(|o| !is_port(self.op_kind(*o)))
             .collect();
-        let mut op_map = vec![NONE; self.op_count() as usize];
-        let mut value_map = vec![NONE; self.value_count() as usize];
-        let (mut next_op, mut next_value) = (0u32, 0u32);
-        for op in orders.iter().flatten() {
-            op_map[op.index()] = next_op;
-            next_op += 1;
+        let base_op = self.ops_alive.len();
+        let mut next_value = self.values_op.len();
+        let mut op_map: HashMap<u32, u32> = HashMap::with_capacity(moved.len());
+        // The new value of each value of a moved op; a port value keeps its ID.
+        let mut value_map: HashMap<u32, u32> = HashMap::new();
+        for (i, op) in moved.iter().enumerate() {
+            op_map.insert(op.raw(), base_op + u32::try_from(i).unwrap_or(NONE));
             for r in self.op_results(*op) {
-                value_map[r as usize] = next_value;
+                value_map.insert(r, next_value);
                 next_value += 1;
             }
         }
-        for (i, order) in orders.iter().enumerate() {
-            let m = WModuleId::new(u32::try_from(i).unwrap_or(NONE));
-            for op in order {
-                let args: Vec<ValueId> = self
-                    .op_args(*op)
-                    .iter()
-                    .map(|a| ValueId::new(value_map[a.raw() as usize]))
-                    .collect();
+        let map = |a: ValueId| ValueId::new(value_map.get(&a.raw()).copied().unwrap_or(a.raw()));
+        let rows: Vec<_> = moved
+            .iter()
+            .map(|op| {
+                let args: Vec<ValueId> = self.op_args(*op).iter().map(|a| map(*a)).collect();
                 let results: Vec<u32> = self
                     .op_results(*op)
                     .map(|r| self.value_width(ValueId::new(r)))
                     .collect();
-                n.add_op_unchecked(
-                    m,
+                (
                     self.op_kind(*op),
-                    &args,
+                    args,
                     self.op_attr(*op),
-                    &results,
+                    results,
                     self.op_dp_region(*op),
-                    self.op_span(*op),
-                );
-            }
+                    self.op_span(*op)
+                        .map(|s| (s.file.to_owned(), s.start, s.end)),
+                )
+            })
+            .collect();
+        // The output ports read the new values.
+        let outputs: Vec<(OpId, ValueId)> = order
+            .iter()
+            .filter(|o| self.op_kind(**o) == OpKind::Output)
+            .filter_map(|o| self.op_args(*o).first().map(|a| (*o, map(*a))))
+            .collect();
+        for op in &moved {
+            self.ops_alive.set(op.raw(), false);
         }
-        for m in 0..modules {
-            let id = WModuleId::new(m);
-            for (k, p) in self.inout_ports(id).iter().enumerate() {
-                let at = n.add_inout(id, p.name, p.width)?;
-                if p.vector {
-                    n.set_inout_vector(id, at)?;
+        for (o, v) in outputs {
+            let [start, _] = *self.ops_args.get(o.raw());
+            self.args_value.set(start, v.raw());
+        }
+        for (kind, args, attr, results, dp, span) in &rows {
+            let span = span.as_ref().map(|(file, start, end)| SrcSpan {
+                file,
+                start: *start,
+                end: *end,
+            });
+            self.add_op_unchecked(m, *kind, args, *attr, results, *dp, span);
+        }
+        let entries = self.wires.by_module[m.index()].entries.clone();
+        for e in entries {
+            let [start, count] = *self.wires.entry_members.get(e);
+            for i in start..start + count {
+                let [kind, a] = *self.wires.member_a.get(i);
+                if kind != MEMBER_PORT {
+                    self.wires.member_a.set(i, [kind, op_map[&a]]);
                 }
-                debug_assert_eq!(at as usize, k);
-            }
-            for e in self.attach_entries(id) {
-                let members: Vec<Member> = e
-                    .members
-                    .iter()
-                    .map(|mem| {
-                        let of = match mem.of {
-                            MemberOf::Port { port } => MemberOf::Port { port },
-                            MemberOf::Pin { inst, pin } => MemberOf::Pin {
-                                inst: OpId::new(op_map[inst.index()]),
-                                pin,
-                            },
-                            MemberOf::Drive { inst, result } => MemberOf::Drive {
-                                inst: OpId::new(op_map[inst.index()]),
-                                result,
-                            },
-                            MemberOf::Load { inst, pin } => MemberOf::Load {
-                                inst: OpId::new(op_map[inst.index()]),
-                                pin,
-                            },
-                        };
-                        Member {
-                            of,
-                            lo: mem.lo,
-                            hi: mem.hi,
-                        }
-                    })
-                    .collect();
-                n.add_attach(id, e.name, &members)?;
             }
         }
-        Ok(n)
+        Ok(())
     }
 }

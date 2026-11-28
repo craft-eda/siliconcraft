@@ -972,10 +972,46 @@ fn a_deep_hierarchy_is_flattened_to_the_bottom() {
 }
 
 #[test]
-fn the_topological_form_keeps_the_ports_and_the_attach_list() {
+fn reordering_a_module_keeps_the_ports_and_the_attach_list() {
     let m = model();
-    let t = m.ir.topological().unwrap();
+    let mut t = m.ir.clone();
+    // The instances come in the other order, so the members that name them must follow.
+    let (pad, drv) = (m.pad_inst, m.drv_inst);
+    let at = |o: &[OpId], x: OpId| o.iter().position(|y| *y == x).unwrap();
+    let mut keep = m.ir.ops_of(m.top);
+    let (x, y) = (at(&keep, pad), at(&keep, drv));
+    keep.swap(x, y);
+    t.reorder_module(m.top, &keep).unwrap();
     assert_eq!(t.inout_ports(m.top), m.ir.inout_ports(m.top));
-    assert_eq!(t.attach_entries(m.top), m.ir.attach_entries(m.top));
-    assert!(crate::text::structurally_equal(&t, &m.ir));
+    let after = t.attach_entries(m.top);
+    assert_eq!(after.len(), 1);
+    let names: Vec<&str> = after[0]
+        .members
+        .iter()
+        .filter_map(|mem| match mem.of {
+            MemberOf::Pin { inst, .. } | MemberOf::Drive { inst, .. } => {
+                Some(t.str(crate::StrId::new(t.op_attr(inst)[1])))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(names, ["u_pad", "u_drv"]);
+    assert_eq!(t.ops_of(m.top).len(), m.ir.ops_of(m.top).len());
+    // The instances are new rows, the ports are the rows they were.
+    for o in t.ops_of(m.top) {
+        let port = matches!(t.op_kind(o), crate::OpKind::Input | crate::OpKind::Output);
+        assert_eq!(o.raw() >= m.ir.op_count(), !port);
+    }
+}
+
+#[test]
+fn an_order_that_is_not_a_permutation_is_refused() {
+    let m = model();
+    let mut t = m.ir.clone();
+    let mut order = t.ops_of(m.top);
+    order.pop();
+    assert_eq!(
+        t.reorder_module(m.top, &order).unwrap_err().code().as_str(),
+        "WRD0103"
+    );
 }

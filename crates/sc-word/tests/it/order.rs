@@ -1,4 +1,4 @@
-//! `WordIr::topological`: every combinational op after the combinational ops it reads, state
+//! `WordIr::topological_order` and `WordIr::reorder_module`: every combinational op after the combinational ops it reads, state
 //! and instances in their order, names, marks and wires kept.
 
 #![allow(
@@ -9,6 +9,16 @@
 
 use sc_core::id::DpRegionId;
 use sc_word::{OpKind, OpSpec, ValueId, WordIr, text};
+
+/// Every module in topological order.
+fn sorted(ir: &WordIr) -> WordIr {
+    let mut t = ir.clone();
+    for m in t.modules() {
+        let order = t.topological_order(m);
+        t.reorder_module(m, &order).unwrap();
+    }
+    t
+}
 
 fn v(ir: &WordIr, op: sc_word::OpId) -> ValueId {
     ValueId::new(ir.op_results(op).start)
@@ -112,7 +122,7 @@ fn a_reader_comes_after_an_operand_that_was_added_later() {
         index(&ir, OpKind::Or) > index(&ir, OpKind::And),
         "the input is out of order"
     );
-    let t = ir.topological().unwrap();
+    let t = sorted(&ir);
     assert!(index(&t, OpKind::Or) < index(&t, OpKind::And));
     // The unread op that the edit left stays, and nothing else is added or lost.
     assert_eq!(
@@ -124,7 +134,7 @@ fn a_reader_comes_after_an_operand_that_was_added_later() {
 #[test]
 fn ports_state_marks_and_names_stay() {
     let ir = late();
-    let t = ir.topological().unwrap();
+    let t = sorted(&ir);
     let m = t.modules()[0];
     let kinds: Vec<OpKind> = t.ops_of(m).iter().map(|o| t.op_kind(*o)).collect();
     let state: Vec<OpKind> = kinds
@@ -137,9 +147,9 @@ fn ports_state_marks_and_names_stay() {
         [
             OpKind::Input,
             OpKind::Input,
-            OpKind::Reg,
             OpKind::Output,
-            OpKind::Output
+            OpKind::Output,
+            OpKind::Reg
         ]
     );
     let and = t
@@ -148,6 +158,13 @@ fn ports_state_marks_and_names_stay() {
         .find(|o| t.op_kind(*o) == OpKind::And)
         .unwrap();
     assert_eq!(t.op_dp_region(and), Some(DpRegionId::new(2)));
+    // The output port stays where it was and reads the new value.
+    let o = t
+        .ops_of(m)
+        .into_iter()
+        .find(|o| t.op_kind(*o) == OpKind::Output)
+        .unwrap();
+    assert_eq!(t.op_args(o)[0], ValueId::new(t.op_results(and).start));
     // The text form prints the names, and the order of the ops is the order of the text.
     let mut db = sc_db::Db::new();
     let mut txn = db.begin();
@@ -165,7 +182,7 @@ fn ports_state_marks_and_names_stay() {
 
 #[test]
 fn an_ordered_module_is_its_own_topological_form() {
-    let t = late().topological().unwrap();
-    let again = t.topological().unwrap();
+    let t = sorted(&late());
+    let again = sorted(&t);
     assert!(text::structurally_equal(&t, &again));
 }

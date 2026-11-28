@@ -1598,8 +1598,9 @@ fn assert_operands_precede(ir: &WordIr, what: &str) {
         for (i, op) in ops.iter().enumerate() {
             if matches!(
                 ir.op_kind(*op),
-                OpKind::Reg | OpKind::Latch | OpKind::ClockGate | OpKind::Inst
+                OpKind::Reg | OpKind::Latch | OpKind::ClockGate | OpKind::Inst | OpKind::Output
             ) {
+                // An output port is a row that the verifier keeps in place.
                 continue;
             }
             for a in ir.op_args(*op) {

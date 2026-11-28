@@ -11,8 +11,9 @@
 //! - Free values. Every rule is an equality on the Word semantics except `dontcare_arm`, which
 //!   resolves a free value that only one select reads to the other arm: a refinement.
 //! - Order. A plan adds its ops at the end of the module, so after the plans every op is put
-//!   after the combinational ops it reads by [`WordIr::topological`] (new IDs, serial, one copy
-//!   of the design, only when some op was added).
+//!   after the combinational ops it reads by [`WordIr::reorder_module`] (new IDs; the orders are found in parallel,
+//!   one task per module that got an op, the rows of a module are rewritten in module order, the
+//!   other modules are not touched).
 //! - Cost and parallelism. Each module is folded on its own, in parallel, costed by its op
 //!   count (`try_map_costed`), from a read-only view: the graph is a dense local copy. The plans
 //!   are applied one module after the other in module order, which is serial and edit-sized (the
@@ -101,6 +102,7 @@ pub fn canonicalise(word: &WordIr) -> Result<(WordIr, CanonCounts), Diagnostic> 
         arith_before: arith_ops(word, &modules),
         ..CanonCounts::default()
     };
+    let mut added: Vec<WModuleId> = Vec::new();
     for (m, (plan, stats)) in modules.iter().zip(plans) {
         counts.stats.add(&stats);
         if plan.is_empty() {
@@ -108,11 +110,22 @@ pub fn canonicalise(word: &WordIr) -> Result<(WordIr, CanonCounts), Diagnostic> 
         }
         counts.added += u32::try_from(plan.new_ops.len()).unwrap_or(u32::MAX);
         counts.killed += u32::try_from(plan.dead.len()).unwrap_or(u32::MAX);
+        if !plan.new_ops.is_empty() {
+            added.push(*m);
+        }
         plan.apply(&mut ir, *m)?;
     }
-    // The ops the plans added come after their readers: put every module in order again.
-    if counts.added > 0 {
-        ir = ir.topological()?;
+    // The ops the plans added come after their readers: put each module that got some in
+    // order again. The orders are found in parallel on the edited value; the rows are rewritten
+    // one module after the other, in module order. Other modules are not touched.
+    let grown: Vec<WModuleId> = added.into_iter().collect();
+    let orders = try_map_costed(
+        &grown,
+        |m| ir.ops_of(*m).len() as u64,
+        |_, m| Ok(ir.topological_order(*m)),
+    )?;
+    for (m, order) in grown.iter().zip(&orders) {
+        ir.reorder_module(*m, order)?;
     }
     counts.arith_after = arith_ops(&ir, &modules);
     Ok((ir, counts))
