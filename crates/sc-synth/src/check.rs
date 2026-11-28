@@ -23,6 +23,25 @@ use sc_word::WordIr;
 use crate::codes::{SYN1117, SYN1118};
 use crate::hold::{HoldCheck, HoldInputs};
 use crate::lower::prove::{chain_unproved, prove_lowered};
+
+/// The options of the read-back of a mapped netlist: the simulation words and the escalation of
+/// `check`, the conflict budget of `sat`, and a seed from the run seed of `env`.
+#[must_use]
+pub fn check_opts(
+    env: &sc_kernel::Env,
+    check: &sc_check::CheckKnobs,
+    sat: &sc_sat::SatKnobs,
+) -> CheckOpts {
+    CheckOpts {
+        sim_words: u32::try_from(check.sim_words).unwrap_or(u32::MAX),
+        budget: sc_sat::Budget::conflicts(u64::try_from(sat.inproc_conflicts).unwrap_or(1)),
+        escalation: u64::try_from(check.escalation_conflicts).unwrap_or(0),
+        members: sc_check::MEMBER_TRIES,
+        local: check.local_match,
+        seed: env.rng(sc_kernel::TaskKey(0)).next_u64(),
+    }
+}
+
 use crate::lower::{LowerOpts, Lowered, lower};
 use crate::map::import::{Pass, compare_netlist};
 use crate::map::units::UNIT_COST;

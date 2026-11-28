@@ -68,16 +68,13 @@ impl<'a> WorkerEnv<'a> {
     /// names `SC_WORKERS`, as [`Workers::pin`] does without a manifest. `WRK0107` when
     /// `env.scratch` is empty. `API0003` as in [`Limits::from_knobs`].
     pub fn of(env: &'a Env) -> Result<WorkerEnv<'a>, Diagnostic> {
-        let workers = env
-            .provided
-            .get_ref::<Workers>()
-            .ok_or_else(|| {
-                Diagnostic::new(
-                    codes::NOT_PINNED,
-                    "workers are not available to this command: no worker set is loaded; \
+        let workers = env.provided.get_ref::<Workers>().ok_or_else(|| {
+            Diagnostic::new(
+                codes::NOT_PINNED,
+                "workers are not available to this command: no worker set is loaded; \
                      set SC_WORKERS to a workers.json",
-                )
-            })?;
+            )
+        })?;
         let scratch = env.scratch.as_deref().ok_or_else(|| {
             Diagnostic::new(
                 codes::NO_SCRATCH,

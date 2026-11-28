@@ -59,7 +59,8 @@ pub mod word;
 pub use canonicalise::{CanonCounts, Canonicalise, canonicalise, canonicalise_with};
 pub use check::{
     Checked, GoldMode, GoldenBit, TreeCounts, check_golden, check_golden_held, check_golden_hooked,
-    check_golden_inlined, check_golden_shared, check_golden_units, check_golden_with, golden_bit,
+    check_golden_inlined, check_golden_shared, check_golden_units, check_golden_with, check_opts,
+    golden_bit,
 };
 pub use clock_gate::{
     ClassCount, ClockGateOpts, ClockGatePass, ClockGateRefinement, EqualOpen, GateClass, GateEn,

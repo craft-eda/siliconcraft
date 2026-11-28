@@ -13,9 +13,9 @@ use sc_db::Db;
 
 use crate::TaskKey;
 use crate::analysis::Analyses;
-use crate::provided::Provided;
 use crate::backend::{Backend, select_backend};
 use crate::job::Job;
+use crate::provided::Provided;
 use crate::rng::Rng;
 
 /// The state a command runs with: the database and an environment.

@@ -6,11 +6,12 @@
 )]
 
 use sc_api::knob::{KnobValue, KnobValues, Knobs as _};
-use sc_app::ProviderOpts;
-use sc_app::{NetlistTiming, ProviderScope, StepFigures, step_model};
 use sc_core::id::{InstId, NetId};
 use sc_kernel::Analyses;
 use sc_kernel::{Ctx, run_at};
+use sc_opt::provider::ProviderOpts;
+use sc_opt::provider::{NetlistTiming, ProviderScope, StepFigures};
+use sc_opt::step_model;
 use sc_synth::net_region::{NetView, design_gates, import_region};
 use sc_synth::{Bounds, CellLine, DelayMode, LitNets, MatchDelay, MatchLib, NoWire};
 use sc_timing::TimingKnobs;

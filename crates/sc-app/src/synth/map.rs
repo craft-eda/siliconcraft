@@ -265,18 +265,6 @@ fn module_levels(bit: &BitIr, m: BModuleId) -> u32 {
     deepest
 }
 
-/// The options of the read-back.
-pub(crate) fn check_opts(ctx: &Ctx, check: &CheckKnobs, sat: &SatKnobs) -> CheckOpts {
-    CheckOpts {
-        sim_words: u32::try_from(check.sim_words).unwrap_or(u32::MAX),
-        budget: Budget::conflicts(u64::try_from(sat.inproc_conflicts).unwrap_or(1)),
-        escalation: u64::try_from(check.escalation_conflicts).unwrap_or(0),
-        members: MEMBER_TRIES,
-        local: check.local_match,
-        seed: ctx.env.rng(TaskKey(0)).next_u64(),
-    }
-}
-
 /// The counts of the netlist in `d`: modules, library cells, their area and names, module
 /// instances, and the gates a region may take (`net_region::design_gates`).
 fn netlist_counts(d: &sc_db::Design, fixed: &BTreeSet<String>) -> Mapping {
@@ -348,7 +336,7 @@ enum Done {
 /// The one round of a scoped map, for the round driver: no sizing, a judge that keeps, and the
 /// outcome of the command.
 struct MapRound<'a> {
-    prov: &'a mut crate::NetlistTiming,
+    prov: &'a mut sc_opt::provider::NetlistTiming,
     st: &'a mut sc_synth::rewrite::EngineState,
     map: &'a MapKnobs,
     fixed: &'a BTreeSet<String>,
@@ -566,10 +554,10 @@ fn scoped_with(
     an.give_back(&ctx.db, prov);
     an.give_back(&ctx.db, st);
     let knobs = ctx.env.knobs.clone();
-    let worst_after = match an.lease::<crate::NetlistTiming>(
+    let worst_after = match an.lease::<sc_opt::provider::NetlistTiming>(
         &ctx.db,
         &mut ctx.env,
-        crate::ProviderScope::Synth,
+        sc_opt::provider::ProviderScope::Synth,
         knobs,
     ) {
         Ok(mut p) => {
@@ -824,7 +812,9 @@ command = "synth.map"
             exact_passes: 2,
         };
         if map.scope != "all" {
-            let checks = synth.self_check.then(|| check_opts(ctx, &check, &sat));
+            let checks = synth
+                .self_check
+                .then(|| sc_synth::check_opts(&ctx.env, &check, &sat));
             return run_scoped(ctx, &snap, bit, &lib, &map, &opts, checks.as_ref());
         }
         let aig_levels = Some(aig_levels(bit));

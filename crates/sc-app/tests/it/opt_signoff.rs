@@ -110,7 +110,7 @@ fn the_trial_placement_file_holds_every_cell_at_its_trial_place() {
     let (_, mut t) = setup_with(dir.path(), &design(1500), 1000, "");
     let before = paths(&t);
     let k = sc_synth::WireTrialKnobs::from_values(&t.env.knobs).unwrap();
-    let trial = sc_app::trial_placement(&t.db.snapshot(), &k, &mut t.env).unwrap();
+    let trial = sc_opt::trial::trial_placement(&t.db.snapshot(), &k, &mut t.env).unwrap();
     let ov = trial.overlay;
 
     let plain = run(dir.path(), None);

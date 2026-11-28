@@ -27,12 +27,12 @@
 
 use std::time::Instant;
 
-use sc_app::{NetlistTiming, ProviderOpts};
 use sc_bit::{BIT, BitIr};
 use sc_core::id::DpRegionId;
 use sc_db::Db;
 use sc_db::checkpoint::Reader;
 use sc_kernel::{Job, run_at};
+use sc_opt::provider::{NetlistTiming, ProviderOpts};
 use sc_synth::{
     DelayMode, DontUse, LitNets, MapOpts, MatchLib, NoWire, TimingProvider, map_design,
 };

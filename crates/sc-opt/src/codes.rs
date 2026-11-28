@@ -2,6 +2,10 @@
 
 use sc_api::diag::{Code, CodeInfo};
 
+/// A step is given a knob that its timing model fixes.
+pub const STEP_MODEL_FIXES: Code = Code::note("APP1439");
+/// A repeater cell left out of the buffered-net model.
+pub const BUFFERED_CELL_DROPPED: Code = Code::note("APP1213");
 /// The buffer list has no usable buffer.
 pub const NO_BUFFER: Code = Code::error("OPT0001");
 /// An `opt.buffers` entry is not a library cell.
@@ -776,6 +780,19 @@ pub const CODES: &[CodeInfo] = &[
         summary: "rebuffer tree and removal planner disagree",
         explanation: "`opt.rebuffer` filters the buffers of a tree by the rules of the removal of every buffer, and then asks the removal planner for the strip of exactly those buffers. The planner kept the tree or a buffer of it, so the two rule sets differ. The message names the root and the reason the planner gave. The command takes back all its commits. Severity: error.",
     },
+    CodeInfo {
+        code: BUFFERED_CELL_DROPPED,
+        summary: "repeater cell left out of the buffered-net model",
+        explanation: "The characterisation of the buffered-net model (`timing.buffered = on`) left \
+                      a cell of `opt.buffers` out: its steady slew and spacing did not settle, it \
+                      has no arc, it meets no limit, or nothing bounds its spacing. The message \
+                      names the cell and the reason. Severity: note.",
+    },
+    CodeInfo {
+        code: STEP_MODEL_FIXES,
+        summary: "a step is given a knob that its timing model fixes",
+        explanation: "The step times with a named model (`m1` for the remap of the critical region), and the model fixes some knobs: `map.gain` at `timing.gain_target`, `map.fanout_term` at true, `timing.buffered` at off, `timing.delay_calc` at gain and `timing.wire` at none. The knob was given another value for the step; the model's value is used and the given value is not. The message names the model, the knob, the value it is fixed at and the given value. Leave the knob out, or set it to the value of the model. Severity: note.",
+    },
 ];
 
 #[cfg(test)]
@@ -787,7 +804,7 @@ mod tests {
         for c in CODES {
             let name = c.code.as_str();
             assert!(c.code.is_valid(), "{name}");
-            assert!(name.starts_with("OPT"), "{name}");
+            assert!(name.starts_with("OPT") || name.starts_with("APP"), "{name}");
             // The last sentence names the severity of the code itself, and nowhere else.
             let word = match c.severity() {
                 sc_api::diag::Severity::Error => "error",
@@ -798,6 +815,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 102);
+        assert_eq!(CODES.len(), 104);
     }
 }

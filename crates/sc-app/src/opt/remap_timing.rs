@@ -56,12 +56,10 @@ use serde::{Deserialize, Serialize};
 
 use super::timing_repair::design_area;
 use crate::builtin::fail;
-use crate::synth::provider::{NetlistTiming, ProviderScope, SlackBudget, StepFigures};
-use crate::synth::rewrite::{
-    RoundView, Sized, drivers_of, in_tree_regime, size_by_gain, topo_order,
-};
-use crate::synth::scoped::exclude_marked;
-use crate::timing::step_model;
+use sc_opt::provider::{NetlistTiming, ProviderScope, SlackBudget, StepFigures};
+use sc_opt::rewrite::{RoundView, Sized, drivers_of, in_tree_regime, size_by_gain, topo_order};
+use sc_opt::scoped::exclude_marked;
+use sc_opt::step_model;
 use sc_synth::rewrite::{
     EngineState, Flow, Next, NoopWhy, RemapGenerator, RoundEdit, RoundError, RoundHooks,
     RoundTiming, Rounds, ScopeReport, Selector, Verdict, fixed_names,
@@ -609,7 +607,7 @@ fn body(ctx: &mut Ctx, an: &mut Analyses, rows: &mut Rows) -> Result<RemapTiming
     let sat = SatKnobs::from_values(&ctx.env.knobs)?;
     let checks = synth
         .self_check
-        .then(|| crate::synth::check_opts(ctx, &check, &sat));
+        .then(|| sc_synth::check_opts(&ctx.env, &check, &sat));
     let critical = RemapGenerator::critical(run(opts.multi_output), select.clone(), halo);
     let mut st = an.lease::<EngineState>(&ctx.db, &mut ctx.env, fixed, ())?;
     // The marked cells and nets are no gates of a region and are not sized.
@@ -1422,7 +1420,7 @@ mod tests {
     /// The floor of a cell that only grew: no drive below the master it had, by area.
     #[test]
     fn a_cell_that_only_grew_is_not_taken_below_the_master_it_had() {
-        let libs = crate::synth::rewrite::tests::sky130();
+        let libs = sc_opt::rewrite::fixtures::sky130();
         let cell = |n: &str| libs.cell(&format!("sky130_fd_sc_hd__{n}")).unwrap();
         let floor = Some(cell("nand2_2"));
         assert!(below_floor(libs, floor, cell("nand2_1")));
@@ -1462,7 +1460,7 @@ mod tests {
 
     #[test]
     fn a_cell_that_only_grows_keeps_the_master_it_had_as_its_floor() {
-        let libs = crate::synth::rewrite::tests::sky130();
+        let libs = sc_opt::rewrite::fixtures::sky130();
         let cell = |n: &str| libs.cell(&format!("sky130_fd_sc_hd__{n}")).unwrap();
         // It had a `nand2_2`: `nand2_1` is below the floor, `nand2_2` and larger are not; a cell
         // the round made has none.

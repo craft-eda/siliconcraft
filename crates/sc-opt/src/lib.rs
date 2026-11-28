@@ -16,6 +16,7 @@
 //! - `run`: [`build_net`], the tree of one flat net, with the clustering, the buffer choice and
 //!   the dynamic program of `sc-buffer`.
 
+pub mod buffered;
 pub mod buffers;
 pub mod codes;
 pub mod edit;
@@ -27,13 +28,18 @@ pub mod names;
 pub mod pass_placer;
 pub mod plan;
 pub mod port;
+pub mod provider;
 pub mod rebuffer;
 pub mod remove;
+pub mod rewrite;
 pub mod run;
+pub mod scoped;
 pub mod segment;
 pub mod setup;
+pub mod step_model;
 pub mod swap;
 pub mod tree;
+pub mod trial;
 pub mod verify;
 
 pub use buffers::{site_widths, usable_buffers, width_in_sites};

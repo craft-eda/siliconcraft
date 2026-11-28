@@ -11,6 +11,7 @@
 
 use std::sync::Arc;
 
+use crate::knobs::OptBufferKnobs;
 use sc_api::diag::Diagnostic;
 use sc_api::knob::Knobs as _;
 use sc_buffer::BufferCell;
@@ -20,7 +21,6 @@ use sc_buffer::buffered::{
 use sc_core::geom::Point;
 use sc_db::LibSet;
 use sc_kernel::Env;
-use sc_opt::knobs::OptBufferKnobs;
 use sc_synth::{DontUse, MapKnobs};
 use sc_timing::delay::gain::{gain_model, reference_buffer};
 use sc_timing::delay::{DelayMode, PackedLib};
@@ -60,7 +60,7 @@ pub fn of_knobs_spacing(
     if tk.buffered != "on" {
         return Ok(None);
     }
-    let ok = sc_opt::OptKnobs::from_values(&env.knobs)?;
+    let ok = crate::OptKnobs::from_values(&env.knobs)?;
     let bk = OptBufferKnobs::from_values(&env.knobs)?;
     let gain = if ok.fanout_gain > 0.0 {
         ok.fanout_gain
@@ -68,7 +68,7 @@ pub fn of_knobs_spacing(
         MapKnobs::from_values(&env.knobs)?.gain
     };
     let dont_use = DontUse::from_knobs(&env.knobs).map_err(|d| first(&d))?;
-    let ids = sc_opt::usable_buffers(libs, &ok.buffers, &dont_use).map_err(|d| first(&d))?;
+    let ids = crate::usable_buffers(libs, &ok.buffers, &dont_use).map_err(|d| first(&d))?;
     Ok(Some(characterise(env, libs, &ids, tk, wk, &bk, gain)?))
 }
 
@@ -179,7 +179,8 @@ fn variant_of(v: &str) -> Variant {
 /// The record of each cell of `ids` the stage calculation sees as a buffer, with the Liberty
 /// limits of its pins (the limits of a net, SDC included, are `opt.buffer`'s; the harness reports
 /// where the two disagree). A cell without a buffer arc or an area is left out, with a note.
-pub(super) fn buffer_cells(
+#[must_use]
+pub fn buffer_cells(
     libs: &LibSet,
     ids: &[sc_core::id::LibCellId],
     lib: &PackedLib,

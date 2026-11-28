@@ -11,14 +11,12 @@ use sc_api::knob::Knobs;
 use sc_kernel::{Backend, Ctx};
 use sc_timing::{Buffered, El, Scenario, Timer, TimingKnobs, WireKnobs};
 
-pub(crate) mod buffered;
 pub(crate) mod clocks;
 mod drc;
 mod io_latency;
 mod query;
 mod report;
 mod scenarios;
-pub mod step_model;
 mod summary;
 
 pub(crate) use summary::{SummaryOut, summarise};
@@ -64,7 +62,7 @@ pub(crate) fn timer(ctx: &mut Ctx) -> Result<TimerRef, Diagnostic> {
     let knobs = TimingKnobs::from_values(&ctx.env.knobs)?;
     let wire = WireKnobs::from_values(&ctx.env.knobs)?;
     let model = match snap.design.libs.as_deref() {
-        Some(libs) => buffered::of_knobs(&ctx.env, libs, &knobs, &wire)?,
+        Some(libs) => sc_opt::buffered::of_knobs(&ctx.env, libs, &knobs, &wire)?,
         None => None,
     };
     if let Some((_, notes)) = &model {
@@ -106,9 +104,7 @@ impl std::ops::DerefMut for TimerRef {
 
 /// The timer model of a served view in the environment, if the viewer server put one there.
 pub(crate) fn served_model(ctx: &Ctx) -> Option<Arc<crate::served_timing::TimerModel>> {
-    ctx.env
-        .provided
-        .get::<crate::served_timing::TimerModel>()
+    ctx.env.provided.get::<crate::served_timing::TimerModel>()
 }
 
 fn busy(_: crate::served_timing::Busy) -> Diagnostic {

@@ -20,11 +20,7 @@ use sc_synth::net_region::NetView;
 /// whose gain `load_ff / cin` is at most `target`, else the largest; `None` for an empty family
 /// (Sutherland, Sproull and Harris 1999).
 #[must_use]
-pub(crate) fn pick_drive(
-    family: &[(LibCellId, f64)],
-    load_ff: f64,
-    target: f64,
-) -> Option<LibCellId> {
+pub fn pick_drive(family: &[(LibCellId, f64)], load_ff: f64, target: f64) -> Option<LibCellId> {
     family
         .iter()
         .find(|(_, cin)| *cin > 0.0 && load_ff / cin <= target)
@@ -67,7 +63,7 @@ fn family_of(libs: &LibSet, sizes: &Sizes, cell: LibCellId) -> Vec<(LibCellId, f
 ///
 /// # Errors
 /// The error of the port load.
-pub(crate) fn in_tree_regime(
+pub fn in_tree_regime(
     d: &Design,
     view: &RoundView<'_>,
     unit_ff: &dyn Fn(LibCellId) -> f64,
@@ -93,7 +89,7 @@ pub(crate) fn in_tree_regime(
 
 /// The nets and loads a round's sizing reads: the pins on each net after the splices and the
 /// load of the ports on a net.
-pub(crate) struct RoundView<'a> {
+pub struct RoundView<'a> {
     pub nets: &'a NetView,
     pub port_load: &'a (dyn Fn(NetId) -> Result<f64, Diagnostic> + Sync),
 }
@@ -158,7 +154,7 @@ fn output_nets(d: &Design, libs: &LibSet, i: InstId) -> Vec<NetId> {
 
 /// The drivers of `nets` that are combinational gates of the module: one pass over the pins
 /// on each net.
-pub(crate) fn drivers_of(
+pub fn drivers_of(
     d: &Design,
     view: &NetView,
     nets: &[NetId],
@@ -263,7 +259,8 @@ fn levels(d: &Design, libs: &LibSet, created: &[InstId]) -> BTreeMap<u32, u32> {
 
 /// `cells` in topological order (a cell after the cells of the set that drive its inputs), ties
 /// by instance. Work: the pins of `cells`.
-pub(crate) fn topo_order(d: &Design, cells: &[InstId]) -> Vec<InstId> {
+#[must_use]
+pub fn topo_order(d: &Design, cells: &[InstId]) -> Vec<InstId> {
     let Some(libs) = d.libs.as_deref() else {
         return cells.to_vec();
     };
@@ -276,7 +273,7 @@ pub(crate) fn topo_order(d: &Design, cells: &[InstId]) -> Vec<InstId> {
 
 /// What [`size_by_gain`] did.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Sized {
+pub struct Sized {
     /// The cells whose master changed.
     pub resized: u32,
     /// The change of the cell area in um^2, of every cell that changed.
@@ -299,7 +296,7 @@ pub(crate) struct Sized {
 ///
 /// # Errors
 /// The errors of the transaction.
-pub(crate) fn size_by_gain(
+pub fn size_by_gain(
     t: &mut Txn<'_>,
     view: &RoundView<'_>,
     sizes: &Sizes,
@@ -357,7 +354,8 @@ pub(crate) fn size_by_gain(
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
+    use super::fixtures::{chain, sky130};
     use super::*;
 
     fn id(n: u32) -> LibCellId {
@@ -374,70 +372,7 @@ pub(crate) mod tests {
         assert_eq!(pick_drive(&[], 1.0, 4.0), None);
     }
 
-    use std::sync::{Arc, OnceLock};
-
-    use sc_db::{Db, LoadedLib};
-    use sc_libbuild::{LibInputs, SourceFile, build};
-
-    pub(crate) fn sky130() -> &'static LibSet {
-        static S: OnceLock<LibSet> = OnceLock::new();
-        S.get_or_init(|| {
-            let dir = sc_testdata::sky130_hd();
-            let file = |p: &std::path::Path| SourceFile {
-                bytes: std::fs::read(p).unwrap(),
-                path: p.display().to_string(),
-            };
-            let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
-                .unwrap()
-                .map(|e| e.unwrap().path())
-                .filter(|p| p.extension().is_some_and(|e| e == "lef"))
-                .collect();
-            cells.sort();
-            let inputs = LibInputs {
-                liberty: file(&dir.join("sky130_fd_sc_hd__tt_025C_1v80.lib")),
-                tech_lef: file(&dir.join("sky130_fd_sc_hd__nom.tlef")),
-                cell_lefs: cells.iter().map(|p| file(p)).collect(),
-            };
-            let built = build(&inputs, "test").unwrap();
-            let lib = LoadedLib {
-                path: "sky130".to_owned(),
-                digest: [0; 32],
-                library: Arc::new(built.library),
-            };
-            LibSet::from_libraries("tt", vec![lib]).unwrap()
-        })
-    }
-
-    /// `u1 = nand2_1(a, b)` drives `u2 = inv_1(n1)`, which drives `fanout` inverters `inv_4`.
-    pub(crate) fn chain(fanout: usize) -> (Db, InstId, InstId) {
-        let libs = sky130();
-        let cell = |n: &str| libs.cell(&format!("sky130_fd_sc_hd__{n}")).unwrap();
-        let mut db = Db::new();
-        let mut t = db.begin();
-        t.set_libs(libs.clone()).unwrap();
-        let top = t.add_module("top");
-        t.set_top(Some(top)).unwrap();
-        let a = t.add_net("a", top).unwrap();
-        let b = t.add_net("b", top).unwrap();
-        let n1 = t.add_net("n1", top).unwrap();
-        let n2 = t.add_net("n2", top).unwrap();
-        let put = |t: &mut Txn<'_>, name: &str, c: &str, pins: &[(&str, NetId)]| {
-            let i = t.add_inst(name, top, MasterRef::LibCell(cell(c))).unwrap();
-            for &(p, n) in pins {
-                let pin = t.add_pin(i, p).unwrap();
-                t.connect(pin, Some(n)).unwrap();
-            }
-            i
-        };
-        let u1 = put(&mut t, "g0", "nand2_1", &[("A", a), ("B", b), ("Y", n1)]);
-        let u2 = put(&mut t, "g1", "inv_1", &[("A", n1), ("Y", n2)]);
-        for k in 0..fanout {
-            let o = t.add_net(&format!("o{k}"), top).unwrap();
-            put(&mut t, &format!("s{k}"), "inv_4", &[("A", n2), ("Y", o)]);
-        }
-        let _ = t.commit("chain");
-        (db, u1, u2)
-    }
+    use sc_db::Db;
 
     #[test]
     fn sizing_follows_reverse_topological_order_and_updates_loads() {
@@ -637,5 +572,81 @@ pub(crate) mod tests {
         );
         // `u2` has no load, so it is the smallest of its family and is not changed either.
         assert_eq!(n, 0);
+    }
+}
+
+/// Fixtures of the tests of this crate and of `sc-app` (feature `testing`).
+#[cfg(any(test, feature = "testing"))]
+#[allow(
+    clippy::unwrap_used,
+    clippy::missing_panics_doc,
+    reason = "test fixtures"
+)]
+pub mod fixtures {
+    use std::sync::{Arc, OnceLock};
+
+    use sc_core::id::{InstId, NetId};
+    use sc_db::{Db, LibSet, LoadedLib, MasterRef, Txn};
+    use sc_libbuild::{LibInputs, SourceFile, build};
+
+    pub fn sky130() -> &'static LibSet {
+        static S: OnceLock<LibSet> = OnceLock::new();
+        S.get_or_init(|| {
+            let dir = sc_testdata::sky130_hd();
+            let file = |p: &std::path::Path| SourceFile {
+                bytes: std::fs::read(p).unwrap(),
+                path: p.display().to_string(),
+            };
+            let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.extension().is_some_and(|e| e == "lef"))
+                .collect();
+            cells.sort();
+            let inputs = LibInputs {
+                liberty: file(&dir.join("sky130_fd_sc_hd__tt_025C_1v80.lib")),
+                tech_lef: file(&dir.join("sky130_fd_sc_hd__nom.tlef")),
+                cell_lefs: cells.iter().map(|p| file(p)).collect(),
+            };
+            let built = build(&inputs, "test").unwrap();
+            let lib = LoadedLib {
+                path: "sky130".to_owned(),
+                digest: [0; 32],
+                library: Arc::new(built.library),
+            };
+            LibSet::from_libraries("tt", vec![lib]).unwrap()
+        })
+    }
+
+    /// `u1 = nand2_1(a, b)` drives `u2 = inv_1(n1)`, which drives `fanout` inverters `inv_4`.
+    #[must_use]
+    pub fn chain(fanout: usize) -> (Db, InstId, InstId) {
+        let libs = sky130();
+        let cell = |n: &str| libs.cell(&format!("sky130_fd_sc_hd__{n}")).unwrap();
+        let mut db = Db::new();
+        let mut t = db.begin();
+        t.set_libs(libs.clone()).unwrap();
+        let top = t.add_module("top");
+        t.set_top(Some(top)).unwrap();
+        let a = t.add_net("a", top).unwrap();
+        let b = t.add_net("b", top).unwrap();
+        let n1 = t.add_net("n1", top).unwrap();
+        let n2 = t.add_net("n2", top).unwrap();
+        let put = |t: &mut Txn<'_>, name: &str, c: &str, pins: &[(&str, NetId)]| {
+            let i = t.add_inst(name, top, MasterRef::LibCell(cell(c))).unwrap();
+            for &(p, n) in pins {
+                let pin = t.add_pin(i, p).unwrap();
+                t.connect(pin, Some(n)).unwrap();
+            }
+            i
+        };
+        let u1 = put(&mut t, "g0", "nand2_1", &[("A", a), ("B", b), ("Y", n1)]);
+        let u2 = put(&mut t, "g1", "inv_1", &[("A", n1), ("Y", n2)]);
+        for k in 0..fanout {
+            let o = t.add_net(&format!("o{k}"), top).unwrap();
+            put(&mut t, &format!("s{k}"), "inv_4", &[("A", n2), ("Y", o)]);
+        }
+        let _ = t.commit("chain");
+        (db, u1, u2)
     }
 }

@@ -9,105 +9,21 @@ use sc_api::diag::Diagnostic;
 use sc_api::knob::Knobs;
 use sc_bit::BitIr;
 use sc_check::CheckOpts;
-use sc_core::id::{InstId, ModuleId, NetId};
+use sc_core::id::NetId;
 use sc_db::Snapshot;
 use sc_kernel::{Analyses, Lease};
 use sc_kernel::{Ctx, Env};
+use sc_opt::scoped::exclude_marked;
 use sc_synth::codes::SYN0507;
 use sc_synth::net_region::{GateInst, design_gates};
 use sc_synth::rewrite::{
-    Ended, EngineState, RemapGenerator, RoundError, RoundHooks, RoundTiming, Rounds, Selector,
-    fixed_names, run_rounds,
+    Ended, EngineState, RemapGenerator, RoundError, RoundHooks, Rounds, Selector, fixed_names,
+    run_rounds,
 };
 use sc_synth::timing::{BufferedWire, WireModel, wire_model};
-use sc_synth::{
-    CellLine, CutRank, DelayMode, LitNets, MapKnobs, MapOpts, MatchLib, ProviderKnobs, RegionRun,
-    Relax,
-};
+use sc_synth::{CellLine, CutRank, MapKnobs, MapOpts, MatchLib, ProviderKnobs, RegionRun, Relax};
 
-use super::provider::{NetlistTiming, ProviderScope};
-
-impl RoundTiming for NetlistTiming {
-    fn gate_slack_ready(
-        &mut self,
-        gates: &[(ModuleId, Vec<GateInst>)],
-        job: &sc_kernel::Job,
-    ) -> Result<Vec<f64>, Diagnostic> {
-        NetlistTiming::gate_slack_ready(self, gates, job)
-    }
-
-    fn times_in(
-        &mut self,
-        e: &sc_synth::ModuleNets,
-        gates: &[InstId],
-        inputs: &[sc_bit::Lit],
-        outputs: &[sc_bit::Lit],
-        job: &sc_kernel::Job,
-    ) -> Result<sc_synth::Bounds, Diagnostic> {
-        NetlistTiming::times_in(self, e, gates, inputs, outputs, job)
-    }
-
-    fn net_is_constant(&self, n: NetId) -> bool {
-        NetlistTiming::net_is_constant(self, n)
-    }
-
-    fn sync(&mut self, db: &sc_db::Db, job: &sc_kernel::Job) -> Result<(), Diagnostic> {
-        NetlistTiming::sync(self, db, job)
-    }
-}
-
-/// Takes the gates out of `st` that `dont_touch` marks, or that have a pin on a marked net: a
-/// region never holds them, so a marked net stays a leaf net and nothing replaces a marked
-/// instance. Returns the objects that stopped the remap. One pass over the pins of the
-/// design, once per command, and only when a net is marked.
-pub(crate) fn exclude_marked(
-    st: &mut EngineState,
-    d: &sc_db::Design,
-    dt: &sc_db::dont_touch::DontTouch,
-) -> sc_opt::Blocked {
-    use sc_opt::{Blocked, Fix, Object};
-    let mut blocked = Blocked::default();
-    if dt.is_empty() {
-        return blocked;
-    }
-    let mut hit: BTreeSet<InstId> = BTreeSet::new();
-    if dt.nets().next().is_some() {
-        for p in 0..d.pins.len() {
-            if let Some(n) = *d.pins.net.get(p)
-                && dt.net(n)
-            {
-                let inst = *d.pins.inst.get(p);
-                if st.is_gate(inst) {
-                    hit.insert(inst);
-                    blocked.add(Object::Net(n), Fix::Remap);
-                }
-            }
-        }
-    }
-    for i in dt.insts() {
-        if st.is_gate(i) {
-            hit.insert(i);
-            blocked.add(Object::Inst(i), Fix::Remap);
-        }
-    }
-    let hit: Vec<InstId> = hit.into_iter().collect();
-    st.exclude(d, &hit);
-    blocked
-}
-
-/// A provider on the netlist of `snap`.
-pub(crate) fn provider(env: &mut Env, snap: &Snapshot) -> Result<NetlistTiming, Diagnostic> {
-    let pk = ProviderKnobs::from_values(&env.knobs)?;
-    #[allow(
-        clippy::expect_used,
-        reason = "the knob registry keeps synth.provider.delay and .wire to their values"
-    )]
-    let (delay, wire) = (
-        DelayMode::from_knob(&pk.delay).expect("a delay mode of the knob"),
-        wire_model(&pk.wire).expect("a wire model of the knob"),
-    );
-    super::provider::build_provider(env, snap, LitNets::default(), delay, wire)
-}
+use sc_opt::provider::{NetlistTiming, ProviderScope};
 
 /// `wire` with the buffered-net model of `timing.buffered` on top, as the timer of the provider
 /// has it.
@@ -118,12 +34,10 @@ fn buffered_wire(
 ) -> Result<Box<dyn WireModel>, Diagnostic> {
     let tk = sc_timing::TimingKnobs::from_values(&env.knobs)?;
     let wk = sc_timing::WireKnobs::from_values(&env.knobs)?;
-    Ok(
-        match crate::timing::buffered::of_knobs(env, libs, &tk, &wk)? {
-            Some((b, _)) => Box::new(BufferedWire::new(wire, b.model)),
-            None => wire,
-        },
-    )
+    Ok(match sc_opt::buffered::of_knobs(env, libs, &tk, &wk)? {
+        Some((b, _)) => Box::new(BufferedWire::new(wire, b.model)),
+        None => wire,
+    })
 }
 
 /// The slack of each gate of `gates`: the least over its output nets (NaN for a gate none of
@@ -305,7 +219,7 @@ mod tests {
     use sc_synth::net_region::design_gates;
     use sc_synth::rewrite::{EngineState, ScopeReport};
 
-    use crate::synth::rewrite::tests::{chain, sky130};
+    use sc_opt::rewrite::fixtures::{chain, sky130};
 
     /// Replaces the instance `old` by an inverter `name` on the same nets, in one transaction, and
     /// patches `st` with the commit (the name counter of the module moves to `counter`).

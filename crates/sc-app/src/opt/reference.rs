@@ -31,7 +31,7 @@ use sc_timing::graph::ArcKind;
 use sc_timing::{El, Estimator, Scenario, Timer, TimingKnobs, VertexId, WireKnobs};
 
 use super::buffer::{Extra, run_with};
-use crate::place::trial::trial_placement;
+use sc_opt::trial::trial_placement;
 
 /// Where the placement comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -533,8 +533,7 @@ fn model_side(
             knobs,
             ..sc_kernel::Env::default()
         };
-        let Some((b, _, sp)) = crate::timing::buffered::of_knobs_spacing(&env, libs, &vk, &wk)?
-        else {
+        let Some((b, _, sp)) = sc_opt::buffered::of_knobs_spacing(&env, libs, &vk, &wk)? else {
             continue;
         };
         spacing = spacing.or(sp);

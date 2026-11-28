@@ -65,7 +65,7 @@ The trait `sc_synth::TimingProvider` has `bounds(module)`, `slack(module, litera
 
 **Knobs.** `synth.provider.delay` and `synth.provider.wire` (`ProviderKnobs`) are defined and registered by the first command that reads them; the target gain is the timer knob `timing.gain_target`. The trial has the knobs `synth.wire.*` (`WireTrialKnobs`, below).
 
-**Tests.** A hand-made netlist with a library whose delays are linear in load gives every arrival, required time and slack by hand, per literal and per region, in `nldm` and `gain`; a multicycle path from one of two launches keeps the tighter required time with `SYN0701`; a second module below the top gives the cut points across module ports; the error codes; `refresh`; the same bits at 1, 8 and 16 threads (`crates/sc-app/src/synth/provider_tests.rs`). The gain mode of the timer has its own hand cases (`sc-timing`, `delay/gain.rs`).
+**Tests.** A hand-made netlist with a library whose delays are linear in load gives every arrival, required time and slack by hand, per literal and per region, in `nldm` and `gain`; a multicycle path from one of two launches keeps the tighter required time with `SYN0701`; a second module below the top gives the cut points across module ports; the error codes; `refresh`; the same bits at 1, 8 and 16 threads (`crates/sc-opt/src/provider_tests.rs`). The gain mode of the timer has its own hand cases (`sc-timing`, `delay/gain.rs`).
 
 **Hierarchy.** The timer needs one instance per module (`TIM0101`). The mapped netlist keeps the modules of the Bit IR, and a module instantiated several times stays shared, so `design.uniquify` runs before the provider; the table then names the module that the first instance keeps, and the copies have no entry.
 

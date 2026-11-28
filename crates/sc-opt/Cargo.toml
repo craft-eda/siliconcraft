@@ -11,15 +11,30 @@ workspace = true
 
 [dependencies]
 sc-api = { path = "../sc-api" }
+sc-bit = { path = "../sc-bit" }
 sc-buffer = { path = "../sc-buffer" }
 sc-core = { path = "../sc-core" }
 sc-ctree = { path = "../sc-ctree" }
 sc-db = { path = "../sc-db" }
+sc-floorplan = { path = "../sc-floorplan" }
 sc-kernel = { path = "../sc-kernel" }
+sc-libbuild = { path = "../sc-libbuild", optional = true }
+sc-pins = { path = "../sc-pins" }
 sc-place = { path = "../sc-place" }
 sc-steiner = { path = "../sc-steiner" }
 sc-synth = { path = "../sc-synth" }
+sc-testdata = { path = "../sc-testdata", optional = true }
+sc-timing = { path = "../sc-timing" }
 serde_json = { workspace = true }
+
+# The fixtures of `rewrite::tests` for the tests of `sc-app`.
+[features]
+testing = ["dep:sc-libbuild", "dep:sc-testdata"]
+
+[dev-dependencies]
+sc-io = { path = "../sc-io" }
+sc-libbuild = { path = "../sc-libbuild" }
+sc-testdata = { path = "../sc-testdata" }
 
 [[test]]
 name = "it"

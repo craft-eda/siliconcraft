@@ -1901,7 +1901,7 @@ fn model_with(ctx: &mut Ctx, set: &[(&str, KnobValue)]) -> sc_timing::Buffered {
     assert_eq!(tk.wire, "none");
     let snap = ctx.db.snapshot();
     let libs = snap.design.libs.as_deref().unwrap();
-    super::buffered::of_knobs(&ctx.env, libs, &tk, &wk)
+    sc_opt::buffered::of_knobs(&ctx.env, libs, &tk, &wk)
         .unwrap_or_else(|d| panic!("{d:?}"))
         .expect("the model is on")
         .0
@@ -1959,7 +1959,7 @@ fn only_buffers_become_cells_of_the_model() {
     let (lib, _) = sc_timing::delay::PackedLib::build(libs).unwrap();
     let calc = sc_timing::stage::StageCalc::lumped(&lib, sc_timing::delay::DelayMode::Correlate);
     let cell = |n: &str| libs.cell(&format!("sky130_fd_sc_hd__{n}")).unwrap();
-    let (cells, notes) = super::buffered::buffer_cells(
+    let (cells, notes) = sc_opt::buffered::buffer_cells(
         libs,
         &[cell("buf_1"), cell("inv_1"), cell("buf_2")],
         &lib,

@@ -46,6 +46,8 @@ pub mod resolve;
 pub(crate) mod route;
 pub use route::ScopeParam;
 pub use route::served as served_drc;
+#[doc(hidden)]
+pub(crate) mod power;
 pub mod run;
 pub mod rundir;
 pub mod script;
@@ -57,9 +59,6 @@ pub mod sink;
 pub mod store;
 pub mod stream;
 pub(crate) mod synth;
-#[doc(hidden)]
-pub use timing::buffered::of_knobs as buffered_model;
-pub(crate) mod power;
 pub(crate) mod timing;
 pub mod trace;
 
@@ -71,11 +70,8 @@ pub use opt::{
     ChangedPlaced, place_changed_cells, predict, reference, regions, repair_design_timer_per_round,
     run_failing_after_level, run_timer_per_round, size_input,
 };
-pub use place::trial::{TrialPlacement, trial_budget, trial_placement};
 #[doc(hidden)]
 pub use synth::adder_truth::BenchTruth;
-pub use synth::provider::{NetlistTiming, ProviderOpts, ProviderScope, StepFigures};
-pub use timing::step_model;
 
 /// The folder of this crate, read at run time: `env!` keeps the path of the worktree whose build
 /// was cloned for a new worktree (`cargo xtask ci` checks that tests do not use it).

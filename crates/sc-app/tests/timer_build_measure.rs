@@ -164,7 +164,7 @@ fn knobs_of_env(db: Db) -> (Db, TimingKnobs, WireKnobs, Option<Buffered>) {
     if tk.buffered == "on" {
         let snap = c.db.snapshot();
         let t0 = Instant::now();
-        let m = sc_app::buffered_model(&c.env, snap.design.libs.as_deref().unwrap(), &tk, &wk)
+        let m = sc_opt::buffered::of_knobs(&c.env, snap.design.libs.as_deref().unwrap(), &tk, &wk)
             .unwrap()
             .unwrap();
         println!(

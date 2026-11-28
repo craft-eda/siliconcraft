@@ -44,7 +44,6 @@
 )]
 
 pub mod analysis;
-pub mod provided;
 pub mod backend;
 pub mod chunks;
 pub mod codes;
@@ -56,6 +55,7 @@ pub mod job;
 pub mod levels;
 pub mod map;
 pub mod pool;
+pub mod provided;
 pub mod reduce;
 pub mod rng;
 pub mod rows;

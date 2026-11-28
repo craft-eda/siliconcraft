@@ -24,7 +24,7 @@ use sc_kernel::Ctx;
 use sc_synth::WireTrialKnobs;
 use sc_timing::{El, Estimator, Scenario, Timer, TimingKnobs, VertexId, WireKnobs};
 
-use crate::place::trial::trial_placement;
+use sc_opt::trial::trial_placement;
 
 /// Where a candidate's timer gets its positions from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -193,7 +193,7 @@ pub fn read_many(
             knobs,
             ..sc_kernel::Env::default()
         };
-        let model = crate::timing::buffered::of_knobs_spacing(&env, libs, &tk, &wk)?;
+        let model = sc_opt::buffered::of_knobs_spacing(&env, libs, &tk, &wk)?;
         let at: &dyn PlacementView = match (c.placement, &trial) {
             (Placement::Trial, Some(o)) => o,
             _ => &committed,

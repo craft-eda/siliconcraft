@@ -5433,14 +5433,21 @@ name = "sc-opt"
 version = "0.0.0"
 dependencies = [
  "sc-api",
+ "sc-bit",
  "sc-buffer",
  "sc-core",
  "sc-ctree",
  "sc-db",
+ "sc-floorplan",
+ "sc-io",
  "sc-kernel",
+ "sc-libbuild",
+ "sc-pins",
  "sc-place",
  "sc-steiner",
  "sc-synth",
+ "sc-testdata",
+ "sc-timing",
  "serde_json",
 ]
 

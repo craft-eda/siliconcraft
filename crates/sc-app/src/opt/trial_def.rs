@@ -221,7 +221,7 @@ endmodule
 
     fn overlay(c: &mut Ctx) -> PlacementOverlay {
         let k = sc_synth::WireTrialKnobs::from_values(&c.env.knobs).unwrap();
-        crate::place::trial::trial_placement(&c.db.snapshot(), &k, &mut c.env)
+        sc_opt::trial::trial_placement(&c.db.snapshot(), &k, &mut c.env)
             .unwrap()
             .overlay
     }

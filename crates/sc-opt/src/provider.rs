@@ -42,10 +42,10 @@ use sc_db::library::PinDirection;
 use sc_db::{Db, Design, MasterRef, PlacementOverlay, PortDir, Snapshot};
 use sc_kernel::{Env, Job};
 
-use crate::timing::step_model;
+use crate::step_model;
 use sc_synth::WireTrialKnobs;
 
-use crate::place::trial::trial_placement;
+use crate::trial::trial_placement;
 use sc_synth::codes::{SYN0701, SYN0702, SYN0703, SYN0704, SYN0705, SYN0706, SYN0707};
 use sc_synth::net_region::GateInst;
 use sc_synth::{
@@ -410,7 +410,7 @@ pub(super) fn build_provider(
     let tk = TimingKnobs::from_values(&env.knobs)?;
     let wk = WireKnobs::from_values(&env.knobs)?;
     let model = match snap.design.libs.as_deref() {
-        Some(libs) => crate::timing::buffered::of_knobs(env, libs, &tk, &wk)?,
+        Some(libs) => crate::buffered::of_knobs(env, libs, &tk, &wk)?,
         None => None,
     };
     if let Some((_, notes)) = &model {

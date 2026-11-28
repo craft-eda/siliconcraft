@@ -984,12 +984,20 @@ fn fanout_fixture(n: usize) -> (Db, InstId, Vec<InstId>) {
 }
 
 fn m1_ctx() -> sc_kernel::Ctx {
-    let build = crate::BuildId::from_parts("0.0.0", None, false);
-    let reg = crate::Registry::standard(&build).unwrap();
+    use sc_api::knob::Knobs as _;
     let mut c = sc_kernel::Ctx::new(Db::new());
     let mut knobs = sc_api::knob::KnobValues::new();
-    for k in reg.knobs() {
-        knobs.insert(k.name.clone(), k.default.clone());
+    let defs = [
+        sc_synth::MapKnobs::defs(),
+        sc_synth::ProviderKnobs::defs(),
+        sc_synth::knobs::SynthKnobs::defs(),
+        sc_timing::TimingKnobs::defs(),
+        sc_timing::WireKnobs::defs(),
+        crate::knobs::OptKnobs::defs(),
+        crate::knobs::OptBufferKnobs::defs(),
+    ];
+    for d in defs.into_iter().flatten() {
+        knobs.insert(d.name.clone(), d.default.clone());
     }
     c.env.knobs = knobs;
     c

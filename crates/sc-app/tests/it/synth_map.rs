@@ -1424,7 +1424,7 @@ fn m1_arc(c: &Ctx, cell: &str, from: u16, to: Option<u16>, load_ff: f64) -> i64 
     let snap = c.db.snapshot();
     let libs = snap.design.libs.as_deref().unwrap();
     let lib = sc_synth::MatchLib::new(libs, &sc_synth::DontUse::default()).unwrap();
-    let model = sc_app::step_model::region_model(libs, &lib, &sc_timing::TimingKnobs::default());
+    let model = sc_opt::step_model::region_model(libs, &lib, &sc_timing::TimingKnobs::default());
     let id = libs.cell(&format!("sky130_fd_sc_hd__{cell}")).unwrap();
     let d = match to {
         Some(t) => model.arc_delay(id, from, t, load_ff),
@@ -1435,7 +1435,7 @@ fn m1_arc(c: &Ctx, cell: &str, from: u16, to: Option<u16>, load_ff: f64) -> i64 
 
 /// The worst slack of the M1 provider of the committed design, in ps.
 fn m1_wns(c: &Ctx) -> f64 {
-    let mut p = sc_app::NetlistTiming::for_model_in(&c.db, &c.env).unwrap();
+    let mut p = sc_opt::provider::NetlistTiming::for_model_in(&c.db, &c.env).unwrap();
     p.figures().unwrap().wns_ps.unwrap()
 }
 

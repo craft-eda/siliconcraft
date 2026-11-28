@@ -137,7 +137,7 @@ mod tests {
             ("sc-upf", vec!["UPF"]),
             ("sc-power-intent", vec!["PWI"]),
             ("sc-cts", vec!["CTS"]),
-            ("sc-opt", vec!["OPT"]),
+            ("sc-opt", vec!["OPT", "APP"]),
             ("sc-timing", vec!["TIM"]),
             ("sc-power", vec!["PWR"]),
             ("sc-replay", vec!["RPL"]),

@@ -11,11 +11,13 @@
 use std::sync::Arc;
 
 use sc_api::knob::{KnobValue, Knobs};
-use sc_app::{NetlistTiming, ProviderOpts, Registry, trial_budget, trial_placement};
+use sc_app::Registry;
 use sc_core::geom::Orient;
 use sc_core::id::InstId;
 use sc_db::{MasterRef, PlaceStatus};
 use sc_kernel::{Ctx, run_at};
+use sc_opt::provider::{NetlistTiming, ProviderOpts};
+use sc_opt::trial::{trial_budget, trial_placement};
 use sc_synth::codes::{SYN0705, SYN0706, SYN0707};
 use sc_synth::{DelayMode, LitNets, NoWire, TimingProvider as _, TrialWire, WireTrialKnobs};
 use sc_timing::{El, Scenario, TimingKnobs, VertexId, WireKnobs};

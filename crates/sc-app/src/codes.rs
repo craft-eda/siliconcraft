@@ -368,8 +368,6 @@ pub const SPEF_KEPT: Code = Code::note("APP1436");
 pub const SPEF_WRITE_UNUSABLE: Code = Code::note("APP1437");
 /// A second net of a SPEF file reaches a net of the design that an earlier net of the file has.
 pub const SPEF_NET_TWICE: Code = Code::warning("APP1438");
-/// A step is given a knob that its timing model fixes.
-pub const STEP_MODEL_FIXES: Code = Code::note("APP1439");
 /// `power.report` names a scenario the design does not have.
 pub const UNKNOWN_POWER_SCENARIO: Code = Code::error("APP1441");
 /// `power.report` cannot write the file of `nets_out`.
@@ -516,19 +514,8 @@ pub(crate) const EQUIV_NETLIST_NO_BUNDLE: Code = Code::error("APP1008");
 /// `equiv.sweep_log` has more than one folder.
 pub(crate) const EQUIV_SWEEP_LOG_MANY: Code = Code::error("APP1009");
 
-/// A repeater cell left out of the buffered-net model.
-pub const BUFFERED_CELL_DROPPED: Code = Code::note("APP1213");
-
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
-    CodeInfo {
-        code: BUFFERED_CELL_DROPPED,
-        summary: "repeater cell left out of the buffered-net model",
-        explanation: "The characterisation of the buffered-net model (`timing.buffered = on`) left \
-                      a cell of `opt.buffers` out: its steady slew and spacing did not settle, it \
-                      has no arc, it meets no limit, or nothing bounds its spacing. The message \
-                      names the cell and the reason. Severity: note.",
-    },
     CodeInfo {
         code: ACTION_NOTHING_TO_UNDO,
         summary: "No accepted command can be undone.",
@@ -1358,11 +1345,6 @@ pub const CODES: &[CodeInfo] = &[
         code: DEF_SUPPLY_PINS_UNCONNECTED,
         summary: "supply pins of cells that the DEF file leaves unconnected",
         explanation: "The special nets of the DEF file connect the supply pins of the cells by name with `( * pin )`. Some power or ground pins of the placed cells have a name that no such connection gives, for example the bulk pins of a cell. They stay unconnected: the rule checker treats all of them as one floating power or ground group. One note per read, with the count of pins and the pin names. Connect them in the file, or ignore the note when the cell pins are meant to float. Severity: note.",
-    },
-    CodeInfo {
-        code: STEP_MODEL_FIXES,
-        summary: "a step is given a knob that its timing model fixes",
-        explanation: "The step times with a named model (`m1` for the remap of the critical region), and the model fixes some knobs: `map.gain` at `timing.gain_target`, `map.fanout_term` at true, `timing.buffered` at off, `timing.delay_calc` at gain and `timing.wire` at none. The knob was given another value for the step; the model's value is used and the given value is not. The message names the model, the knob, the value it is fixed at and the given value. Leave the knob out, or set it to the value of the model. Severity: note.",
     },
     CodeInfo {
         code: SERVED_NO_FILE,
