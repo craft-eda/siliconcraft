@@ -120,7 +120,7 @@ fn grow(x: &mut Xag, s: &mut u64, pool: &mut Vec<Lit>, ins: &[Lit], gates: usize
             }
             _ => {
                 let (a, b) = (pick(s, pool), pick(s, pool));
-                let g = if xorshift(s) % 4 == 0 {
+                let g = if xorshift(s).is_multiple_of(4) {
                     x.xor(a, b)
                 } else {
                     x.and(a, b)

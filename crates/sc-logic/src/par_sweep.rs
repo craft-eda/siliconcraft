@@ -36,7 +36,7 @@
 //! The result is the same at any thread count: the shards, the order of the results and the
 //! solver runs are functions of the network, the parameters and the seed.
 
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 
 use sc_api::diag::Diagnostic;
 use sc_kernel::{Job, compact, sort_by_key, try_map_costed};
@@ -126,7 +126,7 @@ struct ShardOut {
 
 /// The inputs of the cones of `a` and `b` with their values in `model`.
 fn cex_of(x: &Xag, cnf: &Cnf, a: u32, b: u32, model: &Model) -> Cex {
-    let mut seen: HashSet<u32> = HashSet::new();
+    let mut seen: BTreeSet<u32> = BTreeSet::new();
     let mut stack = vec![a, b];
     let mut inputs = Vec::new();
     while let Some(n) = stack.pop() {
@@ -267,6 +267,46 @@ impl Round<'_> {
         self.m.pats = 0;
     }
 
+    /// The results of a round, in shard order and pair order: a proof is a merge, a
+    /// counter-example a pattern bit, an open pair a count.
+    fn apply(&mut self, outs: Vec<ShardOut>) -> Result<(), SweepError> {
+        let mut round_proved: Vec<Pair> = Vec::new();
+        for o in outs {
+            if let Some(e) = o.error {
+                return Err(e);
+            }
+            self.m.stats.sat_calls += o.sat_calls;
+            self.m.stats.recycled += o.recycled;
+            self.stats.deferred += o.deferred;
+            for (pr, out) in o.done {
+                let i = pr.node as usize;
+                match out {
+                    Out::Proved => {
+                        self.state[i] = PROVED;
+                        self.to[i] = pr.repr;
+                        self.m.stats.proved += 1;
+                        round_proved.push(pr);
+                    }
+                    Out::Open => {
+                        self.state[i] = OPEN;
+                        self.m.stats.open += 1;
+                    }
+                    Out::Cex(c) => {
+                        self.m.stats.disproved += 1;
+                        self.flagged.push(pr.repr);
+                        self.apply_cex(&c);
+                    }
+                }
+            }
+        }
+        let chained = round_proved
+            .iter()
+            .filter(|pr| self.to[pr.repr as usize] != NONE)
+            .count();
+        self.stats.reproved += u32::try_from(chained).unwrap_or(u32::MAX);
+        Ok(())
+    }
+
     fn apply_cex(&mut self, c: &Cex) {
         self.m.pats += 1;
         let bit = self.m.pats;
@@ -281,6 +321,35 @@ impl Round<'_> {
             self.flush();
         }
     }
+}
+
+/// The reduced network, built in node order: a node merged into `to[i]` takes its value (with the
+/// relative phase of the two), the others are made again in the hashed network.
+fn reduced(x: &Xag, to: &[u32], phase: &[bool]) -> Xag {
+    let (n, n_in) = (x.num_nodes(), x.num_inputs());
+    let mut nw = Xag::new(n_in);
+    let mut val: Vec<Lit> = vec![Lit::FALSE; n as usize];
+    for i in 0..n_in {
+        val[i as usize + 1] = nw.input(i);
+    }
+    for i in n_in + 1..n {
+        let t = to[i as usize];
+        if t != NONE {
+            val[i as usize] = val[t as usize].not_if(phase[i as usize] ^ phase[t as usize]);
+            continue;
+        }
+        let Some(g) = x.gate(i) else { continue };
+        let a = val[g.fanins[0].node() as usize].not_if(g.fanins[0].is_compl());
+        let b = val[g.fanins[1].node() as usize].not_if(g.fanins[1].is_compl());
+        val[i as usize] = match g.kind {
+            Kind::And => nw.and_tagged(a, b, g.tag),
+            Kind::Xor => nw.xor_tagged(a, b, g.tag),
+        };
+    }
+    for o in x.outputs() {
+        nw.add_output(val[o.node() as usize].not_if(o.is_compl()));
+    }
+    nw.cleanup_dangling()
 }
 
 /// SAT sweeping of `x` in parallel, rounds of shards (see the module). The nodes proved equal,
@@ -363,72 +432,15 @@ pub fn par_fraig(x: &Xag, p: &ParParams, job: &Job) -> Result<Sweep<ParStats>, S
             },
         )
         .map_err(SweepError::Job)?;
-        let mut round_proved: Vec<Pair> = Vec::new();
-        for o in outs {
-            if let Some(e) = o.error {
-                return Err(e);
-            }
-            r.m.stats.sat_calls += o.sat_calls;
-            r.m.stats.recycled += o.recycled;
-            r.stats.deferred += o.deferred;
-            for (pr, out) in o.done {
-                let i = pr.node as usize;
-                match out {
-                    Out::Proved => {
-                        r.state[i] = PROVED;
-                        r.to[i] = pr.repr;
-                        r.m.stats.proved += 1;
-                        round_proved.push(pr);
-                    }
-                    Out::Open => {
-                        r.state[i] = OPEN;
-                        r.m.stats.open += 1;
-                    }
-                    Out::Cex(c) => {
-                        r.m.stats.disproved += 1;
-                        r.flagged.push(pr.repr);
-                        r.apply_cex(&c);
-                    }
-                }
-            }
-        }
-        r.stats.reproved += u32::try_from(
-            round_proved
-                .iter()
-                .filter(|pr| r.to[pr.repr as usize] != NONE)
-                .count(),
-        )
-        .unwrap_or(u32::MAX);
+        r.apply(outs)?;
         if !r.flagged.is_empty() {
             r.flush();
         }
     }
-    // The reduced network, in node order.
-    let mut nw = Xag::new(n_in);
-    let mut val: Vec<Lit> = vec![Lit::FALSE; n as usize];
-    for i in 0..n_in {
-        val[i as usize + 1] = nw.input(i);
-    }
-    for i in n_in + 1..n {
-        let t = r.to[i as usize];
-        if t != NONE {
-            val[i as usize] = val[t as usize].not_if(phase[i as usize] ^ phase[t as usize]);
-            continue;
-        }
-        let Some(g) = x.gate(i) else { continue };
-        let a = val[g.fanins[0].node() as usize].not_if(g.fanins[0].is_compl());
-        let b = val[g.fanins[1].node() as usize].not_if(g.fanins[1].is_compl());
-        val[i as usize] = match g.kind {
-            Kind::And => nw.and_tagged(a, b, g.tag),
-            Kind::Xor => nw.xor_tagged(a, b, g.tag),
-        };
-    }
-    for o in x.outputs() {
-        nw.add_output(val[o.node() as usize].not_if(o.is_compl()));
-    }
+    let xag = reduced(x, &r.to, &phase);
     r.stats.sweep = r.m.stats;
     Ok(Sweep {
-        xag: nw.cleanup_dangling(),
+        xag,
         stats: r.stats,
     })
 }
