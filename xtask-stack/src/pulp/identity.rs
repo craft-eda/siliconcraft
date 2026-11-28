@@ -271,11 +271,51 @@ pub(crate) fn take_errors() -> Vec<String> {
     )
 }
 
-/// The digest of a checkpoint: its manifest without the tool version and the input chain hash,
-/// with the hash of every chunk that holds a path of [`Folders`] taken over its normalised
-/// bytes (the library of a flow holds the path of its source, so the chunk hash of the file
-/// differs from root to root). Returns the sections that had such a chunk, with the count, for
-/// the detail file.
+/// The digest of a string pool (`<p>.offsets` with `<p>.bytes`): the count and every string
+/// after normalisation, each with its length. Returns it with the number of strings that
+/// normalisation changed.
+fn pool_digest(offsets: &[u8], text: &[u8], folders: &Folders) -> Result<([u8; 32], usize)> {
+    let ends: Vec<usize> = offsets
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|c| {
+            let v = u64::from_le_bytes(*c);
+            usize::try_from(v).context("a string offset does not fit")
+        })
+        .collect::<Result<_>>()?;
+    if ends.first() != Some(&0) || ends.windows(2).any(|w| w[0] > w[1]) {
+        bail!("string offsets do not start at 0 or are not ascending");
+    }
+    if ends.last().copied().unwrap_or(0) != text.len() {
+        bail!(
+            "string offsets end at {:?}, the text has {} bytes",
+            ends.last(),
+            text.len()
+        );
+    }
+    let mut h = Sha256::new();
+    h.update(((ends.len() - 1) as u64).to_le_bytes());
+    let mut changed = 0;
+    for w in ends.windows(2) {
+        let one = &text[w[0]..w[1]];
+        let norm = folders.bytes(one);
+        if norm != one {
+            changed += 1;
+        }
+        h.update((norm.len() as u64).to_le_bytes());
+        h.update(&norm);
+    }
+    Ok((h.finalize().into(), changed))
+}
+
+/// The digest of a checkpoint: its manifest header (without the tool version and the input
+/// chain hash) and, per section, its name, kind and the hash of its bytes with the paths of
+/// [`Folders`] normalised (a string pool as the list of its normalised strings). Row counts,
+/// offsets and chunk hashes of the original bytes are not digested, because they depend on the
+/// byte length of those paths (the library of a flow holds the path of its source), so the
+/// digest is the same in any folder. Returns the sections that held such a path, with the
+/// count, for the detail file.
 ///
 /// The input chain hash is not digested: it is a hash of the knob values, which include the
 /// paths of the run folder and of the workspace, and a hash cannot be normalised. The content
@@ -291,22 +331,57 @@ fn checkpoint_digests(
     m.tool_version.clear();
     m.hash = sc_db::checkpoint::CheckpointHash::root(b"");
     let mut changed = Vec::new();
-    for s in &mut m.sections {
-        let mut n = 0;
-        for (i, c) in s.chunks.iter_mut().enumerate() {
+    // The view keeps the header fields (hash, high-water marks, facts) and, per section, its
+    // name, element kind and the hash of its normalised bytes. Row counts, offsets and chunk
+    // hashes of the original bytes are left out: they depend on the byte length of the paths
+    // that `folders` replaces, which moves every later offset and chunk boundary.
+    let sections = std::mem::take(&mut m.sections);
+    let mut bytes = m.encode().map_err(|e| fail(&e))?;
+    let mut raw: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    for s in &sections {
+        let mut all = Vec::new();
+        for i in 0..s.chunks.len() {
             let i = u32::try_from(i).map_err(|e| fail(&e))?;
-            let bytes = r.chunk(&s.name, i).map_err(|e| fail(&e))?;
-            let norm = folders.bytes(bytes);
-            if norm != bytes {
-                c.0 = Sha256::digest(&norm).into();
-                n += 1;
-            }
+            all.extend_from_slice(r.chunk(&s.name, i).map_err(|e| fail(&e))?);
         }
-        if n > 0 {
-            changed.push((s.name.clone(), n));
+        raw.insert(s.name.clone(), all);
+    }
+    let put_name = |bytes: &mut Vec<u8>, tag: u8, name: &str| {
+        bytes.push(tag);
+        bytes.extend_from_slice(&u64::try_from(name.len()).unwrap_or(u64::MAX).to_le_bytes());
+        bytes.extend_from_slice(name.as_bytes());
+    };
+    for s in &sections {
+        if let Some(prefix) = s.name.strip_suffix(".offsets") {
+            // A string pool: its offsets depend on the lengths of the strings, so the pool is
+            // digested as the list of its normalised strings.
+            let pool = format!("{prefix}.bytes");
+            let (Some(offsets), Some(text)) = (raw.get(&s.name), raw.get(&pool)) else {
+                return Err(fail(&format!("`{}` has no `{pool}`", s.name)));
+            };
+            let (digest, n) = pool_digest(offsets, text, folders).map_err(|e| fail(&e))?;
+            if n > 0 {
+                changed.push((pool, n));
+            }
+            put_name(&mut bytes, 1, prefix);
+            bytes.extend_from_slice(&digest);
+        } else if s
+            .name
+            .strip_suffix(".bytes")
+            .is_some_and(|p| raw.contains_key(&format!("{p}.offsets")))
+        {
+            // Digested with its `.offsets` section.
+        } else {
+            let all = &raw[&s.name];
+            let norm = folders.bytes(all);
+            if norm != *all {
+                changed.push((s.name.clone(), 1));
+            }
+            put_name(&mut bytes, 0, &s.name);
+            bytes.push(s.kind as u8);
+            bytes.extend_from_slice(&Sha256::digest(&norm));
         }
     }
-    let bytes = m.encode().map_err(|e| fail(&e))?;
     Ok((sha256_hex(&bytes), changed))
 }
 
@@ -1244,6 +1319,63 @@ mod tests {
             root: root.to_owned(),
             ..Folders::default()
         }
+    }
+
+    /// A checkpoint whose names hold `root` (a path of the workspace), written at `path`.
+    fn checkpoint_with_path(root: &Path, path: &Path) {
+        let mut db = sc_db::Db::new();
+        let mut txn = db.begin();
+        txn.add_module("top");
+        txn.add_module(&format!("{}/lib/cells.lib", root.display()));
+        let _ = txn.commit("names");
+        sc_db::checkpoint::write(
+            &db,
+            sc_db::checkpoint::CheckpointHash::root(b"x"),
+            "t",
+            sc_api::fact::FactSet::new(),
+            path,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn checkpoint_digests_do_not_depend_on_the_length_of_the_workspace_path() {
+        let digest = |root: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("a.sckpt");
+            checkpoint_with_path(Path::new(root), &file);
+            let scratch = dir.path().join("scratch");
+            std::fs::create_dir(&scratch).unwrap();
+            let f = folders(Path::new("/var/tmp/logs-x"), Path::new(root));
+            checkpoint_digests(&file, &scratch, &f).unwrap().0
+        };
+        let short = digest("/w/a");
+        let long = digest("/work/siliconcraft/worktrees/agent-0123456789abcdef");
+        assert_eq!(short, long);
+        // A real difference in a name is still found.
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("b.sckpt");
+        checkpoint_with_path(Path::new("/w/a"), &file);
+        let mut db = sc_db::Db::new();
+        let mut txn = db.begin();
+        txn.add_module("other");
+        let _ = txn.commit("names");
+        let other = dir.path().join("c.sckpt");
+        sc_db::checkpoint::write(
+            &db,
+            sc_db::checkpoint::CheckpointHash::root(b"x"),
+            "t",
+            sc_api::fact::FactSet::new(),
+            &other,
+        )
+        .unwrap();
+        let scratch = dir.path().join("s");
+        std::fs::create_dir(&scratch).unwrap();
+        let f = folders(Path::new("/var/tmp/logs-x"), Path::new("/w/a"));
+        assert_ne!(
+            checkpoint_digests(&file, &scratch, &f).unwrap().0,
+            checkpoint_digests(&other, &scratch, &f).unwrap().0
+        );
     }
 
     #[test]
