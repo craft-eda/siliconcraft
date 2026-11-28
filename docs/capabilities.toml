@@ -2122,10 +2122,10 @@ guide = "synthesis/datapath#resource-sharing"
 name = "Mutual-exclusion resource sharing with unshare"
 need = "Share operators used under mutually exclusive conditions and unshare them when timing suffers."
 reference = "none"
-status = "planned"
+status = "in-progress"
 issues = [243]
 own = true
-note = "Expected impact: medium to high. Own design."
+note = "`synth.elaborate` shares operators of a Word IR module that are never observed together (add, sub, mul, divisions, shifts, compares), where the estimated area falls and a SAT proof within the conflict budget shows the exclusion, and keeps every arithmetic mark; a switch turns the pass off. There is no unshare for timing yet. Expected impact: medium to high. Own design."
 
 [[capability]]
 guide = "synthesis/datapath#selectors"

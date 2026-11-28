@@ -15,7 +15,7 @@ use sc_api::knob::KnobDef;
 use sc_pass::{CheckKind, IrKind, PassMeta, SubjectCodes, walk};
 use sc_synth::{
     Canonicalise, ClockGatePass, HoldConstants, Narrow, RegisterCorrespondence, RemoveUnread,
-    ShareComparators, TakeControls, ValueNumbering, runner_codes,
+    ShareComparators, ShareExclusive, TakeControls, ValueNumbering, runner_codes,
 };
 
 use crate::codes;
@@ -40,6 +40,7 @@ pub(crate) static PIPELINES: &[Pipeline] = &[
             ShareComparators::META,
             ValueNumbering::META,
             Canonicalise::META,
+            ShareExclusive::META,
         ],
         subject: runner_codes,
     },

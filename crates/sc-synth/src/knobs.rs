@@ -295,6 +295,10 @@ sc_api::knobs! {
         /// the pass narrows only the dividends of guarded divisions. The pass is in the
         /// default pipeline either way.
         narrow: bool = true, any, proposed, experimental, semantic;
+        /// Run the pass `share_exclusive`: operators that are never observed together become
+        /// one operator on selected operands, where the estimated area falls. Off, the pass is
+        /// not in the default pipeline, and a pipeline that names it is `APP0120`.
+        share_exclusive: bool = false, any, proposed, experimental, semantic;
     }
 }
 

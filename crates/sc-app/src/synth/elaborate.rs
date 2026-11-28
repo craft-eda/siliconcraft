@@ -14,8 +14,8 @@ use sc_frontend::slang;
 use sc_kernel::Ctx;
 use sc_pass::run_pass;
 use sc_synth::{
-    Canonicalise, Narrow, ShareComparators, TakeControls, ValueNumbering, WordPassKnobs,
-    WordRefinement, WordSubject,
+    Canonicalise, Narrow, ShareComparators, ShareExclusive, TakeControls, ValueNumbering,
+    WordPassKnobs, WordRefinement, WordSubject,
 };
 use sc_word::{VerifyOptions, WordKnobs, verify};
 use sc_worker::WorkerEnv;
@@ -89,7 +89,7 @@ impl Command<Ctx> for ElaborateCmd {
             "Elaborate the RTL and lower it to the Word IR",
             CommandKind::Mutation,
             Stability::Experimental,
-            &["frontend", "worker", "word", "synth"],
+            &["frontend", "worker", "word", "synth", "sat"],
             &[],
         )
         .with_description(
@@ -255,6 +255,9 @@ fn finish(
     if switches.canonicalise {
         default.push(Canonicalise::META.name);
     }
+    if switches.share_exclusive {
+        default.push(ShareExclusive::META.name);
+    }
     let plan = ctx.env.pipeline_plan(&default);
     for named in &plan.passes {
         match named.name.as_str() {
@@ -396,6 +399,40 @@ fn finish(
                         f64::from(c.stats.count(*rule)),
                     );
                 }
+            }
+            n if n == ShareExclusive::META.name => {
+                // Operators that are never observed together become one, each exclusion proved
+                // by SAT, checked by the runner like the passes before.
+                let mut share = ShareExclusive::default();
+                if let Err(e) = run_pass(&mut ctx.env, &mut share, &mut subject, &WordRefinement) {
+                    diags.push(e);
+                    return Err(fail(ctx, diags, "sharing the exclusive operators"));
+                }
+                let c = &share.counts;
+                for (name, v) in [
+                    ("candidates", c.candidates),
+                    ("shared", c.shared),
+                    ("clusters", c.clusters),
+                    ("muxes", c.muxes),
+                    ("proofs", c.proofs),
+                    ("overlapping", c.overlapping),
+                    ("open", c.open),
+                    ("loops", c.loops),
+                    ("no_gain", c.no_gain),
+                    ("signed", c.signed),
+                    ("over_budget", c.over_budget),
+                ] {
+                    ctx.env.events.metric(
+                        None,
+                        &format!("synth.elaborate.share_exclusive.{name}"),
+                        f64::from(v),
+                    );
+                }
+                ctx.env.events.metric(
+                    None,
+                    "synth.elaborate.share_exclusive.saved",
+                    f64::from(u32::try_from(c.saved.max(0)).unwrap_or(u32::MAX)),
+                );
             }
             _ => {}
         }
@@ -544,6 +581,7 @@ mod tests {
             .chain(WordKnobs::defs())
             .chain(sc_synth::SynthKnobs::defs())
             .chain(sc_synth::WordPassKnobs::defs())
+            .chain(sc_sat::SatKnobs::defs())
         {
             c.env.knobs.insert(d.name, d.default);
         }

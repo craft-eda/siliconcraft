@@ -3377,3 +3377,20 @@ year = 2018
 url = "https://github.com/lsils/mockturtle"
 note = "Files named in the code: include/mockturtle/networks/xag.hpp, algorithms/cleanup.hpp, at commit a3f817de4005ee6ae12b4dd1ffcf4a4f910691d7; kitty at lib/kitty/kitty/ of the same tree."
 uncited = true
+
+[raje97]
+authors = ["S. Raje", "R. A. Bergamaschi"]
+title = "Generalized resource sharing"
+venue = "IEEE/ACM International Conference on Computer-Aided Design (ICCAD)"
+pages = "326-332"
+year = 1997
+doi = "10.1109/iccad.1997.643538"
+note = "Not read; cited for sharing an operator among operations that are never active together."
+
+[warren12]
+authors = ["H. S. Warren Jr."]
+title = "Hacker's Delight"
+publisher = "Addison-Wesley"
+edition = "2nd edition"
+year = 2012
+note = "Not read; cited for flipping the sign bit to map signed order to unsigned order."

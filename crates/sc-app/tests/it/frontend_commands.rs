@@ -180,7 +180,7 @@ fn elaborate_contract() {
     assert_eq!(m.kind, CommandKind::Mutation);
     assert!(m.undoable && m.cancellable);
     assert_eq!(m.stability, Stability::Experimental);
-    assert_eq!(m.knobs, ["frontend", "worker", "word", "synth"]);
+    assert_eq!(m.knobs, ["frontend", "worker", "word", "synth", "sat"]);
     assert!(m.inputs.is_empty() && m.outputs.is_empty());
     let schema = reg.command("synth.elaborate").unwrap().params_schema();
     let names: Vec<&str> = schema["properties"]

@@ -58,6 +58,7 @@ mod scope;
 mod seq;
 mod seq_relations;
 mod share_compare;
+mod share_exclusive;
 mod specialise;
 mod stored;
 mod sweep;
