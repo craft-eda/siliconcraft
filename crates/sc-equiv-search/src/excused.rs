@@ -128,10 +128,6 @@ struct Role {
 
 /// [`excused_search`] on a model that the caller shares with other simulations of `aig`.
 #[must_use]
-#[allow(
-    clippy::too_many_lines,
-    reason = "the three simulation runs share their tables"
-)]
 pub fn excused_on(
     model: &SimModel,
     aig: &Aig,

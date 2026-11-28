@@ -8,7 +8,7 @@
 //! clauses of the calls before it. The rows go to `probe.tsv` in the folder, in the order of the
 //! dumps, pairs and limits (the same at any thread count), and a summary per limit is printed.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
@@ -182,10 +182,10 @@ fn export(o: &Options, out: &std::path::Path) -> Result<()> {
 }
 
 /// `latches.tsv`: latch index to name.
-fn read_latches(dir: &std::path::Path) -> Result<HashMap<u32, String>> {
+fn read_latches(dir: &std::path::Path) -> Result<BTreeMap<u32, String>> {
     let p = dir.join("latches.tsv");
     let text = std::fs::read_to_string(&p).with_context(|| format!("reading {}", p.display()))?;
-    let mut out = HashMap::new();
+    let mut out = BTreeMap::new();
     for (i, l) in text.lines().enumerate().skip(1) {
         let mut f = l.split('\t');
         let (Some(k), Some(_side), Some(name)) = (f.next(), f.next(), f.next()) else {
@@ -271,8 +271,8 @@ fn dump_files(dir: &std::path::Path) -> Result<Vec<PathBuf>> {
 }
 
 /// The exhausted pairs of a dump by the nodes they name (`x` and `y` of the pair).
-fn exhausted_by_node(dump: &sc_equiv_search::induct::Dump) -> HashMap<u32, Vec<usize>> {
-    let mut m: HashMap<u32, Vec<usize>> = HashMap::new();
+fn exhausted_by_node(dump: &sc_equiv_search::induct::Dump) -> BTreeMap<u32, Vec<usize>> {
+    let mut m: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
     for (i, p) in dump.pairs.iter().enumerate() {
         m.entry(p.x >> 1).or_default().push(i);
         if p.y >> 1 != p.x >> 1 {
@@ -292,8 +292,9 @@ fn exhausted_by_node(dump: &sc_equiv_search::induct::Dump) -> HashMap<u32, Vec<u
 /// The nodes that share latches, inputs and signature.
 type SigKey = (Vec<u32>, Vec<u32>, [u64; sc_equiv_search::induct::SIM]);
 
-#[allow(clippy::too_many_lines)]
-fn support(o: &Options, out: &std::path::Path) -> Result<()> {
+/// The words of the registers whose names match `--words` (numbered in name order) and the word
+/// of each of their latches.
+fn word_tables(o: &Options) -> Result<(Vec<String>, BTreeMap<u32, u32>)> {
     let re = regex::Regex::new(o.words.as_deref().context("--support needs --words")?)
         .context("--words")?;
     let names = read_latches(&o.dir)?;
@@ -305,16 +306,130 @@ fn support(o: &Options, out: &std::path::Path) -> Result<()> {
         .collect();
     word_names.sort();
     word_names.dedup();
-    let word_of: HashMap<&str, u32> = word_names
+    let word_of: BTreeMap<&str, u32> = word_names
         .iter()
         .enumerate()
         .map(|(i, n)| (n.as_str(), u32::try_from(i).unwrap_or(u32::MAX)))
         .collect();
-    let latch_word: HashMap<u32, u32> = names
+    let latch_word: BTreeMap<u32, u32> = names
         .iter()
         .filter(|(_, n)| re.is_match(n))
         .filter_map(|(k, n)| word_of.get(strip_last(n)).map(|w| (*k, *w)))
         .collect();
+    Ok((word_names, latch_word))
+}
+
+/// One dump file with its exhausted pairs and the names of the words, for the rows of the
+/// support report.
+struct FileView<'a> {
+    name: &'a str,
+    dump: &'a sc_equiv_search::induct::Dump,
+    exh: &'a BTreeMap<u32, Vec<usize>>,
+    word_names: &'a [String],
+}
+
+impl FileView<'_> {
+    fn wlist(&self, r: &SupportRow) -> String {
+        r.words
+            .iter()
+            .map(|&w| self.word_names[w as usize].as_str())
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    fn n_exh(&self, n: u32) -> usize {
+        self.exh.get(&n).map_or(0, Vec::len)
+    }
+
+    /// `c` exhausted pairs against the constant and `o` against another node.
+    fn exh_desc(&self, n: u32) -> String {
+        let exh_list = self.exh.get(&n).map_or(&[][..], Vec::as_slice);
+        let c = exh_list
+            .iter()
+            .filter(|&&i| self.dump.pairs[i].x >> 1 == 0 || self.dump.pairs[i].y >> 1 == 0)
+            .count();
+        format!("c{c}o{}", exh_list.len() - c)
+    }
+
+    /// The line of the node report for `r`.
+    fn row_text(&self, r: &SupportRow) -> String {
+        format!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:016x}{:016x}\t{}\n",
+            self.name,
+            r.node,
+            self.wlist(r),
+            r.latches.len() + r.inputs.len(),
+            r.ands,
+            r.depth,
+            r.fanout,
+            r.sig[0],
+            r.sig[1],
+            self.n_exh(r.node)
+        )
+    }
+
+    /// The line of the pair report for the pair `(a, b)` solved at `limits` with the results
+    /// `res`.
+    fn equal_row(
+        &self,
+        a: &SupportRow,
+        b: &SupportRow,
+        limits: &[u64],
+        res: &[(&'static str, u64)],
+        equal: bool,
+    ) -> String {
+        let outcome = limits
+            .iter()
+            .zip(res)
+            .map(|(l, (out, c))| format!("{l}={out}/{c}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let both: Vec<String> = self
+            .exh
+            .get(&a.node)
+            .into_iter()
+            .flatten()
+            .map(|&i| &self.dump.pairs[i])
+            .filter(|p| (p.x >> 1 == b.node) || (p.y >> 1 == b.node))
+            .map(|p| format!("{}-{}:{}/{}", p.node, p.head, p.conflicts, p.limit))
+            .collect();
+        format!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            self.name,
+            self.wlist(a),
+            a.node,
+            b.node,
+            u8::from(a.inv != b.inv),
+            a.ands,
+            b.ands,
+            a.fanout,
+            b.fanout,
+            a.latches.len() + a.inputs.len(),
+            if outcome.is_empty() {
+                "-".into()
+            } else {
+                outcome
+            },
+            if res.is_empty() {
+                "?"
+            } else if equal {
+                "yes"
+            } else {
+                "open"
+            },
+            if both.is_empty() {
+                "no".into()
+            } else {
+                both.join(";")
+            },
+            self.exh_desc(a.node),
+            self.exh_desc(b.node),
+        )
+    }
+}
+
+fn support(o: &Options, out: &std::path::Path) -> Result<()> {
+    let (word_names, latch_word) = word_tables(o)?;
     println!(
         "words: {}, latches in them: {}",
         word_names.len(),
@@ -345,37 +460,14 @@ fn support(o: &Options, out: &std::path::Path) -> Result<()> {
             )
         })
         .map_err(|d| anyhow::anyhow!("{}", d.message))?;
-        let wlist = |r: &SupportRow| {
-            r.words
-                .iter()
-                .map(|&w| word_names[w as usize].as_str())
-                .collect::<Vec<_>>()
-                .join(",")
-        };
-        let n_exh = |n: u32| exh.get(&n).map_or(0, Vec::len);
-        // `c` exhausted pairs against the constant and `o` against another node.
-        let exh_desc = |n: u32| {
-            let exh_list = exh.get(&n).map_or(&[][..], Vec::as_slice);
-            let c = exh_list
-                .iter()
-                .filter(|&&i| dump.pairs[i].x >> 1 == 0 || dump.pairs[i].y >> 1 == 0)
-                .count();
-            format!("c{c}o{}", exh_list.len() - c)
+        let view = FileView {
+            name: &name,
+            dump: &dump,
+            exh: &exh,
+            word_names: &word_names,
         };
         for r in &rows {
-            let _ = writeln!(
-                text,
-                "{name}\t{}\t{}\t{}\t{}\t{}\t{}\t{:016x}{:016x}\t{}",
-                r.node,
-                wlist(r),
-                r.latches.len() + r.inputs.len(),
-                r.ands,
-                r.depth,
-                r.fanout,
-                r.sig[0],
-                r.sig[1],
-                n_exh(r.node)
-            );
+            text.push_str(&view.row_text(r));
         }
         // Groups: same leaves and signature. Each round compares the first of every group
         // with the others at all limits; the nodes the last limit does not prove equal to it
@@ -423,53 +515,7 @@ fn support(o: &Options, out: &std::path::Path) -> Result<()> {
                         continue;
                     }
                     tot.3 += usize::from(equal);
-                    let outcome = o
-                        .limits
-                        .iter()
-                        .zip(res)
-                        .map(|(l, (out, c))| format!("{l}={out}/{c}"))
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    let both: Vec<String> = exh
-                        .get(&a.node)
-                        .into_iter()
-                        .flatten()
-                        .map(|&i| &dump.pairs[i])
-                        .filter(|p| (p.x >> 1 == b.node) || (p.y >> 1 == b.node))
-                        .map(|p| format!("{}-{}:{}/{}", p.node, p.head, p.conflicts, p.limit))
-                        .collect();
-                    let _ = writeln!(
-                        eq,
-                        "{name}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-                        wlist(a),
-                        a.node,
-                        b.node,
-                        u8::from(a.inv != b.inv),
-                        a.ands,
-                        b.ands,
-                        a.fanout,
-                        b.fanout,
-                        a.latches.len() + a.inputs.len(),
-                        if outcome.is_empty() {
-                            "-".into()
-                        } else {
-                            outcome
-                        },
-                        if res.is_empty() {
-                            "?"
-                        } else if equal {
-                            "yes"
-                        } else {
-                            "open"
-                        },
-                        if both.is_empty() {
-                            "no".into()
-                        } else {
-                            both.join(";")
-                        },
-                        exh_desc(a.node),
-                        exh_desc(b.node),
-                    );
+                    eq.push_str(&view.equal_row(a, b, &o.limits, res, equal));
                 }
                 if rest.len() > 1 {
                     next.push(rest);
@@ -478,6 +524,18 @@ fn support(o: &Options, out: &std::path::Path) -> Result<()> {
             groups = if last.is_some() { next } else { Vec::new() };
         }
     }
+    write_support(out, &text, &eq, tot)?;
+    Ok(())
+}
+
+/// Writes the node report to `out` and the pair report next to it, and prints the totals
+/// `(nodes, groups, pairs solved, pairs proved equal)`.
+fn write_support(
+    out: &std::path::Path,
+    text: &str,
+    eq: &str,
+    tot: (usize, usize, usize, usize),
+) -> Result<()> {
     std::fs::write(out, text).with_context(|| format!("writing {}", out.display()))?;
     let eqp = PathBuf::from(format!("{}.equal.tsv", out.display()));
     std::fs::write(&eqp, eq).with_context(|| format!("writing {}", eqp.display()))?;

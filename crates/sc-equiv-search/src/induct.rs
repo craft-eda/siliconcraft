@@ -2512,36 +2512,9 @@ fn holds(item: &Item, w: &dyn Fn(Lit) -> u64) -> u64 {
     excused | rel
 }
 
-/// Simulates 64 states around the frame 0 of a solver model (`state`, `inputs`): lane 0 is the
-/// model's state and inputs, the other lanes take random inputs and, in half of them, a few
-/// latches flipped. A lane counts only if every live item holds in it at frame 0, which makes
-/// its successor a counterexample to induction like the model's; every live item that a
-/// successor (frame 1, random inputs) violates is dropped (when `ev.lanes`). This is the rule of
-/// the solver round applied to more states, so the fixed point does not change; it only takes
-/// fewer rounds. Returns the number dropped. Two passes over the AIG and two over the items.
-///
-/// Provenance (`induct/prov.rs`): the items of `ev.model` get the model state as witness, checked
-/// against `ev.h_r`; the lane drops get the lane chosen by `Fold::choose`. The dead set of both
-/// is `!alive` as the call finds it, so the items the model dropped count and the lane drops of
-/// the call do not.
-#[allow(
-    clippy::too_many_arguments,
-    clippy::too_many_lines,
-    reason = "the kernel model, the AIG, the items and the frame-0 state of one counterexample; \
-              the simulation, the model's provenance and the lane drops share their tables"
-)]
-fn lanes_drop(
-    sim: &LaneSim,
-    aig: &Aig,
-    items: &[Item],
-    alive: &mut [bool],
-    state: &[bool],
-    inputs: &[bool],
-    round: u64,
-    rec: Option<&RefCell<Recorder>>,
-    prov: &mut Prov,
-    ev: &Event<'_>,
-) -> u64 {
+/// The random lanes of one counterexample: the inputs of frame 0 (lane 0 is `inputs`), the state
+/// (lane 0 is `state`, the upper lanes flipped at random) and the inputs of frame 1.
+fn lane_words(state: &[bool], inputs: &[bool], round: u64) -> (Vec<u64>, Vec<u64>, Vec<u64>) {
     let ni = u32::try_from(inputs.len()).unwrap_or(u32::MAX);
     let nl = u32::try_from(state.len()).unwrap_or(u32::MAX);
     let seed =
@@ -2558,6 +2531,53 @@ fn lanes_drop(
         })
         .collect();
     let in1: Vec<u64> = (0..ni).map(|i| r.row(ni + i)[0]).collect();
+    (in0, st0, in1)
+}
+
+/// The model items: its state is lane 0 at frame 0.
+fn set_model_items(prov: &mut Prov, ev: &Event<'_>, fold: &Fold) {
+    if !ev.model.is_empty() {
+        let (w, p) = if fold.hr_ok & 1 == 1 {
+            (Witness::Model, fold.parents(prov, 0))
+        } else {
+            (Witness::ModelInvalid, Parents::none())
+        };
+        for &k in ev.model {
+            prov.set(k, w, p.clone(), ev.store);
+        }
+    }
+}
+
+/// Simulates 64 states around the frame 0 of a solver model (`state`, `inputs`): lane 0 is the
+/// model's state and inputs, the other lanes take random inputs and, in half of them, a few
+/// latches flipped. A lane counts only if every live item holds in it at frame 0, which makes
+/// its successor a counterexample to induction like the model's; every live item that a
+/// successor (frame 1, random inputs) violates is dropped (when `ev.lanes`). This is the rule of
+/// the solver round applied to more states, so the fixed point does not change; it only takes
+/// fewer rounds. Returns the number dropped. Two passes over the AIG and two over the items.
+///
+/// Provenance (`induct/prov.rs`): the items of `ev.model` get the model state as witness, checked
+/// against `ev.h_r`; the lane drops get the lane chosen by `Fold::choose`. The dead set of both
+/// is `!alive` as the call finds it, so the items the model dropped count and the lane drops of
+/// the call do not.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the kernel model, the AIG, the items and the frame-0 state of one counterexample, \
+              the model's provenance and the lane drops"
+)]
+fn lanes_drop(
+    sim: &LaneSim,
+    aig: &Aig,
+    items: &[Item],
+    alive: &mut [bool],
+    state: &[bool],
+    inputs: &[bool],
+    round: u64,
+    rec: Option<&RefCell<Recorder>>,
+    prov: &mut Prov,
+    ev: &Event<'_>,
+) -> u64 {
+    let (in0, st0, in1) = lane_words(state, inputs, round);
     let model = sim.model(aig);
     let mut guard = sim
         .values
@@ -2599,17 +2619,7 @@ fn lanes_drop(
         },
     );
     drop(guard);
-    // The model items: its state is lane 0 at frame 0.
-    if !ev.model.is_empty() {
-        let (w, p) = if fold.hr_ok & 1 == 1 {
-            (Witness::Model, fold.parents(prov, 0))
-        } else {
-            (Witness::ModelInvalid, Parents::none())
-        };
-        for &k in ev.model {
-            prov.set(k, w, p.clone(), ev.store);
-        }
-    }
+    set_model_items(prov, ev, &fold);
     let Some(fails_by_item) = fails_by_item else {
         return 0;
     };

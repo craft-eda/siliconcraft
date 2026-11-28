@@ -20,7 +20,7 @@
 //! Cost per pair: time and memory in proportion to its cone. The pairs run in parallel and the
 //! results are in the order of the pairs, at any thread count.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use super::step::{GNode, Leaf};
@@ -46,7 +46,7 @@ struct Cone {
     leaves: Vec<u32>,
 }
 
-fn cone_of(nodes: &[GNode], root: u32, mark: &mut HashSet<u32>) -> Cone {
+fn cone_of(nodes: &[GNode], root: u32, mark: &mut BTreeSet<u32>) -> Cone {
     let mut c = Cone::default();
     let mut stack = vec![root >> 1];
     while let Some(n) = stack.pop() {
@@ -103,7 +103,7 @@ fn shape(nodes: &[GNode], r: u32) -> (bool, bool) {
     (false, false)
 }
 
-fn depths(nodes: &[GNode], ands: &[u32], depth: &mut HashMap<u32, u32>) {
+fn depths(nodes: &[GNode], ands: &[u32], depth: &mut BTreeMap<u32, u32>) {
     for &n in ands {
         if let Some(GNode::And(a, b)) = nodes.get(n as usize) {
             let da = depth.get(&(a >> 1)).copied().unwrap_or(0);
@@ -113,12 +113,55 @@ fn depths(nodes: &[GNode], ands: &[u32], depth: &mut HashMap<u32, u32>) {
     }
 }
 
+/// The report of the pair `(x, y)` with the cones `cones` and the ANDs `ands` of both; `my` holds
+/// the nodes of the second cone.
+#[allow(clippy::many_single_char_names)]
+fn pair_report(
+    nodes: &[GNode],
+    ands: &[u32],
+    (cx, cy): (&Cone, &Cone),
+    my: &BTreeSet<u32>,
+    (x, y): (u32, u32),
+) -> String {
+    let mut depth = BTreeMap::new();
+    depths(nodes, ands, &mut depth);
+    let d = |l: u32| depth.get(&(l >> 1)).copied().unwrap_or(0);
+    let shared_ands = cx.ands.iter().filter(|n| my.contains(n)).count();
+    let shared_leaves = cx.leaves.iter().filter(|n| my.contains(n)).count();
+    let count = |c: &Cone| {
+        c.ands.iter().fold((0, 0), |(xo, mx), &n| {
+            let (a, b) = shape(nodes, n);
+            (xo + usize::from(a), mx + usize::from(b))
+        })
+    };
+    let (xx, mxx) = count(cx);
+    let (xy, mxy) = count(cy);
+    let mut report = String::new();
+    for (k, v) in [
+        ("ands_x", cx.ands.len()),
+        ("ands_y", cy.ands.len()),
+        ("ands_shared", shared_ands),
+        ("leaves_x", cx.leaves.len()),
+        ("leaves_y", cy.leaves.len()),
+        ("leaves_shared", shared_leaves),
+        ("depth_x", d(x) as usize),
+        ("depth_y", d(y) as usize),
+        ("xor_x", xx),
+        ("xor_y", xy),
+        ("mux_x", mxx),
+        ("mux_y", mxy),
+    ] {
+        let _ = writeln!(report, "{k}: {v}");
+    }
+    report
+}
+
 /// The miter and the report of the pair `x`, `y`.
-#[allow(clippy::many_single_char_names, clippy::too_many_lines)]
+#[allow(clippy::many_single_char_names)]
 fn export_one(dump: &Dump, node: u32, head: u32, x: u32, y: u32) -> ExportedPair {
     let nodes = &dump.nodes;
-    let mut mx = HashSet::new();
-    let mut my = HashSet::new();
+    let mut mx = BTreeSet::new();
+    let mut my = BTreeSet::new();
     let cx = cone_of(nodes, x, &mut mx);
     let cy = cone_of(nodes, y, &mut my);
     let mut ands: Vec<u32> = cx.ands.iter().chain(&cy.ands).copied().collect();
@@ -128,7 +171,7 @@ fn export_one(dump: &Dump, node: u32, head: u32, x: u32, y: u32) -> ExportedPair
     leaves.sort_unstable();
     leaves.dedup();
     // Local variables: the inputs from 1, then the ANDs (in node order, which is topological).
-    let mut var: HashMap<u32, u32> = HashMap::new();
+    let mut var: BTreeMap<u32, u32> = BTreeMap::new();
     for (i, &l) in leaves.iter().enumerate() {
         var.insert(l, u32::try_from(i + 1).unwrap_or(u32::MAX));
     }
@@ -189,36 +232,7 @@ fn export_one(dump: &Dump, node: u32, head: u32, x: u32, y: u32) -> ExportedPair
     let _ = writeln!(aag, "o0 {node}_{head}");
     aag.push_str("c\nsweep pair miter\n");
 
-    let mut depth = HashMap::new();
-    depths(nodes, &ands, &mut depth);
-    let d = |l: u32| depth.get(&(l >> 1)).copied().unwrap_or(0);
-    let shared_ands = cx.ands.iter().filter(|n| my.contains(n)).count();
-    let shared_leaves = cx.leaves.iter().filter(|n| my.contains(n)).count();
-    let count = |c: &Cone| {
-        c.ands.iter().fold((0, 0), |(xo, mx), &n| {
-            let (a, b) = shape(nodes, n);
-            (xo + usize::from(a), mx + usize::from(b))
-        })
-    };
-    let (xx, mxx) = count(&cx);
-    let (xy, mxy) = count(&cy);
-    let mut report = String::new();
-    for (k, v) in [
-        ("ands_x", cx.ands.len()),
-        ("ands_y", cy.ands.len()),
-        ("ands_shared", shared_ands),
-        ("leaves_x", cx.leaves.len()),
-        ("leaves_y", cy.leaves.len()),
-        ("leaves_shared", shared_leaves),
-        ("depth_x", d(x) as usize),
-        ("depth_y", d(y) as usize),
-        ("xor_x", xx),
-        ("xor_y", xy),
-        ("mux_x", mxx),
-        ("mux_y", mxy),
-    ] {
-        let _ = writeln!(report, "{k}: {v}");
-    }
+    let report = pair_report(nodes, &ands, (&cx, &cy), &my, (x, y));
     ExportedPair {
         node,
         head,
@@ -302,7 +316,7 @@ pub fn pair_leaves(dump: &Dump) -> Vec<PairLeaves> {
         &dump.pairs,
         |_| 1,
         |_, p| {
-            let mut m = HashSet::new();
+            let mut m = BTreeSet::new();
             let cx = cone_of(&dump.nodes, p.x, &mut m);
             let cy = cone_of(&dump.nodes, p.y, &mut m);
             let mut latches = Vec::new();

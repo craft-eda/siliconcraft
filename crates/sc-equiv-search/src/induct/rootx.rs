@@ -22,6 +22,7 @@ use crate::simulate::SimModel;
 use sc_equiv_aig::aig::Node;
 use sc_equiv_aig::{Aig, Lit, RailMap};
 use sc_sim::Values;
+use std::collections::BTreeMap;
 
 /// The registers that carry an x at frame 1 of the witness of one root.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -60,7 +61,7 @@ pub(super) fn root_x(
         return Vec::new();
     }
     // The x-rail latches: rail variable to the value literal it guards.
-    let mut value_of: std::collections::BTreeMap<u32, Lit> = std::collections::BTreeMap::new();
+    let mut value_of: BTreeMap<u32, Lit> = BTreeMap::new();
     for (v, x) in rails.iter() {
         if matches!(aig.node(x.var()), Some(Node::Latch(_))) {
             value_of.entry(x.var()).or_insert(v.positive());
@@ -68,8 +69,12 @@ pub(super) fn root_x(
     }
     let xvars: Vec<u32> = value_of.keys().copied().collect();
     // The rail of each value register: value variable to x-rail variable.
-    let rail_of: std::collections::BTreeMap<u32, u32> =
-        value_of.iter().map(|(&x, v)| (v.var(), x)).collect();
+    let rail_of: BTreeMap<u32, u32> = value_of.iter().map(|(&x, v)| (v.var(), x)).collect();
+    let tables = RailTables {
+        xvars,
+        value_of,
+        rail_of,
+    };
     let pending: Vec<(&RootRow, usize)> = roots
         .iter()
         .filter_map(|r| r.dropped.store.map(|s| (r, s as usize)))
@@ -77,28 +82,35 @@ pub(super) fn root_x(
         .collect();
     let batches: Vec<&[(&RootRow, usize)]> = pending.chunks(64).collect();
     let done = sc_kernel::try_map(&batches, |_, batch| {
-        Ok(batch_x(
-            model, aig, items, store, &xvars, &value_of, &rail_of, batch,
-        ))
+        Ok(batch_x(model, aig, items, store, &tables, batch))
     })
     .unwrap_or_default();
     done.into_iter().flatten().collect()
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the model, the AIG, the items, the store and the rail tables of one batch"
-)]
+/// The x-rail latches of the search AIG.
+struct RailTables {
+    /// The rail variables, ascending.
+    xvars: Vec<u32>,
+    /// The rail variable to the value literal it guards.
+    value_of: BTreeMap<u32, Lit>,
+    /// The value variable to its rail variable.
+    rail_of: BTreeMap<u32, u32>,
+}
+
 fn batch_x(
     model: &SimModel,
     aig: &Aig,
     items: &[Item],
     store: &CtiStore,
-    xvars: &[u32],
-    value_of: &std::collections::BTreeMap<u32, Lit>,
-    rail_of: &std::collections::BTreeMap<u32, u32>,
+    tables: &RailTables,
     batch: &[(&RootRow, usize)],
 ) -> Vec<RootX> {
+    let RailTables {
+        xvars,
+        value_of,
+        rail_of,
+    } = tables;
     let (ni, nl) = (aig.inputs().count(), aig.latches().len());
     let col = |k: usize| -> u64 {
         batch

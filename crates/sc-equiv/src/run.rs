@@ -1726,7 +1726,27 @@ fn check_wires(st: &mut State, gold: &Model, imp: &Model) {
     }
 }
 
-#[allow(clippy::too_many_lines)]
+/// The rate of x on the targets of the cover, sampled from the end of the reset phase.
+fn cover_rates(cx: &Ctx<'_>, m: &Miter) -> Vec<(u64, u64)> {
+    let job = cx.p;
+    let p = cx.live.phase("x-rate");
+    let cover_sim = SimCache::new();
+    let pm = cx.live.phase("sim-model");
+    let cover_model = cover_sim.get(&m.cover);
+    drop(pm);
+    // The targets of the cover are 0 in the reset phase: sample from its end.
+    let rates = x_rate_from(
+        cover_model,
+        &m.cover,
+        job.sim_rounds,
+        SIM_STEPS + job.reset_steps.max(1),
+        job.seed,
+        job.reset_steps as usize,
+    );
+    drop(p);
+    rates
+}
+
 fn execute(cx: &Ctx<'_>, st: &mut State) {
     let job = cx.p;
     cx.begin("read");
@@ -1763,21 +1783,7 @@ fn execute(cx: &Ctx<'_>, st: &mut State) {
     let mut cover: Vec<CoverStatus> = vec![CoverStatus::Open; n];
     drop(p);
     flush_stats(cx, st);
-    let p = cx.live.phase("x-rate");
-    let cover_sim = SimCache::new();
-    let pm = cx.live.phase("sim-model");
-    let cover_model = cover_sim.get(&m.cover);
-    drop(pm);
-    // The targets of the cover are 0 in the reset phase: sample from its end.
-    let rates = x_rate_from(
-        cover_model,
-        &m.cover,
-        job.sim_rounds,
-        SIM_STEPS + job.reset_steps.max(1),
-        job.seed,
-        job.reset_steps as usize,
-    );
-    drop(p);
+    let rates = cover_rates(cx, &m);
     flush_stats(cx, st);
 
     if spend(cx, st, size) {

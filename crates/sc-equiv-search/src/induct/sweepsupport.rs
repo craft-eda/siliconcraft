@@ -18,7 +18,7 @@
 //! unless the patterns missed a difference: the caller proves them with a solver
 //! ([`super::probe_lits`]).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::step::{GNode, Leaf};
 use super::sweeplog::Dump;
@@ -37,7 +37,7 @@ impl Support {
     /// The support of every node of `dump`; `latch_word[k] = w` puts the latch `k` in word `w`
     /// (`w < words`), the other latches count as `other`.
     #[must_use]
-    pub fn new(dump: &Dump, latch_word: &HashMap<u32, u32>, words: usize) -> Support {
+    pub fn new(dump: &Dump, latch_word: &BTreeMap<u32, u32>, words: usize) -> Support {
         let stride = (words + 2).div_ceil(64);
         let mut bits = vec![0u64; dump.nodes.len() * stride];
         let set = |bits: &mut [u64], n: usize, b: usize| bits[n * stride + b / 64] |= 1 << (b % 64);
@@ -134,19 +134,52 @@ fn rand_word(k: u32, w: usize) -> u64 {
     z ^ (z >> 31)
 }
 
+/// The number of AND nodes, the latches (ascending) and the input codes (ascending) of the cone
+/// of `id`.
+fn cone_counts(dump: &Dump, id: u32) -> (u32, Vec<u32>, Vec<u32>) {
+    let mut seen: BTreeSet<u32> = BTreeSet::new();
+    let mut stack = vec![id];
+    let mut ands = 0u32;
+    let mut latches = Vec::new();
+    let mut inputs = Vec::new();
+    while let Some(c) = stack.pop() {
+        if !seen.insert(c) {
+            continue;
+        }
+        match dump.nodes[c as usize] {
+            GNode::And(a, b) => {
+                ands += 1;
+                stack.push(a >> 1);
+                stack.push(b >> 1);
+            }
+            GNode::Leaf(Leaf::Latch(k)) => latches.push(k),
+            GNode::Leaf(l) => inputs.push(input_code(l)),
+            GNode::Zero => {}
+        }
+    }
+    latches.sort_unstable();
+    inputs.sort_unstable();
+    (ands, latches, inputs)
+}
+
+/// The random signature of the leaf with code `k`.
+fn random_sig(k: u32) -> [u64; SIM] {
+    let mut s = [0; SIM];
+    for (w, v) in s.iter_mut().enumerate() {
+        *v = rand_word(k, w);
+    }
+    s
+}
+
 /// The rows of the closed nodes of `dump` that read between 1 and `max_words` words and have at
 /// least `min_ands` AND nodes in their cone, in node order. With `allow_inputs` a node that
 /// reads inputs is closed too (the inputs get random patterns like the latches, and the row
 /// lists them in `inputs`).
 #[must_use]
-#[allow(
-    clippy::many_single_char_names,
-    clippy::too_many_lines,
-    clippy::implicit_hasher
-)]
+#[allow(clippy::many_single_char_names)]
 pub fn support_rows(
     dump: &Dump,
-    latch_word: &HashMap<u32, u32>,
+    latch_word: &BTreeMap<u32, u32>,
     words: usize,
     max_words: usize,
     min_ands: u32,
@@ -162,8 +195,8 @@ pub fn support_rows(
         }
     }
     // Signatures and depths of the closed nodes only (their fanins are closed too).
-    let mut sig: HashMap<u32, [u64; SIM]> = HashMap::new();
-    let mut depth: HashMap<u32, u32> = HashMap::new();
+    let mut sig: BTreeMap<u32, [u64; SIM]> = BTreeMap::new();
+    let mut depth: BTreeMap<u32, u32> = BTreeMap::new();
     let mut closed = Vec::new();
     for i in 0..n {
         let id = u32::try_from(i).unwrap_or(u32::MAX);
@@ -175,19 +208,10 @@ pub fn support_rows(
                 sig.insert(id, [0; SIM]);
             }
             GNode::Leaf(Leaf::Latch(k)) => {
-                let mut s = [0; SIM];
-                for (w, v) in s.iter_mut().enumerate() {
-                    *v = rand_word(k, w);
-                }
-                sig.insert(id, s);
+                sig.insert(id, random_sig(k));
             }
             GNode::Leaf(l) => {
-                let code = input_code(l);
-                let mut s = [0; SIM];
-                for (w, v) in s.iter_mut().enumerate() {
-                    *v = rand_word(code | 0x8000_0000, w);
-                }
-                sig.insert(id, s);
+                sig.insert(id, random_sig(input_code(l) | 0x8000_0000));
             }
             GNode::And(a, b) => {
                 let get = |l: u32| {
@@ -214,28 +238,7 @@ pub fn support_rows(
         &closed,
         |_| 1,
         |_, &id| {
-            let mut seen: HashSet<u32> = HashSet::new();
-            let mut stack = vec![id];
-            let mut ands = 0u32;
-            let mut latches = Vec::new();
-            let mut inputs = Vec::new();
-            while let Some(c) = stack.pop() {
-                if !seen.insert(c) {
-                    continue;
-                }
-                match dump.nodes[c as usize] {
-                    GNode::And(a, b) => {
-                        ands += 1;
-                        stack.push(a >> 1);
-                        stack.push(b >> 1);
-                    }
-                    GNode::Leaf(Leaf::Latch(k)) => latches.push(k),
-                    GNode::Leaf(l) => inputs.push(input_code(l)),
-                    GNode::Zero => {}
-                }
-            }
-            latches.sort_unstable();
-            inputs.sort_unstable();
+            let (ands, latches, inputs) = cone_counts(dump, id);
             let mut s = sig.get(&id).copied().unwrap_or([0; SIM]);
             let inv = s[0] & 1 == 1;
             if inv {
@@ -260,7 +263,7 @@ pub fn support_rows(
 /// The latches read by the cone of `node`, ascending.
 #[must_use]
 pub fn cone_latches(dump: &Dump, node: u32) -> Vec<u32> {
-    let mut seen: HashSet<u32> = HashSet::new();
+    let mut seen: BTreeSet<u32> = BTreeSet::new();
     let mut stack = vec![node];
     let mut out = Vec::new();
     while let Some(c) = stack.pop() {
@@ -320,8 +323,8 @@ mod tests {
         parse_dump(&v).unwrap()
     }
 
-    fn words() -> HashMap<u32, u32> {
-        HashMap::from([(0, 0), (1, 0), (2, 1)])
+    fn words() -> BTreeMap<u32, u32> {
+        BTreeMap::from([(0, 0), (1, 0), (2, 1)])
     }
 
     #[test]
