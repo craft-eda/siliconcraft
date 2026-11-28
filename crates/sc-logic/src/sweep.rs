@@ -117,6 +117,8 @@ pub(crate) struct Sim {
     graph: Graph,
     vals: Values,
     words: usize,
+    /// The row of every node (a levelled graph); empty: a node is at its own number.
+    slot: Vec<u32>,
 }
 
 impl Sim {
@@ -124,7 +126,8 @@ impl Sim {
     pub(crate) fn new(x: &Xag, words: usize) -> Result<Sim, SweepError> {
         let n_in = x.num_inputs();
         let edge = |l: Lit| Edge::new(Id::of_slot(l.node() as usize), l.is_compl());
-        Sim::build(x.num_nodes() as usize, words, |slot| {
+        let n = x.num_nodes() as usize;
+        let spec = |slot: usize| {
             let node = u32::try_from(slot).unwrap_or(u32::MAX);
             if node == 0 {
                 Spec::Zero
@@ -145,6 +148,14 @@ impl Sim {
                     None => Spec::Zero,
                 }
             }
+        };
+        let (graph, slot) = Graph::levelled(n, spec).map_err(|e| SweepError::Sim(e.to_string()))?;
+        let vals = Values::try_new(&graph, words).map_err(|e| SweepError::Sim(e.to_string()))?;
+        Ok(Sim {
+            graph,
+            vals,
+            words,
+            slot,
         })
     }
 
@@ -177,25 +188,38 @@ impl Sim {
     ) -> Result<Sim, SweepError> {
         let graph = Graph::ordered(n, spec).map_err(|e| SweepError::Sim(e.to_string()))?;
         let vals = Values::try_new(&graph, words).map_err(|e| SweepError::Sim(e.to_string()))?;
-        Ok(Sim { graph, vals, words })
+        Ok(Sim {
+            graph,
+            vals,
+            words,
+            slot: Vec::new(),
+        })
     }
 
     pub(crate) fn words(&self) -> usize {
         self.words
     }
 
+    fn at(&self, node: u32) -> usize {
+        self.slot
+            .get(node as usize)
+            .map_or(node as usize, |&s| s as usize)
+    }
+
     pub(crate) fn row(&self, node: u32) -> &[u64] {
-        self.vals.row(node as usize)
+        self.vals.row(self.at(node))
     }
 
     pub(crate) fn row_mut(&mut self, node: u32) -> &mut [u64] {
-        self.vals.row_mut(node as usize)
+        let s = self.at(node);
+        self.vals.row_mut(s)
     }
 
     /// Recomputes the rows of `nodes` (ascending) only, from the rows of their fanins: the cone of
-    /// the nodes whose inputs changed. The slot of a node is its number (an ordered graph).
+    /// the nodes whose inputs changed. The slots are sorted here (a levelled graph keeps a node at its own slot).
     pub(crate) fn eval_nodes(&mut self, nodes: &[u32]) {
-        let slots: Vec<usize> = nodes.iter().map(|&n| n as usize).collect();
+        let mut slots: Vec<usize> = nodes.iter().map(|&n| self.at(n)).collect();
+        slots.sort_unstable();
         self.graph.evaluate_slots(&mut self.vals, &slots);
     }
 

@@ -187,15 +187,12 @@ impl Man<'_> {
         Ordering::Equal
     }
 
-    /// Splits the nodes of `members` (ascending) by their values: a group of two or more is a
-    /// class with its lowest node as representative (`Cec4_RefineOneClass`).
-    pub(crate) fn refine_members(&mut self, members: &[u32]) {
-        for &m in members {
-            self.repr[m as usize] = NONE;
-            self.next[m as usize] = NONE;
-        }
+    /// The groups of two or more among `members` (ascending) with the same values, each as
+    /// head (its lowest node) first (`Cec4_RefineOneClass`). The sort is stable and parallel.
+    fn split(&self, members: &[u32]) -> Vec<Vec<u32>> {
         let mut order = members.to_vec();
-        order.sort_by(|&a, &b| self.cmp_sig(a, b));
+        sc_kernel::sort_by(&mut order, |&a, &b| self.cmp_sig(a, b));
+        let mut groups = Vec::new();
         let mut i = 0;
         while i < order.len() {
             let mut j = i + 1;
@@ -203,14 +200,32 @@ impl Man<'_> {
                 j += 1;
             }
             if j - i >= 2 {
-                let head = order[i];
-                for k in i + 1..j {
-                    self.repr[order[k] as usize] = head;
-                    self.next[order[k - 1] as usize] = order[k];
-                }
+                groups.push(order[i..j].to_vec());
             }
             i = j;
         }
+        groups
+    }
+
+    /// Makes the groups the classes of `members`: the head is the representative of the rest.
+    fn set_classes(&mut self, members: &[u32], groups: &[Vec<u32>]) {
+        for &m in members {
+            self.repr[m as usize] = NONE;
+            self.next[m as usize] = NONE;
+        }
+        for g in groups {
+            for k in 1..g.len() {
+                self.repr[g[k] as usize] = g[0];
+                self.next[g[k - 1] as usize] = g[k];
+            }
+        }
+    }
+
+    /// Splits the nodes of `members` (ascending) by their values: a group of two or more is a
+    /// class with its lowest node as representative.
+    pub(crate) fn refine_members(&mut self, members: &[u32]) {
+        let groups = self.split(members);
+        self.set_classes(members, &groups);
     }
 
     pub(crate) fn class_of(&self, head: u32) -> Vec<u32> {
@@ -232,22 +247,35 @@ impl Man<'_> {
     }
 
     /// A round of simulation: the classes whose members differ are split (`Cec4_ManSimulate`).
+    /// The scan for members that differ from their representative and the split of each class
+    /// run in parallel; the classes are set in the order of their heads' first differing member.
     pub(crate) fn simulate(&mut self) {
         self.sim.eval();
         self.dirty = false;
+        let this = &*self;
+        let differing = sc_kernel::compact(this.n as usize, |i| {
+            let r = this.repr[i];
+            i > this.n_in as usize && r != NONE && !this.sim_equal(r, i as u32)
+        });
         let mut flagged = Vec::new();
-        for i in self.n_in + 1..self.n {
+        for i in differing {
             let r = self.repr[i as usize];
-            if r == NONE || self.color[r as usize] || self.sim_equal(r, i) {
-                continue;
+            if !self.color[r as usize] {
+                self.color[r as usize] = true;
+                flagged.push(r);
             }
-            self.color[r as usize] = true;
-            flagged.push(r);
         }
-        for r in flagged {
+        for &r in &flagged {
             self.color[r as usize] = false;
-            let members = self.class_of(r);
-            self.refine_members(&members);
+        }
+        let this = &*self;
+        let done: Vec<(Vec<u32>, Vec<Vec<u32>>)> = sc_kernel::map_range(flagged.len(), |k| {
+            let members = this.class_of(flagged[k]);
+            let groups = this.split(&members);
+            (members, groups)
+        });
+        for (members, groups) in done {
+            self.set_classes(&members, &groups);
         }
     }
 
