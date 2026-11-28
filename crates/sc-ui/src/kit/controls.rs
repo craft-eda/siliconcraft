@@ -290,26 +290,6 @@ fn plain_button(
     resp
 }
 
-/// A row of the Layers panel: a switch, a swatch, a label and an optional count at the right.
-pub fn swatch_row(ui: &mut Ui, on: &mut bool, kind: &Swatch, label: &str, count: Option<&str>) {
-    let t = tokens(ui.ctx());
-    ui.allocate_ui_with_layout(
-        egui::vec2(ui.available_width(), 24.0),
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.checkbox(on, "");
-            let _ = swatch(ui, kind);
-            ui.label(label);
-            if let Some(n) = count {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(n).font(mono(11.0)).color(t.text_dim));
-                });
-            }
-        },
-    );
-}
-
 /// A hairline across the width, below a toolbar or a header.
 pub fn rule(ui: &mut Ui) {
     let t = tokens(ui.ctx());
@@ -441,20 +421,6 @@ pub fn swatch(ui: &mut Ui, kind: &Swatch) -> Response {
         }
     }
     resp
-}
-
-/// A legend chip: swatch, label and an optional value.
-pub fn legend_chip(ui: &mut Ui, s: &Swatch, label: &str, value: Option<&str>) -> Response {
-    let t = tokens(ui.ctx());
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        swatch(ui, s);
-        ui.label(RichText::new(label).size(12.0).color(t.text));
-        if let Some(v) = value {
-            ui.label(RichText::new(v).font(mono(11.0)).color(t.text_dim));
-        }
-    })
-    .response
 }
 
 /// The tooltip of the kit: pairs of a dim name and a value in the data font. It shows without a

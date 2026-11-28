@@ -76,12 +76,6 @@ impl PatternEstimator {
         &mut self.router
     }
 
-    /// The router, taking the provider apart.
-    #[must_use]
-    pub fn into_router(self) -> PatternRouter {
-        self.router
-    }
-
     /// The model must be the one the router plans on: the same grid, the same layers and the
     /// same edge capacity (a pointer test first, else equality of the maps).
     fn check(&self, res: &ResourceModel) -> Result<(), Diagnostic> {

@@ -607,12 +607,6 @@ impl NetView {
             reader != rd && (arith(rd) || arith(reader))
         })
     }
-
-    /// Whether a port reads net `n`.
-    #[must_use]
-    pub fn port_reads(&self, n: NetId) -> bool {
-        self.port_nets.contains(&n.raw())
-    }
 }
 
 /// One region read from the netlist as it is now.

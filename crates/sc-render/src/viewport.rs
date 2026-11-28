@@ -49,11 +49,6 @@ impl Viewport {
         }
     }
 
-    /// Keep anchors fixed and select physical axes.
-    pub fn use_physical_coordinates(&mut self) {
-        self.positive_y_up = true;
-    }
-
     fn y_direction(&self) -> f64 {
         if self.positive_y_up { -1.0 } else { 1.0 }
     }
@@ -126,16 +121,6 @@ impl Viewport {
     }
 
     #[must_use]
-    #[allow(clippy::cast_possible_truncation)] // egui screen coordinates are f32.
-    pub fn world_to_screen(&self, world: [f64; 2]) -> egui::Pos2 {
-        egui::pos2(
-            ((world[0] - self.world_anchor[0]) * self.scale + self.screen_anchor[0]) as f32,
-            ((world[1] - self.world_anchor[1]) * self.scale * self.y_direction()
-                + self.screen_anchor[1]) as f32,
-        )
-    }
-
-    #[must_use]
     pub fn screen_to_world(&self, screen: egui::Pos2) -> [f64; 2] {
         [
             self.world_anchor[0] + (f64::from(screen.x) - self.screen_anchor[0]) / self.scale,
@@ -147,18 +132,5 @@ impl Viewport {
     #[must_use]
     pub const fn scale(&self) -> f64 {
         self.scale
-    }
-
-    /// World envelope of the screen rectangle under the active axis convention.
-    #[must_use]
-    pub fn visible_bounds(&self, screen: egui::Rect) -> Rect {
-        let a = self.screen_to_world(screen.min);
-        let b = self.screen_to_world(screen.max);
-        Rect {
-            x: a[0].min(b[0]),
-            y: a[1].min(b[1]),
-            width: (b[0] - a[0]).abs(),
-            height: (b[1] - a[1]).abs(),
-        }
     }
 }

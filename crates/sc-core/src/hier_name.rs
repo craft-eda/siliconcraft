@@ -329,15 +329,6 @@ impl fmt::Debug for HierPath {
     }
 }
 
-/// Appends the flat text of `path` followed by `leaf` to `out`.
-pub fn join_into<'a>(out: &mut String, path: impl IntoIterator<Item = Seg<'a>>, leaf: Seg<'_>) {
-    for s in path {
-        out.push_str(s.0);
-        out.push(SEP);
-    }
-    out.push_str(leaf.0);
-}
-
 /// The segments of the flat text `flat`, root first. Borrows, no allocation. The empty text
 /// has none.
 ///

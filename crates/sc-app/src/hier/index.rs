@@ -1064,12 +1064,6 @@ impl HierIndex {
         &self.macros
     }
 
-    /// The first child of `node` in tree order that is past `n`: the end of `n`'s subtree.
-    #[must_use]
-    pub fn is_ancestor(&self, a: u32, n: u32) -> bool {
-        n > a && n < self.end[a as usize]
-    }
-
     /// The area of the whole design in square microns.
     #[must_use]
     pub fn total_area(&self) -> f64 {

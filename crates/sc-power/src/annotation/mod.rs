@@ -919,12 +919,6 @@ impl DesignNets {
         self.names.is_empty()
     }
 
-    /// The nets with a name that an earlier net has.
-    #[must_use]
-    pub fn shared_names(&self) -> usize {
-        self.shared.iter().filter(|s| **s).count()
-    }
-
     fn name_of(&self, net: NetId) -> Option<&str> {
         let i = *self.index.get(net.index())?;
         self.names.get(i as usize).map(String::as_str)

@@ -97,16 +97,6 @@ impl Node {
         }
     }
 
-    /// The active-edge slew at the output of the buffer, the input slew of what it drives;
-    /// the assumed slew for a node without a buffer.
-    #[must_use]
-    pub fn slew_out(&self, m: &dyn DelayModel) -> f64 {
-        if self.cell == NO_CELL {
-            return m.assumed_slew();
-        }
-        m.slew_at(usize::from(self.cell), self.below.cap, self.slew_in(m))
-    }
-
     /// The delays, load and stage wire seen from above: through the buffer if it has one.
     #[must_use]
     pub fn above(&self, m: &dyn DelayModel) -> (Side, f64) {

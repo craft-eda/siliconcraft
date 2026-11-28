@@ -351,12 +351,6 @@ impl Graph {
             .map(|&(_, v)| v)
     }
 
-    /// Whether the graph split a pin of net `net`, or the net is one that a split added.
-    #[must_use]
-    pub fn is_pad_net(&self, net: u32) -> bool {
-        self.split_nets_of(net).next().is_some() || self.is_added_net(net)
-    }
-
     /// Whether net `net` is one that a split added.
     #[must_use]
     pub fn is_added_net(&self, net: u32) -> bool {
