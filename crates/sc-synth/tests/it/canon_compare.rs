@@ -302,6 +302,27 @@ fn a_compare_of_the_swapped_pair_is_no_borrow_of_the_subtract() {
     }
 }
 
+/// A subtract and a compare of one pair, where a select reads the complement of the compare:
+/// its rule builds a new select (`mux_not_select`) before the compare is fused, so the new op
+/// reads a value that is made after it and the plan must still put the reader last.
+fn sub_compare_select(b: &mut B, w: u32, signed: bool) -> Vec<ValueId> {
+    let (a, c, d) = (b.input("a", w), b.input("b", w), b.input("c", w));
+    let pred = if signed { Pred::Slt } else { Pred::Ult };
+    let diff = b.n2(OpKind::Sub, a, c);
+    let lt = b.cmp(pred, a, c);
+    let nlt = b.n1(OpKind::Not, lt);
+    vec![diff, b.mux(nlt, d, a)]
+}
+
+#[test]
+fn a_compare_that_selects_the_subtract_stays_a_one_bit_select() {
+    for signed in [false, true] {
+        check(Rule::SubCompare, true, all(), 1..=4, &[8], &|b, w| {
+            sub_compare_select(b, w, signed)
+        });
+    }
+}
+
 #[test]
 fn a_tagged_subtract_is_left_alone() {
     let mut b = B::new();

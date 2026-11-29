@@ -868,15 +868,11 @@ impl FoldGraph {
     /// The edits that make the module the graph.
     #[must_use]
     pub fn plan(&self) -> FoldPlan {
-        let total = self.kind.len();
         let old = self.old_value.len();
         let live = self.live_nodes();
         let mut plan = FoldPlan::default();
         let mut slot: SortedMap<u32, usize> = SortedMap::new();
-        for (n, alive) in live.iter().enumerate().take(total).skip(old) {
-            if !alive {
-                continue;
-            }
+        for n in self.new_order(&live, old) {
             let args = self.args[n]
                 .iter()
                 .map(|a| self.reference(self.fin(*a), &slot))
@@ -904,6 +900,39 @@ impl FoldGraph {
         plan.dead.sort_unstable();
         plan.dead.dedup();
         plan
+    }
+
+    /// The live new nodes, each after the new nodes it reads. A rule that runs after other nodes
+    /// were made (rule 12a) points an older node at a newer one, so the order of the indexes is
+    /// not an order of the reads. Iterative post-order, ties by index, so it is deterministic.
+    fn new_order(&self, live: &[bool], old: usize) -> Vec<usize> {
+        let total = self.kind.len();
+        let mut done = vec![false; total];
+        let mut out = Vec::new();
+        let mut stack: Vec<(usize, bool)> = Vec::new();
+        for first in old..total {
+            if !live[first] || done[first] {
+                continue;
+            }
+            stack.push((first, false));
+            while let Some((n, expanded)) = stack.pop() {
+                if expanded {
+                    out.push(n);
+                    continue;
+                }
+                if std::mem::replace(&mut done[n], true) {
+                    continue;
+                }
+                stack.push((n, true));
+                for a in self.args[n].iter().rev() {
+                    let r = self.fin(*a) as usize;
+                    if r >= old && r < total && !done[r] {
+                        stack.push((r, false));
+                    }
+                }
+            }
+        }
+        out
     }
 
     fn reference(&self, n: u32, slot: &SortedMap<u32, usize>) -> Ref {
