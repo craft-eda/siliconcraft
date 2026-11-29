@@ -30,11 +30,11 @@ use sc_spef::{SpefCap, SpefConn, SpefDir, SpefNet, SpefNode, SpefPartner};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use sc_kernel::fail;
 use crate::codes::{
     SPEF_COUPLING_FOLDED, SPEF_KEPT, SPEF_NET_REFUSED, SPEF_NET_TWICE, SPEF_NET_UNKNOWN,
     SPEF_NODE_UNKNOWN, SPEF_VALUE,
 };
+use sc_kernel::fail;
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(ReadSpefCmd));

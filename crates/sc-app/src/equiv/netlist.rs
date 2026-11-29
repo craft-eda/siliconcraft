@@ -23,9 +23,9 @@ use serde::{Deserialize, Serialize};
 use super::frontend::{Host, LiveMeter, Real, write};
 use super::knobs::{default_notes, settings};
 use super::meter::JobMeter;
-use sc_kernel::fail;
 use crate::codes::{EQUIV_FILE, EQUIV_NETLIST_NO_BUNDLE, EQUIV_NO_LIBERTY};
 use crate::synth::elaborate::BlackBoxParam;
+use sc_kernel::fail;
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(NetlistCmd));

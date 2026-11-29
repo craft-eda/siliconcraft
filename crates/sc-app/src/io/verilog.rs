@@ -191,7 +191,7 @@ pub struct VerilogNetlist {
     pub netlist_bytes: u64,
     /// The statistics of the netlist written.
     #[serde(flatten)]
-    pub stats: Option<crate::synth::stats::NetlistStats>,
+    pub stats: Option<sc_synth::stats::NetlistStats>,
 }
 
 struct WriteVerilogCmd;
@@ -265,7 +265,7 @@ params = { out = "out/help/flat.v", hierarchy = "stored" }
             top,
             netlist: VerilogNetlist {
                 netlist_bytes: text.len() as u64,
-                stats: crate::synth::stats::design_stats(design),
+                stats: sc_synth::stats::design_stats(design),
             },
         })
     }

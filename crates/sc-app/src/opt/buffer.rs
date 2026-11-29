@@ -43,9 +43,9 @@ use super::repair::{
 use super::source::{self, NetJob, Skip, Source};
 use super::trial_def;
 use sc_kernel::fail;
-use crate::synth::stats::{NetlistStats, netlist_stats};
 use sc_opt::HierState;
 use sc_opt::trial::trial_placement;
+use sc_synth::stats::{NetlistStats, netlist_stats};
 use sc_timing::StepTimers;
 use sc_timing::stage::StageWire;
 

@@ -37,6 +37,8 @@ blake3 = "1.8.7"
 libm = { workspace = true }
 metis = "0.2.2"
 serde_json = { workspace = true }
+schemars = "1.2.3"
+serde = { version = "1.0.229", features = ["derive"] }
 tracing = "0.1.44"
 
 [dev-dependencies]

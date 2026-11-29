@@ -122,7 +122,7 @@ pub struct DesignUniquified {
     pub copies: u32,
     /// The statistics of the netlist after the command: `netlist.*` counts every module instance, a module instantiated `n` times counts `n` times; `netlist.ports` are the ports of the top module and `netlist.instance_pins` leave out power and ground pins. Absent when no library is loaded.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub netlist: Option<crate::synth::stats::NetlistStats>,
+    pub netlist: Option<sc_synth::stats::NetlistStats>,
 }
 
 pub(crate) struct UniquifyCmd;
@@ -188,7 +188,7 @@ command = "design.uniquify"
         }
         Ok(DesignUniquified {
             copies,
-            netlist: crate::synth::stats::netlist_stats(&ctx.db),
+            netlist: sc_synth::stats::netlist_stats(&ctx.db),
         })
     }
 }
@@ -397,7 +397,11 @@ impl Command<Ctx> for LibBuildCmd {
                     out: p.out,
                 })
             }
-            Err(diags) => Err(sc_kernel::fail(ctx, diags, &format!("building `{}`", p.out))),
+            Err(diags) => Err(sc_kernel::fail(
+                ctx,
+                diags,
+                &format!("building `{}`", p.out),
+            )),
         }
     }
 }

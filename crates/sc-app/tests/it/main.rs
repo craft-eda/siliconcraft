@@ -43,6 +43,7 @@ mod kit_floorplan;
 mod lib_corners;
 mod macro_place;
 mod nested_params;
+mod netlist_stats;
 mod occurrence_walk;
 mod openroad_pad;
 mod opt_buffer;

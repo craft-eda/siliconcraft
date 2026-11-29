@@ -5806,6 +5806,8 @@ dependencies = [
  "sc-verilog",
  "sc-word",
  "sc-worker",
+ "schemars 1.2.3",
+ "serde",
  "serde_json",
  "tempfile",
  "toml",

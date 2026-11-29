@@ -39,6 +39,7 @@ pub mod map;
 pub mod matchlib;
 mod passes;
 pub mod seq_constprop;
+pub mod stats;
 pub mod width_reduce;
 pub use passes::runner_codes;
 pub mod canonicalize;

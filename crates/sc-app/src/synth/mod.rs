@@ -16,7 +16,6 @@ mod rtl;
 mod scan_probe;
 pub(crate) mod scoped;
 #[doc(hidden)]
-pub mod stats;
 mod synthesize;
 pub(crate) mod tie;
 
