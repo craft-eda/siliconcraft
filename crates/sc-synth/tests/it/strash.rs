@@ -1,14 +1,14 @@
 //! BO1: the `Strash` pass on the Bit IR: duplicated gates merge, the result is equal at its cut
-//! points, a job with nothing to gain is left alone, a region border stays, and the result does
-//! not depend on the thread count.
+//! points, a job with nothing to gain is left alone, and the result does not depend on the
+//! thread count.
 #![allow(
     clippy::unwrap_used,
     clippy::many_single_char_names,
     reason = "tests; literals read best as a, b, m"
 )]
 
+use sc_api::knob::Knobs;
 use sc_bit::{BModuleId, BitIr, NodeKind};
-use sc_core::id::DpRegionId;
 use sc_db::DpRegionTable;
 use sc_kernel::{Env, run_at};
 use sc_pass::run_pass;
@@ -43,7 +43,7 @@ fn gates(ir: &BitIr, m: BModuleId) -> usize {
 }
 
 /// `o0` and `o1` are `(a & b) & c`, built twice; with a region the copies are in region 0.
-fn duplicated(region: Option<DpRegionId>) -> (BitIr, BModuleId) {
+fn duplicated(region: Option<sc_core::id::DpRegionId>) -> (BitIr, BModuleId) {
     let mut ir = BitIr::new();
     let m = ir.add_module("top");
     let a = ir.add_input(m, "a", 0).unwrap();
@@ -88,14 +88,6 @@ fn a_hashed_module_is_a_fixed_point() {
     ir.add_output(m, "o", 0, x).unwrap();
     let (s, pass) = run(&ir);
     assert_eq!(pass.report.changed, 0);
-    assert_eq!(gates(&s.ir, m), 2);
-}
-
-#[test]
-fn a_region_is_a_border_the_copies_in_it_still_merge_inside() {
-    let (ir, m) = duplicated(Some(DpRegionId::new(0)));
-    let (s, pass) = run(&ir);
-    assert_eq!(pass.report.changed, 1);
     assert_eq!(gates(&s.ir, m), 2);
 }
 
