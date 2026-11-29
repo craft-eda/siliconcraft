@@ -197,8 +197,9 @@ fn recipe_time() {
         }
         // The peak of the process: run one input for a number that is its own.
         println!(
-            "  peak RSS ours {} KiB",
-            peak_kib(std::process::id()).unwrap_or(0)
+            "  peak RSS ours {} KiB (the process, {} KiB with the input loaded)",
+            peak_kib(std::process::id()).unwrap_or(0),
+            loaded
         );
     }
 }
