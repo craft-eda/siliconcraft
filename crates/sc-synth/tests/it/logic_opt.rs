@@ -2622,10 +2622,17 @@ fn the_native_engine_names_the_command_it_leaves_out() {
     };
     let r = run("copy", &mut ir, &o).unwrap();
     let note = r.diags.iter().find(|d| d.code().as_str() == "SYN0224");
-    assert!(note.is_some_and(|d| d.message.contains("&dc2")), "{:?}", r.diags);
+    assert!(
+        note.is_some_and(|d| d.message.contains("&dc2")),
+        "{:?}",
+        r.diags
+    );
     assert!(equal(&ir0, &ir, m));
     let mut ir = ir0.clone();
-    let w = LogicOptOpts { recipes: 2, ..opts() };
+    let w = LogicOptOpts {
+        recipes: 2,
+        ..opts()
+    };
     let r = run("sweep", &mut ir, &w).unwrap();
     assert!(r.diags.iter().all(|d| d.code().as_str() != "SYN0224"));
 }

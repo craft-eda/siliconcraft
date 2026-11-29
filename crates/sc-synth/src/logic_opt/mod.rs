@@ -1524,8 +1524,9 @@ fn execute_inner(
                 &task,
             ),
             // In process: no file, no process; the answers come back as the worker's do.
-            Engine::Native => native::run(&exported, opts.recipes, opts.conflicts, &child)
-                .map(Outcome::Done),
+            Engine::Native => {
+                native::run(&exported, opts.recipes, opts.conflicts, &child).map(Outcome::Done)
+            }
         }
     };
     // A worker that cannot run is a verdict of the key; the first window with the key in
