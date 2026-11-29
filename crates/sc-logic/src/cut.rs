@@ -355,7 +355,7 @@ impl CutStore {
         let k = usize::from(self.params.k);
         // One list; it is kept by number of leaves (the buckets of the source in order, the
         // trivial cut first).
-        let mut list: Vec<Cut> = Vec::with_capacity(32);
+        let mut list: Vec<Cut> = Vec::with_capacity(8);
         list.push(Cut::new(&[node], 0b10));
         let mut hits = 0u64;
         if both {
@@ -420,6 +420,8 @@ impl CutStore {
                 }
             }
         }
+        // The set stays in the store until `forget`: no slack.
+        list.shrink_to_fit();
         (list, hits)
     }
 

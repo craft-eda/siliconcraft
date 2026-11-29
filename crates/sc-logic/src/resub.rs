@@ -275,29 +275,52 @@ impl Eval<'_> {
     }
 
     fn simulate(&mut self, n_leaves: usize) {
-        let nodes = self.divs.nodes.clone();
-        let total = nodes.len();
+        // The variable words of the leaves: leaf `j < 6` is the pattern of the variable, a
+        // higher leaf is all ones in the words whose index has bit `j - 6` set.
+        const VARS: [u64; 6] = [
+            0xAAAA_AAAA_AAAA_AAAA,
+            0xCCCC_CCCC_CCCC_CCCC,
+            0xF0F0_F0F0_F0F0_F0F0,
+            0xFF00_FF00_FF00_FF00,
+            0xFFFF_0000_FFFF_0000,
+            0xFFFF_FFFF_0000_0000,
+        ];
+        let total = self.divs.nodes.len();
         let nw = self.nw;
         self.sims = vec![0; total * nw];
-        let mut pos = std::collections::BTreeMap::new();
-        for (j, &n) in nodes.iter().enumerate() {
-            pos.insert(n, j);
+        // The divisors by node number, sorted: the position of a fanin (a window of at most
+        // the store of the divisors, never an array of the network).
+        let mut pos: Vec<(u32, usize)> = self
+            .divs
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(j, &n)| (n, j))
+            .collect();
+        pos.sort_unstable();
+        let find = |n: u32| {
+            pos.binary_search_by_key(&n, |&(id, _)| id)
+                .map(|i| pos[i].1)
+        };
+        for j in 0..total {
+            let n = self.divs.nodes[j];
             if j < n_leaves {
                 for w in 0..nw {
-                    let mut word = 0u64;
-                    for b in 0..64 {
-                        if ((w * 64 + b) >> j) & 1 == 1 {
-                            word |= 1 << b;
-                        }
-                    }
-                    self.sims[j * nw + w] = word;
+                    self.sims[j * nw + w] = if j < 6 {
+                        VARS[j]
+                    } else if (w >> (j - 6)) & 1 == 1 {
+                        u64::MAX
+                    } else {
+                        0
+                    };
                 }
                 continue;
             }
             let f = self.aig.fanins(n).unwrap_or([Lit::FALSE; 2]);
             let at = |l: Lit| {
-                *pos.get(&l.node())
-                    .unwrap_or_else(|| panic!("{n} {f:?} nodes {nodes:?} leaves {n_leaves}"))
+                find(l.node()).unwrap_or_else(|_| {
+                    panic!("{n} {f:?} nodes {:?} leaves {n_leaves}", self.divs.nodes)
+                })
             };
             let (a, b) = (at(f[0]), at(f[1]));
             for w in 0..nw {

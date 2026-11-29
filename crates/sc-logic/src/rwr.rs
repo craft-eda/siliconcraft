@@ -467,7 +467,7 @@ impl Rw<'_> {
             i64::MAX
         };
         self.cuts.compute_recursive(&self.aig, node);
-        let list: Vec<_> = self.cuts.get(node).map(<[_]>::to_vec).unwrap_or_default();
+        let list = self.cuts.get(node).unwrap_or_default();
         let mut best: Option<Best> = None;
         let mut gain_best = -1i64;
         for cut in list.iter().skip(1) {

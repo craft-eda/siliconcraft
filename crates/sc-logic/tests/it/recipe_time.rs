@@ -183,9 +183,10 @@ fn recipe_time() {
                 d
             });
             println!(
-                "  {c:<16} ours {ours:8.3} s wall {cpu:8.3} s cpu  abc {}  ANDs {}",
+                "  {c:<16} ours {ours:8.3} s wall {cpu:8.3} s cpu  abc {}  ANDs {}  peak {} KiB",
                 theirs.map_or_else(|| "-".into(), |d| format!("{d:7.3} s cpu")),
-                cur.num_gates()
+                cur.num_gates(),
+                peak_kib(std::process::id()).unwrap_or(0)
             );
         }
         println!("  total ours {total:.3} s wall {total_cpu:.3} s cpu");
