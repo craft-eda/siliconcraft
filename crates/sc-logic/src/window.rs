@@ -61,16 +61,18 @@ pub fn mffc_cone(aig: &mut IncAig, root: u32, leaves: &[u32]) -> Vec<u32> {
     let size = aig.mffc_label(root, leaves);
     let mut out = Vec::with_capacity(size as usize);
     // The cone only (a few nodes): a set of ids, never an array of the network.
-    let mut seen: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+    let mut seen: Vec<u32> = Vec::with_capacity(size as usize + 2);
     // `Abc_NodeMffcConeSupp_rec`: a node is visited once, when it is first reached
-    let mut stack = vec![(root, false)];
+    let mut stack = Vec::with_capacity(32);
+    stack.push((root, false));
     while let Some((n, done)) = stack.pop() {
         if done {
             out.push(n);
             continue;
         }
-        if !seen.insert(n) {
-            continue;
+        match seen.binary_search(&n) {
+            Ok(_) => continue,
+            Err(i) => seen.insert(i, n),
         }
         stack.push((n, true));
         if let Some(f) = aig.fanins(n) {

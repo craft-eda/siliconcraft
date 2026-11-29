@@ -518,8 +518,10 @@ fn leaf_cost(g: &IncAig, visited: &[u32], node: u32, fanin_stop: usize) -> u32 {
 #[must_use]
 pub fn reconv_cut(g: &IncAig, root: u32, size_max: usize, fanin_stop: usize) -> Option<Vec<u32>> {
     let f = g.fanins(root)?;
-    let mut visited: Vec<u32> = vec![root, f[0].node(), f[1].node()];
-    let mut leaves: Vec<u32> = vec![f[0].node(), f[1].node()];
+    let mut visited: Vec<u32> = Vec::with_capacity(32);
+    visited.extend([root, f[0].node(), f[1].node()]);
+    let mut leaves: Vec<u32> = Vec::with_capacity(size_max + 2);
+    leaves.extend([f[0].node(), f[1].node()]);
     loop {
         let mut best_cost = 100u32;
         let mut best: Option<u32> = None;

@@ -63,8 +63,13 @@ fn abc_run(abc: &str, file: &str, cmds: &[&str]) -> (f64, f64) {
 
 /// The peak resident set (`VmHWM`, KiB) of the process `pid` from `/proc`.
 fn peak_kib(pid: u32) -> Option<u64> {
+    status_kib(pid, "VmHWM:")
+}
+
+/// A `kB` line of `/proc/<pid>/status`.
+fn status_kib(pid: u32, key: &str) -> Option<u64> {
     let t = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
-    let l = t.lines().find(|l| l.starts_with("VmHWM:"))?;
+    let l = t.lines().find(|l| l.starts_with(key))?;
     l.split_whitespace().nth(1)?.parse().ok()
 }
 
@@ -160,7 +165,8 @@ fn recipe_time() {
         let aig = sc_aiger::read(&bytes, f).expect("parse");
         let mut cur: Xag = from_aig(&aig).expect("net");
         println!("{name}: {} ANDs in", cur.num_gates());
-        let loaded = peak_kib(std::process::id()).unwrap_or(0);
+        drop((bytes, aig));
+        let loaded = status_kib(std::process::id(), "VmRSS:").unwrap_or(0);
         let (mut total, mut total_cpu) = (0.0, 0.0);
         let mut prev_abc = abc.as_ref().map_or(0.0, |a| abc_run(a, f, &["strash"]).1);
         let (mut abc_wall, mut abc_cpu) = (0.0, 0.0);
@@ -198,7 +204,7 @@ fn recipe_time() {
         }
         // The peak of the process: run one input for a number that is its own.
         println!(
-            "  peak RSS ours {} KiB (the process, {} KiB with the input loaded)",
+            "  peak RSS ours {} KiB (the process; {} KiB resident with the input loaded, the harness holds two copies of it)",
             peak_kib(std::process::id()).unwrap_or(0),
             loaded
         );
