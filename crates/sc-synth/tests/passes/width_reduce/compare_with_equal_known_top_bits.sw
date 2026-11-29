@@ -1,5 +1,5 @@
 # RUN: word(width_reduce)
-# MUTATE: narrow.icmp_prefix
+# MUTATE: width_reduce.icmp_prefix
 sc.word 1
 module "top" {
   %0 = input "a" : i4

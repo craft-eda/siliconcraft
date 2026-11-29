@@ -18,7 +18,7 @@ The runner of another crate is the same few lines: a `harness = false` test targ
 ## The file
 
 ```text
-# RUN: word(canonicalise{decoders=true})
+# RUN: word(canonicalize{decoders=true})
 # MUTATE: fold.decoder_off_by_one
 sc.word 1
 module "top" {
@@ -61,9 +61,9 @@ A test must be able to fail. `MUTATE:` names a fault that the pass carries for i
 | Name | Fault |
 |---|---|
 | `fold.<fault>` | A compare rule of `canonicalise` (`decoder_off_by_one`, `decoder_any_base`, `min_max_arms`, `borrow_low`, `add_eq_plain_k`, `add_ult_no_one`, `shift_off`, `arm_complement`). |
-| `narrow.<rule>` | A rule of `narrow` (`NarrowRule::name`: `known_const`, `add_narrow`, ...). |
+| `width_reduce.<rule>` | A rule of `narrow` (`NarrowRule::name`: `known_const`, `add_narrow`, ...). |
 | `facts.<rule>` | A rule of the analysis that `narrow` reads (`FactRule::name`). |
-| `unread.read_register` | `remove_unread` also removes a register that something reads. |
+| `dce.read_register` | `remove_unread` also removes a register that something reads. |
 
 A positive case names the fault of its rule. A negative case has none: its failure is the rule firing where it must not, which the `CHECK` lines see. A new fault hook goes into `Mutation` in `sc_synth::host`, with the case that detects it.
 
@@ -89,7 +89,7 @@ The fields are the tool, the command that made the recorded file (`{in}` and `{o
 `pass run` takes the IR from the header of the file (`sc.word` or `sc.bit`), runs the pipeline and prints the canonical text:
 
 ```sh
-sc pass run --path case.sw --pipeline 'word(canonicalise{decoders=false}, narrow)'
+sc pass run --path case.sw --pipeline 'word(canonicalize{decoders=false}, width_reduce)'
 ```
 
 They use the same code as the runner (`sc_synth::host`).

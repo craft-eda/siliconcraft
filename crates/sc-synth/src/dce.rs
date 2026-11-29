@@ -137,7 +137,7 @@ pub struct ModuleRemoval {
 
 /// A fault of [`RemoveUnread`] for the pass tests (the test-only hook of this pass).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UnreadFault {
+pub enum DceFault {
     /// The first register that something reads is removed too, and its readers read 0.
     ReadRegister,
 }
@@ -146,7 +146,7 @@ pub enum UnreadFault {
 #[derive(Debug, Default)]
 pub struct Dce {
     /// A fault for the tests of the pass; `None` in every flow.
-    pub fault: Option<UnreadFault>,
+    pub fault: Option<DceFault>,
     /// What the last run removed, by module in ID order, only modules that lost something.
     pub removed: Vec<ModuleRemoval>,
 }
@@ -215,7 +215,7 @@ impl Pass<BitSubject> for Dce {
         let _phase = env.live.phase("unread");
         self.removed.clear();
         let mut unread = unread_to_remove(&subject.ir, &subject.tops, &subject.kept)?;
-        if self.fault == Some(UnreadFault::ReadRegister) {
+        if self.fault == Some(DceFault::ReadRegister) {
             let victim = (0..subject.ir.node_count()).map(NodeId::new).find(|n| {
                 subject.ir.is_alive(*n) && subject.ir.node_kind(*n).is_seq() && !unread.contains(n)
             });

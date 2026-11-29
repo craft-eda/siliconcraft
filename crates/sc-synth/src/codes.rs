@@ -1759,6 +1759,6 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1506,
         summary: "a pass test names a mutation that does not exist",
-        explanation: "A `MUTATE:` line of a pass test names a test-only fault of a pass: `fold.<fault>` for the compare rules of `canonicalise`, `narrow.<rule>` for the rules of `narrow` and `facts.<rule>` for its analysis. The name is none of them. The test fails before it runs. Severity: error.",
+        explanation: "A `MUTATE:` line of a pass test names a test-only fault of a pass: `fold.<fault>` for the compare rules of `canonicalise`, `width_reduce.<rule>` for the rules of `narrow` and `facts.<rule>` for its analysis. The name is none of them. The test fails before it runs. Severity: error.",
     },
 ];

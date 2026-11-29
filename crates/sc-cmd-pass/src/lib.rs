@@ -144,11 +144,11 @@ impl Command<Ctx> for PassCmd {
         .with_examples(const { &[
             Example::command(
                 "Narrow the sum of a Word IR text",
-                "pass run --path crates/sc-app/help/data/narrow.sw --pipeline 'word(width_reduce)'",
+                "pass run --path crates/sc-app/help/data/width_reduce.sw --pipeline 'word(width_reduce)'",
             ),
             Example::command(
                 "Remove the register that nothing reads from a Bit IR text",
-                "pass run --path crates/sc-app/help/data/unread.sb --pipeline 'bit(dce)'",
+                "pass run --path crates/sc-app/help/data/dce.sb --pipeline 'bit(dce)'",
             ),
         ] })
         .with_diagnostics(&[
@@ -230,14 +230,11 @@ mod tests {
         let word = dir.join("a.sw");
         std::fs::write(
             &word,
-            std::fs::read_to_string("../sc-app/help/data/narrow.sw").expect("read"),
+            std::fs::read_to_string("../sc-app/help/data/width_reduce.sw").expect("read"),
         )
         .expect("write");
         let err = PassCmd
-            .run(
-                &mut ctx,
-                params(word.to_str().expect("utf8"), "bit(dce)"),
-            )
+            .run(&mut ctx, params(word.to_str().expect("utf8"), "bit(dce)"))
             .expect_err("wrong anchor");
         assert_eq!(err.code().as_str(), "SYN1502");
         std::fs::remove_dir_all(&dir).ok();

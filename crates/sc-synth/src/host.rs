@@ -15,7 +15,7 @@
 //!   `add_eq_shared`, `add_ult`; the rules `const_fold` to `or_eq_ult` have none) and `narrow`
 //!   takes `facts`. Another option, or a value of another type, is `SYN1504`.
 //! - Mutations. [`Mutation`] names the test-only fault hooks of the passes (`fold.<name>`,
-//!   `narrow.<rule>`, `facts.<rule>`). The pass tests run a case against a mutation and must see
+//!   `width_reduce.<rule>`, `facts.<rule>`). The pass tests run a case against a mutation and must see
 //!   it fail; no command reads one.
 //! - Cost. One run reads the text, runs the passes one after the other (each in parallel inside)
 //!   and prints; nothing here loops over modules times the design.
@@ -29,7 +29,7 @@ use sc_pass::{IrKind, Item, PassMeta, PassSpec, Pipeline, run_pass};
 use sc_word::{FactRule, FoldFlag, FoldMutation, FoldOpts, NarrowRule, WordIr};
 
 use crate::codes::{SYN1501, SYN1502, SYN1503, SYN1504, SYN1505, SYN1506};
-use crate::dce::{BitRefinement, BitSubject, Dce, UnreadFault};
+use crate::dce::{BitRefinement, BitSubject, Dce, DceFault};
 use crate::knobs::SynthKnobs;
 use crate::word::{WordRefinement, WordSubject};
 use crate::{Canonicalize, Gvn, WidthReduce};
@@ -40,11 +40,11 @@ pub enum Mutation {
     /// A fault of a compare rule of `canonicalise`.
     Fold(FoldMutation),
     /// A fault of a rule of `narrow`.
-    Narrow(NarrowRule),
+    WidthReduce(NarrowRule),
     /// A fault of the analysis that `narrow` reads.
     Facts(FactRule),
     /// A fault of `remove_unread`.
-    Unread(UnreadFault),
+    Dce(DceFault),
 }
 
 /// The names of the faults of `canonicalise`, as the `MUTATE:` line of a case writes them after
@@ -61,7 +61,7 @@ const FOLD_MUTATIONS: &[(&str, FoldMutation)] = &[
 ];
 
 impl Mutation {
-    /// The mutation called `name`: `fold.<fault>`, `narrow.<rule>` or `facts.<rule>`.
+    /// The mutation called `name`: `fold.<fault>`, `width_reduce.<rule>` or `facts.<rule>`.
     ///
     /// # Errors
     /// `SYN1506` for a name that is none of them.
@@ -71,24 +71,22 @@ impl Mutation {
                 .iter()
                 .find(|(n, _)| *n == rest)
                 .map(|(_, m)| Mutation::Fold(*m)),
-            "narrow" => NarrowRule::ALL
+            "width_reduce" => NarrowRule::ALL
                 .iter()
                 .find(|r| r.name() == rest)
-                .map(|r| Mutation::Narrow(*r)),
+                .map(|r| Mutation::WidthReduce(*r)),
             "facts" => FactRule::ALL
                 .iter()
                 .find(|r| r.name() == rest)
                 .map(|r| Mutation::Facts(*r)),
-            "unread" => {
-                (rest == "read_register").then_some(Mutation::Unread(UnreadFault::ReadRegister))
-            }
+            "dce" => (rest == "read_register").then_some(Mutation::Dce(DceFault::ReadRegister)),
             _ => None,
         });
         found.ok_or_else(|| {
             Diagnostic::new(
                 SYN1506,
                 format!(
-                    "`{name}` is no mutation: use `fold.<fault>`, `narrow.<rule>`, `facts.<rule>` or `unread.read_register`"
+                    "`{name}` is no mutation: use `fold.<fault>`, `width_reduce.<rule>`, `facts.<rule>` or `dce.read_register`"
                 ),
             )
         })
@@ -101,9 +99,9 @@ impl Mutation {
             .iter()
             .map(|(_, m)| Mutation::Fold(*m))
             .collect();
-        v.extend(NarrowRule::ALL.iter().map(|r| Mutation::Narrow(*r)));
+        v.extend(NarrowRule::ALL.iter().map(|r| Mutation::WidthReduce(*r)));
         v.extend(FactRule::ALL.iter().map(|r| Mutation::Facts(*r)));
-        v.push(Mutation::Unread(UnreadFault::ReadRegister));
+        v.push(Mutation::Dce(DceFault::ReadRegister));
         v
     }
 }
@@ -310,7 +308,7 @@ fn word_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Di
                 p.facts = bool_option(spec, k, v)?;
             }
             match mutation {
-                Some(Mutation::Narrow(r)) => p.mutant = Some(r),
+                Some(Mutation::WidthReduce(r)) => p.mutant = Some(r),
                 Some(Mutation::Facts(r)) => p.fact_mutant = Some(r),
                 _ => {}
             }
@@ -399,7 +397,7 @@ pub fn run_bit(
     let mut env = env("pass.bit");
     for _ in &specs {
         let mut pass = Dce::default();
-        if let Some(Mutation::Unread(f)) = mutation {
+        if let Some(Mutation::Dce(f)) = mutation {
             pass.fault = Some(f);
         }
         run_pass(&mut env, &mut pass, &mut subject, &BitRefinement)?;

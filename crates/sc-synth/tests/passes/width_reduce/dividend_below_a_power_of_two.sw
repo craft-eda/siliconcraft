@@ -1,5 +1,5 @@
 # RUN: word(width_reduce)
-# MUTATE: narrow.div_dividend
+# MUTATE: width_reduce.div_dividend
 sc.word 1
 module "top" {
   %0 = input "a" : i4

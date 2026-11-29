@@ -69,7 +69,7 @@ pub use clock_gating::{
     GateOp, GateRecord, GateReport, RelKind, Relation, Why, enables_kept_for_gating,
 };
 pub use codes::CODES;
-pub use dce::{BitRefinement, BitSubject, Dce, ModuleRemoval, UnreadFault};
+pub use dce::{BitRefinement, BitSubject, Dce, DceFault, ModuleRemoval};
 pub use equiv_record::{EQUIV_RECORD, EquivRecord, RecordKind, RecordRow};
 pub use ff_extract::{
     Carriers, ControlCounts, ENUMERATE_SELECTS, FfExtract, FlopKind, Limit, ProofBudget, Taken,

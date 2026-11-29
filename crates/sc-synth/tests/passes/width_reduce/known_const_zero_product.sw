@@ -1,5 +1,5 @@
 # RUN: word(width_reduce)
-# MUTATE: narrow.known_const
+# MUTATE: width_reduce.known_const
 sc.word 1
 module "top" {
   %0 = input "a" : i4

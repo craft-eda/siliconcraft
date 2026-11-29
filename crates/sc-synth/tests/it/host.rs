@@ -10,7 +10,7 @@ fn every_mutation_name_of_the_page_parses_and_no_other() {
         "narrow.known_const",
         "narrow.guarded_dividend",
         "facts.add_known",
-        "unread.read_register",
+        "dce.read_register",
     ] {
         assert!(Mutation::parse(name).is_ok(), "{name}");
     }

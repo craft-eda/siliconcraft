@@ -1,5 +1,5 @@
 # RUN: word(width_reduce)
-# MUTATE: narrow.guarded_dividend
+# MUTATE: width_reduce.guarded_dividend
 sc.word 1
 module "top" {
   %0 = input "a" : i4

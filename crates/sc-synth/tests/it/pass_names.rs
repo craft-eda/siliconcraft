@@ -61,3 +61,88 @@ fn the_ids_of_the_passes_are_the_expected_ones() {
         ]
     );
 }
+
+/// Every case file under `tests/passes`, as `(folder, path)`.
+fn case_files() -> Vec<(String, std::path::PathBuf)> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/passes");
+    let mut out = Vec::new();
+    for dir in std::fs::read_dir(&root).unwrap() {
+        let dir = dir.unwrap().path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let folder = dir.file_name().unwrap().to_string_lossy().into_owned();
+        for f in std::fs::read_dir(&dir).unwrap() {
+            out.push((folder.clone(), f.unwrap().path()));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The pass ids of a pipeline text such as `word(canonicalize{decoders=false}, width_reduce)`: the
+/// words that are neither an anchor (`word`, `bit`), a nest (`modules`) nor inside an option block.
+fn pass_ids(pipeline: &str) -> Vec<String> {
+    let mut depth = 0u32;
+    let mut text = String::new();
+    for c in pipeline.chars() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            c if depth == 0 => text.push(c),
+            _ => {}
+        }
+    }
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|w| !w.is_empty() && !["word", "bit", "modules"].contains(w))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn every_folder_under_tests_passes_is_a_registered_pass() {
+    let mut folders: Vec<String> = case_files().into_iter().map(|(f, _)| f).collect();
+    folders.dedup();
+    assert!(folders.len() > 2, "{folders:?}");
+    for f in folders {
+        // `pipeline` holds the cases of the pipeline text itself, not of one pass.
+        assert!(
+            f == "pipeline" || is_pass_name(&f),
+            "the folder `tests/passes/{f}` is not a pass id of the table"
+        );
+    }
+}
+
+#[test]
+fn every_pass_in_a_run_line_is_a_registered_pass() {
+    let mut seen = 0;
+    for (_, path) in case_files() {
+        let text = std::fs::read_to_string(&path).unwrap();
+        let Some(run) = text
+            .lines()
+            .find_map(|l| l.strip_prefix("# RUN:"))
+            .map(str::trim)
+        else {
+            continue;
+        };
+        for id in pass_ids(run) {
+            seen += 1;
+            assert!(
+                is_pass_name(&id),
+                "`{id}` in the RUN line of {} is not a pass id of the table",
+                path.display()
+            );
+        }
+    }
+    assert!(seen > 50, "only {seen} pass ids in RUN lines");
+}
+
+#[test]
+fn the_pass_ids_of_a_pipeline_text_skip_anchors_and_options() {
+    assert_eq!(
+        pass_ids("word(canonicalize{decoders=false}, width_reduce)"),
+        ["canonicalize", "width_reduce"]
+    );
+    assert_eq!(pass_ids("modules(narrow)"), ["narrow"]);
+    assert_eq!(pass_ids("bit(dce)"), ["dce"]);
+}
