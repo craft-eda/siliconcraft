@@ -25,7 +25,8 @@ const PROPTEST_SEED: &str = "20261025";
 pub enum Mode {
     /// Everything, the native workstation included.
     Full,
-    /// The crates a change touches, their dependents and the cheap checks.
+    /// The crates a change touches and their direct dependents (tested), the rest of their
+    /// dependents (checked) and the cheap checks.
     Affected { base: Option<String> },
 }
 
@@ -44,6 +45,15 @@ impl Scope {
             Self::Workspace
         } else {
             Self::Packages(sel.crates.iter().cloned().collect())
+        }
+    }
+
+    /// The crates whose tests run: the changed crates and their direct dependents.
+    fn tested(sel: &Selection) -> Self {
+        if sel.is_full() {
+            Self::Workspace
+        } else {
+            Self::Packages(sel.tested.iter().cloned().collect())
         }
     }
 
@@ -110,7 +120,17 @@ fn report(sel: Selection) -> Selection {
         }
     } else {
         let list: Vec<&str> = sel.crates.iter().map(String::as_str).collect();
-        eprintln!("ci: selected {} crate(s): {}", list.len(), list.join(" "));
+        eprintln!(
+            "ci: selected {} crate(s) to check: {}",
+            list.len(),
+            list.join(" ")
+        );
+        let tested: Vec<&str> = sel.tested.iter().map(String::as_str).collect();
+        eprintln!(
+            "ci: testing {} of them (changed and direct dependents): {}",
+            tested.len(),
+            tested.join(" ")
+        );
     }
     sel
 }
@@ -243,7 +263,6 @@ fn test_env(icd: Option<&str>) -> Vec<(&str, &str)> {
 
 /// The cargo steps: lint, build checks, rustdoc, unused dependencies and tests.
 fn cargo_checks(root: &Path, sel: &Selection, scope: &Scope, cache: bool) -> Result<()> {
-    let has = |c: &str| sel.crates.contains(c);
     let icd = std::env::var("SC_LVP_ICD").ok();
     let seed = test_env(icd.as_deref());
     if scope.is_empty() {
@@ -263,63 +282,7 @@ fn cargo_checks(root: &Path, sel: &Selection, scope: &Scope, cache: bool) -> Res
             &[],
         )?;
     }
-    // The optional features of sc-app must keep building and passing on their own.
-    if has("sc-app") {
-        cmd::run(
-            "cargo",
-            &[
-                "clippy",
-                "-p",
-                "sc-app",
-                "--no-default-features",
-                "--all-targets",
-                "--locked",
-                "--",
-                "-D",
-                "warnings",
-            ],
-        )?;
-    } else {
-        skip("sc-app without default features", "sc-app is not affected");
-    }
-    // The profiling feature must keep building.
-    for krate in ["sc-app", "sc-cli"] {
-        if has(krate) {
-            cmd::run(
-                "cargo",
-                &["check", "-p", krate, "--features", "tracy", "--locked"],
-            )?;
-        } else {
-            skip(
-                &format!("tracy check of {krate}"),
-                "the crate is not affected",
-            );
-        }
-    }
-    // The trace test of the tracy build needs the feature, so the plain test run never builds it.
-    if has("sc-app") {
-        cmd::run(
-            "cargo",
-            &[
-                "nextest",
-                "run",
-                "-p",
-                "sc-app",
-                "--features",
-                "tracy",
-                "--test",
-                "trace_tracy",
-                "--locked",
-            ],
-        )?;
-    } else {
-        skip("tracy trace test of sc-app", "sc-app is not affected");
-    }
-    if has("sc-cli") {
-        sc_cli_without_tui(root, cache)?;
-    } else {
-        skip("sc-cli without default features", "sc-cli is not affected");
-    }
+    feature_variants(root, sel, &seed, cache)?;
     if !scope.is_empty() {
         cargo_scoped(
             &["doc"],
@@ -329,43 +292,102 @@ fn cargo_checks(root: &Path, sel: &Selection, scope: &Scope, cache: bool) -> Res
         )?;
     }
     cmd::run("cargo-machete", &[])?;
-    if !scope.is_empty() {
-        testcache::nextest(root, &scope.args(), &[], &seed, cache)?;
-    }
-    if has("sc-app") {
-        let scope = ["-p".to_owned(), "sc-app".to_owned()];
-        testcache::nextest(root, &scope, &["--no-default-features"], &seed, cache)?;
+    let tested = Scope::tested(sel);
+    if !tested.is_empty() {
+        testcache::nextest(root, &tested.args(), &[], &seed, cache)?;
     }
     Ok(())
 }
 
-/// The terminal UI is the default feature `tui` of sc-cli; without it `sc run FLOW` still
-/// builds and prints plain lines. The scoped runs cover the default. The features `highlight`
-/// (syntax colours of RTL snippets, a C grammar) and `tcl` (Tcl flow scripts, on in release
-/// builds) are not default features, so they are tested here in one run with both on: the
-/// scoped run has both off, this one has both on, so every feature is tested in both states.
-/// The scoped clippy run lints their code with `--all-features`. Each variant is a separate
-/// feature set, so it builds the dependency stack again; one run for the two keeps that at one.
-fn sc_cli_without_tui(root: &Path, cache: bool) -> Result<()> {
+/// The feature sets of a crate beyond the default one, each a separate cargo feature selection.
+/// The full run lints, builds and tests them; an affected run builds them (all targets) when the
+/// crate itself changed. One table serves both, so they cannot drift.
+///
+/// `sc-app`: without default features, and the profiling feature `tracy` (builds the Tracy C++
+/// client). `sc-cli`: without the default terminal UI (`sc run FLOW` then prints plain lines),
+/// `tracy`, and `highlight` (syntax colours of RTL snippets, a C grammar), which is off in the
+/// scoped run, so every feature is tested in both states. The scoped clippy run lints their code
+/// with `--all-features`.
+const VARIANTS: [(&str, &[&[&str]]); 2] = [
+    (
+        "sc-app",
+        &[&["--no-default-features"], &["--features", "tracy"]],
+    ),
+    (
+        "sc-cli",
+        &[
+            &["--no-default-features"],
+            &["--features", "tracy"],
+            &["--features", "highlight"],
+        ],
+    ),
+];
+
+/// The feature variants. The full run: clippy of the no-default builds, the check of the `tracy`
+/// builds, the `trace_tracy` test and the tests of the variants. An affected run: one
+/// `cargo check --all-targets` per variant of a crate whose own files changed; the full run is
+/// the backstop for the tests of the variants.
+fn feature_variants(
+    root: &Path,
+    sel: &Selection,
+    seed: &[(&str, &str)],
+    cache: bool,
+) -> Result<()> {
+    if !sel.is_full() {
+        for (krate, variants) in VARIANTS {
+            if !sel.changed.contains(krate) {
+                skip(
+                    &format!("feature variants of {krate}"),
+                    &format!("feature variants run in the full run; {krate} did not change itself"),
+                );
+                continue;
+            }
+            for features in variants {
+                let mut args = vec!["check", "-p", krate, "--all-targets", "--locked"];
+                args.extend_from_slice(features);
+                cmd::run("cargo", &args)?;
+            }
+        }
+        return Ok(());
+    }
+    for (krate, variants) in VARIANTS {
+        for features in variants {
+            let mut args = vec!["-p", krate, "--all-targets", "--locked"];
+            args.extend_from_slice(features);
+            if features.contains(&"--no-default-features") {
+                let mut clippy = vec!["clippy"];
+                clippy.extend_from_slice(&args);
+                clippy.extend_from_slice(&["--", "-D", "warnings"]);
+                cmd::run("cargo", &clippy)?;
+            } else if features.contains(&"tracy") {
+                let mut check = vec!["check", "-p", krate, "--locked"];
+                check.extend_from_slice(features);
+                cmd::run("cargo", &check)?;
+            }
+        }
+    }
+    // The trace test of the tracy build needs the feature, so the plain test run never builds it.
     cmd::run(
         "cargo",
         &[
-            "clippy",
+            "nextest",
+            "run",
             "-p",
-            "sc-cli",
-            "--no-default-features",
-            "--all-targets",
+            "sc-app",
+            "--features",
+            "tracy",
+            "--test",
+            "trace_tracy",
             "--locked",
-            "--",
-            "-D",
-            "warnings",
         ],
     )?;
-    let scope = ["-p".to_owned(), "sc-cli".to_owned()];
-    let icd = std::env::var("SC_LVP_ICD").ok();
-    let seed = test_env(icd.as_deref());
-    testcache::nextest(root, &scope, &["--no-default-features"], &seed, cache)?;
-    testcache::nextest(root, &scope, &["--features", "highlight"], &seed, cache)
+    for (krate, variants) in VARIANTS {
+        let scope = ["-p".to_owned(), krate.to_owned()];
+        for features in variants.iter().filter(|f| !f.contains(&"tracy")) {
+            testcache::nextest(root, &scope, features, seed, cache)?;
+        }
+    }
+    Ok(())
 }
 
 fn isolated_tests(root: &std::path::Path) -> Result<()> {
@@ -494,6 +516,28 @@ mod tests {
         };
         assert_eq!(Scope::of(&part).args(), ["-p", "a", "-p", "b"]);
         assert!(Scope::of(&Selection::default()).is_empty());
+    }
+
+    #[test]
+    fn the_test_scope_is_the_tested_set_not_the_checked_set() {
+        let sel = Selection {
+            changed: ["a".to_owned()].into(),
+            tested: ["a".to_owned(), "b".to_owned()].into(),
+            crates: ["a".to_owned(), "b".to_owned(), "c".to_owned()].into(),
+            ..Selection::default()
+        };
+        assert_eq!(Scope::tested(&sel).args(), ["-p", "a", "-p", "b"]);
+        assert_eq!(Scope::of(&sel).args(), ["-p", "a", "-p", "b", "-p", "c"]);
+        let ws = affected::Workspace::default();
+        let full = affected::full_selection(&ws, vec!["x".into()]);
+        assert_eq!(Scope::tested(&full), Scope::Workspace);
+    }
+
+    #[test]
+    fn the_variant_table_names_the_feature_sets_of_both_crates() {
+        let table: Vec<(&str, usize)> = VARIANTS.iter().map(|(c, v)| (*c, v.len())).collect();
+        assert_eq!(table, [("sc-app", 2), ("sc-cli", 3)]);
+        assert!(VARIANTS[1].1.contains(&&["--features", "highlight"][..]));
     }
 
     #[test]

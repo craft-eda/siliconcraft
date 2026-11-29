@@ -3,7 +3,8 @@
 //!
 //! The changed files come from git. Each file maps to the crates that own it, then the
 //! selection grows by the reverse dependency closure (every crate that depends on a selected
-//! crate through a normal, build or dev edge). A change that can alter every build selects the
+//! crate through a normal, build or dev edge) for the build and lint steps; the tests run for the
+//! changed crates and their direct dependents. A change that can alter every build selects the
 //! full run. The rules are in `xtask/AGENTS.md`; the code is a pure function of the changed
 //! paths and the workspace, so the tests need no git history.
 
@@ -91,7 +92,13 @@ pub struct Workspace {
 pub struct Selection {
     /// Why the run is full; empty when it is not.
     pub full: Vec<String>,
-    /// The selected crates, with the reverse dependency closure; every crate when full.
+    /// The crates the changed paths map to (their own files changed); every crate when full.
+    pub changed: BTreeSet<String>,
+    /// The crates whose tests run: the changed crates and their direct dependents; the same as
+    /// `crates` when full and for a tooling change.
+    pub tested: BTreeSet<String>,
+    /// The crates to build, lint and document: the changed crates with the reverse dependency
+    /// closure; every crate when full.
     pub crates: BTreeSet<String>,
     /// The docs build runs.
     pub docs: bool,
@@ -113,6 +120,15 @@ impl Selection {
 /// that owns it (its tests run) and goes no further: the dependents of that package see
 /// unchanged code.
 pub fn closure(ws: &Workspace, seeds: &BTreeSet<String>) -> BTreeSet<String> {
+    reach(ws, seeds, true)
+}
+
+/// The seeds and the crates one edge above them (a normal, build or dev edge).
+pub fn direct(ws: &Workspace, seeds: &BTreeSet<String>) -> BTreeSet<String> {
+    reach(ws, seeds, false)
+}
+
+fn reach(ws: &Workspace, seeds: &BTreeSet<String>, transitive: bool) -> BTreeSet<String> {
     let mut dependents: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     let mut dev_dependents: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for p in &ws.packages {
@@ -127,7 +143,7 @@ pub fn closure(ws: &Workspace, seeds: &BTreeSet<String>) -> BTreeSet<String> {
     let mut todo: Vec<&str> = seeds.iter().map(String::as_str).collect();
     while let Some(c) = todo.pop() {
         for &d in dependents.get(c).map_or(&[][..], Vec::as_slice) {
-            if out.insert(d.to_owned()) {
+            if out.insert(d.to_owned()) && transitive {
                 todo.push(d);
             }
         }
@@ -201,6 +217,7 @@ pub fn select(ws: &Workspace, changed: &[String]) -> Selection {
         return full_selection(ws, full);
     }
     let mut crates = closure(ws, &seeds);
+    let mut tested = direct(ws, &seeds);
     if tooling {
         crates.extend(
             ws.packages
@@ -208,10 +225,13 @@ pub fn select(ws: &Workspace, changed: &[String]) -> Selection {
                 .filter(|p| !GUI_CRATES.contains(&p.name.as_str()))
                 .map(|p| p.name.clone()),
         );
+        tested.clone_from(&crates);
     }
     let cli = crates.contains(CLI_CRATE);
     Selection {
         full,
+        changed: seeds,
+        tested,
         crates,
         docs: docs || cli || tooling,
         guide: guide || cli || tooling,
@@ -221,9 +241,12 @@ pub fn select(ws: &Workspace, changed: &[String]) -> Selection {
 
 /// The selection of the full run.
 pub fn full_selection(ws: &Workspace, why: Vec<String>) -> Selection {
+    let all: BTreeSet<String> = ws.packages.iter().map(|p| p.name.clone()).collect();
     Selection {
         full: why,
-        crates: ws.packages.iter().map(|p| p.name.clone()).collect(),
+        changed: all.clone(),
+        tested: all.clone(),
+        crates: all,
         docs: true,
         guide: true,
         help: true,
@@ -517,6 +540,83 @@ mod tests {
         assert!(closure(&ws, &seeds).contains("xtask-stack"));
         let s = sel(&ws, &["crates/sc-word/src/lib.rs"]);
         assert!(s.crates.contains("sc-cli") && s.crates.contains("sc-fmt"));
+    }
+
+    fn set(s: &BTreeSet<String>) -> Vec<&str> {
+        s.iter().map(String::as_str).collect()
+    }
+
+    /// a <- b <- c: c depends on b, b depends on a.
+    fn chain() -> Workspace {
+        Workspace {
+            packages: vec![
+                pkg("a", "crates/a", &[]),
+                pkg("b", "crates/b", &["a"]),
+                pkg("c", "crates/c", &["b"]),
+            ],
+            external_inputs: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn tests_cover_changed_and_direct_dependents_checks_the_closure() {
+        let ws = chain();
+        let s = sel(&ws, &["crates/a/src/lib.rs"]);
+        assert_eq!(set(&s.changed), ["a"]);
+        assert_eq!(set(&s.tested), ["a", "b"]);
+        assert_eq!(set(&s.crates), ["a", "b", "c"]);
+        let s = sel(&ws, &["crates/b/src/lib.rs"]);
+        assert_eq!(set(&s.changed), ["b"]);
+        assert_eq!(set(&s.tested), ["b", "c"]);
+        let s = sel(&ws, &["crates/c/src/lib.rs"]);
+        assert_eq!(set(&s.tested), ["c"]);
+    }
+
+    #[test]
+    fn a_dev_edge_tests_its_owner_only() {
+        let ws = Workspace {
+            packages: vec![
+                pkg("data", "crates/data", &[]),
+                pkg_dev("lib", "crates/lib", &[], &["data"]),
+                pkg("top", "crates/top", &["lib"]),
+            ],
+            external_inputs: Vec::new(),
+        };
+        let s = sel(&ws, &["crates/data/src/lib.rs"]);
+        assert_eq!(set(&s.tested), ["data", "lib"]);
+        assert_eq!(set(&s.crates), ["data", "lib"]);
+        let s = sel(&ws, &["crates/lib/src/lib.rs"]);
+        assert_eq!(set(&s.tested), ["lib", "top"]);
+    }
+
+    #[test]
+    fn an_included_file_changes_its_crate_and_tests_its_dependents() {
+        let mut ws = chain();
+        ws.external_inputs
+            .push(("docs/x/data.tsv".to_owned(), "a".to_owned()));
+        let s = sel(&ws, &["docs/x/data.tsv"]);
+        assert_eq!(set(&s.changed), ["a"]);
+        assert_eq!(set(&s.tested), ["a", "b"]);
+        assert_eq!(set(&s.crates), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn tooling_tests_everything_it_checks_and_changes_only_itself() {
+        let mut ws = chain();
+        ws.packages.push(pkg("xtask", "xtask", &[]));
+        let s = sel(&ws, &["xtask/src/ci.rs"]);
+        assert_eq!(s.tested, s.crates);
+        assert_eq!(set(&s.tested), ["a", "b", "c", "xtask"]);
+        assert_eq!(set(&s.changed), ["xtask"]);
+    }
+
+    #[test]
+    fn the_full_run_changes_tests_and_checks_every_crate() {
+        let ws = chain();
+        let s = full_selection(&ws, vec!["x".into()]);
+        assert_eq!(set(&s.changed), ["a", "b", "c"]);
+        assert_eq!(s.tested, s.crates);
+        assert_eq!(set(&s.tested), ["a", "b", "c"]);
     }
 
     #[test]
