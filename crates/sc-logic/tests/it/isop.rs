@@ -169,7 +169,7 @@ fn an_on_set_outside_the_care_set_is_refused() {
 fn functions_of_ten_variables_that_read_a_few_of_them_get_a_prime_irredundant_cover() {
     // The wide recursion skips the variables a table does not read and hands one word on below
     // variable 6: functions of 3 to 5 chosen variables of 10 reach every such path.
-    let mut s = 0x0DDB_A11u64;
+    let mut s = 0x00DD_BA11_u64;
     for k in 3..=5usize {
         for _ in 0..30 {
             let vars: Vec<u8> = (0..k)
