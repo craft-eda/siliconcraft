@@ -12,7 +12,7 @@
 //! AND form on the clock `!c`, so it is the same AND in the Bit IR and maps the same way, with
 //! the inverters of the clock and of the output placed by the cover.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind, SeqId, SetReset};
@@ -505,7 +505,7 @@ pub(crate) fn read_gates_as_enables(ir: &mut BitIr) -> Result<GateReading, Diagn
         .collect();
     ands.sort_unstable_by_key(|n| n.raw());
     ands.dedup();
-    drop_unread_gates(ir, ands)?;
+    drop_unread_gates(ir, &ands)?;
     Ok(out)
 }
 
@@ -549,43 +549,15 @@ fn fold_sync(
     Ok(x)
 }
 
-/// Kills the gate ANDs of `ands` (sorted by node, no repeats) that nothing reads, and their
-/// latches when only those ANDs read them: the outermost first, one level a round (an inner
-/// gate AND is read by the latch of the next gate until that latch is gone). A round costs one
-/// pass over the design and a binary search for each read.
-fn drop_unread_gates(ir: &mut BitIr, mut ands: Vec<NodeId>) -> Result<(), Diagnostic> {
-    while !ands.is_empty() {
-        let mut latches: Vec<NodeId> = ands
-            .iter()
-            .filter_map(|&a| latch_form(ir, a).map(|(_, _, l)| l))
-            .collect();
-        latches.sort_unstable_by_key(|n| n.raw());
-        latches.dedup();
-        let nodes: Vec<NodeId> = ands.iter().chain(&latches).copied().collect();
-        let reads = ir.reads_of(&nodes);
-        let (r_and, r_latch) = reads.split_at(ands.len());
-        // In the order of `ands`, so sorted by node.
-        let dead_and: Vec<NodeId> = ands
-            .iter()
-            .zip(r_and)
-            .filter(|(_, (logic, other))| logic.is_empty() && *other == 0)
-            .map(|(&a, _)| a)
-            .collect();
-        if dead_and.is_empty() {
-            break;
-        }
-        let is_dead = |r: &NodeId| dead_and.binary_search_by_key(&r.raw(), |n| n.raw()).is_ok();
-        let dead_latch = latches
-            .iter()
-            .zip(r_latch)
-            .filter(|(_, (logic, other))| *other == 0 && logic.iter().all(is_dead))
-            .map(|(&l, _)| l);
-        let mut dead = dead_and.clone();
-        dead.extend(dead_latch);
-        ir.kill_nodes(&dead)?;
-        ands.retain(|a| !is_dead(a));
-    }
-    Ok(())
+/// Kills the gate ANDs of `ands` that nothing reads, and their latches when only those ANDs
+/// read them.
+fn drop_unread_gates(ir: &mut BitIr, ands: &[NodeId]) -> Result<(), Diagnostic> {
+    let mut among: BTreeSet<NodeId> = ands.iter().copied().collect();
+    among.extend(
+        ands.iter()
+            .filter_map(|&a| latch_form(ir, a).map(|(_, _, l)| l)),
+    );
+    crate::sweep::kill_unread_among(ir, &[], true, &among).map(|_| ())
 }
 
 #[cfg(test)]

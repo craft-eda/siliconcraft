@@ -38,7 +38,6 @@ use sc_api::diag::Diagnostic;
 use sc_word::{OpId, OpKind, ValueId, WModuleId, WordIr};
 
 use super::holds::{Concats, Res, Slot, resolve};
-use super::kill_unread;
 
 /// The most multiplexers of the data of one register that the walk goes through.
 const MAX_DEPTH: usize = 256;
@@ -141,7 +140,7 @@ pub(super) fn normalise_module(
         arms += 1;
     }
     if !dead.is_empty() {
-        kill_unread(ir, m, dead)?;
+        ir.kill_unread_among(m, dead)?;
     }
     Ok(arms)
 }

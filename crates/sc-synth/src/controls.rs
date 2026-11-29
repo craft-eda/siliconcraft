@@ -455,7 +455,7 @@ pub fn take_controls_with(
                 notes.push(n);
             }
         }
-        kill_unread(&mut ir, m, bypassed)?;
+        ir.kill_unread_among(m, bypassed)?;
     }
     Ok(Taken { ir, counts, notes })
 }
@@ -1089,29 +1089,6 @@ pub fn verify_controls(
         }
     }
     Ok(out)
-}
-
-/// Kills the ops of `cands` (of module `m`) that no live op outside the set reads.
-fn kill_unread(ir: &mut WordIr, m: WModuleId, cands: Vec<OpId>) -> Result<(), Diagnostic> {
-    let mut set: BTreeSet<OpId> = cands.into_iter().collect();
-    loop {
-        let mut read: BTreeSet<ValueId> = BTreeSet::new();
-        for op in ir.ops_of(m) {
-            if !set.contains(&op) {
-                read.extend(ir.op_args(op));
-            }
-        }
-        let before = set.len();
-        set.retain(|op| !ir.op_results(*op).any(|v| read.contains(&ValueId::new(v))));
-        if set.len() == before {
-            break;
-        }
-    }
-    let ops: Vec<OpId> = set.into_iter().collect();
-    if ops.is_empty() {
-        return Ok(());
-    }
-    ir.kill_ops(&ops)
 }
 
 /// [`take_controls_with`] as a pass of the runner, on the job of the step. `counts` and `notes`

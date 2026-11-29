@@ -1610,27 +1610,12 @@ fn drop_losers(
     bindings: &[SeqBinding],
 ) -> Result<(), Diagnostic> {
     let created: BTreeSet<NodeId> = made.values().map(|l| l.node()).collect();
-    let mut keep: BTreeSet<NodeId> = BTreeSet::new();
-    let mut stack: Vec<NodeId> = bindings
+    let roots: Vec<NodeId> = bindings
         .iter()
         .flat_map(|b| b.pins.iter().map(|p| p.lit.node()))
         .filter(|n| created.contains(n))
         .collect();
-    while let Some(n) = stack.pop() {
-        if keep.insert(n) {
-            stack.extend(
-                ir.fanins(n)
-                    .into_iter()
-                    .map(Lit::node)
-                    .filter(|f| created.contains(f) && !keep.contains(f)),
-            );
-        }
-    }
-    let lost: Vec<NodeId> = created.difference(&keep).copied().collect();
-    if lost.is_empty() {
-        return Ok(());
-    }
-    ir.kill_nodes(&lost)
+    crate::sweep::kill_unread_among(ir, &roots, false, &created).map(|_| ())
 }
 
 /// The build of a register: the smallest area, unless its data path is longer than the

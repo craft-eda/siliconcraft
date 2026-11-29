@@ -1417,6 +1417,38 @@ impl WordIr {
         Ok(u32::try_from(slots.len()).unwrap_or(u32::MAX))
     }
 
+    /// Kills the ops of `cands` (of module `m`) that no live op outside the set reads, and the
+    /// ops of `cands` that only those ops read: the set shrinks until every op left is read
+    /// from outside it. The ops left in the set are kept.
+    ///
+    /// # Errors
+    /// The errors of [`WordIr::kill_ops`].
+    pub fn kill_unread_among(&mut self, m: WModuleId, cands: Vec<OpId>) -> Result<(), Diagnostic> {
+        let mut set: BTreeSet<OpId> = cands.into_iter().collect();
+        loop {
+            let mut read: BTreeSet<ValueId> = BTreeSet::new();
+            for op in self.ops_of(m) {
+                if !set.contains(&op) {
+                    read.extend(self.op_args(op));
+                }
+            }
+            let before = set.len();
+            set.retain(|op| {
+                !self
+                    .op_results(*op)
+                    .any(|v| read.contains(&ValueId::new(v)))
+            });
+            if set.len() == before {
+                break;
+            }
+        }
+        let ops: Vec<OpId> = set.into_iter().collect();
+        if ops.is_empty() {
+            return Ok(());
+        }
+        self.kill_ops(&ops)
+    }
+
     /// Kills several ops with one pass over the operand pool. An op may be listed twice, and
     /// ops of the list may read each other. Nothing changes when the call fails.
     ///

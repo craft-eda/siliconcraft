@@ -233,6 +233,41 @@ impl Pass<BitSubject> for RemoveUnread {
     }
 }
 
+/// Kills the nodes of `among` that nothing reads: the one walk of [`BitIr::unread_nodes`], with
+/// the nodes `roots` counted as read (what a caller holds outside the rows), cut to the
+/// candidates. The callers that build logic and drop what lost use this instead of a walk of
+/// their own. With `registers_read` every register, latch and clock gate outside `among` counts as read, so
+/// what one of them reads stays whether or not anything reads the register; without it a
+/// register that nothing reads is dead and so is what only it reads. Returns the number of
+/// nodes killed.
+///
+/// # Errors
+/// `BIT0101` as for [`BitIr::unread_nodes_with_roots`], and the errors of [`BitIr::kill_nodes`].
+pub fn kill_unread_among(
+    ir: &mut BitIr,
+    roots: &[NodeId],
+    registers_read: bool,
+    among: &BTreeSet<NodeId>,
+) -> Result<usize, Diagnostic> {
+    let mut roots = roots.to_vec();
+    if registers_read {
+        for m in ir.modules() {
+            roots.extend(
+                ir.nodes_of(m)
+                    .into_iter()
+                    .filter(|&n| ir.node_kind(n).is_seq() && !among.contains(&n)),
+            );
+        }
+    }
+    let dead: Vec<NodeId> = ir
+        .unread_nodes_with_roots(&roots)?
+        .into_iter()
+        .filter(|n| among.contains(n))
+        .collect();
+    ir.kill_nodes(&dead)?;
+    Ok(dead.len())
+}
+
 /// The nodes the pass removes: what [`BitIr::unread_nodes`] finds, and, in a module in which the
 /// walk across the instance tree finds a register unread, everything that walk finds unread in
 /// that module.
