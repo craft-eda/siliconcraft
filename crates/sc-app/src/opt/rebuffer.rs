@@ -781,7 +781,7 @@ params = {}
     }
 
     fn run(&self, ctx: &mut Ctx, _p: RebufferParams) -> Result<RebufferOut, Diagnostic> {
-        crate::timing::note_first_scenario(ctx, "opt.rebuffer");
+        sc_timing::ctx::note_first_scenario(ctx, "opt.rebuffer");
         run_with(ctx, None)
     }
 }
@@ -828,7 +828,7 @@ fn body(
             "the design has no library set",
         ));
     };
-    let marks = crate::timing::dont_touch_marks(ctx)?;
+    let marks = sc_timing::ctx::dont_touch_marks(ctx)?;
     let mut blocked = sc_opt::Blocked::default();
     let dont_use = match DontUse::from_knobs(&ctx.env.knobs) {
         Ok(d) => d,

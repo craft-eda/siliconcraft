@@ -239,7 +239,7 @@ params = {}
     }
 
     fn run(&self, ctx: &mut Ctx, p: BufferParams) -> Result<BufferOut, Diagnostic> {
-        crate::timing::note_first_scenario(ctx, "opt.buffer");
+        sc_timing::ctx::note_first_scenario(ctx, "opt.buffer");
         run(ctx, false, false, p.def_out.as_deref())
     }
 }
@@ -350,7 +350,7 @@ params = {}
     }
 
     fn run(&self, ctx: &mut Ctx, p: RepairDesignParams) -> Result<BufferOut, Diagnostic> {
-        crate::timing::note_first_scenario(ctx, "opt.repair_design");
+        sc_timing::ctx::note_first_scenario(ctx, "opt.repair_design");
         run_inner(
             ctx,
             false,
@@ -496,7 +496,7 @@ params = {}
     }
 
     fn run(&self, ctx: &mut Ctx, p: BufferTreesParams) -> Result<BufferOut, Diagnostic> {
-        crate::timing::note_first_scenario(ctx, "opt.buffer_trees");
+        sc_timing::ctx::note_first_scenario(ctx, "opt.buffer_trees");
         require_committed(&ctx.db.snapshot(), ctx.db.id())?;
         run_inner(
             ctx,
@@ -606,7 +606,7 @@ params = {}
     }
 
     fn run(&self, ctx: &mut Ctx, p: LogicalTreesParams) -> Result<BufferOut, Diagnostic> {
-        crate::timing::note_first_scenario(ctx, "opt.logical_trees");
+        sc_timing::ctx::note_first_scenario(ctx, "opt.logical_trees");
         run_inner(
             ctx,
             false,

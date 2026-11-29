@@ -930,7 +930,7 @@ impl Command<Ctx> for RefineCmd {
 
     #[allow(clippy::too_many_lines, reason = "the rounds in order")]
     fn run(&self, ctx: &mut Ctx, _: RefineParams) -> Result<RefineOut, Diagnostic> {
-        crate::timing::note_first_scenario(ctx, "cts.refine");
+        sc_timing::ctx::note_first_scenario(ctx, "cts.refine");
         let k = CtsKnobs::from_values(&ctx.env.knobs)?;
         let rk = CtsRefineKnobs::from_values(&ctx.env.knobs)?;
         let s = {

@@ -491,7 +491,7 @@ params = {}
     }
 
     fn run(&self, ctx: &mut Ctx, p: RepairTimingParams) -> Result<RepairTimingOut, Diagnostic> {
-        crate::timing::note_first_scenario(ctx, "opt.repair_timing");
+        sc_timing::ctx::note_first_scenario(ctx, "opt.repair_timing");
         let mut commits = 0_u32;
         if p.mode == Mode::Setup && p.max_rounds.is_some() {
             return Err(Diagnostic::new(

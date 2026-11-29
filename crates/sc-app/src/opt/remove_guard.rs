@@ -77,7 +77,7 @@ pub(super) fn guard(
     let d = &snap.design;
     let mut g = Guard::default();
     // The clock nets: the net of every pin of a candidate that is a member of the network.
-    let t = crate::timing::clock_network_timer(ctx).map_err(|e| {
+    let t = sc_timing::ctx::clock_network_timer(ctx).map_err(|e| {
         // The timer reads the constraints first: a query it cannot resolve leaves open which
         // buffers the constraints name. Errors of the clock network pass through.
         const QUERY_CODES: [&str; 6] = [

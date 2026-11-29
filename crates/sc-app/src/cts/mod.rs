@@ -711,7 +711,7 @@ fn tree_latency(
         return latencies_from(&*t, &pins, &sinks, lat_trees, bins).map(Some);
     }
     // The latency of real trees: a report never reads the buffered-net model.
-    let mut t = match crate::timing::clock_network_timer(ctx) {
+    let mut t = match sc_timing::ctx::clock_network_timer(ctx) {
         Ok(t) => t,
         Err(e) => {
             ctx.env.emit(Diagnostic::new(
@@ -1182,7 +1182,7 @@ impl Command<Ctx> for ReportCmd {
         reason = "the scope, the figures, the latency and the output in order"
     )]
     fn run(&self, ctx: &mut Ctx, p: ReportParams) -> Result<ReportOut, Diagnostic> {
-        crate::timing::note_first_scenario(ctx, "cts.report");
+        sc_timing::ctx::note_first_scenario(ctx, "cts.report");
         let snap = ctx.db.snapshot();
         let rec = ClockTreeRecord::of(&snap.design)
             .cloned()

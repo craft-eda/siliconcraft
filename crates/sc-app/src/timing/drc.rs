@@ -14,7 +14,8 @@ use sc_timing::{Rf, Timer};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{KNOBS_NO_MODEL, timer_without_model};
+use super::timer_without_model;
+use sc_timing::ctx::KNOBS_NO_MODEL;
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(DrcCmd));
@@ -234,7 +235,7 @@ params = {}
         let sc = if p.scenario.is_some() {
             super::scenario_of(&t, p.scenario.as_deref())?
         } else {
-            super::note_first_scenario(ctx, "timing.drc");
+            sc_timing::ctx::note_first_scenario(ctx, "timing.drc");
             sc_timing::Scenario(0)
         };
         let rep = t.drc_ready(sc)?.ready().design_rules(nets);

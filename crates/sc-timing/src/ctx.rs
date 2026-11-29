@@ -1,0 +1,97 @@
+//! Helpers of the commands that read the timer of the committed design without building a full
+//! step timer: the clock network timer, the `set_dont_touch` marks and the note of a step that
+//! times one scenario only. They take the command context (`sc_kernel::Ctx`), so every command
+//! crate uses them.
+
+use sc_api::diag::Diagnostic;
+use sc_api::knob::Knobs as _;
+use sc_kernel::{Backend, Ctx};
+
+use crate::{Timer, TimingKnobs, WireKnobs};
+
+/// The knob namespaces of a timing command that never builds the buffered-net model.
+pub const KNOBS_NO_MODEL: &[&str] = &["timing", "wire", "kernel.backend.sta"];
+
+/// A timer of the clock network alone for the committed design, not updated, with the notes of
+/// the build emitted: for a query that needs only the latency and slew of the clocks.
+///
+/// # Errors
+/// The errors of `ClockNetworkTimer::new`.
+pub fn clock_network_timer(
+    ctx: &mut Ctx,
+) -> Result<crate::skew::ClockNetworkTimer, Diagnostic> {
+    clock_network_timer_of(ctx, None)
+}
+
+/// [`clock_network_timer`] for the constraints of one mode (in the first corner), or for the
+/// scenarios of the design when `mode` is `None`.
+///
+/// # Errors
+/// As [`clock_network_timer`].
+pub fn clock_network_timer_of(
+    ctx: &mut Ctx,
+    mode: Option<&str>,
+) -> Result<crate::skew::ClockNetworkTimer, Diagnostic> {
+    ctx.env.backend("sta", &[Backend::Cpu])?;
+    let knobs = TimingKnobs::from_values(&ctx.env.knobs)?;
+    let wire = WireKnobs::from_values(&ctx.env.knobs)?;
+    let snap = ctx.db.snapshot();
+    let build = ctx.env.live.phase("build");
+    let (t, notes) = match mode {
+        Some(m) => {
+            crate::skew::ClockNetworkTimer::new_in_mode(&snap, m, &knobs, &wire, &ctx.env.job)?
+        }
+        None => crate::skew::ClockNetworkTimer::new(&snap, &knobs, &wire, &ctx.env.job)?,
+    };
+    drop(build);
+    for n in notes {
+        ctx.env.emit(n);
+    }
+    Ok(t)
+}
+
+/// The cells and nets the constraints mark `set_dont_touch`, for a command that has no timer of
+/// its own: the timer is built (graph and resolution, no update) only when a `set_dont_touch`
+/// that marks is in the constraints, and read with `Timer::dont_touch`, the one resolution.
+///
+/// # Errors
+/// The errors of the timer build.
+pub fn dont_touch_marks(ctx: &mut Ctx) -> Result<sc_db::dont_touch::DontTouch, Diagnostic> {
+    let snap = ctx.db.snapshot();
+    let marks = snap.design.constraints.cmds.iter().any(|k| {
+        matches!(
+            k.cmd,
+            sc_db::constraints::Cmd::SetDontTouch { value: true, .. }
+        )
+    });
+    if !marks {
+        return Ok(sc_db::dont_touch::DontTouch::none());
+    }
+    let knobs = TimingKnobs::from_values(&ctx.env.knobs)?;
+    let wire = WireKnobs::from_values(&ctx.env.knobs)?;
+    let (t, _) = Timer::new_buffered(&snap, &knobs, &wire, None, &ctx.env.job).map_err(|e| {
+        let (others, first) = crate::timer::problems(e);
+        for d in others {
+            ctx.env.emit(d);
+        }
+        first
+    })?;
+    Ok(t.dont_touch())
+}
+
+/// The note `APP1426` for a step that times the first scenario only, when the design has more
+/// than one scenario. A command calls it once, at its start.
+pub fn note_first_scenario(ctx: &mut Ctx, step: &str) {
+    let snap = ctx.db.snapshot();
+    let d = &snap.design;
+    let list = sc_db::scenarios::effective(&d.scenarios, &d.corners, &d.constraints);
+    if let [first, _, ..] = list.as_slice() {
+        let msg = format!(
+            "`{step}` uses the scenario `{}` only; the design has {} scenarios",
+            first.name,
+            list.len()
+        );
+        ctx.env
+            .emit(Diagnostic::new(crate::codes::STEP_ONE_SCENARIO, msg));
+    }
+}

@@ -393,7 +393,7 @@ params = {}
             ));
             return Ok(RemovalOut::default());
         }
-        let marks = crate::timing::dont_touch_marks(ctx)?;
+        let marks = sc_timing::ctx::dont_touch_marks(ctx)?;
         let mut blocked = sc_opt::Blocked::default();
         let (out, _) = remove_trees(
             ctx,
@@ -438,7 +438,7 @@ fn run_all(
 ) -> Result<RemovalOut, Diagnostic> {
     let set = candidates(snap, Scope::All(&remove::Guard::default()))?;
     let guard = remove_guard::guard(ctx, snap, libs, &set)?;
-    let marks = crate::timing::dont_touch_marks(ctx)?;
+    let marks = sc_timing::ctx::dont_touch_marks(ctx)?;
     let mut blocked = sc_opt::Blocked::default();
     let phase = ctx.env.live.phase("remove");
     let (out, _) = remove_trees_in(

@@ -2,6 +2,9 @@
 
 use sc_api::diag::{Code, CodeInfo};
 
+/// A step times one scenario of a design that has more (the prefix is the one of the command
+/// crates, which raise it through `ctx::note_first_scenario`).
+pub const STEP_ONE_SCENARIO: Code = Code::note("APP1426");
 /// An internal invariant of the timer is broken.
 pub const INVARIANT: Code = Code::error("TIM0001");
 // `TIM0002` (the timer state belongs to another design generation) is retired and never reused:
@@ -410,6 +413,11 @@ pub const SCENARIO_NO_MODE: Code = Code::error("TIM0820");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
+    CodeInfo {
+        code: STEP_ONE_SCENARIO,
+        summary: "a step uses one scenario of a design that has more",
+        explanation: "The design has more than one scenario, and the step works on the first one only: it reads its timing from the first scenario (its corner and its mode). The message names the step and the scenario. The result is right for that scenario and is not checked against the others. Run `timing.slack` or `timing.summary` for the others. Severity: note.",
+    },
     CodeInfo {
         code: BUILD_COUNT_OVERFLOW,
         summary: "build census count overflow",

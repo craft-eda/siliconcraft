@@ -31,7 +31,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::codes::SPEF_WRITE_UNUSABLE;
-use crate::timing::KNOBS_NO_MODEL;
+use sc_timing::ctx::KNOBS_NO_MODEL;
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(WriteSpefCmd));

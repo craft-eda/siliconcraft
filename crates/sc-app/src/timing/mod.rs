@@ -32,9 +32,6 @@ const KNOBS: &[&str] = &[
     "kernel.backend.sta",
 ];
 
-/// The knob namespaces of a timing command that never builds the buffered-net model.
-pub(crate) const KNOBS_NO_MODEL: &[&str] = &["timing", "wire", "kernel.backend.sta"];
-
 /// Adds the timing commands to `reg`.
 pub(crate) fn add_all(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     report::add(reg);
@@ -114,44 +111,6 @@ fn busy(_: crate::served_timing::Busy) -> Diagnostic {
     )
 }
 
-/// A timer of the clock network alone for the committed design, not updated, with the notes of
-/// the build emitted: for a query that needs only the latency and slew of the clocks.
-///
-/// # Errors
-/// The errors of `ClockNetworkTimer::new`, as of [`timer`].
-pub(crate) fn clock_network_timer(
-    ctx: &mut Ctx,
-) -> Result<sc_timing::skew::ClockNetworkTimer, Diagnostic> {
-    clock_network_timer_of(ctx, None)
-}
-
-/// [`clock_network_timer`] for the constraints of one mode (in the first corner), or for the
-/// scenarios of the design when `mode` is `None`.
-///
-/// # Errors
-/// As [`clock_network_timer`].
-pub(crate) fn clock_network_timer_of(
-    ctx: &mut Ctx,
-    mode: Option<&str>,
-) -> Result<sc_timing::skew::ClockNetworkTimer, Diagnostic> {
-    ctx.env.backend("sta", &[Backend::Cpu])?;
-    let knobs = TimingKnobs::from_values(&ctx.env.knobs)?;
-    let wire = WireKnobs::from_values(&ctx.env.knobs)?;
-    let snap = ctx.db.snapshot();
-    let build = ctx.env.live.phase("build");
-    let (t, notes) = match mode {
-        Some(m) => {
-            sc_timing::skew::ClockNetworkTimer::new_in_mode(&snap, m, &knobs, &wire, &ctx.env.job)?
-        }
-        None => sc_timing::skew::ClockNetworkTimer::new(&snap, &knobs, &wire, &ctx.env.job)?,
-    };
-    drop(build);
-    for n in notes {
-        ctx.env.emit(n);
-    }
-    Ok(t)
-}
-
 /// [`timer`] without the buffered-net model, whatever `timing.buffered` is: for the design-rule
 /// check, which exists to check real nets.
 pub(crate) fn timer_without_model(ctx: &mut Ctx) -> Result<Timer, Diagnostic> {
@@ -184,52 +143,6 @@ fn timer_with(ctx: &mut Ctx, model: Option<&Buffered>) -> Result<Timer, Diagnost
         ctx.env.emit(n.clone());
     }
     Ok(t)
-}
-
-/// The cells and nets the constraints mark `set_dont_touch`, for a command that has no timer of
-/// its own: the timer is built (graph and resolution, no update) only when a `set_dont_touch`
-/// that marks is in the constraints, and read with `Timer::dont_touch`, the one resolution.
-///
-/// # Errors
-/// The errors of the timer build.
-pub(crate) fn dont_touch_marks(ctx: &mut Ctx) -> Result<sc_db::dont_touch::DontTouch, Diagnostic> {
-    let snap = ctx.db.snapshot();
-    let marks = snap.design.constraints.cmds.iter().any(|k| {
-        matches!(
-            k.cmd,
-            sc_db::constraints::Cmd::SetDontTouch { value: true, .. }
-        )
-    });
-    if !marks {
-        return Ok(sc_db::dont_touch::DontTouch::none());
-    }
-    let knobs = TimingKnobs::from_values(&ctx.env.knobs)?;
-    let wire = WireKnobs::from_values(&ctx.env.knobs)?;
-    let (t, _) = Timer::new_buffered(&snap, &knobs, &wire, None, &ctx.env.job).map_err(|e| {
-        let (others, first) = sc_timing::timer::problems(e);
-        for d in others {
-            ctx.env.emit(d);
-        }
-        first
-    })?;
-    Ok(t.dont_touch())
-}
-
-/// The note `APP1426` for a step that times the first scenario only, when the design has more
-/// than one scenario. A command calls it once, at its start.
-pub(crate) fn note_first_scenario(ctx: &mut Ctx, step: &str) {
-    let snap = ctx.db.snapshot();
-    let d = &snap.design;
-    let list = sc_db::scenarios::effective(&d.scenarios, &d.corners, &d.constraints);
-    if let [first, _, ..] = list.as_slice() {
-        let msg = format!(
-            "`{step}` uses the scenario `{}` only; the design has {} scenarios",
-            first.name,
-            list.len()
-        );
-        ctx.env
-            .emit(Diagnostic::new(crate::codes::STEP_ONE_SCENARIO, msg));
-    }
 }
 
 /// [`note_first_scenario`] for a step that times the first corner, when the design has more

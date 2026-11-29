@@ -198,7 +198,7 @@ impl Command<Ctx> for CheckCmd {
     }
 
     fn run(&self, ctx: &mut Ctx, _: CheckParams) -> Result<CheckOut, Diagnostic> {
-        crate::timing::note_first_scenario(ctx, "cts.check");
+        sc_timing::ctx::note_first_scenario(ctx, "cts.check");
         let s = setup(ctx)?;
         let out = check_out(&s);
         for f in s.findings {
@@ -607,7 +607,7 @@ impl Command<Ctx> for BuildCmd {
 
     #[allow(clippy::too_many_lines, reason = "the steps of the build in order")]
     fn run(&self, ctx: &mut Ctx, _: BuildParams) -> Result<BuildOut, Diagnostic> {
-        crate::timing::note_first_scenario(ctx, "cts.build");
+        sc_timing::ctx::note_first_scenario(ctx, "cts.build");
         let k = CtsKnobs::from_values(&ctx.env.knobs)?;
         let ck = CtsClusterKnobs::from_values(&ctx.env.knobs)?;
         let snap = ctx.db.snapshot();
@@ -655,7 +655,7 @@ impl Command<Ctx> for BuildCmd {
                 "the checks passed without cells or trees",
             ));
         };
-        let marks = crate::timing::dont_touch_marks(ctx)?;
+        let marks = sc_timing::ctx::dont_touch_marks(ctx)?;
         let roots = super::model::Roots::of_trees(&snap.design, &a);
         let build_phase = ctx.env.live.phase("build");
         let (mut todo, depth) = jobs(&snap, ctx.db.id(), &a, &timer);
