@@ -1272,6 +1272,15 @@ fn sweep_of_commit(
         })
 }
 
+/// The folder with the `run-<step>` folders of a point: the folder of the thread count of its
+/// last run, below the log folder.
+fn step_dir(root: &std::path::Path, r: &Row) -> PathBuf {
+    let base = root.join(&r.log_dir);
+    r.runs
+        .last()
+        .map_or_else(|| base.clone(), |x| base.join(format!("t{}", x.threads)))
+}
+
 /// `--explain`: per target point of `change`, the first step that differs between the run of
 /// `control` and the run of `change` (the rows of the newest sweep of each commit).
 ///
@@ -1323,8 +1332,8 @@ fn explain_text(
             .last()
             .map(|r| r.steps.iter().map(|s| s.step.clone()).collect())
             .unwrap_or_default();
-        let va = explain::read_steps(root, &root.join(&a.log_dir), &steps, &scratch)?;
-        let vb = explain::read_steps(root, &root.join(&b.log_dir), &steps, &scratch)?;
+        let va = explain::read_steps(root, &step_dir(root, &a), &steps, &scratch)?;
+        let vb = explain::read_steps(root, &step_dir(root, &b), &steps, &scratch)?;
         let d = explain::first_difference(&steps, &va, &vb);
         let both = steps
             .iter()
@@ -2201,6 +2210,28 @@ pub(super) mod tests {
         .unwrap_err()
         .to_string();
         assert!(e.contains("--control compares a grade"), "{e}");
+    }
+
+    #[test]
+    fn the_steps_of_a_point_are_read_from_the_folder_of_its_thread_count() {
+        let mut r = crate::pulp::pnr::tests::empty_row();
+        r.log_dir = "out/x/front-at-2854".into();
+        r.runs.clear();
+        let root = std::path::Path::new("/r");
+        // No run: the log folder itself.
+        assert_eq!(step_dir(root, &r), PathBuf::from("/r/out/x/front-at-2854"));
+        r.runs.push(crate::pulp::pnr::ThreadRun {
+            threads: 8,
+            steps: Vec::new(),
+            wall_s: 0.0,
+            cpu_s: 0.0,
+            max_rss_mib: 0,
+            sampled_peak_mib: 0,
+        });
+        assert_eq!(
+            step_dir(root, &r),
+            PathBuf::from("/r/out/x/front-at-2854/t8")
+        );
     }
 
     fn at_row(ps: u64, achieved: f64, area: f64) -> Row {
