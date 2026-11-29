@@ -1,0 +1,3 @@
+name	input	expected	tool	command	commit	date
+recipe_a_one	recipe_a_one_in.aig	recipe_a_one_out.aig	abc	read_aiger {in}; strash; balance; rewrite; refactor; balance; rewrite; rewrite -z; balance; refactor -z; rewrite -z; balance; resub -K 6 -N 2; write_aiger {out}	bd23a971519f70b1a8dbb8d0a2c0574eeb69af69	2026-11-29
+recipe_a_two	recipe_a_two_in.aig	recipe_a_two_out.aig	abc	read_aiger {in}; strash; balance; rewrite; refactor; balance; rewrite; rewrite -z; balance; refactor -z; rewrite -z; balance; resub -K 6 -N 2; write_aiger {out}	bd23a971519f70b1a8dbb8d0a2c0574eeb69af69	2026-11-29

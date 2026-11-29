@@ -201,6 +201,19 @@ impl Rf {
 /// # Errors
 /// A network with an XOR gate, or `node_size_max` outside `2..=15`.
 pub fn refactor(x: &Xag, params: RefactorParams) -> Result<(Xag, RefactorStats), NetError> {
+    let (aig, stats) = refactor_net(to_inc(x)?, params)?;
+    Ok((from_inc(&aig), stats))
+}
+
+/// [`refactor`] on the network in memory, as ABC runs it: the nodes are visited in the order of
+/// their ids, and the result has the ids of `Abc_NtkReassignIds`.
+///
+/// # Errors
+/// `node_size_max` outside `2..=15`.
+pub fn refactor_net(
+    mut aig: IncAig,
+    params: RefactorParams,
+) -> Result<(IncAig, RefactorStats), NetError> {
     if !(2..=MAX_CONE_LEAVES).contains(&params.node_size_max) {
         return Err(NetError(format!(
             "the cone size is {}: it must be 2 to {MAX_CONE_LEAVES}",
@@ -215,7 +228,6 @@ pub fn refactor(x: &Xag, params: RefactorParams) -> Result<(Xag, RefactorStats),
     if params.min_saved == 0 {
         params.use_zeros = true;
     }
-    let mut aig = to_inc(x)?;
     if params.update_level {
         aig.start_reverse_levels();
     }
@@ -225,5 +237,5 @@ pub fn refactor(x: &Xag, params: RefactorParams) -> Result<(Xag, RefactorStats),
         stats: RefactorStats::default(),
     };
     rf.run();
-    Ok((from_inc(&rf.aig), rf.stats))
+    Ok((rf.aig.reassign_ids(), rf.stats))
 }

@@ -6,9 +6,8 @@
 //!
 //! - `recipe`: ABC `RECIPE_A` against `sc_logic::recipe::recipe_a`;
 //! - `sweep`: ABC `RECIPE_A; &get -n; &fraig -x -C n; &put` against `recipe_a` then
-//!   `recipe::sweep` (`&dc2` has no port);
-//! - `dc2` (ABC only): the same script with `&dc2`, so the gap that is left until its port lands
-//!   is a count of ANDs.
+//!   `recipe::sweep`;
+//! - `dc2`: the same script with `&dc2` against `recipe::sweep` then `sc_logic::dar::dc2`.
 //!
 //! A row has the AND count and depth of both sides, whether the two networks are isomorphic
 //! (node for node from the outputs, `sc_logic::isomorphic`), and the wall time and peak resident
@@ -81,6 +80,9 @@ pub struct Row {
     pub sweep_iso: bool,
     /// ABC with `&dc2` after the sweep.
     pub dc2_abc: Side,
+    /// Ours with `sc_logic::dc2` after the sweep.
+    pub dc2_ours: Side,
+    pub dc2_iso: bool,
     /// The first command after which the two differ, for `recipe` and for `sweep`.
     pub first_recipe: Option<String>,
     pub first_sweep: Option<String>,
@@ -169,6 +171,7 @@ fn ours(
     input: &Path,
     with_sweep: bool,
     renumber: bool,
+    dc2: bool,
     out: &Path,
     work: &Path,
 ) -> Result<(Xag, Run)> {
@@ -185,6 +188,9 @@ fn ours(
     if renumber {
         c.arg("--renumber");
     }
+    if dc2 {
+        c.arg("--dc2");
+    }
     let (run, text) = measure(c, &work.join("ours.log"))?;
     if !run.ok || !out.exists() {
         bail!("ours failed on {}: {}", input.display(), text.trim());
@@ -199,6 +205,7 @@ pub fn one(
     with_sweep: bool,
     conflicts: u64,
     renumber: bool,
+    dc2: bool,
 ) -> Result<()> {
     let x = load(input)?;
     let mut y = if renumber {
@@ -211,6 +218,10 @@ pub fn one(
         y = sweep(&y, conflicts, &Job::default())
             .map_err(|e| anyhow::anyhow!("{e:?}"))?
             .0;
+    }
+    if dc2 {
+        y = sc_logic::dar::dc2(&y, sc_logic::dar::Dc2Params::default())
+            .map_err(|e| anyhow::anyhow!(e.0))?;
     }
     let bytes =
         sc_aiger::write(&y.to_aig(), Format::Binary).map_err(|d| anyhow::anyhow!("{d:?}"))?;
@@ -286,21 +297,24 @@ fn grade(abc_bin: &Path, input: &Path, name: &str, work: &Path) -> Result<Row> {
     let fraig = format!("{recipe}; &get -n; &fraig -x -C {CONFLICTS}; &put");
     let (a, ra) = abc(abc_bin, input, recipe, &work.join("a.aig"), &work)?;
     let a_recipe = a.clone();
-    let (o, ro) = ours(input, false, false, &work.join("o.aig"), &work)?;
+    let (o, ro) = ours(input, false, false, false, &work.join("o.aig"), &work)?;
     row.iso = isomorphic(&a, &o);
     row.abc = side(&a, ra);
     row.ours = side(&o, ro);
     let (a, ra) = abc(abc_bin, input, &fraig, &work.join("as.aig"), &work)?;
-    let (o, ro) = ours(input, true, false, &work.join("os.aig"), &work)?;
+    let (o, ro) = ours(input, true, false, false, &work.join("os.aig"), &work)?;
     row.sweep_iso = isomorphic(&a, &o);
     row.sweep_abc = side(&a, ra);
     row.sweep_ours = side(&o, ro);
     let dc2 = format!("{recipe}; &get -n; &fraig -x -C {CONFLICTS}; &dc2; &put");
     let (d, rd) = abc(abc_bin, input, &dc2, &work.join("ad.aig"), &work)?;
     row.dc2_abc = side(&d, rd);
+    let (od, rod) = ours(input, true, false, true, &work.join("od.aig"), &work)?;
+    row.dc2_iso = isomorphic(&d, &od);
+    row.dc2_ours = side(&od, rod);
     if !row.iso {
         // The same script with the network renumbered between the commands.
-        let (r, _) = ours(input, false, true, &work.join("or.aig"), &work)?;
+        let (r, _) = ours(input, false, true, false, &work.join("or.aig"), &work)?;
         row.iso_renumbered = Some(isomorphic(&a_recipe, &r));
         row.first_recipe = Some(first_divergence(abc_bin, input, &work, false)?);
     }
@@ -359,6 +373,7 @@ pub fn summary(rows: &[Row]) -> String {
     let mut s = String::new();
     let iso = rows.iter().filter(|r| r.iso).count();
     let siso = rows.iter().filter(|r| r.sweep_iso).count();
+    let diso = rows.iter().filter(|r| r.dc2_iso).count();
     let sum = |f: &dyn Fn(&Row) -> u32| rows.iter().map(f).sum::<u32>();
     let _ = writeln!(
         s,
@@ -368,16 +383,17 @@ pub fn summary(rows: &[Row]) -> String {
     );
     let _ = writeln!(
         s,
-        "isomorphic after RECIPE_A: {iso}/{n}; after +&fraig -x: {siso}/{n}"
+        "isomorphic after RECIPE_A: {iso}/{n}; after +&fraig -x: {siso}/{n}; after +&dc2: {diso}/{n}"
     );
     let _ = writeln!(
         s,
-        "total ANDs RECIPE_A: abc {} ours {}; +fraig: abc {} ours {}; +fraig+&dc2 (abc only): {}",
+        "total ANDs RECIPE_A: abc {} ours {}; +fraig: abc {} ours {}; +fraig+&dc2: abc {} ours {}",
         sum(&|r| r.abc.ands),
         sum(&|r| r.ours.ands),
         sum(&|r| r.sweep_abc.ands),
         sum(&|r| r.sweep_ours.ands),
-        sum(&|r| r.dc2_abc.ands)
+        sum(&|r| r.dc2_abc.ands),
+        sum(&|r| r.dc2_ours.ands)
     );
     let mut big: Vec<&Row> = rows.iter().collect();
     big.sort_by_key(|r| std::cmp::Reverse(r.ands_in));
@@ -425,12 +441,12 @@ fn tsv(rows: &[Row]) -> String {
     let mut s = String::from(
         "name\tands_in\tabc_ands\tours_ands\tabc_depth\tours_depth\tiso\tabc_s\tours_s\tabc_kib\tours_kib\t\
          fraig_abc_ands\tfraig_ours_ands\tfraig_abc_depth\tfraig_ours_depth\tfraig_iso\tfraig_abc_s\tfraig_ours_s\t\
-         fraig_abc_kib\tfraig_ours_kib\tdc2_abc_ands\tdc2_abc_depth\tfirst_recipe\tfirst_sweep\tiso_renumbered\n",
+         fraig_abc_kib\tfraig_ours_kib\tdc2_abc_ands\tdc2_abc_depth\tdc2_ours_ands\tdc2_iso\tfirst_recipe\tfirst_sweep\tiso_renumbered\n",
     );
     for r in rows {
         let _ = writeln!(
             s,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.3}\t{:.3}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.3}\t{:.3}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.3}\t{:.3}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.3}\t{:.3}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             r.name,
             r.ands_in,
             r.abc.ands,
@@ -453,6 +469,8 @@ fn tsv(rows: &[Row]) -> String {
             r.sweep_ours.run.rss_kib,
             r.dc2_abc.ands,
             r.dc2_abc.depth,
+            r.dc2_ours.ands,
+            r.dc2_iso,
             r.first_recipe.as_deref().unwrap_or("-"),
             r.first_sweep.as_deref().unwrap_or("-"),
             r.iso_renumbered.map_or("-".to_owned(), |b| b.to_string()),
@@ -562,7 +580,7 @@ mod tests {
         let inp = dir.path().join("in.aig");
         std::fs::write(&inp, sc_aiger::write(&x.to_aig(), Format::Binary).unwrap()).unwrap();
         let out = dir.path().join("out.aig");
-        one(&inp, &out, true, 100, false).unwrap();
+        one(&inp, &out, true, 100, false, false).unwrap();
         let y = load(&out).unwrap();
         assert!(isomorphic(&y, &recipe_a(&x).unwrap()) || y.num_gates() <= x.num_gates());
         assert_eq!(y.outputs().len(), 1);

@@ -1,0 +1,2 @@
+name	input	expected	tool	command	commit	date
+operand_order	operand_order_in.aig	operand_order_out.aig	abc	read_aiger {in}; strash; balance; rewrite; refactor; write_aiger {out}	bd23a971519f70b1a8dbb8d0a2c0574eeb69af69	2026-11-29

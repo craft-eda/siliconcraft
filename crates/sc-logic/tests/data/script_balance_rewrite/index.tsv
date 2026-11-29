@@ -1,0 +1,2 @@
+name	input	expected	tool	command	commit	date
+balance_then_rewrite	balance_then_rewrite_in.aig	balance_then_rewrite_out.aig	abc	read_aiger {in}; strash; balance; rewrite; write_aiger {out}	bd23a971519f70b1a8dbb8d0a2c0574eeb69af69	2026-11-29

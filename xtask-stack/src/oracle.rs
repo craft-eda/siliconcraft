@@ -72,6 +72,9 @@ pub enum Format {
         sweep: bool,
         #[arg(long)]
         renumber: bool,
+        /// Run `&dc2` after the sweep.
+        #[arg(long)]
+        dc2: bool,
         #[arg(long, default_value_t = 3000)]
         conflicts: u64,
     },
@@ -339,8 +342,9 @@ pub fn run(root: &Path, format: &Format) -> Result<()> {
             output,
             sweep,
             renumber,
+            dc2,
             conflicts,
-        } => crate::oracle_script::one(input, output, *sweep, *conflicts, *renumber),
+        } => crate::oracle_script::one(input, output, *sweep, *conflicts, *renumber, *dc2),
     }
 }
 

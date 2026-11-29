@@ -610,10 +610,19 @@ impl Eval<'_> {
 /// # Errors
 /// A network with an XOR gate, or options outside the ranges of the command.
 pub fn resub(x: &Xag, params: ResubParams) -> Result<(Xag, ResubStats), NetError> {
+    let (aig, stats) = resub_net(to_inc(x)?, params)?;
+    Ok((from_inc(&aig), stats))
+}
+
+/// [`resub`] on the network in memory, as ABC runs it: the nodes are visited in the order of
+/// their ids, and the result has the ids of `Abc_NtkReassignIds`.
+///
+/// # Errors
+/// Options outside the ranges of the command.
+pub fn resub_net(mut aig: IncAig, params: ResubParams) -> Result<(IncAig, ResubStats), NetError> {
     if !(4..=16).contains(&params.cut_max) || params.steps_max > 3 {
         return Err(NetError("resub: K is 4 to 16 and N is 0 to 3".to_owned()));
     }
-    let mut aig = to_inc(x)?;
     if params.update_level {
         aig.start_reverse_levels();
     }
@@ -681,5 +690,5 @@ pub fn resub(x: &Xag, params: ResubParams) -> Result<(Xag, ResubStats), NetError
         stats.replaced += 1;
         stats.gained += u32::try_from(gain).unwrap_or(0);
     }
-    Ok((from_inc(&aig), stats))
+    Ok((aig.reassign_ids(), stats))
 }

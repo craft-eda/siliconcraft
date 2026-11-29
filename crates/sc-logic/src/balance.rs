@@ -42,8 +42,84 @@
 //! The pass is serial and one walk over the network (a supergate costs its leaves); it keeps
 //! arrays of the size of the network because it is a whole-network pass of the reference mode.
 
+use crate::inc::{IncAig, Obj};
 use crate::lit::Lit;
-use crate::net::{Kind, NetError, Xag};
+use crate::net::{Gate, Kind, NetError, Xag};
+use crate::rwr::to_inc;
+
+/// What the pass reads of the network it balances: the gates with the operands in the order
+/// stored, the readers of each node and the outputs.
+trait Source {
+    fn num_inputs(&self) -> u32;
+    fn num_nodes(&self) -> usize;
+    fn gate(&self, node: u32) -> Option<Gate>;
+    fn outputs(&self) -> Vec<Lit>;
+    /// The readers of each node: gate operands and outputs, one per edge.
+    fn reads(&self) -> Vec<u32>;
+}
+
+impl Source for Xag {
+    fn num_inputs(&self) -> u32 {
+        Xag::num_inputs(self)
+    }
+    fn num_nodes(&self) -> usize {
+        Xag::num_nodes(self) as usize
+    }
+    fn gate(&self, node: u32) -> Option<Gate> {
+        Xag::gate(self, node).copied()
+    }
+    fn outputs(&self) -> Vec<Lit> {
+        Xag::outputs(self).to_vec()
+    }
+    fn reads(&self) -> Vec<u32> {
+        let mut reads = vec![0u32; Xag::num_nodes(self) as usize];
+        for (_, g) in self.gates() {
+            for f in g.fanins {
+                reads[f.node() as usize] += 1;
+            }
+        }
+        for o in Xag::outputs(self) {
+            reads[o.node() as usize] += 1;
+        }
+        reads
+    }
+}
+
+/// A literal of [`IncAig`] in the form of [`Xag`]: node 0 is the constant 1 there, 0 here.
+fn xag_lit(l: Lit) -> Lit {
+    if l.node() == 0 { l.not() } else { l }
+}
+
+/// The network of ABC in memory: the operands in the order stored (not sorted by literal), the
+/// readers are the entries of the fanout lists (`Abc_ObjFanoutNum`).
+impl Source for IncAig {
+    fn num_inputs(&self) -> u32 {
+        IncAig::num_inputs(self)
+    }
+    fn num_nodes(&self) -> usize {
+        self.num_ids() as usize
+    }
+    fn gate(&self, node: u32) -> Option<Gate> {
+        match self.obj(node) {
+            Obj::And(f) => Some(Gate {
+                kind: Kind::And,
+                fanins: f.map(xag_lit),
+                tag: 0,
+            }),
+            _ => None,
+        }
+    }
+    fn outputs(&self) -> Vec<Lit> {
+        (0..self.num_outputs())
+            .map(|k| xag_lit(self.output(k)))
+            .collect()
+    }
+    fn reads(&self) -> Vec<u32> {
+        (0..self.num_ids())
+            .map(|n| u32::try_from(self.num_fanouts(n)).unwrap_or(u32::MAX))
+            .collect()
+    }
+}
 
 /// The parameters of [`balance`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -117,15 +193,33 @@ pub fn balance(
 ) -> Result<Xag, NetError> {
     let arrivals = check_arrivals(src, arrivals)?;
     let src = src.cleanup_dangling();
-    let mut run = Run::new(&src, &arrivals, params);
-    for &o in src.outputs() {
+    Ok(balanced(&src, &arrivals, params).cleanup_dangling())
+}
+
+/// [`balance`] on the network of ABC in memory, as `Abc_NtkBalance` runs it: the operands are
+/// read in the order stored, the readers of a node are its fanouts, and the result keeps the
+/// order in which its nodes were made (the nodes no output reads are left out, the others keep
+/// their relative order, as after `Abc_AigCleanup`).
+///
+/// # Errors
+/// A network the passes of ABC refuse (an XOR gate).
+pub fn balance_net(src: &IncAig, params: BalanceParams) -> Result<IncAig, NetError> {
+    let arrivals = vec![0; src.num_inputs() as usize];
+    to_inc(&balanced(src, &arrivals, params))
+}
+
+/// The balanced network as made, with the gates nothing reads still in it.
+fn balanced<S: Source>(src: &S, arrivals: &[u32], params: BalanceParams) -> Xag {
+    let mut run = Run::new(src, arrivals, params);
+    let outs = src.outputs();
+    for &o in &outs {
         run.balance_from(o.node());
     }
-    for &o in src.outputs() {
+    for &o in &outs {
         let l = run.copy[o.node() as usize].unwrap_or(Lit::FALSE);
         run.out.add_output(l.not_if(o.is_compl()));
     }
-    Ok(run.out.cleanup_dangling())
+    run.out
 }
 
 /// A supergate waiting for the new literals of its leaves.
@@ -142,8 +236,8 @@ struct Frame {
     polarity: bool,
 }
 
-struct Run<'a> {
-    src: &'a Xag,
+struct Run<'a, S: Source> {
+    src: &'a S,
     out: Xag,
     /// The readers of each node of `src`: gate operands and outputs.
     reads: Vec<u32>,
@@ -160,9 +254,9 @@ struct Run<'a> {
     generation: u32,
 }
 
-impl<'a> Run<'a> {
-    fn new(src: &'a Xag, arrivals: &[u32], params: BalanceParams) -> Run<'a> {
-        let n = src.num_nodes() as usize;
+impl<'a, S: Source> Run<'a, S> {
+    fn new(src: &'a S, arrivals: &[u32], params: BalanceParams) -> Run<'a, S> {
+        let n = src.num_nodes();
         let out = Xag::new(src.num_inputs());
         let mut copy = vec![None; n];
         copy[0] = Some(Lit::FALSE);
@@ -172,15 +266,7 @@ impl<'a> Run<'a> {
             copy[1 + i as usize] = Some(out.input(i));
             lvl.push(a);
         }
-        let mut reads = vec![0u32; n];
-        for (_, g) in src.gates() {
-            for f in g.fanins {
-                reads[f.node() as usize] += 1;
-            }
-        }
-        for o in src.outputs() {
-            reads[o.node() as usize] += 1;
-        }
+        let reads = src.reads();
         Run {
             src,
             out,
@@ -248,7 +334,7 @@ impl<'a> Run<'a> {
 
     /// The supergate of `n`, or the literal when it is a constant already.
     fn frame(&mut self, n: u32) -> Result<Frame, Lit> {
-        let Some(&g) = self.src.gate(n) else {
+        let Some(g) = self.src.gate(n) else {
             return Err(Lit::new(n, false));
         };
         let mut frame = Frame {

@@ -550,6 +550,9 @@ impl Rw<'_> {
             let g = &lib.subgraphs(best.class)[best.graph];
             let new = dec::build(&mut self.aig, g, &best.leaves, best.compl);
             self.aig.replace(id, new, self.params.update_level);
+            for gone in self.aig.take_unhashed() {
+                self.cuts.forget(gone);
+            }
             self.stats.rewritten += 1;
             self.stats.gained += u32::try_from(best.gain).unwrap_or(0);
         }
@@ -558,8 +561,15 @@ impl Rw<'_> {
 
 /// Reads `x` into the mutable network with the ids of ABC: the constant, the inputs, the
 /// outputs, then the AND nodes in the order of `x`.
+///
+/// The AND nodes keep the order of `x`, the nodes no output reads are left out: ABC hands the
+/// result of a command on in the order its nodes were made (`Abc_AigCleanup` leaves gaps, no
+/// walk from the outputs), so the next pass visits them in that order.
 pub(crate) fn to_inc(x: &Xag) -> Result<IncAig, NetError> {
-    let x = x.cleanup_dangling();
+    let mut live = vec![false; x.num_nodes() as usize];
+    for n in x.reachable() {
+        live[n as usize] = true;
+    }
     let n = x.num_inputs();
     let mut a = IncAig::new(n);
     for _ in 0..x.outputs().len() {
@@ -572,6 +582,9 @@ pub(crate) fn to_inc(x: &Xag) -> Result<IncAig, NetError> {
         map[(1 + i) as usize] = a.input(i);
     }
     for (id, g) in x.gates() {
+        if !live[id as usize] {
+            continue;
+        }
         if g.kind != Kind::And {
             return Err(NetError(
                 "the node passes work on AIGs: the network has an XOR gate".to_owned(),
@@ -617,7 +630,15 @@ pub(crate) fn from_inc(a: &IncAig) -> Xag {
 /// # Errors
 /// A network with an XOR gate.
 pub fn rewrite(x: &Xag, params: RewriteParams) -> Result<(Xag, RewriteStats), NetError> {
-    let mut aig = to_inc(x)?;
+    let (aig, stats) = rewrite_net(to_inc(x)?, params);
+    Ok((from_inc(&aig), stats))
+}
+
+/// [`rewrite`] on the network in memory, as ABC runs it: the nodes are visited in the order of
+/// their ids, and the result has the ids of `Abc_NtkReassignIds` (the order a command hands to
+/// the next one).
+#[must_use]
+pub fn rewrite_net(mut aig: IncAig, params: RewriteParams) -> (IncAig, RewriteStats) {
     if params.update_level {
         aig.start_reverse_levels();
     }
@@ -635,5 +656,5 @@ pub fn rewrite(x: &Xag, params: RewriteParams) -> Result<(Xag, RewriteStats), Ne
         stats: RewriteStats::default(),
     };
     rw.run();
-    Ok((from_inc(&rw.aig), rw.stats))
+    (rw.aig.reassign_ids(), rw.stats)
 }

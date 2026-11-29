@@ -85,6 +85,9 @@ pub struct IncAig {
     trav: Vec<u32>,
     trav_id: u32,
     delta: Vec<i32>,
+    /// The nodes that left the hash table in `replace`, in order: changed in place or deleted
+    /// (`Abc_AigAndDelete`, which frees the cuts of the node).
+    unhashed: Vec<u32>,
 }
 
 impl IncAig {
@@ -113,6 +116,7 @@ impl IncAig {
             trav: Vec::new(),
             trav_id: 0,
             delta: Vec::new(),
+            unhashed: Vec::new(),
         };
         a.push(Obj::Const, 0);
         for _ in 0..n_inputs {
@@ -405,6 +409,69 @@ impl IncAig {
         }
     }
 
+    /// The nodes that `replace` and `delete_node` took out of the hash table since the last
+    /// call, in order. A node pass that keeps cuts forgets the cuts of these nodes, as ABC does
+    /// in `Abc_AigAndDelete`.
+    pub fn take_unhashed(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.unhashed)
+    }
+
+    /// `Abc_NtkReassignIds`: the constant, the inputs, the outputs, then the nodes the outputs
+    /// read in depth-first order get ids in that order. The fanins of a node are swapped when
+    /// the new ids are not in order (`Abc_AigRehash`), the lists of fanouts keep their order, and
+    /// the table is built again. Nodes no output reads are dropped.
+    #[must_use]
+    pub fn reassign_ids(&self) -> IncAig {
+        let mut a = IncAig::new(self.n_inputs);
+        let mut map = vec![u32::MAX; self.objs.len()];
+        for id in 0..=self.n_inputs {
+            map[id as usize] = id;
+        }
+        for &o in &self.outputs {
+            let id = a.push(Obj::Output(Lit::FALSE), 0);
+            a.outputs.push(id);
+            a.n_outputs += 1;
+            map[o as usize] = id;
+        }
+        let conv = |map: &[u32], l: Lit| Lit::new(map[l.node() as usize], l.is_compl());
+        for n in self.dfs() {
+            let Obj::And(f) = self.obj(n) else { continue };
+            // `Abc_AigRehash`: the fanins are swapped when the new ids are not in order
+            let (p0, p1) = (conv(&map, f[0]), conv(&map, f[1]));
+            let (p0, p1) = if p0.node() > p1.node() {
+                (p1, p0)
+            } else {
+                (p0, p1)
+            };
+            let id = a.push(Obj::And([p0, p1]), self.level[n as usize]);
+            map[n as usize] = id;
+        }
+        for (old, &new) in map.iter().enumerate() {
+            if new == u32::MAX {
+                continue;
+            }
+            let (old, new) = (old, new as usize);
+            if let Obj::Output(d) = self.objs[old] {
+                a.objs[new] = Obj::Output(conv(&map, d));
+            }
+            a.fanouts[new] = self.fanouts[old]
+                .iter()
+                .filter(|&&x| map[x as usize] != u32::MAX)
+                .map(|&x| map[x as usize])
+                .collect();
+            a.level[new] = self.level[old];
+            a.rlevel[new] = self.rlevel[old];
+            a.phase[new] = self.phase[old];
+        }
+        for id in 0..a.num_ids() {
+            if let Obj::And(f) = a.objs[id as usize] {
+                a.table.insert(Self::key(f[0], f[1]), id);
+            }
+        }
+        a.level_max = self.level_max;
+        a
+    }
+
     /// `Abc_AigReplace`: the node `old` (a regular node with fanouts) is replaced by `new`
     /// everywhere; nodes that become equal to existing nodes are replaced in turn and the
     /// nodes without fanouts are deleted with their cones.
@@ -470,6 +537,7 @@ impl IncAig {
                 Self::remove_level(&mut self.levels_b, self.rlevel[fo as usize], fo);
             }
             self.table_delete(fo);
+            self.unhashed.push(fo);
             for fin in f {
                 self.remove_fanout(fin.node(), fo);
             }
@@ -501,14 +569,16 @@ impl IncAig {
     /// `Abc_AigDeleteNode`: removes a node without fanouts and the nodes that lose their last
     /// fanout with it, unless the node is waiting to be replaced or is the replacement of one.
     pub fn delete_node(&mut self, id: u32) {
+        // ABC shifts the later entries down and goes on at the next index, so an entry that
+        // moves into the place of a removed one is not looked at: two entries for the same node
+        // in a row leave the second in the stack (`Abc_AigDeleteNode`).
         let mut i = 0;
         while i < self.stack_old.len() {
             if self.stack_old[i] == id {
                 self.stack_old.remove(i);
                 self.stack_new.remove(i);
-            } else {
-                i += 1;
             }
+            i += 1;
         }
         if self.stack_new.iter().any(|l| l.node() == id) {
             return;
@@ -517,6 +587,7 @@ impl IncAig {
             return;
         };
         self.table_delete(id);
+        self.unhashed.push(id);
         if self.mark_a[id as usize] {
             self.mark_a[id as usize] = false;
             Self::remove_level(&mut self.levels_a, self.level[id as usize], id);

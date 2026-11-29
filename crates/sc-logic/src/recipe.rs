@@ -12,13 +12,14 @@
 
 use sc_kernel::Job;
 
+use crate::balance::{BalanceParams, balance_net};
 use crate::fraig::{FraigParams, fraig};
+use crate::inc::IncAig;
 use crate::net::{NetError, Xag, from_aig};
-use crate::refactor::{RefactorParams, refactor};
-use crate::resub::{ResubParams, resub};
-use crate::rwr::{RewriteParams, rewrite};
+use crate::refactor::{RefactorParams, refactor_net};
+use crate::resub::{ResubParams, resub_net};
+use crate::rwr::{RewriteParams, from_inc, rewrite_net, to_inc};
 use crate::sweep::{SweepError, SweepStats};
-use crate::{BalanceParams, balance};
 
 /// The commands of `RECIPE_A` after the `strash` of the reader, as ABC prints them.
 pub const RECIPE_A_COMMANDS: [&str; 11] = [
@@ -35,24 +36,49 @@ pub const RECIPE_A_COMMANDS: [&str; 11] = [
     "resub -K 6 -N 2",
 ];
 
-/// Runs one command of [`RECIPE_A_COMMANDS`].
+/// Runs one command of [`RECIPE_A_COMMANDS`] on the network in memory, as ABC hands it from
+/// one command to the next: `balance` makes a new network (its nodes in the order they were
+/// made), `rewrite`, `refactor` and `resub` change theirs in place and end with the ids of
+/// `Abc_NtkReassignIds`, so the next command visits the nodes in that order and reads the
+/// operands as they are stored.
 ///
 /// # Errors
 /// A network a pass refuses, or a command that is not in the list.
-pub fn command(x: &Xag, cmd: &str) -> Result<Xag, NetError> {
+pub fn command_net(a: &IncAig, cmd: &str) -> Result<IncAig, NetError> {
     let rw_z = RewriteParams {
         use_zeros: true,
         ..RewriteParams::default()
     };
     Ok(match cmd {
-        "balance" => balance(x, None, BalanceParams::default())?,
-        "rewrite" => rewrite(x, RewriteParams::default())?.0,
-        "rewrite -z" => rewrite(x, rw_z)?.0,
-        "refactor" => refactor(x, RefactorParams::default())?.0,
-        "refactor -z" => refactor(x, RefactorParams::zeros())?.0,
-        "resub -K 6 -N 2" => resub(x, ResubParams::new(6, 2))?.0,
+        "balance" => balance_net(a, BalanceParams::default())?,
+        "rewrite" => rewrite_net(a.clone(), RewriteParams::default()).0,
+        "rewrite -z" => rewrite_net(a.clone(), rw_z).0,
+        "refactor" => refactor_net(a.clone(), RefactorParams::default())?.0,
+        "refactor -z" => refactor_net(a.clone(), RefactorParams::zeros())?.0,
+        "resub -K 6 -N 2" => resub_net(a.clone(), ResubParams::new(6, 2))?.0,
         _ => return Err(NetError(format!("`{cmd}` is not a command of the recipe"))),
     })
+}
+
+/// Runs one command of [`RECIPE_A_COMMANDS`] on `x`, read as `read_aiger; strash` gives it.
+///
+/// # Errors
+/// As [`command_net`].
+pub fn command(x: &Xag, cmd: &str) -> Result<Xag, NetError> {
+    Ok(from_inc(&command_net(&to_inc(x)?, cmd)?))
+}
+
+/// Runs the commands in order on the network in memory ([`command_net`]); the result is the
+/// network after the last one.
+///
+/// # Errors
+/// As [`command_net`].
+pub fn run_commands(x: &Xag, cmds: &[&str]) -> Result<Xag, NetError> {
+    let mut cur = to_inc(x)?;
+    for c in cmds {
+        cur = command_net(&cur, c)?;
+    }
+    Ok(from_inc(&cur))
 }
 
 /// The network after each command of [`RECIPE_A_COMMANDS`], in order.
@@ -60,11 +86,11 @@ pub fn command(x: &Xag, cmd: &str) -> Result<Xag, NetError> {
 /// # Errors
 /// As [`command`].
 pub fn recipe_a_steps(x: &Xag) -> Result<Vec<Xag>, NetError> {
-    let mut cur = x.clone();
+    let mut cur = to_inc(x)?;
     let mut out = Vec::with_capacity(RECIPE_A_COMMANDS.len());
     for c in RECIPE_A_COMMANDS {
-        cur = command(&cur, c)?;
-        out.push(cur.clone());
+        cur = command_net(&cur, c)?;
+        out.push(from_inc(&cur));
     }
     Ok(out)
 }
@@ -74,11 +100,11 @@ pub fn recipe_a_steps(x: &Xag) -> Result<Vec<Xag>, NetError> {
 /// # Errors
 /// As [`command`].
 pub fn recipe_a(x: &Xag) -> Result<Xag, NetError> {
-    let mut cur = x.clone();
+    let mut cur = to_inc(x)?;
     for c in RECIPE_A_COMMANDS {
-        cur = command(&cur, c)?;
+        cur = command_net(&cur, c)?;
     }
-    Ok(cur)
+    Ok(from_inc(&cur))
 }
 
 /// [`recipe_a`] with the network written as AIGER and read again after each command, so that the

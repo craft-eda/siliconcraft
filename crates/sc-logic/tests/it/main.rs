@@ -21,6 +21,7 @@ mod recipe;
 mod refactor;
 mod resub;
 mod rwr;
+mod script_parity;
 mod strash;
 mod sweep;
 mod tt;

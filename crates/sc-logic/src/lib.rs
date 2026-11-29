@@ -48,6 +48,7 @@ pub mod refactor;
 pub mod resub;
 pub mod rwr;
 mod rwr_data;
+pub mod script_cases;
 pub mod strash;
 pub mod sweep;
 pub mod tt;
