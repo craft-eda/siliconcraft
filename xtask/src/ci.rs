@@ -12,6 +12,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 
 use crate::affected::{self, Selection};
+use crate::citimes::{self, Kind};
 use crate::{
     cache, cmd, conflict, examples, layers, lints, ratchet, stack, testcache, trailers,
     workspace_root,
@@ -114,29 +115,46 @@ fn report(sel: Selection) -> Selection {
     sel
 }
 
+/// Runs the checks and records the time of each step (`citimes.rs`); the table is printed and
+/// the record written also when a step fails.
 pub fn run(mode: &Mode, test_cache: bool) -> Result<()> {
+    citimes::begin();
+    let r = run_steps(mode, test_cache);
+    citimes::finish(r.is_ok());
+    r
+}
+
+fn run_steps(mode: &Mode, test_cache: bool) -> Result<()> {
     let root = workspace_root();
     std::env::set_current_dir(&root)?;
     crate::claim::claim_own(&root)?;
     let sel = selection(&root, mode)?;
     let scope = Scope::of(&sel);
+    let listed: Vec<String> = sel.crates.iter().cloned().collect();
+    citimes::set_selection(if sel.is_full() { "full" } else { "affected" }, &listed);
     cmd::run("taplo", &["fmt", "--check"])?;
     cmd::run("cargo", &["fmt", "--all", "--check"])?;
     cargo_checks(&root, &sel, &scope, test_cache)?;
     dependency_policy()?;
     isolated_tests(&root)?;
-    layers::check(&root)?;
-    ratchet::check(&root)?;
+    citimes::step("layers", Kind::Other, || layers::check(&root))?;
+    citimes::step("ratchet", Kind::Other, || ratchet::check(&root))?;
     if sel.is_full() || sel.crates.contains("xtask-stack") {
         stack::run("coverage", &[])?;
     } else {
         skip("parser coverage", "xtask-stack is not affected");
     }
-    lints::check(&root)?;
-    lints::manifest_dir(&root)?;
-    repo_text_checks(&root)?;
+    citimes::step("lints", Kind::Other, || {
+        lints::check(&root)?;
+        lints::manifest_dir(&root)
+    })?;
+    citimes::step("repository text checks", Kind::Other, || {
+        repo_text_checks(&root)
+    })?;
     if sel.guide {
-        examples::run(&root, false, None)?;
+        citimes::step("guide examples", Kind::Other, || {
+            examples::run(&root, false, None)
+        })?;
     } else {
         skip(
             "guide examples",

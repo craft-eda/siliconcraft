@@ -6,11 +6,15 @@ use anyhow::{Context, Result};
 
 use crate::cmd;
 
-pub fn stats() -> Result<()> {
-    if std::env::var_os("RUSTC_WRAPPER")
+/// Whether cargo compiles through sccache.
+pub fn sccache_active() -> bool {
+    std::env::var_os("RUSTC_WRAPPER")
         .is_some_and(|w| w == "sccache" || w.to_string_lossy().ends_with("-sc-rustc-wrapper"))
         && cmd::exists("sccache")
-    {
+}
+
+pub fn stats() -> Result<()> {
+    if sccache_active() {
         cmd::run("sccache", &["--show-stats"])?;
     } else {
         eprintln!("cache: sccache is not active (run inside `nix develop`)");

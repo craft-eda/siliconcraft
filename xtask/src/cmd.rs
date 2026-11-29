@@ -98,10 +98,13 @@ pub fn run_with(
         .collect::<Vec<_>>()
         .join(" ");
     eprintln!("$ {program} {shown}");
-    let status = command(program, args)
-        .envs(env.iter().copied())
-        .status()
-        .with_context(|| format!("cannot start `{program}`"))?;
+    let status = crate::citimes::exec(program, args, false, |a| {
+        let mut c = command(program, a);
+        c.envs(env.iter().copied());
+        c
+    })
+    .with_context(|| format!("cannot start `{program}`"))?
+    .status;
     if !status.success() {
         bail!("`{program} {shown}` failed with {status}");
     }
@@ -115,11 +118,12 @@ pub fn output(program: &str, args: &[&str]) -> Result<String> {
 
 /// Like [`output`], with extra environment variables for the child.
 pub fn output_with(program: &str, args: &[&str], env: &[(&str, &str)]) -> Result<String> {
-    let out = command(program, args)
-        .envs(env.iter().copied())
-        .stderr(Stdio::inherit())
-        .output()
-        .with_context(|| format!("cannot start `{program}`"))?;
+    let out = crate::citimes::exec(program, args, true, |a| {
+        let mut c = command(program, a);
+        c.envs(env.iter().copied());
+        c
+    })
+    .with_context(|| format!("cannot start `{program}`"))?;
     if !out.status.success() {
         bail!("`{program} {}` failed with {}", args.join(" "), out.status);
     }

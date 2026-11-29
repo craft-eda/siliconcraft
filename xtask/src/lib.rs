@@ -11,6 +11,7 @@ mod bot;
 mod buildtime;
 mod cache;
 mod ci;
+mod citimes;
 pub mod claim;
 #[allow(clippy::must_use_candidate, clippy::missing_errors_doc)]
 pub mod cmd;
@@ -84,6 +85,17 @@ pub enum Command {
         /// Run every test binary, also the ones whose content already passed.
         #[arg(long)]
         no_test_cache: bool,
+    },
+    /// Print where the time of the recorded `ci` runs went: per run and per step (wall and CPU
+    /// time, median and maximum, and the median number of compiled packages). `ci` appends one
+    /// line per run to `sc-ci-times.jsonl` in the git common directory.
+    CiTimes {
+        /// How many of the newest runs to read.
+        #[arg(long, default_value_t = 20)]
+        last: usize,
+        /// The record file (default `<git common dir>/sc-ci-times.jsonl`).
+        #[arg(long)]
+        file: Option<PathBuf>,
     },
     /// Land a batch of green branches on `main` with about one CI run: cherry-pick them on
     /// `origin/main` in the merge worktree, run `ci` once (bisecting on a failure), push with
@@ -293,6 +305,13 @@ fn run_build_time(
 /// # Errors
 /// The error of the command.
 pub fn run(cli: Cli) -> Result<()> {
+    citimes::begin_child();
+    let r = run_command(cli);
+    citimes::end_child();
+    r
+}
+
+fn run_command(cli: Cli) -> Result<()> {
     check_workspace()?;
     if matches!(cli.command, Command::Ci { .. }) {
         println!("workspace root: {}", workspace_root().display());
@@ -312,6 +331,7 @@ pub fn run(cli: Cli) -> Result<()> {
             },
             !no_test_cache,
         ),
+        Command::CiTimes { last, file } => citimes::read(file.as_deref(), last),
         Command::Merge {
             branches,
             dry_run,

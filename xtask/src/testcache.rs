@@ -475,6 +475,7 @@ pub fn nextest(
         cached.len(),
         todo.len()
     );
+    crate::citimes::note_cache(cached.len(), todo.len());
     if todo.is_empty() {
         return store.save(&store_path);
     }

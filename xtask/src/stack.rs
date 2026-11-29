@@ -24,6 +24,15 @@ fn command(package: &str, args: &[OsString]) -> Command {
     c
 }
 
+/// While a run is recorded, builds the package first, so the compiled crates are counted and the
+/// run that follows is only the run. The build is the one `cargo run` would do.
+fn build_for_record(package: &str) {
+    if crate::citimes::active() {
+        // A failure shows again in the run that follows.
+        let _ = crate::cmd::run("cargo", &["build", "--package", package]);
+    }
+}
+
 /// Runs `xtask-stack <name> <args…>`, streaming its output, and fails on a non-zero exit.
 ///
 /// # Errors
@@ -33,9 +42,14 @@ pub fn run(name: &str, args: &[&str]) -> Result<()> {
     all.extend(args.iter().map(OsString::from));
     crate::claim::claim_own(&crate::workspace_root())?;
     eprintln!("$ cargo xtask {name} {}", args.join(" "));
-    let status = command(STACK, &all)
-        .status()
-        .context("cannot start `cargo`")?;
+    build_for_record(STACK);
+    let label = format!("cargo xtask {name} {}", args.join(" "));
+    let status = crate::citimes::exec_named(
+        &label,
+        crate::citimes::Kind::Mixed,
+        &mut command(STACK, &all),
+    )
+    .context("cannot start `cargo`")?;
     if !status.success() {
         bail!("`cargo xtask {name}` failed with {status}");
     }
@@ -59,12 +73,18 @@ pub fn forward_to(package: &str, name: &str, args: &[OsString]) -> Result<()> {
     let mut all = vec![OsString::from(name)];
     all.extend(args.iter().cloned());
     crate::claim::claim_own(&crate::workspace_root())?;
-    let status = command(package, &all)
-        .status()
-        .context("cannot start `cargo`")?;
+    build_for_record(package);
+    let label = format!("cargo xtask {name}");
+    let status = crate::citimes::exec_named(
+        &label,
+        crate::citimes::Kind::Mixed,
+        &mut command(package, &all),
+    )
+    .context("cannot start `cargo`")?;
     if status.success() {
         return Ok(());
     }
+    crate::citimes::end_child();
     let code = status
         .code()
         .or_else(|| status.signal().map(|s| 128 + s))
