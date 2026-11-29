@@ -150,7 +150,7 @@ The whole flow (`bench corpus pnr`, sky130, 8 threads) with this capacity in the
 | cv32e40p.default, without | 633 454 840 | 883.4, 178 095 | 19 885, 33 | 696.8 / 268.3 | 1 788 / 484 |
 | cv32e40p.default, with | 633 454 840 | 882.0, 178 562 | 14 807, 36 | 696.8 / 268.3 | 1 563 / 320 |
 
-The placement maps read this capacity: `place.congestion` counts its overflow over it, and the routability passes of `place.global` read the estimate of the router on it, counted again for each placement because the pins move ([global placement](/design/placement/global-placement/#routability)). There is one capacity model for the router and for placement; the pad rule and the pin charge apply to both.
+The placement maps read this capacity: `place.congestion` counts its overflow over it, and the routability passes of `place.global` read the estimate of the router on it, counted again for each placement because the pins move ([global placement](/design/placement/global-placement/#decision)). There is one capacity model for the router and for placement; the pad rule and the pin charge apply to both.
 
 On asap7 (cvfpu.fp32_fma, 6 218 cells, the placement of the flow, routed from `M2` to `M7`; the pins are on `M1`, so the charge lands on `M2`) the route of the build without the pin charge and the build with it give final DRC zero, a first pass of 4 226 and 4 275, 7 and 5 iterations, a final wire of 18 955 827 and 18 936 957 DBU and 58 661 and 58 472 vias. The evidence covers sky130 (three designs) and asap7 (one small design).
 
