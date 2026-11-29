@@ -182,6 +182,34 @@ The net weights of timing-driven placement follow the iterations of the solver, 
 
 The estimate is what a pass costs on ibex.full: 20 estimates take 14.4 s of wall time and 32.7 s of CPU (0.7 s and 1.6 s each), 70 percent of that wall time with one thread busy (the serial part of the router's estimate, measured; the capacity counted for the placement is a small part of it), against 22 s of wall time and 132 s of CPU for the solver; with the 49 updates of the timer (about 6 s of CPU each) the step is 72 s of wall time and 373 s of CPU at 8 threads, a parallel efficiency of 0.65 against 0.74 of main. If the estimate were fully parallel the 8 thread wall time of the step would fall by about 10 s. `place.global` takes, at 1, 8 and 16 threads, 342, 72 and 68 s of wall time and 342, 373 and 614 s of CPU with a peak of 1 029, 1 062 and 1 099 MiB (main: 415, 81 and 71 s, 415, 479 and 736 s of CPU, 935, 978 and 1 031 MiB; load average 2 to 9). The checkpoint after `place.global` is the same file at 1, 8 and 16 threads.
 
+- *Small designs and fronts* (sky130, 8 threads, the full flow of `bench corpus pnr` to the routed DEF, main against the change on one tree each; the routes end with no violation on both designs and both sides).
+
+| Design | Side | Passes ran (kept), area added | Iterations of `place.global` | HPWL after CTS (mm) | Final wire (m), vias | Global route iterations | Detailed route iterations, alone | Detailed route in the flow, wall (s), CPU (s) | Setup WNS (ps) after the route |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| ibex.minimal | main | 13 (10), 20.4 % | 560 | 521.6 | 674.8, 129 919 | 33 | 54 | 1 048, 2 957 | +6 |
+| ibex.minimal | change | 16 (16), 29.7 % | 176 | 518.2 | 663.0, 126 609 | 20 | 33 | 1 474, 7 158 | +57 |
+| cv32e40p.default | main | 15 (12), 12.9 % | 621 | 694.0 | 924.3, 181 884 | 22 | 49 | 916, 3 227 | -41 |
+| cv32e40p.default | change | 19 (19), 29.6 % | 204 | 720.2 | 948.4, 178 573 | 10 | 17 | 187, 1 007 | -133 |
+
+The passes of main and the iterations of the detailed router "alone" are from the same flow started at the netlist, without synthesis and without the timing and repair steps of the harness (`route.global` and `route.detailed` on the placed DEF, 331 s and 1 226 s of wall time for the two ibex.minimal placements); the rest is the harness run. The number of iterations of the detailed router depends on the placement as much as on its quality: the run of the harness needed about 66 iterations for ibex.minimal, 1 474 s and 7 158 s of CPU, where the same flow of the change started at the netlist needed 33. The passes ran at every point of the fronts of both designs (below), and on cv32e40p the area is the price of the routing time: the budget binds (RC 1.30 at the end of the passes, the target is 1.01), and at the added area of main (12 percent) the change has 23 iterations of the detailed router (255 s, 1 242 s of CPU) against 49 (1 151 s, 3 308 s) and 1.1 percent less wire after clock tree synthesis (686.5 mm), at 20 percent 23 iterations (179 s) and 712.8 mm, at 29.6 percent 17 iterations (127 s) and 720.2 mm. The wire and the setup slack after the route of cv32e40p are the cost of the larger area. ibex.minimal needed one more rule than ibex.full: with the stall rule on the cost the passes ended after 5 passes at 2 percent added area (31 544 violations at iteration 0 against 12 850 for main), because the cost of the first passes is flat while RC falls (above); they now stall on RC and the placement has 10 342 violations at iteration 0 (20 percent fewer than main) and 1 524 after 5 iterations of the detailed router (2 608 for main).
+
+Fronts (the achieved period in ps and the area in um2 at each target of `--front-at`, main then change; a lower period and a lower area are better):
+
+| Design, target | main | change |
+| --- | --- | --- |
+| cvfpu.fp32_fma 14 509 | 16 162, 51 243 | 16 278, 51 242 |
+| cvfpu.fp32_fma 16 121 | 16 295, 49 882 | 16 453, 50 141 |
+| cvfpu.fp32_fma 17 089 | 17 007, 45 694 | 16 994, 46 234 |
+| cvfpu.fp32_fma 18 056 | 17 937, 43 613 | 17 961, 43 988 |
+| cvfpu.fp32_fma 19 023 | 18 892, 41 412 | 18 914, 41 516 |
+| serial_link.default 2 854 | 3 276, 108 711 | 3 315, 109 224 |
+| serial_link.default 3 171 | 3 437, 104 777 | 3 432, 104 879 |
+| serial_link.default 3 362 | 3 422, 104 328 | 3 416, 104 150 |
+| serial_link.default 3 552 | 3 526, 104 431 | 3 524, 104 214 |
+| serial_link.default 3 742 | 3 701, 104 167 | 3 704, 103 602 |
+
+The passes ran at all ten points, with 18.6 to 22.1 percent added area on cvfpu.fp32_fma and 4.0 to 10.8 percent on serial_link.default (main: 3.9 to 6.7 and 2.0 to 15.9 percent, every one ended at the target RC). The change is worse at the two tightest targets of cvfpu.fp32_fma (116 and 158 ps, area +0.0 and +0.5 percent) and equal or slightly better elsewhere. The cause is the target: RC of the router map does not fall to 1.01 at these designs (1.08 to 1.20 at the end of the passes), so the passes go on until the stall rule and add 4 to 5 times the area of main on cvfpu.fp32_fma, which costs wire at the tight targets.
+
 - *Measurements of the ratio rule* (on the RUDY map times 1.25, the map the passes read when these were taken; ibex.full, sky130, 500 000 cells, the synthesised netlist of the corpus run that precedes `place.global`; global placement from there with the timing weights, then pins, `place.legalize` and `place.detailed`; 8 threads on a shared host, so times are not given and the counts, HPWL and violations are exact). Each placement is scored by `bench place-eval --route 2` (the global route of the placement, then `route.detailed` iteration 0 and `route.check`, [Placement quality](/design/placement/placement-quality/)); the hot region is the 20 x 20 grid of the die with a cache flop share below 5 percent, taken as 20 boxes (the left third of the die). The use is that of `route.global` on 117 um windows; the predicted residual is the iteration 0 violations per band times the kept share of the band. The setup slack is that of the timer on the detailed placement, before any repair. The rules differ in the ratio of a cell; the passes, the budget and the restart are the same, except in the last row: the rows above it restart from a snapshot at overflow 0.6.
 
 | Rule | Passes (kept) | Area added | HPWL after detailed placement (m) | GCells at use 0.7 and above / 0.8 and above (hot) | Iteration 0 violations (hot per GCell, rest per GCell) | Predicted residual | Setup WNS / TNS (ns), violators |
