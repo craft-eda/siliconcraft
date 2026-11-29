@@ -111,6 +111,10 @@ pub fn narrow(word: &WordIr, opts: NarrowOpts) -> Result<(WordIr, NarrowCounts),
 pub struct Narrow {
     /// Whether the facts are used; off, only guarded divisions are narrowed.
     pub facts: bool,
+    /// The narrowing rule to break (tests only).
+    pub mutant: Option<sc_word::NarrowRule>,
+    /// The analysis rule to break (tests only).
+    pub fact_mutant: Option<sc_word::FactRule>,
     /// What the last run did.
     pub counts: NarrowCounts,
 }
@@ -119,6 +123,8 @@ impl Default for Narrow {
     fn default() -> Self {
         Narrow {
             facts: true,
+            mutant: None,
+            fact_mutant: None,
             counts: NarrowCounts::default(),
         }
     }
@@ -135,6 +141,7 @@ impl Narrow {
     .with_knobs(&["synth"])
     .with_facts(&[sc_api::fact::Fact::Word], &[], &[])
     .with_after(&["take_controls"])
+    .hostable()
     .with_check(CheckKind::Output {
         by: OutputBy::Simulate {
             patterns: "synth.self_check_patterns",
@@ -152,7 +159,8 @@ impl Pass<WordSubject> for Narrow {
     fn run(&mut self, subject: &mut WordSubject, _env: &mut Env) -> Result<(), Diagnostic> {
         let opts = NarrowOpts {
             facts: self.facts,
-            ..NarrowOpts::default()
+            mutant: self.mutant,
+            fact_mutant: self.fact_mutant,
         };
         let (ir, counts) = narrow(&subject.ir, opts)?;
         subject.ir = ir;

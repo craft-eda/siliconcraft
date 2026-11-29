@@ -200,6 +200,7 @@ impl Canonicalise {
     .with_facts(&[sc_api::fact::Fact::Word], &[], &[])
     .with_after(&["value_numbering"])
     .with_gate("synth.word.canonicalise")
+    .hostable()
     .with_check(CheckKind::Output {
         by: OutputBy::Simulate {
             patterns: "synth.self_check_patterns",

@@ -135,9 +135,18 @@ pub struct ModuleRemoval {
     pub gates: u32,
 }
 
+/// A fault of [`RemoveUnread`] for the pass tests (the test-only hook of this pass).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnreadFault {
+    /// The first register that something reads is removed too, and its readers read 0.
+    ReadRegister,
+}
+
 /// The pass that removes what nothing reads.
 #[derive(Debug, Default)]
 pub struct RemoveUnread {
+    /// A fault for the tests of the pass; `None` in every flow.
+    pub fault: Option<UnreadFault>,
     /// What the last run removed, by module in ID order, only modules that lost something.
     pub removed: Vec<ModuleRemoval>,
 }
@@ -186,6 +195,7 @@ impl RemoveUnread {
     .with_phases(&["unread", "unread_check"])
     .with_facts(&[Fact::Bit], &[], &[Fact::Netlist])
     .with_after(&["hold_constants", "regcorr"])
+    .hostable()
     .with_check(CheckKind::Output {
         by: OutputBy::Simulate {
             patterns: "synth.self_check_patterns",
@@ -204,7 +214,17 @@ impl Pass<BitSubject> for RemoveUnread {
         env.job.check()?;
         let _phase = env.live.phase("unread");
         self.removed.clear();
-        let unread = unread_to_remove(&subject.ir, &subject.tops, &subject.kept)?;
+        let mut unread = unread_to_remove(&subject.ir, &subject.tops, &subject.kept)?;
+        if self.fault == Some(UnreadFault::ReadRegister) {
+            let victim = (0..subject.ir.node_count()).map(NodeId::new).find(|n| {
+                subject.ir.is_alive(*n) && subject.ir.node_kind(*n).is_seq() && !unread.contains(n)
+            });
+            if let Some(v) = victim {
+                subject.ir.replace_uses(Lit::new(v, false), Lit::FALSE)?;
+                unread.push(v);
+                unread.sort();
+            }
+        }
         blank_dead(&mut subject.ir, &unread, &subject.tops, &subject.kept)?;
         let mut by_module: BTreeMap<u32, (u32, u32)> = BTreeMap::new();
         for &n in &unread {

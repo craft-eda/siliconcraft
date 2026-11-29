@@ -47,6 +47,8 @@ sc-verilog = { path = "../sc-verilog" }
 sc-bit = { path = "../sc-bit", features = ["testing"] }
 sc-alloc-probe = { path = "../sc-alloc-probe" }
 sc-libbuild = { path = "../sc-libbuild" }
+sc-lit = { path = "../sc-lit" }
+datatest-stable = "0.3.3"
 tempfile = "3.27.0"
 toml = "1.1.7"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["registry"] }
@@ -59,3 +61,10 @@ path = "tests/it/main.rs"
 [[test]]
 name = "map_memory"
 path = "tests/map_memory.rs"
+
+# Own process: `datatest-stable` makes one test of each case file under `tests/passes/`, named by
+# its path, which needs a harness of its own (`harness = false`). Page "Writing pass tests".
+[[test]]
+name = "passes"
+path = "tests/passes.rs"
+harness = false

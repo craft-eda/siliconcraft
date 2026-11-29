@@ -31,6 +31,7 @@ pub mod datapath;
 pub mod equiv_record;
 pub mod exact;
 pub mod hold;
+pub mod host;
 pub mod inline;
 pub mod knobs;
 pub mod logic_opt;
@@ -120,7 +121,7 @@ pub use stored::{
     StoredLitNets,
 };
 pub use strash::{Strash, StrashReport};
-pub use sweep::{BitRefinement, BitSubject, ModuleRemoval, RemoveUnread};
+pub use sweep::{BitRefinement, BitSubject, ModuleRemoval, RemoveUnread, UnreadFault};
 pub use timing::{
     Bounds, DelayMode, LitNets, ModuleNets, NetShape, NetWire, NoWire, PlacedWire, RegionBounds,
     SpanWire, TimingProvider, TrialWire, WireModel, WlmWire, wire_model,

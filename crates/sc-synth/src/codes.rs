@@ -519,6 +519,19 @@ pub const SYN1310: Code = Code::note("SYN1310");
 /// With `dft.scan` on, a clock gate took a cell without a test pin.
 pub const SYN1311: Code = Code::note("SYN1311");
 
+/// The pipeline text of a `pass.<ir>` command does not follow the grammar.
+pub const SYN1501: Code = Code::error("SYN1501");
+/// The pipeline of a `pass.<ir>` command is anchored on another IR than the command.
+pub const SYN1502: Code = Code::error("SYN1502");
+/// The pipeline of a `pass.<ir>` command names a pass that cannot run on an IR text.
+pub const SYN1503: Code = Code::error("SYN1503");
+/// An option of a pass in a `pass.<ir>` pipeline is unknown or has a value of another type.
+pub const SYN1504: Code = Code::error("SYN1504");
+/// The pipeline of a `pass.<ir>` command has a nest.
+pub const SYN1505: Code = Code::error("SYN1505");
+/// A pass test names a mutation that no pass has.
+pub const SYN1506: Code = Code::error("SYN1506");
+
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -1728,5 +1741,35 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1311,
         summary: "a clock gate has no cell with a test pin",
         explanation: "With `dft.scan` on, `synth.map` takes a clock-gate cell with a test pin, so `dft.insert` can connect the scan enable to it. The libraries have no such cell for the edge of this gate, so the gate took the cheapest cell without one and its scan enable cannot be wired (`dft.insert` fails with `DFT0009`). The message gives the number of gates, the number of usable clock-gate cells and the libraries. One note for the design. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1501,
+        summary: "the pipeline text of a pass command does not parse",
+        explanation: "`pass.word` and `pass.bit` read a pipeline written as in the `pipeline` key of a flow step, such as `word(canonicalise{decoders=false}, narrow)`: an anchor, then passes with optional options in braces. The text does not follow that grammar. The message gives the column of the first problem and what is wrong. Nothing runs and the input is not read. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1502,
+        summary: "the pipeline of a pass command is anchored on another IR",
+        explanation: "`pass.word` runs a pipeline that starts with `word(` and `pass.bit` one that starts with `bit(`. The pipeline starts with another anchor, so its passes work on another IR than the text that the command reads. The message names both. Nothing runs. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1503,
+        summary: "a pass of the pipeline cannot run on an IR text",
+        explanation: "A generic pass command runs only the passes that change their IR and nothing else: the passes whose description marks them as hostable. The pipeline names a pass that does not exist or is not one of those. The message lists the passes the command runs. Nothing runs. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1504,
+        summary: "an option of a pass in the pipeline is not valid",
+        explanation: "The options of a pass in a pipeline text are written as `name=value` in braces after the pass. The pass has no option of this name, or the value is of another type than the option takes (every option today is a boolean). The message names the pass, the column and the options the pass has. Nothing runs. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1505,
+        summary: "a pass command takes no nest in its pipeline",
+        explanation: "A nest such as `modules(canonicalise)` runs its passes for each unit of the IR. The passes that a generic pass command runs already work on their units in parallel, so the command takes no nest. The message names the column and the unit. Nothing runs. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1506,
+        summary: "a pass test names a mutation that does not exist",
+        explanation: "A `MUTATE:` line of a pass test names a test-only fault of a pass: `fold.<fault>` for the compare rules of `canonicalise`, `narrow.<rule>` for the rules of `narrow` and `facts.<rule>` for its analysis. The name is none of them. The test fails before it runs. Severity: error.",
     },
 ];

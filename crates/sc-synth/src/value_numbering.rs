@@ -97,6 +97,7 @@ impl ValueNumbering {
     .with_facts(&[sc_api::fact::Fact::Word], &[], &[])
     .with_after(&["narrow"])
     .with_gate("synth.word.value_numbering")
+    .hostable()
     .with_check(CheckKind::Output {
         by: OutputBy::Simulate {
             patterns: "synth.self_check_patterns",
