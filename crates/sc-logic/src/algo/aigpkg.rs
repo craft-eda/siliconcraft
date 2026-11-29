@@ -288,7 +288,7 @@ fn rlevel_new<S: Storage + ?Sized>(s: &S, id: u32) -> u32 {
     1 + s
         .fanouts(id)
         .iter()
-        .map(|&r| s.rlevel_of(r))
+        .map(|r| s.rlevel_of(r))
         .max()
         .unwrap_or(0)
 }
@@ -384,7 +384,7 @@ fn propagate_buffers<S: AigPackage + ?Sized>(s: &mut S, update_level: bool) {
             && s.is_buf(g)
         {
             match s.fanouts(g).first() {
-                Some(&r) => at = r,
+                Some(r) => at = r,
                 None => break,
             }
         }

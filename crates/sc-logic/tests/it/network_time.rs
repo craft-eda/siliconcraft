@@ -132,7 +132,7 @@ fn replace_picked<N: Storage>(n: &mut N, picked: &[u32]) -> u64 {
 fn fanout_walk<N: Storage>(n: &N) -> u64 {
     let mut sum = 0u64;
     for i in 0..n.num_ids() {
-        for &r in n.fanouts(i) {
+        for r in n.fanouts(i) {
             sum += match r {
                 Reader::Gate(g) => u64::from(g),
                 Reader::Out(s) => u64::from(s.0),

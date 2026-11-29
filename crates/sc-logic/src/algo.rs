@@ -199,7 +199,7 @@ pub trait AigOps: Storage {
                 let r = self
                     .fanouts(id)
                     .iter()
-                    .map(|&f| self.rlevel_of(f))
+                    .map(|f| self.rlevel_of(f))
                     .max()
                     .unwrap_or(0);
                 self.aux_mut().rlevel[id as usize] = r + 1;
@@ -476,7 +476,7 @@ fn update_level_r_int<S: Storage + ?Sized>(s: &mut S) {
                 let new = 1 + s
                     .fanouts(n)
                     .iter()
-                    .map(|&x| s.rlevel_of(x))
+                    .map(|x| s.rlevel_of(x))
                     .max()
                     .unwrap_or(0);
                 let aux = s.aux_mut();

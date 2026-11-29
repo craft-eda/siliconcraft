@@ -179,7 +179,7 @@ pub fn collect_divisors(
         if aig.num_fanouts(n) > fanout_stop {
             continue;
         }
-        for &r in aig.fanouts(n) {
+        for r in aig.fanouts(n) {
             let Reader::Gate(fo) = r else { continue };
             let Obj::And(f) = aig.obj(fo) else {
                 continue;

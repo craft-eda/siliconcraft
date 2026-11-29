@@ -150,11 +150,139 @@ pub trait Hashed: Network {
     }
 }
 
+impl Reader {
+    /// The packed form a fanout list stores: one `u32`, the low bit 0 for a gate and 1 for a
+    /// slot.
+    ///
+    /// # Panics
+    /// When the number does not fit in 31 bits.
+    #[must_use]
+    #[inline]
+    pub fn pack(self) -> u32 {
+        match self {
+            Reader::Gate(g) => {
+                assert!(g < 1 << 31, "a node number needs 31 bits");
+                g << 1
+            }
+            Reader::Out(OutSlot(s)) => {
+                assert!(s < 1 << 31, "a slot number needs 31 bits");
+                s << 1 | 1
+            }
+        }
+    }
+
+    /// The reader of a packed entry.
+    #[must_use]
+    #[inline]
+    pub fn unpack(p: u32) -> Reader {
+        if p & 1 == 0 {
+            Reader::Gate(p >> 1)
+        } else {
+            Reader::Out(OutSlot(p >> 1))
+        }
+    }
+}
+
+/// The readers of a node, in the order they were added: a view of the packed entries of the
+/// network that decodes as it is read.
+#[derive(Copy, Clone, Debug)]
+pub struct Readers<'a>(&'a [u32]);
+
+impl<'a> Readers<'a> {
+    /// The view of packed entries ([`Reader::pack`]).
+    #[must_use]
+    #[inline]
+    pub fn new(packed: &'a [u32]) -> Readers<'a> {
+        Readers(packed)
+    }
+
+    /// The number of readers.
+    #[must_use]
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether there is no reader.
+    #[must_use]
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The first reader.
+    #[must_use]
+    #[inline]
+    pub fn first(&self) -> Option<Reader> {
+        self.0.first().map(|&p| Reader::unpack(p))
+    }
+
+    /// Reader `i`.
+    #[must_use]
+    #[inline]
+    pub fn get(&self, i: usize) -> Option<Reader> {
+        self.0.get(i).map(|&p| Reader::unpack(p))
+    }
+
+    /// The readers in order.
+    #[must_use]
+    #[inline]
+    pub fn iter(&self) -> ReadersIter<'a> {
+        ReadersIter(self.0.iter())
+    }
+
+    /// The readers as a vector.
+    #[must_use]
+    pub fn to_vec(&self) -> Vec<Reader> {
+        self.iter().collect()
+    }
+}
+
+/// The readers of a node, decoded one by one ([`Readers::iter`], `for r in readers`).
+#[derive(Clone, Debug)]
+pub struct ReadersIter<'a>(std::slice::Iter<'a, u32>);
+
+impl Iterator for ReadersIter<'_> {
+    type Item = Reader;
+
+    #[inline]
+    fn next(&mut self) -> Option<Reader> {
+        self.0.next().map(|&p| Reader::unpack(p))
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+
+impl ExactSizeIterator for ReadersIter<'_> {}
+
+impl<'a> IntoIterator for &Readers<'a> {
+    type Item = Reader;
+    type IntoIter = ReadersIter<'a>;
+
+    #[inline]
+    fn into_iter(self) -> ReadersIter<'a> {
+        ReadersIter(self.0.iter())
+    }
+}
+
+impl<'a> IntoIterator for Readers<'a> {
+    type Item = Reader;
+    type IntoIter = ReadersIter<'a>;
+
+    #[inline]
+    fn into_iter(self) -> ReadersIter<'a> {
+        ReadersIter(self.0.iter())
+    }
+}
+
 /// A network that keeps the readers of every node.
 pub trait Fanouts: Network {
     /// The readers of `node`, in the order they were added; removing one keeps the order of the
     /// rest. Outputs are readers too.
-    fn fanouts(&self, node: u32) -> &[Reader];
+    fn fanouts(&self, node: u32) -> Readers<'_>;
 
     /// The level of `node`: 0 for the constant and the inputs, one above the higher fanin for a
     /// gate.

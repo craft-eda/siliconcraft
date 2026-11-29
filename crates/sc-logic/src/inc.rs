@@ -9,23 +9,23 @@
 //! table is a map from the two fanin literals, looked up and updated only, never iterated.
 
 use crate::net::{Gate, Kind};
-use crate::network::{Fanouts, Hashed, LocalLit, Network, OutSlot, Reader};
+use crate::network::{Fanouts, Hashed, LocalLit, Network, OutSlot, Reader, Readers};
 use crate::storage::{Aux, Obj, Prov, Special, Storage};
 use crate::strash::StrashKey;
 
 /// The fanouts of a node, in list order. Most nodes have three or fewer, which stay inline (no
 /// allocation per node); a longer list lives in `heap` as a whole, so the list is always one
 /// slice.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 struct FanList {
     len: u32,
-    inline: [Reader; 3],
-    heap: Vec<Reader>,
+    inline: [u32; 3],
+    heap: Vec<u32>,
 }
 
 impl FanList {
     #[inline]
-    fn push(&mut self, x: Reader) {
+    fn push(&mut self, x: u32) {
         let n = self.len as usize;
         if self.heap.is_empty() && n < 3 {
             self.inline[n] = x;
@@ -40,7 +40,7 @@ impl FanList {
 
     /// Removes the first entry equal to `x`, the order of the rest kept.
     #[inline]
-    fn remove_first(&mut self, x: Reader) {
+    fn remove_first(&mut self, x: u32) {
         let Some(p) = self.iter().position(|&e| e == x) else {
             return;
         };
@@ -53,20 +53,10 @@ impl FanList {
     }
 }
 
-impl Default for FanList {
-    fn default() -> FanList {
-        FanList {
-            len: 0,
-            inline: [Reader::Gate(0); 3],
-            heap: Vec::new(),
-        }
-    }
-}
-
 impl std::ops::Deref for FanList {
-    type Target = [Reader];
+    type Target = [u32];
     #[inline]
-    fn deref(&self) -> &[Reader] {
+    fn deref(&self) -> &[u32] {
         if self.heap.is_empty() {
             &self.inline[..self.len as usize]
         } else {
@@ -262,8 +252,8 @@ impl Network for IncAig {
 
 impl Fanouts for IncAig {
     #[inline]
-    fn fanouts(&self, node: u32) -> &[Reader] {
-        &self.fanouts[node as usize]
+    fn fanouts(&self, node: u32) -> Readers<'_> {
+        Readers::new(&self.fanouts[node as usize])
     }
 
     #[inline]
@@ -341,12 +331,12 @@ impl Storage for IncAig {
 
     #[inline]
     fn fanout_push(&mut self, of: u32, reader: Reader) {
-        self.fanouts[of as usize].push(reader);
+        self.fanouts[of as usize].push(reader.pack());
     }
 
     #[inline]
     fn fanout_remove(&mut self, of: u32, reader: Reader) {
-        self.fanouts[of as usize].remove_first(reader);
+        self.fanouts[of as usize].remove_first(reader.pack());
     }
 
     #[inline]
@@ -393,13 +383,13 @@ impl Storage for IncAig {
                 other => other,
             };
             let list = std::mem::take(&mut old_fan[o]);
-            for &r in &*list {
-                match r {
+            for &p in &*list {
+                match Reader::unpack(p) {
                     Reader::Gate(g) if new_of[g as usize] != u32::MAX => {
-                        self.fanouts[n as usize].push(Reader::Gate(new_of[g as usize]));
+                        self.fanouts[n as usize].push(Reader::Gate(new_of[g as usize]).pack());
                     }
                     Reader::Gate(_) => {}
-                    Reader::Out(_) => self.fanouts[n as usize].push(r),
+                    Reader::Out(_) => self.fanouts[n as usize].push(p),
                 }
             }
         }

@@ -66,7 +66,9 @@ pub use balance::{BalanceParams, balance, depth, levels};
 pub use fraig::{FraigParams, fraig};
 pub use functional_reduction::{FrParams, FrStats, functional_reduction};
 pub use net::{Gate, Kind, NetError, Prices, Xag, from_aig, isomorphic};
-pub use network::{Build, Fanouts, Hashed, LocalLit, Network, OutSlot, Reader};
+pub use network::{
+    Build, Fanouts, Hashed, LocalLit, Network, OutSlot, Reader, Readers, ReadersIter,
+};
 pub use par_sweep::{ParParams, ParStats, par_fraig};
 pub use storage::{Aux, Obj, Prov, Special, Storage};
 pub use strash::{

@@ -5,7 +5,7 @@
 
 use sc_logic::inc::IncAig;
 use sc_logic::prelude::*;
-use sc_logic::{Aux, Kind, LocalLit, Obj, OutSlot, Prov, Reader, Special, Xag, from_aig};
+use sc_logic::{Aux, Kind, LocalLit, Obj, OutSlot, Prov, Reader, Readers, Special, Xag, from_aig};
 
 fn input(i: u32) -> LocalLit {
     LocalLit::new(1 + i, false)
@@ -140,7 +140,7 @@ fn readers_come_in_the_order_they_were_added() {
 #[test]
 fn replace_moves_the_readers_and_the_outputs_in_the_order_of_the_old_node() {
     let (mut a, [_x, y, z], g1, g2) = chain();
-    let slot1 = match a.fanouts(g1.node()).get(1).copied() {
+    let slot1 = match a.fanouts(g1.node()).get(1) {
         Some(Reader::Out(s)) => s,
         other => panic!("{other:?}"),
     };
@@ -308,7 +308,7 @@ struct Plain {
     n_inputs: u32,
     inputs: Vec<u32>,
     objs: Vec<Obj>,
-    fan: Vec<Vec<Reader>>,
+    fan: Vec<Vec<u32>>,
     table: std::collections::BTreeMap<(u32, u32), u32>,
     outs: Vec<LocalLit>,
     aux: Aux,
@@ -366,8 +366,8 @@ impl Network for Plain {
 }
 
 impl Fanouts for Plain {
-    fn fanouts(&self, node: u32) -> &[Reader] {
-        &self.fan[node as usize]
+    fn fanouts(&self, node: u32) -> Readers<'_> {
+        Readers::new(&self.fan[node as usize])
     }
     fn level(&self, node: u32) -> u32 {
         self.aux.level(node)
@@ -415,11 +415,11 @@ impl Storage for Plain {
         };
     }
     fn fanout_push(&mut self, of: u32, reader: Reader) {
-        self.fan[of as usize].push(reader);
+        self.fan[of as usize].push(reader.pack());
     }
     fn fanout_remove(&mut self, of: u32, reader: Reader) {
         let l = &mut self.fan[of as usize];
-        if let Some(p) = l.iter().position(|&e| e == reader) {
+        if let Some(p) = l.iter().position(|&e| e == reader.pack()) {
             l.remove(p);
         }
     }
@@ -456,13 +456,13 @@ impl Storage for Plain {
                 Obj::Buf(l) => Obj::Buf(conv(l)),
                 other => other,
             };
-            for r in std::mem::take(&mut old_fan[o]) {
-                match r {
+            for p in std::mem::take(&mut old_fan[o]) {
+                match Reader::unpack(p) {
                     Reader::Gate(g) if new_of[g as usize] != u32::MAX => {
-                        self.fan[n as usize].push(Reader::Gate(new_of[g as usize]));
+                        self.fan[n as usize].push(Reader::Gate(new_of[g as usize]).pack());
                     }
                     Reader::Gate(_) => {}
-                    Reader::Out(_) => self.fan[n as usize].push(r),
+                    Reader::Out(_) => self.fan[n as usize].push(p),
                 }
             }
         }
@@ -496,7 +496,7 @@ fn observe<S: Storage>(a: &S) -> Vec<String> {
             format!(
                 "{i}: {:?} fan {:?} lvl {}",
                 a.obj(i),
-                a.fanouts(i),
+                a.fanouts(i).to_vec(),
                 a.level(i)
             )
         })
@@ -606,4 +606,29 @@ fn outputs_are_not_ids_and_abc_counts_them_where_they_were_made() {
     // a storage that does not interleave has the id
     let p = Plain::new(2);
     assert_eq!((p.abc_id(2), p.abc_id(1)), (2, 1));
+}
+
+#[test]
+fn a_reader_packs_into_one_u32_with_a_bit_for_the_slot() {
+    for r in [
+        Reader::Gate(0),
+        Reader::Gate(5),
+        Reader::Out(OutSlot(0)),
+        Reader::Out(OutSlot(7)),
+        Reader::Gate((1 << 31) - 1),
+        Reader::Out(OutSlot((1 << 31) - 1)),
+    ] {
+        assert_eq!(Reader::unpack(r.pack()), r);
+    }
+    // a gate and a slot with the same number do not collide
+    assert_ne!(Reader::Gate(3).pack(), Reader::Out(OutSlot(3)).pack());
+    assert_eq!(Reader::Gate(3).pack(), 6);
+    assert_eq!(Reader::Out(OutSlot(3)).pack(), 7);
+}
+
+#[test]
+#[should_panic(expected = "31 bits")]
+fn a_node_number_past_31_bits_is_refused_at_push() {
+    let mut a = IncAig::new(1);
+    a.fanout_push(0, Reader::Gate(1 << 31));
 }
