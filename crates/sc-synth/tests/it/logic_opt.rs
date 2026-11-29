@@ -2596,9 +2596,11 @@ fn native_opts(recipes: u32) -> LogicOptOpts {
 
 #[test]
 fn the_native_steps_are_the_script_of_the_worker() {
-    use sc_synth::logic_opt::native::STEPS;
-    let text: Vec<&str> = STEPS.iter().map(|s| s.command()).collect();
-    assert_eq!(format!("strash; {}", text.join("; ")), RECIPE_A);
+    use sc_logic::recipe::RECIPE_A_COMMANDS;
+    assert_eq!(
+        format!("strash; {}", RECIPE_A_COMMANDS.join("; ")),
+        RECIPE_A
+    );
 }
 
 #[test]

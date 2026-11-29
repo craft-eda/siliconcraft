@@ -18,64 +18,12 @@
 use sc_api::diag::Diagnostic;
 use sc_bit::aiger::Aig;
 use sc_kernel::Job;
-use sc_logic::balance::{BalanceParams, balance};
 use sc_logic::dar::{Dc2Params, dc2};
-use sc_logic::fraig::{FraigParams, fraig};
-use sc_logic::refactor::{RefactorParams, refactor};
-use sc_logic::resub::{ResubParams, resub};
-use sc_logic::rwr::{RewriteParams, rewrite};
+use sc_logic::recipe::{recipe_a, sweep as recipe_sweep};
 use sc_logic::{NetError, SweepError, Xag, from_aig};
 
 use super::abc::{Answers, First};
 use crate::codes::SYN0223;
-
-/// One command of the current script after `strash`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Step {
-    /// `balance`.
-    Balance,
-    /// `rewrite`.
-    Rewrite,
-    /// `rewrite -z`.
-    RewriteZ,
-    /// `refactor`.
-    Refactor,
-    /// `refactor -z`.
-    RefactorZ,
-    /// `resub -K 6 -N 2`.
-    Resub,
-}
-
-impl Step {
-    /// The command as the script writes it.
-    #[must_use]
-    pub fn command(self) -> &'static str {
-        match self {
-            Step::Balance => "balance",
-            Step::Rewrite => "rewrite",
-            Step::RewriteZ => "rewrite -z",
-            Step::Refactor => "refactor",
-            Step::RefactorZ => "refactor -z",
-            Step::Resub => "resub -K 6 -N 2",
-        }
-    }
-}
-
-/// The current script after `strash`, in the order of [`RECIPE_A`](super::RECIPE_A) (a test
-/// compares the two texts).
-pub const STEPS: [Step; 11] = [
-    Step::Balance,
-    Step::Rewrite,
-    Step::Refactor,
-    Step::Balance,
-    Step::Rewrite,
-    Step::RewriteZ,
-    Step::Balance,
-    Step::RefactorZ,
-    Step::RewriteZ,
-    Step::Balance,
-    Step::Resub,
-];
 
 /// The network of a job: `strash` of the script.
 ///
@@ -100,28 +48,13 @@ fn failed(what: &str, e: impl std::fmt::Display) -> Diagnostic {
     )
 }
 
-/// Runs the current script on `x`.
+/// Runs the current script on `x`: [`sc_logic::recipe::recipe_a`], which keeps one network in
+/// memory across the commands.
 ///
 /// # Errors
 /// `SYN0223` for the error of a pass.
-pub fn current_script(x: Xag) -> Result<Xag, Diagnostic> {
-    let mut x = x;
-    for step in STEPS {
-        let zeros = RewriteParams {
-            use_zeros: true,
-            ..RewriteParams::default()
-        };
-        x = match step {
-            Step::Balance => balance(&x, None, BalanceParams::default()),
-            Step::Rewrite => rewrite(&x, RewriteParams::default()).map(|r| r.0),
-            Step::RewriteZ => rewrite(&x, zeros).map(|r| r.0),
-            Step::Refactor => refactor(&x, RefactorParams::default()).map(|r| r.0),
-            Step::RefactorZ => refactor(&x, RefactorParams::zeros()).map(|r| r.0),
-            Step::Resub => resub(&x, ResubParams::new(6, 2)).map(|r| r.0),
-        }
-        .map_err(|e| failed(step.command(), e))?;
-    }
-    Ok(x)
+pub fn current_script(x: &Xag) -> Result<Xag, Diagnostic> {
+    recipe_a(x).map_err(|e| failed("the current script", e))
 }
 
 /// The sweeping script (`&fraig -x -C conflicts; &dc2`), serial.
@@ -129,12 +62,8 @@ pub fn current_script(x: Xag) -> Result<Xag, Diagnostic> {
 /// # Errors
 /// `SYN0223` for a network the sweep cannot hold, and the diagnostic of a cancelled job.
 pub fn sweep(x: &Xag, conflicts: u64, job: &Job) -> Result<Xag, Diagnostic> {
-    let p = FraigParams {
-        conflicts: Some(conflicts.max(1)),
-        ..FraigParams::default()
-    };
-    let swept = match fraig(x, &p, job) {
-        Ok(s) => s.xag,
+    let swept = match recipe_sweep(x, conflicts, job) {
+        Ok((s, _)) => s,
         Err(SweepError::Job(d)) => return Err(d),
         Err(e) => return Err(failed("&fraig -x", e)),
     };
@@ -149,7 +78,7 @@ pub fn sweep(x: &Xag, conflicts: u64, job: &Job) -> Result<Xag, Diagnostic> {
 pub fn run(job: &Aig, recipes: u32, conflicts: u64, handle: &Job) -> Result<Answers, Diagnostic> {
     handle.check()?;
     let x = xag_of_job(job).map_err(|e| failed("strash", e))?;
-    let x = current_script(x)?;
+    let x = current_script(&x)?;
     if recipes < 2 {
         return Ok(Answers {
             last: Ok(job_of_xag(&x)),
