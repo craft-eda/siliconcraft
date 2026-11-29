@@ -28,7 +28,7 @@ pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
 /// The parameters of `io.read_waveform`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ReadWaveformParams {
+pub(crate) struct ReadWaveformParams {
     /// The VCD or FST file of a simulation. The format is found from the content of the file,
     /// not from its name.
     pub path: String,
@@ -61,7 +61,7 @@ pub struct ReadWaveformParams {
 
 /// The signal bits that are matched, by the first rule that found their net.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct WaveMatchedOut {
+pub(crate) struct WaveMatchedOut {
     /// All matched signal bits that give activity.
     pub total: u64,
     /// The name as the netlist writes it.
@@ -78,7 +78,7 @@ pub struct WaveMatchedOut {
 
 /// The signal bits that are not used, though they reach a net or the net would take them.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct WaveUnusableOut {
+pub(crate) struct WaveUnusableOut {
     /// An earlier usable signal bit owns the net and the values differ.
     pub duplicate: ClassOut,
     /// An earlier usable signal bit owns the net and the values are the same.
@@ -91,7 +91,7 @@ pub struct WaveUnusableOut {
 
 /// The window that was read.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct WindowOut {
+pub(crate) struct WindowOut {
     /// The start in ticks of the file.
     pub begin: u64,
     /// The end in ticks of the file.
@@ -104,7 +104,7 @@ pub struct WindowOut {
 
 /// The output of `io.read_waveform`.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct WaveformRead {
+pub(crate) struct WaveformRead {
     /// The file.
     pub path: String,
     /// The format found from the content: `vcd` or `fst`.

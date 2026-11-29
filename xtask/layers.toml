@@ -70,6 +70,7 @@
 "sc-equiv-net" = 3
 "sc-equiv-search" = 3
 "sc-equiv-cert" = 3
+"sc-cmd-io" = 4
 "sc-cmd-pass" = 4
 "sc-cmd-timing" = 4
 "sc-app" = 5
@@ -188,9 +189,7 @@ commands = ["builtin.rs"]
 "floorplan.rs" = "RF21"
 "grid.rs" = "RF17"
 "hier" = "RF18"
-"hierarchy.rs" = "RF19"
 "inspect" = "RF18"
-"io" = "RF19"
 "place" = "RF21"
 "power" = "RF20"
 "route" = "RF21"
@@ -463,6 +462,7 @@ why = "the checker reads files through the format crates, never the database map
 crates = ["sc-io", "sc-liberty", "sc-verilog", "sc-bookshelf", "sc-routefmt", "sc-gds"]
 users = [
   "sc-app",
+  "sc-cmd-io",
   "sc-cmd-timing",
   "sc-cli",
   "sc-tcl",

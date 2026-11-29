@@ -83,8 +83,8 @@ pub const POINTS: &[Point] = &[
     },
     Point {
         name: "io.write_verilog",
-        krate: "sc-app",
-        file: "crates/sc-app/src/io/verilog.rs",
+        krate: "sc-cmd-io",
+        file: "crates/sc-cmd-io/src/verilog.rs",
         after: "impl Command<Ctx> for WriteVerilogCmd",
         func: "fn run(",
     },

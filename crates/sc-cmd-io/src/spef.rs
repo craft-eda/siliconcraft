@@ -43,7 +43,7 @@ pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
 /// The parameters of `io.read_spef`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ReadSpefParams {
+pub(crate) struct ReadSpefParams {
     /// The SPEF file.
     pub file: String,
     /// The RC corner to store the networks for. Default: the RC corner of the first corner of
@@ -53,7 +53,7 @@ pub struct ReadSpefParams {
 
 /// The output of `io.read_spef`.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct SpefRead {
+pub(crate) struct SpefRead {
     /// The RC corner the networks are stored for.
     pub rc_corner: String,
     /// The nets of the file.
@@ -412,7 +412,7 @@ params = { file = "out/help/extracted.spef" }
             Some(c) => c,
             None => d.corners.first().map(|c| c.rc.clone()).ok_or_else(|| {
                 Diagnostic::new(
-                    crate::codes::NO_RC_CORNER,
+                    sc_kernel::codes::NO_RC_CORNER,
                     "the design has no corner, so no RC corner to store the networks for",
                 )
             })?,

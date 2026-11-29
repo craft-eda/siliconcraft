@@ -231,7 +231,7 @@ params = { rules = "crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules" }
                 .map(|c| c.rc.clone())
                 .ok_or_else(|| {
                     Diagnostic::new(
-                        crate::codes::NO_RC_CORNER,
+                        sc_kernel::codes::NO_RC_CORNER,
                         "the design has no corner, so no RC corner to store the networks for",
                     )
                 })?,

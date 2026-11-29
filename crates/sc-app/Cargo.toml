@@ -50,6 +50,7 @@ sc-bit = { path = "../sc-bit" }
 sc-buffer = { path = "../sc-buffer" }
 sc-size = { path = "../sc-size" }
 sc-check = { path = "../sc-check" }
+sc-cmd-io = { path = "../sc-cmd-io" }
 sc-cmd-pass = { path = "../sc-cmd-pass" }
 sc-cmd-timing = { path = "../sc-cmd-timing" }
 sc-core = { path = "../sc-core", features = ["fuzzy"] }

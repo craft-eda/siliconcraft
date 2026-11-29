@@ -32,7 +32,7 @@ pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
 /// The parameters of `io.write_sdf`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct WriteSdfParams {
+pub(crate) struct WriteSdfParams {
     /// The SDF file to write.
     pub path: String,
     /// The mode to write. Needed when the scenarios of the design are in more than one mode
@@ -54,7 +54,7 @@ pub struct WriteSdfParams {
 
 /// The corners of the three places of a value.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct SdfCorners {
+pub(crate) struct SdfCorners {
     /// The corner of the first place, `null` when the place is empty or the values are single.
     pub min: Option<String>,
     /// The corner of the second place.
@@ -65,7 +65,7 @@ pub struct SdfCorners {
 
 /// The nets by the source of their delays.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct SdfNets {
+pub(crate) struct SdfNets {
     /// Nets timed from stored parasitics.
     pub stored: u64,
     /// Nets timed with the wire estimate.
@@ -76,7 +76,7 @@ pub struct SdfNets {
 
 /// What the file does not hold because the timer has no value for it.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct SdfUntimed {
+pub(crate) struct SdfUntimed {
     /// Delay arcs.
     pub arcs: u64,
     /// Timing checks.
@@ -87,7 +87,7 @@ pub struct SdfUntimed {
 
 /// The output of `io.write_sdf`.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct SdfWritten {
+pub(crate) struct SdfWritten {
     /// The file, as given.
     pub path: String,
     /// The mode of the file.

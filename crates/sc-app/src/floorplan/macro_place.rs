@@ -300,10 +300,12 @@ params = { status = "fixed", macros = [] }
         }
         let snap = ctx.db.snapshot();
         let d = &snap.design;
-        let libs = d
-            .libs
-            .clone()
-            .ok_or_else(|| Diagnostic::new(codes::NO_LIBRARY, "the design has no library set"))?;
+        let libs = d.libs.clone().ok_or_else(|| {
+            Diagnostic::new(
+                sc_kernel::codes::NO_LIBRARY,
+                "the design has no library set",
+            )
+        })?;
         let units = DbuPerMicron::new(libs.dbu_per_micron()).map_err(|_| {
             Diagnostic::new(codes::MACRO_VALUE, "the library has no DBU per micron")
         })?;

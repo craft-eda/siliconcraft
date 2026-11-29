@@ -40,14 +40,14 @@ pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
 /// The parameters of `io.write_spef`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct WriteSpefParams {
+pub(crate) struct WriteSpefParams {
     /// The SPEF file to write.
     pub path: String,
 }
 
 /// The unit resistance and capacitance of one routing direction.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct UnitRcOut {
+pub(crate) struct UnitRcOut {
     /// kOhm per micron.
     pub r_kohm_per_um: f64,
     /// fF per micron.
@@ -56,7 +56,7 @@ pub struct UnitRcOut {
 
 /// The output of `io.write_spef`.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct SpefWritten {
+pub(crate) struct SpefWritten {
     /// The file, as given.
     pub path: String,
     /// The number of nets written.
@@ -385,13 +385,7 @@ params = { path = "out/help/flat.spef" }
                 |(_, rc)| (rc.nodes.len() + rc.res.len()) as u64,
                 |_, &(net, rc)| {
                     let on_net = port_nets.get(&net.raw()).map_or(&[][..], Vec::as_slice);
-                    Ok(crate::io::spef_net(
-                        d,
-                        net,
-                        rc,
-                        on_net,
-                        pins.row(net.index()),
-                    ))
+                    Ok(crate::spef_net(d, net, rc, on_net, pins.row(net.index())))
                 },
             )?;
             for (&(net, _), w) in used.iter().zip(made) {

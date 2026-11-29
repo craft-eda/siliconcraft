@@ -36,4 +36,4 @@ A name is escaped as the standard says [@ieee1497-2001, p. 74]: letters, digits,
 
 Every cell is checked before its first byte is written. The codes `SDF0001` to `SDF0009` are in the [code reference](/reference/codes/).
 
-Code: `crates/sc-sdf/`, `crates/sc-timing/src/sdf.rs`, `crates/sc-app/src/io/sdf.rs`.
+Code: `crates/sc-sdf/`, `crates/sc-timing/src/sdf.rs`, `crates/sc-cmd-io/src/sdf.rs`.

@@ -19,14 +19,14 @@ pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
 /// The parameters of `io.write_equiv_record`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct WriteRecordParams {
+pub(crate) struct WriteRecordParams {
     /// The record file to write.
     pub out: String,
 }
 
 /// The output of `io.write_equiv_record`.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct RecordWritten {
+pub(crate) struct RecordWritten {
     /// The file written.
     pub out: String,
     /// The entries written, without repeats.
@@ -40,7 +40,7 @@ pub struct RecordWritten {
 /// named, in the order of the record, without repeats. A register is named by its flat name on
 /// the golden side. `O(entries)`.
 #[must_use]
-pub fn render(rows: &[RecordRow]) -> (String, u64, u64) {
+pub(crate) fn render(rows: &[RecordRow]) -> (String, u64, u64) {
     let nameable =
         |s: &str| !s.is_empty() && !s.chars().any(|c| c.is_whitespace() || c.is_control());
     let mut text = String::from("equiv-record 1\n");

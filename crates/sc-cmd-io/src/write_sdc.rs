@@ -20,7 +20,7 @@ pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
 /// The parameters of `io.write_sdc`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct WriteSdcParams {
+pub(crate) struct WriteSdcParams {
     /// The SDC file to write.
     pub path: String,
     /// The mode whose constraints are written. Needed when the design has more than one mode;
@@ -31,7 +31,7 @@ pub struct WriteSdcParams {
 
 /// The output of `io.write_sdc`.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct SdcWritten {
+pub(crate) struct SdcWritten {
     /// The file, as given.
     pub path: String,
     /// The mode written.

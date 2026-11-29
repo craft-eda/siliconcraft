@@ -20,7 +20,7 @@ pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
 /// The parameters of `io.read_upf`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ReadUpfParams {
+pub(crate) struct ReadUpfParams {
     /// The UPF files, read in this order by one interpreter. A file that one of them loads
     /// with `load_upf` is found relative to the loading file and must be below the folder of a
     /// file named here.
@@ -29,7 +29,7 @@ pub struct ReadUpfParams {
 
 /// The strategies of the record, by kind.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct UpfStrategies {
+pub(crate) struct UpfStrategies {
     /// `set_isolation`.
     pub isolation: u32,
     /// `set_level_shifter`.
@@ -42,7 +42,7 @@ pub struct UpfStrategies {
 
 /// The output of `io.read_upf`.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct UpfRead {
+pub(crate) struct UpfRead {
     /// The number of power domains.
     pub domains: u32,
     /// The number of supply ports.
@@ -155,14 +155,14 @@ params = { files = ["crates/sc-app/help/data/flat.upf"] }
 /// The parameters of `io.write_upf`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct WriteUpfParams {
+pub(crate) struct WriteUpfParams {
     /// The UPF file to write.
     pub path: String,
 }
 
 /// The output of `io.write_upf`.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct UpfWritten {
+pub(crate) struct UpfWritten {
     /// The file written.
     pub path: String,
     /// The number of commands written.

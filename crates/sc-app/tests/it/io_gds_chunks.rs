@@ -71,7 +71,7 @@ fn the_files_of_many_chunks_are_the_same_at_1_and_8_threads_plain_and_gzip() {
         for threads in [1, 8] {
             let path = s.dir.path().join(format!("c{threads}{gz}.out"));
             let p = path.display().to_string();
-            sc_kernel::run_at(threads, || sc_app::write_gds_stream(&st, gz, &p))
+            sc_kernel::run_at(threads, || sc_cmd_io::write_gds_stream(&st, gz, &p))
                 .unwrap()
                 .unwrap();
             files.push(std::fs::read(&path).unwrap());

@@ -41,7 +41,7 @@ const SCAN_ROWS: u32 = 1 << 16;
 /// The parameters of `io.write_gds`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct WriteGdsParams {
+pub(crate) struct WriteGdsParams {
     /// The stream file to write. A name that ends in `.gz` (for example `top.gds.gz`) is gzip
     /// compressed, any other name is a plain `.gds` stream.
     pub out: String,
@@ -61,7 +61,7 @@ pub struct WriteGdsParams {
 
 /// The output of `io.write_gds`.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct GdsWritten {
+pub(crate) struct GdsWritten {
     /// The file written.
     pub out: String,
     /// The size of the file in bytes.

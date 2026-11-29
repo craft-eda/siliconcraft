@@ -17,13 +17,13 @@ use crate::knobs::{DiagKnobs, RunKnobs};
 use crate::param_path::{classified_strings, is_file_param};
 use sc_check::CheckKnobs;
 use sc_frontend::{FrontendKnobs, SlangKnobs};
-use sc_libbuild::{LibFitKnobs, LibSyntheticKnobs};
+use sc_libbuild::LibFitKnobs;
 use sc_place::knobs::DpKnobs;
 use sc_sat::SatKnobs;
 use sc_synth::{
     ClockGateKnobs, DatapathKnobs, LogicOptKnobs, MapKnobs, RunSelfCheck, SynthKnobs, WordPassKnobs,
 };
-use sc_timing::{HfnKnobs, SdfKnobs, TimingKnobs, WireKnobs};
+use sc_timing::{HfnKnobs, TimingKnobs, WireKnobs};
 use sc_word::WordKnobs;
 use sc_worker::WorkerKnobs;
 
@@ -121,10 +121,8 @@ fn infrastructure(reg: &mut dyn sc_api::command::Registry<Ctx>, _build: &BuildId
 /// The commands of the modules that have not moved yet.
 fn pending(reg: &mut dyn sc_api::command::Registry<Ctx>, build: &BuildId) {
     crate::builtin::add_pending(reg, build);
-    crate::io::add_all(reg, build);
     crate::synth::add_all(reg);
     crate::dft::add_all(reg);
-    crate::hierarchy::add(reg);
     crate::floorplan::add(reg);
     crate::cts::add_all(reg);
     crate::place::add_all(reg);
@@ -142,7 +140,6 @@ fn add_standard_knobs(reg: &mut Registry) {
     sc_api::command::Registry::add_knobs(reg, RunKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, DiagKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, LibFitKnobs::defs());
-    sc_api::command::Registry::add_knobs(reg, LibSyntheticKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, WordKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, WorkerKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, FrontendKnobs::defs());
@@ -150,7 +147,6 @@ fn add_standard_knobs(reg: &mut Registry) {
     sc_api::command::Registry::add_knobs(reg, TimingKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, WireKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, HfnKnobs::defs());
-    sc_api::command::Registry::add_knobs(reg, SdfKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, sc_power::PowerKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, sc_cts::CtsKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, sc_cts::CtsClusterKnobs::defs());
@@ -170,7 +166,7 @@ fn add_standard_knobs(reg: &mut Registry) {
 }
 
 /// The one list of the crates that register commands, in registration order.
-pub(crate) fn entries() -> [CrateEntry<Ctx, BuildId>; 4] {
+pub(crate) fn entries() -> [CrateEntry<Ctx, BuildId>; 5] {
     [
         CrateEntry {
             krate: OWNER_APP,
@@ -183,6 +179,12 @@ pub(crate) fn entries() -> [CrateEntry<Ctx, BuildId>; 4] {
             about: "The generic pass commands, `pass.word` and `pass.bit`.",
             codes: &[],
             register: |reg, _| sc_cmd_pass::add_pass_commands(reg),
+        },
+        CrateEntry {
+            krate: "sc-cmd-io",
+            about: "The commands that read and write design files, and the hierarchy commands.",
+            codes: &[],
+            register: |reg, build| sc_cmd_io::register(reg, &build.text),
         },
         CrateEntry {
             krate: "sc-cmd-timing",

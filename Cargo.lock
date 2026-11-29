@@ -4943,6 +4943,7 @@ dependencies = [
  "sc-bookshelf",
  "sc-buffer",
  "sc-check",
+ "sc-cmd-io",
  "sc-cmd-pass",
  "sc-cmd-timing",
  "sc-core",
@@ -5101,6 +5102,40 @@ dependencies = [
  "tree-sitter",
  "tree-sitter-systemverilog",
  "unicode-width",
+]
+
+[[package]]
+name = "sc-cmd-io"
+version = "0.0.0"
+dependencies = [
+ "blake3",
+ "flate2",
+ "sc-api",
+ "sc-bit",
+ "sc-bookshelf",
+ "sc-core",
+ "sc-db",
+ "sc-dft",
+ "sc-floorplan",
+ "sc-format",
+ "sc-gds",
+ "sc-io",
+ "sc-kernel",
+ "sc-libbuild",
+ "sc-power",
+ "sc-power-intent",
+ "sc-saif",
+ "sc-sdf",
+ "sc-spef",
+ "sc-synth",
+ "sc-timing",
+ "sc-upf",
+ "sc-verilog",
+ "sc-wave",
+ "sc-word",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

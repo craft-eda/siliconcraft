@@ -346,41 +346,11 @@ pub const HIER_MALFORMED: Code = Code::error("APP1424");
 pub const UNKNOWN_SCENARIO: Code = Code::error("APP1425");
 /// A step times one corner of a design that has more.
 pub const STEP_ONE_CORNER: Code = Code::note("APP1427");
-/// A command that stores RC networks finds no RC corner to store them for.
-pub const NO_RC_CORNER: Code = Code::error("APP1428");
-/// A net of a SPEF file is not in the design.
-pub const SPEF_NET_UNKNOWN: Code = Code::warning("APP1429");
-/// A pin or port of a SPEF net does not fit the design.
-pub const SPEF_NODE_UNKNOWN: Code = Code::warning("APP1430");
-/// A value of a SPEF net is not one the database can store.
-pub const SPEF_VALUE: Code = Code::warning("APP1431");
-/// Coupling capacitors of a SPEF file are added to the capacitance to ground.
-pub const SPEF_COUPLING_FOLDED: Code = Code::note("APP1432");
 /// The rules file and the library have different numbers of routing layers.
 pub const EXTRACT_LAYER_COUNT: Code = Code::error("APP1434");
-/// The network of a SPEF net breaks a rule of the database.
-pub const SPEF_NET_REFUSED: Code = Code::warning("APP1435");
-/// Nets of the RC corner keep the network stored before `io.read_spef`.
-pub const SPEF_KEPT: Code = Code::note("APP1436");
-/// `io.write_spef` writes the estimate for a net whose stored network the timer cannot use.
-pub const SPEF_WRITE_UNUSABLE: Code = Code::note("APP1437");
-/// A second net of a SPEF file reaches a net of the design that an earlier net of the file has.
-pub const SPEF_NET_TWICE: Code = Code::warning("APP1438");
 /// `power.report` names a scenario the design does not have.
 pub const UNKNOWN_POWER_SCENARIO: Code = Code::error("APP1441");
-/// `power.report` cannot write the file of `nets_out`.
-/// `io.write_sdc` names a mode the design does not have.
-pub const SDC_WRITE_MODE_UNKNOWN: Code = Code::error("APP1442");
-/// `io.write_sdc` on a design with several modes, without a mode.
-pub const SDC_WRITE_MODE_UNNAMED: Code = Code::error("APP1443");
 pub const POWER_NETS_OUT: Code = Code::error("APP1440");
-/// `io.read_def` found supply pins of cells that no `SPECIALNETS` connection of the file names.
-pub const DEF_SUPPLY_PINS_UNCONNECTED: Code = Code::note("APP1444");
-/// `io.write_sdf` is not told which mode to write and the scenarios of the design are in more
-/// than one.
-pub const SDF_WRITE_MODES: Code = Code::error("APP1445");
-/// `design.block` names a definition that no module of the Word IR or of the design comes from.
-pub const BLOCK_UNKNOWN: Code = Code::error("APP1446");
 /// `synth.datapath` could not map or time a candidate adder alone.
 pub const ADDER_TRUTH_FAILED: Code = Code::error("APP1450");
 /// `synth.lower` could not map the logic that the scan structures cover.
@@ -476,8 +446,6 @@ pub(crate) const FACT_RESUME: Code = Code::error("APP0704");
 pub(crate) const CONTRACT_MISSING: Code = Code::error("APP0705");
 /// A start input was given for a first step that has no input step.
 pub(crate) const START_ROOT: Code = Code::error("APP0706");
-/// A query of the library set ran on a design with no library.
-pub(crate) const NO_LIBRARY: Code = Code::error("APP0802");
 
 /// Tie cells were added to a placed design and are unplaced.
 pub(crate) const TIE_UNPLACED: Code = Code::note("APP0904");
@@ -1232,44 +1200,9 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The `scenario` parameter of a timing command names a scenario that the timer does not time. The message names it and lists the scenarios of the design (`timing.scenarios`). Give one of them, or leave `scenario` out for the worst over the scenarios. Severity: error.",
     },
     CodeInfo {
-        code: NO_RC_CORNER,
-        summary: "no RC corner to store networks for",
-        explanation: "`route.extract` or `io.read_spef` was given no `rc_corner` and the design has no corner, whose RC corner is the default. Load the libraries with `lib.load` or name the RC corner. Severity: error.",
-    },
-    CodeInfo {
-        code: SPEF_NET_UNKNOWN,
-        summary: "SPEF net is not in the design",
-        explanation: "A net of the SPEF file has no net of the design with its name and bit, and the ports of its `*CONN` do not all lie on one net of the design, so `io.read_spef` leaves it out. The message gives the number of such nets and the first. A file of another netlist, or of supply nets the design does not hold, gives this. Severity: warning.",
-    },
-    CodeInfo {
-        code: SPEF_NODE_UNKNOWN,
-        summary: "SPEF pin or port does not fit the design",
-        explanation: "A net of the SPEF file names an instance pin or a port that the design does not have, or that is on another net of the design, so `io.read_spef` leaves the net out. The message gives the number of such nets and the first, with the pin or port. Severity: warning.",
-    },
-    CodeInfo {
-        code: SPEF_VALUE,
-        summary: "SPEF value the database cannot store",
-        explanation: "A capacitance or resistance of a net of the SPEF file is not a finite number of at least 0, so `io.read_spef` leaves the net out. The message gives the number of such nets and the first, with the value. Severity: warning.",
-    },
-    CodeInfo {
-        code: SPEF_COUPLING_FOLDED,
-        summary: "SPEF coupling added to the capacitance to ground",
-        explanation: "The database stores no coupling capacitors, so `io.read_spef` adds each coupling capacitor of a net to the capacitance to ground of its node on that net. The message gives the number of capacitors. Severity: note.",
-    },
-    CodeInfo {
         code: EXTRACT_LAYER_COUNT,
         summary: "rules and library have different numbers of routing layers",
         explanation: "`route.extract` numbers the routing layers of the library from the bottom (metal 1) and looks up the tables of the rules file by that number. The `LayerCount` of the rules file is not the number of routing layers of the library, so a wire would get the tables of another metal. The message gives both numbers and the routing layers of the library. Use the rules file of the technology of the library. Severity: error.",
-    },
-    CodeInfo {
-        code: SPEF_NET_REFUSED,
-        summary: "SPEF net with a network the database refuses",
-        explanation: "The network of a net of the SPEF file breaks a rule of the database that the file can break: it has no node (an empty `*D_NET`), a resistor joins a node to itself, or it has more nodes than the database indexes. `io.read_spef` leaves the net out and stores the others. The message gives the number of such nets, and the first with its reason. Severity: warning.",
-    },
-    CodeInfo {
-        code: SPEF_KEPT,
-        summary: "nets of the RC corner keep their stored network",
-        explanation: "`io.read_spef` replaces the network of each net it stores and leaves the other nets of the RC corner as they were, so the nets that the file does not cover (a net left out with a warning, or a net the file does not list) keep the network of `route.extract` or of an earlier read, and the timer uses it. The message gives the number of such nets. Severity: note.",
     },
     CodeInfo {
         code: UNKNOWN_POWER_SCENARIO,
@@ -1277,29 +1210,9 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The `scenario` parameter of `power.report` names a scenario that the timer does not time. The message names it and lists the scenarios of the design (`timing.scenarios`). Give one of them, or leave `scenario` out to report every scenario. Severity: error.",
     },
     CodeInfo {
-        code: SDC_WRITE_MODE_UNKNOWN,
-        summary: "io.write_sdc names a mode the design does not have",
-        explanation: "The `mode` parameter of `io.write_sdc` names a mode that no constraint file of the design is in. The message lists the modes of the design. Give one of them. Severity: error.",
-    },
-    CodeInfo {
-        code: SDC_WRITE_MODE_UNNAMED,
-        summary: "io.write_sdc needs a mode",
-        explanation: "The design has constraint files in more than one mode, and an SDC file holds the constraints of one. The message lists the modes. Name one with the `mode` parameter. Severity: error.",
-    },
-    CodeInfo {
         code: POWER_NETS_OUT,
         summary: "power.report cannot write its net activity file",
         explanation: "The file that `nets_out` of `power.report` names cannot be created or written. The message gives the path and the reason of the system. Severity: error.",
-    },
-    CodeInfo {
-        code: SPEF_NET_TWICE,
-        summary: "two SPEF nets reach one net of the design",
-        explanation: "A net of the SPEF file is found in the design by its name, or by the ports of its `*CONN` when the design names that net after its port. A second net of the file reached the same net of the design, so `io.read_spef` keeps the first and leaves the second out. The message gives the number of such nets, and the first with the two names. Severity: warning.",
-    },
-    CodeInfo {
-        code: SDF_WRITE_MODES,
-        summary: "io.write_sdf needs a mode",
-        explanation: "The scenarios of the design are in more than one mode and `io.write_sdf` was not given a `mode`. One SDF file holds the delays and checks of one mode (the timer times one mode at a time), in the corners that `min_corner`, `typ_corner` and `max_corner` name. The message lists the modes of the scenarios. Name one with `mode` and write one file for each. Severity: error.",
     },
     CodeInfo {
         code: ADDER_TRUTH_FAILED,
@@ -1322,24 +1235,9 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "`synthesize` runs the stages from `from` to `to` that the choice of `buffering` includes. The window holds none of them, for example `from` and `to` both name a stage that `buffering` leaves out, so nothing would run and the step would end without a result. The message names the window and `buffering`. Widen the window or change `buffering`. The design is as it was. Severity: error.",
     },
     CodeInfo {
-        code: BLOCK_UNKNOWN,
-        summary: "design.block names no definition",
-        explanation: "`design.block` was given a name that no module of the Word IR and no module of the design comes from. A module comes from a definition when it is named like it, or `<definition>__<k>` for another parameter set in the Word IR, or when `design.uniquify` made it as a copy of it. The message names the module. Check the spelling: the name is the RTL name of the module, as `read` and `elaborate` have it. The design is as it was. Severity: error.",
-    },
-    CodeInfo {
-        code: SPEF_WRITE_UNUSABLE,
-        summary: "SPEF written from the estimate for an unusable stored network",
-        explanation: "`io.write_spef` writes what the timer uses. The timer ignores a stored network that it cannot use (`TIM0423`: a loop, a network that does not reach every node, a pin or port without a node) and times the net with the estimate, so the file has the estimate for that net. The message gives the number of such nets. Severity: note.",
-    },
-    CodeInfo {
         code: STEP_ONE_CORNER,
         summary: "a step uses one corner of a design that has more",
         explanation: "The design has more than one corner, and the step works on the first one only: it reads its timing from the first corner. The message names the step and the corner. The result is right for that corner and is not checked against the others. Run `timing.slack` or `timing.summary` for the others. Severity: note.",
-    },
-    CodeInfo {
-        code: DEF_SUPPLY_PINS_UNCONNECTED,
-        summary: "supply pins of cells that the DEF file leaves unconnected",
-        explanation: "The special nets of the DEF file connect the supply pins of the cells by name with `( * pin )`. Some power or ground pins of the placed cells have a name that no such connection gives, for example the bulk pins of a cell. They stay unconnected: the rule checker treats all of them as one floating power or ground group. One note per read, with the count of pins and the pin names. Connect them in the file, or ignore the note when the cell pins are meant to float. Severity: note.",
     },
     CodeInfo {
         code: SERVED_NO_FILE,
@@ -1415,11 +1313,6 @@ pub const CODES: &[CodeInfo] = &[
         code: START_ROOT,
         summary: "a start input was given for a step without an input",
         explanation: "The runner got a loaded input to start from, but the first selected step is the root of the flow and works on an empty design. Pass no start input, or select a step that has an input step. Severity: error.",
-    },
-    CodeInfo {
-        code: NO_LIBRARY,
-        summary: "no library is loaded",
-        explanation: "A command that reads the compiled libraries of the design ran when the design has none. Run `lib.load` first. The message names the command. Severity: error.",
     },
     CodeInfo {
         code: TIE_UNPLACED,
@@ -1959,6 +1852,11 @@ pub fn registered() -> Vec<CrateCodes> {
         codes: &[sc_cmd_pass::CODES],
     });
     all.push(CrateCodes {
+        krate: "sc-cmd-io",
+        about: "The commands that read and write design files (`APP`).",
+        codes: &[sc_cmd_io::CODES],
+    });
+    all.push(CrateCodes {
         krate: "sc-app",
         about: "The registry and the application (`APP`).",
         codes: &[CODES],
@@ -1986,6 +1884,7 @@ mod tests {
                 "sc-equiv-model",
                 "sc-equiv-net",
                 "sc-cmd-pass",
+                "sc-cmd-io",
                 "sc-app"
             ]
         );

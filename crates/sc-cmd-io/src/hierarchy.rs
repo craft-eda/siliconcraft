@@ -19,11 +19,11 @@ pub(crate) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
 /// The parameters of `design.flatten`: none.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct DesignFlattenParams {}
+pub(crate) struct DesignFlattenParams {}
 
 /// The output of `design.flatten`.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct DesignFlattened {
+pub(crate) struct DesignFlattened {
     /// Instances of modules that were expanded.
     pub scopes: u32,
     /// Cells added to the top module.
@@ -122,7 +122,7 @@ command = "design.flatten"
 /// The parameters of `design.block`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct DesignBlockParams {
+pub(crate) struct DesignBlockParams {
     /// The RTL name of the definition. Every module elaborated from it (each parameter set)
     /// and every module of the design with that name, or copied from it by `design.uniquify`,
     /// is a block.
@@ -131,7 +131,7 @@ pub struct DesignBlockParams {
 
 /// The output of `design.block`.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct DesignBlocked {
+pub(crate) struct DesignBlocked {
     /// The definition that is a block.
     pub definition: String,
 }

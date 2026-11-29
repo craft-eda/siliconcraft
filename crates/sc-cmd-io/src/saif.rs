@@ -27,7 +27,7 @@ pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
 /// The parameters of `io.read_saif`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ReadSaifParams {
+pub(crate) struct ReadSaifParams {
     /// The backward SAIF file of a simulation.
     pub path: String,
     /// The instance path in the file whose subtree is the top of the netlist, written with the
@@ -49,7 +49,7 @@ pub struct ReadSaifParams {
 
 /// A class of entries: the count and the first names.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct ClassOut {
+pub(crate) struct ClassOut {
     /// How many.
     pub count: u64,
     /// The first names, at most five. An entry is its name in the file, and for a matched or
@@ -82,7 +82,7 @@ pub(super) fn flag_out(r: &Report, c: Flag) -> ClassOut {
 
 /// The entries that are matched, by the first rule that found their net.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct MatchedOut {
+pub(crate) struct MatchedOut {
     /// All matched entries that give activity.
     pub total: u64,
     /// The name as the netlist writes it.
@@ -103,7 +103,7 @@ pub struct MatchedOut {
 
 /// The entries that are not used, though they reach a net or the net would take them.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct UnusableOut {
+pub(crate) struct UnusableOut {
     /// An earlier usable entry owns the net and the values differ.
     pub duplicate: ClassOut,
     /// An earlier usable entry owns the net and the values are the same.
@@ -122,7 +122,7 @@ pub struct UnusableOut {
 
 /// The nets of the netlist by what the file says about them.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct NetsOut {
+pub(crate) struct NetsOut {
     /// The nets of the design: every net of every module below the top.
     pub total: u64,
     /// The nets with a usable entry.
@@ -143,7 +143,7 @@ pub struct NetsOut {
 
 /// The output of `io.read_saif`.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct SaifRead {
+pub(crate) struct SaifRead {
     /// The file.
     pub path: String,
     /// The scope.

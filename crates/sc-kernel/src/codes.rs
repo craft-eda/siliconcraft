@@ -32,8 +32,23 @@ pub(crate) const ANALYSIS_SYNC: Code = Code::note("KRN0012");
 /// command crates, which share it).
 pub const SILENT_FAILURE: Code = Code::error("APP0801");
 
+/// A command that stores RC networks finds no RC corner to store them for.
+pub const NO_RC_CORNER: Code = Code::error("APP1428");
+/// A query of the library set ran on a design with no library.
+pub const NO_LIBRARY: Code = Code::error("APP0802");
+
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
+    CodeInfo {
+        code: NO_RC_CORNER,
+        summary: "no RC corner to store networks for",
+        explanation: "`route.extract` or `io.read_spef` was given no `rc_corner` and the design has no corner, whose RC corner is the default. Load the libraries with `lib.load` or name the RC corner. Severity: error.",
+    },
+    CodeInfo {
+        code: NO_LIBRARY,
+        summary: "no library is loaded",
+        explanation: "A command that reads the compiled libraries of the design ran when the design has none. Run `lib.load` first. The message names the command. Severity: error.",
+    },
     CodeInfo {
         code: SILENT_FAILURE,
         summary: "command failed without a diagnostic",
@@ -132,10 +147,10 @@ mod tests {
         let mut seen = std::collections::BTreeSet::new();
         for c in CODES {
             assert!(c.code.is_valid(), "{}", c.code.as_str());
-            assert!(c.code.as_str().starts_with("KRN") || c.code.as_str() == "APP0801");
+            assert!(c.code.as_str().starts_with("KRN") || c.code.as_str().starts_with("APP"));
             assert!(seen.insert(c.code.as_str().to_owned()), "duplicate");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
-        assert_eq!(CODES.len(), 13);
+        assert_eq!(CODES.len(), 15);
     }
 }
