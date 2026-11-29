@@ -40,6 +40,7 @@ mod ispd08;
 mod mdtext;
 mod oracle;
 mod oracle_logic;
+mod oracle_script;
 mod place;
 mod place_eval;
 mod prose;

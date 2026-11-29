@@ -1,0 +1,570 @@
+//! `oracle logic-script`: the native ports of `sc-logic` against ABC on the script of the `abc`
+//! worker of `synth.logic_opt`, on real job inputs.
+//!
+//! The script is `RECIPE_A` (`strash; balance; rewrite; ...; resub -K 6 -N 2`), then
+//! `&get -n; &fraig -x -C <conflicts>; &dc2; &put`. The command compares, for each input AIG:
+//!
+//! - `recipe`: ABC `RECIPE_A` against `sc_logic::recipe::recipe_a`;
+//! - `sweep`: ABC `RECIPE_A; &get -n; &fraig -x -C n; &put` against `recipe_a` then
+//!   `recipe::sweep` (`&dc2` has no port);
+//! - `dc2` (ABC only): the same script with `&dc2`, so the gap that is left until its port lands
+//!   is a count of ANDs.
+//!
+//! A row has the AND count and depth of both sides, whether the two networks are isomorphic
+//! (node for node from the outputs, `sc_logic::isomorphic`), and the wall time and peak resident
+//! set of each side. Both sides are processes that read and write an AIGER file (ours is the
+//! hidden `logic-script-one`), so the times count the same work. The peak is the `VmHWM` of the
+//! process, polled every millisecond until it exits.
+//!
+//! For a job that is not isomorphic the command runs ABC on each prefix of the script and ours
+//! step by step (`recipe::recipe_a_steps`) and reports the first command after which they differ.
+//! Inputs are the AIG files of the folders given with `--dir` (the jobs that
+//! `synth.logic_opt` sends to the worker, dumped by the `record` mode of `sc_fake_abc`, see
+//! below) and, with `--epfl`, the AIGER files of the EPFL suite (`SC_EPFL`).
+//!
+//! To dump the jobs of a design: write `record` to `<sc_fake_abc>.mode` and the folder to
+//! `<sc_fake_abc>.record_dir`, point the `abc` entry of a worker manifest to it, and run the
+//! flow. Every job file of the first pass is written once. The reference is the ABC of
+//! the `yosys-abc` of `SC_YOSYS` (the worker; `--pin`: `SC_ABC`, the berkeley-abc of the parity
+//! rows), in `nix develop .#ref`; nothing is stored in the repository.
+
+#![allow(
+    clippy::many_single_char_names,
+    reason = "a, o, x, d are the networks of ABC, ours, the input and the dc2 answer"
+)]
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use sc_aiger::Format;
+use sc_kernel::Job;
+use sc_logic::recipe::{
+    RECIPE_A_COMMANDS, command, recipe_a, recipe_a_renumbered, recipe_a_steps, sweep,
+};
+use sc_logic::{Xag, depth, from_aig, isomorphic};
+
+/// The conflicts of `&fraig -C`, as `logic_opt.conflicts` defaults (3000).
+pub const CONFLICTS: u64 = 3000;
+
+/// The wall limit of one process.
+const LIMIT: Duration = Duration::from_mins(30);
+
+/// A measured process.
+#[derive(Clone, Debug, Default)]
+pub struct Run {
+    pub wall_s: f64,
+    pub rss_kib: u64,
+    pub ok: bool,
+}
+
+/// One side of one stage.
+#[derive(Clone, Debug, Default)]
+pub struct Side {
+    pub ands: u32,
+    pub depth: u32,
+    pub run: Run,
+}
+
+/// One input.
+#[derive(Clone, Debug, Default)]
+pub struct Row {
+    pub name: String,
+    pub ands_in: u32,
+    pub abc: Side,
+    pub ours: Side,
+    pub iso: bool,
+    pub sweep_abc: Side,
+    pub sweep_ours: Side,
+    pub sweep_iso: bool,
+    /// ABC with `&dc2` after the sweep.
+    pub dc2_abc: Side,
+    /// The first command after which the two differ, for `recipe` and for `sweep`.
+    pub first_recipe: Option<String>,
+    pub first_sweep: Option<String>,
+    /// For a job that is not isomorphic: whether the recipe is, with the network renumbered
+    /// between the commands (`recipe_a_renumbered`).
+    pub iso_renumbered: Option<bool>,
+}
+
+fn rss_kib(pid: u32) -> Option<u64> {
+    let s = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let l = s.lines().find(|l| l.starts_with("VmHWM:"))?;
+    l.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// Runs `cmd`, polling its peak resident set. Output goes to `log`.
+#[allow(clippy::disallowed_methods, reason = "a timing report, not a result")]
+fn measure(mut cmd: Command, log: &Path) -> Result<(Run, String)> {
+    let out = std::fs::File::create(log).with_context(|| log.display().to_string())?;
+    let err = out.try_clone()?;
+    let t = Instant::now();
+    let mut child = cmd.stdout(out).stderr(err).stdin(Stdio::null()).spawn()?;
+    let pid = child.id();
+    let mut peak = 0;
+    let status = loop {
+        if let Some(r) = rss_kib(pid) {
+            peak = peak.max(r);
+        }
+        if let Some(s) = child.try_wait()? {
+            break Some(s);
+        }
+        if t.elapsed() > LIMIT {
+            child.kill().ok();
+            child.wait().ok();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    let text = std::fs::read_to_string(log).unwrap_or_default();
+    let ok = status.is_some_and(|s| s.success())
+        && !text.contains("Error")
+        && !text.contains("Cannot")
+        && !text.contains("not defined");
+    Ok((
+        Run {
+            wall_s: t.elapsed().as_secs_f64(),
+            rss_kib: peak,
+            ok,
+        },
+        text,
+    ))
+}
+
+fn load(path: &Path) -> Result<Xag> {
+    let bytes = std::fs::read(path).with_context(|| path.display().to_string())?;
+    let aig = sc_aiger::read(&bytes, &path.display().to_string())
+        .map_err(|d| anyhow::anyhow!("{}: {}", path.display(), d[0].message))?;
+    from_aig(&aig).map_err(|e| anyhow::anyhow!("{}: {}", path.display(), e.0))
+}
+
+fn side(x: &Xag, run: Run) -> Side {
+    Side {
+        ands: x.num_gates(),
+        depth: depth(x, None).unwrap_or(0),
+        run,
+    }
+}
+
+/// ABC on `input` with `script`, answer in `out`.
+fn abc(abc_bin: &Path, input: &Path, script: &str, out: &Path, work: &Path) -> Result<(Xag, Run)> {
+    let _ = std::fs::remove_file(out);
+    let mut c = Command::new(abc_bin);
+    c.arg("-c").arg(format!(
+        "read_aiger {}; {script}; write_aiger {}",
+        input.display(),
+        out.display()
+    ));
+    let (run, _) = measure(c, &work.join("abc.log"))?;
+    if !run.ok || !out.exists() {
+        bail!("abc failed on `{script}` ({})", input.display());
+    }
+    Ok((load(out)?, run))
+}
+
+/// Our side: the hidden `logic-script-one` in a child process of this executable.
+fn ours(
+    input: &Path,
+    with_sweep: bool,
+    renumber: bool,
+    out: &Path,
+    work: &Path,
+) -> Result<(Xag, Run)> {
+    let _ = std::fs::remove_file(out);
+    let mut c = Command::new(std::env::current_exe()?);
+    c.args(["oracle", "logic-script-one", "--input"])
+        .arg(input)
+        .arg("--output")
+        .arg(out)
+        .args(["--conflicts", &CONFLICTS.to_string()]);
+    if with_sweep {
+        c.arg("--sweep");
+    }
+    if renumber {
+        c.arg("--renumber");
+    }
+    let (run, text) = measure(c, &work.join("ours.log"))?;
+    if !run.ok || !out.exists() {
+        bail!("ours failed on {}: {}", input.display(), text.trim());
+    }
+    Ok((load(out)?, run))
+}
+
+/// The hidden child: the script of `sc-logic` on one file.
+pub fn one(
+    input: &Path,
+    output: &Path,
+    with_sweep: bool,
+    conflicts: u64,
+    renumber: bool,
+) -> Result<()> {
+    let x = load(input)?;
+    let mut y = if renumber {
+        recipe_a_renumbered(&x)
+    } else {
+        recipe_a(&x)
+    }
+    .map_err(|e| anyhow::anyhow!(e.0))?;
+    if with_sweep {
+        y = sweep(&y, conflicts, &Job::default())
+            .map_err(|e| anyhow::anyhow!("{e:?}"))?
+            .0;
+    }
+    let bytes =
+        sc_aiger::write(&y.to_aig(), Format::Binary).map_err(|d| anyhow::anyhow!("{d:?}"))?;
+    std::fs::write(output, bytes)?;
+    Ok(())
+}
+
+/// The first command after which ABC and ours differ on `input`.
+fn first_divergence(abc_bin: &Path, input: &Path, work: &Path, sweep_too: bool) -> Result<String> {
+    let x = load(input)?;
+    let steps = recipe_a_steps(&x).map_err(|e| anyhow::anyhow!(e.0))?;
+    let mut script = String::from("strash");
+    let mut prev = work.join("prev.aig");
+    for (k, c) in RECIPE_A_COMMANDS.iter().enumerate() {
+        script.push_str("; ");
+        script.push_str(c);
+        let cur = work.join("p.aig");
+        let (theirs, _) = abc(abc_bin, input, &script, &cur, work)?;
+        if !isomorphic(&theirs, &steps[k]) {
+            // The command alone, on the file that ABC wrote after the command before (the node
+            // order of `read_aiger; strash`, the order of the parity rows): does the port agree
+            // there?
+            let alone = if k == 0 {
+                "same input".to_owned()
+            } else {
+                let (t1, _) = abc(
+                    abc_bin,
+                    &prev,
+                    &format!("strash; {c}"),
+                    &work.join("q.aig"),
+                    work,
+                )?;
+                let o1 = command(&load(&prev)?, c).map_err(|e| anyhow::anyhow!(e.0))?;
+                if isomorphic(&t1, &o1) {
+                    "port agrees on the file order of the input".to_owned()
+                } else {
+                    format!(
+                        "port differs on the file order too: ANDs abc {} ours {}",
+                        t1.num_gates(),
+                        o1.num_gates()
+                    )
+                }
+            };
+            return Ok(format!(
+                "{} (command {} of {}; ANDs abc {} ours {}; {alone})",
+                c,
+                k + 1,
+                RECIPE_A_COMMANDS.len(),
+                theirs.num_gates(),
+                steps[k].num_gates()
+            ));
+        }
+        std::fs::copy(&cur, &prev)?;
+        prev = work.join("prev.aig");
+    }
+    if sweep_too {
+        return Ok("&fraig -x".to_owned());
+    }
+    Ok("none".to_owned())
+}
+
+fn grade(abc_bin: &Path, input: &Path, name: &str, work: &Path) -> Result<Row> {
+    let work = work.join(name);
+    std::fs::create_dir_all(&work)?;
+    let x = load(input)?;
+    let mut row = Row {
+        name: name.to_owned(),
+        ands_in: x.num_gates(),
+        ..Row::default()
+    };
+    let recipe = "strash; balance; rewrite; refactor; balance; rewrite; rewrite -z; balance; \
+                  refactor -z; rewrite -z; balance; resub -K 6 -N 2";
+    let fraig = format!("{recipe}; &get -n; &fraig -x -C {CONFLICTS}; &put");
+    let (a, ra) = abc(abc_bin, input, recipe, &work.join("a.aig"), &work)?;
+    let a_recipe = a.clone();
+    let (o, ro) = ours(input, false, false, &work.join("o.aig"), &work)?;
+    row.iso = isomorphic(&a, &o);
+    row.abc = side(&a, ra);
+    row.ours = side(&o, ro);
+    let (a, ra) = abc(abc_bin, input, &fraig, &work.join("as.aig"), &work)?;
+    let (o, ro) = ours(input, true, false, &work.join("os.aig"), &work)?;
+    row.sweep_iso = isomorphic(&a, &o);
+    row.sweep_abc = side(&a, ra);
+    row.sweep_ours = side(&o, ro);
+    let dc2 = format!("{recipe}; &get -n; &fraig -x -C {CONFLICTS}; &dc2; &put");
+    let (d, rd) = abc(abc_bin, input, &dc2, &work.join("ad.aig"), &work)?;
+    row.dc2_abc = side(&d, rd);
+    if !row.iso {
+        // The same script with the network renumbered between the commands.
+        let (r, _) = ours(input, false, true, &work.join("or.aig"), &work)?;
+        row.iso_renumbered = Some(isomorphic(&a_recipe, &r));
+        row.first_recipe = Some(first_divergence(abc_bin, input, &work, false)?);
+    }
+    if row.iso && !row.sweep_iso {
+        row.first_sweep = Some("&fraig -x".to_owned());
+    } else if !row.iso && !row.sweep_iso {
+        row.first_sweep.clone_from(&row.first_recipe);
+    }
+    Ok(row)
+}
+
+/// The input files: `*.aig` of the folders, and with `epfl` the AIGER files of the EPFL suite.
+fn inputs(dirs: &[PathBuf], epfl: bool) -> Result<Vec<(String, PathBuf)>> {
+    let mut out = Vec::new();
+    for d in dirs {
+        let tag = d
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let mut files: Vec<PathBuf> = std::fs::read_dir(d)
+            .with_context(|| d.display().to_string())?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|e| e == "aig"))
+            .collect();
+        files.sort();
+        for f in files {
+            let stem = f
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            out.push((format!("{tag}/{stem}"), f));
+        }
+    }
+    if epfl {
+        let root = PathBuf::from(std::env::var_os("SC_EPFL").context("SC_EPFL is not set")?);
+        for rel in [
+            "arithmetic/adder.aig",
+            "arithmetic/bar.aig",
+            "arithmetic/max.aig",
+            "arithmetic/multiplier.aig",
+            "random_control/priority.aig",
+            "random_control/voter.aig",
+        ] {
+            let name = Path::new(rel)
+                .file_stem()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            out.push((format!("epfl/{name}"), root.join(rel)));
+        }
+    }
+    Ok(out)
+}
+
+/// The summary text of the rows.
+pub fn summary(rows: &[Row]) -> String {
+    let n = rows.len();
+    let mut s = String::new();
+    let iso = rows.iter().filter(|r| r.iso).count();
+    let siso = rows.iter().filter(|r| r.sweep_iso).count();
+    let sum = |f: &dyn Fn(&Row) -> u32| rows.iter().map(f).sum::<u32>();
+    let _ = writeln!(
+        s,
+        "jobs {n}; ANDs in {}..{}",
+        rows.iter().map(|r| r.ands_in).min().unwrap_or(0),
+        rows.iter().map(|r| r.ands_in).max().unwrap_or(0)
+    );
+    let _ = writeln!(
+        s,
+        "isomorphic after RECIPE_A: {iso}/{n}; after +&fraig -x: {siso}/{n}"
+    );
+    let _ = writeln!(
+        s,
+        "total ANDs RECIPE_A: abc {} ours {}; +fraig: abc {} ours {}; +fraig+&dc2 (abc only): {}",
+        sum(&|r| r.abc.ands),
+        sum(&|r| r.ours.ands),
+        sum(&|r| r.sweep_abc.ands),
+        sum(&|r| r.sweep_ours.ands),
+        sum(&|r| r.dc2_abc.ands)
+    );
+    let mut big: Vec<&Row> = rows.iter().collect();
+    big.sort_by_key(|r| std::cmp::Reverse(r.ands_in));
+    for r in big.iter().take(5) {
+        let _ = writeln!(
+            s,
+            "largest {} ({} ANDs): recipe abc {:.2}s {} MiB, ours {:.2}s {} MiB; +fraig abc {:.2}s {} MiB, ours {:.2}s {} MiB",
+            r.name,
+            r.ands_in,
+            r.abc.run.wall_s,
+            r.abc.run.rss_kib / 1024,
+            r.ours.run.wall_s,
+            r.ours.run.rss_kib / 1024,
+            r.sweep_abc.run.wall_s,
+            r.sweep_abc.run.rss_kib / 1024,
+            r.sweep_ours.run.wall_s,
+            r.sweep_ours.run.rss_kib / 1024
+        );
+    }
+    let renum = rows
+        .iter()
+        .filter(|r| r.iso_renumbered == Some(true))
+        .count();
+    let nonisos = rows.iter().filter(|r| r.iso_renumbered.is_some()).count();
+    if nonisos > 0 {
+        let _ = writeln!(
+            s,
+            "not isomorphic after RECIPE_A: {nonisos}; isomorphic when the network is renumbered between commands: {renum}"
+        );
+    }
+    let mut firsts: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
+    for r in rows {
+        if let Some(f) = &r.first_sweep {
+            let key = f.split(" (").next().unwrap_or(f).to_owned();
+            *firsts.entry(key).or_default() += 1;
+        }
+    }
+    for (k, v) in firsts {
+        let _ = writeln!(s, "first divergence at `{k}`: {v} jobs");
+    }
+    s
+}
+
+fn tsv(rows: &[Row]) -> String {
+    let mut s = String::from(
+        "name\tands_in\tabc_ands\tours_ands\tabc_depth\tours_depth\tiso\tabc_s\tours_s\tabc_kib\tours_kib\t\
+         fraig_abc_ands\tfraig_ours_ands\tfraig_abc_depth\tfraig_ours_depth\tfraig_iso\tfraig_abc_s\tfraig_ours_s\t\
+         fraig_abc_kib\tfraig_ours_kib\tdc2_abc_ands\tdc2_abc_depth\tfirst_recipe\tfirst_sweep\tiso_renumbered\n",
+    );
+    for r in rows {
+        let _ = writeln!(
+            s,
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.3}\t{:.3}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.3}\t{:.3}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            r.name,
+            r.ands_in,
+            r.abc.ands,
+            r.ours.ands,
+            r.abc.depth,
+            r.ours.depth,
+            r.iso,
+            r.abc.run.wall_s,
+            r.ours.run.wall_s,
+            r.abc.run.rss_kib,
+            r.ours.run.rss_kib,
+            r.sweep_abc.ands,
+            r.sweep_ours.ands,
+            r.sweep_abc.depth,
+            r.sweep_ours.depth,
+            r.sweep_iso,
+            r.sweep_abc.run.wall_s,
+            r.sweep_ours.run.wall_s,
+            r.sweep_abc.run.rss_kib,
+            r.sweep_ours.run.rss_kib,
+            r.dc2_abc.ands,
+            r.dc2_abc.depth,
+            r.first_recipe.as_deref().unwrap_or("-"),
+            r.first_sweep.as_deref().unwrap_or("-"),
+            r.iso_renumbered.map_or("-".to_owned(), |b| b.to_string()),
+        );
+    }
+    s
+}
+
+/// `cargo xtask oracle logic-script`.
+pub fn run(
+    root: &Path,
+    dirs: &[PathBuf],
+    epfl: bool,
+    max_ands: Option<u32>,
+    pin: bool,
+) -> Result<()> {
+    let env = |name: &str| -> Result<PathBuf> {
+        Ok(PathBuf::from(std::env::var_os(name).with_context(
+            || format!("{name} is not set (run inside `nix develop .#ref`)"),
+        )?))
+    };
+    // The worker of `synth.logic_opt` is the `yosys-abc` of the Yosys package; `--pin` runs the
+    // berkeley-abc of `nix/abc.nix` (the one of the parity rows) instead.
+    let abc_bin = if pin {
+        env("SC_ABC")?.join("bin/abc")
+    } else {
+        env("SC_YOSYS")?.join("bin/yosys-abc")
+    };
+    println!("abc: {}", abc_bin.display());
+    let all = inputs(dirs, epfl)?;
+    if all.is_empty() {
+        bail!("no input: give --dir FOLDER (job files) or --epfl");
+    }
+    let work = root.join("target/oracle/logic-script");
+    std::fs::create_dir_all(&work)?;
+    let mut res = Vec::new();
+    for (name, path) in &all {
+        if let Some(m) = max_ands
+            && load(path).is_ok_and(|x| x.num_gates() > m)
+        {
+            continue;
+        }
+        let r = grade(&abc_bin, path, &name.replace('/', "__"), &work).map(|mut r| {
+            r.name.clone_from(name);
+            r
+        });
+        if let Err(e) = &r {
+            eprintln!("{name}: {e:#}");
+        }
+        res.push(r);
+    }
+    let failed = res.iter().filter(|r| r.is_err()).count();
+    let rows: Vec<Row> = res.into_iter().filter_map(Result::ok).collect();
+    std::fs::write(work.join("rows.tsv"), tsv(&rows))?;
+    print!("{}", summary(&rows));
+    println!("rows: {}", work.join("rows.tsv").display());
+    if failed > 0 {
+        bail!("{failed} inputs failed to run");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(name: &str, iso: bool, sweep_iso: bool) -> Row {
+        Row {
+            name: name.to_owned(),
+            ands_in: 10,
+            abc: Side {
+                ands: 5,
+                ..Side::default()
+            },
+            ours: Side {
+                ands: 6,
+                ..Side::default()
+            },
+            iso,
+            sweep_iso,
+            first_sweep: (!sweep_iso).then(|| "rewrite -z (command 6 of 11)".to_owned()),
+            ..Row::default()
+        }
+    }
+
+    #[test]
+    fn the_summary_counts_isomorphic_jobs_and_divergences() {
+        let s = summary(&[row("a", true, true), row("b", false, false)]);
+        assert!(
+            s.contains("isomorphic after RECIPE_A: 1/2; after +&fraig -x: 1/2"),
+            "{s}"
+        );
+        assert!(s.contains("abc 10 ours 12"), "{s}");
+        assert!(
+            s.contains("first divergence at `rewrite -z`: 1 jobs"),
+            "{s}"
+        );
+    }
+
+    #[test]
+    fn the_child_writes_what_the_driver_makes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut x = Xag::new(3);
+        let a = x.and(x.input(0), x.input(1));
+        let b = x.and(a, x.input(2));
+        x.add_output(b);
+        let inp = dir.path().join("in.aig");
+        std::fs::write(&inp, sc_aiger::write(&x.to_aig(), Format::Binary).unwrap()).unwrap();
+        let out = dir.path().join("out.aig");
+        one(&inp, &out, true, 100, false).unwrap();
+        let y = load(&out).unwrap();
+        assert!(isomorphic(&y, &recipe_a(&x).unwrap()) || y.num_gates() <= x.num_gates());
+        assert_eq!(y.outputs().len(), 1);
+    }
+}

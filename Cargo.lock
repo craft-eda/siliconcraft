@@ -8160,6 +8160,7 @@ dependencies = [
  "sc-kernel",
  "sc-libbuild",
  "sc-liberty",
+ "sc-logic",
  "sc-power",
  "sc-rcx-rules",
  "sc-replay",

@@ -41,6 +41,40 @@ pub enum Format {
         #[arg(long = "input")]
         inputs: Vec<String>,
     },
+    /// Grade the native script of `sc-logic` (`RECIPE_A` and the `&fraig -x` sweep of the
+    /// `synth.logic_opt` worker) against ABC on AIG files: isomorphism, AND count, depth, wall
+    /// time and peak memory of both sides, `&dc2` as the remaining gap of ABC alone, and the
+    /// first command where a job diverges. Stores nothing in the repository: the rows go to the
+    /// screen and to `target/oracle/logic-script/rows.tsv`. Needs `nix develop .#ref`.
+    LogicScript {
+        /// A folder of job files (`*.aig`); repeatable.
+        #[arg(long = "dir")]
+        dirs: Vec<std::path::PathBuf>,
+        /// Also the AIGER files of the EPFL suite (`SC_EPFL`).
+        #[arg(long)]
+        epfl: bool,
+        /// Leave out inputs of more ANDs than this.
+        #[arg(long)]
+        max_ands: Option<u32>,
+        /// Run the berkeley-abc of `SC_ABC` (`nix/abc.nix`) instead of the `yosys-abc` that is
+        /// the worker.
+        #[arg(long)]
+        pin: bool,
+    },
+    /// The child of `logic-script`: our script on one file.
+    #[command(hide = true)]
+    LogicScriptOne {
+        #[arg(long)]
+        input: std::path::PathBuf,
+        #[arg(long)]
+        output: std::path::PathBuf,
+        #[arg(long)]
+        sweep: bool,
+        #[arg(long)]
+        renumber: bool,
+        #[arg(long, default_value_t = 3000)]
+        conflicts: u64,
+    },
 }
 
 /// One node as printed by the dumper or derived from our model.
@@ -294,6 +328,19 @@ pub fn run(root: &Path, format: &Format) -> Result<()> {
     match format {
         Format::Bookshelf { bench } => run_bookshelf(root, bench.as_deref()),
         Format::Logic { pass, inputs } => crate::oracle_logic::run(root, pass, inputs),
+        Format::LogicScript {
+            dirs,
+            epfl,
+            max_ands,
+            pin,
+        } => crate::oracle_script::run(root, dirs, *epfl, *max_ands, *pin),
+        Format::LogicScriptOne {
+            input,
+            output,
+            sweep,
+            renumber,
+            conflicts,
+        } => crate::oracle_script::one(input, output, *sweep, *conflicts, *renumber),
     }
 }
 

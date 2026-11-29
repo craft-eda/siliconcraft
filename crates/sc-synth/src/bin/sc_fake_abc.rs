@@ -38,6 +38,10 @@
 //!   window's; the file `<this executable>.perm` (two lines: for each input and then each output
 //!   of the answer, the position in the order the multiplier is built in) puts the multiplier in
 //!   that order. Without the file the order is the natural one.
+//! - `record`: the input, unchanged (as `copy`), and the input is also written to the folder that
+//!   the first line of the file `<this executable>.record_dir` names, as `job-<hash>.aig`
+//!   (the hash of the bytes, so equal jobs are one file). It dumps the jobs that `synth.logic_opt`
+//!   sends to the worker; `cargo xtask oracle logic-script` grades them.
 //! - `fail`: an empty output, exit code 3 and a line on standard output.
 //! - `no_output`: no output, exit code 0.
 
@@ -251,10 +255,28 @@ fn main() -> ExitCode {
         eprintln!("sc-fake-abc: cannot read in.aig");
         return ExitCode::from(2);
     };
+    if mode == "record" {
+        let dir = std::env::current_exe()
+            .ok()
+            .and_then(|exe| std::fs::read_to_string(format!("{}.record_dir", exe.display())).ok())
+            .unwrap_or_default();
+        let dir = dir.lines().next().unwrap_or("").trim().to_owned();
+        if dir.is_empty() || std::fs::create_dir_all(&dir).is_err() {
+            eprintln!("sc-fake-abc: record mode needs the file <exe>.record_dir");
+            return ExitCode::from(2);
+        }
+        let mut h = std::hash::DefaultHasher::new();
+        std::hash::Hash::hash(&bytes, &mut h);
+        let name = format!("{dir}/job-{:016x}.aig", std::hash::Hasher::finish(&h));
+        if std::fs::write(&name, &bytes).is_err() {
+            eprintln!("sc-fake-abc: cannot write {name}");
+            return ExitCode::from(2);
+        }
+    }
     // What `first.aig` holds when it is not the same as `out.aig`.
     let mut first: Option<Vec<u8>> = None;
     let out: Vec<u8> = match mode {
-        "" | "copy" => bytes,
+        "" | "copy" | "record" => bytes,
         "garbage" => b"this is not an AIG\n".to_vec(),
         "fail" => {
             // The runner reads the declared output before the exit code, so write one.
