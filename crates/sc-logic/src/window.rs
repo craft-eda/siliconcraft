@@ -11,8 +11,9 @@
 //! (the one implementation) with the order of `Abc_NodeMffcConeSupp` rebuilt from the labels.
 
 use crate::inc::IncAig;
+use crate::network::Reader;
+use crate::prelude::*;
 use crate::storage::Obj;
-use crate::{AigOps, Edit, Storage};
 
 /// Marks of nodes by epoch: [`Marks::next`] clears all marks at once.
 #[derive(Clone, Debug, Default)]
@@ -178,7 +179,8 @@ pub fn collect_divisors(
         if aig.num_fanouts(n) > fanout_stop {
             continue;
         }
-        for &fo in aig.fanouts(n) {
+        for &r in aig.fanouts(n) {
+            let Reader::Gate(fo) = r else { continue };
             let Obj::And(f) = aig.obj(fo) else {
                 continue;
             };

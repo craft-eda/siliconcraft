@@ -34,10 +34,10 @@ use sc_sat::{Lit as SatLit, Model, SatResult};
 
 use crate::inc::IncAig;
 use crate::net::{Kind, Xag};
-use crate::network::LocalLit;
+use crate::network::{LocalLit, Reader};
+use crate::prelude::*;
 use crate::rwr::{from_inc, to_inc};
 use crate::sweep::{Cnf, Rng, Sim, Sweep, SweepError};
-use crate::{Edit, Storage};
 
 /// The parameters (`functional_reduction_params`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,7 +102,6 @@ enum Check {
 struct Fr<'a> {
     a: IncAig,
     p: FrParams,
-    first_and: u32,
     stamp: Vec<u32>,
     trav: u32,
     sim: Sim,
@@ -153,10 +152,11 @@ impl Fr<'_> {
     }
 
     fn random_patterns(&mut self) {
-        for i in 1..=self.a.inputs() {
+        for i in 0..self.a.num_inputs() {
+            let node = self.a.input_node(i);
             for w in 0..self.sim.words() {
                 let v = self.rng.word();
-                self.sim.row_mut(i)[w] = v;
+                self.sim.row_mut(node)[w] = v;
             }
         }
         self.nbits = self.p.num_patterns;
@@ -196,9 +196,10 @@ impl Fr<'_> {
     fn found_cex(&mut self, model: &Model) {
         self.stats.cex += 1;
         let bit = self.nbits;
-        for i in 1..=self.a.inputs() {
-            let v = self.cnf.known(i).is_some_and(|v| model.value(v));
-            let row = self.sim.row_mut(i);
+        for i in 0..self.a.num_inputs() {
+            let node = self.a.input_node(i);
+            let v = self.cnf.known(node).is_some_and(|v| model.value(v));
+            let row = self.sim.row_mut(node);
             if (row[bit / 64] >> (bit % 64) & 1 == 1) != v {
                 row[bit / 64] ^= 1u64 << (bit % 64);
             }
@@ -212,7 +213,7 @@ impl Fr<'_> {
     }
 
     fn substitute_constants(&mut self) -> Result<(), SweepError> {
-        for n in self.first_and..self.a.num_ids() {
+        for n in 0..self.a.num_ids() {
             if !self.a.is_and(n) {
                 continue;
             }
@@ -311,7 +312,7 @@ impl Fr<'_> {
     }
 
     fn substitute_equivalent_nodes(&mut self) -> Result<(), SweepError> {
-        for root in self.first_and..self.a.num_ids() {
+        for root in 0..self.a.num_ids() {
             let Some(fan) = self.a.fanins(root) else {
                 continue;
             };
@@ -334,7 +335,8 @@ impl Fr<'_> {
                 if self.a.num_fanouts(n) > self.p.skip_fanout {
                     continue;
                 }
-                for p in self.a.fanouts(n).to_vec() {
+                for r in self.a.fanouts(n).to_vec() {
+                    let Reader::Gate(p) = r else { continue };
                     if self.stamp[p as usize] == self.trav {
                         continue;
                     }
@@ -386,7 +388,6 @@ pub fn functional_reduction(
         ..*p
     };
     let mut fr = Fr {
-        first_and: 1 + a.inputs() + a.num_outputs(),
         stamp: vec![0; a.num_ids() as usize],
         sim: Sim::from_inc(&a, words)?,
         a,

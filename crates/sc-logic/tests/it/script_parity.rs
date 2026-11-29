@@ -8,7 +8,8 @@
     reason = "test helpers on small fixed inputs"
 )]
 
-use sc_logic::{AigOps, Edit, Storage};
+use sc_logic::OutSlot;
+use sc_logic::prelude::*;
 use std::path::PathBuf;
 
 use sc_logic::inc::IncAig;
@@ -108,24 +109,24 @@ fn reassigned_ids_follow_the_walk_from_the_outputs_and_sort_the_operands() {
     let x = a.and(i0, i1);
     let y = a.and(i1, i2);
     let z = a.and(x, y);
-    a.set_output(0, x);
-    a.set_output(1, z);
+    a.set_output(OutSlot(0), x);
+    a.set_output(OutSlot(1), z);
     let w = a.and(i0, i2);
     a.replace(x.node(), w, false);
     assert!(a.is_and(w.node()) && !a.is_and(x.node()));
-    let b = a.reassign_ids();
-    // constant, 3 inputs, 2 outputs, then w, y, z in the order the outputs reach them
-    assert_eq!(b.num_ids(), 9);
-    assert_eq!(b.num_ands(), 3);
-    assert_eq!(b.output(0), LocalLit::new(6, false));
-    assert_eq!(b.output(1), LocalLit::new(8, false));
-    // z read (y, w) and reads (w, y) now: w has the id 6 and y the id 7
+    a.renumber();
+    // constant, 3 inputs, then w, y, z in the order the outputs reach them
+    assert_eq!(a.num_ids(), 7);
+    assert_eq!(a.num_ands(), 3);
+    assert_eq!(a.output(0), LocalLit::new(4, false));
+    assert_eq!(a.output(1), LocalLit::new(6, false));
+    // z read (y, w) and reads (w, y) now: w has the id 4 and y the id 5
     assert_eq!(
-        b.fanins(8),
-        Some([LocalLit::new(6, false), LocalLit::new(7, false)])
+        a.fanins(6),
+        Some([LocalLit::new(4, false), LocalLit::new(5, false)])
     );
-    assert_eq!(b.fanins(6), Some([i0, i2]));
-    assert_eq!(b.fanins(7), Some([i1, i2]));
+    assert_eq!(a.fanins(4), Some([i0, i2]));
+    assert_eq!(a.fanins(5), Some([i1, i2]));
 }
 
 #[test]
@@ -135,7 +136,7 @@ fn replace_reports_the_nodes_that_left_the_table_once() {
     let (i0, i1, i2) = (a.input(0), a.input(1), a.input(2));
     let x = a.and(i0, i1);
     let y = a.and(x, i2);
-    a.set_output(0, y);
+    a.set_output(OutSlot(0), y);
     let w = a.and(i0, i2);
     a.replace(x.node(), w, false);
     let gone = a.take_unhashed();

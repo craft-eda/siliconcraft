@@ -8,12 +8,13 @@
     reason = "test helpers on small fixed inputs"
 )]
 
+use sc_logic::OutSlot;
 use sc_logic::inc::IncAig;
 use sc_logic::net::from_aig;
 use sc_logic::npn::{self, Transform};
 use sc_logic::parity::{Compare, Verdict, check, data_dir, equivalent, rewrite_inputs, rows, run};
+use sc_logic::prelude::*;
 use sc_logic::rwr::{Library, Npn4, RewriteParams, rewrite};
-use sc_logic::{AigOps, Edit, Storage};
 use sc_logic::{LocalLit, Xag};
 
 fn params(z: bool) -> RewriteParams {
@@ -286,8 +287,8 @@ fn the_mffc_stops_at_the_boundary_and_at_shared_nodes() {
     let q = a.and(p, z);
     let r = a.and(q, x);
     let s = a.and(p, y.not());
-    a.set_output(0, r);
-    a.set_output(1, s);
+    a.set_output(OutSlot(0), r);
+    a.set_output(OutSlot(1), s);
     // p is shared with s: the cone of r holds r and q only
     a.next_trav();
     assert_eq!(a.mffc_label(r.node(), &[]), 2);
@@ -309,8 +310,8 @@ fn replace_merges_the_fanouts_that_become_equal_and_deletes_the_cone() {
     let m = a.and(x, y);
     let o1 = a.and(m, z);
     let o2 = a.and(x, z);
-    a.set_output(0, o1);
-    a.set_output(1, o2);
+    a.set_output(OutSlot(0), o1);
+    a.set_output(OutSlot(1), o2);
     a.start_reverse_levels();
     assert_eq!(a.num_ands(), 3);
     // m becomes x: o1 = x & z is o2, so o1 is merged into o2 and m, o1 are deleted
@@ -330,7 +331,7 @@ fn replace_lowers_the_reverse_level_of_a_node_that_lost_a_long_path() {
     let s = a.and(x, y);
     let q = a.and(s, z);
     let r = a.and(q, s);
-    a.set_output(0, r);
+    a.set_output(OutSlot(0), r);
     a.start_reverse_levels();
     // levels 1, 2, 3: s has no slack
     assert_eq!(a.required_level(s.node()), 1);
@@ -347,8 +348,8 @@ fn replace_changes_a_node_in_place_and_updates_the_levels() {
     let m = a.and(x, y);
     let n = a.and(m, z);
     let o = a.and(n, x.not());
-    a.set_output(0, o);
-    a.set_output(1, n);
+    a.set_output(OutSlot(0), o);
+    a.set_output(OutSlot(1), n);
     a.start_reverse_levels();
     assert_eq!(a.level(o.node()), 3);
     // m becomes the input y: n keeps its id and reads y, the levels below it fall by one

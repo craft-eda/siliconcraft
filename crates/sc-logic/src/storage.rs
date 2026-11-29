@@ -1,29 +1,38 @@
-//! What a mutable network stores: the one trait ([`Storage`]) that the algorithms of [`crate::algo`]
-//! are written over, and the per-node state they keep beside it ([`Aux`]).
+//! What a mutable network stores: the one trait ([`Storage`]) that the algorithms of
+//! [`crate::algo`] are written over, and the per-node state they keep beside it ([`Aux`]).
 //!
-//! A storage owns the objects (constant, inputs, outputs, AND nodes, buffers), the ordered fanout
-//! lists and the table of the AND nodes. It does not know any algorithm: replace, delete, levels,
-//! MFFC, traversal ids, renumbering and the Aig package are written once over this trait. The
-//! arrays of levels, marks, traversal ids and the worklists are the [`Aux`] that the storage
-//! holds and hands out.
+//! A storage owns the gates, the ordered fanout lists, the table of the gates, the output slots
+//! and the inputs. It does not know any algorithm: hashed creation, replace, delete, levels,
+//! MFFC, traversal ids, renumbering, rebuilds and the Aig package are written once over this
+//! trait. The arrays of levels, marks, traversal ids and the worklists are the [`Aux`] that the
+//! storage holds and hands out.
+//!
+//! The ids are dense and the storage's own: the constant is id 0, the inputs and the gates have
+//! the others. Outputs are not ids; they are slots ([`OutSlot`]) that read a literal and are
+//! readers in the fanout lists ([`Reader::Out`]). Where the inputs sit is the storage's choice
+//! ([`Storage::input_node`]); an [`IncAig`](crate::inc::IncAig) keeps them at ids `1..=n`, a
+//! session of the Bit IR has them where its cut points are.
+//!
+//! The states of a node that only the Aig package makes ([`Special`]: buffer, floating, dead) are
+//! sparse: a session on the Bit IR keeps them in an overlay of the few nodes that have one.
 //!
 //! Source of the semantics: ABC `src/base/abc/abcAig.c`, `abcFanio.c`, `src/aig/aig` (see
 //! [`crate::algo`]), `YosysHQ/abc` at `6c5104934c90eb3cdef9ea063318f7588908a185` and
 //! `berkeley-abc/abc` at `bd23a971519f70b1a8dbb8d0a2c0574eeb69af69`.
 
-use crate::net::{Gate, Kind};
-use crate::network::LocalLit;
+use crate::net::Kind;
+use crate::network::{Fanouts, Hashed, LocalLit, OutSlot, Reader};
+use crate::strash::StrashKey;
 
-/// What an object is.
+/// What a node is, as the algorithms read it. The algorithms of [`crate::algo`] work on AND
+/// networks: a gate of another kind is not an [`Obj::And`] and they leave it alone.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Obj {
     /// The constant 0 (id 0).
     Const,
     /// An input.
     Input,
-    /// An output with its driver.
-    Output(LocalLit),
-    /// An AND node with its fanins, `fanin0` the lower id.
+    /// An AND node with its fanins, `fanin0` the lower node.
     And([LocalLit; 2]),
     /// A buffer of the Aig package mode (`AIG_OBJ_BUF`): it stands for its driver until the
     /// buffers are propagated.
@@ -34,18 +43,42 @@ pub enum Obj {
         /// Whether the object was a buffer.
         buf: bool,
     },
-    /// A deleted object.
+    /// A deleted node.
     Dead,
 }
 
-/// The state the algorithms keep for each object and between calls: levels, reverse levels, the
+/// A state of a node that is not a gate: set by [`Storage::set_state`]. A node of a session that
+/// is in one of these states is an entry of a sparse overlay.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Special {
+    /// A buffer of its driver.
+    Buf(LocalLit),
+    /// Disconnected, waiting; `buf` says whether it was a buffer.
+    Float {
+        /// Whether the node was a buffer.
+        buf: bool,
+    },
+    /// Deleted.
+    Dead,
+}
+
+/// Where a gate comes from and which region it hashes in.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Prov {
+    /// The region tag: gates with different tags never merge.
+    pub tag: u32,
+    /// What the node stands for in the network it was made from (a row of the Bit IR); 0 for none.
+    pub origin: u32,
+}
+
+/// The state the algorithms keep for each node and between calls: levels, reverse levels, the
 /// phase, traversal ids, temporary reference changes, marks and worklists. Arrays are indexed by
-/// object id and grow with [`Aux::push`].
+/// node id and grow with [`Aux::push`]; a storage calls it for every node it makes.
 #[derive(Clone, Debug, Default)]
 pub struct Aux {
     pub(crate) level: Vec<u32>,
     pub(crate) rlevel: Vec<u32>,
-    /// The value of each object when all inputs are 0 (`fPhase`).
+    /// The value of each node when all inputs are 0 (`fPhase`).
     pub(crate) phase: Vec<bool>,
     pub(crate) trav: Vec<u32>,
     pub(crate) delta: Vec<i32>,
@@ -66,127 +99,149 @@ pub struct Aux {
 }
 
 impl Aux {
-    /// The state of a network without objects.
+    /// The state of a network without nodes.
     #[must_use]
     pub fn new() -> Aux {
         Aux::default()
     }
 
-    /// Makes room for one more object at `level`.
+    /// The level of `node`.
+    #[must_use]
+    pub fn level(&self, node: u32) -> u32 {
+        self.level[node as usize]
+    }
+
+    /// Makes room for one more node at level 0. Every node a storage makes calls this once, in
+    /// the order of its ids: the arrays are indexed by id and the algorithms index them without
+    /// a check of their own.
     #[inline]
-    pub(crate) fn push(&mut self, level: u32) {
-        self.level.push(level);
+    pub fn push(&mut self) {
+        self.level.push(0);
         self.rlevel.push(0);
         self.mark_a.push(false);
         self.mark_b.push(false);
         self.trav.push(0);
         self.delta.push(0);
-        // the value of the object with all inputs 0: the constant 0 included
+        // the value of the node with all inputs 0: the constant 0 included
         self.phase.push(false);
+    }
+
+    /// The state after [`Storage::permute`]: node `o` is node `new_of[o]` (`u32::MAX`: gone) of a
+    /// network of `bound` ids. Levels, reverse levels and the phase move with the node; marks,
+    /// traversal ids and the worklists start again, and the nodes taken out of the table are
+    /// forgotten.
+    pub fn permute(&mut self, new_of: &[u32], bound: u32) {
+        let n = bound as usize;
+        let mut fresh = Aux::new();
+        fresh.level.resize(n, 0);
+        fresh.rlevel.resize(n, 0);
+        fresh.phase.resize(n, false);
+        fresh.trav.resize(n, 0);
+        fresh.delta.resize(n, 0);
+        fresh.mark_a.resize(n, false);
+        fresh.mark_b.resize(n, false);
+        for (old, &new) in new_of.iter().enumerate() {
+            if new != u32::MAX {
+                fresh.level[new as usize] = self.level[old];
+                fresh.rlevel[new as usize] = self.rlevel[old];
+                fresh.phase[new as usize] = self.phase[old];
+            }
+        }
+        fresh.level_max = self.level_max;
+        *self = fresh;
     }
 }
 
-/// The storage of a mutable AIG: objects with ids in creation order (an id is never reused), the
-/// fanout lists in order of insertion, the table of the AND nodes and the output list. The
-/// algorithms of [`crate::algo`] are written over this trait and nothing else.
-pub trait Storage: Sized {
+/// The storage of a mutable AIG. A `Storage` is also a [`Network`](crate::Network) (the reads),
+/// [`Fanouts`] (readers and levels) and [`Hashed`] (the table of the gates); this trait adds the
+/// writes. The algorithms of [`crate::algo`] are written over it and nothing else.
+///
+/// What an implementation keeps true:
+/// - Ids are never reused; a deleted node stays as [`Obj::Dead`].
+/// - [`Storage::push_gate`] and the constructor call [`Aux::push`] once per node, so every array
+///   of [`Aux`] is as long as [`Network::num_ids`](crate::Network::num_ids).
+/// - The fanins of an [`Obj::And`] are in node order (fanin 0 the lower node), and a gate is in the
+///   table under the [`StrashKey`] of its fanins and tag once the algorithms put it there; the
+///   storage never changes the table by itself, except in [`Storage::permute`].
+pub trait Storage: Fanouts + Hashed {
+    /// The network a rebuild is made in ([`Storage::begin_rebuild`]).
+    type Scratch: Storage;
+
     /// The per-node state.
     fn aux(&self) -> &Aux;
 
     /// The per-node state, to change.
     fn aux_mut(&mut self) -> &mut Aux;
 
-    /// A network with the constant and `n_inputs` inputs and nothing else.
-    fn empty(n_inputs: u32) -> Self;
+    /// The node of input `i`.
+    fn input_node(&self, i: u32) -> u32;
 
-    /// The number of inputs.
-    fn inputs(&self) -> u32;
-
-    /// The number of object ids made so far (live and dead).
-    fn num_ids(&self) -> u32;
-
-    /// The object `id`; [`Obj::Dead`] past the last id.
+    /// The node `id`; [`Obj::Dead`] past the last id.
     fn obj(&self, id: u32) -> Obj;
 
-    /// Overwrites the object `id`.
-    fn set_obj(&mut self, id: u32, o: Obj);
+    /// The number of node `id` among the objects of ABC's AIG, where the outputs are objects too
+    /// and sit between the nodes in the order they were made (`Aig_ObjId`). The signature of a cut
+    /// in the `dar` passes hashes it, so a pass that must give the nodes of ABC takes the cut
+    /// signature from this number and not from the id. A storage without that interleaving has
+    /// the id itself.
+    fn abc_id(&self, id: u32) -> u32 {
+        id
+    }
 
-    /// Appends an object with an empty fanout list; its id is the number of ids before.
-    fn push_obj(&mut self, o: Obj) -> u32;
+    /// The origin and tag of the gate `id`.
+    fn prov(&self, id: u32) -> Prov;
 
-    /// The readers of `id`, in the order they were added.
-    fn fanouts(&self, id: u32) -> &[u32];
+    /// Makes a gate with an empty fanout list at the next id, at level 0; its id. A storage that
+    /// has only AND gates in tag 0 asserts that.
+    fn push_gate(&mut self, kind: Kind, fanins: [LocalLit; 2], prov: Prov) -> u32;
 
-    /// Adds `who` to the end of the readers of `of`.
-    fn fanout_push(&mut self, of: u32, who: u32);
+    /// Makes `id` an AND node over `fanins` (a node that floats, or a gate that changes its
+    /// fanins in place). Fanout lists and the table are not touched.
+    fn set_gate(&mut self, id: u32, fanins: [LocalLit; 2]);
 
-    /// Removes the first entry `who` from the readers of `of`; the order of the rest is kept.
-    fn fanout_remove(&mut self, of: u32, who: u32);
+    /// Puts `id` in a state that is not a gate (the fanout lists and the table are not touched).
+    fn set_state(&mut self, id: u32, state: Special);
 
-    /// The node in the table of the AND nodes for the fanins `a` and `b` (the lower node first).
-    fn table_get(&self, a: LocalLit, b: LocalLit) -> Option<u32>;
+    /// Adds `reader` to the end of the readers of `of`.
+    fn fanout_push(&mut self, of: u32, reader: Reader);
 
-    /// Records `id` for the fanins `a` and `b` (the lower node first).
-    fn table_insert(&mut self, a: LocalLit, b: LocalLit, id: u32);
+    /// Removes the first entry `reader` from the readers of `of`; the order of the rest is kept.
+    fn fanout_remove(&mut self, of: u32, reader: Reader);
 
-    /// Forgets the fanins `a` and `b`.
-    fn table_remove(&mut self, a: LocalLit, b: LocalLit);
+    /// Records `id` under `key`.
+    fn hash_insert(&mut self, key: &StrashKey, id: u32);
 
-    /// The ids of the outputs in order (outputs may be made between the nodes, as the Aig
-    /// package does).
-    fn output_ids(&self) -> &[u32];
+    /// Forgets `key`.
+    fn hash_remove(&mut self, key: &StrashKey);
 
-    /// Appends the output object `id` to the output list.
-    fn output_push(&mut self, id: u32);
+    /// Adds an output slot that reads `driver`; the fanout lists are not touched.
+    fn push_slot(&mut self, driver: LocalLit) -> OutSlot;
+
+    /// Makes the slot read `driver`; the fanout lists are not touched.
+    fn set_driver(&mut self, slot: OutSlot, driver: LocalLit);
+
+    /// Renumbers in place: node `o` becomes node `new_of[o]` (`u32::MAX`: the node is dropped,
+    /// with its entries in the fanout lists of the others) in a network of `bound` ids. Fanins,
+    /// the drivers of the slots and the inputs follow, a gate whose fanins are no longer in node
+    /// order swaps them, the order of every fanout list is kept, the table is made again from the
+    /// gates and [`Aux::permute`] moves the arrays of [`Aux`].
+    fn permute(&mut self, new_of: &[u32], bound: u32);
+
+    /// A network for a rebuild: the constant and the inputs of this one (at the same levels) and
+    /// nothing else.
+    fn begin_rebuild(&self) -> Self::Scratch;
+
+    /// Takes the rebuilt network in the place of the nodes, outputs and tables of this one.
+    fn commit_rebuild(&mut self, built: Self::Scratch);
 
     /// Whether `id` is a live AND node.
     fn is_and(&self, id: u32) -> bool {
         matches!(self.obj(id), Obj::And(_))
     }
 
-    /// Whether `id` is a live object.
+    /// Whether `id` is a live node.
     fn is_live(&self, id: u32) -> bool {
         !matches!(self.obj(id), Obj::Dead)
-    }
-
-    /// The fanins of a live AND node.
-    fn fanins(&self, id: u32) -> Option<[LocalLit; 2]> {
-        match self.obj(id) {
-            Obj::And(f) => Some(f),
-            _ => None,
-        }
-    }
-
-    /// The gate of a live AND node.
-    fn gate(&self, id: u32) -> Option<Gate> {
-        self.fanins(id).map(|fanins| Gate {
-            kind: Kind::And,
-            fanins,
-            tag: 0,
-        })
-    }
-
-    /// The number of fanouts (references, outputs included).
-    fn num_fanouts(&self, id: u32) -> usize {
-        self.fanouts(id).len()
-    }
-
-    /// The level of `id`.
-    fn level(&self, id: u32) -> u32 {
-        self.aux().level[id as usize]
-    }
-
-    /// The number of outputs.
-    fn num_outputs(&self) -> u32 {
-        u32::try_from(self.output_ids().len()).unwrap_or(u32::MAX)
-    }
-
-    /// The driver of output `k`.
-    fn output(&self, k: u32) -> LocalLit {
-        match self.obj(self.output_ids()[k as usize]) {
-            Obj::Output(l) => l,
-            _ => LocalLit::FALSE,
-        }
     }
 
     /// The number of live AND nodes.
@@ -197,7 +252,7 @@ pub trait Storage: Sized {
 
     /// The literal of input `i`.
     fn input(&self, i: u32) -> LocalLit {
-        LocalLit::new(1 + i, false)
+        LocalLit::new(self.input_node(i), false)
     }
 
     /// Whether `id` is the constant or an input.
@@ -215,7 +270,7 @@ pub trait Storage: Sized {
         self.aux().phase[l.node() as usize] ^ l.is_compl()
     }
 
-    /// The references of `id`: its fanouts, outputs included, with the temporary changes of the
+    /// The references of `id`: its readers, outputs included, with the temporary changes of the
     /// walks over the maximum fanout-free cone.
     fn refs(&self, id: u32) -> i64 {
         i64::try_from(self.fanouts(id).len()).unwrap_or(i64::MAX)
@@ -230,5 +285,13 @@ pub trait Storage: Sized {
     /// Whether `id` carries the current traversal id.
     fn is_trav_current(&self, id: u32) -> bool {
         self.aux().trav[id as usize] == self.aux().trav_id
+    }
+
+    /// The reverse level of what reads a node: that of a gate, 0 for an output.
+    fn rlevel_of(&self, r: Reader) -> u32 {
+        match r {
+            Reader::Gate(g) => self.aux().rlevel[g as usize],
+            Reader::Out(_) => 0,
+        }
     }
 }

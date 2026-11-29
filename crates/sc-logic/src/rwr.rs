@@ -37,10 +37,10 @@ use crate::cut::{CutGraph, CutParams, CutStore};
 use crate::dec::{self, DecShape};
 use crate::inc::IncAig;
 use crate::net::{Kind, NetError, Xag};
-use crate::network::LocalLit;
+use crate::network::{LocalLit, OutSlot};
+use crate::prelude::*;
 use crate::rwr_data::FOREST;
 use crate::storage::Obj;
-use crate::{AigOps, Edit, Storage};
 
 /// The 24 permutations of 4 items in the order of `Extra_Permutations(4)`.
 pub(crate) fn permutations4() -> [[u8; 4]; 24] {
@@ -578,9 +578,8 @@ pub fn to_inc(x: &Xag) -> Result<IncAig, NetError> {
     }
     let n = x.num_inputs();
     let mut a = IncAig::new(n);
-    for _ in 0..x.outputs().len() {
-        a.add_output();
-    }
+    // the outputs are made first, as ABC does (`Storage::abc_id`)
+    let slots: Vec<OutSlot> = (0..x.outputs().len()).map(|_| a.add_output()).collect();
     let mut map: Vec<LocalLit> = vec![LocalLit::FALSE; x.num_nodes() as usize];
     // the constant 0 of the Xag is the constant object
     map[0] = LocalLit::FALSE;
@@ -599,11 +598,8 @@ pub fn to_inc(x: &Xag) -> Result<IncAig, NetError> {
         let f = |l: LocalLit| map[l.node() as usize].not_if(l.is_compl());
         map[id as usize] = a.and(f(g.fanins[0]), f(g.fanins[1]));
     }
-    for (k, o) in x.outputs().iter().enumerate() {
-        a.set_output(
-            u32::try_from(k).unwrap_or(0),
-            map[o.node() as usize].not_if(o.is_compl()),
-        );
+    for (slot, o) in slots.into_iter().zip(x.outputs()) {
+        a.set_output(slot, map[o.node() as usize].not_if(o.is_compl()));
     }
     Ok(a)
 }
@@ -611,7 +607,7 @@ pub fn to_inc(x: &Xag) -> Result<IncAig, NetError> {
 /// Writes the network back as a hashed [`Xag`] of the nodes the outputs read.
 #[must_use]
 pub fn from_inc(a: &IncAig) -> Xag {
-    let n = a.inputs();
+    let n = a.num_inputs();
     let mut x = Xag::new(n);
     let mut map: Vec<LocalLit> = vec![LocalLit::FALSE; a.num_ids() as usize];
     map[0] = LocalLit::FALSE;
@@ -650,9 +646,10 @@ pub fn rewrite_net(mut aig: IncAig, params: RewriteParams) -> (IncAig, RewriteSt
         aig.start_reverse_levels();
     }
     let mut cuts = CutStore::new(CutParams::abc_rewrite());
-    for i in 0..aig.inputs() {
-        if aig.num_fanouts(1 + i) > 0 {
-            cuts.set_input(1 + i);
+    for i in 0..aig.num_inputs() {
+        let node = aig.input_node(i);
+        if aig.num_fanouts(node) > 0 {
+            cuts.set_input(node);
         }
     }
     let mut rw = Rw {
@@ -663,5 +660,6 @@ pub fn rewrite_net(mut aig: IncAig, params: RewriteParams) -> (IncAig, RewriteSt
         stats: RewriteStats::default(),
     };
     rw.run();
-    (rw.aig.reassign_ids(), rw.stats)
+    rw.aig.renumber();
+    (rw.aig, rw.stats)
 }

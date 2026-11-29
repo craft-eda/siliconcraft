@@ -15,7 +15,7 @@
 //! demand is an explicit stack.
 
 use crate::inc::IncAig;
-use crate::{AigPackage, Storage};
+use crate::prelude::*;
 
 /// Slots in the cut set of a node (`nCutsMax`).
 pub(crate) const SLOTS: usize = 8;
@@ -33,8 +33,9 @@ pub(crate) struct Cut {
 
 type Set = [Cut; SLOTS];
 
-fn sign_of(id: u32) -> u32 {
-    1 << (id & 31)
+/// The bit of a leaf in a cut signature: the number of the node among the objects of ABC's AIG.
+fn sign_of(aig: &IncAig, id: u32) -> u32 {
+    1 << (aig.abc_id(id) & 31)
 }
 
 /// The cut sets of the nodes.
@@ -266,7 +267,7 @@ fn merged_truth(cut: &Cut, c0: &Cut, c1: &Cut, compl0: bool, compl1: bool) -> u1
 }
 
 /// `Dar_CutSuppMinimize`: drops the leaves the function does not depend on; `true` if any.
-fn minimize(c: &mut Cut) -> bool {
+fn minimize(aig: &IncAig, c: &mut Cut) -> bool {
     const MASKS: [[u32; 2]; 4] = [
         [0x5555, 0xAAAA],
         [0x3333, 0xCCCC],
@@ -294,7 +295,7 @@ fn minimize(c: &mut Cut) -> bool {
             continue;
         }
         c.leaves[k] = c.leaves[i];
-        c.sign |= sign_of(c.leaves[i]);
+        c.sign |= sign_of(aig, c.leaves[i]);
         k += 1;
     }
     c.n = n;
@@ -335,7 +336,7 @@ impl Cuts {
         } else {
             c.n = 1;
             c.leaves[0] = id;
-            c.sign = sign_of(id);
+            c.sign = sign_of(aig, id);
             c.truth = 0xAAAA;
         }
         c.value = cut_value(aig, c);
@@ -390,7 +391,7 @@ impl Cuts {
                 }
                 cut.truth = merged_truth(&cut, c0, c1, l0.is_compl(), l1.is_compl());
                 set[at] = cut;
-                if minimize(&mut set[at]) {
+                if minimize(aig, &mut set[at]) {
                     filter(&mut set, at);
                 }
                 let v = cut_value(aig, &set[at]);

@@ -41,6 +41,28 @@ pub struct StrashKey {
 }
 
 impl StrashKey {
+    /// The key of `a & b` in `tag`: the operands in literal order, as `fold_and` makes it.
+    #[must_use]
+    pub fn and(a: LocalLit, b: LocalLit, tag: u32) -> StrashKey {
+        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        StrashKey {
+            xor: false,
+            a,
+            b,
+            tag,
+        }
+    }
+
+    /// The kind of the gate.
+    #[must_use]
+    pub fn kind(self) -> crate::net::Kind {
+        if self.xor {
+            crate::net::Kind::Xor
+        } else {
+            crate::net::Kind::And
+        }
+    }
+
     /// Whether the gate is an XOR.
     #[must_use]
     pub fn is_xor(self) -> bool {

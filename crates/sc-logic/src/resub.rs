@@ -29,9 +29,9 @@ use crate::dec::{DecShape, build};
 use crate::inc::IncAig;
 use crate::net::{NetError, Xag};
 use crate::network::LocalLit;
+use crate::prelude::*;
 use crate::rwr::{from_inc, to_inc};
 use crate::window::{DivLimits, Divisors, Marks, collect_divisors, mffc_cone};
-use crate::{AigOps, Edit, Storage};
 
 /// `ABC_RS_DIV1_MAX`: the size of the simulation store, so the most divisors.
 const DIV1_MAX: usize = 150;
@@ -719,5 +719,6 @@ pub fn resub_net(mut aig: IncAig, params: ResubParams) -> Result<(IncAig, ResubS
         stats.replaced += 1;
         stats.gained += u32::try_from(gain).unwrap_or(0);
     }
-    Ok((aig.reassign_ids(), stats))
+    aig.renumber();
+    Ok((aig, stats))
 }

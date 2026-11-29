@@ -24,6 +24,7 @@ use crate::Storage;
 use crate::inc::IncAig;
 use crate::net::{Gate, Kind, Xag};
 use crate::network::LocalLit;
+use crate::prelude::*;
 use crate::storage::Obj;
 
 /// Why a sweep stopped.

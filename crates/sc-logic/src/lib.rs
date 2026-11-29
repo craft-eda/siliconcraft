@@ -9,8 +9,8 @@
 //!   `cleanup_dangling`, XOR recovery, AIGER in and out and simulation.
 //! - [`tt`], [`npn`]: truth tables of any size, and NPN classes of up to 6 variables with the
 //!   transform that gives the canonical form.
-//! - [`mod@balance`]: arrival-driven balancing of AND and XOR supergates (ports of ABC `balance` and
-//!   mockturtle `xag_balance`).
+//! - [`mod@balance`]: arrival-driven balancing of AND and XOR supergates (ports of ABC `balance`
+//!   and mockturtle `xag_balance`).
 //! - [`dar`]: ABC `&dc2` (rewriting, refactoring and balancing of the `dar` package) on the
 //!   Aig-package operations of [`inc::IncAig`].
 //! - [`window`], [`resub`]: windows of the node passes (reconvergence cut, MFFC, divisors) and
@@ -68,10 +68,19 @@ pub use functional_reduction::{FrParams, FrStats, functional_reduction};
 pub use net::{Gate, Kind, NetError, Prices, Xag, from_aig, isomorphic};
 pub use network::{Build, Fanouts, Hashed, LocalLit, Network, OutSlot, Reader};
 pub use par_sweep::{ParParams, ParStats, par_fraig};
-pub use storage::{Aux, Obj, Storage};
+pub use storage::{Aux, Obj, Prov, Special, Storage};
 pub use strash::{
     AndFanins, Fold, StrashKey, StrashTable, XorShape, fold_and, fold_and_two_level, fold_xor,
     xor_shape,
 };
 pub use sweep::{Sweep, SweepError, SweepStats};
 pub use tt::Tt;
+
+/// The traits of a network in one import: what the ports of the node passes call on an
+/// [`inc::IncAig`] (reads, hashed creation, replace, MFFC, the Aig package).
+pub mod prelude {
+    pub use crate::algo::aigpkg::AigPackage;
+    pub use crate::algo::{AigOps, Edit};
+    pub use crate::network::{Build, Fanouts, Hashed, Network};
+    pub use crate::storage::Storage;
+}

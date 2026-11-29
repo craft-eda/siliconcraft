@@ -4,29 +4,35 @@
 //! One literal encoding for every network: `node << 1 | complement`, node 0 the constant 0, so
 //! [`LocalLit::FALSE`] is literal 0 and [`LocalLit::TRUE`] literal 1, as in AIGER. [`LocalLit`] is
 //! the literal of a network whose ids are dense and its own (a session of the Bit IR, an
-//! [`IncAig`](crate::inc::IncAig), an [`Xag`]); `sc_bit::Lit` is the global row literal of the Bit IR with the same
-//! encoding, a separate type, and the two are translated only where a network is opened on the
-//! IR.
+//! [`IncAig`](crate::inc::IncAig), an [`Xag`]); `sc_bit::Lit` is the global row literal of the Bit
+//! IR with the same encoding, a separate type, and the two are translated only where a network is
+//! opened on the IR.
+//!
+//! The ids of a network are its constant, its inputs and its gates. Outputs are not ids: they are
+//! numbered slots ([`OutSlot`]) that read a literal, and a reader of a node is a gate or a slot
+//! ([`Reader`]).
 //!
 //! The traits are layered by what a network provides:
 //!
-//! - [`Network`]: read the gates, the outputs and the size ([`Xag`], every [`Storage`]).
-//! - [`Hashed`]: find the node of a gate that exists ([`Xag`], every [`Storage`]).
-//! - [`Fanouts`]: the readers of a node, in the order they were added, and the levels (every
+//! - [`Network`]: read the gates, the outputs and the size ([`Xag`], every
 //!   [`Storage`]).
-//! - [`Build`]: make hashed gates and outputs ([`Xag`], every [`Storage`]).
+//! - [`Hashed`]: find the node of a gate that exists, by its [`StrashKey`] (kind, sorted operands,
+//!   tag).
+//! - [`Fanouts`]: the readers of a node, in the order they were added, and the levels.
+//! - [`Build`]: make hashed gates and outputs ([`Xag`], and every [`Storage`]
+//!   through the algorithms of [`crate::algo`]).
 //!
-//! The mutable networks are [`Storage`]s; the algorithms over them are written once, in
-//! [`crate::algo`] ([`crate::AigOps`], [`crate::Edit`], [`crate::AigPackage`]). The ports work
-//! on [`IncAig`] and [`Xag`] directly.
+//! The mutable networks are [`Storage`]s; the algorithms over them are written
+//! once, in [`crate::algo`] ([`crate::AigOps`], [`crate::Edit`], [`crate::AigPackage`]). The ports
+//! work on [`IncAig`](crate::inc::IncAig) and [`Xag`] directly.
 
-use crate::algo::AigOps;
 use crate::net::{Gate, Kind, Xag};
-use crate::storage::{Obj, Storage};
-use crate::strash::{Fold, fold_and, fold_xor};
+use crate::storage::Storage;
+use crate::strash::{Fold, StrashKey, fold_and, fold_xor};
 
 /// An edge: `node << 1 | complement`. A complemented edge inverts the signal it carries. Node 0 is
-/// the constant 0, so [`LocalLit::FALSE`] is literal 0 and [`LocalLit::TRUE`] literal 1, as in AIGER.
+/// the constant 0, so [`LocalLit::FALSE`] is literal 0 and [`LocalLit::TRUE`] literal 1, as in
+/// AIGER.
 #[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug)]
 pub struct LocalLit(u32);
 
@@ -83,13 +89,12 @@ impl LocalLit {
     }
 }
 
-/// A slot that reads a node and is not a gate: an output. The number is a handle of the network
-/// that made it (the object id of the output in an [`IncAig`]); it is only compared and passed
-/// back.
-#[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug)]
+/// A slot that reads a node and is not a gate: output `k` of the network. It is only compared and
+/// passed back.
+#[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug, Default)]
 pub struct OutSlot(pub u32);
 
-/// Something that reads a node: a gate or an output.
+/// Something that reads a node: a gate or an output slot.
 #[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug)]
 pub enum Reader {
     /// The gate with this node number.
@@ -100,80 +105,39 @@ pub enum Reader {
 
 /// Read access to a network.
 pub trait Network {
-    /// The number of inputs. Input `i` is node `1 + i`.
-    fn n_inputs(&self) -> u32;
+    /// The number of inputs.
+    fn num_inputs(&self) -> u32;
 
     /// One above the highest node number made so far (live or not): arrays indexed by node are
-    /// this long. Node 0 is the constant 0.
-    fn id_bound(&self) -> u32;
+    /// this long. Node 0 is the constant 0; outputs are not nodes.
+    fn num_ids(&self) -> u32;
 
-    /// The gate of `node`: `None` for the constant, an input, an output object or a deleted
-    /// node. Fanins are in the order the network stores them (by node number in an [`IncAig`], by
+    /// The gate of `node`: `None` for the constant, an input or a deleted node. Fanins are in the
+    /// order the network stores them (by node number in an [`IncAig`](crate::inc::IncAig), by
     /// literal in an [`Xag`]).
     fn gate_of(&self, node: u32) -> Option<Gate>;
 
     /// The number of outputs.
-    fn n_outputs(&self) -> u32;
+    fn num_outputs(&self) -> u32;
 
     /// The driver of output `k`.
-    fn out_lit(&self, k: u32) -> LocalLit;
+    fn output(&self, k: u32) -> LocalLit;
+
+    /// The fanins of the gate of `node`.
+    fn fanins(&self, node: u32) -> Option<[LocalLit; 2]> {
+        self.gate_of(node).map(|g| g.fanins)
+    }
 }
 
 /// A network that finds the node of a gate that exists.
 pub trait Hashed: Network {
+    /// The positive literal of the gate of `key` when it is in the table (no fold).
+    fn hash_lookup(&self, key: &StrashKey) -> Option<LocalLit>;
+
     /// The literal of the gate `kind` over `fanins` (in any order) in `tag`, when it exists: the
     /// node, complemented when the network stores the gate with the other polarity (an XOR of
     /// complemented operands). A pair that folds to a literal is not a gate and gives `None`;
     /// nothing is created.
-    fn hash_get(&self, kind: Kind, fanins: [LocalLit; 2], tag: u32) -> Option<LocalLit>;
-}
-
-/// A network that keeps the readers of every node.
-pub trait Fanouts: Network {
-    /// The number of readers of `node`, outputs included.
-    fn fanout_count(&self, node: u32) -> usize;
-
-    /// The readers of `node` in the order they were added; removing one keeps the order of the
-    /// rest.
-    fn readers(&self, node: u32) -> impl Iterator<Item = Reader> + '_;
-
-    /// The level of `node`: 0 for the constant and the inputs, one above the higher fanin for a
-    /// gate.
-    fn level_of(&self, node: u32) -> u32;
-}
-
-/// A network that makes gates and outputs.
-pub trait Build: Hashed {
-    /// `a & b` in tag 0: a literal when the pair folds, the node that exists, else a new node.
-    fn make_and(&mut self, a: LocalLit, b: LocalLit) -> LocalLit;
-
-    /// Adds an output driven by `driver`; its index is the number of outputs before the call.
-    fn add_out(&mut self, driver: LocalLit);
-}
-
-impl Network for Xag {
-    fn n_inputs(&self) -> u32 {
-        self.num_inputs()
-    }
-
-    fn id_bound(&self) -> u32 {
-        self.num_nodes()
-    }
-
-    fn gate_of(&self, node: u32) -> Option<Gate> {
-        Xag::gate(self, node).copied()
-    }
-
-    fn n_outputs(&self) -> u32 {
-        u32::try_from(self.outputs().len()).unwrap_or(u32::MAX)
-    }
-
-    fn out_lit(&self, k: u32) -> LocalLit {
-        self.outputs()[k as usize]
-    }
-}
-
-impl Hashed for Xag {
     fn hash_get(&self, kind: Kind, fanins: [LocalLit; 2], tag: u32) -> Option<LocalLit> {
         let fold = match kind {
             Kind::And => fold_and(fanins[0], fanins[1], tag),
@@ -181,81 +145,85 @@ impl Hashed for Xag {
         };
         match fold {
             Fold::Lit(_) => None,
-            Fold::Gate { key, flip } => self.table_get(&key).map(|l| l.not_if(flip)),
+            Fold::Gate { key, flip } => self.hash_lookup(&key).map(|l| l.not_if(flip)),
         }
+    }
+}
+
+/// A network that keeps the readers of every node.
+pub trait Fanouts: Network {
+    /// The readers of `node`, in the order they were added; removing one keeps the order of the
+    /// rest. Outputs are readers too.
+    fn fanouts(&self, node: u32) -> &[Reader];
+
+    /// The level of `node`: 0 for the constant and the inputs, one above the higher fanin for a
+    /// gate.
+    fn level(&self, node: u32) -> u32;
+
+    /// The number of readers of `node`, outputs included.
+    fn num_fanouts(&self, node: u32) -> usize {
+        self.fanouts(node).len()
+    }
+}
+
+/// A network that makes gates and outputs.
+pub trait Build: Hashed {
+    /// `a & b` in tag 0: a literal when the pair folds, the node that exists, else a new node.
+    fn and(&mut self, a: LocalLit, b: LocalLit) -> LocalLit;
+
+    /// Adds an output driven by `driver`; its slot is the number of outputs before the call.
+    fn push_output(&mut self, driver: LocalLit) -> OutSlot;
+}
+
+impl Network for Xag {
+    fn num_inputs(&self) -> u32 {
+        Xag::num_inputs(self)
+    }
+
+    fn num_ids(&self) -> u32 {
+        self.num_nodes()
+    }
+
+    fn gate_of(&self, node: u32) -> Option<Gate> {
+        Xag::gate(self, node).copied()
+    }
+
+    fn num_outputs(&self) -> u32 {
+        u32::try_from(self.outputs().len()).unwrap_or(u32::MAX)
+    }
+
+    fn output(&self, k: u32) -> LocalLit {
+        self.outputs()[k as usize]
+    }
+}
+
+impl Hashed for Xag {
+    fn hash_lookup(&self, key: &StrashKey) -> Option<LocalLit> {
+        self.table_get(key)
     }
 }
 
 impl Build for Xag {
-    fn make_and(&mut self, a: LocalLit, b: LocalLit) -> LocalLit {
-        self.and(a, b)
+    fn and(&mut self, a: LocalLit, b: LocalLit) -> LocalLit {
+        Xag::and(self, a, b)
     }
 
-    fn add_out(&mut self, driver: LocalLit) {
+    fn push_output(&mut self, driver: LocalLit) -> OutSlot {
+        let k = u32::try_from(self.outputs().len()).unwrap_or(u32::MAX);
         self.add_output(driver);
+        OutSlot(k)
     }
 }
 
-fn reader_of<S: Storage>(a: &S, id: u32) -> Reader {
-    if matches!(a.obj(id), Obj::Output(_)) {
-        Reader::Out(OutSlot(id))
-    } else {
-        Reader::Gate(id)
-    }
-}
-
-impl<S: Storage> Network for S {
-    fn n_inputs(&self) -> u32 {
-        self.inputs()
-    }
-
-    fn id_bound(&self) -> u32 {
-        self.num_ids()
-    }
-
-    fn gate_of(&self, node: u32) -> Option<Gate> {
-        self.gate(node)
-    }
-
-    fn n_outputs(&self) -> u32 {
-        self.num_outputs()
-    }
-
-    fn out_lit(&self, k: u32) -> LocalLit {
-        self.output(k)
-    }
-}
-
-impl<S: Storage> Hashed for S {
-    fn hash_get(&self, kind: Kind, fanins: [LocalLit; 2], tag: u32) -> Option<LocalLit> {
-        if kind != Kind::And || tag != 0 {
-            return None;
-        }
-        let (p0, p1) = crate::algo::sorted(fanins[0], fanins[1]);
-        self.table_get(p0, p1).map(|id| LocalLit::new(id, false))
-    }
-}
-
-impl<S: Storage> Fanouts for S {
-    fn fanout_count(&self, node: u32) -> usize {
-        self.num_fanouts(node)
-    }
-
-    fn readers(&self, node: u32) -> impl Iterator<Item = Reader> + '_ {
-        self.fanouts(node).iter().map(|&id| reader_of(self, id))
-    }
-
-    fn level_of(&self, node: u32) -> u32 {
-        self.level(node)
-    }
-}
-
+/// The creation of ABC (`Abc_AigAnd`) and the output list, for every storage.
 impl<S: Storage> Build for S {
-    fn make_and(&mut self, a: LocalLit, b: LocalLit) -> LocalLit {
-        self.and(a, b)
+    fn and(&mut self, a: LocalLit, b: LocalLit) -> LocalLit {
+        crate::algo::AigOps::and_prov(self, a, b, crate::storage::Prov::default())
     }
 
-    fn add_out(&mut self, driver: LocalLit) {
-        self.push_output(driver);
+    fn push_output(&mut self, driver: LocalLit) -> OutSlot {
+        let slot = self.push_slot(driver);
+        self.fanout_push(driver.node(), Reader::Out(slot));
+        slot
     }
 }

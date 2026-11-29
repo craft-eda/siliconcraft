@@ -12,7 +12,7 @@ use sc_logic::dar_lib::DarLib;
 use sc_logic::inc::IncAig;
 use sc_logic::net::from_aig;
 use sc_logic::parity::{Compare, Verdict, check, data_dir, dc2_inputs, equivalent, read_aig, rows};
-use sc_logic::{AigOps, AigPackage, Storage};
+use sc_logic::prelude::*;
 use sc_logic::{LocalLit, NetError, Xag, depth};
 
 fn port(update_level: bool) -> impl Fn(&sc_aiger::Aig) -> Result<Xag, NetError> {
@@ -219,14 +219,14 @@ fn a_copy_in_the_order_of_a_walk_from_the_outputs_renumbers_the_nodes() {
     let n3 = g.and(n1, n2);
     g.push_output(n2);
     g.push_output(n3);
-    let h = g.aig_dup_dfs();
-    // inputs 1 to 4, then the cone of output 0, its output, then the rest
+    let h = g.aig_dup_dfs_copy();
+    // inputs 1 to 4, then the cone of output 0, then the rest
     assert_eq!(h.fanins(5), Some([c, d]));
     assert_eq!(h.output(0), LocalLit::new(5, false));
-    assert_eq!(h.fanins(7), Some([a, b]));
+    assert_eq!(h.fanins(6), Some([a, b]));
     assert_eq!(
-        h.fanins(8),
-        Some([LocalLit::new(5, false), LocalLit::new(7, false)])
+        h.fanins(7),
+        Some([LocalLit::new(5, false), LocalLit::new(6, false)])
     );
-    assert_eq!(h.output(1), LocalLit::new(8, false));
+    assert_eq!(h.output(1), LocalLit::new(7, false));
 }

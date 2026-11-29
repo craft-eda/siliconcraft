@@ -29,10 +29,10 @@
 //! on it. The sort key of mockturtle's `cut_enumeration_update_cut` is the default (the number
 //! of leaves).
 
-use crate::Storage;
 use crate::inc::IncAig;
 use crate::net::{Kind, Xag};
 use crate::network::LocalLit;
+use crate::prelude::*;
 use crate::tt::expand;
 
 /// The most leaves of a cut.

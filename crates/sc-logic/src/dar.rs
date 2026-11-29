@@ -6,7 +6,7 @@
 //! `darCore.c` (`Dar_ManDefaultRwrParams`, `Dar_ManRewrite`), `darCut.c` (`dar_cut.rs`),
 //! `darLib.c` ([`crate::dar_lib`]), `darRefact.c` (`dar_refactor.rs`) and `darBalance.c`
 //! (`dar_balance.rs`), with the Aig package of `src/aig/aig` ([`crate::inc::IncAig`],
-//! `inc/aigpkg.rs`), all of `berkeley-abc/abc` at `bd23a971519f70b1a8dbb8d0a2c0574eeb69af69`.
+//! `algo/aigpkg.rs`, [`crate::AigPackage`]), all of `berkeley-abc/abc` at `bd23a971519f70b1a8dbb8d0a2c0574eeb69af69`.
 //! The method is Mishchenko, Chatterjee and Brayton, "DAG-aware AIG rewriting", DAC 2006.
 //!
 //! What the pass does. The script is `compress2` of ABC: rewrite (without the level rule),
@@ -31,8 +31,8 @@ use crate::dar_refactor::{RefactorParams, refactor};
 use crate::inc::IncAig;
 use crate::net::{NetError, Xag};
 use crate::network::LocalLit;
+use crate::prelude::*;
 use crate::rwr::{from_inc, to_inc};
-use crate::{AigOps, AigPackage, Storage};
 
 /// The value standing for no limit on the level (`ABC_INFINITY`).
 pub(crate) const INFINITY: i32 = 1_000_000_000;
@@ -149,7 +149,7 @@ fn replace_trivial(aig: &mut IncAig, cuts: &mut Cuts, id: u32, update_level: boo
 /// `Dar_ManCompress2`: the script on a network in the order of a walk from the outputs.
 fn compress2(aig: &IncAig, update_level: bool) -> IncAig {
     let mut eval = Eval::new();
-    let mut a = aig.aig_dup_dfs();
+    let mut a = aig.aig_dup_dfs_copy();
     let mut step = |a: &mut IncAig, level: bool, zeros: bool| {
         rewrite(
             a,
@@ -159,7 +159,7 @@ fn compress2(aig: &IncAig, update_level: bool) -> IncAig {
             },
             &mut eval,
         );
-        *a = a.aig_dup_dfs();
+        a.aig_dup_dfs();
     };
     let refac = |a: &mut IncAig, zeros: bool| {
         refactor(
@@ -169,7 +169,7 @@ fn compress2(aig: &IncAig, update_level: bool) -> IncAig {
                 use_zeros: zeros,
             },
         );
-        *a = a.aig_dup_dfs();
+        a.aig_dup_dfs();
     };
     step(&mut a, false, false);
     refac(&mut a, false);
@@ -189,7 +189,10 @@ fn compress2(aig: &IncAig, update_level: bool) -> IncAig {
 pub fn dc2(x: &Xag, params: Dc2Params) -> Result<Xag, NetError> {
     // `Abc_NtkToDar`, `Gia_ManFromAig` and `Gia_ManToAig` each copy the network in the order of
     // a walk from the outputs
-    let a = to_inc(x)?.aig_dup_dfs().aig_dup_dfs().aig_dup_dfs();
+    let mut a = to_inc(x)?;
+    a.aig_dup_dfs();
+    a.aig_dup_dfs();
+    a.aig_dup_dfs();
     let r = compress2(&a, params.update_level);
     Ok(from_inc(&r))
 }

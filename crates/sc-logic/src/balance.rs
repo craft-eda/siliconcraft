@@ -42,17 +42,20 @@
 //! The pass is serial and one walk over the network (a supergate costs its leaves); it keeps
 //! arrays of the size of the network because it is a whole-network pass of the reference mode.
 
-use crate::Storage;
 use crate::inc::IncAig;
 use crate::net::{Gate, Kind, NetError, Xag};
 use crate::network::LocalLit;
+use crate::network::{Fanouts, Network};
 use crate::rwr::to_inc;
 use crate::storage::Obj;
+use crate::storage::Storage;
 
 /// What the pass reads of the network it balances: the gates with the operands in the order
 /// stored, the readers of each node and the outputs.
 trait Source {
     fn num_inputs(&self) -> u32;
+    /// The node of input `i`.
+    fn input_node(&self, i: u32) -> u32;
     fn num_nodes(&self) -> usize;
     fn gate(&self, node: u32) -> Option<Gate>;
     fn outputs(&self) -> Vec<LocalLit>;
@@ -63,6 +66,9 @@ trait Source {
 impl Source for Xag {
     fn num_inputs(&self) -> u32 {
         Xag::num_inputs(self)
+    }
+    fn input_node(&self, i: u32) -> u32 {
+        1 + i
     }
     fn num_nodes(&self) -> usize {
         Xag::num_nodes(self) as usize
@@ -91,7 +97,10 @@ impl Source for Xag {
 /// readers are the entries of the fanout lists (`Abc_ObjFanoutNum`).
 impl Source for IncAig {
     fn num_inputs(&self) -> u32 {
-        Storage::inputs(self)
+        Network::num_inputs(self)
+    }
+    fn input_node(&self, i: u32) -> u32 {
+        Storage::input_node(self, i)
     }
     fn num_nodes(&self) -> usize {
         self.num_ids() as usize
@@ -199,7 +208,7 @@ pub fn balance(
 /// # Errors
 /// A network the passes of ABC refuse (an XOR gate).
 pub fn balance_net(src: &IncAig, params: BalanceParams) -> Result<IncAig, NetError> {
-    let arrivals = vec![0; src.num_inputs() as usize];
+    let arrivals = vec![0; Source::num_inputs(src) as usize];
     to_inc(&balanced(src, &arrivals, params))
 }
 
@@ -258,7 +267,7 @@ impl<'a, S: Source> Run<'a, S> {
         let mut lvl = vec![0u32];
         for (i, &a) in arrivals.iter().enumerate() {
             let i = u32::try_from(i).unwrap_or(u32::MAX);
-            copy[1 + i as usize] = Some(out.input(i));
+            copy[src.input_node(i) as usize] = Some(out.input(i));
             lvl.push(a);
         }
         let reads = src.reads();

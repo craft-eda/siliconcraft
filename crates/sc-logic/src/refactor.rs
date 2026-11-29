@@ -34,9 +34,9 @@ use crate::factor::{DecGraph, truth_to_graph};
 use crate::inc::IncAig;
 use crate::net::{NetError, Xag};
 use crate::network::LocalLit;
+use crate::prelude::*;
 use crate::rwr::{from_inc, to_inc};
 use crate::tt::Tt;
-use crate::{AigOps, Edit, Storage};
 
 /// The most leaves of a cone the source accepts (`Abc_CommandRefactor`).
 pub const MAX_CONE_LEAVES: usize = 15;
@@ -301,5 +301,6 @@ pub fn refactor_net(
         stats: RefactorStats::default(),
     };
     rf.run();
-    Ok((rf.aig.reassign_ids(), rf.stats))
+    rf.aig.renumber();
+    Ok((rf.aig, rf.stats))
 }

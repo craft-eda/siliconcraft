@@ -26,8 +26,8 @@ use crate::factor::{DecGraph, factor};
 use crate::inc::IncAig;
 use crate::isop::isop;
 use crate::network::LocalLit;
+use crate::prelude::*;
 use crate::refactor::cone_truth;
-use crate::{AigOps, AigPackage, Storage};
 
 /// The smallest MFFC that is refactored (`nMffcMin`).
 const MFFC_MIN: u32 = 2;

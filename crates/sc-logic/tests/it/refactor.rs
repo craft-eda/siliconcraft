@@ -8,6 +8,7 @@
 )]
 
 use sc_aiger::{Aig, AigAnd};
+use sc_logic::OutSlot;
 use sc_logic::Xag;
 use sc_logic::cut::reconv_cut;
 use sc_logic::inc::IncAig;
@@ -15,8 +16,8 @@ use sc_logic::net::from_aig;
 use sc_logic::parity::{
     Compare, Verdict, check, data_dir, equivalent, read_aig, refactor_inputs, rows,
 };
+use sc_logic::prelude::*;
 use sc_logic::refactor::{RefactorParams, refactor};
-use sc_logic::{AigOps, Storage};
 use sc_logic::{LocalLit, NetError};
 
 fn port(p: RefactorParams) -> impl Fn(&Aig) -> Result<Xag, NetError> {
@@ -271,9 +272,9 @@ fn chain(n: u32, extra_reader: Option<u32>) -> IncAig {
         acc = a.and(acc, x);
         nodes.push(acc);
     }
-    a.set_output(0, acc);
+    a.set_output(OutSlot(0), acc);
     if let Some(k) = extra_reader {
-        a.set_output(1, nodes[k as usize]);
+        a.set_output(OutSlot(1), nodes[k as usize]);
     }
     a
 }
@@ -312,7 +313,7 @@ fn a_reconvergent_leaf_costs_nothing_and_is_taken_first() {
     let ab = n.and(a, b);
     let ac = n.and(a, c);
     let r = n.and(ab, ac);
-    n.set_output(0, r);
+    n.set_output(OutSlot(0), r);
     let leaves = reconv_cut(&n, r.node(), 10, 2).unwrap();
     // ab and ac both cost 2: ab goes first (the first of equal cost and level), its fanins a and
     // b join at the end; then ac costs 1 (a is inside) and c joins

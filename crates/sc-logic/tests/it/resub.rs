@@ -8,13 +8,14 @@
     reason = "test helpers on small fixed inputs"
 )]
 
+use sc_logic::OutSlot;
 use sc_logic::cut::reconv_cut;
 use sc_logic::inc::IncAig;
 use sc_logic::net::from_aig;
 use sc_logic::parity::{Compare, Verdict, check, data_dir, equivalent, rewrite_inputs, rows, run};
+use sc_logic::prelude::*;
 use sc_logic::resub::{ResubParams, ResubStats, resub};
 use sc_logic::window::{DivLimits, Marks, collect_divisors, mffc_cone};
-use sc_logic::{AigOps, Storage};
 use sc_logic::{LocalLit, Xag};
 
 fn port(p: ResubParams) -> impl Fn(&sc_aiger::Aig) -> Result<Xag, sc_logic::NetError> {
@@ -323,7 +324,10 @@ fn inc_of(x: &Xag) -> IncAig {
         map[id as usize] = a.and(f(g.fanins[0]), f(g.fanins[1]));
     }
     for (k, o) in x.outputs().iter().enumerate() {
-        a.set_output(k as u32, map[o.node() as usize].not_if(o.is_compl()));
+        a.set_output(
+            OutSlot(k as u32),
+            map[o.node() as usize].not_if(o.is_compl()),
+        );
     }
     a
 }
@@ -338,8 +342,8 @@ fn reconv() -> (IncAig, u32, [u32; 4]) {
     let r = x.and(sc, sd);
     let x = finish(x, &[r]);
     let aig = inc_of(&x);
-    // the ids of the AND nodes follow the creation order after the outputs
-    let first = 1 + 4 + 1;
+    // the ids of the AND nodes follow the creation order after the inputs
+    let first = 1 + 4;
     (aig, first + 3, [first, first + 1, first + 2, first + 3])
 }
 
@@ -406,7 +410,7 @@ fn the_divisors_are_the_leaves_the_cone_outside_the_mffc_and_fanouts_with_both_f
     let v = x.and(r, c);
     let x = finish(x, &[r, u, v]);
     let aig = inc_of(&x);
-    let first = 1 + 4 + 3;
+    let first = 1 + 4;
     let (s_id, t_id, r_id, u_id, v_id) = (first, first + 1, first + 2, first + 3, first + 4);
     let leaves = [
         aig.input(0).node(),
@@ -486,7 +490,7 @@ fn a_node_with_exactly_the_fanout_limit_still_brings_in_its_fanouts() {
     let u = x.and(s, a.not());
     let x = finish(x, &[r, u]);
     let mut aig = inc_of(&x);
-    let first = 1 + 4 + 2;
+    let first = 1 + 4;
     let (t_id, r_id, u_id) = (first + 1, first + 2, first + 3);
     let leaves: Vec<u32> = (0..4).map(|i| aig.input(i).node()).collect();
     let mffc = mffc_cone(&mut aig, r_id, &leaves);
