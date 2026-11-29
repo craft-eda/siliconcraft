@@ -47,7 +47,7 @@
 //!    of area is not covered, the target density becomes (cells + remaining fillers) /
 //!    whitespace ([`crate::gp::Density::set_target`]).
 //! 7. The passes end when the target density is above `max_density`, at `max_rounds`, after
-//!    `stall_rounds` passes without a relative gain of `stall_gain` in the routing cost, when
+//!    `stall_rounds` passes without a relative gain of `stall_gain` in RC, when
 //!    the budget is spent, or when a pass changes no size. The state of the best pass comes back
 //!    (the pass inflated last was never measured). Otherwise the next pass goes on from the
 //!    placement just measured, with the placement state of the start taken again at the new sizes
@@ -75,9 +75,10 @@
 //! - The congestion has the level 1 (use above the capacity), not a fitted level: the
 //!   quotients of `delta` need both means above 0: a pass with a mean of 0 takes
 //!   `delta` 1 (Eq. 12 divides by both).
-//! - The best pass is judged by the routing cost, and the stall rule counts the gain of the same
-//!   measure (the gain of RC ends the passes early, see the design page). RC is reported and
-//!   stops the passes at `target_rc`.
+//! - The best pass is judged by the routing cost, the stall rule counts the gain of RC (`gpl`,
+//!   and `RePlAce` on p. 9). The cost does not stall the passes: it is flat for the first
+//!   passes of a design with a few hot spots and moves by a few percent when the solver runs
+//!   again (design page). RC also stops the passes at `target_rc`.
 //! - `gpl` rounds the sides to whole units; we keep them real. A removed filler has size 0
 //!   instead of leaving the variable list, so the vectors of a paused state stay valid; it has no
 //!   charge and no force.
@@ -984,7 +985,7 @@ pub(crate) fn run(
         // The pass number, the state and the verdict of the best pass by routing cost.
         let mut best: Option<(usize, Inflation, Verdict)> = None;
         let mut best_resume: Option<Resume> = None;
-        let mut cost_ref = f64::INFINITY;
+        let mut rc_ref = f64::INFINITY;
         let mut no_gain = 0;
         let onward: Option<Resume>;
         let mut refresh_onward = false;
@@ -1024,12 +1025,13 @@ pub(crate) fn run(
                 best = Some((pass, st.clone(), verdict));
                 best_resume = Some(state.clone());
             }
-            // The stop rule counts the passes without a gain in the routing cost, the measure the
-            // best pass is judged by (ours; `gpl` counts RC).
-            #[allow(clippy::cast_precision_loss, reason = "a cost below 2^53")]
-            let cost = verdict.cost as f64;
-            if cost_ref.is_infinite() || (cost_ref - cost) > cost_ref * k.stall_gain {
-                cost_ref = cost;
+            // The stop rule counts the passes without a gain in RC, as `gpl` and `RePlAce` do
+            // (p. 9: no gain of 0.008 over four rounds). The cost of a pass is no stop measure:
+            // it is flat for the first passes of a design with a few hot spots, and moves by a
+            // few percent when the solver runs again, so it ends the passes before the sizes
+            // have had an effect (design page).
+            if rc_ref.is_infinite() || (rc_ref - rc) > rc_ref * k.stall_gain {
+                rc_ref = rc;
                 no_gain = 0;
             } else {
                 no_gain += 1;

@@ -445,11 +445,11 @@ pub struct RoutabilityKnobs {
     pub max_density: f64,
     /// The most passes. Default 50, `gpl`.
     pub max_rounds: usize,
-    /// The passes without a relative gain of `stall_gain` in the routing cost after which the
+    /// The passes without a relative gain of `stall_gain` in RC after which the
     /// passes stop, at least 1. Default 3, `gpl`.
     pub stall_rounds: usize,
-    /// The relative gain of the routing cost that counts as a gain, from 0 to 1. Default 0.005,
-    /// the value of `gpl` (which counts the gain of RC).
+    /// The relative gain of RC that counts as a gain, from 0 to 1. Default 0.005, the value of
+    /// `gpl`.
     pub stall_gain: f64,
 }
 
@@ -594,9 +594,9 @@ sc_api::knobs! {
         max_density: f64 = 0.99, range(0.0, 1.0), literature("OpenROAD gpl, option -routability_max_density"), experimental, semantic;
         /// The most inflation passes.
         max_rounds: i64 = 50, range(0, 1000), literature("OpenROAD gpl, routability pass limit"), experimental, semantic;
-        /// The rounds without a relative gain of stall_gain in the routing cost after which the rounds stop.
+        /// The rounds without a relative gain of stall_gain in RC after which the rounds stop.
         stall_rounds: i64 = 3, range(1, 1000), literature("OpenROAD gpl, routability stop rule"), experimental, semantic;
-        /// The relative gain of the routing cost that resets the stall count.
+        /// The relative gain of RC that resets the stall count.
         stall_gain: f64 = 0.005, range(0.0, 1.0), literature("OpenROAD gpl, routability stop rule"), experimental, semantic;
     }
 }
