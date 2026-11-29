@@ -36,7 +36,6 @@ use crate::lit::Lit;
 use crate::net::{NetError, Xag};
 use crate::rwr::{from_inc, to_inc};
 use crate::tt::Tt;
-use std::collections::BTreeMap;
 
 /// The most leaves of a cone the source accepts (`Abc_CommandRefactor`).
 pub const MAX_CONE_LEAVES: usize = 15;
@@ -93,37 +92,63 @@ pub struct RefactorStats {
     pub gained: u32,
 }
 
-/// The function of the cone of `root` over `leaves` (variable `i` is `leaves[i]`).
+/// The function of the cone of `root` over `leaves` (variable `i` is `leaves[i]`). The tables of
+/// the cone nodes are rows of one array of words, found by a scan of the ids (a cone has a few
+/// nodes at most), so a call allocates three vectors and no table.
 pub(crate) fn cone_truth(aig: &IncAig, root: u32, leaves: &[u32]) -> Tt {
     let n = u8::try_from(leaves.len()).unwrap_or(u8::MAX);
-    let mut memo: BTreeMap<u32, Tt> = BTreeMap::new();
+    let nw = Tt::zero(n).words().len();
+    let mask = if n >= 6 {
+        u64::MAX
+    } else {
+        (1u64 << (1u32 << n)) - 1
+    };
+    let mut ids: Vec<u32> = Vec::with_capacity(32);
+    let mut rows: Vec<u64> = Vec::with_capacity(32 * nw);
     for (i, &l) in leaves.iter().enumerate() {
-        memo.insert(l, Tt::var(n, u8::try_from(i).unwrap_or(0)));
+        ids.push(l);
+        rows.extend_from_slice(Tt::var(n, u8::try_from(i).unwrap_or(0)).words());
     }
     // postorder without recursion
     let mut stack = vec![(root, false)];
     while let Some((id, done)) = stack.pop() {
-        if memo.contains_key(&id) {
+        if ids.contains(&id) {
             continue;
         }
         let Some(f) = aig.fanins(id) else {
-            memo.insert(id, Tt::zero(n));
+            ids.push(id);
+            rows.resize(rows.len() + nw, 0);
             continue;
         };
         if done {
-            let get = |l: Lit| {
-                let t = memo.get(&l.node()).cloned().unwrap_or_else(|| Tt::zero(n));
-                if l.is_compl() { !t } else { t }
-            };
-            let t = &get(f[0]) & &get(f[1]);
-            memo.insert(id, t);
+            // A fanin that is not in the cone is the constant 0, as in the table before.
+            let at = |l: Lit| ids.iter().position(|&x| x == l.node());
+            let (r0, r1) = (at(f[0]), at(f[1]));
+            let at_row = rows.len();
+            rows.resize(at_row + nw, 0);
+            for k in 0..nw {
+                let get = |r: Option<usize>, l: Lit| {
+                    let w = r.map_or(0, |r| rows[r * nw + k]);
+                    if l.is_compl() {
+                        let c = !w;
+                        if k == 0 { c & mask } else { c }
+                    } else {
+                        w
+                    }
+                };
+                rows[at_row + k] = get(r0, f[0]) & get(r1, f[1]);
+            }
+            ids.push(id);
         } else {
             stack.push((id, true));
             stack.push((f[1].node(), false));
             stack.push((f[0].node(), false));
         }
     }
-    memo.remove(&root).unwrap_or_else(|| Tt::zero(n))
+    match ids.iter().position(|&x| x == root) {
+        Some(r) => Tt::from_words(n, rows[r * nw..(r + 1) * nw].to_vec()),
+        None => Tt::zero(n),
+    }
 }
 
 struct Rf {

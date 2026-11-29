@@ -8,7 +8,6 @@
 //!
 //! ABC is timed on the whole script in one process, less the process with the reader alone.
 
-use std::path::Path;
 use std::process::Command;
 use std::time::Instant;
 
@@ -62,21 +61,104 @@ fn abc_run(abc: &str, file: &str, cmds: &[&str]) -> (f64, f64) {
     (wall, cpu)
 }
 
+/// The peak resident set (`VmHWM`, KiB) of the process `pid` from `/proc`.
+fn peak_kib(pid: u32) -> Option<u64> {
+    let t = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let l = t.lines().find(|l| l.starts_with("VmHWM:"))?;
+    l.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// The peak resident set of ABC on the whole script: the last reading of `VmHWM` before it
+/// exits (the value never falls, polled every millisecond).
+fn abc_peak_kib(abc: &str, file: &str, cmds: &[&str]) -> u64 {
+    let mut script = format!("read_aiger {file}");
+    for c in cmds {
+        script.push_str("; ");
+        script.push_str(c);
+    }
+    #[allow(
+        clippy::expect_used,
+        reason = "a measurement that cannot run is a failed test"
+    )]
+    let mut child = Command::new(abc)
+        .arg("-c")
+        .arg(&script)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("run abc");
+    let mut peak = 0;
+    while child.try_wait().ok().flatten().is_none() {
+        if let Some(k) = peak_kib(child.id()) {
+            peak = peak.max(k);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    peak
+}
+
+/// The inputs: the files of `SC_LOGIC_FILES` and the networks of `SC_LOGIC_BLOCKED`
+/// (`seed:gates:block,...`, the blocked generator of the sweep tests, written as AIGER under
+/// `SC_LOGIC_WORK` or the temporary folder so that ABC reads the same network).
+#[allow(
+    clippy::expect_used,
+    reason = "a harness that cannot read is a failed test"
+)]
+fn inputs() -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = std::env::var("SC_LOGIC_FILES")
+        .unwrap_or_default()
+        .split(':')
+        .filter(|f| !f.is_empty())
+        .map(|f| (f.to_string(), f.to_string()))
+        .collect();
+    let dir = std::env::var("SC_LOGIC_WORK")
+        .map_or_else(|_| std::env::temp_dir(), std::path::PathBuf::from);
+    for spec in std::env::var("SC_LOGIC_BLOCKED")
+        .unwrap_or_default()
+        .split(',')
+        .filter(|f| !f.is_empty())
+    {
+        let v: Vec<usize> = spec
+            .split(':')
+            .map(|x| x.parse().expect("seed:gates:block"))
+            .collect();
+        let x = crate::par_sweep::blocked_net(
+            v[0] as u64,
+            4096,
+            v[1],
+            v.get(2).copied().unwrap_or(2000),
+        );
+        // XOR gates become ANDs: the passes take AIGs.
+        let aig = x.to_aig();
+        let path = dir.join(format!("blocked-{}-{}.aig", v[0], v[1]));
+        std::fs::write(
+            &path,
+            sc_aiger::write(&aig, sc_aiger::Format::Binary).expect("write"),
+        )
+        .expect("write file");
+        out.push((
+            format!("blocked-{}-{}", v[0], v[1]),
+            path.display().to_string(),
+        ));
+    }
+    out
+}
+
 #[test]
 #[allow(clippy::disallowed_methods, reason = "wall time of a measurement")]
-#[ignore = "timing harness: needs SC_LOGIC_FILES and a release build"]
+#[ignore = "timing harness: needs SC_LOGIC_FILES or SC_LOGIC_BLOCKED and a release build"]
 fn recipe_time() {
-    let files = std::env::var("SC_LOGIC_FILES").expect("SC_LOGIC_FILES");
     let abc = std::env::var("SC_LOGIC_ABC").ok();
-    for f in files.split(':').filter(|f| !f.is_empty()) {
+    println!(
+        "load average: {}",
+        std::fs::read_to_string("/proc/loadavg")
+            .unwrap_or_default()
+            .trim()
+    );
+    for (name, f) in inputs() {
+        let f = f.as_str();
         let bytes = std::fs::read(f).expect("read file");
         let aig = sc_aiger::read(&bytes, f).expect("parse");
         let mut cur: Xag = from_aig(&aig).expect("net");
-        let name = Path::new(f)
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .into_owned();
         println!("{name}: {} ANDs in", cur.num_gates());
         let (mut total, mut total_cpu) = (0.0, 0.0);
         let mut prev_abc = abc.as_ref().map_or(0.0, |a| abc_run(a, f, &["strash"]).1);
@@ -105,9 +187,17 @@ fn recipe_time() {
                 cur.num_gates()
             );
         }
-        if abc.is_some() {
-            println!("  total abc  {abc_wall:.3} s wall (with the reader) {abc_cpu:.3} s cpu");
-        }
         println!("  total ours {total:.3} s wall {total_cpu:.3} s cpu");
+        if let Some(a) = &abc {
+            println!("  total abc  {abc_wall:.3} s wall (with the reader) {abc_cpu:.3} s cpu");
+            let mut cmds = vec!["strash"];
+            cmds.extend_from_slice(&RECIPE_A_COMMANDS);
+            println!("  peak RSS abc {} KiB", abc_peak_kib(a, f, &cmds));
+        }
+        // The peak of the process: run one input for a number that is its own.
+        println!(
+            "  peak RSS ours {} KiB",
+            peak_kib(std::process::id()).unwrap_or(0)
+        );
     }
 }

@@ -164,3 +164,30 @@ fn an_on_set_outside_the_care_set_is_refused() {
     let (a, b) = (Tt::var(2, 0), Tt::var(2, 1));
     let _ = isop_between(&a, &b);
 }
+
+#[test]
+fn functions_of_ten_variables_that_read_a_few_of_them_get_a_prime_irredundant_cover() {
+    // The wide recursion skips the variables a table does not read and hands one word on below
+    // variable 6: functions of 3 to 5 chosen variables of 10 reach every such path.
+    let mut s = 0x0DDB_A11u64;
+    for k in 3..=5usize {
+        for _ in 0..30 {
+            let vars: Vec<u8> = (0..k)
+                .map(|_| u8::try_from(xorshift(&mut s) % 10).unwrap_or(0))
+                .collect();
+            let table: Vec<bool> = (0..1usize << k)
+                .map(|_| xorshift(&mut s).is_multiple_of(2))
+                .collect();
+            let mut f = Tt::zero(10);
+            for r in 0..1usize << 10 {
+                let idx = vars
+                    .iter()
+                    .enumerate()
+                    .fold(0usize, |a, (i, &v)| a | (((r >> v) & 1) << i));
+                f.set(r, table[idx]);
+            }
+            let r = isop(&f, false).unwrap();
+            check_prime_irredundant(&f, &r.cubes);
+        }
+    }
+}

@@ -44,7 +44,7 @@ fn redundant_net(seed: u64, inputs: u32, gates: usize) -> Xag {
 
 /// [`redundant_net`] as many independent blocks of `block` gates, each over 24 of the inputs:
 /// cones stay as small as in a design of modules, so the work grows with the network.
-fn blocked_net(seed: u64, inputs: u32, gates: usize, block: usize) -> Xag {
+pub(crate) fn blocked_net(seed: u64, inputs: u32, gates: usize, block: usize) -> Xag {
     let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
     let mut x = Xag::new(inputs);
     let mut left = gates;

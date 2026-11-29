@@ -236,16 +236,19 @@ impl CutStore {
             // Not a gate: the cuts it has, if any, stay as they are.
             return self.get(node).unwrap_or_default();
         };
-        let l0: Vec<Cut> = self.get(f[0].node()).unwrap_or_default().to_vec();
-        let l1: Vec<Cut> = self.get(f[1].node()).unwrap_or_default().to_vec();
         let have = (
             self.get(f[0].node()).is_some(),
             self.get(f[1].node()).is_some(),
         );
-        let set = match self.params.order {
-            CutOrder::Abc => self.compute_abc(node, kind, f, &l0, &l1, have.0 && have.1),
-            CutOrder::Mockturtle => self.compute_mt(node, kind, f, &l0, &l1),
+        let (set, hits) = {
+            let l0 = self.get(f[0].node()).unwrap_or_default();
+            let l1 = self.get(f[1].node()).unwrap_or_default();
+            match self.params.order {
+                CutOrder::Abc => self.compute_abc(node, kind, f, l0, l1, have.0 && have.1),
+                CutOrder::Mockturtle => (self.compute_mt(node, kind, f, l0, l1), 0),
+            }
         };
+        self.limit_hits += hits;
         self.slot(node).insert(set)
     }
 
@@ -272,14 +275,13 @@ impl CutStore {
     }
 
     fn cut_table(kind: Kind, fa: Lit, fb: Lit, merged: &[u32], a: &Cut, b: &Cut) -> u64 {
-        let pos = |c: &Cut| -> Vec<u8> {
-            c.leaves()
-                .iter()
-                .map(|l| {
-                    let p = merged.iter().position(|m| m == l).unwrap_or(0);
-                    u8::try_from(p).unwrap_or(0)
-                })
-                .collect()
+        let pos = |c: &Cut| -> ([u8; MAX_LEAVES], usize) {
+            let mut out = [0u8; MAX_LEAVES];
+            for (o, l) in out.iter_mut().zip(c.leaves()) {
+                let p = merged.iter().position(|m| m == l).unwrap_or(0);
+                *o = u8::try_from(p).unwrap_or(0);
+            }
+            (out, c.leaves().len())
         };
         let n = u8::try_from(merged.len()).unwrap_or(0);
         let full = if n >= 6 {
@@ -287,8 +289,10 @@ impl CutStore {
         } else {
             (1u64 << (1u32 << n)) - 1
         };
-        let mut ta = expand(a.tt, n, &pos(a));
-        let mut tb = expand(b.tt, n, &pos(b));
+        let (pa, la) = pos(a);
+        let (pb, lb) = pos(b);
+        let mut ta = expand(a.tt, n, &pa[..la]);
+        let mut tb = expand(b.tt, n, &pb[..lb]);
         if fa.is_compl() {
             ta = !ta & full;
         }
@@ -301,10 +305,12 @@ impl CutStore {
         }
     }
 
-    fn merge(&self, a: &Cut, b: &Cut) -> Option<Vec<u32>> {
+    /// The sorted union of the leaves of two cuts, `None` when it has more than `k`.
+    fn merge(&self, a: &Cut, b: &Cut) -> Option<([u32; MAX_LEAVES], usize)> {
         let k = usize::from(self.params.k);
         let (x, y) = (a.leaves(), b.leaves());
-        let mut out = Vec::with_capacity(k);
+        let mut out = [0u32; MAX_LEAVES];
+        let mut n = 0;
         let (mut i, mut j) = (0, 0);
         while i < x.len() || j < y.len() {
             let v = match (x.get(i), y.get(j)) {
@@ -327,109 +333,110 @@ impl CutStore {
                 }
                 (None, None) => break,
             };
-            if out.len() == k {
+            if n == k {
                 return None;
             }
-            out.push(v);
+            out[n] = v;
+            n += 1;
         }
-        Some(out)
+        Some((out, n))
     }
 
-    /// `Cut_NodeComputeCuts` for one node.
+    /// `Cut_NodeComputeCuts` for one node: the cuts and the number of times the limit was hit.
     fn compute_abc(
-        &mut self,
+        &self,
         node: u32,
         kind: Kind,
         f: [Lit; 2],
         l0: &[Cut],
         l1: &[Cut],
         both: bool,
-    ) -> Vec<Cut> {
+    ) -> (Vec<Cut>, u64) {
         let k = usize::from(self.params.k);
-        // Buckets by number of leaves, index 1..=k.
-        let mut buckets: Vec<Vec<Cut>> = vec![Vec::new(); k + 1];
-        buckets[1].push(Cut::new(&[node], 0b10));
-        let mut n_cuts = 1usize;
+        // One list; it is kept by number of leaves (the buckets of the source in order, the
+        // trivial cut first).
+        let mut list: Vec<Cut> = Vec::with_capacity(32);
+        list.push(Cut::new(&[node], 0b10));
+        let mut hits = 0u64;
         if both {
             let small0 = l0.iter().take_while(|c| c.num_leaves() < k).count();
             let small1 = l1.iter().take_while(|c| c.num_leaves() < k).count();
             let (s0, big0) = l0.split_at(small0);
             let (s1, big1) = l1.split_at(small1);
-            let mut pairs: Vec<(&Cut, &Cut)> = Vec::new();
-            for a in s0 {
-                for b in s1 {
-                    pairs.push((a, b));
-                }
-            }
-            for a in s0 {
-                for b in big1 {
-                    if a.sign & b.sign == a.sign {
-                        pairs.push((a, b));
-                    }
-                }
-            }
-            for b in s1 {
-                for a in big0 {
-                    if a.sign & b.sign == b.sign {
-                        pairs.push((a, b));
-                    }
-                }
-            }
-            for a in big0 {
-                for b in big1 {
-                    if a.sign == b.sign && a.leaves() == b.leaves() {
-                        pairs.push((a, b));
-                    }
-                }
-            }
-            for (a, b) in pairs {
-                let Some(merged) = self.merge(a, b) else {
-                    continue;
+            // One pair: false when the limit stops the node.
+            let mut pair = |a: &Cut, b: &Cut| -> bool {
+                let Some((merged, len)) = self.merge(a, b) else {
+                    return true;
                 };
-                let mut cut = Cut::new(&merged, 0);
+                let merged = &merged[..len];
+                let mut cut = Cut::new(merged, 0);
                 // Filter: dominated by a cut of at most the same size, from 2 leaves up.
-                let len = cut.num_leaves();
-                if (2..=len).any(|s| buckets[s].iter().any(|t| t.dominates(&cut))) {
-                    continue;
+                if list
+                    .iter()
+                    .any(|t| (2..=len).contains(&t.num_leaves()) && t.dominates(&cut))
+                {
+                    return true;
                 }
                 // Remove the larger cuts this one dominates.
-                for bucket in buckets.iter_mut().skip(len + 1) {
-                    let before = bucket.len();
-                    bucket.retain(|t| !cut.dominates(t));
-                    n_cuts -= before - bucket.len();
+                list.retain(|t| t.num_leaves() <= len || !cut.dominates(t));
+                cut.tt = Self::cut_table(kind, f[0], f[1], merged, a, b);
+                // Insert after the cuts of at most `len` leaves: the order of the buckets.
+                let at = list.partition_point(|t| t.num_leaves() <= len);
+                list.insert(at, cut);
+                if list.len() == self.params.limit {
+                    hits += 1;
+                    return false;
                 }
-                cut.tt = Self::cut_table(kind, f[0], f[1], &merged, a, b);
-                buckets[len].push(cut);
-                n_cuts += 1;
-                if n_cuts == self.params.limit {
-                    self.limit_hits += 1;
-                    break;
+                true
+            };
+            'all: {
+                for a in s0 {
+                    for b in s1 {
+                        if !pair(a, b) {
+                            break 'all;
+                        }
+                    }
+                }
+                for a in s0 {
+                    for b in big1 {
+                        if a.sign & b.sign == a.sign && !pair(a, b) {
+                            break 'all;
+                        }
+                    }
+                }
+                for b in s1 {
+                    for a in big0 {
+                        if a.sign & b.sign == b.sign && !pair(a, b) {
+                            break 'all;
+                        }
+                    }
+                }
+                for a in big0 {
+                    for b in big1 {
+                        if a.sign == b.sign && a.leaves() == b.leaves() && !pair(a, b) {
+                            break 'all;
+                        }
+                    }
                 }
             }
         }
-        buckets.into_iter().flatten().collect()
+        (list, hits)
     }
 
     /// `merge_cuts2` of mockturtle for one node.
-    fn compute_mt(
-        &mut self,
-        node: u32,
-        kind: Kind,
-        f: [Lit; 2],
-        l0: &[Cut],
-        l1: &[Cut],
-    ) -> Vec<Cut> {
+    fn compute_mt(&self, node: u32, kind: Kind, f: [Lit; 2], l0: &[Cut], l1: &[Cut]) -> Vec<Cut> {
         let mut set: Vec<Cut> = Vec::new();
         for a in l0 {
             for b in l1 {
-                let Some(merged) = self.merge(a, b) else {
+                let Some((merged, len)) = self.merge(a, b) else {
                     continue;
                 };
-                let mut cut = Cut::new(&merged, 0);
+                let merged = &merged[..len];
+                let mut cut = Cut::new(merged, 0);
                 if set.iter().any(|t| t.dominates(&cut)) {
                     continue;
                 }
-                cut.tt = Self::cut_table(kind, f[0], f[1], &merged, a, b);
+                cut.tt = Self::cut_table(kind, f[0], f[1], merged, a, b);
                 // Remove the cuts the new one dominates, then insert before the first cut that
                 // is not smaller (lower bound on the number of leaves).
                 set.retain(|t| !cut.dominates(t));

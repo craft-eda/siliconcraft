@@ -26,8 +26,6 @@
 //! map from the two fanin literals (looked up and updated only, never iterated), the level
 //! worklists are vectors of optional ids.
 
-use std::collections::BTreeMap;
-
 use crate::lit::Lit;
 
 /// What an object is.
@@ -56,6 +54,96 @@ pub enum Obj {
 
 mod aigpkg;
 
+/// The hash table of the AND nodes (`Abc_AigAnd`'s table): key is the two fanin literals, value
+/// the node. Open addressing on one array, looked up only, never iterated, so the order of
+/// the slots reaches no output. Sized by the nodes it holds.
+#[derive(Clone, Debug)]
+struct PairTable {
+    slots: Vec<(u64, u32)>,
+    /// Live entries and tombstones.
+    used: usize,
+    live: usize,
+}
+
+impl PairTable {
+    const EMPTY: u64 = u64::MAX;
+    const TOMB: u64 = u64::MAX - 1;
+
+    fn new() -> PairTable {
+        PairTable {
+            slots: vec![(Self::EMPTY, 0); 16],
+            used: 0,
+            live: 0,
+        }
+    }
+
+    fn start(&self, key: u64) -> usize {
+        let h = key.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        (h >> 32) as usize & (self.slots.len() - 1)
+    }
+
+    fn find(&self, key: u64) -> Option<usize> {
+        let mask = self.slots.len() - 1;
+        let mut i = self.start(key);
+        loop {
+            let (k, _) = self.slots[i];
+            if k == key {
+                return Some(i);
+            }
+            if k == Self::EMPTY {
+                return None;
+            }
+            i = (i + 1) & mask;
+        }
+    }
+
+    fn get(&self, key: u64) -> Option<u32> {
+        self.find(key).map(|i| self.slots[i].1)
+    }
+
+    fn remove(&mut self, key: u64) {
+        if let Some(i) = self.find(key) {
+            self.slots[i] = (Self::TOMB, 0);
+            self.live -= 1;
+        }
+    }
+
+    fn insert(&mut self, key: u64, id: u32) {
+        if let Some(i) = self.find(key) {
+            self.slots[i].1 = id;
+            return;
+        }
+        if (self.used + 1) * 2 > self.slots.len() {
+            let cap = if (self.live + 1) * 4 > self.slots.len() {
+                self.slots.len() * 2
+            } else {
+                self.slots.len()
+            };
+            let old = std::mem::replace(&mut self.slots, vec![(Self::EMPTY, 0); cap]);
+            self.used = 0;
+            for (k, v) in old {
+                if k < Self::TOMB {
+                    self.place(k, v);
+                }
+            }
+        }
+        self.place(key, id);
+        self.live += 1;
+    }
+
+    fn place(&mut self, key: u64, id: u32) {
+        let mask = self.slots.len() - 1;
+        let mut i = self.start(key);
+        while self.slots[i].0 < Self::TOMB {
+            i = (i + 1) & mask;
+        }
+        if self.slots[i].0 == Self::EMPTY {
+            self.used += 1;
+        }
+        self.slots[i] = (key, id);
+    }
+}
+
 /// The mutable AIG.
 #[derive(Clone, Debug)]
 pub struct IncAig {
@@ -63,7 +151,7 @@ pub struct IncAig {
     fanouts: Vec<Vec<u32>>,
     level: Vec<u32>,
     rlevel: Vec<u32>,
-    table: BTreeMap<(u32, u32), u32>,
+    table: PairTable,
     n_inputs: u32,
     n_outputs: u32,
     /// The ids of the outputs in order (outputs may be made between the nodes, as the Aig
@@ -99,7 +187,7 @@ impl IncAig {
             fanouts: Vec::new(),
             level: Vec::new(),
             rlevel: Vec::new(),
-            table: BTreeMap::new(),
+            table: PairTable::new(),
             n_inputs,
             n_outputs: 0,
             outputs: Vec::new(),
@@ -269,8 +357,8 @@ impl IncAig {
         self.phase[l.node() as usize] ^ l.is_compl()
     }
 
-    fn key(a: Lit, b: Lit) -> (u32, u32) {
-        (a.raw(), b.raw())
+    fn key(a: Lit, b: Lit) -> u64 {
+        (u64::from(a.raw()) << 32) | u64::from(b.raw())
     }
 
     /// `Abc_AigAndLookup`: the node of `a & b` if it exists, with the trivial cases first.
@@ -295,8 +383,8 @@ impl IncAig {
         }
         let (p0, p1) = if a.node() > b.node() { (b, a) } else { (a, b) };
         self.table
-            .get(&Self::key(p0, p1))
-            .map(|&id| Lit::new(id, false))
+            .get(Self::key(p0, p1))
+            .map(|id| Lit::new(id, false))
     }
 
     /// `Abc_AigAnd`: lookup, else create.
@@ -405,7 +493,7 @@ impl IncAig {
 
     fn table_delete(&mut self, id: u32) {
         if let Obj::And(f) = self.obj(id) {
-            self.table.remove(&Self::key(f[0], f[1]));
+            self.table.remove(Self::key(f[0], f[1]));
         }
     }
 
