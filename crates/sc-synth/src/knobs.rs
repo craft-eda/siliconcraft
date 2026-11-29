@@ -283,8 +283,7 @@ sc_api::knobs! {
         /// the self-check once. Off runs every window; the netlist is the same.
         reuse: bool = true, any, proposed, experimental, semantic;
         /// The engine that runs the script of each job: `worker` is the `abc` worker process,
-        /// `native` runs the ports of `sc-logic` in process (the sweeping script without `&dc2`,
-        /// whose port is not there yet, `SYN0224`). The windows, the schedule of the jobs, the
+        /// `native` runs the ports of `sc-logic` in process. The windows, the schedule of the jobs, the
         /// check and the fallbacks are the same for both.
         engine: String = "worker", one_of("worker", "native"), proposed, experimental, semantic;
     }

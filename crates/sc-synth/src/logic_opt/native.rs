@@ -12,14 +12,14 @@
 //! is run serially here (the jobs are the unit of parallel work), so the answer does not depend
 //! on the thread count. Memory: the networks of one job, as for the worker.
 //!
-//! The script has one command that is not ported yet: `&dc2`, the last command of the sweeping
-//! script. [`PLACEHOLDERS`] names it, the native engine leaves it out, and the run says so
-//! once (`SYN0224`).
+//! The sweeping script is `&fraig -x` and then `&dc2` ([`sc_logic::dar::dc2`]); the network goes
+//! through the AIG form of `&get -n` and `&put` as the worker does (`Xag::to_aig`).
 
 use sc_api::diag::Diagnostic;
 use sc_bit::aiger::Aig;
 use sc_kernel::Job;
 use sc_logic::balance::{BalanceParams, balance};
+use sc_logic::dar::{Dc2Params, dc2};
 use sc_logic::fraig::{FraigParams, fraig};
 use sc_logic::refactor::{RefactorParams, refactor};
 use sc_logic::resub::{ResubParams, resub};
@@ -28,9 +28,6 @@ use sc_logic::{NetError, SweepError, Xag, from_aig};
 
 use super::abc::{Answers, First};
 use crate::codes::SYN0223;
-
-/// The commands of the worker script that the native engine leaves out until their port lands.
-pub const PLACEHOLDERS: &[&str] = &["&dc2"];
 
 /// One command of the current script after `strash`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,7 +124,7 @@ pub fn current_script(x: Xag) -> Result<Xag, Diagnostic> {
     Ok(x)
 }
 
-/// The sweep of the second script (`&fraig -x -C conflicts`), serial.
+/// The sweeping script (`&fraig -x -C conflicts; &dc2`), serial.
 ///
 /// # Errors
 /// `SYN0223` for a network the sweep cannot hold, and the diagnostic of a cancelled job.
@@ -136,11 +133,12 @@ pub fn sweep(x: &Xag, conflicts: u64, job: &Job) -> Result<Xag, Diagnostic> {
         conflicts: Some(conflicts.max(1)),
         ..FraigParams::default()
     };
-    match fraig(x, &p, job) {
-        Ok(s) => Ok(s.xag),
-        Err(SweepError::Job(d)) => Err(d),
-        Err(e) => Err(failed("&fraig -x", e)),
-    }
+    let swept = match fraig(x, &p, job) {
+        Ok(s) => s.xag,
+        Err(SweepError::Job(d)) => return Err(d),
+        Err(e) => return Err(failed("&fraig -x", e)),
+    };
+    dc2(&swept, Dc2Params::default()).map_err(|e| failed("&dc2", e))
 }
 
 /// The answers of the native engine for `recipes` recipes: the current script, and with 2 the

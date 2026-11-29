@@ -58,7 +58,7 @@ pub use window::{PlanStats, WindowSettings};
 
 use crate::codes::{
     SYN0201, SYN0202, SYN0203, SYN0204, SYN0208, SYN0209, SYN0210, SYN0211, SYN0212, SYN0214,
-    SYN0215, SYN0216, SYN0224,
+    SYN0215, SYN0216,
 };
 use crate::matchlib::MatchLib;
 
@@ -510,15 +510,6 @@ fn logic_opt_run(
     live: &Live,
 ) -> Result<OptReport, Vec<Diagnostic>> {
     let mut report = logic_opt_rounds(ir, env, lib, opts, windows, progress, cache, live)?;
-    if opts.engine == Engine::Native && opts.recipes >= 2 {
-        report.diags.push(Diagnostic::new(
-            SYN0224,
-            format!(
-                "the native engine leaves out {} of the sweeping script until its port lands; the worker runs it",
-                native::PLACEHOLDERS.join(", ")
-            ),
-        ));
-    }
     // With region cuts off the array jobs run, so no gate is held (`SYN0922` says so).
     if opts.recipes > 0 && opts.region_cuts {
         let (regions, gates) = array_regions_held(ir);

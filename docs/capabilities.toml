@@ -447,7 +447,7 @@ need = "Rewriting, balancing, resubstitution"
 reference = "Yosys abc (external ABC)"
 status = "in-progress"
 issues = [68, 101, 113]
-note = "`synth.logic_opt` rewrites and sweeps the logic in a worker per job, or in process with `logic_opt.engine = native` (the ports of `sc-logic`, without the heavy rewriting of the sweeping script); the answer is checked by simulation by default and spliced in when it is smaller."
+note = "`synth.logic_opt` rewrites and sweeps the logic in a worker per job, or in process with `logic_opt.engine = native` (the ports of `sc-logic`); the answer is checked by simulation by default and spliced in when it is smaller."
 
 [[capability]]
 guide = "synthesis/mapping#four-way-multiplexer-cells"

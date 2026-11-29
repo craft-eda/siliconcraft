@@ -2613,7 +2613,7 @@ fn the_native_engine_splices_a_job_equal_to_the_original() {
 }
 
 #[test]
-fn the_native_engine_names_the_command_it_leaves_out() {
+fn the_native_engine_runs_the_sweeping_script_and_keeps_the_function() {
     let (ir0, m, _) = multiplier_ir(4);
     let mut ir = ir0.clone();
     let o = LogicOptOpts {
@@ -2621,20 +2621,12 @@ fn the_native_engine_names_the_command_it_leaves_out() {
         ..native_opts(2)
     };
     let r = run("copy", &mut ir, &o).unwrap();
-    let note = r.diags.iter().find(|d| d.code().as_str() == "SYN0224");
     assert!(
-        note.is_some_and(|d| d.message.contains("&dc2")),
+        r.diags.iter().all(|d| d.code().as_str() != "SYN0223"),
         "{:?}",
         r.diags
     );
     assert!(equal(&ir0, &ir, m));
-    let mut ir = ir0.clone();
-    let w = LogicOptOpts {
-        recipes: 2,
-        ..opts()
-    };
-    let r = run("sweep", &mut ir, &w).unwrap();
-    assert!(r.diags.iter().all(|d| d.code().as_str() != "SYN0224"));
 }
 
 #[test]

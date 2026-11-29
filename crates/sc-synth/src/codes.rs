@@ -116,8 +116,6 @@ pub const SYN0215: Code = Code::note("SYN0215");
 pub const SYN0216: Code = Code::warning("SYN0216");
 /// A pass of the native engine failed on a job.
 pub const SYN0223: Code = Code::error("SYN0223");
-/// The native engine leaves out a command of the worker script.
-pub const SYN0224: Code = Code::note("SYN0224");
 /// A divide or remainder by the constant 0 was lowered to 0.
 pub const SYN0113: Code = Code::note("SYN0113");
 /// No usable cell implements a function the synthesis needs.
@@ -835,11 +833,6 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0223,
         summary: "a pass of the native engine failed on a job",
         explanation: "With `logic_opt.engine` set to `native`, a pass of the script (`balance`, `rewrite`, `refactor`, `resub`, `&fraig -x`) returned an error on the job, or the job is not a combinational AIG the passes can read. The message names the command and the cause. The step stops and the design is not changed, as for a worker that cannot run (`SYN0201`). Severity: error.",
-    },
-    CodeInfo {
-        code: SYN0224,
-        summary: "the native engine leaves out a command of the worker script",
-        explanation: "With `logic_opt.engine` set to `native` and `logic_opt.recipes` 2, the sweeping script runs without the commands whose port is not in `sc-logic` yet (`&dc2`), so a job gets less optimisation than the worker gives. The message names the commands. It is raised once for each run. Severity: note.",
     },
     CodeInfo {
         code: SYN0301,
