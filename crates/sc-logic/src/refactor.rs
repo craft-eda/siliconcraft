@@ -92,10 +92,28 @@ pub struct RefactorStats {
     pub gained: u32,
 }
 
-/// The function of the cone of `root` over `leaves` (variable `i` is `leaves[i]`). The tables of
-/// the cone nodes are rows of one array of words, found by a scan of the ids (a cone has a few
-/// nodes at most), so a call allocates three vectors and no table.
+/// Marks of the nodes of one cone by node number: a stamp per node (a row of the table of the
+/// cone) that an epoch clears at once. One array per thread, made once and grown with the
+/// network, never per call.
+#[derive(Default)]
+struct ConeMarks {
+    stamp: Vec<u32>,
+    row: Vec<u32>,
+    epoch: u32,
+}
+
+thread_local! {
+    static CONE_MARKS: std::cell::RefCell<ConeMarks> = std::cell::RefCell::new(ConeMarks::default());
+}
+
+/// The function of the cone of `root` over `leaves` (variable `i` is `leaves[i]`). The tables
+/// of the cone nodes are the rows of one array of words, found by the stamps of
+/// [`ConeMarks`], so a call allocates the rows and no table per node.
 pub(crate) fn cone_truth(aig: &IncAig, root: u32, leaves: &[u32]) -> Tt {
+    CONE_MARKS.with(|m| cone_truth_with(aig, root, leaves, &mut m.borrow_mut()))
+}
+
+fn cone_truth_with(aig: &IncAig, root: u32, leaves: &[u32], marks: &mut ConeMarks) -> Tt {
     let n = u8::try_from(leaves.len()).unwrap_or(u8::MAX);
     let nw = Tt::zero(n).words().len();
     let mask = if n >= 6 {
@@ -103,27 +121,44 @@ pub(crate) fn cone_truth(aig: &IncAig, root: u32, leaves: &[u32]) -> Tt {
     } else {
         (1u64 << (1u32 << n)) - 1
     };
-    let mut ids: Vec<u32> = Vec::with_capacity(32);
+    if marks.stamp.len() < aig.num_ids() as usize {
+        marks.stamp.resize(aig.num_ids() as usize, 0);
+        marks.row.resize(aig.num_ids() as usize, 0);
+    }
+    marks.epoch += 1;
+    let epoch = marks.epoch;
     let mut rows: Vec<u64> = Vec::with_capacity(32 * nw);
+    let add = |marks: &mut ConeMarks, id: u32, rows: &mut Vec<u64>, words: &[u64]| {
+        marks.stamp[id as usize] = epoch;
+        marks.row[id as usize] = u32::try_from(rows.len() / nw).unwrap_or(u32::MAX);
+        rows.extend_from_slice(words);
+    };
     for (i, &l) in leaves.iter().enumerate() {
-        ids.push(l);
-        rows.extend_from_slice(Tt::var(n, u8::try_from(i).unwrap_or(0)).words());
+        add(
+            marks,
+            l,
+            &mut rows,
+            Tt::var(n, u8::try_from(i).unwrap_or(0)).words(),
+        );
     }
     // postorder without recursion
     let mut stack = vec![(root, false)];
     while let Some((id, done)) = stack.pop() {
-        if ids.contains(&id) {
+        if marks.stamp[id as usize] == epoch {
             continue;
         }
         let Some(f) = aig.fanins(id) else {
-            ids.push(id);
-            rows.resize(rows.len() + nw, 0);
+            let zero = vec![0u64; nw];
+            add(marks, id, &mut rows, &zero);
             continue;
         };
         if done {
             // A fanin that is not in the cone is the constant 0, as in the table before.
-            let at = |l: Lit| ids.iter().position(|&x| x == l.node());
-            let (r0, r1) = (at(f[0]), at(f[1]));
+            let at = |marks: &ConeMarks, l: Lit| {
+                (marks.stamp[l.node() as usize] == epoch)
+                    .then(|| marks.row[l.node() as usize] as usize)
+            };
+            let (r0, r1) = (at(marks, f[0]), at(marks, f[1]));
             let at_row = rows.len();
             rows.resize(at_row + nw, 0);
             for k in 0..nw {
@@ -138,16 +173,19 @@ pub(crate) fn cone_truth(aig: &IncAig, root: u32, leaves: &[u32]) -> Tt {
                 };
                 rows[at_row + k] = get(r0, f[0]) & get(r1, f[1]);
             }
-            ids.push(id);
+            marks.stamp[id as usize] = epoch;
+            marks.row[id as usize] = u32::try_from(at_row / nw).unwrap_or(u32::MAX);
         } else {
             stack.push((id, true));
             stack.push((f[1].node(), false));
             stack.push((f[0].node(), false));
         }
     }
-    match ids.iter().position(|&x| x == root) {
-        Some(r) => Tt::from_words(n, rows[r * nw..(r + 1) * nw].to_vec()),
-        None => Tt::zero(n),
+    if marks.stamp[root as usize] == epoch {
+        let r = marks.row[root as usize] as usize;
+        Tt::from_words(n, rows[r * nw..(r + 1) * nw].to_vec())
+    } else {
+        Tt::zero(n)
     }
 }
 

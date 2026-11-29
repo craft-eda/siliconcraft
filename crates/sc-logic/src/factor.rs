@@ -342,14 +342,23 @@ fn divisor(sop: &[Cube], n_lits: u32) -> Option<Vec<Cube>> {
 /// `Kit_SopFactorTrivialCube_rec`: the AND tree of the literals of `cube` in `[start, end)`,
 /// split in halves (the smaller half first).
 fn trivial_cube(g: &mut DecGraph, cube: Cube, start: u32, end: u32) -> DecEdge {
-    let lits: Vec<u32> = (start..end).filter(|&i| has(cube, i)).collect();
-    if lits.len() == 1 {
+    // The literals of the cube in `[start, end)` are the set bits of `m`, in order.
+    let range = if end >= 32 { !0u32 } else { (1u32 << end) - 1 } & (!0u32 << start);
+    let m = cube & range;
+    let n = m.count_ones();
+    if n == 1 {
+        let l = m.trailing_zeros();
         return DecEdge {
-            node: lits[0] / 2,
-            compl: lits[0] % 2 == 1,
+            node: l / 2,
+            compl: l % 2 == 1,
         };
     }
-    let split = lits[lits.len() / 2];
+    // The literal at place `n / 2` splits the range.
+    let mut t = m;
+    for _ in 0..n / 2 {
+        t &= t - 1;
+    }
+    let split = t.trailing_zeros();
     let e1 = trivial_cube(g, cube, start, split);
     let e2 = trivial_cube(g, cube, split, end);
     g.add_and(e1, e2)
