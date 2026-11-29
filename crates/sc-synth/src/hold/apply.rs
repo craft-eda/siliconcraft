@@ -153,7 +153,8 @@ pub(super) fn houdini(job: &Job, p: HoudiniIn<'_>) -> Result<Proof, Diagnostic> 
 }
 
 /// Replaces the claims in `ir`, propagates the constants across the modules and checks the
-/// propagation: `verify_premises`, the reference and `check_propagation`. Returns the
+/// propagation: `verify_premises`, the reference and `check_propagation`, which run only with
+/// `checked` (`run.self_check`, or always for the sign-off of `synth.check`). Returns the
 /// propagation.
 ///
 /// # Errors
@@ -164,8 +165,12 @@ pub(crate) fn substitute_checked(
     (tops, kept): (&[BModuleId], &[BModuleId]),
     opts: &CheckOpts,
     job: &Job,
+    checked: bool,
 ) -> Result<Propagated, Vec<Diagnostic>> {
     let (subst, tied) = substitute(ir, claims, tops, kept).map_err(|d| vec![d])?;
+    if !checked {
+        return Ok(tied);
+    }
     let span = tracing::info_span!("phase", name = "premises").entered();
     tied.verify_premises(ir, tops, kept).map_err(|d| vec![d])?;
     drop(span);
@@ -237,7 +242,15 @@ pub(super) fn run_proof(
         return Ok(());
     }
     let _rewrite_phase = env.live.phase("rewrite");
-    let tied = match substitute_checked(&mut subject.ir, &claims, (&tops, &kept), opts, &env.job) {
+    let checked = sc_synth_self_check(env)?;
+    let tied = match substitute_checked(
+        &mut subject.ir,
+        &claims,
+        (&tops, &kept),
+        opts,
+        &env.job,
+        checked,
+    ) {
         Ok(t) => t,
         Err(mut diags) => {
             let first = diags.remove(0);
@@ -344,4 +357,9 @@ impl Check<BitSubject> for HoldRefinement {
         }
         Ok(Vec::new())
     }
+}
+
+/// True when `run.self_check` is on.
+fn sc_synth_self_check(env: &Env) -> Result<bool, Diagnostic> {
+    crate::self_check_on(&env.knobs)
 }

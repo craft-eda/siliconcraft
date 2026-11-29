@@ -227,7 +227,7 @@ pub(crate) fn hold_golden(
     if proven.is_empty() {
         return Ok(held);
     }
-    substitute_checked(gold, &proven, (hc.tops, kept), opts, job)?;
+    substitute_checked(gold, &proven, (hc.tops, kept), opts, job, true)?;
     held.registers = proven.len() as u64;
     held.replaced.clone_from(&proven);
     for m in gold.modules() {
