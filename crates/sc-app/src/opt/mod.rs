@@ -43,6 +43,61 @@ mod timing_stage;
 mod timing_swap;
 mod trial_def;
 
+/// The independent check of an edit (`sc_opt::verify`) before it commits: a self-check of our own
+/// work, so it runs only with `run.self_check` on. With the knob off it reads nothing and the
+/// edit commits as it is; a run that succeeds gives the same output either way.
+///
+/// # Errors
+/// `OPT0004` for an edit the check refuses; `API0003` for a bad `run.self_check`.
+#[doc(hidden)]
+pub fn verify_edit(
+    env: &sc_kernel::Env,
+    hier: &sc_opt::Hier<'_>,
+    txn: &sc_db::Txn<'_>,
+) -> Result<(), sc_api::diag::Diagnostic> {
+    if !sc_synth::self_check_on(&env.knobs)? {
+        return Ok(());
+    }
+    sc_opt::verify(hier, txn).map(drop)
+}
+
+/// [`verify_edit`] for the removal of buffers whose nets stay (`apply_cells`):
+/// `sc_opt::remove::verify_cells`, whose counts these callers do not use.
+///
+/// # Errors
+/// `OPT0040` or `OPT0094` for a removal the check refuses; `API0003` for a bad `run.self_check`.
+#[doc(hidden)]
+pub fn verify_cells_edit(
+    env: &sc_kernel::Env,
+    hier: &sc_opt::Hier<'_>,
+    txn: &sc_db::Txn<'_>,
+    scope: sc_opt::remove::Scope<'_>,
+) -> Result<(), sc_api::diag::Diagnostic> {
+    if !sc_synth::self_check_on(&env.knobs)? {
+        return Ok(());
+    }
+    sc_opt::remove::verify_cells(hier, txn, scope).map(drop)
+}
+
+/// [`verify_edit`] for the removal of the buffers of one origin (`remove::apply`, nets deleted):
+/// `sc_opt::remove::verify_of`, whose counts the caller does not use.
+///
+/// # Errors
+/// `OPT0040` or `OPT0094` for a removal the check refuses; `API0003` for a bad `run.self_check`.
+#[doc(hidden)]
+pub fn verify_of_edit(
+    env: &sc_kernel::Env,
+    hier: &sc_opt::Hier<'_>,
+    txn: &sc_db::Txn<'_>,
+    scope: sc_opt::remove::Scope<'_>,
+    origin: sc_db::InstOrigin,
+) -> Result<(), sc_api::diag::Diagnostic> {
+    if !sc_synth::self_check_on(&env.knobs)? {
+        return Ok(());
+    }
+    sc_opt::remove::verify_of(hier, txn, scope, origin).map(drop)
+}
+
 /// Adds the commands of the stage to `reg`.
 pub(crate) fn add_all(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     buffer::add(reg);

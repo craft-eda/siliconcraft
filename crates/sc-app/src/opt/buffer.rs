@@ -26,7 +26,7 @@ use sc_opt::codes::{
     BUFFERED, LOGICAL, MODE_DRC, SKIP_CLOCK, SKIP_CONSTANT, SKIP_FIXED, SKIP_GUARDED, SKIP_IDEAL,
     SKIP_MULTI, SKIP_SHAPE, SKIP_TRISTATE, TRIAL_DEF_LOGICAL,
 };
-use sc_opt::{Hier, HierDelta, Names, OptBufferKnobs, OptKnobs, build_net, usable_buffers, verify};
+use sc_opt::{Hier, HierDelta, Names, OptBufferKnobs, OptKnobs, build_net, usable_buffers};
 use sc_synth::{DontUse, WireTrialKnobs};
 use sc_timing::wire::steiner_knobs;
 use sc_timing::{HfnKnobs, TimingKnobs, WireKnobs};
@@ -152,6 +152,7 @@ impl Command<Ctx> for BufferCmd {
                 "opt",
                 "opt.buffer",
                 "synth",
+                "run.self_check",
                 "map",
                 "timing",
                 "wire",
@@ -270,6 +271,7 @@ impl Command<Ctx> for RepairDesignCmd {
                 "opt",
                 "opt.buffer",
                 "synth",
+                "run.self_check",
                 "map",
                 "timing",
                 "wire",
@@ -421,6 +423,7 @@ impl Command<Ctx> for BufferTreesCmd {
                 "opt",
                 "opt.buffer",
                 "synth",
+                "run.self_check",
                 "map",
                 "timing",
                 "wire",
@@ -537,6 +540,7 @@ impl Command<Ctx> for LogicalTreesCmd {
                 "opt",
                 "opt.buffer",
                 "synth",
+                "run.self_check",
                 "map",
                 "timing",
                 "wire",
@@ -1715,7 +1719,7 @@ fn trees(
             return Err(e);
         }
     };
-    if let Err(e) = verify(hier, &txn) {
+    if let Err(e) = super::verify_edit(&ctx.env, hier, &txn) {
         drop(txn);
         return Err(e);
     }

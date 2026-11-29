@@ -799,7 +799,7 @@ fn edit_hold(
             return Err(Diagnostic::from(e));
         }
     }
-    if let Err(e) = verify(&hier, &txn) {
+    if let Err(e) = super::super::verify_edit(&ctx.env, &hier, &txn) {
         drop(txn);
         return Err(e);
     }
@@ -1135,7 +1135,13 @@ fn remove_surplus(
         drop(txn);
         return Err(e);
     }
-    if let Err(e) = remove::verify_of(&hier, &txn, remove::Scope::Marked, InstOrigin::Hold) {
+    if let Err(e) = super::super::verify_of_edit(
+        &ctx.env,
+        &hier,
+        &txn,
+        remove::Scope::Marked,
+        InstOrigin::Hold,
+    ) {
         drop(txn);
         return Err(e);
     }

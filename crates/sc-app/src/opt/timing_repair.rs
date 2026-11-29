@@ -80,7 +80,6 @@ use sc_opt::setup::{Candidate, Class, Dir, Dirs, Env, Move, candidates, rank};
 use sc_opt::{BufferPlan, NetRef as PlanNet, NewBuffer, PinMove};
 use sc_opt::{
     HierDelta, Names, OptBufferKnobs, OptKnobs, OptRepairTimingKnobs, ResizePlan, usable_buffers,
-    verify,
 };
 use sc_synth::DontUse;
 use sc_timing::path::TNS_SCALE;
@@ -414,6 +413,7 @@ impl Command<Ctx> for RepairTimingCmd {
                 "opt.buffer",
                 "opt.repair_timing",
                 "synth",
+                "run.self_check",
                 "map",
                 "timing",
                 "wire",
@@ -1286,7 +1286,7 @@ fn edit(
             return Err(e.into());
         }
     }
-    if let Err(e) = verify(&hier, &txn) {
+    if let Err(e) = super::verify_edit(&ctx.env, &hier, &txn) {
         drop(txn);
         return Err(e);
     }

@@ -309,6 +309,44 @@ fn rebuffer_is_the_same_at_1_and_8_threads() {
     assert_eq!(runs[0], runs[1]);
 }
 
+/// One run of `opt.rebuffer` on four chains: its output, its `OPT` notes and the design.
+fn rebuffer_run(self_check: bool) -> (String, Vec<(String, String)>, Vec<String>) {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = chains_placed(dir.path(), 2);
+    knob(&mut c, "run.self_check", KnobValue::Bool(self_check));
+    let out = rebuffer(&reg, &mut c, 1);
+    let m: Vec<_> = codes(&mut c)
+        .into_iter()
+        .filter(|(c, _)| c.starts_with("OPT"))
+        .collect();
+    let d = c.db.snapshot().design;
+    let mut text = Vec::new();
+    for i in 0..d.insts.len() {
+        let i = InstId::new(i);
+        if d.insts.is_alive(i) {
+            let nets: Vec<String> = d
+                .pins_of(i)
+                .into_iter()
+                .map(|p| format!("{:?}", d.pins.net.get(p.raw())))
+                .collect();
+            text.push(format!(
+                "{} {} {nets:?} {:?}",
+                d.name(*d.insts.name.get(i.raw())),
+                cell_of(&d, i),
+                d.insts.origin_of(i)
+            ));
+        }
+    }
+    (out.to_string(), m, text)
+}
+
+#[test]
+fn rebuffer_is_the_same_with_the_self_check_on_and_off() {
+    let (on, off) = (rebuffer_run(true), rebuffer_run(false));
+    assert!(on.0.contains("\"rebuffered\""), "{}", on.0);
+    assert_eq!(on, off);
+}
+
 #[test]
 fn a_driver_with_no_place_is_an_error_not_a_silent_skip() {
     let dir = tempfile::tempdir().unwrap();
@@ -665,6 +703,48 @@ fn chain() -> (std::sync::Arc<sc_app::Registry>, Ctx, tempfile::TempDir) {
     );
     let (reg, c) = start(dir.path(), &v, &sdc(0.2, ""), 0.02);
     (reg, c, dir)
+}
+
+/// The edit checks of the stage run with `run.self_check` on and read nothing with it off: a
+/// wrong build, a wrong strip and a wrong removal of hold buffers (each helper stands for the
+/// sites that commit that kind of edit).
+#[test]
+fn the_edit_checks_follow_the_self_check_knob() {
+    let (_reg, mut c, _dir) = chain();
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    let libs = d.libs.as_deref().unwrap();
+    let hier = Hier::new(d, libs).unwrap();
+    let guard = Guard::default();
+    let wrong = net_of(d, "f0", "CLK").unwrap();
+    for on in [true, false] {
+        knob(&mut c, "run.self_check", KnobValue::Bool(on));
+        let env = &c.env;
+        // A leaf connected to the wrong net.
+        let mut t = c.db.begin();
+        t.connect(pin_of(d, inst(d, "f1"), "D"), Some(wrong))
+            .unwrap();
+        let r = sc_app::verify_edit(env, &hier, &t);
+        drop(t);
+        // A deleted instance that is no buffer, checked as a strip and as a hold removal.
+        let mut t = c.db.begin();
+        t.delete_inst(inst(d, "f1")).unwrap();
+        let strip = sc_app::verify_cells_edit(env, &hier, &t, Scope::All(&guard));
+        let hold = sc_app::verify_of_edit(env, &hier, &t, Scope::Marked, sc_db::InstOrigin::Hold);
+        drop(t);
+        if on {
+            assert_eq!(r.unwrap_err().code().as_str(), SELF_CHECK.as_str());
+            assert_eq!(
+                strip.unwrap_err().code().as_str(),
+                REMOVAL_CHECK_ALL.as_str()
+            );
+            assert_eq!(hold.unwrap_err().code().as_str(), "OPT0040");
+        } else {
+            r.unwrap();
+            strip.unwrap();
+            hold.unwrap();
+        }
+    }
 }
 
 #[test]

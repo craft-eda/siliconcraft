@@ -62,7 +62,7 @@ use sc_opt::codes::{
 use sc_opt::rebuffer::{Case, NetPlan, Pick, SinkRef, Strip, Walk, plan_net, walk};
 use sc_opt::remove::{self, Guard, RemovePlan, Scope};
 use sc_opt::{
-    Entry, Hier, HierDelta, Names, OptBufferKnobs, OptKnobs, site_widths, usable_buffers, verify,
+    Entry, Hier, HierDelta, Names, OptBufferKnobs, OptKnobs, site_widths, usable_buffers,
 };
 use sc_synth::DontUse;
 use sc_timing::drc::{DrcIndex, GenericLimits};
@@ -715,6 +715,7 @@ impl Command<Ctx> for RebufferCmd {
                 "opt.buffer",
                 "opt.rebuffer",
                 "synth",
+                "run.self_check",
                 "map",
                 "timing",
                 "wire",
@@ -1312,7 +1313,7 @@ fn body(
                 drop(txn);
                 return Err(e);
             }
-            if let Err(e) = remove::verify_cells(&hier, &txn, Scope::All(&guard)) {
+            if let Err(e) = super::verify_cells_edit(&ctx.env, &hier, &txn, Scope::All(&guard)) {
                 drop(txn);
                 return Err(e);
             }
@@ -1368,7 +1369,7 @@ fn body(
                         return Err(e);
                     }
                 };
-            if let Err(e) = verify(&hier1, &txn) {
+            if let Err(e) = super::verify_edit(&ctx.env, &hier1, &txn) {
                 drop(txn);
                 return Err(e);
             }

@@ -68,7 +68,8 @@ pub use registry::Registry;
 #[doc(hidden)]
 pub use opt::{
     ChangedPlaced, place_changed_cells, predict, reference, regions, repair_design_timer_per_round,
-    run_failing_after_level, run_timer_per_round, size_input,
+    run_failing_after_level, run_timer_per_round, size_input, verify_cells_edit, verify_edit,
+    verify_of_edit,
 };
 #[doc(hidden)]
 pub use synth::adder_truth::BenchTruth;

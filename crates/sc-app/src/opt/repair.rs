@@ -35,7 +35,6 @@ use sc_opt::codes::{
 };
 use sc_opt::{
     BufferPlan, Entry, HierDelta, HierState, Names, ResizePlan, apply, build_net, port_buffer,
-    verify,
 };
 use sc_synth::DontUse;
 use sc_timing::StepTimers;
@@ -1287,7 +1286,7 @@ pub(super) fn repair(
                 return Err(e);
             }
         };
-        if let Err(e) = verify(&hier, &txn) {
+        if let Err(e) = super::verify_edit(&ctx.env, &hier, &txn) {
             drop(txn);
             return Err(e);
         }
