@@ -161,7 +161,8 @@ fn flow_with(
     place(&reg, &mut c);
     let out = if per_round {
         sc_kernel::run_at(threads, || {
-            sc_app::repair_design_timer_per_round(&mut c).map(|o| serde_json::to_value(o).unwrap())
+            sc_cmd_timing::repair_design_timer_per_round(&mut c)
+                .map(|o| serde_json::to_value(o).unwrap())
         })
         .unwrap()
         .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message))

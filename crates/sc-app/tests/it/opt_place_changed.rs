@@ -147,12 +147,12 @@ fn place_at(
     changed: &BTreeSet<InstId>,
     threads: usize,
 ) -> (
-    Result<sc_app::ChangedPlaced, Diagnostic>,
+    Result<sc_cmd_timing::ChangedPlaced, Diagnostic>,
     Vec<Diagnostic>,
     Places,
 ) {
     let _ = emitted(c);
-    let r = sc_kernel::run_at(threads, || sc_app::place_changed_cells(c, changed)).unwrap();
+    let r = sc_kernel::run_at(threads, || sc_cmd_timing::place_changed_cells(c, changed)).unwrap();
     let notes = emitted(c);
     let after = places(&c.db.snapshot().design);
     (r, notes, after)

@@ -30,7 +30,7 @@ use sc_synth::WireTrialKnobs;
 use sc_timing::graph::ArcKind;
 use sc_timing::{El, Estimator, Scenario, Timer, TimingKnobs, VertexId, WireKnobs};
 
-use super::buffer::{Extra, run_with};
+use crate::buffer::{Extra, run_with};
 use sc_opt::trial::trial_placement;
 
 /// Where the placement comes from.
@@ -147,21 +147,6 @@ struct Verts {
 
 /// The nets of the unbuffered timer: their description, their vertices, their graph index.
 type Original = (Vec<NetInfo>, Vec<Verts>, Vec<u32>);
-
-fn load(path: &Path, scratch: &Path, sets: &[String]) -> Result<Ctx, Diagnostic> {
-    let (db, _) = sc_db::checkpoint::read(path, scratch, &crate::sections::section_registry())?;
-    let mut ctx = Ctx::new(db);
-    // Every knob at its default, then the caller's.
-    let reg = crate::Registry::standard(&crate::BuildId::from_parts("0.0.0", None, false))?;
-    for k in reg.knobs() {
-        ctx.env.knobs.insert(k.name.clone(), k.default.clone());
-    }
-    for s in sets {
-        let (k, v) = crate::resolve::parse_set(s)?;
-        ctx.env.knobs.insert(k, v);
-    }
-    Ok(ctx)
-}
 
 fn timer_on(
     snap: &sc_db::Snapshot,
@@ -458,7 +443,7 @@ fn real_side(
             overlay_in: overlay,
             legalize_changed: false,
             trees_only: false,
-            select: super::buffer::Select::Threshold,
+            select: crate::buffer::Select::Threshold,
             logical: false,
         },
     )?;
@@ -497,6 +482,7 @@ struct ModelSide {
 
 /// The unbuffered timer and one timer per variant, on the placement `at`.
 fn model_side(
+    host: &crate::Host<'_>,
     ctx: &Ctx,
     at: &dyn PlacementView,
     variants: &[VariantSpec],
@@ -523,7 +509,7 @@ fn model_side(
     for v in variants {
         let mut knobs = ctx.env.knobs.clone();
         for s in &v.knobs {
-            let (k, val) = crate::resolve::parse_set(s)?;
+            let (k, val) = (host.parse_set)(s)?;
             knobs.insert(k, val);
         }
         let mut vk = TimingKnobs::from_values(&knobs)?;
@@ -562,6 +548,7 @@ fn model_side(
 /// What the load, the placement, the timers or the tree build report.
 #[doc(hidden)]
 pub fn measure(
+    host: &crate::Host<'_>,
     ckpt: &Path,
     scratch: &Path,
     sets: &[String],
@@ -570,7 +557,7 @@ pub fn measure(
     repair: bool,
     now: &dyn Fn() -> f64,
 ) -> Result<Measurement, Diagnostic> {
-    let mut ctx = load(ckpt, scratch, sets)?;
+    let mut ctx = (host.load)(ckpt, scratch, sets)?;
     let wk = WireKnobs::from_values(&ctx.env.knobs)?;
     let mut tk = TimingKnobs::from_values(&ctx.env.knobs)?;
     "steiner".clone_into(&mut tk.wire);
@@ -592,7 +579,7 @@ pub fn measure(
             Some(o) => o,
             None => &committed,
         };
-        model_side(&ctx, at, variants, now)?
+        model_side(host, &ctx, at, variants, now)?
     };
     let trees = real_side(
         &mut ctx,
@@ -605,7 +592,7 @@ pub fn measure(
     )?;
     drop(ctx);
     let repaired = if repair {
-        let mut ctx = load(ckpt, scratch, sets)?;
+        let mut ctx = (host.load)(ckpt, scratch, sets)?;
         Some(real_side(
             &mut ctx,
             point,

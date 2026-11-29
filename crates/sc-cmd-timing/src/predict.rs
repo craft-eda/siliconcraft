@@ -20,7 +20,6 @@ use sc_api::diag::Diagnostic;
 use sc_api::knob::Knobs as _;
 use sc_db::library::Repeater;
 use sc_db::{DesignPlacement, PlacementOverlay, PlacementView};
-use sc_kernel::Ctx;
 use sc_synth::WireTrialKnobs;
 use sc_timing::{El, Estimator, Scenario, Timer, TimingKnobs, VertexId, WireKnobs};
 
@@ -104,20 +103,6 @@ pub struct Reading {
     pub secs: f64,
 }
 
-pub(crate) fn load(path: &Path, scratch: &Path, sets: &[String]) -> Result<Ctx, Diagnostic> {
-    let (db, _) = sc_db::checkpoint::read(path, scratch, &crate::sections::section_registry())?;
-    let mut ctx = Ctx::new(db);
-    let reg = crate::Registry::standard(&crate::BuildId::from_parts("0.0.0", None, false))?;
-    for k in reg.knobs() {
-        ctx.env.knobs.insert(k.name.clone(), k.default.clone());
-    }
-    for s in sets {
-        let (k, v) = crate::resolve::parse_set(s)?;
-        ctx.env.knobs.insert(k, v);
-    }
-    Ok(ctx)
-}
-
 pub(crate) fn late_arrival(t: &mut Timer, v: VertexId) -> Result<[f64; 2], Diagnostic> {
     let mut best = [f64::NAN; 2];
     for i in 0..t.scenarios().len() {
@@ -157,13 +142,14 @@ fn late_required(t: &mut Timer, v: VertexId) -> Result<f64, Diagnostic> {
 /// What the load, the trial placement or a timer report.
 #[doc(hidden)]
 pub fn read_many(
+    host: &crate::Host<'_>,
     ckpt: &Path,
     scratch: &Path,
     sets: &[String],
     candidates: &[Candidate],
     now: &dyn Fn() -> f64,
 ) -> Result<Vec<Reading>, Diagnostic> {
-    let mut ctx = load(ckpt, scratch, sets)?;
+    let mut ctx = (host.load)(ckpt, scratch, sets)?;
     let snap = ctx.db.snapshot();
     let libs = snap.design.libs.as_deref().ok_or_else(|| {
         Diagnostic::new(
@@ -184,7 +170,7 @@ pub fn read_many(
         let started = now();
         let mut knobs = ctx.env.knobs.clone();
         for s in &c.knobs {
-            let (k, v) = crate::resolve::parse_set(s)?;
+            let (k, v) = (host.parse_set)(s)?;
             knobs.insert(k, v);
         }
         let tk = TimingKnobs::from_values(&knobs)?;

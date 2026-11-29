@@ -136,7 +136,7 @@ pub struct BufferOut {
     pub netlist: Option<NetlistStats>,
 }
 
-pub(crate) struct BufferCmd;
+pub struct BufferCmd;
 
 impl Command<Ctx> for BufferCmd {
     type Params = BufferParams;
@@ -524,7 +524,7 @@ impl Default for LogicalTreesParams {
     }
 }
 
-pub(crate) struct LogicalTreesCmd;
+pub struct LogicalTreesCmd;
 
 impl Command<Ctx> for LogicalTreesCmd {
     type Params = LogicalTreesParams;
@@ -723,7 +723,7 @@ pub fn run_timer_per_round(ctx: &mut Ctx) -> Result<BufferOut, Diagnostic> {
     clippy::struct_excessive_bools,
     reason = "one flag for each entry point that shares the command body"
 )]
-pub(super) struct Extra<'a> {
+pub struct Extra<'a> {
     /// Whether the repair rounds (and, on the committed placement, the recovery) run. Without
     /// them only the trees are built and committed.
     pub repair: bool,
@@ -745,7 +745,7 @@ pub(super) struct Extra<'a> {
 }
 
 /// The command with the options of [`Extra`].
-pub(super) fn run_with(
+pub fn run_with(
     ctx: &mut Ctx,
     committed: bool,
     ex: &mut Extra<'_>,
@@ -755,7 +755,7 @@ pub(super) fn run_with(
 
 /// Takes back the last `commits` commits of the command after `e` and returns `e`, with the
 /// commits that could not be taken back named in its message.
-pub(crate) fn undo_commits(ctx: &mut Ctx, commits: u32, mut e: Diagnostic) -> Diagnostic {
+pub fn undo_commits(ctx: &mut Ctx, commits: u32, mut e: Diagnostic) -> Diagnostic {
     for left in (1..=commits).rev() {
         if let Err(u) = ctx.db.undo() {
             e.message = format!(

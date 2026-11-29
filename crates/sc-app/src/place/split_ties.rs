@@ -33,7 +33,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::codes::TIE_SPLIT_SKIPPED;
-use crate::opt::{ChangedPlaced, Moved, place_cells, stats, undo_commits};
+use sc_cmd_timing::{ChangedPlaced, place_cells, stats, undo_commits};
+use sc_opt::pass_placer::Moved;
 
 /// Rows of a table per unit of the parallel scans.
 const BLOCK: u32 = 1 << 16;

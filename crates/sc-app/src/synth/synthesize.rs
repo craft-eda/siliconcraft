@@ -26,7 +26,7 @@ use super::map::{MapCmd, MapParams, Mapping};
 use super::remove_unread::{RemoveUnreadCmd, RemoveUnreadParams, UnreadRemoval};
 use super::tie::{InsertTiesCmd, InsertTiesParams, TiesInserted};
 use crate::builtin::{DesignUniquified, DesignUniquifyParams, UniquifyCmd};
-use crate::opt::{
+use sc_cmd_timing::{
     BufferCmd, BufferOut, BufferParams, LogicalTreesCmd, LogicalTreesParams, RemapTimingCmd,
     RemapTimingOut, RemapTimingParams,
 };

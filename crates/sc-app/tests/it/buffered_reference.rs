@@ -13,7 +13,7 @@
 use std::fmt::Write as _;
 
 use sc_api::knob::Knobs as _;
-use sc_app::reference::{Measurement, Point, VariantSpec, measure, read_by_name};
+use sc_cmd_timing::reference::{Measurement, Point, VariantSpec, measure, read_by_name};
 use sc_db::DesignPlacement;
 use sc_timing::{Estimator, Timer, TimingKnobs, WireKnobs};
 use serde_json::json;
@@ -137,7 +137,16 @@ fn run(
     threads: usize,
 ) -> Measurement {
     sc_kernel::run_at(threads, || {
-        measure(ck, scratch, &sets(), point, &variants(), repair, &|| 0.0)
+        measure(
+            &sc_app::harness_host(),
+            ck,
+            scratch,
+            &sets(),
+            point,
+            &variants(),
+            repair,
+            &|| 0.0,
+        )
     })
     .unwrap()
     .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message))
@@ -237,7 +246,7 @@ fn the_reference_builds_the_trees_the_command_commits_and_reads_them() {
     // The hop leaves out the driver stage: the tree adds its buffer stages to the hop and takes
     // the load, and with it the slew, off the driver.
     let first = |net: usize| -> usize { m.nets[..net].iter().map(|n| n.sinks.len()).sum() };
-    let worst = |r: &sc_app::reference::Read| {
+    let worst = |r: &sc_cmd_timing::reference::Read| {
         (first(big)..first(big) + 300)
             .map(|s| r.sinks[s].delay[0])
             .fold(f64::MIN, f64::max)

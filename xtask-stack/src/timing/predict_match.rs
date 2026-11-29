@@ -1,7 +1,7 @@
 //! `bench timing-correlate --predict`: matching the pins of the synthesis netlist (the
 //! prediction) with those of the final netlist (the reference) and the measures that score a
 //! prediction. Pure functions of two [`Reading`]s; the timers are read in `sc-app`
-//! (`sc_app::predict`) and the orchestration is in `predict.rs`.
+//! (`sc_cmd_timing::predict`) and the orchestration is in `predict.rs`.
 //!
 //! Matching (plan `synth-wire-timing`, 1.2):
 //!
@@ -16,7 +16,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use sc_app::predict::{DriverKind, Reading};
+use sc_cmd_timing::predict::{DriverKind, Reading};
 
 use super::stats::{median, quantile, spearman};
 
@@ -721,7 +721,7 @@ pub fn by_family(m: &Matching, limit: usize) -> Vec<(String, Measures)> {
 
 #[cfg(test)]
 mod tests {
-    use sc_app::predict::{NetStruct, PinTimes};
+    use sc_cmd_timing::predict::{NetStruct, PinTimes};
 
     use super::*;
 

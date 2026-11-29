@@ -1,0 +1,35 @@
+[package]
+name = "sc-cmd-timing"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+sc-api = { path = "../sc-api" }
+sc-bit = { path = "../sc-bit" }
+sc-buffer = { path = "../sc-buffer" }
+sc-check = { path = "../sc-check" }
+sc-core = { path = "../sc-core" }
+sc-ctree = { path = "../sc-ctree" }
+sc-db = { path = "../sc-db" }
+sc-floorplan = { path = "../sc-floorplan" }
+sc-io = { path = "../sc-io" }
+sc-kernel = { path = "../sc-kernel" }
+sc-opt = { path = "../sc-opt" }
+sc-place = { path = "../sc-place" }
+sc-sat = { path = "../sc-sat" }
+sc-size = { path = "../sc-size" }
+sc-synth = { path = "../sc-synth" }
+sc-timing = { path = "../sc-timing" }
+schemars = "1.2.3"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+sc-opt = { path = "../sc-opt", features = ["testing"] }
+sc-testdata = { path = "../sc-testdata" }
+tempfile = "3.27.0"

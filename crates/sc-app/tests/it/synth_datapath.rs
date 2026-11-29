@@ -488,9 +488,9 @@ fn placed(period: u32) -> Ctx {
     c
 }
 
-fn region_rows(c: &mut Ctx) -> Vec<sc_app::regions::RegionRow> {
+fn region_rows(c: &mut Ctx) -> Vec<sc_cmd_timing::regions::RegionRow> {
     let snap = c.db.snapshot();
-    sc_app::regions::read_snapshot(c, &snap).unwrap()
+    sc_cmd_timing::regions::read_snapshot(c, &snap).unwrap()
 }
 
 #[test]

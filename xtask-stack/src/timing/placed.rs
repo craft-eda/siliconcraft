@@ -364,7 +364,7 @@ fn fmt(v: Option<f64>) -> String {
 
 /// The table of the regions: the estimate of `synth.datapath` against the placed readout.
 pub(crate) fn render_regions(
-    rows: &[sc_app::regions::RegionRow],
+    rows: &[sc_cmd_timing::regions::RegionRow],
     est: &BTreeMap<String, Estimate>,
 ) -> String {
     let mut out = String::new();
@@ -391,7 +391,7 @@ pub(crate) fn render_regions(
             fmt(r
                 .operand_arrival
                 .as_ref()
-                .map(sc_app::regions::Spread::spread)),
+                .map(sc_cmd_timing::regions::Spread::spread)),
             fmt(e.and_then(|e| e.required_spread_ps)),
         );
     }
@@ -449,7 +449,7 @@ pub(crate) fn run_regions(root: &Path, dir: &Path) -> Result<()> {
         .find(|p| p.is_file())
         .with_context(|| format!("no front_grt checkpoint under {}", dir.display()))?;
     let scratch = tempfile::tempdir()?;
-    let rows = sc_app::regions::read(&ckpt, scratch.path(), &sets)
+    let rows = sc_cmd_timing::regions::read(&sc_app::harness_host(), &ckpt, scratch.path(), &sets)
         .map_err(|d| anyhow::anyhow!("{}: {}", d.code().as_str(), d.message))?;
     let est = if let Some(text) = find_datapath(root, &dir) {
         parse_estimates(&text)?
@@ -563,7 +563,7 @@ mod tests {
 
     #[test]
     fn the_region_table_joins_the_estimate_and_the_placed_readout_by_name() {
-        use sc_app::regions::{RegionRow, Spread};
+        use sc_cmd_timing::regions::{RegionRow, Spread};
         let est = parse_estimates(
             r#"{"report":[{"region":"top.add0","status":"chosen","skip":null,"chosen":"sklansky",
             "candidates":[{"arch":"ripple","slack_ps":-50.0,"area_um2":10.0},

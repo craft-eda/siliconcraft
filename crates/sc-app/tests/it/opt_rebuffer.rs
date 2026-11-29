@@ -669,7 +669,7 @@ fn an_error_in_a_later_level_restores_the_epoch() {
     let _ = &reg;
     let before = text(&c.db.snapshot().design);
     let e0 = c.db.snapshot().epoch;
-    let e = sc_kernel::run_at(1, || sc_app::run_failing_after_level(&mut c, 2))
+    let e = sc_kernel::run_at(1, || sc_cmd_timing::run_failing_after_level(&mut c, 2))
         .unwrap()
         .unwrap_err();
     assert_eq!(

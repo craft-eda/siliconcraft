@@ -28,7 +28,7 @@ use sc_size::{Group, Member};
 use sc_synth::DontUse;
 use sc_timing::{El, Estimator, Scenario, Timer, TimingKnobs, VertexId, WireKnobs};
 
-use super::predict::{late_arrival, load};
+use super::predict::late_arrival;
 
 /// One endpoint of the timer.
 #[derive(Clone, Debug)]
@@ -46,8 +46,6 @@ pub struct EndpointRow {
 pub struct SizeInput {
     /// The network, with the cells at their current sizes.
     pub network: Network,
-    /// The flat name of every pin of the network.
-    pub names: Vec<String>,
     /// The timer's late arrival and slew at every pin of the network.
     pub timer: Timing,
     /// The endpoints of the timer.
@@ -143,11 +141,12 @@ impl Groups<'_> {
     reason = "one pass that builds the network; pin and net counts are far below 2^32"
 )]
 pub fn read_size_input(
+    host: &crate::Host<'_>,
     ckpt: &Path,
     scratch: &Path,
     sets: &[String],
 ) -> Result<SizeInput, Diagnostic> {
-    let ctx = load(ckpt, scratch, sets)?;
+    let ctx = (host.load)(ckpt, scratch, sets)?;
     let snap = ctx.db.snapshot();
     let libs = snap.design.libs.as_deref().ok_or_else(|| {
         Diagnostic::new(
@@ -191,7 +190,6 @@ pub fn read_size_input(
     let mut cell_lib: Vec<LibCellId> = Vec::new();
     let mut nets: Vec<Net> = Vec::new();
     let mut sources: Vec<Source> = Vec::new();
-    let mut names: Vec<String> = Vec::new();
     for n in 0..t.net_count() {
         let Some(d) = t.net_driver(n) else { continue };
         if t.graph().nets.sinks.row(n as usize).is_empty()
@@ -276,7 +274,6 @@ pub fn read_size_input(
                 cells[cell as usize].pins[usize::from(pin.pin)] = id;
             }
             pins.push(pin);
-            names.push(name);
             verts.push(v);
             pin_of.insert(v.0, id);
             ids.push(id);
@@ -347,7 +344,6 @@ pub fn read_size_input(
             nets,
             sources,
         },
-        names,
         timer,
         endpoints,
         notes: g.notes,

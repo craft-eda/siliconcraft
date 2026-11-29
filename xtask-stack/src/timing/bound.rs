@@ -13,7 +13,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use sc_app::size_input::{SizeInput, read_size_input};
+use sc_cmd_timing::size_input::{SizeInput, read_size_input};
 use sc_size::network::NONE;
 use sc_size::{Model, Network, Timing};
 
@@ -299,7 +299,7 @@ pub(crate) fn report(
     judge: Option<&BTreeMap<String, f64>>,
 ) -> Result<()> {
     std::fs::create_dir_all(scratch)?;
-    let input = read_size_input(ckpt, scratch, sets)
+    let input = read_size_input(&sc_app::harness_host(), ckpt, scratch, sets)
         .map_err(|d| anyhow::anyhow!("{}: {}", d.code().as_str(), d.message))
         .with_context(|| ckpt.display().to_string())?;
     let n = &input.network;

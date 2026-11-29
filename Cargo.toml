@@ -18,6 +18,7 @@ default-members = [
   "crates/sc-check",
   "crates/sc-cli",
   "crates/sc-cmd-pass",
+  "crates/sc-cmd-timing",
   "crates/sc-core",
   "crates/sc-ctree",
   "crates/sc-cts",

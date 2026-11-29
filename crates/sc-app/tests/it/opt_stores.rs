@@ -1,7 +1,7 @@
 //! `opt.buffer` on one placement, one estimator and one timer for the command (needs
 //! `SC_SKY130_HD`): on a uniquified hierarchical design with a punched port, with and without a
 //! case analysis, the result equals the reference that builds a new timer for every round
-//! (`sc_app::run_timer_per_round`), with `timing.check_full` too; the timer rebuilds only in the
+//! (`sc_cmd_timing::run_timer_per_round`), with `timing.check_full` too; the timer rebuilds only in the
 //! round after the punch and patches the rounds after it; and the result is the same at 1, 8
 //! and 16 threads.
 #![allow(clippy::unwrap_used, reason = "test code")]
@@ -105,7 +105,7 @@ fn run(dir: &Path, case: bool, per_round: bool, threads: usize, check_full: bool
     set(&mut c, "timing.check_full", KnobValue::Bool(check_full));
     let out = sc_kernel::run_at(threads, || {
         if per_round {
-            sc_app::run_timer_per_round(&mut c).map(|o| serde_json::to_value(o).unwrap())
+            sc_cmd_timing::run_timer_per_round(&mut c).map(|o| serde_json::to_value(o).unwrap())
         } else {
             call(&reg, &mut c, "opt.buffer", json!({}))
         }

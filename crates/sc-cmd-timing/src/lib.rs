@@ -1,42 +1,35 @@
-//! The design-rule stage: `opt.buffer`, `opt.repair_design` and `opt.remove_buffers`.
+//! The commands of the optimisation stage: `opt.buffer`, `opt.buffer_trees`, `opt.logical_trees`,
+//! `opt.repair_design`, `opt.remove_buffers`, `opt.rebuffer`, `opt.repair_timing` and
+//! `opt.remap_timing`.
 //!
-//! `buffer.rs` holds the two buffering commands (one code: a trial placement for `opt.buffer`,
-//! the committed placement for `opt.repair_design`), `source.rs` reads a flat net from the timer
+//! `buffer.rs` holds the buffering commands (one body: a trial placement for `opt.buffer`, the
+//! committed placement for `opt.repair_design`), `source.rs` reads a flat net from the timer
 //! and the hierarchy index into the input of the tree builder of `sc-opt`, `drc_view.rs` is the
 //! design-rule check of a design with the one estimator and timer of the command, `repair.rs`
 //! the repair rounds, `buffer_rows.rs` the rows of the buffering, `remove.rs` the removal of
 //! inserted buffer trees (and `opt.remove_buffers`) and `recover.rs` the recovery of
 //! `opt.repair_design`, and `trial_def.rs` writes the trial placement the command ends on as
-//! DEF (`def_out`).
+//! DEF (`def_out`). [`register`] adds the commands and the knobs of the crate to a registry.
+
+#![allow(
+    unreachable_pub,
+    reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
+)]
 
 mod buffer;
 mod buffer_rows;
-
-pub(crate) use buffer::undo_commits;
-pub(crate) use buffer::{BufferCmd, BufferOut, BufferParams, LogicalTreesCmd, LogicalTreesParams};
-
-#[doc(hidden)]
-pub use buffer::{repair_design_timer_per_round, run_timer_per_round};
 mod drc_view;
 mod place_changed;
 pub mod predict;
-pub mod regions;
-pub mod size_input;
-#[doc(hidden)]
-pub use place_changed::{ChangedPlaced, place_changed_cells};
-pub(crate) use place_changed::{place_cells, stats};
-pub(crate) use sc_opt::pass_placer::Moved;
 mod rebuffer;
-#[doc(hidden)]
-pub use rebuffer::run_failing_after_level;
 mod recover;
 pub mod reference;
+pub mod regions;
 mod remap_timing;
-pub(crate) use remap_timing::run_rounds as remap_rounds;
-pub(crate) use remap_timing::{RemapTimingCmd, RemapTimingOut, RemapTimingParams};
 mod remove;
 mod remove_guard;
 mod repair;
+pub mod size_input;
 mod source;
 mod timing_repair;
 mod timing_stage;
@@ -98,8 +91,49 @@ pub fn verify_of_edit(
     sc_opt::remove::verify_of(hier, txn, scope, origin).map(drop)
 }
 
-/// Adds the commands of the stage to `reg`.
-pub(crate) fn add_all(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub use buffer::undo_commits;
+pub use buffer::{BufferCmd, BufferOut, BufferParams, LogicalTreesCmd, LogicalTreesParams};
+pub use place_changed::{ChangedPlaced, place_cells, place_changed_cells, stats};
+pub use remap_timing::run_rounds as remap_rounds;
+pub use remap_timing::{RemapTimingCmd, RemapTimingOut, RemapTimingParams};
+#[doc(hidden)]
+pub use trial_def::write_trial_def;
+
+/// The command body of the hidden reference entry points of the benchmark harness
+/// (`xtask-stack`): the buffering with the options of [`Extra`].
+#[doc(hidden)]
+pub use buffer::{Extra, Select, run_with};
+#[doc(hidden)]
+pub use buffer::{repair_design_timer_per_round, run_timer_per_round};
+#[doc(hidden)]
+pub use rebuffer::run_failing_after_level;
+
+/// What the harness readers (`predict`, `reference`, `regions`, `size_input`) need of the
+/// application: `load` gives a context of its own for a checkpoint file, a scratch folder and
+/// knob settings (`NAME=VALUE`), with every knob at its default and the settings applied, and
+/// `parse_set` reads one setting. `sc-app` has both (`sc_app::harness_host`), because it holds
+/// the section registry and the knob registry.
+pub struct Host<'a> {
+    /// Loads a checkpoint into a context of its own.
+    pub load: &'a dyn Fn(
+        &std::path::Path,
+        &std::path::Path,
+        &[String],
+    ) -> Result<sc_kernel::Ctx, sc_api::diag::Diagnostic>,
+    /// Reads one `NAME=VALUE` setting.
+    pub parse_set:
+        &'a dyn Fn(&str) -> Result<(String, sc_api::knob::KnobValue), sc_api::diag::Diagnostic>,
+}
+
+/// Adds the commands and the knobs of the crate to `reg`.
+pub fn register(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+    use sc_api::knob::Knobs as _;
+
+    reg.add_knobs(sc_opt::OptKnobs::defs());
+    reg.add_knobs(sc_opt::OptBufferKnobs::defs());
+    reg.add_knobs(sc_opt::OptRepairTimingKnobs::defs());
+    reg.add_knobs(sc_opt::OptRemapTimingKnobs::defs());
+    reg.add_knobs(sc_opt::OptRebufferKnobs::defs());
     buffer::add(reg);
     remove::add(reg);
     rebuffer::add(reg);

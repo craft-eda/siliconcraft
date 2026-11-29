@@ -33,7 +33,6 @@ pub(crate) mod io;
 pub use io::write_gds_stream;
 pub mod knobs;
 pub mod normalize;
-pub(crate) mod opt;
 pub(crate) mod param_path;
 mod passes;
 pub mod phases;
@@ -64,13 +63,9 @@ pub mod trace;
 
 pub use buildid::BuildId;
 pub use registry::Registry;
-
 #[doc(hidden)]
-pub use opt::{
-    ChangedPlaced, place_changed_cells, predict, reference, regions, repair_design_timer_per_round,
-    run_failing_after_level, run_timer_per_round, size_input, verify_cells_edit, verify_edit,
-    verify_of_edit,
-};
+pub use registry::{harness_host, load_checkpoint};
+
 #[doc(hidden)]
 pub use synth::adder_truth::BenchTruth;
 

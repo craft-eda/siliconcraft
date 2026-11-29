@@ -6,7 +6,7 @@
 //! (`bench corpus pnr`, run here up to the step that is needed, with its `stop_after` option):
 //!
 //! - `trial`: the checkpoint of `ties`, the unbuffered netlist (the step before `drc_before`),
-//!   at `opt.buffer`'s trial placement. The real side is the reference entry point (`sc_app::reference`): the trees of
+//!   at `opt.buffer`'s trial placement. The real side is the reference entry point (`sc_cmd_timing::reference`): the trees of
 //!   `opt.buffer` and, as a second column, its repair rounds, built in a database of its own and
 //!   read.
 //! - `committed`: the checkpoint of `global`, after global placement of the netlist with its
@@ -24,7 +24,7 @@ pub mod report;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use sc_app::reference::{Measurement, Point, VariantSpec, measure};
+use sc_cmd_timing::reference::{Measurement, Point, VariantSpec, measure};
 use serde::{Deserialize, Serialize};
 
 use self::report::{BinRow, MIN_COUNT, Obs, VariantReport, variant_report};
@@ -462,6 +462,7 @@ pub fn run(root: &Path, o: &Opts) -> Result<()> {
             let clock = || started.elapsed().as_secs_f64();
             let me = sc_kernel::run_at(o.threads, || {
                 measure(
+                    &sc_app::harness_host(),
                     &ck,
                     scratch.path(),
                     &sets,

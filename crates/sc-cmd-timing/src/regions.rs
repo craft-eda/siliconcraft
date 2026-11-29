@@ -62,20 +62,6 @@ pub struct RegionRow {
     pub unread: u64,
 }
 
-fn load(path: &Path, scratch: &Path, sets: &[String]) -> Result<Ctx, Diagnostic> {
-    let (db, _) = sc_db::checkpoint::read(path, scratch, &crate::sections::section_registry())?;
-    let mut ctx = Ctx::new(db);
-    let reg = crate::Registry::standard(&crate::BuildId::from_parts("0.0.0", None, false))?;
-    for k in reg.knobs() {
-        ctx.env.knobs.insert(k.name.clone(), k.default.clone());
-    }
-    for s in sets {
-        let (k, v) = crate::resolve::parse_set(s)?;
-        ctx.env.knobs.insert(k, v);
-    }
-    Ok(ctx)
-}
-
 fn late_arrival(t: &mut Timer, v: VertexId) -> Result<Option<f64>, Diagnostic> {
     let mut best: Option<f64> = None;
     for i in 0..t.scenarios().len() {
@@ -197,8 +183,13 @@ pub fn read_snapshot(ctx: &mut Ctx, snap: &Snapshot) -> Result<Vec<RegionRow>, D
 /// # Errors
 /// What the load or the timer reports.
 #[doc(hidden)]
-pub fn read(ckpt: &Path, scratch: &Path, sets: &[String]) -> Result<Vec<RegionRow>, Diagnostic> {
-    let mut ctx = load(ckpt, scratch, sets)?;
+pub fn read(
+    host: &crate::Host<'_>,
+    ckpt: &Path,
+    scratch: &Path,
+    sets: &[String],
+) -> Result<Vec<RegionRow>, Diagnostic> {
+    let mut ctx = (host.load)(ckpt, scratch, sets)?;
     let snap = ctx.db.snapshot();
     read_snapshot(&mut ctx, &snap)
 }

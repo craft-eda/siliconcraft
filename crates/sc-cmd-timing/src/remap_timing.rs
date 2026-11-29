@@ -252,7 +252,7 @@ pub struct RemapTimingOut {
     pub stop: String,
 }
 
-pub(crate) struct RemapTimingCmd;
+pub struct RemapTimingCmd;
 
 impl Command<Ctx> for RemapTimingCmd {
     type Params = RemapTimingParams;
@@ -357,7 +357,7 @@ params = {}
 
 /// The remap of the critical region on the design of `ctx`, rounds included, for a caller that
 /// reads the times of the result.
-pub(crate) fn run_rounds(ctx: &mut Ctx) -> Result<(), Diagnostic> {
+pub fn run_rounds(ctx: &mut Ctx) -> Result<(), Diagnostic> {
     // The database may be a scratch one that goes after the call, so nothing is kept for the step.
     let mut an = Analyses::new();
     let mut rows = Rows::new(0);

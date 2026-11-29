@@ -326,7 +326,7 @@ fn trial(
     // The timing remap of the flow runs on the trial, so the times are those of the netlist that
     // the flow reaches and not of the first cover (which is slower by the rounds of the remap).
     let saved = std::mem::replace(&mut ctx.db, fork);
-    let remapped = crate::opt::remap_rounds(ctx);
+    let remapped = sc_cmd_timing::remap_rounds(ctx);
     fork = std::mem::replace(&mut ctx.db, saved);
     remapped?;
     let nets = mapped.stats.lit_nets.clone();

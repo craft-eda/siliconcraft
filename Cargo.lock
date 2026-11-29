@@ -4944,6 +4944,7 @@ dependencies = [
  "sc-buffer",
  "sc-check",
  "sc-cmd-pass",
+ "sc-cmd-timing",
  "sc-core",
  "sc-ctree",
  "sc-cts",
@@ -5113,6 +5114,33 @@ dependencies = [
  "sc-synth",
  "schemars 1.2.3",
  "serde",
+]
+
+[[package]]
+name = "sc-cmd-timing"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
+ "sc-bit",
+ "sc-buffer",
+ "sc-check",
+ "sc-core",
+ "sc-ctree",
+ "sc-db",
+ "sc-floorplan",
+ "sc-io",
+ "sc-kernel",
+ "sc-opt",
+ "sc-place",
+ "sc-sat",
+ "sc-size",
+ "sc-synth",
+ "sc-testdata",
+ "sc-timing",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -8235,6 +8263,7 @@ dependencies = [
  "sc-buffer",
  "sc-check",
  "sc-cli",
+ "sc-cmd-timing",
  "sc-core",
  "sc-db",
  "sc-drc",

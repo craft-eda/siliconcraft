@@ -6,7 +6,7 @@ title: Sizing bound model
 
 The sizing bound is claimed in one delay model, built from the NLDM tables of each cell, and nowhere else. It is not a bound on the sign-off timer or on silicon. The distance from the model to our timer and to the judge is printed beside every number the model gives, by `bench timing-correlate --placed DIR --bound`.
 
-The crate `sc-size` holds the model. It takes library masters and a plain `Network` (cells, pins, nets with the RC tree of their wire) and takes no timer and no design. `sc_app::size_input::read_size_input` builds the `Network` from a checkpoint with the timer of the repair steps (`correlate`, Steiner wires, the kit RC of the run).
+The crate `sc-size` holds the model. It takes library masters and a plain `Network` (cells, pins, nets with the RC tree of their wire) and takes no timer and no design. `sc_cmd_timing::size_input::read_size_input` builds the `Network` from a checkpoint with the timer of the repair steps (`correlate`, Steiner wires, the kit RC of the run).
 
 ### Size coordinate
 

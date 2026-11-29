@@ -13,7 +13,7 @@
 //! that do not charge a bias common to all paths: rank correlation, the critical and the
 //! violator sets, and the error after the design's median ratio is divided out.
 //!
-//! The timers are read in `sc_app::predict` (a hidden harness entry, as `reference`). Every
+//! The timers are read in `sc_cmd_timing::predict` (a hidden harness entry, as `reference`). Every
 //! candidate is a separate load of the checkpoint so one that fails (a trial placement without
 //! the kit's `synth.wire.*` knobs) is a printed failure and the others go on. The numbers are
 //! the same at any thread count; the cost columns are times and memory, read from the process.
@@ -23,7 +23,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use sc_app::predict::{Candidate, Placement, Reading, read_many};
+use sc_cmd_timing::predict::{Candidate, Placement, Reading, read_many};
 use serde::{Deserialize, Serialize};
 
 use super::predict_match::{
@@ -299,6 +299,7 @@ fn read_one(
     let clock = || started.elapsed().as_secs_f64();
     let r = sc_kernel::run_at(threads, || {
         read_many(
+            &sc_app::harness_host(),
             ckpt,
             scratch.path(),
             sets,

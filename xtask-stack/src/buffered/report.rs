@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 
-use sc_app::reference::{Measurement, Read};
+use sc_cmd_timing::reference::{Measurement, Read};
 use serde::Serialize;
 
 use crate::timing::stats::{median, quantile, spearman};
@@ -636,7 +636,7 @@ pub fn variant_report(me: &Measurement, name: &str, model: &Read, real: &Read) -
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use sc_app::reference::{NetInfo, NetRead, SinkRead};
+    use sc_cmd_timing::reference::{NetInfo, NetRead, SinkRead};
 
     use super::*;
 

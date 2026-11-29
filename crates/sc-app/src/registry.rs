@@ -55,6 +55,42 @@ fn check_param_name(id: &str, name: &str) -> Option<Diagnostic> {
     None
 }
 
+/// The application side of the harness readers of `sc-cmd-timing`: the checkpoint loader and
+/// the reader of a setting.
+#[doc(hidden)]
+#[must_use]
+pub fn harness_host() -> sc_cmd_timing::Host<'static> {
+    sc_cmd_timing::Host {
+        load: &load_checkpoint,
+        parse_set: &crate::resolve::parse_set,
+    }
+}
+
+/// Loads the checkpoint `path` into a context of its own with every knob of the standard
+/// registry at its default and the settings `sets` (`NAME=VALUE`) applied: the loader of the
+/// harness readers of `sc-cmd-timing` (`predict`, `reference`, `regions`, `size_input`).
+///
+/// # Errors
+/// The errors of the checkpoint read, of the registry and of a setting.
+#[doc(hidden)]
+pub fn load_checkpoint(
+    path: &std::path::Path,
+    scratch: &std::path::Path,
+    sets: &[String],
+) -> Result<Ctx, Diagnostic> {
+    let (db, _) = sc_db::checkpoint::read(path, scratch, &crate::sections::section_registry())?;
+    let mut ctx = Ctx::new(db);
+    let reg = Registry::standard(&BuildId::from_parts("0.0.0", None, false))?;
+    for k in reg.knobs() {
+        ctx.env.knobs.insert(k.name.clone(), k.default.clone());
+    }
+    for s in sets {
+        let (k, v) = crate::resolve::parse_set(s)?;
+        ctx.env.knobs.insert(k, v);
+    }
+    Ok(ctx)
+}
+
 /// The commands, knobs and codes of the tool, each by name.
 ///
 /// Adding never fails. A problem is recorded and [`Registry::finish`] reports the first one.
@@ -91,7 +127,6 @@ fn pending(reg: &mut dyn sc_api::command::Registry<Ctx>, build: &BuildId) {
     crate::hierarchy::add(reg);
     crate::floorplan::add(reg);
     crate::cts::add_all(reg);
-    crate::opt::add_all(reg);
     crate::place::add_all(reg);
     crate::finish::add_all(reg);
     crate::route::add_all(reg);
@@ -117,11 +152,6 @@ fn add_standard_knobs(reg: &mut Registry) {
     sc_api::command::Registry::add_knobs(reg, HfnKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, SdfKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, sc_power::PowerKnobs::defs());
-    sc_api::command::Registry::add_knobs(reg, sc_opt::OptKnobs::defs());
-    sc_api::command::Registry::add_knobs(reg, sc_opt::OptBufferKnobs::defs());
-    sc_api::command::Registry::add_knobs(reg, sc_opt::OptRepairTimingKnobs::defs());
-    sc_api::command::Registry::add_knobs(reg, sc_opt::OptRemapTimingKnobs::defs());
-    sc_api::command::Registry::add_knobs(reg, sc_opt::OptRebufferKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, sc_cts::CtsKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, sc_cts::CtsClusterKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, sc_cts::CtsRefineKnobs::defs());
@@ -140,7 +170,7 @@ fn add_standard_knobs(reg: &mut Registry) {
 }
 
 /// The one list of the crates that register commands, in registration order.
-pub(crate) fn entries() -> [CrateEntry<Ctx, BuildId>; 3] {
+pub(crate) fn entries() -> [CrateEntry<Ctx, BuildId>; 4] {
     [
         CrateEntry {
             krate: OWNER_APP,
@@ -153,6 +183,12 @@ pub(crate) fn entries() -> [CrateEntry<Ctx, BuildId>; 3] {
             about: "The generic pass commands, `pass.word` and `pass.bit`.",
             codes: &[],
             register: |reg, _| sc_cmd_pass::add_pass_commands(reg),
+        },
+        CrateEntry {
+            krate: "sc-cmd-timing",
+            about: "The optimisation commands: buffering, repair and remap.",
+            codes: &[],
+            register: |reg, _| sc_cmd_timing::register(reg),
         },
         CrateEntry {
             krate: OWNER_PENDING,
