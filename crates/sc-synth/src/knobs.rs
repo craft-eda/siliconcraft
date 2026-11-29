@@ -27,7 +27,7 @@ sc_api::knobs! {
         /// `equiv.clock`. Without a listed reset port nothing is found (`SYN0903`). Off: neither
         /// `synth.remove_unread` nor `synth.check` runs the hold step. `synth.check` proves the
         /// registers the pass replaced.
-        hold_constants: bool = true, any, proposed, experimental, semantic;
+        seq_constprop: bool = true, any, proposed, experimental, semantic;
         /// Find the flops that stay at one constant and the flops that stay equal to or the
         /// complement of another flop, by simulation and induction, and replace them
         /// (`synth.remove_unread`, after the hold step). Each relation is proved by induction
@@ -37,7 +37,7 @@ sc_api::knobs! {
         /// `synth.check` proves that record, with no search of its own (design page
         /// `register-correspondence`). On by default. Off: neither `synth.remove_unread` nor
         /// `synth.check` runs the step.
-        seq_sweep: bool = true, any, proposed, experimental, semantic;
+        scorr: bool = true, any, proposed, experimental, semantic;
     }
 }
 
@@ -283,17 +283,17 @@ sc_api::knobs! {
 sc_api::knobs! {
     /// The switches of the Word IR passes of `synth.elaborate`.
     pub struct WordPassKnobs in "synth.word" {
-        /// Run the pass `value_numbering`: equal values of a module become one value. Off, the
+        /// Run the pass `gvn`: equal values of a module become one value. Off, the
         /// pass is not in the default pipeline, and a pipeline that names it is `APP0120`.
-        value_numbering: bool = true, any, proposed, experimental, semantic;
-        /// Run the pass `canonicalise`: constant folding, identities, bit moves, selects and
+        gvn: bool = true, any, proposed, experimental, semantic;
+        /// Run the pass `canonicalize`: constant folding, identities, bit moves, selects and
         /// canonical compares of the Word IR. Off, the pass is not in the default pipeline,
         /// and a pipeline that names it is `APP0120`.
-        canonicalise: bool = true, any, proposed, experimental, semantic;
+        canonicalize: bool = true, any, proposed, experimental, semantic;
         /// Specialise the arms of a select under its condition where the clone joins a compare
-        /// that the module has (rule 6 of `canonicalise`).
+        /// that the module has (rule 6 of `canonicalize`).
         arm_specialise: bool = true, any, proposed, experimental, semantic;
-        /// The compare rules of `canonicalise`: decoders (`slice(shl(1, x), i, 1)` is
+        /// The compare rules of `canonicalize`: decoders (`slice(shl(1, x), i, 1)` is
         /// `eq(x, i)`) and shifts by a constant as bit moves, one order of minimum and maximum, a
         /// compare and a subtract of one pair as one subtract, `eq` of a sum without a carry chain
         /// and `ult` of a sum as a borrow (rules 10 to 12).
@@ -301,14 +301,14 @@ sc_api::knobs! {
         /// Rule 12b also for a sum that other ops read: the compare no longer waits for the
         /// carry (a timing rule).
         add_eq_shared: bool = false, any, proposed, experimental, semantic;
-        /// Narrow ops by known bits, value ranges and demanded bits (the pass `narrow`). Off,
+        /// Narrow ops by known bits, value ranges and demanded bits (the pass `width_reduce`). Off,
         /// the pass narrows only the dividends of guarded divisions. The pass is in the
         /// default pipeline either way.
-        narrow: bool = true, any, proposed, experimental, semantic;
-        /// Run the pass `share_exclusive`: operators that are never observed together become
+        width_reduce: bool = true, any, proposed, experimental, semantic;
+        /// Run the pass `resource_share`: operators that are never observed together become
         /// one operator on selected operands, where the estimated area falls. Off, the pass is
         /// not in the default pipeline, and a pipeline that names it is `APP0120`.
-        share_exclusive: bool = false, any, proposed, experimental, semantic;
+        resource_share: bool = false, any, proposed, experimental, semantic;
         /// Count the (G, P) chains (priority encoders, leading-one detectors, arbiters) and the
         /// prefix-AND/OR patterns (negation, increment, decrement, conditional negate, lowest-set-bit
         /// formulas) of the Word IR in `synth.lower` and report them. Read-only: nothing is
@@ -327,7 +327,7 @@ sc_api::knobs! {
 
 sc_api::knobs! {
     /// Knobs of the clock gate insertion.
-    pub struct ClockGateKnobs in "synth.clock_gate" {
+    pub struct ClockGateKnobs in "synth.clock_gating" {
         /// Insert clock gates in front of registers that share a clock and an enable. On, the
         /// lowering keeps every register enable on the flop (the clock gate counts as a carrier
         /// of the enable), so the enable reaches the pass as a literal; a register that no
@@ -391,27 +391,27 @@ mod tests {
 
     #[test]
     fn the_clock_gate_knobs_have_measured_defaults() {
-        assert_eq!(by("synth.clock_gate.enable").default, KnobValue::Bool(true));
-        assert_eq!(by("synth.clock_gate.min_width").default, KnobValue::Int(4));
+        assert_eq!(by("synth.clock_gating.enable").default, KnobValue::Bool(true));
+        assert_eq!(by("synth.clock_gating.min_width").default, KnobValue::Int(4));
         assert_eq!(
-            by("synth.clock_gate.implication").default,
+            by("synth.clock_gating.implication").default,
             KnobValue::Bool(false)
         );
         for n in [
-            "synth.clock_gate.enable",
-            "synth.clock_gate.min_width",
-            "synth.clock_gate.implication",
+            "synth.clock_gating.enable",
+            "synth.clock_gating.min_width",
+            "synth.clock_gating.implication",
         ] {
             assert!(matches!(by(n).provenance, Provenance::Measured(_)), "{n}");
         }
         for n in [
-            "synth.clock_gate.implication_conflicts",
-            "synth.clock_gate.max_candidates",
+            "synth.clock_gating.implication_conflicts",
+            "synth.clock_gating.max_candidates",
         ] {
             assert!(matches!(by(n).provenance, Provenance::Proposed), "{n}");
         }
         assert!(
-            by("synth.clock_gate.min_width")
+            by("synth.clock_gating.min_width")
                 .check(&KnobValue::Int(0))
                 .is_err()
         );

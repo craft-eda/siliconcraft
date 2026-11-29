@@ -15,14 +15,14 @@ A clock gate stops the clock of registers that do not change. This page covers h
 Finding registers that can share a gated clock.
 </GuideSection>
 
-`synth.clock_gate` puts one clock gate in front of the registers that share
+`synth.clock_gating` puts one clock gate in front of the registers that share
 a clock and an enable. It is on by default: add the step after
 `synth.logic_opt` and before `synth.map`, and it runs.
 
 ```toml
 [[step]]
 path = "clock_gate"
-command = "synth.clock_gate"
+command = "synth.clock_gating"
 ```
 
 To turn it off, set the knob in the `[knobs]` table of the flow file. The
@@ -32,7 +32,7 @@ knob is on, so turn the knob off in such a flow:
 
 ```toml
 [knobs]
-"synth.clock_gate.enable" = false
+"synth.clock_gating.enable" = false
 ```
 
 The help of the command has a complete flow.
@@ -50,16 +50,16 @@ Registers share a gate when their enables are the same function, even if
 the RTL writes them differently. A small group can also join the gate of a
 larger one when its enable implies the other. The group then keeps its own
 enable behind the shared gate, so it loads only when its own enable holds.
-Both are proved before they are used. `synth.clock_gate.implication` turns
-the second on or off. `synth.clock_gate.implication_conflicts` is the SAT
-effort for one proof, and `synth.clock_gate.max_candidates` is how many
+Both are proved before they are used. `synth.clock_gating.implication` turns
+the second on or off. `synth.clock_gating.implication_conflicts` is the SAT
+effort for one proof, and `synth.clock_gating.max_candidates` is how many
 gates a small group asks about. A proof that is not decided is not used, and
 the step names those registers in a note.
 
 `min_width` is the fewest register bits that share a gate. It is 4 by
 default. A gate costs area and a clock tree level, so a small group may not
 pay. Try other widths and compare the power. Sharing by implication is off
-by default; turn it on with `synth.clock_gate.implication` when you want to
+by default; turn it on with `synth.clock_gating.implication` when you want to
 gate the few extra bits it finds.
 
 The step prints one note per module and class. Read them to see where the

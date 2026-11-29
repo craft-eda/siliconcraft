@@ -29,7 +29,7 @@ use sc_word::{Numbering, WModuleId, WordIr, number_module};
 
 use crate::word::WordSubject;
 
-/// What [`value_numbering`] did.
+/// What [`gvn`] did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NumberingCounts {
     /// Ops with a key.
@@ -50,7 +50,7 @@ fn bad(d: Diagnostic) -> Diagnostic {
 ///
 /// # Errors
 /// A diagnostic of the Word IR edits, which only a fault of the pass can cause.
-pub fn value_numbering(word: &WordIr) -> Result<(WordIr, NumberingCounts), Diagnostic> {
+pub fn gvn(word: &WordIr) -> Result<(WordIr, NumberingCounts), Diagnostic> {
     let modules: Vec<WModuleId> = word
         .modules()
         .into_iter()
@@ -78,25 +78,25 @@ pub fn value_numbering(word: &WordIr) -> Result<(WordIr, NumberingCounts), Diagn
     Ok((ir, counts))
 }
 
-/// The pass of [`value_numbering`] for the runner.
+/// The pass of [`gvn`] for the runner.
 #[derive(Debug, Default)]
-pub struct ValueNumbering {
+pub struct Gvn {
     /// What the last run did.
     pub counts: NumberingCounts,
 }
 
-impl ValueNumbering {
+impl Gvn {
     /// The description of the pass.
     pub const META: PassMeta = PassMeta::new(
-        "value_numbering",
+        "gvn",
         "Make equal Word IR values one value (common subexpression elimination) inside each module",
         IrKind::Word,
     )
     .with_parts(&[sc_api::fact::Fact::Word], &[sc_api::fact::Fact::Word])
     .with_knobs(&["synth"])
     .with_facts(&[sc_api::fact::Fact::Word], &[], &[])
-    .with_after(&["narrow"])
-    .with_gate("synth.word.value_numbering")
+    .with_after(&["width_reduce"])
+    .with_gate("synth.word.gvn")
     .hostable()
     .with_check(CheckKind::Output {
         by: OutputBy::Simulate {
@@ -105,7 +105,7 @@ impl ValueNumbering {
     });
 }
 
-impl Pass<WordSubject> for ValueNumbering {
+impl Pass<WordSubject> for Gvn {
     type Evidence = ();
 
     fn meta(&self) -> PassMeta {
@@ -113,7 +113,7 @@ impl Pass<WordSubject> for ValueNumbering {
     }
 
     fn run(&mut self, subject: &mut WordSubject, _env: &mut Env) -> Result<(), Diagnostic> {
-        let (ir, counts) = value_numbering(&subject.ir)?;
+        let (ir, counts) = gvn(&subject.ir)?;
         subject.ir = ir;
         self.counts = counts;
         Ok(())

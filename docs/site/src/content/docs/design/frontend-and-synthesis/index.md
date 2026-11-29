@@ -3,7 +3,7 @@ title: Frontend and synthesis
 description: From RTL to the Word IR, the Bit IR, and the reference flow for comparison.
 ---
 
-This group covers how RTL becomes a circuit. A separate process elaborates the sources, the lowering turns the result into the Word IR, and the Bit IR is the bit-level circuit that the synthesis passes work on. `synth.lower` converts the Word IR into the Bit IR, `synth.remove_unread` removes the registers that nothing reads and `synth.logic_opt` optimises it. `synth.clock_gate` puts clock gates in front of registers that share an enable. The reference synthesis and the pinned designs give the benchmarks something to compare with.
+This group covers how RTL becomes a circuit. A separate process elaborates the sources, the lowering turns the result into the Word IR, and the Bit IR is the bit-level circuit that the synthesis passes work on. `synth.lower` converts the Word IR into the Bit IR, `synth.remove_unread` removes the registers that nothing reads and `synth.logic_opt` optimises it. `synth.clock_gating` puts clock gates in front of registers that share an enable. The reference synthesis and the pinned designs give the benchmarks something to compare with.
 
 ```mermaid
 flowchart LR
@@ -14,7 +14,7 @@ flowchart LR
   word -->|"synth.lower"| bit["Bit IR"]
   bit -->|"synth.remove_unread"| bit2["Bit IR, unread registers removed"]
   bit2 -->|"synth.logic_opt"| abc["ABC worker"]
-  bit2 -->|"synth.clock_gate"| gated["Bit IR, clock gates"]
+  bit2 -->|"synth.clock_gating"| gated["Bit IR, clock gates"]
   sat["SAT solving"] -.->|"equivalence, sweeping"| bit
   src --> ref["Reference synthesis"]
   ref -->|"gate-level netlists"| pin["Pinned designs"]

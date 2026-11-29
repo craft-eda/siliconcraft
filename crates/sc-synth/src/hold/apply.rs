@@ -5,7 +5,7 @@
 //! the modules ([`propagate_port_constants_in`], with the modules that got constants as the ones
 //! whose gates with a constant fanin are folded) and checks it with `Propagated::verify_premises`,
 //! `Propagated::reference` and `check_propagation`: the folding is never trusted. The registers
-//! and the cones they kept alive are left for `RemoveUnread`.
+//! and the cones they kept alive are left for `Dce`.
 //!
 //! [`HoldRefinement`] is the self-check of the pass. It proves the final set again on the input
 //! with the same budget per query (no new search), builds the result again as the input with the
@@ -20,7 +20,7 @@ use sc_bit::{BModuleId, BitIr, Lit, NodeId};
 use sc_check::CheckOpts;
 use sc_kernel::{Env, Job};
 
-use super::HoldConstants;
+use super::SeqConstprop;
 use super::facts::HoldInputs;
 use super::prove::{Dropped, Hyp, Proof, ProofSet, Prover};
 use super::rounds::{Options as RoundOptions, rounds};
@@ -180,7 +180,7 @@ pub(crate) fn substitute_checked(
 /// Proves the claims and rewrites `subject`. The serial parts are the merge of the verdicts per
 /// round (see [`Prover`]) and the propagation (a worklist over replaced nodes, edit-sized).
 pub(super) fn run_proof(
-    h: &mut HoldConstants,
+    h: &mut SeqConstprop,
     subject: &mut BitSubject,
     env: &mut Env,
     opts: &CheckOpts,
@@ -278,7 +278,7 @@ pub(super) fn run_proof(
     Ok(())
 }
 
-/// The self-check of [`HoldConstants`]; see the module documentation.
+/// The self-check of [`SeqConstprop`]; see the module documentation.
 #[derive(Debug, Clone)]
 pub struct HoldRefinement {
     pub(super) inputs: HoldInputs,

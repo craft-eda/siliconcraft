@@ -638,7 +638,7 @@ mod tests {
     #[test]
     fn a_pass_in_a_domain_crate_is_fine() {
         assert_eq!(
-            scan("sc-synth", 3, "regcorr/mod.rs", PASS),
+            scan("sc-synth", 3, "scorr/mod.rs", PASS),
             Vec::<String>::new()
         );
         assert_eq!(scan("sc-pass", 2, "run.rs", PASS), Vec::<String>::new());

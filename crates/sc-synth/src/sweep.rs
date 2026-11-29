@@ -1,6 +1,6 @@
 //! The removal of registers that nothing reads, on the Bit IR.
 //!
-//! [`RemoveUnread`] is a pass of the runner on a [`BitSubject`]. It takes the nodes of
+//! [`Dce`] is a pass of the runner on a [`BitSubject`]. It takes the nodes of
 //! [`BitIr::unread_nodes`] (flops, latches, clock gates and the AND and XOR gates that nothing
 //! reads, found by one backward walk from the module boundary, the cell and instance inputs
 //! and the tri-state port nodes) and kills them in one call of [`BitIr::kill_nodes`].
@@ -144,14 +144,14 @@ pub enum UnreadFault {
 
 /// The pass that removes what nothing reads.
 #[derive(Debug, Default)]
-pub struct RemoveUnread {
+pub struct Dce {
     /// A fault for the tests of the pass; `None` in every flow.
     pub fault: Option<UnreadFault>,
     /// What the last run removed, by module in ID order, only modules that lost something.
     pub removed: Vec<ModuleRemoval>,
 }
 
-impl RemoveUnread {
+impl Dce {
     /// The register bits removed by the last run, over all modules.
     #[must_use]
     pub fn registers(&self) -> u32 {
@@ -182,10 +182,10 @@ impl RemoveUnread {
     }
 }
 
-impl RemoveUnread {
+impl Dce {
     /// The description of the pass.
     pub const META: PassMeta = PassMeta::new(
-        "remove_unread",
+        "dce",
         "Remove the registers, latches and clock gates that nothing reads, and the gates that fed only them",
         IrKind::Bit,
     )
@@ -194,7 +194,7 @@ impl RemoveUnread {
     .with_codes(&["SYN0601", "SYN0603", "SYN0604", "SYN0605", "SYN0606", "SYN0607"])
     .with_phases(&["unread", "unread_check"])
     .with_facts(&[Fact::Bit], &[], &[Fact::Netlist])
-    .with_after(&["hold_constants", "regcorr"])
+    .with_after(&["seq_constprop", "scorr"])
     .hostable()
     .with_check(CheckKind::Output {
         by: OutputBy::Simulate {
@@ -203,7 +203,7 @@ impl RemoveUnread {
     });
 }
 
-impl Pass<BitSubject> for RemoveUnread {
+impl Pass<BitSubject> for Dce {
     type Evidence = ();
 
     fn meta(&self) -> PassMeta {
@@ -358,7 +358,7 @@ fn blank_dead(
     Ok(())
 }
 
-/// The refinement check of [`RemoveUnread`], by node ID as the module docs say.
+/// The refinement check of [`Dce`], by node ID as the module docs say.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct BitRefinement;
 

@@ -172,7 +172,7 @@ pub fn name_unclaimed(target: &Path, root: &Path) -> Result<Option<String>> {
     }
 }
 
-/// `path` with its longest existing ancestor canonicalised and the rest appended: the path
+/// `path` with its longest existing ancestor canonicalized and the rest appended: the path
 /// that `canonicalize` gives once the missing folders exist, if none of them is a link.
 #[must_use]
 pub fn resolved(path: &Path) -> PathBuf {

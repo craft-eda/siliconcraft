@@ -6,7 +6,7 @@
 //! classes are proved together by induction and refined to a fixed point (`induct.rs`), and
 //! the proved relations are applied: a constant register is replaced by its constant, an equal
 //! or opposite register by the representative of its class (or its complement). The gates and
-//! registers that nothing reads then go with `RemoveUnread`.
+//! registers that nothing reads then go with `Dce`.
 //!
 //! The reference point (design page "Register correspondence", rules "Free start", "Reset
 //! phase" and "Paired start" of the equivalence check): the relations are claimed from step
@@ -17,7 +17,7 @@
 //! only when it is a flop; latches, clock gates, cell and instance outputs and module inputs
 //! are free in every step.
 //!
-//! Relation to `HoldConstants`: this pass finds in one module what the hold pass finds there
+//! Relation to `SeqConstprop`: this pass finds in one module what the hold pass finds there
 //! (a register that holds its reset value is a constant that is closed under the step) and
 //! also registers without a reset and equal registers. The hold pass stays for what this one
 //! does not do: the facts that cross module boundaries (a constant port of an instance that
@@ -454,7 +454,7 @@ fn reg_name(ir: &BitIr, id: NodeId) -> Result<String, Diagnostic> {
 
 /// The pass: finds the relations of every module that is not a keep boundary and applies them.
 #[derive(Debug)]
-pub struct RegisterCorrespondence {
+pub struct Scorr {
     opts: CheckOpts,
     gold: Arc<GoldBase>,
     flat: bool,
@@ -464,7 +464,7 @@ pub struct RegisterCorrespondence {
     pub modules: Vec<ModuleSweep>,
 }
 
-impl RegisterCorrespondence {
+impl Scorr {
     /// The pass and its refinement. `opts.budget` is the conflict budget of one solver call;
     /// `gold` is the golden side before any substitution, on which the base of every relation
     /// is asked (`base.rs`); `flat` says that the module of the run is the flat body.
@@ -473,9 +473,9 @@ impl RegisterCorrespondence {
         opts: CheckOpts,
         gold: Arc<GoldBase>,
         flat: bool,
-    ) -> (RegisterCorrespondence, SeqRefinement) {
+    ) -> (Scorr, SeqRefinement) {
         (
-            RegisterCorrespondence {
+            Scorr {
                 opts,
                 gold: gold.clone(),
                 flat,
@@ -597,11 +597,11 @@ fn unread_regs(ir: &BitIr, mods: &[BModuleId]) -> BTreeSet<NodeId> {
         .unwrap_or_default()
 }
 
-impl RegisterCorrespondence {
-    /// The description of the pass. The id keeps the metric names `synth.regcorr.*`. The
+impl Scorr {
+    /// The description of the pass. The id keeps the metric names `synth.scorr.*`. The
     /// relations are proved by induction, and an obligation that is undecided is dropped.
     pub const META: PassMeta = PassMeta::new(
-        "regcorr",
+        "scorr",
         "Merge the constant and the equal or opposite registers that induction proves",
         IrKind::Bit,
     )
@@ -609,15 +609,15 @@ impl RegisterCorrespondence {
     .with_knobs(&["synth", "equiv.reset_steps", "check", "sat"])
     .with_codes(&["SYN1101", "SYN1102", "SYN1103", "SYN1120"])
     .with_facts(&[Fact::Bit], &[], &[Fact::Netlist])
-    .with_after(&["hold_constants"])
-    .with_gate("synth.seq_sweep")
+    .with_after(&["seq_constprop"])
+    .with_gate("synth.scorr")
     .with_check(CheckKind::Claims {
         in_pass: InPassRule::DropUndecided,
         conflicts: "sat.inproc_conflicts",
     });
 }
 
-impl Pass<BitSubject> for RegisterCorrespondence {
+impl Pass<BitSubject> for Scorr {
     type Evidence = Record;
 
     fn meta(&self) -> PassMeta {

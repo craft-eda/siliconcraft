@@ -15,7 +15,7 @@ use sc_kernel::Env;
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta, PassReport, run_pass};
 use sc_synth::SynthKnobs;
 use sc_synth::{
-    BitSubject, ClockGateOpts, ClockGatePass, ClockGateRefinement, GateOp, GateRecord, RelKind,
+    BitSubject, ClockGateOpts, ClockGating, ClockGateRefinement, GateOp, GateRecord, RelKind,
     Relation, Why,
 };
 
@@ -26,7 +26,7 @@ type Edit = Box<dyn Fn(&mut BitSubject, &mut GateRecord)>;
 
 /// A pass that runs the clock gate pass and then edits its result.
 struct Corrupt<'a> {
-    inner: ClockGatePass<'a>,
+    inner: ClockGating<'a>,
     edit: Edit,
 }
 
@@ -70,7 +70,7 @@ struct Run {
 }
 
 fn go(ir: BitIr, min_width: u32, conflicts: u64, edit: Edit) -> Run {
-    let pass = ClockGatePass::new(
+    let pass = ClockGating::new(
         match_lib(),
         ClockGateOpts {
             // The wrapper passes make the implied moves by hand.

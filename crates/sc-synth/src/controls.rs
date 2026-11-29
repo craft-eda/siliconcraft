@@ -2,7 +2,7 @@
 //!
 //! The frontend writes a held value as a multiplexer in front of the register and a
 //! synchronous reset as a branch to a constant: `q <= rst ? 0 : (en ? x : q)` is
-//! `reg(mux(rst, 0, mux(en, x, q)))`. [`take_controls`] makes these the controls of the
+//! `reg(mux(rst, 0, mux(en, x, q)))`. [`ff_extract`] makes these the controls of the
 //! register, the enable and the synchronous reset of the Word IR register, whatever the library:
 //!
 //! - a hold `mux(s, x, q)` (or `mux(s, q, x)`), with `q` the output of the register itself, is
@@ -34,7 +34,7 @@
 //! register whose check does not finish within it gets its operands back, keeps its
 //! multiplexers as data and gets the note `SYN0115`.
 //!
-//! `synth.elaborate` runs the pass ([`TakeControls`]) through the runner right after the
+//! `synth.elaborate` runs the pass ([`FfExtract`]) through the runner right after the
 //! frontend, before it freezes the Word IR, so the saved Word IR, its frozen copy and the
 //! equivalence model carry the controls. The runner checks the result against the Word IR of
 //! the frontend with [`crate::WordRefinement`], which compares every register by its next state.
@@ -65,7 +65,7 @@ use crate::word::WordSubject;
 use sc_api::fact::Fact;
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
 
-/// What [`take_controls`] did, counted in registers (Word IR ops) and bits.
+/// What [`ff_extract`] did, counted in registers (Word IR ops) and bits.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ControlCounts {
     /// Registers that got an enable or a reset.
@@ -390,7 +390,7 @@ pub struct Taken {
 ///
 /// # Errors
 /// As [`take_controls_with`].
-pub fn take_controls(word: &WordIr) -> Result<(WordIr, ControlCounts), Diagnostic> {
+pub fn ff_extract(word: &WordIr) -> Result<(WordIr, ControlCounts), Diagnostic> {
     let t = take_controls_with(word, ProofBudget::DEFAULT, &Job::default())?;
     Ok((t.ir, t.counts))
 }
@@ -1094,7 +1094,7 @@ pub fn verify_controls(
 /// [`take_controls_with`] as a pass of the runner, on the job of the step. `counts` and `notes`
 /// hold what the last run did.
 #[derive(Clone, Debug, Default)]
-pub struct TakeControls {
+pub struct FfExtract {
     /// The bounds of the check of one register.
     pub budget: ProofBudget,
     /// What the last run did.
@@ -1103,10 +1103,10 @@ pub struct TakeControls {
     pub notes: Vec<Diagnostic>,
 }
 
-impl TakeControls {
+impl FfExtract {
     /// The description of the pass.
     pub const META: PassMeta = PassMeta::new(
-        "take_controls",
+        "ff_extract",
         "Make the hold multiplexers and constant reset branches of each register its enable and synchronous reset",
         IrKind::Word,
     )
@@ -1121,7 +1121,7 @@ impl TakeControls {
     });
 }
 
-impl Pass<WordSubject> for TakeControls {
+impl Pass<WordSubject> for FfExtract {
     type Evidence = ();
 
     fn meta(&self) -> PassMeta {

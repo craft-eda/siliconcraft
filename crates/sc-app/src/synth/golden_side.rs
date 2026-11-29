@@ -1,5 +1,5 @@
 //! The golden side as `synth.check` will have it, for the pass that must ask the base of its
-//! relations there (`synth.remove_unread` with `synth.seq_sweep`). It only reads the frozen Word
+//! relations there (`synth.remove_unread` with `synth.scorr`). It only reads the frozen Word
 //! IR.
 
 use std::sync::Arc;

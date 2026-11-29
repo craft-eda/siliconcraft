@@ -1,4 +1,4 @@
-//! Value numbering of the Word IR (`value_numbering`): one unit test for each rule of the key
+//! Value numbering of the Word IR (`gvn`): one unit test for each rule of the key
 //! (a duplicate merges, commuted operands merge, a different mark or attribute does not, the ops
 //! without a key never merge). Each rule is exhaustive with the reference evaluator at widths 1
 //! to 4 and proved by SAT on the lowered circuits at wider widths. The merge has no side
@@ -21,8 +21,8 @@ use sc_kernel::{Env, Job};
 use sc_pass::run_pass;
 use sc_sat::{BatSolver, Budget};
 use sc_synth::{
-    LowerOpts, NumberingCounts, SynthKnobs, ValueNumbering, WordRefinement, WordSubject, lower,
-    value_numbering,
+    LowerOpts, NumberingCounts, SynthKnobs, Gvn, WordRefinement, WordSubject, lower,
+    gvn,
 };
 use sc_word::{
     Bits, Evaluator, OpId, OpKind, OpSpec, Pred, ValueId, WModuleId, WordIr, number_module, refines,
@@ -136,7 +136,7 @@ fn live(ir: &WordIr) -> usize {
 }
 
 fn run(ir: &WordIr) -> (WordIr, NumberingCounts) {
-    value_numbering(ir).unwrap_or_else(|d| panic!("{d:#?}"))
+    gvn(ir).unwrap_or_else(|d| panic!("{d:#?}"))
 }
 
 // ---- the two proofs ---------------------------------------------------------------------------
@@ -1045,14 +1045,14 @@ fn the_pass_runs_through_the_runner_and_its_self_check() {
     for d in SynthKnobs::defs() {
         env.knobs.insert(d.name, d.default);
     }
-    env.step = "value_numbering".into();
+    env.step = "gvn".into();
     env.seed = 1;
     let mut s = WordSubject {
         ir: ir.clone(),
         regions: regions(),
         onehot_conflicts: 1000,
     };
-    let mut pass = ValueNumbering::default();
+    let mut pass = Gvn::default();
     run_pass(&mut env, &mut pass, &mut s, &WordRefinement).unwrap_or_else(|d| panic!("{d:#?}"));
     assert!(pass.counts.merged > 0);
     let (direct, counts) = run(&ir);

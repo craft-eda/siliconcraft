@@ -1,7 +1,7 @@
 //! `bench corpus synth`: the synthesis flow of our platform over the PULP variants.
 //!
 //! The flow: `lib.load` (sky130 HD), `rtl.read`, `synth.elaborate`, `synth.lower`,
-//! `synth.remove_unread`, `synth.logic_opt`, `synth.clock_gate`, `io.read_sdc` (the SDC of the variant, which
+//! `synth.remove_unread`, `synth.logic_opt`, `synth.clock_gating`, `io.read_sdc` (the SDC of the variant, which
 //! `synth.map` requires), `synth.map` (for area), `design.uniquify`,
 //! `synth.insert_ties`, the design-rule steps of buffering (`BACK_STEPS`), `synth.check` and
 //! `io.write_verilog`. Each step is one
@@ -189,7 +189,7 @@ const BACK_STEPS: [(&str, &str, &[Buffering]); 16] = [
     ("lower", "synth.lower", ALL),
     ("sweep", "synth.remove_unread", ALL),
     ("opt", "synth.logic_opt", ALL),
-    ("clock_gate", "synth.clock_gate", ALL),
+    ("clock_gate", "synth.clock_gating", ALL),
     ("constraints", "io.read_sdc", ALL),
     ("datapath", "synth.datapath", ALL),
     ("map", "synth.map", ALL),
@@ -1021,7 +1021,7 @@ fn set_args(
         out.extend(k.sets()?);
     }
     // The clock and the resets of the variant go to every run that has them, so the knob
-    // `synth.hold_constants` finds them; the check of a sweep (`--equiv`) needs them.
+    // `synth.seq_constprop` finds them; the check of a sweep (`--equiv`) needs them.
     let entry = table.get(&v.id);
     if equiv.is_some() && entry.is_none() {
         bail!("{EQUIV_TABLE} has no clock and resets for {}", v.id);
@@ -1045,7 +1045,7 @@ fn set_args(
 }
 
 /// The knobs `equiv.clock` and `equiv.resets` of a table entry as `NAME=VALUE` (the form of
-/// `--set`), which `synth.hold_constants` and the check read.
+/// `--set`), which `synth.seq_constprop` and the check read.
 pub(crate) fn equiv_sets(entry: &EquivEntry) -> Result<Vec<String>> {
     // `--set` reads a TOML value: the table is an inline table (`{ "a" = "low" }`), whose keys
     // and strings are written as JSON strings, which TOML reads the same.
@@ -3277,7 +3277,7 @@ mod tests {
                     let mode = recorded_mode(r.buffering.as_ref().map(|c| c.mode.as_str()));
                     let mut expected = steps_of(mode);
                     // A file from before the remap step has no `remap`, and a file from before
-                    // `synth.clock_gate` has no `clock_gate`.
+                    // `synth.clock_gating` has no `clock_gate`.
                     for step in ["sweep", "remap", "clock_gate", "datapath"] {
                         if !steps.contains(&step) {
                             expected.retain(|x| *x != step);

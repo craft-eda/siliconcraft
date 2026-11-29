@@ -1175,7 +1175,7 @@ hashed as before.\n\n\
 ```toml\n\
 [[step]]\n\
 path = \"gate\"\n\
-command = \"synth.clock_gate\"\n\
+command = \"synth.clock_gating\"\n\
 pipeline = \"bit(clock_gate{min_width=2})\"\n\
 ```\n\n\
 The text is an anchor, the IR of the command (`word`, `bit`, `netlist` or `placed`), and a list of \
@@ -1195,7 +1195,7 @@ A value is a boolean, an integer, a float, a string or an array of strings. Spac
 - An option sets one knob of its pass, for that pass only. It is checked and ranged like any knob \
 and wins over the step table and the flow `[knobs]`. `--set` of the same knob is an error, and a \
 pass that does not read its option is an error. A knob that another command replays (`equiv.*`, \
-`synth.hold_constants`, `synth.seq_sweep`, `synth.clock_gate.enable`, `hier.*`) is never an \
+`synth.seq_constprop`, `synth.scorr`, `synth.clock_gating.enable`, `hier.*`) is never an \
 option; set it as a knob.\n\
 - The passes keep the order of `after`: a pass that consumes the result of another comes later. A \
 pass appears at most once.\n\

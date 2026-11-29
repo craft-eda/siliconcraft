@@ -16,8 +16,8 @@ use sc_pass::run_pass;
 use sc_synth::codes::SYN0530;
 use sc_synth::map::units::UNIT_COST;
 use sc_synth::{
-    BitRefinement, BitSubject, Checked, DatapathKnobs, HoldConstants, HoldInputs, LowerOpts,
-    MapOpts, RemoveUnread, check_golden_hooked, lower, map_design, propagate_port_constants,
+    BitRefinement, BitSubject, Checked, DatapathKnobs, SeqConstprop, HoldInputs, LowerOpts,
+    MapOpts, Dce, check_golden_hooked, lower, map_design, propagate_port_constants,
 };
 use sc_word::{Bits, OpId, OpKind, OpSpec, Reset, ResetKind, ValueId, WModuleId, WordIr};
 
@@ -243,11 +243,11 @@ fn mapped_hold(ir: &WordIr) -> Db {
         env.knobs.insert(d.name, d.default);
     }
     env.step = "hold".into();
-    let (mut pass, refinement) = HoldConstants::proving(inputs(), opts(200_000));
+    let (mut pass, refinement) = SeqConstprop::proving(inputs(), opts(200_000));
     run_pass(&mut env, &mut pass, &mut s, &refinement).unwrap_or_else(|d| panic!("{d:#?}"));
     run_pass(
         &mut env,
-        &mut RemoveUnread::default(),
+        &mut Dce::default(),
         &mut s,
         &BitRefinement,
     )

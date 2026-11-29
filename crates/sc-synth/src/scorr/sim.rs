@@ -439,7 +439,7 @@ mod tests {
     /// enables, set and reset controls, and some that copy another (so there are classes and
     /// constants).
     fn random_model(case: u64, nf: usize, nr: usize, ng: usize) -> Model {
-        let mut rng = Rng::new(case, "regcorr-sim-test", TaskKey(case));
+        let mut rng = Rng::new(case, "scorr-sim-test", TaskKey(case));
         let n = 1 + nf + nr + ng;
         let mut kind = vec![Kind::Const];
         kind.extend((0..nf).map(|_| Kind::Free));

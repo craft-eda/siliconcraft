@@ -14,8 +14,8 @@ use sc_api::fact::{Fact, FactSet, FrameFacts};
 use sc_api::knob::KnobDef;
 use sc_pass::{CheckKind, IrKind, PassMeta, SubjectCodes, walk};
 use sc_synth::{
-    Canonicalise, ClockGatePass, HoldConstants, Narrow, RegisterCorrespondence, RemoveUnread,
-    ShareExclusive, TakeControls, ValueNumbering, runner_codes,
+    Canonicalize, ClockGating, SeqConstprop, WidthReduce, Scorr, Dce,
+    ResourceShare, FfExtract, Gvn, runner_codes,
 };
 
 use crate::codes;
@@ -35,26 +35,26 @@ pub(crate) static PIPELINES: &[Pipeline] = &[
     Pipeline {
         command: "synth.elaborate",
         passes: &[
-            TakeControls::META,
-            Narrow::META,
-            ValueNumbering::META,
-            Canonicalise::META,
-            ShareExclusive::META,
+            FfExtract::META,
+            WidthReduce::META,
+            Gvn::META,
+            Canonicalize::META,
+            ResourceShare::META,
         ],
         subject: runner_codes,
     },
     Pipeline {
         command: "synth.remove_unread",
         passes: &[
-            HoldConstants::META,
-            RegisterCorrespondence::META,
-            RemoveUnread::META,
+            SeqConstprop::META,
+            Scorr::META,
+            Dce::META,
         ],
         subject: runner_codes,
     },
     Pipeline {
-        command: "synth.clock_gate",
-        passes: &[ClockGatePass::META],
+        command: "synth.clock_gating",
+        passes: &[ClockGating::META],
         subject: runner_codes,
     },
 ];
@@ -64,9 +64,9 @@ pub(crate) static PIPELINES: &[Pipeline] = &[
 const REPLAYED: &[&str] = &[
     "equiv",
     "hier",
-    "synth.hold_constants",
-    "synth.seq_sweep",
-    "synth.clock_gate.enable",
+    "synth.seq_constprop",
+    "synth.scorr",
+    "synth.clock_gating.enable",
     "synth.word",
 ];
 
@@ -355,7 +355,7 @@ mod tests {
     }
 
     fn clock_gate(f: impl FnOnce(PassMeta) -> PassMeta) -> Option<String> {
-        check("synth.clock_gate", &[f(ClockGatePass::META)])
+        check("synth.clock_gating", &[f(ClockGating::META)])
     }
 
     #[test]
@@ -414,8 +414,8 @@ mod tests {
     fn an_option_twice_is_app0042() {
         assert_eq!(
             clock_gate(|m| m.with_options(&[
-                ("w", "synth.clock_gate.min_width"),
-                ("w", "synth.clock_gate.implication"),
+                ("w", "synth.clock_gating.min_width"),
+                ("w", "synth.clock_gating.implication"),
             ]))
             .as_deref(),
             Some("APP0042")
@@ -425,16 +425,16 @@ mod tests {
     #[test]
     fn an_option_on_an_unknown_or_undeclared_knob_is_app0043() {
         assert_eq!(
-            clock_gate(|m| m.with_options(&[("w", "synth.clock_gate.nope")])).as_deref(),
+            clock_gate(|m| m.with_options(&[("w", "synth.clock_gating.nope")])).as_deref(),
             Some("APP0043")
         );
         // The knob exists, but no entry of the knobs of the pass covers it.
-        let undeclared = ClockGatePass::META
+        let undeclared = ClockGating::META
             .with_knobs(&["sat"])
-            .with_options(&[("w", "synth.clock_gate.min_width")])
+            .with_options(&[("w", "synth.clock_gating.min_width")])
             .with_check(CheckKind::Exempt { reason: "x" });
         assert_eq!(
-            check("synth.clock_gate", &[undeclared]).as_deref(),
+            check("synth.clock_gating", &[undeclared]).as_deref(),
             Some("APP0043")
         );
     }
@@ -448,26 +448,26 @@ mod tests {
             .find(|k| !k.class.is_semantic() && !under("run", &k.name) && !under("diag", &k.name))
             .map(|k| &*Box::leak(k.name.clone().into_boxed_str()))
             .unwrap();
-        let mut meta = reg.command("synth.clock_gate").unwrap().meta();
+        let mut meta = reg.command("synth.clock_gating").unwrap().meta();
         let knob_list: &'static [&'static str] = Box::leak(Box::new(["synth", "sat", "run", name]));
         meta.knobs = knob_list;
         let opts: &'static [(&str, &str)] = Box::leak(Box::new([("x", name)]));
-        let pass = ClockGatePass::META.with_knobs(knob_list).with_options(opts);
+        let pass = ClockGating::META.with_knobs(knob_list).with_options(opts);
         let d =
-            check_pipeline("synth.clock_gate", &meta, &[pass], &runner_codes(), &table).unwrap();
+            check_pipeline("synth.clock_gating", &meta, &[pass], &runner_codes(), &table).unwrap();
         assert_eq!(d.code().as_str(), "APP0044", "{name}");
         // A run knob is refused the same way, whatever its class.
-        let run = ClockGatePass::META
+        let run = ClockGating::META
             .with_knobs(&["synth", "sat", "run"])
             .with_options(&[("seed", "run.seed")]);
-        let d = check_pipeline("synth.clock_gate", &meta, &[run], &runner_codes(), &table).unwrap();
+        let d = check_pipeline("synth.clock_gating", &meta, &[run], &runner_codes(), &table).unwrap();
         assert_eq!(d.code().as_str(), "APP0044");
     }
 
     #[test]
     fn an_option_on_a_replayed_knob_is_app0045() {
         assert_eq!(
-            clock_gate(|m| m.with_options(&[("enable", "synth.clock_gate.enable")])).as_deref(),
+            clock_gate(|m| m.with_options(&[("enable", "synth.clock_gating.enable")])).as_deref(),
             Some("APP0045")
         );
     }
@@ -478,7 +478,7 @@ mod tests {
             clock_gate(|m| m.with_facts(&[Fact::Bit], &[], &[])).as_deref(),
             Some("APP0046")
         );
-        let wrong = TakeControls::META.with_facts(&[Fact::Word], &[Fact::Bit], &[]);
+        let wrong = FfExtract::META.with_facts(&[Fact::Word], &[Fact::Bit], &[]);
         assert_eq!(
             check("synth.elaborate", &[wrong]).as_deref(),
             Some("APP0046")
@@ -510,8 +510,8 @@ mod tests {
 
     #[test]
     fn a_fact_required_after_it_was_broken_is_app0048() {
-        let first = TakeControls::META.with_facts(&[Fact::Word], &[], &[Fact::Netlist]);
-        let second = Narrow::META.with_facts(&[Fact::Netlist], &[], &[]);
+        let first = FfExtract::META.with_facts(&[Fact::Word], &[], &[Fact::Netlist]);
+        let second = WidthReduce::META.with_facts(&[Fact::Netlist], &[], &[]);
         assert_eq!(
             check("synth.elaborate", &[first, second]).as_deref(),
             Some("APP0048")
@@ -540,7 +540,7 @@ mod tests {
             let m =
                 PassMeta::new(bad, "x", IrKind::Bit).with_check(CheckKind::Exempt { reason: "x" });
             assert_eq!(
-                check("synth.clock_gate", &[m]).as_deref(),
+                check("synth.clock_gating", &[m]).as_deref(),
                 Some("APP0050"),
                 "{bad}"
             );
@@ -555,7 +555,7 @@ mod tests {
             let m =
                 PassMeta::new(bad, "x", IrKind::Bit).with_check(CheckKind::Exempt { reason: "x" });
             assert_eq!(
-                check("synth.clock_gate", &[m]).as_deref(),
+                check("synth.clock_gating", &[m]).as_deref(),
                 Some("APP0053"),
                 "{bad}"
             );
@@ -565,8 +565,8 @@ mod tests {
     #[test]
     fn an_enable_knob_that_is_unknown_not_boolean_or_undeclared_is_app0054() {
         for gate in [
-            "synth.clock_gate.nope",
-            "synth.clock_gate.min_width",
+            "synth.clock_gating.nope",
+            "synth.clock_gating.min_width",
             "sat.inproc_conflicts",
         ] {
             assert_eq!(
@@ -576,24 +576,24 @@ mod tests {
             );
         }
         assert_eq!(
-            clock_gate(|m| m.with_gate("synth.clock_gate.enable")).as_deref(),
+            clock_gate(|m| m.with_gate("synth.clock_gating.enable")).as_deref(),
             None
         );
     }
 
     #[test]
     fn a_pass_twice_in_a_pipeline_is_app0051() {
-        let a = ClockGatePass::META;
+        let a = ClockGating::META;
         assert_eq!(
-            check("synth.clock_gate", &[a, a]).as_deref(),
+            check("synth.clock_gating", &[a, a]).as_deref(),
             Some("APP0051")
         );
     }
 
     #[test]
     fn a_pass_before_the_pass_it_consumes_is_app0052() {
-        let rm = RemoveUnread::META;
-        let hold = HoldConstants::META;
+        let rm = Dce::META;
+        let hold = SeqConstprop::META;
         assert_eq!(
             check("synth.remove_unread", &[rm, hold]).as_deref(),
             Some("APP0052")
@@ -603,13 +603,13 @@ mod tests {
     #[test]
     fn a_runner_code_the_command_does_not_list_is_app0039() {
         let reg = registry();
-        let meta = reg.command("synth.clock_gate").unwrap().meta();
+        let meta = reg.command("synth.clock_gating").unwrap().meta();
         let mut codes = runner_codes();
         codes.mismatch = sc_api::diag::Code::error("SYN0002X");
         let d = check_pipeline(
-            "synth.clock_gate",
+            "synth.clock_gating",
             &meta,
-            &[ClockGatePass::META],
+            &[ClockGating::META],
             &codes,
             &knob_table(&reg),
         )

@@ -2436,7 +2436,7 @@ fn back_steps_with(
 /// The `--set` arguments of a variant, without the thread count: the Slang options as knobs,
 /// the `dont_use` list, the buffering knobs of the kit (always full buffering) and the clock and
 /// resets of the variant from the table (`bench corpus synth` passes the same, so
-/// `synth.hold_constants` finds the reset). A variant without an entry gets none.
+/// `synth.seq_constprop` finds the reset). A variant without an entry gets none.
 fn set_args(
     v: &Variant,
     dont_use: &[String],
@@ -7194,7 +7194,7 @@ mod tests {
             ("lower", "synth.lower"),
             ("sweep", "synth.remove_unread"),
             ("opt", "synth.logic_opt"),
-            ("clock_gate", "synth.clock_gate"),
+            ("clock_gate", "synth.clock_gating"),
             ("constraints", "io.read_sdc"),
             ("datapath", "synth.datapath"),
             ("map", "synth.map"),

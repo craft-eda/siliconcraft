@@ -2,7 +2,7 @@
 //!
 //! The frontend writes a memory as one register for each row, and each row holds through the
 //! `concat` of all rows: `mux(hit_k, x, slice(concat(rows), row k))`. That arm is the bits of the
-//! register of the row, but not its output value, and [`take_controls`] takes only a hold whose
+//! register of the row, but not its output value, and [`ff_extract`] takes only a hold whose
 //! arm is the output value. [`normalise_module`] replaces an arm that resolves (through `slice`
 //! and `concat`) to the whole register by its output, so each row hold is the enable of its
 //! register, and removes the `slice` and `concat` ops that nothing reads then, the whole chain
@@ -10,7 +10,7 @@
 //! is exact: the arm and the output are the same bits. The exact check of the controls reads
 //! such an arm as the register on both of its sides, so it covers this rewrite too.
 //!
-//! The data is followed through the holds and the constant branches as `take_controls` peels it,
+//! The data is followed through the holds and the constant branches as `ff_extract` peels it,
 //! at most [`MAX_DEPTH`] multiplexers deep.
 //!
 //! Cost. A row finds its own bits in the `concat` of all rows by binary search in a table of the
@@ -24,7 +24,7 @@
 //! for each running task, at most [`MAX_DEPTH`] values of its walk; no table or list grows with
 //! the design beyond the module being handled.
 //!
-//! [`take_controls`]: super::take_controls
+//! [`ff_extract`]: super::ff_extract
 //! [`Concats`]: super::holds::Concats
 
 #![allow(

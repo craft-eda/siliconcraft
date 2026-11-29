@@ -1,12 +1,12 @@
 //! Registers that only hold their reset value (#305): the reset and clock facts.
 //!
-//! [`HoldConstants`] is a pass of the runner on a [`BitSubject`]. It runs first in
-//! `synth.remove_unread` when the knob `synth.hold_constants` is on. It computes the [`Facts`]
+//! [`SeqConstprop`] is a pass of the runner on a [`BitSubject`]. It runs first in
+//! `synth.remove_unread` when the knob `synth.seq_constprop` is on. It computes the [`Facts`]
 //! (which input bit of which module is a listed reset port at its active level, or the top clock
 //! port), raises the notes and warnings about the reset table and about the registers whose reset
-//! is not such a port, and runs the in-module fixpoint. Built with [`HoldConstants::proving`] it
+//! is not such a port, and runs the in-module fixpoint. Built with [`SeqConstprop::proving`] it
 //! then proves the claims and rewrites the Bit IR (`prove.rs`, `apply.rs`); built with
-//! [`HoldConstants::new`] it changes nothing.
+//! [`SeqConstprop::new`] it changes nothing.
 //!
 //! The classification of the registers is one task per module (`sc_kernel::try_map`, read-only on
 //! the Bit IR, results in module order), so the notes come in module order at any thread count.
@@ -74,7 +74,7 @@ pub struct ModuleResets {
 
 /// The pass that computes the facts and raises the notes.
 #[derive(Debug, Default)]
-pub struct HoldConstants {
+pub struct SeqConstprop {
     /// The listed reset ports and the clock port of the run.
     pub inputs: HoldInputs,
     /// The facts of the last run.
@@ -115,24 +115,24 @@ pub struct HoldConstants {
     pub extra_hyps: Vec<Hyp>,
 }
 
-impl HoldConstants {
+impl SeqConstprop {
     /// A pass for the ports `inputs`.
     #[must_use]
-    pub fn new(inputs: HoldInputs) -> HoldConstants {
-        HoldConstants {
+    pub fn new(inputs: HoldInputs) -> SeqConstprop {
+        SeqConstprop {
             inputs,
-            ..HoldConstants::default()
+            ..SeqConstprop::default()
         }
     }
 
     /// The pass with the prover and the rewrite on, `opts` giving the budget of every query,
     /// and the self-check that goes with it.
     #[must_use]
-    pub fn proving(inputs: HoldInputs, opts: CheckOpts) -> (HoldConstants, HoldRefinement) {
-        let pass = HoldConstants {
+    pub fn proving(inputs: HoldInputs, opts: CheckOpts) -> (SeqConstprop, HoldRefinement) {
+        let pass = SeqConstprop {
             inputs: inputs.clone(),
             opts: Some(opts),
-            ..HoldConstants::default()
+            ..SeqConstprop::default()
         };
         let refinement = HoldRefinement { inputs, opts };
         (pass, refinement)
@@ -161,11 +161,11 @@ impl HoldConstants {
     }
 }
 
-impl HoldConstants {
+impl SeqConstprop {
     /// The description of the pass. The claim proof of the check is the one of
     /// `HoldRefinement`; a claim that is undecided in the pass is dropped (`SYN0913`).
     pub const META: PassMeta = PassMeta::new(
-        "hold_constants",
+        "seq_constprop",
         "Replace the registers that only hold their reset value by that constant",
         IrKind::Bit,
     )
@@ -184,14 +184,14 @@ impl HoldConstants {
         &[],
         &[sc_api::fact::Fact::Netlist],
     )
-    .with_gate("synth.hold_constants")
+    .with_gate("synth.seq_constprop")
     .with_check(CheckKind::Claims {
         in_pass: InPassRule::DropUndecided,
         conflicts: "sat.inproc_conflicts",
     });
 }
 
-impl Pass<BitSubject> for HoldConstants {
+impl Pass<BitSubject> for SeqConstprop {
     type Evidence = Option<ProofSet>;
 
     fn meta(&self) -> PassMeta {
@@ -242,13 +242,13 @@ impl Pass<BitSubject> for HoldConstants {
         for (&d, name) in done.stats.dirty.iter().zip(0u32..) {
             env.events.metric(
                 None,
-                &format!("synth.hold_constants.dirty_round_{name}"),
+                &format!("synth.seq_constprop.dirty_round_{name}"),
                 f64::from(d),
             );
         }
         env.events.metric(
             None,
-            "synth.hold_constants.rounds",
+            "synth.seq_constprop.rounds",
             f64::from(done.stats.rounds),
         );
         let holds = done.claims;

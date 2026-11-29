@@ -1,4 +1,4 @@
-//! `HoldConstants` (#305, J1): the reset and clock facts, the table notes and the register notes.
+//! `SeqConstprop` (#305, J1): the reset and clock facts, the table notes and the register notes.
 
 #![allow(
     clippy::unwrap_used,
@@ -15,7 +15,7 @@ use sc_db::DpRegionTable;
 use sc_kernel::Env;
 use sc_pass::{Check, run_pass};
 use sc_synth::codes::{SYN0903, SYN0904, SYN0909, SYN0910, SYN0911, SYN0916};
-use sc_synth::{BitRefinement, BitSubject, HoldConstants, HoldInputs, SynthKnobs};
+use sc_synth::{BitRefinement, BitSubject, SeqConstprop, HoldInputs, SynthKnobs};
 
 fn env() -> Env {
     let mut env = Env::default();
@@ -42,7 +42,7 @@ fn run(
     tops: Vec<BModuleId>,
     kept: Vec<BModuleId>,
     inputs: HoldInputs,
-) -> (BitSubject, HoldConstants) {
+) -> (BitSubject, SeqConstprop) {
     let mut s = BitSubject {
         ir,
         regions: DpRegionTable::default(),
@@ -50,7 +50,7 @@ fn run(
         tops,
         kept,
     };
-    let mut pass = HoldConstants::new(inputs);
+    let mut pass = SeqConstprop::new(inputs);
     run_pass(&mut env(), &mut pass, &mut s, &Plain).unwrap();
     (s, pass)
 }
@@ -393,7 +393,7 @@ fn want() -> HoldInputs {
 }
 
 /// The claim of the register `q` in module `m`: its reset value, if claimed.
-fn claim(pass: &HoldConstants, s: &BitSubject, m: BModuleId, q: Lit) -> Option<bool> {
+fn claim(pass: &SeqConstprop, s: &BitSubject, m: BModuleId, q: Lit) -> Option<bool> {
     let i = s.ir.modules().iter().position(|&x| x == m).unwrap();
     pass.claims[i]
         .claims
@@ -740,8 +740,8 @@ use sc_synth::hold::PortHyp;
 fn run_with(
     ir: BitIr,
     kept: Vec<BModuleId>,
-    setup: impl FnOnce(&mut HoldConstants),
-) -> (BitSubject, HoldConstants) {
+    setup: impl FnOnce(&mut SeqConstprop),
+) -> (BitSubject, SeqConstprop) {
     let mut s = BitSubject {
         ir,
         regions: DpRegionTable::default(),
@@ -749,7 +749,7 @@ fn run_with(
         tops: vec![],
         kept,
     };
-    let mut pass = HoldConstants::new(want());
+    let mut pass = SeqConstprop::new(want());
     setup(&mut pass);
     run_pass(&mut env(), &mut pass, &mut s, &Plain).unwrap();
     (s, pass)
@@ -1019,7 +1019,7 @@ fn the_round_bound_is_a_fault_and_leaves_the_bit_ir_alone() {
         tops: vec![],
         kept: vec![],
     };
-    let mut pass = HoldConstants::new(want());
+    let mut pass = SeqConstprop::new(want());
     pass.round_limit = Some(2);
     let err = run_pass(&mut env(), &mut pass, &mut s, &Plain).unwrap_err();
     assert_eq!(*err.code(), SYN0915);
@@ -1110,7 +1110,7 @@ fn the_rounds_do_not_depend_on_the_threads() {
 use sc_bit::{BitPortDir, NodeId};
 use sc_check::CheckOpts;
 use sc_sat::Budget;
-use sc_synth::RemoveUnread;
+use sc_synth::Dce;
 use sc_synth::codes::{SYN0122, SYN0912, SYN0914};
 use sc_synth::hold::{HoldRefinement, Hyp};
 
@@ -1135,22 +1135,22 @@ fn subject(ir: BitIr) -> BitSubject {
     }
 }
 
-type Hook<'a> = &'a dyn Fn(&mut HoldConstants);
+type Hook<'a> = &'a dyn Fn(&mut SeqConstprop);
 
 /// Runs the proving pass with its refinement on `ir`; the subject is restored on an error.
 fn prove_run(
     ir: BitIr,
     opts: CheckOpts,
     hook: Hook<'_>,
-) -> (BitSubject, HoldConstants, Result<(), Diagnostic>) {
+) -> (BitSubject, SeqConstprop, Result<(), Diagnostic>) {
     let mut s = subject(ir);
-    let (mut pass, refinement) = HoldConstants::proving(want(), opts);
+    let (mut pass, refinement) = SeqConstprop::proving(want(), opts);
     hook(&mut pass);
     let r = run_pass(&mut env(), &mut pass, &mut s, &refinement).map(|_| ());
     (s, pass, r)
 }
 
-fn no_hook(_: &mut HoldConstants) {}
+fn no_hook(_: &mut SeqConstprop) {}
 
 fn out_driver(ir: &BitIr, m: BModuleId, name: &str) -> Lit {
     ir.ports_of(m)
@@ -1161,7 +1161,7 @@ fn out_driver(ir: &BitIr, m: BModuleId, name: &str) -> Lit {
         .unwrap()
 }
 
-fn messages(pass: &HoldConstants, code: &str) -> Vec<String> {
+fn messages(pass: &SeqConstprop, code: &str) -> Vec<String> {
     pass.notes()
         .iter()
         .filter(|d| d.code().as_str() == code)
@@ -1188,11 +1188,11 @@ fn a_claimed_register_is_replaced_and_its_dead_cone_removed() {
         ),
         "{m:?}"
     );
-    // The register and the gate are dead after RemoveUnread.
+    // The register and the gate are dead after Dce.
     assert!(s.ir.is_alive(hold.node()) && s.ir.is_alive(g.node()));
     run_pass(
         &mut env(),
-        &mut RemoveUnread::default(),
+        &mut Dce::default(),
         &mut s,
         &BitRefinement,
     )
@@ -1250,7 +1250,7 @@ fn a_refuted_claim_is_syn0912_and_the_bit_ir_is_unchanged() {
     let (ir, t, _, free, _) = wrong_claim_design();
     let before = ir.clone();
     let node = free.node();
-    let hook = move |p: &mut HoldConstants| p.extra_claims.push((t, node, false));
+    let hook = move |p: &mut SeqConstprop| p.extra_claims.push((t, node, false));
     let (s, _, r) = prove_run(ir, check_opts(10_000, true), &hook);
     let e = r.unwrap_err();
     assert_eq!(*e.code(), SYN0912, "{e:?}");
@@ -1265,7 +1265,7 @@ fn a_register_without_reset_is_never_accepted() {
     let (ir, t, _, _, none) = wrong_claim_design();
     let before = ir.clone();
     let node = none.node();
-    let hook = move |p: &mut HoldConstants| p.extra_claims.push((t, node, false));
+    let hook = move |p: &mut SeqConstprop| p.extra_claims.push((t, node, false));
     let (s, _, r) = prove_run(ir, check_opts(10_000, true), &hook);
     let e = r.unwrap_err();
     assert_eq!(*e.code(), SYN0912, "{e:?}");
@@ -1279,7 +1279,7 @@ fn a_register_without_reset_is_never_accepted() {
     // A claim with the wrong reset value fails the base as well.
     let (ir, t, hold, _, _) = wrong_claim_design();
     let node = hold.node();
-    let hook = move |p: &mut HoldConstants| p.extra_claims.push((t, node, true));
+    let hook = move |p: &mut SeqConstprop| p.extra_claims.push((t, node, true));
     let (_, _, r) = prove_run(ir, check_opts(10_000, true), &hook);
     assert!(r.unwrap_err().message.contains("resets to 0, not to 1"));
 }
@@ -1316,7 +1316,7 @@ fn a_drop_keeps_the_verdict_of_the_items_that_did_not_read_the_dropped_claim() {
     });
     observe(&mut ir, t, &[hold, hard, anded]);
     let node = hard.node();
-    let hook = move |p: &mut HoldConstants| p.extra_claims.push((t, node, false));
+    let hook = move |p: &mut SeqConstprop| p.extra_claims.push((t, node, false));
     let (_, pass, r) = prove_run(ir, check_opts(0, false), &hook);
     r.unwrap();
     assert_eq!(messages(&pass, "SYN0913").len(), 1);
@@ -1331,7 +1331,7 @@ fn a_drop_keeps_the_verdict_of_the_items_that_did_not_read_the_dropped_claim() {
 fn an_undecided_claim_is_dropped_with_syn0913_and_the_rest_proceeds() {
     let (ir, t, hold, hard) = hard_design();
     let node = hard.node();
-    let hook = move |p: &mut HoldConstants| p.extra_claims.push((t, node, false));
+    let hook = move |p: &mut SeqConstprop| p.extra_claims.push((t, node, false));
     // No conflict is allowed and nothing reduces the miter first: the decision is open.
     let (s, pass, r) = prove_run(ir.clone(), check_opts(0, false), &hook);
     r.unwrap();
@@ -1382,7 +1382,7 @@ fn a_hypothesis_that_holds_is_used_and_one_that_does_not_is_syn0912() {
     // Tied to 0: the hypothesis is proved in the parent, the claim under it.
     let (ir, c, q) = build(Some(Lit::FALSE));
     let node = q.node();
-    let hook = move |p: &mut HoldConstants| {
+    let hook = move |p: &mut SeqConstprop| {
         p.extra_hyps.push(hyp(c));
         p.extra_claims.push((c, node, false));
     };
@@ -1392,7 +1392,7 @@ fn a_hypothesis_that_holds_is_used_and_one_that_does_not_is_syn0912() {
     // Driven by an input: refuted in the parent.
     let (ir, c, _) = build(None);
     let before = ir.clone();
-    let hook = move |p: &mut HoldConstants| p.extra_hyps.push(hyp(c));
+    let hook = move |p: &mut SeqConstprop| p.extra_hyps.push(hyp(c));
     let (s, _, r) = prove_run(ir, check_opts(10_000, true), &hook);
     let e = r.unwrap_err();
     assert_eq!(*e.code(), SYN0912, "{e:?}");
@@ -1405,7 +1405,7 @@ fn a_hypothesis_that_holds_is_used_and_one_that_does_not_is_syn0912() {
     // A hypothesis on a top is refused before any query.
     let (ir, _, _) = build(Some(Lit::FALSE));
     let t = ir.modules()[1];
-    let hook = move |p: &mut HoldConstants| p.extra_hyps.push(hyp(t));
+    let hook = move |p: &mut SeqConstprop| p.extra_hyps.push(hyp(t));
     let (_, _, r) = prove_run(ir, check_opts(10_000, true), &hook);
     assert!(r.unwrap_err().message.contains("is a top"));
 }
@@ -1460,8 +1460,8 @@ fn the_refinement_catches_a_wrong_propagation_and_a_claim_that_is_not_proved_aga
     let (ir, t) = hold_and(false);
     let before = subject(ir);
     let mut after = before.clone();
-    let (mut pass, refinement): (HoldConstants, HoldRefinement) =
-        HoldConstants::proving(want(), check_opts(10_000, true));
+    let (mut pass, refinement): (SeqConstprop, HoldRefinement) =
+        SeqConstprop::proving(want(), check_opts(10_000, true));
     let proof = sc_pass::Pass::run(&mut pass, &mut after, &mut env()).unwrap();
     refinement
         .check(&before, &after, &proof, &env(), 0)
@@ -1696,7 +1696,7 @@ fn a_claim_that_rests_on_a_dropped_hypothesis_is_dropped_too() {
         value: false,
     };
     let node = q.node();
-    let hook = move |p: &mut HoldConstants| {
+    let hook = move |p: &mut SeqConstprop| {
         p.extra_hyps.push(hyp);
         p.extra_claims.push((c, node, false));
     };
@@ -1731,7 +1731,7 @@ fn a_drop_gives_the_same_result_at_any_thread_count() {
         value: false,
     };
     let out = sc_kernel::determinism_check(|| {
-        let hook = move |p: &mut HoldConstants| {
+        let hook = move |p: &mut SeqConstprop| {
             p.extra_hyps.push(hyp);
             p.extra_claims.push((c, node, false));
         };
@@ -1758,13 +1758,13 @@ fn a_drop_gives_the_same_result_at_any_thread_count() {
 
 // ---- J3 and J4 together: the rounds feed the prover ----
 
-/// Runs the proving pass, then `RemoveUnread`, and returns the subject.
-fn prove_and_remove(ir: BitIr) -> (BitSubject, HoldConstants) {
+/// Runs the proving pass, then `Dce`, and returns the subject.
+fn prove_and_remove(ir: BitIr) -> (BitSubject, SeqConstprop) {
     let (mut s, pass, r) = prove_run(ir, check_opts(10_000, true), &no_hook);
     r.unwrap();
     run_pass(
         &mut env(),
-        &mut RemoveUnread::default(),
+        &mut Dce::default(),
         &mut s,
         &BitRefinement,
     )
@@ -1838,7 +1838,7 @@ fn a_dropped_port_bit_and_a_dropped_register_are_unknown_in_the_rounds_again() {
     let (t, clk, rst, _) = top(&mut ir);
     let o = ir.inst(t, c, "u", &[rst.not(), clk, Lit::FALSE]).unwrap().1[0];
     ir.add_output(t, "o", 0, o).unwrap();
-    let mut pass = HoldConstants::new(want());
+    let mut pass = SeqConstprop::new(want());
     let mut s = subject(ir);
     run_pass(&mut env(), &mut pass, &mut s, &Plain).unwrap();
     let facts = pass.facts.clone();

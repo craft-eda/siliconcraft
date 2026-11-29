@@ -129,7 +129,7 @@ impl Default for LowerOpts {
 }
 
 impl LowerOpts {
-    /// The options of the flow: with `gating` (`synth.clock_gate.enable`) every register enable
+    /// The options of the flow: with `gating` (`synth.clock_gating.enable`) every register enable
     /// stays on its flop. `synth.lower` and the golden side of `synth.check` and of the register
     /// correspondence take them from here, so all lower the Word IR the same way.
     #[must_use]

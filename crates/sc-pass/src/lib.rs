@@ -8,6 +8,7 @@
 
 mod facts;
 mod meta;
+pub mod names;
 mod pipeline;
 pub mod rewrite;
 mod run;

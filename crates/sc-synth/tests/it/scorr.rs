@@ -1,4 +1,4 @@
-//! The register correspondence (`synth.seq_sweep`): constants and equal or opposite registers
+//! The register correspondence (`synth.scorr`): constants and equal or opposite registers
 //! found by simulation and proved by induction.
 #![allow(
     clippy::unwrap_used,
@@ -15,7 +15,7 @@ use sc_pass::run_pass;
 use sc_sat::Budget;
 use sc_synth::inline::inline_flat;
 use sc_synth::{
-    BitRefinement, BitSubject, GoldBase, HoldInputs, RegisterCorrespondence, RemoveUnread,
+    BitRefinement, BitSubject, GoldBase, HoldInputs, Scorr, Dce,
     SynthKnobs,
 };
 
@@ -101,7 +101,7 @@ fn never(ir: &mut BitIr, m: BModuleId, en: Lit, x: Lit) -> Lit {
 
 struct Run {
     s: BitSubject,
-    pass: RegisterCorrespondence,
+    pass: Scorr,
     removed: u32,
 }
 
@@ -128,9 +128,9 @@ fn run_on(gold: BitIr, ir: BitIr, top: BModuleId, steps: u32, flat: bool) -> Run
         tops: vec![top],
         kept: vec![],
     };
-    let (mut pass, refinement) = RegisterCorrespondence::new(opts(), gold, flat);
+    let (mut pass, refinement) = Scorr::new(opts(), gold, flat);
     run_pass(&mut env(), &mut pass, &mut s, &refinement).unwrap();
-    let mut rm = RemoveUnread::default();
+    let mut rm = Dce::default();
     run_pass(&mut env(), &mut rm, &mut s, &BitRefinement).unwrap();
     Run {
         s,
@@ -561,7 +561,7 @@ fn a_synchronous_reset_derived_from_a_register_takes_one_more_step() {
 fn the_register_correspondence_is_on_by_default() {
     let def = SynthKnobs::defs()
         .into_iter()
-        .find(|d| d.name == "synth.seq_sweep")
+        .find(|d| d.name == "synth.scorr")
         .expect("the knob is declared");
     assert_eq!(def.default, sc_api::knob::KnobValue::Bool(true));
 }

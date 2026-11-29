@@ -22,7 +22,7 @@
 //! comparable only between the two sides of this tool.
 //!
 //! The flow is the one of `bench corpus pnr` (`pulp::pnr::run`), which gives it the
-//! `equiv.clock` and `equiv.resets` of `bench/corpus/pulp-equiv.toml`, so `synth.hold_constants`
+//! `equiv.clock` and `equiv.resets` of `bench/corpus/pulp-equiv.toml`, so `synth.seq_constprop`
 //! (default on) finds the clock and the resets; a variant without an entry gets the note SYN0903.
 //!
 //! The reference is the script `bench/reference/aig.ys` (the lines of `synth.ys`, with the `abc`

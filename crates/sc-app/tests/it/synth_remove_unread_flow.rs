@@ -204,11 +204,11 @@ fn check_runs_no_hold_step_with_the_knob_off_whatever_equiv_resets_says() {
     let mut c = ctx_with(&reg, word_ir_with(true));
     c.env
         .knobs
-        .insert("synth.hold_constants".into(), KnobValue::Bool(false));
+        .insert("synth.seq_constprop".into(), KnobValue::Bool(false));
     // The register correspondence would find `spare` too; it has its own knob.
     c.env
         .knobs
-        .insert("synth.seq_sweep".into(), KnobValue::Bool(false));
+        .insert("synth.scorr".into(), KnobValue::Bool(false));
     c.env.knobs.insert(
         "equiv.resets".into(),
         KnobValue::Map([("rst".to_owned(), "high".to_owned())].into()),
@@ -341,7 +341,7 @@ fn check_accounts_for_a_register_that_only_a_kept_enable_shows_as_held() {
     let mut c = ctx_with(&reg, word_ir_enabled_hold());
     c.env
         .knobs
-        .insert("synth.clock_gate.enable".into(), KnobValue::Bool(true));
+        .insert("synth.clock_gating.enable".into(), KnobValue::Bool(true));
     c.env.knobs.insert(
         "equiv.resets".into(),
         KnobValue::Map([("rst".to_owned(), "high".to_owned())].into()),
@@ -354,7 +354,7 @@ fn check_accounts_for_a_register_that_only_a_kept_enable_shows_as_held() {
     // step is the one that has to.
     c.env
         .knobs
-        .insert("synth.seq_sweep".into(), KnobValue::Bool(false));
+        .insert("synth.scorr".into(), KnobValue::Bool(false));
     call(&reg, &mut c, "synth.lower").unwrap();
     let _ = crate::synth_check::emitted(&mut c);
     let out = call(&reg, &mut c, "synth.remove_unread").unwrap();
@@ -368,7 +368,7 @@ fn check_accounts_for_a_register_that_only_a_kept_enable_shows_as_held() {
         .collect();
     assert_eq!(
         unrecorded,
-        ["4 register facts are not recorded for sign-off: `synth.seq_sweep` is off"]
+        ["4 register facts are not recorded for sign-off: `synth.scorr` is off"]
     );
     call(&reg, &mut c, "synth.map").unwrap();
     assert_eq!(out["registers_removed"], 4, "{out}");

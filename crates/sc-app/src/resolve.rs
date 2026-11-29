@@ -93,6 +93,13 @@ pub fn knob_value(name: &str, v: &toml::Value) -> Result<KnobValue, Diagnostic> 
     }
 }
 
+/// The words that tell a user of an old knob name the new one; empty for any other name.
+fn renamed_hint(name: &str) -> String {
+    sc_pass::names::renamed_knob(name)
+        .map(|new| format!(" (renamed to `{new}`)"))
+        .unwrap_or_default()
+}
+
 /// Walks a knob table into `knob name -> checked value`.
 fn flatten(
     reg: &Registry,
@@ -109,7 +116,7 @@ fn flatten(
         let unknown = || {
             Diagnostic::new(
                 codes::KNOB_UNKNOWN,
-                format!("unknown knob `{path}`; see the knobs reference page"),
+                format!("unknown knob `{path}`{}; see the knobs reference page", renamed_hint(&path)),
             )
         };
         if let Some(def) = reg.knob(&path) {
@@ -233,7 +240,7 @@ pub fn check_set(
         let Some(def) = reg.knob(name) else {
             return Err(Diagnostic::new(
                 codes::KNOB_UNKNOWN,
-                format!("unknown knob `{name}` in `--set`; see the knobs reference page"),
+                format!("unknown knob `{name}` in `--set`{}; see the knobs reference page", renamed_hint(name)),
             ));
         };
         chosen.insert(name.clone(), def.check(v)?);

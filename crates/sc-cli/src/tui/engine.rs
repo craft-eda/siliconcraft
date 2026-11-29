@@ -554,8 +554,8 @@ impl Engine {
 
 /// Makes the file names in the params at `paths` (the `inputs` and `outputs` of the command
 /// meta, as field paths) absolute, so the lines and a saved flow mean the same from any
-/// directory. A path that exists is canonicalised; one that does not is made absolute with
-/// its folder canonicalised when that exists.
+/// directory. A path that exists is canonicalized; one that does not is made absolute with
+/// its folder canonicalized when that exists.
 pub(crate) fn absolutize<'a>(
     params: &mut serde_json::Value,
     paths: impl Iterator<Item = &'a &'a str>,

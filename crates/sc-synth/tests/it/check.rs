@@ -19,7 +19,7 @@ use sc_sat::Budget;
 use sc_synth::codes::{SYN0518, SYN0527, SYN0528, SYN0530, SYN0533, SYN0543};
 use sc_synth::map::units::UNIT_COST;
 use sc_synth::{
-    BitRefinement, BitSubject, Checked, DatapathKnobs, LitNets, LowerOpts, MapOpts, RemoveUnread,
+    BitRefinement, BitSubject, Checked, DatapathKnobs, LitNets, LowerOpts, MapOpts, Dce,
     check_golden, check_golden_inlined, check_golden_with, check_netlist, lower, map_design,
     propagate_port_constants,
 };
@@ -1945,7 +1945,7 @@ fn mapped_after_removal_keeping(ir: &WordIr, kept: &[&str]) -> Db {
     env.step = "sweep".into();
     run_pass(
         &mut env,
-        &mut RemoveUnread::default(),
+        &mut Dce::default(),
         &mut s,
         &BitRefinement,
     )

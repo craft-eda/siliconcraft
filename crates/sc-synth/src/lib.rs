@@ -41,13 +41,13 @@ pub mod matchlib;
 pub mod narrow;
 mod passes;
 pub use passes::runner_codes;
-pub mod canonicalise;
+pub mod canonicalize;
 pub mod prefix;
 pub mod prefix_scan;
 pub mod progress;
-pub mod regcorr;
+pub mod scorr;
 pub mod rewrite;
-pub mod share_exclusive;
+pub mod resource_share;
 pub mod shared;
 pub mod specialise;
 pub mod stored;
@@ -55,26 +55,26 @@ pub mod strash;
 pub mod sweep;
 pub mod timing;
 pub mod tops;
-pub mod value_numbering;
+pub mod gvn;
 pub mod word;
 
-pub use canonicalise::{CanonCounts, Canonicalise, canonicalise, canonicalise_with};
+pub use canonicalize::{CanonCounts, Canonicalize, canonicalize, canonicalize_with};
 pub use check::{
     Checked, GoldMode, GoldenBit, TreeCounts, check_golden, check_golden_held, check_golden_hooked,
     check_golden_inlined, check_golden_shared, check_golden_units, check_golden_with, check_opts,
     golden_bit,
 };
 pub use clock_gate::{
-    ClassCount, ClockGateOpts, ClockGatePass, ClockGateRefinement, EqualOpen, GateClass, GateEn,
+    ClassCount, ClockGateOpts, ClockGating, ClockGateRefinement, EqualOpen, GateClass, GateEn,
     GateOp, GateRecord, GateReport, RelKind, Relation, Why, enables_kept_for_gating,
 };
 pub use codes::CODES;
 pub use controls::{
-    Carriers, ControlCounts, ENUMERATE_SELECTS, FlopKind, Limit, ProofBudget, TakeControls, Taken,
-    Unproven, holds::verify_holds, take_controls, take_controls_with, verify_controls,
+    Carriers, ControlCounts, ENUMERATE_SELECTS, FlopKind, Limit, ProofBudget, FfExtract, Taken,
+    Unproven, holds::verify_holds, ff_extract, take_controls_with, verify_controls,
 };
 pub use equiv_record::{EQUIV_RECORD, EquivRecord, RecordKind, RecordRow};
-pub use hold::{Facts, HoldConstants, HoldInputs, ProofSet};
+pub use hold::{Facts, SeqConstprop, HoldInputs, ProofSet};
 pub use knobs::{
     ClockGateKnobs, DatapathKnobs, EquivPortKnobs, HierKnobs, LogicOptKnobs, MapKnobs,
     ProviderKnobs, SynthKnobs, WireTrialKnobs, WordPassKnobs,
@@ -106,12 +106,12 @@ pub use matchlib::{
     MatchedOutput, MultiCell, MultiLeftOut, MultiMatch, MultiOutput, MultiReason, Reason,
     RegionBuffer, ScanMux, best_tie, tie_cell, tie_output, usable,
 };
-pub use narrow::{Narrow, NarrowCounts, narrow};
+pub use narrow::{WidthReduce, NarrowCounts, narrow};
 pub use progress::{CheckProgress, LiveProgress};
-pub use regcorr::base::GoldBase;
-pub use regcorr::check::{Copies, Occurrences, Placement, add_copies, occurrences_of};
-pub use regcorr::{ModuleSweep, RegisterCorrespondence, SeqRefinement};
-pub use share_exclusive::{ExclusiveCounts, ShareExclusive, ShareOpts, share_exclusive};
+pub use scorr::base::GoldBase;
+pub use scorr::check::{Copies, Occurrences, Placement, add_copies, occurrences_of};
+pub use scorr::{ModuleSweep, Scorr, SeqRefinement};
+pub use resource_share::{ExclusiveCounts, ResourceShare, ShareOpts, resource_share};
 pub use specialise::{
     EqPremise, Equated, Forced, ModuleConstants, Premise, Propagated, check_propagation,
     propagate_port_constants, propagate_port_constants_in, tops_in,
@@ -121,11 +121,11 @@ pub use stored::{
     StoredLitNets,
 };
 pub use strash::{Strash, StrashReport};
-pub use sweep::{BitRefinement, BitSubject, ModuleRemoval, RemoveUnread, UnreadFault};
+pub use sweep::{BitRefinement, BitSubject, ModuleRemoval, Dce, UnreadFault};
 pub use timing::{
     Bounds, DelayMode, LitNets, ModuleNets, NetShape, NetWire, NoWire, PlacedWire, RegionBounds,
     SpanWire, TimingProvider, TrialWire, WireModel, WlmWire, wire_model,
 };
 pub use tops::{CopyMode, TOPS, Tops, applied_in, blocks_in, is_module_of, word_ids_of};
-pub use value_numbering::{NumberingCounts, ValueNumbering, value_numbering};
+pub use gvn::{NumberingCounts, Gvn, gvn};
 pub use word::{WordRefinement, WordSubject};

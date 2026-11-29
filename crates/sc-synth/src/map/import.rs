@@ -3298,8 +3298,8 @@ pub(crate) fn compare_netlist(
     let (canon, extra, copy_ix) = copies_to_check(gold, design, &by_name);
     // The golden side before any substitution, for the base of the recorded relations.
     let seq_base = match hold {
-        Some(hc) if pass == Pass::Check && hc.inputs.seq_sweep => Some(
-            crate::regcorr::base::GoldBase::new(
+        Some(hc) if pass == Pass::Check && hc.inputs.scorr => Some(
+            crate::scorr::base::GoldBase::new(
                 gold.clone(),
                 hc.inputs,
                 applied,
@@ -3355,20 +3355,20 @@ pub(crate) fn compare_netlist(
         done.held = held.registers;
         done.hold_rounds = held.rounds;
         done.notes.extend(held.notes);
-        // The relations that the register correspondence recorded (`regcorr::check`), proved
+        // The relations that the register correspondence recorded (`scorr::check`), proved
         // here and not searched for.
         if let Some(base) = &seq_base {
             let rows = design
                 .ext::<crate::stored::SeqRelations>(&crate::stored::SEQ_RELATIONS)
                 .map(crate::stored::SeqRelations::rows)
                 .unwrap_or_default();
-            let given = crate::regcorr::check::Given {
+            let given = crate::scorr::check::Given {
                 rows: &rows,
                 held: &held.replaced,
                 hold_complete: held.dropped == 0 && !hc.inputs.incomplete_hold,
                 inputs: hc.inputs,
             };
-            let merged = crate::regcorr::check::seq_golden(&mut gold, base, &given, opts, job)?;
+            let merged = crate::scorr::check::seq_golden(&mut gold, base, &given, opts, job)?;
             done.held += merged.registers;
             done.notes.extend(merged.notes);
         }

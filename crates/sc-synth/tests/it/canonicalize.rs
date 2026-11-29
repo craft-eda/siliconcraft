@@ -1,4 +1,4 @@
-//! Canonicalisation and folding of the Word IR (`canonicalise`): one unit test for each rule
+//! Canonicalization and folding of the Word IR (`canonicalize`): one unit test for each rule
 //! of `sc_word::fold` (a positive case, a negative case where it must not fire) and for the
 //! marks. Each case runs at widths 1 to 4 and at wider widths. At widths 1 to 4 it is exhaustive
 //! with the reference evaluator: each free value (a `dontcare`) is an input shared by its
@@ -19,7 +19,7 @@ use sc_api::knob::Knobs as _;
 use sc_core::id::DpRegionId;
 use sc_kernel::Env;
 use sc_pass::run_pass;
-use sc_synth::{CanonCounts, Canonicalise, SynthKnobs, WordRefinement, WordSubject, canonicalise};
+use sc_synth::{CanonCounts, Canonicalize, SynthKnobs, WordRefinement, WordSubject, canonicalize};
 use sc_word::{OpKind, OpSpec, Pred, Rule, ValueId, WordIr};
 
 use crate::common::word_oracle::{
@@ -35,7 +35,7 @@ struct Ops {
 }
 
 fn run(ir: &WordIr) -> (WordIr, CanonCounts) {
-    canonicalise(ir).unwrap_or_else(|d| panic!("{d:#?}"))
+    canonicalize(ir).unwrap_or_else(|d| panic!("{d:#?}"))
 }
 
 // ---- the cases --------------------------------------------------------------------------------
@@ -1207,14 +1207,14 @@ fn the_pass_runs_through_the_runner_and_its_self_check() {
     for d in SynthKnobs::defs() {
         env.knobs.insert(d.name, d.default);
     }
-    env.step = "canonicalise".into();
+    env.step = "canonicalize".into();
     env.seed = 1;
     let mut s = WordSubject {
         ir: ir.clone(),
         regions: regions(),
         onehot_conflicts: 1000,
     };
-    let mut pass = Canonicalise::default();
+    let mut pass = Canonicalize::default();
     run_pass(&mut env, &mut pass, &mut s, &WordRefinement).unwrap_or_else(|d| panic!("{d:#?}"));
     assert!(pass.counts.stats.total() > 0);
     let (direct, counts) = run(&ir);
@@ -1322,7 +1322,7 @@ fn the_ops_that_a_rule_adds_come_before_their_readers() {
         b.out("q", r);
         let (after, counts) = run(&b.ir);
         assert!(counts.added > 0);
-        assert_operands_precede(&after, "after canonicalise");
+        assert_operands_precede(&after, "after canonicalize");
         verified(&after);
     }
     let (after, _) = run(&busy());

@@ -111,7 +111,7 @@ pub enum Action {
         no_slang_options: bool,
     },
     /// Take the variants through our synthesis flow with the sky130 HD library (`lib.load`,
-    /// `rtl.read`, `synth.elaborate`, `synth.lower`, `synth.remove_unread`, `synth.logic_opt`, `synth.clock_gate`, `synth.map`,
+    /// `rtl.read`, `synth.elaborate`, `synth.lower`, `synth.remove_unread`, `synth.logic_opt`, `synth.clock_gating`, `synth.map`,
     /// `synth.insert_ties`, `synth.check`, `io.write_verilog`), one `sc run` per step, and
     /// write a result file (tracking only). Needs `nix develop .#synth`.
     Synth {

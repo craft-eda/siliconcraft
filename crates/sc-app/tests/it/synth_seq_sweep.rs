@@ -1,4 +1,4 @@
-//! `synth.seq_sweep` at its default (on): the flow `synth.lower`, `synth.remove_unread`,
+//! `synth.scorr` at its default (on): the flow `synth.lower`, `synth.remove_unread`,
 //! `synth.logic_opt`, `synth.map` and `synth.check` on recorded RTL cases (fake slang, fake `abc`),
 //! with the knob left at its default. Each case asserts that the step ran (counts of the step
 //! output) and that `synth.check` proves the record.
@@ -86,7 +86,7 @@ fn proved(r: &Run) -> Value {
 
 #[test]
 fn the_default_flow_runs_the_step_and_the_check_proves_it() {
-    // No `synth.seq_sweep` is set: the default is on.
+    // No `synth.scorr` is set: the default is on.
     let set = [reset("rst", "high"), clock()];
     let on = run("seq_sweep_sync", false, &set);
     assert_eq!(count(&on.sweep, "merged"), 4, "{}", on.sweep);
@@ -99,7 +99,7 @@ fn the_default_flow_runs_the_step_and_the_check_proves_it() {
     let on_check = proved(&on);
     // The same flow with the knob off keeps the four registers: the step is what removes them.
     let mut off_set = set.to_vec();
-    off_set.push(("synth.seq_sweep", KnobValue::Bool(false)));
+    off_set.push(("synth.scorr", KnobValue::Bool(false)));
     let off = run("seq_sweep_sync", false, &off_set);
     assert_eq!(count(&off.sweep, "merged"), 0);
     // No fact is proved with the step off and no hold constant, so there is nothing to note.

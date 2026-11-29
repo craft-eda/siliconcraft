@@ -667,7 +667,7 @@ mod tests {
     use sc_sat::Budget;
 
     use super::{MAX_ROUNDS, Rel, TASK_COST, Why, fixed_point, tasks};
-    use crate::regcorr::model::Model;
+    use crate::scorr::model::Model;
 
     /// A flop with an asynchronous control that is a chain of `depth` gates, read by `readers`
     /// plain flops: the control is part of the cone of every reader, so the cost of the task

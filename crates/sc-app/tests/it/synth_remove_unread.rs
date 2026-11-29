@@ -58,7 +58,7 @@ fn ctx(reg: &Registry, bit: Option<BitIr>) -> Ctx {
     }
     // These tests build the Bit IR by hand: the register correspondence needs the frozen Word IR
     // that `synth.elaborate` makes (`SYN1116`), and has its own tests.
-    knobs.insert("synth.seq_sweep".into(), KnobValue::Bool(false));
+    knobs.insert("synth.scorr".into(), KnobValue::Bool(false));
     c.env.knobs = knobs;
     if let Some(b) = bit {
         let mut t = c.db.begin();
@@ -205,7 +205,7 @@ fn hold_constants_off_raises_no_hold_note_and_on_raises_the_notes() {
     let mut c = ctx(&reg, Some(design()));
     c.env
         .knobs
-        .insert("synth.hold_constants".into(), KnobValue::Bool(false));
+        .insert("synth.seq_constprop".into(), KnobValue::Bool(false));
     call(&reg, &mut c).unwrap();
     assert!(
         emitted(&mut c)
@@ -216,7 +216,7 @@ fn hold_constants_off_raises_no_hold_note_and_on_raises_the_notes() {
     let mut c = ctx(&reg, Some(design()));
     c.env
         .knobs
-        .insert("synth.hold_constants".into(), KnobValue::Bool(true));
+        .insert("synth.seq_constprop".into(), KnobValue::Bool(true));
     let out = call(&reg, &mut c).unwrap();
     assert_eq!(out["registers_removed"], 3);
     let codes: Vec<_> = emitted(&mut c)
@@ -229,7 +229,7 @@ fn hold_constants_off_raises_no_hold_note_and_on_raises_the_notes() {
     let mut c = ctx(&reg, Some(design()));
     c.env
         .knobs
-        .insert("synth.hold_constants".into(), KnobValue::Bool(true));
+        .insert("synth.seq_constprop".into(), KnobValue::Bool(true));
     c.env.knobs.insert(
         "equiv.resets".into(),
         KnobValue::Map([("rst_n".to_owned(), "low".to_owned())].into()),

@@ -526,7 +526,7 @@ pub(crate) fn gate_shape(c: &SeqCell) -> Option<GateShape> {
     })
 }
 
-/// The controls the usable flops of `lib` can carry, for `take_controls`.
+/// The controls the usable flops of `lib` can carry, for `ff_extract`.
 #[must_use]
 pub fn carriers(lib: &MatchLib) -> crate::controls::Carriers {
     crate::controls::Carriers::new(

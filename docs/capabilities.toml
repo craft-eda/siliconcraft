@@ -474,7 +474,7 @@ need = "Remove registers proven constant or equal; find constant, equal and oppo
 reference = "Yosys opt_dff, ABC scorr"
 status = "in-progress"
 issues = [208]
-note = "`synth.seq_sweep` (on by default) proves constant and equal flops by induction and replaces them; only flops are related, not internal gates. `io.write_equiv_record` writes the applied facts by golden register name, and `equiv.netlist` takes them as candidate hints."
+note = "`synth.scorr` (on by default) proves constant and equal flops by induction and replaces them; only flops are related, not internal gates. `io.write_equiv_record` writes the applied facts by golden register name, and `equiv.netlist` takes them as candidate hints."
 
 [[capability]]
 guide = "preparing/macros-and-black-boxes#rtl-black-boxes"
@@ -584,7 +584,7 @@ need = "Insert clock gates for power"
 reference = "cgt (clock-gate insertion; enable conditions proved by simulation and SAT)"
 status = "done"
 issues = [209]
-note = "`synth.clock_gate` (on by default) puts one library clock gate in front of each group of flops that share a clock and an enable; every merge is proved by SAT. A memory written by rows gets one gate for each row, because `synth.elaborate` makes each row hold an enable of its register; a memory with a bit mask has one enable for each bit and is not changed."
+note = "`synth.clock_gating` (on by default) puts one library clock gate in front of each group of flops that share a clock and an enable; every merge is proved by SAT. A memory written by rows gets one gate for each row, because `synth.elaborate` makes each row hold an enable of its register; a memory with a bit mask has one enable for each bit and is not changed."
 
 [[capability]]
 guide = "synthesis/logic-optimisation#retiming"
@@ -1946,7 +1946,7 @@ need = "Name, order and configure the passes of a step in the flow file"
 reference = "MLIR pass pipeline text"
 status = "done"
 issues = [1568]
-note = "A step names the passes of its command in the `pipeline` key, with options for each pass; the step key holds the canonical text; the commands `synth.elaborate`, `synth.remove_unread` and `synth.clock_gate` take it."
+note = "A step names the passes of its command in the `pipeline` key, with options for each pass; the step key holds the canonical text; the commands `synth.elaborate`, `synth.remove_unread` and `synth.clock_gating` take it."
 
 [[capability]]
 guide = "working/commands-and-flows#enabling-and-disabling-steps"
@@ -2099,7 +2099,7 @@ note = "Expected impact: high. Published source: Kim 1998, Verma 2008."
 
 [[capability]]
 guide = "synthesis/datapath#multi-operand-sums"
-name = "Multi-operand sum canonicalisation and re-association"
+name = "Multi-operand sum canonicalization and re-association"
 need = "Compose, split and reorder multi-operand sums before implementation."
 reference = "none"
 status = "planned"
@@ -2710,7 +2710,7 @@ need = "Propagate constants through registers under an assumed reset state."
 reference = "none"
 status = "done"
 issues = [305]
-note = "`synth.hold_constants` (on by default) finds the registers that hold their reset value from the reset and clock ports and replaces them by the constant."
+note = "`synth.seq_constprop` (on by default) finds the registers that hold their reset value from the reset and clock ports and replaces them by the constant."
 
 [[capability]]
 guide = "preparing/power-intent#constants-that-break-power-intent"

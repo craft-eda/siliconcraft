@@ -1,4 +1,4 @@
-//! Sharing of mutually exclusive operators (`share_exclusive`): one test for each decision of
+//! Sharing of mutually exclusive operators (`resource_share`): one test for each decision of
 //! the activation walk, one for each op kind that shares, one for each check that keeps a share
 //! sound, and the marks. Each share is exhaustive at widths 1 to 4 against the reference
 //! evaluator (each `dontcare` an input shared by its readers) and proved by SAT on the lowered
@@ -16,8 +16,8 @@ use sc_core::id::DpRegionId;
 use sc_kernel::{Env, Job};
 use sc_pass::run_pass;
 use sc_synth::{
-    ExclusiveCounts, ShareExclusive, ShareOpts, SynthKnobs, WordRefinement, WordSubject,
-    share_exclusive,
+    ExclusiveCounts, ResourceShare, ShareOpts, SynthKnobs, WordRefinement, WordSubject,
+    resource_share,
 };
 use sc_word::{OpKind, OpSpec, Pred, ValueId, WordIr};
 
@@ -28,7 +28,7 @@ fn run_with(ir: &WordIr, gain: bool, conflicts: u64) -> (WordIr, ExclusiveCounts
         conflicts,
         require_gain: gain,
     };
-    share_exclusive(ir, &opts, &Job::default()).unwrap_or_else(|d| panic!("{d:#?}"))
+    resource_share(ir, &opts, &Job::default()).unwrap_or_else(|d| panic!("{d:#?}"))
 }
 
 /// Shares every kind and width, as the rules are tested.
@@ -519,7 +519,7 @@ fn a_value_read_by_an_instance_is_always_active() {
     b.out("ox", ox);
     let o = b.mux(i.s, z, y);
     b.out("o", o);
-    let (after, counts) = share_exclusive(
+    let (after, counts) = resource_share(
         &b.ir,
         &ShareOpts {
             conflicts: 1000,
@@ -1008,14 +1008,14 @@ fn the_pass_runs_through_the_runner_and_its_self_check() {
     {
         env.knobs.insert(d.name, d.default);
     }
-    env.step = "share_exclusive".into();
+    env.step = "resource_share".into();
     env.seed = 1;
     let mut s = WordSubject {
         ir: ir.clone(),
         regions: crate::common::word_oracle::regions(),
         onehot_conflicts: 1000,
     };
-    let mut pass = ShareExclusive::default();
+    let mut pass = ResourceShare::default();
     run_pass(&mut env, &mut pass, &mut s, &WordRefinement).unwrap_or_else(|d| panic!("{d:#?}"));
     assert!(pass.counts.shared > 0, "{:?}", pass.counts);
 }

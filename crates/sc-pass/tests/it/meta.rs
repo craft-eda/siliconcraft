@@ -21,7 +21,7 @@ fn the_builder_sets_every_field_and_the_check_knob_follows_the_kind() {
     const M: PassMeta = PassMeta::new("p", "a pass", IrKind::Bit)
         .with_parts(&[Fact::Bit, Fact::Library], &[Fact::Bit])
         .with_knobs(&["synth", "sat"])
-        .with_options(&[("width", "synth.clock_gate.min_width")])
+        .with_options(&[("width", "synth.clock_gating.min_width")])
         .with_codes(&["SYN0001"])
         .with_metrics(&["rounds"])
         .with_phases(&["keys"])
@@ -35,7 +35,7 @@ fn the_builder_sets_every_field_and_the_check_knob_follows_the_kind() {
         });
     assert_eq!(M.reads, &[Fact::Bit, Fact::Library]);
     assert_eq!(M.writes, &[Fact::Bit]);
-    assert_eq!(M.options, &[("width", "synth.clock_gate.min_width")]);
+    assert_eq!(M.options, &[("width", "synth.clock_gating.min_width")]);
     assert_eq!(M.facts.invalidates, &[Fact::Netlist]);
     assert_eq!(M.after, &["q"]);
     let m = M;

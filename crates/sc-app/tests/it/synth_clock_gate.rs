@@ -1,4 +1,4 @@
-//! `synth.clock_gate`: the contract, what the command commits, its notes and how it fails, and
+//! `synth.clock_gating`: the contract, what the command commits, its notes and how it fails, and
 //! the flow with `synth.lower`, `synth.map` and `synth.check` (needs `SC_SKY130_HD`).
 #![allow(
     clippy::unwrap_used,
@@ -27,9 +27,9 @@ fn ctx(reg: &Registry, libs: bool, bit: Option<BitIr>, on: bool) -> Ctx {
     for k in reg.knobs() {
         knobs.insert(k.name.clone(), k.default.clone());
     }
-    knobs.insert("synth.clock_gate.enable".into(), KnobValue::Bool(on));
-    knobs.insert("synth.clock_gate.min_width".into(), KnobValue::Int(3));
-    knobs.insert("synth.clock_gate.implication".into(), KnobValue::Bool(true));
+    knobs.insert("synth.clock_gating.enable".into(), KnobValue::Bool(on));
+    knobs.insert("synth.clock_gating.min_width".into(), KnobValue::Int(3));
+    knobs.insert("synth.clock_gating.implication".into(), KnobValue::Bool(true));
     c.env.knobs = knobs;
     let mut t = c.db.begin();
     if libs {
@@ -47,7 +47,7 @@ fn step(reg: &Registry, c: &mut Ctx, id: &str) -> Result<Value, Diagnostic> {
 }
 
 fn gate(reg: &Registry, c: &mut Ctx) -> Result<Value, Diagnostic> {
-    step(reg, c, "synth.clock_gate")
+    step(reg, c, "synth.clock_gating")
 }
 
 fn bit_of(c: &Ctx) -> BitIr {
@@ -112,10 +112,10 @@ fn codes(d: &[Diagnostic], code: &str) -> Vec<String> {
 #[test]
 fn the_contract_is_the_table_row() {
     let reg = registry();
-    let m = reg.command("synth.clock_gate").unwrap().meta();
+    let m = reg.command("synth.clock_gating").unwrap().meta();
     let row = SYNTH_CONTRACTS
         .iter()
-        .find(|r| r.command == "synth.clock_gate")
+        .find(|r| r.command == "synth.clock_gating")
         .unwrap();
     assert_eq!(m.requires, row.requires);
     assert_eq!(m.requires, [Fact::Bit, Fact::Library]);
@@ -149,13 +149,13 @@ fn the_step_gates_registers_and_commits() {
     );
     let gates = metrics
         .iter()
-        .find(|m| m.name == "synth.clock_gate.gates")
+        .find(|m| m.name == "synth.clock_gating.gates")
         .unwrap();
     assert!((gates.value - 1.0).abs() < f64::EPSILON);
     assert!(
         metrics
             .iter()
-            .any(|m| m.name == "synth.clock_gate.bits_grouped")
+            .any(|m| m.name == "synth.clock_gating.bits_grouped")
     );
     assert!(!bit_of(&c).content_eq(&ir));
     c.db.undo().unwrap();
@@ -166,7 +166,7 @@ fn the_step_gates_registers_and_commits() {
 fn plan(options: &[(&str, KnobValue)]) -> Arc<sc_api::pipeline::PipelinePlan> {
     Arc::new(sc_api::pipeline::PipelinePlan {
         passes: vec![sc_api::pipeline::PassPlan {
-            name: "clock_gate".to_owned(),
+            name: "clock_gating".to_owned(),
             options: options
                 .iter()
                 .map(|(k, v)| ((*k).to_owned(), v.clone()))
@@ -180,7 +180,7 @@ fn a_pass_option_wins_over_the_knob_of_the_step_for_that_pass() {
     let reg = registry();
     // The step knob `min_width = 3` gates the group of five bits (the test above).
     let mut c = ctx(&reg, true, Some(design()), true);
-    c.env.pipeline = Some(plan(&[("synth.clock_gate.min_width", KnobValue::Int(6))]));
+    c.env.pipeline = Some(plan(&[("synth.clock_gating.min_width", KnobValue::Int(6))]));
     let out = gate(&reg, &mut c).unwrap();
     assert_eq!(
         out["gates"], 0,
@@ -189,7 +189,7 @@ fn a_pass_option_wins_over_the_knob_of_the_step_for_that_pass() {
     assert_eq!(c.env.unread_option(), None, "the pass read its option");
     // An option below the step knob gates as the knob does.
     let mut c = ctx(&reg, true, Some(design()), true);
-    c.env.pipeline = Some(plan(&[("synth.clock_gate.min_width", KnobValue::Int(2))]));
+    c.env.pipeline = Some(plan(&[("synth.clock_gating.min_width", KnobValue::Int(2))]));
     assert_eq!(gate(&reg, &mut c).unwrap()["gates"], 1);
     // The knob of the step is untouched: a step without a pipeline reads it.
     let mut c = ctx(&reg, true, Some(design()), true);
@@ -204,7 +204,7 @@ fn an_option_on_a_knob_the_pass_does_not_read_is_reported_after_the_step() {
     gate(&reg, &mut c).unwrap();
     assert_eq!(
         c.env.unread_option(),
-        Some(("clock_gate".to_owned(), "sat.inproc_conflicts".to_owned()))
+        Some(("clock_gating".to_owned(), "sat.inproc_conflicts".to_owned()))
     );
 }
 
@@ -220,7 +220,7 @@ fn with_the_knob_off_the_step_changes_nothing_with_syn1215() {
     assert_eq!(c.db.snapshot().epoch, before);
     assert_eq!(
         codes(&emitted(&mut c), "SYN1215"),
-        ["synth.clock_gate.enable is off, so the step changed nothing"]
+        ["synth.clock_gating.enable is off, so the step changed nothing"]
     );
 }
 
@@ -291,7 +291,7 @@ fn a_run_that_gates_nothing_leaves_the_epoch() {
     let mut c = ctx(&reg, true, Some(design()), true);
     c.env
         .knobs
-        .insert("synth.clock_gate.min_width".into(), KnobValue::Int(100));
+        .insert("synth.clock_gating.min_width".into(), KnobValue::Int(100));
     let before = c.db.snapshot().epoch;
     let out = gate(&reg, &mut c).unwrap();
     assert_eq!(out["gates"], 0, "{out}");
@@ -331,7 +331,7 @@ fn the_lowering_keeps_the_enable_with_gating_on() {
             &r,
             "ff_async_reset",
             &["synth.lower"],
-            &[("synth.clock_gate.enable", KnobValue::Bool(on))],
+            &[("synth.clock_gating.enable", KnobValue::Bool(on))],
             None,
         );
         bit_of(&c)
@@ -356,9 +356,9 @@ fn an_ungated_register_keeps_its_enable_as_a_mux_in_front_of_d() {
         "ff_async_reset",
         &[],
         &[
-            ("synth.clock_gate.enable", KnobValue::Bool(true)),
+            ("synth.clock_gating.enable", KnobValue::Bool(true)),
             // `q` has 8 bits: below the width, so no gate takes it.
-            ("synth.clock_gate.min_width", KnobValue::Int(9)),
+            ("synth.clock_gating.min_width", KnobValue::Int(9)),
             ("hier.mode", KnobValue::Str("shared".into())),
         ],
         None,
@@ -373,7 +373,7 @@ fn an_ungated_register_keeps_its_enable_as_a_mux_in_front_of_d() {
         "{}",
         kept[0]
     );
-    let out = call_any(&reg, &mut c, "synth.clock_gate", json!({})).unwrap();
+    let out = call_any(&reg, &mut c, "synth.clock_gating", json!({})).unwrap();
     assert_eq!(out["gates"], 0, "{out}");
     assert_eq!(out["classes"]["below_width"], 8, "{out}");
     let mapped = call_any(&reg, &mut c, "synth.map", json!({})).unwrap();
@@ -452,7 +452,7 @@ fn a_relation_the_reproof_leaves_open_is_syn1212_on_the_step() {
     let reg = registry();
     let mut c = ctx(&reg, true, Some(implied_by_a_product()), true);
     c.env.knobs.insert(
-        "synth.clock_gate.implication_conflicts".into(),
+        "synth.clock_gating.implication_conflicts".into(),
         KnobValue::Int(200_000),
     );
     c.env
@@ -474,7 +474,7 @@ fn a_relation_the_reproof_leaves_open_is_syn1212_on_the_step() {
     );
 }
 
-/// The flow `synth.lower`, `synth.clock_gate`, `synth.map`, `synth.check` on a recorded design,
+/// The flow `synth.lower`, `synth.clock_gating`, `synth.map`, `synth.check` on a recorded design,
 /// with gating on and the least gate width `min_width`: the output of the gate step, of the map
 /// and of the check.
 fn gated_flow(top: &str, min_width: i64) -> (Value, Value, Value) {
@@ -486,15 +486,15 @@ fn gated_flow(top: &str, min_width: i64) -> (Value, Value, Value) {
         top,
         &[],
         &[
-            ("synth.clock_gate.enable", KnobValue::Bool(true)),
-            ("synth.clock_gate.min_width", KnobValue::Int(min_width)),
-            ("synth.clock_gate.implication", KnobValue::Bool(true)),
+            ("synth.clock_gating.enable", KnobValue::Bool(true)),
+            ("synth.clock_gating.min_width", KnobValue::Int(min_width)),
+            ("synth.clock_gating.implication", KnobValue::Bool(true)),
             ("hier.mode", KnobValue::Str("shared".into())),
         ],
         None,
     );
     call_any(&reg, &mut c, "synth.lower", json!({})).unwrap();
-    let gated = call_any(&reg, &mut c, "synth.clock_gate", json!({})).unwrap();
+    let gated = call_any(&reg, &mut c, "synth.clock_gating", json!({})).unwrap();
     let mapped = call_any(&reg, &mut c, "synth.map", json!({})).unwrap();
     let checked = call_any(&reg, &mut c, "synth.check", json!({})).unwrap();
     (gated, mapped, checked)

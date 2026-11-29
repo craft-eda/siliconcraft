@@ -1,4 +1,4 @@
-//! Rules 10, 11 and 12 of the canonicalisation (issue #1618): decoders, minimum and maximum,
+//! Rules 10, 11 and 12 of the canonicalization (issue #1618): decoders, minimum and maximum,
 //! add and compare, and the lowering of shifts by a constant.
 //!
 //! - Rule 10, decoders. `slice(shl(1, x), i, 1)` is `eq(x, i)` (the shift of 1 by `x` has bit

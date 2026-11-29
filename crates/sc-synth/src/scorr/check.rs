@@ -1,6 +1,6 @@
 //! The register correspondence step of `synth.check`.
 //!
-//! `synth.remove_unread` runs [`super::RegisterCorrespondence`], so the netlist lacks flops that
+//! `synth.remove_unread` runs [`super::Scorr`], so the netlist lacks flops that
 //! the frozen Word IR has and that something reads: the constant and the merged registers. The
 //! pass records every relation it applied (`SeqRelations`: run, module, register name, kind,
 //! representative, by name). This step takes that record and shows that the golden side may be

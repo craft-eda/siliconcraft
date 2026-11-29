@@ -1257,7 +1257,7 @@ fn first_refusal_diag(name: &str, r: &Refusal, shared: &str) -> Diagnostic {
     )
 }
 
-/// Exports, canonicalises and keys one window, and runs it unless its key has run. Needs only the
+/// Exports, canonicalizes and keys one window, and runs it unless its key has run. Needs only the
 /// Bit IR as it was before the run.
 #[allow(
     clippy::too_many_arguments,

@@ -1,7 +1,7 @@
 //! Clock gating of a memory written by rows, from the Word IR.
 //!
 //! The frontend writes the memory as one register for each row, and each row holds through the
-//! `concat` of all rows. `take_controls` makes each row hold the enable of its register
+//! `concat` of all rows. `ff_extract` makes each row hold the enable of its register
 //! (`controls/arms.rs`), so the clock gate pass gives each row one gate. The test lowers the Word
 //! IR as the flow does with gating on, and counts the classes of the pass.
 
@@ -13,7 +13,7 @@
 
 use sc_pass::run_pass;
 use sc_synth::{
-    BitSubject, ClockGatePass, ClockGateRefinement, GateClass, LowerOpts, TakeControls,
+    BitSubject, ClockGating, ClockGateRefinement, GateClass, LowerOpts, FfExtract,
     WordRefinement, WordSubject, carriers_for_gating, lower,
 };
 use sc_word::{Bits, OpKind, OpSpec, Pred, ValueId, WModuleId, WordIr};
@@ -164,7 +164,7 @@ fn gate(ir: &WordIr, controls: bool) -> Outcome {
     if controls {
         run_pass(
             &mut env(),
-            &mut TakeControls::default(),
+            &mut FfExtract::default(),
             &mut s,
             &WordRefinement,
         )
@@ -180,7 +180,7 @@ fn gate(ir: &WordIr, controls: bool) -> Outcome {
         .collect();
     flops.sort();
     let mut b: BitSubject = subject(l.bit);
-    let mut cg = ClockGatePass::new(match_lib(), opts(4));
+    let mut cg = ClockGating::new(match_lib(), opts(4));
     let check = ClockGateRefinement::new(reproof(1000));
     run_pass(&mut env(), &mut cg, &mut b, &check).unwrap();
     Outcome {

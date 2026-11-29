@@ -1,7 +1,7 @@
-//! Canonicalisation and constant folding of the Word IR: the rules and the graph that applies
+//! Canonicalization and constant folding of the Word IR: the rules and the graph that applies
 //! them to one module.
 //!
-//! The rules are peephole rewrites in the sense of McKeeman (1965) and of the canonicalisation
+//! The rules are peephole rewrites in the sense of McKeeman (1965) and of the canonicalization
 //! of MLIR and CIRCT's `comb` dialect: a constant folds, an identity drops an operand, a bit
 //! move is one slice or concat, a select with equal arms is its arm, and a compare has one
 //! canonical predicate. Every rule is an equality on the Word semantics (or, for

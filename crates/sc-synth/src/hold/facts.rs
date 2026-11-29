@@ -24,13 +24,13 @@ pub struct HoldInputs {
     pub resets: Vec<(String, bool)>,
     /// The clock port, if the run names one.
     pub clock: Option<String>,
-    /// Whether `synth.seq_sweep` is on: `synth.check` then also proves the registers that the
+    /// Whether `synth.scorr` is on: `synth.check` then also proves the registers that the
     /// register correspondence removed.
-    pub seq_sweep: bool,
+    pub scorr: bool,
     /// The steps of the reset phase (`equiv.reset_steps`): the relations of the register
     /// correspondence hold from step `reset_steps` on, the resets active in those steps.
     pub reset_steps: u32,
-    /// Set when `synth.hold_constants` is off in the step that reads the knobs: the pass then
+    /// Set when `synth.seq_constprop` is off in the step that reads the knobs: the pass then
     /// did not run the hold step, and `synth.check` leaves it out too.
     pub skip_hold: bool,
     /// Test hook: `synth.check` takes the hold step as not complete, so a failing recorded

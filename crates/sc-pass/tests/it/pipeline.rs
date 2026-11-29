@@ -15,11 +15,11 @@ fn fails(text: &str) -> (usize, String) {
 
 #[test]
 fn a_list_of_passes_parses_with_spaces_and_prints_without() {
-    let p = parse(" bit ( hold_constants , regcorr,remove_unread ) ");
+    let p = parse(" bit ( seq_constprop , scorr,dce ) ");
     assert_eq!(p.anchor, IrKind::Bit);
     let names: Vec<&str> = p.passes().iter().map(|s| s.name.as_str()).collect();
-    assert_eq!(names, ["hold_constants", "regcorr", "remove_unread"]);
-    assert_eq!(p.canonical(), "bit(hold_constants,regcorr,remove_unread)");
+    assert_eq!(names, ["seq_constprop", "scorr", "dce"]);
+    assert_eq!(p.canonical(), "bit(seq_constprop,scorr,dce)");
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! Groups of decoder outputs: the `eq(x, c)` ops of one value `x` with two or more constants,
 //! and the split of `x` into fields through which the lowering builds them.
 //!
-//! After rule 10 of the canonicalisation every decoder output over `x` is an `eq(x, c_k)`. The
+//! After rule 10 of the canonicalization every decoder output over `x` is an `eq(x, c_k)`. The
 //! outputs of one group are built through shared predecoders: `x` is split into two or three
 //! fields, each field is decoded once for the field values that the group needs, and each
 //! `eq(x, c_k)` is the AND of its field terms. The split is chosen by counting the gates of each

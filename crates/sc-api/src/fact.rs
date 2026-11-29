@@ -206,7 +206,7 @@ pub const SYNTH_CONTRACTS: [SynthContract; 12] = [
         invalidates: &[Fact::Netlist],
     },
     SynthContract {
-        command: "synth.clock_gate",
+        command: "synth.clock_gating",
         requires: &[Fact::Bit, Fact::Library],
         provides: &[],
         invalidates: &[Fact::Netlist],
@@ -427,7 +427,7 @@ mod tests {
             ("synth.seq_opt", &[Bit], &[], &[Netlist]),
             ("synth.remove_unread", &[Bit], &[], &[Netlist]),
             ("synth.logic_opt", &[Bit], &[], &[Netlist]),
-            ("synth.clock_gate", &[Bit, Library], &[], &[Netlist]),
+            ("synth.clock_gating", &[Bit, Library], &[], &[Netlist]),
             ("synth.map", &[Bit, Library, Constraints], &[Netlist], &[]),
             ("synth.check", &[Rtl, Netlist], &[], &[]),
         ];

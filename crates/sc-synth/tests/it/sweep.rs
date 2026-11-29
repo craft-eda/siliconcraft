@@ -1,4 +1,4 @@
-//! `RemoveUnread`: what it removes, what it keeps, and the self-check by node ID.
+//! `Dce`: what it removes, what it keeps, and the self-check by node ID.
 
 #![allow(
     clippy::unwrap_used,
@@ -14,7 +14,7 @@ use sc_db::DpRegionTable;
 use sc_kernel::Env;
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta, Subject, run_pass};
 use sc_synth::codes::{SYN0601, SYN0603, SYN0604, SYN0605, SYN0606};
-use sc_synth::{BitRefinement, BitSubject, RemoveUnread, SynthKnobs};
+use sc_synth::{BitRefinement, BitSubject, Dce, SynthKnobs};
 
 fn env() -> Env {
     let mut env = Env::default();
@@ -53,7 +53,7 @@ fn fix() -> Fix {
     Fix { ir, m, clk, a, b }
 }
 
-fn run(ir: BitIr) -> (Result<(), Diagnostic>, BitSubject, RemoveUnread) {
+fn run(ir: BitIr) -> (Result<(), Diagnostic>, BitSubject, Dce) {
     let mut s = BitSubject {
         ir,
         regions: DpRegionTable::default(),
@@ -61,7 +61,7 @@ fn run(ir: BitIr) -> (Result<(), Diagnostic>, BitSubject, RemoveUnread) {
         tops: Vec::new(),
         kept: Vec::new(),
     };
-    let mut pass = RemoveUnread::default();
+    let mut pass = Dce::default();
     let r = run_pass(&mut env(), &mut pass, &mut s, &BitRefinement).map(|_| ());
     (r, s, pass)
 }

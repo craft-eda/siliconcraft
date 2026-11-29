@@ -75,7 +75,7 @@ impl ShareOpts {
     }
 }
 
-/// What [`share_exclusive`] did, summed over the modules.
+/// What [`resource_share`] did, summed over the modules.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExclusiveCounts {
     /// Ops with an activation condition that is neither always nor never.
@@ -144,7 +144,7 @@ fn analyse(
 /// # Errors
 /// A diagnostic of the Word IR edits, which only a fault of the pass can cause, or of a
 /// cancelled job.
-pub fn share_exclusive(
+pub fn resource_share(
     word: &WordIr,
     opts: &ShareOpts,
     job: &Job,
@@ -322,25 +322,25 @@ fn apply(ir: &mut WordIr, m: WModuleId, plan: &ModulePlan) -> Result<u32, Diagno
     Ok(muxes)
 }
 
-/// The pass of [`share_exclusive`] for the runner.
+/// The pass of [`resource_share`] for the runner.
 #[derive(Debug, Default)]
-pub struct ShareExclusive {
+pub struct ResourceShare {
     /// What the last run did.
     pub counts: ExclusiveCounts,
 }
 
-impl ShareExclusive {
+impl ResourceShare {
     /// The description of the pass.
     pub const META: PassMeta = PassMeta::new(
-        "share_exclusive",
+        "resource_share",
         "Share the operators of a Word IR module that are never observed together",
         IrKind::Word,
     )
     .with_parts(&[sc_api::fact::Fact::Word], &[sc_api::fact::Fact::Word])
     .with_knobs(&["synth", "sat"])
     .with_facts(&[sc_api::fact::Fact::Word], &[], &[])
-    .with_after(&["canonicalise"])
-    .with_gate("synth.word.share_exclusive")
+    .with_after(&["canonicalize"])
+    .with_gate("synth.word.resource_share")
     .with_check(CheckKind::Output {
         by: OutputBy::Simulate {
             patterns: "synth.self_check_patterns",
@@ -348,7 +348,7 @@ impl ShareExclusive {
     });
 }
 
-impl Pass<WordSubject> for ShareExclusive {
+impl Pass<WordSubject> for ResourceShare {
     type Evidence = ();
 
     fn meta(&self) -> PassMeta {
@@ -358,7 +358,7 @@ impl Pass<WordSubject> for ShareExclusive {
     fn run(&mut self, subject: &mut WordSubject, env: &mut Env) -> Result<(), Diagnostic> {
         let sat = sc_sat::SatKnobs::from_values(&env.knobs)?;
         let opts = ShareOpts::new(u64::try_from(sat.inproc_conflicts).unwrap_or(1));
-        let (ir, counts) = share_exclusive(&subject.ir, &opts, &env.job)?;
+        let (ir, counts) = resource_share(&subject.ir, &opts, &env.job)?;
         subject.ir = ir;
         self.counts = counts;
         Ok(())

@@ -1,4 +1,4 @@
-//! Canonicalisation and constant folding of the Word IR: a Word IR pass.
+//! Canonicalization and constant folding of the Word IR: a Word IR pass.
 //!
 //! The rules and the graph that applies them are in [`sc_word::fold`] (the module page lists
 //! them). This pass reads each module into a graph, folds it and applies the plan.
@@ -29,7 +29,7 @@ use sc_word::{FoldGraph, FoldOpts, FoldPlan, FoldStats, OpKind, Pred, WModuleId,
 
 use crate::word::WordSubject;
 
-/// What [`canonicalise`] did.
+/// What [`canonicalize`] did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CanonCounts {
     /// The rules and the work of the run, summed over the modules.
@@ -115,19 +115,19 @@ pub(crate) fn apply_plans(
     Ok((ir, added_ops, killed_ops))
 }
 
-/// Folds and canonicalises every module of `word`. Returns the new Word IR and the counts.
+/// Folds and canonicalizes every module of `word`. Returns the new Word IR and the counts.
 ///
 /// # Errors
 /// A diagnostic of the Word IR edits, which only a fault of a rule can cause.
-pub fn canonicalise(word: &WordIr) -> Result<(WordIr, CanonCounts), Diagnostic> {
-    canonicalise_with(word, FoldOpts::all())
+pub fn canonicalize(word: &WordIr) -> Result<(WordIr, CanonCounts), Diagnostic> {
+    canonicalize_with(word, FoldOpts::all())
 }
 
-/// [`canonicalise`] with the compare rules of `opts` (rules 6, 10, 11 and 12).
+/// [`canonicalize`] with the compare rules of `opts` (rules 6, 10, 11 and 12).
 ///
 /// # Errors
 /// A diagnostic of the Word IR edits, which only a fault of a rule can cause.
-pub fn canonicalise_with(
+pub fn canonicalize_with(
     word: &WordIr,
     opts: FoldOpts,
 ) -> Result<(WordIr, CanonCounts), Diagnostic> {
@@ -162,44 +162,44 @@ pub fn canonicalise_with(
     Ok((ir, counts))
 }
 
-/// The pass of [`canonicalise`] for the runner.
+/// The pass of [`canonicalize`] for the runner.
 #[derive(Debug)]
-pub struct Canonicalise {
+pub struct Canonicalize {
     /// The compare rules that are on.
     pub opts: FoldOpts,
     /// What the last run did.
     pub counts: CanonCounts,
 }
 
-impl Default for Canonicalise {
+impl Default for Canonicalize {
     fn default() -> Self {
-        Canonicalise::with(FoldOpts::all())
+        Canonicalize::with(FoldOpts::all())
     }
 }
 
-impl Canonicalise {
+impl Canonicalize {
     /// The pass with the compare rules of `opts`.
     #[must_use]
-    pub fn with(opts: FoldOpts) -> Canonicalise {
-        Canonicalise {
+    pub fn with(opts: FoldOpts) -> Canonicalize {
+        Canonicalize {
             opts,
             counts: CanonCounts::default(),
         }
     }
 }
 
-impl Canonicalise {
+impl Canonicalize {
     /// The description of the pass.
     pub const META: PassMeta = PassMeta::new(
-        "canonicalise",
+        "canonicalize",
         "Fold constants and put the ops of each Word IR module in canonical form",
         IrKind::Word,
     )
     .with_parts(&[sc_api::fact::Fact::Word], &[sc_api::fact::Fact::Word])
     .with_knobs(&["synth"])
     .with_facts(&[sc_api::fact::Fact::Word], &[], &[])
-    .with_after(&["value_numbering"])
-    .with_gate("synth.word.canonicalise")
+    .with_after(&["gvn"])
+    .with_gate("synth.word.canonicalize")
     .hostable()
     .with_check(CheckKind::Output {
         by: OutputBy::Simulate {
@@ -208,7 +208,7 @@ impl Canonicalise {
     });
 }
 
-impl Pass<WordSubject> for Canonicalise {
+impl Pass<WordSubject> for Canonicalize {
     type Evidence = ();
 
     fn meta(&self) -> PassMeta {
@@ -216,7 +216,7 @@ impl Pass<WordSubject> for Canonicalise {
     }
 
     fn run(&mut self, subject: &mut WordSubject, _env: &mut Env) -> Result<(), Diagnostic> {
-        let (ir, counts) = canonicalise_with(&subject.ir, self.opts)?;
+        let (ir, counts) = canonicalize_with(&subject.ir, self.opts)?;
         subject.ir = ir;
         self.counts = counts;
         Ok(())

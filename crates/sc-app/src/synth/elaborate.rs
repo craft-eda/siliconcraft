@@ -14,7 +14,7 @@ use sc_frontend::slang;
 use sc_kernel::Ctx;
 use sc_pass::run_pass;
 use sc_synth::{
-    Canonicalise, Narrow, ShareExclusive, TakeControls, ValueNumbering, WordPassKnobs,
+    Canonicalize, WidthReduce, ResourceShare, FfExtract, Gvn, WordPassKnobs,
     WordRefinement, WordSubject,
 };
 use sc_word::{VerifyOptions, WordKnobs, verify};
@@ -244,21 +244,21 @@ fn finish(
     // The passes run in the order of the step's pipeline, or of the default one.
     // A pass with a switch (`synth.word.*`) is in the default list only while its knob is on.
     let switches = WordPassKnobs::from_values(&ctx.env.knobs)?;
-    let mut default = vec![TakeControls::META.name, Narrow::META.name];
-    if switches.value_numbering {
-        default.push(ValueNumbering::META.name);
+    let mut default = vec![FfExtract::META.name, WidthReduce::META.name];
+    if switches.gvn {
+        default.push(Gvn::META.name);
     }
-    if switches.canonicalise {
-        default.push(Canonicalise::META.name);
+    if switches.canonicalize {
+        default.push(Canonicalize::META.name);
     }
-    if switches.share_exclusive {
-        default.push(ShareExclusive::META.name);
+    if switches.resource_share {
+        default.push(ResourceShare::META.name);
     }
     let plan = ctx.env.pipeline_plan(&default);
     for named in &plan.passes {
         match named.name.as_str() {
-            n if n == TakeControls::META.name => {
-                let mut pass = TakeControls::default();
+            n if n == FfExtract::META.name => {
+                let mut pass = FfExtract::default();
                 if let Err(e) = run_pass(&mut ctx.env, &mut pass, &mut subject, &WordRefinement) {
                     diags.push(e);
                     return Err(fail(ctx, diags, "taking the register controls"));
@@ -281,13 +281,13 @@ fn finish(
                 }
                 diags.append(&mut pass.notes);
             }
-            n if n == Narrow::META.name => {
+            n if n == WidthReduce::META.name => {
                 // Ops narrow to the bits that their values and readers need, and a division whose result
                 // only a guard lets through gets the dividend width the guard allows, checked by the
                 // runner like the controls.
-                let mut narrow = Narrow {
-                    facts: switches.narrow,
-                    ..Narrow::default()
+                let mut narrow = WidthReduce {
+                    facts: switches.width_reduce,
+                    ..WidthReduce::default()
                 };
                 if let Err(e) = run_pass(&mut ctx.env, &mut narrow, &mut subject, &WordRefinement) {
                     diags.push(e);
@@ -312,19 +312,19 @@ fn finish(
                 ] {
                     ctx.env
                         .events
-                        .metric(None, &format!("synth.elaborate.narrow.{name}"), v);
+                        .metric(None, &format!("synth.elaborate.width_reduce.{name}"), v);
                 }
                 for rule in sc_word::NarrowRule::ALL {
                     ctx.env.events.metric(
                         None,
-                        &format!("synth.elaborate.narrow.rule.{}", rule.name()),
+                        &format!("synth.elaborate.width_reduce.rule.{}", rule.name()),
                         f64::from(c.stats.count(*rule)),
                     );
                 }
             }
-            n if n == ValueNumbering::META.name => {
+            n if n == Gvn::META.name => {
                 // Equal values of a module become one value, checked by the runner like the passes before.
-                let mut numbering = ValueNumbering::default();
+                let mut numbering = Gvn::default();
                 if let Err(e) =
                     run_pass(&mut ctx.env, &mut numbering, &mut subject, &WordRefinement)
                 {
@@ -339,16 +339,16 @@ fn finish(
                 ] {
                     ctx.env.events.metric(
                         None,
-                        &format!("synth.elaborate.value_numbering.{name}"),
+                        &format!("synth.elaborate.gvn.{name}"),
                         f64::from(v),
                     );
                 }
             }
-            n if n == Canonicalise::META.name => {
+            n if n == Canonicalize::META.name => {
                 // Constants fold and every op takes its canonical form, checked by the runner like the
                 // passes before.
                 let rules = switches.compare_rules;
-                let mut canon = Canonicalise::with(
+                let mut canon = Canonicalize::with(
                     sc_word::FoldOpts::default()
                         .with(sc_word::FoldFlag::Arms, switches.arm_specialise)
                         .with(sc_word::FoldFlag::Decoders, rules)
@@ -360,7 +360,7 @@ fn finish(
                 );
                 if let Err(e) = run_pass(&mut ctx.env, &mut canon, &mut subject, &WordRefinement) {
                     diags.push(e);
-                    return Err(fail(ctx, diags, "canonicalising the ops"));
+                    return Err(fail(ctx, diags, "canonicalizing the ops"));
                 }
                 let c = &canon.counts;
                 for (name, v) in [
@@ -374,22 +374,22 @@ fn finish(
                 ] {
                     ctx.env.events.metric(
                         None,
-                        &format!("synth.elaborate.canonicalise.{name}"),
+                        &format!("synth.elaborate.canonicalize.{name}"),
                         f64::from(v),
                     );
                 }
                 for rule in sc_word::Rule::ALL {
                     ctx.env.events.metric(
                         None,
-                        &format!("synth.elaborate.canonicalise.rule.{}", rule.name()),
+                        &format!("synth.elaborate.canonicalize.rule.{}", rule.name()),
                         f64::from(c.stats.count(*rule)),
                     );
                 }
             }
-            n if n == ShareExclusive::META.name => {
+            n if n == ResourceShare::META.name => {
                 // Operators that are never observed together become one, each exclusion proved
                 // by SAT, checked by the runner like the passes before.
-                let mut share = ShareExclusive::default();
+                let mut share = ResourceShare::default();
                 if let Err(e) = run_pass(&mut ctx.env, &mut share, &mut subject, &WordRefinement) {
                     diags.push(e);
                     return Err(fail(ctx, diags, "sharing the exclusive operators"));
@@ -410,13 +410,13 @@ fn finish(
                 ] {
                     ctx.env.events.metric(
                         None,
-                        &format!("synth.elaborate.share_exclusive.{name}"),
+                        &format!("synth.elaborate.resource_share.{name}"),
                         f64::from(v),
                     );
                 }
                 ctx.env.events.metric(
                     None,
-                    "synth.elaborate.share_exclusive.saved",
+                    "synth.elaborate.resource_share.saved",
                     f64::from(u32::try_from(c.saved.max(0)).unwrap_or(u32::MAX)),
                 );
             }
@@ -438,7 +438,7 @@ fn finish(
         for (name, v) in [("decoder_candidates", groups), ("decoder_groups", shared)] {
             ctx.env.events.metric(
                 None,
-                &format!("synth.elaborate.value_numbering.{name}"),
+                &format!("synth.elaborate.gvn.{name}"),
                 f64::from(v),
             );
         }

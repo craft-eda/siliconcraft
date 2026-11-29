@@ -92,14 +92,14 @@ fn the_pass_runs_through_the_runner_and_its_self_check() {
     for d in SynthKnobs::defs() {
         env.knobs.insert(d.name, d.default);
     }
-    env.step = "narrow".into();
+    env.step = "width_reduce".into();
     env.seed = 1;
     let mut s = WordSubject {
         ir: ir.clone(),
         regions: regions(),
         onehot_conflicts: 1000,
     };
-    let mut pass = Narrow::default();
+    let mut pass = WidthReduce::default();
     run_pass(&mut env, &mut pass, &mut s, &WordRefinement).unwrap_or_else(|d| panic!("{d:#?}"));
     assert!(pass.counts.stats.total() > 0);
     let (direct, counts) = run(&ir);

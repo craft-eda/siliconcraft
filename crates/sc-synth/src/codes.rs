@@ -629,27 +629,27 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0114,
         summary: "register controls taken from the data are not exact",
-        explanation: "`take_controls` makes the hold multiplexers and constant reset branches of a register its enable and synchronous reset, and then checks every register it changed exactly: the selects of the multiplexers and of the controls are the variables, the arms (the data, the constants, the register itself) are opaque, and for every value of the selects the old data and controls and the new ones must choose the same arm. The check tries every value when there are at most 8 selects and proves it with the SAT solver when there are more. The register here chooses another arm for the select values the message names, or its flags are not valid, or its clock or asynchronous reset changed. A check that does not finish within its bounds is not this code but the note `SYN0115`. The fault is in the pass, not in the design; the Word IR is left as it was. Severity: error.",
+        explanation: "`ff_extract` makes the hold multiplexers and constant reset branches of a register its enable and synchronous reset, and then checks every register it changed exactly: the selects of the multiplexers and of the controls are the variables, the arms (the data, the constants, the register itself) are opaque, and for every value of the selects the old data and controls and the new ones must choose the same arm. The check tries every value when there are at most 8 selects and proves it with the SAT solver when there are more. The register here chooses another arm for the select values the message names, or its flags are not valid, or its clock or asynchronous reset changed. A check that does not finish within its bounds is not this code but the note `SYN0115`. The fault is in the pass, not in the design; the Word IR is left as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN0115,
         summary: "a register keeps its multiplexers: the check of its controls did not finish",
-        explanation: "`take_controls` makes the hold multiplexers and constant reset branches of a register its enable and synchronous reset only when its exact check (see `SYN0114`) finishes. The check of one register is bounded: at most 10000 multiplexers on its selects and ops of its controls and, for more than 8 selects, at most 10000 conflicts of the SAT proof. The register here reached a bound, so it keeps its operands as they were and its multiplexers stay in the data; the result is exact either way, and the flops of this register get no enable or synchronous reset from the pass. The message names the module, the register, the number of selects and the bound. Severity: note.",
+        explanation: "`ff_extract` makes the hold multiplexers and constant reset branches of a register its enable and synchronous reset only when its exact check (see `SYN0114`) finishes. The check of one register is bounded: at most 10000 multiplexers on its selects and ops of its controls and, for more than 8 selects, at most 10000 conflicts of the SAT proof. The register here reached a bound, so it keeps its operands as they were and its multiplexers stay in the data; the result is exact either way, and the flops of this register get no enable or synchronous reset from the pass. The message names the module, the register, the number of selects and the bound. Severity: note.",
     },
     CodeInfo {
         code: SYN0116,
         summary: "the SAT model of the check of register controls is not a difference",
-        explanation: "The exact check of the controls that `take_controls` took (see `SYN0114`) proves a register with more than 8 selects with the SAT solver, and turns a model of the solver back into select values that it walks through the register before and after. Here the walk chooses the same arm on both sides, so the clauses of the check do not describe the register as the walk reads it. The fault is in the check, not in the design or in the pass; the Word IR is left as it was. The message names the module and the register. Severity: error.",
+        explanation: "The exact check of the controls that `ff_extract` took (see `SYN0114`) proves a register with more than 8 selects with the SAT solver, and turns a model of the solver back into select values that it walks through the register before and after. Here the walk chooses the same arm on both sides, so the clauses of the check do not describe the register as the walk reads it. The fault is in the check, not in the design or in the pass; the Word IR is left as it was. The message names the module and the register. Severity: error.",
     },
     CodeInfo {
         code: SYN0117,
         summary: "a hold removed from a register as redundant was not redundant",
-        explanation: "After it takes the controls, `take_controls` removes a hold of a register that its data already makes: a hold multiplexer on top of the data, or the enable, whose data is the register itself on every bit wherever the hold does not load. It then checks the register exactly against its operands before: the data is cut into runs of bits that no `concat` splits, each run is followed through `slice`, `concat` and the multiplexers of one-bit selects, and for every value of the atoms of the selects and controls the two sides must reach the same bits. The register here reaches other bits for the select values and the bits the message names, or its clock or reset changed. A check that does not finish is not this code but the note `SYN0118`. The fault is in the pass, not in the design; the Word IR is left as it was. Severity: error.",
+        explanation: "After it takes the controls, `ff_extract` removes a hold of a register that its data already makes: a hold multiplexer on top of the data, or the enable, whose data is the register itself on every bit wherever the hold does not load. It then checks the register exactly against its operands before: the data is cut into runs of bits that no `concat` splits, each run is followed through `slice`, `concat` and the multiplexers of one-bit selects, and for every value of the atoms of the selects and controls the two sides must reach the same bits. The register here reaches other bits for the select values and the bits the message names, or its clock or reset changed. A check that does not finish is not this code but the note `SYN0118`. The fault is in the pass, not in the design; the Word IR is left as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN0118,
         summary: "a register keeps a hold: the proof that its data already holds did not finish",
-        explanation: "`take_controls` removes a hold of a register (a hold multiplexer on top of its data, or its enable) only when it proves that the data is the register itself on every bit wherever the hold does not load (see `SYN0117`). The proof of one register is bounded like the check of the controls: at most 10000 multiplexers and control ops read and, for more than 8 atoms, at most 10000 conflicts of the SAT proof. The register here reached a bound, so it keeps the hold; the result is exact either way. The message names the module, the register, the number of atoms and the bound. Severity: note.",
+        explanation: "`ff_extract` removes a hold of a register (a hold multiplexer on top of its data, or its enable) only when it proves that the data is the register itself on every bit wherever the hold does not load (see `SYN0117`). The proof of one register is bounded like the check of the controls: at most 10000 multiplexers and control ops read and, for more than 8 atoms, at most 10000 conflicts of the SAT proof. The register here reached a bound, so it keeps the hold; the result is exact either way. The message names the module, the register, the number of atoms and the bound. Severity: note.",
     },
     CodeInfo {
         code: SYN0119,
@@ -709,7 +709,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0130,
         summary: "enables kept on the flop for clock gating",
-        explanation: "With `synth.clock_gate.enable` on, the lowering keeps the enable of a register on its flop whether or not a library flop carries it, so that `synth.clock_gate` reads it as a literal. Per module, the flop bits whose enable no usable library flop carries together with their asynchronous controls: a register that `synth.clock_gate` does not gate has the enable built by `synth.map` as logic in front of the data pin, which the logic optimisation did not see. The message names the module, the bits and the first names. Severity: note.",
+        explanation: "With `synth.clock_gating.enable` on, the lowering keeps the enable of a register on its flop whether or not a library flop carries it, so that `synth.clock_gating` reads it as a literal. Per module, the flop bits whose enable no usable library flop carries together with their asynchronous controls: a register that `synth.clock_gating` does not gate has the enable built by `synth.map` as logic in front of the data pin, which the logic optimisation did not see. The message names the module, the bits and the first names. Severity: note.",
     },
     CodeInfo {
         code: SYN0132,
@@ -1174,7 +1174,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0536,
         summary: "synth.check proved registers that the netlist lacks to hold their reset value",
-        explanation: "`synth.check` with `equiv.resets` set found registers of the frozen Word IR that the netlist lacks and that pass the base of the prover (a listed reset port at its active level, for a synchronous reset the top clock and a step-0 cone that step 0 overrides; the claimed value is the reset value). They were proved to hold that value with the shared prover of `synth.hold_constants` (SAT within `sat.inproc_conflicts` conflicts a query, Houdini rounds), replaced by their constant on the Word IR side and the constants propagated across the modules with the checked propagation; the comparison then runs as before. The message names the module, the number of register bits and the Houdini rounds of the run; the payload has the same. One note for each module with such registers. A register that is not proved stays `SYN0530`. Severity: note.",
+        explanation: "`synth.check` with `equiv.resets` set found registers of the frozen Word IR that the netlist lacks and that pass the base of the prover (a listed reset port at its active level, for a synchronous reset the top clock and a step-0 cone that step 0 overrides; the claimed value is the reset value). They were proved to hold that value with the shared prover of `synth.seq_constprop` (SAT within `sat.inproc_conflicts` conflicts a query, Houdini rounds), replaced by their constant on the Word IR side and the constants propagated across the modules with the checked propagation; the comparison then runs as before. The message names the module, the number of register bits and the Houdini rounds of the run; the payload has the same. One note for each module with such registers. A register that is not proved stays `SYN0530`. Severity: note.",
     },
     CodeInfo {
         code: SYN0538,
@@ -1219,7 +1219,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0608,
         summary: "register facts cannot be recorded for sign-off",
-        explanation: "`synth.remove_unread` proved register facts (registers that hold a constant, registers equal to another or to its complement) but has no golden side to name their registers on, because `synth.seq_sweep` is off. The facts are applied as before, and the design gets no `equiv_record` entry for them, so `equiv.netlist` with `record` has no hint for the registers that were removed. The message gives the number of facts and the reason. Severity: note.",
+        explanation: "`synth.remove_unread` proved register facts (registers that hold a constant, registers equal to another or to its complement) but has no golden side to name their registers on, because `synth.scorr` is off. The facts are applied as before, and the design gets no `equiv_record` entry for them, so `equiv.netlist` with `record` has no hint for the registers that were removed. The message gives the number of facts and the reason. Severity: note.",
     },
     CodeInfo {
         code: SYN0701,
@@ -1274,12 +1274,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0901,
         summary: "register bits replaced by their reset constant",
-        explanation: "Per module, the register bits that `synth.hold_constants` proved to hold their reset value and replaced by that constant, and the gates that the constant propagation then folded in the module. The message names the module and both counts. Severity: note.",
+        explanation: "Per module, the register bits that `synth.seq_constprop` proved to hold their reset value and replaced by that constant, and the gates that the constant propagation then folded in the module. The message names the module and both counts. Severity: note.",
     },
     CodeInfo {
         code: SYN0903,
         summary: "`equiv.resets` is empty",
-        explanation: "`synth.hold_constants` is on and `equiv.resets` lists no reset port. A register is claimed to hold its reset value only through a listed reset port at its active level, so nothing is claimed and the Bit IR is as it was. List the reset ports with their active levels in `equiv.resets`. Severity: note.",
+        explanation: "`synth.seq_constprop` is on and `equiv.resets` lists no reset port. A register is claimed to hold its reset value only through a listed reset port at its active level, so nothing is claimed and the Bit IR is as it was. List the reset ports with their active levels in `equiv.resets`. Severity: note.",
     },
     CodeInfo {
         code: SYN0904,
@@ -1329,7 +1329,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0912,
         summary: "the prover refutes a claim or hypothesis of the hold constants",
-        explanation: "`synth.hold_constants` found a claim (a register that only holds its reset value) or a hypothesis (a constant port bit) that the prover refutes: the register fails the reset rules read again from the Bit IR (no reset, a reset that is not a listed port at its active level, a synchronous reset off the top clock or with an unsafe step-0 cone, or a different reset value), the exact next-state function of the register is not its reset value although every claim and hypothesis is assumed, an output bit is not the hypothesised constant, or an instance drives an input bit with something else. The ternary fixpoint is sound by construction, so this is a fault of the pass. The message names the module and the item. The Bit IR is unchanged. Severity: error.",
+        explanation: "`synth.seq_constprop` found a claim (a register that only holds its reset value) or a hypothesis (a constant port bit) that the prover refutes: the register fails the reset rules read again from the Bit IR (no reset, a reset that is not a listed port at its active level, a synchronous reset off the top clock or with an unsafe step-0 cone, or a different reset value), the exact next-state function of the register is not its reset value although every claim and hypothesis is assumed, an output bit is not the hypothesised constant, or an instance drives an input bit with something else. The ternary fixpoint is sound by construction, so this is a fault of the pass. The message names the module and the item. The Bit IR is unchanged. Severity: error.",
     },
     CodeInfo {
         code: SYN0913,
@@ -1339,7 +1339,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0914,
         summary: "the hold constants differ from the input with the proven claims substituted",
-        explanation: "The self-check of `synth.hold_constants` proved the final claims again on the input with the same budget per query and rebuilt the result as the input with every proven register replaced by its constant followed by the checked constant propagation. A claim is not proved again, or the result is not the rebuilt Bit IR. The message names the module and the difference. The Bit IR is unchanged. Severity: error.",
+        explanation: "The self-check of `synth.seq_constprop` proved the final claims again on the input with the same budget per query and rebuilt the result as the input with every proven register replaced by its constant followed by the checked constant propagation. A claim is not proved again, or the result is not the rebuilt Bit IR. The message names the module and the difference. The Bit IR is unchanged. Severity: error.",
     },
     CodeInfo {
         code: SYN0916,
@@ -1504,7 +1504,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1101,
         summary: "register bits replaced by a constant or merged into another",
-        explanation: "Per module, the flops that `synth.seq_sweep` proved by induction to stay at one constant, or to stay equal to or the complement of another flop, and replaced by that constant or by the other flop. The message names the module, both counts, the number of candidates that the simulation found and the rounds of the induction. Severity: note.",
+        explanation: "Per module, the flops that `synth.scorr` proved by induction to stay at one constant, or to stay equal to or the complement of another flop, and replaced by that constant or by the other flop. The message names the module, both counts, the number of candidates that the simulation found and the rounds of the induction. Severity: note.",
     },
     CodeInfo {
         code: SYN1102,
@@ -1514,17 +1514,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1103,
         summary: "the register correspondence result does not refine its input",
-        explanation: "The self-check of `synth.seq_sweep` proved the final set of relations again on the input and rebuilt the result from the input and the set. Either a relation is not closed under the step (or not decided again), or the result is not the input with the proved registers replaced. The pass is wrong. The Bit IR is as it was. Severity: error.",
+        explanation: "The self-check of `synth.scorr` proved the final set of relations again on the input and rebuilt the result from the input and the set. Either a relation is not closed under the step (or not decided again), or the result is not the input with the proved registers replaced. The pass is wrong. The Bit IR is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1104,
         summary: "registers that the netlist lacks, proved constant or merged",
-        explanation: "`synth.check` took the relations that `synth.seq_sweep` recorded (constant, equal, complement, by register name), proved them together on the golden side (the base at the end of the reset phase, then the induction with the whole set and the hold constants substituted, dropping what fails and proving the rest again) and compared the golden side with the set of the last round substituted. The message names the module and the counts; the payload gives the rows, the proved and dropped relations, the dependents (relations that failed only because another was dropped) and the rounds. Severity: note.",
+        explanation: "`synth.check` took the relations that `synth.scorr` recorded (constant, equal, complement, by register name), proved them together on the golden side (the base at the end of the reset phase, then the induction with the whole set and the hold constants substituted, dropping what fails and proving the rest again) and compared the golden side with the set of the last round substituted. The message names the module and the counts; the payload gives the rows, the proved and dropped relations, the dependents (relations that failed only because another was dropped) and the rounds. Severity: note.",
     },
     CodeInfo {
         code: SYN1106,
         summary: "a recorded name is no live flop",
-        explanation: "A relation that `synth.seq_sweep` recorded names a register, or a representative, that the golden side does not have as a live flop: a latch, a clock gate, a missing name. The record does not belong to this design, or a step after the pass changed names. The message names the row and the name. Severity: error.",
+        explanation: "A relation that `synth.scorr` recorded names a register, or a representative, that the golden side does not have as a live flop: a latch, a clock gate, a missing name. The record does not belong to this design, or a step after the pass changed names. The message names the row and the name. Severity: error.",
     },
     CodeInfo {
         code: SYN1107,
@@ -1559,7 +1559,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1113,
         summary: "a recorded relation names a module the golden side does not sweep",
-        explanation: "A relation that `synth.seq_sweep` recorded names a module that is not in the golden side, that is a keep boundary (the pass never sweeps one), or that has no occurrence in the flat body. The record does not belong to this design. The message names the row and the module. Severity: error.",
+        explanation: "A relation that `synth.scorr` recorded names a module that is not in the golden side, that is a keep boundary (the pass never sweeps one), or that has no occurrence in the flat body. The record does not belong to this design. The message names the row and the module. Severity: error.",
     },
     CodeInfo {
         code: SYN1114,
@@ -1574,7 +1574,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1116,
         summary: "the register correspondence of synth.remove_unread has no frozen Word IR",
-        explanation: "`synth.remove_unread` runs the register correspondence (`synth.seq_sweep`, on by default). Its base case is asked on the golden side, the frozen copy of the Word IR that `synth.elaborate` makes, lowered again, and the design has none. Run `synth.elaborate` first, or switch `synth.seq_sweep` off. Severity: error.",
+        explanation: "`synth.remove_unread` runs the register correspondence (`synth.scorr`, on by default). Its base case is asked on the golden side, the frozen copy of the Word IR that `synth.elaborate` makes, lowered again, and the design has none. Run `synth.elaborate` first, or switch `synth.scorr` off. Severity: error.",
     },
     CodeInfo {
         code: SYN1117,
@@ -1594,32 +1594,32 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1201,
         summary: "register bits share new clock gates by their enable",
-        explanation: "Per module, the register bits that `synth.clock_gate` put behind new clock gates: the flops that share a clock and an enable literal (and, when a synchronous reset wins over the enable, that reset) are one group, and a group of at least `synth.clock_gate.min_width` bits gets one gate. The flops keep their names and lose their enable pin or enable mux; the gate holds the enable. The message names the module, the bits, the gates and the first names. Severity: note.",
+        explanation: "Per module, the register bits that `synth.clock_gating` put behind new clock gates: the flops that share a clock and an enable literal (and, when a synchronous reset wins over the enable, that reset) are one group, and a group of at least `synth.clock_gating.min_width` bits gets one gate. The flops keep their names and lose their enable pin or enable mux; the gate holds the enable. The message names the module, the bits, the gates and the first names. Severity: note.",
     },
     CodeInfo {
         code: SYN1202,
         summary: "register bits joined the gate of an enable that their own enable implies",
-        explanation: "Per module, the register bits of groups below `synth.clock_gate.min_width` that `synth.clock_gate` put behind the gate of another group because their enable implies the enable of that gate (`synth.clock_gate.implication`). Each implication was proved by SAT within `synth.clock_gate.implication_conflicts` conflicts. The flops keep their own enable, so they load only when it holds, and the gate stops their clock when its enable does not hold. The message names the module, the bits and the first names. Severity: note.",
+        explanation: "Per module, the register bits of groups below `synth.clock_gating.min_width` that `synth.clock_gating` put behind the gate of another group because their enable implies the enable of that gate (`synth.clock_gating.implication`). Each implication was proved by SAT within `synth.clock_gating.implication_conflicts` conflicts. The flops keep their own enable, so they load only when it holds, and the gate stops their clock when its enable does not hold. The message names the module, the bits and the first names. Severity: note.",
     },
     CodeInfo {
         code: SYN1203,
         summary: "register bits have no enable, so no gate stops their clock",
-        explanation: "Per module, the flops that `synth.clock_gate` leaves as they are because their enable is absent or a constant: an absent or constant 1 enable loads on every clock edge, so a gate would never stop their clock, and a constant 0 enable never loads, so the flop stays as it is. The message names the module, the bits and the first names. Severity: note.",
+        explanation: "Per module, the flops that `synth.clock_gating` leaves as they are because their enable is absent or a constant: an absent or constant 1 enable loads on every clock edge, so a gate would never stop their clock, and a constant 0 enable never loads, so the flop stays as it is. The message names the module, the bits and the first names. Severity: note.",
     },
     CodeInfo {
         code: SYN1204,
         summary: "register bits are in groups below the least width of a gate",
-        explanation: "Per module, the flops of groups (same clock and enable) with fewer bits than `synth.clock_gate.min_width`. They get no new gate and keep their enable, even when their clock is already behind a gate. The message names the module, the bits, the least width and the first names. Severity: note.",
+        explanation: "Per module, the flops of groups (same clock and enable) with fewer bits than `synth.clock_gating.min_width`. They get no new gate and keep their enable, even when their clock is already behind a gate. The message names the module, the bits, the least width and the first names. Severity: note.",
     },
     CodeInfo {
         code: SYN1205,
         summary: "register bits stay ungated: an implication was not decided",
-        explanation: "Per module, the register bits of groups below `synth.clock_gate.min_width` that stay ungated because the proof that their enable implies the enable of a gated group of the same clock was not decided within `synth.clock_gate.implication_conflicts` conflicts, and no other gated group was proved. The pass applies only what it proved. The message names the module, the bits, the conflicts and the first names. Severity: note.",
+        explanation: "Per module, the register bits of groups below `synth.clock_gating.min_width` that stay ungated because the proof that their enable implies the enable of a gated group of the same clock was not decided within `synth.clock_gating.implication_conflicts` conflicts, and no other gated group was proved. The pass applies only what it proved. The message names the module, the bits, the conflicts and the first names. Severity: note.",
     },
     CodeInfo {
         code: SYN1206,
         summary: "register bits are in groups kept apart because an equality was not decided",
-        explanation: "Per module, the register bits of groups whose enable equals the enable of another group of the same clock by simulation, merging them would reach `synth.clock_gate.min_width`, but the proof of the equality was not decided within `synth.clock_gate.implication_conflicts` conflicts, so the two groups share no gate. The bits are also in the class of what became of them (they may have a gate of their own). The message names the module, the bits, the conflicts, how many of the bits have a gate and the first names. Severity: note.",
+        explanation: "Per module, the register bits of groups whose enable equals the enable of another group of the same clock by simulation, merging them would reach `synth.clock_gating.min_width`, but the proof of the equality was not decided within `synth.clock_gating.implication_conflicts` conflicts, so the two groups share no gate. The bits are also in the class of what became of them (they may have a gate of their own). The message names the module, the bits, the conflicts, how many of the bits have a gate and the first names. Severity: note.",
     },
     CodeInfo {
         code: SYN1207,
@@ -1634,47 +1634,47 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1209,
         summary: "latch bits are not gated",
-        explanation: "Per module, the latches that `synth.clock_gate` leaves alone: the pass gates flops only. The message names the module, the bits and the first names. Severity: note.",
+        explanation: "Per module, the latches that `synth.clock_gating` leaves alone: the pass gates flops only. The message names the module, the bits and the first names. Severity: note.",
     },
     CodeInfo {
         code: SYN1210,
         summary: "the libraries have no usable clock-gate cell",
-        explanation: "No cell of the libraries is a latch-based clock gate for rising-edge registers that `synth.dont_use` leaves usable, so `synth.clock_gate` gates no register and leaves the design as it is. Every flop and latch bit is counted in this class. The message gives the number of register bits. One note per run that has at least one register bit. Severity: note.",
+        explanation: "No cell of the libraries is a latch-based clock gate for rising-edge registers that `synth.dont_use` leaves usable, so `synth.clock_gating` gates no register and leaves the design as it is. Every flop and latch bit is counted in this class. The message gives the number of register bits. One note per run that has at least one register bit. Severity: note.",
     },
     CodeInfo {
         code: SYN1211,
         summary: "the clock gate result does not refine its input",
-        explanation: "The self-check of `synth.clock_gate` found that the result is not the input with the recorded edits, or that a recorded edit does not keep the behaviour of a register: the enable along its new clock is not its old enable, the gate clock is not its old clock, a recorded relation does not hold, a recorded take is not a latch in clock-gate form in the input, the record cannot be applied to the input, the pass changed the Bit IR and recorded nothing, or a relation has no cone to prove (a literal outside its module, or a cone on a loop). The message names the first reason and the register or relation. This is a fault of the pass. The IR is as it was before the pass. Severity: error.",
+        explanation: "The self-check of `synth.clock_gating` found that the result is not the input with the recorded edits, or that a recorded edit does not keep the behaviour of a register: the enable along its new clock is not its old enable, the gate clock is not its old clock, a recorded relation does not hold, a recorded take is not a latch in clock-gate form in the input, the record cannot be applied to the input, the pass changed the Bit IR and recorded nothing, or a relation has no cone to prove (a literal outside its module, or a cone on a loop). The message names the first reason and the register or relation. This is a fault of the pass. The IR is as it was before the pass. Severity: error.",
     },
     CodeInfo {
         code: SYN1212,
         summary: "relations the clock gate pass applied were not proved again",
-        explanation: "The self-check of `synth.clock_gate` proves again each equality or implication the pass recorded, on the result, with a conflict budget. The solver did not decide some of them within that budget. The pass proved them itself, so the result is kept; the message gives the module, the number of relations and the first of them. One warning per module. Severity: warning.",
+        explanation: "The self-check of `synth.clock_gating` proves again each equality or implication the pass recorded, on the result, with a conflict budget. The solver did not decide some of them within that budget. The pass proved them itself, so the result is kept; the message gives the module, the number of relations and the first of them. One warning per module. Severity: warning.",
     },
     CodeInfo {
         code: SYN1213,
         summary: "the design holds no Bit IR for the clock gate step",
-        explanation: "`synth.clock_gate` needs the Bit IR that `synth.lower` makes, and the design holds none. The design is as it was. Severity: error.",
+        explanation: "`synth.clock_gating` needs the Bit IR that `synth.lower` makes, and the design holds none. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1214,
         summary: "the design holds no library set for the clock gate step",
-        explanation: "`synth.clock_gate` reads the clock-gate cells of the libraries, and the design holds no library set. Run `lib.load` first. The design is as it was. Severity: error.",
+        explanation: "`synth.clock_gating` reads the clock-gate cells of the libraries, and the design holds no library set. Run `lib.load` first. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1215,
         summary: "the clock gate step is off",
-        explanation: "The knob `synth.clock_gate.enable` is off, so `synth.clock_gate` gates no register and leaves the design as it is. The output reports `enabled: false` and zero counts. Severity: note.",
+        explanation: "The knob `synth.clock_gating.enable` is off, so `synth.clock_gating` gates no register and leaves the design as it is. The output reports `enabled: false` and zero counts. Severity: note.",
     },
     CodeInfo {
         code: SYN1217,
         summary: "register bits stay ungated: the search for an implied enable ended at its limit",
-        explanation: "Per module, the register bits of groups below `synth.clock_gate.min_width` that `synth.clock_gate` left ungated because it did not look at every gated group of their clock. The search for an enable that the group implies tries the parts of its own enable first, then scans the gated groups ordered by the ones in their signature, for at most 16 entries for each of `synth.clock_gate.max_candidates`; a group whose enable the simulation never makes true has no signature to search by. The search ended without a candidate that was proved. The message names the module, the bits, the limit and the first names. Severity: note.",
+        explanation: "Per module, the register bits of groups below `synth.clock_gating.min_width` that `synth.clock_gating` left ungated because it did not look at every gated group of their clock. The search for an enable that the group implies tries the parts of its own enable first, then scans the gated groups ordered by the ones in their signature, for at most 16 entries for each of `synth.clock_gating.max_candidates`; a group whose enable the simulation never makes true has no signature to search by. The search ended without a candidate that was proved. The message names the module, the bits, the limit and the first names. Severity: note.",
     },
     CodeInfo {
         code: SYN1216,
         summary: "a clock gate record names a gate or an OR that it does not make",
-        explanation: "An edit of the record of `synth.clock_gate` moves a flop behind a gate, or gives a gate an enable, that no earlier edit of the record makes. The record is not the one of a run of the pass. The message names the element and the index. The IR is as it was. Severity: error.",
+        explanation: "An edit of the record of `synth.clock_gating` moves a flop behind a gate, or gives a gate an enable, that no earlier edit of the record makes. The record is not the one of a run of the pass. The message names the element and the index. The IR is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1301,

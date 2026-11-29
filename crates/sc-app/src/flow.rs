@@ -61,7 +61,7 @@ pub struct StepDef {
     #[schemars(with = "serde_json::Map<String, serde_json::Value>")]
     pub knobs: toml::Table,
     /// The passes the command runs in this step, as text: an anchor and a list of passes with
-    /// options, such as `bit(clock_gate{min_width=2})`. Only commands with a default pipeline
+    /// options, such as `bit(clock_gating{min_width=2})`. Only commands with a default pipeline
     /// take it (`sc help <command>` shows it). Absent, the command runs its default pipeline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pipeline: Option<String>,

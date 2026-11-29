@@ -671,7 +671,7 @@ fn elaborate_through_fake_worker() {
         &mut sc_word::text::Detached::default(),
     )
     .unwrap();
-    let (taken, counts) = sc_synth::take_controls(&front).unwrap();
+    let (taken, counts) = sc_synth::ff_extract(&front).unwrap();
     assert_eq!((counts.registers, counts.holds), (1, 1));
     assert_eq!(printed, sc_word::print(&taken, &d));
     assert!(printed.contains("en %2 rst async"), "{printed}");

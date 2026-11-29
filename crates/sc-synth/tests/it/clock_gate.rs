@@ -1,4 +1,4 @@
-//! The clock gate pass (`synth.clock_gate`): groups by enable literal, classes, notes, the clock
+//! The clock gate pass (`synth.clock_gating`): groups by enable literal, classes, notes, the clock
 //! trace, determinism. The pass is called directly, as `pass.run`.
 #![allow(
     clippy::unwrap_used,
@@ -16,7 +16,7 @@ use sc_kernel::Env;
 use sc_pass::{Subject, run_pass};
 use sc_sat::Budget;
 use sc_synth::{
-    BitSubject, ClockGateOpts, ClockGatePass, ClockGateRefinement, DontUse, GateClass, MatchLib,
+    BitSubject, ClockGateOpts, ClockGating, ClockGateRefinement, DontUse, GateClass, MatchLib,
     SynthKnobs,
 };
 
@@ -76,9 +76,9 @@ fn run_with(
     lib: &'static MatchLib,
     ir: BitIr,
     min_width: u32,
-) -> (BitSubject, ClockGatePass<'static>) {
+) -> (BitSubject, ClockGating<'static>) {
     let mut s = subject(ir);
-    let mut pass = ClockGatePass::new(lib, opts(min_width));
+    let mut pass = ClockGating::new(lib, opts(min_width));
     // Every pass test is also a self-check test: the result goes through the refinement.
     let check = ClockGateRefinement::new(reproof(1000));
     run_pass(&mut env(), &mut pass, &mut s, &check).unwrap();
@@ -88,7 +88,7 @@ fn run_with(
     (s, pass)
 }
 
-fn run(ir: BitIr, min_width: u32) -> (BitSubject, ClockGatePass<'static>) {
+fn run(ir: BitIr, min_width: u32) -> (BitSubject, ClockGating<'static>) {
     run_with(match_lib(), ir, min_width)
 }
 
@@ -189,7 +189,7 @@ pub(crate) fn out(info: &SeqInfo) -> Lit {
     Lit::new(info.node, false)
 }
 
-fn notes(pass: &ClockGatePass<'_>) -> Vec<(String, String)> {
+fn notes(pass: &ClockGating<'_>) -> Vec<(String, String)> {
     pass.notes()
         .iter()
         .map(|d| (d.code().as_str().to_owned(), d.message.clone()))
@@ -203,7 +203,7 @@ fn note_of_notes(all: &[(String, String)], code: &str) -> Vec<String> {
         .collect()
 }
 
-fn note_of(pass: &ClockGatePass<'_>, code: &str) -> Vec<String> {
+fn note_of(pass: &ClockGating<'_>, code: &str) -> Vec<String> {
     notes(pass)
         .into_iter()
         .filter(|(c, _)| c == code)

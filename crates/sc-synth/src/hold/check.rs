@@ -1,6 +1,6 @@
 //! The hold step of `synth.check` (#305, J5).
 //!
-//! `synth.remove_unread` with `synth.hold_constants` on removes registers that only hold their
+//! `synth.remove_unread` with `synth.seq_constprop` on removes registers that only hold their
 //! reset value, so the netlist lacks registers that the frozen Word IR has and that something
 //! reads. `hold_golden` shows that the golden side may be compared without them: it proves,
 //! on the Bit IR lowered from the frozen Word IR, that each of them holds its reset value, and
@@ -60,7 +60,7 @@ pub struct HoldCheck<'a> {
     /// Where the registers of each module are (the occurrences in the flat body with
     /// `hier.mode = flat`, those of the shared copy with `shared`): the register correspondence
     /// step expands the recorded rows of a module over them.
-    pub occurrences: Option<&'a crate::regcorr::check::Placement>,
+    pub occurrences: Option<&'a crate::scorr::check::Placement>,
 }
 
 /// What the hold step did.

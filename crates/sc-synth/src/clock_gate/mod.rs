@@ -1,6 +1,6 @@
-//! Clock gate insertion on the Bit IR (`synth.clock_gate`).
+//! Clock gate insertion on the Bit IR (`synth.clock_gating`).
 //!
-//! [`ClockGatePass`] puts one clock gate in front of every group of rising-edge flops that share
+//! [`ClockGating`] puts one clock gate in front of every group of rising-edge flops that share
 //! a clock literal and an enable literal, and counts every other register bit in a named class
 //! ([`GateClass`]). The method is the one of the published clock gating of Yosys
 //! (`clockgate`): the enable the RTL already has becomes the enable of a gate.
@@ -26,8 +26,8 @@
 //!    give the groups (the flops of one key) in order.
 //! 6. Sharing (`share`, see its doc): groups of equal enable functions merge into one gate
 //!    (S1), and groups below `min_width` join the gate of an enable they imply (S2, with
-//!    `synth.clock_gate.implication`). Every relation is proved by SAT within
-//!    `synth.clock_gate.implication_conflicts`; a relation that is not proved is never applied.
+//!    `synth.clock_gating.implication`). Every relation is proved by SAT within
+//!    `synth.clock_gating.implication_conflicts`; a relation that is not proved is never applied.
 //! 7. The classes are counted per group, in chunks in parallel (a group costs its first
 //!    `FIRST` names, not its flops).
 //! 8. The gates are numbered in module order by one walk over the gated groups, which gives
@@ -92,15 +92,15 @@ const FIRST: usize = 5;
 /// The options of the pass.
 #[derive(Clone, Debug)]
 pub struct ClockGateOpts {
-    /// The fewest register bits of a group that get a gate (`synth.clock_gate.min_width`).
+    /// The fewest register bits of a group that get a gate (`synth.clock_gating.min_width`).
     pub min_width: u32,
     /// Whether a group below `min_width` joins the gate of an enable it implies
-    /// (`synth.clock_gate.implication`).
+    /// (`synth.clock_gating.implication`).
     pub implication: bool,
     /// The settings of the proofs of the pass (its conflict budget is
-    /// `synth.clock_gate.implication_conflicts`; its seed also seeds the signatures).
+    /// `synth.clock_gating.implication_conflicts`; its seed also seeds the signatures).
     pub prove: CheckOpts,
-    /// The most gated groups a small group asks about (`synth.clock_gate.max_candidates`).
+    /// The most gated groups a small group asks about (`synth.clock_gating.max_candidates`).
     pub max_candidates: u32,
     /// The settings of the re-proof of the self-check (its conflict budget).
     pub reproof: CheckOpts,
@@ -263,7 +263,7 @@ impl Counts {
 }
 
 /// The clock gate pass.
-pub struct ClockGatePass<'a> {
+pub struct ClockGating<'a> {
     lib: &'a MatchLib,
     opts: ClockGateOpts,
     /// The record of the last run, for a caller that reads what it did (the check gets its own
@@ -275,11 +275,11 @@ pub struct ClockGatePass<'a> {
     gates_by_module: Vec<u32>,
 }
 
-impl<'a> ClockGatePass<'a> {
+impl<'a> ClockGating<'a> {
     /// A pass that gates with the clock-gate cells of `lib`.
     #[must_use]
-    pub fn new(lib: &'a MatchLib, opts: ClockGateOpts) -> ClockGatePass<'a> {
-        ClockGatePass {
+    pub fn new(lib: &'a MatchLib, opts: ClockGateOpts) -> ClockGating<'a> {
+        ClockGating {
             lib,
             opts,
             last: Arc::default(),
@@ -442,7 +442,7 @@ impl<'a> ClockGatePass<'a> {
     }
 }
 
-impl ClockGatePass<'_> {
+impl ClockGating<'_> {
     /// Fills `report.equal_open` from the counts of the groups an open equality kept apart.
     fn finish_open(&mut self, ir: &sc_bit::BitIr, open: Counts, gated: &BTreeMap<u32, u64>) {
         for ((m, _), (bits, firsts)) in open.0 {
@@ -460,25 +460,25 @@ impl ClockGatePass<'_> {
     }
 }
 
-impl ClockGatePass<'_> {
+impl ClockGating<'_> {
     /// The description of the pass. The implication proofs stay inside the pass; the check
     /// proves the relations again within `sat.inproc_conflicts`, and an open one is a note
     /// (`SYN1212`).
     pub const META: PassMeta = PassMeta::new(
-        "clock_gate",
+        "clock_gating",
         "Put a clock gate in front of the registers that share an enable",
         IrKind::Bit,
     )
     .with_parts(&[Fact::Bit, Fact::Library], &[Fact::Bit])
     .with_knobs(&["synth", "sat"])
     .with_options(&[
-        ("min_width", "synth.clock_gate.min_width"),
-        ("implication", "synth.clock_gate.implication"),
+        ("min_width", "synth.clock_gating.min_width"),
+        ("implication", "synth.clock_gating.implication"),
         (
             "implication_conflicts",
-            "synth.clock_gate.implication_conflicts",
+            "synth.clock_gating.implication_conflicts",
         ),
-        ("max_candidates", "synth.clock_gate.max_candidates"),
+        ("max_candidates", "synth.clock_gating.max_candidates"),
     ])
     .with_codes(&[
         "SYN1201", "SYN1202", "SYN1203", "SYN1204", "SYN1205", "SYN1206", "SYN1207", "SYN1208",
@@ -486,7 +486,7 @@ impl ClockGatePass<'_> {
     ])
     .with_phases(&["take", "keys", "group", "share", "apply", "self_check"])
     .with_facts(&[Fact::Bit, Fact::Library], &[], &[Fact::Netlist])
-    .with_gate("synth.clock_gate.enable")
+    .with_gate("synth.clock_gating.enable")
     .with_check(CheckKind::Output {
         by: OutputBy::Prove {
             conflicts: "sat.inproc_conflicts",
@@ -494,7 +494,7 @@ impl ClockGatePass<'_> {
     });
 }
 
-impl Pass<BitSubject> for ClockGatePass<'_> {
+impl Pass<BitSubject> for ClockGating<'_> {
     type Evidence = Arc<GateRecord>;
 
     fn meta(&self) -> PassMeta {
@@ -642,7 +642,7 @@ fn classify(
     (counts, open, open_gated)
 }
 
-impl ClockGatePass<'_> {
+impl ClockGating<'_> {
     #[allow(
         clippy::too_many_lines,
         reason = "one pass in phases: take, keys, group, apply"

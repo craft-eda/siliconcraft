@@ -12,7 +12,7 @@
 //! - Marks. An op with a datapath region tag and the read of an array are never changed, and
 //!   a narrowed op keeps its kind, so an arithmetic op stays one, of the smaller width.
 //! - Order. A plan adds its ops at the end of the module, so each module that got an op is put
-//!   in topological order again (the pass `canonicalise` does the same).
+//!   in topological order again (the pass `canonicalize` does the same).
 //! - Cost and parallelism. Each module is analysed and narrowed on its own, in parallel,
 //!   costed by its op count (`try_map_costed`), from a read-only view. The plans are applied one
 //!   module after the other in module order, which is serial and edit-sized. Inside a module
@@ -32,7 +32,7 @@ use sc_word::{
     guards::dividend_widths,
 };
 
-use crate::canonicalise::{apply_plans, arith_ops};
+use crate::canonicalize::{apply_plans, arith_ops};
 use crate::word::WordSubject;
 
 /// What [`narrow`] did.
@@ -108,7 +108,7 @@ pub fn narrow(word: &WordIr, opts: NarrowOpts) -> Result<(WordIr, NarrowCounts),
 
 /// The pass of [`narrow`] for the runner.
 #[derive(Debug)]
-pub struct Narrow {
+pub struct WidthReduce {
     /// Whether the facts are used; off, only guarded divisions are narrowed.
     pub facts: bool,
     /// The narrowing rule to break (tests only).
@@ -119,9 +119,9 @@ pub struct Narrow {
     pub counts: NarrowCounts,
 }
 
-impl Default for Narrow {
+impl Default for WidthReduce {
     fn default() -> Self {
-        Narrow {
+        WidthReduce {
             facts: true,
             mutant: None,
             fact_mutant: None,
@@ -130,17 +130,17 @@ impl Default for Narrow {
     }
 }
 
-impl Narrow {
+impl WidthReduce {
     /// The description of the pass.
     pub const META: PassMeta = PassMeta::new(
-        "narrow",
+        "width_reduce",
         "Narrow ops to the bits that their values and readers need",
         IrKind::Word,
     )
     .with_parts(&[sc_api::fact::Fact::Word], &[sc_api::fact::Fact::Word])
     .with_knobs(&["synth"])
     .with_facts(&[sc_api::fact::Fact::Word], &[], &[])
-    .with_after(&["take_controls"])
+    .with_after(&["ff_extract"])
     .hostable()
     .with_check(CheckKind::Output {
         by: OutputBy::Simulate {
@@ -149,7 +149,7 @@ impl Narrow {
     });
 }
 
-impl Pass<WordSubject> for Narrow {
+impl Pass<WordSubject> for WidthReduce {
     type Evidence = ();
 
     fn meta(&self) -> PassMeta {

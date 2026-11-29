@@ -17,7 +17,7 @@ use sc_kernel::Env;
 use sc_pass::run_pass;
 use sc_sat::Budget;
 use sc_synth::inline::inline_flat;
-use sc_synth::{BitRefinement, BitSubject, HoldConstants, HoldInputs, RemoveUnread, SynthKnobs};
+use sc_synth::{BitRefinement, BitSubject, SeqConstprop, HoldInputs, Dce, SynthKnobs};
 
 fn env() -> Env {
     let mut env = Env::default();
@@ -108,9 +108,9 @@ fn sweep(ir: BitIr, tops: Vec<BModuleId>) -> (BitSubject, u32, u32) {
         local: false,
         seed: 7,
     };
-    let (mut hold, refinement) = HoldConstants::proving(inputs, opts);
+    let (mut hold, refinement) = SeqConstprop::proving(inputs, opts);
     run_pass(&mut env(), &mut hold, &mut s, &refinement).unwrap();
-    let mut rm = RemoveUnread::default();
+    let mut rm = Dce::default();
     run_pass(&mut env(), &mut rm, &mut s, &BitRefinement).unwrap();
     (s, hold.replaced, rm.registers())
 }

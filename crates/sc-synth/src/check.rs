@@ -246,7 +246,7 @@ pub fn check_golden_units(
 
 /// [`check_golden_units`] with the reset ports and the clock of the run (`equiv.resets`,
 /// `equiv.clock`): a register that the netlist lacks and that holds its
-/// reset value is proved to (the shared prover of `synth.hold_constants`, see
+/// reset value is proved to (the shared prover of `synth.seq_constprop`, see
 /// [`crate::hold::check`]) and replaced by its constant on the Word IR side, so the two are
 /// compared without it. A register that is not proved stays `SYN0530`. Without `hold`, or with
 /// no reset port in it, it is [`check_golden_units`].
@@ -405,7 +405,7 @@ pub struct GoldenBit {
     /// Where the registers of each module are: the occurrences in the flat body
     /// (`GoldMode::Flat`), or the occurrences that the shared copy put into each parent
     /// (`GoldMode::Shared`); none for `GoldMode::Held`.
-    pub occurrences: Option<crate::regcorr::check::Placement>,
+    pub occurrences: Option<crate::scorr::check::Placement>,
     /// The counter trees of the lowering and their proofs.
     pub trees: TreeCounts,
     /// The notes of the proofs (`SYN0132`), in the order of the lowering.
@@ -511,7 +511,7 @@ pub fn golden_bit(
     }
     drop(propagate_span);
     let inline_span = tracing::info_span!("phase", name = "golden_inline").entered();
-    let mut occurrences: Option<crate::regcorr::check::Placement> = None;
+    let mut occurrences: Option<crate::scorr::check::Placement> = None;
     // What `synth.lower` recorded decides what the golden side copies.
     let recorded = recorded_copy(design, mode)?;
     let shared_copy = mode == GoldMode::Shared && recorded == Some(CopyMode::Shared);
@@ -525,15 +525,15 @@ pub fn golden_bit(
         // The same partial copy as `synth.lower`: the instances of the boundaries stay.
         let top = crate::inline::single_top(&tops).map_err(|d| vec![d])?;
         // The occurrences each plan puts into its parent, by the rule that names the copy.
-        let mut copies = crate::regcorr::check::Copies::new();
+        let mut copies = crate::scorr::check::Copies::new();
         let source = &lowered.bit;
         let (bit, _) = crate::inline::copy_shared(source, top, &kept, Some(libs), |plan| {
-            crate::regcorr::check::add_copies(plan, source, &mut copies);
+            crate::scorr::check::add_copies(plan, source, &mut copies);
             Ok((None, 0))
         })
         .map_err(|d| vec![d])?;
         lowered.bit = bit;
-        occurrences = Some(crate::regcorr::check::Placement::Shared(copies));
+        occurrences = Some(crate::scorr::check::Placement::Shared(copies));
         (tops, kept)
     } else if mode == GoldMode::Flat || as_flat {
         let top = crate::inline::single_top(&tops).map_err(|d| vec![d])?;
@@ -547,8 +547,8 @@ pub fn golden_bit(
         .map_err(|d| vec![d])?;
         let one = crate::inline::build_flat(&plan, None).map_err(|d| vec![d])?;
         // The paths of the occurrences, by the rule that built the flat names (`plan.path`).
-        occurrences = Some(crate::regcorr::check::Placement::Flat(
-            crate::regcorr::check::occurrences_of(&plan, &lowered.bit),
+        occurrences = Some(crate::scorr::check::Placement::Flat(
+            crate::scorr::check::occurrences_of(&plan, &lowered.bit),
         ));
         drop(plan);
         lowered.bit = one;
@@ -561,8 +561,8 @@ pub fn golden_bit(
     } else {
         if mode == GoldMode::Shared {
             // Nothing copied yet: every module is a module of the golden side.
-            occurrences = Some(crate::regcorr::check::Placement::Shared(
-                crate::regcorr::check::Copies::new(),
+            occurrences = Some(crate::scorr::check::Placement::Shared(
+                crate::scorr::check::Copies::new(),
             ));
         }
         (tops, kept)

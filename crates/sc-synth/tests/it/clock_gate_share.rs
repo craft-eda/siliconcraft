@@ -10,7 +10,7 @@
 use sc_bit::{BModuleId, BitIr, DffSpec, Lit, SetReset};
 use sc_pass::{Subject, run_pass};
 use sc_synth::{
-    BitSubject, ClockGateOpts, ClockGatePass, ClockGateRefinement, GateClass, RelKind, Relation,
+    BitSubject, ClockGateOpts, ClockGating, ClockGateRefinement, GateClass, RelKind, Relation,
 };
 
 use super::clock_gate::{Fx, by_name, env, fx, gates, out, reproof, subject};
@@ -20,7 +20,7 @@ use super::common::fixture::match_lib;
 /// What a run gives: the result, the pass and the relations it recorded.
 struct Done {
     s: BitSubject,
-    pass: ClockGatePass<'static>,
+    pass: ClockGating<'static>,
     relations: Vec<Relation>,
 }
 
@@ -29,7 +29,7 @@ fn share(
     (min_width, implication, conflicts, max_candidates): (u32, bool, u64, u32),
 ) -> Done {
     let mut s = subject(ir);
-    let mut pass = ClockGatePass::new(
+    let mut pass = ClockGating::new(
         match_lib(),
         ClockGateOpts {
             min_width,

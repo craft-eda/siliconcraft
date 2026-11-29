@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use sc_synth::{
     BitRefinement, BitSubject, Checked, DatapathKnobs, GoldBase, HoldInputs, LowerOpts, MapOpts,
-    RegisterCorrespondence, RelationKind, RelationRow, RemoveUnread, SeqRelations, SynthKnobs,
+    Scorr, RelationKind, RelationRow, Dce, SeqRelations, SynthKnobs,
     check_golden_hooked, lower, map_design, propagate_port_constants,
 };
 use sc_word::{Bits, OpId, OpKind, OpSpec, ValueId, WordIr};
@@ -101,7 +101,7 @@ fn map_bit(bit: &BitIr) -> Db {
 
 fn inputs(steps: u32) -> HoldInputs {
     HoldInputs {
-        seq_sweep: true,
+        scorr: true,
         reset_steps: steps,
         ..HoldInputs::default()
     }
@@ -134,13 +134,13 @@ fn mapped_with(ir: &WordIr, stages: usize, inputs: &HoldInputs) -> (Db, u32, Seq
     let mut record = SeqRelations::default();
     for _ in 0..stages {
         let (mut pass, refinement) =
-            RegisterCorrespondence::new(opts(200_000), gold.clone(), false);
+            Scorr::new(opts(200_000), gold.clone(), false);
         run_pass(&mut env, &mut pass, &mut s, &refinement).unwrap_or_else(|d| panic!("{d:#?}"));
         proved += pass.constants() + pass.merged();
         record = record.appended(&pass.rows(record.next_run(), false));
         run_pass(
             &mut env,
-            &mut RemoveUnread::default(),
+            &mut Dce::default(),
             &mut s,
             &BitRefinement,
         )
@@ -558,7 +558,7 @@ fn dependent_ir(merged: bool) -> WordIr {
 fn dependent_inputs() -> HoldInputs {
     HoldInputs {
         resets: vec![("rst".to_owned(), true)],
-        seq_sweep: true,
+        scorr: true,
         reset_steps: 1,
         skip_hold: true,
         ..HoldInputs::default()

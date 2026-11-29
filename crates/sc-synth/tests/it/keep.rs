@@ -13,7 +13,7 @@ use sc_db::DpRegionTable;
 use sc_kernel::Env;
 use sc_pass::{Check, run_pass};
 use sc_synth::codes::{SYN0122, SYN0126, SYN0127, SYN0603, SYN0607};
-use sc_synth::{BitRefinement, BitSubject, RemoveUnread, SynthKnobs, propagate_port_constants};
+use sc_synth::{BitRefinement, BitSubject, Dce, SynthKnobs, propagate_port_constants};
 
 fn driver(ir: &BitIr, m: BModuleId, name: &str) -> Lit {
     ir.ports_of(m)
@@ -228,7 +228,7 @@ fn an_unread_fact_crosses_an_unkept_boundary_and_not_a_kept_one() {
     for kept in [false, true] {
         let t = tree();
         let mut s = subject(t.ir, kept_if(kept, t.leaf));
-        let mut pass = RemoveUnread::default();
+        let mut pass = Dce::default();
         run_pass(&mut env(), &mut pass, &mut s, &BitRefinement).unwrap();
         let alive = |l: Lit| s.ir.is_alive(l.node());
         assert!(alive(t.live), "kept {kept}");
@@ -247,7 +247,7 @@ fn the_unread_check_reads_the_rule_of_the_boundary() {
     let mut after = before.clone();
     run_pass(
         &mut env(),
-        &mut RemoveUnread::default(),
+        &mut Dce::default(),
         &mut after,
         &BitRefinement,
     )

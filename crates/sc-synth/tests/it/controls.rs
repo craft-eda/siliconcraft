@@ -1,4 +1,4 @@
-//! The register controls that `take_controls` finds in the data of a register.
+//! The register controls that `ff_extract` finds in the data of a register.
 //!
 //! Each test builds a Word IR and takes the controls through the pass runner, as
 //! `synth.elaborate` does: the runner compares every register of the result by its next state
@@ -25,8 +25,8 @@ use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta, run_pass};
 use sc_synth::lower::check::self_check;
 use sc_synth::{
-    ControlCounts, DontUse, LowerOpts, Lowered, MatchLib, ProofBudget, SynthKnobs, TakeControls,
-    WordRefinement, WordSubject, lower, take_controls, take_controls_with,
+    ControlCounts, DontUse, LowerOpts, Lowered, MatchLib, ProofBudget, SynthKnobs, FfExtract,
+    WordRefinement, WordSubject, lower, ff_extract, take_controls_with,
 };
 
 use crate::common;
@@ -223,7 +223,7 @@ fn subject(ir: &WordIr) -> WordSubject {
 /// lowering.
 fn take_on(ir: &WordIr, lib: &MatchLib) -> (WordIr, ControlCounts, Lowered) {
     let mut s = subject(ir);
-    let mut pass = TakeControls::default();
+    let mut pass = FfExtract::default();
     run_pass(&mut env(), &mut pass, &mut s, &WordRefinement).unwrap_or_else(|d| panic!("{d:#?}"));
     let out = s.ir;
     let table = regions();
@@ -546,7 +546,7 @@ impl Pass<WordSubject> for Wrong {
     }
 
     fn run(&mut self, s: &mut WordSubject, _env: &mut Env) -> Result<(), sc_api::diag::Diagnostic> {
-        let (mut out, _) = take_controls(&s.ir)?;
+        let (mut out, _) = ff_extract(&s.ir)?;
         let m = out.modules()[0];
         let reg = out
             .ops_of(m)
@@ -916,7 +916,7 @@ fn a_rare_reset_keeps_its_priority() {
     // check of the pass sees every value of the selects.
     for (under, kind) in [(true, ResetKind::SyncEn), (false, ResetKind::Sync)] {
         let (ir, q, e, r) = rare_reset(under);
-        let (out, _) = take_controls(&ir).unwrap();
+        let (out, _) = ff_extract(&ir).unwrap();
         let s = shape(&out, q);
         assert_eq!(s.en, Some(e));
         assert_eq!(s.reset.map(|x| (x.0, x.1)), Some((kind, r)));
@@ -928,7 +928,7 @@ fn the_exact_check_finds_a_swapped_priority() {
     // The rewrite of the rare reset with the two priorities swapped: the exact check names the
     // register and the select values where the arms differ.
     let (ir, q, e, r) = rare_reset(true);
-    let (mut out, _) = take_controls(&ir).unwrap();
+    let (mut out, _) = ff_extract(&ir).unwrap();
     assert!(exact(&ir, &out).is_ok());
     let op = out.value_op(q);
     let s = shape(&out, q);
@@ -952,7 +952,7 @@ fn the_exact_check_finds_a_swapped_priority() {
         err.message
     );
     // An enable in the wrong phase is found too.
-    let (mut out, _) = take_controls(&ir).unwrap();
+    let (mut out, _) = ff_extract(&ir).unwrap();
     let not = out
         .add_op(
             out.modules()[0],
@@ -1046,7 +1046,7 @@ fn twenty_nested_holds_are_taken_and_proved() {
 #[test]
 fn the_proof_finds_a_wrong_enable_over_twenty_selects() {
     let (ir, q, _, sels) = twenty_holds();
-    let (out, _) = take_controls(&ir).unwrap();
+    let (out, _) = ff_extract(&ir).unwrap();
     let m = out.modules()[0];
     let op = out.value_op(q);
     let d = shape(&out, q).d;
