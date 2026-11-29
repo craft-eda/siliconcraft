@@ -5,7 +5,7 @@
 //! `Dar_BalanceCone`, `Dar_BalanceCone_rec`, `Dar_BalanceUniqify`, `Dar_BalanceBuildSuper`,
 //! `Dar_BalanceFindLeft`, `Dar_BalancePermute`, `Dar_BalancePushUniqueOrderByLevel`),
 //! `berkeley-abc/abc` at `bd23a971519f70b1a8dbb8d0a2c0574eeb69af69`. This is not the pass of
-//! [`crate::balance`] (`abcBalance.c`): the order of pairing, the sharing test and the memory of
+//! [`mod@crate::balance`] (`abcBalance.c`): the order of pairing, the sharing test and the memory of
 //! the nodes are those of the `dar` package. Not ported: the build by LUT size
 //! (`USE_LUTSIZE_BALANCE`, off), the XOR supergates (the network has no XOR) and the timing
 //! manager.
