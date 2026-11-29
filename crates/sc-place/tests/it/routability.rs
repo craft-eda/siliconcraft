@@ -895,7 +895,7 @@ fn off_is_the_plain_solver_bit_for_bit() {
 }
 
 #[test]
-fn a_run_that_needs_no_rounds_is_the_plain_run_bit_for_bit() {
+fn a_run_that_needs_no_rounds_is_the_plain_run_bit_for_bit_when_the_cells_have_no_signal_pins() {
     // The run pauses at the snapshot and at the check overflow, finds RC at the target and goes
     // on from the same iteration: positions, iteration count and every metric equal the plain run's.
     // The cells have no signal pins, so the pin density adjustment of the passes changes no size.
@@ -1208,7 +1208,8 @@ fn a_weigher_runs_with_the_rounds() {
 }
 
 #[test]
-fn a_run_with_a_weigher_that_needs_no_rounds_is_the_plain_weighted_run_bit_for_bit() {
+fn a_run_with_a_weigher_that_needs_no_rounds_is_the_plain_weighted_run_bit_for_bit_when_the_cells_have_no_signal_pins()
+ {
     // The pause and the resume keep the weights in force: the weighted run that pauses at the
     // check overflow equals the weighted run that never pauses (no signal pins: the pin density
     // adjustment changes no size).
@@ -1788,4 +1789,60 @@ fn a_pin_outside_the_grid_is_plc0904_with_its_object_through_the_passes() {
     let g = TileGrid::from_edges(&[0, 10, 15, 30], &[0, 10]).unwrap();
     let e = util_of(&m, &x, &y, &flat(g, 1000)).unwrap_err();
     assert_eq!(e.code().as_str(), "PLC0906");
+}
+
+#[test]
+fn a_run_with_pins_and_no_pass_still_has_the_adjusted_sizes_and_says_so() {
+    use sc_place::gp::pin_density::{adjust, sizes};
+    let m = synth(3000);
+    let map = calibrated(&m, 12, 0.8);
+    let mut k = rounds_knobs();
+    k.routability.target_rc = 1.0e6;
+    let off = GlobalKnobs {
+        routability: RoutabilityKnobs::default(),
+        ..k
+    };
+    // The sizes the density model takes are the adjusted ones, not the true ones.
+    let grown = sizes(&m, &k);
+    let truth = sizes(&m, &off);
+    assert_ne!(grown, truth, "the cells have signal pins");
+    let (bits, _, diags) = run_rounds(&m, &map, &k, 2);
+    let note = diags
+        .iter()
+        .find(|d| d.code().as_str() == "PLC0412")
+        .unwrap();
+    assert!(note.message.contains("ended at target"), "{}", note.message);
+    // The adjustment note is raised although no pass inflated a cell, with the numbers of the rule.
+    let a = adjust(&m, &k);
+    assert!(
+        a.skipped.is_none() && a.cells > 0 && a.added != 0.0,
+        "{} {}",
+        a.cells,
+        a.added
+    );
+    let want = format!(
+        "{} cells changed size, {:.2} percent of the movable area added",
+        a.cells,
+        100.0 * a.added / a.movable
+    );
+    let got = diags
+        .iter()
+        .find(|d| d.code().as_str() == "PLC0414")
+        .unwrap_or_else(|| panic!("no PLC0414 in {diags:?}"));
+    assert_eq!(got.message, want);
+    // The run is not the plain run: the plain run has the true sizes.
+    let plain = run_at(2, || {
+        let mut env = Env {
+            step: "gp".into(),
+            seed: 3,
+            ..Env::default()
+        };
+        let r = global(&m, Init::Center, &off, None, &mut env).unwrap();
+        r.x.iter()
+            .chain(&r.y)
+            .map(|v| v.to_bits())
+            .collect::<Vec<u64>>()
+    })
+    .unwrap();
+    assert!(bits[..plain.len()] != plain[..]);
 }

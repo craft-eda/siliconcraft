@@ -235,3 +235,14 @@ fn over_capacity_leaves_the_sizes_true_with_a_note() {
     assert_eq!(a.sizes, sizes(&m, &off));
     assert_eq!(note(&a).code(), PIN_DENSITY_SKIPPED);
 }
+
+#[test]
+fn the_explanation_of_the_skipped_note_says_to_raise_the_target_density() {
+    let e = sc_place::codes::CODES
+        .iter()
+        .find(|c| c.code == sc_place::codes::PIN_DENSITY_SKIPPED)
+        .unwrap()
+        .explanation;
+    assert!(e.contains("Raise the target density to fit it."), "{e}");
+    assert!(!e.contains("Lower"), "{e}");
+}

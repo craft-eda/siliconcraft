@@ -105,7 +105,8 @@ pub struct GlobalKnobs {
 
 impl GlobalKnobs {
     /// Whether the run takes the pin density area adjustment ([`crate::gp::pin_density`]): the
-    /// routability passes run, so the sizes the density model sees are those they start from.
+    /// routability passes are enabled and the stop is below the check overflow. It holds whether
+    /// or not a pass then runs (a run that finds RC at the target keeps the adjusted sizes).
     #[must_use]
     pub fn pin_density(&self) -> bool {
         self.routability.rounds_for(self.overflow_stop)
@@ -412,7 +413,7 @@ pub struct RoutabilityKnobs {
     /// above 0 and at most 1. Default 0.01, CRISP (ICCAD 2009, p. 4).
     pub pass_area: f64,
     /// The most area all passes add together, as a share of the movable area before the first
-    /// pass, above 0 and at most 1. Default 0.3, `gpl` `-routability_max_inflation_total`.
+    /// pass at the sizes of the pin density adjustment, above 0 and at most 1. Default 0.3, `gpl` `-routability_max_inflation_total`.
     pub budget: f64,
     /// The most the target density may rise to (after the fillers are used up it takes the
     /// inflated area), above 0 and at most 1. Default 0.99, `gpl` `-routability_max_density`.
@@ -562,7 +563,7 @@ sc_api::knobs! {
         ratio_max: f64 = 3.0, range(1.0, 1.0e6), proposed, experimental, semantic;
         /// The most area one pass adds, net of the area it frees, as a share of the core area.
         pass_area: f64 = 0.01, range(0.0, 1.0), literature("CRISP, ICCAD 2009, p. 4: inflation of at most 1 percent of the core area per iteration"), experimental, semantic;
-        /// The most area all passes add, as a share of the movable area before the first pass.
+        /// The most area all passes add, as a share of the movable area before the first pass, measured on the sizes of the pin density adjustment.
         budget: f64 = 0.3, range(0.0, 1.0), literature("OpenROAD gpl, option -routability_max_inflation_total"), experimental, semantic;
         /// The most the target density may rise to.
         max_density: f64 = 0.99, range(0.0, 1.0), literature("OpenROAD gpl, option -routability_max_density"), experimental, semantic;

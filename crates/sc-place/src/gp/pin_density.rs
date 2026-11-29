@@ -58,8 +58,9 @@ pub struct Adjust {
 }
 
 /// The size of every object in its snapshot orientation as the density model sees it: the true
-/// size, grown by the adjustment when the routability passes run ([`GlobalKnobs::pin_density`]). A fixed object keeps its true
-/// size (the density model gives it no charge).
+/// size, grown by the adjustment when the run is one of the routability passes
+/// ([`GlobalKnobs::pin_density`]). A fixed object keeps its true size (the density model gives
+/// it no charge).
 #[must_use]
 pub fn sizes(m: &PlaceModel, knobs: &GlobalKnobs) -> Vec<(f64, f64)> {
     adjust(m, knobs).sizes

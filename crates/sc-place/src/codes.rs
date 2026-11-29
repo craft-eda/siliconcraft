@@ -562,7 +562,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: PIN_DENSITY_SKIPPED,
         summary: "pin density area adjustment left out",
-        explanation: "The routability passes run and the movable area with the pin density adjustment would be over the target density times the whitespace, so no cell is changed and placement goes on at the true sizes. The message gives the area with the adjustment and the capacity. Lower the target density to fit it. Severity: note.",
+        explanation: "The routability passes are enabled for this run (`place.routability.enabled` and a stop below `check_overflow`) and the movable area with the pin density adjustment would be over the target density times the whitespace, so no cell is changed and placement goes on at the true sizes. The message gives the area with the adjustment and the capacity. Raise the target density to fit it. Severity: note.",
     },
     CodeInfo {
         code: ROUTABILITY_ESTIMATOR,

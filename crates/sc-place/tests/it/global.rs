@@ -198,29 +198,6 @@ fn loose_design_converges_below_target_one() {
 }
 
 #[test]
-fn pin_density_run_reports_a_note() {
-    use sc_place::codes::PIN_DENSITY_ADJUST;
-    let m = synth(600);
-    let off = GlobalKnobs {
-        target_density: 0.8,
-        ..GlobalKnobs::default()
-    };
-    let on = GlobalKnobs {
-        routability: sc_place::knobs::RoutabilityKnobs {
-            enabled: true,
-            ..sc_place::knobs::RoutabilityKnobs::default()
-        },
-        ..off
-    };
-    let (r0, d0, _, _) = run(&m, Init::Center, &off, None);
-    let (r1, d1, _, _) = run(&m, Init::Center, &on, None);
-    r0.unwrap();
-    r1.unwrap();
-    assert!(!d0.iter().any(|d| d.code() == PIN_DENSITY_ADJUST), "{d0:?}");
-    assert!(d1.iter().any(|d| d.code() == PIN_DENSITY_ADJUST), "{d1:?}");
-}
-
-#[test]
 fn lambda0_scale_scales_the_first_penalty_factor() {
     let m = synth(600);
     let lam = |scale: f64| {
