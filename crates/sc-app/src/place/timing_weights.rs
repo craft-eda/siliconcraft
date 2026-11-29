@@ -157,9 +157,7 @@ pub(crate) struct TimerWeigher {
     /// The iteration of the first update in the current phase, once found.
     first: Option<usize>,
     /// The descent that goes on is an inflation pass: the next call of `due` updates.
-    pass_due: bool,
-    /// The descent is an inflation pass: the interval is [`PASS_INTERVAL`].
-    in_pass: bool,
+    pass: PassState,
     /// The lowest overflow `due` was asked with from `start` on, over all phases.
     lowest: f64,
     stats: Vec<UpdateStat>,
@@ -267,8 +265,7 @@ impl TimerWeigher {
             start_overflow: knobs.start_overflow,
             interval,
             first: None,
-            pass_due: false,
-            in_pass: false,
+            pass: PassState::Outside,
             lowest: f64::INFINITY,
             stats: Vec::new(),
             notes,
@@ -663,6 +660,17 @@ struct Saved {
     base: usize,
 }
 
+/// Where the descent is in an inflation pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PassState {
+    /// Not a pass: the interval of the knob.
+    Outside,
+    /// The next call of `due` is the first iteration of a pass.
+    Start,
+    /// Later iterations of a pass: the interval is [`PASS_INTERVAL`].
+    Inside,
+}
+
 /// The iterations between two updates inside an inflation pass (ours: no published schedule
 /// has restarts; measured on the design page). A pass runs about 6 iterations from its
 /// restart, so the interval of the papers (15) would give one update in three passes.
@@ -686,7 +694,7 @@ impl NetWeigher for TimerWeigher {
     }
 
     fn restore(&mut self, state: &dyn std::any::Any) {
-        self.in_pass = false;
+        self.pass = PassState::Outside;
         if let Some(s) = state.downcast_ref::<Saved>() {
             self.state = s.state.clone();
             self.weights.clone_from(&s.weights);
@@ -702,8 +710,7 @@ impl NetWeigher for TimerWeigher {
     }
 
     fn pass(&mut self) {
-        self.pass_due = true;
-        self.in_pass = true;
+        self.pass = PassState::Start;
     }
 
     fn due(&mut self, iter: usize, overflow: f64) -> bool {
@@ -713,9 +720,12 @@ impl NetWeigher for TimerWeigher {
         // The first iteration of an inflation pass: the placement was measured at new sizes and
         // the run has few iterations between two passes, so the schedule by iterations restarts
         // here (ours: no published schedule has restarts; see the design page).
-        if std::mem::take(&mut self.pass_due) && self.first.is_some() {
-            self.first = Some(iter);
-            return true;
+        if self.pass == PassState::Start {
+            self.pass = PassState::Inside;
+            if self.first.is_some() {
+                self.first = Some(iter);
+                return true;
+            }
         }
         let first = if let Some(f) = self.first {
             f
@@ -727,7 +737,7 @@ impl NetWeigher for TimerWeigher {
             self.first = Some(iter);
             iter
         };
-        let interval = if self.in_pass {
+        let interval = if self.pass == PassState::Inside {
             PASS_INTERVAL.min(self.interval)
         } else {
             self.interval
