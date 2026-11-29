@@ -12,59 +12,12 @@ use sc_api::diag::Diagnostic;
 use sc_core::id::{InstId, ModuleId};
 use sc_db::library::PinDirection;
 use sc_db::{Design, MasterRef};
-use sc_pass::rewrite::{Layout, Seeding};
 
 use crate::net_region::{GateInst, NetRegion};
 use crate::{
     Critical, MapOpts, MatchLib, ModuleTimes, RegionCover, RegionRun, TimerError, cover_region,
     critical_epsilon,
 };
-
-/// How a scoped round chooses its seeds and covers its regions. This is the region path of
-/// the timing remap, not the plug-in interface of a later window engine.
-pub trait RegionGenerator: Sync {
-    /// The seeds of the round per module, in the order of `gates`, and the notes of choosing
-    /// them. `slack_ps` is the slack of each gate in module, then instance order; `worst` is
-    /// the least finite one.
-    fn seeds(
-        &self,
-        d: &Design,
-        gates: &[(ModuleId, Vec<GateInst>)],
-        slack_ps: &[f64],
-        worst: Option<f64>,
-    ) -> (Vec<Vec<InstId>>, Vec<Diagnostic>);
-    /// How the regions of a round are laid out.
-    fn layout(&self) -> Layout {
-        Layout::Disjoint
-    }
-    /// Where a round takes its seeds from.
-    fn seeding(&self) -> Seeding {
-        Seeding::WholeEachRound
-    }
-    /// The levels of fan-in gates the regions grow by.
-    fn halo(&self) -> u32;
-    /// Whether gates that read the same two nets belong to one region (a cover with groups
-    /// puts a cell with two outputs back only when both roots are in the region).
-    fn siblings(&self) -> bool {
-        false
-    }
-    /// Whether a region whose cover is not smaller than its cells is left as it is (a rewrite
-    /// for area never makes a region bigger).
-    fn shrink_only(&self) -> bool {
-        false
-    }
-    /// The cover of one region.
-    ///
-    /// # Errors
-    /// The errors of `cover_region`.
-    fn rewrite(
-        &self,
-        r: &NetRegion,
-        times: &ModuleTimes,
-        lib: &MatchLib,
-        opts: &MapOpts,
-    ) -> Result<RegionCover, Diagnostic>;
-}
 
 /// How the critical gates are picked: the knobs `map.critical*` and what the epsilon of
 /// `wns_range` is read from.
@@ -197,8 +150,11 @@ impl<'a> RemapGenerator<'a> {
     }
 }
 
-impl RegionGenerator for RemapGenerator<'_> {
-    fn seeds(
+impl RemapGenerator<'_> {
+    /// The seeds of the round per module, in the order of `gates`, and the notes of choosing
+    /// them. `slack_ps` is the slack of each gate in module, then instance order; `worst` is
+    /// the least finite one.
+    pub(super) fn seeds(
         &self,
         d: &Design,
         gates: &[(ModuleId, Vec<GateInst>)],
@@ -235,28 +191,37 @@ impl RegionGenerator for RemapGenerator<'_> {
         (out, note.into_iter().collect())
     }
 
-    fn halo(&self) -> u32 {
+    /// The levels of fan-in gates the regions grow by.
+    pub(super) fn halo(&self) -> u32 {
         match self.scope {
             Scope::Critical { halo } => halo,
             Scope::Area { .. } => 0,
         }
     }
 
-    fn siblings(&self) -> bool {
+    /// Whether gates that read the same two nets belong to one region (a cover with groups
+    /// puts a cell with two outputs back only when both roots are in the region).
+    pub(super) fn siblings(&self) -> bool {
         match self.scope {
             Scope::Critical { .. } => false,
             Scope::Area { two_outputs, .. } => two_outputs,
         }
     }
 
-    fn shrink_only(&self) -> bool {
+    /// Whether a region whose cover is not smaller than its cells is left as it is (a rewrite
+    /// for area never makes a region bigger).
+    pub(super) fn shrink_only(&self) -> bool {
         match self.scope {
             Scope::Critical { .. } => false,
             Scope::Area { shrink_only, .. } => shrink_only,
         }
     }
 
-    fn rewrite(
+    /// The cover of one region.
+    ///
+    /// # Errors
+    /// The errors of `cover_region`.
+    pub(super) fn rewrite(
         &self,
         r: &NetRegion,
         times: &ModuleTimes,

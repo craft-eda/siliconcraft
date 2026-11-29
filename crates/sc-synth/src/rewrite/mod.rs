@@ -3,7 +3,7 @@
 //!
 //! This is the region path of the timing remap. It is not the interface of the plug-ins of
 //! the window engine (`resub`, `rematch`), which have their own: a window engine replaces this
-//! round for them and for the remap, and [`RegionGenerator`] is not to be grown for them.
+//! round for them and for the remap, and [`RemapGenerator`] is not to be grown for them.
 //!
 //! One round reads the regions from the netlist as it is now (`net_region`), covers them apart
 //! under the times of a [`RoundTiming`], splices the covers into one transaction in region order
@@ -11,8 +11,8 @@
 //!
 //! - [`EngineState`] carries the gates of each module, the net view and the next names across
 //!   the rounds of a loop, with one undo record;
-//! - [`RegionGenerator`] says where a round starts, how far its regions grow and how one is
-//!   covered; [`RemapGenerator`] is the timing remap (the critical region, the area recovery);
+//! - [`RemapGenerator`] is the timing remap (the critical region, the area recovery): where a
+//!   round starts, how far its regions grow and how one is covered;
 //! - [`run_rounds`] is the round loop of the netlist target on the generic driver of
 //!   `sc_pass::rewrite` (`drive` for the loop, `run_round` for the waves; `NetTarget` and `NetGen`
 //!   are the target and the generator): the loop over `rewrite_round` with a mark per round,
@@ -40,7 +40,7 @@ pub use bit_check::RewriteRefinement;
 pub use driver::{
     Ended, Flow, Next, RoundEdit, RoundError, RoundHooks, Rounds, Verdict, area_delta, run_rounds,
 };
-pub use generator::{RegionGenerator, RemapGenerator, Selector};
+pub use generator::{RemapGenerator, Selector};
 #[cfg(feature = "testing")]
 pub use hooks::Armed;
 pub use hooks::Hooks;

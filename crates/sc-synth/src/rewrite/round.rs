@@ -19,7 +19,7 @@ use sc_pass::rewrite::{
     Fail, Gain, Generator, Layout, Phases, Priority, RoundCfg, Seeding, Target, run_round,
 };
 
-use super::generator::RegionGenerator;
+use super::generator::RemapGenerator;
 use super::hooks::Hooks;
 use super::report::{NoopWhy, Planned, ScopeReport};
 use super::state::{EngineState, Names};
@@ -91,7 +91,7 @@ struct Wave<'a> {
     libs: &'a sc_db::LibSet,
     lib: &'a MatchLib,
     opts: &'a MapOpts,
-    rw: &'a dyn RegionGenerator,
+    rw: &'a RemapGenerator<'a>,
     checks: Option<&'a CheckOpts>,
     live: &'a sc_api::live::Live,
     before: &'a sc_db::Design,
@@ -476,7 +476,7 @@ pub(super) fn rewrite_round(
     snap: &Snapshot,
     t: &mut sc_db::Txn<'_>,
     lib: &MatchLib,
-    rw: &dyn RegionGenerator,
+    rw: &RemapGenerator<'_>,
     opts: &MapOpts,
     region_cost: u64,
     checks: Option<&CheckOpts>,

@@ -6,7 +6,7 @@
 //! 1. a mark on the journal (the commits of the round go back together with the gates and the
 //!    names of the [`EngineState`], or stay together);
 //! 2. the plan and the splices of `rewrite_round`, whose parallel work is the `rewrite` of the
-//!    [`RegionGenerator`] and whose `prepare` is its seeds, its regions and the times of each
+//!    [`RemapGenerator`] and whose `prepare` is its seeds, its regions and the times of each
 //!    region (serial, under the timer of the hooks);
 //! 3. the commit of the splices and the sync of the timer;
 //! 4. [`RoundHooks::after_splice`] (the sizing of the remap: its own commit and sync);
@@ -26,9 +26,9 @@ use sc_check::CheckOpts;
 use sc_db::Snapshot;
 use sc_kernel::{Analyses, Ctx, Env};
 pub use sc_pass::rewrite::Ended;
-use sc_pass::rewrite::{Layout, Seeding, Step, drive};
+use sc_pass::rewrite::{Seeding, Step, drive};
 
-use super::generator::RegionGenerator;
+use super::generator::RemapGenerator;
 use super::hooks::Hooks;
 use super::report::{NoopWhy, Planned, ScopeReport};
 use super::round::{RoundTiming, rewrite_round};
@@ -169,7 +169,7 @@ pub struct Rounds<'a> {
     /// The most rounds.
     pub limit: u32,
     /// The generator of the rounds.
-    pub generator: &'a dyn RegionGenerator,
+    pub generator: &'a RemapGenerator<'a>,
     /// The match library.
     pub lib: &'a MatchLib,
     /// The mapping options.
@@ -256,8 +256,6 @@ pub fn run_rounds(
     r: &mut Rounds<'_>,
     h: &mut dyn RoundHooks,
 ) -> Result<Ended, RoundError> {
-    debug_assert_eq!(r.generator.layout(), Layout::Disjoint);
-    debug_assert_eq!(r.generator.seeding(), Seeding::WholeEachRound);
     let limit = r.limit;
     drive(limit, Seeding::WholeEachRound, |round, _| {
         one_round(cx, an, r, h, round)

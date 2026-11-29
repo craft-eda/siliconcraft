@@ -194,7 +194,7 @@ pub(crate) fn run(
     let (halo, bound) = (map.scope_halo as u32, map.region_cost as u64);
     let critical = RemapGenerator::critical(run, select.clone(), halo);
     let area = RemapGenerator::area(run, select, None, false, false);
-    let rw: &dyn sc_synth::rewrite::RegionGenerator = if crit { &critical } else { &area };
+    let rw: &RemapGenerator<'_> = if crit { &critical } else { &area };
     let mut rounds = Rounds {
         limit: 1,
         generator: rw,
