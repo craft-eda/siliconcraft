@@ -15,6 +15,8 @@ mod factor;
 mod isop;
 mod mockturtle;
 mod net;
+mod network;
+mod network_time;
 mod par_sweep;
 mod parity;
 mod recipe;

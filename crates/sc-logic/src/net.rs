@@ -229,6 +229,11 @@ impl Xag {
         self.lookup(fold_xor(a, b, tag))
     }
 
+    /// The positive literal made for `key`, when it is in the table (no fold).
+    pub(crate) fn table_get(&self, key: &crate::strash::StrashKey) -> Option<LocalLit> {
+        self.table.get(key)
+    }
+
     fn lookup(&self, fold: Fold) -> Option<LocalLit> {
         match fold {
             Fold::Lit(l) => Some(l),
