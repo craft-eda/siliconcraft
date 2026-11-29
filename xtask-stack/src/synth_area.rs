@@ -497,11 +497,7 @@ impl Ours {
                 "read",
                 serde_json::json!({"sources": ["rtl.sv"], "compilation_unit": "single"}),
             ),
-            (
-                "elaborate",
-                "elaborate",
-                serde_json::json!({"top": [top]}),
-            ),
+            ("elaborate", "elaborate", serde_json::json!({"top": [top]})),
             ("lower", "synth.lower", serde_json::json!({})),
             ("sweep", "synth.remove_unread", serde_json::json!({})),
             ("opt", "synth.logic_opt", serde_json::json!({})),
