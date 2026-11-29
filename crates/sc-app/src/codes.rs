@@ -389,6 +389,8 @@ pub const ADDER_TRUTH_FAILED: Code = Code::error("APP1450");
 pub const SCAN_AREA_FAILED: Code = Code::note("APP1451");
 /// `synthesize` got a `from` stage that comes after its `to` stage.
 pub const SYNTHESIZE_RANGE: Code = Code::error("APP1460");
+/// `synthesize` got a `from` and `to` window that holds no stage of the pipeline it runs.
+pub const SYNTHESIZE_EMPTY: Code = Code::error("APP1461");
 
 // `APP1301` (a flow script has an extension whose front end the build does not have) is retired
 // and never reused: every build has the Tcl front end.
@@ -1332,6 +1334,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYNTHESIZE_RANGE,
         summary: "the `from` stage of `synthesize` comes after its `to` stage",
         explanation: "`synthesize` runs the stages of its pipeline from the stage `from` to the stage `to`, in the order of the pipeline. The `from` stage of the step comes after its `to` stage, so no stage would run. The message names both. Give `from` a stage that is not after `to`, or leave one of them out. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYNTHESIZE_EMPTY,
+        summary: "the window of `synthesize` holds no stage",
+        explanation: "`synthesize` runs the stages from `from` to `to` that the choice of `buffering` includes. The window holds none of them, for example `from` and `to` both name a stage that `buffering` leaves out, so nothing would run and the step would end without a result. The message names the window and `buffering`. Widen the window or change `buffering`. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: BLOCK_UNKNOWN,

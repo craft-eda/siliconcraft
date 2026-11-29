@@ -3,17 +3,19 @@
 //! [`run_pass`] does, in order:
 //!
 //! 1. verifies the input ([`Subject::verify`]), and refuses a bad one with the code
-//!    `bad_input` of the subject;
+//!    `bad_input` of the subject. The verifiers are self-checks: they and the comparison of
+//!    step 5 run with `run.self_check` only, which is off by default. A pass that needs a
+//!    property of its input (an acyclic Bit IR, say) tests it itself;
 //! 2. keeps the input as an explicit value, a clone of the subject: the input of a pass is
 //!    never read from a journal, because several passes of a command run on one working
 //!    subject and the command commits once;
 //! 3. runs the [`Pass`];
-//! 4. verifies the result, and refuses a bad one with `bad_result`. The whole subject is
+//! 4. verifies the result (with the self-check on), and refuses a bad one with `bad_result`. The whole subject is
 //!    verified, unless [`Subject::touched`] names no unit: the result then holds the rows of
 //!    the input, which passed, so the verifier is not run (a debug build runs it and asserts);
 //! 5. checks the result against the input through a [`Check`], on the pattern count of the
-//!    self-check knobs of the subject, unless the self-check is off (`unchecked` note) or the
-//!    pass is [`CheckKind::Exempt`];
+//!    self-check knobs of the subject, unless the self-check is off (the `unchecked` note says
+//!    that the verifiers and the comparison were skipped) or the pass is [`CheckKind::Exempt`];
 //! 6. records the size metrics before and after, and the work, and charges the job.
 //!
 //! Any failure restores the subject to its state before the call. The check is a check of our

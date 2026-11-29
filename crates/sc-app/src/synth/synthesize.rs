@@ -237,10 +237,20 @@ fn plan(params: &SynthesizeParams) -> Result<Vec<StageName>, Diagnostic> {
             format!("`from` ({from:?}) comes after `to` ({to:?}) in the pipeline"),
         ));
     }
-    Ok(StageName::ALL
+    let stages: Vec<StageName> = StageName::ALL
         .into_iter()
         .filter(|s| *s >= from && *s <= to && s.runs_with(params.buffering))
-        .collect())
+        .collect();
+    if stages.is_empty() {
+        return Err(Diagnostic::new(
+            crate::codes::SYNTHESIZE_EMPTY,
+            format!(
+                "the window from {from:?} to {to:?} holds no stage with `buffering` {:?}",
+                params.buffering
+            ),
+        ));
+    }
+    Ok(stages)
 }
 
 struct SynthesizeCmd;
@@ -319,7 +329,7 @@ fn union_meta() -> CommandMeta {
     .with_description(
         "Runs the default synthesis pipeline on the design: the Word IR is lowered to the Bit IR, the registers that hold a constant, are equal to another register or are not read are removed, the logic is optimized, clock gates are inserted, the architecture of every adder is chosen under the constraints, the logic is mapped to library cells, the timing remap runs on the paths that limit the period, tie cells replace the constant nets and, before any placement, buffer trees are built on a trial placement and the design rules are repaired.\n\n\
         `buffering` chooses the end of the pipeline: `off` stops after the tie cells, `logical` builds the logical buffer trees and `full` (the default) runs `opt.buffer`. `from` and `to` run a part of the pipeline, for a flow that puts a step (scan insertion, for example) between two stages. The constraints (`io.read_sdc`) come before the command: the choice of the adders reads them.\n\n\
-        Every stage is a pass or a pipeline of passes of the registered kinds; the knobs, the codes and the metrics are those of the stages. A stage that fails ends the command, and the design is as that stage left it.",
+        Every stage is a pass or a pipeline of passes of the registered kinds; the knobs, the codes and the metrics are those of the stages. A stage that fails ends the command, and the design is as it was before the command.",
     )
     .with_examples(const { &[
         Example::flow(
@@ -373,12 +383,31 @@ impl Command<Ctx> for SynthesizeCmd {
     }
 
     fn run(&self, ctx: &mut Ctx, params: SynthesizeParams) -> Result<Synthesis, Diagnostic> {
+        let stages = plan(&params)?;
+        // The commits of the stages, to take back when a later stage fails.
+        let start = ctx.env.analyses.mark(&mut ctx.db, &mut []);
         let mut out = Synthesis::default();
-        for stage in plan(&params)? {
+        let r = stages.into_iter().try_for_each(|stage| {
             ctx.env.job.check()?;
-            run_stage(stage, ctx, &mut out)?;
+            run_stage(stage, ctx, &mut out)
+        });
+        match r {
+            Ok(()) => ctx
+                .env
+                .analyses
+                .release(&mut ctx.db, start, &mut [])
+                .map(|()| out),
+            Err(mut e) => {
+                if let Err(u) = ctx.env.analyses.back_to(&mut ctx.db, start, &mut []) {
+                    e.message = format!(
+                        "{} (and the commits of the earlier stages could not be taken back: {})",
+                        e.message, u.message
+                    );
+                }
+                ctx.env.analyses.fail();
+                Err(e)
+            }
         }
-        Ok(out)
     }
 }
 

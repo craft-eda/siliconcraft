@@ -65,10 +65,13 @@ fn the_ids_of_the_passes_are_the_expected_ones() {
 /// Every case file under `tests/passes`, as `(folder, path)`.
 #[allow(
     clippy::unwrap_used,
+    clippy::expect_used,
     reason = "test code: a missing folder is a failed test"
 )]
 fn case_files() -> Vec<(String, std::path::PathBuf)> {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/passes");
+    let manifest =
+        std::env::var("CARGO_MANIFEST_DIR").expect("run the tests with cargo test or nextest");
+    let root = std::path::Path::new(&manifest).join("tests/passes");
     let mut out = Vec::new();
     for dir in std::fs::read_dir(&root).unwrap() {
         let dir = dir.unwrap().path();

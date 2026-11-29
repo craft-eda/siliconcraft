@@ -575,9 +575,9 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0005,
         summary: "the self-check is off",
-        explanation: "The knob `run.self_check` is false, so the result of the pass was \
-                      verified but not compared with its input. Turn the knob on for any run \
-                      whose result is used. Severity: note.",
+        explanation: "The knob `run.self_check` is false, which is the default, so the verifiers \
+                      of the pass did not run on its input and result and the result was not \
+                      compared with its input. Severity: note.",
     },
     CodeInfo {
         code: SYN0006,

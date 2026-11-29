@@ -228,6 +228,8 @@ fn nldm_row(
         KnobValue::Str("correlate".to_owned()),
     );
     knobs.insert("timing.wire".to_owned(), KnobValue::Str("none".to_owned()));
+    // The benchmarks run the self-checks of our own work (`run.self_check`, off in production).
+    knobs.insert("run.self_check".to_owned(), KnobValue::Bool(true));
     ctx.env.knobs = knobs;
     // A period far above any delay: the arrival is the period less the worst slack.
     const PERIOD: f64 = 1.0e6;

@@ -548,10 +548,16 @@ impl Runner {
         let flow = Flow::parse(&text, "corpus.toml", &self.reg)
             .map_err(|d| anyhow!("flow: {}", d.message))?;
         let build = BuildId::from_parts(env!("CARGO_PKG_VERSION"), None, false);
+        // The benchmarks run the self-checks of our own work (`run.self_check`, off in
+        // production), unless the job sets the knob itself.
+        let mut set = job.knobs.clone();
+        if !set.iter().any(|(k, _)| k == "run.self_check") {
+            set.push(("run.self_check".to_owned(), KnobValue::Bool(true)));
+        }
         let opts = RunOptions {
             from: None,
             to: None,
-            set: job.knobs.clone(),
+            set,
             hermetic: false,
             python: false,
             build: build.clone(),

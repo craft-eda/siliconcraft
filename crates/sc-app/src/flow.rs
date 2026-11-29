@@ -412,7 +412,10 @@ impl Flow {
                     return Err(step_error(
                         codes::STEP_COMMAND,
                         name,
-                        format!("step `{name}` names the unknown command `{cmd}`"),
+                        format!(
+                            "step `{name}` names the unknown command `{cmd}`{}",
+                            sc_pass::names::renamed_hint(cmd)
+                        ),
                     ));
                 }
             }

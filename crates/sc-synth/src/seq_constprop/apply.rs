@@ -182,6 +182,20 @@ pub(crate) fn substitute_checked(
     Ok(tied)
 }
 
+/// The filter of the verifier that the prover needs: a Bit IR without a loop through logic or a
+/// recursion (`BIT0103`, `BIT0111`). It runs whatever `run.self_check` says, as it does for the
+/// golden side of `synth.check`.
+fn loop_filter(subject: &BitSubject) -> Result<(), Diagnostic> {
+    let found = sc_bit::verify_with(&subject.ir, &subject.regions, subject.libs.as_deref())
+        .diags
+        .into_iter()
+        .find(|d| {
+            d.severity() == sc_api::diag::Severity::Error
+                && matches!(d.code().as_str(), "BIT0103" | "BIT0111")
+        });
+    found.map_or(Ok(()), Err)
+}
+
 /// Proves the claims and rewrites `subject`. The serial parts are the merge of the verdicts per
 /// round (see [`Prover`]) and the propagation (a worklist over replaced nodes, edit-sized).
 pub(super) fn run_proof(
@@ -214,6 +228,7 @@ pub(super) fn run_proof(
     if start.is_empty() {
         return Ok(());
     }
+    loop_filter(subject)?;
     let (tops, kept) = (subject.tops.clone(), subject.kept.clone());
     let proof_phase = env.live.phase("proof");
     let proof = houdini(
@@ -242,7 +257,7 @@ pub(super) fn run_proof(
         return Ok(());
     }
     let _rewrite_phase = env.live.phase("rewrite");
-    let checked = sc_synth_self_check(env)?;
+    let checked = crate::self_check_on(&env.knobs)?;
     let tied = match substitute_checked(
         &mut subject.ir,
         &claims,
@@ -357,9 +372,4 @@ impl Check<BitSubject> for HoldRefinement {
         }
         Ok(Vec::new())
     }
-}
-
-/// True when `run.self_check` is on.
-fn sc_synth_self_check(env: &Env) -> Result<bool, Diagnostic> {
-    crate::self_check_on(&env.knobs)
 }

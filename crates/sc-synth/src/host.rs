@@ -7,10 +7,10 @@
 //! canonical text of the result.
 //!
 //! - Passes. Only a pass whose `PassMeta::hostable` is set is run here, and only on the IR of
-//!   its anchor: the Word IR passes `canonicalise`, `narrow` and `value_numbering`, and the Bit
-//!   IR pass `remove_unread`. A nest (`modules(..)`) is refused (`SYN1505`): every pass here
+//!   its anchor: the Word IR passes `canonicalize`, `width_reduce` and `gvn`, and the Bit
+//!   IR pass `dce`. A nest (`modules(..)`) is refused (`SYN1505`): every pass here
 //!   already runs its units in parallel.
-//! - Options. The options of a pass are the knobs of the pipeline text: `canonicalise` takes
+//! - Options. The options of a pass are the knobs of the pipeline text: `canonicalize` takes
 //!   one boolean for each compare rule (`arms`, `decoders`, `min_max`, `sub_compare`, `add_eq`,
 //!   `add_eq_shared`, `add_ult`; the rules `const_fold` to `or_eq_ult` have none) and `narrow`
 //!   takes `facts`. Another option, or a value of another type, is `SYN1504`.
@@ -36,7 +36,7 @@ use crate::{Canonicalize, Gvn, WidthReduce};
 /// A test-only fault of a pass, by name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mutation {
-    /// A fault of a compare rule of `canonicalise`.
+    /// A fault of a compare rule of `canonicalize`.
     Fold(FoldMutation),
     /// A fault of a rule of `narrow`.
     WidthReduce(NarrowRule),
@@ -46,7 +46,7 @@ pub enum Mutation {
     Dce(DceFault),
 }
 
-/// The names of the faults of `canonicalise`, as the `MUTATE:` line of a case writes them after
+/// The names of the faults of `canonicalize`, as the `MUTATE:` line of a case writes them after
 /// `fold.`.
 const FOLD_MUTATIONS: &[(&str, FoldMutation)] = &[
     ("decoder_off_by_one", FoldMutation::DecoderOffByOne),
@@ -216,9 +216,10 @@ fn unknown_pass(spec: &PassSpec, hosted: &[PassMeta]) -> Diagnostic {
     err(
         SYN1503,
         format!(
-            "column {}: `{}` is not a pass that can run on this IR text; the passes are {}",
+            "column {}: `{}` is not a pass that can run on this IR text{}; the passes are {}",
             spec.column,
             spec.name,
+            sc_pass::names::renamed_hint(&spec.name),
             names.join(", ")
         ),
     )
@@ -279,7 +280,7 @@ fn word_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Di
                     return Err(err(
                         SYN1504,
                         format!(
-                            "column {}: `canonicalise` has no option `{k}`; the options are {}",
+                            "column {}: `canonicalize` has no option `{k}`; the options are {}",
                             spec.column,
                             FLAGS.iter().map(|f| f.0).collect::<Vec<_>>().join(", ")
                         ),

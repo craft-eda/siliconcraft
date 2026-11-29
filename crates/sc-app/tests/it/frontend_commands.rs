@@ -887,6 +887,50 @@ fn lowering_errors_fail_with_their_codes() {
 }
 
 #[test]
+fn a_cycle_through_an_instance_is_wrd0104_with_the_self_checks_off() {
+    // The verifier of the frontend result is no self-check: it validates the output of the
+    // worker, so `elaborate` refuses a cyclic result whatever `run.self_check` says.
+    let mut b = ExBuilder::new();
+    let t1 = b.bits(1, false, false);
+    let mut m = b.module("inv");
+    let a = m.input("a", t1);
+    let y = m.output("y", t1);
+    let ra = m.refv(a);
+    let not = m.unary(UnaryOp::Not, ra);
+    let ly = m.refv(y);
+    m.assign(ly, not);
+    m.done();
+    let mut m = b.module("top");
+    let q = m.output("q", t1);
+    let w = m.var("w", sc_frontend::exchange::model::VarKind::Wire, t1);
+    let (rw, rw2) = (m.refv(w), m.refv(w));
+    m.inst("u", 0, &[Some(rw), Some(rw2)]);
+    let (lq, rw3) = (m.refv(q), m.refv(w));
+    m.assign(lq, rw3);
+    m.done();
+    let ex = b.finish(&[1]);
+    let reg = registry();
+    let dir = tempfile::tempdir().unwrap();
+    let w = workers(dir.path());
+    let scratch = dir.path().join("scratch");
+    std::fs::create_dir(&scratch).unwrap();
+    let mut c = ctx(&reg, Some((&w, &scratch)));
+    c.env
+        .knobs
+        .insert("run.self_check".into(), KnobValue::Bool(false));
+    call(&reg, &mut c, "read", fake_read(dir.path(), &write(&ex))).unwrap();
+    let e = call(
+        &reg,
+        &mut c,
+        "elaborate",
+        json!({"top": ["top"], "parameters": []}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "WRD0104", "{e:?}");
+    assert!(design(&c).ext::<WordIr>(&WORD).is_none());
+}
+
+#[test]
 fn elaborate_without_workers_is_wrk0001() {
     let reg = registry();
     let (_dir, a) = tree();

@@ -394,8 +394,8 @@ command = "synth.lower"
         ])
         .with_undoable(true)
         .with_cancellable(true)
-        .with_phases(&["verify_input", "lower", "verify_result", "commit"])
-        .with_optional_phases(&["self_check", "merge", "propagation_check", "inline_plan", "inline_build", "inline_verify", "scans"])
+        .with_phases(&["lower", "commit"])
+        .with_optional_phases(&["verify_input", "verify_result", "self_check", "merge", "propagation_check", "inline_plan", "inline_build", "inline_verify", "scans"])
         .with_progress(&[("lower", "modules"), ("self_check", "modules")])
         .with_summary(&["synth.lower.flops", "synth.lower.and_nodes"])
         .with_facts(

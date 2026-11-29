@@ -1169,6 +1169,33 @@ fn messages(pass: &SeqConstprop, code: &str) -> Vec<String> {
 }
 
 #[test]
+fn a_loop_through_instance_ports_is_bit0103_with_the_self_checks_off() {
+    // The prover needs a Bit IR without a loop: the filter of the verifier runs whatever
+    // `run.self_check` says, so the pass reports the loop and does not substitute.
+    let mut ir = BitIr::new();
+    let w = ir.add_module("w");
+    let i = ir.add_input(w, "i", 0).unwrap();
+    ir.add_output(w, "o", 0, i).unwrap();
+    let (t, clk, rst, _) = top(&mut ir);
+    let hold = async_flop(&mut ir, t, clk, rst, "hold", None, |_, q| q);
+    let (inst, outs) = ir.inst(t, w, "u", &[Lit::FALSE]).unwrap();
+    ir.set_inst_input(inst, 0, outs[0]).unwrap();
+    let both = ir.xor(t, hold, outs[0], None).unwrap();
+    ir.add_output(t, "o", 0, both).unwrap();
+    let mut e = env();
+    e.knobs.insert(
+        "run.self_check".into(),
+        sc_api::knob::KnobValue::Bool(false),
+    );
+    let mut s = subject(ir);
+    let before = s.clone();
+    let (mut pass, refinement) = SeqConstprop::proving(want(), check_opts(10_000, true));
+    let d = run_pass(&mut e, &mut pass, &mut s, &refinement).unwrap_err();
+    assert_eq!(d.code().as_str(), "BIT0103", "{d:?}");
+    assert!(s.ir.content_eq(&before.ir));
+}
+
+#[test]
 fn a_claimed_register_is_replaced_and_its_dead_cone_removed() {
     let mut ir = BitIr::new();
     let (t, clk, rst, x) = top(&mut ir);

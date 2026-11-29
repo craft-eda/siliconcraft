@@ -224,14 +224,14 @@ fn finish(
     };
     diags.extend(lowered.diags);
     check()?;
-    if sc_synth::self_check_on(&ctx.env.knobs)? {
-        let report = verify(
-            &lowered.ir,
-            &design.dp_regions,
-            &VerifyOptions::structural(onehot),
-        );
-        diags.extend(report.diags);
-    }
+    // The verifier of the frontend result always runs: it checks the output of the worker, and
+    // it is the only place that reports a cycle through a cell or an instance (`WRD0104`).
+    let report = verify(
+        &lowered.ir,
+        &design.dp_regions,
+        &VerifyOptions::structural(onehot),
+    );
+    diags.extend(report.diags);
     if diags.iter().any(|d| d.severity() == Severity::Error) {
         return Err(fail(ctx, diags, "elaborating"));
     }

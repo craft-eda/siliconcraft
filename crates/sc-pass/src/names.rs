@@ -64,6 +64,32 @@ pub const RENAMED_KNOBS: &[(&str, &str)] = &[
     ("synth.self_check", "run.self_check"),
 ];
 
+/// The ids that a rename moved, of passes and of commands: `(old, new)`. A flow or a pipeline
+/// that names the old id gets a hint with the new one.
+pub const RENAMED_IDS: &[(&str, &str)] = &[
+    ("rtl.read", "read"),
+    ("synth.elaborate", "elaborate"),
+    ("synth.clock_gate", "synth.clock_gating"),
+    ("canonicalise", "canonicalize"),
+    ("narrow", "width_reduce"),
+    ("value_numbering", "gvn"),
+    ("share_exclusive", "resource_share"),
+    ("remove_unread", "dce"),
+    ("take_controls", "ff_extract"),
+    ("hold_constants", "seq_constprop"),
+    ("seq_sweep", "scorr"),
+    ("clock_gate", "clock_gating"),
+];
+
+/// The text that tells the new id of the pass or command `id` if it was renamed, else empty.
+#[must_use]
+pub fn renamed_hint(id: &str) -> String {
+    RENAMED_IDS
+        .iter()
+        .find(|(old, _)| *old == id)
+        .map_or_else(String::new, |(_, new)| format!(" (renamed to `{new}`)"))
+}
+
 /// The namespaces that a pass rename moved: `(old, new)`; a knob below the old namespace moves
 /// below the new one.
 pub const RENAMED_NAMESPACES: &[(&str, &str)] = &[("synth.clock_gate", "synth.clock_gating")];

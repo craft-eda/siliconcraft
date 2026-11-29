@@ -34,8 +34,9 @@
 //! (`BIT0103`; a test of `tests/it/hold.rs` builds one), so the graph of the instance port bits
 //! is acyclic and the joint substitution is sound by induction on the combinational depth: a
 //! hypothesis is proved from signals that are upstream of it, so none rests on itself. The
-//! precondition is a verified Bit IR: the runner verifies the input of the pass, J5 must verify
-//! the golden Bit IR before it calls the prover, and `Prover::new` asserts it in debug builds.
+//! precondition is a Bit IR without a loop or a recursion (`BIT0103`, `BIT0111`): the pass and
+//! the golden side of `synth.check` run that filter of the verifier before they call the
+//! prover, whatever `run.self_check` says, and `Prover::new` asserts it in debug builds.
 //! A hypothesis is therefore never dropped as cyclic.
 //!
 //! Houdini: rounds are Jacobi (each round proves every item under the set of the round
@@ -291,7 +292,7 @@ impl<'a> Prover<'a> {
         // The prover relies on the verifier: no loop through logic exists, also not through
         // instance ports (BIT0103), and the hierarchy is no recursion (BIT0111), so the graph of
         // the instance port bits is acyclic and the joint substitution of the hypotheses is
-        // sound by depth. Callers verify the Bit IR (the runner does); J5 must verify golden.
+        // sound by depth. Callers run the filter for `BIT0103` and `BIT0111` first.
         debug_assert!(
             sc_bit::verify(ir, &sc_db::DpRegionTable::default())
                 .diags

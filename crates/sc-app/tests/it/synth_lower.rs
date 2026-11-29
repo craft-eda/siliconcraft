@@ -546,3 +546,37 @@ fn the_count_is_off_by_default() {
     let out = call(&reg, &mut c, json!({})).unwrap();
     assert!(out.get("scans").is_none(), "{out}");
 }
+
+#[test]
+fn a_synthesize_window_with_no_stage_is_app1461() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(word_design(false)));
+    // `buffer` runs only with `buffering` full.
+    let e = reg
+        .command("synthesize")
+        .unwrap()
+        .run_json(
+            &mut c,
+            json!({"from": "buffer", "to": "buffer", "buffering": "off"}),
+        )
+        .unwrap_err();
+    assert_eq!(e.code().as_str(), "APP1461", "{e:?}");
+    assert!(e.message.contains("Buffer"), "{}", e.message);
+}
+
+#[test]
+fn a_failed_later_stage_of_synthesize_restores_the_design() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(word_design(false)));
+    // The design has no frozen Word IR, so `dce` fails after `lower` committed the Bit IR.
+    let e = reg
+        .command("synthesize")
+        .unwrap()
+        .run_json(&mut c, json!({"from": "lower", "to": "map"}))
+        .unwrap_err();
+    assert!(
+        bit_of(&c).is_none(),
+        "the Bit IR of the first stage stayed: {e:?}"
+    );
+    assert_eq!(e.code().as_str(), "SYN1116", "{e:?}");
+}

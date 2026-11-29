@@ -52,3 +52,14 @@ fn old_knob_names_point_to_the_new_one() {
     assert_eq!(renamed_knob("synth.clock_gates"), None);
     assert_eq!(renamed_knob("synth.map.x"), None);
 }
+
+#[test]
+fn an_old_id_gets_a_hint_with_the_new_one() {
+    use sc_pass::names::{RENAMED_IDS, renamed_hint};
+    assert_eq!(renamed_hint("rtl.read"), " (renamed to `read`)");
+    assert_eq!(renamed_hint("narrow"), " (renamed to `width_reduce`)");
+    assert_eq!(renamed_hint("gvn"), "");
+    for (_, new) in RENAMED_IDS {
+        assert_eq!(renamed_hint(new), "", "{new} is renamed again");
+    }
+}
