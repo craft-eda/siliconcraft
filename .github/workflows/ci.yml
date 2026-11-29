@@ -22,8 +22,9 @@ jobs:
     # repository becomes public. Install it with `cargo xtask runner install`.
     runs-on: [self-hosted, siliconcraft-nix]
     timeout-minutes: 60
-    outputs:
-      docs: ${{ steps.docs.outputs.built }}
+    permissions:
+      # The publish step pushes the docs-site branch.
+      contents: write
     env:
       # sccache cannot cache incremental builds.
       CARGO_INCREMENTAL: "0"
@@ -64,18 +65,14 @@ jobs:
       # The affected run skips the docs build when no docs input changed.
       - id: docs
         run: if [ -d docs/site/dist ]; then echo built=true; else echo built=false; fi >> "$GITHUB_OUTPUT"
-      - name: Upload documentation build
+      # This only writes a private branch. GitHub Pages must remain disabled.
+      - name: Publish private documentation branch
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.docs.outputs.built == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: JamesIves/github-pages-deploy-action@fa24774553152dd7873cd16ebd8d959b010c5445 # v4.9.0
         with:
-          name: documentation
-          path: docs/site/dist/
-          if-no-files-found: error
-          retention-days: 3
-
-  publish-docs:
-    needs: ci
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.ci.outputs.docs == 'true'
-    permissions:
-      contents: write
-    uses: ./.github/workflows/publish-docs.yml
+          token: ${{ github.token }}
+          branch: docs-site
+          folder: docs/site/dist
+          clean: true
+          force: false
+          commit-message: "docs(site): publish generated documentation"
