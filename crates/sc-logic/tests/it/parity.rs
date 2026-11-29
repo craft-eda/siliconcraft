@@ -291,3 +291,30 @@ fn regenerate_refactor_rows_with_abc() {
         .unwrap();
     }
 }
+
+/// `equivalent` evaluates through the `sc-sim` graph of the sweepers, so an edge polarity wrong
+/// there turns a proved pair into a difference: an XOR gate against its three-AND form, and a
+/// disjunction against its two-level form.
+#[test]
+fn equivalent_agrees_with_a_function_written_two_ways() {
+    let mut x = Xag::new(3);
+    let (a, b, c) = (x.input(0), x.input(1), x.input(2));
+    let p = x.xor(a, b);
+    let q = x.or(p, c.not());
+    x.add_output(q);
+    let mut y = Xag::new(3);
+    let (a, b, c) = (y.input(0), y.input(1), y.input(2));
+    let (t, u) = (y.and(a, b.not()), y.and(a.not(), b));
+    let p = y.or(t, u);
+    let q = y.and(p.not(), c).not();
+    y.add_output(q);
+    assert_eq!(equivalent(&x, &y), Ok((true, true)));
+    let mut z = y.clone();
+    z.add_output(a);
+    let mut w = Xag::new(3);
+    let (a, b, c) = (w.input(0), w.input(1), w.input(2));
+    let p = w.xor(a, b);
+    let q = w.or(p, c);
+    w.add_output(q);
+    assert_eq!(equivalent(&x, &w), Ok((false, true)));
+}

@@ -543,36 +543,31 @@ impl Xag {
     }
 
     /// The values of every output over the rows of the input words: `inputs[i]` is the words of
-    /// input `i`, all of one length; the result has one row of words for each output.
+    /// input `i`, all of one length; the result has one row of words for each output. The
+    /// evaluation is `sc-sim` (`sweep::Sim`, the graph the sweepers use).
     ///
     /// # Panics
-    /// When the input rows are not one per input or differ in length.
+    /// When the input rows are not one per input or differ in length, or when the network is
+    /// too large for an `sc-sim` graph (more than `u32::MAX` nodes).
     #[must_use]
     pub fn simulate(&self, inputs: &[Vec<u64>]) -> Vec<Vec<u64>> {
         assert_eq!(inputs.len(), self.n_inputs as usize, "one row per input");
         let words = inputs.first().map_or(1, Vec::len);
         assert!(inputs.iter().all(|r| r.len() == words), "equal rows");
-        let mut v: Vec<Vec<u64>> = Vec::with_capacity(self.num_nodes() as usize);
-        v.push(vec![0; words]);
-        v.extend(inputs.iter().cloned());
-        let val = |v: &[Vec<u64>], l: Lit, w: usize| {
-            v[l.node() as usize][w] ^ if l.is_compl() { u64::MAX } else { 0 }
+        let mut sim = match crate::sweep::Sim::new(self, words) {
+            Ok(sim) => sim,
+            Err(e) => panic!("a network that sc-sim holds: {e}"),
         };
-        for (_, g) in self.gates() {
-            let row: Vec<u64> = (0..words)
-                .map(|w| {
-                    let (a, b) = (val(&v, g.fanins[0], w), val(&v, g.fanins[1], w));
-                    match g.kind {
-                        Kind::And => a & b,
-                        Kind::Xor => a ^ b,
-                    }
-                })
-                .collect();
-            v.push(row);
+        for (node, row) in (1u32..).zip(inputs) {
+            sim.row_mut(node).copy_from_slice(row);
         }
+        sim.eval();
         self.outputs
             .iter()
-            .map(|&o| (0..words).map(|w| val(&v, o, w)).collect())
+            .map(|&o| {
+                let flip = if o.is_compl() { u64::MAX } else { 0 };
+                sim.row(o.node()).iter().map(|&w| w ^ flip).collect()
+            })
             .collect()
     }
 }
