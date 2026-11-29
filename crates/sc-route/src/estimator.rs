@@ -52,6 +52,18 @@ impl PatternEstimator {
         }
     }
 
+    /// What the provider `pattern` is, without building one.
+    #[must_use]
+    pub fn pattern_meta() -> EstimatorMeta {
+        EstimatorMeta {
+            id: "pattern",
+            layers: LayerDetail::PerLayer,
+            update: UpdateKind::ExactIncremental,
+            cost: CostClass::InLoop,
+            phase: ESTIMATE_PHASES[1],
+        }
+    }
+
     /// The provider `global`: the estimate and then rip-up and reroute by maze.
     #[must_use]
     pub fn global(p: RouterParts) -> PatternEstimator {

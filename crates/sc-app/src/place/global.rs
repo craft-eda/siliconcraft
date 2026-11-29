@@ -284,18 +284,18 @@ params = { init = "center" }
         let mut provision: Option<PatternProvision> = None;
         let r = if routable && let (Some(b), Some(tile_um)) = (base.take(), p.tile_um) {
             // The map of the passes is the router's estimate on the usable capacity, per layer.
-            let prov = provision.insert(PatternProvision::new(
-                &mut ctx.env,
-                &snap,
-                &model,
-                b,
-                tile_um,
-            )?);
+            let prov =
+                provision.insert(PatternProvision::new(&ctx.env, &snap, &model, b, tile_um)?);
             let mut route = Route::new(prov)?;
             global_routable(&model, init, &knobs, dynamic, &mut route, &mut ctx.env)?
         } else {
             global(&model, init, &knobs, dynamic, &mut ctx.env)?
         };
+        if let Some(p) = provision.as_mut() {
+            for n in p.take_notes() {
+                ctx.env.emit(n);
+            }
+        }
         if let Some(w) = weigher.as_mut() {
             w.report(&mut ctx.env, &weighted_phases(&r));
         }

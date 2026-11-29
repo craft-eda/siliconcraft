@@ -55,16 +55,17 @@ enum Capacity {
 }
 
 /// The bytes a model of `layers` layers and `tiles` tiles holds, with the edge capacity derived
-/// when `edge` is set and the share of blockages when `nominal` is set; with `layers == 0` the
-/// summed model of [`ResourceModel::summed`].
+/// when `edge` is set and `blocked` arrays of one length per tile for the share of blockages (the
+/// nominal capacity, and the free capacity before the reserve when the model has it); with
+/// `layers == 0` the summed model of [`ResourceModel::summed`].
 #[must_use]
-pub fn memory_bound(layers: usize, tiles: usize, nominal: bool, edge: bool) -> usize {
+pub fn memory_bound(layers: usize, tiles: usize, blocked: usize, edge: bool) -> usize {
     let cap = if layers == 0 {
         8 * tiles
     } else {
         4 * layers * tiles * (1 + usize::from(edge))
     };
-    cap + if nominal { 8 * tiles } else { 0 }
+    cap + 8 * blocked * tiles
 }
 
 /// Capacity on one tile grid, and the use of a demand over it.
@@ -73,6 +74,7 @@ pub struct ResourceModel {
     grid: TileGrid,
     cap: Capacity,
     nominal: Option<Vec<i64>>,
+    unreserved: Option<Vec<i64>>,
     usable: Option<f64>,
 }
 
@@ -91,6 +93,7 @@ impl ResourceModel {
                 edge: OnceLock::new(),
             },
             nominal: None,
+            unreserved: None,
             usable: None,
         }
     }
@@ -120,6 +123,7 @@ impl ResourceModel {
             grid,
             cap: Capacity::Summed(lengths, frac_bits),
             nominal: None,
+            unreserved: None,
             usable: None,
         })
     }
@@ -141,6 +145,27 @@ impl ResourceModel {
             ));
         }
         self.nominal = Some(nominal);
+        Ok(self)
+    }
+
+    /// The same model with the free track length of each tile before the reserve, in the units
+    /// of the capacity: the blockage of a tile is then `1 - unreserved / nominal`, the share
+    /// that obstructions and pins take, not the share the reserve keeps back.
+    ///
+    /// # Errors
+    /// `GRD0021` when `unreserved` has not one value per tile.
+    pub fn with_unreserved(mut self, unreserved: Vec<i64>) -> Result<ResourceModel, Diagnostic> {
+        if unreserved.len() != self.grid.len() {
+            return Err(Diagnostic::new(
+                MODEL_SIZE,
+                format!(
+                    "{} unreserved capacities for {} tiles",
+                    unreserved.len(),
+                    self.grid.len()
+                ),
+            ));
+        }
+        self.unreserved = Some(unreserved);
         Ok(self)
     }
 
@@ -230,7 +255,10 @@ impl ResourceModel {
     /// track; 0 for a tile with tracks when the model has no nominal capacity.
     #[must_use]
     pub fn blockage(&self, tile: Tile) -> f64 {
-        let c = self.length_sum(tile);
+        let c = self
+            .unreserved
+            .as_ref()
+            .map_or_else(|| self.length_sum(tile), |u| u[tile as usize]);
         // Without a nominal capacity every tile is open: its nominal length is its own.
         let n = self.nominal.as_ref().map_or(c, |n| n[tile as usize]);
         if n <= 0 || c <= 0 {
@@ -386,6 +414,10 @@ impl ResourceModel {
                 .nominal
                 .as_ref()
                 .map(|n| coarsen_sum(&self.grid, n, fx, fy)),
+            unreserved: self
+                .unreserved
+                .as_ref()
+                .map(|n| coarsen_sum(&self.grid, n, fx, fy)),
             usable: self.usable,
         })
     }
@@ -403,6 +435,7 @@ impl ResourceModel {
             Capacity::Summed(v, _) => 8 * v.len(),
         };
         cap + self.nominal.as_ref().map_or(0, |n| 8 * n.len())
+            + self.unreserved.as_ref().map_or(0, |n| 8 * n.len())
     }
 
     /// A digest of what the model holds: the grid edges, the free tracks, the share of
@@ -439,6 +472,12 @@ impl ResourceModel {
         }
         if let Some(n) = &self.nominal {
             h.update(&[3]);
+            for x in n {
+                h.update(&x.to_le_bytes());
+            }
+        }
+        if let Some(n) = &self.unreserved {
+            h.update(&[5]);
             for x in n {
                 h.update(&x.to_le_bytes());
             }

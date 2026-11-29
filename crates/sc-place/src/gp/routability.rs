@@ -337,7 +337,8 @@ fn tile_use(res: &ResourceModel, d: &dyn DemandView) -> Vec<f64> {
 
 /// The routing cost of a map: the wire cost of Xplace-Route (TCAD, Eq. 26b),
 /// `sum_{l,t} max(Dmd - Cap, 0) A_wire,l`, with the overflow in DBU of wire over every layer and
-/// edge and the area of a unit of wire the layer's width in DBU. Each overflow is rounded to a
+/// edge and the area of a unit of wire the layer's width in DBU, so the cost is in square DBU.
+/// Each overflow is rounded to a
 /// whole DBU before the integer sum, so it does not depend on the thread count.
 fn routing_cost(res: &ResourceModel, d: &dyn DemandView, widths: &[i64]) -> u64 {
     // One entry per block of tiles, not per tile: the tiles of a block are read in order.
@@ -540,7 +541,8 @@ impl Measured {
 /// The verdict of a measured pass: the routing cost first, the HPWL to break ties, RC reported.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Verdict {
-    /// The routing cost of the map (module docs, step 3), in DBU.
+    /// The routing cost of the map (module docs, step 3), in DBU squared (a length of wire times
+    /// the width of its layer).
     pub cost: u64,
     /// The HPWL of the placement the map was measured on, in DBU.
     pub hpwl: f64,
@@ -1138,7 +1140,7 @@ pub(crate) fn run(
         env.emit(Diagnostic::new(
             ROUTABILITY_ROUNDS,
             format!(
-                "{} inflation passes, pass {} kept (routing cost {} DBU), RC {:.3} to {:.3}, added area {:.2} percent of the movable area, target density {:.4}, ended at {}; RC by pass {}; routing cost by pass {}",
+                "{} inflation passes, pass {} kept (routing cost {} square DBU), RC {:.3} to {:.3}, added area {:.2} percent of the movable area, target density {:.4}, ended at {}; RC by pass {}; routing cost by pass {}",
                 summary.passes,
                 summary.kept,
                 summary.cost_kept,

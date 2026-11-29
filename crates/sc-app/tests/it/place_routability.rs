@@ -9,6 +9,9 @@ use serde_json::{Value, json};
 
 use crate::timing_driven::{new_ctx, run, sclib, standard};
 
+/// The side of a tile in um: small, so that tiles of the 20-cell design overflow.
+const TILE: f64 = 2.0;
+
 fn floorplanned() -> sc_kernel::Ctx {
     let reg = standard();
     let mut ctx = new_ctx();
@@ -54,36 +57,59 @@ fn global(ctx: &mut sc_kernel::Ctx) -> Value {
         &standard(),
         "place.global",
         ctx,
-        json!({"init": "center", "tile_um": 6.9, "min_layer": "met1", "max_layer": "met5"}),
+        json!({"init": "center", "tile_um": TILE, "min_layer": "met1", "max_layer": "met5"}),
     )
     .unwrap()
 }
 
+/// The fixture with a hundredth of the tracks kept: its tiles overflow.
+fn tight() -> sc_kernel::Ctx {
+    let mut ctx = floorplanned();
+    for k in ["route.estimate.reserve_max", "route.estimate.reserve_min"] {
+        ctx.env.knobs.insert(k.to_owned(), KnobValue::Float(0.01));
+    }
+    ctx
+}
+
 #[test]
 fn the_passes_read_the_per_layer_estimate_of_the_router() {
-    let mut ctx = floorplanned();
+    let mut ctx = tight();
     let out = global(&mut ctx);
     let (diags, metrics) = ctx.env.events.take_sorted();
     let codes: Vec<&str> = diags.iter().map(|d| d.2.code().as_str()).collect();
     assert!(codes.contains(&"PLC0412"), "{codes:?}");
-    assert!(!codes.contains(&"PLC0411"), "the note is gone: {codes:?}");
+    let passes = metrics
+        .iter()
+        .filter(|m| m.name == "place.routability.rc")
+        .count() as u64;
+    assert!(passes >= 1, "{passes} passes");
+    // The note lists the routing cost of every pass: the numbers of the metrics, in order.
     let note = diags
         .iter()
         .find(|d| d.2.code().as_str() == "PLC0412")
         .unwrap();
-    assert!(
-        note.2.message.contains("routing cost"),
-        "{}",
-        note.2.message
-    );
-    // The routing cost of a pass is the wire cost of the layers of the router: a number per
-    // pass, from the first.
-    let cost: Vec<_> = metrics
+    let listed: Vec<f64> = note
+        .2
+        .message
+        .split("routing cost by pass ")
+        .nth(1)
+        .unwrap()
+        .split_whitespace()
+        .map(|w| w.parse().unwrap())
+        .collect();
+    let cost: Vec<f64> = metrics
         .iter()
         .filter(|m| m.name == "place.routability.cost")
+        .map(|m| m.value)
         .collect();
-    assert!(!cost.is_empty() && cost[0].iter == Some(1));
-    assert!(cost.iter().all(|m| m.value >= 0.0));
+    assert_eq!(cost.len() as u64, passes);
+    assert_eq!(listed, cost, "{}", note.2.message);
+    // The cost is the overflow of the edges of the layers of the router: a map of tiles (RUDY)
+    // has no edge capacity and costs 0.
+    assert!(
+        cost.iter().any(|c| *c > 0.0),
+        "a hundredth of the tracks overflow on some edge: {cost:?}"
+    );
     assert!(out["hpwl_dbu"].as_f64().unwrap() > 0.0);
 }
 
@@ -111,9 +137,25 @@ fn the_run_is_the_same_at_one_and_eight_threads() {
 }
 
 #[test]
-fn the_result_overflow_reads_the_capacity_of_the_result() {
-    // `congestion_overflow` is given with the three params: the usable capacity at the result.
-    let mut ctx = floorplanned();
+fn the_result_overflow_is_the_overflow_of_place_congestion_on_the_result() {
+    // `congestion_overflow` is the RUDY demand above the usable capacity at the pins of the
+    // result; `place.congestion` on the committed placement says nearly the same: the blockers
+    // of the passes are built once, from the design before the run (no obstruction of a cell
+    // that was unplaced), the ones of `place.congestion` after it.
+    let mut ctx = tight();
     let out = global(&mut ctx);
-    assert!(out["congestion_overflow"].as_f64().unwrap() >= 0.0, "{out}");
+    let reg = standard();
+    let cong = run(
+        &reg,
+        "place.congestion",
+        &mut ctx,
+        json!({"tile_um": TILE, "min_layer": "met1", "max_layer": "met5"}),
+    )
+    .unwrap();
+    let (a, b) = (
+        out["congestion_overflow"].as_f64().unwrap(),
+        cong["overflow_um"].as_f64().unwrap(),
+    );
+    assert!(a > 0.0, "the fixture overflows: {a}");
+    assert!((a - b).abs() <= 0.02 * a, "{a} against {b}");
 }

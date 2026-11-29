@@ -547,7 +547,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: ROUTABILITY_ROUNDS,
         summary: "routability-driven placement passes",
-        explanation: "The summary of the inflation passes of one global placement: the passes run, the pass kept (the one with the lowest routing cost, whose state the last run uses) with its routing cost, the congestion measure RC of the first pass and of the kept one, the area added as a share of the movable area, the target density, why the passes ended (`target`, `max_rounds`, `stall`, `budget`, `max_density`, `nothing to inflate` or `max_iters`) the RC of every pass and the routing cost of every pass. A run that ended before the check overflow has no passes; the message says so and gives the overflow it ended at. Severity: note.",
+        explanation: "The summary of the inflation passes of one global placement: the passes run, the pass kept (the one with the lowest routing cost, whose state the last run uses) with its routing cost, the congestion measure RC of the first pass and of the kept one, the area added as a share of the movable area, the target density, why the passes ended (`target`, `max_rounds`, `stall`, `budget`, `max_density`, `nothing to inflate` or `max_iters`) the RC of every pass and the routing cost of every pass (in square DBU: the overflow of an edge in DBU of wire times the width of its layer in DBU). A run that ended before the check overflow has no passes; the message says so and gives the overflow it ended at. Severity: note.",
     },
     CodeInfo {
         code: ROUTABILITY_NO_LIBRARY,

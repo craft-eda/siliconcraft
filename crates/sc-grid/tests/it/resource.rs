@@ -185,18 +185,18 @@ fn the_usable_capacity_is_the_sum_unless_the_caller_gives_it() {
 fn a_model_counts_its_memory_by_the_bound() {
     let (m, _) = model();
     // 2 layers of 6 tiles, one u32 each; no nominal capacity.
-    assert_eq!(m.bytes(), memory_bound(2, 6, false, false));
+    assert_eq!(m.bytes(), memory_bound(2, 6, 0, false));
     assert_eq!(m.bytes(), 4 * 2 * 6);
     let m = m.with_nominal(vec![0; 6]).unwrap();
-    assert_eq!(m.bytes(), memory_bound(2, 6, true, false));
+    assert_eq!(m.bytes(), memory_bound(2, 6, 1, false));
     // The edge capacity is derived on first use and then counted.
     let _ = m.edge();
-    assert_eq!(m.bytes(), memory_bound(2, 6, true, true));
+    assert_eq!(m.bytes(), memory_bound(2, 6, 1, true));
     let s = ResourceModel::summed(grid(3, 2, 10), vec![0; 6], 8).unwrap();
-    assert_eq!(s.bytes(), memory_bound(0, 6, false, false));
+    assert_eq!(s.bytes(), memory_bound(0, 6, 0, false));
     // 10 million nets: about 4 million GCells on 8 layers, the tile capacity, the edge
     // capacity and the share of blockages: 288 MB.
-    assert_eq!(memory_bound(8, 4_000_000, true, true), 288_000_000);
+    assert_eq!(memory_bound(8, 4_000_000, 1, true), 288_000_000);
 }
 
 #[test]

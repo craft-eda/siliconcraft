@@ -211,6 +211,7 @@ params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
             layers,
             cap,
             shapes,
+            ..
         } = usable;
         let grid = cap.grid().clone();
         let map = rudy(&model, &model.objs.at, &model.objs.orient, &grid)?;

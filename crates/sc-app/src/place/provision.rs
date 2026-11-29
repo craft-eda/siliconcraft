@@ -8,6 +8,9 @@
 //! reserves it, and builds the router over that edge capacity. The router starts empty, so an
 //! update is a fresh estimate of every net, at any thread count.
 //!
+//! The notes of the layers and the reserve come from the first placement that is measured, not
+//! from the start: `take_notes` hands them over once the passes are done.
+//!
 //! Memory: the fine capacity (`4 L T` bytes), a copy of it with the edge capacity per update
 //! (`8 L T`), the nominal capacity (`8 T`) and the router (see `sc-route`).
 
@@ -28,8 +31,6 @@ use sc_route::host::{RouterSpec, pattern_provider_with, usable_at};
 use sc_route::knobs::RouteEstimateKnobs;
 use sc_timing::TimingKnobs;
 
-use crate::route::estimate::model_view;
-
 /// What does not change between the placements.
 struct Fixed {
     snap: Snapshot,
@@ -39,6 +40,7 @@ struct Fixed {
     tile_um: f64,
     pd: (usize, f64),
     dbu: u32,
+    grid: TileGrid,
 }
 
 /// What one placement builds: the provider, the model it plans on, the wire width of each layer
@@ -56,7 +58,9 @@ impl Fixed {
         view: &dyn PlacedView,
         notes: &mut Vec<Diagnostic>,
     ) -> Result<Built, Diagnostic> {
-        let cap = usable_at(&self.base, view, notes)?;
+        let mut cap = usable_at(&self.base, view, notes)?;
+        // The blockage of a tile is read on the capacity before the reserve.
+        let unreserved = std::mem::take(&mut cap.unreserved);
         let spec = RouterSpec {
             tile_um: self.tile_um,
             pd_degree: self.pd.0,
@@ -65,7 +69,9 @@ impl Fixed {
             design: &self.snap.design,
         };
         let (est, res, layers) = pattern_provider_with(&self.knobs, cap, self.dbu, &spec, notes)?;
-        let res = res.with_nominal(self.nominal.clone())?;
+        let res = res
+            .with_nominal(self.nominal.clone())?
+            .with_unreserved(unreserved)?;
         let libs = self.snap.design.libs.clone();
         let widths = layers
             .iter()
@@ -92,17 +98,21 @@ impl Fixed {
 /// The provider `pattern` over the usable capacity, rebuilt for each placement.
 pub(super) struct PatternProvision {
     fixed: Fixed,
-    now: Built,
+    /// The build of the last update; `None` until the first placement is measured.
+    now: Option<Built>,
+    /// The notes of the build of the first update.
+    notes: Vec<Diagnostic>,
+    first: bool,
 }
 
 impl PatternProvision {
-    /// The provision over the blockers `base` with tiles of `tile_um` microns, with the capacity
-    /// of the placement of `model` as the first one. Emits the notes of the reserve, once.
+    /// The provision over the blockers `base` with tiles of `tile_um` microns. Nothing is built
+    /// until the first placement is measured.
     ///
     /// # Errors
-    /// The errors of the knobs, the capacity and the router.
+    /// The errors of the knobs and the nominal capacity.
     pub(super) fn new(
-        env: &mut Env,
+        env: &Env,
         snap: &Snapshot,
         model: &PlaceModel,
         base: UsableBase,
@@ -111,6 +121,7 @@ impl PatternProvision {
         let knobs = RouteEstimateKnobs::from_values(&env.knobs)?;
         let tk = TimingKnobs::from_values(&env.knobs)?;
         let nominal = base.nominal()?;
+        let grid = base.grid();
         let fixed = Fixed {
             snap: snap.clone(),
             base,
@@ -122,13 +133,27 @@ impl PatternProvision {
                 tk.pd_alpha,
             ),
             dbu: model.dbu_per_um,
+            grid,
         };
-        let mut notes = Vec::new();
-        let now = fixed.build(&model_view(model), &mut notes)?;
-        for n in notes {
-            env.emit(n);
+        Ok(PatternProvision {
+            fixed,
+            now: None,
+            notes: Vec::new(),
+            first: true,
+        })
+    }
+
+    /// The notes of the layers and the reserve, as the first measured placement built them; empty
+    /// after the first call and before a placement is measured.
+    pub(super) fn take_notes(&mut self) -> Vec<Diagnostic> {
+        std::mem::take(&mut self.notes)
+    }
+
+    fn built(&self) -> &Built {
+        match &self.now {
+            Some(b) => b,
+            None => unreachable!("the passes measure a placement before they read its map"),
         }
-        Ok(PatternProvision { fixed, now })
     }
 
     /// The usable capacity of the placement `view`, for a reader of the result.
@@ -145,34 +170,38 @@ impl PatternProvision {
 
 impl Provision for PatternProvision {
     fn meta(&self) -> EstimatorMeta {
-        self.now.est.meta()
+        PatternEstimator::pattern_meta()
     }
 
     fn grid(&self) -> &TileGrid {
-        self.now.res.grid()
+        &self.fixed.grid
     }
 
     fn update(&mut self, view: &dyn PlacedView, job: &Job) -> Result<(), Diagnostic> {
-        // The notes of the layers and the reserve were emitted with the first capacity.
-        let mut now = self.fixed.build(view, &mut Vec::new())?;
+        let mut notes = Vec::new();
+        let mut now = self.fixed.build(view, &mut notes)?;
         now.est.update(view, DirtySet::All, &now.res, job)?;
-        self.now = now;
+        if self.first {
+            self.first = false;
+            self.notes = notes;
+        }
+        self.now = Some(now);
         Ok(())
     }
 
     fn res(&self) -> &ResourceModel {
-        &self.now.res
+        &self.built().res
     }
 
     fn demand(&self) -> &dyn DemandView {
-        self.now.est.demand()
+        self.built().est.demand()
     }
 
     fn widths(&self) -> &[i64] {
-        &self.now.widths
+        &self.built().widths
     }
 
     fn usable_dbu(&self) -> f64 {
-        self.now.usable
+        self.built().usable
     }
 }

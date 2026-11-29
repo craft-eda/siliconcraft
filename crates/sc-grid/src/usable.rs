@@ -60,6 +60,10 @@ pub struct Capacity {
     pub cap: CapacityMap,
     /// The blocking shapes of each layer, pads included, as a count.
     pub shapes: Vec<usize>,
+    /// The free track length of each tile over all layers before the reserve is taken out
+    /// (blockers out, the pins charged, merged): what the blockage of a tile is measured on, so
+    /// that the reserve does not count as blocked.
+    pub unreserved: Vec<i64>,
 }
 
 /// The settings of the reserve (the soft capacity of `SPRoute` 2.0).
@@ -201,6 +205,18 @@ impl UsableBase {
         Ok(open.lengths())
     }
 
+    /// The tile grid of the capacities it gives (the fine grid merged by the coarsening factor).
+    #[must_use]
+    pub fn grid(&self) -> TileGrid {
+        let g = self.fine.grid();
+        let factor = usize::try_from(self.coarsen).unwrap_or(1);
+        if factor > 1 {
+            g.coarsen(factor, factor)
+        } else {
+            g.clone()
+        }
+    }
+
     /// The usable capacity of the placement `view`: the pin charge counted on it, merged, the
     /// reserve applied, reporting through `emit`. Equal, bit for bit, to [`usable_capacity`] of
     /// the same design and placement.
@@ -213,9 +229,10 @@ impl UsableBase {
         emit: &mut dyn FnMut(Item),
     ) -> Result<Capacity, UsableError> {
         let mut cap = self.fine.clone();
+        let access = self.access.as_ref();
         // The pins are charged on the fine grid, where a pin is one tile's share; the merge of
         // tiles then adds the shares up, so the coarse capacity does not depend on the factor.
-        if let Some((a, on_pin_layer)) = &self.access {
+        if let Some((a, on_pin_layer)) = access {
             let cell_pin = |pin: PinId| on_pin_layer.get(pin.index()).copied().unwrap_or(false);
             let pins = pin_counts(cap.grid(), view, Some(&cell_pin))?;
             cap.charge(*a, &pins, PIN_ACCESS_UNIT);
@@ -224,10 +241,11 @@ impl UsableBase {
         if factor > 1 {
             cap = cap.coarsen(factor, factor);
         }
+        let unreserved = cap.lengths();
         apply_reserve(
             &self.params,
             &self.layers,
-            self.access.as_ref().map(|(a, _)| *a),
+            access.map(|(a, _)| *a),
             view,
             &mut cap,
             emit,
@@ -236,6 +254,7 @@ impl UsableBase {
             layers: self.layers.clone(),
             cap,
             shapes: self.shapes.clone(),
+            unreserved,
         })
     }
 }

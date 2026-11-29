@@ -237,3 +237,72 @@ fn ports_per_tile(m: &Arc<PlaceModel>, grid: &sc_grid::TileGrid) -> Vec<u32> {
     }
     out
 }
+
+/// The blockage of a tile is what obstructions and pins take, not the share the reserve keeps
+/// back: with a reserve of 0.9 on every layer the capacity is smaller, the free length before the
+/// reserve and the blockage are those of no reserve, and a model that measures the blockage on the
+/// reserved capacity reads the reserve as blocked.
+#[test]
+fn the_reserve_is_not_a_blockage() {
+    let ctx = placed();
+    let m = model(&ctx);
+    let snap = ctx.db.snapshot();
+    let job = Job::new(None);
+    let placed = SharedView(Arc::clone(&m));
+    let base_of = |share: f64| {
+        let reserve = ReserveParams {
+            max: share,
+            min: share,
+            mid: 0.5,
+            slope: 4.0,
+            rudy_weight: 1.0,
+            layers: Vec::new(),
+        };
+        let p = UsableParams {
+            tile_um: 6.9,
+            min_layer: "met1",
+            max_layer: "met5",
+            coarsen: 1,
+            reserve: &reserve,
+            pin_note: false,
+        };
+        sc_grid::usable::usable_base(&snap.design, m.dbu_per_um, &p, &job, &mut |_| {})
+            .unwrap_or_else(|_| panic!("the base of the fixture"))
+    };
+    let (open, reserved) = (base_of(1.0), base_of(0.9));
+    let at = |b: &sc_grid::usable::UsableBase| b.at(&placed, &mut |_| {}).unwrap();
+    let (c1, c9) = (at(&open), at(&reserved));
+    assert_eq!(
+        c1.unreserved, c9.unreserved,
+        "the free length before the reserve does not depend on it"
+    );
+    assert_eq!(c1.unreserved, c1.cap.lengths());
+    let (l1, l9) = (c1.cap.lengths(), c9.cap.lengths());
+    assert!(
+        l1.iter().zip(&l9).any(|(a, b)| b < a),
+        "the reserve takes tracks"
+    );
+    let nominal = open.nominal().unwrap();
+    let blockage = |c: Capacity, with: bool| {
+        let unreserved = c.unreserved.clone();
+        let r = sc_grid::resource::ResourceModel::new(c.cap)
+            .with_nominal(nominal.clone())
+            .unwrap();
+        let r = if with {
+            r.with_unreserved(unreserved).unwrap()
+        } else {
+            r
+        };
+        (0..r.grid().len())
+            .map(|t| r.blockage(u32::try_from(t).unwrap()))
+            .collect::<Vec<f64>>()
+    };
+    let none = blockage(at(&open), true);
+    let kept = blockage(at(&reserved), true);
+    let counted = blockage(at(&reserved), false);
+    assert_eq!(kept, none, "obstructions and pins only");
+    assert!(
+        counted.iter().zip(&none).any(|(w, n)| *w > n + 0.05),
+        "the reserve counted as blocked is what the blockage was before"
+    );
+}
