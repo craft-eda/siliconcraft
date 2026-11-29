@@ -561,10 +561,41 @@ fn check_region(
     Ok(Ok(()))
 }
 
+/// The self-check of each rebuilt region against the one it replaces, in parallel by region.
+fn check_rebuilt(
+    ir: &BitIr,
+    sites: &[AdderSite],
+    picks: &[Pick],
+    news: &[Vec<Lit>],
+    kept_new: &[HashSet<u32>],
+    seed: u64,
+) -> Result<(), Diagnostic> {
+    let checks = sc_kernel::try_map(picks, |k, p| {
+        check_region(ir, &sites[p.site], &news[k], &kept_new[k], seed)
+    })?;
+    for (k, c) in checks.iter().enumerate() {
+        if let Err(out) = c {
+            let site = &sites[picks[k].site];
+            return Err(Diagnostic::new(
+                SYN1401,
+                format!(
+                    "the adder {} of region {} differs from the region it replaces at output {out}",
+                    picks[k].arch.name(),
+                    site.region.raw()
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The number of parts the one scan of the design for the use index is cut into.
 const SCAN_PARTS: u32 = 32;
 
-/// Rebuilds the sites of `picks` as their architectures, in one batch.
+/// Rebuilds the sites of `picks` as their architectures, in one batch. With `check` on (the
+/// session knob `run.self_check`, read by the caller) each rebuilt region is compared with the
+/// one it replaces by simulation; with it off no region is read for the check and the edit is
+/// the same.
 ///
 /// # Errors
 /// `SYN1401` when a rebuilt region differs from the one it replaces on the check patterns (the
@@ -575,6 +606,7 @@ pub fn rebuild(
     sites: &[AdderSite],
     picks: &[Pick],
     seed: u64,
+    check: bool,
 ) -> Result<Rebuilt, Diagnostic> {
     // The builds into the shared Bit IR, serial and edit-sized.
     let mut news: Vec<Vec<Lit>> = Vec::with_capacity(picks.len());
@@ -632,22 +664,8 @@ pub fn rebuild(
         news.push(new);
         kept_new.push(keep);
     }
-    // The self-check of each region against the one it replaces, in parallel by region.
-    let checks = sc_kernel::try_map(picks, |k, p| {
-        check_region(ir, &sites[p.site], &news[k], &kept_new[k], seed)
-    })?;
-    for (k, c) in checks.iter().enumerate() {
-        if let Err(out) = c {
-            let site = &sites[picks[k].site];
-            return Err(Diagnostic::new(
-                SYN1401,
-                format!(
-                    "the adder {} of region {} differs from the region it replaces at output {out}",
-                    picks[k].arch.name(),
-                    site.region.raw()
-                ),
-            ));
-        }
+    if check {
+        check_rebuilt(ir, sites, picks, &news, &kept_new, seed)?;
     }
     // The batched splice: one index, one replacement, one removal.
     let mut pairs: Vec<(Lit, Lit)> = Vec::new();

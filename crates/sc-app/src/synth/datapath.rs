@@ -465,7 +465,7 @@ impl Command<Ctx> for DatapathCmd {
         .with_description(
             "Chooses the prefix architecture of every adder region of the Bit IR from the arrival times at its operands and the required times at its results, and rebuilds the region as that architecture. The step runs on the flat Bit IR after `synth.logic_opt` and `io.read_sdc` and before `synth.map`, and does nothing when `datapath.select` is off.\n\n\
             The estimate is a trial map of the whole Bit IR with the area-flow pass only (no exact pass, no check), followed by the timing remap of the flow (`opt.remap_timing`, its rounds), timed with the step model of the flow (`step_model`, the one `opt.remap_timing` uses: the delay of each arc at its gain, an ideal buffer tree on a net above the gain target) with the constraints of the design and no wire; the tables at the real loads of a netlist with no buffer trees and no sizing read several ns too slow on the late paths. Each adder region reads from it the arrival at its operand role nets and the required time and load at its result role nets. Each candidate of the region, at most `datapath.max_candidates` of the catalogue of prefix graphs (the Pareto set by levels, fanout, tracks and cells, with Brent-Kung always in), is built alone, mapped as `synth.map` maps and timed by the netlist timer with those times at its operands and results. The region takes the candidate of least area that meets every required time, else the one with the best worst slack, ties by area and then by the order of the catalogue. A region without a constraint takes the smallest candidate.\n\n\
-            The regions are chosen against times that assume the others stay as they are, so a second trial map judges the choice: a region that moved to an architecture with more levels than the one it had and then misses a required time at its results goes back to its architecture. The regions that change are rebuilt in one batch: the new adders are built in the Bit IR with the region tag, each is compared with the region it replaces by simulation on the operand role nodes (all zeros, all ones, full propagate, a carry generated or killed at each bit, and random patterns; a difference is `SYN1401` and the design is as it was), the readers of the old results move to the new ones and the old gates are removed. A region whose boundary is not intact is left as lowered and counted by reason (`SYN1402`): the boundary check requires that every gate of the region reads only gates of the region, operand role nodes or constants, and that the logic outside reads only its sum and carry-out role nodes.\n\n\
+            The regions are chosen against times that assume the others stay as they are, so a second trial map judges the choice: a region that moved to an architecture with more levels than the one it had and then misses a required time at its results goes back to its architecture. The regions that change are rebuilt in one batch: the new adders are built in the Bit IR with the region tag, with `run.self_check` on, each is compared with the region it replaces by simulation on the operand role nodes (all zeros, all ones, full propagate, a carry generated or killed at each bit, and random patterns; a difference is `SYN1401` and the design is as it was), the readers of the old results move to the new ones and the old gates are removed. A region whose boundary is not intact is left as lowered and counted by reason (`SYN1402`): the boundary check requires that every gate of the region reads only gates of the region, operand role nodes or constants, and that the logic outside reads only its sum and carry-out role nodes.\n\n\
             The command fails on any error and leaves the design as it was. It does not map the design: `synth.map` does, from the Bit IR this step leaves.",
         )
         .with_examples(const { &[
@@ -743,6 +743,7 @@ fn datapath(ctx: &mut Ctx, an: &mut sc_kernel::Analyses) -> Result<Datapath, Dia
             .map(|(site, &arch)| Pick { site, arch })
             .collect();
         let seed = ctx.env.rng(TaskKey(7)).next_u64();
+        let self_check = sc_synth::self_check_on(&ctx.env.knobs)?;
 
         // The judgement: a second trial on the Bit IR with the choices made.
         let mut result: Option<BitIr> = None;
@@ -751,7 +752,7 @@ fn datapath(ctx: &mut Ctx, an: &mut sc_kernel::Analyses) -> Result<Datapath, Dia
         if !picks.is_empty() {
             let judge = ctx.env.live.phase("judge");
             let mut ir = bit.clone();
-            rebuilt = rebuild(&mut ir, &sites, &picks, seed)?;
+            rebuilt = rebuild(&mut ir, &sites, &picks, seed, self_check)?;
             let mut second = trial(ctx, an, &ir, &lib, libs, &map_opts(&map, 0))?;
             out.trials = 2;
             let mut undone: Vec<usize> = Vec::new();
@@ -796,7 +797,7 @@ fn datapath(ctx: &mut Ctx, an: &mut sc_kernel::Analyses) -> Result<Datapath, Dia
                 if !picks.is_empty() {
                     let _rebuild = ctx.env.live.phase("rebuild");
                     let mut ir = bit.clone();
-                    rebuilt = rebuild(&mut ir, &sites, &picks, seed)?;
+                    rebuilt = rebuild(&mut ir, &sites, &picks, seed, self_check)?;
                     result = Some(ir);
                 }
             }

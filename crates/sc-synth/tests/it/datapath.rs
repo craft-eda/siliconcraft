@@ -155,7 +155,7 @@ fn every_architecture_replaces_an_add_a_sub_and_a_neg_with_the_same_function() {
         for arch in AdderArch::catalogue(live) {
             let mut ir = bit.clone();
             let picks = [Pick { site: 0, arch }];
-            rebuild(&mut ir, &sites, &picks, 1)
+            rebuild(&mut ir, &sites, &picks, 1, true)
                 .unwrap_or_else(|d| panic!("{kind:?} {arch:?}: {d:?}"));
             assert!(
                 sc_bit::verify(&ir, &regions(1)).diags.is_empty(),
@@ -180,6 +180,7 @@ fn a_ripple_rebuild_has_fewer_gates_than_brent_kung_and_the_old_gates_are_gone()
             arch: AdderArch::Ripple,
         }],
         1,
+        true,
     )
     .unwrap();
     assert!(gates(&ir) < gates(&bit), "{} {}", gates(&ir), gates(&bit));
@@ -202,6 +203,7 @@ fn the_roles_follow_the_new_outputs_and_the_region_is_a_site_again() {
             arch: AdderArch::KoggeStone,
         }],
         1,
+        true,
     )
     .unwrap();
     let t = top(&ir);
@@ -231,6 +233,7 @@ fn the_roles_follow_the_new_outputs_and_the_region_is_a_site_again() {
             arch: AdderArch::Ripple,
         }],
         1,
+        true,
     )
     .unwrap();
     assert!(same(&bit, &twice));
@@ -253,7 +256,7 @@ fn several_regions_are_rebuilt_in_one_batch() {
         .map(|(site, &arch)| Pick { site, arch })
         .collect();
     let mut ir = bit.clone();
-    rebuild(&mut ir, &sites, &picks, 1).unwrap();
+    rebuild(&mut ir, &sites, &picks, 1, true).unwrap();
     assert!(same(&bit, &ir));
     assert_eq!(sc_bit::verify(&ir, &regions(3)).diags.len(), 0);
 }
@@ -294,9 +297,50 @@ fn a_site_whose_outputs_are_assigned_to_the_wrong_bits_is_refused_by_the_check()
             arch: AdderArch::Sklansky,
         }],
         1,
+        true,
     )
     .unwrap_err();
     assert_eq!(e.code(), SYN1401);
+}
+
+#[test]
+fn the_region_check_runs_only_with_the_self_check_on() {
+    let bit = marked(6, &[OpKind::Add]);
+    let (mut sites, _) = adder_sites(&bit, &is_add);
+    sites[0].want.swap(1, 2);
+    let picks = [Pick {
+        site: 0,
+        arch: AdderArch::Sklansky,
+    }];
+    // On: the crossed outputs are caught.
+    let mut on = bit.clone();
+    let e = rebuild(&mut on, &sites, &picks, 1, true).unwrap_err();
+    assert_eq!(e.code(), SYN1401);
+    // Off: the check does not read the regions, so the edit goes through.
+    let mut off = bit.clone();
+    rebuild(&mut off, &sites, &picks, 1, false).unwrap();
+}
+
+#[test]
+fn the_rebuild_is_the_same_with_the_region_check_on_and_off() {
+    for kind in [OpKind::Add, OpKind::Sub, OpKind::Neg] {
+        let bit = marked(7, &[kind]);
+        let (sites, _) = adder_sites(&bit, &is_add);
+        for arch in AdderArch::catalogue(sites[0].live()) {
+            let picks = [Pick { site: 0, arch }];
+            let mut on = bit.clone();
+            let mut off = bit.clone();
+            let a = rebuild(&mut on, &sites, &picks, 1, true).unwrap();
+            let b = rebuild(&mut off, &sites, &picks, 1, false).unwrap();
+            assert_eq!((a.made, a.killed), (b.made, b.killed), "{kind:?} {arch:?}");
+            assert_eq!(
+                format!("{on:?}"),
+                format!("{off:?}"),
+                "{kind:?} {}",
+                arch.name()
+            );
+        }
+    }
 }
 
 #[test]
@@ -353,7 +397,7 @@ fn two_adders_in_series_are_rebuilt_in_one_batch() {
             .map(|(site, &arch)| Pick { site, arch })
             .collect();
         let mut out = bit.clone();
-        rebuild(&mut out, &sites, &picks, 1).unwrap();
+        rebuild(&mut out, &sites, &picks, 1, true).unwrap();
         assert!(same(&bit, &out), "{archs:?}");
         assert_eq!(sc_bit::verify(&out, &regions(2)).diags.len(), 0);
     }
