@@ -17,6 +17,7 @@ mod mockturtle;
 mod net;
 mod par_sweep;
 mod parity;
+mod recipe;
 mod refactor;
 mod resub;
 mod rwr;

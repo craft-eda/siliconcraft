@@ -43,6 +43,7 @@ pub mod net;
 pub mod npn;
 pub mod par_sweep;
 pub mod parity;
+pub mod recipe;
 pub mod refactor;
 pub mod resub;
 pub mod rwr;
