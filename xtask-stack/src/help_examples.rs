@@ -13,7 +13,8 @@
 //! - A command example (`Example::command`) is `sc <args>`. The line `HD=$SC_SKY130_HD` comes
 //!   first, so `$HD` is the sky130 directory.
 //! - A flow example (`Example::flow`) is written to `out/help/<id>-<n>.toml` and run as
-//!   `sc run FILE --print-output --run-dir out/help/<id>-<n>`.
+//!   `sc --set run.self_check=true run FILE --print-output --run-dir out/help/<id>-<n>`: the
+//!   examples run with the self-checks on, as the tests and the benchmarks do.
 //!
 //! Before the examples, a setup makes the files they share in `out/help/`: the compiled sky130
 //! library `hd.sclib`, the compiled IHP I/O library `io.sclib`, a stream `hd-cells.gds` with a stand-in structure for each of its cells, a copy of the sky130 Liberty file as `hd.lib`, the run directory `base/` of a flow that reads a netlist, a placement and
@@ -221,7 +222,9 @@ fn script(id: &str, n: usize, kind: ExampleKind) -> (String, Option<(String, Str
             let name = stem(id, n);
             let file = format!("{DIR}/{name}.toml");
             (
-                format!("target/debug/sc run {file} --print-output --run-dir {DIR}/{name}"),
+                format!(
+                    "target/debug/sc --set run.self_check=true run {file} --print-output --run-dir {DIR}/{name}"
+                ),
                 Some((file, format!("{}\n", body.trim_end()))),
             )
         }
@@ -485,8 +488,8 @@ mod tests {
         assert_eq!(text, "[[step]]\n");
         assert_eq!(
             s,
-            "target/debug/sc run out/help/place.legalize-2.toml --print-output --run-dir \
-             out/help/place.legalize-2"
+            "target/debug/sc --set run.self_check=true run out/help/place.legalize-2.toml \
+             --print-output --run-dir out/help/place.legalize-2"
         );
         examples::guard(&s).unwrap();
     }

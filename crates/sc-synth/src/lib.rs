@@ -6,7 +6,7 @@
 //! - [`dce`]: the Bit IR subject and the removal of registers that nothing reads.
 //! - [`word`]: the Word IR subject and its refinement check on fixed-seed random patterns.
 //! - [`knobs`]: the knob sets of the synthesis commands.
-//! - [`ff_extract`]: the hold multiplexers and synchronous resets of registers as their controls.
+//! - [`mod@ff_extract`]: the hold multiplexers and synchronous resets of registers as their controls.
 //! - [`mod@lower`]: the lowering of the Word IR to the Bit IR.
 //! - [`map`]: priority cuts of the Bit IR, their matches to library cells, the cover, the
 //!   sequential mapping and the mapped netlist.
