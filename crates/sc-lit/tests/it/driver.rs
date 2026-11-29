@@ -22,9 +22,8 @@ const CASE: &str = "# RUN: p\n# CHECK: one\n# CHECK-NEXT: two\ninput\n";
 
 fn echo(_: &Case, mutation: Option<&str>) -> Result<Outcome, Failure> {
     match mutation {
-        None => Ok(ok("one\ntwo\n")),
+        None | Some("same") => Ok(ok("one\ntwo\n")),
         Some("changes") => Ok(ok("one\nthree\n")),
-        Some("same") => Ok(ok("one\ntwo\n")),
         Some("breaks") => Err(fail("X")),
         Some("function") => Ok(Outcome {
             function: Err("another function".to_owned()),

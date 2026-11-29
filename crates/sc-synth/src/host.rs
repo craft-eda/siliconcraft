@@ -330,7 +330,7 @@ fn env(step: &str) -> Env {
     for d in SynthKnobs::defs() {
         env.knobs.insert(d.name, d.default);
     }
-    env.step = step.to_owned();
+    step.clone_into(&mut env.step);
     env.seed = 1;
     env
 }

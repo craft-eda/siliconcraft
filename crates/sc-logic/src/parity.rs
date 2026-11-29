@@ -454,8 +454,15 @@ pub fn regenerate_cases(
     // does not stay.
     if let Ok(list) = std::fs::read_dir(dir.join(pass)) {
         for f in list.filter_map(Result::ok) {
-            let name = f.file_name().to_string_lossy().into_owned();
-            if name.ends_with(".aag") || name.ends_with(".ref.aig") {
+            let p = f.path();
+            let ext = |e: &str| p.extension().is_some_and(|x| x.eq_ignore_ascii_case(e));
+            let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            if ext("aag")
+                || (ext("aig")
+                    && Path::new(stem)
+                        .extension()
+                        .is_some_and(|x| x.eq_ignore_ascii_case("ref")))
+            {
                 std::fs::remove_file(f.path()).map_err(|e| e.to_string())?;
             }
         }

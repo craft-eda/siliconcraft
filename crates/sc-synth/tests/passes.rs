@@ -23,6 +23,7 @@
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::many_single_char_names,
+    clippy::needless_pass_by_value,
     clippy::cast_possible_truncation,
     reason = "test code; the oracle is shared with `tests/it`"
 )]

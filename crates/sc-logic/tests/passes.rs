@@ -17,7 +17,9 @@
     unreachable_pub,
     clippy::unwrap_used,
     clippy::expect_used,
-    reason = "test code"
+    clippy::many_single_char_names,
+    clippy::needless_pass_by_value,
+    reason = "test code; the harness gives the text by value"
 )]
 
 use std::path::Path;

@@ -107,6 +107,10 @@ fn no_not(nots: &[&Check], lines: &[&str], from: Pos, to: Pos) -> Result<(), Str
 /// # Errors
 /// A message that names the first check that fails, with its line in the case file, and what
 /// was found instead.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "i and j walk the checks, a and b are the start and the end of a match"
+)]
 pub fn matches(checks: &[Check], output: &str) -> Result<(), String> {
     let lines: Vec<&str> = output.lines().collect();
     let end: Pos = (lines.len(), 0);

@@ -338,6 +338,7 @@ fn equivalent_agrees_with_a_function_written_two_ways() {
     assert_eq!(equivalent(&x, &w), Ok((false, true)));
 }
 
+#[allow(clippy::unwrap_used, reason = "a test helper on files the test made")]
 fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
     std::fs::create_dir_all(to).unwrap();
     for f in std::fs::read_dir(from).unwrap() {
