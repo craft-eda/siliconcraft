@@ -12,7 +12,16 @@ workspace = true
 sc-aiger = { path = "../sc-aiger" }
 sc-api = { path = "../sc-api" }
 sc-kernel = { path = "../sc-kernel" }
+sc-lit = { path = "../sc-lit" }
 sc-sat = { path = "../sc-sat" }
 sc-sim = { path = "../sc-sim" }
 
 [dev-dependencies]
+datatest-stable = "0.3.3"
+
+# Own process: `datatest-stable` makes one test of each case file under `tests/data/<pass>/`,
+# named by its path, which needs a harness of its own. Page "Writing pass tests".
+[[test]]
+name = "passes"
+path = "tests/passes.rs"
+harness = false

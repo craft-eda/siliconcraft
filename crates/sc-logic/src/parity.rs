@@ -10,6 +10,11 @@
 //! exhaustive up to [`EXHAUSTIVE_INPUTS`] inputs, else on [`SAMPLE_WORDS`] words of seeded
 //! random patterns.
 //!
+//! A pass whose rows are converted keeps them as case files (`<name>.aag` with `RUN:` and
+//! `EXPECT-REF:` lines and the input as ASCII AIGER, `<name>.ref.aig` the recorded output) that the
+//! runner `tests/passes.rs` reads; [`rows`] reads both layouts, and [`regenerate_cases`] records
+//! the new one.
+//!
 //! To add a port: record its rows with [`regenerate`], write a test that calls [`check`] with
 //! the pass name and a closure from the input model to the network of the port.
 
@@ -94,12 +99,16 @@ pub fn data_dir() -> PathBuf {
 
 const HEADER: &str = "name\tinput\texpected\ttool\tcommand\tcommit\tdate";
 
-/// The rows of `pass` in `dir`.
+/// The rows of `pass` in `dir`: the case files `<name>.aag` of the folder (`# EXPECT-REF:` names
+/// the recorded output), or, for a pass not converted yet, its `index.tsv`.
 ///
 /// # Errors
-/// A missing or malformed index.
+/// A missing or malformed index or case.
 pub fn rows(dir: &Path, pass: &str) -> Result<Vec<Row>, String> {
     let base = dir.join(pass);
+    if !base.join("index.tsv").exists() {
+        return case_rows(&base);
+    }
     let text = std::fs::read_to_string(base.join("index.tsv"))
         .map_err(|e| format!("{}: {e}", base.join("index.tsv").display()))?;
     let mut lines = text.lines();
@@ -125,12 +134,48 @@ pub fn rows(dir: &Path, pass: &str) -> Result<Vec<Row>, String> {
         .collect()
 }
 
+/// The rows of the case files of a folder, in name order.
+fn case_rows(base: &Path) -> Result<Vec<Row>, String> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(base)
+        .map_err(|e| format!("{}: {e}", base.display()))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "aag"))
+        .collect();
+    files.sort();
+    let mut out = Vec::new();
+    for f in files {
+        let text = std::fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?;
+        let case = sc_lit::Case::parse(&text).map_err(|e| format!("{}: {e}", f.display()))?;
+        let Some(r) = case.reference else {
+            return Err(format!("{}: no EXPECT-REF line", f.display()));
+        };
+        out.push(Row {
+            name: f
+                .file_stem()
+                .map_or_else(String::new, |s| s.to_string_lossy().into_owned()),
+            input: f.clone(),
+            expected: base.join(&r.file),
+            tool: r.tool,
+            command: r.command,
+            commit: r.commit,
+            date: r.date,
+        });
+    }
+    Ok(out)
+}
+
 /// Reads an AIGER file (either form).
 ///
 /// # Errors
 /// A file that cannot be read or is not valid AIGER.
 pub fn read_aig(path: &Path) -> Result<Aig, String> {
-    let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if path.extension().is_some_and(|e| e == "aag") {
+        // A case file: the lines that are no directive are the ASCII AIGER text.
+        let text = String::from_utf8(data).map_err(|e| format!("{}: {e}", path.display()))?;
+        let case = sc_lit::Case::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        data = case.input.into_bytes();
+    }
     sc_aiger::read(&data, &path.display().to_string()).map_err(|d| {
         format!(
             "{}: {}",
@@ -356,6 +401,67 @@ pub fn regenerate(
     // ABC leaves its command history in the folder it ran in.
     std::fs::remove_file(base.join("abc.history")).ok();
     std::fs::write(base.join("index.tsv"), index).map_err(|e| e.to_string())
+}
+
+/// Moves the recorded rows of `pass` from the files of `index.tsv` to case files: for each row
+/// `<name>.aag` (a `RUN:` line, the `EXPECT-REF:` line, the input as ASCII AIGER) and
+/// `<name>.ref.aig` (the recorded output); the old files go. `run` is the pass and its options as
+/// the `RUN:` line writes them (`balance`, `resub -K 6 -N 2`), `compare` is `isomorphic` or
+/// `equivalent`. The `CHECK` lines are written by the runner with `SC_BLESS=1`.
+///
+/// # Errors
+/// A file that cannot be read or written.
+pub fn convert_to_cases(dir: &Path, pass: &str, run: &str, compare: &str) -> Result<(), String> {
+    let base = dir.join(pass);
+    for row in rows(dir, pass)? {
+        let aig = read_aig(&row.input)?;
+        let ascii = sc_aiger::write(&aig, Format::Ascii).map_err(|d| d.message)?;
+        let reference = format!("{}.ref.aig", row.name);
+        let line = sc_lit::Reference {
+            tool: row.tool.clone(),
+            command: row.command.clone(),
+            commit: row.commit.clone(),
+            file: reference.clone(),
+            compare: compare.to_owned(),
+            date: row.date.clone(),
+        }
+        .text();
+        let text = format!(
+            "# RUN: {run}\n# EXPECT-REF: {line}\n{}",
+            String::from_utf8_lossy(&ascii)
+        );
+        std::fs::write(base.join(format!("{}.aag", row.name)), text).map_err(|e| e.to_string())?;
+        std::fs::rename(&row.expected, base.join(&reference)).map_err(|e| e.to_string())?;
+        std::fs::remove_file(&row.input).map_err(|e| e.to_string())?;
+    }
+    std::fs::remove_file(base.join("index.tsv")).map_err(|e| e.to_string())
+}
+
+/// [`regenerate`] in the layout of case files: records the rows, then [`convert_to_cases`]. This
+/// is how a converted pass is recorded again; the `CHECK` lines are blessed afterwards.
+///
+/// # Errors
+/// As [`regenerate`] and [`convert_to_cases`].
+pub fn regenerate_cases(
+    dir: &Path,
+    pass: &str,
+    run: &str,
+    compare: &str,
+    recipe: &Recipe<'_>,
+    inputs: &[(String, Aig)],
+) -> Result<(), String> {
+    // The old case files and their references go first, so a case that is no longer an input
+    // does not stay.
+    if let Ok(list) = std::fs::read_dir(dir.join(pass)) {
+        for f in list.filter_map(Result::ok) {
+            let name = f.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".aag") || name.ends_with(".ref.aig") {
+                std::fs::remove_file(f.path()).map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    regenerate(dir, pass, recipe, inputs)?;
+    convert_to_cases(dir, pass, run, compare)
 }
 
 pub use crate::fixtures::{

@@ -5466,9 +5466,11 @@ version = "0.0.0"
 name = "sc-logic"
 version = "0.0.0"
 dependencies = [
+ "datatest-stable",
  "sc-aiger",
  "sc-api",
  "sc-kernel",
+ "sc-lit",
  "sc-sat",
  "sc-sim",
 ]

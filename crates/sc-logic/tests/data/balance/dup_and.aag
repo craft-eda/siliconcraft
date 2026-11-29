@@ -1,0 +1,26 @@
+# RUN: balance
+# EXPECT-REF: abc "read_aiger {in}; strash; balance; write_aiger {out}" bd23a971519f70b1a8dbb8d0a2c0574eeb69af69 dup_and.ref.aig isomorphic 2026-11-28
+aag 13 4 0 5 9
+2
+4
+6
+8
+14
+17
+27
+22
+18
+10 4 2
+12 4 2
+14 10 6
+16 12 6
+18 3 2
+20 14 1
+22 2 2
+24 14 8
+26 21 19
+# CHECK: inputs 4
+# CHECK-NEXT: outputs 5
+# CHECK-NEXT: ands 2
+# CHECK-NEXT: xors 0
+# CHECK-NEXT: depth 2

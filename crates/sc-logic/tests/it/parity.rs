@@ -170,9 +170,11 @@ fn regenerate_balance_rows_with_abc() {
         commit: "bd23a971519f70b1a8dbb8d0a2c0574eeb69af69",
         date: "2026-11-28",
     };
-    regenerate(
+    sc_logic::parity::regenerate_cases(
         &data_dir(),
         "balance",
+        "balance",
+        "isomorphic",
         &recipe,
         &sc_logic::parity::balance_inputs(),
     )
@@ -334,4 +336,49 @@ fn equivalent_agrees_with_a_function_written_two_ways() {
     let q = w.or(p, c);
     w.add_output(q);
     assert_eq!(equivalent(&x, &w), Ok((false, true)));
+}
+
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for f in std::fs::read_dir(from).unwrap() {
+        let f = f.unwrap();
+        std::fs::copy(f.path(), to.join(f.file_name())).unwrap();
+    }
+}
+
+/// The conversion of the rows of `index.tsv` to case files keeps every row, its source and its
+/// result: the same rows read back, and the same verdicts against the port.
+#[test]
+fn converting_rows_to_case_files_keeps_every_row_and_verdict() {
+    let tmp = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("convert_strash");
+    std::fs::remove_dir_all(&tmp).ok();
+    copy_dir(&data_dir().join("strash"), &tmp.join("strash"));
+    let before = rows(&tmp, "strash").unwrap();
+    assert!(tmp.join("strash").join("index.tsv").exists());
+    sc_logic::parity::convert_to_cases(&tmp, "strash", "strash", "isomorphic").unwrap();
+    assert!(!tmp.join("strash").join("index.tsv").exists());
+    let after = rows(&tmp, "strash").unwrap();
+    let key = |r: &sc_logic::parity::Row| {
+        (
+            r.name.clone(),
+            r.tool.clone(),
+            r.command.clone(),
+            r.commit.clone(),
+            r.date.clone(),
+        )
+    };
+    let mut want: Vec<_> = before.iter().map(key).collect();
+    want.sort();
+    assert_eq!(after.iter().map(key).collect::<Vec<_>>(), want);
+    let reports = check(&tmp, "strash", Compare::Isomorphic, &from_aig).unwrap();
+    assert_eq!(reports.len(), before.len());
+    for r in &reports {
+        assert_eq!(r.verdict, Verdict::Isomorphic, "{}", r.name);
+    }
+    let text = std::fs::read_to_string(tmp.join("strash").join("dup_and.aag")).unwrap();
+    assert!(
+        text.starts_with("# RUN: strash\n# EXPECT-REF: abc \""),
+        "{text}"
+    );
+    assert!(text.contains("\naag "), "{text}");
 }
