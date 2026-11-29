@@ -137,7 +137,8 @@ impl Rec {
         let t = &self.arena[self.range(at)];
         if v < 6 {
             let s = 1u32 << v;
-            t.iter().any(|&w| (w ^ (w >> s)) & !ONES[usize::from(v)] != 0)
+            t.iter()
+                .any(|&w| (w ^ (w >> s)) & !ONES[usize::from(v)] != 0)
         } else {
             let s = 1usize << (v - 6);
             (0..t.len())
@@ -185,12 +186,33 @@ impl Rec {
         to
     }
 
+    /// [`Rec::rec`] for tables that read the variables below 6 only: every word of such a table
+    /// is the same, so the call runs on the first word and the answer is repeated.
+    fn rec_narrow(&mut self, on: usize, on_dc: usize, top: u8, one_word: bool) -> Option<u32> {
+        let nw = self.nw;
+        let base = self.arena.len();
+        let (w_on, w_dc) = (self.arena[on], self.arena[on_dc]);
+        self.arena.push(w_on);
+        self.arena.push(w_dc);
+        self.nw = 1;
+        let r = self.rec(base, base + 1, top, one_word);
+        self.nw = nw;
+        let r = r?;
+        let w = self.arena[self.arena.len() - 1];
+        self.arena.truncate(base);
+        self.arena.resize(base + nw, w);
+        Some(r)
+    }
+
     /// `Kit_TruthIsop_rec`, and `Kit_TruthIsop5_rec` below the first call whose top variable is
     /// under 5 (`one_word`; the one-word form fetches no table words): a cover `c` with
     /// `on <= func(c) <= on_dc`; the cubes are appended to `self.cubes`, the function is the
     /// table left on top of the arena, and the number of literals is returned. `None` when the
     /// memory of the source is spent.
     fn rec(&mut self, on: usize, on_dc: usize, top: u8, one_word: bool) -> Option<u32> {
+        if self.nw > 1 && top <= 6 {
+            return self.rec_narrow(on, on_dc, top, one_word);
+        }
         let n = self.n;
         if !one_word && !self.store.fetch(word_num(n)) {
             return None;
@@ -258,9 +280,8 @@ impl Rec {
             } else {
                 0
             };
-            self.arena[out + k] = (self.arena[r0 + k] & !x)
-                | (self.arena[r1 + k] & x)
-                | self.arena[r2 + k];
+            self.arena[out + k] =
+                (self.arena[r0 + k] & !x) | (self.arena[r1 + k] & x) | self.arena[r2 + k];
         }
         let m = self.mask;
         self.arena[out] &= m;
@@ -277,7 +298,11 @@ fn run(on: &Tt, on_dc: &Tt, store: &mut Store) -> Option<Cover> {
     let mut r = Rec {
         n,
         nw,
-        mask: if n >= 6 { u64::MAX } else { (1u64 << (1u32 << n)) - 1 },
+        mask: if n >= 6 {
+            u64::MAX
+        } else {
+            (1u64 << (1u32 << n)) - 1
+        },
         store: Store { used: store.used },
         cubes: Vec::new(),
         arena: Vec::with_capacity(nw * 16),
