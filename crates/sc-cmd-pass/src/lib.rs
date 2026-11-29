@@ -56,7 +56,7 @@ pub fn add_pass_commands(reg: &mut dyn sc_api::command::Registry<Ctx>) {
 pub struct PassParams {
     /// The file with the IR text.
     pub path: String,
-    /// The pipeline, written as in the `pipeline` key of a flow step, such as `word(narrow)`.
+    /// The pipeline, written as in the `pipeline` key of a flow step, such as `word(width_reduce)`.
     pub pipeline: String,
     /// Where to write the canonical text of the result. Without it the text is in the output.
     pub out: Option<String>,
@@ -138,17 +138,17 @@ impl Command<Ctx> for PassCmd {
         )
         .with_description(
             "Reads the canonical text of a Word IR (`formats/word-text`, header `sc.word 1`) or of a Bit IR (`design/frontend-and-synthesis/bit-ir`, header `sc.bit 1`), runs the passes of `pipeline` on it one after the other and prints the canonical text of the result. The IR is the one that the header names. Each pass runs as in a flow: its input and result are verified and its self-check runs.\n\n\
-            The pipeline is written as in the `pipeline` key of a flow step: `word(canonicalise, narrow)` or `bit(remove_unread)`. Its anchor must name the IR of the text; another anchor is refused. The Word passes are `canonicalise`, `narrow` and `value_numbering`; `canonicalise` takes a boolean option for each compare rule (`arms`, `decoders`, `min_max`, `sub_compare`, `add_eq`, `add_eq_shared`, `add_ult`) and `narrow` takes `facts`. The Bit pass is `remove_unread`; it takes no option. A nest is refused. No pass that converts one IR into another can run here, so a pipeline stays on the IR of its text.\n\n\
+            The pipeline is written as in the `pipeline` key of a flow step: `word(canonicalize, width_reduce)` or `bit(dce)`. Its anchor must name the IR of the text; another anchor is refused. The Word passes are `canonicalise`, `narrow` and `value_numbering`; `canonicalise` takes a boolean option for each compare rule (`arms`, `decoders`, `min_max`, `sub_compare`, `add_eq`, `add_eq_shared`, `add_ult`) and `narrow` takes `facts`. The Bit pass is `remove_unread`; it takes no option. A nest is refused. No pass that converts one IR into another can run here, so a pipeline stays on the IR of its text.\n\n\
             It does not use the design of the session. The pass tests do not use it: they run the same code from the crate of the pass; see the contributing page \"Writing pass tests\".",
         )
         .with_examples(const { &[
             Example::command(
                 "Narrow the sum of a Word IR text",
-                "pass run --path crates/sc-app/help/data/narrow.sw --pipeline 'word(narrow)'",
+                "pass run --path crates/sc-app/help/data/narrow.sw --pipeline 'word(width_reduce)'",
             ),
             Example::command(
                 "Remove the register that nothing reads from a Bit IR text",
-                "pass run --path crates/sc-app/help/data/unread.sb --pipeline 'bit(remove_unread)'",
+                "pass run --path crates/sc-app/help/data/unread.sb --pipeline 'bit(dce)'",
             ),
         ] })
         .with_diagnostics(&[
@@ -199,7 +199,7 @@ mod tests {
     fn missing_file_is_pcm0001() {
         let mut ctx = Ctx::new(sc_db::Db::new());
         let err = PassCmd
-            .run(&mut ctx, params("/nonexistent/x.sw", "word(narrow)"))
+            .run(&mut ctx, params("/nonexistent/x.sw", "word(width_reduce)"))
             .expect_err("no such file");
         assert_eq!(err.code().as_str(), "PCM0001");
         assert!(err.message.contains("/nonexistent/x.sw"), "{}", err.message);
@@ -223,7 +223,7 @@ mod tests {
         let err = PassCmd
             .run(
                 &mut ctx,
-                params(bad.to_str().expect("utf8"), "word(narrow)"),
+                params(bad.to_str().expect("utf8"), "word(width_reduce)"),
             )
             .expect_err("no header");
         assert_eq!(err.code().as_str(), "PCM0004");
@@ -236,7 +236,7 @@ mod tests {
         let err = PassCmd
             .run(
                 &mut ctx,
-                params(word.to_str().expect("utf8"), "bit(remove_unread)"),
+                params(word.to_str().expect("utf8"), "bit(dce)"),
             )
             .expect_err("wrong anchor");
         assert_eq!(err.code().as_str(), "SYN1502");

@@ -1,4 +1,4 @@
-# RUN: word(canonicalise{arms=3})
+# RUN: word(canonicalize{arms=3})
 # EXPECT-DIAG: SYN1504
 sc.word 1
 module "top" {

@@ -55,8 +55,8 @@ impl BaseCtx {
     /// reset port get the value that the port's active level gives them (a fact of
     /// `Facts::compute`).
     pub(super) fn new(
-        spec: &crate::hold::HoldInputs,
-        facts: &crate::hold::facts::Facts,
+        spec: &crate::seq_constprop::HoldInputs,
+        facts: &crate::seq_constprop::facts::Facts,
         ir: &sc_bit::BitIr,
         m: sc_bit::BModuleId,
         model: &Model,
@@ -450,7 +450,7 @@ pub struct GoldBase {
     occ: Option<Placement>,
     flat_module: Option<BModuleId>,
     kept: Vec<BModuleId>,
-    inputs: crate::hold::HoldInputs,
+    inputs: crate::seq_constprop::HoldInputs,
     /// The flat path of each occurrence of each module of `ir`, each followed by `/`, made on
     /// the first [`GoldBase::record_names`] that needs it.
     prefixes: std::sync::OnceLock<BTreeMap<BModuleId, Vec<String>>>,
@@ -499,11 +499,11 @@ impl GoldBase {
     /// The errors of the job.
     pub fn new(
         ir: BitIr,
-        inputs: &crate::hold::HoldInputs,
+        inputs: &crate::seq_constprop::HoldInputs,
         kept: &[BModuleId],
         occ: Option<Placement>,
     ) -> Result<GoldBase, Diagnostic> {
-        let facts = crate::hold::facts::Facts::compute(&ir, inputs, kept);
+        let facts = crate::seq_constprop::facts::Facts::compute(&ir, inputs, kept);
         let mods = ir.modules();
         let flat_module =
             (matches!(occ, Some(Placement::Flat(_))) && mods.len() == 1).then(|| mods[0]);
@@ -547,7 +547,7 @@ impl GoldBase {
     }
 
     /// The golden Bit IR before any substitution.
-    pub(crate) fn inputs(&self) -> &crate::hold::HoldInputs {
+    pub(crate) fn inputs(&self) -> &crate::seq_constprop::HoldInputs {
         &self.inputs
     }
 

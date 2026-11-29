@@ -3228,7 +3228,7 @@ pub(crate) fn compare_netlist(
         &CheckOpts,
         Option<&LitNets>,
         &[BModuleId],
-        Option<&crate::hold::HoldCheck<'_>>,
+        Option<&crate::seq_constprop::HoldCheck<'_>>,
     ),
     unit_cost: u64,
     job: &Job,
@@ -3339,10 +3339,10 @@ pub(crate) fn compare_netlist(
     {
         let hold_span = tracing::info_span!("phase", name = "hold_golden").entered();
         let held = if hc.inputs.skip_hold {
-            crate::hold::Held::default()
+            crate::seq_constprop::Held::default()
         } else {
             let hint = lacking(&gold, &imp, &paired);
-            crate::hold::check::hold_golden(
+            crate::seq_constprop::check::hold_golden(
                 &mut gold,
                 &hint,
                 (hc, applied),

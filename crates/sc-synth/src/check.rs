@@ -21,8 +21,8 @@ use sc_kernel::Job;
 use sc_word::WordIr;
 
 use crate::codes::{SYN1117, SYN1118};
-use crate::hold::{HoldCheck, HoldInputs};
 use crate::lower::prove::{chain_unproved, prove_lowered};
+use crate::seq_constprop::{HoldCheck, HoldInputs};
 
 /// The options of the read-back of a mapped netlist: the simulation words and the escalation of
 /// `check`, the conflict budget of `sat`, and a seed from the run seed of `env`.
@@ -247,7 +247,7 @@ pub fn check_golden_units(
 /// [`check_golden_units`] with the reset ports and the clock of the run (`equiv.resets`,
 /// `equiv.clock`): a register that the netlist lacks and that holds its
 /// reset value is proved to (the shared prover of `synth.seq_constprop`, see
-/// [`crate::hold::check`]) and replaced by its constant on the Word IR side, so the two are
+/// [`crate::seq_constprop::check`]) and replaced by its constant on the Word IR side, so the two are
 /// compared without it. A register that is not proved stays `SYN0530`. Without `hold`, or with
 /// no reset port in it, it is [`check_golden_units`].
 ///

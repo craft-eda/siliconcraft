@@ -60,7 +60,7 @@ pub struct LowerOpts {
     pub datapath: DatapathKnobs,
     /// The register controls that stay controls of the flops; `None` takes them from the usable
     /// flops of the library (`map::seq::carriers`).
-    pub carriers: Option<crate::controls::Carriers>,
+    pub carriers: Option<crate::ff_extract::Carriers>,
     /// The first region ID that the lowering may take for the adders and carry chains it
     /// builds (the next free region of the design); `None` opens no regions. The regions are
     /// listed in [`Lowered::regions`] in ID order.
@@ -289,7 +289,7 @@ pub(crate) struct Lowerer<'a> {
     pub(crate) libs: &'a LibSet,
     pub(crate) lib: &'a MatchLib,
     /// The controls that the usable flops of `lib` can carry.
-    pub(crate) carriers: crate::controls::Carriers,
+    pub(crate) carriers: crate::ff_extract::Carriers,
     pub(crate) bit: BitIr,
     /// The gates of the module being lowered by (is XOR, fanin, fanin, region): the gate
     /// helpers reuse a gate that exists. Only looked up, never iterated, so it cannot reach an

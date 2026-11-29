@@ -2,12 +2,12 @@
 
 use sc_lit::{Case, Kind, bless};
 
-const CASE: &str = "# RUN: word(canonicalise)\n# MUTATE: fold:x\nsc.word 1\nmodule \"m\" {\n}\n# CHECK: sc.word 1\n# CHECK-NEXT: module\n# CHECK-NOT: foo\n# CHECK-DAG: }\n";
+const CASE: &str = "# RUN: word(canonicalize)\n# MUTATE: fold:x\nsc.word 1\nmodule \"m\" {\n}\n# CHECK: sc.word 1\n# CHECK-NEXT: module\n# CHECK-NOT: foo\n# CHECK-DAG: }\n";
 
 #[test]
 fn a_case_splits_into_header_input_and_checks() {
     let c = Case::parse(CASE).unwrap();
-    assert_eq!(c.run, "word(canonicalise)");
+    assert_eq!(c.run, "word(canonicalize)");
     assert_eq!(c.mutate, ["fold:x"]);
     assert_eq!(c.input, "sc.word 1\nmodule \"m\" {\n}\n");
     let kinds: Vec<Kind> = c.checks.iter().map(|k| k.kind).collect();
@@ -73,7 +73,7 @@ fn bless_writes_the_output_as_check_lines_and_keeps_the_rest() {
     let blessed = bless(CASE, out);
     assert_eq!(
         blessed,
-        "# RUN: word(canonicalise)\n# MUTATE: fold:x\nsc.word 1\nmodule \"m\" {\n}\n# CHECK: sc.word 1\n# CHECK-NEXT: module \"n\" {\n# CHECK-NEXT: }\n"
+        "# RUN: word(canonicalize)\n# MUTATE: fold:x\nsc.word 1\nmodule \"m\" {\n}\n# CHECK: sc.word 1\n# CHECK-NEXT: module \"n\" {\n# CHECK-NEXT: }\n"
     );
     let again = Case::parse(&blessed).unwrap();
     assert_eq!(again.input, c.input);

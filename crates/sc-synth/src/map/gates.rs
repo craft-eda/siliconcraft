@@ -557,7 +557,7 @@ fn drop_unread_gates(ir: &mut BitIr, ands: &[NodeId]) -> Result<(), Diagnostic> 
         ands.iter()
             .filter_map(|&a| latch_form(ir, a).map(|(_, _, l)| l)),
     );
-    crate::sweep::kill_unread_among(ir, &[], true, &among).map(|_| ())
+    crate::dce::kill_unread_among(ir, &[], true, &among).map(|_| ())
 }
 
 #[cfg(test)]

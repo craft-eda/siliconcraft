@@ -65,8 +65,8 @@ use self::base::{GoldBase, Status, Want};
 use self::induct::Rel;
 use self::model::Model;
 use crate::codes::{SYN1101, SYN1102, SYN1103, SYN1120};
+use crate::dce::BitSubject;
 use crate::stored::{RelationKind, RelationRow};
-use crate::sweep::BitSubject;
 use sc_api::fact::Fact;
 use sc_pass::{Check, CheckKind, InPassRule, IrKind, Mismatch, Pass, PassMeta};
 
@@ -236,7 +236,7 @@ pub(crate) fn analyse(
     m: BModuleId,
     opts: &CheckOpts,
     scope: &Scope,
-    (gold, flat, facts): (&GoldBase, bool, &crate::hold::facts::Facts),
+    (gold, flat, facts): (&GoldBase, bool, &crate::seq_constprop::facts::Facts),
     job: &Job,
 ) -> Result<Option<Analysis>, Diagnostic> {
     let Some(model) = Model::new(ir, m) else {
@@ -639,7 +639,8 @@ impl Pass<BitSubject> for Scorr {
         let scope = Scope {
             unread: unread_regs(ir, &mods),
         };
-        let facts = crate::hold::facts::Facts::compute(ir, self.gold.inputs(), &subject.kept);
+        let facts =
+            crate::seq_constprop::facts::Facts::compute(ir, self.gold.inputs(), &subject.kept);
         let cost: Vec<u64> = mods.iter().map(|&m| ir.nodes_of(m).len() as u64).collect();
         let items: Vec<(BModuleId, u64)> = mods.iter().copied().zip(cost).collect();
         let job = &env.job;

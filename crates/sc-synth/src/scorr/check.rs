@@ -72,7 +72,7 @@ use crate::codes::{
     SYN1104, SYN1106, SYN1107, SYN1108, SYN1109, SYN1110, SYN1111, SYN1112, SYN1113, SYN1114,
     SYN1115,
 };
-use crate::hold::HoldInputs;
+use crate::seq_constprop::HoldInputs;
 use crate::stored::{RelationKind, RelationRow};
 
 /// The paths of the occurrences of each module in the flat body (`hier.mode = flat`), by module

@@ -8,7 +8,7 @@
 //! input     := any other line                the IR text, in order, with its own line ends
 //! ```
 //!
-//! `RUN:` is the pipeline, written as in a flow file (`word(canonicalise)`), with the options
+//! `RUN:` is the pipeline, written as in a flow file (`word(canonicalize)`), with the options
 //! of its passes as the knobs; exactly one. `EXPECT-DIAG:` is the code the run must fail with,
 //! at most one; a case with it has no `CHECK` line. `MUTATE:` names a mutation of the pass
 //! (the test-only fault hooks); the case must fail under each one named. The `CHECK` lines

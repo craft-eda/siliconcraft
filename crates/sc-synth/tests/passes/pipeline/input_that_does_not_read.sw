@@ -1,4 +1,4 @@
-# RUN: word(narrow)
+# RUN: word(width_reduce)
 # EXPECT-DIAG: WRD0201
 sc.word 1
 module "top" {

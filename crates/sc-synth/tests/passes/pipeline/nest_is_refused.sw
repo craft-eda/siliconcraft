@@ -1,4 +1,4 @@
-# RUN: word(modules(narrow))
+# RUN: word(modules(width_reduce))
 # EXPECT-DIAG: SYN1505
 sc.word 1
 module "top" {

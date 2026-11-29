@@ -15,7 +15,7 @@ use sc_kernel::Env;
 use sc_pass::{Check, Mismatch};
 use sc_sat::Budget;
 
-use crate::sweep::BitSubject;
+use crate::dce::BitSubject;
 
 /// The seed of the patterns: no pass draws from it.
 const SEED: u64 = 0x5245_5752_4954_4552;

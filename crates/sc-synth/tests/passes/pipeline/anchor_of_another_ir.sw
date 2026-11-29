@@ -1,4 +1,4 @@
-# RUN: bit(remove_unread)
+# RUN: bit(dce)
 # EXPECT-DIAG: SYN1502
 sc.word 1
 module "top" {

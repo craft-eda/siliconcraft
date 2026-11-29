@@ -29,10 +29,10 @@ use sc_pass::{IrKind, Item, PassMeta, PassSpec, Pipeline, run_pass};
 use sc_word::{FactRule, FoldFlag, FoldMutation, FoldOpts, NarrowRule, WordIr};
 
 use crate::codes::{SYN1501, SYN1502, SYN1503, SYN1504, SYN1505, SYN1506};
+use crate::dce::{BitRefinement, BitSubject, Dce, UnreadFault};
 use crate::knobs::SynthKnobs;
-use crate::sweep::{BitRefinement, BitSubject, RemoveUnread, UnreadFault};
 use crate::word::{WordRefinement, WordSubject};
-use crate::{Canonicalise, Narrow, ValueNumbering};
+use crate::{Canonicalize, Gvn, WidthReduce};
 
 /// A test-only fault of a pass, by name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -265,17 +265,17 @@ const FLAGS: &[(&str, FoldFlag)] = &[
 
 /// The Word IR passes of a pipeline text, built with their options and the mutation.
 enum WordPass {
-    Canonicalise(Canonicalise),
-    Narrow(Narrow),
-    ValueNumbering(ValueNumbering),
+    Canonicalize(Canonicalize),
+    WidthReduce(WidthReduce),
+    Gvn(Gvn),
 }
 
 /// The passes that run on a Word IR text.
-pub const WORD_PASSES: &[PassMeta] = &[Canonicalise::META, Narrow::META, ValueNumbering::META];
+pub const WORD_PASSES: &[PassMeta] = &[Canonicalize::META, WidthReduce::META, Gvn::META];
 
 fn word_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Diagnostic> {
     match spec.name.as_str() {
-        n if n == Canonicalise::META.name => {
+        n if n == Canonicalize::META.name => {
             let mut opts = FoldOpts::all();
             for (k, v) in &spec.options {
                 let Some((_, flag)) = FLAGS.iter().find(|(n, _)| n == k) else {
@@ -293,10 +293,10 @@ fn word_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Di
             if let Some(Mutation::Fold(m)) = mutation {
                 opts = opts.mutated(m);
             }
-            Ok(WordPass::Canonicalise(Canonicalise::with(opts)))
+            Ok(WordPass::Canonicalize(Canonicalize::with(opts)))
         }
-        n if n == Narrow::META.name => {
-            let mut p = Narrow::default();
+        n if n == WidthReduce::META.name => {
+            let mut p = WidthReduce::default();
             for (k, v) in &spec.options {
                 if k != "facts" {
                     return Err(err(
@@ -314,11 +314,11 @@ fn word_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Di
                 Some(Mutation::Facts(r)) => p.fact_mutant = Some(r),
                 _ => {}
             }
-            Ok(WordPass::Narrow(p))
+            Ok(WordPass::WidthReduce(p))
         }
-        n if n == ValueNumbering::META.name => {
+        n if n == Gvn::META.name => {
             no_options(spec)?;
-            Ok(WordPass::ValueNumbering(ValueNumbering::default()))
+            Ok(WordPass::Gvn(Gvn::default()))
         }
         _ => Err(unknown_pass(spec, WORD_PASSES)),
     }
@@ -335,7 +335,7 @@ fn env(step: &str) -> Env {
     env
 }
 
-/// Runs the Word IR pipeline `pipeline` (`word(canonicalise)`) on `text`. Each pass runs through
+/// Runs the Word IR pipeline `pipeline` (`word(canonicalize)`) on `text`. Each pass runs through
 /// the runner, with its self-check. A failed pass leaves `text` as the passes before it made
 /// it.
 ///
@@ -360,9 +360,9 @@ pub fn run_word(
     let mut env = env("pass.word");
     for p in &mut list {
         match p {
-            WordPass::Canonicalise(p) => run_pass(&mut env, p, &mut subject, &WordRefinement)?,
-            WordPass::Narrow(p) => run_pass(&mut env, p, &mut subject, &WordRefinement)?,
-            WordPass::ValueNumbering(p) => run_pass(&mut env, p, &mut subject, &WordRefinement)?,
+            WordPass::Canonicalize(p) => run_pass(&mut env, p, &mut subject, &WordRefinement)?,
+            WordPass::WidthReduce(p) => run_pass(&mut env, p, &mut subject, &WordRefinement)?,
+            WordPass::Gvn(p) => run_pass(&mut env, p, &mut subject, &WordRefinement)?,
         };
     }
     text.ir = subject.ir;
@@ -370,9 +370,9 @@ pub fn run_word(
 }
 
 /// The passes that run on a Bit IR text.
-pub const BIT_PASSES: &[PassMeta] = &[RemoveUnread::META];
+pub const BIT_PASSES: &[PassMeta] = &[Dce::META];
 
-/// Runs the Bit IR pipeline `pipeline` (`bit(remove_unread)`) on `text`. The tops of the
+/// Runs the Bit IR pipeline `pipeline` (`bit(dce)`) on `text`. The tops of the
 /// design are the modules that nothing instantiates, and no module is kept.
 ///
 /// # Errors
@@ -384,7 +384,7 @@ pub fn run_bit(
 ) -> Result<(), Diagnostic> {
     let specs = passes(pipeline, IrKind::Bit)?;
     for s in &specs {
-        if s.name != RemoveUnread::META.name {
+        if s.name != Dce::META.name {
             return Err(unknown_pass(s, BIT_PASSES));
         }
         no_options(s)?;
@@ -398,7 +398,7 @@ pub fn run_bit(
     };
     let mut env = env("pass.bit");
     for _ in &specs {
-        let mut pass = RemoveUnread::default();
+        let mut pass = Dce::default();
         if let Some(Mutation::Unread(f)) = mutation {
             pass.fault = Some(f);
         }

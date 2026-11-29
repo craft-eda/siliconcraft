@@ -48,7 +48,7 @@ fn a_pipeline_of_no_pass_is_a_syntax_error_and_a_clean_pass_keeps_the_text() {
     let mut w = WordText::read(WORD, "w").unwrap();
     let d = run_word(&mut w, "word()", None).unwrap_err();
     assert_eq!(d.code().as_str(), "SYN1501");
-    run_word(&mut w, "word(value_numbering)", None).unwrap_or_else(|d| panic!("{d:?}"));
+    run_word(&mut w, "word(gvn)", None).unwrap_or_else(|d| panic!("{d:?}"));
     assert_eq!(w.print(), WORD);
 }
 
@@ -62,12 +62,12 @@ fn a_bit_pipeline_refuses_what_it_cannot_run() {
             .as_str()
             .to_owned()
     };
-    assert_eq!(code("bit(narrow)"), "SYN1503");
-    assert_eq!(code("bit(remove_unread{x=true})"), "SYN1504");
-    assert_eq!(code("word(narrow)"), "SYN1502");
-    assert_eq!(code("bit(scopes(remove_unread))"), "SYN1505");
+    assert_eq!(code("bit(width_reduce)"), "SYN1503");
+    assert_eq!(code("bit(dce{x=true})"), "SYN1504");
+    assert_eq!(code("word(width_reduce)"), "SYN1502");
+    assert_eq!(code("bit(scopes(dce))"), "SYN1505");
     assert_eq!(code("bit("), "SYN1501");
-    run_bit(&mut b, "bit(remove_unread)", None).unwrap_or_else(|d| panic!("{d:?}"));
+    run_bit(&mut b, "bit(dce)", None).unwrap_or_else(|d| panic!("{d:?}"));
     assert_eq!(b.print(), BIT);
 }
 
@@ -75,6 +75,6 @@ fn a_bit_pipeline_refuses_what_it_cannot_run() {
 fn a_failed_pass_leaves_the_text_as_it_was() {
     let mut w = WordText::read(WORD, "w").unwrap();
     let before = w.print();
-    assert!(run_word(&mut w, "word(narrow, nothing)", None).is_err());
+    assert!(run_word(&mut w, "word(width_reduce, nothing)", None).is_err());
     assert_eq!(w.print(), before);
 }

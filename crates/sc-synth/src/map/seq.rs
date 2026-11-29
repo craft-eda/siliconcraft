@@ -528,12 +528,12 @@ pub(crate) fn gate_shape(c: &SeqCell) -> Option<GateShape> {
 
 /// The controls the usable flops of `lib` can carry, for `ff_extract`.
 #[must_use]
-pub fn carriers(lib: &MatchLib) -> crate::controls::Carriers {
-    crate::controls::Carriers::new(
+pub fn carriers(lib: &MatchLib) -> crate::ff_extract::Carriers {
+    crate::ff_extract::Carriers::new(
         lib.flops()
             .iter()
             .filter_map(flop_shape)
-            .map(|s| crate::controls::FlopKind {
+            .map(|s| crate::ff_extract::FlopKind {
                 enable: s.sync.en.is_some(),
                 sync_reset: s.sync.ctl.is_some_and(|c| c.kind == SetReset::Reset),
                 sync_set: s.sync.ctl.is_some_and(|c| c.kind == SetReset::Set),
@@ -547,7 +547,7 @@ pub fn carriers(lib: &MatchLib) -> crate::controls::Carriers {
 /// `carriers(lib)`, and a clock gate carries every enable when `lib` has a usable latch-based
 /// rising-edge clock-gate cell (`gate_shape`); else `carriers(lib)`.
 #[must_use]
-pub fn carriers_for_gating(lib: &MatchLib) -> crate::controls::Carriers {
+pub fn carriers_for_gating(lib: &MatchLib) -> crate::ff_extract::Carriers {
     let c = carriers(lib);
     if lib.clock_gates().iter().any(|c| gate_shape(c).is_some()) {
         c.with_clock_gate()
@@ -1615,7 +1615,7 @@ fn drop_losers(
         .flat_map(|b| b.pins.iter().map(|p| p.lit.node()))
         .filter(|n| created.contains(n))
         .collect();
-    crate::sweep::kill_unread_among(ir, &roots, false, &created).map(|_| ())
+    crate::dce::kill_unread_among(ir, &roots, false, &created).map(|_| ())
 }
 
 /// The build of a register: the smallest area, unless its data path is longer than the

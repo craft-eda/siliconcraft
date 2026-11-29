@@ -1734,7 +1734,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1501,
         summary: "the pipeline text of a pass command does not parse",
-        explanation: "`pass.run` reads a pipeline written as in the `pipeline` key of a flow step, such as `word(canonicalise{decoders=false}, narrow)`: an anchor, then passes with optional options in braces. The text does not follow that grammar. The message gives the column of the first problem and what is wrong. Nothing runs and the input is not read. Severity: error.",
+        explanation: "`pass.run` reads a pipeline written as in the `pipeline` key of a flow step, such as `word(canonicalize{decoders=false}, width_reduce)`: an anchor, then passes with optional options in braces. The text does not follow that grammar. The message gives the column of the first problem and what is wrong. Nothing runs and the input is not read. Severity: error.",
     },
     CodeInfo {
         code: SYN1502,
@@ -1754,7 +1754,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1505,
         summary: "a pass command takes no nest in its pipeline",
-        explanation: "A nest such as `modules(canonicalise)` runs its passes for each unit of the IR. The passes that a generic pass command runs already work on their units in parallel, so the command takes no nest. The message names the column and the unit. Nothing runs. Severity: error.",
+        explanation: "A nest such as `modules(canonicalize)` runs its passes for each unit of the IR. The passes that a generic pass command runs already work on their units in parallel, so the command takes no nest. The message names the column and the unit. Nothing runs. Severity: error.",
     },
     CodeInfo {
         code: SYN1506,

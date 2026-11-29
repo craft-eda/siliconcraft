@@ -23,9 +23,9 @@ use sc_kernel::{Env, try_map};
 use sc_logic::{Prices, Xag};
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
 
+use crate::dce::BitSubject;
 use crate::logic_opt::jobs::{is_array, jobs};
 use crate::logic_opt::{census, native};
-use crate::sweep::BitSubject;
 
 /// What the pass did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
