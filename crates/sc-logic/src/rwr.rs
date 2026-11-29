@@ -565,6 +565,10 @@ impl Rw<'_> {
 /// The AND nodes keep the order of `x`, the nodes no output reads are left out: ABC hands the
 /// result of a command on in the order its nodes were made (`Abc_AigCleanup` leaves gaps, no
 /// walk from the outputs), so the next pass visits them in that order.
+///
+/// # Errors
+///
+/// A [`NetError`] when a live gate is an XOR gate: the node passes work on AIGs.
 pub fn to_inc(x: &Xag) -> Result<IncAig, NetError> {
     let mut live = vec![false; x.num_nodes() as usize];
     for n in x.reachable() {

@@ -302,6 +302,7 @@ impl Eval<'_> {
             pos.binary_search_by_key(&n, |&(id, _)| id)
                 .map(|i| pos[i].1)
         };
+        #[allow(clippy::needless_range_loop)] // `j` also indexes `VARS`, `sims` and the leaf test
         for j in 0..total {
             let n = self.divs.nodes[j];
             if j < n_leaves {
