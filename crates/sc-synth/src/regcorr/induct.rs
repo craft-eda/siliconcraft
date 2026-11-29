@@ -54,7 +54,7 @@ use std::collections::HashMap;
 
 use sc_api::diag::Diagnostic;
 use sc_kernel::{Job, try_map_costed};
-use sc_sat::{BatSolver, Budget, Lit as SLit, SatResult, SatSolver};
+use sc_sat::{BatSolver, Budget, Lit as SLit, SatResult, SatSolver, gates};
 
 use super::model::{Kind, Ll, Model};
 
@@ -233,18 +233,13 @@ impl<'a> Enc<'a> {
 
     fn and(&mut self, a: SLit, b: SLit) -> SLit {
         let v = self.fresh();
-        self.s.add_clause(&[!v, a]);
-        self.s.add_clause(&[!v, b]);
-        self.s.add_clause(&[v, !a, !b]);
+        gates::add_and(&mut self.s, v, a, b);
         v
     }
 
     fn xor(&mut self, a: SLit, b: SLit) -> SLit {
         let v = self.fresh();
-        self.s.add_clause(&[!v, a, b]);
-        self.s.add_clause(&[!v, !a, !b]);
-        self.s.add_clause(&[v, !a, b]);
-        self.s.add_clause(&[v, a, !b]);
+        gates::add_xor(&mut self.s, v, a, b);
         v
     }
 
