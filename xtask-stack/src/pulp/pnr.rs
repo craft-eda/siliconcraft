@@ -4254,6 +4254,13 @@ mod tests {
         // A variant without an entry gets neither, as in `bench corpus synth`.
         let other = set_args(&variant("c.d", 10, "S", &[], &["pnr"]), &[], &kit, &table).unwrap();
         assert!(other.iter().all(|s| !s.starts_with("equiv.")), "{other:?}");
+        // The pnr netlists keep the self-checks of our own work, which are off in production.
+        for sets in [&sets, &other] {
+            assert!(
+                sets.iter().any(|s| s == "run.self_check=true"),
+                "run.self_check in {sets:?}"
+            );
+        }
     }
 
     #[test]
