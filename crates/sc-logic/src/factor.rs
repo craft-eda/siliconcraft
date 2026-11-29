@@ -260,21 +260,31 @@ fn make_cube_free(sop: &mut [Cube]) {
     }
 }
 
-fn lit_count(sop: &[Cube], i: u32) -> usize {
-    sop.iter().filter(|&&c| has(c, i)).count()
+/// How many cubes read each literal, in one pass (the literals of `n_lits <= 30` bits).
+fn lit_counts(sop: &[Cube]) -> [u32; 32] {
+    let mut n = [0u32; 32];
+    for &c in sop {
+        let mut m = c & !MARK;
+        while m != 0 {
+            n[m.trailing_zeros() as usize] += 1;
+            m &= m - 1;
+        }
+    }
+    n
 }
 
 /// `Kit_SopAnyLiteral`: whether a literal occurs more than once.
 fn any_literal(sop: &[Cube], n_lits: u32) -> bool {
-    (0..n_lits).any(|i| lit_count(sop, i) > 1)
+    lit_counts(sop)[..n_lits as usize].iter().any(|&n| n > 1)
 }
 
 /// `Kit_SopWorstLiteral`: the first of the least often occurring literals among those that
 /// occur more than once.
 fn worst_literal(sop: &[Cube], n_lits: u32) -> Option<u32> {
-    let mut best: Option<(usize, u32)> = None;
+    let counts = lit_counts(sop);
+    let mut best: Option<(u32, u32)> = None;
     for i in 0..n_lits {
-        let n = lit_count(sop, i);
+        let n = counts[i as usize];
         if n < 2 {
             continue;
         }
@@ -288,12 +298,13 @@ fn worst_literal(sop: &[Cube], n_lits: u32) -> Option<u32> {
 /// `Kit_SopBestLiteral`: the first of the most often occurring literals of `mask` among those
 /// that occur more than once.
 fn best_literal(sop: &[Cube], n_lits: u32, mask: Cube) -> Option<u32> {
-    let mut best: Option<(usize, u32)> = None;
+    let counts = lit_counts(sop);
+    let mut best: Option<(u32, u32)> = None;
     for i in 0..n_lits {
         if !has(mask, i) {
             continue;
         }
-        let n = lit_count(sop, i);
+        let n = counts[i as usize];
         if n < 2 {
             continue;
         }

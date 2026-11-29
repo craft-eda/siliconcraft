@@ -56,18 +56,17 @@ pub fn count_new_level<G: DecShape>(
     }
     let nl = g.num_leaves();
     let n = nl + g.num_and();
-    let mut func: Vec<Option<Lit>> = vec![None; n];
-    let mut level = vec![0i64; n];
+    // One row per graph node: its literal in the network (when it exists) and its level.
+    let mut rows: Vec<(Option<Lit>, i64)> = vec![(None, 0); n];
     for i in 0..nl {
-        func[i] = Some(leaves[i]);
-        level[i] = i64::from(aig.level(leaves[i].node()));
+        rows[i] = (Some(leaves[i]), i64::from(aig.level(leaves[i].node())));
     }
     let mut counter = 0i64;
     for k in 0..g.num_and() {
         let [(i0, c0), (i1, c1)] = g.and_edges(k);
         let mut and = None;
         let (mut a0, mut a1) = (Lit::FALSE, Lit::FALSE);
-        if let (Some(f0), Some(f1)) = (func[i0], func[i1]) {
+        if let (Some(f0), Some(f1)) = (rows[i0].0, rows[i1].0) {
             a0 = f0.not_if(c0);
             a1 = f1.not_if(c1);
             and = aig.and_lookup(a0, a1);
@@ -81,7 +80,7 @@ pub fn count_new_level<G: DecShape>(
                 return None;
             }
         }
-        let mut new_level = 1 + level[i0].max(level[i1]);
+        let mut new_level = 1 + rows[i0].1.max(rows[i1].1);
         if let Some(l) = and {
             if l.node() == 0 {
                 new_level = 0;
@@ -94,10 +93,9 @@ pub fn count_new_level<G: DecShape>(
         if new_level > level_max {
             return None;
         }
-        func[nl + k] = and;
-        level[nl + k] = new_level;
+        rows[nl + k] = (and, new_level);
     }
-    Some((counter, level[g.root().0]))
+    Some((counter, rows[g.root().0].1))
 }
 
 /// `Dec_GraphToNetwork`: builds the graph over `leaves` in `aig` (hashing, so existing nodes

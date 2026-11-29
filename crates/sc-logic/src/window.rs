@@ -60,7 +60,8 @@ pub fn mffc_cone(aig: &mut IncAig, root: u32, leaves: &[u32]) -> Vec<u32> {
     aig.next_trav();
     let size = aig.mffc_label(root, leaves);
     let mut out = Vec::with_capacity(size as usize);
-    let mut seen = vec![false; aig.num_ids() as usize];
+    // The cone only (a few nodes): a set of ids, never an array of the network.
+    let mut seen: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
     // `Abc_NodeMffcConeSupp_rec`: a node is visited once, when it is first reached
     let mut stack = vec![(root, false)];
     while let Some((n, done)) = stack.pop() {
@@ -68,10 +69,9 @@ pub fn mffc_cone(aig: &mut IncAig, root: u32, leaves: &[u32]) -> Vec<u32> {
             out.push(n);
             continue;
         }
-        if seen[n as usize] {
+        if !seen.insert(n) {
             continue;
         }
-        seen[n as usize] = true;
         stack.push((n, true));
         if let Some(f) = aig.fanins(n) {
             for l in [f[1], f[0]] {
@@ -132,10 +132,10 @@ pub fn collect_divisors(
     } = limits;
     // the nodes of the cone, the marks are the visited nodes (`fMarkA` is the MFFC)
     marks.next();
-    let mut in_mffc = vec![false; aig.num_ids() as usize];
-    for &m in mffc {
-        in_mffc[m as usize] = true;
-    }
+    // The MFFC only (at most the store of the divisors): sorted ids, never an array of the
+    // network.
+    let mut in_mffc: Vec<u32> = mffc.to_vec();
+    in_mffc.sort_unstable();
     let mut nodes: Vec<u32> = Vec::new();
     for &l in leaves {
         nodes.push(l);
@@ -145,7 +145,7 @@ pub fn collect_divisors(
     let mut stack = vec![(root, false)];
     while let Some((n, done)) = stack.pop() {
         if done {
-            if !in_mffc[n as usize] {
+            if in_mffc.binary_search(&n).is_err() {
                 nodes.push(n);
             }
             continue;
