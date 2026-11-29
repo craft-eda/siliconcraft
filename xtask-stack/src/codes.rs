@@ -149,6 +149,7 @@ mod tests {
             ("sc-place", vec!["PLC"]),
             ("sc-frontend", vec!["RTL"]),
             ("sc-app", vec!["APP"]),
+            ("sc-cmd-pass", vec!["PCM"]),
             ("sc-equiv", vec!["EQV"]),
             ("sc-equiv-rtl", vec!["EQV"]),
             ("sc-equiv-word", vec!["EQV"]),
