@@ -29,16 +29,6 @@ pub struct GlobalKnobs {
     /// region width (for `x`) and height (for `y`), from 0 to 1. Default 0.001: DP19 section 3,
     /// p. 3, sets the noise "to 0.1% of the width and height of the placement region".
     pub init_noise: f64,
-    /// Whether every movable cell with more than two signal pins grows to the area its pins ask
-    /// for at the mean pin density of the movable cells (the pin density area adjustment of
-    /// `OpenROAD` `gpl`, `placerBase.cpp`; no publication gives it). The grown box keeps its
-    /// centre and counts in the density model and the fillers only; the cell keeps its true size
-    /// for legalisation. Default: see the design page `global-placement`.
-    pub pin_density: bool,
-    /// The least linear scale of that adjustment, from 0 to 1. Default 0.95, `gpl`.
-    pub pin_scale_min: f64,
-    /// The greatest linear scale of that adjustment, at least 1. Default 1.2, `gpl`.
-    pub pin_scale_max: f64,
     /// The factor of the smoothing parameter of the wirelength, `gamma = gamma_scale w_b 10^(k tau + b)`
     /// (ePlace15 Eq. 38 has 8), above 0. See the design page `global-placement`.
     pub gamma_scale: f64,
@@ -113,6 +103,15 @@ pub struct GlobalKnobs {
     pub mlg: MlgKnobs,
 }
 
+impl GlobalKnobs {
+    /// Whether the run takes the pin density area adjustment ([`crate::gp::pin_density`]): the
+    /// routability passes run, so the sizes the density model sees are those they start from.
+    #[must_use]
+    pub fn pin_density(&self) -> bool {
+        self.routability.rounds_for(self.overflow_stop)
+    }
+}
+
 impl Default for GlobalKnobs {
     fn default() -> Self {
         Self {
@@ -120,9 +119,6 @@ impl Default for GlobalKnobs {
             bins_max: 1024,
             filler_trim: 0.1,
             init_noise: 0.001,
-            pin_density: false,
-            pin_scale_min: 0.95,
-            pin_scale_max: 1.2,
             gamma_scale: 8.0,
             lambda0_scale: 1.0,
             max_iters: 3000,
@@ -225,19 +221,6 @@ impl GlobalKnobs {
                 "overflow_bin_rows 0 is not at least 1".to_owned(),
             ));
         }
-        if !(self.pin_scale_min > 0.0
-            && self.pin_scale_min <= 1.0
-            && self.pin_scale_max >= 1.0
-            && self.pin_scale_max.is_finite())
-        {
-            return Err(Diagnostic::new(
-                BAD_DENSITY_KNOB,
-                format!(
-                    "pin_scale_min {} and pin_scale_max {} are not in (0, 1] and [1, finite)",
-                    self.pin_scale_min, self.pin_scale_max
-                ),
-            ));
-        }
         Ok(())
     }
 
@@ -331,12 +314,6 @@ sc_api::knobs! {
         filler_trim: f64 = 0.1, range(0.0, 0.5), literature("ePlace15 section 3.2, p. A:8"), experimental, semantic;
         /// The standard deviation of the noise of the centre start, as a share of the region width and height.
         init_noise: f64 = 0.001, range(0.0, 1.0), literature("DP19 section 3, p. 3"), experimental, semantic;
-        /// Whether movable cells with more than two signal pins grow to the area their pins ask for at the mean pin density, as `gpl` does (density model and fillers only).
-        pin_density: bool = false, any, measured("cvfpu.full, sky130, target density 0.6 (design page global-placement)"), experimental, semantic;
-        /// The least linear scale of the pin density area adjustment.
-        pin_scale_min: f64 = 0.95, range(0.0, 1.0), measured("OpenROAD gpl placerBase.cpp"), experimental, semantic;
-        /// The greatest linear scale of the pin density area adjustment.
-        pin_scale_max: f64 = 1.2, range(1.0, 10.0), measured("OpenROAD gpl placerBase.cpp"), experimental, semantic;
         /// The factor of the wirelength smoothing parameter, 8 in ePlace15 Eq. 38.
         gamma_scale: f64 = 8.0, range(0.01, 1000.0), literature("ePlace15 Eq. 38, p. A:23"), experimental, semantic;
         /// The factor on the first penalty factor, 1 in ePlace15 Eq. 35.
@@ -385,9 +362,6 @@ impl PlaceGlobalKnobs {
             bins_max: count(self.bins_max),
             filler_trim: self.filler_trim,
             init_noise: self.init_noise,
-            pin_density: self.pin_density,
-            pin_scale_min: self.pin_scale_min,
-            pin_scale_max: self.pin_scale_max,
             gamma_scale: self.gamma_scale,
             lambda0_scale: self.lambda0_scale,
             max_iters: count(self.max_iters),

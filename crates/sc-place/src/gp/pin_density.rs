@@ -7,7 +7,7 @@
 //!
 //! - `d = (signal pins of the movable cells) / (area of the movable cells)`;
 //! - a movable cell with `p > 2` signal pins has the linear scale
-//!   `s = sqrt((p / d) / area)`, clamped to `[pin_scale_min, pin_scale_max]` (0.95 and 1.2);
+//!   `s = sqrt((p / d) / area)`, clamped to `[SCALE_MIN, SCALE_MAX]` (0.95 and 1.2);
 //! - the box grows about its centre to `2 floor(floor(w s) / 2)` by `2 floor(floor(h s) / 2)`
 //!   (whole database units, as `gpl` truncates).
 //!
@@ -35,6 +35,12 @@ use crate::model::PlaceModel;
 /// The objects of a task.
 const GRAIN: usize = 1024;
 
+/// The least linear scale of the adjustment (`gpl`).
+pub const SCALE_MIN: f64 = 0.95;
+
+/// The greatest linear scale of the adjustment (`gpl`).
+pub const SCALE_MAX: f64 = 1.2;
+
 /// What [`adjust`] did.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Adjust {
@@ -52,7 +58,7 @@ pub struct Adjust {
 }
 
 /// The size of every object in its snapshot orientation as the density model sees it: the true
-/// size, grown by the adjustment when `knobs.pin_density` holds. A fixed object keeps its true
+/// size, grown by the adjustment when the routability passes run ([`GlobalKnobs::pin_density`]). A fixed object keeps its true
 /// size (the density model gives it no charge).
 #[must_use]
 pub fn sizes(m: &PlaceModel, knobs: &GlobalKnobs) -> Vec<(f64, f64)> {
@@ -87,7 +93,7 @@ pub fn adjust(m: &PlaceModel, knobs: &GlobalKnobs) -> Adjust {
         movable,
         skipped,
     };
-    if !knobs.pin_density {
+    if !knobs.pin_density() {
         return none(out, None);
     }
     let movable_cell = |i: usize| m.objs.movable[i] && !m.objs.multi_row[i];
@@ -118,8 +124,7 @@ pub fn adjust(m: &PlaceModel, knobs: &GlobalKnobs) -> Adjust {
             if !movable_cell(i) || p <= 2 || o.0 * o.1 <= 0.0 {
                 continue;
             }
-            let s = libm::sqrt(f64::from(p) / density / (o.0 * o.1))
-                .clamp(knobs.pin_scale_min, knobs.pin_scale_max);
+            let s = libm::sqrt(f64::from(p) / density / (o.0 * o.1)).clamp(SCALE_MIN, SCALE_MAX);
             let side = |v: f64| 2.0 * libm::floor(libm::floor(v * s) / 2.0);
             *o = (side(o.0), side(o.1));
         }

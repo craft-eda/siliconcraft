@@ -3466,3 +3466,8 @@ title = "datatest-stable 0.3.3: data-driven tests that work on stable Rust"
 venue = "crates.io"
 url = "https://crates.io/crates/datatest-stable"
 note = "MIT OR Apache-2.0; nextest-rs organization; the last release is 2025-09-29."
+
+[mpl13]
+authors = ["Jason Cong", "Guojie Luo", "Kalliopi Tsota", "Bingjun Xiao"]
+title = "Optimizing Routability in Large-Scale Mixed-Size Placement"
+year = 2013

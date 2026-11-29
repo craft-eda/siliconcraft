@@ -926,7 +926,7 @@ need = "Cells with many pins take more area in the density model, so dense pin r
 reference = "gpl pin density area adjustment"
 status = "done"
 issues = []
-note = "`place.global.pin_density` grows a movable cell with many signal pins to the area its pins need; the legaliser and the wire model use the original area."
+note = "`place.global` with the routability passes grows a movable cell with many signal pins to the area its pins need at the mean pin density, in the density model and the fillers; the legaliser and the wire model use the original area."
 
 [[capability]]
 guide = "placement/global-placement#the-solver"

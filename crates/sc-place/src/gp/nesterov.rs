@@ -284,7 +284,7 @@ fn inner_tracked(
             work: 0,
         });
     }
-    if knobs.pin_density {
+    if knobs.pin_density() {
         env.emit(super::pin_density::note(&super::pin_density::adjust(
             m, knobs,
         )));

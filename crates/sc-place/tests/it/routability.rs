@@ -898,7 +898,9 @@ fn off_is_the_plain_solver_bit_for_bit() {
 fn a_run_that_needs_no_rounds_is_the_plain_run_bit_for_bit() {
     // The run pauses at the snapshot and at the check overflow, finds RC at the target and goes
     // on from the same iteration: positions, iteration count and every metric equal the plain run's.
-    let m = synth(3000);
+    // The cells have no signal pins, so the pin density adjustment of the passes changes no size.
+    let mut m = synth(3000);
+    m.objs.signal_pins.fill(0);
     let map = calibrated(&m, 12, 0.8);
     let mut k = rounds_knobs();
     k.routability.target_rc = 1.0e6;
@@ -1208,8 +1210,10 @@ fn a_weigher_runs_with_the_rounds() {
 #[test]
 fn a_run_with_a_weigher_that_needs_no_rounds_is_the_plain_weighted_run_bit_for_bit() {
     // The pause and the resume keep the weights in force: the weighted run that pauses at the
-    // check overflow equals the weighted run that never pauses.
-    let m = synth(3000);
+    // check overflow equals the weighted run that never pauses (no signal pins: the pin density
+    // adjustment changes no size).
+    let mut m = synth(3000);
+    m.objs.signal_pins.fill(0);
     let map = calibrated(&m, 12, 0.8);
     let mut k = rounds_knobs();
     k.routability.target_rc = 1.0e6;

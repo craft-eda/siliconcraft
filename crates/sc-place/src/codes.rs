@@ -557,12 +557,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: PIN_DENSITY_ADJUST,
         summary: "pin density area adjustment",
-        explanation: "`place.global.pin_density` is on: the cells with more than two signal pins grew or shrank to the area their pins ask for at the mean pin density of the movable cells (linear scale from `pin_scale_min` to `pin_scale_max`). The message gives the number of cells changed and the area added as a share of the movable area. The grown size counts in the density model and the fillers only. Severity: note.",
+        explanation: "The routability passes run (`place.routability.enabled`): the cells with more than two signal pins grew or shrank to the area their pins ask for at the mean pin density of the movable cells (linear scale from 0.95 to 1.2, as `gpl`). The message gives the number of cells changed and the area added as a share of the movable area. The grown size counts in the density model and the fillers only. Severity: note.",
     },
     CodeInfo {
         code: PIN_DENSITY_SKIPPED,
         summary: "pin density area adjustment left out",
-        explanation: "`place.global.pin_density` is on and the movable area with the adjustment would be over the target density times the whitespace, so no cell is changed and placement goes on at the true sizes. The message gives the area with the adjustment and the capacity. Lower the target density to fit it or turn the knob off. Severity: note.",
+        explanation: "The routability passes run and the movable area with the pin density adjustment would be over the target density times the whitespace, so no cell is changed and placement goes on at the true sizes. The message gives the area with the adjustment and the capacity. Lower the target density to fit it. Severity: note.",
     },
     CodeInfo {
         code: ROUTABILITY_ESTIMATOR,

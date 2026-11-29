@@ -206,7 +206,10 @@ fn pin_density_run_reports_a_note() {
         ..GlobalKnobs::default()
     };
     let on = GlobalKnobs {
-        pin_density: true,
+        routability: sc_place::knobs::RoutabilityKnobs {
+            enabled: true,
+            ..sc_place::knobs::RoutabilityKnobs::default()
+        },
         ..off
     };
     let (r0, d0, _, _) = run(&m, Init::Center, &off, None);
