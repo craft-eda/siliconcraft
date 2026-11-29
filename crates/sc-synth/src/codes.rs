@@ -1745,12 +1745,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1501,
         summary: "the pipeline text of a pass command does not parse",
-        explanation: "`pass.word` and `pass.bit` read a pipeline written as in the `pipeline` key of a flow step, such as `word(canonicalise{decoders=false}, narrow)`: an anchor, then passes with optional options in braces. The text does not follow that grammar. The message gives the column of the first problem and what is wrong. Nothing runs and the input is not read. Severity: error.",
+        explanation: "`pass.run` reads a pipeline written as in the `pipeline` key of a flow step, such as `word(canonicalise{decoders=false}, narrow)`: an anchor, then passes with optional options in braces. The text does not follow that grammar. The message gives the column of the first problem and what is wrong. Nothing runs and the input is not read. Severity: error.",
     },
     CodeInfo {
         code: SYN1502,
         summary: "the pipeline of a pass command is anchored on another IR",
-        explanation: "`pass.word` runs a pipeline that starts with `word(` and `pass.bit` one that starts with `bit(`. The pipeline starts with another anchor, so its passes work on another IR than the text that the command reads. The message names both. Nothing runs. Severity: error.",
+        explanation: "`pass.run` takes the IR from the header of the text, and the pipeline must start with its anchor: `word(` for a Word IR text, `bit(` for a Bit IR text. The pipeline starts with another anchor, so its passes work on another IR than the text. The message names both. Nothing runs. Severity: error.",
     },
     CodeInfo {
         code: SYN1503,

@@ -1,6 +1,6 @@
-//! The generic pass commands, `pass.word` and `pass.bit`.
+//! The generic pass command, `pass.run`.
 //!
-//! Each reads an IR text, runs a pipeline written as in the `pipeline` key of a flow step through
+//! It reads an IR text (the header line says Word or Bit), runs a pipeline written as in the `pipeline` key of a flow step through
 //! `sc_synth::host` and prints the canonical text. The pass tests of `sc-synth` and `sc-logic`
 //! run the same host code directly and do not go through these commands.
 
@@ -11,40 +11,46 @@ use sc_pass::Pipeline as PipelineText;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// `pass.word` or `pass.bit` cannot read its input file.
+/// `pass.run` cannot read its input file.
 pub const PASS_READ: Code = Code::error("PCM0001");
-/// `pass.word` or `pass.bit` cannot write its output file.
+/// `pass.run` cannot write its output file.
 pub const PASS_WRITE: Code = Code::error("PCM0002");
 /// The IR text failed to read without a diagnostic.
 pub const PASS_SILENT: Code = Code::error("PCM0003");
+/// The first line of the text names no IR.
+pub const PASS_HEADER: Code = Code::error("PCM0004");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: PASS_READ,
         summary: "a pass command cannot read its input file",
-        explanation: "`pass.word` and `pass.bit` read the IR text from the file of `path`. The file does not exist, is not readable or is not UTF-8 text. The message names the file and the cause. Nothing runs. Severity: error.",
+        explanation: "`pass.run` read the IR text from the file of `path`. The file does not exist, is not readable or is not UTF-8 text. The message names the file and the cause. Nothing runs. Severity: error.",
     },
     CodeInfo {
         code: PASS_WRITE,
         summary: "a pass command cannot write its output file",
-        explanation: "`pass.word` and `pass.bit` ran the pipeline, but the file of `out` cannot be written. The message names the file and the cause. The result is lost. Severity: error.",
+        explanation: "`pass.run` ran the pipeline, but the file of `out` cannot be written. The message names the file and the cause. The result is lost. Severity: error.",
+    },
+    CodeInfo {
+        code: PASS_HEADER,
+        summary: "the header of an IR text names no IR",
+        explanation: "`pass.run` takes the IR from the first line of the text: `sc.word` for the Word IR, `sc.bit` for the Bit IR. The first line is neither, so the command cannot tell which passes may run. The message names the file. Nothing runs. Severity: error.",
     },
     CodeInfo {
         code: PASS_SILENT,
         summary: "an IR text failed to read without a diagnostic",
-        explanation: "The reader of the IR text of `pass.word` or `pass.bit` failed and returned no diagnostic. This is an internal error: a reader must explain every failure. Report it with the input. Severity: error.",
+        explanation: "The reader of the IR text of `pass.run` failed and returned no diagnostic. This is an internal error: a reader must explain every failure. Report it with the input. Severity: error.",
     },
 ];
 
-/// Adds the generic pass commands, `pass.word` and `pass.bit`. Each reads an IR text, runs the
-/// pipeline of its `pipeline` param through `sc_synth::host` and prints the canonical text.
+/// Adds the generic pass command, `pass.run`. It reads an IR text, runs the pipeline of its
+/// `pipeline` param through `sc_synth::host` and prints the canonical text.
 pub fn add_pass_commands(reg: &mut dyn sc_api::command::Registry<Ctx>) {
-    reg.add(Box::new(PassWordCmd));
-    reg.add(Box::new(PassBitCmd));
+    reg.add(Box::new(PassCmd));
 }
 
-/// The parameters of `pass.word` and `pass.bit`.
+/// The parameters of `pass.run`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PassParams {
@@ -56,7 +62,7 @@ pub struct PassParams {
     pub out: Option<String>,
 }
 
-/// The output of `pass.word` and `pass.bit`.
+/// The output of `pass.run`.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct PassRan {
     /// The pipeline as it ran, in its canonical form.
@@ -98,75 +104,56 @@ fn first_of(ds: Vec<Diagnostic>) -> Diagnostic {
     })
 }
 
-struct PassWordCmd;
+/// The IR of a text, by its header line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ir {
+    Word,
+    Bit,
+}
 
-impl Command<Ctx> for PassWordCmd {
-    type Params = PassParams;
-    type Output = PassRan;
-
-    fn meta(&self) -> CommandMeta {
-        CommandMeta::new(
-            "pass.word",
-            "Run a pipeline of Word IR passes on a text and print the result",
-            CommandKind::Query,
-            Stability::Experimental,
-            &[],
-            &["path"],
-        )
-        .with_description(
-            "Reads the canonical text of a Word IR (`formats/word-text`), runs the passes of `pipeline` on it one after the other and prints the canonical text of the result. Each pass runs as in a flow: its input and result are verified and its self-check runs.\n\n\
-            The pipeline is written as in the `pipeline` key of a flow step: `word(canonicalise, narrow)`. The passes are `canonicalise`, `narrow` and `value_numbering`. `canonicalise` takes a boolean option for each compare rule (`arms`, `decoders`, `min_max`, `sub_compare`, `add_eq`, `add_eq_shared`, `add_ult`), `narrow` takes `facts`. A nest is refused.\n\n\
-            It does not use the design of the session. The pass tests use it on the files under `tests/passes/`; see the contributing page \"Writing pass tests\".",
-        )
-        .with_examples(const { &[Example::command(
-            "Narrow the sum of a text",
-            "pass word --path crates/sc-app/help/data/narrow.sw --pipeline 'word(narrow)'",
-        )] })
-        .with_see_also(&["pass.bit"])
-        .with_diagnostics(&[
-            "PCM0001", "PCM0002", "SYN1501", "SYN1502", "SYN1503", "SYN1504", "SYN1505",
-            "SYN0001", "SYN0002", "SYN0006", "WRD0201", "PCM0003",
-        ])
-        .with_outputs(&["out"])
-        .with_plain_strings(&["pipeline"])
-    }
-
-    fn run(&self, _: &mut Ctx, p: PassParams) -> Result<PassRan, Diagnostic> {
-        let text = read_input(&p.path)?;
-        let mut word = sc_synth::host::WordText::read(&text, &p.path).map_err(first_of)?;
-        sc_synth::host::run_word(&mut word, &p.pipeline, None)?;
-        finish(&p, word.print())
+/// The IR named by the first line of `text` (`sc.word` or `sc.bit`), or none.
+fn header_ir(text: &str) -> Option<Ir> {
+    let first = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+    match first.split_whitespace().next()? {
+        "sc.word" => Some(Ir::Word),
+        "sc.bit" => Some(Ir::Bit),
+        _ => None,
     }
 }
 
-struct PassBitCmd;
+struct PassCmd;
 
-impl Command<Ctx> for PassBitCmd {
+impl Command<Ctx> for PassCmd {
     type Params = PassParams;
     type Output = PassRan;
 
     fn meta(&self) -> CommandMeta {
         CommandMeta::new(
-            "pass.bit",
-            "Run a pipeline of Bit IR passes on a text and print the result",
+            "pass.run",
+            "Run a pipeline of passes on an IR text and print the result",
             CommandKind::Query,
             Stability::Experimental,
             &[],
             &["path"],
         )
         .with_description(
-            "Reads the text of a Bit IR (`design/frontend-and-synthesis/bit-ir`), runs the passes of `pipeline` on it and prints the canonical text of the result. Each pass runs as in a flow, with its self-check.\n\n\
-            The pipeline is written as in the `pipeline` key of a flow step: `bit(remove_unread)`. The pass is `remove_unread`; it takes no option. The tops are the modules that nothing instantiates, and no module is kept. A nest is refused.\n\n\
-            It does not use the design of the session. The pass tests use it on the files under `tests/passes/`; see the contributing page \"Writing pass tests\".",
+            "Reads the canonical text of a Word IR (`formats/word-text`, header `sc.word 1`) or of a Bit IR (`design/frontend-and-synthesis/bit-ir`, header `sc.bit 1`), runs the passes of `pipeline` on it one after the other and prints the canonical text of the result. The IR is the one that the header names. Each pass runs as in a flow: its input and result are verified and its self-check runs.\n\n\
+            The pipeline is written as in the `pipeline` key of a flow step: `word(canonicalise, narrow)` or `bit(remove_unread)`. Its anchor must name the IR of the text; another anchor is refused. The Word passes are `canonicalise`, `narrow` and `value_numbering`; `canonicalise` takes a boolean option for each compare rule (`arms`, `decoders`, `min_max`, `sub_compare`, `add_eq`, `add_eq_shared`, `add_ult`) and `narrow` takes `facts`. The Bit pass is `remove_unread`; it takes no option. A nest is refused. No pass that converts one IR into another can run here, so a pipeline stays on the IR of its text.\n\n\
+            It does not use the design of the session. The pass tests do not use it: they run the same code from the crate of the pass; see the contributing page \"Writing pass tests\".",
         )
-        .with_examples(const { &[Example::command(
-            "Remove the register that nothing reads",
-            "pass bit --path crates/sc-app/help/data/unread.sb --pipeline 'bit(remove_unread)'",
-        )] })
-        .with_see_also(&["pass.word"])
+        .with_examples(const { &[
+            Example::command(
+                "Narrow the sum of a Word IR text",
+                "pass run --path crates/sc-app/help/data/narrow.sw --pipeline 'word(narrow)'",
+            ),
+            Example::command(
+                "Remove the register that nothing reads from a Bit IR text",
+                "pass run --path crates/sc-app/help/data/unread.sb --pipeline 'bit(remove_unread)'",
+            ),
+        ] })
         .with_diagnostics(&[
-            "PCM0001", "PCM0002", "SYN1501", "SYN1502", "SYN1503", "SYN1504", "SYN1505",
-            "SYN0001", "SYN0006", "BIT0601", "PCM0003",
+            "PCM0001", "PCM0002", "PCM0003", "PCM0004", "SYN1501", "SYN1502", "SYN1503",
+            "SYN1504", "SYN1505", "SYN0001", "SYN0002", "SYN0006", "WRD0201", "BIT0601",
         ])
         .with_outputs(&["out"])
         .with_plain_strings(&["pipeline"])
@@ -174,9 +161,25 @@ impl Command<Ctx> for PassBitCmd {
 
     fn run(&self, _: &mut Ctx, p: PassParams) -> Result<PassRan, Diagnostic> {
         let text = read_input(&p.path)?;
-        let mut bit = sc_synth::host::BitText::read(&text, &p.path).map_err(first_of)?;
-        sc_synth::host::run_bit(&mut bit, &p.pipeline, None)?;
-        finish(&p, bit.print())
+        match header_ir(&text) {
+            Some(Ir::Word) => {
+                let mut word = sc_synth::host::WordText::read(&text, &p.path).map_err(first_of)?;
+                sc_synth::host::run_word(&mut word, &p.pipeline, None)?;
+                finish(&p, word.print())
+            }
+            Some(Ir::Bit) => {
+                let mut bit = sc_synth::host::BitText::read(&text, &p.path).map_err(first_of)?;
+                sc_synth::host::run_bit(&mut bit, &p.pipeline, None)?;
+                finish(&p, bit.print())
+            }
+            None => Err(Diagnostic::new(
+                PASS_HEADER,
+                format!(
+                    "`{}` starts with neither `sc.word` nor `sc.bit`, so its IR is unknown",
+                    p.path
+                ),
+            )),
+        }
     }
 }
 
@@ -195,10 +198,48 @@ mod tests {
     #[test]
     fn missing_file_is_pcm0001() {
         let mut ctx = Ctx::new(sc_db::Db::new());
-        let err = PassWordCmd
+        let err = PassCmd
             .run(&mut ctx, params("/nonexistent/x.sw", "word(narrow)"))
             .expect_err("no such file");
         assert_eq!(err.code().as_str(), "PCM0001");
         assert!(err.message.contains("/nonexistent/x.sw"), "{}", err.message);
+    }
+
+    #[test]
+    fn header_picks_the_ir() {
+        assert_eq!(header_ir("sc.word 1\nmodule"), Some(Ir::Word));
+        assert_eq!(header_ir("\n sc.bit 1\n"), Some(Ir::Bit));
+        assert_eq!(header_ir("module"), None);
+        assert_eq!(header_ir(""), None);
+    }
+
+    #[test]
+    fn unknown_header_is_pcm0004_and_wrong_anchor_is_syn1502() {
+        let dir = std::env::temp_dir().join(format!("sc-cmd-pass-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let bad = dir.join("a.txt");
+        std::fs::write(&bad, "hello\n").expect("write");
+        let mut ctx = Ctx::new(sc_db::Db::new());
+        let err = PassCmd
+            .run(
+                &mut ctx,
+                params(bad.to_str().expect("utf8"), "word(narrow)"),
+            )
+            .expect_err("no header");
+        assert_eq!(err.code().as_str(), "PCM0004");
+        let word = dir.join("a.sw");
+        std::fs::write(
+            &word,
+            std::fs::read_to_string("../sc-app/help/data/narrow.sw").expect("read"),
+        )
+        .expect("write");
+        let err = PassCmd
+            .run(
+                &mut ctx,
+                params(word.to_str().expect("utf8"), "bit(remove_unread)"),
+            )
+            .expect_err("wrong anchor");
+        assert_eq!(err.code().as_str(), "SYN1502");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

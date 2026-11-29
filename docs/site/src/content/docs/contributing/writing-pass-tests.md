@@ -86,10 +86,10 @@ The fields are the tool, the command that made the recorded file (`{in}` and `{o
 
 ## Running a pipeline by hand
 
-`pass word` and `pass bit` run the same pipeline on a file and print the canonical text:
+`pass run` takes the IR from the header of the file (`sc.word` or `sc.bit`), runs the pipeline and prints the canonical text:
 
 ```sh
-sc pass word --path case.sw --pipeline 'word(canonicalise{decoders=false}, narrow)'
+sc pass run --path case.sw --pipeline 'word(canonicalise{decoders=false}, narrow)'
 ```
 
 They use the same code as the runner (`sc_synth::host`).
