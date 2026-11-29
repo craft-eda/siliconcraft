@@ -620,3 +620,32 @@ fn check_names_the_modules_it_compares() {
     assert!(!checked.is_empty(), "no unit under the check phase");
     assert!(checked.iter().all(|k| k == "ff_async_reset"), "{checked:?}");
 }
+
+/// Both engines of `synth.logic_opt` give a netlist that `synth.check` proves.
+#[test]
+fn check_passes_after_a_flow_with_either_engine() {
+    let reg = registry();
+    for engine in ["worker", "native"] {
+        let r = rig();
+        let mut c = flow_with(
+            &reg,
+            &r,
+            "ff_async_reset",
+            &[
+                "synth.lower",
+                "synth.remove_unread",
+                "synth.logic_opt",
+                "synth.map",
+            ],
+            &[
+                ("hier.mode", KnobValue::Str("shared".into())),
+                ("hier.share_min_gates", KnobValue::Int(0)),
+                ("logic_opt.engine", KnobValue::Str(engine.into())),
+                ("logic_opt.recipes", KnobValue::Int(2)),
+            ],
+            None,
+        );
+        let out = proved(call(&reg, &mut c, "synth.check", json!({})).unwrap());
+        assert_eq!(out["outputs"], 64, "{engine}: {out}");
+    }
+}

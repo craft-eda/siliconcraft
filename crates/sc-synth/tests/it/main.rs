@@ -62,6 +62,7 @@ mod seq_relations;
 mod share_exclusive;
 mod specialise;
 mod stored;
+mod strash;
 mod sweep;
 mod value_numbering;
 mod windows;
