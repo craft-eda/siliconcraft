@@ -380,7 +380,8 @@ impl IncAig {
     /// When an AND node exists already.
     pub fn add_output(&mut self) {
         assert!(
-            self.objs.iter().all(|o| !matches!(o, Obj::And(_))),
+            // Only the constant, the inputs and the outputs exist while no AND node does.
+            self.objs.len() == 1 + self.n_inputs as usize + self.n_outputs as usize,
             "outputs come before the nodes"
         );
         let id = self.push(Obj::Output(Lit::FALSE), 0);
