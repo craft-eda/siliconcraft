@@ -85,11 +85,6 @@ impl Source for Xag {
     }
 }
 
-/// A literal of [`IncAig`] in the form of [`Xag`]: node 0 is the constant 1 there, 0 here.
-fn xag_lit(l: LocalLit) -> LocalLit {
-    if l.node() == 0 { l.not() } else { l }
-}
-
 /// The network of ABC in memory: the operands in the order stored (not sorted by literal), the
 /// readers are the entries of the fanout lists (`Abc_ObjFanoutNum`).
 impl Source for IncAig {
@@ -103,16 +98,14 @@ impl Source for IncAig {
         match self.obj(node) {
             Obj::And(f) => Some(Gate {
                 kind: Kind::And,
-                fanins: f.map(xag_lit),
+                fanins: f,
                 tag: 0,
             }),
             _ => None,
         }
     }
     fn outputs(&self) -> Vec<LocalLit> {
-        (0..self.num_outputs())
-            .map(|k| xag_lit(self.output(k)))
-            .collect()
+        (0..self.num_outputs()).map(|k| self.output(k)).collect()
     }
     fn reads(&self) -> Vec<u32> {
         (0..self.num_ids())

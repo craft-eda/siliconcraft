@@ -313,7 +313,7 @@ fn inc_of(x: &Xag) -> IncAig {
         a.add_output();
     }
     let mut map = vec![LocalLit::FALSE; x.num_nodes() as usize];
-    map[0] = LocalLit::new(0, true);
+    map[0] = LocalLit::FALSE;
     for i in 0..x.num_inputs() {
         map[(1 + i) as usize] = a.input(i);
     }

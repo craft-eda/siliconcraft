@@ -104,7 +104,7 @@ pub fn build<G: DecShape>(aig: &mut IncAig, g: &G, leaves: &[LocalLit], compl: b
     let (r, rc) = g.root();
     let rc = rc ^ compl;
     if g.is_const() {
-        return LocalLit::new(0, false).not_if(rc);
+        return LocalLit::TRUE.not_if(rc);
     }
     if r < g.num_leaves() {
         return leaves[r].not_if(rc);

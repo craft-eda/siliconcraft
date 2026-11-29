@@ -136,7 +136,7 @@ fn replace_trivial(aig: &mut IncAig, cuts: &mut Cuts, id: u32, update_level: boo
         return false;
     };
     let new = if c.n == 0 {
-        LocalLit::new(0, c.truth == 0)
+        LocalLit::FALSE.not_if(c.truth != 0)
     } else {
         LocalLit::new(c.leaves[0], c.truth == 0x5555)
     };

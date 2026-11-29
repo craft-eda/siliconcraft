@@ -270,11 +270,11 @@ fn a_lookup_finds_nothing_for_a_fanin_without_fanouts() {
     assert_eq!(a.and_lookup(g, z), Some(h));
     // trivial cases come first
     assert_eq!(a.and_lookup(x, x), Some(x));
-    assert_eq!(
-        a.and_lookup(x, x.not()),
-        Some(LocalLit::new(0, false).not())
-    );
-    assert_eq!(a.and_lookup(LocalLit::new(0, false), y), Some(y));
+    assert_eq!(a.and_lookup(x, x.not()), Some(LocalLit::FALSE));
+    assert_eq!(a.and_lookup(LocalLit::TRUE, y), Some(y));
+    assert_eq!(a.and_lookup(y, LocalLit::TRUE), Some(y));
+    assert_eq!(a.and_lookup(LocalLit::FALSE, y), Some(LocalLit::FALSE));
+    assert_eq!(a.and_lookup(y, LocalLit::FALSE), Some(LocalLit::FALSE));
 }
 
 #[test]

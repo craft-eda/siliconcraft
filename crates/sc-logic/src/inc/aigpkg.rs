@@ -365,7 +365,7 @@ impl IncAig {
             new.level[i as usize] = self.level[i as usize];
         }
         let mut map: Vec<Option<LocalLit>> = vec![None; self.objs.len()];
-        map[0] = Some(LocalLit::new(0, false));
+        map[0] = Some(LocalLit::FALSE);
         for i in 0..self.n_inputs {
             map[(1 + i) as usize] = Some(new.input(i));
         }

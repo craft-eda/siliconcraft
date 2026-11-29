@@ -329,7 +329,8 @@ impl Cuts {
         if id == 0 {
             c.n = 0;
             c.sign = 0;
-            c.truth = 0xFFFF;
+            // the constant object is the constant 0
+            c.truth = 0x0000;
         } else {
             c.n = 1;
             c.leaves[0] = id;

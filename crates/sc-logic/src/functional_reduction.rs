@@ -26,8 +26,8 @@
 //!   a row is needed after new patterns (mockturtle simulates the node);
 //! - the validation is two solver calls per pair with the conflict limit each (mockturtle: one
 //!   call on the miter); a call over the limit is a timeout and the pair is not merged;
-//! - the constant of `IncAig` is 1 (the literal `LocalLit::new(0, false)` is true, as in ABC); the
-//!   solver sees it as the complement of a false variable.
+//! - the constant of `IncAig` is 0 (the literal `LocalLit::FALSE`), the constant of the solver's
+//!   network too, so literals pass to the solver as they are.
 
 use sc_kernel::Job;
 use sc_sat::{Lit as SatLit, Model, SatResult};
@@ -98,11 +98,6 @@ enum Check {
     Timeout,
 }
 
-/// The literal of `IncAig` (constant 1) as a literal of the solver's network (constant 0).
-fn cl(l: LocalLit) -> LocalLit {
-    LocalLit::new(l.node(), l.is_compl() ^ (l.node() == 0))
-}
-
 struct Fr<'a> {
     a: IncAig,
     p: FrParams,
@@ -146,10 +141,7 @@ impl Fr<'_> {
             eq &= (ra[w] ^ rb[w]) & m == 0;
             ne &= (ra[w] ^ !rb[w]) & m == 0;
         }
-        // Row 0 is zeros and stands for the constant 1 of `IncAig`.
-        if (a == 0) != (b == 0) {
-            std::mem::swap(&mut eq, &mut ne);
-        }
+        // Row 0 is zeros, the constant 0 of `IncAig`.
         if eq {
             1
         } else if ne {
@@ -174,8 +166,7 @@ impl Fr<'_> {
     /// Validates `x == y` (two literals of the network).
     fn validate(&mut self, x: LocalLit, y: LocalLit) -> Result<Check, SweepError> {
         let a = &self.a;
-        let gate = |n: u32| a.fanins(n).map(|f| (Kind::And, [cl(f[0]), cl(f[1])]));
-        let (x, y) = (cl(x), cl(y));
+        let gate = |n: u32| a.fanins(n).map(|f| (Kind::And, f));
         let vx = self.cnf.var_of(x.node(), &gate);
         let vy = self.cnf.var_of(y.node(), &gate);
         let lx = SatLit::new(vx, !x.is_compl());

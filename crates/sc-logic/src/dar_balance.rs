@@ -144,7 +144,7 @@ impl Bal<'_> {
             let node = self.new.and(o1, o2);
             self.push_ordered(&mut sup, node);
         }
-        sup.first().copied().unwrap_or(LocalLit::new(0, true))
+        sup.first().copied().unwrap_or(LocalLit::FALSE)
     }
 
     /// `Dar_Balance_rec`: the new literal of the old node `id`.
@@ -160,7 +160,7 @@ impl Bal<'_> {
         self.cone_rec(id, LocalLit::new(id, false), &mut sup);
         uniqify(&mut sup);
         if sup.is_empty() {
-            let c = LocalLit::new(0, true);
+            let c = LocalLit::FALSE;
             self.memo[id as usize] = Some(c);
             return c;
         }
@@ -183,7 +183,7 @@ impl Bal<'_> {
 pub(crate) fn balance(old: &IncAig, update_level: bool) -> IncAig {
     let mut new = IncAig::new(old.num_inputs());
     let mut memo: Vec<Option<LocalLit>> = vec![None; old.num_ids() as usize];
-    memo[0] = Some(LocalLit::new(0, false));
+    memo[0] = Some(LocalLit::FALSE);
     for i in 0..old.num_inputs() {
         memo[(1 + i) as usize] = Some(new.input(i));
         new.set_level(1 + i, old.level(1 + i));

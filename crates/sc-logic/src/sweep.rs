@@ -160,17 +160,11 @@ impl Sim {
     }
 
     /// A simulation of the AND nodes of `a` as they are now (every id in an order where fanins
-    /// come first, as a network made by the builders is). The constant of `IncAig` is 1: row 0
-    /// stays zero, and an edge to it is complemented, so the rows of the nodes are right; a
-    /// caller that compares a row with the constant takes row 0 as zeros for the constant 1.
+    /// come first, as a network made by the builders is). The constant of `IncAig` is 0: row 0
+    /// stays zero.
     /// Outputs and dead objects are zero rows.
     pub(crate) fn from_inc(a: &IncAig, words: usize) -> Result<Sim, SweepError> {
-        let edge = |l: LocalLit| {
-            Edge::new(
-                Id::of_slot(l.node() as usize),
-                l.is_compl() ^ (l.node() == 0),
-            )
-        };
+        let edge = |l: LocalLit| Edge::new(Id::of_slot(l.node() as usize), l.is_compl());
         Sim::build(a.num_ids() as usize, words, |slot| {
             let id = u32::try_from(slot).unwrap_or(u32::MAX);
             match a.obj(id) {

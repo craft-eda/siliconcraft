@@ -580,8 +580,8 @@ pub fn to_inc(x: &Xag) -> Result<IncAig, NetError> {
         a.add_output();
     }
     let mut map: Vec<LocalLit> = vec![LocalLit::FALSE; x.num_nodes() as usize];
-    // the constant 0 of the Xag is the complemented constant object
-    map[0] = LocalLit::new(0, true);
+    // the constant 0 of the Xag is the constant object
+    map[0] = LocalLit::FALSE;
     for i in 0..n {
         map[(1 + i) as usize] = a.input(i);
     }
@@ -611,7 +611,7 @@ pub(crate) fn from_inc(a: &IncAig) -> Xag {
     let n = a.num_inputs();
     let mut x = Xag::new(n);
     let mut map: Vec<LocalLit> = vec![LocalLit::FALSE; a.num_ids() as usize];
-    map[0] = LocalLit::TRUE;
+    map[0] = LocalLit::FALSE;
     for i in 0..n {
         map[(1 + i) as usize] = x.input(i);
     }

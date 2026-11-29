@@ -15,7 +15,9 @@
 //!
 //! The objects have ids in creation order and an id is never reused, as in ABC: the constant is
 //! id 0, then the inputs, then the outputs, then the AND nodes. A literal is `id << 1 | compl`
-//! and, as in ABC, the constant object is the constant 1: `LocalLit::new(0, false)` is true. A node
+//! and the constant object is the constant 0, as in the Bit IR and the `Xag`: `LocalLit::FALSE` is
+//! the constant and `LocalLit::TRUE` is the constant 1 (ABC's constant object is the constant 1,
+//! its regular edge; here that edge is the complemented one). A node
 //! has its fanins in id order. The fanout lists keep the order of insertion (a removal keeps the
 //! order of the rest) and hold the outputs too, so the number of fanouts is the number of
 //! references. The behaviours that a port has to reproduce are kept: a lookup that finds nothing
@@ -31,7 +33,7 @@ use crate::network::LocalLit;
 /// What an object is.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Obj {
-    /// The constant 1 (id 0).
+    /// The constant 0 (id 0).
     Const,
     /// An input.
     Input,
@@ -282,7 +284,8 @@ impl IncAig {
         self.mark_b.push(false);
         self.trav.push(0);
         self.delta.push(0);
-        self.phase.push(matches!(o, Obj::Const));
+        // the value of the object with all inputs 0: the constant 0 included
+        self.phase.push(false);
         id
     }
 
@@ -418,22 +421,35 @@ impl IncAig {
         (u64::from(a.raw()) << 32) | u64::from(b.raw())
     }
 
+    /// The node in the hash table for the two fanins, in any order (no fold, no fanout rule).
+    pub(crate) fn table_get(&self, a: LocalLit, b: LocalLit) -> Option<u32> {
+        let (p0, p1) = if a.node() > b.node() { (b, a) } else { (a, b) };
+        self.table.get(Self::key(p0, p1))
+    }
+
     /// `Abc_AigAndLookup`: the node of `a & b` if it exists, with the trivial cases first.
     /// Nothing is found when a fanin has no fanouts.
     #[must_use]
     pub fn and_lookup(&self, a: LocalLit, b: LocalLit) -> Option<LocalLit> {
-        let one = LocalLit::new(0, false);
         if a == b {
             return Some(a);
         }
         if a == b.not() {
-            return Some(one.not());
+            return Some(LocalLit::FALSE);
         }
         if a.node() == 0 {
-            return Some(if a == one { b } else { one.not() });
+            return Some(if a == LocalLit::TRUE {
+                b
+            } else {
+                LocalLit::FALSE
+            });
         }
         if b.node() == 0 {
-            return Some(if b == one { a } else { one.not() });
+            return Some(if b == LocalLit::TRUE {
+                a
+            } else {
+                LocalLit::FALSE
+            });
         }
         if self.num_fanouts(a.node()) == 0 || self.num_fanouts(b.node()) == 0 {
             return None;
