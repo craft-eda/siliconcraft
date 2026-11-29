@@ -135,7 +135,7 @@ pub struct ModuleRemoval {
     pub gates: u32,
 }
 
-/// A fault of [`RemoveUnread`] for the pass tests (the test-only hook of this pass).
+/// A fault of [`Dce`] for the pass tests (the test-only hook of this pass).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DceFault {
     /// The first register that something reads is removed too, and its readers read 0.

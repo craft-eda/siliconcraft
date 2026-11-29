@@ -3,14 +3,14 @@
 //! - `sc_pass::run_pass`: the one runner. It verifies the input, runs a `sc_pass::Pass`, verifies
 //!   the result, checks it against the input through a `sc_pass::Check`, records metrics and
 //!   charges the job. `passes` gives the two subjects below their codes and self-check knobs.
-//! - [`sweep`]: the Bit IR subject and the removal of registers that nothing reads.
+//! - [`dce`]: the Bit IR subject and the removal of registers that nothing reads.
 //! - [`word`]: the Word IR subject and its refinement check on fixed-seed random patterns.
 //! - [`knobs`]: the knob sets of the synthesis commands.
-//! - [`controls`]: the hold multiplexers and synchronous resets of registers as their controls.
+//! - [`ff_extract`]: the hold multiplexers and synchronous resets of registers as their controls.
 //! - [`mod@lower`]: the lowering of the Word IR to the Bit IR.
 //! - [`map`]: priority cuts of the Bit IR, their matches to library cells, the cover, the
 //!   sequential mapping and the mapped netlist.
-//! - [`clock_gate`]: the clock gate insertion of the Bit IR.
+//! - [`clock_gating`]: the clock gate insertion of the Bit IR.
 //! - [`mod@logic_opt`]: the logic optimisation of Bit IR jobs by the native engine.
 //! - [`matchlib`]: the usable library cells by NPN class, and `dont_use`.
 //! - [`codes`]: the `SYN` diagnostic codes.
