@@ -124,7 +124,11 @@ impl Bal<'_> {
         }
     }
 
-    /// `Dar_BalanceBuildSuper`.
+    /// `Dar_BalanceBuildSuper`: `sup` has two literals or more, so one is left at the end.
+    #[allow(
+        clippy::expect_used,
+        reason = "the loop leaves one literal of two or more"
+    )]
     fn build_super(&mut self, mut sup: Vec<LocalLit>) -> LocalLit {
         sup.sort_by(|a, b| {
             let ka = (self.level_of(*a), a.node());
@@ -144,7 +148,10 @@ impl Bal<'_> {
             let node = self.new.and(o1, o2);
             self.push_ordered(&mut sup, node);
         }
-        sup.first().copied().unwrap_or(LocalLit::FALSE)
+        // the loop above runs while two literals remain, so one is left: `sup` was not empty
+        sup.first()
+            .copied()
+            .expect("a supergate of at least two literals")
     }
 
     /// `Dar_Balance_rec`: the new literal of the old node `id`.

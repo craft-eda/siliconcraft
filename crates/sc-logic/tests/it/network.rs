@@ -20,19 +20,19 @@ fn small<N: Build>(n: &mut N) -> LocalLit {
     g
 }
 
-fn contract<N: Build>(mut n: N) {
+fn contract<N: Build>(mut n: N, bound_after_gate: u32) {
     assert_eq!(n.n_inputs(), 3);
     assert_eq!(n.id_bound(), 4);
     let (x, y, z) = (input(0), input(1), input(2));
     let g = small(&mut n);
     // the output of an IncAig is an object with an id, the output of an Xag is not
     let bound = n.id_bound();
-    assert!(bound >= 5);
+    assert_eq!(bound, bound_after_gate);
     // a hit: the same gate again is the same node, with the operands in either order
     assert_eq!(n.make_and(y, x), g);
     assert_eq!(n.id_bound(), bound);
-    assert_eq!(n.hash_get(Kind::And, [x, y], 0), Some(g.node()));
-    assert_eq!(n.hash_get(Kind::And, [y, x], 0), Some(g.node()));
+    assert_eq!(n.hash_get(Kind::And, [x, y], 0), Some(g));
+    assert_eq!(n.hash_get(Kind::And, [y, x], 0), Some(g));
     // a miss: another pair, another polarity, another kind
     assert_eq!(n.hash_get(Kind::And, [x, z], 0), None);
     assert_eq!(n.hash_get(Kind::And, [x.not(), y], 0), None);
@@ -63,12 +63,12 @@ fn contract<N: Build>(mut n: N) {
 
 #[test]
 fn the_contract_holds_on_the_xag() {
-    contract(Xag::new(3));
+    contract(Xag::new(3), 5);
 }
 
 #[test]
 fn the_contract_holds_on_incaig() {
-    contract(IncAig::new(3));
+    contract(IncAig::new(3), 6);
 }
 
 #[test]
@@ -161,7 +161,7 @@ fn replace_moves_the_readers_and_the_outputs_in_the_order_of_the_old_node() {
     assert_eq!(a.out_lit(0), g2);
     assert_eq!(a.level_of(g2.node()), 1);
     // the table follows: the new pair is found, the old one is not
-    assert_eq!(a.hash_get(Kind::And, [y, z], 0), Some(g2.node()));
+    assert_eq!(a.hash_get(Kind::And, [y, z], 0), Some(g2));
     assert_eq!(a.hash_get(Kind::And, [input(0), y], 0), None);
 }
 
@@ -240,8 +240,7 @@ fn the_aig_package_keeps_the_id_of_the_replaced_node() {
     let m = a.make_and(k, x);
     assert_eq!(a.aig_cleanup_all(), 2);
     assert!(a.gate_of(k.node()).is_none() && a.gate_of(m.node()).is_none());
-    a.aig_delete(h.node(), false);
-    assert_eq!(a.aig_mffc_size(h.node(), &[]), 0);
+    assert_eq!(a.aig_mffc_size(h.node(), &[x.node(), z.node()]), 1);
 }
 
 #[test]
@@ -256,4 +255,50 @@ fn a_contradiction_through_a_gate_becomes_the_constant_zero_in_dc2() {
     let y = sc_logic::dar::dc2(&x, sc_logic::dar::Dc2Params::default()).unwrap();
     assert_eq!(y.outputs(), &[LocalLit::FALSE, LocalLit::TRUE]);
     assert_eq!(y.num_gates(), 0);
+}
+
+#[test]
+fn a_supergate_that_contradicts_itself_becomes_the_constant_zero_in_dc2() {
+    // (a & b1..b12) & (!a & c1..c12): the 4-leaf cuts of rewrite and the 12 leaves of refactor
+    // never hold both copies of a; balance collects all the literals and they cancel
+    let mut x = Xag::new(25);
+    let a = x.input(0);
+    let mut left = a;
+    let mut right = a.not();
+    for i in 1..=12 {
+        left = x.and(left, x.input(i));
+        right = x.and(right, x.input(12 + i));
+    }
+    let h = x.and(left, right);
+    x.add_output(h);
+    let y = sc_logic::dar::dc2(&x, sc_logic::dar::Dc2Params::default()).unwrap();
+    assert_eq!(y.outputs(), &[LocalLit::FALSE]);
+    assert_eq!(y.num_gates(), 0);
+}
+
+#[test]
+fn balance_of_an_incaig_keeps_the_constant_outputs() {
+    let mut a = IncAig::new(2);
+    let g = a.make_and(input(0), input(1));
+    a.add_out(LocalLit::TRUE);
+    a.add_out(LocalLit::FALSE);
+    a.add_out(g.not());
+    let b = sc_logic::balance::balance_net(&a, sc_logic::BalanceParams::default()).unwrap();
+    assert_eq!(b.n_outputs(), 3);
+    assert_eq!(b.out_lit(0), LocalLit::TRUE);
+    assert_eq!(b.out_lit(1), LocalLit::FALSE);
+    assert_eq!(b.num_ands(), 1);
+    assert!(b.out_lit(2).is_compl());
+}
+
+#[test]
+fn an_xor_is_found_with_the_polarity_it_has_for_the_operands_asked() {
+    let mut x = Xag::new(2);
+    let (a, b) = (x.input(0), x.input(1));
+    let g = x.xor(a, b);
+    assert_eq!(x.hash_get(Kind::Xor, [a, b], 0), Some(g));
+    assert_eq!(x.hash_get(Kind::Xor, [b, a], 0), Some(g));
+    assert_eq!(x.hash_get(Kind::Xor, [a.not(), b], 0), Some(g.not()));
+    assert_eq!(x.hash_get(Kind::Xor, [a.not(), b.not()], 0), Some(g));
+    assert_eq!(x.hash_get(Kind::And, [a, b], 0), None);
 }

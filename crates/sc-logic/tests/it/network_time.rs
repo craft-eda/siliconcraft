@@ -11,7 +11,7 @@
 //! of the CPU seconds of the calling thread (`/proc/thread-self/schedstat`).
 //!
 //! The operations are generic over the traits of `sc_logic::network` where the traits reach, so
-//! the network of the Bit IR runs the same code; `Extra` is what they do not hold yet (levels,
+//! the network of the Bit IR runs the same code; `Extra` holds what the traits do not (levels,
 //! renumbering).
 
 #![allow(
@@ -26,6 +26,7 @@
 use std::process::Command;
 
 use sc_logic::inc::IncAig;
+use sc_logic::rwr::{from_inc, to_inc};
 use sc_logic::{Build, Edit, Fanouts, LocalLit, Network, Reader, from_aig};
 
 const REPEATS: usize = 5;
@@ -52,7 +53,7 @@ fn status_kb(field: &str) -> u64 {
         .unwrap_or(0)
 }
 
-/// What the traits do not hold yet.
+/// What the traits do not hold: levels and renumbering.
 trait Extra {
     fn levels(&mut self) -> u32;
     fn reverse_levels(&mut self);
@@ -184,8 +185,8 @@ fn op<T, R>(name: &str, mut fresh: impl FnMut() -> T, mut f: impl FnMut(&mut T) 
     println!("ROW {name} {:.9} {spread:.9} inner={inner}", t[REPEATS / 2]);
 }
 
-fn run_incaig(file: &str) {
-    let g = read(file);
+/// The operations on the network type `N`, made by `fresh(n_inputs)`.
+fn run<N: Edit + Extra + Clone>(g: &Gates, fresh: impl Fn(u32) -> N) {
     println!(
         "INFO ands {} inputs {} outputs {}",
         g.ands.len(),
@@ -193,19 +194,18 @@ fn run_incaig(file: &str) {
         g.outputs.len()
     );
     println!("INFO rss_after_read_kb {}", status_kb("VmHWM:"));
-    let base = build(IncAig::new(g.n_inputs), &g).0;
-    let outs = |n: &IncAig| n.n_outputs();
-    assert_eq!(outs(&base) as usize, g.outputs.len());
+    let base = build(fresh(g.n_inputs), g).0;
+    assert_eq!(base.n_outputs() as usize, g.outputs.len());
     op(
         "build_miss",
-        || IncAig::new(g.n_inputs),
-        |n| build(std::mem::replace(n, IncAig::new(0)), &g).1.len(),
+        || fresh(g.n_inputs),
+        |n| build(std::mem::replace(n, fresh(0)), g),
     );
     println!("INFO rss_after_build_kb {}", status_kb("VmHWM:"));
     // the second build over the same network: every gate is a hit
     op(
         "build_hit",
-        || build(IncAig::new(g.n_inputs), &g).0,
+        || build(fresh(g.n_inputs), g).0,
         |n| {
             let mut map: Vec<LocalLit> =
                 (0..=g.n_inputs).map(|i| LocalLit::new(i, false)).collect();
@@ -246,6 +246,32 @@ fn run_incaig(file: &str) {
         },
     );
     op("renumber", || (), |()| base.renumber().id_bound());
+}
+
+/// The conversions between the network and the `Xag` of the passes (`from_aig`, `to_inc`,
+/// `from_inc`) and the copy of the Aig package.
+fn run_conversions(aig: &sc_aiger::Aig) {
+    let x = from_aig(aig).expect("a combinational AIG");
+    let a = to_inc(&x).expect("an AIG");
+    op("from_aig", || (), |()| from_aig(aig).expect("an AIG"));
+    op("to_inc", || (), |()| to_inc(&x).expect("an AIG"));
+    op("from_inc", || (), |()| from_inc(&a));
+    op("aig_dup_dfs", || (), |()| a.aig_dup_dfs());
+}
+
+fn run_incaig(file: &str) {
+    let data = std::fs::read(file).expect("the file reads");
+    let aig = sc_aiger::read(&data, file).expect("an AIGER file");
+    let g = read(file);
+    println!(
+        "INFO ands {} inputs {} outputs {}",
+        g.ands.len(),
+        g.n_inputs,
+        g.outputs.len()
+    );
+    println!("INFO rss_after_read_kb {}", status_kb("VmHWM:"));
+    run(&g, IncAig::new);
+    run_conversions(&aig);
     println!("INFO rss_peak_kb {}", status_kb("VmHWM:"));
 }
 

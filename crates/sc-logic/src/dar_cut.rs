@@ -359,6 +359,10 @@ impl Cuts {
             return;
         };
         let (l0, l1) = (aig.real_rec(f[0]), aig.real_rec(f[1]));
+        debug_assert!(
+            l0.node() != 0 && l1.node() != 0,
+            "a gate has no constant fanin"
+        );
         let s0: Set = self
             .get(l0.node())
             .copied()

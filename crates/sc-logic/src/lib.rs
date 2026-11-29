@@ -2,7 +2,8 @@
 //! structural hashing, truth tables, NPN classes and the parity harness against recorded
 //! reference outputs.
 //!
-//! - [`network`], [`strash`], [`net`]: the XAG with complemented edges, hashed on creation, with
+//! - [`network`]: the literal of a network and the traits to read, hash, build and edit one.
+//! - [`strash`], [`net`]: the XAG with complemented edges, hashed on creation, with
 //!   `cleanup_dangling`, XOR recovery, AIGER in and out and simulation.
 //! - [`tt`], [`npn`]: truth tables of any size, and NPN classes of up to 6 variables with the
 //!   transform that gives the canonical form.

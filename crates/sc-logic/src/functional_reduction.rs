@@ -217,8 +217,8 @@ impl Fr<'_> {
             }
             self.fresh();
             let target = match self.relation(n, 0) {
-                1 => LocalLit::new(0, false),
-                2 => LocalLit::new(0, true),
+                1 => LocalLit::FALSE,
+                2 => LocalLit::TRUE,
                 _ => continue,
             };
             match self.validate(LocalLit::new(n, false), target)? {

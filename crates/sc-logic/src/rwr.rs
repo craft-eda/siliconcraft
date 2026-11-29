@@ -607,7 +607,8 @@ pub fn to_inc(x: &Xag) -> Result<IncAig, NetError> {
 }
 
 /// Writes the network back as a hashed [`Xag`] of the nodes the outputs read.
-pub(crate) fn from_inc(a: &IncAig) -> Xag {
+#[must_use]
+pub fn from_inc(a: &IncAig) -> Xag {
     let n = a.num_inputs();
     let mut x = Xag::new(n);
     let mut map: Vec<LocalLit> = vec![LocalLit::FALSE; a.num_ids() as usize];

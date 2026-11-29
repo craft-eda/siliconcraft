@@ -18,7 +18,7 @@
 //! - [`Edit`]: replace and delete nodes with the cascade of merged fanouts ([`IncAig`]).
 //! - [`AigPackage`]: the operations of the Aig package of ABC (`src/aig/aig`) ([`IncAig`]).
 //!
-//! The ports are not generic over them yet; they work on [`IncAig`] and [`Xag`] as before.
+//! The ports work on [`IncAig`] and [`Xag`] directly.
 
 use crate::inc::{IncAig, Obj};
 use crate::net::{Gate, Kind, Xag};
@@ -120,9 +120,11 @@ pub trait Network {
 
 /// A network that finds the node of a gate that exists.
 pub trait Hashed: Network {
-    /// The node made for the gate `kind` over `fanins` (in any order) in `tag`, when it exists. A
-    /// pair that folds to a literal is not a gate and gives `None`; nothing is created.
-    fn hash_get(&self, kind: Kind, fanins: [LocalLit; 2], tag: u32) -> Option<u32>;
+    /// The literal of the gate `kind` over `fanins` (in any order) in `tag`, when it exists: the
+    /// node, complemented when the network stores the gate with the other polarity (an XOR of
+    /// complemented operands). A pair that folds to a literal is not a gate and gives `None`;
+    /// nothing is created.
+    fn hash_get(&self, kind: Kind, fanins: [LocalLit; 2], tag: u32) -> Option<LocalLit>;
 }
 
 /// A network that keeps the readers of every node.
@@ -212,14 +214,14 @@ impl Network for Xag {
 }
 
 impl Hashed for Xag {
-    fn hash_get(&self, kind: Kind, fanins: [LocalLit; 2], tag: u32) -> Option<u32> {
+    fn hash_get(&self, kind: Kind, fanins: [LocalLit; 2], tag: u32) -> Option<LocalLit> {
         let fold = match kind {
             Kind::And => fold_and(fanins[0], fanins[1], tag),
             Kind::Xor => fold_xor(fanins[0], fanins[1], tag),
         };
         match fold {
             Fold::Lit(_) => None,
-            Fold::Gate { key, flip: _ } => self.table_get(&key).map(LocalLit::node),
+            Fold::Gate { key, flip } => self.table_get(&key).map(|l| l.not_if(flip)),
         }
     }
 }
@@ -269,11 +271,12 @@ impl Network for IncAig {
 }
 
 impl Hashed for IncAig {
-    fn hash_get(&self, kind: Kind, fanins: [LocalLit; 2], tag: u32) -> Option<u32> {
+    fn hash_get(&self, kind: Kind, fanins: [LocalLit; 2], tag: u32) -> Option<LocalLit> {
         if kind != Kind::And || tag != 0 {
             return None;
         }
         self.table_get(fanins[0], fanins[1])
+            .map(|id| LocalLit::new(id, false))
     }
 }
 
