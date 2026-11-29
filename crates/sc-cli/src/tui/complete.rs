@@ -361,13 +361,13 @@ mod tests {
 
     #[test]
     fn knob_names_complete_for_set_and_knobs() {
-        let v = values("set run.s");
+        let v = values("set run.see");
         assert_eq!(v, ["run.seed="]);
-        let c = complete(&catalog(), "set run.s", 9);
+        let c = complete(&catalog(), "set run.see", 11);
         assert!(!c[0].space, "a name ends in `=` and the value follows");
         assert!(values("knobs diag.").iter().all(|k| k.starts_with("diag.")));
         assert_ne!(values("knobs diag.").len(), 0);
-        assert_eq!(values("unset run.s"), ["run.seed"]);
+        assert_eq!(values("unset run.see"), ["run.seed"]);
     }
 
     #[test]
