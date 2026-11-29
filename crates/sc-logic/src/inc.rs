@@ -92,6 +92,16 @@ impl FanList {
     }
 }
 
+impl FromIterator<u32> for FanList {
+    fn from_iter<I: IntoIterator<Item = u32>>(it: I) -> FanList {
+        let mut l = FanList::default();
+        for x in it {
+            l.push(x);
+        }
+        l
+    }
+}
+
 impl std::ops::Deref for FanList {
     type Target = [u32];
     fn deref(&self) -> &[u32] {

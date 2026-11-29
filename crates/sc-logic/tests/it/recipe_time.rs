@@ -13,7 +13,8 @@ use std::time::Instant;
 
 use sc_logic::Xag;
 use sc_logic::from_aig;
-use sc_logic::recipe::{RECIPE_A_COMMANDS, command};
+use sc_logic::recipe::{RECIPE_A_COMMANDS, command_owned};
+use sc_logic::rwr::to_inc;
 
 /// The CPU seconds the calling thread has run (`/proc/thread-self/schedstat`): a machine under
 /// load stretches the wall time, not this.
@@ -163,16 +164,20 @@ fn recipe_time() {
         let f = f.as_str();
         let bytes = std::fs::read(f).expect("read file");
         let aig = sc_aiger::read(&bytes, f).expect("parse");
-        let mut cur: Xag = from_aig(&aig).expect("net");
-        println!("{name}: {} ANDs in", cur.num_gates());
-        drop((bytes, aig));
+        let x: Xag = from_aig(&aig).expect("net");
+        println!("{name}: {} ANDs in", x.num_gates());
+        // One network through the whole script, as the passes hand it on.
+        let mut cur = to_inc(&x).expect("net");
+        drop((bytes, aig, x));
         let loaded = status_kib(std::process::id(), "VmRSS:").unwrap_or(0);
+        // The peak counts from here, not from the generator and the readers before it.
+        let _ = std::fs::write("/proc/self/clear_refs", "5");
         let (mut total, mut total_cpu) = (0.0, 0.0);
         let mut prev_abc = abc.as_ref().map_or(0.0, |a| abc_run(a, f, &["strash"]).1);
         let (mut abc_wall, mut abc_cpu) = (0.0, 0.0);
         for (i, c) in RECIPE_A_COMMANDS.iter().enumerate() {
             let (t, k) = (Instant::now(), thread_cpu());
-            cur = command(&cur, c).expect("command");
+            cur = command_owned(cur, c).expect("command");
             let (ours, cpu) = (t.elapsed().as_secs_f64(), thread_cpu() - k);
             total += ours;
             total_cpu += cpu;
@@ -191,7 +196,7 @@ fn recipe_time() {
             println!(
                 "  {c:<16} ours {ours:8.3} s wall {cpu:8.3} s cpu  abc {}  ANDs {}  peak {} KiB",
                 theirs.map_or_else(|| "-".into(), |d| format!("{d:7.3} s cpu")),
-                cur.num_gates(),
+                cur.num_ands(),
                 peak_kib(std::process::id()).unwrap_or(0)
             );
         }
@@ -204,7 +209,7 @@ fn recipe_time() {
         }
         // The peak of the process: run one input for a number that is its own.
         println!(
-            "  peak RSS ours {} KiB (the process; {} KiB resident with the input loaded, the harness holds two copies of it)",
+            "  peak RSS ours {} KiB (the process from the loaded network on; {} KiB resident with the network alone)",
             peak_kib(std::process::id()).unwrap_or(0),
             loaded
         );

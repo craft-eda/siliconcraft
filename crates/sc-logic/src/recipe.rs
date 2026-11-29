@@ -45,17 +45,25 @@ pub const RECIPE_A_COMMANDS: [&str; 11] = [
 /// # Errors
 /// A network a pass refuses, or a command that is not in the list.
 pub fn command_net(a: &IncAig, cmd: &str) -> Result<IncAig, NetError> {
+    command_owned(a.clone(), cmd)
+}
+
+/// [`command_net`] on a network it consumes: no copy of the network is made for the command.
+///
+/// # Errors
+/// As [`command_net`].
+pub fn command_owned(a: IncAig, cmd: &str) -> Result<IncAig, NetError> {
     let rw_z = RewriteParams {
         use_zeros: true,
         ..RewriteParams::default()
     };
     Ok(match cmd {
-        "balance" => balance_net(a, BalanceParams::default())?,
-        "rewrite" => rewrite_net(a.clone(), RewriteParams::default()).0,
-        "rewrite -z" => rewrite_net(a.clone(), rw_z).0,
-        "refactor" => refactor_net(a.clone(), RefactorParams::default())?.0,
-        "refactor -z" => refactor_net(a.clone(), RefactorParams::zeros())?.0,
-        "resub -K 6 -N 2" => resub_net(a.clone(), ResubParams::new(6, 2))?.0,
+        "balance" => balance_net(&a, BalanceParams::default())?,
+        "rewrite" => rewrite_net(a, RewriteParams::default()).0,
+        "rewrite -z" => rewrite_net(a, rw_z).0,
+        "refactor" => refactor_net(a, RefactorParams::default())?.0,
+        "refactor -z" => refactor_net(a, RefactorParams::zeros())?.0,
+        "resub -K 6 -N 2" => resub_net(a, ResubParams::new(6, 2))?.0,
         _ => return Err(NetError(format!("`{cmd}` is not a command of the recipe"))),
     })
 }
@@ -76,7 +84,7 @@ pub fn command(x: &Xag, cmd: &str) -> Result<Xag, NetError> {
 pub fn run_commands(x: &Xag, cmds: &[&str]) -> Result<Xag, NetError> {
     let mut cur = to_inc(x)?;
     for c in cmds {
-        cur = command_net(&cur, c)?;
+        cur = command_owned(cur, c)?;
     }
     Ok(from_inc(&cur))
 }
@@ -89,7 +97,7 @@ pub fn recipe_a_steps(x: &Xag) -> Result<Vec<Xag>, NetError> {
     let mut cur = to_inc(x)?;
     let mut out = Vec::with_capacity(RECIPE_A_COMMANDS.len());
     for c in RECIPE_A_COMMANDS {
-        cur = command_net(&cur, c)?;
+        cur = command_owned(cur, c)?;
         out.push(from_inc(&cur));
     }
     Ok(out)
@@ -102,7 +110,7 @@ pub fn recipe_a_steps(x: &Xag) -> Result<Vec<Xag>, NetError> {
 pub fn recipe_a(x: &Xag) -> Result<Xag, NetError> {
     let mut cur = to_inc(x)?;
     for c in RECIPE_A_COMMANDS {
-        cur = command_net(&cur, c)?;
+        cur = command_owned(cur, c)?;
     }
     Ok(from_inc(&cur))
 }
