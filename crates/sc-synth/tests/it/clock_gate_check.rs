@@ -9,13 +9,11 @@
 
 use std::sync::Arc;
 
-use sc_api::knob::Knobs;
 use sc_bit::{BModuleId, BitIr, Lit, SetReset};
 use sc_kernel::Env;
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta, PassReport, run_pass};
-use sc_synth::SynthKnobs;
 use sc_synth::{
-    BitSubject, ClockGateOpts, ClockGating, ClockGateRefinement, GateOp, GateRecord, RelKind,
+    BitSubject, ClockGateOpts, ClockGateRefinement, ClockGating, GateOp, GateRecord, RelKind,
     Relation, Why,
 };
 
@@ -55,7 +53,7 @@ impl Pass<BitSubject> for Corrupt<'_> {
 
 fn knob_env() -> Env {
     let mut env = Env::default();
-    for d in SynthKnobs::defs() {
+    for d in sc_synth::dev_knob_defs() {
         env.knobs.insert(d.name, d.default);
     }
     env

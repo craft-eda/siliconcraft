@@ -7,8 +7,8 @@ This group covers how RTL becomes a circuit. A separate process elaborates the s
 
 ```mermaid
 flowchart LR
-  src["RTL sources"] -->|"rtl.read"| rtl["rtl extension"]
-  rtl -->|"synth.elaborate"| wk["Elaboration worker"]
+  src["RTL sources"] -->|"read"| rtl["rtl extension"]
+  rtl -->|"elaborate"| wk["Elaboration worker"]
   wk -->|"slang exchange"| low["RTL lowering"]
   low --> word["Word IR"]
   word -->|"synth.lower"| bit["Bit IR"]

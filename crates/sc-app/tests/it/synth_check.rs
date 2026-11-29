@@ -119,6 +119,8 @@ pub(crate) fn ctx(reg: &Registry, rig: Option<&Rig>, libs: bool) -> Ctx {
     for k in reg.knobs() {
         knobs.insert(k.name.clone(), k.default.clone());
     }
+    // The tests run the self-checks (`run.self_check` is off by default).
+    knobs.insert("run.self_check".into(), sc_api::knob::KnobValue::Bool(true));
     // Timing-driven placement is on by default. Tests that read constraints and place expect the
     // unweighted placement.
     knobs.insert("place.timing.enabled".to_owned(), KnobValue::Bool(false));
@@ -230,11 +232,11 @@ pub(crate) fn flow_with(
         ],
         "compilation_unit": "single",
     });
-    call(reg, &mut c, "rtl.read", read).unwrap();
+    call(reg, &mut c, "read", read).unwrap();
     call(
         reg,
         &mut c,
-        "synth.elaborate",
+        "elaborate",
         json!({"top": [top], "parameters": []}),
     )
     .unwrap();
@@ -265,6 +267,7 @@ fn contract_and_knobs() {
         m.knobs,
         [
             "synth",
+            "run.self_check",
             "datapath",
             "check",
             "sat",
@@ -341,7 +344,7 @@ fn missing_golden_is_error() {
     assert_eq!(e.code().as_str(), "SYN0532");
     assert_eq!(
         e.message,
-        "the design holds no frozen Word IR: run `synth.elaborate` first"
+        "the design holds no frozen Word IR: run `elaborate` first"
     );
 }
 

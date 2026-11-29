@@ -8,7 +8,6 @@
 
 use std::sync::{Arc, OnceLock};
 
-use sc_api::knob::Knobs;
 use sc_bit::{BModuleId, BitIr, DffSpec, Lit, NodeKind, SeqId, SeqInfo, SetReset};
 use sc_check::CheckOpts;
 use sc_db::DpRegionTable;
@@ -16,8 +15,7 @@ use sc_kernel::Env;
 use sc_pass::{Subject, run_pass};
 use sc_sat::Budget;
 use sc_synth::{
-    BitSubject, ClockGateOpts, ClockGating, ClockGateRefinement, DontUse, GateClass, MatchLib,
-    SynthKnobs,
+    BitSubject, ClockGateOpts, ClockGateRefinement, ClockGating, DontUse, GateClass, MatchLib,
 };
 
 use super::common::fixture::{cell, libs, match_lib, pin_index};
@@ -36,7 +34,7 @@ pub(crate) fn reproof(conflicts: u64) -> CheckOpts {
 /// An environment with the default knobs, which `run_pass` needs.
 pub(crate) fn env() -> Env {
     let mut env = Env::default();
-    for d in SynthKnobs::defs() {
+    for d in sc_synth::dev_knob_defs() {
         env.knobs.insert(d.name, d.default);
     }
     env

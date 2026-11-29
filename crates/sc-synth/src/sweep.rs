@@ -51,7 +51,7 @@ pub struct BitSubject {
     /// The library set of the fixed cells, for the loops of the verifier (`sc_bit::verify_with`).
     pub libs: Option<std::sync::Arc<sc_db::LibSet>>,
     /// The modules that count as tops besides those nothing instantiates: their output port
-    /// bits are read (`synth.elaborate` records them, `tops_in`).
+    /// bits are read (`elaborate` records them, `tops_in`).
     pub tops: Vec<BModuleId>,
     /// The kept modules (`applied_in`): boundaries of the unread walk. Their output port bits
     /// are read and so are the pins of their instances, so no unread fact crosses them.
@@ -190,7 +190,7 @@ impl Dce {
         IrKind::Bit,
     )
     .with_parts(&[Fact::Bit], &[Fact::Bit])
-    .with_knobs(&["synth"])
+    .with_knobs(&["synth", "run.self_check"])
     .with_codes(&["SYN0601", "SYN0603", "SYN0604", "SYN0605", "SYN0606", "SYN0607"])
     .with_phases(&["unread", "unread_check"])
     .with_facts(&[Fact::Bit], &[], &[Fact::Netlist])

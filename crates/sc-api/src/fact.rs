@@ -33,9 +33,9 @@ pub enum Fact {
     /// The wire parasitics of the placement were written (`io.write_spef`). Invalidated
     /// by every command that moves cells.
     Parasitics,
-    /// RTL sources are read (`rtl.read`). Needed by elaboration and by `synth.check`.
+    /// RTL sources are read (`read`). Needed by elaboration and by `synth.check`.
     Rtl,
-    /// The design has a Word IR (`synth.elaborate`). Needed by Word IR passes, datapath
+    /// The design has a Word IR (`elaborate`). Needed by Word IR passes, datapath
     /// exploration, lowering and reselection.
     Word,
     /// Every adder region of the Bit IR has its architecture chosen (`synth.datapath`).
@@ -152,13 +152,13 @@ pub struct SynthContract {
 /// The synthesis contracts, one row per command, in flow order.
 pub const SYNTH_CONTRACTS: [SynthContract; 12] = [
     SynthContract {
-        command: "rtl.read",
+        command: "read",
         requires: &[],
         provides: &[Fact::Rtl],
         invalidates: &[],
     },
     SynthContract {
-        command: "synth.elaborate",
+        command: "elaborate",
         requires: &[Fact::Rtl],
         provides: &[Fact::Word],
         invalidates: &[],
@@ -413,8 +413,8 @@ mod tests {
             &'static [Fact],
         );
         let rows: [Row; 12] = [
-            ("rtl.read", &[], &[Rtl], &[]),
-            ("synth.elaborate", &[Rtl], &[Word], &[]),
+            ("read", &[], &[Rtl], &[]),
+            ("elaborate", &[Rtl], &[Word], &[]),
             ("design.block", &[], &[], &[Bit]),
             ("synth.word_opt", &[Word], &[], &[Datapath, Bit, Netlist]),
             (

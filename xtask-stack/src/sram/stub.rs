@@ -3,7 +3,7 @@
 //!
 //! The pins are the ports of one elaboration of the module, as the exchange of the slang worker
 //! lists them, a bus bit by bit as `p[k]` and a one-bit port as `p`, which is how the
-//! `black_boxes` of `synth.elaborate` bind them. Size and timing are our choice and come from the
+//! `black_boxes` of `elaborate` bind them. Size and timing are our choice and come from the
 //! spec (the data file of the corpus), with a reason; the profile of the kit gives the units, the
 //! tables, the capacitance and the pin layers. A value the spec lacks is an error, never a
 //! default. Everything is computed in integer database units or rounded to fixed decimals, so

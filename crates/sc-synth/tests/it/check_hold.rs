@@ -16,8 +16,8 @@ use sc_pass::run_pass;
 use sc_synth::codes::SYN0530;
 use sc_synth::map::units::UNIT_COST;
 use sc_synth::{
-    BitRefinement, BitSubject, Checked, DatapathKnobs, SeqConstprop, HoldInputs, LowerOpts,
-    MapOpts, Dce, check_golden_hooked, lower, map_design, propagate_port_constants,
+    BitRefinement, BitSubject, Checked, DatapathKnobs, Dce, HoldInputs, LowerOpts, MapOpts,
+    SeqConstprop, check_golden_hooked, lower, map_design, propagate_port_constants,
 };
 use sc_word::{Bits, OpId, OpKind, OpSpec, Reset, ResetKind, ValueId, WModuleId, WordIr};
 
@@ -239,19 +239,14 @@ fn mapped_hold(ir: &WordIr) -> Db {
         kept: vec![],
     };
     let mut env = sc_kernel::Env::default();
-    for d in <sc_synth::SynthKnobs as sc_api::knob::Knobs>::defs() {
+    for d in sc_synth::dev_knob_defs() {
         env.knobs.insert(d.name, d.default);
     }
     env.step = "hold".into();
     let (mut pass, refinement) = SeqConstprop::proving(inputs(), opts(200_000));
     run_pass(&mut env, &mut pass, &mut s, &refinement).unwrap_or_else(|d| panic!("{d:#?}"));
-    run_pass(
-        &mut env,
-        &mut Dce::default(),
-        &mut s,
-        &BitRefinement,
-    )
-    .unwrap_or_else(|d| panic!("{d:#?}"));
+    run_pass(&mut env, &mut Dce::default(), &mut s, &BitRefinement)
+        .unwrap_or_else(|d| panic!("{d:#?}"));
     map_bit(&s.ir)
 }
 

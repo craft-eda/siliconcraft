@@ -16,9 +16,9 @@ use sc_synth::map::units::UNIT_COST;
 use std::sync::Arc;
 
 use sc_synth::{
-    BitRefinement, BitSubject, Checked, DatapathKnobs, GoldBase, HoldInputs, LowerOpts, MapOpts,
-    Scorr, RelationKind, RelationRow, Dce, SeqRelations, SynthKnobs,
-    check_golden_hooked, lower, map_design, propagate_port_constants,
+    BitRefinement, BitSubject, Checked, DatapathKnobs, Dce, GoldBase, HoldInputs, LowerOpts,
+    MapOpts, RelationKind, RelationRow, Scorr, SeqRelations, check_golden_hooked, lower,
+    map_design, propagate_port_constants,
 };
 use sc_word::{Bits, OpId, OpKind, OpSpec, ValueId, WordIr};
 
@@ -126,25 +126,19 @@ fn mapped_with(ir: &WordIr, stages: usize, inputs: &HoldInputs) -> (Db, u32, Seq
         kept: vec![],
     };
     let mut env = sc_kernel::Env::default();
-    for d in <SynthKnobs as sc_api::knob::Knobs>::defs() {
+    for d in sc_synth::dev_knob_defs() {
         env.knobs.insert(d.name, d.default);
     }
     env.step = "sweep".into();
     let mut proved = 0;
     let mut record = SeqRelations::default();
     for _ in 0..stages {
-        let (mut pass, refinement) =
-            Scorr::new(opts(200_000), gold.clone(), false);
+        let (mut pass, refinement) = Scorr::new(opts(200_000), gold.clone(), false);
         run_pass(&mut env, &mut pass, &mut s, &refinement).unwrap_or_else(|d| panic!("{d:#?}"));
         proved += pass.constants() + pass.merged();
         record = record.appended(&pass.rows(record.next_run(), false));
-        run_pass(
-            &mut env,
-            &mut Dce::default(),
-            &mut s,
-            &BitRefinement,
-        )
-        .unwrap_or_else(|d| panic!("{d:#?}"));
+        run_pass(&mut env, &mut Dce::default(), &mut s, &BitRefinement)
+            .unwrap_or_else(|d| panic!("{d:#?}"));
     }
     (map_bit(&s.ir), proved, record)
 }

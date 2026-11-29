@@ -1,18 +1,19 @@
 //! The registered passes against the table of pass names (`sc_pass::names`): the id is in the
-//! table and the Rust type is the UpperCamelCase form of the id.
+//! table and the Rust type is the `UpperCamelCase` form of the id.
 
 use sc_pass::names::{banned_spelling, camel, is_pass_name, is_snake};
 use sc_synth::{
-    Canonicalize, ClockGating, Dce, FfExtract, Gvn, ResourceShare, Scorr, SeqConstprop,
-    WidthReduce,
+    Canonicalize, ClockGating, Dce, FfExtract, Gvn, ResourceShare, Scorr, SeqConstprop, WidthReduce,
 };
 
 /// The id of a pass and the last segment of the name of its type.
-fn row<T>(id: &'static str) -> (&'static str, &'static str) {
-    (id, std::any::type_name::<T>().rsplit("::").next().unwrap())
+fn row<T>(id: &'static str) -> (&'static str, String) {
+    let full = std::any::type_name::<T>();
+    let bare = full.split('<').next().unwrap_or(full);
+    (id, bare.rsplit("::").next().unwrap_or(bare).to_owned())
 }
 
-fn registered() -> Vec<(&'static str, &'static str)> {
+fn registered() -> Vec<(&'static str, String)> {
     vec![
         row::<FfExtract>(FfExtract::META.name),
         row::<WidthReduce>(WidthReduce::META.name),

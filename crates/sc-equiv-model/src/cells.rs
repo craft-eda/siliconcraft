@@ -160,7 +160,7 @@ impl PinShape {
     }
 }
 
-/// A module definition of the gold RTL that stands for a library cell, as `synth.elaborate`
+/// A module definition of the gold RTL that stands for a library cell, as `elaborate`
 /// states it for the implementation: each module of definition `module` whose parameters are
 /// exactly `parameters`, apart from those named in `ignore`, is not mapped, and its instances
 /// are instances of `cell`.

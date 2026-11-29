@@ -34,6 +34,8 @@ fn knobs(reg: &Registry) -> KnobValues {
     for k in reg.knobs() {
         knobs.insert(k.name.clone(), k.default.clone());
     }
+    // The tests run the self-checks (`run.self_check` is off by default).
+    knobs.insert("run.self_check".into(), sc_api::knob::KnobValue::Bool(true));
     knobs
 }
 

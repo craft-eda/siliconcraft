@@ -58,7 +58,7 @@ pub fn single_top(tops: &[BModuleId]) -> Result<BModuleId, Diagnostic> {
         _ => Err(Diagnostic::new(
             SYN1002,
             format!(
-                "the design has {} top modules, `synth.lower` needs exactly one: name one `top` in `synth.elaborate`",
+                "the design has {} top modules, `synth.lower` needs exactly one: name one `top` in `elaborate`",
                 tops.len()
             ),
         )),

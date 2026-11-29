@@ -128,6 +128,8 @@ fn ctx_of(reg: &Registry, set: &[(&str, KnobValue)], design: (WordIr, WModuleId)
     for k in reg.knobs() {
         knobs.insert(k.name.clone(), k.default.clone());
     }
+    // The tests run the self-checks (`run.self_check` is off by default).
+    knobs.insert("run.self_check".into(), sc_api::knob::KnobValue::Bool(true));
     for (k, v) in set {
         knobs.insert((*k).to_owned(), v.clone());
     }
@@ -1712,6 +1714,8 @@ fn marked_ctx(reg: &Registry, (word, top): (WordIr, WModuleId)) -> Ctx {
     for k in reg.knobs() {
         knobs.insert(k.name.clone(), k.default.clone());
     }
+    // The tests run the self-checks (`run.self_check` is off by default).
+    knobs.insert("run.self_check".into(), sc_api::knob::KnobValue::Bool(true));
     c.env.knobs = knobs;
     let mut t = c.db.begin();
     t.set_libs(crate::synth_lower::sky130().clone()).unwrap();
@@ -1857,8 +1861,7 @@ fn zero_or_several_tops_are_refused_by_lower() {
         let e = lower(&reg, &mut c).unwrap_err();
         assert_eq!(e.code().as_str(), "SYN1002", "{}", e.message);
         assert!(
-            e.message.contains(&format!("{want} top modules"))
-                && e.message.contains("synth.elaborate"),
+            e.message.contains(&format!("{want} top modules")) && e.message.contains("elaborate"),
             "{}",
             e.message
         );

@@ -387,6 +387,8 @@ pub const BLOCK_UNKNOWN: Code = Code::error("APP1446");
 pub const ADDER_TRUTH_FAILED: Code = Code::error("APP1450");
 /// `synth.lower` could not map the logic that the scan structures cover.
 pub const SCAN_AREA_FAILED: Code = Code::note("APP1451");
+/// `synthesize` got a `from` stage that comes after its `to` stage.
+pub const SYNTHESIZE_RANGE: Code = Code::error("APP1460");
 
 // `APP1301` (a flow script has an extension whose front end the build does not have) is retired
 // and never reused: every build has the Tcl front end.
@@ -1327,9 +1329,14 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "With `synth.word.scan_area` on, `synth.lower` maps the logic that the chains and prefix patterns of the Word IR cover, alone and with the area map of the flow, to report its area. The scratch circuit or the map failed; the message gives the reason. The areas are left out of the output and the lowering is not affected. Severity: note.",
     },
     CodeInfo {
+        code: SYNTHESIZE_RANGE,
+        summary: "the `from` stage of `synthesize` comes after its `to` stage",
+        explanation: "`synthesize` runs the stages of its pipeline from the stage `from` to the stage `to`, in the order of the pipeline. The `from` stage of the step comes after its `to` stage, so no stage would run. The message names both. Give `from` a stage that is not after `to`, or leave one of them out. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
         code: BLOCK_UNKNOWN,
         summary: "design.block names no definition",
-        explanation: "`design.block` was given a name that no module of the Word IR and no module of the design comes from. A module comes from a definition when it is named like it, or `<definition>__<k>` for another parameter set in the Word IR, or when `design.uniquify` made it as a copy of it. The message names the module. Check the spelling: the name is the RTL name of the module, as `rtl.read` and `synth.elaborate` have it. The design is as it was. Severity: error.",
+        explanation: "`design.block` was given a name that no module of the Word IR and no module of the design comes from. A module comes from a definition when it is named like it, or `<definition>__<k>` for another parameter set in the Word IR, or when `design.uniquify` made it as a copy of it. The message names the module. Check the spelling: the name is the RTL name of the module, as `read` and `elaborate` have it. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SPEF_WRITE_UNUSABLE,
@@ -1489,12 +1496,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EQUIV_NO_GOLDEN,
         summary: "the design holds no frozen Word IR",
-        explanation: "`equiv.frontend` checks the frozen copy of the Word IR that `synth.elaborate` makes, and the design has none. Run `synth.elaborate` first. Severity: error.",
+        explanation: "`equiv.frontend` checks the frozen copy of the Word IR that `elaborate` makes, and the design has none. Run `elaborate` first. Severity: error.",
     },
     CodeInfo {
         code: EQUIV_NO_BUNDLE,
         summary: "the design holds no record of the elaboration request",
-        explanation: "`equiv.frontend` runs the slang worker on the exact request that `synth.elaborate` sent for the frozen Word IR, so that it checks the RTL the Word IR came from. The design has the frozen Word IR but not that request, for example because it was made by an earlier build. Run `synth.elaborate` again. Severity: error.",
+        explanation: "`equiv.frontend` runs the slang worker on the exact request that `elaborate` sent for the frozen Word IR, so that it checks the RTL the Word IR came from. The design has the frozen Word IR but not that request, for example because it was made by an earlier build. Run `elaborate` again. Severity: error.",
     },
     CodeInfo {
         code: EQUIV_NO_LIBERTY,
@@ -1509,7 +1516,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EQUIV_NETLIST_NO_BUNDLE,
         summary: "the design holds no RTL request for the netlist check",
-        explanation: "`equiv.netlist` maps the RTL from the exact request that `synth.elaborate` sent to the slang worker, kept in the design, and the design has none: it was not elaborated in this flow (for example a netlist read with `io.read_verilog`) or by an earlier build. Run `rtl.read` and `synth.elaborate` in the flow before the check. Severity: error.",
+        explanation: "`equiv.netlist` maps the RTL from the exact request that `elaborate` sent to the slang worker, kept in the design, and the design has none: it was not elaborated in this flow (for example a netlist read with `io.read_verilog`) or by an earlier build. Run `read` and `elaborate` in the flow before the check. Severity: error.",
     },
     CodeInfo {
         code: PARAM_LABEL,
@@ -1624,7 +1631,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: PASS_OPTION_REPLAYED,
         summary: "a pass option sets a knob that another command replays",
-        explanation: "The option table of a pass gives an option the name of a knob that `synth.check` reads to replay what the pass did (`equiv.*`, `hier.*`, `synth.hold_constants`, `synth.seq_sweep`, `synth.clock_gate.enable`). The two commands must read one value, so the knob stays a flow or step knob. The message names the pass, the option and the knob. Severity: error.",
+        explanation: "The option table of a pass gives an option the name of a knob that `synth.check` reads to replay what the pass did (`equiv.*`, `hier.*`, `synth.seq_constprop`, `synth.scorr`, `synth.clock_gating.enable`). The two commands must read one value, so the knob stays a flow or step knob. The message names the pass, the option and the knob. Severity: error.",
     },
     CodeInfo {
         code: PASS_FACTS,

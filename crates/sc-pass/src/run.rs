@@ -178,7 +178,12 @@ where
     let codes = S::codes();
     let self_check = S::self_check(&env.knobs)?;
     env.job.check()?;
-    let input_errors = errors(&subject.verify());
+    // The verifiers of the contract are self-checks: they run with `run.self_check` only.
+    let input_errors = if self_check.on {
+        errors(&subject.verify())
+    } else {
+        Vec::new()
+    };
     if !input_errors.is_empty() {
         return Err(refuse(
             env,
@@ -222,7 +227,9 @@ where
     let name = meta.name;
     let evidence = pass.run(subject, env)?;
     let touched = subject.touched(before);
-    let output_errors = if matches!(&touched, Some(units) if units.is_empty()) {
+    let output_errors = if !self_check.on {
+        Vec::new()
+    } else if matches!(&touched, Some(units) if units.is_empty()) {
         // The rows are those of the verified input.
         debug_assert!(
             errors(&subject.verify()).is_empty(),

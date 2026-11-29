@@ -38,9 +38,9 @@ fn message(command: &str, pipeline: &str) -> String {
 fn a_pipeline_that_breaks_the_grammar_is_app0109_with_its_column() {
     assert_eq!(code("synth.clock_gating", "bit(clock_gating"), "APP0109");
     let m = message("synth.clock_gating", "bit(clock_gating{min_width=})");
-    assert!(m.contains("column 26") && m.contains("not a value"), "{m}");
+    assert!(m.contains("column 28") && m.contains("not a value"), "{m}");
     assert!(m.contains("step `s`"), "{m}");
-    let m = message("synth.clock_gating", "gate(clock_gate)");
+    let m = message("synth.clock_gating", "gate(clock_gating)");
     assert!(m.contains("column 1") && m.contains("not an anchor"), "{m}");
 }
 
@@ -53,8 +53,8 @@ fn a_pipeline_on_a_command_that_runs_none_is_app0110() {
 
 #[test]
 fn an_anchor_of_another_ir_is_app0111() {
-    assert_eq!(code("synth.clock_gating", "word(clock_gate)"), "APP0111");
-    let m = message("synth.elaborate", "bit(ff_extract)");
+    assert_eq!(code("synth.clock_gating", "word(clock_gating)"), "APP0111");
+    let m = message("elaborate", "bit(ff_extract)");
     assert!(
         m.contains("anchored on `bit`") && m.contains("works on `word`"),
         "{m}"
@@ -78,10 +78,10 @@ fn a_pass_of_another_ir_than_the_anchor_is_app0113() {
 #[test]
 fn a_unit_kind_the_ir_does_not_have_is_app0114() {
     assert_eq!(
-        code("synth.clock_gating", "bit(windows(clock_gate))"),
+        code("synth.clock_gating", "bit(windows(clock_gating))"),
         "APP0114"
     );
-    let m = message("synth.clock_gating", "bit(nets(clock_gate))");
+    let m = message("synth.clock_gating", "bit(nets(clock_gating))");
     assert!(
         m.contains("no unit kind `nets`") && m.contains("scopes, regions, cones"),
         "{m}"
@@ -91,11 +91,14 @@ fn a_unit_kind_the_ir_does_not_have_is_app0114() {
 #[test]
 fn a_pass_of_the_whole_subject_in_a_nest_is_app0115() {
     assert_eq!(
-        code("synth.clock_gating", "bit(scopes(clock_gate))"),
+        code("synth.clock_gating", "bit(scopes(clock_gating))"),
         "APP0115"
     );
-    let m = message("synth.clock_gating", "bit(cones(clock_gate))");
-    assert!(m.contains("`clock_gating` works on the whole subject"), "{m}");
+    let m = message("synth.clock_gating", "bit(cones(clock_gating))");
+    assert!(
+        m.contains("`clock_gating` works on the whole subject"),
+        "{m}"
+    );
 }
 
 #[test]
@@ -142,8 +145,7 @@ fn a_pass_the_command_does_not_run_is_app0117() {
     assert_eq!(code("synth.remove_unread", "bit(clock_gating)"), "APP0117");
     let m = message("synth.remove_unread", "bit(clock_gating)");
     assert!(
-        m.contains("does not run pass `clock_gating`")
-            && m.contains("seq_constprop, scorr, dce"),
+        m.contains("does not run pass `clock_gating`") && m.contains("seq_constprop, scorr, dce"),
         "{m}"
     );
 }
@@ -161,13 +163,10 @@ fn a_pass_before_the_pass_it_consumes_is_app0119() {
         code("synth.remove_unread", "bit(dce, seq_constprop)"),
         "APP0119"
     );
-    let m = message("synth.elaborate", "word(gvn, width_reduce)");
-    assert!(
-        m.contains("runs pass `gvn` before `width_reduce`"),
-        "{m}"
-    );
+    let m = message("elaborate", "word(gvn, width_reduce)");
+    assert!(m.contains("runs pass `gvn` before `width_reduce`"), "{m}");
     // A pass may leave out the one it consumes.
-    let ok = step_text("synth.elaborate", "word(gvn)");
+    let ok = step_text("elaborate", "word(gvn)");
     assert!(Flow::parse(&ok, "f.toml", &reg()).is_ok());
 }
 
@@ -196,7 +195,12 @@ fn a_fact_needed_after_an_earlier_pass_broke_it_is_app0124() {
 fn gates(knobs: &str, pipeline: &str) -> Result<(), (String, String)> {
     let reg = reg();
     let text = format!(
-        "[knobs.synth]\nself_check = true\n{knobs}\n{}",
+        "[knobs.run]\nself_check = true\n\n{}{knobs}\n{}",
+        if knobs.is_empty() {
+            ""
+        } else {
+            "[knobs.synth]\n"
+        },
         step_text("synth.remove_unread", pipeline)
     );
     let flow = Flow::parse(&text, "f.toml", &reg).unwrap();
@@ -208,7 +212,7 @@ fn gates(knobs: &str, pipeline: &str) -> Result<(), (String, String)> {
 #[test]
 fn a_pass_named_with_its_enable_knob_off_is_app0120() {
     let all = "bit(seq_constprop, scorr, dce)";
-    assert!(gates("", all).is_ok());
+    gates("", all).unwrap();
     let (c, m) = gates("seq_constprop = false", all).unwrap_err();
     assert_eq!(c, "APP0120");
     assert!(
@@ -229,13 +233,7 @@ fn a_pass_left_out_with_its_enable_knob_on_is_app0121() {
     assert_eq!(c, "APP0121");
     assert!(m.contains("leaves out pass `seq_constprop`"), "{m}");
     // With both knobs off the pass is left out; the pass without a gate may always be.
-    assert!(
-        gates(
-            "seq_constprop = false\nseq_sweep = false",
-            "bit(dce)"
-        )
-        .is_ok()
-    );
+    assert!(gates("seq_constprop = false\nscorr = false", "bit(dce)").is_ok());
     assert!(gates("", "bit(seq_constprop, scorr)").is_ok());
 }
 
@@ -297,7 +295,7 @@ fn the_canonical_text_is_the_same_for_every_spelling() {
 #[test]
 fn the_default_text_names_every_pass_in_order() {
     assert_eq!(
-        default_text("synth.elaborate").as_deref(),
+        default_text("elaborate").as_deref(),
         Some("word(ff_extract,width_reduce,gvn,canonicalize,resource_share)")
     );
     assert_eq!(
@@ -367,8 +365,9 @@ fn a_step_without_the_key_hashes_as_before_and_with_the_key_differently() {
     assert_ne!(hash_of(&named), hash_of(&other));
     // The same options in another spelling and order give the same hash.
     let a = clock_gate_step("pipeline = \"bit(clock_gating{min_width=2,implication=false})\"\n");
-    let b =
-        clock_gate_step("pipeline = \"bit( clock_gating{ implication = false, min_width = 2 } )\"\n");
+    let b = clock_gate_step(
+        "pipeline = \"bit( clock_gating{ implication = false, min_width = 2 } )\"\n",
+    );
     assert_eq!(hash_of(&a), hash_of(&b));
     assert_ne!(hash_of(&a), hash_of(&other));
 }
@@ -409,7 +408,12 @@ fn the_lock_and_the_record_name_a_pipeline_only_when_it_is_not_the_default() {
         let hashes = step_hashes(&reg, flow, &res, &[0]).unwrap();
         config_lock(&reg, flow, &[0], &res, &hashes, &id).unwrap()
     };
-    let named = Flow::parse(&step_text("synth.clock_gating", "bit(clock_gating)"), "f", &reg).unwrap();
+    let named = Flow::parse(
+        &step_text("synth.clock_gating", "bit(clock_gating)"),
+        "f",
+        &reg,
+    )
+    .unwrap();
     assert_eq!(non_default_pipeline(&named.steps[0]), None);
     let lock = lock_of(&named);
     assert_eq!(lock.steps["s"].pipeline, None);
@@ -471,14 +475,9 @@ fn the_facts_of_a_step_are_the_walk_over_the_passes_it_names() {
     assert!(after.contains(Fact::Bit) && !after.contains(Fact::Netlist));
     let e = crate::contract::apply(&reg, &flow.steps[0], FactSet::new()).unwrap_err();
     assert_eq!(e.code().as_str(), "APP0701");
-    // The prologue of `synth.elaborate` provides `word` before its passes, so `word(...)` of
+    // The prologue of `elaborate` provides `word` before its passes, so `word(...)` of
     // passes that need `word` is satisfied by the step alone.
-    let flow = Flow::parse(
-        &step_text("synth.elaborate", "word(gvn)"),
-        "f.toml",
-        &reg,
-    )
-    .unwrap();
+    let flow = Flow::parse(&step_text("elaborate", "word(gvn)"), "f.toml", &reg).unwrap();
     let mut rtl = FactSet::new();
     rtl.insert(Fact::Rtl);
     let after = crate::contract::apply(&reg, &flow.steps[0], rtl);

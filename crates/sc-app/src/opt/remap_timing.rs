@@ -47,9 +47,7 @@ use sc_opt::codes::{
     REMAP_RECOVER_UNDO_FAILED, REMAP_ROUND_LIMIT, REMAP_UNDO_FAILED,
 };
 use sc_sat::SatKnobs;
-use sc_synth::{
-    CutRank, DontUse, MapKnobs, MapOpts, MatchLib, RegionRun, Relax, SynthKnobs, TimerError,
-};
+use sc_synth::{CutRank, DontUse, MapKnobs, MapOpts, MatchLib, RegionRun, Relax, TimerError};
 use sc_timing::TimingKnobs;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -254,7 +252,7 @@ pub struct RemapTimingOut {
     pub stop: String,
 }
 
-struct RemapTimingCmd;
+pub(crate) struct RemapTimingCmd;
 
 impl Command<Ctx> for RemapTimingCmd {
     type Params = RemapTimingParams;
@@ -269,7 +267,7 @@ impl Command<Ctx> for RemapTimingCmd {
             &[
                 "opt.remap_timing",
                 "map",
-                "synth",
+                "synth", "run.self_check",
                 "timing",
                 "wire",
                 "check",
@@ -470,7 +468,6 @@ fn two_output_cells(d: &sc_db::Design) -> u64 {
 fn body(ctx: &mut Ctx, an: &mut Analyses, rows: &mut Rows) -> Result<RemapTimingOut, Diagnostic> {
     let rk = OptRemapTimingKnobs::from_values(&ctx.env.knobs)?;
     let map = MapKnobs::from_values(&ctx.env.knobs)?;
-    let synth = SynthKnobs::from_values(&ctx.env.knobs)?;
     let tk = TimingKnobs::from_values(&ctx.env.knobs)?;
     let zero = RemapFigures {
         wns_ps: None,
@@ -605,8 +602,7 @@ fn body(ctx: &mut Ctx, an: &mut Analyses, rows: &mut Rows) -> Result<RemapTiming
     };
     let check = CheckKnobs::from_values(&ctx.env.knobs)?;
     let sat = SatKnobs::from_values(&ctx.env.knobs)?;
-    let checks = synth
-        .self_check
+    let checks = sc_synth::self_check_on(&ctx.env.knobs)?
         .then(|| sc_synth::check_opts(&ctx.env, &check, &sat));
     let critical = RemapGenerator::critical(run(opts.multi_output), select.clone(), halo);
     let mut st = an.lease::<EngineState>(&ctx.db, &mut ctx.env, fixed, ())?;

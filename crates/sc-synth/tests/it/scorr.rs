@@ -6,7 +6,6 @@
     reason = "tests; literals read best as a, b, m"
 )]
 
-use sc_api::knob::Knobs;
 use sc_bit::{BModuleId, BitIr, DffSpec, Lit, SetReset};
 use sc_check::CheckOpts;
 use sc_db::DpRegionTable;
@@ -14,16 +13,13 @@ use sc_kernel::Env;
 use sc_pass::run_pass;
 use sc_sat::Budget;
 use sc_synth::inline::inline_flat;
-use sc_synth::{
-    BitRefinement, BitSubject, GoldBase, HoldInputs, Scorr, Dce,
-    SynthKnobs,
-};
+use sc_synth::{BitRefinement, BitSubject, Dce, GoldBase, HoldInputs, Scorr};
 
 use super::flat_sweep::{design, flat_top, names, same_behaviour_from};
 
 fn env() -> Env {
     let mut env = Env::default();
-    for d in SynthKnobs::defs() {
+    for d in sc_synth::dev_knob_defs() {
         env.knobs.insert(d.name, d.default);
     }
     env.step = "sweep".into();
@@ -559,7 +555,7 @@ fn a_synchronous_reset_derived_from_a_register_takes_one_more_step() {
 
 #[test]
 fn the_register_correspondence_is_on_by_default() {
-    let def = SynthKnobs::defs()
+    let def = sc_synth::dev_knob_defs()
         .into_iter()
         .find(|d| d.name == "synth.scorr")
         .expect("the knob is declared");

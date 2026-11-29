@@ -13,8 +13,8 @@
 
 use sc_pass::run_pass;
 use sc_synth::{
-    BitSubject, ClockGating, ClockGateRefinement, GateClass, LowerOpts, FfExtract,
-    WordRefinement, WordSubject, carriers_for_gating, lower,
+    BitSubject, ClockGateRefinement, ClockGating, FfExtract, GateClass, LowerOpts, WordRefinement,
+    WordSubject, carriers_for_gating, lower,
 };
 use sc_word::{Bits, OpKind, OpSpec, Pred, ValueId, WModuleId, WordIr};
 
@@ -154,7 +154,7 @@ struct Outcome {
 }
 
 /// Lowers `ir` for gating and runs the clock gate pass; with `controls` the register controls
-/// are taken first, as `synth.elaborate` does.
+/// are taken first, as `elaborate` does.
 fn gate(ir: &WordIr, controls: bool) -> Outcome {
     let mut s = WordSubject {
         ir: ir.clone(),

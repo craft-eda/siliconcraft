@@ -2,7 +2,7 @@
 //! sign-off of the external checker.
 //!
 //! The flow is `bench/flows/synth-area.toml` behind the three steps that this module writes from
-//! the frontend entry of the design (`lib.load`, `rtl.read`, `synth.elaborate`). The release `sc`
+//! the frontend entry of the design (`lib.load`, `read`, `elaborate`). The release `sc`
 //! runs it twice in separate folders; the two netlists must be byte-identical. The netlist is
 //! then checked against the RTL by the sign-off (`bench sec`, rIC3), and the area, the cells, the
 //! flops and the timing counts are printed next to the row of the reference synthesis. The exit
@@ -103,7 +103,7 @@ pub(crate) fn flow_text(job: &Job, sclibs: &[PathBuf], steps: &str) -> Result<St
     flow_text_with(job, sclibs, steps, None)
 }
 
-/// [`flow_text`] with the `black_boxes` param of `synth.elaborate`, when given.
+/// [`flow_text`] with the `black_boxes` param of `elaborate`, when given.
 pub(crate) fn flow_text_with(
     job: &Job,
     sclibs: &[PathBuf],
@@ -129,9 +129,9 @@ pub(crate) fn flow_text_with(
     let mut text = String::new();
     text += &step_text("load", "lib.load", &load)?;
     text.push('\n');
-    text += &step_text("read", "rtl.read", &read)?;
+    text += &step_text("read", "read", &read)?;
     text.push('\n');
-    text += &step_text("elaborate", "synth.elaborate", &elaborate)?;
+    text += &step_text("elaborate", "elaborate", &elaborate)?;
     text.push('\n');
     text += steps;
     Ok(text)
@@ -443,6 +443,7 @@ pub(crate) fn sc_leg(
         .args(["run", "flow.toml", "--color", "never"])
         .args(extra)
         .args(["--set", &dont_use_set(dont_use)?])
+        .args(["--set", "run.self_check=true"])
         .args(sets)
         .current_dir(work)
         .output()
@@ -493,12 +494,12 @@ impl Ours {
             ),
             (
                 "read",
-                "rtl.read",
+                "read",
                 serde_json::json!({"sources": ["rtl.sv"], "compilation_unit": "single"}),
             ),
             (
                 "elaborate",
-                "synth.elaborate",
+                "elaborate",
                 serde_json::json!({"top": [top]}),
             ),
             ("lower", "synth.lower", serde_json::json!({})),

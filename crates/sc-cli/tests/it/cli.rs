@@ -1418,7 +1418,7 @@ fn a_run_writes_phases_json_unless_no_phases_is_given() {
     assert!(!off.join("phases.json").exists());
 }
 
-/// Runs `rtl.read` (root `CC`) and `synth.elaborate` on `g.sv` with the pinned slang worker and
+/// Runs `read` (root `CC`) and `elaborate` on `g.sv` with the pinned slang worker and
 /// returns the exit code, standard error and the host directory of the source.
 fn run_rtl_flow(sv: &str) -> (i32, String, std::path::PathBuf) {
     let d = tempfile::tempdir().unwrap();
@@ -1429,7 +1429,7 @@ fn run_rtl_flow(sv: &str) -> (i32, String, std::path::PathBuf) {
         d.path(),
         "f.toml",
         &format!(
-            "[[step]]\npath = \"read\"\ncommand = \"rtl.read\"\nparams = {{ sources = [\"{0}/g.sv\"], roots = [\"CC={0}\"], compilation_unit = \"single\" }}\n\n[[step]]\npath = \"elab\"\ncommand = \"synth.elaborate\"\nparams = {{ top = [\"g\"] }}\n",
+            "[[step]]\npath = \"read\"\ncommand = \"read\"\nparams = {{ sources = [\"{0}/g.sv\"], roots = [\"CC={0}\"], compilation_unit = \"single\" }}\n\n[[step]]\npath = \"elab\"\ncommand = \"elaborate\"\nparams = {{ top = [\"g\"] }}\n",
             src.display()
         ),
     );
@@ -1448,7 +1448,7 @@ fn run_rtl_flow(sv: &str) -> (i32, String, std::path::PathBuf) {
 }
 
 /// An RTL diagnostic with a span is drawn with the file and the line of the text that
-/// `rtl.read` stored under its logical path (`CC/...`), not with the bytes of the span.
+/// `read` stored under its logical path (`CC/...`), not with the bytes of the span.
 #[test]
 #[ignore = "needs the pinned tools of nix develop .#synth"]
 fn rtl_diagnostics_have_snippets_from_the_stored_text() {

@@ -1,4 +1,4 @@
-//! `synth.elaborate`: the slang worker, the exchange check and the lowering to the Word IR.
+//! `elaborate`: the slang worker, the exchange check and the lowering to the Word IR.
 
 use std::sync::Arc;
 
@@ -14,8 +14,8 @@ use sc_frontend::slang;
 use sc_kernel::Ctx;
 use sc_pass::run_pass;
 use sc_synth::{
-    Canonicalize, WidthReduce, ResourceShare, FfExtract, Gvn, WordPassKnobs,
-    WordRefinement, WordSubject,
+    Canonicalize, FfExtract, Gvn, ResourceShare, WidthReduce, WordPassKnobs, WordRefinement,
+    WordSubject,
 };
 use sc_word::{VerifyOptions, WordKnobs, verify};
 use sc_worker::WorkerEnv;
@@ -29,7 +29,7 @@ pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(ElaborateCmd));
 }
 
-/// The parameters of `synth.elaborate`.
+/// The parameters of `elaborate`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ElaborateParams {
@@ -44,7 +44,7 @@ pub struct ElaborateParams {
     pub black_boxes: Vec<BlackBoxParam>,
 }
 
-/// One entry of `black_boxes` of `synth.elaborate`.
+/// One entry of `black_boxes` of `elaborate`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(test, derive(Clone))]
@@ -64,7 +64,7 @@ pub struct BlackBoxParam {
     pub cell: String,
 }
 
-/// The output of `synth.elaborate`.
+/// The output of `elaborate`.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct Elaborated {
     /// The number of Word modules made, library modules included.
@@ -85,11 +85,11 @@ impl Command<Ctx> for ElaborateCmd {
 
     fn meta(&self) -> CommandMeta {
         CommandMeta::new(
-            "synth.elaborate",
+            "elaborate",
             "Elaborate the RTL and lower it to the Word IR",
             CommandKind::Mutation,
             Stability::Experimental,
-            &["frontend", "worker", "word", "synth", "sat"],
+            &["frontend", "worker", "word", "synth", "run.self_check", "sat"],
             &[],
         )
         .with_description(
@@ -97,7 +97,7 @@ impl Command<Ctx> for ElaborateCmd {
             Name at least one top module. `parameters` overrides parameters of the top modules, each as `NAME=VALUE`. Instances of modules that the RTL does not define call library cells of the loaded library set.\n\n\
             `black_boxes` makes modules that the RTL defines stand for library cells, such as the empty module of a memory macro. An entry names a module definition, the parameter values a module must have (`NAME=VALUE`, the value as slang prints it), the parameters that do not change the cell (`ignore`, such as simulation settings) and the cell; every other parameter of the module must be listed, and the entry may list no parameter the module lacks. A module that an entry matches is not lowered and each of its instances is an instance of the cell: a port `p` of one bit is the pin `p` (or `p[0]` when the cell has no pin `p`), and a port of `w` bits is the pins `p[0]` to `p[w-1]`, bit `k` on `p[k]` (`RTL0267` when a port does not fit, `RTL0271` when its type does not bind bit by bit). A module of a named definition that no entry matches is `RTL0266`, with all its parameter values in the message; an entry that matches nothing is the warning `RTL0268`; a black box that is a top is `RTL0269`; a module that entries of two cells match is `RTL0270`; a malformed entry is `RTL0011` and an entry that names a parameter twice `RTL0012`.\n\n\
             Four knobs give slang the options that synthesis flows rely on. Two are off by default: `frontend.compat` (`vcs` is the compatibility mode of slang, `RTL0411`) and `frontend.allow_use_before_declare` (`RTL0412`). Two are on by default, as in a synthesis read: `frontend.translate_off` skips the text between `translate_off` and `translate_on` comments (`RTL0414` counts the regions) and `frontend.synthesis_define` defines the macro `SYNTHESIS` (`RTL0415` lists the defines). Each one that is on is reported in a note, because it changes what is read. The loop limit of a procedure is `frontend.unroll_limit`. There is no knob for time: slang always gets a default time scale for the design elements that have none, which IEEE 1800-2023 asks for once one element has one, and time has no meaning for synthesis (a `$time` or a time literal is an unsupported construct).\n\n\
-            After the lowering, the hold multiplexers of each register (`mux(s, x, q)` with `q` the register itself) become its enable and a branch to a constant its synchronous reset, in the priority the multiplexers give (`rst sync` when the reset wins, `rst sync_en` when the enable wins), and the multiplexers that nothing reads any more are removed. This step runs through the pass runner: with `synth.self_check` on, which is the default, every register is compared by its next state, and every output and instance pin, with the Word IR before the step on random patterns (`SYN0002` for a difference). Whatever that knob says, every register the step changes is also checked exactly over every value of its one-bit selects: by trying each value for at most 8 selects, by a SAT proof for more (`SYN0114` for a difference, `SYN0116` for a model of the proof that is not one). The check of one register reads at most 10000 multiplexers and control ops and the proof uses at most 10000 conflicts; a register whose check does not finish within that keeps its multiplexers as data (note `SYN0115`). Before that, a hold arm that is the register through `slice` and `concat` (a memory row that holds through the `concat` of all rows) becomes the register itself, so that each row hold is an enable. Then a hold that the data of a register already makes is removed: a hold multiplexer on top of the data, or the enable, when the data is the register itself on every bit wherever the hold does not load, as a memory written by rows under the same condition as its load enable is. That is proved per register over the atoms of the selects, run by run of bits, with the same bounds, and the register is checked again after the change (`SYN0117` for a difference, `SYN0119` for a model of the proof that is not one); a register whose proof does not finish keeps the hold (note `SYN0118`). The metrics `synth.elaborate.controls.*` count what it did.\n\n\
+            After the lowering, the hold multiplexers of each register (`mux(s, x, q)` with `q` the register itself) become its enable and a branch to a constant its synchronous reset, in the priority the multiplexers give (`rst sync` when the reset wins, `rst sync_en` when the enable wins), and the multiplexers that nothing reads any more are removed. This step runs through the pass runner: with `run.self_check` on (it is off by default, and tests, CI and the benchmarks turn it on), every register is compared by its next state, and every output and instance pin, with the Word IR before the step on random patterns (`SYN0002` for a difference). Whatever that knob says, every register the step changes is also checked exactly over every value of its one-bit selects: by trying each value for at most 8 selects, by a SAT proof for more (`SYN0114` for a difference, `SYN0116` for a model of the proof that is not one). The check of one register reads at most 10000 multiplexers and control ops and the proof uses at most 10000 conflicts; a register whose check does not finish within that keeps its multiplexers as data (note `SYN0115`). Before that, a hold arm that is the register through `slice` and `concat` (a memory row that holds through the `concat` of all rows) becomes the register itself, so that each row hold is an enable. Then a hold that the data of a register already makes is removed: a hold multiplexer on top of the data, or the enable, when the data is the register itself on every bit wherever the hold does not load, as a memory written by rows under the same condition as its load enable is. That is proved per register over the atoms of the selects, run by run of bits, with the same bounds, and the register is checked again after the change (`SYN0117` for a difference, `SYN0119` for a model of the proof that is not one); a register whose proof does not finish keeps the hold (note `SYN0118`). The metrics `elaborate.controls.*` count what it did.\n\n\
             On success the design holds the Word IR (`word`), a frozen copy of it (`word.golden`) and the request that was sent to the worker (`slang.bundle`), all set in one step. `equiv.frontend` checks the frozen copy against the RTL by running the worker on that recorded request. Only this command writes the copy. Running the command again replaces both.\n\n\
             Any error fails the command and leaves the design as it was. Warnings and notes are reported. The command needs the pinned slang worker (`SC_WORKERS`).",
         )
@@ -111,17 +111,17 @@ params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
 
 [[step]]
 path = "rtl"
-command = "rtl.read"
+command = "read"
 params = { sources = ["bench/reference/smoke/mac4.sv"], compilation_unit = "single" }
 
 [[step]]
 path = "elaborate"
-command = "synth.elaborate"
+command = "elaborate"
 params = { top = ["mac4"] }
 "#,
             ).with_worker(),
         ]})
-        .with_see_also(&["rtl.read", "lib.load"])
+        .with_see_also(&["read", "lib.load"])
         .with_diagnostics(&["RTL0008", "RTL0009", "RTL0010", "RTL0110", "RTL0266", "RTL0267", "RTL0268", "RTL0269", "RTL0270", "RTL0271", "RTL0272", "RTL0273", "RTL0274", "RTL0011", "RTL0012", "RTL0401", "RTL0302", "RTL0411", "RTL0412", "RTL0414", "RTL0415", "RTL0416", "RTL0417", "RTL0418", "RTL0419", "RTL0420", "RTL0421", "RTL0422", "RTL0423", "RTL0424", "WRK0101", "SYN0001", "SYN0002", "SYN0003", "SYN0004", "SYN0005", "SYN0006", "SYN0114", "SYN0115", "SYN0116", "SYN0117", "SYN0118", "SYN0119"])
         .with_undoable(true)
         .with_cancellable(true)
@@ -130,9 +130,9 @@ params = { top = ["mac4"] }
             FrameFacts::NONE,
         )
         .with_facts(
-            contract("synth.elaborate").requires,
-            contract("synth.elaborate").provides,
-            contract("synth.elaborate").invalidates,
+            contract("elaborate").requires,
+            contract("elaborate").provides,
+            contract("elaborate").invalidates,
         )
         .with_plain_strings(&[
             "top",
@@ -162,7 +162,7 @@ params = { top = ["mac4"] }
         let Some(rtl) = design.ext::<Rtl>(&RTL) else {
             return Err(Diagnostic::new(
                 NO_RTL,
-                "the design holds no RTL sources: run `rtl.read` first",
+                "the design holds no RTL sources: run `read` first",
             ));
         };
         let options = sc_frontend::exchange::bundle::SlangOptions::from_knobs(&ctx.env.knobs)?;
@@ -275,7 +275,7 @@ fn finish(
                 ] {
                     ctx.env.events.metric(
                         None,
-                        &format!("synth.elaborate.controls.{name}"),
+                        &format!("elaborate.controls.{name}"),
                         f64::from(v),
                     );
                 }
@@ -312,12 +312,12 @@ fn finish(
                 ] {
                     ctx.env
                         .events
-                        .metric(None, &format!("synth.elaborate.width_reduce.{name}"), v);
+                        .metric(None, &format!("elaborate.width_reduce.{name}"), v);
                 }
                 for rule in sc_word::NarrowRule::ALL {
                     ctx.env.events.metric(
                         None,
-                        &format!("synth.elaborate.width_reduce.rule.{}", rule.name()),
+                        &format!("elaborate.width_reduce.rule.{}", rule.name()),
                         f64::from(c.stats.count(*rule)),
                     );
                 }
@@ -337,11 +337,9 @@ fn finish(
                     ("cyclic", numbering.counts.cyclic),
                     ("tree_cuts", numbering.counts.tree_cuts),
                 ] {
-                    ctx.env.events.metric(
-                        None,
-                        &format!("synth.elaborate.gvn.{name}"),
-                        f64::from(v),
-                    );
+                    ctx.env
+                        .events
+                        .metric(None, &format!("elaborate.gvn.{name}"), f64::from(v));
                 }
             }
             n if n == Canonicalize::META.name => {
@@ -374,14 +372,14 @@ fn finish(
                 ] {
                     ctx.env.events.metric(
                         None,
-                        &format!("synth.elaborate.canonicalize.{name}"),
+                        &format!("elaborate.canonicalize.{name}"),
                         f64::from(v),
                     );
                 }
                 for rule in sc_word::Rule::ALL {
                     ctx.env.events.metric(
                         None,
-                        &format!("synth.elaborate.canonicalize.rule.{}", rule.name()),
+                        &format!("elaborate.canonicalize.rule.{}", rule.name()),
                         f64::from(c.stats.count(*rule)),
                     );
                 }
@@ -410,13 +408,13 @@ fn finish(
                 ] {
                     ctx.env.events.metric(
                         None,
-                        &format!("synth.elaborate.resource_share.{name}"),
+                        &format!("elaborate.resource_share.{name}"),
                         f64::from(v),
                     );
                 }
                 ctx.env.events.metric(
                     None,
-                    "synth.elaborate.resource_share.saved",
+                    "elaborate.resource_share.saved",
                     f64::from(u32::try_from(c.saved.max(0)).unwrap_or(u32::MAX)),
                 );
             }
@@ -436,11 +434,9 @@ fn finish(
             }
         }
         for (name, v) in [("decoder_candidates", groups), ("decoder_groups", shared)] {
-            ctx.env.events.metric(
-                None,
-                &format!("synth.elaborate.gvn.{name}"),
-                f64::from(v),
-            );
+            ctx.env
+                .events
+                .metric(None, &format!("elaborate.gvn.{name}"), f64::from(v));
         }
     }
     let op_total: usize = modules.iter().map(|m| ir.ops_of(*m).len()).sum();
@@ -473,7 +469,7 @@ fn finish(
     // The relations of an earlier run name registers of the old design.
     t.remove_extension(&sc_synth::SEQ_RELATIONS);
     t.remove_extension(&sc_synth::EQUIV_RECORD);
-    let _ = t.commit("synth.elaborate");
+    let _ = t.commit("elaborate");
     for d in diags {
         ctx.env.emit(d);
     }
@@ -584,6 +580,7 @@ mod tests {
             .chain(SlangKnobs::defs())
             .chain(WordKnobs::defs())
             .chain(sc_synth::SynthKnobs::defs())
+            .chain(sc_synth::RunSelfCheck::defs())
             .chain(sc_synth::WordPassKnobs::defs())
             .chain(sc_sat::SatKnobs::defs())
         {
@@ -941,7 +938,7 @@ mod tests {
         std::path::Path::new(crate::manifest_dir()).join("../..")
     }
 
-    /// Only `synth.elaborate` makes the frozen copy.
+    /// Only `elaborate` makes the frozen copy.
     #[test]
     fn only_elaborate_writes_golden() {
         assert_eq!(
@@ -951,7 +948,7 @@ mod tests {
     }
 
     /// Only `synth.check` and `equiv.frontend` name the extension in shipped code
-    /// (`synth.elaborate` makes the golden value with `.golden()`), and they only read it: they
+    /// (`elaborate` makes the golden value with `.golden()`), and they only read it: they
     /// never open a transaction, set an extension or make a golden value.
     #[test]
     fn only_check_reads_golden_and_never_writes_it() {

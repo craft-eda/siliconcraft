@@ -19,7 +19,7 @@ description: How a gate-level Verilog netlist becomes the implementation side of
 
 ## Memory black boxes
 
-The `black_boxes` of `equiv.netlist` are the entries that `synth.elaborate` of the netlist took, and the Liberty files of their views are in `liberty`. On the gold side the mapping (`sc_equiv_rtl::map::cells`, its own reading of the entries, not the code of the frontend) maps an instance of a matching module as the library cell of the entry, in the scope of the instance, with the expressions of its connections; the module body stays unread. No single matching entry is `EQV0195`.
+The `black_boxes` of `equiv.netlist` are the entries that `elaborate` of the netlist took, and the Liberty files of their views are in `liberty`. On the gold side the mapping (`sc_equiv_rtl::map::cells`, its own reading of the entries, not the code of the frontend) maps an instance of a matching module as the library cell of the entry, in the scope of the instance, with the expressions of its connections; the module body stays unread. No single matching entry is `EQV0195`.
 
 The cells are paired by path as for any cell without a function: their outputs are shared inputs of the miter and each input bit is a property, so the check proves that every memory sees the same request, address, data and mask in every step and that the logic around it agrees.
 

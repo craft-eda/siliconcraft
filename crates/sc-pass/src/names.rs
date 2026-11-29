@@ -61,6 +61,7 @@ pub const RENAMED_KNOBS: &[(&str, &str)] = &[
     ("synth.word.value_numbering", "synth.word.gvn"),
     ("synth.word.share_exclusive", "synth.word.resource_share"),
     ("synth.word.narrow", "synth.word.width_reduce"),
+    ("synth.self_check", "run.self_check"),
 ];
 
 /// The namespaces that a pass rename moved: `(old, new)`; a knob below the old namespace moves

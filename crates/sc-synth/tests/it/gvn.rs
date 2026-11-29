@@ -13,17 +13,13 @@
     reason = "tests; a, b are operands, s a select, t a one-hot select, w a width"
 )]
 
-use sc_api::knob::Knobs as _;
 use sc_bit::name_key;
 use sc_check::{CheckOpts, OutStatus, check_comb, comb_cut, pair};
 use sc_core::id::DpRegionId;
 use sc_kernel::{Env, Job};
 use sc_pass::run_pass;
 use sc_sat::{BatSolver, Budget};
-use sc_synth::{
-    LowerOpts, NumberingCounts, SynthKnobs, Gvn, WordRefinement, WordSubject, lower,
-    gvn,
-};
+use sc_synth::{Gvn, LowerOpts, NumberingCounts, WordRefinement, WordSubject, gvn, lower};
 use sc_word::{
     Bits, Evaluator, OpId, OpKind, OpSpec, Pred, ValueId, WModuleId, WordIr, number_module, refines,
 };
@@ -1042,7 +1038,7 @@ fn the_result_is_the_same_at_any_thread_count() {
 fn the_pass_runs_through_the_runner_and_its_self_check() {
     let ir = many_modules();
     let mut env = Env::default();
-    for d in SynthKnobs::defs() {
+    for d in sc_synth::dev_knob_defs() {
         env.knobs.insert(d.name, d.default);
     }
     env.step = "gvn".into();

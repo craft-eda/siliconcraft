@@ -1,7 +1,7 @@
 //! `equiv.netlist`: the RTL of the design checked against a gate-level netlist.
 //!
 //! The command is a query. It runs the pinned slang worker in its `--ast-json` mode on the
-//! request bundle that `synth.elaborate` recorded, and hands the AST and the netlist file to
+//! request bundle that `elaborate` recorded, and hands the AST and the netlist file to
 //! `sc_equiv::run::run_netlist_observed`, which reads the netlist and the Liberty files with its
 //! own mapping. It changes nothing in the design and succeeds only for the status `equivalent`.
 
@@ -47,7 +47,7 @@ pub struct NetlistParams {
     #[serde(default)]
     pub record: Option<String>,
     /// The modules of the RTL that stand for library cells: the `black_boxes` that
-    /// `synth.elaborate` of the netlist took, whose cells the Liberty files hold.
+    /// `elaborate` of the netlist took, whose cells the Liberty files hold.
     #[serde(default)]
     pub black_boxes: Vec<BlackBoxParam>,
     /// The directory of the run. It is created if it is missing. The command writes
@@ -85,10 +85,10 @@ impl Command<Ctx> for NetlistCmd {
             &["netlist", "liberty", "record"],
         )
         .with_description(
-            "Checks that the RTL of the design and a gate-level Verilog netlist compute the same value at every output bit of the top module after the reset phase, and that each bit can be defined. The RTL is mapped from slang's own AST, read by the pinned slang worker from the exact request that `synth.elaborate` sent (kept in the design as `slang.bundle`). The netlist is read from the file and its cells from the Liberty files, by the checker's own mapping, not from the design. Both become one model, and an independent checker has to accept the certificate of every proof (`equiv/verdict.json` lists the tools).\n\n\
+            "Checks that the RTL of the design and a gate-level Verilog netlist compute the same value at every output bit of the top module after the reset phase, and that each bit can be defined. The RTL is mapped from slang's own AST, read by the pinned slang worker from the exact request that `elaborate` sent (kept in the design as `slang.bundle`). The netlist is read from the file and its cells from the Liberty files, by the checker's own mapping, not from the design. Both become one model, and an independent checker has to accept the certificate of every proof (`equiv/verdict.json` lists the tools).\n\n\
             The command succeeds only for the status `equivalent`. A difference, an output bit with no reachable defined state, an undecided bit, a refused input and an internal error each fail it, with the summary of the verdict (`EQV0001` to `EQV0005`) and the reasons.\n\n\
             The clock is the knob `equiv.clock`; it has no default, and a run without it is `APP1001`. `[\"none\"]` is for a design without a register, otherwise give the port and `posedge`. `equiv.resets` maps the reset ports to `high` or `low`; empty means that the design has no reset port. `equiv.constants` holds input ports at 0 or 1 in every step (test ports), and `equiv.ignore_outputs` leaves out outputs that only the implementation has (a scan out); the result names both. The other knobs `equiv.*` have defaults, and a note `APP1003` states each one that has its default value. The checker needs the pinned tools of `SC_EQUIV_TOOLS` and the slang worker (`SC_WORKERS`).\n\n\
-            `black_boxes` takes the entries that `synth.elaborate` of the netlist took, with the Liberty files of their cells in `liberty`: a module of the RTL that an entry matches is not mapped, and each of its instances is the cell. The cells are not modelled: both sides read the same output values, and every input bit of a cell is a property. An instance of such a module with no single matching entry is `EQV0195`, and a connection of another width than its pin `EQV0196`. A malformed entry is `RTL0011` and an entry that names a parameter twice `RTL0012`.\n\n\
+            `black_boxes` takes the entries that `elaborate` of the netlist took, with the Liberty files of their cells in `liberty`: a module of the RTL that an entry matches is not mapped, and each of its instances is the cell. The cells are not modelled: both sides read the same output values, and every input bit of a cell is a property. An instance of such a module with no single matching entry is `EQV0195`, and a connection of another width than its pin `EQV0196`. A malformed entry is `RTL0011` and an entry that names a parameter twice `RTL0012`.\n\n\
             `out_dir` is the directory of the run: `bundle.json` (the request of the worker) and `equiv/` with `verdict.json`, `stats.json`, `report.txt` and the models, certificates and traces. The command clears `equiv/` first when an earlier run created it (it holds the marker `.sc-equiv-run`) or it is empty; any other `equiv/` is refused with `EQV0023` and left as it is. The phases are `read`, `miter`, `induct`, `cert`, `ric3` (engines `ric3` and `both`), `bmc` and `cover`, as far as the run gets.",
         )
         .with_examples(const { &[
@@ -105,12 +105,12 @@ params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
 
 [[step]]
 path = "rtl"
-command = "rtl.read"
+command = "read"
 params = { sources = ["crates/sc-app/help/data/sel_reg.sv"], compilation_unit = "single" }
 
 [[step]]
 path = "elaborate"
-command = "synth.elaborate"
+command = "elaborate"
 params = { top = ["sel_reg"] }
 
 [[step]]
@@ -142,7 +142,7 @@ params = { top = "sel_reg", netlist = "out/help/sel_reg.v", liberty = ["out/help
 "#,
             ).with_equiv_tools(),
         ]})
-        .with_see_also(&["equiv.frontend", "synth.elaborate", "io.write_verilog"])
+        .with_see_also(&["equiv.frontend", "elaborate", "io.write_verilog"])
         .with_diagnostics(&[
             "APP1001", "APP1002", "APP1003", "APP1004", "APP1007", "APP1008", "RTL0008",
             "EQV0001", "EQV0002", "EQV0003", "EQV0004", "EQV0005", "EQV0006",
@@ -197,7 +197,7 @@ fn run_with(ctx: &mut Ctx, p: &NetlistParams, host: &dyn Host) -> Result<Checked
     let Some(record) = snap.design.ext::<ElabBundle>(&ELAB_BUNDLE) else {
         return Err(Diagnostic::new(
             EQUIV_NETLIST_NO_BUNDLE,
-            "the design holds no record of the RTL request of `synth.elaborate`: run `rtl.read` and `synth.elaborate` in the flow first",
+            "the design holds no record of the RTL request of `elaborate`: run `read` and `elaborate` in the flow first",
         ));
     };
     let bundle = record.bytes();
@@ -242,7 +242,7 @@ fn run_with(ctx: &mut Ctx, p: &NetlistParams, host: &dyn Host) -> Result<Checked
     check(ctx, p, &job, runner.as_ref())
 }
 
-/// The black boxes of the param in the form of the check; checked as `synth.elaborate` checks
+/// The black boxes of the param in the form of the check; checked as `elaborate` checks
 /// them (`RTL0011`, `RTL0012`).
 fn gold_black_boxes(list: &[BlackBoxParam]) -> Result<Vec<BlackBoxEntry>, Diagnostic> {
     Ok(crate::synth::elaborate::black_boxes(list)?

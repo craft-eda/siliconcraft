@@ -9,7 +9,6 @@
 
 use std::collections::HashMap;
 
-use sc_api::knob::Knobs;
 use sc_bit::{BInstId, BModuleId, BitIr, BitPortDir, DffSpec, Lit, NodeKind, SetReset};
 use sc_check::CheckOpts;
 use sc_db::DpRegionTable;
@@ -17,11 +16,11 @@ use sc_kernel::Env;
 use sc_pass::run_pass;
 use sc_sat::Budget;
 use sc_synth::inline::inline_flat;
-use sc_synth::{BitRefinement, BitSubject, SeqConstprop, HoldInputs, Dce, SynthKnobs};
+use sc_synth::{BitRefinement, BitSubject, Dce, HoldInputs, SeqConstprop};
 
 fn env() -> Env {
     let mut env = Env::default();
-    for d in SynthKnobs::defs() {
+    for d in sc_synth::dev_knob_defs() {
         env.knobs.insert(d.name, d.default);
     }
     env.step = "sweep".into();

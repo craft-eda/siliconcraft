@@ -80,7 +80,7 @@ impl Command<Ctx> for FrontendCmd {
             &["liberty"],
         )
         .with_description(
-            "Checks that the RTL of the design and the frozen Word IR (`word.golden`, made by `synth.elaborate`) compute the same value at every output bit of the top module, and that each bit can be defined. The RTL is mapped from slang's own AST, read by the pinned slang worker from the exact request that `synth.elaborate` sent for the frozen Word IR (kept in the design as `slang.bundle`, so the RTL is the one the Word IR came from), and the Word IR from its printed text; both become one model, and an independent checker has to accept the certificate of every proof (`equiv/verdict.json` lists the tools). This is a check of the frontend, not of a netlist.\n\n\
+            "Checks that the RTL of the design and the frozen Word IR (`word.golden`, made by `elaborate`) compute the same value at every output bit of the top module, and that each bit can be defined. The RTL is mapped from slang's own AST, read by the pinned slang worker from the exact request that `elaborate` sent for the frozen Word IR (kept in the design as `slang.bundle`, so the RTL is the one the Word IR came from), and the Word IR from its printed text; both become one model, and an independent checker has to accept the certificate of every proof (`equiv/verdict.json` lists the tools). This is a check of the frontend, not of a netlist.\n\n\
             The command succeeds only for the status `equivalent`. A difference, an output bit with no reachable defined state, an undecided bit, a refused input and an internal error each fail it, with the summary of the verdict (`EQV0001` to `EQV0005`) and the reasons.\n\n\
             The clock is the knob `equiv.clock`; it has no default, and a run without it is `APP1001`. `[\"none\"]` is for a design without a register, otherwise give the port and `posedge`. `equiv.resets` maps the reset ports to `high` or `low`; empty means that the design has no reset port. `equiv.constants` holds input ports at 0 or 1 in every step (test ports), and `equiv.ignore_outputs` leaves out outputs that only the implementation has (a scan out); the result names both. The other knobs `equiv.*` (`time_s`, `induct_work`, `bmc_work`, `memory_mb`, `jobs`, `sim_rounds`, `seed`, `bmc_depth`, `x_rate_warn`, `unroll_cap`, `reset_steps`, `engine`, `checker`) have defaults, and a note `APP1003` states each one that has its default value. The checker needs the pinned tools of `SC_EQUIV_TOOLS` and the slang worker (`SC_WORKERS`).\n\n\
             `out_dir` is the directory of the run: `word.golden.txt` (the printed Word IR), `bundle.json` (the request of the worker) and `equiv/` with `verdict.json`, `stats.json`, `report.txt` and the models, certificates and traces. The command clears `equiv/` first when an earlier run created it (it holds the marker `.sc-equiv-run`) or it is empty; any other `equiv/` is refused with `EQV0023` and left as it is. The phases are `read`, `miter`, `induct`, `cert`, `ric3` (engines `ric3` and `both`), `bmc` and `cover`, as far as the run gets.",
@@ -99,12 +99,12 @@ params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
 
 [[step]]
 path = "rtl"
-command = "rtl.read"
+command = "read"
 params = { sources = ["crates/sc-app/help/data/sel_reg.sv"], compilation_unit = "single" }
 
 [[step]]
 path = "elaborate"
-command = "synth.elaborate"
+command = "elaborate"
 params = { top = ["sel_reg"] }
 
 [[step]]
@@ -114,7 +114,7 @@ params = { top = "sel_reg", out_dir = "out/help/equiv" }
 "#,
             ).with_equiv_tools(),
         ]})
-        .with_see_also(&["synth.elaborate", "synth.check", "rtl.read"])
+        .with_see_also(&["elaborate", "synth.check", "read"])
         .with_diagnostics(&[
             "APP1001", "APP1002", "APP1003", "APP1004", "APP1005", "APP1006", "RTL0008",
             "EQV0001", "EQV0002", "EQV0003", "EQV0004", "EQV0005", "EQV0006",
@@ -205,13 +205,13 @@ fn run_with(ctx: &mut Ctx, p: &FrontendParams, host: &dyn Host) -> Result<Checke
     let Some(golden) = design.ext::<WordIr>(&WORD_GOLDEN) else {
         return Err(Diagnostic::new(
             EQUIV_NO_GOLDEN,
-            "the design holds no frozen Word IR: run `synth.elaborate` first",
+            "the design holds no frozen Word IR: run `elaborate` first",
         ));
     };
     let Some(record) = design.ext::<ElabBundle>(&ELAB_BUNDLE) else {
         return Err(Diagnostic::new(
             EQUIV_NO_BUNDLE,
-            "the design holds no record of the request that made the frozen Word IR: run `synth.elaborate` again",
+            "the design holds no record of the request that made the frozen Word IR: run `elaborate` again",
         ));
     };
     let text = sc_word::text::print(golden, design);
@@ -317,7 +317,7 @@ pub(super) mod tests {
         output \"y\" %3\n}\n";
     const VAC: &str = "sc.word 1\nmodule \"run_vac\" {\n  %0 = input \"a\" : i1\n  \
         output \"y\" %0\n}\n";
-    /// What `synth.elaborate` recorded, with a parameter override that nothing else knows.
+    /// What `elaborate` recorded, with a parameter override that nothing else knows.
     const RECORD: &[u8] = b"{\"tops\":[\"run_mux\"],\"params\":[[\"W\",\"8\"]]}";
 
     /// The recorded AST `ast` and a certifaiger with the recorded answer `cert`, or none.
@@ -602,7 +602,7 @@ pub(super) mod tests {
         assert!(d.path().join("equiv/verdict.json").is_file());
     }
 
-    /// The worker gets the bytes that `synth.elaborate` recorded, they are the bundle.json of
+    /// The worker gets the bytes that `elaborate` recorded, they are the bundle.json of
     /// the run, and the verdict records their hash.
     #[test]
     fn the_recorded_bundle_is_what_the_check_uses() {

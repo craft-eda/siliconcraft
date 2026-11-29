@@ -317,7 +317,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SOURCE_REPEATED,
         summary: "source file listed more than once",
-        explanation: "A source file is listed again in `sources` of `rtl.read`, by the same \
+        explanation: "A source file is listed again in `sources` of `read`, by the same \
                       path or by another path that names the same file (the canonical host \
                       path decides, so a symlink or a `.` segment does not make a second \
                       file). The file is read once, at its first position, and the warning names \
@@ -343,7 +343,7 @@ pub const CODES: &[CodeInfo] = &[
         code: PATH_OUTSIDE_ROOTS,
         summary: "logical path is not relative",
         explanation: "The logical path of an RTL file or include directory is absolute, or it \
-                      contains a `..` or `.` segment. A path under a named root of `rtl.read` \
+                      contains a `..` or `.` segment. A path under a named root of `read` \
                       is made relative to it first, so an absolute path here is under no root. \
                       The message names only the last segment of the path, or `the path` when \
                       that segment is empty, `.` or `..`, never a host directory. Give a \
@@ -361,7 +361,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: ROOT_SPEC,
         summary: "root is not NAME=DIR",
-        explanation: "A root of `rtl.read` is not written `NAME=DIR`: it has no `=`, its name \
+        explanation: "A root of `read` is not written `NAME=DIR`: it has no `=`, its name \
                       is empty, is `.` or `..`, or has a character other than `A-Z a-z 0-9 . _ \
                       -`, or its directory is empty. The message gives the number of the \
                       root in the list, never its text, because the directory is a host path. \
@@ -370,13 +370,13 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: NO_TOP,
         summary: "no top module given, or an empty name",
-        explanation: "`synth.elaborate` has an empty list of top modules, or a top module \
+        explanation: "`elaborate` has an empty list of top modules, or a top module \
                       whose name is empty. Name at least one top module. Severity: error.",
     },
     CodeInfo {
         code: BLACK_BOX_ENTRY,
         summary: "black-box entry is malformed",
-        explanation: "An entry of `black_boxes` of `synth.elaborate` has a module name that is \
+        explanation: "An entry of `black_boxes` of `elaborate` has a module name that is \
                       not an identifier, an empty cell name, a parameter that is not written \
                       `NAME=VALUE` with an identifier as the name, or a name in `ignore` that is \
                       not an identifier. The message names the entry. Severity: error.",
@@ -384,7 +384,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BLACK_BOX_DUPLICATE,
         summary: "black-box entry names a parameter twice",
-        explanation: "An entry of `black_boxes` of `synth.elaborate` names one parameter twice: \
+        explanation: "An entry of `black_boxes` of `elaborate` names one parameter twice: \
                       twice in `parameters`, twice in `ignore`, or once in each. A module has \
                       each parameter once, so the entry would not say which value it means. \
                       The message names the entry and the parameter. Severity: error.",
@@ -392,15 +392,15 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: PARAM_OVERRIDE,
         summary: "parameter override is not NAME=VALUE",
-        explanation: "A parameter override of `synth.elaborate` is not written `NAME=VALUE` \
+        explanation: "A parameter override of `elaborate` is not written `NAME=VALUE` \
                       with an identifier as the name. The message names the override. \
                       Severity: error.",
     },
     CodeInfo {
         code: NO_RTL,
         summary: "no RTL sources",
-        explanation: "`synth.elaborate` ran on a design that holds no RTL sources. Run \
-                      `rtl.read` first. Severity: error.",
+        explanation: "`elaborate` ran on a design that holds no RTL sources. Run \
+                      `read` first. Severity: error.",
     },
     CodeInfo {
         code: EXCHANGE_INVALID,
@@ -925,32 +925,32 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RTL0266,
         summary: "black-box module matches no entry",
-        explanation: "The `black_boxes` of `synth.elaborate` name this module definition, so each of its modules must be an instance of a library cell, but no entry has the parameter values of this module. An entry matches a module when the definition is its `module`, every parameter of the module that the entry does not name in `ignore` is listed with the value that slang gives, as text, and the entry lists no parameter that the module does not have. The message names the module and lists all of its parameter values. Add an entry for these values, or remove the definition from `black_boxes`. Severity: error.",
+        explanation: "The `black_boxes` of `elaborate` name this module definition, so each of its modules must be an instance of a library cell, but no entry has the parameter values of this module. An entry matches a module when the definition is its `module`, every parameter of the module that the entry does not name in `ignore` is listed with the value that slang gives, as text, and the entry lists no parameter that the module does not have. The message names the module and lists all of its parameter values. Add an entry for these values, or remove the definition from `black_boxes`. Severity: error.",
     },
     CodeInfo {
         code: RTL0267,
         summary: "black-box port does not fit the cell",
-        explanation: "A module that a `black_boxes` entry of `synth.elaborate` makes an instance of a library cell has a port that does not fit the pins of the cell. A port `p` of one bit is the pin `p`, or `p[0]` when the cell has no pin `p`; a port of `w` bits is the pins `p[0]` to `p[w-1]`, bit `k` on `p[k]` (the type of the port is `RTL0271`). Each pin must exist, be a signal or clock pin and have the direction of the port (an inout port needs signal or analog pins that are inout); every signal input of the cell must be reached by a port; and two modules that name the same cell must have the same ports. The message names the module, the port or pin and the cell. Severity: error.",
+        explanation: "A module that a `black_boxes` entry of `elaborate` makes an instance of a library cell has a port that does not fit the pins of the cell. A port `p` of one bit is the pin `p`, or `p[0]` when the cell has no pin `p`; a port of `w` bits is the pins `p[0]` to `p[w-1]`, bit `k` on `p[k]` (the type of the port is `RTL0271`). Each pin must exist, be a signal or clock pin and have the direction of the port (an inout port needs signal or analog pins that are inout); every signal input of the cell must be reached by a port; and two modules that name the same cell must have the same ports. The message names the module, the port or pin and the cell. Severity: error.",
     },
     CodeInfo {
         code: RTL0268,
         summary: "black-box entry matches no module",
-        explanation: "An entry of `black_boxes` of `synth.elaborate` matches no module of the elaborated design: no module has its definition name and parameter values. The entry does nothing. The message names the entry. Severity: warning.",
+        explanation: "An entry of `black_boxes` of `elaborate` matches no module of the elaborated design: no module has its definition name and parameter values. The entry does nothing. The message names the entry. Severity: warning.",
     },
     CodeInfo {
         code: RTL0269,
         summary: "black-box module is a top",
-        explanation: "A module that a `black_boxes` entry of `synth.elaborate` makes an instance of a library cell is a top module of the design, so there is no instance to replace. The message names the module. Severity: error.",
+        explanation: "A module that a `black_boxes` entry of `elaborate` makes an instance of a library cell is a top module of the design, so there is no instance to replace. The message names the module. Severity: error.",
     },
     CodeInfo {
         code: RTL0270,
         summary: "module matches black-box entries of different cells",
-        explanation: "Two or more entries of `black_boxes` of `synth.elaborate` match the same module and name different cells, so the cell of its instances is not decided. The message names the module and the cells. Severity: error.",
+        explanation: "Two or more entries of `black_boxes` of `elaborate` match the same module and name different cells, so the cell of its instances is not decided. The message names the module and the cells. Severity: error.",
     },
     CodeInfo {
         code: RTL0271,
         summary: "black-box port type does not bind bit by bit",
-        explanation: "A module that a `black_boxes` entry of `synth.elaborate` makes an instance of a library cell has a port whose type does not bind its bits to the pins by their index. Bit `k` of a port goes to pin `p[k]`, so a port must be a packed vector whose packed ranges all run down to 0 (`[n:0]`, `[m:0][n:0]`) and whose width is a whole number of the elements that the ranges count (an array of a packed struct has the width of its elements in each): a range such as `[0:3]` or `[8:1]` would put a bit on another pin, and an unpacked array or struct, even of one element, has no packed bit order of its own. The message names the module, the port, its declared range or kind of type, and the cell. Severity: error.",
+        explanation: "A module that a `black_boxes` entry of `elaborate` makes an instance of a library cell has a port whose type does not bind its bits to the pins by their index. Bit `k` of a port goes to pin `p[k]`, so a port must be a packed vector whose packed ranges all run down to 0 (`[n:0]`, `[m:0][n:0]`) and whose width is a whole number of the elements that the ranges count (an array of a packed struct has the width of its elements in each): a range such as `[0:3]` or `[8:1]` would put a bit on another pin, and an unpacked array or struct, even of one element, has no packed bit order of its own. The message names the module, the port, its declared range or kind of type, and the cell. Severity: error.",
     },
     CodeInfo {
         code: RTL0272,

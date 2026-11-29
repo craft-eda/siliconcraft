@@ -1,8 +1,8 @@
-//! The `filelist.f` of a PULP variant and the `rtl.read` job made from it.
+//! The `filelist.f` of a PULP variant and the `read` job made from it.
 //!
 //! A file list line is a source path, `+incdir+DIR[+DIR...]` or `+define+NAME[=VALUE][+...]`;
 //! paths are relative to the variant directory. Any other option is an error, so a new
-//! package with a new option is seen. `rtl.read` reads only the files it is given, so the
+//! package with a new option is seen. `read` reads only the files it is given, so the
 //! headers are the files that the sources reach by `` `include ``, found in the directory of
 //! the including file and then in the include directories.
 
@@ -19,7 +19,7 @@ use crate::corpus::Job;
 /// The file of the replaced sources, relative to the repository root.
 pub(crate) const REPLACE: &str = "bench/corpus/pulp-replace.toml";
 
-/// The folder of the copies, relative to the repository root; the root `CORPUS` of `rtl.read`.
+/// The folder of the copies, relative to the repository root; the root `CORPUS` of `read`.
 pub(crate) const CORPUS_DIR: &str = "bench/corpus";
 
 /// The replaced sources, read at build time.
@@ -249,7 +249,7 @@ pub(crate) fn headers(list: &FileList) -> Result<Vec<PathBuf>> {
     Ok(out)
 }
 
-/// The `rtl.read` and `synth.elaborate` job of a variant: its files under the root `PULP` (the
+/// The `read` and `elaborate` job of a variant: its files under the root `PULP` (the
 /// package `pkg`), one compilation unit, the top of the manifest.
 pub(crate) fn job(pkg: &Path, list: &FileList, top: &str) -> Result<Job> {
     job_of("PULP", pkg, list, top)

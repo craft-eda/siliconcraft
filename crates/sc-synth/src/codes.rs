@@ -575,7 +575,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0005,
         summary: "the self-check is off",
-        explanation: "The knob `synth.self_check` is false, so the result of the pass was \
+        explanation: "The knob `run.self_check` is false, so the result of the pass was \
                       verified but not compared with its input. Turn the knob on for any run \
                       whose result is used. Severity: note.",
     },
@@ -764,7 +764,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0109,
         summary: "the design has no Word IR",
-        explanation: "`synth.lower` lowers the Word IR of the design, and the design has none. Run `synth.elaborate` first. Severity: error.",
+        explanation: "`synth.lower` lowers the Word IR of the design, and the design has none. Run `elaborate` first. Severity: error.",
     },
     CodeInfo {
         code: SYN0110,
@@ -1064,7 +1064,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0513,
         summary: "several modules are not instantiated, so the netlist has no top",
-        explanation: "The Bit IR has more than one module that no other module instantiates, as when `synth.elaborate` was given several top modules. The design stores one top, so the netlist is written without it and the modules stay as they are. With `synth.self_check` on, `synth.map` then fails with `SYN0518`, because the self-check imports the netlist from its top and does not guess one; with it off, the netlist is written and this warning names the modules. Elaborate one top module or instantiate the others under it. Severity: warning.",
+        explanation: "The Bit IR has more than one module that no other module instantiates, as when `elaborate` was given several top modules. The design stores one top, so the netlist is written without it and the modules stay as they are. With `run.self_check` on, `synth.map` then fails with `SYN0518`, because the self-check imports the netlist from its top and does not guess one; with it off, the netlist is written and this warning names the modules. Elaborate one top module or instantiate the others under it. Severity: warning.",
     },
     CodeInfo {
         code: SYN0506,
@@ -1154,7 +1154,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0532,
         summary: "the design holds no frozen Word IR",
-        explanation: "`synth.check` compares the netlist with the frozen copy of the Word IR that `synth.elaborate` makes, and the design has none. Run `synth.elaborate` first. Severity: error.",
+        explanation: "`synth.check` compares the netlist with the frozen copy of the Word IR that `elaborate` makes, and the design has none. Run `elaborate` first. Severity: error.",
     },
     CodeInfo {
         code: SYN0533,
@@ -1449,7 +1449,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1002,
         summary: "the design has no single top module to inline into",
-        explanation: "`synth.lower` copies every instance into the one top module of the design (`synth.elaborate` records the tops). The design has none or several, so there is no one body to make. The message gives the number of tops and names the `top` parameter of `synth.elaborate`. The design is as it was. Severity: error.",
+        explanation: "`synth.lower` copies every instance into the one top module of the design (`elaborate` records the tops). The design has none or several, so there is no one body to make. The message gives the number of tops and names the `top` parameter of `elaborate`. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1003,
@@ -1574,7 +1574,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1116,
         summary: "the register correspondence of synth.remove_unread has no frozen Word IR",
-        explanation: "`synth.remove_unread` runs the register correspondence (`synth.scorr`, on by default). Its base case is asked on the golden side, the frozen copy of the Word IR that `synth.elaborate` makes, lowered again, and the design has none. Run `synth.elaborate` first, or switch `synth.scorr` off. Severity: error.",
+        explanation: "`synth.remove_unread` runs the register correspondence (`synth.scorr`, on by default). Its base case is asked on the golden side, the frozen copy of the Word IR that `elaborate` makes, lowered again, and the design has none. Run `elaborate` first, or switch `synth.scorr` off. Severity: error.",
     },
     CodeInfo {
         code: SYN1117,

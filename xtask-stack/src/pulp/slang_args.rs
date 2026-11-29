@@ -2,7 +2,7 @@
 //!
 //! The package reads every variant with `PACKAGE_ARGS` (`common/yosys.tcl`) and the options of
 //! the variant's `yosys-slang.args` (the manifest's `slang_args`). `translate` maps each
-//! option to a knob of `rtl.read` and `synth.elaborate`, or says why it needs none. An option
+//! option to a knob of `read` and `elaborate`, or says why it needs none. An option
 //! it does not know is an error, so a new option of the package is never skipped silently.
 
 use anyhow::{Result, bail};

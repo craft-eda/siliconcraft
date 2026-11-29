@@ -14,8 +14,8 @@ use sc_api::fact::{Fact, FactSet, FrameFacts};
 use sc_api::knob::KnobDef;
 use sc_pass::{CheckKind, IrKind, PassMeta, SubjectCodes, walk};
 use sc_synth::{
-    Canonicalize, ClockGating, SeqConstprop, WidthReduce, Scorr, Dce,
-    ResourceShare, FfExtract, Gvn, runner_codes,
+    Canonicalize, ClockGating, Dce, FfExtract, Gvn, ResourceShare, Scorr, SeqConstprop,
+    WidthReduce, runner_codes,
 };
 
 use crate::codes;
@@ -33,7 +33,7 @@ pub(crate) struct Pipeline {
 /// The default pipeline of every command that runs passes.
 pub(crate) static PIPELINES: &[Pipeline] = &[
     Pipeline {
-        command: "synth.elaborate",
+        command: "elaborate",
         passes: &[
             FfExtract::META,
             WidthReduce::META,
@@ -45,11 +45,7 @@ pub(crate) static PIPELINES: &[Pipeline] = &[
     },
     Pipeline {
         command: "synth.remove_unread",
-        passes: &[
-            SeqConstprop::META,
-            Scorr::META,
-            Dce::META,
-        ],
+        passes: &[SeqConstprop::META, Scorr::META, Dce::META],
         subject: runner_codes,
     },
     Pipeline {
@@ -453,14 +449,21 @@ mod tests {
         meta.knobs = knob_list;
         let opts: &'static [(&str, &str)] = Box::leak(Box::new([("x", name)]));
         let pass = ClockGating::META.with_knobs(knob_list).with_options(opts);
-        let d =
-            check_pipeline("synth.clock_gating", &meta, &[pass], &runner_codes(), &table).unwrap();
+        let d = check_pipeline(
+            "synth.clock_gating",
+            &meta,
+            &[pass],
+            &runner_codes(),
+            &table,
+        )
+        .unwrap();
         assert_eq!(d.code().as_str(), "APP0044", "{name}");
         // A run knob is refused the same way, whatever its class.
         let run = ClockGating::META
             .with_knobs(&["synth", "sat", "run"])
             .with_options(&[("seed", "run.seed")]);
-        let d = check_pipeline("synth.clock_gating", &meta, &[run], &runner_codes(), &table).unwrap();
+        let d =
+            check_pipeline("synth.clock_gating", &meta, &[run], &runner_codes(), &table).unwrap();
         assert_eq!(d.code().as_str(), "APP0044");
     }
 
@@ -479,10 +482,7 @@ mod tests {
             Some("APP0046")
         );
         let wrong = FfExtract::META.with_facts(&[Fact::Word], &[Fact::Bit], &[]);
-        assert_eq!(
-            check("synth.elaborate", &[wrong]).as_deref(),
-            Some("APP0046")
-        );
+        assert_eq!(check("elaborate", &[wrong]).as_deref(), Some("APP0046"));
     }
 
     #[test]
@@ -513,7 +513,7 @@ mod tests {
         let first = FfExtract::META.with_facts(&[Fact::Word], &[], &[Fact::Netlist]);
         let second = WidthReduce::META.with_facts(&[Fact::Netlist], &[], &[]);
         assert_eq!(
-            check("synth.elaborate", &[first, second]).as_deref(),
+            check("elaborate", &[first, second]).as_deref(),
             Some("APP0048")
         );
     }

@@ -42,11 +42,11 @@ A command that runs several passes lists them in `sc help <command>`. A step can
 [[step]]
 path = "gate"
 command = "synth.clock_gating"
-pipeline = "bit(clock_gate{min_width=2})"
+pipeline = "bit(clock_gating{min_width=2})"
 ```
 
 - To leave a pass out, name the others. Leave out a pass that has an enable knob only after you switch the knob off (`synth.seq_constprop` and `synth.scorr` for `seq_constprop` and `scorr`); the flow stops at `prepare` otherwise.
-- To change a setting for one pass only, write it as an option: `clock_gate{min_width=2}` sets `synth.clock_gating.min_width` for that pass and leaves the knob alone for every other step. Setting the same knob with `--set` as well is an error.
+- To change a setting for one pass only, write it as an option: `clock_gating{min_width=2}` sets `synth.clock_gating.min_width` for that pass and leaves the knob alone for every other step. Setting the same knob with `--set` as well is an error.
 - To see what a pass can do, run `sc help pass <name>`. It lists the options, the knob each one sets and the check of the pass.
 
 A step with a `pipeline` key has its own hash, also when the key spells out the default list, so a checkpoint of a step without the key is not reused. The grammar is on the [flow file](/reference/flow-file/) page, and every pass has a page in the [pass reference](/reference/passes/).

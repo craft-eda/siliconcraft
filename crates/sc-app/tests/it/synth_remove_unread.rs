@@ -56,8 +56,10 @@ fn ctx(reg: &Registry, bit: Option<BitIr>) -> Ctx {
     for k in reg.knobs() {
         knobs.insert(k.name.clone(), k.default.clone());
     }
+    // The tests run the self-checks (`run.self_check` is off by default).
+    knobs.insert("run.self_check".into(), sc_api::knob::KnobValue::Bool(true));
     // These tests build the Bit IR by hand: the register correspondence needs the frozen Word IR
-    // that `synth.elaborate` makes (`SYN1116`), and has its own tests.
+    // that `elaborate` makes (`SYN1116`), and has its own tests.
     knobs.insert("synth.scorr".into(), KnobValue::Bool(false));
     c.env.knobs = knobs;
     if let Some(b) = bit {
@@ -99,6 +101,7 @@ fn contract_and_knobs() {
         m.knobs,
         [
             "synth",
+            "run.self_check",
             "hier",
             "equiv.resets",
             "equiv.clock",

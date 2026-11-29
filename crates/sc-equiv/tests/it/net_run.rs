@@ -1012,7 +1012,7 @@ const MEM_LIB: &str = "library (mem) {
 }
 ";
 
-/// The netlist of `net_bbmem`, the memories as `synth.elaborate` writes them.
+/// The netlist of `net_bbmem`, the memories as `elaborate` writes them.
 const BBMEM: &str = "module net_bbmem (clk_i, en_i, d_i, q_o, w_o);
   input clk_i, en_i;
   input [7:0] d_i;

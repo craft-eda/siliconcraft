@@ -3,12 +3,12 @@
 //! - `ibex.toml` and `epfl.toml` are manifests: a nix input `root` (`SC_IBEX`, `SC_EPFL`),
 //!   the shared `[rtl]` settings and one `[[design]]` per design. The paths are relative to the
 //!   root; a path that starts with `BENCH/` is under `bench/frontend`. The files are read by
-//!   `rtl.read` with the roots `IBEX=$SC_IBEX` (and so on) and `BENCH=<repo>/bench/frontend`,
+//!   `read` with the roots `IBEX=$SC_IBEX` (and so on) and `BENCH=<repo>/bench/frontend`,
 //!   so the logical paths are the same on every machine.
 //! - `sv-tests.tsv` lists the tests that the selection rule ([`selected`]) picks from
 //!   `$SC_SV_TESTS` and the outcome that each must have: `ok` or the first error code.
 //!
-//! Every design runs through the commands `rtl.read` and `synth.elaborate` of an
+//! Every design runs through the commands `read` and `elaborate` of an
 //! [`sc_app::session::Session`] with the pinned worker, and the manifest designs run twice. The
 //! sizes that the limits bound are measured on a second path: the exchange of the same request
 //! is read and lowered with `frontend.array_warn_bits` 0, so that every array is reported, and
@@ -135,7 +135,7 @@ pub(crate) struct Entry {
     #[serde(default)]
     pub headers: Vec<String>,
     /// The library the design instantiates cells of (`sky130_hd`); it is loaded before
-    /// `rtl.read`, so the cells become library modules.
+    /// `read`, so the cells become library modules.
     pub library: Option<String>,
 }
 
@@ -202,7 +202,7 @@ pub(crate) struct Job {
     pub parameters: Vec<String>,
     /// The knobs to set, as `--set` does, in order.
     pub knobs: Vec<(String, KnobValue)>,
-    /// The library to load before `rtl.read`.
+    /// The library to load before `read`.
     pub library: Option<String>,
 }
 
@@ -296,7 +296,7 @@ pub(crate) struct Run {
     pub diags: Vec<Diagnostic>,
     /// Whether every step ended well.
     pub ok: bool,
-    /// The Word IR, when `synth.elaborate` ran to the end.
+    /// The Word IR, when `elaborate` ran to the end.
     pub word: Option<Word>,
     /// The RTL of the design.
     pub(crate) rtl: Option<Rtl>,
@@ -481,18 +481,18 @@ impl Runner {
         Ok(self.sclib.get_or_init(|| out))
     }
 
-    /// Runs `rtl.read` and `synth.elaborate` for `job`.
+    /// Runs `read` and `elaborate` for `job`.
     pub(crate) fn run(&self, job: &Job) -> Result<Run> {
         self.run_checked(job, false)
     }
 
-    /// Runs `rtl.read` only; `Run::rtl` holds the RTL.
+    /// Runs `read` only; `Run::rtl` holds the RTL.
     pub(crate) fn read(&self, job: &Job) -> Result<Run> {
         self.run_with(job, false, &Macros::read_only())
     }
 
     /// Like `run`, with the macro libraries loaded and the black boxes passed to
-    /// `synth.elaborate`.
+    /// `elaborate`.
     pub(crate) fn run_with_macros(&self, job: &Job, macros: &Macros) -> Result<Run> {
         self.run_with(job, false, macros)
     }
@@ -541,9 +541,9 @@ impl Runner {
             let load = serde_json::json!({"corner": "tt", "sclib": sclibs});
             text += &step_text("load", "lib.load", &load)?;
         }
-        text += &step_text("read", "rtl.read", &read)?;
+        text += &step_text("read", "read", &read)?;
         if !macros.read_only {
-            text += &step_text("elaborate", "synth.elaborate", &elaborate)?;
+            text += &step_text("elaborate", "elaborate", &elaborate)?;
         }
         let flow = Flow::parse(&text, "corpus.toml", &self.reg)
             .map_err(|d| anyhow!("flow: {}", d.message))?;
@@ -604,9 +604,9 @@ impl Runner {
 pub(crate) struct Macros {
     /// The compiled libraries of the views, for `lib.load`.
     pub sclibs: Vec<PathBuf>,
-    /// The `black_boxes` entries of `synth.elaborate`.
+    /// The `black_boxes` entries of `elaborate`.
     pub black_boxes: Vec<serde_json::Value>,
-    /// Stop after `rtl.read`.
+    /// Stop after `read`.
     pub read_only: bool,
 }
 

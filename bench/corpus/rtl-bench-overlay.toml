@@ -3,7 +3,7 @@
 # covers it). One row per fact, each with a reason. `redundant_in` names the release of the
 # package that is expected to make the row unnecessary; a row without it stays.
 #
-# `[[define]]`: a macro defined at analysis for one variant (a `rtl.read` define and a `-D` of the
+# `[[define]]`: a macro defined at analysis for one variant (a `read` define and a `-D` of the
 # reference run). `[[macro]]`: a module that the variant keeps as a macro and the package does not
 # list. `[[sdc_skip]]`: a command of a constraint file that the flow leaves out (file, line,
 # reason; a warning names it). `[[sdc_unresolved]]`: objects of the files that the netlist cannot

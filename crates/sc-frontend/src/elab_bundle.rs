@@ -1,4 +1,4 @@
-//! The request bundle that `synth.elaborate` sent to the slang worker, kept next to the frozen
+//! The request bundle that `elaborate` sent to the slang worker, kept next to the frozen
 //! Word IR.
 //!
 //! The bytes are the exact `bundle.json` of the elaboration: the sources, the tops, the

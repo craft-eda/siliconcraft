@@ -1,74 +1,31 @@
 # The flow of `cargo xtask bench synth-area` for one pinned design, after the three steps that
-# the command writes from the frontend entry of the design (`lib.load`, `rtl.read` and
-# `synth.elaborate`). It runs in a folder where `in/design.sdc` is the constraint file of the
+# the command writes from the frontend entry of the design (`lib.load`, `read` and
+# `elaborate`). It runs in a folder where `in/design.sdc` is the constraint file of the
 # design, and writes into `out/`. `synth.dont_use` is set on the command line from the
 # `dont_use` list of the library entry of `bench/reference/synth.toml`.
 #
 # Our own netlist with buffering, then the same timing report as the reference row (no wires, both delay modes),
 # then a placement that must be legal. Area is only reported: no step has a delay target.
 
-[[step]]
-path = "lower"
-command = "synth.lower"
-params = {}
-
-[[step]]
-path = "sweep"
-command = "synth.remove_unread"
-params = {}
-
-[[step]]
-path = "opt"
-command = "synth.logic_opt"
-params = {}
-
-[[step]]
-path = "clock_gate"
-command = "synth.clock_gate"
-params = {}
-
+# The constraints come first: `synthesize` chooses the architecture of the adders under them.
 [[step]]
 path = "constraints"
 command = "io.read_sdc"
 params = { files = ["in/design.sdc"] }
 
+# The whole synthesis pipeline: lower, sweep, logic optimization, clock gating, datapath, map,
+# one copy of every non-MIB module (`opt.buffer` refuses a shared module), tie cells, and the
+# buffer trees of the high-fanout nets on a trial placement. The timing remap is off: the
+# flow measures area, and no step has a delay target. `opt.buffers`, `synth.wire.site`,
+# `synth.wire.io_layers_horizontal`, `synth.wire.io_layers_vertical` and the wire RC `wire.*`
+# come from the library entry of `bench/reference/synth.toml` on the command line.
 [[step]]
-path = "datapath"
-command = "synth.datapath"
-params = {}
+path = "synthesize"
+command = "synthesize"
+params = { buffering = "full" }
+knobs = { "opt.remap_timing.enabled" = false }
 
-[[step]]
-path = "map"
-command = "synth.map"
-params = {}
-
-[[step]]
-path = "ties"
-command = "synth.insert_ties"
-params = {}
-
-# Every non-MIB module gets its own copy (`opt.buffer` refuses a shared module), the
-# design rules are counted without wires, the high-fanout nets get buffer trees on a trial
-# placement, and the rules are counted again, from the Liberty tables. `opt.buffers`,
-# `synth.wire.site`, `synth.wire.io_layers_horizontal`, `synth.wire.io_layers_vertical` and the
-# wire RC `wire.*` come from the library entry of `bench/reference/synth.toml` on the command
-# line.
-[[step]]
-path = "uniquify"
-command = "design.uniquify"
-params = {}
-
-[[step]]
-path = "drc_before"
-command = "timing.drc"
-params = {}
-knobs = { "timing.wire" = "none", "timing.delay_calc" = "correlate" }
-
-[[step]]
-path = "buffer"
-command = "opt.buffer"
-params = {}
-
+# The design rules, counted from the Liberty tables.
 [[step]]
 path = "drc_after"
 command = "timing.drc"

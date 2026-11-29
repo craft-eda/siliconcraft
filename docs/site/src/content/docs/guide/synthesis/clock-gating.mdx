@@ -15,20 +15,18 @@ A clock gate stops the clock of registers that do not change. This page covers h
 Finding registers that can share a gated clock.
 </GuideSection>
 
-`synth.clock_gating` puts one clock gate in front of the registers that share
-a clock and an enable. It is on by default: add the step after
-`synth.logic_opt` and before `synth.map`, and it runs.
+`synthesize` puts one clock gate in front of the registers that share
+a clock and an enable. It is on by default: the stage `clock_gating` runs
+after the logic optimization and before the choice of the adders.
 
 ```toml
 [[step]]
-path = "clock_gate"
-command = "synth.clock_gating"
+path = "synthesize"
+command = "synthesize"
 ```
 
 To turn it off, set the knob in the `[knobs]` table of the flow file. The
-step then changes nothing, and the lowering is as it is without the pass. A
-flow that has no gating step still keeps the enables on the flops while the
-knob is on, so turn the knob off in such a flow:
+stage then changes nothing, and the lowering is as it is without the pass:
 
 ```toml
 [knobs]
@@ -38,11 +36,11 @@ knob is on, so turn the knob off in such a flow:
 The help of the command has a complete flow.
 
 With the knob on (the default) and a usable clock-gate cell in the library,
-`synth.lower` keeps the enable of every register on its flop. A register
+the lowering keeps the enable of every register on its flop. A register
 that no gate takes still gets its enable from the mapper. Where no library
 flop carries the enable (a register with an asynchronous reset and an
 enable in sky130), the mapper builds it as a multiplexer in front of the
-data pin, after the logic optimisation. `synth.lower` names these registers
+data pin, after the logic optimization. The lowering names these registers
 in a note. They cost a little area and delay, so a width that gates few
 registers can lose.
 

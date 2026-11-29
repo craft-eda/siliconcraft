@@ -116,7 +116,10 @@ fn flatten(
         let unknown = || {
             Diagnostic::new(
                 codes::KNOB_UNKNOWN,
-                format!("unknown knob `{path}`{}; see the knobs reference page", renamed_hint(&path)),
+                format!(
+                    "unknown knob `{path}`{}; see the knobs reference page",
+                    renamed_hint(&path)
+                ),
             )
         };
         if let Some(def) = reg.knob(&path) {
@@ -240,7 +243,10 @@ pub fn check_set(
         let Some(def) = reg.knob(name) else {
             return Err(Diagnostic::new(
                 codes::KNOB_UNKNOWN,
-                format!("unknown knob `{name}` in `--set`{}; see the knobs reference page", renamed_hint(name)),
+                format!(
+                    "unknown knob `{name}` in `--set`{}; see the knobs reference page",
+                    renamed_hint(name)
+                ),
             ));
         };
         chosen.insert(name.clone(), def.check(v)?);

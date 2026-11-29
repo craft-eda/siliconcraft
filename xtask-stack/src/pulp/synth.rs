@@ -1,6 +1,6 @@
 //! `bench corpus synth`: the synthesis flow of our platform over the PULP variants.
 //!
-//! The flow: `lib.load` (sky130 HD), `rtl.read`, `synth.elaborate`, `synth.lower`,
+//! The flow: `lib.load` (sky130 HD), `read`, `elaborate`, `synth.lower`,
 //! `synth.remove_unread`, `synth.logic_opt`, `synth.clock_gating`, `io.read_sdc` (the SDC of the variant, which
 //! `synth.map` requires), `synth.map` (for area), `design.uniquify`,
 //! `synth.insert_ties`, the design-rule steps of buffering (`BACK_STEPS`), `synth.check` and
@@ -845,7 +845,7 @@ struct EquivStep<'a> {
     top: &'a str,
     /// The Liberty files of the kit and of the views of the memory macros.
     libertys: Vec<PathBuf>,
-    /// The `black_boxes` that `synth.elaborate` took.
+    /// The `black_boxes` that `elaborate` took.
     black_boxes: Option<&'a serde_json::Value>,
 }
 
@@ -1017,6 +1017,9 @@ fn set_args(
         "synth.dont_use={}",
         serde_json::to_string(dont_use)?
     ));
+    // The benchmarks run the self-checks of our own work (`run.self_check`, off in production).
+    out.push("--set".to_owned());
+    out.push("run.self_check=true".to_owned());
     if let Some(k) = buffering {
         out.extend(k.sets()?);
     }
@@ -2134,7 +2137,7 @@ struct FlowLibs {
     sclibs: Vec<PathBuf>,
     /// The Liberty files of the libraries.
     libertys: Vec<PathBuf>,
-    /// The `black_boxes` of `synth.elaborate`; none without views.
+    /// The `black_boxes` of `elaborate`; none without views.
     black_boxes: Option<serde_json::Value>,
 }
 
@@ -2162,7 +2165,7 @@ fn flow_libs(env: &Env, id: &str, work: &Path) -> Result<FlowLibs> {
 }
 
 /// Whether a flow in `mode` takes the views of the memory macros of variant `id`: buffering in
-/// full on a variant that has views (`bench/corpus/pulp-macros.toml`), so that `synth.elaborate`
+/// full on a variant that has views (`bench/corpus/pulp-macros.toml`), so that `elaborate`
 /// makes each black box an instance of its view and `opt.buffer` and its trial placement go
 /// around the memories. The other modes keep the flow of their baselines.
 fn takes_views(mode: Buffering, data: &super::macros::MacroData, id: &str) -> bool {

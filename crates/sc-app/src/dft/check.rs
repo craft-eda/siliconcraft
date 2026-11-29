@@ -137,12 +137,12 @@ params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
 
 [[step]]
 path = "rtl"
-command = "rtl.read"
+command = "read"
 params = { sources = ["crates/sc-app/help/data/sel_reg.sv"], compilation_unit = "single" }
 
 [[step]]
 path = "elaborate"
-command = "synth.elaborate"
+command = "elaborate"
 params = { top = ["sel_reg"] }
 
 [[step]]

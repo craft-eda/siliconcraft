@@ -470,7 +470,7 @@ impl ClockGating<'_> {
         IrKind::Bit,
     )
     .with_parts(&[Fact::Bit, Fact::Library], &[Fact::Bit])
-    .with_knobs(&["synth", "sat"])
+    .with_knobs(&["synth", "run.self_check", "sat"])
     .with_options(&[
         ("min_width", "synth.clock_gating.min_width"),
         ("implication", "synth.clock_gating.implication"),

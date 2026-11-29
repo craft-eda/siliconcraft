@@ -56,7 +56,7 @@ fn live<'a>(alive: impl Iterator<Item = &'a bool>) -> u32 {
     alive.fold(0, |n, a| n + u32::from(*a))
 }
 
-struct StatsCmd;
+pub(crate) struct StatsCmd;
 
 impl Command<Ctx> for StatsCmd {
     type Params = DbStatsParams;
@@ -126,7 +126,7 @@ pub struct DesignUniquified {
     pub netlist: Option<crate::synth::stats::NetlistStats>,
 }
 
-struct UniquifyCmd;
+pub(crate) struct UniquifyCmd;
 
 impl Command<Ctx> for UniquifyCmd {
     type Params = DesignUniquifyParams;
@@ -214,7 +214,7 @@ pub struct DbMigrated {
 }
 
 // The migration list is empty, so no older-schema upgrade is tested yet.
-struct MigrateCmd;
+pub(crate) struct MigrateCmd;
 
 impl Command<Ctx> for MigrateCmd {
     type Params = DbMigrateParams;

@@ -72,7 +72,7 @@ pub struct TiesInserted {
     pub netlist: Option<NetlistStats>,
 }
 
-struct InsertTiesCmd;
+pub(crate) struct InsertTiesCmd;
 
 impl Command<Ctx> for InsertTiesCmd {
     type Params = InsertTiesParams;

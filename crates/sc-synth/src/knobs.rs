@@ -6,12 +6,23 @@
 use std::collections::BTreeMap;
 
 sc_api::knobs! {
+    /// The switch of the self-checks of a run.
+    pub struct RunSelfCheck in "run" {
+        /// Run the self-checks of our own work: the check of every pass against its input on
+        /// random patterns, the verifiers of the IRs between passes, the comparison of the
+        /// lowering with the reference evaluator, the read-back of the netlist and the checks
+        /// of the optimizers. A self-check that runs rejects the result on a proven difference.
+        /// Off by default: a production run does not pay for them. Tests, CI and the benchmarks
+        /// set it on. Turning it off gives the note `SYN0005` for each pass. This is a check of
+        /// our own work, not sign-off. The proofs that decide a merge or a replacement are the
+        /// algorithm, not a self-check, and run whatever this says.
+        self_check: bool = false, any, proposed, experimental, semantic;
+    }
+}
+
+sc_api::knobs! {
     /// Knobs shared by every synthesis pass.
     pub struct SynthKnobs in "synth" {
-        /// Check the result of every synthesis pass against its input on random patterns, and
-        /// fail the pass when it breaks refinement. This is a check of our own work, not
-        /// sign-off. Turning it off gives the note `SYN0005`.
-        self_check: bool = true, any, proposed, experimental, semantic;
         /// The number of random patterns of the self-check. The first two are all zeros and
         /// all ones. More patterns find more faults and cost more work units.
         self_check_patterns: i64 = 64, range(2, 1_000_000), proposed, experimental, semantic;
@@ -281,7 +292,7 @@ sc_api::knobs! {
 }
 
 sc_api::knobs! {
-    /// The switches of the Word IR passes of `synth.elaborate`.
+    /// The switches of the Word IR passes of `elaborate`.
     pub struct WordPassKnobs in "synth.word" {
         /// Run the pass `gvn`: equal values of a module become one value. Off, the
         /// pass is not in the default pipeline, and a pipeline that names it is `APP0120`.
@@ -352,6 +363,29 @@ sc_api::knobs! {
     }
 }
 
+/// True when the self-checks run: the knob `run.self_check`.
+///
+/// # Errors
+/// `API0003` for a knob that is missing or has a bad value.
+pub fn self_check_on(knobs: &sc_api::knob::KnobValues) -> Result<bool, sc_api::diag::Diagnostic> {
+    use sc_api::knob::Knobs as _;
+    Ok(RunSelfCheck::from_values(knobs)?.self_check)
+}
+
+/// The knobs of the synthesis passes with the self-checks on: what the tests of the passes run
+/// with (`run.self_check` is off by default).
+#[doc(hidden)]
+#[must_use]
+pub fn dev_knob_defs() -> Vec<sc_api::knob::KnobDef> {
+    use sc_api::knob::{KnobValue, Knobs as _};
+    let mut v = SynthKnobs::defs();
+    v.extend(RunSelfCheck::defs().into_iter().map(|mut d| {
+        d.default = KnobValue::Bool(true);
+        d
+    }));
+    v
+}
+
 #[cfg(test)]
 mod tests {
     use sc_api::knob::{KnobClass, KnobDef, KnobType, KnobValue, Knobs, Provenance};
@@ -360,6 +394,7 @@ mod tests {
 
     fn all() -> Vec<KnobDef> {
         let mut v = SynthKnobs::defs();
+        v.extend(RunSelfCheck::defs());
         v.extend(DatapathKnobs::defs());
         v.extend(HierKnobs::defs());
         v.extend(MapKnobs::defs());
@@ -391,8 +426,14 @@ mod tests {
 
     #[test]
     fn the_clock_gate_knobs_have_measured_defaults() {
-        assert_eq!(by("synth.clock_gating.enable").default, KnobValue::Bool(true));
-        assert_eq!(by("synth.clock_gating.min_width").default, KnobValue::Int(4));
+        assert_eq!(
+            by("synth.clock_gating.enable").default,
+            KnobValue::Bool(true)
+        );
+        assert_eq!(
+            by("synth.clock_gating.min_width").default,
+            KnobValue::Int(4)
+        );
         assert_eq!(
             by("synth.clock_gating.implication").default,
             KnobValue::Bool(false)
@@ -419,7 +460,7 @@ mod tests {
 
     #[test]
     fn names_defaults_and_ranges_follow_the_plan() {
-        assert_eq!(by("synth.self_check").default, KnobValue::Bool(true));
+        assert_eq!(by("run.self_check").default, KnobValue::Bool(false));
         assert_eq!(by("synth.self_check_patterns").default, KnobValue::Int(64));
         assert_eq!(by("hier.mode").default, KnobValue::Str("flat".into()));
         assert_eq!(by("hier.share_min_gates").default, KnobValue::Int(1000));

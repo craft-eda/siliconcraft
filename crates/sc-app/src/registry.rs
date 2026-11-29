@@ -2,7 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::command::{CommandKind, CommandMeta, CrateEntry, ErasedCommand, ExampleKind, valid_id};
+use sc_api::command::{
+    CommandKind, CommandMeta, CrateEntry, ErasedCommand, ExampleKind, valid_command_id, valid_id,
+};
 use sc_api::diag::{CodeInfo, Diagnostic};
 use sc_api::fact::FactSet;
 use sc_api::knob::{KnobDef, Knobs};
@@ -18,7 +20,9 @@ use sc_frontend::{FrontendKnobs, SlangKnobs};
 use sc_libbuild::{LibFitKnobs, LibSyntheticKnobs};
 use sc_place::knobs::DpKnobs;
 use sc_sat::SatKnobs;
-use sc_synth::{ClockGateKnobs, DatapathKnobs, LogicOptKnobs, MapKnobs, SynthKnobs, WordPassKnobs};
+use sc_synth::{
+    ClockGateKnobs, DatapathKnobs, LogicOptKnobs, MapKnobs, RunSelfCheck, SynthKnobs, WordPassKnobs,
+};
 use sc_timing::{HfnKnobs, SdfKnobs, TimingKnobs, WireKnobs};
 use sc_word::WordKnobs;
 use sc_worker::WorkerKnobs;
@@ -123,6 +127,7 @@ fn add_standard_knobs(reg: &mut Registry) {
     sc_api::command::Registry::add_knobs(reg, sc_cts::CtsRefineKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, DpKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, SynthKnobs::defs());
+    sc_api::command::Registry::add_knobs(reg, RunSelfCheck::defs());
     sc_api::command::Registry::add_knobs(reg, DatapathKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, MapKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, CheckKnobs::defs());
@@ -605,7 +610,7 @@ impl Registry {
 impl sc_api::command::Registry<Ctx> for Registry {
     fn add(&mut self, cmd: Box<dyn ErasedCommand<Ctx>>) {
         let id = cmd.meta().id;
-        if !valid_id(id) {
+        if !valid_command_id(id) {
             self.problems.push(err(
                 codes::COMMAND_ID,
                 format!("command ID `{id}` is not valid"),
@@ -1039,7 +1044,12 @@ mod tests {
 
     #[test]
     fn invalid_command_id_rejected() {
-        assert_eq!(code_of(with(vec![meta("nodot")])), "APP0001");
+        assert_eq!(code_of(with(vec![meta("No.dot")])), "APP0001");
+    }
+
+    #[test]
+    fn a_command_of_the_flow_may_be_one_word() {
+        assert!(with(vec![meta("synthesize")]).is_ok());
     }
 
     #[test]

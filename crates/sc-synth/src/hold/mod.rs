@@ -170,7 +170,14 @@ impl SeqConstprop {
         IrKind::Bit,
     )
     .with_parts(&[sc_api::fact::Fact::Bit], &[sc_api::fact::Fact::Bit])
-    .with_knobs(&["synth", "equiv.resets", "equiv.clock", "check", "sat"])
+    .with_knobs(&[
+        "synth",
+        "run.self_check",
+        "equiv.resets",
+        "equiv.clock",
+        "check",
+        "sat",
+    ])
     .with_codes(&[
         "SYN0901", "SYN0902", "SYN0903", "SYN0904", "SYN0905", "SYN0906", "SYN0907", "SYN0908",
         "SYN0909", "SYN0910", "SYN0911", "SYN0912", "SYN0913", "SYN0914", "SYN0915", "SYN0916",

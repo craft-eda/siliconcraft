@@ -1,6 +1,6 @@
 //! The top modules of the elaboration, stored in the design under the extension `tops`.
 //!
-//! `synth.elaborate` records the Word IR modules it was asked for. A top may also be
+//! `elaborate` records the Word IR modules it was asked for. A top may also be
 //! instantiated by another top; the Bit IR cannot tell it from a module that only others use,
 //! so the passes that treat instantiated modules differently from tops read this record.
 

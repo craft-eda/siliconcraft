@@ -18,7 +18,7 @@ use sc_pass::run_pass;
 use sc_sat::{Budget, SatKnobs};
 use sc_synth::codes::{SYN1213, SYN1214, SYN1215};
 use sc_synth::{
-    BitSubject, ClockGateKnobs, ClockGateOpts, ClockGating, ClockGateRefinement, DontUse,
+    BitSubject, ClockGateKnobs, ClockGateOpts, ClockGateRefinement, ClockGating, DontUse,
     GateClass, GateReport, MatchLib, TOPS, Tops, applied_in, tops_in,
 };
 use sc_word::{WORD, WordIr};
@@ -55,7 +55,7 @@ pub struct ClockGateRun {
     /// The queries the pass asked of the solver: one per equality or implication it proved.
     pub solver_calls: u64,
     /// The relations the pass applied that its self-check did not prove again within
-    /// `sat.inproc_conflicts` conflicts (`SYN1212`). Counted only with `synth.self_check` on; it
+    /// `sat.inproc_conflicts` conflicts (`SYN1212`). Counted only with `run.self_check` on; it
     /// is 0 with the self-check off.
     pub reproof_undecided: u32,
     /// The register bits in groups kept apart by an equality the budget did not decide, whether
@@ -149,7 +149,7 @@ impl ClockGateRun {
     }
 }
 
-struct ClockGateCmd;
+pub(crate) struct ClockGateCmd;
 
 impl Command<Ctx> for ClockGateCmd {
     type Params = ClockGateParams;
@@ -161,7 +161,7 @@ impl Command<Ctx> for ClockGateCmd {
             "Put clock gates in front of registers that share an enable, on the Bit IR",
             CommandKind::Mutation,
             Stability::Experimental,
-            &["synth", "check", "sat"],
+            &["synth", "run.self_check", "check", "sat"],
             &[],
         )
         .with_description(
@@ -181,12 +181,12 @@ params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
 
 [[step]]
 path = "rtl"
-command = "rtl.read"
+command = "read"
 params = { sources = ["crates/sc-app/help/data/sel_reg.sv"], compilation_unit = "single" }
 
 [[step]]
 path = "elaborate"
-command = "synth.elaborate"
+command = "elaborate"
 params = { top = ["sel_reg"] }
 
 [[step]]
@@ -207,12 +207,12 @@ params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
 
 [[step]]
 path = "rtl"
-command = "rtl.read"
+command = "read"
 params = { sources = ["crates/sc-app/help/data/sel_reg.sv"], compilation_unit = "single" }
 
 [[step]]
 path = "elaborate"
-command = "synth.elaborate"
+command = "elaborate"
 params = { top = ["sel_reg"] }
 
 [[step]]
@@ -222,7 +222,7 @@ command = "synth.lower"
 [[step]]
 path = "gate"
 command = "synth.clock_gating"
-pipeline = "bit(clock_gate{min_width=2})"
+pipeline = "bit(clock_gating{min_width=2})"
 "#,
             ).with_worker(),
         ]})

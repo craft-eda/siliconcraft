@@ -125,7 +125,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Registry | The single table of all commands (interface in `api`, the table in `app`), from which the CLI, Python bindings, RPC/MCP tools, GUI menus and docs are generated. | `app::Registry` |
 | Resident view | A view kept in device memory across iterations and updated from dirty sets. | `kernel::Resident` |
 | Retention budget | The memory limit shared by held epochs and undo history. It evicts only unpinned epochs and undo history; pinned epochs are never freed, and exceeding the limit because of pins gives a diagnostic. | |
-| Root | A named host directory of `rtl.read` (`NAME=DIR`). A file under it has the logical path `NAME/<path relative to DIR>`, so no host directory is stored. | `sc_app` `rtl.read` |
+| Root | A named host directory of `read` (`NAME=DIR`). A file under it has the logical path `NAME/<path relative to DIR>`, so no host directory is stored. | `sc_app` `read` |
 | Route segment | A straight, horizontal or vertical wire piece of one net on one layer, with a width. | `db::SegTable` |
 | Row | A line of placement sites with a name, a site name, an origin, an orientation, a site count and a step. A vertical row has a step with X equal to 0. | `db::RowTable` |
 | Row segment | A run of sites of one row that is free of fixed objects and hard placement blockages, starting and ending on a site. | `place::Segment` |
@@ -179,7 +179,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | View | An immutable struct-of-arrays export of a snapshot, cut to what one kernel needs. | `kernel::View` |
 | Witness | A circuit that proves the safety properties of `model.aig` when the pinned certificate checker accepts it. A trace is the other kind of evidence: it shows a difference. | `sc_equiv_search::witness` |
 | Word IR | The word-level representation: ops after CIRCT semantics with signedness on the ops, `dontcare`, `tristate`, registers, latches and clock gates, with hierarchy kept. It has no memory op and no 4-state values. | `sc_word::WordIr` |
-| Word IR golden | The frozen copy of the Word IR (`word.golden`) that `synth.elaborate` sets with `word`, in the same transaction. No other command writes it, and every edit method refuses it. Later results are checked against it. | `sc_word::WORD_GOLDEN` |
+| Word IR golden | The frozen copy of the Word IR (`word.golden`) that `elaborate` sets with `word`, in the same transaction. No other command writes it, and every edit method refuses it. Later results are checked against it. | `sc_word::WORD_GOLDEN` |
 | Work unit | The counted amount of work used for budgets and cancellation instead of wall-clock time. | `kernel::Job::charge` |
 | Worker | An external binary that runs one job per process, such as slang, ABC, mockturtle or CaDiCaL. | `sc_worker` |
 | Worker pin | A worker's path, version and blake3 digest from the worker manifest. Part of the identity. | `sc_worker::WorkerPin` |

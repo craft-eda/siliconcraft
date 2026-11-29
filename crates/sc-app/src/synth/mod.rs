@@ -1,4 +1,4 @@
-//! The synthesis commands: `rtl.read`, `synth.elaborate`, `synth.lower`, `synth.remove_unread`, `synth.logic_opt`, `synth.clock_gate`, `synth.datapath`, `synth.map` and `synth.insert_ties`, and the timing provider of synthesis (`provider`).
+//! The synthesis commands: `read`, `elaborate`, `synth.lower`, `synth.remove_unread`, `synth.logic_opt`, `synth.clock_gating`, `synth.datapath`, `synth.map` and `synth.insert_ties`, and the timing provider of synthesis (`provider`).
 
 pub mod adder_truth;
 mod check;
@@ -17,6 +17,7 @@ mod scan_probe;
 pub(crate) mod scoped;
 #[doc(hidden)]
 pub mod stats;
+mod synthesize;
 pub(crate) mod tie;
 
 /// Adds the synthesis commands to `reg`.
@@ -31,4 +32,5 @@ pub(crate) fn add_all(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     datapath::add(reg);
     map::add(reg);
     tie::add(reg);
+    synthesize::add(reg);
 }

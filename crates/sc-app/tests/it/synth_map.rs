@@ -129,6 +129,8 @@ pub(crate) fn ctx(reg: &Registry, libs: bool, bit: Option<BitIr>) -> Ctx {
     for k in reg.knobs() {
         knobs.insert(k.name.clone(), k.default.clone());
     }
+    // The tests run the self-checks (`run.self_check` is off by default).
+    knobs.insert("run.self_check".into(), sc_api::knob::KnobValue::Bool(true));
     c.env.knobs = knobs;
     let mut t = c.db.begin();
     if libs {
@@ -167,6 +169,7 @@ fn contract_and_knobs() {
         [
             "map",
             "synth",
+            "run.self_check",
             "dft",
             "hier",
             "check",
@@ -419,7 +422,7 @@ fn without_the_self_check_several_roots_warn_and_leave_the_top_unset() {
     let mut c = ctx(&reg, true, Some(two_roots()));
     c.env
         .knobs
-        .insert("synth.self_check".to_owned(), KnobValue::Bool(false));
+        .insert("run.self_check".to_owned(), KnobValue::Bool(false));
     let out = call(&reg, &mut c).unwrap();
     assert_eq!(out["modules"], 2);
     assert_eq!(c.db.snapshot().design.top, None);
@@ -1258,7 +1261,7 @@ fn the_map_step_splits_its_time_into_sub_phases() {
 fn several_modules_report_the_stages_and_not_the_phases_inside_their_tasks() {
     let reg = registry();
     let mut c = ctx(&reg, true, Some(two_roots()));
-    knob(&mut c, "synth.self_check", KnobValue::Bool(false));
+    knob(&mut c, "run.self_check", KnobValue::Bool(false));
     let rows = map_phases(&reg, &mut c);
     let paths: Vec<&str> = rows.iter().map(|(p, _)| p.as_str()).collect();
     // Module tasks run on pool threads at the same time. A phase opened inside one would be
@@ -1281,7 +1284,7 @@ fn map_names_the_modules_it_covers() {
     let mut c = ctx(&reg, true, Some(two_roots()));
     c.env
         .knobs
-        .insert("synth.self_check".to_owned(), KnobValue::Bool(false));
+        .insert("run.self_check".to_owned(), KnobValue::Bool(false));
     let log = Arc::new(crate::common::StreamLog::default());
     c.env.live = crate::common::live_to(&reg, "map", "synth.map", &log);
     call(&reg, &mut c).unwrap();
@@ -1721,6 +1724,8 @@ fn chain_in_region_as(marked: bool, kind: sc_db::ArithKind) -> (Ctx, sc_bit::Lit
     for k in reg.knobs() {
         knobs.insert(k.name.clone(), k.default.clone());
     }
+    // The tests run the self-checks (`run.self_check` is off by default).
+    knobs.insert("run.self_check".into(), sc_api::knob::KnobValue::Bool(true));
     c.env.knobs = knobs;
     let mut tx = c.db.begin();
     tx.set_libs(sky130().clone()).unwrap();
@@ -1873,6 +1878,8 @@ fn lowered_adders(
     for k in reg.knobs() {
         knobs.insert(k.name.clone(), k.default.clone());
     }
+    // The tests run the self-checks (`run.self_check` is off by default).
+    knobs.insert("run.self_check".into(), sc_api::knob::KnobValue::Bool(true));
     c.env.knobs = knobs;
     let mut t = c.db.begin();
     t.set_libs(sky130().clone()).unwrap();

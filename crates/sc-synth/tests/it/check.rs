@@ -19,7 +19,7 @@ use sc_sat::Budget;
 use sc_synth::codes::{SYN0518, SYN0527, SYN0528, SYN0530, SYN0533, SYN0543};
 use sc_synth::map::units::UNIT_COST;
 use sc_synth::{
-    BitRefinement, BitSubject, Checked, DatapathKnobs, LitNets, LowerOpts, MapOpts, Dce,
+    BitRefinement, BitSubject, Checked, DatapathKnobs, Dce, LitNets, LowerOpts, MapOpts,
     check_golden, check_golden_inlined, check_golden_with, check_netlist, lower, map_design,
     propagate_port_constants,
 };
@@ -1939,17 +1939,12 @@ fn mapped_after_removal_keeping(ir: &WordIr, kept: &[&str]) -> Db {
         kept,
     };
     let mut env = sc_kernel::Env::default();
-    for d in <sc_synth::SynthKnobs as sc_api::knob::Knobs>::defs() {
+    for d in sc_synth::dev_knob_defs() {
         env.knobs.insert(d.name, d.default);
     }
     env.step = "sweep".into();
-    run_pass(
-        &mut env,
-        &mut Dce::default(),
-        &mut s,
-        &BitRefinement,
-    )
-    .unwrap_or_else(|d| panic!("{d:#?}"));
+    run_pass(&mut env, &mut Dce::default(), &mut s, &BitRefinement)
+        .unwrap_or_else(|d| panic!("{d:#?}"));
     let mut db = new_db();
     let mut t = db.begin();
     map_design(&s.ir, match_lib(), libs(), &no_groups(), &mut t)

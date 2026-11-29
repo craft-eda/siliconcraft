@@ -9,17 +9,16 @@
 )]
 
 use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs;
 use sc_bit::{BModuleId, BitIr, DffSpec, Lit, SetReset};
 use sc_db::DpRegionTable;
 use sc_kernel::Env;
 use sc_pass::{Check, run_pass};
 use sc_synth::codes::{SYN0903, SYN0904, SYN0909, SYN0910, SYN0911, SYN0916};
-use sc_synth::{BitRefinement, BitSubject, SeqConstprop, HoldInputs, SynthKnobs};
+use sc_synth::{BitRefinement, BitSubject, HoldInputs, SeqConstprop};
 
 fn env() -> Env {
     let mut env = Env::default();
-    for d in SynthKnobs::defs() {
+    for d in sc_synth::dev_knob_defs() {
         env.knobs.insert(d.name, d.default);
     }
     env.step = "hold".into();
@@ -1190,13 +1189,7 @@ fn a_claimed_register_is_replaced_and_its_dead_cone_removed() {
     );
     // The register and the gate are dead after Dce.
     assert!(s.ir.is_alive(hold.node()) && s.ir.is_alive(g.node()));
-    run_pass(
-        &mut env(),
-        &mut Dce::default(),
-        &mut s,
-        &BitRefinement,
-    )
-    .unwrap();
+    run_pass(&mut env(), &mut Dce::default(), &mut s, &BitRefinement).unwrap();
     assert!(!s.ir.is_alive(hold.node()) && !s.ir.is_alive(g.node()));
 }
 
@@ -1762,13 +1755,7 @@ fn a_drop_gives_the_same_result_at_any_thread_count() {
 fn prove_and_remove(ir: BitIr) -> (BitSubject, SeqConstprop) {
     let (mut s, pass, r) = prove_run(ir, check_opts(10_000, true), &no_hook);
     r.unwrap();
-    run_pass(
-        &mut env(),
-        &mut Dce::default(),
-        &mut s,
-        &BitRefinement,
-    )
-    .unwrap();
+    run_pass(&mut env(), &mut Dce::default(), &mut s, &BitRefinement).unwrap();
     (s, pass)
 }
 

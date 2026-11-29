@@ -16,8 +16,7 @@ use sc_core::id::DpRegionId;
 use sc_kernel::{Env, Job};
 use sc_pass::run_pass;
 use sc_synth::{
-    ExclusiveCounts, ResourceShare, ShareOpts, SynthKnobs, WordRefinement, WordSubject,
-    resource_share,
+    ExclusiveCounts, ResourceShare, ShareOpts, WordRefinement, WordSubject, resource_share,
 };
 use sc_word::{OpKind, OpSpec, Pred, ValueId, WordIr};
 
@@ -1002,7 +1001,7 @@ fn the_result_is_the_same_at_any_thread_count() {
 fn the_pass_runs_through_the_runner_and_its_self_check() {
     let ir = many_modules();
     let mut env = Env::default();
-    for d in SynthKnobs::defs()
+    for d in sc_synth::dev_knob_defs()
         .into_iter()
         .chain(sc_sat::SatKnobs::defs())
     {

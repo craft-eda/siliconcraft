@@ -20,7 +20,7 @@
 //! multiplexers that nothing reads any more are removed.
 //!
 //! The pass checks every register it changed exactly, right after it changed it and whatever
-//! `synth.self_check` says ([`verify_controls`] is the same check for two whole Word IRs): the
+//! `run.self_check` says ([`verify_controls`] is the same check for two whole Word IRs): the
 //! one-bit selects of the multiplexers and of the controls are the variables, the arms (the
 //! data, the constants, the register itself) are opaque, and for every value of the selects
 //! the register before and after must choose the same arm. With at most
@@ -34,7 +34,7 @@
 //! register whose check does not finish within it gets its operands back, keeps its
 //! multiplexers as data and gets the note `SYN0115`.
 //!
-//! `synth.elaborate` runs the pass ([`FfExtract`]) through the runner right after the
+//! `elaborate` runs the pass ([`FfExtract`]) through the runner right after the
 //! frontend, before it freezes the Word IR, so the saved Word IR, its frozen copy and the
 //! equivalence model carry the controls. The runner checks the result against the Word IR of
 //! the frontend with [`crate::WordRefinement`], which compares every register by its next state.
@@ -297,7 +297,7 @@ fn phase(
 }
 
 /// The registers with at most this many selects are checked by trying every value of the
-/// selects in `synth.elaborate`; the others by a SAT proof.
+/// selects in `elaborate`; the others by a SAT proof.
 pub const ENUMERATE_SELECTS: usize = 8;
 
 /// The bounds of the exact check of one register. They count work, never time, so the same
@@ -316,7 +316,7 @@ pub struct ProofBudget {
 }
 
 impl ProofBudget {
-    /// The budget of `synth.elaborate`.
+    /// The budget of `elaborate`.
     pub const DEFAULT: ProofBudget = ProofBudget {
         enumerate: ENUMERATE_SELECTS,
         conflicts: 10_000,
@@ -1111,7 +1111,7 @@ impl FfExtract {
         IrKind::Word,
     )
     .with_parts(&[Fact::Word], &[Fact::Word])
-    .with_knobs(&["synth"])
+    .with_knobs(&["synth", "run.self_check"])
     .with_codes(&["SYN0114", "SYN0115", "SYN0116", "SYN0117", "SYN0118", "SYN0119"])
     .with_facts(&[Fact::Word], &[], &[])
     .with_check(CheckKind::Output {

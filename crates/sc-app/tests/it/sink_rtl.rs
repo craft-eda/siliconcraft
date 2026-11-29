@@ -1,6 +1,6 @@
 //! A sink gets the RTL of the design (`Sink::rtl`) before the events of a step that raised a
 //! diagnostic with a span, in an ordinary run and in an interactive session. No slang worker:
-//! `rtl.read` needs none and a test command raises the span.
+//! `read` needs none and a test command raises the span.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
 use super::common;
@@ -89,7 +89,7 @@ fn reg() -> Arc<sc_app::Registry> {
     Arc::new(r.finish().unwrap())
 }
 
-/// The parameters of `rtl.read` for a file under the root `R`.
+/// The parameters of `read` for a file under the root `R`.
 fn read_params(dir: &std::path::Path) -> String {
     std::fs::write(dir.join("a.sv"), TEXT).unwrap();
     let params = format!(
@@ -100,10 +100,7 @@ fn read_params(dir: &std::path::Path) -> String {
 }
 
 fn steps(dir: &std::path::Path) -> String {
-    flow_of(&[
-        ("read", "rtl.read", &read_params(dir)),
-        ("span", "t.span", ""),
-    ])
+    flow_of(&[("read", "read", &read_params(dir)), ("span", "t.span", "")])
 }
 
 /// The spy saw the RTL once, with the stored text, right before the diagnostic.
@@ -138,7 +135,7 @@ fn an_interactive_session_offers_the_rtl_before_a_span_diagnostic() {
         .unwrap();
     // An interactive step has no input step: each line is a flow of its own.
     let lines = [
-        flow_of(&[("read", "rtl.read", &read_params(dir.path()))]),
+        flow_of(&[("read", "read", &read_params(dir.path()))]),
         flow_of(&[("span", "t.span", "")]),
     ];
     for line in lines {

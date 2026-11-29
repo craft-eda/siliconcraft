@@ -136,7 +136,7 @@ pub struct BufferOut {
     pub netlist: Option<NetlistStats>,
 }
 
-struct BufferCmd;
+pub(crate) struct BufferCmd;
 
 impl Command<Ctx> for BufferCmd {
     type Params = BufferParams;
@@ -254,7 +254,7 @@ pub struct RepairDesignParams {
     pub legalize_changed: bool,
 }
 
-struct RepairDesignCmd;
+pub(crate) struct RepairDesignCmd;
 
 impl Command<Ctx> for RepairDesignCmd {
     type Params = RepairDesignParams;
@@ -405,7 +405,7 @@ fn stage_default() -> Select {
     Select::Stage
 }
 
-struct BufferTreesCmd;
+pub(crate) struct BufferTreesCmd;
 
 impl Command<Ctx> for BufferTreesCmd {
     type Params = BufferTreesParams;
@@ -521,7 +521,7 @@ impl Default for LogicalTreesParams {
     }
 }
 
-struct LogicalTreesCmd;
+pub(crate) struct LogicalTreesCmd;
 
 impl Command<Ctx> for LogicalTreesCmd {
     type Params = LogicalTreesParams;

@@ -7,7 +7,7 @@
 # `[[variant.black_box]]` per parameter set of a black-box module of the variant. `parameters` select the set (`NAME=VALUE`, the value as slang
 # prints it, as the message of `RTL0266` lists them); `view` is the `[[macro]]` spec of `cargo
 # xtask sram gen` that stands for it; `kit_mux` its words per row on a kit where they differ; and
-# `split` makes one memory several instances of the view (`split` of `synth.elaborate`, the same
+# `split` makes one memory several instances of the view (`split` of `elaborate`, the same
 # for `equiv.netlist`). The values of a view are our choices; size, pins, timing and leakage are
 # outputs of the generator.
 

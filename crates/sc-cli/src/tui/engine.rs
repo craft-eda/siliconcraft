@@ -1249,7 +1249,7 @@ mod tests {
         assert!(err.contains("APP0414") && err.contains("nothing"), "{err}");
         let (out, _) = r.run("commands synth");
         assert!(
-            out.contains("synth.elaborate") && !out.contains("db.stats"),
+            out.contains("elaborate") && !out.contains("db.stats"),
             "{out}"
         );
         let (out, _) = r.run("explain APP0406");

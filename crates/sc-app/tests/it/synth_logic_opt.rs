@@ -139,6 +139,8 @@ fn ctx(reg: &Registry, libs: bool, bit: Option<BitIr>, rig: Option<&Rig>) -> Ctx
     for k in reg.knobs() {
         knobs.insert(k.name.clone(), k.default.clone());
     }
+    // The tests run the self-checks (`run.self_check` is off by default).
+    knobs.insert("run.self_check".into(), sc_api::knob::KnobValue::Bool(true));
     // These tests run the command on hand-built modules with no copy of `synth.lower` (no
     // scope tree), so the window planner is off unless a test asks for it.
     knobs.insert("hier.mode".into(), KnobValue::Str("shared".into()));

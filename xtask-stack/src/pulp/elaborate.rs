@@ -38,7 +38,7 @@ use crate::corpus::{Job, Macros, Runner, unsupported_constructs};
 /// The tool of an elaboration target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Tool {
-    /// Our frontend: `rtl.read` and `synth.elaborate` with the pinned slang worker.
+    /// Our frontend: `read` and `elaborate` with the pinned slang worker.
     Sc,
     /// The package's own flow: `make elaborate` with Yosys and its built-in slang frontend.
     Yosys,
@@ -85,7 +85,7 @@ fn short(s: &str) -> String {
 // ---------------------------------------------------------------------------------------
 // One variant through our frontend (the child process)
 
-/// The outcome of `rtl.read` and `synth.elaborate` from their diagnostics and Word IR.
+/// The outcome of `read` and `elaborate` from their diagnostics and Word IR.
 fn outcome_of(run: &crate::corpus::Run) -> Outcome {
     let mut o = Outcome::default();
     let mut worker = false;

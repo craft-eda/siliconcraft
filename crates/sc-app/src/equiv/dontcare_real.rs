@@ -1,6 +1,6 @@
 //! The don't-care rule of the equivalence check against our own synthesis, with the real tools:
 //! small RTL in which an x reaches a two-state conversion (`tests/rtl/dontcare/dc_*.sv`) is
-//! read by the pinned slang worker, synthesised to a sky130 netlist (`synth.elaborate` to
+//! read by the pinned slang worker, synthesised to a sky130 netlist (`elaborate` to
 //! `synth.map`), written, and checked with `run_netlist` against the gold of the same RTL.
 //!
 //! The positives must be `Equivalent`, every output bit proved, with both certificate checkers
@@ -119,14 +119,14 @@ fn synth(source: &str, top: &str) -> Synth {
     };
     run(
         &mut c,
-        "rtl.read",
+        "read",
         json!({
             "sources": [format!("{}/{source}.sv", rtl_dir())],
             "roots": [format!("src={}", rtl_dir())],
             "compilation_unit": "single",
         }),
     );
-    run(&mut c, "synth.elaborate", json!({"top": [top]}));
+    run(&mut c, "elaborate", json!({"top": [top]}));
     for id in [
         "synth.lower",
         "synth.remove_unread",
@@ -145,7 +145,7 @@ fn synth(source: &str, top: &str) -> Synth {
     let bundle = snap
         .design
         .ext::<ElabBundle>(&ELAB_BUNDLE)
-        .expect("the bundle of synth.elaborate")
+        .expect("the bundle of elaborate")
         .bytes();
     Synth {
         dir,

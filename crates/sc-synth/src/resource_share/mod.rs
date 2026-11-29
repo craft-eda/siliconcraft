@@ -337,7 +337,7 @@ impl ResourceShare {
         IrKind::Word,
     )
     .with_parts(&[sc_api::fact::Fact::Word], &[sc_api::fact::Fact::Word])
-    .with_knobs(&["synth", "sat"])
+    .with_knobs(&["synth", "run.self_check", "sat"])
     .with_facts(&[sc_api::fact::Fact::Word], &[], &[])
     .with_after(&["canonicalize"])
     .with_gate("synth.word.resource_share")

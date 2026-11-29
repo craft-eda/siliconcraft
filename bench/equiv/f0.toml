@@ -12,7 +12,7 @@
 #   (`include_dirs = ["inc"]` when it has headers), no defines, no parameter overrides, one
 #   compilation unit per file, the case as top. The file names are the logical paths of the
 #   request. An entry can set its own `dir` and `compilation_unit` (`mac4` does).
-# - `knobs` are the `rtl.read` and `synth.elaborate` options of the slang read:
+# - `knobs` are the `read` and `elaborate` options of the slang read:
 #   `frontend.compat`, `frontend.allow_use_before_declare`, `frontend.translate_off` and
 #   `frontend.synthesis_define`. A case without `knobs` is read with
 #   the knobs of `[corpus.knobs]`. The sidecar `<name>.options.json` of a case is its `knobs`.

@@ -1,4 +1,4 @@
-//! `rtl.read` and `synth.elaborate`: contracts, error codes, logical paths and the run through
+//! `read` and `elaborate`: contracts, error codes, logical paths and the run through
 //! the fake slang worker.
 #![allow(
     clippy::unwrap_used,
@@ -76,6 +76,8 @@ fn ctx(reg: &Registry, with: Option<(&sc_worker::Workers, &Path)>) -> Ctx {
     for k in reg.knobs() {
         knobs.insert(k.name.clone(), k.default.clone());
     }
+    // The tests run the self-checks (`run.self_check` is off by default).
+    knobs.insert("run.self_check".into(), sc_api::knob::KnobValue::Bool(true));
     c.env.knobs = knobs;
     if let Some((w, scratch)) = with {
         c.env.provided.put(Arc::new(w.clone()));
@@ -127,10 +129,10 @@ fn read_params(sources: &[&Path]) -> Value {
 #[test]
 fn rtl_read_contract() {
     let reg = registry();
-    let m = reg.command("rtl.read").unwrap().meta();
+    let m = reg.command("read").unwrap().meta();
     let row = SYNTH_CONTRACTS
         .iter()
-        .find(|r| r.command == "rtl.read")
+        .find(|r| r.command == "read")
         .unwrap();
     assert_eq!(m.requires, row.requires);
     assert_eq!(m.provides, row.provides);
@@ -141,7 +143,7 @@ fn rtl_read_contract() {
     assert_eq!(m.stability, Stability::Experimental);
     assert_eq!(m.knobs, <[&str; 0]>::default());
     assert_eq!(m.inputs, ["sources", "headers"]);
-    let schema = reg.command("rtl.read").unwrap().params_schema();
+    let schema = reg.command("read").unwrap().params_schema();
     let props = schema["properties"].as_object().unwrap();
     let names: Vec<&str> = props.keys().map(String::as_str).collect();
     assert_eq!(
@@ -167,10 +169,10 @@ fn rtl_read_contract() {
 #[test]
 fn elaborate_contract() {
     let reg = registry();
-    let m = reg.command("synth.elaborate").unwrap().meta();
+    let m = reg.command("elaborate").unwrap().meta();
     let row = SYNTH_CONTRACTS
         .iter()
-        .find(|r| r.command == "synth.elaborate")
+        .find(|r| r.command == "elaborate")
         .unwrap();
     assert_eq!(m.requires, row.requires);
     assert_eq!(m.provides, row.provides);
@@ -180,9 +182,19 @@ fn elaborate_contract() {
     assert_eq!(m.kind, CommandKind::Mutation);
     assert!(m.undoable && m.cancellable);
     assert_eq!(m.stability, Stability::Experimental);
-    assert_eq!(m.knobs, ["frontend", "worker", "word", "synth", "sat"]);
+    assert_eq!(
+        m.knobs,
+        [
+            "frontend",
+            "worker",
+            "word",
+            "synth",
+            "run.self_check",
+            "sat"
+        ]
+    );
     assert!(m.inputs.is_empty() && m.outputs.is_empty());
-    let schema = reg.command("synth.elaborate").unwrap().params_schema();
+    let schema = reg.command("elaborate").unwrap().params_schema();
     let names: Vec<&str> = schema["properties"]
         .as_object()
         .unwrap()
@@ -215,7 +227,7 @@ fn frontend_knobs_are_registered() {
     assert!(compat.check(&KnobValue::Str("all".into())).is_err());
 }
 
-// ----- rtl.read -----
+// ----- read -----
 
 #[test]
 fn rtl_read_stores_the_sources() {
@@ -232,7 +244,7 @@ fn rtl_read_stores_the_sources() {
     let out = call(
         &reg,
         &mut c,
-        "rtl.read",
+        "read",
         json!({
             "sources": [dir.path().join("a.sv")],
             "headers": [dir.path().join("b.svh")],
@@ -265,9 +277,9 @@ fn rtl_read_twice_is_rtl0003() {
     let reg = registry();
     let mut c = ctx(&reg, None);
     let (_dir, a) = tree();
-    call(&reg, &mut c, "rtl.read", read_params(&[&a])).unwrap();
+    call(&reg, &mut c, "read", read_params(&[&a])).unwrap();
     let before = c.db.snapshot().epoch;
-    let e = call(&reg, &mut c, "rtl.read", read_params(&[&a])).unwrap_err();
+    let e = call(&reg, &mut c, "read", read_params(&[&a])).unwrap_err();
     assert_eq!(e.code().as_str(), "RTL0003");
     assert_eq!(e.message, "the design already holds RTL sources");
     assert_eq!(c.db.snapshot().epoch, before);
@@ -289,7 +301,7 @@ fn rtl_read_non_utf8_is_rtl0001() {
     let e = call(
         &reg,
         &mut c,
-        "rtl.read",
+        "read",
         json!({"sources": [a, bad], "headers": [hdr], "roots": [root],
                "compilation_unit": "single"}),
     )
@@ -322,7 +334,7 @@ fn rtl_read_unreadable_is_io0002_and_big_is_io0001() {
     let e = call(
         &reg,
         &mut c,
-        "rtl.read",
+        "read",
         json!({"sources": [a, dir.path().join("rtl/none.sv")], "roots": [root.clone()],
                "compilation_unit": "single"}),
     )
@@ -347,7 +359,7 @@ fn rtl_read_unreadable_is_io0002_and_big_is_io0001() {
     let e = call(
         &reg,
         &mut c,
-        "rtl.read",
+        "read",
         json!({"sources": [big], "roots": [root], "compilation_unit": "single"}),
     )
     .unwrap_err();
@@ -366,7 +378,7 @@ fn rtl_read_roots() {
     call(
         &reg,
         &mut c,
-        "rtl.read",
+        "read",
         json!({"sources": [&a], "roots": [root.clone()], "compilation_unit": "single"}),
     )
     .unwrap();
@@ -379,7 +391,7 @@ fn rtl_read_roots() {
     call(
         &reg,
         &mut c,
-        "rtl.read",
+        "read",
         json!({"sources": [&a], "include_dirs": [dir.path().join("rtl")],
                "roots": [inner, root.clone()], "compilation_unit": "single"}),
     )
@@ -393,7 +405,7 @@ fn rtl_read_roots() {
     let e = call(
         &reg,
         &mut c,
-        "rtl.read",
+        "read",
         json!({"sources": ["no/such/dir/x.sv"], "roots": [root.clone()],
                "compilation_unit": "single"}),
     )
@@ -414,7 +426,7 @@ fn rtl_read_roots() {
     let e = call(
         &reg,
         &mut c,
-        "rtl.read",
+        "read",
         json!({"sources": [&outside], "roots": [root.clone()], "compilation_unit": "single"}),
     )
     .unwrap_err();
@@ -436,7 +448,7 @@ fn rtl_read_roots() {
     let e = call(
         &reg,
         &mut c,
-        "rtl.read",
+        "read",
         json!({"sources": [dotted], "roots": [root], "compilation_unit": "single"}),
     )
     .unwrap_err();
@@ -464,7 +476,7 @@ fn rtl_read_bad_roots_are_rtl0007() {
         let e = call(
             &reg,
             &mut c,
-            "rtl.read",
+            "read",
             json!({"sources": [&a], "roots": ["OK=/nowhere", spec], "compilation_unit": "single"}),
         )
         .unwrap_err();
@@ -491,7 +503,7 @@ fn rtl_read_bad_define_and_duplicate_path() {
     let e = call(
         &reg,
         &mut c,
-        "rtl.read",
+        "read",
         json!({"sources": [&a], "defines": ["1X=3"],
                "roots": [format!("R={}", a.parent().unwrap().display())],
                "compilation_unit": "single"}),
@@ -503,7 +515,7 @@ fn rtl_read_bad_define_and_duplicate_path() {
     let e = call(
         &reg,
         &mut c,
-        "rtl.read",
+        "read",
         json!({"sources": [&a], "headers": [&a],
                "roots": [format!("R={}", a.parent().unwrap().display())],
                "compilation_unit": "single"}),
@@ -525,7 +537,7 @@ fn a_repeated_source_is_read_once_with_a_warning() {
     let out = call(
         &reg,
         &mut c,
-        "rtl.read",
+        "read",
         json!({"sources": [&a, &b, &a],
                "roots": [format!("R={}", dir.path().display())],
                "compilation_unit": "single"}),
@@ -560,7 +572,7 @@ fn the_same_file_is_decided_by_the_canonical_path() {
     let out = call(
         &reg,
         &mut c,
-        "rtl.read",
+        "read",
         json!({"sources": [&a, &link, &dotted, &copy], "roots": roots,
                "compilation_unit": "single"}),
     )
@@ -582,7 +594,7 @@ fn the_same_file_is_decided_by_the_canonical_path() {
     assert!(notes.iter().all(|d| d.code().as_str() == "RTL0013"));
 }
 
-// ----- synth.elaborate -----
+// ----- elaborate -----
 
 /// A 4-bit register `ff`, as the exchange that the worker would send.
 fn ff_exchange() -> Exchange {
@@ -620,7 +632,7 @@ fn exchange_file(dir: &Path, bytes: &[u8]) -> PathBuf {
     p
 }
 
-/// The params of `rtl.read` for the register and an exchange `bytes` served by the fake worker.
+/// The params of `read` for the register and an exchange `bytes` served by the fake worker.
 fn fake_read(dir: &Path, bytes: &[u8]) -> Value {
     let ex = exchange_file(dir, bytes);
     json!({
@@ -649,11 +661,11 @@ fn elaborate_through_fake_worker() {
     // The exchange and the golden are the ones that `cargo xtask frontend record` wrote.
     let recorded =
         std::fs::read(format!("{}/exchange/ff_async_reset.json", frontend_tests())).unwrap();
-    call(&reg, &mut c, "rtl.read", fake_read(dir.path(), &recorded)).unwrap();
+    call(&reg, &mut c, "read", fake_read(dir.path(), &recorded)).unwrap();
     let out = call(
         &reg,
         &mut c,
-        "synth.elaborate",
+        "elaborate",
         json!({"top": ["ff_async_reset"], "parameters": []}),
     )
     .unwrap();
@@ -685,7 +697,7 @@ fn elaborate_through_fake_worker() {
     assert!(rtl_of(&c).is_some());
 }
 
-/// The overrides of `synth.elaborate` reach the request bundle of the worker, in order. A probe
+/// The overrides of `elaborate` reach the request bundle of the worker, in order. A probe
 /// worker prints the `params` of its bundle to stderr and exits with code 3; the error message
 /// of `RTL0110` carries that text.
 #[test]
@@ -710,14 +722,14 @@ fn parameter_overrides_reach_the_worker_bundle() {
     call(
         &reg,
         &mut c,
-        "rtl.read",
+        "read",
         fake_read(dir.path(), &write(&ff_exchange())),
     )
     .unwrap();
     let e = call(
         &reg,
         &mut c,
-        "synth.elaborate",
+        "elaborate",
         json!({"top": ["ff"], "parameters": ["W=8", "MODE=\"fast\""]}),
     )
     .unwrap_err();
@@ -735,7 +747,7 @@ fn parameter_overrides_reach_the_worker_bundle() {
     let e = call(
         &reg,
         &mut c,
-        "synth.elaborate",
+        "elaborate",
         json!({"top": ["ff"], "parameters": []}),
     )
     .unwrap_err();
@@ -773,14 +785,14 @@ fn slang_option_knobs_reach_the_worker_bundle() {
         call(
             &reg,
             &mut c,
-            "rtl.read",
+            "read",
             fake_read(dir.path(), &write(&ff_exchange())),
         )
         .unwrap();
         let e = call(
             &reg,
             &mut c,
-            "synth.elaborate",
+            "elaborate",
             json!({"top": ["ff"], "parameters": []}),
         )
         .unwrap_err();
@@ -823,12 +835,12 @@ fn failed_elaborate_leaves_design_untouched() {
     let mut c = ctx(&reg, Some((&w, &scratch)));
     let mut bytes = write(&ff_exchange());
     bytes.insert(1, b' ');
-    call(&reg, &mut c, "rtl.read", fake_read(dir.path(), &bytes)).unwrap();
+    call(&reg, &mut c, "read", fake_read(dir.path(), &bytes)).unwrap();
     let before = c.db.snapshot().epoch;
     let e = call(
         &reg,
         &mut c,
-        "synth.elaborate",
+        "elaborate",
         json!({"top": ["ff"], "parameters": []}),
     )
     .unwrap_err();
@@ -854,12 +866,12 @@ fn lowering_errors_fail_with_their_codes() {
     let scratch = dir.path().join("scratch");
     std::fs::create_dir(&scratch).unwrap();
     let mut c = ctx(&reg, Some((&w, &scratch)));
-    call(&reg, &mut c, "rtl.read", fake_read(dir.path(), &write(&ex))).unwrap();
+    call(&reg, &mut c, "read", fake_read(dir.path(), &write(&ex))).unwrap();
     let before = c.db.snapshot().epoch;
     let e = call(
         &reg,
         &mut c,
-        "synth.elaborate",
+        "elaborate",
         json!({"top": ["ff"], "parameters": []}),
     )
     .unwrap_err();
@@ -879,12 +891,12 @@ fn elaborate_without_workers_is_wrk0001() {
     let reg = registry();
     let (_dir, a) = tree();
     let mut c = ctx(&reg, None);
-    call(&reg, &mut c, "rtl.read", read_params(&[&a])).unwrap();
+    call(&reg, &mut c, "read", read_params(&[&a])).unwrap();
     let before = c.db.snapshot().epoch;
     let e = call(
         &reg,
         &mut c,
-        "synth.elaborate",
+        "elaborate",
         json!({"top": ["a"], "parameters": []}),
     )
     .unwrap_err();
@@ -899,7 +911,7 @@ fn elaborate_without_rtl_and_without_workers_is_rtl0010() {
     let e = call(
         &reg,
         &mut c,
-        "synth.elaborate",
+        "elaborate",
         json!({"top": ["ff"], "parameters": []}),
     )
     .unwrap_err();
@@ -917,27 +929,27 @@ fn elaborate_without_rtl_top_or_bad_parameter() {
     let e = call(
         &reg,
         &mut c,
-        "synth.elaborate",
+        "elaborate",
         json!({"top": ["ff"], "parameters": []}),
     )
     .unwrap_err();
     assert_eq!(e.code().as_str(), "RTL0010");
     assert_eq!(
         e.message,
-        "the design holds no RTL sources: run `rtl.read` first"
+        "the design holds no RTL sources: run `read` first"
     );
 
     call(
         &reg,
         &mut c,
-        "rtl.read",
+        "read",
         fake_read(dir.path(), &write(&ff_exchange())),
     )
     .unwrap();
     let e = call(
         &reg,
         &mut c,
-        "synth.elaborate",
+        "elaborate",
         json!({"top": [], "parameters": []}),
     )
     .unwrap_err();
@@ -949,7 +961,7 @@ fn elaborate_without_rtl_top_or_bad_parameter() {
     let e = call(
         &reg,
         &mut c,
-        "synth.elaborate",
+        "elaborate",
         json!({"top": [""], "parameters": []}),
     )
     .unwrap_err();
@@ -959,7 +971,7 @@ fn elaborate_without_rtl_top_or_bad_parameter() {
         let e = call(
             &reg,
             &mut c,
-            "synth.elaborate",
+            "elaborate",
             json!({"top": ["ff"], "parameters": [bad]}),
         )
         .unwrap_err();
@@ -987,11 +999,11 @@ fn elaborate_warnings_and_notes_are_emitted() {
     let scratch = dir.path().join("scratch");
     std::fs::create_dir(&scratch).unwrap();
     let mut c = ctx(&reg, Some((&w, &scratch)));
-    call(&reg, &mut c, "rtl.read", fake_read(dir.path(), &write(&ex))).unwrap();
+    call(&reg, &mut c, "read", fake_read(dir.path(), &write(&ex))).unwrap();
     call(
         &reg,
         &mut c,
-        "synth.elaborate",
+        "elaborate",
         json!({"top": ["ff"], "parameters": []}),
     )
     .unwrap();
@@ -1054,13 +1066,13 @@ fn library_cells_resolve_through_the_design_libs() {
     call(
         &reg,
         &mut c,
-        "rtl.read",
+        "read",
         fake_read(dir.path(), &write(&gated_exchange())),
     )
     .unwrap();
     let params = json!({"top": ["gated"], "parameters": []});
     // Without a library set, the cell is an undefined module.
-    let e = call(&reg, &mut c, "synth.elaborate", params.clone()).unwrap_err();
+    let e = call(&reg, &mut c, "elaborate", params.clone()).unwrap_err();
     assert_eq!(e.code().as_str(), "RTL0226");
     assert!(design(&c).ext::<WordIr>(&WORD).is_none());
 
@@ -1069,7 +1081,7 @@ fn library_cells_resolve_through_the_design_libs() {
     let mut t = c.db.begin();
     t.set_libs(libs).unwrap();
     let _ = t.commit("libs");
-    let out = call(&reg, &mut c, "synth.elaborate", params).unwrap();
+    let out = call(&reg, &mut c, "elaborate", params).unwrap();
     assert_eq!(out["modules"], 2);
     assert_eq!(out["tops"], json!(["gated"]));
     let d = design(&c);
@@ -1120,10 +1132,10 @@ fn run_flow(
 
 fn flow_for(dir: &Path, exchange: &[u8]) -> String {
     [
-        step("read", "rtl.read", &fake_read(dir, exchange)),
+        step("read", "read", &fake_read(dir, exchange)),
         step(
             "elaborate",
-            "synth.elaborate",
+            "elaborate",
             &json!({"top": ["ff"], "parameters": []}),
         ),
     ]
@@ -1240,7 +1252,7 @@ fn events_hold_no_absolute_path() {
     std::fs::write(outside.path().join("b.sv"), "module b; endmodule\n").unwrap();
     let ok = step(
         "read",
-        "rtl.read",
+        "read",
         &json!({"sources": [root.path().join("a.sv")],
                 "roots": [format!("IBEX={}", root.path().display())],
                 "compilation_unit": "single"}),
@@ -1253,7 +1265,7 @@ fn events_hold_no_absolute_path() {
 
     let bad = step(
         "read",
-        "rtl.read",
+        "read",
         &json!({"sources": [outside.path().join("b.sv")],
                 "roots": [format!("IBEX={}", root.path().display())],
                 "compilation_unit": "single"}),
@@ -1301,7 +1313,7 @@ fn section_registry_has_rtl() {
     );
 }
 
-// ----- the step hash of `rtl.read` covers the bundle it reads (#177) -----
+// ----- the step hash of `read` covers the bundle it reads (#177) -----
 
 /// A flow of `read` and `elaborate` where `read` also takes the header `inc/defs.svh` under
 /// the include directory `inc`, a root `INC` for it, and the exchange of the fake worker.
@@ -1324,10 +1336,10 @@ fn bundle_flow(base: &Path, extra_header: Option<&Path>) -> String {
         .unwrap()
         .push(json!(format!("INC={}", base.join("inc").display())));
     [
-        step("read", "rtl.read", &read),
+        step("read", "read", &read),
         step(
             "elaborate",
-            "synth.elaborate",
+            "elaborate",
             &json!({"top": ["ff"], "parameters": []}),
         ),
     ]
@@ -1392,7 +1404,7 @@ fn new_unlisted_file_under_include_dir_is_not_read() {
     let flow = bundle_flow(dir.path(), None);
     let (a, ra) = run_flow(dir.path(), "a", &flow, &w, None, None);
     assert!(a.ok, "{a:?}");
-    // `rtl.read` stores what `sources` and `headers` list; the include directories are
+    // `read` stores what `sources` and `headers` list; the include directories are
     // logical names. A file in neither is not in the bundle, so adding one keeps the key.
     let extra = dir.path().join("inc/extra.svh");
     std::fs::write(&extra, "`define X 1\n").unwrap();

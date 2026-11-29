@@ -1,7 +1,7 @@
 //! The register controls that `ff_extract` finds in the data of a register.
 //!
 //! Each test builds a Word IR and takes the controls through the pass runner, as
-//! `synth.elaborate` does: the runner compares every register of the result by its next state
+//! `elaborate` does: the runner compares every register of the result by its next state
 //! with the Word IR before the pass, so a rewrite that changes the next state of a register fails
 //! here. The test then reads the register shapes of the result and lowers it, self-checked
 //! against the result as `synth.lower` does.
@@ -17,7 +17,6 @@
 use std::sync::{Arc, OnceLock};
 
 use sc_api::diag::{Diagnostic, Severity};
-use sc_api::knob::Knobs as _;
 use sc_bit::{BitIr, Lit, SeqInfo, SetReset};
 use sc_db::{Db, DpRegionTable, LibSet, LoadedLib};
 use sc_kernel::{Env, Job};
@@ -25,8 +24,8 @@ use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta, run_pass};
 use sc_synth::lower::check::self_check;
 use sc_synth::{
-    ControlCounts, DontUse, LowerOpts, Lowered, MatchLib, ProofBudget, SynthKnobs, FfExtract,
-    WordRefinement, WordSubject, lower, ff_extract, take_controls_with,
+    ControlCounts, DontUse, FfExtract, LowerOpts, Lowered, MatchLib, ProofBudget, WordRefinement,
+    WordSubject, ff_extract, lower, take_controls_with,
 };
 
 use crate::common;
@@ -203,7 +202,7 @@ fn is_and(ir: &WordIr, v: ValueId, want: &[ValueId]) -> bool {
 
 fn env() -> Env {
     let mut env = Env::default();
-    for d in SynthKnobs::defs() {
+    for d in sc_synth::dev_knob_defs() {
         env.knobs.insert(d.name, d.default);
     }
     env.step = "controls".into();
@@ -980,7 +979,7 @@ fn the_exact_check_finds_a_swapped_priority() {
     assert_eq!(exact(&ir, &out).unwrap_err().code().as_str(), "SYN0114");
 }
 
-/// The exact check of the controls with the budget of `synth.elaborate`.
+/// The exact check of the controls with the budget of `elaborate`.
 /// The SAT proof is checked against it on every call: the same check with the proof for every
 /// register must give the same verdict and code.
 fn exact(before: &WordIr, after: &WordIr) -> Result<Vec<sc_synth::Unproven>, Diagnostic> {

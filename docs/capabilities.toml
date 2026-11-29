@@ -349,7 +349,7 @@ need = "Elaborate RTL with parameters, generate, interfaces"
 reference = "Yosys read_verilog (yosys-slang optional)"
 status = "done"
 issues = [66]
-note = "`rtl.read`, `synth.elaborate`; pinned slang worker, sc-frontend lowering to the Word IR; interface instances and ports are flattened into their signals at the port boundary"
+note = "`read`, `elaborate`; pinned slang worker, sc-frontend lowering to the Word IR; interface instances and ports are flattened into their signals at the port boundary"
 
 [[capability]]
 guide = "synthesis/elaboration#language-coverage"
@@ -411,7 +411,7 @@ need = "Word-level restructuring"
 reference = "Yosys opt passes"
 status = "in-progress"
 issues = [67]
-note = "`synth.elaborate` folds the constants of each Word IR module, drops identities, joins bit moves, simplifies selects and gives every compare one canonical predicate, before it freezes the golden, and keeps every arithmetic mark; a switch turns the pass off. The arms of a select are specialised where the clone joins a compare, decoders, minimum and maximum and add-and-compare have rules, and the lowering shares the predecoders of a decoder group."
+note = "`elaborate` folds the constants of each Word IR module, drops identities, joins bit moves, simplifies selects and gives every compare one canonical predicate, before it freezes the golden, and keeps every arithmetic mark; a switch turns the pass off. The arms of a select are specialised where the clone joins a compare, decoders, minimum and maximum and add-and-compare have rules, and the lowering shares the predecoders of a decoder group."
 
 [[capability]]
 guide = "synthesis/datapath#finding-arithmetic"
@@ -465,7 +465,7 @@ need = "Delete flops, latches and clock gates whose output reaches no port, inst
 reference = "Yosys opt_clean"
 status = "done"
 issues = [640]
-note = "`synth.remove_unread` removes registers and logic that nothing reads, across the instance tree, with a self-check."
+note = "`synth.remove_unread` removes registers and logic that nothing reads, across the instance tree. Its self-check runs with `run.self_check` on."
 
 [[capability]]
 guide = "synthesis/logic-optimisation#constant-and-equivalent-registers"
@@ -483,7 +483,7 @@ need = "Keep a memory macro that the RTL writes as an empty module as an instanc
 reference = "Yosys blackbox"
 status = "done"
 issues = [1021]
-note = "`black_boxes` of `synth.elaborate` binds an RTL module to a library cell; `equiv.netlist` takes the same entries."
+note = "`black_boxes` of `elaborate` binds an RTL module to a library cell; `equiv.netlist` takes the same entries."
 
 [[capability]]
 guide = "synthesis/mapping#how-the-mapper-chooses-cells"
@@ -584,7 +584,7 @@ need = "Insert clock gates for power"
 reference = "cgt (clock-gate insertion; enable conditions proved by simulation and SAT)"
 status = "done"
 issues = [209]
-note = "`synth.clock_gating` (on by default) puts one library clock gate in front of each group of flops that share a clock and an enable; every merge is proved by SAT. A memory written by rows gets one gate for each row, because `synth.elaborate` makes each row hold an enable of its register; a memory with a bit mask has one enable for each bit and is not changed."
+note = "`synth.clock_gating` (on by default) puts one library clock gate in front of each group of flops that share a clock and an enable; every merge is proved by SAT. A memory written by rows gets one gate for each row, because `elaborate` makes each row hold an enable of its register; a memory with a bit mask has one enable for each bit and is not changed."
 
 [[capability]]
 guide = "synthesis/logic-optimisation#retiming"
@@ -1946,7 +1946,7 @@ need = "Name, order and configure the passes of a step in the flow file"
 reference = "MLIR pass pipeline text"
 status = "done"
 issues = [1568]
-note = "A step names the passes of its command in the `pipeline` key, with options for each pass; the step key holds the canonical text; the commands `synth.elaborate`, `synth.remove_unread` and `synth.clock_gating` take it."
+note = "A step names the passes of its command in the `pipeline` key, with options for each pass; the step key holds the canonical text; the commands `elaborate`, `synth.remove_unread` and `synth.clock_gating` take it."
 
 [[capability]]
 guide = "working/commands-and-flows#enabling-and-disabling-steps"
@@ -2115,7 +2115,7 @@ reference = "none"
 status = "in-progress"
 issues = [242]
 own = true
-note = "`synth.elaborate` merges the equal values of each Word IR module (same kind, attributes, width, region tag and operands, with commuted operands and mirrored compares equal) before it freezes the golden, and keeps every arithmetic mark; there is no undo when a merge hurts and no merge across modules. Expected impact: medium to high. Own design."
+note = "`elaborate` merges the equal values of each Word IR module (same kind, attributes, width, region tag and operands, with commuted operands and mirrored compares equal) before it freezes the golden, and keeps every arithmetic mark; there is no undo when a merge hurts and no merge across modules. Expected impact: medium to high. Own design."
 
 [[capability]]
 guide = "synthesis/datapath#resource-sharing"
@@ -2125,7 +2125,7 @@ reference = "none"
 status = "in-progress"
 issues = [243]
 own = true
-note = "`synth.elaborate` shares operators of a Word IR module that are never observed together (add, sub, mul, divisions, shifts, compares), where the estimated area falls and a SAT proof within the conflict budget shows the exclusion, and keeps every arithmetic mark; a switch turns the pass off. There is no unshare for timing yet. Expected impact: medium to high. Own design."
+note = "`elaborate` shares operators of a Word IR module that are never observed together (add, sub, mul, divisions, shifts, compares), where the estimated area falls and a SAT proof within the conflict budget shows the exclusion, and keeps every arithmetic mark; a switch turns the pass off. There is no unshare for timing yet. Expected impact: medium to high. Own design."
 
 [[capability]]
 guide = "synthesis/datapath#selectors"
@@ -2154,7 +2154,7 @@ need = "Propagate value ranges to narrow operators and selectors."
 reference = "none"
 status = "in-progress"
 issues = [246, 753]
-note = "`synth.elaborate` finds the known bits, the unsigned range and the demanded bits of every Word IR value (a free value has none) and narrows sums, differences, products, negations, left shifts, compares, shift amounts and the dividends of unsigned divisions to the bits that their values and readers need, and a value whose demanded bits are known to a constant; a dividend bounded by a guarding compare is narrowed to its interval; a switch turns the facts off. Registers, instance outputs and the facts of ports across modules are not used."
+note = "`elaborate` finds the known bits, the unsigned range and the demanded bits of every Word IR value (a free value has none) and narrows sums, differences, products, negations, left shifts, compares, shift amounts and the dividends of unsigned divisions to the bits that their values and readers need, and a value whose demanded bits are known to a constant; a dividend bounded by a guarding compare is narrowed to its interval; a switch turns the facts off. Registers, instance outputs and the facts of ports across modules are not used."
 
 [[capability]]
 guide = "synthesis/datapath#constant-multipliers"

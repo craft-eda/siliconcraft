@@ -7,18 +7,17 @@
 )]
 
 use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs;
 use sc_bit::{BModuleId, BitIr, DffSpec, Lit, NodeKind, SetReset};
 use sc_core::id::LibCellId;
 use sc_db::DpRegionTable;
 use sc_kernel::Env;
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta, Subject, run_pass};
 use sc_synth::codes::{SYN0601, SYN0603, SYN0604, SYN0605, SYN0606};
-use sc_synth::{BitRefinement, BitSubject, Dce, SynthKnobs};
+use sc_synth::{BitRefinement, BitSubject, Dce};
 
 fn env() -> Env {
     let mut env = Env::default();
-    for d in SynthKnobs::defs() {
+    for d in sc_synth::dev_knob_defs() {
         env.knobs.insert(d.name, d.default);
     }
     env.step = "sweep".into();

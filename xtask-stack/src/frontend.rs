@@ -55,7 +55,7 @@ pub enum Action {
     /// bundle fails. Needs `nix develop .#synth`.
     AstProbes,
     /// Run the corpus of `bench/frontend` (Ibex with both clock gates, the pinned `cdc-fifo-gray`, the EPFL suite and the sv-tests subset)
-    /// through `rtl.read` and `synth.elaborate` with the pinned worker and print the report.
+    /// through `read` and `elaborate` with the pinned worker and print the report.
     /// Needs `nix develop .#synth`.
     Corpus {
         /// Only this design.

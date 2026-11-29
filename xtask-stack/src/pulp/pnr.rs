@@ -3,7 +3,7 @@
 //! Only the variants whose manifest `targets` hold `pnr` run (`manifest::applicable`: an SDC,
 //! and no memory macro or views for the memory macros). A variant with memory macros gets the
 //! views of `bench/corpus/pulp-macros.toml` (`macros::MacroData::views`): one library per view
-//! is loaded with the kit library, `synth.elaborate` takes the entries as `black_boxes`, so
+//! is loaded with the kit library, `elaborate` takes the entries as `black_boxes`, so
 //! each black box is an instance of its view, `floorplan.init` takes the macros as movable
 //! blocks, and `floorplan.place_macros` with the placer of the macro data places and fixes them
 //! right after it (`--macro-placer mixed`: the mixed-size global placement does). Each variant runs the synthesis steps of `bench corpus synth` (full
@@ -776,7 +776,7 @@ fn place_steps(
 }
 
 /// The front steps that `synth_area::flow_text` writes from the frontend job (`lib.load`,
-/// `rtl.read`, `synth.elaborate`).
+/// `read`, `elaborate`).
 const FRONT_STEPS: [&str; 3] = ["load", "read", "elaborate"];
 
 /// The stage of the benchmark pages a step of the flow belongs to (`synth`, `placement`, `cts` or
@@ -989,8 +989,8 @@ fn flow_steps(env: &Env, macros: MacroFlow) -> Vec<&'static str> {
 pub(crate) fn all_step_commands() -> Vec<(&'static str, &'static str)> {
     let mut v: Vec<(&'static str, &'static str)> = vec![
         ("load", "lib.load"),
-        ("read", "rtl.read"),
-        ("elaborate", "synth.elaborate"),
+        ("read", "read"),
+        ("elaborate", "elaborate"),
         // The step that times an rtl-bench variant with constraints (`bench corpus synth`).
         (super::synth::TIMING_STEP, "timing.summary"),
     ];
@@ -2454,6 +2454,9 @@ fn set_args(
         "synth.dont_use={}",
         serde_json::to_string(dont_use)?
     ));
+    // The benchmarks run the self-checks of our own work (`run.self_check`, off in production).
+    out.push("--set".to_owned());
+    out.push("run.self_check=true".to_owned());
     out.extend(buffering.sets()?);
     if let Some(entry) = table.get(&v.id) {
         for set in equiv_sets(entry)? {
@@ -4013,7 +4016,7 @@ mod tests {
         for (c, r) in [(None, None), (Some(&cts), Some(&grid))] {
             let text = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), c, r).unwrap();
             let flow = sc_app::flow::Flow::parse(&text, "flow.toml", &reg).unwrap();
-            // What `lib.load`, `rtl.read` and `synth.elaborate` give.
+            // What `lib.load`, `read` and `elaborate` give.
             let mut facts = FactSet::new();
             for f in [Fact::Library, Fact::Rtl, Fact::Word] {
                 facts.insert(f);

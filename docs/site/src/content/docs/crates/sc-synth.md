@@ -31,7 +31,7 @@ A pass that fails any step leaves its input as it was.
 
 The self-check runs the input and the result on the same random patterns with the reference evaluator and compares every output and every operand of a register, latch, clock gate and instance. The comparison is `sc_word::refines`: a bit that the input cares about must be cared about, and equal, in the result. A pass may fix a don't-care bit. It may not drop a care bit (`SYN0002`).
 
-The first two patterns are all zeros and all ones. The rest come from the run seed and the step path, so a run gives the same patterns every time. The knob `synth.self_check_patterns` sets the count; `synth.self_check` turns the check off, which gives the note `SYN0005`.
+The first two patterns are all zeros and all ones. The rest come from the run seed and the step path, so a run gives the same patterns every time. The knob `synth.self_check_patterns` sets the count; `run.self_check` turns the check off, which gives the note `SYN0005`.
 
 Modules pair by name, inputs and outputs by port name, and registers, latches, clock gates and instances by kind and position in their module. A pass that adds or removes one of these ops cannot be compared by value (`SYN0003`). The check is of our own work. Sign-off is the external checker on the [equivalence](/design/frontend-and-synthesis/equivalence/) page.
 

@@ -272,7 +272,7 @@ fn controls(
     Ok(c)
 }
 
-struct DatapathCmd;
+pub(crate) struct DatapathCmd;
 
 /// The times a region reads from a trial: arrivals of its operand nodes, required times and
 /// loads of its outputs.
@@ -458,7 +458,7 @@ impl Command<Ctx> for DatapathCmd {
             CommandKind::Mutation,
             Stability::Experimental,
             &[
-                "datapath", "map", "synth", "check", "sat", "opt", "timing", "wire",
+                "datapath", "map", "synth", "run.self_check", "check", "sat", "opt", "timing", "wire",
             ],
             &[],
         )
@@ -478,12 +478,12 @@ params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
 
 [[step]]
 path = "rtl"
-command = "rtl.read"
+command = "read"
 params = { sources = ["crates/sc-app/help/data/sel_reg.sv"], compilation_unit = "single" }
 
 [[step]]
 path = "elaborate"
-command = "synth.elaborate"
+command = "elaborate"
 params = { top = ["sel_reg"] }
 
 [[step]]

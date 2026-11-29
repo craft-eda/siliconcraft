@@ -1,4 +1,4 @@
-//! `rtl.read`: the RTL sources of the design.
+//! `read`: the RTL sources of the design.
 //!
 //! Every file is read before the transaction starts. A path is made logical first: a path
 //! under a named root `NAME=DIR` becomes `NAME/<path relative to DIR>`, and no host
@@ -24,7 +24,7 @@ pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(RtlReadCmd));
 }
 
-/// The parameters of `rtl.read`.
+/// The parameters of `read`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RtlReadParams {
@@ -51,7 +51,7 @@ pub struct RtlReadParams {
     pub compilation_unit: CompilationUnit,
 }
 
-/// The output of `rtl.read`.
+/// The output of `read`.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct RtlRead {
     /// The number of source files stored.
@@ -82,7 +82,7 @@ impl Command<Ctx> for RtlReadCmd {
 
     fn meta(&self) -> CommandMeta {
         CommandMeta::new(
-            "rtl.read",
+            "read",
             "Read RTL source and header files",
             CommandKind::Mutation,
             Stability::Experimental,
@@ -90,7 +90,7 @@ impl Command<Ctx> for RtlReadCmd {
             &["sources", "headers"],
         )
         .with_description(
-            "Reads RTL source and header files into the design, with the include directories, the defines and the compilation-unit mode. It does not parse them; `synth.elaborate` does.\n\n\
+            "Reads RTL source and header files into the design, with the include directories, the defines and the compilation-unit mode. It does not parse them; `elaborate` does.\n\n\
             Paths are stored as logical paths. A path under a named root `NAME=DIR` is stored as `NAME/<path relative to DIR>`, and no host directory is stored, so the design does not depend on where the files were.\n\n\
             The design takes RTL once; a second read is an error. A failed read leaves the design as it was. The `compilation_unit` mode has no default, because the language standard leaves it to the tool.",
         )
@@ -99,18 +99,18 @@ impl Command<Ctx> for RtlReadCmd {
                 "Read one SystemVerilog file",
                 r#"[[step]]
 path = "rtl"
-command = "rtl.read"
+command = "read"
 params = { sources = ["bench/reference/smoke/mac4.sv"], compilation_unit = "single" }
 "#,
             ),
         ]})
-        .with_see_also(&["synth.elaborate"])
+        .with_see_also(&["elaborate"])
         .with_diagnostics(&["RTL0001", "RTL0002", "RTL0003", "RTL0004", "RTL0005", "RTL0007", "RTL0013"])
         .with_undoable(true)
         .with_facts(
-            contract("rtl.read").requires,
-            contract("rtl.read").provides,
-            contract("rtl.read").invalidates,
+            contract("read").requires,
+            contract("read").provides,
+            contract("read").invalidates,
         )
         .with_plain_strings(&["defines", "include_dirs", "roots"])
     }
@@ -189,7 +189,7 @@ params = { sources = ["bench/reference/smoke/mac4.sv"], compilation_unit = "sing
             drop(t);
             return Err(Diagnostic::from(e));
         }
-        let _ = t.commit("rtl.read");
+        let _ = t.commit("read");
         Ok(RtlRead {
             sources: counts.0,
             headers: counts.1,

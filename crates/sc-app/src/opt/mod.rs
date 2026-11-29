@@ -13,6 +13,7 @@ mod buffer;
 mod buffer_rows;
 
 pub(crate) use buffer::undo_commits;
+pub(crate) use buffer::{BufferCmd, BufferOut, BufferParams, LogicalTreesCmd, LogicalTreesParams};
 
 #[doc(hidden)]
 pub use buffer::{repair_design_timer_per_round, run_timer_per_round};
@@ -32,6 +33,7 @@ mod recover;
 pub mod reference;
 mod remap_timing;
 pub(crate) use remap_timing::run_rounds as remap_rounds;
+pub(crate) use remap_timing::{RemapTimingCmd, RemapTimingOut, RemapTimingParams};
 mod remove;
 mod remove_guard;
 mod repair;

@@ -8,7 +8,7 @@
 //! it. The tools hold no rule that maps a parameter set to a view. A variant with an entry has views,
 //! so the manifest gives it the `pnr` target (`manifest::applicable`), and `bench corpus pnr`
 //! generates its views (`views`), builds one library per view and passes the entries to
-//! `synth.elaborate` as `black_boxes`.
+//! `elaborate` as `black_boxes`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -99,7 +99,7 @@ pub(crate) struct VariantViews {
     pub sclibs: Vec<PathBuf>,
     /// The LEF and Liberty file of each view, by cell name.
     pub files: BTreeMap<String, (PathBuf, PathBuf)>,
-    /// The `black_boxes` param of `synth.elaborate`.
+    /// The `black_boxes` param of `elaborate`.
     pub black_boxes: serde_json::Value,
     /// The halo of the kit, in microns.
     pub halo_um: f64,
@@ -237,7 +237,7 @@ fn kit_spec(b: &BlackBoxEntry, k: &KitMacros) -> MacroSpec {
     spec
 }
 
-/// The `black_boxes` param of `synth.elaborate` and `equiv.netlist` for the entries of a variant.
+/// The `black_boxes` param of `elaborate` and `equiv.netlist` for the entries of a variant.
 fn black_boxes_param(v: &VariantMacros) -> serde_json::Value {
     serde_json::Value::Array(
         v.black_box

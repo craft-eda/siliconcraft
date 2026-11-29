@@ -7,13 +7,12 @@
     reason = "tests; literals read best as a, b, m"
 )]
 
-use sc_api::knob::Knobs;
 use sc_bit::{BModuleId, BitIr, BitPortDir, DffSpec, Lit};
 use sc_db::DpRegionTable;
 use sc_kernel::Env;
 use sc_pass::{Check, run_pass};
 use sc_synth::codes::{SYN0122, SYN0126, SYN0127, SYN0603, SYN0607};
-use sc_synth::{BitRefinement, BitSubject, Dce, SynthKnobs, propagate_port_constants};
+use sc_synth::{BitRefinement, BitSubject, Dce, propagate_port_constants};
 
 fn driver(ir: &BitIr, m: BModuleId, name: &str) -> Lit {
     ir.ports_of(m)
@@ -158,7 +157,7 @@ fn the_check_refuses_a_fact_across_a_kept_boundary() {
 
 fn env() -> Env {
     let mut env = Env::default();
-    for d in SynthKnobs::defs() {
+    for d in sc_synth::dev_knob_defs() {
         env.knobs.insert(d.name, d.default);
     }
     env.step = "sweep".into();
@@ -245,13 +244,7 @@ fn the_unread_check_reads_the_rule_of_the_boundary() {
     let t = tree();
     let before = subject(t.ir.clone(), Vec::new());
     let mut after = before.clone();
-    run_pass(
-        &mut env(),
-        &mut Dce::default(),
-        &mut after,
-        &BitRefinement,
-    )
-    .unwrap();
+    run_pass(&mut env(), &mut Dce::default(), &mut after, &BitRefinement).unwrap();
     assert!(!after.ir.is_alive(t.dead_out.node()));
     let mut kept_before = before.clone();
     kept_before.kept = vec![t.leaf];

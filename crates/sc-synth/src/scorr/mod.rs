@@ -469,11 +469,7 @@ impl Scorr {
     /// `gold` is the golden side before any substitution, on which the base of every relation
     /// is asked (`base.rs`); `flat` says that the module of the run is the flat body.
     #[must_use]
-    pub fn new(
-        opts: CheckOpts,
-        gold: Arc<GoldBase>,
-        flat: bool,
-    ) -> (Scorr, SeqRefinement) {
+    pub fn new(opts: CheckOpts, gold: Arc<GoldBase>, flat: bool) -> (Scorr, SeqRefinement) {
         (
             Scorr {
                 opts,
@@ -606,7 +602,13 @@ impl Scorr {
         IrKind::Bit,
     )
     .with_parts(&[Fact::Bit], &[Fact::Bit])
-    .with_knobs(&["synth", "equiv.reset_steps", "check", "sat"])
+    .with_knobs(&[
+        "synth",
+        "run.self_check",
+        "equiv.reset_steps",
+        "check",
+        "sat",
+    ])
     .with_codes(&["SYN1101", "SYN1102", "SYN1103", "SYN1120"])
     .with_facts(&[Fact::Bit], &[], &[Fact::Netlist])
     .with_after(&["seq_constprop"])

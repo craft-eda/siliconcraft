@@ -10,7 +10,7 @@
 use sc_bit::{BModuleId, BitIr, DffSpec, Lit, SetReset};
 use sc_pass::{Subject, run_pass};
 use sc_synth::{
-    BitSubject, ClockGateOpts, ClockGating, ClockGateRefinement, GateClass, RelKind, Relation,
+    BitSubject, ClockGateOpts, ClockGateRefinement, ClockGating, GateClass, RelKind, Relation,
 };
 
 use super::clock_gate::{Fx, by_name, env, fx, gates, out, reproof, subject};

@@ -196,7 +196,7 @@ impl Canonicalize {
         IrKind::Word,
     )
     .with_parts(&[sc_api::fact::Fact::Word], &[sc_api::fact::Fact::Word])
-    .with_knobs(&["synth"])
+    .with_knobs(&["synth", "run.self_check"])
     .with_facts(&[sc_api::fact::Fact::Word], &[], &[])
     .with_after(&["gvn"])
     .with_gate("synth.word.canonicalize")

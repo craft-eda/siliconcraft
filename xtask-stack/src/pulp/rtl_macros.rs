@@ -8,7 +8,7 @@
 //! timing values, each with a reason. The parameter sets and the ports of a module are not in the
 //! file: they come from the elaboration of the variant by the slang worker (`views`), so a
 //! stub's pins are the ports exactly as the exchange lists them, and one cell is made for each
-//! parameter set. `synth.elaborate` then keeps the module as a black box of that cell.
+//! parameter set. `elaborate` then keeps the module as a black box of that cell.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -66,7 +66,7 @@ pub(crate) struct ModuleStub {
 pub(crate) struct VariantViews {
     /// One compiled library per cell, for `lib.load`.
     pub sclibs: Vec<PathBuf>,
-    /// The `black_boxes` entries of `synth.elaborate`.
+    /// The `black_boxes` entries of `elaborate`.
     pub black_boxes: Vec<serde_json::Value>,
     /// One line for each cell and for each module without an instance.
     pub summaries: Vec<String>,
@@ -414,7 +414,7 @@ fn exchange_of(runner: &Runner, job: &Job) -> Result<sc_frontend::exchange::Exch
     {
         bail!("reading the RTL: {} {}", d.code().as_str(), d.message);
     }
-    let rtl = run.rtl.context("rtl.read left no RTL")?;
+    let rtl = run.rtl.context("read left no RTL")?;
     let params: Vec<(String, String)> = job
         .parameters
         .iter()

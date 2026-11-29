@@ -55,8 +55,8 @@ pub struct Pinned {
     pub name: String,
     pub top: String,
     pub manifest: Option<ManifestRef>,
-    /// The entry of the frontend corpus that runs the design through `rtl.read` and
-    /// `synth.elaborate` (`cargo xtask frontend corpus`). Its sources, top and parameters are
+    /// The entry of the frontend corpus that runs the design through `read` and
+    /// `elaborate` (`cargo xtask frontend corpus`). Its sources, top and parameters are
     /// those of the reference synthesis; a test checks it.
     pub frontend: Option<ManifestRef>,
     pub source: SourcePin,

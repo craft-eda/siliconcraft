@@ -27,9 +27,14 @@ fn ctx(reg: &Registry, libs: bool, bit: Option<BitIr>, on: bool) -> Ctx {
     for k in reg.knobs() {
         knobs.insert(k.name.clone(), k.default.clone());
     }
+    // The tests run the self-checks (`run.self_check` is off by default).
+    knobs.insert("run.self_check".into(), sc_api::knob::KnobValue::Bool(true));
     knobs.insert("synth.clock_gating.enable".into(), KnobValue::Bool(on));
     knobs.insert("synth.clock_gating.min_width".into(), KnobValue::Int(3));
-    knobs.insert("synth.clock_gating.implication".into(), KnobValue::Bool(true));
+    knobs.insert(
+        "synth.clock_gating.implication".into(),
+        KnobValue::Bool(true),
+    );
     c.env.knobs = knobs;
     let mut t = c.db.begin();
     if libs {
@@ -123,7 +128,7 @@ fn the_contract_is_the_table_row() {
     assert_eq!(m.invalidates, [Fact::Netlist]);
     assert_eq!(m.kind, CommandKind::Mutation);
     assert!(m.undoable && m.cancellable);
-    assert_eq!(m.knobs, ["synth", "check", "sat"]);
+    assert_eq!(m.knobs, ["synth", "run.self_check", "check", "sat"]);
 }
 
 #[test]

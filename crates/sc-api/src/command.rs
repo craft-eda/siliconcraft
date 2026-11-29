@@ -572,6 +572,17 @@ pub struct CrateEntry<C, A> {
 /// True if `id` matches `^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$`.
 #[must_use]
 pub fn valid_id(id: &str) -> bool {
+    valid_dotted(id, 2)
+}
+
+/// True if `id` is a command id: `valid_id`, or one word of `[a-z][a-z0-9_]*` (`read`,
+/// `elaborate`, `synthesize`: the commands of the flow).
+#[must_use]
+pub fn valid_command_id(id: &str) -> bool {
+    valid_dotted(id, 1)
+}
+
+fn valid_dotted(id: &str, least: usize) -> bool {
     let mut parts = 0;
     for part in id.split('.') {
         let b = part.as_bytes();
@@ -583,7 +594,7 @@ pub fn valid_id(id: &str) -> bool {
         }
         parts += 1;
     }
-    parts >= 2
+    parts >= least
 }
 
 #[cfg(test)]
@@ -728,5 +739,10 @@ mod tests {
         assert!(!valid_id("place.9x"));
         assert!(!valid_id("place.x."));
         assert!(!valid_id(""));
+        assert!(valid_command_id("synthesize"));
+        assert!(valid_command_id("place.global"));
+        assert!(!valid_command_id("Read"));
+        assert!(!valid_command_id(""));
+        assert!(!valid_command_id("a."));
     }
 }

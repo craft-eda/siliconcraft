@@ -21,7 +21,7 @@
 //!   the plans. The output is the same at any thread count: the visit order and the plans
 //!   follow op order.
 //!
-//! `synth.elaborate` runs the pass through the runner after the register controls, before it
+//! `elaborate` runs the pass through the runner after the register controls, before it
 //! freezes the Word IR.
 
 use sc_api::diag::Diagnostic;
@@ -138,7 +138,7 @@ impl WidthReduce {
         IrKind::Word,
     )
     .with_parts(&[sc_api::fact::Fact::Word], &[sc_api::fact::Fact::Word])
-    .with_knobs(&["synth"])
+    .with_knobs(&["synth", "run.self_check"])
     .with_facts(&[sc_api::fact::Fact::Word], &[], &[])
     .with_after(&["ff_extract"])
     .hostable()

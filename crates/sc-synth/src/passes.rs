@@ -20,14 +20,14 @@ pub fn runner_codes() -> SubjectCodes {
     }
 }
 
-/// The self-check of `synth.self_check` and `synth.self_check_patterns`.
+/// The self-check of `run.self_check` and `synth.self_check_patterns`.
 ///
 /// # Errors
 /// `API0003` for a knob that is missing or has a bad value.
 pub(crate) fn self_check(knobs: &KnobValues) -> Result<SelfCheck, Diagnostic> {
     let k = SynthKnobs::from_values(knobs)?;
     Ok(SelfCheck {
-        on: k.self_check,
+        on: crate::knobs::self_check_on(knobs)?,
         patterns: u32::try_from(k.self_check_patterns).unwrap_or(u32::MAX),
     })
 }

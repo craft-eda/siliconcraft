@@ -1,6 +1,6 @@
 //! `place.split_ties`: one tie cell for each load of a shared tie cell.
 //!
-//! `synth.insert_ties` makes one tie cell per constant value, so on a flat design one tie
+//! the tie stage of `synthesize` (`synth.insert_ties`) makes one tie cell per constant value, so on a flat design one tie
 //! output can drive pins and ports all over the die. This command gives each instance, and each
 //! port, that a tie output drives a tie cell of its own (the same library cell, with only the
 //! output of that net used). A new cell starts at the lower left corner of its instance, or at
@@ -510,7 +510,7 @@ impl Command<Ctx> for SplitTiesCmd {
             &[],
         )
         .with_description(
-            "Splits the tie cells that drive more than one load. `synth.insert_ties` makes one tie cell per constant value, so one tie output can drive pins far apart, and the wire between them is long. This command gives every instance, and every port, that a tie output drives a tie cell of its own: the same library cell with only that output used. Pins of one instance that share a tie output stay together. A tie output with one load is left as it is.\n\n\
+            "Splits the tie cells that drive more than one load. the tie stage of `synthesize` (`synth.insert_ties`) makes one tie cell per constant value, so one tie output can drive pins far apart, and the wire between them is long. This command gives every instance, and every port, that a tie output drives a tie cell of its own: the same library cell with only that output used. Pins of one instance that share a tie output stay together. A tie output with one load is left as it is.\n\n\
             The design may be unplaced or placed. When the old tie cell is placed, a new cell starts at the lower left corner of its instance (at the I/O pin for a port) if that load is placed, and is moved to the nearest free sites with the placement of changed cells (the cells around may move to make room; the repeaters and gates of a live clock tree are held; on a placement that is not legal the note `OPT0056` says they take free sites only). When the old tie cell is unplaced, or the load is not placed, the new cell is left unplaced and global placement places it; a new unplaced cell in a placed design means the placement is no longer complete. A port without a placed I/O pin stays on a placed old tie cell.\n\n\
             A tie net is left as it is, with a note (`APP0907`), when another output or a bidirectional pin drives it, an input or bidirectional port is on it, a pin on it is of an instance of a module, or the tie cell is fixed. A tie cell with nothing left on its outputs is deleted with its nets; when only one output of a cell is split, its pin is disconnected and its empty net is deleted. The new cells are named `tie_split_<k>` in creation order, with the nets `tie_split_<k>_net`; a name in use is skipped. Constants do not change, so the netlist stays equivalent. The result is the same at any thread count. A design with no shared tie cell is left as it is, and a failed placement undoes the edit.",
         )
@@ -550,7 +550,7 @@ path = "split"
 command = "place.split_ties"
 "#,
         )] })
-        .with_see_also(&["synth.insert_ties", "place.legalize"])
+        .with_see_also(&["synthesize", "synth.insert_ties", "place.legalize"])
         .with_diagnostics(&["APP0907", "OPT0056", "KRN0002", "KRN0003"])
         .with_undoable(true)
         .with_cancellable(true)

@@ -7,7 +7,6 @@
 )]
 
 use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs;
 use sc_api::live::Live;
 use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
 use sc_db::DpRegionTable;
@@ -15,11 +14,11 @@ use sc_kernel::{Env, run_at};
 use sc_pass::rewrite::RoundCfg;
 use sc_pass::{Check, CheckKind, IrKind, OutputBy, Pass, PassMeta, Subject, run_pass};
 use sc_synth::rewrite::{BitCfg, FoldReport, RewriteRefinement, fold_constants};
-use sc_synth::{BitRefinement, BitSubject, SynthKnobs};
+use sc_synth::{BitRefinement, BitSubject};
 
 fn env() -> Env {
     let mut env = Env::default();
-    for d in SynthKnobs::defs() {
+    for d in sc_synth::dev_knob_defs() {
         env.knobs.insert(d.name, d.default);
     }
     env.step = "rewrite".into();

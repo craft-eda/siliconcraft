@@ -68,7 +68,7 @@ pub enum Action {
         all_corpora: bool,
     },
     /// Elaborate the variants of the manifest and write a result file (tracking only). `sc`
-    /// runs `rtl.read` and `synth.elaborate` with the pinned slang worker (`nix develop
+    /// runs `read` and `elaborate` with the pinned slang worker (`nix develop
     /// .#synth`); `yosys` runs the package's own `make elaborate` with `SC_YOSYS` (`nix develop
     /// .#ref`) in a writable copy of the package under `out/corpus/`.
     Elaborate {
@@ -111,7 +111,7 @@ pub enum Action {
         no_slang_options: bool,
     },
     /// Take the variants through our synthesis flow with the sky130 HD library (`lib.load`,
-    /// `rtl.read`, `synth.elaborate`, `synth.lower`, `synth.remove_unread`, `synth.logic_opt`, `synth.clock_gating`, `synth.map`,
+    /// `read`, `elaborate`, `synth.lower`, `synth.remove_unread`, `synth.logic_opt`, `synth.clock_gating`, `synth.map`,
     /// `synth.insert_ties`, `synth.check`, `io.write_verilog`), one `sc run` per step, and
     /// write a result file (tracking only). Needs `nix develop .#synth`.
     Synth {

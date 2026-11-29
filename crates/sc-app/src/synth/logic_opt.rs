@@ -77,7 +77,7 @@ pub struct LogicOptimisation {
     pub area_after_um2: f64,
 }
 
-struct LogicOptCmd;
+pub(crate) struct LogicOptCmd;
 
 fn record(ctx: &mut Ctx, out: &LogicOptimisation) {
     for (name, v) in [
@@ -144,12 +144,12 @@ params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
 
 [[step]]
 path = "rtl"
-command = "rtl.read"
+command = "read"
 params = { sources = ["crates/sc-app/help/data/sel_reg.sv"], compilation_unit = "single" }
 
 [[step]]
 path = "elaborate"
-command = "synth.elaborate"
+command = "elaborate"
 params = { top = ["sel_reg"] }
 
 [[step]]

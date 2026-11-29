@@ -318,7 +318,7 @@ pub struct NetlistJob {
     /// Liberty files, at least one: the cells of the netlist are library cells.
     pub liberty: Vec<PathBuf>,
     /// The modules of the gold RTL that stand for library cells (`black_boxes` of
-    /// `synth.elaborate`). The cells are not modelled: their inputs are properties and their
+    /// `elaborate`). The cells are not modelled: their inputs are properties and their
     /// outputs are shared by both sides.
     pub black_boxes: Vec<BlackBoxEntry>,
     /// The directory the files of the run are written below (`equiv/`).

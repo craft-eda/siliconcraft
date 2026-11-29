@@ -21,7 +21,7 @@ use sc_synth::shared::{
     port_meet_bits, roots_of, shared_boundaries, shared_note,
 };
 use sc_synth::{
-    ClockGateKnobs, DatapathKnobs, DontUse, HierKnobs, LowerOpts, MatchLib, SynthKnobs, TOPS, Tops,
+    ClockGateKnobs, DatapathKnobs, DontUse, HierKnobs, LowerOpts, MatchLib, TOPS, Tops,
     WordPassKnobs, blocks_in, check_propagation, enables_kept_for_gating, lower_live,
     propagate_port_constants, tops_in, word_ids_of,
 };
@@ -86,7 +86,7 @@ pub struct Lowering {
     pub scans: Option<ScanReport>,
 }
 
-struct LowerCmd;
+pub(crate) struct LowerCmd;
 
 /// The addend trees of the lowering: how many, and the most addends of one with its width.
 fn trees(out: &mut Lowering, lowered: &sc_synth::Lowered) {
@@ -346,17 +346,17 @@ impl Command<Ctx> for LowerCmd {
             "Lower the Word IR to the Bit IR",
             CommandKind::Mutation,
             Stability::Experimental,
-            &["synth", "datapath", "check", "sat", "hier"],
+            &["synth", "run.self_check", "datapath", "check", "sat", "hier"],
             &[],
         )
         .with_description(
             "Lowers the Word IR of the design to the Bit IR: one module for each module that is not a library module, with the same name and one port per bit. A module is lowered after the modules it instantiates.\n\n\
             The rules: constants and `slice`, `concat`, `replicate`, `zext` and `sext` make no node. `and`, `or` and `xor` of any number of operands, and the reductions, are balanced trees. `mux` is `(s & t) | (!s & f)` per bit. `onehot_mux` is the OR of the data ANDed with their select bits. `dontcare` is 0 (`SYN0102`, one note per module), except that a `mux` takes the other arm at a bit where one arm is don't care (`SYN0129`, one note per module). A register is one named flop per bit, a latch one named latch per bit and a clock gate one named element. The enable and the synchronous reset of a register stay controls of its flops where a usable flop of the library can carry them, so `synth.map` chooses how to build them; a control that no flop can carry goes into the data, where the logic optimisation sees it. With `synth.clock_gating.enable` on, every enable stays on its flop, whether or not a flop of the library carries it, so `synth.clock_gating` reads it as a literal and `synth.map` builds the enable of a flop that no gate takes. An enable that no library flop carries is then built by `synth.map` as logic in front of the data pin, after the logic optimisation, which did not see it; the note `SYN0130` counts these register bits for each module and names the first. The name is the declared name of the bit, such as `q[5]`. An instance of a library cell is a fixed cell whose pins are named by their index in the master. A `tristate` that drives an output port is a tri-state port node on the smallest usable cell with a three-state output (`SYN0103` when there is none). Any other `tristate` is `SYN0105`. `add` of two operands, `sub` and `neg` are one Brent-Kung adder (`a - b` is `a + !b + 1`). `icmp` is an XOR and a balanced OR for equality and the carry of `a - b` for the orderings, with the overflow correction for the signed ones. `shl`, `shru` and `shrs` are a logarithmic barrel shifter, and an amount at or above the width gives 0, or the sign fill for `shrs`. `add` of more than two operands and `mul` are a Dadda counter tree of full and half adders followed by the Brent-Kung adder; a product of two sign extensions is a Baugh-Wooley array and a constant factor is a sum of shifts by canonical signed digits. `divu`, `divs`, `modu` and `mods` are a slice or a shift for a power of two and a restoring array otherwise; a divisor that is the constant 0 gives 0 (`SYN0113`). An op without a rule is `SYN0101`. Every node carries the datapath region tag of its op.\n\n\
-            After the lowering, constants are propagated across module boundaries (interprocedural constant propagation, Callahan et al. 1986): a constant that every instance of a module ties to the same input bit replaces the input node in the module, and an output bit of a module that is a constant makes the matching output of each instance a constant. Two input bits that every instance connects to the same literal (or to complements of one literal) become one signal in the module, and two output bits that a module drives with the same literal (or complements) become one signal at each instance. The gates a constant or an equality decides are folded and the facts that follow cross the next boundary, until nothing new is found. The ports and the instance connections do not change; an input bit that two instances tie to different values, or that one instance drives with a signal, is left alone. One note `SYN0120` for each module that got constant inputs, `SYN0121` for each that got constant instance outputs, `SYN0124` for equal inputs and `SYN0125` for equal instance outputs. A top (`synth.elaborate` records them) gets no constants on its inputs. The pass checks itself: the facts are read again from the result (`SYN0122`, `SYN0126` for an input equality, `SYN0127` for an output equality) and, with `synth.self_check`, each changed module is compared by SAT (`sat.inproc_conflicts`) with the module before the pass with only those constants and equalities substituted, in the optional phase `propagation_check` (`SYN0122`, `SYN0123`). `synth.check` runs the same pass and the same checks on the lowered Word IR before it compares.\n\n\
+            After the lowering, constants are propagated across module boundaries (interprocedural constant propagation, Callahan et al. 1986): a constant that every instance of a module ties to the same input bit replaces the input node in the module, and an output bit of a module that is a constant makes the matching output of each instance a constant. Two input bits that every instance connects to the same literal (or to complements of one literal) become one signal in the module, and two output bits that a module drives with the same literal (or complements) become one signal at each instance. The gates a constant or an equality decides are folded and the facts that follow cross the next boundary, until nothing new is found. The ports and the instance connections do not change; an input bit that two instances tie to different values, or that one instance drives with a signal, is left alone. One note `SYN0120` for each module that got constant inputs, `SYN0121` for each that got constant instance outputs, `SYN0124` for equal inputs and `SYN0125` for equal instance outputs. A top (`elaborate` records them) gets no constants on its inputs. The pass checks itself: the facts are read again from the result (`SYN0122`, `SYN0126` for an input equality, `SYN0127` for an output equality) and, with `run.self_check`, each changed module is compared by SAT (`sat.inproc_conflicts`) with the module before the pass with only those constants and equalities substituted, in the optional phase `propagation_check` (`SYN0122`, `SYN0123`). `synth.check` runs the same pass and the same checks on the lowered Word IR before it compares.\n\n\
             With `hier.mode = shared` the modules with equal content are merged first, after the comparison with the Word IR and before the propagation (phase `merge`): two modules have equal content when every field a pass reads is equal, a top never merges, a block only with a module of its own definition, and a module with fewer than `hier.share_min_gates` AND and XOR gates (blocks apart) never merges; `SYN0134` is the note (merged modules, contents and occurrences). The modules that stay shared are the boundaries: the blocks, each module that more than one place uses and that has `hier.share_min_gates` AND and XOR gates or more, and each module with a tri-state or `inout` port. They are recorded as the applied boundaries, and no constant or equality crosses their ports in either direction; `SYN0135` counts, for each of them, the input bits that every occurrence ties to the same constant and that the module therefore keeps as logic. The datapath regions that only merged modules used end with the merge. The output then has `contents` and `occurrences`.\n\n\
             The last part of the command copies the instances into their parents, in the same transaction, so one undo takes back the lowering and the copy together. With `hier.mode = flat` (the default) the Bit IR becomes one module: the top with every instance copied into it, to any depth. The steps after it (`synth.remove_unread`, `synth.logic_opt`, `synth.map`) see one body, so the window planner of the logic optimisation cuts across the former module boundaries. The name of a register or fixed cell is the instance path, a `/` and its name in its module; the ports of the top stay. The copy carries the origin of every row (the occurrence it came from, as a scope of the flat module) and its datapath region tags: each region tag of each occurrence is a new region named by the instance path and the old name, so `logic_opt.region_cuts` cuts the body by occurrence and tag. Under `hier.mode = shared` the command copies every instance except those of the boundaries: the top and each boundary that has an instance of a module that is no boundary get the partial copy, one plan for each parent content, built in parallel, and the instances of the boundaries stay as instances with the path in their name. The modules that nothing below the top names any more are retired. With no boundary below the top the shared mode takes the flat path, so its result is the flat result byte for byte. The output field `inline` has the counts: `inlined` is false when there is nothing to copy. The command records what it copied in `Tops` (`tops.copied`: the flat or the shared copy); `synth.check` and `synth.remove_unread` read the record to make the same copy of the golden side, and a record of the other `hier.mode` is `SYN1118` there.\n\n\
             The copy refuses, each case with its own code, what it cannot do correctly: no single top (`SYN1002`), a keep boundary below the top with `hier.mode = flat` (`SYN1003`), a tri-state port in a module of the tree (`SYN1004`), pin counts that do not match (`SYN1005`), an input that no port binds or a node with no copy (`SYN1006`), two elements with one flat name (`SYN1007`), a `/` inside the name of an instance, or of a register or fixed cell below the top (`SYN1013`), a cell without outputs (`SYN1008`) and a loop through logic (`SYN1009`; a fixed cell reads the inputs that have a combinational arc to the output in its library view, and every input when the view has no arc data, which `SYN1012` notes). Nothing is bound to the constant 0 silently. The logic optimisation runs its window planner whatever `logic_opt.windows` says for every module that received a copy (a module with a scope tree), because such a body is one big job and a job that is refused would keep its logic with nothing to cut it into pieces. The copy goes through the verifier (`SYN0001`). The copy runs in parallel by block of rows and gives the same result at any thread count; the walk of the module tree, the flat names and the per-module row lists are serial. `synth.check` compares the netlist with the frozen design inlined by the same function.\n\n\
-            With `synth.self_check` on, which is the default, the result (before that propagation) is compared with the Word IR of the design by the reference evaluator on `check.sim_words` words of 64 random patterns for each module, on the care bits of the evaluator. A difference is `CHK0001`. This is a check of our own work; sign-off is the external checker. The command fails on any error and leaves the design as it was.",
+            With `run.self_check` on (it is off by default, and tests, CI and the benchmarks turn it on), the result (before that propagation) is compared with the Word IR of the design by the reference evaluator on `check.sim_words` words of 64 random patterns for each module, on the care bits of the evaluator. A difference is `CHK0001`. This is a check of our own work; sign-off is the external checker. The command fails on any error and leaves the design as it was.",
         )
         .with_examples(const { &[
             Example::flow(
@@ -368,12 +368,12 @@ params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
 
 [[step]]
 path = "rtl"
-command = "rtl.read"
+command = "read"
 params = { sources = ["crates/sc-app/help/data/sel_reg.sv"], compilation_unit = "single" }
 
 [[step]]
 path = "elaborate"
-command = "synth.elaborate"
+command = "elaborate"
 params = { top = ["sel_reg"] }
 
 [[step]]
@@ -382,7 +382,7 @@ command = "synth.lower"
 "#,
             ).with_worker(),
         ]})
-        .with_see_also(&["synth.elaborate", "lib.load", "synth.remove_unread", "synth.logic_opt"])
+        .with_see_also(&["elaborate", "lib.load", "synth.remove_unread", "synth.logic_opt"])
         .with_diagnostics(&[
             "SYN0001", "SYN0005", "SYN0006", "SYN0101", "SYN0102", "SYN0103", "SYN0105",
             "SYN0106", "SYN0107", "SYN0108", "SYN0109", "SYN0110", "SYN0111", "SYN0113",
@@ -410,7 +410,7 @@ command = "synth.lower"
         reason = "the steps of the command in the order of the runner: verify, lower, check, commit"
     )]
     fn run(&self, ctx: &mut Ctx, _: LowerParams) -> Result<Lowering, Diagnostic> {
-        let synth = SynthKnobs::from_values(&ctx.env.knobs)?;
+        let self_check = sc_synth::self_check_on(&ctx.env.knobs)?;
         let datapath = DatapathKnobs::from_values(&ctx.env.knobs)?;
         let check = CheckKnobs::from_values(&ctx.env.knobs)?;
         let hier = HierKnobs::from_values(&ctx.env.knobs)?;
@@ -424,7 +424,7 @@ command = "synth.lower"
         let Some(word) = design.ext::<WordIr>(&WORD) else {
             return Err(Diagnostic::new(
                 SYN0109,
-                "the design holds no Word IR: run `synth.elaborate` first",
+                "the design holds no Word IR: run `elaborate` first",
             ));
         };
         let Some(libs) = design.libs.as_deref() else {
@@ -488,7 +488,7 @@ command = "synth.lower"
             .map(|m| word.ops_of(m).len() as u64)
             .sum();
         ctx.env.job.charge(ops.max(1))?;
-        if synth.self_check {
+        if self_check {
             self_check_step(ctx, word, &lowered, &check, ops)?;
         } else {
             ctx.env.emit(Diagnostic::new(
@@ -562,7 +562,7 @@ command = "synth.lower"
         // The modules are compared with the Word IR above; from here on a constant that every
         // instance ties to an input is part of the module (`synth.check` does the same).
         let sat = SatKnobs::from_values(&ctx.env.knobs)?;
-        let check_opts = synth.self_check.then(|| CheckOpts {
+        let check_opts = self_check.then(|| CheckOpts {
             sim_words: u32::try_from(check.sim_words).unwrap_or(u32::MAX),
             budget: Budget::conflicts(u64::try_from(sat.inproc_conflicts).unwrap_or(1)),
             escalation: u64::try_from(check.escalation_conflicts).unwrap_or(0),

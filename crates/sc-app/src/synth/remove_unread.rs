@@ -16,9 +16,9 @@ use sc_pass::run_pass;
 use sc_sat::{Budget, SatKnobs};
 use sc_synth::codes::{SYN0602, SYN0608};
 use sc_synth::{
-    BitRefinement, BitSubject, EQUIV_RECORD, EquivPortKnobs, EquivRecord, SeqConstprop,
-    HoldInputs, RecordKind, RecordRow, Scorr, RelationKind, RelationRow,
-    Dce, SEQ_RELATIONS, SeqRelations, SynthKnobs, TOPS, Tops, applied_in, tops_in,
+    BitRefinement, BitSubject, Dce, EQUIV_RECORD, EquivPortKnobs, EquivRecord, HoldInputs,
+    RecordKind, RecordRow, RelationKind, RelationRow, SEQ_RELATIONS, Scorr, SeqConstprop,
+    SeqRelations, SynthKnobs, TOPS, Tops, applied_in, tops_in,
 };
 use sc_word::{WORD, WordIr};
 use schemars::JsonSchema;
@@ -288,7 +288,7 @@ fn record_entries(
     out
 }
 
-struct RemoveUnreadCmd;
+pub(crate) struct RemoveUnreadCmd;
 
 /// The live register bits of a Bit IR.
 fn registers(ir: &BitIr) -> u32 {
@@ -340,13 +340,13 @@ impl Command<Ctx> for RemoveUnreadCmd {
             "Remove the registers that nothing reads from the Bit IR",
             CommandKind::Mutation,
             Stability::Experimental,
-            &["synth", "hier", "equiv.resets", "equiv.clock", "equiv.reset_steps", "check", "sat", "datapath"],
+            &["synth", "run.self_check", "hier", "equiv.resets", "equiv.clock", "equiv.reset_steps", "check", "sat", "datapath"],
             &[],
         )
         .with_description(
             "Removes the flops, latches and clock gates of the Bit IR whose output nothing reads, and the AND and XOR gates that fed only them. A node is read when an output port bit of a top, a cell input or a tri-state port node reaches it through the operands, clocks, enables, data and controls of nodes that are themselves read, and through the instance tree: an instance input is read when the callee reads the input bit, and an output bit of a callee is read when an instance output of it is read, in any module. A register that only feeds itself, or only other unread registers, is unread too, and so is a loop through a child that nothing outside reads. The walk is one pass over the design and is linear in its size.\n\n\
             A module is shared by its instances, so a node of a callee is read when any instance reads it. A module that loses a register this way also loses the gates the walk finds unread in it; an output port bit that no instance reads and whose driver is removed is driven by 0, and an instance input that reads a removed node is connected to 0. The ports and instances stay. A module that loses no register loses only what nothing in it reads. A clock gate is removed only when nothing reads its output, which includes the clocks of the registers that are kept.\n\n\
-            The pass runs through the pass runner. With `synth.self_check` on, which is the default, the result is compared with the input: the nodes that are live before and dead after must be removable together from a copy of the input, by a scan of the rows that does not share the walk of the pass, and the copy must be equal to the result. The note `SYN0601` gives the register bits and gates removed for each module that lost a register bit; gates that nothing reads in a module without such a loss are removed without a note and counted in `gates_removed`. The result must also be unread in the walk across the instance tree run again on the input. A self-check that fails is `SYN0603` to `SYN0607`. `synth.check` accounts for the removed registers: it shows on the lowered Word IR that nothing reads them and leaves them out of the pairing. The self-check is a check of our own work; sign-off is the external checker.\n\n\
+            The pass runs through the pass runner. With `run.self_check` on (it is off by default, and tests, CI and the benchmarks turn it on), the result is compared with the input: the nodes that are live before and dead after must be removable together from a copy of the input, by a scan of the rows that does not share the walk of the pass, and the copy must be equal to the result. The note `SYN0601` gives the register bits and gates removed for each module that lost a register bit; gates that nothing reads in a module without such a loss are removed without a note and counted in `gates_removed`. The result must also be unread in the walk across the instance tree run again on the input. A self-check that fails is `SYN0603` to `SYN0607`. `synth.check` accounts for the removed registers: it shows on the lowered Word IR that nothing reads them and leaves them out of the pairing. The self-check is a check of our own work; sign-off is the external checker.\n\n\
             With `synth.seq_constprop` on, which is the default, the command first reads the reset and clock facts: which input bit of which module is, through instance pins and complements only, a port of the top listed in `equiv.resets` at its active level, or the port of `equiv.clock`. The meet over all instances decides, a kept module gets no fact on its inputs, and the trace ends at the ports of the modules that nothing instantiates. Then the claims of the fixpoint across modules and the constants it finds at module ports are proved with SAT within `sat.inproc_conflicts` conflicts a query (each register's exact next state is its reset value, with every claim and port constant substituted; an item that is not decided is dropped with the note `SYN0913` and the fixpoint runs again without it, a refuted one is the error `SYN0912`), every proven register is replaced by its constant, the constants are propagated across the modules (checked as in `synth.lower`) and the result is compared with the input by proving the final claims again (`SYN0914`); the registers and cones that nothing reads then go with the removal below. The note `SYN0901` gives the register bits replaced and the gates folded for each module. It raises the notes `SYN0903` (no reset listed), `SYN0904`, `SYN0909` and `SYN0910` (registers whose reset is not a listed port, comes from a synchroniser or enters through a kept boundary, by module) and the warnings `SYN0911` and `SYN0916` (a listed name that the top lacks).\n\n\
             The output counts the register bits replaced by their reset constant (`registers_held`), the register bits removed because nothing reads them (`registers_unread`) and the gates the constants folded (`gates_folded`), beside the totals. The step runs on the body that `synth.lower` made: with `hier.mode = flat` the body is one module, so every instance is specialised by its own context, and what holds in one instance of a module and not in another is found; with `hier.mode = shared` it runs on the shared modules with the boundaries kept, so no fact crosses a boundary.\n\n\
             With `synth.scorr` on, which is the default, the command first makes the golden side as `synth.check` makes it: the frozen Word IR lowered again (`SYN1116` without one, `SYN0110` without a library set), the constants propagated, and the copy that `synth.lower` recorded made again (`SYN1118` when the record is of the other `hier.mode`). The register correspondence asks the base of each candidate there, and the facts the command proves are recorded for sign-off (`equiv_record`) by their flat names on that golden side, over every occurrence of their module; with the knob off they are not recorded and `SYN0608` says so.",
@@ -361,12 +361,12 @@ params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
 
 [[step]]
 path = "rtl"
-command = "rtl.read"
+command = "read"
 params = { sources = ["crates/sc-app/help/data/unread_reg.sv"], compilation_unit = "single" }
 
 [[step]]
 path = "elaborate"
-command = "synth.elaborate"
+command = "elaborate"
 params = { top = ["unread_reg"] }
 
 [[step]]
@@ -391,12 +391,12 @@ params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
 
 [[step]]
 path = "rtl"
-command = "rtl.read"
+command = "read"
 params = { sources = ["crates/sc-app/help/data/unread_reg.sv"], compilation_unit = "single" }
 
 [[step]]
 path = "elaborate"
-command = "synth.elaborate"
+command = "elaborate"
 params = { top = ["unread_reg"] }
 
 [[step]]
@@ -462,11 +462,9 @@ pipeline = "bit(dce)"
         };
         // The passes of the step: `after` keeps their order, so a pipeline can only leave some out
         // (the enable knobs agree with it, checked when the flow is prepared).
-        let plan = ctx.env.pipeline_plan(&[
-            SeqConstprop::META.name,
-            Scorr::META.name,
-            Dce::META.name,
-        ]);
+        let plan =
+            ctx.env
+                .pipeline_plan(&[SeqConstprop::META.name, Scorr::META.name, Dce::META.name]);
         let held = if plan.has(SeqConstprop::META.name)
             && SynthKnobs::from_values(&ctx.env.knobs)?.seq_constprop
         {

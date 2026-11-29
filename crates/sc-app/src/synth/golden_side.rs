@@ -31,7 +31,7 @@ pub(super) fn golden_side(ctx: &mut Ctx, inputs: &HoldInputs) -> Result<GoldenSi
     let Some(golden) = design.ext::<WordIr>(&WORD_GOLDEN) else {
         return Err(Diagnostic::new(
             SYN1116,
-            "the design holds no frozen Word IR: run `synth.elaborate` first",
+            "the design holds no frozen Word IR: run `elaborate` first",
         ));
     };
     let Some(libs) = design.libs.as_deref() else {

@@ -4,12 +4,11 @@
 #![allow(clippy::unwrap_used, reason = "tests")]
 
 use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs;
 use sc_db::DpRegionTable;
 use sc_kernel::Env;
 use sc_pass::{Check, CheckKind, IrKind, OutputBy, Pass, PassMeta, Subject, run_pass};
 use sc_synth::codes::{SYN0002, SYN0003, SYN0004};
-use sc_synth::{SynthKnobs, WordRefinement, WordSubject};
+use sc_synth::{WordRefinement, WordSubject};
 use sc_word::{Bits, OpId, OpKind, OpSpec, ValueId, WModuleId, WordIr};
 
 const TOP: &str = "top";
@@ -130,7 +129,7 @@ impl<F: FnMut(&mut WordIr)> Pass<WordSubject> for Edit<F> {
 
 fn env() -> Env {
     let mut env = Env::default();
-    for d in SynthKnobs::defs() {
+    for d in sc_synth::dev_knob_defs() {
         env.knobs.insert(d.name, d.default);
     }
     env.step = "word".into();

@@ -1,8 +1,8 @@
 //! The EPFL combinational benchmark suite as a corpus (`--corpus epfl`).
 //!
 //! The package is `lsils/benchmarks` at the commit of `nix/epfl.nix` (`SC_EPFL`, MIT). The
-//! circuits are plain Verilog `assign` netlists with the module `top`, so `rtl.read` and
-//! `synth.elaborate` read them as RTL. The suite publishes no clock and no constraints, so the
+//! circuits are plain Verilog `assign` netlists with the module `top`, so `read` and
+//! `elaborate` read them as RTL. The suite publishes no clock and no constraints, so the
 //! rows of this corpus stop at `synth.logic_opt` and carry no timing.
 //!
 //! `manifest` writes `bench/corpus/epfl.toml` from the files of the package. The reference

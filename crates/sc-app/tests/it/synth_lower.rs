@@ -149,6 +149,8 @@ fn ctx(reg: &Registry, libs: bool, word: Option<WordIr>) -> Ctx {
     for k in reg.knobs() {
         knobs.insert(k.name.clone(), k.default.clone());
     }
+    // The tests run the self-checks (`run.self_check` is off by default).
+    knobs.insert("run.self_check".into(), sc_api::knob::KnobValue::Bool(true));
     c.env.knobs = knobs;
     let mut t = c.db.begin();
     if libs {
@@ -193,11 +195,21 @@ fn contract_and_knobs() {
     assert_eq!(m.invalidates, [Fact::Netlist]);
     assert_eq!(m.kind, CommandKind::Mutation);
     assert!(m.undoable);
-    assert_eq!(m.knobs, ["synth", "datapath", "check", "sat", "hier"]);
+    assert_eq!(
+        m.knobs,
+        [
+            "synth",
+            "run.self_check",
+            "datapath",
+            "check",
+            "sat",
+            "hier"
+        ]
+    );
     // The knobs the command reads are registered, with the defaults of the spec.
     let knob = |n: &str| reg.knob(n).unwrap().default.clone();
     assert_eq!(knob("check.sim_words"), KnobValue::Int(16));
-    assert_eq!(knob("synth.self_check"), KnobValue::Bool(true));
+    assert_eq!(knob("run.self_check"), KnobValue::Bool(false));
 }
 
 #[test]
@@ -257,7 +269,7 @@ fn missing_inputs_are_syn0109_and_syn0110() {
     let mut c = ctx(&reg, true, None);
     let e = call(&reg, &mut c, json!({})).unwrap_err();
     assert_eq!(e.code().as_str(), "SYN0109");
-    assert!(e.message.contains("synth.elaborate"), "{}", e.message);
+    assert!(e.message.contains("elaborate"), "{}", e.message);
     let mut c = ctx(&reg, false, Some(word_design(false)));
     let before = c.db.snapshot().epoch;
     let e = call(&reg, &mut c, json!({})).unwrap_err();
@@ -290,7 +302,7 @@ fn self_check_off_is_syn0005() {
     let mut c = ctx(&reg, true, Some(word_design(false)));
     c.env
         .knobs
-        .insert("synth.self_check".to_owned(), KnobValue::Bool(false));
+        .insert("run.self_check".to_owned(), KnobValue::Bool(false));
     call(&reg, &mut c, json!({})).unwrap();
     let notes = emitted(&mut c);
     let off: Vec<_> = notes
@@ -346,7 +358,7 @@ fn live_events(word: WordIr, self_check: bool) -> Arc<crate::common::StreamLog> 
     let mut c = ctx(&reg, true, Some(word));
     c.env
         .knobs
-        .insert("synth.self_check".to_owned(), KnobValue::Bool(self_check));
+        .insert("run.self_check".to_owned(), KnobValue::Bool(self_check));
     let log = Arc::new(crate::common::StreamLog::default());
     c.env.live = crate::common::live_to(&reg, "lower", "synth.lower", &log);
     call(&reg, &mut c, json!({})).unwrap();

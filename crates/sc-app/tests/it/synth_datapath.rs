@@ -463,7 +463,7 @@ fn a_bad_entry_names_its_code_and_the_design_is_as_it_was() {
 /// The marked adder mapped, floorplanned and placed with the flow's own commands.
 fn placed(period: u32) -> Ctx {
     let mut c = marked(&sdc(period), true);
-    knob(&mut c, "synth.self_check", KnobValue::Bool(false));
+    knob(&mut c, "run.self_check", KnobValue::Bool(false));
     knob(&mut c, "place.timing.enabled", KnobValue::Bool(false));
     let reg = registry();
     let steps = [

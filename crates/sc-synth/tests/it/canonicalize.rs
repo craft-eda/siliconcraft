@@ -15,11 +15,10 @@
     reason = "tests; a, b are operands, s a select, t a one-hot select, w a width"
 )]
 
-use sc_api::knob::Knobs as _;
 use sc_core::id::DpRegionId;
 use sc_kernel::Env;
 use sc_pass::run_pass;
-use sc_synth::{CanonCounts, Canonicalize, SynthKnobs, WordRefinement, WordSubject, canonicalize};
+use sc_synth::{CanonCounts, Canonicalize, WordRefinement, WordSubject, canonicalize};
 use sc_word::{OpKind, OpSpec, Pred, Rule, ValueId, WordIr};
 
 use crate::common::word_oracle::{
@@ -1204,7 +1203,7 @@ fn the_result_is_the_same_at_any_thread_count() {
 fn the_pass_runs_through_the_runner_and_its_self_check() {
     let ir = many_modules();
     let mut env = Env::default();
-    for d in SynthKnobs::defs() {
+    for d in sc_synth::dev_knob_defs() {
         env.knobs.insert(d.name, d.default);
     }
     env.step = "canonicalize".into();
