@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "commit": "125a8db8072006f11c64627e0d2c3c5f56f8d5f4",
+  "commit": "e02b6f674e016c2318694e1e395040d980635c3b",
   "points": {
     "ibex.minimal/front-at-8000@1": {
       "steps": [
@@ -225,8 +225,8 @@
           "step": "timing_gp",
           "checkpoint": "14784c939d12f02a4ae4d626e9b7cc8cf17325647ca751015ce7616e478b2c70",
           "events": "c2774c721ead8819f5235f473b0d4c63d42ef6c67927451501f32051b2dfdd94",
-          "metrics": "9566c8be21a478d1be5bb7175ddc628569b49d3a01299ce8c52be6f4a15343e9",
-          "metrics_threads": "9566c8be21a478d1be5bb7175ddc628569b49d3a01299ce8c52be6f4a15343e9"
+          "metrics": "eb2bbd0bc74d98ac118ff45d4cd6a453c28a205c24ba1580880d4bd22f75c1d2",
+          "metrics_threads": "eb2bbd0bc74d98ac118ff45d4cd6a453c28a205c24ba1580880d4bd22f75c1d2"
         },
         {
           "step": "legalize",
@@ -253,8 +253,8 @@
           "step": "timing_legal",
           "checkpoint": "86f216d9ca445f3acb87e4c9eb245f8fc699edb219fb9fd7185d81f0470fdb51",
           "events": "224c70ea41e3466df27f1316b66af3a67c672b1a8072f2409b431c25a9ece6fe",
-          "metrics": "696d62c7cfcdf4b0c393eb8c6e7ba4fcb3ee6afe42c7508379b6368033e0d143",
-          "metrics_threads": "696d62c7cfcdf4b0c393eb8c6e7ba4fcb3ee6afe42c7508379b6368033e0d143"
+          "metrics": "dd27b7ada6379f503bca90cd0bd1e32333d83c3d32f98bde4c7dd776395872a3",
+          "metrics_threads": "dd27b7ada6379f503bca90cd0bd1e32333d83c3d32f98bde4c7dd776395872a3"
         },
         {
           "step": "legalize_new",
@@ -507,8 +507,8 @@
           "step": "timing_gp",
           "checkpoint": "14784c939d12f02a4ae4d626e9b7cc8cf17325647ca751015ce7616e478b2c70",
           "events": "c2774c721ead8819f5235f473b0d4c63d42ef6c67927451501f32051b2dfdd94",
-          "metrics": "9566c8be21a478d1be5bb7175ddc628569b49d3a01299ce8c52be6f4a15343e9",
-          "metrics_threads": "9566c8be21a478d1be5bb7175ddc628569b49d3a01299ce8c52be6f4a15343e9"
+          "metrics": "eb2bbd0bc74d98ac118ff45d4cd6a453c28a205c24ba1580880d4bd22f75c1d2",
+          "metrics_threads": "eb2bbd0bc74d98ac118ff45d4cd6a453c28a205c24ba1580880d4bd22f75c1d2"
         },
         {
           "step": "legalize",
@@ -535,8 +535,8 @@
           "step": "timing_legal",
           "checkpoint": "86f216d9ca445f3acb87e4c9eb245f8fc699edb219fb9fd7185d81f0470fdb51",
           "events": "224c70ea41e3466df27f1316b66af3a67c672b1a8072f2409b431c25a9ece6fe",
-          "metrics": "696d62c7cfcdf4b0c393eb8c6e7ba4fcb3ee6afe42c7508379b6368033e0d143",
-          "metrics_threads": "696d62c7cfcdf4b0c393eb8c6e7ba4fcb3ee6afe42c7508379b6368033e0d143"
+          "metrics": "dd27b7ada6379f503bca90cd0bd1e32333d83c3d32f98bde4c7dd776395872a3",
+          "metrics_threads": "dd27b7ada6379f503bca90cd0bd1e32333d83c3d32f98bde4c7dd776395872a3"
         },
         {
           "step": "legalize_new",
