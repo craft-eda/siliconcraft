@@ -17,9 +17,7 @@ pub const KNOBS_NO_MODEL: &[&str] = &["timing", "wire", "kernel.backend.sta"];
 ///
 /// # Errors
 /// The errors of `ClockNetworkTimer::new`.
-pub fn clock_network_timer(
-    ctx: &mut Ctx,
-) -> Result<crate::skew::ClockNetworkTimer, Diagnostic> {
+pub fn clock_network_timer(ctx: &mut Ctx) -> Result<crate::skew::ClockNetworkTimer, Diagnostic> {
     clock_network_timer_of(ctx, None)
 }
 

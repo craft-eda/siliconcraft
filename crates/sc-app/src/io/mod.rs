@@ -18,7 +18,6 @@ mod waveform;
 mod write_sdc;
 mod write_spef;
 
-pub(crate) use def::write_def_file;
 pub use gds::write_stream as write_gds_stream;
 pub(crate) use spef::spef_net;
 

@@ -145,23 +145,6 @@ pub(crate) fn emit_raw_capacity(ctx: &mut Ctx, d: &sc_db::Design) -> Vec<RawCapa
     out
 }
 
-/// Adds the planned patterns to a transaction.
-pub(crate) fn add_tracks(
-    t: &mut sc_db::Txn<'_>,
-    planned: &[PlannedTracks],
-) -> Result<(), sc_db::DbError> {
-    for p in planned {
-        t.add_track(
-            p.layer,
-            p.dir,
-            p.pattern.start,
-            p.pattern.count,
-            p.pattern.step,
-        )?;
-    }
-    Ok(())
-}
-
 /// The parameters of `floorplan.tracks`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -280,7 +263,7 @@ params = { tracks = [{ layer = "met2", x_offset_um = 0.23, x_pitch_um = 0.92, y_
             for &id in &change.delete {
                 t.delete_track(id)?;
             }
-            add_tracks(&mut t, &change.add)
+            sc_floorplan::tracks::add_tracks(&mut t, &change.add)
         })();
         if let Err(e) = applied {
             drop(t);

@@ -313,7 +313,7 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
             for r in &plan.rows {
                 t.add_row(&r.name, &r.site, r.origin, r.orient, r.count, r.step);
             }
-            tracks::add_tracks(&mut t, &plan.tracks)?;
+            sc_floorplan::tracks::add_tracks(&mut t, &plan.tracks)?;
             for io in &plan.io {
                 let pin = t.add_io_pin(io.port)?;
                 t.set_io_pin_shape(pin, Some(io.layer), io.shape)?;

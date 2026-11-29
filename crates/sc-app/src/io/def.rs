@@ -367,7 +367,13 @@ params = { out = "out/help/flat.def", def_version = "5.8" }
         let scan = ScanRecord::of(&snap.design)
             .map(|rec| scan_chains(&snap.design, rec))
             .transpose()?;
-        for note in write_def_file(&snap.design, version, form, &p.out, scan.as_ref())? {
+        for note in sc_floorplan::def_file::write_def_file(
+            &snap.design,
+            version,
+            form,
+            &p.out,
+            scan.as_ref(),
+        )? {
             ctx.env.emit(note);
         }
         Ok(DefWritten { out: p.out })
@@ -624,56 +630,6 @@ pub(crate) fn scan_chains(
         }
     }
     Ok(def::ScanChains { chains: out })
-}
-
-/// Writes the flat `design` as DEF to the file `out` with the supply nets of the power grid,
-/// and returns the notes of the writer. The one DEF file write of the commands: `io.write_def`
-/// and the trial placement file of `opt.buffer`.
-///
-/// # Errors
-/// The errors of `sc_floorplan::pdn::supply::supply_pins`, `sc_floorplan::ring::ring_net_conns`
-/// (`FLP0129`, `FLP0130`) and `def::write_ring`, and `IO0002` when the file cannot be written.
-pub(crate) fn write_def_file(
-    design: &sc_db::Design,
-    version: Version,
-    special_via_form: def::SpecialViaForm,
-    out: &str,
-    scan: Option<&def::ScanChains>,
-) -> Result<Vec<Diagnostic>, Diagnostic> {
-    let supplies: Vec<def::SupplyNet> = sc_floorplan::pdn::supply::supply_pins(design)?
-        .into_iter()
-        .map(|s| def::SupplyNet {
-            net: s.net,
-            use_: match s.use_ {
-                SupplyUse::Power => def::SupplyUse::Power,
-                SupplyUse::Ground => def::SupplyUse::Ground,
-            },
-            pins: s.pins,
-        })
-        .collect();
-    let rings: Vec<def::RingNet> = sc_floorplan::ring::ring_net_conns(design)?
-        .into_iter()
-        .map(|r| def::RingNet {
-            name: r.name,
-            use_: match r.use_ {
-                sc_db::library::PinUse::Power => def::SupplyUse::Power,
-                sc_db::library::PinUse::Ground => def::SupplyUse::Ground,
-                _ => def::SupplyUse::Signal,
-            },
-            conns: r.conns,
-        })
-        .collect();
-    let clock_nets = sc_ctree::ClockTreeRecord::of(design)
-        .map(sc_ctree::ClockTreeRecord::clock_nets)
-        .unwrap_or_default();
-    let opts = def::WriteOptions {
-        special_via_form,
-        clock_nets: &clock_nets,
-    };
-    let written = def::write_ring(design, version, &supplies, &rings, opts, scan)?;
-    std::fs::write(out, &written.text)
-        .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {out}: {e}")))?;
-    Ok(written.notes)
 }
 
 #[cfg(test)]

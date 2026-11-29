@@ -15,6 +15,10 @@ sc-core = { path = "../sc-core", features = ["serde"] }
 sc-db = { path = "../sc-db" }
 # The short check of the power grid is the short rule of the design rule engine.
 sc-drc = { path = "../sc-drc" }
+# The DEF writer of `def_file`.
+sc-ctree = { path = "../sc-ctree" }
+sc-format = { path = "../sc-format" }
+sc-io = { path = "../sc-io" }
 sc-kernel = { path = "../sc-kernel" }
 sc-pins = { path = "../sc-pins" }
 # postcard is the encoding of the `pdn` extension record, as of the `hier` record in sc-db.

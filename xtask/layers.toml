@@ -468,6 +468,7 @@ users = [
   "sc-server",
   "sc-libbuild",
   "xtask-stack",
+  "sc-floorplan",
   "sc-equiv",
   "sc-equiv-model",
   "sc-equiv-net",

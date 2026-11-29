@@ -13,8 +13,8 @@ use sc_timing::io_latency::plan;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use sc_timing::ctx::{KNOBS_NO_MODEL, clock_network_timer_of};
 use sc_kernel::fail;
+use sc_timing::ctx::{KNOBS_NO_MODEL, clock_network_timer_of};
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(SetIoLatencyCmd));
