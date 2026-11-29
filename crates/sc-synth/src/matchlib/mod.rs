@@ -18,7 +18,7 @@
 pub mod delay;
 pub mod dont_use;
 pub mod multi;
-pub mod npn;
+pub use sc_logic::npn;
 pub mod tie;
 
 use std::collections::{BTreeMap, BTreeSet};

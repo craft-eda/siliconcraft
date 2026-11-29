@@ -8,6 +8,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Counts the transforms of the NPN search (`npn::work::steps`), for tests of the crates above.
+count-steps = []
+
 [dependencies]
 sc-aiger = { path = "../sc-aiger" }
 sc-api = { path = "../sc-api" }

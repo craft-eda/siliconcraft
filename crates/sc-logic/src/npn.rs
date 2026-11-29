@@ -178,16 +178,25 @@ pub fn signature(f: u64, k: u8) -> u128 {
 }
 
 /// A per-thread count of the transforms that [`canonical`] and [`canonical_all`] try, so a test
-/// bounds the cost of the search without a clock. Counting exists in test builds only.
-pub(crate) mod work {
-    #[cfg(test)]
+/// bounds the cost of the search without a clock. Counting exists in test builds and with the
+/// feature `count-steps` only.
+#[doc(hidden)]
+pub mod work {
+    #[cfg(any(test, feature = "count-steps"))]
     thread_local! {
         pub(super) static STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     }
 
+    /// The transforms tried on this thread so far (counting builds only).
+    #[cfg(any(test, feature = "count-steps"))]
+    #[must_use]
+    pub fn steps() -> u64 {
+        STEPS.with(std::cell::Cell::get)
+    }
+
     #[inline]
     pub(super) fn step() {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "count-steps"))]
         STEPS.with(|s| s.set(s.get() + 1));
     }
 }

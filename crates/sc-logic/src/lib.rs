@@ -32,6 +32,7 @@ mod dar_data;
 pub mod dar_lib;
 mod dar_refactor;
 pub mod dec;
+pub mod exact;
 pub mod factor;
 pub mod fixtures;
 pub mod fraig;
