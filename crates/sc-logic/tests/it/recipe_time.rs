@@ -27,6 +27,7 @@ fn thread_cpu() -> f64 {
 
 /// The wall and the CPU seconds (user and system of the child) of one ABC process: the shell
 /// prints the times of its children after the run.
+#[allow(clippy::disallowed_methods, reason = "wall time of a measurement")]
 fn abc_run(abc: &str, file: &str, cmds: &[&str]) -> (f64, f64) {
     let mut script = format!("read_aiger {file}");
     for c in cmds {
@@ -34,6 +35,10 @@ fn abc_run(abc: &str, file: &str, cmds: &[&str]) -> (f64, f64) {
         script.push_str(c);
     }
     let t = Instant::now();
+    #[allow(
+        clippy::expect_used,
+        reason = "a measurement that cannot run is a failed test"
+    )]
     let out = Command::new("sh")
         .arg("-c")
         .arg("\"$0\" -c \"$1\" >/dev/null && times")
@@ -58,6 +63,7 @@ fn abc_run(abc: &str, file: &str, cmds: &[&str]) -> (f64, f64) {
 }
 
 #[test]
+#[allow(clippy::disallowed_methods, reason = "wall time of a measurement")]
 #[ignore = "timing harness: needs SC_LOGIC_FILES and a release build"]
 fn recipe_time() {
     let files = std::env::var("SC_LOGIC_FILES").expect("SC_LOGIC_FILES");
