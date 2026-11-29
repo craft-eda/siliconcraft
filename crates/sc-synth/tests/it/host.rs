@@ -7,8 +7,8 @@ fn every_mutation_name_of_the_page_parses_and_no_other() {
     for name in [
         "fold.decoder_off_by_one",
         "fold.arm_complement",
-        "narrow.known_const",
-        "narrow.guarded_dividend",
+        "width_reduce.known_const",
+        "width_reduce.guarded_dividend",
         "facts.add_known",
         "dce.read_register",
     ] {
@@ -17,9 +17,9 @@ fn every_mutation_name_of_the_page_parses_and_no_other() {
     for name in [
         "fold.",
         "fold.nothing",
-        "narrow",
+        "width_reduce",
         "known_const",
-        "unread.other",
+        "dce.other",
         "bit.read_register",
         "",
     ] {

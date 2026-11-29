@@ -7,17 +7,16 @@
     reason = "tests; literals read best as a, b, m"
 )]
 
-use sc_api::knob::Knobs;
 use sc_bit::{BModuleId, BitIr, NodeKind};
 use sc_db::DpRegionTable;
 use sc_kernel::{Env, run_at};
 use sc_pass::run_pass;
 use sc_synth::rewrite::RewriteRefinement;
-use sc_synth::{BitSubject, Strash, SynthKnobs};
+use sc_synth::{BitSubject, Strash};
 
 fn env() -> Env {
     let mut env = Env::default();
-    for d in SynthKnobs::defs() {
+    for d in sc_synth::dev_knob_defs() {
         env.knobs.insert(d.name, d.default);
     }
     env.step = "strash".into();

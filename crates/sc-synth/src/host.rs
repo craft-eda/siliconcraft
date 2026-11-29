@@ -21,7 +21,7 @@
 //!   and prints; nothing here loops over modules times the design.
 
 use sc_api::diag::{Code, Diagnostic};
-use sc_api::knob::{KnobValue, Knobs as _};
+use sc_api::knob::KnobValue;
 use sc_bit::BitIr;
 use sc_db::{Db, DpRegionTable};
 use sc_kernel::Env;
@@ -30,7 +30,6 @@ use sc_word::{FactRule, FoldFlag, FoldMutation, FoldOpts, NarrowRule, WordIr};
 
 use crate::codes::{SYN1501, SYN1502, SYN1503, SYN1504, SYN1505, SYN1506};
 use crate::dce::{BitRefinement, BitSubject, Dce, DceFault};
-use crate::knobs::SynthKnobs;
 use crate::word::{WordRefinement, WordSubject};
 use crate::{Canonicalize, Gvn, WidthReduce};
 
@@ -322,10 +321,11 @@ fn word_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Di
     }
 }
 
-/// The environment of a hosted run: the default knobs of the synthesis passes, run seed 1.
+/// The environment of a hosted run: the default knobs of the synthesis passes with the self-checks
+/// on (`run.self_check`), run seed 1.
 fn env(step: &str) -> Env {
     let mut env = Env::default();
-    for d in SynthKnobs::defs() {
+    for d in crate::knobs::dev_knob_defs() {
         env.knobs.insert(d.name, d.default);
     }
     step.clone_into(&mut env.step);
