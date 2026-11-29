@@ -20,6 +20,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 use sc_api::diag::Diagnostic;
+use sc_word::fold::{Decided, Operand, decide_operands, fold_constants};
 use sc_word::{Bits, OpId, OpKind, OpSpec, Pred, SrcSpan, ValueId};
 
 use super::array::{self, Geom, Index};
@@ -301,7 +302,6 @@ fn emit_sp(cx: &mut Cx<'_>, spec: OpSpec<'_>, sp: Option<SrcSpan<'_>>) -> R<Valu
     }
     match folded {
         Some(Folded::Value(v)) => Ok(v),
-        Some(Folded::Const(w, v)) => const_sp(cx, w, v, sp),
         Some(Folded::Bits(bits)) => emit_sp(cx, OpSpec::Const(&bits), sp),
         None => {
             let op = cx.ir.add_op(cx.m, spec, None, sp)?;
@@ -314,8 +314,6 @@ fn emit_sp(cx: &mut Cx<'_>, spec: OpSpec<'_>, sp: Option<SrcSpan<'_>>) -> R<Valu
 enum Folded {
     /// An existing value: the taken arm of a `mux`.
     Value(ValueId),
-    /// A constant of this width, wrapped to it.
-    Const(u32, u128),
     /// A constant of any width.
     Bits(Bits),
 }
@@ -324,17 +322,6 @@ enum Folded {
 fn const_bits(cx: &Cx<'_>, v: ValueId) -> Option<Bits> {
     let op = cx.ir.value_op(v);
     (cx.ir.op_kind(op) == OpKind::Const).then(|| cx.ir.const_bits(op))
-}
-
-/// The constant of `w` bits whose bit `i` is `f(i)`.
-fn bits_from(w: u32, f: impl Fn(u32) -> bool) -> Option<Bits> {
-    let mut words = vec![0u32; (w as usize).div_ceil(32)];
-    for i in 0..w {
-        if f(i) {
-            words[(i / 32) as usize] |= 1 << (i % 32);
-        }
-    }
-    Bits::from_words(w, &words).ok()
 }
 
 /// The op `kind` on `args` when a constant operand decides it, as its value, so that the
@@ -359,81 +346,56 @@ fn fold_op(
     later: Option<(u32, u32)>,
 ) -> Option<Folded> {
     let w = width(cx, *args.first()?);
-    match (kind, args) {
+    // The shapes that the IR refuses are not folded, so `add_op` reports them.
+    let (attr, out) = match (kind, args) {
         (OpKind::Mux, [sel, t, f]) => {
             if width(cx, *sel) != 1 || width(cx, *t) != width(cx, *f) {
                 return None;
             }
-            // Equal constant arms: the result is that constant for every select, a free one
-            // too (the bits on which both arms agree stay defined, `op.mux`).
-            if let (Some(a), Some(b)) = (const_bits(cx, *t), const_bits(cx, *f))
-                && a == b
-            {
-                return Some(Folded::Value(*t));
-            }
-            let s = const_bits(cx, *sel)?;
-            Some(Folded::Value(if s.bit(0) { *t } else { *f }))
+            ([0, 0], w)
         }
-        (OpKind::And | OpKind::Or, [_, _, ..]) if args.iter().all(|a| width(cx, *a) == w) => {
-            let and = kind == OpKind::And;
-            let decides = |c: &Bits| (0..c.width()).all(|i| c.bit(i) != and);
-            args.iter()
-                .filter_map(|a| const_bits(cx, *a))
-                .any(|c| decides(&c))
-                .then_some(Folded::Const(w, if and { 0 } else { u128::MAX }))
-        }
-        (OpKind::Not, [a]) => {
-            let (cw, v) = support::const_of(cx, *a)?;
-            Some(Folded::Const(cw, !v))
-        }
-        (OpKind::OrR | OpKind::AndR, [a]) => {
-            let c = const_bits(cx, *a)?;
-            let hit = if kind == OpKind::OrR {
-                (0..c.width()).any(|i| c.bit(i))
-            } else {
-                (0..c.width()).all(|i| c.bit(i))
-            };
-            Some(Folded::Const(1, u128::from(hit)))
-        }
-        (OpKind::Slice, [a]) => {
-            let (low, out) = later?;
-            let c = const_bits(cx, *a)?;
-            if out == 0 || u64::from(low) + u64::from(out) > u64::from(c.width()) {
+        (OpKind::And | OpKind::Or, [_, _, ..]) => {
+            if !args.iter().all(|a| width(cx, *a) == w) {
                 return None;
             }
-            bits_from(out, |i| c.bit(low + i)).map(Folded::Bits)
+            ([0, 0], w)
+        }
+        (OpKind::Not, [_]) => ([0, 0], w),
+        (OpKind::OrR | OpKind::AndR, [_]) => ([0, 0], 1),
+        // A `slice` or a `concat` of constants folds only once the module is resolved.
+        (OpKind::Slice, [a]) => {
+            let (low, out) = later?;
+            if out == 0 || u64::from(low) + u64::from(out) > u64::from(width(cx, *a)) {
+                return None;
+            }
+            ([low, 0], out)
         }
         (OpKind::Concat, [_, _, ..]) => {
             later?;
-            let parts: Option<Vec<Bits>> = args.iter().map(|a| const_bits(cx, *a)).collect();
-            let parts = parts?;
-            // The first operand is the most significant.
-            let total = parts
+            let total = args
                 .iter()
-                .try_fold(0u32, |t, p| t.checked_add(p.width()))?;
-            let mut at = total;
-            let mut place: Vec<(u32, &Bits)> = Vec::with_capacity(parts.len());
-            for p in &parts {
-                at -= p.width();
-                place.push((at, p));
-            }
-            bits_from(total, |i| {
-                let k = place.partition_point(|(lo, _)| *lo > i);
-                place
-                    .get(k)
-                    .is_some_and(|(lo, p)| i - lo < p.width() && p.bit(i - lo))
-            })
-            .map(Folded::Bits)
+                .try_fold(0u32, |t, a| t.checked_add(width(cx, *a)))?;
+            ([0, 0], total)
         }
-        _ => None,
-    }
-}
-
-/// The constant `v` in `w` bits, wrapped to `w`; above 128 bits `v` is sign-extended, so 0
-/// and `u128::MAX` give all zeros and all ones.
-pub(super) fn const_sp(cx: &mut Cx<'_>, w: u32, v: u128, sp: Option<SrcSpan<'_>>) -> R<ValueId> {
-    let bits = int_bits(w, v.cast_signed())?;
-    emit_sp(cx, OpSpec::Const(&bits), sp)
+        _ => return None,
+    };
+    let consts: Vec<Option<Bits>> = args.iter().map(|a| const_bits(cx, *a)).collect();
+    let operands: Vec<Operand<'_>> = consts
+        .iter()
+        .map(|c| c.as_ref().map_or(Operand::Opaque, Operand::Const))
+        .collect();
+    // The rules of the Word IR decide. An `and`, an `or` and a `mux` are folded only by an
+    // operand that decides them: the identity operand stays, and so does an op over constants
+    // that no operand decides.
+    let decided = if matches!(kind, OpKind::And | OpKind::Or | OpKind::Mux) {
+        decide_operands(kind, out, &operands)?.1
+    } else {
+        Decided::Const(fold_constants(kind, attr, out, &operands)?)
+    };
+    Some(match decided {
+        Decided::Arg(i) => Folded::Value(args[i]),
+        Decided::Const(b) => Folded::Bits(b),
+    })
 }
 
 /// The value an operand stands for after the folds so far: follows `rep` to its end. A
@@ -527,7 +489,6 @@ pub(super) fn refold(cx: &mut Cx<'_>, seeds: &[ValueId]) -> R<bool> {
         };
         let new = match folded {
             Folded::Value(v) => v,
-            Folded::Const(w, v) => const_sp(cx, w, v, None)?,
             Folded::Bits(bits) => emit_sp(cx, OpSpec::Const(&bits), None)?,
         };
         // An op that takes its own result (a loop through a tied-off select) stays: the

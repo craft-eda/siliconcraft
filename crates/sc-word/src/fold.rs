@@ -279,6 +279,97 @@ fn eval_const(kind: OpKind, attr: [u32; 2], width: u32, args: &[&Bits]) -> Optio
     v.is_known().then_some(v.bits)
 }
 
+/// One operand of an op that is not built: a constant, or a value that nothing is known of.
+#[derive(Clone, Copy, Debug)]
+pub enum Operand<'a> {
+    /// A constant without x or z bits.
+    Const(&'a Bits),
+    /// Any other value.
+    Opaque,
+}
+
+/// What a deciding constant makes of an op.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Decided {
+    /// The operand at this position.
+    Arg(usize),
+    /// A constant.
+    Const(Bits),
+}
+
+/// The rules that constant operands decide, in one place for the graph and for the frontend,
+/// which folds ops as it builds them: [`Rule::ConstFold`] ([`fold_constants`]), then the rules
+/// of [`decide_operands`].
+#[must_use]
+pub fn decide(
+    kind: OpKind,
+    attr: [u32; 2],
+    width: u32,
+    args: &[Operand<'_>],
+) -> Option<(Rule, Decided)> {
+    fold_constants(kind, attr, width, args)
+        .map(|b| (Rule::ConstFold, Decided::Const(b)))
+        .or_else(|| decide_operands(kind, width, args))
+}
+
+/// [`Rule::ConstFold`]: the op over constant operands, when every operand is a constant and
+/// every bit of the result is cared about. `attr` and `width` are those of the op.
+#[must_use]
+pub fn fold_constants(
+    kind: OpKind,
+    attr: [u32; 2],
+    width: u32,
+    args: &[Operand<'_>],
+) -> Option<Bits> {
+    if kind == OpKind::Const || args.is_empty() {
+        return None;
+    }
+    let consts: Option<Vec<&Bits>> = args
+        .iter()
+        .map(|a| match a {
+            Operand::Const(b) => Some(*b),
+            Operand::Opaque => None,
+        })
+        .collect();
+    eval_const(kind, attr, width, &consts?)
+}
+
+/// The rules that one deciding constant operand makes, whatever the other operands are:
+/// [`Rule::AndZero`], [`Rule::OrOnes`], [`Rule::MuxConstSelect`] and a `mux` with two equal
+/// constant arms ([`Rule::MuxSame`]).
+#[must_use]
+pub fn decide_operands<'a>(
+    kind: OpKind,
+    width: u32,
+    args: &[Operand<'a>],
+) -> Option<(Rule, Decided)> {
+    let konst = |a: &Operand<'a>| match *a {
+        Operand::Const(b) => Some(b),
+        Operand::Opaque => None,
+    };
+    match (kind, args) {
+        (OpKind::And, _) if args.iter().filter_map(konst).any(|b| is_all(b, false)) => {
+            Some((Rule::AndZero, Decided::Const(zeros(width))))
+        }
+        (OpKind::Or, _) if args.iter().filter_map(konst).any(|b| is_all(b, true)) => {
+            Some((Rule::OrOnes, Decided::Const(ones(width))))
+        }
+        (OpKind::Mux, [sel, t, f]) => {
+            if let Some(c) = konst(sel) {
+                return Some((
+                    Rule::MuxConstSelect,
+                    Decided::Arg(if c.bit(0) { 1 } else { 2 }),
+                ));
+            }
+            match (konst(t), konst(f)) {
+                (Some(a), Some(b)) if a == b => Some((Rule::MuxSame, Decided::Arg(1))),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 /// What a run did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FoldStats {
@@ -947,11 +1038,19 @@ impl FoldGraph {
 
     /// The first rule that matches `t`.
     fn fold(&mut self, t: &Term) -> Option<(Rule, Out)> {
-        if t.kind != OpKind::Const
-            && !t.args.is_empty()
-            && let Some(b) = self.const_fold(t)
-        {
-            return Some((Rule::ConstFold, Out::Const(b)));
+        let operands: Vec<Operand<'_>> = t
+            .args
+            .iter()
+            .map(|a| self.cb(*a).map_or(Operand::Opaque, Operand::Const))
+            .collect();
+        if let Some((rule, d)) = decide(t.kind, t.attr, t.width, &operands) {
+            return Some((
+                rule,
+                match d {
+                    Decided::Const(b) => Out::Const(b),
+                    Decided::Arg(i) => Out::Node(t.args[i]),
+                },
+            ));
         }
         match t.kind {
             OpKind::And => self.fold_and(t),
@@ -983,15 +1082,6 @@ impl FoldGraph {
             OpKind::Icmp => self.fold_icmp(t),
             _ => None,
         }
-    }
-
-    fn const_fold(&self, t: &Term) -> Option<Bits> {
-        let bits: Vec<&Bits> = t
-            .args
-            .iter()
-            .map(|a| self.cb(*a))
-            .collect::<Option<Vec<_>>>()?;
-        eval_const(t.kind, t.attr, t.width, &bits)
     }
 
     /// The result of an operator over `rest` after operands were dropped: the identity when
@@ -1030,9 +1120,6 @@ impl FoldGraph {
 
     fn fold_and(&mut self, t: &Term) -> Option<(Rule, Out)> {
         let w = t.width;
-        if t.args.iter().any(|a| self.is_zero(*a)) {
-            return Some((Rule::AndZero, Out::Const(zeros(w))));
-        }
         if let Some(rest) = self.without(t, &|g, a| g.is_ones(a)) {
             return Some((Rule::AndOnes, Self::left(OpKind::And, w, rest, ones(w))));
         }
@@ -1047,9 +1134,6 @@ impl FoldGraph {
 
     fn fold_or(&mut self, t: &Term) -> Option<(Rule, Out)> {
         let w = t.width;
-        if t.args.iter().any(|a| self.is_ones(*a)) {
-            return Some((Rule::OrOnes, Out::Const(ones(w))));
-        }
         if let Some(rest) = self.without(t, &|g, a| g.is_zero(a)) {
             return Some((Rule::OrZero, Self::left(OpKind::Or, w, rest, zeros(w))));
         }
@@ -1263,10 +1347,6 @@ impl FoldGraph {
 
     fn fold_mux(&mut self, t: &Term) -> Option<(Rule, Out)> {
         let (s, a, b) = (t.args[0], t.args[1], t.args[2]);
-        if let Some(c) = self.cb(s) {
-            let one = c.bit(0);
-            return Some((Rule::MuxConstSelect, Out::Node(if one { a } else { b })));
-        }
         if a == b {
             return Some((Rule::MuxSame, Out::Node(a)));
         }
