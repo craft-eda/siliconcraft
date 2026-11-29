@@ -92,8 +92,6 @@ pub const SYN0201: Code = Code::error("SYN0201");
 pub const SYN0202: Code = Code::note("SYN0202");
 /// The AIGER answer of a worker is not valid or has the wrong shape.
 pub const SYN0203: Code = Code::warning("SYN0203");
-/// The self-check found that a worker result differs from its job.
-pub const SYN0204: Code = Code::warning("SYN0204");
 /// The design has no Bit IR to optimise.
 pub const SYN0206: Code = Code::error("SYN0206");
 /// The design has no library set to price a logic optimisation job with.
@@ -112,8 +110,6 @@ pub const SYN0212: Code = Code::warning("SYN0212");
 pub const SYN0214: Code = Code::note("SYN0214");
 /// A job was not accepted whole, so the windows took the design over.
 pub const SYN0215: Code = Code::note("SYN0215");
-/// The answer of the worker is used although the self-check did not prove it.
-pub const SYN0216: Code = Code::warning("SYN0216");
 /// A pass of the native engine failed on a job.
 pub const SYN0223: Code = Code::error("SYN0223");
 /// A divide or remainder by the constant 0 was lowered to 0.
@@ -237,7 +233,10 @@ pub const SYN0517: Code = Code::error("SYN0517");
 /// The netlist has no top module.
 pub const SYN0518: Code = Code::error("SYN0518");
 // `SYN0205`, `SYN0529` and `SYN0531` (an open output refuses a result) are retired and never
-// reused: an open output is a warning and a count (`SYN0216`, `SYN0542`, `SYN0543`).
+// reused: an open output is a warning and a count (`SYN0542`, `SYN0543`).
+// `SYN0204` (the self-check of an answer of the worker found a difference) and `SYN0216` (an
+// answer of the worker used although the self-check did not prove it) are retired and never
+// reused: `logic_opt.check` and the check of the answers are gone.
 // `SYN0519` (a port of the netlist is an inout port) is retired and never reused: the Bit IR
 // holds `inout` ports, a netlist that has them is imported with their wires, and `SYN0540` and
 // `SYN0541` are the codes of what the import still refuses.
@@ -785,12 +784,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0203,
         summary: "the AIGER answer of a worker is not valid or has the wrong shape",
-        explanation: "The file `out.aig` of a job is not valid AIGER, has a latch, a bad state, a constraint, a justice or a fairness item, has a cycle among its ANDs, or has another number of inputs or outputs than the job. The message names the job and the first broken rule. The answer is refused, and the run goes on with the other jobs. With `logic_opt.recipes` 2 the job then takes the result of the current script alone when that passes the price and the self-check, and the message says so; otherwise it keeps its logic. Severity: warning.",
-    },
-    CodeInfo {
-        code: SYN0204,
-        summary: "the self-check found that a worker result differs from its job",
-        explanation: "The answer of a job is valid AIGER of the right shape, but the self-check (paired by input and output position) found an output with another function, by `sc_check::check_simulated` (`logic_opt.check` `simulate`, a pattern that is replayed) or by `check_comb` (`prove`). The message names the job, the output and a counterexample. The answer is refused, and the run goes on with the other jobs. With `logic_opt.recipes` 2 the job then takes the result of the current script alone when that passes the price and the self-check, and the message says so; otherwise it keeps its logic. The worker is wrong, not this pass, so this is not `CHK0001`. The self-check is a check of our own work; sign-off is the external checker. Severity: warning.",
+        explanation: "The file `out.aig` of a job is not valid AIGER, has a latch, a bad state, a constraint, a justice or a fairness item, has a cycle among its ANDs, or has another number of inputs or outputs than the job. The message names the job and the first broken rule. The answer is refused, and the run goes on with the other jobs. With `logic_opt.recipes` 2 the job then takes the result of the current script alone when that passes the price, and the message says so; otherwise it keeps its logic. Severity: warning.",
     },
     CodeInfo {
         code: SYN0206,
@@ -805,7 +799,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0208,
         summary: "windows had the key of another window with other contents",
-        explanation: "The result cache of `synth.logic_opt` keys a window by a 128-bit hash of its canonical form and its context, and compares both in full before it uses a stored result. The key of the windows counted in the message was taken by a window with another form or context, which is a hash collision. Each such window ran the worker and the self-check on its own and its result was not stored, so the optimised netlist is the one that `logic_opt.reuse = false` gives. The message counts the windows of the round. Severity: note.",
+        explanation: "The result cache of `synth.logic_opt` keys a window by a 128-bit hash of its canonical form and its context, and compares both in full before it uses a stored result. The key of the windows counted in the message was taken by a window with another form or context, which is a hash collision. Each such window ran the engine on its own and its result was not stored, so the optimised netlist is the one that `logic_opt.reuse = false` gives. The message counts the windows of the round. Severity: note.",
     },
     CodeInfo {
         code: SYN0209,
@@ -825,7 +819,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0212,
         summary: "the result of the current script alone was refused",
-        explanation: "With `logic_opt.recipes` 2 the result of the current script alone (`first.aig`) is checked like any answer: its shape, its price and, when it reaches the gain, the self-check. It was refused here: it does not fit the job, differs from it or was not proved within the conflict budget of the self-check (`logic_opt.conflicts`). The message names the job and the reason. The job takes the answer of the whole script when that is proved, else keeps its logic. Severity: warning.",
+        explanation: "With `logic_opt.recipes` 2 the result of the current script alone (`first.aig`) is judged like any answer: its shape and its price. It was refused here: it is not valid AIGER or does not fit the job. The message names the job and the reason. The job takes the answer of the whole script when that is accepted, else keeps its logic. Severity: warning.",
     },
     CodeInfo {
         code: SYN0214,
@@ -835,12 +829,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0215,
         summary: "a job was not accepted whole and the windows took over",
-        explanation: "With `logic_opt.windows` the first pass runs each job whole: one run of the worker and one check of its answer. For a job the answer of the whole script was refused and the answer of the current script alone (the fall-back of `logic_opt.recipes` 2) was refused or gave no gain, or `logic_opt.recipes` is 1 and the one answer was refused, or the worker failed on the job (`SYN0201`, a kill by the hang guard included); the job kept its logic. The windows then run over the design, as many rounds as `logic_opt.rounds` and `logic_opt.round_gain` allow, and cut that job into pieces that the check can decide. The message gives the number of jobs that were not accepted whole. Severity: note.",
-    },
-    CodeInfo {
-        code: SYN0216,
-        summary: "the answer of a worker is used although the self-check did not prove it",
-        explanation: "With `logic_opt.check` set to `prove`, the self-check of the answer of a job found no output that differs, but it did not prove every output equal within the conflict budget of a solver call (`logic_opt.conflicts`). The check stops at the first open output and simulates the others, so the outputs after it are checked on the patterns only. The answer is used: an answer that is not proved is never refused for that. The message names the job, the budget and the first open output. A difference that the check finds still refuses the answer (`SYN0204`). The step counts these jobs in `checked_unproved`. Severity: warning.",
+        explanation: "With `logic_opt.windows` the first pass runs each job whole: one run of the engine. For a job the answer of the whole script was refused and the answer of the current script alone (the fall-back of `logic_opt.recipes` 2) was refused or gave no gain, or `logic_opt.recipes` is 1 and the one answer was refused, or the worker failed on the job (`SYN0201`, a kill by the hang guard included); the job kept its logic. The windows then run over the design, as many rounds as `logic_opt.rounds` and `logic_opt.round_gain` allow, and cut that job into pieces. The message gives the number of jobs that were not accepted whole. Severity: note.",
     },
     CodeInfo {
         code: SYN0223,

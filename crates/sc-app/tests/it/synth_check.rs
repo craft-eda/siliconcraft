@@ -565,7 +565,7 @@ fn synth_steps_send_their_summaries_and_phases() {
         }
     }
     let phases = |id: &str| live.phases(id);
-    assert_eq!(phases("synth.logic_opt"), ["optimise", "verify"]);
+    assert_eq!(phases("synth.logic_opt"), ["optimise"]);
     // The sub-phases of one module's map are nested in `map`; the order is the order of the passes.
     assert_eq!(
         phases("synth.map"),

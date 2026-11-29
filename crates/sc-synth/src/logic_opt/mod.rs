@@ -8,22 +8,20 @@
 //! - [`logic_opt`]: runs the jobs in parallel, checks each answer against its job and splices
 //!   the accepted ones in job order.
 //!
-//! The answer of the worker is hostile input. It is read by the AIGER reader, its shape is
-//! checked, and `sc_check::check_comb` compares it with the exported job, paired by input and
-//! output position (`id_key` on the ports of the two scratch modules). The shape is checked
-//! first and the answer is priced next: an answer whose gain is below the threshold keeps the
-//! job's logic (`SYN0202`) and is not compared. An answer
-//! that is wrong in shape (`SYN0203`) or differs (`SYN0204`) is refused and the run goes on; an
-//! answer that the check leaves open is never refused for that (`logic_opt.check`, `SYN0216`);
-//! the job keeps its logic, except that with
-//! two recipes the worker also writes the result of the current script alone, and a job whose
-//! answer of the whole script is refused takes that result when it passes the same price and
-//! self-check ([`Done::refused`], [`OptReport::refusals`]). A worker that
-//! fails to run is an error (`SYN0201`) and nothing is changed. The splices go to a copy of
-//! the Bit IR, which replaces the original only when every splice succeeded.
+//! The engine of a job is the native one ([`native`], the ports of `sc-logic` in process) or
+//! the `abc` worker, which is the ABC oracle of the parity tests (`logic_opt.engine`). The
+//! answer of the worker is hostile input: it is read by the AIGER reader and its shape is
+//! checked. The shape is checked first and the answer is priced next: an answer whose gain is
+//! below the threshold keeps the job's logic (`SYN0202`). An answer that is wrong in shape
+//! (`SYN0203`) is refused and the run goes on; the job keeps its logic, except that with two
+//! recipes the worker also writes the result of the current script alone, and a job whose
+//! answer of the whole script is refused takes that result when it passes the same price
+//! ([`Done::refused`], [`OptReport::refusals`]). A worker that fails to run is an error
+//! (`SYN0201`) and nothing is changed. The splices go to a copy of the Bit IR, which replaces
+//! the original only when every splice succeeded. No answer is compared with its job here: the
+//! development check of the pass is the generic one of the pass runner.
 
 pub mod abc;
-pub mod answer;
 pub mod cache;
 pub mod estimate;
 pub mod jobs;
@@ -43,13 +41,12 @@ use sc_bit::aiger::{
     tracked_nodes, write,
 };
 use sc_bit::{BModuleId, BitIr, Lit, ModuleScopes, NodeId, NodeKind, UseIndex};
-use sc_kernel::{Rng, TaskKey, threads, try_map};
+use sc_kernel::{Job, threads, try_map};
 use sc_worker::{Budgets, Outcome, WorkerEnv, run};
 
 pub use abc::{AbcExchange, AbcInput, Answers, FIRST_FILE, First, RECIPE_A, sat_sweep, script_of};
-use answer::Compared;
 pub use cache::{
-    Checked, Claim, Context, Done, FirstNote, Key, Refusal, RefusedAnswer, ResultCache, Verdict,
+    Claim, Context, Done, FirstNote, Key, Refusal, RefusedAnswer, ResultCache, Verdict,
 };
 pub use estimate::{Census, Prices, census};
 pub use jobs::{Cutter, JOB_TARGET, Part, job_parts, job_parts_frozen, job_parts_with, jobs};
@@ -57,45 +54,9 @@ pub use keep::frozen_cones;
 pub use window::{PlanStats, WindowSettings};
 
 use crate::codes::{
-    SYN0201, SYN0202, SYN0203, SYN0204, SYN0208, SYN0209, SYN0210, SYN0211, SYN0212, SYN0214,
-    SYN0215, SYN0216,
+    SYN0201, SYN0202, SYN0203, SYN0208, SYN0209, SYN0210, SYN0211, SYN0212, SYN0214, SYN0215,
 };
 use crate::matchlib::MatchLib;
-
-/// How the answer of the worker is checked against its job (`logic_opt.check`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AnswerCheck {
-    /// The sweep and the proof within `conflicts`. A difference refuses the answer; an output
-    /// left open accepts it with the warning `SYN0216`.
-    Prove,
-    /// Random patterns on every output, no solver. A difference that replays refuses the answer.
-    Simulate,
-    /// No check beyond the shape and the price.
-    Off,
-}
-
-impl AnswerCheck {
-    /// The check of a value of `logic_opt.check`; `None` for another name.
-    #[must_use]
-    pub fn from_name(name: &str) -> Option<AnswerCheck> {
-        match name {
-            "prove" => Some(AnswerCheck::Prove),
-            "simulate" => Some(AnswerCheck::Simulate),
-            "off" => Some(AnswerCheck::Off),
-            _ => None,
-        }
-    }
-
-    /// A number for each check, part of the key of a window.
-    #[must_use]
-    pub fn code(self) -> u8 {
-        match self {
-            AnswerCheck::Prove => 0,
-            AnswerCheck::Simulate => 1,
-            AnswerCheck::Off => 2,
-        }
-    }
-}
 
 /// The engine that runs one job (`logic_opt.engine`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,6 +88,46 @@ impl Engine {
     }
 }
 
+/// What a run of [`logic_opt`] needs from its surroundings: the job, for cancellation, and the
+/// pinned workers, which only [`Engine::Worker`] uses.
+#[derive(Clone, Copy, Debug)]
+pub struct RunEnv<'a> {
+    /// The job, for cancellation.
+    pub job: &'a Job,
+    /// The worker environment; `None` is a run without workers, which the native engine does
+    /// not need.
+    pub worker: Option<WorkerEnv<'a>>,
+}
+
+impl<'a> RunEnv<'a> {
+    /// A run that needs no worker.
+    #[must_use]
+    pub fn native(job: &'a Job) -> RunEnv<'a> {
+        RunEnv { job, worker: None }
+    }
+}
+
+impl<'a> From<&WorkerEnv<'a>> for RunEnv<'a> {
+    fn from(w: &WorkerEnv<'a>) -> RunEnv<'a> {
+        RunEnv {
+            job: w.job,
+            worker: Some(*w),
+        }
+    }
+}
+
+impl<'a> From<WorkerEnv<'a>> for RunEnv<'a> {
+    fn from(w: WorkerEnv<'a>) -> RunEnv<'a> {
+        RunEnv::from(&w)
+    }
+}
+
+impl<'a> From<&RunEnv<'a>> for RunEnv<'a> {
+    fn from(r: &RunEnv<'a>) -> RunEnv<'a> {
+        *r
+    }
+}
+
 /// The settings of one run of [`logic_opt`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[allow(
@@ -143,13 +144,9 @@ pub struct LogicOptOpts {
     pub region_cuts: bool,
     /// Keep the four-way multiplexers that the library has a cell for out of the jobs.
     pub keep_mux: bool,
-    /// How the answer is checked.
-    pub check: AnswerCheck,
-    /// Words of 64 random patterns that the self-check simulates before it asks the solver.
-    pub sim_words: u32,
-    /// The conflict budget of each SAT call of the self-check.
+    /// The conflict budget of the SAT sweeping script.
     pub conflicts: u64,
-    /// The run seed; the patterns of each job derive from it.
+    /// The run seed (the window planner derives its seeds from it).
     pub seed: u64,
     /// Reuse the result of a window whose canonical form and context equal those of a window
     /// already run in this call (`logic_opt.reuse`). Off runs every window; the netlist is the
@@ -189,34 +186,19 @@ pub struct JobReport {
     pub area_before: f64,
     /// The estimated area after: of the answer when it was accepted, else of the job.
     pub area_after: f64,
-    /// The answer of the whole script was refused. The job then holds the proved result of the
+    /// The answer of the whole script was refused. The job then holds the result of the
     /// current script alone when `status` is `Accepted` (it fell back), else its own logic.
     pub refused: Option<RefusedAnswer>,
     /// The result of the current script alone was taken on price (see [`Done::first_won`]).
     pub first_won: bool,
-    /// What the check showed about the answer that was taken, when one was.
-    pub checked: Option<Checked>,
-}
-
-/// How the accepted jobs of a report were checked.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct CheckStats {
-    /// Jobs whose answer is proved equal.
-    pub proved: u32,
-    /// Jobs whose answer the proof left open (`logic_opt.check` `prove`).
-    pub unproved: u32,
-    /// Jobs whose answer was checked by simulation only.
-    pub simulated: u32,
-    /// Jobs whose answer was not checked.
-    pub unchecked: u32,
 }
 
 /// What the refusals of the answers of the whole script cost, over the jobs of a report.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RefusalStats {
-    /// The jobs whose answer of the whole script was refused (`SYN0203`, `SYN0204`).
+    /// The jobs whose answer of the whole script was refused (`SYN0203`).
     pub refused: u32,
-    /// Of those, the jobs that took the proved result of the current script alone.
+    /// Of those, the jobs that took the result of the current script alone.
     pub fell_back: u32,
     /// The AND gates that the refused jobs end with: the result of the fallback, or the job's own.
     pub ands_kept: u64,
@@ -224,7 +206,7 @@ pub struct RefusalStats {
     /// the whole script was priced higher or was below the gain.
     pub first_won: u32,
     /// The AND gates that the refused answers had fewer than `ands_kept`, summed over the jobs
-    /// whose answer was valid AIGER: what a proof would have saved.
+    /// whose answer was valid AIGER.
     pub ands_lost: u64,
 }
 
@@ -306,22 +288,6 @@ impl OptReport {
         s
     }
 
-    /// How the accepted jobs were checked.
-    #[must_use]
-    pub fn checks(&self) -> CheckStats {
-        let mut s = CheckStats::default();
-        for j in &self.jobs {
-            match &j.checked {
-                Some(Checked::Proved) => s.proved += 1,
-                Some(Checked::Unproved(_)) => s.unproved += 1,
-                Some(Checked::Simulated) => s.simulated += 1,
-                Some(Checked::Unchecked) => s.unchecked += 1,
-                None => {}
-            }
-        }
-        s
-    }
-
     /// The number of jobs with `status`.
     #[must_use]
     pub fn count(&self, status: JobStatus) -> usize {
@@ -393,9 +359,9 @@ fn n64(n: usize) -> u64 {
 ///   is not pinned or does not match its digest;
 /// - the errors of `export_job` and `splice_job` (`BIT0406`, `BIT0401`, ...), which a job
 ///   made by [`jobs()`] does not cause.
-pub fn logic_opt(
+pub fn logic_opt<'e>(
     ir: &mut BitIr,
-    env: &WorkerEnv<'_>,
+    env: impl Into<RunEnv<'e>>,
     lib: &MatchLib,
     opts: &LogicOptOpts,
 ) -> Result<OptReport, Vec<Diagnostic>> {
@@ -409,9 +375,9 @@ pub fn logic_opt(
 ///
 /// # Errors
 /// The errors of [`logic_opt`].
-pub fn logic_opt_with(
+pub fn logic_opt_with<'e>(
     ir: &mut BitIr,
-    env: &WorkerEnv<'_>,
+    env: impl Into<RunEnv<'e>>,
     lib: &MatchLib,
     opts: &LogicOptOpts,
     progress: &dyn Fn(u64, u64),
@@ -427,9 +393,9 @@ pub fn logic_opt_with(
 ///
 /// # Errors
 /// The errors of [`logic_opt`].
-pub fn logic_opt_planned(
+pub fn logic_opt_planned<'e>(
     ir: &mut BitIr,
-    env: &WorkerEnv<'_>,
+    env: impl Into<RunEnv<'e>>,
     lib: &MatchLib,
     opts: &LogicOptOpts,
     windows: Option<&WindowSettings>,
@@ -437,7 +403,7 @@ pub fn logic_opt_planned(
 ) -> Result<OptReport, Vec<Diagnostic>> {
     logic_opt_run(
         ir,
-        env,
+        &env.into(),
         lib,
         opts,
         windows,
@@ -453,9 +419,9 @@ pub fn logic_opt_planned(
 ///
 /// # Errors
 /// The errors of [`logic_opt`].
-pub fn logic_opt_live(
+pub fn logic_opt_live<'e>(
     ir: &mut BitIr,
-    env: &WorkerEnv<'_>,
+    env: impl Into<RunEnv<'e>>,
     lib: &MatchLib,
     opts: &LogicOptOpts,
     windows: Option<&WindowSettings>,
@@ -464,7 +430,7 @@ pub fn logic_opt_live(
 ) -> Result<OptReport, Vec<Diagnostic>> {
     logic_opt_run(
         ir,
-        env,
+        &env.into(),
         lib,
         opts,
         windows,
@@ -481,16 +447,25 @@ pub fn logic_opt_live(
 /// # Errors
 /// The errors of [`logic_opt`].
 #[doc(hidden)]
-pub fn logic_opt_cached(
+pub fn logic_opt_cached<'e>(
     ir: &mut BitIr,
-    env: &WorkerEnv<'_>,
+    env: impl Into<RunEnv<'e>>,
     lib: &MatchLib,
     opts: &LogicOptOpts,
     windows: Option<&WindowSettings>,
     progress: &dyn Fn(u64, u64),
     cache: &ResultCache,
 ) -> Result<OptReport, Vec<Diagnostic>> {
-    logic_opt_run(ir, env, lib, opts, windows, progress, cache, &Live::none())
+    logic_opt_run(
+        ir,
+        &env.into(),
+        lib,
+        opts,
+        windows,
+        progress,
+        cache,
+        &Live::none(),
+    )
 }
 
 /// [`logic_opt_rounds`] and, when the design has array regions, the note `SYN0920` once, with
@@ -501,7 +476,7 @@ pub fn logic_opt_cached(
 )]
 fn logic_opt_run(
     ir: &mut BitIr,
-    env: &WorkerEnv<'_>,
+    env: &RunEnv<'_>,
     lib: &MatchLib,
     opts: &LogicOptOpts,
     windows: Option<&WindowSettings>,
@@ -560,7 +535,7 @@ fn array_regions_held(ir: &BitIr) -> (usize, usize) {
 )]
 fn logic_opt_rounds(
     ir: &mut BitIr,
-    env: &WorkerEnv<'_>,
+    env: &RunEnv<'_>,
     lib: &MatchLib,
     opts: &LogicOptOpts,
     windows: Option<&WindowSettings>,
@@ -680,7 +655,7 @@ fn logic_opt_rounds(
 )]
 fn whole_pass(
     ir: &mut BitIr,
-    env: &WorkerEnv<'_>,
+    env: &RunEnv<'_>,
     prices: Prices,
     opts: &LogicOptOpts,
     exchange: &AbcExchange,
@@ -758,7 +733,7 @@ fn splice_window() -> usize {
 )]
 fn run_round(
     ir: &mut BitIr,
-    env: &WorkerEnv<'_>,
+    env: &RunEnv<'_>,
     prices: Prices,
     opts: &LogicOptOpts,
     exchange: &AbcExchange,
@@ -1121,14 +1096,6 @@ fn run_round(
     })
 }
 
-/// The seed of the self-check patterns of a window: the run seed and the key (the form hash and
-/// the context hash), never the window, so every window with the key gets the same patterns and
-/// the same verdict, whichever window runs the check and with reuse on or off.
-#[must_use]
-pub fn selfcheck_seed(run_seed: u64, key: Key) -> u64 {
-    Rng::new(run_seed, "synth.logic_opt", TaskKey(key.seed())).next_u64()
-}
-
 /// The window in the order of its canonical form, and its verdict, when the verdict is an
 /// accepted answer.
 fn accepted_job(cache: &ResultCache, spec: &JobSpec, o: &Outcome1) -> Option<(JobSpec, Arc<Done>)> {
@@ -1190,10 +1157,6 @@ fn job_report(name: &str, spec: &JobSpec, d: &Done) -> JobReport {
         area_after,
         refused: d.refused.clone(),
         first_won: d.first_won,
-        checked: match &d.verdict {
-            Verdict::Accepted { checked, .. } => Some(checked.clone()),
-            _ => None,
-        },
     }
 }
 
@@ -1211,12 +1174,6 @@ fn refusal_diag(name: &str, r: &Refusal, tail: &str) -> Diagnostic {
             m.message.push_str(tail);
             m
         }
-        Refusal::Differs(why) => Diagnostic::new(
-            SYN0204,
-            format!(
-                "job `{name}` refused: the answer of the worker differs from the job: {why}{tail}"
-            ),
-        ),
     }
 }
 
@@ -1231,7 +1188,7 @@ fn verdict_diag(name: &str, d: &Done, opts: &LogicOptOpts, windows: u32) -> Vec<
     // The refusal of the whole script is reported also when the job fell back, and says so.
     let outcome = match (&d.refused, &d.verdict) {
         (Some(_), Verdict::Accepted { .. }) => {
-            "; the job takes the proved result of the current script alone"
+            "; the job takes the result of the current script alone"
         }
         (Some(_), Verdict::BelowGain { .. }) => {
             "; the current script alone gains too little, so the job keeps its logic"
@@ -1274,21 +1231,6 @@ fn verdict_diag(name: &str, d: &Done, opts: &LogicOptOpts, windows: u32) -> Vec<
             Verdict::Accepted { .. } | Verdict::Failed(_) | Verdict::Broken(_) => {}
         }
     }
-    if let Verdict::Accepted {
-        checked: Checked::Unproved(why),
-        ..
-    } = &d.verdict
-    {
-        out.push(Diagnostic::new(
-            SYN0216,
-            format!(
-                "job `{name}`: the self-check did not prove the answer of the worker within a \
-                 budget of {} conflicts and no output differs on the patterns, so the answer is \
-                 used: {why}{shared}",
-                opts.conflicts
-            ),
-        ));
-    }
     match &d.first_note {
         Some(FirstNote::File(why)) => out.push(Diagnostic::new(
             SYN0211,
@@ -1303,12 +1245,11 @@ fn verdict_diag(name: &str, d: &Done, opts: &LogicOptOpts, windows: u32) -> Vec<
 /// The warning for a refused result of the current script alone.
 fn first_refusal_diag(name: &str, r: &Refusal, shared: &str) -> Diagnostic {
     let why = match r {
-        Refusal::BadAiger(w) | Refusal::Shape(w) | Refusal::Differs(w) => w,
+        Refusal::BadAiger(w) | Refusal::Shape(w) => w,
     };
     let kind = match r {
         Refusal::BadAiger(_) => "is not valid AIGER",
         Refusal::Shape(_) => "does not fit the job",
-        Refusal::Differs(_) => "differs from the job",
     };
     Diagnostic::new(
         SYN0212,
@@ -1324,7 +1265,7 @@ fn first_refusal_diag(name: &str, r: &Refusal, shared: &str) -> Diagnostic {
 )]
 fn run_job(
     ir: &BitIr,
-    env: &WorkerEnv<'_>,
+    env: &RunEnv<'_>,
     prices: Prices,
     opts: &LogicOptOpts,
     exchange: &AbcExchange,
@@ -1376,7 +1317,6 @@ fn run_job(
         form,
         context: Context::empty()
             .with_recipes(opts.recipes)
-            .with_check(opts.check)
             .with_engine(opts.engine),
     });
     let key = cache.key(&parts);
@@ -1407,7 +1347,6 @@ fn run_job(
         index,
         spec.module,
         &parts,
-        key,
         &job_span,
     ));
     if claim == Claim::Vacant {
@@ -1432,10 +1371,10 @@ fn recipe_exchange(opts: &LogicOptOpts) -> Result<AbcExchange, Diagnostic> {
 #[allow(
     clippy::too_many_arguments,
     clippy::too_many_lines,
-    reason = "one window: worker, price, self-check, each in its span"
+    reason = "one window: engine and price, each in its span"
 )]
 fn execute(
-    env: &WorkerEnv<'_>,
+    env: &RunEnv<'_>,
     prices: Prices,
     opts: &LogicOptOpts,
     exchange: &AbcExchange,
@@ -1443,37 +1382,34 @@ fn execute(
     index: usize,
     module: BModuleId,
     parts: &cache::Parts,
-    key: Key,
     job_span: &tracing::Span,
 ) -> Done {
     cache.count_run();
-    execute_inner(
-        env, prices, opts, exchange, index, module, parts, key, job_span,
-    )
-    .unwrap_or_else(|d| Done {
-        before: Census::default(),
-        area_before: 0.0,
-        verdict: Verdict::Broken(d),
-        refused: None,
-        first_won: false,
-        first_note: None,
+    execute_inner(env, prices, opts, exchange, index, module, parts, job_span).unwrap_or_else(|d| {
+        Done {
+            before: Census::default(),
+            area_before: 0.0,
+            verdict: Verdict::Broken(d),
+            refused: None,
+            first_won: false,
+            first_note: None,
+        }
     })
 }
 
 #[allow(
     clippy::too_many_arguments,
     clippy::too_many_lines,
-    reason = "one window: worker, price, self-check, each in its span"
+    reason = "one window: engine and price, each in its span"
 )]
 fn execute_inner(
-    env: &WorkerEnv<'_>,
+    env: &RunEnv<'_>,
     prices: Prices,
     opts: &LogicOptOpts,
     exchange: &AbcExchange,
     index: usize,
     module: BModuleId,
     parts: &cache::Parts,
-    key: Key,
     job_span: &tracing::Span,
 ) -> Result<Done, Diagnostic> {
     let exported = parts.form.to_aig();
@@ -1491,10 +1427,6 @@ fn execute_inner(
     let bytes = write(&exported, Format::Binary)?;
     let bytes_in = bytes.len();
     let child = env.job.child(None);
-    let wenv = WorkerEnv {
-        job: &child,
-        ..*env
-    };
     let task = format!("m{}-j{index}", module.raw());
     let worker_span = tracing::info_span!(
         "worker",
@@ -1507,13 +1439,19 @@ fn execute_inner(
     let outcome = {
         let _s = worker_span.enter();
         match opts.engine {
-            Engine::Worker => run(
-                &wenv,
-                exchange,
-                &AbcInput { aig: bytes },
-                Budgets { conflicts: 0 },
-                &task,
-            ),
+            Engine::Worker => match env.worker {
+                Some(w) => run(
+                    &WorkerEnv { job: &child, ..w },
+                    exchange,
+                    &AbcInput { aig: bytes },
+                    Budgets { conflicts: 0 },
+                    &task,
+                ),
+                None => Err(Diagnostic::new(
+                    SYN0201,
+                    "`logic_opt.engine` `worker` needs the pinned `abc` worker: set `SC_WORKERS`",
+                )),
+            },
             // In process: no file, no process; the answers come back as the worker's do.
             Engine::Native => {
                 native::run(&exported, opts.recipes, opts.conflicts, &child).map(Outcome::Done)
@@ -1566,8 +1504,8 @@ fn execute_inner(
             None
         }
     };
-    // Both answers are priced; the cheaper one that reaches the gain is checked first (the
-    // answer of the whole script wins a tie) and the other only when it is refused.
+    // Both answers are priced; the cheaper one that reaches the gain is taken (the
+    // answer of the whole script wins a tie).
     let mut open: Vec<(bool, Aig, Priced)> = Vec::new();
     let mut last_refusal: Option<RefusedAnswer> = None;
     let mut first_refusal: Option<Refusal> = None;
@@ -1595,48 +1533,16 @@ fn execute_inner(
             .total_cmp(&y.2.area_after)
             .then(x.0.cmp(&y.0))
     });
-    // Seeded by the run seed and the key (the form hash and the context hash), never by the
-    // window, so every window with the key gets the verdict of the first.
-    let seed = selfcheck_seed(opts.seed, key);
-    let mut taken: Option<(bool, Verdict)> = None;
-    for (is_first, a, q) in open {
-        let compared = {
-            let _s = tracing::info_span!("self_check", ands = q.after.ands).entered();
-            answer::compare_answer(&exported, &a, opts, seed, &child)?
-        };
-        let refusal = match compared {
-            Compared::Equal
-            | Compared::Undecided(_)
-            | Compared::Simulated
-            | Compared::Unchecked => {
-                taken = Some((
-                    is_first,
-                    Verdict::Accepted {
-                        answer: a,
-                        after: q.after,
-                        area_after: q.area_after,
-                        checked: match compared {
-                            Compared::Equal => Checked::Proved,
-                            Compared::Undecided(why) => Checked::Unproved(why),
-                            Compared::Simulated => Checked::Simulated,
-                            _ => Checked::Unchecked,
-                        },
-                    },
-                ));
-                break;
-            }
-            Compared::Shape(why) => Refusal::Shape(why),
-            Compared::Differs(why) => Refusal::Differs(why),
-        };
-        if is_first {
-            first_refusal = Some(refusal);
-        } else {
-            last_refusal = Some(RefusedAnswer {
-                refusal,
-                ands: Some(q.after.ands),
-            });
-        }
-    }
+    let taken: Option<(bool, Verdict)> = open.into_iter().next().map(|(is_first, a, q)| {
+        (
+            is_first,
+            Verdict::Accepted {
+                answer: a,
+                after: q.after,
+                area_after: q.area_after,
+            },
+        )
+    });
     let took_first = taken.as_ref().is_some_and(|t| t.0);
     let first_won = took_first && last_refusal.is_none();
     let verdict = match taken {

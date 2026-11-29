@@ -10,14 +10,14 @@
 //! - `sweep`: as `strash`, but only when the script ends its commands with `resub -K 6 -N 2;
 //!   write_aiger first.aig; &get -n; &fraig -x -C <n>; &dc2; &put` (the current script and then
 //!   the SAT sweeping script with a conflict bound); any other script gets the answer of `fail`.
-//! - `late_zero` and `late_hard`: the current script alone gives `strash`. A script that goes on
+//! - `late_shape` and `late_hard`: the current script alone gives `strash`. A script that goes on
 //!   with the SAT sweeping script writes `strash` to `first.aig` (`late_hard`: the input with 70
 //!   redundant ANDs on each output, larger than the hard answer) and the answer of `zero` or of
 //!   `hard` to `out.aig`, so the answer of the whole run is refused and the first one is not.
 //!
-//! - `late_zero_copy`: as `late_zero`, but the current script alone gives the input unchanged
+//! - `late_shape_copy`: as `late_shape`, but the current script alone gives the input unchanged
 //!   (an answer without a gain, so the whole script's refusal is not covered by it).
-//! - `fail_large` and `zero_large`: an input of more than 400 ANDs gets the answer of `fail` or
+//! - `fail_large` and `shape_large`: an input of more than 400 ANDs gets the answer of `fail` or
 //!   of `zero`, a smaller one the answer of `strash` (a job that is refused whole, the windows
 //!   that cut it are not).
 //! - `late_copy`: the current script alone gives `strash`; a script that goes on gives the input
@@ -296,9 +296,9 @@ fn main() -> ExitCode {
             println!("Error: the script lacks the SAT sweeping commands after the current script");
             return ExitCode::from(3);
         }
-        "strash" | "sweep" | "swap" | "extra_input" | "hard" | "zero" | "late_zero"
-        | "late_zero_copy" | "late_hard" | "late_copy" | "first_missing" | "first_garbage"
-        | "first_huge" | "fail_large" | "zero_large" => {
+        "strash" | "sweep" | "swap" | "extra_input" | "hard" | "zero" | "late_shape"
+        | "late_shape_copy" | "late_hard" | "late_copy" | "first_missing" | "first_garbage"
+        | "first_huge" | "fail_large" | "shape_large" => {
             let Ok(aig) = read(&bytes, "in.aig") else {
                 eprintln!("sc-fake-abc: in.aig is not AIGER");
                 return ExitCode::from(2);
@@ -317,7 +317,7 @@ fn main() -> ExitCode {
                 // price sends the hard one to the check first.
                 let a = match mode {
                     "late_hard" => pad(&aig, 70),
-                    "late_zero_copy" => aig.clone(),
+                    "late_shape_copy" => aig.clone(),
                     _ => strash(&aig),
                 };
                 first = write(&a, Format::Binary).ok();
@@ -331,12 +331,12 @@ fn main() -> ExitCode {
             }
             let large = aig.ands.len() > 400;
             let mode = match mode {
-                "late_zero" | "late_zero_copy" if whole => "zero",
-                "zero_large" if large => "zero",
+                "late_shape" | "late_shape_copy" if whole => "extra_input",
+                "shape_large" if large => "extra_input",
                 "late_copy" if whole => "copy",
                 "late_hard" if whole => "hard",
-                "late_zero" | "late_zero_copy" | "late_hard" | "late_copy" | "first_missing"
-                | "first_garbage" | "first_huge" | "zero_large" | "fail_large" => "strash",
+                "late_shape" | "late_shape_copy" | "late_hard" | "late_copy" | "first_missing"
+                | "first_garbage" | "first_huge" | "shape_large" | "fail_large" => "strash",
                 m => m,
             };
             let changed = match mode {

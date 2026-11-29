@@ -7,8 +7,8 @@
 //! `resub` and the sweep of `&fraig -x` of `sc-logic`, in the order of
 //! [`RECIPE_A`](super::RECIPE_A).
 //!
-//! Only the engine of one job changes with `logic_opt.engine = native`: the windows, the
-//! parallel schedule of the jobs, the check and the fallbacks are those of the worker. A job
+//! The engine of one job is `logic_opt.engine = native`, the default: the windows and the
+//! parallel schedule of the jobs are those of the worker engine. A job
 //! is run serially here (the jobs are the unit of parallel work), so the answer does not depend
 //! on the thread count. Memory: the networks of one job, as for the worker.
 //!

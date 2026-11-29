@@ -23,8 +23,7 @@ use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_sat::{BatSolver, Budget};
 use sc_synth::logic_opt::abc::{AbcExchange, AbcInput, RECIPE_A, sat_sweep, script_of};
 use sc_synth::logic_opt::{
-    AnswerCheck, CheckStats, Claim, Context, JobStatus, LogicOptOpts, OptReport, ResultCache,
-    census, job_name, job_parts, jobs, logic_opt, part_name,
+    JobStatus, LogicOptOpts, OptReport, census, job_name, job_parts, jobs, logic_opt, part_name,
 };
 use sc_synth::{DontUse, MatchLib};
 use sc_worker::{Budgets, Exchange, Limits, Response, WorkerEnv, Workers};
@@ -73,7 +72,7 @@ pub(crate) fn match_lib() -> &'static MatchLib {
 /// A copy of the fake worker in a folder of its own, with the mode file next to it, and the
 /// manifest that pins the copy.
 pub(crate) struct Rig {
-    folder: tempfile::TempDir,
+    _folder: tempfile::TempDir,
     workers: Workers,
     scratch: PathBuf,
     job: Job,
@@ -102,15 +101,10 @@ impl Rig {
         std::fs::create_dir(&scratch).unwrap();
         Rig {
             workers: Workers::from_manifest(&manifest).unwrap(),
-            folder: dir,
+            _folder: dir,
             scratch,
             job: Job::default(),
         }
-    }
-
-    /// The folder of the worker, where its mode file is.
-    pub(crate) fn dir(&self) -> &Path {
-        self.folder.path()
     }
 
     pub(crate) fn env(&self) -> WorkerEnv<'_> {
@@ -136,8 +130,6 @@ pub(crate) fn opts() -> LogicOptOpts {
         accept_gain: 0.001,
         region_cuts: true,
         keep_mux: true,
-        check: AnswerCheck::Prove,
-        sim_words: 4,
         conflicts: 1000,
         seed: 7,
         reuse: true,
@@ -145,24 +137,9 @@ pub(crate) fn opts() -> LogicOptOpts {
     }
 }
 
-/// Runs the `hard` fake worker on the one job of module `m`. The worker gets the canonical form
-/// of the job, so the file `abc.perm` tells it the order of the job's inputs and outputs in it.
-fn run_hard(ir: &mut BitIr, m: BModuleId, o: &LogicOptOpts) -> Result<OptReport, Vec<Diagnostic>> {
-    let rig = Rig::new("hard");
-    let spec = &jobs(ir, m, true)[0];
-    let canon = sc_synth::logic_opt::cache::canonical(&export_job(ir, spec).unwrap().0);
-    let line = |p: &[u32]| p.iter().map(u32::to_string).collect::<Vec<_>>().join(" ");
-    std::fs::write(
-        rig.dir().join("abc.perm"),
-        format!("{}\n{}\n", line(&canon.in_perm), line(&canon.out_perm)),
-    )
-    .unwrap();
-    logic_opt(ir, &rig.env(), match_lib(), o)
-}
-
 fn run(mode: &str, ir: &mut BitIr, o: &LogicOptOpts) -> Result<OptReport, Vec<Diagnostic>> {
     let rig = Rig::new(mode);
-    logic_opt(ir, &rig.env(), match_lib(), o)
+    logic_opt(ir, rig.env(), match_lib(), o)
 }
 
 // ---- circuits ---------------------------------------------------------------------------------
@@ -573,7 +550,7 @@ fn a_big_job_runs_as_parts_with_stable_names() {
     let rig = Rig::new("strash");
     let snap = determinism_check(|| {
         let mut ir = ir0.clone();
-        let r = logic_opt(&mut ir, &rig.env(), match_lib(), &opts()).unwrap();
+        let r = logic_opt(&mut ir, rig.env(), match_lib(), &opts()).unwrap();
         let names = r.jobs.iter().map(|j| j.name.clone()).collect();
         let status = format!(
             "{:?} removed {}",
@@ -705,7 +682,7 @@ fn a_library_without_xor_cannot_price_a_job() {
     let lib = MatchLib::new(sky130(), &d).unwrap();
     let (mut ir, _) = duplicated();
     let rig = Rig::new("");
-    let e = logic_opt(&mut ir, &rig.env(), &lib, &opts()).unwrap_err();
+    let e = logic_opt(&mut ir, rig.env(), &lib, &opts()).unwrap_err();
     assert_eq!(e.len(), 1);
     assert_eq!(e[0].code().as_str(), "SYN0301");
     assert!(e[0].message.contains("XOR"), "{}", e[0].message);
@@ -916,7 +893,7 @@ fn recipes_zero_runs_nothing() {
         recipes: 0,
         ..opts()
     };
-    let r = logic_opt(&mut ir, &rig.env(), match_lib(), &o).unwrap();
+    let r = logic_opt(&mut ir, rig.env(), match_lib(), &o).unwrap();
     assert_eq!(r.jobs.len(), 0);
     assert!(ir.content_eq(&ir0));
     assert!(rig.scratch_is_empty());
@@ -950,14 +927,14 @@ fn late(mode: &str, ir0: &BitIr, o: &LogicOptOpts) -> (BitIr, OptReport, BitIr, 
 
 #[test]
 fn a_refused_answer_of_the_whole_script_falls_back_to_the_current_script() {
-    // The whole run answers `zero` (another function, refused SYN0204) and the current script
+    // The whole run answers an input too many (refused SYN0203) and the current script
     // alone gives `strash` (half the gates). The job ends as with the current script alone.
     let (ir0, m) = duplicated();
     let o = LogicOptOpts {
         accept_gain: 0.5,
         ..opts()
     };
-    let (two, r2, one, r1) = late("late_zero", &ir0, &o);
+    let (two, r2, one, r1) = late("late_shape", &ir0, &o);
     assert!(r1.diags.is_empty(), "{:?}", r1.diags);
     assert_eq!(r1.refusals(), sc_synth::RefusalStats::default());
     assert_eq!(gates(&one, m), 2);
@@ -965,58 +942,27 @@ fn a_refused_answer_of_the_whole_script_falls_back_to_the_current_script() {
     assert!(equal(&ir0, &two, m));
     assert_eq!(r2.count(JobStatus::Accepted), 1);
     assert_eq!(r2.diags.len(), 1, "{:?}", r2.diags);
-    assert_eq!(r2.diags[0].code().as_str(), "SYN0204");
+    assert_eq!(r2.diags[0].code().as_str(), "SYN0203");
     assert!(
         r2.diags[0]
             .message
-            .contains("the job takes the proved result of the current script alone"),
+            .contains("the job takes the result of the current script alone"),
         "{}",
         r2.diags[0].message
     );
-    // 4 ANDs, the answer `zero` has none, the fallback keeps 2: the refused answer would have
-    // saved 2 more.
+    // 4 ANDs, the refused answer has 4 too, the fallback keeps 2: nothing is lost.
     let s = r2.refusals();
     assert_eq!(
         (s.refused, s.fell_back, s.ands_kept, s.ands_lost),
-        (1, 1, 2, 2)
+        (1, 1, 2, 0)
     );
-    assert_eq!(r2.jobs[0].refused.as_ref().and_then(|r| r.ands), Some(0));
-}
-
-#[test]
-fn an_unproved_answer_of_the_whole_script_is_used_and_does_not_fall_back() {
-    // The answer of the whole run is the hard multiplier, not decided in one conflict: with
-    // `prove` it is used with the warning `SYN0216`, so the current script alone is not needed.
-    let (ir0, m, _) = multiplier_ir(6);
-    let o = LogicOptOpts {
-        conflicts: 1,
-        accept_gain: f64::NEG_INFINITY,
-        ..opts()
-    };
-    let mut ir = ir0.clone();
-    let rig = Rig::new("late_hard");
-    let spec = &jobs(&ir, m, true)[0];
-    let canon = sc_synth::logic_opt::cache::canonical(&export_job(&ir, spec).unwrap().0);
-    let line = |p: &[u32]| p.iter().map(u32::to_string).collect::<Vec<_>>().join(" ");
-    std::fs::write(
-        rig.dir().join("abc.perm"),
-        format!("{}\n{}\n", line(&canon.in_perm), line(&canon.out_perm)),
-    )
-    .unwrap();
-    let o2 = LogicOptOpts { recipes: 2, ..o };
-    let r = logic_opt(&mut ir, &rig.env(), match_lib(), &o2).unwrap();
-    assert_eq!(r.diags[0].code().as_str(), "SYN0216", "{:?}", r.diags);
-    assert_eq!(r.jobs[0].status, JobStatus::Accepted);
-    let s = r.refusals();
-    assert_eq!((s.refused, s.fell_back), (0, 0));
-    assert_eq!(r.checks().unproved, 1);
-    assert!(equal(&ir0, &ir, m));
+    assert_eq!(r2.jobs[0].refused.as_ref().and_then(|r| r.ands), Some(4));
 }
 
 #[test]
 fn a_refusal_of_both_answers_keeps_the_job_and_is_counted() {
-    // `zero` is the answer of both the whole script and the first (mode `zero` writes the same
-    // to both files): both are refused and the job keeps its logic.
+    // `extra_input` is the answer of both the whole script and the first (the mode writes the
+    // same to both files): both are refused and the job keeps its logic.
     let (ir0, _) = duplicated();
     let o = LogicOptOpts {
         recipes: 2,
@@ -1024,14 +970,14 @@ fn a_refusal_of_both_answers_keeps_the_job_and_is_counted() {
         ..opts()
     };
     let mut ir = ir0.clone();
-    let r = run("zero", &mut ir, &o).unwrap();
+    let r = run("extra_input", &mut ir, &o).unwrap();
     assert!(ir.content_eq(&ir0));
     assert_eq!(r.jobs[0].status, JobStatus::Refused);
     let s = r.refusals();
     assert_eq!((s.refused, s.fell_back, s.ands_kept), (1, 0, 4));
     // The refusal of the whole script and, on its own, the refusal of the first answer.
     let codes: Vec<&str> = r.diags.iter().map(|d| d.code().as_str()).collect();
-    assert_eq!(codes, ["SYN0204", "SYN0212"], "{:?}", r.diags);
+    assert_eq!(codes, ["SYN0203", "SYN0212"], "{:?}", r.diags);
     assert!(
         r.diags[0].message.contains("`top/rest` refused"),
         "{}",
@@ -1040,7 +986,7 @@ fn a_refusal_of_both_answers_keeps_the_job_and_is_counted() {
     assert!(
         r.diags[1]
             .message
-            .contains("the result of the current script alone differs from the job"),
+            .contains("the result of the current script alone does not fit the job"),
         "{}",
         r.diags[1].message
     );
@@ -1054,11 +1000,11 @@ fn the_fallback_is_the_same_at_1_and_8_threads() {
         accept_gain: 0.2,
         ..opts()
     };
-    let rig = Rig::new("late_zero");
+    let rig = Rig::new("late_shape");
     let run_with = |threads: usize| {
         run_at(threads, || {
             let mut ir = ir0.clone();
-            let r = logic_opt(&mut ir, &rig.env(), match_lib(), &o).unwrap();
+            let r = logic_opt(&mut ir, rig.env(), match_lib(), &o).unwrap();
             let names = r.jobs.iter().map(|j| j.name.clone()).collect();
             Snap(
                 ir,
@@ -1105,14 +1051,14 @@ fn a_cached_refusal_with_its_fallback_is_replayed_to_a_window_with_the_same_key(
         accept_gain: 0.5,
         ..opts()
     };
-    let r = run("late_zero", &mut ir, &o).unwrap();
+    let r = run("late_shape", &mut ir, &o).unwrap();
     assert_eq!(r.jobs.len(), 2);
     assert_eq!(r.reuse.runs, 1, "one worker run for the two windows");
     // Both windows fell back, the refusal is reported once, for both.
     let s = r.refusals();
     assert_eq!((s.refused, s.fell_back), (2, 2));
     assert_eq!(r.diags.len(), 1, "{:?}", r.diags);
-    assert_eq!(r.diags[0].code().as_str(), "SYN0204");
+    assert_eq!(r.diags[0].code().as_str(), "SYN0203");
     assert!(
         r.diags[0].message.contains("(the same for 2 windows"),
         "{}",
@@ -1191,36 +1137,6 @@ fn the_intermediate_file_is_optional_and_its_problem_is_reported_on_its_own() {
 }
 
 #[test]
-fn the_self_check_budget_is_the_option_of_the_run() {
-    // The hard multiplier is left open at one conflict (`undecided_is_accepted_with_a_warning_under_prove`)
-    // and proved at a larger budget; both are used.
-    let (ir0, m, _) = multiplier_ir(4);
-    for (conflicts, proved) in [(1u64, false), (1_000_000, true)] {
-        let o = LogicOptOpts {
-            conflicts,
-            accept_gain: f64::NEG_INFINITY,
-            ..opts()
-        };
-        let mut ir = ir0.clone();
-        let r = run_hard(&mut ir, m, &o).unwrap();
-        assert_eq!(
-            r.count(JobStatus::Accepted),
-            1,
-            "{conflicts}: {:?}",
-            r.diags
-        );
-        assert_eq!(r.checks().proved == 1, proved, "{conflicts}: {:?}", r.diags);
-        assert_eq!(
-            r.checks().unproved == 1,
-            !proved,
-            "{conflicts}: {:?}",
-            r.diags
-        );
-        assert!(equal(&ir0, &ir, m));
-    }
-}
-
-#[test]
 fn recipes_one_does_not_run_the_sweeping_script() {
     let (ir0, _) = duplicated();
     let mut ir = ir0.clone();
@@ -1242,7 +1158,7 @@ fn recipes_above_two_is_syn0210() {
         recipes: 3,
         ..opts()
     };
-    let e = logic_opt(&mut ir, &rig.env(), match_lib(), &o).unwrap_err();
+    let e = logic_opt(&mut ir, rig.env(), match_lib(), &o).unwrap_err();
     assert_eq!(e.len(), 1);
     assert_eq!(e[0].code().as_str(), "SYN0210");
     assert!(e[0].message.contains("recipes 3"), "{}", e[0].message);
@@ -1292,241 +1208,6 @@ fn a_refused_job_does_not_stop_the_others() {
 }
 
 #[test]
-fn wrong_function_is_refused() {
-    let s = sample();
-    let before = s.ir.clone();
-    let mut ir = s.ir;
-    // The answer has no gain; a threshold below zero lets it reach the self-check.
-    let o = LogicOptOpts {
-        accept_gain: f64::NEG_INFINITY,
-        ..opts()
-    };
-    let r = run("swap", &mut ir, &o).unwrap();
-    let d = &r.diags[0];
-    assert_eq!(d.code().as_str(), "SYN0204");
-    assert_eq!(d.severity(), Severity::Warning);
-    assert!(d.message.contains("`top/rest`"), "{}", d.message);
-    assert!(
-        d.message.contains("output `o0[0]` differs"),
-        "{}",
-        d.message
-    );
-    assert!(d.message.contains("counterexample"), "{}", d.message);
-    // The region has one output only, so the swap changes nothing there: same function, accepted.
-    assert_eq!(r.jobs[0].status, JobStatus::Refused);
-    assert_eq!(r.jobs[1].status, JobStatus::Accepted);
-    // The refused job kept its logic and the accepted one is the same function.
-    assert!(equal(&before, &ir, s.m));
-}
-
-#[test]
-fn undecided_is_accepted_with_a_warning_under_prove() {
-    let (ir0, m, product) = multiplier_ir(6);
-    let mut ir = ir0.clone();
-    let spec = &jobs(&ir, m, true)[0];
-    assert_eq!(nodes(&spec.outputs), nodes(&product));
-    let o = LogicOptOpts {
-        conflicts: 1,
-        accept_gain: f64::NEG_INFINITY,
-        ..opts()
-    };
-    let r = run_hard(&mut ir, m, &o).unwrap();
-    let d = &r.diags[0];
-    assert_eq!(d.code().as_str(), "SYN0216");
-    assert_eq!(d.severity(), Severity::Warning);
-    assert!(d.message.contains("`top/rest`"), "{}", d.message);
-    assert!(
-        d.message.contains("within a budget of 1 conflicts"),
-        "{}",
-        d.message
-    );
-    // Every output is asked; the hard product bits are open at one conflict.
-    assert!(
-        d.message.contains(" of 12 outputs are open, the first is"),
-        "{}",
-        d.message
-    );
-    assert_eq!(r.jobs[0].status, JobStatus::Accepted);
-    assert_eq!(
-        (r.checks().proved, r.checks().unproved),
-        (0, 1),
-        "{:?}",
-        r.checks()
-    );
-    assert!(equal(&ir0, &ir, m));
-}
-
-#[test]
-fn simulate_accepts_what_it_does_not_prove_and_asks_no_solver() {
-    // The hard multiplier at no conflict: `prove` leaves it open, `simulate` finds no difference
-    // and accepts it without a warning; a budget of 0 would make any solver call exhausted, so
-    // the verdict does not come from one.
-    let (ir0, m, _) = multiplier_ir(6);
-    let mut ir = ir0.clone();
-    let o = LogicOptOpts {
-        check: AnswerCheck::Simulate,
-        conflicts: 0,
-        accept_gain: f64::NEG_INFINITY,
-        ..opts()
-    };
-    let r = run_hard(&mut ir, m, &o).unwrap();
-    assert!(r.diags.is_empty(), "{:?}", r.diags);
-    assert_eq!(r.jobs[0].status, JobStatus::Accepted);
-    let c = r.checks();
-    assert_eq!(
-        (c.simulated, c.proved, c.unproved, c.unchecked),
-        (1, 0, 0, 0)
-    );
-    assert!(equal(&ir0, &ir, m));
-}
-
-#[test]
-fn simulate_refuses_a_wrong_answer_and_off_does_not() {
-    // `zero` drops every gate and changes the function: random patterns show it and the answer
-    // is refused with `SYN0204`; with the check off the same answer is spliced in.
-    let (ir0, m) = duplicated();
-    let o = LogicOptOpts {
-        check: AnswerCheck::Simulate,
-        accept_gain: 0.5,
-        ..opts()
-    };
-    let mut ir = ir0.clone();
-    let r = run("zero", &mut ir, &o).unwrap();
-    assert!(ir.content_eq(&ir0));
-    assert_eq!(r.diags[0].code().as_str(), "SYN0204", "{:?}", r.diags);
-    assert!(
-        r.diags[0].message.contains("counterexample"),
-        "{}",
-        r.diags[0].message
-    );
-    assert_eq!(r.jobs[0].status, JobStatus::Refused);
-    assert_eq!(r.checks(), CheckStats::default());
-    let mut ir = ir0.clone();
-    let off = LogicOptOpts {
-        check: AnswerCheck::Off,
-        ..o
-    };
-    let r = run("zero", &mut ir, &off).unwrap();
-    assert_eq!(r.jobs[0].status, JobStatus::Accepted);
-    assert_eq!(r.checks().unchecked, 1);
-    assert!(!equal(&ir0, &ir, m));
-}
-
-#[test]
-fn a_verdict_of_simulation_is_not_served_as_a_proof() {
-    // The key of a window stands for its check: the same form and recipes under `simulate`
-    // and under `prove` are two keys, and a cache that holds one claims the other as vacant.
-    let form = sc_synth::logic_opt::cache::Form {
-        inputs: 2,
-        ands: vec![[4, 2]],
-        outputs: vec![6],
-    };
-    let parts = |check| {
-        std::sync::Arc::new(sc_synth::logic_opt::cache::Parts {
-            form: form.clone(),
-            context: Context::empty().with_recipes(2).with_check(check),
-        })
-    };
-    let cache = ResultCache::new();
-    let sim = parts(AnswerCheck::Simulate);
-    let prove = parts(AnswerCheck::Prove);
-    let (ks, kp) = (cache.key(&sim), cache.key(&prove));
-    assert_ne!(ks, kp);
-    assert_eq!(cache.claim(ks, &sim), Claim::Vacant);
-    assert_eq!(cache.claim(kp, &prove), Claim::Vacant);
-    assert_eq!(cache.claim(ks, &sim), Claim::Hit);
-    // The same check hits.
-    assert_eq!(cache.key(&parts(AnswerCheck::Simulate)), ks);
-}
-
-#[test]
-fn simulate_is_the_same_at_1_2_and_8_threads() {
-    let (ir0, _) = doubled_trees(6, 120);
-    let o = LogicOptOpts {
-        check: AnswerCheck::Simulate,
-        recipes: 2,
-        accept_gain: 0.2,
-        ..opts()
-    };
-    let rig = Rig::new("late_zero");
-    let run_with = |threads: usize| {
-        run_at(threads, || {
-            let mut ir = ir0.clone();
-            let r = logic_opt(&mut ir, &rig.env(), match_lib(), &o).unwrap();
-            let names = r.jobs.iter().map(|j| j.name.clone()).collect();
-            Snap(
-                ir,
-                names,
-                format!(
-                    "{:?} {:?} {:?} {:?}",
-                    r.splice,
-                    r.refusals(),
-                    r.checks(),
-                    r.diags
-                        .iter()
-                        .map(|d| d.message.clone())
-                        .collect::<Vec<_>>()
-                ),
-            )
-        })
-        .unwrap()
-    };
-    let one = run_with(1);
-    // The trees are wide ANDs, 0 on nearly every random pattern: the answer `zero` is not
-    // shown different by simulation and is accepted, the same at any thread count.
-    assert!(one.2.contains("simulated: 1"), "{}", one.2);
-    assert_eq!(one, run_with(2));
-    assert_eq!(one, run_with(8));
-}
-
-#[test]
-fn an_answer_below_the_gain_is_not_self_checked() {
-    // `hard` is left open (SYN0216) at one conflict and `swap` is refused
-    // SYN0204 when the gain is reached; with the gain out of reach neither is checked.
-    for (mode, ir0) in [("hard", multiplier_ir(6).0), ("swap", sample().ir)] {
-        let o = LogicOptOpts {
-            conflicts: 1,
-            accept_gain: 0.99,
-            ..opts()
-        };
-        let mut ir = ir0.clone();
-        let r = run(mode, &mut ir, &o).unwrap();
-        assert!(ir.content_eq(&ir0), "{mode}");
-        assert_eq!(r.count(JobStatus::Refused), 0, "{mode}: {:?}", r.diags);
-        assert_eq!(r.count(JobStatus::BelowGain), r.jobs.len(), "{mode}");
-        assert!(
-            r.diags.iter().all(|d| d.code().as_str() == "SYN0202"),
-            "{mode}: {:?}",
-            r.diags
-        );
-    }
-}
-
-#[test]
-fn a_differing_answer_that_clears_the_threshold_is_refused() {
-    // `zero` drops every gate (gain 1.0) and changes the function. At a positive threshold it
-    // clears, so it is checked and refused; at one above its gain it is dropped unchecked.
-    let (ir0, _) = duplicated();
-    let mut ir = ir0.clone();
-    let o = LogicOptOpts {
-        accept_gain: 0.5,
-        ..opts()
-    };
-    let r = run("zero", &mut ir, &o).unwrap();
-    assert!(ir.content_eq(&ir0));
-    assert_eq!(r.diags[0].code().as_str(), "SYN0204");
-    assert_eq!(r.jobs[0].status, JobStatus::Refused);
-    let mut ir = ir0.clone();
-    let o = LogicOptOpts {
-        accept_gain: 1.0001,
-        ..opts()
-    };
-    let r = run("zero", &mut ir, &o).unwrap();
-    assert_eq!(r.diags[0].code().as_str(), "SYN0202");
-    assert_eq!(r.jobs[0].status, JobStatus::BelowGain);
-}
-
-#[test]
 fn a_gain_exactly_at_the_threshold_is_accepted() {
     // `strash` halves the four gates of `duplicated`: a gain of exactly 0.5.
     let (ir0, m) = duplicated();
@@ -1550,95 +1231,6 @@ fn a_gain_exactly_at_the_threshold_is_accepted() {
 }
 
 #[test]
-fn the_hard_answer_is_the_same_function() {
-    // The same fake answer on a multiplier of 3 bits, which the solver decides: the answer is
-    // equal, so it is not refused. This keeps the unproved case honest.
-    let (ir0, m, _) = multiplier_ir(3);
-    let mut ir = ir0.clone();
-    let o = LogicOptOpts {
-        conflicts: 100_000,
-        ..opts()
-    };
-    let r = run_hard(&mut ir, m, &o).unwrap();
-    assert_eq!(r.jobs.len(), 1);
-    assert_ne!(r.jobs[0].status, JobStatus::Refused, "{:?}", r.diags);
-    assert!(equal(&ir0, &ir, m));
-}
-
-/// Outputs the ANDs of the first 10 to 16 inputs, a chain. On one word of patterns every wide
-/// AND reads 0, so these nodes share the class of the constant, whose first member is the
-/// representative.
-fn wide_chain() -> (BitIr, BModuleId) {
-    let mut ir = BitIr::new();
-    let m = ir.add_module("top");
-    let xs: Vec<Lit> = (0..16).map(|i| ir.add_input(m, "x", i).unwrap()).collect();
-    let mut acc = xs[0];
-    let mut outs = Vec::new();
-    for &x in &xs[1..] {
-        acc = ir.and(m, acc, x, None).unwrap();
-        outs.push(acc);
-    }
-    for (k, &o) in outs[8..].iter().enumerate() {
-        ir.add_output(m, "y", u32::try_from(k).unwrap(), o).unwrap();
-    }
-    (ir, m)
-}
-
-#[test]
-fn local_matching_closes_an_answer_that_is_the_job() {
-    // The answer is the job. Its wide ANDs are refuted against the representative of the
-    // class of the constant; each is matched locally to the job node over merged points, so
-    // no SAT call has to decide the rest at a budget of one conflict.
-    let (ir0, _) = wide_chain();
-    let mut ir = ir0.clone();
-    let o = LogicOptOpts {
-        sim_words: 1,
-        conflicts: 1,
-        ..opts()
-    };
-    let r = run("copy", &mut ir, &o).unwrap();
-    assert_eq!(r.jobs[0].status, JobStatus::BelowGain, "{:?}", r.diags);
-    assert!(
-        r.diags.iter().all(|d| d.code().as_str() == "SYN0202"),
-        "{:?}",
-        r.diags
-    );
-}
-
-/// Two multipliers of the same operands, built apart, with the outputs `p` of the first and
-/// `q` of the second.
-fn twin_multipliers(n: u32) -> (BitIr, BModuleId) {
-    let mut ir = BitIr::new();
-    let m = ir.add_module("top");
-    let a: Vec<Lit> = (0..n).map(|k| ir.add_input(m, "a", k).unwrap()).collect();
-    let b: Vec<Lit> = (0..n).map(|k| ir.add_input(m, "b", k).unwrap()).collect();
-    for name in ["p", "q"] {
-        let prod = product(&mut ir, m, &a, &b);
-        for (k, &x) in prod.iter().enumerate() {
-            ir.add_output(m, name, u32::try_from(k).unwrap(), x)
-                .unwrap();
-        }
-    }
-    (ir, m)
-}
-
-#[test]
-fn equal_nodes_of_the_job_are_merged_before_the_answer_is_asked() {
-    // The job holds two equal multipliers; the answer holds one. The second multiplier of
-    // the job closes on the answer only when its gates are merged with the first.
-    let (ir0, m) = twin_multipliers(5);
-    let mut ir = ir0.clone();
-    let o = LogicOptOpts {
-        conflicts: 50,
-        ..opts()
-    };
-    let r = run("strash", &mut ir, &o).unwrap();
-    assert!(r.diags.is_empty(), "{:?}", r.diags);
-    assert_eq!(r.count(JobStatus::Accepted), 1);
-    assert!(equal(&ir0, &ir, m));
-}
-
-#[test]
 fn a_worker_that_fails_is_syn0201() {
     let (ir0, _) = duplicated();
     for (mode, detail) in [
@@ -1647,7 +1239,7 @@ fn a_worker_that_fails_is_syn0201() {
     ] {
         let mut ir = ir0.clone();
         let rig = Rig::new(mode);
-        let e = logic_opt(&mut ir, &rig.env(), match_lib(), &opts()).unwrap_err();
+        let e = logic_opt(&mut ir, rig.env(), match_lib(), &opts()).unwrap_err();
         assert_eq!(e.len(), 1, "{mode}");
         assert_eq!(e[0].code().as_str(), "SYN0201", "{mode}");
         assert_eq!(e[0].severity(), Severity::Error);
@@ -1672,7 +1264,7 @@ fn a_missing_worker_passes_through() {
         workers: &none,
         ..rig.env()
     };
-    let e = logic_opt(&mut ir, &env, match_lib(), &opts()).unwrap_err();
+    let e = logic_opt(&mut ir, env, match_lib(), &opts()).unwrap_err();
     assert_eq!(e[0].code().as_str(), "WRK0001");
 }
 
@@ -1681,7 +1273,7 @@ fn a_cancelled_run_is_not_a_worker_failure() {
     let (mut ir, _) = duplicated();
     let rig = Rig::new("");
     rig.job.cancel();
-    let e = logic_opt(&mut ir, &rig.env(), match_lib(), &opts()).unwrap_err();
+    let e = logic_opt(&mut ir, rig.env(), match_lib(), &opts()).unwrap_err();
     assert_eq!(e[0].code().as_str(), "KRN0003");
 }
 
@@ -1701,7 +1293,7 @@ fn logic_opt_is_deterministic() {
     let rig = Rig::new("strash");
     let snap = determinism_check(|| {
         let mut ir = ir0.clone();
-        let r = logic_opt(&mut ir, &rig.env(), match_lib(), &opts()).unwrap();
+        let r = logic_opt(&mut ir, rig.env(), match_lib(), &opts()).unwrap();
         let names = r.jobs.iter().map(|j| j.name.clone()).collect();
         Snap(ir, names, format!("{:?} {:?}", r.splice, r.after))
     });
@@ -1718,7 +1310,7 @@ fn the_splice_of_many_jobs_is_the_same_at_1_8_and_16_threads() {
     let run_with = |threads: usize| {
         run_at(threads, || {
             let mut ir = ir0.clone();
-            let r = logic_opt(&mut ir, &rig.env(), match_lib(), &opts()).unwrap();
+            let r = logic_opt(&mut ir, rig.env(), match_lib(), &opts()).unwrap();
             let names = r.jobs.iter().map(|j| j.name.clone()).collect();
             Snap(ir, names, format!("{:?} {:?}", r.splice, r.after))
         })
@@ -1797,7 +1389,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Spans {
 }
 
 #[test]
-fn a_job_kept_for_its_gain_still_records_the_answer_size_and_opens_no_self_check() {
+fn a_job_kept_for_its_gain_still_records_the_answer_size() {
     use tracing_subscriber::layer::SubscriberExt;
     let (mut ir, _) = duplicated();
     let spans = Spans::default();
@@ -1808,7 +1400,6 @@ fn a_job_kept_for_its_gain_still_records_the_answer_size_and_opens_no_self_check
     let seen = spans.0.lock().unwrap();
     let count = |n: &str| seen.iter().filter(|(s, _)| s == n).count();
     assert_eq!(count("job"), 1);
-    assert_eq!(count("self_check"), 0);
     let recorded = seen
         .iter()
         .filter(|(s, f)| s == "record" && f.contains("and_after="))
@@ -1842,16 +1433,7 @@ fn the_passes_open_spans_and_the_result_does_not_change() {
     ] {
         assert_eq!(count(once), 1, "span {once}");
     }
-    for per_job in [
-        "job",
-        "export",
-        "worker",
-        "self_check",
-        "check_simulate",
-        "check_sweep",
-        "reduce_first",
-        "check_outputs",
-    ] {
+    for per_job in ["job", "export", "worker"] {
         assert_eq!(count(per_job), jobs, "span {per_job}");
     }
     assert_eq!(count("splice"), want.count(JobStatus::Accepted));
@@ -1861,7 +1443,6 @@ fn the_passes_open_spans_and_the_result_does_not_change() {
             .count()
     };
     assert_eq!(recorded("and_after"), 2 * jobs + 1, "worker, job and top");
-    assert_eq!(recorded("sat_calls"), jobs, "one sweep per job");
     let worker = seen.iter().find(|(s, _)| s == "worker").unwrap();
     assert!(worker.1.contains("and_before="), "{}", worker.1);
 }
@@ -2449,7 +2030,7 @@ fn a_marked_module_gives_the_same_result_at_any_thread_count() {
     let rig = Rig::new("strash");
     let snap = determinism_check(|| {
         let mut ir = ir0.clone();
-        let r = logic_opt(&mut ir, &rig.env(), match_lib(), &opts()).unwrap();
+        let r = logic_opt(&mut ir, rig.env(), match_lib(), &opts()).unwrap();
         let names = r.jobs.iter().map(|j| j.name.clone()).collect();
         let tags: Vec<_> = ir
             .nodes_of(m)
@@ -2618,10 +2199,7 @@ fn the_native_engine_splices_a_job_equal_to_the_original() {
 fn the_native_engine_runs_the_sweeping_script_and_keeps_the_function() {
     let (ir0, m, _) = multiplier_ir(4);
     let mut ir = ir0.clone();
-    let o = LogicOptOpts {
-        check: AnswerCheck::Prove,
-        ..native_opts(2)
-    };
+    let o = LogicOptOpts { ..native_opts(2) };
     let r = run("copy", &mut ir, &o).unwrap();
     assert!(
         r.diags.iter().all(|d| d.code().as_str() != "SYN0223"),
@@ -2638,7 +2216,7 @@ fn the_native_engine_is_the_same_at_1_8_and_16_threads() {
     let run_with = |threads: usize| {
         run_at(threads, || {
             let mut ir = ir0.clone();
-            let r = logic_opt(&mut ir, &rig.env(), match_lib(), &native_opts(2)).unwrap();
+            let r = logic_opt(&mut ir, rig.env(), match_lib(), &native_opts(2)).unwrap();
             let names = r.jobs.iter().map(|j| j.name.clone()).collect();
             Snap(ir, names, format!("{:?} {:?}", r.splice, r.after))
         })

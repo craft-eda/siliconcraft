@@ -2,7 +2,7 @@
 //!
 //! A window is cut from its module as an AIG ([`sc_bit::aiger::export_job`]). This file turns it
 //! into a canonical form, keys it and keeps the verdict of the worker for the key, so that
-//! each distinct window runs the worker and the self-check once.
+//! each distinct window runs the engine once.
 //!
 //! - [`canonical`]: the form. Gates and leaves are coloured by structure (colour refinement over
 //!   the AIG, from the leaves up and the outputs down, until the number of classes stops
@@ -44,7 +44,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use sc_api::diag::Diagnostic;
 use sc_bit::aiger::{Aig, AigAnd};
 
-use super::AnswerCheck;
 use super::estimate::Census;
 
 /// The rounds of colour refinement after which the colouring is used as it is. Refinement stops
@@ -65,7 +64,7 @@ pub struct Form {
 }
 
 impl Form {
-    /// The form as an AIG in binary order, for the worker and the self-check.
+    /// The form as an AIG in binary order, for the engine.
     #[must_use]
     pub fn to_aig(&self) -> Aig {
         let i = self.inputs;
@@ -126,9 +125,6 @@ pub struct Context {
     /// The number of recipes the worker runs on the window (`logic_opt.recipes`): another
     /// script is another answer, so it is part of what a key stands for.
     pub recipes: u32,
-    /// How the answer is checked (`logic_opt.check`, [`AnswerCheck::code`]): a verdict reached
-    /// by simulation is not a proof, so a key made under another check is another key.
-    pub check: u8,
     /// The engine of the run (`logic_opt.engine`, [`Engine::code`](super::Engine::code)): the
     /// two engines give different answers for the same window.
     pub engine: u8,
@@ -159,16 +155,8 @@ impl Context {
             leaf_eq,
             out_unread,
             recipes: 0,
-            check: 0,
             engine: 0,
         }
-    }
-
-    /// The context with the check of the run.
-    #[must_use]
-    pub fn with_check(mut self, check: AnswerCheck) -> Context {
-        self.check = check.code();
-        self
     }
 
     /// The context with the number of recipes of the run.
@@ -212,7 +200,6 @@ impl Context {
             h.update(&o.to_le_bytes());
         }
         h.update(&self.recipes.to_le_bytes());
-        h.update(&[self.check]);
         h.update(&[self.engine]);
         first16(&h.finalize())
     }
@@ -242,7 +229,7 @@ impl Key {
         Key(first16(&h.finalize()))
     }
 
-    /// The 64 bits of the key that seed the self-check (with the run seed).
+    /// The first 64 bits of the key.
     #[must_use]
     pub fn seed(&self) -> u64 {
         let mut b = [0u8; 8];
@@ -436,33 +423,17 @@ pub fn canonical(aig: &Aig) -> Canon {
     }
 }
 
-/// What the self-check or the shape check said about an answer that was refused.
+/// What the shape check said about an answer that was refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
     /// The answer is not valid AIGER; the first broken rule.
     BadAiger(String),
     /// The answer does not fit the window.
     Shape(String),
-    /// The self-check found a difference.
-    Differs(String),
-}
-
-/// What the check of an accepted answer showed (`logic_opt.check`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Checked {
-    /// Every output is proved equal.
-    Proved,
-    /// No output differs, and the proof left outputs open within the budget (`prove`): why.
-    Unproved(String),
-    /// No output differs on the random patterns (`simulate`); nothing is proved.
-    Simulated,
-    /// The answer was not checked (`off`).
-    Unchecked,
 }
 
 /// What became of the window of a key. Everything in it is a function of the form and the
-/// context (the worker is deterministic on its input, the self-check budget is in conflicts and
-/// its patterns are seeded from the key), so it holds for every window with the key.
+/// context (the engine is deterministic on its input and its budgets are in conflicts), so it holds for every window with the key.
 #[derive(Debug)]
 pub enum Verdict {
     /// Equal to the window and smaller: the answer, in the numbering of the form.
@@ -473,8 +444,6 @@ pub enum Verdict {
         after: Census,
         /// The estimated area of the answer.
         area_after: f64,
-        /// What the check showed.
-        checked: Checked,
     },
     /// The gain is below the threshold, so the window keeps its logic.
     BelowGain {
@@ -487,7 +456,7 @@ pub enum Verdict {
     Refused(Refusal),
     /// The worker could not run; the diagnostic it gave (not yet named by a window).
     Failed(Diagnostic),
-    /// The export, the write or the self-check failed with this error, which stops the run.
+    /// The export or the write failed with this error, which stops the run.
     Broken(Diagnostic),
 }
 

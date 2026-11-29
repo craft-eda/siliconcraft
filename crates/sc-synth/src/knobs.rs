@@ -240,21 +240,11 @@ sc_api::knobs! {
 sc_api::knobs! {
     /// Knobs of the technology-independent optimisation.
     pub struct LogicOptKnobs in "logic_opt" {
-        /// The recipes run per job: 0 runs nothing, 1 runs the current script of the ABC worker, 2 runs
+        /// The recipes run per job: 0 runs nothing, 1 runs the current script, 2 runs
         /// the current script and then the SAT sweeping script in the same run.
         recipes: i64 = 2, range(0, 2), proposed, experimental, semantic;
-        /// How the answer of the worker is checked against its job before it is spliced in:
-        /// `simulate` runs random patterns on every output (a difference found is replayed and
-        /// refuses the answer, no solver is called), `prove` runs the sweep and the proof within
-        /// `logic_opt.conflicts` (a difference refuses the answer, an output left open is
-        /// accepted with the warning `SYN0216`), `off` accepts every answer that has the shape
-        /// of the job and reaches the gain.
-        check: String = "simulate", one_of("simulate", "prove", "off"), proposed, experimental, semantic;
-        /// The conflict budget of each SAT call of the self-check of an answer of the worker
-        /// with `logic_opt.check` `prove`. An output that is not decided within it is accepted
-        /// with a warning. It also bounds the conflicts at one
-        /// node of the sweeping command of the second script (`&fraig -C`), by convention (one
-        /// knob instead of two).
+        /// The conflicts at one node of the sweeping command of the second script (`&fraig -C`).
+        /// A budget in conflicts, never in time.
         conflicts: i64 = 3000, range(1, 1_000_000_000), measured("cv32e40p.default, per module and flat, and cvfpu.full as one job (the sweep: -C 100 to 3000 give the same AND counts within 0.04 %), docs/design/frontend-and-synthesis/logic-optimisation"), experimental, semantic;
         /// The smallest relative area gain that accepts a result.
         accept_gain: f64 = 0.001, range(0.0, 1.0), proposed, experimental, semantic;
@@ -263,7 +253,7 @@ sc_api::knobs! {
         /// Leave the four-way multiplexers that the library has a cell for out of the jobs, so
         /// that the mapper still finds their shape.
         keep_mux: bool = false, any, proposed, experimental, semantic;
-        /// Run each job whole first (one run of the worker, one check of its answer) and cut
+        /// Run each job whole first (one run of the engine) and cut
         /// only the jobs that are not accepted whole into windows of a fixed estimated cost by
         /// min-cut bisection, for `logic_opt.rounds` rounds with the cuts of the round before
         /// moved inside windows. Always on for a module that received a copy of `synth.lower` (it has a scope tree), whatever this value is.
@@ -279,13 +269,14 @@ sc_api::knobs! {
         /// when `logic_opt.windows` is on.
         round_gain: f64 = 0.001, range(0.0, 1.0), proposed, experimental, semantic;
         /// Reuse the result of a window whose canonical form and context equal those of a window
-        /// already optimised in the same command, so each distinct window runs the worker and
-        /// the self-check once. Off runs every window; the netlist is the same.
+        /// already optimised in the same command, so each distinct window runs the engine
+        /// once. Off runs every window; the netlist is the same.
         reuse: bool = true, any, proposed, experimental, semantic;
-        /// The engine that runs the script of each job: `worker` is the `abc` worker process,
-        /// `native` runs the ports of `sc-logic` in process. The windows, the schedule of the jobs, the
-        /// check and the fallbacks are the same for both.
-        engine: String = "worker", one_of("worker", "native"), proposed, experimental, semantic;
+        /// The engine that runs the script of each job: `native` runs the ports of ABC in
+        /// `sc-logic` in process and needs no worker; `worker` runs the pinned `abc` worker
+        /// process, which is the ABC oracle of the parity tests and for development only (it
+        /// needs `SC_WORKERS`). The windows and the schedule of the jobs are the same for both.
+        engine: String = "native", one_of("native", "worker"), proposed, experimental, semantic;
     }
 }
 
@@ -443,6 +434,10 @@ mod tests {
         assert_eq!(by("logic_opt.recipes").ty, KnobType::Int { min: 0, max: 2 });
         assert_eq!(by("logic_opt.accept_gain").default, KnobValue::Float(0.001));
         assert_eq!(by("logic_opt.region_cuts").default, KnobValue::Bool(true));
+        assert_eq!(
+            by("logic_opt.engine").default,
+            KnobValue::Str("native".to_owned())
+        );
     }
 
     #[test]

@@ -142,6 +142,8 @@ fn ctx(reg: &Registry, libs: bool, bit: Option<BitIr>, rig: Option<&Rig>) -> Ctx
     // These tests run the command on hand-built modules with no copy of `synth.lower` (no
     // scope tree), so the window planner is off unless a test asks for it.
     knobs.insert("hier.mode".into(), KnobValue::Str("shared".into()));
+    // These tests drive the worker oracle through its fake.
+    knobs.insert("logic_opt.engine".into(), KnobValue::Str("worker".into()));
     c.env.knobs = knobs;
     if let Some(r) = rig {
         c.env.provided.put(Arc::new(r.workers.clone()));
@@ -192,10 +194,7 @@ fn contract_and_knobs() {
     assert_eq!(m.kind, CommandKind::Mutation);
     assert!(m.undoable);
     assert!(m.cancellable);
-    assert_eq!(
-        m.knobs,
-        ["logic_opt", "check", "worker", "synth.dont_use", "hier"]
-    );
+    assert_eq!(m.knobs, ["logic_opt", "worker", "synth.dont_use", "hier"]);
     let knob = |n: &str| reg.knob(n).unwrap().default.clone();
     assert_eq!(knob("logic_opt.recipes"), KnobValue::Int(2));
     assert_eq!(knob("logic_opt.accept_gain"), KnobValue::Float(0.001));

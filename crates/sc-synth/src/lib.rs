@@ -11,7 +11,7 @@
 //! - [`map`]: priority cuts of the Bit IR, their matches to library cells, the cover, the
 //!   sequential mapping and the mapped netlist.
 //! - [`clock_gate`]: the clock gate insertion of the Bit IR.
-//! - [`mod@logic_opt`]: the logic optimisation of Bit IR jobs by the `abc` worker.
+//! - [`mod@logic_opt`]: the logic optimisation of Bit IR jobs by the native engine.
 //! - [`matchlib`]: the usable library cells by NPN class, and `dont_use`.
 //! - [`codes`]: the `SYN` diagnostic codes.
 //!
@@ -81,7 +81,7 @@ pub use knobs::{
 };
 pub use logic_opt::{
     AbcExchange, Engine, JobStatus, LogicOptOpts, OptReport, PlanStats, RefusalStats, ResultCache,
-    ReuseStats, WindowSettings, jobs, logic_opt, logic_opt_cached, logic_opt_live,
+    ReuseStats, RunEnv, WindowSettings, jobs, logic_opt, logic_opt_cached, logic_opt_live,
     logic_opt_planned, logic_opt_with,
 };
 pub use lower::{DecoderFault, LowerOpts, Lowered, Trees, ValueMap, lower, lower_live, lower_with};

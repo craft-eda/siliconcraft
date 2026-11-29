@@ -15,7 +15,7 @@ use sc_bit::{BModuleId, BitIr};
 use sc_core::id::DpRegionId;
 use sc_kernel::{Job, determinism_check};
 use sc_synth::logic_opt::cache::{Canon, Claim, Context, Key, Parts, ResultCache, canonical};
-use sc_synth::logic_opt::{JobStatus, LogicOptOpts, OptReport, logic_opt, selfcheck_seed};
+use sc_synth::logic_opt::{JobStatus, LogicOptOpts, OptReport, logic_opt};
 use sc_synth::{logic_opt_cached, logic_opt_planned};
 
 use super::logic_opt::{Rig, equal, match_lib, opts};
@@ -51,7 +51,7 @@ fn with_reuse(reuse: bool) -> LogicOptOpts {
 fn run(ir0: &BitIr, o: &LogicOptOpts) -> (BitIr, OptReport) {
     let rig = Rig::new("strash");
     let mut ir = ir0.clone();
-    let r = logic_opt(&mut ir, &rig.env(), match_lib(), o).unwrap();
+    let r = logic_opt(&mut ir, rig.env(), match_lib(), o).unwrap();
     (ir, r)
 }
 
@@ -99,7 +99,7 @@ fn the_netlist_is_the_same_at_any_thread_count() {
     let rig = Rig::new("strash");
     let snap = determinism_check(|| {
         let mut ir = ir0.clone();
-        let r = logic_opt(&mut ir, &rig.env(), match_lib(), &with_reuse(true)).unwrap();
+        let r = logic_opt(&mut ir, rig.env(), match_lib(), &with_reuse(true)).unwrap();
         Snap(ir, r)
     });
     assert_eq!(snap.1.reuse.runs, 2);
@@ -138,7 +138,7 @@ fn a_forced_collision_does_not_splice_the_stored_answer() {
     let cache = ResultCache::with_key_fn(|_, _| Key([7; 16]));
     let r = logic_opt_cached(
         &mut ir,
-        &rig.env(),
+        rig.env(),
         match_lib(),
         &with_reuse(true),
         None,
@@ -298,7 +298,7 @@ fn the_work_budget_passes_and_fails_alike_with_reuse_on_and_off() {
         let mut ir = ir0.clone();
         logic_opt_planned(
             &mut ir,
-            &env,
+            env,
             match_lib(),
             &with_reuse(reuse),
             None,
@@ -362,7 +362,7 @@ fn collisions_and_diagnostics_do_not_depend_on_which_window_runs_first() {
         let cache = ResultCache::with_key_fn(|_, _| Key([3; 16]));
         let r = logic_opt_cached(
             &mut ir,
-            &rig.env(),
+            rig.env(),
             match_lib(),
             &o,
             None,
@@ -422,14 +422,6 @@ fn a_hit_is_spliced_in_the_order_of_the_member() {
     assert!(equal(&ir, &out, m));
     let (off, _) = run(&ir, &with_reuse(false));
     assert!(out.content_eq(&off));
-}
-
-#[test]
-fn the_selfcheck_seed_follows_the_run_seed_and_the_key_only() {
-    let (k1, k2) = (Key([1; 16]), Key([2; 16]));
-    assert_eq!(selfcheck_seed(7, k1), selfcheck_seed(7, k1));
-    assert_ne!(selfcheck_seed(7, k1), selfcheck_seed(7, k2));
-    assert_ne!(selfcheck_seed(7, k1), selfcheck_seed(8, k1));
 }
 
 /// `s ? a : b` as `!(!(s & a) & !(!s & b))` in region `r`.

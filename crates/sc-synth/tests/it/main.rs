@@ -4,7 +4,6 @@
     reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
 )]
 
-mod answer;
 mod budget;
 mod canon_compare;
 mod canonicalise;

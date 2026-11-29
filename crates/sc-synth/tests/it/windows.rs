@@ -303,7 +303,7 @@ fn windows_run_splice_and_give_the_same_module_at_any_thread_count() {
         let mut ir = ir0.clone();
         let r = logic_opt_planned(
             &mut ir,
-            &rig.env(),
+            rig.env(),
             match_lib(),
             &opts(),
             Some(&set),
@@ -334,7 +334,7 @@ fn the_splice_batch_size_does_not_change_the_result() {
             let mut ir = ir0.clone();
             let r = logic_opt_planned(
                 &mut ir,
-                &rig.env(),
+                rig.env(),
                 match_lib(),
                 &opts(),
                 Some(&set),
@@ -374,7 +374,7 @@ fn rounds_are_counted_and_end_on_the_gain() {
         };
         let r = logic_opt_planned(
             &mut ir,
-            &rig.env(),
+            rig.env(),
             match_lib(),
             &opts(),
             Some(&set),
@@ -413,9 +413,8 @@ fn the_pass_without_windows_is_the_one_before() {
     let rig = Rig::new("strash");
     let mut a = ir0.clone();
     let mut b = ir0.clone();
-    let ra =
-        sc_synth::logic_opt_with(&mut a, &rig.env(), match_lib(), &opts(), &|_, _| {}).unwrap();
-    let rb = logic_opt_planned(&mut b, &rig.env(), match_lib(), &opts(), None, &|_, _| {}).unwrap();
+    let ra = sc_synth::logic_opt_with(&mut a, rig.env(), match_lib(), &opts(), &|_, _| {}).unwrap();
+    let rb = logic_opt_planned(&mut b, rig.env(), match_lib(), &opts(), None, &|_, _| {}).unwrap();
     assert!(a.content_eq(&b));
     assert_eq!(ra, rb);
     assert_eq!((ra.rounds, ra.plan), (1, PlanStats::default()));
@@ -609,7 +608,7 @@ fn the_result_of_the_pass_does_not_depend_on_the_numbering() {
         let before = gates(&ir, m);
         let r = logic_opt_planned(
             &mut ir,
-            &rig.env(),
+            rig.env(),
             match_lib(),
             &opts(),
             Some(&set),
@@ -690,7 +689,7 @@ fn two_instances_with_equal_cones_and_two_rounds_do_not_depend_on_the_numbering(
         let before = gates(&ir, m);
         let r = logic_opt_planned(
             &mut ir,
-            &rig.env(),
+            rig.env(),
             match_lib(),
             &opts(),
             Some(&set),
@@ -743,7 +742,7 @@ fn run_whole(
     let rig = Rig::new(mode);
     let mut ir = ir0.clone();
     let o = LogicOptOpts { recipes, ..opts() };
-    let r = logic_opt_planned(&mut ir, &rig.env(), match_lib(), &o, Some(set), &|_, _| {}).unwrap();
+    let r = logic_opt_planned(&mut ir, rig.env(), match_lib(), &o, Some(set), &|_, _| {}).unwrap();
     (ir0, m, ir, r)
 }
 
@@ -770,7 +769,7 @@ fn a_job_above_the_window_size_gets_one_run_of_the_worker() {
 fn a_whole_answer_that_is_refused_falls_back_to_the_current_script() {
     // The whole script's answer is wrong, the current script's is right: the job keeps the
     // result of the current script, and the windows are not used.
-    let (ir0, m, ir, r) = run_whole("late_zero", 2, &whole_first(cost(200)));
+    let (ir0, m, ir, r) = run_whole("late_shape", 2, &whole_first(cost(200)));
     assert_eq!(r.jobs.len(), 1);
     assert_eq!(r.rounds, 1);
     assert_eq!(r.plan.windows, 0);
@@ -782,9 +781,9 @@ fn a_whole_answer_that_is_refused_falls_back_to_the_current_script() {
 
 #[test]
 fn a_job_that_neither_script_gets_accepted_falls_back_to_windows_with_a_note() {
-    // Both answers are wrong (`zero`), so the whole job keeps its logic and the windows take
+    // Both answers are refused (`extra_input`), so the whole job keeps its logic and the windows take
     // the design over; their answers are wrong as well, so nothing changes, but the windows ran.
-    let (ir0, m, ir, r) = run_whole("zero", 2, &whole_first(cost(200)));
+    let (ir0, m, ir, r) = run_whole("extra_input", 2, &whole_first(cost(200)));
     let notes: Vec<_> = r
         .diags
         .iter()
@@ -813,7 +812,7 @@ fn the_whole_first_pass_gives_the_same_module_at_any_thread_count() {
         let mut ir = ir0.clone();
         let r = logic_opt_planned(
             &mut ir,
-            &rig.env(),
+            rig.env(),
             match_lib(),
             &opts(),
             Some(&set),
@@ -866,7 +865,7 @@ fn windows_of_cost_60(whole: bool) -> WindowSettings {
 fn run_mode(mode: &str, recipes: u32, set: &WindowSettings, ir: &mut BitIr) -> OptReport {
     let rig = Rig::new(mode);
     let o = LogicOptOpts { recipes, ..opts() };
-    logic_opt_planned(ir, &rig.env(), match_lib(), &o, Some(set), &|_, _| {}).unwrap()
+    logic_opt_planned(ir, rig.env(), match_lib(), &o, Some(set), &|_, _| {}).unwrap()
 }
 
 #[test]
@@ -877,9 +876,9 @@ fn the_cap_note_counts_the_rounds_of_windows_not_the_whole_pass() {
         round_gain: 0.0,
         ..windows_of_cost_60(true)
     };
-    // `zero`: neither answer of the whole job is accepted, the windows run, and with no
+    // `extra_input`: neither answer of the whole job is accepted, the windows run, and with no
     // threshold the cap of 2 ends them.
-    let r = run_mode("zero", 2, &set, &mut ir);
+    let r = run_mode("extra_input", 2, &set, &mut ir);
     assert_eq!(r.window_rounds, 2);
     assert_eq!(r.rounds, 3, "the whole pass and two rounds of windows");
     let caps: Vec<_> = r
@@ -918,7 +917,7 @@ fn a_worker_failure_on_the_whole_job_goes_to_the_windows() {
 fn a_refused_whole_answer_and_a_first_answer_without_a_gain_go_to_the_windows() {
     let (ir0, m) = local(600);
     let mut ir = ir0.clone();
-    let r = run_mode("late_zero_copy", 2, &windows_of_cost_60(true), &mut ir);
+    let r = run_mode("late_shape_copy", 2, &windows_of_cost_60(true), &mut ir);
     assert_eq!(
         r.diags
             .iter()
@@ -943,7 +942,7 @@ fn two_modules() -> (BitIr, BModuleId, BModuleId) {
 fn some_jobs_are_spliced_whole_and_the_refused_one_goes_to_the_windows() {
     let (ir0, big, small) = two_modules();
     let mut ir = ir0.clone();
-    let r = run_mode("zero_large", 2, &windows_of_cost_60(true), &mut ir);
+    let r = run_mode("shape_large", 2, &windows_of_cost_60(true), &mut ir);
     // The small module's job was accepted whole and stays in the report once; the big one is
     // counted as refused whole, and its windows are the jobs that took it over.
     assert_eq!(
@@ -995,7 +994,7 @@ fn the_fall_back_to_the_windows_gives_the_same_module_at_any_thread_count() {
     let set = windows_of_cost_60(true);
     let got = determinism_check(|| {
         let mut ir = ir0.clone();
-        let r = run_mode("zero_large", 2, &set, &mut ir);
+        let r = run_mode("shape_large", 2, &set, &mut ir);
         Snap(ir, r.rounds, r.window_rounds, r.whole_refused)
     });
     assert!(equal(&ir0, &got.0, big));
