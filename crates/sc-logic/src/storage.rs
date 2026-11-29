@@ -73,6 +73,7 @@ impl Aux {
     }
 
     /// Makes room for one more object at `level`.
+    #[inline]
     pub(crate) fn push(&mut self, level: u32) {
         self.level.push(level);
         self.rlevel.push(0);

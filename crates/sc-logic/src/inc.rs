@@ -22,6 +22,7 @@ struct FanList {
 }
 
 impl FanList {
+    #[inline]
     fn push(&mut self, x: u32) {
         let n = self.len as usize;
         if self.heap.is_empty() && n < 3 {
@@ -36,6 +37,7 @@ impl FanList {
     }
 
     /// Removes the first entry equal to `x`, the order of the rest kept.
+    #[inline]
     fn remove_first(&mut self, x: u32) {
         let Some(p) = self.iter().position(|&e| e == x) else {
             return;
@@ -61,6 +63,7 @@ impl FromIterator<u32> for FanList {
 
 impl std::ops::Deref for FanList {
     type Target = [u32];
+    #[inline]
     fn deref(&self) -> &[u32] {
         if self.heap.is_empty() {
             &self.inline[..self.len as usize]
@@ -93,11 +96,13 @@ impl PairTable {
         }
     }
 
+    #[inline]
     fn start(&self, key: u64) -> usize {
         let h = key.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         (h >> 32) as usize & (self.slots.len() - 1)
     }
 
+    #[inline]
     fn find(&self, key: u64) -> Option<usize> {
         let mask = self.slots.len() - 1;
         let mut i = self.start(key);
@@ -113,10 +118,12 @@ impl PairTable {
         }
     }
 
+    #[inline]
     fn get(&self, key: u64) -> Option<u32> {
         self.find(key).map(|i| self.slots[i].1)
     }
 
+    #[inline]
     fn remove(&mut self, key: u64) {
         if let Some(i) = self.find(key) {
             self.slots[i] = (Self::TOMB, 0);
@@ -147,6 +154,7 @@ impl PairTable {
         self.live += 1;
     }
 
+    #[inline]
     fn place(&mut self, key: u64, id: u32) {
         let mask = self.slots.len() - 1;
         let mut i = self.start(key);
@@ -171,6 +179,7 @@ pub struct IncAig {
     aux: Aux,
 }
 
+#[inline]
 fn key(a: LocalLit, b: LocalLit) -> u64 {
     (u64::from(a.raw()) << 32) | u64::from(b.raw())
 }
@@ -196,34 +205,42 @@ impl IncAig {
 }
 
 impl Storage for IncAig {
+    #[inline]
     fn aux(&self) -> &Aux {
         &self.aux
     }
 
+    #[inline]
     fn aux_mut(&mut self) -> &mut Aux {
         &mut self.aux
     }
 
+    #[inline]
     fn empty(n_inputs: u32) -> IncAig {
         IncAig::new(n_inputs)
     }
 
+    #[inline]
     fn inputs(&self) -> u32 {
         self.n_inputs
     }
 
+    #[inline]
     fn num_ids(&self) -> u32 {
         u32::try_from(self.objs.len()).unwrap_or(u32::MAX)
     }
 
+    #[inline]
     fn obj(&self, id: u32) -> Obj {
         self.objs.get(id as usize).copied().unwrap_or(Obj::Dead)
     }
 
+    #[inline]
     fn set_obj(&mut self, id: u32, o: Obj) {
         self.objs[id as usize] = o;
     }
 
+    #[inline]
     fn push_obj(&mut self, o: Obj) -> u32 {
         let id = u32::try_from(self.objs.len()).unwrap_or(u32::MAX);
         self.objs.push(o);
@@ -231,34 +248,42 @@ impl Storage for IncAig {
         id
     }
 
+    #[inline]
     fn fanouts(&self, id: u32) -> &[u32] {
         &self.fanouts[id as usize]
     }
 
+    #[inline]
     fn fanout_push(&mut self, of: u32, who: u32) {
         self.fanouts[of as usize].push(who);
     }
 
+    #[inline]
     fn fanout_remove(&mut self, of: u32, who: u32) {
         self.fanouts[of as usize].remove_first(who);
     }
 
+    #[inline]
     fn table_get(&self, a: LocalLit, b: LocalLit) -> Option<u32> {
         self.table.get(key(a, b))
     }
 
+    #[inline]
     fn table_insert(&mut self, a: LocalLit, b: LocalLit, id: u32) {
         self.table.insert(key(a, b), id);
     }
 
+    #[inline]
     fn table_remove(&mut self, a: LocalLit, b: LocalLit) {
         self.table.remove(key(a, b));
     }
 
+    #[inline]
     fn output_ids(&self) -> &[u32] {
         &self.outputs
     }
 
+    #[inline]
     fn output_push(&mut self, id: u32) {
         self.outputs.push(id);
     }
