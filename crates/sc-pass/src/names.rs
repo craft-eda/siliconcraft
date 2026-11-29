@@ -77,7 +77,7 @@ pub const RENAMED_IDS: &[(&str, &str)] = &[
     ("remove_unread", "dce"),
     ("take_controls", "ff_extract"),
     ("hold_constants", "seq_constprop"),
-    ("seq_sweep", "scorr"),
+    ("regcorr", "scorr"),
     ("clock_gate", "clock_gating"),
 ];
 
