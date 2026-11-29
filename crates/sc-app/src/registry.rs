@@ -947,10 +947,11 @@ mod tests {
         assert_eq!(reg.owner("db.stats"), Some("sc-app (pending)"));
         assert_eq!(reg.owner("synth.map"), Some("sc-app (pending)"));
         assert_eq!(reg.owner("no.such_command"), None);
+        assert_eq!(reg.owner("pass.run"), Some("sc-cmd-pass"));
         for cmd in reg.commands() {
             let owner = reg.owner(cmd.meta().id).unwrap();
             assert!(
-                owner == "sc-app" || owner == "sc-app (pending)",
+                owner == "sc-app" || owner == "sc-app (pending)" || owner.starts_with("sc-cmd-"),
                 "{}",
                 cmd.meta().id
             );
