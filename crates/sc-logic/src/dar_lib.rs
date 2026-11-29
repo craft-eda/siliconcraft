@@ -22,6 +22,7 @@ use crate::dar_data::{NODES, OUTS, PRIOS};
 use crate::inc::IncAig;
 use crate::network::LocalLit;
 use crate::rwr::{permutations4, permute, polarize};
+use crate::{AigOps, AigPackage, Storage};
 
 const CLASSES: usize = 222;
 /// `Dar_ManDefaultRwrParams`: the subgraphs of a class kept by `Dar_LibPrepare`.

@@ -8,6 +8,7 @@
 
 use crate::inc::IncAig;
 use crate::network::LocalLit;
+use crate::{AigOps, Storage};
 
 /// The shape of a decomposition graph. Nodes are numbered leaves first (`0..num_leaves`), then
 /// the AND nodes in creation order. An edge is a node and a complement bit.

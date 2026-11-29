@@ -2,7 +2,9 @@
 //! structural hashing, truth tables, NPN classes and the parity harness against recorded
 //! reference outputs.
 //!
-//! - [`network`]: the literal of a network and the traits to read, hash, build and edit one.
+//! - [`network`]: the literal of a network and the traits to read, hash and build one.
+//! - [`storage`], [`algo`]: the `Storage` of a mutable AIG and the algorithms over it (replace,
+//!   delete, levels, MFFC, renumbering, the Aig package), written once.
 //! - [`strash`], [`net`]: the XAG with complemented edges, hashed on creation, with
 //!   `cleanup_dangling`, XOR recovery, AIGER in and out and simulation.
 //! - [`tt`], [`npn`]: truth tables of any size, and NPN classes of up to 6 variables with the
@@ -24,6 +26,7 @@
     reason = "literals, networks and tables read best as a, b, c, f, g, n, x, y"
 )]
 
+pub mod algo;
 pub mod balance;
 pub mod cut;
 pub mod dar;
@@ -51,17 +54,21 @@ pub mod resub;
 pub mod rwr;
 mod rwr_data;
 pub mod script_cases;
+pub mod storage;
 pub mod strash;
 pub mod sweep;
 pub mod tt;
 pub mod window;
 
+pub use algo::aigpkg::AigPackage;
+pub use algo::{AigOps, Edit};
 pub use balance::{BalanceParams, balance, depth, levels};
 pub use fraig::{FraigParams, fraig};
 pub use functional_reduction::{FrParams, FrStats, functional_reduction};
 pub use net::{Gate, Kind, NetError, Prices, Xag, from_aig, isomorphic};
-pub use network::{AigPackage, Build, Edit, Fanouts, Hashed, LocalLit, Network, OutSlot, Reader};
+pub use network::{Build, Fanouts, Hashed, LocalLit, Network, OutSlot, Reader};
 pub use par_sweep::{ParParams, ParStats, par_fraig};
+pub use storage::{Aux, Obj, Storage};
 pub use strash::{
     AndFanins, Fold, StrashKey, StrashTable, XorShape, fold_and, fold_and_two_level, fold_xor,
     xor_shape,

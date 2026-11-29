@@ -8,6 +8,7 @@
     reason = "test helpers on small fixed inputs"
 )]
 
+use sc_logic::{AigOps, Edit, Storage};
 use std::path::PathBuf;
 
 use sc_logic::inc::IncAig;

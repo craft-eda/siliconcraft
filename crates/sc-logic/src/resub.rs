@@ -31,6 +31,7 @@ use crate::net::{NetError, Xag};
 use crate::network::LocalLit;
 use crate::rwr::{from_inc, to_inc};
 use crate::window::{DivLimits, Divisors, Marks, collect_divisors, mffc_cone};
+use crate::{AigOps, Edit, Storage};
 
 /// `ABC_RS_DIV1_MAX`: the size of the simulation store, so the most divisors.
 const DIV1_MAX: usize = 150;

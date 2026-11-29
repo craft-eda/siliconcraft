@@ -36,6 +36,7 @@ use crate::net::{NetError, Xag};
 use crate::network::LocalLit;
 use crate::rwr::{from_inc, to_inc};
 use crate::tt::Tt;
+use crate::{AigOps, Edit, Storage};
 
 /// The most leaves of a cone the source accepts (`Abc_CommandRefactor`).
 pub const MAX_CONE_LEAVES: usize = 15;

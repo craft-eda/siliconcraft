@@ -7,10 +7,12 @@
 //! `bd23a971519f70b1a8dbb8d0a2c0574eeb69af69`.
 //!
 //! Restructured against the sources: the marks `fMarkA` and `fMarkB` are stamps of an epoch
-//! ([`Marks`]) that never need a clearing walk, and the MFFC comes from [`IncAig::mffc_label`]
+//! ([`Marks`]) that never need a clearing walk, and the MFFC comes from [`Edit::mffc_label`]
 //! (the one implementation) with the order of `Abc_NodeMffcConeSupp` rebuilt from the labels.
 
-use crate::inc::{IncAig, Obj};
+use crate::inc::IncAig;
+use crate::storage::Obj;
+use crate::{AigOps, Edit, Storage};
 
 /// Marks of nodes by epoch: [`Marks::next`] clears all marks at once.
 #[derive(Clone, Debug, Default)]

@@ -15,6 +15,7 @@
 //! demand is an explicit stack.
 
 use crate::inc::IncAig;
+use crate::{AigPackage, Storage};
 
 /// Slots in the cut set of a node (`nCutsMax`).
 pub(crate) const SLOTS: usize = 8;
@@ -412,7 +413,7 @@ impl Cuts {
                 continue;
             }
             match aig.obj(n) {
-                crate::inc::Obj::And(f) => {
+                crate::storage::Obj::And(f) => {
                     if done {
                         self.compute(aig, n);
                     } else {
@@ -421,7 +422,7 @@ impl Cuts {
                         stack.push((f[0].node(), false));
                     }
                 }
-                crate::inc::Obj::Buf(l) => stack.push((l.node(), false)),
+                crate::storage::Obj::Buf(l) => stack.push((l.node(), false)),
                 _ => self.prepare(aig, n),
             }
         }

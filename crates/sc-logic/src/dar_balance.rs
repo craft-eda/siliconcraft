@@ -12,6 +12,7 @@
 
 use crate::inc::IncAig;
 use crate::network::LocalLit;
+use crate::{AigOps, AigPackage, Storage};
 
 /// The supergate is cut when it holds more entries than this (`Vec_PtrSize(vSuper) > 10000`).
 const SUPER_MAX: usize = 10_000;
@@ -188,10 +189,10 @@ impl Bal<'_> {
 /// `Dar_ManBalance`: the balanced copy of `old`.
 #[must_use]
 pub(crate) fn balance(old: &IncAig, update_level: bool) -> IncAig {
-    let mut new = IncAig::new(old.num_inputs());
+    let mut new = IncAig::new(old.inputs());
     let mut memo: Vec<Option<LocalLit>> = vec![None; old.num_ids() as usize];
     memo[0] = Some(LocalLit::FALSE);
-    for i in 0..old.num_inputs() {
+    for i in 0..old.inputs() {
         memo[(1 + i) as usize] = Some(new.input(i));
         new.set_level(1 + i, old.level(1 + i));
     }

@@ -32,6 +32,7 @@ use crate::inc::IncAig;
 use crate::net::{NetError, Xag};
 use crate::network::LocalLit;
 use crate::rwr::{from_inc, to_inc};
+use crate::{AigOps, AigPackage, Storage};
 
 /// The value standing for no limit on the level (`ABC_INFINITY`).
 pub(crate) const INFINITY: i32 = 1_000_000_000;

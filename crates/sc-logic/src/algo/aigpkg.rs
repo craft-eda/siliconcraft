@@ -1,5 +1,5 @@
-//! The operations of the Aig package of ABC on an [`IncAig`]: the semantics that the `dar`
-//! passes of `&dc2` depend on, which differ from the network package of [`IncAig::replace`].
+//! The operations of the Aig package of ABC over a [`Storage`]: the semantics that the `dar`
+//! passes of `&dc2` depend on, which differ from the network package of [`Edit::replace`].
 //!
 //! Source: ABC `src/aig/aig/aigObj.c` (`Aig_ObjConnect`, `Aig_ObjDisconnect`, `Aig_ObjDelete`,
 //! `Aig_ObjDelete_rec`, `Aig_ObjPatchFanin0`, `Aig_NodeFixBufferFanins`,
@@ -18,71 +18,34 @@
 //! count of references of a node is the number of its fanouts (outputs included) and
 //! `delta` holds the temporary changes of the MFFC walks.
 //!
-//! Restructured against the source: the object table is the one of [`IncAig`], the fanout lists
+//! Restructured against the source: the object table is the one of a [`Storage`], the fanout lists
 //! are vectors in the order of insertion (as the doubly linked lists of the source), the level
 //! worklists are local vectors by level, and the marks are epochs. The recursions follow the
 //! source; their depth is the depth of the cone they walk.
 
-use super::{IncAig, Obj};
+use super::Edit;
 use crate::network::LocalLit;
+use crate::storage::{Obj, Storage};
 
-impl IncAig {
-    /// The references of `id`: its fanouts, outputs included, with the temporary changes of the
-    /// walks over the maximum fanout-free cone.
-    #[must_use]
-    pub fn refs(&self, id: u32) -> i64 {
-        i64::try_from(self.fanouts[id as usize].len()).unwrap_or(i64::MAX)
-            + i64::from(self.delta[id as usize])
-    }
-
-    /// Sets the level of an input (`pObj->Level` of a copied input).
-    pub fn set_level(&mut self, id: u32, level: u32) {
-        self.level[id as usize] = level;
-    }
-
-    /// Whether `id` is a live buffer.
-    #[must_use]
-    pub fn is_buf(&self, id: u32) -> bool {
-        matches!(self.obj(id), Obj::Buf(_))
-    }
-
+/// The operations of the Aig package of ABC over a [`Storage`].
+pub trait AigPackage: Edit {
     /// The level of a node from its fanins (`Aig_ObjLevelNew`): the node is above the higher
     /// fanin, a buffer is at the level of its driver.
+    #[doc(hidden)]
     fn level_new(&self, id: u32) -> u32 {
         match self.obj(id) {
             Obj::And(f) => {
-                1 + self.level[f[0].node() as usize].max(self.level[f[1].node() as usize])
+                1 + self.aux().level[f[0].node() as usize]
+                    .max(self.aux().level[f[1].node() as usize])
             }
-            Obj::Buf(l) => self.level[l.node() as usize],
-            _ => self.level[id as usize],
+            Obj::Buf(l) => self.aux().level[l.node() as usize],
+            _ => self.aux().level[id as usize],
         }
-    }
-
-    /// Whether the reverse levels are kept (`vLevelR` exists).
-    #[must_use]
-    pub fn has_reverse_levels(&self) -> bool {
-        self.reverse
-    }
-
-    /// `Aig_ManStopReverseLevels`.
-    pub fn stop_reverse_levels(&mut self) {
-        self.reverse = false;
-        self.level_max = 0;
-    }
-
-    /// `Aig_ObjCreateCo`: an output driven by `driver`, made after the objects that exist now.
-    pub fn push_output(&mut self, driver: LocalLit) -> u32 {
-        let id = self.push(Obj::Output(driver), self.level[driver.node() as usize]);
-        self.outputs.push(id);
-        self.n_outputs += 1;
-        self.add_fanin_edge(id, driver);
-        self.phase[id as usize] = self.phase_real(driver);
-        id
     }
 
     /// `Aig_ObjReal_rec`: the literal behind the buffers.
     #[must_use]
-    pub fn real_rec(&self, l: LocalLit) -> LocalLit {
+    fn real_rec(&self, l: LocalLit) -> LocalLit {
         match self.obj(l.node()) {
             Obj::Buf(d) => self.real_rec(d).not_if(l.is_compl()),
             _ => l,
@@ -90,53 +53,56 @@ impl IncAig {
     }
 
     /// `Aig_ObjConnect` of a node (two fanins) or a buffer (one).
+    #[doc(hidden)]
     fn aig_connect(&mut self, id: u32, f0: LocalLit, f1: Option<LocalLit>) {
-        self.add_fanin_edge(id, f0);
+        self.fanout_push(f0.node(), id);
         if let Some(f1) = f1 {
-            self.add_fanin_edge(id, f1);
-            self.objs[id as usize] = Obj::And([f0, f1]);
-            self.level[id as usize] = self.level_new(id);
-            self.phase[id as usize] = self.phase_real(f0) & self.phase_real(f1);
-            self.table.insert(Self::key(f0, f1), id);
+            self.fanout_push(f1.node(), id);
+            self.set_obj(id, Obj::And([f0, f1]));
+            self.aux_mut().level[id as usize] = self.level_new(id);
+            self.aux_mut().phase[id as usize] = self.phase_real(f0) & self.phase_real(f1);
+            self.table_insert(f0, f1, id);
         } else {
-            self.objs[id as usize] = Obj::Buf(f0);
-            self.level[id as usize] = self.level_new(id);
-            self.phase[id as usize] = self.phase_real(f0);
+            self.set_obj(id, Obj::Buf(f0));
+            self.aux_mut().level[id as usize] = self.level_new(id);
+            self.aux_mut().phase[id as usize] = self.phase_real(f0);
         }
     }
 
     /// `Aig_ObjDisconnect`: the object leaves the fanout lists of its fanins and the hash table
     /// and waits as [`Obj::Float`].
+    #[doc(hidden)]
     fn aig_disconnect(&mut self, id: u32) {
         match self.obj(id) {
             Obj::And(f) => {
                 for fin in f {
-                    self.remove_fanout(fin.node(), id);
+                    self.fanout_remove(fin.node(), id);
                 }
                 self.table_delete(id);
-                self.objs[id as usize] = Obj::Float { buf: false };
+                self.set_obj(id, Obj::Float { buf: false });
             }
             Obj::Buf(l) => {
-                self.remove_fanout(l.node(), id);
-                self.objs[id as usize] = Obj::Float { buf: true };
+                self.fanout_remove(l.node(), id);
+                self.set_obj(id, Obj::Float { buf: true });
             }
             _ => {}
         }
     }
 
     /// `Aig_ObjDelete`: frees a disconnected object without references.
+    #[doc(hidden)]
     fn aig_delete_obj(&mut self, id: u32) {
         if matches!(self.obj(id), Obj::Float { buf: true })
-            && let Some(p) = self.bufs.iter().position(|&b| b == id)
+            && let Some(p) = self.aux().bufs.iter().position(|&b| b == id)
         {
-            self.bufs.remove(p);
+            self.aux_mut().bufs.remove(p);
         }
-        self.objs[id as usize] = Obj::Dead;
+        self.set_obj(id, Obj::Dead);
     }
 
     /// `Aig_ObjDelete_rec`: disconnects the node and deletes the fanins that lose their last
     /// reference with it; the node itself only when `free_top`.
-    pub fn aig_delete_rec(&mut self, id: u32, free_top: bool) {
+    fn aig_delete_rec(&mut self, id: u32, free_top: bool) {
         let fanins: Vec<LocalLit> = match self.obj(id) {
             Obj::And(f) => f.to_vec(),
             Obj::Buf(l) => vec![l],
@@ -156,7 +122,7 @@ impl IncAig {
 
     /// `Aig_ManCleanup`: deletes the nodes without references with their cones; the number of
     /// nodes removed.
-    pub fn aig_cleanup(&mut self) -> u32 {
+    fn aig_cleanup(&mut self) -> u32 {
         let before = self.num_ands();
         let roots: Vec<u32> = (0..self.num_ids())
             .filter(|&id| self.is_and(id) && self.refs(id) == 0)
@@ -169,15 +135,16 @@ impl IncAig {
 
     /// `Aig_ObjPatchFanin0`: an output takes another driver; the old driver is deleted when it
     /// has no reference left.
+    #[doc(hidden)]
     fn aig_patch_output(&mut self, id: u32, driver: LocalLit) {
         let Obj::Output(old) = self.obj(id) else {
             return;
         };
-        self.remove_fanout(old.node(), id);
-        self.objs[id as usize] = Obj::Output(driver);
-        self.level[id as usize] = self.level[driver.node() as usize];
-        self.phase[id as usize] = self.phase_real(driver);
-        self.add_fanin_edge(id, driver);
+        self.fanout_remove(old.node(), id);
+        self.set_obj(id, Obj::Output(driver));
+        self.aux_mut().level[id as usize] = self.aux().level[driver.node() as usize];
+        self.aux_mut().phase[id as usize] = self.phase_real(driver);
+        self.fanout_push(driver.node(), id);
         let o = old.node();
         if self.is_live(o) && !self.is_ci_or_const(o) && self.refs(o) == 0 {
             self.aig_delete_rec(o, true);
@@ -192,7 +159,7 @@ impl IncAig {
     ///
     /// # Panics
     /// When `new` is `old` itself, or a node that has `old` as a fanin.
-    pub fn aig_replace(&mut self, old: u32, new: LocalLit, update_level: bool) {
+    fn aig_replace(&mut self, old: u32, new: LocalLit, update_level: bool) {
         let nr = new.node();
         assert!(old != nr, "a node is not replaced by itself");
         if let Some(f) = self.fanins(nr) {
@@ -201,38 +168,39 @@ impl IncAig {
                 "the new node is in the fanout of the old"
             );
         }
-        self.delta[nr as usize] += 1;
+        self.aux_mut().delta[nr as usize] += 1;
         self.aig_delete_rec(old, false);
-        self.delta[nr as usize] -= 1;
+        self.aux_mut().delta[nr as usize] -= 1;
         let make_buf = new.is_compl() || self.refs(nr) > 0 || !self.is_and(nr);
         if make_buf {
             self.aig_connect(old, new, None);
-            self.bufs.push(old);
+            self.aux_mut().bufs.push(old);
             self.aig_propagate_buffers(update_level);
             return;
         }
         let Obj::And([f0, f1]) = self.obj(nr) else {
             return;
         };
-        let level_old = self.level[old as usize];
+        let level_old = self.aux().level[old as usize];
         self.aig_disconnect(nr);
         self.aig_connect(old, f0, Some(f1));
         self.aig_delete_obj(nr);
-        self.level[old as usize] = level_old;
+        self.aux_mut().level[old as usize] = level_old;
         self.aig_update_level(old);
         if update_level {
-            self.rlevel[old as usize] = 0;
+            self.aux_mut().rlevel[old as usize] = 0;
             self.aig_update_reverse_level(old);
         }
     }
 
     /// `Aig_ManPropagateBuffers`: replaces each node that has a buffer as fanin by a node on the
     /// drivers of the buffers, until no buffer is left.
+    #[doc(hidden)]
     fn aig_propagate_buffers(&mut self, update_level: bool) {
-        while let Some(&last) = self.bufs.last() {
+        while let Some(&last) = self.aux().bufs.last() {
             let mut at = last;
             while self.is_buf(at) {
-                match self.fanouts[at as usize].first() {
+                match self.fanouts(at).first() {
                     Some(&f) => at = f,
                     None => break,
                 }
@@ -247,6 +215,7 @@ impl IncAig {
     }
 
     /// `Aig_NodeFixBufferFanins`.
+    #[doc(hidden)]
     fn aig_fix_buffer_fanins(&mut self, id: u32, update_level: bool) {
         match self.obj(id) {
             Obj::Output(d) => {
@@ -264,30 +233,30 @@ impl IncAig {
 
     /// `Aig_ManUpdateLevel`: the levels of the fanout cone of `id` after its fanins changed,
     /// visited by increasing old level.
-    pub fn aig_update_level(&mut self, id: u32) {
-        let old = self.level[id as usize];
+    fn aig_update_level(&mut self, id: u32) {
+        let old = self.aux().level[id as usize];
         if old == self.level_new(id) {
             return;
         }
         let mut by_level: Vec<Vec<u32>> = Vec::new();
-        Self::push_at(&mut by_level, old, id);
-        self.mark_a[id as usize] = true;
+        super::push_at(&mut by_level, old, id);
+        self.aux_mut().mark_a[id as usize] = true;
         let mut lev = old as usize;
         while lev < by_level.len() {
             let mut k = 0;
             while k < by_level[lev].len() {
                 let t = by_level[lev][k];
                 k += 1;
-                self.mark_a[t as usize] = false;
-                self.level[t as usize] = self.level_new(t);
-                if self.level[t as usize] as usize == lev {
+                self.aux_mut().mark_a[t as usize] = false;
+                self.aux_mut().level[t as usize] = self.level_new(t);
+                if self.aux().level[t as usize] as usize == lev {
                     continue;
                 }
-                let fos: Vec<u32> = self.fanouts[t as usize].to_vec();
+                let fos: Vec<u32> = self.fanouts(t).to_vec();
                 for fo in fos {
-                    if self.is_and(fo) && !self.mark_a[fo as usize] {
-                        Self::push_at(&mut by_level, self.level[fo as usize], fo);
-                        self.mark_a[fo as usize] = true;
+                    if self.is_and(fo) && !self.aux().mark_a[fo as usize] {
+                        super::push_at(&mut by_level, self.aux().level[fo as usize], fo);
+                        self.aux_mut().mark_a[fo as usize] = true;
                     }
                 }
             }
@@ -295,44 +264,38 @@ impl IncAig {
         }
     }
 
-    fn push_at(by_level: &mut Vec<Vec<u32>>, at: u32, id: u32) {
-        let at = at as usize;
-        if by_level.len() <= at {
-            by_level.resize(at + 1, Vec::new());
-        }
-        by_level[at].push(id);
-    }
-
     /// `Aig_ObjReverseLevelNew`: one above the highest reverse level of the fanouts.
+    #[doc(hidden)]
     fn rlevel_new(&self, id: u32) -> u32 {
-        1 + self.fanouts[id as usize]
+        1 + self
+            .fanouts(id)
             .iter()
-            .map(|&f| self.rlevel[f as usize])
+            .map(|&f| self.aux().rlevel[f as usize])
             .max()
             .unwrap_or(0)
     }
 
     /// `Aig_ManUpdateReverseLevel`: the reverse levels of the fanin cone of `id`.
-    pub fn aig_update_reverse_level(&mut self, id: u32) {
-        let old = self.rlevel[id as usize];
+    fn aig_update_reverse_level(&mut self, id: u32) {
+        let old = self.aux().rlevel[id as usize];
         if old == self.rlevel_new(id) {
             return;
         }
         let mut by_level: Vec<Vec<u32>> = Vec::new();
-        Self::push_at(&mut by_level, old, id);
-        self.mark_a[id as usize] = true;
+        super::push_at(&mut by_level, old, id);
+        self.aux_mut().mark_a[id as usize] = true;
         let mut lev = old as usize;
         while lev < by_level.len() {
             let mut k = 0;
             while k < by_level[lev].len() {
                 let t = by_level[lev][k];
                 k += 1;
-                self.mark_a[t as usize] = false;
+                self.aux_mut().mark_a[t as usize] = false;
                 let new = self.rlevel_new(t);
                 if new as usize == lev {
                     continue;
                 }
-                self.rlevel[t as usize] = new;
+                self.aux_mut().rlevel[t as usize] = new;
                 let req = if new as usize > lev {
                     new
                 } else {
@@ -343,11 +306,11 @@ impl IncAig {
                 };
                 for fin in f {
                     let n = fin.node();
-                    if self.is_and(n) && !self.mark_a[n as usize] {
-                        let lf = self.rlevel[n as usize];
+                    if self.is_and(n) && !self.aux().mark_a[n as usize] {
+                        let lf = self.aux().rlevel[n as usize];
                         if lf <= req {
-                            Self::push_at(&mut by_level, lf, n);
-                            self.mark_a[n as usize] = true;
+                            super::push_at(&mut by_level, lf, n);
+                            self.aux_mut().mark_a[n as usize] = true;
                         }
                     }
                 }
@@ -359,17 +322,17 @@ impl IncAig {
     /// `Aig_ManDupDfs`: a copy in the order of a walk from the outputs, the first fanin first;
     /// each output follows the nodes of its cone. Nodes without a path to an output are gone.
     #[must_use]
-    pub fn aig_dup_dfs(&self) -> IncAig {
-        let mut new = IncAig::new(self.n_inputs);
-        for i in 0..=self.n_inputs {
-            new.level[i as usize] = self.level[i as usize];
+    fn aig_dup_dfs(&self) -> Self {
+        let mut new = Self::empty(self.inputs());
+        for i in 0..=self.inputs() {
+            new.aux_mut().level[i as usize] = self.aux().level[i as usize];
         }
-        let mut map: Vec<Option<LocalLit>> = vec![None; self.objs.len()];
+        let mut map: Vec<Option<LocalLit>> = vec![None; self.num_ids() as usize];
         map[0] = Some(LocalLit::FALSE);
-        for i in 0..self.n_inputs {
+        for i in 0..self.inputs() {
             map[(1 + i) as usize] = Some(new.input(i));
         }
-        for k in 0..self.n_outputs {
+        for k in 0..self.num_outputs() {
             let d = self.output(k);
             self.dup_cone(&mut new, &mut map, d.node());
             let c = map[d.node() as usize]
@@ -381,7 +344,8 @@ impl IncAig {
         new
     }
 
-    fn dup_cone(&self, new: &mut IncAig, map: &mut [Option<LocalLit>], root: u32) {
+    #[doc(hidden)]
+    fn dup_cone(&self, new: &mut Self, map: &mut [Option<LocalLit>], root: u32) {
         let mut stack = vec![(root, false)];
         while let Some((n, done)) = stack.pop() {
             if map[n as usize].is_some() {
@@ -415,8 +379,8 @@ impl IncAig {
 
     /// `Aig_DagSize`: the number of nodes in the cone of `id`.
     #[must_use]
-    pub fn aig_dag_size(&self, id: u32) -> usize {
-        let mut seen = vec![false; self.objs.len()];
+    fn aig_dag_size(&self, id: u32) -> usize {
+        let mut seen = vec![false; self.num_ids() as usize];
         let mut stack = vec![id];
         let mut count = 0;
         while let Some(n) = stack.pop() {
@@ -435,6 +399,7 @@ impl IncAig {
 
     /// `Aig_NodeDeref_rec`: removes the references of the cone of `id` down to the nodes that
     /// keep one (nodes at or below `level_min` are kept when it is not 0); the nodes it passes.
+    #[doc(hidden)]
     fn aig_deref_rec(&mut self, id: u32, level_min: u32) -> u32 {
         let fanins: Vec<LocalLit> = match self.obj(id) {
             Obj::And(f) => f.to_vec(),
@@ -444,8 +409,8 @@ impl IncAig {
         let mut count = 0;
         for fin in &fanins {
             let n = fin.node();
-            self.delta[n as usize] -= 1;
-            if self.refs(n) == 0 && (level_min == 0 || self.level[n as usize] > level_min) {
+            self.aux_mut().delta[n as usize] -= 1;
+            if self.refs(n) == 0 && (level_min == 0 || self.aux().level[n as usize] > level_min) {
                 count += self.aig_deref_rec(n, level_min);
             }
         }
@@ -454,6 +419,7 @@ impl IncAig {
 
     /// `Aig_NodeRef_rec` (and `Aig_NodeRefLabel_rec` when `label`): puts the references back;
     /// the nodes of the cone get the current traversal id.
+    #[doc(hidden)]
     fn aig_ref_rec(&mut self, id: u32, level_min: u32, label: bool) -> u32 {
         let fanins: Vec<LocalLit> = match self.obj(id) {
             Obj::And(f) => f.to_vec(),
@@ -461,14 +427,15 @@ impl IncAig {
             _ => return 0,
         };
         if label {
-            self.trav[id as usize] = self.trav_id;
+            let t = self.aux().trav_id;
+            self.aux_mut().trav[id as usize] = t;
         }
         let mut count = 0;
         for fin in &fanins {
             let n = fin.node();
             let was_free = self.refs(n) == 0;
-            self.delta[n as usize] += 1;
-            if was_free && (level_min == 0 || self.level[n as usize] > level_min) {
+            self.aux_mut().delta[n as usize] += 1;
+            if was_free && (level_min == 0 || self.aux().level[n as usize] > level_min) {
                 count += self.aig_ref_rec(n, level_min, label);
             }
         }
@@ -477,16 +444,16 @@ impl IncAig {
 
     /// `Aig_NodeMffcLabel` and `Aig_NodeMffcLabelCut`: labels the maximum fanout-free cone of
     /// `root` above `leaves` (their references are raised by one meanwhile) with a new traversal
-    /// id, as [`IncAig::is_trav_current`] reads it, and returns its size. Inputs are not labelled.
-    pub fn aig_mffc_label(&mut self, root: u32, leaves: &[u32]) -> u32 {
+    /// id, as [`Storage::is_trav_current`] reads it, and returns its size. Inputs are not labelled.
+    fn aig_mffc_label(&mut self, root: u32, leaves: &[u32]) -> u32 {
         self.next_trav();
         for &l in leaves {
-            self.delta[l as usize] += 1;
+            self.aux_mut().delta[l as usize] += 1;
         }
         let c1 = self.aig_deref_rec(root, 0);
         let c2 = self.aig_ref_rec(root, 0, true);
         for &l in leaves {
-            self.delta[l as usize] -= 1;
+            self.aux_mut().delta[l as usize] -= 1;
         }
         debug_assert_eq!(c1, c2);
         c1
@@ -494,7 +461,7 @@ impl IncAig {
 
     /// `Aig_NodeMffcSupp`: the size of the cone of `root` that nothing outside uses, not looking
     /// below `level_min` (0: no limit), and its support, in the order of the walk.
-    pub fn aig_mffc_supp(&mut self, root: u32, level_min: u32) -> (u32, Vec<u32>) {
+    fn aig_mffc_supp(&mut self, root: u32, level_min: u32) -> (u32, Vec<u32>) {
         let mut supp = Vec::new();
         if !self.is_and(root) {
             if self.obj(root) == Obj::Input {
@@ -510,13 +477,17 @@ impl IncAig {
         (c1, supp)
     }
 
+    #[doc(hidden)]
     fn supp_rec(&mut self, id: u32, level_min: u32, supp: &mut Vec<u32>, topmost: bool) {
         if self.is_trav_current(id) {
             return;
         }
-        self.trav[id as usize] = self.trav_id;
+        let t = self.aux().trav_id;
+        self.aux_mut().trav[id as usize] = t;
         let f = self.fanins(id);
-        if !topmost && (f.is_none() || self.refs(id) > 0 || self.level[id as usize] <= level_min) {
+        if !topmost
+            && (f.is_none() || self.refs(id) > 0 || self.aux().level[id as usize] <= level_min)
+        {
             supp.push(id);
             return;
         }
@@ -526,3 +497,5 @@ impl IncAig {
         }
     }
 }
+
+impl<S: Storage> AigPackage for S {}

@@ -23,11 +23,12 @@
     reason = "a measurement that cannot run is a failed test"
 )]
 
+use sc_logic::{AigOps, AigPackage, Edit};
 use std::process::Command;
 
 use sc_logic::inc::IncAig;
 use sc_logic::rwr::{from_inc, to_inc};
-use sc_logic::{Build, Edit, Fanouts, LocalLit, Network, Reader, from_aig};
+use sc_logic::{Build, Fanouts, LocalLit, Network, Reader, from_aig};
 
 const REPEATS: usize = 5;
 
@@ -134,7 +135,7 @@ fn replace_picked<N: Edit>(n: &mut N, picked: &[u32]) -> u64 {
         if n.fanout_count(g) == 0 {
             continue;
         }
-        n.replace_with(g, gate.fanins[0], true);
+        n.replace(g, gate.fanins[0], true);
         done += 1;
     }
     done
@@ -239,8 +240,8 @@ fn run<N: Edit + Extra + Clone>(g: &Gates, fresh: impl Fn(u32) -> N) {
         |n| {
             let mut sum = 0u64;
             for &r in &roots {
-                n.next_label();
-                sum += u64::from(n.mffc_size(r, &[]));
+                n.next_trav();
+                sum += u64::from(n.mffc_label(r, &[]));
             }
             sum
         },

@@ -8,6 +8,7 @@
 //!
 //! ABC is timed on the whole script in one process, less the process with the reader alone.
 
+use sc_logic::Storage;
 use std::process::Command;
 use std::time::Instant;
 

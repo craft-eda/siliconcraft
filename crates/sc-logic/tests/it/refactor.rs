@@ -16,6 +16,7 @@ use sc_logic::parity::{
     Compare, Verdict, check, data_dir, equivalent, read_aig, refactor_inputs, rows,
 };
 use sc_logic::refactor::{RefactorParams, refactor};
+use sc_logic::{AigOps, Storage};
 use sc_logic::{LocalLit, NetError};
 
 fn port(p: RefactorParams) -> impl Fn(&Aig) -> Result<Xag, NetError> {

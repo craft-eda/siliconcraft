@@ -4,24 +4,25 @@
 //! One literal encoding for every network: `node << 1 | complement`, node 0 the constant 0, so
 //! [`LocalLit::FALSE`] is literal 0 and [`LocalLit::TRUE`] literal 1, as in AIGER. [`LocalLit`] is
 //! the literal of a network whose ids are dense and its own (a session of the Bit IR, an
-//! [`IncAig`], an [`Xag`]); `sc_bit::Lit` is the global row literal of the Bit IR with the same
+//! [`IncAig`](crate::inc::IncAig), an [`Xag`]); `sc_bit::Lit` is the global row literal of the Bit IR with the same
 //! encoding, a separate type, and the two are translated only where a network is opened on the
 //! IR.
 //!
 //! The traits are layered by what a network provides:
 //!
-//! - [`Network`]: read the gates, the outputs and the size ([`Xag`], [`IncAig`]).
-//! - [`Hashed`]: find the node of a gate that exists ([`Xag`], [`IncAig`]).
-//! - [`Fanouts`]: the readers of a node, in the order they were added, and the levels
-//!   ([`IncAig`]).
-//! - [`Build`]: make hashed gates and outputs ([`Xag`], [`IncAig`]).
-//! - [`Edit`]: replace and delete nodes with the cascade of merged fanouts ([`IncAig`]).
-//! - [`AigPackage`]: the operations of the Aig package of ABC (`src/aig/aig`) ([`IncAig`]).
+//! - [`Network`]: read the gates, the outputs and the size ([`Xag`], every [`Storage`]).
+//! - [`Hashed`]: find the node of a gate that exists ([`Xag`], every [`Storage`]).
+//! - [`Fanouts`]: the readers of a node, in the order they were added, and the levels (every
+//!   [`Storage`]).
+//! - [`Build`]: make hashed gates and outputs ([`Xag`], every [`Storage`]).
 //!
-//! The ports work on [`IncAig`] and [`Xag`] directly.
+//! The mutable networks are [`Storage`]s; the algorithms over them are written once, in
+//! [`crate::algo`] ([`crate::AigOps`], [`crate::Edit`], [`crate::AigPackage`]). The ports work
+//! on [`IncAig`] and [`Xag`] directly.
 
-use crate::inc::{IncAig, Obj};
+use crate::algo::AigOps;
 use crate::net::{Gate, Kind, Xag};
+use crate::storage::{Obj, Storage};
 use crate::strash::{Fold, fold_and, fold_xor};
 
 /// An edge: `node << 1 | complement`. A complemented edge inverts the signal it carries. Node 0 is
@@ -150,47 +151,6 @@ pub trait Build: Hashed {
     fn add_out(&mut self, driver: LocalLit);
 }
 
-/// A network that changes in place.
-pub trait Edit: Fanouts + Build {
-    /// `Abc_AigReplace`: `old` is replaced by `new` everywhere. The outputs that read `old` read
-    /// `new`, nodes that become equal to existing nodes are replaced in turn and nodes without
-    /// readers are deleted with their cones.
-    fn replace_with(&mut self, old: u32, new: LocalLit, update_level: bool);
-
-    /// `Abc_AigDeleteNode`: removes a node without readers and the nodes that lose their last
-    /// reader with it.
-    fn remove_node(&mut self, node: u32);
-
-    /// The size of the maximum fanout-free cone of `root` above `boundary`; the nodes of the
-    /// cone carry the current traversal id ([`Edit::is_labelled`]).
-    fn mffc_size(&mut self, root: u32, boundary: &[u32]) -> u32;
-
-    /// Starts a new traversal id.
-    fn next_label(&mut self);
-
-    /// Whether `node` carries the current traversal id.
-    fn is_labelled(&self, node: u32) -> bool;
-}
-
-/// The operations of the Aig package of ABC: a node is replaced by keeping its id and taking
-/// the fanins of the new node, or by turning into a buffer that is pushed through its readers.
-pub trait AigPackage: Edit {
-    /// `Aig_ObjReplace`.
-    fn aig_replace_with(&mut self, old: u32, new: LocalLit, update_level: bool);
-
-    /// `Aig_ObjDelete_rec`.
-    fn aig_delete(&mut self, node: u32, free_top: bool);
-
-    /// `Aig_ManCleanup`: the number of nodes removed.
-    fn aig_cleanup_all(&mut self) -> u32;
-
-    /// `Aig_ObjReal_rec`: the literal behind the buffers.
-    fn real_lit(&self, l: LocalLit) -> LocalLit;
-
-    /// `Aig_NodeMffcLabel`: labels the cone and returns its size.
-    fn aig_mffc_size(&mut self, root: u32, leaves: &[u32]) -> u32;
-}
-
 impl Network for Xag {
     fn n_inputs(&self) -> u32 {
         self.num_inputs()
@@ -236,7 +196,7 @@ impl Build for Xag {
     }
 }
 
-fn reader_of(a: &IncAig, id: u32) -> Reader {
+fn reader_of<S: Storage>(a: &S, id: u32) -> Reader {
     if matches!(a.obj(id), Obj::Output(_)) {
         Reader::Out(OutSlot(id))
     } else {
@@ -244,9 +204,9 @@ fn reader_of(a: &IncAig, id: u32) -> Reader {
     }
 }
 
-impl Network for IncAig {
+impl<S: Storage> Network for S {
     fn n_inputs(&self) -> u32 {
-        self.num_inputs()
+        self.inputs()
     }
 
     fn id_bound(&self) -> u32 {
@@ -254,11 +214,7 @@ impl Network for IncAig {
     }
 
     fn gate_of(&self, node: u32) -> Option<Gate> {
-        self.fanins(node).map(|fanins| Gate {
-            kind: Kind::And,
-            fanins,
-            tag: 0,
-        })
+        self.gate(node)
     }
 
     fn n_outputs(&self) -> u32 {
@@ -270,17 +226,17 @@ impl Network for IncAig {
     }
 }
 
-impl Hashed for IncAig {
+impl<S: Storage> Hashed for S {
     fn hash_get(&self, kind: Kind, fanins: [LocalLit; 2], tag: u32) -> Option<LocalLit> {
         if kind != Kind::And || tag != 0 {
             return None;
         }
-        self.table_get(fanins[0], fanins[1])
-            .map(|id| LocalLit::new(id, false))
+        let (p0, p1) = crate::algo::sorted(fanins[0], fanins[1]);
+        self.table_get(p0, p1).map(|id| LocalLit::new(id, false))
     }
 }
 
-impl Fanouts for IncAig {
+impl<S: Storage> Fanouts for S {
     fn fanout_count(&self, node: u32) -> usize {
         self.num_fanouts(node)
     }
@@ -294,56 +250,12 @@ impl Fanouts for IncAig {
     }
 }
 
-impl Build for IncAig {
+impl<S: Storage> Build for S {
     fn make_and(&mut self, a: LocalLit, b: LocalLit) -> LocalLit {
         self.and(a, b)
     }
 
     fn add_out(&mut self, driver: LocalLit) {
         self.push_output(driver);
-    }
-}
-
-impl Edit for IncAig {
-    fn replace_with(&mut self, old: u32, new: LocalLit, update_level: bool) {
-        self.replace(old, new, update_level);
-    }
-
-    fn remove_node(&mut self, node: u32) {
-        self.delete_node(node);
-    }
-
-    fn mffc_size(&mut self, root: u32, boundary: &[u32]) -> u32 {
-        self.mffc_label(root, boundary)
-    }
-
-    fn next_label(&mut self) {
-        self.next_trav();
-    }
-
-    fn is_labelled(&self, node: u32) -> bool {
-        self.is_trav_current(node)
-    }
-}
-
-impl AigPackage for IncAig {
-    fn aig_replace_with(&mut self, old: u32, new: LocalLit, update_level: bool) {
-        self.aig_replace(old, new, update_level);
-    }
-
-    fn aig_delete(&mut self, node: u32, free_top: bool) {
-        self.aig_delete_rec(node, free_top);
-    }
-
-    fn aig_cleanup_all(&mut self) -> u32 {
-        self.aig_cleanup()
-    }
-
-    fn real_lit(&self, l: LocalLit) -> LocalLit {
-        self.real_rec(l)
-    }
-
-    fn aig_mffc_size(&mut self, root: u32, leaves: &[u32]) -> u32 {
-        self.aig_mffc_label(root, leaves)
     }
 }

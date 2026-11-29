@@ -15,7 +15,7 @@
 //! until the size no longer shrinks (at most `max_iterations` more times).
 //!
 //! The network is [`IncAig`], the one mutable network of the crate: `substitute_node` is
-//! [`IncAig::replace`] (the fanouts move to the replacement, nodes that become equal to a node
+//! [`Edit::replace`] (the fanouts move to the replacement, nodes that become equal to a node
 //! that exists are merged in turn, the nodes only the replaced one used are deleted), and the
 //! fanout lists and counts are those of `IncAig`. The network is an AIG: a network with an XOR
 //! gate or a tag is refused ([`SweepError::Unsupported`]).
@@ -37,6 +37,7 @@ use crate::net::{Kind, Xag};
 use crate::network::LocalLit;
 use crate::rwr::{from_inc, to_inc};
 use crate::sweep::{Cnf, Rng, Sim, Sweep, SweepError};
+use crate::{Edit, Storage};
 
 /// The parameters (`functional_reduction_params`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,7 +153,7 @@ impl Fr<'_> {
     }
 
     fn random_patterns(&mut self) {
-        for i in 1..=self.a.num_inputs() {
+        for i in 1..=self.a.inputs() {
             for w in 0..self.sim.words() {
                 let v = self.rng.word();
                 self.sim.row_mut(i)[w] = v;
@@ -195,7 +196,7 @@ impl Fr<'_> {
     fn found_cex(&mut self, model: &Model) {
         self.stats.cex += 1;
         let bit = self.nbits;
-        for i in 1..=self.a.num_inputs() {
+        for i in 1..=self.a.inputs() {
             let v = self.cnf.known(i).is_some_and(|v| model.value(v));
             let row = self.sim.row_mut(i);
             if (row[bit / 64] >> (bit % 64) & 1 == 1) != v {
@@ -385,7 +386,7 @@ pub fn functional_reduction(
         ..*p
     };
     let mut fr = Fr {
-        first_and: 1 + a.num_inputs() + a.num_outputs(),
+        first_and: 1 + a.inputs() + a.num_outputs(),
         stamp: vec![0; a.num_ids() as usize],
         sim: Sim::from_inc(&a, words)?,
         a,

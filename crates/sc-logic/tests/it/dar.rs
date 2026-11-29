@@ -12,6 +12,7 @@ use sc_logic::dar_lib::DarLib;
 use sc_logic::inc::IncAig;
 use sc_logic::net::from_aig;
 use sc_logic::parity::{Compare, Verdict, check, data_dir, dc2_inputs, equivalent, read_aig, rows};
+use sc_logic::{AigOps, AigPackage, Storage};
 use sc_logic::{LocalLit, NetError, Xag, depth};
 
 fn port(update_level: bool) -> impl Fn(&sc_aiger::Aig) -> Result<Xag, NetError> {

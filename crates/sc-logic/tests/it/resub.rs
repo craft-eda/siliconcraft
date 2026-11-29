@@ -14,6 +14,7 @@ use sc_logic::net::from_aig;
 use sc_logic::parity::{Compare, Verdict, check, data_dir, equivalent, rewrite_inputs, rows, run};
 use sc_logic::resub::{ResubParams, ResubStats, resub};
 use sc_logic::window::{DivLimits, Marks, collect_divisors, mffc_cone};
+use sc_logic::{AigOps, Storage};
 use sc_logic::{LocalLit, Xag};
 
 fn port(p: ResubParams) -> impl Fn(&sc_aiger::Aig) -> Result<Xag, sc_logic::NetError> {

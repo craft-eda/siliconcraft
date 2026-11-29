@@ -13,6 +13,7 @@ use sc_logic::net::from_aig;
 use sc_logic::npn::{self, Transform};
 use sc_logic::parity::{Compare, Verdict, check, data_dir, equivalent, rewrite_inputs, rows, run};
 use sc_logic::rwr::{Library, Npn4, RewriteParams, rewrite};
+use sc_logic::{AigOps, Edit, Storage};
 use sc_logic::{LocalLit, Xag};
 
 fn params(z: bool) -> RewriteParams {

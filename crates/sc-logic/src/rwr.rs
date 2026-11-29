@@ -35,10 +35,12 @@ use std::sync::OnceLock;
 
 use crate::cut::{CutGraph, CutParams, CutStore};
 use crate::dec::{self, DecShape};
-use crate::inc::{IncAig, Obj};
+use crate::inc::IncAig;
 use crate::net::{Kind, NetError, Xag};
 use crate::network::LocalLit;
 use crate::rwr_data::FOREST;
+use crate::storage::Obj;
+use crate::{AigOps, Edit, Storage};
 
 /// The 24 permutations of 4 items in the order of `Extra_Permutations(4)`.
 pub(crate) fn permutations4() -> [[u8; 4]; 24] {
@@ -609,7 +611,7 @@ pub fn to_inc(x: &Xag) -> Result<IncAig, NetError> {
 /// Writes the network back as a hashed [`Xag`] of the nodes the outputs read.
 #[must_use]
 pub fn from_inc(a: &IncAig) -> Xag {
-    let n = a.num_inputs();
+    let n = a.inputs();
     let mut x = Xag::new(n);
     let mut map: Vec<LocalLit> = vec![LocalLit::FALSE; a.num_ids() as usize];
     map[0] = LocalLit::FALSE;
@@ -648,7 +650,7 @@ pub fn rewrite_net(mut aig: IncAig, params: RewriteParams) -> (IncAig, RewriteSt
         aig.start_reverse_levels();
     }
     let mut cuts = CutStore::new(CutParams::abc_rewrite());
-    for i in 0..aig.num_inputs() {
+    for i in 0..aig.inputs() {
         if aig.num_fanouts(1 + i) > 0 {
             cuts.set_input(1 + i);
         }

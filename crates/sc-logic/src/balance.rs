@@ -42,10 +42,12 @@
 //! The pass is serial and one walk over the network (a supergate costs its leaves); it keeps
 //! arrays of the size of the network because it is a whole-network pass of the reference mode.
 
-use crate::inc::{IncAig, Obj};
+use crate::Storage;
+use crate::inc::IncAig;
 use crate::net::{Gate, Kind, NetError, Xag};
 use crate::network::LocalLit;
 use crate::rwr::to_inc;
+use crate::storage::Obj;
 
 /// What the pass reads of the network it balances: the gates with the operands in the order
 /// stored, the readers of each node and the outputs.
@@ -89,7 +91,7 @@ impl Source for Xag {
 /// readers are the entries of the fanout lists (`Abc_ObjFanoutNum`).
 impl Source for IncAig {
     fn num_inputs(&self) -> u32 {
-        IncAig::num_inputs(self)
+        Storage::inputs(self)
     }
     fn num_nodes(&self) -> usize {
         self.num_ids() as usize

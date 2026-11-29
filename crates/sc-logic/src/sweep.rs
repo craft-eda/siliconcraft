@@ -20,9 +20,11 @@ use sc_kernel::Job;
 use sc_sat::{BatSolver, Budget, Lit as SatLit, Model, SatResult, SatSolver, Var, gates};
 use sc_sim::{Edge, Graph, Id, Spec, Values, mix};
 
-use crate::inc::{IncAig, Obj};
+use crate::Storage;
+use crate::inc::IncAig;
 use crate::net::{Gate, Kind, Xag};
 use crate::network::LocalLit;
+use crate::storage::Obj;
 
 /// Why a sweep stopped.
 #[derive(Clone, Debug)]
