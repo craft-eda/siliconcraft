@@ -141,6 +141,7 @@ pub(crate) fn opts() -> LogicOptOpts {
         conflicts: 1000,
         seed: 7,
         reuse: true,
+        engine: sc_synth::Engine::Worker,
     }
 }
 
@@ -2581,4 +2582,108 @@ fn the_answers_of_the_jobs_of_a_sandwiched_region_equal_the_circuit() {
     );
     assert!(equal(&ir0, &ir, m));
     assert_eq!(sc_synth::arith::lost_regions(&ir).len(), 0);
+}
+
+// ---- the native engine --------------------------------------------------------------------------
+
+fn native_opts(recipes: u32) -> LogicOptOpts {
+    LogicOptOpts {
+        recipes,
+        engine: sc_synth::Engine::Native,
+        ..opts()
+    }
+}
+
+#[test]
+fn the_native_steps_are_the_script_of_the_worker() {
+    use sc_synth::logic_opt::native::STEPS;
+    let text: Vec<&str> = STEPS.iter().map(|s| s.command()).collect();
+    assert_eq!(format!("strash; {}", text.join("; ")), RECIPE_A);
+}
+
+#[test]
+fn the_native_engine_splices_a_job_equal_to_the_original() {
+    let (ir0, m) = duplicated();
+    let mut ir = ir0.clone();
+    let r = run("copy", &mut ir, &native_opts(1)).unwrap();
+    assert!(r.diags.is_empty(), "{:?}", r.diags);
+    assert_eq!(r.count(JobStatus::Accepted), 1);
+    assert_eq!(gates(&ir, m), 2);
+    assert!(equal(&ir0, &ir, m));
+}
+
+#[test]
+fn the_native_engine_names_the_command_it_leaves_out() {
+    let (ir0, m, _) = multiplier_ir(4);
+    let mut ir = ir0.clone();
+    let o = LogicOptOpts {
+        check: AnswerCheck::Prove,
+        ..native_opts(2)
+    };
+    let r = run("copy", &mut ir, &o).unwrap();
+    let note = r.diags.iter().find(|d| d.code().as_str() == "SYN0224");
+    assert!(note.is_some_and(|d| d.message.contains("&dc2")), "{:?}", r.diags);
+    assert!(equal(&ir0, &ir, m));
+    let mut ir = ir0.clone();
+    let w = LogicOptOpts { recipes: 2, ..opts() };
+    let r = run("sweep", &mut ir, &w).unwrap();
+    assert!(r.diags.iter().all(|d| d.code().as_str() != "SYN0224"));
+}
+
+#[test]
+fn the_native_engine_is_the_same_at_1_8_and_16_threads() {
+    let (ir0, m) = doubled_trees(6, 120);
+    let rig = Rig::new("copy");
+    let run_with = |threads: usize| {
+        run_at(threads, || {
+            let mut ir = ir0.clone();
+            let r = logic_opt(&mut ir, &rig.env(), match_lib(), &native_opts(2)).unwrap();
+            let names = r.jobs.iter().map(|j| j.name.clone()).collect();
+            Snap(ir, names, format!("{:?} {:?}", r.splice, r.after))
+        })
+        .unwrap()
+    };
+    let one = run_with(1);
+    assert!(gates(&one.0, m) < gates(&ir0, m), "nothing was spliced");
+    for threads in [8, 16] {
+        assert_eq!(one, run_with(threads), "{threads} threads");
+    }
+}
+
+/// The conversion keeps every output, complemented or not, and every input.
+#[test]
+fn the_conversion_keeps_the_function_of_every_output() {
+    use sc_synth::logic_opt::native::{job_of_xag, xag_of_job};
+    let (ir, m, _) = multiplier_ir(3);
+    let spec = &jobs(&ir, m, true)[0];
+    let (job, _) = export_job(&ir, spec).unwrap();
+    let x = xag_of_job(&job).unwrap();
+    let back = job_of_xag(&x);
+    assert_eq!(back.inputs.len(), job.inputs.len());
+    assert_eq!(back.outputs.len(), job.outputs.len());
+    let y = xag_of_job(&back).unwrap();
+    let n = x.num_inputs() as usize;
+    assert!(n <= 12);
+    let words = (1usize << n).div_ceil(64).max(1);
+    let pats: Vec<Vec<u64>> = (0..n)
+        .map(|i| {
+            (0..words)
+                .map(|w| {
+                    (0..64u64).fold(0u64, |a, b| {
+                        let row = (w as u64) * 64 + b;
+                        a | (((row >> i) & 1) << b)
+                    })
+                })
+                .collect()
+        })
+        .collect();
+    assert_eq!(x.simulate(&pats), y.simulate(&pats));
+    let mut z = sc_logic::Xag::new(2);
+    let (a, b) = (z.input(0), z.input(1));
+    let g = z.and(a, b);
+    z.add_output(g.not());
+    z.add_output(a.not());
+    let again = xag_of_job(&job_of_xag(&z)).unwrap();
+    let p = vec![vec![0b1100u64], vec![0b1010u64]];
+    assert_eq!(z.simulate(&p), again.simulate(&p));
 }

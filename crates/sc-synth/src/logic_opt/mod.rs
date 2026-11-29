@@ -28,6 +28,7 @@ pub mod cache;
 pub mod estimate;
 pub mod jobs;
 pub mod keep;
+pub mod native;
 pub mod window;
 
 use std::collections::VecDeque;
@@ -57,7 +58,7 @@ pub use window::{PlanStats, WindowSettings};
 
 use crate::codes::{
     SYN0201, SYN0202, SYN0203, SYN0204, SYN0208, SYN0209, SYN0210, SYN0211, SYN0212, SYN0214,
-    SYN0215, SYN0216,
+    SYN0215, SYN0216, SYN0224,
 };
 use crate::matchlib::MatchLib;
 
@@ -96,6 +97,36 @@ impl AnswerCheck {
     }
 }
 
+/// The engine that runs one job (`logic_opt.engine`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Engine {
+    /// The `abc` worker process.
+    Worker,
+    /// The ports of `sc-logic`, in process ([`native`]).
+    Native,
+}
+
+impl Engine {
+    /// The engine of a value of `logic_opt.engine`; `None` for another name.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Engine> {
+        match name {
+            "worker" => Some(Engine::Worker),
+            "native" => Some(Engine::Native),
+            _ => None,
+        }
+    }
+
+    /// A number for each engine, part of the key of a window.
+    #[must_use]
+    pub fn code(self) -> u8 {
+        match self {
+            Engine::Worker => 0,
+            Engine::Native => 1,
+        }
+    }
+}
+
 /// The settings of one run of [`logic_opt`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[allow(
@@ -124,6 +155,8 @@ pub struct LogicOptOpts {
     /// already run in this call (`logic_opt.reuse`). Off runs every window; the netlist is the
     /// same.
     pub reuse: bool,
+    /// The engine that runs the script of a job.
+    pub engine: Engine,
 }
 
 /// What became of a job.
@@ -477,6 +510,15 @@ fn logic_opt_run(
     live: &Live,
 ) -> Result<OptReport, Vec<Diagnostic>> {
     let mut report = logic_opt_rounds(ir, env, lib, opts, windows, progress, cache, live)?;
+    if opts.engine == Engine::Native && opts.recipes >= 2 {
+        report.diags.push(Diagnostic::new(
+            SYN0224,
+            format!(
+                "the native engine leaves out {} of the sweeping script until its port lands; the worker runs it",
+                native::PLACEHOLDERS.join(", ")
+            ),
+        ));
+    }
     // With region cuts off the array jobs run, so no gate is held (`SYN0922` says so).
     if opts.recipes > 0 && opts.region_cuts {
         let (regions, gates) = array_regions_held(ir);
@@ -1343,7 +1385,8 @@ fn run_job(
         form,
         context: Context::empty()
             .with_recipes(opts.recipes)
-            .with_check(opts.check),
+            .with_check(opts.check)
+            .with_engine(opts.engine),
     });
     let key = cache.key(&parts);
     let ident = (parts.form.hash(), parts.context.hash());
@@ -1466,18 +1509,24 @@ fn execute_inner(
         "worker",
         bytes_in,
         recipe = exchange.script.as_str(),
+        engine = opts.engine.code(),
         and_before = before.ands,
         and_after = tracing::field::Empty,
     );
     let outcome = {
         let _s = worker_span.enter();
-        run(
-            &wenv,
-            exchange,
-            &AbcInput { aig: bytes },
-            Budgets { conflicts: 0 },
-            &task,
-        )
+        match opts.engine {
+            Engine::Worker => run(
+                &wenv,
+                exchange,
+                &AbcInput { aig: bytes },
+                Budgets { conflicts: 0 },
+                &task,
+            ),
+            // In process: no file, no process; the answers come back as the worker's do.
+            Engine::Native => native::run(&exported, opts.recipes, opts.conflicts, &child)
+                .map(Outcome::Done),
+        }
     };
     // A worker that cannot run is a verdict of the key; the first window with the key in
     // window order names it when the results are used.

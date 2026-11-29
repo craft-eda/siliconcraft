@@ -15,7 +15,7 @@ use sc_check::CheckKnobs;
 use sc_kernel::{Ctx, TaskKey};
 use sc_synth::codes::{SYN0001, SYN0206, SYN0207};
 use sc_synth::logic_opt::AnswerCheck;
-use sc_synth::{DontUse, LogicOptKnobs, LogicOptOpts, MatchLib, WindowSettings, logic_opt_live};
+use sc_synth::{DontUse, Engine, LogicOptKnobs, LogicOptOpts, MatchLib, WindowSettings, logic_opt_live};
 use sc_worker::WorkerEnv;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -198,7 +198,7 @@ command = "synth.logic_opt"
         .with_see_also(&["synth.lower", "lib.load"])
         .with_diagnostics(&[
             "SYN0001", "SYN0201", "SYN0202", "SYN0203", "SYN0204", "SYN0206",
-            "SYN0207", "SYN0208", "SYN0209", "SYN0210", "SYN0211", "SYN0212", "SYN0214", "SYN0215", "SYN0216", "SYN0301", "SYN0303", "WRK0001", "WRK0003",
+            "SYN0207", "SYN0208", "SYN0209", "SYN0210", "SYN0211", "SYN0212", "SYN0214", "SYN0215", "SYN0216", "SYN0223", "SYN0224", "SYN0301", "SYN0303", "WRK0001", "WRK0003",
         ])
         .with_undoable(true)
         .with_cancellable(true)
@@ -249,6 +249,7 @@ command = "synth.logic_opt"
             conflicts: u64::try_from(knobs.conflicts).unwrap_or(1),
             seed: ctx.env.rng(TaskKey(0)).next_u64(),
             reuse: knobs.reuse,
+            engine: Engine::from_name(&knobs.engine).unwrap_or(Engine::Worker),
         };
         // A module that received a copy of `synth.lower` (it has a scope tree: the top with
         // every instance copied into it, or a parent content with the instances of the

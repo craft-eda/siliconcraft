@@ -114,6 +114,10 @@ pub const SYN0214: Code = Code::note("SYN0214");
 pub const SYN0215: Code = Code::note("SYN0215");
 /// The answer of the worker is used although the self-check did not prove it.
 pub const SYN0216: Code = Code::warning("SYN0216");
+/// A pass of the native engine failed on a job.
+pub const SYN0223: Code = Code::error("SYN0223");
+/// The native engine leaves out a command of the worker script.
+pub const SYN0224: Code = Code::note("SYN0224");
 /// A divide or remainder by the constant 0 was lowered to 0.
 pub const SYN0113: Code = Code::note("SYN0113");
 /// No usable cell implements a function the synthesis needs.
@@ -826,6 +830,16 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0216,
         summary: "the answer of a worker is used although the self-check did not prove it",
         explanation: "With `logic_opt.check` set to `prove`, the self-check of the answer of a job found no output that differs, but it did not prove every output equal within the conflict budget of a solver call (`logic_opt.conflicts`). The check stops at the first open output and simulates the others, so the outputs after it are checked on the patterns only. The answer is used: an answer that is not proved is never refused for that. The message names the job, the budget and the first open output. A difference that the check finds still refuses the answer (`SYN0204`). The step counts these jobs in `checked_unproved`. Severity: warning.",
+    },
+    CodeInfo {
+        code: SYN0223,
+        summary: "a pass of the native engine failed on a job",
+        explanation: "With `logic_opt.engine` set to `native`, a pass of the script (`balance`, `rewrite`, `refactor`, `resub`, `&fraig -x`) returned an error on the job, or the job is not a combinational AIG the passes can read. The message names the command and the cause. The step stops and the design is not changed, as for a worker that cannot run (`SYN0201`). Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0224,
+        summary: "the native engine leaves out a command of the worker script",
+        explanation: "With `logic_opt.engine` set to `native` and `logic_opt.recipes` 2, the sweeping script runs without the commands whose port is not in `sc-logic` yet (`&dc2`), so a job gets less optimisation than the worker gives. The message names the commands. It is raised once for each run. Severity: note.",
     },
     CodeInfo {
         code: SYN0301,

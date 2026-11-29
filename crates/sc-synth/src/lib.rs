@@ -49,6 +49,7 @@ pub mod rewrite;
 pub mod share_exclusive;
 pub mod shared;
 pub mod specialise;
+pub mod strash;
 pub mod stored;
 pub mod sweep;
 pub mod timing;
@@ -78,7 +79,7 @@ pub use knobs::{
     ProviderKnobs, SynthKnobs, WireTrialKnobs, WordPassKnobs,
 };
 pub use logic_opt::{
-    AbcExchange, JobStatus, LogicOptOpts, OptReport, PlanStats, RefusalStats, ResultCache,
+    AbcExchange, Engine, JobStatus, LogicOptOpts, OptReport, PlanStats, RefusalStats, ResultCache,
     ReuseStats, WindowSettings, jobs, logic_opt, logic_opt_cached, logic_opt_live,
     logic_opt_planned, logic_opt_with,
 };
@@ -118,6 +119,7 @@ pub use stored::{
     LIT_NETS, MAP_RECORD, MapRecord, RelationKind, RelationRow, SEQ_RELATIONS, SeqRelations,
     StoredLitNets,
 };
+pub use strash::{Strash, StrashReport};
 pub use sweep::{BitRefinement, BitSubject, ModuleRemoval, RemoveUnread};
 pub use timing::{
     Bounds, DelayMode, LitNets, ModuleNets, NetShape, NetWire, NoWire, PlacedWire, RegionBounds,

@@ -129,6 +129,9 @@ pub struct Context {
     /// How the answer is checked (`logic_opt.check`, [`AnswerCheck::code`]): a verdict reached
     /// by simulation is not a proof, so a key made under another check is another key.
     pub check: u8,
+    /// The engine of the run (`logic_opt.engine`, [`Engine::code`](super::Engine::code)): the
+    /// two engines give different answers for the same window.
+    pub engine: u8,
 }
 
 impl Context {
@@ -157,6 +160,7 @@ impl Context {
             out_unread,
             recipes: 0,
             check: 0,
+            engine: 0,
         }
     }
 
@@ -171,6 +175,13 @@ impl Context {
     #[must_use]
     pub fn with_recipes(mut self, recipes: u32) -> Context {
         self.recipes = recipes;
+        self
+    }
+
+    /// The context with the engine of the run.
+    #[must_use]
+    pub fn with_engine(mut self, engine: super::Engine) -> Context {
+        self.engine = engine.code();
         self
     }
 
@@ -202,6 +213,7 @@ impl Context {
         }
         h.update(&self.recipes.to_le_bytes());
         h.update(&[self.check]);
+        h.update(&[self.engine]);
         first16(&h.finalize())
     }
 }

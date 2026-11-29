@@ -73,6 +73,7 @@ fn opts(conflicts: u64) -> LogicOptOpts {
         conflicts,
         seed: 7,
         reuse: true,
+        engine: sc_synth::Engine::Worker,
     }
 }
 
