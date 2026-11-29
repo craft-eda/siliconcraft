@@ -17,6 +17,7 @@ default-members = [
   "crates/sc-buffer",
   "crates/sc-check",
   "crates/sc-cli",
+  "crates/sc-cmd-pass",
   "crates/sc-core",
   "crates/sc-ctree",
   "crates/sc-cts",

@@ -70,6 +70,7 @@
 "sc-equiv-net" = 3
 "sc-equiv-search" = 3
 "sc-equiv-cert" = 3
+"sc-cmd-pass" = 4
 "sc-app" = 5
 "sc-cli" = 6
 "sc-server" = 6
@@ -171,8 +172,8 @@ modules = [
   "stream",
   "trace.rs",
 ]
-# The files of `modules` that may hold commands (`db.migrate`, the `pass.<ir>` commands).
-commands = ["builtin.rs", "passes.rs"]
+# The files of `modules` that may hold commands (`db.migrate`).
+commands = ["builtin.rs"]
 
 # Places that are still in `sc-app` and move to a command crate or a domain crate, each with the
 # slice that moves it. They may hold commands until they move.

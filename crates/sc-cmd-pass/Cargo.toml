@@ -1,0 +1,20 @@
+[package]
+name = "sc-cmd-pass"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+sc-api = { path = "../sc-api" }
+sc-kernel = { path = "../sc-kernel" }
+sc-pass = { path = "../sc-pass" }
+sc-synth = { path = "../sc-synth" }
+schemars = "1.2.3"
+serde = { version = "1.0.229", features = ["derive"] }
+
+[dev-dependencies]
+sc-db = { path = "../sc-db" }

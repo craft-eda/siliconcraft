@@ -76,7 +76,6 @@ pub(crate) const OWNER_PENDING: &str = "sc-app (pending)";
 /// The commands `sc-app` registers under its own stamp.
 fn infrastructure(reg: &mut dyn sc_api::command::Registry<Ctx>, _build: &BuildId) {
     crate::builtin::add_infrastructure(reg);
-    crate::passes::add_pass_commands(reg);
 }
 
 /// The commands of the modules that have not moved yet.
@@ -136,13 +135,19 @@ fn add_standard_knobs(reg: &mut Registry) {
 }
 
 /// The one list of the crates that register commands, in registration order.
-pub(crate) fn entries() -> [CrateEntry<Ctx, BuildId>; 2] {
+pub(crate) fn entries() -> [CrateEntry<Ctx, BuildId>; 3] {
     [
         CrateEntry {
             krate: OWNER_APP,
             about: "The infrastructure commands of the application core.",
             codes: &[],
             register: infrastructure,
+        },
+        CrateEntry {
+            krate: "sc-cmd-pass",
+            about: "The generic pass commands, `pass.word` and `pass.bit`.",
+            codes: &[],
+            register: |reg, _| sc_cmd_pass::add_pass_commands(reg),
         },
         CrateEntry {
             krate: OWNER_PENDING,
@@ -155,7 +160,7 @@ pub(crate) fn entries() -> [CrateEntry<Ctx, BuildId>; 2] {
 
 /// Whether `sc-app` may register command `id` under its own stamp.
 fn app_owns(id: &str) -> bool {
-    id == "db.migrate" || id.starts_with("pass.")
+    id == "db.migrate"
 }
 
 impl Default for Registry {

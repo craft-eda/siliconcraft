@@ -4943,6 +4943,7 @@ dependencies = [
  "sc-bookshelf",
  "sc-buffer",
  "sc-check",
+ "sc-cmd-pass",
  "sc-core",
  "sc-ctree",
  "sc-cts",
@@ -5099,6 +5100,19 @@ dependencies = [
  "tree-sitter",
  "tree-sitter-systemverilog",
  "unicode-width",
+]
+
+[[package]]
+name = "sc-cmd-pass"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
+ "sc-db",
+ "sc-kernel",
+ "sc-pass",
+ "sc-synth",
+ "schemars 1.2.3",
+ "serde",
 ]
 
 [[package]]

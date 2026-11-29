@@ -478,10 +478,6 @@ pub(crate) const START_ROOT: Code = Code::error("APP0706");
 pub(crate) const SILENT_FAILURE: Code = Code::error("APP0801");
 /// A query of the library set ran on a design with no library.
 pub(crate) const NO_LIBRARY: Code = Code::error("APP0802");
-/// `pass.word` or `pass.bit` cannot read its input file.
-pub(crate) const PASS_READ: Code = Code::error("APP0803");
-/// `pass.word` or `pass.bit` cannot write its output file.
-pub(crate) const PASS_WRITE: Code = Code::error("APP0804");
 
 /// The library has no tie cell for a constant that the design uses.
 pub(crate) const TIE_NO_CELL: Code = Code::error("APP0901");
@@ -1431,16 +1427,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A command failed, but it returned no error diagnostic. This is an internal error: a command must explain every failure. The message names the command's work. Report it with the inputs. Severity: error.",
     },
     CodeInfo {
-        code: PASS_READ,
-        summary: "a pass command cannot read its input file",
-        explanation: "`pass.word` and `pass.bit` read the IR text from the file of `path`. The file does not exist, is not readable or is not UTF-8 text. The message names the file and the cause. Nothing runs. Severity: error.",
-    },
-    CodeInfo {
-        code: PASS_WRITE,
-        summary: "a pass command cannot write its output file",
-        explanation: "`pass.word` and `pass.bit` ran the pipeline, but the file of `out` cannot be written. The message names the file and the cause. The result is lost. Severity: error.",
-    },
-    CodeInfo {
         code: NO_LIBRARY,
         summary: "no library is loaded",
         explanation: "A command that reads the compiled libraries of the design ran when the design has none. Run `lib.load` first. The message names the command. Severity: error.",
@@ -2003,6 +1989,11 @@ pub fn registered() -> Vec<CrateCodes> {
     ];
     all.extend(equiv_codes());
     all.push(CrateCodes {
+        krate: "sc-cmd-pass",
+        about: "The generic pass commands (`PCM`).",
+        codes: &[sc_cmd_pass::CODES],
+    });
+    all.push(CrateCodes {
         krate: "sc-app",
         about: "The registry and the application (`APP`).",
         codes: &[CODES],
@@ -2029,6 +2020,7 @@ mod tests {
                 "sc-equiv-word",
                 "sc-equiv-model",
                 "sc-equiv-net",
+                "sc-cmd-pass",
                 "sc-app"
             ]
         );
