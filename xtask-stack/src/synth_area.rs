@@ -859,16 +859,20 @@ mod tests {
         // The steps run in this order.
         let order: Vec<&str> = flow.steps.iter().map(|s| s.command.as_str()).collect();
         let pos = |c: &str| order.iter().position(|x| *x == c).unwrap();
-        assert!(pos("synth.lower") < pos("synth.remove_unread"));
-        assert!(pos("synth.remove_unread") < pos("synth.logic_opt"));
-        assert!(pos("synth.logic_opt") < pos("synth.clock_gating"));
-        assert!(pos("synth.clock_gating") < pos("io.read_sdc"));
-        assert!(pos("io.read_sdc") < pos("synth.map"));
-        assert!(pos("synth.map") < pos("synth.insert_ties"));
-        assert!(pos("synth.insert_ties") < pos("design.uniquify"));
-        assert!(pos("design.uniquify") < pos("timing.drc"));
-        assert!(pos("timing.drc") < pos("opt.buffer"));
-        assert!(pos("opt.buffer") < order.iter().rposition(|x| *x == "timing.drc").unwrap());
+        // The constraints come before the synthesis, which runs in two parts around the first
+        // count of the design rules.
+        let synth: Vec<usize> = order
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| **c == "synthesize")
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(synth.len(), 2);
+        assert!(pos("elaborate") < pos("io.read_sdc"));
+        assert!(pos("io.read_sdc") < synth[0]);
+        assert!(synth[0] < pos("timing.drc"));
+        assert!(pos("timing.drc") < synth[1]);
+        assert!(synth[1] < order.iter().rposition(|x| *x == "timing.drc").unwrap());
         assert_eq!(order.iter().filter(|x| **x == "timing.drc").count(), 2);
         assert!(order.iter().rposition(|x| *x == "timing.drc").unwrap() < pos("synth.check"));
         assert!(pos("synth.check") < pos("io.write_verilog"));
