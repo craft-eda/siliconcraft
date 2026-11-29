@@ -160,6 +160,7 @@ fn recipe_time() {
         let aig = sc_aiger::read(&bytes, f).expect("parse");
         let mut cur: Xag = from_aig(&aig).expect("net");
         println!("{name}: {} ANDs in", cur.num_gates());
+        let loaded = peak_kib(std::process::id()).unwrap_or(0);
         let (mut total, mut total_cpu) = (0.0, 0.0);
         let mut prev_abc = abc.as_ref().map_or(0.0, |a| abc_run(a, f, &["strash"]).1);
         let (mut abc_wall, mut abc_cpu) = (0.0, 0.0);

@@ -54,6 +54,55 @@ pub enum Obj {
 
 mod aigpkg;
 
+/// The fanouts of a node, in list order. Most nodes have three or fewer, which stay inline (no
+/// allocation per node); a longer list lives in `heap` as a whole, so the list is always one
+/// slice.
+#[derive(Clone, Debug, Default)]
+struct FanList {
+    len: u32,
+    inline: [u32; 3],
+    heap: Vec<u32>,
+}
+
+impl FanList {
+    fn push(&mut self, x: u32) {
+        let n = self.len as usize;
+        if self.heap.is_empty() && n < 3 {
+            self.inline[n] = x;
+        } else {
+            if self.heap.is_empty() {
+                self.heap.extend_from_slice(&self.inline);
+            }
+            self.heap.push(x);
+        }
+        self.len += 1;
+    }
+
+    /// Removes the first entry equal to `x`, the order of the rest kept.
+    fn remove_first(&mut self, x: u32) {
+        let Some(p) = self.iter().position(|&e| e == x) else {
+            return;
+        };
+        if self.heap.is_empty() {
+            self.inline.copy_within(p + 1..self.len as usize, p);
+        } else {
+            self.heap.remove(p);
+        }
+        self.len -= 1;
+    }
+}
+
+impl std::ops::Deref for FanList {
+    type Target = [u32];
+    fn deref(&self) -> &[u32] {
+        if self.heap.is_empty() {
+            &self.inline[..self.len as usize]
+        } else {
+            &self.heap
+        }
+    }
+}
+
 /// The hash table of the AND nodes (`Abc_AigAnd`'s table): key is the two fanin literals, value
 /// the node. Open addressing on one array, looked up only, never iterated, so the order of
 /// the slots reaches no output. Sized by the nodes it holds.
@@ -148,7 +197,7 @@ impl PairTable {
 #[derive(Clone, Debug)]
 pub struct IncAig {
     objs: Vec<Obj>,
-    fanouts: Vec<Vec<u32>>,
+    fanouts: Vec<FanList>,
     level: Vec<u32>,
     rlevel: Vec<u32>,
     table: PairTable,
@@ -216,7 +265,7 @@ impl IncAig {
     fn push(&mut self, o: Obj, level: u32) -> u32 {
         let id = u32::try_from(self.objs.len()).unwrap_or(u32::MAX);
         self.objs.push(o);
-        self.fanouts.push(Vec::new());
+        self.fanouts.push(FanList::default());
         self.level.push(level);
         self.rlevel.push(0);
         self.mark_a.push(false);
@@ -321,10 +370,7 @@ impl IncAig {
     }
 
     fn remove_fanout(&mut self, of: u32, who: u32) {
-        let v = &mut self.fanouts[of as usize];
-        if let Some(p) = v.iter().position(|&x| x == who) {
-            v.remove(p);
-        }
+        self.fanouts[of as usize].remove_first(who);
     }
 
     /// Adds an output without a driver; drive it with [`IncAig::set_output`]. Outputs come
@@ -582,7 +628,7 @@ impl IncAig {
     }
 
     fn replace_int(&mut self, old: u32, new: Lit, update_level: bool) {
-        let fanouts: Vec<u32> = self.fanouts[old as usize].clone();
+        let fanouts: Vec<u32> = self.fanouts[old as usize].to_vec();
         for fo in fanouts {
             if let Obj::Output(d) = self.obj(fo) {
                 let f1 = new.node();
@@ -702,7 +748,7 @@ impl IncAig {
             let row = std::mem::take(&mut self.levels_a[at]);
             for id in row.into_iter().flatten() {
                 self.mark_a[id as usize] = false;
-                let fos: Vec<u32> = self.fanouts[id as usize].clone();
+                let fos: Vec<u32> = self.fanouts[id as usize].to_vec();
                 for fo in fos {
                     let Obj::And(f) = self.obj(fo) else {
                         continue;

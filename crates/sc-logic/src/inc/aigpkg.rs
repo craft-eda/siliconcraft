@@ -283,7 +283,7 @@ impl IncAig {
                 if self.level[t as usize] as usize == lev {
                     continue;
                 }
-                let fos: Vec<u32> = self.fanouts[t as usize].clone();
+                let fos: Vec<u32> = self.fanouts[t as usize].to_vec();
                 for fo in fos {
                     if self.is_and(fo) && !self.mark_a[fo as usize] {
                         Self::push_at(&mut by_level, self.level[fo as usize], fo);
