@@ -4,7 +4,9 @@
 mod bless;
 mod case;
 mod check;
+mod driver;
 
 pub use bless::bless;
-pub use case::{Case, CaseError};
+pub use case::{Case, CaseError, Reference};
 pub use check::{Check, Kind, matches};
+pub use driver::{Failure, Outcome, Run, run_case};

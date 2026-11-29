@@ -4,7 +4,7 @@
 //! file      := { line }
 //! line      := directive | input
 //! directive := "# " keyword ": " text      the text is the rest of the line
-//! keyword   := RUN | EXPECT-DIAG | MUTATE | CHECK | CHECK-NEXT | CHECK-NOT | CHECK-DAG
+//! keyword   := RUN | EXPECT-DIAG | EXPECT-REF | MUTATE | CHECK | CHECK-NEXT | CHECK-NOT | CHECK-DAG
 //! input     := any other line                the IR text, in order, with its own line ends
 //! ```
 //!
@@ -23,12 +23,68 @@ pub struct Case {
     pub run: String,
     /// The code of `EXPECT-DIAG:`.
     pub expect_diag: Option<String>,
+    /// The `EXPECT-REF:` line: a recorded output of a published tool.
+    pub reference: Option<Reference>,
     /// The names of the `MUTATE:` lines, in order.
     pub mutate: Vec<String>,
     /// The `CHECK` lines, in order.
     pub checks: Vec<Check>,
     /// The input: every line that is not a directive, each with its `\n`.
     pub input: String,
+}
+
+/// The recorded output of a published tool that the result is compared with
+/// (`EXPECT-REF: <tool> "<command>" <commit> <file> <compare> <date>`). The command has the
+/// input and output files as `{in}` and `{out}`; `file` is relative to the case file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reference {
+    /// The tool, such as `abc`.
+    pub tool: String,
+    /// The command that made the file.
+    pub command: String,
+    /// The commit of the tool.
+    pub commit: String,
+    /// The recorded output file.
+    pub file: String,
+    /// How the result is compared: `isomorphic` or `equivalent`.
+    pub compare: String,
+    /// The day it was recorded.
+    pub date: String,
+}
+
+impl Reference {
+    /// Reads the text after `EXPECT-REF:`.
+    ///
+    /// # Errors
+    /// A line that is not `<tool> "<command>" <commit> <file> <compare> <date>`.
+    pub fn parse(body: &str) -> Result<Reference, String> {
+        let bad = || {
+            "`EXPECT-REF:` is `<tool> \"<command>\" <commit> <file> <compare> <date>`".to_owned()
+        };
+        let (tool, rest) = body.split_once(" \"").ok_or_else(bad)?;
+        let (command, rest) = rest.split_once("\" ").ok_or_else(bad)?;
+        let f: Vec<&str> = rest.split(' ').collect();
+        let [commit, file, compare, date] = f[..] else {
+            return Err(bad());
+        };
+        Ok(Reference {
+            tool: tool.to_owned(),
+            command: command.to_owned(),
+            commit: commit.to_owned(),
+            file: file.to_owned(),
+            compare: compare.to_owned(),
+            date: date.to_owned(),
+        })
+    }
+
+    /// The line as written after `EXPECT-REF:`.
+    #[must_use]
+    pub fn text(&self) -> String {
+        format!(
+            "{} \"{}\" {} {} {} {}",
+            self.tool, self.command, self.commit, self.file, self.compare, self.date
+        )
+    }
 }
 
 /// A case file that does not follow the grammar.
@@ -75,6 +131,7 @@ impl Case {
     pub fn parse(text: &str) -> Result<Case, CaseError> {
         let mut run: Option<String> = None;
         let mut expect_diag: Option<String> = None;
+        let mut reference: Option<Reference> = None;
         let mut mutate = Vec::new();
         let mut checks: Vec<Check> = Vec::new();
         let mut input = String::new();
@@ -98,6 +155,16 @@ impl Case {
                 "EXPECT-DIAG" => {
                     if expect_diag.replace(body.to_owned()).is_some() {
                         return err(n, "a second `EXPECT-DIAG:` line");
+                    }
+                    continue;
+                }
+                "EXPECT-REF" => {
+                    let r = Reference::parse(body).map_err(|m| CaseError {
+                        line: n,
+                        message: m,
+                    })?;
+                    if reference.replace(r).is_some() {
+                        return err(n, "a second `EXPECT-REF:` line");
                     }
                     continue;
                 }
@@ -132,6 +199,7 @@ impl Case {
         Ok(Case {
             run,
             expect_diag,
+            reference,
             mutate,
             checks,
             input,
