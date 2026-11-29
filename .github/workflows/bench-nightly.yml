@@ -56,6 +56,10 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    env:
+      # The scale set's target folder is shared by runners with different checkout paths:
+      # build into the checkout instead (sccache keeps rebuilds cheap).
+      CARGO_TARGET_DIR: target
     outputs:
       run: ${{ steps.stale.outputs.run }}
       elaborate: ${{ steps.stale.outputs.elaborate }}
@@ -68,8 +72,6 @@ jobs:
         with:
           # `stale` diffs against the commit of each recorded result.
           fetch-depth: 0
-      # The target folder of the scale set outlives the runner: name this checkout in it first.
-      - run: nix develop -c cargo xtask target-name
       - id: stale
         run: nix develop -c cargo xtask bench corpus stale ${FORCE:+--force}
       - id: app
@@ -118,8 +120,8 @@ jobs:
     permissions:
       contents: read
     env:
-      # sccache cannot cache incremental builds. CARGO_HOME, CARGO_TARGET_DIR and SCCACHE_DIR
-      # come from the startup script of the VM and live on the cache disk.
+      # sccache cannot cache incremental builds. CARGO_HOME and SCCACHE_DIR come from the
+      # startup script of the VM and live on the cache disk; the build goes into the checkout.
       CARGO_INCREMENTAL: "0"
       SHA: ${{ needs.plan.outputs.sha }}
     steps:
@@ -130,8 +132,6 @@ jobs:
           # The run lasts longer than an App token (one hour), so the checkout keeps no
           # credentials; the last step sets them with a fresh token.
           persist-credentials: false
-      # The target folder is on the cache disk of the VM: name this checkout in it first.
-      - run: nix develop -c cargo xtask target-name
       - run: nix develop -c cargo xtask cache --gcroots --synth
       - name: Elaborate
         if: needs.plan.outputs.elaborate == 'true'
@@ -235,12 +235,13 @@ jobs:
       contents: read
       id-token: write
     env:
+      # The scale set's target folder is shared by runners with different checkout paths:
+      # build into the checkout instead (sccache keeps rebuilds cheap).
+      CARGO_TARGET_DIR: target
       CREATED: ${{ needs.plan.outputs.created }}
       BENCH: ${{ needs.bench.result }}
     steps:
       - uses: actions/checkout@v7
-      # The target folder of the scale set outlives the runner: name this checkout in it first.
-      - run: nix develop -c cargo xtask target-name
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}

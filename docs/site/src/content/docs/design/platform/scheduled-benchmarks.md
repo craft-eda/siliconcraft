@@ -82,7 +82,7 @@ The nix profile of `runner` lives on the cache disk, at `/nix/var/nix/profiles/p
 
 ### Cache upkeep
 
-`bench` starts with `cargo xtask cache --gcroots --synth` and ends, whatever happened, with `nix-collect-garbage --max-freed 50G`. The gcroots keep the live closure, so the collection removes only store paths that no run needs. `CARGO_HOME`, `CARGO_TARGET_DIR` and `SCCACHE_DIR` are on the cache disk; the dev shell sets `RUSTC_WRAPPER` to its sccache wrapper (incremental compilations bypass sccache).
+`bench` starts with `cargo xtask cache --gcroots --synth` and ends, whatever happened, with `nix-collect-garbage --max-freed 50G`. The gcroots keep the live closure, so the collection removes only store paths that no run needs. `CARGO_HOME` and `SCCACHE_DIR` are on the cache disk and the build goes into `target/` of the checkout; the dev shell sets `RUSTC_WRAPPER` to its sccache wrapper (incremental compilations bypass sccache).
 
 ### Run folders
 
@@ -127,7 +127,7 @@ A stockout shows on the finished insert operation, not on the call. `create` the
 - The last recorded `sc-synth-sky130` sweep (2026-11-03) had 20 designs and about 3600 s of summed wall time on a 16-thread, 64 GB host, with step caps of 1800 s CPU, 7200 s wall and 12 GiB.
 - Machine choice, measured on 2026-11-10. That sweep used 1.57 threads per design on average (5642 s CPU over 3603 s wall) and peaked at 11.5 GB (redmule). The run therefore uses `--jobs 4` on 16 vCPU and 64 GB, which keeps the per-step memory cap at 16 GB, above the peak.
 - `n4d-standard-16` (AMD Turin, 4.1 GHz maximum boost) had the lowest spot price among the types with the fastest threads: about 0.18 USD per hour in us-east1. The source is the price list at gcloud-compute.com, read on 2026-11-08. For comparison, `c3d-standard-16` costs 0.17 USD per hour in us-central1 and 0.46 USD per hour in europe-west4, and `c4d-standard-16` 0.32 USD per hour in us-central1.
-- N4D supports only Hyperdisk, so the boot and cache disks are Hyperdisk Balanced. The cache disk (100 GB, zone us-east1-b) holds the `.#synth` closure (4.1 GB), `target/` (13 GB) and the cargo registry (1.1 GB). The cache is kept between runs; a weekly snapshot protects it.
+- N4D supports only Hyperdisk, so the boot and cache disks are Hyperdisk Balanced. The cache disk (100 GB, zone us-east1-b) holds the `.#synth` closure (4.1 GB), the sccache folder and the cargo registry (1.1 GB). The cache is kept between runs; a weekly snapshot protects it.
 - Size of a run folder, measured on 2026-11-14 with `bench corpus pnr --variant spi_host.default --kit sky130` and `bench upload --dry-run`: 127 files and 92.4 MB, 126 of them (92.3 MB) in the variant folder. Five files hold 90 % of it: `routed.def` 32.6 MB, the checkpoint `timing_route.sckpt` 30.1 MB, `placed.def` 10.5 MB, `design.guide` 7.5 MB and `drc_before.log` 5.8 MB.
 - Tests are pure and written to fail first: the stale decision on temporary git repositories, the merge rule, the retry ladder, the summary text, the commit subject, the instance request for spot and standard, and the stockout classifier, and the key layout, index lines, sweep selection and dry-run text of `bench upload`.
 

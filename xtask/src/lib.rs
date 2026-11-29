@@ -175,10 +175,6 @@ pub enum Command {
     /// Fuzz a reader with cargo-fuzz (optional; not part of CI).
     #[command(disable_help_flag = true)]
     Fuzz(Forward),
-    /// Name this checkout in the target folder (`CARGO_TARGET_DIR`) when the folder names no
-    /// tree, so the claim accepts a build made before it. For a job that starts on a host with a
-    /// persistent target folder, before its first cargo build.
-    TargetName,
     /// Manage the self-hosted CI runner on this machine.
     Runner {
         #[command(subcommand)]
@@ -349,10 +345,6 @@ pub fn run(cli: Cli) -> Result<()> {
         } => run_build_time(target_dir, runs, only, out, record),
         Command::Ratchet { bless } => ratchet::run(&workspace_root(), bless),
         Command::Labels { prune } => labels::sync(&workspace_root(), prune),
-        Command::TargetName => {
-            eprintln!("{}", claim::name_own(&workspace_root())?);
-            Ok(())
-        }
         Command::Runner { action } => runner::run(&action),
         Command::Bot { action } => bot::run(&action),
         Command::Worktree { action } => worktree::run(&action),

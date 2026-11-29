@@ -44,8 +44,8 @@ mountpoint -q /mnt/cache || mount -o discard,defaults "$DEV" /mnt/cache
 mkdir -p /mnt/cache/nix /nix
 mountpoint -q /nix || mount --bind /mnt/cache/nix /nix
 id runner >/dev/null 2>&1 || useradd -m -u {RUNNER_UID} -s /bin/bash runner
-mkdir -p /mnt/cache/cargo-home /mnt/cache/target /mnt/cache/sccache
-chown runner:runner /mnt/cache /mnt/cache/nix /mnt/cache/cargo-home /mnt/cache/target /mnt/cache/sccache
+mkdir -p /mnt/cache/cargo-home /mnt/cache/sccache
+chown runner:runner /mnt/cache /mnt/cache/nix /mnt/cache/cargo-home /mnt/cache/sccache
 apt-get update -qq
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl xz-utils git ca-certificates sudo
 # The profile of runner lives on the cache disk: nix follows an existing ~/.nix-profile link.
@@ -71,7 +71,6 @@ JIT=$(curl -fsS -H 'Metadata-Flavor: Google' http://metadata.google.internal/com
 sudo -u runner -H env \
   PATH="/home/runner/.nix-profile/bin:/usr/local/bin:/usr/bin:/bin" \
   CARGO_HOME=/mnt/cache/cargo-home \
-  CARGO_TARGET_DIR=/mnt/cache/target \
   SCCACHE_DIR=/mnt/cache/sccache \
   SCCACHE_CACHE_SIZE=50G \
   CARGO_INCREMENTAL=0 \
@@ -113,7 +112,6 @@ mod tests {
         let s = startup_script();
         for line in [
             "CARGO_HOME=/mnt/cache/cargo-home",
-            "CARGO_TARGET_DIR=/mnt/cache/target",
             "SCCACHE_DIR=/mnt/cache/sccache",
             "SCCACHE_CACHE_SIZE=50G",
             "CARGO_INCREMENTAL=0",
