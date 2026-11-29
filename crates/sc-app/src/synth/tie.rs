@@ -22,7 +22,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::stats::{NetlistStats, netlist_stats};
-use crate::builtin::fail;
+use sc_kernel::fail;
 use crate::codes::{
     TIE_CELL_CHOICE, TIE_CELL_EXCLUDED, TIE_CELL_FLAGGED, TIE_CONSTANT_DRIVEN, TIE_NO_CELL,
     TIE_UNPLACED,

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
+use sc_api::diag::{Diagnostic, Severity};
 use sc_api::event::EventBuf;
 use sc_api::knob::{KnobValue, KnobValues};
 use sc_api::live::Live;
@@ -39,6 +39,28 @@ impl Ctx {
             env: Env::default(),
         }
     }
+}
+
+/// Emits every diagnostic but the first error and returns that error as the failure of the
+/// command. The runner records the returned error once, so it is not also emitted. Without an
+/// error, everything is emitted and the failure is the internal error `APP0801`, which names
+/// `what`.
+pub fn fail(ctx: &mut Ctx, diags: Vec<Diagnostic>, what: &str) -> Diagnostic {
+    let first = diags.iter().position(|d| d.severity() == Severity::Error);
+    let mut failure = None;
+    for (i, d) in diags.into_iter().enumerate() {
+        if Some(i) == first {
+            failure = Some(d);
+        } else {
+            ctx.env.emit(d);
+        }
+    }
+    failure.unwrap_or_else(|| {
+        Diagnostic::new(
+            crate::codes::SILENT_FAILURE,
+            format!("{what} failed without an error diagnostic"),
+        )
+    })
 }
 
 /// The bounds of a query command run by the viewer server.
@@ -216,6 +238,18 @@ mod tests {
         assert_eq!(diags.len(), 1);
         assert_eq!(diags[0].2.code(), Code::warning("KRN0001"));
         assert_eq!(ctx.env.backends["demo"], "cpu");
+    }
+
+    #[test]
+    fn fail_without_an_error_is_app0801() {
+        let mut ctx = Ctx::new(Db::new());
+        let warn = Diagnostic::new(Code::warning("KRN0001"), "w");
+        let e = super::fail(&mut ctx, vec![warn.clone()], "doing x");
+        assert_eq!(e.code().as_str(), "APP0801");
+        assert!(e.message.contains("doing x"), "{}", e.message);
+        let (events, _) = ctx.env.events.take_sorted();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].2, warn);
     }
 
     #[test]

@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::{Diagnostic, Severity};
+use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
 use sc_db::checkpoint::{CheckpointError, migrate};
@@ -13,7 +13,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::buildid::BuildId;
-use crate::codes;
 
 /// Adds the built-in commands to `reg`.
 pub(crate) fn add_infrastructure(reg: &mut dyn sc_api::command::Registry<Ctx>) {
@@ -318,28 +317,6 @@ pub struct LibBuilt {
     pub out: String,
 }
 
-/// Emits every diagnostic but the first error and returns that error as the failure of the
-/// command. The runner records the returned error once, so it is not also emitted. Without an
-/// error, everything is emitted and the failure is the internal error `APP0801`, which names
-/// `what`.
-pub(crate) fn fail(ctx: &mut Ctx, diags: Vec<Diagnostic>, what: &str) -> Diagnostic {
-    let first = diags.iter().position(|d| d.severity() == Severity::Error);
-    let mut failure = None;
-    for (i, d) in diags.into_iter().enumerate() {
-        if Some(i) == first {
-            failure = Some(d);
-        } else {
-            ctx.env.emit(d);
-        }
-    }
-    failure.unwrap_or_else(|| {
-        Diagnostic::new(
-            codes::SILENT_FAILURE,
-            format!("{what} failed without an error diagnostic"),
-        )
-    })
-}
-
 /// `lib.build` lives here and not in `sc-libbuild`, which cannot depend on the kernel context.
 struct LibBuildCmd {
     /// The build id, the tool version of the library.
@@ -420,7 +397,7 @@ impl Command<Ctx> for LibBuildCmd {
                     out: p.out,
                 })
             }
-            Err(diags) => Err(fail(ctx, diags, &format!("building `{}`", p.out))),
+            Err(diags) => Err(sc_kernel::fail(ctx, diags, &format!("building `{}`", p.out))),
         }
     }
 }
@@ -770,19 +747,6 @@ mod tests {
         assert_eq!(m.outputs, ["out"]);
         assert!(m.requires.is_empty() && m.provides.is_empty() && m.invalidates.is_empty());
         assert!(reg.knob("lib.fit.gain_min").is_some());
-    }
-
-    #[test]
-    fn fail_without_an_error_is_app0801() {
-        let mut ctx = lib_ctx();
-        let warn =
-            Diagnostic::new(sc_format::IO0002, "w").with_severity(sc_api::diag::Severity::Warning);
-        let e = super::fail(&mut ctx, vec![warn.clone()], "doing x");
-        assert_eq!(e.code().as_str(), "APP0801");
-        assert!(e.message.contains("doing x"), "{}", e.message);
-        let (events, _) = ctx.env.events.take_sorted();
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].2, warn);
     }
 
     #[test]

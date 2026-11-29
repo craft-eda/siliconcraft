@@ -42,7 +42,7 @@ use super::repair::{
 };
 use super::source::{self, NetJob, Skip, Source};
 use super::trial_def;
-use crate::builtin::fail;
+use sc_kernel::fail;
 use crate::synth::stats::{NetlistStats, netlist_stats};
 use sc_opt::HierState;
 use sc_opt::trial::trial_placement;

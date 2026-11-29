@@ -28,8 +28,17 @@ pub(crate) const ANALYSIS_TYPE: Code = Code::error("KRN0011");
 /// The sync of a kept analysis value before a step failed, and the value was dropped.
 pub(crate) const ANALYSIS_SYNC: Code = Code::note("KRN0012");
 
+/// A command failed and gave no error diagnostic (raised by `fail`; the prefix is the one of the
+/// command crates, which share it).
+pub const SILENT_FAILURE: Code = Code::error("APP0801");
+
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
+    CodeInfo {
+        code: SILENT_FAILURE,
+        summary: "command failed without a diagnostic",
+        explanation: "A command failed, but it returned no error diagnostic. This is an internal error: a command must explain every failure. The message names the command's work. Report it with the inputs. Severity: error.",
+    },
     CodeInfo {
         code: BACKEND,
         summary: "requested backend not available, using cpu",

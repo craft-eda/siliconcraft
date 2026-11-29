@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use super::rtl::contract;
 use super::scoped;
 use super::stats::{NetlistStats, netlist_stats};
-use crate::builtin::fail;
+use sc_kernel::fail;
 use crate::dft::DftKnobs;
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {

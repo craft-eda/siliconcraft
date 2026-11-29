@@ -32,7 +32,7 @@ use serde::{Deserialize, Serialize};
 use super::lower_inline::{InlineIn, Inlining, inline_in};
 use super::rtl::contract;
 use super::scan_probe::{AreaCtx, ScanReport, probe};
-use crate::builtin::fail;
+use sc_kernel::fail;
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(LowerCmd));

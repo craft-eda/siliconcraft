@@ -77,7 +77,7 @@ use super::drc_view::{Ready, TimerCfg, knobs as timer_knobs};
 use super::remove_guard;
 use super::repair::{apply_placed, buffer_list};
 use super::source::{Buf, Skip, Source};
-use crate::builtin::fail;
+use sc_kernel::fail;
 use sc_opt::HierState;
 use sc_timing::StepTimers;
 

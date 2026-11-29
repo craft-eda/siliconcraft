@@ -478,8 +478,6 @@ pub(crate) const FACT_RESUME: Code = Code::error("APP0704");
 pub(crate) const CONTRACT_MISSING: Code = Code::error("APP0705");
 /// A start input was given for a first step that has no input step.
 pub(crate) const START_ROOT: Code = Code::error("APP0706");
-/// A command failed and gave no error diagnostic.
-pub(crate) const SILENT_FAILURE: Code = Code::error("APP0801");
 /// A query of the library set ran on a design with no library.
 pub(crate) const NO_LIBRARY: Code = Code::error("APP0802");
 
@@ -1434,11 +1432,6 @@ pub const CODES: &[CodeInfo] = &[
         code: START_ROOT,
         summary: "a start input was given for a step without an input",
         explanation: "The runner got a loaded input to start from, but the first selected step is the root of the flow and works on an empty design. Pass no start input, or select a step that has an input step. Severity: error.",
-    },
-    CodeInfo {
-        code: SILENT_FAILURE,
-        summary: "command failed without a diagnostic",
-        explanation: "A command failed, but it returned no error diagnostic. This is an internal error: a command must explain every failure. The message names the command's work. Report it with the inputs. Severity: error.",
     },
     CodeInfo {
         code: NO_LIBRARY,

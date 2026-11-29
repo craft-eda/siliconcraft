@@ -18,7 +18,7 @@ use sc_power::annotation::{Class, Flag, Report, SourceKind};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::builtin::fail;
+use sc_kernel::fail;
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(ReadSaifCmd));

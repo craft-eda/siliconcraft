@@ -53,7 +53,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::timing_repair::design_area;
-use crate::builtin::fail;
+use sc_kernel::fail;
 use sc_opt::provider::{NetlistTiming, ProviderScope, SlackBudget, StepFigures};
 use sc_opt::rewrite::{RoundView, Sized, drivers_of, in_tree_regime, size_by_gain, topo_order};
 use sc_opt::scoped::exclude_marked;

@@ -98,7 +98,7 @@ use super::drc_view::TimerCfg;
 use super::place_changed::{ChangedPlaced, emit_moves, place_cells, require_legal, stats};
 use super::timing_stage::{Read, Reader, StageCells, edges, pins};
 use super::timing_swap::{SwapPlan, best_swap};
-use crate::builtin::fail;
+use sc_kernel::fail;
 use sc_opt::HierState;
 use sc_opt::pass_placer::{Moved, PassPlacer, manhattan};
 use sc_timing::StepTimers;

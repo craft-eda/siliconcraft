@@ -51,7 +51,7 @@ use serde::{Deserialize, Serialize};
 
 use super::adder_truth::{Spec, Truth};
 use super::rtl::contract;
-use crate::builtin::fail;
+use sc_kernel::fail;
 use sc_opt::provider::{NetlistTiming, ProviderScope};
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {

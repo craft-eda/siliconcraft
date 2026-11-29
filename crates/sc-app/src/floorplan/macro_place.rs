@@ -173,7 +173,7 @@ fn from_def(
         .map_err(|e| Diagnostic::new(IO0002, format!("cannot read {path}: {e}")))?;
     let (model, notes) = match def::read(&bytes, path) {
         Ok(r) => r,
-        Err(d) => return Err(crate::builtin::fail(ctx, d, "reading DEF")),
+        Err(d) => return Err(sc_kernel::fail(ctx, d, "reading DEF")),
     };
     drop(bytes);
     for n in notes {

@@ -16,7 +16,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::BuildId;
-use crate::builtin::{blake3_text, fail};
+use crate::builtin::blake3_text;
+use sc_kernel::fail;
 
 /// The corner name of the synthetic library set.
 const CORNER: &str = "bookshelf";

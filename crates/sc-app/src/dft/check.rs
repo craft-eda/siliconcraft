@@ -26,7 +26,7 @@ use super::DftKnobs;
 const SCAN_ENABLE: &str = sc_dft::insert::DEFAULT_SCAN_ENABLE;
 const TEST_MODE: &str = sc_dft::insert::DEFAULT_TEST_MODE;
 
-use crate::builtin::fail;
+use sc_kernel::fail;
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(CheckCmd));

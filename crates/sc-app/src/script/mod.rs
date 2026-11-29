@@ -596,7 +596,7 @@ impl ScriptRun {
             self.report.ok = false;
             let d = done.error.unwrap_or_else(|| {
                 Diagnostic::new(
-                    codes::SILENT_FAILURE,
+                    sc_kernel::codes::SILENT_FAILURE,
                     format!("step `{name}` failed and its error was dropped by the policy"),
                 )
                 .with_step(Some(name.clone()))

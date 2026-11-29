@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use super::frontend::{Host, LiveMeter, Real, write};
 use super::knobs::{default_notes, settings};
 use super::meter::JobMeter;
-use crate::builtin::fail;
+use sc_kernel::fail;
 use crate::codes::{EQUIV_FILE, EQUIV_NETLIST_NO_BUNDLE, EQUIV_NO_LIBERTY};
 use crate::synth::elaborate::BlackBoxParam;
 

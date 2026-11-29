@@ -103,7 +103,7 @@ mod tests {
     fn each_crate_uses_its_own_prefixes() {
         let prefixes = [
             ("sc-api", vec!["API"]),
-            ("sc-kernel", vec!["KRN"]),
+            ("sc-kernel", vec!["KRN", "APP"]),
             ("sc-format", vec!["IO"]),
             ("sc-liberty", vec!["LIB"]),
             ("sc-verilog", vec!["VLG"]),

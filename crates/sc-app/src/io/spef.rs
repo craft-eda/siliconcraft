@@ -30,7 +30,7 @@ use sc_spef::{SpefCap, SpefConn, SpefDir, SpefNet, SpefNode, SpefPartner};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::builtin::fail;
+use sc_kernel::fail;
 use crate::codes::{
     SPEF_COUPLING_FOLDED, SPEF_KEPT, SPEF_NET_REFUSED, SPEF_NET_TWICE, SPEF_NET_UNKNOWN,
     SPEF_NODE_UNKNOWN, SPEF_VALUE,
