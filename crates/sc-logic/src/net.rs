@@ -293,17 +293,15 @@ impl Xag {
 
     /// Rebuilds from the outputs. `special(src, node, map)` may give the literal of a gate in the
     /// new network (or `None` for the plain copy); `map` has every operand node that was built.
-    fn rebuild(
-        &self,
-        special: impl Fn(&Xag, u32, &mut Xag, &BTreeMap<u32, Lit>) -> Option<Lit>,
-    ) -> Xag {
+    fn rebuild(&self, special: impl Fn(&Xag, u32, &mut Xag, &[Lit]) -> Option<Lit>) -> Xag {
         let mut out = Xag::new(self.n_inputs).with_two_level(self.two_level);
-        let mut map: BTreeMap<u32, Lit> = BTreeMap::new();
-        map.insert(0, Lit::FALSE);
+        // The literal in the new network of each node, by node number (a dense array: the gates
+        // are numbered in creation order).
+        let mut map: Vec<Lit> = vec![Lit::FALSE; self.num_nodes() as usize];
         for i in 0..self.n_inputs {
-            map.insert(1 + i, out.input(i));
+            map[(1 + i) as usize] = out.input(i);
         }
-        let at = |map: &BTreeMap<u32, Lit>, l: Lit| map[&l.node()].not_if(l.is_compl());
+        let at = |map: &[Lit], l: Lit| map[l.node() as usize].not_if(l.is_compl());
         for n in self.reachable() {
             let Some(&g) = self.gate(n) else { continue };
             let l = special(self, n, &mut out, &map).unwrap_or_else(|| {
@@ -313,7 +311,7 @@ impl Xag {
                     Kind::Xor => out.xor_tagged(a, b, g.tag),
                 }
             });
-            map.insert(n, l);
+            map[n as usize] = l;
         }
         for &o in &self.outputs {
             let l = at(&map, o);
@@ -361,7 +359,7 @@ impl Xag {
             if gain <= 0.0 {
                 return None;
             }
-            let at = |l: Lit| map[&l.node()].not_if(l.is_compl());
+            let at = |l: Lit| map[l.node() as usize].not_if(l.is_compl());
             let (x, y) = (at(s.x), at(s.y));
             Some(out.xor_tagged(x, y, g.tag))
         })
