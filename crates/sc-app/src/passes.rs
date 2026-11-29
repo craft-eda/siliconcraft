@@ -118,6 +118,7 @@ impl Command<Ctx> for PassWordCmd {
             "SYN0001", "SYN0002", "SYN0006", "WRD0201",
         ])
         .with_outputs(&["out"])
+        .with_plain_strings(&["pipeline"])
     }
 
     fn run(&self, _: &mut Ctx, p: PassParams) -> Result<PassRan, Diagnostic> {
@@ -158,6 +159,7 @@ impl Command<Ctx> for PassBitCmd {
             "SYN0001", "SYN0006", "BIT0601",
         ])
         .with_outputs(&["out"])
+        .with_plain_strings(&["pipeline"])
     }
 
     fn run(&self, _: &mut Ctx, p: PassParams) -> Result<PassRan, Diagnostic> {
