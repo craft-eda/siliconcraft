@@ -461,11 +461,14 @@ pub fn run(root: &Path, o: &Opts) -> Result<()> {
             let started = std::time::Instant::now();
             let clock = || started.elapsed().as_secs_f64();
             let me = sc_kernel::run_at(o.threads, || {
+                let host = sc_app::harness_host();
                 measure(
-                    &sc_app::harness_host(),
-                    &ck,
-                    scratch.path(),
-                    &sets,
+                    &sc_cmd_timing::reference::Checkpoint {
+                        host: &host,
+                        path: &ck,
+                        scratch: scratch.path(),
+                        sets: &sets,
+                    },
                     which,
                     &variants(),
                     !o.no_repair,

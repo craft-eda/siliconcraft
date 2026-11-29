@@ -132,10 +132,10 @@ mod tests {
         let mut seen = std::collections::BTreeSet::new();
         for c in CODES {
             assert!(c.code.is_valid(), "{}", c.code.as_str());
-            assert!(c.code.as_str().starts_with("KRN"));
+            assert!(c.code.as_str().starts_with("KRN") || c.code.as_str() == "APP0801");
             assert!(seen.insert(c.code.as_str().to_owned()), "duplicate");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
-        assert_eq!(CODES.len(), 12);
+        assert_eq!(CODES.len(), 13);
     }
 }

@@ -731,13 +731,14 @@ fn the_edit_checks_follow_the_self_check_knob() {
         let mut t = c.db.begin();
         t.connect(pin_of(d, inst(d, "f1"), "D"), Some(wrong))
             .unwrap();
-        let r = sc_app::verify_edit(env, &hier, &t);
+        let r = sc_cmd_timing::verify_edit(env, &hier, &t);
         drop(t);
         // A deleted instance that is no buffer, checked as a strip and as a hold removal.
         let mut t = c.db.begin();
         t.delete_inst(inst(d, "f1")).unwrap();
-        let strip = sc_app::verify_cells_edit(env, &hier, &t, Scope::All(&guard));
-        let hold = sc_app::verify_of_edit(env, &hier, &t, Scope::Marked, sc_db::InstOrigin::Hold);
+        let strip = sc_cmd_timing::verify_cells_edit(env, &hier, &t, Scope::All(&guard));
+        let hold =
+            sc_cmd_timing::verify_of_edit(env, &hier, &t, Scope::Marked, sc_db::InstOrigin::Hold);
         drop(t);
         if on {
             assert_eq!(r.unwrap_err().code().as_str(), SELF_CHECK.as_str());

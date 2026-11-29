@@ -137,11 +137,14 @@ fn run(
     threads: usize,
 ) -> Measurement {
     sc_kernel::run_at(threads, || {
+        let host = sc_app::harness_host();
         measure(
-            &sc_app::harness_host(),
-            ck,
-            scratch,
-            &sets(),
+            &sc_cmd_timing::reference::Checkpoint {
+                host: &host,
+                path: ck,
+                scratch,
+                sets: &sets(),
+            },
             point,
             &variants(),
             repair,

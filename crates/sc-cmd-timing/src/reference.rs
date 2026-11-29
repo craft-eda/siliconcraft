@@ -538,7 +538,20 @@ fn model_side(
     })
 }
 
-/// Measures the model against the real trees on the checkpoint `ckpt`.
+/// The checkpoint a measurement reads: the application side that loads it, the file, the
+/// scratch folder for its copy and the knob settings of the run (`NAME=VALUE`).
+pub struct Checkpoint<'a> {
+    /// Loads the checkpoint and reads settings.
+    pub host: &'a crate::Host<'a>,
+    /// The checkpoint file.
+    pub path: &'a Path,
+    /// A folder for the copy of the checkpoint.
+    pub scratch: &'a Path,
+    /// The settings.
+    pub sets: &'a [String],
+}
+
+/// Measures the model against the real trees on the checkpoint `src`.
 ///
 /// `sets` are the knobs of the run (`NAME=VALUE`: the delay mode, the wire RC, the buffer list,
 /// whatever `opt.buffer` reads); each variant adds its own on top of `timing.buffered = on`.
@@ -548,16 +561,13 @@ fn model_side(
 /// What the load, the placement, the timers or the tree build report.
 #[doc(hidden)]
 pub fn measure(
-    host: &crate::Host<'_>,
-    ckpt: &Path,
-    scratch: &Path,
-    sets: &[String],
+    src: &Checkpoint<'_>,
     point: Point,
     variants: &[VariantSpec],
     repair: bool,
     now: &dyn Fn() -> f64,
 ) -> Result<Measurement, Diagnostic> {
-    let mut ctx = (host.load)(ckpt, scratch, sets)?;
+    let mut ctx = (src.host.load)(src.path, src.scratch, src.sets)?;
     let wk = WireKnobs::from_values(&ctx.env.knobs)?;
     let mut tk = TimingKnobs::from_values(&ctx.env.knobs)?;
     "steiner".clone_into(&mut tk.wire);
@@ -579,7 +589,7 @@ pub fn measure(
             Some(o) => o,
             None => &committed,
         };
-        model_side(host, &ctx, at, variants, now)?
+        model_side(src.host, &ctx, at, variants, now)?
     };
     let trees = real_side(
         &mut ctx,
@@ -592,7 +602,7 @@ pub fn measure(
     )?;
     drop(ctx);
     let repaired = if repair {
-        let mut ctx = (host.load)(ckpt, scratch, sets)?;
+        let mut ctx = (src.host.load)(src.path, src.scratch, src.sets)?;
         Some(real_side(
             &mut ctx,
             point,

@@ -622,11 +622,6 @@ endmodule
 #[test]
 fn no_library_means_no_statistics() {
     assert_eq!(netlist_stats(&Db::new()), None);
-    // The output of a step leaves the object out.
-    let reg = Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap();
-    let mut ctx = Ctx::new(Db::new());
-    let out = run(&reg, "design.uniquify", &mut ctx, json!({})).unwrap();
-    assert_eq!(out, json!({"copies": 0}));
 }
 
 /// The output of the commands carries the statistics.

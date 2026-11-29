@@ -91,7 +91,7 @@ use serde::{Deserialize, Serialize};
 
 mod hold;
 
-pub use hold::HoldOut;
+pub(crate) use hold::HoldOut;
 
 use super::buffer::undo_commits;
 use super::drc_view::TimerCfg;
@@ -111,7 +111,7 @@ pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
 /// and `timing` steer it.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct RepairTimingParams {
+pub(crate) struct RepairTimingParams {
     /// Place the cells each pass resized before the pass is judged. The setup mode puts them on
     /// the nearest free sites with the window scope (the cells around them may move to make
     /// room, the repeaters and gates of a live clock tree are held; `OPT0119` once when the
@@ -140,7 +140,7 @@ pub struct RepairTimingParams {
 /// What `opt.repair_timing` repairs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum Mode {
+pub(crate) enum Mode {
     /// Setup violations, by resizing.
     #[default]
     Setup,
@@ -150,7 +150,7 @@ pub enum Mode {
 
 /// The setup and hold figures of the design.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, JsonSchema)]
-pub struct Figures {
+pub(crate) struct Figures {
     /// The worst setup slack in ps, `null` without a timed endpoint.
     pub setup_wns_ps: Option<f64>,
     /// The total setup slack below `opt.repair_timing.setup_margin` in ps.
@@ -264,7 +264,7 @@ fn hold_harm(base: &[(usize, f64)], now: &[(usize, f64)], ripple: f64) -> HoldHa
 
 /// What one round did.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct RoundOut {
+pub(crate) struct RoundOut {
     /// `wns` or `tns`.
     pub phase: String,
     /// The endpoints the round worked on.
@@ -303,7 +303,7 @@ pub struct RoundOut {
 /// Why the command stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum Stop {
+pub(crate) enum Stop {
     /// No endpoint is below the margin.
     Clean,
     /// A batch and its parts were undone in the total phase, or no move was left there.
@@ -316,7 +316,7 @@ pub enum Stop {
 
 /// The stages left out of the candidates.
 #[derive(Debug, Default, Serialize, JsonSchema)]
-pub struct LeftOut {
+pub(crate) struct LeftOut {
     /// Stages on the clock network or on ideal or constant nets.
     pub clock: u64,
     /// Stages driven by a sequential cell.
@@ -329,7 +329,7 @@ pub struct LeftOut {
 
 /// The output of `opt.repair_timing`.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct RepairTimingOut {
+pub(crate) struct RepairTimingOut {
     /// The figures at the start.
     pub start: Figures,
     /// The figures at the end (after the placement of the changed cells, if asked for).

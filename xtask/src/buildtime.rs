@@ -41,8 +41,8 @@ pub struct Point {
 pub const POINTS: &[Point] = &[
     Point {
         name: "opt.repair_timing",
-        krate: "sc-app",
-        file: "crates/sc-app/src/opt/timing_repair.rs",
+        krate: "sc-cmd-timing",
+        file: "crates/sc-cmd-timing/src/timing_repair.rs",
         after: "impl Command<Ctx> for RepairTimingCmd",
         func: "fn run(",
     },

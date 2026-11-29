@@ -32,7 +32,7 @@ pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
 /// Which buffers `opt.remove_buffers` takes out.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum ScopeParam {
+pub(crate) enum ScopeParam {
     /// The buffers a design-rule step inserted (marked `Repair`).
     #[default]
     Marked,
@@ -44,7 +44,7 @@ pub enum ScopeParam {
 /// The parameters of `opt.remove_buffers`.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct RemoveParams {
+pub(crate) struct RemoveParams {
     /// Which buffers to take out. Default `marked`: the buffers a design-rule step inserted.
     /// `all`: every plain buffer by its Liberty function, also those of the netlist, except
     /// hold buffers, cells with the Liberty `dont_touch`, buffers on a net with a port, routing

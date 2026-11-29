@@ -455,6 +455,19 @@ mod tests {
         path.to_string_lossy().into_owned()
     }
 
+    /// Without a library there are no statistics, and the output of a step leaves the object out.
+    #[test]
+    fn uniquify_output_leaves_out_missing_statistics() {
+        let out = DesignUniquified {
+            copies: 0,
+            netlist: sc_synth::stats::netlist_stats(&Db::new()),
+        };
+        assert_eq!(
+            serde_json::to_value(&out).unwrap(),
+            serde_json::json!({"copies": 0})
+        );
+    }
+
     fn build_id() -> BuildId {
         BuildId::from_parts("0.0.0", None, false)
     }

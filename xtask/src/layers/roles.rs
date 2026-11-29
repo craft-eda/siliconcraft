@@ -666,7 +666,7 @@ mod tests {
         assert_eq!(scan("sc-app", 5, "builtin.rs", CMD), Vec::<String>::new());
         assert_eq!(scan("sc-app", 5, "passes.rs", CMD).len(), 1, "passes.rs");
         assert!(
-            scan("sc-app", 5, "opt/buffer.rs", CMD).is_empty(),
+            scan("sc-app", 5, "power/report.rs", CMD).is_empty(),
             "pending"
         );
         for rel in ["registry.rs", "session/script.rs", "flow.rs", "lib.rs"] {
@@ -779,11 +779,11 @@ mod tests {
     fn a_stale_entry_fails() {
         let app = real();
         let mut names = all_names(&app);
-        names.remove("opt");
+        names.remove("power");
         let v = layout_violations(&app, &names);
         assert_eq!(v.len(), 1, "{v:?}");
         assert!(
-            v[0].contains("sc-app/src/opt") && v[0].contains("does not exist"),
+            v[0].contains("sc-app/src/power") && v[0].contains("does not exist"),
             "{v:?}"
         );
         let _ = entries(&[]);

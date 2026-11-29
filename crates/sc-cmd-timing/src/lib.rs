@@ -11,11 +11,6 @@
 //! `opt.repair_design`, and `trial_def.rs` writes the trial placement the command ends on as
 //! DEF (`def_out`). [`register`] adds the commands and the knobs of the crate to a registry.
 
-#![allow(
-    unreachable_pub,
-    reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
-)]
-
 mod buffer;
 mod buffer_rows;
 mod drc_view;
@@ -115,15 +110,21 @@ pub use rebuffer::run_failing_after_level;
 /// the section registry and the knob registry.
 pub struct Host<'a> {
     /// Loads a checkpoint into a context of its own.
-    pub load: &'a dyn Fn(
-        &std::path::Path,
-        &std::path::Path,
-        &[String],
-    ) -> Result<sc_kernel::Ctx, sc_api::diag::Diagnostic>,
+    pub load: &'a LoadFn,
     /// Reads one `NAME=VALUE` setting.
-    pub parse_set:
-        &'a dyn Fn(&str) -> Result<(String, sc_api::knob::KnobValue), sc_api::diag::Diagnostic>,
+    pub parse_set: &'a ParseFn,
 }
+
+/// The checkpoint loader of a [`Host`]: file, scratch folder, settings.
+pub type LoadFn = dyn Fn(
+    &std::path::Path,
+    &std::path::Path,
+    &[String],
+) -> Result<sc_kernel::Ctx, sc_api::diag::Diagnostic>;
+
+/// The reader of one setting of a [`Host`].
+pub type ParseFn =
+    dyn Fn(&str) -> Result<(String, sc_api::knob::KnobValue), sc_api::diag::Diagnostic>;
 
 /// Adds the commands and the knobs of the crate to `reg`.
 pub fn register(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {

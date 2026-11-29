@@ -382,6 +382,9 @@ pub fn replace(d: &Design, given: Option<&[TrackRuleUm]>) -> Result<Replace, Dia
 mod tests;
 
 /// Adds the planned patterns to a transaction.
+///
+/// # Errors
+/// The errors of `Txn::add_track`.
 pub fn add_tracks(t: &mut sc_db::Txn<'_>, planned: &[PlannedTracks]) -> Result<(), sc_db::DbError> {
     for p in planned {
         t.add_track(

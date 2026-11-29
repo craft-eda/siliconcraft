@@ -357,6 +357,9 @@ params = {}
 
 /// The remap of the critical region on the design of `ctx`, rounds included, for a caller that
 /// reads the times of the result.
+///
+/// # Errors
+/// The errors of the remap rounds.
 pub fn run_rounds(ctx: &mut Ctx) -> Result<(), Diagnostic> {
     // The database may be a scratch one that goes after the call, so nothing is kept for the step.
     let mut an = Analyses::new();

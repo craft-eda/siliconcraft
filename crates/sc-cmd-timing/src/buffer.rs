@@ -247,7 +247,7 @@ params = {}
 /// The parameters of `opt.repair_design`. The knobs `opt`, `opt.buffer` and `timing` steer it.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct RepairDesignParams {
+pub(crate) struct RepairDesignParams {
     /// Put the buffers the command inserted and the cells it resized on the nearest free sites
     /// at the end, and move no other cell (for a legal placement; note `OPT0044`). Not given or
     /// false: new buffers stay where the trees put them, for a later `place.legalize`.
@@ -373,7 +373,7 @@ params = {}
 /// `timing.hfn` steer it.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct BufferTreesParams {
+pub(crate) struct BufferTreesParams {
     /// Which nets get a tree. `threshold` takes the nets with at least `timing.hfn.threshold`
     /// load terminals. `stage` takes the nets with at least two load terminals that one stage of
     /// the largest allowed buffer cannot carry (see the description). Not given: `threshold`.
@@ -745,6 +745,9 @@ pub struct Extra<'a> {
 }
 
 /// The command with the options of [`Extra`].
+///
+/// # Errors
+/// The errors of the command.
 pub fn run_with(
     ctx: &mut Ctx,
     committed: bool,

@@ -59,6 +59,7 @@ pub struct Placement {
 }
 
 /// The figures of the moves of `cells`, as the output gives them.
+#[must_use]
 pub fn stats(dists: &[i64], neighbours_moved: u64, hpwl_dbu: f64) -> ChangedPlaced {
     let mut d = dists.to_vec();
     d.sort_unstable();
@@ -163,6 +164,9 @@ pub(super) fn require_legal(ctx: &Ctx) -> Result<(), Diagnostic> {
 /// Places the live cells of `changed` on free sites in one transaction (when one moved), with
 /// no note of the moves (the notes of the model build only with `build_notes`). Nothing is
 /// committed on an error.
+///
+/// # Errors
+/// The errors of the placement model and of the commit.
 pub fn place_cells(
     ctx: &mut Ctx,
     changed: &BTreeSet<InstId>,

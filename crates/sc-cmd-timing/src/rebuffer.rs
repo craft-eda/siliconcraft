@@ -89,7 +89,7 @@ pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
 /// `dp_segments` and `limit_share`, `opt`, `timing` and `wire` steer it.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct RebufferParams {}
+pub(crate) struct RebufferParams {}
 
 /// One level of the loop.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, JsonSchema)]

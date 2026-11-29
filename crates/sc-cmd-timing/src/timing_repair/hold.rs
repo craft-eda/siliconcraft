@@ -43,7 +43,7 @@ use super::*;
 
 /// One buffer inserted by the command.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
-pub struct InsertedBuffer {
+pub(crate) struct InsertedBuffer {
     /// The instance name.
     pub name: String,
     /// The library cell.
@@ -56,7 +56,7 @@ pub struct InsertedBuffer {
 
 /// What the hold mode did, besides the figures and rounds of the output.
 #[derive(Clone, Debug, Default, Serialize, JsonSchema)]
-pub struct HoldOut {
+pub(crate) struct HoldOut {
     /// The buffers inserted that stay.
     pub buffers_inserted: u64,
     /// The buffers of this command or an earlier run that were taken out as surplus.
