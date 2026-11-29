@@ -186,22 +186,55 @@ impl Rec {
         to
     }
 
-    /// [`Rec::rec`] for tables that read the variables below 6 only: every word of such a table
-    /// is the same, so the call runs on the first word and the answer is repeated.
-    fn rec_narrow(&mut self, on: usize, on_dc: usize, top: u8, one_word: bool) -> Option<u32> {
-        let nw = self.nw;
-        let base = self.arena.len();
-        let (w_on, w_dc) = (self.arena[on], self.arena[on_dc]);
-        self.arena.push(w_on);
-        self.arena.push(w_dc);
-        self.nw = 1;
-        let r = self.rec(base, base + 1, top, one_word);
-        self.nw = nw;
-        let r = r?;
-        let w = self.arena[self.arena.len() - 1];
-        self.arena.truncate(base);
-        self.arena.resize(base + nw, w);
-        Some(r)
+    /// [`Rec::rec`] for a table of one word: every table that reads only the variables below 6
+    /// (every word of such a table is the same, so the call runs on the first word and the
+    /// answer is repeated by the caller). No arena: the tables are `u64` values.
+    fn rec1(&mut self, on: u64, on_dc: u64, top: u8, one_word: bool) -> Option<(u64, u32)> {
+        if !one_word && !self.store.fetch(word_num(self.n)) {
+            return None;
+        }
+        if on == 0 {
+            return Some((0, 0));
+        }
+        if on_dc == self.mask {
+            if !self.store.fetch(1) {
+                return None;
+            }
+            self.cubes.push(0);
+            return Some((self.mask, 0));
+        }
+        let dep = |w: u64, v: u8| (w ^ (w >> (1u32 << v))) & !ONES[usize::from(v)] != 0;
+        let var = (0..top).rev().find(|&v| dep(on, v) || dep(on_dc, v))?;
+        let one_word = one_word || var < 5;
+        let (s, ones) = (1u32 << var, ONES[usize::from(var)]);
+        let cof = |w: u64, val: bool| {
+            if val {
+                let p = w & ones;
+                p | (p >> s)
+            } else {
+                let p = w & !ones;
+                p | (p << s)
+            }
+        };
+        let (on0, on1) = (cof(on, false), cof(on, true));
+        let (dc0, dc1) = (cof(on_dc, false), cof(on_dc, true));
+        let c0 = self.cubes.len();
+        let (f0, l0) = self.rec1(on0 & !dc1, dc0, var, one_word)?;
+        let c1 = self.cubes.len();
+        let (f1, l1) = self.rec1(on1 & !dc0, dc1, var, one_word)?;
+        let c2 = self.cubes.len();
+        let (f2, l2) = self.rec1((on0 & !f0) | (on1 & !f1), dc0 & dc1, var, one_word)?;
+        if !self.store.fetch(self.cubes.len() - c0) {
+            return None;
+        }
+        for c in &mut self.cubes[c0..c1] {
+            *c |= neg_bit(var);
+        }
+        for c in &mut self.cubes[c1..c2] {
+            *c |= pos_bit(var);
+        }
+        let f = (f0 & !ones) | (f1 & ones) | f2;
+        Some((f, l0 + l1 + l2 + u32::try_from(c2 - c0).unwrap_or(u32::MAX)))
     }
 
     /// `Kit_TruthIsop_rec`, and `Kit_TruthIsop5_rec` below the first call whose top variable is
@@ -210,8 +243,11 @@ impl Rec {
     /// table left on top of the arena, and the number of literals is returned. `None` when the
     /// memory of the source is spent.
     fn rec(&mut self, on: usize, on_dc: usize, top: u8, one_word: bool) -> Option<u32> {
-        if self.nw > 1 && top <= 6 {
-            return self.rec_narrow(on, on_dc, top, one_word);
+        if top <= 6 {
+            let (f, l) = self.rec1(self.arena[on], self.arena[on_dc], top, one_word)?;
+            let at = self.arena.len();
+            self.arena.resize(at + self.nw, f);
+            return Some(l);
         }
         let n = self.n;
         if !one_word && !self.store.fetch(word_num(n)) {
