@@ -76,6 +76,7 @@ pub(crate) const OWNER_PENDING: &str = "sc-app (pending)";
 /// The commands `sc-app` registers under its own stamp.
 fn infrastructure(reg: &mut dyn sc_api::command::Registry<Ctx>, _build: &BuildId) {
     crate::builtin::add_infrastructure(reg);
+    crate::passes::add_pass_commands(reg);
 }
 
 /// The commands of the modules that have not moved yet.
