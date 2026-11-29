@@ -13,19 +13,33 @@ path = "constraints"
 command = "io.read_sdc"
 params = { files = ["in/design.sdc"] }
 
-# The whole synthesis pipeline: lower, sweep, logic optimization, clock gating, datapath, map,
-# one copy of every non-MIB module (`opt.buffer` refuses a shared module), tie cells, and the
-# buffer trees of the high-fanout nets on a trial placement. The timing remap is off: the
-# flow measures area, and no step has a delay target. `opt.buffers`, `synth.wire.site`,
-# `synth.wire.io_layers_horizontal`, `synth.wire.io_layers_vertical` and the wire RC `wire.*`
-# come from the library entry of `bench/reference/synth.toml` on the command line.
+# The synthesis pipeline in two parts, so that the design rules are counted before the
+# buffer trees: lower, sweep, logic optimization, clock gating, datapath, map, one copy of
+# every non-MIB module (`opt.buffer` refuses a shared module) and tie cells (`to = "ties"`);
+# then the buffer trees of the high-fanout nets on a trial placement (`from = "buffer"`). The
+# timing remap is off: the flow measures area, and no step has a delay target. `opt.buffers`,
+# `synth.wire.site`, `synth.wire.io_layers_horizontal`, `synth.wire.io_layers_vertical` and the
+# wire RC `wire.*` come from the library entry of `bench/reference/synth.toml` on the command
+# line.
 [[step]]
 path = "synthesize"
 command = "synthesize"
-params = { buffering = "full" }
+params = { buffering = "full", to = "ties" }
 knobs = { "opt.remap_timing.enabled" = false }
 
-# The design rules, counted from the Liberty tables.
+# The design rules before the buffer trees, counted from the Liberty tables.
+[[step]]
+path = "drc_before"
+command = "timing.drc"
+params = {}
+knobs = { "timing.wire" = "none", "timing.delay_calc" = "correlate" }
+
+[[step]]
+path = "buffer"
+command = "synthesize"
+params = { buffering = "full", from = "buffer" }
+
+# The design rules after the buffer trees.
 [[step]]
 path = "drc_after"
 command = "timing.drc"
