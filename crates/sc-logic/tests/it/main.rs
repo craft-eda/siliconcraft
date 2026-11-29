@@ -18,6 +18,7 @@ mod net;
 mod par_sweep;
 mod parity;
 mod recipe;
+mod recipe_time;
 mod refactor;
 mod resub;
 mod rwr;

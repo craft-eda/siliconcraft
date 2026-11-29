@@ -76,6 +76,12 @@ impl Tt {
         t
     }
 
+    /// A table of `n` variables from its words (masked, `2^n` rows in words of 64).
+    pub(crate) fn from_words(n: u8, words: Vec<u64>) -> Tt {
+        debug_assert_eq!(words.len(), Tt::len_words(n));
+        Tt { n, words }
+    }
+
     /// A table of at most 6 variables from its `u64` form.
     ///
     /// # Panics

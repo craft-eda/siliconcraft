@@ -89,59 +89,209 @@ fn word_num(n: u8) -> usize {
     if n <= 5 { 1 } else { 1usize << (n - 5) }
 }
 
-/// `Kit_TruthIsop_rec`, and `Kit_TruthIsop5_rec` below the first call whose top variable is
-/// under 5 (`one_word`; the one-word form fetches no table words): a cover `c` with
-/// `on <= func(c) <= on_dc`. `None` when the memory of the source is spent.
-fn rec(on: &Tt, on_dc: &Tt, store: &mut Store, one_word: bool) -> Option<Cover> {
-    let n = on.num_vars();
-    if !one_word && !store.fetch(word_num(n)) {
-        return None;
+/// The rows where variable `i < 6` is 1, in one word.
+const ONES: [u64; 6] = [
+    0xAAAA_AAAA_AAAA_AAAA,
+    0xCCCC_CCCC_CCCC_CCCC,
+    0xF0F0_F0F0_F0F0_F0F0,
+    0xFF00_FF00_FF00_FF00,
+    0xFFFF_0000_FFFF_0000,
+    0xFFFF_FFFF_0000_0000,
+];
+
+/// The recursion on words. Every table of the recursion lives in `arena`, a stack of tables of
+/// `nw` words (one allocation for the whole run; a call leaves its answer on top of the stack),
+/// so the recursion allocates nothing per call. Sized by the table of the cone, never by the
+/// network.
+struct Rec {
+    n: u8,
+    nw: usize,
+    mask: u64,
+    store: Store,
+    cubes: Vec<Cube>,
+    arena: Vec<u64>,
+}
+
+impl Rec {
+    /// The table at `at` as a range.
+    fn range(&self, at: usize) -> std::ops::Range<usize> {
+        at..at + self.nw
     }
-    if on.is_zero() {
-        return Some(Cover {
-            cubes: Vec::new(),
-            lits: 0,
-            func: Tt::zero(n),
-        });
+
+    fn push_zero(&mut self) -> usize {
+        let at = self.arena.len();
+        self.arena.resize(at + self.nw, 0);
+        at
     }
-    if on_dc.is_one() {
-        if !store.fetch(1) {
+
+    fn is_zero(&self, at: usize) -> bool {
+        self.arena[self.range(at)].iter().all(|&w| w == 0)
+    }
+
+    fn is_one(&self, at: usize) -> bool {
+        self.arena[self.range(at)].iter().all(|&w| w == self.mask)
+    }
+
+    /// Whether the table at `at` depends on variable `v`.
+    fn depends_on(&self, at: usize, v: u8) -> bool {
+        let t = &self.arena[self.range(at)];
+        if v < 6 {
+            let s = 1u32 << v;
+            t.iter().any(|&w| (w ^ (w >> s)) & !ONES[usize::from(v)] != 0)
+        } else {
+            let s = 1usize << (v - 6);
+            (0..t.len())
+                .step_by(2 * s)
+                .any(|base| (0..s).any(|k| t[base + k] != t[base + s + k]))
+        }
+    }
+
+    /// Pushes the cofactor of the table at `at` with variable `v` fixed to `val`.
+    fn push_cofactor(&mut self, at: usize, v: u8, val: bool) -> usize {
+        let to = self.push_zero();
+        if v < 6 {
+            let s = 1u32 << v;
+            let ones = ONES[usize::from(v)];
+            for k in 0..self.nw {
+                let w = self.arena[at + k];
+                self.arena[to + k] = if val {
+                    let p = w & ones;
+                    p | (p >> s)
+                } else {
+                    let p = w & !ones;
+                    p | (p << s)
+                };
+            }
+        } else {
+            let s = 1usize << (v - 6);
+            for base in (0..self.nw).step_by(2 * s) {
+                for k in 0..s {
+                    let w = self.arena[at + base + if val { s } else { 0 } + k];
+                    self.arena[to + base + k] = w;
+                    self.arena[to + base + s + k] = w;
+                }
+            }
+        }
+        to
+    }
+
+    /// Pushes `a & !b` (`not_b`) or `a & b`.
+    fn push_and(&mut self, a: usize, b: usize, not_b: bool) -> usize {
+        let to = self.push_zero();
+        for k in 0..self.nw {
+            let y = self.arena[b + k];
+            self.arena[to + k] = self.arena[a + k] & if not_b { !y } else { y };
+        }
+        to
+    }
+
+    /// `Kit_TruthIsop_rec`, and `Kit_TruthIsop5_rec` below the first call whose top variable is
+    /// under 5 (`one_word`; the one-word form fetches no table words): a cover `c` with
+    /// `on <= func(c) <= on_dc`; the cubes are appended to `self.cubes`, the function is the
+    /// table left on top of the arena, and the number of literals is returned. `None` when the
+    /// memory of the source is spent.
+    fn rec(&mut self, on: usize, on_dc: usize, top: u8, one_word: bool) -> Option<u32> {
+        let n = self.n;
+        if !one_word && !self.store.fetch(word_num(n)) {
             return None;
         }
-        return Some(Cover {
-            cubes: vec![0],
-            lits: 0,
-            func: Tt::one(n),
-        });
+        if self.is_zero(on) {
+            self.push_zero();
+            return Some(0);
+        }
+        if self.is_one(on_dc) {
+            if !self.store.fetch(1) {
+                return None;
+            }
+            self.cubes.push(0);
+            let at = self.push_zero();
+            let m = self.mask;
+            self.arena[at..at + self.nw].fill(m);
+            return Some(0);
+        }
+        // The tables of a call read no variable from `top` up (the caller split on `top` and
+        // the variables above it were free already), so the scan starts below it.
+        let var = (0..top)
+            .rev()
+            .find(|&v| self.depends_on(on, v) || self.depends_on(on_dc, v))?;
+        let one_word = one_word || var < 5;
+        let base = self.arena.len();
+        let on0 = self.push_cofactor(on, var, false);
+        let on1 = self.push_cofactor(on, var, true);
+        let dc0 = self.push_cofactor(on_dc, var, false);
+        let dc1 = self.push_cofactor(on_dc, var, true);
+        let c0 = self.cubes.len();
+        let t = self.push_and(on0, dc1, true);
+        let l0 = self.rec(t, dc0, var, one_word)?;
+        let r0 = self.arena.len() - self.nw;
+        let c1 = self.cubes.len();
+        let t = self.push_and(on1, dc0, true);
+        let l1 = self.rec(t, dc1, var, one_word)?;
+        let r1 = self.arena.len() - self.nw;
+        let c2 = self.cubes.len();
+        let rest0 = self.push_and(on0, r0, true);
+        let rest1 = self.push_and(on1, r1, true);
+        let u = self.push_zero();
+        let d = self.push_zero();
+        for k in 0..self.nw {
+            self.arena[u + k] = self.arena[rest0 + k] | self.arena[rest1 + k];
+            self.arena[d + k] = self.arena[dc0 + k] & self.arena[dc1 + k];
+        }
+        let l2 = self.rec(u, d, var, one_word)?;
+        let r2 = self.arena.len() - self.nw;
+        let n_cubes = self.cubes.len() - c0;
+        if !self.store.fetch(n_cubes) {
+            return None;
+        }
+        for c in &mut self.cubes[c0..c1] {
+            *c |= neg_bit(var);
+        }
+        for c in &mut self.cubes[c1..c2] {
+            *c |= pos_bit(var);
+        }
+        let out = self.push_zero();
+        for k in 0..self.nw {
+            let x = if var < 6 {
+                ONES[usize::from(var)]
+            } else if (k >> (var - 6)) & 1 == 1 {
+                u64::MAX
+            } else {
+                0
+            };
+            self.arena[out + k] = (self.arena[r0 + k] & !x)
+                | (self.arena[r1 + k] & x)
+                | self.arena[r2 + k];
+        }
+        let m = self.mask;
+        self.arena[out] &= m;
+        self.arena.copy_within(out..out + self.nw, base);
+        self.arena.truncate(base + self.nw);
+        Some(l0 + l1 + l2 + u32::try_from(c2 - c0).unwrap_or(u32::MAX))
     }
-    let var = (0..n)
-        .rev()
-        .find(|&v| on.depends_on(v) || on_dc.depends_on(v))?;
-    let one_word = one_word || var < 5;
-    let on0 = on.cofactor(var, false);
-    let on1 = on.cofactor(var, true);
-    let dc0 = on_dc.cofactor(var, false);
-    let dc1 = on_dc.cofactor(var, true);
-    let r0 = rec(&(&on0 & &!dc1.clone()), &dc0, store, one_word)?;
-    let r1 = rec(&(&on1 & &!dc0.clone()), &dc1, store, one_word)?;
-    let rest0 = &on0 & &!r0.func.clone();
-    let rest1 = &on1 & &!r1.func.clone();
-    let r2 = rec(&(&rest0 | &rest1), &(&dc0 & &dc1), store, one_word)?;
-    let n_cubes = r0.cubes.len() + r1.cubes.len() + r2.cubes.len();
-    if !store.fetch(n_cubes) {
-        return None;
-    }
-    let mut cubes = Vec::with_capacity(n_cubes);
-    cubes.extend(r0.cubes.iter().map(|c| c | neg_bit(var)));
-    cubes.extend(r1.cubes.iter().map(|c| c | pos_bit(var)));
-    cubes.extend(r2.cubes.iter().copied());
-    let x = Tt::var(n, var);
-    let func = &(&(&r0.func & &!x.clone()) | &(&r1.func & &x)) | &r2.func;
-    let lits = r0.lits
-        + r1.lits
-        + r2.lits
-        + u32::try_from(r0.cubes.len() + r1.cubes.len()).unwrap_or(u32::MAX);
-    Some(Cover { cubes, lits, func })
+}
+
+/// Runs [`Rec::rec`] on two tables with the memory counter `store`.
+fn run(on: &Tt, on_dc: &Tt, store: &mut Store) -> Option<Cover> {
+    let n = on.num_vars();
+    let nw = on.words().len();
+    let mut r = Rec {
+        n,
+        nw,
+        mask: if n >= 6 { u64::MAX } else { (1u64 << (1u32 << n)) - 1 },
+        store: Store { used: store.used },
+        cubes: Vec::new(),
+        arena: Vec::with_capacity(nw * 16),
+    };
+    r.arena.extend_from_slice(on.words());
+    r.arena.extend_from_slice(on_dc.words());
+    let lits = r.rec(0, nw, n, false)?;
+    store.used = r.store.used;
+    let func = Tt::from_words(n, r.arena[r.arena.len() - nw..].to_vec());
+    Some(Cover {
+        cubes: r.cubes,
+        lits,
+        func,
+    })
 }
 
 /// The cover between `on` and `on_dc` (`Kit_TruthIsop_rec` with the on-set and the care set):
@@ -158,7 +308,7 @@ pub fn isop_between(on: &Tt, on_dc: &Tt) -> Option<Cover> {
         (on & &!on_dc.clone()).is_zero(),
         "on-set outside the care set"
     );
-    rec(on, on_dc, &mut Store { used: 0 }, false)
+    run(on, on_dc, &mut Store { used: 0 })
 }
 
 /// `Kit_TruthIsop`: the ISOP of `f`; with `try_both` also of its complement, which is taken
@@ -172,7 +322,7 @@ pub fn isop_between(on: &Tt, on_dc: &Tt) -> Option<Cover> {
 pub fn isop(f: &Tt, try_both: bool) -> Option<Isop> {
     assert!(f.num_vars() <= MAX_VARS, "{} variables", f.num_vars());
     let mut store = Store { used: 0 };
-    let first = rec(f, f, &mut store, false)?;
+    let first = run(f, f, &mut store)?;
     if first.cubes.is_empty() || (first.cubes.len() == 1 && first.cubes[0] == 0) {
         return Some(Isop {
             cubes: first.cubes,
@@ -181,7 +331,7 @@ pub fn isop(f: &Tt, try_both: bool) -> Option<Isop> {
     }
     if try_both {
         let nf = !f.clone();
-        if let Some(second) = rec(&nf, &nf, &mut store, false)
+        if let Some(second) = run(&nf, &nf, &mut store)
             && (first.cubes.len() > second.cubes.len()
                 || (first.cubes.len() == second.cubes.len() && first.lits > second.lits))
         {
