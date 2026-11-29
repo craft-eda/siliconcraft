@@ -272,6 +272,31 @@ fn flow(
     Ok(t)
 }
 
+/// The command line of one `sc` run. The benchmarks run the self-checks of our own work
+/// (`run.self_check`, off in production) unless a `--set` names the knob.
+fn sc_argv(sc: &Path, file: &Path, name: &str, threads: u32, sets: &[String]) -> Vec<String> {
+    let mut argv = vec![
+        sc.display().to_string(),
+        "run".to_owned(),
+        file.display().to_string(),
+        "--color".to_owned(),
+        "never".to_owned(),
+        "--run-dir".to_owned(),
+        format!("{RUN_DIR}-{name}"),
+        "--set".to_owned(),
+        format!("run.threads={threads}"),
+    ];
+    if !sets.iter().any(|s| s.starts_with("run.self_check=")) {
+        argv.push("--set".to_owned());
+        argv.push("run.self_check=true".to_owned());
+    }
+    for s in sets {
+        argv.push("--set".to_owned());
+        argv.push(s.clone());
+    }
+    argv
+}
+
 /// Runs `sc` on `flow` in `work/<name>`; the measurement.
 #[allow(
     clippy::too_many_arguments,
@@ -289,21 +314,7 @@ fn run_sc(
 ) -> Result<crate::pulp::proctree::Measured> {
     let file = work.join(format!("{name}.toml"));
     std::fs::write(&file, flow)?;
-    let mut argv = vec![
-        sc.display().to_string(),
-        "run".to_owned(),
-        file.display().to_string(),
-        "--color".to_owned(),
-        "never".to_owned(),
-        "--run-dir".to_owned(),
-        format!("{RUN_DIR}-{name}"),
-        "--set".to_owned(),
-        format!("run.threads={threads}"),
-    ];
-    for s in sets {
-        argv.push("--set".to_owned());
-        argv.push(s.clone());
-    }
+    let argv = sc_argv(sc, &file, name, threads, sets);
     let (m, log) = crate::ref_pnr::measure(exe, work, work, name, limits.0, limits.1, &argv)?;
     if m.exit_code != Some(0) {
         bail!(
@@ -670,9 +681,21 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+
     #![allow(clippy::unwrap_used, reason = "test code")]
 
     use super::*;
+
+    #[test]
+    fn the_run_sets_the_self_check_unless_a_set_names_it() {
+        let (sc, f) = (std::path::Path::new("sc"), std::path::Path::new("f.toml"));
+        let argv = sc_argv(sc, f, "ours", 4, &[]);
+        let at = argv.iter().position(|a| a == "run.self_check=true");
+        assert!(at.is_some_and(|i| argv[i - 1] == "--set"), "{argv:?}");
+        let own = sc_argv(sc, f, "ours", 4, &["run.self_check=false".to_owned()]);
+        assert!(!own.iter().any(|a| a == "run.self_check=true"), "{own:?}");
+        assert!(own.iter().any(|a| a == "run.self_check=false"), "{own:?}");
+    }
 
     #[test]
     fn our_overflow_in_tracks_reads_the_map_by_layer() {

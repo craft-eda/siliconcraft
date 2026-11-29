@@ -1916,6 +1916,25 @@ struct OpenroadEnv {
     route: Option<(PathBuf, PlatformLayers)>,
 }
 
+/// The command line of the scoring run. The benchmarks run the self-checks of our own work
+/// (`run.self_check`, off in production), so the repairs stay checked in every measurement.
+fn sc_argv(sc: &Path, flow_file: &Path, threads: u32) -> Vec<String> {
+    vec![
+        sc.display().to_string(),
+        "run".to_owned(),
+        flow_file.display().to_string(),
+        "--color".to_owned(),
+        "never".to_owned(),
+        "--run-dir".to_owned(),
+        RUN_DIR.to_owned(),
+        "--set".to_owned(),
+        format!("run.threads={threads}"),
+        "--set".to_owned(),
+        "run.self_check=true".to_owned(),
+        "--print-output".to_owned(),
+    ]
+}
+
 /// Scores one placement with `sc`, in `work`.
 #[allow(
     clippy::too_many_arguments,
@@ -1935,18 +1954,7 @@ fn score_sc(
     std::fs::create_dir_all(work.join("out"))?;
     let flow_file = work.join("flow.toml");
     std::fs::write(&flow_file, flow)?;
-    let argv = [
-        sc.display().to_string(),
-        "run".to_owned(),
-        flow_file.display().to_string(),
-        "--color".to_owned(),
-        "never".to_owned(),
-        "--run-dir".to_owned(),
-        RUN_DIR.to_owned(),
-        "--set".to_owned(),
-        format!("run.threads={threads}"),
-        "--print-output".to_owned(),
-    ];
+    let argv = sc_argv(sc, &flow_file, threads);
     let (m, log) = crate::ref_pnr::measure(exe, work, work, "sc", limits.0, limits.1, &argv)?;
     let text = std::fs::read_to_string(&log).unwrap_or_default();
     if m.exit_code != Some(0) {
@@ -2363,7 +2371,19 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
+
+    #[test]
+    fn the_scoring_run_sets_the_self_check() {
+        let argv = sc_argv(
+            std::path::Path::new("sc"),
+            std::path::Path::new("flow.toml"),
+            4,
+        );
+        let at = argv.iter().position(|a| a == "run.self_check=true");
+        assert!(at.is_some_and(|i| argv[i - 1] == "--set"), "{argv:?}");
+    }
 
     #[test]
     fn macro_views_come_in_triples_sorted_by_name() {
