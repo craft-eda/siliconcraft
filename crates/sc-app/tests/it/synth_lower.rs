@@ -426,12 +426,8 @@ fn without_the_self_check_the_phase_does_not_open() {
     assert_eq!(
         events.marks("lower"),
         [
-            "+verify_input",
-            "-verify_input",
             "+lower",
             "-lower",
-            "+verify_result",
-            "-verify_result",
             "+commit",
             "+commit/inline_plan",
             "-commit/inline_plan",

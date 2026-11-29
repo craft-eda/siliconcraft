@@ -855,12 +855,15 @@ fn datapath(ctx: &mut Ctx, an: &mut sc_kernel::Analyses) -> Result<Datapath, Dia
         out.report = reports.into_iter().map(|x| x.1).collect();
         if let Some(ir) = result {
             let _verify = ctx.env.live.phase("verify");
-            let verified = sc_bit::verify_with(&ir, &design.dp_regions, design.libs.as_deref());
-            let bad: Vec<Diagnostic> = verified
-                .diags
-                .into_iter()
-                .filter(|d| d.severity() == Severity::Error)
-                .collect();
+            let bad: Vec<Diagnostic> = if sc_synth::self_check_on(&ctx.env.knobs)? {
+                sc_bit::verify_with(&ir, &design.dp_regions, design.libs.as_deref())
+                    .diags
+                    .into_iter()
+                    .filter(|d| d.severity() == Severity::Error)
+                    .collect()
+            } else {
+                Vec::new()
+            };
             if !bad.is_empty() {
                 let n = bad.len();
                 for d in bad {

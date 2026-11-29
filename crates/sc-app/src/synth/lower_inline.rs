@@ -218,12 +218,15 @@ pub(super) fn inline_in(
     }
     let regions_made: u32 = copied.iter().map(|x| x.made).sum();
     let phase = env.live.phase("inline_verify");
-    let verified = sc_bit::verify_with(&flat, &t.design().dp_regions, libs);
-    let bad: Vec<Diagnostic> = verified
-        .diags
-        .into_iter()
-        .filter(|d| d.severity() == Severity::Error)
-        .collect();
+    let bad: Vec<Diagnostic> = if sc_synth::self_check_on(&env.knobs)? {
+        sc_bit::verify_with(&flat, &t.design().dp_regions, libs)
+            .diags
+            .into_iter()
+            .filter(|d| d.severity() == Severity::Error)
+            .collect()
+    } else {
+        Vec::new()
+    };
     if !bad.is_empty() {
         let n = bad.len();
         for d in bad {

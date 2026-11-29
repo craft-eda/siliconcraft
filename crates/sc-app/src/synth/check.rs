@@ -248,12 +248,15 @@ command = "synth.check"
                 "the design holds no library set: run `lib.load` first",
             ));
         };
-        let report = verify(golden, &design.dp_regions, &VerifyOptions::structural(0));
-        let bad: Vec<Diagnostic> = report
-            .diags
-            .into_iter()
-            .filter(|d| d.severity() == Severity::Error)
-            .collect();
+        let bad: Vec<Diagnostic> = if sc_synth::self_check_on(&ctx.env.knobs)? {
+            verify(golden, &design.dp_regions, &VerifyOptions::structural(0))
+                .diags
+                .into_iter()
+                .filter(|d| d.severity() == Severity::Error)
+                .collect()
+        } else {
+            Vec::new()
+        };
         if !bad.is_empty() {
             let n = bad.len();
             for d in bad {

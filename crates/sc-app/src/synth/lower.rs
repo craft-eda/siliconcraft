@@ -433,10 +433,12 @@ command = "synth.lower"
                 "the design holds no library set: run `lib.load` first",
             ));
         };
-        let input = ctx.env.live.phase("verify_input");
-        let report = verify(word, &design.dp_regions, &VerifyOptions::structural(0));
-        refuse(ctx, report.diags, SYN0006, "input")?;
-        drop(input);
+        if self_check {
+            let input = ctx.env.live.phase("verify_input");
+            let report = verify(word, &design.dp_regions, &VerifyOptions::structural(0));
+            refuse(ctx, report.diags, SYN0006, "input")?;
+            drop(input);
+        }
         let lowering = ctx.env.live.phase("lower");
         let lib = match MatchLib::new(libs, &dont_use) {
             Ok(l) => l,
@@ -472,10 +474,12 @@ command = "synth.lower"
             .dp_regions
             .extended_to(arith_base + u32::try_from(lowered.regions.len()).unwrap_or(0));
         ctx.env.job.check()?;
-        let result = ctx.env.live.phase("verify_result");
-        let report = sc_bit::verify_with(&lowered.bit, &regions, design.libs.as_deref());
-        refuse(ctx, report.diags, SYN0001, "result")?;
-        drop(result);
+        if self_check {
+            let result = ctx.env.live.phase("verify_result");
+            let report = sc_bit::verify_with(&lowered.bit, &regions, design.libs.as_deref());
+            refuse(ctx, report.diags, SYN0001, "result")?;
+            drop(result);
+        }
         if gating {
             for d in enables_kept_for_gating(&lowered.bit, &lib) {
                 ctx.env.emit(d);

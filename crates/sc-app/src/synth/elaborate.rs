@@ -224,12 +224,14 @@ fn finish(
     };
     diags.extend(lowered.diags);
     check()?;
-    let report = verify(
-        &lowered.ir,
-        &design.dp_regions,
-        &VerifyOptions::structural(onehot),
-    );
-    diags.extend(report.diags);
+    if sc_synth::self_check_on(&ctx.env.knobs)? {
+        let report = verify(
+            &lowered.ir,
+            &design.dp_regions,
+            &VerifyOptions::structural(onehot),
+        );
+        diags.extend(report.diags);
+    }
     if diags.iter().any(|d| d.severity() == Severity::Error) {
         return Err(fail(ctx, diags, "elaborating"));
     }
