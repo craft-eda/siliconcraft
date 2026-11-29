@@ -264,6 +264,29 @@ fn chains_placed(dir: &Path, n: usize) -> (std::sync::Arc<sc_app::Registry>, Ctx
     (reg, c)
 }
 
+/// Every live instance with its cell, the nets of its pins, its status and its origin.
+fn instance_dump(d: &Design) -> Vec<String> {
+    let mut text = Vec::new();
+    for i in 0..d.insts.len() {
+        let i = InstId::new(i);
+        if d.insts.is_alive(i) {
+            let nets: Vec<String> = d
+                .pins_of(i)
+                .into_iter()
+                .map(|p| format!("{:?}", d.pins.net.get(p.raw())))
+                .collect();
+            text.push(format!(
+                "{} {} {nets:?} {:?} {:?}",
+                d.name(*d.insts.name.get(i.raw())),
+                cell_of(d, i),
+                d.insts.status.get(i.raw()),
+                d.insts.origin_of(i)
+            ));
+        }
+    }
+    text
+}
+
 #[test]
 fn rebuffer_is_the_same_at_1_and_8_threads() {
     let mut runs = Vec::new();
@@ -281,25 +304,7 @@ fn rebuffer_is_the_same_at_1_and_8_threads() {
             ),
             "{out} {m:?}"
         );
-        let d = c.db.snapshot().design;
-        let mut text = Vec::new();
-        for i in 0..d.insts.len() {
-            let i = InstId::new(i);
-            if d.insts.is_alive(i) {
-                let nets: Vec<String> = d
-                    .pins_of(i)
-                    .into_iter()
-                    .map(|p| format!("{:?}", d.pins.net.get(p.raw())))
-                    .collect();
-                text.push(format!(
-                    "{} {} {nets:?} {:?} {:?}",
-                    d.name(*d.insts.name.get(i.raw())),
-                    cell_of(&d, i),
-                    d.insts.status.get(i.raw()),
-                    d.insts.origin_of(i)
-                ));
-            }
-        }
+        let text = instance_dump(&c.db.snapshot().design);
         let m: Vec<_> = m
             .into_iter()
             .filter(|(c, _)| c.starts_with("OPT"))
@@ -309,42 +314,44 @@ fn rebuffer_is_the_same_at_1_and_8_threads() {
     assert_eq!(runs[0], runs[1]);
 }
 
-/// One run of `opt.rebuffer` on four chains: its output, its `OPT` notes and the design.
-fn rebuffer_run(self_check: bool) -> (String, Vec<(String, String)>, Vec<String>) {
+/// One run of `opt.rebuffer`: its output, its `OPT` notes and the design. `stripped` runs on a
+/// design with netlist buffers (the strip and the build transaction), else on two chains of
+/// drivers with far sinks (the build transaction alone).
+fn rebuffer_run(self_check: bool, stripped: bool) -> (Value, Vec<(String, String)>, Vec<String>) {
     let dir = tempfile::tempdir().unwrap();
-    let (reg, mut c) = chains_placed(dir.path(), 2);
+    let (reg, mut c) = if stripped {
+        buffer_chain_placed(dir.path(), "")
+    } else {
+        chains_placed(dir.path(), 2)
+    };
     knob(&mut c, "run.self_check", KnobValue::Bool(self_check));
     let out = rebuffer(&reg, &mut c, 1);
     let m: Vec<_> = codes(&mut c)
         .into_iter()
         .filter(|(c, _)| c.starts_with("OPT"))
         .collect();
-    let d = c.db.snapshot().design;
-    let mut text = Vec::new();
-    for i in 0..d.insts.len() {
-        let i = InstId::new(i);
-        if d.insts.is_alive(i) {
-            let nets: Vec<String> = d
-                .pins_of(i)
-                .into_iter()
-                .map(|p| format!("{:?}", d.pins.net.get(p.raw())))
-                .collect();
-            text.push(format!(
-                "{} {} {nets:?} {:?}",
-                d.name(*d.insts.name.get(i.raw())),
-                cell_of(&d, i),
-                d.insts.origin_of(i)
-            ));
-        }
-    }
-    (out.to_string(), m, text)
+    (out, m, instance_dump(&c.db.snapshot().design))
 }
 
 #[test]
 fn rebuffer_is_the_same_with_the_self_check_on_and_off() {
-    let (on, off) = (rebuffer_run(true), rebuffer_run(false));
-    assert!(on.0.contains("\"rebuffered\""), "{}", on.0);
-    assert_eq!(on, off);
+    for stripped in [false, true] {
+        let (on, off) = (rebuffer_run(true, stripped), rebuffer_run(false, stripped));
+        let rebuffered: u64 = on.0["levels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["rebuffered"].as_u64().unwrap())
+            .sum();
+        // The build transaction ran (second case: the strip transaction).
+        assert!(rebuffered >= 1, "{stripped}: {}", on.0);
+        if stripped {
+            assert!(on.0["buffers_out"].as_u64().unwrap() >= 1, "{}", on.0);
+        } else {
+            assert!(on.0["buffers_in"].as_u64().unwrap() >= 1, "{}", on.0);
+        }
+        assert_eq!(on, off, "stripped = {stripped}");
+    }
 }
 
 #[test]

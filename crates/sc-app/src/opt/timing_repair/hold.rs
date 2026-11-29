@@ -12,7 +12,7 @@
 //! chained; when no buffer meets the slew and capacitance limits (the limits of `opt.buffer`: the
 //! output of the buffer and its sink within `opt.buffer.limit_share` of them, and the load on the
 //! driver above it) the launch register is sized down. The moves are one transaction (`sc_opt`
-//! edit and `verify`, new buffers marked `InstOrigin::Hold`, placed at the midpoint of the driver
+//! edit and `verify` with `run.self_check` on, new buffers marked `InstOrigin::Hold`, placed at the midpoint of the driver
 //! and the sink), the timer syncs once, and the round is kept only when the hold figures are
 //! strictly better (total, then worst), no hold endpoint is below zero and below its slack at the
 //! start, and no setup endpoint is below zero and below its slack at the start (the guard of the

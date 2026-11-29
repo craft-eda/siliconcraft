@@ -598,8 +598,8 @@ const SCAN_PARTS: u32 = 32;
 /// the same.
 ///
 /// # Errors
-/// `SYN1401` when a rebuilt region differs from the one it replaces on the check patterns (the
-/// Bit IR is then left with the new gates unread: the caller drops its copy), and the errors of
+/// `SYN1401` when `check` is on and a rebuilt region differs from the one it replaces on the
+/// check patterns (the Bit IR is then left with the new gates unread: the caller drops its copy), and the errors of
 /// the Bit IR edits.
 pub fn rebuild(
     ir: &mut BitIr,
