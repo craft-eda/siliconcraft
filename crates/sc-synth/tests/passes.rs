@@ -1,0 +1,229 @@
+//! The pass tests on IR text: one test for each case file under `tests/passes/`, named by its
+//! path (`datatest-stable`, its own process because of the harness). Page "Writing pass tests".
+//!
+//! A case file (`.sw` for the Word IR, `.sb` for the Bit IR) holds a `RUN:` line, the input text
+//! and `CHECK` lines (`sc-lit`). The runner
+//!
+//! 1. reads the input and runs the pipeline of the `RUN:` line (`sc_synth::host`, through the
+//!    runner of `sc-pass` with its self-check);
+//! 2. checks the printed result against the `CHECK` lines, or, with `EXPECT-DIAG:`, the code of
+//!    the failure;
+//! 3. checks the function of the result against the input: the reference evaluator
+//!    (`sc_word::Evaluator`, `refines`; every free value an input) for the Word IR, exhaustive
+//!    up to 20 free bits and a SAT proof on the lowered circuits above; `sc-check` on the cut of
+//!    each module for the Bit IR;
+//! 4. runs each `MUTATE:` line: the pipeline with that test-only fault must fail, by an error of
+//!    the pass or its self-check, by a `CHECK` line, or by the function check.
+//!
+//! `SC_BLESS=1` writes the `CHECK` lines of the current output into the file (for review).
+
+#![allow(
+    dead_code,
+    unreachable_pub,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::many_single_char_names,
+    clippy::cast_possible_truncation,
+    reason = "test code; the oracle is shared with `tests/it`"
+)]
+
+#[path = "it/common/fixture.rs"]
+mod fixture;
+#[path = "it/common/word_oracle.rs"]
+mod word_oracle;
+
+use datatest_stable::Utf8Path;
+use sc_api::diag::Diagnostic;
+use sc_bit::name_key;
+use sc_check::{CheckOpts, Cut, CutPoint, OutStatus, check_comb, comb_cut, pair};
+use sc_kernel::Job;
+use sc_lit::{Case, Failure, Outcome, run_case};
+use sc_sat::{BatSolver, Budget};
+use sc_synth::host::{BitText, Mutation, WordText, run_bit, run_word};
+use sc_word::WordIr;
+
+type Res<T> = Result<T, String>;
+
+fn show(d: &Diagnostic) -> String {
+    format!("{}: {}", d.code().as_str(), d.message)
+}
+
+// ---- the Word IR ------------------------------------------------------------------------------
+
+/// The bits that the exhaustive comparison enumerates: the inputs and the free values of both.
+fn free_bits(before: &WordIr, after: &WordIr) -> u32 {
+    let (bf, bdc) = word_oracle::freed(before);
+    let (_, adc) = word_oracle::freed(after);
+    let real: u32 = word_oracle::inputs_of(&bf)
+        .iter()
+        .filter(|(n, _, _)| !n.starts_with("dc"))
+        .map(|(_, _, w)| *w)
+        .sum();
+    real + bdc.iter().map(|(_, w)| *w).sum::<u32>() + adc.iter().map(|(_, w)| *w).sum::<u32>()
+}
+
+/// For every input and every choice of the free values of `after`, some choice of those of
+/// `before` gives outputs that `after` refines. Exhaustive up to 20 bits, else SAT.
+fn word_same_function(before: &WordIr, after: &WordIr) -> Res<()> {
+    let live = |ir: &WordIr| {
+        ir.modules()
+            .into_iter()
+            .filter(|m| !ir.is_library(*m))
+            .count()
+    };
+    if live(before) != 1 || live(after) != 1 {
+        return Err("a Word IR case has exactly one module".to_owned());
+    }
+    if free_bits(before, after) <= 20 {
+        word_oracle::try_exhaustive(before, after)
+    } else {
+        let b = word_oracle::copy(before, word_oracle::Free::All, None);
+        let a = word_oracle::copy(after, word_oracle::Free::All, None);
+        word_oracle::try_proved_equal(&b.ir, &a.ir)
+    }
+}
+
+fn failure(d: &Diagnostic) -> Failure {
+    Failure {
+        code: d.code().as_str().to_owned(),
+        message: d.message.clone(),
+        bad_request: false,
+    }
+}
+
+fn read_failure(ds: &[Diagnostic]) -> Failure {
+    ds.first().map_or_else(
+        || Failure {
+            code: String::new(),
+            message: "the text does not read".to_owned(),
+            bad_request: false,
+        },
+        failure,
+    )
+}
+
+/// The mutation named by a `MUTATE:` line.
+fn mutation(name: Option<&str>) -> Result<Option<Mutation>, Failure> {
+    name.map(Mutation::parse).transpose().map_err(|d| Failure {
+        bad_request: true,
+        ..failure(&d)
+    })
+}
+
+fn word_run(case: &Case, name: Option<&str>) -> Result<Outcome, Failure> {
+    let mutation = mutation(name)?;
+    let before = WordText::read(&case.input, "case").map_err(|d| read_failure(&d))?;
+    let mut text = WordText::read(&case.input, "case").map_err(|d| read_failure(&d))?;
+    run_word(&mut text, &case.run, mutation).map_err(|d| failure(&d))?;
+    Ok(Outcome {
+        function: word_same_function(&before.ir, &text.ir),
+        printed: text.print(),
+        reference: Ok(()),
+    })
+}
+
+// ---- the Bit IR -------------------------------------------------------------------------------
+
+/// The points of `c` whose key is also a key of `other`.
+fn common(
+    c: &[(CutPoint, sc_bit::Lit)],
+    key: &dyn Fn(&CutPoint) -> Option<String>,
+    other: &[(CutPoint, sc_bit::Lit)],
+    other_key: &dyn Fn(&CutPoint) -> Option<String>,
+) -> Vec<(CutPoint, sc_bit::Lit)> {
+    let keys: Vec<Option<String>> = other.iter().map(|p| other_key(&p.0)).collect();
+    c.iter()
+        .filter(|p| keys.contains(&key(&p.0)))
+        .copied()
+        .collect()
+}
+
+/// The cut points that both sides have (a register that the pass removed is in the cut of the
+/// input only), paired by name and proved equal one output at a time (`check_comb`). Every
+/// output port bit of the input must be in both.
+fn bit_same_function(before: &BitText, after: &BitText) -> Res<()> {
+    let (b, a) = (&before.ir, &after.ir);
+    for m in b.modules() {
+        let (ka, kb) = (name_key(b, m), name_key(a, m));
+        let (ca, cb) = (comb_cut(b, m), comb_cut(a, m));
+        let fa = Cut {
+            inputs: common(&ca.inputs, &ka, &cb.inputs, &kb),
+            outputs: common(&ca.outputs, &ka, &cb.outputs, &kb),
+        };
+        let fb = Cut {
+            inputs: common(&cb.inputs, &kb, &ca.inputs, &ka),
+            outputs: common(&cb.outputs, &kb, &ca.outputs, &ka),
+        };
+        let ports = |c: &Cut| {
+            c.outputs
+                .iter()
+                .filter(|p| matches!(p.0, CutPoint::Port { .. }))
+                .count()
+        };
+        if ports(&fa) != ports(&ca) {
+            return Err(format!(
+                "module {}: an output port bit is missing after the pass",
+                b.module_name(m)
+            ));
+        }
+        let mut pairs = pair(&fa, &fb, &ka, &kb).map_err(|d| show(&d))?;
+        // A register of the input that the pass removed is a source of the input circuit. It is
+        // paired with a constant: no output of the result may depend on it.
+        for (i, p) in ca.inputs.iter().enumerate() {
+            if !fa.inputs.contains(p) {
+                pairs.inputs.push(sc_check::Pair {
+                    key: format!("removed{i}"),
+                    a: *p,
+                    b: (p.0, sc_bit::Lit::FALSE),
+                });
+            }
+        }
+        let opts = CheckOpts {
+            sim_words: 8,
+            budget: Budget::conflicts(2_000_000),
+            escalation: 0,
+            members: 1,
+            local: false,
+            seed: 5,
+        };
+        let mut solver = BatSolver::new();
+        let report = check_comb((b, m), (a, m), &pairs, &opts, &mut solver, &Job::default())
+            .map_err(|d| show(&d))?;
+        for (point, status) in &report.outputs {
+            if status != &OutStatus::Equal {
+                return Err(format!(
+                    "module {}: {point:?} is {status:?} after the pass",
+                    b.module_name(m)
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn bit_run(case: &Case, name: Option<&str>) -> Result<Outcome, Failure> {
+    let mutation = mutation(name)?;
+    let before = BitText::read(&case.input, "case").map_err(|d| read_failure(&d))?;
+    let mut text = BitText::read(&case.input, "case").map_err(|d| read_failure(&d))?;
+    run_bit(&mut text, &case.run, mutation).map_err(|d| failure(&d))?;
+    Ok(Outcome {
+        function: bit_same_function(&before, &text),
+        printed: text.print(),
+        reference: Ok(()),
+    })
+}
+
+// ---- the runner -------------------------------------------------------------------------------
+
+fn word_case(path: &Utf8Path, text: String) -> datatest_stable::Result<()> {
+    Ok(run_case(path.as_str(), &text, &word_run)?)
+}
+
+fn bit_case(path: &Utf8Path, text: String) -> datatest_stable::Result<()> {
+    Ok(run_case(path.as_str(), &text, &bit_run)?)
+}
+
+datatest_stable::harness! {
+    { test = word_case, root = "tests/passes", pattern = r"^.*\.sw$" },
+    { test = bit_case, root = "tests/passes", pattern = r"^.*\.sb$" },
+}

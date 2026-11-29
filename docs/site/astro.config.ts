@@ -105,6 +105,7 @@ export default defineConfig({
                 "design/platform/hierarchy-record",
                 "design/platform/content-identity",
                 "design/platform/pass-infrastructure",
+                "design/platform/pass-tests",
                 "design/platform/kernel-allocation",
                 "design/platform/command-recovery",
                 "design/platform/worker-processes",

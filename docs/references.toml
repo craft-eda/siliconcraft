@@ -3442,3 +3442,27 @@ publisher = "Addison-Wesley"
 edition = "2nd edition"
 year = 2012
 note = "Not read; cited for flipping the sign bit to map signed order to unsigned order."
+
+# Pass tests
+
+[llvm-filecheck]
+title = "FileCheck - Flexible pattern matching file verifier"
+venue = "LLVM Command Guide"
+url = "https://llvm.org/docs/CommandGuide/FileCheck.html"
+
+[llvm-lit]
+title = "lit - LLVM Integrated Tester"
+venue = "LLVM Command Guide"
+url = "https://llvm.org/docs/CommandGuide/lit.html"
+
+[filecheck-crate]
+title = "filecheck 0.5.0: library for writing tests for utilities that read text files and produce text output"
+venue = "crates.io"
+url = "https://crates.io/crates/filecheck"
+note = "Apache-2.0 WITH LLVM-exception; the last release is 2020-03-17."
+
+[datatest-stable-crate]
+title = "datatest-stable 0.3.3: data-driven tests that work on stable Rust"
+venue = "crates.io"
+url = "https://crates.io/crates/datatest-stable"
+note = "MIT OR Apache-2.0; nextest-rs organization; the last release is 2025-09-29."

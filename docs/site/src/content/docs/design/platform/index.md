@@ -36,6 +36,7 @@ The tables hold netlist and placement data. Extensions hold the data of the laye
 11. [Phase recording](/design/platform/phase-recording/): the time of every step phase from the span layer.
 12. [Flow scripts](/design/platform/flow-scripts/): a flow as a script that runs commands in one process, and the core its front ends share.
 13. [Crate layering](/design/platform/crate-layering/): which crates read file formats and which may depend on them.
+14. [Pass tests](/design/platform/pass-tests/): a pass tested on IR text, with CHECK lines, a function check and a mutation for each case.
 
 ## Allocator
 
