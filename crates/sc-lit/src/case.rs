@@ -12,7 +12,7 @@
 //! of its passes as the knobs; exactly one. `EXPECT-DIAG:` is the code the run must fail with,
 //! at most one; a case with it has no `CHECK` line. `MUTATE:` names a mutation of the pass
 //! (the test-only fault hooks); the case must fail under each one named. The `CHECK` lines
-//! are read by [`matches`].
+//! are read by [`matches()`].
 
 use crate::check::{Check, Kind, matches};
 
