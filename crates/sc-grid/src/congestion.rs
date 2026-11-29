@@ -15,8 +15,8 @@
 use std::borrow::Cow;
 
 use sc_api::diag::Diagnostic;
-use sc_core::geom::Point;
-use sc_core::id::PinId;
+use sc_core::geom::{Orient, Point};
+use sc_core::id::{InstId, PinId};
 use sc_kernel::{GRAIN, Job, for_chunks_mut, tree_reduce};
 
 use crate::rank::{TopShare, rank_desc, top_shares};
@@ -47,6 +47,15 @@ pub trait PlacedView: Sync {
         if out.len() < 2 {
             out.clear();
         }
+    }
+
+    /// Writes into `out`, cleared first, where the view has each instance: the instance, its
+    /// lower-left corner and its orientation. Returns false, with `out` empty, when the view does
+    /// not know (the default); the capacity then takes the obstructions of the cells where the
+    /// design has them. A placement model overrides it, so the obstructions follow the cells.
+    fn instance_places(&self, out: &mut Vec<(InstId, Point, Orient)>) -> bool {
+        out.clear();
+        false
     }
 
     /// The same pins with every coordinate doubled, so a pin on a half unit is exact (the

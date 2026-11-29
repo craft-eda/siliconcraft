@@ -11,12 +11,12 @@
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Orient, Point};
-use sc_core::id::PinId;
+use sc_core::id::{InstId, PinId};
 use sc_grid::congestion::{PlacedView, Point2};
 use sc_kernel::for_chunks_mut;
 
 use crate::codes::{DEMAND_TOO_LARGE, NOT_UNIFORM, PIN_OUTSIDE_TILES};
-use crate::model::{PinOrigin, PlaceModel};
+use crate::model::{ObjSrc, PinOrigin, PlaceModel};
 pub use sc_grid::rudy::{DEMAND_FRAC_BITS, DemandStats, NetBox, RudyError, RudyMap, demand_stats};
 use sc_grid::tiles::TileGrid;
 
@@ -48,6 +48,22 @@ impl<'a> ModelView<'a> {
 }
 
 impl PlacedView for ModelView<'_> {
+    fn instance_places(&self, out: &mut Vec<(InstId, Point, Orient)>) -> bool {
+        out.clear();
+        out.extend(
+            self.m
+                .objs
+                .src
+                .iter()
+                .enumerate()
+                .filter_map(|(i, s)| match s {
+                    ObjSrc::Inst(inst) => Some((*inst, self.pos[i], self.orient[i])),
+                    ObjSrc::Port(_) => None,
+                }),
+        );
+        true
+    }
+
     fn net_count(&self) -> usize {
         self.m.net_count()
     }

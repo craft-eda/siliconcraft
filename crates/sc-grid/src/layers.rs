@@ -24,8 +24,8 @@
 //! read. Memory: 20 bytes per shape while sorting, then 16 bytes per shape.
 
 use sc_api::diag::Diagnostic;
-use sc_core::geom::{Dbu, Point, Rect, place_rect, turn_rect};
-use sc_core::id::LayerId;
+use sc_core::geom::{Dbu, Orient, Point, Rect, place_rect, turn_rect};
+use sc_core::id::{InstId, LayerId, LibCellId};
 use sc_db::library::{Direction, LayerKind, Shape, ViaParams};
 use sc_db::tracks::{Made, Tracks, tracks_of};
 use sc_db::{
@@ -328,6 +328,102 @@ pub fn fixed_wiring(
         })
         .collect();
     Ok((all, b.notes))
+}
+
+/// [`blockers`] without the obstructions of the instances: the routing blockages and the special
+/// wiring, which do not move with the cells (the obstructions come from [`CellObs`]).
+///
+/// # Errors
+/// As [`blockers`].
+pub fn static_blockers(
+    d: &Design,
+    libs: &LibSet,
+    layers: &[LayerId],
+) -> Result<Blockers, Diagnostic> {
+    shapes_of_layers(d, libs, layers, false)
+}
+
+/// The obstructions of the library cells on the layers of a step, by master, and the master of
+/// every instance row: what is needed to put the obstructions where a placement has the cells.
+#[derive(Debug)]
+pub struct CellObs {
+    /// Per instance row: the index of its library cell, `u32::MAX` for none.
+    master_of: Vec<u32>,
+    /// Per library cell: its size and its obstructions as (layer slot, rectangle in the north
+    /// orientation).
+    masters: Vec<(Point, Vec<(u32, Rect)>)>,
+    layers: usize,
+}
+
+impl CellObs {
+    /// The tables of `d` for the layers `layers` (one parallel pass over the instance rows).
+    #[must_use]
+    pub fn new(d: &Design, libs: &LibSet, layers: &[LayerId]) -> CellObs {
+        let mut slot: Vec<Option<u32>> = vec![None; libs.layers().len()];
+        for (k, l) in layers.iter().enumerate() {
+            if let Some(s) = slot.get_mut(l.index()) {
+                *s = u32::try_from(k).ok();
+            }
+        }
+        let masters = (0..libs.cell_count())
+            .map(|c| {
+                let m = libs.master(LibCellId::new(c));
+                let shapes = m
+                    .obstructions
+                    .iter()
+                    .filter_map(|s| {
+                        slot.get(s.layer.index())
+                            .copied()
+                            .flatten()
+                            .map(|k| (k, s.rect))
+                    })
+                    .collect();
+                (m.size, shapes)
+            })
+            .collect();
+        let t = &d.insts;
+        let mut master_of = vec![u32::MAX; t.len() as usize];
+        for_chunks_mut(&mut master_of, GRAIN, |start, chunk| {
+            for (k, v) in chunk.iter_mut().enumerate() {
+                #[allow(clippy::cast_possible_truncation, reason = "a row of the table")]
+                let r = (start + k) as u32;
+                if *t.alive.get(r)
+                    && let MasterRef::LibCell(c) = *t.master.get(r)
+                {
+                    *v = u32::try_from(c.index()).unwrap_or(u32::MAX);
+                }
+            }
+        });
+        CellObs {
+            master_of,
+            masters,
+            layers: layers.len(),
+        }
+    }
+
+    /// The obstruction rectangles of the instances at `places` (instance, lower-left corner,
+    /// orientation), by layer slot. An instance with no library cell or no obstruction on the
+    /// layers adds none.
+    ///
+    /// # Errors
+    /// None today (the pass can be cancelled by the kernel).
+    pub fn shapes(&self, places: &[(InstId, Point, Orient)]) -> Result<Vec<Vec<Rect>>, Diagnostic> {
+        let lists = pass(places.len(), |i, v| {
+            let (inst, at, o) = places[i];
+            let Some(&c) = self.master_of.get(inst.index()) else {
+                return;
+            };
+            let Some((size, shapes)) = self.masters.get(c as usize) else {
+                return;
+            };
+            for &(k, rect) in shapes {
+                if let Some(r) = place_rect(rect, *size, o, at) {
+                    v.push((k, r));
+                }
+            }
+        })?;
+        Ok(by_layer(&lists, self.layers))
+    }
 }
 
 #[allow(

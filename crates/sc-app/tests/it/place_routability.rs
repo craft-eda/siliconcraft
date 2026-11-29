@@ -139,9 +139,8 @@ fn the_run_is_the_same_at_one_and_eight_threads() {
 #[test]
 fn the_result_overflow_is_the_overflow_of_place_congestion_on_the_result() {
     // `congestion_overflow` is the RUDY demand above the usable capacity at the pins of the
-    // result; `place.congestion` on the committed placement says nearly the same: the blockers
-    // of the passes are built once, from the design before the run (no obstruction of a cell
-    // that was unplaced), the ones of `place.congestion` after it.
+    // result; `place.congestion` on the committed placement says the same: the obstructions of
+    // the cells are put where the cells are, by the passes and by the command alike.
     let mut ctx = tight();
     let out = global(&mut ctx);
     let reg = standard();
@@ -157,5 +156,5 @@ fn the_result_overflow_is_the_overflow_of_place_congestion_on_the_result() {
         cong["overflow_um"].as_f64().unwrap(),
     );
     assert!(a > 0.0, "the fixture overflows: {a}");
-    assert!((a - b).abs() <= 0.02 * a, "{a} against {b}");
+    assert_eq!(a.to_bits(), b.to_bits(), "{a} against {b}");
 }

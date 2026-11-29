@@ -238,6 +238,27 @@ The sources. RePlAce takes its target of 1.01 on the map of its own router, whic
 
 The placement gets better slack with the area, and the step that follows it loses it. `opt.repair_design` (DRV 680 to 0) rebuilds the tree of a net that has a violation on an inserted tree with the least buffering that meets the limits, with no slack in it. On the worst path of the change it took the buffer of net `n3572` out and put 24 sinks on the inverter `g3572` (`clkinv_1`): its slew went from 321 to 1 257 ps and the stage from 348 to 1 008 ps, 660 ps on a path that had 879 ps of slack, while the wire delay of the path is under 2 ps per net. The corpus flow has no timing repair after it; one `opt.repair_timing` after the last `repair_design` closes both (+42 ps on main, +674 ps on the change). The loss is the step and not the placement or the weights.
 
+- *The obstructions of the cells and the head* (ibex.full, sky130, 8 threads, `place.global` and the rest of the flow to the placed DEF, `place-eval --route 2`). The capacity of a pass puts the obstructions of the library cells where the placement of the pass has the cells: the blockages and the special wiring are built once, the obstructions, the pin charge and the reserve for each placement (`PlacedView::instance_places`, one parallel pass over the cells and one build of the capacity of the layers). Before, they stayed where the design had the cells when `place.global` started, which are the places of the earlier step; the other measurements on this page of ibex.full were made before the change and differ from these by that. The result of the run is the capacity that `place.congestion` has on its committed placement, to the last bit. The cost: 385 s of CPU and 74 s of wall time for `place.global` against 375 s and 72 s (+3 percent), 19 passes in place of 20.
+
+| ibex.full | main | the head |
+| --- | --- | --- |
+| Added area of the passes | 19.0 % | 29.7 % |
+| HPWL of the placed design (m) | 10.989 | 11.082 |
+| Violations at iteration 0 (place-eval route 2) | 303 378 | 182 941 |
+| Predicted residual | 252 306 | 117 665 |
+| GCells at 0.8 or more | 17 829 | 9 539 |
+| Setup WNS of the flow (ns) | -0.042 | -0.802 |
+
+- *Setup slack of ibex.full* (the WNS in ns after each step of the corpus flow, the same placements):
+
+| Step | main | the head |
+| --- | --- | --- |
+| after CTS and the setup repair | +0.018 | +0.087 |
+| after the hold step | +0.018 | +0.087 |
+| after `opt.repair_design` (DRV 3 244 and 3 063 to 0) | +0.023 | -0.771, 1 069 endpoints |
+
+The slack is lost in `opt.repair_design`, as on cv32e40p.default. The step changes 41 nets: it takes out inserted trees and gives their sinks to the driver. On the worst path, net `n88411`, driven by `g113569` (`nand2_1`, sized to `nand2_4` by the step), has 5 pins before and 49 after: the slew at its output goes from 259 to 702 ps and the stage from 312 to 532 ps, and the path goes on through other nets that the step rebuilt the same way (`n88410` +33 pins, `n76120` +34, `n76135` +35). Main has no such net on its critical paths. The placement arrives at the step with more slack than main; the step is timing blind, and it is not the placement, the weights or the route.
+
 - *Measurements of the ratio rule* (on the RUDY map times 1.25, the map the passes read when these were taken; ibex.full, sky130, 500 000 cells, the synthesised netlist of the corpus run that precedes `place.global`; global placement from there with the timing weights, then pins, `place.legalize` and `place.detailed`; 8 threads on a shared host, so times are not given and the counts, HPWL and violations are exact). Each placement is scored by `bench place-eval --route 2` (the global route of the placement, then `route.detailed` iteration 0 and `route.check`, [Placement quality](/design/placement/placement-quality/)); the hot region is the 20 x 20 grid of the die with a cache flop share below 5 percent, taken as 20 boxes (the left third of the die). The use is that of `route.global` on 117 um windows; the predicted residual is the iteration 0 violations per band times the kept share of the band. The setup slack is that of the timer on the detailed placement, before any repair. The rules differ in the ratio of a cell; the passes, the budget and the restart are the same, except in the last row: the rows above it restart from a snapshot at overflow 0.6.
 
 | Rule | Passes (kept) | Area added | HPWL after detailed placement (m) | GCells at use 0.7 and above / 0.8 and above (hot) | Iteration 0 violations (hot per GCell, rest per GCell) | Predicted residual | Setup WNS / TNS (ns), violators |

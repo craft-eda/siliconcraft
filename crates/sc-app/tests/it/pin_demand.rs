@@ -306,3 +306,118 @@ fn the_reserve_is_not_a_blockage() {
         "the reserve counted as blocked is what the blockage was before"
     );
 }
+
+/// The pins of one view and the places of the cells of another.
+struct Split<'a> {
+    pins: &'a SharedView,
+    cells: Option<
+        Vec<(
+            sc_core::id::InstId,
+            sc_core::geom::Point,
+            sc_core::geom::Orient,
+        )>,
+    >,
+}
+
+impl PlacedView for Split<'_> {
+    fn net_count(&self) -> usize {
+        self.pins.net_count()
+    }
+
+    fn pins(&self, net: usize, out: &mut Vec<sc_core::geom::Point>) {
+        self.pins.pins(net, out);
+    }
+
+    fn access_pins(
+        &self,
+        net: usize,
+        cell_pin: &dyn Fn(sc_core::id::PinId) -> bool,
+        out: &mut Vec<sc_core::geom::Point>,
+    ) {
+        self.pins.access_pins(net, cell_pin, out);
+    }
+
+    fn instance_places(
+        &self,
+        out: &mut Vec<(
+            sc_core::id::InstId,
+            sc_core::geom::Point,
+            sc_core::geom::Orient,
+        )>,
+    ) -> bool {
+        out.clear();
+        match &self.cells {
+            Some(c) => {
+                out.extend_from_slice(c);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+/// The obstructions of the cells are where the view has the cells: a view that does not say
+/// keeps them where the design has them, and the same places give the same capacity; cells moved
+/// or taken away change it, the pins being the same.
+#[test]
+fn the_obstructions_of_the_cells_follow_the_cells() {
+    let ctx = placed();
+    let m = model(&ctx);
+    let snap = ctx.db.snapshot();
+    let job = Job::new(None);
+    let reserve = ReserveParams {
+        max: 1.0,
+        min: 1.0,
+        mid: 0.5,
+        slope: 4.0,
+        rudy_weight: 1.0,
+        layers: Vec::new(),
+    };
+    let p = UsableParams {
+        tile_um: 6.9,
+        min_layer: "li1",
+        max_layer: "met5",
+        coarsen: 1,
+        reserve: &reserve,
+        pin_note: false,
+    };
+    let base = sc_grid::usable::usable_base(&snap.design, m.dbu_per_um, &p, &job, &mut |_| {})
+        .unwrap_or_else(|_| panic!("the base of the fixture"));
+    let pins = SharedView(Arc::clone(&m));
+    let places = |dx: i32, keep: bool| {
+        let mut v = Vec::new();
+        for (i, s) in m.objs.src.iter().enumerate() {
+            if let sc_place::model::ObjSrc::Inst(inst) = s
+                && keep
+            {
+                let at = m.objs.at[i];
+                v.push((
+                    *inst,
+                    sc_core::geom::Point {
+                        x: at.x + dx,
+                        y: at.y,
+                    },
+                    m.objs.orient[i],
+                ));
+            }
+        }
+        v
+    };
+    let at = |cells: Option<Vec<_>>| {
+        base.at(&Split { pins: &pins, cells }, &mut |_| {})
+            .unwrap_or_else(|_| panic!("at"))
+            .cap
+    };
+    let blind = at(None);
+    let here = at(Some(places(0, true)));
+    assert_eq!(
+        blind, here,
+        "the design's cells are where the view puts them"
+    );
+    let none = at(Some(places(0, false)));
+    assert_ne!(here, none, "the obstructions of the cells block tracks");
+    let um = i32::try_from(m.dbu_per_um).unwrap();
+    let moved = at(Some(places(7 * um, true)));
+    assert_ne!(here, moved, "the obstructions follow the cells");
+    assert_ne!(none, moved);
+}

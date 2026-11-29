@@ -28,7 +28,7 @@ use crate::TileGrid;
 use crate::capacity::{CapacityMap, LayerInput};
 use crate::codes::NO_TILE_AREA;
 use crate::congestion::PlacedView;
-use crate::layers::{Blockers, RoutingLayer, blockers, routing_layers};
+use crate::layers::{Blockers, CellObs, RoutingLayer, blockers, routing_layers, static_blockers};
 use crate::reserve::{
     PIN_ACCESS_UNIT, Reserve, WIRE_FRAC_BITS, local_use, pin_counts, reserve_capacity,
     reserve_uniform,
@@ -170,6 +170,12 @@ pub struct UsableBase {
     /// The access layer and, per pin row, whether it is a cell pin on the pin layer.
     access: Option<(usize, Vec<bool>)>,
     shapes: Vec<usize>,
+    /// The blockages and the special wiring per layer, and the pads of the special vias: what
+    /// does not move with the cells.
+    fixed: Vec<Vec<Rect>>,
+    pads: Vec<Vec<Rect>>,
+    /// The obstructions of the library cells, put where a placement has the cells.
+    cells: CellObs,
     params: ReserveParams,
     coarsen: i64,
 }
@@ -228,7 +234,37 @@ impl UsableBase {
         view: &dyn PlacedView,
         emit: &mut dyn FnMut(Item),
     ) -> Result<Capacity, UsableError> {
-        let mut cap = self.fine.clone();
+        // The obstructions of the cells are where the view has the cells; a view that does not
+        // say keeps the cells where the design has them (`fine`).
+        let mut places = Vec::new();
+        let (mut cap, shapes) = if view.instance_places(&mut places) {
+            let obs = self.cells.shapes(&places)?;
+            let all: Vec<Vec<Rect>> = self
+                .fixed
+                .iter()
+                .zip(obs)
+                .map(|(f, o)| f.iter().copied().chain(o).collect())
+                .collect();
+            let inputs: Vec<LayerInput<'_>> = self
+                .layers
+                .iter()
+                .zip(all.iter().zip(&self.pads))
+                .map(|(l, (s, p))| LayerInput {
+                    id: l.id,
+                    tracks: &l.tracks,
+                    shapes: s,
+                    pads: p,
+                })
+                .collect();
+            let counts = all
+                .iter()
+                .zip(&self.pads)
+                .map(|(s, p)| s.len() + p.len())
+                .collect();
+            (CapacityMap::build(self.fine.grid(), &inputs)?, counts)
+        } else {
+            (self.fine.clone(), self.shapes.clone())
+        };
         let access = self.access.as_ref();
         // The pins are charged on the fine grid, where a pin is one tile's share; the merge of
         // tiles then adds the shares up, so the coarse capacity does not depend on the factor.
@@ -253,7 +289,7 @@ impl UsableBase {
         Ok(Capacity {
             layers: self.layers.clone(),
             cap,
-            shapes: self.shapes.clone(),
+            shapes,
             unreserved,
         })
     }
@@ -312,6 +348,8 @@ pub fn usable_base(
         .collect();
     let cap = CapacityMap::build(&fine, &inputs)?;
     job.charge((fine.len() * layers.len()) as u64)?;
+    let fixed = static_blockers(d, &libs, &ids)?;
+    let cells = CellObs::new(d, &libs, &ids);
     let access =
         access_layer(&libs, &layers).map(|(pin_layer, a)| (a, cell_pins_on(d, &libs, pin_layer)));
     let counts = shapes
@@ -324,6 +362,9 @@ pub fn usable_base(
         fine: cap,
         access,
         shapes: counts,
+        fixed: fixed.shapes,
+        pads: fixed.pads,
+        cells,
         params: p.reserve.clone(),
         coarsen: p.coarsen,
     })
