@@ -17,7 +17,7 @@ use sc_logic::parity::{
 };
 use sc_logic::recipe::{command, run_commands};
 use sc_logic::script_cases::{Group, groups};
-use sc_logic::{Lit, NetError, Xag, isomorphic};
+use sc_logic::{LocalLit, NetError, Xag, isomorphic};
 
 fn port(g: &Group) -> impl Fn(&sc_aiger::Aig) -> Result<Xag, NetError> + '_ {
     move |aig| run_commands(&from_aig(aig)?, g.commands)
@@ -116,10 +116,13 @@ fn reassigned_ids_follow_the_walk_from_the_outputs_and_sort_the_operands() {
     // constant, 3 inputs, 2 outputs, then w, y, z in the order the outputs reach them
     assert_eq!(b.num_ids(), 9);
     assert_eq!(b.num_ands(), 3);
-    assert_eq!(b.output(0), Lit::new(6, false));
-    assert_eq!(b.output(1), Lit::new(8, false));
+    assert_eq!(b.output(0), LocalLit::new(6, false));
+    assert_eq!(b.output(1), LocalLit::new(8, false));
     // z read (y, w) and reads (w, y) now: w has the id 6 and y the id 7
-    assert_eq!(b.fanins(8), Some([Lit::new(6, false), Lit::new(7, false)]));
+    assert_eq!(
+        b.fanins(8),
+        Some([LocalLit::new(6, false), LocalLit::new(7, false)])
+    );
     assert_eq!(b.fanins(6), Some([i0, i2]));
     assert_eq!(b.fanins(7), Some([i1, i2]));
 }

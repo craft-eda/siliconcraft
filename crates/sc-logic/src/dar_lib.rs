@@ -20,7 +20,7 @@ use std::sync::OnceLock;
 
 use crate::dar_data::{NODES, OUTS, PRIOS};
 use crate::inc::IncAig;
-use crate::lit::Lit;
+use crate::network::LocalLit;
 use crate::rwr::{permutations4, permute, polarize};
 
 const CLASSES: usize = 222;
@@ -225,7 +225,7 @@ impl DarLib {
 
 #[derive(Copy, Clone, Debug, Default)]
 struct Dat {
-    func: Option<Lit>,
+    func: Option<LocalLit>,
     level: i32,
     trav: i32,
     mffc: bool,
@@ -256,7 +256,7 @@ pub struct Best {
     /// The library root of the subgraph.
     pub out: u32,
     /// The four leaves in the order of the subgraph, with their phase.
-    pub leaves: Vec<Lit>,
+    pub leaves: Vec<LocalLit>,
     /// The size of the MFFC of the root.
     pub mffc: i32,
 }
@@ -317,7 +317,7 @@ impl Eval {
             if !aig.is_live(leaf) {
                 return false;
             }
-            let l = Lit::new(leaf, (phase >> i) & 1 == 1);
+            let l = LocalLit::new(leaf, (phase >> i) & 1 == 1);
             let level = i32::try_from(aig.level(leaf)).unwrap_or(i32::MAX);
             let d = self.dat(i);
             d.func = Some(l);
@@ -405,7 +405,7 @@ impl Eval {
             return;
         }
         let data_leaves: Vec<u32> = (0..4)
-            .map(|i| self.datas[i].func.map_or(0, Lit::node))
+            .map(|i| self.datas[i].func.map_or(0, LocalLit::node))
             .collect();
         let saved = i32::try_from(aig.aig_mffc_label(root, &data_leaves)).unwrap_or(i32::MAX);
         let class = self.lib.class(truth);
@@ -447,7 +447,7 @@ impl Eval {
         self.build_clear_rec(o.fan1, counter);
     }
 
-    fn build_rec(&mut self, aig: &mut IncAig, id: u32) -> Lit {
+    fn build_rec(&mut self, aig: &mut IncAig, id: u32) -> LocalLit {
         let o = self.lib.objs[id as usize];
         let n = self.num[id as usize] as usize;
         if let Some(l) = self.dat(n).func {
@@ -462,7 +462,7 @@ impl Eval {
 
     /// `Dar_LibBuildBest`: builds the best subgraph over its leaves; the root may be
     /// complemented.
-    pub fn build_best(&mut self, aig: &mut IncAig, best: &Best) -> Lit {
+    pub fn build_best(&mut self, aig: &mut IncAig, best: &Best) -> LocalLit {
         for (i, &l) in best.leaves.iter().enumerate() {
             self.dat(i).func = Some(l);
         }

@@ -19,7 +19,7 @@
 
 use std::collections::BTreeMap;
 
-pub use sc_logic::Lit as Sig;
+pub use sc_logic::LocalLit as Sig;
 use sc_logic::{Gate, Kind, Xag};
 
 use sc_word::{OpId, OpKind, ValueId, ValueRank, WModuleId, WordIr};

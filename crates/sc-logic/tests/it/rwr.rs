@@ -13,7 +13,7 @@ use sc_logic::net::from_aig;
 use sc_logic::npn::{self, Transform};
 use sc_logic::parity::{Compare, Verdict, check, data_dir, equivalent, rewrite_inputs, rows, run};
 use sc_logic::rwr::{Library, Npn4, RewriteParams, rewrite};
-use sc_logic::{Lit, Xag};
+use sc_logic::{LocalLit, Xag};
 
 fn params(z: bool) -> RewriteParams {
     RewriteParams {
@@ -146,7 +146,7 @@ fn small_random(seed: u64, n: u32, ng: u32) -> Xag {
         s
     };
     let mut x = Xag::new(n);
-    let mut pool: Vec<Lit> = (0..n).map(|i| x.input(i)).collect();
+    let mut pool: Vec<LocalLit> = (0..n).map(|i| x.input(i)).collect();
     for _ in 0..ng {
         let a = pool[(next() % pool.len() as u64) as usize].not_if(next() & 1 == 1);
         let b = pool[(next() % pool.len() as u64) as usize].not_if(next() & 1 == 1);
@@ -270,8 +270,11 @@ fn a_lookup_finds_nothing_for_a_fanin_without_fanouts() {
     assert_eq!(a.and_lookup(g, z), Some(h));
     // trivial cases come first
     assert_eq!(a.and_lookup(x, x), Some(x));
-    assert_eq!(a.and_lookup(x, x.not()), Some(Lit::new(0, false).not()));
-    assert_eq!(a.and_lookup(Lit::new(0, false), y), Some(y));
+    assert_eq!(
+        a.and_lookup(x, x.not()),
+        Some(LocalLit::new(0, false).not())
+    );
+    assert_eq!(a.and_lookup(LocalLit::new(0, false), y), Some(y));
 }
 
 #[test]

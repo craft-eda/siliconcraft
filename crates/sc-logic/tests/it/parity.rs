@@ -6,7 +6,7 @@ use sc_logic::net::from_aig;
 use sc_logic::parity::{
     Compare, Recipe, Verdict, check, data_dir, equivalent, raw_inputs, regenerate, rows, run,
 };
-use sc_logic::{Lit, Xag};
+use sc_logic::{LocalLit, Xag};
 
 #[test]
 fn strash_is_node_for_node_the_output_of_abc_strash() {
@@ -40,7 +40,7 @@ fn wrong(aig: &sc_aiger::Aig) -> Result<Xag, sc_logic::NetError> {
     let mut y = Xag::new(x.num_inputs());
     // Copy by the builders, then negate the first output.
     let y = {
-        let mut map = vec![Lit::FALSE; x.num_nodes() as usize];
+        let mut map = vec![LocalLit::FALSE; x.num_nodes() as usize];
         for i in 0..x.num_inputs() {
             map[(1 + i) as usize] = y.input(i);
         }
@@ -109,14 +109,14 @@ fn equivalent_is_exhaustive_up_to_sixteen_inputs_and_sampled_above() {
     assert!(equivalent(&build(3, false), &build(4, false)).is_err());
     // A difference on one row of 2^16 is found by the exhaustive run.
     let mut a = Xag::new(16);
-    let mut all = Lit::TRUE;
+    let mut all = LocalLit::TRUE;
     for i in 0..16 {
         let l = a.input(i);
         all = a.and(all, l);
     }
     a.add_output(all);
     let mut b = Xag::new(16);
-    b.add_output(Lit::FALSE);
+    b.add_output(LocalLit::FALSE);
     assert_eq!(equivalent(&a, &b), Ok((false, true)));
 }
 

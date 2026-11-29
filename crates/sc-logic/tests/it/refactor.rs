@@ -16,7 +16,7 @@ use sc_logic::parity::{
     Compare, Verdict, check, data_dir, equivalent, read_aig, refactor_inputs, rows,
 };
 use sc_logic::refactor::{RefactorParams, refactor};
-use sc_logic::{Lit, NetError};
+use sc_logic::{LocalLit, NetError};
 
 fn port(p: RefactorParams) -> impl Fn(&Aig) -> Result<Xag, NetError> {
     move |aig| Ok(refactor(&from_aig(aig)?, p)?.0)
@@ -221,7 +221,7 @@ fn a_constant_cone_becomes_the_constant() {
     assert!(x.num_gates() >= 1);
     let (y, stats) = refactor(&x, RefactorParams::default()).unwrap();
     assert_eq!(y.num_gates(), 0);
-    assert_eq!(y.outputs(), &[Lit::FALSE]);
+    assert_eq!(y.outputs(), &[LocalLit::FALSE]);
     assert!(stats.refactored >= 1);
 }
 

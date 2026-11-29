@@ -43,8 +43,8 @@
 //! arrays of the size of the network because it is a whole-network pass of the reference mode.
 
 use crate::inc::{IncAig, Obj};
-use crate::lit::Lit;
 use crate::net::{Gate, Kind, NetError, Xag};
+use crate::network::LocalLit;
 use crate::rwr::to_inc;
 
 /// What the pass reads of the network it balances: the gates with the operands in the order
@@ -53,7 +53,7 @@ trait Source {
     fn num_inputs(&self) -> u32;
     fn num_nodes(&self) -> usize;
     fn gate(&self, node: u32) -> Option<Gate>;
-    fn outputs(&self) -> Vec<Lit>;
+    fn outputs(&self) -> Vec<LocalLit>;
     /// The readers of each node: gate operands and outputs, one per edge.
     fn reads(&self) -> Vec<u32>;
 }
@@ -68,7 +68,7 @@ impl Source for Xag {
     fn gate(&self, node: u32) -> Option<Gate> {
         Xag::gate(self, node).copied()
     }
-    fn outputs(&self) -> Vec<Lit> {
+    fn outputs(&self) -> Vec<LocalLit> {
         Xag::outputs(self).to_vec()
     }
     fn reads(&self) -> Vec<u32> {
@@ -86,7 +86,7 @@ impl Source for Xag {
 }
 
 /// A literal of [`IncAig`] in the form of [`Xag`]: node 0 is the constant 1 there, 0 here.
-fn xag_lit(l: Lit) -> Lit {
+fn xag_lit(l: LocalLit) -> LocalLit {
     if l.node() == 0 { l.not() } else { l }
 }
 
@@ -109,7 +109,7 @@ impl Source for IncAig {
             _ => None,
         }
     }
-    fn outputs(&self) -> Vec<Lit> {
+    fn outputs(&self) -> Vec<LocalLit> {
         (0..self.num_outputs())
             .map(|k| xag_lit(self.output(k)))
             .collect()
@@ -216,7 +216,7 @@ fn balanced<S: Source>(src: &S, arrivals: &[u32], params: BalanceParams) -> Xag 
         run.balance_from(o.node());
     }
     for &o in &outs {
-        let l = run.copy[o.node() as usize].unwrap_or(Lit::FALSE);
+        let l = run.copy[o.node() as usize].unwrap_or(LocalLit::FALSE);
         run.out.add_output(l.not_if(o.is_compl()));
     }
     run.out
@@ -230,7 +230,7 @@ struct Frame {
     /// Copied as it is: a gate of a marked region.
     frozen: bool,
     /// The leaves: old literals, each replaced by its new literal when it is done.
-    leaves: Vec<Lit>,
+    leaves: Vec<LocalLit>,
     next: usize,
     /// The complement of the XOR cone.
     polarity: bool,
@@ -242,7 +242,7 @@ struct Run<'a, S: Source> {
     /// The readers of each node of `src`: gate operands and outputs.
     reads: Vec<u32>,
     /// The literal of each node of `src` in `out`, once it is done.
-    copy: Vec<Option<Lit>>,
+    copy: Vec<Option<LocalLit>>,
     /// The level of each node of `out`.
     lvl: Vec<u32>,
     update_level: bool,
@@ -259,7 +259,7 @@ impl<'a, S: Source> Run<'a, S> {
         let n = src.num_nodes();
         let out = Xag::new(src.num_inputs());
         let mut copy = vec![None; n];
-        copy[0] = Some(Lit::FALSE);
+        copy[0] = Some(LocalLit::FALSE);
         let mut lvl = vec![0u32];
         for (i, &a) in arrivals.iter().enumerate() {
             let i = u32::try_from(i).unwrap_or(u32::MAX);
@@ -333,9 +333,9 @@ impl<'a, S: Source> Run<'a, S> {
     }
 
     /// The supergate of `n`, or the literal when it is a constant already.
-    fn frame(&mut self, n: u32) -> Result<Frame, Lit> {
+    fn frame(&mut self, n: u32) -> Result<Frame, LocalLit> {
         let Some(g) = self.src.gate(n) else {
-            return Err(Lit::new(n, false));
+            return Err(LocalLit::new(n, false));
         };
         let mut frame = Frame {
             node: n,
@@ -351,7 +351,7 @@ impl<'a, S: Source> Run<'a, S> {
         }
         match g.kind {
             Kind::And => {
-                frame.leaves = self.collect_and(n, g.tag).ok_or(Lit::FALSE)?;
+                frame.leaves = self.collect_and(n, g.tag).ok_or(LocalLit::FALSE)?;
             }
             Kind::Xor => {
                 let (leaves, polarity) = self.collect_xor(n, g.tag);
@@ -375,10 +375,10 @@ impl<'a, S: Source> Run<'a, S> {
     /// `Abc_NodeBalanceCone_rec`: the leaves of the AND supergate of `root` in depth-first
     /// order, `None` when a leaf comes in both polarities (the constant 0). A leaf that comes
     /// twice in one polarity is kept once.
-    fn collect_and(&mut self, root: u32, tag: u32) -> Option<Vec<Lit>> {
+    fn collect_and(&mut self, root: u32, tag: u32) -> Option<Vec<LocalLit>> {
         self.next_generation();
-        let mut leaves: Vec<Lit> = Vec::new();
-        let mut work = vec![(Lit::new(root, false), true)];
+        let mut leaves: Vec<LocalLit> = Vec::new();
+        let mut work = vec![(LocalLit::new(root, false), true)];
         while let Some((f, first)) = work.pop() {
             let n = f.node() as usize;
             if self.stamp[n] == self.generation {
@@ -410,11 +410,11 @@ impl<'a, S: Source> Run<'a, S> {
     /// `collect_leaves_xor_rec`: the leaves of the XOR supergate of `root` as plain nodes in
     /// depth-first order, and the complement of the cone. A leaf that comes an even number of
     /// times is gone (`a ^ a = 0`).
-    fn collect_xor(&mut self, root: u32, tag: u32) -> (Vec<Lit>, bool) {
+    fn collect_xor(&mut self, root: u32, tag: u32) -> (Vec<LocalLit>, bool) {
         self.next_generation();
-        let mut leaves: Vec<Lit> = Vec::new();
+        let mut leaves: Vec<LocalLit> = Vec::new();
         let mut polarity = false;
-        let mut work = vec![(Lit::new(root, false), true)];
+        let mut work = vec![(LocalLit::new(root, false), true)];
         while let Some((f, first)) = work.pop() {
             let n = f.node() as usize;
             if !first {
@@ -427,7 +427,7 @@ impl<'a, S: Source> Run<'a, S> {
             let is_leaf =
                 !first && (!self.is_gate_of(f.node(), Kind::Xor, tag) || self.reads[n] > 1);
             if is_leaf {
-                leaves.push(Lit::new(f.node(), false));
+                leaves.push(LocalLit::new(f.node(), false));
                 self.stamp[n] = self.generation;
                 self.odd[n] = true;
                 continue;
@@ -447,9 +447,9 @@ impl<'a, S: Source> Run<'a, S> {
         kind: Kind,
         tag: u32,
         frozen: bool,
-        leaves: Vec<Lit>,
+        leaves: Vec<LocalLit>,
         polarity: bool,
-    ) -> Lit {
+    ) -> LocalLit {
         let l = if frozen {
             let (a, b) = (leaves[0], leaves[1]);
             match kind {
@@ -467,13 +467,13 @@ impl<'a, S: Source> Run<'a, S> {
     }
 
     /// The level of a literal of `out`.
-    fn level(&self, l: Lit) -> u32 {
+    fn level(&self, l: LocalLit) -> u32 {
         self.lvl[l.node() as usize]
     }
 
     /// `Abc_NodeBalanceFindLeft`: the first index of the leaves at the level of the one before
     /// the last (the leaves are in decreasing level).
-    fn find_left(&self, v: &[Lit]) -> usize {
+    fn find_left(&self, v: &[LocalLit]) -> usize {
         if v.len() < 3 {
             return 0;
         }
@@ -488,7 +488,7 @@ impl<'a, S: Source> Run<'a, S> {
     /// `Abc_NodeBalancePermute`, `pick_nodes_*_fast`: move to the second place from the end the
     /// first leaf (from the right, not left of `left`) that the last leaf already forms a gate
     /// with in `out`, so the gate is shared.
-    fn permute(&self, v: &mut [Lit], left: usize, tag: u32, xor: bool) {
+    fn permute(&self, v: &mut [LocalLit], left: usize, tag: u32, xor: bool) {
         let right = v.len() - 2;
         if left >= right {
             return;
@@ -513,7 +513,7 @@ impl<'a, S: Source> Run<'a, S> {
 
     /// Moves the last leaf left past every leaf that is earlier than it
     /// (`Abc_VecObjPushUniqueOrderByLevel`, `insert_node_sorted_and`).
-    fn bubble(&self, v: &mut [Lit]) {
+    fn bubble(&self, v: &mut [LocalLit]) {
         for i in (1..v.len()).rev() {
             if self.level(v[i]) <= self.level(v[i - 1]) {
                 break;
@@ -522,7 +522,7 @@ impl<'a, S: Source> Run<'a, S> {
         }
     }
 
-    fn build_and(&mut self, mut v: Vec<Lit>, tag: u32) -> Lit {
+    fn build_and(&mut self, mut v: Vec<LocalLit>, tag: u32) -> LocalLit {
         self.sync();
         // Decreasing level, then decreasing node number (`Abc_NodeCompareLevelsDecrease`).
         v.sort_by_key(|a| std::cmp::Reverse((self.level(*a), a.node())));
@@ -543,10 +543,10 @@ impl<'a, S: Source> Run<'a, S> {
                 self.bubble(&mut v);
             }
         }
-        v.first().copied().unwrap_or(Lit::TRUE)
+        v.first().copied().unwrap_or(LocalLit::TRUE)
     }
 
-    fn build_xor(&mut self, mut v: Vec<Lit>, mut polarity: bool, tag: u32) -> Lit {
+    fn build_xor(&mut self, mut v: Vec<LocalLit>, mut polarity: bool, tag: u32) -> LocalLit {
         self.sync();
         // Decreasing level; equal levels keep the order of the walk (`std::stable_sort`).
         v.sort_by_key(|a| std::cmp::Reverse(self.level(*a)));
@@ -571,6 +571,6 @@ impl<'a, S: Source> Run<'a, S> {
                 self.bubble(&mut v);
             }
         }
-        v.first().map_or(Lit::FALSE, |&l| l).not_if(polarity)
+        v.first().map_or(LocalLit::FALSE, |&l| l).not_if(polarity)
     }
 }

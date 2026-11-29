@@ -3,7 +3,7 @@
 
 use sc_logic::net::from_aig;
 use sc_logic::parity::{Compare, Verdict, balance_inputs, check, data_dir, equivalent, rows};
-use sc_logic::{BalanceParams, Kind, Lit, Xag, balance, depth, isomorphic, levels};
+use sc_logic::{BalanceParams, Kind, LocalLit, Xag, balance, depth, isomorphic, levels};
 
 fn bal(x: &Xag) -> Xag {
     match balance(x, None, BalanceParams::default()) {
@@ -155,7 +155,7 @@ fn a_balanced_network_is_left_as_it_is() {
 fn a_gate_with_two_readers_is_not_opened_or_copied() {
     // s = a&b&c is read by two outputs: it is a leaf of both, never duplicated.
     let mut x = Xag::new(5);
-    let v: Vec<Lit> = (0..5).map(|i| x.input(i)).collect();
+    let v: Vec<LocalLit> = (0..5).map(|i| x.input(i)).collect();
     let ab = x.and(v[0], v[1]);
     let s = x.and(ab, v[2]);
     let o1 = x.and(s, v[3]);
@@ -176,7 +176,7 @@ fn a_leaf_in_both_polarities_makes_the_constant_zero() {
     let o = x.and(abc, a.not());
     x.add_output(o);
     let y = bal(&x);
-    assert_eq!(y.outputs(), &[Lit::FALSE]);
+    assert_eq!(y.outputs(), &[LocalLit::FALSE]);
     assert_eq!(y.num_gates(), 0);
 }
 
@@ -227,7 +227,7 @@ fn an_xor_leaf_that_comes_three_times_stays_once() {
 fn xor_and_and_supergates_do_not_mix() {
     // An AND under an XOR chain is a leaf of it and the other way round.
     let mut x = Xag::new(6);
-    let v: Vec<Lit> = (0..6).map(|i| x.input(i)).collect();
+    let v: Vec<LocalLit> = (0..6).map(|i| x.input(i)).collect();
     let g = x.and(v[0], v[1]);
     let h = x.and(g, v[2]);
     let t = x.xor(h, v[3]);
@@ -279,7 +279,7 @@ fn arrivals_are_checked() {
 fn a_gate_of_a_marked_region_is_copied_and_not_balanced() {
     // The chain is in tag 1: no regrouping, tags kept; a tag-0 gate above it balances apart.
     let mut x = Xag::new(8);
-    let v: Vec<Lit> = (0..8).map(|i| x.input(i)).collect();
+    let v: Vec<LocalLit> = (0..8).map(|i| x.input(i)).collect();
     let mut acc = v[0];
     for l in &v[1..6] {
         acc = x.and_tagged(acc, *l, 1);
@@ -310,8 +310,9 @@ fn the_last_leaf_pairs_with_an_equal_level_leaf_that_forms_an_existing_gate() {
     // 3 gates in all, against 4 when no gate is looked for.
     for xor in [false, true] {
         let mut x = Xag::new(4);
-        let v: Vec<Lit> = (0..4).map(|i| x.input(i)).collect();
-        let mk = |x: &mut Xag, a: Lit, b: Lit| if xor { x.xor(a, b) } else { x.and(a, b) };
+        let v: Vec<LocalLit> = (0..4).map(|i| x.input(i)).collect();
+        let mk =
+            |x: &mut Xag, a: LocalLit, b: LocalLit| if xor { x.xor(a, b) } else { x.and(a, b) };
         // The leaves come as d, c, b, a (AND, by node number) or d, c, a, b (XOR, in the walk
         // order), so the last leaf is a (AND) or b (XOR).
         let ac = if xor {
@@ -336,7 +337,7 @@ fn update_level_off_shares_across_levels() {
     // Leaves c (level 1) and p, q, r at level 0 in that order of lookup: with the left bound
     // the shared gate must be at the same level; without it any leaf may be taken.
     let mut x = Xag::new(4);
-    let v: Vec<Lit> = (0..4).map(|i| x.input(i)).collect();
+    let v: Vec<LocalLit> = (0..4).map(|i| x.input(i)).collect();
     let cd = x.and(v[2], v[3]);
     let ab = x.and(v[0], v[1]);
     let w = x.and(cd, v[0]);
@@ -368,7 +369,7 @@ fn random(seed: u64, n: u32, ng: u32) -> Xag {
         s
     };
     let mut x = Xag::new(n);
-    let mut pool: Vec<Lit> = (0..n).map(|i| x.input(i)).collect();
+    let mut pool: Vec<LocalLit> = (0..n).map(|i| x.input(i)).collect();
     for _ in 0..ng {
         let m = pool.len() as u64;
         let at = |k: u64| {

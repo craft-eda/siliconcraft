@@ -24,7 +24,7 @@
 //! source; their depth is the depth of the cone they walk.
 
 use super::{IncAig, Obj};
-use crate::lit::Lit;
+use crate::network::LocalLit;
 
 impl IncAig {
     /// The references of `id`: its fanouts, outputs included, with the temporary changes of the
@@ -71,7 +71,7 @@ impl IncAig {
     }
 
     /// `Aig_ObjCreateCo`: an output driven by `driver`, made after the objects that exist now.
-    pub fn push_output(&mut self, driver: Lit) -> u32 {
+    pub fn push_output(&mut self, driver: LocalLit) -> u32 {
         let id = self.push(Obj::Output(driver), self.level[driver.node() as usize]);
         self.outputs.push(id);
         self.n_outputs += 1;
@@ -82,7 +82,7 @@ impl IncAig {
 
     /// `Aig_ObjReal_rec`: the literal behind the buffers.
     #[must_use]
-    pub fn real_rec(&self, l: Lit) -> Lit {
+    pub fn real_rec(&self, l: LocalLit) -> LocalLit {
         match self.obj(l.node()) {
             Obj::Buf(d) => self.real_rec(d).not_if(l.is_compl()),
             _ => l,
@@ -90,7 +90,7 @@ impl IncAig {
     }
 
     /// `Aig_ObjConnect` of a node (two fanins) or a buffer (one).
-    fn aig_connect(&mut self, id: u32, f0: Lit, f1: Option<Lit>) {
+    fn aig_connect(&mut self, id: u32, f0: LocalLit, f1: Option<LocalLit>) {
         self.add_fanin_edge(id, f0);
         if let Some(f1) = f1 {
             self.add_fanin_edge(id, f1);
@@ -137,7 +137,7 @@ impl IncAig {
     /// `Aig_ObjDelete_rec`: disconnects the node and deletes the fanins that lose their last
     /// reference with it; the node itself only when `free_top`.
     pub fn aig_delete_rec(&mut self, id: u32, free_top: bool) {
-        let fanins: Vec<Lit> = match self.obj(id) {
+        let fanins: Vec<LocalLit> = match self.obj(id) {
             Obj::And(f) => f.to_vec(),
             Obj::Buf(l) => vec![l],
             _ => return,
@@ -169,7 +169,7 @@ impl IncAig {
 
     /// `Aig_ObjPatchFanin0`: an output takes another driver; the old driver is deleted when it
     /// has no reference left.
-    fn aig_patch_output(&mut self, id: u32, driver: Lit) {
+    fn aig_patch_output(&mut self, id: u32, driver: LocalLit) {
         let Obj::Output(old) = self.obj(id) else {
             return;
         };
@@ -192,7 +192,7 @@ impl IncAig {
     ///
     /// # Panics
     /// When `new` is `old` itself, or a node that has `old` as a fanin.
-    pub fn aig_replace(&mut self, old: u32, new: Lit, update_level: bool) {
+    pub fn aig_replace(&mut self, old: u32, new: LocalLit, update_level: bool) {
         let nr = new.node();
         assert!(old != nr, "a node is not replaced by itself");
         if let Some(f) = self.fanins(nr) {
@@ -364,8 +364,8 @@ impl IncAig {
         for i in 0..=self.n_inputs {
             new.level[i as usize] = self.level[i as usize];
         }
-        let mut map: Vec<Option<Lit>> = vec![None; self.objs.len()];
-        map[0] = Some(Lit::new(0, false));
+        let mut map: Vec<Option<LocalLit>> = vec![None; self.objs.len()];
+        map[0] = Some(LocalLit::new(0, false));
         for i in 0..self.n_inputs {
             map[(1 + i) as usize] = Some(new.input(i));
         }
@@ -373,7 +373,7 @@ impl IncAig {
             let d = self.output(k);
             self.dup_cone(&mut new, &mut map, d.node());
             let c = map[d.node() as usize]
-                .unwrap_or(Lit::FALSE)
+                .unwrap_or(LocalLit::FALSE)
                 .not_if(d.is_compl());
             new.push_output(c);
         }
@@ -381,13 +381,13 @@ impl IncAig {
         new
     }
 
-    fn dup_cone(&self, new: &mut IncAig, map: &mut [Option<Lit>], root: u32) {
+    fn dup_cone(&self, new: &mut IncAig, map: &mut [Option<LocalLit>], root: u32) {
         let mut stack = vec![(root, false)];
         while let Some((n, done)) = stack.pop() {
             if map[n as usize].is_some() {
                 continue;
             }
-            let fanins: Vec<Lit> = match self.obj(n) {
+            let fanins: Vec<LocalLit> = match self.obj(n) {
                 Obj::And(f) => f.to_vec(),
                 Obj::Buf(l) => vec![l],
                 _ => continue,
@@ -399,9 +399,9 @@ impl IncAig {
                 }
                 continue;
             }
-            let at = |l: Lit| {
+            let at = |l: LocalLit| {
                 map[l.node() as usize]
-                    .unwrap_or(Lit::FALSE)
+                    .unwrap_or(LocalLit::FALSE)
                     .not_if(l.is_compl())
             };
             let made = match fanins[..] {
@@ -436,7 +436,7 @@ impl IncAig {
     /// `Aig_NodeDeref_rec`: removes the references of the cone of `id` down to the nodes that
     /// keep one (nodes at or below `level_min` are kept when it is not 0); the nodes it passes.
     fn aig_deref_rec(&mut self, id: u32, level_min: u32) -> u32 {
-        let fanins: Vec<Lit> = match self.obj(id) {
+        let fanins: Vec<LocalLit> = match self.obj(id) {
             Obj::And(f) => f.to_vec(),
             Obj::Buf(l) => vec![l],
             _ => return 0,
@@ -455,7 +455,7 @@ impl IncAig {
     /// `Aig_NodeRef_rec` (and `Aig_NodeRefLabel_rec` when `label`): puts the references back;
     /// the nodes of the cone get the current traversal id.
     fn aig_ref_rec(&mut self, id: u32, level_min: u32, label: bool) -> u32 {
-        let fanins: Vec<Lit> = match self.obj(id) {
+        let fanins: Vec<LocalLit> = match self.obj(id) {
             Obj::And(f) => f.to_vec(),
             Obj::Buf(l) => vec![l],
             _ => return 0,

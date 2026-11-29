@@ -29,8 +29,8 @@ use crate::dar_cut::{Cuts, SLOTS};
 use crate::dar_lib::{Best, Eval, Query};
 use crate::dar_refactor::{RefactorParams, refactor};
 use crate::inc::IncAig;
-use crate::lit::Lit;
 use crate::net::{NetError, Xag};
+use crate::network::LocalLit;
 use crate::rwr::{from_inc, to_inc};
 
 /// The value standing for no limit on the level (`ABC_INFINITY`).
@@ -116,7 +116,7 @@ fn rewrite(aig: &mut IncAig, p: RwrParams, eval: &mut Eval) {
         }
         cuts.clear(cur);
         let new = eval.build_best(aig, &best);
-        let new = new.not_if(aig.phase_real(new) != aig.phase_real(Lit::new(cur, false)));
+        let new = new.not_if(aig.phase_real(new) != aig.phase_real(LocalLit::new(cur, false)));
         aig.aig_replace(cur, new, p.update_level);
     }
     if p.update_level {
@@ -136,9 +136,9 @@ fn replace_trivial(aig: &mut IncAig, cuts: &mut Cuts, id: u32, update_level: boo
         return false;
     };
     let new = if c.n == 0 {
-        Lit::new(0, c.truth == 0)
+        LocalLit::new(0, c.truth == 0)
     } else {
-        Lit::new(c.leaves[0], c.truth == 0x5555)
+        LocalLit::new(c.leaves[0], c.truth == 0x5555)
     };
     cuts.clear(id);
     aig.aig_replace(id, new, update_level);

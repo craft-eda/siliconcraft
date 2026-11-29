@@ -14,7 +14,7 @@ use sc_logic::net::from_aig;
 use sc_logic::parity::{Compare, Verdict, check, data_dir, equivalent, rewrite_inputs, rows, run};
 use sc_logic::resub::{ResubParams, ResubStats, resub};
 use sc_logic::window::{DivLimits, Marks, collect_divisors, mffc_cone};
-use sc_logic::{Lit, Xag};
+use sc_logic::{LocalLit, Xag};
 
 fn port(p: ResubParams) -> impl Fn(&sc_aiger::Aig) -> Result<Xag, sc_logic::NetError> {
     move |aig| Ok(resub(&from_aig(aig)?, p)?.0)
@@ -149,7 +149,7 @@ fn run_stats(x: &Xag, k: u32, n: u32) -> (Xag, ResubStats) {
 
 // ---- the forms, on networks that are not reduced by hashing ----
 
-fn finish(mut x: Xag, outs: &[Lit]) -> Xag {
+fn finish(mut x: Xag, outs: &[LocalLit]) -> Xag {
     for &o in outs {
         x.add_output(o);
     }
@@ -230,7 +230,7 @@ fn random_net(seed: u64, n: u32, ng: u32) -> Xag {
         s
     };
     let mut x = Xag::new(n);
-    let mut pool: Vec<Lit> = (0..n).map(|i| x.input(i)).collect();
+    let mut pool: Vec<LocalLit> = (0..n).map(|i| x.input(i)).collect();
     for _ in 0..ng {
         let a = pool[(next() % pool.len() as u64) as usize].not_if(next() & 1 == 1);
         let b = pool[(next() % pool.len() as u64) as usize].not_if(next() & 1 == 1);
@@ -312,13 +312,13 @@ fn inc_of(x: &Xag) -> IncAig {
     for _ in 0..x.outputs().len() {
         a.add_output();
     }
-    let mut map = vec![Lit::FALSE; x.num_nodes() as usize];
-    map[0] = Lit::new(0, true);
+    let mut map = vec![LocalLit::FALSE; x.num_nodes() as usize];
+    map[0] = LocalLit::new(0, true);
     for i in 0..x.num_inputs() {
         map[(1 + i) as usize] = a.input(i);
     }
     for (id, g) in x.gates() {
-        let f = |l: Lit| map[l.node() as usize].not_if(l.is_compl());
+        let f = |l: LocalLit| map[l.node() as usize].not_if(l.is_compl());
         map[id as usize] = a.and(f(g.fanins[0]), f(g.fanins[1]));
     }
     for (k, o) in x.outputs().iter().enumerate() {

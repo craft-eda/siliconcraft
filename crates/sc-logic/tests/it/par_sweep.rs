@@ -11,7 +11,7 @@ use sc_kernel::{Job, run_at};
 use sc_logic::net::{NetError, from_aig};
 use sc_logic::parity::{Compare, Verdict, data_dir, equivalent, run};
 use sc_logic::{
-    FraigParams, Kind, Lit, ParParams, ParStats, SweepError, Xag, isomorphic, par_fraig,
+    FraigParams, Kind, LocalLit, ParParams, ParStats, SweepError, Xag, isomorphic, par_fraig,
 };
 
 fn par(x: &Xag, p: &ParParams) -> sc_logic::Sweep<ParStats> {
@@ -31,7 +31,7 @@ fn xorshift(s: &mut u64) -> u64 {
 fn redundant_net(seed: u64, inputs: u32, gates: usize) -> Xag {
     let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
     let mut x = Xag::new(inputs);
-    let ins: Vec<Lit> = (0..inputs).map(|i| x.input(i)).collect();
+    let ins: Vec<LocalLit> = (0..inputs).map(|i| x.input(i)).collect();
     let mut pool = ins.clone();
     grow(&mut x, &mut s, &mut pool, &ins, gates);
     for (k, &l) in pool.iter().enumerate().skip(ins.len()) {
@@ -49,7 +49,7 @@ pub(crate) fn blocked_net(seed: u64, inputs: u32, gates: usize, block: usize) ->
     let mut x = Xag::new(inputs);
     let mut left = gates;
     while left > 0 {
-        let ins: Vec<Lit> = (0..24)
+        let ins: Vec<LocalLit> = (0..24)
             .map(|_| x.input((xorshift(&mut s) % u64::from(inputs)) as u32))
             .collect();
         let mut pool = ins.clone();
@@ -67,9 +67,9 @@ pub(crate) fn blocked_net(seed: u64, inputs: u32, gates: usize, block: usize) ->
 
 /// Adds about `gates` gates to `pool` (the literals a new gate may read, `ins` the inputs of the
 /// wide ANDs).
-fn grow(x: &mut Xag, s: &mut u64, pool: &mut Vec<Lit>, ins: &[Lit], gates: usize) {
+fn grow(x: &mut Xag, s: &mut u64, pool: &mut Vec<LocalLit>, ins: &[LocalLit], gates: usize) {
     let target = pool.len() + gates;
-    let pick = |s: &mut u64, pool: &[Lit]| {
+    let pick = |s: &mut u64, pool: &[LocalLit]| {
         let span = pool.len().min(300);
         let l = pool[pool.len() - 1 - (xorshift(s) % span as u64) as usize];
         l.not_if(xorshift(s) & 1 == 1)
@@ -99,13 +99,13 @@ fn grow(x: &mut Xag, s: &mut u64, pool: &mut Vec<Lit>, ins: &[Lit], gates: usize
             }
             1 => {
                 let k = 10 + (xorshift(s) % 6) as usize;
-                let ops: Vec<Lit> = (0..k)
+                let ops: Vec<LocalLit> = (0..k)
                     .map(|_| {
                         ins[(xorshift(s) % ins.len() as u64) as usize].not_if(xorshift(s) & 1 == 1)
                     })
                     .collect();
                 let chain = |skip: Option<usize>, x: &mut Xag| {
-                    let mut f = Lit::TRUE;
+                    let mut f = LocalLit::TRUE;
                     for (i, &o) in ops.iter().enumerate() {
                         if Some(i) != skip {
                             f = x.and(f, o);
@@ -302,7 +302,7 @@ fn a_pair_the_budget_leaves_open_is_counted_and_never_merged() {
 fn nearly_equal() -> Xag {
     let mut x = Xag::new(16);
     let mut f = x.input(0);
-    let mut g = Lit::TRUE;
+    let mut g = LocalLit::TRUE;
     for i in 1..16 {
         f = x.and(f, x.input(i));
         if i == 14 {

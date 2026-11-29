@@ -4,13 +4,13 @@
 //! the literal type.
 
 use sc_logic::{
-    Fold, Lit, StrashKey, StrashTable, fold_and, fold_and_two_level, fold_xor, xor_shape,
+    Fold, LocalLit, StrashKey, StrashTable, fold_and, fold_and_two_level, fold_xor, xor_shape,
 };
 
 #[derive(Clone, Copy)]
 struct G {
     xor: bool,
-    f: [Lit; 2],
+    f: [LocalLit; 2],
 }
 
 /// Node 0 is the constant, 1 to 3 the inputs, 4.. the gates.
@@ -18,12 +18,12 @@ struct Net {
     gates: Vec<G>,
 }
 
-fn lit(n: u32, c: bool) -> Lit {
-    Lit::new(n, c)
+fn lit(n: u32, c: bool) -> LocalLit {
+    LocalLit::new(n, c)
 }
 
 impl Net {
-    fn eval(&self, l: Lit, pat: u32) -> bool {
+    fn eval(&self, l: LocalLit, pat: u32) -> bool {
         let n = l.node() as usize;
         let v = match n {
             0 => false,
@@ -37,7 +37,7 @@ impl Net {
         v ^ l.is_compl()
     }
 
-    fn fanins(&self, n: u32) -> Option<[Lit; 2]> {
+    fn fanins(&self, n: u32) -> Option<[LocalLit; 2]> {
         let i = n as usize;
         (i >= 4 && !self.gates[i - 4].xor).then(|| self.gates[i - 4].f)
     }
@@ -54,12 +54,12 @@ impl Net {
         }
     }
 
-    fn lits(&self) -> Vec<Lit> {
+    fn lits(&self) -> Vec<LocalLit> {
         lits_to(4 + u32::try_from(self.gates.len()).unwrap_or_default())
     }
 }
 
-fn lits_to(n: u32) -> Vec<Lit> {
+fn lits_to(n: u32) -> Vec<LocalLit> {
     (0..n).flat_map(|i| [lit(i, false), lit(i, true)]).collect()
 }
 
@@ -91,13 +91,13 @@ fn the_trivial_cases_make_no_gate_and_the_rest_one() {
     let x = lit(1, false);
     let y = lit(2, false);
     assert_eq!(fold_and(x, x, 0), Fold::Lit(x));
-    assert_eq!(fold_and(x, x.not(), 0), Fold::Lit(Lit::FALSE));
-    assert_eq!(fold_and(x, Lit::TRUE, 0), Fold::Lit(x));
-    assert_eq!(fold_and(Lit::FALSE, x, 0), Fold::Lit(Lit::FALSE));
-    assert_eq!(fold_xor(x, x, 0), Fold::Lit(Lit::FALSE));
-    assert_eq!(fold_xor(x, x.not(), 0), Fold::Lit(Lit::TRUE));
-    assert_eq!(fold_xor(x, Lit::TRUE, 0), Fold::Lit(x.not()));
-    assert_eq!(fold_xor(Lit::FALSE, x, 0), Fold::Lit(x));
+    assert_eq!(fold_and(x, x.not(), 0), Fold::Lit(LocalLit::FALSE));
+    assert_eq!(fold_and(x, LocalLit::TRUE, 0), Fold::Lit(x));
+    assert_eq!(fold_and(LocalLit::FALSE, x, 0), Fold::Lit(LocalLit::FALSE));
+    assert_eq!(fold_xor(x, x, 0), Fold::Lit(LocalLit::FALSE));
+    assert_eq!(fold_xor(x, x.not(), 0), Fold::Lit(LocalLit::TRUE));
+    assert_eq!(fold_xor(x, LocalLit::TRUE, 0), Fold::Lit(x.not()));
+    assert_eq!(fold_xor(LocalLit::FALSE, x, 0), Fold::Lit(x));
     assert!(matches!(fold_and(x, y, 0), Fold::Gate { flip: false, .. }));
     assert!(matches!(fold_xor(x, y, 0), Fold::Gate { flip: false, .. }));
 }
@@ -213,7 +213,7 @@ fn a_two_level_rule_finds_what_the_one_level_fold_misses() {
     assert_eq!(fold_and_two_level(g, x, 0, &fan), Fold::Lit(g));
     assert_eq!(
         fold_and_two_level(g, x.not(), 0, &fan),
-        Fold::Lit(Lit::FALSE)
+        Fold::Lit(LocalLit::FALSE)
     );
     match fold_and_two_level(g.not(), x, 0, &fan) {
         Fold::Gate { key, .. } => assert_eq!(key.fanins(), [x, y.not()]),
@@ -225,7 +225,7 @@ fn a_two_level_rule_finds_what_the_one_level_fold_misses() {
 #[test]
 fn an_xor_shape_is_found_in_both_polarities_and_nothing_else() {
     let (x, y) = (lit(1, false), lit(2, false));
-    let sorted = |a: Lit, b: Lit| if a <= b { [a, b] } else { [b, a] };
+    let sorted = |a: LocalLit, b: LocalLit| if a <= b { [a, b] } else { [b, a] };
     // xor: !(x & y) & !(!x & !y); xnor: !(x & !y) & !(!x & y).
     for (p, q, xnor) in [
         ([x, y], [x.not(), y.not()], false),

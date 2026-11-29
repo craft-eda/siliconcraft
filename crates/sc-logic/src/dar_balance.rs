@@ -11,7 +11,7 @@
 //! manager.
 
 use crate::inc::IncAig;
-use crate::lit::Lit;
+use crate::network::LocalLit;
 
 /// The supergate is cut when it holds more entries than this (`Vec_PtrSize(vSuper) > 10000`).
 const SUPER_MAX: usize = 10_000;
@@ -19,16 +19,16 @@ const SUPER_MAX: usize = 10_000;
 struct Bal<'a> {
     old: &'a IncAig,
     new: IncAig,
-    memo: Vec<Option<Lit>>,
-    store: Vec<Vec<Lit>>,
+    memo: Vec<Option<LocalLit>>,
+    store: Vec<Vec<LocalLit>>,
     update_level: bool,
 }
 
 /// `Dar_BalanceUniqify` for AND: sorted by literal, duplicates removed; empty when a node and its
 /// complement meet.
-fn uniqify(sup: &mut Vec<Lit>) {
+fn uniqify(sup: &mut Vec<LocalLit>) {
     sup.sort_by_key(|l| l.raw());
-    let mut out: Vec<Lit> = Vec::with_capacity(sup.len());
+    let mut out: Vec<LocalLit> = Vec::with_capacity(sup.len());
     for i in 0..sup.len() {
         let t = sup[i];
         if i + 1 == sup.len() {
@@ -49,9 +49,9 @@ fn uniqify(sup: &mut Vec<Lit>) {
 
 impl Bal<'_> {
     /// `Dar_BalanceCone_rec`.
-    fn cone_rec(&self, root: u32, l: Lit, sup: &mut Vec<Lit>) {
+    fn cone_rec(&self, root: u32, l: LocalLit, sup: &mut Vec<LocalLit>) {
         let n = l.node();
-        let stop = l != Lit::new(root, false)
+        let stop = l != LocalLit::new(root, false)
             && (l.is_compl()
                 || !self.old.is_and(n)
                 || self.old.refs(n) > 1
@@ -66,12 +66,12 @@ impl Bal<'_> {
         }
     }
 
-    fn level_of(&self, l: Lit) -> u32 {
+    fn level_of(&self, l: LocalLit) -> u32 {
         self.new.level(l.node())
     }
 
     /// `Dar_BalanceFindLeft`.
-    fn find_left(&self, sup: &[Lit]) -> usize {
+    fn find_left(&self, sup: &[LocalLit]) -> usize {
         if sup.len() < 3 {
             return 0;
         }
@@ -84,7 +84,7 @@ impl Bal<'_> {
     }
 
     /// `Dar_BalancePermute`: moves to the end the node that can share a gate with the last.
-    fn permute(&self, sup: &mut [Lit], left: usize) {
+    fn permute(&self, sup: &mut [LocalLit], left: usize) {
         let right = sup.len() - 2;
         if left == right {
             return;
@@ -111,7 +111,7 @@ impl Bal<'_> {
     }
 
     /// `Dar_BalancePushUniqueOrderByLevel`.
-    fn push_ordered(&self, sup: &mut Vec<Lit>, l: Lit) {
+    fn push_ordered(&self, sup: &mut Vec<LocalLit>, l: LocalLit) {
         if sup.contains(&l) {
             return;
         }
@@ -125,7 +125,7 @@ impl Bal<'_> {
     }
 
     /// `Dar_BalanceBuildSuper`.
-    fn build_super(&mut self, mut sup: Vec<Lit>) -> Lit {
+    fn build_super(&mut self, mut sup: Vec<LocalLit>) -> LocalLit {
         sup.sort_by(|a, b| {
             let ka = (self.level_of(*a), a.node());
             let kb = (self.level_of(*b), b.node());
@@ -144,11 +144,11 @@ impl Bal<'_> {
             let node = self.new.and(o1, o2);
             self.push_ordered(&mut sup, node);
         }
-        sup.first().copied().unwrap_or(Lit::new(0, true))
+        sup.first().copied().unwrap_or(LocalLit::new(0, true))
     }
 
     /// `Dar_Balance_rec`: the new literal of the old node `id`.
-    fn rec(&mut self, id: u32, level: usize) -> Lit {
+    fn rec(&mut self, id: u32, level: usize) -> LocalLit {
         if let Some(l) = self.memo[id as usize] {
             return l;
         }
@@ -157,10 +157,10 @@ impl Bal<'_> {
         }
         let mut sup = std::mem::take(&mut self.store[level]);
         sup.clear();
-        self.cone_rec(id, Lit::new(id, false), &mut sup);
+        self.cone_rec(id, LocalLit::new(id, false), &mut sup);
         uniqify(&mut sup);
         if sup.is_empty() {
-            let c = Lit::new(0, true);
+            let c = LocalLit::new(0, true);
             self.memo[id as usize] = Some(c);
             return c;
         }
@@ -182,8 +182,8 @@ impl Bal<'_> {
 #[must_use]
 pub(crate) fn balance(old: &IncAig, update_level: bool) -> IncAig {
     let mut new = IncAig::new(old.num_inputs());
-    let mut memo: Vec<Option<Lit>> = vec![None; old.num_ids() as usize];
-    memo[0] = Some(Lit::new(0, false));
+    let mut memo: Vec<Option<LocalLit>> = vec![None; old.num_ids() as usize];
+    memo[0] = Some(LocalLit::new(0, false));
     for i in 0..old.num_inputs() {
         memo[(1 + i) as usize] = Some(new.input(i));
         new.set_level(1 + i, old.level(1 + i));

@@ -7,7 +7,7 @@
 //! the rewriting library and the factored forms of [`crate::factor`].
 
 use crate::inc::IncAig;
-use crate::lit::Lit;
+use crate::network::LocalLit;
 
 /// The shape of a decomposition graph. Nodes are numbered leaves first (`0..num_leaves`), then
 /// the AND nodes in creation order. An edge is a node and a complement bit.
@@ -33,7 +33,7 @@ pub fn count_new<G: DecShape>(
     aig: &IncAig,
     root: u32,
     g: &G,
-    leaves: &[Lit],
+    leaves: &[LocalLit],
     node_max: i64,
     level_max: i64,
 ) -> Option<i64> {
@@ -47,7 +47,7 @@ pub fn count_new_level<G: DecShape>(
     aig: &IncAig,
     root: u32,
     g: &G,
-    leaves: &[Lit],
+    leaves: &[LocalLit],
     node_max: i64,
     level_max: i64,
 ) -> Option<(i64, i64)> {
@@ -57,7 +57,7 @@ pub fn count_new_level<G: DecShape>(
     let nl = g.num_leaves();
     let n = nl + g.num_and();
     // One row per graph node: its literal in the network (when it exists) and its level.
-    let mut rows: Vec<(Option<Lit>, i64)> = vec![(None, 0); n];
+    let mut rows: Vec<(Option<LocalLit>, i64)> = vec![(None, 0); n];
     for i in 0..nl {
         rows[i] = (Some(leaves[i]), i64::from(aig.level(leaves[i].node())));
     }
@@ -65,7 +65,7 @@ pub fn count_new_level<G: DecShape>(
     for k in 0..g.num_and() {
         let [(i0, c0), (i1, c1)] = g.and_edges(k);
         let mut and = None;
-        let (mut a0, mut a1) = (Lit::FALSE, Lit::FALSE);
+        let (mut a0, mut a1) = (LocalLit::FALSE, LocalLit::FALSE);
         if let (Some(f0), Some(f1)) = (rows[i0].0, rows[i1].0) {
             a0 = f0.not_if(c0);
             a1 = f1.not_if(c1);
@@ -100,16 +100,16 @@ pub fn count_new_level<G: DecShape>(
 
 /// `Dec_GraphToNetwork`: builds the graph over `leaves` in `aig` (hashing, so existing nodes
 /// are reused) and returns the root, complemented when `compl`.
-pub fn build<G: DecShape>(aig: &mut IncAig, g: &G, leaves: &[Lit], compl: bool) -> Lit {
+pub fn build<G: DecShape>(aig: &mut IncAig, g: &G, leaves: &[LocalLit], compl: bool) -> LocalLit {
     let (r, rc) = g.root();
     let rc = rc ^ compl;
     if g.is_const() {
-        return Lit::new(0, false).not_if(rc);
+        return LocalLit::new(0, false).not_if(rc);
     }
     if r < g.num_leaves() {
         return leaves[r].not_if(rc);
     }
-    let mut func: Vec<Lit> = leaves[..g.num_leaves()].to_vec();
+    let mut func: Vec<LocalLit> = leaves[..g.num_leaves()].to_vec();
     for k in 0..g.num_and() {
         let [(i0, c0), (i1, c1)] = g.and_edges(k);
         let a = func[i0].not_if(c0);

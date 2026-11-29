@@ -12,7 +12,7 @@ use sc_logic::dar_lib::DarLib;
 use sc_logic::inc::IncAig;
 use sc_logic::net::from_aig;
 use sc_logic::parity::{Compare, Verdict, check, data_dir, dc2_inputs, equivalent, read_aig, rows};
-use sc_logic::{Lit, NetError, Xag, depth};
+use sc_logic::{LocalLit, NetError, Xag, depth};
 
 fn port(update_level: bool) -> impl Fn(&sc_aiger::Aig) -> Result<Xag, NetError> {
     move |aig| dc2(&from_aig(aig)?, Dc2Params { update_level })
@@ -90,7 +90,7 @@ fn a_constant_and_a_single_literal_come_back_unchanged() {
     let (a, b) = (x.input(0), x.input(1));
     let f = x.and(a, b);
     x.add_output(f);
-    x.add_output(Lit::TRUE);
+    x.add_output(LocalLit::TRUE);
     x.add_output(a.not());
     let y = dc2(&x, Dc2Params::default()).unwrap();
     assert!(equivalent(&x, &y).unwrap().0);
@@ -124,7 +124,7 @@ fn the_library_has_222_classes_and_keeps_five_subgraphs_but_in_one_class() {
 }
 
 /// Inputs 1 to 4 are `a b c d`; returns the network and the literals.
-fn base() -> (IncAig, [Lit; 4]) {
+fn base() -> (IncAig, [LocalLit; 4]) {
     let g = IncAig::new(4);
     let l = [g.input(0), g.input(1), g.input(2), g.input(3)];
     (g, l)
@@ -221,8 +221,11 @@ fn a_copy_in_the_order_of_a_walk_from_the_outputs_renumbers_the_nodes() {
     let h = g.aig_dup_dfs();
     // inputs 1 to 4, then the cone of output 0, its output, then the rest
     assert_eq!(h.fanins(5), Some([c, d]));
-    assert_eq!(h.output(0), Lit::new(5, false));
+    assert_eq!(h.output(0), LocalLit::new(5, false));
     assert_eq!(h.fanins(7), Some([a, b]));
-    assert_eq!(h.fanins(8), Some([Lit::new(5, false), Lit::new(7, false)]));
-    assert_eq!(h.output(1), Lit::new(8, false));
+    assert_eq!(
+        h.fanins(8),
+        Some([LocalLit::new(5, false), LocalLit::new(7, false)])
+    );
+    assert_eq!(h.output(1), LocalLit::new(8, false));
 }

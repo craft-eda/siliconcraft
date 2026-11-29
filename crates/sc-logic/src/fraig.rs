@@ -36,8 +36,8 @@ use std::cmp::Ordering;
 use sc_kernel::Job;
 use sc_sat::Model;
 
-use crate::lit::Lit;
 use crate::net::{Kind, Xag};
+use crate::network::LocalLit;
 use crate::sweep::{Cnf, PairResult, Rng, Sim, Sweep, SweepError, SweepStats, xag_gate};
 
 pub(crate) const NONE: u32 = u32::MAX;
@@ -91,10 +91,10 @@ enum Step {
 #[derive(Clone, Copy)]
 enum Cont {
     AndTrue {
-        f1: Lit,
+        f1: LocalLit,
     },
     Xor {
-        f1: Lit,
+        f1: LocalLit,
         value: bool,
         first_false: bool,
     },
@@ -365,7 +365,7 @@ impl Man<'_> {
         total
     }
 
-    fn lit_has(&self, f: Lit, v: bool) -> bool {
+    fn lit_has(&self, f: LocalLit, v: bool) -> bool {
         let m = self.mark[f.node() as usize];
         if v ^ f.is_compl() {
             m & 2 != 0
@@ -374,13 +374,13 @@ impl Man<'_> {
         }
     }
 
-    fn assigned(&self, f: Lit) -> bool {
+    fn assigned(&self, f: LocalLit) -> bool {
         self.mark[f.node() as usize] != 0
     }
 
     /// `Cec4_ObjFan0IsImpliedValue`: the fanin `f` is a gate that its marked fanins force to
     /// the value `v` at the literal.
-    fn implied(&self, f: Lit, v: bool) -> bool {
+    fn implied(&self, f: LocalLit, v: bool) -> bool {
         if f.node() <= self.n_in {
             return false;
         }
@@ -805,7 +805,7 @@ pub fn fraig(x: &Xag, p: &FraigParams, job: &Job) -> Result<Sweep<SweepStats>, S
     s.m.stats.candidates = count(&|i| s.m.repr[i as usize] != NONE);
     s.m.stats.classes = count(&|i| s.m.repr[i as usize] == NONE && s.m.next[i as usize] != NONE);
     // The sweep, in node order.
-    let mut val: Vec<Lit> = vec![Lit::FALSE; n as usize];
+    let mut val: Vec<LocalLit> = vec![LocalLit::FALSE; n as usize];
     for i in 0..n_in {
         val[i as usize + 1] = s.nw.input(i);
     }

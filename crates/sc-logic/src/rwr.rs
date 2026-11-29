@@ -36,8 +36,8 @@ use std::sync::OnceLock;
 use crate::cut::{CutGraph, CutParams, CutStore};
 use crate::dec::{self, DecShape};
 use crate::inc::{IncAig, Obj};
-use crate::lit::Lit;
 use crate::net::{Kind, NetError, Xag};
+use crate::network::LocalLit;
 use crate::rwr_data::FOREST;
 
 /// The 24 permutations of 4 items in the order of `Extra_Permutations(4)`.
@@ -399,7 +399,7 @@ impl Default for Library {
 }
 
 impl CutGraph for IncAig {
-    fn cut_gate(&self, node: u32) -> Option<(Kind, [Lit; 2])> {
+    fn cut_gate(&self, node: u32) -> Option<(Kind, [LocalLit; 2])> {
         match self.obj(node) {
             Obj::And(f) => Some((Kind::And, f)),
             _ => None,
@@ -444,7 +444,7 @@ pub struct RewriteStats {
 struct Best {
     gain: i64,
     graph: usize,
-    leaves: [Lit; 4],
+    leaves: [LocalLit; 4],
     compl: bool,
     class: u8,
 }
@@ -478,7 +478,7 @@ impl Rw<'_> {
             let npn = self.lib.npn();
             let perm = npn.perm(t);
             let phase = npn.phase(t);
-            let mut leaves = [Lit::FALSE; 4];
+            let mut leaves = [LocalLit::FALSE; 4];
             let mut bad = false;
             for i in 0..4 {
                 let id = cut.leaves()[usize::from(perm[i])];
@@ -486,7 +486,7 @@ impl Rw<'_> {
                     bad = true;
                     break;
                 }
-                leaves[i] = Lit::new(id, phase & (1 << i) != 0);
+                leaves[i] = LocalLit::new(id, phase & (1 << i) != 0);
             }
             if bad {
                 self.stats.cuts_bad += 1;
@@ -579,9 +579,9 @@ pub fn to_inc(x: &Xag) -> Result<IncAig, NetError> {
     for _ in 0..x.outputs().len() {
         a.add_output();
     }
-    let mut map: Vec<Lit> = vec![Lit::FALSE; x.num_nodes() as usize];
+    let mut map: Vec<LocalLit> = vec![LocalLit::FALSE; x.num_nodes() as usize];
     // the constant 0 of the Xag is the complemented constant object
-    map[0] = Lit::new(0, true);
+    map[0] = LocalLit::new(0, true);
     for i in 0..n {
         map[(1 + i) as usize] = a.input(i);
     }
@@ -594,7 +594,7 @@ pub fn to_inc(x: &Xag) -> Result<IncAig, NetError> {
                 "the node passes work on AIGs: the network has an XOR gate".to_owned(),
             ));
         }
-        let f = |l: Lit| map[l.node() as usize].not_if(l.is_compl());
+        let f = |l: LocalLit| map[l.node() as usize].not_if(l.is_compl());
         map[id as usize] = a.and(f(g.fanins[0]), f(g.fanins[1]));
     }
     for (k, o) in x.outputs().iter().enumerate() {
@@ -610,12 +610,12 @@ pub fn to_inc(x: &Xag) -> Result<IncAig, NetError> {
 pub(crate) fn from_inc(a: &IncAig) -> Xag {
     let n = a.num_inputs();
     let mut x = Xag::new(n);
-    let mut map: Vec<Lit> = vec![Lit::FALSE; a.num_ids() as usize];
-    map[0] = Lit::TRUE;
+    let mut map: Vec<LocalLit> = vec![LocalLit::FALSE; a.num_ids() as usize];
+    map[0] = LocalLit::TRUE;
     for i in 0..n {
         map[(1 + i) as usize] = x.input(i);
     }
-    let conv = |map: &[Lit], l: Lit| map[l.node() as usize].not_if(l.is_compl());
+    let conv = |map: &[LocalLit], l: LocalLit| map[l.node() as usize].not_if(l.is_compl());
     for id in a.dfs() {
         if let Some(f) = a.fanins(id) {
             let (p, q) = (conv(&map, f[0]), conv(&map, f[1]));

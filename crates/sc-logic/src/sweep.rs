@@ -21,8 +21,8 @@ use sc_sat::{BatSolver, Budget, Lit as SatLit, Model, SatResult, SatSolver, Var,
 use sc_sim::{Edge, Graph, Id, Spec, Values, mix};
 
 use crate::inc::{IncAig, Obj};
-use crate::lit::Lit;
 use crate::net::{Gate, Kind, Xag};
+use crate::network::LocalLit;
 
 /// Why a sweep stopped.
 #[derive(Clone, Debug)]
@@ -125,7 +125,7 @@ impl Sim {
     /// A simulation of `x` over `words` words of 64 patterns, all zero.
     pub(crate) fn new(x: &Xag, words: usize) -> Result<Sim, SweepError> {
         let n_in = x.num_inputs();
-        let edge = |l: Lit| Edge::new(Id::of_slot(l.node() as usize), l.is_compl());
+        let edge = |l: LocalLit| Edge::new(Id::of_slot(l.node() as usize), l.is_compl());
         let n = x.num_nodes() as usize;
         let spec = |slot: usize| {
             let node = u32::try_from(slot).unwrap_or(u32::MAX);
@@ -165,7 +165,7 @@ impl Sim {
     /// caller that compares a row with the constant takes row 0 as zeros for the constant 1.
     /// Outputs and dead objects are zero rows.
     pub(crate) fn from_inc(a: &IncAig, words: usize) -> Result<Sim, SweepError> {
-        let edge = |l: Lit| {
+        let edge = |l: LocalLit| {
             Edge::new(
                 Id::of_slot(l.node() as usize),
                 l.is_compl() ^ (l.node() == 0),
@@ -298,7 +298,7 @@ impl Cnf {
     pub(crate) fn var_of(
         &mut self,
         node: u32,
-        gate: &dyn Fn(u32) -> Option<(Kind, [Lit; 2])>,
+        gate: &dyn Fn(u32) -> Option<(Kind, [LocalLit; 2])>,
     ) -> Var {
         let mut stack = vec![node];
         while let Some(&top) = stack.last() {
@@ -323,8 +323,9 @@ impl Cnf {
                 stack.extend(missing);
                 continue;
             }
-            let lit =
-                |s: &Cnf, l: Lit| SatLit::new(s.known(l.node()).unwrap_or(Var(0)), !l.is_compl());
+            let lit = |s: &Cnf, l: LocalLit| {
+                SatLit::new(s.known(l.node()).unwrap_or(Var(0)), !l.is_compl())
+            };
             let (a, b) = (lit(self, f[0]), lit(self, f[1]));
             let v = self.set(top);
             let o = SatLit::pos(v);
@@ -379,7 +380,7 @@ impl Cnf {
     /// model of either is a counter-example, a call over the budget leaves the pair open.
     pub(crate) fn pair(
         &mut self,
-        gate: &dyn Fn(u32) -> Option<(Kind, [Lit; 2])>,
+        gate: &dyn Fn(u32) -> Option<(Kind, [LocalLit; 2])>,
         n0: u32,
         n1: u32,
         fcompl: bool,
@@ -407,6 +408,6 @@ impl Cnf {
 }
 
 /// The kind and operands of a gate of `x`, `None` for the constant and the inputs.
-pub(crate) fn xag_gate(x: &Xag, node: u32) -> Option<(Kind, [Lit; 2])> {
+pub(crate) fn xag_gate(x: &Xag, node: u32) -> Option<(Kind, [LocalLit; 2])> {
     x.gate(node).map(|g| (g.kind, g.fanins))
 }

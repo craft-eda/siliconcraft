@@ -108,7 +108,7 @@ fn proved_equal(a: &Xag, b: &Xag) -> Result<(), String> {
         for (i, v) in inputs.iter().enumerate() {
             at[x.input(u32::try_from(i).unwrap_or(0)).node() as usize] = Some(*v);
         }
-        let lit = |at: &[Option<sc_sat::Var>], l: sc_logic::Lit| {
+        let lit = |at: &[Option<sc_sat::Var>], l: sc_logic::LocalLit| {
             let v = at[l.node() as usize].expect("a gate reads an earlier node");
             if l.is_compl() {
                 Lit::neg(v)

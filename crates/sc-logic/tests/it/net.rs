@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use sc_aiger::{Aig, Format};
 use sc_logic::parity::raw_inputs;
-use sc_logic::{Kind, Lit, Prices, Xag, from_aig, isomorphic};
+use sc_logic::{Kind, LocalLit, Prices, Xag, from_aig, isomorphic};
 
 /// The value of every output of `aig` for the input row `row` (input `i` is bit `i`), by the
 /// definition, sharing nothing with the network code.
@@ -358,7 +358,7 @@ fn two_level_identities_find_gates_the_one_level_fold_misses() {
     }
     assert_eq!(plain.num_gates(), 2);
     assert_eq!(deep.num_gates(), 1);
-    assert_eq!(deep.outputs()[0], Lit::new(3, false));
+    assert_eq!(deep.outputs()[0], LocalLit::new(3, false));
 }
 
 #[test]

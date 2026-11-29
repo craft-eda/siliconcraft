@@ -16,7 +16,7 @@ use sc_logic::parity::{
     Compare, Recipe, Verdict, check, data_dir, equivalent, regenerate, rows, run, sweep_inputs,
 };
 use sc_logic::{
-    FrParams, FraigParams, Lit, SweepError, Xag, fraig, functional_reduction, isomorphic,
+    FrParams, FraigParams, LocalLit, SweepError, Xag, fraig, functional_reduction, isomorphic,
 };
 
 fn same_function(a: &Xag, b: &Xag) -> bool {
@@ -66,7 +66,7 @@ fn hidden_zero() -> Xag {
 fn nearly_equal() -> Xag {
     let mut x = Xag::new(16);
     let mut f = x.input(0);
-    let mut g = Lit::TRUE;
+    let mut g = LocalLit::TRUE;
     for i in 1..16 {
         f = x.and(f, x.input(i));
         if i == 14 {
@@ -93,9 +93,9 @@ fn random_net_with(seed: u64, gates: usize, xors: bool) -> Xag {
         s
     };
     let mut x = Xag::new(8);
-    let mut pool: Vec<Lit> = (0..8).map(|i| x.input(i)).collect();
+    let mut pool: Vec<LocalLit> = (0..8).map(|i| x.input(i)).collect();
     for _ in 0..gates {
-        let pick = |n: &mut dyn FnMut() -> u64, pool: &[Lit]| {
+        let pick = |n: &mut dyn FnMut() -> u64, pool: &[LocalLit]| {
             let l = pool[(n() % pool.len() as u64) as usize];
             l.not_if(n().is_multiple_of(2))
         };
@@ -173,7 +173,7 @@ fn a_node_equal_to_the_constant_is_replaced_by_it() {
     let x = hidden_zero();
     let s = sweep(&x, &FraigParams::default());
     assert_eq!(s.xag.num_gates(), 0);
-    assert_eq!(s.xag.outputs(), &[Lit::FALSE]);
+    assert_eq!(s.xag.outputs(), &[LocalLit::FALSE]);
     assert!(s.stats.proved >= 1);
 }
 

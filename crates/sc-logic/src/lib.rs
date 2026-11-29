@@ -2,7 +2,7 @@
 //! structural hashing, truth tables, NPN classes and the parity harness against recorded
 //! reference outputs.
 //!
-//! - [`lit`], [`strash`], [`net`]: the XAG with complemented edges, hashed on creation, with
+//! - [`network`], [`strash`], [`net`]: the XAG with complemented edges, hashed on creation, with
 //!   `cleanup_dangling`, XOR recovery, AIGER in and out and simulation.
 //! - [`tt`], [`npn`]: truth tables of any size, and NPN classes of up to 6 variables with the
 //!   transform that gives the canonical form.
@@ -39,8 +39,8 @@ pub mod fraig;
 pub mod functional_reduction;
 pub mod inc;
 pub mod isop;
-pub mod lit;
 pub mod net;
+pub mod network;
 pub mod npn;
 pub mod par_sweep;
 pub mod parity;
@@ -58,8 +58,8 @@ pub mod window;
 pub use balance::{BalanceParams, balance, depth, levels};
 pub use fraig::{FraigParams, fraig};
 pub use functional_reduction::{FrParams, FrStats, functional_reduction};
-pub use lit::Lit;
 pub use net::{Gate, Kind, NetError, Prices, Xag, from_aig, isomorphic};
+pub use network::LocalLit;
 pub use par_sweep::{ParParams, ParStats, par_fraig};
 pub use strash::{
     AndFanins, Fold, StrashKey, StrashTable, XorShape, fold_and, fold_and_two_level, fold_xor,

@@ -27,8 +27,8 @@
 use crate::cut::reconv_cut;
 use crate::dec::{DecShape, build};
 use crate::inc::IncAig;
-use crate::lit::Lit;
 use crate::net::{NetError, Xag};
+use crate::network::LocalLit;
 use crate::rwr::{from_inc, to_inc};
 use crate::window::{DivLimits, Divisors, Marks, collect_divisors, mffc_cone};
 
@@ -317,8 +317,8 @@ impl Eval<'_> {
                 }
                 continue;
             }
-            let f = self.aig.fanins(n).unwrap_or([Lit::FALSE; 2]);
-            let at = |l: Lit| {
+            let f = self.aig.fanins(n).unwrap_or([LocalLit::FALSE; 2]);
+            let at = |l: LocalLit| {
                 find(l.node()).unwrap_or_else(|_| {
                     panic!("{n} {f:?} nodes {:?} leaves {n_leaves}", self.divs.nodes)
                 })
@@ -708,7 +708,11 @@ pub fn resub_net(mut aig: IncAig, params: ResubParams) -> Result<(IncAig, ResubS
         if gain < params.min_saved {
             continue;
         }
-        let lits: Vec<Lit> = graph.leaves.iter().map(|&n| Lit::new(n, false)).collect();
+        let lits: Vec<LocalLit> = graph
+            .leaves
+            .iter()
+            .map(|&n| LocalLit::new(n, false))
+            .collect();
         let new = build(&mut aig, &graph, &lits, false);
         aig.replace(id, new, params.update_level);
         stats.replaced += 1;

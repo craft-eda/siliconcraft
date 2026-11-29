@@ -9,7 +9,7 @@
 
 use sc_logic::cut::{CutOrder, CutParams, CutStore, enumerate};
 use sc_logic::tt::expand;
-use sc_logic::{Kind, Lit, Xag};
+use sc_logic::{Kind, LocalLit, Xag};
 
 /// The value of `node` when the leaves take the values of the row bits.
 fn eval(x: &Xag, node: u32, leaves: &[u32], row: u32) -> bool {
@@ -20,7 +20,7 @@ fn eval(x: &Xag, node: u32, leaves: &[u32], row: u32) -> bool {
         return false;
     }
     let g = x.gate(node).expect("a leaf or a gate");
-    let v = |l: Lit| eval(x, l.node(), leaves, row) ^ l.is_compl();
+    let v = |l: LocalLit| eval(x, l.node(), leaves, row) ^ l.is_compl();
     match g.kind {
         Kind::And => v(g.fanins[0]) & v(g.fanins[1]),
         Kind::Xor => v(g.fanins[0]) ^ v(g.fanins[1]),
@@ -121,7 +121,7 @@ fn abc_order_on_a_reconvergent_node() {
 fn every_table_is_the_function_over_its_leaves() {
     // A small network with XOR and complemented edges.
     let mut x = Xag::new(4);
-    let i: Vec<Lit> = (0..4).map(|k| x.input(k)).collect();
+    let i: Vec<LocalLit> = (0..4).map(|k| x.input(k)).collect();
     let a = x.and(i[0], i[1].not());
     let b = x.xor(a, i[2]);
     let c = x.and(b.not(), i[3]);
@@ -161,7 +161,7 @@ fn every_table_is_the_function_over_its_leaves() {
 #[test]
 fn no_cut_dominates_another() {
     let mut x = Xag::new(5);
-    let i: Vec<Lit> = (0..5).map(|k| x.input(k)).collect();
+    let i: Vec<LocalLit> = (0..5).map(|k| x.input(k)).collect();
     let a = x.and(i[0], i[1]);
     let b = x.and(a, i[2]);
     let c = x.and(a, i[3]);
@@ -272,7 +272,7 @@ fn random_networks_have_irredundant_cuts_with_exact_tables() {
     for round in 0..6 {
         let n = 6u32;
         let mut x = Xag::new(n);
-        let mut lits: Vec<Lit> = (0..n).map(|i| x.input(i)).collect();
+        let mut lits: Vec<LocalLit> = (0..n).map(|i| x.input(i)).collect();
         for _ in 0..40 {
             let a = lits[(rnd() % lits.len() as u64) as usize].not_if(rnd() & 1 == 1);
             let b = lits[(rnd() % lits.len() as u64) as usize].not_if(rnd() & 1 == 1);

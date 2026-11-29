@@ -26,15 +26,15 @@
 //!   a row is needed after new patterns (mockturtle simulates the node);
 //! - the validation is two solver calls per pair with the conflict limit each (mockturtle: one
 //!   call on the miter); a call over the limit is a timeout and the pair is not merged;
-//! - the constant of `IncAig` is 1 (the literal `Lit::new(0, false)` is true, as in ABC); the
+//! - the constant of `IncAig` is 1 (the literal `LocalLit::new(0, false)` is true, as in ABC); the
 //!   solver sees it as the complement of a false variable.
 
 use sc_kernel::Job;
 use sc_sat::{Lit as SatLit, Model, SatResult};
 
 use crate::inc::IncAig;
-use crate::lit::Lit;
 use crate::net::{Kind, Xag};
+use crate::network::LocalLit;
 use crate::rwr::{from_inc, to_inc};
 use crate::sweep::{Cnf, Rng, Sim, Sweep, SweepError};
 
@@ -99,8 +99,8 @@ enum Check {
 }
 
 /// The literal of `IncAig` (constant 1) as a literal of the solver's network (constant 0).
-fn cl(l: Lit) -> Lit {
-    Lit::new(l.node(), l.is_compl() ^ (l.node() == 0))
+fn cl(l: LocalLit) -> LocalLit {
+    LocalLit::new(l.node(), l.is_compl() ^ (l.node() == 0))
 }
 
 struct Fr<'a> {
@@ -172,7 +172,7 @@ impl Fr<'_> {
     }
 
     /// Validates `x == y` (two literals of the network).
-    fn validate(&mut self, x: Lit, y: Lit) -> Result<Check, SweepError> {
+    fn validate(&mut self, x: LocalLit, y: LocalLit) -> Result<Check, SweepError> {
         let a = &self.a;
         let gate = |n: u32| a.fanins(n).map(|f| (Kind::And, [cl(f[0]), cl(f[1])]));
         let (x, y) = (cl(x), cl(y));
@@ -226,11 +226,11 @@ impl Fr<'_> {
             }
             self.fresh();
             let target = match self.relation(n, 0) {
-                1 => Lit::new(0, false),
-                2 => Lit::new(0, true),
+                1 => LocalLit::new(0, false),
+                2 => LocalLit::new(0, true),
                 _ => continue,
             };
-            match self.validate(Lit::new(n, false), target)? {
+            match self.validate(LocalLit::new(n, false), target)? {
                 Check::Equal => {
                     self.stats.reductions += 1;
                     self.stats.const_accepts += 1;
@@ -249,11 +249,11 @@ impl Fr<'_> {
     fn try_node(&mut self, root: u32, n: u32) -> Result<bool, SweepError> {
         self.fresh();
         let g = match self.relation(root, n) {
-            1 => Lit::new(n, false),
-            2 => Lit::new(n, true),
+            1 => LocalLit::new(n, false),
+            2 => LocalLit::new(n, true),
             _ => return Ok(true),
         };
-        match self.validate(Lit::new(root, false), g)? {
+        match self.validate(LocalLit::new(root, false), g)? {
             Check::Equal => {
                 self.stats.reductions += 1;
                 self.stats.equ_accepts += 1;

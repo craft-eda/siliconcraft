@@ -15,7 +15,7 @@
 //!
 //! The objects have ids in creation order and an id is never reused, as in ABC: the constant is
 //! id 0, then the inputs, then the outputs, then the AND nodes. A literal is `id << 1 | compl`
-//! and, as in ABC, the constant object is the constant 1: `Lit::new(0, false)` is true. A node
+//! and, as in ABC, the constant object is the constant 1: `LocalLit::new(0, false)` is true. A node
 //! has its fanins in id order. The fanout lists keep the order of insertion (a removal keeps the
 //! order of the rest) and hold the outputs too, so the number of fanouts is the number of
 //! references. The behaviours that a port has to reproduce are kept: a lookup that finds nothing
@@ -26,7 +26,7 @@
 //! map from the two fanin literals (looked up and updated only, never iterated), the level
 //! worklists are vectors of optional ids.
 
-use crate::lit::Lit;
+use crate::network::LocalLit;
 
 /// What an object is.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -36,12 +36,12 @@ pub enum Obj {
     /// An input.
     Input,
     /// An output with its driver.
-    Output(Lit),
+    Output(LocalLit),
     /// An AND node with its fanins, `fanin0` the lower id.
-    And([Lit; 2]),
+    And([LocalLit; 2]),
     /// A buffer of the Aig package mode (`AIG_OBJ_BUF`): it stands for its driver until the
     /// buffers are propagated.
-    Buf(Lit),
+    Buf(LocalLit),
     /// An object that lost its fanins and waits to be connected again or deleted (the old node
     /// in `Aig_ObjReplace`); `buf` says whether it was a buffer.
     Float {
@@ -226,7 +226,7 @@ pub struct IncAig {
     levels_a: Vec<Vec<Option<u32>>>,
     levels_b: Vec<Vec<Option<u32>>>,
     stack_old: Vec<u32>,
-    stack_new: Vec<Lit>,
+    stack_new: Vec<LocalLit>,
     reverse: bool,
     level_max: u32,
     trav: Vec<u32>,
@@ -288,8 +288,8 @@ impl IncAig {
 
     /// The literal of input `i`.
     #[must_use]
-    pub fn input(&self, i: u32) -> Lit {
-        Lit::new(1 + i, false)
+    pub fn input(&self, i: u32) -> LocalLit {
+        LocalLit::new(1 + i, false)
     }
 
     /// The number of object ids made so far (live and dead).
@@ -318,7 +318,7 @@ impl IncAig {
 
     /// The fanins of a live AND node.
     #[must_use]
-    pub fn fanins(&self, id: u32) -> Option<[Lit; 2]> {
+    pub fn fanins(&self, id: u32) -> Option<[LocalLit; 2]> {
         match self.obj(id) {
             Obj::And(f) => Some(f),
             _ => None,
@@ -357,10 +357,10 @@ impl IncAig {
 
     /// The driver of output `k`.
     #[must_use]
-    pub fn output(&self, k: u32) -> Lit {
+    pub fn output(&self, k: u32) -> LocalLit {
         match self.obj(self.outputs[k as usize]) {
             Obj::Output(l) => l,
-            _ => Lit::FALSE,
+            _ => LocalLit::FALSE,
         }
     }
 
@@ -375,7 +375,7 @@ impl IncAig {
         u32::try_from(n).unwrap_or(u32::MAX)
     }
 
-    fn add_fanin_edge(&mut self, obj: u32, fanin: Lit) {
+    fn add_fanin_edge(&mut self, obj: u32, fanin: LocalLit) {
         self.fanouts[fanin.node() as usize].push(obj);
     }
 
@@ -394,14 +394,14 @@ impl IncAig {
             self.objs.len() == 1 + self.n_inputs as usize + self.n_outputs as usize,
             "outputs come before the nodes"
         );
-        let id = self.push(Obj::Output(Lit::FALSE), 0);
+        let id = self.push(Obj::Output(LocalLit::FALSE), 0);
         self.outputs.push(id);
         self.n_outputs += 1;
     }
 
     /// Sets the driver of output `k` after its node exists (the strash of ABC makes the
     /// outputs first and drives them at the end).
-    pub fn set_output(&mut self, k: u32, driver: Lit) {
+    pub fn set_output(&mut self, k: u32, driver: LocalLit) {
         let id = self.outputs[k as usize];
         self.objs[id as usize] = Obj::Output(driver);
         self.add_fanin_edge(id, driver);
@@ -410,19 +410,19 @@ impl IncAig {
 
     /// The phase of a literal (`Aig_ObjPhaseReal`): the value of the edge when all inputs are 0.
     #[must_use]
-    pub fn phase_real(&self, l: Lit) -> bool {
+    pub fn phase_real(&self, l: LocalLit) -> bool {
         self.phase[l.node() as usize] ^ l.is_compl()
     }
 
-    fn key(a: Lit, b: Lit) -> u64 {
+    fn key(a: LocalLit, b: LocalLit) -> u64 {
         (u64::from(a.raw()) << 32) | u64::from(b.raw())
     }
 
     /// `Abc_AigAndLookup`: the node of `a & b` if it exists, with the trivial cases first.
     /// Nothing is found when a fanin has no fanouts.
     #[must_use]
-    pub fn and_lookup(&self, a: Lit, b: Lit) -> Option<Lit> {
-        let one = Lit::new(0, false);
+    pub fn and_lookup(&self, a: LocalLit, b: LocalLit) -> Option<LocalLit> {
+        let one = LocalLit::new(0, false);
         if a == b {
             return Some(a);
         }
@@ -441,11 +441,11 @@ impl IncAig {
         let (p0, p1) = if a.node() > b.node() { (b, a) } else { (a, b) };
         self.table
             .get(Self::key(p0, p1))
-            .map(|id| Lit::new(id, false))
+            .map(|id| LocalLit::new(id, false))
     }
 
     /// `Abc_AigAnd`: lookup, else create.
-    pub fn and(&mut self, a: Lit, b: Lit) -> Lit {
+    pub fn and(&mut self, a: LocalLit, b: LocalLit) -> LocalLit {
         if let Some(l) = self.and_lookup(a, b) {
             return l;
         }
@@ -456,7 +456,7 @@ impl IncAig {
         self.add_fanin_edge(id, p1);
         self.table.insert(Self::key(p0, p1), id);
         self.phase[id as usize] = self.phase_real(p0) & self.phase_real(p1);
-        Lit::new(id, false)
+        LocalLit::new(id, false)
     }
 
     /// The nodes of the cone in DFS order from the outputs: fanin 0 first, each node once
@@ -573,12 +573,12 @@ impl IncAig {
             map[id as usize] = id;
         }
         for &o in &self.outputs {
-            let id = a.push(Obj::Output(Lit::FALSE), 0);
+            let id = a.push(Obj::Output(LocalLit::FALSE), 0);
             a.outputs.push(id);
             a.n_outputs += 1;
             map[o as usize] = id;
         }
-        let conv = |map: &[u32], l: Lit| Lit::new(map[l.node() as usize], l.is_compl());
+        let conv = |map: &[u32], l: LocalLit| LocalLit::new(map[l.node() as usize], l.is_compl());
         for n in self.dfs() {
             let Obj::And(f) = self.obj(n) else { continue };
             // `Abc_AigRehash`: the fanins are swapped when the new ids are not in order
@@ -620,11 +620,11 @@ impl IncAig {
     /// `Abc_AigReplace`: the node `old` (a regular node with fanouts) is replaced by `new`
     /// everywhere; nodes that become equal to existing nodes are replaced in turn and the
     /// nodes without fanouts are deleted with their cones.
-    pub fn replace(&mut self, old: u32, new: Lit, update_level: bool) {
+    pub fn replace(&mut self, old: u32, new: LocalLit, update_level: bool) {
         self.stack_old.push(old);
         self.stack_new.push(new);
         while let Some(o) = self.stack_old.pop() {
-            let n = self.stack_new.pop().unwrap_or(Lit::FALSE);
+            let n = self.stack_new.pop().unwrap_or(LocalLit::FALSE);
             if self.num_fanouts(o) == 0 {
                 continue;
             }
@@ -638,7 +638,7 @@ impl IncAig {
         }
     }
 
-    fn replace_int(&mut self, old: u32, new: Lit, update_level: bool) {
+    fn replace_int(&mut self, old: u32, new: LocalLit, update_level: bool) {
         let fanouts: Vec<u32> = self.fanouts[old as usize].to_vec();
         for fo in fanouts {
             if let Obj::Output(d) = self.obj(fo) {

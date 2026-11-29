@@ -28,15 +28,15 @@
 //! The key holds a tag (a datapath region of the Bit IR; 0 for none). Two gates over the same
 //! operands with different tags are two gates, so a region keeps its own gates.
 
-use crate::lit::Lit;
+use crate::network::LocalLit;
 
 /// The identity of a gate: its kind, its operands in literal order and the region tag it hashes
 /// in. An XOR key has uncomplemented operands (the parity goes on the result, [`Fold::Gate`]).
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
 pub struct StrashKey {
     xor: bool,
-    a: Lit,
-    b: Lit,
+    a: LocalLit,
+    b: LocalLit,
     tag: u32,
 }
 
@@ -49,7 +49,7 @@ impl StrashKey {
 
     /// The operands in literal order.
     #[must_use]
-    pub fn fanins(self) -> [Lit; 2] {
+    pub fn fanins(self) -> [LocalLit; 2] {
         [self.a, self.b]
     }
 
@@ -64,7 +64,7 @@ impl StrashKey {
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
 pub enum Fold {
     /// No gate: the value is this literal (a constant, or one of the operands).
-    Lit(Lit),
+    Lit(LocalLit),
     /// The gate of `key`, with the result complemented when `flip` (an XOR with an odd number of
     /// complemented operands; an AND never flips).
     Gate {
@@ -78,7 +78,7 @@ pub enum Fold {
 impl Fold {
     /// The literal of a gate whose node is `node`, with the complement of the fold.
     #[must_use]
-    pub fn with_node(self, node: Lit) -> Lit {
+    pub fn with_node(self, node: LocalLit) -> LocalLit {
         match self {
             Fold::Lit(l) => l,
             Fold::Gate { flip, .. } => {
@@ -94,14 +94,14 @@ impl Fold {
 
 /// `a & b`: the trivial cases of `Abc_AigAnd` and `create_and`, else the gate.
 #[must_use]
-pub fn fold_and(a: Lit, b: Lit, tag: u32) -> Fold {
-    if a == Lit::FALSE || b == Lit::FALSE || a == b.not() {
-        return Fold::Lit(Lit::FALSE);
+pub fn fold_and(a: LocalLit, b: LocalLit, tag: u32) -> Fold {
+    if a == LocalLit::FALSE || b == LocalLit::FALSE || a == b.not() {
+        return Fold::Lit(LocalLit::FALSE);
     }
-    if a == Lit::TRUE || a == b {
+    if a == LocalLit::TRUE || a == b {
         return Fold::Lit(b);
     }
-    if b == Lit::TRUE {
+    if b == LocalLit::TRUE {
         return Fold::Lit(a);
     }
     let (x, y) = if a <= b { (a, b) } else { (b, a) };
@@ -119,16 +119,23 @@ pub fn fold_and(a: Lit, b: Lit, tag: u32) -> Fold {
 /// `a ^ b`: the trivial cases of `create_xor`, else the gate over the uncomplemented operands
 /// with the parity of the complements on the result.
 #[must_use]
-pub fn fold_xor(a: Lit, b: Lit, tag: u32) -> Fold {
+pub fn fold_xor(a: LocalLit, b: LocalLit, tag: u32) -> Fold {
     let flip = a.is_compl() != b.is_compl();
-    let (pa, pb) = (Lit::new(a.node(), false), Lit::new(b.node(), false));
+    let (pa, pb) = (
+        LocalLit::new(a.node(), false),
+        LocalLit::new(b.node(), false),
+    );
     if pa == pb {
-        return Fold::Lit(if flip { Lit::TRUE } else { Lit::FALSE });
+        return Fold::Lit(if flip {
+            LocalLit::TRUE
+        } else {
+            LocalLit::FALSE
+        });
     }
-    if pa == Lit::FALSE {
+    if pa == LocalLit::FALSE {
         return Fold::Lit(if flip { pb.not() } else { pb });
     }
-    if pb == Lit::FALSE {
+    if pb == LocalLit::FALSE {
         return Fold::Lit(if flip { pa.not() } else { pa });
     }
     // A constant operand with a polarity: the parity of both complements is `flip`, and the
@@ -146,9 +153,9 @@ pub fn fold_xor(a: Lit, b: Lit, tag: u32) -> Fold {
 }
 
 /// The operands of an AND gate, `None` for any other node (an input, a register, an XOR).
-pub type AndFanins<'a> = &'a dyn Fn(u32) -> Option<[Lit; 2]>;
+pub type AndFanins<'a> = &'a dyn Fn(u32) -> Option<[LocalLit; 2]>;
 
-fn is(l: Option<Lit>, other: Lit) -> bool {
+fn is(l: Option<LocalLit>, other: LocalLit) -> bool {
     l == Some(other)
 }
 
@@ -156,26 +163,26 @@ fn is(l: Option<Lit>, other: Lit) -> bool {
 /// `p0` is the operand with the lower node number; `fa`, `fb` are the operands of `p0` and `fc`,
 /// `fd` those of `p1` (`None` for a node that is no AND gate).
 struct Two<'a> {
-    p0: Lit,
-    p1: Lit,
-    fa: Option<Lit>,
-    fb: Option<Lit>,
-    fc: Option<Lit>,
-    fd: Option<Lit>,
+    p0: LocalLit,
+    p1: LocalLit,
+    fa: Option<LocalLit>,
+    fb: Option<LocalLit>,
+    fc: Option<LocalLit>,
+    fd: Option<LocalLit>,
     tag: u32,
     fanins: AndFanins<'a>,
 }
 
-fn neg(l: Option<Lit>) -> Option<Lit> {
-    l.map(Lit::not)
+fn neg(l: Option<LocalLit>) -> Option<LocalLit> {
+    l.map(LocalLit::not)
 }
 
-fn eq(x: Option<Lit>, y: Option<Lit>) -> bool {
+fn eq(x: Option<LocalLit>, y: Option<LocalLit>) -> bool {
     x.is_some() && x == y
 }
 
 impl Two<'_> {
-    fn again(&self, x: Lit, y: Lit) -> Fold {
+    fn again(&self, x: LocalLit, y: LocalLit) -> Fold {
         fold_and_two_level(x, y, self.tag, self.fanins)
     }
 
@@ -195,7 +202,7 @@ impl Two<'_> {
             }
         } else {
             if is(fa, p1.not()) || is(fb, p1.not()) {
-                return Some(Fold::Lit(Lit::FALSE));
+                return Some(Fold::Lit(LocalLit::FALSE));
             }
             if is(fa, p1) || is(fb, p1) {
                 return Some(Fold::Lit(p0));
@@ -213,7 +220,7 @@ impl Two<'_> {
             }
         } else {
             if is(fc, p0.not()) || is(fd, p0.not()) {
-                return Some(Fold::Lit(Lit::FALSE));
+                return Some(Fold::Lit(LocalLit::FALSE));
             }
             if is(fc, p0) || is(fd, p0) {
                 return Some(Fold::Lit(p1));
@@ -226,7 +233,7 @@ impl Two<'_> {
     fn both_plain(&self) -> Option<Fold> {
         let (fa, fb, fc, fd) = (self.fa, self.fb, self.fc, self.fd);
         if eq(fa, neg(fc)) || eq(fa, neg(fd)) || eq(fb, neg(fc)) || eq(fb, neg(fd)) {
-            return Some(Fold::Lit(Lit::FALSE));
+            return Some(Fold::Lit(LocalLit::FALSE));
         }
         if (eq(fa, fc) || eq(fb, fc)) && fd.is_some() {
             return fd.map(|d| self.again(self.p0, d));
@@ -276,7 +283,7 @@ impl Two<'_> {
     /// Both operands are complemented: `!(a & b) & !(c & d)`.
     fn both_complemented(&self) -> Option<Fold> {
         let (fa, fb, fc, fd) = (self.fa, self.fb, self.fc, self.fd);
-        let not_of = |l: Option<Lit>| Fold::Lit(l.unwrap_or(Lit::FALSE).not());
+        let not_of = |l: Option<LocalLit>| Fold::Lit(l.unwrap_or(LocalLit::FALSE).not());
         if eq(fa, fd) && eq(fb, neg(fc)) {
             return Some(not_of(fa));
         }
@@ -305,7 +312,7 @@ impl Two<'_> {
 /// operand of the lower node inside the higher one (`one_in_other` for `p0`) cannot fire when
 /// node numbers are topological, as in ABC; they are kept as in the source.
 #[must_use]
-pub fn fold_and_two_level(a: Lit, b: Lit, tag: u32, fanins: AndFanins<'_>) -> Fold {
+pub fn fold_and_two_level(a: LocalLit, b: LocalLit, tag: u32, fanins: AndFanins<'_>) -> Fold {
     // The trivial cases first, as `Aig_And`.
     if let Fold::Lit(l) = fold_and(a, b, tag) {
         return Fold::Lit(l);
@@ -315,7 +322,7 @@ pub fn fold_and_two_level(a: Lit, b: Lit, tag: u32, fanins: AndFanins<'_>) -> Fo
     }
     // The node with the lower number is `p0`.
     let (p0, p1) = if a.node() > b.node() { (b, a) } else { (a, b) };
-    let split = |l: Lit| fanins(l.node()).map_or([None, None], |[x, y]| [Some(x), Some(y)]);
+    let split = |l: LocalLit| fanins(l.node()).map_or([None, None], |[x, y]| [Some(x), Some(y)]);
     let [fa, fb] = split(p0);
     let [fc, fd] = split(p1);
     let two = Two {
@@ -341,12 +348,12 @@ pub fn fold_and_two_level(a: Lit, b: Lit, tag: u32, fanins: AndFanins<'_>) -> Fo
 
 /// Whether `[p, q]` and `[r, s]` are the operands `(a, b)` and `(!a, !b)` of two ANDs over two
 /// different variables, in either order.
-fn complementary_pairs(x: [Lit; 2], y: [Lit; 2]) -> bool {
+fn complementary_pairs(x: [LocalLit; 2], y: [LocalLit; 2]) -> bool {
     let [p, q] = x;
     if p.node() == q.node() {
         return false;
     }
-    let flipped = |a: Lit, b: Lit| a.node() == b.node() && a != b;
+    let flipped = |a: LocalLit, b: LocalLit| a.node() == b.node() && a != b;
     (flipped(p, y[0]) && flipped(q, y[1])) || (flipped(p, y[1]) && flipped(q, y[0]))
 }
 
@@ -356,9 +363,9 @@ fn complementary_pairs(x: [Lit; 2], y: [Lit; 2]) -> bool {
 pub struct XorShape {
     /// The two operands of the XOR, as literals: the gate is `x ^ y` with the polarity they
     /// carry, so the top of the shape is exactly `x ^ y`.
-    pub x: Lit,
+    pub x: LocalLit,
     /// The second operand.
-    pub y: Lit,
+    pub y: LocalLit,
     /// The inner ANDs, in operand order of the top.
     pub inner: [u32; 2],
 }
@@ -368,7 +375,7 @@ pub struct XorShape {
 /// `(x, y)` and `(!x, !y)` in either order; it equals `x ^ y` for the operands of the first
 /// inner AND.
 #[must_use]
-pub fn xor_shape(top: [Lit; 2], fanins: AndFanins<'_>) -> Option<XorShape> {
+pub fn xor_shape(top: [LocalLit; 2], fanins: AndFanins<'_>) -> Option<XorShape> {
     let [t0, t1] = top;
     if !t0.is_compl() || !t1.is_compl() || t0.node() == t1.node() {
         return None;
@@ -390,7 +397,7 @@ pub fn xor_shape(top: [Lit; 2], fanins: AndFanins<'_>) -> Option<XorShape> {
 /// filled.
 #[derive(Clone, Debug, Default)]
 pub struct StrashTable {
-    slots: Vec<Option<(StrashKey, Lit)>>,
+    slots: Vec<Option<(StrashKey, LocalLit)>>,
     len: usize,
 }
 
@@ -443,7 +450,7 @@ impl StrashTable {
 
     /// The node made for `key`, as the positive literal it was inserted with.
     #[must_use]
-    pub fn get(&self, key: &StrashKey) -> Option<Lit> {
+    pub fn get(&self, key: &StrashKey) -> Option<LocalLit> {
         if self.slots.is_empty() {
             return None;
         }
@@ -451,7 +458,7 @@ impl StrashTable {
     }
 
     /// Records the node made for `key`. Returns the earlier entry, if any.
-    pub fn insert(&mut self, key: StrashKey, node: Lit) -> Option<Lit> {
+    pub fn insert(&mut self, key: StrashKey, node: LocalLit) -> Option<LocalLit> {
         if (self.len + 1) * 2 > self.slots.len() {
             self.grow_to((self.slots.len() * 2).max(8));
         }

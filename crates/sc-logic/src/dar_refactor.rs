@@ -25,7 +25,7 @@ use crate::dec::{self, DecShape};
 use crate::factor::{DecGraph, factor};
 use crate::inc::IncAig;
 use crate::isop::isop;
-use crate::lit::Lit;
+use crate::network::LocalLit;
 use crate::refactor::cone_truth;
 
 /// The smallest MFFC that is refactored (`nMffcMin`).
@@ -63,7 +63,7 @@ struct Pricing {
 fn try_polarity(
     aig: &IncAig,
     root: u32,
-    leaves: &[Lit],
+    leaves: &[LocalLit],
     t: &crate::tt::Tt,
     complemented: bool,
     q: Pricing,
@@ -97,7 +97,7 @@ fn try_cut(
     required: i64,
     use_zeros: bool,
 ) -> Best {
-    let leaves: Vec<Lit> = cut.iter().map(|&i| Lit::new(i, false)).collect();
+    let leaves: Vec<LocalLit> = cut.iter().map(|&i| LocalLit::new(i, false)).collect();
     let t = cone_truth(aig, root, cut);
     let mut best = Best {
         gain: -1,
@@ -179,7 +179,7 @@ fn refactor_node(aig: &mut IncAig, cur: u32, p: RefactorParams) {
     if !(best.gain > 0 || (best.gain == 0 && p.use_zeros)) {
         return;
     }
-    let leaves: Vec<Lit> = cut.iter().map(|&i| Lit::new(i, false)).collect();
+    let leaves: Vec<LocalLit> = cut.iter().map(|&i| LocalLit::new(i, false)).collect();
     let new = dec::build(aig, &graph, &leaves, false);
     aig.aig_replace(cur, new, p.update_level);
 }

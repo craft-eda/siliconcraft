@@ -23,7 +23,7 @@ use std::fmt;
 
 use sc_aiger::{Aig, AigAnd};
 
-use crate::lit::Lit;
+use crate::network::LocalLit;
 use crate::strash::{Fold, StrashTable, fold_and, fold_and_two_level, fold_xor, xor_shape};
 
 /// The kind of a gate.
@@ -41,7 +41,7 @@ pub struct Gate {
     /// The kind.
     pub kind: Kind,
     /// The operands, `fanins[0] <= fanins[1]`.
-    pub fanins: [Lit; 2],
+    pub fanins: [LocalLit; 2],
     /// The tag it hashes in (0 for none).
     pub tag: u32,
 }
@@ -83,7 +83,7 @@ impl Prices {
 pub struct Xag {
     n_inputs: u32,
     gates: Vec<Gate>,
-    outputs: Vec<Lit>,
+    outputs: Vec<LocalLit>,
     table: StrashTable,
     two_level: bool,
 }
@@ -132,9 +132,9 @@ impl Xag {
     /// # Panics
     /// When `i` is not below the number of inputs.
     #[must_use]
-    pub fn input(&self, i: u32) -> Lit {
+    pub fn input(&self, i: u32) -> LocalLit {
         assert!(i < self.n_inputs, "input {i} of {}", self.n_inputs);
-        Lit::new(1 + i, false)
+        LocalLit::new(1 + i, false)
     }
 
     /// The gate of `node`, `None` for the constant and the inputs.
@@ -152,23 +152,23 @@ impl Xag {
 
     /// The outputs.
     #[must_use]
-    pub fn outputs(&self) -> &[Lit] {
+    pub fn outputs(&self) -> &[LocalLit] {
         &self.outputs
     }
 
     /// Adds an output.
-    pub fn add_output(&mut self, l: Lit) {
+    pub fn add_output(&mut self, l: LocalLit) {
         self.outputs.push(l);
     }
 
     /// The operands of `node` when it is an AND gate.
-    fn and_fanins(&self, node: u32) -> Option<[Lit; 2]> {
+    fn and_fanins(&self, node: u32) -> Option<[LocalLit; 2]> {
         self.gate(node)
             .filter(|g| g.kind == Kind::And)
             .map(|g| g.fanins)
     }
 
-    fn make(&mut self, fold: Fold) -> Lit {
+    fn make(&mut self, fold: Fold) -> LocalLit {
         match fold {
             Fold::Lit(l) => l,
             Fold::Gate { key, flip } => {
@@ -176,7 +176,7 @@ impl Xag {
                     hit
                 } else {
                     let [a, b] = key.fanins();
-                    let node = Lit::new(self.num_nodes(), false);
+                    let node = LocalLit::new(self.num_nodes(), false);
                     self.gates.push(Gate {
                         kind: if key.is_xor() { Kind::Xor } else { Kind::And },
                         fanins: [a, b],
@@ -191,12 +191,12 @@ impl Xag {
     }
 
     /// `a & b` in tag 0.
-    pub fn and(&mut self, a: Lit, b: Lit) -> Lit {
+    pub fn and(&mut self, a: LocalLit, b: LocalLit) -> LocalLit {
         self.and_tagged(a, b, 0)
     }
 
     /// `a & b` hashed in `tag`.
-    pub fn and_tagged(&mut self, a: Lit, b: Lit, tag: u32) -> Lit {
+    pub fn and_tagged(&mut self, a: LocalLit, b: LocalLit, tag: u32) -> LocalLit {
         let fold = if self.two_level {
             fold_and_two_level(a, b, tag, &|n| self.and_fanins(n))
         } else {
@@ -206,12 +206,12 @@ impl Xag {
     }
 
     /// `a ^ b` in tag 0.
-    pub fn xor(&mut self, a: Lit, b: Lit) -> Lit {
+    pub fn xor(&mut self, a: LocalLit, b: LocalLit) -> LocalLit {
         self.xor_tagged(a, b, 0)
     }
 
     /// `a ^ b` hashed in `tag`.
-    pub fn xor_tagged(&mut self, a: Lit, b: Lit, tag: u32) -> Lit {
+    pub fn xor_tagged(&mut self, a: LocalLit, b: LocalLit, tag: u32) -> LocalLit {
         let fold = fold_xor(a, b, tag);
         self.make(fold)
     }
@@ -219,17 +219,17 @@ impl Xag {
     /// The literal that `a & b` in `tag` would be, when it exists already in the network or
     /// folds to a literal (`Abc_AigAndLookup`, `has_and` of mockturtle); nothing is created.
     #[must_use]
-    pub fn has_and(&self, a: Lit, b: Lit, tag: u32) -> Option<Lit> {
+    pub fn has_and(&self, a: LocalLit, b: LocalLit, tag: u32) -> Option<LocalLit> {
         self.lookup(fold_and(a, b, tag))
     }
 
     /// As [`Xag::has_and`] for `a ^ b` (`has_xor` of mockturtle).
     #[must_use]
-    pub fn has_xor(&self, a: Lit, b: Lit, tag: u32) -> Option<Lit> {
+    pub fn has_xor(&self, a: LocalLit, b: LocalLit, tag: u32) -> Option<LocalLit> {
         self.lookup(fold_xor(a, b, tag))
     }
 
-    fn lookup(&self, fold: Fold) -> Option<Lit> {
+    fn lookup(&self, fold: Fold) -> Option<LocalLit> {
         match fold {
             Fold::Lit(l) => Some(l),
             Fold::Gate { key, flip } => self.table.get(&key).map(|n| n.not_if(flip)),
@@ -237,12 +237,12 @@ impl Xag {
     }
 
     /// `a | b`.
-    pub fn or(&mut self, a: Lit, b: Lit) -> Lit {
+    pub fn or(&mut self, a: LocalLit, b: LocalLit) -> LocalLit {
         self.and(a.not(), b.not()).not()
     }
 
     /// `s ? t : f`, as `(s & t) | (!s & f)`.
-    pub fn mux(&mut self, s: Lit, t: Lit, f: Lit) -> Lit {
+    pub fn mux(&mut self, s: LocalLit, t: LocalLit, f: LocalLit) -> LocalLit {
         let on = self.and(s, t);
         let off = self.and(s.not(), f);
         self.or(on, off)
@@ -293,15 +293,18 @@ impl Xag {
 
     /// Rebuilds from the outputs. `special(src, node, map)` may give the literal of a gate in the
     /// new network (or `None` for the plain copy); `map` has every operand node that was built.
-    fn rebuild(&self, special: impl Fn(&Xag, u32, &mut Xag, &[Lit]) -> Option<Lit>) -> Xag {
+    fn rebuild(
+        &self,
+        special: impl Fn(&Xag, u32, &mut Xag, &[LocalLit]) -> Option<LocalLit>,
+    ) -> Xag {
         let mut out = Xag::new(self.n_inputs).with_two_level(self.two_level);
         // The literal in the new network of each node, by node number (a dense array: the gates
         // are numbered in creation order).
-        let mut map: Vec<Lit> = vec![Lit::FALSE; self.num_nodes() as usize];
+        let mut map: Vec<LocalLit> = vec![LocalLit::FALSE; self.num_nodes() as usize];
         for i in 0..self.n_inputs {
             map[(1 + i) as usize] = out.input(i);
         }
-        let at = |map: &[Lit], l: Lit| map[l.node() as usize].not_if(l.is_compl());
+        let at = |map: &[LocalLit], l: LocalLit| map[l.node() as usize].not_if(l.is_compl());
         for n in self.reachable() {
             let Some(&g) = self.gate(n) else { continue };
             let l = special(self, n, &mut out, &map).unwrap_or_else(|| {
@@ -359,7 +362,7 @@ impl Xag {
             if gain <= 0.0 {
                 return None;
             }
-            let at = |l: Lit| map[l.node() as usize].not_if(l.is_compl());
+            let at = |l: LocalLit| map[l.node() as usize].not_if(l.is_compl());
             let (x, y) = (at(s.x), at(s.y));
             Some(out.xor_tagged(x, y, g.tag))
         })
@@ -374,13 +377,13 @@ impl Xag {
 /// `read_aiger; strash`. `None` when a gate reads a variable that is defined later.
 fn in_abc_order(aig: &Aig, n: u32) -> Option<Xag> {
     let mut x0 = Xag::new(n);
-    let mut var: BTreeMap<u32, Lit> = BTreeMap::new();
+    let mut var: BTreeMap<u32, LocalLit> = BTreeMap::new();
     for (i, &l) in (0..n).zip(&aig.inputs) {
         var.insert(l >> 1, x0.input(i));
     }
-    let lit = |var: &BTreeMap<u32, Lit>, l: u32| -> Option<Lit> {
+    let lit = |var: &BTreeMap<u32, LocalLit>, l: u32| -> Option<LocalLit> {
         if l >> 1 == 0 {
-            return Some(Lit::from_raw(l));
+            return Some(LocalLit::from_raw(l));
         }
         var.get(&(l >> 1)).map(|b| b.not_if(l & 1 == 1))
     };
@@ -392,8 +395,8 @@ fn in_abc_order(aig: &Aig, n: u32) -> Option<Xag> {
         var.insert(g.lhs >> 1, r);
     }
     let mut x = Xag::new(n);
-    let mut done: Vec<Option<Lit>> = vec![None; x0.num_nodes() as usize];
-    done[0] = Some(Lit::FALSE);
+    let mut done: Vec<Option<LocalLit>> = vec![None; x0.num_nodes() as usize];
+    done[0] = Some(LocalLit::FALSE);
     for i in 0..n {
         done[(1 + i) as usize] = Some(x.input(i));
     }
@@ -406,7 +409,7 @@ fn in_abc_order(aig: &Aig, n: u32) -> Option<Xag> {
             }
             let g = x0.gate(v)?;
             if expanded {
-                let f = |l: Lit| done[l.node() as usize].map(|d| d.not_if(l.is_compl()));
+                let f = |l: LocalLit| done[l.node() as usize].map(|d| d.not_if(l.is_compl()));
                 let r = x.and(f(g.fanins[0])?, f(g.fanins[1])?);
                 done[v as usize] = Some(r);
             } else {
@@ -443,14 +446,14 @@ pub fn from_aig(aig: &Aig) -> Result<Xag, NetError> {
         return Ok(x);
     }
     let mut x = Xag::new(n);
-    let mut var: BTreeMap<u32, Lit> = BTreeMap::new();
+    let mut var: BTreeMap<u32, LocalLit> = BTreeMap::new();
     for (i, &l) in (0..n).zip(&aig.inputs) {
         var.insert(l >> 1, x.input(i));
     }
     let defs: BTreeMap<u32, &AigAnd> = aig.ands.iter().map(|g| (g.lhs >> 1, g)).collect();
-    let lit = |var: &BTreeMap<u32, Lit>, l: u32| -> Option<Lit> {
+    let lit = |var: &BTreeMap<u32, LocalLit>, l: u32| -> Option<LocalLit> {
         if l >> 1 == 0 {
-            return Some(Lit::from_raw(l));
+            return Some(LocalLit::from_raw(l));
         }
         var.get(&(l >> 1)).map(|b| b.not_if(l & 1 == 1))
     };
@@ -506,7 +509,7 @@ impl Xag {
         for i in 0..self.n_inputs {
             map[(1 + i) as usize] = 2 * (1 + i);
         }
-        let at = |map: &[u32], l: Lit| map[l.node() as usize] ^ u32::from(l.is_compl());
+        let at = |map: &[u32], l: LocalLit| map[l.node() as usize] ^ u32::from(l.is_compl());
         let mut next = self.n_inputs + 1;
         let mut push = |ands: &mut Vec<AigAnd>, a: u32, b: u32| -> u32 {
             let lhs = 2 * next;
@@ -594,7 +597,7 @@ fn same_node(a: &Xag, b: &Xag, x: u32, y: u32, done: &mut BTreeMap<u32, u32>) ->
             if gx.kind != gy.kind || gx.tag != gy.tag {
                 return false;
             }
-            let pair = |p: [Lit; 2], q: [Lit; 2], done: &mut BTreeMap<u32, u32>| {
+            let pair = |p: [LocalLit; 2], q: [LocalLit; 2], done: &mut BTreeMap<u32, u32>| {
                 p[0].is_compl() == q[0].is_compl()
                     && p[1].is_compl() == q[1].is_compl()
                     && same_node(a, b, p[0].node(), q[0].node(), done)

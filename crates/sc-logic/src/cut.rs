@@ -30,8 +30,8 @@
 //! of leaves).
 
 use crate::inc::IncAig;
-use crate::lit::Lit;
 use crate::net::{Kind, Xag};
+use crate::network::LocalLit;
 use crate::tt::expand;
 
 /// The most leaves of a cut.
@@ -141,11 +141,11 @@ impl CutParams {
 /// What a cut computation reads of a network.
 pub trait CutGraph {
     /// The kind and the fanins of the gate `node`; `None` for the constant and the inputs.
-    fn cut_gate(&self, node: u32) -> Option<(Kind, [Lit; 2])>;
+    fn cut_gate(&self, node: u32) -> Option<(Kind, [LocalLit; 2])>;
 }
 
 impl CutGraph for Xag {
-    fn cut_gate(&self, node: u32) -> Option<(Kind, [Lit; 2])> {
+    fn cut_gate(&self, node: u32) -> Option<(Kind, [LocalLit; 2])> {
         self.gate(node).map(|g| (g.kind, g.fanins))
     }
 }
@@ -274,7 +274,7 @@ impl CutStore {
         }
     }
 
-    fn cut_table(kind: Kind, fa: Lit, fb: Lit, merged: &[u32], a: &Cut, b: &Cut) -> u64 {
+    fn cut_table(kind: Kind, fa: LocalLit, fb: LocalLit, merged: &[u32], a: &Cut, b: &Cut) -> u64 {
         let pos = |c: &Cut| -> ([u8; MAX_LEAVES], usize) {
             let mut out = [0u8; MAX_LEAVES];
             for (o, l) in out.iter_mut().zip(c.leaves()) {
@@ -347,7 +347,7 @@ impl CutStore {
         &self,
         node: u32,
         kind: Kind,
-        f: [Lit; 2],
+        f: [LocalLit; 2],
         l0: &[Cut],
         l1: &[Cut],
         both: bool,
@@ -426,7 +426,14 @@ impl CutStore {
     }
 
     /// `merge_cuts2` of mockturtle for one node.
-    fn compute_mt(&self, node: u32, kind: Kind, f: [Lit; 2], l0: &[Cut], l1: &[Cut]) -> Vec<Cut> {
+    fn compute_mt(
+        &self,
+        node: u32,
+        kind: Kind,
+        f: [LocalLit; 2],
+        l0: &[Cut],
+        l1: &[Cut],
+    ) -> Vec<Cut> {
         let mut set: Vec<Cut> = Vec::new();
         for a in l0 {
             for b in l1 {
@@ -483,7 +490,7 @@ fn leaf_cost(g: &IncAig, visited: &[u32], node: u32, fanin_stop: usize) -> u32 {
         // an input (or the constant) cannot be expanded
         return 999;
     };
-    let new = |l: Lit| u32::from(!visited.contains(&l.node()));
+    let new = |l: LocalLit| u32::from(!visited.contains(&l.node()));
     let cost = new(f[0]) + new(f[1]);
     if cost < 2 {
         return cost;

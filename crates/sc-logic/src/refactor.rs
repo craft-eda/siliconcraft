@@ -32,8 +32,8 @@ use crate::cut::reconv_cut;
 use crate::dec;
 use crate::factor::{DecGraph, truth_to_graph};
 use crate::inc::IncAig;
-use crate::lit::Lit;
 use crate::net::{NetError, Xag};
+use crate::network::LocalLit;
 use crate::rwr::{from_inc, to_inc};
 use crate::tt::Tt;
 
@@ -154,7 +154,7 @@ fn cone_truth_with(aig: &IncAig, root: u32, leaves: &[u32], marks: &mut ConeMark
         };
         if done {
             // A fanin that is not in the cone is the constant 0, as in the table before.
-            let at = |marks: &ConeMarks, l: Lit| {
+            let at = |marks: &ConeMarks, l: LocalLit| {
                 (marks.stamp[l.node() as usize] == epoch)
                     .then(|| marks.row[l.node() as usize] as usize)
             };
@@ -162,7 +162,7 @@ fn cone_truth_with(aig: &IncAig, root: u32, leaves: &[u32], marks: &mut ConeMark
             let at_row = rows.len();
             rows.resize(at_row + nw, 0);
             for k in 0..nw {
-                let get = |r: Option<usize>, l: Lit| {
+                let get = |r: Option<usize>, l: LocalLit| {
                     let w = r.map_or(0, |r| rows[r * nw + k]);
                     if l.is_compl() {
                         let c = !w;
@@ -197,7 +197,7 @@ struct Rf {
 
 struct Found {
     graph: DecGraph,
-    leaves: Vec<Lit>,
+    leaves: Vec<LocalLit>,
 }
 
 impl Rf {
@@ -212,7 +212,7 @@ impl Rf {
         let ids = reconv_cut(&self.aig, node, self.params.node_size_max, NODE_FANOUT_STOP)?;
         let n = u8::try_from(ids.len()).ok()?;
         let t = cone_truth(&self.aig, node, &ids);
-        let leaves: Vec<Lit> = ids.iter().map(|&i| Lit::new(i, false)).collect();
+        let leaves: Vec<LocalLit> = ids.iter().map(|&i| LocalLit::new(i, false)).collect();
         if t.is_zero() || t.is_one() {
             // always accepted: the constant
             self.aig.next_trav();

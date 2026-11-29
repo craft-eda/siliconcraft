@@ -43,8 +43,8 @@ use sc_kernel::{Job, compact, sort_by_key, try_map_costed};
 use sc_sat::Model;
 
 use crate::fraig::{FraigParams, Man, NONE};
-use crate::lit::Lit;
 use crate::net::{Kind, Xag};
+use crate::network::LocalLit;
 use crate::sweep::{Cnf, PairResult, Sweep, SweepError, SweepStats, xag_gate};
 
 /// The saturation of the cone estimate of a node.
@@ -328,7 +328,7 @@ impl Round<'_> {
 fn reduced(x: &Xag, to: &[u32], phase: &[bool]) -> Xag {
     let (n, n_in) = (x.num_nodes(), x.num_inputs());
     let mut nw = Xag::new(n_in);
-    let mut val: Vec<Lit> = vec![Lit::FALSE; n as usize];
+    let mut val: Vec<LocalLit> = vec![LocalLit::FALSE; n as usize];
     for i in 0..n_in {
         val[i as usize + 1] = nw.input(i);
     }
