@@ -359,5 +359,5 @@ pub fn regenerate(
 }
 
 pub use crate::fixtures::{
-    balance_inputs, raw_inputs, refactor_inputs, rewrite_inputs, sweep_inputs,
+    balance_inputs, dc2_inputs, raw_inputs, refactor_inputs, rewrite_inputs, sweep_inputs,
 };

@@ -310,6 +310,26 @@ pub fn refactor_inputs() -> Vec<(String, Aig)> {
     v
 }
 
+/// The inputs of the recorded rows of `&dc2`: those of the refactoring and larger random networks
+/// with many inputs, where the pass replaces nodes under the level rule and balances supergates.
+#[must_use]
+pub fn dc2_inputs() -> Vec<(String, Aig)> {
+    let mut v = refactor_inputs();
+    v.push(random("rand_h", 103, 21, 2300));
+    v.push(random("rand_i", 125, 12, 2700));
+    v.push(random("rand_j", 174, 24, 2700));
+    v.push(random("rand_k", 206, 15, 1500));
+    v.push(random("rand_l", 251, 15, 2700));
+    v.push(random("rand_m", 1965, 6, 160));
+    v.push(random("rand_n", 131, 15, 2300));
+    v.push(random("rand_o", 152, 18, 2300));
+    v.push(random("rand_p", 172, 18, 1900));
+    v.push(random("rand_q", 223, 21, 2700));
+    v.push(random("rand_r", 229, 24, 2300));
+    v.push(random("rand_s", 237, 18, 2700));
+    v
+}
+
 /// The inputs of the recorded rows of balancing: those of the structural hashing and the
 /// chains and AND-heavy networks that balancing changes.
 #[must_use]

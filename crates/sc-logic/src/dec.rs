@@ -37,8 +37,22 @@ pub fn count_new<G: DecShape>(
     node_max: i64,
     level_max: i64,
 ) -> Option<i64> {
+    count_new_level(aig, root, g, leaves, node_max, level_max).map(|(n, _)| n)
+}
+
+/// [`count_new`] with the level the root of the graph would have in the network (0 for a
+/// constant or a leaf), as `Dar_RefactTryGraph` leaves it in the root node of the graph.
+#[must_use]
+pub fn count_new_level<G: DecShape>(
+    aig: &IncAig,
+    root: u32,
+    g: &G,
+    leaves: &[Lit],
+    node_max: i64,
+    level_max: i64,
+) -> Option<(i64, i64)> {
     if g.is_const() || g.root().0 < g.num_leaves() {
-        return Some(0);
+        return Some((0, 0));
     }
     let nl = g.num_leaves();
     let n = nl + g.num_and();
@@ -83,7 +97,7 @@ pub fn count_new<G: DecShape>(
         func[nl + k] = and;
         level[nl + k] = new_level;
     }
-    Some(counter)
+    Some((counter, level[g.root().0]))
 }
 
 /// `Dec_GraphToNetwork`: builds the graph over `leaves` in `aig` (hashing, so existing nodes

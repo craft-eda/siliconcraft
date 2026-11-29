@@ -10,6 +10,7 @@
 
 mod balance;
 mod cut;
+mod dar;
 mod factor;
 mod isop;
 mod mockturtle;

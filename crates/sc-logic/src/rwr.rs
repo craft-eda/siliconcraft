@@ -41,7 +41,7 @@ use crate::net::{Kind, NetError, Xag};
 use crate::rwr_data::FOREST;
 
 /// The 24 permutations of 4 items in the order of `Extra_Permutations(4)`.
-fn permutations4() -> [[u8; 4]; 24] {
+pub(crate) fn permutations4() -> [[u8; 4]; 24] {
     fn rec(res: &mut [[u8; 4]; 24], off: usize, n_fact: usize, n: usize, arr: &mut [u8; 4]) {
         if n == 1 {
             res[off][0] = arr[0];
@@ -66,7 +66,7 @@ fn permutations4() -> [[u8; 4]; 24] {
 }
 
 /// `Extra_TruthPolarize` for 4 variables: the variables of `pol` negated.
-fn polarize(mut t: u32, pol: u32) -> u32 {
+pub(crate) fn polarize(mut t: u32, pol: u32) -> u32 {
     const SIGNS: [u32; 4] = [0xAAAA_AAAA, 0xCCCC_CCCC, 0xF0F0_F0F0, 0xFF00_FF00];
     for (v, &s) in SIGNS.iter().enumerate() {
         if pol & (1 << v) != 0 {
@@ -79,7 +79,7 @@ fn polarize(mut t: u32, pol: u32) -> u32 {
 }
 
 /// `Extra_TruthPermute` for 4 variables (not reversed).
-fn permute(t: u32, perm: [u8; 4]) -> u32 {
+pub(crate) fn permute(t: u32, perm: [u8; 4]) -> u32 {
     let mut r = 0;
     for m in 0..16u32 {
         if t & (1 << m) != 0 {

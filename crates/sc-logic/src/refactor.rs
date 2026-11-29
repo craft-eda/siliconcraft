@@ -94,7 +94,7 @@ pub struct RefactorStats {
 }
 
 /// The function of the cone of `root` over `leaves` (variable `i` is `leaves[i]`).
-fn cone_truth(aig: &IncAig, root: u32, leaves: &[u32]) -> Tt {
+pub(crate) fn cone_truth(aig: &IncAig, root: u32, leaves: &[u32]) -> Tt {
     let n = u8::try_from(leaves.len()).unwrap_or(u8::MAX);
     let mut memo: BTreeMap<u32, Tt> = BTreeMap::new();
     for (i, &l) in leaves.iter().enumerate() {

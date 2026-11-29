@@ -8,6 +8,8 @@
 //!   transform that gives the canonical form.
 //! - [`mod@balance`]: arrival-driven balancing of AND and XOR supergates (ports of ABC `balance` and
 //!   mockturtle `xag_balance`).
+//! - [`dar`]: ABC `&dc2` (rewriting, refactoring and balancing of the `dar` package) on the
+//!   Aig-package operations of [`inc::IncAig`].
 //! - [`window`], [`resub`]: windows of the node passes (reconvergence cut, MFFC, divisors) and
 //!   the port of ABC `resub`.
 //! - [`parity`]: runs a port on recorded inputs and compares it with the output of the
@@ -23,6 +25,12 @@
 
 pub mod balance;
 pub mod cut;
+pub mod dar;
+mod dar_balance;
+mod dar_cut;
+mod dar_data;
+pub mod dar_lib;
+mod dar_refactor;
 pub mod dec;
 pub mod factor;
 pub mod fixtures;

@@ -8,6 +8,11 @@
 //! `abci/abcTiming.c` (`Abc_NtkStartReverseLevels`, `Abc_ObjRequiredLevel`), `YosysHQ/abc` at
 //! `6c5104934c90eb3cdef9ea063318f7588908a185`.
 //!
+//! A second set of operations, in `inc/aigpkg.rs`, has the semantics of the Aig package of ABC
+//! (`src/aig/aig`: `Aig_ObjReplace` and its buffers, `Aig_ObjDelete_rec`, `Aig_ManUpdateLevel`,
+//! `Aig_ManDupDfs`, `Aig_NodeMffcLabel`) for the port of `&dc2`. It works on the same table of
+//! objects, with buffers, outputs made between the nodes and the phase of each object.
+//!
 //! The objects have ids in creation order and an id is never reused, as in ABC: the constant is
 //! id 0, then the inputs, then the outputs, then the AND nodes. A literal is `id << 1 | compl`
 //! and, as in ABC, the constant object is the constant 1: `Lit::new(0, false)` is true. A node
@@ -36,9 +41,20 @@ pub enum Obj {
     Output(Lit),
     /// An AND node with its fanins, `fanin0` the lower id.
     And([Lit; 2]),
+    /// A buffer of the Aig package mode (`AIG_OBJ_BUF`): it stands for its driver until the
+    /// buffers are propagated.
+    Buf(Lit),
+    /// An object that lost its fanins and waits to be connected again or deleted (the old node
+    /// in `Aig_ObjReplace`); `buf` says whether it was a buffer.
+    Float {
+        /// Whether the object was a buffer.
+        buf: bool,
+    },
     /// A deleted object.
     Dead,
 }
+
+mod aigpkg;
 
 /// The mutable AIG.
 #[derive(Clone, Debug)]
@@ -50,6 +66,13 @@ pub struct IncAig {
     table: BTreeMap<(u32, u32), u32>,
     n_inputs: u32,
     n_outputs: u32,
+    /// The ids of the outputs in order (outputs may be made between the nodes, as the Aig
+    /// package does).
+    outputs: Vec<u32>,
+    /// The value of each object when all inputs are 0 (`fPhase`).
+    phase: Vec<bool>,
+    /// The buffers waiting to be propagated (`vBufs`).
+    bufs: Vec<u32>,
     // worklists of `replace`
     mark_a: Vec<bool>,
     mark_b: Vec<bool>,
@@ -76,6 +99,9 @@ impl IncAig {
             table: BTreeMap::new(),
             n_inputs,
             n_outputs: 0,
+            outputs: Vec::new(),
+            phase: Vec::new(),
+            bufs: Vec::new(),
             mark_a: Vec::new(),
             mark_b: Vec::new(),
             levels_a: Vec::new(),
@@ -105,6 +131,7 @@ impl IncAig {
         self.mark_b.push(false);
         self.trav.push(0);
         self.delta.push(0);
+        self.phase.push(matches!(o, Obj::Const));
         id
     }
 
@@ -180,7 +207,7 @@ impl IncAig {
     /// The driver of output `k`.
     #[must_use]
     pub fn output(&self, k: u32) -> Lit {
-        match self.obj(1 + self.n_inputs + k) {
+        match self.obj(self.outputs[k as usize]) {
             Obj::Output(l) => l,
             _ => Lit::FALSE,
         }
@@ -218,16 +245,24 @@ impl IncAig {
             self.objs.iter().all(|o| !matches!(o, Obj::And(_))),
             "outputs come before the nodes"
         );
-        self.push(Obj::Output(Lit::FALSE), 0);
+        let id = self.push(Obj::Output(Lit::FALSE), 0);
+        self.outputs.push(id);
         self.n_outputs += 1;
     }
 
     /// Sets the driver of output `k` after its node exists (the strash of ABC makes the
     /// outputs first and drives them at the end).
     pub fn set_output(&mut self, k: u32, driver: Lit) {
-        let id = 1 + self.n_inputs + k;
+        let id = self.outputs[k as usize];
         self.objs[id as usize] = Obj::Output(driver);
         self.add_fanin_edge(id, driver);
+        self.phase[id as usize] = self.phase_real(driver);
+    }
+
+    /// The phase of a literal (`Aig_ObjPhaseReal`): the value of the edge when all inputs are 0.
+    #[must_use]
+    pub fn phase_real(&self, l: Lit) -> bool {
+        self.phase[l.node() as usize] ^ l.is_compl()
     }
 
     fn key(a: Lit, b: Lit) -> (u32, u32) {
@@ -271,6 +306,7 @@ impl IncAig {
         self.add_fanin_edge(id, p0);
         self.add_fanin_edge(id, p1);
         self.table.insert(Self::key(p0, p1), id);
+        self.phase[id as usize] = self.phase_real(p0) & self.phase_real(p1);
         Lit::new(id, false)
     }
 
@@ -443,6 +479,7 @@ impl IncAig {
                 (fanin1, fanin2)
             };
             self.objs[fo as usize] = Obj::And([p0, p1]);
+            self.phase[fo as usize] = self.phase_real(p0) & self.phase_real(p1);
             self.add_fanin_edge(fo, p0);
             self.add_fanin_edge(fo, p1);
             self.level[fo as usize] = 1 + self.level(p0.node()).max(self.level(p1.node()));
