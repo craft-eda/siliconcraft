@@ -116,7 +116,7 @@ A level's work is charged to the job before it leaves the frontier, so a spent b
 
 ### Evaluating a move on a cone
 
-`Timer::evaluate(move, cone_limit, job)` answers what a move would do to the setup slack of the endpoints, before an optimiser commits it. The timer brings itself up to date, computes a local cone, reads the new slack of the endpoints the cone reached, and puts every value and table back from a journal: afterwards it is bit for bit as it was, error or not, and also after a panic (a drop guard restores it). The cone writes in place; it does not work on a copy. The cone is the timer's own formulation; no held source describes it.
+`Timer::evaluate(move, cone_limit, job)` answers what a move would do to the setup slack of the endpoints, before an optimiser commits it. The timer brings itself up to date, computes a local cone, reads the new slack of the endpoints the cone reached, and puts every value and table back from a journal: afterwards it is bit for bit as it was, error or not, and also after a panic (a drop guard restores it). The cone writes in place; it does not work on a copy. A vertex of the cone that is no seed and none of whose fan-in vertices changed its slew reads the stored delays of its arcs and computes its arrivals only, as the commit does; the seeds and the targets of a changed slew compute in full. The buffers of the walk belong to the timer and are cleared, not freed, between evaluations. The cone is the timer's own formulation; no held source describes it.
 
 ```mermaid
 flowchart TD
