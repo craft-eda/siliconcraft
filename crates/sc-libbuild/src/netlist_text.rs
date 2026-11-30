@@ -7,10 +7,38 @@
 //! `xtask/layers.toml`) and both `pass.run` (`sc-cmd-pass`) and the pass cases of `sc-synth` read
 //! it: one parser.
 
-use sc_api::diag::{Code, Diagnostic};
-use sc_db::Db;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 
-use crate::codes::{LB0148, LB0149, LB0150};
+use sc_api::diag::{Code, Diagnostic};
+use sc_core::geom::{Orient, Point, Rect};
+use sc_core::id::{InstId, PortId};
+use sc_core::names::NameLookup;
+use sc_db::{Db, PlaceStatus};
+
+use crate::codes::{LB0148, LB0149, LB0150, LB0151, LB0152, LB0153, LB0154, LB0155};
+
+/// The SDC commands a `sdc` line may hold: the clocks, the input and output delays and the
+/// loads of the ports. Every other command is `LB0151`.
+const SDC_COMMANDS: &[&str] = &[
+    "create_clock",
+    "set_input_delay",
+    "set_output_delay",
+    "set_input_transition",
+    "set_load",
+];
+
+/// The names of the orientations in a `place` line.
+const ORIENTS: &[(&str, Orient)] = &[
+    ("N", Orient::N),
+    ("S", Orient::S),
+    ("E", Orient::E),
+    ("W", Orient::W),
+    ("FN", Orient::FN),
+    ("FS", Orient::FS),
+    ("FE", Orient::FE),
+    ("FW", Orient::FW),
+];
 
 /// A netlist read from text, in a database of its own.
 pub struct NetlistText {
@@ -19,6 +47,20 @@ pub struct NetlistText {
     header: Vec<String>,
     /// The notes and warnings of the library build, the reader and the loader.
     notes: Vec<Diagnostic>,
+    /// The `sdc` lines as read (the command of each, without the key), for `print`.
+    sdc: Vec<String>,
+    /// The `wire_rc` line: resistance in kOhm per um and capacitance in fF per um.
+    wire_rc: Option<(f64, f64)>,
+}
+
+/// One `place` or `pin` line: the line number, the name, the point in DBU, the orientation and
+/// whether it is fixed.
+struct PlaceLine {
+    line: usize,
+    name: String,
+    at: Point,
+    orient: Orient,
+    fixed: bool,
 }
 
 fn line_error(code: Code, file: &str, line: usize, what: &str) -> Vec<Diagnostic> {
@@ -44,6 +86,16 @@ struct LibLines {
     cell_lefs: Vec<crate::SourceFile>,
     /// The line of the first library line, for the errors of the build.
     first_line: usize,
+    /// The `sdc` lines: the line number and the command.
+    sdc: Vec<(usize, String)>,
+    /// The `wire_rc` line.
+    wire_rc: Option<(f64, f64)>,
+    /// The `die` line: its line number and the corners in DBU.
+    die: Option<(usize, Rect)>,
+    /// The `place` lines.
+    places: Vec<PlaceLine>,
+    /// The `pin` lines.
+    pins: Vec<PlaceLine>,
 }
 
 /// The header and the library lines of a text, and where the Verilog starts.
@@ -55,6 +107,179 @@ struct Head {
     offset: usize,
     /// The line of the header line, counted from 1.
     header_line: usize,
+}
+
+fn bad_line(code: Code, file: &str, line: usize, what: &str) -> Vec<Diagnostic> {
+    line_error(code, file, line, what)
+}
+
+/// An integer field of a `die`, `place` or `pin` line.
+fn int_field(f: &str, what: &str, file: &str, line: usize) -> Result<i32, Vec<Diagnostic>> {
+    f.parse::<i32>().map_err(|_| {
+        bad_line(
+            LB0152,
+            file,
+            line,
+            &format!("{what} is `{f}`, not an integer in database units"),
+        )
+    })
+}
+
+/// A non-negative number field of a `wire_rc` line.
+fn rc_field(f: &str, what: &str, file: &str, line: usize) -> Result<f64, Vec<Diagnostic>> {
+    match f.parse::<f64>() {
+        Ok(v) if v.is_finite() && v >= 0.0 => Ok(v),
+        _ => Err(bad_line(
+            LB0152,
+            file,
+            line,
+            &format!("{what} is `{f}`, not a number of at least 0"),
+        )),
+    }
+}
+
+/// One `place` or `pin` line: `<name> <x> <y>` and, for `place`, an optional orientation and
+/// the word `fixed`.
+fn place_line(
+    key: &str,
+    rest: &str,
+    file: &str,
+    line: usize,
+) -> Result<PlaceLine, Vec<Diagnostic>> {
+    let f: Vec<&str> = rest.split_whitespace().collect();
+    if f.len() < 3 || (key == "pin" && f.len() != 3) {
+        return Err(bad_line(
+            LB0152,
+            file,
+            line,
+            &format!(
+                "a `{key}` line is `{key} <name> <x> <y>`{}",
+                if key == "place" {
+                    " with an optional orientation and `fixed`"
+                } else {
+                    ""
+                }
+            ),
+        ));
+    }
+    let at = Point {
+        x: int_field(f[1], "x", file, line)?,
+        y: int_field(f[2], "y", file, line)?,
+    };
+    let mut orient = Orient::N;
+    let mut fixed = false;
+    for (n, w) in f[3..].iter().enumerate() {
+        if *w == "fixed" && !fixed {
+            fixed = true;
+        } else if let Some((_, o)) = ORIENTS.iter().find(|(k, _)| k == w)
+            && n == 0
+        {
+            orient = *o;
+        } else {
+            return Err(bad_line(
+                LB0152,
+                file,
+                line,
+                &format!("`{w}` is not an orientation (N, S, E, W, FN, FS, FE, FW), then `fixed`"),
+            ));
+        }
+    }
+    Ok(PlaceLine {
+        line,
+        name: f[0].to_owned(),
+        at,
+        orient,
+        fixed,
+    })
+}
+
+/// Reads one `sdc`, `wire_rc`, `die`, `place` or `pin` line into `lib`.
+fn extra_line(
+    lib: &mut LibLines,
+    key: &str,
+    rest: &str,
+    file: &str,
+    line: usize,
+) -> Result<(), Vec<Diagnostic>> {
+    match key {
+        "sdc" => {
+            let cmd = rest.split_whitespace().next().unwrap_or("");
+            if !SDC_COMMANDS.contains(&cmd) {
+                return Err(bad_line(
+                    LB0151,
+                    file,
+                    line,
+                    &format!(
+                        "`{cmd}` is not a command of a `sdc` line; the commands are {}",
+                        SDC_COMMANDS.join(", ")
+                    ),
+                ));
+            }
+            lib.sdc.push((line, rest.to_owned()));
+        }
+        "wire_rc" => {
+            let f: Vec<&str> = rest.split_whitespace().collect();
+            let [r, c] = f[..] else {
+                return Err(bad_line(
+                    LB0152,
+                    file,
+                    line,
+                    "a `wire_rc` line is `wire_rc <kOhm per um> <fF per um>`",
+                ));
+            };
+            if lib.wire_rc.is_some() {
+                return Err(bad_line(
+                    LB0152,
+                    file,
+                    line,
+                    "a second `wire_rc` line: the text has one",
+                ));
+            }
+            lib.wire_rc = Some((
+                rc_field(r, "the resistance", file, line)?,
+                rc_field(c, "the capacitance", file, line)?,
+            ));
+        }
+        "die" => {
+            let f: Vec<&str> = rest.split_whitespace().collect();
+            let [x0, y0, x1, y1] = f[..] else {
+                return Err(bad_line(
+                    LB0152,
+                    file,
+                    line,
+                    "a `die` line is `die <x0> <y0> <x1> <y1>` in database units",
+                ));
+            };
+            if lib.die.is_some() {
+                return Err(bad_line(
+                    LB0152,
+                    file,
+                    line,
+                    "a second `die` line: the text has one",
+                ));
+            }
+            let lo = Point {
+                x: int_field(x0, "x0", file, line)?,
+                y: int_field(y0, "y0", file, line)?,
+            };
+            let hi = Point {
+                x: int_field(x1, "x1", file, line)?,
+                y: int_field(y1, "y1", file, line)?,
+            };
+            if hi.x < lo.x || hi.y < lo.y {
+                return Err(bad_line(
+                    LB0152,
+                    file,
+                    line,
+                    "the corners of a `die` line are not in order (lower left, then upper right)",
+                ));
+            }
+            lib.die = Some((line, Rect { lo, hi }));
+        }
+        "place" => lib.places.push(place_line(key, rest, file, line)?),
+        _ => lib.pins.push(place_line(key, rest, file, line)?),
+    }
+    Ok(())
 }
 
 /// The line `sc.netlist 1`: its line number (from 1) and the byte offset after it.
@@ -90,9 +315,12 @@ fn parse_head(text: &str, file: &str, base: &std::path::Path) -> Result<Head, Ve
             offset += l.len();
             continue;
         }
-        let Some((key, rest)) = t.split_once(' ') else {
-            break;
-        };
+        let (key, rest) = t.split_once(' ').unwrap_or((t, ""));
+        if matches!(key, "sdc" | "wire_rc" | "die" | "place" | "pin") {
+            extra_line(&mut lib, key, rest.trim(), file, line)?;
+            offset += l.len();
+            continue;
+        }
         if !matches!(key, "liberty" | "tech_lef" | "cell_lef") {
             break;
         }
@@ -138,6 +366,117 @@ fn parse_head(text: &str, file: &str, base: &std::path::Path) -> Result<Head, Ve
     })
 }
 
+/// The constraint and placement lines of a text, as read.
+struct Extras {
+    sdc: Vec<(usize, String)>,
+    die: Option<(usize, Rect)>,
+    places: Vec<PlaceLine>,
+    pins: Vec<PlaceLine>,
+}
+
+impl Extras {
+    fn is_empty(&self) -> bool {
+        self.sdc.is_empty() && self.die.is_none() && self.places.is_empty() && self.pins.is_empty()
+    }
+}
+
+/// The name of a port of the top module as a `pin` line writes it: `a` or `a[3]`.
+fn port_name(d: &sc_db::Design, p: u32) -> String {
+    let n = d.name(*d.ports.name.get(p));
+    match *d.ports.bit.get(p) {
+        i32::MIN => n.to_owned(),
+        b => format!("{n}[{b}]"),
+    }
+}
+
+/// Puts the constraints, the die and the placement of a text into the database.
+fn apply_extras(
+    db: &mut Db,
+    x: &Extras,
+    file: &str,
+    notes: &mut Vec<Diagnostic>,
+) -> Result<(), Vec<Diagnostic>> {
+    let d = db.snapshot().design;
+    let mut insts: BTreeMap<String, InstId> = BTreeMap::new();
+    for i in 0..d.insts.len() {
+        let id = InstId::new(i);
+        if d.insts.is_alive(id) && Some(*d.insts.parent.get(i)) == d.top {
+            insts.insert(d.name(*d.insts.name.get(i)).to_owned(), id);
+        }
+    }
+    let mut ports: BTreeMap<String, PortId> = BTreeMap::new();
+    for p in 0..d.ports.len() {
+        let id = PortId::new(p);
+        if *d.ports.alive.get(p) && Some(*d.ports.module.get(p)) == d.top {
+            ports.insert(port_name(&d, p), id);
+        }
+    }
+    let mut cmds = Vec::new();
+    if !x.sdc.is_empty() {
+        let mut src = String::new();
+        for (_, c) in &x.sdc {
+            src.push_str(c);
+            src.push('\n');
+        }
+        let (c, diags) = sc_io::sdc::read(src.as_bytes(), file)?;
+        notes.extend(diags);
+        cmds = c;
+    }
+    let mut t = db.begin();
+    let fail = |e: sc_db::DbError, line: usize| line_error(LB0150, file, line, &format!("{e}"));
+    if !cmds.is_empty() {
+        let line = x.sdc.first().map_or(0, |(l, _)| *l);
+        t.add_constraints("netlist.sdc", "default", cmds)
+            .map_err(|e| fail(e, line))?;
+    }
+    if let Some((line, r)) = x.die {
+        t.set_die(Some(r)).map_err(|e| fail(e, line))?;
+    }
+    let status = |fixed: bool| {
+        if fixed {
+            PlaceStatus::Fixed
+        } else {
+            PlaceStatus::Placed
+        }
+    };
+    let mut seen = BTreeSet::new();
+    for p in &x.places {
+        let Some(&inst) = insts.get(&p.name) else {
+            return Err(line_error(
+                LB0153,
+                file,
+                p.line,
+                &format!("`{}` is no instance of the top module", p.name),
+            ));
+        };
+        if !seen.insert(inst) {
+            return Err(line_error(
+                LB0152,
+                file,
+                p.line,
+                &format!("`{}` is placed twice", p.name),
+            ));
+        }
+        t.place(inst, p.at, p.orient, status(p.fixed))
+            .map_err(|e| fail(e, p.line))?;
+    }
+    for p in &x.pins {
+        let Some(&port) = ports.get(&p.name) else {
+            return Err(line_error(
+                LB0153,
+                file,
+                p.line,
+                &format!("`{}` is no port of the top module", p.name),
+            ));
+        };
+        let pin = t.add_io_pin(port).map_err(|e| fail(e, p.line))?;
+        t.place_io_pin(pin, p.at, p.orient, status(p.fixed))
+            .map_err(|e| fail(e, p.line))?;
+    }
+    let _ = t.commit("pass.netlist.place");
+    Ok(())
+}
+
 impl NetlistText {
     /// Reads a netlist text: the header `sc.netlist 1`, the library lines and structural
     /// Verilog. The library paths are relative to `base`. `file` names the text in the
@@ -163,6 +502,7 @@ impl NetlistText {
             ));
         };
         let first_line = head.lib.first_line;
+        let sdc_text: Vec<String> = head.lib.sdc.iter().map(|(_, c)| c.clone()).collect();
         let built = crate::build(
             &crate::LibInputs {
                 liberty,
@@ -200,10 +540,29 @@ impl NetlistText {
         let (_, d) = sc_io::verilog::load(&[netlist], None, &mut t)?;
         notes.extend(d);
         let _ = t.commit("pass.netlist");
+        let extras = Extras {
+            sdc: head.lib.sdc,
+            die: head.lib.die,
+            places: head.lib.places,
+            pins: head.lib.pins,
+        };
+        if !extras.is_empty() {
+            if head.lib.wire_rc.is_none() {
+                notes.push(Diagnostic::new(
+                    LB0154,
+                    format!(
+                        "{file}: no `wire_rc` line, the wire resistance and capacitance are the layer average of the technology file"
+                    ),
+                ));
+            }
+            apply_extras(&mut db, &extras, file, &mut notes)?;
+        }
         Ok(NetlistText {
             db,
             header: head.header,
             notes,
+            sdc: sdc_text,
+            wire_rc: head.lib.wire_rc,
         })
     }
 
@@ -249,10 +608,21 @@ impl NetlistText {
         &self.notes
     }
 
-    /// The text of the netlist: the header and the Verilog of our own writer.
+    /// The wire resistance (kOhm per um) and capacitance (fF per um) of the `wire_rc` line, for
+    /// the knobs `wire.signal_r_kohm_per_um` and `wire.signal_c_ff_per_um`; `None` leaves the
+    /// layer average of the technology file.
+    #[must_use]
+    pub fn wire_rc(&self) -> Option<(f64, f64)> {
+        self.wire_rc
+    }
+
+    /// The text of the netlist: the header, the lines of the constraints and the placement and
+    /// the Verilog of our own writer. The `place` and `pin` lines are those of the database
+    /// now, so a pass that placed a cell shows it.
     ///
     /// # Errors
-    /// The error of the writer (`VLG02xx`).
+    /// The error of the writer (`VLG02xx`), `LB0155` for a placed instance outside the top
+    /// module.
     pub fn print(&self) -> Result<String, Diagnostic> {
         let v = sc_io::verilog::write(&self.db.snapshot().design)?;
         let mut out = String::from("sc.netlist 1\n");
@@ -260,8 +630,81 @@ impl NetlistText {
             out.push_str(l);
             out.push('\n');
         }
+        if let Some((r, c)) = self.wire_rc {
+            let _ = writeln!(out, "wire_rc {r} {c}");
+        }
+        for c in &self.sdc {
+            let _ = writeln!(out, "sdc {c}");
+        }
+        self.print_placement(&mut out)?;
         out.push_str(&v);
         Ok(out)
+    }
+
+    /// The `die`, `pin` and `place` lines of the database.
+    fn print_placement(&self, out: &mut String) -> Result<(), Diagnostic> {
+        let d = self.db.snapshot().design;
+        if let Some(r) = d.die {
+            let _ = writeln!(out, "die {} {} {} {}", r.lo.x, r.lo.y, r.hi.x, r.hi.y);
+        }
+        let tail = |o: Orient, status: PlaceStatus| {
+            let name = ORIENTS
+                .iter()
+                .find(|(_, k)| *k == o)
+                .map_or("N", |(n, _)| *n);
+            let mut t = String::new();
+            if o != Orient::N {
+                let _ = write!(t, " {name}");
+            }
+            if status == PlaceStatus::Fixed {
+                t.push_str(" fixed");
+            }
+            t
+        };
+        for p in 0..d.ports.len() {
+            let port = PortId::new(p);
+            if !*d.ports.alive.get(p) || Some(*d.ports.module.get(p)) != d.top {
+                continue;
+            }
+            for pin in d.io_pins_of(port) {
+                let i = pin.raw();
+                let status = *d.io_pins.status.get(i);
+                if status == PlaceStatus::Unplaced {
+                    continue;
+                }
+                let at = *d.io_pins.at.get(i);
+                let _ = writeln!(
+                    out,
+                    "pin {} {} {}{}",
+                    port_name(&d, p),
+                    at.x,
+                    at.y,
+                    tail(*d.io_pins.orient.get(i), status)
+                );
+            }
+        }
+        for i in 0..d.insts.len() {
+            let inst = InstId::new(i);
+            let status = *d.insts.status.get(i);
+            if !d.insts.is_alive(inst) || status == PlaceStatus::Unplaced {
+                continue;
+            }
+            let name = d.name(*d.insts.name.get(i));
+            if Some(*d.insts.parent.get(i)) != d.top {
+                return Err(Diagnostic::new(
+                    LB0155,
+                    format!("instance `{name}` is placed and is not in the top module"),
+                ));
+            }
+            let _ = writeln!(
+                out,
+                "place {name} {} {}{}",
+                *d.insts.x.get(i),
+                *d.insts.y.get(i),
+                tail(*d.insts.orient.get(i), status)
+            );
+        }
+        Ok(())
     }
 
     /// The database of the text.

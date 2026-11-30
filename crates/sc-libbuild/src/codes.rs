@@ -483,6 +483,16 @@ pub const LB0148: Code = Code::error("LB0148");
 pub const LB0149: Code = Code::error("LB0149");
 /// The library of a netlist text does not load into a library set.
 pub const LB0150: Code = Code::error("LB0150");
+/// A `sdc` line of a netlist text holds a command outside the subset.
+pub const LB0151: Code = Code::error("LB0151");
+/// A `wire_rc`, `die`, `place` or `pin` line of a netlist text is malformed or repeated.
+pub const LB0152: Code = Code::error("LB0152");
+/// A `place` or `pin` line of a netlist text names nothing in the top module.
+pub const LB0153: Code = Code::error("LB0153");
+/// A netlist text with constraints or placement has no `wire_rc` line.
+pub const LB0154: Code = Code::note("LB0154");
+/// A netlist text cannot print the placement of an instance outside the top module.
+pub const LB0155: Code = Code::error("LB0155");
 
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
@@ -1643,6 +1653,31 @@ pub const CODES: &[CodeInfo] = &[
         summary: "the library of a netlist text does not load",
         explanation: "The files named by the library lines of a netlist text build a library, but the library does not load into a library set (a cell name twice, a list that is not valid) or the database refuses it; a text read with a library set that the caller built (no library lines) fails here only when the database refuses the set. The message names the first library line, or the header line when the text has no library line, and the cause. Nothing runs. Severity: error.",
     },
+    CodeInfo {
+        code: LB0151,
+        summary: "a sdc line of a netlist text holds a command outside the subset",
+        explanation: "A `sdc` line of a netlist text is one SDC command: `create_clock`, `set_input_delay`, `set_output_delay`, `set_input_transition` or `set_load`. Another command is not read, because the text form is for small cases. The message names the line and the command. The SDC reader reports an error in the command itself with its own code. Nothing runs. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0152,
+        summary: "a wire_rc, die, place or pin line of a netlist text is malformed",
+        explanation: "A `wire_rc <kOhm per um> <fF per um>`, `die <x0> <y0> <x1> <y1>`, `place <instance> <x> <y> [<orientation>] [fixed]` or `pin <port> <x> <y> [<orientation>] [fixed]` line has the wrong number of fields, a number that does not read (the coordinates are integers in database units, the resistance and capacitance are numbers of at least 0), corners out of order, an orientation that is not N, S, E, W, FN, FS, FE or FW, or it repeats what the text has once (`wire_rc`, `die`, or the `place` line of one instance). The message names the line and the field. Nothing runs. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0153,
+        summary: "a place or pin line of a netlist text names nothing in the top module",
+        explanation: "The name of a `place` line is no instance of the top module, or the name of a `pin` line is no port of the top module (a bit of a vector port is written `a[3]`). The message names the line and the name. Nothing runs. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0154,
+        summary: "a netlist text with constraints or placement has no wire_rc line",
+        explanation: "The text has a `sdc`, `die`, `place` or `pin` line and no `wire_rc` line, so the timer takes the wire resistance and capacitance per unit length as the average of the routing layers of the technology file (the default of the wire knobs). Add a `wire_rc` line to fix them in the case. Severity: note.",
+    },
+    CodeInfo {
+        code: LB0155,
+        summary: "a netlist text cannot print the placement of an instance outside the top module",
+        explanation: "The database holds a placed instance in a module other than the top module, and the text form has `place` lines for the top module only. Nothing is printed. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -1658,9 +1693,9 @@ mod tests {
             assert!(seen.insert(s.to_owned()), "duplicate {s}");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
-        // LB0001 to LB0150 with no gap, except the retired `LB0111`.
-        assert_eq!(CODES.len(), 149);
-        for n in (1..=150).filter(|&n| n != 111) {
+        // LB0001 to LB0155 with no gap, except the retired `LB0111`.
+        assert_eq!(CODES.len(), 154);
+        for n in (1..=155).filter(|&n| n != 111) {
             assert!(
                 seen.contains(&format!("LB{n:04}")),
                 "LB{n:04} not registered"

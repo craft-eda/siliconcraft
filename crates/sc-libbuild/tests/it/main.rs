@@ -6,6 +6,7 @@ mod bookshelf_write;
 mod bus_order;
 mod io_cells;
 mod lowpower;
+mod netlist_text;
 mod scan;
 mod sdf;
 mod sky130;
