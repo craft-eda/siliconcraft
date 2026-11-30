@@ -11,7 +11,9 @@ use crate::lower::LowerCmd;
 use crate::map::MapCmd;
 use crate::datapath_pass::Datapath;
 use crate::remove_unread::RemoveUnreadCmd;
-use crate::uniquify::Uniquify;
+use crate::dft::insert::ScanCmd;
+use crate::tie::InsertTiesCmd;
+use crate::uniquify::{Uniquify, UniquifyCmd};
 
 fn row_of(m: &CommandMeta) -> &'static [Fact] {
     SYNTH_CONTRACTS
@@ -67,7 +69,17 @@ fn logic_opt_contract_and_knobs() {
     assert_eq!(m.invalidates, [Fact::Netlist]);
     assert_eq!(m.kind, CommandKind::Mutation);
     assert!(m.undoable && m.cancellable);
-    assert_eq!(m.knobs, ["logic_opt", "worker", "synth.dont_use", "hier"]);
+    assert_eq!(
+        m.knobs,
+        [
+            "logic_opt",
+            "worker",
+            "synth.dont_use",
+            "hier",
+            "synth.self_check_patterns",
+            "run.self_check"
+        ]
+    );
 }
 
 #[test]
@@ -116,6 +128,56 @@ fn datapath_contract_has_its_row() {
     let m = DatapathCmd.meta();
     assert_eq!(m.requires, row_of(&m));
     assert_eq!(m.kind, CommandKind::Mutation);
+}
+
+/// The stages after the map are not rows of `SYNTH_CONTRACTS`: their contract is the facts they
+/// read and the facts a placed design loses.
+const LOST_BY_NEW_CELLS: [Fact; 4] = [Fact::Placed, Fact::Legal, Fact::Parasitics, Fact::GlobalRouted];
+
+#[test]
+fn uniquify_contract_and_knobs() {
+    let m = UniquifyCmd.meta();
+    assert_eq!(m.id, "uniquify");
+    assert_eq!(m.requires, [Fact::Netlist]);
+    assert_eq!(m.provides, [] as [Fact; 0]);
+    assert_eq!(m.invalidates, LOST_BY_NEW_CELLS);
+    assert_eq!(m.kind, CommandKind::Mutation);
+    assert!(m.undoable);
+    assert!(m.keeps_power_intent, "the copies keep the power intent");
+    assert_eq!(m.knobs, ["synth.self_check_patterns", "run.self_check"]);
+    assert_eq!(Uniquify::META.name, "uniquify");
+}
+
+#[test]
+fn scan_contract_and_knobs() {
+    let m = ScanCmd.meta();
+    assert_eq!(m.id, "scan");
+    assert_eq!(m.requires, [Fact::Library, Fact::Netlist]);
+    assert_eq!(m.provides, [] as [Fact; 0]);
+    assert_eq!(m.invalidates, LOST_BY_NEW_CELLS);
+    assert_eq!(m.kind, CommandKind::Mutation);
+    assert!(m.undoable);
+    assert_eq!(
+        m.knobs,
+        ["dft", "sat", "synth.dont_use", "synth.self_check_patterns", "run.self_check"]
+    );
+    assert_eq!(sc_synth::Scan::META.name, "scan");
+}
+
+#[test]
+fn ties_contract_and_knobs() {
+    let m = InsertTiesCmd.meta();
+    assert_eq!(m.id, "synth.insert_ties");
+    assert_eq!(m.requires, [Fact::Library, Fact::Netlist]);
+    assert_eq!(m.provides, [] as [Fact; 0]);
+    assert_eq!(m.invalidates, LOST_BY_NEW_CELLS);
+    assert_eq!(m.kind, CommandKind::Mutation);
+    assert!(m.undoable);
+    assert_eq!(
+        m.knobs,
+        ["tie", "synth.dont_use", "synth.self_check_patterns", "run.self_check"]
+    );
+    assert_eq!(sc_synth::InsertTies::META.name, "insert_ties");
 }
 
 /// The ids of the passes that this crate owns are in the table of pass names (`sc_pass::names`),
