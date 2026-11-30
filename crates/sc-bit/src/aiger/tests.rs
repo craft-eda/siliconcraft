@@ -84,6 +84,12 @@ proptest! {
     }
 }
 
+#[test]
+fn symbol_with_interior_carriage_return_never_fails_write() {
+    crate::fuzz::aiger(b"aag 1 1 0 0 0\n2\ni0 a\rb\n");
+    crate::fuzz::aiger(b"aag 1 1 0 0 0\n2\ni0 \rb\n");
+}
+
 fn shuffled_symbols(text: &str, keys: &[usize]) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let first = lines

@@ -165,12 +165,13 @@ impl<'a> Reader<'a> {
         };
         let line = &rest[..n];
         self.pos += n + 1;
-        if line.last() == Some(&b'\r') {
-            return Err(self.err(
-                BIT0212,
-                span,
-                "a line ends with a carriage return; lines end with a line feed only",
-            ));
+        if line.contains(&b'\r') {
+            let msg = if line.last() == Some(&b'\r') {
+                "a line ends with a carriage return; lines end with a line feed only"
+            } else {
+                "a line holds a carriage return; lines use line feeds only"
+            };
+            return Err(self.err(BIT0212, span, msg));
         }
         Ok((line, span))
     }
