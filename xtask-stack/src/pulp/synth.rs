@@ -2610,9 +2610,10 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
                 Some("none: the flow read an empty constraint file".to_owned())
             }
             (None, Corpus::Pulp) => None,
-            (None, Corpus::Epfl) => {
-                Some("none: the suite has no clock; the rows stop after the stage `logic_opt`".to_owned())
-            }
+            (None, Corpus::Epfl) => Some(
+                "none: the suite has no clock; the rows stop after the stage `logic_opt`"
+                    .to_owned(),
+            ),
         },
         constraint_files,
     }

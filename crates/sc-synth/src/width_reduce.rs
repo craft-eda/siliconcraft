@@ -141,7 +141,6 @@ impl WidthReduce {
     .with_knobs(&["synth", "run.self_check"])
     .with_facts(&[sc_api::fact::Fact::Word], &[], &[])
     .with_after(&["ff_extract"])
-    .hostable()
     .with_check(CheckKind::Output {
         by: OutputBy::Simulate {
             patterns: "synth.self_check_patterns",

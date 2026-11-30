@@ -848,17 +848,6 @@ fn pass_page(reg: &Registry, name: &str) -> Option<Page> {
             label: "check".to_owned(),
             lines: vec![check_text(meta.check)],
         },
-        Item {
-            label: "hostable".to_owned(),
-            lines: vec![
-                if meta.hostable {
-                    "yes: a generic `pass.<ir>` command may run it"
-                } else {
-                    "no: only the commands below run it"
-                }
-                .to_owned(),
-            ],
-        },
     ];
     if let Some(g) = meta.gate {
         props.push(Item {

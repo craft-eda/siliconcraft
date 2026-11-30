@@ -13,7 +13,8 @@ use crate::lower::LowerCmd;
 use crate::map::MapCmd;
 use crate::remove_unread::RemoveUnreadCmd;
 use crate::tie::InsertTiesCmd;
-use crate::uniquify::{Uniquify, UniquifyCmd};
+use crate::uniquify::UniquifyCmd;
+use sc_synth::Uniquify;
 
 fn row_of(m: &CommandMeta) -> &'static [Fact] {
     SYNTH_CONTRACTS

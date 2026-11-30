@@ -10,8 +10,6 @@ fn a_new_pass_has_nothing_declared() {
     assert_eq!(M.ir, IrKind::Word);
     assert!(M.reads.is_empty() && M.writes.is_empty() && M.knobs.is_empty());
     assert!(M.options.is_empty() && M.codes.is_empty() && M.phases.is_empty());
-    let m = M;
-    assert!(!m.hostable);
     assert_eq!(M.units, Units::Whole);
     assert_eq!(M.check_knob(), None);
 }
@@ -27,7 +25,6 @@ fn the_builder_sets_every_field_and_the_check_knob_follows_the_kind() {
         .with_phases(&["keys"])
         .with_facts(&[Fact::Bit], &[], &[Fact::Netlist])
         .with_after(&["q"])
-        .hostable()
         .with_units(Units::PerUnit)
         .with_check(CheckKind::Claims {
             in_pass: InPassRule::FailUndecided,
@@ -38,8 +35,6 @@ fn the_builder_sets_every_field_and_the_check_knob_follows_the_kind() {
     assert_eq!(M.options, &[("width", "synth.clock_gating.min_width")]);
     assert_eq!(M.facts.invalidates, &[Fact::Netlist]);
     assert_eq!(M.after, &["q"]);
-    let m = M;
-    assert!(m.hostable);
     assert_eq!(M.units, Units::PerUnit);
     assert_eq!(M.check_knob(), Some("sat.inproc_conflicts"));
     let sim = M.with_check(CheckKind::Output {

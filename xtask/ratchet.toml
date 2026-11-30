@@ -1,7 +1,7 @@
 # Ratchets (see `src/ratchet.rs`): debts that may only shrink. `cargo xtask ratchet --bless`
 # rewrites this file from the code and refuses to raise a count or add a file.
 
-too-many-lines = 718
+too-many-lines = 717
 too-many-arguments = 222
 
 hash-collections = [
@@ -14,15 +14,8 @@ hash-collections = [
   "crates/sc-app/src/floorplan/pins.rs",
   "crates/sc-app/src/floorplan/place_pins.rs",
   "crates/sc-app/src/hier/index.rs",
-  "crates/sc-cmd-io/src/record.rs",
-  "crates/sc-cmd-io/src/spef.rs",
-  "crates/sc-cmd-timing/src/rebuffer.rs",
-  "crates/sc-cmd-timing/src/reference.rs",
-  "crates/sc-cmd-timing/src/source.rs",
   "crates/sc-app/src/phases.rs",
   "crates/sc-app/src/place/legalize.rs",
-  "crates/sc-cmd-synth/src/lower_inline.rs",
-  "crates/sc-synth/src/stats.rs",
   "crates/sc-bit/src/aiger/convert.rs",
   "crates/sc-bit/src/aiger/sidecar.rs",
   "crates/sc-bit/src/aiger/tests.rs",
@@ -36,6 +29,12 @@ hash-collections = [
   "crates/sc-cli/src/fold.rs",
   "crates/sc-cli/src/snippet.rs",
   "crates/sc-cli/src/tui/app.rs",
+  "crates/sc-cmd-io/src/record.rs",
+  "crates/sc-cmd-io/src/spef.rs",
+  "crates/sc-cmd-synth/src/lower_inline.rs",
+  "crates/sc-cmd-timing/src/rebuffer.rs",
+  "crates/sc-cmd-timing/src/reference.rs",
+  "crates/sc-cmd-timing/src/source.rs",
   "crates/sc-core/src/names.rs",
   "crates/sc-core/src/sorted.rs",
   "crates/sc-ctree/src/adopt.rs",
@@ -138,6 +137,7 @@ hash-collections = [
   "crates/sc-synth/src/scorr/base.rs",
   "crates/sc-synth/src/scorr/check.rs",
   "crates/sc-synth/src/scorr/induct.rs",
+  "crates/sc-synth/src/stats.rs",
   "crates/sc-tiles/src/bin/tile-route.rs",
   "crates/sc-tiles/src/route.rs",
   "crates/sc-timing/src/cons/log.rs",

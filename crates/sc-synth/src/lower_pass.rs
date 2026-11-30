@@ -71,7 +71,6 @@ impl<'a> Lower<'a> {
     pub const META: PassMeta =
         PassMeta::new("lower", "Lower the Word IR to the Bit IR", IrKind::Word)
             .with_produces(IrKind::Bit)
-            .hostable()
             .with_parts(&[Fact::Word, Fact::Library], &[Fact::Bit])
             .with_knobs(&[
                 "synth",

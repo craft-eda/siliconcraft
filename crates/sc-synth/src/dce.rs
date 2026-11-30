@@ -195,7 +195,6 @@ impl Dce {
     .with_phases(&["unread", "unread_check"])
     .with_facts(&[Fact::Bit], &[], &[Fact::Netlist])
     .with_after(&["seq_constprop", "scorr"])
-    .hostable()
     .with_check(CheckKind::Output {
         by: OutputBy::Simulate {
             patterns: "synth.self_check_patterns",

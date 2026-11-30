@@ -139,7 +139,7 @@ pub use timing::{
     Bounds, DelayMode, LitNets, ModuleNets, NetShape, NetWire, NoWire, PlacedWire, RegionBounds,
     SpanWire, TimingProvider, TrialWire, WireModel, WlmWire, wire_model,
 };
-pub use uniquify::Uniquify;
 pub use tops::{CopyMode, TOPS, Tops, applied_in, blocks_in, is_module_of, word_ids_of};
+pub use uniquify::Uniquify;
 pub use width_reduce::{NarrowCounts, WidthReduce, narrow};
 pub use word::{WordRefinement, WordSubject};

@@ -115,8 +115,6 @@ pub struct PassMeta {
     pub facts: FrameFacts,
     /// The passes whose results this one consumes, in the same pipeline.
     pub after: &'static [&'static str],
-    /// Whether a generic pass command may run the pass.
-    pub hostable: bool,
     /// The boolean knob that switches the pass on, if the command has one: the pass runs when
     /// the knob is on. A pipeline names the pass if and only if the knob is on for the step.
     pub gate: Option<&'static str>,
@@ -131,8 +129,8 @@ pub struct PassMeta {
 }
 
 impl PassMeta {
-    /// A pass with no knob, code, metric, phase or fact, working on the whole subject, not
-    /// hostable. Its check is [`CheckKind::Exempt`] with no reason; every pass sets its own
+    /// A pass with no knob, code, metric, phase or fact, working on the whole subject.
+    /// Its check is [`CheckKind::Exempt`] with no reason; every pass sets its own
     /// with [`PassMeta::with_check`].
     #[must_use]
     pub const fn new(name: &'static str, summary: &'static str, ir: IrKind) -> PassMeta {
@@ -150,7 +148,6 @@ impl PassMeta {
             phases: &[],
             facts: FrameFacts::NONE,
             after: &[],
-            hostable: false,
             gate: None,
             check: CheckKind::Exempt { reason: "" },
             units: Units::Whole,
@@ -233,13 +230,6 @@ impl PassMeta {
     #[must_use]
     pub const fn with_after(mut self, after: &'static [&'static str]) -> Self {
         self.after = after;
-        self
-    }
-
-    /// Marks the pass as one a generic pass command may run.
-    #[must_use]
-    pub const fn hostable(mut self) -> Self {
-        self.hostable = true;
         self
     }
 

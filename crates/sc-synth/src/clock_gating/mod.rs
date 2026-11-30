@@ -131,9 +131,7 @@ impl ClockGateOpts {
             seed: env.rng(TaskKey(3)).next_u64(),
         };
         let prove = CheckOpts {
-            budget: Budget::conflicts(
-                u64::try_from(clock_gate.implication_conflicts).unwrap_or(1),
-            ),
+            budget: Budget::conflicts(u64::try_from(clock_gate.implication_conflicts).unwrap_or(1)),
             seed: env.rng(TaskKey(4)).next_u64(),
             ..reproof
         };
@@ -510,7 +508,6 @@ impl ClockGating<'_> {
         "Put a clock gate in front of the registers that share an enable",
         IrKind::Bit,
     )
-    .hostable()
     .with_parts(&[Fact::Bit, Fact::Library], &[Fact::Bit])
     .with_knobs(&["synth", "run.self_check", "sat"])
     .with_options(&[

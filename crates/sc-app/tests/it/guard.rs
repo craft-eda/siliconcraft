@@ -258,7 +258,7 @@ fn a_window_of_synthesize_keeps_the_power_intent_when_every_stage_of_it_does() {
             .expect("a window");
         sc_app::session::guard_command(&meta, &d)
     };
-    // `uniquify` alone keeps it, as the former command did; `map` and the whole pipeline do not.
+    // A window of `uniquify` alone keeps it; `map` and the whole pipeline do not.
     window("uniquify", "uniquify").unwrap();
     assert_eq!(window("map", "map").unwrap_err().code().as_str(), "PWI0014");
     let whole = sc_cmd_synth::window_meta(&serde_json::json!({})).expect("the pipeline");

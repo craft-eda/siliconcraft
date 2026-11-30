@@ -18,13 +18,11 @@ use sc_api::knob::Knobs;
 use sc_bit::BitIr;
 use sc_db::{Db, LibSet};
 use sc_pass::{IrKind, Item, NoCheck, PassSpec, Pipeline, run_pass, run_transition};
-use sc_synth::codes::{
-    SYN1501, SYN1502, SYN1503, SYN1504, SYN1505, SYN1507, SYN1509, SYN1510,
-};
+use sc_synth::codes::{SYN1501, SYN1502, SYN1503, SYN1504, SYN1505, SYN1507, SYN1509, SYN1510};
 use sc_synth::host::{WordText, host_env};
 use sc_synth::netlist::with_subject;
 use sc_synth::{
-    Uniquify, DatapathKnobs, DontUse, Lower, LowerOpts, LowerRefinement, MapKnobs, MatchLib,
+    DatapathKnobs, DontUse, Lower, LowerOpts, LowerRefinement, MapKnobs, MatchLib, Uniquify,
     WordSubject,
 };
 

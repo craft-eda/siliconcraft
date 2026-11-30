@@ -267,7 +267,13 @@ fn a_pass_left_out_with_its_enable_knob_on_is_app0121() {
         )
         .is_ok()
     );
-    assert!(gates("", "word(lower),bit(seq_constprop, scorr, clock_gating,techmap)").is_ok());
+    assert!(
+        gates(
+            "",
+            "word(lower),bit(seq_constprop, scorr, clock_gating,techmap)"
+        )
+        .is_ok()
+    );
 }
 
 #[test]
@@ -361,7 +367,10 @@ fn the_namespaces_of_a_default_pipeline_are_those_of_the_command() {
     let reg = reg();
     for host in crate::passes::pipelines() {
         let plain = format!("[[step]]\npath = \"s\"\ncommand = \"{}\"\n", host.command);
-        let named = step_text(host.command, &default_text(host.command, &json!({})).unwrap());
+        let named = step_text(
+            host.command,
+            &default_text(host.command, &json!({})).unwrap(),
+        );
         let (a, b) = (
             Flow::parse(&plain, "f.toml", &reg).unwrap(),
             Flow::parse(&named, "f.toml", &reg).unwrap(),
@@ -402,8 +411,9 @@ fn a_step_without_the_key_hashes_as_before_and_with_the_key_differently() {
     let bytes = step_key_bytes(&flow.steps[0], &knobs, &serde_json::json!({}));
     let text = String::from_utf8(bytes).unwrap();
     assert!(!text.contains("pipeline"), "{text}");
-    let named =
-        clock_gate_step("pipeline = \"word(lower),bit(seq_constprop,scorr,dce,clock_gating,techmap)\"\n");
+    let named = clock_gate_step(
+        "pipeline = \"word(lower),bit(seq_constprop,scorr,dce,clock_gating,techmap)\"\n",
+    );
     assert_ne!(
         hash_of(&plain),
         hash_of(&named),

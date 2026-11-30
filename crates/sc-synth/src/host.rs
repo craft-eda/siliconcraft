@@ -6,8 +6,7 @@
 //! a flow, with the input check, the result check and the self-check, and `print` writes the
 //! canonical text of the result.
 //!
-//! - Passes. Only a pass whose `PassMeta::hostable` is set is run here, and only on the IR of
-//!   its anchor: the Word IR passes `canonicalize`, `width_reduce`, `gvn` and `lower`, and the
+//! - Passes. A pass runs here on the IR of its anchor only: the Word IR passes `canonicalize`, `width_reduce`, `gvn` and `lower`, and the
 //!   Bit IR passes `dce`, `clock_gating` and `logic_opt`. `lower`, `clock_gating` and `logic_opt` read the library set
 //!   that [`run_text`] is given. A nest (`modules(..)`) is refused (`SYN1505`): every pass here
 //!   already runs its units in parallel.
@@ -566,12 +565,8 @@ fn bit_subject(text: &BitText, libs: Option<&Arc<LibSet>>) -> BitSubject {
 
 /// Runs `f` with the options of one pass set as knobs of `env`, and puts the knobs back as they
 /// were afterwards, so the options of a pass do not reach the passes after it in its segment.
-fn with_knobs<R>(
-    env: &mut Env,
-    set: Vec<(String, KnobValue)>,
-    f: impl FnOnce(&mut Env) -> R,
-) -> R {
-    let own = env.knobs.with_options(&set);
+fn with_knobs<R>(env: &mut Env, set: &[(String, KnobValue)], f: impl FnOnce(&mut Env) -> R) -> R {
+    let own = env.knobs.with_options(set);
     let saved = std::mem::replace(&mut env.knobs, own);
     let r = f(env);
     env.knobs = saved;
@@ -631,7 +626,7 @@ fn clock_gating_pass(
         let (knob, value) = clock_gating_option(spec, k, v)?;
         set.push((knob.to_owned(), value));
     }
-    with_knobs(env, set, |env| clock_gating_run(subject, env, libs))
+    with_knobs(env, &set, |env| clock_gating_run(subject, env, libs))
 }
 
 /// Runs the pass `clock_gating` on `subject` with the knobs `synth.clock_gating.*` of `env`.
@@ -698,7 +693,7 @@ fn logic_opt_pass(
     }
     // The options of this pass are its own: the passes after it in the segment read the knobs as
     // they were.
-    with_knobs(env, set, |env| {
+    with_knobs(env, &set, |env| {
         let mut pass = LogicOpt::default();
         run_pass(env, &mut pass, subject, &sc_pass::NoCheck).map(|_| ())
     })
@@ -1160,4 +1155,42 @@ pub fn run_techmap(
     let (emitted, _) = env.events.take_sorted();
     notes.extend(emitted.into_iter().map(|(_, _, d)| d));
     Ok(Techmapped { db, notes })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_options_of_a_pass_are_its_own_and_the_knobs_come_back() {
+        let mut env = env("t");
+        let before = KnobValue::List(vec!["a*".to_owned()]);
+        let own = KnobValue::List(vec!["x*".to_owned()]);
+        env.knobs
+            .insert("synth.dont_use".to_owned(), before.clone());
+        let seen = with_knobs(
+            &mut env,
+            &[("synth.dont_use".to_owned(), own.clone())],
+            |e| e.knobs.get("synth.dont_use").cloned(),
+        );
+        assert_eq!(seen, Some(own));
+        assert_eq!(env.knobs.get("synth.dont_use"), Some(&before));
+    }
+
+    #[test]
+    fn a_failed_pass_gives_the_knobs_back_too() {
+        let mut env = env("t");
+        let before = env.knobs.get("logic_opt.accept_gain").cloned();
+        assert!(
+            before.is_some(),
+            "the default knobs hold logic_opt.accept_gain"
+        );
+        let r: Result<(), Diagnostic> = with_knobs(
+            &mut env,
+            &[("logic_opt.accept_gain".to_owned(), KnobValue::Float(0.5))],
+            |_| Err(err(SYN1504, "x".to_owned())),
+        );
+        assert!(r.is_err());
+        assert_eq!(env.knobs.get("logic_opt.accept_gain").cloned(), before);
+    }
 }

@@ -7956,7 +7956,10 @@ mod tests {
         assert_eq!(step_lists(&[]), base);
         assert_eq!(step_lists(&["corpus.scan=false".to_owned()]), base);
         assert_eq!(
-            step_lists(&["corpus.scan=true".to_owned(), "corpus.scan=false".to_owned()]),
+            step_lists(&[
+                "corpus.scan=true".to_owned(),
+                "corpus.scan=false".to_owned()
+            ]),
             base
         );
         // The text of the flow has none of the steps either, and the record file does not name

@@ -18,7 +18,8 @@ use crate::tie::InsertTiesCmd;
 use crate::uniquify::UniquifyCmd;
 use sc_synth::{
     Canonicalize, ClockGating, Dce, FfExtract, Gvn, InsertTies, LogicOpt, Lower, ResourceShare,
-    Scan, Scorr, SeqConstprop, Techmap, Uniquify, WidthReduce, netlist_codes, runner_codes, techmap_codes,
+    Scan, Scorr, SeqConstprop, Techmap, Uniquify, WidthReduce, netlist_codes, runner_codes,
+    techmap_codes,
 };
 
 /// The default pipeline of every command of this crate that runs passes.

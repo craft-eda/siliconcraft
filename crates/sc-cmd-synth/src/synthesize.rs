@@ -617,7 +617,17 @@ mod tests {
         };
         assert_eq!(
             names(&off),
-            [Lower, Dce, LogicOpt, ClockGating, Datapath, Map, Uniquify, Scan, Ties]
+            [
+                Lower,
+                Dce,
+                LogicOpt,
+                ClockGating,
+                Datapath,
+                Map,
+                Uniquify,
+                Scan,
+                Ties
+            ]
         );
     }
 

@@ -115,7 +115,6 @@ impl InsertTies {
             Fact::GlobalRouted,
         ],
     )
-    .hostable()
     .with_check(CheckKind::Output {
         by: OutputBy::Simulate {
             patterns: "synth.self_check_patterns",
