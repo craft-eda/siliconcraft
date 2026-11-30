@@ -221,6 +221,10 @@ pub(crate) const PIPELINE_SET_CONFLICT: Code = Code::error("APP0122");
 pub(crate) const PIPELINE_OPTION_UNREAD: Code = Code::error("APP0123");
 /// The passes of a pipeline need a fact that an earlier pass broke.
 pub(crate) const PIPELINE_FACTS: Code = Code::error("APP0124");
+/// A segment of a pipeline is anchored on another IR than the pipeline is on there.
+pub(crate) const PIPELINE_SEGMENT: Code = Code::error("APP0125");
+/// A pass that hands another IR over is not the last pass of its segment.
+pub(crate) const PIPELINE_HANDOVER: Code = Code::error("APP0126");
 
 /// A knob name is unknown.
 pub(crate) const KNOB_UNKNOWN: Code = Code::error("APP0201");
@@ -940,6 +944,16 @@ pub const CODES: &[CodeInfo] = &[
         code: PIPELINE_FACTS,
         summary: "the passes of a pipeline need a fact that an earlier pass broke",
         explanation: "A pass in the pipeline requires a design fact that an earlier pass of the same pipeline invalidates and no pass makes again. The message names the fact. Severity: error.",
+    },
+    CodeInfo {
+        code: PIPELINE_SEGMENT,
+        summary: "a segment of a pipeline is on the wrong IR",
+        explanation: "A pipeline that changes the IR is written with one segment for each IR, such as `word(lower),bit(dce)`. A segment after the first is anchored on another IR than the one the pipeline is on at that point: the IR that the pass before it handed over, or the IR of the segment before it when that ended with no hand-over. The message names the column of the segment and both IRs. Use the anchor of the IR that the pass before it hands over. Severity: error.",
+    },
+    CodeInfo {
+        code: PIPELINE_HANDOVER,
+        summary: "a pass that changes the IR does not end its segment",
+        explanation: "A pass that hands another IR over (`lower`, `techmap`) is followed by a pass in the same segment, which would run on an IR the pipeline has left. End the segment after the pass and start a segment anchored on the IR it hands over. The message names the pass and the IR. Severity: error.",
     },
     CodeInfo {
         code: KNOB_UNKNOWN,

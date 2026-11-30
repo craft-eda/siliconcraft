@@ -98,7 +98,7 @@ fn err(code: Code, step: &str, message: String) -> Diagnostic {
 /// messages (empty for none).
 ///
 /// # Errors
-/// `APP0109` to `APP0119` and `APP0124`, and `API0004` for a value that does not fit the knob
+/// `APP0109` to `APP0119`, `APP0124` to `APP0126`, and `API0004` for a value that does not fit the knob
 /// of an option.
 pub(crate) fn check(
     reg: &Registry,
@@ -148,7 +148,7 @@ pub(crate) fn check(
         };
         if anchor != at {
             return Err(err(
-                codes::PIPELINE_ANCHOR,
+                codes::PIPELINE_SEGMENT,
                 step,
                 format!(
                     "pipeline of step `{step}`, column {column}: the segment is anchored on `{}`, but the pipeline is on `{}` there",
@@ -175,7 +175,7 @@ pub(crate) fn check(
             && i + 1 != segment.len()
         {
             return Err(err(
-                codes::PIPELINE_PASS_IR,
+                codes::PIPELINE_HANDOVER,
                 step,
                 format!(
                     "pipeline of step `{step}`: pass `{}` hands the `{}` IR over, so it ends its segment",

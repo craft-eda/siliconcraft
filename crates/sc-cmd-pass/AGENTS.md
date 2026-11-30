@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Layer 4, a command crate (`command-layer` in `xtask/layers.toml`). Holds the generic pass command `pass.run`: it reads an IR text, takes the IR from the header (`sc.word`, `sc.bit` or `sc.netlist`), runs the pipeline of its `pipeline` param through `sc_synth::host` and prints the canonical text. A pipeline anchored on another IR is `SYN1502`; no pass that converts an IR is hosted, so a pipeline stays on one IR. They keep no design state and run no flow.
+Layer 4, a command crate (`command-layer` in `xtask/layers.toml`). Holds the generic pass command `pass.run`: it reads an IR text, takes the IR from the header (`sc.word`, `sc.bit` or `sc.netlist`), runs the pipeline of its `pipeline` param through `sc_synth::host` and prints the canonical text. A pipeline whose first anchor is another IR is `SYN1502`. A pipeline may change the IR through `sc_synth::host::run_text`: a Word text can run `word(..,lower),bit(..)` with the library set of the session; `techmap` is not hosted (a netlist has no text form there). They keep no design state and run no flow.
 
 - The netlist text (`sc.netlist 1`) is read by `sc_libbuild::netlist_text::NetlistText` (code `LB0148`), the one parser, which the `sc-synth` pass cases use too; `pass.run` then calls `sc_synth::host::run_netlist` on its database.
 - The crate depends on `sc-api`, `sc-kernel`, `sc-libbuild`, `sc-pass` and `sc-synth`. Never `sc-app`: `sc-app` registers the crate (`registry::entries`, `CrateEntry`) and nothing else.
