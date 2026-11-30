@@ -1,7 +1,8 @@
 //! The pipeline text of a flow step: the grammar, the tree and the canonical form.
 //!
 //! ```text
-//! pipeline := anchor "(" list ")"            anchor: word | bit | netlist | placed
+//! pipeline := segment ("," segment)*
+//! segment  := anchor "(" list ")"            anchor: word | bit | netlist | placed
 //! list     := item ("," item)*
 //! item     := pass | nest
 //! pass     := name options?                  name: [a-z][a-z0-9_]*
@@ -9,6 +10,10 @@
 //! opt      := key "=" value                  value: bool, integer, float, string, array of strings
 //! nest     := unit "(" list ")"              unit: a unit kind of the anchor IR
 //! ```
+//!
+//! A pipeline that changes the IR is a list of segments, one for each IR it runs on: the pass that
+//! changes the IR (`lower`, `techmap`) ends its segment, and the next segment is anchored on the IR
+//! it hands over, as in `word(lower),bit(dce,techmap),netlist(insert_ties)`.
 //!
 //! The parser knows no pass and no knob. Whether a name is a pass, whether an option fits its
 //! knob and whether a pass fits its command is checked where the registry is known.
@@ -19,13 +24,27 @@ use sc_api::knob::KnobValue;
 
 use crate::meta::IrKind;
 
-/// A pipeline as written: its anchor and its items.
+/// A pipeline as written: the anchor and the items of its first segment, and the segments that
+/// follow it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pipeline {
-    /// The IR of the pipeline.
+    /// The IR the pipeline starts on, the anchor of the first segment.
+    pub anchor: IrKind,
+    /// The passes and the nests of the first segment, in order.
+    pub items: Vec<Item>,
+    /// The segments after the first, each on the IR that the one before hands over.
+    pub next: Vec<Segment>,
+}
+
+/// One anchored list of a pipeline, after the first.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Segment {
+    /// The IR of the segment.
     pub anchor: IrKind,
     /// The passes and the nests, in order.
     pub items: Vec<Item>,
+    /// The column of the anchor in the text, counted from 1.
+    pub column: usize,
 }
 
 /// An item of a list.
@@ -174,6 +193,23 @@ impl Parser<'_> {
         let s = t[..n].to_owned();
         self.at += n;
         Ok(s)
+    }
+
+    /// `anchor "(" list ")"`: the IR, the items and the column of the anchor.
+    fn segment(&mut self) -> Res<(IrKind, Vec<Item>, usize)> {
+        self.skip();
+        let column = self.column();
+        let name = self.name("an anchor (word, bit, netlist or placed)")?;
+        let Some(anchor) = IrKind::from_anchor(&name) else {
+            return self.err_at(
+                self.at - name.len(),
+                format!("`{name}` is not an anchor: word, bit, netlist or placed"),
+            );
+        };
+        self.expect('(', "after the anchor")?;
+        let items = self.list()?;
+        self.expect(')', "to close the pipeline")?;
+        Ok((anchor, items, column))
     }
 
     fn list(&mut self) -> Res<Vec<Item>> {
@@ -331,21 +367,33 @@ impl Pipeline {
             at: 0,
             depth: 0,
         };
-        let name = p.name("an anchor (word, bit, netlist or placed)")?;
-        let Some(anchor) = IrKind::from_anchor(&name) else {
-            return p.err_at(
-                p.at - name.len(),
-                format!("`{name}` is not an anchor: word, bit, netlist or placed"),
-            );
-        };
-        p.expect('(', "after the anchor")?;
-        let items = p.list()?;
-        p.expect(')', "to close the pipeline")?;
+        let (anchor, items, _) = p.segment()?;
+        let mut next = Vec::new();
+        while p.eat(',') {
+            let (anchor, items, column) = p.segment()?;
+            next.push(Segment {
+                anchor,
+                items,
+                column,
+            });
+        }
         p.skip();
         if !p.rest().is_empty() {
             return p.err("text after the end of the pipeline");
         }
-        Ok(Pipeline { anchor, items })
+        Ok(Pipeline {
+            anchor,
+            items,
+            next,
+        })
+    }
+
+    /// The segments in order: the first as `(anchor, items)`, then the others.
+    #[must_use]
+    pub fn segments(&self) -> Vec<(IrKind, &[Item])> {
+        let mut out: Vec<(IrKind, &[Item])> = vec![(self.anchor, &self.items)];
+        out.extend(self.next.iter().map(|s| (s.anchor, s.items.as_slice())));
+        out
     }
 
     /// The passes in the order they run, nests flattened.
@@ -361,6 +409,9 @@ impl Pipeline {
         }
         let mut out = Vec::new();
         walk(&self.items, &mut out);
+        for s in &self.next {
+            walk(&s.items, &mut out);
+        }
         out
     }
 
@@ -371,10 +422,15 @@ impl Pipeline {
     #[must_use]
     pub fn canonical(&self) -> String {
         let mut out = String::new();
-        out.push_str(self.anchor.anchor());
-        out.push('(');
-        list(&self.items, &mut out);
-        out.push(')');
+        for (i, (anchor, items)) in self.segments().into_iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(anchor.anchor());
+            out.push('(');
+            list(items, &mut out);
+            out.push(')');
+        }
         out
     }
 }

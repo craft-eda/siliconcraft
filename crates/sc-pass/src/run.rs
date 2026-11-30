@@ -149,7 +149,10 @@ pub struct Mismatch {
 }
 
 /// The check of the result of a pass: whether the result refines the input.
-pub trait Check<S> {
+///
+/// `T` is the subject of the result: the same as `S` for a pass that edits its subject, another
+/// one for a [`Transition`], which changes the IR.
+pub trait Check<S, T = S> {
     /// The evidence of the pass that this check reads; the runner takes it from the same run.
     type Evidence;
 
@@ -166,11 +169,56 @@ pub trait Check<S> {
     fn check(
         &self,
         before: &S,
-        after: &S,
+        after: &T,
         evidence: &Self::Evidence,
         env: &Env,
         patterns: u32,
     ) -> Result<Vec<Mismatch>, Diagnostic>;
+}
+
+/// A pass that changes the IR: its input is a subject of one IR and its result a subject of
+/// another (`lower`: Word to Bit, `techmap`: Bit to netlist). The runner is the one of
+/// [`run_pass`] ([`run_transition`] shares its verifier, check, metrics and charge, through
+/// `settle`): the input is verified, the pass runs, the result is verified and checked against
+/// the input, and a failure takes back what the pass committed outside its result
+/// ([`Transition::undo`]). The input is only read, so it is never restored.
+pub trait Transition<S: Subject, T: Subject> {
+    /// What the pass hands to the check of its own result, as [`Pass::Evidence`].
+    type Evidence;
+
+    /// The static description of the pass.
+    fn meta(&self) -> PassMeta;
+
+    /// The codes of the runner for this pass: the input is a subject of one IR and the result
+    /// one of another, so the pass says which code each case raises.
+    fn codes(&self) -> SubjectCodes;
+
+    /// Makes the result from `from` and returns it with the evidence of the check. A result
+    /// that lives in a store with a journal (the netlist) is committed here and taken back by
+    /// [`Transition::undo`].
+    ///
+    /// # Errors
+    /// Any diagnostic that makes the pass fail. Nothing stays committed.
+    fn run(&mut self, from: &S, env: &mut Env) -> Result<(T, Self::Evidence), Diagnostic>;
+
+    /// The result was verified and checked: lets go of what `run` pinned. The default has
+    /// nothing to release.
+    ///
+    /// # Errors
+    /// A diagnostic when it could not be released; the runner takes the result back and fails.
+    fn keep(&mut self, _to: &mut T) -> Result<(), Diagnostic> {
+        Ok(())
+    }
+
+    /// The pass failed after `run` made `to`: takes back what `run` committed and gets the
+    /// store of `to` back, if the pass lent it. The default drops the result.
+    ///
+    /// # Errors
+    /// A diagnostic when it could not be taken back; the runner adds it to the error.
+    fn undo(&mut self, to: T) -> Result<(), Diagnostic> {
+        drop(to);
+        Ok(())
+    }
 }
 
 /// What a pass run did.
@@ -206,27 +254,13 @@ pub fn run_pass<S, P, C>(
 where
     S: Subject,
     P: Pass<S>,
-    C: Check<S, Evidence = P::Evidence>,
+    C: Check<S, S, Evidence = P::Evidence>,
 {
     let meta = pass.meta();
     let codes = S::codes();
     let self_check = S::self_check(&env.knobs)?;
     env.job.check()?;
-    // The verifiers of the contract are self-checks: they run with `run.self_check` only.
-    let input_errors = if self_check.on {
-        errors(&subject.verify())
-    } else {
-        Vec::new()
-    };
-    if !input_errors.is_empty() {
-        return Err(refuse(
-            env,
-            input_errors,
-            meta.name,
-            "input",
-            &codes.bad_input,
-        ));
-    }
+    guard_input(env, subject, meta.name, &codes, self_check)?;
     let before = subject.save();
     match run_checked(
         env, pass, &meta, subject, &before, check, &codes, self_check,
@@ -248,6 +282,71 @@ where
     }
 }
 
+/// Runs the transition `pass` on `from` and returns the result with the report. The steps are
+/// those of [`run_pass`] (they share `settle`); the result is another value, so no unit of it
+/// is known to be untouched ([`PassReport::touched`] is `None`).
+///
+/// # Errors
+/// As [`run_pass`]. On any error nothing the pass made stays: its result is handed to
+/// [`Transition::undo`].
+pub fn run_transition<S, T, P, C>(
+    env: &mut Env,
+    pass: &mut P,
+    from: &S,
+    check: &C,
+) -> Result<(T, PassReport), Diagnostic>
+where
+    S: Subject,
+    T: Subject,
+    P: Transition<S, T>,
+    C: Check<S, T, Evidence = P::Evidence>,
+{
+    let meta = pass.meta();
+    let codes = pass.codes();
+    let self_check = S::self_check(&env.knobs)?;
+    env.job.check()?;
+    guard_input(env, from, meta.name, &codes, self_check)?;
+    let (mut to, evidence) = pass.run(from, env)?;
+    let settled = settle(
+        env, &meta, from, &to, None, &evidence, check, &codes, self_check,
+    )
+    .and_then(|report| pass.keep(&mut to).map(|()| report));
+    match settled {
+        Ok(report) => Ok((to, report)),
+        Err(mut e) => {
+            if let Err(r) = pass.undo(to) {
+                e.message = format!(
+                    "{}; the result could not be taken back: {}",
+                    e.message, r.message
+                );
+                env.emit(r);
+            }
+            Err(e)
+        }
+    }
+}
+
+/// Verifies the input of a pass (with the self-check on) and refuses a bad one.
+fn guard_input<S: Subject>(
+    env: &mut Env,
+    subject: &S,
+    pass: &str,
+    codes: &SubjectCodes,
+    self_check: SelfCheck,
+) -> Result<(), Diagnostic> {
+    // The verifiers of the contract are self-checks: they run with `run.self_check` only.
+    let input_errors = if self_check.on {
+        errors(&subject.verify())
+    } else {
+        Vec::new()
+    };
+    if input_errors.is_empty() {
+        Ok(())
+    } else {
+        Err(refuse(env, input_errors, pass, "input", &codes.bad_input))
+    }
+}
+
 #[allow(
     clippy::too_many_arguments,
     reason = "the private step of run_pass with its already resolved inputs"
@@ -265,22 +364,50 @@ fn run_checked<S, P, C>(
 where
     S: Subject,
     P: Pass<S>,
-    C: Check<S, Evidence = P::Evidence>,
+    C: Check<S, S, Evidence = P::Evidence>,
 {
-    let name = meta.name;
     let evidence = pass.run(subject, env)?;
     let touched = subject.touched(before);
+    settle(
+        env, meta, before, subject, touched, &evidence, check, codes, self_check,
+    )
+}
+
+/// The steps after the pass ran, for a pass that edits its subject and for a transition: the
+/// verifier of the result, the charge, the check against the input, the metrics. `touched` is
+/// the units the pass changed, when the IR is the same on both sides and they are known.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the private step of both runners with their already resolved inputs"
+)]
+fn settle<S, T, E, C>(
+    env: &mut Env,
+    meta: &PassMeta,
+    before: &S,
+    after: &T,
+    touched: Option<Vec<u32>>,
+    evidence: &E,
+    check: &C,
+    codes: &SubjectCodes,
+    self_check: SelfCheck,
+) -> Result<PassReport, Diagnostic>
+where
+    S: Subject,
+    T: Subject,
+    C: Check<S, T, Evidence = E>,
+{
+    let name = meta.name;
     let output_errors = if !self_check.on {
         Vec::new()
     } else if matches!(&touched, Some(units) if units.is_empty()) {
         // The rows are those of the verified input.
         debug_assert!(
-            errors(&subject.verify()).is_empty(),
+            errors(&after.verify()).is_empty(),
             "pass {name} touched no unit"
         );
         Vec::new()
     } else {
-        errors(&subject.verify())
+        errors(&after.verify())
     };
     if !output_errors.is_empty() {
         return Err(refuse(
@@ -291,7 +418,7 @@ where
             &codes.bad_result,
         ));
     }
-    let cost = before.work().saturating_add(subject.work());
+    let cost = before.work().saturating_add(after.work());
     env.job.charge(cost)?;
     let mut work = cost;
     let mut patterns = 0u32;
@@ -302,7 +429,7 @@ where
         let check_cost = cost.saturating_mul(u64::from(patterns));
         env.job.charge(check_cost)?;
         work = work.saturating_add(check_cost);
-        let mut found = check.check(before, subject, &evidence, env, patterns)?;
+        let mut found = check.check(before, after, evidence, env, patterns)?;
         if !found.is_empty() {
             found.truncate(MAX_REPORTED);
             let mut diags = found
@@ -327,7 +454,7 @@ where
         codes.metric_prefix,
         name,
         before,
-        subject,
+        after,
         patterns,
         work,
     );
@@ -378,12 +505,12 @@ fn mismatch_diag(code: &Code, pass: &str, m: &Mismatch) -> Diagnostic {
     }))
 }
 
-fn record<S: Subject>(
+fn record<S: Subject, T: Subject>(
     env: &mut Env,
     prefix: &str,
     pass: &str,
     before: &S,
-    after: &S,
+    after: &T,
     patterns: u32,
     work: u64,
 ) {

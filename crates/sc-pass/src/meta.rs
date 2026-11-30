@@ -87,8 +87,12 @@ pub struct PassMeta {
     pub name: &'static str,
     /// The one-line summary shown in help.
     pub summary: &'static str,
-    /// The IR the pass edits.
+    /// The IR the pass edits, or the IR it starts from when it changes the IR.
     pub ir: IrKind,
+    /// The IR the pass hands over, for a pass that changes the IR (`lower`, `techmap`); `None`
+    /// for a pass that edits its IR. A pipeline continues on this IR, so such a pass is the
+    /// last of its segment.
+    pub produces: Option<IrKind>,
     /// The parts the pass reads.
     pub reads: &'static [Part],
     /// The parts the pass writes. The contract of the command that runs it covers each one.
@@ -132,6 +136,7 @@ impl PassMeta {
             name,
             summary,
             ir,
+            produces: None,
             reads: &[],
             writes: &[],
             knobs: &[],
@@ -145,6 +150,22 @@ impl PassMeta {
             gate: None,
             check: CheckKind::Exempt { reason: "" },
             units: Units::Whole,
+        }
+    }
+
+    /// Marks the pass as one that changes the IR: its result is a subject of `ir`.
+    #[must_use]
+    pub const fn with_produces(mut self, ir: IrKind) -> Self {
+        self.produces = Some(ir);
+        self
+    }
+
+    /// The IR a pipeline is on after this pass: the IR it hands over, or its own.
+    #[must_use]
+    pub const fn ir_after(&self) -> IrKind {
+        match self.produces {
+            Some(ir) => ir,
+            None => self.ir,
         }
     }
 

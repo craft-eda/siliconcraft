@@ -15,5 +15,5 @@ mod run;
 
 pub use facts::{Derived, walk};
 pub use meta::{CheckKind, HostedPipeline, InPassRule, IrKind, OutputBy, Part, PassMeta, Units};
-pub use pipeline::{Item, Nest, ParseError, PassSpec, Pipeline};
-pub use run::{Check, Mismatch, Pass, PassReport, SelfCheck, Subject, SubjectCodes, run_pass};
+pub use pipeline::{Item, Nest, ParseError, PassSpec, Pipeline, Segment};
+pub use run::{Check, Mismatch, Pass, PassReport, SelfCheck, Subject, SubjectCodes, Transition, run_pass, run_transition};

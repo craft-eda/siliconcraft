@@ -17,6 +17,8 @@ pub const PASS_NAMES: &[&str] = &[
     "mux_restructure",
     "csa_merge",
     "prefix_recognize",
+    // The Word IR to the Bit IR.
+    "lower",
     // The Bit IR, sequential.
     "seq_constprop",
     "scorr",
@@ -29,7 +31,7 @@ pub const PASS_NAMES: &[&str] = &[
     "resub",
     "fraig",
     "choices",
-    // Clock gating and the netlist.
+    // Clock gating, the Bit IR to the netlist, and the netlist.
     "clock_gating",
     "techmap",
     "insert_ties",
