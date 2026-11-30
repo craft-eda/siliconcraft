@@ -16,8 +16,8 @@ pub enum Fact {
     /// The design's library set names compiled libraries, so masters have sizes, pins
     /// and timing. Needed by floorplanning, placement and STA.
     Library,
-    /// A gate-level netlist is loaded (Verilog, DEF or Bookshelf) or made by
-    /// The stage `map`. Needed by every engine.
+    /// A gate-level netlist is loaded (Verilog, DEF or Bookshelf) or made by the stage `map`
+    /// of `synthesize`. Needed by every engine.
     Netlist,
     /// The SDC subset is loaded (clocks, I/O delays, loads). Needed by STA.
     Constraints,
@@ -440,8 +440,8 @@ mod tests {
     }
 
     #[test]
-    fn netlist_doc_names_synth_map() {
+    fn netlist_doc_names_the_map_stage() {
         let s = serde_json::to_string(&schemars::schema_for!(Fact)).unwrap();
-        assert!(s.contains("synth.map"), "{s}");
+        assert!(s.contains("the stage `map`"), "{s}");
     }
 }
