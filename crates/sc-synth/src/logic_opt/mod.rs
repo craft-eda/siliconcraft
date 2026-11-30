@@ -27,6 +27,7 @@ pub mod estimate;
 pub mod jobs;
 pub mod keep;
 pub mod native;
+pub mod pass;
 pub mod window;
 
 use std::collections::VecDeque;
@@ -51,6 +52,7 @@ pub use cache::{
 pub use estimate::{Census, Prices, census};
 pub use jobs::{Cutter, JOB_TARGET, Part, job_parts, job_parts_frozen, job_parts_with, jobs};
 pub use keep::frozen_cones;
+pub use pass::LogicOpt;
 pub use window::{PlanStats, WindowSettings};
 
 use crate::codes::{

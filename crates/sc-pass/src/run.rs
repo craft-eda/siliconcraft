@@ -176,6 +176,26 @@ pub trait Check<S, T = S> {
     ) -> Result<Vec<Mismatch>, Diagnostic>;
 }
 
+/// The check of a pass whose meta says [`CheckKind::Exempt`]: the runner never calls it, so it
+/// finds nothing. It is the value to give `run_pass` for a pass with no evidence.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoCheck;
+
+impl<S, T> Check<S, T> for NoCheck {
+    type Evidence = ();
+
+    fn check(
+        &self,
+        _before: &S,
+        _after: &T,
+        (): &(),
+        _env: &Env,
+        _patterns: u32,
+    ) -> Result<Vec<Mismatch>, Diagnostic> {
+        Ok(Vec::new())
+    }
+}
+
 /// A pass that changes the IR: its input is a subject of one IR and its result a subject of
 /// another (`lower`: Word to Bit, `techmap`: Bit to netlist). The runner is the one of
 /// [`run_pass`] ([`run_transition`] shares its verifier, check, metrics and charge, through

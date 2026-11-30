@@ -9,19 +9,15 @@ use std::sync::Arc;
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Stability};
 use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs;
 use sc_bit::{BIT, BitIr};
-use sc_kernel::{Ctx, TaskKey};
+use sc_kernel::Ctx;
+use sc_pass::{NoCheck, run_pass};
 use sc_synth::codes::{SYN0206, SYN0207};
-use sc_synth::{
-    DontUse, Engine, LogicOptKnobs, LogicOptOpts, MatchLib, RunEnv, WindowSettings, logic_opt_live,
-};
-use sc_worker::WorkerEnv;
+use sc_synth::{BitSubject, LogicOpt};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::rtl::contract;
-use sc_kernel::fail;
 
 /// The parameters of `synth.logic_opt`: none. The knobs `logic_opt`, `check` and
 /// `worker` steer it.
@@ -121,7 +117,14 @@ impl Command<Ctx> for LogicOptCmd {
             "Optimise the Bit IR with the native engine",
             CommandKind::Mutation,
             Stability::Experimental,
-            &["logic_opt", "worker", "synth.dont_use", "hier"],
+            &[
+                "logic_opt",
+                "worker",
+                "synth.dont_use",
+                "hier",
+                "synth.self_check_patterns",
+                "run.self_check",
+            ],
             &[],
         )
         .with_description(
@@ -132,7 +135,7 @@ impl Command<Ctx> for LogicOptCmd {
         )
         .with_see_also(&["synthesize", "lib.load"])
         .with_diagnostics(&[
-            "SYN0201", "SYN0202", "SYN0203", "SYN0206",
+            "SYN0001", "SYN0006", "SYN0201", "SYN0202", "SYN0203", "SYN0206",
             "SYN0207", "SYN0208", "SYN0209", "SYN0210", "SYN0211", "SYN0212", "SYN0214", "SYN0215", "SYN0223", "SYN0301", "SYN0303", "WRK0001", "WRK0003",
         ])
         .with_undoable(true)
@@ -147,13 +150,8 @@ impl Command<Ctx> for LogicOptCmd {
         )
     }
 
-    #[allow(clippy::too_many_lines, reason = "read the knobs, run, verify, record")]
+    #[allow(clippy::too_many_lines, reason = "subject, pass, report, commit")]
     fn run(&self, ctx: &mut Ctx, _: LogicOptParams) -> Result<LogicOptimisation, Diagnostic> {
-        let knobs = LogicOptKnobs::from_values(&ctx.env.knobs)?;
-        let dont_use = match DontUse::from_knobs(&ctx.env.knobs) {
-            Ok(d) => d,
-            Err(diags) => return Err(fail(ctx, diags, "reading synth.dont_use")),
-        };
         ctx.env.job.check()?;
         let snap = ctx.db.snapshot();
         let design = &snap.design;
@@ -163,70 +161,29 @@ impl Command<Ctx> for LogicOptCmd {
                 "the design holds no Bit IR: run `synth.lower` first",
             ));
         };
-        let Some(libs) = design.libs.as_deref() else {
+        if design.libs.is_none() {
             return Err(Diagnostic::new(
                 SYN0207,
                 "the design holds no library set: run `lib.load` first",
             ));
+        }
+        // The pass `logic_opt` runs through the runner: it reads the knobs, cuts the modules
+        // into jobs, runs them and splices the answers that are smaller.
+        let mut subject = BitSubject {
+            ir: bit.clone(),
+            regions: design.dp_regions.clone(),
+            libs: design.libs.clone(),
+            tops: Vec::new(),
+            kept: Vec::new(),
         };
-        let lib = match MatchLib::new(libs, &dont_use) {
-            Ok(l) => l,
-            Err(diags) => return Err(fail(ctx, diags, "reading the usable library")),
+        let mut pass = LogicOpt::default();
+        run_pass(&mut ctx.env, &mut pass, &mut subject, &NoCheck)?;
+        let Some(report) = pass.report.take() else {
+            return Err(Diagnostic::new(
+                sc_synth::codes::SYN0001,
+                "the pass logic_opt kept no report of its run",
+            ));
         };
-        let opts = LogicOptOpts {
-            recipes: u32::try_from(knobs.recipes).unwrap_or(0),
-            accept_gain: knobs.accept_gain,
-            region_cuts: knobs.region_cuts,
-            keep_mux: knobs.keep_mux,
-            conflicts: u64::try_from(knobs.conflicts).unwrap_or(1),
-            seed: ctx.env.rng(TaskKey(0)).next_u64(),
-            reuse: knobs.reuse,
-            engine: Engine::from_name(&knobs.engine).unwrap_or(Engine::Native),
-        };
-        // A module that received a copy of `synth.lower` (it has a scope tree: the top with
-        // every instance copied into it, or a parent content with the instances of the
-        // boundaries still in it) is one big job, so the window planner cuts it whatever
-        // `logic_opt.windows` says: a job that is refused would keep its logic with nothing to
-        // cut it into pieces. Its instances are outputs and inputs of its jobs.
-        let any_copied = bit
-            .modules()
-            .into_iter()
-            .any(|m| bit.scope_tree(m).is_some());
-        let windows = (knobs.windows || any_copied).then(|| WindowSettings {
-            cost: f64::from(i32::try_from(knobs.window_cost).unwrap_or(i32::MAX)),
-            rounds: u32::try_from(knobs.rounds).unwrap_or(1),
-            round_gain: knobs.round_gain,
-            round: 0,
-            seed: opts.seed,
-            whole_first: true,
-            copied_only: !knobs.windows,
-        });
-        let optimise = ctx.env.live.phase("optimise");
-        let mut work = bit.clone();
-        let result = {
-            let worker = match opts.engine {
-                Engine::Native => None,
-                Engine::Worker => Some(WorkerEnv::of(&ctx.env)?),
-            };
-            let renv = RunEnv {
-                job: &ctx.env.job,
-                worker,
-            };
-            logic_opt_live(
-                &mut work,
-                renv,
-                &lib,
-                &opts,
-                windows.as_ref(),
-                &|d, n| ctx.env.live.progress(d, n),
-                &ctx.env.live,
-            )
-        };
-        let report = match result {
-            Ok(r) => r,
-            Err(diags) => return Err(fail(ctx, diags, "optimising the logic")),
-        };
-        drop(optimise);
         let refusals = report.refusals();
         let out = LogicOptimisation {
             answers_refused: refusals.refused,
@@ -248,7 +205,7 @@ impl Command<Ctx> for LogicOptCmd {
             area_after_um2: report.area_after,
         };
         record(ctx, &out);
-        if windows.is_some() {
+        if pass.windowed {
             let p = report.plan;
             for (name, v) in [
                 ("rounds", report.rounds),
@@ -283,6 +240,7 @@ impl Command<Ctx> for LogicOptCmd {
         for d in report.diags {
             ctx.env.emit(d);
         }
+        let mut work = subject.ir;
         let mut t = ctx.db.begin();
         for n in super::marks::prune_notes(&mut work) {
             ctx.env.emit(n);

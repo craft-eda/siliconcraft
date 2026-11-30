@@ -1,10 +1,24 @@
-//! the `uniquify` stage of `synthesize`: gives every module exactly one instance. It is also the `uniquify` stage of
-//! `synthesize`.
+//! The `uniquify` stage of `synthesize`: gives every module exactly one instance.
+//!
+//! [`Uniquify`] is the pass of the runner on a [`NetlistSubject`]: it copies each module that is
+//! instantiated more than once in one transaction, checks that the power intent record follows
+//! the copies (`check_change`) and commits with the label `uniquify`. The check of the pass is
+//! exempt: a copy keeps the logic of its module and the pairing of the self-check of a netlist
+//! pass is by module name, which the copies change. The stage body is the subject, the pass and
+//! the output.
+//!
+//! Power intent: the stage keeps it, as its meta says (`with_keeps_power_intent`): the hook of
+//! the record follows the copies, and the pass refuses (before it commits) a change that would
+//! lose names.
+//!
+//! Cost: the copies are one serial transaction in proportion to the rows copied.
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
-use sc_kernel::Ctx;
+use sc_kernel::{Ctx, Env};
+use sc_pass::{CheckKind, IrKind, NoCheck, Pass, PassMeta, run_pass};
+use sc_synth::{NetlistSubject, with_subject};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -23,6 +37,58 @@ pub(crate) struct DesignUniquified {
     pub netlist: Option<sc_synth::stats::NetlistStats>,
 }
 
+/// The copies of the modules that are instantiated more than once, as a pass of the runner.
+#[derive(Debug, Default)]
+pub(crate) struct Uniquify {
+    /// The number of module copies the last run made.
+    pub copies: u32,
+}
+
+impl Uniquify {
+    /// The description of the pass. Its check is exempt: a copy keeps the logic of its module.
+    pub(crate) const META: PassMeta = PassMeta::new(
+        "uniquify",
+        "Give every module exactly one instance",
+        IrKind::Netlist,
+    )
+    .with_parts(&[Fact::Netlist], &[Fact::Netlist])
+    .with_knobs(&["synth.self_check_patterns", "run.self_check"])
+    .with_codes(&[
+        "DB0013", "PWI0004", "PWI0005", "PWI0006", "PWI0007", "PWI0008", "PWI0009", "PWI0013",
+    ])
+    .with_facts(
+        &[Fact::Netlist],
+        &[],
+        &[Fact::Placed, Fact::Legal, Fact::Parasitics, Fact::GlobalRouted],
+    )
+    .with_check(CheckKind::Exempt {
+        reason: "a copy of a module has the logic of the module; the self-check of a netlist pass pairs loads by module name, which the copies change",
+    });
+}
+
+impl Pass<NetlistSubject> for Uniquify {
+    type Evidence = ();
+
+    fn meta(&self) -> PassMeta {
+        Self::META
+    }
+
+    fn run(&mut self, subject: &mut NetlistSubject, env: &mut Env) -> Result<(), Diagnostic> {
+        self.copies = 0;
+        let before = subject.db().snapshot();
+        let mut t = subject.db_mut().begin();
+        let copies = sc_db::uniquify(&mut t).map_err(Diagnostic::from)?;
+        if copies > 0 {
+            sc_power_intent::check_change(&before.design, t.design())?;
+            for n in t.commit("uniquify").notes {
+                env.emit(n);
+            }
+        }
+        self.copies = copies;
+        Ok(())
+    }
+}
+
 pub(crate) struct UniquifyCmd;
 
 impl Command<Ctx> for UniquifyCmd {
@@ -36,7 +102,7 @@ impl Command<Ctx> for UniquifyCmd {
             "Give every module exactly one instance",
             CommandKind::Mutation,
             Stability::Experimental,
-            &[],
+            &["synth.self_check_patterns", "run.self_check"],
             &[],
         )
         .with_keeps_power_intent()
@@ -46,7 +112,7 @@ impl Command<Ctx> for UniquifyCmd {
             The command can be undone. It invalidates `placed`, `legal` and `parasitics`, because the copies are new objects. The statistics in the output count every module instance, and `logic_depth` is the largest depth of one module: paths that cross a module boundary are not followed.",
         )
         .with_see_also(&["io.read_verilog", "db.stats"])
-        .with_diagnostics(&["DB0013", "PWI0004", "PWI0005", "PWI0006", "PWI0007", "PWI0008", "PWI0009", "PWI0013"])
+        .with_diagnostics(&["DB0013", "PWI0004", "PWI0005", "PWI0006", "PWI0007", "PWI0008", "PWI0009", "PWI0013", "SYN1601", "SYN1602", "SYN1603", "SYN1604", "SYN1607"])
         .with_undoable(true)
         .with_facts(
             &[Fact::Netlist],
@@ -56,17 +122,26 @@ impl Command<Ctx> for UniquifyCmd {
     }
 
     fn run(&self, ctx: &mut Ctx, _: DesignUniquifyParams) -> Result<DesignUniquified, Diagnostic> {
-        let before = ctx.db.snapshot();
-        let mut t = ctx.db.begin();
-        let copies = sc_db::uniquify(&mut t).map_err(Diagnostic::from)?;
-        if copies > 0 {
-            sc_power_intent::check_change(&before.design, t.design())?;
-            for n in t.commit("uniquify").notes {
-                ctx.env.emit(n);
-            }
+        // The pipeline of the step may leave the pass out.
+        if !ctx
+            .env
+            .pipeline_plan(&[Uniquify::META.name])
+            .has(Uniquify::META.name)
+        {
+            return Ok(DesignUniquified {
+                copies: 0,
+                netlist: sc_synth::stats::netlist_stats(&ctx.db),
+            });
         }
+        let mut pass = Uniquify::default();
+        // The database is lent to the subject for the run and is back in place whatever
+        // happens, a panic included.
+        let env = &mut ctx.env;
+        with_subject(&mut ctx.db, |subject| {
+            run_pass(env, &mut pass, subject, &NoCheck)
+        })?;
         Ok(DesignUniquified {
-            copies,
+            copies: pass.copies,
             netlist: sc_synth::stats::netlist_stats(&ctx.db),
         })
     }

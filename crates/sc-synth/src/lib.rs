@@ -88,7 +88,7 @@ pub use knobs::{
     self_check_on,
 };
 pub use logic_opt::{
-    AbcExchange, Engine, JobStatus, LogicOptOpts, OptReport, PlanStats, RefusalStats, ResultCache,
+    AbcExchange, Engine, JobStatus, LogicOpt, LogicOptOpts, OptReport, PlanStats, RefusalStats, ResultCache,
     ReuseStats, RunEnv, WindowSettings, jobs, logic_opt, logic_opt_cached, logic_opt_live,
     logic_opt_planned, logic_opt_with,
 };

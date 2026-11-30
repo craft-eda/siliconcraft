@@ -23,6 +23,8 @@ pub const PASS_NAMES: &[&str] = &[
     "seq_constprop",
     "scorr",
     "dce",
+    // The logic optimisation of the Bit IR: the whole script of the engine, job by job.
+    "logic_opt",
     // The Bit IR, combinational (the ports of the ABC passes).
     "strash",
     "balance",
@@ -33,7 +35,9 @@ pub const PASS_NAMES: &[&str] = &[
     "choices",
     // Clock gating, the Bit IR to the netlist, and the netlist.
     "clock_gating",
+    "datapath",
     "techmap",
+    "uniquify",
     "insert_ties",
 ];
 
