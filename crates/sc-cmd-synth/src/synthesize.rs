@@ -174,6 +174,10 @@ pub(crate) struct SynthesizeParams {
     /// for each port created). Given with `scan` off: `APP1463`.
     #[serde(default)]
     pub scan_ports: ScanPorts,
+    /// A DEF file for the trial placement the `buffer` stage ends on, as `def_out` of
+    /// `opt.buffer`. Not given: no file.
+    #[serde(default)]
+    pub def_out: Option<String>,
 }
 
 /// The output of `synthesize`: the output of each stage that ran.
@@ -225,6 +229,7 @@ fn run_stage(
     ctx: &mut Ctx,
     scan: bool,
     ports: &ScanPorts,
+    def_out: Option<&str>,
     out: &mut Synthesis,
 ) -> Result<(), Diagnostic> {
     match stage {
@@ -262,7 +267,14 @@ fn run_stage(
         StageName::LogicalTrees => {
             out.logical_trees = Some(LogicalTreesCmd.run(ctx, LogicalTreesParams::default())?);
         }
-        StageName::Buffer => out.buffer = Some(BufferCmd.run(ctx, BufferParams::default())?),
+        StageName::Buffer => {
+            out.buffer = Some(BufferCmd.run(
+                ctx,
+                BufferParams {
+                    def_out: def_out.map(str::to_owned),
+                },
+            )?);
+        }
     }
     out.stages.push(stage.name().to_owned());
     Ok(())
@@ -393,7 +405,7 @@ fn meta_of(stages: &[StageName]) -> CommandMeta {
     )
     .with_description(
         "Runs the default synthesis pipeline on the design: the Word IR is lowered to the Bit IR, the registers that hold a constant, are equal to another register or are not read are removed, the logic is optimized, clock gates are inserted, the architecture of every adder is chosen under the constraints, the logic is mapped to library cells, the timing remap runs on the paths that limit the period, tie cells replace the constant nets and, before any placement, buffer trees are built on a trial placement and the design rules are repaired.\n\n\
-        `buffering` chooses the end of the pipeline: `off` stops after the tie cells, `logical` builds the logical buffer trees and `full` (the default) runs `opt.buffer`. `from` and `to` run a part of the pipeline, for a flow that puts a step between two stages. With `scan` on the netlist is made scan complete: the map is test-ready (the flops map to scan cells) and the stage `scan` stitches the chains after `uniquify`; `scan_ports` names the test ports. The constraints (`io.read_sdc`) come before the command: the choice of the adders reads them.\n\n\
+        `buffering` chooses the end of the pipeline: `off` stops after the tie cells, `logical` builds the logical buffer trees and `full` (the default) runs the stage `buffer`, the buffering on a trial placement; `def_out` writes that placement to a DEF file. `from` and `to` run a part of the pipeline, for a flow that puts a step between two stages. With `scan` on the netlist is made scan complete: the map is test-ready (the flops map to scan cells) and the stage `scan` stitches the chains after `uniquify`; `scan_ports` names the test ports. The constraints (`io.read_sdc`) come before the command: the choice of the adders reads them.\n\n\
         Every stage is a pass or a pipeline of passes of the registered kinds; the knobs, the codes and the metrics are those of the stages. A stage that fails ends the command, and the design is as it was before the command.",
     )
     .with_examples(const { &[
@@ -468,14 +480,17 @@ impl Command<Ctx> for SynthesizeCmd {
             }
         }
         let SynthesizeParams {
-            scan, scan_ports, ..
+            scan,
+            scan_ports,
+            def_out,
+            ..
         } = params;
         // The commits of the stages, to take back when a later stage fails.
         let start = ctx.env.analyses.mark(&mut ctx.db, &mut []);
         let mut out = Synthesis::default();
         let r = stages.into_iter().try_for_each(|stage| {
             ctx.env.job.check()?;
-            run_stage(stage, ctx, scan, &scan_ports, &mut out)
+            run_stage(stage, ctx, scan, &scan_ports, def_out.as_deref(), &mut out)
         });
         match r {
             Ok(()) => ctx

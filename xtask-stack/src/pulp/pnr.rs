@@ -2102,13 +2102,11 @@ fn back_steps_with(
             serde_json::json!({"out": "out/netlist.v", "hierarchy": "stored"})
         } else if command == "io.read_sdc" {
             cons.params()
-        } else if command == "opt.logical_trees" {
-            serde_json::json!({"select": "stage"})
         } else {
             serde_json::json!({})
         };
         text += &crate::corpus::step_text(path, command, &params)?;
-        if command == "timing.drc" || command == "opt.logical_trees" {
+        if command == "timing.drc" || command == "synthesize:logical_trees" {
             text += DRC_NO_WIRE_KNOBS;
         }
         text.push('\n');
@@ -7181,7 +7179,7 @@ mod tests {
         // The logical step is a synthesis step of the stage `synth` and has its command.
         assert_eq!(stage_of(crate::pulp::synth::TREES_LOGICAL), Some("synth"));
         assert!(
-            all_step_commands().contains(&(crate::pulp::synth::TREES_LOGICAL, "opt.logical_trees"))
+            all_step_commands().contains(&(crate::pulp::synth::TREES_LOGICAL, "synthesize:logical_trees"))
         );
     }
 
@@ -7200,7 +7198,7 @@ mod tests {
             ("remap", "opt.remap_timing"),
             ("ties", "synthesize:ties"),
             ("drc_before", "timing.drc"),
-            ("buffer", "opt.buffer"),
+            ("buffer", "synthesize:buffer"),
             ("drc_after", "timing.drc"),
             ("check", "synth.check"),
             ("verilog", "io.write_verilog"),
@@ -7414,7 +7412,7 @@ mod tests {
         for gone in ["buffer", "drc_before", "drc_after"] {
             assert!(!names.contains(&gone), "{gone}");
         }
-        // The text: `opt.logical_trees` with the stage rule and the rule-check timer knobs.
+        // The text: the stage `logical_trees` with the rule-check timer knobs.
         let cons = crate::pulp::synth::Constraints::one(Path::new("/x/s.sdc"));
         let text =
             back_steps_with(&cons, &placed_fp(), &tap(), None, None, "", &TIMING_STEPS).unwrap();
@@ -7425,8 +7423,9 @@ mod tests {
             .iter()
             .find(|s| s["path"].as_str() == Some(TREES_LOGICAL))
             .unwrap_or_else(|| panic!("{text}"));
-        assert_eq!(s["command"].as_str(), Some("opt.logical_trees"));
-        assert_eq!(s["params"]["select"].as_str(), Some("stage"));
+        assert_eq!(s["command"].as_str(), Some("synthesize"));
+        assert_eq!(s["params"]["from"].as_str(), Some("logical_trees"));
+        assert_eq!(s["params"]["to"].as_str(), Some("logical_trees"));
         assert_eq!(s["knobs"]["timing.delay_calc"].as_str(), Some("correlate"));
         assert_eq!(s["knobs"]["timing.wire"].as_str(), Some("none"));
     }

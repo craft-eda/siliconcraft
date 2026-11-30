@@ -176,8 +176,8 @@ pub enum Action {
         #[arg(long, value_enum, default_value = "sky130")]
         kit: kit::Kit,
         /// What the flow does between the technology map and the check: `full` (default)
-        /// uniquifies the design and runs `opt.buffer` with a design-rule count
-        /// before and after, `logical` uniquifies the design and runs `opt.logical_trees` (the
+        /// uniquifies the design and runs the stage `buffer` with a design-rule count
+        /// before and after, `logical` uniquifies the design and runs the stage `logical_trees` (the
         /// trees of the nets that one stage of the largest buffer cannot carry, no trial
         /// placement), `off` neither (the baseline of the cost of the copies).
         #[arg(long, value_enum, default_value_t = synth::DEFAULT_BUFFERING)]
@@ -198,7 +198,7 @@ pub enum Action {
         #[arg(long, value_name = "PS")]
         period_ps: Option<u64>,
         /// Keep the sign-off files of each variant in `signoff/` of its folder: the trial
-        /// placement `opt.buffer` ends on as DEF (`def_out`), the netlist and the constraint
+        /// placement the stage `buffer` ends on as DEF (`def_out`), the netlist and the constraint
         /// file the flow read. Needs `--buffering full`; refused with `--record`, because the file
         /// is written inside the measured buffer step.
         #[arg(long)]
@@ -327,7 +327,7 @@ pub enum Action {
         #[arg(long, value_name = "LIST", default_value = "all")]
         timing_steps: String,
         /// Where the buffer trees of the high-fanout nets are built: `synthesis` (the trial
-        /// placement of `opt.buffer` in synthesis) or `placed` (synthesis ends with the logical
+        /// placement of the stage `buffer` in synthesis) or `placed` (synthesis ends with the logical
         /// trees; after the first placement and the pins the flow takes every removable buffer
         /// out, builds the trees of the nets that one stage of the largest buffer cannot carry,
         /// repairs the design rules once, writes `trees.v`, rebuffers every net for timing and

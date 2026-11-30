@@ -196,9 +196,9 @@ const BACK_STEPS: [(&str, &str, &[Buffering]); 16] = [
     ("uniquify", "synthesize:uniquify", BUFFERED),
     ("remap", "opt.remap_timing", BUFFERED),
     ("ties", "synthesize:ties", ALL),
-    (TREES_LOGICAL, "opt.logical_trees", LOGICAL_ONLY),
+    (TREES_LOGICAL, "synthesize:logical_trees", LOGICAL_ONLY),
     ("drc_before", "timing.drc", FULL_ONLY),
-    ("buffer", "opt.buffer", FULL_ONLY),
+    ("buffer", "synthesize:buffer", FULL_ONLY),
     ("drc_after", "timing.drc", FULL_ONLY),
     ("check", "synth.check", ALL),
     ("verilog", "io.write_verilog", ALL),
@@ -949,9 +949,7 @@ fn back_steps_with(
             p
         } else if command == "io.write_verilog" {
             serde_json::json!({"out": "out/netlist.v", "hierarchy": "stored"})
-        } else if command == "opt.logical_trees" {
-            serde_json::json!({"select": "stage"})
-        } else if command == "opt.buffer" && signoff {
+        } else if command == "synthesize:buffer" && signoff {
             serde_json::json!({"def_out": format!("{SIGNOFF_DIR}/design.def")})
         } else if command == "io.read_sdc" {
             cons.params()
@@ -962,7 +960,7 @@ fn back_steps_with(
         if path == super::scan::TIMING_SHIFT {
             text += DRC_KNOBS;
         }
-        if command == "timing.drc" || command == "opt.logical_trees" {
+        if command == "timing.drc" || command == "synthesize:logical_trees" {
             // Every design-rule column reads the Liberty tables, as `opt.buffer` does: estimate
             // mode clamps the slew of a driver above the range of its fit.
             text += DRC_KNOBS;
@@ -4152,7 +4150,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         let text = back_steps(Path::new("/c.sdc"), None, Buffering::Full, false).unwrap();
         assert!(!text.contains("map.objective"), "{text}");
         assert_eq!(text.matches("from = \"map\"").count(), 1, "{text}");
-        for c in ["opt.buffer", "synth.check"] {
+        for c in ["synthesize:buffer", "synth.check"] {
             assert!(text.contains(&format!("command = \"{c}\"")), "{c}");
         }
         for stage in ["uniquify", "ties"] {
@@ -4183,7 +4181,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             .unwrap()
         };
         let full = text(Buffering::Full);
-        for c in ["opt.buffer", "timing.drc"] {
+        for c in ["synthesize:buffer", "timing.drc"] {
             assert!(full.contains(&format!("command = \"{c}\"")), "{c}");
         }
         assert!(full.contains("from = \"uniquify\""));
@@ -5020,18 +5018,16 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         }
         assert!(v.contains(&"uniquify") && v.contains(&"remap"), "{v:?}");
         let steps = back_steps_of(Buffering::Logical);
-        assert!(steps.iter().all(|(_, c)| *c != "opt.buffer"), "{steps:?}");
-        assert!(steps.contains(&(TREES_LOGICAL, "opt.logical_trees")));
+        assert!(steps.iter().all(|(_, c)| *c != "synthesize:buffer"), "{steps:?}");
+        assert!(steps.contains(&(TREES_LOGICAL, "synthesize:logical_trees")));
         // The other modes have no logical step.
         for m in [Buffering::Full, Buffering::Off] {
             assert!(!steps_of(m).contains(&TREES_LOGICAL), "{m:?}");
         }
         // The step text: the stage rule and the timer knobs of the design-rule steps.
         let text = back_steps(Path::new("/c.sdc"), None, Buffering::Logical, false).unwrap();
-        let at_step = text.find("opt.logical_trees").expect("the step is written");
+        let at_step = text.find("from = \"logical_trees\"").expect("the step is written");
         let block = text[at_step..].split("\n\n").next().unwrap();
-        assert!(block.contains("select"), "{block}");
-        assert!(block.contains("stage"), "{block}");
         assert!(block.contains(DRC_KNOBS.trim_end()), "{block}");
         assert!(!text.contains("\"opt.buffer\""), "{text}");
     }
