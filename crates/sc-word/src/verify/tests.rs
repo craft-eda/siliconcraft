@@ -447,8 +447,8 @@ fn reset_flag_bits_not_valid_is_wrd0109() {
     ok(&ir);
     for (flags, text) in [
         (4, "an asynchronous reset without a reset"),
-        (16, "set a bit above bit 3"),
-        (1 << 31, "set a bit above bit 3"),
+        (32, "set a bit above bit 4"),
+        (1 << 31, "set a bit above bit 4"),
     ] {
         ir.ops_attr.set(reg.raw(), [flags, 0]);
         bad(&ir, "WRD0109", reg, text);

@@ -33,3 +33,4 @@ Layer 1, see `xtask/layers.toml`; may use `sc-db` and `sc-irtext`, its same-laye
 - A parse that fails creates no regions in the database.
 - Do not write a checkpoint value that the verifier rejects.
 - Do not add another Word IR interpreter: passes and tests evaluate with `Evaluator` (or `eval_comb`) and compare with `refines`, never on the bits that both sides care about. The one other form is `ParallelEvaluator` (`eval_parallel.rs`, 64 patterns per `u64`), which has the same value and care rules and is held equal to `Evaluator` by `eval_parallel_tests.rs`. A change to the rule of an op changes both and the test.
+- `REG_KEEP` (flag bit 4 of a `reg` or `latch`, `WordIr::op_keep`, `set_op_keep`, the word `keep` of the text form): the RTL declares the variable with `(* keep *)`. `set_reg_controls` keeps it.

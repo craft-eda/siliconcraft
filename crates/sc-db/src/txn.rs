@@ -1303,6 +1303,22 @@ impl<'a> Txn<'a> {
         Ok(())
     }
 
+    /// Sets whether an instance is kept (`(* keep *)` in the RTL). Setting the value it has
+    /// logs nothing.
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `inst` is not live.
+    pub fn set_inst_keep(&mut self, inst: InstId, keep: bool) -> Result<(), DbError> {
+        self.check_inst(inst)?;
+        let prev = self.design.insts.keep_of(inst);
+        if prev == keep {
+            return Ok(());
+        }
+        self.design.insts.keep.set(inst.raw(), keep);
+        self.ops.push(Op::SetInstKeep { inst, keep, prev });
+        Ok(())
+    }
+
     /// Adds a datapath region with no instances.
     pub fn add_dp_region(&mut self, name: &str) -> DpRegionId {
         let n = self.intern(name);

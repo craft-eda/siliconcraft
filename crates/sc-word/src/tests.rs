@@ -356,10 +356,12 @@ fn async_reset_value_not_const_is_wrd0109() {
 #[test]
 fn reset_flag_bits_not_valid_is_wrd0109() {
     use crate::ir::check_reg_flags;
-    for flags in [0b000, 0b001, 0b010, 0b011, 0b110, 0b111, 0b1011] {
+    for flags in [
+        0b000, 0b001, 0b010, 0b011, 0b110, 0b111, 0b1011, 0b1_0000, 0b1_0111,
+    ] {
         assert!(check_reg_flags(flags).is_ok(), "{flags:#b}");
     }
-    for flags in [0b100, 0b101, 0b1_0000, 0b1_0111, u32::MAX] {
+    for flags in [0b100, 0b101, 0b10_0000, 0b11_0111, u32::MAX] {
         assert_eq!(code(check_reg_flags(flags)), "WRD0109", "{flags:#b}");
     }
 }

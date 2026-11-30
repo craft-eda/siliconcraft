@@ -322,7 +322,8 @@ impl HierDelta {
                 | Op::RemoveExtension { .. }
                 | Op::ReplacePlaceColumns { .. }
                 | Op::DeleteNets { .. }
-                | Op::SetInstOrigin { .. } => {}
+                | Op::SetInstOrigin { .. }
+                | Op::SetInstKeep { .. } => {}
             }
         }
         pins.sort_unstable();

@@ -176,6 +176,14 @@ fn read_log(ops: &[Op]) -> Result<Log, Diagnostic> {
                     ));
                 }
             }
+            Op::SetInstKeep { inst, .. } => {
+                if !log.new_insts.contains_key(inst) {
+                    return Err(fail(
+                        "a",
+                        format!("the keep flag of the existing instance {inst} was changed"),
+                    ));
+                }
+            }
             other => {
                 return Err(fail(
                     "a",

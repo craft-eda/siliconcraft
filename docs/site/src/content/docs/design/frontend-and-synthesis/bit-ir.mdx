@@ -27,7 +27,7 @@ flowchart TD
 
 **Node limit.** A builder refuses to create node number `MAX_NODES = 2^31 - 1` or above (`BIT0002`), and the loader rejects a larger node count (`DB0106`). The largest literal is then `u32::MAX - 2`, so the absent value `NONE = u32::MAX` is never a real literal.
 
-**Sequential elements.** `bit.dff` has a clock, data, an optional enable, an optional asynchronous set or reset and an optional synchronous set or reset. `bit.latch` has an enable and data. `bit.clock_gate` has a clock, an enable and a test enable. The polarity is the complement bit of the control literal: a complemented clock is the falling edge, and a complemented enable, set or reset is active low. In a `bit.dff` the priority is the asynchronous control, then the synchronous control, then the enable. The flags of an element record whether each control sets (bit 0 asynchronous, bit 1 synchronous) or resets. A sequential element is the only way to close a loop: `dff` takes a placeholder data literal and `set_seq_data` sets the real one.
+**Sequential elements.** `bit.dff` has a clock, data, an optional enable, an optional asynchronous set or reset and an optional synchronous set or reset. `bit.latch` has an enable and data. `bit.clock_gate` has a clock, an enable and a test enable. The polarity is the complement bit of the control literal: a complemented clock is the falling edge, and a complemented enable, set or reset is active low. In a `bit.dff` the priority is the asynchronous control, then the synchronous control, then the enable. The flags of an element record whether each control sets (bit 0 asynchronous, bit 1 synchronous) or resets, and with bit 2 that the RTL declared the element with `(* keep *)`: a pass that removes unread state (`dce`, the mapper) leaves a kept element and the logic that it reads, and the mapping writes the flag onto the instance as the one don't-touch mark. A sequential element is the only way to close a loop: `dff` takes a placeholder data literal and `set_seq_data` sets the real one.
 
 **Element names.** Every element has a name, given to `dff`, `latch` and `clock_gate` when it is made, and the name is the declared name of the bit that the element holds: the name of the RTL variable with the index of the bit in the declared variable. Bit 1 of a register that holds `q[7:4]` is `q[5]`, whatever the direction of the declaration (`[7:0]` or `[0:7]`) and its lower bound (`[11:4]`); a bit of a two-dimensional packed variable is `m[1][5]`, row then bit; a bit of an unpacked array element is `mem[3][5]`; a struct member is `s.f[2]`; a one-bit variable is `q`. These are the names that `sc_word::bit_names` lists for the Word IR op that holds the bit (see the Word IR page for the form, which quotes a comma, a dot and a bracket of an escaped identifier with a backslash). The name is unique among the live elements of its module (`BIT0403`), because passes pair the elements of two circuits by it.
 
@@ -132,9 +132,9 @@ Nodes are numbered per module: `%0` is the constant node, and the other nodes of
 | --- | --- |
 | `%k = input "name" <bit>` | an input port bit and its node |
 | `%k = and L, L` and `%k = xor L, L` | the operands as stored, in literal order |
-| `%k = dff "name" clk L d L [en L] [async set\|reset L] [sync set\|reset L]` | a flop; `set` and `reset` say what the control does while it is active |
-| `%k = latch "name" en L d L` | a latch |
-| `%k = clock_gate "name" clk L en L te L` | a clock gate |
+| `%k = dff "name" clk L d L [en L] [async set\|reset L] [sync set\|reset L] [keep]` | a flop; `set` and `reset` say what the control does while it is active |
+| `%k = latch "name" en L d L [keep]` | a latch |
+| `%k = clock_gate "name" clk L en L te L [keep]` | a clock gate |
 | `%a, ... = full_adder lib N (L, L, L)` | a full adder; `half_adder` takes two inputs and `compressor_4_2` five |
 | `%a, ... = fixed lib N "name" (P L, ...) -> (P, ...)` | a fixed cell: each input is a master pin index and a literal, then the master pin of each output |
 | `%a, ... = inst "module" "name" (L, ...)` | an instance; a cell or instance with no output has no `=` |

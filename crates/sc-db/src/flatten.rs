@@ -924,6 +924,7 @@ pub fn flatten_counted(txn: &mut Txn, scan: &Probe) -> Result<Flattened, DbError
             txn.set_inst_dp_region(cell, Some(target))?;
         }
         txn.set_inst_origin(cell, d.insts.origin_of(i))?;
+        txn.set_inst_keep(cell, d.insts.keep_of(i))?;
         if let Some(g) = d.insts.group_of(i) {
             txn.set_inst_group(cell, Some(g))?;
         }

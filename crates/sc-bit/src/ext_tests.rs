@@ -312,6 +312,27 @@ fn put_u32(bytes: &mut [u8], index: usize, v: u32) {
 }
 
 #[test]
+fn the_keep_flag_of_an_element_survives_a_checkpoint_and_a_bad_flag_is_rejected() {
+    let mut ir = sample();
+    let seq = (0..ir.node_count())
+        .find_map(|i| ir.seq_of(NodeId::new(i)))
+        .unwrap();
+    assert!(!ir.seq_info(seq).keep);
+    ir.set_seq_keep(seq, true);
+    let db = db_with(&ir, 2);
+    let dir = tempfile::tempdir().unwrap();
+    let w = write_to(&db, &dir.path().join("a"));
+    let (loaded, _) = read_owned(&w.file, &reg()).unwrap();
+    let got = load_bit(&loaded);
+    assert!(got.seq_info(seq).keep);
+    assert!(got.content_eq(&ir));
+    let mut flags = chunk_of(&ir, "bit.seq.flags");
+    flags[0] = 8;
+    let d = load_tampered(&ir, "bit.seq.flags", flags, 2).unwrap_err();
+    assert_eq!(d.code().as_str(), "DB0106");
+}
+
+#[test]
 fn bit_load_rejects_bad_codes() {
     let ir = sample();
     let mut kinds = chunk_of(&ir, "bit.nodes.kind");

@@ -10,7 +10,7 @@ use sc_irtext::print::{quote, region_lines, region_numbers, region_tag};
 use super::cell_kind_text;
 use crate::ids::{CellId, NONE};
 use crate::ir::BitIr;
-use crate::kind::{ASYNC_SETS, BitPortDir, CellKind, NodeKind, SYNC_SETS};
+use crate::kind::{ASYNC_SETS, BitPortDir, CellKind, NodeKind, SEQ_KEEP, SYNC_SETS};
 
 /// The text of a string of the pool, empty for an ID outside it.
 fn string(ir: &BitIr, id: u32) -> &str {
@@ -175,12 +175,18 @@ impl Printer<'_> {
                         self.lit(raw, out);
                     }
                 }
+                if flags & SEQ_KEEP != 0 {
+                    out.push_str(" keep");
+                }
             }
             NodeKind::Latch => {
                 out.push_str("latch ");
                 quote(name, out);
                 self.keyed("en", c0, out);
                 self.keyed("d", data, out);
+                if *ir.seqs.flags.get(row) & SEQ_KEEP != 0 {
+                    out.push_str(" keep");
+                }
             }
             _ => {
                 out.push_str("clock_gate ");
@@ -188,6 +194,9 @@ impl Printer<'_> {
                 self.keyed("clk", c0, out);
                 self.keyed("en", c1, out);
                 self.keyed("te", data, out);
+                if *ir.seqs.flags.get(row) & SEQ_KEEP != 0 {
+                    out.push_str(" keep");
+                }
             }
         }
     }

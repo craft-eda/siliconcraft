@@ -82,6 +82,8 @@ pub(crate) enum Op {
     DeleteNets(Vec<u32>),
     /// `set_inst_origin`: an instance and whether it becomes `Repair`.
     SetInstOrigin(u32, bool),
+    /// `set_inst_keep`: an instance and the flag.
+    SetInstKeep(u32, bool),
 }
 
 /// A rectangle as `(x, y, width, height)`. A negative size gives an inverted rectangle.
@@ -184,6 +186,7 @@ fn arb_route_ops() -> impl Strategy<Value = Op> {
         any::<u32>().prop_map(Op::DeleteGcell),
         proptest::collection::vec(any::<u32>(), 1..3).prop_map(Op::DeleteNets),
         (any::<u32>(), any::<bool>()).prop_map(|(a, r)| Op::SetInstOrigin(a, r)),
+        (any::<u32>(), any::<bool>()).prop_map(|(a, k)| Op::SetInstKeep(a, k)),
     ]
 }
 
@@ -665,6 +668,12 @@ fn apply(txn: &mut Txn<'_>, op: &Op, log: &mut Vec<String>) {
                 };
                 let res = txn.set_inst_origin(InstId::new(i), o);
                 log.push(line(res.map(|()| "set_origin")));
+            }
+        }
+        Op::SetInstKeep(k, keep) => {
+            if let Some(i) = pick(k, insts) {
+                let res = txn.set_inst_keep(InstId::new(i), keep);
+                log.push(line(res.map(|()| "set_keep")));
             }
         }
         Op::SetLibs(k) => match LibSet::load("tt", &[lib_path(k)]) {

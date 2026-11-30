@@ -75,8 +75,8 @@ op          = "input " , string , [ " vector" ]
             | "onehot_mux " , [ "array " ] , values
             | "tristate " , value , ", " , value
             | "reg " , string , " " , value , ", " , value ,
-              [ " en " , value ] , [ " rst " , ( "sync" | "sync_en" | "async" ) , " " , value , ", " , value ]
-            | "latch " , string , " " , value , ", " , value
+              [ " en " , value ] , [ " rst " , ( "sync" | "sync_en" | "async" ) , " " , value , ", " , value ] , [ " keep" ]
+            | "latch " , string , " " , value , ", " , value , [ " keep" ]
             | "clock_gate " , string , " " , value , ", " , value , ", " , value
             | "inst " , string , " " , string , " (" , [ values ] , ")" ;
 
@@ -258,6 +258,8 @@ State ops are the sources of a module: their results are the present state, and 
 - Otherwise the reset has priority over the enable.
 
 The next state with reset and enable is `r ? rv : (en ? d : state)`, in the sync and in the async form; in the async form the output is `r ? rv : state`. With `rst sync_en` it is `en ? (r ? rv : d) : state`. A free enable or reset keeps the bits on which both choices agree (the evaluator rule of `mux`).
+
+**`keep`.** The word `keep` ends a `reg` or a `latch`: the RTL declares the variable with `(* keep *)`. It does not change the value. Synthesis removes no marked element, however little reads it, and keeps the logic that it needs.
 
 **`latch`.** Transparent while `en` is 1: the output is `d`. While `en` is 0 the output holds the last value. Within a step, the output is `en ? d : state`, and the state becomes that output.
 

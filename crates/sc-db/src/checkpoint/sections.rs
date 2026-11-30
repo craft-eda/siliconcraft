@@ -345,6 +345,11 @@ pub const SECTIONS: &[SectionDoc] = &[
         "The group each instance belongs to, or 4294967295 for none.",
     ),
     sd(
+        "insts.keep",
+        ElemKind::U8,
+        "Whether each instance is kept, the RTL declared the register it was made from with `(* keep *)`: 0 no, 1 yes; the reader rejects another value (DB0106).",
+    ),
+    sd(
         "insts.master",
         ElemKind::U32x2,
         "What each instance is an instance of: [0, library cell] or [1, module].",
@@ -1498,6 +1503,9 @@ pub(crate) fn design_sections<'a>(
             mapped(c, |r| r.map_or(u32::MAX, DpRegionId::raw))
         }),
         col("insts.group", U32, &insts.group, le),
+        col("insts.keep", U8, &insts.keep, |c| {
+            mapped(c, |k| u8::from(*k))
+        }),
         col("insts.master", U32x2, &insts.master, |c| {
             mapped(c, |m| master(*m))
         }),
@@ -2373,6 +2381,11 @@ fn load_insts(r: &Reader, size: Sizes) -> Result<(InstTable, u32), CheckpointErr
             v => Some(Some(DpRegionId::new(v))),
         })?,
         origin: load(r, "insts.origin", inst_origin_from_code)?,
+        keep: load(r, "insts.keep", |v: u8| match v {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        })?,
     };
     let len = table_len(&[
         ("insts.name", insts.name.len()),
@@ -2386,6 +2399,7 @@ fn load_insts(r: &Reader, size: Sizes) -> Result<(InstTable, u32), CheckpointErr
         ("insts.group", insts.group.len()),
         ("insts.dp_region", insts.dp_region.len()),
         ("insts.origin", insts.origin.len()),
+        ("insts.keep", insts.keep.len()),
     ])?;
     check_unplaced_insts(&insts)?;
     Ok((insts, len))

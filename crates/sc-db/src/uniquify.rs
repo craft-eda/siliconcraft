@@ -253,6 +253,7 @@ impl State {
                 txn.set_inst_dp_region(copy, Some(r2))?;
             }
             txn.set_inst_origin(copy, d.insts.origin_of(i))?;
+            txn.set_inst_keep(copy, d.insts.keep_of(i))?;
             let status = *d.insts.status.get(i.raw());
             if status != crate::tables::PlaceStatus::Unplaced {
                 let at = sc_core::geom::Point {

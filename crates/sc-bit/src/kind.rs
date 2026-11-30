@@ -7,6 +7,9 @@
 pub const ASYNC_SETS: u8 = 1;
 /// Bit 1 of a sequential element's flags: the synchronous control sets (else it resets).
 pub const SYNC_SETS: u8 = 2;
+/// Bit 2 of a sequential element's flags: the RTL declares the element with `(* keep *)`; passes
+/// that remove unread state leave it and the logic it needs.
+pub const SEQ_KEEP: u8 = 4;
 
 /// What a node is.
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]

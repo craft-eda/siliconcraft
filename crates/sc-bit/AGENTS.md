@@ -38,3 +38,4 @@ Layer 1, see `xtask/layers.toml`; may use `sc-aiger`, `sc-db` and `sc-irtext`, i
 ## Recurring mistakes
 
 - A new node kind or section needs a row in the `design/frontend-and-synthesis/bit-ir.mdx` tables, a verifier rule, a case in the round-trip tests, a line in the text form (printer, reader, a seed in `fuzz::SEEDS_TEXT` and the grammar on the design page).
+- `SEQ_KEEP` (flags bit 2 of a sequential element, `SeqInfo::keep`, `BitIr::set_seq_keep`, the word `keep` of the text form): the RTL keeps the element. `flat` and `graft` copy the flags column, so a copy keeps it.

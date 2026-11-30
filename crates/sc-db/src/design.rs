@@ -318,6 +318,7 @@ impl Design {
             && col_eq_live(&ai.group, &bi.group, &ai.alive)
             && col_eq_live(&ai.dp_region, &bi.dp_region, &ai.alive)
             && col_eq_live(&ai.origin, &bi.origin, &ai.alive)
+            && col_eq_live(&ai.keep, &bi.keep, &ai.alive)
             && col_eq(&an.alive, &bn.alive)
             && self.names_eq(other, &an.name, &bn.name, |i| *an.alive.get(i))
             && col_eq(&an.parent, &bn.parent)
@@ -917,6 +918,7 @@ mod tests {
                 "insts.origin",
                 Box::new(|d| d.insts.origin.set(0, crate::InstOrigin::Repair)),
             ),
+            ("insts.keep", Box::new(|d| d.insts.keep.set(0, true))),
             (
                 "dp_regions.alive",
                 Box::new(|d| d.dp_regions.kill(DpRegionId::new(0))),

@@ -217,6 +217,11 @@ pub struct InstTable {
     pub dp_region: Column<Option<DpRegionId>>,
     /// Where the instance comes from. See [`InstTable::origin_of`].
     pub origin: Column<InstOrigin>,
+    /// Whether the instance is kept: the RTL declared the register it was made from with
+    /// `(* keep *)`. A kept instance is one of the don't-touch marks (see
+    /// `sc_db::dont_touch::DontTouch`): no pass changes it or removes it, and the logic it
+    /// needs stays.
+    pub keep: Column<bool>,
 }
 
 impl InstTable {
@@ -246,7 +251,14 @@ impl InstTable {
         self.group.push(NO_GROUP);
         self.dp_region.push(None);
         self.origin.push(InstOrigin::Netlist);
+        self.keep.push(false);
         id
+    }
+
+    /// Whether the instance is kept (`(* keep *)` in the RTL).
+    #[must_use]
+    pub fn keep_of(&self, id: InstId) -> bool {
+        *self.keep.get(id.raw())
     }
 
     /// Where the instance comes from.

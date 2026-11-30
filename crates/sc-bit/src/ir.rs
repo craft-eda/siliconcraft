@@ -21,7 +21,7 @@ use crate::codes::{
 use crate::ids::{
     BInstId, BModuleId, BPortId, BStrId, CellId, MAX_NODES, NONE, NodeId, SeqId, TriId,
 };
-use crate::kind::{ASYNC_SETS, BitPortDir, CellKind, NodeKind, SYNC_SETS};
+use crate::kind::{ASYNC_SETS, BitPortDir, CellKind, NodeKind, SEQ_KEEP, SYNC_SETS};
 use crate::lit::Lit;
 use crate::wires::{Wire, WireMember, WireTable, member_row};
 
@@ -76,6 +76,8 @@ pub struct SeqInfo {
     pub async_ctrl: Option<(Lit, SetReset)>,
     /// The synchronous control of a flop.
     pub sync_ctrl: Option<(Lit, SetReset)>,
+    /// The RTL declares the element with `(* keep *)`.
+    pub keep: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1681,7 +1683,22 @@ impl BitIr {
             data: Lit::from_raw(*self.seqs.data.get(i)),
             async_ctrl: ctrl(*self.seqs.async_.get(i), ASYNC_SETS),
             sync_ctrl: ctrl(*self.seqs.sync.get(i), SYNC_SETS),
+            keep: flags & SEQ_KEEP != 0,
         }
+    }
+
+    /// Sets or clears the keep flag of the sequential element `s`.
+    ///
+    /// # Panics
+    /// Panics when `s` is not an element of this value.
+    pub fn set_seq_keep(&mut self, s: SeqId, keep: bool) {
+        let flags = *self.seqs.flags.get(s.raw());
+        let flags = if keep {
+            flags | SEQ_KEEP
+        } else {
+            flags & !SEQ_KEEP
+        };
+        self.seqs.flags.set(s.raw(), flags);
     }
 
     /// The kind of a cell node.

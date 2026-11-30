@@ -497,6 +497,15 @@ pub enum Op {
         /// The origin it had before.
         prev: InstOrigin,
     },
+    /// `set_inst_keep`.
+    SetInstKeep {
+        /// The instance.
+        inst: InstId,
+        /// The flag it has now.
+        keep: bool,
+        /// The flag it had before.
+        prev: bool,
+    },
 }
 
 /// The netlist calls that a bulk transaction counted instead of logging one by one.
@@ -787,7 +796,8 @@ impl Group {
                 Op::AddPin { inst, .. }
                 | Op::SetInstGroup { inst, .. }
                 | Op::SetInstDpRegion { inst, .. }
-                | Op::SetInstOrigin { inst, .. } => d.insts.push(*inst),
+                | Op::SetInstOrigin { inst, .. }
+                | Op::SetInstKeep { inst, .. } => d.insts.push(*inst),
                 Op::Connect {
                     inst, net, prev, ..
                 } => {

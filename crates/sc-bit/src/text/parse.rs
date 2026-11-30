@@ -14,7 +14,7 @@ use super::{MAX_TEXT_BYTES, cell_kind_from_text, dialect};
 use crate::codes::{BIT0601, BIT0602, BIT0603, BIT0604, BIT0605, BIT0606, BIT0607};
 use crate::ids::{BModuleId, NONE};
 use crate::ir::BitIr;
-use crate::kind::{ASYNC_SETS, CellKind, NodeKind, SYNC_SETS};
+use crate::kind::{ASYNC_SETS, CellKind, NodeKind, SEQ_KEEP, SYNC_SETS};
 use crate::lit::Lit;
 use crate::verify::verify;
 
@@ -48,17 +48,20 @@ enum Body<'a> {
         en: Option<LitRef<'a>>,
         async_ctrl: Option<Ctrl<'a>>,
         sync_ctrl: Option<Ctrl<'a>>,
+        keep: bool,
     },
     Latch {
         name: String,
         en: LitRef<'a>,
         d: LitRef<'a>,
+        keep: bool,
     },
     ClockGate {
         name: String,
         clk: LitRef<'a>,
         en: LitRef<'a>,
         te: LitRef<'a>,
+        keep: bool,
     },
     Cell {
         kind: CellKind,
@@ -427,6 +430,7 @@ impl<'a> P<'a> {
                 };
                 let async_ctrl = self.ctrl("async")?;
                 let sync_ctrl = self.ctrl("sync")?;
+                let keep = self.c.eat_ident("keep");
                 (
                     Body::Dff {
                         name,
@@ -435,6 +439,7 @@ impl<'a> P<'a> {
                         en,
                         async_ctrl,
                         sync_ctrl,
+                        keep,
                     },
                     Some(1),
                 )
@@ -443,14 +448,25 @@ impl<'a> P<'a> {
                 let (name, _) = self.c.string("the latch name")?;
                 let en = self.keyed("en")?;
                 let d = self.keyed("d")?;
-                (Body::Latch { name, en, d }, Some(1))
+                let keep = self.c.eat_ident("keep");
+                (Body::Latch { name, en, d, keep }, Some(1))
             }
             "clock_gate" => {
                 let (name, _) = self.c.string("the clock gate name")?;
                 let clk = self.keyed("clk")?;
                 let en = self.keyed("en")?;
                 let te = self.keyed("te")?;
-                (Body::ClockGate { name, clk, en, te }, Some(1))
+                let keep = self.c.eat_ident("keep");
+                (
+                    Body::ClockGate {
+                        name,
+                        clk,
+                        en,
+                        te,
+                        keep,
+                    },
+                    Some(1),
+                )
             }
             "fixed" => {
                 self.keyword("lib")?;
@@ -842,8 +858,9 @@ fn build(ast: &Ast<'_>, resolved: &[Vec<Resolved>], region_ids: &[DpRegionId]) -
                     en,
                     async_ctrl,
                     sync_ctrl,
+                    keep,
                 } => {
-                    let mut flags = 0;
+                    let mut flags = if *keep { SEQ_KEEP } else { 0 };
                     if matches!(async_ctrl, Some((true, _))) {
                         flags |= ASYNC_SETS;
                     }
@@ -862,7 +879,7 @@ fn build(ast: &Ast<'_>, resolved: &[Vec<Resolved>], region_ids: &[DpRegionId]) -
                         dp,
                     );
                 }
-                Body::Latch { name, en, d } => {
+                Body::Latch { name, en, d, keep } => {
                     ir.raw_seq(
                         *m,
                         NodeKind::Latch,
@@ -870,12 +887,18 @@ fn build(ast: &Ast<'_>, resolved: &[Vec<Resolved>], region_ids: &[DpRegionId]) -
                         raw(d),
                         NONE,
                         NONE,
-                        0,
+                        if *keep { SEQ_KEEP } else { 0 },
                         name,
                         dp,
                     );
                 }
-                Body::ClockGate { name, clk, en, te } => {
+                Body::ClockGate {
+                    name,
+                    clk,
+                    en,
+                    te,
+                    keep,
+                } => {
                     ir.raw_seq(
                         *m,
                         NodeKind::ClockGate,
@@ -883,7 +906,7 @@ fn build(ast: &Ast<'_>, resolved: &[Vec<Resolved>], region_ids: &[DpRegionId]) -
                         raw(te),
                         NONE,
                         NONE,
-                        0,
+                        if *keep { SEQ_KEEP } else { 0 },
                         name,
                         dp,
                     );

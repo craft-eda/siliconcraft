@@ -18,7 +18,7 @@ use crate::attach::{Member, MemberOf};
 use crate::bits::Bits;
 use crate::codes::{WRD0115, WRD0201, WRD0202, WRD0203, WRD0204, WRD0205, WRD0206, WRD0207};
 use crate::ids::{MAX_WIDTH, NONE, ValueId, WModuleId};
-use crate::ir::{PORT_VECTOR, REG_ASYNC, REG_EN_FIRST, REG_ENABLE, REG_RESET, WordIr};
+use crate::ir::{PORT_VECTOR, REG_ASYNC, REG_EN_FIRST, REG_ENABLE, REG_KEEP, REG_RESET, WordIr};
 use crate::knobs::WordKnobs;
 use crate::op::{OpKind, SrcSpan};
 use crate::verify::{VerifyOptions, verify};
@@ -411,7 +411,13 @@ impl<'a> P<'a> {
             }
             OpKind::Latch => {
                 let (name, _) = self.c.string("the latch name")?;
-                (self.c.values_n(2)?, Extra::Seq(name, 0))
+                let args = self.c.values_n(2)?;
+                let mut flags = 0;
+                if self.c.is_ident("keep") {
+                    self.c.pos += 1;
+                    flags |= REG_KEEP;
+                }
+                (args, Extra::Seq(name, flags))
             }
             OpKind::Reg => self.reg()?,
             OpKind::Inst => {
@@ -462,6 +468,10 @@ impl<'a> P<'a> {
             }
             args.extend(self.c.values_n(2)?);
             flags |= REG_RESET;
+        }
+        if self.c.is_ident("keep") {
+            self.c.pos += 1;
+            flags |= REG_KEEP;
         }
         Ok((args, Extra::Seq(name, flags)))
     }

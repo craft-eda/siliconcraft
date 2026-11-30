@@ -23,7 +23,7 @@ use crate::codes::{
 };
 use crate::ids::{BInstId, BModuleId, BPortId, CellId, NONE, NodeId, SeqId, TriId};
 use crate::ir::BitIr;
-use crate::kind::{ASYNC_SETS, BitPortDir, CellKind, NodeKind, SYNC_SETS};
+use crate::kind::{ASYNC_SETS, BitPortDir, CellKind, NodeKind, SEQ_KEEP, SYNC_SETS};
 use crate::wires::{WireMember, member_row};
 
 /// The diagnostics of one verification.
@@ -791,7 +791,7 @@ impl<'a> Verifier<'a> {
             }
         }
         let flags = *ir.seqs.flags.get(s);
-        if flags & !(ASYNC_SETS | SYNC_SETS) != 0
+        if flags & !(ASYNC_SETS | SYNC_SETS | SEQ_KEEP) != 0
             || (flags & ASYNC_SETS != 0 && a == NONE)
             || (flags & SYNC_SETS != 0 && sy == NONE)
         {

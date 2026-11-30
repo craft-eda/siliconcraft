@@ -15,7 +15,7 @@ use crate::codes::{
     WRD0116, WRD0117, WRD0118, WRD0119, WRD0120, WRD0121, WRD0131,
 };
 use crate::ids::{MAX_WIDTH, OpId, StrId};
-use crate::ir::{PORT_VECTOR, Role, WordIr, check_reg_flags};
+use crate::ir::{PORT_VECTOR, REG_KEEP, Role, WordIr, check_reg_flags};
 use crate::op::{OpKind, Pred};
 
 mod bitcycle;
@@ -700,6 +700,14 @@ fn check_op(ctx: &Ctx<'_>, sink: &mut Sink, o: u32) {
     {
         sink.push(Obj::Op, o, ctx.about_op(d, o));
         flags_ok = false;
+    }
+    if kind == OpKind::Latch && attr[0] & !REG_KEEP != 0 {
+        ctx.fault(
+            sink,
+            o,
+            WRD0109,
+            format!("latch flags {:#b} set a bit other than keep", attr[0]),
+        );
     }
     let library = ctx.is_library(module);
     let count_rule = match kind {

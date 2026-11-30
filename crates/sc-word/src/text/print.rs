@@ -10,7 +10,7 @@ use sc_irtext::print::{hex, loc, quote, region_lines, region_numbers, region_tag
 use super::{kind_text, pred_text};
 use crate::attach::MemberOf;
 use crate::ids::{NONE, OpId, StrId, ValueId, WModuleId};
-use crate::ir::{REG_ASYNC, REG_EN_FIRST, REG_ENABLE, REG_RESET, WordIr};
+use crate::ir::{REG_ASYNC, REG_EN_FIRST, REG_ENABLE, REG_KEEP, REG_RESET, WordIr};
 use crate::op::{OpKind, Pred};
 
 /// The text of a string of the table, empty for an ID outside it.
@@ -115,6 +115,12 @@ impl Printer<'_> {
                 let _ = write!(out, " {}, {}", self.arg(&args, 0), attr[0]);
             }
             OpKind::Reg => self.reg(&args, attr[0], out),
+            OpKind::Latch => {
+                let _ = write!(out, " {}", self.list(&args));
+                if attr[0] & REG_KEEP != 0 {
+                    out.push_str(" keep");
+                }
+            }
             OpKind::Inst => {
                 out.push(' ');
                 let callee = WModuleId::new(attr[0]);
@@ -236,6 +242,9 @@ impl Printer<'_> {
                 self.arg(args, i),
                 self.arg(args, i + 1)
             );
+        }
+        if flags & REG_KEEP != 0 {
+            out.push_str(" keep");
         }
     }
 }

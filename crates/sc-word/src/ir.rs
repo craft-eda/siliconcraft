@@ -37,12 +37,15 @@ pub(crate) const REG_ASYNC: u32 = 4;
 /// Register flag: the synchronous reset acts only while the enable is 1. Needs
 /// [`REG_ENABLE`] and [`REG_RESET`], and not [`REG_ASYNC`].
 pub(crate) const REG_EN_FIRST: u32 = 8;
+/// Register and latch flag: the declaration carries `(* keep *)`, so no pass removes the
+/// element, however little reads it, and what it needs stays.
+pub(crate) const REG_KEEP: u32 = 16;
 /// Port flag, in the second word of the attribute of an `input` or `output` op: the port is
 /// declared as a vector of one bit (`logic [0:0] q`), not as a scalar, so its bit keeps the
 /// name `q[0]`. The other bits of the word are the port index.
 pub(crate) const PORT_VECTOR: u32 = 1 << 31;
 /// Every register flag.
-const REG_FLAGS: u32 = REG_ENABLE | REG_RESET | REG_ASYNC | REG_EN_FIRST;
+const REG_FLAGS: u32 = REG_ENABLE | REG_RESET | REG_ASYNC | REG_EN_FIRST | REG_KEEP;
 
 /// The shape of a `reg` op. The operands are the clock, the data, then the enable if `enable`,
 /// then the reset signal and the reset value if `reset` is set.
@@ -214,13 +217,13 @@ fn err(code: sc_api::diag::Code, msg: impl Into<String>) -> Diagnostic {
 /// Checks the flags of a register op.
 ///
 /// # Errors
-/// `WRD0109` for a bit above bit 3, or bit 2 (asynchronous reset) without bit 1 (reset);
+/// `WRD0109` for a bit above bit 4, or bit 2 (asynchronous reset) without bit 1 (reset);
 /// `WRD0122` for bit 3 (reset under the enable) without bits 0 and 1 or with bit 2.
 pub(crate) fn check_reg_flags(flags: u32) -> Result<(), Diagnostic> {
     if flags & !REG_FLAGS != 0 {
         return Err(err(
             WRD0109,
-            format!("register flags {flags:#b} set a bit above bit 3"),
+            format!("register flags {flags:#b} set a bit above bit 4"),
         ));
     }
     if flags & REG_ASYNC != 0 && flags & REG_RESET == 0 {
@@ -546,6 +549,39 @@ impl WordIr {
             enable: flags & REG_ENABLE != 0,
             reset,
         })
+    }
+
+    /// Whether a `reg` or `latch` carries the keep flag (`(* keep *)` in the RTL).
+    #[must_use]
+    pub fn op_keep(&self, op: OpId) -> bool {
+        matches!(self.op_kind(op), OpKind::Reg | OpKind::Latch)
+            && self.op_attr(op)[0] & REG_KEEP != 0
+    }
+
+    /// Sets or clears the keep flag of a `reg` or `latch`.
+    ///
+    /// # Errors
+    /// `WRD0003` on a frozen copy, `WRD0103` when `op` is missing, dead, or neither a `reg` nor
+    /// a `latch`.
+    pub fn set_op_keep(&mut self, op: OpId, keep: bool) -> Result<(), Diagnostic> {
+        self.check_editable()?;
+        if op.raw() >= self.ops_alive.len()
+            || !self.is_alive(op)
+            || !matches!(self.op_kind(op), OpKind::Reg | OpKind::Latch)
+        {
+            return Err(err(
+                WRD0103,
+                format!("{op} does not exist, was killed or is not a word.reg or word.latch"),
+            ));
+        }
+        let [flags, name] = *self.ops_attr.get(op.raw());
+        let flags = if keep {
+            flags | REG_KEEP
+        } else {
+            flags & !REG_KEEP
+        };
+        self.ops_attr.set(op.raw(), [flags, name]);
+        Ok(())
     }
 
     /// The predicate of an `icmp` op. `None` when `op` is not an `icmp` or its code is unknown.
@@ -1286,6 +1322,7 @@ impl WordIr {
         let Attr::Seq(flags, _) = shape.attr else {
             return Err(err(WRD0103, format!("{op}: not a register shape")));
         };
+        let flags = flags | (self.op_attr(op)[0] & REG_KEEP);
         let start = self.args_value.len();
         for a in &shape.args {
             self.args_value.push(a.raw());

@@ -261,7 +261,7 @@ pub static BIT: ExtensionDef = ExtensionDef {
         sd(
             "bit.seq.flags",
             ElemKind::U8,
-            "Bit 0: the asynchronous control sets. Bit 1: the synchronous control sets.",
+            "Bit 0: the asynchronous control sets. Bit 1: the synchronous control sets. Bit 2: the RTL keeps the element (`(* keep *)`).",
         ),
         sd(
             "bit.seq.kind",
@@ -412,7 +412,7 @@ fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
         async_: words(r, "bit.seq.async")?,
         ctrl: pairs(r, "bit.seq.ctrl")?,
         data: words(r, "bit.seq.data")?,
-        flags: r.column("bit.seq.flags", |v: u8| (v <= 3).then_some(v))?,
+        flags: r.column("bit.seq.flags", |v: u8| (v <= 7).then_some(v))?,
         kind: r.column("bit.seq.kind", |v: u8| {
             NodeKind::from_code(v).filter(|k| k.is_seq())
         })?,

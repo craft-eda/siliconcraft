@@ -66,7 +66,7 @@ pub use ext::BIT;
 pub use ids::{BInstId, BModuleId, BPortId, BStrId, CellId, MAX_NODES, NONE, NodeId, SeqId, TriId};
 pub use ir::{ARITH_UNIT, COLUMNS, column_name};
 pub use ir::{BitIr, BitMark, DffSpec, Hits, Probes, SeqInfo, SetReset, UseIndex};
-pub use kind::{ASYNC_SETS, BitPortDir, CellKind, NodeKind, SYNC_SETS};
+pub use kind::{ASYNC_SETS, BitPortDir, CellKind, NodeKind, SEQ_KEEP, SYNC_SETS};
 pub use lit::Lit;
 pub use mem::Bytes;
 pub use merge::{MergeReport, merge_equal};
