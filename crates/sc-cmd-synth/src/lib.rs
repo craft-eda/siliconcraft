@@ -12,6 +12,7 @@ mod datapath_pass;
 mod dft;
 pub mod elaborate;
 mod golden_side;
+pub mod host;
 mod logic_opt;
 mod lower;
 mod lower_inline;

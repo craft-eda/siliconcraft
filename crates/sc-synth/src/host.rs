@@ -398,6 +398,14 @@ fn word_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Di
 /// The environment of a hosted run: the default knobs of the synthesis passes with the self-checks
 /// on (`run.self_check`), run seed 1.
 fn env(step: &str) -> Env {
+    host_env(step)
+}
+
+/// The environment of a hosted run, for the passes of other crates that run on IR text (the
+/// command crates host their own passes with it): the default knobs of the synthesis passes with
+/// the self-checks on, run seed 1, the step named `step`.
+#[must_use]
+pub fn host_env(step: &str) -> Env {
     let mut env = Env::default();
     for d in crate::knobs::dev_knob_defs()
         .into_iter()

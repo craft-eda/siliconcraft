@@ -1,0 +1,72 @@
+# RUN: netlist(uniquify)
+sc.netlist 1
+liberty ../../../../sc-synth/tests/libs/ties.lib
+tech_lef ../../../../sc-synth/tests/libs/ties.tlef
+cell_lef ../../../../sc-synth/tests/libs/buf_1.lef
+cell_lef ../../../../sc-synth/tests/libs/inv_1.lef
+cell_lef ../../../../sc-synth/tests/libs/conb_1.lef
+module leaf (a, y);
+  input a;
+  output y;
+  sky130_fd_sc_hd__inv_1 g0 (.A(a), .Y(y));
+endmodule
+module top (a, b, c, x, y, z);
+  input a, b, c;
+  output x, y, z;
+  leaf u0 (.a(a), .y(x));
+  leaf u1 (.a(b), .y(y));
+  leaf u2 (.a(c), .y(z));
+endmodule
+# CHECK: sc.netlist 1
+# CHECK-NEXT: liberty ../../../../sc-synth/tests/libs/ties.lib
+# CHECK-NEXT: tech_lef ../../../../sc-synth/tests/libs/ties.tlef
+# CHECK-NEXT: cell_lef ../../../../sc-synth/tests/libs/buf_1.lef
+# CHECK-NEXT: cell_lef ../../../../sc-synth/tests/libs/inv_1.lef
+# CHECK-NEXT: cell_lef ../../../../sc-synth/tests/libs/conb_1.lef
+# CHECK-NEXT: module leaf (a, y);
+# CHECK-NEXT:   input a;
+# CHECK-NEXT:   output y;
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g0 (
+# CHECK-NEXT:     .A(a),
+# CHECK-NEXT:     .Y(y)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule
+# CHECK-NEXT: 
+# CHECK-NEXT: module leaf_1 (a, y);
+# CHECK-NEXT:   input a;
+# CHECK-NEXT:   output y;
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g0 (
+# CHECK-NEXT:     .A(a),
+# CHECK-NEXT:     .Y(y)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule
+# CHECK-NEXT: 
+# CHECK-NEXT: module leaf_2 (a, y);
+# CHECK-NEXT:   input a;
+# CHECK-NEXT:   output y;
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g0 (
+# CHECK-NEXT:     .A(a),
+# CHECK-NEXT:     .Y(y)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule
+# CHECK-NEXT: 
+# CHECK-NEXT: module top (a, b, c, x, y, z);
+# CHECK-NEXT:   input a;
+# CHECK-NEXT:   input b;
+# CHECK-NEXT:   input c;
+# CHECK-NEXT:   output x;
+# CHECK-NEXT:   output y;
+# CHECK-NEXT:   output z;
+# CHECK-NEXT:   leaf u0 (
+# CHECK-NEXT:     .a(a),
+# CHECK-NEXT:     .y(x)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   leaf_1 u1 (
+# CHECK-NEXT:     .a(b),
+# CHECK-NEXT:     .y(y)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   leaf_2 u2 (
+# CHECK-NEXT:     .a(c),
+# CHECK-NEXT:     .y(z)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule

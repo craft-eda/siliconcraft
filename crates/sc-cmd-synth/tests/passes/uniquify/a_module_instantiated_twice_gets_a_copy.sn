@@ -1,0 +1,56 @@
+# RUN: netlist(uniquify)
+sc.netlist 1
+liberty ../../../../sc-synth/tests/libs/ties.lib
+tech_lef ../../../../sc-synth/tests/libs/ties.tlef
+cell_lef ../../../../sc-synth/tests/libs/buf_1.lef
+cell_lef ../../../../sc-synth/tests/libs/inv_1.lef
+cell_lef ../../../../sc-synth/tests/libs/conb_1.lef
+module leaf (a, y);
+  input a;
+  output y;
+  sky130_fd_sc_hd__buf_1 g0 (.A(a), .X(y));
+endmodule
+module top (a, b, y, z);
+  input a, b;
+  output y, z;
+  leaf u0 (.a(a), .y(y));
+  leaf u1 (.a(b), .y(z));
+endmodule
+# CHECK: sc.netlist 1
+# CHECK-NEXT: liberty ../../../../sc-synth/tests/libs/ties.lib
+# CHECK-NEXT: tech_lef ../../../../sc-synth/tests/libs/ties.tlef
+# CHECK-NEXT: cell_lef ../../../../sc-synth/tests/libs/buf_1.lef
+# CHECK-NEXT: cell_lef ../../../../sc-synth/tests/libs/inv_1.lef
+# CHECK-NEXT: cell_lef ../../../../sc-synth/tests/libs/conb_1.lef
+# CHECK-NEXT: module leaf (a, y);
+# CHECK-NEXT:   input a;
+# CHECK-NEXT:   output y;
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_1 g0 (
+# CHECK-NEXT:     .A(a),
+# CHECK-NEXT:     .X(y)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule
+# CHECK-NEXT: 
+# CHECK-NEXT: module leaf_1 (a, y);
+# CHECK-NEXT:   input a;
+# CHECK-NEXT:   output y;
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_1 g0 (
+# CHECK-NEXT:     .A(a),
+# CHECK-NEXT:     .X(y)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule
+# CHECK-NEXT: 
+# CHECK-NEXT: module top (a, b, y, z);
+# CHECK-NEXT:   input a;
+# CHECK-NEXT:   input b;
+# CHECK-NEXT:   output y;
+# CHECK-NEXT:   output z;
+# CHECK-NEXT:   leaf u0 (
+# CHECK-NEXT:     .a(a),
+# CHECK-NEXT:     .y(y)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   leaf_1 u1 (
+# CHECK-NEXT:     .a(b),
+# CHECK-NEXT:     .y(z)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule
