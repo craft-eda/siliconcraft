@@ -145,7 +145,7 @@ fn timer_with(ctx: &mut Ctx, model: Option<&Buffered>) -> Result<Timer, Diagnost
     Ok(t)
 }
 
-/// [`note_first_scenario`] for a step that times the first corner, when the design has more
+/// [`sc_timing::ctx::note_first_scenario`] for a step that times the first corner, when the design has more
 /// than one corner.
 pub(crate) fn note_first_corner(ctx: &mut Ctx, step: &str) {
     let snap = ctx.db.snapshot();

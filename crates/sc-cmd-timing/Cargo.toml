@@ -27,9 +27,6 @@ sc-synth = { path = "../sc-synth" }
 sc-timing = { path = "../sc-timing" }
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = { workspace = true }
 
 [dev-dependencies]
 sc-opt = { path = "../sc-opt", features = ["testing"] }
-sc-testdata = { path = "../sc-testdata" }
-tempfile = "3.27.0"

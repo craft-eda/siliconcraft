@@ -91,6 +91,7 @@ pub use buffer::{BufferCmd, BufferOut, BufferParams, LogicalTreesCmd, LogicalTre
 pub use place_changed::{ChangedPlaced, place_cells, place_changed_cells, stats};
 pub use remap_timing::run_rounds as remap_rounds;
 pub use remap_timing::{RemapTimingCmd, RemapTimingOut, RemapTimingParams};
+// Public for the test of `sc-app` that runs it on a session (`tests/it/opt_trial_def.rs`).
 #[doc(hidden)]
 pub use trial_def::write_trial_def;
 

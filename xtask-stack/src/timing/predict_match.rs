@@ -1,6 +1,6 @@
 //! `bench timing-correlate --predict`: matching the pins of the synthesis netlist (the
 //! prediction) with those of the final netlist (the reference) and the measures that score a
-//! prediction. Pure functions of two [`Reading`]s; the timers are read in `sc-app`
+//! prediction. Pure functions of two [`Reading`]s; the timers are read in `sc-cmd-timing`
 //! (`sc_cmd_timing::predict`) and the orchestration is in `predict.rs`.
 //!
 //! Matching (plan `synth-wire-timing`, 1.2):

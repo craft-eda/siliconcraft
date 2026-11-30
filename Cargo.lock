@@ -5135,12 +5135,9 @@ dependencies = [
  "sc-sat",
  "sc-size",
  "sc-synth",
- "sc-testdata",
  "sc-timing",
  "schemars 1.2.3",
  "serde",
- "serde_json",
- "tempfile",
 ]
 
 [[package]]

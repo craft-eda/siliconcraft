@@ -989,6 +989,7 @@ mod tests {
         assert_eq!(reg.owner("synth.map"), Some("sc-app (pending)"));
         assert_eq!(reg.owner("no.such_command"), None);
         assert_eq!(reg.owner("pass.run"), Some("sc-cmd-pass"));
+        assert_eq!(reg.owner("opt.buffer"), Some("sc-cmd-timing"));
         for cmd in reg.commands() {
             let owner = reg.owner(cmd.meta().id).unwrap();
             assert!(

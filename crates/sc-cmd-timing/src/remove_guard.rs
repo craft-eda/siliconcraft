@@ -1,7 +1,7 @@
 //! What `opt.remove_buffers` with `scope = "all"` keeps besides the netlist rules: the nets of
 //! the clock network and the objects the stored constraints name ([`sc_opt::remove::Guard`]).
 //!
-//! The clock nets come from the clock network timer (`timing::clock_network_timer`: the build of
+//! The clock nets come from the clock network timer (`sc_timing::ctx::clock_network_timer`: the build of
 //! the timer and its clock pre-pass, no data pass), the one place that finds the clock network
 //! without a full timer. A net is a clock net when a pin on it is a member of the network.
 //!
@@ -11,7 +11,7 @@
 //! timing. A query it cannot resolve refuses the scope (`OPT0116`). Each buffer, pin or net found
 //! is recorded with the command and its line. Commands that name ports only (I/O delays, driving
 //! cells, input transitions) cannot name a removable buffer, because a net with a port stays.
-//! `set_dont_touch` is not read here: the marks of the timer (`timing::dont_touch_marks`) keep
+//! `set_dont_touch` is not read here: the marks of the timer (`sc_timing::ctx::dont_touch_marks`) keep
 //! those trees, as in every other move.
 //!
 //! Memory: the candidate buffers (their flat names), the objects the commands name and the

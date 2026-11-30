@@ -1,4 +1,4 @@
-//! The reference entry point of the buffered-net model (`sc_app::reference::measure`, needs
+//! The reference entry point of the buffered-net model (`sc_cmd_timing::reference::measure`, needs
 //! `SC_SKY130_HD`): real trees built, read and discarded in a database of its own, from a
 //! checkpoint.
 //!

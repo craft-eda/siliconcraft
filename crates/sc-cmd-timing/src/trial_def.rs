@@ -1,19 +1,19 @@
 //! The trial placement of `opt.buffer` as a DEF file (`def_out`): the placement the design rules
 //! of the command were last checked on, for a timer outside the tool.
 //!
-//! The overlay lives beside a hierarchical design and the DEF writer takes a flat one, so the
-//! file is made in a fork of the database ([`sc_db::Db::fork`]), never in the database of the
-//! command (a transaction there, even a dropped one, would leave its names and IDs in the
-//! checkpoint): in one transaction of the fork the overlay's die, rows and I/O pins are added,
-//! every live cell gets its trial place (status `PLACED`), the keep markers are cleared so that
-//! every module instance is expanded, and `sc_db::flatten` makes the flat design, which carries
-//! the place of each cell to its flat cell named `path/local`. The existing writer
-//! (`sc_floorplan::def_file::write_def_file`) writes it as DEF 5.8. Nothing is committed and the fork is
-//! dropped. Positions are those of the trial: the rounded output of the global placement
-//! solver for the cells and the centroids for the buffers of the command, not legal and not on
-//! the rows or the sites. The routing tracks are those `floorplan.init` makes on the trial die
-//! without track rules: the LEF pitch and offset of every routing layer (`FLP0045`), which the
-//! trial's pin slots use too.
+//! The overlay lives beside a hierarchical design and the DEF writer takes a flat one, so the file
+//! is made in a fork of the database ([`sc_db::Db::fork`]), never in the database of the command
+//! (a transaction there, even a dropped one, would leave its names and IDs in the checkpoint): in
+//! one transaction of the fork the overlay's die, rows and I/O pins are added, every live cell
+//! gets its trial place (status `PLACED`), the keep markers are cleared so that every module
+//! instance is expanded, and `sc_db::flatten` makes the flat design, which carries the place of
+//! each cell to its flat cell named `path/local`. The existing writer
+//! (`sc_floorplan::def_file::write_def_file`) writes it as DEF 5.8. Nothing is committed and the
+//! fork is dropped. Positions are those of the trial: the rounded output of the global placement
+//! solver for the cells and the centroids for the buffers of the command, not legal and not on the
+//! rows or the sites. The routing tracks are those `floorplan.init` makes on the trial die without
+//! track rules: the LEF pitch and offset of every routing layer (`FLP0045`), which the trial's pin
+//! slots use too.
 //!
 //! Serial and linear in the design (one flatten, one text), once per command; it is small next
 //! to the trial placement the command runs before it. Memory: the flat cells and nets that
