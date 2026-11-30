@@ -1,6 +1,6 @@
 //! The mutation names and the pipeline checks of `sc_synth::host` that a case file cannot say.
 
-use sc_synth::host::{BitText, Mutation, WordText, run_bit, run_word};
+use sc_synth::host::{BitText, IrText, Mutation, WordText, run_bit, run_techmap, run_text, run_word};
 
 #[test]
 fn every_mutation_name_of_the_page_parses_and_no_other() {
@@ -86,6 +86,65 @@ fn an_unknown_pass_in_a_pipeline_is_named() {
     assert_eq!(d.code().as_str(), "SYN1503");
     assert!(
         d.message.contains("`narrow` is not a pass"),
+        "{}",
+        d.message
+    );
+}
+
+#[test]
+fn a_second_segment_where_the_command_runs_one_is_syn1507() {
+    let mut w = WordText::read(WORD, "w").unwrap();
+    let d = run_word(&mut w, "word(gvn),bit(dce)", None).unwrap_err();
+    assert_eq!(d.code().as_str(), "SYN1507", "{d:?}");
+    assert!(
+        d.message.contains("column") && d.message.contains("follows a pass that changes the IR"),
+        "{}",
+        d.message
+    );
+}
+
+#[test]
+fn a_map_pipeline_of_two_passes_is_syn1507() {
+    let b = BitText::read(BIT, "b").unwrap();
+    let libs = std::sync::Arc::new(crate::map::libs().clone());
+    let d = run_techmap(&b, "bit(techmap,dce)", &libs).err().unwrap();
+    assert_eq!(d.code().as_str(), "SYN1507", "{d:?}");
+    assert!(
+        d.message.contains("the map is the one pass of its pipeline"),
+        "{}",
+        d.message
+    );
+}
+
+#[test]
+fn a_pass_after_lower_in_its_segment_is_syn1508() {
+    let w = WordText::read(WORD, "w").unwrap();
+    let d = run_text(IrText::Word(w), "word(lower,gvn)", None, None)
+        .err()
+        .unwrap();
+    assert_eq!(d.code().as_str(), "SYN1508", "{d:?}");
+    assert!(
+        d.message.contains("`lower` hands the Bit IR over, so it ends its segment"),
+        "{}",
+        d.message
+    );
+}
+
+#[test]
+fn a_database_that_holds_a_library_set_does_not_take_another_syn1510() {
+    let libs = std::sync::Arc::new(crate::map::libs().clone());
+    let mut db = sc_db::Db::new();
+    let mut t = db.begin();
+    t.set_libs((*libs).clone()).unwrap();
+    let _ = t.commit("libs");
+    let mut txn = db.begin();
+    let ir = sc_bit::text::parse(BIT, "b", &mut txn).unwrap();
+    let _ = txn.commit("bit");
+    let b = BitText::from_parts(db, ir);
+    let d = run_techmap(&b, "bit(techmap)", &libs).err().unwrap();
+    assert_eq!(d.code().as_str(), "SYN1510", "{d:?}");
+    assert!(
+        d.message.starts_with("the library set does not set: "),
         "{}",
         d.message
     );

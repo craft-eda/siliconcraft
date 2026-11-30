@@ -208,6 +208,14 @@ impl BitText {
         Ok(BitText { db, ir })
     }
 
+    /// A Bit IR with the database `db` that holds its regions, for a test that gives the
+    /// database more than a text does (a library set that is set already).
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn from_parts(db: Db, ir: BitIr) -> BitText {
+        BitText { db, ir }
+    }
+
     /// The canonical text of the IR.
     #[must_use]
     pub fn print(&self) -> String {
