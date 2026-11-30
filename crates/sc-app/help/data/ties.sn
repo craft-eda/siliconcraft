@@ -3,6 +3,7 @@ liberty ../../../sc-synth/tests/libs/ties.lib
 tech_lef ../../../sc-synth/tests/libs/ties.tlef
 cell_lef ../../../sc-synth/tests/libs/buf_1.lef
 cell_lef ../../../sc-synth/tests/libs/conb_1.lef
+cell_lef ../../../sc-synth/tests/libs/inv_1.lef
 // One input of a buffer is the constant 1: `insert_ties` gives it a tie cell.
 module top (y);
   output y;

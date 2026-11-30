@@ -5,7 +5,7 @@
 //! run the same host code directly and do not go through these commands.
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::{Code, CodeInfo, Diagnostic};
+use sc_api::diag::{Code, CodeInfo, Diagnostic, Severity};
 use sc_kernel::Ctx;
 use sc_pass::Pipeline as PipelineText;
 use schemars::JsonSchema;
@@ -94,9 +94,14 @@ fn finish(p: &PassParams, text: String) -> Result<PassRan, Diagnostic> {
     Ok(PassRan { pipeline, text })
 }
 
-/// The first diagnostic of a failed read.
+/// The first error of a failed read. A read that fails returns its notes and warnings too, in
+/// order, and a note is no reason to stop, so the first diagnostic is not the cause.
 fn first_of(ds: Vec<Diagnostic>) -> Diagnostic {
-    ds.into_iter().next().unwrap_or_else(|| {
+    let at = ds
+        .iter()
+        .position(|d| d.severity() == Severity::Error)
+        .unwrap_or(0);
+    ds.into_iter().nth(at).unwrap_or_else(|| {
         Diagnostic::new(
             PASS_SILENT,
             "the IR text failed to read without a diagnostic".to_owned(),
@@ -256,6 +261,53 @@ mod tests {
             .run(&mut ctx, params(word.to_str().expect("utf8"), "bit(dce)"))
             .expect_err("wrong anchor");
         assert_eq!(err.code().as_str(), "SYN1502");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn netlist_example_runs() {
+        let mut ctx = Ctx::new(sc_db::Db::new());
+        let ran = PassCmd
+            .run(
+                &mut ctx,
+                params("../sc-app/help/data/ties.sn", "netlist(insert_ties)"),
+            )
+            .expect("the example runs");
+        assert!(ran.text.contains("conb"), "{}", ran.text);
+    }
+
+    #[test]
+    fn failed_read_reports_its_error_not_the_first_note() {
+        let note = Diagnostic::new(Code::note("TST0001"), "a note".to_owned());
+        let err = Diagnostic::new(PASS_HEADER, "the cause".to_owned());
+        let got = first_of(vec![note, err]);
+        assert_eq!(got.severity(), Severity::Error);
+        assert_eq!(got.message, "the cause");
+    }
+
+    #[test]
+    fn netlist_with_a_cell_without_lef_is_lb0003_error() {
+        let libs = concat!(env!("CARGO_MANIFEST_DIR"), "/../sc-synth/tests/libs");
+        let dir = std::env::temp_dir().join(format!("sc-cmd-pass-lef-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let file = dir.join("t.sn");
+        std::fs::write(
+            &file,
+            format!(
+                "sc.netlist 1\nliberty {libs}/ties.lib\ntech_lef {libs}/ties.tlef\ncell_lef {libs}/buf_1.lef\ncell_lef {libs}/conb_1.lef\nmodule top (y);\n  output y;\n  sky130_fd_sc_hd__buf_1 g0 (.A(1'b1), .X(y));\nendmodule\n"
+            ),
+        )
+        .expect("write");
+        let mut ctx = Ctx::new(sc_db::Db::new());
+        let err = PassCmd
+            .run(
+                &mut ctx,
+                params(file.to_str().expect("utf8"), "netlist(insert_ties)"),
+            )
+            .expect_err("inv_1 has no LEF macro");
+        assert_eq!(err.code().as_str(), "LB0003");
+        assert_eq!(err.severity(), Severity::Error);
+        assert!(err.message.contains("inv_1"), "{}", err.message);
         std::fs::remove_dir_all(&dir).ok();
     }
 }
