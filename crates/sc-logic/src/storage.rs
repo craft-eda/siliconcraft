@@ -73,7 +73,7 @@ pub struct Prov {
 /// The state the algorithms keep for each node and between calls: levels, reverse levels, the
 /// phase, traversal ids, temporary reference changes, marks and worklists. Arrays are indexed by
 /// node id and grow with [`Aux::push`]; a storage calls it for every node it makes.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Aux {
     pub(crate) level: Vec<u32>,
     pub(crate) rlevel: Vec<u32>,
@@ -95,6 +95,39 @@ pub struct Aux {
     pub(crate) reverse: bool,
     pub(crate) level_max: u32,
     pub(crate) trav_id: u32,
+    /// Whether the ids are topological: every AND node has a greater id than each of its
+    /// operands that is a gate. It is set when a storage opens or renumbers and cleared by the
+    /// edit that gives a node an operand with a greater id.
+    pub(crate) topo: bool,
+    /// How many times the reverse levels were made by the reverse DFS of ABC because `topo`
+    /// was off.
+    pub(crate) reverse_fallbacks: u64,
+}
+
+impl Default for Aux {
+    fn default() -> Aux {
+        Aux {
+            level: Vec::new(),
+            rlevel: Vec::new(),
+            phase: Vec::new(),
+            trav: Vec::new(),
+            delta: Vec::new(),
+            mark_a: Vec::new(),
+            mark_b: Vec::new(),
+            levels_a: Vec::new(),
+            levels_b: Vec::new(),
+            stack_old: Vec::new(),
+            stack_new: Vec::new(),
+            bufs: Vec::new(),
+            unhashed: Vec::new(),
+            reverse: false,
+            level_max: 0,
+            trav_id: 0,
+            // a network without nodes is in order
+            topo: true,
+            reverse_fallbacks: 0,
+        }
+    }
 }
 
 impl Aux {
@@ -125,6 +158,24 @@ impl Aux {
     #[must_use]
     pub fn new() -> Aux {
         Aux::default()
+    }
+
+    /// Whether the ids are topological (operands before the nodes that read them).
+    #[must_use]
+    pub fn topo(&self) -> bool {
+        self.topo
+    }
+
+    /// Sets the `topo` flag; a storage calls it after it checked its ids (open, [`Storage::permute`]).
+    pub fn set_topo(&mut self, topo: bool) {
+        self.topo = topo;
+    }
+
+    /// How many times [`AigOps::start_reverse_levels`](crate::algo::AigOps::start_reverse_levels)
+    /// took the reverse DFS of ABC because the ids were not topological.
+    #[must_use]
+    pub fn reverse_fallbacks(&self) -> u64 {
+        self.reverse_fallbacks
     }
 
     /// The level of `node`.
@@ -170,6 +221,9 @@ impl Aux {
             }
         }
         fresh.level_max = self.level_max;
+        fresh.reverse_fallbacks = self.reverse_fallbacks;
+        // the storage checks its new ids and sets the flag
+        fresh.topo = false;
         *self = fresh;
     }
 }
@@ -255,6 +309,18 @@ pub trait Storage: Fanouts + Hashed {
 
     /// Takes the rebuilt network in the place of the nodes, outputs and tables of this one.
     fn commit_rebuild(&mut self, built: Self::Scratch);
+
+    /// Whether the AND nodes `lo..hi` (clipped to the ids) have only operands that are not gates
+    /// or have a lower id: the check behind [`Aux::topo`]. A range can be checked on its own, so
+    /// a storage can check blocks of ids in parallel.
+    fn topological_in(&self, lo: u32, hi: u32) -> bool {
+        (lo..hi.min(self.num_ids())).all(|id| match self.obj(id) {
+            Obj::And(f) => f
+                .iter()
+                .all(|l| l.node() < id || self.is_ci_or_const(l.node())),
+            _ => true,
+        })
+    }
 
     /// Whether `id` is a live AND node.
     fn is_and(&self, id: u32) -> bool {

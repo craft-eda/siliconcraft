@@ -299,6 +299,7 @@ fn connect<S: Storage + ?Sized>(s: &mut S, id: u32, f0: LocalLit, f1: Option<Loc
     if let Some(f1) = f1 {
         s.fanout_push(f1.node(), Reader::Gate(id));
         s.set_gate(id, [f0, f1]);
+        super::note_operands(s, id, [f0, f1]);
         let (lv, ph) = (level_new(s, id), s.phase_real(f0) & s.phase_real(f1));
         let aux = s.aux_mut();
         aux.level[id as usize] = lv;

@@ -282,6 +282,7 @@ impl Storage for IncAig {
         // ABC's `Abc_NtkReassignIds` numbers the outputs right after the inputs
         self.out_at.fill(1 + self.n_inputs);
         self.aux.permute(new_of, bound);
+        self.aux.topo = self.topological_in(0, bound);
     }
 
     fn begin_rebuild(&self) -> IncAig {
@@ -293,6 +294,8 @@ impl Storage for IncAig {
     }
 
     fn commit_rebuild(&mut self, built: IncAig) {
+        let fallbacks = self.aux.reverse_fallbacks;
         *self = built;
+        self.aux.reverse_fallbacks += fallbacks;
     }
 }

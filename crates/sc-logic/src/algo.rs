@@ -66,6 +66,19 @@ fn key_of<S: Storage + ?Sized>(s: &S, id: u32, f: [LocalLit; 2]) -> StrashKey {
     StrashKey::and(f[0], f[1], s.prov(id).tag)
 }
 
+/// Records that `id` now reads `f`: an operand that is a gate with a greater id makes the ids
+/// not topological ([`crate::storage::Aux::topo`]). Every edit of the operands of a node in the
+/// shared algorithms calls it, so a storage cannot miss one. (A new node reads older nodes only:
+/// its id is the greatest.)
+pub(crate) fn note_operands<S: Storage + ?Sized>(s: &mut S, id: u32, f: [LocalLit; 2]) {
+    if s.aux().topo
+        && f.iter()
+            .any(|l| l.node() > id && !s.is_ci_or_const(l.node()))
+    {
+        s.aux_mut().topo = false;
+    }
+}
+
 /// Takes `id` out of the hash table.
 fn table_delete<S: Storage + ?Sized>(s: &mut S, id: u32) {
     if let Obj::And(f) = s.obj(id) {
@@ -171,6 +184,59 @@ pub trait AigOps: Storage {
         out
     }
 
+    /// One above the highest reverse level of the readers of `id` (`Abc_ObjReverseLevelNew`).
+    fn rlevel_new(&self, id: u32) -> u32 {
+        1 + self
+            .fanouts(id)
+            .iter()
+            .map(|f| self.rlevel_of(f))
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The nodes in the order of `Abc_NtkDfsReverse`: from each input in turn, the readers of a
+    /// node are visited in the order of its fanout list, and a node is listed after all of its
+    /// readers. The walk starts at the inputs, never at the constant, and does not enter an
+    /// output, so a node that no input reaches is not listed (ABC leaves its reverse level at 0).
+    /// A gate that is not an AND is walked through, so the nodes it feeds are reached, and
+    /// listed; the caller skips what is not an AND.
+    ///
+    /// Source: `Abc_NtkDfsReverse` and `Abc_NtkDfsReverse_rec`, `src/base/abc/abcDfs.c`, and
+    /// `Abc_NtkStartReverseLevels`, `src/base/abci/abcTiming.c`, `YosysHQ/abc` at
+    /// `6c5104934c90eb3cdef9ea063318f7588908a185`. The walk is iterative (a deep network must
+    /// not overflow the stack).
+    fn dfs_reverse(&self) -> Vec<u32> {
+        let mut seen = vec![false; self.num_ids() as usize];
+        let mut out = Vec::new();
+        // (node, index of the next reader to visit)
+        let mut stack: Vec<(u32, usize)> = Vec::new();
+        for i in 0..self.num_inputs() {
+            let ci = self.input_node(i);
+            seen[ci as usize] = true;
+            stack.push((ci, 0));
+            while let Some(&(n, k)) = stack.last() {
+                if let Some(r) = self.fanouts(n).get(k) {
+                    if let Some(top) = stack.last_mut() {
+                        top.1 += 1;
+                    }
+                    if let Reader::Gate(g) = r
+                        && !seen[g as usize]
+                    {
+                        seen[g as usize] = true;
+                        stack.push((g, 0));
+                    }
+                } else {
+                    stack.pop();
+                    // the input itself is not listed
+                    if n != ci {
+                        out.push(n);
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// `Abc_NtkLevel`: the levels from the inputs, and the largest level at an output.
     fn compute_levels(&mut self) -> u32 {
         for n in self.dfs() {
@@ -193,16 +259,22 @@ pub trait AigOps: Storage {
         aux.level_max = max;
         aux.reverse = true;
         aux.rlevel.fill(0);
-        // ids are topological at the start: the reverse order visits readers first
-        for id in (0..self.num_ids()).rev() {
-            if self.is_and(id) {
-                let r = self
-                    .fanouts(id)
-                    .iter()
-                    .map(|f| self.rlevel_of(f))
-                    .max()
-                    .unwrap_or(0);
-                self.aux_mut().rlevel[id as usize] = r + 1;
+        if self.aux().topo {
+            // ids are topological: the reverse order visits readers first
+            for id in (0..self.num_ids()).rev() {
+                if self.is_and(id) {
+                    let r = self.rlevel_new(id);
+                    self.aux_mut().rlevel[id as usize] = r;
+                }
+            }
+        } else {
+            // a node can read a node with a greater id: the order of `Abc_NtkDfsReverse`
+            self.aux_mut().reverse_fallbacks += 1;
+            for id in self.dfs_reverse() {
+                if self.is_and(id) {
+                    let r = self.rlevel_new(id);
+                    self.aux_mut().rlevel[id as usize] = r;
+                }
             }
         }
         let aux = self.aux_mut();
@@ -402,6 +474,7 @@ fn replace_int<S: Edit + ?Sized>(s: &mut S, old: u32, new: LocalLit, update_leve
         }
         let (p0, p1) = sorted(fanin1, fanin2);
         s.set_gate(fo, [p0, p1]);
+        note_operands(s, fo, [p0, p1]);
         let ph = s.phase_real(p0) & s.phase_real(p1);
         s.aux_mut().phase[fo as usize] = ph;
         s.fanout_push(p0.node(), Reader::Gate(fo));
