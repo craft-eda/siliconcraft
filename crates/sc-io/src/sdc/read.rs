@@ -1124,7 +1124,11 @@ mod tests {
         // The commands that name a model stay errors.
         let d = errs("set_wire_load_model -name x");
         assert_eq!(codes(&d), ["SDC0002"]);
-        assert!(d[0].message.contains("wire load models"), "{}", d[0].message);
+        assert!(
+            d[0].message.contains("wire load models"),
+            "{}",
+            d[0].message
+        );
     }
 
     #[test]
