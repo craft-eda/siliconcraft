@@ -244,3 +244,24 @@ fn a_single_domain_record_naming_anything_else_below_the_top_refuses() {
         assert!(e.message.contains(name), "{extra}: {}", e.message);
     }
 }
+
+#[test]
+fn a_window_of_synthesize_keeps_the_power_intent_when_every_stage_of_it_does() {
+    let text = format!("{ONE_DOMAIN}{RETENTION}");
+    let (s, ok) = world(Some(&text));
+    assert!(ok);
+    let d = design(&s);
+    let window = |from: &str, to: &str| {
+        let meta = sc_cmd_synth::window_meta(&serde_json::json!({"from": from, "to": to}))
+            .expect("a window");
+        sc_app::session::guard_command(&meta, &d)
+    };
+    // `uniquify` alone keeps it, as the former command did; `map` and the whole pipeline do not.
+    window("uniquify", "uniquify").unwrap();
+    assert_eq!(window("map", "map").unwrap_err().code().as_str(), "PWI0014");
+    let whole = sc_cmd_synth::window_meta(&serde_json::json!({})).expect("the pipeline");
+    let e = sc_app::session::guard_command(&whole, &d).unwrap_err();
+    assert_eq!(e.code().as_str(), "PWI0014");
+    // A window with a bad name has no meta of its own: the runner takes the whole command's.
+    assert!(sc_cmd_synth::window_meta(&serde_json::json!({"from": "nope"})).is_none());
+}

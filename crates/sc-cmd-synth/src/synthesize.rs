@@ -255,6 +255,25 @@ fn plan(params: &SynthesizeParams) -> Result<Vec<StageName>, Diagnostic> {
     Ok(stages)
 }
 
+/// The meta of `synthesize` for the window that `params` name: the union of the metas of the
+/// stages the window runs, so its facts, knobs and power intent are those of the stages. The
+/// contract check of a flow and the guard of the runner read it. `None` when the params do not
+/// parse or name no stage; the caller then takes the meta of the whole command.
+#[must_use]
+pub fn window_meta(params: &serde_json::Value) -> Option<CommandMeta> {
+    static CACHE: std::sync::Mutex<Vec<(Vec<StageName>, CommandMeta)>> =
+        std::sync::Mutex::new(Vec::new());
+    let p: SynthesizeParams = serde_json::from_value(params.clone()).ok()?;
+    let stages = plan(&p).ok()?;
+    let mut cache = CACHE.lock().ok()?;
+    if let Some((_, m)) = cache.iter().find(|(s, _)| *s == stages) {
+        return Some(*m);
+    }
+    let meta = meta_of(&stages);
+    cache.push((stages, meta));
+    Some(meta)
+}
+
 struct SynthesizeCmd;
 
 /// Leaks a list that lives as long as the process: the meta of a command is `'static`.
@@ -271,7 +290,12 @@ fn push_new<T: PartialEq>(v: &mut Vec<T>, x: T) {
 
 /// The union of the metas of the stages.
 fn union_meta() -> CommandMeta {
-    let metas: Vec<CommandMeta> = StageName::ALL.iter().map(|s| s.body_meta()).collect();
+    meta_of(&StageName::ALL)
+}
+
+/// The meta of `synthesize` for `stages`: the union of their metas.
+fn meta_of(stages: &[StageName]) -> CommandMeta {
+    let metas: Vec<CommandMeta> = stages.iter().map(|s| s.body_meta()).collect();
     let (mut knobs, mut diagnostics, mut phases, mut optional) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let (mut analyses, mut progress): (Vec<&str>, Vec<(&str, &str)>) = (Vec::new(), Vec::new());

@@ -579,7 +579,7 @@ fn timing_columns_all(t: &timing::TimingRow) -> TimingColumns {
 
 /// The buffering columns of a synthesis row (`pulp/buffering.rs`): the design-rule violations
 /// before and after `opt.buffer` without wires (`nowire`) and on its trial placement (`trial`),
-/// the buffers, and the time, CPU time and peak memory of `opt.buffer` and `design.uniquify`.
+/// the buffers, and the time, CPU time and peak memory of `opt.buffer` and `uniquify stage`.
 #[derive(Debug, Serialize, Clone, PartialEq, Default)]
 pub(crate) struct BufferingColumns {
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -14,7 +14,7 @@ pub enum Corpus {
     /// The rtl-bench suite (`SC_RTL_BENCH`, `bench/corpus/rtl-bench.toml`).
     RtlBench,
     /// The EPFL combinational benchmark suite (`SC_EPFL`, `bench/corpus/epfl.toml`). Its rows
-    /// stop at `synth.logic_opt`: the suite has no clock and no constraints.
+    /// stop at `logic_opt stage`: the suite has no clock and no constraints.
     Epfl,
 }
 

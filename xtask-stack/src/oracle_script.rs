@@ -1,5 +1,5 @@
 //! `oracle logic-script`: the native ports of `sc-logic` against ABC on the script of the `abc`
-//! worker of `synth.logic_opt`, on real job inputs.
+//! worker of `logic_opt stage`, on real job inputs.
 //!
 //! The script is `RECIPE_A` (`strash; balance; rewrite; ...; resub -K 6 -N 2`), then
 //! `&get -n; &fraig -x -C <conflicts>; &dc2; &put`. The command compares, for each input AIG:
@@ -18,7 +18,7 @@
 //! For a job that is not isomorphic the command runs ABC on each prefix of the script and ours
 //! step by step (`recipe::recipe_a_steps`) and reports the first command after which they differ.
 //! Inputs are the AIG files of the folders given with `--dir` (the jobs that
-//! `synth.logic_opt` sends to the worker, dumped by the `record` mode of `sc_fake_abc`, see
+//! `logic_opt stage` sends to the worker, dumped by the `record` mode of `sc_fake_abc`, see
 //! below) and, with `--epfl`, the AIGER files of the EPFL suite (`SC_EPFL`).
 //!
 //! To dump the jobs of a design: write `record` to `<sc_fake_abc>.mode` and the folder to
@@ -492,7 +492,7 @@ pub fn run(
             || format!("{name} is not set (run inside `nix develop .#ref`)"),
         )?))
     };
-    // The worker of `synth.logic_opt` is the `yosys-abc` of the Yosys package; `--pin` runs the
+    // The worker of `logic_opt stage` is the `yosys-abc` of the Yosys package; `--pin` runs the
     // berkeley-abc of `nix/abc.nix` (the one of the parity rows) instead.
     let abc_bin = if pin {
         env("SC_ABC")?.join("bin/abc")

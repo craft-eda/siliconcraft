@@ -199,7 +199,7 @@ pub(crate) fn excluded_metric(name: &str) -> bool {
 }
 
 /// Prefixes of the metrics that exist at more than one thread only (the work counters of the
-/// parallel exact passes of `synth.map`). They are compared between commits at one thread count
+/// parallel exact passes of `map stage`). They are compared between commits at one thread count
 /// and left out of the comparison between thread counts.
 pub(crate) const THREAD_DEPENDENT_METRIC_PREFIXES: [&str; 1] = ["synth.map.exact_"];
 

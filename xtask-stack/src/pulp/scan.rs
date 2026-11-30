@@ -4,8 +4,8 @@
 //! With the knob on, the flows add steps; with it off or absent they are what they were. The
 //! steps in order:
 //!
-//! - synthesis: `dft_check`, `dft_insert`, `dft_check_after` after `design.uniquify` (after
-//!   `synth.map` in a flow without it), then `dft_stil` and `dft_report` after the netlist (the
+//! - synthesis: `dft_check`, `dft_insert`, `dft_check_after` after `uniquify stage` (after
+//!   `map stage` in a flow without it), then `dft_stil` and `dft_report` after the netlist (the
 //!   hand-off of the netlist, with no placement);
 //! - placement: `dft_reorder` and `dft_check_placed` after `pins_again`, before the repair;
 //! - end of the flow: `scan_def` (the DEF with its `SCANCHAINS`), `scan_stil` and `scan_report`

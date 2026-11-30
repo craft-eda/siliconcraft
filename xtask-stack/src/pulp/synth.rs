@@ -1,9 +1,9 @@
 //! `bench corpus synth`: the synthesis flow of our platform over the PULP variants.
 //!
-//! The flow: `lib.load` (sky130 HD), `read`, `elaborate`, `synth.lower`,
-//! `synth.remove_unread`, `synth.logic_opt`, `synth.clock_gating`, `io.read_sdc` (the SDC of the variant, which
-//! `synth.map` requires), `synth.map` (for area), `design.uniquify`,
-//! `synth.insert_ties`, the design-rule steps of buffering (`BACK_STEPS`), `synth.check` and
+//! The flow: `lib.load` (sky130 HD), `read`, `elaborate`, `lower stage`,
+//! `dce stage`, `logic_opt stage`, `clock_gating stage`, `io.read_sdc` (the SDC of the variant, which
+//! `map stage` requires), `map stage` (for area), `uniquify stage`,
+//! `ties stage`, the design-rule steps of buffering (`BACK_STEPS`), `synth.check` and
 //! `io.write_verilog`. Each step is one
 //! `sc run --from S --to S` that resumes from the run of the step before, and runs under
 //! the hidden `bench corpus measure`, so every step has its wall time, CPU time and peak memory,
@@ -144,13 +144,13 @@ pub(crate) fn equiv_row(text: &str) -> Result<EquivRow> {
 /// What the flow does between the technology map and the check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub(crate) enum Buffering {
-    /// `design.uniquify`, `timing.drc`, `opt.buffer` and `timing.drc` again.
+    /// `uniquify stage`, `timing.drc`, `opt.buffer` and `timing.drc` again.
     Full,
-    /// The logical mode: `design.uniquify`, the timing remap and `opt.logical_trees`, the
+    /// The logical mode: `uniquify stage`, the timing remap and `opt.logical_trees`, the
     /// buffer trees of the nets that one stage of the largest buffer cannot carry, before any
     /// placement. No trial placement and no design-rule step.
     Logical,
-    /// The mode of the stored rows that ran a second map for delay after `design.uniquify`:
+    /// The mode of the stored rows that ran a second map for delay after `uniquify stage`:
     /// read from a record, never run.
     #[value(skip)]
     #[allow(
@@ -186,16 +186,16 @@ pub(crate) const TREES_LOGICAL: &str = "trees_logical";
 /// [`DRC_KNOBS`]); the count on the trial placement is in the output of `opt.buffer`.
 /// `trees_logical` builds the trees of the mode `Logical` with the same timer knobs.
 const BACK_STEPS: [(&str, &str, &[Buffering]); 16] = [
-    ("lower", "synth.lower", ALL),
-    ("sweep", "synth.remove_unread", ALL),
-    ("opt", "synth.logic_opt", ALL),
-    ("clock_gate", "synth.clock_gating", ALL),
+    ("lower", "synthesize:lower", ALL),
+    ("sweep", "synthesize:dce", ALL),
+    ("opt", "synthesize:logic_opt", ALL),
+    ("clock_gate", "synthesize:clock_gating", ALL),
     ("constraints", "io.read_sdc", ALL),
-    ("datapath", "synth.datapath", ALL),
-    ("map", "synth.map", ALL),
-    ("uniquify", "design.uniquify", BUFFERED),
+    ("datapath", "synthesize:datapath", ALL),
+    ("map", "synthesize:map", ALL),
+    ("uniquify", "synthesize:uniquify", BUFFERED),
     ("remap", "opt.remap_timing", BUFFERED),
-    ("ties", "synth.insert_ties", ALL),
+    ("ties", "synthesize:ties", ALL),
     (TREES_LOGICAL, "opt.logical_trees", LOGICAL_ONLY),
     ("drc_before", "timing.drc", FULL_ONLY),
     ("buffer", "opt.buffer", FULL_ONLY),
@@ -923,7 +923,7 @@ fn back_steps(
 }
 
 /// The `[[step]]` texts after the front steps; `cons` are the constraint files of the variant
-/// (`synth.map` requires the fact `constraints`). With `signoff`, `opt.buffer` writes its trial
+/// (`map stage` requires the fact `constraints`). With `signoff`, `opt.buffer` writes its trial
 /// placement to `SIGNOFF_DIR/design.def`. With `scan` (the file of the shift mode) the steps of
 /// the scan variant are in the list.
 fn back_steps_with(
@@ -1234,7 +1234,10 @@ fn keep_output(work: &Path, step: &str, status: Status, log: &str) {
         && status == Status::Ok
         && let Ok(json) = timing::first_json(log)
     {
-        let _ = std::fs::write(work.join(format!("{step}.output.json")), json);
+        let _ = std::fs::write(
+            work.join(format!("{step}.output.json")),
+            super::step_output::unwrap_stage(json),
+        );
     }
 }
 
@@ -2274,7 +2277,7 @@ fn clean(work: &Path) {
     let _ = std::fs::remove_dir_all(work.join("out"));
 }
 
-/// The step after which a variant stops: `--to`, or `opt` (`synth.logic_opt`) for the EPFL
+/// The step after which a variant stops: `--to`, or `opt` (`logic_opt stage`) for the EPFL
 /// corpus, whose circuits have no clock and no constraints.
 fn stop_step(o: &Options) -> Option<String> {
     match (&o.to, o.corpus) {
@@ -2334,7 +2337,7 @@ fn best_table(env: &Env, work: &Path, v: &Variant) -> Result<String> {
 }
 
 /// The output `aig` of an EPFL row: the two-input ANDs and the levels of the AIG of the Bit IR in
-/// the checkpoint of `synth.logic_opt` (an XOR counted as three ANDs, as `bench aig-stats`
+/// the checkpoint of `logic_opt stage` (an XOR counted as three ANDs, as `bench aig-stats`
 /// counts). The circuits are one module, so per module and inlined agree.
 fn aig_output(env: &Env, work: &Path, top: &str) -> Result<(serde_json::Value, serde_json::Value)> {
     use sc_bit::{BIT, BitIr};
@@ -2364,7 +2367,7 @@ fn aig_output(env: &Env, work: &Path, top: &str) -> Result<(serde_json::Value, s
     ))
 }
 
-/// The output `lut6` of an EPFL row: the LUT-6 cover of the Bit IR after `synth.logic_opt` in
+/// The output `lut6` of an EPFL row: the LUT-6 cover of the Bit IR after `logic_opt stage` in
 /// both modes (`size`: least tables; `depth`: least levels over the kept cuts, then least
 /// tables), each with the seconds it took, and checked against the Bit IR by simulation. A
 /// table that differs from its cone is an error of the row.
@@ -2600,7 +2603,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
             }
             (None, Corpus::Pulp) => None,
             (None, Corpus::Epfl) => {
-                Some("none: the suite has no clock; the rows stop at synth.logic_opt".to_owned())
+                Some("none: the suite has no clock; the rows stop at `logic_opt` stage".to_owned())
             }
         },
         constraint_files,
@@ -2692,7 +2695,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     if o.corpus == Corpus::Epfl && (o.record || o.to.is_some() || o.period_ps.is_some()) {
         bail!(
             "--record, --to and --period-ps are not for the EPFL corpus: its rows stop at \
-             synth.logic_opt, have no clock, and are not recorded yet"
+             `logic_opt` stage, have no clock, and are not recorded yet"
         );
     }
     if (o.best || o.abc_scripts) && o.corpus != Corpus::Epfl {
@@ -3276,17 +3279,17 @@ mod tests {
                 } else {
                     let steps: Vec<&str> = r.steps.iter().map(|x| x.step.as_str()).collect();
                     // A file from before the buffering steps has the steps without it, and a file from before
-                    // `synth.remove_unread` joined the flow has no `sweep`.
+                    // `dce stage` joined the flow has no `sweep`.
                     let mode = recorded_mode(r.buffering.as_ref().map(|c| c.mode.as_str()));
                     let mut expected = steps_of(mode);
                     // A file from before the remap step has no `remap`, and a file from before
-                    // `synth.clock_gating` has no `clock_gate`.
+                    // `clock_gating stage` has no `clock_gate`.
                     for step in ["sweep", "remap", "clock_gate", "datapath"] {
                         if !steps.contains(&step) {
                             expected.retain(|x| *x != step);
                         }
                     }
-                    // A file from before `synth.lower` did the inlining has the steps `inline`
+                    // A file from before `lower stage` did the inlining has the steps `inline`
                     // and `sweep_flat` after `sweep`.
                     for step in ["inline", "sweep_flat"] {
                         if steps.contains(&step) {
@@ -4054,10 +4057,10 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             assert_eq!(at("map"), at("datapath") + 1, "{mode:?}");
             let text = back_steps(Path::new("/c.sdc"), None, mode, false).unwrap();
             let sweep = text
-                .find("synth.remove_unread")
+                .find("from = \"dce\"")
                 .expect("the step is written");
-            assert!(text.find("synth.lower").unwrap() < sweep, "{mode:?}");
-            assert!(sweep < text.find("synth.logic_opt").unwrap(), "{mode:?}");
+            assert!(text.find("from = \"lower\"").unwrap() < sweep, "{mode:?}");
+            assert!(sweep < text.find("from = \"logic_opt\"").unwrap(), "{mode:?}");
         }
     }
 
@@ -4111,14 +4114,14 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             abc_scripts: false,
             best: false,
         };
-        // The default flow has exactly one `synth.map`, for area.
+        // The default flow has exactly one `map stage`, for area.
         let v = o.steps();
         let maps = |v: &[&str]| {
             v.iter()
                 .filter(|s| {
                     BACK_STEPS
                         .iter()
-                        .any(|(p, c, _)| p == *s && *c == "synth.map")
+                        .any(|(p, c, _)| p == *s && *c == "synthesize:map")
                 })
                 .count()
         };
@@ -4144,14 +4147,12 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         );
         let text = back_steps(Path::new("/c.sdc"), None, Buffering::Full, false).unwrap();
         assert!(!text.contains("map.objective"), "{text}");
-        assert_eq!(text.matches("command = \"synth.map\"").count(), 1, "{text}");
-        for c in [
-            "design.uniquify",
-            "opt.buffer",
-            "synth.insert_ties",
-            "synth.check",
-        ] {
+        assert_eq!(text.matches("from = \"map\"").count(), 1, "{text}");
+        for c in ["opt.buffer", "synth.check"] {
             assert!(text.contains(&format!("command = \"{c}\"")), "{c}");
+        }
+        for stage in ["uniquify", "ties"] {
+            assert!(text.contains(&format!("from = \"{stage}\"")), "{stage}");
         }
     }
 
@@ -4178,9 +4179,10 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             .unwrap()
         };
         let full = text(Buffering::Full);
-        for c in ["design.uniquify", "opt.buffer", "timing.drc"] {
+        for c in ["opt.buffer", "timing.drc"] {
             assert!(full.contains(&format!("command = \"{c}\"")), "{c}");
         }
+        assert!(full.contains("from = \"uniquify\""));
         assert_eq!(full.matches("command = \"timing.drc\"").count(), 2);
         // Both design-rule steps read the Liberty tables, and only they.
         assert_eq!(full.matches(DRC_KNOBS.trim()).count(), 2);
@@ -4216,7 +4218,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             ),
             "{signoff}"
         );
-        assert!(!text(Buffering::Off).contains("design.uniquify"));
+        assert!(!text(Buffering::Off).contains("from = \"uniquify\""));
         // The steps that the row reads print their output.
         assert_eq!(OUTPUT_STEPS[..2], ["datapath", "remap"]);
         assert_eq!(

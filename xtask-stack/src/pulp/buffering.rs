@@ -1,11 +1,11 @@
 //! The buffering columns of a synthesis row: the design-rule violations before and after
 //! `opt.buffer` in both wire views, the buffers and their area, and the size of the netlist
-//! that `design.uniquify` makes.
+//! that `uniquify stage` makes.
 //!
 //! The view without wires is the output of `timing.drc` (`timing.wire = none`) before and after
 //! the buffers. The view with the trial wires is the pair of counts that `opt.buffer` reports on
 //! its own trial placement (the view the repair works on; owner decision N7). Times and memory
-//! of `opt.buffer` and `design.uniquify` are the rows of their steps.
+//! of `opt.buffer` and `uniquify stage` are the rows of their steps.
 
 use std::collections::BTreeMap;
 
@@ -61,7 +61,7 @@ pub(crate) struct BufferingRow {
     /// The `OPT` diagnostics of `opt.buffer` by code, counted in its log.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub codes: BTreeMap<String, u64>,
-    /// Bytes and modules of the written netlist (the cost of the copies of `design.uniquify`).
+    /// Bytes and modules of the written netlist (the cost of the copies of `uniquify stage`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub netlist_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

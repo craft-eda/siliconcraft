@@ -48,7 +48,7 @@
 //! them are written again here in reduced form, because `synth.rs` keeps them private to its
 //! own module. The step list itself (paths and commands) is the one piece that must read the
 //! same as `synth.rs`'s `BACK_STEPS` in full buffering mode, since the whole point is to continue
-//! the same synthesis flow into placement; `synth.lower` inlines in both (`hier.mode` is flat), and `synth.check` reads a flat golden of a
+//! the same synthesis flow into placement; `lower stage` inlines in both (`hier.mode` is flat), and `synth.check` reads a flat golden of a
 //! flat netlist.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -790,7 +790,7 @@ pub(crate) fn stage_of(step: &str) -> Option<&'static str> {
         || step == "setup"
         // The delay map of the files recorded before the flows left it out.
         || step == "map_delay"
-        // The steps of the files recorded before `synth.lower` did the inlining.
+        // The steps of the files recorded before `lower stage` did the inlining.
         || step == "inline"
         || step == "sweep_flat"
     {
@@ -3644,7 +3644,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         );
     }
     if o.corpus == Corpus::Epfl {
-        bail!("--corpus epfl has no place and route: its rows stop at synth.logic_opt");
+        bail!("--corpus epfl has no place and route: its rows stop at `logic_opt` stage");
     }
     let budgets = budget::Budgets::load()?;
     let pkg = o.corpus.package()?;
@@ -5840,9 +5840,9 @@ mod tests {
             ],
             "{text}"
         );
-        // The flow has the one area map and one `design.uniquify`.
-        assert_eq!(text.matches("command = \"synth.map\"").count(), 1, "{text}");
-        assert_eq!(text.matches("command = \"design.uniquify\"").count(), 1);
+        // The flow has the one area map and one `uniquify stage`.
+        assert_eq!(text.matches("from = \"map\"").count(), 1, "{text}");
+        assert_eq!(text.matches("from = \"uniquify\"").count(), 1);
         let legal = |p: &str| {
             flow0["step"]
                 .as_array()
@@ -7183,16 +7183,16 @@ mod tests {
     fn the_synthesis_order_is_the_step_list_of_main() {
         // The paths and commands of the synthesis steps of the flow, pinned.
         let pinned: [(&str, &str); 15] = [
-            ("lower", "synth.lower"),
-            ("sweep", "synth.remove_unread"),
-            ("opt", "synth.logic_opt"),
-            ("clock_gate", "synth.clock_gating"),
+            ("lower", "synthesize:lower"),
+            ("sweep", "synthesize:dce"),
+            ("opt", "synthesize:logic_opt"),
+            ("clock_gate", "synthesize:clock_gating"),
             ("constraints", "io.read_sdc"),
-            ("datapath", "synth.datapath"),
-            ("map", "synth.map"),
-            ("uniquify", "design.uniquify"),
+            ("datapath", "synthesize:datapath"),
+            ("map", "synthesize:map"),
+            ("uniquify", "synthesize:uniquify"),
             ("remap", "opt.remap_timing"),
-            ("ties", "synth.insert_ties"),
+            ("ties", "synthesize:ties"),
             ("drc_before", "timing.drc"),
             ("buffer", "opt.buffer"),
             ("drc_after", "timing.drc"),

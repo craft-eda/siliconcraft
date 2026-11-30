@@ -1,12 +1,12 @@
 //! `bench flat-map`: our mapper against ABC's `&nf` on the identical cut, at the map output.
 //!
-//! The cut is what `synth.map` covers: after `map_seq`, the literals that
+//! The cut is what `map stage` covers: after `map_seq`, the literals that
 //! `sc_synth::map::netlist::demands` lists (flop pins, ports, cell inputs) are the outputs of one
 //! AIG per module in that order, and the sources that logic does not compute are its inputs
 //! (`sc_synth::cut_dump`; an xor node is three ANDs). The AIGs are written as binary AIGER to
 //! `target/bench/flat-map/<design>/cuts/m<k>.aig` (`m<k>.sinks.txt` names what reads each output).
 //!
-//! Ours is the netlist of the `map` step of the corpus flow (the area map, as `synth.map` makes
+//! Ours is the netlist of the `map` step of the corpus flow (the area map, as `map stage` makes
 //! it with its defaults), unchanged. ABC's side is the pinned `yosys-abc` next to `SC_YOSYS` on each
 //! AIG, with a Liberty file cut down to the cells our mapper may use (`MatchLib::comb_cells`: the
 //! same `dont_use`, flag and special-purpose rules, written in library order so the file is
@@ -465,7 +465,7 @@ pub fn run(root: &Path, o: &Opts) -> Result<()> {
     )?)?;
     // The map of the flow runs with the defaults of the `map.*` knobs: the flow gets no knob of
     // that namespace here (the sets are the equivalence knobs only), so `MapOpts::default()` is
-    // what `synth.map` ran with. A set that touched `map.*` would make the cut differ.
+    // what `map stage` ran with. A set that touched `map.*` would make the cut differ.
     let opts = MapOpts::default();
     for d in &o.designs {
         let entry = table_text.get(d).with_context(|| {

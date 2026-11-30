@@ -1,8 +1,8 @@
 //! `bench corpus synth --windows N`: how far the logic of a row is from the exact optimum,
 //! window by window (`sc_synth::exact::windows`, plan slice B2b).
 //!
-//! After the flow, the row opens the checkpoint of `synth.logic_opt` (the Bit IR) and, when the
-//! flow went past `synth.map`, the checkpoint of `synth.map` (the netlist, read back as a Bit IR
+//! After the flow, the row opens the checkpoint of `logic_opt stage` (the Bit IR) and, when the
+//! flow went past `map stage`, the checkpoint of `map stage` (the netlist, read back as a Bit IR
 //! by `sc_synth::map::import`, so every cell is expanded to its XAG gates). On each, `N` logic
 //! nodes are drawn from `--window-seed` and every kept cut of 4 to 6 leaves of each is a window:
 //! the cone that only the root reads, in XAG gates, against the exact optimum of its table

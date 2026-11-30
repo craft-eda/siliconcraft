@@ -1,14 +1,14 @@
 //! `bench corpus synth --corpus epfl --abc-scripts`: a research table that says where the LUT-6
 //! gap of an EPFL circuit comes from.
 //!
-//! Per circuit it takes the AIG that `synth.logic_opt` reads (the checkpoint of the step
+//! Per circuit it takes the AIG that `logic_opt stage` reads (the checkpoint of the step
 //! `sweep`) and the AIG it writes (`opt`), and runs published ABC scripts on the first through
 //! the pinned `abc` worker (the command line of `logic_opt::abc::AbcExchange`, `-q "read_aiger
 //! in.aig; <script>; write_aiger out.aig"`, run as a process in a scratch folder, never
 //! linked). Three kinds of rows:
 //!
 //! - `trace`: every command of the current script and of the SAT sweeping script of
-//!   `synth.logic_opt` (`abc::RECIPE_A`, `abc::sat_sweep`), the AIG after each one written to
+//!   `logic_opt stage` (`abc::RECIPE_A`, `abc::sat_sweep`), the AIG after each one written to
 //!   its own file, so a command that does nothing shows as an equal row;
 //! - `aig`: a script that ends in an AIG; the AIG is covered by our LUT-6 cover
 //!   (`map::lut::lut_cover`, size mode), the same cover as the `lut6` output of the row;
@@ -382,11 +382,11 @@ pub(crate) fn table(work: &Path, id: &str, top: &str, conflicts: u64) -> Result<
             "{stage:<10} {:<30} {:>7} {:>6} {:>7} {:>6}",
             "(as exported)", base.ands, base.levels, base.luts, base.lut_levels
         );
-        // The trace of `synth.logic_opt` only on its input.
+        // The trace of `logic_opt stage` only on its input.
         if stage == "sweep" {
             trace(&abc, &dir, &file, conflicts, &mut out)?;
         }
-        // The scripts on the input of `synth.logic_opt`; the sweep input only.
+        // The scripts on the input of `logic_opt stage`; the sweep input only.
         if stage != "sweep" {
             continue;
         }
@@ -436,7 +436,7 @@ fn row(abc: &Path, dir: &Path, input: &Path, kind: Kind, script: &str) -> Result
     }
 }
 
-/// Every command of the scripts of `synth.logic_opt` on `input`, the AIG after each written.
+/// Every command of the scripts of `logic_opt stage` on `input`, the AIG after each written.
 fn trace(abc: &Path, dir: &Path, input: &Path, conflicts: u64, out: &mut String) -> Result<()> {
     let mut cmds: Vec<String> = RECIPE_A.split(';').map(|s| s.trim().to_owned()).collect();
     cmds.extend(sat_sweep(conflicts).split(';').map(|s| s.trim().to_owned()));

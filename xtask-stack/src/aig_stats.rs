@@ -1,7 +1,7 @@
 //! `bench aig-stats`: the AIG volume and depth of our flow and of the reference, per design.
 //!
-//! Ours: the checkpoints of `synth.lower`, `synth.remove_unread`, `synth.logic_opt` and the one
-//! right before `synth.map` (after `io.read_sdc`, which changes no logic) of the corpus flow. The
+//! Ours: the checkpoints of `lower stage`, `dce stage`, `logic_opt stage` and the one
+//! right before `map stage` (after `io.read_sdc`, which changes no logic) of the corpus flow. The
 //! logic of each module between its sources (input bits, register, cell and instance outputs)
 //! and its sinks (output ports, register, cell and instance pins) is one AIG
 //! (`sc_bit::aiger::module_job`, an xor as three ANDs); its size is the number of ANDs and its
@@ -11,7 +11,7 @@
 //!   deepest module as the depth (a path stops at an instance boundary), and
 //! - inlined: the AIG of the design with every instance copied into one module
 //!   (`sc_bit::flat::inline_all`). The logic is that of the netlist, so the copy changes no gate,
-//!   its AND count equals the per-module sum and only its depth differs. `synth.lower` makes
+//!   its AND count equals the per-module sum and only its depth differs. `lower stage` makes
 //!   the same copy with `hier.mode = flat`, before the logic optimisation, which this tool does
 //!   not run,
 //!

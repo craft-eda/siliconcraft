@@ -29,6 +29,7 @@ mod uniquify;
 
 pub use codes::CODES;
 pub use pipelines::PIPELINES;
+pub use synthesize::window_meta;
 
 /// The meta of a stage of `synthesize` that has a body, by the id of the former step
 /// (`synth.lower`, `synth.remove_unread`, `synth.logic_opt`, `synth.clock_gating`,

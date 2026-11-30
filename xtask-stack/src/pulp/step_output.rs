@@ -22,7 +22,32 @@ pub(crate) fn step_output(status: Status, log: &str) -> Option<Value> {
         .into_iter::<Value>()
         .next()?
         .ok()?;
-    Some(shorten(value))
+    Some(shorten(stage_output(value)))
+}
+
+/// The output of the one stage that a `synthesize` window ran: the object has `stages` with one
+/// name and the output of that stage under it. Every other output is as it is, so a row keeps
+/// the fields it had when the stages were commands.
+/// [`stage_output`] on the text of a printed output, written back as JSON text. An output that
+/// does not parse is returned as it is.
+pub(crate) fn unwrap_stage(json: &str) -> String {
+    serde_json::from_str::<Value>(json).map_or_else(
+        |_| json.to_owned(),
+        |v| serde_json::to_string_pretty(&stage_output(v)).unwrap_or_else(|_| json.to_owned()),
+    )
+}
+
+fn stage_output(value: Value) -> Value {
+    let one = value
+        .get("stages")
+        .and_then(Value::as_array)
+        .filter(|s| s.len() == 1)
+        .and_then(|s| s[0].as_str())
+        .map(str::to_owned);
+    match one {
+        Some(name) if value.get(&name).is_some() => value[&name].clone(),
+        _ => value,
+    }
 }
 
 /// The size in bytes of the checkpoint `<step>.sckpt` that the step wrote in `run_dir`

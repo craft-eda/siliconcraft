@@ -1175,8 +1175,8 @@ hashed as before.\n\n\
 ```toml\n\
 [[step]]\n\
 path = \"gate\"\n\
-command = \"synth.clock_gating\"\n\
-pipeline = \"bit(clock_gating{min_width=2})\"\n\
+command = \"synthesize\"\n\
+pipeline = \"bit(seq_constprop, scorr, dce, clock_gating{min_width=2})\"\n\
 ```\n\n\
 The text is an anchor, the IR of the command (`word`, `bit`, `netlist` or `placed`), and a list of \
 passes in parentheses. A pass may have options in braces. A nest `unit(...)` runs its list per \

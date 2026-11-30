@@ -5,7 +5,7 @@
 //! area, cells, levels, fanout and span are recorded (`sc_synth::adders::adder_row`). The model
 //! is the M1 cell line of step 2 at the default `timing.gain_target`, no wire, the sky130 kit
 //! library with the `dont_use` of `bench/reference/synth.toml`. Each candidate is also priced
-//! by the library tables: the module goes through `synth.map` (the area map of the flow) and the
+//! by the library tables: the module goes through `map stage` (the area map of the flow) and the
 //! netlist timer (`timing.delay_calc = correlate`, the Liberty tables at the real loads, no wire)
 //! times it with the inputs at the profile (`set_input_delay` per bit, the reference inverter as
 //! driving cell, the fanout-of-4 load of the kit on every output); the row gets that delay and
@@ -201,7 +201,7 @@ fn library(root: &Path) -> Result<(sc_db::LibSet, Vec<String>)> {
 }
 
 /// The delay (ps, the latest output arrival) and the Liberty area (um2) of the candidate under
-/// the library tables: `synth.map` of the module, then `timing.summary` with
+/// the library tables: `map stage` of the module, then `timing.summary` with
 /// `timing.delay_calc = correlate` and no wire, the inputs at `arrive` (ps, bit by bit: a, b).
 fn nldm_row(
     reg: &sc_app::Registry,
@@ -255,8 +255,15 @@ fn nldm_row(
             .run_json(ctx, serde_json::json!({}))
             .map_err(|d| format!("{name}: {} {}", d.code().as_str(), d.message))
     };
-    let map = run(&mut ctx, "synth.map")?;
-    let area = map["area_um2"].as_f64().unwrap_or(0.0);
+    // The `map` stage of `synthesize` alone: its output is under its name.
+    let run_window = |ctx: &mut sc_kernel::Ctx, stage: &str| {
+        reg.command("synthesize")
+            .ok_or_else(|| "synthesize is not registered".to_owned())?
+            .run_json(ctx, serde_json::json!({"from": stage, "to": stage}))
+            .map_err(|d| format!("synthesize {stage}: {} {}", d.code().as_str(), d.message))
+    };
+    let map = run_window(&mut ctx, "map")?;
+    let area = map["map"]["area_um2"].as_f64().unwrap_or(0.0);
     let sum = run(&mut ctx, "timing.summary")?;
     let wns = sum["checks"][0]["total"]["wns"]
         .as_f64()
@@ -559,7 +566,7 @@ pub(crate) fn run(root: &Path, opts: &Opts) -> Result<()> {
     println!(
         "bench arith: model = Liberty tables at the real loads plus the wire of the span (the \
          pricing of the selection); m1 = cell line at gain {gain}, one stage {:.1} ps, no wire; \
-         nldm = synth.map and the netlist timer (correlate, no wire)",
+         nldm = `map` stage and the netlist timer (correlate, no wire)",
         ps(stage)
     );
     println!(

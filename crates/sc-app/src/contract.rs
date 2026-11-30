@@ -44,6 +44,19 @@ fn metas<'a>(
 ) -> impl Iterator<Item = (&'a str, CommandFacts)> + 'a {
     parts(step).into_iter().filter_map(move |p| {
         let meta = reg.command(p.command)?.meta();
+        // `synthesize` has the contract of the stages its window runs.
+        let meta = if p.place == "step" && p.command == "synthesize" {
+            let mut window = serde_json::Map::new();
+            for k in ["buffering", "from", "to"] {
+                if let Some(v) = p.param(k) {
+                    window.insert(k.to_owned(), v.clone());
+                }
+            }
+            let params = serde_json::Value::Object(window);
+            sc_cmd_synth::window_meta(&params).unwrap_or(meta)
+        } else {
+            meta
+        };
         let named = (p.place == "step")
             .then_some(step.pipeline.as_deref())
             .flatten()

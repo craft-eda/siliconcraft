@@ -5,12 +5,12 @@
 //! `nix/epfl-best.nix`), BLIF `.names` tables read by `sc-blif`. Per circuit the command
 //!
 //! 1. checks the published netlist against the original circuit (the AIG of the Bit IR after
-//!    `synth.lower`): ports paired by name, or by position when the netlist has anonymous names (`pi0`, `n2`), then the SAT sweep of `sc-check` with 256 random
+//!    `lower stage`): ports paired by name, or by position when the netlist has anonymous names (`pi0`, `n2`), then the SAT sweep of `sc-check` with 256 random
 //!    patterns first (`oracle_logic::prove_sc`);
 //! 2. measures the structure of six LUT-6 networks (see [`Graph`]): the published one, our
-//!    size cover of the original before and after `synth.logic_opt`, our size cover of the
+//!    size cover of the original before and after `logic_opt stage`, our size cover of the
 //!    published netlist as an AIG with nothing between, and the flow of `synth` run on the
-//!    published netlist written as Verilog, covered before and after `synth.logic_opt`;
+//!    published netlist written as Verilog, covered before and after `logic_opt stage`;
 //! 3. for the arbiter, describes the logic that consecutive grants share.
 //!
 //! The reader of the BLIF files is `sc_blif`; the conversion to Verilog here writes one `assign`
@@ -840,7 +840,7 @@ pub(crate) fn report(i: &Inputs<'_>) -> Result<String> {
         align(&blif_aig, &orig_aig).and_then(|(a, how)| Ok((prove_sc(&orig_aig, &a)?, how)));
     let _ = writeln!(
         out,
-        "  {} .names nodes, {} inputs, {} outputs, AIG of the netlist {} ANDs; check against the circuit after synth.lower \
+        "  {} .names nodes, {} inputs, {} outputs, AIG of the netlist {} ANDs; check against the circuit after `lower` stage \
          (256 random patterns, then the SAT sweep of sc-check, 1000 conflicts a pair): {}",
         nets,
         model.inputs.len(),
