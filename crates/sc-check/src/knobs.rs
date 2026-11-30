@@ -1,4 +1,4 @@
-//! The knobs of the self-checks. The app registers them; `synth.lower` reads `sim_words`,
+//! The knobs of the self-checks. `sc-app` registers them (`sc-cmd-synth` and `sc-cmd-timing` read them); `synth.lower` reads `sim_words`,
 //! `synth.map` and `synth.check` read all.
 
 sc_api::knobs! {

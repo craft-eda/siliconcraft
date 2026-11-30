@@ -37,7 +37,4 @@ serde_json = { workspace = true }
 
 [dev-dependencies]
 sc-frontend = { path = "../sc-frontend", features = ["testing"] }
-sc-libbuild = { path = "../sc-libbuild" }
 sc-opt = { path = "../sc-opt", features = ["testing"] }
-sc-testdata = { path = "../sc-testdata" }
-tempfile = "3.27.0"

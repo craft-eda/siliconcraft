@@ -15,8 +15,10 @@ use crate::codes::{self, registered};
 use crate::equiv::knobs::all_defs;
 use crate::knobs::{DiagKnobs, RunKnobs};
 use crate::param_path::{classified_strings, is_file_param};
+use sc_check::CheckKnobs;
 use sc_place::knobs::DpKnobs;
-use sc_synth::RunSelfCheck;
+use sc_sat::SatKnobs;
+use sc_synth::{MapKnobs, RunSelfCheck, SynthKnobs};
 use sc_timing::{HfnKnobs, TimingKnobs, WireKnobs};
 use sc_worker::WorkerKnobs;
 
@@ -128,6 +130,10 @@ fn pending(reg: &mut dyn sc_api::command::Registry<Ctx>, _build: &BuildId) {
 /// The knobs of the application and of the domain crates.
 fn add_standard_knobs(reg: &mut Registry) {
     sc_api::command::Registry::add_knobs(reg, RunKnobs::defs());
+    sc_api::command::Registry::add_knobs(reg, SynthKnobs::defs());
+    sc_api::command::Registry::add_knobs(reg, MapKnobs::defs());
+    sc_api::command::Registry::add_knobs(reg, CheckKnobs::defs());
+    sc_api::command::Registry::add_knobs(reg, SatKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, DiagKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, WorkerKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, TimingKnobs::defs());
@@ -166,7 +172,7 @@ pub(crate) fn entries() -> [CrateEntry<Ctx, BuildId>; 6] {
         },
         CrateEntry {
             krate: "sc-cmd-synth",
-            about: "The synthesis, `design.uniquify` and design for test commands.",
+            about: "The synthesis, `design.uniquify` and design for test commands (`APP`).",
             codes: &[],
             register: |reg, _| sc_cmd_synth::register(reg),
         },

@@ -5167,14 +5167,12 @@ dependencies = [
  "sc-frontend",
  "sc-io",
  "sc-kernel",
- "sc-libbuild",
  "sc-opt",
  "sc-pass",
  "sc-power-intent",
  "sc-sat",
  "sc-stil",
  "sc-synth",
- "sc-testdata",
  "sc-text",
  "sc-timing",
  "sc-word",
@@ -5182,7 +5180,6 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
- "tempfile",
 ]
 
 [[package]]

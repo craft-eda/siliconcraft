@@ -136,7 +136,7 @@ The links are proved in parallel, costliest first (the cost is the size of the m
 
 ### Decision
 
-`io.write_stil` writes the test protocol of the chains in the record as STIL, the text form that tools which make test patterns read: IEEE Std 1450-1999 [@stil1450] with the design statements of IEEE Std 1450.1-2005 [@stil14501]. It is the hand-off to such a tool; no patterns are written. The model and the writer are the narrow crate `sc-stil`, which has no database; `sc-dft` maps the record and the netlist to that model (`sc_dft::stil::protocol`), and `io.write_stil` in `sc-app` writes the file.
+`io.write_stil` writes the test protocol of the chains in the record as STIL, the text form that tools which make test patterns read: IEEE Std 1450-1999 [@stil1450] with the design statements of IEEE Std 1450.1-2005 [@stil14501]. It is the hand-off to such a tool; no patterns are written. The model and the writer are the narrow crate `sc-stil`, which has no database; `sc-dft` maps the record and the netlist to that model (`sc_dft::stil::protocol`), and `io.write_stil` in `sc-cmd-synth` writes the file.
 
 The header is `STIL 1.0 { Design 2005; }`. The file has:
 

@@ -1,7 +1,8 @@
 //! The knob sets of the synthesis commands.
 //!
-//! `SynthKnobs` is registered by `sc-app`, because the pass runner reads it. The other sets are
-//! registered by the command that first reads them.
+//! `SynthKnobs`, `MapKnobs`, `CheckKnobs` and `SatKnobs` are registered by `sc-app`, because the
+//! synthesis and the optimisation commands both read them. The other sets are registered by
+//! `sc-cmd-synth`.
 
 use std::collections::BTreeMap;
 

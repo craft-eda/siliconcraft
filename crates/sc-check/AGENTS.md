@@ -12,7 +12,7 @@ Layer 3, see `xtask/layers.toml`; may use `sc-sat`, its same-layer exception. Ow
 - structural hashing (`hash.rs`): `Strash`, one table of the gates of both circuits by kind and normalised fanins read through their replacements;
 - the sweep (`sweep.rs`): `check_comb`, `check_comb_stop`, `check_comb_hinted` with `Hint` (candidate pairs the caller knows, asked first), `check_comb_outputs` with `PairIndex` (the same for some outputs only), `CheckOpts`, `CheckReport` (with `merged`, the pairs proved and merged by SAT, local matching or a hint, `hashed`, the gates merged by hashing, `rounds`, `asked` and `stopped`), `OutStatus`, `Stop`, `MEMBER_TRIES`;
 - local matching (`local.rs`): `local_match` and `Fanouts`, a node of the second circuit matched to a node of the first by its truth table over merged points; `table_equal`, the same proof against a given literal over the inputs of a cell (for hints). Local matching tries the cut at every merged point, then, when that cut met a gate merged by hashing (`Encoder::hashed`), whose partner can depend on the other points, the cut through the hashed gates;
-- the knob set `CheckKnobs` (`knobs.rs`, namespace `check`: `sim_words`, `escalation_conflicts`, `local_match`), registered by `sc-app` and read by `synth.lower`, `synth.map` and `synth.check`;
+- the knob set `CheckKnobs` (`knobs.rs`, namespace `check`: `sim_words`, `escalation_conflicts`, `local_match`), registered by `sc-app` (the list that more than one command crate reads) and read by `synth.lower`, `synth.map` and `synth.check`;
 - the codes (`codes.rs`), prefix `CHK`, in `CODES`.
 
 - Depends on `sc-api`, `sc-bit`, `sc-kernel`, `sc-sat` and `sc-sim`. `sc-app` depends on it for the code registry only.

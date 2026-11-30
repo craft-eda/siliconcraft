@@ -1,11 +1,14 @@
-//! The synthesis commands: `read`, `elaborate`, `synth.lower`, `synth.remove_unread`, `synth.logic_opt`, `synth.clock_gating`, `synth.datapath`, `synth.map` and `synth.insert_ties`, and the timing provider of synthesis (`provider`).
+//! The synthesis commands: `read`, `elaborate`, `synthesize` and its stage commands `synth.lower`,
+//! `synth.remove_unread`, `synth.logic_opt`, `synth.clock_gating`, `synth.datapath`, `synth.map`,
+//! `synth.check` and `synth.insert_ties`, `design.uniquify` and the design for test commands
+//! (`dft.*`, `io.write_stil`). [`register`] adds them and their knobs to a registry.
 
 pub mod adder_truth;
 mod check;
 mod clock_gate;
 pub mod codes;
 mod datapath;
-pub mod dft;
+mod dft;
 pub mod elaborate;
 mod golden_side;
 mod logic_opt;
@@ -24,18 +27,15 @@ mod uniquify;
 pub use codes::CODES;
 
 /// Adds the commands and the knobs of the crate to `reg`: the synthesis commands, `design.uniquify`
-/// and the design for test commands (`dft.*`).
+/// and the design for test commands (`dft.*`). The knob sets that `sc-cmd-timing` reads too
+/// (`SynthKnobs`, `MapKnobs`, `CheckKnobs`, `SatKnobs`) stay in the list of `sc-app`.
 pub fn register(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     use sc_api::knob::Knobs as _;
 
     reg.add_knobs(sc_word::WordKnobs::defs());
     reg.add_knobs(sc_frontend::FrontendKnobs::defs());
     reg.add_knobs(sc_frontend::SlangKnobs::defs());
-    reg.add_knobs(sc_synth::SynthKnobs::defs());
     reg.add_knobs(sc_synth::DatapathKnobs::defs());
-    reg.add_knobs(sc_synth::MapKnobs::defs());
-    reg.add_knobs(sc_check::CheckKnobs::defs());
-    reg.add_knobs(sc_sat::SatKnobs::defs());
     reg.add_knobs(sc_synth::LogicOptKnobs::defs());
     reg.add_knobs(sc_synth::ClockGateKnobs::defs());
     reg.add_knobs(sc_synth::WordPassKnobs::defs());

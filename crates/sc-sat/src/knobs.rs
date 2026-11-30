@@ -1,4 +1,4 @@
-//! The knob that holds the measured default of the in-process budget. The app registers it;
+//! The knob that holds the measured default of the in-process budget. `sc-app` registers it (more than one command crate reads it);
 //! `synth.logic_opt` reads it as the budget of the self-check of each job.
 
 sc_api::knobs! {

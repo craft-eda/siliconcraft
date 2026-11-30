@@ -30,11 +30,11 @@ pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
 /// steer it.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct InsertTiesParams {}
+pub(crate) struct InsertTiesParams {}
 
 /// The output of `synth.insert_ties`.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct TiesInserted {
+pub(crate) struct TiesInserted {
     /// The number of tie cells added for constant 0.
     pub ties_low: u32,
     /// The number of tie cells added for constant 1.

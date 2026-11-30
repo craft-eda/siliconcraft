@@ -265,6 +265,7 @@ impl<'a> Truth<'a> {
 
 /// The ground truth for the bench and its test: the library, the usable cells and the map options
 /// of the flow's defaults, owned, so a row is ranked by `slack` with no step around it.
+#[doc(hidden)]
 pub struct BenchTruth {
     driver: String,
     libs: LibSet,
