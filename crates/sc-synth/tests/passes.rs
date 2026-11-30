@@ -30,7 +30,7 @@
 //!
 //! `SC_BLESS=1` writes the `CHECK` lines of the current output into the file (for review).
 //!
-//! The checks (the function checks and the failure shapes) are in `case_checks.rs`, which the
+//! The checks (the function checks and the failure shapes) are in `shared/case_checks.rs`, which the
 //! case binary of `sc-cmd-synth` includes too.
 
 #![allow(
@@ -38,7 +38,7 @@
     reason = "the checks are shared with the case binary of `sc-cmd-synth`"
 )]
 
-#[path = "case_checks.rs"]
+#[path = "shared/case_checks.rs"]
 mod case_checks;
 
 use case_checks::{

@@ -13,9 +13,9 @@
     reason = "test code; the oracle is shared with `tests/it`"
 )]
 
-#[path = "it/common/fixture.rs"]
+#[path = "../it/common/fixture.rs"]
 pub mod fixture;
-#[path = "it/common/word_oracle.rs"]
+#[path = "../it/common/word_oracle.rs"]
 pub mod word_oracle;
 
 use std::sync::{Arc, OnceLock};

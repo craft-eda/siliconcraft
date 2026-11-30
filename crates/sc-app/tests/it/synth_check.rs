@@ -574,7 +574,10 @@ fn synth_steps_send_their_summaries_and_phases() {
         ("synth.check", "synth.check"),
     ] {
         let names = sc_cmd_synth::stage_meta(meta_id)
-            .or_else(|| reg.command(meta_id).map(sc_api::command::ErasedCommand::meta))
+            .or_else(|| {
+                reg.command(meta_id)
+                    .map(sc_api::command::ErasedCommand::meta)
+            })
             .unwrap()
             .summary_metrics;
         assert!(!names.is_empty(), "{id} lists no summary");

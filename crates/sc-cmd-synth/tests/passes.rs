@@ -23,7 +23,7 @@
     reason = "the checks are shared with the case binary of `sc-synth`"
 )]
 
-#[path = "../../sc-synth/tests/case_checks.rs"]
+#[path = "../../sc-synth/tests/shared/case_checks.rs"]
 mod case_checks;
 
 use case_checks::{bit_same_function, failure, lib_set, one_instance_each, read_failure};
