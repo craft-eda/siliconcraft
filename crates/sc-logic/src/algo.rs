@@ -160,15 +160,25 @@ pub trait AigOps: Storage {
     /// The nodes of the cone in DFS order from the outputs: fanin 0 first, each node once
     /// (`Abc_NtkDfs`).
     fn dfs(&self) -> Vec<u32> {
-        let mut seen = vec![false; self.num_ids() as usize];
         let mut out = Vec::new();
+        self.dfs_each(|n, _| out.push(n));
+        out
+    }
+
+    /// [`AigOps::dfs`] with the gate and its fanins handed to `visit` as the node is listed, so a
+    /// caller that needs the fanins reads them once and makes no list. A fanin that was visited
+    /// is not pushed (the pop of a node that was visited is skipped as before, so the order is
+    /// the same).
+    fn dfs_each<F: FnMut(u32, [LocalLit; 2])>(&self, mut visit: F) {
+        let mut seen = vec![false; self.num_ids() as usize];
+        let mut stack: Vec<(u32, bool)> = Vec::new();
         for k in 0..self.num_outputs() {
             let root = self.output(k).node();
-            let mut stack = vec![(root, false)];
+            stack.push((root, false));
             while let Some((n, done)) = stack.pop() {
                 if let Some(f) = self.fanins(n) {
                     if done {
-                        out.push(n);
+                        visit(n, f);
                         continue;
                     }
                     if seen[n as usize] {
@@ -176,12 +186,16 @@ pub trait AigOps: Storage {
                     }
                     seen[n as usize] = true;
                     stack.push((n, true));
-                    stack.push((f[1].node(), false));
-                    stack.push((f[0].node(), false));
+                    let (n0, n1) = (f[0].node(), f[1].node());
+                    if !seen[n1 as usize] {
+                        stack.push((n1, false));
+                    }
+                    if !seen[n0 as usize] {
+                        stack.push((n0, false));
+                    }
                 }
             }
         }
-        out
     }
 
     /// One above the highest reverse level of the readers of `id` (`Abc_ObjReverseLevelNew`).
@@ -239,12 +253,13 @@ pub trait AigOps: Storage {
 
     /// `Abc_NtkLevel`: the levels from the inputs, and the largest level at an output.
     fn compute_levels(&mut self) -> u32 {
-        for n in self.dfs() {
-            if let Some(f) = self.fanins(n) {
-                let l = 1 + self.level(f[0].node()).max(self.level(f[1].node()));
-                self.aux_mut().level[n as usize] = l;
-            }
-        }
+        // the levels are made as the DFS lists each node: the fanins come first, so their levels
+        // are final; the array is taken out so the walk can borrow the network
+        let mut level = std::mem::take(&mut self.aux_mut().level);
+        self.dfs_each(|n, f| {
+            level[n as usize] = 1 + level[f[0].node() as usize].max(level[f[1].node() as usize]);
+        });
+        self.aux_mut().level = level;
         (0..self.num_outputs())
             .map(|k| self.level(self.output(k).node()))
             .max()
