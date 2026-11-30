@@ -480,6 +480,7 @@ impl Storage for Plain {
             }
         }
         self.aux.permute(new_of, bound);
+        self.aux.set_topo(self.topological_in(0, bound));
     }
     fn begin_rebuild(&self) -> Plain {
         Plain::new(self.n_inputs)
@@ -490,7 +491,7 @@ impl Storage for Plain {
 }
 
 /// Everything an algorithm can leave behind that a port could read, per node.
-fn observe<S: Storage>(a: &S) -> Vec<String> {
+pub(crate) fn observe<S: Storage>(a: &S) -> Vec<String> {
     (0..a.num_ids())
         .map(|i| {
             format!(

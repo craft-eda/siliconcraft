@@ -27,4 +27,5 @@ mod rwr;
 mod script_parity;
 mod strash;
 mod sweep;
+mod topo;
 mod tt;
