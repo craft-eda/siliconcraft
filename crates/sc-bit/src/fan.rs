@@ -29,6 +29,12 @@ pub struct FanList {
 }
 
 impl FanList {
+    /// The bytes of the heap vector of a long list; the struct itself is counted by the owner.
+    #[must_use]
+    pub fn heap_bytes(&self) -> crate::mem::Bytes {
+        crate::mem::Bytes::of_vec(&self.heap)
+    }
+
     /// Adds an entry at the end.
     #[inline]
     pub fn push(&mut self, x: u32) {

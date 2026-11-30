@@ -41,6 +41,27 @@ fn key(k: &StrashKey) -> sc_bit::hash::Key {
 }
 
 impl IncAig {
+    /// The bytes of the structures of the network, by name, for the measurements of peak memory.
+    #[must_use]
+    pub fn footprint(&self) -> Vec<(&'static str, sc_bit::Bytes)> {
+        use sc_bit::Bytes;
+        let mut heap = Bytes::default();
+        for f in &self.fanouts {
+            heap += f.heap_bytes();
+        }
+        vec![
+            ("objs", Bytes::of_vec(&self.objs)),
+            ("fan_lists", Bytes::of_vec(&self.fanouts)),
+            ("fan_heap", heap),
+            ("table", self.table.bytes()),
+            (
+                "slots",
+                Bytes::of_vec(&self.outputs) + Bytes::of_vec(&self.out_at),
+            ),
+            ("aux", self.aux.footprint()),
+        ]
+    }
+
     /// A network with the constant, `n_inputs` inputs and no output yet.
     #[must_use]
     pub fn new(n_inputs: u32) -> IncAig {

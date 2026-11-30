@@ -98,6 +98,29 @@ pub struct Aux {
 }
 
 impl Aux {
+    /// The bytes of the per-node arrays and the worklists, for the measurements of peak memory.
+    #[must_use]
+    pub fn footprint(&self) -> sc_bit::Bytes {
+        use sc_bit::Bytes;
+        let mut b = Bytes::of_vec(&self.level)
+            + Bytes::of_vec(&self.rlevel)
+            + Bytes::of_vec(&self.phase)
+            + Bytes::of_vec(&self.trav)
+            + Bytes::of_vec(&self.delta)
+            + Bytes::of_vec(&self.mark_a)
+            + Bytes::of_vec(&self.mark_b)
+            + Bytes::of_vec(&self.levels_a)
+            + Bytes::of_vec(&self.levels_b)
+            + Bytes::of_vec(&self.stack_old)
+            + Bytes::of_vec(&self.stack_new)
+            + Bytes::of_vec(&self.bufs)
+            + Bytes::of_vec(&self.unhashed);
+        for v in self.levels_a.iter().chain(&self.levels_b) {
+            b += Bytes::of_vec(v);
+        }
+        b
+    }
+
     /// The state of a network without nodes.
     #[must_use]
     pub fn new() -> Aux {

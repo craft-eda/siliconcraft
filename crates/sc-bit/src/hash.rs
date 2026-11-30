@@ -305,6 +305,17 @@ impl HashTable {
         self.shards[s].remove(*key, h)
     }
 
+    /// The bytes of the table: the entries in use (16 bytes each) against the slots allocated.
+    #[must_use]
+    pub fn bytes(&self) -> crate::mem::Bytes {
+        let cap: usize = self.shards.iter().map(|s| s.slots.capacity()).sum();
+        let size = std::mem::size_of::<Slot>() as u64;
+        crate::mem::Bytes {
+            used: self.len() as u64 * size,
+            cap: cap as u64 * size,
+        }
+    }
+
     /// The number of keys in the table.
     #[must_use]
     pub fn len(&self) -> usize {
