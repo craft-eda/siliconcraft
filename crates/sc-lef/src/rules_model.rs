@@ -1,0 +1,659 @@
+//! LEF `LEF58_*` property rules, `MINSIZE`, `MINIMUMCUT`, antenna rules and non-default rules
+//! in microns and layer names (`f64` and `String`).
+
+use crate::route_model::EnclosureSide;
+
+/// `LEF58_SPACING` with `ENDOFLINE` on a routing layer: the end-of-line spacing rule.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EolSpacing {
+    /// The spacing an end of line needs (`SPACING eolSpace`).
+    pub space: f64,
+    /// An edge shorter than this is an end of line (`ENDOFLINE eolWidth`).
+    pub eol_width: f64,
+    /// `EXACTWIDTH`: only an edge of exactly `eol_width` is an end of line.
+    pub exact_width: bool,
+    /// `WRONGDIRSPACING wrongDirSpace`: the spacing in the non-preferred direction.
+    pub wrong_dir_space: Option<f64>,
+    /// `OPPOSITEWIDTH oppositeWidth`.
+    pub opposite_width: Option<f64>,
+    /// `WITHIN eolWithin`: how far beside the line end the rule looks.
+    pub within: f64,
+    /// The second value after `WITHIN`: the distance in the non-preferred direction.
+    pub wrong_dir_within: Option<f64>,
+    /// `SAMEMASK`.
+    pub same_mask: bool,
+    /// `ENDPRLSPACING endPrlSpace PRL endPrl`: spacing and parallel run length.
+    pub end_prl: Option<(f64, f64)>,
+    /// `ENDTOEND ...`: the spacing between two line ends.
+    pub end_to_end: Option<EolEndToEnd>,
+    /// `MAXLENGTH` or `MINLENGTH`.
+    pub length: Option<EolLength>,
+    /// `PARALLELEDGE ...`.
+    pub parallel_edge: Option<EolParallelEdge>,
+    /// `ENCLOSECUT ...`.
+    pub enclose_cut: Option<EolEncloseCut>,
+}
+
+/// `ENDTOEND endToEndSpace [oneCutSpace twoCutSpace] [EXTENSION ext [wrongDirExt]]
+/// [OTHERENDWIDTH w]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EolEndToEnd {
+    /// The end-to-end spacing.
+    pub space: f64,
+    /// The spacings for one and for two cuts.
+    pub cut_space: Option<(f64, f64)>,
+    /// `EXTENSION`: the extension and the one in the non-preferred direction.
+    pub extension: Option<(f64, Option<f64>)>,
+    /// `OTHERENDWIDTH`.
+    pub other_end_width: Option<f64>,
+}
+
+/// `MAXLENGTH maxLength` or `MINLENGTH minLength [TWOSIDES]` of an end-of-line rule.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EolLength {
+    /// `MAXLENGTH`.
+    Max(f64),
+    /// `MINLENGTH`.
+    Min {
+        /// The length.
+        length: f64,
+        /// `TWOSIDES`.
+        two_sides: bool,
+    },
+}
+
+/// `PARALLELEDGE [SUBTRACTEOLWIDTH] parSpace WITHIN parWithin [PRL prl] [MINLENGTH len]
+/// [TWOEDGES] [SAMEMETAL] [NONEOLCORNERONLY] [PARALLELSAMEMASK]`.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one flag per keyword of the clause"
+)]
+pub struct EolParallelEdge {
+    /// `SUBTRACTEOLWIDTH`.
+    pub subtract_eol_width: bool,
+    /// The parallel edge spacing.
+    pub space: f64,
+    /// The parallel edge distance.
+    pub within: f64,
+    /// `PRL`.
+    pub prl: Option<f64>,
+    /// `MINLENGTH`.
+    pub min_length: Option<f64>,
+    /// `TWOEDGES`.
+    pub two_edges: bool,
+    /// `SAMEMETAL`.
+    pub same_metal: bool,
+    /// `NONEOLCORNERONLY`.
+    pub non_eol_corner_only: bool,
+    /// `PARALLELSAMEMASK`.
+    pub parallel_same_mask: bool,
+}
+
+/// `ENCLOSECUT [BELOW | ABOVE] encloseDist CUTSPACING cutToMetalSpace [ALLCUTS]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EolEncloseCut {
+    /// `ABOVE` or `BELOW`; `None` for both.
+    pub side: Option<EnclosureSide>,
+    /// The enclosure distance.
+    pub within: f64,
+    /// The cut to metal spacing.
+    pub cut_spacing: f64,
+    /// `ALLCUTS`.
+    pub all_cuts: bool,
+}
+
+/// `LEF58_EOLKEEPOUT`: `EOLKEEPOUT eolWidth EXTENSION backwardExt sideExt forwardExt
+/// [EXCEPTWITHIN low high] [CORNERONLY]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EolKeepOut {
+    /// An edge shorter than this is an end of line.
+    pub eol_width: f64,
+    /// The keep-out region behind the line end.
+    pub backward: f64,
+    /// The keep-out region beside the line end.
+    pub side: f64,
+    /// The keep-out region beyond the line end.
+    pub forward: f64,
+    /// `EXCEPTWITHIN low high`.
+    pub except_within: Option<(f64, f64)>,
+    /// `CORNERONLY`: only the corners of the region count.
+    pub corner_only: bool,
+}
+
+/// `LEF58_CORNERSPACING`: `CORNERSPACING {CONVEXCORNER ... | CONCAVECORNER ...}
+/// [EXCEPTSAMENET | EXCEPTSAMEMETAL] {WIDTH width SPACING spacing [spacing2]}... ;`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CornerSpacing {
+    /// The corner kind and its clauses.
+    pub corner: CornerKind,
+    /// `EXCEPTSAMENET` or `EXCEPTSAMEMETAL`.
+    pub except_same: Option<ExceptSame>,
+    /// The `WIDTH` rows, in file order, widths ascending (`Library::validate` checks it).
+    pub rows: Vec<CornerSpacingRow>,
+}
+
+/// The corner of a corner spacing rule.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CornerKind {
+    /// `CONVEXCORNER [SAMEMASK] [CORNERONLY within | CORNERTOCORNER] [EXCEPTEOL ...]`.
+    Convex {
+        /// `SAMEMASK`.
+        same_mask: bool,
+        /// `CORNERONLY within` or `CORNERTOCORNER`.
+        only: Option<ConvexOnly>,
+        /// `EXCEPTEOL eolWidth [EXCEPTJOGLENGTH ...]`.
+        except_eol: Option<ExceptEol>,
+    },
+    /// `CONCAVECORNER [MINLENGTH minLength [EXCEPTNOTCH [notchLength]]]`.
+    Concave {
+        /// `MINLENGTH`.
+        min_length: Option<f64>,
+        /// `EXCEPTNOTCH`, with its length when given.
+        except_notch: Option<Option<f64>>,
+    },
+}
+
+/// `CORNERONLY within` or `CORNERTOCORNER`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConvexOnly {
+    /// `CORNERONLY within`.
+    CornerOnly(f64),
+    /// `CORNERTOCORNER`.
+    CornerToCorner,
+}
+
+/// `EXCEPTEOL eolWidth [EXCEPTJOGLENGTH length [EDGELENGTH edgeLength] [INCLUDELSHAPE]]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExceptEol {
+    /// The end-of-line width.
+    pub eol_width: f64,
+    /// `EXCEPTJOGLENGTH length`.
+    pub jog_length: Option<f64>,
+    /// `EDGELENGTH edgeLength`.
+    pub edge_length: Option<f64>,
+    /// `INCLUDELSHAPE`.
+    pub include_l_shape: bool,
+}
+
+/// `EXCEPTSAMENET` or `EXCEPTSAMEMETAL`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExceptSame {
+    /// `EXCEPTSAMENET`.
+    Net,
+    /// `EXCEPTSAMEMETAL`.
+    Metal,
+}
+
+/// `WIDTH width SPACING spacing [spacing2]` of a corner spacing rule.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CornerSpacingRow {
+    /// The width from which the row applies.
+    pub width: f64,
+    /// The spacing.
+    pub spacing: f64,
+    /// The second spacing, as written. The reference parser takes `spacing` when it is
+    /// absent; the library keeps `None`.
+    pub spacing2: Option<f64>,
+}
+
+/// `LEF58_WIDTHTABLE`: `WIDTHTABLE {width}... [WRONGDIRECTION] [ORTHOGONAL] ;` (LEF/DEF 5.8
+/// p374).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WidthTable {
+    /// The legal widths, ascending (`Library::validate` checks it). Every width is exact
+    /// except the last, which is a lower bound.
+    pub widths: Vec<f64>,
+    /// `WRONGDIRECTION`: the widths of wires in the non-preferred direction.
+    pub wrong_direction: bool,
+    /// `ORTHOGONAL`: the width between two inside corners must reach the first width.
+    pub orthogonal: bool,
+}
+
+/// `LEF58_PITCH`: `PITCH pitch [pitchY] [FIRSTLASTPITCH firstLastPitch] ;`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pitch {
+    /// The pitch, or the x pitch when `pitch_y` is given.
+    pub pitch: f64,
+    /// The y pitch.
+    pub pitch_y: Option<f64>,
+    /// `FIRSTLASTPITCH`: the pitch of the first and the last track.
+    pub first_last: Option<f64>,
+}
+
+/// `MINSIZE minWidth minLength` (LEF/DEF 6.0 p349): one pair of the statement.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MinSize {
+    /// The width.
+    pub width: f64,
+    /// The length.
+    pub length: f64,
+}
+
+/// `MINIMUMCUT numCuts WIDTH width [WITHIN cutDistance] [FROMABOVE | FROMBELOW] [LENGTH
+/// length WITHIN distance]` (LEF/DEF 6.0 p332).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MinimumCut {
+    /// The cuts a via needs.
+    pub cuts: u32,
+    /// The wire width above which the rule applies.
+    pub width: f64,
+    /// `WITHIN cutDistance`.
+    pub within: Option<f64>,
+    /// `FROMABOVE` or `FROMBELOW`; `None` for both.
+    pub from: Option<EnclosureSide>,
+    /// `LENGTH length WITHIN distance`.
+    pub length: Option<(f64, f64)>,
+}
+
+/// `LEF58_RIGHTWAYONGRIDONLY`: `RIGHTWAYONGRIDONLY [CHECKMASK] ;`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RightWayOnGridOnly {
+    /// `CHECKMASK`.
+    pub check_mask: bool,
+}
+
+/// `LEF58_RECTONLY`: `RECTONLY [EXCEPTNONCOREPINS] ;`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RectOnly {
+    /// `EXCEPTNONCOREPINS`.
+    pub except_non_core_pins: bool,
+}
+
+/// `LEF58_CUTCLASS`: `CUTCLASS className WIDTH viaWidth [LENGTH viaLength] [CUTS numCut] ;`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CutClass {
+    /// The class name, unique on its layer.
+    pub name: String,
+    /// The cut width.
+    pub width: f64,
+    /// The cut length; the reference parser takes the width when it is absent.
+    pub length: Option<f64>,
+    /// `CUTS`: the cuts the class stands for.
+    pub cuts: Option<u32>,
+}
+
+/// The edge of a cut class in a cut spacing table: `SIDE` or `END`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CutEdge {
+    /// `SIDE`.
+    Side,
+    /// `END`.
+    End,
+}
+
+/// A cut class in a cut spacing table: its index in the layer's cut classes and the edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CutClassRef {
+    /// The index into [`crate::route_model::LayerRules::cut_classes`].
+    pub class: u32,
+    /// `SIDE` or `END`.
+    pub edge: Option<CutEdge>,
+}
+
+/// Which pairs of cuts a cut spacing table is for: `SAMENET`, `SAMEMETAL` or `SAMEVIA`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CutSameKind {
+    /// `SAMENET`.
+    Net,
+    /// `SAMEMETAL`.
+    Metal,
+    /// `SAMEVIA`.
+    Via,
+}
+
+/// `LAYER secondLayerName [NOSTACK] [NONZEROENCLOSURE]` of a cut spacing table.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CutTableLayer {
+    /// The second cut layer.
+    pub layer: String,
+    /// `NOSTACK`.
+    pub no_stack: bool,
+    /// `NONZEROENCLOSURE`.
+    pub non_zero_enclosure: bool,
+}
+
+/// `PRL prl [HORIZONTAL | VERTICAL] [MAXXY] {class1 TO class2 prl}...` of a cut spacing table.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CutTablePrl {
+    /// The parallel run length.
+    pub prl: f64,
+    /// `HORIZONTAL` (`Some(true)`) or `VERTICAL` (`Some(false)`).
+    pub horizontal: Option<bool>,
+    /// `MAXXY`.
+    pub max_xy: bool,
+    /// The pairs with their own run length.
+    pub pairs: Vec<(CutClassRef, CutClassRef, f64)>,
+}
+
+/// One entry of a cut spacing table: the two spacings of a pair of classes. `None` is `-`: the
+/// entry has no value of its own and the table's `DEFAULT` applies (no spacing without one).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CutTableEntry {
+    /// The first spacing.
+    pub spacing1: Option<f64>,
+    /// The second spacing.
+    pub spacing2: Option<f64>,
+}
+
+/// `LEF58_SPACINGTABLE` of a cut layer: `SPACINGTABLE [DEFAULT defaultCutSpacing]
+/// [SAMENET | SAMEMETAL | SAMEVIA] [LAYER ...] [CENTERTOCENTER ...] [CENTERANDEDGE ...]
+/// [PRL ...] CUTCLASS {class [SIDE | END]}... {class [SIDE | END] {- | spacing}{- | spacing}...}...
+/// ;`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CutSpacingTable {
+    /// `DEFAULT`.
+    pub default: Option<f64>,
+    /// `SAMENET`, `SAMEMETAL` or `SAMEVIA`.
+    pub same: Option<CutSameKind>,
+    /// `LAYER`: a table between this cut layer and another.
+    pub layer: Option<CutTableLayer>,
+    /// `CENTERTOCENTER` pairs.
+    pub center_to_center: Vec<(CutClassRef, CutClassRef)>,
+    /// `CENTERANDEDGE`: `NOPRL` and the pairs.
+    pub center_and_edge: Option<(bool, Vec<(CutClassRef, CutClassRef)>)>,
+    /// `PRL`.
+    pub prl: Option<CutTablePrl>,
+    /// The column classes.
+    pub cols: Vec<CutClassRef>,
+    /// The row classes.
+    pub rows: Vec<CutClassRef>,
+    /// The entries, row by row: `rows.len() * cols.len()`.
+    pub entries: Vec<CutTableEntry>,
+}
+
+impl CutSpacingTable {
+    /// The entry at `(row, col)`, or `None` if out of range.
+    #[must_use]
+    pub fn entry(&self, row: usize, col: usize) -> Option<CutTableEntry> {
+        if row >= self.rows.len() || col >= self.cols.len() {
+            return None;
+        }
+        self.entries
+            .get(row.checked_mul(self.cols.len())?.checked_add(col)?)
+            .copied()
+    }
+}
+
+/// `LEF58_ENCLOSURE` on a cut layer: `ENCLOSURE [CUTCLASS class] [ABOVE | BELOW] {EOL ...
+/// | overhang1 overhang2 | END overhang1 SIDE overhang2} [WIDTH ...] ;`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CutEnclosure {
+    /// `CUTCLASS`: the index into the layer's cut classes.
+    pub cut_class: Option<u32>,
+    /// `ABOVE` or `BELOW`; `None` for both.
+    pub side: Option<EnclosureSide>,
+    /// The form and its overhangs.
+    pub kind: CutEnclosureKind,
+    /// `WIDTH minWidth [EXCEPTEXTRACUT cutWithin [PRL | NOSHAREDEDGE]]`.
+    pub width: Option<CutEnclosureWidth>,
+}
+
+/// The form of a cut enclosure rule.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CutEnclosureKind {
+    /// `overhang1 overhang2`: on two opposite sides and on the other two.
+    Plain {
+        /// The first overhang.
+        overhang1: f64,
+        /// The second overhang.
+        overhang2: f64,
+    },
+    /// `END overhang1 SIDE overhang2`.
+    EndSide {
+        /// The overhang at the ends of the cut.
+        end: f64,
+        /// The overhang at the sides of the cut.
+        side: f64,
+    },
+    /// `EOL eolWidth [MINLENGTH minLength] [EOLONLY] [SHORTEDGEONEOL] overhang1 overhang2`.
+    Eol {
+        /// The end-of-line width.
+        eol_width: f64,
+        /// `MINLENGTH`.
+        min_length: Option<f64>,
+        /// `EOLONLY`.
+        eol_only: bool,
+        /// `SHORTEDGEONEOL`.
+        short_edge_on_eol: bool,
+        /// The overhang at the end of line.
+        overhang1: f64,
+        /// The overhang at the sides.
+        overhang2: f64,
+    },
+}
+
+/// `WIDTH minWidth [EXCEPTEXTRACUT cutWithin [PRL | NOSHAREDEDGE]]` of a cut enclosure rule.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CutEnclosureWidth {
+    /// The wire width from which the rule applies.
+    pub width: f64,
+    /// `EXCEPTEXTRACUT cutWithin`.
+    pub except_extra_cut: Option<f64>,
+    /// `PRL` (`Some(true)`) or `NOSHAREDEDGE` (`Some(false)`).
+    pub prl: Option<bool>,
+}
+
+/// The antenna rules of one oxide model on a layer (LEF/DEF 6.0 p108, Layer (Cut); p333, Layer
+/// (Routing)). Values are ratios, factors or square microns.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct AntennaRules {
+    /// The oxide model, 1 to 32 (`ANTENNAMODEL OXIDEn`).
+    pub oxide: u8,
+    /// `ANTENNAAREARATIO`.
+    pub area_ratio: Option<f64>,
+    /// `ANTENNADIFFAREARATIO`.
+    pub diff_area_ratio: Option<AntennaRatio>,
+    /// `ANTENNACUMAREARATIO`.
+    pub cum_area_ratio: Option<f64>,
+    /// `ANTENNACUMDIFFAREARATIO`.
+    pub cum_diff_area_ratio: Option<AntennaRatio>,
+    /// `ANTENNAAREAFACTOR`.
+    pub area_factor: Option<AntennaFactor>,
+    /// `ANTENNASIDEAREARATIO`.
+    pub side_area_ratio: Option<f64>,
+    /// `ANTENNADIFFSIDEAREARATIO`.
+    pub diff_side_area_ratio: Option<AntennaRatio>,
+    /// `ANTENNACUMSIDEAREARATIO`.
+    pub cum_side_area_ratio: Option<f64>,
+    /// `ANTENNACUMDIFFSIDEAREARATIO`.
+    pub cum_diff_side_area_ratio: Option<AntennaRatio>,
+    /// `ANTENNASIDEAREAFACTOR`.
+    pub side_area_factor: Option<AntennaFactor>,
+    /// `ANTENNACUMROUTINGPLUSCUT`.
+    pub cum_routing_plus_cut: bool,
+    /// `ANTENNAGATEPLUSDIFF`.
+    pub gate_plus_diff: Option<f64>,
+    /// `ANTENNAAREAMINUSDIFF`.
+    pub area_minus_diff: Option<f64>,
+    /// `ANTENNAAREADIFFREDUCEPWL`: (diffusion area, factor) points.
+    pub area_diff_reduce_pwl: Option<Vec<(f64, f64)>>,
+}
+
+/// An antenna ratio: one value or a piecewise linear table of (diffusion area, ratio) points.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AntennaRatio {
+    /// One value.
+    Value(f64),
+    /// `PWL ( ( d1 r1 ) ( d2 r2 ) ... )`.
+    Pwl(Vec<(f64, f64)>),
+}
+
+/// `ANTENNAAREAFACTOR value [DIFFUSEONLY]` or the side area form.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AntennaFactor {
+    /// The factor.
+    pub value: f64,
+    /// `DIFFUSEONLY`.
+    pub diffuse_only: bool,
+}
+
+/// The antenna data of a macro pin (LEF/DEF 6.0 p64 to p67, Macro Pin Statement). Areas are
+/// square microns. The partial metal, partial cut and diffusion areas do not depend on the
+/// oxide model; the gate area and the cumulative ratios do, so they are kept per model.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PinAntenna {
+    /// `ANTENNADIFFAREA`.
+    pub diff_area: Vec<LayerArea>,
+    /// `ANTENNAPARTIALMETALAREA`.
+    pub partial_metal_area: Vec<LayerArea>,
+    /// `ANTENNAPARTIALMETALSIDEAREA`.
+    pub partial_metal_side_area: Vec<LayerArea>,
+    /// `ANTENNAPARTIALCUTAREA`.
+    pub partial_cut_area: Vec<LayerArea>,
+    /// The statements that follow an `ANTENNAMODEL`, one entry per oxide model in order of
+    /// first use.
+    pub models: Vec<PinAntennaModel>,
+}
+
+/// An area on one layer, or on all layers (`layer` is `None`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayerArea {
+    /// `LAYER layerName`; `None` when the statement has none.
+    pub layer: Option<String>,
+    /// The area in square microns.
+    pub area_um2: f64,
+}
+
+/// A cumulative area ratio on one layer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayerRatio {
+    /// `LAYER layerName`.
+    pub layer: String,
+    /// The ratio.
+    pub ratio: f64,
+}
+
+/// The pin antenna statements of one oxide model.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PinAntennaModel {
+    /// The oxide model (`ANTENNAMODEL OXIDEn`).
+    pub oxide: u8,
+    /// `ANTENNAGATEAREA`.
+    pub gate_area: Vec<LayerArea>,
+    /// `ANTENNAMAXAREACAR`.
+    pub max_area_car: Vec<LayerRatio>,
+    /// `ANTENNAMAXSIDEAREACAR`.
+    pub max_side_area_car: Vec<LayerRatio>,
+    /// `ANTENNAMAXCUTCAR`.
+    pub max_cut_car: Vec<LayerRatio>,
+}
+
+impl PinAntennaModel {
+    /// A model without statements.
+    #[must_use]
+    pub fn new(oxide: u8) -> Self {
+        Self {
+            oxide,
+            gate_area: Vec::new(),
+            max_area_car: Vec::new(),
+            max_side_area_car: Vec::new(),
+            max_cut_car: Vec::new(),
+        }
+    }
+}
+
+/// Sets `item` in `list`: a statement for the same layer replaces the earlier one (the last
+/// value of an `ANTENNA` statement given twice wins, LEF/DEF 6.0 p66).
+fn put<T>(list: &mut Vec<T>, item: T, same: impl Fn(&T, &T) -> bool) {
+    if let Some(old) = list.iter_mut().find(|o| same(o, &item)) {
+        *old = item;
+    } else {
+        list.push(item);
+    }
+}
+
+impl PinAntenna {
+    /// True when no statement was given.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.diff_area.is_empty()
+            && self.partial_metal_area.is_empty()
+            && self.partial_metal_side_area.is_empty()
+            && self.partial_cut_area.is_empty()
+            && self.models.is_empty()
+    }
+
+    /// The entry of an oxide model, made when it is not there yet.
+    pub fn model_mut(&mut self, oxide: u8) -> &mut PinAntennaModel {
+        let i = if let Some(i) = self.models.iter().position(|m| m.oxide == oxide) {
+            i
+        } else {
+            self.models.push(PinAntennaModel::new(oxide));
+            self.models.len() - 1
+        };
+        &mut self.models[i]
+    }
+
+    /// Sets one area statement: the later value for a layer wins.
+    pub fn set_area(list: &mut Vec<LayerArea>, item: LayerArea) {
+        put(list, item, |a, b| a.layer == b.layer);
+    }
+
+    /// Sets one ratio statement: the later value for a layer wins.
+    pub fn set_ratio(list: &mut Vec<LayerRatio>, item: LayerRatio) {
+        put(list, item, |a, b| a.layer == b.layer);
+    }
+
+    /// Adds the statements of `other` after those of `self`; for the same layer the later value
+    /// wins.
+    pub fn merge(&mut self, other: Self) {
+        for a in other.diff_area {
+            Self::set_area(&mut self.diff_area, a);
+        }
+        for a in other.partial_metal_area {
+            Self::set_area(&mut self.partial_metal_area, a);
+        }
+        for a in other.partial_metal_side_area {
+            Self::set_area(&mut self.partial_metal_side_area, a);
+        }
+        for a in other.partial_cut_area {
+            Self::set_area(&mut self.partial_cut_area, a);
+        }
+        for m in other.models {
+            let into = self.model_mut(m.oxide);
+            for a in m.gate_area {
+                Self::set_area(&mut into.gate_area, a);
+            }
+            for a in m.max_area_car {
+                Self::set_ratio(&mut into.max_area_car, a);
+            }
+            for a in m.max_side_area_car {
+                Self::set_ratio(&mut into.max_side_area_car, a);
+            }
+            for a in m.max_cut_car {
+                Self::set_ratio(&mut into.max_cut_car, a);
+            }
+        }
+    }
+}
+
+/// A non-default routing rule (LEF/DEF 6.0 p76, Nondefault Rule).
+#[derive(Debug, Clone, PartialEq)]
+pub struct NonDefaultRule {
+    /// The rule name.
+    pub name: String,
+    /// `HARDSPACING`: spacing beyond the layer rules is a hard rule.
+    pub hard_spacing: bool,
+    /// The `LAYER` blocks, in file order.
+    pub layers: Vec<NdrLayer>,
+    /// `USEVIA` names, in file order.
+    pub use_vias: Vec<String>,
+    /// `USEVIARULE` names, in file order.
+    pub use_via_rules: Vec<String>,
+    /// `MINCUTS cutLayerName numCuts`, in file order.
+    pub min_cuts: Vec<(String, u32)>,
+}
+
+/// One `LAYER` block of a non-default rule.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NdrLayer {
+    /// The routing layer.
+    pub layer: String,
+    /// `WIDTH`.
+    pub width: f64,
+    /// `SPACING`.
+    pub spacing: Option<f64>,
+    /// `WIREEXTENSION`.
+    pub wire_extension: Option<f64>,
+}

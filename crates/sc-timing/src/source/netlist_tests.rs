@@ -447,7 +447,7 @@ fn bus_net_and_port_names_carry_the_bit() {
 
 #[test]
 fn a_counted_port_query_finds_the_same_ports_in_the_timer() {
-    // `sc_io::sdc::PortNames` counts `sizeof_collection` of a port query with the names and
+    // `sc_sdc::PortNames` counts `sizeof_collection` of a port query with the names and
     // the matcher that this lookup uses, so the two must agree on every pattern.
     let mut fx = Fixture::new();
     let top = fx.top;
@@ -468,7 +468,7 @@ fn a_counted_port_query_finds_the_same_ports_in_the_timer() {
         }
     });
     let snap = fx.snap();
-    let names = sc_io::sdc::PortNames::from_netlist(&snap.design).unwrap();
+    let names = sc_io::sdc::port_names_from_netlist(&snap.design).unwrap();
     let src = NetlistSource::new(&snap).unwrap();
     for pat in [
         "clk", "data", "data[0]", "data[*]", "data[?]", "d*", "*", "?", "q*", "q?", "nope", "da",

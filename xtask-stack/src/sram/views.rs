@@ -194,7 +194,7 @@ impl Tech {
             });
         }
         let bytes = std::fs::read(path).with_context(|| path.display().to_string())?;
-        let (lef, _) = sc_io::lef::read(&bytes, &path.display().to_string())
+        let (lef, _) = sc_lef::read(&bytes, &path.display().to_string())
             .map_err(|d| anyhow!("{}: {d:?}", path.display()))?;
         if lef.dbu_per_micron.as_ref().map(|d| d.value) != Some(1000) {
             bail!("the technology LEF must have DATABASE MICRONS 1000");

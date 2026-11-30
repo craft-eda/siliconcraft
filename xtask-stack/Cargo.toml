@@ -45,6 +45,7 @@ sc-bookshelf = { path = "../crates/sc-bookshelf" }
 sc-routefmt = { path = "../crates/sc-routefmt" }
 sc-gds = { path = "../crates/sc-gds" }
 sc-io = { path = "../crates/sc-io" }
+sc-lef = { path = "../crates/sc-lef" }
 sc-verilog = { path = "../crates/sc-verilog" }
 sc-liberty = { path = "../crates/sc-liberty" }
 sc-testdata = { path = "../crates/sc-testdata" }
@@ -57,6 +58,7 @@ sc-replay = { path = "../crates/sc-replay" }
 sc-rcx-rules = { path = "../crates/sc-rcx-rules" }
 sc-route = { path = "../crates/sc-route" }
 sc-saif = { path = "../crates/sc-saif" }
+sc-sdc = { path = "../crates/sc-sdc" }
 sc-upf = { path = "../crates/sc-upf" }
 sc-sat = { path = "../crates/sc-sat" }
 sc-spef = { path = "../crates/sc-spef" }

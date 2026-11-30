@@ -237,7 +237,7 @@ mod tests {
 
     /// `(pin, layer, rects)` of a LEF macro, in database units, in pin name order.
     fn shapes(text: &[u8]) -> (PinShapes, (f64, f64)) {
-        let (lef, _) = sc_io::lef::read(text, "t.lef").unwrap();
+        let (lef, _) = sc_lef::read(text, "t.lef").unwrap();
         let m = &lef.macros[0];
         let mut out = BTreeMap::new();
         #[allow(clippy::cast_possible_truncation, reason = "microns in a macro")]

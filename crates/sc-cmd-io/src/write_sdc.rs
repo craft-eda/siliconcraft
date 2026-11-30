@@ -1,6 +1,6 @@
 //! `io.write_sdc`: the constraints of a design as SDC.
 //!
-//! The text is made by `sc_io::sdc::write` from the stored commands of one mode, in the order
+//! The text is made by `sc_sdc::write` from the stored commands of one mode, in the order
 //! they were read. A design with several modes needs the mode named. The command is serial: its
 //! work is one pass over the commands, which are few against the design.
 

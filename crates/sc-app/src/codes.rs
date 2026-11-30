@@ -1633,8 +1633,18 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_def::CODES],
         },
         CrateCodes {
+            krate: "sc-lef",
+            about: "The LEF reader (`LEF`).",
+            codes: &[sc_lef::CODES],
+        },
+        CrateCodes {
+            krate: "sc-sdc",
+            about: "The SDC reader and writer (`SDC`).",
+            codes: &[sc_sdc::CODES],
+        },
+        CrateCodes {
             krate: "sc-io",
-            about: "The LEF (`LEF`) reader, the Verilog loader and writer (`VLG0101` and up) and the other file formats.",
+            about: "The database loaders and writers (`BKS`, `DEF`, `GDS`, `VLG`).",
             codes: &[sc_io::CODES],
         },
         CrateCodes {

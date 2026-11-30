@@ -10,11 +10,11 @@ use sc_core::geom::{Dbu, Point, Rect};
 use sc_core::id::LayerId;
 use sc_core::units::DbuPerMicron;
 use sc_db::library::{
-    Direction, Layer, LayerKind, LayerRules, RouteRules, Shape, SpacingTable, ViaDef, ViaParams,
-    ViaRule, ViaRuleLayer,
+    Direction, Layer, LayerKind, LayerRules, RouteRules, Shape, ViaDef, ViaParams, ViaRule,
+    ViaRuleLayer,
 };
 use sc_format::Span;
-use sc_io::lef::{Lef, Via, ViaGen};
+use sc_lef::{Lef, Via, ViaGen};
 
 use crate::codes::{
     LB0002, LB0007, LB0016, LB0020, LB0063, LB0064, LB0065, LB0066, LB0067, LB0068, LB0070, LB0071,
@@ -194,7 +194,7 @@ pub(crate) fn route(
 /// and its `MINCUTS` cut layers (LEF/DEF 6.0 p76); another kind is `LB0085`.
 fn non_default(
     t: &Tech<'_>,
-    n: &sc_io::lef::NonDefault,
+    n: &sc_lef::NonDefault,
     ctx: &mut Ctx,
 ) -> sc_db::library::NonDefaultRule {
     let owner = format!("non-default rule {}", n.rule.name);
@@ -221,10 +221,11 @@ fn non_default(
         }
     }
     let what = format!("{owner} value");
-    n.rule
-        .map(&mut |v| t.d(v, n.span, &what, ctx), &mut |name: &String| {
-            t.layer(name).unwrap_or(LayerId::new(0))
-        })
+    crate::lef_rules::non_default(
+        &n.rule,
+        &mut |v| t.d(v, n.span, &what, ctx),
+        &mut |name: &String| t.layer(name).unwrap_or(LayerId::new(0)),
+    )
 }
 
 /// A `LEF58_*` property length in DBU: exact when it is whole, else the nearest DBU with
@@ -251,7 +252,7 @@ fn round58(
     d
 }
 
-fn layer_rules(t: &Tech<'_>, l: &sc_io::lef::Layer, ctx: &mut Ctx) -> LayerRules {
+fn layer_rules(t: &Tech<'_>, l: &sc_lef::Layer, ctx: &mut Ctx) -> LayerRules {
     let owner = format!("layer {}", l.name);
     for name in l.rules.layer_refs() {
         t.need_layer(name, &owner, l.span, ctx);
@@ -259,7 +260,7 @@ fn layer_rules(t: &Tech<'_>, l: &sc_io::lef::Layer, ctx: &mut Ctx) -> LayerRules
     let what = format!("{owner} rule");
     let mut src = l.rules.clone();
     for table in &mut src.spacing_tables {
-        if let SpacingTable::ParallelRunLength {
+        if let sc_lef::SpacingTable::ParallelRunLength {
             lengths, widths, ..
         } = table
         {
@@ -270,7 +271,8 @@ fn layer_rules(t: &Tech<'_>, l: &sc_io::lef::Layer, ctx: &mut Ctx) -> LayerRules
     }
     let rounded = std::cell::Cell::new(0);
     let overflow = std::cell::Cell::new(false);
-    let mut rules = src.map_split(
+    let mut rules = crate::lef_rules::layer_rules(
+        &src,
         &mut |v| t.d(v, l.span, &what, ctx),
         &mut |v| round58(t.dbu, v, &rounded, &overflow),
         &mut |name: &String| t.layer(name).unwrap_or(LayerId::new(0)),
@@ -578,12 +580,7 @@ fn generated(
     })
 }
 
-fn via_rule(
-    t: &Tech<'_>,
-    r: &sc_io::lef::ViaRule,
-    vias: &[ViaDef],
-    ctx: &mut Ctx,
-) -> Option<ViaRule> {
+fn via_rule(t: &Tech<'_>, r: &sc_lef::ViaRule, vias: &[ViaDef], ctx: &mut Ctx) -> Option<ViaRule> {
     let owner = format!("via rule {}", r.name);
     let mut layers = Vec::with_capacity(r.layers.len());
     for l in &r.layers {
@@ -771,7 +768,7 @@ END LIBRARY
 ";
 
     fn run(src: &str) -> (RouteRules, Vec<sc_api::diag::Diagnostic>) {
-        let (lef, _) = sc_io::lef::read(src.as_bytes(), "t.tlef").unwrap();
+        let (lef, _) = sc_lef::read(src.as_bytes(), "t.tlef").unwrap();
         let mut ctx = Ctx::new();
         let (dbu, _, layers, _) = crate::physical::tech(&lef, "t.tlef", &mut ctx).unwrap();
         let r = route(&lef, "t.tlef", dbu, &layers, &mut ctx);
@@ -835,7 +832,7 @@ END LIBRARY
         let (rr, d) = run(&src);
         assert!(!has(&d, "LB0002", ""), "{d:?}");
         let [
-            SpacingTable::ParallelRunLength {
+            sc_db::library::SpacingTable::ParallelRunLength {
                 lengths,
                 widths,
                 spacing,

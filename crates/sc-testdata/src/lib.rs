@@ -139,6 +139,9 @@ pub const ORFS_PINS_DEF: &str = include_str!("../../sc-io/testdata/def/orfs_pins
 /// and `LEF_CDN_` properties.
 pub const LEF60: &str = include_str!("../../sc-io/testdata/lef/lef60.lef");
 
+/// A small SDC file covering clocks, delays, exceptions and design rules.
+pub const EXAMPLE_SDC: &str = include_str!("../../sc-io/testdata/sdc/example.sdc");
+
 /// A small DEF 6.0 design of sky130 high-density cells that uses the 6.0 additions: the new
 /// property types and properties, absolute pin shapes, `PHYSICAL` and `PINPROPERTY`
 /// components, blockage names and `ONLYPGNET`, route `WIDTH` and `SHIELD`, track `WIDTH`,

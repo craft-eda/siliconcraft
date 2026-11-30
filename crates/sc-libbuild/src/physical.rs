@@ -16,7 +16,7 @@ use sc_db::library::{
     MasterPin, PinDirection, PinUse, Shape, Site, SiteClass, Symmetry,
 };
 use sc_format::Span;
-use sc_io::lef::{Lef, Macro, Pin, Stmts};
+use sc_lef::{Lef, Macro, Pin, Stmts};
 
 use crate::codes::{
     LB0002, LB0005, LB0006, LB0007, LB0011, LB0013, LB0016, LB0018, LB0019, LB0020, LB0037, LB0041,
@@ -164,7 +164,7 @@ pub(crate) fn tech_with(
     Some((dbu, grid, layers, sites))
 }
 
-fn site(s: &sc_io::lef::Site, dbu: DbuPerMicron, file: &str, ctx: &mut Ctx) -> Site {
+fn site(s: &sc_lef::Site, dbu: DbuPerMicron, file: &str, ctx: &mut Ctx) -> Site {
     let size_span = s.stmts.get("SIZE").unwrap_or(s.span);
     let size = pair(dbu, s.size, file, size_span, "site SIZE", ctx);
     let class = match s.class.as_deref().map(str::to_ascii_uppercase).as_deref() {
@@ -196,13 +196,7 @@ fn site(s: &sc_io::lef::Site, dbu: DbuPerMicron, file: &str, ctx: &mut Ctx) -> S
     }
 }
 
-fn layer(
-    l: &sc_io::lef::Layer,
-    dbu: DbuPerMicron,
-    file: &str,
-    covered: bool,
-    ctx: &mut Ctx,
-) -> Layer {
+fn layer(l: &sc_lef::Layer, dbu: DbuPerMicron, file: &str, covered: bool, ctx: &mut Ctx) -> Layer {
     let what = format!("layer {}", l.name);
     let kind = match l.kind.to_ascii_uppercase().as_str() {
         "ROUTING" => LayerKind::Routing,
@@ -324,7 +318,7 @@ fn default_offset(pitch: Point, at: sc_api::diag::Location, ctx: &mut Ctx) -> Po
 
 /// Wire resistance, wire capacitance and via resistance of a layer.
 fn unit_rc(
-    lef: &sc_io::lef::Layer,
+    lef: &sc_lef::Layer,
     kind: LayerKind,
     file: &str,
     covered: bool,
@@ -458,7 +452,7 @@ impl Geo<'_> {
     /// `LB0088`.
     fn polygon(
         &self,
-        poly: &sc_io::lef::PolygonShape,
+        poly: &sc_lef::PolygonShape,
         owner: &str,
         obstruction: bool,
         ctx: &mut Ctx,
@@ -535,7 +529,7 @@ impl Geo<'_> {
     fn malformed(
         &self,
         pts: &[Point],
-        poly: &sc_io::lef::PolygonShape,
+        poly: &sc_lef::PolygonShape,
         owner: &str,
         ctx: &mut Ctx,
     ) -> bool {
@@ -557,26 +551,25 @@ impl Geo<'_> {
     /// The antenna data of a pin with layers by ID. An unknown layer is `LB0013` and takes
     /// layer 0 (the library is not built after an error).
     fn antenna(&self, pin: &Pin, ctx: &mut Ctx) -> sc_db::library::PinAntenna {
-        pin.antenna
-            .map_layers(&mut |name: &String| {
-                if let Some(i) = self.layers.iter().position(|l| &l.name == name) {
-                    LayerId::new(u32::try_from(i).unwrap_or(0))
-                } else {
-                    ctx.emit(
-                        LB0013,
-                        format!(
-                            "pin {}: unknown layer `{name}` in an antenna statement",
-                            pin.name
-                        ),
-                        Some(pin.span.loc(self.file)),
-                    );
-                    LayerId::new(0)
-                }
-            })
-            .without_negative_zero()
+        crate::lef_rules::pin_antenna(&pin.antenna, &mut |name: &String| {
+            if let Some(i) = self.layers.iter().position(|l| &l.name == name) {
+                LayerId::new(u32::try_from(i).unwrap_or(0))
+            } else {
+                ctx.emit(
+                    LB0013,
+                    format!(
+                        "pin {}: unknown layer `{name}` in an antenna statement",
+                        pin.name
+                    ),
+                    Some(pin.span.loc(self.file)),
+                );
+                LayerId::new(0)
+            }
+        })
+        .without_negative_zero()
     }
 
-    fn shape(&self, shape: &sc_io::lef::Shape, ctx: &mut Ctx) -> Option<Shape> {
+    fn shape(&self, shape: &sc_lef::Shape, ctx: &mut Ctx) -> Option<Shape> {
         let Some(idx) = self.layers.iter().position(|l| l.name == shape.layer) else {
             ctx.emit(
                 LB0013,
@@ -813,7 +806,7 @@ fn master(
         origin: m.origin,
     };
     let (class, sub) = class(m, file, ctx);
-    if let Some(model) = m.property(sc_io::lef::ABSTRACT_PROPERTY) {
+    if let Some(model) = m.property(sc_lef::ABSTRACT_PROPERTY) {
         ctx.emit(
             LB0060,
             format!("macro {} is an abstract estimated view: {model}", m.name),
@@ -1005,7 +998,7 @@ END met2
 "#;
 
     pub(crate) fn lef(src: &str) -> Lef {
-        sc_io::lef::read(src.as_bytes(), "t.lef").unwrap().0
+        sc_lef::read(src.as_bytes(), "t.lef").unwrap().0
     }
 
     fn close(a: f64, b: f64) -> bool {
