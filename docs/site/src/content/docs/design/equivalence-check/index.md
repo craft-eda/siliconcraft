@@ -236,6 +236,10 @@ Evidence: `cva6.default` of the PULP corpus (`cva6_fifo_v3.sv`): `data_ft_n` is 
 
 What would change it: dropping every unread variable before the block is lowered (not only those that would be latches), which would also skip constructs the mapping refuses in logic nothing reads.
 
+## Instance paths
+
+Black-box and sub-module instances on both Gold and Impl are keyed by `sc_core::hier_name::HierPath` ([Names and buses](/design/platform/names-and-buses/#hierarchical-names)). On the Gold side (RTL and Word IR), each instance name is one segment: an instance name containing `/` is refused (`EQV0353`) and an empty name is refused (`EQV0354`). On the Impl netlist side, `/` is always the flat path separator and an empty segment is refused (`EQV0354`). Pairing matches equal `HierPath` keys and equal cell kinds (`EQV0325` when unpaired, `EQV0327` on cell kind mismatch, `EQV0328` on a same-side collision), and every paired black-box input is a proof obligation of the miter, so a shared path bug cannot pair two different instances as equivalent.
+
 ## Pages, in reading order
 
 1. [Slang settings](/design/equivalence-check/slang-settings/): the settings the frontend gives slang, and the driver flag for each, so that the check elaborates the same design.
