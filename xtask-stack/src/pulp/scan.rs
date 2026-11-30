@@ -646,8 +646,14 @@ mod tests {
         assert!(e.to_string().contains("has no test mode"), "{e}");
         // The steps around the insertion name the port; with no row they have no parameter.
         let p = params("dft_insert", Path::new("/s"), Some(&want)).unwrap();
-        assert_eq!(p, json!({"scan_enable": "test_en_i"}));
-        assert_eq!(params("dft_insert", Path::new("/s"), None), None);
+        assert_eq!(
+            p,
+            json!({"scan": true, "scan_ports": {"scan_enable": "test_en_i"}})
+        );
+        assert_eq!(
+            params("dft_insert", Path::new("/s"), None),
+            Some(json!({"scan": true}))
+        );
     }
 
     /// The test mode and the shared ports go to the insertion; the checks name the test mode
@@ -664,12 +670,12 @@ mod tests {
         };
         assert_eq!(
             params("dft_insert", Path::new("/s"), Some(&p)).unwrap(),
-            json!({
+            json!({"scan": true, "scan_ports": {
                 "test_mode": "tm",
                 "shared_scan_enable": "en",
                 "shared_scan_in": ["a[0]", "a[1]"],
                 "shared_scan_out": ["o[0]", "o[1]"],
-            })
+            }})
         );
         for step in [
             "dft_check",

@@ -319,7 +319,7 @@ fn missing_inputs_are_syn0206_and_syn0207() {
     let mut c = ctx(&reg, true, None, Some(&r));
     let e = call(&reg, &mut c).unwrap_err();
     assert_eq!(e.code().as_str(), "SYN0206");
-    assert!(e.message.contains("synth.lower"), "{}", e.message);
+    assert!(e.message.contains("stage `lower`"), "{}", e.message);
     let mut c = ctx(&reg, false, Some(duplicated()), Some(&r));
     let before = c.db.snapshot().epoch;
     let e = call(&reg, &mut c).unwrap_err();

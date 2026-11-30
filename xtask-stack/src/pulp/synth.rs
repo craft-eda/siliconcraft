@@ -4154,9 +4154,8 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         let text = back_steps(Path::new("/c.sdc"), None, Buffering::Full, false).unwrap();
         assert!(!text.contains("map.objective"), "{text}");
         assert_eq!(text.matches("from = \"map\"").count(), 1, "{text}");
-        for c in ["synthesize:buffer", "synth.check"] {
-            assert!(text.contains(&format!("command = \"{c}\"")), "{c}");
-        }
+        assert!(text.contains("from = \"buffer\""), "{text}");
+        assert!(text.contains("command = \"synth.check\""), "{text}");
         for stage in ["uniquify", "ties"] {
             assert!(text.contains(&format!("from = \"{stage}\"")), "{stage}");
         }
@@ -4185,9 +4184,8 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             .unwrap()
         };
         let full = text(Buffering::Full);
-        for c in ["synthesize:buffer", "timing.drc"] {
-            assert!(full.contains(&format!("command = \"{c}\"")), "{c}");
-        }
+        assert!(full.contains("from = \"buffer\""), "{full}");
+        assert!(full.contains("command = \"timing.drc\""), "{full}");
         assert!(full.contains("from = \"uniquify\""));
         assert_eq!(full.matches("command = \"timing.drc\"").count(), 2);
         // Both design-rule steps read the Liberty tables, and only they.
@@ -4210,7 +4208,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
                 "{s}"
             );
         }
-        // `--signoff`: `opt.buffer` writes the trial placement into the sign-off folder.
+        // `--signoff`: the stage `buffer` writes the trial placement into the sign-off folder.
         assert!(!full.contains("def_out"), "{full}");
         let signoff = flow_text(
             &job,
@@ -4220,7 +4218,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         .unwrap();
         assert!(
             signoff.contains(
-                "command = \"opt.buffer\"\nparams = { def_out = \"signoff/design.def\" }"
+                "command = \"synthesize\"\nparams = { def_out = \"signoff/design.def\", from = \"buffer\", to = \"buffer\" }"
             ),
             "{signoff}"
         );

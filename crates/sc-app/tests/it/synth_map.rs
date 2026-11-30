@@ -299,7 +299,7 @@ fn no_bit_ir_is_syn0506_and_changes_nothing() {
     let before = c.db.snapshot().epoch;
     let err = call(&reg, &mut c).unwrap_err();
     assert_eq!(err.code().as_str(), "SYN0506");
-    assert!(err.message.contains("synth.lower"), "{}", err.message);
+    assert!(err.message.contains("stage `lower`"), "{}", err.message);
     assert_eq!(c.db.snapshot().epoch, before);
 }
 
@@ -408,7 +408,7 @@ fn without_the_self_check_several_roots_warn_and_leave_the_top_unset() {
     assert_eq!(codes, ["SYN0005", "SYN0513"], "{notes:?}");
     assert_eq!(
         notes[0].message,
-        "pass synth.map was not compared with its input"
+        "pass techmap was not compared with its input"
     );
     assert_eq!(
         notes[1].message,

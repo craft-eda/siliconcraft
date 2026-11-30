@@ -126,15 +126,45 @@ pub fn word_inputs(ir: &WordIr, m: sc_word::WModuleId) -> Vec<(String, sc_word::
         .collect()
 }
 
+/// The patterns that give every one of the `n` input combinations to the cut inputs of the Bit
+/// IR, each found by its name among the `inputs` of the Word IR.
+fn exhaustive_patterns(
+    cut: &Cut,
+    key: &dyn Fn(&CutPoint) -> Option<String>,
+    inputs: &[(String, sc_word::ValueId, u32)],
+    n: u64,
+    words: u32,
+) -> Res<Patterns> {
+    let mut rows = Vec::new();
+    for (point, _) in &cut.inputs {
+        let k = key(point).ok_or("a cut input of the Bit IR has no name")?;
+        let mut offset = 0u32;
+        let mut found = None;
+        for (name, _, w) in inputs {
+            for b in 0..*w {
+                if format!("{name}[{b}]") == k {
+                    found = Some(offset + b);
+                }
+            }
+            offset += w;
+        }
+        let at = found.ok_or_else(|| format!("the cut input {k} is no input of the Word IR"))?;
+        let mut row = vec![0u64; words as usize];
+        for p in 0..n {
+            if p >> at & 1 == 1 {
+                row[(p / 64) as usize] |= 1 << (p % 64);
+            }
+        }
+        rows.extend(row);
+    }
+    Patterns::from_rows(words, rows).ok_or_else(|| "the patterns are empty".to_owned())
+}
+
 /// The lowered Bit IR `after` against the Word IR `before` on every input pattern: the Bit IR is
 /// simulated (`sc-check`) and each care bit of each output of the evaluator must be the bit of
 /// the output port of the same name. At most 20 input bits. A module with state, an instance, a
 /// tri-state driver or a clock gate is not compared (its evaluation needs the values of
 /// the state): the self-check of the pass and the `CHECK` lines guard those cases.
-#[allow(
-    clippy::too_many_lines,
-    reason = "one simulation of both sides, read in one piece"
-)]
 pub fn lower_same_function(before: &WordIr, after: &BitIr) -> Res<()> {
     let live: Vec<_> = before
         .modules()
@@ -167,29 +197,7 @@ pub fn lower_same_function(before: &WordIr, after: &BitIr) -> Res<()> {
     let words = u32::try_from(n.div_ceil(64)).map_err(|e| e.to_string())?;
     let key = name_key(bit, bm);
     let cut = comb_cut(bit, bm);
-    let mut rows = Vec::new();
-    for (point, _) in &cut.inputs {
-        let k = key(point).ok_or("a cut input of the Bit IR has no name")?;
-        let mut offset = 0u32;
-        let mut found = None;
-        for (name, _, w) in &inputs {
-            for b in 0..*w {
-                if format!("{name}[{b}]") == k {
-                    found = Some(offset + b);
-                }
-            }
-            offset += w;
-        }
-        let at = found.ok_or_else(|| format!("the cut input {k} is no input of the Word IR"))?;
-        let mut row = vec![0u64; words as usize];
-        for p in 0..n {
-            if p >> at & 1 == 1 {
-                row[(p / 64) as usize] |= 1 << (p % 64);
-            }
-        }
-        rows.extend(row);
-    }
-    let pats = Patterns::from_rows(words, rows).ok_or("the patterns are empty")?;
+    let pats = exhaustive_patterns(&cut, &key, &inputs, n, words)?;
     let vals = simulate(bit, bm, &cut, &pats).map_err(|d| show(&d))?;
     let ev = Evaluator::new(before, wm).map_err(|d| show(&d))?;
     let outs: Vec<(String, sc_word::ValueId)> = before

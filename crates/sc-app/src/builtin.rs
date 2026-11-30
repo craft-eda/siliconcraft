@@ -156,6 +156,12 @@ mod tests {
 
     /// The `uniquify` stage of `synthesize` alone: its output.
     fn uniquify(reg: &Registry, ctx: &mut Ctx) -> Result<serde_json::Value, Diagnostic> {
+        // The pass runner reads the knobs of the pass, so the context has their defaults.
+        for k in reg.knobs() {
+            if ctx.env.knobs.get(&k.name).is_none() {
+                ctx.env.knobs.insert(k.name.clone(), k.default.clone());
+            }
+        }
         let out = run(
             reg,
             "synthesize",

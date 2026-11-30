@@ -17,7 +17,7 @@ use sc_api::diag::Diagnostic;
 use sc_api::knob::Knobs;
 use sc_bit::BitIr;
 use sc_db::{Db, LibSet};
-use sc_pass::{IrKind, Item, NoCheck, Pipeline, run_pass, run_transition};
+use sc_pass::{IrKind, Item, NoCheck, PassSpec, Pipeline, run_pass, run_transition};
 use sc_synth::host::{WordText, host_env};
 use sc_synth::netlist::with_subject;
 use sc_synth::{
@@ -126,26 +126,9 @@ fn datapath_env() -> sc_kernel::Env {
     env
 }
 
-/// Runs `word(lower),bit(datapath)` (the pass takes the options of the knobs `datapath.*`) on
-/// the Word IR `word`: the lowering marks the adders, the constraints `sdc` (the text and its
-/// name; none if `None`) and the library set `libs` are in the database the pass reads, and the
-/// architecture it chooses is in the Bit IR and the region records of the result.
-///
-/// # Errors
-/// `SYN1501` to `SYN1505` for the pipeline, `SYN1504` for an option that is no knob of
-/// `datapath`, `SDC` and `DB` codes for the constraints, and whatever the runner, the lowering
-/// and the pass raise.
-#[allow(
-    clippy::too_many_lines,
-    reason = "one set-up of the database, the run and the read-back of the result, in order"
-)]
-pub fn run_datapath(
-    word: &WordText,
-    pipeline: &str,
-    sdc: Option<(&str, &str)>,
-    libs: &Arc<LibSet>,
-) -> Result<Datapathed, Diagnostic> {
-    use sc_synth::codes::{SYN0110, SYN1501, SYN1502, SYN1503, SYN1504};
+/// The `datapath` pass of `pipeline`, which has to be `word(lower),bit(datapath)`.
+fn datapath_spec(pipeline: &str) -> Result<PassSpec, Diagnostic> {
+    use sc_synth::codes::{SYN1501, SYN1502};
     let parsed = Pipeline::parse(pipeline).map_err(|e| {
         Diagnostic::new(
             SYN1501,
@@ -172,6 +155,48 @@ pub fn run_datapath(
             "the pipeline is `word(lower),bit(datapath)`",
         ));
     }
+    Ok(spec.clone())
+}
+
+/// The lines of the report: the notes of the pass (`SYN14xx`; the trial map and the timer note
+/// their own things) and one line for each region.
+fn report_lines(env: &mut sc_kernel::Env, out: &crate::datapath::Datapath) -> Vec<String> {
+    let (emitted, _) = env.events.take_sorted();
+    let mut lines: Vec<String> = emitted
+        .into_iter()
+        .filter(|(_, _, d)| d.code().as_str().starts_with("SYN14"))
+        .map(|(_, _, d)| format!("{}: {}", d.code().as_str(), d.message.replace('\n', " ")))
+        .collect();
+    for r in &out.report {
+        lines.push(format!(
+            "region {} width {} {}: {} -> {}",
+            r.region,
+            r.width,
+            r.status,
+            r.base.as_deref().unwrap_or("-"),
+            r.chosen.as_deref().unwrap_or("-"),
+        ));
+    }
+    lines
+}
+
+/// Runs `word(lower),bit(datapath)` (the pass takes the options of the knobs `datapath.*`) on
+/// the Word IR `word`: the lowering marks the adders, the constraints `sdc` (the text and its
+/// name; none if `None`) and the library set `libs` are in the database the pass reads, and the
+/// architecture it chooses is in the Bit IR and the region records of the result.
+///
+/// # Errors
+/// `SYN1501` to `SYN1505` for the pipeline, `SYN1504` for an option that is no knob of
+/// `datapath`, `SDC` and `DB` codes for the constraints, and whatever the runner, the lowering
+/// and the pass raise.
+pub fn run_datapath(
+    word: &WordText,
+    pipeline: &str,
+    sdc: Option<(&str, &str)>,
+    libs: &Arc<LibSet>,
+) -> Result<Datapathed, Diagnostic> {
+    use sc_synth::codes::{SYN0110, SYN1503, SYN1504};
+    let spec = datapath_spec(pipeline)?;
     let mut env = datapath_env();
     for (k, v) in &spec.options {
         let knob = format!("datapath.{k}");
@@ -260,23 +285,7 @@ pub fn run_datapath(
         }
         let _ = t.commit("pass.datapath");
     }
-    let (emitted, _) = env.events.take_sorted();
-    // The notes of the pass (`SYN14xx`); the trial map and the timer note their own things.
-    let mut lines: Vec<String> = emitted
-        .into_iter()
-        .filter(|(_, _, d)| d.code().as_str().starts_with("SYN14"))
-        .map(|(_, _, d)| format!("{}: {}", d.code().as_str(), d.message.replace('\n', " ")))
-        .collect();
-    for r in &out.report {
-        lines.push(format!(
-            "region {} width {} {}: {} -> {}",
-            r.region,
-            r.width,
-            r.status,
-            r.base.as_deref().unwrap_or("-"),
-            r.chosen.as_deref().unwrap_or("-"),
-        ));
-    }
+    let lines = report_lines(&mut env, &out);
     Ok(Datapathed {
         before,
         after: subject.ir,

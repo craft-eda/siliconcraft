@@ -7178,7 +7178,10 @@ mod tests {
             back_steps_with(&cons, &test_fp(), &tap(), None, None, "", &TIMING_STEPS).unwrap();
         for (p, c) in back_steps_of(Buffering::Full) {
             assert!(text.contains(&format!("path = \"{p}\"")), "{p}");
-            assert!(text.contains(&format!("command = \"{c}\"")), "{c}");
+            match c.strip_prefix(crate::corpus::STAGE_PREFIX) {
+                Some(stage) => assert!(text.contains(&format!("from = \"{stage}\"")), "{c}"),
+                None => assert!(text.contains(&format!("command = \"{c}\"")), "{c}"),
+            }
         }
         // The logical step is a synthesis step of the stage `synth` and has its command.
         assert_eq!(stage_of(crate::pulp::synth::TREES_LOGICAL), Some("synth"));
@@ -8033,9 +8036,15 @@ mod tests {
             &TIMING_STEPS,
         )
         .unwrap();
-        for (p, c) in crate::pulp::scan::all_steps() {
+        for (p, command) in crate::pulp::scan::all_steps() {
+            // A stage of `synthesize` is the command `synthesize` with its window.
+            let command = if command.starts_with(crate::corpus::STAGE_PREFIX) {
+                "synthesize"
+            } else {
+                command
+            };
             assert!(
-                text.contains(&format!("path = \"{p}\"\ncommand = \"{c}\"")),
+                text.contains(&format!("path = \"{p}\"\ncommand = \"{command}\"")),
                 "{p}"
             );
         }

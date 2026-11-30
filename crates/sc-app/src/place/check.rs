@@ -909,6 +909,11 @@ mod tests {
         assert_eq!(err.code().as_str(), "PLC0003");
         assert!(err.message.contains("uniquify"), "{}", err.message);
 
+        for k in reg.knobs() {
+            if ctx.env.knobs.get(&k.name).is_none() {
+                ctx.env.knobs.insert(k.name.clone(), k.default.clone());
+            }
+        }
         run(
             &reg,
             "synthesize",

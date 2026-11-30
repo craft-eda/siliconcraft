@@ -37,14 +37,17 @@ fn message(command: &str, pipeline: &str) -> String {
 #[test]
 fn a_pipeline_that_breaks_the_grammar_is_app0109_with_its_column() {
     assert_eq!(
-        code("synthesize", "bit(seq_constprop,scorr,dce,clock_gating"),
+        code(
+            "synthesize",
+            "word(lower),bit(seq_constprop,scorr,dce,clock_gating"
+        ),
         "APP0109"
     );
     let m = message(
         "synthesize",
-        "bit(seq_constprop,scorr,dce,clock_gating{min_width=})",
+        "word(lower),bit(seq_constprop,scorr,dce,clock_gating{min_width=})",
     );
-    assert!(m.contains("column 52") && m.contains("not a value"), "{m}");
+    assert!(m.contains("column 64") && m.contains("not a value"), "{m}");
     assert!(m.contains("step `s`"), "{m}");
     let m = message("synthesize", "gate(clock_gating)");
     assert!(m.contains("column 1") && m.contains("not an anchor"), "{m}");
@@ -59,7 +62,7 @@ fn a_pipeline_on_a_command_that_runs_none_is_app0110() {
 
 #[test]
 fn an_anchor_of_another_ir_is_app0111() {
-    assert_eq!(code("synthesize", "word(clock_gating)"), "APP0111");
+    assert_eq!(code("synthesize", "bit(clock_gating)"), "APP0111");
     let m = message("elaborate", "bit(ff_extract)");
     assert!(
         m.contains("anchored on `bit`") && m.contains("works on `word`"),
@@ -69,22 +72,25 @@ fn an_anchor_of_another_ir_is_app0111() {
 
 #[test]
 fn a_name_that_is_no_pass_is_app0112() {
-    assert_eq!(code("synthesize", "bit(clock_gat)"), "APP0112");
-    let m = message("synthesize", "bit(clock_gat)");
+    assert_eq!(code("synthesize", "word(lower),bit(clock_gat)"), "APP0112");
+    let m = message("synthesize", "word(lower),bit(clock_gat)");
     assert!(m.contains("`clock_gat` is not a pass"), "{m}");
 }
 
 #[test]
 fn a_pass_of_another_ir_than_the_anchor_is_app0113() {
-    assert_eq!(code("synthesize", "bit(ff_extract)"), "APP0113");
-    let m = message("synthesize", "bit(ff_extract)");
+    assert_eq!(code("synthesize", "word(lower),bit(ff_extract)"), "APP0113");
+    let m = message("synthesize", "word(lower),bit(ff_extract)");
     assert!(m.contains("works on the `word` IR, not on `bit`"), "{m}");
 }
 
 #[test]
 fn a_unit_kind_the_ir_does_not_have_is_app0114() {
-    assert_eq!(code("synthesize", "bit(windows(clock_gating))"), "APP0114");
-    let m = message("synthesize", "bit(nets(clock_gating))");
+    assert_eq!(
+        code("synthesize", "word(lower),bit(windows(clock_gating))"),
+        "APP0114"
+    );
+    let m = message("synthesize", "word(lower),bit(nets(clock_gating))");
     assert!(
         m.contains("no unit kind `nets`") && m.contains("scopes, regions, cones"),
         "{m}"
@@ -93,8 +99,11 @@ fn a_unit_kind_the_ir_does_not_have_is_app0114() {
 
 #[test]
 fn a_pass_of_the_whole_subject_in_a_nest_is_app0115() {
-    assert_eq!(code("synthesize", "bit(scopes(clock_gating))"), "APP0115");
-    let m = message("synthesize", "bit(cones(clock_gating))");
+    assert_eq!(
+        code("synthesize", "word(lower),bit(scopes(clock_gating))"),
+        "APP0115"
+    );
+    let m = message("synthesize", "word(lower),bit(cones(clock_gating))");
     assert!(
         m.contains("`clock_gating` works on the whole subject"),
         "{m}"
@@ -106,19 +115,19 @@ fn an_option_the_pass_does_not_have_is_app0116() {
     assert_eq!(
         code(
             "synthesize",
-            "bit(seq_constprop,scorr,dce,clock_gating{enable=true})"
+            "word(lower),bit(seq_constprop,scorr,dce,clock_gating{enable=true})"
         ),
         "APP0116"
     );
     let m = message(
         "synthesize",
-        "bit(seq_constprop,scorr,dce,clock_gating{width=2})",
+        "word(lower),bit(seq_constprop,scorr,dce,clock_gating{width=2})",
     );
     assert!(
         m.contains("no option `width`") && m.contains("min_width"),
         "{m}"
     );
-    let m = message("synthesize", "bit(seq_constprop{k=1})");
+    let m = message("synthesize", "word(lower),bit(seq_constprop{k=1})");
     assert!(m.contains("it has none"), "{m}");
 }
 
@@ -127,21 +136,21 @@ fn a_value_out_of_the_knob_range_is_the_api0004_of_the_knob() {
     assert_eq!(
         code(
             "synthesize",
-            "bit(seq_constprop,scorr,dce,clock_gating{min_width=0})"
+            "word(lower),bit(seq_constprop,scorr,dce,clock_gating{min_width=0})"
         ),
         "API0004"
     );
     assert_eq!(
         code(
             "synthesize",
-            "bit(seq_constprop,scorr,dce,clock_gating{min_width=true})"
+            "word(lower),bit(seq_constprop,scorr,dce,clock_gating{min_width=true})"
         ),
         "API0004"
     );
     let d = Flow::parse(
         &step_text(
             "synthesize",
-            "bit(seq_constprop,scorr,dce,clock_gating{min_width=0})",
+            "word(lower),bit(seq_constprop,scorr,dce,clock_gating{min_width=0})",
         ),
         "f.toml",
         &reg(),
@@ -157,14 +166,17 @@ fn a_value_out_of_the_knob_range_is_the_api0004_of_the_knob() {
 
 #[test]
 fn a_pass_twice_is_app0118() {
-    let p = "bit(dce, dce)";
+    let p = "word(lower),bit(dce, dce)";
     assert_eq!(code("synthesize", p), "APP0118");
     assert!(message("synthesize", p).contains("pass `dce` twice"));
 }
 
 #[test]
 fn a_pass_before_the_pass_it_consumes_is_app0119() {
-    assert_eq!(code("synthesize", "bit(dce, seq_constprop)"), "APP0119");
+    assert_eq!(
+        code("synthesize", "word(lower),bit(dce, seq_constprop)"),
+        "APP0119"
+    );
     let m = message("elaborate", "word(gvn, width_reduce)");
     assert!(m.contains("runs pass `gvn` before `width_reduce`"), "{m}");
     // A pass may leave out the one it consumes.
@@ -213,7 +225,7 @@ fn gates(knobs: &str, pipeline: &str) -> Result<(), (String, String)> {
 
 #[test]
 fn a_pass_named_with_its_enable_knob_off_is_app0120() {
-    let all = "bit(seq_constprop,scorr,dce,clock_gating)";
+    let all = "word(lower),bit(seq_constprop,scorr,dce,clock_gating)";
     gates("", all).unwrap();
     let (c, m) = gates("seq_constprop = false", all).unwrap_err();
     assert_eq!(c, "APP0120");
@@ -231,18 +243,18 @@ fn a_pass_named_with_its_enable_knob_off_is_app0120() {
 
 #[test]
 fn a_pass_left_out_with_its_enable_knob_on_is_app0121() {
-    let (c, m) = gates("", "bit(scorr, dce, clock_gating)").unwrap_err();
+    let (c, m) = gates("", "word(lower),bit(scorr, dce, clock_gating)").unwrap_err();
     assert_eq!(c, "APP0121");
     assert!(m.contains("leaves out pass `seq_constprop`"), "{m}");
     // With both knobs off the pass is left out; the pass without a gate may always be.
     assert!(
         gates(
             "seq_constprop = false\nscorr = false",
-            "bit(dce, clock_gating)"
+            "word(lower),bit(dce, clock_gating)"
         )
         .is_ok()
     );
-    assert!(gates("", "bit(seq_constprop, scorr, clock_gating)").is_ok());
+    assert!(gates("", "word(lower),bit(seq_constprop, scorr, clock_gating)").is_ok());
 }
 
 #[test]
@@ -251,7 +263,7 @@ fn a_set_of_the_knob_of_a_pass_option_is_app0122() {
     let flow = Flow::parse(
         &step_text(
             "synthesize",
-            "bit(seq_constprop,scorr,dce,clock_gating{min_width=2})",
+            "word(lower),bit(seq_constprop,scorr,dce,clock_gating{min_width=2})",
         ),
         "f.toml",
         &reg,
@@ -276,7 +288,7 @@ fn a_set_of_the_knob_of_a_pass_option_is_app0122() {
         "{}[step.knobs.synth.clock_gating]\nmin_width = 5\n",
         step_text(
             "synthesize",
-            "bit(seq_constprop,scorr,dce,clock_gating{min_width=2})"
+            "word(lower),bit(seq_constprop,scorr,dce,clock_gating{min_width=2})"
         )
     );
     let flow = Flow::parse(&text, "f.toml", &reg).unwrap();
@@ -290,7 +302,7 @@ fn the_canonical_text_is_the_same_for_every_spelling() {
         &reg,
         "s",
         "synthesize",
-        "bit( seq_constprop, scorr, dce, clock_gating { min_width = 2 , implication = true } )",
+        "word(lower),bit( seq_constprop, scorr, dce, clock_gating { min_width = 2 , implication = true } )",
     )
     .unwrap()
     .canonical();
@@ -298,13 +310,13 @@ fn the_canonical_text_is_the_same_for_every_spelling() {
         &reg,
         "s",
         "synthesize",
-        "bit(seq_constprop,scorr,dce,clock_gating{implication=true,min_width=2})",
+        "word(lower),bit(seq_constprop,scorr,dce,clock_gating{implication=true,min_width=2})",
     )
     .unwrap()
     .canonical();
     assert_eq!(
         a,
-        "bit(seq_constprop,scorr,dce,clock_gating{implication=true,min_width=2})"
+        "word(lower),bit(seq_constprop,scorr,dce,clock_gating{implication=true,min_width=2})"
     );
     assert_eq!(a, b);
 }
@@ -370,21 +382,23 @@ fn a_step_without_the_key_hashes_as_before_and_with_the_key_differently() {
     let bytes = step_key_bytes(&flow.steps[0], &knobs, &serde_json::json!({}));
     let text = String::from_utf8(bytes).unwrap();
     assert!(!text.contains("pipeline"), "{text}");
-    let named = clock_gate_step("pipeline = \"bit(seq_constprop,scorr,dce,clock_gating)\"\n");
+    let named =
+        clock_gate_step("pipeline = \"word(lower),bit(seq_constprop,scorr,dce,clock_gating)\"\n");
     assert_ne!(
         hash_of(&plain),
         hash_of(&named),
         "an explicit default pipeline is hashed"
     );
-    let other =
-        clock_gate_step("pipeline = \"bit(seq_constprop,scorr,dce,clock_gating{min_width=2})\"\n");
+    let other = clock_gate_step(
+        "pipeline = \"word(lower),bit(seq_constprop,scorr,dce,clock_gating{min_width=2})\"\n",
+    );
     assert_ne!(hash_of(&named), hash_of(&other));
     // The same options in another spelling and order give the same hash.
     let a = clock_gate_step(
-        "pipeline = \"bit(seq_constprop,scorr,dce,clock_gating{min_width=2,implication=false})\"\n",
+        "pipeline = \"word(lower),bit(seq_constprop,scorr,dce,clock_gating{min_width=2,implication=false})\"\n",
     );
     let b = clock_gate_step(
-        "pipeline = \"bit( seq_constprop, scorr, dce, clock_gating{ implication = false, min_width = 2 } )\"\n",
+        "pipeline = \"word(lower),bit( seq_constprop, scorr, dce, clock_gating{ implication = false, min_width = 2 } )\"\n",
     );
     assert_eq!(hash_of(&a), hash_of(&b));
     assert_ne!(hash_of(&a), hash_of(&other));
@@ -395,19 +409,21 @@ fn the_text_in_the_step_key_is_the_canonical_text_pinned() {
     let reg = reg();
     let text = step_text(
         "synthesize",
-        "bit(seq_constprop,scorr,dce,clock_gating{min_width=2,implication=false})",
+        "word(lower),bit(seq_constprop,scorr,dce,clock_gating{min_width=2,implication=false})",
     );
     let flow = Flow::parse(&text, "f.toml", &reg).unwrap();
     assert_eq!(
         flow.steps[0].pipeline.as_deref(),
-        Some("bit(seq_constprop,scorr,dce,clock_gating{implication=false,min_width=2})")
+        Some(
+            "word(lower),bit(seq_constprop,scorr,dce,clock_gating{implication=false,min_width=2})"
+        )
     );
     let res = resolve(&reg, &flow, &[]).unwrap();
     let knobs = step_knobs(&reg, &flow.steps[0], &res.for_step(&reg, &flow, 0));
     let bytes = step_key_bytes(&flow.steps[0], &knobs, &serde_json::json!({}));
     let text = String::from_utf8(bytes).unwrap();
     assert!(
-        text.contains(r#""pipeline":"bit(seq_constprop,scorr,dce,clock_gating{implication=false,min_width=2})""#),
+        text.contains(r#""pipeline":"word(lower),bit(seq_constprop,scorr,dce,clock_gating{implication=false,min_width=2})""#),
         "{text}"
     );
 }
@@ -429,7 +445,7 @@ fn the_lock_and_the_record_name_a_pipeline_only_when_it_is_not_the_default() {
     let named = Flow::parse(
         &step_text(
             "synthesize",
-            "bit(seq_constprop,scorr,dce,clock_gating,insert_ties)",
+            "word(lower),bit(seq_constprop,scorr,dce,logic_opt,clock_gating,datapath,techmap),netlist(uniquify,scan,insert_ties)",
         ),
         "f",
         &reg,
@@ -446,7 +462,7 @@ fn the_lock_and_the_record_name_a_pipeline_only_when_it_is_not_the_default() {
     let other = Flow::parse(
         &step_text(
             "synthesize",
-            "bit(seq_constprop,scorr,dce,clock_gating{min_width=2})",
+            "word(lower),bit(seq_constprop,scorr,dce,clock_gating{min_width=2})",
         ),
         "f",
         &reg,
@@ -454,11 +470,11 @@ fn the_lock_and_the_record_name_a_pipeline_only_when_it_is_not_the_default() {
     .unwrap();
     assert_eq!(
         non_default_pipeline(&other.steps[0]).as_deref(),
-        Some("bit(seq_constprop,scorr,dce,clock_gating{min_width=2})")
+        Some("word(lower),bit(seq_constprop,scorr,dce,clock_gating{min_width=2})")
     );
     assert_eq!(
         lock_of(&other).steps["s"].pipeline.as_deref(),
-        Some("bit(seq_constprop,scorr,dce,clock_gating{min_width=2})")
+        Some("word(lower),bit(seq_constprop,scorr,dce,clock_gating{min_width=2})")
     );
 }
 
@@ -490,7 +506,12 @@ fn the_facts_of_the_default_pipeline_are_those_of_the_command() {
 fn the_facts_of_a_step_are_the_walk_over_the_passes_it_names() {
     let reg = reg();
     // A command with stages keeps its own contract whatever the text names.
-    let flow = Flow::parse(&step_text("synthesize", "bit(dce)"), "f.toml", &reg).unwrap();
+    let flow = Flow::parse(
+        &step_text("synthesize", "word(lower),bit(dce)"),
+        "f.toml",
+        &reg,
+    )
+    .unwrap();
     let e = crate::contract::apply(&reg, &flow.steps[0], FactSet::new()).unwrap_err();
     assert_eq!(e.code().as_str(), "APP0701");
     // The prologue of `elaborate` provides `word` before its passes, so `word(...)` of

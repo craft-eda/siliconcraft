@@ -203,6 +203,10 @@ impl Check<WordSubject, BitSubject> for LowerRefinement {
     ) -> Result<Vec<Mismatch>, Diagnostic> {
         let check = CheckKnobs::from_values(&env.knobs)?;
         let words = u32::try_from(check.sim_words).unwrap_or(u32::MAX);
+        // The work of the check follows `check.sim_words`: the runner charges the check by
+        // `synth.self_check_patterns`, which is not the number of patterns this check runs.
+        env.job
+            .charge(sc_pass::Subject::work(before).saturating_mul(u64::from(words) * 64))?;
         let seed = env.rng(TaskKey(0)).next_u64();
         let _check = env.live.phase("self_check");
         let found = self_check_live(

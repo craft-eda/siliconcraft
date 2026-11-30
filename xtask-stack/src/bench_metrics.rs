@@ -1194,6 +1194,26 @@ better = "none"
         }
     }
 
+    /// The schema of the output of a step and the node of it that the row keeps: the whole
+    /// schema for a command, the property of its stage for a stage of `synthesize` (the row
+    /// keeps the output of the stage, `step_output::unwrap_stage`).
+    fn step_schema(commands: &sc_app::Registry, step: &str, command: &str) -> (Value, Value) {
+        let (id, stage) = match command.strip_prefix(crate::corpus::STAGE_PREFIX) {
+            Some(s) => ("synthesize", Some(s)),
+            None => (command, None),
+        };
+        let c = commands
+            .commands()
+            .find(|c| c.meta().id == id)
+            .unwrap_or_else(|| panic!("the step {step} has no command {command}"));
+        let schema = c.output_schema();
+        let node = match stage {
+            Some(s) => schema["properties"][s].clone(),
+            None => schema.clone(),
+        };
+        (schema, node)
+    }
+
     #[test]
     fn every_array_of_a_step_output_has_an_entry() {
         // A long array is stored as its length (`step_output`), a number the registry must name.
@@ -1202,13 +1222,9 @@ better = "none"
         let reg = Registry::load(&crate::workspace_root()).unwrap();
         let mut missing = Vec::new();
         for (step, command) in pnr::all_step_commands() {
-            let c = commands
-                .commands()
-                .find(|c| c.meta().id == command)
-                .unwrap_or_else(|| panic!("the step {step} has no command {command}"));
-            let schema = c.output_schema();
+            let (schema, node) = step_schema(&commands, step, command);
             let mut paths = BTreeSet::new();
-            array_paths(&schema, &schema, step, &mut Vec::new(), &mut paths);
+            array_paths(&schema, &node, step, &mut Vec::new(), &mut paths);
             for p in paths {
                 if reg.lookup(&p).is_none() {
                     missing.push(format!("{p} ({command})"));
@@ -1314,13 +1330,9 @@ better = "none"
         let reg = Registry::load(&crate::workspace_root()).unwrap();
         let mut missing = Vec::new();
         for (step, command) in pnr::all_step_commands() {
-            let c = commands
-                .commands()
-                .find(|c| c.meta().id == command)
-                .unwrap_or_else(|| panic!("the step {step} has no command {command}"));
-            let schema = c.output_schema();
+            let (schema, node) = step_schema(&commands, step, command);
             let mut paths = BTreeSet::new();
-            leaf_paths(&schema, &schema, step, &mut Vec::new(), &mut paths);
+            leaf_paths(&schema, &node, step, &mut Vec::new(), &mut paths);
             for p in paths {
                 if reg.lookup(&p).is_none() {
                     missing.push(format!("{p} ({command})"));

@@ -306,6 +306,17 @@ fn plan(params: &SynthesizeParams) -> Result<Vec<StageName>, Diagnostic> {
     Ok(stages)
 }
 
+/// The string parameters of `scan_ports`: names of ports, no files.
+const SCAN_PORT_STRINGS: &[&str] = &[
+    "scan_ports.scan_enable",
+    "scan_ports.test_mode",
+    "scan_ports.scan_in",
+    "scan_ports.scan_out",
+    "scan_ports.shared_scan_in",
+    "scan_ports.shared_scan_out",
+    "scan_ports.shared_scan_enable",
+];
+
 /// The meta of `synthesize` for the window that `params` name: the union of the metas of the
 /// stages the window runs, so its facts, knobs and power intent are those of the stages. The
 /// contract check of a flow and the guard of the runner read it. `None` when the params do not
@@ -439,6 +450,8 @@ params = { buffering = "off" }
         ).with_worker(),
     ]})
     .with_see_also(&["elaborate", "io.read_sdc", "synth.check", "place.global"])
+    .with_outputs(&["def_out"])
+    .with_plain_strings(SCAN_PORT_STRINGS)
     .with_diagnostics(leak(diagnostics))
     .with_cancellable(true)
     .with_phases(leak(phases))

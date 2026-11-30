@@ -350,12 +350,8 @@ fn the_step_reports_its_phases_and_progress() {
     assert_eq!(
         events.marks("lower"),
         [
-            "+verify_input",
-            "-verify_input",
             "+lower",
             "-lower",
-            "+verify_result",
-            "-verify_result",
             "+self_check",
             "-self_check",
             "+commit",

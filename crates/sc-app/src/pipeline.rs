@@ -94,22 +94,13 @@ fn err(code: Code, step: &str, message: String) -> Diagnostic {
     }
 }
 
-/// Checks the `pipeline` text of a step that runs `command`. `step` names the step in the
-/// messages (empty for none).
-///
-/// # Errors
-/// `APP0109` to `APP0119`, `APP0124` to `APP0126`, and `API0004` for a value that does not fit the knob
-/// of an option.
-#[allow(
-    clippy::too_many_lines,
-    reason = "one parse, one check of each segment and the contract, in order"
-)]
-pub(crate) fn check(
-    reg: &Registry,
+/// The pipeline of `text` for `command`, the passes the command hosts and the IR the command
+/// starts on: the pipeline parses and is anchored on that IR.
+fn parse_anchored(
     step: &str,
     command: &str,
     text: &str,
-) -> Result<Checked, Diagnostic> {
+) -> Result<(Vec<&'static PassMeta>, Pipeline, IrKind), Diagnostic> {
     let Some(host) = hosted(command) else {
         return Err(err(
             codes::PIPELINE_NONE,
@@ -117,7 +108,7 @@ pub(crate) fn check(
             format!("step `{step}` has a `pipeline` key, but command `{command}` runs no pipeline"),
         ));
     };
-    let mut pipeline = Pipeline::parse(text).map_err(|e| {
+    let pipeline = Pipeline::parse(text).map_err(|e| {
         err(
             codes::PIPELINE_SYNTAX,
             step,
@@ -139,6 +130,22 @@ pub(crate) fn check(
             ),
         ));
     }
+    Ok((host, pipeline, ir))
+}
+
+/// Checks the `pipeline` text of a step that runs `command`. `step` names the step in the
+/// messages (empty for none).
+///
+/// # Errors
+/// `APP0109` to `APP0119`, `APP0124` to `APP0126`, and `API0004` for a value that does not fit the knob
+/// of an option.
+pub(crate) fn check(
+    reg: &Registry,
+    step: &str,
+    command: &str,
+    text: &str,
+) -> Result<Checked, Diagnostic> {
+    let (host, mut pipeline, ir) = parse_anchored(step, command, text)?;
     let mut metas = Vec::new();
     // The IR the pipeline is on: each segment starts on the IR that the one before handed over.
     let mut at = ir;

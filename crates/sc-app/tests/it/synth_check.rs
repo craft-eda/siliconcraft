@@ -161,6 +161,12 @@ pub(crate) fn stage(
     name: &str,
     params: Value,
 ) -> Result<Value, Diagnostic> {
+    // The pass runner reads the knobs of the passes: a context that has none gets the defaults.
+    for k in reg.knobs() {
+        if c.env.knobs.get(&k.name).is_none() {
+            c.env.knobs.insert(k.name.clone(), k.default.clone());
+        }
+    }
     let mut window = json!({"from": name, "to": name});
     if let Some(extra) = params.as_object() {
         window.as_object_mut().unwrap().extend(extra.clone());
