@@ -1164,6 +1164,13 @@ fn evaluate_only(
     let snap = db.snapshot();
     let at = sc_db::DesignPlacement::of(db.id(), &snap);
     let (mut times, mut verts, mut ends, mut skipped) = (Vec::new(), Vec::new(), Vec::new(), 0_u64);
+    // FNV-1a over the bits of every answer: equal digests are equal answers.
+    let mut digest = 0xcbf2_9ce4_8422_2325_u64;
+    let mut mix = |x: u64| {
+        for b in x.to_le_bytes() {
+            digest = (digest ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+    };
     let w0 = now();
     for s in &trace.steps {
         let Some(mv) = resize_move(&s.edit, &res, libs) else {
@@ -1179,6 +1186,14 @@ fn evaluate_only(
                     times.push(dt);
                     verts.push(call_job.progress().done as f64);
                     ends.push(d.endpoints.len() as f64);
+                    for (v, x) in &d.endpoints {
+                        mix(u64::from(v.0));
+                        mix(x[0].to_bits());
+                        mix(x[1].to_bits());
+                    }
+                    mix(d.wns.to_bits());
+                    mix(d.tns.to_bits());
+                    mix(u64::from(d.truncated));
                 }
                 Err(_) => skipped += 1,
             }
@@ -1196,6 +1211,7 @@ fn evaluate_only(
         times.iter().copied().fold(f64::INFINITY, f64::min),
         times.iter().sum::<f64>() / times.len().max(1) as f64
     );
+    println!("  digest of the answers: {digest:016x}");
     println!(
         "  cone vertices: median {:.0}, mean {:.1}, max {:.0}; endpoints changed: median {:.0}",
         med(verts.iter().copied()),
