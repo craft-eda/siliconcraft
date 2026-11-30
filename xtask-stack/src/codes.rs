@@ -127,7 +127,7 @@ mod tests {
             ("sc-worker", vec!["WRK"]),
             ("sc-sat", vec!["SAT"]),
             ("sc-check", vec!["CHK"]),
-            ("sc-synth", vec!["SYN"]),
+            ("sc-synth", vec!["SYN", "APP"]),
             ("sc-pins", vec!["PIN"]),
             ("sc-buffer", vec!["BUF"]),
             ("sc-size", vec!["SIZ"]),
