@@ -213,12 +213,12 @@ r_median = 1e-05      # measured 0.000140 %, floor 1e-5
 name = "ibex.minimal"
 
 [power.uniform]
-total_rel = 0.001971     # measured -0.001576
-tie_rest_rel = 0.0000118 # the remainder (sc - (OpenSTA - tie switching)) / OpenSTA, measured -0.00000938
+total_rel = 0.000413      # measured -0.000330
+tie_rest_rel = 0.00000303 # the remainder (sc - (OpenSTA - tie switching)) / OpenSTA, measured +0.00000242
 
 [power.uniform.groups.clock_network]
-leakage_rel = 0.000148  # measured +0.000118
-internal_rel = 0.000754 # measured -0.000603
+leakage_rel = 0.0001    # measured +0.000001, floor 1e-4
+internal_rel = 0.000686 # measured -0.000549
 switching_rel = 0.00001 # measured -0.0000002, floor 1e-5
 
 [power.uniform.groups.registers]
@@ -227,9 +227,9 @@ internal_rel = 0.000669 # measured -0.000535
 switching_rel = 0.00001 # measured -0.0000002, floor 1e-5
 
 [power.uniform.groups.combinational]
-leakage_rel = 0.0001     # measured +0.000069, floor 1e-4
-internal_rel = 0.000614  # measured -0.000491
-switching_rel = 0.008236 # measured -0.006589
+leakage_rel = 0.0001    # measured +0.000024, floor 1e-4
+internal_rel = 0.000504 # measured -0.000403
+switching_rel = 0.00001 # measured +0.000002, floor 1e-5
 
 [power.uniform.groups.macros]
 leakage_rel = 0.0   # measured 0
@@ -242,22 +242,22 @@ internal_rel = 0.0  # measured 0
 switching_rel = 0.0 # measured 0
 
 [power.registers]
-total_rel = 0.016623 # measured +0.013298
+total_rel = 0.000419 # measured -0.000335
 
 [power.registers.groups.clock_network]
-leakage_rel = 0.0001     # measured +0.000075, floor 1e-4
-internal_rel = 0.001473  # measured -0.001178
-switching_rel = 0.000749 # measured -0.000599
+leakage_rel = 0.0001    # measured +0.000003, floor 1e-4
+internal_rel = 0.000685 # measured -0.000548
+switching_rel = 0.00001 # measured +0.0000000, floor 1e-5
 
 [power.registers.groups.registers]
-leakage_rel = 0.0001    # measured -0.000078, floor 1e-4
-internal_rel = 0.001346 # measured -0.001077
+leakage_rel = 0.000116  # measured -0.000093
+internal_rel = 0.000663 # measured -0.000530
 switching_rel = 0.00001 # measured -0.0000002, floor 1e-5
 
 [power.registers.groups.combinational]
-leakage_rel = 0.0001     # measured +0.000002, floor 1e-4
-internal_rel = 0.02075   # measured +0.016600
-switching_rel = 0.033663 # measured +0.026930
+leakage_rel = 0.0001    # measured +0.000023, floor 1e-4
+internal_rel = 0.000543 # measured -0.000434
+switching_rel = 0.00001 # measured -0.000007, floor 1e-5
 
 [power.registers.groups.macros]
 leakage_rel = 0.0   # measured 0

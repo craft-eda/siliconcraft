@@ -688,12 +688,14 @@ fn sta_run(
 ) -> Result<(ToolOut, String)> {
     let (o, text) = sta_run_raw(t, work, plain_dir, tag, spef, pre, post)?;
     // Warning 198 names the filler and tap cells that have no Liberty cell: `OpenSTA` makes
-    // black boxes of them, and they have no power.
+    // black boxes of them, and they have no power. Warning 2402 says that its propagation of the
+    // activity through the registers stopped after 50 passes: the value it reports is that of
+    // the last pass, the comparison is made with it.
     let other: Vec<&str> = o
         .diagnostics
         .iter()
         .map(String::as_str)
-        .filter(|d| !d.starts_with("Warning 198:"))
+        .filter(|d| !d.starts_with("Warning 198:") && !d.starts_with("Warning 2402:"))
         .collect();
     if !other.is_empty() {
         bail!(
@@ -858,7 +860,7 @@ fn rule_check(flop: &Flop, ours: &BTreeMap<String, Act>, sta: &StaActs) -> Resul
     let ratio_o = reported / r.density;
     println!(
         "    sc:      leaves {}; clock density {d_clk:.5}; a = {:.5}, b = {:.5}, p = {:.5}; closed form \
-         2ab/(a+b) x clock/2 = {:.6}, bound = {:.6}; rule = {:.6}; reported {reported:.6}; \
+         2ab/(a+b) x clock/2 = {:.6}, change rule = {:.6}; rule = {:.6}; reported {reported:.6}; \
          reported / rule = {ratio_o:.4}",
         cone.leaves
             .iter()
@@ -870,7 +872,7 @@ fn rule_check(flop: &Flop, ours: &BTreeMap<String, Act>, sta: &StaActs) -> Resul
         r.b,
         r.prob,
         r.closed,
-        r.bound,
+        r.change,
         r.density
     );
     // The reference tool: the density and duty of the data net and the clock density.
@@ -883,8 +885,8 @@ fn rule_check(flop: &Flop, ours: &BTreeMap<String, Act>, sta: &StaActs) -> Resul
         "    OpenSTA: data `{}` density {dd:.5} duty {dp:.3}; clock density {dc:.5}; {} \
          rule = {rule:.6}; reported {reported:.6}; reported / rule = {ratio_s:.4}",
         short(data),
-        if dd > dc / 2.0 {
-            "data faster than half the clock, so 2 p (1 - p) x clock density:"
+        if dd > dp.min(1.0 - dp) * dc {
+            "data faster than min(p, 1 - p) x clock density, so that:"
         } else {
             "data density passed through:"
         },

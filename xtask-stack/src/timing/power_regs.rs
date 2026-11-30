@@ -881,38 +881,41 @@ pub struct OursRule {
     pub b: f64,
     /// The probability of the state, `a / (a + b)`.
     pub prob: f64,
-    /// The closed form: `2ab / (a + b)` changes per capture times the capture rate.
+    /// The closed form for leaves drawn afresh at each capture: `2ab / (a + b)` changes per
+    /// capture times the capture rate. Informational; it is not the rule.
     pub closed: f64,
-    /// The bound `d_in + P(self-toggle) * capture`.
-    pub bound: f64,
-    /// The density: the smaller of the two.
+    /// The change probability per capture of the next state with the state of the previous
+    /// capture as an input and the leaves as two-state processes, times the capture rate.
+    pub change: f64,
+    /// The density of the rule: `change`.
     pub density: f64,
 }
 
-/// Our rule (the closed form and the bound of `sc-power`) for the cone `c` with the
-/// probabilities `p` and densities `d` of its leaves and the clock density `d_clk` in toggles
-/// per ns.
+/// Our rule (the change probability of `sc-power`, written again in scalar code) for the cone
+/// `c` with the probabilities `p` and densities `d` of its leaves and the clock density `d_clk` in
+/// toggles per ns.
+///
+/// With `N(q, x)` the next state, the register holds `s = N(q, x0)` and takes `N(s, x1)`, `q`
+/// the state of the capture before (probability `a / (a + b)`) and `x0`, `x1` the leaves at two
+/// captures. A leaf is a two-state process: probability `p`, rise probability
+/// `h = min(d T, 2 min(p, 1 - p)) / 2` per capture period `T`, joint probabilities `1 - p - h`,
+/// `h`, `h`, `p - h`.
 #[must_use]
 pub fn ours_rule(c: &Cone, p: &[f64], d: &[f64], d_clk: f64) -> Option<OursRule> {
     let k = c.leaves.len();
-    let weight = |a: usize, skip: Option<usize>| -> f64 {
+    let weight = |a: usize| -> f64 {
         (0..k)
-            .filter(|&i| Some(i) != skip)
             .map(|i| if (a >> i) & 1 == 1 { p[i] } else { 1.0 - p[i] })
             .product()
     };
-    let (mut a, mut b, mut self_toggle) = (0.0, 0.0, 0.0);
+    let (mut a, mut b) = (0.0, 0.0);
     for r in 0..1_usize << k {
-        let w = weight(r, None);
-        let (n0, n1) = (c.next[r << 1], c.next[(r << 1) | 1]);
-        if n0 {
+        let w = weight(r);
+        if c.next[r << 1] {
             a += w;
         }
-        if !n1 {
+        if !c.next[(r << 1) | 1] {
             b += w;
-        }
-        if n0 && !n1 {
-            self_toggle += w;
         }
     }
     let sum = a + b;
@@ -922,45 +925,54 @@ pub fn ours_rule(c: &Cone, p: &[f64], d: &[f64], d_clk: f64) -> Option<OursRule>
     let prob = a / sum;
     let capture = d_clk / 2.0;
     let closed = 2.0 * a * b / sum * capture;
-    // The density of the next state over the leaves, with the state at its probability.
-    let mut d_in = 0.0;
-    for (i, d_i) in d.iter().enumerate().take(k) {
-        let mut sens = 0.0;
-        for r in 0..1_usize << k {
-            if (r >> i) & 1 == 1 {
-                continue;
-            }
-            let w = weight(r, Some(i));
-            for (q, pq) in [(0, 1.0 - prob), (1, prob)] {
-                let lo = c.next[(r << 1) | q];
-                let hi = c.next[((r | (1 << i)) << 1) | q];
-                if lo != hi {
-                    sens += w * pq;
+    let change = if capture > 0.0 {
+        let period = 1.0 / capture;
+        let weight_q = [1.0 - prob, prob];
+        let mut total = 0.0;
+        for s in 0..2_usize {
+            let before: Vec<f64> = (0..1_usize << k)
+                .map(|r| {
+                    (0..2_usize)
+                        .filter(|&q| usize::from(c.next[(r << 1) | q]) == s)
+                        .map(|q| weight_q[q])
+                        .sum()
+                })
+                .collect();
+            let mut after: Vec<f64> = (0..1_usize << k)
+                .map(|r| f64::from(u8::from(usize::from(c.next[(r << 1) | s]) != s)))
+                .collect();
+            for i in 0..k {
+                let rise = (d[i].max(0.0) * period).min(2.0 * p[i].min(1.0 - p[i])) / 2.0;
+                let (j00, j01, j11) = (1.0 - p[i] - rise, rise, p[i] - rise);
+                for r in 0..1_usize << k {
+                    if (r >> i) & 1 == 0 {
+                        let (lo, hi) = (after[r], after[r | (1 << i)]);
+                        after[r] = j00 * lo + j01 * hi;
+                        after[r | (1 << i)] = j01 * lo + j11 * hi;
+                    }
                 }
             }
+            total += before.iter().zip(&after).map(|(x, y)| x * y).sum::<f64>();
         }
-        d_in += sens * d_i;
-    }
-    let bound = d_in + self_toggle * capture;
+        total * capture
+    } else {
+        0.0
+    };
     Some(OursRule {
         a,
         b,
         prob,
         closed,
-        bound,
-        density: closed.min(bound),
+        change,
+        density: change,
     })
 }
 
-/// The rule of the reference tool (`power/Power.cc`, 1024 to 1058): the density of the data,
-/// or `2 p (1 - p)` times the clock density when the data is faster than half the clock.
+/// The rule of the reference tool (`power/Power.cc`, `seedRegOutputActivities`): the density of
+/// the data, at most the smaller of the duty and its complement times the clock density.
 #[must_use]
 pub fn reference_rule(in_density: f64, in_duty: f64, clk_density: f64) -> f64 {
-    if in_density > clk_density / 2.0 {
-        2.0 * in_duty * (1.0 - in_duty) * clk_density
-    } else {
-        in_density
-    }
+    in_density.min(in_duty.min(1.0 - in_duty) * clk_density)
 }
 
 #[cfg(test)]
@@ -988,28 +1000,30 @@ mod tests {
         }
     }
 
-    /// For a plain flop the closed form is `2 p (1 - p)` per capture, and the bound is the
-    /// density of the data.
+    /// For a plain flop the change probability is the change density of the data: `2h` per
+    /// capture, here 0.01 per ns at the capture rate 0.1.
     #[test]
     fn a_plain_flop_has_the_change_probability_of_its_data() {
         let r = ours_rule(&plain(), &[0.5], &[0.01], 0.2).unwrap();
         assert!((r.prob - 0.5).abs() < 1e-12);
         assert!((r.closed - 0.5 * 0.1).abs() < 1e-12, "{r:?}");
-        assert!((r.bound - 0.01).abs() < 1e-12, "{r:?}");
+        assert!((r.change - 0.01).abs() < 1e-12, "{r:?}");
         assert!((r.density - 0.01).abs() < 1e-12);
     }
 
-    /// For a hold flop the change probability carries the enable probability: `a = P(we) p`,
-    /// `b = P(we)(1 - p)`, so `2ab/(a+b) = 2 P(we) p (1 - p)`.
+    /// For a hold flop with a static enable the change probability is `P(we)` times that of the
+    /// data: `0.25 * 0.2` per capture at `d = 0.02` per ns and the capture period 10 ns.
     #[test]
     fn a_hold_flop_scales_with_the_enable_probability() {
-        let r = ours_rule(&hold(), &[0.25, 0.5], &[0.0, 0.0], 0.2).unwrap();
+        let r = ours_rule(&hold(), &[0.25, 0.5], &[0.0, 0.02], 0.2).unwrap();
         assert!(
             (r.a - 0.125).abs() < 1e-12 && (r.b - 0.125).abs() < 1e-12,
             "{r:?}"
         );
         assert!((r.closed - 2.0 * 0.25 * 0.25 * 0.1).abs() < 1e-12, "{r:?}");
-        // Nothing moves its inputs, so nothing moves the state: the bound is 0.
+        assert!((r.density - 0.25 * 0.2 * 0.1).abs() < 1e-12, "{r:?}");
+        // Nothing moves its inputs, so nothing moves the state: the density is 0.
+        let r = ours_rule(&hold(), &[0.25, 0.5], &[0.0, 0.0], 0.2).unwrap();
         assert_eq!(r.density, 0.0);
     }
 
@@ -1017,7 +1031,7 @@ mod tests {
     fn the_reference_rule_passes_slow_data_and_caps_fast_data() {
         assert_eq!(reference_rule(0.01, 0.5, 0.2), 0.01);
         assert!((reference_rule(0.5, 0.5, 0.2) - 0.1).abs() < 1e-12);
-        assert!((reference_rule(0.5, 0.25, 0.2) - 0.075).abs() < 1e-12);
+        assert!((reference_rule(0.5, 0.25, 0.2) - 0.05).abs() < 1e-12);
     }
 
     /// A hold flop holds, a plain one and a toggle flop do not.

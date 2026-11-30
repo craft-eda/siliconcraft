@@ -189,7 +189,7 @@ The slews of the clock network come from the timer's clock times. An ideal clock
 
 ## Differences from the reference tool
 
-Each difference is a decision. The reference tool is OpenSTA 3.1.0; line numbers are those of `power/Power.cc` at that release, or of the file the row names.
+Each difference is a decision. The reference tool is the OpenSTA of `nix/opensta.nix` (commit bc7af6f, the OpenSTA of the pinned OpenROAD). Line numbers are those of `power/Power.cc` of the commit b3e1b39, or of the file the row names; the rows of the combinational output, the register output and the density cap name the functions of bc7af6f.
 
 | Topic | Here | Reference tool |
 |---|---|---|
@@ -198,7 +198,7 @@ Each difference is a decision. The reference tool is OpenSTA 3.1.0; line numbers
 | Clock gate | clock density times $P(\mathrm{en} \vee \mathrm{te})$ for a latching gate | $d_\mathrm{clk} p_\mathrm{en} + d_\mathrm{en} p_\mathrm{clk}$, the Boolean difference of an AND; ignores the test enable (lines 679-692, 766-788) |
 | No clock | default density 0 and a note, as its documentation says | 0.1 per time unit (lines 915-917) |
 | Case analysis | the constants of the timer (case analysis, tie cells and the logic they reach) have density 0 | not used by the activity: the propagation has no check for constants, and a root of the graph such as a tie output takes the input default (lines 952-966) |
-| Density cap | none; the change density is at most $2\min(P,1-P)/T$ | a density is at most 1 over the smallest slew at the pin (lines 740-744) |
+| Density cap | none; the change density is at most $2\min(P,1-P)/T$ | a density is at most 1 over the smallest slew at the pin, and a propagated one at most 1 per period of the launching clock (2 for a clock pin) (`setActivityCheck`, `maxPropagatedDensity`) |
 | Period of the change density | the fastest clock of the mode | the fastest clock that launches the inputs of the function |
 | Uniform activity | one value for every net; the clock network keeps its clock; a user value and a constant stay | `set_power_activity -global`: no propagation, every pin but the clock network takes the value, pin values and constants are ignored (lines 906-907, 1606, 1639) |
 | Weight of a related pin | $d_r P(\mathrm{BD} \wedge \mathrm{when})$ | $P(\mathrm{BD})$, `when` ignored for a pin the function reads (lines 1393-1418) |
@@ -239,105 +239,91 @@ Three runs use the same netlist, constraints and networks and differ in the acti
 
 | Group | Part | Here | Reference | Difference |
 |---|---|---|---|---|
-| Clock network | leakage | 3.75 nW | 3.75 nW | +0.012 % |
-| | internal | 3.800 mW | 3.802 mW | -0.06 % |
-| | switching | 2.906 mW | 2.906 mW | 0.0000 % |
+| Clock network | leakage | 3.75 nW | 3.75 nW | +0.000 % |
+| | internal | 3.800 mW | 3.802 mW | -0.055 % |
+| | switching | 2.906 mW | 2.906 mW | -0.000 % |
 | Registers | leakage | 22.37 nW | 22.37 nW | -0.001 % |
-| | internal | 6.615 mW | 6.619 mW | -0.05 % |
-| | switching | 0.523 mW | 0.523 mW | 0.0000 % |
-| Combinational | leakage | 32.11 nW | 32.10 nW | +0.007 % |
-| | internal | 1.250 mW | 1.251 mW | -0.05 % |
-| | switching | 3.440 mW | 3.462 mW | -0.66 % |
-| Total | leakage | 58.23 nW | 58.22 nW | +0.008 % |
-| | internal | 11.665 mW | 11.671 mW | -0.06 % |
-| | switching | 6.868 mW | 6.891 mW | -0.33 % |
-| | all | 18.533 mW | 18.563 mW | -0.16 % |
+| | internal | 6.615 mW | 6.619 mW | -0.053 % |
+| | switching | 0.523 mW | 0.523 mW | -0.000 % |
+| Combinational | leakage | 32.11 nW | 32.11 nW | +0.002 % |
+| | internal | 1.250 mW | 1.250 mW | -0.040 % |
+| | switching | 3.440 mW | 3.440 mW | +0.000 % |
+| Total | leakage | 58.23 nW | 58.22 nW | +0.005 % |
+| | internal | 11.665 mW | 11.671 mW | -0.052 % |
+| | switching | 6.868 mW | 6.868 mW | +0.000 % |
+| | all | 18.533 mW | 18.539 mW | -0.033 % |
 
-The cells agree: the switching power of the clock and register groups agrees to the six printed digits, so the loads and the voltage are the same, and the leakage agrees to 0.012 %. Two differences remain.
-
-- Combinational switching, -0.66 %. The 143 tie cells (`conb`) of the design are constants for us and carry no switching power. The reference tool gives their nets the uniform value. The run prints 143 tie cell instances with a switching of 22781.3 nW in the reference tool and 0 here, and the remainder of the group after that is -9.38e-6 relative to the reference.
-- Internal power, 0.05 to 0.06 % low in each group. The loads and the activities are the same, so the cause is not isolated. The candidates are the weights of the related pins ($P(\mathrm{BD})$ with `when`, in the table above), the output groups without `related_pin`, the slews and the table interpolation.
+The cells agree: the switching power agrees to the six printed digits, so the loads and the voltage are the same, and the leakage agrees to 0.005 %. The 143 tie cells (`conb`) of the design have no switching power in either tool (a constant does not toggle); the remainder of the combinational switching is +2.4e-6 relative to the reference. The internal power is 0.04 to 0.06 % low in each group. The loads and the activities are the same, so the cause is not isolated. The candidates are the weights of the related pins ($P(\mathrm{BD})$ with `when`, in the table above), the output groups without `related_pin`, the slews and the table interpolation.
 
 ### Registers run
 
 | Group | Part | Here | Reference | Difference |
 |---|---|---|---|---|
-| Clock network | leakage | 3.75 nW | 3.75 nW | +0.008 % |
-| | internal | 3.797 mW | 3.802 mW | -0.12 % |
-| | switching | 2.904 mW | 2.906 mW | -0.06 % |
-| Registers | leakage | 22.26 nW | 22.27 nW | -0.008 % |
-| | internal | 6.640 mW | 6.647 mW | -0.11 % |
-| | switching | 0.523 mW | 0.523 mW | 0.0000 % |
-| Combinational | leakage | 32.37 nW | 32.37 nW | 0.0002 % |
-| | internal | 6.175 mW | 6.074 mW | +1.66 % |
-| | switching | 13.400 mW | 13.049 mW | +2.69 % |
+| Clock network | leakage | 3.75 nW | 3.75 nW | +0.000 % |
+| | internal | 3.797 mW | 3.799 mW | -0.055 % |
+| | switching | 2.904 mW | 2.904 mW | +0.000 % |
+| Registers | leakage | 22.26 nW | 22.27 nW | -0.009 % |
+| | internal | 6.624 mW | 6.627 mW | -0.053 % |
+| | switching | 0.523 mW | 0.523 mW | -0.000 % |
+| Combinational | leakage | 32.37 nW | 32.37 nW | +0.002 % |
+| | internal | 1.252 mW | 1.252 mW | -0.043 % |
+| | switching | 3.144 mW | 3.144 mW | -0.001 % |
 | Total | leakage | 58.39 nW | 58.39 nW | -0.005 % |
-| | internal | 16.612 mW | 16.523 mW | +0.54 % |
-| | switching | 16.827 mW | 16.477 mW | +2.12 % |
-| | all | 33.439 mW | 33.000 mW | +1.33 % |
+| | internal | 11.673 mW | 11.679 mW | -0.052 % |
+| | switching | 6.571 mW | 6.571 mW | -0.000 % |
+| | all | 18.243 mW | 18.249 mW | -0.034 % |
 
-With the register outputs equal, the registers and the leakage agree as in the uniform run. The combinational cells are higher here: 13471 propagated nets, density sum 729.744 toggles per ns here and 713.558 in the reference tool (+2.27 %).
-
-The reference tool limits the density of a net to one over the average of the minimum rise and fall slew at its driver (`Power.cc`, lines 740-744). The run prints those slews (the smallest average is 0.0226 ns) and counts the nets at the cap: 2 of the 13471. It then splits the propagated nets into four sets, in this order:
-
-| Set | Nets | Density sum here | Density sum, reference | Higher here, lower here |
-|---|---|---|---|---|
-| Constants of `sc` (density 0) | 144 | 0.000 | 1.100 | 0, 144 |
-| At the cap | 2 | 7.911 | 4.724 | 2, 0 |
-| Behind a net at the cap, through cells | 543 | 122.864 | 108.719 | 447, 0 |
-| The rest | 12926 | 598.969 | 599.015 | 824, 109 |
-
-The run names 134 nets that the reference tool calls differently from the netlist reader (a port that an assign ties to a net). It matches them by their driver pin, and no net is left unmatched on either side. The two nets at the cap and the cells behind them are higher here (density sums 7.911 against 4.724 and 122.864 against 108.719); the constants are lower here, 0.000 against 1.100, and the rest agrees (598.969 here, 599.015 in the reference tool). The reference tool gives the output of a tie cell the input default (lines 952-966), which is the reason of the 144 constants being lower here. Of the 109 lower nets in the rest, the largest are `o21ai` cells of the fetch stage (the run prints three): 0.0084 toggles per ns in the reference tool and 0.0001 here; the 109 add up to 0.967 here and 1.055 in the reference tool, and the cause is not isolated. The run does not split the power by set; the power differences of the combinational group (+1.66 % internal, +2.69 % switching) are those of the nets of the table. The register outputs on no net are none in both tools, so the premise of the run holds.
+With the register outputs equal, the propagation through the combinational cells agrees with the reference tool: 13471 propagated nets with the density sum 141.187 toggles per ns here and 141.178 in the reference tool (+0.01 %), none of them at the cap of the reference tool (one over the average minimum slew; the smallest average is 0.0226 ns), 1150 nets within the printed digits higher and 102 lower by more than 0.1 %. The run names 134 nets that the reference tool calls differently from the netlist reader (a port that an assign ties to a net) and matches them by their driver pin.
 
 ### Default run
 
 | Group | Part | Here | Reference | Difference |
 |---|---|---|---|---|
-| Clock network | leakage | 3.75 nW | 3.75 nW | -0.02 % |
-| | internal | 3.792 mW | 3.802 mW | -0.25 % |
-| | switching | 2.900 mW | 2.906 mW | -0.2 % |
-| Registers | leakage | 25.33 nW | 25.19 nW | +0.5 % |
-| | internal | 6.278 mW | 8.437 mW | -25.6 % |
-| | switching | 0.067 mW | 2.597 mW | -97.4 % |
-| Combinational | leakage | 32.10 nW | 32.71 nW | -1.9 % |
-| | internal | 0.877 mW | 8.882 mW | -90.1 % |
-| | switching | 2.791 mW | 23.206 mW | -88.0 % |
-| Total | leakage | 61.17 nW | 61.65 nW | -0.8 % |
-| | internal | 10.948 mW | 21.121 mW | -48.2 % |
-| | switching | 5.759 mW | 28.708 mW | -79.9 % |
-| | all | 16.707 mW | 49.829 mW | -66.5 % |
+| Clock network | leakage | 3.75 nW | 3.75 nW | -0.031 % |
+| | internal | 3.792 mW | 3.802 mW | -0.253 % |
+| | switching | 2.900 mW | 2.906 mW | -0.201 % |
+| Registers | leakage | 25.33 nW | 25.36 nW | -0.141 % |
+| | internal | 6.235 mW | 6.546 mW | -4.746 % |
+| | switching | 0.057 mW | 0.443 mW | -87.167 % |
+| Combinational | leakage | 32.10 nW | 32.68 nW | -1.783 % |
+| | internal | 0.497 mW | 0.821 mW | -39.428 % |
+| | switching | 1.594 mW | 2.281 mW | -30.134 % |
+| Total | leakage | 61.18 nW | 61.80 nW | -1.003 % |
+| | internal | 10.525 mW | 11.168 mW | -5.765 % |
+| | switching | 4.551 mW | 5.630 mW | -19.170 % |
+| | all | 15.075 mW | 16.798 mW | -10.258 % |
 
-The clock group agrees, including the clock load cells with no output connection, which carry internal power here since the output pins no net carries are evaluated. The registers and the combinational cells differ by far. The runs above show where it comes from: with the register outputs equal the two tools agree, so the difference is the activity of the register outputs. The leakage differs by 0.8 % in the default run and by 0.005 % in the registers run, so the whole leakage difference comes from the probabilities of the register outputs, which weight the states of the cells.
+The clock group agrees, including the clock load cells with no output connection, which carry internal power here since the output pins no net carries are evaluated. The registers and the combinational cells are lower here. The runs above show where it comes from: with the register outputs equal the two tools agree, so the difference is the activity of the register outputs. The leakage differs by 1.0 % in the default run and by 0.005 % in the registers run, so the whole leakage difference comes from the probabilities of the register outputs, which weight the states of the cells.
 
 The run prints the density of the register outputs by class. The classes come from the netlist, not from names. For each flop the next-state function is composed with the cells that drive it, up to four levels, and a flop that holds (some input assignment gives the next state $q$ for both values of $q$, through a hold multiplexer outside the flop or inside it) is a register file flop when two of its inputs, after looking through buffers, are each read by 24 or more hold flops: the select of its word and the data of its bit. Other hold flops are enable flops, and the rest are plain flops. A complemented output is its own class. The 2053 outputs are in these classes:
 
 | Class | Outputs | Here: mean, p50, p90 | Reference: mean, p50, p90 |
 |---|---|---|---|
-| Register file | 1136 | 0.00021, 0.00001, 0.00003 | 0.06076, 0.06937, 0.07291 |
-| Other enable flops | 815 | 0.00192, 0.00000, 0.00588 | 0.03347, 0.03541, 0.07324 |
-| Plain flops | 13 | 0.00830, 0.00396, 0.02386 | 0.02676, 0.02716, 0.06966 |
-| Inverted outputs | 85 | 0.00248, 0.00005, 0.00810 | 0.03154, 0.03917, 0.06997 |
-| Unclassified | 4 | 0.01642, 0.00017, 0.03836 | 0.05743, 0.04643, 0.07683 |
-| All | 2053 | 0.00106 | 0.04849 |
+| Register file | 1136 | 0.00020, 0.00000, 0.00002 | 0.00741, 0.00710, 0.01391 |
+| Other enable flops | 815 | 0.00146, 0.00000, 0.00492 | 0.00786, 0.00283, 0.02733 |
+| Plain flops | 13 | 0.00744, 0.00381, 0.01749 | 0.00982, 0.00815, 0.01546 |
+| Inverted outputs | 85 | 0.00218, 0.00004, 0.00716 | 0.01133, 0.00496, 0.02973 |
+| Unclassified | 4 | 0.01625, 0.00016, 0.03808 | 0.02716, 0.02130, 0.03791 |
+| All | 2053 | 0.00086 | 0.00780 |
 
 Densities are in toggles per ns; one toggle per cycle of the 13 ns clock is 1/13 per ns. The rule finds 961 of the 992 flops that the design names `rf_reg_q_reg` (a cross-check the run prints; names do not classify). The classes are an approximation of the register file, not an exact split.
 
-The reference tool gives the register file class a mean density of 0.06076 toggles per ns, and ours is 0.00021. The two rules explain it. The run evaluates both on one register file flop and one plain flop, from the activities each tool reported, and prints the inputs.
+The reference tool gives the register file class a mean density of 0.00741 toggles per ns, and ours is 0.00020. The two rules explain it. The run evaluates both on one register file flop and one plain flop, from the activities each tool reported, and prints the inputs.
 
 | Flop | Tool | Inputs | Rule | Rule value | Reported |
 |---|---|---|---|---|---|
-| Register file, `g_rf_flops[10].rf_reg_q_reg[0]` | Here | leaves: write data, density 0.00166, probability 0.959; word select, density 0.00036, probability 0.004; clock 0.1535 | $2ab/(a+b)$ with $a = 0.00017$, $b = 0.00402$, at the capture rate, bounded by $d_\mathrm{in} + P_\mathrm{self} f$ = 0.000035 | 0.000025 | 0.000025 |
-| | Reference | data net density 0.07326, duty 0.094; clock 0.15385 | data density passed through | 0.07326 | 0.07165 |
-| Plain, `core_busy_q_reg[0]` | Here | leaf density 0.01018, probability 0.968; clock 0.15385 | $2ab/(a+b)$ with $a = 0.968$, $b = 0.032$, bound 0.0102 | 0.004743 | 0.004739 |
-| | Reference | data density 0.01739, duty 0.978; clock 0.15385 | data density passed through | 0.01739 | 0.01739 |
+| Register file, `g_rf_flops[10].rf_reg_q_reg[0]` | Here | leaves: write data, density 0.00149, probability 0.959; word select, density 0.00027, probability 0.004; clock 0.15353 | change probability of the next state with the state of the previous capture ($a = 0.00018$, $b = 0.00406$) | 0.000014 | 0.000014 |
+| | Reference | data net density 0.01108, duty 0.110; clock 0.15385 | data density passed through | 0.01108 | 0.01088 |
+| Plain, `core_busy_q_reg[0]` | Here | leaf density 0.00458, probability 0.968; clock 0.15385 | change density of the data ($a = 0.968$, $b = 0.032$) | 0.004582 | 0.004579 |
+| | Reference | data density 0.00320, duty 0.978; clock 0.15385 | data density passed through | 0.00320 | 0.00320 |
 
-Each tool follows its own rule to within 2.2 % (the ratios of reported to rule are 0.9943, 0.9780, 0.9992 and 1.0000); the run fails beyond 5 %. The check of the reference rule uses only flops whose next-state function reads one pin, so it evaluates the pass-through branch (both flops are below half the clock density) and not the saturated one. The reference rule passes the data density through, and the data of a register file flop is a hold loop: its next-state function reads the flop's own output, so the density of the loop is an input of its own data, and the passes of the reference tool raise it toward the cap of its rule. Its register file flop above reports 0.071648 toggles per ns, near the 1/13 per ns of one toggle per cycle. Ours gives the flop the probability that it is written ($P(\mathrm{we})$ times $2p(1-p)$ per capture).
+Each tool follows its own rule to within 1.8 % (the ratios of reported to rule are 0.9954, 0.9823, 0.9992 and 1.0000); the run fails beyond 5 %. The check of the reference rule uses only flops whose next-state function reads one pin, so it evaluates the pass-through branch and not the cap by $\min(P, 1-P)$ times the clock density. Ours gives the register file flop the probability that it is written times the change probability of its data. The reference tool passes the density of the data function of the flop, whose hold loop reads the flop's own output.
 
-A bound by derivation, valid for any input sequence under the model both tools share (at most one change per capture): the register file has one write port, so at most 32 of its 992 flops change per cycle, a share of 32/992 of the class. The reference tool's mean for the register file class is 0.78985 toggles per cycle in the simulation table below, and ours is 0.00269. The reference tool is far above the bound, so no input sequence gives its register activity. The bound says which side is possible and not which side is right for a workload; the simulation below measures how far each tool is from inputs with the assumed statistics.
+A bound by derivation, valid for any input sequence under the model both tools share (at most one change per capture): the register file has one write port, so at most 32 of its 992 flops change per cycle, a share of 32/992 = 0.032 toggles per cycle per flop. The reference tool's mean for the register file class is 0.00741 per ns, 0.096 per cycle of the 13 ns clock, above the bound; ours is 0.0026 per cycle, below it. The bound says which side is possible and not which side is right for a workload; the simulation below measures how far each tool is from inputs with the assumed statistics.
 
 ### Limits
 
-The gate is the two runs. A limit is the largest absolute relative difference `(sc - reference) / reference` of one part of one group, at most 1.25 times the measured value or the floor of its part when that is larger (1e-4 for leakage, 1e-5 for the switching power of the clock and register groups, the bound of the single-precision sums of the reference tool over thousands of instances), so a result too low fails as a result too high does (`bench/reference/timing.toml`). The rules of the register outputs are gated by the 5 % above. The default run is printed and not gated: the register rule is a decision, and the run shows its size.
+The gate is the two runs. A limit is the largest absolute relative difference `(sc - reference) / reference` of one part of one group, at most 1.25 times the measured value or the floor of its part when that is larger (1e-4 for leakage, 1e-5 for the switching power of each group, the bound of the single-precision sums of the reference tool over thousands of instances), so a result too low fails as a result too high does (`bench/reference/timing.toml`). The rules of the register outputs are gated by the 5 % above. The default run is printed and not gated: the register rule is a decision, and the run shows its size. Warning 2402 of the reference tool (its propagation through the registers stopped after 50 passes) is allowed in the power runs: the value it reports is that of the last pass.
 
 The limits protect against a change that moves the result; they do not show that the result is right for a real workload. The comparison with a simulation under the assumptions of the propagation is below; a comparison with the activity of a workload needs vector input.
 

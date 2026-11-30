@@ -681,11 +681,10 @@ pub struct Evaluated {
 }
 
 impl Evaluated {
-    /// Whether the bound is the smaller term, so that it is the density of the rule. When the
-    /// two are equal the closed form is the one reported.
+    /// Whether the change rule is below the closed form for leaves drawn afresh at each capture.
     #[must_use]
     pub fn bound_active(&self) -> bool {
-        self.rule.bound < self.rule.closed
+        self.rule.change < self.rule.closed
     }
 }
 
@@ -773,11 +772,10 @@ fn first_names(v: &[String]) -> String {
 /// register output and the propagated value of `sc` (mean per flop, in toggles per cycle and
 /// probability).
 ///
-/// The rule of `sc` is the smaller of two terms, the closed form for leaves drawn afresh at each
-/// capture and the bound by the density of the leaves ([`OursRule`]). The table says, per class,
-/// in how many flops each term is the smaller one (the one that is reported), and the mean of
-/// both terms, so that what is left between the rule and the simulation is attributed to the
-/// term that is active. It also says why each flop that is not evaluated is left out. What is
+/// The rule of `sc` is the change probability with the state of the previous capture
+/// ([`OursRule`]); the closed form for leaves drawn afresh at each capture is printed beside it.
+/// The table says, per class, in how many flops the rule is below the closed form, and the mean
+/// of both. It also says why each flop that is not evaluated is left out. What is
 /// left between the propagated value and the rule is the error of the leaves that `sc`
 /// propagated. The per-flop values are written to `tsv` when it is given.
 ///
@@ -800,12 +798,12 @@ pub fn register_rule(
     tsv: Option<&Path>,
 ) -> Result<()> {
     println!(
-        "  register rule of sc on the simulated leaves, by class. The rule is the smaller of the \
-         closed form (leaves drawn afresh at each capture) and the bound (sum of the simulated \
-         leaf densities over the cone); mean per evaluated flop, density per cycle, probability:"
+        "  register rule of sc on the simulated leaves, by class. The rule is the change \
+         probability of the cone with the state of the previous capture (the closed form for \
+         leaves drawn afresh at each capture is printed beside it); mean per evaluated flop, density per cycle, probability:"
     );
     let mut file = String::from(
-        "flop\tclass\tbranch\tclosed_per_cycle\tbound_per_cycle\tsimulated_per_cycle\t\
+        "flop\tclass\tbranch\tclosed_per_cycle\tchange_per_cycle\tsimulated_per_cycle\t\
          propagated_per_cycle\n",
     );
     let mut leaf_lines = Vec::new();
@@ -850,33 +848,36 @@ pub fn register_rule(
         let ours_dens = |e: &Evaluated| ours_d[e.q].unwrap_or(f64::NAN);
         let ours_prob = |e: &Evaluated| ours_p[e.q].unwrap_or(f64::NAN);
         println!(
-            "      active term: the bound in {} flops, the closed form in {} flops",
+            "      active term: the change rule in {} flops, the closed form in {} flops",
             bound.len(),
             closed.len()
         );
         println!(
-            "      density: simulated {:8.5}, closed form {:8.5}, bound {:8.5}, rule (smaller) \
+            "      density: simulated {:8.5}, closed form {:8.5}, change rule {:8.5}, rule \
              {:8.5}, propagated by sc {:8.5}",
             mean_of(&sim_d, &all),
             mean_of(&|e| per(e.rule.closed), &all),
-            mean_of(&|e| per(e.rule.bound), &all),
+            mean_of(&|e| per(e.rule.change), &all),
             mean_of(&|e| per(e.rule.density), &all),
             mean_of(&ours_dens, &all)
         );
         for (what, set) in [
-            ("flops where the bound is the smaller term", &bound),
+            (
+                "flops where the change rule is below the closed form",
+                &bound,
+            ),
             ("flops where the closed form is the smaller term", &closed),
         ] {
             if set.is_empty() {
                 continue;
             }
             println!(
-                "        {what} ({}): simulated {:8.5}, closed form {:8.5}, bound {:8.5}, \
+                "        {what} ({}): simulated {:8.5}, closed form {:8.5}, change rule {:8.5}, \
                  propagated by sc {:8.5}",
                 set.len(),
                 mean_of(&sim_d, set),
                 mean_of(&|e| per(e.rule.closed), set),
-                mean_of(&|e| per(e.rule.bound), set),
+                mean_of(&|e| per(e.rule.change), set),
                 mean_of(&ours_dens, set)
             );
         }
@@ -897,9 +898,9 @@ pub fn register_rule(
                 "{}\t{}\t{}\t{:.8}\t{:.8}\t{:.8}\t{:.8}",
                 e.name,
                 class.name(),
-                if e.bound_active() { "bound" } else { "closed" },
+                if e.bound_active() { "change" } else { "closed" },
                 per(e.rule.closed),
-                per(e.rule.bound),
+                per(e.rule.change),
                 sim.nets[e.q].d,
                 ours_d[e.q].map_or(f64::NAN, |v| v * sim.period)
             );
@@ -1241,7 +1242,7 @@ mod tests {
         // Period 10 ns. Leaf `slow` changes 0.1 and `fast` 0.5 times per cycle, both with
         // probability 0.3; the clock changes twice per cycle, so the capture rate is 0.1 per
         // ns. The closed form is 2 a b / (a + b) x 0.1 = 0.042 per ns for a plain flop.
-        // The bound is the density of the leaf: 0.01 (slow) and 0.05 (fast) per ns.
+        // The change rule is the density of the leaf: 0.01 (slow) and 0.05 (fast) per ns.
         let nets = vec![
             net("slow", Driver::None, 0, false),
             net("fast", Driver::None, 0, false),
@@ -1290,7 +1291,7 @@ mod tests {
         assert_eq!(ev.len(), 2);
         assert_eq!(ev[0].name, "s");
         assert!(ev[0].bound_active(), "{:?}", ev[0].rule);
-        assert!((ev[0].rule.bound - 0.01).abs() < 1e-12, "{:?}", ev[0].rule);
+        assert!((ev[0].rule.change - 0.01).abs() < 1e-12, "{:?}", ev[0].rule);
         assert!(
             (ev[0].rule.closed - 0.042).abs() < 1e-12,
             "{:?}",
@@ -1299,7 +1300,7 @@ mod tests {
         assert!((ev[0].rule.density - 0.01).abs() < 1e-12);
         assert_eq!(ev[1].name, "f");
         assert!(!ev[1].bound_active(), "{:?}", ev[1].rule);
-        assert!((ev[1].rule.density - 0.042).abs() < 1e-12);
+        assert!((ev[1].rule.density - 0.05).abs() < 1e-12);
         assert_eq!(skips.undefined, ["h"]);
         assert_eq!(skips.net_missing, ["m"]);
         assert_eq!(skips.no_cone, ["c"]);
