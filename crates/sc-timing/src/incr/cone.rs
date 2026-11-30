@@ -64,7 +64,7 @@ use crate::graph::{ArcKind, NONE, Values};
 use crate::incr::dirty::{plain, same_shape};
 use crate::para::{Estimator, Placed};
 use crate::path::{Acc, TNS_SCALE};
-use crate::prop::fwd::{cell_hop, drive_resistance, eval, id_row, sink_hop, slots};
+use crate::prop::fwd::{cell_hop, drive_resistance, eval_reusing, id_row, sink_hop, slots};
 use crate::prop::wire::{HypoPin, NetWire, hypothetical_net, sink_caps};
 use crate::prop::{ArcDelay, Arr, NAN_ARR, NetLoad, VInfo, VOut, exc, merge_into, out_edges};
 use crate::source::netlist::NetlistSource;
@@ -896,6 +896,10 @@ impl Timer {
         job: &Job,
         j: &mut Journal,
     ) -> Result<Raw, Diagnostic> {
+        // The vertices that compute in full: the seeds (their loads, models or wire changed)
+        // and every target of a vertex whose slew changed. Any other vertex of the cone has
+        // only arrivals changed at its fan-in, as in the commit, and reads its stored delays.
+        let mut full: BTreeSet<u32> = seeds.clone();
         let mut frontier: BTreeSet<((u32, SrcPin), u32)> = seeds
             .into_iter()
             .filter(|&v| self.graph.is_live(v))
@@ -941,11 +945,14 @@ impl Timer {
             let mut outs: BTreeMap<u32, VOut> = BTreeMap::new();
             {
                 let env = self.env();
-                let done_outs = eval(
+                let reuse: Vec<bool> = plain.iter().map(|v| !full.contains(v)).collect();
+                let done_outs = eval_reusing(
                     &env,
                     &self.sv[self.cur].vals,
                     &self.sv[self.cur].tags,
                     &plain,
+                    &reuse,
+                    &self.sv[self.cur].arc_delay,
                     self.grain,
                 );
                 outs.extend(plain.iter().copied().zip(done_outs));
@@ -956,7 +963,8 @@ impl Timer {
                 }
             }
             for (&v, o) in &outs {
-                if self.cone_place(v, o, j)? {
+                let (changed, slew_changed) = self.cone_place(v, o, j)?;
+                if changed {
                     let all: Vec<u32> = self
                         .graph
                         .fanout
@@ -977,6 +985,9 @@ impl Timer {
                     });
                     held |= !behind.is_empty();
                     for t in targets {
+                        if slew_changed {
+                            full.insert(t);
+                        }
                         frontier.insert((self.graph.key(t), t));
                     }
                     if self.ep_of[v as usize] != NONE {
@@ -1012,8 +1023,14 @@ impl Timer {
     }
 
     /// The arrivals, slew and arc delays of vertex `v` that the cone computed, written in
-    /// place after the old ones are saved. `true` when an arrival or slew changed bit for bit.
-    fn cone_place(&mut self, v: u32, o: &VOut, j: &mut Journal) -> Result<bool, Diagnostic> {
+    /// place after the old ones are saved. Whether an arrival or slew changed bit for bit, and
+    /// whether a slew did.
+    fn cone_place(
+        &mut self,
+        v: u32,
+        o: &VOut,
+        j: &mut Journal,
+    ) -> Result<(bool, bool), Diagnostic> {
         let vi = v as usize;
         let row = id_row(&self.sv[self.cur].tags, o);
         let slot_range = self.sv[self.cur].vals.slots(vi);
@@ -1046,6 +1063,7 @@ impl Timer {
                 .collect(),
         });
         let mut changed = false;
+        let mut slew_changed = false;
         for (k, (_, arr)) in row.iter().enumerate() {
             for el in El::ALL {
                 for rf in Rf::ALL {
@@ -1060,14 +1078,16 @@ impl Timer {
             for rf in Rf::ALL {
                 let ix = Values::slew_ix(vi, el, rf);
                 let x = o.slew[el.idx()][rf.idx()];
-                changed |= self.sv[self.cur].vals.slew[ix].to_bits() != x.to_bits();
+                let differs = self.sv[self.cur].vals.slew[ix].to_bits() != x.to_bits();
+                changed |= differs;
+                slew_changed |= differs;
                 self.sv[self.cur].vals.slew[ix] = x;
             }
         }
         for &(a, d) in &o.arcs {
             self.sv[self.cur].arc_delay.set(a as usize, d);
         }
-        Ok(changed)
+        Ok((changed, slew_changed))
     }
 
     /// The arrivals and slew of sink `m` of a net, which moves behind the buffer of `hop`:
