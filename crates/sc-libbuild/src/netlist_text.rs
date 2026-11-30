@@ -207,6 +207,41 @@ impl NetlistText {
         })
     }
 
+    /// Reads a netlist text that has no library lines: the header `sc.netlist 1` and structural
+    /// Verilog, in a database that holds `libs` (a library set the caller built once, for the
+    /// cases that share one). A library line in the text is an error, as the Verilog reader
+    /// takes it for a module.
+    ///
+    /// # Errors
+    /// `LB0148` for a wrong header, `LB0150` for a library set that does not set, then the
+    /// diagnostics of the Verilog reader and loader.
+    pub fn read_with_libs(
+        text: &str,
+        file: &str,
+        libs: sc_db::LibSet,
+    ) -> Result<NetlistText, Vec<Diagnostic>> {
+        let (header_line, offset) = find_header(text, file)?;
+        let mut db = Db::new();
+        let (netlist, mut notes) = sc_verilog::read(&text.as_bytes()[offset..], file)?;
+        let mut t = db.begin();
+        t.set_libs(libs).map_err(|e| {
+            line_error(
+                LB0150,
+                file,
+                header_line,
+                &format!("the library does not set: {e}"),
+            )
+        })?;
+        let (_, d) = sc_io::verilog::load(&[netlist], None, &mut t)?;
+        notes.extend(d);
+        let _ = t.commit("pass.netlist");
+        Ok(NetlistText {
+            db,
+            header: Vec::new(),
+            notes,
+        })
+    }
+
     /// The notes and warnings of the read: the library build, the Verilog reader and the loader.
     /// The caller emits them; none is dropped here.
     #[must_use]

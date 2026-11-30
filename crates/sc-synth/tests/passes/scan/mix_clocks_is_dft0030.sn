@@ -1,0 +1,10 @@
+# RUN: netlist(scan{mix="clocks"})
+# EXPECT-DIAG: DFT0030
+sc.netlist 1
+module top (clk, d, q);
+  input clk;
+  input [1:0] d;
+  output [1:0] q;
+  sky130_fd_sc_hd__sdfxtp_1 f0 (.CLK(clk), .D(d[0]), .SCD(1'b0), .SCE(1'b0), .Q(q[0]));
+  sky130_fd_sc_hd__sdfxtp_1 f1 (.CLK(clk), .D(d[1]), .SCD(1'b0), .SCE(1'b0), .Q(q[1]));
+endmodule

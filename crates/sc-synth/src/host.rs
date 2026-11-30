@@ -53,13 +53,14 @@ use crate::clock_gating::{ClockGateOpts, ClockGateRefinement, ClockGating};
 use crate::codes::{SYN0110, SYN1214, SYN1501, SYN1502, SYN1503, SYN1504, SYN1505, SYN1506};
 use crate::dce::{BitRefinement, BitSubject, Dce, DceFault};
 use crate::insert_ties::{InsertTies, TieFault, TieKnobs};
-use crate::knobs::{ClockGateKnobs, DatapathKnobs, LogicOptKnobs};
+use crate::knobs::{ClockGateKnobs, DatapathKnobs, DftKnobs, LogicOptKnobs};
 use crate::logic_opt::LogicOpt;
 use crate::lower::LowerOpts;
 use crate::lower_pass::{Lower, LowerRefinement};
 use crate::map::{MapOpts, NoScanTwin, ScanMap};
 use crate::matchlib::{DontUse, MatchLib};
 use crate::netlist::{NetlistRefinement, with_subject};
+use crate::scan_pass::{Scan, ScanPorts};
 use crate::techmap::{Techmap, TechmapRefinement};
 use crate::word::{WordRefinement, WordSubject};
 use crate::{Canonicalize, Gvn, WidthReduce};
@@ -413,6 +414,7 @@ pub fn host_env(step: &str) -> Env {
         .chain(DatapathKnobs::defs())
         .chain(ClockGateKnobs::defs())
         .chain(LogicOptKnobs::defs())
+        .chain(DftKnobs::defs())
         .chain(CheckKnobs::defs())
         .chain(SatKnobs::defs())
     {
@@ -826,7 +828,7 @@ pub fn run_text(
 // ---- the netlist ---------------------------------------------------------------------------------
 
 /// The passes that run on a netlist.
-pub const NETLIST_PASSES: &[PassMeta] = &[InsertTies::META];
+pub const NETLIST_PASSES: &[PassMeta] = &[InsertTies::META, Scan::META];
 
 /// Runs the netlist pipeline `pipeline` (`netlist(insert_ties)`) on `db`, which holds the netlist
 /// (the text side, which reads files, is `sc_libbuild::netlist_text`). Each pass runs through
@@ -843,12 +845,18 @@ pub fn run_netlist(
 ) -> Result<(), Diagnostic> {
     let specs = passes(pipeline, IrKind::Netlist)?;
     for s in &specs {
-        if s.name != InsertTies::META.name {
+        if s.name != InsertTies::META.name && s.name != Scan::META.name {
             return Err(unknown_pass(s, NETLIST_PASSES));
         }
     }
     with_subject(db, |subject| {
         for spec in &specs {
+            if spec.name == Scan::META.name {
+                let (mut env, ports) = scan_env(spec)?;
+                let mut pass = Scan::new(ports);
+                run_pass(&mut env, &mut pass, subject, &sc_pass::NoCheck)?;
+                continue;
+            }
             let mut env = netlist_env(spec)?;
             let mut pass = InsertTies::default();
             if let Some(Mutation::Ties(f)) = mutation {
@@ -858,6 +866,60 @@ pub fn run_netlist(
         }
         Ok(())
     })
+}
+
+/// The environment and the test port names of the pass `scan` of `spec`: `chains`, `max_length`,
+/// `mix`, `gate_test_enable`, `reset_fix`, `no_scan_twin` and `exclude` are the knobs `dft.*`,
+/// `scan_enable`, `test_mode` (strings) and `scan_in`, `scan_out` (lists) the names of the test
+/// ports, `dont_use` is `synth.dont_use`.
+fn scan_env(spec: &PassSpec) -> Result<(Env, ScanPorts), Diagnostic> {
+    let mut env = env("pass.netlist");
+    let mut ports = ScanPorts::default();
+    let defs = DftKnobs::defs();
+    for (k, v) in &spec.options {
+        let wrong = |what: &str| {
+            err(
+                SYN1504,
+                format!("column {}: option `{k}` of `scan` is {what}, not {v:?}", spec.column),
+            )
+        };
+        match (k.as_str(), v) {
+            ("scan_enable", KnobValue::Str(s)) => ports.scan_enable = Some(s.clone()),
+            ("test_mode", KnobValue::Str(s)) => ports.test_mode = Some(s.clone()),
+            ("scan_enable" | "test_mode", _) => return Err(wrong("a string")),
+            ("scan_in", KnobValue::List(l)) => ports.scan_in.clone_from(l),
+            ("scan_out", KnobValue::List(l)) => ports.scan_out.clone_from(l),
+            ("scan_in" | "scan_out", _) => return Err(wrong("a list of strings")),
+            ("dont_use", KnobValue::List(_)) => {
+                env.knobs.insert("synth.dont_use".to_owned(), v.clone());
+            }
+            ("dont_use", _) => return Err(wrong("a list of strings")),
+            _ => {
+                let name = format!("dft.{k}");
+                let Some(def) = defs.iter().find(|d| d.name == name) else {
+                    return Err(err(
+                        SYN1504,
+                        format!(
+                            "column {}: `scan` has no option `{k}`; the options are scan_enable, test_mode, scan_in, scan_out, dont_use and {}",
+                            spec.column,
+                            defs.iter()
+                                .map(|d| d.name.trim_start_matches("dft."))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                    ));
+                };
+                let value = def.check(v).map_err(|d| {
+                    err(
+                        SYN1504,
+                        format!("column {}: option `{k}` of `scan`: {}", spec.column, d.message),
+                    )
+                })?;
+                env.knobs.insert(name, value);
+            }
+        }
+    }
+    Ok((env, ports))
 }
 
 /// The environment of one netlist pass: the hosted defaults with the options of `spec` set

@@ -590,13 +590,28 @@ fn netlist_run(path: &Utf8Path, case: &Case, name: Option<&str>) -> Result<Outco
         || std::path::PathBuf::from("."),
         |p| p.as_std_path().to_path_buf(),
     );
-    let before =
-        NetlistText::read(&case.input, path.as_str(), &base).map_err(|d| read_failure(&d))?;
-    let mut text =
-        NetlistText::read(&case.input, path.as_str(), &base).map_err(|d| read_failure(&d))?;
+    // A text with library lines reads its own files; one without them is a text of the sky130
+    // library set (cells by name, as the Bit IR cases map to them).
+    let read = || {
+        if case.input.lines().any(|l| l.starts_with("liberty ")) {
+            NetlistText::read(&case.input, path.as_str(), &base)
+        } else {
+            NetlistText::read_with_libs(&case.input, path.as_str(), lib_set().as_ref().clone())
+        }
+    };
+    let before = read().map_err(|d| read_failure(&d))?;
+    let mut text = read().map_err(|d| read_failure(&d))?;
     run_netlist(text.db_mut(), &case.run, mutation).map_err(|d| failure(&d))?;
+    // The function check of `insert_ties` is the tie rule. `scan` changes what the netlist does
+    // in test mode only: its rule check before the insertion and the `CHECK` lines guard it, and
+    // `synth.check` reads the netlist in functional mode (`tests/it/scan_check.rs`).
+    let function = if has_pass(&case.run, "scan") {
+        Ok(())
+    } else {
+        netlist_same_function(&before, &text)
+    };
     Ok(Outcome {
-        function: netlist_same_function(&before, &text),
+        function,
         printed: text.print().map_err(|d| failure(&d))?,
         reference: Ok(()),
     })

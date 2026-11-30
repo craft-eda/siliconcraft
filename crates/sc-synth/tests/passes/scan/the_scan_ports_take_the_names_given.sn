@@ -1,0 +1,41 @@
+# RUN: netlist(scan{scan_enable="se", test_mode="tm", scan_in=["si"], scan_out=["so"]})
+sc.netlist 1
+module top (clk, d, q);
+  input clk;
+  input [2:0] d;
+  output [2:0] q;
+  sky130_fd_sc_hd__sdfxtp_1 f0 (.CLK(clk), .D(d[0]), .SCD(1'b0), .SCE(1'b0), .Q(q[0]));
+  sky130_fd_sc_hd__sdfxtp_1 f1 (.CLK(clk), .D(d[1]), .SCD(1'b0), .SCE(1'b0), .Q(q[1]));
+  sky130_fd_sc_hd__sdfxtp_1 f2 (.CLK(clk), .D(d[2]), .SCD(1'b0), .SCE(1'b0), .Q(q[2]));
+endmodule
+# CHECK: sc.netlist 1
+# CHECK-NEXT: module top (clk, d, q, se, si, so);
+# CHECK-NEXT:   input clk;
+# CHECK-NEXT:   input [2:0] d;
+# CHECK-NEXT:   output [2:0] q;
+# CHECK-NEXT:   input se;
+# CHECK-NEXT:   input si;
+# CHECK-NEXT:   output so;
+# CHECK-NEXT:   assign so = q[2];
+# CHECK-NEXT:   sky130_fd_sc_hd__sdfxtp_1 f0 (
+# CHECK-NEXT:     .CLK(clk),
+# CHECK-NEXT:     .D(d[0]),
+# CHECK-NEXT:     .Q(q[0]),
+# CHECK-NEXT:     .SCD(si),
+# CHECK-NEXT:     .SCE(se)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__sdfxtp_1 f1 (
+# CHECK-NEXT:     .CLK(clk),
+# CHECK-NEXT:     .D(d[1]),
+# CHECK-NEXT:     .Q(q[1]),
+# CHECK-NEXT:     .SCD(q[0]),
+# CHECK-NEXT:     .SCE(se)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__sdfxtp_1 f2 (
+# CHECK-NEXT:     .CLK(clk),
+# CHECK-NEXT:     .D(d[2]),
+# CHECK-NEXT:     .Q(q[2]),
+# CHECK-NEXT:     .SCD(q[1]),
+# CHECK-NEXT:     .SCE(se)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule
