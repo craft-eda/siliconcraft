@@ -24,7 +24,7 @@ use super::frontend::{Host, LiveMeter, Real, write};
 use super::knobs::{default_notes, settings};
 use super::meter::JobMeter;
 use crate::codes::{EQUIV_FILE, EQUIV_NETLIST_NO_BUNDLE, EQUIV_NO_LIBERTY};
-use crate::synth::elaborate::BlackBoxParam;
+use sc_cmd_synth::elaborate::BlackBoxParam;
 use sc_kernel::fail;
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
@@ -245,7 +245,7 @@ fn run_with(ctx: &mut Ctx, p: &NetlistParams, host: &dyn Host) -> Result<Checked
 /// The black boxes of the param in the form of the check; checked as `elaborate` checks
 /// them (`RTL0011`, `RTL0012`).
 fn gold_black_boxes(list: &[BlackBoxParam]) -> Result<Vec<BlackBoxEntry>, Diagnostic> {
-    Ok(crate::synth::elaborate::black_boxes(list)?
+    Ok(sc_cmd_synth::elaborate::black_boxes(list)?
         .into_iter()
         .map(|b| BlackBoxEntry {
             module: b.module,

@@ -155,7 +155,7 @@ struct Row {
     /// The candidate it picks when the required time is 60 percent above.
     picked_slack: bool,
     /// The delay and area of the candidate mapped and timed by the ground truth of the selection
-    /// (`sc_app::BenchTruth`: the mapper and the timer called directly), against `nldm_*`
+    /// (`sc_cmd_synth::adder_truth::BenchTruth`: the mapper and the timer called directly), against `nldm_*`
     /// (the same through the commands).
     truth_delay_ps: f64,
     truth_area_um2: f64,
@@ -441,8 +441,9 @@ pub(crate) fn run(root: &Path, opts: &Opts) -> Result<()> {
     }
     // The ground truth of the selection, row by row, against the netlist timer through the
     // commands.
-    let truth = sc_app::BenchTruth::new(&libs, &dont_use, "sky130_fd_sc_hd__inv_1")
-        .map_err(|e| anyhow!("the ground truth: {e}"))?;
+    let truth =
+        sc_cmd_synth::adder_truth::BenchTruth::new(&libs, &dont_use, "sky130_fd_sc_hd__inv_1")
+            .map_err(|e| anyhow!("the ground truth: {e}"))?;
     let truths: Vec<Result<(f64, f64), String>> = sc_kernel::run_at(opts.threads, || {
         sc_kernel::try_map(&jobs, |_, &(w, p, arch)| {
             let arr: Vec<(f64, f64)> = (0..w)

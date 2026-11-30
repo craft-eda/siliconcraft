@@ -40,7 +40,7 @@ const LONG: usize = 8;
 
 /// The counts of `synth.lower` for the scan structures.
 #[derive(Debug, Default, Serialize, JsonSchema)]
-pub struct ScanReport {
+pub(crate) struct ScanReport {
     /// Groups of chains: a chain, or the lanes that share their propagate terms.
     pub groups: u32,
     /// Chains, every lane counted.

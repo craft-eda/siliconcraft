@@ -479,7 +479,10 @@ fn finish(
 }
 
 /// The black boxes of the param, checked (`RTL0011`, `RTL0012`).
-pub(crate) fn black_boxes(list: &[BlackBoxParam]) -> Result<Vec<BlackBox>, Diagnostic> {
+///
+/// # Errors
+/// `RTL0011` or `RTL0012` for a black box the request cannot take.
+pub fn black_boxes(list: &[BlackBoxParam]) -> Result<Vec<BlackBox>, Diagnostic> {
     let mut out = Vec::with_capacity(list.len());
     for b in list {
         if !is_identifier(&b.module) || b.cell.is_empty() {
@@ -937,7 +940,7 @@ mod tests {
     }
 
     fn root() -> std::path::PathBuf {
-        std::path::Path::new(crate::manifest_dir()).join("../..")
+        std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("../..")
     }
 
     /// Only `elaborate` makes the frozen copy.
@@ -945,7 +948,7 @@ mod tests {
     fn only_elaborate_writes_golden() {
         assert_eq!(
             golden_users(&root(), &[".golden()", "Role::Golden"]),
-            ["crates/sc-app/src/synth/elaborate.rs"]
+            ["crates/sc-cmd-synth/src/elaborate.rs"]
         );
     }
 
@@ -958,13 +961,13 @@ mod tests {
             golden_users(&root(), &["WORD_GOLDEN"]),
             [
                 "crates/sc-app/src/equiv/frontend.rs",
-                "crates/sc-app/src/synth/check.rs",
-                "crates/sc-app/src/synth/golden_side.rs"
+                "crates/sc-cmd-synth/src/check.rs",
+                "crates/sc-cmd-synth/src/golden_side.rs"
             ]
         );
         for file in [
-            "crates/sc-app/src/synth/check.rs",
-            "crates/sc-app/src/synth/golden_side.rs",
+            "crates/sc-cmd-synth/src/check.rs",
+            "crates/sc-cmd-synth/src/golden_side.rs",
             "crates/sc-app/src/equiv/frontend.rs",
         ] {
             let text = std::fs::read_to_string(root().join(file)).unwrap();

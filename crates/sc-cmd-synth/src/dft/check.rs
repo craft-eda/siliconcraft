@@ -35,7 +35,7 @@ pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
 /// The parameters of `dft.check`. The knobs `dft` and `sat` steer it.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct CheckParams {
+pub(crate) struct CheckParams {
     /// The name of the scan enable port, as given to `dft.insert`. Used before the insertion;
     /// with a scan record the record's port is used. Default `scan_en`.
     #[serde(default)]
@@ -47,7 +47,7 @@ pub struct CheckParams {
 
 /// A class of flops that are not scanned.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct UnscannedOut {
+pub(crate) struct UnscannedOut {
     /// The class: `excluded_by_user`, `uncontrollable_clock`, `no_scan_twin_excluded`,
     /// `in_macro` or `not_a_flop`.
     pub class: String,
@@ -59,7 +59,7 @@ pub struct UnscannedOut {
 
 /// The clock gates by what they do in shift.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct GatesOut {
+pub(crate) struct GatesOut {
     /// All clock gate cells.
     pub total: u64,
     /// Open: the enable or the test pin is 1.
@@ -74,7 +74,7 @@ pub struct GatesOut {
 
 /// The output of `dft.check`.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct Checked {
+pub(crate) struct Checked {
     /// The flops that can be scanned.
     pub scannable: u64,
     /// The flops, scannable or not (latches and macros are not flops).

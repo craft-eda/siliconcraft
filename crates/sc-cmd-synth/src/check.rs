@@ -33,11 +33,11 @@ pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
 /// steer it.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct CheckParams {}
+pub(crate) struct CheckParams {}
 
 /// The output of `synth.check`.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct Checking {
+pub(crate) struct Checking {
     /// The number of modules compared.
     pub modules: u32,
     /// The number of register bits paired by name.

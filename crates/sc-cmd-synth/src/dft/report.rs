@@ -30,11 +30,11 @@ pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
 /// The parameters of `dft.report`: none.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ReportParams {}
+pub(crate) struct ReportParams {}
 
 /// One chain of the report.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct ChainReport {
+pub(crate) struct ChainReport {
     /// The chain name.
     pub name: String,
     /// The clock port of its domain.
@@ -59,7 +59,7 @@ pub struct ChainReport {
 
 /// The output of `dft.report`.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct Reported {
+pub(crate) struct Reported {
     /// The chains.
     pub chains: u64,
     /// The cells of all chains (the flops in chains).

@@ -22,7 +22,7 @@ use serde::Serialize;
 
 /// What `synth.lower` reports about the inlining.
 #[derive(Debug, Default, Serialize, JsonSchema)]
-pub struct Inlining {
+pub(crate) struct Inlining {
     /// Whether the Bit IR was replaced by its copy (`hier.mode = flat`: one module; `shared`: the
     /// top and the boundaries that had an instance to copy).
     pub inlined: bool,

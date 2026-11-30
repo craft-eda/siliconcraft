@@ -1,0 +1,43 @@
+[package]
+name = "sc-cmd-synth"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+sc-api = { path = "../sc-api" }
+sc-bit = { path = "../sc-bit" }
+sc-check = { path = "../sc-check" }
+sc-cmd-timing = { path = "../sc-cmd-timing" }
+sc-core = { path = "../sc-core" }
+sc-db = { path = "../sc-db" }
+sc-dft = { path = "../sc-dft" }
+sc-equiv = { path = "../sc-equiv" }
+sc-format = { path = "../sc-format" }
+sc-frontend = { path = "../sc-frontend" }
+sc-io = { path = "../sc-io" }
+sc-kernel = { path = "../sc-kernel" }
+sc-opt = { path = "../sc-opt" }
+sc-pass = { path = "../sc-pass" }
+sc-power-intent = { path = "../sc-power-intent" }
+sc-sat = { path = "../sc-sat" }
+sc-stil = { path = "../sc-stil" }
+sc-synth = { path = "../sc-synth" }
+sc-text = { path = "../sc-text" }
+sc-timing = { path = "../sc-timing" }
+sc-word = { path = "../sc-word" }
+sc-worker = { path = "../sc-worker" }
+schemars = "1.2.3"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+sc-frontend = { path = "../sc-frontend", features = ["testing"] }
+sc-libbuild = { path = "../sc-libbuild" }
+sc-opt = { path = "../sc-opt", features = ["testing"] }
+sc-testdata = { path = "../sc-testdata" }
+tempfile = "3.27.0"

@@ -41,11 +41,11 @@ pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
 /// The parameters of `synth.lower`: none. The knobs `synth`, `datapath` and `check` steer it.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct LowerParams {}
+pub(crate) struct LowerParams {}
 
 /// The output of `synth.lower`.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct Lowering {
+pub(crate) struct Lowering {
     /// The number of Bit IR modules, one for each module that is not a library module.
     pub modules: u32,
     /// The number of AND nodes.

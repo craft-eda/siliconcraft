@@ -190,5 +190,3 @@ command = "synth.insert_ties"
     }
 }
 
-#[cfg(test)]
-mod tests;

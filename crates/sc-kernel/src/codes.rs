@@ -37,8 +37,23 @@ pub const NO_RC_CORNER: Code = Code::error("APP1428");
 /// A query of the library set ran on a design with no library.
 pub const NO_LIBRARY: Code = Code::error("APP0802");
 
+/// `equiv.clock` has no value.
+pub const EQUIV_CLOCK_MISSING: Code = Code::error("APP1001");
+/// `equiv.clock` is neither `["none"]` nor a port and an edge.
+pub const EQUIV_CLOCK_BAD: Code = Code::error("APP1002");
+
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
+    CodeInfo {
+        code: EQUIV_CLOCK_MISSING,
+        summary: "equiv.clock has no value",
+        explanation: "An equivalence command needs the clock of the run and `equiv.clock` has no default. Give `[\"none\"]` for a design without a register, or the clock port of the top module and its edge, for example `[\"clk_i\", \"posedge\"]`. Severity: error.",
+    },
+    CodeInfo {
+        code: EQUIV_CLOCK_BAD,
+        summary: "equiv.clock is not none or a port and an edge",
+        explanation: "The knob `equiv.clock` is a list of one entry, `none`, or of two: a port name and `posedge` or `negedge`. The message names what is wrong. Severity: error.",
+    },
     CodeInfo {
         code: NO_RC_CORNER,
         summary: "no RC corner to store networks for",
@@ -149,11 +164,12 @@ mod tests {
             assert!(c.code.is_valid(), "{}", c.code.as_str());
             assert!(
                 c.code.as_str().starts_with("KRN")
-                    || ["APP0801", "APP0802", "APP1428"].contains(&c.code.as_str())
+                    || ["APP0801", "APP0802", "APP1001", "APP1002", "APP1428"]
+                        .contains(&c.code.as_str())
             );
             assert!(seen.insert(c.code.as_str().to_owned()), "duplicate");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
-        assert_eq!(CODES.len(), 15);
+        assert_eq!(CODES.len(), 17);
     }
 }

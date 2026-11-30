@@ -72,6 +72,7 @@
 "sc-equiv-cert" = 3
 "sc-cmd-io" = 4
 "sc-cmd-pass" = 4
+"sc-cmd-synth" = 4
 "sc-cmd-timing" = 4
 "sc-app" = 5
 "sc-cli" = 6
@@ -97,6 +98,7 @@
 "sc-floorplan" = ["sc-drc"]
 "sc-macro" = ["sc-floorplan", "sc-place"]
 "sc-synth" = ["sc-sat", "sc-check", "sc-dft", "sc-logic"]
+"sc-cmd-synth" = ["sc-cmd-timing"]
 "sc-route" = ["sc-sat", "sc-drc"]
 "sc-extract" = ["sc-drc"]
 "sc-opt" = ["sc-synth", "sc-place", "sc-timing", "sc-floorplan"]
@@ -182,7 +184,6 @@ commands = ["builtin.rs"]
 [app.pending]
 "buildid.rs" = "RF17"
 "cts" = "RF21"
-"dft" = "RF22"
 "equiv" = "RF19"
 "finish" = "RF21"
 "floorplan" = "RF21"
@@ -194,7 +195,6 @@ commands = ["builtin.rs"]
 "power" = "RF20"
 "route" = "RF21"
 "served_timing.rs" = "RF20"
-"synth" = "RF22"
 "timing" = "RF20"
 
 # The equivalence checker owns the meaning of its verdict and shares only plumbing, except for
@@ -463,6 +463,7 @@ crates = ["sc-io", "sc-liberty", "sc-verilog", "sc-bookshelf", "sc-routefmt", "s
 users = [
   "sc-app",
   "sc-cmd-io",
+  "sc-cmd-synth",
   "sc-cmd-timing",
   "sc-cli",
   "sc-tcl",

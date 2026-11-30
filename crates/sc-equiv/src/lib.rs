@@ -9,6 +9,7 @@
 
 pub mod budget;
 pub mod cert;
+pub mod clock;
 pub mod codes;
 mod cone;
 mod drops;

@@ -1,3 +1,5 @@
+//! The tie cell command through the registry (`sc_cmd_synth`, the sky130 library).
+
 //! Why this file is Rust: the command `synth.insert_ties` through the registry on the sky130
 //! library (the DEF and Bookshelf writers, the contract, the note on a placed design, the map knob
 //! `tie.cell`, the pipeline of the step). The pass itself is tested on IR text
@@ -15,8 +17,8 @@ use sc_synth::SynthKnobs;
 use serde_json::json;
 use std::collections::BTreeMap;
 
-use super::TieKnobs;
-use crate::{BuildId, Registry};
+use sc_synth::TieKnobs;
+use sc_app::{BuildId, Registry};
 
 fn standard() -> Registry {
     Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap()

@@ -27,11 +27,11 @@ pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
 /// steer it.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ReorderParams {}
+pub(crate) struct ReorderParams {}
 
 /// One chain of the result.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct ReorderedChain {
+pub(crate) struct ReorderedChain {
     /// The chain name.
     pub name: String,
     /// The cells.
@@ -48,7 +48,7 @@ pub struct ReorderedChain {
 
 /// The output of `dft.reorder`.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct Reordered {
+pub(crate) struct Reordered {
     /// The reorder ran (`dft.reorder` on); off, nothing was changed.
     pub ran: bool,
     /// The chains.

@@ -27,7 +27,7 @@ pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
 /// The parameters of `read`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct RtlReadParams {
+pub(crate) struct RtlReadParams {
     /// The source files, in compilation order.
     pub sources: Vec<String>,
     /// The headers that `` `include `` can reach. Only the files listed here and in `sources`
@@ -53,7 +53,7 @@ pub struct RtlReadParams {
 
 /// The output of `read`.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct RtlRead {
+pub(crate) struct RtlRead {
     /// The number of source files stored.
     pub sources: u32,
     /// The number of headers stored.

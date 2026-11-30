@@ -30,7 +30,7 @@ pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
 /// The select of the output multiplexer of a shared scan out.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum SelectParam {
+pub(crate) enum SelectParam {
     /// The scan enable.
     #[default]
     ScanEnable,
@@ -41,7 +41,7 @@ pub enum SelectParam {
 /// The parameters of `dft.insert`. The numbers and choices are the knobs `dft.*`.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct InsertParams {
+pub(crate) struct InsertParams {
     /// The name of the scan enable port. A port of the top module with this name is used (an
     /// RTL test enable); a missing one is created. Default `scan_en`: an existing input of that
     /// name is used only when nothing reads it, else another name is taken (a note).
@@ -80,7 +80,7 @@ pub struct InsertParams {
 
 /// One chain of the result.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct ChainOut {
+pub(crate) struct ChainOut {
     /// The chain name.
     pub name: String,
     /// The clock port of its domain.
@@ -101,7 +101,7 @@ pub struct ChainOut {
 
 /// A top port that the record holds in test, besides the scan enable and the test mode.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct HeldOut {
+pub(crate) struct HeldOut {
     /// The port.
     pub port: String,
     /// The value while a chain shifts.
@@ -112,7 +112,7 @@ pub struct HeldOut {
 
 /// The output of `dft.insert`.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct Inserted {
+pub(crate) struct Inserted {
     /// The chains.
     pub chains: Vec<ChainOut>,
     /// The flops in chains.

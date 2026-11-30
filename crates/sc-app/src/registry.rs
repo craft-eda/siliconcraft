@@ -15,15 +15,9 @@ use crate::codes::{self, registered};
 use crate::equiv::knobs::all_defs;
 use crate::knobs::{DiagKnobs, RunKnobs};
 use crate::param_path::{classified_strings, is_file_param};
-use sc_check::CheckKnobs;
-use sc_frontend::{FrontendKnobs, SlangKnobs};
 use sc_place::knobs::DpKnobs;
-use sc_sat::SatKnobs;
-use sc_synth::{
-    ClockGateKnobs, DatapathKnobs, LogicOptKnobs, MapKnobs, RunSelfCheck, SynthKnobs, WordPassKnobs,
-};
+use sc_synth::RunSelfCheck;
 use sc_timing::{HfnKnobs, TimingKnobs, WireKnobs};
-use sc_word::WordKnobs;
 use sc_worker::WorkerKnobs;
 
 /// The first segments of a command ID that the CLI uses for its own subcommands.
@@ -119,9 +113,6 @@ fn infrastructure(reg: &mut dyn sc_api::command::Registry<Ctx>, _build: &BuildId
 
 /// The commands of the modules that have not moved yet.
 fn pending(reg: &mut dyn sc_api::command::Registry<Ctx>, _build: &BuildId) {
-    crate::builtin::add_pending(reg);
-    crate::synth::add_all(reg);
-    crate::dft::add_all(reg);
     crate::floorplan::add(reg);
     crate::cts::add_all(reg);
     crate::place::add_all(reg);
@@ -138,10 +129,7 @@ fn pending(reg: &mut dyn sc_api::command::Registry<Ctx>, _build: &BuildId) {
 fn add_standard_knobs(reg: &mut Registry) {
     sc_api::command::Registry::add_knobs(reg, RunKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, DiagKnobs::defs());
-    sc_api::command::Registry::add_knobs(reg, WordKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, WorkerKnobs::defs());
-    sc_api::command::Registry::add_knobs(reg, FrontendKnobs::defs());
-    sc_api::command::Registry::add_knobs(reg, SlangKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, TimingKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, WireKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, HfnKnobs::defs());
@@ -150,21 +138,13 @@ fn add_standard_knobs(reg: &mut Registry) {
     sc_api::command::Registry::add_knobs(reg, sc_cts::CtsClusterKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, sc_cts::CtsRefineKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, DpKnobs::defs());
-    sc_api::command::Registry::add_knobs(reg, SynthKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, RunSelfCheck::defs());
-    sc_api::command::Registry::add_knobs(reg, DatapathKnobs::defs());
-    sc_api::command::Registry::add_knobs(reg, MapKnobs::defs());
-    sc_api::command::Registry::add_knobs(reg, CheckKnobs::defs());
-    sc_api::command::Registry::add_knobs(reg, SatKnobs::defs());
-    sc_api::command::Registry::add_knobs(reg, LogicOptKnobs::defs());
-    sc_api::command::Registry::add_knobs(reg, ClockGateKnobs::defs());
-    sc_api::command::Registry::add_knobs(reg, WordPassKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, all_defs());
     sc_api::command::Registry::add_knobs(reg, vec![sc_kernel::backend_knob("sta")]);
 }
 
 /// The one list of the crates that register commands, in registration order.
-pub(crate) fn entries() -> [CrateEntry<Ctx, BuildId>; 5] {
+pub(crate) fn entries() -> [CrateEntry<Ctx, BuildId>; 6] {
     [
         CrateEntry {
             krate: OWNER_APP,
@@ -183,6 +163,12 @@ pub(crate) fn entries() -> [CrateEntry<Ctx, BuildId>; 5] {
             about: "The commands that read and write design files, and the hierarchy commands.",
             codes: &[],
             register: |reg, build| sc_cmd_io::register(reg, &build.text),
+        },
+        CrateEntry {
+            krate: "sc-cmd-synth",
+            about: "The synthesis, `design.uniquify` and design for test commands.",
+            codes: &[],
+            register: |reg, _| sc_cmd_synth::register(reg),
         },
         CrateEntry {
             krate: "sc-cmd-timing",
@@ -986,7 +972,9 @@ mod tests {
         let reg = Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap();
         assert_eq!(reg.owner("db.migrate"), Some("sc-app"));
         assert_eq!(reg.owner("db.stats"), Some("sc-cmd-io"));
-        assert_eq!(reg.owner("synth.map"), Some("sc-app (pending)"));
+        assert_eq!(reg.owner("synth.map"), Some("sc-cmd-synth"));
+        assert_eq!(reg.owner("dft.check"), Some("sc-cmd-synth"));
+        assert_eq!(reg.owner("design.uniquify"), Some("sc-cmd-synth"));
         assert_eq!(reg.owner("no.such_command"), None);
         assert_eq!(reg.owner("pass.run"), Some("sc-cmd-pass"));
         assert_eq!(reg.owner("opt.buffer"), Some("sc-cmd-timing"));

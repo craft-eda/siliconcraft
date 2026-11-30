@@ -33,11 +33,11 @@ pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
 /// The parameters of `synth.remove_unread`: none. The knobs `synth` and `hier` steer it.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct RemoveUnreadParams {}
+pub(crate) struct RemoveUnreadParams {}
 
 /// The output of `synth.remove_unread`.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct UnreadRemoval {
+pub(crate) struct UnreadRemoval {
     /// The number of modules that lost a register bit.
     pub modules: u32,
     /// The register bits removed: flops, latches and clock gates.
@@ -75,7 +75,7 @@ pub struct UnreadRemoval {
 /// What the register correspondence (`synth.scorr`) did: simulation candidates, what the
 /// induction proved and applied, and the cost of the proof. All zero with the knob off.
 #[derive(Debug, Default, Serialize, JsonSchema)]
-pub struct SeqSweep {
+pub(crate) struct SeqSweep {
     /// The registers that stayed at one value in the simulation.
     pub candidate_const: u32,
     /// The registers that stayed equal to or opposite to another register in the simulation.
@@ -311,7 +311,11 @@ pub(super) fn hold_inputs(values: &sc_api::knob::KnobValues) -> Result<HoldInput
     let clock = if k.clock.is_empty() {
         None
     } else {
-        match crate::equiv::knobs::clock(&k.clock)? {
+        match sc_equiv::clock::parse(
+            &k.clock,
+            sc_kernel::codes::EQUIV_CLOCK_MISSING,
+            sc_kernel::codes::EQUIV_CLOCK_BAD,
+        )? {
             sc_equiv::model::seq::ClockSpec::None => None,
             sc_equiv::model::seq::ClockSpec::One { port, .. } => Some(port),
         }

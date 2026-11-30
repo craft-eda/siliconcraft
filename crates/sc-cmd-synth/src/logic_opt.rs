@@ -31,12 +31,12 @@ pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
 /// `worker` steer it.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct LogicOptParams {}
+pub(crate) struct LogicOptParams {}
 
 /// The output of `synth.logic_opt`. The gates are counted on the AIGs of the jobs, where an
 /// XOR is found again by its shape and counted as one XOR.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct LogicOptimisation {
+pub(crate) struct LogicOptimisation {
     /// The number of jobs.
     pub jobs: u32,
     /// The jobs whose answer was not shown different from the job and was smaller, and was

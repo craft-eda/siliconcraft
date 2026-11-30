@@ -40,11 +40,11 @@ pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
 /// The parameters of `synth.map`: none. The knobs `map`, `synth` and `hier` steer it.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct MapParams {}
+pub(crate) struct MapParams {}
 
 /// The output of `synth.map`.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct Mapping {
+pub(crate) struct Mapping {
     /// The outputs of the self-check proved equal to the Bit IR. Absent without the
     /// self-check.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -132,7 +132,7 @@ pub struct Mapping {
 /// The pairs of nodes that a cell with several outputs computes together, and what became of
 /// them.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct MultiOut {
+pub(crate) struct MultiOut {
     /// The kept cuts of two or three leaves of logic nodes (the pair records).
     pub records: u64,
     /// The candidate groups: two nodes over one leaf set that one cell computes, one per cell.
@@ -149,7 +149,7 @@ pub struct MultiOut {
 
 /// What a scoped map did.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct ScopeOut {
+pub(crate) struct ScopeOut {
     /// The modules with a non-empty region.
     pub regions: u32,
     /// The gates the regions replaced.

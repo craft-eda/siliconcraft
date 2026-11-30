@@ -62,11 +62,11 @@ pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
 /// `wire` and `opt` steer it.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct DatapathParams {}
+pub(crate) struct DatapathParams {}
 
 /// The output of `synth.datapath`.
 #[derive(Debug, Default, Serialize, JsonSchema)]
-pub struct Datapath {
+pub(crate) struct Datapath {
     /// Whether `datapath.select` was on. Off, every count is 0 and nothing changed.
     pub enabled: bool,
     /// The adder regions of the Bit IR.
@@ -98,7 +98,7 @@ pub struct Datapath {
 
 /// The least, the greatest and the spread of a set of times, in ps.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
-pub struct Profile {
+pub(crate) struct Profile {
     /// The least time, in ps.
     pub min: f64,
     /// The greatest time, in ps.
@@ -109,7 +109,7 @@ pub struct Profile {
 
 /// One candidate architecture of a region as the ranking timed it.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
-pub struct CandidateReport {
+pub(crate) struct CandidateReport {
     /// The architecture.
     pub arch: String,
     /// The worst slack at the result nets with the times of the trial map (the least over the
@@ -121,7 +121,7 @@ pub struct CandidateReport {
 
 /// What `synth.datapath` did with one adder region.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
-pub struct RegionReport {
+pub(crate) struct RegionReport {
     /// The name of the region record (module path and region name).
     pub region: String,
     /// The operand width.

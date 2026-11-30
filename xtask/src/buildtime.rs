@@ -48,8 +48,8 @@ pub const POINTS: &[Point] = &[
     },
     Point {
         name: "synth.map",
-        krate: "sc-app",
-        file: "crates/sc-app/src/synth/map.rs",
+        krate: "sc-cmd-synth",
+        file: "crates/sc-cmd-synth/src/map.rs",
         after: "impl Command<Ctx> for MapCmd",
         func: "fn run(",
     },

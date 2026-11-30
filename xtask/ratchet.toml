@@ -21,7 +21,7 @@ hash-collections = [
   "crates/sc-cmd-timing/src/source.rs",
   "crates/sc-app/src/phases.rs",
   "crates/sc-app/src/place/legalize.rs",
-  "crates/sc-app/src/synth/lower_inline.rs",
+  "crates/sc-cmd-synth/src/lower_inline.rs",
   "crates/sc-synth/src/stats.rs",
   "crates/sc-bit/src/aiger/convert.rs",
   "crates/sc-bit/src/aiger/sidecar.rs",

@@ -35,11 +35,11 @@ pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
 /// The parameters of `synth.clock_gating`: none. The knobs `synth`, `check` and `sat` steer it.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ClockGateParams {}
+pub(crate) struct ClockGateParams {}
 
 /// The output of `synth.clock_gating`.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct ClockGateRun {
+pub(crate) struct ClockGateRun {
     /// Whether `synth.clock_gating.enable` was on. Off, every count is 0 and nothing changed.
     pub enabled: bool,
     /// The clock gates made.
@@ -69,7 +69,7 @@ pub struct ClockGateRun {
 
 /// The register bits of each class.
 #[derive(Debug, Default, Serialize, JsonSchema)]
-pub struct GateClasses {
+pub(crate) struct GateClasses {
     /// Gated in a group that shares its enable literal.
     pub grouped: u64,
     /// In a group below `synth.clock_gating.min_width` that joined the gate of an enable its own

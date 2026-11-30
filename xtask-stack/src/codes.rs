@@ -151,6 +151,7 @@ mod tests {
             ("sc-app", vec!["APP"]),
             ("sc-cmd-pass", vec!["PCM"]),
             ("sc-cmd-io", vec!["APP"]),
+            ("sc-cmd-synth", vec!["APP"]),
             ("sc-equiv", vec!["EQV"]),
             ("sc-equiv-rtl", vec!["EQV"]),
             ("sc-equiv-word", vec!["EQV"]),

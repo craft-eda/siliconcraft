@@ -25,14 +25,14 @@ pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
 /// The parameters of `io.write_stil`. The knob `dft.test_period_ns` steers it.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct WriteStilParams {
+pub(crate) struct WriteStilParams {
     /// The STIL file to write.
     pub out: String,
 }
 
 /// The output of `io.write_stil`.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct StilWritten {
+pub(crate) struct StilWritten {
     /// The file written.
     pub out: String,
     /// The scan chains in the protocol.

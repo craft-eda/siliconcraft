@@ -16,7 +16,6 @@ pub mod codes;
 pub mod config;
 pub mod contract;
 pub(crate) mod cts;
-pub(crate) mod dft;
 pub use cts::tiles as ctree_tiles;
 pub use floorplan::pdn::PdnKnobs;
 pub(crate) mod equiv;
@@ -53,7 +52,6 @@ pub mod session;
 pub mod sink;
 pub mod store;
 pub mod stream;
-pub(crate) mod synth;
 pub(crate) mod timing;
 pub mod trace;
 
@@ -61,9 +59,6 @@ pub use buildid::BuildId;
 pub use registry::Registry;
 #[doc(hidden)]
 pub use registry::{harness_host, load_checkpoint};
-
-#[doc(hidden)]
-pub use synth::adder_truth::BenchTruth;
 
 /// The folder of this crate, read at run time: `env!` keeps the path of the worktree whose build
 /// was cloned for a new worktree (`cargo xtask ci` checks that tests do not use it).

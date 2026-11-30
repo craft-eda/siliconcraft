@@ -51,6 +51,7 @@ sc-size = { path = "../sc-size" }
 sc-check = { path = "../sc-check" }
 sc-cmd-io = { path = "../sc-cmd-io" }
 sc-cmd-pass = { path = "../sc-cmd-pass" }
+sc-cmd-synth = { path = "../sc-cmd-synth" }
 sc-cmd-timing = { path = "../sc-cmd-timing" }
 sc-core = { path = "../sc-core", features = ["fuzzy"] }
 sc-db = { path = "../sc-db" }
@@ -86,7 +87,6 @@ sc-sat = { path = "../sc-sat" }
 sc-spef = { path = "../sc-spef" }
 sc-power-intent = { path = "../sc-power-intent" }
 sc-upf = { path = "../sc-upf" }
-sc-stil = { path = "../sc-stil" }
 sc-tiles = { path = "../sc-tiles" }
 sc-synth = { path = "../sc-synth" }
 sc-text = { path = "../sc-text" }

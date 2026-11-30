@@ -12,14 +12,12 @@ use sc_api::diag::Diagnostic;
 use sc_api::knob::{KnobDef, KnobValue, KnobValues, Knobs};
 use sc_equiv::budget::Budget;
 use sc_equiv::model::blast::mul::MulArch;
-use sc_equiv::model::ir::{Edge, Level};
+use sc_equiv::model::ir::Level;
 use sc_equiv::model::seq::ClockSpec;
 use sc_equiv::run::{Checker, Engine};
 use sc_synth::EquivPortKnobs;
 
-use crate::codes::{
-    EQUIV_CLOCK_BAD, EQUIV_CLOCK_MISSING, EQUIV_KNOB_DEFAULT, EQUIV_SWEEP_LOG_MANY,
-};
+use crate::codes::{EQUIV_KNOB_DEFAULT, EQUIV_SWEEP_LOG_MANY};
 
 /// The denominator of the x rate limit handed to the run.
 const X_RATE_DEN: u64 = 1_000_000;
@@ -226,37 +224,11 @@ pub fn settings(values: &KnobValues) -> Result<Settings, Diagnostic> {
 }
 
 pub(crate) fn clock(words: &[String]) -> Result<ClockSpec, Diagnostic> {
-    match words {
-        [] => Err(Diagnostic::new(
-            EQUIV_CLOCK_MISSING,
-            "`equiv.clock` has no value: give [\"none\"] for a design without a register, or \
-             the clock port and its edge, for example [\"clk_i\", \"posedge\"]",
-        )),
-        [one] if one == "none" => Ok(ClockSpec::None),
-        [port, edge] if !port.is_empty() && port != "none" => {
-            let edge = match edge.as_str() {
-                "posedge" => Edge::Pos,
-                "negedge" => Edge::Neg,
-                other => {
-                    return Err(Diagnostic::new(
-                        EQUIV_CLOCK_BAD,
-                        format!("`equiv.clock` edge `{other}` is not `posedge` or `negedge`"),
-                    ));
-                }
-            };
-            Ok(ClockSpec::One {
-                port: port.clone(),
-                edge,
-            })
-        }
-        _ => Err(Diagnostic::new(
-            EQUIV_CLOCK_BAD,
-            format!(
-                "`equiv.clock` has {} entries: give [\"none\"] or a port and an edge",
-                words.len()
-            ),
-        )),
-    }
+    sc_equiv::clock::parse(
+        words,
+        sc_kernel::codes::EQUIV_CLOCK_MISSING,
+        sc_kernel::codes::EQUIV_CLOCK_BAD,
+    )
 }
 
 /// One note for each knob `equiv.*` whose value is the value of its default, except `clock`,
@@ -294,6 +266,7 @@ fn note_text(def: &KnobDef) -> String {
 #[allow(clippy::unwrap_used, reason = "tests")]
 mod tests {
     use super::*;
+    use sc_equiv::model::ir::Edge;
 
     fn defaults() -> KnobValues {
         let mut v = KnobValues::new();

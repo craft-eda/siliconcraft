@@ -25,7 +25,7 @@ use super::lower::{LowerCmd, LowerParams, Lowering};
 use super::map::{MapCmd, MapParams, Mapping};
 use super::remove_unread::{RemoveUnreadCmd, RemoveUnreadParams, UnreadRemoval};
 use super::tie::{InsertTiesCmd, InsertTiesParams, TiesInserted};
-use crate::builtin::{DesignUniquified, DesignUniquifyParams, UniquifyCmd};
+use crate::uniquify::{DesignUniquified, DesignUniquifyParams, UniquifyCmd};
 use sc_cmd_timing::{
     BufferCmd, BufferOut, BufferParams, LogicalTreesCmd, LogicalTreesParams, RemapTimingCmd,
     RemapTimingOut, RemapTimingParams,
@@ -38,7 +38,7 @@ pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
 /// What `synthesize` does after the technology map.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum Buffering {
+pub(crate) enum Buffering {
     /// Tie cells only.
     Off,
     /// The timing remap, tie cells and the logical buffer trees, before any placement.
@@ -51,7 +51,7 @@ pub enum Buffering {
 /// The stages of `synthesize`, in the order they run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum StageName {
+pub(crate) enum StageName {
     /// The Word IR lowered to the Bit IR.
     Lower,
     /// Constant registers, equal registers and unread registers removed (`seq_constprop`,
@@ -141,7 +141,7 @@ impl StageName {
 /// The parameters of `synthesize`.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct SynthesizeParams {
+pub(crate) struct SynthesizeParams {
     /// What follows the technology map. Not given: `full`.
     #[serde(default)]
     pub buffering: Buffering,
@@ -156,7 +156,7 @@ pub struct SynthesizeParams {
 
 /// The output of `synthesize`: the output of each stage that ran.
 #[derive(Debug, Default, Serialize, JsonSchema)]
-pub struct Synthesis {
+pub(crate) struct Synthesis {
     /// The stages that ran, in order.
     pub stages: Vec<String>,
     /// `lower`.
