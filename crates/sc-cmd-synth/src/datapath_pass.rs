@@ -34,9 +34,7 @@ use sc_synth::adders::pick;
 use sc_synth::codes::{SYN1402, SYN1404, SYN1406, SYN1407};
 use sc_synth::datapath::{Pick, Skip, adder_sites, rebuild};
 use sc_synth::prefix::AdderArch;
-use sc_synth::{
-    BitSubject, DatapathKnobs, DontUse, FS_INF, Fs, MapKnobs, MatchLib, SynthKnobs,
-};
+use sc_synth::{BitSubject, DatapathKnobs, DontUse, FS_INF, Fs, MapKnobs, MatchLib, SynthKnobs};
 use sc_timing::{TimingKnobs, WireKnobs};
 
 use crate::adder_truth::{Spec, Truth};

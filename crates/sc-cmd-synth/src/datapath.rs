@@ -394,9 +394,7 @@ pub(crate) fn site_times(
         // The remap replaces cells, so the tag of a region is not read from the cells: the
         // times are those of the nets (the required time is the least of all the readers).
         let gates: &[sc_core::id::InstId] = &[];
-        let b = trial
-            .prov
-            .times_in(e, gates, &inputs, &outputs, &env.job)?;
+        let b = trial.prov.times_in(e, gates, &inputs, &outputs, &env.job)?;
         let arrive = leaf_nodes
             .iter()
             .zip(&b.arrival)
@@ -547,7 +545,11 @@ impl Command<Ctx> for DatapathCmd {
         };
         let mut pass = DatapathPass::new(&ctx.db);
         run_pass(&mut ctx.env, &mut pass, &mut subject, &NoCheck)?;
-        let (out, picks, rebuilt) = (std::mem::take(&mut pass.out), std::mem::take(&mut pass.picks), pass.rebuilt);
+        let (out, picks, rebuilt) = (
+            std::mem::take(&mut pass.out),
+            std::mem::take(&mut pass.picks),
+            pass.rebuilt,
+        );
         drop(pass);
         if rebuilt {
             let mut t = ctx.db.begin();

@@ -67,6 +67,10 @@ fn notes(c: &mut Ctx) -> Vec<(String, String)> {
 }
 
 /// The stage `scan` of `synthesize` with the test port names `ports`.
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "the params of a test call are a `json!` literal at every call site"
+)]
 fn insert(reg: &sc_app::Registry, c: &mut Ctx, ports: Value) -> Result<Value, Diagnostic> {
     stage(reg, c, "scan", json!({ "scan": true, "scan_ports": ports }))
 }

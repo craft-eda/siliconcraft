@@ -86,7 +86,7 @@ fn bless_writes_the_output_as_check_lines_and_keeps_the_rest() {
 fn a_check_next_with_no_text_is_read_and_a_check_with_none_is_not() {
     let c = Case::parse("# RUN: a\n# CHECK: x\n# CHECK-NEXT: \n").unwrap();
     assert_eq!(c.checks[1].text, "");
-    assert!(c.checks[1].kind == sc_lit::Kind::Next);
+    assert_eq!(c.checks[1].kind, sc_lit::Kind::Next);
 }
 
 #[test]

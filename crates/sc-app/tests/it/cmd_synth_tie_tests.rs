@@ -56,7 +56,12 @@ fn run(
 
 /// The `ties` stage of `synthesize` alone: its output.
 fn ties(reg: &Registry, ctx: &mut Ctx) -> Result<serde_json::Value, Diagnostic> {
-    let out = run(reg, "synthesize", ctx, json!({"from": "ties", "to": "ties"}))?;
+    let out = run(
+        reg,
+        "synthesize",
+        ctx,
+        json!({"from": "ties", "to": "ties"}),
+    )?;
     assert_eq!(out["stages"], json!(["ties"]), "{out}");
     Ok(out["ties"].clone())
 }

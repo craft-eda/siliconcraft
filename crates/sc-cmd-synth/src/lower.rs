@@ -21,9 +21,9 @@ use sc_synth::shared::{
     port_meet_bits, roots_of, shared_boundaries, shared_note,
 };
 use sc_synth::{
-    Lower, LowerRefinement, WordSubject, ClockGateKnobs, DatapathKnobs, DontUse, HierKnobs, LowerOpts, MatchLib, TOPS, Tops,
-    WordPassKnobs, blocks_in, check_propagation,
-    propagate_port_constants, tops_in, word_ids_of,
+    ClockGateKnobs, DatapathKnobs, DontUse, HierKnobs, Lower, LowerOpts, LowerRefinement, MatchLib,
+    TOPS, Tops, WordPassKnobs, WordSubject, blocks_in, check_propagation, propagate_port_constants,
+    tops_in, word_ids_of,
 };
 use sc_word::{WORD, WordIr};
 use schemars::JsonSchema;

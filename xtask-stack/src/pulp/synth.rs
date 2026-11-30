@@ -943,9 +943,7 @@ fn back_steps_with(
     for (path, command) in list {
         let params = if let Some(p) = super::scan::params(path, &shift_file, enable) {
             p
-        } else if let Some(p) = scan
-            .and(super::scan::stage_params(command))
-        {
+        } else if let Some(p) = scan.and(super::scan::stage_params(command)) {
             p
         } else if command == "io.write_verilog" {
             serde_json::json!({"out": "out/netlist.v", "hierarchy": "stored"})
@@ -2083,7 +2081,12 @@ fn prepare(
     let mut sets = set_args(v, &dont_use, env.o.equiv.as_ref(), &table, stage)?;
     sets.extend(thread_set(env.o.threads));
     sets.extend(super::scan::flow_sets(scan_ports.as_ref()));
-    for x in env.o.extra_sets.iter().filter(|x| !super::scan::is_switch(x)) {
+    for x in env
+        .o
+        .extra_sets
+        .iter()
+        .filter(|x| !super::scan::is_switch(x))
+    {
         sets.extend(["--set".to_owned(), x.clone()]);
     }
     let sets = last_wins(sets);
@@ -4058,11 +4061,12 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             assert_eq!(at("datapath"), at("constraints") + 1, "{mode:?}");
             assert_eq!(at("map"), at("datapath") + 1, "{mode:?}");
             let text = back_steps(Path::new("/c.sdc"), None, mode, false).unwrap();
-            let sweep = text
-                .find("from = \"dce\"")
-                .expect("the step is written");
+            let sweep = text.find("from = \"dce\"").expect("the step is written");
             assert!(text.find("from = \"lower\"").unwrap() < sweep, "{mode:?}");
-            assert!(sweep < text.find("from = \"logic_opt\"").unwrap(), "{mode:?}");
+            assert!(
+                sweep < text.find("from = \"logic_opt\"").unwrap(),
+                "{mode:?}"
+            );
         }
     }
 
@@ -5018,7 +5022,10 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         }
         assert!(v.contains(&"uniquify") && v.contains(&"remap"), "{v:?}");
         let steps = back_steps_of(Buffering::Logical);
-        assert!(steps.iter().all(|(_, c)| *c != "synthesize:buffer"), "{steps:?}");
+        assert!(
+            steps.iter().all(|(_, c)| *c != "synthesize:buffer"),
+            "{steps:?}"
+        );
         assert!(steps.contains(&(TREES_LOGICAL, "synthesize:logical_trees")));
         // The other modes have no logical step.
         for m in [Buffering::Full, Buffering::Off] {
@@ -5026,7 +5033,9 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         }
         // The step text: the stage rule and the timer knobs of the design-rule steps.
         let text = back_steps(Path::new("/c.sdc"), None, Buffering::Logical, false).unwrap();
-        let at_step = text.find("from = \"logical_trees\"").expect("the step is written");
+        let at_step = text
+            .find("from = \"logical_trees\"")
+            .expect("the step is written");
         let block = text[at_step..].split("\n\n").next().unwrap();
         assert!(block.contains(DRC_KNOBS.trim_end()), "{block}");
         assert!(!text.contains("\"opt.buffer\""), "{text}");

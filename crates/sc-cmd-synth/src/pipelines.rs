@@ -8,8 +8,8 @@ use sc_pass::HostedPipeline;
 
 use crate::clock_gate::ClockGateCmd;
 use crate::datapath::DatapathCmd;
-use crate::dft::insert::ScanCmd;
 use crate::datapath_pass::Datapath;
+use crate::dft::insert::ScanCmd;
 use crate::logic_opt::LogicOptCmd;
 use crate::lower::LowerCmd;
 use crate::map::MapCmd;

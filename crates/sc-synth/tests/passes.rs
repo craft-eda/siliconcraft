@@ -33,7 +33,10 @@
 //! The checks (the function checks and the failure shapes) are in `case_checks.rs`, which the
 //! case binary of `sc-cmd-synth` includes too.
 
-#![allow(dead_code, reason = "the checks are shared with the case binary of `sc-cmd-synth`")]
+#![allow(
+    dead_code,
+    reason = "the checks are shared with the case binary of `sc-cmd-synth`"
+)]
 
 #[path = "case_checks.rs"]
 mod case_checks;
@@ -42,9 +45,11 @@ use case_checks::{
     bit_same_function, failure, has_pass, lib_set, lower_same_function, netlist_same_function,
     read_failure, word_same_function,
 };
+use std::fmt::Write as _;
+
 use datatest_stable::Utf8Path;
-use sc_lit::{Case, Failure, Outcome, run_case};
 use sc_libbuild::netlist_text::NetlistText;
+use sc_lit::{Case, Failure, Outcome, run_case};
 use sc_synth::host::{
     BitText, IrText, Mutation, WordText, run_netlist, run_techmap, run_text, run_word,
 };
@@ -56,8 +61,6 @@ fn mutation(name: Option<&str>) -> Result<Option<Mutation>, Failure> {
         ..failure(&d)
     })
 }
-
-/// The sky130 library set that `lower` and `clock_gating` read, built on first use.
 
 fn lower_run(case: &Case, name: Option<&str>) -> Result<Outcome, Failure> {
     let mutation = mutation(name)?;
@@ -108,11 +111,12 @@ fn techmap_run(case: &Case, name: Option<&str>) -> Result<Outcome, Failure> {
     let verilog = sc_io::verilog::write(&made.db.snapshot().design).map_err(|d| failure(&d))?;
     let mut printed = format!("sc.netlist 1\n{verilog}");
     for n in &made.notes {
-        printed.push_str(&format!(
-            "// {}: {}\n",
+        let _ = writeln!(
+            printed,
+            "// {}: {}",
             n.code().as_str(),
             n.message.replace('\n', " ")
-        ));
+        );
     }
     // The function check of a map is the read-back proof of the pass, which runs in every case
     // (`run.self_check`): a netlist that differs from the Bit IR is an error before this point.
@@ -132,8 +136,8 @@ fn bit_run(case: &Case, name: Option<&str>) -> Result<Outcome, Failure> {
     let text = BitText::read(&case.input, "case").map_err(|d| read_failure(&d))?;
     let gating = has_pass(&case.run, "clock_gating");
     let libs = (gating || has_pass(&case.run, "logic_opt")).then(lib_set);
-    let IrText::Bit(text) = run_text(IrText::Bit(text), &case.run, mutation, libs)
-        .map_err(|d| failure(&d))?
+    let IrText::Bit(text) =
+        run_text(IrText::Bit(text), &case.run, mutation, libs).map_err(|d| failure(&d))?
     else {
         return Err(Failure {
             code: String::new(),
@@ -186,14 +190,26 @@ fn netlist_run(path: &Utf8Path, case: &Case, name: Option<&str>) -> Result<Outco
 
 // ---- the runner -------------------------------------------------------------------------------
 
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "the signature the datatest harness calls"
+)]
 fn word_case(path: &Utf8Path, text: String) -> datatest_stable::Result<()> {
     Ok(run_case(path.as_str(), &text, &word_run)?)
 }
 
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "the signature the datatest harness calls"
+)]
 fn bit_case(path: &Utf8Path, text: String) -> datatest_stable::Result<()> {
     Ok(run_case(path.as_str(), &text, &bit_run)?)
 }
 
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "the signature the datatest harness calls"
+)]
 fn netlist_case(path: &Utf8Path, text: String) -> datatest_stable::Result<()> {
     Ok(run_case(path.as_str(), &text, &|c, m| {
         netlist_run(path, c, m)

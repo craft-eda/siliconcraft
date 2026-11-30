@@ -82,7 +82,6 @@ pub use ff_extract::{
     Unproven, ff_extract, holds::verify_holds, take_controls_with, verify_controls,
 };
 pub use gvn::{Gvn, NumberingCounts, gvn};
-pub use scan_pass::{Scan, ScanPorts, ScanSelect};
 pub use insert_ties::{InsertTies, TieFault, TieKnobs, TiesReport};
 pub use knobs::{
     ClockGateKnobs, DatapathKnobs, DftKnobs, EquivPortKnobs, HierKnobs, LogicOptKnobs, MapKnobs,
@@ -90,9 +89,9 @@ pub use knobs::{
     self_check_on,
 };
 pub use logic_opt::{
-    AbcExchange, Engine, JobStatus, LogicOpt, LogicOptOpts, OptReport, PlanStats, RefusalStats, ResultCache,
-    ReuseStats, RunEnv, WindowSettings, jobs, logic_opt, logic_opt_cached, logic_opt_live,
-    logic_opt_planned, logic_opt_with,
+    AbcExchange, Engine, JobStatus, LogicOpt, LogicOptOpts, OptReport, PlanStats, RefusalStats,
+    ResultCache, ReuseStats, RunEnv, WindowSettings, jobs, logic_opt, logic_opt_cached,
+    logic_opt_live, logic_opt_planned, logic_opt_with,
 };
 pub use lower::{DecoderFault, LowerOpts, Lowered, Trees, ValueMap, lower, lower_live, lower_with};
 pub use lower_pass::{Lower, LowerRefinement, LoweringRest};
@@ -120,6 +119,7 @@ pub use matchlib::{
 pub use netlist::{NetlistRefinement, NetlistSubject, netlist_codes, with_subject};
 pub use progress::{CheckProgress, LiveProgress};
 pub use resource_share::{ExclusiveCounts, ResourceShare, ShareOpts, resource_share};
+pub use scan_pass::{Scan, ScanPorts, ScanSelect};
 pub use scorr::base::GoldBase;
 pub use scorr::check::{Copies, Occurrences, Placement, add_copies, occurrences_of};
 pub use scorr::{ModuleSweep, Scorr, SeqRefinement};

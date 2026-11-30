@@ -454,8 +454,8 @@ fn lower_word(
             "the design holds no library set: run `lib.load` first".to_owned(),
         ));
     };
-    let dont_use = DontUse::from_knobs(&env.knobs)
-        .map_err(|d| fail_in(env, d, "reading synth.dont_use"))?;
+    let dont_use =
+        DontUse::from_knobs(&env.knobs).map_err(|d| fail_in(env, d, "reading synth.dont_use"))?;
     let lib = MatchLib::new(libs, &dont_use)
         .map_err(|d| fail_in(env, d, "reading the usable library"))?;
     let mut opts = LowerOpts::for_flow(DatapathKnobs::from_values(&env.knobs)?, false, &lib);
@@ -464,7 +464,14 @@ fn lower_word(
         // controls itself.
         opts.carriers = Some(crate::Carriers::all());
     }
-    let mut pass = Lower::new(libs, &lib, &subject.regions, subject.regions.len(), false, opts);
+    let mut pass = Lower::new(
+        libs,
+        &lib,
+        &subject.regions,
+        subject.regions.len(),
+        false,
+        opts,
+    );
     let refinement = LowerRefinement::default();
     let made = run_transition(env, &mut pass, subject, &refinement);
     for d in refinement.take_rest() {
@@ -609,8 +616,8 @@ fn clock_gating_pass(
     let knobs = ClockGateKnobs::from_values(&env.knobs)?;
     let check = CheckKnobs::from_values(&env.knobs)?;
     let sat = SatKnobs::from_values(&env.knobs)?;
-    let dont_use = DontUse::from_knobs(&env.knobs)
-        .map_err(|d| fail_in(env, d, "reading synth.dont_use"))?;
+    let dont_use =
+        DontUse::from_knobs(&env.knobs).map_err(|d| fail_in(env, d, "reading synth.dont_use"))?;
     let lib = MatchLib::new(libs, &dont_use)
         .map_err(|d| fail_in(env, d, "reading the usable library"))?;
     let reproof = CheckOpts {
@@ -670,7 +677,10 @@ fn logic_opt_pass(
             let value = def.check(v).map_err(|d| {
                 err(
                     SYN1504,
-                    format!("column {}: option `{k}` of `logic_opt`: {}", spec.column, d.message),
+                    format!(
+                        "column {}: option `{k}` of `logic_opt`: {}",
+                        spec.column, d.message
+                    ),
                 )
             })?;
             (name, value)
@@ -732,6 +742,10 @@ pub fn run_bit(
 }
 
 /// An IR text that a pipeline runs on: the subject that the segments of a pipeline hand over.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one value lives for one pipeline run; a box would add a move to every segment"
+)]
 pub enum IrText {
     /// A Word IR.
     Word(WordText),
@@ -894,7 +908,10 @@ fn scan_env(spec: &PassSpec) -> Result<(Env, ScanPorts), Diagnostic> {
         let wrong = |what: &str| {
             err(
                 SYN1504,
-                format!("column {}: option `{k}` of `scan` is {what}, not {v:?}", spec.column),
+                format!(
+                    "column {}: option `{k}` of `scan` is {what}, not {v:?}",
+                    spec.column
+                ),
             )
         };
         match (k.as_str(), v) {
@@ -903,11 +920,10 @@ fn scan_env(spec: &PassSpec) -> Result<(Env, ScanPorts), Diagnostic> {
             ("scan_enable" | "test_mode", _) => return Err(wrong("a string")),
             ("scan_in", KnobValue::List(l)) => ports.scan_in.clone_from(l),
             ("scan_out", KnobValue::List(l)) => ports.scan_out.clone_from(l),
-            ("scan_in" | "scan_out", _) => return Err(wrong("a list of strings")),
             ("dont_use", KnobValue::List(_)) => {
                 env.knobs.insert("synth.dont_use".to_owned(), v.clone());
             }
-            ("dont_use", _) => return Err(wrong("a list of strings")),
+            ("scan_in" | "scan_out" | "dont_use", _) => return Err(wrong("a list of strings")),
             _ => {
                 let name = format!("dft.{k}");
                 let Some(def) = defs.iter().find(|d| d.name == name) else {
@@ -926,7 +942,10 @@ fn scan_env(spec: &PassSpec) -> Result<(Env, ScanPorts), Diagnostic> {
                 let value = def.check(v).map_err(|d| {
                     err(
                         SYN1504,
-                        format!("column {}: option `{k}` of `scan`: {}", spec.column, d.message),
+                        format!(
+                            "column {}: option `{k}` of `scan`: {}",
+                            spec.column, d.message
+                        ),
                     )
                 })?;
                 env.knobs.insert(name, value);
@@ -999,7 +1018,13 @@ pub struct Techmapped {
     pub notes: Vec<Diagnostic>,
 }
 
-fn int_option(spec: &PassSpec, key: &str, value: &KnobValue, lo: i64, hi: i64) -> Result<i64, Diagnostic> {
+fn int_option(
+    spec: &PassSpec,
+    key: &str,
+    value: &KnobValue,
+    lo: i64,
+    hi: i64,
+) -> Result<i64, Diagnostic> {
     match value {
         KnobValue::Int(n) if (lo..=hi).contains(n) => Ok(*n),
         other => Err(err(
@@ -1111,7 +1136,11 @@ pub fn run_techmap(
     let refinement = TechmapRefinement::default();
     let mut pass = Techmap::new(&mut db, libs, &lib, &opts);
     let made = run_transition(&mut env, &mut pass, &from, &refinement).map(|_| ());
-    let mut notes = pass.mapped.take().map(|m| m.notes.clone()).unwrap_or_default();
+    let mut notes = pass
+        .mapped
+        .take()
+        .map(|m| m.notes.clone())
+        .unwrap_or_default();
     drop(pass);
     notes.extend(refinement.take_notes());
     made?;

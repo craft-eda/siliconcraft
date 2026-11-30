@@ -20,8 +20,17 @@ fn run(c: &mut Ctx, command: &str, params: Value) -> Result<Value, Diagnostic> {
     call(&registry(), c, command, params)
 }
 
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "the params of a test call are a `json!` literal at every call site"
+)]
 fn insert(c: &mut Ctx, ports: Value) -> Result<Value, Diagnostic> {
-    stage(&registry(), c, "scan", json!({ "scan": true, "scan_ports": ports }))
+    stage(
+        &registry(),
+        c,
+        "scan",
+        json!({ "scan": true, "scan_ports": ports }),
+    )
 }
 
 fn notes(c: &mut Ctx) -> Vec<(String, String)> {

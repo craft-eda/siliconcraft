@@ -501,7 +501,11 @@ impl Ours {
             ("lower", "synthesize:lower", serde_json::json!({})),
             ("sweep", "synthesize:dce", serde_json::json!({})),
             ("opt", "synthesize:logic_opt", serde_json::json!({})),
-            ("clock_gate", "synthesize:clock_gating", serde_json::json!({})),
+            (
+                "clock_gate",
+                "synthesize:clock_gating",
+                serde_json::json!({}),
+            ),
             ("datapath", "synthesize:datapath", serde_json::json!({})),
             ("map", "synthesize:map", serde_json::json!({})),
             ("ties", "synthesize:ties", serde_json::json!({})),

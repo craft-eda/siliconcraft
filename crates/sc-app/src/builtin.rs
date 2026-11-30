@@ -156,7 +156,12 @@ mod tests {
 
     /// The `uniquify` stage of `synthesize` alone: its output.
     fn uniquify(reg: &Registry, ctx: &mut Ctx) -> Result<serde_json::Value, Diagnostic> {
-        let out = run(reg, "synthesize", ctx, json!({"from": "uniquify", "to": "uniquify"}))?;
+        let out = run(
+            reg,
+            "synthesize",
+            ctx,
+            json!({"from": "uniquify", "to": "uniquify"}),
+        )?;
         Ok(out["uniquify"].clone())
     }
 

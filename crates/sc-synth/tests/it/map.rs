@@ -21,8 +21,8 @@ use sc_core::names::NameLookup;
 use sc_db::{Db, Design, LibSet, LoadedLib, MasterRef};
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_synth::codes::{
-    SYN0402, SYN0404, SYN0501, SYN0502, SYN0503, SYN0504,
-    SYN0505, SYN0508, SYN0509, SYN0510, SYN0511, SYN0512, SYN0513, SYN0534,
+    SYN0402, SYN0404, SYN0501, SYN0502, SYN0503, SYN0504, SYN0505, SYN0508, SYN0509, SYN0510,
+    SYN0511, SYN0512, SYN0513, SYN0534,
 };
 use sc_synth::{
     Cover, DontUse, MapOpts, MatchLib, NetlistStats, SeqMap, cover_demands, enumerate_priced,

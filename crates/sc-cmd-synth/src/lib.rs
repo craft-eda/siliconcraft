@@ -23,9 +23,9 @@ mod remove_unread;
 mod rtl;
 mod scan_probe;
 pub(crate) mod scoped;
-mod synthesize;
 #[cfg(test)]
 mod stage_contracts;
+mod synthesize;
 pub mod tie;
 mod uniquify;
 

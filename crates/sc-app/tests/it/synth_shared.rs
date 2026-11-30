@@ -288,8 +288,7 @@ fn the_threshold_decides_what_stays_shared() {
 fn a_block_stays_shared_whatever_the_threshold() {
     let reg = registry();
     let mut c = ctx(&reg, &shared(1_000_000));
-    crate::synth_check::call(&reg, &mut c, "design.block", json!({"module": "leaf"}))
-        .unwrap();
+    crate::synth_check::call(&reg, &mut c, "design.block", json!({"module": "leaf"})).unwrap();
     lower(&reg, &mut c).unwrap();
     let ir = bit(&c);
     // The two parameter sets of the block definition merge, and the survivor is a boundary.
@@ -338,9 +337,7 @@ fn remove_unread_keeps_the_logic_of_a_shared_leaf() {
     let reg = registry();
     let mut c = ctx(&reg, &shared(0));
     lower(&reg, &mut c).unwrap();
-    let run = |c: &mut Ctx, p: Value| {
-        crate::synth_check::stage(&reg, c, "dce", p).unwrap()
-    };
+    let run = |c: &mut Ctx, p: Value| crate::synth_check::stage(&reg, c, "dce", p).unwrap();
     let out = run(&mut c, json!({}));
     assert_eq!(out["registers_removed"], 0, "{out}");
     assert_eq!(gates(&bit(&c), "leaf"), 4);
@@ -599,16 +596,7 @@ fn flow_bytes(reg: &Registry, set: &[(&str, KnobValue)], d: (WordIr, WModuleId))
     let rig = crate::synth_check::rig();
     let mut c = ctx_of(reg, set, d);
     rig.attach(&mut c);
-    steps(
-        reg,
-        &mut c,
-        &[
-            "lower",
-            "dce",
-            "logic_opt",
-            "map",
-        ],
-    );
+    steps(reg, &mut c, &["lower", "dce", "logic_opt", "map"]);
     verilog(reg, &mut c)
 }
 
@@ -791,11 +779,7 @@ fn a_wrong_cell_in_one_copy_is_named_by_path() {
     use sc_core::names::NameLookup;
     let reg = registry();
     let mut c = ctx_of(&reg, &shared(0), reg_design());
-    steps(
-        &reg,
-        &mut c,
-        &["lower", "map", "uniquify"],
-    );
+    steps(&reg, &mut c, &["lower", "map", "uniquify"]);
     // The data pin of the flop in the module of the instance `u1` moves to another net.
     let mut t = c.db.begin();
     let d = t.design();
@@ -868,12 +852,7 @@ fn shared_names_match_flat_after_uniquify() {
     steps(
         &reg,
         &mut sh,
-        &[
-            "lower",
-            "map",
-            "uniquify",
-            "design.flatten",
-        ],
+        &["lower", "map", "uniquify", "design.flatten"],
     );
     let (a, b) = (cell_names(&flat), cell_names(&sh));
     assert!(a.iter().any(|n| n.starts_with("u0/")), "{a:?}");
@@ -887,11 +866,7 @@ fn shared_names_match_flat_after_uniquify() {
 fn a_shared_netlist_runs_through_the_flow() {
     let reg = registry();
     let mut c = ctx_of(&reg, &shared(0), reg_design());
-    steps(
-        &reg,
-        &mut c,
-        &["lower", "map", "uniquify"],
-    );
+    steps(&reg, &mut c, &["lower", "map", "uniquify"]);
     {
         let snap = c.db.snapshot();
         let d = &snap.design;
@@ -1555,13 +1530,7 @@ fn flat_only_is_an_unknown_parameter() {
     let reg = registry();
     let mut c = ctx(&reg, &[]);
     lower(&reg, &mut c).unwrap();
-    let e = call(
-        &reg,
-        &mut c,
-        "dce",
-        json!({"flat_only": true}),
-    )
-    .unwrap_err();
+    let e = call(&reg, &mut c, "dce", json!({"flat_only": true})).unwrap_err();
     assert_eq!(e.code().as_str(), "API0001", "{}", e.message);
     assert!(e.message.contains("flat_only"), "{}", e.message);
 }

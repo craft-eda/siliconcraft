@@ -626,10 +626,7 @@ pub fn live_to(
         sc_app::stream::next_run_id(),
         vec![Arc::clone(log) as Arc<dyn sc_app::stream::StreamListener>],
     );
-    let m = reg
-        .command(command)
-        .unwrap()
-        .meta();
+    let m = reg.command(command).unwrap().meta();
     sc_api::live::Live::for_step(
         run.id(),
         step.to_owned(),

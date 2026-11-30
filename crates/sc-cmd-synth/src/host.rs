@@ -32,7 +32,10 @@ use crate::uniquify::Uniquify;
 pub const NETLIST_PASSES: &[sc_pass::PassMeta] = &[Uniquify::META];
 
 fn refuse(pipeline: &str, why: &str) -> Diagnostic {
-    Diagnostic::new(sc_synth::codes::SYN1503, format!("pipeline `{pipeline}`: {why}"))
+    Diagnostic::new(
+        sc_synth::codes::SYN1503,
+        format!("pipeline `{pipeline}`: {why}"),
+    )
 }
 
 /// Runs the netlist pipeline `pipeline` (`netlist(uniquify)`) on `db`. Each pass runs through the
@@ -62,7 +65,10 @@ pub fn run_netlist(db: &mut Db, pipeline: &str) -> Result<(), Diagnostic> {
             Item::Pass(p) => {
                 return Err(refuse(
                     pipeline,
-                    &format!("`{}` is no pass of this crate that runs here, or has options (it has none); the pass is uniquify", p.name),
+                    &format!(
+                        "`{}` is no pass of this crate that runs here, or has options (it has none); the pass is uniquify",
+                        p.name
+                    ),
                 ));
             }
             Item::Nest(_) => return Err(refuse(pipeline, "a nest is not run here")),
@@ -129,6 +135,10 @@ fn datapath_env() -> sc_kernel::Env {
 /// `SYN1501` to `SYN1505` for the pipeline, `SYN1504` for an option that is no knob of
 /// `datapath`, `SDC` and `DB` codes for the constraints, and whatever the runner, the lowering
 /// and the pass raise.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one set-up of the database, the run and the read-back of the result, in order"
+)]
 pub fn run_datapath(
     word: &WordText,
     pipeline: &str,
@@ -151,10 +161,16 @@ pub fn run_datapath(
     };
     let lower_only = matches!(first, [Item::Pass(p)] if p.name == "lower" && p.options.is_empty());
     let [Item::Pass(spec)] = second else {
-        return Err(refuse(pipeline, "the Bit segment is the one pass `datapath`"));
+        return Err(refuse(
+            pipeline,
+            "the Bit segment is the one pass `datapath`",
+        ));
     };
     if !lower_only || spec.name != DatapathPass::META.name {
-        return Err(refuse(pipeline, "the pipeline is `word(lower),bit(datapath)`"));
+        return Err(refuse(
+            pipeline,
+            "the pipeline is `word(lower),bit(datapath)`",
+        ));
     }
     let mut env = datapath_env();
     for (k, v) in &spec.options {
@@ -201,13 +217,16 @@ pub fn run_datapath(
         for (name, record) in &lower.rest.regions {
             t.add_dp_region_with(name, *record);
         }
-        t.set_extension(Arc::new(before.clone())).map_err(Diagnostic::from)?;
+        t.set_extension(Arc::new(before.clone()))
+            .map_err(Diagnostic::from)?;
         if let Some((text, name)) = sdc {
-            let (cmds, _) = sc_io::sdc::read(text.as_bytes(), name)
-                .map_err(|ds| ds.into_iter().next().unwrap_or_else(|| {
+            let (cmds, _) = sc_io::sdc::read(text.as_bytes(), name).map_err(|ds| {
+                ds.into_iter().next().unwrap_or_else(|| {
                     Diagnostic::new(SYN1503, format!("the constraints `{name}` do not read"))
-                }))?;
-            t.add_constraints(name, "default", cmds).map_err(Diagnostic::from)?;
+                })
+            })?;
+            t.add_constraints(name, "default", cmds)
+                .map_err(Diagnostic::from)?;
         }
         let _ = t.commit("pass.datapath");
     }
@@ -229,7 +248,10 @@ pub fn run_datapath(
     };
     let mut pass = DatapathPass::new(&db);
     run_pass(&mut env, &mut pass, &mut subject, &NoCheck)?;
-    let (out, picks) = (std::mem::take(&mut pass.out), std::mem::take(&mut pass.picks));
+    let (out, picks) = (
+        std::mem::take(&mut pass.out),
+        std::mem::take(&mut pass.picks),
+    );
     drop(pass);
     if !picks.is_empty() {
         let mut t = db.begin();

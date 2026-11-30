@@ -377,8 +377,8 @@ fn params_reject_unknown_fields() {
     let reg = registry();
     let r = rig("");
     let mut c = ctx(&reg, true, Some(duplicated()), Some(&r));
-    let e = crate::synth_check::call(&reg, &mut c, "synthesize", json!({"recipe": "A"}))
-        .unwrap_err();
+    let e =
+        crate::synth_check::call(&reg, &mut c, "synthesize", json!({"recipe": "A"})).unwrap_err();
     assert_eq!(e.code().as_str(), "API0001");
     assert!(
         e.message.contains("unknown field `recipe`"),

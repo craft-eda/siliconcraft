@@ -24,10 +24,15 @@ pub(crate) fn pipelines() -> impl Iterator<Item = &'static HostedPipeline> {
 
 /// The contract a pipeline is checked against: that of its stage, or that of its command
 /// (`None` when the registry has no such command).
-pub(crate) fn contract_of(reg: &crate::registry::Registry, p: &HostedPipeline) -> Option<CommandMeta> {
+pub(crate) fn contract_of(
+    reg: &crate::registry::Registry,
+    p: &HostedPipeline,
+) -> Option<CommandMeta> {
     match p.meta {
         Some(f) => Some(f()),
-        None => reg.command(p.command).map(sc_api::command::ErasedCommand::meta),
+        None => reg
+            .command(p.command)
+            .map(sc_api::command::ErasedCommand::meta),
     }
 }
 

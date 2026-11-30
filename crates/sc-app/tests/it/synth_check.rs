@@ -151,6 +151,10 @@ pub(crate) fn call(
 /// `datapath`, `map`, `uniquify`, `scan`, `ties`) as a window of that stage alone, with the
 /// other parameters of `synthesize` in `params` (`scan`, `scan_ports`), and returns the output
 /// of the stage. The stages are not commands: a window of `synthesize` is how a test runs one.
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "the params of a test call are a `json!` literal at every call site"
+)]
 pub(crate) fn stage(
     reg: &Registry,
     c: &mut Ctx,
@@ -204,12 +208,7 @@ fn flow_top(reg: &Registry, rig: &Rig, top: &str, listener: Option<Arc<StreamLog
         reg,
         rig,
         top,
-        &[
-            "lower",
-            "dce",
-            "logic_opt",
-            "map",
-        ],
+        &["lower", "dce", "logic_opt", "map"],
         // The flow lowers with `hier.mode = shared`, so `synth.check` must compare the hierarchy.
         &[
             ("hier.mode", KnobValue::Str("shared".into())),
@@ -575,7 +574,7 @@ fn synth_steps_send_their_summaries_and_phases() {
         ("synth.check", "synth.check"),
     ] {
         let names = sc_cmd_synth::stage_meta(meta_id)
-            .or_else(|| reg.command(meta_id).map(|c| c.meta()))
+            .or_else(|| reg.command(meta_id).map(sc_api::command::ErasedCommand::meta))
             .unwrap()
             .summary_metrics;
         assert!(!names.is_empty(), "{id} lists no summary");
@@ -656,12 +655,7 @@ fn check_passes_after_a_flow_with_either_engine() {
             &reg,
             &r,
             "ff_async_reset",
-            &[
-                "lower",
-                "dce",
-                "logic_opt",
-                "map",
-            ],
+            &["lower", "dce", "logic_opt", "map"],
             &[
                 ("hier.mode", KnobValue::Str("shared".into())),
                 ("hier.share_min_gates", KnobValue::Int(0)),

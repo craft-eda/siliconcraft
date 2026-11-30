@@ -307,4 +307,3 @@ fn a_kind_other_than_an_adder_is_never_a_site() {
     let (sites, skipped) = adder_sites(&bit, &|_| false);
     assert!(sites.is_empty() && skipped.is_empty());
 }
-

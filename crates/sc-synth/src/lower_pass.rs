@@ -25,17 +25,15 @@ use sc_api::knob::Knobs as _;
 use sc_check::CheckKnobs;
 use sc_db::{DpRegionTable, LibSet};
 use sc_kernel::{Env, TaskKey, fail_in, split_failure};
-use sc_pass::{
-    Check, CheckKind, IrKind, Mismatch, OutputBy, PassMeta, SubjectCodes, Transition,
-};
+use sc_pass::{Check, CheckKind, IrKind, Mismatch, OutputBy, PassMeta, SubjectCodes, Transition};
 
 use crate::dce::BitSubject;
+use crate::enables_kept_for_gating;
 use crate::lower::check::self_check_live;
 use crate::lower::{LowerOpts, Lowered, lower_live};
 use crate::matchlib::MatchLib;
 use crate::passes::runner_codes;
 use crate::word::WordSubject;
-use crate::enables_kept_for_gating;
 
 /// What the commit of the stage reads besides the Bit IR.
 #[derive(Debug, Default, Clone)]
@@ -70,27 +68,29 @@ pub struct Lower<'a> {
 impl<'a> Lower<'a> {
     /// The description of the pass. Its check compares each lowered module with the Word IR
     /// module on the words of `check.sim_words`.
-    pub const META: PassMeta = PassMeta::new(
-        "lower",
-        "Lower the Word IR to the Bit IR",
-        IrKind::Word,
-    )
-    .with_produces(IrKind::Bit)
-    .hostable()
-    .with_parts(&[Fact::Word, Fact::Library], &[Fact::Bit])
-    .with_knobs(&["synth", "run.self_check", "datapath", "check", "sat", "hier"])
-    .with_codes(&["SYN0101", "SYN0102", "SYN0103", "SYN0105", "SYN0129", "SYN0130"])
-    .with_phases(&["lower", "self_check"])
-    .with_facts(
-        &[Fact::Word, Fact::Library],
-        &[Fact::Bit],
-        &[Fact::Netlist],
-    )
-    .with_check(CheckKind::Output {
-        by: OutputBy::Simulate {
-            patterns: "check.sim_words",
-        },
-    });
+    pub const META: PassMeta =
+        PassMeta::new("lower", "Lower the Word IR to the Bit IR", IrKind::Word)
+            .with_produces(IrKind::Bit)
+            .hostable()
+            .with_parts(&[Fact::Word, Fact::Library], &[Fact::Bit])
+            .with_knobs(&[
+                "synth",
+                "run.self_check",
+                "datapath",
+                "check",
+                "sat",
+                "hier",
+            ])
+            .with_codes(&[
+                "SYN0101", "SYN0102", "SYN0103", "SYN0105", "SYN0129", "SYN0130",
+            ])
+            .with_phases(&["lower", "self_check"])
+            .with_facts(&[Fact::Word, Fact::Library], &[Fact::Bit], &[Fact::Netlist])
+            .with_check(CheckKind::Output {
+                by: OutputBy::Simulate {
+                    patterns: "check.sim_words",
+                },
+            });
 
     /// A lowering of a design with `libs`, `lib` and `opts`.
     #[must_use]
@@ -181,7 +181,12 @@ impl LowerRefinement {
     /// The diagnostics of the failed check that follow its error.
     #[must_use]
     pub fn take_rest(&self) -> Vec<Diagnostic> {
-        std::mem::take(&mut *self.rest.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+        std::mem::take(
+            &mut *self
+                .rest
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
     }
 }
 

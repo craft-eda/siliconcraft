@@ -6,12 +6,12 @@ use sc_api::fact::{Fact, SYNTH_CONTRACTS};
 
 use crate::clock_gate::ClockGateCmd;
 use crate::datapath::DatapathCmd;
+use crate::datapath_pass::Datapath;
+use crate::dft::insert::ScanCmd;
 use crate::logic_opt::LogicOptCmd;
 use crate::lower::LowerCmd;
 use crate::map::MapCmd;
-use crate::datapath_pass::Datapath;
 use crate::remove_unread::RemoveUnreadCmd;
-use crate::dft::insert::ScanCmd;
 use crate::tie::InsertTiesCmd;
 use crate::uniquify::{Uniquify, UniquifyCmd};
 
@@ -33,7 +33,14 @@ fn lower_contract_and_knobs() {
     assert!(m.undoable);
     assert_eq!(
         m.knobs,
-        ["synth", "run.self_check", "datapath", "check", "sat", "hier"]
+        [
+            "synth",
+            "run.self_check",
+            "datapath",
+            "check",
+            "sat",
+            "hier"
+        ]
     );
 }
 
@@ -132,7 +139,12 @@ fn datapath_contract_has_its_row() {
 
 /// The stages after the map are not rows of `SYNTH_CONTRACTS`: their contract is the facts they
 /// read and the facts a placed design loses.
-const LOST_BY_NEW_CELLS: [Fact; 4] = [Fact::Placed, Fact::Legal, Fact::Parasitics, Fact::GlobalRouted];
+const LOST_BY_NEW_CELLS: [Fact; 4] = [
+    Fact::Placed,
+    Fact::Legal,
+    Fact::Parasitics,
+    Fact::GlobalRouted,
+];
 
 #[test]
 fn uniquify_contract_and_knobs() {
@@ -159,7 +171,13 @@ fn scan_contract_and_knobs() {
     assert!(m.undoable);
     assert_eq!(
         m.knobs,
-        ["dft", "sat", "synth.dont_use", "synth.self_check_patterns", "run.self_check"]
+        [
+            "dft",
+            "sat",
+            "synth.dont_use",
+            "synth.self_check_patterns",
+            "run.self_check"
+        ]
     );
     assert_eq!(sc_synth::Scan::META.name, "scan");
 }
@@ -175,7 +193,12 @@ fn ties_contract_and_knobs() {
     assert!(m.undoable);
     assert_eq!(
         m.knobs,
-        ["tie", "synth.dont_use", "synth.self_check_patterns", "run.self_check"]
+        [
+            "tie",
+            "synth.dont_use",
+            "synth.self_check_patterns",
+            "run.self_check"
+        ]
     );
     assert_eq!(sc_synth::InsertTies::META.name, "insert_ties");
 }

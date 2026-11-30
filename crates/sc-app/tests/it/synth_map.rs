@@ -1015,7 +1015,9 @@ fn multi_output_on_with_an_area_map_says_nothing_and_off_says_nothing() {
 // ---- the removed gain mapper ---------------------------------------------------------------
 
 fn resolved(reg: &Registry, knobs: &str) -> Result<(), Diagnostic> {
-    let text = format!("[[step]]\npath = \"map\"\ncommand = \"synthesize\"\nparams = {{ from = \"map\", to = \"map\" }}\n\n[knobs]\n{knobs}\n");
+    let text = format!(
+        "[[step]]\npath = \"map\"\ncommand = \"synthesize\"\nparams = {{ from = \"map\", to = \"map\" }}\n\n[knobs]\n{knobs}\n"
+    );
     let flow = sc_app::flow::Flow::parse(&text, "f.toml", reg)?;
     sc_app::resolve::resolve(reg, &flow, &[]).map(|_| ())
 }

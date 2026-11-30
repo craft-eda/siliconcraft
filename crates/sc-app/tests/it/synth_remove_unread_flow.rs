@@ -183,7 +183,9 @@ fn the_flow_removes_an_unread_register_and_check_passes() {
     assert_eq!(out["modules"], 1);
     call(&reg, &mut c, "map").unwrap();
     assert_eq!(flops(&c), 4, "the netlist has a flop for `q` only");
-    let checked = crate::synth_check::proved(crate::synth_check::call(&reg, &mut c, "synth.check", json!({})).unwrap());
+    let checked = crate::synth_check::proved(
+        crate::synth_check::call(&reg, &mut c, "synth.check", json!({})).unwrap(),
+    );
     assert_eq!(checked["registers"], 4, "{checked}");
     assert_eq!(checked["unread_registers"], 4, "{checked}");
 }
@@ -195,7 +197,9 @@ fn without_the_removal_the_netlist_keeps_it_and_check_pairs_it() {
     call(&reg, &mut c, "lower").unwrap();
     call(&reg, &mut c, "map").unwrap();
     assert_eq!(flops(&c), 8);
-    let checked = crate::synth_check::proved(crate::synth_check::call(&reg, &mut c, "synth.check", json!({})).unwrap());
+    let checked = crate::synth_check::proved(
+        crate::synth_check::call(&reg, &mut c, "synth.check", json!({})).unwrap(),
+    );
     assert_eq!(checked["registers"], 8, "{checked}");
     assert_eq!(checked["unread_registers"], 0, "{checked}");
 }
@@ -227,7 +231,9 @@ fn check_runs_no_hold_step_with_the_knob_off_whatever_equiv_resets_says() {
     assert_eq!(flops(&c), 4);
     // `spare` only holds its reset value and the netlist lacks it, so a hold step would claim
     // it. With the knob off the step does not run: it is an unread register, as before.
-    let checked = crate::synth_check::proved(crate::synth_check::call(&reg, &mut c, "synth.check", json!({})).unwrap());
+    let checked = crate::synth_check::proved(
+        crate::synth_check::call(&reg, &mut c, "synth.check", json!({})).unwrap(),
+    );
     assert_eq!(checked["held_registers"], 0, "{checked}");
     assert_eq!(checked["unread_registers"], 4, "{checked}");
     assert!(
@@ -258,7 +264,9 @@ fn check_proves_the_held_registers_with_the_knob_at_its_default() {
     call(&reg, &mut c, "map").unwrap();
     assert_eq!(flops(&c), 4);
     let _ = c.env.events.take_sorted();
-    let checked = crate::synth_check::proved(crate::synth_check::call(&reg, &mut c, "synth.check", json!({})).unwrap());
+    let checked = crate::synth_check::proved(
+        crate::synth_check::call(&reg, &mut c, "synth.check", json!({})).unwrap(),
+    );
     assert_eq!(checked["held_registers"], 4, "{checked}");
     let notes: Vec<_> = c
         .env
@@ -374,7 +382,9 @@ fn check_accounts_for_a_register_that_only_a_kept_enable_shows_as_held() {
     );
     call(&reg, &mut c, "map").unwrap();
     assert_eq!(out["registers_removed"], 4, "{out}");
-    let checked = crate::synth_check::proved(crate::synth_check::call(&reg, &mut c, "synth.check", json!({})).unwrap());
+    let checked = crate::synth_check::proved(
+        crate::synth_check::call(&reg, &mut c, "synth.check", json!({})).unwrap(),
+    );
     assert_eq!(checked["registers"], 4, "{checked}");
     assert_eq!(checked["held_registers"], 4, "{checked}");
 }

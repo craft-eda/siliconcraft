@@ -256,8 +256,7 @@ fn list(c: &mut Ctx, k: &str, v: &[&str]) {
 fn datapath_error(c: &mut Ctx) -> (String, String) {
     let reg = registry();
     let epoch = c.db.history_state().applied;
-    let e = crate::synth_check::stage(&reg, c, "datapath", json!({}))
-        .unwrap_err();
+    let e = crate::synth_check::stage(&reg, c, "datapath", json!({})).unwrap_err();
     assert_eq!(
         c.db.history_state().applied,
         epoch,

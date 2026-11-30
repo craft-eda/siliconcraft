@@ -909,7 +909,13 @@ mod tests {
         assert_eq!(err.code().as_str(), "PLC0003");
         assert!(err.message.contains("uniquify"), "{}", err.message);
 
-        run(&reg, "synthesize", &mut ctx, json!({"from": "uniquify", "to": "uniquify"})).unwrap();
+        run(
+            &reg,
+            "synthesize",
+            &mut ctx,
+            json!({"from": "uniquify", "to": "uniquify"}),
+        )
+        .unwrap();
         // The leaves are unplaced; put the two of them on free sites of the row at y 6.
         let snap = ctx.db.snapshot();
         let design = &snap.design;

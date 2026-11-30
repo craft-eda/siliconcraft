@@ -32,11 +32,11 @@ use super::remove_unread::{RemoveUnreadCmd, RemoveUnreadParams, UnreadRemoval};
 use super::tie::{InsertTiesCmd, InsertTiesParams, TiesInserted};
 use crate::dft::insert::{Inserted, ScanCmd};
 use crate::uniquify::{DesignUniquified, DesignUniquifyParams, UniquifyCmd};
-use sc_synth::ScanPorts;
 use sc_cmd_timing::{
     BufferCmd, BufferOut, BufferParams, LogicalTreesCmd, LogicalTreesParams, RemapTimingCmd,
     RemapTimingOut, RemapTimingParams,
 };
+use sc_synth::ScanPorts;
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(SynthesizeCmd));
@@ -468,11 +468,7 @@ impl Command<Ctx> for SynthesizeCmd {
                     "`scan_ports` is given and `scan` is off",
                 ));
             }
-            if ctx
-                .env
-                .pipeline_plan(&[])
-                .has(sc_synth::Scan::META.name)
-            {
+            if ctx.env.pipeline_plan(&[]).has(sc_synth::Scan::META.name) {
                 return Err(Diagnostic::new(
                     crate::codes::SYNTHESIZE_SCAN_OFF,
                     "the pipeline names the pass `scan` and `scan` is off",

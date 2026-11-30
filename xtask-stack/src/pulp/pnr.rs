@@ -2096,7 +2096,11 @@ fn back_steps_with(
         let params = if let Some(p) = super::scan::params(path, &shift_file, fp.scan_ports.as_ref())
         {
             p
-        } else if let Some(p) = fp.scan.then(|| super::scan::stage_params(command)).flatten() {
+        } else if let Some(p) = fp
+            .scan
+            .then(|| super::scan::stage_params(command))
+            .flatten()
+        {
             p
         } else if command == "io.write_verilog" {
             serde_json::json!({"out": "out/netlist.v", "hierarchy": "stored"})
@@ -7178,9 +7182,10 @@ mod tests {
         }
         // The logical step is a synthesis step of the stage `synth` and has its command.
         assert_eq!(stage_of(crate::pulp::synth::TREES_LOGICAL), Some("synth"));
-        assert!(
-            all_step_commands().contains(&(crate::pulp::synth::TREES_LOGICAL, "synthesize:logical_trees"))
-        );
+        assert!(all_step_commands().contains(&(
+            crate::pulp::synth::TREES_LOGICAL,
+            "synthesize:logical_trees"
+        )));
     }
 
     #[test]

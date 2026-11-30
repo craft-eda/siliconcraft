@@ -450,8 +450,7 @@ fn a_block_over_two_parameter_sets_is_applied_by_one_lower() {
         ids.push(m.raw());
     }
     let mut c = ctx(&reg, true, Some(ir));
-    crate::synth_check::call(&reg, &mut c, "design.block", json!({"module": "leaf"}))
-        .unwrap();
+    crate::synth_check::call(&reg, &mut c, "design.block", json!({"module": "leaf"})).unwrap();
     call(&reg, &mut c, json!({})).unwrap();
     let snap = c.db.snapshot();
     let tops = snap.design.ext::<sc_synth::Tops>(&sc_synth::TOPS).unwrap();
@@ -528,9 +527,13 @@ fn a_synthesize_window_with_no_stage_is_app1461() {
     let reg = registry();
     let mut c = ctx(&reg, true, Some(word_design(false)));
     // `buffer` runs only with `buffering` full.
-    let e = crate::synth_check::call(&reg, &mut c, "synthesize",
-            json!({"from": "buffer", "to": "buffer", "buffering": "off"}))
-        .unwrap_err();
+    let e = crate::synth_check::call(
+        &reg,
+        &mut c,
+        "synthesize",
+        json!({"from": "buffer", "to": "buffer", "buffering": "off"}),
+    )
+    .unwrap_err();
     assert_eq!(e.code().as_str(), "APP1461", "{e:?}");
     assert!(e.message.contains("Buffer"), "{}", e.message);
 }
@@ -540,8 +543,13 @@ fn a_failed_later_stage_of_synthesize_restores_the_design() {
     let reg = registry();
     let mut c = ctx(&reg, true, Some(word_design(false)));
     // The design has no frozen Word IR, so `dce` fails after `lower` committed the Bit IR.
-    let e = crate::synth_check::call(&reg, &mut c, "synthesize", json!({"from": "lower", "to": "map"}))
-        .unwrap_err();
+    let e = crate::synth_check::call(
+        &reg,
+        &mut c,
+        "synthesize",
+        json!({"from": "lower", "to": "map"}),
+    )
+    .unwrap_err();
     assert!(
         bit_of(&c).is_none(),
         "the Bit IR of the first stage stayed: {e:?}"

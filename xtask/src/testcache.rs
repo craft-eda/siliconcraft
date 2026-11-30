@@ -882,7 +882,7 @@ mod tests {
     /// The default profile adds no argument; another one names itself.
     #[test]
     fn a_profile_other_than_default_is_an_argument() {
-        assert!(profile_args("default").is_empty());
+        assert_eq!(profile_args("default"), Vec::<String>::new());
         assert_eq!(profile_args("nightly"), ["--profile", "nightly"]);
     }
 

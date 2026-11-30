@@ -100,6 +100,10 @@ fn err(code: Code, step: &str, message: String) -> Diagnostic {
 /// # Errors
 /// `APP0109` to `APP0119`, `APP0124` to `APP0126`, and `API0004` for a value that does not fit the knob
 /// of an option.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one parse, one check of each segment and the contract, in order"
+)]
 pub(crate) fn check(
     reg: &Registry,
     step: &str,

@@ -24,9 +24,7 @@ use sc_kernel::{Env, TaskKey, fail_in};
 use sc_pass::{CheckKind, IrKind, Pass, PassMeta};
 use sc_worker::WorkerEnv;
 
-use super::{
-    Engine, LogicOptOpts, OptReport, RunEnv, WindowSettings, logic_opt_live,
-};
+use super::{Engine, LogicOptOpts, OptReport, RunEnv, WindowSettings, logic_opt_live};
 use crate::codes::SYN0207;
 use crate::dce::BitSubject;
 use crate::knobs::LogicOptKnobs;

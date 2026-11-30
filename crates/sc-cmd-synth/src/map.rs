@@ -13,13 +13,13 @@ use sc_bit::BModuleId;
 use sc_bit::{BIT, BitIr, MAX_NODES, NodeKind};
 use sc_check::{CheckKnobs, CheckOpts};
 use sc_kernel::Ctx;
-use sc_sat::SatKnobs;
 use sc_pass::run_transition;
+use sc_sat::SatKnobs;
 use sc_synth::codes::{SYN0001, SYN0005, SYN0414, SYN0506, SYN0507};
 use sc_synth::net_region::design_gates;
 use sc_synth::{
-    BitSubject, DftKnobs, DontUse, HierKnobs, LIT_NETS, MapKnobs, MapOpts, MatchLib, ProviderKnobs, Techmap,
-    TechmapRefinement,
+    BitSubject, DftKnobs, DontUse, HierKnobs, LIT_NETS, MapKnobs, MapOpts, MatchLib, ProviderKnobs,
+    Techmap, TechmapRefinement,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -811,7 +811,9 @@ impl Command<Ctx> for MapCmd {
         for note in refinement.take_notes() {
             ctx.env.emit(note);
         }
-        let counts = refinement.counts().map(|(proved, unproved)| (proved, unproved, 0u64));
+        let counts = refinement
+            .counts()
+            .map(|(proved, unproved)| (proved, unproved, 0u64));
         let mapped = pass.mapped.take();
         drop(pass);
         let Some(mapped) = mapped else {

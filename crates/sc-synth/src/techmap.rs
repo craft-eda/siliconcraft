@@ -33,20 +33,18 @@ use sc_bit::BitIr;
 use sc_check::CheckKnobs;
 use sc_db::{Db, LibSet, Snapshot, Txn};
 use sc_kernel::{Env, fail_in, split_failure};
-use sc_pass::{
-    Check, CheckKind, IrKind, Mismatch, OutputBy, PassMeta, SubjectCodes, Transition,
-};
+use sc_pass::{Check, CheckKind, IrKind, Mismatch, OutputBy, PassMeta, SubjectCodes, Transition};
 use sc_sat::SatKnobs;
 
 use crate::check::check_opts;
 use crate::codes::{SYN0001, SYN0002, SYN0005, SYN0006, SYN0546, SYN1602};
 use crate::dce::BitSubject;
 use crate::map::import::check_netlist_with;
-use crate::map::{Mapped, MapOpts, map_design_live};
+use crate::map::netlist::NetlistStats;
+use crate::map::{MapOpts, Mapped, map_design_live};
 use crate::matchlib::MatchLib;
 use crate::netlist::NetlistSubject;
 use crate::progress::LiveProgress;
-use crate::map::netlist::NetlistStats;
 use crate::stored::StoredLitNets;
 
 /// The runner codes of the technology map: the input is a Bit IR and the result a netlist.
@@ -84,7 +82,10 @@ impl<'a> Techmap<'a> {
         IrKind::Bit,
     )
     .with_produces(IrKind::Netlist)
-    .with_parts(&[Fact::Bit, Fact::Library, Fact::Constraints], &[Fact::Netlist])
+    .with_parts(
+        &[Fact::Bit, Fact::Library, Fact::Constraints],
+        &[Fact::Netlist],
+    )
     .with_knobs(&[
         "map",
         "synth",
@@ -240,13 +241,21 @@ impl TechmapRefinement {
     /// The diagnostics the check holds, in order.
     #[must_use]
     pub fn take_notes(&self) -> Vec<Diagnostic> {
-        std::mem::take(&mut *self.notes.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+        std::mem::take(
+            &mut *self
+                .notes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
     }
 
     /// The outputs proved and the outputs left open; `None` when the check did not run.
     #[must_use]
     pub fn counts(&self) -> Option<(u64, u64)> {
-        *self.counts.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        *self
+            .counts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 

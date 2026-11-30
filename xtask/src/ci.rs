@@ -561,8 +561,8 @@ mod tests {
         };
         assert!(!part.is_full());
         assert_eq!(test_profile(&part), "default");
-        let cfg = std::fs::read_to_string(crate::workspace_root().join(".config/nextest.toml"))
-            .unwrap();
+        let cfg =
+            std::fs::read_to_string(crate::workspace_root().join(".config/nextest.toml")).unwrap();
         for p in [test_profile(&full), test_profile(&part)] {
             assert!(cfg.contains(&format!("[profile.{p}")), "{p}");
         }

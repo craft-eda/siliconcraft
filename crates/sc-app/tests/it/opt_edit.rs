@@ -244,13 +244,7 @@ fn uniquified(block: bool) -> (std::sync::Arc<sc_app::Registry>, Ctx) {
     if block {
         call(&reg, &mut c, "design.block", json!({"module": "leaf"})).unwrap();
     }
-    for id in [
-        "lower",
-        "dce",
-        "logic_opt",
-        "map",
-        "uniquify",
-    ] {
+    for id in ["lower", "dce", "logic_opt", "map", "uniquify"] {
         crate::synth_check::stage(&reg, &mut c, id, json!({})).unwrap();
     }
     check(&reg, &mut c).unwrap();

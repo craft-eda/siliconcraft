@@ -131,6 +131,10 @@ pub fn word_inputs(ir: &WordIr, m: sc_word::WModuleId) -> Vec<(String, sc_word::
 /// the output port of the same name. At most 20 input bits. A module with state, an instance, a
 /// tri-state driver or a clock gate is not compared (its evaluation needs the values of
 /// the state): the self-check of the pass and the `CHECK` lines guard those cases.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one simulation of both sides, read in one piece"
+)]
 pub fn lower_same_function(before: &WordIr, after: &BitIr) -> Res<()> {
     let live: Vec<_> = before
         .modules()
@@ -210,7 +214,11 @@ pub fn lower_same_function(before: &WordIr, after: &BitIr) -> Res<()> {
         let mut free = Vec::new();
         let mut offset = 0u32;
         for (_, v, w) in &inputs {
-            free.push((*v, Bits::from_u64(*w, p >> offset & ((1u64 << w) - 1)).map_err(|e| format!("{e:?}"))?));
+            free.push((
+                *v,
+                Bits::from_u64(*w, p >> offset & ((1u64 << w) - 1))
+                    .map_err(|e| format!("{e:?}"))?,
+            ));
             offset += w;
         }
         let got = ev.eval(&free).map_err(|d| show(&d))?;
@@ -339,8 +347,15 @@ pub fn bit_same_function(before: &BitIr, after: &BitIr, gating: bool) -> Res<()>
             seed: 5,
         };
         let mut solver = BatSolver::new();
-        let report = check_comb((&spare, m), (&spare_after, m), &pairs, &opts, &mut solver, &Job::default())
-            .map_err(|d| show(&d))?;
+        let report = check_comb(
+            (&spare, m),
+            (&spare_after, m),
+            &pairs,
+            &opts,
+            &mut solver,
+            &Job::default(),
+        )
+        .map_err(|d| show(&d))?;
         for (point, status) in &report.outputs {
             if status != &OutStatus::Equal {
                 return Err(format!(
@@ -451,7 +466,6 @@ pub fn netlist_same_function(before: &NetlistText, after: &NetlistText) -> Res<(
     }
     Ok(())
 }
-
 
 /// Every module of `printed` (the Verilog the writer gave) that something instantiates has
 /// exactly one instance, by the module and instance names.

@@ -18,7 +18,10 @@
 //! pass equal to the lowered one (`sc-check`, paired by port name). The options of `datapath`
 //! are its knobs (`datapath{force=["top.add0=ripple"]}`).
 
-#![allow(dead_code, reason = "the checks are shared with the case binary of `sc-synth`")]
+#![allow(
+    dead_code,
+    reason = "the checks are shared with the case binary of `sc-synth`"
+)]
 
 #[path = "../../sc-synth/tests/case_checks.rs"]
 mod case_checks;
@@ -27,8 +30,8 @@ use case_checks::{bit_same_function, failure, lib_set, one_instance_each, read_f
 use datatest_stable::Utf8Path;
 use sc_cmd_synth::host::{run_datapath, run_netlist};
 use sc_libbuild::netlist_text::NetlistText;
-use sc_synth::host::WordText;
 use sc_lit::{Case, Failure, Outcome, run_case};
+use sc_synth::host::WordText;
 
 fn netlist_run(path: &Utf8Path, case: &Case, name: Option<&str>) -> Result<Outcome, Failure> {
     if name.is_some() {
@@ -53,6 +56,10 @@ fn netlist_run(path: &Utf8Path, case: &Case, name: Option<&str>) -> Result<Outco
     })
 }
 
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "the signature the datatest harness calls"
+)]
 fn netlist_case(path: &Utf8Path, text: String) -> datatest_stable::Result<()> {
     Ok(run_case(path.as_str(), &text, &|c, m| {
         netlist_run(path, c, m)
@@ -96,8 +103,14 @@ fn datapath_run(path: &Utf8Path, case: &Case, name: Option<&str>) -> Result<Outc
     })
 }
 
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "the signature the datatest harness calls"
+)]
 fn datapath_case(path: &Utf8Path, text: String) -> datatest_stable::Result<()> {
-    Ok(run_case(path.as_str(), &text, &|c, m| datapath_run(path, c, m))?)
+    Ok(run_case(path.as_str(), &text, &|c, m| {
+        datapath_run(path, c, m)
+    })?)
 }
 
 datatest_stable::harness! {
