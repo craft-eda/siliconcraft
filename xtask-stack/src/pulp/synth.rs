@@ -947,6 +947,9 @@ fn back_steps_with(
             p
         } else if command == "io.write_verilog" {
             serde_json::json!({"out": "out/netlist.v", "hierarchy": "stored"})
+        } else if command == "synthesize:logical_trees" {
+            // The stage runs in the logical buffering mode only.
+            serde_json::json!({"buffering": "logical"})
         } else if command == "synthesize:buffer" && signoff {
             serde_json::json!({"def_out": format!("{SIGNOFF_DIR}/design.def")})
         } else if command == "io.read_sdc" {
@@ -5036,6 +5039,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             .expect("the step is written");
         let block = text[at_step..].split("\n\n").next().unwrap();
         assert!(block.contains(DRC_KNOBS.trim_end()), "{block}");
+        assert!(text.contains("buffering = \"logical\""), "{text}");
         assert!(!text.contains("\"opt.buffer\""), "{text}");
     }
 

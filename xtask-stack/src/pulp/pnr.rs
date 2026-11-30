@@ -2106,6 +2106,9 @@ fn back_steps_with(
             serde_json::json!({"out": "out/netlist.v", "hierarchy": "stored"})
         } else if command == "io.read_sdc" {
             cons.params()
+        } else if command == "synthesize:logical_trees" {
+            // The stage runs in the logical buffering mode only.
+            serde_json::json!({"buffering": "logical"})
         } else {
             serde_json::json!({})
         };
@@ -7434,6 +7437,7 @@ mod tests {
         assert_eq!(s["command"].as_str(), Some("synthesize"));
         assert_eq!(s["params"]["from"].as_str(), Some("logical_trees"));
         assert_eq!(s["params"]["to"].as_str(), Some("logical_trees"));
+        assert_eq!(s["params"]["buffering"].as_str(), Some("logical"));
         assert_eq!(s["knobs"]["timing.delay_calc"].as_str(), Some("correlate"));
         assert_eq!(s["knobs"]["timing.wire"].as_str(), Some("none"));
     }
