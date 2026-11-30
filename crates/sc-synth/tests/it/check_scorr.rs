@@ -108,7 +108,7 @@ fn inputs(steps: u32) -> HoldInputs {
 }
 
 /// The netlist after `stages` runs of the register correspondence and the removal (each stage is one
-/// run of `synth.remove_unread`), the relations proved and the record of the runs.
+/// run of the stage `dce`), the relations proved and the record of the runs.
 fn mapped(ir: &WordIr, stages: usize, steps: u32) -> (Db, u32, SeqRelations) {
     mapped_with(ir, stages, &inputs(steps))
 }

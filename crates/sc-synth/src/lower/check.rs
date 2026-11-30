@@ -100,7 +100,7 @@ fn bit_source(word: &WordIr, mut v: ValueId, mut k: u32) -> (ValueId, u32) {
 /// module (`check.sim_words`); `seed` fixes the patterns.
 ///
 /// Returns one `CHK0001` for each value or output that differs, at most 16 in all, in module
-/// order. The message names `synth.lower`.
+/// order. The message names the stage `lower`.
 ///
 /// # Errors
 /// `SYN0004` when the evaluator refuses a module, and the `CHK` code of the simulator when it
@@ -677,14 +677,14 @@ fn mismatch(
     Diagnostic::new(
         CHK0001,
         format!(
-            "synth.lower: module {module}: {what} differs on pattern {p}: the evaluator gives {}, the Bit IR gives {}",
+            "stage `lower`: module {module}: {what} differs on pattern {p}: the evaluator gives {}, the Bit IR gives {}",
             u8::from(want),
             got.map_or("no value".to_owned(), |g| u8::from(g).to_string()),
         ),
     )
     .with_payload({
         let mut payload = serde_json::json!({
-            "pass": "synth.lower",
+            "pass": "lower",
             "module": module,
             "what": what,
             "bit": bit,

@@ -1,4 +1,4 @@
-//! Netlist import: the mapped design read back as a Bit IR, and the self-check of `synth.map`.
+//! Netlist import: the mapped design read back as a Bit IR, and the self-check of the stage `map`.
 //!
 //! [`import`] builds a Bit IR from a design whose cells are library cells, reading each cell
 //! from its Liberty data only (the function of an output pin, the `Sequential` data of a flop,
@@ -150,7 +150,7 @@ fn not_a_gate(m: &Master) -> String {
 
 /// The constant outputs of a tie cell as pin index and value: a cell without signal or clock
 /// input, not sequential, with at least one signal output, every one of them a constant truth
-/// table without variables and not three-state (the cells `synth.insert_ties` places).
+/// table without variables and not three-state (the cells the stage `ties` places).
 pub(super) fn tie_outputs(m: &Master) -> Option<Vec<(usize, bool)>> {
     let has_input = m.pins.iter().any(|p| {
         matches!(p.direction, PinDirection::Input | PinDirection::Inout)
@@ -1309,7 +1309,7 @@ impl Imp<'_> {
                             qn: qnph,
                         });
                     } else if !rtl && let Some(outs) = tie_outputs(master) {
-                        // A tie cell of `synth.insert_ties` is a constant: its nets are the
+                        // A tie cell of the stage `ties` is a constant: its nets are the
                         // constants of the Bit IR, which has no tie cells.
                         for (k, value) in outs {
                             if let Some(net) = nets[k] {
@@ -2219,7 +2219,7 @@ fn compare_structure(
 /// # Errors
 /// `SYN0518` when the design has no top; the errors of [`import`]; `SYN0526`, `SYN0527` and
 /// `SYN0528` for another master, another module or other ports; `CHK0001` (the pass is
-/// `synth.map`, with the module, the output and a counterexample) for an output that differs;
+/// The stage `map`, with the module, the output and a counterexample) for an output that differs;
 /// `CHK0101` for a module or cut point without a partner, and the other errors of
 /// `sc_check::check_comb`. An output that is not decided is not an error: it is counted in
 /// [`NetlistChecked::unproved`] and reported as a warning.
@@ -2408,7 +2408,7 @@ type CopiesToCheck = (
 /// an undecided output and a register without a partner are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Pass {
-    /// `synth.map`: the Bit IR the mapper started from.
+    /// The stage `map`: the Bit IR the mapper started from.
     Map,
     /// `synth.check`: the Bit IR lowered from the frozen Word IR.
     Check,
@@ -2417,7 +2417,7 @@ pub(crate) enum Pass {
 impl Pass {
     fn name(self) -> &'static str {
         match self {
-            Pass::Map => "synth.map",
+            Pass::Map => "stage `map`",
             Pass::Check => "synth.check",
         }
     }
@@ -2604,7 +2604,7 @@ fn lacking(
 /// Removes from `gold` the registers that the netlist `imp` lacks and that nothing reads in
 /// `gold`, with the gates that nothing reads, and gives the number of register bits removed.
 ///
-/// `synth.remove_unread` removes the registers that nothing reads, so the Word IR side has
+/// The stage `dce` removes the registers that nothing reads, so the Word IR side has
 /// registers without a partner. They are not paired; they are proved unobservable instead: the
 /// walk is `BitIr::unread_nodes` on the Bit IR lowered from the frozen Word IR, and
 /// `BitIr::kill_nodes` checks by its own scan that no live row outside the set reads one of

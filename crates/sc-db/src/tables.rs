@@ -1109,11 +1109,11 @@ pub struct DpRegionTable {
     pub alive: Column<bool>,
     /// The arithmetic record of the region, if it is an adder or a carry chain.
     pub record: Column<Option<crate::dp_region::ArithRecord>>,
-    /// The boundary nets of the region by role, sorted by role, set by `synth.map`. Empty
+    /// The boundary nets of the region by role, sorted by role, set by the stage `map`. Empty
     /// until then.
     pub ports: Column<Option<DpPorts>>,
     /// The addends of the counter tree that the region (its final adder) closes, set by
-    /// `synth.lower`; empty for a region that closes no tree.
+    /// The stage `lower`; empty for a region that closes no tree.
     pub addends: Column<Option<crate::dp_region::Addends>>,
 }
 

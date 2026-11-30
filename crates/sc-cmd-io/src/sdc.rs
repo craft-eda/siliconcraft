@@ -110,7 +110,7 @@ fn top_ports(d: &sc_db::Design) -> Option<sdc::PortNames> {
         return sdc::PortNames::from_netlist(d);
     }
     let ir = d.ext::<sc_bit::BitIr>(&sc_bit::BIT)?;
-    // The top and the scalar ports are the ones `synth.map` writes the netlist with.
+    // The top and the scalar ports are the ones the stage `map` writes the netlist with.
     let tops = sc_synth::uninstantiated(ir);
     let [top] = tops.as_slice() else {
         return None;
@@ -120,7 +120,7 @@ fn top_ports(d: &sc_db::Design) -> Option<sdc::PortNames> {
     for p in ir.ports_of(*top) {
         let info = ir.port_info(p);
         let name = ir.str(info.name);
-        // `synth.map` writes a scalar port as a scalar and any other as a vector.
+        // The stage `map` writes a scalar port as a scalar and any other as a vector.
         let bit = if scalar.contains(name) {
             None
         } else {

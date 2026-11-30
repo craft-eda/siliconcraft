@@ -1,4 +1,4 @@
-//! The scoped rewrites of the netlist as the commands run them: `synth.map` with
+//! The scoped rewrites of the netlist as the commands run them: the stage `map` with
 //! `map.scope = critical | noncritical` and the round loop of `opt.remap_timing`. The round
 //! itself is `sc_synth::rewrite::run_rounds`; this module holds what needs the timer and the
 //! commands: the provider, the marked cells (`set_dont_touch`) and the generator of the scope.
@@ -115,13 +115,13 @@ pub(crate) fn prepare(
     drop(bounds_phase);
     // The marked cells and nets of `set_dont_touch` are no gates of a region.
     let blocked = exclude_marked(&mut st, design, &prov.dont_touch());
-    for d in blocked.diagnostics("synth.map", design, design) {
+    for d in blocked.diagnostics("map", design, design) {
         ctx.env.emit(d);
     }
     Ok((prov, st))
 }
 
-/// `synth.map` with `map.scope = critical | noncritical`: one round of the round driver with the
+/// The stage `map` with `map.scope = critical | noncritical`: one round of the round driver with the
 /// rewrite the scope names, with the provider and the state of [`prepare`] held by `hooks`.
 ///
 /// # Errors
@@ -203,7 +203,7 @@ pub(crate) fn run(
         region_cost: bound,
         checks,
         phase: None,
-        label: "synth.map",
+        label: "map",
         undo: None,
     };
     run_rounds(ctx, an, &mut rounds, hooks)

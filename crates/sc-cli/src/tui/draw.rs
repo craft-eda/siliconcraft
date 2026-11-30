@@ -640,8 +640,8 @@ mod tests {
     #[test]
     fn result_line_with_summary() {
         let item = HistoryItem::StepResult {
-            step: "synth.map".into(),
-            command: "synth.map".into(),
+            step: "cts.build".into(),
+            command: "cts.build".into(),
             status: StepStatus::Ok,
             elapsed_ms: Some(11_700),
             summary: vec![

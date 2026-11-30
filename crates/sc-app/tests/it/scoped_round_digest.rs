@@ -1,4 +1,4 @@
-//! The scoped round (`sc_synth::rewrite`) of both its clients, `opt.remap_timing` and `synth.map`
+//! The scoped round (`sc_synth::rewrite`) of both its clients, `opt.remap_timing` and the stage `map`
 //! with `map.scope = critical | noncritical`: the netlist, the events and the command output of
 //! each case are fixed by a digest, at a tight and a relaxed target (needs `SC_SKY130_HD`). The
 //! digests were taken from the scoped round before it moved onto the engine; a change to the

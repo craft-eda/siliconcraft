@@ -646,7 +646,7 @@ mod tests {
             [
                 ("db.stats", "print database statistics"),
                 ("db.dump", "write the database as text"),
-                ("synth.map", "map to library cells"),
+                ("cts.build", "build the clock tree"),
             ]
             .iter()
             .filter(|(v, _)| v.starts_with(prefix))
@@ -687,7 +687,7 @@ mod tests {
         let accent = Style::default().fg(Color::Cyan);
         Context {
             left: vec![Span::styled(
-                ".sc/runs/003 \u{b7} 2/4 synth.map \u{b7} 0:42",
+                ".sc/runs/003 \u{b7} 2/4 cts.build \u{b7} 0:42",
                 accent,
             )],
             right: vec![Span::raw("\u{26a0} 1 \u{b7} \u{2717} 0")],
@@ -758,7 +758,7 @@ mod tests {
     #[test]
     fn enter_while_running_says_queued() {
         let mut c = composer();
-        c.set_running(Some("synth.map"));
+        c.set_running(Some("cts.build"));
         type_str(&mut c, "db.stats");
         assert_eq!(
             c.handle_key(key(KeyCode::Enter)),
@@ -767,7 +767,7 @@ mod tests {
         assert_eq!(c.text(), "");
         let s = shown(&c, 100);
         assert!(
-            s.contains("⏎ queue (runs after synth.map)"),
+            s.contains("⏎ queue (runs after cts.build)"),
             "rendered:\n{s}"
         );
         // Esc cancels the step instead of clearing.
@@ -812,7 +812,7 @@ mod tests {
     #[test]
     fn ctrl_r_finds_an_older_line() {
         let mut c = composer();
-        for l in ["db.stats a", "synth.map x", "db.stats b"] {
+        for l in ["db.stats a", "cts.build x", "db.stats b"] {
             type_str(&mut c, l);
             c.handle_key(key(KeyCode::Enter));
         }
@@ -827,8 +827,8 @@ mod tests {
         // Esc restores what was typed before.
         type_str(&mut c, "!");
         c.handle_key(ctrl('r'));
-        type_str(&mut c, "synth");
-        assert_eq!(c.text(), "synth.map x");
+        type_str(&mut c, "cts");
+        assert_eq!(c.text(), "cts.build x");
         c.handle_key(key(KeyCode::Esc));
         assert_eq!(c.text(), "db.stats a!");
     }
@@ -1093,8 +1093,8 @@ mod tests {
     #[test]
     fn composer_running_multiline() {
         let mut c = composer();
-        c.set_running(Some("synth.map"));
-        type_str(&mut c, "synth.map --effort high");
+        c.set_running(Some("cts.build"));
+        type_str(&mut c, "cts.build --effort high");
         c.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
         type_str(&mut c, "db.stats");
         snap(

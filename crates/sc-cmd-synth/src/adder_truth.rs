@@ -1,5 +1,5 @@
 //! The ground truth of the adder selection: one candidate adder mapped by the area map of the
-//! flow (`sc_synth::map_design`, the mapper of `synth.map`, with its library and options) and
+//! flow (`sc_synth::map_design`, the mapper of the stage `map`, with its library and options) and
 //! timed by the netlist timer (`sc_timing::Timer`, the Liberty tables at the real loads, no
 //! wire, the delay mode `correlate`) with the operands at their real arrival times and the
 //! outputs at their real required times and loads. It is what `bench arith` measures for a

@@ -53,7 +53,7 @@ pub enum MultiReason {
     NoFunction,
     /// The cell has more than 6 signal inputs.
     TooManyInputs,
-    /// The cell has no signal input (a tie cell: `synth.insert_ties` places those).
+    /// The cell has no signal input (a tie cell: the stage `ties` places those).
     NoInputs,
     /// An output is constant.
     ConstantOutput,

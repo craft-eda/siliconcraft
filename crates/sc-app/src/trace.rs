@@ -249,7 +249,7 @@ mod tests {
             parse_filter("a=b=c").unwrap_err().code().as_str(),
             "APP0415"
         );
-        assert!(parse_filter("synth.logic_opt=debug,info").is_ok());
+        assert!(parse_filter("sc_synth=debug,info").is_ok());
     }
 
     #[test]

@@ -24,7 +24,7 @@
 //! before it is matched:
 //!
 //! - a constant stays a constant: a consumer reads `Lit::FALSE` or `Lit::TRUE` as it would an
-//!   RTL constant, and the tie cells come later from `synth.insert_ties`;
+//!   RTL constant, and the tie cells come later from the stage `ties`;
 //! - a function of one leaf is a wire to that leaf, or to its complement (an inverter, shared
 //!   with the other users of that phase);
 //! - a node whose cuts all match no cell makes the cover fail: `SYN0405` (`SYN0407` when all
@@ -161,7 +161,7 @@ pub struct FlopComplement {
 ///
 /// A constant is no cell: a consumer that reads `Lit::FALSE` or `Lit::TRUE`, directly or
 /// through [`Cover::driver`], is driven by the constant, and the tie cells are placed by
-/// `synth.insert_ties` after mapping.
+/// The stage `ties` after mapping.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cover {
     /// The cells, ascending by (`root`, `copy`) (a cell with several outputs stands at its

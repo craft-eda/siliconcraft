@@ -272,10 +272,13 @@ pub fn run_datapath(
             .map_err(Diagnostic::from)?;
         if let Some((text, name)) = sdc {
             let (cmds, _) = sc_io::sdc::read(text.as_bytes(), name).map_err(|ds| {
-                let why = ds
-                    .first()
-                    .map_or_else(String::new, |d| format!(": {} {}", d.code().as_str(), d.message));
-                Diagnostic::new(SYN1509, format!("the constraints `{name}` do not read{why}"))
+                let why = ds.first().map_or_else(String::new, |d| {
+                    format!(": {} {}", d.code().as_str(), d.message)
+                });
+                Diagnostic::new(
+                    SYN1509,
+                    format!("the constraints `{name}` do not read{why}"),
+                )
             })?;
             t.add_constraints(name, "default", cmds)
                 .map_err(Diagnostic::from)?;

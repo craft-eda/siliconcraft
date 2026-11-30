@@ -5,7 +5,7 @@
 //! This module says what the merge may not join ([`merge_classes`]), which merged modules stay
 //! shared ([`shared_boundaries`]) and what no longer crosses their ports ([`port_meet_bits`]).
 //!
-//! Gates are counted as `synth.lower` counts them: the `And` and `Xor` nodes of a module
+//! Gates are counted as the stage `lower` counts them: the `And` and `Xor` nodes of a module
 //! ([`gates_of`]).
 //!
 //! Cost and parallelism: the gate count runs through the pool of the kernel, one task per
@@ -151,7 +151,7 @@ pub fn check_merged_are_boundaries(
     }
 }
 
-/// The AND and XOR nodes of module `m`: the gates, as `synth.lower` counts them.
+/// The AND and XOR nodes of module `m`: the gates, as the stage `lower` counts them.
 #[must_use]
 pub fn gates_of(ir: &BitIr, m: BModuleId) -> u32 {
     let n = ir

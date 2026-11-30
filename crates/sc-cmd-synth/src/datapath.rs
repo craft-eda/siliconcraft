@@ -1,8 +1,8 @@
-//! `synth.datapath`: the architecture of every adder region, chosen from the times of a trial
+//! The stage `datapath`: the architecture of every adder region, chosen from the times of a trial
 //! map, before the map.
 //!
-//! The step runs on the flat Bit IR after `synth.logic_opt` and `io.read_sdc` and before
-//! `synth.map`. The estimate (E3 of the design page) is a trial map of the Bit IR with the
+//! The step runs on the flat Bit IR after the stage `logic_opt` and `io.read_sdc` and before
+//! The stage `map`. The estimate (E3 of the design page) is a trial map of the Bit IR with the
 //! area-flow pass only (no exact pass, no self-check), written into a fork of the database and
 //! timed by the step model M1 of the flow with the SDC of the design and no wire: from it each adder region
 //! reads the arrival at its operand role nets and the required time and load at its result role
@@ -15,7 +15,7 @@
 //! (`sc_synth::datapath::rebuild`): one index, one replacement, one removal.
 //!
 //! Parallel: the candidates of all regions are one list of tasks by cost (`try_map_costed`);
-//! the trial map and the timer build are parallel as they are in `synth.map`; the reads of the
+//! the trial map and the timer build are parallel as they are in the stage `map`; the reads of the
 //! times of the regions are serial (the provider takes `&mut self`), one call for each region
 //! sized by its own gates; the undo decision is one comparison per region. Memory: threads
 //! times the largest candidate module, plus one netlist in a fork of the database while a trial
@@ -48,13 +48,13 @@ use super::rtl::contract;
 use crate::datapath_pass::Datapath as DatapathPass;
 use sc_opt::provider::{NetlistTiming, ProviderScope};
 
-/// The parameters of `synth.datapath`: none. The knobs `datapath`, `map`, `synth`, `timing`,
+/// The parameters of the stage `datapath`: none. The knobs `datapath`, `map`, `synth`, `timing`,
 /// `wire` and `opt` steer it.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DatapathParams {}
 
-/// The output of `synth.datapath`.
+/// The output of the stage `datapath`.
 #[derive(Debug, Default, Serialize, JsonSchema)]
 pub(crate) struct Datapath {
     /// Whether `datapath.select` was on. Off, every count is 0 and nothing changed.
@@ -109,7 +109,7 @@ pub(crate) struct CandidateReport {
     pub area_um2: Option<f64>,
 }
 
-/// What `synth.datapath` did with one adder region.
+/// What the stage `datapath` did with one adder region.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub(crate) struct RegionReport {
     /// The name of the region record (module path and region name).
@@ -477,10 +477,10 @@ impl Command<Ctx> for DatapathCmd {
             &[],
         )
         .with_description(
-            "Chooses the prefix architecture of every adder region of the Bit IR from the arrival times at its operands and the required times at its results, and rebuilds the region as that architecture. The step runs on the flat Bit IR after `synth.logic_opt` and `io.read_sdc` and before `synth.map`, and does nothing when `datapath.select` is off.\n\n\
-            The estimate is a trial map of the whole Bit IR with the area-flow pass only (no exact pass, no check), followed by the timing remap of the flow (`opt.remap_timing`, its rounds), timed with the step model of the flow (`step_model`, the one `opt.remap_timing` uses: the delay of each arc at its gain, an ideal buffer tree on a net above the gain target) with the constraints of the design and no wire; the tables at the real loads of a netlist with no buffer trees and no sizing read several ns too slow on the late paths. Each adder region reads from it the arrival at its operand role nets and the required time and load at its result role nets. Each candidate of the region, at most `datapath.max_candidates` of the catalogue of prefix graphs (the Pareto set by levels, fanout, tracks and cells, with Brent-Kung always in), is built alone, mapped as `synth.map` maps and timed by the netlist timer with those times at its operands and results. The region takes the candidate of least area that meets every required time, else the one with the best worst slack, ties by area and then by the order of the catalogue. A region without a constraint takes the smallest candidate.\n\n\
+            "Chooses the prefix architecture of every adder region of the Bit IR from the arrival times at its operands and the required times at its results, and rebuilds the region as that architecture. The step runs on the flat Bit IR after the stage `logic_opt` and `io.read_sdc` and before the stage `map`, and does nothing when `datapath.select` is off.\n\n\
+            The estimate is a trial map of the whole Bit IR with the area-flow pass only (no exact pass, no check), followed by the timing remap of the flow (`opt.remap_timing`, its rounds), timed with the step model of the flow (`step_model`, the one `opt.remap_timing` uses: the delay of each arc at its gain, an ideal buffer tree on a net above the gain target) with the constraints of the design and no wire; the tables at the real loads of a netlist with no buffer trees and no sizing read several ns too slow on the late paths. Each adder region reads from it the arrival at its operand role nets and the required time and load at its result role nets. Each candidate of the region, at most `datapath.max_candidates` of the catalogue of prefix graphs (the Pareto set by levels, fanout, tracks and cells, with Brent-Kung always in), is built alone, mapped as the stage `map` maps and timed by the netlist timer with those times at its operands and results. The region takes the candidate of least area that meets every required time, else the one with the best worst slack, ties by area and then by the order of the catalogue. A region without a constraint takes the smallest candidate.\n\n\
             The regions are chosen against times that assume the others stay as they are, so a second trial map judges the choice: a region that moved to an architecture with more levels than the one it had and then misses a required time at its results goes back to its architecture. The regions that change are rebuilt in one batch: the new adders are built in the Bit IR with the region tag, with `run.self_check` on, each is compared with the region it replaces by simulation on the operand role nodes (all zeros, all ones, full propagate, a carry generated or killed at each bit, and random patterns; a difference is `SYN1401` and the design is as it was), the readers of the old results move to the new ones and the old gates are removed. A region whose boundary is not intact is left as lowered and counted by reason (`SYN1402`): the boundary check requires that every gate of the region reads only gates of the region, operand role nodes or constants, and that the logic outside reads only its sum and carry-out role nodes.\n\n\
-            The command fails on any error and leaves the design as it was. It does not map the design: `synth.map` does, from the Bit IR this step leaves.",
+            The command fails on any error and leaves the design as it was. It does not map the design: the stage `map` does, from the Bit IR this step leaves.",
         )
         .with_see_also(&["synthesize", "io.read_sdc"])
         .with_diagnostics(&[

@@ -1,6 +1,8 @@
 //! The mutation names and the pipeline checks of `sc_synth::host` that a case file cannot say.
 
-use sc_synth::host::{BitText, IrText, Mutation, WordText, run_bit, run_techmap, run_text, run_word};
+use sc_synth::host::{
+    BitText, IrText, Mutation, WordText, run_bit, run_techmap, run_text, run_word,
+};
 
 #[test]
 fn every_mutation_name_of_the_page_parses_and_no_other() {
@@ -110,7 +112,8 @@ fn a_map_pipeline_of_two_passes_is_syn1507() {
     let d = run_techmap(&b, "bit(techmap,dce)", &libs).err().unwrap();
     assert_eq!(d.code().as_str(), "SYN1507", "{d:?}");
     assert!(
-        d.message.contains("the map is the one pass of its pipeline"),
+        d.message
+            .contains("the map is the one pass of its pipeline"),
         "{}",
         d.message
     );
@@ -124,7 +127,8 @@ fn a_pass_after_lower_in_its_segment_is_syn1508() {
         .unwrap();
     assert_eq!(d.code().as_str(), "SYN1508", "{d:?}");
     assert!(
-        d.message.contains("`lower` hands the Bit IR over, so it ends its segment"),
+        d.message
+            .contains("`lower` hands the Bit IR over, so it ends its segment"),
         "{}",
         d.message
     );

@@ -1,7 +1,7 @@
 //! Registers that only hold their reset value (#305): the reset and clock facts.
 //!
 //! [`SeqConstprop`] is a pass of the runner on a [`BitSubject`]. It runs first in
-//! `synth.remove_unread` when the knob `synth.seq_constprop` is on. It computes the [`Facts`]
+//! The stage `dce` when the knob `synth.seq_constprop` is on. It computes the [`Facts`]
 //! (which input bit of which module is a listed reset port at its active level, or the top clock
 //! port), raises the notes and warnings about the reset table and about the registers whose reset
 //! is not such a port, and runs the in-module fixpoint. Built with [`SeqConstprop::proving`] it

@@ -175,7 +175,7 @@ fn no_groups() -> MapOpts {
 /// The database holding the netlist that `ir` maps to.
 pub(crate) fn mapped(ir: &WordIr) -> Db {
     let mut l = lower(ir, libs(), match_lib(), &LowerOpts::default()).unwrap();
-    // As `synth.lower` does: what the parents tell the modules is in the Bit IR that is mapped.
+    // As the stage `lower` does: what the parents tell the modules is in the Bit IR that is mapped.
     propagate_port_constants(&mut l.bit, &[], &[]).unwrap();
     let mut db = new_db();
     let mut t = db.begin();
@@ -689,7 +689,7 @@ fn every_failing_module_is_reported() {
 
 /// The modules are checked in parallel, and the report is the one of the serial order at any
 /// pool size: for `synth.check` every failing module, the leaf first; for the self-check of
-/// `synth.map` the lowest failing module only.
+/// The stage `map` the lowest failing module only.
 #[test]
 fn the_report_does_not_depend_on_the_thread_count() {
     let db = mapped(&hier_ir(true, true));
@@ -720,7 +720,7 @@ fn the_report_does_not_depend_on_the_thread_count() {
         first
             .1
             .iter()
-            .all(|(c, m)| c == "CHK0001" && m.starts_with("synth.map: module leaf: output `")),
+            .all(|(c, m)| c == "CHK0001" && m.starts_with("stage `map`: module leaf: output `")),
         "{first:#?}"
     );
     for threads in [2, 8] {
@@ -1915,8 +1915,8 @@ fn two_unread_outputs_of_a_child_cost_nothing_when_the_netlist_ignores_them_too(
 
 // ---- the pass and the check agree ---------------------------------------------------------------
 
-/// The netlist of the flow `synth.lower` (with the propagation), `synth.remove_unread`,
-/// `synth.map`: the Bit IR is lowered from `ir` itself.
+/// The netlist of the flow the stage `lower` (with the propagation), the stage `dce`,
+/// The stage `map`: the Bit IR is lowered from `ir` itself.
 fn mapped_after_removal(ir: &WordIr) -> Db {
     mapped_after_removal_keeping(ir, &[])
 }
@@ -1997,7 +1997,7 @@ fn block(db: &mut Db, module: &str) {
     let _ = t.commit("keep");
 }
 
-/// Records the keep boundaries `names` of `ir` as the ones `synth.lower` applied.
+/// Records the keep boundaries `names` of `ir` as the ones the stage `lower` applied.
 fn apply_kept(db: &mut Db, ir: &WordIr, names: &[&str]) {
     let ids: Vec<u32> = ir
         .modules()
@@ -2038,7 +2038,7 @@ fn a_netlist_that_dropped_registers_behind_an_applied_boundary_is_syn0530() {
 
 #[test]
 fn a_keep_set_after_the_netlist_does_not_change_the_check() {
-    // `design.block` after `synth.map`: the netlist was made without the boundary, and the
+    // `design.block` after the stage `map`: the netlist was made without the boundary, and the
     // check reads the boundaries the lowering applied, so it still passes.
     let ir = tree_ir(true, Use::Dangling);
     let mut db = mapped_after_removal(&ir);

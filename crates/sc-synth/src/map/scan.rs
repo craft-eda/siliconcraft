@@ -1,4 +1,4 @@
-//! Test-ready mapping: what `scan` asks of `synth.map`, and what the map reports back.
+//! Test-ready mapping: what `scan` asks of the stage `map`, and what the map reports back.
 //!
 //! With the options on, a flop in the scan set maps to a scan cell of the libraries, with its
 //! scan enable at the inactive value and its scan in at 0, so the area and the timing of the

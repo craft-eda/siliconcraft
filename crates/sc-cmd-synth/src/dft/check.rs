@@ -191,7 +191,7 @@ command = "dft.check"
         } else {
             NoScanTwin::Mux
         };
-        // The patterns are checked the way `synth.map` checks them.
+        // The patterns are checked the way the stage `map` checks them.
         if let Err(diags) = ScanMap::new(&k.exclude, twin) {
             return Err(fail(ctx, diags, "reading dft.exclude"));
         }

@@ -466,10 +466,10 @@ pub enum ProviderScope {
     /// The provider of the step model of `opt.remap_timing` ([`NetlistTiming::for_model_in`]),
     /// bound to the database so a sync patches it.
     StepModel,
-    /// The provider of `synth.map` with a scope (`scoped::provider`): the delay mode and the
+    /// The provider of the stage `map` with a scope (`scoped::provider`): the delay mode and the
     /// wire model of `synth.provider.*`, with a trial placement when the wire model is placed.
     Synth,
-    /// The provider of a trial map of `synth.datapath`: the step model on the fork the trial
+    /// The provider of a trial map of the stage `datapath`: the step model on the fork the trial
     /// was mapped into, with the table of the literals of its nets.
     Trial(Box<LitNets>),
 }

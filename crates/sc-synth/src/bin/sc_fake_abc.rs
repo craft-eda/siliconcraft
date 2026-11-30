@@ -40,7 +40,7 @@
 //!   that order. Without the file the order is the natural one.
 //! - `record`: the input, unchanged (as `copy`), and the input is also written to the folder that
 //!   the first line of the file `<this executable>.record_dir` names, as `job-<hash>.aig`
-//!   (the hash of the bytes, so equal jobs are one file). It dumps the jobs that `synth.logic_opt`
+//!   (the hash of the bytes, so equal jobs are one file). It dumps the jobs that the stage `logic_opt`
 //!   sends to the worker; `cargo xtask oracle logic-script` grades them.
 //! - `fail`: an empty output, exit code 3 and a line on standard output.
 //! - `no_output`: no output, exit code 0.

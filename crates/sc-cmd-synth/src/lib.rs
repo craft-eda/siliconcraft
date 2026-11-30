@@ -1,6 +1,6 @@
-//! The synthesis commands: `read`, `elaborate`, `synthesize` and its stage commands `synth.lower`,
-//! `synth.remove_unread`, `synth.logic_opt`, `synth.clock_gating`, `synth.datapath`, `synth.map`,
-//! `synth.check` and `synth.insert_ties`, the `uniquify` stage of `synthesize` and the design for test commands
+//! The synthesis commands: `read`, `elaborate`, `synthesize` and its stage commands the stage `lower`,
+//! The stage `dce`, the stage `logic_opt`, the stage `clock_gating`, the stage `datapath`, the stage `map`,
+//! `synth.check` and the stage `ties`, the `uniquify` stage of `synthesize` and the design for test commands
 //! (`dft.*`, `io.write_stil`). [`register`] adds them and their knobs to a registry.
 
 pub mod adder_truth;
@@ -34,8 +34,8 @@ pub use pipelines::PIPELINES;
 pub use synthesize::window_meta;
 
 /// The meta of a stage of `synthesize` that has a body, by the id of its row of the contract table
-/// (`synth.lower`, `synth.remove_unread`, `synth.logic_opt`, `synth.clock_gating`,
-/// `synth.datapath`, `synth.map`, `design.uniquify`, `synth.insert_ties`). The stages are not
+/// (the stage `lower`, the stage `dce`, the stage `logic_opt`, the stage `clock_gating`,
+/// The stage `datapath`, the stage `map`, the stage `uniquify`, the stage `ties`). The stages are not
 /// commands; their metas carry the contract rows, the phases and the summary metrics.
 #[must_use]
 pub fn stage_meta(id: &str) -> Option<sc_api::command::CommandMeta> {

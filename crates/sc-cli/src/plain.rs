@@ -1031,7 +1031,7 @@ mod tests {
         assert_eq!(metric_unit("timing.wns.setup"), Some("ns"));
         assert_eq!(metric_unit("timing.tns.hold"), Some("ns"));
         assert_eq!(metric_unit("place.timing.cgp.wns"), Some("ns"));
-        assert_eq!(metric_unit("synth.map.area_um2"), Some("um\u{b2}"));
+        assert_eq!(metric_unit("cts.build.area_um2"), Some("um\u{b2}"));
         assert_eq!(metric_unit("area_um2"), Some("um\u{b2}"));
         // Counts and user names get no unit.
         assert_eq!(metric_unit("timing.violators.setup.area"), None);
@@ -1045,7 +1045,7 @@ mod tests {
     fn timing_metrics_show_ns() {
         assert_eq!(metric_scale("timing.wns.setup"), 1e-3);
         assert_eq!(metric_scale("place.timing.cgp.tns"), 1e-3);
-        assert_eq!(metric_scale("synth.map.area_um2"), 1.0);
+        assert_eq!(metric_scale("cts.build.area_um2"), 1.0);
         assert_eq!(metric_scale("cells"), 1.0);
         assert_eq!(
             metric_text("timing.wns.setup", 11.343_505_440_165_245, None),
@@ -1078,7 +1078,7 @@ mod tests {
             "place.global"
         );
         assert_eq!(
-            metric_label("synth.map.area_um2", Some("synth.map")),
+            metric_label("cts.build.area_um2", Some("cts.build")),
             "area"
         );
         assert_eq!(
@@ -1095,7 +1095,7 @@ mod tests {
             "WNS setup \u{2212}0.014 ns"
         );
         assert_eq!(
-            metric_text("synth.map.area_um2", 133_284.0, Some("synth.map")),
+            metric_text("cts.build.area_um2", 133_284.0, Some("cts.build")),
             "area 133 284 um\u{b2}"
         );
         assert_eq!(metric_text("cells", 17148.0, None), "cells 17 148");
@@ -1122,8 +1122,8 @@ mod tests {
     #[test]
     fn result_row_text() {
         let item = HistoryItem::StepResult {
-            step: "synth.map".into(),
-            command: "synth.map".into(),
+            step: "cts.build".into(),
+            command: "cts.build".into(),
             status: StepStatus::Ok,
             elapsed_ms: Some(11_700),
             summary: vec![("cells".into(), 17148.0)],
@@ -1131,7 +1131,7 @@ mod tests {
         };
         assert_eq!(
             history_text(&item, false),
-            ["\u{2713} synth.map  cells 17 148"]
+            ["\u{2713} cts.build  cells 17 148"]
         );
     }
 

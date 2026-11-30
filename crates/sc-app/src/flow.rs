@@ -797,7 +797,7 @@ enabled = false
 
     #[test]
     fn synth_inline_is_an_unknown_command() {
-        // `synth.lower` does the inlining; the step is gone.
+        // The stage `lower` does the inlining; the step is gone.
         let text = "[[step]]\npath = \"inline\"\ncommand = \"synth.inline\"\n";
         let d = Flow::parse(text, "f", &reg()).unwrap_err();
         assert_eq!(d.code().as_str(), "APP0104");

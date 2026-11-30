@@ -1,5 +1,5 @@
-//! `synth.clock_gating`: the contract, what the command commits, its notes and how it fails, and
-//! the flow with `synth.lower`, `synth.map` and `synth.check` (needs `SC_SKY130_HD`).
+//! The stage `clock_gating`: the contract, what the command commits, its notes and how it fails, and
+//! the flow with the stage `lower`, the stage `map` and `synth.check` (needs `SC_SKY130_HD`).
 #![allow(
     clippy::unwrap_used,
     clippy::many_single_char_names,
@@ -461,7 +461,7 @@ fn a_relation_the_reproof_leaves_open_is_syn1212_on_the_step() {
     );
 }
 
-/// The flow `synth.lower`, `synth.clock_gating`, `synth.map`, `synth.check` on a recorded design,
+/// The flow the stage `lower`, the stage `clock_gating`, the stage `map`, `synth.check` on a recorded design,
 /// with gating on and the least gate width `min_width`: the output of the gate step, of the map
 /// and of the check.
 fn gated_flow(top: &str, min_width: i64) -> (Value, Value, Value) {

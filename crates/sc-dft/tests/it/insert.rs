@@ -27,7 +27,7 @@ impl World {
         let _ = t.commit("const");
     }
 
-    /// A scan flop as `synth.map` leaves it: the scan in and the scan enable on constant 0.
+    /// A scan flop as the stage `map` leaves it: the scan in and the scan enable on constant 0.
     pub(crate) fn sflop(
         &mut self,
         name: &str,

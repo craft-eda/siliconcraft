@@ -52,7 +52,7 @@ impl CanonCounts {
     }
 }
 
-/// The arithmetic ops of the modules: the ones that `synth.lower` makes a region for.
+/// The arithmetic ops of the modules: the ones that the stage `lower` makes a region for.
 pub(crate) fn arith_ops(ir: &WordIr, modules: &[WModuleId]) -> u32 {
     let mut n = 0u32;
     for m in modules {

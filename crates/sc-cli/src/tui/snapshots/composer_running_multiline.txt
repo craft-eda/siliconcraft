@@ -1,6 +1,6 @@
 
- › synth.map --effort high
+ › cts.build --effort high
    db.stats
 
-  .sc/runs/003 · 2/4 synth.map · 0:42                                  ⚠ 1 · ✗ 0
-  ⏎ queue (runs after synth.map) · ⇧⏎ newline · Tab complete · Esc cancel step
+  .sc/runs/003 · 2/4 cts.build · 0:42                                  ⚠ 1 · ✗ 0
+  ⏎ queue (runs after cts.build) · ⇧⏎ newline · Tab complete · Esc cancel step

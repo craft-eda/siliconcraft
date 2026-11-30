@@ -37,7 +37,7 @@ pub struct LogicOpt {
     /// to report and emit. `None` before a run and after a failed one.
     pub report: Option<OptReport>,
     /// True when the last run planned windows (`logic_opt.windows`, or a module that holds a
-    /// copy of `synth.lower`), so the counts of the planner are in the report.
+    /// copy of the stage `lower`), so the counts of the planner are in the report.
     pub windowed: bool,
 }
 
@@ -106,7 +106,7 @@ impl Pass<BitSubject> for LogicOpt {
             reuse: knobs.reuse,
             engine: Engine::from_name(&knobs.engine).unwrap_or(Engine::Native),
         };
-        // A module that received a copy of `synth.lower` (it has a scope tree: the top with
+        // A module that received a copy of the stage `lower` (it has a scope tree: the top with
         // every instance copied into it, or a parent content with the instances of the
         // boundaries still in it) is one big job, so the window planner cuts it whatever
         // `logic_opt.windows` says: a job that is refused would keep its logic with nothing to

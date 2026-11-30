@@ -392,7 +392,7 @@ fn a_design_without_libraries_is_syn0110() {
     assert_eq!(e.code().as_str(), "SYN0110", "{e:?}");
 }
 
-/// Removes the literal table that `synth.map` stored, as for a netlist that was read: the
+/// Removes the literal table that the stage `map` stored, as for a netlist that was read: the
 /// check then has no hints.
 fn without_table(c: &mut Ctx) {
     let mut t = c.db.begin();
@@ -438,7 +438,7 @@ fn an_undecided_output_is_a_warning_and_a_count_and_the_query_ends_ok() {
 #[test]
 fn the_stored_table_decides_what_the_budget_leaves_open() {
     // The budget of `an_undecided_output_fails_the_query`, with the literal table that
-    // `synth.map` stored: each cell output is asked first against the node it was written for
+    // The stage `map` stored: each cell output is asked first against the node it was written for
     // and proved by its truth table, so the query passes without escalation.
     let reg = registry();
     let r = rig();
@@ -654,7 +654,7 @@ fn check_names_the_modules_it_compares() {
     assert!(checked.iter().all(|k| k == "ff_async_reset"), "{checked:?}");
 }
 
-/// Both engines of `synth.logic_opt` give a netlist that `synth.check` proves.
+/// Both engines of the stage `logic_opt` give a netlist that `synth.check` proves.
 #[test]
 fn check_passes_after_a_flow_with_either_engine() {
     let reg = registry();

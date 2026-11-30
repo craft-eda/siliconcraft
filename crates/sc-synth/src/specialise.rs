@@ -25,7 +25,7 @@
 //! even when another module instantiates it; a module that nothing instantiates has none.
 //!
 //! The ports stay as they are, so the interface and the instance connections do not change. The
-//! gates that lose their readers are left in place: `synth.remove_unread` and the cover ignore
+//! gates that lose their readers are left in place: the stage `dce` and the cover ignore
 //! them.
 //!
 //! # Cost

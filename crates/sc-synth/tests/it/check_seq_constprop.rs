@@ -227,7 +227,7 @@ fn map_bit(bit: &BitIr) -> Db {
     db
 }
 
-/// The netlist of `synth.lower`, `synth.remove_unread` with the hold constants and `synth.map`.
+/// The netlist of the stage `lower`, the stage `dce` with the hold constants and the stage `map`.
 fn mapped_hold(ir: &WordIr) -> Db {
     let mut l = lower(ir, libs(), match_lib(), &LowerOpts::default()).unwrap();
     propagate_port_constants(&mut l.bit, &[], &[]).unwrap();

@@ -196,7 +196,7 @@ fn a_node_is_a_root_of_one_chosen_group() {
     assert_eq!(chosen.iter().filter(|g| g.size == 3).count(), 1);
 }
 
-/// `a ^ b` as it comes back from `synth.logic_opt`: three ANDs and no XOR node.
+/// `a ^ b` as it comes back from the stage `logic_opt`: three ANDs and no XOR node.
 fn xor_of_ands(ir: &mut BitIr, m: BModuleId, a: Lit, b: Lit) -> Lit {
     let x = ir.and(m, a, b.not(), None).unwrap();
     let y = ir.and(m, a.not(), b, None).unwrap();

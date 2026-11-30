@@ -13,7 +13,7 @@
 //! it replaces by simulation when `run.self_check` is on, and the runner verifies the Bit IR.
 //!
 //! Parallel: the candidates of all regions are one list of tasks by cost (`try_map_costed`);
-//! the trial map and the timer build are parallel as they are in `synth.map`; the reads of the
+//! the trial map and the timer build are parallel as they are in the stage `map`; the reads of the
 //! times of the regions are serial (the provider takes `&mut self`), one call for each region
 //! sized by its own gates; the undo decision is one comparison per region. Memory: threads
 //! times the largest candidate module, plus one netlist in a fork of the database while a trial

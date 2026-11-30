@@ -174,7 +174,7 @@ impl AdderArch {
         front.into_iter().map(|i| all[i]).collect()
     }
 
-    /// The candidates `synth.datapath` ranks: [`AdderArch::pruned`] without the ripple adder.
+    /// The candidates the stage `datapath` ranks: [`AdderArch::pruned`] without the ripple adder.
     /// The list is thinned over the whole catalogue first and the ripple entry is dropped after
     /// it, with no refill and no new spacing, so every other candidate is the one it was.
     #[must_use]

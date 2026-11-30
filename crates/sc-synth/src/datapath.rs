@@ -1,5 +1,5 @@
 //! The adder regions of the Bit IR and their rebuild as another architecture: the Bit IR half of
-//! `synth.datapath`.
+//! The stage `datapath`.
 //!
 //! [`adder_sites`] reads every arithmetic region of kind `Add` whose boundary is intact: every
 //! gate of the region reads only gates of the region, operand role nodes or constants, and the

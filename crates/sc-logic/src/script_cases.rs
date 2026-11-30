@@ -2,7 +2,7 @@
 //! showed a difference between the ports and ABC when the commands of `RECIPE_A` ran in a row
 //! on the network in memory.
 //!
-//! Each case was found on random AIGs and on the job files of `synth.logic_opt`, then cut down
+//! Each case was found on random AIGs and on the job files of the stage `logic_opt`, then cut down
 //! (a node replaced by an input or by one of its fanins, one output kept) while the difference
 //! stayed. The networks are data: the ANDs as pairs of operand literals in node order, with the
 //! inputs numbered first, so the files of `tests/data/script_*` can be made again from them by

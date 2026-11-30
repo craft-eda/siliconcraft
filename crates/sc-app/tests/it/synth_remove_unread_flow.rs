@@ -343,7 +343,7 @@ fn word_ir_enabled_hold() -> WordIr {
 }
 
 /// With clock gating on, the lowering keeps the enable on the flop, so the hold step of
-/// `synth.remove_unread` proves `spare` held where the check (which lowered with the enable as
+/// The stage `dce` proves `spare` held where the check (which lowered with the enable as
 /// a mux) did not: the netlist lacks a register that the check could not account for.
 #[test]
 fn check_accounts_for_a_register_that_only_a_kept_enable_shows_as_held() {

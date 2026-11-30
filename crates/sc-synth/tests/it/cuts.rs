@@ -545,7 +545,7 @@ fn the_cut_store_serves_the_enumeration_and_follows_the_bit_extension() {
     let mut db = sc_db::Db::new();
     let (mut env, mut an) = (Env::default(), Analyses::new());
 
-    // No Bit IR in the design: the code of `synth.map` for the same case.
+    // No Bit IR in the design: the code of the stage `map` for the same case.
     let e = an.get::<CutStore>(&db, &mut env, (), knobs).unwrap_err();
     assert_eq!(*e.code(), sc_synth::codes::SYN0506);
 

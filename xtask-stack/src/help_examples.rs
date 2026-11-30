@@ -459,10 +459,10 @@ mod tests {
 
     #[test]
     fn a_skipped_example_fails_unless_allowed() {
-        let skipped = vec!["synth.run-0".to_string(), "synth.map-1".to_string()];
+        let skipped = vec!["a-0".to_string(), "b-1".to_string()];
         let err = skip_verdict(&skipped, false).unwrap_err().to_string();
         assert!(err.contains("2 help example(s) could not run"), "{err}");
-        assert!(err.contains("synth.run-0, synth.map-1"), "{err}");
+        assert!(err.contains("a-0, b-1"), "{err}");
         assert!(err.contains("--allow-skip"), "{err}");
         skip_verdict(&skipped, true).unwrap();
         skip_verdict(&[], false).unwrap();

@@ -1112,7 +1112,7 @@ fn self_check_finds_a_wrong_port_bit_order() {
     let found = self_check(&ir, &l, 4, 7).unwrap();
     assert_eq!(codes(&found), ["CHK0001"]);
     assert!(
-        found[0].message.contains("synth.lower") && found[0].message.contains("output port y[0]"),
+        found[0].message.contains("stage `lower`") && found[0].message.contains("output port y[0]"),
         "{}",
         found[0].message
     );
@@ -1215,7 +1215,7 @@ fn assert_caught(ir: &WordIr, l: &Lowered, detail: &str) {
     let found = self_check(ir, l, 4, 7).unwrap();
     assert_eq!(codes(&found), ["CHK0001"], "{detail}: {found:?}");
     assert!(
-        found[0].message.contains("synth.lower") && found[0].message.contains(detail),
+        found[0].message.contains("stage `lower`") && found[0].message.contains(detail),
         "{detail}: {}",
         found[0].message
     );
@@ -1395,7 +1395,7 @@ fn self_check_finds_a_wrong_lowering() {
     // The value and the port that it drives both differ.
     assert_eq!(codes(&found), ["CHK0001", "CHK0001"]);
     assert!(
-        found[0].message.contains("synth.lower")
+        found[0].message.contains("stage `lower`")
             && found[0].message.contains("module top")
             && found[0].message.contains("word.and")
             && found[0].message.contains("bit 0"),

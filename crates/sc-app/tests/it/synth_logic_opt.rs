@@ -1,4 +1,4 @@
-//! `synth.logic_opt`: the contract, the knobs, what the command commits and how it fails (needs
+//! The stage `logic_opt`: the contract, the knobs, what the command commits and how it fails (needs
 //! `SC_SKY130_HD`). The worker is the fake `sc-fake-abc`.
 #![allow(
     clippy::unwrap_used,
@@ -140,7 +140,7 @@ fn ctx(reg: &Registry, libs: bool, bit: Option<BitIr>, rig: Option<&Rig>) -> Ctx
     }
     // The tests run the self-checks (`run.self_check` is off by default).
     knobs.insert("run.self_check".into(), sc_api::knob::KnobValue::Bool(true));
-    // These tests run the command on hand-built modules with no copy of `synth.lower` (no
+    // These tests run the command on hand-built modules with no copy of the stage `lower` (no
     // scope tree), so the window planner is off unless a test asks for it.
     knobs.insert("hier.mode".into(), KnobValue::Str("shared".into()));
     // These tests drive the worker oracle through its fake.
@@ -436,7 +436,7 @@ fn logic_opt_running_jobs_are_named() {
     }
 }
 /// `duplicated` logic in a top that holds a leaf (`u`) and a wrap of a leaf (`w`); with
-/// `copied`, the wrap is copied into the top and the leaves stay instances (what `synth.lower`
+/// `copied`, the wrap is copied into the top and the leaves stay instances (what the stage `lower`
 /// does with `hier.mode = shared` and the leaf as a boundary).
 fn top_with_leaves(copied: bool) -> BitIr {
     let mut ir = BitIr::new();

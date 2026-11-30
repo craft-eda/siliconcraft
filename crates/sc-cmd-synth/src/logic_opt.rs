@@ -1,4 +1,4 @@
-//! `synth.logic_opt`: technology-independent optimisation of the Bit IR by the native engine.
+//! The stage `logic_opt`: technology-independent optimisation of the Bit IR by the native engine.
 //!
 //! The command cuts each module into jobs, runs each in process and splices the ones that are
 //! smaller. It builds the new Bit IR on a copy and opens its transaction only at the end, so a
@@ -19,13 +19,13 @@ use serde::{Deserialize, Serialize};
 
 use super::rtl::contract;
 
-/// The parameters of `synth.logic_opt`: none. The knobs `logic_opt`, `check` and
+/// The parameters of the stage `logic_opt`: none. The knobs `logic_opt`, `check` and
 /// `worker` steer it.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct LogicOptParams {}
 
-/// The output of `synth.logic_opt`. The gates are counted on the AIGs of the jobs, where an
+/// The output of the stage `logic_opt`. The gates are counted on the AIGs of the jobs, where an
 /// XOR is found again by its shape and counted as one XOR.
 #[derive(Debug, Default, Serialize, JsonSchema)]
 pub(crate) struct LogicOptimisation {

@@ -55,10 +55,14 @@ fn a_datapath_pipeline_of_other_segments_is_syn1507() {
 
 #[test]
 fn constraints_that_do_not_read_are_syn1509_with_the_reason() {
-    let e = datapath("word(lower),bit(datapath)", Some(("set_input_delay {", "bad.sdc")));
+    let e = datapath(
+        "word(lower),bit(datapath)",
+        Some(("set_input_delay {", "bad.sdc")),
+    );
     assert_eq!(e.code().as_str(), "SYN1509", "{e:?}");
     assert!(
-        e.message.starts_with("the constraints `bad.sdc` do not read: "),
+        e.message
+            .starts_with("the constraints `bad.sdc` do not read: "),
         "{}",
         e.message
     );

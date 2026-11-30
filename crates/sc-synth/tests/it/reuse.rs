@@ -1,6 +1,6 @@
 //! Why this file is Rust: the cache is checked by worker run counts, a forced collision and the same result at any thread count, which text cannot state.
 //!
-//! The result cache of `synth.logic_opt` windows: one worker run for equal windows, the same
+//! The result cache of the stage `logic_opt` windows: one worker run for equal windows, the same
 //! netlist with reuse on and off and at any thread count, collisions that do not splice the
 //! stored answer, and a work budget that passes or fails alike.
 

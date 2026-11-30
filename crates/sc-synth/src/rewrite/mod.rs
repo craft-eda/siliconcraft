@@ -1,5 +1,5 @@
 //! The region-rewrite engine on the mapped netlist: the scoped round that `opt.remap_timing` and
-//! `synth.map` with `map.scope = critical | noncritical` run.
+//! The stage `map` with `map.scope = critical | noncritical` run.
 //!
 //! This is the region path of the timing remap. It is not the interface of the plug-ins of
 //! the window engine (`resub`, `rematch`), which have their own: a window engine replaces this

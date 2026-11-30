@@ -4,7 +4,7 @@
 //! `set_master`. It never uses `bulk` (the operation log would not list the edit). A module
 //! keeps its interface except for a punched port (`add_port`, `connect_port` to a new net, and
 //! the pin of the one instance): an old port stays bound to the net it was bound to, and a new
-//! net lives in one module only. The pattern is that of `synth.insert_ties`.
+//! net lives in one module only. The pattern is that of the stage `ties`.
 //! [`crate::verify::verify`] checks the result without reading the plans.
 
 use sc_api::diag::Diagnostic;

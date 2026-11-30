@@ -1,4 +1,4 @@
-//! The script of the `abc` worker of `synth.logic_opt` as one native driver: the commands of
+//! The script of the `abc` worker of the stage `logic_opt` as one native driver: the commands of
 //! `RECIPE_A` (`crates/sc-synth/src/logic_opt/abc.rs`) in order, each one the port of its ABC
 //! command, and the sweep part of the second script without `&dc2`.
 //!

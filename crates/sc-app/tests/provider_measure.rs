@@ -2,7 +2,7 @@
 //!
 //! `SC_PROVIDER_CKPT` names a checkpoint that holds a Bit IR, a library set and constraints and
 //! no netlist yet, and `SC_PROVIDER_DIR` (optional) the folder its flow ran in, which its
-//! library paths are relative to (the step before `synth.map` of a synthesis flow). The test maps it with
+//! library paths are relative to (the step before the stage `map` of a synthesis flow). The test maps it with
 //! `sc_synth::map_design` and the default knobs and runs `sc_db::uniquify` (the timer needs one
 //! instance per module; the table names the module the first instance keeps), then for each
 //! delay mode builds the provider

@@ -257,7 +257,7 @@ pub fn command_root() -> Command {
                 .global(true)
                 .help(
                     "Write a debug trace to `trace.log` of the run directory, filtered like \
-                     `synth.logic_opt=debug`; `SC_LOG` is used without it",
+                     `sc_synth=debug`; `SC_LOG` is used without it",
                 ),
         )
 }

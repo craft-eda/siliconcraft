@@ -1,6 +1,6 @@
 //! Why this file is Rust: the planner of the windows is a function on hand-built jobs, with costs, seams and thread counts that a text case cannot state.
 //!
-//! The window planner of `synth.logic_opt`: cost, windows of a job, the order of the splices,
+//! The window planner of the stage `logic_opt`: cost, windows of a job, the order of the splices,
 //! rounds with moved seams, and the pass with windows at any thread count.
 
 #![allow(

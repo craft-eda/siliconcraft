@@ -9,7 +9,7 @@
 //! verifies the netlist (`SYN1605`) and checks it through [`TechmapRefinement`] (the netlist is
 //! read back as a Bit IR and compared with the Bit IR it was written from, by simulation and
 //! then SAT, paired by name) before anything is committed. [`Transition::keep`] commits the
-//! transaction with the label `synth.map`; [`Transition::undo`] drops it.
+//! transaction with the label the stage `map`; [`Transition::undo`] drops it.
 //!
 //! Order: check, then commit, as the step did before it was a pass. A failed check leaves the
 //! database as it was, with no commit, no journal mark and no epoch spent. Taking a commit back

@@ -12,7 +12,7 @@
 //!
 //! The modules are enumerated one after the other, each over the waves of its own nodes (the
 //! work of a module runs in parallel inside it, and the table of a module is sized by its own
-//! nodes); after `synth.lower` with the default flat mode the IR is one module.
+//! nodes); after the stage `lower` with the default flat mode the IR is one module.
 
 use sc_api::diag::Diagnostic;
 use sc_bit::{BIT, BModuleId, BitIr};

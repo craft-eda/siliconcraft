@@ -1,7 +1,7 @@
 //! The literal table of the mapping, stored in the design: [`StoredLitNets`] under the
 //! extension `lit_nets`.
 //!
-//! `synth.map` stores the [`LitNets`] of the netlist it writes, so a later command can tell
+//! The stage `map` stores the [`LitNets`] of the netlist it writes, so a later command can tell
 //! which Bit IR literal each net carries (the hints of `synth.check`). The
 //! table names nets and instances of the netlist by ID and literals of the Bit IR in the
 //! design. A command that edits the netlist or the Bit IR afterwards does not update it, so a
@@ -26,7 +26,7 @@ const fn sd(name: &'static str, kind: ElemKind, doc: &'static str) -> SectionDoc
 pub static LIT_NETS: ExtensionDef = ExtensionDef {
     name: "lit_nets",
     about: "The literal table of the mapping: the net of each Bit IR literal and the gate of \
-            each cover root, per module, as `synth.map` wrote them.",
+            each cover root, per module, as the stage `map` wrote them.",
     sections: &[
         sd(
             "lit_nets.gates.inst",
@@ -259,13 +259,13 @@ impl Extension for StoredLitNets {
     }
 }
 
-/// The map record of older checkpoints (the cell `synth.map` placed for each gate instance it
+/// The map record of older checkpoints (the cell the stage `map` placed for each gate instance it
 /// created), stored under the extension `map_record`. No command writes or reads it any more;
 /// the section stays registered so that older checkpoints load.
 pub static MAP_RECORD: ExtensionDef = ExtensionDef {
     name: "map_record",
     about: "The map record of older checkpoints, no longer written: for each gate instance that \
-            `synth.map` created, the library cell it placed. Checkpoints that hold it still load.",
+            The stage `map` created, the library cell it placed. Checkpoints that hold it still load.",
     sections: &[
         sd(
             "map_record.cell",

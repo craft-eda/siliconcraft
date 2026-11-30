@@ -1,4 +1,4 @@
-//! Clock gate insertion on the Bit IR (`synth.clock_gating`).
+//! Clock gate insertion on the Bit IR (the stage `clock_gating`).
 //!
 //! [`ClockGating`] puts one clock gate in front of every group of rising-edge flops that share
 //! a clock literal and an enable literal, and counts every other register bit in a named class

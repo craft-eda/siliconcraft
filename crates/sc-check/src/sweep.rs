@@ -351,7 +351,7 @@ fn control_kind(ir: &BitIr, p: &CutPoint) -> Option<sc_bit::SetReset> {
 /// last restart. A call costs about the size of the loaded clauses, not of its cones, so the
 /// bound keeps the cost of a call near the size of the cones it asks about, which keeps the
 /// sweep linear while those cones stay small. A cone is loaded again after each restart.
-/// Measured on the jobs of `synth.logic_opt`, see the design page `equivalence`.
+/// Measured on the jobs of the stage `logic_opt`, see the design page `equivalence`.
 const RESTART_VARS: u32 = 2_000;
 
 /// The calls a solver answers at least between two restarts, so that cones shared by the
@@ -1683,7 +1683,7 @@ fn decide(
     })
 }
 
-/// The members of a candidate class that `synth.map` and `synth.check` ask a node against,
+/// The members of a candidate class that the stage `map` and `synth.check` ask a node against,
 /// at most ([`CheckOpts::members`]). A proposed bound, not a measured one: it bounds the
 /// calls after a refutation; see the design page `equivalence`.
 pub const MEMBER_TRIES: u32 = 16;

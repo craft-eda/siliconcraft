@@ -1576,7 +1576,7 @@ fn outputs_left_open_with_local_matching_are_asked_again_without_it() {
 
 #[test]
 fn a_difference_simulation_does_not_see_is_found_with_every_step_on() {
-    // The setup of synth.map and synth.check: 16 words, 1000 conflicts a call, the default
+    // The setup of stage `map` and synth.check: 16 words, 1000 conflicts a call, the default
     // escalation, 16 members, reduction and local matching, and the second check. The carry
     // out of lane 1 differs only when all 16 inputs of the lane are 1, which no pattern
     // hits, so no step may merge it away: the difference is found by SAT and replayed.

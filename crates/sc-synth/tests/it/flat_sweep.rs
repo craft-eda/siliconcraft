@@ -84,7 +84,7 @@ fn design_with(d1: Lit) -> (BitIr, BModuleId) {
     (ir, top)
 }
 
-/// The hold step and the removal, as `synth.remove_unread` runs them. Returns the subject, the
+/// The hold step and the removal, as the stage `dce` runs them. Returns the subject, the
 /// register bits replaced by their reset constant and the register bits removed.
 fn sweep(ir: BitIr, tops: Vec<BModuleId>) -> (BitSubject, u32, u32) {
     let mut s = BitSubject {

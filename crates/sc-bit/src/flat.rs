@@ -1,4 +1,4 @@
-//! The Bit IR of one module with every instance copied into it: the flat view of `synth.lower`
+//! The Bit IR of one module with every instance copied into it: the flat view of the stage `lower`
 //! and the measurement of `bench footprint`.
 //!
 //! The copy is the flat netlist of the module: one node per node of each occurrence, one

@@ -171,7 +171,7 @@ fn indexed(
                 hits.push(icmp(cx, Pred::Eq, pos, k, span)?);
             }
             // The hits are exclusive, so the one-hot select is exact. The first row is the
-            // lowest bit of the select. The op is marked as the read of an array: `synth.lower`
+            // lowest bit of the select. The op is marked as the read of an array: the stage `lower`
             // tags only these ops, never a `case` merge or a table.
             hits.reverse();
             let sel = nary(cx, OpKind::Concat, &hits, span)?;

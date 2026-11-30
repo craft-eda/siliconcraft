@@ -35,26 +35,26 @@ sc_api::knobs! {
         /// only the Liberty flag keeps a cell out.
         dont_use: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
         /// Find the registers that only hold their reset value and make them constants
-        /// (`synth.remove_unread`), reading the reset ports of `equiv.resets` and the clock of
+        /// (the stage `dce`), reading the reset ports of `equiv.resets` and the clock of
         /// `equiv.clock`. Without a listed reset port nothing is found (`SYN0903`). Off: neither
-        /// `synth.remove_unread` nor `synth.check` runs the hold step. `synth.check` proves the
+        /// The stage `dce` nor `synth.check` runs the hold step. `synth.check` proves the
         /// registers the pass replaced.
         seq_constprop: bool = true, any, proposed, experimental, semantic;
         /// Find the flops that stay at one constant and the flops that stay equal to or the
         /// complement of another flop, by simulation and induction, and replace them
-        /// (`synth.remove_unread`, after the hold step). Each relation is proved by induction
+        /// (the stage `dce`, after the hold step). Each relation is proved by induction
         /// and must also hold at the end of the reset phase (`equiv.reset_steps` steps from any
         /// start, resets active) on the circuit as the lowering made it, so a flop that only
         /// holds a free start is no constant. The pass records every relation it applies;
         /// `synth.check` proves that record, with no search of its own (design page
-        /// `register-correspondence`). On by default. Off: neither `synth.remove_unread` nor
+        /// `register-correspondence`). On by default. Off: neither the stage `dce` nor
         /// `synth.check` runs the step.
         scorr: bool = true, any, proposed, experimental, semantic;
     }
 }
 
 sc_api::knobs! {
-    /// The ports of the top that equivalence checking and `synth.remove_unread` read.
+    /// The ports of the top that equivalence checking and the stage `dce` read.
     pub struct EquivPortKnobs in "equiv" {
         /// The clock of the run: `["none"]` for a design without a register, or the port of the
         /// top module and its active edge, `["clk_i", "posedge"]`. There is no default: a
@@ -88,17 +88,17 @@ sc_api::knobs! {
         /// outputs of a decoder) through shared predecoders, when that has fewer gates than one
         /// AND tree for each constant. Off: one tree for each constant.
         decoder_sharing: bool = true, any, proposed, experimental, semantic;
-        /// Whether `synth.datapath` chooses the architecture of every adder region of the Bit IR
+        /// Whether the stage `datapath` chooses the architecture of every adder region of the Bit IR
         /// from the arrival and required times of a trial map. Off: every adder stays the
         /// Brent-Kung adder of the lowering and the step changes nothing.
         select: bool = true, any, proposed, experimental, semantic;
-        /// The most candidate architectures `synth.datapath` maps and times for one adder (the
+        /// The most candidate architectures the stage `datapath` maps and times for one adder (the
         /// Pareto set of the catalogue by the four costs of its prefix graph, thinned evenly
         /// above this count; Brent-Kung is always in).
         max_candidates: i64 = 8, range(1, 64), proposed, experimental, semantic;
         /// Forces the architecture of adder regions, a diagnostic: each entry is
         /// `<region>=<architecture>`, the region by the name of its datapath region record
-        /// (as the `region` field of the `synth.datapath` report gives it) and the
+        /// (as the `region` field of the stage `datapath` report gives it) and the
         /// architecture by its name (`brent_kung`, `sklansky`, `kogge_stone`, `ripple`,
         /// `tax_l<l>_f<f>`, `sparse<n>`). A forced region takes that architecture whatever
         /// the ranking says and is not put back by the second trial. Empty: none is forced.
@@ -114,9 +114,9 @@ sc_api::knobs! {
     /// Knobs of the hierarchy handling.
     pub struct HierKnobs in "hier" {
         /// What happens to the module hierarchy: `flat` (the default) makes one body of the
-        /// design (`synth.lower`) before the logic optimisation, which then runs with
+        /// design (the stage `lower`) before the logic optimisation, which then runs with
         /// `logic_opt.windows` on; `shared` merges the modules with equal content after the
-        /// lowering (`synth.lower`), keeps the modules that stay shared as boundaries (no
+        /// lowering (the stage `lower`), keeps the modules that stay shared as boundaries (no
         /// constant crosses their ports) and works once for each distinct content.
         mode: String = "flat", one_of("flat", "shared"), proposed, experimental, semantic;
         /// With `hier.mode = shared`: the fewest AND and XOR gates a merged module needs to
@@ -268,7 +268,7 @@ sc_api::knobs! {
         /// Run each job whole first (one run of the engine) and cut
         /// only the jobs that are not accepted whole into windows of a fixed estimated cost by
         /// min-cut bisection, for `logic_opt.rounds` rounds with the cuts of the round before
-        /// moved inside windows. Always on for a module that received a copy of `synth.lower` (it has a scope tree), whatever this value is.
+        /// moved inside windows. Always on for a module that received a copy of the stage `lower` (it has a scope tree), whatever this value is.
         windows: bool = false, any, proposed, experimental, semantic;
         /// The target estimated cost of a window, in units where a window of 1000 gates costs
         /// 1000. Read when `logic_opt.windows` is on.
@@ -323,7 +323,7 @@ sc_api::knobs! {
         resource_share: bool = false, any, proposed, experimental, semantic;
         /// Count the (G, P) chains (priority encoders, leading-one detectors, arbiters) and the
         /// prefix-AND/OR patterns (negation, increment, decrement, conditional negate, lowest-set-bit
-        /// formulas) of the Word IR in `synth.lower` and report them. Read-only: nothing is
+        /// formulas) of the Word IR in the stage `lower` and report them. Read-only: nothing is
         /// changed. Off by default: a normal run pays nothing; the benchmark turns it on.
         count_scans: bool = false, any, proposed, experimental, semantic;
         /// With `synth.word.count_scans`, also map the logic that those structures cover, alone,

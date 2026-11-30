@@ -222,10 +222,10 @@ fn a_buffer_with_another_name_is_not_logic() {
     assert!(e.message.contains("buf_x"), "{}", e.message);
 }
 
-/// Uniquifies the mapped `hier_uniquify`. With `block`, `leaf` is a block, so `synth.lower` keeps
+/// Uniquifies the mapped `hier_uniquify`. With `block`, `leaf` is a block, so the stage `lower` keeps
 /// its three parameter sets as the children `leaf`, `leaf__1` and `leaf__2` of `top` (a block
 /// that more than one place uses cannot be edited). Without it, the two equal instances merge
-/// into the boundary `leaf`, which `design.uniquify` copies again, and `leaf__2` is copied into
+/// into the boundary `leaf`, which the stage `uniquify` copies again, and `leaf__2` is copied into
 /// `top`.
 fn uniquified(block: bool) -> (std::sync::Arc<sc_app::Registry>, Ctx) {
     let reg = registry();

@@ -1,7 +1,7 @@
 //! The don't-care rule of the equivalence check against our own synthesis, with the real tools:
 //! small RTL in which an x reaches a two-state conversion (`tests/rtl/dontcare/dc_*.sv`) is
 //! read by the pinned slang worker, synthesised to a sky130 netlist (`elaborate` to
-//! `synth.map`), written, and checked with `run_netlist` against the gold of the same RTL.
+//! The stage `map`), written, and checked with `run_netlist` against the gold of the same RTL.
 //!
 //! The positives must be `Equivalent`, every output bit proved, with both certificate checkers
 //! (the own split checker and certifaiger). Each case also runs under the mapping mutation of

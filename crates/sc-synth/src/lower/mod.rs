@@ -77,7 +77,7 @@ pub struct LowerOpts {
     /// reference form that a proved tree must equal when it is lowered as chained).
     pub trees: Trees,
     /// With a budget the lowering logs every counter tree (`Lowered::tree_log`), so that the
-    /// caller can prove it (`prove::prove_tree`); `None` (the flow of `synth.lower`) logs
+    /// caller can prove it (`prove::prove_tree`); `None` (the flow of the stage `lower`) logs
     /// nothing and costs nothing.
     pub tree_proof: Option<prove::TreeProof>,
     /// Roots of addend trees that are lowered as chained adders although `trees` would make
@@ -130,7 +130,7 @@ impl Default for LowerOpts {
 
 impl LowerOpts {
     /// The options of the flow: with `gating` (`synth.clock_gating.enable`) every register enable
-    /// stays on its flop. `synth.lower` and the golden side of `synth.check` and of the register
+    /// stays on its flop. The stage `lower` and the golden side of `synth.check` and of the register
     /// correspondence take them from here, so all lower the Word IR the same way.
     #[must_use]
     pub fn for_flow(datapath: DatapathKnobs, gating: bool, lib: &MatchLib) -> Self {

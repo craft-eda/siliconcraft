@@ -1,5 +1,5 @@
 //! The ground truth of the adder selection against the flow's own commands: each candidate built
-//! alone, mapped by `synth.map` and timed by `timing.summary` (`timing.delay_calc = correlate`,
+//! alone, mapped by the stage `map` and timed by `timing.summary` (`timing.delay_calc = correlate`,
 //! no wire) with its operands at a profile of arrival times, which is what `bench arith` calls the
 //! netlist timer, against the direct mapper and timer calls of `BenchTruth`. The choice of the
 //! selection rule among the pruned candidates must be the same, and so must each delay and area.

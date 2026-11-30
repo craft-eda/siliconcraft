@@ -1,6 +1,6 @@
-//! Why this file is Rust: it tests the reader of a mapped netlist (`import`, the self-check of `synth.map`) on hand-built netlists, not the pass; one SAT proof for each case over an in-memory library.
+//! Why this file is Rust: it tests the reader of a mapped netlist (`import`, the self-check of the stage `map`) on hand-built netlists, not the pass; one SAT proof for each case over an in-memory library.
 //!
-//! The netlist import and the self-check of `synth.map`: the mapped design read back as a Bit
+//! The netlist import and the self-check of the stage `map`: the mapped design read back as a Bit
 //! IR, compared with the Bit IR it was written from.
 
 #![allow(
@@ -495,7 +495,7 @@ fn edited_netlist_fails() {
     let e = &errs[0];
     assert_eq!(e.code().as_str(), "CHK0001", "{e:?}");
     assert!(
-        e.message.starts_with("synth.map: module top: output `"),
+        e.message.starts_with("stage `map`: module top: output `"),
         "{}",
         e.message
     );
@@ -504,7 +504,7 @@ fn edited_netlist_fails() {
         "{}",
         e.message
     );
-    assert_eq!(e.payload["pass"], "synth.map");
+    assert_eq!(e.payload["pass"], "stage `map`");
     assert_eq!(e.payload["module"], "top");
 }
 
@@ -1110,7 +1110,7 @@ fn a_cell_kept_as_it_is_with_another_master_is_syn0526() {
     assert_eq!(*errs[0].code(), SYN0526, "{errs:?}");
     assert_eq!(
         errs[0].message,
-        "synth.map: module top: cell g0 is sky130_fd_sc_hd__and2_1 in the Bit IR and sky130_fd_sc_hd__or2_1 in the netlist"
+        "stage `map`: module top: cell g0 is sky130_fd_sc_hd__and2_1 in the Bit IR and sky130_fd_sc_hd__or2_1 in the netlist"
     );
 }
 
@@ -1166,7 +1166,7 @@ fn an_instance_of_another_module_is_syn0527() {
     assert_eq!(*errs[0].code(), SYN0527, "{errs:?}");
     assert_eq!(
         errs[0].message,
-        "synth.map: module top: instance u1 is of module leaf2 in the Bit IR and of module leaf in the netlist"
+        "stage `map`: module top: instance u1 is of module leaf2 in the Bit IR and of module leaf in the netlist"
     );
 }
 
@@ -1244,7 +1244,7 @@ fn another_port_list_is_syn0528() {
     assert!(
         errs[0]
             .message
-            .starts_with("synth.map: module mix: the Bit IR has 7 ports and the netlist 8;"),
+            .starts_with("stage `map`: module mix: the Bit IR has 7 ports and the netlist 8;"),
         "{}",
         errs[0].message
     );
@@ -1496,7 +1496,7 @@ fn an_output_the_solver_cannot_decide_is_a_warning_and_a_count() {
     for w in &c.notes[..n] {
         assert_eq!(w.code().as_str(), "CHK0002", "{w:?}");
         assert!(
-            w.message.starts_with("synth.map: module top: output `")
+            w.message.starts_with("stage `map`: module top: output `")
                 && w.message
                     .ends_with("is undecided within the conflict budget"),
             "{}",
@@ -1508,7 +1508,7 @@ fn an_output_the_solver_cannot_decide_is_a_warning_and_a_count() {
     assert_eq!(
         last.message,
         format!(
-            "synth.map: {n} of {} outputs are not proved equal to the Bit IR within the budgets (`sat.inproc_conflicts`, `check.escalation_conflicts`), and none differs on the patterns; the netlist is used",
+            "stage `map`: {n} of {} outputs are not proved equal to the Bit IR within the budgets (`sat.inproc_conflicts`, `check.escalation_conflicts`), and none differs on the patterns; the netlist is used",
             c.outputs
         )
     );
@@ -1542,7 +1542,7 @@ fn wide_fanout() -> BitIr {
 #[test]
 fn the_cover_hints_decide_what_the_budget_leaves_open() {
     // No conflict is allowed, with the reduction, local matching and the member search of
-    // `synth.map`: local matching gives up on the fanouts of `a`, so the outputs stay open.
+    // The stage `map`: local matching gives up on the fanouts of `a`, so the outputs stay open.
     // With the literal table of the mapping as hints, each cell output is asked first against
     // the literal it was written for, over cell inputs already merged, and proved by its
     // truth table.
@@ -1884,7 +1884,7 @@ fn the_supply_pins_of_a_cell_kept_as_it_is_may_be_connected() {
     check(&ir, &snap.design).unwrap_or_else(|d| panic!("{d:#?}"));
 }
 
-/// A tie cell is a constant: `synth.check` reads the netlist after `synth.insert_ties`.
+/// A tie cell is a constant: `synth.check` reads the netlist after the stage `ties`.
 fn tie_design(pin: &str) -> (BitIr, Hand) {
     let mut ir = BitIr::new();
     let m = ir.add_module("top");
@@ -1919,7 +1919,7 @@ fn a_tie_cell_is_a_constant_net() {
     assert_eq!(*errs[0].code(), CHK0001, "{errs:#?}");
     assert_eq!(
         errs[0].message,
-        "synth.map: module top: output `y[0]` differs; counterexample: a[0]=1"
+        "stage `map`: module top: output `y[0]` differs; counterexample: a[0]=1"
     );
 }
 

@@ -11,7 +11,7 @@
 //!
 //! Marks. The two compares merge only with equal datapath region tags (none, in practice: the
 //! lowering opens a record of its own for each compare). The `ult` stays and keeps its tag, so
-//! the shared chain is one op for `synth.lower` and gets one record, which both readers use.
+//! the shared chain is one op for the stage `lower` and gets one record, which both readers use.
 //! Nothing else is touched, and no member of a loop can come of it: the new ops read the
 //! operands and the result of the `ult`, which already reads the operands.
 

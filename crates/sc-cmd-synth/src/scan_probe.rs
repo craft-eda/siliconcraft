@@ -1,4 +1,4 @@
-//! The count of scan structures that `synth.lower` reports (`synth.word.count_scans`): the
+//! The count of scan structures that the stage `lower` reports (`synth.word.count_scans`): the
 //! (G, P) chains and the prefix-AND/OR patterns of the Word IR, read-only, with the area of the
 //! logic they cover.
 //!
@@ -38,7 +38,7 @@ const MIN_STEPS: u32 = 2;
 /// The steps from which a chain is long.
 const LONG: usize = 8;
 
-/// The counts of `synth.lower` for the scan structures.
+/// The counts of the stage `lower` for the scan structures.
 #[derive(Debug, Default, Serialize, JsonSchema)]
 pub(crate) struct ScanReport {
     /// Groups of chains: a chain, or the lanes that share their propagate terms.

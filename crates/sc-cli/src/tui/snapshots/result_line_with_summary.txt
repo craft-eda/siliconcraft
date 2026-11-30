@@ -1,1 +1,1 @@
-✓ synth.map  11.7 s  cells 17 148  WNS setup −0.014 ns
+✓ cts.build  11.7 s  cells 17 148  WNS setup −0.014 ns

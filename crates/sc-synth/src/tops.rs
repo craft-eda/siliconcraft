@@ -20,12 +20,12 @@ pub static TOPS: ExtensionDef = ExtensionDef {
         SectionDoc {
             name: "tops.applied",
             kind: ElemKind::U32,
-            doc: "The Word IR module of each boundary in effect that `synth.lower` applied (every member of a merged group in `shared` mode); the later passes and `synth.check` read this set, not the markers; strictly ascending.",
+            doc: "The Word IR module of each boundary in effect that the stage `lower` applied (every member of a merged group in `shared` mode); the later passes and `synth.check` read this set, not the markers; strictly ascending.",
         },
         SectionDoc {
             name: "tops.copied",
             kind: ElemKind::U32,
-            doc: "What `synth.lower` copied: one row (no row in a design that holds none), 1 for `hier.mode = flat` (every instance into the top) and 2 for `shared` (every instance but those of the boundaries). `synth.check` and the golden side read it to make the same copy.",
+            doc: "What the stage `lower` copied: one row (no row in a design that holds none), 1 for `hier.mode = flat` (every instance into the top) and 2 for `shared` (every instance but those of the boundaries). `synth.check` and the golden side read it to make the same copy.",
         },
         SectionDoc {
             name: "tops.module",
@@ -44,7 +44,7 @@ pub struct Tops {
     copied: Column<u32>,
 }
 
-/// What `synth.lower` copied (see [`Tops::copied`]).
+/// What the stage `lower` copied (see [`Tops::copied`]).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum CopyMode {
     /// `hier.mode = flat`: every instance into the top.
@@ -67,7 +67,7 @@ impl Tops {
         s
     }
 
-    /// `self` with the boundaries in effect that `synth.lower` applied (Word IR module IDs). A
+    /// `self` with the boundaries in effect that the stage `lower` applied (Word IR module IDs). A
     /// new lowering starts with nothing copied, so the record of the copy is cleared.
     #[must_use]
     pub fn with_applied(&self, applied: &[u32]) -> Tops {
@@ -83,7 +83,7 @@ impl Tops {
         s
     }
 
-    /// `self` with the record that `synth.lower` copied in `mode`.
+    /// `self` with the record that the stage `lower` copied in `mode`.
     #[must_use]
     pub fn with_copied(&self, mode: CopyMode) -> Tops {
         let mut s = self.clone();
@@ -95,7 +95,7 @@ impl Tops {
         s
     }
 
-    /// What `synth.lower` copied, `None` when no record is held.
+    /// What the stage `lower` copied, `None` when no record is held.
     #[must_use]
     pub fn copied(&self) -> Option<CopyMode> {
         match self.copied.iter().next() {
@@ -105,7 +105,7 @@ impl Tops {
         }
     }
 
-    /// The Word IR modules of the boundaries in effect that `synth.lower` applied, ascending.
+    /// The Word IR modules of the boundaries in effect that the stage `lower` applied, ascending.
     #[must_use]
     pub fn applied(&self) -> Vec<u32> {
         self.applied.iter().copied().collect()
@@ -199,9 +199,9 @@ pub fn blocks_in(bit: &sc_bit::BitIr, design: &sc_db::Design) -> Vec<sc_bit::BMo
         .collect()
 }
 
-/// The modules of `bit` that are the boundaries in effect that `synth.lower` applied: the Word IR modules
+/// The modules of `bit` that are the boundaries in effect that the stage `lower` applied: the Word IR modules
 /// of `tops.applied`, found by name in `word`. A later `design.block` is not in it until
-/// `synth.lower` runs again. Without a record there are none.
+/// The stage `lower` runs again. Without a record there are none.
 #[must_use]
 pub fn applied_in(
     bit: &sc_bit::BitIr,

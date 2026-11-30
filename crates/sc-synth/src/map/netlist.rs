@@ -10,7 +10,7 @@
 //!   port that reads it or the instance that drives it, else `n<k>` for gate `k`;
 //! - one instance per gate of the cover (`g<k>` in cover order), per flop, latch and clock gate,
 //!   per fixed cell, per instance of a module and per tri-state port bit;
-//! - the constants as the constant nets of the module (`synth.insert_ties` follows).
+//! - the constants as the constant nets of the module (the stage `ties` follows).
 //!
 //! A flop, latch or clock gate instance is the element name with `_reg` put after it with its
 //! trailing selectors cut off, then the selectors again (see [`sc_core::reg_name::make`]).

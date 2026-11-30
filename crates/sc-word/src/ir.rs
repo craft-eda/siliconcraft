@@ -498,7 +498,7 @@ impl WordIr {
     }
 
     /// Marks a `onehot_mux` as the read of an array: the frontend makes it from the decoded
-    /// read of an unpacked array with a computed index, and `synth.lower` may open an array
+    /// read of an unpacked array with a computed index, and the stage `lower` may open an array
     /// region for it. The value of the op does not change.
     ///
     /// # Errors

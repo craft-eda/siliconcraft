@@ -17,7 +17,7 @@ pub enum Fact {
     /// and timing. Needed by floorplanning, placement and STA.
     Library,
     /// A gate-level netlist is loaded (Verilog, DEF or Bookshelf) or made by
-    /// `synth.map`. Needed by every engine.
+    /// The stage `map`. Needed by every engine.
     Netlist,
     /// The SDC subset is loaded (clocks, I/O delays, loads). Needed by STA.
     Constraints,
@@ -38,10 +38,10 @@ pub enum Fact {
     /// The design has a Word IR (`elaborate`). Needed by Word IR passes, datapath
     /// exploration, lowering and reselection.
     Word,
-    /// Every adder region of the Bit IR has its architecture chosen (`synth.datapath`).
+    /// Every adder region of the Bit IR has its architecture chosen (the stage `datapath`).
     /// Broken by Word IR optimisation.
     Datapath,
-    /// The design has a Bit IR (`synth.lower`). Needed by sequential and logic
+    /// The design has a Bit IR (the stage `lower`). Needed by sequential and logic
     /// optimisation and by mapping. Broken by Word IR optimisation and datapath
     /// exploration.
     Bit,

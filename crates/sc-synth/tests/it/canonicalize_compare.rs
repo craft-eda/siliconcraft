@@ -1,5 +1,5 @@
 //! The decoder groups of the canonicalization and their lowering (issue #1618, rule 10): the
-//! groups that `sc_word::decoder_groups` finds and the shared predecoders of `synth.lower`.
+//! groups that `sc_word::decoder_groups` finds and the shared predecoders of the stage `lower`.
 //!
 //! The rules 6, 10, 11 and 12 of the pass `canonicalize` itself are text cases under
 //! `tests/passes/canonicalize/` (`tests/passes.rs`). What stays here is no pass: the analysis of

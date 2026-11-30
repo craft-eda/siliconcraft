@@ -384,7 +384,7 @@ fn edges_into(ir: &BitIr, root: u32, other: u32, leaves: &[u32]) -> u32 {
 /// A node inside the cone of its partner pairs with it over the same leaves, but when nothing
 /// else reads it, it is no output that the cover asks for: the partner reads it already. That
 /// is the AND of `a` and `!b` inside an XOR of `a` and `b` built of three ANDs (the shape
-/// `synth.logic_opt` returns). Keeping such a pair for [`select`] would take the root from the
+/// The stage `logic_opt` returns). Keeping such a pair for [`select`] would take the root from the
 /// pair that has a real second output. A node inside the cone that something else reads too (the
 /// AND of `a` and `b` that a half adder shares between its sum and its carry) stays.
 ///

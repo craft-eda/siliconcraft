@@ -145,7 +145,7 @@ fn the_command_marks_the_definition() {
 #[test]
 fn block_marks_every_parameter_set() {
     // `leaf` elaborated with two parameter sets: `leaf` and `leaf__1`. Both are boundaries in
-    // what `synth.lower` applies, and `leafy` and `leaf__x` are other definitions.
+    // what the stage `lower` applies, and `leafy` and `leaf__x` are other definitions.
     let reg = registry();
     let mut c = ctx(&reg, false);
     let mut w = WordIr::new();

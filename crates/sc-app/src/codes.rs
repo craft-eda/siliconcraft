@@ -1090,7 +1090,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BAD_TRACE_FILTER,
         summary: "trace filter is not valid",
-        explanation: "The filter of `--trace`, or the value of `SC_LOG` when `--trace` is not given, is not a valid filter expression. A filter is a list of directives separated by commas, such as `synth.logic_opt=debug,info`; a directive is a level (`error`, `warn`, `info`, `debug`, `trace`, `off`) or a target and a level. Severity: error.",
+        explanation: "The filter of `--trace`, or the value of `SC_LOG` when `--trace` is not given, is not a valid filter expression. A filter is a list of directives separated by commas, such as `sc_synth=debug,info`; a directive is a level (`error`, `warn`, `info`, `debug`, `trace`, `off`) or a target and a level. Severity: error.",
     },
     CodeInfo {
         code: TRACE_ALREADY_SET,

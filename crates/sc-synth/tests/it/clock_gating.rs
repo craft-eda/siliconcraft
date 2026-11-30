@@ -1,6 +1,6 @@
 //! Why this file is Rust: the counts, classes, notes and records of the report, the thread-count runs and library chains that IR text cannot say; the groups and gates that a Bit IR text shows are the cases in `tests/passes/clock_gating/`.
 //!
-//! The clock gate pass (`synth.clock_gating`): groups by enable literal, classes, notes, the clock
+//! The clock gate pass (the stage `clock_gating`): groups by enable literal, classes, notes, the clock
 //! trace, determinism. The pass is called directly, as `pass.run`.
 #![allow(
     clippy::unwrap_used,

@@ -7,7 +7,7 @@
 //! scan is a carry-in of 1 and `(g, p) = (0, x_j)`, the OR scan is `(x_j, 1)`. The graph is
 //! the Brent-Kung graph of the adder of the lowering. The region and its roles are those of
 //! the adder form (`x + 0 + 1`, `x + 1...1 + 0`, `0 + !x + 1`), so marks, records and
-//! `synth.datapath` see the same region.
+//! The stage `datapath` see the same region.
 
 use sc_bit::{BModuleId, Lit};
 use sc_core::id::DpRegionId;

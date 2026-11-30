@@ -1,4 +1,4 @@
-//! `synth.map`: the contract, the knobs, what the command commits and how it fails (needs
+//! The stage `map`: the contract, the knobs, what the command commits and how it fails (needs
 //! `SC_SKY130_HD`).
 #![allow(clippy::unwrap_used, reason = "test code")]
 
@@ -529,7 +529,7 @@ pub(crate) fn gates(c: &Ctx) -> Vec<(u32, u32)> {
         .collect()
 }
 
-/// `synth.map` with `map.scope` and `map.critical` set; `percent_cells:<p>` sets
+/// The stage `map` with `map.scope` and `map.critical` set; `percent_cells:<p>` sets
 /// `map.critical_percent` too.
 pub(crate) fn scoped(
     c: &mut Ctx,
@@ -1140,7 +1140,7 @@ fn a_region_with_a_node_below_its_fanin_in_id_order_is_covered_and_spliced() {
     assert!(out["scope"]["replaced"].as_u64().unwrap() >= 2, "{out}");
 }
 
-/// Runs `synth.map` as step `map` under the phase layer and returns the `(path, calls)` of the
+/// Runs the stage `map` as step `map` under the phase layer and returns the `(path, calls)` of the
 /// phases it recorded, in first-open order.
 fn map_phases(reg: &Registry, c: &mut Ctx) -> Vec<(String, u64)> {
     map_phases_with(reg, c, |reg, c| {

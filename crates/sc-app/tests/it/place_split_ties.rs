@@ -536,7 +536,7 @@ fn a_fixed_tie_is_left_alone() {
     );
 }
 
-/// The command invalidates the facts of a placement, as `synth.insert_ties` does.
+/// The command invalidates the facts of a placement, as the stage `ties` does.
 #[test]
 fn the_contract_invalidates_the_placement_facts() {
     let reg = registry();

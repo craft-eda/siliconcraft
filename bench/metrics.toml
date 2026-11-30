@@ -577,7 +577,7 @@ unit = ""
 digits = 0
 better = "none"
 
-# The steps `inline` and `sweep_flat` of the files recorded before `synth.lower` did the inlining.
+# The steps `inline` and `sweep_flat` of the files recorded before the stage `lower` did the inlining.
 [[metric]]
 key = "inline.occurrences"
 stage = "synth"
@@ -12964,7 +12964,7 @@ better = "none"
 [[metric]]
 key = "map.scope.unchanged"
 stage = "synth"
-label = "synth.map: scope regions left as they are (cover equals cells)"
+label = "stage `map`: scope regions left as they are (cover equals cells)"
 unit = ""
 digits = 0
 better = "none"
@@ -12972,7 +12972,7 @@ better = "none"
 [[metric]]
 key = "map.scope.constant_left"
 stage = "synth"
-label = "synth.map: scope regions left on a constant net"
+label = "stage `map`: scope regions left on a constant net"
 unit = ""
 digits = 0
 better = "none"
@@ -12980,7 +12980,7 @@ better = "none"
 [[metric]]
 key = "map.scope.multi_output_replaced"
 stage = "synth"
-label = "synth.map: scope cells with two outputs replaced"
+label = "stage `map`: scope cells with two outputs replaced"
 unit = ""
 digits = 0
 better = "none"

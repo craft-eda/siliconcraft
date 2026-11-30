@@ -16,7 +16,7 @@
 //!   later share may not read an atom downstream of an earlier one, whose value differs where
 //!   it is not observed. A search that runs out of its work bound refuses the share.
 //! - Marks. Members merge only with equal datapath region tags, widths, kinds and attributes.
-//!   The shared op is the lowest member and keeps its tag, so `synth.lower` makes one region
+//!   The shared op is the lowest member and keeps its tag, so the stage `lower` makes one region
 //!   record for it; the operand muxes are no arithmetic. Array reads and state ops are never
 //!   touched.
 //! - Area. A share is made only when the estimated area falls (`cost.rs`): the cost of the ops

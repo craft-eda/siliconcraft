@@ -1,6 +1,6 @@
 //! The hold step of `synth.check` (#305, J5).
 //!
-//! `synth.remove_unread` with `synth.seq_constprop` on removes registers that only hold their
+//! The stage `dce` with `synth.seq_constprop` on removes registers that only hold their
 //! reset value, so the netlist lacks registers that the frozen Word IR has and that something
 //! reads. `hold_golden` shows that the golden side may be compared without them: it proves,
 //! on the Bit IR lowered from the frozen Word IR, that each of them holds its reset value, and
@@ -26,7 +26,7 @@
 //! The prover relies on the verifier refusing loops through logic and recursion in the
 //! hierarchy; the golden side is verified here for those two codes first.
 //!
-//! The rounds, the proof and the propagation are the passes of `synth.remove_unread`, so they
+//! The rounds, the proof and the propagation are the passes of the stage `dce`, so they
 //! run in parallel per module and per round. The serial parts are the merge of the verdicts
 //! per round and the propagation (edit-sized, see `apply.rs`). The result does not depend on
 //! the thread count. Memory: the rounds hold one byte per node of every module, a proof task

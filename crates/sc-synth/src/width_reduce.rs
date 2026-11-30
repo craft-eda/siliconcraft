@@ -56,7 +56,7 @@ pub struct NarrowCounts {
 
 impl NarrowCounts {
     /// The arithmetic ops (`add`, `sub`, `mul`, `neg`, divisions, shifts and order compares)
-    /// that the pass removed on balance: a value that is known is no op, and `synth.lower`
+    /// that the pass removed on balance: a value that is known is no op, and the stage `lower`
     /// makes one region for each adder.
     #[must_use]
     pub fn arith_removed(&self) -> u32 {

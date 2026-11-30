@@ -1,5 +1,5 @@
-//! `synth.scorr` at its default (on): the flow `synth.lower`, `synth.remove_unread`,
-//! `synth.logic_opt`, `synth.map` and `synth.check` on recorded RTL cases (fake slang, fake `abc`),
+//! `synth.scorr` at its default (on): the flow the stage `lower`, the stage `dce`,
+//! The stage `logic_opt`, the stage `map` and `synth.check` on recorded RTL cases (fake slang, fake `abc`),
 //! with the knob left at its default. Each case asserts that the step ran (counts of the step
 //! output) and that `synth.check` proves the record.
 #![allow(clippy::unwrap_used, reason = "test code")]
@@ -10,10 +10,10 @@ use serde_json::{Value, json};
 
 use crate::synth_check::{call, emitted, flow_with, registry, rig};
 
-/// What the flow gave: the output of `synth.remove_unread` and the result of `synth.check`.
+/// What the flow gave: the output of the stage `dce` and the result of `synth.check`.
 struct Run {
     sweep: Value,
-    /// The diagnostics of `synth.remove_unread`.
+    /// The diagnostics of the stage `dce`.
     sweep_diags: Vec<Diagnostic>,
     check: Result<Value, Diagnostic>,
 }

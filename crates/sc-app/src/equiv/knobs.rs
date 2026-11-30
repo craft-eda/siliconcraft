@@ -23,7 +23,7 @@ use crate::codes::{EQUIV_KNOB_DEFAULT, EQUIV_SWEEP_LOG_MANY};
 const X_RATE_DEN: u64 = 1_000_000;
 
 /// The definitions of every knob `equiv.*`: those declared here and the ports, which `sc-synth`
-/// declares because `synth.remove_unread` reads them too.
+/// declares because the stage `dce` reads them too.
 #[must_use]
 pub fn all_defs() -> Vec<KnobDef> {
     let mut defs = EquivKnobs::defs();

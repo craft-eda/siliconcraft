@@ -4,7 +4,7 @@
 //! `elaborate` does: the runner compares every register of the result by its next state
 //! with the Word IR before the pass, so a rewrite that changes the next state of a register fails
 //! here. The test then reads the register shapes of the result and lowers it, self-checked
-//! against the result as `synth.lower` does.
+//! against the result as the stage `lower` does.
 
 #![allow(
     clippy::unwrap_used,

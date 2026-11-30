@@ -1,4 +1,4 @@
-//! The window planner of `synth.logic_opt`: the jobs of a module cut into windows of a fixed
+//! The window planner of the stage `logic_opt`: the jobs of a module cut into windows of a fixed
 //! estimated cost.
 //!
 //! A window is a set of gates of one job. The planner works on the gates of one job at a time
@@ -95,7 +95,7 @@ pub struct WindowSettings {
     /// Run each job whole first (one run of the worker, one check of its answer); the windows
     /// plan only when a job is refused whole. Off in the tests of the planner.
     pub whole_first: bool,
-    /// Plan only the modules that received a copy of `synth.lower` (they have a scope tree);
+    /// Plan only the modules that received a copy of the stage `lower` (they have a scope tree);
     /// the others were run whole by the pass before and are left alone in the rounds. Off: every
     /// module is planned (`logic_opt.windows`).
     pub copied_only: bool,

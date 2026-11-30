@@ -1,5 +1,5 @@
 //! The golden side as `synth.check` will have it, for the pass that must ask the base of its
-//! relations there (`synth.remove_unread` with `synth.scorr`). It only reads the frozen Word
+//! relations there (the stage `dce` with `synth.scorr`). It only reads the frozen Word
 //! IR.
 
 use std::sync::Arc;
@@ -52,7 +52,7 @@ pub(super) fn golden_side(ctx: &mut Ctx, inputs: &HoldInputs) -> Result<GoldenSi
         "flat" => GoldMode::Flat,
         _ => GoldMode::Shared,
     };
-    // The lowering of `synth.lower`, so the hold facts and the relations are asked of the same circuit.
+    // The lowering of the stage `lower`, so the hold facts and the relations are asked of the same circuit.
     let gating = ClockGateKnobs::from_values(&ctx.env.knobs)?.enable;
     let proof = TreeProof::from_knobs(
         &SatKnobs::from_values(&ctx.env.knobs)?,

@@ -1,5 +1,5 @@
 //! The reading of the knob `equiv.clock`, shared by the equivalence commands and by the commands
-//! that name the clock of a design (`synth.remove_unread`).
+//! that name the clock of a design (the stage `dce`).
 
 use sc_api::diag::{Code, Diagnostic};
 

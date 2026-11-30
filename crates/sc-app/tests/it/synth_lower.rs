@@ -1,4 +1,4 @@
-//! `synth.lower`: the contract, the knobs, what the command commits and how it fails (needs
+//! The stage `lower`: the contract, the knobs, what the command commits and how it fails (needs
 //! `SC_SKY130_HD`).
 #![allow(
     clippy::unwrap_used,
@@ -131,7 +131,7 @@ fn word_design(with_add: bool) -> WordIr {
 }
 
 /// The record of the elaboration for a hand-built Word IR: its last module is the top, as
-/// `synth.lower` needs one (the inlining).
+/// The stage `lower` needs one (the inlining).
 pub(crate) fn tops_of(w: &WordIr) -> sc_synth::Tops {
     let top = w
         .modules()
@@ -432,7 +432,7 @@ fn lower_and_self_check_name_the_module_they_work_on() {
 }
 
 /// `design.block` on a definition with two parameter sets (`leaf` and `leaf__1`): one
-/// `synth.lower` applies both, and `tops.applied` lists them.
+/// The stage `lower` applies both, and `tops.applied` lists them.
 #[test]
 fn a_block_over_two_parameter_sets_is_applied_by_one_lower() {
     let reg = registry();

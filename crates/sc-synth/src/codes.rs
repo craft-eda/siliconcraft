@@ -376,15 +376,15 @@ pub const SYN0923: Code = Code::note("SYN0923");
 
 /// A rebuilt adder region differs from the region it replaces.
 pub const SYN1401: Code = Code::error("SYN1401");
-/// `synth.datapath` leaves adder regions as lowered: their boundary is not intact.
+/// The stage `datapath` leaves adder regions as lowered: their boundary is not intact.
 pub const SYN1402: Code = Code::note("SYN1402");
-/// `synth.datapath` finds no Bit IR.
+/// The stage `datapath` finds no Bit IR.
 pub const SYN1403: Code = Code::error("SYN1403");
-/// `synth.datapath` finds no library set.
+/// The stage `datapath` finds no library set.
 pub const SYN1404: Code = Code::error("SYN1404");
-/// A candidate adder of `synth.datapath` has a constant output.
+/// A candidate adder of the stage `datapath` has a constant output.
 pub const SYN1405: Code = Code::error("SYN1405");
-/// The library has no inverter to drive the candidate adders of `synth.datapath`.
+/// The library has no inverter to drive the candidate adders of the stage `datapath`.
 pub const SYN1406: Code = Code::error("SYN1406");
 /// A datapath region record holds an architecture code that no adder has.
 pub const SYN1407: Code = Code::error("SYN1407");
@@ -399,7 +399,7 @@ pub const SYN1411: Code = Code::error("SYN1411");
 /// A region is named twice by `datapath.force` and `datapath.exclude`.
 pub const SYN1412: Code = Code::error("SYN1412");
 
-// `SYN1001` (the design has no Bit IR to inline) is retired and never reused: `synth.lower`
+// `SYN1001` (the design has no Bit IR to inline) is retired and never reused: the stage `lower`
 // makes the Bit IR it inlines.
 /// The design has no single top module to inline into.
 pub const SYN1002: Code = Code::error("SYN1002");
@@ -456,7 +456,7 @@ pub const SYN1115: Code = Code::error("SYN1115");
 pub const SYN1116: Code = Code::error("SYN1116");
 /// The netlist under `hier.mode = flat` has more than one module at the check.
 pub const SYN1117: Code = Code::error("SYN1117");
-/// `synth.lower` copied in one `hier.mode` and the check runs in the other.
+/// The stage `lower` copied in one `hier.mode` and the check runs in the other.
 pub const SYN1118: Code = Code::error("SYN1118");
 /// Flops of the register correspondence whose asynchronous control reads their own output.
 pub const SYN1120: Code = Code::note("SYN1120");
@@ -744,7 +744,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0130,
         summary: "enables kept on the flop for clock gating",
-        explanation: "With `synth.clock_gating.enable` on, the lowering keeps the enable of a register on its flop whether or not a library flop carries it, so that `synth.clock_gating` reads it as a literal. Per module, the flop bits whose enable no usable library flop carries together with their asynchronous controls: a register that `synth.clock_gating` does not gate has the enable built by `synth.map` as logic in front of the data pin, which the logic optimisation did not see. The message names the module, the bits and the first names. Severity: note.",
+        explanation: "With `synth.clock_gating.enable` on, the lowering keeps the enable of a register on its flop whether or not a library flop carries it, so that the stage `clock_gating` reads it as a literal. Per module, the flop bits whose enable no usable library flop carries together with their asynchronous controls: a register that the stage `clock_gating` does not gate has the enable built by the stage `map` as logic in front of the data pin, which the logic optimisation did not see. The message names the module, the bits and the first names. Severity: note.",
     },
     CodeInfo {
         code: SYN0132,
@@ -769,7 +769,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0136,
         summary: "a merged module is not a boundary",
-        explanation: "With `hier.mode = shared` only modules that stay shared boundaries may merge: the classes of the merge keep a module with fewer than `hier.share_min_gates` gates, and every top, out of any merge, so a merged module has two or more occurrences and enough gates to be a boundary. After the merge `synth.lower` checks this, because a fact that crossed the ports of a merged module that is no boundary could be right for some of the occurrences it stands for and wrong for the others. This is a fault of the merge or of the boundary set, not of the design; the command stops and the design is as it was. Report it with the design. Severity: error.",
+        explanation: "With `hier.mode = shared` only modules that stay shared boundaries may merge: the classes of the merge keep a module with fewer than `hier.share_min_gates` gates, and every top, out of any merge, so a merged module has two or more occurrences and enough gates to be a boundary. After the merge the stage `lower` checks this, because a fact that crossed the ports of a merged module that is no boundary could be right for some of the occurrences it stands for and wrong for the others. This is a fault of the merge or of the boundary set, not of the design; the command stops and the design is as it was. Report it with the design. Severity: error.",
     },
     CodeInfo {
         code: SYN0540,
@@ -784,7 +784,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0542,
         summary: "the self-check of the netlist left outputs unproved",
-        explanation: "The self-check of `synth.map` compared the netlist read back with the Bit IR it was written from, and found no output that differs, but did not prove every output equal within its budgets: `sat.inproc_conflicts` a call, the rounds of doubled budgets within `check.escalation_conflicts` per module. A warning `CHK0002` names each open output. The netlist is committed. The message gives the number of open outputs and of outputs compared; the step counts them in `outputs_unproved`. A difference is still `CHK0001` and fails the step. Severity: warning.",
+        explanation: "The self-check of the stage `map` compared the netlist read back with the Bit IR it was written from, and found no output that differs, but did not prove every output equal within its budgets: `sat.inproc_conflicts` a call, the rounds of doubled budgets within `check.escalation_conflicts` per module. A warning `CHK0002` names each open output. The netlist is committed. The message gives the number of open outputs and of outputs compared; the step counts them in `outputs_unproved`. A difference is still `CHK0001` and fails the step. Severity: warning.",
     },
     CodeInfo {
         code: SYN0543,
@@ -799,17 +799,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0109,
         summary: "the design has no Word IR",
-        explanation: "`synth.lower` lowers the Word IR of the design, and the design has none. Run `elaborate` first. Severity: error.",
+        explanation: "The stage `lower` lowers the Word IR of the design, and the design has none. Run `elaborate` first. Severity: error.",
     },
     CodeInfo {
         code: SYN0110,
         summary: "the design has no library set",
-        explanation: "`synth.lower` binds library cells that the RTL instantiates and the cell of each tri-state port, so it needs the loaded library set, and the design has none. Run `lib.load` first. Severity: error.",
+        explanation: "The stage `lower` binds library cells that the RTL instantiates and the cell of each tri-state port, so it needs the loaded library set, and the design has none. Run `lib.load` first. Severity: error.",
     },
     CodeInfo {
         code: SYN0201,
         summary: "a worker job of the logic optimisation failed",
-        explanation: "The `abc` worker could not run a job of `synth.logic_opt`: it did not start, ended on a signal, exited with a non-zero code, wrote no `out.aig`, wrote one above the size limit, or hit the hang guard. The message names the job and the cause; the payload holds the cause code, the job directory and the tail of standard error. The job directory is kept. The design is as it was before the command. Severity: error.",
+        explanation: "The `abc` worker could not run a job of the stage `logic_opt`: it did not start, ended on a signal, exited with a non-zero code, wrote no `out.aig`, wrote one above the size limit, or hit the hang guard. The message names the job and the cause; the payload holds the cause code, the job directory and the tail of standard error. The job directory is kept. The design is as it was before the command. Severity: error.",
     },
     CodeInfo {
         code: SYN0202,
@@ -824,27 +824,27 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0206,
         summary: "the design has no Bit IR to optimise",
-        explanation: "`synth.logic_opt` reads the Bit IR of the design, and the design holds none. Run `synth.lower` first. The design is as it was. Severity: error.",
+        explanation: "The stage `logic_opt` reads the Bit IR of the design, and the design holds none. Run the stage `lower` first. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN0207,
         summary: "the design has no library set to price a logic optimisation job with",
-        explanation: "`synth.logic_opt` prices each job by the smallest usable 2-input AND and XOR cell of the loaded libraries, and the design holds no library set. Run `lib.load` first. The design is as it was. Severity: error.",
+        explanation: "The stage `logic_opt` prices each job by the smallest usable 2-input AND and XOR cell of the loaded libraries, and the design holds no library set. Run `lib.load` first. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN0208,
         summary: "windows had the key of another window with other contents",
-        explanation: "The result cache of `synth.logic_opt` keys a window by a 128-bit hash of its canonical form and its context, and compares both in full before it uses a stored result. The key of the windows counted in the message was taken by a window with another form or context, which is a hash collision. Each such window ran the engine on its own and its result was not stored, so the optimised netlist is the one that `logic_opt.reuse = false` gives. The message counts the windows of the round. Severity: note.",
+        explanation: "The result cache of the stage `logic_opt` keys a window by a 128-bit hash of its canonical form and its context, and compares both in full before it uses a stored result. The key of the windows counted in the message was taken by a window with another form or context, which is a hash collision. Each such window ran the engine on its own and its result was not stored, so the optimised netlist is the one that `logic_opt.reuse = false` gives. The message counts the windows of the round. Severity: note.",
     },
     CodeInfo {
         code: SYN0209,
         summary: "the result cache has no verdict for a window",
-        explanation: "When `synth.logic_opt` used the results of a round, the verdict of a window was not in the result cache although every window ends with one. This is an error of the tool, not of the design or the worker. The message names the window. The design is as it was. Severity: error.",
+        explanation: "When the stage `logic_opt` used the results of a round, the verdict of a window was not in the result cache although every window ends with one. This is an error of the tool, not of the design or the worker. The message names the window. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN0210,
         summary: "the number of recipes of the logic optimisation names no recipe",
-        explanation: "`synth.logic_opt` was asked for a number of recipes above the largest one (2: the current script, then the SAT sweeping script). The knob `logic_opt.recipes` is range-checked, so this is a call of the library with a value outside the knob range. The message names the value. The design is as it was. Severity: error.",
+        explanation: "The stage `logic_opt` was asked for a number of recipes above the largest one (2: the current script, then the SAT sweeping script). The knob `logic_opt.recipes` is range-checked, so this is a call of the library with a value outside the knob range. The message names the value. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN0211,
@@ -1014,7 +1014,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0544,
         summary: "flops on a gated clock read complemented stay on it in the comparison",
-        explanation: "`synth.check` and the read-back of `synth.map` read a gated clock (a clock gate, or the AND of a literal `c` and a latch transparent while `c` is 0) as the enable of the flops it clocks. A flop that reads the gated clock complemented runs on the other edge of the gate output, which an enable cannot say, so it is not read that way: the gate stays in the comparison and the clock of the flop is compared as it is. The message names the circuit, the module, the number of flops and the first one; the payload has the same. One note for each module and circuit. Severity: note.",
+        explanation: "`synth.check` and the read-back of the stage `map` read a gated clock (a clock gate, or the AND of a literal `c` and a latch transparent while `c` is 0) as the enable of the flops it clocks. A flop that reads the gated clock complemented runs on the other edge of the gate output, which an enable cannot say, so it is not read that way: the gate stays in the comparison and the clock of the flop is compared as it is. The message names the circuit, the module, the number of flops and the first one; the payload has the same. One note for each module and circuit. Severity: note.",
     },
     CodeInfo {
         code: SYN0426,
@@ -1029,7 +1029,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0545,
         summary: "flops on a gated clock whose gate enable reads a gated clock of its chain stay on it in the comparison",
-        explanation: "`synth.check` and the read-back of `synth.map` read a gated clock (a clock gate, or the AND of a literal `c` and a latch transparent while `c` is 0, along a chain) as the enable of the flops it clocks. When the enable of a gate of the chain reads a gated clock of that chain, the enable would depend on the clock that it gates, so the flops are not read that way: the gate stays in the comparison and the clock of the flop is compared as it is. The message names the circuit, the module, the number of flops and the first one; the payload has the same. One note for each module and circuit. Severity: note.",
+        explanation: "`synth.check` and the read-back of the stage `map` read a gated clock (a clock gate, or the AND of a literal `c` and a latch transparent while `c` is 0, along a chain) as the enable of the flops it clocks. When the enable of a gate of the chain reads a gated clock of that chain, the enable would depend on the clock that it gates, so the flops are not read that way: the gate stays in the comparison and the clock of the flop is compared as it is. The message names the circuit, the module, the number of flops and the first one; the payload has the same. One note for each module and circuit. Severity: note.",
     },
     CodeInfo {
         code: SYN0437,
@@ -1099,22 +1099,22 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0513,
         summary: "several modules are not instantiated, so the netlist has no top",
-        explanation: "The Bit IR has more than one module that no other module instantiates, as when `elaborate` was given several top modules. The design stores one top, so the netlist is written without it and the modules stay as they are. With `run.self_check` on, `synth.map` then fails with `SYN0518`, because the self-check imports the netlist from its top and does not guess one; with it off, the netlist is written and this warning names the modules. Elaborate one top module or instantiate the others under it. Severity: warning.",
+        explanation: "The Bit IR has more than one module that no other module instantiates, as when `elaborate` was given several top modules. The design stores one top, so the netlist is written without it and the modules stay as they are. With `run.self_check` on, the stage `map` then fails with `SYN0518`, because the self-check imports the netlist from its top and does not guess one; with it off, the netlist is written and this warning names the modules. Elaborate one top module or instantiate the others under it. Severity: warning.",
     },
     CodeInfo {
         code: SYN0506,
         summary: "the design has no Bit IR to map",
-        explanation: "`synth.map` maps the Bit IR of the design, and the design holds none. Run `synth.lower` first. The design is as it was. Severity: error.",
+        explanation: "The stage `map` maps the Bit IR of the design, and the design holds none. Run the stage `lower` first. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN0507,
         summary: "the design has no library set to map with",
-        explanation: "`synth.map` chooses cells from the loaded libraries, and the design holds no library set. Run `lib.load` first. The design is as it was. Severity: error.",
+        explanation: "The stage `map` chooses cells from the loaded libraries, and the design holds no library set. Run `lib.load` first. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN0514,
         summary: "the import cannot read a cell",
-        explanation: "The netlist import (the self-check of `synth.map`) turns each library cell into Bit IR from its Liberty data. A cell named like a mapped gate has no output function that is a truth table or an AIG of its own pins, or a cell named like a mapped flop, latch or clock gate has sequential data that the import does not read (a flop without a clock pin, data pin and output, with a second clock condition, with two active asynchronous controls, a latch with a clear, a clock gate that is not latch based on the rising edge). The message names the instance, the cell and the reason. The netlist is not imported and the pass that wrote it fails. Severity: error.",
+        explanation: "The netlist import (the self-check of the stage `map`) turns each library cell into Bit IR from its Liberty data. A cell named like a mapped gate has no output function that is a truth table or an AIG of its own pins, or a cell named like a mapped flop, latch or clock gate has sequential data that the import does not read (a flop without a clock pin, data pin and output, with a second clock condition, with two active asynchronous controls, a latch with a clear, a clock gate that is not latch based on the rising edge). The message names the instance, the cell and the reason. The netlist is not imported and the pass that wrote it fails. Severity: error.",
     },
     CodeInfo {
         code: SYN0515,
@@ -1184,7 +1184,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0530,
         summary: "a register has no partner in the check against the frozen Word IR",
-        explanation: "`synth.check` pairs the registers, latches and clock gates of the Bit IR lowered from the frozen Word IR with those of the netlist by name (`sc_bit::name_key`). A register has a name on one side and none on the other. The only registers a pass may remove are the ones that nothing reads (`synth.remove_unread`); such a register of the Word IR side is not paired and is not reported, because the check proves on the lowered Word IR that nothing reads it. `synth.remove_unread` must run before `synth.logic_opt`. Any other register without a partner is a bug in a pass. The message names the module, the register and the side that has it. Severity: error.",
+        explanation: "`synth.check` pairs the registers, latches and clock gates of the Bit IR lowered from the frozen Word IR with those of the netlist by name (`sc_bit::name_key`). A register has a name on one side and none on the other. The only registers a pass may remove are the ones that nothing reads (the stage `dce`); such a register of the Word IR side is not paired and is not reported, because the check proves on the lowered Word IR that nothing reads it. The stage `dce` must run before the stage `logic_opt`. Any other register without a partner is a bug in a pass. The message names the module, the register and the side that has it. Severity: error.",
     },
     CodeInfo {
         code: SYN0532,
@@ -1219,17 +1219,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0601,
         summary: "register bits that nothing reads were removed",
-        explanation: "`synth.remove_unread` removed flops, latches and clock gates of a module that no output port bit, instance input, cell input or tri-state port node reads, directly or through other unread registers, together with the AND and XOR gates that fed only them. The message names the module and gives the number of register bits and of gates; the payload has the same counts. One note for each module that lost a register bit. Severity: note.",
+        explanation: "The stage `dce` removed flops, latches and clock gates of a module that no output port bit, instance input, cell input or tri-state port node reads, directly or through other unread registers, together with the AND and XOR gates that fed only them. The message names the module and gives the number of register bits and of gates; the payload has the same counts. One note for each module that lost a register bit. Severity: note.",
     },
     CodeInfo {
         code: SYN0602,
         summary: "the design has no Bit IR to remove unread registers from",
-        explanation: "`synth.remove_unread` reads the Bit IR of the design, and the design holds none. Run `synth.lower` first. The design is as it was. Severity: error.",
+        explanation: "The stage `dce` reads the Bit IR of the design, and the design holds none. Run the stage `lower` first. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN0603,
         summary: "the nodes a pass removed cannot be removed from the input together",
-        explanation: "The self-check of a pass that removes nodes from the Bit IR (`synth.remove_unread`) pairs the input and the result by node ID. The nodes that are live in the input and dead in the result must be removable together from a copy of the input, and a live row outside the set still reads one of them (or the set has a node that cannot be removed, such as an input or a cell output). The result would change what a remaining cut point reads. The message names the node. The pass is a bug and the design is as it was. Severity: error.",
+        explanation: "The self-check of a pass that removes nodes from the Bit IR (the stage `dce`) pairs the input and the result by node ID. The nodes that are live in the input and dead in the result must be removable together from a copy of the input, and a live row outside the set still reads one of them (or the set has a node that cannot be removed, such as an input or a cell output). The result would change what a remaining cut point reads. The message names the node. The pass is a bug and the design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN0604,
@@ -1244,17 +1244,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0606,
         summary: "a pass that removes nodes changed more than which nodes are live",
-        explanation: "The self-check of a pass that removes nodes from the Bit IR (`synth.remove_unread`) connects to 0 the instance inputs and output port bits that read a removed node, kills the removed nodes in a copy of the input and compares the copy with the result row for row, and they differ: the pass changed something besides which nodes are live and which dead pins read 0. The pass is a bug and the design is as it was. Severity: error.",
+        explanation: "The self-check of a pass that removes nodes from the Bit IR (the stage `dce`) connects to 0 the instance inputs and output port bits that read a removed node, kills the removed nodes in a copy of the input and compares the copy with the result row for row, and they differ: the pass changed something besides which nodes are live and which dead pins read 0. The pass is a bug and the design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN0607,
         summary: "a pass that removes nodes removed one that the instance tree reads",
-        explanation: "The self-check of a pass that removes nodes from the Bit IR (`synth.remove_unread`) runs the walk across the instance tree again on the input (outputs of the tops and cell pins are read, an instance input only when the callee reads it, an output bit of a callee only when an instance output of it is read) and a node the pass removed is not unread in it. The pass is a bug and the design is as it was. Severity: error.",
+        explanation: "The self-check of a pass that removes nodes from the Bit IR (the stage `dce`) runs the walk across the instance tree again on the input (outputs of the tops and cell pins are read, an instance input only when the callee reads it, an output bit of a callee only when an instance output of it is read) and a node the pass removed is not unread in it. The pass is a bug and the design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN0608,
         summary: "register facts cannot be recorded for sign-off",
-        explanation: "`synth.remove_unread` proved register facts (registers that hold a constant, registers equal to another or to its complement) but has no golden side to name their registers on, because `synth.scorr` is off. The facts are applied as before, and the design gets no `equiv_record` entry for them, so `equiv.netlist` with `record` has no hint for the registers that were removed. The message gives the number of facts and the reason. Severity: note.",
+        explanation: "The stage `dce` proved register facts (registers that hold a constant, registers equal to another or to its complement) but has no golden side to name their registers on, because `synth.scorr` is off. The facts are applied as before, and the design gets no `equiv_record` entry for them, so `equiv.netlist` with `record` has no hint for the registers that were removed. The message gives the number of facts and the reason. Severity: note.",
     },
     CodeInfo {
         code: SYN0701,
@@ -1349,7 +1349,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0910,
         summary: "registers whose reset enters through a kept boundary",
-        explanation: "Per module, the register bits whose reset control comes through the input pins of a module kept as a boundary in some instance: a block (`design.block`) or, with `hier.mode = shared`, a shared content that `synth.lower` kept as a boundary. No reset fact crosses the ports of a boundary, so these registers are not claimed. The message names the module and the count. Severity: note.",
+        explanation: "Per module, the register bits whose reset control comes through the input pins of a module kept as a boundary in some instance: a block (`design.block`) or, with `hier.mode = shared`, a shared content that the stage `lower` kept as a boundary. No reset fact crosses the ports of a boundary, so these registers are not claimed. The message names the module and the count. Severity: note.",
     },
     CodeInfo {
         code: SYN0911,
@@ -1384,12 +1384,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0917,
         summary: "a job holds the signal of a role of an arithmetic mark as an inner gate",
-        explanation: "`synth.logic_opt` cuts the jobs so that every boundary signal of an arithmetic region (an operand bit, the carry-in, a sum bit or the carry-out, see `sc_db::Role`) is an input or an output of its job, and the answer of the worker keeps it. A cut that leaves such a signal inside a job could lose the mark, so the job is not run and keeps its logic. The message names the module, the role and the region. This is a fault of the cut, not of the design. Severity: warning.",
+        explanation: "The stage `logic_opt` cuts the jobs so that every boundary signal of an arithmetic region (an operand bit, the carry-in, a sum bit or the carry-out, see `sc_db::Role`) is an input or an output of its job, and the answer of the worker keeps it. A cut that leaves such a signal inside a job could lose the mark, so the job is not run and keeps its logic. The message names the module, the role and the region. This is a fault of the cut, not of the design. Severity: warning.",
     },
     CodeInfo {
         code: SYN0546,
         summary: "a role of an arithmetic region has no net after the mapping",
-        explanation: "`synth.map` asks the cover for every signal of a role of an arithmetic region, in the polarity its readers use, and sets the nets of the roles as the boundary of the region. A signal that is not a constant has neither its net nor the net of its complement in the literal table of the mapping, so the region cannot name it. This is a fault of the mapping, not of the design. The message names the role and the region. The design is as it was. Severity: error.",
+        explanation: "The stage `map` asks the cover for every signal of a role of an arithmetic region, in the polarity its readers use, and sets the nets of the roles as the boundary of the region. A signal that is not a constant has neither its net nor the net of its complement in the literal table of the mapping, so the region cannot name it. This is a fault of the mapping, not of the design. The message names the role and the region. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN0918,
@@ -1399,12 +1399,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0919,
         summary: "the jobs rebuild the gates of an arithmetic region with no region tag",
-        explanation: "`synth.logic_opt` with `logic_opt.region_cuts` off cuts a module into jobs that ignore the region tags, and a job builds the gates of its answer with no tag. The boundary signals of an arithmetic region stay (every role is an output of its job), but the gates between them no longer carry the tag of the region, so a scoped map and the job of the region, which runs the current script alone, no longer see it. The message names the module. Leave `logic_opt.region_cuts` on to keep the tags. Severity: note.",
+        explanation: "The stage `logic_opt` with `logic_opt.region_cuts` off cuts a module into jobs that ignore the region tags, and a job builds the gates of its answer with no tag. The boundary signals of an arithmetic region stay (every role is an output of its job), but the gates between them no longer carry the tag of the region, so a scoped map and the job of the region, which runs the current script alone, no longer see it. The message names the module. Leave `logic_opt.region_cuts` on to keep the tags. Severity: note.",
     },
     CodeInfo {
         code: SYN0920,
         summary: "the jobs of the regions of array reads keep their logic",
-        explanation: "`synth.logic_opt` does not run the job of an array region (the read of a memory marked by `datapath.array_marks`): the AND-OR tree of every data bit groups the rows the same way, and the worker would regroup them for each bit. The gates stay as lowered, with their tag and boundary signals. The message gives the number of array regions and the gates that carry their tag, once for the whole run. Severity: note.",
+        explanation: "The stage `logic_opt` does not run the job of an array region (the read of a memory marked by `datapath.array_marks`): the AND-OR tree of every data bit groups the rows the same way, and the worker would regroup them for each bit. The gates stay as lowered, with their tag and boundary signals. The message gives the number of array regions and the gates that carry their tag, once for the whole run. Severity: note.",
     },
     CodeInfo {
         code: SYN0921,
@@ -1414,7 +1414,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0922,
         summary: "the jobs rebuild the gates of an array region with no region tag",
-        explanation: "`synth.logic_opt` with `logic_opt.region_cuts` off cuts a module into jobs that ignore the region tags, so the job that holds the gates of an array read is run and regroups the rows of each data bit on its own. The boundary signals of the region stay, but its gates lose the tag. The message names the module. Leave `logic_opt.region_cuts` on to keep the array reads as lowered. Severity: note.",
+        explanation: "The stage `logic_opt` with `logic_opt.region_cuts` off cuts a module into jobs that ignore the region tags, so the job that holds the gates of an array read is run and regroups the rows of each data bit on its own. The boundary signals of the region stay, but its gates lose the tag. The message names the module. Leave `logic_opt.region_cuts` on to keep the array reads as lowered. Severity: note.",
     },
     CodeInfo {
         code: SYN0923,
@@ -1424,42 +1424,42 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1401,
         summary: "a rebuilt adder region differs from the region it replaces",
-        explanation: "`synth.datapath` builds the chosen architecture of an adder region into the Bit IR and compares it with the region it replaces: the sum and carry-out literals of both are simulated on patterns over the operand role nodes (all zeros, all ones, full propagate with and without the carry-in, a carry generated or killed at each bit, and random patterns). A difference is a fault of the builder or of the splice. The message names the architecture, the region and the first output that differs. The design is as it was. Severity: error.",
+        explanation: "The stage `datapath` builds the chosen architecture of an adder region into the Bit IR and compares it with the region it replaces: the sum and carry-out literals of both are simulated on patterns over the operand role nodes (all zeros, all ones, full propagate with and without the carry-in, a carry generated or killed at each bit, and random patterns). A difference is a fault of the builder or of the splice. The message names the architecture, the region and the first output that differs. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1402,
-        summary: "adder regions left as lowered by `synth.datapath`",
-        explanation: "`synth.datapath` chooses the architecture only of the adder regions whose boundary is intact: every gate of the region reads gates of the region, operand role nodes or constants, and the logic outside reads only its sum and carry-out role nodes. The message counts the regions left as they are by reason: no gates, operands that are not two runs of bits, outputs that are constant or shared, a gate that reads outside, an inner gate that is read from outside, an operand that is a gate of the region. Severity: note.",
+        summary: "adder regions left as lowered by the stage `datapath`",
+        explanation: "The stage `datapath` chooses the architecture only of the adder regions whose boundary is intact: every gate of the region reads gates of the region, operand role nodes or constants, and the logic outside reads only its sum and carry-out role nodes. The message counts the regions left as they are by reason: no gates, operands that are not two runs of bits, outputs that are constant or shared, a gate that reads outside, an inner gate that is read from outside, an operand that is a gate of the region. Severity: note.",
     },
     CodeInfo {
         code: SYN1403,
-        summary: "synth.datapath finds no Bit IR",
-        explanation: "`synth.datapath` works on the Bit IR that `synth.lower` makes. The design has none. The design is as it was. Run `synth.lower` first. Severity: error.",
+        summary: "the stage `datapath` finds no Bit IR",
+        explanation: "The stage `datapath` works on the Bit IR that the stage `lower` makes. The design has none. The design is as it was. Run the stage `lower` first. Severity: error.",
     },
     CodeInfo {
         code: SYN1404,
-        summary: "synth.datapath finds no library set",
-        explanation: "`synth.datapath` maps and times the design and each candidate adder against the loaded libraries. The design has none. The design is as it was. Run `lib.load` first. Severity: error.",
+        summary: "the stage `datapath` finds no library set",
+        explanation: "The stage `datapath` maps and times the design and each candidate adder against the loaded libraries. The design has none. The design is as it was. Run `lib.load` first. Severity: error.",
     },
     CodeInfo {
         code: SYN1405,
-        summary: "a candidate adder of `synth.datapath` has a constant output",
-        explanation: "The candidate that `synth.datapath` rebuilds a region as makes a result bit that is a constant or an operand, where the region it replaces has a gate. The ranking leaves out such a candidate, so a rebuild that reaches this is a fault of the builder. The message names the architecture and the region. The design is as it was. Severity: error.",
+        summary: "a candidate adder of the stage `datapath` has a constant output",
+        explanation: "The candidate that the stage `datapath` rebuilds a region as makes a result bit that is a constant or an operand, where the region it replaces has a gate. The ranking leaves out such a candidate, so a rebuild that reaches this is a fault of the builder. The message names the architecture and the region. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1406,
         summary: "the library has no inverter to drive the candidate adders",
-        explanation: "`synth.datapath` ranks each candidate adder alone with its operands behind the smallest inverter of the usable library, as a driver, and takes the load of an unloaded result from that inverter. The usable library has no inverter. Check `synth.dont_use`. The design is as it was. Severity: error.",
+        explanation: "The stage `datapath` ranks each candidate adder alone with its operands behind the smallest inverter of the usable library, as a driver, and takes the load of an unloaded result from that inverter. The usable library has no inverter. Check `synth.dont_use`. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1407,
         summary: "a datapath region record holds an architecture code that no adder has",
-        explanation: "The record of an adder region stores the architecture it was built as. `synth.datapath` found a code that no adder architecture of the catalogue has, in a checkpoint or a record made by another build. The message names the region and the code. The design is as it was. Severity: error.",
+        explanation: "The record of an adder region stores the architecture it was built as. The stage `datapath` found a code that no adder architecture of the catalogue has, in a checkpoint or a record made by another build. The message names the region and the code. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1408,
         summary: "an entry of `datapath.force` or `datapath.exclude` has a bad form",
-        explanation: "An entry of `datapath.force` is `<region>=<architecture>` and an entry of `datapath.exclude` is `<region>`, where the region is the name of its datapath region record (module path and region name, as the `region` field of the `synth.datapath` report spells it). The message names the entry. The design is as it was. Severity: error.",
+        explanation: "An entry of `datapath.force` is `<region>=<architecture>` and an entry of `datapath.exclude` is `<region>`, where the region is the name of its datapath region record (module path and region name, as the `region` field of the stage `datapath` report spells it). The message names the entry. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1409,
@@ -1469,12 +1469,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1410,
         summary: "an entry of `datapath.force` names an architecture the region cannot take",
-        explanation: "The architecture of the entry is not in the catalogue of prefix adders over the live positions of the region (names as `synth.datapath` reports them, such as `brent_kung`, `sklansky`, `kogge_stone`, `tax_l1_f0` or `sparse4`). The message names the entry and gives the catalogue. The design is as it was. Severity: error.",
+        explanation: "The architecture of the entry is not in the catalogue of prefix adders over the live positions of the region (names as the stage `datapath` reports them, such as `brent_kung`, `sklansky`, `kogge_stone`, `tax_l1_f0` or `sparse4`). The message names the entry and gives the catalogue. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1411,
         summary: "an entry of `datapath.force` or `datapath.exclude` names a region that is left as lowered",
-        explanation: "The region is an adder region, but its boundary is not intact (`SYN1402`), so `synth.datapath` does not choose its architecture and cannot force it. The message names the entry and the reason. The design is as it was. Severity: error.",
+        explanation: "The region is an adder region, but its boundary is not intact (`SYN1402`), so the stage `datapath` does not choose its architecture and cannot force it. The message names the entry and the reason. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1412,
@@ -1484,27 +1484,27 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1002,
         summary: "the design has no single top module to inline into",
-        explanation: "`synth.lower` copies every instance into the one top module of the design (`elaborate` records the tops). The design has none or several, so there is no one body to make. The message gives the number of tops and names the `top` parameter of `elaborate`. The design is as it was. Severity: error.",
+        explanation: "The stage `lower` copies every instance into the one top module of the design (`elaborate` records the tops). The design has none or several, so there is no one body to make. The message gives the number of tops and names the `top` parameter of `elaborate`. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1003,
         summary: "a kept module is instantiated below the top",
-        explanation: "`synth.lower` does not cross a keep boundary (`design.block`) and cannot leave a kept module as an instance, so it refuses the design. The message names the module. Remove the boundary, or use `hier.mode = shared`. The design is as it was. Severity: error.",
+        explanation: "The stage `lower` does not cross a keep boundary (`design.block`) and cannot leave a kept module as an instance, so it refuses the design. The message names the module. Remove the boundary, or use `hier.mode = shared`. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1004,
         summary: "a module of the tree has a tri-state port",
-        explanation: "The copy of `synth.lower` has no tri-state ports: a tri-state port of the top or of a module below it would be dropped with its driver. The message names the module and the port. The design is as it was. Severity: error.",
+        explanation: "The copy of the stage `lower` has no tri-state ports: a tri-state port of the top or of a module below it would be dropped with its driver. The message names the module and the port. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1005,
         summary: "pin counts do not match in an inlined instance or cell",
-        explanation: "An instance has other input pins than the input ports of its module, or a signal reads an output pin that its instance or cell does not have. The copy would bind the missing pin to a constant, so `synth.lower` refuses. The message names the instance, the module and the counts. The design is as it was. Severity: error.",
+        explanation: "An instance has other input pins than the input ports of its module, or a signal reads an output pin that its instance or cell does not have. The copy would bind the missing pin to a constant, so the stage `lower` refuses. The message names the instance, the module and the counts. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1006,
         summary: "an inlined signal has no binding",
-        explanation: "An input node that no port of its module binds, or a node that the copy has not made when a reader needs it. The copy would read it as the constant 0, so `synth.lower` refuses. The message names the module and the node. The design is as it was. Severity: error.",
+        explanation: "An input node that no port of its module binds, or a node that the copy has not made when a reader needs it. The copy would read it as the constant 0, so the stage `lower` refuses. The message names the module and the node. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1007,
@@ -1514,7 +1514,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1008,
         summary: "a cell has no outputs",
-        explanation: "A cell of a module of the tree has no output nodes. `synth.lower` refuses it. The message names the cell and the module. The design is as it was. Severity: error.",
+        explanation: "A cell of a module of the tree has no output nodes. The stage `lower` refuses it. The message names the cell and the module. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1009,
@@ -1608,18 +1608,18 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: SYN1116,
-        summary: "the register correspondence of synth.remove_unread has no frozen Word IR",
-        explanation: "`synth.remove_unread` runs the register correspondence (`synth.scorr`, on by default). Its base case is asked on the golden side, the frozen copy of the Word IR that `elaborate` makes, lowered again, and the design has none. Run `elaborate` first, or switch `synth.scorr` off. Severity: error.",
+        summary: "the register correspondence of the stage `dce` has no frozen Word IR",
+        explanation: "The stage `dce` runs the register correspondence (`synth.scorr`, on by default). Its base case is asked on the golden side, the frozen copy of the Word IR that `elaborate` makes, lowered again, and the design has none. Run `elaborate` first, or switch `synth.scorr` off. Severity: error.",
     },
     CodeInfo {
         code: SYN1117,
         summary: "the netlist under flat synthesis has more than one module at the check",
-        explanation: "With `hier.mode = flat` `synth.check` copies the golden side into one module and compares it with the netlist. The netlist still has several modules (the netlist was not made from one module), so the modules cannot be paired and the comparison would report lost registers. The message names the module count. Lower the design with `hier.mode = flat` (`synth.lower`) before the check. Severity: error.",
+        explanation: "With `hier.mode = flat` `synth.check` copies the golden side into one module and compares it with the netlist. The netlist still has several modules (the netlist was not made from one module), so the modules cannot be paired and the comparison would report lost registers. The message names the module count. Lower the design with `hier.mode = flat` (the stage `lower`) before the check. Severity: error.",
     },
     CodeInfo {
         code: SYN1118,
-        summary: "the copy that synth.lower made is not the one of hier.mode",
-        explanation: "`synth.lower` records in the design what it copied: every instance into the top (`hier.mode = flat`) or every instance but those of the boundaries (`shared`). `synth.check` and the golden side of `synth.remove_unread` make the same copy of the frozen Word IR from that record. Here the record names the other mode than `hier.mode` has now, so the two sides would not be the same circuit. The message names both. Set `hier.mode` as it was for `synth.lower`, or run `synth.lower` and the flow again. Severity: error.",
+        summary: "the copy that the stage `lower` made is not the one of hier.mode",
+        explanation: "The stage `lower` records in the design what it copied: every instance into the top (`hier.mode = flat`) or every instance but those of the boundaries (`shared`). `synth.check` and the golden side of the stage `dce` make the same copy of the frozen Word IR from that record. Here the record names the other mode than `hier.mode` has now, so the two sides would not be the same circuit. The message names both. Set `hier.mode` as it was for the stage `lower`, or run the stage `lower` and the flow again. Severity: error.",
     },
     CodeInfo {
         code: SYN1120,
@@ -1629,17 +1629,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1201,
         summary: "register bits share new clock gates by their enable",
-        explanation: "Per module, the register bits that `synth.clock_gating` put behind new clock gates: the flops that share a clock and an enable literal (and, when a synchronous reset wins over the enable, that reset) are one group, and a group of at least `synth.clock_gating.min_width` bits gets one gate. The flops keep their names and lose their enable pin or enable mux; the gate holds the enable. The message names the module, the bits, the gates and the first names. Severity: note.",
+        explanation: "Per module, the register bits that the stage `clock_gating` put behind new clock gates: the flops that share a clock and an enable literal (and, when a synchronous reset wins over the enable, that reset) are one group, and a group of at least `synth.clock_gating.min_width` bits gets one gate. The flops keep their names and lose their enable pin or enable mux; the gate holds the enable. The message names the module, the bits, the gates and the first names. Severity: note.",
     },
     CodeInfo {
         code: SYN1202,
         summary: "register bits joined the gate of an enable that their own enable implies",
-        explanation: "Per module, the register bits of groups below `synth.clock_gating.min_width` that `synth.clock_gating` put behind the gate of another group because their enable implies the enable of that gate (`synth.clock_gating.implication`). Each implication was proved by SAT within `synth.clock_gating.implication_conflicts` conflicts. The flops keep their own enable, so they load only when it holds, and the gate stops their clock when its enable does not hold. The message names the module, the bits and the first names. Severity: note.",
+        explanation: "Per module, the register bits of groups below `synth.clock_gating.min_width` that the stage `clock_gating` put behind the gate of another group because their enable implies the enable of that gate (`synth.clock_gating.implication`). Each implication was proved by SAT within `synth.clock_gating.implication_conflicts` conflicts. The flops keep their own enable, so they load only when it holds, and the gate stops their clock when its enable does not hold. The message names the module, the bits and the first names. Severity: note.",
     },
     CodeInfo {
         code: SYN1203,
         summary: "register bits have no enable, so no gate stops their clock",
-        explanation: "Per module, the flops that `synth.clock_gating` leaves as they are because their enable is absent or a constant: an absent or constant 1 enable loads on every clock edge, so a gate would never stop their clock, and a constant 0 enable never loads, so the flop stays as it is. The message names the module, the bits and the first names. Severity: note.",
+        explanation: "Per module, the flops that the stage `clock_gating` leaves as they are because their enable is absent or a constant: an absent or constant 1 enable loads on every clock edge, so a gate would never stop their clock, and a constant 0 enable never loads, so the flop stays as it is. The message names the module, the bits and the first names. Severity: note.",
     },
     CodeInfo {
         code: SYN1204,
@@ -1669,47 +1669,47 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1209,
         summary: "latch bits are not gated",
-        explanation: "Per module, the latches that `synth.clock_gating` leaves alone: the pass gates flops only. The message names the module, the bits and the first names. Severity: note.",
+        explanation: "Per module, the latches that the stage `clock_gating` leaves alone: the pass gates flops only. The message names the module, the bits and the first names. Severity: note.",
     },
     CodeInfo {
         code: SYN1210,
         summary: "the libraries have no usable clock-gate cell",
-        explanation: "No cell of the libraries is a latch-based clock gate for rising-edge registers that `synth.dont_use` leaves usable, so `synth.clock_gating` gates no register and leaves the design as it is. Every flop and latch bit is counted in this class. The message gives the number of register bits. One note per run that has at least one register bit. Severity: note.",
+        explanation: "No cell of the libraries is a latch-based clock gate for rising-edge registers that `synth.dont_use` leaves usable, so the stage `clock_gating` gates no register and leaves the design as it is. Every flop and latch bit is counted in this class. The message gives the number of register bits. One note per run that has at least one register bit. Severity: note.",
     },
     CodeInfo {
         code: SYN1211,
         summary: "the clock gate result does not refine its input",
-        explanation: "The self-check of `synth.clock_gating` found that the result is not the input with the recorded edits, or that a recorded edit does not keep the behaviour of a register: the enable along its new clock is not its old enable, the gate clock is not its old clock, a recorded relation does not hold, a recorded take is not a latch in clock-gate form in the input, the record cannot be applied to the input, the pass changed the Bit IR and recorded nothing, or a relation has no cone to prove (a literal outside its module, or a cone on a loop). The message names the first reason and the register or relation. This is a fault of the pass. The IR is as it was before the pass. Severity: error.",
+        explanation: "The self-check of the stage `clock_gating` found that the result is not the input with the recorded edits, or that a recorded edit does not keep the behaviour of a register: the enable along its new clock is not its old enable, the gate clock is not its old clock, a recorded relation does not hold, a recorded take is not a latch in clock-gate form in the input, the record cannot be applied to the input, the pass changed the Bit IR and recorded nothing, or a relation has no cone to prove (a literal outside its module, or a cone on a loop). The message names the first reason and the register or relation. This is a fault of the pass. The IR is as it was before the pass. Severity: error.",
     },
     CodeInfo {
         code: SYN1212,
         summary: "relations the clock gate pass applied were not proved again",
-        explanation: "The self-check of `synth.clock_gating` proves again each equality or implication the pass recorded, on the result, with a conflict budget. The solver did not decide some of them within that budget. The pass proved them itself, so the result is kept; the message gives the module, the number of relations and the first of them. One warning per module. Severity: warning.",
+        explanation: "The self-check of the stage `clock_gating` proves again each equality or implication the pass recorded, on the result, with a conflict budget. The solver did not decide some of them within that budget. The pass proved them itself, so the result is kept; the message gives the module, the number of relations and the first of them. One warning per module. Severity: warning.",
     },
     CodeInfo {
         code: SYN1213,
         summary: "the design holds no Bit IR for the clock gate step",
-        explanation: "`synth.clock_gating` needs the Bit IR that `synth.lower` makes, and the design holds none. The design is as it was. Severity: error.",
+        explanation: "The stage `clock_gating` needs the Bit IR that the stage `lower` makes, and the design holds none. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1214,
         summary: "the design holds no library set for the clock gate step",
-        explanation: "`synth.clock_gating` reads the clock-gate cells of the libraries, and the design holds no library set. Run `lib.load` first. The design is as it was. Severity: error.",
+        explanation: "The stage `clock_gating` reads the clock-gate cells of the libraries, and the design holds no library set. Run `lib.load` first. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1215,
         summary: "the clock gate step is off",
-        explanation: "The knob `synth.clock_gating.enable` is off, so `synth.clock_gating` gates no register and leaves the design as it is. The output reports `enabled: false` and zero counts. Severity: note.",
+        explanation: "The knob `synth.clock_gating.enable` is off, so the stage `clock_gating` gates no register and leaves the design as it is. The output reports `enabled: false` and zero counts. Severity: note.",
     },
     CodeInfo {
         code: SYN1217,
         summary: "register bits stay ungated: the search for an implied enable ended at its limit",
-        explanation: "Per module, the register bits of groups below `synth.clock_gating.min_width` that `synth.clock_gating` left ungated because it did not look at every gated group of their clock. The search for an enable that the group implies tries the parts of its own enable first, then scans the gated groups ordered by the ones in their signature, for at most 16 entries for each of `synth.clock_gating.max_candidates`; a group whose enable the simulation never makes true has no signature to search by. The search ended without a candidate that was proved. The message names the module, the bits, the limit and the first names. Severity: note.",
+        explanation: "Per module, the register bits of groups below `synth.clock_gating.min_width` that the stage `clock_gating` left ungated because it did not look at every gated group of their clock. The search for an enable that the group implies tries the parts of its own enable first, then scans the gated groups ordered by the ones in their signature, for at most 16 entries for each of `synth.clock_gating.max_candidates`; a group whose enable the simulation never makes true has no signature to search by. The search ended without a candidate that was proved. The message names the module, the bits, the limit and the first names. Severity: note.",
     },
     CodeInfo {
         code: SYN1216,
         summary: "a clock gate record names a gate or an OR that it does not make",
-        explanation: "An edit of the record of `synth.clock_gating` moves a flop behind a gate, or gives a gate an enable, that no earlier edit of the record makes. The record is not the one of a run of the pass. The message names the element and the index. The IR is as it was. Severity: error.",
+        explanation: "An edit of the record of the stage `clock_gating` moves a flop behind a gate, or gives a gate an enable, that no earlier edit of the record makes. The record is not the one of a run of the pass. The message names the element and the index. The IR is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1301,
@@ -1854,7 +1854,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: TIE_NO_CELL,
         summary: "the library has no tie cell for a constant",
-        explanation: "The pass `insert_ties` (command `synth.insert_ties`) found a constant net with a load, and no usable cell of the loaded libraries has an output that is that constant and no signal input. The cell is chosen by function, not by name or LEF class: it needs a Liberty output function that is constant, so a cell with a tie class in LEF and no such function is not found. A cell marked `dont_use` is skipped. Load a library that has a tie cell for the constant; the message names the constant, and says so when no library is loaded. Severity: error.",
+        explanation: "The pass `insert_ties` (command the stage `ties`) found a constant net with a load, and no usable cell of the loaded libraries has an output that is that constant and no signal input. The cell is chosen by function, not by name or LEF class: it needs a Liberty output function that is constant, so a cell with a tie class in LEF and no such function is not found. A cell marked `dont_use` is skipped. Load a library that has a tie cell for the constant; the message names the constant, and says so when no library is loaded. Severity: error.",
     },
     CodeInfo {
         code: TIE_CELL_CHOICE,
@@ -1864,7 +1864,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: TIE_CONSTANT_DRIVEN,
         summary: "a constant net has a driver",
-        explanation: "The pass `insert_ties` (command `synth.insert_ties`) found a constant net that an instance output or an input port of its module also drives. A tie cell would add a second driver, so nothing is changed. Remove the driver or clear the constant mark. The message names the net and the driver. Severity: error.",
+        explanation: "The pass `insert_ties` (command the stage `ties`) found a constant net that an instance output or an input port of its module also drives. A tie cell would add a second driver, so nothing is changed. Remove the driver or clear the constant mark. The message names the net and the driver. Severity: error.",
     },
     CodeInfo {
         code: TIE_CELL_FLAGGED,

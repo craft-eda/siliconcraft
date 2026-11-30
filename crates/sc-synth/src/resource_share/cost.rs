@@ -1,7 +1,7 @@
 //! The area estimate that decides whether a share pays, in AND nodes of the lowered circuit
 //! (an xor counts 3).
 //!
-//! The numbers follow the structures that `synth.lower` builds and depend on what the operands
+//! The numbers follow the structures that the stage `lower` builds and depend on what the operands
 //! are, because the lowering folds constants and constant bits:
 //!
 //! - the effective width of an operand is the width of what is not a constant bit: a

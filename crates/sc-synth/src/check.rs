@@ -1,10 +1,10 @@
 //! The internal check of the mapped netlist against the frozen Word IR.
 //!
 //! [`check_golden`] lowers the frozen copy of the Word IR (`word.golden`) with the lowering of
-//! `synth.lower`, reads the netlist back as a Bit IR ([`crate::import()`]) and compares the two
+//! The stage `lower`, reads the netlist back as a Bit IR ([`crate::import()`]) and compares the two
 //! with `sc_check::check_comb`, paired by `sc_bit::name_key`, registers as cut points. A
 //! register that only one side has is `SYN0530`, except a register of the Word IR side that
-//! nothing reads, which `synth.remove_unread` may have removed: it is proved unobservable on the
+//! nothing reads, which the stage `dce` may have removed: it is proved unobservable on the
 //! lowered Word IR and left out of the comparison (`Checked::unread` counts them).
 //!
 //! This is a check of our own work, never the sign-off verdict: sign-off is the external
@@ -178,7 +178,7 @@ pub fn check_golden(
 /// and after each one as it finishes (the modules are checked in parallel, the calls are
 /// serialised, so the count only goes up). The result does not depend on `progress`.
 ///
-/// With `subject`, the Bit IR that `synth.map` covered and its literal table
+/// With `subject`, the Bit IR that the stage `map` covered and its literal table
 /// (`StoredLitNets`), the check gets hints: each node of the lowered Word IR that matches a
 /// node of the subject by structure ([`golden_hints`]) is asked first against the netlist
 /// literal of the net the mapper wrote for that node. The hints only order the questions, every
@@ -312,7 +312,7 @@ pub fn check_golden_hooked(
 }
 
 /// [`check_golden_held`] for `hier.mode = flat`: the lowered Word IR side is inlined by
-/// [`crate::inline::inline_flat`], the function of `synth.lower`, after the propagation of the
+/// [`crate::inline::inline_flat`], the function of the stage `lower`, after the propagation of the
 /// constants and its check, so the netlist (one module) is compared with one module of the same
 /// copy. The registers pair by flat name.
 ///
@@ -345,7 +345,7 @@ pub fn check_golden_inlined(
 }
 
 /// [`check_golden_held`] for `hier.mode = shared`: the lowered Word IR side gets the partial copy
-/// of `synth.lower` (every instance copied except those of the boundaries), so each module of
+/// of the stage `lower` (every instance copied except those of the boundaries), so each module of
 /// the netlist is compared with the module of the same copy, the instances of the boundaries
 /// being cut points.
 ///
@@ -386,12 +386,12 @@ pub enum GoldMode {
     /// Every instance copied into the top (`hier.mode = flat`).
     Flat,
     /// Every instance copied except those of the boundaries (`hier.mode = shared`): the top and
-    /// each boundary that has instances get the partial copy of `synth.lower`.
+    /// each boundary that has instances get the partial copy of the stage `lower`.
     Shared,
 }
 
 /// The golden side as `synth.check` compares it before the hold step: the frozen Word IR
-/// lowered, the constants of the instances propagated (checked as in `synth.lower` when `check`
+/// lowered, the constants of the instances propagated (checked as in the stage `lower` when `check`
 /// is given), and under `hier.mode = flat` every instance copied into one module, with the
 /// instance paths of the occurrences of each module.
 #[derive(Debug)]
@@ -478,9 +478,9 @@ pub fn golden_bit(
     // part of the check is measured; they cost nothing without a subscriber.
     let lower_span = tracing::info_span!("phase", name = "golden_lower").entered();
     let (mut lowered, trees, notes) = lower_proved(golden, libs, lib, lower_opts, job)?;
-    // `synth.lower` propagates the constants of the instances into the modules, so the netlist
-    // is compared with the propagated modules, as the Bit IR of `synth.map` is. The pass is
-    // checked here as it is in `synth.lower`, so its folding rules are not trusted: the facts
+    // The stage `lower` propagates the constants of the instances into the modules, so the netlist
+    // is compared with the propagated modules, as the Bit IR of the stage `map` is. The pass is
+    // checked here as it is in the stage `lower`, so its folding rules are not trusted: the facts
     // are read again from the result, and every changed module is compared with the lowered
     // module with only those constants substituted.
     drop(lower_span);
@@ -512,7 +512,7 @@ pub fn golden_bit(
     drop(propagate_span);
     let inline_span = tracing::info_span!("phase", name = "golden_inline").entered();
     let mut occurrences: Option<crate::scorr::check::Placement> = None;
-    // What `synth.lower` recorded decides what the golden side copies.
+    // What the stage `lower` recorded decides what the golden side copies.
     let recorded = recorded_copy(design, mode)?;
     let shared_copy = mode == GoldMode::Shared && recorded == Some(CopyMode::Shared);
     let as_flat = if shared_copy {
@@ -522,7 +522,7 @@ pub fn golden_bit(
         false
     };
     let (tops, kept) = if shared_copy && !as_flat {
-        // The same partial copy as `synth.lower`: the instances of the boundaries stay.
+        // The same partial copy as the stage `lower`: the instances of the boundaries stay.
         let top = crate::inline::single_top(&tops).map_err(|d| vec![d])?;
         // The occurrences each plan puts into its parent, by the rule that names the copy.
         let mut copies = crate::scorr::check::Copies::new();
@@ -578,7 +578,7 @@ pub fn golden_bit(
     })
 }
 
-/// What `synth.lower` recorded in `Tops`, for the golden side of `mode`.
+/// What the stage `lower` recorded in `Tops`, for the golden side of `mode`.
 ///
 /// # Errors
 /// `SYN1118` when the record is of the other mode.
@@ -595,7 +595,7 @@ fn recorded_copy(design: &Design, mode: GoldMode) -> Result<Option<CopyMode>, Ve
         Some((did, now)) => Err(vec![Diagnostic::new(
             SYN1118,
             format!(
-                "synth.lower copied with hier.mode = {did} and hier.mode is {now} now: the golden side cannot make the same copy"
+                "stage `lower` copied with hier.mode = {did} and hier.mode is {now} now: the golden side cannot make the same copy"
             ),
         )]),
         None => Ok(recorded),
@@ -693,14 +693,14 @@ fn check_golden_mode(
     })
 }
 
-/// The literal table of `subject` (the Bit IR that `synth.map` covered) moved onto
+/// The literal table of `subject` (the Bit IR that the stage `map` covered) moved onto
 /// `lowered` (the Bit IR lowered again from the frozen Word IR): a node of `lowered` takes the
 /// nets of the node of `subject` that it matches by structure.
 ///
 /// Modules pair by name. The cut inputs (ports, register outputs, cell and instance outputs)
 /// match by `sc_bit::name_key`; then a gate matches the gate of `subject` of the same kind on
 /// the matched fanins (structural hashing; an XOR up to the complements of its fanins). Logic
-/// that `synth.logic_opt` replaced has no match and no entry. The table is a guess: a node of
+/// that the stage `logic_opt` replaced has no match and no entry. The table is a guess: a node of
 /// `lowered` with another function than its match would only make a wrong hint.
 #[must_use]
 pub fn golden_hints(lowered: &BitIr, subject: &BitIr, table: &LitNets) -> LitNets {

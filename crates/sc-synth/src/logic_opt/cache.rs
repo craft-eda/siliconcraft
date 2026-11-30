@@ -15,7 +15,7 @@
 //! - [`Context`]: what the structure does not show: the facts on leaves and outputs (a leaf that
 //!   is constant, two leaves that are equal or complementary, an output that nothing reads), in
 //!   canonical numbering, and the number of recipes the worker runs on the window
-//!   (`logic_opt.recipes`: another script is another answer for the same form). `synth.lower`
+//!   (`logic_opt.recipes`: another script is another answer for the same form). The stage `lower`
 //!   (`propagate_port_constants`) has already put every fact of the module into the body as
 //!   structure, so the windows of a module body carry no facts and the context holds only the
 //!   recipe count; the type is part of the key so that a later planner that has facts cannot
@@ -30,7 +30,7 @@
 //!
 //! # Memory
 //!
-//! The cache lives for one call of `synth.logic_opt`, all rounds. An entry holds the key, the
+//! The cache lives for one call of the stage `logic_opt`, all rounds. An entry holds the key, the
 //! form (two `u32` per gate and one per output) and the verdict, which holds the answer AIG of an
 //! accepted window and nothing but a message for the others. At most one entry per distinct
 //! window of the call exists, so the cache is bounded by the windows of the call and does not
@@ -517,7 +517,7 @@ pub enum Claim {
     Collision,
 }
 
-/// The result cache of one call of `synth.logic_opt`. See the module docs for the bound.
+/// The result cache of one call of the stage `logic_opt`. See the module docs for the bound.
 pub struct ResultCache {
     map: Mutex<HashMap<Key, Slot>>,
     seen: Mutex<HashSet<Key>>,

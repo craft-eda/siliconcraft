@@ -1,6 +1,6 @@
 //! Tie cells: no signal input and a constant output.
 //!
-//! One rule picks a tie cell for `synth.insert_ties` and for [`crate::MatchLib`]: the cell is
+//! One rule picks a tie cell for the stage `ties` and for [`crate::MatchLib`]: the cell is
 //! usable, has a Liberty area (a cell without one cannot be priced), is a core or tie class
 //! cell and has an output that is the constant. The smallest area wins, then the lowest
 //! `LibCellId`.

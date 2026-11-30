@@ -1,4 +1,4 @@
-//! `synth.datapath`: the architecture of an adder region chosen from the times of a trial map
+//! The stage `datapath`: the architecture of an adder region chosen from the times of a trial map
 //! (needs `SC_SKY130_HD`).
 #![allow(
     clippy::unwrap_used,

@@ -64,7 +64,7 @@ pub struct LowerOptions {
     /// ANDs, so that synthesis can mark it (`frontend.array_marks`).
     pub array_marks: bool,
     /// The fewest rows of an array read that `array_marks` marks (`frontend.array_min_rows`). A
-    /// read below it keeps its OR of ANDs. `synth.lower` marks every marked read as a region.
+    /// read below it keeps its OR of ANDs. The stage `lower` marks every marked read as a region.
     pub array_min_rows: u64,
 }
 

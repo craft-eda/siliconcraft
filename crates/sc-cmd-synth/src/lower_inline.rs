@@ -1,8 +1,8 @@
-//! The inlining of `synth.lower`: with `hier.mode = flat` (the default) every instance copied into
+//! The inlining of the stage `lower`: with `hier.mode = flat` (the default) every instance copied into
 //! the top, so that the later steps see one body; with `shared` every instance copied except
 //! those of the boundaries, once for each parent content.
 //!
-//! The copy runs inside the transaction of `synth.lower`, on the Bit IR it has just set, so one
+//! The copy runs inside the transaction of the stage `lower`, on the Bit IR it has just set, so one
 //! undo takes back the lowering and the copy together, and a refusal leaves the design as it was.
 
 use std::sync::Arc;
@@ -20,7 +20,7 @@ use sc_word::WordIr;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-/// What `synth.lower` reports about the inlining.
+/// What the stage `lower` reports about the inlining.
 #[derive(Debug, Default, Serialize, JsonSchema)]
 pub(crate) struct Inlining {
     /// Whether the Bit IR was replaced by its copy (`hier.mode = flat`: one module; `shared`: the
@@ -74,7 +74,7 @@ fn add_regions(
         return Err(Diagnostic::new(
             SYN0001,
             format!(
-                "the result of pass synth.lower carries the region tag {r}, which the design does not have"
+                "the result of pass stage `lower` carries the region tag {r}, which the design does not have"
             ),
         ));
     }
@@ -117,7 +117,7 @@ fn add_regions(
         if *first.get_or_insert(id.raw()) + made != id.raw() {
             return Err(Diagnostic::new(
                 SYN0001,
-                "the result of pass synth.lower has regions that do not follow each other",
+                "the result of pass lower has regions that do not follow each other",
             ));
         }
         made += 1;
@@ -125,7 +125,7 @@ fn add_regions(
     Ok((first, made))
 }
 
-/// What the inlining needs of `synth.lower`, besides the transaction.
+/// What the inlining needs of the stage `lower`, besides the transaction.
 pub(super) struct InlineIn<'a> {
     pub word: &'a WordIr,
     pub hier: &'a HierKnobs,
@@ -234,7 +234,7 @@ pub(super) fn inline_in(
         }
         return Err(Diagnostic::new(
             SYN0001,
-            format!("the result of pass synth.lower fails the verifier with {n} errors"),
+            format!("the result of pass stage `lower` fails the verifier with {n} errors"),
         ));
     }
     drop(phase);

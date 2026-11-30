@@ -1,4 +1,4 @@
-//! `synth.lower` with `hier.mode = shared`: the merge of equal modules, the boundary set and
+//! The stage `lower` with `hier.mode = shared`: the merge of equal modules, the boundary set and
 //! the facts that do not cross it (needs `SC_SKY130_HD`).
 #![allow(
     clippy::unwrap_used,
@@ -330,7 +330,7 @@ fn modules_below_the_threshold_do_not_merge() {
     assert!(note[0].starts_with("0 modules merged"), "{note:?}");
 }
 
-/// `synth.remove_unread` after a shared lowering keeps the logic of the boundary: the constant
+/// The stage `dce` after a shared lowering keeps the logic of the boundary: the constant
 /// of the instances is not used in the leaf, and the sweep with the golden side runs.
 #[test]
 fn remove_unread_keeps_the_logic_of_a_shared_leaf() {
@@ -650,7 +650,7 @@ fn copy_stops_at_blocks_and_shared_contents_at_any_depth() {
 
 /// A module with an `inout` port is a boundary at any size (the copy would refuse it), so below
 /// the default threshold it stays an instance with its wire while a plain module next to it is
-/// copied: `synth.lower` with the boundaries `shared_boundaries` computes.
+/// copied: the stage `lower` with the boundaries `shared_boundaries` computes.
 #[test]
 fn an_inout_content_stays_shared_below_the_threshold() {
     use sc_word::{Member, MemberOf};
@@ -771,7 +771,7 @@ fn check_claims_equal_distinct_contents() {
     );
 }
 
-/// After `design.uniquify` the copies are modules of their own: a wrong cell in one is found in
+/// After the stage `uniquify` the copies are modules of their own: a wrong cell in one is found in
 /// that copy, and the message names the content, its occurrences and the path of the first.
 #[test]
 fn a_wrong_cell_in_one_copy_is_named_by_path() {
@@ -841,7 +841,7 @@ fn cell_names(c: &Ctx) -> Vec<String> {
     v
 }
 
-/// The instance paths of a shared flow, after `design.uniquify` and `design.flatten`, are the
+/// The instance paths of a shared flow, after the stage `uniquify` and `design.flatten`, are the
 /// flat names of the flat flow.
 #[test]
 fn shared_names_match_flat_after_uniquify() {
@@ -859,7 +859,7 @@ fn shared_names_match_flat_after_uniquify() {
     assert_eq!(a, b);
 }
 
-/// The flow after the mapping works on a shared netlist: `design.uniquify`, `design.flatten`,
+/// The flow after the mapping works on a shared netlist: the stage `uniquify`, `design.flatten`,
 /// `floorplan.init`,
 /// global placement, `timing.report` and the verilog writer.
 #[test]
@@ -1129,7 +1129,7 @@ fn the_rule_that_no_constant_crosses_a_shared_port_is_what_the_check_needs() {
     assert!(e.message.contains("module leaf"), "{}", e.message);
 }
 
-/// `synth.lower` records what it copied and `synth.check` reads the record: a check in the other
+/// The stage `lower` records what it copied and `synth.check` reads the record: a check in the other
 /// `hier.mode` is `SYN1118`, and a lowering again records its own copy.
 #[test]
 fn the_check_reads_the_record_of_the_copy() {
@@ -1157,7 +1157,7 @@ fn the_check_reads_the_record_of_the_copy() {
 
 /// `design()` plus `wrap`: two flops `q1` and `q2` on the same input (an equal pair), each read by
 /// an output, and one instance `w` of it in `top`. `wrap` has one occurrence, so it is no
-/// boundary and `synth.lower` copies it into `top`; `leaf` stays a boundary.
+/// boundary and the stage `lower` copies it into `top`; `leaf` stays a boundary.
 fn pair_design() -> (WordIr, WModuleId) {
     let (mut ir, top) = design();
     let wrap = ir.add_module("wrap").unwrap();
@@ -1213,7 +1213,7 @@ fn pair_design() -> (WordIr, WModuleId) {
 }
 
 /// The whole shared flow with the register correspondence on (the default):
-/// `synth.lower` copies `wrap` into `top` and `synth.remove_unread` merges the equal pair in
+/// The stage `lower` copies `wrap` into `top` and the stage `dce` merges the equal pair in
 /// the copy. `synth.check` finds the recorded relation at its occurrence in the copy, and the
 /// relation reaches the record for sign-off by its flat name.
 #[test]
@@ -1432,7 +1432,7 @@ fn a_wrong_merge_is_found_by_the_compare_of_the_member() {
     );
 }
 
-// ---- `synth.lower` inlines ----
+// ---- the stage `lower` inlines ----
 
 /// Under `hier.mode = flat` (the default) the command leaves one module, and the flow after it
 /// maps and checks that module.
@@ -1815,7 +1815,7 @@ fn a_refusal_after_the_regions_were_made_leaves_the_design_as_it_was() {
     assert!(after.design.ext::<BitIr>(&BIT).is_none());
 }
 
-/// No single top is `SYN1002` at `synth.lower`, with the count of tops, and the design is as
+/// No single top is `SYN1002` at the stage `lower`, with the count of tops, and the design is as
 /// it was.
 #[test]
 fn zero_or_several_tops_are_refused_by_lower() {

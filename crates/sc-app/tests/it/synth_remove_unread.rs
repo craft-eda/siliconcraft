@@ -1,4 +1,4 @@
-//! `synth.remove_unread`: the contract, what the command commits, the note and how it fails.
+//! The stage `dce`: the contract, what the command commits, the note and how it fails.
 #![allow(clippy::unwrap_used, clippy::assert_is_empty, reason = "test code")]
 
 use std::sync::Arc;
