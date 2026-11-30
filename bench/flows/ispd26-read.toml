@@ -99,11 +99,23 @@ path = "estimate_steiner"
 command = "timing.report"
 params = { out_dir = "out/estimate_steiner", paths = 20, digits = 3, fanout = false, cap = false, nets = false, summary = true, paths_txt = true, paths_json = false, points = false, paths_per_endpoint = 1, endpoint_slacks = "none", slack_bins = [
 ] }
-knobs = { "timing.delay_calc" = "estimate", "timing.wire" = "steiner", "wire.signal_layer_range" = ["M2", "M7"], "wire.clock_layer_range" = ["M2", "M7"] }
+knobs = { "timing.delay_calc" = "estimate", "timing.wire" = "steiner", "wire.signal_layer_range" = [
+  "M2",
+  "M7",
+], "wire.clock_layer_range" = [
+  "M2",
+  "M7",
+] }
 
 [[step]]
 path = "correlate_steiner"
 command = "timing.report"
 params = { out_dir = "out/correlate_steiner", paths = 20, digits = 3, fanout = false, cap = false, nets = false, summary = true, paths_txt = true, paths_json = false, points = false, paths_per_endpoint = 1, endpoint_slacks = "none", slack_bins = [
 ] }
-knobs = { "timing.delay_calc" = "correlate", "timing.wire" = "steiner", "wire.signal_layer_range" = ["M2", "M7"], "wire.clock_layer_range" = ["M2", "M7"] }
+knobs = { "timing.delay_calc" = "correlate", "timing.wire" = "steiner", "wire.signal_layer_range" = [
+  "M2",
+  "M7",
+], "wire.clock_layer_range" = [
+  "M2",
+  "M7",
+] }
