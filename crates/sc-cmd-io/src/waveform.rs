@@ -391,7 +391,7 @@ params = { path = "crates/sc-app/help/data/flat.vcd", scope = "top", min_annotat
             ctx.env.emit(w);
         }
         let result = out(&p, format, m.window, report);
-        let replaced = super::replaced_note(&snap.design, report.kind, &p.path);
+        let replaced = sc_power::annotation::replaced_note(&snap.design, report.kind, &p.path);
         let mut t = ctx.db.begin();
         match t.set_extension(Arc::new(matched.annotation)) {
             Ok(()) => {

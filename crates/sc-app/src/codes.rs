@@ -350,6 +350,7 @@ pub const STEP_ONE_CORNER: Code = Code::note("APP1427");
 pub const EXTRACT_LAYER_COUNT: Code = Code::error("APP1434");
 /// `power.report` names a scenario the design does not have.
 pub const UNKNOWN_POWER_SCENARIO: Code = Code::error("APP1441");
+/// `power.report` cannot write the file of `nets_out`.
 pub const POWER_NETS_OUT: Code = Code::error("APP1440");
 /// `synth.datapath` could not map or time a candidate adder alone.
 pub const ADDER_TRUTH_FAILED: Code = Code::error("APP1450");

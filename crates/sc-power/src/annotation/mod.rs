@@ -2939,6 +2939,25 @@ impl Report {
     }
 }
 
+/// The note for an activity annotation that a read replaces: a design holds one, whatever its
+/// source (`io.read_saif`, `io.read_waveform` and `power.replay`).
+#[must_use]
+pub fn replaced_note(d: &sc_db::Design, kind: SourceKind, file: &str) -> Option<Diagnostic> {
+    let old = d.ext::<Annotation>(&ACTIVITY)?;
+    Some(Diagnostic::new(
+        crate::codes::ANNOTATION_REPLACED,
+        format!(
+            "the activity of {} (a {} read at the scope `{}`) is replaced by the activity of {} \
+             (a {} read); a design holds one activity annotation",
+            old.file(),
+            old.kind().label(),
+            old.scope(),
+            file,
+            kind.label()
+        ),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

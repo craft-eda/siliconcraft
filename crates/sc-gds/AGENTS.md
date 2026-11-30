@@ -6,7 +6,7 @@ Layer 1, see `xtask/layers.toml`. The GDSII stream parts that need no database: 
 
 - Depends on `sc-api`, `sc-format` (`ReadResult`, the construct table helpers and coverage) and `roxmltree` (the technology file is XML). No other workspace crate. `sc-testdata` is a dev-dependency (the technology files of the two platforms).
 - Codes use the prefix `GDS`, in `CODES`; the numbers above are here and the others are `sc-io`'s (a range rule in `xtask-stack/src/codes.rs` checks it).
-- `sc-app` (`io.write_gds`) and `xtask-stack` use it. Design page: `design/formats-and-io/gds-stream-out.md`, layering `design/platform/crate-layering.md`.
+- `sc-cmd-io` (`io.write_gds`) and `xtask-stack` use it. Design page: `design/formats-and-io/gds-stream-out.md`, layering `design/platform/crate-layering.md`.
 
 ## Invariants
 

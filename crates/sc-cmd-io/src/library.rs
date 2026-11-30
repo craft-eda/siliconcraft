@@ -12,7 +12,7 @@ use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::blake3_text;
+use sc_db::checkpoint::hash::blake3_text;
 use sc_kernel::codes::NO_LIBRARY;
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {

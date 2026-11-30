@@ -94,17 +94,13 @@ pub enum CheckpointError {
     },
 }
 
-fn blake3_text(d: &[u8; 32]) -> String {
-    format!("blake3:{}", super::hash::Digest(*d))
-}
-
 #[allow(clippy::ref_option, reason = "thiserror passes the field by reference")]
 fn library_message(path: &str, expected: &[u8; 32], found: &Option<[u8; 32]>) -> String {
-    let expected = blake3_text(expected);
+    let expected = super::hash::blake3_text(*expected);
     match found {
         Some(f) => format!(
             "library {path} has digest {}, the checkpoint records {expected}",
-            blake3_text(f)
+            super::hash::blake3_text(*f)
         ),
         None => {
             format!("library {path} is missing or unreadable, the checkpoint records {expected}")

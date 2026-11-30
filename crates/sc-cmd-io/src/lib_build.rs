@@ -1,0 +1,164 @@
+//! `lib.build`: builds the `.sclib` of a library from Liberty and LEF files.
+
+use std::path::{Path, PathBuf};
+
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use sc_api::diag::Diagnostic;
+use sc_api::knob::Knobs as _;
+use sc_db::checkpoint::hash::blake3_text;
+use sc_kernel::Ctx;
+use sc_libbuild::{LibFitKnobs, build_files_multi};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+pub(super) fn add(reg: &mut dyn sc_api::command::Registry<Ctx>, tool_version: &str) {
+    reg.add(Box::new(LibBuildCmd {
+        tool_version: tool_version.to_owned(),
+    }));
+}
+
+/// The parameters of `lib.build`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LibBuildParams {
+    /// The Liberty file.
+    pub liberty: String,
+    /// Further Liberty files of the same corner, built into the same library after `liberty`
+    /// (a kit that ships its cells in several files). They must have the units and thresholds
+    /// of `liberty`.
+    #[serde(default)]
+    pub extra_liberty: Vec<String>,
+    /// The technology LEF file.
+    pub tech_lef: String,
+    /// The cell LEF files.
+    pub cell_lefs: Vec<String>,
+    /// Wire resistance and capacitance of routing layers, for a technology LEF that has none
+    /// (the ASAP7 LEF). A layer that has values in the LEF too takes these (note `LB0076`);
+    /// a layer the LEF lacks is `LB0075`. They are stored in the library and covered by its
+    /// input hash, so one library (one corner) has one set.
+    #[serde(default)]
+    pub layer_rc: Vec<LayerRcParam>,
+    /// Via resistance of cut layers.
+    #[serde(default)]
+    pub via_rc: Vec<ViaRcParam>,
+    /// Where to write the `.sclib` file.
+    pub out: String,
+}
+
+/// The wire RC of one routing layer (`lib.build` `layer_rc`).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LayerRcParam {
+    /// The layer name in the technology LEF.
+    pub layer: String,
+    /// Resistance in kOhm per micron.
+    pub resistance_kohm_per_um: f64,
+    /// Capacitance in fF per micron.
+    pub capacitance_ff_per_um: f64,
+}
+
+/// The resistance of the vias of one cut layer (`lib.build` `via_rc`).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ViaRcParam {
+    /// The cut layer name in the technology LEF.
+    pub layer: String,
+    /// Resistance of one via in kOhm.
+    pub resistance_kohm: f64,
+}
+
+/// The output of `lib.build`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct LibBuilt {
+    /// The identity of the library, `blake3:<hex>`.
+    pub digest: String,
+    /// The input hash of the build, `blake3:<hex>`. It includes the tool version.
+    pub input_hash: String,
+    /// The `.sclib` file that was written.
+    pub out: String,
+}
+
+/// `lib.build` lives here and not in `sc-libbuild`, which cannot depend on the kernel context.
+struct LibBuildCmd {
+    /// The tool version, the text of the build id, of the library.
+    tool_version: String,
+}
+
+impl Command<Ctx> for LibBuildCmd {
+    type Params = LibBuildParams;
+    type Output = LibBuilt;
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta::new(
+            "lib.build",
+            "Build a compiled library from Liberty and LEF files",
+            CommandKind::Query,
+            Stability::Experimental,
+            &["lib.fit"],
+            &["liberty", "extra_liberty", "tech_lef", "cell_lefs"],
+        )
+        .with_description(
+            "Builds a compiled library (a `.sclib` file) from a Liberty file (or several of one corner, with `extra_liberty`), a technology LEF file and the cell LEF files. A cell LEF file may define the sites its macros use. A technology LEF without layer resistance and capacitance gets them from `layer_rc` and `via_rc`; the LEF file is not changed. The compiled library holds the cells, pins, timing tables, delay fits and geometry that the other commands use.\n\n\
+            Run it once per library and corner, then load the result with `lib.load`. The output file is deterministic: the same inputs and the same tool version give the same bytes. The result reports the digest of the library, which is its identity.\n\n\
+            It writes a file and changes no design state. Notes about Liberty and LEF settings that the reader ignores go to standard error.",
+        )
+        .with_examples(const { &[
+            Example::command("Build the sky130 high-density library", "lib build --liberty $HD/sky130_fd_sc_hd__tt_025C_1v80.lib --tech-lef $HD/sky130_fd_sc_hd__nom.tlef --cell-lefs $HD/cells/*.lef --out out/help/example.sclib 2>out/help/lib-build.log"),
+        ]})
+        .with_see_also(&["lib.load"])
+        .with_diagnostics(&["LIB0001", "LEF0001", "LB0003", "LB0004", "LB0006", "LB0013", "LB0012", "LB0073", "LB0074", "LB0075", "LB0076", "LB0077", "LB0078", "LB0079", "LB0080"])
+        .with_outputs(&["out"])
+        .with_plain_strings(&["layer_rc[].layer", "via_rc[].layer"])
+    }
+
+    fn run(&self, ctx: &mut Ctx, p: LibBuildParams) -> Result<LibBuilt, Diagnostic> {
+        let knobs = LibFitKnobs::from_values(&ctx.env.knobs)?.fit_knobs();
+        let cells: Vec<PathBuf> = p.cell_lefs.iter().map(PathBuf::from).collect();
+        let more: Vec<PathBuf> = p.extra_liberty.iter().map(PathBuf::from).collect();
+        let built = build_files_multi(
+            Path::new(&p.liberty),
+            &more,
+            Path::new(&p.tech_lef),
+            &cells,
+            Path::new(&p.out),
+            &knobs,
+            &sc_libbuild::TechRc {
+                layers: p
+                    .layer_rc
+                    .iter()
+                    .map(|l| sc_libbuild::LayerRc {
+                        layer: l.layer.clone(),
+                        resistance_kohm_per_um: l.resistance_kohm_per_um,
+                        capacitance_ff_per_um: l.capacitance_ff_per_um,
+                    })
+                    .collect(),
+                vias: p
+                    .via_rc
+                    .iter()
+                    .map(|v| sc_libbuild::ViaRc {
+                        layer: v.layer.clone(),
+                        resistance_kohm: v.resistance_kohm,
+                    })
+                    .collect(),
+            },
+            &self.tool_version,
+        );
+        match built {
+            Ok(b) => {
+                for d in b.diags {
+                    ctx.env.emit(d);
+                }
+                Ok(LibBuilt {
+                    digest: blake3_text(b.digest),
+                    input_hash: blake3_text(b.input_hash),
+                    out: p.out,
+                })
+            }
+            Err(diags) => Err(sc_kernel::fail(
+                ctx,
+                diags,
+                &format!("building `{}`", p.out),
+            )),
+        }
+    }
+}

@@ -18,7 +18,6 @@ pub const SPEF_KEPT: Code = Code::note("APP1436");
 pub const SPEF_WRITE_UNUSABLE: Code = Code::note("APP1437");
 /// A second net of a SPEF file reaches a net of the design that an earlier net of the file has.
 pub const SPEF_NET_TWICE: Code = Code::warning("APP1438");
-/// `power.report` cannot write the file of `nets_out`.
 /// `io.write_sdc` names a mode the design does not have.
 pub const SDC_WRITE_MODE_UNKNOWN: Code = Code::error("APP1442");
 /// `io.write_sdc` on a design with several modes, without a mode.

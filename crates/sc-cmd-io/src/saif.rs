@@ -418,7 +418,7 @@ params = { path = "crates/sc-app/help/data/flat.saif", scope = "top", min_annota
             ctx.env.emit(w);
         }
         let result = out(&p, report);
-        let replaced = super::replaced_note(&snap.design, report.kind, &p.path);
+        let replaced = sc_power::annotation::replaced_note(&snap.design, report.kind, &p.path);
         let mut t = ctx.db.begin();
         match t.set_extension(Arc::new(m.annotation)) {
             Ok(()) => {

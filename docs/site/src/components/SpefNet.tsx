@@ -2,7 +2,7 @@
 // has the driver and two sinks as pins (tree nodes 0 to 2) and one Steiner point (tree node 3).
 // `RcTree::build` (sc-timing, wire/elmore.rs) numbers the nodes in tree edge order, puts half of
 // each edge capacitance on both of its nodes and gives each edge one resistor; `records`
-// (sc-app, io/write_spef.rs) writes one capacitor per RC node and one resistor per edge from
+// (sc-cmd-io, write_spef.rs) writes one capacitor per RC node and one resistor per edge from
 // the parent. The tree is the one the builder gives for these pins: `root`
 // (sc-steiner, lib.rs) visits the children of a node in (x, y) order, so the edges
 // are (0,3), (3,2), (3,1). The text follows `write_spef_string`, `write_net` and `escape` (sc-spef,

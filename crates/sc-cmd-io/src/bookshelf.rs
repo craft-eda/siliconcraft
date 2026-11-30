@@ -15,7 +15,7 @@ use sc_libbuild::{LibSyntheticKnobs, SourceFile, build_synthetic, source};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::blake3_text;
+use sc_db::checkpoint::hash::blake3_text;
 use sc_kernel::fail;
 
 /// The corner name of the synthetic library set.

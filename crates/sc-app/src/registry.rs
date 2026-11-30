@@ -17,7 +17,6 @@ use crate::knobs::{DiagKnobs, RunKnobs};
 use crate::param_path::{classified_strings, is_file_param};
 use sc_check::CheckKnobs;
 use sc_frontend::{FrontendKnobs, SlangKnobs};
-use sc_libbuild::LibFitKnobs;
 use sc_place::knobs::DpKnobs;
 use sc_sat::SatKnobs;
 use sc_synth::{
@@ -119,8 +118,8 @@ fn infrastructure(reg: &mut dyn sc_api::command::Registry<Ctx>, _build: &BuildId
 }
 
 /// The commands of the modules that have not moved yet.
-fn pending(reg: &mut dyn sc_api::command::Registry<Ctx>, build: &BuildId) {
-    crate::builtin::add_pending(reg, build);
+fn pending(reg: &mut dyn sc_api::command::Registry<Ctx>, _build: &BuildId) {
+    crate::builtin::add_pending(reg);
     crate::synth::add_all(reg);
     crate::dft::add_all(reg);
     crate::floorplan::add(reg);
@@ -139,7 +138,6 @@ fn pending(reg: &mut dyn sc_api::command::Registry<Ctx>, build: &BuildId) {
 fn add_standard_knobs(reg: &mut Registry) {
     sc_api::command::Registry::add_knobs(reg, RunKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, DiagKnobs::defs());
-    sc_api::command::Registry::add_knobs(reg, LibFitKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, WordKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, WorkerKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, FrontendKnobs::defs());
@@ -987,11 +985,13 @@ mod tests {
     fn the_entries_stamp_what_they_register() {
         let reg = Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap();
         assert_eq!(reg.owner("db.migrate"), Some("sc-app"));
-        assert_eq!(reg.owner("db.stats"), Some("sc-app (pending)"));
+        assert_eq!(reg.owner("db.stats"), Some("sc-cmd-io"));
         assert_eq!(reg.owner("synth.map"), Some("sc-app (pending)"));
         assert_eq!(reg.owner("no.such_command"), None);
         assert_eq!(reg.owner("pass.run"), Some("sc-cmd-pass"));
         assert_eq!(reg.owner("opt.buffer"), Some("sc-cmd-timing"));
+        assert_eq!(reg.owner("io.read_verilog"), Some("sc-cmd-io"));
+        assert_eq!(reg.owner("design.flatten"), Some("sc-cmd-io"));
         for cmd in reg.commands() {
             let owner = reg.owner(cmd.meta().id).unwrap();
             assert!(

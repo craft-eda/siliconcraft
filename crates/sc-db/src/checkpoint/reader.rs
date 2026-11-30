@@ -2413,7 +2413,7 @@ mod tests {
         );
         let d = Diagnostic::from(err);
         assert_eq!(d.code().as_str(), "DB0107");
-        let hex = |x: [u8; 32]| format!("blake3:{}", crate::checkpoint::Digest(x));
+        let hex = crate::checkpoint::hash::blake3_text;
         assert!(d.message.contains(&a), "{}", d.message);
         assert!(d.message.contains(&hex(digest)), "{}", d.message);
         assert!(d.message.contains(&hex(found)), "{}", d.message);

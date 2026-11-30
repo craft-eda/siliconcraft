@@ -5108,7 +5108,6 @@ dependencies = [
 name = "sc-cmd-io"
 version = "0.0.0"
 dependencies = [
- "blake3",
  "flate2",
  "sc-api",
  "sc-bit",

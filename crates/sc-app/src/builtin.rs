@@ -1,18 +1,14 @@
 //! The built-in commands: `db.stats`, `db.migrate`, `lib.build` and `design.uniquify`.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
-use sc_api::knob::Knobs as _;
 use sc_db::checkpoint::{CheckpointError, migrate};
 use sc_kernel::Ctx;
-use sc_libbuild::{LibFitKnobs, build_files_multi};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-
-use crate::buildid::BuildId;
 
 /// Adds the built-in commands to `reg`.
 pub(crate) fn add_infrastructure(reg: &mut dyn sc_api::command::Registry<Ctx>) {
@@ -21,93 +17,8 @@ pub(crate) fn add_infrastructure(reg: &mut dyn sc_api::command::Registry<Ctx>) {
 
 /// The commands of this file that move to a command crate (`db.stats`, `design.uniquify`,
 /// `lib.build`).
-pub(crate) fn add_pending(reg: &mut dyn sc_api::command::Registry<Ctx>, build: &BuildId) {
-    reg.add(Box::new(StatsCmd));
+pub(crate) fn add_pending(reg: &mut dyn sc_api::command::Registry<Ctx>) {
     reg.add(Box::new(UniquifyCmd));
-    reg.add(Box::new(LibBuildCmd {
-        build: build.clone(),
-    }));
-}
-
-/// The parameters of `db.stats`: none.
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct DbStatsParams {}
-
-/// The output of `db.stats`.
-#[derive(Debug, Serialize, JsonSchema)]
-pub struct DbStats {
-    /// The step epoch of the latest snapshot, or `None` when it is older than the step start.
-    pub epoch: Option<u64>,
-    /// Live modules.
-    pub modules: u32,
-    /// Live instances.
-    pub insts: u32,
-    /// Live nets.
-    pub nets: u32,
-    /// Live pins.
-    pub pins: u32,
-}
-
-/// Counts the rows of a table that are alive.
-fn live<'a>(alive: impl Iterator<Item = &'a bool>) -> u32 {
-    // A table has at most `u32::MAX` rows, so the count cannot overflow.
-    alive.fold(0, |n, a| n + u32::from(*a))
-}
-
-pub(crate) struct StatsCmd;
-
-impl Command<Ctx> for StatsCmd {
-    type Params = DbStatsParams;
-    type Output = DbStats;
-
-    fn meta(&self) -> CommandMeta {
-        CommandMeta::new(
-            "db.stats",
-            "Count the live objects of the design",
-            CommandKind::Query,
-            Stability::Stable,
-            &[],
-            &[],
-        )
-        .with_description(
-            "Counts the live modules, instances, nets and pins of the design and gives the step epoch of the latest snapshot. Deleted rows are not counted.\n\n\
-            Use it to check what a read or a transformation did. It reads the design and changes nothing.\n\n\
-            A single `sc db stats` starts with an empty design and prints zeros. Run it as a step of a flow to count a design that earlier steps built.",
-        )
-        .with_examples(const { &[
-            Example::flow(
-                "Count a netlist after reading it",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
-
-[[step]]
-path = "stats"
-command = "db.stats"
-"#,
-            ),
-        ]})
-        .with_see_also(&["design.uniquify", "io.read_verilog"])
-    }
-
-    fn run(&self, ctx: &mut Ctx, _: DbStatsParams) -> Result<DbStats, Diagnostic> {
-        let snap = ctx.db.snapshot();
-        let d = &snap.design;
-        Ok(DbStats {
-            epoch: ctx.db.step_epoch(snap.epoch).map(|e| e.0),
-            modules: live(d.modules.alive.iter()),
-            insts: live(d.insts.alive.iter()),
-            nets: live(d.nets.alive.iter()),
-            pins: live(d.pins.alive.iter()),
-        })
-    }
 }
 
 /// The parameters of `design.uniquify`: none.
@@ -256,156 +167,6 @@ impl Command<Ctx> for MigrateCmd {
     }
 }
 
-/// The parameters of `lib.build`.
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct LibBuildParams {
-    /// The Liberty file.
-    pub liberty: String,
-    /// Further Liberty files of the same corner, built into the same library after `liberty`
-    /// (a kit that ships its cells in several files). They must have the units and thresholds
-    /// of `liberty`.
-    #[serde(default)]
-    pub extra_liberty: Vec<String>,
-    /// The technology LEF file.
-    pub tech_lef: String,
-    /// The cell LEF files.
-    pub cell_lefs: Vec<String>,
-    /// Wire resistance and capacitance of routing layers, for a technology LEF that has none
-    /// (the ASAP7 LEF). A layer that has values in the LEF too takes these (note `LB0076`);
-    /// a layer the LEF lacks is `LB0075`. They are stored in the library and covered by its
-    /// input hash, so one library (one corner) has one set.
-    #[serde(default)]
-    pub layer_rc: Vec<LayerRcParam>,
-    /// Via resistance of cut layers.
-    #[serde(default)]
-    pub via_rc: Vec<ViaRcParam>,
-    /// Where to write the `.sclib` file.
-    pub out: String,
-}
-
-/// The wire RC of one routing layer (`lib.build` `layer_rc`).
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct LayerRcParam {
-    /// The layer name in the technology LEF.
-    pub layer: String,
-    /// Resistance in kOhm per micron.
-    pub resistance_kohm_per_um: f64,
-    /// Capacitance in fF per micron.
-    pub capacitance_ff_per_um: f64,
-}
-
-/// The resistance of the vias of one cut layer (`lib.build` `via_rc`).
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ViaRcParam {
-    /// The cut layer name in the technology LEF.
-    pub layer: String,
-    /// Resistance of one via in kOhm.
-    pub resistance_kohm: f64,
-}
-
-/// The output of `lib.build`.
-#[derive(Debug, Serialize, JsonSchema)]
-pub struct LibBuilt {
-    /// The identity of the library, `blake3:<hex>`.
-    pub digest: String,
-    /// The input hash of the build, `blake3:<hex>`. It includes the tool version.
-    pub input_hash: String,
-    /// The `.sclib` file that was written.
-    pub out: String,
-}
-
-/// `lib.build` lives here and not in `sc-libbuild`, which cannot depend on the kernel context.
-struct LibBuildCmd {
-    /// The build id, the tool version of the library.
-    build: BuildId,
-}
-
-pub(crate) fn blake3_text(bytes: [u8; 32]) -> String {
-    format!("blake3:{}", blake3::Hash::from_bytes(bytes).to_hex())
-}
-
-impl Command<Ctx> for LibBuildCmd {
-    type Params = LibBuildParams;
-    type Output = LibBuilt;
-
-    fn meta(&self) -> CommandMeta {
-        CommandMeta::new(
-            "lib.build",
-            "Build a compiled library from Liberty and LEF files",
-            CommandKind::Query,
-            Stability::Experimental,
-            &["lib.fit"],
-            &["liberty", "extra_liberty", "tech_lef", "cell_lefs"],
-        )
-        .with_description(
-            "Builds a compiled library (a `.sclib` file) from a Liberty file (or several of one corner, with `extra_liberty`), a technology LEF file and the cell LEF files. A cell LEF file may define the sites its macros use. A technology LEF without layer resistance and capacitance gets them from `layer_rc` and `via_rc`; the LEF file is not changed. The compiled library holds the cells, pins, timing tables, delay fits and geometry that the other commands use.\n\n\
-            Run it once per library and corner, then load the result with `lib.load`. The output file is deterministic: the same inputs and the same tool version give the same bytes. The result reports the digest of the library, which is its identity.\n\n\
-            It writes a file and changes no design state. Notes about Liberty and LEF settings that the reader ignores go to standard error.",
-        )
-        .with_examples(const { &[
-            Example::command("Build the sky130 high-density library", "lib build --liberty $HD/sky130_fd_sc_hd__tt_025C_1v80.lib --tech-lef $HD/sky130_fd_sc_hd__nom.tlef --cell-lefs $HD/cells/*.lef --out out/help/example.sclib 2>out/help/lib-build.log"),
-        ]})
-        .with_see_also(&["lib.load"])
-        .with_diagnostics(&["LIB0001", "LEF0001", "LB0003", "LB0004", "LB0006", "LB0013", "LB0012", "LB0073", "LB0074", "LB0075", "LB0076", "LB0077", "LB0078", "LB0079", "LB0080"])
-        .with_outputs(&["out"])
-        .with_plain_strings(&["layer_rc[].layer", "via_rc[].layer"])
-    }
-
-    fn run(&self, ctx: &mut Ctx, p: LibBuildParams) -> Result<LibBuilt, Diagnostic> {
-        let knobs = LibFitKnobs::from_values(&ctx.env.knobs)?.fit_knobs();
-        let cells: Vec<PathBuf> = p.cell_lefs.iter().map(PathBuf::from).collect();
-        let more: Vec<PathBuf> = p.extra_liberty.iter().map(PathBuf::from).collect();
-        let built = build_files_multi(
-            Path::new(&p.liberty),
-            &more,
-            Path::new(&p.tech_lef),
-            &cells,
-            Path::new(&p.out),
-            &knobs,
-            &sc_libbuild::TechRc {
-                layers: p
-                    .layer_rc
-                    .iter()
-                    .map(|l| sc_libbuild::LayerRc {
-                        layer: l.layer.clone(),
-                        resistance_kohm_per_um: l.resistance_kohm_per_um,
-                        capacitance_ff_per_um: l.capacitance_ff_per_um,
-                    })
-                    .collect(),
-                vias: p
-                    .via_rc
-                    .iter()
-                    .map(|v| sc_libbuild::ViaRc {
-                        layer: v.layer.clone(),
-                        resistance_kohm: v.resistance_kohm,
-                    })
-                    .collect(),
-            },
-            &self.build.text,
-        );
-        match built {
-            Ok(b) => {
-                for d in b.diags {
-                    ctx.env.emit(d);
-                }
-                Ok(LibBuilt {
-                    digest: blake3_text(b.digest),
-                    input_hash: blake3_text(b.input_hash),
-                    out: p.out,
-                })
-            }
-            Err(diags) => Err(sc_kernel::fail(
-                ctx,
-                diags,
-                &format!("building `{}`", p.out),
-            )),
-        }
-    }
-}
-
 fn io_error(path: &str, e: &std::io::Error) -> CheckpointError {
     CheckpointError::Io {
         path: path.to_owned(),
@@ -422,6 +183,7 @@ mod tests {
     use sc_db::Db;
     use sc_db::MasterRef;
     use sc_db::checkpoint::{CheckpointHash, Reader, SCHEMA_VERSION, write};
+    use sc_libbuild::LibFitKnobs;
     use serde_json::json;
 
     use super::*;

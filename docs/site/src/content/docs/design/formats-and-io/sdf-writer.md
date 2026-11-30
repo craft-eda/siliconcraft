@@ -5,7 +5,7 @@ description: How the delays and timing checks of the timer become an SDF file fo
 
 ## Decision
 
-`io.write_sdf` writes the delays and timing checks of the timer as SDF 3.0 [@ieee1497-2001] for the back-annotation of a gate-level simulation of the netlist that `io.write_verilog` writes. The model and the writer are in `sc-sdf` (no database), the mapping from the timer is in `sc-timing` (`sdf.rs`), and the names and the file are in `sc-app` (`io/sdf.rs`).
+`io.write_sdf` writes the delays and timing checks of the timer as SDF 3.0 [@ieee1497-2001] for the back-annotation of a gate-level simulation of the netlist that `io.write_verilog` writes. The model and the writer are in `sc-sdf` (no database), the mapping from the timer is in `sc-timing` (`sdf.rs`), and the names and the file are in `sc-cmd-io` (`sdf.rs`).
 
 ```mermaid
 flowchart LR

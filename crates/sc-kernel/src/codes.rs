@@ -147,7 +147,10 @@ mod tests {
         let mut seen = std::collections::BTreeSet::new();
         for c in CODES {
             assert!(c.code.is_valid(), "{}", c.code.as_str());
-            assert!(c.code.as_str().starts_with("KRN") || c.code.as_str().starts_with("APP"));
+            assert!(
+                c.code.as_str().starts_with("KRN")
+                    || ["APP0801", "APP0802", "APP1428"].contains(&c.code.as_str())
+            );
             assert!(seen.insert(c.code.as_str().to_owned()), "duplicate");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }

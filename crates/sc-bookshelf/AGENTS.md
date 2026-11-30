@@ -7,7 +7,7 @@ Layer 1, see `xtask/layers.toml`. The Bookshelf reader: a line scanner (`scan.rs
 - Depends on `sc-api`, `sc-format` (spans, `ReadResult`, `check_len`, the construct table helpers), `sc-core` (the unit types for `scale_advice`) and `sc-text` (`Num`). No other workspace crate, and no external crate.
 - Codes use the prefix `BKS`, in `CODES`; the numbers above are here and the others are `sc-io`'s (a range rule in `xtask-stack/src/codes.rs` checks it).
 - The `testing` feature exposes `fuzz` (the entry point and the seeds, for the `fuzz/` crate).
-- Algorithm crates use this crate in tests only (`sc-place`, `sc-steiner`); `sc-libbuild`, `sc-app` and `xtask-stack` use it as readers, and the `fuzz/` crate runs its entry point. Design page: `design/platform/crate-layering.md`.
+- Algorithm crates use this crate in tests only (`sc-place`, `sc-steiner`); `sc-libbuild`, `sc-cmd-io` and `xtask-stack` use it as readers, and the `fuzz/` crate runs its entry point. Design page: `design/platform/crate-layering.md`.
 
 ## Invariants
 

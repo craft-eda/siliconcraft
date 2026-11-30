@@ -608,7 +608,8 @@ params = { waveform = "crates/sc-app/help/data/rtl.vcd", scope = "top", clock = 
         let annotation = r.annotation(&nl, &p.waveform, &p.scope)?;
         let result = out(&p, format, &r, &nl, limit);
         metrics(ctx, &r, &result);
-        let replaced = sc_cmd_io::replaced_note(&snap.design, SourceKind::Replay, &p.waveform);
+        let replaced =
+            sc_power::annotation::replaced_note(&snap.design, SourceKind::Replay, &p.waveform);
         let mut t = ctx.db.begin();
         match t.set_extension(Arc::new(annotation)) {
             Ok(()) => {
