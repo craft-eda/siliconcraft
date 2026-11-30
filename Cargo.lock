@@ -5159,6 +5159,7 @@ dependencies = [
 name = "sc-cmd-synth"
 version = "0.0.0"
 dependencies = [
+ "datatest-stable",
  "sc-api",
  "sc-bit",
  "sc-check",
@@ -5171,6 +5172,8 @@ dependencies = [
  "sc-frontend",
  "sc-io",
  "sc-kernel",
+ "sc-libbuild",
+ "sc-lit",
  "sc-opt",
  "sc-pass",
  "sc-power-intent",
