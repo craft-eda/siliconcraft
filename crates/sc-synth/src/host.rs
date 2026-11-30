@@ -28,17 +28,25 @@
 //! - Cost. One run reads the text, runs the passes one after the other (each in parallel inside)
 //!   and prints; nothing here loops over modules times the design.
 
+use std::sync::Arc;
+
 use sc_api::diag::{Code, Diagnostic};
 use sc_api::knob::{KnobValue, Knobs as _};
 use sc_bit::BitIr;
-use sc_db::{Db, DpRegionTable};
-use sc_kernel::Env;
-use sc_pass::{IrKind, Item, PassMeta, PassSpec, Pipeline, run_pass};
+use sc_check::CheckKnobs;
+use sc_db::{Db, DpRegionTable, LibSet};
+use sc_kernel::{Env, fail_in};
+use sc_pass::{IrKind, Item, PassMeta, PassSpec, Pipeline, run_pass, run_transition};
+use sc_sat::SatKnobs;
 use sc_word::{FactRule, FoldFlag, FoldMutation, FoldOpts, NarrowRule, WordIr};
 
-use crate::codes::{SYN1501, SYN1502, SYN1503, SYN1504, SYN1505, SYN1506};
+use crate::codes::{SYN0110, SYN1501, SYN1502, SYN1503, SYN1504, SYN1505, SYN1506};
 use crate::dce::{BitRefinement, BitSubject, Dce, DceFault};
 use crate::insert_ties::{InsertTies, TieFault, TieKnobs};
+use crate::knobs::DatapathKnobs;
+use crate::lower::LowerOpts;
+use crate::lower_pass::{Lower, LowerRefinement};
+use crate::matchlib::{DontUse, MatchLib};
 use crate::netlist::{NetlistRefinement, with_subject};
 use crate::word::{WordRefinement, WordSubject};
 use crate::{Canonicalize, Gvn, WidthReduce};
@@ -212,6 +220,16 @@ fn passes(text: &str, ir: IrKind) -> Result<Vec<PassSpec>, Diagnostic> {
             ),
         ));
     }
+    if let Some(next) = pipeline.next.first() {
+        return Err(err(
+            SYN1502,
+            format!(
+                "pipeline `{text}`, column {}: the segment on `{}` follows a pass that changes the IR, which this command does not run",
+                next.column,
+                next.anchor.anchor()
+            ),
+        ));
+    }
     let mut out = Vec::new();
     for item in &pipeline.items {
         match item {
@@ -284,10 +302,17 @@ enum WordPass {
     Canonicalize(Canonicalize),
     WidthReduce(WidthReduce),
     Gvn(Gvn),
+    /// The pass that hands the Bit IR over; it ends its segment.
+    Lower,
 }
 
 /// The passes that run on a Word IR text.
-pub const WORD_PASSES: &[PassMeta] = &[Canonicalize::META, WidthReduce::META, Gvn::META];
+pub const WORD_PASSES: &[PassMeta] = &[
+    Canonicalize::META,
+    WidthReduce::META,
+    Gvn::META,
+    Lower::META,
+];
 
 fn word_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Diagnostic> {
     match spec.name.as_str() {
@@ -336,6 +361,10 @@ fn word_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Di
             no_options(spec)?;
             Ok(WordPass::Gvn(Gvn::default()))
         }
+        n if n == Lower::META.name => {
+            no_options(spec)?;
+            Ok(WordPass::Lower)
+        }
         _ => Err(unknown_pass(spec, WORD_PASSES)),
     }
 }
@@ -347,6 +376,9 @@ fn env(step: &str) -> Env {
     for d in crate::knobs::dev_knob_defs()
         .into_iter()
         .chain(TieKnobs::defs())
+        .chain(DatapathKnobs::defs())
+        .chain(CheckKnobs::defs())
+        .chain(SatKnobs::defs())
     {
         env.knobs.insert(d.name, d.default);
     }
@@ -355,9 +387,76 @@ fn env(step: &str) -> Env {
     env
 }
 
+/// The Bit IR of the Word IR `subject`, by the pass `lower` through the runner: the library set
+/// of the session (`libs`), the usable cells it gives under `synth.dont_use`, no datapath
+/// regions (the text of an IR holds none).
+fn lower_word(
+    subject: &WordSubject,
+    env: &mut Env,
+    libs: Option<&Arc<LibSet>>,
+) -> Result<BitSubject, Diagnostic> {
+    let Some(libs) = libs else {
+        return Err(err(
+            SYN0110,
+            "the design holds no library set: run `lib.load` first".to_owned(),
+        ));
+    };
+    let dont_use = DontUse::from_knobs(&env.knobs)
+        .map_err(|d| fail_in(env, d, "reading synth.dont_use"))?;
+    let lib = MatchLib::new(libs, &dont_use)
+        .map_err(|d| fail_in(env, d, "reading the usable library"))?;
+    let opts = LowerOpts::for_flow(DatapathKnobs::from_values(&env.knobs)?, false, &lib);
+    let mut pass = Lower::new(libs, &lib, &subject.regions, subject.regions.len(), false, opts);
+    let refinement = LowerRefinement::default();
+    let made = run_transition(env, &mut pass, subject, &refinement);
+    for d in refinement.take_rest() {
+        env.emit(d);
+    }
+    made.map(|(to, _)| to)
+}
+
+/// Runs the Word IR passes `list` on `subject`, in order. A `lower` at the end hands the Bit
+/// IR over.
+fn word_segment(
+    subject: &mut WordSubject,
+    list: &mut [WordPass],
+    env: &mut Env,
+    libs: Option<&Arc<LibSet>>,
+) -> Result<Option<BitSubject>, Diagnostic> {
+    let n = list.len();
+    for (i, p) in list.iter_mut().enumerate() {
+        match p {
+            WordPass::Canonicalize(p) => run_pass(env, p, subject, &WordRefinement)?,
+            WordPass::WidthReduce(p) => run_pass(env, p, subject, &WordRefinement)?,
+            WordPass::Gvn(p) => run_pass(env, p, subject, &WordRefinement)?,
+            WordPass::Lower => {
+                if i + 1 != n {
+                    return Err(err(
+                        SYN1503,
+                        format!(
+                            "`{}` hands the Bit IR over, so it ends its segment: the passes after it need `bit(..)`",
+                            Lower::META.name
+                        ),
+                    ));
+                }
+                return lower_word(subject, env, libs).map(Some);
+            }
+        };
+    }
+    Ok(None)
+}
+
+fn word_subject(text: &WordText) -> WordSubject {
+    WordSubject {
+        ir: text.ir.clone(),
+        regions: text.regions(),
+        onehot_conflicts: 1000,
+    }
+}
+
 /// Runs the Word IR pipeline `pipeline` (`word(canonicalize)`) on `text`. Each pass runs through
 /// the runner, with its self-check. A failed pass leaves `text` as the passes before it made
-/// it.
+/// it. A pipeline that changes the IR is run by [`run_text`].
 ///
 /// # Errors
 /// `SYN1501` to `SYN1506` for the pipeline and the mutation, and whatever the runner and the
@@ -372,18 +471,13 @@ pub fn run_word(
     for s in &specs {
         list.push(word_pass(s, mutation)?);
     }
-    let mut subject = WordSubject {
-        ir: text.ir.clone(),
-        regions: text.regions(),
-        onehot_conflicts: 1000,
-    };
+    let mut subject = word_subject(text);
     let mut env = env("pass.word");
-    for p in &mut list {
-        match p {
-            WordPass::Canonicalize(p) => run_pass(&mut env, p, &mut subject, &WordRefinement)?,
-            WordPass::WidthReduce(p) => run_pass(&mut env, p, &mut subject, &WordRefinement)?,
-            WordPass::Gvn(p) => run_pass(&mut env, p, &mut subject, &WordRefinement)?,
-        };
+    if word_segment(&mut subject, &mut list, &mut env, None)?.is_some() {
+        return Err(err(
+            SYN1503,
+            format!("pipeline `{pipeline}` changes the IR: run it across IRs"),
+        ));
     }
     text.ir = subject.ir;
     Ok(())
@@ -391,6 +485,39 @@ pub fn run_word(
 
 /// The passes that run on a Bit IR text.
 pub const BIT_PASSES: &[PassMeta] = &[Dce::META];
+
+fn bit_subject(text: &BitText) -> BitSubject {
+    BitSubject {
+        ir: text.ir.clone(),
+        regions: text.regions(),
+        libs: None,
+        tops: Vec::new(),
+        kept: Vec::new(),
+    }
+}
+
+/// Runs the Bit IR passes `specs` on `subject`, in order.
+fn bit_segment(
+    subject: &mut BitSubject,
+    specs: &[PassSpec],
+    mutation: Option<Mutation>,
+    env: &mut Env,
+) -> Result<(), Diagnostic> {
+    for s in specs {
+        if s.name != Dce::META.name {
+            return Err(unknown_pass(s, BIT_PASSES));
+        }
+        no_options(s)?;
+    }
+    for _ in specs {
+        let mut pass = Dce::default();
+        if let Some(Mutation::Dce(f)) = mutation {
+            pass.fault = Some(f);
+        }
+        run_pass(env, &mut pass, subject, &BitRefinement)?;
+    }
+    Ok(())
+}
 
 /// Runs the Bit IR pipeline `pipeline` (`bit(dce)`) on `text`. The tops of the
 /// design are the modules that nothing instantiates, and no module is kept.
@@ -403,29 +530,119 @@ pub fn run_bit(
     mutation: Option<Mutation>,
 ) -> Result<(), Diagnostic> {
     let specs = passes(pipeline, IrKind::Bit)?;
-    for s in &specs {
-        if s.name != Dce::META.name {
-            return Err(unknown_pass(s, BIT_PASSES));
-        }
-        no_options(s)?;
-    }
-    let mut subject = BitSubject {
-        ir: text.ir.clone(),
-        regions: text.regions(),
-        libs: None,
-        tops: Vec::new(),
-        kept: Vec::new(),
-    };
+    let mut subject = bit_subject(text);
     let mut env = env("pass.bit");
-    for _ in &specs {
-        let mut pass = Dce::default();
-        if let Some(Mutation::Dce(f)) = mutation {
-            pass.fault = Some(f);
-        }
-        run_pass(&mut env, &mut pass, &mut subject, &BitRefinement)?;
-    }
+    bit_segment(&mut subject, &specs, mutation, &mut env)?;
     text.ir = subject.ir;
     Ok(())
+}
+
+/// An IR text that a pipeline runs on: the subject that the segments of a pipeline hand over.
+pub enum IrText {
+    /// A Word IR.
+    Word(WordText),
+    /// A Bit IR.
+    Bit(BitText),
+}
+
+impl IrText {
+    /// The IR of the text.
+    #[must_use]
+    pub fn ir(&self) -> IrKind {
+        match self {
+            IrText::Word(_) => IrKind::Word,
+            IrText::Bit(_) => IrKind::Bit,
+        }
+    }
+
+    /// The canonical text of the IR.
+    #[must_use]
+    pub fn print(&self) -> String {
+        match self {
+            IrText::Word(w) => w.print(),
+            IrText::Bit(b) => b.print(),
+        }
+    }
+}
+
+/// Runs a pipeline of several segments on `text`: the first segment is anchored on the IR of
+/// `text`, a pass that changes the IR ends its segment, and the next segment is anchored on the
+/// IR it handed over (`word(width_reduce,lower),bit(dce)`). Every pass runs through the one
+/// runner, as in [`run_word`] and [`run_bit`]; the handover is [`sc_pass::run_transition`].
+/// `libs` is the library set that `lower` reads. A failed pass drops `text`.
+///
+/// # Errors
+/// `SYN1501` to `SYN1506` for the pipeline, `SYN0110` for a `lower` without a library set, and
+/// whatever the runner and the pass raise.
+pub fn run_text(
+    text: IrText,
+    pipeline: &str,
+    mutation: Option<Mutation>,
+    libs: Option<&Arc<LibSet>>,
+) -> Result<IrText, Diagnostic> {
+    let parsed = Pipeline::parse(pipeline).map_err(|e| {
+        err(
+            SYN1501,
+            format!("pipeline `{pipeline}`, column {}: {}", e.column, e.message),
+        )
+    })?;
+    let mut cur = text;
+    for (anchor, items) in parsed.segments() {
+        if anchor != cur.ir() {
+            return Err(err(
+                SYN1502,
+                format!(
+                    "pipeline `{pipeline}` has a segment on `{}`, but the subject is on `{}` there",
+                    anchor.anchor(),
+                    cur.ir().anchor()
+                ),
+            ));
+        }
+        let mut specs = Vec::new();
+        for item in items {
+            match item {
+                Item::Pass(p) => specs.push(p.clone()),
+                Item::Nest(n) => {
+                    return Err(err(
+                        SYN1505,
+                        format!(
+                            "pipeline `{pipeline}`, column {}: the passes here run their units in parallel and take no `{}(..)` nest",
+                            n.column, n.unit
+                        ),
+                    ));
+                }
+            }
+        }
+        cur = match cur {
+            IrText::Word(mut word) => {
+                let mut list = Vec::new();
+                for s in &specs {
+                    list.push(word_pass(s, mutation)?);
+                }
+                let mut subject = word_subject(&word);
+                let mut env = env("pass.word");
+                match word_segment(&mut subject, &mut list, &mut env, libs)? {
+                    None => {
+                        word.ir = subject.ir;
+                        IrText::Word(word)
+                    }
+                    // The database of the text goes with the subject: the regions are its.
+                    Some(bit) => IrText::Bit(BitText {
+                        db: word.db,
+                        ir: bit.ir,
+                    }),
+                }
+            }
+            IrText::Bit(mut bit) => {
+                let mut subject = bit_subject(&bit);
+                let mut env = env("pass.bit");
+                bit_segment(&mut subject, &specs, mutation, &mut env)?;
+                bit.ir = subject.ir;
+                IrText::Bit(bit)
+            }
+        };
+    }
+    Ok(cur)
 }
 
 // ---- the netlist ---------------------------------------------------------------------------------

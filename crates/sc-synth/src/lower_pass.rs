@@ -76,6 +76,7 @@ impl<'a> Lower<'a> {
         IrKind::Word,
     )
     .with_produces(IrKind::Bit)
+    .hostable()
     .with_parts(&[Fact::Word, Fact::Library], &[Fact::Bit])
     .with_knobs(&["synth", "run.self_check", "datapath", "check", "sat", "hier"])
     .with_codes(&["SYN0101", "SYN0102", "SYN0103", "SYN0105", "SYN0129", "SYN0130"])
