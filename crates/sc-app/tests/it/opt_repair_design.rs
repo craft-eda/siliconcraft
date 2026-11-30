@@ -863,3 +863,54 @@ fn the_trees_only_command_gives_its_values_back() {
     run(&reg, &mut c, "opt.repair_design", 1);
     assert_eq!(analysis(&c, "step_timers").builds, before);
 }
+
+/// The exact-limit violations of the design: `timing.drc` reads the limits as they are.
+fn exact_drc(reg: &sc_app::Registry, c: &mut Ctx) -> u64 {
+    knob(c, "timing.wire", KnobValue::Str("steiner".into()));
+    knob(c, "timing.delay_calc", KnobValue::Str("correlate".into()));
+    let o = call(reg, c, "timing.drc", json!({"nets": "all"})).unwrap();
+    ["transition", "capacitance", "fanout"]
+        .iter()
+        .map(|k| o[k]["violations"].as_u64().unwrap())
+        .sum()
+}
+
+/// A tree of inserted buffers whose nets all meet the limits as they are stays when the margin
+/// of the repair puts one of its nets above the tightened limit: the margin steers how a broken
+/// net is repaired and never takes a legal tree out.
+#[test]
+fn a_margin_does_not_take_out_a_tree_that_meets_the_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = String::from(
+        "module top (input clk, input a);\n  wire w, wk;\n  \
+         sky130_fd_sc_hd__buf_4 d (.A(a), .X(w));\n  \
+         sky130_fd_sc_hd__buf_4 k (.A(w), .X(wk));\n",
+    );
+    for i in 0..8 {
+        writeln!(v, "  wire q{i};\n  {INV} f{i} (.A(wk), .Y(q{i}));").unwrap();
+    }
+    v.push_str("endmodule\n");
+    let sdc = "set_input_transition 0.02 [get_ports a]\n\
+               set_max_transition 0.5 [current_design]\n";
+    let (reg, mut c) = setup_with(dir.path(), &v, 50, sdc);
+    let k = inst(&c.db.snapshot().design, "k");
+    let mut t = c.db.begin();
+    t.set_inst_origin(k, InstOrigin::Repair).unwrap();
+    let _ = t.commit("mark k");
+    place(&reg, &mut c);
+    assert_eq!(exact_drc(&reg, &mut c), 0, "the tree is legal as placed");
+    knob(&mut c, "opt.buffer.slew_margin", KnobValue::Float(90.0));
+    knob(&mut c, "opt.buffer.cap_margin", KnobValue::Float(90.0));
+    knob(&mut c, "opt.buffer.recover", KnobValue::Bool(false));
+    let out = run(&reg, &mut c, "opt.repair_design", 1);
+    let before = out["drc_before"].to_string();
+    assert!(
+        out["drc_before"]["transition"].as_u64().unwrap()
+            + out["drc_before"]["capacitance"].as_u64().unwrap()
+            > 0,
+        "the margin puts a net above its limit: {before}"
+    );
+    assert_eq!(out["removal"]["trees"], 0, "{out}");
+    assert!(marked(&c.db.snapshot().design).contains(&k), "{out}");
+    assert_eq!(exact_drc(&reg, &mut c), 0);
+}

@@ -242,26 +242,19 @@ const PLACE_STEPS: [(&str, &str); 13] = [
     ("legalize_new", "place.legalize"),
 ];
 
-/// The last repair: after every step that moves cells (detailed placement and the clock tree),
-/// so that what the design-rule check reads is what the repair left. `opt.repair_design` does not
-/// touch the nets of the clock network, and with `legalize_changed` only the cells it inserted or
-/// resized move, onto free sites; the clock tree and every other cell stay. Each round repairs
-/// what those moves broke, and adds less (measured on the sizing and buffering design page). A
-/// round with nothing to do costs one check.
-const LAST_REPAIR_STEPS: [(&str, &str); 4] = [
-    ("repair_last", "opt.repair_design"),
-    ("repair_again", "opt.repair_design"),
-    ("repair_third", "opt.repair_design"),
-    ("repair_fourth", "opt.repair_design"),
-];
+/// The last design-rule repair: after every step that moves cells (detailed placement and the
+/// clock tree), and before the timing repair of the clock tree, so that the timing repair is the
+/// last change of the netlist. `opt.repair_design` does not touch the nets of the clock network,
+/// and with `legalize_changed` only the cells it inserted or resized move, onto free sites; the
+/// clock tree and every other cell stay. One repair is enough: a second finds nothing to do
+/// (measured on the sizing and buffering design page).
+const LAST_REPAIR_STEPS: [(&str, &str); 1] = [("repair_last", "opt.repair_design")];
 
 /// The repairs of [`LAST_REPAIR_STEPS`].
-const LAST_REPAIRS: [&str; 4] = [
-    "repair_last",
-    "repair_again",
-    "repair_third",
-    "repair_fourth",
-];
+const LAST_REPAIRS: [&str; 1] = ["repair_last"];
+
+/// The extraction rules of the sky130 kit, relative to the repository root.
+const RCX_RULES: &str = "crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules";
 
 /// The margin of the last repair, in percent of the transition and capacitance limits. It covers
 /// the spread between our timer and the sign-off timer near a limit: none missed above 1.05 of
@@ -273,7 +266,7 @@ const LAST_REPAIR_MARGIN: f64 = 5.0;
 /// placement (`timing_gp`, ideal clocks), after the repair of the legal placement
 /// (`timing_legal`, ideal clocks) and after the clock tree (`timing_cts`, propagated clocks, a
 /// kit with clock tree data only), and the hold repair (`timing_hold`, `mode = "hold"`, clock
-/// tree data only; [`HOLD_AFTER`] gives its place). Each moves the cells it resizes onto free sites
+/// tree data only; it follows `timing_cts`). Each moves the cells it resizes onto free sites
 /// (`legalize_changed`), so the clock tree record that `cts.report` needs stays. A run takes
 /// any subset (`--timing-steps`).
 pub(crate) const TIMING_STEPS: [&str; 4] =
@@ -282,16 +275,13 @@ pub(crate) const TIMING_STEPS: [&str; 4] =
 /// The step that sets the latency of the ports after the clock tree.
 const IO_LATENCY: (&str, &str) = ("io_latency", "timing.set_io_latency");
 
-/// The step that the hold repair (`timing_hold`) follows.
-const HOLD_AFTER: &str = "timing_cts";
-
 /// The command of the timing repair steps.
 const TIMING_COMMAND: &str = "opt.repair_timing";
 
 /// The steps that take the timing knobs of `bench place-eval` as step knobs: the repairs and the
 /// check of their result see the same wires, and so do the timing weights of legalisation and
 /// detailed placement (`place.lg.timing`, `place.dp.timing`).
-const TIMED_STEPS: [&str; 21] = [
+const TIMED_STEPS: [&str; 18] = [
     "legalize",
     "detailed",
     "timing_gp",
@@ -305,9 +295,6 @@ const TIMED_STEPS: [&str; 21] = [
     "repair",
     "repair_legal",
     "repair_last",
-    "repair_again",
-    "repair_third",
-    "repair_fourth",
     "drc",
     "trees",
     "drc_coarse",
@@ -401,12 +388,13 @@ const GDS_STEP: (&str, &str) = ("gds", "io.write_gds");
 /// propagated clocks on a kit with a clock tree) times the routed design after `routed_def`.
 /// The timer has no wires extracted from the routed shapes, so it estimates the wires of the
 /// design as every timing step does; its setup and hold figures are the timing of the stage.
-const ROUTE_STEPS: [(&str, &str); 6] = [
+const ROUTE_STEPS: [(&str, &str); 7] = [
     ("groute", "route.global"),
     ("guides", "io.write_guides"),
     ("droute", "route.detailed"),
     ("routed_def", "io.write_def"),
     ("antenna", "route.antenna_check"),
+    ("extract", "route.extract"),
     ("timing_route", "timing.report"),
 ];
 
@@ -735,19 +723,12 @@ fn place_steps(
         let (build, report) = CTS_STEPS.split_at(CTS_STEPS.len() - 1);
         v.extend(build);
         v.push(IO_LATENCY);
-        let hold = timing.contains(&"timing_hold");
-        let after = |v: &mut Vec<(&'static str, &'static str)>, name: &str| {
-            if hold && HOLD_AFTER == name {
-                v.push(("timing_hold", TIMING_COMMAND));
-            }
-        };
+        v.extend(LAST_REPAIR_STEPS);
         if timing.contains(&"timing_cts") {
             v.push(("timing_cts", TIMING_COMMAND));
         }
-        after(&mut v, "timing_cts");
-        for step in LAST_REPAIR_STEPS {
-            v.push(step);
-            after(&mut v, step.0);
+        if timing.contains(&"timing_hold") {
+            v.push(("timing_hold", TIMING_COMMAND));
         }
         v.extend(report);
     } else {
@@ -820,6 +801,8 @@ pub(crate) fn stage_of(step: &str) -> Option<&'static str> {
         || step == IO_LATENCY.0
         || step == "timing_cts"
         || step == "timing_hold"
+        // The repairs of the files recorded before the last repair ran once.
+        || matches!(step, "repair_again" | "repair_third" | "repair_fourth")
     {
         Some("cts")
     } else if named(&PLACE_STEPS)
@@ -1983,6 +1966,10 @@ pub(crate) struct FloorplanRecord {
     /// The ports that the table of the variant names (`bench/corpus/pulp-scan.toml`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scan_ports: Option<super::scan::ScanPorts>,
+    /// The extraction rules of the kit for `route.extract`; none: the routed design is timed on
+    /// the estimate of its wires.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rcx_rules: Option<PathBuf>,
 }
 
 /// The memory macros of a run, kept in the floorplan record.
@@ -2046,6 +2033,7 @@ impl FloorplanRecord {
             rtl_trace: Vec::new(),
             scan: super::scan::on(extra_sets),
             scan_ports: None,
+            rcx_rules: None,
         }
     }
 }
@@ -2150,6 +2138,9 @@ fn back_steps_with(
     }
     for (path, command) in steps_of_flow {
         if FILL_STEPS.iter().any(|(p, _)| *p == path) && tap.fill_masters.is_empty() {
+            continue;
+        }
+        if command == "route.extract" && fp.rcx_rules.is_none() {
             continue;
         }
         if command == "io.write_gds" && tap.gds_params().is_err() {
@@ -2292,6 +2283,7 @@ fn back_steps_with(
                 },
             ),
             "io.write_guides" => serde_json::json!({"out": "out/design.guide"}),
+            "route.extract" => serde_json::json!({"rules": fp.rcx_rules}),
             "power.replay" => {
                 let trace = rtl_program(path)
                     .and_then(|p| fp.rtl_trace.iter().find(|t| t.program == p))
@@ -2694,6 +2686,8 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepare
         env.tracks,
     );
     fp.pdn = env.pdn.cloned();
+    fp.rcx_rules =
+        (env.route.is_some() && env.o.kit == Kit::Sky130).then(|| env.root.join(RCX_RULES));
     fp.front = env.o.front.measures();
     fp.buffer_order = env.o.buffer_order;
     if fp.scan {
@@ -4143,19 +4137,21 @@ mod tests {
     #[test]
     fn the_clock_tree_steps_follow_detailed_placement_and_precede_the_final_check() {
         let with = steps(true, true);
-        assert_eq!(with.len(), steps(true, false).len() + 7);
+        assert_eq!(with.len(), steps(true, false).len() + 8);
         let at = |n: &str| with.iter().position(|s| *s == n).unwrap();
         assert_eq!(at("cts_check"), at("legalize_new") + 1);
         assert_eq!(at("cts"), at("cts_check") + 1);
         assert_eq!(at("cts_refine"), at("cts") + 1);
         assert_eq!(at("io_latency"), at("cts_refine") + 1);
-        assert_eq!(at("timing_cts"), at("io_latency") + 1);
-        assert_eq!(at("timing_hold"), at(HOLD_AFTER) + 1);
-        assert_eq!(
-            at("repair_last"),
-            at("timing_cts") + 1 + usize::from(HOLD_AFTER == "timing_cts")
-        );
-        assert_eq!(at("cts_report"), at("repair_fourth") + 1);
+        // The design rules first, then setup, then hold: the repair of the timing is the last
+        // change of the netlist, and the design-rule repair does not undo it.
+        assert_eq!(at("repair_last"), at("io_latency") + 1);
+        assert_eq!(at("timing_cts"), at("repair_last") + 1);
+        assert_eq!(at("timing_hold"), at("timing_cts") + 1);
+        assert_eq!(at("cts_report"), at("timing_hold") + 1);
+        for gone in ["repair_again", "repair_third", "repair_fourth"] {
+            assert!(!with.contains(&gone), "{gone}");
+        }
         assert_eq!(at("place_check"), at("cts_report") + 1);
         assert_eq!(at("drc"), at("place_check") + 1);
         assert_eq!(at("def"), at("drc") + 1);
@@ -5079,11 +5075,11 @@ mod tests {
         );
         assert_eq!(
             pos(&all, "timing_cts"),
-            pos(&all, "io_latency").map(|p| p + 1)
+            pos(&all, "repair_last").map(|p| p + 1)
         );
         assert_eq!(
             pos(&all, "timing_hold"),
-            pos(&all, HOLD_AFTER).map(|p| p + 1)
+            pos(&all, "timing_cts").map(|p| p + 1)
         );
         // The option names a subset, in flow order.
         let chosen = vec!["timing_cts".to_owned(), "timing_gp".to_owned()];
@@ -5304,12 +5300,9 @@ mod tests {
                 "cts",
                 "cts_refine",
                 "io_latency",
+                "repair_last",
                 "timing_cts",
                 "timing_hold",
-                "repair_last",
-                "repair_again",
-                "repair_third",
-                "repair_fourth",
                 "cts_report",
                 "place_check",
                 "drc",
@@ -5320,6 +5313,7 @@ mod tests {
                 "fill",
                 "routed_def",
                 "antenna",
+                "extract",
                 "timing_route",
                 "fill_check",
                 "gds",
@@ -5370,7 +5364,10 @@ mod tests {
         assert_eq!(at("fill_check"), at("timing_route") + 1);
         // The antenna check reads the routed design, after the DEF is written.
         assert_eq!(at("antenna"), at("routed_def") + 1);
-        assert_eq!(at("timing_route"), at("antenna") + 1);
+        // The extraction of the routed wires comes before the report, so the routed design is
+        // timed on them.
+        assert_eq!(at("extract"), at("antenna") + 1);
+        assert_eq!(at("timing_route"), at("extract") + 1);
         // The stream is written last, from the filled and routed design.
         assert_eq!(at("gds"), at("fill_check") + 1);
         // The power report comes last, so a failing report loses nothing.
@@ -5838,9 +5835,6 @@ mod tests {
                 ("repair_legal", "steiner"),
                 ("timing_legal", "steiner"),
                 ("repair_last", "steiner"),
-                ("repair_again", "steiner"),
-                ("repair_third", "steiner"),
-                ("repair_fourth", "steiner"),
                 ("drc", "steiner"),
                 ("power", "steiner")
             ],
@@ -5889,13 +5883,7 @@ mod tests {
                 .and_then(toml::Value::as_bool)
         };
         assert_eq!(recover("repair"), None);
-        for p in [
-            "repair_legal",
-            "repair_last",
-            "repair_again",
-            "repair_third",
-            "repair_fourth",
-        ] {
+        for p in ["repair_legal", "repair_last"] {
             assert_eq!(recover(p), Some(false), "{p}");
         }
         // The repairs on a legal placement put only the cells they changed on free sites.
@@ -5911,13 +5899,7 @@ mod tests {
         };
         assert_eq!(changed("repair"), None);
         assert_eq!(legal("legalize_new").as_deref(), Some("illegal"));
-        for p in [
-            "repair_legal",
-            "repair_last",
-            "repair_again",
-            "repair_third",
-            "repair_fourth",
-        ] {
+        for p in ["repair_legal", "repair_last"] {
             assert_eq!(changed(p), Some(true), "{p}");
         }
         let flow: toml::Value = toml::from_str(&text).unwrap();

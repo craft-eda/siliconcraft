@@ -1345,7 +1345,7 @@ need = "Buffer trees, slew, cap, fanout repair"
 reference = "rsz repair_design"
 status = "in-progress"
 issues = [78, 851]
-note = "`opt.buffer` builds buffer trees for high-fanout nets on a trial placement and repairs capacitance, transition and fanout violations; `opt.repair_design` repairs on a placement."
+note = "`opt.buffer` builds buffer trees for high-fanout nets on a trial placement and repairs capacitance, transition and fanout violations; `opt.repair_design` repairs on a placement and leaves a tree that meets the limits as it is."
 
 [[capability]]
 guide = "placement/buffering-and-repair#buffering"

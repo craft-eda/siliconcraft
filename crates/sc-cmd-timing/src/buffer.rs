@@ -169,7 +169,7 @@ impl Command<Ctx> for BufferCmd {
             A net is read per module segment: the part of the net inside one module. Trees are built per segment; a port is never rebound, so a module keeps its ports. In each segment the sinks are cut into clusters along the depth-first order of their Steiner tree; a cluster ends where one more sink would break a limit, taken at `opt.buffer.limit_share` of the limit, for the load, the worst slew and the fanout of one stage of the largest allowed buffer. A cluster is also cut where its load would pass `opt.fanout_gain` times the input capacitance of the largest buffer (0 takes `map.gain`). Each cluster gets the smallest buffer whose stage meets the limits (`opt.buffer.limit_share` times the capacitance, transition and fanout limits); the gain target does not enter this choice. The output lists the buffers and their area by library cell (`by_cell`, `area_by_cell`, and for the repair `repair.by_cell`). Levels repeat on the buffer inputs until they fit the driver, and each level must reduce their number; when terminals are too far apart for one stage, buffers are put along the Steiner edges between them (repeaters, by dynamic programming), and what still cannot be met is `OPT0018` with the reason. When the driver is in a child module and most sinks are outside it, the sinks of the outer module are clustered first, and a buffer between the driver and the net bound to the port of the child carries their load. If the output ports of a module on one net put more load on it than one stage drives, the module gets one new output port (`opt.buffer.punch`, `OPT0032`): the loads behind the ports that lead to nets of the parent module that can move and have a load are joined on one new net there, which has its own tree, and a buffer drives the new port from the net. The former ports keep their pins on nets left without a load. Fixed loads that fit one stage but lie too far from the driver get a buffer at their centroid that drives the port net, and the driver reaches its input through the usual levels and repeaters. Where none of this is possible (the top module, fewer than two such ports, the rest still above one stage), the fixed loads stay on the net over their limit and the rest of the net gets its tree (`OPT0024`, naming the limit that fails with its value). A sink that no buffer can drive goes alone behind the largest buffer (`OPT0016`).\n\n\
             With `opt.buffer.builder = vg`, a net that is one plain segment with at most `opt.buffer.dp_sinks` sinks is solved by dynamic programming over its Steiner tree with candidate buffer positions along its edges, a fraction of the critical length of the buffers apart (`opt.buffer.dp_segments`, never closer than `opt.buffer.dp_step_um`): the least buffer area that meets the limits, or with `opt.buffer.mode = full` the largest required time at the driver. Larger nets are `OPT0017` and go to the clustering; a net with no solution within the limits is `OPT0031`. In mode `full` the clustering keeps the sinks with a slack below `opt.critical_slack` out of the clusters.\n\n\
             Nets of the clock network, ideal nets, constant nets, nets with several drivers, a fixed driver or a three-state driver, and nets with a segment in a module of a multiply instantiated block are left out and counted (`OPT0010` to `OPT0013`, `OPT0021` to `OPT0023`, `OPT0028`). The buffers are the cells of `opt.buffers`, or every buffer of the library set that `synth.dont_use` and the Liberty `dont_use` flag do not exclude. New cells are named `g<k>` and new nets `sc_hfn<k>`; both are unplaced.\n\n\
-            Trees of buffers that a design-rule step inserted before (marked `Repair` in the database) are taken out first where a net they drive violates a design rule on the trial placement (`OPT0039` for a tree that stays, `OPT0040` for the check of that edit), so a second run builds instead of stacking. With `run.self_check` on, all trees are checked by an independent check of the edit (`OPT0004`) before they are committed in one transaction in net ID order. The result is the same at any thread count. Then the design rules are repaired in rounds, at most `opt.buffer.rounds`. One timer serves the command: each round brings it up to date with the moves of the round before (it is built again only for an edit it cannot patch, such as a new port), checks the design on the trial placement and handles the nets that violate, per net in the order capacitance, transition, fanout: the driver goes to the first strictly larger cell of its family that meets the limits, else the net gets a tree once, else the driver goes to the first larger cell that fixes the first violating class. Moves that touch the same driver, net or input net are decided by the lowest class and net (`sc_kernel::commit_round`); the rest of the moves of a round are, with `run.self_check` on, checked by the independent check of the edit and committed in one transaction. The loop stops when nothing violates, when a round changes nothing (`OPT0019`: every move is strictly monotone, so they run out) or at the round limit (`OPT0009`). Each violation that is left is reported (`OPT0006` transition, `OPT0007` capacitance, `OPT0008` fanout), a violating net with no move left and no note of its tree gets the reason (`OPT0034`), and the drivers of data nets whose load is left above the gain range of the delay fit of one of their arcs, where estimate mode clamps the delay and slew, are counted (`opt.buffer.repair.total.gain_overloads`, `repair.gain_overloads`) and reported in one warning with the ten worst (`OPT0033`). The timer of the command reads the delays and slews from the Liberty tables whatever `timing.delay_calc` says: estimate mode caps the slew of a driver above the gain range of its fit, so a check in that mode cannot see its transition. The stage estimates of the trees and of the repair read the same tables, the estimate of a driver with the slew the timer has at each of its input pins, else the transition limit the check applies there. The wire RC is that of the knobs `wire.*`. The timer builds no wire for a constant net, and gives a net with at least `timing.hfn.threshold` load terminals the strip bound of its wire instead of a Steiner tree (`TIM0419`): a length and load at or above those of the minimum tree, at a cost linear in the pins. The fanout limit is `set_max_fanout`, else the Liberty limit, else `opt.max_fanout`. The result lists the counts per class before the trees, after them and after the repair, and the moves of each round. A failed run leaves the design as it was.\n\n\
+            Trees of buffers that a design-rule step inserted before (marked `Repair` in the database) are taken out first where a net they drive violates a design rule as it is (without the margins) on the trial placement (`OPT0039` for a tree that stays, `OPT0040` for the check of that edit), so a second run builds instead of stacking. With `run.self_check` on, all trees are checked by an independent check of the edit (`OPT0004`) before they are committed in one transaction in net ID order. The result is the same at any thread count. Then the design rules are repaired in rounds, at most `opt.buffer.rounds`. One timer serves the command: each round brings it up to date with the moves of the round before (it is built again only for an edit it cannot patch, such as a new port), checks the design on the trial placement and handles the nets that violate, per net in the order capacitance, transition, fanout: the driver goes to the first strictly larger cell of its family that meets the limits, else the net gets a tree once, else the driver goes to the first larger cell that fixes the first violating class. Moves that touch the same driver, net or input net are decided by the lowest class and net (`sc_kernel::commit_round`); the rest of the moves of a round are, with `run.self_check` on, checked by the independent check of the edit and committed in one transaction. The loop stops when nothing violates, when a round changes nothing (`OPT0019`: every move is strictly monotone, so they run out) or at the round limit (`OPT0009`). Each violation that is left is reported (`OPT0006` transition, `OPT0007` capacitance, `OPT0008` fanout), a violating net with no move left and no note of its tree gets the reason (`OPT0034`), and the drivers of data nets whose load is left above the gain range of the delay fit of one of their arcs, where estimate mode clamps the delay and slew, are counted (`opt.buffer.repair.total.gain_overloads`, `repair.gain_overloads`) and reported in one warning with the ten worst (`OPT0033`). The timer of the command reads the delays and slews from the Liberty tables whatever `timing.delay_calc` says: estimate mode caps the slew of a driver above the gain range of its fit, so a check in that mode cannot see its transition. The stage estimates of the trees and of the repair read the same tables, the estimate of a driver with the slew the timer has at each of its input pins, else the transition limit the check applies there. The wire RC is that of the knobs `wire.*`. The timer builds no wire for a constant net, and gives a net with at least `timing.hfn.threshold` load terminals the strip bound of its wire instead of a Steiner tree (`TIM0419`): a length and load at or above those of the minimum tree, at a cost linear in the pins. The fanout limit is `set_max_fanout`, else the Liberty limit, else `opt.max_fanout`. The result lists the counts per class before the trees, after them and after the repair, and the moves of each round. A failed run leaves the design as it was.\n\n\
             With `def_out` the command writes the trial placement it ends on, the one of the last count, as DEF 5.8: the flat design (every module instance expanded, cells named by the path of instance names joined with `/` and the local name) with the trial die, rows and I/O pins and every cell, the new buffers included, `PLACED` at its trial position. The positions are not legal and not on the rows or sites. The routing tracks are those of `floorplan.init` without track rules on the trial die (note `FLP0045`). The notes of the track rules and of the DEF writer are reported. It needs `opt.buffer.topology = placed` (`OPT0036`) and a design without a floorplan or placement (`OPT0037`); a cell without a trial place (`OPT0038`) or a design the DEF writer refuses takes the changes of the command back. The file changes nothing else: the design, the result and the metrics are those of the run without it. The statistics in the output count every module instance, and `logic_depth` is the largest depth of one module: paths that cross a module boundary are not followed.",
         )
         .with_examples(const { &[Example::flow(
@@ -281,7 +281,7 @@ impl Command<Ctx> for RepairDesignCmd {
         )
         .with_description(
             "The design-rule repair of `opt.buffer` on the committed placement, as a flow runs it after global placement (remove buffers, place, repair, legalise). It needs a placed, uniquified design and constraints; the timer uses the Steiner wire model of `timing.wire = steiner` with the delay mode and wire RC of the knobs.\n\n\
-            First the trees of buffers that an earlier design-rule step inserted (marked `Repair` in the database) are taken out where a net the tree drives violates a design rule (`OPT0039` for a tree that cannot be taken out, `OPT0040` for the independent check of the edit); a tree that meets the rules stays, so a second run on its own output finds nothing to take out when the first left no violation on such a net. Then the nets at `timing.hfn.threshold` terminals get trees and the violations left are repaired in rounds, as in `opt.buffer`: each new buffer is committed `Placed` at the place the tree gave it, which the legaliser makes legal afterwards.\n\n\
+            First the trees of buffers that an earlier design-rule step inserted (marked `Repair` in the database) are taken out where a net the tree drives violates a design rule as it is (the limits without `opt.buffer.slew_margin` and `opt.buffer.cap_margin`; `OPT0039` for a tree that cannot be taken out, `OPT0040` for the independent check of the edit); a tree whose nets meet the limits stays and a net of it above the margin is repaired where it is, so a second run on its own output finds nothing to take out when the first left no violation on such a net. A net of a kept tree that is above the margin and not above the limit may be left (`OPT0006`, `OPT0034`). Then the nets at `timing.hfn.threshold` terminals get trees and the violations left are repaired in rounds, as in `opt.buffer`: each new buffer is committed `Placed` at the place the tree gave it, which the legaliser makes legal afterwards.\n\n\
             Then the inserted buffers that are no longer needed are taken out again (recovery). A buffer is a candidate when the driver above it, given the buffer's loads, still meets its capacitance, transition and fanout limits by the stage estimate. Candidates are taken in passes: each pass takes, in instance order, those whose input net no other candidate of the pass drives, takes them out in one transaction and keeps the edit when for each of them no class of the net of the driver above, or of a net that a cell of the loads of that net or of the buffer drives, is above its limit by more than before (the late slews, the load and the fanout load by the timer), and the worst late slack at that driver is not below the lesser of its value before and zero; otherwise the edit is undone and tried again without the buffers that got worse, until an edit is kept or none is left. The candidates a wave leaves out (a buffer behind another candidate) are the next wave when it takes nothing out. The passes stop when one takes nothing out, so a second run takes nothing out either (`OPT0043` if an undo fails). A candidate whose driver is a port is not tried.\n\n\
             With `legalize_changed` the buffers the command inserted and the cells it resized then go to the nearest free sites by Abacus in the scope of named cells, in one transaction: the placement uses the window scope: the cells around a changed cell may move to make room (the output `neighbours_moved` counts them) and the repeaters and gates of a live clock tree are held. When the design is not legal apart from the changed cells, the window result is not legal or the scope fails, the note `OPT0056` says so and the changed cells go to free sites with no other cell moving (they must then not overlap the other cells; the cells it places are checked, `PLC0604`). The note `OPT0044` gives the moves; the output `legalized` the count, the moves and the wirelength after it. The design rules in the output are those after it (one more check when the recovery or the placement changed the design).\n\n\
             `opt.buffer.topology` is not read (`OPT0042` when it is set). A failed run leaves the design as it was.",
@@ -1014,15 +1014,7 @@ fn run_body(
     let marked = inserted(&snap)?;
     let mut violating = BTreeSet::new();
     if !marked.is_empty() {
-        let (rm, did, viol, first) = stale(
-            ctx,
-            &snap,
-            &hier0,
-            &marked,
-            &cfg,
-            ex.trees_only.then_some(&tin),
-            &mut st,
-        )?;
+        let (rm, did, viol, first) = stale(ctx, &snap, &hier0, &marked, &cfg, &tin, &mut st)?;
         commits += u32::from(did.is_some());
         st.rows
             .before(first.transition + first.capacitance + first.fanout);
@@ -1241,7 +1233,7 @@ fn stale(
     hier: &Hier<'_>,
     marked: &[sc_core::id::InstId],
     cfg: &TimerCfg<'_>,
-    rule: Option<&TreeIn<'_>>,
+    rule: &TreeIn<'_>,
     st: &mut RepairState,
 ) -> Result<
     (
@@ -1266,6 +1258,19 @@ fn stale(
         .ready()
         .design_rules(sc_timing::drc::DrcNets::All);
     let first = DrcCounts::of(&rep);
+    // The margin steers the repair of a broken net; it never decides that a tree comes out. A
+    // tree goes only where a net of it breaks a limit as it is.
+    let exact = TimerCfg {
+        tk: cfg.tk,
+        wk: cfg.wk,
+        fanout_fallback: cfg.fanout_fallback,
+        margin: sc_timing::drc::LimitMargin::NONE,
+    };
+    let (tm, _) = st.timers.get(&ctx.db, at, &exact, &ctx.env.job)?;
+    let rep = tm
+        .drc_ready(sc_timing::Scenario(0))?
+        .ready()
+        .design_rules(sc_timing::drc::DrcNets::All);
     let viol: BTreeSet<sc_core::id::NetId> = rep
         .records
         .iter()
@@ -1287,18 +1292,9 @@ fn stale(
         flats.dedup();
         flats
     };
-    let (out, did) = match rule {
-        None => remove_trees(
-            ctx,
-            snap,
-            hier,
-            marked,
-            Some(&viol),
-            &|_| true,
-            &marks,
-            &mut st.hier.blocked,
-        )?,
-        Some(tin) if tin.select == Select::Threshold => {
+    let tin = rule;
+    let (out, did) = match () {
+        () if tin.trees_only && tin.select == Select::Threshold => {
             let th = usize::try_from(tin.hk.threshold).unwrap_or(usize::MAX);
             let restored = |t: &sc_opt::remove::Tree| {
                 let sinks: usize = flats_of(tm, t).iter().map(|&f| tm.net_sinks(f)).sum();
@@ -1316,7 +1312,17 @@ fn stale(
                 &mut st.hier.blocked,
             )?
         }
-        Some(tin) => {
+        () if !tin.trees_only => remove_trees(
+            ctx,
+            snap,
+            hier,
+            marked,
+            Some(&viol),
+            &|_| true,
+            &marks,
+            &mut st.hier.blocked,
+        )?,
+        () => {
             let guard = Ready::guard(tm, &ctx.env.job)?;
             let rd = Ready::of(&guard);
             let design = &snap.design;

@@ -10841,6 +10841,42 @@ better = "lower"
 change = { abs = 1 }
 
 [[metric]]
+key = "extract.nets"
+stage = "routing"
+label = "extract: nets"
+unit = ""
+digits = 0
+better = "none"
+
+
+[[metric]]
+key = "extract.nodes"
+stage = "routing"
+label = "extract: nodes"
+unit = ""
+digits = 0
+better = "none"
+
+
+[[metric]]
+key = "extract.resistors"
+stage = "routing"
+label = "extract: resistors"
+unit = ""
+digits = 0
+better = "none"
+
+
+[[metric]]
+key = "extract.ground_ff"
+stage = "routing"
+label = "extract: capacitance to ground in fF"
+unit = ""
+digits = 0
+better = "none"
+
+
+[[metric]]
 key = "antenna.layers.*.violations"
 stage = "routing"
 label = "antenna: violations by layer"
