@@ -3106,9 +3106,10 @@ url = "https://www.veripool.org/verilator/"
 note = "The Verilog simulator that runs the testbench of the SAIF check and writes the SAIF file that io.read_saif reads back."
 
 [verilator-docs]
-title = "Verilator manual, Verilator arguments"
+title = "verilator Arguments"
+publisher = "Verilator Devel 5.055 documentation"
 url = "https://verilator.org/guide/latest/exe_verilator.html"
-note = "Option +libext+<ext>: the extensions searched for library modules, default .v and .sv."
+note = "Option +libext+<ext>[+<ext>][...]: \"Specify the extensions that should be used for finding modules. [...] Note \u201c+libext+\u201d is relatively standard across Verilog tools. Defaults to \u201c.v+.sv\u201d.\" The page says nothing about the case of extensions."
 
 [nist-t-distribution]
 authors = ["NIST/SEMATECH"]
