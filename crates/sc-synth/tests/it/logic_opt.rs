@@ -1,4 +1,4 @@
-//! Why this file is Rust: the pass runs against a fake ABC worker process and hand-built Bit IR with counts of jobs and exchanges, which an IR text case cannot start or count.
+//! Why this file is Rust: it needs the worker oracle (`Engine::Worker` against the fake ABC process, with counts of jobs, exchanges and refusals), the job planner on hand-built jobs and the same result at 1, 8 and 16 threads; the native engine on IR text is in `tests/passes/logic_opt/`.
 //!
 //! The logic optimisation: the jobs of a module, the `abc` exchange, and the pass with the fake
 //! worker `sc-fake-abc` (CI never runs ABC). The modes of the fake are listed in its source.
@@ -743,30 +743,6 @@ fn a_smaller_equal_answer_is_spliced() {
 }
 
 #[test]
-fn a_gain_below_the_threshold_keeps_the_logic() {
-    let (ir0, _) = duplicated();
-    let mut ir = ir0.clone();
-    let o = LogicOptOpts {
-        accept_gain: 0.9,
-        ..opts()
-    };
-    let r = run("strash", &mut ir, &o).unwrap();
-    assert!(ir.content_eq(&ir0));
-    assert_eq!(r.count(JobStatus::BelowGain), 1);
-    assert_eq!(r.diags[0].code().as_str(), "SYN0202");
-    assert!(
-        r.diags[0].message.contains("gain of 0.5000"),
-        "{}",
-        r.diags[0].message
-    );
-    assert!(
-        r.diags[0].message.contains("threshold 0.9000"),
-        "{}",
-        r.diags[0].message
-    );
-}
-
-#[test]
 fn jobs_that_read_each_other_are_spliced_in_order() {
     let (ir0, m) = two_stage();
     let mut ir = ir0.clone();
@@ -884,21 +860,6 @@ fn every_job_of_a_random_module_exports_and_splices_in_order() {
             assert!(equal(&ir, &work, m), "round {round} cuts {cuts}");
         }
     }
-}
-
-#[test]
-fn recipes_zero_runs_nothing() {
-    let (ir0, _) = duplicated();
-    let mut ir = ir0.clone();
-    let rig = Rig::new("strash");
-    let o = LogicOptOpts {
-        recipes: 0,
-        ..opts()
-    };
-    let r = logic_opt(&mut ir, rig.env(), match_lib(), &o).unwrap();
-    assert_eq!(r.jobs.len(), 0);
-    assert!(ir.content_eq(&ir0));
-    assert!(rig.scratch_is_empty());
 }
 
 #[test]
@@ -2184,31 +2145,6 @@ fn the_native_steps_are_the_script_of_the_worker() {
         format!("strash; {}", RECIPE_A_COMMANDS.join("; ")),
         RECIPE_A
     );
-}
-
-#[test]
-fn the_native_engine_splices_a_job_equal_to_the_original() {
-    let (ir0, m) = duplicated();
-    let mut ir = ir0.clone();
-    let r = run("copy", &mut ir, &native_opts(1)).unwrap();
-    assert!(r.diags.is_empty(), "{:?}", r.diags);
-    assert_eq!(r.count(JobStatus::Accepted), 1);
-    assert_eq!(gates(&ir, m), 2);
-    assert!(equal(&ir0, &ir, m));
-}
-
-#[test]
-fn the_native_engine_runs_the_sweeping_script_and_keeps_the_function() {
-    let (ir0, m, _) = multiplier_ir(4);
-    let mut ir = ir0.clone();
-    let o = LogicOptOpts { ..native_opts(2) };
-    let r = run("copy", &mut ir, &o).unwrap();
-    assert!(
-        r.diags.iter().all(|d| d.code().as_str() != "SYN0223"),
-        "{:?}",
-        r.diags
-    );
-    assert!(equal(&ir0, &ir, m));
 }
 
 #[test]

@@ -468,7 +468,7 @@ fn bit_run(case: &Case, name: Option<&str>) -> Result<Outcome, Failure> {
     let before = BitText::read(&case.input, "case").map_err(|d| read_failure(&d))?;
     let text = BitText::read(&case.input, "case").map_err(|d| read_failure(&d))?;
     let gating = has_pass(&case.run, "clock_gating");
-    let libs = gating.then(lib_set);
+    let libs = (gating || has_pass(&case.run, "logic_opt")).then(lib_set);
     let IrText::Bit(text) = run_text(IrText::Bit(text), &case.run, mutation, libs)
         .map_err(|d| failure(&d))?
     else {

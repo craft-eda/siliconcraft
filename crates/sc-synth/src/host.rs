@@ -8,7 +8,7 @@
 //!
 //! - Passes. Only a pass whose `PassMeta::hostable` is set is run here, and only on the IR of
 //!   its anchor: the Word IR passes `canonicalize`, `width_reduce`, `gvn` and `lower`, and the
-//!   Bit IR passes `dce` and `clock_gating`. `lower` and `clock_gating` read the library set
+//!   Bit IR passes `dce`, `clock_gating` and `logic_opt`. `lower`, `clock_gating` and `logic_opt` read the library set
 //!   that [`run_text`] is given. A nest (`modules(..)`) is refused (`SYN1505`): every pass here
 //!   already runs its units in parallel.
 //! - Netlist. [`run_netlist`] runs the pass `insert_ties` on a database that holds the netlist,
@@ -29,7 +29,7 @@
 //!   `add_eq_shared`, `add_ult`; the rules `const_fold` to `or_eq_ult` have none) and `narrow`
 //!   takes `facts`; `lower` takes `controls` (every register control stays on its flop, whatever the library);
 //!   `clock_gating` takes `min_width`, `implication`, `implication_conflicts` and
-//!   `max_candidates` (the knobs `synth.clock_gating.*`). Another option, or a value of another type, is `SYN1504`.
+//!   `max_candidates` (the knobs `synth.clock_gating.*`); `logic_opt` takes the knobs `logic_opt.*` as options (the native engine, no worker) and `dont_use`. Another option, or a value of another type, is `SYN1504`.
 //! - Mutations. [`Mutation`] names the test-only fault hooks of the passes (`fold.<name>`,
 //!   `width_reduce.<rule>`, `facts.<rule>`, `dce.read_register`, `insert_ties.wrong_value` and
 //!   `insert_ties.skip_load`). The pass tests run a case against a mutation and must see
@@ -53,7 +53,8 @@ use crate::clock_gating::{ClockGateOpts, ClockGateRefinement, ClockGating};
 use crate::codes::{SYN0110, SYN1214, SYN1501, SYN1502, SYN1503, SYN1504, SYN1505, SYN1506};
 use crate::dce::{BitRefinement, BitSubject, Dce, DceFault};
 use crate::insert_ties::{InsertTies, TieFault, TieKnobs};
-use crate::knobs::{ClockGateKnobs, DatapathKnobs};
+use crate::knobs::{ClockGateKnobs, DatapathKnobs, LogicOptKnobs};
+use crate::logic_opt::LogicOpt;
 use crate::lower::LowerOpts;
 use crate::lower_pass::{Lower, LowerRefinement};
 use crate::map::{MapOpts, NoScanTwin, ScanMap};
@@ -403,6 +404,7 @@ fn env(step: &str) -> Env {
         .chain(TieKnobs::defs())
         .chain(DatapathKnobs::defs())
         .chain(ClockGateKnobs::defs())
+        .chain(LogicOptKnobs::defs())
         .chain(CheckKnobs::defs())
         .chain(SatKnobs::defs())
     {
@@ -516,7 +518,7 @@ pub fn run_word(
 }
 
 /// The passes that run on a Bit IR text.
-pub const BIT_PASSES: &[PassMeta] = &[Dce::META, ClockGating::META];
+pub const BIT_PASSES: &[PassMeta] = &[Dce::META, ClockGating::META, LogicOpt::META];
 
 fn bit_subject(text: &BitText, libs: Option<&Arc<LibSet>>) -> BitSubject {
     BitSubject {
@@ -614,6 +616,47 @@ fn clock_gating_pass(
     run_pass(env, &mut pass, subject, &refinement).map(|_| ())
 }
 
+/// Runs the pass `logic_opt` of `spec` on `subject`: its options are the knobs `logic_opt.*` (the
+/// engine is the native one by default), and `dont_use` is `synth.dont_use`. A library set is
+/// needed (`SYN0207` without).
+fn logic_opt_pass(
+    subject: &mut BitSubject,
+    spec: &PassSpec,
+    env: &mut Env,
+) -> Result<(), Diagnostic> {
+    let defs = LogicOptKnobs::defs();
+    for (k, v) in &spec.options {
+        let (name, value) = if k == "dont_use" {
+            ("synth.dont_use".to_owned(), v.clone())
+        } else {
+            let name = format!("logic_opt.{k}");
+            let Some(def) = defs.iter().find(|d| d.name == name) else {
+                return Err(err(
+                    SYN1504,
+                    format!(
+                        "column {}: `logic_opt` has no option `{k}`; the options are dont_use and {}",
+                        spec.column,
+                        defs.iter()
+                            .map(|d| d.name.trim_start_matches("logic_opt."))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                ));
+            };
+            let value = def.check(v).map_err(|d| {
+                err(
+                    SYN1504,
+                    format!("column {}: option `{k}` of `logic_opt`: {}", spec.column, d.message),
+                )
+            })?;
+            (name, value)
+        };
+        env.knobs.insert(name, value);
+    }
+    let mut pass = LogicOpt::default();
+    run_pass(env, &mut pass, subject, &sc_pass::NoCheck).map(|_| ())
+}
+
 /// Runs the Bit IR passes `specs` on `subject`, in order.
 fn bit_segment(
     subject: &mut BitSubject,
@@ -625,13 +668,15 @@ fn bit_segment(
     for s in specs {
         if s.name == Dce::META.name {
             no_options(s)?;
-        } else if s.name != ClockGating::META.name {
+        } else if s.name != ClockGating::META.name && s.name != LogicOpt::META.name {
             return Err(unknown_pass(s, BIT_PASSES));
         }
     }
     for s in specs {
         if s.name == ClockGating::META.name {
             clock_gating_pass(subject, s, env, libs)?;
+        } else if s.name == LogicOpt::META.name {
+            logic_opt_pass(subject, s, env)?;
         } else {
             let mut pass = Dce::default();
             if let Some(Mutation::Dce(f)) = mutation {
