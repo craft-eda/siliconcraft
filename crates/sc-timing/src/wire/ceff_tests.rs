@@ -663,3 +663,60 @@ fn the_crossing_search_agrees_with_a_long_bisection() {
         }
     }
 }
+
+/// The early stop of the inner solve of the ramp leaves the bits of the full run, for a fixed
+/// point and for a 2-cycle, on seeded random models and the models of the unit tests.
+#[test]
+fn the_early_stop_of_the_ramp_solve_keeps_every_bit_of_the_full_run() {
+    let (p, id) = setup();
+    let a = &p.arcs_of(id)[0];
+    let thr = p.pins_of(id)[1].thresholds;
+    let dc = calc(DelayMode::Correlate);
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut unit = move || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        f64::from((state >> 32) as u32) / 4_294_967_296.0
+    };
+    let (mut compared, mut oks) = (0, 0);
+    for case in 0..4000 {
+        let edge = if case % 2 == 0 { Rf::Rise } else { Rf::Fall };
+        let fr = progress(&thr, edge);
+        let pi = Pi {
+            c1: 0.5 + 60.0 * unit(),
+            r: 0.05 + 8.0 * unit(),
+            c2: 0.5 + 40.0 * unit(),
+        };
+        let in_slew = 1.0 + 100.0 * unit();
+        let at_total = dc.arc(&p, a, in_slew, pi.total(), edge).unwrap();
+        let rd = driver_resistance(at_total, pi.total(), &fr, thr.derate);
+        let model = Model {
+            pi,
+            rd,
+            single: case % 7 == 0,
+            fr,
+            derate: thr.derate,
+            inner_steps: INNER_STEPS,
+        };
+        let ce = pi.total() * (0.2 + 0.8 * unit());
+        let tab = dc.arc(&p, a, in_slew, ce, edge).unwrap();
+        let (early, full) = (
+            model.ramp_steps(ce, tab, true),
+            model.ramp_steps(ce, tab, false),
+        );
+        compared += 1;
+        match (early, full) {
+            (Ok(e), Ok(f)) => {
+                oks += 1;
+                assert_eq!(
+                    (e.0.to_bits(), e.1.to_bits()),
+                    (f.0.to_bits(), f.1.to_bits()),
+                    "case {case}: {pi:?} ce {ce}"
+                );
+            }
+            (e, f) => assert_eq!(e, f, "case {case}"),
+        }
+    }
+    assert!(oks > 1000, "{oks} of {compared} solved");
+}

@@ -162,6 +162,11 @@ pub(super) fn progress(thr: &PinThr, edge: Rf) -> Frac {
     }
 }
 
+/// Whether two points have the same bits.
+fn same_bits(a: [f64; 2], b: [f64; 2]) -> bool {
+    a[0].to_bits() == b[0].to_bits() && a[1].to_bits() == b[1].to_bits()
+}
+
 /// What the solve needs to know about the driver and its load.
 struct Model {
     pi: Pi,
@@ -188,6 +193,11 @@ impl Model {
     /// The ramp (`t0`, `dt`) for the effective capacitance `ce` whose table values are `tab`:
     /// the root of eq. (11), from the guess of eq. (17).
     fn ramp(&self, ce: f64, tab: ArcOut) -> Result<(f64, f64), Failure> {
+        self.ramp_steps(ce, tab, true)
+    }
+
+    /// [`Model::ramp`] with the early stop switched by `early`; without it every step runs.
+    fn ramp_steps(&self, ce: f64, tab: ArcOut, early: bool) -> Result<(f64, f64), Failure> {
         let (t_lo, t_th, dt0) = self.times(tab);
         if dt0.is_nan() || dt0 <= 0.0 {
             return Err(Failure::NotFinite);
@@ -201,7 +211,16 @@ impl Model {
                 ramp_response(t_lo, x[0], x[1], tau) - f.lo,
             ]
         };
-        for _ in 0..self.inner_steps {
+        // One step is a function of `x` alone (`dt0`, `tau` and the thresholds are fixed for the
+        // call), so the sequence is deterministic. When a step returns the bits of its input,
+        // every further step returns them too; when it returns the bits of the input before
+        // that one, the sequence repeats with period 2. Stopping there leaves the bits the
+        // full `inner_steps` steps leave: a fixed point stays, and a 2-cycle is at the second
+        // member when an odd number of steps is left. A step that failed would have failed
+        // at the same `x` before, so no failure is skipped.
+        let mut prev: Option<[f64; 2]> = None;
+        let mut step = 0;
+        while step < self.inner_steps {
             let r0 = resid(&x);
             let mut j = [[0.0; 2]; 2];
             for k in 0..2 {
@@ -214,8 +233,20 @@ impl Model {
                 }
             }
             let d = solve(j, r0).ok_or(Failure::NotFinite)?;
-            x[0] -= d[0];
-            x[1] = (x[1] - d[1]).max(1e-3 * dt0);
+            let next = [x[0] - d[0], (x[1] - d[1]).max(1e-3 * dt0)];
+            step += 1;
+            if early && same_bits(next, x) {
+                break;
+            }
+            if early && prev.is_some_and(|p| same_bits(next, p)) {
+                // `next` is the member before `x`; the steps left alternate `x`, `next`, ...
+                if (self.inner_steps - step).is_multiple_of(2) {
+                    x = next;
+                }
+                break;
+            }
+            prev = Some(x);
+            x = next;
         }
         let r = resid(&x);
         if !(x[1].is_finite() && x[0].is_finite() && r.iter().all(|v| v.is_finite())) {
