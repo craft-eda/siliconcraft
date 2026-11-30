@@ -568,12 +568,11 @@ impl fmt::Display for PinName<'_> {
                     .as_deref()
                     .unwrap_or_default(),
             )?;
-            write!(
-                f,
-                "{}/{}",
-                d.names.get(d.insts.name.get(inst).raw()),
-                d.names.get(d.pins.port.get(p).raw())
-            )?;
+            let inst_name = d.names.get(d.insts.name.get(inst).raw());
+            let pin_name = d.names.get(d.pins.port.get(p).raw());
+            for part in sc_core::hier_name::object_parts(inst_name, pin_name) {
+                f.write_str(part)?;
+            }
         }
         Ok(())
     }

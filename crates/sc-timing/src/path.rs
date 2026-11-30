@@ -410,7 +410,9 @@ type Best = Option<(f64, ArcId, Rf)>;
 
 /// The name of the instance of a pin name, or the name itself for a port.
 fn instance_of(pin: &str) -> String {
-    pin.rsplit_once('/').map_or(pin, |p| p.0).to_owned()
+    sc_core::hier_name::split_pin(pin)
+        .map_or(pin, |(i, _)| i)
+        .to_owned()
 }
 
 impl Timer {

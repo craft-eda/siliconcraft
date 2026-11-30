@@ -73,7 +73,9 @@ pub(super) fn lib_pin_cap(
     text: &str,
     mm: MinMax,
 ) -> Result<f64, String> {
-    let parts: Vec<&str> = text.split('/').collect();
+    let Ok(parts) = sc_core::hier_name::parse(sc_core::hier_name::Form::Flat, text) else {
+        return Err("write the library pin as `library/cell/pin`".to_owned());
+    };
     let [library, cell, pin] = parts[..] else {
         return Err("write the library pin as `library/cell/pin`".to_owned());
     };

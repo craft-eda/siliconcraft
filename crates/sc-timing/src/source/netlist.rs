@@ -860,7 +860,7 @@ impl NetlistSource {
             let Some(&flat) = by_name.get(&key) else {
                 continue;
             };
-            let mut pin = format!("{}/{}", rec.str(inst.path), rec.str(p.name));
+            let mut pin = super::join_pin(rec.str(inst.path), rec.str(p.name));
             if let Some(b) = p.bit {
                 pin = format!("{pin}[{b}]");
             }
@@ -882,10 +882,10 @@ impl NetlistSource {
     /// inout all of them. The instance is the path of the name of the pin; a cell is inside when
     /// its name starts with that path. The ports of the top module on the net count as outside.
     fn recorded_far(&self, h: &HierPin) -> Vec<SrcPin> {
-        let Some((scope, _)) = h.name.rsplit_once('/') else {
+        let Some((scope, _)) = sc_core::hier_name::split_pin(&h.name) else {
             return Vec::new();
         };
-        let prefix = format!("{scope}/");
+        let prefix = sc_core::hier_name::scope_prefix_parts("", scope).concat();
         let adj = self.adj();
         let mut out: Vec<SrcPin> = Vec::new();
         let members = self.members_table();
@@ -1006,10 +1006,9 @@ impl NetlistSource {
             return self.port_name(pin.0 - self.flat.pin_base);
         }
         let inst = self.d.pins.inst.get(pin.0).raw();
-        format!(
-            "{}/{}",
-            self.inst_name(inst),
-            self.d.names.get(self.d.pins.port.get(pin.0).raw())
+        super::join_pin(
+            &self.inst_name(inst),
+            self.d.names.get(self.d.pins.port.get(pin.0).raw()),
         )
     }
 
@@ -1236,7 +1235,7 @@ impl ObjectIndex for NetlistSource {
             .d
             .ext::<sc_db::HierRecord>(&sc_db::HIER)
             .filter(|r| r.is_flat())
-            && pattern.as_str().contains('/')
+            && sc_core::hier_name::has_sep(pattern.as_str())
         {
             scan(self.hier_rec.get_or_init(|| {
                 let mut m = BTreeMap::new();
