@@ -30,7 +30,8 @@ use sc_grid::rudy::RudyEstimator;
 use sc_kernel::{Env, Job, run_at};
 use sc_place::gp::filler;
 use sc_place::gp::routability::{
-    Inflation, Measured, Rationed, Sizing, Verdict, congestion, next_sizes, utilisation,
+    HOT_TARGET, HOT_USE, Inflation, Measured, Rationed, Sizing, TARGET_CAP, Verdict, apply,
+    bin_shape, congestion, is_idle, next_sizes, utilisation,
 };
 use sc_place::knobs::{GlobalKnobs, RoutabilityKnobs};
 use sc_place::rudy::{DEMAND_FRAC_BITS, rudy};
@@ -754,7 +755,7 @@ fn removed_fillers_carry_no_area_and_the_target_density_can_rise() {
     assert_eq!(d.fillers(), (plan.count, plan.count));
     assert_eq!(d.size(n + plan.count - 1), (plan.w, plan.h));
     assert_eq!(d.target(), 0.7);
-    d.set_target(&m, 0.8);
+    d.set_target(0.8);
     assert_eq!(d.target(), 0.8);
 }
 
@@ -1845,4 +1846,197 @@ fn a_run_with_pins_and_no_pass_still_has_the_adjusted_sizes_and_says_so() {
     })
     .unwrap();
     assert!(bits[..plain.len()] != plain[..]);
+}
+
+fn weighted(shape: &[f64], cover: &[f64]) -> f64 {
+    shape.iter().zip(cover).map(|(s, c)| s * c).sum()
+}
+
+#[test]
+fn the_raise_follows_the_room_of_each_bin_and_keeps_the_covered_mean() {
+    // Bin 0 is lowered to 0.5. The free bins have the rooms 0.8, 0.4 and 0.2 (and one has no
+    // cover): the raise of a bin is `k * room` with `k` such that the covered sum is kept, here
+    // `0.5 / (0.8 + 0.4 + 0.2) = 0.5 / 1.4`.
+    let lower = [0.5, 1.0, 1.0, 1.0, 1.0];
+    let room = [0.0, 0.8, 0.4, 0.2, 0.9];
+    let cover = [1.0, 1.0, 1.0, 1.0, 0.0];
+    let s = bin_shape(&lower, &room, &cover, 2.0);
+    let k = 0.5 / 1.4;
+    assert_eq!(s[0], 0.5);
+    for (i, r) in [(1, 0.8), (2, 0.4), (3, 0.2)] {
+        assert!((s[i] - (1.0 + k * r)).abs() < 1e-9, "{i}: {}", s[i]);
+    }
+    assert!((weighted(&s, &cover) - weighted(&[1.0; 5], &cover)).abs() < 1e-9);
+    // A bin with more room rises more.
+    assert!(s[1] > s[2] && s[2] > s[3] && s[3] > 1.0);
+    // The same room in every bin is the common raise.
+    let flat = bin_shape(&lower, &[0.5; 5], &cover, 2.0);
+    assert!((flat[1] - flat[2]).abs() < 1e-9 && (flat[1] - (1.0 + 0.5 / 3.0)).abs() < 1e-9);
+}
+
+#[test]
+fn the_raise_stops_at_the_cap_bin_by_bin_and_cuts_the_lowering_to_what_the_rest_can_take() {
+    let cover = [1.0, 1.0, 1.0];
+    // Rooms 0.8 and 0.2, the cap 1.1 (a raise of 0.1 at most). The deficit 0.14 needs
+    // `min(0.1, 0.8 k) + min(0.1, 0.2 k) = 0.14`: the first bin is at the cap from k = 0.125, so
+    // `0.1 + 0.2 k = 0.14` and `k = 0.2`: the rises are 0.1 and 0.04.
+    let s = bin_shape(&[0.86, 1.0, 1.0], &[0.0, 0.8, 0.2], &cover, 1.1);
+    assert_eq!(s[0], 0.86);
+    assert!(
+        (s[1] - 1.1).abs() < 1e-9 && (s[2] - 1.04).abs() < 1e-9,
+        "{s:?}"
+    );
+    assert!((weighted(&s, &cover) - 3.0).abs() < 1e-9);
+    // The deficit 0.6 is more than both can take (0.2): all are at the cap and the lowering is
+    // cut by one factor, 0.2 / 0.6, to 1 - 0.6 / 3 = 0.8.
+    let s = bin_shape(&[0.4, 1.0, 1.0], &[0.0, 0.8, 0.2], &cover, 1.1);
+    assert!(
+        (s[1] - 1.1).abs() < 1e-9 && (s[2] - 1.1).abs() < 1e-9,
+        "{s:?}"
+    );
+    assert!((s[0] - 0.8).abs() < 1e-9, "{s:?}");
+    assert!((weighted(&s, &cover) - 3.0).abs() < 1e-9);
+    // Nothing lowered, nothing free to rise, or no room under the cap: the same target everywhere.
+    let one = [1.0, 1.0];
+    assert_eq!(bin_shape(&[1.0, 1.0], &one, &one, 1.2), [] as [f64; 0]);
+    assert_eq!(bin_shape(&[0.5, 0.5], &one, &one, 1.2), [] as [f64; 0]);
+    assert_eq!(bin_shape(&[0.4, 1.0], &one, &one, 1.0), [] as [f64; 0]);
+}
+
+#[test]
+fn a_shape_moves_the_charge_of_the_density_model() {
+    let m = synth(500);
+    let gk = GlobalKnobs {
+        target_density: 0.7,
+        ..GlobalKnobs::default()
+    };
+    let plan = filler::plan(&m, &gk).unwrap();
+    let mut d = Density::new(&m, &plan, &gk).unwrap();
+    let flat = d.fixed_density();
+    let n = d.bins() * d.bins();
+    // All ones is the flat model.
+    d.set_shape(&vec![1.0; n]);
+    for (a, b) in d.fixed_density().iter().zip(&flat) {
+        assert!((a - b).abs() < 1e-8, "{a} {b}");
+    }
+    // The first bin is lowered to 0.5 of the target and the rest raised: the fixed charge of a
+    // covered bin is rho_t (s_max - s_b c_b), so the lowered bin holds more of it.
+    let cover = d.cover();
+    let mut s = vec![1.2; n];
+    s[0] = 0.5;
+    d.set_shape(&s);
+    let f = d.fixed_density();
+    let want = 0.7 * (1.2 - 0.5 * cover[0]);
+    assert!((f[0] - want).abs() < 1e-8, "{} {want}", f[0]);
+    let want1 = 0.7 * (1.2 - 1.2 * cover[1]);
+    assert!((f[1] - want1).abs() < 1e-8, "{} {want1}", f[1]);
+    d.set_shape(&[]);
+    assert_eq!(d.shape(), [] as [f64; 0]);
+    assert_eq!(d.fixed_density(), flat);
+}
+
+#[test]
+fn bins_under_a_tile_at_the_use_bar_take_the_hot_target_and_the_others_rise() {
+    let h = hand();
+    // The home tile is exactly at the bar, every other tile below it.
+    let u = h.util(0.3, &[(HOME, HOT_USE)]);
+    let (st, _) = h.next(&u, &h.state(), 1e18);
+    let n = h.d.bins() * h.d.bins();
+    assert_eq!(st.shape.len(), n);
+    let g = h.map.grid();
+    let (xs, ys) = (g.x_span(HOME.0), g.y_span(HOME.1));
+    let cover = h.d.cover();
+    let mut hot = 0;
+    for b in 0..n {
+        let (cx, cy) = h.d.bin_centre(b);
+        let inside = cx >= f64::from(xs.0)
+            && cx < f64::from(xs.1)
+            && cy >= f64::from(ys.0)
+            && cy < f64::from(ys.1);
+        if inside {
+            hot += 1;
+            assert!(
+                (st.shape[b] - HOT_TARGET / st.target).abs() < 1e-12,
+                "{b}: {}",
+                st.shape[b]
+            );
+        } else {
+            assert!(st.shape[b] > 1.0, "{b}: {}", st.shape[b]);
+            assert!(st.shape[b] <= TARGET_CAP / st.target + 1e-12, "{b}");
+        }
+    }
+    assert!(hot > 0, "the home tile holds a bin centre");
+    // The covered mean of the target is kept.
+    let kept: f64 = st.shape.iter().zip(&cover).map(|(s, c)| s * c).sum();
+    let all: f64 = cover.iter().sum();
+    assert!((kept - all).abs() < 1e-9 * all, "{kept} {all}");
+    // The raise follows the room of the tile under each bin: with the use 0.7 in the tiles of the
+    // first half of the columns and 0.2 in the others, the bins over the first take less.
+    let g = h.map.grid();
+    let mut set = vec![(HOME, HOT_USE)];
+    for i in 0..g.axis()[0].n() / 2 {
+        for j in 0..g.axis()[1].n() {
+            if (i, j) != HOME {
+                set.push(((i, j), 0.7));
+            }
+        }
+    }
+    let (rooms, _) = h.next(&h.util(0.2, &set), &h.state(), 1e18);
+    let free: Vec<f64> = rooms.shape.iter().copied().filter(|&v| v > 1.0).collect();
+    let (lo, hi) = free
+        .iter()
+        .fold((f64::MAX, 0.0_f64), |(l, u), &v| (l.min(v), u.max(v)));
+    assert!(hi > lo + 1e-6, "the raise differs between bins: {lo} {hi}");
+    // Just below the bar nothing is lowered.
+    let u = h.util(0.3, &[(HOME, HOT_USE - 1e-9)]);
+    let (cool, _) = h.next(&u, &h.state(), 1e18);
+    assert_eq!(cool.shape, [] as [f64; 0]);
+}
+
+#[test]
+fn a_changed_shape_is_work_when_no_cell_asks_for_area() {
+    let h = hand();
+    let st = h.state();
+    // Every tile is below use 1, so no cell has a congestion and none asks for area; the home
+    // tile is above the bar, so the shape is new.
+    let (hot, r) = h.next(&h.util(0.3, &[(HOME, 0.9)]), &st, 1e18);
+    assert_eq!((r.wanted, r.freed), (0.0, 0.0));
+    assert_ne!(hot.shape, [] as [f64; 0]);
+    assert!(!is_idle(&r, &st, &hot), "a new shape is work");
+    // The same map again with that shape in force: nothing changes.
+    let (again, r2) = h.next(&h.util(0.3, &[(HOME, 0.9)]), &hot, 1e18);
+    assert!(is_idle(&r2, &hot, &again));
+    // No tile at the bar, no shape and none before: idle.
+    let (cool, r3) = h.next(&h.util(0.3, &[]), &st, 1e18);
+    assert!(cool.shape.is_empty() && is_idle(&r3, &st, &cool));
+    // A cell that asks for area is work whatever the shape.
+    let (grow, r4) = h.next(&h.util(0.3, &[(HOME, 2.0)]), &st, 1e18);
+    assert!(r4.wanted > 0.0 && !is_idle(&r4, &st, &grow));
+}
+
+#[test]
+fn going_back_to_a_pass_brings_back_its_shape_sizes_and_target() {
+    let mut h = hand();
+    let st = h.state();
+    // Two passes with other shapes, fillers and targets.
+    let n = h.d.bins() * h.d.bins();
+    let mut a = st.clone();
+    a.shape = vec![1.0; n];
+    a.shape[0] = 0.5;
+    a.fillers = st.fillers - 1;
+    a.target = 0.8;
+    let mut b = st.clone();
+    b.shape = vec![1.0; n];
+    b.shape[1] = 0.5;
+    b.target = 0.85;
+    apply(&mut h.d, &h.m, &b);
+    assert_eq!(h.d.shape(), &b.shape[..]);
+    // The best pass is the first one: its shape, its fillers and its target come back.
+    apply(&mut h.d, &h.m, &a);
+    assert_eq!(h.d.shape(), &a.shape[..]);
+    assert_eq!(h.d.fillers().1, a.fillers);
+    assert_eq!(h.d.target(), a.target);
+    // And the state before the first pass has no shape.
+    apply(&mut h.d, &h.m, &st);
+    assert_eq!(h.d.shape(), [] as [f64; 0]);
 }

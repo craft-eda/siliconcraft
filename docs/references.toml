@@ -464,6 +464,36 @@ year = 2009
 authors = ["Tao Lin", "Chris Chu"]
 title = "POLAR 2.0: An Effective Routability-Driven Placer"
 
+[simplr11]
+authors = ["Myung-Chul Kim", "Jin Hu", "Dong-Jin Lee", "Igor L. Markov"]
+title = "A SimPLR Method for Routability-driven Placement"
+venue = "ICCAD"
+year = 2011
+
+[goalplace24]
+authors = ["Anthony Agnesina", "Rongjian Liang", "Geraldo Pradipta", "Anand Rajaram", "Haoxing Ren"]
+title = "GOALPlace: Begin with the End in Mind"
+venue = "arXiv"
+year = 2024
+url = "https://arxiv.org/abs/2407.04579"
+
+[ntuplace4h14]
+authors = [
+  "Meng-Kai Hsu",
+  "Yi-Fang Chen",
+  "Chau-Chin Huang",
+  "Sheng Chou",
+  "Tzu-Hen Lin",
+  "Tung-Chieh Chen",
+  "Yao-Wen Chang",
+]
+title = "NTUplace4h: A Novel Routability-Driven Placement Algorithm for Hierarchical Mixed-Size Circuit Designs"
+venue = "IEEE TCAD"
+volume = "33(12)"
+pages = "1914-1927"
+year = 2014
+doi = "10.1109/TCAD.2014.2360453"
+
 [ntuplace4dr18]
 authors = [
   "Chau-Chin Huang",

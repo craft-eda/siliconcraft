@@ -35,6 +35,16 @@
 //!   segments (a gap between rows, a blockage, a fixed object) is one fixed charge of density
 //!   `rho_t` times the share of the bin that no segment covers. It is computed once.
 //!
+//! - A shape ([`Density::set_shape`]) gives each bin a factor `s_b` on the target density (the
+//!   routability passes lower it under congested tiles; `NTUplace4dr`, TCAD 2018, Eq. 1 and 2, caps
+//!   the area of bin `b` at `t_b` times its free area). The total density at equilibrium is the
+//!   same in every bin, so the fixed charge of bin `b` is `rho_t (s_max - s_b c_b)` with `c_b`
+//!   the share covered by rows: the cells and fillers then take `rho_t s_b c_b` of it. With
+//!   all `s_b` 1 this is the charge above, and without a shape the code path is the integer one
+//!   above bit for bit. The capacity of a block in the overflow is the sum of `rho_t s_b c_b`
+//!   over its bins, so a bin no row covers adds none; the flat capacity `rho_t` per bin is kept
+//!   as it was, so a shape of ones differs from no shape in the bins that rows cover in part.
+//!
 //! Charges are added in fixed point ([`CHARGE_SCALE`], a bin area is the unit), so the map does
 //! not depend on the order of the additions: the threads add into one `FixedAccum`.
 //!
@@ -304,6 +314,12 @@ pub struct Density {
     group: (usize, usize),
     /// The fixed and dark charge, in shares of a bin ([`CHARGE_SCALE`]).
     fixed: Vec<i64>,
+    /// The share of each bin that the row segments cover, in shares of a bin
+    /// ([`CHARGE_SCALE`]).
+    cover: Vec<i64>,
+    /// The factor on the target density of each bin ([`Density::set_shape`]); empty for the same
+    /// target in every bin.
+    shape: Vec<f64>,
     /// The smoothed movable charge, the filler charge and the unsmoothed movable area of the
     /// last [`Density::charge`], in shares of a bin.
     mov: Vec<i64>,
@@ -410,6 +426,8 @@ impl Density {
             fillers_live: plan.count,
             grow: grown.then_some(half),
             fixed: Vec::new(),
+            cover: Vec::new(),
+            shape: Vec::new(),
             mov: vec![0; cells],
             raw: vec![0; cells],
             fill: vec![0; cells],
@@ -417,7 +435,8 @@ impl Density {
             ex: vec![0.0; cells],
             ey: vec![0.0; cells],
         };
-        d.fixed = d.dark_charge(&m.rows.segments, m.rows.height);
+        d.cover = d.cover_of(&m.rows.segments, m.rows.height);
+        d.fixed = d.dark_charge();
         Ok(d)
     }
 
@@ -443,13 +462,13 @@ impl Density {
                 ),
             ));
         }
-        self.fixed = self.dark_charge(segs, row_h);
+        self.cover = self.cover_of(segs, row_h);
+        self.fixed = self.dark_charge();
         Ok(())
     }
 
-    /// The fixed and dark charge: `rho_t` times the share of each bin that no row segment
-    /// covers (ePlace15 section 3.2, dark nodes and density scaling).
-    fn dark_charge(&self, segs: &[Segment], row_h: i32) -> Vec<i64> {
+    /// The share of each bin that the row segments cover.
+    fn cover_of(&self, segs: &[Segment], row_h: i32) -> Vec<i64> {
         let cells = self.grid.m * self.grid.m;
         let cover = FixedAccum::new(cells);
         let unit = self.grid.bw * self.grid.bh;
@@ -463,16 +482,81 @@ impl Density {
                 }
             });
         });
+        cover.into_vec()
+    }
+
+    /// The fixed and dark charge: `rho_t` times the share of each bin that no row segment
+    /// covers (ePlace15 section 3.2, dark nodes and density scaling). With a shape
+    /// ([`Density::set_shape`]) the target of bin `b` is `rho_t s_b` and the charge is
+    /// `rho_t (s_max - s_b c_b)` with `c_b` the covered share: the total density at equilibrium
+    /// is `rho_t s_max` in every bin, so the cells and fillers take `rho_t s_b c_b` of bin `b`.
+    /// Without a shape `s_b` is 1 and this is `rho_t (1 - c_b)`.
+    fn dark_charge(&self) -> Vec<i64> {
         let one = i128::from(CHARGE_SCALE.to_fixed(1.0).unwrap_or(0));
         let t = i128::from(CHARGE_SCALE.to_fixed(self.target).unwrap_or(0));
-        cover
-            .into_vec()
-            .into_iter()
-            .map(|c| {
-                let free = one - i128::from(c).min(one);
-                i64::try_from(free * t / one.max(1)).unwrap_or(0)
-            })
+        if self.shape.is_empty() {
+            return self
+                .cover
+                .iter()
+                .map(|&c| {
+                    let free = one - i128::from(c).min(one);
+                    i64::try_from(free * t / one.max(1)).unwrap_or(0)
+                })
+                .collect();
+        }
+        let top = self.shape.iter().copied().fold(0.0_f64, f64::max);
+        let mut out = vec![0_i64; self.cover.len()];
+        for_chunks_mut(&mut out, GRAIN, |start, chunk| {
+            for (k, o) in chunk.iter_mut().enumerate() {
+                let c = CHARGE_SCALE.to_f64(self.cover[start + k]).min(1.0);
+                let v = self.target * (top - self.shape[start + k] * c);
+                *o = CHARGE_SCALE.to_fixed(v.max(0.0)).unwrap_or(0);
+            }
+        });
+        out
+    }
+
+    /// Sets the factor on the target density of every bin to `shape` (one entry per bin, in the
+    /// order of the maps; empty for the same target in every bin) and takes the dark charge and
+    /// the capacity of the overflow at it again. The caller keeps the sum of `shape[b] * cover[b]`
+    /// equal to that of `cover` ([`Density::cover`]), so the fillers still fill the whitespace to
+    /// the target density.
+    ///
+    /// # Panics
+    ///
+    /// When `shape` is neither empty nor of one entry per bin.
+    pub fn set_shape(&mut self, shape: &[f64]) {
+        assert!(
+            shape.is_empty() || shape.len() == self.cover.len(),
+            "one factor per bin"
+        );
+        self.shape = shape.to_vec();
+        self.fixed = self.dark_charge();
+    }
+
+    /// The factor on the target density of every bin; empty when it is the same in every bin.
+    #[must_use]
+    pub fn shape(&self) -> &[f64] {
+        &self.shape
+    }
+
+    /// The share of each bin that the row segments cover, in the order of the maps.
+    #[must_use]
+    pub fn cover(&self) -> Vec<f64> {
+        self.cover
+            .iter()
+            .map(|&c| CHARGE_SCALE.to_f64(c).min(1.0))
             .collect()
+    }
+
+    /// The centre of bin `b` (the order of the maps).
+    #[must_use]
+    pub fn bin_centre(&self, b: usize) -> (f64, f64) {
+        let (ix, iy) = (b / self.grid.m, b % self.grid.m);
+        (
+            self.grid.x0 + (ix as f64 + 0.5) * self.grid.bw,
+            self.grid.y0 + (iy as f64 + 0.5) * self.grid.bh,
+        )
     }
 
     /// The lower-left corner of the charge box of object `i`: its position, moved back by half
@@ -555,12 +639,12 @@ impl Density {
         self.fillers_live = live;
     }
 
-    /// Sets the target density to `target` and takes the dark charge of the row segments of
-    /// `m` at it again (the charge of the part of the core that no row covers is `rho_t` times
-    /// its share of a bin).
-    pub fn set_target(&mut self, m: &PlaceModel, target: f64) {
+    /// Sets the target density to `target` and takes the dark charge of the row segments at it
+    /// again (the charge of the part of the core that no row covers is `rho_t` times its share
+    /// of a bin; the shape of [`Density::set_shape`] stays).
+    pub fn set_target(&mut self, target: f64) {
         self.target = target;
-        self.fixed = self.dark_charge(&m.rows.segments, m.rows.height);
+        self.fixed = self.dark_charge();
     }
 
     /// Sets the area of every movable object to its base area times `ratio[i]` (the sides by the
@@ -866,8 +950,21 @@ impl Density {
                     }
                 }
                 // At most `bins_max` squared bins, far inside i128.
-                let n = i128::try_from(xs.len() * ys.len()).unwrap_or(0);
-                excess += (sum - t * n).max(0);
+                let cap = if self.shape.is_empty() {
+                    let n = i128::try_from(xs.len() * ys.len()).unwrap_or(0);
+                    t * n
+                } else {
+                    let mut cap = 0_i128;
+                    for ix in xs.clone() {
+                        for iy in ys.clone() {
+                            let c = CHARGE_SCALE.to_f64(self.cover[ix * m + iy]).min(1.0);
+                            let v = self.target * self.shape[ix * m + iy] * c;
+                            cap += i128::from(CHARGE_SCALE.to_fixed(v).unwrap_or(0));
+                        }
+                    }
+                    cap
+                };
+                excess += (sum - cap).max(0);
             }
             out[0] = excess;
         });

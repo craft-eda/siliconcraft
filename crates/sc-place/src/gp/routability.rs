@@ -46,6 +46,16 @@
 //!    put back for freed area ([`crate::gp::Density::set_fillers`]). When more than one filler
 //!    of area is not covered, the target density becomes (cells + remaining fillers) /
 //!    whitespace ([`crate::gp::Density::set_target`]).
+//!    The target density of each bin follows the map too ([`bin_shape`], `bin_shapes`):
+//!    `NTUplace4dr` (TCAD 2018, section V-D, Eq. 1, 2, 23 and 24) caps the area in bin `b` at
+//!    `t_b (w h - P_b)` and its congestion removal lowers `t_b` in congested bins; `SimPLR` (ICCAD
+//!    2011, Eq. 15) keeps the total feasible by one global target of at most 0.95. Ours: the bins
+//!    under a tile of use [`HOT_USE`] or more take the target [`HOT_TARGET`], and every other bin
+//!    rises in proportion to its routing room (one minus the use of its tile), up to
+//!    [`TARGET_CAP`], so that the target density summed over the
+//!    covered area is that of the flat target and the fillers still fill the whitespace to it
+//!    ([`crate::gp::Density::set_shape`]). The shape is recomputed from each measured map, so
+//!    it is a state of the pass like the ratios ([`Inflation::shape`]).
 //! 7. The passes end when the target density is above `max_density`, at `max_rounds`, after
 //!    `stall_rounds` passes without a relative gain of `stall_gain` in RC, when
 //!    the budget is spent, or when a pass changes no size. The state of the best pass comes back
@@ -284,13 +294,15 @@ impl<'a> Route<'a> {
 
 /// The tile of the centre of movable object `i` at the lower-left corner `x`, `y`.
 fn centre_tile(m: &PlaceModel, grid: &TileGrid, x: f64, y: f64, i: usize) -> usize {
-    let [ax, ay] = grid.axis();
     let (w, h) = m.objs.size(i, m.objs.orient[i]);
+    tile_at(grid, x + f64::from(w) / 2.0, y + f64::from(h) / 2.0)
+}
+
+/// The tile of the point `(x, y)`, clamped to the grid.
+fn tile_at(grid: &TileGrid, x: f64, y: f64) -> usize {
+    let [ax, ay] = grid.axis();
     #[allow(clippy::cast_possible_truncation, reason = "inside the region")]
-    let (cx, cy) = (
-        (x + f64::from(w) / 2.0) as i64,
-        (y + f64::from(h) / 2.0) as i64,
-    );
+    let (cx, cy) = (x as i64, y as i64);
     grid.index(
         ax.at(cx.clamp(ax.lo(), ax.hi())),
         ay.at(cy.clamp(ay.lo(), ay.hi())),
@@ -582,6 +594,9 @@ pub struct Inflation {
     pub target: f64,
     /// The target density before the first pass.
     pub target0: f64,
+    /// The factor on the target density of every density bin ([`bin_shape`]); empty before the
+    /// first pass.
+    pub shape: Vec<f64>,
 }
 
 impl Inflation {
@@ -599,6 +614,7 @@ impl Inflation {
             fillers,
             target,
             target0: target,
+            shape: Vec::new(),
         }
     }
 }
@@ -756,6 +772,155 @@ fn fillers_and_target(base: &Density, st: &Inflation, spent: f64) -> (usize, f64
     (fillers, target)
 }
 
+/// The use of a tile at and above which the density bins under it are lowered: the use above
+/// which the detailed router fails a window (ours: it clears windows below 0.7 and fails above
+/// 0.8 on ibex.full; design page).
+pub const HOT_USE: f64 = 0.8;
+
+/// The target density of a hot bin (ours, the hand-padded experiment of the design page, measured
+/// against the published rule).
+pub const HOT_TARGET: f64 = 0.5;
+
+/// The most the target density of any bin may rise to when the hot bins are lowered (ours,
+/// measured; `SimPLR` caps its global target at 0.95).
+pub const TARGET_CAP: f64 = 0.93;
+
+/// The factor on the target density of every bin from the lowered ones: a bin with `lower < 1`
+/// takes it (cut by one common factor when the others cannot make up for it) and each of the
+/// others rises by `k room_b`, up to `cap` (a factor on the target), with `k` such that the sum
+/// of `shape * cover` equals that of `cover`: the fillers still fill the whitespace to the
+/// target. `room` is the routing room of each bin, from 0 up (the bins that route most easily
+/// take most of the area) and `cover` the share of each bin that rows cover. Empty (the same
+/// target everywhere) when nothing is lowered or nothing can rise.
+///
+/// `NTUplace4dr` (TCAD 2018, section V-D) gives a bin a larger gain for cells the smaller its
+/// overflow is; the form `k room_b` is ours (design page).
+#[must_use]
+pub fn bin_shape(lower: &[f64], room: &[f64], cover: &[f64], cap: f64) -> Vec<f64> {
+    let n = lower.len();
+    let idx: Vec<usize> = (0..n).collect();
+    // The deficit of the lowered bins, and what the free bins take at the cap.
+    let (deficit, at_cap) = tree_reduce(
+        &idx,
+        GRAIN,
+        |c| {
+            c.iter().fold((0.0, 0.0), |(d, f), &i| {
+                if lower[i] < 1.0 {
+                    (d + cover[i] * (1.0 - lower[i]), f)
+                } else if room[i] > 0.0 {
+                    (d, f + cover[i])
+                } else {
+                    (d, f)
+                }
+            })
+        },
+        |a, b| (a.0 + b.0, a.1 + b.1),
+    )
+    .unwrap_or((0.0, 0.0));
+    let top = (cap - 1.0).max(0.0);
+    if deficit <= 0.0 || at_cap <= 0.0 || top <= 0.0 {
+        return Vec::new();
+    }
+    // What the free bins take for the amount `k`: the sum of `cover min(top, k room)`; it grows
+    // with `k` up to `top` times the free cover.
+    let taken = |k: f64| {
+        tree_reduce(
+            &idx,
+            GRAIN,
+            |c| {
+                c.iter()
+                    .filter(|&&i| lower[i] >= 1.0)
+                    .map(|&i| cover[i] * (k * room[i]).min(top))
+                    .sum::<f64>()
+            },
+            |a, b| a + b,
+        )
+        .unwrap_or(0.0)
+    };
+    let full = top * at_cap;
+    let (k, keep) = if full <= deficit {
+        // Every free bin is at the cap and the lowering is cut to what they take.
+        (f64::INFINITY, full / deficit)
+    } else {
+        // `k` by bisection on a fixed number of steps, the same at any thread count.
+        let least = (0..n)
+            .filter(|&i| lower[i] >= 1.0 && room[i] > 0.0)
+            .map(|i| room[i])
+            .fold(f64::INFINITY, f64::min);
+        let (mut lo, mut hi) = (0.0, top / least);
+        for _ in 0..100 {
+            let mid = f64::midpoint(lo, hi);
+            if taken(mid) < deficit {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        (hi, 1.0)
+    };
+    let mut out = vec![1.0; n];
+    for_chunks_mut(&mut out, GRAIN, |start, chunk| {
+        for (j, o) in chunk.iter_mut().enumerate() {
+            let i = start + j;
+            *o = if lower[i] < 1.0 {
+                1.0 - keep * (1.0 - lower[i])
+            } else {
+                1.0 + (k * room[i]).min(top)
+            };
+        }
+    });
+    out
+}
+
+/// The factor on the target density of every density bin from the use of the tiles under the
+/// bin centres, for the target `target`: [`HOT_TARGET`] over `target` for a bin under a tile of
+/// use [`HOT_USE`] or more, the others raised in proportion to their routing room, one minus the
+/// use of the tile (a tile that is not scored has all of it) ([`bin_shape`]). Empty when no bin
+/// is hot, or nothing can rise.
+fn bin_shapes(sz: &Sizing<'_>, util: &[f64], target: f64) -> Vec<f64> {
+    let d = sz.base;
+    let n = d.bins() * d.bins();
+    let hot = (HOT_TARGET / target).min(1.0);
+    let mut lower = vec![1.0; n];
+    let mut room = vec![1.0; n];
+    for_chunks_mut(&mut lower, GRAIN, |start, chunk| {
+        for (k, o) in chunk.iter_mut().enumerate() {
+            let (cx, cy) = d.bin_centre(start + k);
+            if util[tile_at(sz.grid, cx, cy)] >= HOT_USE {
+                *o = hot;
+            }
+        }
+    });
+    for_chunks_mut(&mut room, GRAIN, |start, chunk| {
+        for (k, o) in chunk.iter_mut().enumerate() {
+            let (cx, cy) = d.bin_centre(start + k);
+            let u = util[tile_at(sz.grid, cx, cy)];
+            if u >= 0.0 {
+                *o = (1.0 - u).max(0.0);
+            }
+        }
+    });
+    bin_shape(&lower, &room, &d.cover(), TARGET_CAP / target)
+}
+
+/// Whether a pass changes nothing: no cell asks for area or frees any, and the shape of the
+/// target density is the one in force. A changed shape is work: the next run goes on from it.
+#[must_use]
+pub fn is_idle(r: &Rationed, st: &Inflation, next: &Inflation) -> bool {
+    r.wanted <= 0.0 && r.freed <= 0.0 && next.shape == st.shape
+}
+
+/// Puts the density model in the state `st`: the sizes, the fillers, the target density and the
+/// shape of the target. The next pass and the return to the best pass both use it.
+pub fn apply(d: &mut Density, m: &PlaceModel, st: &Inflation) {
+    d.inflate(m, &st.ratio);
+    d.set_fillers(st.fillers);
+    if (d.target() - st.target).abs() > 0.0 {
+        d.set_target(st.target);
+    }
+    d.set_shape(&st.shape);
+}
+
 /// The state of the next pass from the state `st` that was measured (`util` at the cell
 /// positions `x`, `y`): the momentum rule with deflation (module docs). A cell takes the
 /// congestion of the tile of its centre; the sides grow by the square root of the ratio
@@ -811,6 +976,7 @@ pub fn next_sizes(
             fillers,
             target,
             target0: st.target0,
+            shape: bin_shapes(sz, util, target),
         },
         Rationed {
             wanted,
@@ -1054,17 +1220,14 @@ pub(crate) fn run(
             }
             let ended;
             let mut keep_state = false;
-            if r.wanted <= 0.0 && r.freed <= 0.0 {
-                // Nothing to change: the sizes stay and a run again would give the same state.
+            if is_idle(&r, &st, &next) {
+                // Nothing to change: the sizes and the shape stay and a run again would give the
+                // same state.
                 ended = Some(Stop::Nothing);
                 keep_state = best.as_ref().is_some_and(|b| b.0 == pass);
             } else {
                 let budget_spent = next.spent >= budget * (1.0 - 1e-9);
-                s.density.inflate(m, &next.ratio);
-                s.density.set_fillers(next.fillers);
-                if (s.density.target() - next.target).abs() > 0.0 {
-                    s.density.set_target(m, next.target);
-                }
+                apply(&mut s.density, m, &next);
                 st = next;
                 ended = if s.density.target() > k.max_density {
                     Some(Stop::MaxDensity)
@@ -1083,11 +1246,7 @@ pub(crate) fn run(
                 // Back to the sizes of the best measured pass.
                 let b = best.as_ref();
                 if !keep_state && let Some(b) = b {
-                    s.density.inflate(m, &b.1.ratio);
-                    s.density.set_fillers(b.1.fillers);
-                    if (s.density.target() - b.1.target).abs() > 0.0 {
-                        s.density.set_target(m, b.1.target);
-                    }
+                    apply(&mut s.density, m, &b.1);
                     s.resize();
                 }
                 if let Some(b) = b {

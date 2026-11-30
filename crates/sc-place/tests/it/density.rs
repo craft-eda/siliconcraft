@@ -1043,3 +1043,64 @@ fn ispd2005_filler_counts() {
         );
     }
 }
+
+#[test]
+fn the_overflow_of_a_shaped_target_is_over_the_sum_of_the_bin_targets() {
+    // Sixteen cells of 2 by 2 tile an 8 by 8 core at rho_t 1, one in each of the 4 by 4 bins of
+    // 2 by 2; the rows cover every bin. The bin (0, 0) has the target 0.5 and the others 1, so
+    // the one block of the core holds 16 of 15.5 and the excess is half a bin: 0.5 * 4 / 64.
+    let m = build(&same(16, 2, 2), &[], &rows(4, 2, 8));
+    let k = knobs(1.0);
+    let p = plan(&m, &k).unwrap();
+    let mut d = Density::new(&m, &p, &k).unwrap();
+    let mut st = GpState::new(&m, 0);
+    for i in 0..16 {
+        put(
+            &m,
+            &mut st,
+            &format!("c{i}"),
+            f64::from((i / 4) * 2),
+            f64::from((i % 4) * 2),
+        );
+    }
+    d.charge(&m, &st).unwrap();
+    assert_eq!(
+        d.overflow_parts(),
+        (0.0, 0.0),
+        "the flat target holds all of them"
+    );
+    let mut shape = vec![1.0; 16];
+    shape[0] = 0.5;
+    d.set_shape(&shape);
+    assert_eq!(d.overflow_parts(), (0.0, 0.03125));
+    assert_eq!(d.overflow(), 0.03125);
+}
+
+#[test]
+fn the_capacity_of_a_shaped_block_counts_the_covered_share_of_each_bin() {
+    // Two rows, y 0..2 and y 6..8, of 8 sites: each of the 2 by 2 bins of 4 by 4 is half
+    // covered. Four cells of 2 by 2 fill the bin (0, 0) at rho_t 0.5; one bin per block. Flat,
+    // the bin takes 0.5 and 0.5 of it is over; with a shape of ones it takes 0.5 * 0.5 and
+    // 0.75 is over.
+    let r: Vec<Row> = vec![(0, 2, 1, 0, 8), (6, 2, 1, 0, 8)];
+    let m = build(&same(4, 2, 2), &[], &r);
+    let k = GlobalKnobs {
+        overflow_bin_rows: 1,
+        ..knobs(0.5)
+    };
+    let p = plan(&m, &k).unwrap();
+    assert_eq!(p.count, 0);
+    let mut d = Density::new(&m, &p, &k).unwrap();
+    assert_eq!(d.bins(), 2);
+    let mut st = GpState::new(&m, 0);
+    for (i, (x, y)) in [(0.0, 0.0), (2.0, 0.0), (0.0, 2.0), (2.0, 2.0)]
+        .iter()
+        .enumerate()
+    {
+        put(&m, &mut st, &format!("c{i}"), *x, *y);
+    }
+    d.charge(&m, &st).unwrap();
+    assert_eq!(d.overflow_parts(), (0.0, 0.5));
+    d.set_shape(&[1.0; 4]);
+    assert_eq!(d.overflow_parts(), (0.0, 0.75));
+}
