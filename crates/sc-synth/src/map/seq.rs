@@ -498,7 +498,8 @@ pub(crate) struct LatchShape {
 
 pub(crate) fn latch_shape(c: &SeqCell) -> Option<LatchShape> {
     let s = &c.seq;
-    if s.clear.is_some() || s.preset.is_some() {
+    // A second enable condition (`enable_also`) is not read: no guess of one gate.
+    if s.clocked_on_also.is_some() || s.clear.is_some() || s.preset.is_some() {
         return None;
     }
     Some(LatchShape {
@@ -2103,5 +2104,33 @@ mod tests {
             },
         );
         assert_eq!(sync_fn_of(&scan), None);
+    }
+
+    #[test]
+    fn latch_with_enable_also_is_refused() {
+        let mut cell = SeqCell {
+            cell: LibCellId::new(0),
+            area: 1.0,
+            seq: sc_db::library::Sequential {
+                kind: sc_db::library::SeqKind::Latch,
+                clocked_on: Some(table(vec![FnVar::Pin(0)], |x| x(0))),
+                next_state: Some(table(vec![FnVar::Pin(1)], |x| x(0))),
+                clear: None,
+                preset: None,
+                clocked_on_also: None,
+                clear_preset_var1: None,
+                clear_preset_var2: None,
+                clock_gate: None,
+                scan: None,
+            },
+            q_pin: Some(2),
+            qn_pin: None,
+            setup_ps: Vec::new(),
+        };
+        let plain = latch_shape(&cell).expect("plain latch is accepted");
+        assert_eq!(plain.d, 1);
+        assert_eq!(plain.gate, Level { pin: 0, high: true });
+        cell.seq.clocked_on_also = Some(table(vec![FnVar::Pin(3)], |x| x(0)));
+        assert!(latch_shape(&cell).is_none());
     }
 }
