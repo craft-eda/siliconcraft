@@ -5,11 +5,11 @@ description: When two modules are one content, so that synthesis and its checks 
 
 ## Decision
 
-With `hier.mode = shared`, `synth.lower` merges the Bit IR modules of equal content into one module, so the steps after it optimise, map and check each distinct module once. Two modules are one content when every field that a pass reads is equal. A digest finds the candidates and a full compare decides.
+With `hier.mode = shared`, `lower` stage merges the Bit IR modules of equal content into one module, so the steps after it optimise, map and check each distinct module once. Two modules are one content when every field that a pass reads is equal. A digest finds the candidates and a full compare decides.
 
 ```mermaid
 flowchart TD
-  low["synth.lower: Bit IR"] --> dig["Body and content digests"]
+  low["lower: Bit IR"] --> dig["Body and content digests"]
   dig --> grp["Groups: same class and content digest"]
   grp --> cmp["Full compare of the rows"]
   cmp -->|"equal"| mrg["Merge into the lowest ID"]
@@ -21,7 +21,7 @@ flowchart TD
 - **Local positions, no canonical form.** The digest reads rows in the order the lowering made them. It needs no canonical form of the graph, it is linear in the rows, and a large module is hashed in parallel by chunks of live rows, combined in order. Equal logic that one deterministic pass makes from two parameter sets of a definition has equal positions, which is the case the merge is for. Equal logic built in another row order has another digest and stays two modules: a share is lost, never a wrong merge.
 - **When it is computed.** `BitIr::module_digests` runs when the merge asks for it, once per merge, in parallel per module and per chunk. Nothing is stored, and no digest is written to a checkpoint or a report.
 - **Full compare.** `BitIr::same_body` compares the stream of words that the digest hashes, built by the same routine, so the digest and the compare cannot disagree on which fields count. Children are compared by identity: the merge works bottom up by depth, so the children of two candidates are already merged when they are compared. A digest collision costs a compare, never a wrong result; the test hook `merge_equal_with_equal_digests` makes every digest equal and the merge still keeps different modules apart.
-- **Classes.** Two modules merge only when their class is equal (`sc_synth::shared::merge_classes`). Each top and each root of the instance trees has a class of its own. Each block definition has one class, so the parameter sets of one block may merge with each other and never with another module. Each module with fewer than `hier.share_min_gates` gates has a class of its own and never merges. Every other module is in one class. So every merged module has two or more occurrences and enough gates to be a boundary, or is a block: no fact crosses its ports, and the golden side, which keeps every member as a module of its own, has the same function for each member as the netlist has for the survivor. `synth.lower` checks that every merged module is a boundary (`SYN0136`).
+- **Classes.** Two modules merge only when their class is equal (`sc_synth::shared::merge_classes`). Each top and each root of the instance trees has a class of its own. Each block definition has one class, so the parameter sets of one block may merge with each other and never with another module. Each module with fewer than `hier.share_min_gates` gates has a class of its own and never merges. Every other module is in one class. So every merged module has two or more occurrences and enough gates to be a boundary, or is a block: no fact crosses its ports, and the golden side, which keeps every member as a module of its own, has the same function for each member as the netlist has for the survivor. `lower` stage checks that every merged module is a boundary (`SYN0136`).
 - **The checks do not rest on the merge.** `synth.check` compares each golden member on its own with the netlist module of its survivor ([Equivalence](/design/frontend-and-synthesis/equivalence/)). The sign-off checker groups the modules of its own model by a digest and a full compare of its own (`sc-equiv-model`, `content.rs`), with no code shared with this one but the hash helper.
 - **The hash crate.** The helper of `sc-core` uses the `blake3` crate (licence CC0-1.0 or Apache-2.0, maintained by the BLAKE3 team, already used by `sc-db`, `sc-synth` and other crates of the workspace for the step hash and the library digest), so no new crate came in. `StableHasher` of the same module gives a `Hash` value that is the same on every run and host; a hot path whose hash is only compared within one process uses `std::hash::DefaultHasher::new()` instead.
 
@@ -33,7 +33,7 @@ flowchart TD
 
 ## Measurements
 
-**Inputs.** The runs of this page are of the old flow (commit c5372ebcd5), whose steps included `inline` and `sweep_flat`. `cargo xtask bench corpus synth --buffering off --threads 8 --cpu-limit 30000` on sky130, release build, one run each, on the branch of this page (`9c6f1aa42b`) with `--set hier.mode="shared" --set hier.share_min_gates=N` for the shared arms; the flat arm is the default flow. Area, cells, flops and pins are of the netlist after `synth.map` with every instance counted. CPU and wall are the sums of the steps `sweep`, `inline`, `sweep_flat`, `opt`, `clock_gate`, `constraints`, `map`, `ties` and `check`; the peak RSS is the largest of them. The host is shared: the load average at the start of the runs was 1 to 110, so CPU and wall times are good to tens of percent only, and a repeat of the same netlist (`share_min_gates` 100000 on `mempool.minpool`) cost 4,824 CPU s against 2,646 CPU s for flat at load 25 to 33. Area and counts are exact. Runs with `--set` are not recorded; the numbers come from the result files of the runs (`target/bench/corpus/pulp/sc-synth-sky130/` of the worktree) and their log folders.
+**Inputs.** The runs of this page are of the old flow (commit c5372ebcd5), whose steps included `inline` and `sweep_flat`. `cargo xtask bench corpus synth --buffering off --threads 8 --cpu-limit 30000` on sky130, release build, one run each, on the branch of this page (`9c6f1aa42b`) with `--set hier.mode="shared" --set hier.share_min_gates=N` for the shared arms; the flat arm is the default flow. Area, cells, flops and pins are of the netlist after `map` stage with every instance counted. CPU and wall are the sums of the steps `sweep`, `inline`, `sweep_flat`, `opt`, `clock_gate`, `constraints`, `map`, `ties` and `check`; the peak RSS is the largest of them. The host is shared: the load average at the start of the runs was 1 to 110, so CPU and wall times are good to tens of percent only, and a repeat of the same netlist (`share_min_gates` 100000 on `mempool.minpool`) cost 4,824 CPU s against 2,646 CPU s for flat at load 25 to 33. Area and counts are exact. Runs with `--set` are not recorded; the numbers come from the result files of the runs (`target/bench/corpus/pulp/sc-synth-sky130/` of the worktree) and their log folders.
 
 **Flat against main.** `snitch_cluster.default`, flat, defaults, `--buffering off`, at `46ca43d275` (main) and at the branch: equal in area (19,671,167.46 um2), cells (2,414,993), flops (285,429), pins (9,211,911), netlist size (610,882,900 bytes), the cell histogram and the output record of every step; the only difference is the added `contents` and `occurrences` of the `check` record. The netlist file itself is not kept by the harness, so the comparison is of these statistics, not of the bytes.
 
@@ -80,13 +80,13 @@ The netlists of 1 and 8 threads have equal area, cells, flops and pins in every 
 | Step | Flat efficiency / one thread | Shared 10,000 | Shared 0 |
 |---|---|---|---|
 | `inline` | 0.19 / 75 % | 0.15 / 84 % | 0.12 / 89 % |
-| `opt` (`synth.logic_opt`) | 0.18 / 98 % | 0.28 / 97 % | 0.54 / 95 % |
+| `opt` (`logic_opt` stage) | 0.18 / 98 % | 0.28 / 97 % | 0.54 / 95 % |
 | `map` | 0.54 / 40 % | 0.41 / 55 % | 0.44 / 53 % |
 | `check` | 0.90 / 6 % | 0.33 / 72 % | 0.25 / 68 % |
 
 The serial share of `inline` and `opt` is high in every arm and is not caused by sharing. The check of a shared netlist is serial for most of its wall time: its work is small (a few contents, one of them large), so it runs on few threads.
 
-**What sharing gives up.** Source: the notes `SYN0134` and `SYN0135` of `synth.lower` on `snitch_cluster.default` (run again to the step `lower` with `--sarif`, since the harness deletes the run record).
+**What sharing gives up.** Source: the notes `SYN0134` and `SYN0135` of `lower` stage on `snitch_cluster.default` (run again to the step `lower` with `--sarif`, since the harness deletes the run record).
 
 | `share_min_gates` | Modules merged (`SYN0134`) | Distinct contents / occurrences after the merge | Modules with `SYN0135` | Input bits tied to one constant at every occurrence and not used |
 |---|---|---|---|---|

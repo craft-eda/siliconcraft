@@ -49,7 +49,7 @@ fn metas<'a>(
             .flatten()
             .and_then(|t| crate::pipeline::check(reg, step.path.as_str(), p.command, t).ok());
         let facts = match named {
-            Some(c) => {
+            Some(c) if !c.staged() => {
                 let d = c.facts(&meta.prologue, &meta.epilogue);
                 CommandFacts {
                     requires: d.requires.iter().collect(),
@@ -57,7 +57,7 @@ fn metas<'a>(
                     invalidates: d.invalidates.iter().collect(),
                 }
             }
-            None => CommandFacts {
+            _ => CommandFacts {
                 requires: meta.requires.to_vec(),
                 provides: meta.provides.to_vec(),
                 invalidates: meta.invalidates.to_vec(),

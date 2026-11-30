@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Stability};
 use sc_api::diag::{Code, Diagnostic, Severity};
 use sc_api::knob::Knobs;
 use sc_bit::{BitIr, NodeKind};
@@ -33,10 +33,6 @@ use super::lower_inline::{InlineIn, Inlining, inline_in};
 use super::rtl::contract;
 use super::scan_probe::{AreaCtx, ScanReport, probe};
 use sc_kernel::fail;
-
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
-    reg.add(Box::new(LowerCmd));
-}
 
 /// The parameters of `synth.lower`: none. The knobs `synth`, `datapath` and `check` steer it.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -358,31 +354,7 @@ impl Command<Ctx> for LowerCmd {
             The copy refuses, each case with its own code, what it cannot do correctly: no single top (`SYN1002`), a keep boundary below the top with `hier.mode = flat` (`SYN1003`), a tri-state port in a module of the tree (`SYN1004`), pin counts that do not match (`SYN1005`), an input that no port binds or a node with no copy (`SYN1006`), two elements with one flat name (`SYN1007`), a `/` inside the name of an instance, or of a register or fixed cell below the top (`SYN1013`), a cell without outputs (`SYN1008`) and a loop through logic (`SYN1009`; a fixed cell reads the inputs that have a combinational arc to the output in its library view, and every input when the view has no arc data, which `SYN1012` notes). Nothing is bound to the constant 0 silently. The logic optimisation runs its window planner whatever `logic_opt.windows` says for every module that received a copy (a module with a scope tree), because such a body is one big job and a job that is refused would keep its logic with nothing to cut it into pieces. The copy goes through the verifier (`SYN0001`). The copy runs in parallel by block of rows and gives the same result at any thread count; the walk of the module tree, the flat names and the per-module row lists are serial. `synth.check` compares the netlist with the frozen design inlined by the same function.\n\n\
             With `run.self_check` on (it is off by default, and tests, CI and the benchmarks turn it on), the result (before that propagation) is compared with the Word IR of the design by the reference evaluator on `check.sim_words` words of 64 random patterns for each module, on the care bits of the evaluator. A difference is `CHK0001`. This is a check of our own work; sign-off is the external checker. The command fails on any error and leaves the design as it was.",
         )
-        .with_examples(const { &[
-            Example::flow(
-                "Lower a register behind a select",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "rtl"
-command = "read"
-params = { sources = ["crates/sc-app/help/data/sel_reg.sv"], compilation_unit = "single" }
-
-[[step]]
-path = "elaborate"
-command = "elaborate"
-params = { top = ["sel_reg"] }
-
-[[step]]
-path = "lower"
-command = "synth.lower"
-"#,
-            ).with_worker(),
-        ]})
-        .with_see_also(&["elaborate", "lib.load", "synth.remove_unread", "synth.logic_opt"])
+        .with_see_also(&["elaborate", "lib.load", "synthesize"])
         .with_diagnostics(&[
             "SYN0001", "SYN0005", "SYN0006", "SYN0101", "SYN0102", "SYN0103", "SYN0105",
             "SYN0106", "SYN0107", "SYN0108", "SYN0109", "SYN0110", "SYN0111", "SYN0113",

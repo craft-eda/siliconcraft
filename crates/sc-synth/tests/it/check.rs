@@ -1521,7 +1521,7 @@ fn two_leaves_ir() -> WordIr {
     ir
 }
 
-/// How `copied` changes the copy `leaf_1` that `design.uniquify` makes for `u1`.
+/// How `copied` changes the copy `leaf_1` that the `uniquify` stage of `synthesize` makes for `u1`.
 #[derive(Clone, Copy)]
 enum CopyEdit {
     /// The two inputs of an XNOR gate swap: the same function on another structure.
@@ -1540,7 +1540,7 @@ fn copied(edit: CopyEdit) -> (WordIr, Db, BitIr, LitNets, InstId) {
 }
 
 /// [`copied`] for the netlist that `ir` maps to: `leaf` is instantiated twice and its copy
-/// `leaf_1` is edited. `copies` is the number of copies that `design.uniquify` makes.
+/// `leaf_1` is edited. `copies` is the number of copies that the `uniquify` stage of `synthesize` makes.
 fn copied_of(ir: &WordIr, edit: CopyEdit, copies: u32) -> (Db, BitIr, LitNets, InstId) {
     use sc_core::names::NameLookup;
     let (mut db, bit, table) = mapped_with_table(ir);

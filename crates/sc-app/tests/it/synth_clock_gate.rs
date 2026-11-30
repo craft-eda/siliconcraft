@@ -6,11 +6,11 @@
     reason = "test code; literals read best as a, b, e"
 )]
 
+use crate::common::RunId as _;
 use std::sync::Arc;
 
-use sc_api::command::CommandKind;
 use sc_api::diag::Diagnostic;
-use sc_api::fact::{Fact, SYNTH_CONTRACTS};
+
 use sc_api::knob::{KnobValue, KnobValues};
 use sc_app::Registry;
 use sc_bit::{BIT, BitIr, DffSpec, Lit, SeqId};
@@ -48,7 +48,7 @@ fn ctx(reg: &Registry, libs: bool, bit: Option<BitIr>, on: bool) -> Ctx {
 }
 
 fn step(reg: &Registry, c: &mut Ctx, id: &str) -> Result<Value, Diagnostic> {
-    reg.command(id).unwrap().run_json(c, json!({}))
+    reg.run_id(id, c, json!({}))
 }
 
 fn gate(reg: &Registry, c: &mut Ctx) -> Result<Value, Diagnostic> {
@@ -112,23 +112,6 @@ fn codes(d: &[Diagnostic], code: &str) -> Vec<String> {
         .filter(|d| d.code().as_str() == code)
         .map(|d| d.message.clone())
         .collect()
-}
-
-#[test]
-fn the_contract_is_the_table_row() {
-    let reg = registry();
-    let m = reg.command("synth.clock_gating").unwrap().meta();
-    let row = SYNTH_CONTRACTS
-        .iter()
-        .find(|r| r.command == "synth.clock_gating")
-        .unwrap();
-    assert_eq!(m.requires, row.requires);
-    assert_eq!(m.requires, [Fact::Bit, Fact::Library]);
-    assert_eq!(m.provides, [] as [Fact; 0]);
-    assert_eq!(m.invalidates, [Fact::Netlist]);
-    assert_eq!(m.kind, CommandKind::Mutation);
-    assert!(m.undoable && m.cancellable);
-    assert_eq!(m.knobs, ["synth", "run.self_check", "check", "sat"]);
 }
 
 #[test]

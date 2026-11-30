@@ -253,3 +253,25 @@ impl PassMeta {
         }
     }
 }
+
+/// The passes of one command, or of one stage of a command, in the order they run. A command
+/// crate declares the pipelines of its own commands; the registry checks each one against the
+/// command (`Registry::finish`).
+///
+/// A command that is a pipeline of stages (a stage may be a step that is not a pass) declares one
+/// entry for each stage that runs passes: `stage` names it and `meta` is the contract of the
+/// stage, which the passes are checked against. A command with no stages has one entry with
+/// `meta` unset, and the registry takes the contract of the command itself.
+#[derive(Debug, Clone, Copy)]
+pub struct HostedPipeline {
+    /// The command id.
+    pub command: &'static str,
+    /// The stage of the command, or the empty string.
+    pub stage: &'static str,
+    /// The contract of the stage: its knobs, codes, phases and facts. Unset: the command's.
+    pub meta: Option<fn() -> sc_api::command::CommandMeta>,
+    /// The passes.
+    pub passes: &'static [PassMeta],
+    /// The codes the runner raises for the subjects of the passes.
+    pub subject: fn() -> crate::run::SubjectCodes,
+}

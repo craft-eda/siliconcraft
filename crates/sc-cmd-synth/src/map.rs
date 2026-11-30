@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::knob::Knobs;
 use sc_bit::BModuleId;
@@ -34,7 +34,6 @@ use sc_synth::stats::{NetlistStats, netlist_stats};
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     sc_api::command::Registry::add_knobs(reg, HierKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, ProviderKnobs::defs());
-    reg.add(Box::new(MapCmd));
 }
 
 /// The parameters of `synth.map`: none. The knobs `map`, `synth` and `hier` steer it.
@@ -692,44 +691,7 @@ impl Command<Ctx> for MapCmd {
             With `dft.scan` on, the flops map to scan cells of the libraries, so the area and the timing of the mapping are those of the scan cell that a scan chain uses: the scan enable pin is held at its inactive value, the scan in pin at 0, and the rest of the cell is the flop it would be without the scan part. Only the flops `dft.exclude` does not name are mapped this way. A flop that no scan cell of the libraries fits (one with an asynchronous control that no scan cell has) follows `dft.no_scan_twin`: with `mux`, which is the default, it maps as a plain flop with a library 2-input multiplexer in front of its data pin, a cell named `<flop>_scanmux` with its select and second input at 0 (an AND-OR cell with the complement of the select on its own pin where the libraries have no multiplexer); with `exclude` it stays a plain flop. Each flop left out is counted in a note with the first names: `SYN1301` for `dft.exclude`, `SYN1302` for no scan cell with `exclude`, `SYN1303` for the multiplexers; `SYN1306` lists the patterns of `dft.exclude` that match no flop; `SYN1304` is the error when a multiplexer is needed and the libraries have none. The output counts the flops in each class (`scan_mapped`, `scan_mux`, `scan_excluded_user`, `scan_no_twin`). A netlist with a scan cell whose scan enable is at its inactive value is read back as the plain flop, so the self-check of this step and `synth.check` compare the netlist with the design as without `dft.scan`. Off, which is the default, the mapping and the netlist are as without the knob.\n\n\
                         The command fails on any error and leaves the design as it was. It does not change the Bit IR. The statistics in the output count every module instance, and `logic_depth` is the largest depth of one module: paths that cross a module boundary are not followed.",
         )
-        .with_examples(const { &[
-            Example::flow(
-                "Lower, optimise and map a register behind a select",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "rtl"
-command = "read"
-params = { sources = ["crates/sc-app/help/data/sel_reg.sv"], compilation_unit = "single" }
-
-[[step]]
-path = "elaborate"
-command = "elaborate"
-params = { top = ["sel_reg"] }
-
-[[step]]
-path = "lower"
-command = "synth.lower"
-
-[[step]]
-path = "opt"
-command = "synth.logic_opt"
-
-[[step]]
-path = "constraints"
-command = "io.read_sdc"
-params = { files = ["crates/sc-app/help/data/sel_reg.sdc"] }
-
-[[step]]
-path = "map"
-command = "synth.map"
-"#,
-            ).with_worker(),
-        ]})
-        .with_see_also(&["synth.logic_opt", "synth.insert_ties", "io.read_sdc"])
+        .with_see_also(&["synthesize", "io.read_sdc"])
         .with_diagnostics(&[
             "OPT0090", "SYN0301", "SYN0304", "SYN0401", "SYN0402", "SYN0403", "SYN0404", "SYN0405",
             "SYN0406", "SYN0407", "SYN0408", "SYN0409", "SYN0411", "SYN0414", "SYN0461", "SYN0465", "SYN0416", "SYN0418", "SYN0501", "SYN0428", "SYN0429", "SYN0432", "SYN0433", "SYN0431", "SYN0538", "SYN0502", "SYN0503", "SYN0504", "SYN0505",

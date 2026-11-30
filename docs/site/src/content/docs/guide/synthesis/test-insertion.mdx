@@ -15,20 +15,22 @@ Test structures make the registers of a chip observable and controllable after m
 Putting the registers of a design into scan chains.
 </GuideSection>
 
-Scan chains are built in two steps. `synth.map` with `dft.scan` on maps
+Scan chains are built in two steps. `map` stage with `dft.scan` on maps
 each register to a scan cell, and `dft.insert` connects them. Run
-`design.uniquify` before the insertion, so each module is instantiated
+`uniquify` stage before the insertion, so each module is instantiated
 once.
 
 ```toml
 [[step]]
 path = "map"
-command = "synth.map"
+command = "synthesize"
+params = { from = "map", to = "map" }
 knobs = { "dft.scan" = true }
 
 [[step]]
 path = "uniquify"
-command = "design.uniquify"
+command = "synthesize"
+params = { from = "uniquify", to = "uniquify" }
 
 [[step]]
 path = "insert"

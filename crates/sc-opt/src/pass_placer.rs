@@ -140,7 +140,7 @@ impl PassPlacer {
             Diagnostic::new(
                 sc_place::codes::HIERARCHICAL,
                 format!(
-                    "instance `{}` is a second instance of module `{}`, or an instance inside it ({} in all); run design.uniquify",
+                    "instance `{}` is a second instance of module `{}`, or an instance inside it ({} in all); run the `uniquify` stage of `synthesize`",
                     e.inst, e.module, e.count
                 ),
             )

@@ -115,11 +115,13 @@ params = { top = ["sel_reg"] }
 
 [[step]]
 path = "lower"
-command = "synth.lower"
+command = "synthesize"
+params = { from = "lower", to = "lower" }
 
 [[step]]
 path = "opt"
-command = "synth.logic_opt"
+command = "synthesize"
+params = { from = "logic_opt", to = "logic_opt" }
 
 [[step]]
 path = "constraints"
@@ -128,7 +130,8 @@ params = { files = ["crates/sc-app/help/data/sel_reg.sdc"] }
 
 [[step]]
 path = "map"
-command = "synth.map"
+command = "synthesize"
+params = { from = "map", to = "map" }
 
 [[step]]
 path = "write"

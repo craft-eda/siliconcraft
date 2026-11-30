@@ -193,7 +193,7 @@ pub fn init(snap: &Snapshot, p: &InitParams) -> Result<Plan, Diagnostic> {
 /// the leaf instances of every module the top module reaches, module instances are walked
 /// (not `FLP0006`, not `FLP0018`), and an existing die, rows or I/O pins do not matter
 /// (no `FLP0004`): the plan goes to an overlay ([`Plan::overlay`]), never into the design. The
-/// hierarchy must be a tree, as `design.uniquify` makes it. The I/O pins are those of the top
+/// hierarchy must be a tree, as the `uniquify` stage of `synthesize` makes it. The I/O pins are those of the top
 /// module, on the tracks of the default rule (the LEF pitch and offset) of their layers; the
 /// plan has the tracks of the pin layers only and no track note. Nothing changes the design.
 ///
@@ -848,7 +848,7 @@ fn cell_area(
             Diagnostic::new(
                 codes::SHARED_MODULE,
                 format!(
-                    "instance {} is a second instance of module {} ({} in all); run design.uniquify before a trial floorplan",
+                    "instance {} is a second instance of module {} ({} in all); run the `uniquify` stage of `synthesize` before a trial floorplan",
                     s.inst, s.module, s.count
                 ),
             )

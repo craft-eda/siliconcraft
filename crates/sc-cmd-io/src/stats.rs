@@ -75,7 +75,7 @@ command = "db.stats"
 "#,
             ),
         ]})
-        .with_see_also(&["design.uniquify", "io.read_verilog"])
+        .with_see_also(&["synthesize", "io.read_verilog"])
     }
 
     fn run(&self, ctx: &mut Ctx, _: DbStatsParams) -> Result<DbStats, Diagnostic> {

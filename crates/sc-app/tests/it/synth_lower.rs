@@ -6,11 +6,11 @@
     reason = "test code"
 )]
 
+use crate::common::RunId as _;
 use std::sync::{Arc, OnceLock};
 
-use sc_api::command::CommandKind;
 use sc_api::diag::Diagnostic;
-use sc_api::fact::{Fact, SYNTH_CONTRACTS};
+
 use sc_api::knob::{KnobValue, KnobValues};
 use sc_app::{BuildId, Registry};
 use sc_bit::{BIT, BitIr, NodeKind};
@@ -165,7 +165,7 @@ fn ctx(reg: &Registry, libs: bool, word: Option<WordIr>) -> Ctx {
 }
 
 fn call(reg: &Registry, ctx: &mut Ctx, params: Value) -> Result<Value, Diagnostic> {
-    reg.command("synth.lower").unwrap().run_json(ctx, params)
+    reg.run_id("synth.lower", ctx, params)
 }
 
 fn emitted(ctx: &mut Ctx) -> Vec<Diagnostic> {
@@ -183,29 +183,8 @@ fn bit_of(ctx: &Ctx) -> Option<BitIr> {
 }
 
 #[test]
-fn contract_and_knobs() {
+fn knob_defaults() {
     let reg = registry();
-    let m = reg.command("synth.lower").unwrap().meta();
-    let row = SYNTH_CONTRACTS
-        .iter()
-        .find(|r| r.command == "synth.lower")
-        .unwrap();
-    assert_eq!(m.requires, row.requires);
-    assert_eq!(m.provides, [Fact::Bit]);
-    assert_eq!(m.invalidates, [Fact::Netlist]);
-    assert_eq!(m.kind, CommandKind::Mutation);
-    assert!(m.undoable);
-    assert_eq!(
-        m.knobs,
-        [
-            "synth",
-            "run.self_check",
-            "datapath",
-            "check",
-            "sat",
-            "hier"
-        ]
-    );
     // The knobs the command reads are registered, with the defaults of the spec.
     let knob = |n: &str| reg.knob(n).unwrap().default.clone();
     assert_eq!(knob("check.sim_words"), KnobValue::Int(16));
@@ -472,9 +451,7 @@ fn a_block_over_two_parameter_sets_is_applied_by_one_lower() {
         ids.push(m.raw());
     }
     let mut c = ctx(&reg, true, Some(ir));
-    reg.command("design.block")
-        .unwrap()
-        .run_json(&mut c, json!({"module": "leaf"}))
+    reg.run_id("design.block", &mut c, json!({"module": "leaf"}))
         .unwrap();
     call(&reg, &mut c, json!({})).unwrap();
     let snap = c.db.snapshot();
@@ -552,10 +529,7 @@ fn a_synthesize_window_with_no_stage_is_app1461() {
     let reg = registry();
     let mut c = ctx(&reg, true, Some(word_design(false)));
     // `buffer` runs only with `buffering` full.
-    let e = reg
-        .command("synthesize")
-        .unwrap()
-        .run_json(
+    let e = reg.run_id("synthesize", 
             &mut c,
             json!({"from": "buffer", "to": "buffer", "buffering": "off"}),
         )
@@ -569,10 +543,7 @@ fn a_failed_later_stage_of_synthesize_restores_the_design() {
     let reg = registry();
     let mut c = ctx(&reg, true, Some(word_design(false)));
     // The design has no frozen Word IR, so `dce` fails after `lower` committed the Bit IR.
-    let e = reg
-        .command("synthesize")
-        .unwrap()
-        .run_json(&mut c, json!({"from": "lower", "to": "map"}))
+    let e = reg.run_id("synthesize", &mut c, json!({"from": "lower", "to": "map"}))
         .unwrap_err();
     assert!(
         bit_of(&c).is_none(),

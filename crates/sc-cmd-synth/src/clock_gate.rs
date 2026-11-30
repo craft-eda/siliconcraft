@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::{Fact, FrameFacts};
 use sc_api::knob::Knobs as _;
@@ -27,10 +27,6 @@ use serde::{Deserialize, Serialize};
 
 use super::rtl::contract;
 use sc_kernel::fail;
-
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
-    reg.add(Box::new(ClockGateCmd));
-}
 
 /// The parameters of `synth.clock_gating`: none. The knobs `synth`, `check` and `sat` steer it.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -171,62 +167,7 @@ impl Command<Ctx> for ClockGateCmd {
             Every flop and latch bit is in exactly one class: gated in a group (`SYN1201`), joined an implied gate (`SYN1202`), no enable (`SYN1203`), in a group below the least width, which gets no new gate (`SYN1204`), ungated for an implication not decided (`SYN1205`), ungated because the search for an implied enable ended at its limit (`SYN1217`), in groups kept apart by an equality not decided (`SYN1206`, which also counts the bits of those groups that have a gate), on a falling or inverted clock (`SYN1207`), clock not traced (`SYN1208`), latch (`SYN1209`), or no usable clock-gate cell in the libraries (`SYN1210`, once). The notes are one per module and class, in module order. A second run of the step on its own output gates nothing with the same knobs: the flops that dropped their enable have none left, and a flop that joined an implied gate keeps its enable but its family then has no gated group to join, so it is in a group below the width.\n\n\
             The pass checks itself through the pass runner. The check applies the recorded edits to a copy of the input and requires the result to be that copy, then requires that each moved flop keeps its behaviour: the gate clock is the old clock, the gate has no test enable, and the enable along the new clock with the enable the flop keeps is the old enable. A difference is `SYN1211` and the design is as it was. The relations the edits rest on are proved again by SAT within `sat.inproc_conflicts` conflicts; one that is not decided is the warning `SYN1212` and a count, and does not reject the result. `synth.check` reads a gated clock as an enable on the netlist side. The sign-off is the external checker: it reads a library clock-gate cell as the model gate `clk & latch(en | te)` from the Liberty clock-gate pins of the cell and traces the clock of the registers behind it.",
         )
-        .with_examples(const { &[
-            Example::flow(
-                "Gate a register that has an enable",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "rtl"
-command = "read"
-params = { sources = ["crates/sc-app/help/data/sel_reg.sv"], compilation_unit = "single" }
-
-[[step]]
-path = "elaborate"
-command = "elaborate"
-params = { top = ["sel_reg"] }
-
-[[step]]
-path = "lower"
-command = "synth.lower"
-
-[[step]]
-path = "gate"
-command = "synth.clock_gating"
-"#,
-            ).with_worker(),
-            Example::flow(
-                "Name the pass of the step and give it an option, which wins for that pass only",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "rtl"
-command = "read"
-params = { sources = ["crates/sc-app/help/data/sel_reg.sv"], compilation_unit = "single" }
-
-[[step]]
-path = "elaborate"
-command = "elaborate"
-params = { top = ["sel_reg"] }
-
-[[step]]
-path = "lower"
-command = "synth.lower"
-
-[[step]]
-path = "gate"
-command = "synth.clock_gating"
-pipeline = "bit(clock_gating{min_width=2})"
-"#,
-            ).with_worker(),
-        ]})
-        .with_see_also(&["synth.lower", "synth.logic_opt", "synth.map", "synth.check"])
+        .with_see_also(&["synthesize", "synth.check"])
         .with_diagnostics(&[
             "SYN0001", "SYN0002", "SYN0005", "SYN0006",
             "SYN1201", "SYN1202", "SYN1203", "SYN1204", "SYN1205", "SYN1206", "SYN1207",

@@ -7,7 +7,7 @@
 //!
 //! Two shapes of design are read:
 //!
-//! - A design with modules (a netlist as read, also after `design.uniquify`): the scopes of a
+//! - A design with modules (a netlist as read, also after the `uniquify` stage of `synthesize`): the scopes of a
 //!   module share one table, built once per module.
 //! - A flattened design (the `hier` record holds a tree): the scopes are the instances of the
 //!   tree, with the cells of the flat top module split by the scope their name names

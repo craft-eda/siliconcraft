@@ -219,7 +219,7 @@ pub fn sub(
 ///   x  : nand2
 ///   mac: macro1
 /// ```
-/// `leaf_m` is used twice, so `design.uniquify` copies it.
+/// `leaf_m` is used twice, so the `uniquify` stage of `synthesize` copies it.
 pub fn world() -> Db {
     let mut db = Db::new();
     let mut t = db.begin();

@@ -2,6 +2,7 @@
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
+use crate::common::RunId as _;
 use sc_api::diag::Diagnostic;
 use sc_api::knob::Knobs as _;
 use sc_db::Db;
@@ -19,7 +20,7 @@ fn run(
     ctx: &mut Ctx,
     p: serde_json::Value,
 ) -> Result<serde_json::Value, Diagnostic> {
-    reg.command(id).unwrap().run_json(ctx, p)
+    reg.run_id(id, ctx, p)
 }
 
 /// A session with the sky130 library loaded and the Verilog `text` read.

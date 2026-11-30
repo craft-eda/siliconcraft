@@ -1,4 +1,4 @@
-// Two instances of one module: `design.uniquify` copies it.
+// Two instances of one module: `uniquify` stage copies it.
 module stage (a, y);
   input a;
   output y;

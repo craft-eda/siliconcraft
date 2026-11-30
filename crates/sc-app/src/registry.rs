@@ -172,7 +172,7 @@ pub(crate) fn entries() -> [CrateEntry<Ctx, BuildId>; 6] {
         },
         CrateEntry {
             krate: "sc-cmd-synth",
-            about: "The synthesis, `design.uniquify` and design for test commands (`APP`).",
+            about: "The synthesis, the `uniquify` stage of `synthesize` and design for test commands (`APP`).",
             codes: &[],
             register: |reg, _| sc_cmd_synth::register(reg),
         },
@@ -470,13 +470,14 @@ impl Registry {
 
     /// Checks the default pipeline of each command that runs passes against its command.
     fn check_passes(&self) -> Option<Diagnostic> {
-        crate::passes::PIPELINES.iter().find_map(|p| {
+        crate::passes::pipelines().find_map(|p| {
             // A registry built by a test may lack a command; the standard registry has every
             // one (`every_pipeline_agrees_with_its_command`).
-            let cmd = self.commands.get(p.command)?;
+            self.commands.get(p.command)?;
+            let meta = crate::passes::contract_of(self, p)?;
             crate::passes::check_pipeline(
-                p.command,
-                &cmd.meta(),
+                &crate::passes::label(p),
+                &meta,
                 p.passes,
                 &(p.subject)(),
                 &self.knobs,
@@ -978,9 +979,9 @@ mod tests {
         let reg = Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap();
         assert_eq!(reg.owner("db.migrate"), Some("sc-app"));
         assert_eq!(reg.owner("db.stats"), Some("sc-cmd-io"));
-        assert_eq!(reg.owner("synth.map"), Some("sc-cmd-synth"));
+        assert_eq!(reg.owner("synth.check"), Some("sc-cmd-synth"));
         assert_eq!(reg.owner("dft.check"), Some("sc-cmd-synth"));
-        assert_eq!(reg.owner("design.uniquify"), Some("sc-cmd-synth"));
+        assert_eq!(reg.owner("synthesize"), Some("sc-cmd-synth"));
         assert_eq!(reg.owner("no.such_command"), None);
         assert_eq!(reg.owner("pass.run"), Some("sc-cmd-pass"));
         assert_eq!(reg.owner("opt.buffer"), Some("sc-cmd-timing"));
@@ -1082,7 +1083,7 @@ mod tests {
 
     #[test]
     fn a_command_of_the_flow_may_be_one_word() {
-        assert!(with(vec![meta("synthesize")]).is_ok());
+        assert!(with(vec![meta("read")]).is_ok());
     }
 
     #[test]

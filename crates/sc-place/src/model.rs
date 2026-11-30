@@ -1,7 +1,7 @@
 //! The placement model: a private view of a snapshot that placement engines work on.
 //!
 //! Objects are the live leaf instances of the top module and of the modules below it (a
-//! hierarchy in which every module is instantiated once, as `design.uniquify` makes it), and one
+//! hierarchy in which every module is instantiated once, as the `uniquify` stage of `synthesize` makes it), and one
 //! zero-size fixed object for each top-module port that has a placed I/O pin. Nets are the net
 //! hypergraph, joined across module boundaries, with the position of every pin as an offset from
 //! the lower-left corner of its object. Rows are cut into segments by fixed objects and hard
@@ -521,7 +521,7 @@ impl PlaceModel {
             Diagnostic::new(
                 HIERARCHICAL,
                 format!(
-                    "instance `{}` is a second instance of module `{}`, or an instance inside it ({} in all); run design.uniquify",
+                    "instance `{}` is a second instance of module `{}`, or an instance inside it ({} in all); run the `uniquify` stage of `synthesize`",
                     s.inst, s.module, s.count
                 ),
             )

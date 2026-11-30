@@ -6,6 +6,7 @@
     reason = "test code; short names"
 )]
 
+use crate::common::RunId as _;
 use std::sync::Arc;
 
 use sc_api::knob::KnobValue;
@@ -79,9 +80,7 @@ fn marked(sdc: &str, tag: bool) -> Ctx {
 fn datapath(c: &mut Ctx, threads: usize) -> Value {
     let reg = registry();
     sc_kernel::run_at(threads, || {
-        reg.command("synth.datapath")
-            .unwrap()
-            .run_json(c, json!({}))
+        reg.run_id("synth.datapath", c, json!({}))
     })
     .unwrap()
     .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message))
@@ -258,10 +257,7 @@ fn list(c: &mut Ctx, k: &str, v: &[&str]) {
 fn datapath_error(c: &mut Ctx) -> (String, String) {
     let reg = registry();
     let epoch = c.db.history_state().applied;
-    let e = reg
-        .command("synth.datapath")
-        .unwrap()
-        .run_json(c, json!({}))
+    let e = reg.run_id("synth.datapath", c, json!({}))
         .unwrap_err();
     assert_eq!(
         c.db.history_state().applied,
@@ -480,9 +476,7 @@ fn placed(period: u32) -> Ctx {
         ("place.legalize", json!({"scope": "all"})),
     ];
     for (cmd, params) in steps {
-        reg.command(cmd)
-            .unwrap()
-            .run_json(&mut c, params)
+        reg.run_id(cmd, &mut c, params)
             .unwrap_or_else(|e| panic!("{cmd}: {}: {}", e.code().as_str(), e.message));
     }
     c
@@ -580,10 +574,7 @@ fn a_failed_step_drops_the_provider_of_its_trial() {
     let reg = registry();
     loop {
         c.env.job = sc_kernel::Job::new(Some(budget));
-        let r = reg
-            .command("synth.datapath")
-            .unwrap()
-            .run_json(&mut c, json!({}));
+        let r = reg.run_id("synth.datapath", &mut c, json!({}));
         match r {
             Ok(_) => break,
             Err(_) => {

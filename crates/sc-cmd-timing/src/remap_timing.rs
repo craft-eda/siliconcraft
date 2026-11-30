@@ -298,7 +298,8 @@ params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
 
 [[step]]
 path = "uniquify"
-command = "design.uniquify"
+command = "synthesize"
+params = { from = "uniquify", to = "uniquify" }
 
 [[step]]
 path = "constraints"
@@ -311,7 +312,7 @@ command = "opt.remap_timing"
 params = {}
 "#,
         )] })
-        .with_see_also(&["synth.map", "opt.repair_timing", "opt.buffer"])
+        .with_see_also(&["synthesize", "opt.repair_timing", "opt.buffer"])
         .with_diagnostics(&[
             "OPT0090",
             "APP1439", "OPT0080", "OPT0081", "OPT0082", "OPT0083", "OPT0084",

@@ -439,7 +439,7 @@ pub const CODES: &[CodeInfo] = &[
                       module to have one instance, so that a flat name is unique. A module is \
                       instantiated twice, or an instance sits inside a module that is also its \
                       own ancestor. The message names the first such instance and the module. \
-                      Run design.uniquify and time again. Severity: error.",
+                      Run uniquify and time again. Severity: error.",
     },
     CodeInfo {
         code: NO_TOP,

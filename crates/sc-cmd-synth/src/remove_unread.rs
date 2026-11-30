@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::knob::Knobs as _;
 use sc_bit::{BIT, BitIr};
@@ -25,10 +25,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::rtl::contract;
-
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
-    reg.add(Box::new(RemoveUnreadCmd));
-}
 
 /// The parameters of `synth.remove_unread`: none. The knobs `synth` and `hier` steer it.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -355,66 +351,7 @@ impl Command<Ctx> for RemoveUnreadCmd {
             The output counts the register bits replaced by their reset constant (`registers_held`), the register bits removed because nothing reads them (`registers_unread`) and the gates the constants folded (`gates_folded`), beside the totals. The step runs on the body that `synth.lower` made: with `hier.mode = flat` the body is one module, so every instance is specialised by its own context, and what holds in one instance of a module and not in another is found; with `hier.mode = shared` it runs on the shared modules with the boundaries kept, so no fact crosses a boundary.\n\n\
             With `synth.scorr` on, which is the default, the command first makes the golden side as `synth.check` makes it: the frozen Word IR lowered again (`SYN1116` without one, `SYN0110` without a library set), the constants propagated, and the copy that `synth.lower` recorded made again (`SYN1118` when the record is of the other `hier.mode`). The register correspondence asks the base of each candidate there, and the facts the command proves are recorded for sign-off (`equiv_record`) by their flat names on that golden side, over every occurrence of their module; with the knob off they are not recorded and `SYN0608` says so.",
         )
-        .with_examples(const { &[
-            Example::flow(
-                "Lower two registers and remove the one that nothing reads",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "rtl"
-command = "read"
-params = { sources = ["crates/sc-app/help/data/unread_reg.sv"], compilation_unit = "single" }
-
-[[step]]
-path = "elaborate"
-command = "elaborate"
-params = { top = ["unread_reg"] }
-
-[[step]]
-path = "lower"
-command = "synth.lower"
-
-[[step]]
-path = "sweep"
-command = "synth.remove_unread"
-"#,
-            ).with_worker(),
-            Example::flow(
-                "Run only the removal, with the two proofs off",
-                r#"[knobs.synth]
-seq_constprop = false
-scorr = false
-
-[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "rtl"
-command = "read"
-params = { sources = ["crates/sc-app/help/data/unread_reg.sv"], compilation_unit = "single" }
-
-[[step]]
-path = "elaborate"
-command = "elaborate"
-params = { top = ["unread_reg"] }
-
-[[step]]
-path = "lower"
-command = "synth.lower"
-
-[[step]]
-path = "sweep"
-command = "synth.remove_unread"
-pipeline = "bit(dce)"
-"#,
-            ).with_worker(),
-        ]})
-        .with_see_also(&["synth.lower", "synth.logic_opt", "synth.check"])
+        .with_see_also(&["synthesize", "synth.check"])
         .with_diagnostics(&[
             "SYN0001", "SYN0002", "SYN0005", "SYN0006", "SYN0601", "SYN0602", "SYN0603", "SYN0604",
             "SYN0605", "SYN0606", "SYN0607", "SYN0608", "SYN0901", "SYN0902", "SYN0903", "SYN0904", "SYN0905", "SYN0906", "SYN0907", "SYN0908",

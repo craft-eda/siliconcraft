@@ -1,6 +1,6 @@
 //! The synthesis commands: `read`, `elaborate`, `synthesize` and its stage commands `synth.lower`,
 //! `synth.remove_unread`, `synth.logic_opt`, `synth.clock_gating`, `synth.datapath`, `synth.map`,
-//! `synth.check` and `synth.insert_ties`, `design.uniquify` and the design for test commands
+//! `synth.check` and `synth.insert_ties`, the `uniquify` stage of `synthesize` and the design for test commands
 //! (`dft.*`, `io.write_stil`). [`register`] adds them and their knobs to a registry.
 
 pub mod adder_truth;
@@ -16,17 +16,41 @@ mod lower;
 mod lower_inline;
 mod map;
 mod marks;
+mod pipelines;
 mod remove_unread;
 mod rtl;
 mod scan_probe;
 pub(crate) mod scoped;
 mod synthesize;
+#[cfg(test)]
+mod stage_contracts;
 pub mod tie;
 mod uniquify;
 
 pub use codes::CODES;
+pub use pipelines::PIPELINES;
 
-/// Adds the commands and the knobs of the crate to `reg`: the synthesis commands, `design.uniquify`
+/// The meta of a stage of `synthesize` that has a body, by the id of the former step
+/// (`synth.lower`, `synth.remove_unread`, `synth.logic_opt`, `synth.clock_gating`,
+/// `synth.datapath`, `synth.map`, `design.uniquify`, `synth.insert_ties`). The stages are not
+/// commands; their metas carry the contract rows, the phases and the summary metrics.
+#[must_use]
+pub fn stage_meta(id: &str) -> Option<sc_api::command::CommandMeta> {
+    use sc_api::command::Command as _;
+    Some(match id {
+        "synth.lower" => lower::LowerCmd.meta(),
+        "synth.remove_unread" => remove_unread::RemoveUnreadCmd.meta(),
+        "synth.logic_opt" => logic_opt::LogicOptCmd.meta(),
+        "synth.clock_gating" => clock_gate::ClockGateCmd.meta(),
+        "synth.datapath" => datapath::DatapathCmd.meta(),
+        "synth.map" => map::MapCmd.meta(),
+        "design.uniquify" => uniquify::UniquifyCmd.meta(),
+        "synth.insert_ties" => tie::InsertTiesCmd.meta(),
+        _ => return None,
+    })
+}
+
+/// Adds the commands and the knobs of the crate to `reg`: the synthesis commands, the `uniquify` stage of `synthesize`
 /// and the design for test commands (`dft.*`). The knob sets that `sc-cmd-timing` reads too
 /// (`SynthKnobs`, `MapKnobs`, `CheckKnobs`, `SatKnobs`) stay in the list of `sc-app`.
 pub fn register(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
@@ -42,14 +66,8 @@ pub fn register(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     rtl::add(reg);
     elaborate::add(reg);
     check::add(reg);
-    lower::add(reg);
-    remove_unread::add(reg);
-    logic_opt::add(reg);
-    clock_gate::add(reg);
-    datapath::add(reg);
     map::add(reg);
     tie::add(reg);
     synthesize::add(reg);
-    uniquify::add(reg);
     dft::add_all(reg);
 }

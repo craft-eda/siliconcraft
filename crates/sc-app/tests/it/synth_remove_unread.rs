@@ -1,11 +1,11 @@
 //! `synth.remove_unread`: the contract, what the command commits, the note and how it fails.
 #![allow(clippy::unwrap_used, clippy::assert_is_empty, reason = "test code")]
 
+use crate::common::RunId as _;
 use std::sync::Arc;
 
-use sc_api::command::CommandKind;
 use sc_api::diag::Diagnostic;
-use sc_api::fact::{Fact, SYNTH_CONTRACTS};
+
 use sc_api::knob::{KnobValue, KnobValues};
 use sc_app::{BuildId, Registry};
 use sc_bit::{BIT, BitIr, DffSpec, Lit};
@@ -71,9 +71,7 @@ fn ctx(reg: &Registry, bit: Option<BitIr>) -> Ctx {
 }
 
 fn call(reg: &Registry, c: &mut Ctx) -> Result<Value, Diagnostic> {
-    reg.command("synth.remove_unread")
-        .unwrap()
-        .run_json(c, json!({}))
+    reg.run_id("synth.remove_unread", c, json!({}))
 }
 
 fn emitted(c: &mut Ctx) -> Vec<Diagnostic> {
@@ -84,35 +82,6 @@ fn emitted(c: &mut Ctx) -> Vec<Diagnostic> {
         .into_iter()
         .map(|(_, _, d)| d)
         .collect()
-}
-
-#[test]
-fn contract_and_knobs() {
-    let reg = registry();
-    let m = reg.command("synth.remove_unread").unwrap().meta();
-    let row = SYNTH_CONTRACTS
-        .iter()
-        .find(|r| r.command == "synth.remove_unread")
-        .unwrap();
-    assert_eq!(m.requires, row.requires);
-    assert_eq!(m.requires, [Fact::Bit]);
-    assert_eq!(m.invalidates, [Fact::Netlist]);
-    assert_eq!(
-        m.knobs,
-        [
-            "synth",
-            "run.self_check",
-            "hier",
-            "equiv.resets",
-            "equiv.clock",
-            "equiv.reset_steps",
-            "check",
-            "sat",
-            "datapath"
-        ]
-    );
-    assert_eq!(m.kind, CommandKind::Mutation);
-    assert!(m.undoable && m.cancellable);
 }
 
 #[test]

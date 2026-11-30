@@ -3,7 +3,7 @@
 //! The record holds the [`Intent`] that `sc_upf::resolve` made of the UPF files of the design:
 //! domains, supplies, states, switches and the strategies as candidates, with rooted names. It
 //! names objects by path, not by row, so a compaction does not change it. The transaction hook
-//! (`hook.rs`) keeps the names valid through `design.uniquify` and `design.flatten`.
+//! (`hook.rs`) keeps the names valid through the `uniquify` stage of `synthesize` and `design.flatten`.
 
 use std::sync::Arc;
 

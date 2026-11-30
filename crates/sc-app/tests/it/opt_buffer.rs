@@ -311,7 +311,7 @@ fn clock_and_constant_nets_are_skipped_with_their_notes() {
     c.env
         .knobs
         .insert("tie.max_fanout".into(), KnobValue::Int(300));
-    call(&reg, &mut c, "synth.insert_ties", json!({})).unwrap();
+    call(&reg, &mut c, "synthesize", json!({"from": "ties", "to": "ties"})).unwrap();
     let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
     assert_eq!(out["skipped"]["clock"], 1, "{out}");
     assert!(out["skipped"]["constant"].as_u64().unwrap() >= 4, "{out}");

@@ -3,6 +3,7 @@
 //! `synth.check` passes with the register counted as unread (needs `SC_SKY130_HD`).
 #![allow(clippy::unwrap_used, reason = "test code")]
 
+use crate::common::RunId as _;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
@@ -156,7 +157,7 @@ fn ctx_with(reg: &Registry, ir: WordIr) -> Ctx {
 }
 
 fn call(reg: &Registry, c: &mut Ctx, id: &str) -> Result<Value, Diagnostic> {
-    reg.command(id).unwrap().run_json(c, json!({}))
+    reg.run_id(id, c, json!({}))
 }
 
 fn flops(c: &Ctx) -> usize {

@@ -1,4 +1,4 @@
-//! The transaction hook: the names of the record through `design.uniquify` and
+//! The transaction hook: the names of the record through the `uniquify` stage of `synthesize` and
 //! `design.flatten`.
 
 use std::sync::Arc;
@@ -72,14 +72,14 @@ fn domain_elements_resolve_after_uniquify() {
     let before = record(&db);
     let mut t = db.begin();
     assert_eq!(sc_db::uniquify(&mut t).unwrap(), 1);
-    let notes = t.commit("design.uniquify").notes;
+    let notes = t.commit("uniquify").notes;
     // One note: the model attributes went to the copy. No name was lost.
     assert_eq!(notes.len(), 1, "{notes:#?}");
     assert_eq!(notes[0].code().as_str(), "PWI0007");
     assert_eq!(notes[0].severity(), Severity::Note);
     assert_eq!(
         notes[0].message,
-        "2 model attributes and power model targets were given to the 1 copies that design.uniquify made"
+        "2 model attributes and power model targets were given to the 1 copies that uniquify made"
     );
     let after = record(&db);
     // The elements are the same names, and they resolve on the uniquified design.

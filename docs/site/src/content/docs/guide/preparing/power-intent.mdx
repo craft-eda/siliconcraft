@@ -21,7 +21,7 @@ Domains and voltage areas as database objects.
 <GuideSection id="reading-power-intent" written>
 Power intent comes in UPF files (IEEE Std 1801-2018). `io.read_upf` reads them for a design that is already in the database and keeps the result as the power intent record of the design. The record is what the checks, the grid and the writer use later.
 
-You need three things before the read: the compiled library (`lib.load`), a netlist with its hierarchy (`io.read_verilog`) and the UPF files. UPF names objects as paths through the hierarchy, so read it before `design.uniquify` or `design.flatten`; both keep the names of the record valid when they run later. Synthesis does not read UPF: a synthesized netlist with its hierarchy and the UPF go in together.
+You need three things before the read: the compiled library (`lib.load`), a netlist with its hierarchy (`io.read_verilog`) and the UPF files. UPF names objects as paths through the hierarchy, so read it before `uniquify` stage or `design.flatten`; both keep the names of the record valid when they run later. Synthesis does not read UPF: a synthesized netlist with its hierarchy and the UPF go in together.
 </GuideSection>
 
 ### Read the files
@@ -174,7 +174,7 @@ While the design has a record with more than one power domain, a step that inser
 With a multi-domain record the flow can still read, check, report and write the intent. These steps run:
 
 - loading libraries and reading constraints (SDC), parasitics, switching activity, waveforms and route guides,
-- `design.uniquify`, `design.flatten` and `design.block`, which keep the names of the record valid,
+- `uniquify` stage, `design.flatten` and `design.block`, which keep the names of the record valid,
 - `floorplan.pdn`, `floorplan.tracks` and `floorplan.pin_rules`,
 - `route.extract`, `power.replay` and the timing steps that only set scenarios or I/O latency,
 - every query and report, and `io.write_upf`.

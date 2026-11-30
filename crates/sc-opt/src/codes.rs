@@ -262,7 +262,7 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A module has more than one instance, so its nets have no single place \
                       in the hierarchy and a buffer tree cannot be built per module segment \
                       without changing the other instances. The message names the module and \
-                      two of its instances. Run `design.uniquify` first. Severity: error.",
+                      two of its instances. Run the `uniquify` stage of `synthesize` first. Severity: error.",
     },
     CodeInfo {
         code: SELF_CHECK,

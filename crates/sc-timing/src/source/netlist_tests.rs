@@ -202,7 +202,7 @@ fn shared_module_is_tim0101() {
         "{}",
         e.message
     );
-    assert!(e.message.contains("design.uniquify"), "{}", e.message);
+    assert!(e.message.contains("uniquify"), "{}", e.message);
 }
 
 #[test]

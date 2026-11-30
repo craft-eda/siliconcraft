@@ -24,7 +24,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Stability};
 use sc_api::diag::{Diagnostic, Severity};
 use sc_api::knob::Knobs;
 use sc_bit::{BIT, BitIr, Lit};
@@ -53,10 +53,6 @@ use super::adder_truth::{Spec, Truth};
 use super::rtl::contract;
 use sc_kernel::fail;
 use sc_opt::provider::{NetlistTiming, ProviderScope};
-
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
-    reg.add(Box::new(DatapathCmd));
-}
 
 /// The parameters of `synth.datapath`: none. The knobs `datapath`, `map`, `synth`, `timing`,
 /// `wire` and `opt` steer it.
@@ -468,40 +464,7 @@ impl Command<Ctx> for DatapathCmd {
             The regions are chosen against times that assume the others stay as they are, so a second trial map judges the choice: a region that moved to an architecture with more levels than the one it had and then misses a required time at its results goes back to its architecture. The regions that change are rebuilt in one batch: the new adders are built in the Bit IR with the region tag, with `run.self_check` on, each is compared with the region it replaces by simulation on the operand role nodes (all zeros, all ones, full propagate, a carry generated or killed at each bit, and random patterns; a difference is `SYN1401` and the design is as it was), the readers of the old results move to the new ones and the old gates are removed. A region whose boundary is not intact is left as lowered and counted by reason (`SYN1402`): the boundary check requires that every gate of the region reads only gates of the region, operand role nodes or constants, and that the logic outside reads only its sum and carry-out role nodes.\n\n\
             The command fails on any error and leaves the design as it was. It does not map the design: `synth.map` does, from the Bit IR this step leaves.",
         )
-        .with_examples(const { &[
-            Example::flow(
-                "Choose the adders of a design with an adder",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "rtl"
-command = "read"
-params = { sources = ["crates/sc-app/help/data/sel_reg.sv"], compilation_unit = "single" }
-
-[[step]]
-path = "elaborate"
-command = "elaborate"
-params = { top = ["sel_reg"] }
-
-[[step]]
-path = "lower"
-command = "synth.lower"
-
-[[step]]
-path = "constraints"
-command = "io.read_sdc"
-params = { files = ["crates/sc-app/help/data/sel_reg.sdc"] }
-
-[[step]]
-path = "datapath"
-command = "synth.datapath"
-"#,
-            ).with_worker(),
-        ]})
-        .with_see_also(&["synth.lower", "synth.logic_opt", "synth.map", "io.read_sdc"])
+        .with_see_also(&["synthesize", "io.read_sdc"])
         .with_diagnostics(&[
             "SYN0001", "SYN1401", "SYN1402", "SYN1403", "SYN1404", "SYN1405", "SYN1406", "SYN1407", "SYN1408", "SYN1409", "SYN1410", "SYN1411", "SYN1412", "APP1450",
         ])

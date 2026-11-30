@@ -2,6 +2,7 @@
 //! `SC_SKY130_HD`).
 #![allow(clippy::unwrap_used, reason = "test code")]
 
+use crate::common::RunId as _;
 use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
@@ -18,7 +19,7 @@ fn knob(c: &mut Ctx, name: &str, v: KnobValue) {
 }
 
 fn run(c: &mut Ctx, command: &str) -> Result<Value, Diagnostic> {
-    registry().command(command).unwrap().run_json(c, json!({}))
+    registry().run_id(command, c, json!({}))
 }
 
 fn codes(c: &mut Ctx) -> Vec<String> {

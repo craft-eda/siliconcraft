@@ -1,4 +1,4 @@
-//! `Dce`: what it removes, what it keeps, and the self-check by node ID.
+//! `Dce`: Rust tests that stay because text cannot say them: the counts of the report, the removal per module, the instance-pin cases, a second run, and the faulty-pass codes of the self-check (the plain cases are IR text in `tests/passes/dce`).
 
 #![allow(
     clippy::unwrap_used,
@@ -91,46 +91,6 @@ fn a_register_that_nothing_reads_is_removed() {
 }
 
 #[test]
-fn a_register_read_only_by_another_dead_register_is_removed() {
-    let mut f = fix();
-    let (_, tail) = f.ir.dff(f.m, spec(f.clk, f.a), "tail", None).unwrap();
-    let g = f.ir.and(f.m, tail, f.b, None).unwrap();
-    let (_, head) = f.ir.dff(f.m, spec(f.clk, g), "head", None).unwrap();
-    let (r, s, pass) = run(f.ir);
-    r.unwrap();
-    assert!(!alive(&s.ir, tail) && !alive(&s.ir, head) && !alive(&s.ir, g));
-    assert_eq!(pass.registers(), 2);
-    assert_eq!(pass.removed[0].gates, 1);
-}
-
-#[test]
-fn a_register_read_only_through_its_own_feedback_is_removed() {
-    let mut f = fix();
-    let (q_seq, q) =
-        f.ir.dff(f.m, spec(f.clk, Lit::FALSE), "loop", None)
-            .unwrap();
-    let x = f.ir.xor(f.m, q, f.a, None).unwrap();
-    f.ir.set_seq_data(q_seq, x).unwrap();
-    let (r, s, pass) = run(f.ir);
-    r.unwrap();
-    assert!(!alive(&s.ir, q) && !alive(&s.ir, x));
-    assert_eq!(pass.registers(), 1);
-}
-
-#[test]
-fn a_cycle_of_two_dead_registers_is_removed() {
-    let mut f = fix();
-    let (s0, q0) = f.ir.dff(f.m, spec(f.clk, Lit::FALSE), "p", None).unwrap();
-    let (s1, q1) = f.ir.dff(f.m, spec(f.clk, Lit::FALSE), "q", None).unwrap();
-    f.ir.set_seq_data(s0, q1).unwrap();
-    f.ir.set_seq_data(s1, q0).unwrap();
-    let (r, s, pass) = run(f.ir);
-    r.unwrap();
-    assert!(!alive(&s.ir, q0) && !alive(&s.ir, q1));
-    assert_eq!(pass.registers(), 2);
-}
-
-#[test]
 fn a_register_that_drives_an_output_is_kept() {
     let mut f = fix();
     let (_, q) = f.ir.dff(f.m, spec(f.clk, f.a), "r", None).unwrap();
@@ -140,18 +100,6 @@ fn a_register_that_drives_an_output_is_kept() {
     r.unwrap();
     assert!(s.ir.content_eq(&before));
     assert!(pass.removed.is_empty() && pass.notes().is_empty());
-}
-
-#[test]
-fn a_register_behind_a_register_that_drives_an_output_is_kept() {
-    let mut f = fix();
-    let (_, q1) = f.ir.dff(f.m, spec(f.clk, f.a), "first", None).unwrap();
-    let (_, q2) = f.ir.dff(f.m, spec(f.clk, q1), "second", None).unwrap();
-    f.ir.add_output(f.m, "o", 0, q2).unwrap();
-    let (r, s, pass) = run(f.ir);
-    r.unwrap();
-    assert!(alive(&s.ir, q1) && alive(&s.ir, q2));
-    assert_eq!(pass.registers(), 0);
 }
 
 #[test]

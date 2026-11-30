@@ -67,7 +67,7 @@ Evidence for the rule: a clippy `disallowed-types` entry for the hash collection
 | Point | Edited crate | `sc` build | Test build of the crate | Load |
 |---|---|---|---|---|
 | `opt.repair_timing` (command body) | `sc-app` | 58 | 72 | 150 to 126 |
-| `synth.map` (command body) | `sc-app` | 25 | 31 | 81 to 63 |
+| `map` stage (command body) | `sc-app` | 25 | 31 | 81 to 63 |
 | `cts.refine` (command body) | `sc-app` | 34 | 52 | 57 to 50 |
 | `route.detailed` (command body) | `sc-app` | 96 | 144 | 69 to 66 |
 | `place.global` (command body) | `sc-app` | 36 | 104 | 63 to 140 |

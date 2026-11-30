@@ -651,7 +651,7 @@ fn run(
                 Diagnostic::new(
                     SHARED_MODULE,
                     format!(
-                        "module `{}` is instantiated {} times; run `design.uniquify`, the flops of the module are checked in the context of its first instance `{}`",
+                        "module `{}` is instantiated {} times; run the `uniquify` stage of `synthesize`, the flops of the module are checked in the context of its first instance `{}`",
                         design.name(*design.modules.name.get(md.id.raw())),
                         md.instances,
                         m.paths[k],

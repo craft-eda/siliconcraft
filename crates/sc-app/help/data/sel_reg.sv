@@ -1,4 +1,4 @@
-// Help example of `synth.lower`: a select between two bitwise functions, into a register with an
+// Help example of `lower` stage: a select between two bitwise functions, into a register with an
 // enable and an asynchronous reset. It has no arithmetic, so it lowers as it is.
 module sel_reg (
     input  logic       clk,

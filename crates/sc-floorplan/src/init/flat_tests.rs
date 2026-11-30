@@ -74,7 +74,7 @@ fn a_shared_module_is_flp0044_and_names_the_instance() {
     assert_eq!(c, "FLP0044");
     assert_eq!(
         m,
-        "instance h1 is a second instance of module sub (1 in all); run design.uniquify before a trial floorplan"
+        "instance h1 is a second instance of module sub (1 in all); run the `uniquify` stage of `synthesize` before a trial floorplan"
     );
 }
 

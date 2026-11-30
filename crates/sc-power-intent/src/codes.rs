@@ -56,7 +56,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: NAME_LOST,
         summary: "a name of the power intent record cannot be followed",
-        explanation: "A step that changes the hierarchy (`design.uniquify`, `design.flatten`) keeps the names of the power intent record valid through the recorded hierarchy. A name that the design reached before the step and does not reach after it (a scope or an object a step of the same transaction removed) cannot be followed. The record keeps the name, so nothing is dropped silently, and the message names it and the part that is gone. Fix the design or read the UPF again on the changed design. Severity: error.",
+        explanation: "A step that changes the hierarchy (the `uniquify` stage of `synthesize`, `design.flatten`) keeps the names of the power intent record valid through the recorded hierarchy. A name that the design reached before the step and does not reach after it (a scope or an object a step of the same transaction removed) cannot be followed. The record keeps the name, so nothing is dropped silently, and the message names it and the part that is gone. Fix the design or read the UPF again on the changed design. Severity: error.",
     },
     CodeInfo {
         code: TOO_DEEP,
@@ -96,7 +96,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WOULD_LOSE_NAMES,
         summary: "a change of the hierarchy would lose names of the power intent",
-        explanation: "Before `design.uniquify` or `design.flatten` changes a design that has a power intent record, the command checks that every name of the record still resolves afterwards. It refuses, and the design is unchanged, when one would not. The message gives the first names and the count. Change the intent so that every name it uses exists in the changed design. Severity: error.",
+        explanation: "Before the `uniquify` stage of `synthesize` or `design.flatten` changes a design that has a power intent record, the command checks that every name of the record still resolves afterwards. It refuses, and the design is unchanged, when one would not. The message gives the first names and the count. Change the intent so that every name it uses exists in the changed design. Severity: error.",
     },
     CodeInfo {
         code: REFUSED,
@@ -106,7 +106,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: ATTRS_COPIED,
         summary: "the copies of a module got its model attributes",
-        explanation: "`design.uniquify` makes a copy of a module for each further instance. A UPF attribute that names the module as a model (`set_design_attributes -models`, `set_port_attributes -model`) holds for its copies as well, so the record gets the same attribute for each copy. The message gives the number of attributes and copies. Severity: note.",
+        explanation: "the `uniquify` stage of `synthesize` makes a copy of a module for each further instance. A UPF attribute that names the module as a model (`set_design_attributes -models`, `set_port_attributes -model`) holds for its copies as well, so the record gets the same attribute for each copy. The message gives the number of attributes and copies. Severity: note.",
     },
     CodeInfo {
         code: NO_RECORD,

@@ -1,11 +1,13 @@
 //! `synthesize`: the Word IR to a mapped, tied and buffered netlist, one default pipeline.
 //!
-//! The command is a table of stages and nothing else. Each stage is the body of a former
-//! step (`synth.lower`, `synth.remove_unread`, `synth.logic_opt`, `synth.clock_gating`,
-//! `synth.datapath`, `synth.map`, `design.uniquify`, `opt.remap_timing`, `synth.insert_ties`,
-//! `opt.logical_trees` and `opt.buffer`); the run logic is in those bodies and in the passes
-//! they run. The command adds the order, the choice of the tail by `buffering` and the window
-//! `from` and `to` that a flow with a step between two stages (scan insertion) uses.
+//! The command is a table of stages and nothing else. A stage is a step (a function that reads
+//! the design and commits it: `lower`, `logic_opt`, `datapath`, `map`, `uniquify`, `remap`,
+//! `logical_trees`, `buffer`) or a group of hosted passes (`dce`: `seq_constprop`, `scorr`,
+//! `dce`; `clock_gating`; `ties`) that the stage runs through `sc_pass::run_pass`. The hosted
+//! passes are declared in `pipelines.rs` and a `pipeline` key of the step names them. A step
+//! that changes the IR (`lower`, `map`) cannot be a hosted pass yet: the runner has one subject
+//! and one IR for a run. The command adds the order, the choice of the tail by `buffering` and
+//! the window `from` and `to` that a flow with a step between two stages (scan insertion) uses.
 //! The knobs, diagnostics, phases and facts of the command are the union of its stages, built
 //! once from their metas.
 

@@ -182,11 +182,13 @@ params = { top = ["sel_reg"] }
 
 [[step]]
 path = "lower"
-command = "synth.lower"
+command = "synthesize"
+params = { from = "lower", to = "lower" }
 
 [[step]]
 path = "opt"
-command = "synth.logic_opt"
+command = "synthesize"
+params = { from = "logic_opt", to = "logic_opt" }
 
 [[step]]
 path = "constraints"
@@ -195,7 +197,8 @@ params = { files = ["crates/sc-app/help/data/sel_reg.sdc"] }
 
 [[step]]
 path = "map"
-command = "synth.map"
+command = "synthesize"
+params = { from = "map", to = "map" }
 
 [[step]]
 path = "check"
@@ -203,7 +206,7 @@ command = "synth.check"
 "#,
             ).with_worker(),
         ]})
-        .with_see_also(&["synth.map", "elaborate", "synth.lower"])
+        .with_see_also(&["synthesize", "elaborate"])
         .with_diagnostics(&[
             "SYN0006", "SYN0110", "SYN0514", "SYN0515", "SYN0516", "SYN0517", "SYN0518", "SYN0540", "SYN0541",
             "SYN0520", "SYN0521", "SYN0522", "SYN0523", "SYN0524", "SYN0525", "SYN0526",

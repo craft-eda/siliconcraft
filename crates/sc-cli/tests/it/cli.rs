@@ -506,7 +506,7 @@ fn run_flow_writes_the_run_directory() {
     write(
         d.path(),
         "f.toml",
-        "[[step]]\npath = \"a\"\ncommand = \"design.uniquify\"\n",
+        "[[step]]\npath = \"a\"\ncommand = \"place.split_ties\"\n",
     );
     assert_eq!(sc().status.code(), Some(1));
     assert!(!d.path().join(".sc/runs/003").exists());

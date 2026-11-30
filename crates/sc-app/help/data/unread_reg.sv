@@ -1,4 +1,4 @@
-// Help example of `synth.remove_unread`: `spare` is a register that nothing reads, so its four
+// Help example of `dce` stage: `spare` is a register that nothing reads, so its four
 // bits are removed; `q_r` drives the output and stays.
 module unread_reg (
     input  logic       clk,

@@ -7,7 +7,7 @@ Layer 5.
 
 `sc-app` owns:
 
-- the concrete command registry, with the `io` commands (`io.read_bookshelf`, `io.write_bookshelf` and the Verilog commands) and the `synth` commands (`read`, `elaborate`, `synth.lower` and `synth.insert_ties`) and the `equiv` command `equiv.frontend` with the shared knobs `equiv.*`,
+- the concrete command registry, with the `io` commands (`io.read_bookshelf`, `io.write_bookshelf` and the Verilog commands) and the `synth` commands (`read`, `elaborate`, `lower` stage and `ties` stage) and the `equiv` command `equiv.frontend` with the shared knobs `equiv.*`,
 - the app knobs,
 - flows with their step hashes and contracts,
 - the session and the flow runner,

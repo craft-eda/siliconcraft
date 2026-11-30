@@ -2,12 +2,12 @@
 //! `SC_SKY130_HD`).
 #![allow(clippy::unwrap_used, reason = "test code")]
 
+use crate::common::RunId as _;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
-use sc_api::command::CommandKind;
 use sc_api::diag::Diagnostic;
-use sc_api::fact::{Fact, SYNTH_CONTRACTS};
+
 use sc_api::knob::{KnobValue, KnobValues};
 use sc_app::{BuildId, Registry};
 use sc_bit::{BIT, BitIr, DffSpec};
@@ -144,7 +144,7 @@ pub(crate) fn ctx(reg: &Registry, libs: bool, bit: Option<BitIr>) -> Ctx {
 }
 
 pub(crate) fn call(reg: &Registry, ctx: &mut Ctx) -> Result<Value, Diagnostic> {
-    reg.command("synth.map").unwrap().run_json(ctx, json!({}))
+    reg.run_id("synth.map", ctx, json!({}))
 }
 
 fn live_modules(ctx: &Ctx) -> usize {
@@ -154,37 +154,8 @@ fn live_modules(ctx: &Ctx) -> usize {
 }
 
 #[test]
-fn contract_and_knobs() {
+fn knob_defaults() {
     let reg = registry();
-    let m = reg.command("synth.map").unwrap().meta();
-    let row = SYNTH_CONTRACTS
-        .iter()
-        .find(|r| r.command == "synth.map")
-        .unwrap();
-    assert_eq!(m.requires, row.requires);
-    assert_eq!(m.requires, [Fact::Bit, Fact::Library, Fact::Constraints]);
-    assert_eq!(m.provides, [Fact::Netlist]);
-    assert_eq!(
-        m.knobs,
-        [
-            "map",
-            "synth",
-            "run.self_check",
-            "dft",
-            "hier",
-            "check",
-            "sat",
-            "opt",
-            "timing",
-            "wire",
-            "place.global",
-            "place.mlg",
-            "kernel.backend.place"
-        ]
-    );
-    assert_eq!(m.kind, CommandKind::Mutation);
-    assert!(m.undoable);
-    assert!(m.cancellable);
     let knob = |n: &str| reg.knob(n).unwrap().default.clone();
     assert_eq!(knob("hier.mode"), KnobValue::Str("flat".into()));
     assert_eq!(knob("map.cut_size"), KnobValue::Int(6));
@@ -606,9 +577,7 @@ fn a_critical_remap_after_flatten_remaps_by_the_netlist() {
     t.add_constraints("t.sdc", "default", cmds).unwrap();
     let _ = t.commit("sdc");
     call(&reg, &mut c).unwrap();
-    reg.command("design.flatten")
-        .unwrap()
-        .run_json(&mut c, json!({}))
+    reg.run_id("design.flatten", &mut c, json!({}))
         .unwrap_or_else(|d| panic!("{d:?}"));
     // After the flatten every gate is named by its path: the stored table names instances that
     // the flatten replaced, and the remap reads the netlist as it is.
@@ -741,9 +710,7 @@ fn a_small_region_cost_cuts_regions_along_nets_and_the_remap_still_checks() {
     t.add_constraints("t.sdc", "default", cmds).unwrap();
     let _ = t.commit("sdc");
     call(&reg, &mut c).unwrap();
-    reg.command("design.flatten")
-        .unwrap()
-        .run_json(&mut c, json!({}))
+    reg.run_id("design.flatten", &mut c, json!({}))
         .unwrap_or_else(|d| panic!("{d:?}"));
     let whole = scoped(&mut c, &reg, "noncritical", "percent_cells:0").unwrap();
     c.db.undo().unwrap();
@@ -1049,7 +1016,7 @@ fn multi_output_on_with_an_area_map_says_nothing_and_off_says_nothing() {
 // ---- the removed gain mapper ---------------------------------------------------------------
 
 fn resolved(reg: &Registry, knobs: &str) -> Result<(), Diagnostic> {
-    let text = format!("[[step]]\npath = \"map\"\ncommand = \"synth.map\"\n\n[knobs]\n{knobs}\n");
+    let text = format!("[[step]]\npath = \"map\"\ncommand = \"synthesize\"\nparams = {{ from = \"map\", to = \"map\" }}\n\n[knobs]\n{knobs}\n");
     let flow = sc_app::flow::Flow::parse(&text, "f.toml", reg)?;
     sc_app::resolve::resolve(reg, &flow, &[]).map(|_| ())
 }
@@ -1188,7 +1155,7 @@ fn map_phases_with(
 ) -> Vec<(String, u64)> {
     use sc_app::phases::{PhaseLayer, Recorder};
     use tracing_subscriber::layer::SubscriberExt as _;
-    let meta = reg.command("synth.map").unwrap().meta();
+    let meta = reg.command("synthesize").unwrap().meta();
     c.env.step = "map".into();
     let rec = Recorder::new(None);
     rec.start();

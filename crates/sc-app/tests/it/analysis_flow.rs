@@ -156,7 +156,11 @@ fn flow(dir: &Path) -> String {
             &serde_json::json!({"files": [v]}),
         ),
         step("sdc", "io.read_sdc", &serde_json::json!({"files": [sdc]})),
-        step("uniquify", "design.uniquify", &serde_json::json!({})),
+        step(
+            "uniquify",
+            "synthesize",
+            &serde_json::json!({"from": "uniquify", "to": "uniquify"}),
+        ),
         step(
             "floorplan",
             "floorplan.init",

@@ -15,7 +15,7 @@
 //! module until its level (8 bytes a pin, small beside the design).
 //!
 //! Counts take every module instance into account: a module that the design instantiates `n`
-//! times counts `n` times, as in the netlist after `design.uniquify`. Ports are those of the top
+//! times counts `n` times, as in the netlist after the `uniquify` stage of `synthesize`. Ports are those of the top
 //! module. The logic depth and the largest fanout are the largest over the modules: a path does
 //! not cross a module boundary.
 

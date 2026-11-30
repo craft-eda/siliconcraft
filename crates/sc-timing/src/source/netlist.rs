@@ -1,7 +1,7 @@
 //! The timing source of a design in the database.
 //!
 //! The hierarchy is flattened from `design.top`. A leaf instance is an instance of a library
-//! cell, anywhere below the top. A module must have one instance (`design.uniquify` makes it so;
+//! cell, anywhere below the top. A module must have one instance (the `uniquify` stage of `synthesize` makes it so;
 //! owner ruling of 2026-10-27), so the flat name of an object is the path of instance names
 //! joined with `/`, then the object name (see `names-and-buses`). The nets on the two sides of a
 //! module boundary are joined by [`sc_db::hier`], the same walk placement uses; the joined net
@@ -140,7 +140,7 @@ impl NetlistSource {
     /// # Errors
     /// `TIM0102` when the design has no top module. `TIM0101` when a module has more than one
     /// instance (or an instance inside it): the message names the first such instance and the
-    /// module and tells to run `design.uniquify`.
+    /// module and tells to run the `uniquify` stage of `synthesize`.
     pub fn new(snap: &Snapshot) -> Result<NetlistSource, Diagnostic> {
         Self::new_checked(snap, None)
     }

@@ -58,8 +58,8 @@ impl Command<Ctx> for FlattenCmd {
         .with_keeps_power_intent()
         .with_description(
             "Moves every cell of every module instance into the top module. A cell or net is named by the path of instance names joined with `/` and its local name. Nets on the two sides of a module boundary are one net; it keeps the name of the shallowest level that names it. The expanded instances and the modules nothing else uses are deleted.\n\n\
-            The logical hierarchy stays in the database: the tree of instances with the module of each, the definition it is a copy of (`design.uniquify` records its copies), the ports, pins and nets of each level, and the order of the netlist. A hierarchical netlist can be rebuilt from the flat design and this record.\n\n\
-            An instance of a block (`design.block`) is not expanded. It stays one cell of the flat view, with the module as its master. A module shared by several instances is expanded once for each; run `design.uniquify` first when the copies are to change apart.\n\n\
+            The logical hierarchy stays in the database: the tree of instances with the module of each, the definition it is a copy of (the `uniquify` stage of `synthesize` records its copies), the ports, pins and nets of each level, and the order of the netlist. A hierarchical netlist can be rebuilt from the flat design and this record.\n\n\
+            An instance of a block (`design.block`) is not expanded. It stays one cell of the flat view, with the module as its master. A module shared by several instances is expanded once for each; run the `uniquify` stage of `synthesize` first when the copies are to change apart.\n\n\
             A design with nothing to expand is not changed. A design that was flattened already is flattened again where an instance of a definition that is no longer a block is left as a cell. A boundary that joins two nets of the top module leaves one without pins, and the note `DB0033` names it. The command can be undone and invalidates `placed`, `legal` and `parasitics`.",
         )
         .with_examples(const { &[
@@ -81,7 +81,7 @@ command = "design.flatten"
 "#,
             ),
         ]})
-        .with_see_also(&["design.uniquify", "design.block", "floorplan.init"])
+        .with_see_also(&["synthesize", "design.block", "floorplan.init"])
         .with_diagnostics(&["DB0013", "DB0023", "DB0024", "DB0029", "DB0030", "DB0032", "DB0033", "DB0043", "PWI0004", "PWI0005", "PWI0006", "PWI0008", "PWI0009", "PWI0013"])
         .with_undoable(true)
         .with_facts(
@@ -124,7 +124,7 @@ command = "design.flatten"
 #[serde(deny_unknown_fields)]
 pub(crate) struct DesignBlockParams {
     /// The RTL name of the definition. Every module elaborated from it (each parameter set)
-    /// and every module of the design with that name, or copied from it by `design.uniquify`,
+    /// and every module of the design with that name, or copied from it by the `uniquify` stage of `synthesize`,
     /// is a block.
     pub module: String,
 }
@@ -176,9 +176,9 @@ impl Command<Ctx> for BlockCmd {
         )
         .with_keeps_power_intent()
         .with_description(
-            "Makes the definition `module` a block, by its RTL name. Every module of the Word IR elaborated from it (each parameter set) and every module of the design with that name, or copied from it by `design.uniquify`, is a block. The command works before the design has modules: the marker is a name, and a name that no module of the Word IR or the design comes from is `APP1446`.\n\n\
+            "Makes the definition `module` a block, by its RTL name. Every module of the Word IR elaborated from it (each parameter set) and every module of the design with that name, or copied from it by the `uniquify` stage of `synthesize`, is a block. The command works before the design has modules: the marker is a name, and a name that no module of the Word IR or the design comes from is `APP1446`.\n\n\
             A block is not crossed, which needs `hier.mode = shared`: with `flat` a block below the top is `SYN1003` at `synth.lower`. `design.flatten` does not expand an instance of it, and no constant, equality, unread or register fact passes its ports in either direction in `synth.lower`, `synth.remove_unread` and `synth.check`. The logic optimisation works inside it as in any module, and its ports and their names stay. A `synth.lower` that ran before the command did not apply it: run `synth.lower` again.\n\n\
-            A block whose definition occurs more than once (counted on the definition graph, copies of `design.uniquify` included) is a multiply instantiated block: its copies stay identical, and a database call that adds, deletes or reconnects an object inside one of them is `DB0021`. A block that occurs once can be edited. Adding or deleting an instance of a module can change the count, and the set of guarded modules follows. Moving a copy is not an edit. The marker is part of the design and of its checkpoints. The command can be undone; there is no command that removes a block.",
+            A block whose definition occurs more than once (counted on the definition graph, copies of the `uniquify` stage of `synthesize` included) is a multiply instantiated block: its copies stay identical, and a database call that adds, deletes or reconnects an object inside one of them is `DB0021`. A block that occurs once can be edited. Adding or deleting an instance of a module can change the count, and the set of guarded modules follows. Moving a copy is not an edit. The marker is part of the design and of its checkpoints. The command can be undone; there is no command that removes a block.",
         )
         .with_examples(const { &[
             Example::flow(
@@ -200,7 +200,7 @@ params = { module = "stage" }
 "#,
             ),
         ]})
-        .with_see_also(&["design.flatten", "design.uniquify", "synth.lower"])
+        .with_see_also(&["design.flatten", "synthesize"])
         .with_diagnostics(&["APP1446"])
         .with_undoable(true)
         .with_plain_strings(&["module"])

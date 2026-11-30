@@ -856,7 +856,7 @@ mod tests {
     fn a_failed_line_is_reported_and_leaves_no_step() {
         let mut r = Rig::new();
         // No netlist yet: the contract check refuses the step.
-        let (out, err) = r.run("design.uniquify");
+        let (out, err) = r.run("place.split_ties");
         assert_eq!(out, "");
         assert!(err.contains("APP0701"), "{err}");
         assert_eq!(r.eng().len(), 0);
@@ -937,7 +937,7 @@ mod tests {
         r.run("db.stats");
         assert_eq!(r.paths(), ["s1", "s3"]);
         // A refused line (no netlist yet) uses a number too.
-        r.run("design.uniquify");
+        r.run("place.split_ties");
         r.run(&r.read_line());
         // A line that runs and fails: a second read into a design that has one.
         let (_, err) = r.run(&r.read_line());
@@ -1113,7 +1113,7 @@ mod tests {
     fn a_failed_line_is_not_undoable() {
         let mut r = Rig::new();
         r.run("db.stats");
-        r.run("design.uniquify");
+        r.run("place.split_ties");
         r.run("undo");
         let (_, err) = r.run("undo");
         assert!(err.contains("APP0407"), "{err}");

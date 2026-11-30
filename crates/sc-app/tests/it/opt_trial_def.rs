@@ -2,6 +2,7 @@
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
+use crate::common::RunId as _;
 use sc_api::knob::{KnobValue, Knobs as _};
 use sc_core::names::NameLookup as _;
 use sc_db::{Db, PlacementOverlay};
@@ -22,7 +23,7 @@ endmodule
 ";
 
 fn run(reg: &Registry, c: &mut Ctx, id: &str, p: serde_json::Value) -> serde_json::Value {
-    reg.command(id).unwrap().run_json(c, p).unwrap()
+    reg.run_id(id, c, p).unwrap()
 }
 
 /// A session with the library and the two-level netlist, uniquified, the copy `leaf_1`

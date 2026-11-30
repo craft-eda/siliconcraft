@@ -899,7 +899,7 @@ fn a_module_with_two_instances_is_refused() {
         "{}",
         e.message
     );
-    assert!(e.message.contains("design.uniquify"), "{}", e.message);
+    assert!(e.message.contains("uniquify"), "{}", e.message);
 }
 
 #[test]

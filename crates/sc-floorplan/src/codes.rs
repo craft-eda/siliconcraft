@@ -669,7 +669,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SHARED_MODULE,
         summary: "a trial floorplan met a module instantiated twice",
-        explanation: "The floorplan of a trial placement sums the cells of every module below the top module and needs a hierarchy in which each module has one instance. The message names the first instance that reaches a module for the second time, the module and the number of such instances. Run `design.uniquify` first. Severity: error.",
+        explanation: "The floorplan of a trial placement sums the cells of every module below the top module and needs a hierarchy in which each module has one instance. The message names the first instance that reaches a module for the second time, the module and the number of such instances. Run the `uniquify` stage of `synthesize` first. Severity: error.",
     },
     CodeInfo {
         code: DEFAULT_TRACKS,

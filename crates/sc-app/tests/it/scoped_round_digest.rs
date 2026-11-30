@@ -13,6 +13,7 @@
     reason = "test code; short names"
 )]
 
+use crate::common::RunId as _;
 use std::fmt::Write as _;
 
 use sc_api::knob::KnobValue;
@@ -190,9 +191,7 @@ fn record(d: &Design, period: u32, client: Client, region_cost: Option<i64>) -> 
     let out = match client {
         Client::RemapTiming => {
             knob(&mut c, "opt.remap_timing.enabled", KnobValue::Bool(true));
-            reg.command("opt.remap_timing")
-                .unwrap()
-                .run_json(&mut c, json!({}))
+            reg.run_id("opt.remap_timing", &mut c, json!({}))
                 .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message))
         }
         Client::MapCritical => scoped(&mut c, &reg, "critical", "wns_range").unwrap(),

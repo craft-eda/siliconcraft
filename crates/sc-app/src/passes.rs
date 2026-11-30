@@ -1,10 +1,10 @@
-//! The default pipelines of the commands that run passes, and the checks that tie them to the
-//! contract of their command.
+//! The checks that tie the pipeline of a command to its contract.
 //!
-//! A command that runs passes through `sc_pass::run_pass` lists them here in the order it runs
-//! them. `Registry::finish` checks each pipeline against the `CommandMeta` of its command, one
-//! code for each case: the knobs, the codes, the phases, the parts written, the option table,
-//! the knob of the check and the facts.
+//! Each command crate declares the pipelines of its own commands (`sc_cmd_synth::PIPELINES`,
+//! the passes in the order the command runs them); this module lists the crates and checks.
+//! `Registry::finish` checks each pipeline against the `CommandMeta` of its command, one code
+//! for each case: the knobs, the codes, the phases, the parts written, the option table, the
+//! knob of the check and the facts.
 
 use std::collections::BTreeMap;
 
@@ -12,53 +12,33 @@ use sc_api::command::CommandMeta;
 use sc_api::diag::{Code, Diagnostic};
 use sc_api::fact::{Fact, FactSet, FrameFacts};
 use sc_api::knob::KnobDef;
-use sc_pass::{CheckKind, IrKind, PassMeta, SubjectCodes, walk};
-use sc_synth::{
-    Canonicalize, ClockGating, Dce, FfExtract, Gvn, InsertTies, ResourceShare, Scorr, SeqConstprop,
-    WidthReduce, netlist_codes, runner_codes,
-};
+use sc_pass::{CheckKind, HostedPipeline, IrKind, PassMeta, SubjectCodes, walk};
 
 use crate::codes;
 
-/// The passes of one command, in the order the command runs them.
-pub(crate) struct Pipeline {
-    /// The command id.
-    pub command: &'static str,
-    /// The passes.
-    pub passes: &'static [PassMeta],
-    /// The codes the runner raises for the subjects of the passes.
-    pub subject: fn() -> SubjectCodes,
+/// The pipelines that the command crates declare, in the order of the crates. The registry
+/// checks each one against its command.
+pub(crate) fn pipelines() -> impl Iterator<Item = &'static HostedPipeline> {
+    sc_cmd_synth::PIPELINES.iter()
 }
 
-/// The default pipeline of every command that runs passes.
-pub(crate) static PIPELINES: &[Pipeline] = &[
-    Pipeline {
-        command: "elaborate",
-        passes: &[
-            FfExtract::META,
-            WidthReduce::META,
-            Gvn::META,
-            Canonicalize::META,
-            ResourceShare::META,
-        ],
-        subject: runner_codes,
-    },
-    Pipeline {
-        command: "synth.remove_unread",
-        passes: &[SeqConstprop::META, Scorr::META, Dce::META],
-        subject: runner_codes,
-    },
-    Pipeline {
-        command: "synth.insert_ties",
-        passes: &[InsertTies::META],
-        subject: netlist_codes,
-    },
-    Pipeline {
-        command: "synth.clock_gating",
-        passes: &[ClockGating::META],
-        subject: runner_codes,
-    },
-];
+/// The contract a pipeline is checked against: that of its stage, or that of its command
+/// (`None` when the registry has no such command).
+pub(crate) fn contract_of(reg: &crate::registry::Registry, p: &HostedPipeline) -> Option<CommandMeta> {
+    match p.meta {
+        Some(f) => Some(f()),
+        None => reg.command(p.command).map(sc_api::command::ErasedCommand::meta),
+    }
+}
+
+/// The name of a pipeline in messages: the command, and its stage when it has one.
+pub(crate) fn label(p: &HostedPipeline) -> String {
+    if p.stage.is_empty() {
+        p.command.to_owned()
+    } else {
+        format!("{} stage {}", p.command, p.stage)
+    }
+}
 
 /// The knobs that `synth.check` and the other commands that replay a pass read, by namespace
 /// or full name. A pass option cannot set one of them: the two commands must read one value.
@@ -338,6 +318,7 @@ mod tests {
     use crate::buildid::BuildId;
     use crate::registry::Registry;
     use sc_pass::{CheckKind, IrKind, OutputBy};
+    use sc_synth::{ClockGating, Dce, FfExtract, SeqConstprop, WidthReduce, runner_codes};
 
     fn registry() -> Registry {
         Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap()
@@ -347,10 +328,25 @@ mod tests {
         reg.knobs().map(|k| (k.name.clone(), k.clone())).collect()
     }
 
+    /// The contract of a command or of a stage of `synthesize` (a stage is named by the id of the
+    /// body it runs).
+    fn stage_meta(reg: &Registry, id: &str) -> CommandMeta {
+        let stage = match id {
+            "synth.clock_gating" => "clock_gating",
+            "synth.remove_unread" => "dce",
+            "synth.insert_ties" => "ties",
+            _ => return reg.command(id).unwrap().meta(),
+        };
+        let host = pipelines()
+            .find(|p| p.command == "synthesize" && p.stage == stage)
+            .unwrap();
+        (host.meta.unwrap())()
+    }
+
     /// The code of the first problem of `passes` as the command `id` runs them.
     fn check(id: &str, passes: &[PassMeta]) -> Option<String> {
         let reg = registry();
-        let meta = reg.command(id).unwrap().meta();
+        let meta = stage_meta(&reg, id);
         check_pipeline(id, &meta, passes, &runner_codes(), &knob_table(&reg))
             .map(|d| d.code().as_str().to_owned())
     }
@@ -362,11 +358,11 @@ mod tests {
     #[test]
     fn every_pipeline_agrees_with_its_command() {
         let reg = registry();
-        for p in PIPELINES {
-            let meta = reg.command(p.command).unwrap().meta();
+        for p in pipelines() {
+            let meta = contract_of(&reg, p).unwrap();
             assert!(
                 check_pipeline(
-                    p.command,
+                    &label(p),
                     &meta,
                     p.passes,
                     &(p.subject)(),
@@ -449,7 +445,7 @@ mod tests {
             .find(|k| !k.class.is_semantic() && !under("run", &k.name) && !under("diag", &k.name))
             .map(|k| &*Box::leak(k.name.clone().into_boxed_str()))
             .unwrap();
-        let mut meta = reg.command("synth.clock_gating").unwrap().meta();
+        let mut meta = stage_meta(&reg, "synth.clock_gating");
         let knob_list: &'static [&'static str] = Box::leak(Box::new(["synth", "sat", "run", name]));
         meta.knobs = knob_list;
         let opts: &'static [(&str, &str)] = Box::leak(Box::new([("x", name)]));
@@ -608,7 +604,7 @@ mod tests {
     #[test]
     fn a_runner_code_the_command_does_not_list_is_app0039() {
         let reg = registry();
-        let meta = reg.command("synth.clock_gating").unwrap().meta();
+        let meta = stage_meta(&reg, "synth.clock_gating");
         let mut codes = runner_codes();
         codes.mismatch = sc_api::diag::Code::error("SYN0002X");
         let d = check_pipeline(

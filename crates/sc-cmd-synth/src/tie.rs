@@ -1,4 +1,4 @@
-//! `synth.insert_ties`: tie cells for constant nets. The command body: the work is the pass
+//! The `ties` stage of `synthesize`: tie cells for constant nets. The stage body: the work is the pass
 //! `insert_ties` of `sc-synth` on a netlist subject.
 //!
 //! A constant net (`<const0>`, `<const1>`, or a net marked by an `assign`) has no form in DEF
@@ -7,7 +7,7 @@
 //! chosen cell has an output for each), split where the library's `max_capacitance` of the tie
 //! output pin (or `tie.max_fanout`) demands it.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
@@ -23,16 +23,15 @@ use sc_synth::stats::{NetlistStats, netlist_stats};
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     sc_api::command::Registry::add_knobs(reg, TieKnobs::defs());
-    reg.add(Box::new(InsertTiesCmd));
 }
 
-/// The parameters of `synth.insert_ties`: none. The knobs `tie.cell` and `tie.max_fanout`
+/// The parameters of the `ties` stage: none. The knobs `tie.cell` and `tie.max_fanout`
 /// steer it.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct InsertTiesParams {}
 
-/// The output of `synth.insert_ties`.
+/// The output of the `ties` stage.
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct TiesInserted {
     /// The number of tie cells added for constant 0.
@@ -110,26 +109,7 @@ impl Command<Ctx> for InsertTiesCmd {
             Each constant value of each module gets one tie cell. One cell serves both values of a module when the chosen cell gives both from two outputs. A new cell starts where the sum of the load pin capacitances would pass `max_capacitance` of the tie output, or where `tie.max_fanout` loads are reached.\n\n\
             New cells are unplaced. Names are `tie_lo_<k>` and `tie_hi_<k>` per module, and `tie_both_<k>` for a cell that serves both values, with the nets `tie_both_<k>_lo_net` and `tie_both_<k>_hi_net`. A constant net with a driver is an error, and so is a missing tie cell. Running it again changes nothing. The statistics in the output count every module instance, and `logic_depth` is the largest depth of one module: paths that cross a module boundary are not followed.",
         )
-        .with_examples(const { &[
-            Example::flow(
-                "Tie a constant input",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-app/help/data/consts.v"] }
-
-[[step]]
-path = "ties"
-command = "synth.insert_ties"
-"#,
-            ),
-        ]})
-        .with_see_also(&["io.read_verilog", "place.global"])
+        .with_see_also(&["synthesize", "io.read_verilog", "place.global"])
         .with_diagnostics(&["APP0901", "APP0902", "APP0903", "APP0904", "APP0905", "APP0906", "SYN0303", "SYN1601", "SYN1602", "SYN1603", "SYN1604"])
         .with_phases(&["plan"])
         .with_optional_phases(&["apply"])

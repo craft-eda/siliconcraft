@@ -130,7 +130,7 @@ pub fn functional_mode(
         let md = &m.mods[mi];
         let mut v: Vec<(NetId, bool, PortId)> = Vec::new();
         // The constants of a port come from its first holder only, so a module with several
-        // instances gets none (`DFT0005` asks for `design.uniquify`).
+        // instances gets none (`DFT0005` asks for the `uniquify` stage of `synthesize`).
         if md.instances > 1 {
             return v;
         }

@@ -413,7 +413,7 @@ impl<'a> PortNets<'a> {
             Diagnostic::new(
                 sc_place::codes::HIERARCHICAL,
                 format!(
-                    "instance `{}` is a second instance of module `{}`, or an instance inside it ({} in all); run design.uniquify",
+                    "instance `{}` is a second instance of module `{}`, or an instance inside it ({} in all); run the `uniquify` stage of `synthesize`",
                     s.inst, s.module, s.count
                 ),
             )

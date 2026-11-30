@@ -159,7 +159,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SHARED_MODULE,
         summary: "a module is instantiated more than once",
-        explanation: "A chain cell is one instance of a cell in one module, so the rule check needs each module that holds flops to be instantiated once. The message names the module and the number of its instances. Run `design.uniquify` first. The flops of the module are checked in the context of its first instance. Severity: error.",
+        explanation: "A chain cell is one instance of a cell in one module, so the rule check needs each module that holds flops to be instantiated once. The message names the module and the number of its instances. Run the `uniquify` stage of `synthesize` first. The flops of the module are checked in the context of its first instance. Severity: error.",
     },
     CodeInfo {
         code: ASYNC_INTERNAL,

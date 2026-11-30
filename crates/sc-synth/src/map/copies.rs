@@ -1,4 +1,4 @@
-//! The copies that `design.uniquify` made of a module (the copy links of the hierarchy
+//! The copies that the `uniquify` stage of `synthesize` made of a module (the copy links of the hierarchy
 //! record): which netlist module is a copy of which, whether a copy has the structure of its
 //! origin, and the literal table of a copy.
 //!

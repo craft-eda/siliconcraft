@@ -112,11 +112,13 @@ params = { top = ["unread_reg"] }
 
 [[step]]
 path = "lower"
-command = "synth.lower"
+command = "synthesize"
+params = { from = "lower", to = "lower" }
 
 [[step]]
 path = "sweep"
-command = "synth.remove_unread"
+command = "synthesize"
+params = { from = "dce", to = "dce" }
 
 [[step]]
 path = "record"
@@ -125,7 +127,7 @@ params = { out = "out/help/equiv-record" }
 "#,
             ).with_worker(),
         ]})
-        .with_see_also(&["synth.remove_unread", "equiv.netlist", "io.write_verilog"])
+        .with_see_also(&["synthesize", "equiv.netlist", "io.write_verilog"])
         .with_diagnostics(&["IO0002"])
         .with_outputs(&["out"])
     }

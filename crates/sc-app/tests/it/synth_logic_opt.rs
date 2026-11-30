@@ -6,12 +6,12 @@
     reason = "test code: the fixtures name their values by one letter"
 )]
 
+use crate::common::RunId as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use sc_api::command::CommandKind;
 use sc_api::diag::{Diagnostic, Severity};
-use sc_api::fact::{Fact, SYNTH_CONTRACTS};
+
 use sc_api::knob::{KnobValue, KnobValues};
 use sc_app::{BuildId, Registry};
 use sc_bit::{BIT, BModuleId, BitIr, NodeKind};
@@ -163,9 +163,7 @@ fn ctx(reg: &Registry, libs: bool, bit: Option<BitIr>, rig: Option<&Rig>) -> Ctx
 }
 
 fn call(reg: &Registry, ctx: &mut Ctx) -> Result<Value, Diagnostic> {
-    reg.command("synth.logic_opt")
-        .unwrap()
-        .run_json(ctx, json!({}))
+    reg.run_id("synth.logic_opt", ctx, json!({}))
 }
 
 fn emitted(ctx: &mut Ctx) -> Vec<Diagnostic> {
@@ -183,20 +181,8 @@ fn bit_of(ctx: &Ctx) -> Option<BitIr> {
 }
 
 #[test]
-fn contract_and_knobs() {
+fn knob_defaults() {
     let reg = registry();
-    let m = reg.command("synth.logic_opt").unwrap().meta();
-    let row = SYNTH_CONTRACTS
-        .iter()
-        .find(|r| r.command == "synth.logic_opt")
-        .unwrap();
-    assert_eq!(m.requires, row.requires);
-    assert_eq!(m.requires, [Fact::Bit]);
-    assert_eq!(m.invalidates, [Fact::Netlist]);
-    assert_eq!(m.kind, CommandKind::Mutation);
-    assert!(m.undoable);
-    assert!(m.cancellable);
-    assert_eq!(m.knobs, ["logic_opt", "worker", "synth.dont_use", "hier"]);
     let knob = |n: &str| reg.knob(n).unwrap().default.clone();
     assert_eq!(knob("logic_opt.recipes"), KnobValue::Int(2));
     assert_eq!(knob("logic_opt.accept_gain"), KnobValue::Float(0.001));
@@ -392,10 +378,7 @@ fn params_reject_unknown_fields() {
     let reg = registry();
     let r = rig("");
     let mut c = ctx(&reg, true, Some(duplicated()), Some(&r));
-    let e = reg
-        .command("synth.logic_opt")
-        .unwrap()
-        .run_json(&mut c, json!({"recipe": "A"}))
+    let e = reg.run_id("synth.logic_opt", &mut c, json!({"recipe": "A"}))
         .unwrap_err();
     assert_eq!(e.code().as_str(), "API0001");
     assert!(

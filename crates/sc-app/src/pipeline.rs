@@ -13,18 +13,28 @@ use sc_api::pipeline::{PassPlan, PipelinePlan};
 use sc_pass::{Derived, IrKind, Item, PassMeta, Pipeline, Units, walk};
 
 use crate::codes;
-use crate::passes::{PIPELINES, Pipeline as Hosted};
+use crate::passes::pipelines;
 use crate::registry::Registry;
 
 /// The default pipeline of `command`, if the command runs one.
-pub(crate) fn hosted(command: &str) -> Option<&'static Hosted> {
-    PIPELINES.iter().find(|p| p.command == command)
+pub(crate) fn hosted(command: &str) -> Option<Hosted> {
+    let passes: Vec<&'static PassMeta> = pipelines()
+        .filter(|p| p.command == command)
+        .flat_map(|p| p.passes.iter())
+        .collect();
+    (!passes.is_empty()).then_some(Hosted { passes })
+}
+
+/// The passes of a command in the order it runs them, over all of its stages. A command that
+/// crosses IRs lists passes of several IRs; the anchor of its pipeline text is the IR of the
+/// first pass, and a pass of a later IR follows in the same list.
+pub(crate) struct Hosted {
+    pub(crate) passes: Vec<&'static PassMeta>,
 }
 
 /// The meta of the pass called `name`, whichever command runs it.
 fn pass_meta(name: &str) -> Option<&'static PassMeta> {
-    PIPELINES
-        .iter()
+    pipelines()
         .flat_map(|p| p.passes.iter())
         .find(|m| m.name == name)
 }
@@ -50,7 +60,7 @@ pub(crate) fn default_text(command: &str) -> Option<String> {
         .collect();
     Some(
         Pipeline {
-            anchor: command_ir(host),
+            anchor: command_ir(&host),
             items,
         }
         .canonical(),
@@ -105,7 +115,7 @@ pub(crate) fn check(
             ),
         )
     })?;
-    let ir = command_ir(host);
+    let ir = command_ir(&host);
     if pipeline.anchor != ir {
         return Err(err(
             codes::PIPELINE_ANCHOR,
@@ -122,7 +132,7 @@ pub(crate) fn check(
         reg,
         step,
         command,
-        host,
+        &host,
         &mut pipeline.items,
         false,
         &mut metas,
@@ -206,7 +216,7 @@ fn items(
                         ),
                     ));
                 };
-                if meta.ir != ir {
+                if meta.ir != ir && !host.passes.iter().any(|m| m.name == meta.name) {
                     return Err(err(
                         codes::PIPELINE_PASS_IR,
                         step,
@@ -327,6 +337,13 @@ impl Checked {
         PipelinePlan { passes }
     }
 
+    /// True when the command runs its passes in stages with steps between them (`synthesize`).
+    /// The walk over the passes cannot see those steps, so the contract of such a command is its
+    /// own and each stage is checked against its own contract in `Registry::finish`.
+    pub(crate) fn staged(&self) -> bool {
+        pipelines().any(|p| p.command == self.command && !p.stage.is_empty())
+    }
+
     /// The facts of the step command: the walk over its prologue, the passes and its epilogue.
     pub(crate) fn facts(&self, prologue: &FrameFacts, epilogue: &FrameFacts) -> Derived {
         let mut parts = vec![*prologue];
@@ -342,6 +359,9 @@ impl Checked {
         prologue: &FrameFacts,
         epilogue: &FrameFacts,
     ) -> Option<Diagnostic> {
+        if self.staged() {
+            return None;
+        }
         let got = self.facts(prologue, epilogue);
         got.unsatisfiable.iter().next().map(|f| {
             err(
@@ -364,7 +384,7 @@ impl Checked {
         let Some(host) = hosted(&self.command) else {
             return Ok(());
         };
-        for m in host.passes {
+        for m in &host.passes {
             let Some(gate) = m.gate else { continue };
             let on = matches!(values.get(gate), Some(KnobValue::Bool(true)));
             let named = self.metas.iter().any(|n| n.name == m.name);

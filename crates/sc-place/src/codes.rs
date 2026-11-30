@@ -252,7 +252,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: HIERARCHICAL,
         summary: "a module is instantiated more than once",
-        explanation: "A module below the top module has more than one instance, or an instance of it lies inside it. Placement walks a hierarchy in which every module has one instance and joins the nets across the module ports. Run `design.uniquify` to copy the shared modules. The message names the instance and the module. Severity: error.",
+        explanation: "A module below the top module has more than one instance, or an instance of it lies inside it. Placement walks a hierarchy in which every module has one instance and joins the nets across the module ports. Run the `uniquify` stage of `synthesize` to copy the shared modules. The message names the instance and the module. Severity: error.",
     },
     CodeInfo {
         code: REGION_MEMBERS,

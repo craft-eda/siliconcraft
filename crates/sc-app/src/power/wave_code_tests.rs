@@ -287,7 +287,7 @@ fn a_module_of_two_instances_and_an_unwritable_list_are_errors_that_store_nothin
         "{}",
         e.message
     );
-    assert!(e.message.contains("design.uniquify"), "{}", e.message);
+    assert!(e.message.contains("uniquify"), "{}", e.message);
     // The list goes to a directory.
     let (reg, mut ctx) = start_with(dir.path(), HIER, SIMPLE_SDC);
     let bad = dir.path().display().to_string();

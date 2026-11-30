@@ -1,6 +1,6 @@
-//! The tie cell command through the registry (`sc_cmd_synth`, the sky130 library).
+//! The tie cell stage through the registry (`sc_cmd_synth`, the sky130 library).
 
-//! Why this file is Rust: the command `synth.insert_ties` through the registry on the sky130
+//! Why this file is Rust: the `ties` stage of `synthesize` through the registry on the sky130
 //! library (the DEF and Bookshelf writers, the contract, the note on a placed design, the map knob
 //! `tie.cell`, the pipeline of the step). The pass itself is tested on IR text
 //! (`sc-synth/tests/passes/insert_ties`) and on hand-built libraries (`sc-synth/tests/it/insert_ties.rs`).
@@ -52,6 +52,13 @@ fn run(
     p: serde_json::Value,
 ) -> Result<serde_json::Value, Diagnostic> {
     reg.command(id).unwrap().run_json(ctx, p)
+}
+
+/// The `ties` stage of `synthesize` alone: its output.
+fn ties(reg: &Registry, ctx: &mut Ctx) -> Result<serde_json::Value, Diagnostic> {
+    let out = run(reg, "synthesize", ctx, json!({"from": "ties", "to": "ties"}))?;
+    assert_eq!(out["stages"], json!(["ties"]), "{out}");
+    Ok(out["ties"].clone())
 }
 
 /// Builds the sky130 library into `dir/<name>`.
@@ -159,7 +166,7 @@ fn verilog_constants_reach_def() {
     assert_eq!(e.code().as_str(), "DEF0205", "{e:?}");
     assert_eq!(constant_pins(&ctx), 4);
 
-    let out = run(&reg, "synth.insert_ties", &mut ctx, json!({})).unwrap();
+    let out = ties(&reg, &mut ctx).unwrap();
     assert_eq!(
         out,
         json!({
@@ -237,7 +244,7 @@ fn verilog_constants_reach_bookshelf() {
     let e = run(&reg, "io.write_bookshelf", &mut ctx, args.clone()).unwrap_err();
     assert_eq!(e.code().as_str(), "BKS0205", "{e:?}");
 
-    run(&reg, "synth.insert_ties", &mut ctx, json!({})).unwrap();
+    ties(&reg, &mut ctx).unwrap();
     run(&reg, "io.write_bookshelf", &mut ctx, args).unwrap();
     let nodes = std::fs::read_to_string(p("nodes")).unwrap();
     // 3 logic cells and 1 tie cell.
@@ -256,7 +263,7 @@ fn sky130_tie_cell_in_the_knob_is_app0901() {
         "synth.dont_use".into(),
         KnobValue::List(vec!["sky130_fd_sc_hd__conb_?".to_owned()]),
     );
-    let e = run(&reg, "synth.insert_ties", &mut ctx, json!({})).unwrap_err();
+    let e = ties(&reg, &mut ctx).unwrap_err();
     assert_eq!(e.code().as_str(), "APP0901", "{e:?}");
     let _ = events(&mut ctx);
     let after = ctx.db.snapshot();
@@ -266,7 +273,7 @@ fn sky130_tie_cell_in_the_knob_is_app0901() {
         "synth.dont_use".into(),
         KnobValue::List(vec!["sky130_fd_sc_hd__lpflow_*".to_owned()]),
     );
-    let out = run(&reg, "synth.insert_ties", &mut ctx, json!({})).unwrap();
+    let out = ties(&reg, &mut ctx).unwrap();
     assert_eq!(out["cell_low"], "sky130_fd_sc_hd__conb_1");
 }
 
@@ -279,7 +286,7 @@ fn runs_are_deterministic() {
     let mut designs = Vec::new();
     for k in 0..2 {
         let mut ctx = netlist(&reg, dir.path(), &lib, LITERALS_V);
-        run(&reg, "synth.insert_ties", &mut ctx, json!({})).unwrap();
+        ties(&reg, &mut ctx).unwrap();
         texts.push(write_def(&reg, &mut ctx, &dir.path().join(format!("d{k}.def"))).unwrap());
         designs.push(ctx.db.snapshot());
     }
@@ -304,7 +311,7 @@ fn named_cell_is_checked() {
     let before = ctx.db.snapshot();
     for name in ["no_such_cell", "sky130_fd_sc_hd__nand2_1"] {
         set_cells(&mut ctx, &[(name, "both")]);
-        let e = run(&reg, "synth.insert_ties", &mut ctx, json!({})).unwrap_err();
+        let e = ties(&reg, &mut ctx).unwrap_err();
         assert_eq!(e.code().as_str(), "APP0902", "{e:?}");
         assert!(e.message.contains(name), "{}", e.message);
         let _ = events(&mut ctx);
@@ -313,7 +320,7 @@ fn named_cell_is_checked() {
     assert_eq!(before.epoch, after.epoch);
     // A cell for one constant; the other is chosen by function.
     set_cells(&mut ctx, &[("sky130_fd_sc_hd__conb_1", "low")]);
-    let out = run(&reg, "synth.insert_ties", &mut ctx, json!({})).unwrap();
+    let out = ties(&reg, &mut ctx).unwrap();
     assert_eq!(out["cell_low"], "sky130_fd_sc_hd__conb_1");
     assert_eq!(out["cell_high"], "sky130_fd_sc_hd__conb_1");
 }
@@ -330,7 +337,7 @@ fn a_placed_or_fixed_design_gets_a_note() {
         t.place(inst, Point { x: 0, y: 0 }, Orient::N, status)
             .unwrap();
         let _ = t.commit("place one");
-        run(&reg, "synth.insert_ties", &mut ctx, json!({})).unwrap();
+        ties(&reg, &mut ctx).unwrap();
         let ev = events(&mut ctx);
         assert_eq!(ev.len(), 1, "{ev:?}");
         assert_eq!(ev[0].code().as_str(), "APP0904");
@@ -345,8 +352,11 @@ fn a_placed_or_fixed_design_gets_a_note() {
 
 #[test]
 fn contract() {
-    let reg = standard();
-    let m = reg.command("synth.insert_ties").unwrap().meta();
+    let m = sc_cmd_synth::PIPELINES
+        .iter()
+        .find(|p| p.command == "synthesize" && p.stage == "ties")
+        .and_then(|p| p.meta)
+        .unwrap()();
     assert_eq!(m.requires, [Fact::Library, Fact::Netlist]);
     assert_eq!(m.provides, []);
     assert_eq!(
@@ -390,14 +400,14 @@ fn the_options_of_the_pass_in_the_pipeline_win_over_the_knobs_of_the_step() {
     let lib = sclib(&reg, dir.path(), "hd.sclib");
     let mut ctx = netlist(&reg, dir.path(), &lib, LITERALS_V);
     ctx.env.pipeline = Some(plan(&[("tie.max_fanout", KnobValue::Int(2))]));
-    let out = run(&reg, "synth.insert_ties", &mut ctx, json!({})).unwrap();
+    let out = ties(&reg, &mut ctx).unwrap();
     assert_eq!(out["ties_high"], 2, "{out}");
     assert_eq!(out["ties_low"], 1, "{out}");
     assert_eq!(out["loads"], 4, "{out}");
     assert_eq!(ctx.env.unread_option(), None, "the pass read its option");
     // The knob of the step is untouched, and a step with no pipeline reads it.
     let mut ctx = netlist(&reg, dir.path(), &lib, LITERALS_V);
-    let out = run(&reg, "synth.insert_ties", &mut ctx, json!({})).unwrap();
+    let out = ties(&reg, &mut ctx).unwrap();
     assert_eq!(out["ties_high"], 1, "{out}");
 }
 
@@ -408,7 +418,7 @@ fn an_option_the_pass_does_not_read_is_reported_after_the_step() {
     let lib = sclib(&reg, dir.path(), "hd.sclib");
     let mut ctx = netlist(&reg, dir.path(), &lib, LITERALS_V);
     ctx.env.pipeline = Some(plan(&[("sat.inproc_conflicts", KnobValue::Int(5))]));
-    run(&reg, "synth.insert_ties", &mut ctx, json!({})).unwrap();
+    ties(&reg, &mut ctx).unwrap();
     assert_eq!(
         ctx.env.unread_option(),
         Some(("insert_ties".to_owned(), "sat.inproc_conflicts".to_owned()))
@@ -425,7 +435,7 @@ fn a_pipeline_that_leaves_the_pass_out_changes_nothing() {
         passes: Vec::new(),
     }));
     let before = ctx.db.snapshot();
-    let out = run(&reg, "synth.insert_ties", &mut ctx, json!({})).unwrap();
+    let out = ties(&reg, &mut ctx).unwrap();
     assert_eq!(out["loads"], 0, "{out}");
     let after = ctx.db.snapshot();
     assert_eq!(before.epoch, after.epoch);

@@ -1,4 +1,4 @@
-// One input of an AND gate is the constant 1: `synth.insert_ties` gives it a tie cell.
+// One input of an AND gate is the constant 1: `ties` stage gives it a tie cell.
 module top (a, y);
   input a;
   output y;

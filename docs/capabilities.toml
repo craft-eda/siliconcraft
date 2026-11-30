@@ -91,7 +91,7 @@ need = "Hierarchical design with module-level views"
 reference = "odb dbModule (hierarchical netlist)"
 status = "done"
 issues = []
-note = "`design.uniquify`, `design.flatten` and `design.block` give a flat view with the instance tree recorded, and a hierarchical netlist can be rebuilt from the flat design."
+note = "`uniquify` stage, `design.flatten` and `design.block` give a flat view with the instance tree recorded, and a hierarchical netlist can be rebuilt from the flat design."
 
 [[capability]]
 guide = "floorplanning/blockages-and-halos#blockages-in-the-database"
@@ -332,7 +332,7 @@ need = "Power intent input"
 reference = "upf"
 status = "done"
 issues = [230]
-note = "`io.read_upf` runs UPF files of IEEE Std 1801-2018 in a Tcl sandbox, resolves their names against the netlist with its hierarchy and keeps the result as a record of the design; `io.write_upf` writes the record back as UPF that reads to the same record; the names of the record follow `design.uniquify` and `design.flatten`; a step that changes cells or nets refuses on a record with more than one power domain; the power grid and the pad rules are checked against the supplies of the record; a model element, a command of an earlier version and a `UPF_` attribute in a netlist are errors with their own codes"
+note = "`io.read_upf` runs UPF files of IEEE Std 1801-2018 in a Tcl sandbox, resolves their names against the netlist with its hierarchy and keeps the result as a record of the design; `io.write_upf` writes the record back as UPF that reads to the same record; the names of the record follow `uniquify` stage and `design.flatten`; a step that changes cells or nets refuses on a record with more than one power domain; the power grid and the pad rules are checked against the supplies of the record; a model element, a command of an earlier version and a `UPF_` attribute in a netlist are errors with their own codes"
 
 [[capability]]
 guide = "hierarchy/abstracts#writing-abstracts"
@@ -420,7 +420,7 @@ need = "Arithmetic operator implementation selection; choose the partial-product
 reference = "Yosys alumacc, booth, techmap; rsz replace_arith_modules (fixed ALU and MAC variants)"
 status = "in-progress"
 issues = [67, 97, 96, 103, 1445]
-note = "With `datapath.arith_marks` (on by default) every adder and carry chain of the lowering is a datapath region with a record (kind, width, parent) and its boundary signals by role, kept through logic optimisation, the map, uniquify and flatten; no other operator is marked. A sum of several operands, products, shifts and extensions is one counter tree and one final adder, and the region of that adder records the addends (sign, kind, widths, shift) and their boundary signals. The step `synth.datapath` (`datapath.select`, on by default) chooses the prefix architecture of each adder region whose boundary is intact from the arrival and required times of a trial map, before the map, and stores the choice in the record; the final adder of a counter tree is chosen like any adder; carry chains and the counter trees are not chosen yet. Expected impact: high for multiplier-heavy designs. Published source: Oklobdzija, Villeger, Liu IEEE TC 1996 (variant of)."
+note = "With `datapath.arith_marks` (on by default) every adder and carry chain of the lowering is a datapath region with a record (kind, width, parent) and its boundary signals by role, kept through logic optimisation, the map, uniquify and flatten; no other operator is marked. A sum of several operands, products, shifts and extensions is one counter tree and one final adder, and the region of that adder records the addends (sign, kind, widths, shift) and their boundary signals. The step `datapath` stage (`datapath.select`, on by default) chooses the prefix architecture of each adder region whose boundary is intact from the arrival and required times of a trial map, before the map, and stores the choice in the record; the final adder of a counter tree is chosen like any adder; carry chains and the counter trees are not chosen yet. Expected impact: high for multiplier-heavy designs. Published source: Oklobdzija, Villeger, Liu IEEE TC 1996 (variant of)."
 
 [[capability]]
 guide = "synthesis/datapath#timing-driven-reselection"
@@ -447,7 +447,7 @@ need = "Rewriting, balancing, resubstitution"
 reference = "Yosys abc (external ABC)"
 status = "in-progress"
 issues = [68, 101, 113]
-note = "`synth.logic_opt` rewrites and sweeps the logic of each job in process (`logic_opt.engine = native`, the default, the ports of `sc-logic`) and splices the answer in when it is smaller; it needs no worker."
+note = "`logic_opt` stage rewrites and sweeps the logic of each job in process (`logic_opt.engine = native`, the default, the ports of `sc-logic`) and splices the answer in when it is smaller; it needs no worker."
 
 [[capability]]
 guide = "synthesis/mapping#four-way-multiplexer-cells"
@@ -465,7 +465,7 @@ need = "Delete flops, latches and clock gates whose output reaches no port, inst
 reference = "Yosys opt_clean"
 status = "done"
 issues = [640]
-note = "`synth.remove_unread` removes registers and logic that nothing reads, across the instance tree. Its self-check runs with `run.self_check` on."
+note = "`dce` stage removes registers and logic that nothing reads, across the instance tree. Its self-check runs with `run.self_check` on."
 
 [[capability]]
 guide = "synthesis/logic-optimisation#constant-and-equivalent-registers"
@@ -492,7 +492,7 @@ need = "Map to library cells under delay and area cost"
 reference = "Yosys abc -liberty"
 status = "in-progress"
 issues = [68, 295, 296, 676]
-note = "`synth.map` maps with priority cuts, an area-flow pass and exact-area passes, with a delay-optimal pass for scoped remaps; the corpus flows map once, for area."
+note = "`map` stage maps with priority cuts, an area-flow pass and exact-area passes, with a delay-optimal pass for scoped remaps; the corpus flows map once, for area."
 
 [[capability]]
 guide = "synthesis/mapping#timing-during-mapping"
@@ -575,7 +575,7 @@ need = "Hierarchy flattening and boundary optimisation; decide which hierarchy t
 reference = "Yosys flatten, hierarchy"
 status = "in-progress"
 issues = [104]
-note = "`design.flatten`, `design.block` and `synth.lower` flatten or keep modules; the rule that decides which hierarchy to ungroup is not done."
+note = "`design.flatten`, `design.block` and `lower` stage flatten or keep modules; the rule that decides which hierarchy to ungroup is not done."
 
 [[capability]]
 guide = "synthesis/clock-gating#inferring-clock-gates"
@@ -584,7 +584,7 @@ need = "Insert clock gates for power"
 reference = "cgt (clock-gate insertion; enable conditions proved by simulation and SAT)"
 status = "done"
 issues = [209]
-note = "`synth.clock_gating` (on by default) puts one library clock gate in front of each group of flops that share a clock and an enable; every merge is proved by SAT. A memory written by rows gets one gate for each row, because `elaborate` makes each row hold an enable of its register; a memory with a bit mask has one enable for each bit and is not changed."
+note = "`clock_gating` stage (on by default) puts one library clock gate in front of each group of flops that share a clock and an enable; every merge is proved by SAT. A memory written by rows gets one gate for each row, because `elaborate` makes each row hold an enable of its register; a memory with a bit mask has one enable for each bit and is not changed."
 
 [[capability]]
 guide = "synthesis/logic-optimisation#retiming"
@@ -611,7 +611,7 @@ need = "Constant pins tied through cells"
 reference = "rsz repair_tie_fanout"
 status = "done"
 issues = [151]
-note = "`synth.insert_ties`"
+note = "`ties` stage"
 
 [[capability]]
 guide = "synthesis/mapping#tie-cell-splitting"
@@ -638,7 +638,7 @@ need = "Map flops to scan cells before the chains are stitched, so area and timi
 reference = "dft scan_replace"
 status = "done"
 issues = [1459]
-note = "`synth.map` with `dft.scan` on maps each flop to a scan cell with its scan enable and scan in held inactive, or to a plain flop with a multiplexer, or leaves it plain, and counts each class; the import and `synth.check` read a scan cell with an inactive enable as the plain flop"
+note = "`map` stage with `dft.scan` on maps each flop to a scan cell with its scan enable and scan in held inactive, or to a plain flop with a multiplexer, or leaves it plain, and counts each class; the import and `synth.check` read a scan cell with an inactive enable as the plain flop"
 
 [[capability]]
 guide = "synthesis/test-insertion#scan-chains"
@@ -1946,7 +1946,7 @@ need = "Name, order and configure the passes of a step in the flow file"
 reference = "MLIR pass pipeline text"
 status = "done"
 issues = [1568]
-note = "A step names the passes of its command in the `pipeline` key, with options for each pass; the step key holds the canonical text; the commands `elaborate`, `synth.remove_unread` and `synth.clock_gating` take it."
+note = "A step names the passes of its command in the `pipeline` key, with options for each pass; the step key holds the canonical text; the commands `elaborate` and `synthesize` take it (`synthesize` names the passes of its Bit stages and the tie pass; its Word to Bit and Bit to netlist stages are steps, not passes)."
 
 [[capability]]
 guide = "working/commands-and-flows#enabling-and-disabling-steps"
@@ -2431,7 +2431,7 @@ reference = "none"
 status = "done"
 issues = [1115]
 own = true
-note = "`synth.logic_opt` reuses the stored result of a window with the same canonical form and context (`logic_opt.reuse`, on by default); the netlist is the same with reuse on or off."
+note = "`logic_opt` stage reuses the stored result of a window with the same canonical form and context (`logic_opt.reuse`, on by default); the netlist is the same with reuse on or off."
 
 [[capability]]
 guide = "synthesis/logic-optimisation#partitions"
@@ -2440,7 +2440,7 @@ need = "Partition the logic netlist by multilevel coarsening and refinement to f
 reference = "no for logic (par is for placement)"
 status = "in-progress"
 issues = [274]
-note = "The window planner of `synth.logic_opt` cuts a region by recursive min-cut bisection with METIS and packs small regions; nets with many pins are left out."
+note = "The window planner of `logic_opt` stage cuts a region by recursive min-cut bisection with METIS and packs small regions; nets with many pins are left out."
 
 [[capability]]
 guide = "synthesis/logic-optimisation#acceptance-and-passes"
@@ -2595,7 +2595,7 @@ reference = "syn (always flattens)"
 status = "in-progress"
 issues = [293]
 own = true
-note = "`hier.mode = flat` (the default) makes `synth.lower` copy every instance into the top so logic optimisation sees across module boundaries; `shared` merges equal modules after the lowering and keeps the modules that stay shared as boundaries."
+note = "`hier.mode = flat` (the default) makes `lower` stage copy every instance into the top so logic optimisation sees across module boundaries; `shared` merges equal modules after the lowering and keeps the modules that stay shared as boundaries."
 
 [[capability]]
 guide = "synthesis/equivalence-checking#checks-around-optimisation"
@@ -2662,7 +2662,7 @@ reference = "none"
 status = "done"
 issues = [300]
 own = true
-note = "`synth.map` with `map.scope = critical` or `noncritical` remaps the gates picked by provider slack plus a halo of fan-in gates, in place on the netlist as it is."
+note = "`map` stage with `map.scope = critical` or `noncritical` remaps the gates picked by provider slack plus a halo of fan-in gates, in place on the netlist as it is."
 
 [[capability]]
 guide = "synthesis/mapping#relaxing-constraints"

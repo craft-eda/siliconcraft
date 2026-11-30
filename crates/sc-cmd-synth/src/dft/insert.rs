@@ -170,7 +170,7 @@ impl Command<Ctx> for InsertCmd {
             &[],
         )
         .with_description(
-            "Puts the flops that `dft.check` finds scannable into scan chains. Run `synth.map` with `dft.scan` on first, so each flop is a scan cell or sits behind the multiplexer of the test-ready mapping, and `design.uniquify` so each module is instantiated once.\n\n\
+            "Puts the flops that `dft.check` finds scannable into scan chains. Run `synth.map` with `dft.scan` on first, so each flop is a scan cell or sits behind the multiplexer of the test-ready mapping, and the `uniquify` stage of `synthesize` so each module is instantiated once.\n\n\
             The flops are grouped by domain, a clock port and its edge (with `dft.mix = edges`, a clock port: its falling-edge flops come before its rising-edge flops). Each group gets `dft.chains` chains, or as many as `dft.max_length` needs, and the flops are dealt to them in the order of hierarchy path and instance name, so the lengths differ by at most one. The scan in of each cell takes the scan out of the cell before it, across module boundaries through ports added for the link. A cell whose scan out is the complement of its value (a cell with only a complement output) is recorded as inverting.\n\n\
             The scan enable port (`scan_enable`, default `scan_en`) is created when the top module has none. A port with the default name that exists is used when nothing reads it (`DFT0028`); when it is read, another name is taken (`DFT0029`); a port named in the parameter is used as it is. The test mode port (`test_mode`, default `test_mode`) is created only when something reads it. Chains get dedicated ports `scan_in_<n>` and `scan_out_<n>` (or the names in `scan_in` and `scan_out`), or share functional ports (`shared_scan_in`, `shared_scan_out`, one per chain); a shared scan out gets a multiplexer in front of its port, selected by `shared_out_select`. With `shared_scan_enable` (an existing input, with `test_mode`) the scan enable is shared with a functional input too: one AND cell makes the scan enable of the design from the test mode and that input, so it is 0 whenever the test mode is 0 (`DFT0060` without a test mode) and no port is added. Each port created is a note (`DFT0024` to `DFT0027`).\n\n\
             The test pin of a clock gate that is tied to 0 is wired to the signal of `dft.gate_test_enable`; a gate whose test enable is open in shift (an RTL test enable port, named as `scan_enable` or `test_mode`) is kept. Both are counted (`DFT0040`). With `dft.reset_fix` at `hold_inactive`, an asynchronous set or reset driven from inside the design gets a gate on the test mode, so it is inactive in test (`DFT0041`); one driven from a top input is held at its inactive value by the record (`DFT0042`). The record of the chains is stored in the design (`scan`).\n\n\
@@ -196,11 +196,13 @@ params = { top = ["sel_reg"] }
 
 [[step]]
 path = "lower"
-command = "synth.lower"
+command = "synthesize"
+params = { from = "lower", to = "lower" }
 
 [[step]]
 path = "opt"
-command = "synth.logic_opt"
+command = "synthesize"
+params = { from = "logic_opt", to = "logic_opt" }
 
 [[step]]
 path = "constraints"
@@ -209,7 +211,8 @@ params = { files = ["crates/sc-app/help/data/sel_reg.sdc"] }
 
 [[step]]
 path = "map"
-command = "synth.map"
+command = "synthesize"
+params = { from = "map", to = "map" }
 knobs = { "dft.scan" = true }
 
 [[step]]
@@ -228,7 +231,7 @@ knobs = { "dft.chains" = 1 }
             "shared_scan_out",
             "shared_scan_enable",
         ])
-        .with_see_also(&["dft.check", "synth.map", "design.uniquify"])
+        .with_see_also(&["dft.check", "synthesize"])
         .with_diagnostics(&[
             "DFT0006", "DFT0019", "DFT0024", "DFT0025", "DFT0026", "DFT0027", "DFT0028", "DFT0029",
             "DFT0030", "DFT0031", "DFT0032", "DFT0033", "DFT0034", "DFT0035", "DFT0036", "DFT0037",

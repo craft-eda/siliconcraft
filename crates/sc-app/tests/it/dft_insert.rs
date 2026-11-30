@@ -2,6 +2,7 @@
 //! (needs `SC_SKY130_HD`).
 #![allow(clippy::unwrap_used, reason = "test code")]
 
+use crate::common::RunId as _;
 use sc_api::diag::Diagnostic;
 use sc_api::knob::KnobValue;
 use sc_bit::{BitIr, DffSpec, SetReset};
@@ -16,7 +17,7 @@ fn knob(c: &mut Ctx, name: &str, v: KnobValue) {
 }
 
 fn run(c: &mut Ctx, command: &str, params: Value) -> Result<Value, Diagnostic> {
-    registry().command(command).unwrap().run_json(c, params)
+    registry().run_id(command, c, params)
 }
 
 fn notes(c: &mut Ctx) -> Vec<(String, String)> {

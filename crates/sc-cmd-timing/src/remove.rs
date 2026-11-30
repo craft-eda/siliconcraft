@@ -343,7 +343,8 @@ params = { files = ["crates/sc-app/help/data/flat.sdc"] }
 
 [[step]]
 path = "uniquify"
-command = "design.uniquify"
+command = "synthesize"
+params = { from = "uniquify", to = "uniquify" }
 
 [[step]]
 path = "buffer"

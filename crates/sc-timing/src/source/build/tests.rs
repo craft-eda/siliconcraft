@@ -195,7 +195,7 @@ fn admitted_errors_preserve_complete_legacy_diagnostics() {
         (
             shared.snap(),
             "TIM0101",
-            "instance `u1/again` is a second instance of module `sub`, or an instance inside it (2 in all); run design.uniquify".to_owned(),
+            "instance `u1/again` is a second instance of module `sub`, or an instance inside it (2 in all); run the `uniquify` stage of `synthesize`".to_owned(),
         ),
     ];
     for (snap, code, message) in cases {
@@ -794,5 +794,5 @@ fn checked_source_arithmetic_and_error_templates_refuse_overflow() {
         SourcePlanError::UnsupportedLayout
     );
     assert_eq!(formatted_len(format_args!("{} {}", "λ", 123)), Ok(6));
-    assert_eq!(shared_message_len("u","s",1).unwrap(),"instance `u` is a second instance of module `s`, or an instance inside it (1 in all); run design.uniquify".len());
+    assert_eq!(shared_message_len("u","s",1).unwrap(),"instance `u` is a second instance of module `s`, or an instance inside it (1 in all); run the `uniquify` stage of `synthesize`".len());
 }

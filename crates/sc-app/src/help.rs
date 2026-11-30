@@ -813,12 +813,10 @@ fn check_text(c: sc_pass::CheckKind) -> String {
 #[allow(clippy::too_many_lines, reason = "one block per section of the page")]
 fn pass_page(reg: &Registry, name: &str) -> Option<Page> {
     use sc_pass::Units;
-    let meta = crate::passes::PIPELINES
-        .iter()
+    let meta = crate::passes::pipelines()
         .flat_map(|p| p.passes.iter())
         .find(|m| m.name == name)?;
-    let hosts: Vec<&str> = crate::passes::PIPELINES
-        .iter()
+    let hosts: Vec<&str> = crate::passes::pipelines()
         .filter(|p| p.passes.iter().any(|m| m.name == name))
         .map(|p| p.command)
         .collect();
@@ -1064,8 +1062,7 @@ pub fn pass(reg: &Registry, name: &str, fmt: Format) -> Option<String> {
 /// The ids of every pass that a command runs, in the order of the commands.
 #[must_use]
 pub fn pass_names() -> Vec<&'static str> {
-    crate::passes::PIPELINES
-        .iter()
+    crate::passes::pipelines()
         .flat_map(|p| p.passes.iter().map(|m| m.name))
         .collect()
 }
@@ -1073,8 +1070,7 @@ pub fn pass_names() -> Vec<&'static str> {
 /// The list of passes with their summaries and the command that runs each.
 #[must_use]
 pub fn pass_list(fmt: Format) -> String {
-    let rows: Vec<(&str, &str, &str)> = crate::passes::PIPELINES
-        .iter()
+    let rows: Vec<(&str, &str, &str)> = crate::passes::pipelines()
         .flat_map(|p| p.passes.iter().map(|m| (m.name, m.summary, p.command)))
         .collect();
     match fmt {

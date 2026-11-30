@@ -1,0 +1,11 @@
+# RUN: bit(dce)
+# MUTATE: dce.read_register
+sc.bit 1
+module "top" {
+  %1 = input "a" 0
+  %2 = input "b" 0
+  %3 = input "clk" 0
+  %4 = dff "tail" clk %3 d %1
+  %5 = and %4, %2
+  %6 = dff "head" clk %3 d %5
+}

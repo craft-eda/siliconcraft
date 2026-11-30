@@ -88,7 +88,7 @@ fn io_error(path: &str, e: &std::io::Error) -> CheckpointError {
 #[cfg(test)]
 mod tests {
     use sc_api::diag::Diagnostic;
-    use sc_api::fact::{Fact, FactSet};
+    use sc_api::fact::FactSet;
     use sc_api::knob::Knobs;
     use sc_db::Db;
     use sc_db::MasterRef;
@@ -154,35 +154,18 @@ mod tests {
         assert_eq!(reg.command("db.migrate").unwrap().meta().outputs, ["out"]);
     }
 
-    #[test]
-    fn design_uniquify_contract() {
-        let reg = standard();
-        let m = reg.command("design.uniquify").unwrap().meta();
-        assert_eq!(m.kind, CommandKind::Mutation);
-        assert!(m.undoable && !m.cancellable);
-        assert_eq!(m.stability, Stability::Experimental);
-        assert!(m.knobs.is_empty() && m.inputs.is_empty() && m.outputs.is_empty());
-        assert_eq!(m.requires, [Fact::Netlist]);
-        assert_eq!(m.provides, []);
-        assert_eq!(
-            m.invalidates,
-            [
-                Fact::Placed,
-                Fact::Legal,
-                Fact::Parasitics,
-                Fact::GlobalRouted
-            ]
-        );
+    /// The `uniquify` stage of `synthesize` alone: its output.
+    fn uniquify(reg: &Registry, ctx: &mut Ctx) -> Result<serde_json::Value, Diagnostic> {
+        let out = run(reg, "synthesize", ctx, json!({"from": "uniquify", "to": "uniquify"}))?;
+        Ok(out["uniquify"].clone())
     }
 
     #[test]
     fn design_uniquify_runs() {
         let reg = standard();
         let mut ctx = Ctx::new(Db::new());
-        let e = run(&reg, "design.uniquify", &mut ctx, json!({})).unwrap_err();
+        let e = uniquify(&reg, &mut ctx).unwrap_err();
         assert_eq!(e.code().as_str(), "DB0013");
-        let e = run(&reg, "design.uniquify", &mut ctx, json!({"x": 1})).unwrap_err();
-        assert_eq!(e.code().as_str(), "API0001");
         let mut t = ctx.db.begin();
         let leaf = t.add_module("leaf");
         let top = t.add_module("top");
@@ -190,7 +173,7 @@ mod tests {
         t.add_inst("b", top, MasterRef::Module(leaf)).unwrap();
         t.set_top(Some(top)).unwrap();
         let _ = t.commit("setup");
-        let out = run(&reg, "design.uniquify", &mut ctx, json!({})).unwrap();
+        let out = uniquify(&reg, &mut ctx).unwrap();
         assert_eq!(out["copies"], 1);
         ctx.db.undo().unwrap();
         let out = run(&reg, "db.stats", &mut ctx, json!({})).unwrap();
@@ -205,7 +188,7 @@ mod tests {
         let top = t.add_module("top");
         t.set_top(Some(top)).unwrap();
         let _ = t.commit("setup");
-        let out = run(&reg, "design.uniquify", &mut ctx, json!({})).unwrap();
+        let out = uniquify(&reg, &mut ctx).unwrap();
         assert_eq!(out["copies"], 0);
         // The newest group is the setup, not an empty uniquify group.
         ctx.db.undo().unwrap();

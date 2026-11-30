@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::knob::Knobs;
 use sc_bit::{BIT, BitIr};
@@ -22,10 +22,6 @@ use serde::{Deserialize, Serialize};
 
 use super::rtl::contract;
 use sc_kernel::fail;
-
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
-    reg.add(Box::new(LogicOptCmd));
-}
 
 /// The parameters of `synth.logic_opt`: none. The knobs `logic_opt`, `check` and
 /// `worker` steer it.
@@ -134,35 +130,7 @@ impl Command<Ctx> for LogicOptCmd {
             The estimate prices each AND at the smallest usable 2-input AND cell in any phase and each XOR at the smallest usable XOR or XNOR cell; an XOR is found in the answer by its shape of three ANDs. A job that the engine cannot run is an error (`SYN0223`), and then the design is as it was. Jobs run in parallel and are spliced in job order, so the result is the same at any thread count.\n\n\
             With `logic_opt.engine` `worker` the script runs in the pinned `abc` worker (`SC_WORKERS`), the ABC oracle of the parity tests; it is for development.",
         )
-        .with_examples(const { &[
-            Example::flow(
-                "Lower a register behind a select and optimise it",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "rtl"
-command = "read"
-params = { sources = ["crates/sc-app/help/data/sel_reg.sv"], compilation_unit = "single" }
-
-[[step]]
-path = "elaborate"
-command = "elaborate"
-params = { top = ["sel_reg"] }
-
-[[step]]
-path = "lower"
-command = "synth.lower"
-
-[[step]]
-path = "opt"
-command = "synth.logic_opt"
-"#,
-            ).with_worker(),
-        ]})
-        .with_see_also(&["synth.lower", "lib.load"])
+        .with_see_also(&["synthesize", "lib.load"])
         .with_diagnostics(&[
             "SYN0201", "SYN0202", "SYN0203", "SYN0206",
             "SYN0207", "SYN0208", "SYN0209", "SYN0210", "SYN0211", "SYN0212", "SYN0214", "SYN0215", "SYN0223", "SYN0301", "SYN0303", "WRK0001", "WRK0003",

@@ -1,4 +1,4 @@
-// How `design.uniquify` names the copies of a shared module (crates/sc-db/src/uniquify.rs `run`
+// How `uniquify` stage names the copies of a shared module (crates/sc-db/src/uniquify.rs `run`
 // and `fresh_name`): the instances are taken in ascending ID order; the first instance of a
 // module keeps the original; each later instance gets a copy named `<name>_<k>` with the
 // smallest `k >= 1` that no live module and no library cell uses. The next `k` to try is kept

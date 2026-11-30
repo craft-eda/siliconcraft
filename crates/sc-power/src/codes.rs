@@ -622,7 +622,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SAIF_SHARED_MODULE,
         summary: "A module of the design is reached more than once",
-        explanation: "A module has more than one instance, so its nets have more than one hierarchical name and the SAIF file cannot be matched to them. Run `design.uniquify` first. The message names the first instance and the module. Nothing is stored. Severity: error.",
+        explanation: "A module has more than one instance, so its nets have more than one hierarchical name and the SAIF file cannot be matched to them. Run the `uniquify` stage of `synthesize` first. The message names the first instance and the module. Nothing is stored. Severity: error.",
     },
     CodeInfo {
         code: SAIF_SHARED_NAME,
@@ -787,7 +787,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WAVE_SHARED_MODULE,
         summary: "A module of the design is reached more than once, in the match of a waveform",
-        explanation: "A module has more than one instance, so its nets have more than one hierarchical name and the trace cannot be matched to them. Run `design.uniquify` first. The message names the first instance and the module. Nothing is stored. Severity: error.",
+        explanation: "A module has more than one instance, so its nets have more than one hierarchical name and the trace cannot be matched to them. Run the `uniquify` stage of `synthesize` first. The message names the first instance and the module. Nothing is stored. Severity: error.",
     },
     CodeInfo {
         code: WAVE_LIST_OUT,
@@ -852,7 +852,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: REPLAY_SHARED_MODULE,
         summary: "A module of more than one instance, in the annotation of a replay",
-        explanation: "A module of the design is instantiated more than once, so its nets have no one hierarchical name and the annotation of `power.replay`, which names nets, would give one name to several nets. Run `design.uniquify` first. The message names the module, the count and the first instance. Severity: error.",
+        explanation: "A module of the design is instantiated more than once, so its nets have no one hierarchical name and the annotation of `power.replay`, which names nets, would give one name to several nets. Run the `uniquify` stage of `synthesize` first. The message names the module, the count and the first instance. Severity: error.",
     },
     CodeInfo {
         code: COUNTS_STALE,

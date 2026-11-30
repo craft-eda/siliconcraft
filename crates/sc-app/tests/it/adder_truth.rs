@@ -12,6 +12,7 @@
     reason = "test code; ps values"
 )]
 
+use crate::common::RunId as _;
 use std::fmt::Write as _;
 
 use sc_api::knob::KnobValue;
@@ -79,15 +80,9 @@ fn by_commands(arch: AdderArch, w: usize, arrive: &[(f64, f64)]) -> (f64, f64) {
     t.set_extension(std::sync::Arc::new(ir)).unwrap();
     t.add_constraints("a.sdc", "default", cmds).unwrap();
     let _ = t.commit("setup");
-    let map = reg
-        .command("synth.map")
-        .unwrap()
-        .run_json(&mut c, json!({}))
+    let map = reg.run_id("synth.map", &mut c, json!({}))
         .unwrap();
-    let sum = reg
-        .command("timing.summary")
-        .unwrap()
-        .run_json(&mut c, json!({}))
+    let sum = reg.run_id("timing.summary", &mut c, json!({}))
         .unwrap();
     let wns = sum["checks"][0]["total"]["wns"].as_f64().unwrap();
     (PERIOD - wns, map["area_um2"].as_f64().unwrap())

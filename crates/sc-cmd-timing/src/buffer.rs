@@ -164,7 +164,7 @@ impl Command<Ctx> for BufferCmd {
             &[],
         )
         .with_description(
-            "Builds a buffer tree for each net with at least `timing.hfn.threshold` load terminals, so that the stage of every driver meets the capacitance, transition and fanout limits of the library and the constraints. It needs a uniquified design (`design.uniquify`, `OPT0003`).\n\n\
+            "Builds a buffer tree for each net with at least `timing.hfn.threshold` load terminals, so that the stage of every driver meets the capacitance, transition and fanout limits of the library and the constraints. It needs a uniquified design (the `uniquify` stage of `synthesize`, `OPT0003`).\n\n\
             With `opt.buffer.topology = placed` the command runs the trial placement of `place.trial` itself (the knobs `synth.wire`, `place.global` and `place.mlg`; nothing is committed for it) and times the design on it. With `logical` every sink is taken at its driver and loads are the sum of the pin capacitances (`OPT0015`). With `opt.buffer.mode = drc` no tree is built for the nets at the threshold (`OPT0014`) and only the violations are repaired.\n\n\
             A net is read per module segment: the part of the net inside one module. Trees are built per segment; a port is never rebound, so a module keeps its ports. In each segment the sinks are cut into clusters along the depth-first order of their Steiner tree; a cluster ends where one more sink would break a limit, taken at `opt.buffer.limit_share` of the limit, for the load, the worst slew and the fanout of one stage of the largest allowed buffer. A cluster is also cut where its load would pass `opt.fanout_gain` times the input capacitance of the largest buffer (0 takes `map.gain`). Each cluster gets the smallest buffer whose stage meets the limits (`opt.buffer.limit_share` times the capacitance, transition and fanout limits); the gain target does not enter this choice. The output lists the buffers and their area by library cell (`by_cell`, `area_by_cell`, and for the repair `repair.by_cell`). Levels repeat on the buffer inputs until they fit the driver, and each level must reduce their number; when terminals are too far apart for one stage, buffers are put along the Steiner edges between them (repeaters, by dynamic programming), and what still cannot be met is `OPT0018` with the reason. When the driver is in a child module and most sinks are outside it, the sinks of the outer module are clustered first, and a buffer between the driver and the net bound to the port of the child carries their load. If the output ports of a module on one net put more load on it than one stage drives, the module gets one new output port (`opt.buffer.punch`, `OPT0032`): the loads behind the ports that lead to nets of the parent module that can move and have a load are joined on one new net there, which has its own tree, and a buffer drives the new port from the net. The former ports keep their pins on nets left without a load. Fixed loads that fit one stage but lie too far from the driver get a buffer at their centroid that drives the port net, and the driver reaches its input through the usual levels and repeaters. Where none of this is possible (the top module, fewer than two such ports, the rest still above one stage), the fixed loads stay on the net over their limit and the rest of the net gets its tree (`OPT0024`, naming the limit that fails with its value). A sink that no buffer can drive goes alone behind the largest buffer (`OPT0016`).\n\n\
             With `opt.buffer.builder = vg`, a net that is one plain segment with at most `opt.buffer.dp_sinks` sinks is solved by dynamic programming over its Steiner tree with candidate buffer positions along its edges, a fraction of the critical length of the buffers apart (`opt.buffer.dp_segments`, never closer than `opt.buffer.dp_step_um`): the least buffer area that meets the limits, or with `opt.buffer.mode = full` the largest required time at the driver. Larger nets are `OPT0017` and go to the clustering; a net with no solution within the limits is `OPT0031`. In mode `full` the clustering keeps the sinks with a slack below `opt.critical_slack` out of the clusters.\n\n\
@@ -197,7 +197,8 @@ params = { files = ["crates/sc-app/help/data/flat.sdc"] }
 
 [[step]]
 path = "uniquify"
-command = "design.uniquify"
+command = "synthesize"
+params = { from = "uniquify", to = "uniquify" }
 
 [[step]]
 path = "buffer"
@@ -205,7 +206,7 @@ command = "opt.buffer"
 params = {}
 "#,
         )] })
-        .with_see_also(&["place.trial", "timing.drc", "design.uniquify"])
+        .with_see_also(&["place.trial", "timing.drc", "synthesize"])
         .with_analyses(&["step_timers"])
         .with_diagnostics(&[
             "OPT0090", "OPT0091",
@@ -574,7 +575,8 @@ params = { files = ["crates/sc-app/help/data/flat.sdc"] }
 
 [[step]]
 path = "uniquify"
-command = "design.uniquify"
+command = "synthesize"
+params = { from = "uniquify", to = "uniquify" }
 
 [[step]]
 path = "trees"
@@ -582,7 +584,7 @@ command = "opt.logical_trees"
 params = {}
 "#,
         )] })
-        .with_see_also(&["opt.buffer_trees", "opt.buffer", "opt.remove_buffers", "design.uniquify"])
+        .with_see_also(&["opt.buffer_trees", "opt.buffer", "opt.remove_buffers", "synthesize"])
         .with_analyses(&["step_timers"])
         .with_diagnostics(&[
             "OPT0090", "OPT0091",

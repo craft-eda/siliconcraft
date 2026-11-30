@@ -947,7 +947,7 @@ impl fmt::Display for SharedMessage<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "instance `{}` is a second instance of module `{}`, or an instance inside it ({} in all); run design.uniquify",
+            "instance `{}` is a second instance of module `{}`, or an instance inside it ({} in all); run the `uniquify` stage of `synthesize`",
             self.inst, self.module, self.count
         )
     }

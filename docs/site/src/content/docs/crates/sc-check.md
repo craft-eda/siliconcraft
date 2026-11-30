@@ -12,7 +12,7 @@ Layer 3. It may use any crate of a lower layer, and `sc-sat`, its same-layer exc
 - bit-parallel simulation of a cut,
 - the lazy clause encoding of cones,
 - the sweep: simulation classes, then SAT on candidate pairs, then the output pairs,
-- the knob set `CheckKnobs` (`check.sim_words`), which `synth.lower` reads,
+- the knob set `CheckKnobs` (`check.sim_words`), which `lower` stage reads,
 - the codes (prefix `CHK`).
 
 It depends on `sc-api`, `sc-bit`, `sc-kernel` and `sc-sat`. The check is never the sign-off verdict; that comes from an external tool.

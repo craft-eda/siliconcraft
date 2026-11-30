@@ -868,7 +868,7 @@ impl DesignNets {
                 format!(
                     "the module `{}` is instantiated more than once ({} instances beyond the \
                      first; the first of them is `{}`), so its nets have no one hierarchical \
-                     name. Run `design.uniquify` first",
+                     name. Run the `uniquify` stage of `synthesize` first",
                     s.module, s.count, s.inst
                 ),
             )

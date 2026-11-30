@@ -2180,7 +2180,7 @@ fn compare_structure(
             (n, c)
         })
         .collect();
-    // A copy that `design.uniquify` made is its origin here; the copy itself is compared
+    // A copy that the `uniquify` stage of `synthesize` made is its origin here; the copy itself is compared
     // with the origin or checked on its own (see `compare_netlist`).
     let ii: BTreeMap<String, String> = insts(imp, im)
         .into_iter()
@@ -2351,7 +2351,7 @@ pub struct NetlistChecked {
     pub notes: Vec<Diagnostic>,
 }
 
-/// The copies of the netlist that `design.uniquify` made (`copy_origins`) whose name is not a
+/// The copies of the netlist that the `uniquify` stage of `synthesize` made (`copy_origins`) whose name is not a
 /// module of `gold` and whose origin's is: the origin's name of each, by copy name, and the
 /// copies that are to be checked on their own against the module of `gold` they were copied
 /// from, with the name of that module. A copy with the structure of its origin
@@ -2650,7 +2650,7 @@ fn drop_unread(
     by_module.retain(|_, (registers, _)| *registers > 0);
     let all: Vec<sc_bit::NodeId> = by_module.values().flat_map(|(_, v)| v.clone()).collect();
     // The netlist modules behind each module of the Word IR side: the namesake and the copies
-    // of it (`design.uniquify`). An instance of a copy is an instance of its origin, so the
+    // of it (the `uniquify` stage of `synthesize`). An instance of a copy is an instance of its origin, so the
     // pins and ports that no instance reads are dead in the copy too, whether it is checked on
     // its own or skipped for having the structure of its origin.
     let mut targets: BTreeMap<String, Vec<BModuleId>> = BTreeMap::new();

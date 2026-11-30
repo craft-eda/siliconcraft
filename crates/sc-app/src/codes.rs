@@ -1815,7 +1815,7 @@ pub fn registered() -> Vec<CrateCodes> {
     });
     all.push(CrateCodes {
         krate: "sc-cmd-synth",
-        about: "The synthesis, `design.uniquify` and design for test commands (`APP`).",
+        about: "The synthesis, the `uniquify` stage of `synthesize` and design for test commands (`APP`).",
         codes: &[sc_cmd_synth::CODES],
     });
     all.push(CrateCodes {

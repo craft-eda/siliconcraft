@@ -9,7 +9,7 @@
 //!
 //! The record has two parts. The markers (the `blocks`, the copy links `origins` and the modules
 //! `guarded` by a block with more than one occurrence) exist before any flatten:
-//! `design.block` sets a marker, `design.uniquify` records the module each copy was made from.
+//! `design.block` sets a marker, the `uniquify` stage of `synthesize` records the module each copy was made from.
 //! The tree (`insts` and the rows that hang on them) is written by flatten. The tree is shared (`Arc`) between
 //! records, so changing a marker copies only the markers.
 

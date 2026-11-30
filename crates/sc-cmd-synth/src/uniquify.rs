@@ -1,23 +1,19 @@
-//! `design.uniquify`: gives every module exactly one instance. It is also the `uniquify` stage of
+//! the `uniquify` stage of `synthesize`: gives every module exactly one instance. It is also the `uniquify` stage of
 //! `synthesize`.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use sc_api::command::{Command, CommandKind, CommandMeta, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<Ctx>) {
-    reg.add(Box::new(UniquifyCmd));
-}
-
-/// The parameters of `design.uniquify`: none.
+/// The parameters of the `uniquify` stage of `synthesize`: none.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DesignUniquifyParams {}
 
-/// The output of `design.uniquify`.
+/// The output of the `uniquify` stage of `synthesize`.
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct DesignUniquified {
     /// The number of module copies made.
@@ -36,7 +32,7 @@ impl Command<Ctx> for UniquifyCmd {
     /// Keeps the power intent: the hook of the record follows the copies, and `check_change` refuses a change that would lose names.
     fn meta(&self) -> CommandMeta {
         CommandMeta::new(
-            "design.uniquify",
+            "uniquify",
             "Give every module exactly one instance",
             CommandKind::Mutation,
             Stability::Experimental,
@@ -49,25 +45,6 @@ impl Command<Ctx> for UniquifyCmd {
             Use it before a step that needs a flat, unique netlist, such as timing. A design in which every module already has one instance is not changed, and the command reports zero copies.\n\n\
             The command can be undone. It invalidates `placed`, `legal` and `parasitics`, because the copies are new objects. The statistics in the output count every module instance, and `logic_depth` is the largest depth of one module: paths that cross a module boundary are not followed.",
         )
-        .with_examples(const { &[
-            Example::flow(
-                "Copy a module that is used twice",
-                r#"[[step]]
-path = "load"
-command = "lib.load"
-params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
-
-[[step]]
-path = "netlist"
-command = "io.read_verilog"
-params = { files = ["crates/sc-app/help/data/hier.v"] }
-
-[[step]]
-path = "uniquify"
-command = "design.uniquify"
-"#,
-            ),
-        ]})
         .with_see_also(&["io.read_verilog", "db.stats"])
         .with_diagnostics(&["DB0013", "PWI0004", "PWI0005", "PWI0006", "PWI0007", "PWI0008", "PWI0009", "PWI0013"])
         .with_undoable(true)
@@ -84,7 +61,7 @@ command = "design.uniquify"
         let copies = sc_db::uniquify(&mut t).map_err(Diagnostic::from)?;
         if copies > 0 {
             sc_power_intent::check_change(&before.design, t.design())?;
-            for n in t.commit("design.uniquify").notes {
+            for n in t.commit("uniquify").notes {
                 ctx.env.emit(n);
             }
         }

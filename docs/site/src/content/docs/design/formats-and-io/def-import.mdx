@@ -68,7 +68,7 @@ The first figure shows the divider rule for a few names, the second the row rule
 
 <DefRow client:visible />
 
-The writer needs a flat design. A pin or port on a constant net is `DEF0205`; `synth.insert_ties` gives such a net tie cells first (see [tie cells](/design/formats-and-io/tie-cells/)). It never guesses: it fails on a name it cannot write, on a design that is not flat, and on content DEF cannot express. It drops what DEF has no place for and says so in folded notes that reach the step:
+The writer needs a flat design. A pin or port on a constant net is `DEF0205`; `ties` stage gives such a net tie cells first (see [tie cells](/design/formats-and-io/tie-cells/)). It never guesses: it fails on a name it cannot write, on a design that is not flat, and on content DEF cannot express. It drops what DEF has no place for and says so in folded notes that reach the step:
 
 - a constant net without connections (`DEF0211`);
 - bus declarations: the bits are written as `name[bit]` (`DEF0212`);

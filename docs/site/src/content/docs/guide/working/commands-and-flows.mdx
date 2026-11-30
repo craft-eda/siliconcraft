@@ -41,7 +41,8 @@ A command that runs several passes lists them in `sc help <command>`. A step can
 ```toml
 [[step]]
 path = "gate"
-command = "synth.clock_gating"
+command = "synthesize"
+params = { from = "clock_gating", to = "clock_gating" }
 pipeline = "bit(clock_gating{min_width=2})"
 ```
 

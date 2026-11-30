@@ -6,6 +6,7 @@
     reason = "test code: the fixtures name their values by one letter"
 )]
 
+use crate::common::RunId as _;
 use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
@@ -145,7 +146,7 @@ fn ctx_of(reg: &Registry, set: &[(&str, KnobValue)], design: (WordIr, WModuleId)
 }
 
 fn lower(reg: &Registry, c: &mut Ctx) -> Result<Value, Diagnostic> {
-    reg.command("synth.lower").unwrap().run_json(c, json!({}))
+    reg.run_id("synth.lower", c, json!({}))
 }
 
 fn notes(c: &mut Ctx, code: &str) -> Vec<String> {
@@ -288,9 +289,7 @@ fn the_threshold_decides_what_stays_shared() {
 fn a_block_stays_shared_whatever_the_threshold() {
     let reg = registry();
     let mut c = ctx(&reg, &shared(1_000_000));
-    reg.command("design.block")
-        .unwrap()
-        .run_json(&mut c, json!({"module": "leaf"}))
+    reg.run_id("design.block", &mut c, json!({"module": "leaf"}))
         .unwrap();
     lower(&reg, &mut c).unwrap();
     let ir = bit(&c);
@@ -341,9 +340,7 @@ fn remove_unread_keeps_the_logic_of_a_shared_leaf() {
     let mut c = ctx(&reg, &shared(0));
     lower(&reg, &mut c).unwrap();
     let run = |c: &mut Ctx, p: Value| {
-        reg.command("synth.remove_unread")
-            .unwrap()
-            .run_json(c, p)
+        reg.run_id("synth.remove_unread", c, p)
             .unwrap()
     };
     let out = run(&mut c, json!({}));
@@ -356,15 +353,13 @@ fn remove_unread_keeps_the_logic_of_a_shared_leaf() {
 /// Runs the commands in order, each with no parameters.
 fn steps(reg: &Registry, c: &mut Ctx, ids: &[&str]) {
     for id in ids {
-        reg.command(id)
-            .unwrap()
-            .run_json(c, json!({}))
+        reg.run_id(id, c, json!({}))
             .unwrap_or_else(|e| panic!("{id}: {} {}", e.code().as_str(), e.message));
     }
 }
 
 fn call(reg: &Registry, c: &mut Ctx, id: &str, p: Value) -> Result<Value, Diagnostic> {
-    reg.command(id).unwrap().run_json(c, p)
+    reg.run_id(id, c, p)
 }
 
 fn reg_of(ir: &mut WordIr, m: WModuleId, clk: ValueId, d: ValueId) -> ValueId {

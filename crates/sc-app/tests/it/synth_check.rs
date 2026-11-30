@@ -7,6 +7,7 @@
     reason = "test code"
 )]
 
+use crate::common::RunId as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -143,7 +144,7 @@ pub(crate) fn call(
     id: &str,
     params: Value,
 ) -> Result<Value, Diagnostic> {
-    reg.command(id).unwrap().run_json(c, params)
+    reg.run_id(id, c, params)
 }
 
 pub(crate) fn emitted(c: &mut Ctx) -> Vec<Diagnostic> {
@@ -555,7 +556,10 @@ fn synth_steps_send_their_summaries_and_phases() {
         "synth.map",
         "synth.check",
     ] {
-        let names = reg.command(id).unwrap().meta().summary_metrics;
+        let names = sc_cmd_synth::stage_meta(id)
+            .or_else(|| reg.command(id).map(|c| c.meta()))
+            .unwrap()
+            .summary_metrics;
         assert!(!names.is_empty(), "{id} lists no summary");
         for name in names {
             assert!(
