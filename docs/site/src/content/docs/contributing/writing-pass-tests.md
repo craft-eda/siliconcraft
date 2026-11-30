@@ -11,7 +11,7 @@ A new or changed pass adds cases. Each rule of a pass has a positive case (the r
 
 ## Where cases live
 
-A case is a file under `tests/passes/` of the crate that owns the pass, in a folder named after the pass. `.sw` holds Word IR text and `.sb` Bit IR text. The runner is `tests/passes.rs` of that crate (`sc-synth` today). Every file is one test, named by its path: `cargo nextest run -p sc-synth --test passes` lists them, and `-E 'test(narrow/)'` runs one folder.
+A case is a file under `tests/passes/` of the crate that owns the pass, in a folder named after the pass. `.sw` holds Word IR text and `.sb` Bit IR text. A `.sw` case whose `RUN:` line has `lower` runs across IRs and prints the Bit IR (`word(lower)`, or `word(lower),bit(dce)`); a `.sb` case with `clock_gating` runs with the library set. Both read the sky130 library set, which the runner builds only for a case that needs it, so the other cases stay fast. The runner is `tests/passes.rs` of that crate (`sc-synth` today). Every file is one test, named by its path: `cargo nextest run -p sc-synth --test passes` lists them, and `-E 'test(narrow/)'` runs one folder.
 
 The runner of another crate is the same few lines: a `harness = false` test target with a comment that says why, the `datatest-stable` macro, and the functions that read the case, run the pipeline and check the function. The text side (`sc-lit`) is shared.
 
@@ -35,7 +35,7 @@ A line that starts with `# ` and an upper-case keyword and a colon is a directiv
 
 | Directive | Meaning |
 |---|---|
-| `RUN: <pipeline>` | The pipeline, written as in the `pipeline` key of a flow step. Exactly one. The options of a pass are its knobs. |
+| `RUN: <pipeline>` | The pipeline, written as in the `pipeline` key of a flow step. Exactly one. The options of a pass are its knobs: `clock_gating{min_width=3, implication=true}` (also `implication_conflicts` and `max_candidates`), `lower{controls=true}` (every register control stays on its flop, whatever the library). |
 | `EXPECT-DIAG: <code>` | The run must fail with this code. A case with it has no `CHECK` line. |
 | `MUTATE: <name>` | A test-only fault of the pass. The case must fail under it (see below). Any number. |
 | `CHECK: <text>` | The text occurs in a line at or after the end of the last match. |
@@ -51,8 +51,10 @@ Every case is checked twice. The `CHECK` lines say what the pass printed. The fu
 
 - Word IR: the reference evaluator (`sc_word::Evaluator` with `refines`), with every `dontcare`, division by zero and non one-hot `onehot_mux` a free input. Up to 20 free bits it is exhaustive; above that the two sides are lowered and proved equal by SAT. Keep a case at three or four bits unless the width is the point: a wide case builds the sky130 library once for the process.
 - Bit IR: `sc-check` on the combinational cut of each module, paired by name. A register that the pass removed is left out of the pairing; every output port bit must be in both.
+- Bit IR after `clock_gating`: the same, without the clock, enable and gate pins of the elements, which the pass changes by design (the enable of a register moves to a gate and its clock to the gate output). The ports and the data and reset pins of the registers are compared, and no output may depend on the output of a gate that the pass added. That a gate has the right enable is the self-check of the pass (it proves each enable again), which runs in every case, and the `CHECK` lines.
+- Word IR to Bit IR (`lower`): the Bit IR is simulated on every input pattern and each care bit of each output of the evaluator must equal the output port bit of the same name. A free value (a `dontcare`, a division by zero, a `onehot_mux` that is not one-hot) is no care bit. Keep a case at 20 input bits or fewer: it is exhaustive. A module with a `reg`, `latch`, `clock_gate`, `inst` or `tristate` is not compared, because the evaluator needs the values of its state; the self-check of the pass compares those on random patterns, and the `CHECK` lines say what the case is about.
 
-A case has exactly one module (Word IR).
+A case has exactly one module (Word IR), except a `lower` case, which may have several (a hierarchy is not compared).
 
 ## The mutation rule
 
@@ -64,6 +66,8 @@ A test must be able to fail. `MUTATE:` names a fault that the pass carries for i
 | `width_reduce.<rule>` | A rule of `narrow` (`NarrowRule::name`: `known_const`, `add_narrow`, ...). |
 | `facts.<rule>` | A rule of the analysis that `narrow` reads (`FactRule::name`). |
 | `dce.read_register` | `remove_unread` also removes a register that something reads. |
+
+`lower` and `clock_gating` have no fault hook: their cases have no `MUTATE:` line, and the `CHECK` lines are the guard (a `CHECK-NEXT` run of lines fails when a gate appears or goes away, `CHECK-NOT` for what must not be made).
 
 A positive case names the fault of its rule. A negative case has none: its failure is the rule firing where it must not, which the `CHECK` lines see. A new fault hook goes into `Mutation` in `sc_synth::host`, with the case that detects it.
 

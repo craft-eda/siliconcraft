@@ -1,3 +1,5 @@
+//! Why this file is Rust: an ignored time measurement of `lower` that asserts nothing.
+//!
 //! Time of `lower` and of its self-check on a generated design (ignored: it measures, it does
 //! not assert; `bit-lowering.md` holds the numbers).
 //!

@@ -2,7 +2,10 @@
 //! path (`datatest-stable`, its own process because of the harness). Page "Writing pass tests".
 //!
 //! A case file (`.sw` for the Word IR, `.sb` for the Bit IR, `.sn` for a netlist) holds a `RUN:` line, the input text
-//! and `CHECK` lines (`sc-lit`). The runner
+//! and `CHECK` lines (`sc-lit`). A `.sw` case whose `RUN:` line has `lower` runs across IRs
+//! (`sc_synth::host::run_text`, with the sky130 library set, built only for a case that needs
+//! it) and prints the Bit IR; a `.sb` case with `clock_gating` runs with the same library set.
+//! The runner
 //!
 //! 1. reads the input and runs the pipeline of the `RUN:` line (`sc_synth::host`, through the
 //!    runner of `sc-pass` with its self-check);
@@ -10,8 +13,14 @@
 //!    the failure;
 //! 3. checks the function of the result against the input: the reference evaluator
 //!    (`sc_word::Evaluator`, `refines`; every free value an input) for the Word IR, exhaustive
-//!    up to 20 free bits and a SAT proof on the lowered circuits above; `sc-check` on the cut of
-//!    each module for the Bit IR; for a netlist, every load that read a constant is on the
+//!    up to 20 free bits and a SAT proof on the lowered circuits above; for `lower`, the
+//!    simulation of the Bit IR on every input pattern (at most 20 input bits) against the
+//!    evaluator on the care bits, paired by port name (a module with state, an instance or a
+//!    tri-state driver is left to the self-check of the pass and the `CHECK` lines);
+//!    `sc-check` on the cut of each module for the Bit IR (for `clock_gating` without the clock,
+//!    enable and gate pins, which the pass changes by design: the ports and the data and reset
+//!    pins of the registers are compared, and the pass proves its own enables in its
+//!    self-check); for a netlist, every load that read a constant is on the
 //!    output of a tie cell of that constant (read from the Liberty function) and no constant
 //!    net keeps a load;
 //! 4. runs each `MUTATE:` line: the pipeline with that test-only fault must fail, by an error of
@@ -38,12 +47,20 @@ mod word_oracle;
 use datatest_stable::Utf8Path;
 use sc_api::diag::Diagnostic;
 use sc_bit::name_key;
-use sc_check::{CheckOpts, Cut, CutPoint, OutStatus, check_comb, comb_cut, pair};
+use std::sync::{Arc, OnceLock};
+
+use sc_bit::SeqPin;
+use sc_check::{
+    CheckOpts, Cut, CutPoint, OutStatus, Patterns, check_comb, comb_cut, pair, simulate,
+};
+use sc_db::LibSet;
+use sc_pass::{Item, Pipeline};
+use sc_word::{Bits, Evaluator, OpKind, StrId};
 use sc_kernel::Job;
 use sc_libbuild::netlist_text::NetlistText;
 use sc_lit::{Case, Failure, Outcome, run_case};
 use sc_sat::{BatSolver, Budget};
-use sc_synth::host::{BitText, Mutation, WordText, run_bit, run_netlist, run_word};
+use sc_synth::host::{BitText, IrText, Mutation, WordText, run_netlist, run_text, run_word};
 use sc_word::WordIr;
 
 type Res<T> = Result<T, String>;
@@ -114,7 +131,176 @@ fn mutation(name: Option<&str>) -> Result<Option<Mutation>, Failure> {
     })
 }
 
+/// The sky130 library set that `lower` and `clock_gating` read, built on first use.
+fn lib_set() -> &'static Arc<LibSet> {
+    static S: OnceLock<Arc<LibSet>> = OnceLock::new();
+    S.get_or_init(|| Arc::new(fixture::libs().clone()))
+}
+
+/// Whether the pipeline text has the pass `pass` (a text that does not parse has none: the run
+/// reports it).
+fn has_pass(run: &str, pass: &str) -> bool {
+    Pipeline::parse(run).is_ok_and(|p| {
+        p.segments()
+            .iter()
+            .flat_map(|(_, items)| items.iter())
+            .any(|i| matches!(i, Item::Pass(s) if s.name == pass))
+    })
+}
+
+/// The input bits of a Word IR case: the name, the value and the width of each `input`.
+fn word_inputs(ir: &WordIr, m: sc_word::WModuleId) -> Vec<(String, sc_word::ValueId, u32)> {
+    ir.ops_of(m)
+        .into_iter()
+        .filter(|o| ir.op_kind(*o) == OpKind::Input)
+        .map(|o| {
+            let v = sc_word::ValueId::new(ir.op_results(o).start);
+            (
+                ir.str(StrId::new(ir.op_attr(o)[0])).to_owned(),
+                v,
+                ir.value_width(v),
+            )
+        })
+        .collect()
+}
+
+/// The lowered Bit IR `after` against the Word IR `before` on every input pattern: the Bit IR is
+/// simulated (`sc-check`) and each care bit of each output of the evaluator must be the bit of
+/// the output port of the same name. At most 20 input bits. A module with state, an instance, a
+/// tri-state driver or a clock gate is not compared (its evaluation needs the values of
+/// the state): the self-check of the pass and the `CHECK` lines guard those cases.
+fn lower_same_function(before: &WordIr, after: &BitText) -> Res<()> {
+    let live: Vec<_> = before
+        .modules()
+        .into_iter()
+        .filter(|m| !before.is_library(*m))
+        .collect();
+    let [wm] = live[..] else {
+        return Ok(());
+    };
+    if before.ops_of(wm).into_iter().any(|o| {
+        matches!(
+            before.op_kind(o),
+            OpKind::Reg | OpKind::Latch | OpKind::ClockGate | OpKind::Inst | OpKind::Tristate
+        )
+    }) {
+        return Ok(());
+    }
+    let bit = &after.ir;
+    let [bm] = bit.modules()[..] else {
+        return Err("the lowered Bit IR has not exactly one module".to_owned());
+    };
+    let inputs = word_inputs(before, wm);
+    let total: u32 = inputs.iter().map(|(_, _, w)| *w).sum();
+    if total > 20 {
+        return Err(format!(
+            "{total} input bits: a lower case has at most 20 (the function check is exhaustive)"
+        ));
+    }
+    let n = 1u64 << total;
+    let words = u32::try_from(n.div_ceil(64)).map_err(|e| e.to_string())?;
+    let key = name_key(bit, bm);
+    let cut = comb_cut(bit, bm);
+    let mut rows = Vec::new();
+    for (point, _) in &cut.inputs {
+        let k = key(point).ok_or("a cut input of the Bit IR has no name")?;
+        let mut offset = 0u32;
+        let mut found = None;
+        for (name, _, w) in &inputs {
+            for b in 0..*w {
+                if format!("{name}[{b}]") == k {
+                    found = Some(offset + b);
+                }
+            }
+            offset += w;
+        }
+        let at = found.ok_or_else(|| format!("the cut input {k} is no input of the Word IR"))?;
+        let mut row = vec![0u64; words as usize];
+        for p in 0..n {
+            if p >> at & 1 == 1 {
+                row[(p / 64) as usize] |= 1 << (p % 64);
+            }
+        }
+        rows.extend(row);
+    }
+    let pats = Patterns::from_rows(words, rows).ok_or("the patterns are empty")?;
+    let vals = simulate(bit, bm, &cut, &pats).map_err(|d| show(&d))?;
+    let ev = Evaluator::new(before, wm).map_err(|d| show(&d))?;
+    let outs: Vec<(String, sc_word::ValueId)> = before
+        .ops_of(wm)
+        .into_iter()
+        .filter(|o| before.op_kind(*o) == OpKind::Output)
+        .map(|o| {
+            (
+                before.str(StrId::new(before.op_attr(o)[0])).to_owned(),
+                before.op_args(o)[0],
+            )
+        })
+        .collect();
+    let lit_of = |name: &str, b: u32| {
+        let k = format!("{name}[{b}]");
+        cut.outputs
+            .iter()
+            .find(|(p, _)| key(p).as_deref() == Some(k.as_str()))
+            .map(|(_, l)| *l)
+    };
+    for p in 0..n {
+        let mut free = Vec::new();
+        let mut offset = 0u32;
+        for (_, v, w) in &inputs {
+            free.push((*v, Bits::from_u64(*w, p >> offset & ((1u64 << w) - 1)).map_err(|e| format!("{e:?}"))?));
+            offset += w;
+        }
+        let got = ev.eval(&free).map_err(|d| show(&d))?;
+        for (name, v) in &outs {
+            let val = &got
+                .iter()
+                .find(|(x, _)| x == v)
+                .ok_or("an output has no value")?
+                .1;
+            for b in 0..before.value_width(*v) {
+                if !val.care.bit(b) {
+                    continue;
+                }
+                let lit = lit_of(name, b)
+                    .ok_or_else(|| format!("output {name}[{b}] is not in the Bit IR"))?;
+                let have = vals
+                    .bit(lit, u32::try_from(p).map_err(|e| e.to_string())?)
+                    .ok_or("a pattern is out of range")?;
+                if have != val.bits.bit(b) {
+                    return Err(format!(
+                        "pattern {p}: output {name}[{b}] is {} in the Bit IR and {} in the Word IR",
+                        u8::from(have),
+                        u8::from(val.bits.bit(b))
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn lower_run(case: &Case, name: Option<&str>) -> Result<Outcome, Failure> {
+    let mutation = mutation(name)?;
+    let before = WordText::read(&case.input, "case").map_err(|d| read_failure(&d))?;
+    let text = WordText::read(&case.input, "case").map_err(|d| read_failure(&d))?;
+    let made = run_text(IrText::Word(text), &case.run, mutation, Some(lib_set()))
+        .map_err(|d| failure(&d))?;
+    let function = match &made {
+        IrText::Bit(b) => lower_same_function(&before.ir, b),
+        IrText::Word(w) => word_same_function(&before.ir, &w.ir),
+    };
+    Ok(Outcome {
+        function,
+        printed: made.print(),
+        reference: Ok(()),
+    })
+}
+
 fn word_run(case: &Case, name: Option<&str>) -> Result<Outcome, Failure> {
+    if has_pass(&case.run, "lower") {
+        return lower_run(case, name);
+    }
     let mutation = mutation(name)?;
     let before = WordText::read(&case.input, "case").map_err(|d| read_failure(&d))?;
     let mut text = WordText::read(&case.input, "case").map_err(|d| read_failure(&d))?;
@@ -145,11 +331,26 @@ fn common(
 /// The cut points that both sides have (a register that the pass removed is in the cut of the
 /// input only), paired by name and proved equal one output at a time (`check_comb`). Every
 /// output port bit of the input must be in both.
-fn bit_same_function(before: &BitText, after: &BitText) -> Res<()> {
+fn bit_same_function(before: &BitText, after: &BitText, gating: bool) -> Res<()> {
     let (b, a) = (&before.ir, &after.ir);
     for m in b.modules() {
         let (ka, kb) = (name_key(b, m), name_key(a, m));
-        let (ca, cb) = (comb_cut(b, m), comb_cut(a, m));
+        let (mut ca, mut cb) = (comb_cut(b, m), comb_cut(a, m));
+        if gating {
+            // The pass moves the enable of a register to a gate and its clock to the gate
+            // output: those pins differ by design.
+            let kept = |p: &(CutPoint, sc_bit::Lit)| {
+                !matches!(
+                    p.0,
+                    CutPoint::Seq {
+                        pin: SeqPin::Clk | SeqPin::En | SeqPin::Gate | SeqPin::Test,
+                        ..
+                    }
+                )
+            };
+            ca.outputs.retain(kept);
+            cb.outputs.retain(kept);
+        }
         let fa = Cut {
             inputs: common(&ca.inputs, &ka, &cb.inputs, &kb),
             outputs: common(&ca.outputs, &ka, &cb.outputs, &kb),
@@ -172,13 +373,33 @@ fn bit_same_function(before: &BitText, after: &BitText) -> Res<()> {
         }
         let mut pairs = pair(&fa, &fb, &ka, &kb).map_err(|d| show(&d))?;
         // A register of the input that the pass removed is a source of the input circuit. It is
-        // paired with a constant: no output of the result may depend on it.
+        // paired with a spare input of the result: no output of the result may depend on it.
+        let mut spare_after = a.clone();
         for (i, p) in ca.inputs.iter().enumerate() {
             if !fa.inputs.contains(p) {
+                let lit = spare_after
+                    .add_input(m, &format!("removed{i}"), 0)
+                    .map_err(|e| format!("{e:?}"))?;
                 pairs.inputs.push(sc_check::Pair {
                     key: format!("removed{i}"),
                     a: *p,
-                    b: (p.0, sc_bit::Lit::FALSE),
+                    b: (p.0, lit),
+                });
+            }
+        }
+        // The output of a clock gate that the pass added is a source of the result only: it is
+        // read by the clock pins, which are not compared. It is paired with a spare input that
+        // the copy of the input circuit gets, so that no output may depend on it.
+        let mut spare = b.clone();
+        for (i, p) in cb.inputs.iter().enumerate() {
+            if !fb.inputs.contains(p) {
+                let lit = spare
+                    .add_input(m, &format!("added{i}"), 0)
+                    .map_err(|e| format!("{e:?}"))?;
+                pairs.inputs.push(sc_check::Pair {
+                    key: format!("added{i}"),
+                    a: (p.0, lit),
+                    b: *p,
                 });
             }
         }
@@ -191,7 +412,7 @@ fn bit_same_function(before: &BitText, after: &BitText) -> Res<()> {
             seed: 5,
         };
         let mut solver = BatSolver::new();
-        let report = check_comb((b, m), (a, m), &pairs, &opts, &mut solver, &Job::default())
+        let report = check_comb((&spare, m), (&spare_after, m), &pairs, &opts, &mut solver, &Job::default())
             .map_err(|d| show(&d))?;
         for (point, status) in &report.outputs {
             if status != &OutStatus::Equal {
@@ -208,10 +429,20 @@ fn bit_same_function(before: &BitText, after: &BitText) -> Res<()> {
 fn bit_run(case: &Case, name: Option<&str>) -> Result<Outcome, Failure> {
     let mutation = mutation(name)?;
     let before = BitText::read(&case.input, "case").map_err(|d| read_failure(&d))?;
-    let mut text = BitText::read(&case.input, "case").map_err(|d| read_failure(&d))?;
-    run_bit(&mut text, &case.run, mutation).map_err(|d| failure(&d))?;
+    let text = BitText::read(&case.input, "case").map_err(|d| read_failure(&d))?;
+    let gating = has_pass(&case.run, "clock_gating");
+    let libs = gating.then(lib_set);
+    let IrText::Bit(text) = run_text(IrText::Bit(text), &case.run, mutation, libs)
+        .map_err(|d| failure(&d))?
+    else {
+        return Err(Failure {
+            code: String::new(),
+            message: "a Bit IR case must end on the Bit IR".to_owned(),
+            bad_request: true,
+        });
+    };
     Ok(Outcome {
-        function: bit_same_function(&before, &text),
+        function: bit_same_function(&before, &text, gating),
         printed: text.print(),
         reference: Ok(()),
     })

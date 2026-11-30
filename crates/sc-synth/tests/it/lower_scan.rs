@@ -1,3 +1,5 @@
+//! Why this file is Rust: exhaustive and SAT sweeps against the adder form and injected faults of the checks.
+//!
 //! The lowering of increment, decrement and negation as a prefix scan and an xor
 //! (`LowerOpts::scans`): exhaustive against the reference evaluator at widths 1 to 6, proved
 //! equal to the adder form by SAT at 8, 16, 32 and 64, the arithmetic mark kept, and two

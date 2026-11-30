@@ -1,3 +1,5 @@
+//! Why this file is Rust: sweeps against integer arithmetic, adder counts and tree records that a Bit IR text cannot say.
+//!
 //! Addend trees: a sum of several operands, products, shifts, extensions and constants is one
 //! counter tree and one final adder. The lowering is held to integer arithmetic modulo `2^w`
 //! (exhaustive at small widths, random and corner values at 16), with and without marks, to

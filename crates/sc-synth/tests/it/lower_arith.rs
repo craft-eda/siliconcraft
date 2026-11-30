@@ -1,3 +1,5 @@
+//! Why this file is Rust: exhaustive sweeps against the evaluator, SAT width sweeps and adder depth measures, which text cannot say.
+//!
 //! The lowering of `add`, `sub`, `neg`, `icmp` and the shifts: exhaustive against the reference
 //! evaluator at small widths, against a ripple-carry reference by SAT sweeping at wide widths,
 //! the depth of the Brent-Kung adder and the out-of-range rule of the shifts.

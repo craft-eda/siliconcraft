@@ -1,3 +1,5 @@
+//! Why this file is Rust: exhaustive and random sweeps, SAT sweeps at wide widths and size counts of `mul`, the divide ops and sums.
+//!
 //! The lowering of `mul`, the divide and remainder ops and `add` of three or more operands:
 //! exhaustive against the reference evaluator at small widths, random vectors at the widths of
 //! interest, SAT sweeping against reference products at wide widths, and the sizes.

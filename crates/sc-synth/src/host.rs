@@ -7,8 +7,9 @@
 //! canonical text of the result.
 //!
 //! - Passes. Only a pass whose `PassMeta::hostable` is set is run here, and only on the IR of
-//!   its anchor: the Word IR passes `canonicalize`, `width_reduce` and `gvn`, and the Bit
-//!   IR pass `dce`. A nest (`modules(..)`) is refused (`SYN1505`): every pass here
+//!   its anchor: the Word IR passes `canonicalize`, `width_reduce`, `gvn` and `lower`, and the
+//!   Bit IR passes `dce` and `clock_gating`. `lower` and `clock_gating` read the library set
+//!   that [`run_text`] is given. A nest (`modules(..)`) is refused (`SYN1505`): every pass here
 //!   already runs its units in parallel.
 //! - Netlist. [`run_netlist`] runs the pass `insert_ties` on a database that holds the netlist,
 //!   through the runner on a [`crate::netlist::NetlistSubject`] (the database is lent for the call and is back
@@ -20,7 +21,9 @@
 //! - Options. The options of a pass are the knobs of the pipeline text: `canonicalize` takes
 //!   one boolean for each compare rule (`arms`, `decoders`, `min_max`, `sub_compare`, `add_eq`,
 //!   `add_eq_shared`, `add_ult`; the rules `const_fold` to `or_eq_ult` have none) and `narrow`
-//!   takes `facts`. Another option, or a value of another type, is `SYN1504`.
+//!   takes `facts`; `lower` takes `controls` (every register control stays on its flop, whatever the library);
+//!   `clock_gating` takes `min_width`, `implication`, `implication_conflicts` and
+//!   `max_candidates` (the knobs `synth.clock_gating.*`). Another option, or a value of another type, is `SYN1504`.
 //! - Mutations. [`Mutation`] names the test-only fault hooks of the passes (`fold.<name>`,
 //!   `width_reduce.<rule>`, `facts.<rule>`, `dce.read_register`, `insert_ties.wrong_value` and
 //!   `insert_ties.skip_load`). The pass tests run a case against a mutation and must see
@@ -33,17 +36,18 @@ use std::sync::Arc;
 use sc_api::diag::{Code, Diagnostic};
 use sc_api::knob::{KnobValue, Knobs as _};
 use sc_bit::BitIr;
-use sc_check::CheckKnobs;
+use sc_check::{CheckKnobs, CheckOpts, MEMBER_TRIES};
 use sc_db::{Db, DpRegionTable, LibSet};
-use sc_kernel::{Env, fail_in};
+use sc_kernel::{Env, TaskKey, fail_in};
 use sc_pass::{IrKind, Item, PassMeta, PassSpec, Pipeline, run_pass, run_transition};
-use sc_sat::SatKnobs;
+use sc_sat::{Budget, SatKnobs};
 use sc_word::{FactRule, FoldFlag, FoldMutation, FoldOpts, NarrowRule, WordIr};
 
-use crate::codes::{SYN0110, SYN1501, SYN1502, SYN1503, SYN1504, SYN1505, SYN1506};
+use crate::clock_gating::{ClockGateOpts, ClockGateRefinement, ClockGating};
+use crate::codes::{SYN0110, SYN1214, SYN1501, SYN1502, SYN1503, SYN1504, SYN1505, SYN1506};
 use crate::dce::{BitRefinement, BitSubject, Dce, DceFault};
 use crate::insert_ties::{InsertTies, TieFault, TieKnobs};
-use crate::knobs::DatapathKnobs;
+use crate::knobs::{ClockGateKnobs, DatapathKnobs};
 use crate::lower::LowerOpts;
 use crate::lower_pass::{Lower, LowerRefinement};
 use crate::matchlib::{DontUse, MatchLib};
@@ -302,8 +306,9 @@ enum WordPass {
     Canonicalize(Canonicalize),
     WidthReduce(WidthReduce),
     Gvn(Gvn),
-    /// The pass that hands the Bit IR over; it ends its segment.
-    Lower,
+    /// The pass that hands the Bit IR over; it ends its segment. The flag is the option
+    /// `controls`.
+    Lower(bool),
 }
 
 /// The passes that run on a Word IR text.
@@ -362,8 +367,20 @@ fn word_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Di
             Ok(WordPass::Gvn(Gvn::default()))
         }
         n if n == Lower::META.name => {
-            no_options(spec)?;
-            Ok(WordPass::Lower)
+            let mut controls = false;
+            for (k, v) in &spec.options {
+                if k != "controls" {
+                    return Err(err(
+                        SYN1504,
+                        format!(
+                            "column {}: `lower` has no option `{k}`; the option is controls",
+                            spec.column
+                        ),
+                    ));
+                }
+                controls = bool_option(spec, k, v)?;
+            }
+            Ok(WordPass::Lower(controls))
         }
         _ => Err(unknown_pass(spec, WORD_PASSES)),
     }
@@ -377,6 +394,7 @@ fn env(step: &str) -> Env {
         .into_iter()
         .chain(TieKnobs::defs())
         .chain(DatapathKnobs::defs())
+        .chain(ClockGateKnobs::defs())
         .chain(CheckKnobs::defs())
         .chain(SatKnobs::defs())
     {
@@ -394,6 +412,7 @@ fn lower_word(
     subject: &WordSubject,
     env: &mut Env,
     libs: Option<&Arc<LibSet>>,
+    controls: bool,
 ) -> Result<BitSubject, Diagnostic> {
     let Some(libs) = libs else {
         return Err(err(
@@ -405,7 +424,12 @@ fn lower_word(
         .map_err(|d| fail_in(env, d, "reading synth.dont_use"))?;
     let lib = MatchLib::new(libs, &dont_use)
         .map_err(|d| fail_in(env, d, "reading the usable library"))?;
-    let opts = LowerOpts::for_flow(DatapathKnobs::from_values(&env.knobs)?, false, &lib);
+    let mut opts = LowerOpts::for_flow(DatapathKnobs::from_values(&env.knobs)?, false, &lib);
+    if controls {
+        // Every register control stays on its flop, whatever the library: the lowering of the
+        // controls itself.
+        opts.carriers = Some(crate::Carriers::all());
+    }
     let mut pass = Lower::new(libs, &lib, &subject.regions, subject.regions.len(), false, opts);
     let refinement = LowerRefinement::default();
     let made = run_transition(env, &mut pass, subject, &refinement);
@@ -429,7 +453,7 @@ fn word_segment(
             WordPass::Canonicalize(p) => run_pass(env, p, subject, &WordRefinement)?,
             WordPass::WidthReduce(p) => run_pass(env, p, subject, &WordRefinement)?,
             WordPass::Gvn(p) => run_pass(env, p, subject, &WordRefinement)?,
-            WordPass::Lower => {
+            WordPass::Lower(controls) => {
                 if i + 1 != n {
                     return Err(err(
                         SYN1503,
@@ -439,7 +463,7 @@ fn word_segment(
                         ),
                     ));
                 }
-                return lower_word(subject, env, libs).map(Some);
+                return lower_word(subject, env, libs, *controls).map(Some);
             }
         };
     }
@@ -484,16 +508,102 @@ pub fn run_word(
 }
 
 /// The passes that run on a Bit IR text.
-pub const BIT_PASSES: &[PassMeta] = &[Dce::META];
+pub const BIT_PASSES: &[PassMeta] = &[Dce::META, ClockGating::META];
 
-fn bit_subject(text: &BitText) -> BitSubject {
+fn bit_subject(text: &BitText, libs: Option<&Arc<LibSet>>) -> BitSubject {
     BitSubject {
         ir: text.ir.clone(),
         regions: text.regions(),
-        libs: None,
+        libs: libs.cloned(),
         tops: Vec::new(),
         kept: Vec::new(),
     }
+}
+
+/// The knob of the option `key` of `clock_gating`, with its value checked against the type.
+fn clock_gating_option(
+    spec: &PassSpec,
+    key: &str,
+    value: &KnobValue,
+) -> Result<(&'static str, KnobValue), Diagnostic> {
+    let (knob, int) = match key {
+        "min_width" => ("synth.clock_gating.min_width", true),
+        "implication" => ("synth.clock_gating.implication", false),
+        "implication_conflicts" => ("synth.clock_gating.implication_conflicts", true),
+        "max_candidates" => ("synth.clock_gating.max_candidates", true),
+        _ => {
+            return Err(err(
+                SYN1504,
+                format!(
+                    "column {}: `clock_gating` has no option `{key}`; the options are min_width, implication, implication_conflicts and max_candidates",
+                    spec.column
+                ),
+            ));
+        }
+    };
+    match (int, value) {
+        (true, KnobValue::Int(_)) | (false, KnobValue::Bool(_)) => Ok((knob, value.clone())),
+        (_, other) => Err(err(
+            SYN1504,
+            format!(
+                "column {}: option `{key}` of `clock_gating` is {}, not {other:?}",
+                spec.column,
+                if int { "an integer" } else { "a boolean" }
+            ),
+        )),
+    }
+}
+
+/// Runs the pass `clock_gating` of `spec` on `subject`: the usable cells of the library set
+/// `libs` under `synth.dont_use`, the options of `spec` as the knobs `synth.clock_gating.*`.
+fn clock_gating_pass(
+    subject: &mut BitSubject,
+    spec: &PassSpec,
+    env: &mut Env,
+    libs: Option<&Arc<LibSet>>,
+) -> Result<(), Diagnostic> {
+    let Some(libs) = libs else {
+        return Err(err(
+            SYN1214,
+            "the design holds no library set: run `lib.load` first".to_owned(),
+        ));
+    };
+    for (k, v) in &spec.options {
+        let (knob, value) = clock_gating_option(spec, k, v)?;
+        env.knobs.insert(knob.to_owned(), value);
+    }
+    let knobs = ClockGateKnobs::from_values(&env.knobs)?;
+    let check = CheckKnobs::from_values(&env.knobs)?;
+    let sat = SatKnobs::from_values(&env.knobs)?;
+    let dont_use = DontUse::from_knobs(&env.knobs)
+        .map_err(|d| fail_in(env, d, "reading synth.dont_use"))?;
+    let lib = MatchLib::new(libs, &dont_use)
+        .map_err(|d| fail_in(env, d, "reading the usable library"))?;
+    let reproof = CheckOpts {
+        sim_words: u32::try_from(check.sim_words).unwrap_or(u32::MAX),
+        budget: Budget::conflicts(u64::try_from(sat.inproc_conflicts).unwrap_or(1)),
+        escalation: 0,
+        members: MEMBER_TRIES,
+        local: check.local_match,
+        seed: env.rng(TaskKey(3)).next_u64(),
+    };
+    let prove = CheckOpts {
+        budget: Budget::conflicts(u64::try_from(knobs.implication_conflicts).unwrap_or(1)),
+        seed: env.rng(TaskKey(4)).next_u64(),
+        ..reproof
+    };
+    let mut pass = ClockGating::new(
+        &lib,
+        ClockGateOpts {
+            min_width: u32::try_from(knobs.min_width).unwrap_or(u32::MAX),
+            implication: knobs.implication,
+            prove,
+            max_candidates: u32::try_from(knobs.max_candidates).unwrap_or(u32::MAX),
+            reproof,
+        },
+    );
+    let refinement = ClockGateRefinement::new(reproof);
+    run_pass(env, &mut pass, subject, &refinement).map(|_| ())
 }
 
 /// Runs the Bit IR passes `specs` on `subject`, in order.
@@ -502,25 +612,32 @@ fn bit_segment(
     specs: &[PassSpec],
     mutation: Option<Mutation>,
     env: &mut Env,
+    libs: Option<&Arc<LibSet>>,
 ) -> Result<(), Diagnostic> {
     for s in specs {
-        if s.name != Dce::META.name {
+        if s.name == Dce::META.name {
+            no_options(s)?;
+        } else if s.name != ClockGating::META.name {
             return Err(unknown_pass(s, BIT_PASSES));
         }
-        no_options(s)?;
     }
-    for _ in specs {
-        let mut pass = Dce::default();
-        if let Some(Mutation::Dce(f)) = mutation {
-            pass.fault = Some(f);
+    for s in specs {
+        if s.name == ClockGating::META.name {
+            clock_gating_pass(subject, s, env, libs)?;
+        } else {
+            let mut pass = Dce::default();
+            if let Some(Mutation::Dce(f)) = mutation {
+                pass.fault = Some(f);
+            }
+            run_pass(env, &mut pass, subject, &BitRefinement)?;
         }
-        run_pass(env, &mut pass, subject, &BitRefinement)?;
     }
     Ok(())
 }
 
 /// Runs the Bit IR pipeline `pipeline` (`bit(dce)`) on `text`. The tops of the
-/// design are the modules that nothing instantiates, and no module is kept.
+/// design are the modules that nothing instantiates, and no module is kept. `clock_gating` needs
+/// a library set, so it runs through [`run_text`].
 ///
 /// # Errors
 /// `SYN1501` to `SYN1505` for the pipeline, and whatever the runner and the pass raise.
@@ -530,9 +647,9 @@ pub fn run_bit(
     mutation: Option<Mutation>,
 ) -> Result<(), Diagnostic> {
     let specs = passes(pipeline, IrKind::Bit)?;
-    let mut subject = bit_subject(text);
+    let mut subject = bit_subject(text, None);
     let mut env = env("pass.bit");
-    bit_segment(&mut subject, &specs, mutation, &mut env)?;
+    bit_segment(&mut subject, &specs, mutation, &mut env, None)?;
     text.ir = subject.ir;
     Ok(())
 }
@@ -634,9 +751,9 @@ pub fn run_text(
                 }
             }
             IrText::Bit(mut bit) => {
-                let mut subject = bit_subject(&bit);
+                let mut subject = bit_subject(&bit, libs);
                 let mut env = env("pass.bit");
-                bit_segment(&mut subject, &specs, mutation, &mut env)?;
+                bit_segment(&mut subject, &specs, mutation, &mut env, libs)?;
                 bit.ir = subject.ir;
                 IrText::Bit(bit)
             }
