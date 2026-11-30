@@ -741,8 +741,7 @@ fn command_page(reg: &Registry, id: &str) -> Option<Page> {
             crate::pipeline::default_text(id).unwrap_or_default()
         ))];
         blocks.push(Block::Items(
-            host.passes
-                .iter()
+            host.iter()
                 .map(|m| Item {
                     label: m.name.to_owned(),
                     lines: vec![m.summary.to_owned()],

@@ -7,11 +7,13 @@ use sc_api::command::Command as _;
 use sc_pass::HostedPipeline;
 
 use crate::clock_gate::ClockGateCmd;
+use crate::lower::LowerCmd;
+use crate::map::MapCmd;
 use crate::remove_unread::RemoveUnreadCmd;
 use crate::tie::InsertTiesCmd;
 use sc_synth::{
-    Canonicalize, ClockGating, Dce, FfExtract, Gvn, InsertTies, ResourceShare, Scorr, SeqConstprop,
-    WidthReduce, netlist_codes, runner_codes,
+    Canonicalize, ClockGating, Dce, FfExtract, Gvn, InsertTies, Lower, ResourceShare, Scorr,
+    SeqConstprop, Techmap, WidthReduce, netlist_codes, runner_codes, techmap_codes,
 };
 
 /// The default pipeline of every command of this crate that runs passes.
@@ -31,6 +33,13 @@ pub static PIPELINES: &[HostedPipeline] = &[
     },
     HostedPipeline {
         command: "synthesize",
+        stage: "lower",
+        meta: Some(|| LowerCmd.meta()),
+        passes: &[Lower::META],
+        subject: runner_codes,
+    },
+    HostedPipeline {
+        command: "synthesize",
         stage: "dce",
         meta: Some(|| RemoveUnreadCmd.meta()),
         passes: &[SeqConstprop::META, Scorr::META, Dce::META],
@@ -42,6 +51,13 @@ pub static PIPELINES: &[HostedPipeline] = &[
         meta: Some(|| ClockGateCmd.meta()),
         passes: &[ClockGating::META],
         subject: runner_codes,
+    },
+    HostedPipeline {
+        command: "synthesize",
+        stage: "map",
+        meta: Some(|| MapCmd.meta()),
+        passes: &[Techmap::META],
+        subject: techmap_codes,
     },
     HostedPipeline {
         command: "synthesize",

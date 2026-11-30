@@ -16,20 +16,15 @@ use crate::codes;
 use crate::passes::pipelines;
 use crate::registry::Registry;
 
-/// The default pipeline of `command`, if the command runs one.
-pub(crate) fn hosted(command: &str) -> Option<Hosted> {
+/// The passes of `command` in the order it runs them, over all of its stages, if it runs any.
+/// A command that changes the IR (`synthesize`) lists passes of several IRs; its pipeline text
+/// has one segment for each IR, and the pass that hands the IR over ends its segment.
+pub(crate) fn hosted(command: &str) -> Option<Vec<&'static PassMeta>> {
     let passes: Vec<&'static PassMeta> = pipelines()
         .filter(|p| p.command == command)
         .flat_map(|p| p.passes.iter())
         .collect();
-    (!passes.is_empty()).then_some(Hosted { passes })
-}
-
-/// The passes of a command in the order it runs them, over all of its stages. A command that
-/// crosses IRs lists passes of several IRs; the anchor of its pipeline text is the IR of the
-/// first pass, and a pass of a later IR follows in the same list.
-pub(crate) struct Hosted {
-    pub(crate) passes: Vec<&'static PassMeta>,
+    (!passes.is_empty()).then_some(passes)
 }
 
 /// The meta of the pass called `name`, whichever command runs it.
@@ -39,29 +34,42 @@ fn pass_meta(name: &str) -> Option<&'static PassMeta> {
         .find(|m| m.name == name)
 }
 
-/// The IR a command works on: that of the first pass of its default pipeline.
-fn command_ir(host: &Hosted) -> IrKind {
-    host.passes.first().map_or(IrKind::Bit, |p| p.ir)
+/// The IR a command starts on: that of the first pass of its default pipeline.
+fn command_ir(host: &[&'static PassMeta]) -> IrKind {
+    host.first().map_or(IrKind::Bit, |p| p.ir)
 }
 
-/// The canonical text of the default pipeline of `command`: the passes in order, no options.
+/// The canonical text of the default pipeline of `command`: the passes in order, no options,
+/// one segment for each run of passes on one IR.
 pub(crate) fn default_text(command: &str) -> Option<String> {
     let host = hosted(command)?;
-    let items = host
-        .passes
-        .iter()
-        .map(|p| {
-            Item::Pass(sc_pass::PassSpec {
-                name: p.name.to_owned(),
-                options: Vec::new(),
-                column: 0,
-            })
+    let spec = |p: &PassMeta| {
+        Item::Pass(sc_pass::PassSpec {
+            name: p.name.to_owned(),
+            options: Vec::new(),
+            column: 0,
         })
-        .collect();
+    };
+    let mut segments: Vec<(IrKind, Vec<Item>)> = Vec::new();
+    for p in &host {
+        match segments.last_mut() {
+            Some((ir, items)) if *ir == p.ir => items.push(spec(p)),
+            _ => segments.push((p.ir, vec![spec(p)])),
+        }
+    }
+    let mut segments = segments.into_iter();
+    let (anchor, items) = segments.next()?;
     Some(
         Pipeline {
-            anchor: command_ir(&host),
+            anchor,
             items,
+            next: segments
+                .map(|(anchor, items)| sc_pass::Segment {
+                    anchor,
+                    items,
+                    column: 0,
+                })
+                .collect(),
         }
         .canonical(),
     )
@@ -128,15 +136,56 @@ pub(crate) fn check(
         ));
     }
     let mut metas = Vec::new();
-    items(
-        reg,
-        step,
-        command,
-        &host,
-        &mut pipeline.items,
-        false,
-        &mut metas,
-    )?;
+    // The IR the pipeline is on: each segment starts on the IR that the one before handed over.
+    let mut at = ir;
+    let segments = 1 + pipeline.next.len();
+    for k in 0..segments {
+        let (anchor, list, column) = if k == 0 {
+            (pipeline.anchor, &mut pipeline.items, 1)
+        } else {
+            let seg = &mut pipeline.next[k - 1];
+            (seg.anchor, &mut seg.items, seg.column)
+        };
+        if anchor != at {
+            return Err(err(
+                codes::PIPELINE_ANCHOR,
+                step,
+                format!(
+                    "pipeline of step `{step}`, column {column}: the segment is anchored on `{}`, but the pipeline is on `{}` there",
+                    anchor.anchor(),
+                    at.anchor()
+                ),
+            ));
+        }
+        let first = metas.len();
+        items(
+            reg,
+            step,
+            command,
+            &host,
+            list,
+            Place {
+                nested: false,
+                ir: anchor,
+            },
+            &mut metas,
+        )?;
+        let segment = &metas[first..];
+        if let Some(i) = segment.iter().position(|m| m.produces.is_some())
+            && i + 1 != segment.len()
+        {
+            return Err(err(
+                codes::PIPELINE_PASS_IR,
+                step,
+                format!(
+                    "pipeline of step `{step}`: pass `{}` hands the `{}` IR over, so it ends its segment",
+                    segment[i].name,
+                    segment[i].ir_after().anchor()
+                ),
+            ));
+        }
+        at = segment.last().map_or(anchor, |m| m.ir_after());
+    }
     for (i, m) in metas.iter().enumerate() {
         if metas[..i].iter().any(|o| o.name == m.name) {
             return Err(err(
@@ -173,6 +222,13 @@ pub(crate) fn check(
     Ok(checked)
 }
 
+/// Where a list stands: in a nest or not, and the IR of its segment.
+#[derive(Clone, Copy)]
+struct Place {
+    nested: bool,
+    ir: IrKind,
+}
+
 #[allow(
     clippy::too_many_lines,
     reason = "one check for each case of a pass in the list"
@@ -181,12 +237,12 @@ fn items(
     reg: &Registry,
     step: &str,
     command: &str,
-    host: &Hosted,
+    host: &[&'static PassMeta],
     list: &mut [Item],
-    nested: bool,
+    place: Place,
     metas: &mut Vec<&'static PassMeta>,
 ) -> Result<(), Diagnostic> {
-    let ir = command_ir(host);
+    let Place { nested, ir } = place;
     for item in list {
         match item {
             Item::Nest(n) => {
@@ -203,7 +259,15 @@ fn items(
                         ),
                     ));
                 }
-                items(reg, step, command, host, &mut n.items, true, metas)?;
+                items(
+                    reg,
+                    step,
+                    command,
+                    host,
+                    &mut n.items,
+                    Place { nested: true, ir },
+                    metas,
+                )?;
             }
             Item::Pass(p) => {
                 let Some(meta) = pass_meta(&p.name) else {
@@ -216,7 +280,7 @@ fn items(
                         ),
                     ));
                 };
-                if meta.ir != ir && !host.passes.iter().any(|m| m.name == meta.name) {
+                if meta.ir != ir {
                     return Err(err(
                         codes::PIPELINE_PASS_IR,
                         step,
@@ -229,8 +293,8 @@ fn items(
                         ),
                     ));
                 }
-                if !host.passes.iter().any(|m| m.name == meta.name) {
-                    let have: Vec<&str> = host.passes.iter().map(|m| m.name).collect();
+                if !host.iter().any(|m| m.name == meta.name) {
+                    let have: Vec<&str> = host.iter().map(|m| m.name).collect();
                     return Err(err(
                         codes::PIPELINE_NOT_HOSTED,
                         step,
@@ -384,7 +448,7 @@ impl Checked {
         let Some(host) = hosted(&self.command) else {
             return Ok(());
         };
-        for m in &host.passes {
+        for m in &host {
             let Some(gate) = m.gate else { continue };
             let on = matches!(values.get(gate), Some(KnobValue::Bool(true)));
             let named = self.metas.iter().any(|n| n.name == m.name);

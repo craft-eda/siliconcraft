@@ -3,8 +3,8 @@
 
 use sc_pass::names::{banned_spelling, camel, is_pass_name, is_snake};
 use sc_synth::{
-    Canonicalize, ClockGating, Dce, FfExtract, Gvn, InsertTies, ResourceShare, Scorr, SeqConstprop,
-    WidthReduce,
+    Canonicalize, ClockGating, Dce, FfExtract, Gvn, InsertTies, Lower, ResourceShare, Scorr,
+    SeqConstprop, Techmap, WidthReduce,
 };
 
 /// The id of a pass and the last segment of the name of its type.
@@ -21,10 +21,12 @@ fn registered() -> Vec<(&'static str, String)> {
         row::<Gvn>(Gvn::META.name),
         row::<Canonicalize>(Canonicalize::META.name),
         row::<ResourceShare>(ResourceShare::META.name),
+        row::<Lower<'static>>(Lower::META.name),
         row::<SeqConstprop>(SeqConstprop::META.name),
         row::<Scorr>(Scorr::META.name),
         row::<Dce>(Dce::META.name),
         row::<ClockGating<'static>>(ClockGating::META.name),
+        row::<Techmap<'static>>(Techmap::META.name),
         row::<InsertTies>(InsertTies::META.name),
     ]
 }
@@ -56,10 +58,12 @@ fn the_ids_of_the_passes_are_the_expected_ones() {
             "gvn",
             "canonicalize",
             "resource_share",
+            "lower",
             "seq_constprop",
             "scorr",
             "dce",
             "clock_gating",
+            "techmap",
             "insert_ties"
         ]
     );
