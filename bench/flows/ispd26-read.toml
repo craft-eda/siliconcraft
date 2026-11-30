@@ -1,0 +1,109 @@
+# Reads one ISPD 2026 benchmark and times it as it is, with ideal clocks. It runs in a folder
+# where `in/` holds the files of one design of `SC_ISPD26` (`contest.v`, `contest.def`,
+# `contest.sdc`) and the contest platform files of `SC_ASAP7_ISPD26` (the 15 `asap7sc7p5t_*.lib`
+# files, the three cell LEF files and `asap7_tech_1x_201209.lef`); it writes into `out/`.
+#
+# The layer and via RC are the lines of `Platform/ASAP7/util/setRC.tcl` of the contest
+# repository (kOhm per um, fF per um and kOhm; M8 and M9 are not in that file, and the netlists
+# use M1 to M7).
+
+[[step]]
+path = "build"
+command = "lib.build"
+[step.params]
+out = "out/asap7.sclib"
+tech_lef = "in/asap7_tech_1x_201209.lef"
+cell_lefs = [
+  "in/asap7sc7p5t_28_R_1x_220121a.lef",
+  "in/asap7sc7p5t_28_L_1x_220121a.lef",
+  "in/asap7sc7p5t_28_SL_1x_220121a.lef",
+]
+liberty = "in/asap7sc7p5t_INVBUF_RVT_TT_nldm_220122.lib"
+extra_liberty = [
+  "in/asap7sc7p5t_SIMPLE_RVT_TT_nldm_211120.lib",
+  "in/asap7sc7p5t_AO_RVT_TT_nldm_211120.lib",
+  "in/asap7sc7p5t_OA_RVT_TT_nldm_211120.lib",
+  "in/asap7sc7p5t_SEQ_RVT_TT_nldm_220123.lib",
+  "in/asap7sc7p5t_INVBUF_LVT_TT_nldm_220122.lib",
+  "in/asap7sc7p5t_SIMPLE_LVT_TT_nldm_211120.lib",
+  "in/asap7sc7p5t_AO_LVT_TT_nldm_211120.lib",
+  "in/asap7sc7p5t_OA_LVT_TT_nldm_211120.lib",
+  "in/asap7sc7p5t_SEQ_LVT_TT_nldm_220123.lib",
+  "in/asap7sc7p5t_INVBUF_SLVT_TT_nldm_220122.lib",
+  "in/asap7sc7p5t_SIMPLE_SLVT_TT_nldm_211120.lib",
+  "in/asap7sc7p5t_AO_SLVT_TT_nldm_211120.lib",
+  "in/asap7sc7p5t_OA_SLVT_TT_nldm_211120.lib",
+  "in/asap7sc7p5t_SEQ_SLVT_TT_nldm_220123.lib",
+]
+layer_rc = [
+  { layer = "M1", resistance_kohm_per_um = 7.04175E-02, capacitance_ff_per_um = 1e-10 },
+  { layer = "M2", resistance_kohm_per_um = 4.62311E-02, capacitance_ff_per_um = 1.84542E-01 },
+  { layer = "M3", resistance_kohm_per_um = 3.63251E-02, capacitance_ff_per_um = 1.53955E-01 },
+  { layer = "M4", resistance_kohm_per_um = 2.03083E-02, capacitance_ff_per_um = 1.89434E-01 },
+  { layer = "M5", resistance_kohm_per_um = 1.93005E-02, capacitance_ff_per_um = 1.71593E-01 },
+  { layer = "M6", resistance_kohm_per_um = 1.18619E-02, capacitance_ff_per_um = 1.76146E-01 },
+  { layer = "M7", resistance_kohm_per_um = 1.25311E-02, capacitance_ff_per_um = 1.47030E-01 },
+]
+via_rc = [
+  { layer = "V1", resistance_kohm = 1.72E-02 },
+  { layer = "V2", resistance_kohm = 1.72E-02 },
+  { layer = "V3", resistance_kohm = 1.72E-02 },
+  { layer = "V4", resistance_kohm = 1.18E-02 },
+  { layer = "V5", resistance_kohm = 1.18E-02 },
+  { layer = "V6", resistance_kohm = 8.20E-03 },
+  { layer = "V7", resistance_kohm = 8.20E-03 },
+  { layer = "V8", resistance_kohm = 6.30E-03 },
+]
+
+[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/asap7.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["in/contest.v"] }
+
+[[step]]
+path = "placement"
+command = "io.read_def"
+params = { def = "in/contest.def" }
+
+[[step]]
+path = "constraints"
+command = "io.read_sdc"
+params = { files = ["in/contest.sdc"] }
+
+# The unoptimised design with ideal clocks (the SDC has no `set_propagated_clock`), in both delay
+# modes, without wires and with the Steiner wire model of the placement in the DEF. The contest
+# routes on M2 to M9 but its `setRC.tcl` gives RC for M2 to M7 only, so the wire model takes the
+# mean over M2 to M7.
+
+[[step]]
+path = "estimate_none"
+command = "timing.report"
+params = { out_dir = "out/estimate_none", paths = 20, digits = 3, fanout = false, cap = false, nets = false, summary = true, paths_txt = true, paths_json = false, points = false, paths_per_endpoint = 1, endpoint_slacks = "none", slack_bins = [
+] }
+knobs = { "timing.delay_calc" = "estimate", "timing.wire" = "none" }
+
+[[step]]
+path = "correlate_none"
+command = "timing.report"
+params = { out_dir = "out/correlate_none", paths = 20, digits = 3, fanout = false, cap = false, nets = false, summary = true, paths_txt = true, paths_json = false, points = false, paths_per_endpoint = 1, endpoint_slacks = "none", slack_bins = [
+] }
+knobs = { "timing.delay_calc" = "correlate", "timing.wire" = "none" }
+
+[[step]]
+path = "estimate_steiner"
+command = "timing.report"
+params = { out_dir = "out/estimate_steiner", paths = 20, digits = 3, fanout = false, cap = false, nets = false, summary = true, paths_txt = true, paths_json = false, points = false, paths_per_endpoint = 1, endpoint_slacks = "none", slack_bins = [
+] }
+knobs = { "timing.delay_calc" = "estimate", "timing.wire" = "steiner", "wire.signal_layer_range" = ["M2", "M7"], "wire.clock_layer_range" = ["M2", "M7"] }
+
+[[step]]
+path = "correlate_steiner"
+command = "timing.report"
+params = { out_dir = "out/correlate_steiner", paths = 20, digits = 3, fanout = false, cap = false, nets = false, summary = true, paths_txt = true, paths_json = false, points = false, paths_per_endpoint = 1, endpoint_slacks = "none", slack_bins = [
+] }
+knobs = { "timing.delay_calc" = "correlate", "timing.wire" = "steiner", "wire.signal_layer_range" = ["M2", "M7"], "wire.clock_layer_range" = ["M2", "M7"] }
