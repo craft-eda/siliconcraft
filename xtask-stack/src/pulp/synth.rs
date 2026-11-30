@@ -943,6 +943,10 @@ fn back_steps_with(
     for (path, command) in list {
         let params = if let Some(p) = super::scan::params(path, &shift_file, enable) {
             p
+        } else if let Some(p) = scan
+            .and(super::scan::stage_params(command))
+        {
+            p
         } else if command == "io.write_verilog" {
             serde_json::json!({"out": "out/netlist.v", "hierarchy": "stored"})
         } else if command == "opt.logical_trees" {
@@ -2081,7 +2085,7 @@ fn prepare(
     let mut sets = set_args(v, &dont_use, env.o.equiv.as_ref(), &table, stage)?;
     sets.extend(thread_set(env.o.threads));
     sets.extend(super::scan::flow_sets(scan_ports.as_ref()));
-    for x in &env.o.extra_sets {
+    for x in env.o.extra_sets.iter().filter(|x| !super::scan::is_switch(x)) {
         sets.extend(["--set".to_owned(), x.clone()]);
     }
     let sets = last_wins(sets);
@@ -5097,7 +5101,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             }),
         )
         .unwrap();
-        for c in ["dft.check", "dft.insert", "io.write_stil", "dft.report"] {
+        for c in ["dft.check", "synthesize", "io.write_stil", "dft.report"] {
             assert!(on.contains(&format!("command = \"{c}\"")), "{c}");
         }
         assert!(on.contains("files = [\"/w/shift.sdc\"]"), "{on}");

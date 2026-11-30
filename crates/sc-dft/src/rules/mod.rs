@@ -251,7 +251,7 @@ pub struct RuleReport {
     /// The questions the solver left open.
     pub undecided: usize,
     /// The asynchronous controls that a flop gets from inside the design and that nothing
-    /// holds inactive: the flop and the control, sorted by flop. `dft.insert` forces them
+    /// holds inactive: the flop and the control, sorted by flop. The stage `scan` forces them
     /// inactive in test mode.
     pub internal_async: Vec<(InstId, Control)>,
     /// The top input ports that drive asynchronous controls, each with the value that holds

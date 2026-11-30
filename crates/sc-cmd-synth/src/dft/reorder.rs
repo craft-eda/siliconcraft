@@ -142,12 +142,12 @@ params = { files = ["crates/sc-app/help/data/sel_reg.sdc"] }
 [[step]]
 path = "map"
 command = "synthesize"
-params = { from = "map", to = "map" }
-knobs = { "dft.scan" = true }
+params = { from = "map", to = "map", scan = true }
 
 [[step]]
 path = "insert"
-command = "dft.insert"
+command = "synthesize"
+params = { from = "scan", to = "scan", scan = true }
 
 [[step]]
 path = "floorplan"
@@ -165,7 +165,7 @@ command = "dft.reorder"
 "#,
             ).with_worker(),
         ]})
-        .with_see_also(&["dft.insert", "dft.check", "dft.report", "io.write_def"])
+        .with_see_also(&["synthesize", "dft.check", "dft.report", "io.write_def"])
         .with_diagnostics(&[
             "DFT0001", "DFT0002", "DFT0020", "DFT0023", "DFT0050", "DFT0051", "DFT0052",
             "DFT0053", "DFT0054", "DFT0055", "DFT0056", "DFT0057",
@@ -194,7 +194,7 @@ command = "dft.reorder"
         let Some(rec) = ScanRecord::of(design) else {
             return Err(Diagnostic::new(
                 NO_RECORD,
-                "the design has no scan record: run `dft.insert` first",
+                "the design has no scan record: run `synthesize` with `scan` first",
             ));
         };
         let dpm = libs.dbu_per_micron();

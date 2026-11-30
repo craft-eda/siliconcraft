@@ -1,4 +1,4 @@
-//! `dft.insert` on hand netlists: chains, ports, gates, resets, hierarchy.
+//! The stage `scan` on hand netlists: chains, ports, gates, resets, hierarchy.
 
 use sc_api::diag::Diagnostic;
 use sc_core::id::{InstId, ModuleId, NetId};
@@ -830,7 +830,7 @@ fn a_flop_with_no_scan_cell_and_no_multiplexer_is_an_error() {
     assert_eq!(code(&e), "DFT0043");
     assert_eq!(
         e.message,
-        "flop `f0` has no scan cell and no multiplexer in front of its data pin: map the design with `dft.scan` on before `dft.insert`"
+        "flop `f0` has no scan cell and no multiplexer in front of its data pin: map the design with `scan` on before the stage `scan`"
     );
 }
 

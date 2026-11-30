@@ -79,7 +79,7 @@ pub struct MapOpts {
     /// Keep the small cuts the ranking drops and find the pairs of nodes that a cell with
     /// several outputs computes together (`map.multi_output`), and let the cover take them.
     pub multi_output: bool,
-    /// The test-ready mapping (`dft.scan`): flops map to scan cells. `None` maps as without it.
+    /// The test-ready mapping (`scan`): flops map to scan cells. `None` maps as without it.
     pub scan: Option<ScanMap>,
     /// The exact area passes of the cover after the area-flow pass: 2 for the netlist of the flow,
     /// 0 for the trial map of `synth.datapath`, which reads only the times of the netlist.

@@ -2,15 +2,15 @@
 //!
 //! The command is a table of stages and nothing else. A stage is a step (a function that reads
 //! the design and commits it: `remap`, `logical_trees`, `buffer`) or a body that runs hosted passes through `sc_pass`: `dce` (`seq_constprop`,
-//! `scorr`, `dce`), `logic_opt`, `clock_gating`, `datapath`, `uniquify` and `ties` through
+//! `scorr`, `dce`), `logic_opt`, `clock_gating`, `datapath`, `uniquify`, `scan` and `ties` through
 //! `sc_pass::run_pass`, and `lower` and `map` through `sc_pass::run_transition`, because they
 //! change the IR (Word to Bit, Bit to netlist). The hosted passes are declared in
 //! `pipelines.rs`, and a `pipeline` key of the step names them as one text with a segment for
 //! each IR: `word(lower),bit(seq_constprop,scorr,dce,logic_opt,clock_gating,datapath,techmap),
-//! netlist(uniquify,insert_ties)`. What a stage does besides its passes (the merge
+//! netlist(uniquify,scan,insert_ties)`. What a stage does besides its passes (the merge
 //! and the copy of the instances after `lower`, the output counts) edits the design and is the
 //! body of the stage. The command adds the order, the choice of the tail by `buffering` and
-//! the window `from` and `to` that a flow with a step between two stages (scan insertion) uses.
+//! the window `from` and `to` that a flow with a step between two stages uses, and the stage `scan` that `scan` adds.
 //! The knobs, diagnostics, phases and facts of the command are the union of its stages, built
 //! once from their metas.
 
@@ -30,7 +30,9 @@ use super::lower::{LowerCmd, LowerParams, Lowering};
 use super::map::{MapCmd, MapParams, Mapping};
 use super::remove_unread::{RemoveUnreadCmd, RemoveUnreadParams, UnreadRemoval};
 use super::tie::{InsertTiesCmd, InsertTiesParams, TiesInserted};
+use crate::dft::insert::{Inserted, ScanCmd};
 use crate::uniquify::{DesignUniquified, DesignUniquifyParams, UniquifyCmd};
+use sc_synth::ScanPorts;
 use sc_cmd_timing::{
     BufferCmd, BufferOut, BufferParams, LogicalTreesCmd, LogicalTreesParams, RemapTimingCmd,
     RemapTimingOut, RemapTimingParams,
@@ -72,6 +74,8 @@ pub(crate) enum StageName {
     Map,
     /// One copy of every module that is instantiated more than once.
     Uniquify,
+    /// The scannable flops stitched into scan chains (`scan` on).
+    Scan,
     /// The timing remap of the paths that limit the period.
     Remap,
     /// Tie cells for constant nets.
@@ -84,7 +88,7 @@ pub(crate) enum StageName {
 
 impl StageName {
     /// Every stage, in run order.
-    const ALL: [StageName; 11] = [
+    const ALL: [StageName; 12] = [
         StageName::Lower,
         StageName::Dce,
         StageName::LogicOpt,
@@ -92,6 +96,7 @@ impl StageName {
         StageName::Datapath,
         StageName::Map,
         StageName::Uniquify,
+        StageName::Scan,
         StageName::Remap,
         StageName::Ties,
         StageName::LogicalTrees,
@@ -108,6 +113,7 @@ impl StageName {
             StageName::Datapath => "datapath",
             StageName::Map => "map",
             StageName::Uniquify => "uniquify",
+            StageName::Scan => "scan",
             StageName::Remap => "remap",
             StageName::Ties => "ties",
             StageName::LogicalTrees => "logical_trees",
@@ -116,8 +122,9 @@ impl StageName {
     }
 
     /// True when the stage runs with `buffering`.
-    fn runs_with(self, buffering: Buffering) -> bool {
+    fn runs_with(self, buffering: Buffering, scan: bool) -> bool {
         match self {
+            StageName::Scan => scan,
             StageName::Uniquify | StageName::Remap => buffering != Buffering::Off,
             StageName::LogicalTrees => buffering == Buffering::Logical,
             StageName::Buffer => buffering == Buffering::Full,
@@ -135,6 +142,7 @@ impl StageName {
             StageName::Datapath => DatapathCmd.meta(),
             StageName::Map => MapCmd.meta(),
             StageName::Uniquify => UniquifyCmd.meta(),
+            StageName::Scan => ScanCmd.meta(),
             StageName::Remap => RemapTimingCmd.meta(),
             StageName::Ties => InsertTiesCmd.meta(),
             StageName::LogicalTrees => LogicalTreesCmd.meta(),
@@ -157,6 +165,15 @@ pub(crate) struct SynthesizeParams {
     /// The last stage to run. Not given: the last stage of the pipeline.
     #[serde(default)]
     pub to: Option<StageName>,
+    /// Make the netlist scan complete: the `map` stage maps the flops to scan cells (the
+    /// test-ready mapping) and the stage `scan` stitches them into scan chains after the
+    /// `uniquify` stage. Not given: off.
+    #[serde(default)]
+    pub scan: bool,
+    /// The names of the test ports for the stage `scan`. Not given: the default names (a note
+    /// for each port created). Given with `scan` off: `APP1463`.
+    #[serde(default)]
+    pub scan_ports: ScanPorts,
 }
 
 /// The output of `synthesize`: the output of each stage that ran.
@@ -185,6 +202,9 @@ pub(crate) struct Synthesis {
     /// `uniquify`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uniquify: Option<DesignUniquified>,
+    /// `scan`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scan: Option<Inserted>,
     /// `remap`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remap: Option<RemapTimingOut>,
@@ -200,7 +220,13 @@ pub(crate) struct Synthesis {
 }
 
 /// Runs one stage and stores its output.
-fn run_stage(stage: StageName, ctx: &mut Ctx, out: &mut Synthesis) -> Result<(), Diagnostic> {
+fn run_stage(
+    stage: StageName,
+    ctx: &mut Ctx,
+    scan: bool,
+    ports: &ScanPorts,
+    out: &mut Synthesis,
+) -> Result<(), Diagnostic> {
     match stage {
         StageName::Lower => out.lower = Some(LowerCmd.run(ctx, LowerParams::default())?),
         StageName::Dce => out.dce = Some(RemoveUnreadCmd.run(ctx, RemoveUnreadParams::default())?),
@@ -213,9 +239,19 @@ fn run_stage(stage: StageName, ctx: &mut Ctx, out: &mut Synthesis) -> Result<(),
         StageName::Datapath => {
             out.datapath = Some(DatapathCmd.run(ctx, DatapathParams::default())?);
         }
-        StageName::Map => out.map = Some(MapCmd.run(ctx, MapParams::default())?),
+        StageName::Map => out.map = Some(MapCmd.run(ctx, MapParams { scan })?),
         StageName::Uniquify => {
             out.uniquify = Some(UniquifyCmd.run(ctx, DesignUniquifyParams {})?);
+        }
+        StageName::Scan => {
+            // The pipeline of the step may leave the pass out.
+            if ctx
+                .env
+                .pipeline_plan(&[sc_synth::Scan::META.name])
+                .has(sc_synth::Scan::META.name)
+            {
+                out.scan = Some(ScanCmd.run(ctx, ports.clone())?);
+            }
         }
         StageName::Remap => {
             out.remap = Some(RemapTimingCmd.run(ctx, RemapTimingParams::default())?);
@@ -244,7 +280,7 @@ fn plan(params: &SynthesizeParams) -> Result<Vec<StageName>, Diagnostic> {
     }
     let stages: Vec<StageName> = StageName::ALL
         .into_iter()
-        .filter(|s| *s >= from && *s <= to && s.runs_with(params.buffering))
+        .filter(|s| *s >= from && *s <= to && s.runs_with(params.buffering, params.scan))
         .collect();
     if stages.is_empty() {
         return Err(Diagnostic::new(
@@ -357,7 +393,7 @@ fn meta_of(stages: &[StageName]) -> CommandMeta {
     )
     .with_description(
         "Runs the default synthesis pipeline on the design: the Word IR is lowered to the Bit IR, the registers that hold a constant, are equal to another register or are not read are removed, the logic is optimized, clock gates are inserted, the architecture of every adder is chosen under the constraints, the logic is mapped to library cells, the timing remap runs on the paths that limit the period, tie cells replace the constant nets and, before any placement, buffer trees are built on a trial placement and the design rules are repaired.\n\n\
-        `buffering` chooses the end of the pipeline: `off` stops after the tie cells, `logical` builds the logical buffer trees and `full` (the default) runs `opt.buffer`. `from` and `to` run a part of the pipeline, for a flow that puts a step (scan insertion, for example) between two stages. The constraints (`io.read_sdc`) come before the command: the choice of the adders reads them.\n\n\
+        `buffering` chooses the end of the pipeline: `off` stops after the tie cells, `logical` builds the logical buffer trees and `full` (the default) runs `opt.buffer`. `from` and `to` run a part of the pipeline, for a flow that puts a step between two stages. With `scan` on the netlist is made scan complete: the map is test-ready (the flops map to scan cells) and the stage `scan` stitches the chains after `uniquify`; `scan_ports` names the test ports. The constraints (`io.read_sdc`) come before the command: the choice of the adders reads them.\n\n\
         Every stage is a pass or a pipeline of passes of the registered kinds; the knobs, the codes and the metrics are those of the stages. A stage that fails ends the command, and the design is as it was before the command.",
     )
     .with_examples(const { &[
@@ -413,12 +449,33 @@ impl Command<Ctx> for SynthesizeCmd {
 
     fn run(&self, ctx: &mut Ctx, params: SynthesizeParams) -> Result<Synthesis, Diagnostic> {
         let stages = plan(&params)?;
+        if !params.scan {
+            if !params.scan_ports.is_default() {
+                return Err(Diagnostic::new(
+                    crate::codes::SYNTHESIZE_PORTS_WITHOUT_SCAN,
+                    "`scan_ports` is given and `scan` is off",
+                ));
+            }
+            if ctx
+                .env
+                .pipeline_plan(&[])
+                .has(sc_synth::Scan::META.name)
+            {
+                return Err(Diagnostic::new(
+                    crate::codes::SYNTHESIZE_SCAN_OFF,
+                    "the pipeline names the pass `scan` and `scan` is off",
+                ));
+            }
+        }
+        let SynthesizeParams {
+            scan, scan_ports, ..
+        } = params;
         // The commits of the stages, to take back when a later stage fails.
         let start = ctx.env.analyses.mark(&mut ctx.db, &mut []);
         let mut out = Synthesis::default();
         let r = stages.into_iter().try_for_each(|stage| {
             ctx.env.job.check()?;
-            run_stage(stage, ctx, &mut out)
+            run_stage(stage, ctx, scan, &scan_ports, &mut out)
         });
         match r {
             Ok(()) => ctx

@@ -66,7 +66,7 @@ pub struct FunctionalMode {
     pub net_consts: Vec<(NetId, bool)>,
     /// The ports that only carry test signals, sorted: the module input ports that are
     /// constant in functional mode, and the ports the chain data crosses (the scan in and scan
-    /// out ports and the ports `dft.insert` punched through the hierarchy). The golden side
+    /// out ports and the ports the stage `scan` punched through the hierarchy). The golden side
     /// has none of them; the import leaves them out of the netlist side.
     pub test_ports: Vec<PortId>,
     /// The cells that are not inserted and that the import reads as constants: those that are

@@ -149,12 +149,12 @@ params = { files = ["crates/sc-app/help/data/sel_reg.sdc"] }
 [[step]]
 path = "map"
 command = "synthesize"
-params = { from = "map", to = "map" }
-knobs = { "dft.scan" = true }
+params = { from = "map", to = "map", scan = true }
 
 [[step]]
 path = "insert"
-command = "dft.insert"
+command = "synthesize"
+params = { from = "scan", to = "scan", scan = true }
 
 [[step]]
 path = "floorplan"
@@ -172,7 +172,7 @@ command = "dft.report"
 "#,
             ).with_worker(),
         ]})
-        .with_see_also(&["dft.check", "dft.insert", "dft.reorder"])
+        .with_see_also(&["dft.check", "synthesize", "dft.reorder"])
         .with_diagnostics(&["DFT0050", "DFT0058"])
         .with_facts(&[Fact::Library, Fact::Netlist], &[], &[])
         .with_phases(&["report"])
@@ -194,7 +194,7 @@ command = "dft.report"
         let Some(rec) = ScanRecord::of(design) else {
             return Err(Diagnostic::new(
                 NO_RECORD,
-                "the design has no scan record: run `dft.insert` first",
+                "the design has no scan record: run `synthesize` with `scan` first",
             ));
         };
         let total_cells: u64 = rec.chains.iter().map(|c| c.cells.len() as u64).sum();

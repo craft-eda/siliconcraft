@@ -38,7 +38,7 @@ pub(crate) enum Traced {
 pub(crate) enum GateState {
     /// The enable or the test pin is 1.
     Open,
-    /// The test pin is tied to 0: `dft.insert` wires it to the test signal.
+    /// The test pin is tied to 0: the stage `scan` wires it to the test signal.
     TiedOff,
     /// The test pin is driven by logic that the test constants do not fix.
     Logic,

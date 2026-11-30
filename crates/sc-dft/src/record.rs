@@ -3,7 +3,7 @@
 //! The record holds the test ports and the values they take in each mode, and the chains: for
 //! each chain its domain (clock port and edge), its partition, its scan in and scan out ends and
 //! its cells in order, each with the scan in pin, the scan out pin and the inversion between
-//! them. It also lists the cells that `dft.insert` added (multiplexers, reset fixes, the output
+//! them. It also lists the cells that the stage `scan` added (multiplexers, reset fixes, the output
 //! multiplexer of a shared scan out, lockup latches), so the functional-mode proof can resolve
 //! them.
 //!
@@ -56,7 +56,7 @@ pub struct ModeValues {
 pub struct TestPorts {
     /// The scan enable port: the port the tester drives as scan enable.
     pub scan_enable: PortId,
-    /// The scan enable port is a functional input that `dft.insert` gated with the test mode: the
+    /// The scan enable port is a functional input that the stage `scan` gated with the test mode: the
     /// scan enable inside the design is the test mode AND this port, so with the test mode at 0 it
     /// is 0 whatever the port does, and the port is free in functional mode. Needs a test mode.
     pub gated: bool,
@@ -150,7 +150,7 @@ pub struct ScanRecord {
     pub ports: TestPorts,
     /// The chains, in the order of the record.
     pub chains: Vec<Chain>,
-    /// The instances `dft.insert` added, sorted.
+    /// The instances the stage `scan` added, sorted.
     pub inserted: Vec<InstId>,
 }
 

@@ -244,7 +244,7 @@ pub(crate) fn plan_cell(m: &Model<'_>, mi: usize, inst: InstId) -> Result<CellPl
         Diagnostic::new(
             NO_MUX,
             format!(
-                "flop `{}` has {why}: map the design with `dft.scan` on before `dft.insert`",
+                "flop `{}` has {why}: map the design with `scan` on before the stage `scan`",
                 m.full_name(mi, inst)
             ),
         )

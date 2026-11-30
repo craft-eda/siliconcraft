@@ -422,7 +422,14 @@ pub(crate) const STAGE_PREFIX: &str = "synthesize:";
 pub(crate) fn step_text(path: &str, command: &str, params: &serde_json::Value) -> Result<String> {
     let window;
     let (command, params) = if let Some(stage) = command.strip_prefix(STAGE_PREFIX) {
-        window = serde_json::json!({"from": stage, "to": stage});
+        let mut w = serde_json::json!({"from": stage, "to": stage});
+        // The parameters of the step besides the window (`scan`, `scan_ports`).
+        if let (Some(extra), Some(win)) = (params.as_object(), w.as_object_mut()) {
+            for (k, v) in extra {
+                win.insert(k.clone(), v.clone());
+            }
+        }
+        window = w;
         ("synthesize", &window)
     } else {
         (command, params)

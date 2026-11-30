@@ -10,6 +10,10 @@ pub const SCAN_AREA_FAILED: Code = Code::note("APP1451");
 pub const SYNTHESIZE_RANGE: Code = Code::error("APP1460");
 /// `synthesize` got a `from` and `to` window that holds no stage of the pipeline it runs.
 pub const SYNTHESIZE_EMPTY: Code = Code::error("APP1461");
+/// `synthesize` names the pass `scan` in a pipeline while its `scan` is off.
+pub const SYNTHESIZE_SCAN_OFF: Code = Code::error("APP1462");
+/// `synthesize` got `scan_ports` while its `scan` is off.
+pub const SYNTHESIZE_PORTS_WITHOUT_SCAN: Code = Code::error("APP1463");
 /// Tie cells were added to a placed design and are unplaced.
 pub const TIE_UNPLACED: Code = Code::note("APP0904");
 
@@ -34,6 +38,16 @@ pub const CODES: &[CodeInfo] = &[
         code: SYNTHESIZE_EMPTY,
         summary: "the window of `synthesize` holds no stage",
         explanation: "`synthesize` runs the stages from `from` to `to` that the choice of `buffering` includes. The window holds none of them, for example `from` and `to` both name a stage that `buffering` leaves out, so nothing would run and the step would end without a result. The message names the window and `buffering`. Widen the window or change `buffering`. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYNTHESIZE_SCAN_OFF,
+        summary: "the pipeline of `synthesize` names the pass `scan` and `scan` is off",
+        explanation: "The `pipeline` of the step names the pass `scan`, but the parameter `scan` of `synthesize` is off, so the map would not be test-ready and the chains could not be stitched. Set `scan` or leave the pass out of the pipeline. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYNTHESIZE_PORTS_WITHOUT_SCAN,
+        summary: "`synthesize` got `scan_ports` and `scan` is off",
+        explanation: "The parameter `scan_ports` names test ports for the pass `scan`, which runs only when the parameter `scan` is on. Names that nothing reads are refused, not ignored. Set `scan` or drop `scan_ports`. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: TIE_UNPLACED,

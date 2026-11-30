@@ -1,4 +1,4 @@
-//! Test-ready mapping: what `dft.scan` asks of `synth.map`, and what the map reports back.
+//! Test-ready mapping: what `scan` asks of `synth.map`, and what the map reports back.
 //!
 //! With the options on, a flop in the scan set maps to a scan cell of the libraries, with its
 //! scan enable at the inactive value and its scan in at 0, so the area and the timing of the
@@ -128,7 +128,7 @@ pub fn no_test_gate_note(gates: u32, usable: usize, libraries: &[&str]) -> Optio
         Diagnostic::new(
             SYN1311,
             format!(
-                "{gates} clock gate{} took a cell without a test pin: none of the {usable} usable clock-gate cells of the libraries ({}) has one, so `dft.insert` cannot wire the scan enable to the gate",
+                "{gates} clock gate{} took a cell without a test pin: none of the {usable} usable clock-gate cells of the libraries ({}) has one, so the stage `scan` cannot wire the scan enable to the gate",
                 if gates == 1 { "" } else { "s" },
                 libraries.join(", ")
             ),
@@ -167,7 +167,7 @@ pub struct ScanCounts {
     pub excluded_user: u32,
     /// Flops with no scan cell that stayed plain (`dft.no_scan_twin = exclude`).
     pub no_twin: u32,
-    /// Clock gates (`dft.scan` on) that took a cell without a test pin because the libraries
+    /// Clock gates (`scan` on) that took a cell without a test pin because the libraries
     /// have none with one.
     pub no_test_gate: u32,
 }

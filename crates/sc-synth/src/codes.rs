@@ -507,15 +507,15 @@ pub const SYN1304: Code = Code::error("SYN1304");
 pub const SYN1305: Code = Code::error("SYN1305");
 /// Patterns of `dft.exclude` that match no flop.
 pub const SYN1306: Code = Code::note("SYN1306");
-/// A cell that `dft.insert` added does not resolve in functional mode.
+/// A cell that the stage `scan` added does not resolve in functional mode.
 pub const SYN1307: Code = Code::error("SYN1307");
-/// A cell that `dft.insert` added is gone or is no library cell the top reaches.
+/// A cell that the stage `scan` added is gone or is no library cell the top reaches.
 pub const SYN1308: Code = Code::error("SYN1308");
 /// A port that only carries test signals is read by functional logic.
 pub const SYN1309: Code = Code::error("SYN1309");
 /// A test port that the golden design also has is held at its functional value on both sides.
 pub const SYN1310: Code = Code::note("SYN1310");
-/// With `dft.scan` on, a clock gate took a cell without a test pin.
+/// With `scan` on, a clock gate took a cell without a test pin.
 pub const SYN1311: Code = Code::note("SYN1311");
 
 /// The pipeline text of a `pass.<ir>` command does not follow the grammar.
@@ -1706,22 +1706,22 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1301,
         summary: "flops left plain because `dft.exclude` names them",
-        explanation: "With `dft.scan` on, `synth.map` maps a flop to a scan cell. A pattern of `dft.exclude` matches the instance name of these flops (the name the netlist gives them, such as `q_reg[5]`, within their module), so they map as plain flops and have no multiplexer. One note per module; the message gives the module, the count and the first names. Severity: note.",
+        explanation: "With `scan` on, `synth.map` maps a flop to a scan cell. A pattern of `dft.exclude` matches the instance name of these flops (the name the netlist gives them, such as `q_reg[5]`, within their module), so they map as plain flops and have no multiplexer. One note per module; the message gives the module, the count and the first names. Severity: note.",
     },
     CodeInfo {
         code: SYN1302,
         summary: "flops left plain because no scan cell has their function",
-        explanation: "With `dft.scan` on and `dft.no_scan_twin` set to `exclude`, a flop whose function (its asynchronous control) no scan cell of the libraries has maps as a plain flop, is not in a scan chain and has no multiplexer. One note per module; the message gives the module, the count and the first names. Severity: note.",
+        explanation: "With `scan` on and `dft.no_scan_twin` set to `exclude`, a flop whose function (its asynchronous control) no scan cell of the libraries has maps as a plain flop, is not in a scan chain and has no multiplexer. One note per module; the message gives the module, the count and the first names. Severity: note.",
     },
     CodeInfo {
         code: SYN1303,
         summary: "flops got a scan multiplexer because no scan cell has their function",
-        explanation: "With `dft.scan` on and `dft.no_scan_twin` set to `mux`, a flop whose function no scan cell of the libraries has maps as a plain flop with a library 2-input multiplexer (or an AND-OR cell where the libraries have none) in front of its data pin. The multiplexer is a cell named `<flop>_scanmux` whose select and second input are the constant 0, so the mapping area and timing include it; It is a kept cell: the mapping steps do not change it. One note per module; the message gives the module, the count and the first names. Severity: note.",
+        explanation: "With `scan` on and `dft.no_scan_twin` set to `mux`, a flop whose function no scan cell of the libraries has maps as a plain flop with a library 2-input multiplexer (or an AND-OR cell where the libraries have none) in front of its data pin. The multiplexer is a cell named `<flop>_scanmux` whose select and second input are the constant 0, so the mapping area and timing include it; It is a kept cell: the mapping steps do not change it. One note per module; the message gives the module, the count and the first names. Severity: note.",
     },
     CodeInfo {
         code: SYN1304,
         summary: "no usable multiplexer for flops without a scan cell",
-        explanation: "With `dft.scan` on and `dft.no_scan_twin` set to `mux`, flops that no scan cell of the libraries fits need a 2-input multiplexer in front of their data pin, and the libraries have no usable cell whose output is `s ? b : a` of three inputs or `a&b | c&d` of four (an AND-OR cell, which the mapping uses with the complement of the select on its own pin). Set `dft.no_scan_twin` to `exclude` or load a library with a multiplexer. The message gives the module, the count and the first names. The design is as it was. Severity: error.",
+        explanation: "With `scan` on and `dft.no_scan_twin` set to `mux`, flops that no scan cell of the libraries fits need a 2-input multiplexer in front of their data pin, and the libraries have no usable cell whose output is `s ? b : a` of three inputs or `a&b | c&d` of four (an AND-OR cell, which the mapping uses with the complement of the select on its own pin). Set `dft.no_scan_twin` to `exclude` or load a library with a multiplexer. The message gives the module, the count and the first names. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1305,
@@ -1731,22 +1731,22 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1306,
         summary: "patterns of `dft.exclude` match no flop",
-        explanation: "With `dft.scan` on, `synth.map` matches each pattern of `dft.exclude` against the instance name of every flop within its module (such as `q_reg[5]`). Some patterns match no flop of any module, so they leave nothing out. The message gives the count and the patterns. One note for the design. Severity: note.",
+        explanation: "With `scan` on, `synth.map` matches each pattern of `dft.exclude` against the instance name of every flop within its module (such as `q_reg[5]`). Some patterns match no flop of any module, so they leave nothing out. The message gives the count and the patterns. One note for the design. Severity: note.",
     },
     CodeInfo {
         code: SYN1307,
         summary: "an inserted scan cell does not resolve in functional mode",
-        explanation: "The design holds a scan record, so `synth.check` and the check of `synth.map` read the netlist in functional mode: the scan enable, the test mode and the other test ports at their functional values. Every cell the record lists as added by `dft.insert` (multiplexers, reset fixes, the output multiplexer of a shared scan out) must reduce under those values to a constant or a wire, or drive only scan in pins and scan out ports. This cell does not: an output is read by something else. The message names the cell and the first such reader. The check does not run. Severity: error.",
+        explanation: "The design holds a scan record, so `synth.check` and the check of `synth.map` read the netlist in functional mode: the scan enable, the test mode and the other test ports at their functional values. Every cell the record lists as added by the stage `scan` (multiplexers, reset fixes, the output multiplexer of a shared scan out) must reduce under those values to a constant or a wire, or drive only scan in pins and scan out ports. This cell does not: an output is read by something else. The message names the cell and the first such reader. The check does not run. Severity: error.",
     },
     CodeInfo {
         code: SYN1308,
         summary: "an inserted scan cell is gone or unreadable",
-        explanation: "The scan record lists a cell that `dft.insert` added, but the design has no such instance, or the instance is not a library cell in a module the top reaches, so it cannot be resolved in functional mode. The message names the cell. The check does not run. Severity: error.",
+        explanation: "The scan record lists a cell that the stage `scan` added, but the design has no such instance, or the instance is not a library cell in a module the top reaches, so it cannot be resolved in functional mode. The message names the cell. The check does not run. Severity: error.",
     },
     CodeInfo {
         code: SYN1309,
         summary: "functional logic reads a port that only carries test signals",
-        explanation: "With a scan record, the netlist side of the check leaves out the ports that only carry test signals (scan in, the ports punched through the hierarchy). An input of this kind carries live scan data in functional mode, so it may be read only by scan in pins, cells that `dft.insert` added and test ports of child modules. Here something else reads it, so leaving the port out would hide the dependence. The message names the port and the first reader. The check does not run. Severity: error.",
+        explanation: "With a scan record, the netlist side of the check leaves out the ports that only carry test signals (scan in, the ports punched through the hierarchy). An input of this kind carries live scan data in functional mode, so it may be read only by scan in pins, cells that the stage `scan` added and test ports of child modules. Here something else reads it, so leaving the port out would hide the dependence. The message names the port and the first reader. The check does not run. Severity: error.",
     },
     CodeInfo {
         code: SYN1310,
@@ -1756,7 +1756,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1311,
         summary: "a clock gate has no cell with a test pin",
-        explanation: "With `dft.scan` on, `synth.map` takes a clock-gate cell with a test pin, so `dft.insert` can connect the scan enable to it. The libraries have no such cell for the edge of this gate, so the gate took the cheapest cell without one and its scan enable cannot be wired (`dft.insert` fails with `DFT0009`). The message gives the number of gates, the number of usable clock-gate cells and the libraries. One note for the design. Severity: note.",
+        explanation: "With `scan` on, `synth.map` takes a clock-gate cell with a test pin, so the stage `scan` can connect the scan enable to it. The libraries have no such cell for the edge of this gate, so the gate took the cheapest cell without one and its scan enable cannot be wired (the stage `scan` fails with `DFT0009`). The message gives the number of gates, the number of usable clock-gate cells and the libraries. One note for the design. Severity: note.",
     },
     CodeInfo {
         code: SYN1501,

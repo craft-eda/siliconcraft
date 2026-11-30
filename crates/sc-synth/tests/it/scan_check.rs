@@ -24,14 +24,14 @@ use crate::check::{design_ir, opts};
 use crate::common::fixture::{asap7_libs, libs, match_lib};
 use crate::scan_map::{asap7_lib, map_in, register, scan};
 
-/// `dft.insert` on the mapped design in `db`.
+/// The stage `scan` on the mapped design in `db`.
 fn stitch(db: &mut Db, libs: &LibSet) {
     stitch_with(db, libs, &InsertOpts::default());
 }
 
 fn stitch_with(db: &mut Db, libs: &LibSet, opts: &InsertOpts) {
     let snap = db.snapshot();
-    // The RTL ports named as test ports are held as `dft.insert` holds them: the scan enable
+    // The RTL ports named as test ports are held as the stage `scan` holds them: the scan enable
     // (unless it is shared) and the test mode.
     let mut consts = TestConstants::default();
     let named = [

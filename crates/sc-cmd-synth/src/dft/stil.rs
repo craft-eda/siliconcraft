@@ -116,12 +116,12 @@ params = { files = ["crates/sc-app/help/data/sel_reg.sdc"] }
 [[step]]
 path = "map"
 command = "synthesize"
-params = { from = "map", to = "map" }
-knobs = { "dft.scan" = true }
+params = { from = "map", to = "map", scan = true }
 
 [[step]]
 path = "insert"
-command = "dft.insert"
+command = "synthesize"
+params = { from = "scan", to = "scan", scan = true }
 
 [[step]]
 path = "stil"
@@ -131,7 +131,7 @@ params = { out = "out/help/sel_reg.stil" }
 "#,
             ).with_worker(),
         ]})
-        .with_see_also(&["dft.insert", "dft.check", "io.write_def"])
+        .with_see_also(&["synthesize", "dft.check", "io.write_def"])
         .with_diagnostics(&["DFT0001", "DFT0003", "DFT0017", "DFT0018", "DFT0049", "DFT0050", "IO0002"])
         .with_outputs(&["out"])
         .with_facts(&[Fact::Netlist], &[], &[])
@@ -153,7 +153,7 @@ params = { out = "out/help/sel_reg.stil" }
         let Some(rec) = ScanRecord::of(&snap.design) else {
             return Err(Diagnostic::new(
                 NO_RECORD,
-                "the design has no scan record: run `dft.insert` first",
+                "the design has no scan record: run `synthesize` with `scan` first",
             ));
         };
         let proto = protocol(&snap.design, rec, &StilOpts { period_ps: ps })?;

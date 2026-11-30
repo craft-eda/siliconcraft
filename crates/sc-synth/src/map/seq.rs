@@ -675,7 +675,7 @@ fn plan_latch(en: Lit, shapes: &[LatchShape], inv_area: f64) -> Option<usize> {
 }
 
 /// The clock gate cell of a gate: the cheapest one. With the test-ready mapping (`test_ready`) a
-/// cell with a test pin is the only choice when the libraries have one, so `dft.insert` can wire
+/// cell with a test pin is the only choice when the libraries have one, so the stage `scan` can wire
 /// the scan enable to it; the pin is tied to its inactive value like the other test pins.
 fn plan_gate(
     info: &SeqInfo,

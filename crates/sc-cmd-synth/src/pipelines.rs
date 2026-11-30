@@ -8,6 +8,7 @@ use sc_pass::HostedPipeline;
 
 use crate::clock_gate::ClockGateCmd;
 use crate::datapath::DatapathCmd;
+use crate::dft::insert::ScanCmd;
 use crate::datapath_pass::Datapath;
 use crate::logic_opt::LogicOptCmd;
 use crate::lower::LowerCmd;
@@ -17,7 +18,7 @@ use crate::tie::InsertTiesCmd;
 use crate::uniquify::{Uniquify, UniquifyCmd};
 use sc_synth::{
     Canonicalize, ClockGating, Dce, FfExtract, Gvn, InsertTies, LogicOpt, Lower, ResourceShare,
-    Scorr, SeqConstprop, Techmap, WidthReduce, netlist_codes, runner_codes, techmap_codes,
+    Scan, Scorr, SeqConstprop, Techmap, WidthReduce, netlist_codes, runner_codes, techmap_codes,
 };
 
 /// The default pipeline of every command of this crate that runs passes.
@@ -82,6 +83,13 @@ pub static PIPELINES: &[HostedPipeline] = &[
         stage: "uniquify",
         meta: Some(|| UniquifyCmd.meta()),
         passes: &[Uniquify::META],
+        subject: netlist_codes,
+    },
+    HostedPipeline {
+        command: "synthesize",
+        stage: "scan",
+        meta: Some(|| ScanCmd.meta()),
+        passes: &[Scan::META],
         subject: netlist_codes,
     },
     HostedPipeline {

@@ -2096,6 +2096,8 @@ fn back_steps_with(
         let params = if let Some(p) = super::scan::params(path, &shift_file, fp.scan_ports.as_ref())
         {
             p
+        } else if let Some(p) = fp.scan.then(|| super::scan::stage_params(command)).flatten() {
+            p
         } else if command == "io.write_verilog" {
             serde_json::json!({"out": "out/netlist.v", "hierarchy": "stored"})
         } else if command == "io.read_sdc" {
@@ -2851,7 +2853,11 @@ fn is_timing_set(x: &str) -> bool {
 /// the `place.timing` namespace, then the setup margin of an all-out point.
 fn run_set_args(o: &Options, period_ps: Option<u64>) -> Vec<String> {
     let mut v = Vec::new();
-    for x in o.extra_sets.iter().filter(|x| !is_timing_set(x)) {
+    for x in o
+        .extra_sets
+        .iter()
+        .filter(|x| !is_timing_set(x) && !super::scan::is_switch(x))
+    {
         v.extend(["--set".to_owned(), x.clone()]);
     }
     if let (Margin::AllOut, Some(p)) = (o.margin, period_ps) {

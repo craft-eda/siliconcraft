@@ -53,6 +53,7 @@ pub mod prefix_scan;
 pub mod progress;
 pub mod resource_share;
 pub mod rewrite;
+pub mod scan_pass;
 pub mod scorr;
 pub mod shared;
 pub mod specialise;
@@ -81,9 +82,10 @@ pub use ff_extract::{
     Unproven, ff_extract, holds::verify_holds, take_controls_with, verify_controls,
 };
 pub use gvn::{Gvn, NumberingCounts, gvn};
+pub use scan_pass::{Scan, ScanPorts, ScanSelect};
 pub use insert_ties::{InsertTies, TieFault, TieKnobs, TiesReport};
 pub use knobs::{
-    ClockGateKnobs, DatapathKnobs, EquivPortKnobs, HierKnobs, LogicOptKnobs, MapKnobs,
+    ClockGateKnobs, DatapathKnobs, DftKnobs, EquivPortKnobs, HierKnobs, LogicOptKnobs, MapKnobs,
     ProviderKnobs, RunSelfCheck, SynthKnobs, WireTrialKnobs, WordPassKnobs, dev_knob_defs,
     self_check_on,
 };

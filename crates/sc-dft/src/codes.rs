@@ -139,7 +139,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: CHAIN_CELL_GONE,
         summary: "a scan chain cell was deleted",
-        explanation: "The scan chain record names a cell at a position of a chain, and the design no longer has that instance: a step deleted it or a compaction dropped it. The chain is cut. The message names the chain, the position and the name the cell had. Run `dft.insert` again on the design, or restore the cell. Severity: error.",
+        explanation: "The scan chain record names a cell at a position of a chain, and the design no longer has that instance: a step deleted it or a compaction dropped it. The chain is cut. The message names the chain, the position and the name the cell had. Run the stage `scan` again on the design, or restore the cell. Severity: error.",
     },
     CodeInfo {
         code: CHAIN_PIN_GONE,
@@ -164,7 +164,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: ASYNC_INTERNAL,
         summary: "an asynchronous control is driven from inside the design",
-        explanation: "The asynchronous set or reset of a flop is driven by a flop or by logic, and it is not held inactive by the test constants, so shifting could reset the chain. `dft.insert` fixes it with `dft.reset_fix`; after the insertion none may be left. The message names the flop and the driver. Severity: error.",
+        explanation: "The asynchronous set or reset of a flop is driven by a flop or by logic, and it is not held inactive by the test constants, so shifting could reset the chain. The stage `scan` fixes it with `dft.reset_fix`; after the insertion none may be left. The message names the flop and the driver. Severity: error.",
     },
     CodeInfo {
         code: ASYNC_ACTIVE,
@@ -214,7 +214,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: GATE_TALLY,
         summary: "the clock gates and their test enables",
-        explanation: "The count of the clock gate cells of the design by what their enable does in shift: open (the enable or the test pin is 1), tied off (the test pin is tied to 0 and `dft.insert` wires it to the test signal), driven by logic, or without a test pin. The message gives each count. Severity: note.",
+        explanation: "The count of the clock gate cells of the design by what their enable does in shift: open (the enable or the test pin is 1), tied off (the test pin is tied to 0 and the stage `scan` wires it to the test signal), driven by logic, or without a test pin. The message gives each count. Severity: note.",
     },
     CodeInfo {
         code: NO_TOP,
@@ -229,7 +229,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: NO_TEST_PORT,
         summary: "a planned test port is not a port of the top module",
-        explanation: "The port `scan_en` (scan enable) or `test_mode` does not exist in the top module and the design holds no scan record, so the rule check runs without a value for it. `dft.insert` creates the port. The message names the role and the port. Severity: note.",
+        explanation: "The port `scan_en` (scan enable) or `test_mode` does not exist in the top module and the design holds no scan record, so the rule check runs without a value for it. The stage `scan` creates the port. The message names the role and the port. Severity: note.",
     },
     CodeInfo {
         code: CHAIN_PIN_OPEN,
@@ -239,7 +239,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: INSERTED_GONE,
         summary: "a cell that the insertion added was deleted",
-        explanation: "The record lists the cells that `dft.insert` added (multiplexers, reset fixes, the output multiplexer of a shared scan out, lockup latches) and one of them is not a live instance: a step deleted it. The message gives the number and the rows. Severity: error.",
+        explanation: "The record lists the cells that the stage `scan` added (multiplexers, reset fixes, the output multiplexer of a shared scan out, lockup latches) and one of them is not a live instance: a step deleted it. The message gives the number and the rows. Severity: error.",
     },
     CodeInfo {
         code: NOT_IN_CHAIN,
@@ -254,32 +254,32 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SE_CREATED,
         summary: "the scan enable port was created",
-        explanation: "No port of the top module has the name given for the scan enable (or the default `scan_en`), so `dft.insert` added an input port with that name. The message names the port. Severity: note.",
+        explanation: "No port of the top module has the name given for the scan enable (or the default `scan_en`), so the stage `scan` added an input port with that name. The message names the port. Severity: note.",
     },
     CodeInfo {
         code: TM_CREATED,
         summary: "the test mode port was created",
-        explanation: "Something in the design reads the test mode (a reset fix, a clock gate test enable or the select of a shared scan out set to the test mode) and no port of the top module has the name given for it (or the default `test_mode`), so `dft.insert` added an input port with that name. The message names the port and what reads it. Severity: note.",
+        explanation: "Something in the design reads the test mode (a reset fix, a clock gate test enable or the select of a shared scan out set to the test mode) and no port of the top module has the name given for it (or the default `test_mode`), so the stage `scan` added an input port with that name. The message names the port and what reads it. Severity: note.",
     },
     CodeInfo {
         code: IN_CREATED,
         summary: "scan in ports were created",
-        explanation: "Each chain has a dedicated scan in port. `dft.insert` added the input ports listed in the message, with the names given in `scan_in` or the default `scan_in_<n>`. Severity: note.",
+        explanation: "Each chain has a dedicated scan in port. The stage `scan` added the input ports listed in the message, with the names given in `scan_in` or the default `scan_in_<n>`. Severity: note.",
     },
     CodeInfo {
         code: OUT_CREATED,
         summary: "scan out ports were created",
-        explanation: "Each chain has a dedicated scan out port. `dft.insert` added the output ports listed in the message, with the names given in `scan_out` or the default `scan_out_<n>`. Severity: note.",
+        explanation: "Each chain has a dedicated scan out port. The stage `scan` added the output ports listed in the message, with the names given in `scan_out` or the default `scan_out_<n>`. Severity: note.",
     },
     CodeInfo {
         code: PORT_REUSED,
         summary: "an input port with a default name is used",
-        explanation: "A port of the top module already has the default name of a test port and nothing reads it, so `dft.insert` uses it instead of adding one. Name the port in the parameter of the command to say that you mean it. The message names the port and its role. Severity: note.",
+        explanation: "A port of the top module already has the default name of a test port and nothing reads it, so the stage `scan` uses it instead of adding one. Name the port in the parameter of the command to say that you mean it. The message names the port and its role. Severity: note.",
     },
     CodeInfo {
         code: PORT_RENAMED,
         summary: "a default port name is taken, another name is used",
-        explanation: "A port, net or cell of the top module has the default name of a test port and it is not an unread input, so `dft.insert` adds the port under another name (the default with `_` and a number). The message names both. Name the port in the parameter of the command to choose it. Severity: note.",
+        explanation: "A port, net or cell of the top module has the default name of a test port and it is not an unread input, so the stage `scan` adds the port under another name (the default with `_` and a number). The message names both. Name the port in the parameter of the command to choose it. Severity: note.",
     },
     CodeInfo {
         code: MIX_CLOCKS,
@@ -289,7 +289,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: ALREADY_SCANNED,
         summary: "the design has a scan record already",
-        explanation: "The design holds a scan chain record, so the chains are inserted. `dft.insert` does not run twice on a design. Severity: error.",
+        explanation: "The design holds a scan chain record, so the chains are inserted. The stage `scan` does not run twice on a design. Severity: error.",
     },
     CodeInfo {
         code: NO_FLOPS,
@@ -299,12 +299,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BLOCKED,
         summary: "a rule violation that the insertion does not fix",
-        explanation: "The rule check found a violation that `dft.insert` cannot fix (only an asynchronous control driven from inside the design is fixed). The message names the code of the first violation; run `dft.check` for all of them. Severity: error.",
+        explanation: "The rule check found a violation that the stage `scan` cannot fix (only an asynchronous control driven from inside the design is fixed). The message names the code of the first violation; run `dft.check` for all of them. Severity: error.",
     },
     CodeInfo {
         code: BAD_PORT,
         summary: "a named test port cannot be used",
-        explanation: "A port named in a parameter of `dft.insert` is not a port of the top module (a scalar port, or a bit of a vector port written `name[bit]`) with the direction its role needs (an input for scan enable, test mode and a shared scan in; an output for a shared scan out), or a new port has the name of a net or cell. The message names the port and the role. Severity: error.",
+        explanation: "A port named in a parameter of the stage `scan` is not a port of the top module (a scalar port, or a bit of a vector port written `name[bit]`) with the direction its role needs (an input for scan enable, test mode and a shared scan in; an output for a shared scan out), or a new port has the name of a net or cell. The message names the port and the role. Severity: error.",
     },
     CodeInfo {
         code: PORT_COUNT,
@@ -319,7 +319,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: NO_CELL,
         summary: "the libraries have no cell the insertion needs",
-        explanation: "`dft.insert` needs a usable inverter, a 2-input AND cell, a 2-input OR cell or a 2-input multiplexer (or an AND-OR cell) from the libraries and there is none. The message names the cell and what needs it. Severity: error.",
+        explanation: "The stage `scan` needs a usable inverter, a 2-input AND cell, a 2-input OR cell or a 2-input multiplexer (or an AND-OR cell) from the libraries and there is none. The message names the cell and what needs it. Severity: error.",
     },
     CodeInfo {
         code: CANNOT_HOLD,
@@ -334,12 +334,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: GATES_DONE,
         summary: "the test enables of the clock gates",
-        explanation: "The count of the clock gates whose test enable `dft.insert` wired to the test signal (it was tied to 0) and of those it kept (the enable is open in shift, driven from a port, or the cell has no test pin). The message gives both counts and the test signal. Severity: note.",
+        explanation: "The count of the clock gates whose test enable the stage `scan` wired to the test signal (it was tied to 0) and of those it kept (the enable is open in shift, driven from a port, or the cell has no test pin). The message gives both counts and the test signal. Severity: note.",
     },
     CodeInfo {
         code: RESETS_FIXED,
         summary: "asynchronous controls forced inactive in test mode",
-        explanation: "The asynchronous set or reset of the flops listed was driven from inside the design. `dft.insert` put a gate on the test mode in front of each so it is inactive in test. The message gives the number of controls and of gates. Severity: note.",
+        explanation: "The asynchronous set or reset of the flops listed was driven from inside the design. The stage `scan` put a gate on the test mode in front of each so it is inactive in test. The message gives the number of controls and of gates. Severity: note.",
     },
     CodeInfo {
         code: RESETS_HELD,
@@ -349,7 +349,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: NO_MUX,
         summary: "a flop has neither a scan cell nor a multiplexer",
-        explanation: "A scannable flop has no scan cell and no multiplexer of the test-ready mapping in front of its data pin. Map the design with `dft.scan` on before the insertion. The message names the flop. Severity: error.",
+        explanation: "A scannable flop has no scan cell and no multiplexer of the test-ready mapping in front of its data pin. Map the design with `scan` on before the insertion. The message names the flop. Severity: error.",
     },
     CodeInfo {
         code: INTERNAL,
@@ -384,7 +384,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: NO_RECORD,
         summary: "the design has no scan record",
-        explanation: "`io.write_stil`, `dft.reorder` and `dft.report` read the scan record, which `dft.insert` makes. The design has none, so there are no chains. Run `dft.insert` first. Severity: error.",
+        explanation: "`io.write_stil`, `dft.reorder` and `dft.report` read the scan record, which the stage `scan` makes. The design has none, so there are no chains. Run the stage `scan` first. Severity: error.",
     },
     CodeInfo {
         code: NOT_FLAT,

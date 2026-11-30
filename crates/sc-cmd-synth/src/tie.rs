@@ -69,13 +69,13 @@ impl TiesInserted {
 
 /// The environment of a step with the knob values of a pass swapped in; the knobs of the step
 /// are put back when this goes out of scope, a panic included.
-struct PassKnobs<'a> {
-    env: &'a mut sc_kernel::Env,
+pub(crate) struct PassKnobs<'a> {
+    pub(crate) env: &'a mut sc_kernel::Env,
     saved: Option<sc_api::knob::KnobValues>,
 }
 
 impl<'a> PassKnobs<'a> {
-    fn swap(env: &'a mut sc_kernel::Env, values: sc_api::knob::KnobValues) -> Self {
+    pub(crate) fn swap(env: &'a mut sc_kernel::Env, values: sc_api::knob::KnobValues) -> Self {
         let saved = Some(std::mem::replace(&mut env.knobs, values));
         PassKnobs { env, saved }
     }

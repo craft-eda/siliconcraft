@@ -688,7 +688,7 @@ fn scan_on_without_a_test_gate_is_a_note() {
     assert_eq!(
         n.message,
         format!(
-            "1 clock gate took a cell without a test pin: none of the {usable} usable clock-gate cells of the libraries (sky130) has one, so `dft.insert` cannot wire the scan enable to the gate"
+            "1 clock gate took a cell without a test pin: none of the {usable} usable clock-gate cells of the libraries (sky130) has one, so the stage `scan` cannot wire the scan enable to the gate"
         )
     );
     // Scan off: no note.

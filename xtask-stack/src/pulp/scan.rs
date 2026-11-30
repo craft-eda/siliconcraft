@@ -1,10 +1,10 @@
-//! The scan variant of the corpus flows (`--set dft.scan=true` of `bench corpus synth` and
+//! The scan variant of the corpus flows (the switch `--set dft.scan=true` of `bench corpus synth` and
 //! `bench corpus pnr`).
 //!
 //! With the knob on, the flows add steps; with it off or absent they are what they were. The
 //! steps in order:
 //!
-//! - synthesis: `dft_check`, `dft_insert`, `dft_check_after` after `uniquify stage` (after
+//! - synthesis: `dft_check`, the stage `scan` (the stage `scan` of `synthesize`; with the variant on every stage step of `synthesize` runs with `scan`), `dft_check_after` after `uniquify stage` (after
 //!   `map stage` in a flow without it), then `dft_stil` and `dft_report` after the netlist (the
 //!   hand-off of the netlist, with no placement);
 //! - placement: `dft_reorder` and `dft_check_placed` after `pins_again`, before the repair;
@@ -16,7 +16,7 @@
 //! the mapping: with the knob on it is taken out of the list, and the flow file says so.
 //!
 //! The constraint file of the shift mode and the knobs of the equivalence check name ports of the
-//! record of `dft.insert`, which exist only after that step: the runner writes them from its
+//! record of the stage `scan`, which exist only after that step: the runner writes them from its
 //! printed output right before the step that reads them.
 
 use std::collections::BTreeMap;
@@ -38,7 +38,7 @@ pub(crate) const DEFAULT_PERIOD_NS: f64 = 100.0;
 /// The pattern of the `dont_use` list that keeps the scan cells out of the mapping.
 pub(crate) const LIFTED: &str = "SDF*";
 
-/// The step of `dft.insert`: its printed output is the record the later steps read.
+/// The step of the stage `scan`: its printed output is the record the later steps read.
 pub(crate) const INSERT_STEP: &str = "dft_insert";
 
 /// The step that reads the constraint file of the shift mode, and the file (beside the
@@ -70,7 +70,7 @@ struct Row {
     ports: ScanPorts,
 }
 
-/// The ports of a variant that `dft.check` and `dft.insert` are told (a row of [`TABLE`]).
+/// The ports of a variant that `dft.check` and the stage `scan` are told (a row of [`TABLE`]).
 ///
 /// A variant whose RTL has a test enable names it as `test_mode`: the insertion gates the scan
 /// enable with it. The scan enable, the scan ins and the scan outs are then existing ports of the
@@ -162,7 +162,7 @@ pub(crate) fn flow_sets(ports: Option<&ScanPorts>) -> Vec<String> {
 /// The steps around the insertion: path and command.
 const INSERT: [(&str, &str); 3] = [
     ("dft_check", "dft.check"),
-    (INSERT_STEP, "dft.insert"),
+    (INSERT_STEP, "synthesize:scan"),
     ("dft_check_after", "dft.check"),
 ];
 
@@ -311,16 +311,21 @@ pub(crate) fn params(path: &str, shift_sdc: &Path, ports: Option<&ScanPorts>) ->
         "dft_check" | "dft_check_after" | "dft_check_placed" | "dft_check_netlist"
         | "scan_check" => check_params(ports?)?,
         INSERT_STEP => {
-            let p = ports?;
-            let mut v = check_params(p).unwrap_or_else(|| serde_json::json!({}));
-            if let Some(e) = &p.shared_scan_enable {
-                v["shared_scan_enable"] = serde_json::json!(e);
-            }
-            if !p.shared_scan_in.is_empty() {
-                v["shared_scan_in"] = serde_json::json!(p.shared_scan_in);
-            }
-            if !p.shared_scan_out.is_empty() {
-                v["shared_scan_out"] = serde_json::json!(p.shared_scan_out);
+            let mut v = serde_json::json!({ "scan": true });
+            if let Some(p) = ports {
+                let mut names = check_params(p).unwrap_or_else(|| serde_json::json!({}));
+                if let Some(e) = &p.shared_scan_enable {
+                    names["shared_scan_enable"] = serde_json::json!(e);
+                }
+                if !p.shared_scan_in.is_empty() {
+                    names["shared_scan_in"] = serde_json::json!(p.shared_scan_in);
+                }
+                if !p.shared_scan_out.is_empty() {
+                    names["shared_scan_out"] = serde_json::json!(p.shared_scan_out);
+                }
+                if names.as_object().is_some_and(|o| !o.is_empty()) {
+                    v["scan_ports"] = names;
+                }
             }
             v
         }
@@ -344,6 +349,20 @@ pub(crate) fn params(path: &str, shift_sdc: &Path, ports: Option<&ScanPorts>) ->
     })
 }
 
+/// The parameters of a stage step of `synthesize` in the scan variant: `scan` on, so the `map`
+/// stage maps to scan cells. `None` for a command that is no stage of `synthesize`.
+pub(crate) fn stage_params(command: &str) -> Option<Value> {
+    command
+        .starts_with(crate::corpus::STAGE_PREFIX)
+        .then(|| serde_json::json!({ "scan": true }))
+}
+
+/// Whether `set` is the switch of the variant. It is read by the runner and is no knob of `sc`,
+/// so it is not given to `sc run`.
+pub(crate) fn is_switch(set: &str) -> bool {
+    set.split_once('=').is_some_and(|(n, _)| n.trim() == KNOB)
+}
+
 /// The parameters of `dft.check` for the ports of a variant; none when it names no existing test
 /// port (the check then looks for the default names).
 fn check_params(p: &ScanPorts) -> Option<Value> {
@@ -360,7 +379,7 @@ fn check_params(p: &ScanPorts) -> Option<Value> {
 }
 
 /// The scan enable port and the test mode port (when there is one) of the record, from the
-/// printed output of `dft.insert`.
+/// printed output of the stage `scan`.
 fn test_ports(out: &Value) -> Result<(&str, Option<&str>)> {
     let enable = out
         .get("scan_enable")
@@ -371,7 +390,7 @@ fn test_ports(out: &Value) -> Result<(&str, Option<&str>)> {
     Ok((enable, mode))
 }
 
-/// The chain fields `(clock, scan in, scan out)` of the output of `dft.insert`.
+/// The chain fields `(clock, scan in, scan out)` of the output of the stage `scan`.
 fn chains(out: &Value) -> Result<Vec<(&str, &str, &str)>> {
     let list = out
         .get("chains")
@@ -398,7 +417,7 @@ fn chains(out: &Value) -> Result<Vec<(&str, &str, &str)>> {
 /// none is held here.
 ///
 /// # Errors
-/// The output of `dft.insert` lacks a field.
+/// The output of the stage `scan` lacks a field.
 pub(crate) fn equiv_sets(insert: &Value) -> Result<Vec<String>> {
     let (enable, mode) = test_ports(insert)?;
     let shared = insert
@@ -438,7 +457,7 @@ pub(crate) fn equiv_sets(insert: &Value) -> Result<Vec<String>> {
 }
 
 /// The ports of the record held in test besides the scan enable and the test mode, with their
-/// value in shift, in the order of the output of `dft.insert`.
+/// value in shift, in the order of the output of the stage `scan`.
 fn held(insert: &Value) -> Vec<(&str, bool)> {
     insert
         .get("held")
@@ -455,11 +474,11 @@ fn held(insert: &Value) -> Vec<(&str, bool)> {
 /// scan enable and the test mode at 1, and the scan ports timed against the clock of their chain.
 ///
 /// # Errors
-/// The output of `dft.insert` lacks a field.
+/// The output of the stage `scan` lacks a field.
 pub(crate) fn shift_sdc(insert: &Value, period_ns: f64) -> Result<String> {
     let (enable, mode) = test_ports(insert)?;
     let mut text = format!(
-        "# The shift mode of the scan chains: the record of `dft.insert`, the test clock at \
+        "# The shift mode of the scan chains: the record of the stage `scan`, the test clock at \
          {period_ns} ns.\n"
     );
     let chains = chains(insert)?;
@@ -497,7 +516,7 @@ pub(crate) fn shift_sdc(insert: &Value, period_ns: f64) -> Result<String> {
     Ok(text)
 }
 
-/// Writes the constraint file of the shift mode to `path` from the output of `dft.insert` in
+/// Writes the constraint file of the shift mode to `path` from the output of the stage `scan` in
 /// `outputs` (by step).
 ///
 /// # Errors
@@ -535,7 +554,7 @@ mod tests {
         l.iter().map(|s| (*s).to_owned()).collect()
     }
 
-    /// The knobs of the equivalence check come from the record in the output of `dft.insert`:
+    /// The knobs of the equivalence check come from the record in the output of the stage `scan`:
     /// the scan enable and the test mode at 0, every scan out ignored.
     #[test]
     fn equiv_constants_come_from_the_record() {

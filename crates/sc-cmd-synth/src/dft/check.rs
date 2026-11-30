@@ -36,11 +36,11 @@ pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CheckParams {
-    /// The name of the scan enable port, as given to `dft.insert`. Used before the insertion;
+    /// The name of the scan enable port, as given to `scan_ports` of `synthesize`. Used before the insertion;
     /// with a scan record the record's port is used. Default `scan_en`.
     #[serde(default)]
     pub scan_enable: Option<String>,
-    /// The name of the test mode port, as given to `dft.insert`. Default `test_mode`.
+    /// The name of the test mode port, as given to `scan_ports` of `synthesize`. Default `test_mode`.
     #[serde(default)]
     pub test_mode: Option<String>,
 }
@@ -163,8 +163,7 @@ params = { files = ["crates/sc-app/help/data/sel_reg.sdc"] }
 [[step]]
 path = "map"
 command = "synthesize"
-params = { from = "map", to = "map" }
-knobs = { "dft.scan" = true }
+params = { from = "map", to = "map", scan = true }
 
 [[step]]
 path = "check"
@@ -173,7 +172,7 @@ command = "dft.check"
             ).with_worker(),
         ]})
         .with_plain_strings(&["scan_enable", "test_mode"])
-        .with_see_also(&["synthesize", "dft.insert"])
+        .with_see_also(&["synthesize", "dft.report"])
         .with_diagnostics(&[
             "DFT0001", "DFT0002", "DFT0003", "DFT0004", "DFT0005", "DFT0006", "DFT0007",
             "DFT0008", "DFT0009", "DFT0010", "DFT0011", "DFT0012", "DFT0013", "DFT0014",

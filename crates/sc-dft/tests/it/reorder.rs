@@ -189,7 +189,7 @@ fn the_shared_scan_out_cell_stays_last() {
     let last = rec.chains[0].cells[5];
     assert!(
         last.fixed,
-        "dft.insert records the cell before a shared scan out as fixed"
+        "the stage scan records the cell before a shared scan out as fixed"
     );
     // The last cell sits in the middle of the line: free ordering would put it there.
     for (c, x) in rec.chains[0].cells.iter().zip([0, 200, 300, 400, 100, 150]) {

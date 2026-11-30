@@ -1,4 +1,4 @@
-//! `dft.insert`: stitches the scannable flops into scan chains.
+//! The stage `scan`: stitches the scannable flops into scan chains.
 //!
 //! The flops that the rule check found scannable are grouped by domain (clock port and edge, or
 //! clock port with `Mix::Edges`), dealt to chains of balanced length in the order of the rule
@@ -230,7 +230,7 @@ struct Plan {
     notes: Vec<Diagnostic>,
 }
 
-/// The input port of the top module that `dft.insert` takes as a test port called `name`: a
+/// The input port of the top module that the stage `scan` takes as a test port called `name`: a
 /// port that is named in a parameter (`explicit`) or, for a default name, an input that nothing
 /// reads. The rule check before the insertion holds only these ports at their test values.
 #[must_use]
@@ -783,7 +783,7 @@ pub fn insert(
     if ScanRecord::of(txn.design()).is_some() {
         return Err(Diagnostic::new(
             ALREADY_SCANNED,
-            "the design has a scan record already: `dft.insert` runs once",
+            "the design has a scan record already: the stage `scan` runs once",
         ));
     }
     if let Some(v) = rules
