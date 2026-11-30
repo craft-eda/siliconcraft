@@ -1,0 +1,284 @@
+# The limits of the oracle bench of the timing optimisation engine: crate tests in
+# `crates/sc-opt/tests/it/oracle/` whose best result is known by construction, by a closed form
+# or by exhaustive search. One row per case:
+#
+# - `today`: the value the code gives now. A change that moves it fails the case and the row is
+#   rewritten on purpose.
+# - `best`: the best known value.
+# - `source`: where the best comes from (construction, closed form, exhaustive search).
+#
+# A case that sums over nets (`<kind>-<n>-sinks`) holds the sum of the values of its nets. The
+# required times (`dp-*`, `plan-*`, `build-*`) are in ps, larger is better; `recover-*` is the
+# width in sites of the tree kept at a floor, smaller is better (a tree that misses the floor
+# counts as the best width and is counted in `recover-floor-misses`).
+
+
+[[case]]
+name = "recover-floor-misses"
+today = 13.000
+best = 0.000
+source = "construction: the tree meets its floor"
+
+[[case]]
+name = "recover-02-sinks"
+today = 4.000
+best = 4.000
+source = "exhaustive search of the grid, least width at the floor"
+
+[[case]]
+name = "recover-03-sinks"
+today = 8.000
+best = 8.000
+source = "exhaustive search of the grid, least width at the floor"
+
+[[case]]
+name = "recover-04-sinks"
+today = 8.000
+best = 8.000
+source = "exhaustive search of the grid, least width at the floor"
+
+[[case]]
+name = "recover-05-sinks"
+today = 28.000
+best = 28.000
+source = "exhaustive search of the grid, least width at the floor"
+
+[[case]]
+name = "recover-06-sinks"
+today = 16.000
+best = 16.000
+source = "exhaustive search of the grid, least width at the floor"
+
+[[case]]
+name = "recover-07-sinks"
+today = 24.000
+best = 24.000
+source = "exhaustive search of the grid, least width at the floor"
+
+[[case]]
+name = "recover-08-sinks"
+today = 32.000
+best = 32.000
+source = "exhaustive search of the grid, least width at the floor"
+
+[[case]]
+name = "recover-09-sinks"
+today = 36.000
+best = 36.000
+source = "exhaustive search of the grid, least width at the floor"
+
+[[case]]
+name = "recover-10-sinks"
+today = 36.000
+best = 36.000
+source = "exhaustive search of the grid, least width at the floor"
+
+[[case]]
+name = "recover-11-sinks"
+today = 36.000
+best = 36.000
+source = "exhaustive search of the grid, least width at the floor"
+
+[[case]]
+name = "recover-12-sinks"
+today = 36.000
+best = 36.000
+source = "exhaustive search of the grid, least width at the floor"
+
+[[case]]
+name = "dp-02-sinks"
+today = -1146.707
+best = -1143.003
+source = "exhaustive search of the grid, judged by tree::evaluate"
+
+[[case]]
+name = "dp-03-sinks"
+today = -1392.980
+best = -1392.980
+source = "exhaustive search of the grid, judged by tree::evaluate"
+
+[[case]]
+name = "dp-04-sinks"
+today = -1692.091
+best = -1602.578
+source = "exhaustive search of the grid, judged by tree::evaluate"
+
+[[case]]
+name = "dp-05-sinks"
+today = -1826.992
+best = -1826.992
+source = "exhaustive search of the grid, judged by tree::evaluate"
+
+[[case]]
+name = "dp-06-sinks"
+today = -2688.566
+best = -2575.307
+source = "exhaustive search of the grid, judged by tree::evaluate"
+
+[[case]]
+name = "dp-07-sinks"
+today = -2155.030
+best = -2155.030
+source = "exhaustive search of the grid, judged by tree::evaluate"
+
+[[case]]
+name = "dp-08-sinks"
+today = -2531.065
+best = -2495.481
+source = "exhaustive search of the grid, judged by tree::evaluate"
+
+[[case]]
+name = "dp-09-sinks"
+today = -2968.348
+best = -2943.598
+source = "exhaustive search of the grid, judged by tree::evaluate"
+
+[[case]]
+name = "dp-10-sinks"
+today = -2750.855
+best = -2737.349
+source = "exhaustive search of the grid, judged by tree::evaluate"
+
+[[case]]
+name = "dp-11-sinks"
+today = -2810.720
+best = -2789.637
+source = "exhaustive search of the grid, judged by tree::evaluate"
+
+[[case]]
+name = "dp-12-sinks"
+today = -3394.388
+best = -3376.098
+source = "exhaustive search of the grid, judged by tree::evaluate"
+
+[[case]]
+name = "plan-02-sinks"
+today = -1146.707
+best = -1143.003
+source = "exhaustive search of the grid, judged by tree::evaluate"
+
+[[case]]
+name = "plan-03-sinks"
+today = -1392.980
+best = -1392.980
+source = "exhaustive search of the grid, judged by tree::evaluate"
+
+[[case]]
+name = "plan-04-sinks"
+today = -1692.091
+best = -1602.578
+source = "exhaustive search of the grid, judged by tree::evaluate"
+
+[[case]]
+name = "plan-05-sinks"
+today = -1826.992
+best = -1826.992
+source = "exhaustive search of the grid, judged by tree::evaluate"
+
+[[case]]
+name = "plan-06-sinks"
+today = -2688.566
+best = -2575.307
+source = "exhaustive search of the grid, judged by tree::evaluate"
+
+[[case]]
+name = "plan-07-sinks"
+today = -2155.030
+best = -2155.030
+source = "exhaustive search of the grid, judged by tree::evaluate"
+
+[[case]]
+name = "plan-08-sinks"
+today = -2531.065
+best = -2495.481
+source = "exhaustive search of the grid, judged by tree::evaluate"
+
+[[case]]
+name = "plan-09-sinks"
+today = -2968.348
+best = -2943.598
+source = "exhaustive search of the grid, judged by tree::evaluate"
+
+[[case]]
+name = "plan-10-sinks"
+today = -2750.855
+best = -2737.349
+source = "exhaustive search of the grid, judged by tree::evaluate"
+
+[[case]]
+name = "plan-11-sinks"
+today = -2810.720
+best = -2789.637
+source = "exhaustive search of the grid, judged by tree::evaluate"
+
+[[case]]
+name = "plan-12-sinks"
+today = -3394.388
+best = -3376.098
+source = "exhaustive search of the grid, judged by tree::evaluate"
+
+[[case]]
+name = "build-02-sinks"
+today = -1209.981
+best = -1143.003
+source = "exhaustive search of the grid, judged by tree::evaluate"
+
+[[case]]
+name = "build-03-sinks"
+today = -1392.980
+best = -1392.980
+source = "exhaustive search of the grid, judged by tree::evaluate"
+
+[[case]]
+name = "build-04-sinks"
+today = -1692.091
+best = -1602.578
+source = "exhaustive search of the grid, judged by tree::evaluate"
+
+[[case]]
+name = "build-05-sinks"
+today = -1879.082
+best = -1826.992
+source = "exhaustive search of the grid, judged by tree::evaluate"
+
+[[case]]
+name = "build-06-sinks"
+today = -2688.566
+best = -2575.307
+source = "exhaustive search of the grid, judged by tree::evaluate"
+
+[[case]]
+name = "build-07-sinks"
+today = -2311.864
+best = -2155.030
+source = "exhaustive search of the grid, judged by tree::evaluate"
+
+[[case]]
+name = "build-08-sinks"
+today = -2531.065
+best = -2495.481
+source = "exhaustive search of the grid, judged by tree::evaluate"
+
+[[case]]
+name = "build-09-sinks"
+today = -2968.348
+best = -2943.598
+source = "exhaustive search of the grid, judged by tree::evaluate"
+
+[[case]]
+name = "build-10-sinks"
+today = -2750.855
+best = -2737.349
+source = "exhaustive search of the grid, judged by tree::evaluate"
+
+[[case]]
+name = "build-11-sinks"
+today = -2810.720
+best = -2789.637
+source = "exhaustive search of the grid, judged by tree::evaluate"
+
+[[case]]
+name = "build-12-sinks"
+today = -3448.893
+best = -3376.098
+source = "exhaustive search of the grid, judged by tree::evaluate"

@@ -34,7 +34,11 @@ testing = ["dep:sc-libbuild", "dep:sc-testdata"]
 [dev-dependencies]
 sc-io = { path = "../sc-io" }
 sc-libbuild = { path = "../sc-libbuild" }
+# The sky130 fixtures of `rewrite::fixtures` for the oracle bench.
+sc-opt = { path = ".", features = ["testing"] }
 sc-testdata = { path = "../sc-testdata" }
+serde = { version = "1.0.229", features = ["derive"] }
+toml = "1.1.7"
 
 [[test]]
 name = "it"

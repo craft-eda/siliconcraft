@@ -9,6 +9,7 @@ mod common;
 mod edit;
 mod expose;
 mod hier_patch;
+mod oracle;
 mod punch;
 mod rebuffer;
 mod remove;

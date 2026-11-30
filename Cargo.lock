@@ -5635,13 +5635,16 @@ dependencies = [
  "sc-io",
  "sc-kernel",
  "sc-libbuild",
+ "sc-opt",
  "sc-pins",
  "sc-place",
  "sc-steiner",
  "sc-synth",
  "sc-testdata",
  "sc-timing",
+ "serde",
  "serde_json",
+ "toml",
 ]
 
 [[package]]
