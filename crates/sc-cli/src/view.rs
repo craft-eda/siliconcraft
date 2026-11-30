@@ -281,6 +281,20 @@ pub struct View {
     threads: Option<u32>,
 }
 
+/// The name a summary metric is shown under. A metric of a synthesis stage (`synth.lower.flops`
+/// of `synthesize`) is not under the id of the command: it loses the namespace of its stage, as a
+/// metric of the command loses the id of the command, so the line of a one-stage window reads
+/// `flops 4`. Every other metric keeps its name.
+fn stage_metric(command: &str, name: &str) -> String {
+    let own = name
+        .strip_prefix(command)
+        .is_some_and(|rest| rest.starts_with('.'));
+    match name.rsplit_once('.') {
+        Some((_, short)) if !own && name.starts_with("synth.") => short.to_owned(),
+        _ => name.to_owned(),
+    }
+}
+
 fn clip(s: &str) -> String {
     match s.char_indices().nth(MAX_TEXT) {
         Some((end, _)) => format!("{}...", &s[..end]),
@@ -1040,7 +1054,11 @@ impl View {
         self.meta.get(&st.command).map_or_else(Vec::new, |m| {
             m.summary
                 .iter()
-                .filter_map(|n| st.metrics.get(n).map(|v| (n.clone(), *v)))
+                .filter_map(|n| {
+                    st.metrics
+                        .get(n)
+                        .map(|v| (stage_metric(&st.command, n), *v))
+                })
                 .collect()
         })
     }
@@ -1470,6 +1488,21 @@ mod tests {
             summary,
             &[("hpwl".to_owned(), 10.0), ("overflow".to_owned(), 0.5)]
         );
+    }
+
+    #[test]
+    fn a_metric_of_a_stage_loses_its_namespace_and_the_others_keep_theirs() {
+        assert_eq!(stage_metric("synthesize", "synth.lower.flops"), "flops");
+        assert_eq!(stage_metric("synthesize", "synth.map.area_um2"), "area_um2");
+        assert_eq!(
+            stage_metric("place.global", "place.global.hpwl"),
+            "place.global.hpwl"
+        );
+        assert_eq!(
+            stage_metric("place.legalize", "place.lg.disp.max"),
+            "place.lg.disp.max"
+        );
+        assert_eq!(stage_metric("t.cmd", "hpwl"), "hpwl");
     }
 
     #[test]
