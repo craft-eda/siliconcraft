@@ -2,14 +2,23 @@
 //! changes the IR.
 //!
 //! [`Techmap`] is a [`sc_pass::Transition`] from a [`BitSubject`] to a [`NetlistSubject`]. The
-//! pass lends itself the database for the run: it maps ([`map_design_live`]), writes the
-//! netlist and the literal table of the cover in one transaction and commits it with the label
-//! `synth.map`. The journal of the database is the undo of the pass: [`Techmap::run`] pins a
-//! mark before it opens the transaction, [`Transition::keep`] lets it go and
-//! [`Transition::undo`] takes the commit back, as [`NetlistSubject`] does for a pass that edits
-//! the netlist. The runner then verifies the netlist (`SYN1605`) and checks it through
-//! [`TechmapRefinement`]: the netlist is read back as a Bit IR and compared with the Bit IR it
-//! was written from, by simulation and then SAT, paired by name.
+//! pass borrows the database of the command for the run and never takes it: it maps
+//! ([`map_design_live`]) and writes the netlist and the literal table of the cover into one
+//! transaction that it holds open. The result handed to the runner is a frozen view of the
+//! design of that transaction (the tables are shared, nothing is copied), so the runner
+//! verifies the netlist (`SYN1605`) and checks it through [`TechmapRefinement`] (the netlist is
+//! read back as a Bit IR and compared with the Bit IR it was written from, by simulation and
+//! then SAT, paired by name) before anything is committed. [`Transition::keep`] commits the
+//! transaction with the label `synth.map`; [`Transition::undo`] drops it.
+//!
+//! Order: check, then commit, as the step did before it was a pass. A failed check leaves the
+//! database as it was, with no commit, no journal mark and no epoch spent. Taking a commit back
+//! through a journal mark (what [`NetlistSubject`] does for a pass that edits the netlist)
+//! publishes two epochs and a change log entry, which a reader of the database can see, so the
+//! pass does not commit first. The database is never moved out of the command, so a panic
+//! anywhere in the run drops the transaction and the database stays where it was; that is the
+//! guarantee of [`crate::netlist::with_subject`], reached here without lending the database
+//! because the transaction is the only thing the pass holds.
 //!
 //! Cost: the mapping is per module in parallel inside [`map_design_live`]; the read-back check
 //! is per module and per unit of cone cost. The commit is serial and in proportion to the
@@ -22,15 +31,15 @@ use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
 use sc_bit::BitIr;
 use sc_check::CheckKnobs;
-use sc_db::{Db, LibSet, Txn};
+use sc_db::{Db, LibSet, Snapshot, Txn};
 use sc_kernel::{Env, fail_in, split_failure};
 use sc_pass::{
-    Check, CheckKind, IrKind, Mismatch, OutputBy, PassMeta, Subject, SubjectCodes, Transition,
+    Check, CheckKind, IrKind, Mismatch, OutputBy, PassMeta, SubjectCodes, Transition,
 };
 use sc_sat::SatKnobs;
 
 use crate::check::check_opts;
-use crate::codes::{SYN0002, SYN0005, SYN0006, SYN0546, SYN1602};
+use crate::codes::{SYN0001, SYN0002, SYN0005, SYN0006, SYN0546, SYN1602};
 use crate::dce::BitSubject;
 use crate::map::import::check_netlist_with;
 use crate::map::{Mapped, MapOpts, map_design_live};
@@ -54,16 +63,16 @@ pub fn techmap_codes() -> SubjectCodes {
 
 /// The technology map of the Bit IR.
 pub struct Techmap<'a> {
-    /// The database the netlist is written into, lent for the run: [`Techmap::take_db`] gives
-    /// it back after a failed run (after a good one it is the database of the result).
-    db: Option<Db>,
+    /// The database the netlist is written into, borrowed for one run: the run moves it into
+    /// `txn`.
+    db: Option<&'a mut Db>,
     libs: &'a LibSet,
     lib: &'a MatchLib,
     opts: &'a MapOpts,
     /// What the last run mapped: the counts, the notes and the statistics of the cover.
     pub mapped: Option<Arc<Mapped>>,
-    /// The frozen input of the journal, held from the run to `keep` or `undo`.
-    saved: Option<NetlistSubject>,
+    /// The netlist written by the last run, open until `keep` commits it or `undo` drops it.
+    txn: Option<Txn<'a>>,
 }
 
 impl<'a> Techmap<'a> {
@@ -100,29 +109,15 @@ impl<'a> Techmap<'a> {
 
     /// A map of the Bit IR into `db`, with the usable cells `lib` of `libs`.
     #[must_use]
-    pub fn new(db: Db, libs: &'a LibSet, lib: &'a MatchLib, opts: &'a MapOpts) -> Self {
+    pub fn new(db: &'a mut Db, libs: &'a LibSet, lib: &'a MatchLib, opts: &'a MapOpts) -> Self {
         Techmap {
             db: Some(db),
             libs,
             lib,
             opts,
             mapped: None,
-            saved: None,
+            txn: None,
         }
-    }
-
-    /// The database after a failed run, with nothing of the pass in it.
-    pub fn take_db(&mut self) -> Option<Db> {
-        self.db.take()
-    }
-
-    /// Ends the journal and gives the database back, after a run that wrote nothing.
-    fn give_back(&mut self, mut subject: NetlistSubject) {
-        if let Some(saved) = self.saved.take() {
-            // Nothing was committed, so the mark only has to go.
-            let _ = subject.keep(saved);
-        }
-        self.db = Some(subject.into_db());
     }
 }
 
@@ -171,7 +166,7 @@ fn write_back(t: &mut Txn<'_>, bit: &BitIr, s: &NetlistStats) -> Result<(), Diag
         .map_err(Diagnostic::from)
 }
 
-impl Transition<BitSubject, NetlistSubject> for Techmap<'_> {
+impl<'a> Transition<BitSubject, NetlistSubject> for Techmap<'a> {
     type Evidence = Arc<Mapped>;
 
     fn meta(&self) -> PassMeta {
@@ -187,50 +182,47 @@ impl Transition<BitSubject, NetlistSubject> for Techmap<'_> {
         from: &BitSubject,
         env: &mut Env,
     ) -> Result<(NetlistSubject, Arc<Mapped>), Diagnostic> {
-        let mut subject = NetlistSubject::new(self.db.take().unwrap_or_default());
-        self.saved = Some(sc_pass::Subject::save(&mut subject));
+        let Some(db) = self.db.take() else {
+            return Err(Diagnostic::new(
+                SYN0001,
+                "the pass techmap ran twice: it is lent the database for one run",
+            ));
+        };
+        let epoch = db.snapshot().epoch;
         let mapping = env.live.phase("map");
-        let mut t = subject.db_mut().begin();
+        let mut t: Txn<'a> = Db::begin(db);
         let progress = |d, n| env.live.progress(d, n);
         let result = map_design_live(
             &from.ir, self.lib, self.libs, self.opts, &mut t, &progress, &env.live,
         );
         let mapped = match result {
             Ok(m) => m,
-            Err(diags) => {
-                drop(t);
-                self.give_back(subject);
-                return Err(fail_in(env, diags, "mapping"));
-            }
+            Err(diags) => return Err(fail_in(env, diags, "mapping")),
         };
         drop(mapping);
-        let commit = env.live.phase("commit");
-        if let Err(d) = write_back(&mut t, &from.ir, &mapped.stats) {
-            drop(t);
-            self.give_back(subject);
-            return Err(d);
-        }
-        let _ = t.commit("synth.map");
-        drop(commit);
+        write_back(&mut t, &from.ir, &mapped.stats)?;
+        let view = NetlistSubject::new(Db::from_snapshot(&Snapshot {
+            design: t.design().clone(),
+            epoch,
+        }));
+        self.txn = Some(t);
         let mapped = Arc::new(mapped);
         self.mapped = Some(mapped.clone());
-        Ok((subject, mapped))
+        Ok((view, mapped))
     }
 
-    fn keep(&mut self, to: &mut NetlistSubject) -> Result<(), Diagnostic> {
-        match self.saved.take() {
-            Some(saved) => sc_pass::Subject::keep(to, saved),
-            None => Ok(()),
+    fn keep(&mut self, _to: &mut NetlistSubject, env: &mut Env) -> Result<(), Diagnostic> {
+        if let Some(t) = self.txn.take() {
+            let _commit = env.live.phase("commit");
+            let _ = t.commit("synth.map");
         }
+        Ok(())
     }
 
-    fn undo(&mut self, mut to: NetlistSubject) -> Result<(), Diagnostic> {
-        let restored = match self.saved.take() {
-            Some(saved) => sc_pass::Subject::restore(&mut to, saved),
-            None => Ok(()),
-        };
-        self.db = Some(to.into_db());
-        restored
+    fn undo(&mut self, _to: NetlistSubject) -> Result<(), Diagnostic> {
+        // Nothing was committed: the transaction goes and the database is as it was.
+        self.txn = None;
+        Ok(())
     }
 }
 
@@ -272,11 +264,6 @@ impl Check<BitSubject, NetlistSubject> for TechmapRefinement {
         let check = CheckKnobs::from_values(&env.knobs)?;
         let sat = SatKnobs::from_values(&env.knobs)?;
         let opts = check_opts(env, &check, &sat);
-        env.job.charge(
-            u64::from(before.ir.node_count())
-                .max(1)
-                .saturating_mul(u64::from(opts.sim_words)),
-        )?;
         let _phase = env.live.phase("check");
         let design = after.design();
         let found = check_netlist_with(

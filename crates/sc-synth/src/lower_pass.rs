@@ -26,7 +26,7 @@ use sc_check::CheckKnobs;
 use sc_db::{DpRegionTable, LibSet};
 use sc_kernel::{Env, TaskKey, fail_in, split_failure};
 use sc_pass::{
-    Check, CheckKind, IrKind, Mismatch, OutputBy, PassMeta, Subject, SubjectCodes, Transition,
+    Check, CheckKind, IrKind, Mismatch, OutputBy, PassMeta, SubjectCodes, Transition,
 };
 
 use crate::dce::BitSubject;
@@ -198,8 +198,6 @@ impl Check<WordSubject, BitSubject> for LowerRefinement {
     ) -> Result<Vec<Mismatch>, Diagnostic> {
         let check = CheckKnobs::from_values(&env.knobs)?;
         let words = u32::try_from(check.sim_words).unwrap_or(u32::MAX);
-        env.job
-            .charge(before.work().saturating_mul(u64::from(words) * 64))?;
         let seed = env.rng(TaskKey(0)).next_u64();
         let _check = env.live.phase("self_check");
         let found = self_check_live(

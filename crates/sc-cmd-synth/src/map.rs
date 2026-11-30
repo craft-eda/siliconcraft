@@ -758,7 +758,6 @@ impl Command<Ctx> for MapCmd {
             Ok(l) => l,
             Err(diags) => return Err(fail(ctx, diags, "reading the usable library")),
         };
-        ctx.env.job.charge(u64::from(bit.node_count()).max(1))?;
         #[allow(
             clippy::expect_used,
             reason = "the knob registry keeps map.cut_size in 2..=6, map.priority_cuts in 1..=64"
@@ -773,13 +772,15 @@ impl Command<Ctx> for MapCmd {
             exact_passes: 2,
         };
         if map.scope != "all" {
+            ctx.env.job.charge(u64::from(bit.node_count()).max(1))?;
             let checks = self_check.then(|| sc_synth::check_opts(&ctx.env, &check, &sat));
             return run_scoped(ctx, &snap, bit, &lib, &map, &opts, checks.as_ref());
         }
         let aig_levels = Some(aig_levels(bit));
-        // The pass `techmap` runs through the runner: it verifies the Bit IR, maps and commits
-        // the netlist, verifies it and reads it back against the Bit IR. It is lent the database
-        // for the run, and the database comes back whether the pass succeeds or not.
+        // The pass `techmap` runs through the runner, which charges the job: it verifies the
+        // Bit IR, maps the netlist into a transaction, verifies it, reads it back against the
+        // Bit IR and then commits it. The pass borrows the database, so it is in `ctx.db`
+        // whether the pass succeeds, fails or panics, and a failed run committed nothing.
         let from = BitSubject {
             ir: bit.clone(),
             regions: design.dp_regions.clone(),
@@ -787,31 +788,29 @@ impl Command<Ctx> for MapCmd {
             tops: Vec::new(),
             kept: Vec::new(),
         };
-        let mut pass = Techmap::new(std::mem::take(&mut ctx.db), libs, &lib, &opts);
+        let mut pass = Techmap::new(&mut ctx.db, libs, &lib, &opts);
         let refinement = TechmapRefinement::default();
-        let made = run_transition(&mut ctx.env, &mut pass, &from, &refinement);
-        let to = match made {
-            Ok((to, _)) => to,
-            Err(e) => {
-                ctx.db = pass.take_db().unwrap_or_default();
-                // The notes of the mapping (`SYN0513`) are not lost with the netlist.
-                if let Some(m) = &pass.mapped {
-                    for note in &m.notes {
-                        ctx.env.emit(note.clone());
-                    }
+        // The frozen view of the netlist is not needed after the run: the database holds it.
+        let made = run_transition(&mut ctx.env, &mut pass, &from, &refinement).map(|_| ());
+        if let Err(e) = made {
+            // The notes of the mapping (`SYN0513`) are not lost with the netlist.
+            if let Some(m) = &pass.mapped {
+                for note in &m.notes {
+                    ctx.env.emit(note.clone());
                 }
-                for d in refinement.take_notes() {
-                    ctx.env.emit(d);
-                }
-                return Err(e);
             }
-        };
-        ctx.db = to.into_db();
+            for d in refinement.take_notes() {
+                ctx.env.emit(d);
+            }
+            return Err(e);
+        }
         for note in refinement.take_notes() {
             ctx.env.emit(note);
         }
         let counts = refinement.counts().map(|(proved, unproved)| (proved, unproved, 0u64));
-        let Some(mapped) = pass.mapped.take() else {
+        let mapped = pass.mapped.take();
+        drop(pass);
+        let Some(mapped) = mapped else {
             return Err(Diagnostic::new(
                 SYN0001,
                 "the pass techmap kept no mapping of the netlist it made",

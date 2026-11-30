@@ -194,24 +194,25 @@ pub trait Transition<S: Subject, T: Subject> {
     fn codes(&self) -> SubjectCodes;
 
     /// Makes the result from `from` and returns it with the evidence of the check. A result
-    /// that lives in a store with a journal (the netlist) is committed here and taken back by
-    /// [`Transition::undo`].
+    /// that lives in a store with a journal (the netlist) is either left pending and committed
+    /// by [`Transition::keep`], or committed here and taken back by [`Transition::undo`]; the
+    /// first leaves no trace of a failed pass.
     ///
     /// # Errors
     /// Any diagnostic that makes the pass fail. Nothing stays committed.
     fn run(&mut self, from: &S, env: &mut Env) -> Result<(T, Self::Evidence), Diagnostic>;
 
-    /// The result was verified and checked: lets go of what `run` pinned. The default has
-    /// nothing to release.
+    /// The result was verified and checked: makes it final (commits what `run` left pending, or
+    /// lets go of what it pinned). The default has nothing to do.
     ///
     /// # Errors
-    /// A diagnostic when it could not be released; the runner takes the result back and fails.
-    fn keep(&mut self, _to: &mut T) -> Result<(), Diagnostic> {
+    /// A diagnostic when it could not be done; the runner takes the result back and fails.
+    fn keep(&mut self, _to: &mut T, _env: &mut Env) -> Result<(), Diagnostic> {
         Ok(())
     }
 
-    /// The pass failed after `run` made `to`: takes back what `run` committed and gets the
-    /// store of `to` back, if the pass lent it. The default drops the result.
+    /// The pass failed after `run` made `to`: drops what `run` left pending and takes back what
+    /// it committed. The default drops the result.
     ///
     /// # Errors
     /// A diagnostic when it could not be taken back; the runner adds it to the error.
@@ -310,7 +311,7 @@ where
     let settled = settle(
         env, &meta, from, &to, None, &evidence, check, &codes, self_check,
     )
-    .and_then(|report| pass.keep(&mut to).map(|()| report));
+    .and_then(|report| pass.keep(&mut to, env).map(|()| report));
     match settled {
         Ok(report) => Ok((to, report)),
         Err(mut e) => {
