@@ -64,7 +64,7 @@ use crate::graph::{ArcKind, NONE, Values};
 use crate::incr::dirty::{plain, same_shape};
 use crate::para::{Estimator, Placed};
 use crate::path::{Acc, TNS_SCALE};
-use crate::prop::fwd::{cell_hop, drive_resistance, eval_reusing, id_row, sink_hop, slots};
+use crate::prop::fwd::{cell_hop, drive_resistance, eval_reusing_into, id_row, sink_hop, slots};
 use crate::prop::wire::{HypoPin, NetWire, hypothetical_net, sink_caps};
 use crate::prop::{ArcDelay, Arr, NAN_ARR, NetLoad, VInfo, VOut, exc, merge_into, out_edges};
 use crate::source::netlist::NetlistSource;
@@ -75,6 +75,8 @@ use crate::wire::Fallback;
 use crate::wire::ceff::arc_resistance;
 use sc_db::PlacementView;
 use sc_steiner::Lut;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::sync::Arc;
 
 /// A change to the design that an optimiser asks the timer to judge before it commits it.
@@ -172,6 +174,30 @@ pub(crate) struct Evaluated {
 pub(crate) struct ConeCheck {
     reached: Vec<Reach>,
     truncated: bool,
+}
+
+/// An entry of the frontier: the key of the vertex, the vertex and whether it computes in full.
+type FrontierEntry = ((u32, SrcPin), u32, bool);
+
+/// The buffers of the walk of a cone, kept by the timer between evaluations: cleared, never
+/// freed, so a trial allocates for what it holds beyond the largest cone so far. The peak is
+/// that of the largest cone. The results are placed in the order of the vertex IDs and the
+/// frontier is taken in the order of `Graph::key`, whatever the buffers held before.
+#[derive(Default)]
+pub(crate) struct ConeScratch {
+    /// The frontier, `(key, vertex, computes in full)`, smallest first.
+    frontier: BinaryHeap<Reverse<FrontierEntry>>,
+    /// The vertices of the level, with whether each computes in full.
+    batch: Vec<(u32, bool)>,
+    /// The vertices computed from the graph, and whether each reads its stored delays.
+    plain: Vec<u32>,
+    reuse: Vec<bool>,
+    /// The sinks that move behind the buffer.
+    moved: Vec<u32>,
+    /// The results, plain vertices first.
+    outs: Vec<VOut>,
+    /// The vertex of each result and its place in `outs`, sorted.
+    order: Vec<(u32, usize)>,
 }
 
 /// The values a cone wrote and the tables it patched, as they were.
@@ -890,28 +916,48 @@ impl Timer {
     fn propagate(
         &mut self,
         seeds: BTreeSet<u32>,
-        mut ends: BTreeSet<u32>,
+        ends: BTreeSet<u32>,
         hop: Option<&Hop>,
         limit: u32,
         job: &Job,
         j: &mut Journal,
     ) -> Result<Raw, Diagnostic> {
-        // The vertices that compute in full: the seeds (their loads, models or wire changed)
+        // The buffers of the walk are the timer's, cleared and kept between calls; a panic
+        // leaves them out of the timer, and the next call makes them again.
+        let mut sc = std::mem::take(&mut self.cone_scratch);
+        let out = self.propagate_in(&mut sc, (seeds, ends), hop, limit, job, j);
+        self.cone_scratch = sc;
+        out
+    }
+
+    /// [`Timer::propagate`] with the buffers `sc`.
+    fn propagate_in(
+        &mut self,
+        sc: &mut ConeScratch,
+        (seeds, mut ends): Touched,
+        hop: Option<&Hop>,
+        limit: u32,
+        job: &Job,
+        j: &mut Journal,
+    ) -> Result<Raw, Diagnostic> {
+        // The frontier is a heap of `(key, vertex, full)`, so a level comes out in the order of
+        // `Graph::key` and the entries of one vertex are next to each other. A vertex computes
+        // in full when one of its entries is: the seeds (their loads, models or wire changed)
         // and every target of a vertex whose slew changed. Any other vertex of the cone has
         // only arrivals changed at its fan-in, as in the commit, and reads its stored delays.
-        let mut full: BTreeSet<u32> = seeds.clone();
-        let mut frontier: BTreeSet<((u32, SrcPin), u32)> = seeds
-            .into_iter()
-            .filter(|&v| self.graph.is_live(v))
-            .map(|v| (self.graph.key(v), v))
-            .collect();
+        sc.frontier.clear();
+        for v in seeds {
+            if self.graph.is_live(v) {
+                sc.frontier.push(Reverse((self.graph.key(v), v, true)));
+            }
+        }
         let limit = limit as usize;
         let mut done = 0_usize;
         let mut truncated = false;
         let mut held = false;
         #[cfg(test)]
         let mut levels = 0_usize;
-        while let Some(&((level, _), _)) = frontier.first() {
+        while let Some(&Reverse(((level, _), _, _))) = sc.frontier.peek() {
             #[cfg(test)]
             {
                 assert!(
@@ -925,71 +971,60 @@ impl Timer {
                 truncated = true;
                 break;
             }
-            let mut batch: Vec<u32> = frontier
-                .iter()
-                .take_while(|e| e.0.0 == level)
-                .map(|e| e.1)
-                .collect();
-            if batch.len() > room {
-                batch.truncate(room);
+            sc.batch.clear();
+            while let Some(&Reverse((key, v, full))) = sc.frontier.peek() {
+                if key.0 != level {
+                    break;
+                }
+                sc.frontier.pop();
+                match sc.batch.last_mut() {
+                    Some(last) if last.0 == v => last.1 |= full,
+                    _ => sc.batch.push((v, full)),
+                }
+            }
+            if sc.batch.len() > room {
+                sc.batch.truncate(room);
                 truncated = true;
             }
-            job.charge(batch.len() as u64)?;
-            for &v in &batch {
-                frontier.remove(&(self.graph.key(v), v));
+            job.charge(sc.batch.len() as u64)?;
+            done += sc.batch.len();
+            sc.plain.clear();
+            sc.reuse.clear();
+            sc.moved.clear();
+            for &(v, full) in &sc.batch {
+                if hop.is_some_and(|h| h.moved.contains_key(&v)) {
+                    sc.moved.push(v);
+                } else {
+                    sc.plain.push(v);
+                    sc.reuse.push(!full);
+                }
             }
-            done += batch.len();
-            let (moved, plain): (Vec<u32>, Vec<u32>) = batch
-                .iter()
-                .partition(|v| hop.is_some_and(|h| h.moved.contains_key(v)));
-            let mut outs: BTreeMap<u32, VOut> = BTreeMap::new();
             {
                 let env = self.env();
-                let reuse: Vec<bool> = plain.iter().map(|v| !full.contains(v)).collect();
-                let done_outs = eval_reusing(
+                eval_reusing_into(
                     &env,
                     &self.sv[self.cur].vals,
                     &self.sv[self.cur].tags,
-                    &plain,
-                    &reuse,
+                    (&sc.plain, &sc.reuse),
                     &self.sv[self.cur].arc_delay,
                     self.grain,
+                    &mut sc.outs,
                 );
-                outs.extend(plain.iter().copied().zip(done_outs));
             }
             if let Some(h) = hop {
-                for &m in &moved {
-                    outs.insert(m, self.buffer_out(h, m));
+                for &m in &sc.moved {
+                    sc.outs.push(self.buffer_out(h, m));
                 }
             }
-            for (&v, o) in &outs {
-                let (changed, slew_changed) = self.cone_place(v, o, j)?;
+            // The results are placed in the order of the vertex IDs.
+            sc.order.clear();
+            sc.order
+                .extend(sc.plain.iter().chain(&sc.moved).copied().zip(0..));
+            sc.order.sort_unstable();
+            for &(v, k) in &sc.order {
+                let (changed, slew_changed) = self.cone_place(v, &sc.outs[k], j)?;
                 if changed {
-                    let all: Vec<u32> = self
-                        .graph
-                        .fanout
-                        .row(v as usize)
-                        .iter()
-                        .map(|a| a.0 as usize)
-                        .filter(|&ai| {
-                            !self.graph.arcs.disabled[ai]
-                                && !matches!(self.graph.arcs.kind[ai], ArcKind::Check(_))
-                        })
-                        .map(|ai| self.graph.arcs.to[ai])
-                        .filter(|&t| self.graph.is_live(t))
-                        .collect();
-                    // A target not above the vertex is behind a cut arc (a latch output):
-                    // its departure is held, and the cone does not show the whole effect.
-                    let (targets, behind): (Vec<u32>, Vec<u32>) = all.into_iter().partition(|&t| {
-                        self.graph.vlevel[t as usize] > self.graph.vlevel[v as usize]
-                    });
-                    held |= !behind.is_empty();
-                    for t in targets {
-                        if slew_changed {
-                            full.insert(t);
-                        }
-                        frontier.insert((self.graph.key(t), t));
-                    }
+                    held |= self.push_targets(v, slew_changed, &mut sc.frontier);
                     if self.ep_of[v as usize] != NONE {
                         ends.insert(self.ep_of[v as usize]);
                     }
@@ -999,8 +1034,16 @@ impl Timer {
                 break;
             }
         }
-        // The slack of the endpoints the cone reached, from their check rows as they would
-        // be.
+        let news = self.reached_slacks(ends);
+        Ok(Raw {
+            news,
+            truncated: truncated || held,
+        })
+    }
+
+    /// The slack of the endpoints `ends` the cone reached, from their check rows as they would
+    /// be.
+    fn reached_slacks(&self, ends: BTreeSet<u32>) -> Vec<(u32, [f64; 2])> {
         let mut news = Vec::new();
         for ei in ends {
             let e = ei as usize;
@@ -1016,10 +1059,36 @@ impl Timer {
             }
             news.push((ei, self.setup_slack(e, Some(&row))));
         }
-        Ok(Raw {
-            news,
-            truncated: truncated || held,
-        })
+        news
+    }
+
+    /// Puts the targets of vertex `v`, which changed a bit, on `frontier`, to compute in full
+    /// when its slew changed. `true` when a target is not above `v`: it is behind a cut arc (a
+    /// latch output), its departure is held, and the cone does not show the whole effect.
+    fn push_targets(
+        &self,
+        v: u32,
+        slew_changed: bool,
+        frontier: &mut BinaryHeap<Reverse<FrontierEntry>>,
+    ) -> bool {
+        let mut held = false;
+        for a in self.graph.fanout.row(v as usize) {
+            let ai = a.0 as usize;
+            if self.graph.arcs.disabled[ai] || matches!(self.graph.arcs.kind[ai], ArcKind::Check(_))
+            {
+                continue;
+            }
+            let t = self.graph.arcs.to[ai];
+            if !self.graph.is_live(t) {
+                continue;
+            }
+            if self.graph.vlevel[t as usize] > self.graph.vlevel[v as usize] {
+                frontier.push(Reverse((self.graph.key(t), t, slew_changed)));
+            } else {
+                held = true;
+            }
+        }
+        held
     }
 
     /// The arrivals, slew and arc delays of vertex `v` that the cone computed, written in

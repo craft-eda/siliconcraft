@@ -209,6 +209,8 @@ pub struct Timer {
     pub(crate) full_runs: u64,
     /// The moves evaluated since the last sync, with their answers (`incr::cone`).
     pub(crate) last_eval: BTreeMap<(usize, crate::incr::cone::Move), crate::incr::cone::Evaluated>,
+    /// The buffers of the walk of a cone, kept between evaluations.
+    pub(crate) cone_scratch: crate::incr::cone::ConeScratch,
     /// How the evaluated moves compared with their commits.
     pub(crate) cone_stats: crate::incr::cone::ConeStats,
 }
@@ -1114,6 +1116,7 @@ impl Timer {
                 .saturating_add(u32::try_from(n_latches).unwrap_or(u32::MAX)),
             full_runs: 0,
             last_eval: BTreeMap::new(),
+            cone_scratch: crate::incr::cone::ConeScratch::default(),
             cone_stats: crate::incr::cone::ConeStats::default(),
         };
         Ok((timer, diags))

@@ -1030,14 +1030,31 @@ pub fn eval_reusing(
     stored: &ArcDelays,
     grain: usize,
 ) -> Vec<VOut> {
-    let mut outs: Vec<VOut> = vec![VOut::new(); verts.len()];
-    for_chunks_mut(&mut outs, grain, |start, chunk| {
+    let mut outs = Vec::new();
+    eval_reusing_into(env, vals, tags, (verts, reuse), stored, grain, &mut outs);
+    outs
+}
+
+/// [`eval_reusing`] into `outs`, which is cleared first and keeps its room; `work` is the
+/// vertices and the flags of `reuse`.
+pub fn eval_reusing_into(
+    env: &Env<'_>,
+    vals: &Values,
+    tags: &TagTable,
+    work: (&[u32], &[bool]),
+    stored: &ArcDelays,
+    grain: usize,
+    outs: &mut Vec<VOut>,
+) {
+    let (verts, reuse) = work;
+    outs.clear();
+    outs.resize_with(verts.len(), VOut::new);
+    for_chunks_mut(outs, grain, |start, chunk| {
         for (k, o) in chunk.iter_mut().enumerate() {
             let i = start + k;
             *o = compute_vertex(env, vals, tags, verts[i], reuse[i].then_some(stored));
         }
     });
-    outs
 }
 
 /// The tags of a vertex result with their IDs, sorted by ID; `None` when a tag has no ID.
