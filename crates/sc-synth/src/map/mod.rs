@@ -236,12 +236,14 @@ pub fn map_design_live(
             let _p = cover_live.map(|l| l.phase("demands"));
             netlist::demands(work_ref, m, map, libs)?
         };
+        let roles = netlist::role_nodes(work_ref, m);
         let (cover, stats, exact) = area_cover(
             work_ref,
             m,
             opts,
             lib,
             &demands,
+            &roles,
             &seq::flop_twins(work_ref, m, map, lib),
             chunk_cost,
             cover_live,
@@ -327,6 +329,7 @@ fn area_cover(
     opts: &MapOpts,
     lib: &MatchLib,
     demands: &[sc_bit::Lit],
+    roles: &[u32],
     flop_qn: &[(u32, FlopTwin)],
     chunk_cost: u64,
     live: Option<&Live>,
@@ -341,6 +344,7 @@ fn area_cover(
         cuts: &cuts,
         lib,
         demands,
+        role_nodes: roles,
         groups: &groups,
         exact: opts.exact_passes,
         flop_qn,

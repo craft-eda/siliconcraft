@@ -7,7 +7,8 @@
 //! as its inputs, in node order. An output is one per distinct literal, in order of first demand:
 //! a literal that several pins or ports read is one output (a mapper given it twice would build
 //! its driver twice), and `CutDump::demand_po` says which output each demand reads. An `xor`
-//! node is three ANDs, as in every export of the Bit IR.
+//! node is three ANDs, as in every export of the Bit IR. The role signals of arithmetic regions are
+//! not demands of the cover (they need a net in either phase), so the dump lists none.
 //!
 //! Nothing here reads a knob or writes a file: the caller decides where the bytes go. The result
 //! is the same at any thread count (one task per module, merged in module order).
@@ -68,8 +69,6 @@ pub fn cut_dump(
     try_map(&items, |_, &(m, map)| {
         let demands = netlist::demands(work_ref, m, map, libs)?;
         let base = map.demand_sinks(work_ref, m);
-        let taken: std::collections::BTreeSet<u32> =
-            base.iter().map(|(_, l)| l.node().raw()).collect();
         let sinks = base
             .into_iter()
             .map(|(s, _)| match s {
@@ -83,12 +82,6 @@ pub fn cut_dump(
                     format!("Pin({}.{pin_name})", master.name)
                 }
             })
-            // The role demands of an arithmetic mark have no sink of their own.
-            .chain(
-                netlist::role_demands(work_ref, m, &taken)
-                    .into_iter()
-                    .map(|_| "Role".to_owned()),
-            )
             .collect();
         let (outputs, demand_po) = distinct(&demands);
         Ok(CutDump {

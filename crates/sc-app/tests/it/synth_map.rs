@@ -1662,6 +1662,13 @@ fn chain_in_region(marked: bool) -> (Ctx, sc_bit::Lit) {
     chain_in_region_as(marked, sc_db::ArithKind::Add)
 }
 
+/// The net of the signal `t` in the phase the map made it, and whether it is the complement.
+fn role_net(m: &sc_synth::ModuleNets, t: sc_bit::Lit) -> Option<(sc_core::id::NetId, bool)> {
+    m.net(t)
+        .map(|n| (n, false))
+        .or_else(|| m.net(t.not()).map(|n| (n, true)))
+}
+
 /// `chain_in_region` with the region of the kind `kind`: an adder has the roles `A(0)` and
 /// `Sum(0)`, the read of a memory the roles `Row(0, 0)` and `RData(0)`.
 #[allow(
@@ -1687,6 +1694,11 @@ fn chain_in_region_as(marked: bool, kind: sc_db::ArithKind) -> (Ctx, sc_bit::Lit
         };
         ir.set_arith_ports(m, r0, roles);
     }
+    (region_ctx(&reg, ir, kind), t)
+}
+
+/// A session that holds `ir` and one region record of the kind `kind`, with the self-checks on.
+fn region_ctx(reg: &Registry, ir: BitIr, kind: sc_db::ArithKind) -> Ctx {
     let mut c = Ctx::new(Db::new());
     let mut knobs = KnobValues::new();
     for k in reg.knobs() {
@@ -1706,7 +1718,7 @@ fn chain_in_region_as(marked: bool, kind: sc_db::ArithKind) -> (Ctx, sc_bit::Lit
     tx.add_dp_region_with("add", rec);
     tx.set_extension(Arc::new(ir)).unwrap();
     let _ = tx.commit("setup");
-    (c, t)
+    c
 }
 
 #[test]
@@ -1722,12 +1734,13 @@ fn the_data_net_of_an_array_read_survives_the_mapping_and_the_ports_name_it() {
         .ext::<sc_synth::StoredLitNets>(&sc_synth::LIT_NETS)
         .unwrap()
         .lit_nets();
-    let net_t = table.modules[0].net(t).expect("the data bit has a net");
+    // The role asks for a net in either phase: the cheaper one, the port says which.
+    let (net_t, inverted) = role_net(&table.modules[0], t).expect("the data bit has a net");
     let r0 = sc_core::id::DpRegionId::new(0);
     let ports = snap.design.dp_regions.ports(r0);
     let roles: Vec<sc_db::Role> = ports.iter().map(|p| p.0).collect();
     assert_eq!(roles, vec![sc_db::Role::Row(0, 0), sc_db::Role::RData(0)]);
-    assert_eq!(ports[1].1, Some(net_t));
+    assert_eq!((ports[1].1, ports[1].2), (Some(net_t), inverted));
     // The record keeps its kind and the row select (an input) has its net too.
     assert_eq!(
         snap.design.dp_regions.record(r0).map(|r| r.kind),
@@ -1753,12 +1766,13 @@ fn a_role_net_is_never_absorbed_into_a_cell_and_the_ports_name_it() {
         .ext::<sc_synth::StoredLitNets>(&sc_synth::LIT_NETS)
         .unwrap()
         .lit_nets();
-    let net_t = table.modules[0].net(t).expect("the role signal has a net");
+    // The role asks for a net in either phase: the cheaper one, the port says which.
+    let (net_t, inverted) = role_net(&table.modules[0], t).expect("the role signal has a net");
     let r0 = sc_core::id::DpRegionId::new(0);
     let ports = snap.design.dp_regions.ports(r0);
     let roles: Vec<sc_db::Role> = ports.iter().map(|p| p.0).collect();
     assert_eq!(roles, vec![sc_db::Role::A(0), sc_db::Role::Sum(0)]);
-    assert_eq!(ports[1].1, Some(net_t));
+    assert_eq!((ports[1].1, ports[1].2), (Some(net_t), inverted));
     assert!(snap.design.nets.is_alive(net_t));
     // The cells of the region carry its tag.
     let tagged = (0..snap.design.insts.len())
@@ -1781,7 +1795,7 @@ fn a_role_net_is_never_absorbed_into_a_cell_and_the_ports_name_it() {
             .count()
     };
     assert!(
-        table2.modules[0].net(t2).is_none() || cells(&snap2.design) < cells(&snap.design),
+        role_net(&table2.modules[0], t2).is_none() || cells(&snap2.design) < cells(&snap.design),
         "the role costs a cell or the plain map kept the net anyway"
     );
 }

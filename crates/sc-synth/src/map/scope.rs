@@ -366,6 +366,7 @@ pub fn cover_region(
         relax: run.relax,
     };
     let input = CoverInput {
+        role_nodes: &[],
         ir: &sub,
         module: sm,
         cuts: &cuts,

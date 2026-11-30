@@ -82,6 +82,7 @@ pub(in crate::map) struct Run<'a, L: CellSet + ?Sized> {
     pub cuts: &'a Cuts,
     pub lib: &'a L,
     pub demands: &'a [Lit],
+    pub role_nodes: &'a [u32],
     pub groups: &'a [Group],
     pub exact: u8,
     pub flop_qn: &'a [(u32, FlopTwin)],
@@ -98,6 +99,7 @@ impl<'a> CoverInput<'a> {
             cuts: self.cuts,
             lib: self.lib,
             demands: self.demands,
+            role_nodes: self.role_nodes,
             groups: self.groups,
             exact: self.exact,
             flop_qn: self.flop_qn,
@@ -159,6 +161,7 @@ pub(in crate::map) fn cover_run<L: CellSet + ?Sized, O: Objective<Value = f64, M
         cuts,
         lib,
         demands,
+        role_nodes,
         groups,
         exact,
         flop_qn,
@@ -181,9 +184,11 @@ pub(in crate::map) fn cover_run<L: CellSet + ?Sized, O: Objective<Value = f64, M
     {
         return Err(st.explain(ir, m, cuts, lib, *d));
     }
+    let pinned;
     {
         let _p = phase(live, "references");
         st.select(&mut led, demands);
+        pinned = st.select_roles(&mut led, role_nodes);
     }
     let mut passes = vec![st.objective(&led)];
     let mut rounds = [RoundStats::default(); 2];
@@ -205,6 +210,7 @@ pub(in crate::map) fn cover_run<L: CellSet + ?Sized, O: Objective<Value = f64, M
         }
         passes.push(st.objective(&led));
     }
+    st.release_roles(&mut led, &pinned);
     let (gates, wires, flop_qn) = {
         let _p = phase(live, "emit");
         st.emit(&led)
@@ -753,7 +759,7 @@ impl<'a, O: Objective> State<'a, O> {
     }
 
     /// The local index of the node with ID `raw`.
-    fn loc(&self, raw: u32) -> usize {
+    pub(super) fn loc(&self, raw: u32) -> usize {
         self.ids
             .binary_search(&raw)
             .expect("a node the cover knows")
@@ -1063,7 +1069,7 @@ impl<'a, O: Objective> State<'a, O> {
 
     /// Adds (`up`) or removes one use of (`n`, `p`). Returns the area of the cells that this
     /// starts or stops using.
-    fn bump(&self, l: &mut impl Ledger, n: usize, p: usize, up: bool) -> f64 {
+    pub(super) fn bump(&self, l: &mut impl Ledger, n: usize, p: usize, up: bool) -> f64 {
         let mut total = 0.0;
         let mut stack = vec![(n, p)];
         while let Some((n, p)) = stack.pop() {
@@ -1125,6 +1131,74 @@ impl<'a, O: Objective> State<'a, O> {
                 usize::from(d.is_compl()),
                 true,
             );
+        }
+    }
+
+    /// Holds one use of each role node, in a phase that exists: the phase a demand already reads
+    /// (the positive one when both), else the phase with the better flow value (the positive one
+    /// on a tie). The held use keeps the node a net for the exact passes, which may otherwise
+    /// absorb it into the cells that read it; it adds no cell when a demand reads the node. The
+    /// writer accepts the net of either phase. Call after [`State::select`]; the pairs of node and
+    /// phase that it returns go to [`State::release_roles`] after the exact passes.
+    pub(in crate::map) fn select_roles(
+        &self,
+        led: &mut Global,
+        roles: &[u32],
+    ) -> Vec<(usize, usize)> {
+        let mut held = Vec::new();
+        for &raw in roles {
+            let Ok(n) = self.ids.binary_search(&raw) else {
+                continue;
+            };
+            if !(self.ok[n][0] || self.ok[n][1]) {
+                continue;
+            }
+            let p = if led.refs[n][0] > 0 {
+                0
+            } else if led.refs[n][1] > 0 {
+                1
+            } else {
+                usize::from(
+                    self.ok[n][1]
+                        && (!self.ok[n][0] || self.obj.better(&self.af[n][1], &self.af[n][0])),
+                )
+            };
+            self.bump(led, n, p, true);
+            held.push((n, p));
+        }
+        held
+    }
+
+    /// Lets go of the held uses of roles that the exact passes made useless, then holds again
+    /// what that left without a net. A held phase goes when the pin is its only use and
+    /// something other than its own implementation reads the other phase (an inverter on the
+    /// other phase is a use of it, and releasing the inverter takes that use away). A release can
+    /// take the last use of another role node (the carry of one adder feeds the next), so after
+    /// each round the held uses of the nodes with no use in either phase are taken again, in
+    /// node order, and the rounds go on until nothing changes (at most one round per role more
+    /// than there are roles).
+    pub(in crate::map) fn release_roles(&self, led: &mut Global, held: &[(usize, usize)]) {
+        let mut released = vec![false; held.len()];
+        for _ in 0..=held.len() {
+            let mut changed = false;
+            for (i, &(n, p)) in held.iter().enumerate() {
+                let own = u32::from(led.imp[n][p] == Imp::Inv);
+                if !released[i] && led.refs[n][p] == 1 && led.refs[n][1 - p] > own {
+                    self.bump(led, n, p, false);
+                    released[i] = true;
+                    changed = true;
+                }
+            }
+            for (i, &(n, p)) in held.iter().enumerate() {
+                if released[i] && led.refs[n] == [0; 2] {
+                    self.bump(led, n, p, true);
+                    released[i] = false;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
         }
     }
 

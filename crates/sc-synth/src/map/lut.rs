@@ -340,6 +340,7 @@ pub fn lut_cover(
         lib: &LutCells,
         demands: &demands,
         groups: &[],
+        role_nodes: &[],
         exact: opts.exact_passes,
         flop_qn: &[],
         live: None,

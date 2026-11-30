@@ -50,6 +50,10 @@ pub struct CoverInput<'a> {
     pub lib: &'a MatchLib,
     /// The literals the cover must implement.
     pub demands: &'a [Lit],
+    /// The nodes (raw IDs) of the arithmetic role signals that are gates: each needs a net in
+    /// either phase, not a cell of a phase of its own. The area cover takes a use of one in its
+    /// phase a demand reads, or the cheaper one when none does. The delay cover reads none.
+    pub role_nodes: &'a [u32],
     /// The cells with several outputs the cover may take.
     pub groups: &'a [Group],
     /// The exact passes after the area-flow pass.

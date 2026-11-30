@@ -316,6 +316,7 @@ pub fn cover_groups_counted(
     groups: &[Group],
 ) -> Result<(Cover, u64), Diagnostic> {
     let input = CoverInput {
+        role_nodes: &[],
         ir,
         module: m,
         cuts,
@@ -396,6 +397,7 @@ pub fn cover_timed_groups(
     groups: &[Group],
 ) -> Result<Cover, Diagnostic> {
     let input = CoverInput {
+        role_nodes: &[],
         ir,
         module: m,
         cuts,

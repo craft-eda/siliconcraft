@@ -18,8 +18,11 @@ use super::RoundStats;
 use super::body::{Body, Kind};
 use super::cands::{Candidates, Packed};
 use super::cuts::{self as engine_cuts, Limits};
+use super::ledger::{Global, Imp};
 use super::objective::Objective;
-use super::state::{ExactMode, Probe, cover_on, cover_with, group_roots, visit_probe};
+use super::state::{
+    AREA_VISIT, ExactMode, Probe, State, cover_on, cover_with, group_roots, visit_probe,
+};
 use super::{CoverInput, CoverResult};
 use crate::map::cost::{MinArea, Site};
 use crate::map::cover::cover;
@@ -718,6 +721,7 @@ fn run_chunked<O: Objective<Value = f64, Mark = ()>>(
     let cuts = priced_cuts(ir, m);
     let demands = [out];
     let input = CoverInput {
+        role_nodes: &[],
         ir,
         module: m,
         cuts: &cuts,
@@ -909,6 +913,7 @@ fn probe(ir: &BitIr, m: BModuleId, which: Probe, chunk_cost: u64) -> Vec<(u32, [
         .map(|&n| Lit::new(n, false))
         .collect();
     let input = CoverInput {
+        role_nodes: &[],
         ir,
         module: m,
         cuts: &cuts,
@@ -961,6 +966,7 @@ fn roots_under(ir: &BitIr, m: BModuleId, demands: &[Lit], which: Probe) -> Vec<(
     let cuts = priced_cuts(ir, m);
     let (groups, _) = find_in(ir, &cuts, lib(), TASK_COST);
     let input = CoverInput {
+        role_nodes: &[],
         ir,
         module: m,
         cuts: &cuts,
@@ -1058,6 +1064,7 @@ fn area_cover_in(
     let cost = MinArea::new(lib());
     let obj = crate::map::objective::AreaObjective::new(&cost, &[]);
     let input = CoverInput {
+        role_nodes: &[],
         ir,
         module: m,
         cuts,
@@ -1244,6 +1251,7 @@ fn default_cover(
         let cost = MinArea::new(lib());
         let obj = crate::map::objective::AreaObjective::new(&cost, &[]);
         let input = CoverInput {
+            role_nodes: &[],
             ir,
             module: m,
             cuts,
@@ -1309,6 +1317,7 @@ fn the_default_path_gives_one_cover_at_every_thread_count() {
 fn unit_cover(ir: &BitIr, m: BModuleId, outputs: &[Lit], mode: ExactMode) -> CoverResult {
     let cuts = priced_cuts(ir, m);
     let input = CoverInput {
+        role_nodes: &[],
         ir,
         module: m,
         cuts: &cuts,
@@ -1396,4 +1405,143 @@ fn a_tie_of_equal_cost_takes_the_shallower_cover() {
             );
         }
     }
+}
+
+/// The area cover of `ir` for `outputs` with the role nodes `roles`.
+fn cover_with_roles(ir: &BitIr, m: BModuleId, outputs: &[Lit], roles: &[u32]) -> CoverResult {
+    let cuts = priced_cuts(ir, m);
+    let cost = MinArea::new(lib());
+    let obj = crate::map::objective::AreaObjective::new(&cost, &[]);
+    let input = CoverInput {
+        role_nodes: roles,
+        ir,
+        module: m,
+        cuts: &cuts,
+        lib: lib(),
+        demands: outputs,
+        groups: &[],
+        exact: 2,
+        flop_qn: &[],
+        timed: None,
+        live: None,
+        chunk_cost: TASK_COST,
+    };
+    cover_with(&input, &obj, ExactMode::Serial).unwrap()
+}
+
+/// A role node needs a net in either phase and no cell of a phase of its own: when a demand
+/// already reads it (in any phase) the roles add no gate, and when nothing reads it the roles add
+/// the one gate that makes its net.
+#[test]
+fn a_role_node_adds_a_gate_only_when_no_demand_reads_it() {
+    let (mut ir, m, i) = module(3);
+    let t = ir.and(m, i[0], i[1], None).unwrap();
+    let u = ir.and(m, i[1], i[2], None).unwrap();
+    ir.add_output(m, "t", 0, t).unwrap();
+    // `t` is an output in its positive phase: read, so the role adds nothing. A role in the
+    // cheaper phase of its own, the complement, would add a `nand` that nothing reads.
+    let plain = cover_with_roles(&ir, m, &[t], &[]);
+    assert_eq!(plain.cover.gates.len(), 1, "{:?}", plain.cover.gates);
+    let read = cover_with_roles(&ir, m, &[t], &[t.node().raw()]);
+    assert!(same_cover(&read, &plain), "{:?}", read.cover.gates);
+    // `u` is read by nothing: one gate for its net.
+    let lone = cover_with_roles(&ir, m, &[t], &[u.node().raw()]);
+    assert_eq!(lone.cover.gates.len(), 2, "{:?}", lone.cover.gates);
+}
+
+/// Runs `f` on the state of the area cover of `ir` after the flow pass and the selection of
+/// `demands`, with the ledger.
+fn with_state<R>(
+    ir: &BitIr,
+    m: BModuleId,
+    demands: &[Lit],
+    f: impl FnOnce(&State<'_, crate::map::objective::AreaObjective<'_, MinArea>>, Global) -> R,
+) -> R {
+    let cuts = priced_cuts(ir, m);
+    let cost = MinArea::new(lib());
+    let obj = crate::map::objective::AreaObjective::new(&cost, &[]);
+    let (mut st, mut led) = State::new(
+        ir,
+        &cuts,
+        lib(),
+        demands,
+        &[],
+        &[],
+        &obj,
+        TASK_COST,
+        AREA_VISIT,
+    );
+    st.flow(&mut led);
+    st.select(&mut led, demands);
+    f(&st, led)
+}
+
+/// The readers of a role node move to the other phase in the exact passes: the held use is the
+/// only use of its phase, so it is released, and the node keeps its net in the phase they read.
+#[test]
+fn a_held_role_is_released_when_the_readers_moved_to_the_other_phase() {
+    let (mut ir, m, i) = module(2);
+    let t = ir.and(m, i[0], i[1], None).unwrap();
+    ir.add_output(m, "t", 0, t).unwrap();
+    with_state(&ir, m, &[], |st, mut led| {
+        let n = st.loc(t.node().raw());
+        let held = st.select_roles(&mut led, &[t.node().raw()]);
+        let [(h, p)] = held[..] else {
+            panic!("{held:?}")
+        };
+        assert_eq!(h, n);
+        assert_eq!(led.refs[n][p], 1);
+        st.bump(&mut led, n, 1 - p, true);
+        st.release_roles(&mut led, &held);
+        assert_eq!(led.refs[n][p], 0, "the held phase is released");
+        assert!(led.refs[n][1 - p] > 0, "the node keeps a net");
+    });
+}
+
+/// The held phase is an inverter of the other phase: the inverter is the only use of the other
+/// phase, so releasing the held phase would leave the node without a net.
+#[test]
+fn a_held_role_that_is_an_inverter_keeps_its_net() {
+    let (mut ir, m, i) = module(2);
+    let t = ir.and(m, i[0], i[1], None).unwrap();
+    ir.add_output(m, "t", 0, t).unwrap();
+    with_state(&ir, m, &[], |st, mut led| {
+        let n = st.loc(t.node().raw());
+        let (p, q) = (0, 1);
+        // Phase `q` is the cell, phase `p` an inverter of it, and the held use is the only use
+        // of `p`; the inverter is the only use of `q`.
+        st.bump(&mut led, n, q, true);
+        led.imp[n][p] = Imp::Inv;
+        led.refs[n][p] = 1;
+        assert_eq!(led.refs[n][q], 1);
+        st.release_roles(&mut led, &[(n, p)]);
+        assert_ne!(led.refs[n], [0; 2], "the node has a net");
+        assert_eq!(led.refs[n][p], 1, "the held inverter stays");
+    });
+}
+
+/// A release can take the last use of a node that was released before it (the next adder reads
+/// the carry of the one before): the node is held again, so the exact passes' result keeps a net
+/// for every role.
+#[test]
+fn a_release_that_takes_the_last_use_of_an_earlier_role_holds_it_again() {
+    let (mut ir, m, i) = module(3);
+    let a = ir.xor(m, i[0], i[1], None).unwrap();
+    let b = ir.and(m, a, i[2], None).unwrap();
+    ir.add_output(m, "b", 0, b).unwrap();
+    with_state(&ir, m, &[], |st, mut led| {
+        let (na, nb) = (st.loc(a.node().raw()), st.loc(b.node().raw()));
+        assert!(na < nb);
+        // `b` is read in phase 0 by something that reads nothing of `a`; its held phase 1
+        // is a cell that reads `a` in phase 0. `a` is held in phase 1.
+        led.refs[nb][0] = 1;
+        led.imp[nb][0] = Imp::None;
+        st.bump(&mut led, nb, 1, true);
+        st.bump(&mut led, na, 1, true);
+        assert_ne!(led.imp[nb][1], Imp::Inv);
+        assert_eq!(led.refs[na][0], 1, "the cell of `b` reads `a`");
+        st.release_roles(&mut led, &[(na, 1), (nb, 1)]);
+        assert_ne!(led.refs[na], [0; 2], "`a` has a net");
+        assert_ne!(led.refs[nb], [0; 2], "`b` has a net");
+    });
 }
