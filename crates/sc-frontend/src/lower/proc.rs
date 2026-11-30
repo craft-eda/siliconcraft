@@ -877,6 +877,16 @@ fn op(cx: &mut Cx<'_>, spec: OpSpec<'_>, span: &Span) -> R<ValueId> {
     crate::lower::expr::support::emit_op(cx, spec, span)
 }
 
+/// Gives the register or latch that makes `q` the keep flag when the variable `var` is declared
+/// with `(* keep *)`.
+fn mark_keep(cx: &mut Cx<'_>, var: u32, q: ValueId) -> R<()> {
+    if cx.md.vars.get(var as usize).is_some_and(|v| v.keep) {
+        let o = cx.ir.value_op(q);
+        cx.ir.set_op_keep(o, true)?;
+    }
+    Ok(())
+}
+
 fn cut(cx: &mut Cx<'_>, s: &Seg, a: u32, b: u32, span: &Span) -> R<ValueId> {
     crate::lower::expr::support::slice_value(cx, s.value, a - s.lo, b - a, span)
 }
@@ -995,6 +1005,7 @@ fn comb(
                     },
                     &span,
                 )?;
+                mark_keep(cx, var, q)?;
                 parts.push(q);
                 let e = latched.entry(var).or_default();
                 e.0.push((a, b));
@@ -1723,7 +1734,7 @@ fn ff(
                 (None, _) => (next, None),
             };
             let name = seq_name(cx, d, var, ga, gb)?;
-            outs.push(op(
+            let q = op(
                 cx,
                 OpSpec::Reg {
                     name: &name,
@@ -1733,7 +1744,9 @@ fn ff(
                     reset,
                 },
                 &span,
-            )?);
+            )?;
+            mark_keep(cx, var, q)?;
+            outs.push(q);
         }
         let whole = concat(cx, &outs, &span)?;
         d.drive(cx, var, lo, hi - lo, whole, &span)?;

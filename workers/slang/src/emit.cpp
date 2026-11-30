@@ -296,6 +296,8 @@ struct VarRec {
     uint32_t ty = 0;
     std::optional<uint32_t> init;
     Sp span;
+    // The declaration carries `(* keep *)`, `(* keep = 1 *)` or `(* keep = "true" *)`.
+    bool keep = false;
 };
 
 // The state of the module that is being emitted.
@@ -2790,6 +2792,22 @@ static std::string genName(const GenerateBlockSymbol& g) {
     return escName(g.getExternalName());
 }
 
+// True when the declaration of `s` carries the attribute `keep` with no value, a true integer
+// value (`keep = 1`) or the string "true" (IEEE 1800-2023 5.12; the meaning of `keep` is the
+// worker's, as for other tools that read it).
+static bool declaresKeep(Compilation& comp, const Symbol& s) {
+    for (auto* a : comp.getAttributes(s)) {
+        if (a->name != "keep") continue;
+        const ConstantValue& v = a->getValue();
+        if (v.isString()) {
+            if (v.str() == "true") return true;
+        } else if (v.isInteger() && v.isTrue()) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // True for a variable declared in a block of a procedure that is static by default: it keeps
 // its value between runs of the procedure, so it is a variable of the module.
 static bool isStaticProcLocal(const Symbol& s) {
@@ -2894,6 +2912,7 @@ uint32_t Emitter::registerVar(const Symbol& s, const std::string& name, bool mod
             rec.name = name + "$redefined" + std::to_string(k);
     }
     rec.span = sp;
+    rec.keep = declaresKeep(comp_, s);
     rec.kind = moduleLevel ? "variable" : "local";
     const Type* type = nullptr;
     bool unsup = false;
@@ -3914,6 +3933,10 @@ std::string Emitter::emitModule(uint32_t index) {
         w.key("ty");
         w.u64(v.ty);
         putOpt(w, "init", v.init);
+        if (v.keep) {
+            w.key("keep");
+            w.boolean(true);
+        }
         putSpan(w, v.span);
         w.endObject();
     }

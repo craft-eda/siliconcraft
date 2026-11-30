@@ -108,3 +108,7 @@ A loop of more than 65536 iterations in one procedure is `RTL0209`, and more tha
 - A design needs an `inout` signal in an interface, a generic interface port, or an interface port with no modport (its direction would then come from how the module uses the signal).
 - A design instantiates a library cell whose ports differ from the names in the connections.
 - A corpus with more loop-heavy designs than Ibex, EPFL and sv-tests exists: `unroll_limit` is then set by its rule over the peaks. The same holds for a design that makes `MAX_SPLIT_BITS` or `MAX_EXCHANGE_BYTES` matter, or an array above 4096 bits that should not warn.
+
+## Attributes
+
+The attribute `keep` on a variable or net is read (`keep`, `keep = 1` and `keep = "true"`; `keep = 0` and any other value do not set it). The worker sends it as `keep` of the variable in the exchange, and the lowering sets the keep flag of each register and latch that holds the variable ([Unread registers](/design/frontend-and-synthesis/unread-registers/)). Every other attribute, `full_case` and `parallel_case` included, is ignored, so that the logic follows the RTL as simulated. The construct table has the row `attribute keep` (supported) and the row `attribute` (ignored). The case `keep_attribute` of `tests/rtl/` holds each form.

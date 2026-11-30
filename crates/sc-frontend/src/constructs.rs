@@ -22,7 +22,8 @@ pub const CONSTRUCTS: &[Construct] = sc_api::construct_table! {
     Supported("lexical", "Operators are classified in context expression."; "operator token");
     Supported("lexical", "System names are classified in context system."; "system name");
     Supported("lexical", "Compiler directives are classified in context directive."; "compiler directive");
-    Ignored("lexical", "Attributes, including full_case and parallel_case, are ignored so that the logic follows the RTL as simulated."; "attribute");
+    Supported("lexical", "The attribute `keep` (also `keep = 1` and `keep = \"true\"`) on a variable, net or register is the flag `keep` of the register or latch it makes: no pass removes it, and the logic it needs stays."; "attribute keep");
+    Ignored("lexical", "Every other attribute, including full_case and parallel_case, is ignored so that the logic follows the RTL as simulated."; "attribute");
     Error("lexical", "Built-in methods act on strings, enums, arrays and classes, which are not in the exchange schema of version 1."; "built-in method call");
     Ignored("directive", "Resets directive state of the preprocessor; no effect on the logic."; "`resetall");
     Supported("directive", "Resolved by the preprocessor."; "`include", "`define", "`undef", "`undefineall");
@@ -446,6 +447,20 @@ mod tests {
                 (f[0], f[1], f[2], f[3])
             })
             .collect()
+    }
+
+    #[test]
+    fn the_attribute_keep_is_supported_and_every_other_attribute_is_ignored() {
+        let support = |name: &str| {
+            CONSTRUCTS
+                .iter()
+                .find(|c| c.name == name)
+                .unwrap_or_else(|| panic!("no row `{name}`"))
+                .support
+        };
+        assert_eq!(support("attribute keep"), Support::Supported);
+        assert_eq!(support("attribute"), Support::Ignored);
+        assert!(items().iter().any(|i| i.0 == "attribute keep"));
     }
 
     #[test]

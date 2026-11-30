@@ -22,7 +22,7 @@ use sc_frontend::lower::{LowerOptions, lower};
 use sc_word::{VerifyOptions, print, verify};
 
 /// The recorded cases: the files of `tests/exchange`, which `cargo xtask frontend record` writes.
-const RECORDED: [&str; 197] = [
+const RECORDED: [&str; 198] = [
     "arrays",
     "case_full_four_state",
     "case_hold_field",
@@ -116,6 +116,7 @@ const RECORDED: [&str; 197] = [
     "inside_tolerance",
     "instance_array",
     "invalid_node",
+    "keep_attribute",
     "latch",
     "latch_unread",
     "library_cell",
@@ -369,6 +370,41 @@ fn ff_async_reset() -> Exchange {
     );
     m.done();
     b.finish(&[0])
+}
+
+/// `always_ff @(posedge clk) q <= d;` on 4 bits, with `(* keep *)` on `q` when `keep` is set.
+fn ff_keep(keep: bool) -> Exchange {
+    let mut b = ExBuilder::new();
+    let (t1, t4) = (b.bits(1, false, false), b.bits(4, false, false));
+    let mut m = b.module("ff");
+    let clk = m.input("clk", t1);
+    let d = m.input("d", t4);
+    let q = m.output("q", t4);
+    if keep {
+        m.set_keep(q);
+    }
+    let rd = m.refv(d);
+    let lq = m.refv(q);
+    let body = m.stmt_assign(lq, rd, true);
+    let ck = m.refv(clk);
+    m.proc_events(ProcKind::AlwaysFf, &[(Edge::Pos, ck)], body);
+    m.done();
+    b.finish(&[0])
+}
+
+#[test]
+fn keep_on_a_variable_is_the_keep_flag_of_its_register() {
+    let kept = lowered_text(&ff_keep(true), &[]);
+    let plain = lowered_text(&ff_keep(false), &[]);
+    let reg = |t: &str| {
+        t.lines()
+            .find(|l| l.contains("= reg "))
+            .unwrap_or_else(|| panic!("no register in {t}"))
+            .to_owned()
+    };
+    assert!(reg(&kept).contains(" keep"), "{kept}");
+    assert!(!reg(&plain).contains("keep"), "{plain}");
+    assert_eq!(reg(&kept).replace(" keep", ""), reg(&plain));
 }
 
 /// The recorded cases whose Word IR makes the verifier raise a diagnostic, with its code. Every

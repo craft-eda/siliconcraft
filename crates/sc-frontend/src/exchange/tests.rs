@@ -547,6 +547,7 @@ fn every_kind() -> Exchange {
                 kind: VarKind::Local,
                 ty: T8,
                 init: None,
+                keep: false,
                 span: sp,
             },
             Var {
@@ -554,6 +555,7 @@ fn every_kind() -> Exchange {
                 kind: VarKind::Variable,
                 ty: 3,
                 init: Some(var_init),
+                keep: false,
                 span: sp,
             },
             Var {
@@ -561,6 +563,7 @@ fn every_kind() -> Exchange {
                 kind: VarKind::Tri,
                 ty: 2,
                 init: None,
+                keep: false,
                 span: sp,
             },
         ],
@@ -1185,6 +1188,7 @@ fn hostile_exchanges() {
                 kind: VarKind::Variable,
                 ty: 2,
                 init: None,
+                keep: false,
                 span: span(),
             });
             let (var, ty) = if base_var == 3 {
@@ -1266,6 +1270,7 @@ fn hostile_exchanges() {
                 kind: VarKind::Variable,
                 ty: 2,
                 init: None,
+                keep: false,
                 span: span(),
             });
             let base = rd(e, base_var, if base_var == 3 { 2 } else { I8 });
@@ -1305,6 +1310,7 @@ fn hostile_exchanges() {
                 kind: VarKind::Variable,
                 ty: 2,
                 init: None,
+                keep: false,
                 span: span(),
             });
             let base = rd(e, 3, 2);
@@ -1375,6 +1381,7 @@ fn hostile_exchanges() {
             kind: VarKind::Variable,
             ty: 2,
             init: None,
+            keep: false,
             span: span(),
         });
         let (base, index) = (rd(e, 3, 2), rd(e, 0, I8));
@@ -1454,6 +1461,7 @@ fn hostile_exchanges() {
                 kind,
                 ty: I8,
                 init: init.map(|_| i),
+                keep: false,
                 span: span(),
             });
         })
@@ -1474,6 +1482,7 @@ fn hostile_exchanges() {
                 kind,
                 ty: I8,
                 init: None,
+                keep: false,
                 span: span(),
             });
             e.modules[0].vars.push(Var {
@@ -1481,6 +1490,7 @@ fn hostile_exchanges() {
                 kind,
                 ty: I8,
                 init: None,
+                keep: false,
                 span: span(),
             });
         })

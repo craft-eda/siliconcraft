@@ -1,0 +1,22 @@
+sc.word 1
+module "keep_attribute" {
+  %0 = input "clk" : i1 loc "keep_attribute.sv" 215..218
+  %1 = input "en" : i1 loc "keep_attribute.sv" 243..245
+  %2 = input "d" : i4 loc "keep_attribute.sv" 270..271
+  %3 = xor %17, %15 : i1 loc "keep_attribute.sv" 748..775
+  %4 = xor %13, %12 : i1 loc "keep_attribute.sv" 792..812
+  %5 = slice %11, 0 : i1 loc "keep_attribute.sv" 814..826
+  %6 = concat %3, %14, %4, %5 : i4 loc "keep_attribute.sv" 747..827
+  %7 = slice %2, 0 : i1 loc "keep_attribute.sv" 584..588
+  %8 = slice %2, 1 : i1 loc "keep_attribute.sv" 607..611
+  %9 = slice %2, 2 : i1 loc "keep_attribute.sv" 634..638
+  %10 = slice %2, 3 : i1 loc "keep_attribute.sv" 662..666
+  %11 = reg "kept_bare[3:0]" %0, %2 keep : i4 loc "keep_attribute.sv" 517..673
+  %12 = reg "kept_one" %0, %7 keep : i1 loc "keep_attribute.sv" 517..673
+  %13 = reg "kept_text" %0, %8 keep : i1 loc "keep_attribute.sv" 517..673
+  %14 = reg "not_kept_zero" %0, %9 : i1 loc "keep_attribute.sv" 517..673
+  %15 = reg "not_kept_other" %0, %10 : i1 loc "keep_attribute.sv" 517..673
+  %16 = slice %2, 0 : i1 loc "keep_attribute.sv" 721..725
+  %17 = latch "kept_latch" %1, %16 keep : i1 loc "keep_attribute.sv" 677..732
+  output "q" %6 loc "keep_attribute.sv" 296..297
+}

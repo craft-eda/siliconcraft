@@ -275,9 +275,18 @@ pub mod build {
                 kind,
                 ty,
                 init: None,
+                keep: false,
                 span: span(),
             });
             idx(self.m.vars.len() - 1)
+        }
+
+        /// Sets the `keep` flag of `var`: its declaration carries `(* keep *)`.
+        ///
+        /// # Panics
+        /// Panics when `var` is not a variable of this module.
+        pub fn set_keep(&mut self, var: u32) {
+            self.m.vars[var as usize].keep = true;
         }
 
         /// Sets the initial value of `var` to the expression `init`.

@@ -17,6 +17,7 @@ operator token	lexical	1800-2023	1800-2023 5.5
 system name	lexical	1800-2023	1800-2023 5.6.3	
 compiler directive	lexical	1800-2023	1800-2023 5.6.4	
 attribute	lexical	1800-2023	1800-2023 5.12	
+attribute keep	lexical	1800-2023	1800-2023 5.12	
 built-in method call	lexical	1800-2023	1800-2023 5.13	
 `resetall	directive	1800-2023	1800-2023 22.3	
 `include	directive	1800-2023	1800-2023 22.4	

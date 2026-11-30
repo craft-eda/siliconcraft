@@ -240,8 +240,21 @@ pub struct Var {
     pub ty: u32,
     /// The initial value expression, if any.
     pub init: Option<u32>,
+    /// The declaration carries `(* keep *)`, `(* keep = 1 *)` or `(* keep = "true" *)`. Absent
+    /// (false) when it does not.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub keep: bool,
     /// Where it is declared.
     pub span: Span,
+}
+
+/// Whether `b` is false, for `skip_serializing_if`.
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "the signature that `skip_serializing_if` takes"
+)]
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// The kind of a variable. Other net types, strengths, delays, `iff` on events and the data
