@@ -202,7 +202,8 @@ pub fn apply(
             made.push((inst, b.at));
         }
         out.buffers.extend(made);
-        for m in &plan.moves {
+        let skip = usize::from(crate::hooks::skip_last_move());
+        for m in &plan.moves[..plan.moves.len().saturating_sub(skip)] {
             let to = resolve(m.to)?;
             txn.connect(m.pin, Some(to))?;
             out.moved += 1;

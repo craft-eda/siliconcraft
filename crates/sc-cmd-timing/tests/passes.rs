@@ -1,0 +1,253 @@
+//! The timing pass tests on netlist text: one test for each case file under `tests/passes/`,
+//! named by its path (`datatest-stable`, its own process because of the harness). Page "Writing
+//! pass tests".
+//!
+//! A case file (`.sn`) holds a `RUN:` line, a netlist text (`sc.netlist 1` with the library
+//! lines and, for timing, the `sdc`, `wire_rc`, `die`, `pin` and `place` lines) and `CHECK`
+//! lines (`sc-lit`, the grammar and the driver are shared with `sc-synth`). The `RUN:` line is
+//! `<command> [<knob>=<value> ...] [<json parameters>]`. The runner
+//!
+//! 1. reads the text into a database and sets every knob to its default, `run.self_check` on
+//!    and the wire knobs of the `wire_rc` line;
+//! 2. runs the command on that database (one thread);
+//! 3. prints the result with the netlist text form, then the diagnostics the command emitted as
+//!    comment lines `// diag <code>: <message>`, and checks the `CHECK` lines against it, or,
+//!    with `EXPECT-DIAG:`, the code of the failure;
+//! 4. checks the function of the result against the input by simulation of the Liberty truth
+//!    tables (`passes_support/function.rs`);
+//! 5. runs each `MUTATE:` line: the command with that test-only fault must fail, by an error,
+//!    by a `CHECK` line or by the function check.
+//!
+//! Faults: `repair_design.skip_last_move` (`sc_opt::hooks`) and `remap.corrupt_splices`
+//! (`sc_synth::rewrite::Hooks`). `SC_BLESS=1` writes the `CHECK` lines of the current output.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
+
+#[path = "passes_support/function.rs"]
+mod function;
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+use datatest_stable::Utf8Path;
+use sc_api::command::{ErasedCommand, Registry};
+use sc_api::diag::Diagnostic;
+use sc_api::knob::{KnobDef, KnobValue};
+use sc_db::Db;
+use sc_kernel::Ctx;
+use sc_libbuild::netlist_text::NetlistText;
+use sc_lit::{Case, Failure, Outcome, run_case};
+
+/// The commands and knobs of the crates under test.
+#[derive(Default)]
+struct Collect {
+    commands: BTreeMap<&'static str, Box<dyn ErasedCommand<Ctx>>>,
+    knobs: Vec<KnobDef>,
+}
+
+impl Registry<Ctx> for Collect {
+    fn enter(&mut self, _: &'static str) {}
+
+    fn add(&mut self, cmd: Box<dyn ErasedCommand<Ctx>>) {
+        self.commands.insert(cmd.meta().id, cmd);
+    }
+
+    fn add_knobs(&mut self, defs: Vec<KnobDef>) {
+        self.knobs.extend(defs);
+    }
+
+    fn add_codes(&mut self, _: &[sc_api::diag::CodeInfo]) {}
+}
+
+fn collect() -> Collect {
+    use sc_api::knob::Knobs as _;
+    let mut c = Collect::default();
+    sc_cmd_timing::register(&mut c);
+    c.knobs.extend(sc_timing::TimingKnobs::defs());
+    c.knobs.extend(sc_timing::WireKnobs::defs());
+    c.knobs.extend(sc_timing::HfnKnobs::defs());
+    c.knobs.extend(sc_synth::knobs::SynthKnobs::defs());
+    c.knobs.extend(sc_synth::MapKnobs::defs());
+    c.knobs.extend(sc_synth::ProviderKnobs::defs());
+    c.knobs.extend(sc_check::CheckKnobs::defs());
+    c.knobs.extend(sc_sat::SatKnobs::defs());
+    c
+}
+
+fn failure(d: &Diagnostic) -> Failure {
+    Failure {
+        code: d.code().as_str().to_owned(),
+        message: d.message.clone(),
+        bad_request: false,
+    }
+}
+
+fn bad_request(message: String) -> Failure {
+    Failure {
+        code: String::new(),
+        message,
+        bad_request: true,
+    }
+}
+
+/// The value of `text` for a knob whose default is `default`.
+fn knob_value(name: &str, default: &KnobValue, text: &str) -> Result<KnobValue, Failure> {
+    let bad = || bad_request(format!("knob `{name}` has no value `{text}`"));
+    Ok(match default {
+        KnobValue::Bool(_) => KnobValue::Bool(text.parse().map_err(|_| bad())?),
+        KnobValue::Int(_) => KnobValue::Int(text.parse().map_err(|_| bad())?),
+        KnobValue::Float(_) => KnobValue::Float(text.parse().map_err(|_| bad())?),
+        KnobValue::Str(_) => KnobValue::Str(text.to_owned()),
+        _ => return Err(bad_request(format!("knob `{name}` is not a scalar"))),
+    })
+}
+
+/// The command, its knob settings and its JSON parameters of a `RUN:` line.
+struct Run<'a> {
+    command: &'a str,
+    knobs: Vec<(&'a str, &'a str)>,
+    params: serde_json::Value,
+}
+
+fn parse_run(run: &str) -> Result<Run<'_>, Failure> {
+    let run = run.trim();
+    let (command, mut rest) = run.split_once(' ').unwrap_or((run, ""));
+    let mut knobs = Vec::new();
+    loop {
+        rest = rest.trim_start();
+        let word = rest.split_whitespace().next().unwrap_or("");
+        match word.split_once('=') {
+            Some((k, v)) if !word.starts_with('{') => {
+                knobs.push((k, v));
+                rest = &rest[word.len()..];
+            }
+            _ => break,
+        }
+    }
+    let params = if rest.is_empty() {
+        serde_json::json!({})
+    } else {
+        serde_json::from_str(rest)
+            .map_err(|e| bad_request(format!("the parameters of the `RUN:` line: {e}")))?
+    };
+    Ok(Run {
+        command,
+        knobs,
+        params,
+    })
+}
+
+/// Runs the command on the database of `text`, with the fault `fault` armed.
+fn execute(
+    reg: &Collect,
+    run: &Run<'_>,
+    text: &mut NetlistText,
+    fault: Option<&str>,
+) -> Result<Vec<Diagnostic>, Failure> {
+    let cmd = reg
+        .commands
+        .get(run.command)
+        .ok_or_else(|| bad_request(format!("no command `{}`", run.command)))?;
+    let mut ctx = Ctx::new(std::mem::replace(text.db_mut(), Db::new()));
+    for d in &reg.knobs {
+        ctx.env.knobs.insert(d.name.clone(), d.default.clone());
+    }
+    ctx.env
+        .knobs
+        .insert("run.self_check".to_owned(), KnobValue::Bool(true));
+    if let Some((r, c)) = text.wire_rc() {
+        ctx.env
+            .knobs
+            .insert("wire.signal_r_kohm_per_um".to_owned(), KnobValue::Float(r));
+        ctx.env
+            .knobs
+            .insert("wire.signal_c_ff_per_um".to_owned(), KnobValue::Float(c));
+    }
+    for (k, v) in &run.knobs {
+        let def = reg
+            .knobs
+            .iter()
+            .find(|d| d.name == *k)
+            .ok_or_else(|| bad_request(format!("no knob `{k}`")))?;
+        ctx.env
+            .knobs
+            .insert((*k).to_owned(), knob_value(k, &def.default, v)?);
+    }
+    let params = run.params.clone();
+    let fault = fault.map(str::to_owned);
+    // The faults belong to the thread that arms them, so the command runs inside the closure.
+    let result = sc_kernel::run_at(1, || {
+        let _opt = (fault.as_deref() == Some("repair_design.skip_last_move"))
+            .then(sc_opt::hooks::arm_skip_last_move);
+        let _synth = (fault.as_deref() == Some("remap.corrupt_splices"))
+            .then(sc_synth::rewrite::Hooks::corrupt_splices);
+        let r = cmd.run_json(&mut ctx, params);
+        (r, ctx)
+    })
+    .map_err(|d| failure(&d))?;
+    let (r, mut ctx) = result;
+    let diags: Vec<Diagnostic> = ctx
+        .env
+        .events
+        .take_sorted()
+        .0
+        .into_iter()
+        .map(|(_, _, d)| d)
+        .collect();
+    *text.db_mut() = std::mem::replace(&mut ctx.db, Db::new());
+    match r {
+        Ok(_) => Ok(diags),
+        Err(d) => Err(failure(&d)),
+    }
+}
+
+fn netlist_run(path: &Utf8Path, case: &Case, fault: Option<&str>) -> Result<Outcome, Failure> {
+    if let Some(f) = fault
+        && !matches!(f, "repair_design.skip_last_move" | "remap.corrupt_splices")
+    {
+        return Err(bad_request(format!(
+            "no fault `{f}`; the faults are repair_design.skip_last_move and remap.corrupt_splices"
+        )));
+    }
+    let base = path.parent().map_or_else(
+        || std::path::PathBuf::from("."),
+        |p| p.as_std_path().to_path_buf(),
+    );
+    let read = || {
+        NetlistText::read(&case.input, path.as_str(), &base).map_err(|ds| {
+            ds.iter()
+                .find(|d| d.severity() == sc_api::diag::Severity::Error)
+                .map_or_else(|| bad_request("the text does not read".to_owned()), failure)
+        })
+    };
+    let before = read()?;
+    let mut text = read()?;
+    let run = parse_run(&case.run)?;
+    let reg = collect();
+    let diags = execute(&reg, &run, &mut text, fault)?;
+    let mut printed = text.print().map_err(|d| failure(&d))?;
+    for d in &diags {
+        let _ = writeln!(printed, "// diag {}: {}", d.code().as_str(), d.message);
+    }
+    let function =
+        function::same_function(&before.db().snapshot().design, &text.db().snapshot().design);
+    Ok(Outcome {
+        printed,
+        function,
+        reference: Ok(()),
+    })
+}
+
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "the signature the harness needs"
+)]
+fn netlist_case(path: &Utf8Path, text: String) -> datatest_stable::Result<()> {
+    Ok(run_case(path.as_str(), &text, &|c, m| {
+        netlist_run(path, c, m)
+    })?)
+}
+
+datatest_stable::harness! {
+    { test = netlist_case, root = "tests/passes", pattern = r"^.*\.sn$" },
+}

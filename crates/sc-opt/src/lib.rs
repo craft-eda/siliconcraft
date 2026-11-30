@@ -22,6 +22,7 @@ pub mod codes;
 pub mod edit;
 pub mod guard;
 pub mod hier_state;
+pub mod hooks;
 mod isolate;
 pub mod knobs;
 pub mod names;

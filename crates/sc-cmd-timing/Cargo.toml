@@ -39,3 +39,16 @@ sc-cmd-timing = { path = ".", features = ["testing"] }
 sc-libbuild = { path = "../sc-libbuild" }
 sc-opt = { path = "../sc-opt", features = ["testing"] }
 sc-testdata = { path = "../sc-testdata" }
+sc-lit = { path = "../sc-lit" }
+sc-synth = { path = "../sc-synth", features = ["testing"] }
+datatest-stable = "0.3.3"
+serde_json = { workspace = true }
+
+# Own process: `datatest-stable` makes one test of each case file under `tests/passes/`, named by
+# its path, which needs a harness of its own (`harness = false`). The cases run the commands of
+# this crate on netlist text, so the runner is here and not in `sc-opt` (layer 3).
+# Page "Writing pass tests".
+[[test]]
+name = "passes"
+path = "tests/passes.rs"
+harness = false

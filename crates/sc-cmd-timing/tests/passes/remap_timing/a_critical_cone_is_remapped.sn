@@ -1,0 +1,33 @@
+# RUN: opt.remap_timing
+# MUTATE: remap.corrupt_splices
+sc.netlist 1
+liberty ../../libs/timing.lib
+tech_lef ../../libs/timing.tlef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__and2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+wire_rc 0.001 0.1
+sdc create_clock -name clk -period 0.05 [get_ports clk]
+sdc set_input_delay 0.005 -clock clk [get_ports a]
+sdc set_input_delay 0.005 -clock clk [get_ports b]
+sdc set_output_delay 0.005 -clock clk [get_ports y]
+module top (clk, a, b, y);
+  input clk, a, b;
+  output y;
+  wire n1, n2;
+  sky130_fd_sc_hd__nand2_1 g0 (.A(a), .B(b), .Y(n1));
+  sky130_fd_sc_hd__inv_1 g1 (.A(n1), .Y(n2));
+  sky130_fd_sc_hd__inv_1 g2 (.A(n2), .Y(y));
+endmodule
+# CHECK: sdc create_clock -name clk -period 0.05 [get_ports clk]
+# CHECK: sky130_fd_sc_hd__nand2_1 g3 (
+# CHECK-NEXT:     .A(a),
+# CHECK-NEXT:     .B(b),
+# CHECK-NEXT:     .Y(y)
+# CHECK-NEXT:   );
+# CHECK-NOT: inv_1
