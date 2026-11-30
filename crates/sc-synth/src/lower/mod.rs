@@ -150,6 +150,28 @@ impl LowerOpts {
         }
     }
 
+    /// [`LowerOpts::for_flow`] as the stage `lower` of `synthesize` runs it: the regions of the
+    /// adders (and of the array reads, with `datapath.array_marks`) go after the regions of the
+    /// design, from `arith_base`, and `scans` is `synth.word.lower_scans`. The stage and the
+    /// pass test of `datapath` build their options here.
+    #[must_use]
+    pub fn in_flow(
+        datapath: DatapathKnobs,
+        gating: bool,
+        lib: &MatchLib,
+        arith_base: u32,
+        scans: bool,
+    ) -> Self {
+        let (marks, arrays) = (datapath.arith_marks, datapath.array_marks);
+        LowerOpts {
+            arith_regions: (marks || arrays).then_some(arith_base),
+            adders: marks,
+            arrays,
+            scans,
+            ..LowerOpts::for_flow(datapath, gating, lib)
+        }
+    }
+
     /// [`LowerOpts::for_flow`] for the golden side of `synth.check` and of the register
     /// correspondence: no regions, and the sums of plain addends as counter trees like the
     /// netlist, each proved equal to its Word IR sum when the golden side is made

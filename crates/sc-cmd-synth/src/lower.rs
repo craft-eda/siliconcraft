@@ -413,20 +413,11 @@ impl Command<Ctx> for LowerCmd {
         // With clock gating on, every register enable stays on its flop, so the step reads it
         // as a literal; the map builds the enable of a flop that no gate takes.
         let gating = ClockGateKnobs::from_values(&ctx.env.knobs)?.enable;
-        let marks = datapath.arith_marks;
-        let arrays = datapath.array_marks;
         let arith_base = design.dp_regions.len().max(ctx.db.high_water().dp_regions);
         let scans = WordPassKnobs::from_values(&ctx.env.knobs)?.lower_scans;
         // The pass `lower` runs through the runner: it verifies the Word IR, lowers, verifies
         // the Bit IR, charges the job and compares each module with the Word IR.
-        let opts = LowerOpts {
-            // The regions of the adders go after the regions the design has.
-            arith_regions: (marks || arrays).then_some(arith_base),
-            adders: marks,
-            arrays,
-            scans,
-            ..LowerOpts::for_flow(datapath.clone(), gating, &lib)
-        };
+        let opts = LowerOpts::in_flow(datapath.clone(), gating, &lib, arith_base, scans);
         let from = WordSubject {
             ir: word.clone(),
             regions: design.dp_regions.clone(),

@@ -18,30 +18,28 @@ use sc_api::knob::Knobs;
 use sc_bit::BitIr;
 use sc_db::{Db, LibSet};
 use sc_pass::{IrKind, Item, NoCheck, PassSpec, Pipeline, run_pass, run_transition};
+use sc_synth::codes::{
+    SYN1501, SYN1502, SYN1503, SYN1504, SYN1505, SYN1507, SYN1509, SYN1510,
+};
 use sc_synth::host::{WordText, host_env};
 use sc_synth::netlist::with_subject;
 use sc_synth::{
-    BitSubject, Uniquify, DatapathKnobs, DontUse, Lower, LowerOpts, LowerRefinement, MapKnobs, MatchLib,
+    Uniquify, DatapathKnobs, DontUse, Lower, LowerOpts, LowerRefinement, MapKnobs, MatchLib,
     WordSubject,
 };
 
+use crate::datapath::choose_architectures;
 use crate::datapath_pass::Datapath as DatapathPass;
 
 /// The netlist passes of this crate that can run on a text.
 pub const NETLIST_PASSES: &[sc_pass::PassMeta] = &[Uniquify::META];
 
-fn refuse(pipeline: &str, why: &str) -> Diagnostic {
-    Diagnostic::new(
-        sc_synth::codes::SYN1503,
-        format!("pipeline `{pipeline}`: {why}"),
-    )
-}
-
 /// Runs the netlist pipeline `pipeline` (`netlist(uniquify)`) on `db`. Each pass runs through the
 /// runner with its self-check; a failed pass takes its commit back.
 ///
 /// # Errors
-/// `SYN1501` to `SYN1503` for the pipeline, and whatever the runner and the pass raise.
+/// `SYN1501` to `SYN1505` and `SYN1507` for the pipeline, and whatever the runner and the pass
+/// raise.
 pub fn run_netlist(db: &mut Db, pipeline: &str) -> Result<(), Diagnostic> {
     let parsed = Pipeline::parse(pipeline).map_err(|e| {
         Diagnostic::new(
@@ -49,28 +47,56 @@ pub fn run_netlist(db: &mut Db, pipeline: &str) -> Result<(), Diagnostic> {
             format!("pipeline `{pipeline}`, column {}: {}", e.column, e.message),
         )
     })?;
-    if parsed.anchor != IrKind::Netlist || !parsed.next.is_empty() {
+    if parsed.anchor != IrKind::Netlist {
         return Err(Diagnostic::new(
-            sc_synth::codes::SYN1502,
-            format!("pipeline `{pipeline}` is not one segment on `netlist`"),
+            SYN1502,
+            format!(
+                "pipeline `{pipeline}` is anchored on `{}`, but the command works on `netlist`",
+                parsed.anchor.anchor()
+            ),
+        ));
+    }
+    if let Some(next) = parsed.next.first() {
+        return Err(Diagnostic::new(
+            SYN1507,
+            format!(
+                "pipeline `{pipeline}`, column {}: the segment on `{}` follows the one segment on `netlist` that the command runs",
+                next.column,
+                next.anchor.anchor()
+            ),
         ));
     }
     let mut names = Vec::new();
     for item in &parsed.items {
         match item {
-            Item::Pass(p) if p.name == Uniquify::META.name && p.options.is_empty() => {
-                names.push(p.name.clone());
-            }
-            Item::Pass(p) => {
-                return Err(refuse(
-                    pipeline,
-                    &format!(
-                        "`{}` is no pass of this crate that runs here, or has options (it has none); the pass is uniquify",
-                        p.name
+            Item::Pass(p) if p.name != Uniquify::META.name => {
+                return Err(Diagnostic::new(
+                    SYN1503,
+                    format!(
+                        "pipeline `{pipeline}`, column {}: `{}` is no pass that runs here; the pass is uniquify",
+                        p.column, p.name
                     ),
                 ));
             }
-            Item::Nest(_) => return Err(refuse(pipeline, "a nest is not run here")),
+            Item::Pass(p) if !p.options.is_empty() => {
+                return Err(Diagnostic::new(
+                    SYN1504,
+                    format!(
+                        "pipeline `{pipeline}`, column {}: `uniquify` has no options",
+                        p.column
+                    ),
+                ));
+            }
+            Item::Pass(p) => names.push(p.name.clone()),
+            Item::Nest(n) => {
+                return Err(Diagnostic::new(
+                    SYN1505,
+                    format!(
+                        "pipeline `{pipeline}`, column {}: the passes here take no `{}(..)` nest",
+                        n.column, n.unit
+                    ),
+                ));
+            }
         }
     }
     with_subject(db, |subject| {
@@ -127,31 +153,39 @@ fn datapath_env() -> sc_kernel::Env {
 
 /// The `datapath` pass of `pipeline`, which has to be `word(lower),bit(datapath)`.
 fn datapath_spec(pipeline: &str) -> Result<PassSpec, Diagnostic> {
-    use sc_synth::codes::{SYN1501, SYN1502};
     let parsed = Pipeline::parse(pipeline).map_err(|e| {
         Diagnostic::new(
             SYN1501,
             format!("pipeline `{pipeline}`, column {}: {}", e.column, e.message),
         )
     })?;
+    let shape = || {
+        Diagnostic::new(
+            SYN1507,
+            format!("pipeline `{pipeline}` is not `word(lower),bit(datapath)`"),
+        )
+    };
     let segments = parsed.segments();
     let [(IrKind::Word, first), (IrKind::Bit, second)] = &segments[..] else {
+        return Err(shape());
+    };
+    let ([Item::Pass(lower)], [Item::Pass(spec)]) = (first, second) else {
+        return Err(shape());
+    };
+    if lower.name != "lower" || spec.name != DatapathPass::META.name {
+        let wrong = if lower.name == "lower" { spec } else { lower };
         return Err(Diagnostic::new(
-            SYN1502,
-            format!("pipeline `{pipeline}` is not `word(lower),bit(datapath)`"),
+            SYN1503,
+            format!(
+                "pipeline `{pipeline}`, column {}: `{}` is no pass of this pipeline, which is `word(lower),bit(datapath)`",
+                wrong.column, wrong.name
+            ),
         ));
-    };
-    let lower_only = matches!(first, [Item::Pass(p)] if p.name == "lower" && p.options.is_empty());
-    let [Item::Pass(spec)] = second else {
-        return Err(refuse(
-            pipeline,
-            "the Bit segment is the one pass `datapath`",
-        ));
-    };
-    if !lower_only || spec.name != DatapathPass::META.name {
-        return Err(refuse(
-            pipeline,
-            "the pipeline is `word(lower),bit(datapath)`",
+    }
+    if let Some((k, _)) = lower.options.first() {
+        return Err(Diagnostic::new(
+            SYN1504,
+            format!("column {}: `lower` has no option `{k}`", lower.column),
         ));
     }
     Ok(spec.clone())
@@ -185,16 +219,15 @@ fn report_lines(env: &mut sc_kernel::Env, out: &crate::datapath::Datapath) -> Ve
 /// architecture it chooses is in the Bit IR and the region records of the result.
 ///
 /// # Errors
-/// `SYN1501` to `SYN1505` for the pipeline, `SYN1504` for an option that is no knob of
-/// `datapath`, `SDC` and `DB` codes for the constraints, and whatever the runner, the lowering
-/// and the pass raise.
+/// `SYN1501` to `SYN1505` and `SYN1507` for the pipeline (`SYN1504` for an option that is no knob
+/// of `datapath`), `SYN1509` and the codes of the SDC reader for the constraints, `SYN1510` for
+/// the library set, and whatever the runner, the lowering and the pass raise.
 pub fn run_datapath(
     word: &WordText,
     pipeline: &str,
     sdc: Option<(&str, &str)>,
     libs: &Arc<LibSet>,
 ) -> Result<Datapathed, Diagnostic> {
-    use sc_synth::codes::{SYN0110, SYN1503, SYN1504};
     let spec = datapath_spec(pipeline)?;
     let mut env = datapath_env();
     for (k, v) in &spec.options {
@@ -218,11 +251,7 @@ pub fn run_datapath(
         onehot_conflicts: 1000,
     };
     let base = from.regions.len();
-    let opts = LowerOpts {
-        arith_regions: dp.arith_marks.then_some(base),
-        adders: dp.arith_marks,
-        ..LowerOpts::for_flow(dp, false, &lib)
-    };
+    let opts = LowerOpts::in_flow(dp, false, &lib, base, false);
     let mut lower = Lower::new(libs, &lib, &from.regions, base, false, opts);
     let refinement = LowerRefinement::default();
     let made = run_transition(&mut env, &mut lower, &from, &refinement);
@@ -237,7 +266,7 @@ pub fn run_datapath(
     {
         let mut t = db.begin();
         t.set_libs((**libs).clone())
-            .map_err(|e| Diagnostic::new(SYN0110, format!("the library set does not set: {e}")))?;
+            .map_err(|e| Diagnostic::new(SYN1510, format!("the library set does not set: {e}")))?;
         for (name, record) in &lower.rest.regions {
             t.add_dp_region_with(name, *record);
         }
@@ -246,7 +275,7 @@ pub fn run_datapath(
         if let Some((text, name)) = sdc {
             let (cmds, _) = sc_io::sdc::read(text.as_bytes(), name).map_err(|ds| {
                 ds.into_iter().next().unwrap_or_else(|| {
-                    Diagnostic::new(SYN1503, format!("the constraints `{name}` do not read"))
+                    Diagnostic::new(SYN1509, format!("the constraints `{name}` do not read"))
                 })
             })?;
             t.add_constraints(name, "default", cmds)
@@ -254,40 +283,18 @@ pub fn run_datapath(
         }
         let _ = t.commit("pass.datapath");
     }
-    // As in the stage: with `datapath.select` off the pass does not run and nothing changes.
-    if !DatapathKnobs::from_values(&env.knobs)?.select {
-        return Ok(Datapathed {
-            after: before.clone(),
-            before,
-            db,
-            lines: Vec::new(),
-        });
-    }
-    let mut subject = BitSubject {
-        ir: before.clone(),
-        regions: db.snapshot().design.dp_regions.clone(),
-        libs: Some(libs.clone()),
-        tops: Vec::new(),
-        kept: Vec::new(),
-    };
-    let mut pass = DatapathPass::new(&db);
-    run_pass(&mut env, &mut pass, &mut subject, &NoCheck)?;
-    let (out, picks) = (
-        std::mem::take(&mut pass.out),
-        std::mem::take(&mut pass.picks),
-    );
-    drop(pass);
-    if !picks.is_empty() {
-        let mut t = db.begin();
-        for (region, code) in picks {
-            t.set_dp_arch(region, code).map_err(Diagnostic::from)?;
-        }
-        let _ = t.commit("pass.datapath");
-    }
+    // The body of the stage `datapath`.
+    let out = choose_architectures(&mut env, &mut db)?;
+    let after = db
+        .snapshot()
+        .design
+        .ext::<BitIr>(&sc_bit::BIT)
+        .cloned()
+        .unwrap_or_else(|| before.clone());
     let lines = report_lines(&mut env, &out);
     Ok(Datapathed {
         before,
-        after: subject.ir,
+        after,
         db,
         lines,
     })

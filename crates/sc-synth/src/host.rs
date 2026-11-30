@@ -42,15 +42,18 @@ use std::sync::Arc;
 use sc_api::diag::{Code, Diagnostic};
 use sc_api::knob::{KnobValue, Knobs as _};
 use sc_bit::BitIr;
-use sc_check::{CheckKnobs, CheckOpts, MEMBER_TRIES};
+use sc_check::CheckKnobs;
 use sc_db::{Db, DpRegionTable, LibSet};
-use sc_kernel::{Env, TaskKey, fail_in};
+use sc_kernel::{Env, fail_in};
 use sc_pass::{IrKind, Item, PassMeta, PassSpec, Pipeline, run_pass, run_transition};
-use sc_sat::{Budget, SatKnobs};
+use sc_sat::SatKnobs;
 use sc_word::{FactRule, FoldFlag, FoldMutation, FoldOpts, NarrowRule, WordIr};
 
 use crate::clock_gating::{ClockGateOpts, ClockGateRefinement, ClockGating};
-use crate::codes::{SYN0110, SYN1214, SYN1501, SYN1502, SYN1503, SYN1504, SYN1505, SYN1506};
+use crate::codes::{
+    SYN0110, SYN1214, SYN1501, SYN1502, SYN1503, SYN1504, SYN1505, SYN1506, SYN1507, SYN1508,
+    SYN1510,
+};
 use crate::dce::{BitRefinement, BitSubject, Dce, DceFault};
 use crate::insert_ties::{InsertTies, TieFault, TieKnobs};
 use crate::knobs::{ClockGateKnobs, DatapathKnobs, DftKnobs, LogicOptKnobs};
@@ -250,7 +253,7 @@ fn passes(text: &str, ir: IrKind) -> Result<Vec<PassSpec>, Diagnostic> {
     }
     if let Some(next) = pipeline.next.first() {
         return Err(err(
-            SYN1502,
+            SYN1507,
             format!(
                 "pipeline `{text}`, column {}: the segment on `{}` follows a pass that changes the IR, which this command does not run",
                 next.column,
@@ -497,7 +500,7 @@ fn word_segment(
             WordPass::Lower(controls) => {
                 if i + 1 != n {
                     return Err(err(
-                        SYN1503,
+                        SYN1508,
                         format!(
                             "`{}` hands the Bit IR over, so it ends its segment: the passes after it need `bit(..)`",
                             Lower::META.name
@@ -540,7 +543,7 @@ pub fn run_word(
     let mut env = env("pass.word");
     if word_segment(&mut subject, &mut list, &mut env, None)?.is_some() {
         return Err(err(
-            SYN1503,
+            SYN1507,
             format!("pipeline `{pipeline}` changes the IR: run it across IRs"),
         ));
     }
@@ -559,6 +562,20 @@ fn bit_subject(text: &BitText, libs: Option<&Arc<LibSet>>) -> BitSubject {
         tops: Vec::new(),
         kept: Vec::new(),
     }
+}
+
+/// Runs `f` with the options of one pass set as knobs of `env`, and puts the knobs back as they
+/// were afterwards, so the options of a pass do not reach the passes after it in its segment.
+fn with_knobs<R>(
+    env: &mut Env,
+    set: Vec<(String, KnobValue)>,
+    f: impl FnOnce(&mut Env) -> R,
+) -> R {
+    let own = env.knobs.with_options(&set);
+    let saved = std::mem::replace(&mut env.knobs, own);
+    let r = f(env);
+    env.knobs = saved;
+    r
 }
 
 /// The knob of the option `key` of `clock_gating`, with its value checked against the type.
@@ -609,41 +626,32 @@ fn clock_gating_pass(
             "the design holds no library set: run `lib.load` first".to_owned(),
         ));
     };
+    let mut set = Vec::new();
     for (k, v) in &spec.options {
         let (knob, value) = clock_gating_option(spec, k, v)?;
-        env.knobs.insert(knob.to_owned(), value);
+        set.push((knob.to_owned(), value));
     }
-    let knobs = ClockGateKnobs::from_values(&env.knobs)?;
-    let check = CheckKnobs::from_values(&env.knobs)?;
-    let sat = SatKnobs::from_values(&env.knobs)?;
+    with_knobs(env, set, |env| clock_gating_run(subject, env, libs))
+}
+
+/// Runs the pass `clock_gating` on `subject` with the knobs `synth.clock_gating.*` of `env`.
+fn clock_gating_run(
+    subject: &mut BitSubject,
+    env: &mut Env,
+    libs: &Arc<LibSet>,
+) -> Result<(), Diagnostic> {
+    let opts = ClockGateOpts::from_knobs(
+        &ClockGateKnobs::from_values(&env.knobs)?,
+        &CheckKnobs::from_values(&env.knobs)?,
+        &SatKnobs::from_values(&env.knobs)?,
+        env,
+    );
     let dont_use =
         DontUse::from_knobs(&env.knobs).map_err(|d| fail_in(env, d, "reading synth.dont_use"))?;
     let lib = MatchLib::new(libs, &dont_use)
         .map_err(|d| fail_in(env, d, "reading the usable library"))?;
-    let reproof = CheckOpts {
-        sim_words: u32::try_from(check.sim_words).unwrap_or(u32::MAX),
-        budget: Budget::conflicts(u64::try_from(sat.inproc_conflicts).unwrap_or(1)),
-        escalation: 0,
-        members: MEMBER_TRIES,
-        local: check.local_match,
-        seed: env.rng(TaskKey(3)).next_u64(),
-    };
-    let prove = CheckOpts {
-        budget: Budget::conflicts(u64::try_from(knobs.implication_conflicts).unwrap_or(1)),
-        seed: env.rng(TaskKey(4)).next_u64(),
-        ..reproof
-    };
-    let mut pass = ClockGating::new(
-        &lib,
-        ClockGateOpts {
-            min_width: u32::try_from(knobs.min_width).unwrap_or(u32::MAX),
-            implication: knobs.implication,
-            prove,
-            max_candidates: u32::try_from(knobs.max_candidates).unwrap_or(u32::MAX),
-            reproof,
-        },
-    );
-    let refinement = ClockGateRefinement::new(reproof);
+    let refinement = ClockGateRefinement::new(opts.reproof);
+    let mut pass = ClockGating::new(&lib, opts);
     run_pass(env, &mut pass, subject, &refinement).map(|_| ())
 }
 
@@ -656,6 +664,7 @@ fn logic_opt_pass(
     env: &mut Env,
 ) -> Result<(), Diagnostic> {
     let defs = LogicOptKnobs::defs();
+    let mut set = Vec::new();
     for (k, v) in &spec.options {
         let (name, value) = if k == "dont_use" {
             ("synth.dont_use".to_owned(), v.clone())
@@ -685,10 +694,14 @@ fn logic_opt_pass(
             })?;
             (name, value)
         };
-        env.knobs.insert(name, value);
+        set.push((name, value));
     }
-    let mut pass = LogicOpt::default();
-    run_pass(env, &mut pass, subject, &sc_pass::NoCheck).map(|_| ())
+    // The options of this pass are its own: the passes after it in the segment read the knobs as
+    // they were.
+    with_knobs(env, set, |env| {
+        let mut pass = LogicOpt::default();
+        run_pass(env, &mut pass, subject, &sc_pass::NoCheck).map(|_| ())
+    })
 }
 
 /// Runs the Bit IR passes `specs` on `subject`, in order.
@@ -1107,7 +1120,7 @@ pub fn run_techmap(
     let specs = passes(pipeline, IrKind::Bit)?;
     let [spec] = &specs[..] else {
         return Err(err(
-            SYN1503,
+            SYN1507,
             format!("pipeline `{pipeline}`: the map is the one pass of its pipeline"),
         ));
     };
@@ -1129,7 +1142,7 @@ pub fn run_techmap(
     {
         let mut t = db.begin();
         t.set_libs((**libs).clone())
-            .map_err(|e| err(SYN0110, format!("the library set does not set: {e}")))?;
+            .map_err(|e| err(SYN1510, format!("the library set does not set: {e}")))?;
         let _ = t.commit("pass.techmap");
     }
     let from = bit_subject(text, Some(libs));

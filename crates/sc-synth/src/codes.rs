@@ -530,6 +530,14 @@ pub const SYN1504: Code = Code::error("SYN1504");
 pub const SYN1505: Code = Code::error("SYN1505");
 /// A pass test names a mutation that no pass has.
 pub const SYN1506: Code = Code::error("SYN1506");
+/// The segments of the pipeline of a pass command are not the ones the command runs.
+pub const SYN1507: Code = Code::error("SYN1507");
+/// A pass that changes the IR is followed by a pass in its segment.
+pub const SYN1508: Code = Code::error("SYN1508");
+/// The constraints of a pass test do not read.
+pub const SYN1509: Code = Code::error("SYN1509");
+/// The library set of a pass test cannot be put in the database of the run.
+pub const SYN1510: Code = Code::error("SYN1510");
 
 /// The input of a netlist pass fails the netlist verifier.
 pub const SYN1601: Code = Code::error("SYN1601");
@@ -1765,18 +1773,18 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: SYN1502,
-        summary: "the pipeline of a pass command is anchored on another IR",
-        explanation: "`pass.run` takes the IR from the header of the text, and the pipeline must start with its anchor: `word(` for a Word IR text, `bit(` for a Bit IR text. The pipeline starts with another anchor, so its passes work on another IR than the text. The message names both. Nothing runs. Severity: error.",
+        summary: "the pipeline of a pass command is anchored on another IR than the one it works on",
+        explanation: "A pass command takes the IR of its subject (for `pass.run`, the header of the text: `word(` for a Word IR text, `bit(` for a Bit IR text, `netlist(` for a netlist). A segment of the pipeline is anchored on another IR than the subject has at that point, so its passes work on another IR. The message names both. Nothing runs. Severity: error.",
     },
     CodeInfo {
         code: SYN1503,
         summary: "a pass of the pipeline cannot run on an IR text",
-        explanation: "A generic pass command runs only the passes that change their IR and nothing else: the passes whose description marks them as hostable. The pipeline names a pass that does not exist or is not one of those. The message lists the passes the command runs. Nothing runs. Severity: error.",
+        explanation: "A generic pass command runs only the passes of the IR it works on. The pipeline names a pass that does not exist or does not run on that IR text. The message lists the passes the command runs. Nothing runs. Severity: error.",
     },
     CodeInfo {
         code: SYN1504,
         summary: "an option of a pass in the pipeline is not valid",
-        explanation: "The options of a pass in a pipeline text are written as `name=value` in braces after the pass. The pass has no option of this name, or the value is of another type than the option takes (every option today is a boolean). The message names the pass, the column and the options the pass has. Nothing runs. Severity: error.",
+        explanation: "The options of a pass in a pipeline text are written as `name=value` in braces after the pass. The pass has no option of this name, or the value is of another type than the option takes (a boolean, an integer in a range, a string or a list of strings; the message names the type). The message names the pass, the column and the options the pass has. Nothing runs. Severity: error.",
     },
     CodeInfo {
         code: SYN1505,
@@ -1787,6 +1795,26 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1506,
         summary: "a pass test names a mutation that does not exist",
         explanation: "A `MUTATE:` line of a pass test names a test-only fault of a pass: `fold.<fault>` for the compare rules of `canonicalise`, `width_reduce.<rule>` for the rules of `narrow` and `facts.<rule>` for its analysis, `dce.read_register` for `remove_unread`, and `insert_ties.wrong_value` and `insert_ties.skip_load` for `insert_ties`. The name is none of them. The test fails before it runs. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1507,
+        summary: "the segments of the pipeline are not the ones the command runs",
+        explanation: "A pass command runs a fixed shape of pipeline: one segment on the IR it works on and no pass that hands another IR over, or the exact segments of a pass test (`word(lower),bit(datapath)`), or one pass alone (the technology map). The pipeline has more or other segments, a pass that changes the IR in a command that runs none, or other passes than the shape names. The message names the pipeline and what the command runs. Nothing runs. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1508,
+        summary: "a pass that changes the IR is not the last of its segment",
+        explanation: "A pass such as `lower` hands another IR over, so the passes after it cannot run in the same segment: they need an anchor of the IR it made, as in `word(width_reduce,lower),bit(dce)`. The pipeline puts a pass behind it in the same segment. The message names the pass. Nothing runs. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1509,
+        summary: "the constraints of a pass test do not read",
+        explanation: "A pass test that reads the constraints of its `SDC:` file (`datapath`) could not read the text, and the reader gave no diagnostic of its own. The message names the file. The test fails before the pass runs. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1510,
+        summary: "the library set of a pass test cannot be put in the database of the run",
+        explanation: "A pass test or a pass command that runs on an IR text gives the library set to the database it runs in, and the database refused it. The message gives the reason. Nothing runs. Severity: error.",
     },
     CodeInfo {
         code: SYN1601,

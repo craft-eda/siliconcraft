@@ -12,10 +12,10 @@ use sc_api::diag::Diagnostic;
 use sc_api::fact::{Fact, FrameFacts};
 use sc_api::knob::Knobs as _;
 use sc_bit::{BIT, BitIr};
-use sc_check::{CheckKnobs, CheckOpts, MEMBER_TRIES};
-use sc_kernel::{Ctx, TaskKey};
+use sc_check::CheckKnobs;
+use sc_kernel::Ctx;
 use sc_pass::run_pass;
-use sc_sat::{Budget, SatKnobs};
+use sc_sat::SatKnobs;
 use sc_synth::codes::{SYN1213, SYN1214, SYN1215};
 use sc_synth::{
     BitSubject, ClockGateKnobs, ClockGateOpts, ClockGateRefinement, ClockGating, DontUse,
@@ -244,32 +244,9 @@ impl Command<Ctx> for ClockGateCmd {
                 .map(|w| applied_in(bit, w, design.ext::<Tops>(&TOPS)))
                 .unwrap_or_default(),
         };
-        let reproof = CheckOpts {
-            sim_words: u32::try_from(check.sim_words).unwrap_or(u32::MAX),
-            budget: Budget::conflicts(u64::try_from(sat.inproc_conflicts).unwrap_or(1)),
-            escalation: 0,
-            members: MEMBER_TRIES,
-            local: check.local_match,
-            seed: ctx.env.rng(TaskKey(3)).next_u64(),
-        };
-        // The pass proves its relations within `implication_conflicts`; the re-proof of the
-        // self-check keeps `sat.inproc_conflicts`.
-        let prove = CheckOpts {
-            budget: Budget::conflicts(u64::try_from(knobs.implication_conflicts).unwrap_or(1)),
-            seed: ctx.env.rng(TaskKey(4)).next_u64(),
-            ..reproof
-        };
-        let mut pass = ClockGating::new(
-            &lib,
-            ClockGateOpts {
-                min_width: u32::try_from(knobs.min_width).unwrap_or(u32::MAX),
-                implication: knobs.implication,
-                prove,
-                max_candidates: u32::try_from(knobs.max_candidates).unwrap_or(u32::MAX),
-                reproof,
-            },
-        );
-        let refinement = ClockGateRefinement::new(reproof);
+        let opts = ClockGateOpts::from_knobs(&knobs, &check, &sat, &ctx.env);
+        let refinement = ClockGateRefinement::new(opts.reproof);
+        let mut pass = ClockGating::new(&lib, opts);
         run_pass(&mut ctx.env, &mut pass, &mut subject, &refinement)?;
         let report = &pass.report;
         let out = ClockGateRun {

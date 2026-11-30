@@ -145,7 +145,7 @@ impl Command<Ctx> for PassCmd {
         )
         .with_description(
             "Reads the text of a Word IR (`formats/word-text`, header `sc.word 1`), of a Bit IR (`design/frontend-and-synthesis/bit-ir`, header `sc.bit 1`) or of a netlist (header `sc.netlist 1`, then the library lines `liberty`, `tech_lef` and `cell_lef` with paths relative to the text, then structural Verilog), runs the passes of `pipeline` on it one after the other and prints the canonical text of the result. The IR is the one that the header names. Each pass runs as in a flow: its input and result are verified and its self-check runs. The notes of reading a netlist and its library are emitted.\n\n\
-            The pipeline is written as in the `pipeline` key of a flow step: `word(canonicalize, width_reduce)`, `bit(dce)` or `netlist(insert_ties)`. Its first anchor must name the IR of the text; another anchor is refused. The Word passes are `canonicalize`, `width_reduce` and `gvn`; `canonicalize` takes a boolean option for each compare rule (`arms`, `decoders`, `min_max`, `sub_compare`, `add_eq`, `add_eq_shared`, `add_ult`) and `width_reduce` takes `facts`. The Bit pass is `dce`; it takes no option. The netlist pass is `insert_ties`; it takes the options `max_fanout` (an integer, `tie.max_fanout`) and `dont_use` (a list of name patterns, `synth.dont_use`), and reads `tie.cell` at its default. A nest is refused. A pipeline may change the IR: a pass that hands another IR over ends its segment and the next segment is anchored on that IR, as in `word(width_reduce,lower),bit(dce)`. The pass that does it here is `lower` (Word to Bit); it reads the library set of the session (`lib.load`), and the result is printed as the text of the IR the pipeline ends on. `techmap` makes a netlist from a Bit IR and a library set, which has no text form here, so it runs in `synthesize` only.\n\n\
+            The pipeline is written as in the `pipeline` key of a flow step: `word(canonicalize, width_reduce)`, `bit(dce)` or `netlist(insert_ties)`. Its first anchor must name the IR of the text; another anchor is refused. The Word passes are `canonicalize`, `width_reduce` and `gvn`; `canonicalize` takes a boolean option for each compare rule (`arms`, `decoders`, `min_max`, `sub_compare`, `add_eq`, `add_eq_shared`, `add_ult`) and `width_reduce` takes `facts`. The Bit passes are `dce` (no option), `clock_gating` (the options `min_width`, `implication`, `implication_conflicts` and `max_candidates`, the knobs `synth.clock_gating.*`) and `logic_opt` (the knobs `logic_opt.*` as options, and `dont_use`); `clock_gating` and `logic_opt` read the library set of the session (`lib.load`), and without one they fail with `SYN1214` and `SYN0207`. The netlist pass is `insert_ties`; it takes the options `max_fanout` (an integer, `tie.max_fanout`) and `dont_use` (a list of name patterns, `synth.dont_use`), and reads `tie.cell` at its default. A nest is refused. A pipeline may change the IR: a pass that hands another IR over ends its segment and the next segment is anchored on that IR, as in `word(width_reduce,lower),bit(dce)`. The pass that does it here is `lower` (Word to Bit); it reads the library set of the session (`lib.load`), and the result is printed as the text of the IR the pipeline ends on. `techmap` makes a netlist from a Bit IR and a library set, which has no text form here, so it runs in `synthesize` only.\n\n\
             It does not use the design of the session. The pass tests do not use it: they run the same code from the crate of the pass; see the contributing page \"Writing pass tests\".",
         )
         .with_examples(const { &[
@@ -164,7 +164,7 @@ impl Command<Ctx> for PassCmd {
         ] })
         .with_diagnostics(&[
             "PCM0001", "PCM0002", "PCM0003", "PCM0004", "SYN1501", "SYN1502", "SYN1503",
-            "SYN1504", "SYN1505", "SYN0001", "SYN0002", "SYN0005", "SYN0006", "SYN0101", "SYN0102", "SYN0103", "SYN0105", "SYN0110", "SYN0129", "SYN0130", "CHK0001", "WRD0201", "BIT0601", "LB0148", "LB0149", "LB0150", "SYN1601", "SYN1602", "SYN1603", "SYN1604", "SYN1606", "SYN1607", "APP0901", "APP0902", "APP0903", "APP0905", "APP0906", "SYN0303",
+            "SYN1504", "SYN1505", "SYN1507", "SYN1508", "SYN1510", "SYN0207", "SYN1214", "SYN0001", "SYN0002", "SYN0005", "SYN0006", "SYN0101", "SYN0102", "SYN0103", "SYN0105", "SYN0110", "SYN0129", "SYN0130", "CHK0001", "WRD0201", "BIT0601", "LB0148", "LB0149", "LB0150", "SYN1601", "SYN1602", "SYN1603", "SYN1604", "SYN1606", "SYN1607", "APP0901", "APP0902", "APP0903", "APP0905", "APP0906", "SYN0303",
         ])
         .with_outputs(&["out"])
         .with_plain_strings(&["pipeline"])
@@ -186,11 +186,12 @@ impl Command<Ctx> for PassCmd {
             }
             Some(Ir::Bit) => {
                 let bit = sc_synth::host::BitText::read(&text, &p.path).map_err(first_of)?;
+                let libs = ctx.db.snapshot().design.libs.clone();
                 let done = sc_synth::host::run_text(
                     sc_synth::host::IrText::Bit(bit),
                     &p.pipeline,
                     None,
-                    None,
+                    libs.as_ref(),
                 )?;
                 finish(&p, done.print())
             }
@@ -273,6 +274,25 @@ mod tests {
             .expect_err("wrong anchor");
         assert_eq!(err.code().as_str(), "SYN1502");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_bit_pass_that_needs_the_library_set_gets_the_one_of_the_session() {
+        let mut ctx = Ctx::new(sc_db::Db::new());
+        let err = PassCmd
+            .run(
+                &mut ctx,
+                params("../sc-app/help/data/dce.sb", "bit(clock_gating)"),
+            )
+            .expect_err("the session holds no library set");
+        assert_eq!(err.code().as_str(), "SYN1214", "{}", err.message);
+        let err = PassCmd
+            .run(
+                &mut ctx,
+                params("../sc-app/help/data/dce.sb", "bit(logic_opt)"),
+            )
+            .expect_err("the session holds no library set");
+        assert_eq!(err.code().as_str(), "SYN0207", "{}", err.message);
     }
 
     #[test]

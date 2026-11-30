@@ -63,8 +63,11 @@ use std::sync::Arc;
 use sc_api::diag::Diagnostic;
 use sc_api::live::Live;
 use sc_bit::{BModuleId, NodeId, NodeKind, SeqId};
-use sc_check::CheckOpts;
-use sc_kernel::{Env, Job, sort_by, try_map};
+use sc_check::{CheckKnobs, CheckOpts, MEMBER_TRIES};
+use sc_kernel::{Env, Job, TaskKey, sort_by, try_map};
+use sc_sat::{Budget, SatKnobs};
+
+use crate::knobs::ClockGateKnobs;
 
 pub use check::ClockGateRefinement;
 use record::apply_ops;
@@ -104,6 +107,44 @@ pub struct ClockGateOpts {
     pub max_candidates: u32,
     /// The settings of the re-proof of the self-check (its conflict budget).
     pub reproof: CheckOpts,
+}
+
+impl ClockGateOpts {
+    /// The options of the pass from the knobs of the run: `clock_gate` are the knobs of the pass
+    /// (those of the options of the pipeline text win there), `check` and `sat` those of the
+    /// session, and the seeds come from `env`. The pass proves its relations within
+    /// `implication_conflicts`; the re-proof of the self-check keeps `sat.inproc_conflicts`.
+    /// The stage `clock_gating` and the pass test host build the pass with it.
+    #[must_use]
+    pub fn from_knobs(
+        clock_gate: &ClockGateKnobs,
+        check: &CheckKnobs,
+        sat: &SatKnobs,
+        env: &Env,
+    ) -> Self {
+        let reproof = CheckOpts {
+            sim_words: u32::try_from(check.sim_words).unwrap_or(u32::MAX),
+            budget: Budget::conflicts(u64::try_from(sat.inproc_conflicts).unwrap_or(1)),
+            escalation: 0,
+            members: MEMBER_TRIES,
+            local: check.local_match,
+            seed: env.rng(TaskKey(3)).next_u64(),
+        };
+        let prove = CheckOpts {
+            budget: Budget::conflicts(
+                u64::try_from(clock_gate.implication_conflicts).unwrap_or(1),
+            ),
+            seed: env.rng(TaskKey(4)).next_u64(),
+            ..reproof
+        };
+        ClockGateOpts {
+            min_width: u32::try_from(clock_gate.min_width).unwrap_or(u32::MAX),
+            implication: clock_gate.implication,
+            prove,
+            max_candidates: u32::try_from(clock_gate.max_candidates).unwrap_or(u32::MAX),
+            reproof,
+        }
+    }
 }
 
 /// What became of a register bit. Every live flop and latch bit is in exactly one class.
