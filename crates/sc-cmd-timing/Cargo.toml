@@ -30,5 +30,12 @@ sc-timing = { path = "../sc-timing" }
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
 
+# The stage estimates of `opt.repair_timing` for the agreement tests (`testing.rs`).
+[features]
+testing = []
+
 [dev-dependencies]
+sc-cmd-timing = { path = ".", features = ["testing"] }
+sc-libbuild = { path = "../sc-libbuild" }
 sc-opt = { path = "../sc-opt", features = ["testing"] }
+sc-testdata = { path = "../sc-testdata" }

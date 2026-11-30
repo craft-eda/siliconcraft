@@ -31,6 +31,11 @@ mod timing_stage;
 mod timing_swap;
 mod trial_def;
 
+/// The stage estimates of `opt.repair_timing` for the agreement tests of the crate.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub mod testing;
+
 /// The independent check of an edit (`sc_opt::verify`) before it commits: a self-check of our own
 /// work, so it runs only with `run.self_check` on. With the knob off it reads nothing and the
 /// edit commits as it is; a run that succeeds gives the same output either way.
