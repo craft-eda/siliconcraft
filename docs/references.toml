@@ -3105,6 +3105,11 @@ title = "Verilator"
 url = "https://www.veripool.org/verilator/"
 note = "The Verilog simulator that runs the testbench of the SAIF check and writes the SAIF file that io.read_saif reads back."
 
+[verilator-docs]
+title = "Verilator manual, Verilator arguments"
+url = "https://verilator.org/guide/latest/exe_verilator.html"
+note = "Option +libext+<ext>: the extensions searched for library modules, default .v and .sv."
+
 [nist-t-distribution]
 authors = ["NIST/SEMATECH"]
 title = "Critical values of the Student's t distribution"

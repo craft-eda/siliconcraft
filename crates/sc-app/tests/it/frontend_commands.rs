@@ -151,6 +151,7 @@ fn rtl_read_contract() {
         [
             "compilation_unit",
             "defines",
+            "extensions",
             "headers",
             "include_dirs",
             "roots",
@@ -524,6 +525,152 @@ fn rtl_read_bad_define_and_duplicate_path() {
     assert_eq!(e.code().as_str(), "RTL0002");
     assert!(e.message.contains("`R/a.sv`"), "{}", e.message);
     assert!(rtl_of(&c).is_none());
+}
+
+/// Params that read the files `names` of `dir` as sources, with the root `R`.
+fn files_params(dir: &Path, names: &[&str]) -> Value {
+    let files: Vec<PathBuf> = names.iter().map(|n| dir.join(n)).collect();
+    json!({"sources": files, "roots": [format!("R={}", dir.display())],
+           "compilation_unit": "single"})
+}
+
+/// Every extension of an RTL file is read, with no `format` given.
+#[test]
+fn read_takes_the_format_from_each_rtl_extension() {
+    for ext in ["sv", "v", "svh", "vh"] {
+        let reg = registry();
+        let mut c = ctx(&reg, None);
+        let dir = tempfile::tempdir().unwrap();
+        let name = format!("m.{ext}");
+        std::fs::write(dir.path().join(&name), "module m; endmodule\n").unwrap();
+        let out = call(&reg, &mut c, "read", files_params(dir.path(), &[&name])).unwrap();
+        assert_eq!(out["sources"], 1, "{ext}");
+        assert_eq!(
+            rtl_of(&c).unwrap().files()[0].1,
+            format!("R/{name}"),
+            "{ext}"
+        );
+    }
+}
+
+/// An extension that is not known is `RTL0014`, with the file and the known extensions;
+/// `extensions` adds it, in any case and with or without the dot.
+#[test]
+fn read_with_an_unknown_extension_is_rtl0014_and_extensions_add_it() {
+    let reg = registry();
+    let dir = tempfile::tempdir().unwrap();
+    for n in ["m.txt", "m", "m.VG", "M.SV"] {
+        std::fs::write(dir.path().join(n), "module m; endmodule\n").unwrap();
+    }
+    // Upper case of a known extension is accepted.
+    let mut c = ctx(&reg, None);
+    call(&reg, &mut c, "read", files_params(dir.path(), &["M.SV"])).unwrap();
+    for (n, extra) in [("m.txt", "txt"), ("m", "none"), ("m.VG", ".vg")] {
+        let mut c = ctx(&reg, None);
+        let before = c.db.snapshot().epoch;
+        let e = call(&reg, &mut c, "read", files_params(dir.path(), &[n])).unwrap_err();
+        assert_eq!(e.code().as_str(), "RTL0014", "{n}");
+        assert_eq!(
+            e.message,
+            format!(
+                "`R/{n}` has no known RTL extension (known: .sv, .v, .svh, .vh); \
+                 rename it or add its extension to `extensions`"
+            )
+        );
+        assert!(!e.message.contains(dir.path().to_str().unwrap()));
+        assert_eq!(c.db.snapshot().epoch, before);
+        assert!(rtl_of(&c).is_none());
+        // Another extension does not make it known.
+        let mut params = files_params(dir.path(), &[n]);
+        params["extensions"] = json!(["vg", "vo"]);
+        let r = call(&reg, &mut c, "read", params);
+        if n == "m.VG" {
+            r.unwrap();
+            assert_eq!(rtl_of(&c).unwrap().files()[0].1, "R/m.VG");
+        } else {
+            assert_eq!(r.unwrap_err().code().as_str(), "RTL0014", "{n} {extra}");
+        }
+    }
+    // The dotted form of an extension is the same entry.
+    let mut c = ctx(&reg, None);
+    let mut params = files_params(dir.path(), &["m.txt"]);
+    params["extensions"] = json!([".txt"]);
+    call(&reg, &mut c, "read", params).unwrap();
+}
+
+/// The extension check runs after the path check: a file outside every root is `RTL0005`
+/// and no host directory is in the message.
+#[test]
+fn an_unknown_extension_outside_every_root_is_rtl0005_not_a_host_path() {
+    let reg = registry();
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("out.txt");
+    std::fs::write(&f, "x\n").unwrap();
+    let mut c = ctx(&reg, None);
+    let e = call(
+        &reg,
+        &mut c,
+        "read",
+        json!({"sources": [&f], "compilation_unit": "single"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "RTL0005");
+    assert!(
+        !e.message.contains(dir.path().to_str().unwrap()),
+        "{}",
+        e.message
+    );
+    assert!(rtl_of(&c).is_none());
+}
+
+/// Headers are not checked: any name is accepted.
+#[test]
+fn a_header_with_any_name_is_accepted() {
+    let reg = registry();
+    let (dir, a) = tree();
+    let h = dir.path().join("rtl/defs.inc");
+    std::fs::write(&h, "`define W 8\n").unwrap();
+    let mut c = ctx(&reg, None);
+    let mut params = read_params(&[&a]);
+    params["headers"] = json!([h]);
+    let out = call(&reg, &mut c, "read", params).unwrap();
+    assert_eq!(out["headers"], 1);
+}
+
+/// A list that holds a file of another format is an error that names that file only, and the
+/// design stays as it was; `extensions` adds one for the whole list.
+#[test]
+fn read_of_a_mixed_list_names_the_foreign_files() {
+    let reg = registry();
+    let dir = tempfile::tempdir().unwrap();
+    for n in ["a.sv", "b.v", "c.def", "d.lef"] {
+        std::fs::write(dir.path().join(n), "x\n").unwrap();
+    }
+    let mut c = ctx(&reg, None);
+    let before = c.db.snapshot().epoch;
+    let names = ["a.sv", "c.def", "b.v", "d.lef"];
+    let e = call(&reg, &mut c, "read", files_params(dir.path(), &names)).unwrap_err();
+    assert_eq!(e.code().as_str(), "RTL0014");
+    assert!(
+        e.message.starts_with("`R/c.def` has no known"),
+        "{}",
+        e.message
+    );
+    let more = emitted(&mut c);
+    assert_eq!(more.len(), 1, "{more:?}");
+    assert_eq!(more[0].code().as_str(), "RTL0014");
+    assert!(more[0].message.starts_with("`R/d.lef` has no known"));
+    assert_eq!(c.db.snapshot().epoch, before);
+    assert!(rtl_of(&c).is_none());
+    // Two RTL extensions in one list are one format.
+    let out = call(
+        &reg,
+        &mut c,
+        "read",
+        files_params(dir.path(), &["a.sv", "b.v"]),
+    )
+    .unwrap();
+    assert_eq!(out["sources"], 2);
 }
 
 /// A source listed twice is read once, with a warning that names both positions.

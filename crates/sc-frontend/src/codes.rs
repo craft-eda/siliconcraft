@@ -31,6 +31,8 @@ pub const BLACK_BOX_ENTRY: Code = Code::error("RTL0011");
 pub const BLACK_BOX_DUPLICATE: Code = Code::error("RTL0012");
 /// A source file is listed more than once and is read once (a warning).
 pub const SOURCE_REPEATED: Code = Code::warning("RTL0013");
+/// A source file has no extension of an RTL file and `read` has no `extensions` entry for it.
+pub const SOURCE_EXTENSION: Code = Code::error("RTL0014");
 /// The exchange is not valid JSON of the schema.
 pub const EXCHANGE_INVALID: Code = Code::error("RTL0101");
 /// The exchange format or version is not supported.
@@ -326,6 +328,18 @@ pub const CODES: &[CodeInfo] = &[
                       on the repeat. Two different files, even with the same text, stay two \
                       files, and a module that both define is the error of slang. A repeat \
                       between sources and headers is `RTL0002`. Severity: warning.",
+    },
+    CodeInfo {
+        code: SOURCE_EXTENSION,
+        summary: "source file has no known RTL extension",
+        explanation: "`read` takes the format of each source file from its extension (`.sv`, \
+                      `.v`, `.svh` and `.vh` are RTL, in any case; the list is a convention, \
+                      not a standard) and no content is sniffed. A source file has another \
+                      extension, or none, and `extensions` does not list it. The message names \
+                      the file by its logical path and lists the known extensions. Rename the \
+                      file, or add its extension to `extensions`; the check stays on for every \
+                      other file. A file of another format in the list is this error as well, \
+                      because `read` reads RTL only. Headers are not checked. Severity: error.",
     },
     CodeInfo {
         code: RTL_ALREADY_READ,
@@ -1178,6 +1192,7 @@ mod tests {
             (BLACK_BOX_ENTRY, "error"),
             (BLACK_BOX_DUPLICATE, "error"),
             (SOURCE_REPEATED, "warning"),
+            (SOURCE_EXTENSION, "error"),
             (NO_RTL, "error"),
             (PATH_TWICE, "error"),
             (DEFINE_NAME, "error"),

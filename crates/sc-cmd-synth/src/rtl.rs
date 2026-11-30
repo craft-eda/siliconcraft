@@ -11,7 +11,9 @@ use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::SYNTH_CONTRACTS;
 use sc_format::{IO0001, IO0002};
-use sc_frontend::codes::{ROOT_SPEC, RTL_ALREADY_READ, SOURCE_NOT_UTF8, SOURCE_REPEATED};
+use sc_frontend::codes::{
+    ROOT_SPEC, RTL_ALREADY_READ, SOURCE_EXTENSION, SOURCE_NOT_UTF8, SOURCE_REPEATED,
+};
 use sc_frontend::exchange::bundle::CompilationUnit;
 use sc_frontend::rtl::{RTL, Rtl, RtlInput};
 use sc_kernel::Ctx;
@@ -23,6 +25,13 @@ use sc_kernel::fail;
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(RtlReadCmd));
 }
+
+/// The extensions of RTL files, in any case. No standard defines them (IEEE 1800 and IEEE
+/// 1364 do not). The list is a convention: Verilator documents `+libext+` with the default
+/// `.v` and `.sv` for sources, and `.svh` and `.vh` are the usual names of `SystemVerilog` and
+/// Verilog headers. No published reference defines a header of such a file, so `read` sniffs
+/// no content.
+const RTL_EXTENSIONS: [&str; 4] = ["sv", "v", "svh", "vh"];
 
 /// The parameters of `read`.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -49,6 +58,11 @@ pub(crate) struct RtlReadParams {
     /// How the files form compilation units: `single` (all files are one unit) or `per_file`.
     /// IEEE 1800-2023 3.12.1 leaves it to the tool, so it has no default.
     pub compilation_unit: CompilationUnit,
+    /// Extra extensions of source files, with or without the dot (for example `["vg", "vo"]`),
+    /// in any case. The extensions `.sv`, `.v`, `.svh` and `.vh` are always accepted; any
+    /// other extension of a source is `RTL0014`.
+    #[serde(default)]
+    pub extensions: Vec<String>,
 }
 
 /// The output of `read`.
@@ -92,6 +106,7 @@ impl Command<Ctx> for RtlReadCmd {
         .with_description(
             "Reads RTL source and header files into the design, with the include directories, the defines and the compilation-unit mode. It does not parse them; `elaborate` does.\n\n\
             Paths are stored as logical paths. A path under a named root `NAME=DIR` is stored as `NAME/<path relative to DIR>`, and no host directory is stored, so the design does not depend on where the files were.\n\n\
+            The format of a source file comes from its extension: `.sv`, `.v`, `.svh` and `.vh` (in any case) are RTL, and any other extension, or none, is an error (`RTL0014`) that names the file and the known extensions. The list is a convention, not a standard. The files are not looked into, because no published reference of these languages defines a header that tells the format. `extensions` adds extensions to the list (for example `[\"vg\", \"vo\"]`), and the check stays on for every other file. `read` reads RTL only, so a file of another format in the list is `RTL0014` as well. Headers are not checked.\n\n\
             The design takes RTL once; a second read is an error. A failed read leaves the design as it was. The `compilation_unit` mode has no default, because the language standard leaves it to the tool.",
         )
         .with_examples(const { &[
@@ -105,14 +120,14 @@ params = { sources = ["bench/reference/smoke/mac4.sv"], compilation_unit = "sing
             ),
         ]})
         .with_see_also(&["elaborate"])
-        .with_diagnostics(&["RTL0001", "RTL0002", "RTL0003", "RTL0004", "RTL0005", "RTL0007", "RTL0013"])
+        .with_diagnostics(&["RTL0001", "RTL0002", "RTL0003", "RTL0004", "RTL0005", "RTL0007", "RTL0013", "RTL0014"])
         .with_undoable(true)
         .with_facts(
             contract("read").requires,
             contract("read").provides,
             contract("read").invalidates,
         )
-        .with_plain_strings(&["defines", "include_dirs", "roots"])
+        .with_plain_strings(&["defines", "include_dirs", "roots", "extensions"])
     }
 
     fn run(&self, ctx: &mut Ctx, p: RtlReadParams) -> Result<RtlRead, Diagnostic> {
@@ -155,6 +170,11 @@ params = { sources = ["bench/reference/smoke/mac4.sv"], compilation_unit = "sing
         if let Err(diags) = check {
             return Err(fail(ctx, diags, "reading RTL"));
         }
+        // After the path check, so every path printed below is a valid logical path.
+        let bad = unknown_extensions(&sources, &p.extensions);
+        if !bad.is_empty() {
+            return Err(fail(ctx, bad, "reading RTL"));
+        }
         let mut diags = Vec::new();
         let mut read_all = |files: &[(String, String)]| -> Vec<(String, String)> {
             let mut out = Vec::new();
@@ -196,6 +216,36 @@ params = { sources = ["bench/reference/smoke/mac4.sv"], compilation_unit = "sing
             bytes,
         })
     }
+}
+
+/// `RTL0014` for each source whose extension is not one of RTL or of `extra`. The case does not
+/// count. The message names the logical path only.
+fn unknown_extensions(sources: &[(String, String)], extra: &[String]) -> Vec<Diagnostic> {
+    let known: Vec<String> = RTL_EXTENSIONS
+        .iter()
+        .map(|e| (*e).to_owned())
+        .chain(extra.iter().map(|e| e.trim_start_matches('.').to_owned()))
+        .map(|e| e.to_ascii_lowercase())
+        .collect();
+    let shown: Vec<String> = known.iter().map(|e| format!(".{e}")).collect();
+    sources
+        .iter()
+        .filter(|(_, logical)| {
+            let ext = Path::new(logical).extension().and_then(|e| e.to_str());
+            !ext.is_some_and(|e| known.contains(&e.to_ascii_lowercase()))
+        })
+        .map(|(_, logical)| {
+            Diagnostic::new(
+                SOURCE_EXTENSION,
+                format!(
+                    "`{logical}` has no known RTL extension (known: {}); rename it or add \
+                     its extension to `extensions`",
+                    shown.join(", ")
+                ),
+            )
+            .with_payload(serde_json::json!({"path": logical, "known": shown}))
+        })
+        .collect()
 }
 
 fn count(n: usize) -> u32 {
