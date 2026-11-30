@@ -21,7 +21,7 @@ const SC: Scenario = Scenario(0);
 const INV: &str = "module top(input clk, input a, output y);\n\
     sky130_fd_sc_hd__inv_1 u (.A(a), .Y(y));\nendmodule\n";
 
-const SDC_INV: &str = "create_clock -name clk -period 10 [get_ports clk]\n\
+const SDC_INV: &str = "create_clock -name clk -period 0.1 [get_ports clk]\n\
     set_input_delay 0 -clock clk [get_ports a]\n\
     set_input_transition -rise 0.2 [get_ports a]\n\
     set_input_transition -fall 0.4 [get_ports a]\nset_load 0.02 [get_ports y]\n";
@@ -29,7 +29,7 @@ const SDC_INV: &str = "create_clock -name clk -period 10 [get_ports clk]\n\
 const NAND: &str = "module top(input clk, input a, input b, output y);\n\
     sky130_fd_sc_hd__nand2_1 u (.A(a), .B(b), .Y(y));\nendmodule\n";
 
-const SDC_AB: &str = "create_clock -name clk -period 10 [get_ports clk]\n\
+const SDC_AB: &str = "create_clock -name clk -period 0.1 [get_ports clk]\n\
     set_input_delay 0 -clock clk [get_ports {a b}]\n";
 
 fn close(a: f64, b: f64) {
@@ -494,7 +494,7 @@ fn a_sequential_arc_takes_the_slew_of_the_rising_clock_edge_for_both_output_edge
     let snap = design_on(
         &libs,
         v,
-        "create_clock -name clk -period 10 [get_ports clk]\nset_propagated_clock [get_clocks clk]\n\
+        "create_clock -name clk -period 0.1 [get_ports clk]\nset_propagated_clock [get_clocks clk]\n\
          set_input_transition -rise 0.2 [get_ports clk]\nset_input_transition -fall 0.4 [get_ports clk]\n\
          set_input_delay 0 -clock clk [get_ports d]\nset_load 0.02 [get_ports q]\n",
     );

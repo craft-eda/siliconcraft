@@ -121,6 +121,55 @@ impl Table {
         total
     }
 
+    /// The change density of the output: the probability that the output differs between two
+    /// consecutive periods, per time unit, for the input probabilities `p` and densities `d`
+    /// and the sampling period `period` (the same time unit as the densities).
+    ///
+    /// Each input is a two-state process with the probability `p_i` of being 1 and `d_i *
+    /// period` changes per period, at most `2 min(p_i, 1 - p_i)` (a change is 0 to 1 or 1 to 0
+    /// with the same probability `h_i`; the joint probabilities of the value in two periods are
+    /// `1 - p_i - h_i`, `h_i`, `h_i`, `p_i - h_i`). The inputs are independent, so with `F` the
+    /// truth table, `P(f differs) = 2 P(f = 1) - 2 F^T (J_1 x ... x J_n) F`, evaluated by one
+    /// sweep of the 2 x 2 matrix `J_i` per variable: `n 2^n` steps. Unlike [`Table::density`]
+    /// it counts simultaneous input changes once, so it is at most `1 / period` times the
+    /// probability that the output differs, and at most `2 / period` times the smaller of the
+    /// output probabilities.
+    ///
+    /// # Panics
+    /// When `p` or `d` has fewer entries than the function has variables.
+    #[must_use]
+    pub fn change_density(&self, probs: &[f64], dens: &[f64], period: f64) -> f64 {
+        let nvars = self.vars.len();
+        assert!(
+            probs.len() >= nvars && dens.len() >= nvars,
+            "an activity for every variable"
+        );
+        let duty: Vec<f64> = probs
+            .iter()
+            .take(nvars)
+            .map(|x| x.clamp(0.0, 1.0))
+            .collect();
+        let hi = |r: usize| if self.bit(r) { 1.0 } else { 0.0 };
+        let prob = self.prob(&duty);
+        let both = {
+            let mut y: Vec<f64> = (0..1_usize << nvars).map(hi).collect();
+            for (i, (&pi, &di)) in duty.iter().zip(dens).enumerate() {
+                let rise = (di.max(0.0) * period).min(2.0 * pi.min(1.0 - pi)) / 2.0;
+                let (j00, j01, j11) = (1.0 - pi - rise, rise, pi - rise);
+                let bit = 1_usize << i;
+                for r in 0..y.len() {
+                    if r & bit == 0 {
+                        let (lo, up) = (y[r], y[r | bit]);
+                        y[r] = j00 * lo + j01 * up;
+                        y[r | bit] = j01 * lo + j11 * up;
+                    }
+                }
+            }
+            (0..y.len()).map(|r| hi(r) * y[r]).sum::<f64>()
+        };
+        ((2.0 * prob - 2.0 * both) / period).max(0.0)
+    }
+
     /// The probability, over the other variables, that the output is 1 with variable `state`
     /// at 0 and 0 with it at 1: an input assignment for which a register whose stored state
     /// is that variable toggles by itself. The probability of variable `state` is not read.

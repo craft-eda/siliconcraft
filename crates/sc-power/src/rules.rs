@@ -226,6 +226,9 @@ pub(crate) struct Model {
     pub regs: Vec<RegFn>,
     /// The probability of a register that never changes.
     pub default_prob: f64,
+    /// The sampling period of the change density, in ns: the shortest clock period of the mode
+    /// (1 ns when the mode has no clock).
+    pub period: f64,
 }
 
 pub(crate) fn table_cost(t: &Table) -> u32 {
@@ -412,6 +415,18 @@ impl Model {
         }
     }
 
+    /// The density of the output of `table`: the change density of the period (see
+    /// [`Table::change_density`]), or for a function that reads a clock net, which toggles
+    /// twice per period, the sum over the inputs of the density times the probability of the
+    /// Boolean difference (Najm 1993).
+    fn density(&self, table: &Table, clocked: bool, p: &[f64], d: &[f64]) -> f64 {
+        if clocked {
+            table.density(p, d)
+        } else {
+            table.change_density(p, d, self.period)
+        }
+    }
+
     /// The probability and density of the output of `table` over the nets of `inst`; `state`
     /// is the stored state of a register (`State(1)` is its complement).
     fn eval_pins(
@@ -423,9 +438,14 @@ impl Model {
     ) -> Pd {
         let mut probs = [0.0; MAX_VARS];
         let mut dens = [0.0; MAX_VARS];
+        let mut clocked = false;
         for (idx, var) in table.vars().iter().enumerate() {
             let (prob, density) = match *var {
-                FnVar::Pin(pin) => get(self.net_of(inst, pin)),
+                FnVar::Pin(pin) => {
+                    let net = self.net_of(inst, pin);
+                    clocked |= net != NONE && self.class[net as usize].is_clock;
+                    get(net)
+                }
                 FnVar::State(0) => state.unwrap_or((0.5, 0.0)),
                 FnVar::State(_) => {
                     state.map_or((0.5, 0.0), |(prob, density)| (1.0 - prob, density))
@@ -437,7 +457,7 @@ impl Model {
         let vars = table.vars().len();
         (
             table.prob(&probs[..vars]).clamp(0.0, 1.0),
-            table.density(&probs[..vars], &dens[..vars]),
+            self.density(table, clocked, &probs[..vars], &dens[..vars]),
         )
     }
 
@@ -577,7 +597,11 @@ impl Model {
         let p = a / sum;
         let changes = 2.0 * a * b / sum;
         probs[0] = p;
-        let d_in = t.density(&probs[..nv], &dens[..nv]);
+        let clocked = reg
+            .leaves
+            .iter()
+            .any(|&l| l != NONE && self.class[l as usize].is_clock);
+        let d_in = self.density(t, clocked, &probs[..nv], &dens[..nv]);
         // Our own bound for every register: a change of the output that no input change
         // causes needs an input assignment that makes the register toggle by itself, at that
         // capture or the one before, so the density is at most `d_in` plus the probability of

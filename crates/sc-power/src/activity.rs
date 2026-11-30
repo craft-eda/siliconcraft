@@ -699,6 +699,11 @@ fn propagate_inner(
         pins,
         regs: Vec::new(),
         default_prob: knobs.input_duty,
+        period: if min_period.is_finite() {
+            min_period / 1000.0
+        } else {
+            1.0
+        },
     };
     // The output pins of cells that no net carries (left out of the instance, or connected to
     // nothing) take part like any other net: each is a slot after the nets, with the rule of its
@@ -1461,6 +1466,7 @@ mod tests {
             pins: Csr::default(),
             regs: Vec::new(),
             default_prob: 0.5,
+            period: 1.0,
         }
     }
 

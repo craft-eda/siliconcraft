@@ -3089,6 +3089,12 @@ year = 1953
 doi = "10.1090/S0002-9939-1953-0054846-3"
 note = "Iteration with the mean of the old value and the value of the map, which has the same fixed points as the map."
 
+[opensta-power-activity]
+title = "power/Power.cc, evalBddChangeDensity"
+publisher = "OpenSTA source"
+url = "https://github.com/The-OpenROAD-Project/OpenSTA/blob/bc7af6f02679074eaf43657488ca117c05f98eed/power/Power.cc"
+note = "Commit bc7af6f02679074eaf43657488ca117c05f98eed (the OpenSTA of OpenROAD 6556255). Its comment cites parallaxsw/OpenSTA issue 333 and pull request 438: the density of a combinational output is the probability that the function differs between consecutive periods, with each input an independent two-state process."
+
 [opensta-commands]
 title = "Commands"
 publisher = "OpenSTA documentation"

@@ -34,13 +34,26 @@ What would change this: a library that gives power per operating condition (volt
 
 ## Activity
 
-The activity of a net is its transition density $D$ in toggles per ns and its probability $P$ of being 1. All inputs of a cell function are taken as independent. The density of a combinational output is the sum over the inputs $x_i$ of the probability of the Boolean difference times the density of the input:
+The activity of a net is its density $D$ in toggles per ns and its probability $P$ of being 1. All inputs of a cell function are taken as independent. The density of a combinational output is its **change density**: the probability that the function differs between two consecutive periods $T$ of the fastest clock, per ns. Each input $x_i$ is a two-state process with the probability $P_i$ of being 1 and the probability $h_i = \min(D_i T,\ 2\min(P_i, 1 - P_i)) / 2$ of a rise (and of a fall) in one period. The joint probabilities of its value in two periods are $1 - P_i - h_i$, $h_i$, $h_i$ and $P_i - h_i$. With $F$ the truth table and $J_i$ the matrix of these probabilities for input $i$:
 
 $$
-D(y) = \sum_i P\!\left(\frac{\partial y}{\partial x_i}\right) D(x_i)
+D(y) = \frac{1}{T}\Big(2P(y) - 2\,F^{\top}(J_1 \otimes \dots \otimes J_n)\,F\Big)
 $$
 
-This is Najm's transition density [@najm-transition-density]. A function of more than 12 variables takes the default and a note (`PWR0003`).
+It is evaluated exactly with one sweep of the $2 \times 2$ matrix of each input over the truth table, $n\,2^n$ steps. A function of more than 12 variables takes the default and a note (`PWR0003`). A function that reads a clock net (a clock gate, a clock mux) takes Najm's transition density instead [@najm-transition-density]: the sum over the inputs of the probability of the Boolean difference times the density of the input.
+
+**Why the change density.** Najm's sum counts simultaneous input changes as separate output changes. On deep logic (a network of XOR cells) the density then grows with the depth and passes the clock rate: on the contest design `aes_cipher_top` it reached 62 toggles per ns on a clock of 4 per ns, and the power was 2.8 times the reference. The change density is at most $2\min(P, 1-P)/T$ by construction. The rule, with the period of the fastest clock of the mode (1 ns with no clock), is the one of the reference tool [@opensta-power-activity]. Example: an AND of two inputs with probability 0.25 and densities 1.062 and 1.071 per ns at $T$ = 0.25 ns has $(0.125 - 2 \cdot 0.11725 \cdot 0.116125) / 0.25 = 0.391$ per ns; Najm's sum gives 0.533. The tests of `sc-power` hold the hand cases (AND, OR, XOR, INV, a multiplexer, a chain of three gates). Reconvergent fan-out is not tracked: the inputs of a gate are independent, so `a AND NOT a` has the activity of an AND of two independent inputs, not 0. The period is that of the fastest clock of the mode; the reference tool takes the fastest clock that launches the inputs of the function.
+
+**Evidence.** `aes_cipher_top` of the ISPD 2026 contest (ASAP7, 250 ps clock, the input netlist, the full RC SPEF of the global-route estimate, the default input activity), `power.report` against `report_power` of the reference tool on the same SPEF:
+
+| | Najm sum | change density | reference tool |
+|---|---|---|---|
+| Internal (mW) | 20.08 | 9.02 | 8.64 |
+| Switching (mW) | 17.47 | 5.61 | 5.06 |
+| Leakage (mW) | 0.129 | 0.129 | 0.109 |
+| Sum of the net densities (per ns) | 32339 | 8139 | 7548 |
+
+The median density ratio per net is 1.01 (p90 1.13), and the probabilities agree to 0.001. The remaining gap is in the register outputs: a flop that can toggle by itself has the density bound $d_\mathrm{in} + P_\mathrm{self} f_\mathrm{capture}$ here (see Registers), and at most $d_\mathrm{in}$ in the reference tool. With the term $P_\mathrm{self} f_\mathrm{capture}$ left out, internal power is 2.4 % and switching power 0.8 % below the reference tool. The leakage differs by the rule of the last row of the table of differences (19 % on this design).
 
 **Input default.** An input port with no value of its own toggles 0.1 times per cycle of the fastest clock, with duty 0.5 (`power.input_activity`, `power.input_duty`). This is the convention of the reference tool [@opensta-commands], not of the literature. The academic convention is random inputs, which are 1 half of the time and toggle 0.5 times per cycle [@ghosh-switching-activity, Sec. 4.2]. With no clock defined the default density is 0, as the reference tool documents, and a note says so (`PWR0006`). A note counts the nets that took a default (`PWR0001`).
 
@@ -154,13 +167,15 @@ Each difference is a decision. The reference tool is OpenSTA 3.1.0; line numbers
 | Clock gate | clock density times $P(\mathrm{en} \vee \mathrm{te})$ for a latching gate | $d_\mathrm{clk} p_\mathrm{en} + d_\mathrm{en} p_\mathrm{clk}$, the Boolean difference of an AND; ignores the test enable (lines 679-692, 766-788) |
 | No clock | default density 0 and a note, as its documentation says | 0.1 per time unit (lines 915-917) |
 | Case analysis | the constants of the timer (case analysis, tie cells and the logic they reach) have density 0 | not used by the activity: the propagation has no check for constants, and a root of the graph such as a tie output takes the input default (lines 952-966) |
-| Density cap | none | a density is at most 1 over the smallest slew at the pin (lines 740-744) |
+| Density cap | none; the change density is at most $2\min(P,1-P)/T$ | a density is at most 1 over the smallest slew at the pin (lines 740-744) |
+| Period of the change density | the fastest clock of the mode | the fastest clock that launches the inputs of the function |
 | Uniform activity | one value for every net; the clock network keeps its clock; a user value and a constant stay | `set_power_activity -global`: no propagation, every pin but the clock network takes the value, pin values and constants are ignored (lines 906-907, 1606, 1639) |
 | Weight of a related pin | $d_r P(\mathrm{BD} \wedge \mathrm{when})$ | $P(\mathrm{BD})$, `when` ignored for a pin the function reads (lines 1393-1418) |
 | Group with several related pins | one lookup per pin at its own slew | the same; the user guide weights one slew by the toggle rates [@liberty-ug1, p. 338] |
 | Output group without `related_pin` | counted once per output transition | 0 W |
 | Inout pin | output rule for groups with a related pin, input rule for the others | adds input power for any pin that can be an input (lines 1150-1157) |
 | Overlapping leakage conditions | the first group wins, with a warning | the sum of the groups; the duty of a group of value 0 is left out of the rest (lines 1534-1564) |
+| Probability of a state that names the output | the joint probability of the assignment of the cell: a condition on the output pin is rewritten over the inputs the function reads, so the states of a cell add up to 1 | the product of the probabilities of the pins in the condition, the output pin taken as independent of the inputs; the weights of an inverter with the states `A * !Y` and `!A * Y` add up to 0.5 and the unconditional value is not added. The leakage of such cells is lower there (an inverter: half) |
 | Ideal clock slew | 0 | the clock transition (lines 1231-1242) |
 | Macro and pad | by LEF class | by Liberty attributes (line 445) |
 | Voltage | `nom_voltage` | voltage of the operating conditions |

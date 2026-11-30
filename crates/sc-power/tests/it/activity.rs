@@ -13,8 +13,8 @@ use sc_power::codes::{
     NOT_SETTLED, TEST_DEFAULT, UNCONNECTED, UNKNOWN_NET,
 };
 use sc_power::{
-    Activities, Activity, ActivitySource, PowerKnobs, propagate, propagate_with, signal_prob,
-    transition_density,
+    Activities, Activity, ActivitySource, PowerKnobs, Table, propagate, propagate_with,
+    signal_prob, transition_density,
 };
 
 use crate::common::{self, SDC, act, design, design_on, net, run, timer};
@@ -52,12 +52,14 @@ fn and2_probability_and_density() {
         0.8 * 1.5 + 0.3 * 0.25,
     );
     // In a design: the default input activity 0.1 per cycle of a 10 ns clock is 0.01 toggles per
-    // ns at duty 0.5, so y has the probability 0.25 and the density 0.5 * 0.01 * 2.
+    // ns at duty 0.5, so a and b change with the probability 0.1 per period (h = 0.05), y has
+    // the probability 0.25 and differs between two periods with 2 * 0.25 - 2 * 0.45^2 = 0.095,
+    // that is 0.0095 per ns.
     let snap = design(AND2, SDC);
     let (a, diags) = run(&snap, &[]);
     let y = act(&snap, &a, "y");
     close(y.prob, 0.25);
-    close(y.density, 0.01);
+    close(y.density, 0.0095);
     assert_eq!(y.source, ActivitySource::Propagated);
     let x = act(&snap, &a, "a");
     close(x.density, 0.01);
@@ -92,9 +94,11 @@ fn xor2_density() {
     let v = "module top(input clk, input a, input b, output y);\n\
         sky130_fd_sc_hd__xor2_1 u (.A(a), .B(b), .X(y));\nendmodule\n";
     let snap = design(v, SDC);
-    let (a, _) = run(&snap, &[("a", 0.2, 0.3), ("b", 0.05, 0.8)]);
+    // The inputs change with the probability 0.2 and 0.05 per period of 10 ns; the output
+    // changes when exactly one does: (0.2 * 0.95 + 0.05 * 0.8) / 10 per ns.
+    let (a, _) = run(&snap, &[("a", 0.02, 0.3), ("b", 0.005, 0.8)]);
     let y = act(&snap, &a, "y");
-    close(y.density, 0.25);
+    close(y.density, 0.023);
     close(y.prob, 0.3 * 0.2 + 0.8 * 0.7);
     assert_eq!(act(&snap, &a, "a").source, ActivitySource::User);
 }
@@ -135,22 +139,25 @@ fn register_output_uses_the_sequential_rule() {
     let (a, _) = run(&snap, &[("d", 0.5, 0.3)]);
     let q = act(&snap, &a, "q");
     close(q.prob, 0.3);
-    // The data toggles 0.5 per ns, more than temporal independence allows: 2 * 0.3 * 0.7 * 0.1.
+    // The data toggles 0.5 per ns, more than a period of 10 ns allows a signal of probability
+    // 0.3 (at most 2 * 0.3 per period, 0.06 per ns), and more than temporal independence
+    // allows: 2 * 0.3 * 0.7 * 0.1.
     close(q.density, 2.0 * 0.3 * 0.7 * capture);
-    assert!(q.density < 0.5);
+    assert!(q.density < 0.06);
     assert_eq!(q.source, ActivitySource::Propagated);
     // Slow data passes at its own rate.
     let (a, _) = run(&snap, &[("d", 0.01, 0.3)]);
     close(act(&snap, &a, "q").density, 0.01);
     // Through the flop the density does not follow the combinational rule even for a buffer
-    // value: a data density of 0.5 would give 0.5.
+    // value: a data density of 0.06 would give 0.06 (the bound of the period for a signal of
+    // probability 0.3: the buffer passes the data density up to it).
     let snap2 = design(
         "module top(input clk, input d, output q);\n\
          sky130_fd_sc_hd__buf_1 b (.A(d), .X(q));\nendmodule\n",
         SDC,
     );
     let (a2, _) = run(&snap2, &[("d", 0.5, 0.3)]);
-    close(act(&snap2, &a2, "q").density, 0.5);
+    close(act(&snap2, &a2, "q").density, 0.06);
 }
 
 const GATED: &str = "module top(input clk, input en, input d, output q);\n\
@@ -613,8 +620,10 @@ fn a_latch_catches_up_with_the_data_of_its_closed_phase() {
     // 0.5 changes per opening.
     let (a, _) = run(&snap, &[("d", 0.01, 0.5)]);
     close(act(&snap, &a, "q").density, 0.01);
-    let (a, _) = run(&snap, &[("d", 1.0, 0.5)]);
-    close(act(&snap, &a, "q").density, 1.0 * 0.5 + 0.5 * 0.1);
+    // Data at the largest rate a period of 10 ns allows at p = 0.5 (a change every period):
+    // the output has at most that density.
+    let (a, _) = run(&snap, &[("d", 0.1, 0.5)]);
+    close(act(&snap, &a, "q").density, 0.1);
     close(act(&snap, &a, "q").prob, 0.5);
 }
 
@@ -693,12 +702,14 @@ fn clock_and_input_notes() {
     let v = "module top(input clk, input a, output y);\n\
         sky130_fd_sc_hd__and2_1 u (.A(a), .X(y));\nendmodule\n";
     let snap = design(v, SDC);
-    let (a, diags) = run(&snap, &[("a", 0.2, 0.5)]);
+    let (a, diags) = run(&snap, &[("a", 0.02, 0.5)]);
     let n = diags.iter().find(|d| d.code() == UNCONNECTED).unwrap();
     assert!(n.message.starts_with("1 function inputs"), "{}", n.message);
     let y = act(&snap, &a, "y");
     close(y.prob, 0.25);
-    close(y.density, 0.5 * 0.2);
+    // a changes with the probability 0.2 per period (h = 0.1), the open input does not
+    // change: 2 * 0.25 - 2 * 0.4 * 0.5 = 0.1 per period of 10 ns.
+    close(y.density, 0.5 * 0.02);
 
     let sdc = "create_clock -name c1 -period 10 [get_ports clk]\n\
                create_clock -name c2 -period 4 -add [get_ports clk]\n";
@@ -1037,7 +1048,8 @@ fn the_bound_of_a_register_is_continuous_in_its_self_toggling() {
         let q = act(&snap, &a, "q");
         close(q.prob, 0.5);
         assert!(
-            (q.density - rate.min(bound)).abs() < 1e-12,
+            // The inputs change a little in the same period: second order in 0.01 per ns.
+            (q.density - rate.min(bound)).abs() < 1e-5,
             "pt {pt}: {q:?}"
         );
     }
@@ -1351,4 +1363,104 @@ fn a_uniform_activity_gives_a_generated_clock_its_own_density() {
         assert_eq!(x.density.to_bits(), f64::to_bits(density), "{n}: {x:?}");
         close(act(&snap, &prop, n).density, density);
     }
+}
+
+fn change(f: &Function, p: &[f64], d: &[f64], period: f64) -> f64 {
+    Table::of(f).unwrap().change_density(p, d, period)
+}
+
+const SDC_1NS: &str = "create_clock -name clk -period 1 [get_ports clk]\n";
+const SDC_QUARTER: &str = "create_clock -name clk -period 0.25 [get_ports clk]\n";
+
+/// Hand cases of the change density: each input is a two-state process with the joint
+/// probabilities `1 - p - h`, `h`, `h`, `p - h` of its value in two periods, `h = d T / 2`.
+#[test]
+fn change_density_of_single_gates() {
+    // p = 0.5, d = 0.5 per period: h = 0.25, every joint probability 0.25.
+    let (p, d) = ([0.5, 0.5], [0.5, 0.5]);
+    // AND: 2 * 0.25 - 2 * 0.25^2.
+    close(change(&and2(), &p, &d, 1.0), 0.375);
+    // OR: 2 * 0.75 - 2 * (1 - 2 * 0.5 + 0.25^2) = 1.5 - 1.125.
+    let or2 = Function::TruthTable {
+        vars: vec![FnVar::Pin(0), FnVar::Pin(1)],
+        bits: 0b1110,
+    };
+    close(change(&or2, &p, &d, 1.0), 0.375);
+    // XOR changes when exactly one input changes: 2 * 0.5 * 0.5.
+    close(change(&xor2(), &p, &d, 1.0), 0.5);
+    // INV: the density of its input, up to 2 min(p, 1 - p) per period.
+    let inv = Function::TruthTable {
+        vars: vec![FnVar::Pin(0)],
+        bits: 0b01,
+    };
+    close(change(&inv, &[0.3], &[0.4], 1.0), 0.4);
+    close(change(&inv, &[0.3], &[1.5], 1.0), 0.6);
+    // The period scales the density: the same input per 0.25 ns.
+    close(change(&inv, &[0.3], &[0.8], 0.25), 0.8);
+    // The AND of the contest netlist: densities 1.062 and 1.071 per ns, probability 0.25, a
+    // period of 0.25 ns: h = 0.13275 and 0.133875, P(both 1 twice) = 0.11725 * 0.116125.
+    let v = change(&and2(), &[0.25, 0.25], &[1.062, 1.071], 0.25);
+    close(v, (0.125 - 2.0 * 0.11725 * 0.116_125) / 0.25);
+    assert!((v - 0.391).abs() < 1e-3, "{v}");
+}
+
+/// A multiplexer `S ? A1 : A0` with fixed data (density 0, probability 0.5): the output
+/// differs when S changes (0.5) and the data differ (0.5), 0.25.
+#[test]
+fn change_density_of_a_mux() {
+    let mux = Function::TruthTable {
+        vars: vec![FnVar::Pin(0), FnVar::Pin(1), FnVar::Pin(2)],
+        bits: 0b1110_0100,
+    };
+    close(change(&mux, &[0.5; 3], &[0.5, 0.0, 0.0], 1.0), 0.25);
+}
+
+/// A chain AND, OR, INV of inputs with probability 0.5 and density 0.5 per period 1 ns: the
+/// AND is (0.25, 0.375) (see above); the OR with a third input has the probability 0.625 and,
+/// with the joint probabilities 0.5625, 0.1875, 0.1875, 0.0625 of the AND and 0.25 of the
+/// input, `2 * 0.625 - 2 * (1 - 2 * 0.375 + 0.5625 * 0.25)` = 0.46875; the inverter keeps it.
+#[test]
+fn a_chain_of_three_gates() {
+    let v = "module top(input clk, input a, input b, input c, output y);\n\
+        wire g1, g2;\n\
+        sky130_fd_sc_hd__and2_1 u1 (.A(a), .B(b), .X(g1));\n\
+        sky130_fd_sc_hd__or2_1 u2 (.A(g1), .B(c), .X(g2));\n\
+        sky130_fd_sc_hd__inv_1 u3 (.A(g2), .Y(y));\nendmodule\n";
+    let snap = design(v, SDC_1NS);
+    let (a, _) = run(&snap, &[("a", 0.5, 0.5), ("b", 0.5, 0.5), ("c", 0.5, 0.5)]);
+    let g1 = act(&snap, &a, "g1");
+    close(g1.prob, 0.25);
+    close(g1.density, 0.375);
+    let g2 = act(&snap, &a, "g2");
+    close(g2.prob, 0.625);
+    close(g2.density, 0.46875);
+    let y = act(&snap, &a, "y");
+    close(y.prob, 0.375);
+    close(y.density, 0.46875);
+}
+
+/// The AND of the contest netlist in a design: the value of the reference.
+#[test]
+fn an_and_gate_in_a_design_follows_the_change_density() {
+    let snap = design(AND2, SDC_QUARTER);
+    let (a, _) = run(&snap, &[("a", 1.062, 0.25), ("b", 1.071, 0.25)]);
+    let y = act(&snap, &a, "y");
+    close(y.prob, 0.0625);
+    assert!((y.density - 0.391).abs() < 1e-3, "{}", y.density);
+}
+
+/// Reconvergent fan-out: `a AND NOT a` is constant 0, but the two inputs of the gate are
+/// taken as independent, so the output has the value of an AND of two independent inputs. The
+/// assumption is stated on the design page.
+#[test]
+fn reconvergent_fan_out_is_taken_as_independent() {
+    let v = "module top(input clk, input a, output y);\n\
+        wire n;\n\
+        sky130_fd_sc_hd__inv_1 u1 (.A(a), .Y(n));\n\
+        sky130_fd_sc_hd__and2_1 u2 (.A(a), .B(n), .X(y));\nendmodule\n";
+    let snap = design(v, SDC_1NS);
+    let (a, _) = run(&snap, &[("a", 0.5, 0.5)]);
+    let y = act(&snap, &a, "y");
+    close(y.prob, 0.25);
+    close(y.density, 0.375);
 }

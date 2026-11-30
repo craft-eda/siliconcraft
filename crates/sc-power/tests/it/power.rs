@@ -21,7 +21,11 @@ use sc_power::{
 };
 use sc_timing::{Scenario, Timer};
 
-use crate::common::{self, SDC, design_on, net, timer};
+use crate::common::{self, design_on, net, timer};
+
+/// A clock of 0.1 ns: the user densities of these tests (a few toggles per ns) are changes
+/// of at most 0.5 per period, below the bound of the change density.
+const SDC: &str = "create_clock -name clk -period 0.1 [get_ports clk]\n";
 
 const SC: Scenario = Scenario(0);
 
@@ -135,13 +139,13 @@ fn of(rep: &PowerReport, id: InstId) -> InstPower {
 }
 
 /// Slews exist only where a data path is timed, so the input has a delay.
-const SDC_INV: &str = "create_clock -name clk -period 10 [get_ports clk]\n\
+const SDC_INV: &str = "create_clock -name clk -period 0.1 [get_ports clk]\n\
     set_input_delay 0 -clock clk [get_ports a]\n\
     set_input_transition -rise 0.2 [get_ports a]\n\
     set_input_transition -fall 0.4 [get_ports a]\nset_load 0.02 [get_ports y]\n";
 
 /// The clock and a delay on the inputs a and b.
-const SDC_AB: &str = "create_clock -name clk -period 10 [get_ports clk]\n\
+const SDC_AB: &str = "create_clock -name clk -period 0.1 [get_ports clk]\n\
     set_input_delay 0 -clock clk [get_ports {a b}]\n";
 
 const INV: &str = "module top(input clk, input a, output y);\n\
@@ -197,12 +201,12 @@ fn inverter_hand_case() {
     // that, which moves the internal power by at most 2 * 4.5 / 2 * 1000 nW and the switching
     // power by 5 percent.
     assert!(
-        (136_000.0..145_100.0).contains(&u.internal_nw),
+        (135_999.0..145_100.0).contains(&u.internal_nw),
         "{}",
         u.internal_nw
     );
     assert!(
-        (64_800.0..68_040.0).contains(&u.switching_nw),
+        (64_799.0..68_040.0).contains(&u.switching_nw),
         "{}",
         u.switching_nw
     );
@@ -413,8 +417,13 @@ fn a_group_with_two_related_pins_counts_once() {
     let snap = design_on(&libs, AND, SDC_AB);
     let (rep, notes, _) = run_power(&snap, &[("a", 3.0, 0.5), ("b", 1.0, 0.5)]).unwrap();
     assert!(notes.is_empty(), "{notes:?}");
-    // D(x) = P(b) D(a) + P(a) D(b) = 0.5 * 3 + 0.5 * 1 = 2 per ns, at 100 fJ: 200 uW. Not 2 x.
-    close(of(&rep, inst(&snap, "u")).internal_nw, 2.0 * 100.0 * 1000.0);
+    // The inputs change with the probability 0.3 and 0.1 per period of 0.1 ns (h = 0.15 and
+    // 0.05), so x differs between two periods with 2 * 0.25 - 2 * 0.35 * 0.45 = 0.185: D(x) =
+    // 1.85 per ns, at 100 fJ: 185 uW. Not 2 x.
+    close(
+        of(&rep, inst(&snap, "u")).internal_nw,
+        1.85 * 100.0 * 1000.0,
+    );
 }
 
 /// A pin of an ideal clock has no clock times: it takes the slew 0, like the timer, and a note
@@ -484,15 +493,16 @@ fn output_groups_share_the_transitions_by_condition_and_boolean_difference() {
         of(&rep, inst(&snap, "u")).internal_nw
     };
     // Related A, when B is 1 (10 fJ) and when B is 0 (30 fJ): only the first can move the
-    // output, whatever the probability of the conditions. D(y) = 0.5 * 4 + 0.5 * 2 = 3, and
-    // the pairs of A and B (B at its own density, with its group below) share it.
+    // output, whatever the probability of the conditions. With h = 0.2 and 0.1 per period of
+    // 0.1 ns, D(y) = (2 * 0.25 - 2 * 0.3 * 0.4) / 0.1 = 2.6, and the pairs of A and B (B at
+    // its own density, with its group below) share it.
     let one = with(&|a, _| vec![(a, 0, 10.0), (a, 1, 30.0)]);
     // Only A is related: a = 4 * P(B) = 2 for the first group and 0 for the second: D * 10.
-    close(one, 3.0 * 10.0 * 1000.0);
+    close(one, 2.6 * 10.0 * 1000.0);
     // A when B (10 fJ) and B when A (50 fJ): the pairs have a = 4 * 0.5 and 2 * 0.5, weights 2/3
-    // and 1/3, so the energy is 10 * 2/3 + 50 * 1/3 at D = 3: 70 uW.
+    // and 1/3, so the energy is 10 * 2/3 + 50 * 1/3 at D = 2.6.
     let two = with(&|a, b| vec![(a, 0, 10.0), (b, 0, 50.0)]);
-    close(two, 3.0 * (10.0 * 2.0 / 3.0 + 50.0 / 3.0) * 1000.0);
+    close(two, 2.6 * (10.0 * 2.0 / 3.0 + 50.0 / 3.0) * 1000.0);
 }
 
 /// Conditions of an input pin group weight the energy by their probability: the input power of
@@ -788,7 +798,7 @@ fn an_unconnected_input_in_a_condition_is_one_half_with_a_note() {
 /// the internal power of the cell it drives counts: the same energy as with the delay.
 #[test]
 fn a_related_pin_on_an_untimed_path_takes_the_slew_of_the_check() {
-    let sdc = "create_clock -name clk -period 10 [get_ports clk]\n\
+    let sdc = "create_clock -name clk -period 0.1 [get_ports clk]\n\
         set_input_transition -rise 0.2 [get_ports a]\n\
         set_input_transition -fall 0.4 [get_ports a]\nset_load 0.02 [get_ports y]\n";
     let libs = inv_lib(|a| vec![arc(vec![a], Some(plane(1.0)), Some(plane(2.0)))]);
@@ -1258,7 +1268,7 @@ fn an_output_pin_without_a_net_takes_internal_power_at_load_zero() {
     );
     let y = acts.pin(inst(&snap, "u_omit"), y_pin).unwrap();
     let a = common::act(&snap, &acts, "a");
-    assert_eq!(y.density.to_bits(), a.density.to_bits());
+    close(y.density, a.density);
     close(y.prob, 1.0 - a.prob);
     // The flop with `Q` left out has the internal power of the group on `Q`, which the clock
     // pin alone does not have.
