@@ -5,7 +5,7 @@
 #
 # Ibex gets no new port. `test_en_i` is the test mode: it already drives the test pin of the clock
 # gate of the RTL (`prim_clock_gating`), so it is 1 whenever the design is in test. The scan
-# enable, the scan ins and the scan outs are existing ports that `dft.insert` shares with their
+# enable, the scan ins and the scan outs are existing ports that the stage `scan` shares with their
 # function. The scan enable inside is `test_en_i` AND the shared pin, so with `test_en_i` at 0 it
 # is 0 whatever the pin does and the design is as the RTL. `chains` is the value of `dft.chains`
 # of the flow: one chain for each shared scan in and each shared scan out.

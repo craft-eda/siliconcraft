@@ -290,7 +290,7 @@ fn the_default_text_names_every_pass_in_order() {
     );
     assert_eq!(
         default_text("synthesize").as_deref(),
-        Some("word(lower),bit(seq_constprop,scorr,dce,logic_opt,clock_gating,datapath,techmap),netlist(uniquify,insert_ties)")
+        Some("word(lower),bit(seq_constprop,scorr,dce,logic_opt,clock_gating,datapath,techmap),netlist(uniquify,scan,insert_ties)")
     );
     assert_eq!(default_text("db.stats"), None);
 }

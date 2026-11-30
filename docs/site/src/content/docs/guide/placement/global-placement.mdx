@@ -191,7 +191,7 @@ Swapping equivalent inputs to relieve congestion.
 Shortening the scan wires of the chains by the placement.
 </GuideSection>
 
-Once the cells are placed, the scan chains that `dft.insert` made can be
+Once the cells are placed, the scan chains that the `scan` stage of `synthesize` made can be
 reordered so that each chain runs through cells that are near each other.
 Run `dft.reorder` after the pin placement and before the first repair, so
 the repair buffers the final scan wires. The design must be flat.

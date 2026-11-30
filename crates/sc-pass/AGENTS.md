@@ -19,7 +19,7 @@ Depends on `sc-api` and `sc-kernel`. Test: `nix develop -c cargo nextest run -p 
 
 - The input of a pass is the clone the runner keeps, never the journal of the database.
 - What a pass hands to the check of its own result is its `Pass::Evidence`: `run` returns it, `Check::Evidence` is the same type, and the runner passes the value of that run to the check. A pass keeps no record shared with its check, so a check never reads the record of an earlier run; a run that fails has no evidence and its check does not run.
-- The whole result is verified unless no unit changed (`Subject::touched`), and the work charge is the whole subject, before and after, and again for each pattern of the check.
+- The whole result is verified unless no unit changed (`Subject::touched`), and the work charge is the whole subject, before and after, and again for each pattern of the check. `settle` is the one place that charges, except for a pass whose meta says `charges_own_work` (`logic_opt`: it charges each window, because that charge decides which window runs out of budget); `settle` does not charge the subject for it, so the job is charged once.
 - On any error the subject is as it was before the call.
 - The verifiers of `Subject::verify` and the comparison of the `Check` are self-checks: both run with `run.self_check` only, which is off by default (the note `unchecked` says so). A pass that needs a property of its input tests it itself, whatever the knob says.
 - The metrics of a pass are `<prefix>.<pass>.*`, with the prefix of the subject; the order of the metrics is fixed.

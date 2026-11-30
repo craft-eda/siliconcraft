@@ -15,26 +15,15 @@ Test structures make the registers of a chip observable and controllable after m
 Putting the registers of a design into scan chains.
 </GuideSection>
 
-Scan chains are built in two steps. `map` stage with `dft.scan` on maps
-each register to a scan cell, and `dft.insert` connects them. Run
-`uniquify` stage before the insertion, so each module is instantiated
-once.
+Scan chains are part of `synthesize`. With `scan` on, the `map` stage maps
+each register to a scan cell, and the `scan` stage connects them after the
+`uniquify` stage, so each module is instantiated once.
 
 ```toml
 [[step]]
-path = "map"
+path = "synthesize"
 command = "synthesize"
-params = { from = "map", to = "map" }
-knobs = { "dft.scan" = true }
-
-[[step]]
-path = "uniquify"
-command = "synthesize"
-params = { from = "uniquify", to = "uniquify" }
-
-[[step]]
-path = "insert"
-command = "dft.insert"
+params = { scan = true }
 knobs = { "dft.chains" = 4 }
 
 [[step]]
@@ -42,7 +31,22 @@ path = "check"
 command = "dft.check"
 ```
 
-`dft.check` before the insertion lists the registers that can be scanned
+A flow that puts a step between the map and the chains runs `synthesize`
+in windows (`from` and `to`), with `scan = true` on each one:
+
+```toml
+[[step]]
+path = "map"
+command = "synthesize"
+params = { from = "map", to = "uniquify", scan = true }
+
+[[step]]
+path = "insert"
+command = "synthesize"
+params = { from = "scan", to = "scan", scan = true }
+```
+
+`dft.check` before the chains lists the registers that can be scanned
 and counts each one that cannot, by reason. After the insertion it checks
 the chains too, so it is the step that finds a chain that a later step
 broke.
@@ -52,14 +56,14 @@ and a scan out port for each chain, `scan_in_0` and `scan_out_0` for the
 first. The test mode port, `test_mode`, is added only when something needs
 it. Each port that is added is a note in the output of the step.
 
-To use other names, or a port that the RTL already has, name them in the
-parameters:
+To use other names, or a port that the RTL already has, name them in
+`scan_ports`. Giving `scan_ports` with `scan` off is an error:
 
 ```toml
 [[step]]
-path = "insert"
-command = "dft.insert"
-params = { scan_enable = "test_en", scan_in = ["si0", "si1"], scan_out = ["so0", "so1"] }
+path = "synthesize"
+command = "synthesize"
+params = { scan = true, scan_ports = { scan_enable = "test_en", scan_in = ["si0", "si1"], scan_out = ["so0", "so1"] } }
 knobs = { "dft.chains" = 2 }
 ```
 
@@ -84,7 +88,7 @@ of its own, to save pins. Name one functional input for each chain as its
 scan in, and one functional output as its scan out:
 
 ```toml
-params = { shared_scan_in = ["data_in0"], shared_scan_out = ["data_out0"] }
+params = { scan = true, scan_ports = { shared_scan_in = ["data_in0"], shared_scan_out = ["data_out0"] } }
 ```
 
 A multiplexer in front of a shared output passes the scan out in test and
@@ -98,7 +102,7 @@ the design, an input that is 1 in test and 0 otherwise, and one existing
 input as `shared_scan_enable`:
 
 ```toml
-params = { test_mode = "test_en_i", shared_scan_enable = "irq_i", shared_scan_in = ["data_i[0]", "data_i[1]"], shared_scan_out = ["data_o[0]", "data_o[1]"] }
+params = { scan = true, scan_ports = { test_mode = "test_en_i", shared_scan_enable = "irq_i", shared_scan_in = ["data_i[0]", "data_i[1]"], shared_scan_out = ["data_o[0]", "data_o[1]"] } }
 knobs = { "dft.chains" = 2 }
 ```
 
@@ -108,21 +112,21 @@ does, so the design works as before. In test the tester drives the input
 as the scan enable and holds the test mode at 1. `shared_scan_enable`
 needs `test_mode`. The test mode port may be one that the RTL already
 has, as in the clock gate example above, or a port that the insertion
-adds. The output of `dft.insert` says `scan_enable_shared`, and the other
+adds. The `scan` output of `synthesize` says `scan_enable_shared`, and the other
 steps (`synth.check`, `dft.check`, `io.write_stil`) read the same record,
 so they need no extra parameters. For the sign-off check hold only the
 test mode at 0.
 
 **Clock gates and resets.** The test pin of a clock gate that is tied off
 is wired to the scan enable (set `dft.gate_test_enable` to `test_mode` for
-the test mode). With `dft.scan` on the mapping picks a clock gate cell with a test pin when the library has one, so there is a pin to wire.
+the test mode). With `scan` on the mapping picks a clock gate cell with a test pin when the library has one, so there is a pin to wire.
 A gate whose test enable already comes from a port stays
 as it is. A reset or set that logic drives gets a gate on the test mode,
 so it cannot reset a chain while it shifts; set `dft.reset_fix` to `off`
 to leave it. Resets that come straight from an input are held inactive by
 the test protocol.
 
-**Reading the result.** The output of `dft.insert` lists each chain with
+**Reading the result.** The `scan` output of `synthesize` lists each chain with
 its length, its clock and edge, its ports and the number of registers that
 invert the data, and counts the registers that are not scanned, by class.
 The notes name the ports that were added, the clock gates that were wired
@@ -164,7 +168,7 @@ command = "dft.check"
 
 **Writing the protocol.** `io.write_stil` writes the test protocol of the
 chains as STIL, the text form that tools which make test patterns read.
-It needs the chains, so run it after `dft.insert`:
+It needs the chains, so run it after `synthesize` with `scan` on:
 
 ```toml
 [[step]]

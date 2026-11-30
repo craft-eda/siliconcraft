@@ -638,7 +638,7 @@ need = "Map flops to scan cells before the chains are stitched, so area and timi
 reference = "dft scan_replace"
 status = "done"
 issues = [1459]
-note = "`map` stage with `dft.scan` on maps each flop to a scan cell with its scan enable and scan in held inactive, or to a plain flop with a multiplexer, or leaves it plain, and counts each class; the import and `synth.check` read a scan cell with an inactive enable as the plain flop"
+note = "`map` stage with `scan` on maps each flop to a scan cell with its scan enable and scan in held inactive, or to a plain flop with a multiplexer, or leaves it plain, and counts each class; the import and `synth.check` read a scan cell with an inactive enable as the plain flop"
 
 [[capability]]
 guide = "synthesis/test-insertion#scan-chains"
@@ -653,10 +653,10 @@ note = "`dft.check` traces the clock of each flop to a top input in test mode, c
 guide = "synthesis/test-insertion#scan-chains"
 name = "Scan chain stitching"
 need = "Stitch the scannable flops into balanced scan chains with scan enable, scan ports and test enables of clock gates"
-reference = "dft.insert"
+reference = "synthesize"
 status = "done"
 issues = [1461]
-note = "`dft.insert` builds single-clock chains per domain, with the falling-edge cells before the rising-edge cells when asked, across module boundaries, with dedicated or shared scan ports (the scan enable too, gated by a test mode port, so a design gets no new port), and writes the chain record"
+note = "The stage `scan` of `synthesize` builds single-clock chains per domain, with the falling-edge cells before the rising-edge cells when asked, across module boundaries, with dedicated or shared scan ports (the scan enable too, gated by a test mode port, so a design gets no new port), and writes the chain record"
 
 [[capability]]
 guide = "synthesis/test-insertion#scan-chains"
