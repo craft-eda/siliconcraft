@@ -124,6 +124,10 @@ pub struct PassMeta {
     pub check: CheckKind,
     /// Whether the pass works on the whole subject or per unit.
     pub units: Units,
+    /// The pass charges the work it does to the job itself (`logic_opt` charges each window,
+    /// because the charge decides which window runs out of budget). The runner then does not
+    /// charge the work of the subject for it: the job is charged once.
+    pub charges_own_work: bool,
 }
 
 impl PassMeta {
@@ -150,6 +154,7 @@ impl PassMeta {
             gate: None,
             check: CheckKind::Exempt { reason: "" },
             units: Units::Whole,
+            charges_own_work: false,
         }
     }
 
@@ -256,6 +261,14 @@ impl PassMeta {
     #[must_use]
     pub const fn with_units(mut self, units: Units) -> Self {
         self.units = units;
+        self
+    }
+
+    /// Marks the pass as one that charges its own work to the job: the runner does not charge
+    /// the size of the subject for it.
+    #[must_use]
+    pub const fn charging_own_work(mut self) -> Self {
+        self.charges_own_work = true;
         self
     }
 

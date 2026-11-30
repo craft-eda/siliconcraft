@@ -4,8 +4,9 @@
 //! environment, cuts each module into jobs, runs them and splices the answers that are smaller
 //! ([`logic_opt_live`]). The job scheduling, the window planner, the result cache and the
 //! charge of the jobs to the budget are those of the function and stay inside the pass: the
-//! pass is the one caller. The runner verifies the result (with the self-check on) and charges
-//! the size of the subject; it records the size metrics.
+//! pass is the one caller. The runner verifies the result (with the self-check on) and records the
+//! size metrics; it does not charge the size of the subject, because the pass charges each window
+//! itself (`PassMeta::charges_own_work`) and the job is charged once.
 //!
 //! No answer of the engine is compared with its job here: sign-off is `synth.check` and the
 //! external checker, so the check of the pass is [`CheckKind::Exempt`]. What follows the pass in
@@ -51,6 +52,7 @@ impl LogicOpt {
         IrKind::Bit,
     )
     .with_parts(&[Fact::Bit, Fact::Library], &[Fact::Bit])
+    .charging_own_work()
     .with_knobs(&[
         "logic_opt",
         "worker",

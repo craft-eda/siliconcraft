@@ -440,7 +440,9 @@ where
         ));
     }
     let cost = before.work().saturating_add(after.work());
-    env.job.charge(cost)?;
+    if !meta.charges_own_work {
+        env.job.charge(cost)?;
+    }
     let mut work = cost;
     let mut patterns = 0u32;
     if matches!(meta.check, CheckKind::Exempt { .. }) {

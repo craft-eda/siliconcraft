@@ -38,6 +38,7 @@ pub const PASS_NAMES: &[&str] = &[
     "datapath",
     "techmap",
     "uniquify",
+    "scan",
     "insert_ties",
 ];
 
