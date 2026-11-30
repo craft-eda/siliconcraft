@@ -11,7 +11,7 @@ use sc_io::def;
 /// and the trial placement file of `opt.buffer`.
 ///
 /// # Errors
-/// The errors of `sc_floorplan::pdn::supply::supply_pins`, `sc_floorplan::ring::ring_net_conns`
+/// The errors of `sc_floorplan::pdn::supply::def_supply_pins`, `sc_floorplan::ring::ring_net_conns`
 /// (`FLP0129`, `FLP0130`) and `def::write_ring`, and `IO0002` when the file cannot be written.
 pub fn write_def_file(
     design: &sc_db::Design,
@@ -20,7 +20,7 @@ pub fn write_def_file(
     out: &str,
     scan: Option<&ScanChains>,
 ) -> Result<Vec<Diagnostic>, Diagnostic> {
-    let supplies: Vec<def::SupplyNet> = sc_floorplan::pdn::supply::supply_pins(design)?
+    let supplies: Vec<def::SupplyNet> = sc_floorplan::pdn::supply::def_supply_pins(design)?
         .into_iter()
         .map(|s| def::SupplyNet {
             net: s.net,

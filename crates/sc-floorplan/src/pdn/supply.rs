@@ -117,8 +117,10 @@ pub struct SupplyPins {
 }
 
 /// The supply nets of the `pdn` extension, in declaration order, with the PG pin names that
-/// connect to each: for writers that state the connections, such as `SPECIALNETS` in DEF.
-/// Empty when the design has no supply nets. Each master is matched once.
+/// connect to each. Empty when the design has no supply nets. Each master is matched once.
+///
+/// For DEF `SPECIALNETS` `( * pin )` connections, use [`def_supply_pins`], which leaves out any
+/// name that is also a non-PG pin on an instantiated master of the top module.
 ///
 /// # Errors
 /// `FLP0010` without a top module, `FLP0040` for a supply net that is not a net of the top
@@ -163,6 +165,42 @@ pub fn supply_pins(d: &Design) -> Result<Vec<SupplyPins>, Diagnostic> {
             pins: pins.into_iter().collect(),
         })
         .collect())
+}
+
+/// The supply nets of [`supply_pins`], with any pin name that is a non-PG pin (signal, clock or
+/// analog) on any instantiated master of the top module left out. DEF `( * pin )` names a pin
+/// on every component, so skipping colliding names keeps a signal pin from appearing connected
+/// to a supply net.
+///
+/// # Errors
+/// The errors of [`supply_pins`].
+pub fn def_supply_pins(d: &Design) -> Result<Vec<SupplyPins>, Diagnostic> {
+    let mut out = supply_pins(d)?;
+    if out.is_empty() {
+        return Ok(out);
+    }
+    let Some(top) = d.top else {
+        return Ok(out);
+    };
+    let Some(libs) = d.libs.as_deref() else {
+        return Ok(out);
+    };
+    let masters: std::collections::BTreeSet<LibCellId> =
+        top_cells(d, top).into_iter().map(|(_, c)| c).collect();
+    let mut non_pg: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    for c in masters {
+        for p in &libs.master(c).pins {
+            if !matches!(p.use_, PinUse::Power | PinUse::Ground) {
+                non_pg.insert(&p.name);
+            }
+        }
+    }
+    if !non_pg.is_empty() {
+        for s in &mut out {
+            s.pins.retain(|name| !non_pg.contains(name.as_str()));
+        }
+    }
+    Ok(out)
 }
 
 /// Drops the strategies that name a net `nets` does not declare; their patterns stay, and the
