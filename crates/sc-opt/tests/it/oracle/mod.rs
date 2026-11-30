@@ -4,8 +4,9 @@
 //! source of the best). A case that gets better or worse than its row fails, so a change of the
 //! engine shows here in seconds and the row is rewritten on purpose.
 
+mod cases;
+mod chains;
 mod limits;
 mod model;
-mod cases;
 mod nets;
 mod removal;

@@ -3,7 +3,12 @@
 //!
 //! Mutation: the planted buffer is marked `InstOrigin::Netlist` (`PLANT_ORIGIN`), which the
 //! removal of repair buffers does not take, so one buffer is left.
-#![allow(clippy::unwrap_used, reason = "test code")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::similar_names,
+    clippy::cast_precision_loss,
+    reason = "test code"
+)]
 
 use sc_db::InstOrigin;
 use sc_opt::remove::{self, Guard, Scope};

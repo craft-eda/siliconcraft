@@ -11,7 +11,8 @@
 # required times (`dp-*`, `plan-*`, `build-*`) are in ps, larger is better; `recover-*` is the
 # width in sites of the tree kept at a floor, smaller is better (a tree that misses the floor
 # counts as the best width and is counted in `recover-floor-misses`).
-# `*-buffers` and `rebuild-*` are counts (smaller is better); `upsize-q` is a required time in ps.
+# `*-buffers` and `rebuild-*` are counts (smaller is better); `upsize-q` is a required time in ps;
+# `chain-*` and `dag-*` are path delays in ps (smaller is better).
 
 [[case]]
 name = "upsize-q"
@@ -54,6 +55,48 @@ name = "rebuild-path-buffers"
 today = 3.000
 best = 2.000
 source = "exhaustive search of the grid, least width then fewest buffers on a path at the floor"
+
+[[case]]
+name = "chain-02-sinks-delay"
+today = 162.801
+best = 144.013
+source = "exhaustive over the discrete sizes, closed form checked as a lower bound"
+
+[[case]]
+name = "chain-04-sinks-delay"
+today = 205.630
+best = 175.276
+source = "exhaustive over the discrete sizes, closed form checked as a lower bound"
+
+[[case]]
+name = "chain-08-sinks-delay"
+today = 217.564
+best = 217.564
+source = "exhaustive over the discrete sizes, closed form checked as a lower bound"
+
+[[case]]
+name = "chain-16-sinks-delay"
+today = 277.981
+best = 277.981
+source = "exhaustive over the discrete sizes, closed form checked as a lower bound"
+
+[[case]]
+name = "chain-32-sinks-delay"
+today = 385.394
+best = 385.394
+source = "exhaustive over the discrete sizes, closed form checked as a lower bound"
+
+[[case]]
+name = "chain-64-sinks-delay"
+today = 600.220
+best = 600.220
+source = "exhaustive over the discrete sizes, closed form checked as a lower bound"
+
+[[case]]
+name = "dag-6gates-delay"
+today = 1381.106
+best = 1309.178
+source = "brute force over the 729 assignments of three sizes, summed over 8 DAGs"
 
 [[case]]
 name = "recover-floor-misses"

@@ -17,6 +17,7 @@
     clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
     clippy::cast_precision_loss,
+    clippy::many_single_char_names,
     reason = "test code"
 )]
 
@@ -33,7 +34,7 @@ use sc_steiner::Lut;
 
 use super::limits::{Dir, grade};
 use super::model::{
-    ENTRY, Net, SLEW_PS, Sky, best_of, bench_nets, driver, knobs, least_sites_at, slots,
+    ENTRY, Net, SLEW_PS, Sky, bench_nets, best_of, driver, knobs, least_sites_at, slots,
 };
 use crate::common::{World, flat, inst};
 
@@ -45,38 +46,22 @@ const SEED: u64 = 0x0A11_CE5E;
 const SIZES: [usize; 11] = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 const SOURCE: &str = "exhaustive search of the grid, judged by tree::evaluate";
 
-/// `f` over `items`, at 1 thread and at 4 threads; the results must be the same.
+/// `f` over `items` in parallel, in item order, at 1, 2 and 8 threads: the results must be the
+/// same at every thread count.
 pub fn par_map<T: Sync, R: Send + PartialEq + std::fmt::Debug>(
     items: &[T],
     f: &(impl Fn(&T) -> R + Sync),
 ) -> Vec<R> {
-    let one: Vec<R> = items.iter().map(f).collect();
-    let threads = 4;
-    let mut slots: Vec<Option<R>> = items.iter().map(|_| None).collect();
-    std::thread::scope(|s| {
-        let hs: Vec<_> = (0..threads)
-            .map(|t| {
-                s.spawn(move || {
-                    (t..items.len())
-                        .step_by(threads)
-                        .map(|i| (i, f(&items[i])))
-                        .collect::<Vec<_>>()
-                })
-            })
-            .collect();
-        for h in hs {
-            for (i, r) in h.join().unwrap() {
-                slots[i] = Some(r);
-            }
-        }
-    });
-    let many: Vec<R> = slots.into_iter().map(Option::unwrap).collect();
-    assert_eq!(one, many, "1 thread and 4 threads differ");
-    one
+    sc_kernel::pool::determinism_check(|| sc_kernel::rows::map_range(items.len(), |i| f(&items[i])))
 }
 
 /// The tree of stages of a solution of the program.
-pub fn solution_tree(sol: &Solution, terms: &[Term], bufs: &[BufferCell], drv: LibCellId) -> StageTree {
+pub fn solution_tree(
+    sol: &Solution,
+    terms: &[Term],
+    bufs: &[BufferCell],
+    drv: LibCellId,
+) -> StageTree {
     let mut root_sinks = Vec::new();
     let mut stages: Vec<BufStage> = Vec::new();
     let mut stack: Vec<(u32, Option<usize>)> = vec![(sol.root, None)];
@@ -191,13 +176,7 @@ fn grade_groups(prefix: &str, got: &[Got], source: &str, dir: Dir) {
         e.1 += r.best;
     }
     for (n, (today, best)) in g {
-        grade(
-            &format!("{prefix}-{n:02}-sinks"),
-            today,
-            best,
-            source,
-            dir,
-        );
+        grade(&format!("{prefix}-{n:02}-sinks"), today, best, source, dir);
     }
 }
 
@@ -464,7 +443,14 @@ pub fn plan_stage_tree(
         net_of[index_of(mv.pin)] = mv.to;
     }
     let mut stages: Vec<BufStage> = Vec::new();
-    let sinks = items(NetRef::Existing(root), net, plan, &net_of, bufs, &mut stages);
+    let sinks = items(
+        NetRef::Existing(root),
+        net,
+        plan,
+        &net_of,
+        bufs,
+        &mut stages,
+    );
     StageTree {
         root: RootStage {
             cell: drv,

@@ -17,6 +17,7 @@
     clippy::unwrap_used,
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss,
+    clippy::many_single_char_names,
     reason = "test code"
 )]
 
@@ -118,7 +119,10 @@ fn assert_unbuffered_best(m: &Sky, net: &Net, drv: usize) {
         .unwrap()
         .q_root;
     let best = best_of(m, &shape, &net.terms, &bufs, &sl, d);
-    assert!((best.q - q0).abs() < 1e-9 && best.sites_at_q == 0, "{best:?} {q0}");
+    assert!(
+        (best.q - q0).abs() < 1e-9 && best.sites_at_q == 0,
+        "{best:?} {q0}"
+    );
     // The endpoints are timed: every sink carries a finite required time.
     assert!(net.terms.iter().all(|t| t.q_ps.is_finite()));
 }
@@ -171,7 +175,11 @@ fn a_strong_driver_on_a_short_net_gets_no_buffer() {
             },
         );
         // An unchanged net keeps the old tree, which has no buffer.
-        let plan = if p.pick == Pick::Old { 0 } else { plan.bufs.len() };
+        let plan = if p.pick == Pick::Old {
+            0
+        } else {
+            plan.bufs.len()
+        };
         let (_, build) = build_with(&m, net, &bufs, NOBUF_DRIVER);
         (dp, plan, build)
     });
@@ -289,7 +297,8 @@ fn a_tree_that_is_too_big_is_rebuilt_smaller() {
         let e = evaluate(&m, &k).unwrap();
         ((e.area_sites, tree_depth(&k)), want, old.bufs.len())
     });
-    let src = "exhaustive search of the grid, least width then fewest buffers on a path at the floor";
+    let src =
+        "exhaustive search of the grid, least width then fewest buffers on a path at the floor";
     grade(
         "rebuild-sites",
         got.iter().map(|g| g.0.0 as f64).sum(),
