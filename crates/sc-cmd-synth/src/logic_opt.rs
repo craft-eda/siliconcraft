@@ -158,7 +158,7 @@ impl Command<Ctx> for LogicOptCmd {
         let Some(bit) = design.ext::<BitIr>(&BIT) else {
             return Err(Diagnostic::new(
                 SYN0206,
-                "the design holds no Bit IR: run `synth.lower` first",
+                "the design holds no Bit IR: run the stage `lower` of `synthesize` first",
             ));
         };
         if design.libs.is_none() {

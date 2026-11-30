@@ -749,7 +749,7 @@ impl Command<Ctx> for MapCmd {
         let Some(bit) = design.ext::<BitIr>(&BIT) else {
             return Err(Diagnostic::new(
                 SYN0506,
-                "the design holds no Bit IR: run `synth.lower` first",
+                "the design holds no Bit IR: run the stage `lower` of `synthesize` first",
             ));
         };
         let Some(libs) = design.libs.as_deref() else {

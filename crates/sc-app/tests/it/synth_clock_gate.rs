@@ -220,7 +220,7 @@ fn without_a_bit_ir_the_step_fails_with_syn1213() {
     assert_eq!(e.code().as_str(), "SYN1213");
     assert_eq!(
         e.message,
-        "the design holds no Bit IR: run `synth.lower` first"
+        "the design holds no Bit IR: run the stage `lower` of `synthesize` first"
     );
     assert_eq!(c.db.snapshot().epoch, before);
 }

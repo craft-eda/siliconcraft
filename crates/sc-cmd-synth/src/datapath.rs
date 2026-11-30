@@ -527,7 +527,7 @@ impl Command<Ctx> for DatapathCmd {
         let Some(bit) = design.ext::<BitIr>(&BIT) else {
             return Err(Diagnostic::new(
                 SYN1403,
-                "the design holds no Bit IR: run `synth.lower` first",
+                "the design holds no Bit IR: run the stage `lower` of `synthesize` first",
             ));
         };
         if design.libs.is_none() {

@@ -68,7 +68,7 @@ impl Analysis for CutStore {
         let ir = snap.design.ext::<BitIr>(&BIT).ok_or_else(|| {
             Diagnostic::new(
                 SYN0506,
-                "the design holds no Bit IR: run `synth.lower` first",
+                "the design holds no Bit IR: run the stage `lower` of `synthesize` first",
             )
         })?;
         let by_module = ir

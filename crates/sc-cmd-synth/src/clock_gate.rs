@@ -218,7 +218,7 @@ impl Command<Ctx> for ClockGateCmd {
         let Some(bit) = design.ext::<BitIr>(&BIT) else {
             return Err(Diagnostic::new(
                 SYN1213,
-                "the design holds no Bit IR: run `synth.lower` first",
+                "the design holds no Bit IR: run the stage `lower` of `synthesize` first",
             ));
         };
         let Some(libs) = design.libs.as_deref() else {
