@@ -303,7 +303,7 @@ pub(crate) fn run(root: &Path, dir: &Path, bound: bool) -> Result<()> {
     Ok(())
 }
 
-/// What `datapath stage` said about one region (its `report` entry), as far as the table
+/// What the stage `datapath` said about one region (its `report` entry), as far as the table
 /// uses it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Estimate {
@@ -317,7 +317,7 @@ pub(crate) struct Estimate {
     pub(crate) required_spread_ps: Option<f64>,
 }
 
-/// The estimates by region name from the output of `datapath stage` (`datapath.output.json`).
+/// The estimates by region name from the output of the stage `datapath` (`datapath.output.json`).
 pub(crate) fn parse_estimates(json: &str) -> Result<BTreeMap<String, Estimate>> {
     let v: serde_json::Value = serde_json::from_str(json).context("datapath output")?;
     let rows = v
@@ -362,7 +362,7 @@ fn fmt(v: Option<f64>) -> String {
     v.map_or_else(|| "-".to_owned(), |x| format!("{x:.1}"))
 }
 
-/// The table of the regions: the estimate of `datapath stage` against the placed readout.
+/// The table of the regions: the estimate of the stage `datapath` against the placed readout.
 pub(crate) fn render_regions(
     rows: &[sc_cmd_timing::regions::RegionRow],
     est: &BTreeMap<String, Estimate>,
@@ -398,7 +398,7 @@ pub(crate) fn render_regions(
     out
 }
 
-/// The output of `datapath stage` of the run in `dir` (`<sweep>/<variant>/front-at-<ps>`): the
+/// The output of the stage `datapath` of the run in `dir` (`<sweep>/<variant>/front-at-<ps>`): the
 /// `outputs.datapath` of the row of the sweep file that `bench corpus pnr` wrote
 /// (`target/bench/corpus/pulp/<target>/<sweep>.json`, the same stamp and target as the sweep
 /// folder), else a `datapath.output.json` in the run folder.
@@ -433,7 +433,7 @@ fn find_datapath(root: &Path, dir: &Path) -> Option<String> {
 }
 
 /// `--regions`: the datapath regions of the final netlist of the run in `dir`, timed on the
-/// placed Steiner wires, next to what `datapath stage` estimated.
+/// placed Steiner wires, next to what the stage `datapath` estimated.
 ///
 /// # Errors
 /// A file of the run is missing or the timer fails.
@@ -455,7 +455,7 @@ pub(crate) fn run_regions(root: &Path, dir: &Path) -> Result<()> {
         parse_estimates(&text)?
     } else {
         eprintln!(
-            "note: no output of `datapath` stage for {}; no estimate columns",
+            "note: no output of the stage `datapath` for {}; no estimate columns",
             dir.display()
         );
         BTreeMap::new()

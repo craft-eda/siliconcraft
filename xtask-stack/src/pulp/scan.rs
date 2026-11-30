@@ -1,11 +1,11 @@
-//! The scan variant of the corpus flows (the switch `--set dft.scan=true` of `bench corpus synth` and
+//! The scan variant of the corpus flows (the switch `--set corpus.scan=true` of `bench corpus synth` and
 //! `bench corpus pnr`).
 //!
 //! With the knob on, the flows add steps; with it off or absent they are what they were. The
 //! steps in order:
 //!
-//! - synthesis: `dft_check`, the stage `scan` (the stage `scan` of `synthesize`; with the variant on every stage step of `synthesize` runs with `scan`), `dft_check_after` after `uniquify stage` (after
-//!   `map stage` in a flow without it), then `dft_stil` and `dft_report` after the netlist (the
+//! - synthesis: `dft_check`, the stage `scan` (the stage `scan` of `synthesize`; with the variant on every stage step of `synthesize` runs with `scan`), `dft_check_after` after the stage `uniquify` (after
+//!   The stage `map` in a flow without it), then `dft_stil` and `dft_report` after the netlist (the
 //!   hand-off of the netlist, with no placement);
 //! - placement: `dft_reorder` and `dft_check_placed` after `pins_again`, before the repair;
 //! - end of the flow: `scan_def` (the DEF with its `SCANCHAINS`), `scan_stil` and `scan_report`
@@ -27,7 +27,7 @@ use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
 /// The knob that turns the variant on.
-pub(crate) const KNOB: &str = "dft.scan";
+pub(crate) const KNOB: &str = "corpus.scan";
 
 /// The knob of the period of the test clock, in ns.
 const PERIOD_KNOB: &str = "dft.test_period_ns";
@@ -200,7 +200,7 @@ const PLACED_AFTER: &str = "pins_again";
 /// The step after which [`HANDOFF`] runs.
 const HANDOFF_AFTER: &str = "verilog";
 
-/// Whether `sets` (`NAME=VALUE`) turn the variant on: the last `dft.scan` wins.
+/// Whether `sets` (`NAME=VALUE`) turn the variant on: the last `corpus.scan` wins.
 pub(crate) fn on(sets: &[String]) -> bool {
     value(sets, KNOB).is_some_and(|v| v == "true")
 }
@@ -755,10 +755,10 @@ mod tests {
     #[test]
     fn the_last_value_of_the_knob_decides() {
         assert!(!on(&[]));
-        assert!(on(&sets(&["dft.scan=true"])));
-        assert!(!on(&sets(&["dft.scan=true", "dft.scan=false"])));
-        assert!(on(&sets(&["dft.scan=false", "dft.scan=true"])));
-        assert!(!on(&sets(&["dft.scan_x=true"])));
+        assert!(on(&sets(&["corpus.scan=true"])));
+        assert!(!on(&sets(&["corpus.scan=true", "corpus.scan=false"])));
+        assert!(on(&sets(&["corpus.scan=false", "corpus.scan=true"])));
+        assert!(!on(&sets(&["corpus.scan_x=true"])));
     }
 
     /// With the variant on the pattern of the scan cells leaves the list and no other does;

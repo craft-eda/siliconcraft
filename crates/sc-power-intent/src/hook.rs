@@ -1,11 +1,11 @@
 //! The transaction hook of the record: a commit that changes the recorded hierarchy
-//! (the `uniquify` stage of `synthesize`, `design.flatten`) must leave every name of the record valid.
+//! (the stage `uniquify` of `synthesize`, `design.flatten`) must leave every name of the record valid.
 //!
 //! The record names scopes and objects by path of instance names. `design.flatten` keeps the
 //! instance tree in the `hier` record and `DesignViewOf` reads a flattened design through it, so
 //! an instance path, a port or a net of a scope is the same name before and after. A leaf cell
 //! is the cell `path/name`, a net that a boundary joined is still a net of its scope, and below
-//! a kept instance the module hierarchy stays. the `uniquify` stage of `synthesize` renames modules, not
+//! a kept instance the module hierarchy stays. The stage `uniquify` of `synthesize` renames modules, not
 //! instances: the model attributes of a module are given to its copies.
 //!
 //! The hook builds the view of the design before and after the commit and, for every path of
@@ -16,7 +16,7 @@
 //! not reach before (a name of a UPF object such as a domain, whose scope is reached) is checked
 //! only by its scope.
 //!
-//! the `uniquify` stage of `synthesize` and `design.flatten` call [`check_change`] on the design of their
+//! The stage `uniquify` of `synthesize` and `design.flatten` call [`check_change`] on the design of their
 //! transaction before they commit, and refuse (`PWI0013`) when a name would be lost. The note
 //! of the hook then covers the edits that the check cannot see: those made in the same
 //! transaction after the check, or by a caller that commits without it.
@@ -281,7 +281,7 @@ fn compare(
 /// The most names the refusal of [`check_change`] lists.
 const LISTED: usize = 3;
 
-/// Checks, before a step that changes the hierarchy (the `uniquify` stage of `synthesize`, `design.flatten`)
+/// Checks, before a step that changes the hierarchy (the stage `uniquify` of `synthesize`, `design.flatten`)
 /// commits, that every name of the power intent record of `before` still resolves in `after`
 /// (the design of the transaction, not committed yet).
 ///

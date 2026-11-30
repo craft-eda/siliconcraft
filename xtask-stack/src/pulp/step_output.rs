@@ -25,9 +25,6 @@ pub(crate) fn step_output(status: Status, log: &str) -> Option<Value> {
     Some(shorten(stage_output(value)))
 }
 
-/// The output of the one stage that a `synthesize` window ran: the object has `stages` with one
-/// name and the output of that stage under it. Every other output is as it is, so a row keeps
-/// the fields it had when the stages were commands.
 /// [`stage_output`] on the text of a printed output, written back as JSON text. An output that
 /// does not parse is returned as it is.
 pub(crate) fn unwrap_stage(json: &str) -> String {
@@ -37,6 +34,9 @@ pub(crate) fn unwrap_stage(json: &str) -> String {
     )
 }
 
+/// The output of the one stage that a `synthesize` window ran: the object has `stages` with one
+/// name and the output of that stage under it. Every other output is as it is, so a row holds
+/// the fields of the stage and not the wrapper of the window.
 fn stage_output(value: Value) -> Value {
     let one = value
         .get("stages")

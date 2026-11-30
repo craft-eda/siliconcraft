@@ -726,7 +726,7 @@ pub enum Suite {
         /// judge comparison: per region (the `dp_region` tags of the instances) its cells,
         /// area, the worst and best slack of its result nets and the arrival spread at its
         /// operands, timed on the placed Steiner wires, next to the estimate and the skip
-        /// reason of `datapath stage` (the row of the sweep file). No judge is run.
+        /// reason of the stage `datapath` (the row of the sweep file). No judge is run.
         #[arg(long, requires = "placed")]
         regions: bool,
         /// With `--predict`: the folder of an earlier `--front-at` sweep (`out/corpus/pulp/
@@ -819,8 +819,8 @@ pub enum Suite {
         #[arg(long, value_name = "DIR")]
         out: Option<PathBuf>,
     },
-    /// The AIG volume and depth (ANDs and logic levels) of our flow after `lower stage`,
-    /// `dce stage`, `logic_opt stage` and at the map input, per module and flat, each
+    /// The AIG volume and depth (ANDs and logic levels) of our flow after the stage `lower`,
+    /// `dce`, `logic_opt` and at the map input, per module and flat, each
     /// plain and after recipe B (`&fraig -x; &dc2` of `yosys-abc`), against the AIGs of the
     /// reference script `bench/reference/aig.ys`, with the nets and pins of both final netlists.
     /// Needs `nix develop .#ref`; run in a release build. Not part of CI.
@@ -856,7 +856,7 @@ pub enum Suite {
     },
     /// Our mapper against the ABC mapper (`&nf`, plain and after `&dch -f`) on the identical cut,
     /// at the map output: the cell classes (by Liberty function) with count, area and pins per
-    /// side, and what our inverters read. The cut is the literals that `map stage` covers, written
+    /// side, and what our inverters read. The cut is the literals that the stage `map` covers, written
     /// as AIGER; ABC reads a Liberty file cut down to our usable cells. Needs `nix develop .#ref`;
     /// run in a release build. Not part of CI.
     FlatMap {

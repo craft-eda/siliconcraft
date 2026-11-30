@@ -1631,7 +1631,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: LB0148,
         summary: "a netlist text has no valid header or library line",
-        explanation: "A netlist text for `pass.run` and the pass tests starts with the line `sc.netlist 1`, then the lines `liberty <path>`, `tech_lef <path>` and `cell_lef <path>` (paths relative to the directory of the text; a `liberty` and a `tech_lef` line are needed), then structural Verilog. The text lacks the header, the first line is another, a `liberty` or `tech_lef` line is missing or given twice. The message names the line. Nothing runs. Severity: error.",
+        explanation: "A netlist text for `pass.run` and the pass tests starts with the line `sc.netlist 1`, then the lines `liberty <path>`, `tech_lef <path>` and `cell_lef <path>` (paths relative to the directory of the text; a `liberty` and a `tech_lef` line are needed), then structural Verilog. The text is empty or its first line is another, or (read with its library lines) a `liberty` or `tech_lef` line is missing or given twice. A text read with a library set that the caller built has the header line only: it has no library lines, and a library line there is Verilog that the reader refuses. The message names the line. Nothing runs. Severity: error.",
     },
     CodeInfo {
         code: LB0149,
@@ -1641,7 +1641,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: LB0150,
         summary: "the library of a netlist text does not load",
-        explanation: "The files named by the library lines of a netlist text build a library, but the library does not load into a library set (a cell name twice, a list that is not valid) or the database refuses it. The message names the first library line and the cause. Nothing runs. Severity: error.",
+        explanation: "The files named by the library lines of a netlist text build a library, but the library does not load into a library set (a cell name twice, a list that is not valid) or the database refuses it; a text read with a library set that the caller built (no library lines) fails here only when the database refuses the set. The message names the first library line, or the header line when the text has no library line, and the cause. Nothing runs. Severity: error.",
     },
 ];
 

@@ -15,7 +15,7 @@
 //! budget is counted and printed, and does not fail the run while `&cec` proves it.
 //!
 //! The passes: `balance` and `sop-balance` (ABC and mockturtle) and `recipe` (ABC alone: `strash`
-//! and the stages of the first pass of `logic_opt stage`, to read the loss of depth stage by
+//! and the stages of the first pass of the stage `logic_opt`, to read the loss of depth stage by
 //! stage). The rows are the input as read and each external tool; no pass of ours is a row. The
 //! inputs are AIG files; the critical regions of a flow run are not inputs yet (#1437). The
 //! passes `choices`, `delay-map`, `adders` and `mig-depth` are refused.
@@ -48,7 +48,7 @@ const OUT_DIR: &str = "target/oracle/logic";
 const SWEEP_CONFLICTS: u64 = 1000;
 
 /// The conflicts that ABC `&fraig` may spend on one node pair in the `recipe` pass, as the sweep
-/// script of `logic_opt stage` is called with them.
+/// script of the stage `logic_opt` is called with them.
 const FRAIG_CONFLICTS: u64 = 3000;
 
 /// The seed of the patterns of the sweep.
@@ -582,7 +582,7 @@ fn run_abc(abc: &Path, script: &str) -> Result<String> {
 }
 
 /// The ABC script of the `recipe` pass: `strash`, the current script of the first pass of
-/// `logic_opt stage`, then its sweep script, with a file written after each of its stages
+/// the stage `logic_opt`, then its sweep script, with a file written after each of its stages
 /// (`files[0]` after `strash`, then one per stage: the current script, `&fraig`, `&dc2`).
 fn recipe_script(input: &Path, files: &[PathBuf; 4]) -> String {
     let w = |f: &PathBuf| format!("write_aiger {}", f.display());

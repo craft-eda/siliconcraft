@@ -33,7 +33,7 @@ pub enum Format {
     /// repository: the rows go to the screen and to `target/oracle/logic/`. Needs
     /// `nix develop .#ref`.
     Logic {
-        /// balance, sop-balance or recipe (the stages of the first pass of `logic_opt stage`).
+        /// balance, sop-balance or recipe (the stages of the first pass of the stage `logic_opt`).
         /// choices, delay-map, adders and mig-depth are refused.
         #[arg(long)]
         pass: String,
@@ -42,7 +42,7 @@ pub enum Format {
         inputs: Vec<String>,
     },
     /// Grade the native script of `sc-logic` (`RECIPE_A` and the `&fraig -x` sweep of the
-    /// `logic_opt stage` worker) against ABC on AIG files: isomorphism, AND count, depth, wall
+    /// worker of the stage `logic_opt`) against ABC on AIG files: isomorphism, AND count, depth, wall
     /// time and peak memory of both sides, `&dc2` as the remaining gap of ABC alone, and the
     /// first command where a job diverges. Stores nothing in the repository: the rows go to the
     /// screen and to `target/oracle/logic-script/rows.tsv`. Needs `nix develop .#ref`.

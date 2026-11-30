@@ -3,7 +3,7 @@
 //! The package is `lsils/benchmarks` at the commit of `nix/epfl.nix` (`SC_EPFL`, MIT). The
 //! circuits are plain Verilog `assign` netlists with the module `top`, so `read` and
 //! `elaborate` read them as RTL. The suite publishes no clock and no constraints, so the
-//! rows of this corpus stop at `logic_opt stage` and carry no timing.
+//! rows of this corpus stop at the stage `logic_opt` and carry no timing.
 //!
 //! `manifest` writes `bench/corpus/epfl.toml` from the files of the package. The reference
 //! table `bench/reference/epfl.toml` holds the published LUT-6 counts and levels of each
@@ -334,7 +334,7 @@ impl Reference {
 // ---------------------------------------------------------------------------------------
 // The report
 
-/// What the flow measured on one circuit after `logic_opt stage`.
+/// What the flow measured on one circuit after the stage `logic_opt`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Ours {
     /// Two-input ANDs of the AIG (an XOR counted as three).

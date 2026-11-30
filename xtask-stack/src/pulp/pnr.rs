@@ -48,7 +48,7 @@
 //! them are written again here in reduced form, because `synth.rs` keeps them private to its
 //! own module. The step list itself (paths and commands) is the one piece that must read the
 //! same as `synth.rs`'s `BACK_STEPS` in full buffering mode, since the whole point is to continue
-//! the same synthesis flow into placement; `lower stage` inlines in both (`hier.mode` is flat), and `synth.check` reads a flat golden of a
+//! the same synthesis flow into placement; the stage `lower` inlines in both (`hier.mode` is flat), and `synth.check` reads a flat golden of a
 //! flat netlist.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -790,7 +790,7 @@ pub(crate) fn stage_of(step: &str) -> Option<&'static str> {
         || step == "setup"
         // The delay map of the files recorded before the flows left it out.
         || step == "map_delay"
-        // The steps of the files recorded before `lower stage` did the inlining.
+        // The steps of the files recorded before the stage `lower` did the inlining.
         || step == "inline"
         || step == "sweep_flat"
     {
@@ -1959,7 +1959,7 @@ pub(crate) struct FloorplanRecord {
     /// replay steps.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rtl_trace: Vec<crate::timing::RtlTrace>,
-    /// The scan variant (`--set dft.scan=true`): its steps are in the flow; false is left out of
+    /// The scan variant (`--set corpus.scan=true`): its steps are in the flow; false is left out of
     /// the file.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub scan: bool,
@@ -3613,7 +3613,7 @@ fn select_pnr<'a>(
 )]
 pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     if o.corpus != Corpus::Pulp && super::scan::on(&o.extra_sets) {
-        bail!("--set dft.scan=true is for the PULP corpus only");
+        bail!("--set corpus.scan=true is for the PULP corpus only");
     }
     if o.extra_sets.iter().any(|x| x.starts_with("run.threads=")) {
         bail!("--set run.threads is refused: the thread count is the option --threads");
@@ -3655,7 +3655,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         );
     }
     if o.corpus == Corpus::Epfl {
-        bail!("--corpus epfl has no place and route: its rows stop at `logic_opt` stage");
+        bail!("--corpus epfl has no place and route: its rows stop after the stage `logic_opt`");
     }
     let budgets = budget::Budgets::load()?;
     let pkg = o.corpus.package()?;
@@ -5851,7 +5851,7 @@ mod tests {
             ],
             "{text}"
         );
-        // The flow has the one area map and one `uniquify stage`.
+        // The flow has the one area map and one `uniquify` stage.
         assert_eq!(text.matches("from = \"map\"").count(), 1, "{text}");
         assert_eq!(text.matches("from = \"uniquify\"").count(), 1);
         let legal = |p: &str| {
@@ -7948,15 +7948,15 @@ mod tests {
         out
     }
 
-    /// Without `dft.scan` (absent, or false) every step list is the one of the commit before the
+    /// Without `corpus.scan` (absent, or false) every step list is the one of the commit before the
     /// scan variant (`scan-base-steps.txt`, captured from it), not the output of this code.
     #[test]
     fn scan_off_step_list_is_unchanged() {
         let base = include_str!("scan-base-steps.txt");
         assert_eq!(step_lists(&[]), base);
-        assert_eq!(step_lists(&["dft.scan=false".to_owned()]), base);
+        assert_eq!(step_lists(&["corpus.scan=false".to_owned()]), base);
         assert_eq!(
-            step_lists(&["dft.scan=true".to_owned(), "dft.scan=false".to_owned()]),
+            step_lists(&["corpus.scan=true".to_owned(), "corpus.scan=false".to_owned()]),
             base
         );
         // The text of the flow has none of the steps either, and the record file does not name
@@ -7979,7 +7979,7 @@ mod tests {
 
     #[test]
     fn scan_on_inserts_the_dft_steps_in_order() {
-        let on = ["dft.scan=true".to_owned()];
+        let on = ["corpus.scan=true".to_owned()];
         let at = |v: &[&str], n: &str| {
             v.iter()
                 .position(|s| *s == n)

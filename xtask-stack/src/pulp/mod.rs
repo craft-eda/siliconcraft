@@ -111,8 +111,8 @@ pub enum Action {
         no_slang_options: bool,
     },
     /// Take the variants through our synthesis flow with the sky130 HD library (`lib.load`,
-    /// `read`, `elaborate`, `lower stage`, `dce stage`, `logic_opt stage`, `clock_gating stage`, `map stage`,
-    /// `ties stage`, `synth.check`, `io.write_verilog`), one `sc run` per step, and
+    /// `read`, `elaborate`, `lower`, `dce`, `logic_opt`, `clock_gating`, `map`,
+    /// `ties`, `synth.check`, `io.write_verilog`), one `sc run` per step, and
     /// write a result file (tracking only). Needs `nix develop .#synth`.
     Synth {
         /// The corpus. With `rtl-bench` the libraries and macro views come from its manifest as
@@ -203,8 +203,8 @@ pub enum Action {
         /// is written inside the measured buffer step.
         #[arg(long)]
         signoff: bool,
-        /// Sample this many logic nodes of the Bit IR after `logic_opt stage` (and of the
-        /// netlist read back after `map stage`, when the flow runs that far, see `--to`), and
+        /// Sample this many logic nodes of the Bit IR after the stage `logic_opt` (and of the
+        /// netlist read back after the stage `map`, when the flow runs that far, see `--to`), and
         /// find the exact XAG optimum of every kept cut of 4 to 6 leaves: the distribution of
         /// the gap per design. A measurement: refused with `--record`.
         #[arg(long, value_name = "N", conflicts_with = "record")]
@@ -217,7 +217,7 @@ pub enum Action {
         #[arg(long, value_name = "N", default_value_t = 20000, requires = "windows")]
         window_conflicts: u64,
         /// EPFL corpus only, a research table: per circuit, the AIG before and after
-        /// `logic_opt stage`, each command of its scripts, and published ABC scripts run on its
+        /// the stage `logic_opt`, each command of its scripts, and published ABC scripts run on its
         /// input, each with the LUT-6 count of our cover or of ABC's mapper
         /// (`pulp/epfl_gap.rs`). Printed after each circuit; nothing is recorded.
         #[arg(long)]
@@ -225,7 +225,7 @@ pub enum Action {
         /// EPFL corpus only, a research table: per circuit, the best published LUT-6 netlist
         /// (`SC_EPFL_BEST`, `best_results/size`) read by `sc-blif`, checked against the
         /// circuit, its structure (LUTs, levels, cone sizes, sharing) next to our LUT-6 size
-        /// cover, and our flow run on that netlist, with and without `logic_opt stage`
+        /// cover, and our flow run on that netlist, with and without the stage `logic_opt`
         /// (`pulp/epfl_best.rs`). Printed after each circuit; nothing is recorded.
         #[arg(long)]
         best: bool,
