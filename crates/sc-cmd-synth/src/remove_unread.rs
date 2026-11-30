@@ -383,7 +383,7 @@ impl Command<Ctx> for RemoveUnreadCmd {
         let Some(bit) = design.ext::<BitIr>(&BIT) else {
             return Err(Diagnostic::new(
                 SYN0602,
-                "the design holds no Bit IR: run `synth.lower` first",
+                "the design holds no Bit IR: run the stage `lower` of `synthesize` first",
             ));
         };
         // The body is the copy that `synth.lower` made: with `hier.mode = flat` the flat body,

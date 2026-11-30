@@ -166,7 +166,11 @@ fn a_design_without_a_bit_ir_is_syn0602() {
     let before = c.db.snapshot().epoch;
     let e = call(&reg, &mut c).unwrap_err();
     assert_eq!(e.code().as_str(), "SYN0602");
-    assert!(e.message.contains("synth.lower"), "{}", e.message);
+    assert!(
+        e.message.contains("the stage `lower` of `synthesize`"),
+        "{}",
+        e.message
+    );
     assert_eq!(c.db.snapshot().epoch, before);
 }
 
