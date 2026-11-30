@@ -80,12 +80,12 @@ fn a_failed_pass_leaves_the_text_as_it_was() {
 }
 
 #[test]
-fn an_old_pass_id_in_a_pipeline_names_the_new_one() {
+fn an_unknown_pass_in_a_pipeline_is_named() {
     let mut w = WordText::read(WORD, "w").unwrap();
     let d = run_word(&mut w, "word(narrow)", None).unwrap_err();
     assert_eq!(d.code().as_str(), "SYN1503");
     assert!(
-        d.message.contains("renamed to `width_reduce`"),
+        d.message.contains("`narrow` is not a pass"),
         "{}",
         d.message
     );

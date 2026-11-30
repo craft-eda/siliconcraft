@@ -201,10 +201,8 @@ fn items(
                         codes::PIPELINE_PASS_UNKNOWN,
                         step,
                         format!(
-                            "pipeline of step `{step}`, column {}: `{}` is not a pass{}",
-                            p.column,
-                            p.name,
-                            sc_pass::names::renamed_hint(&p.name)
+                            "pipeline of step `{step}`, column {}: `{}` is not a pass",
+                            p.column, p.name
                         ),
                     ));
                 };

@@ -52,66 +52,6 @@ pub const BANNED_SPELLINGS: &[&str] = &[
     "centre",
 ];
 
-/// The knobs that a pass rename moved: `(old, new)`. Setting the old name is a diagnostic that
-/// names the new one. The rows go away when no flow file uses the old names.
-pub const RENAMED_KNOBS: &[(&str, &str)] = &[
-    ("synth.hold_constants", "synth.seq_constprop"),
-    ("synth.seq_sweep", "synth.scorr"),
-    ("synth.word.canonicalise", "synth.word.canonicalize"),
-    ("synth.word.value_numbering", "synth.word.gvn"),
-    ("synth.word.share_exclusive", "synth.word.resource_share"),
-    ("synth.word.narrow", "synth.word.width_reduce"),
-    ("synth.self_check", "run.self_check"),
-];
-
-/// The ids that a rename moved, of passes and of commands: `(old, new)`. A flow or a pipeline
-/// that names the old id gets a hint with the new one.
-pub const RENAMED_IDS: &[(&str, &str)] = &[
-    ("rtl.read", "read"),
-    ("synth.elaborate", "elaborate"),
-    ("synth.clock_gate", "synth.clock_gating"),
-    ("canonicalise", "canonicalize"),
-    ("narrow", "width_reduce"),
-    ("value_numbering", "gvn"),
-    ("share_exclusive", "resource_share"),
-    ("remove_unread", "dce"),
-    ("take_controls", "ff_extract"),
-    ("hold_constants", "seq_constprop"),
-    ("regcorr", "scorr"),
-    ("clock_gate", "clock_gating"),
-];
-
-/// The text that tells the new id of the pass or command `id` if it was renamed, else empty.
-#[must_use]
-pub fn renamed_hint(id: &str) -> String {
-    RENAMED_IDS
-        .iter()
-        .find(|(old, _)| *old == id)
-        .map_or_else(String::new, |(_, new)| format!(" (renamed to `{new}`)"))
-}
-
-/// The namespaces that a pass rename moved: `(old, new)`; a knob below the old namespace moves
-/// below the new one.
-pub const RENAMED_NAMESPACES: &[(&str, &str)] = &[("synth.clock_gate", "synth.clock_gating")];
-
-/// The new name of the knob `name` if it was renamed.
-#[must_use]
-pub fn renamed_knob(name: &str) -> Option<String> {
-    for (old, new) in RENAMED_KNOBS {
-        if name == *old {
-            return Some((*new).to_owned());
-        }
-    }
-    for (old, new) in RENAMED_NAMESPACES {
-        if let Some(rest) = name.strip_prefix(old)
-            && rest.starts_with('.')
-        {
-            return Some(format!("{new}{rest}"));
-        }
-    }
-    None
-}
-
 /// The `UpperCamelCase` form of a snake case id: the Rust type name of the pass.
 #[must_use]
 pub fn camel(id: &str) -> String {

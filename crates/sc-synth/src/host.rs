@@ -216,10 +216,9 @@ fn unknown_pass(spec: &PassSpec, hosted: &[PassMeta]) -> Diagnostic {
     err(
         SYN1503,
         format!(
-            "column {}: `{}` is not a pass that can run on this IR text{}; the passes are {}",
+            "column {}: `{}` is not a pass that can run on this IR text; the passes are {}",
             spec.column,
             spec.name,
-            sc_pass::names::renamed_hint(&spec.name),
             names.join(", ")
         ),
     )
