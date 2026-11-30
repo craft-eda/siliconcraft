@@ -121,6 +121,13 @@ pub struct Library {
     /// The clock estimate of a timing flow with a wire model (`wire.clock_*` knobs).
     #[serde(default)]
     pub wire_clock: Option<crate::pulp::kit::WireRcRow>,
+    /// The signal estimate that the corpus flow takes in place of `wire_signal`: the platform
+    /// value calibrated to routed extraction. None: the flow takes `wire_signal`.
+    #[serde(default)]
+    pub flow_wire_signal: Option<crate::pulp::kit::WireRcRow>,
+    /// The clock estimate of the corpus flow; see `flow_wire_signal`.
+    #[serde(default)]
+    pub flow_wire_clock: Option<crate::pulp::kit::WireRcRow>,
     /// The via resistance of the cut layers (`lib.build` `via_rc`), for a technology LEF
     /// without `RESISTANCE` on its cut layers (the sky130 one).
     #[serde(default)]

@@ -3602,6 +3602,21 @@ fn select_pnr<'a>(
     Ok((variants, skipped))
 }
 
+/// The clock tree data and the wire estimate of the flow on `kit`: the estimate of
+/// [`crate::place_eval::flow_wire`] for the clock tree steps and the timing steps, where the
+/// clock tree data of [`super::kit::cts_kit`] carries the platform estimate.
+fn flow_cts_and_wire(
+    config: &str,
+    kit: Kit,
+) -> Result<(Option<CtsKit>, crate::place_eval::WireRc)> {
+    let wire = crate::place_eval::flow_wire(config, kit)?;
+    let cts = super::kit::cts_kit(config, kit)?.map(|mut c| {
+        c.wire = wire;
+        c
+    });
+    Ok((cts, wire))
+}
+
 /// Runs the sweep and returns the folder of its logs.
 #[allow(
     clippy::disallowed_methods,
@@ -3703,8 +3718,8 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     )?;
     let config = std::fs::read_to_string(root.join(crate::ref_synth::CONFIG))
         .with_context(|| crate::ref_synth::CONFIG.to_owned())?;
-    let cts = super::kit::cts_kit(&config, o.kit)?;
-    let timer_knobs = crate::place_eval::step_knobs(&crate::place_eval::kit_wire(&config, o.kit)?)?;
+    let (cts, flow_wire) = flow_cts_and_wire(&config, o.kit)?;
+    let timer_knobs = crate::place_eval::step_knobs(&flow_wire)?;
     if cts.is_none() {
         println!("note: kit has no clock tree data (`cts_cells`): the flow stops after placement");
     }
@@ -3896,6 +3911,23 @@ mod tests {
                 .join("bench/reference/synth.toml"),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn the_flow_takes_the_calibrated_estimate_for_the_clock_tree_and_the_timers() {
+        let (cts, wire) = flow_cts_and_wire(&config_text(), Kit::Sky130).unwrap();
+        assert_eq!(wire.signal.capacitance_ff_per_um, 0.224);
+        assert_eq!(cts.unwrap().wire, wire);
+        assert_eq!(
+            cts_data().wire.signal.capacitance_ff_per_um,
+            0.172_375,
+            "the clock tree data of the comparisons keeps the platform estimate"
+        );
+        let knobs = crate::place_eval::step_knobs(&wire).unwrap();
+        assert!(
+            knobs.contains("\"wire.signal_c_ff_per_um\" = 0.224"),
+            "{knobs}"
+        );
     }
 
     fn cts_data() -> CtsKit {
@@ -4242,7 +4274,7 @@ mod tests {
                 horizontal: vec!["met3".into()],
                 vertical: vec!["met2".into()],
             },
-            crate::place_eval::kit_wire(&config_text(), Kit::Sky130).unwrap(),
+            crate::place_eval::flow_wire(&config_text(), Kit::Sky130).unwrap(),
             Some(0.6),
         )
         .unwrap();
@@ -4280,7 +4312,7 @@ mod tests {
                 horizontal: vec!["met3".into()],
                 vertical: vec!["met2".into()],
             },
-            crate::place_eval::kit_wire(&config_text(), Kit::Sky130).unwrap(),
+            crate::place_eval::flow_wire(&config_text(), Kit::Sky130).unwrap(),
             Some(0.6),
         )
         .unwrap();

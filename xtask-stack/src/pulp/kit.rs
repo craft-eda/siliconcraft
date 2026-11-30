@@ -745,7 +745,7 @@ pub(crate) fn prepare(root: &Path, kit: Kit, sc: &Path) -> Result<KitFiles> {
                             &lib.io_layers_horizontal,
                             &lib.io_layers_vertical,
                         )?,
-                        crate::place_eval::kit_wire(&text, kit)?,
+                        crate::place_eval::flow_wire(&text, kit)?,
                         lib.place_density,
                     )?
                 },
@@ -1031,7 +1031,7 @@ mod tests {
                 &lib.io_layers_vertical,
             )
             .unwrap(),
-            crate::place_eval::kit_wire(&text, Kit::Sky130).unwrap(),
+            crate::place_eval::flow_wire(&text, Kit::Sky130).unwrap(),
             lib.place_density,
         )
         .unwrap();
@@ -1065,15 +1065,16 @@ mod tests {
         assert_eq!(sets.last().unwrap(), "place.global.target_density=0.6");
         assert_eq!(sets[5], r#"synth.wire.io_layers_horizontal=["met3"]"#);
         assert_eq!(sets[7], r#"synth.wire.io_layers_vertical=["met2","met4"]"#);
-        // The wire RC of the sign-off timers: the setRC of the reference platform (met1 for
-        // signal nets, met3 for the clock), never the mean of the tech LEF.
+        // The wire RC of the flow: the setRC of the reference platform (met1 for signal nets,
+        // met3 for the clock), never the mean of the tech LEF, with the signal capacitance
+        // calibrated to routed extraction (`flow_wire_signal`).
         assert_eq!(
             &sets[8..16],
             [
                 "--set",
                 "wire.signal_r_kohm_per_um=0.00120565",
                 "--set",
-                "wire.signal_c_ff_per_um=0.172375",
+                "wire.signal_c_ff_per_um=0.224",
                 "--set",
                 "wire.clock_r_kohm_per_um=0.000166281",
                 "--set",

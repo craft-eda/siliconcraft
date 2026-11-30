@@ -67,6 +67,128 @@ Agreement with OpenRCX shows that the extraction is consistent with its tables a
 - **Non-default rules.** The resistance of a wire wider than the default width is scaled by the width ratio; OpenRCX has no width term. The reference run has no net with a non-default rule, so only a unit test covers the scaling.
 - **Delay calculation.** The timer of `sc` differs from OpenSTA by 22 ps at the median on the same SPEF; it is not an extraction difference.
 
+## Wire estimate against extraction
+
+### Decision
+
+The corpus flow on sky130 estimates signal wires with 0.224 fF per um (`flow_wire_signal` of `bench/reference/synth.toml`). The resistance of signal wires (0.00120565 kOhm per um) and both values of the clock estimate (0.000166281 kOhm per um, 0.214962 fF per um) are the platform values of [@orfs-sky130hd-setrc]. The platform rows `wire_signal` and `wire_clock` stay what the reference tools read, so `bench place-eval` and the other comparisons with OpenROAD keep one RC on both sides. The value 0.224 is ours: it is fitted to routed extraction and is 1.30 times the 0.172375 fF per um of met1 in the platform script, the extracted capacitance per um of the nets on the worst paths. It is the value at which the full flows of ibex.full, ibex.minimal and cv32e40p.default end with no violating endpoint on the extracted networks; the pooled capacitance over all data nets, 0.216, leaves 106 on ibex.full.
+
+The model is a flat unit RC per class of net, with no dependence on the length or the layer of the net.
+
+### Published practice
+
+No published procedure for calibrating the unit RC of a placement-stage estimate to routed extraction was found. What the decision rests on:
+
+- The platform practice is one unit RC per class of net, set by a script from a layer: met1 for signal wires and met3 for the clock [@orfs-sky130hd-setrc]. The decision keeps that form and changes a value.
+- A statistical estimate per net class predicts one net badly [@gopalakrishnan02], and a table by length bin is fitted from a placement of the same design [@puri02]. The fit therefore takes the sum over many nets (the total capacitance per unit of length) and is judged by the timing the optimiser sees, not by the error per net. The per-bin table is not built here.
+
+### Fit
+
+Inputs: the routed designs of the corpus flow on sky130 (`bench corpus pnr`), extracted by `route.extract` with the OpenRCX rules of the platform (it matches OpenRCX to 0.26 percent median capacitance per net, see above). For each net the Steiner length is the capacitance of the Steiner estimate divided by its unit capacitance. Data nets are the nets without `USE CLOCK` in the routed DEF.
+
+| design | data nets | Steiner length, um | extracted C, fF | C per um of Steiner length, fF | routed over Steiner length | extracted R per um, kOhm |
+|---|---|---|---|---|---|---|
+| ibex.full | 196 123 | 11 054 738 | 2 396 320 | 0.2168 | 1.043 | 0.00176 |
+| ibex.minimal | 13 317 | 570 296 | 118 310 | 0.2075 | 1.045 | 0.00205 |
+| cv32e40p.default | 20 541 | 801 325 | 164 842 | 0.2057 | 1.036 | 0.00207 |
+| pooled | 229 981 | 12 426 359 | 2 679 472 | 0.2156 | 1.043 | |
+
+Two criteria give the value. The total extracted capacitance over the total Steiner length of the data nets, pooled over the three designs, is 0.2156 fF per um (1.25 times the platform value); the pool is dominated by ibex.full (89 percent of the length). The nets of the 10 worst paths of ibex.full carry about 1.30 times the platform value (0.224), because the long nets, which carry the worst paths, have the higher rate. The decision takes the second, because the optimiser works on the worst paths and the flows below close only with it. The rate rises with the net length (fF per um of Steiner length, ibex.full, ibex.minimal, cv32e40p.default):
+
+| Steiner length, um | ibex.full | ibex.minimal | cv32e40p.default |
+|---|---|---|---|
+| below 10 | 0.183 | 0.179 | 0.170 |
+| 10 to 30 | 0.196 | 0.190 | 0.186 |
+| 30 to 100 | 0.214 | 0.204 | 0.203 |
+| 100 to 300 | 0.218 | 0.212 | 0.210 |
+| above 300 | 0.222 | 0.215 | 0.214 |
+
+The routed length is 4 percent above the Steiner length in the sum; the rest of the excess is the rate per um of the routed layers. A fit of the extracted capacitance on the routed length per layer (ibex.full, R2 0.997) gives met1 0.211, met2 0.173, met3 0.259, met4 0.204 and met5 0.272 fF per um; the platform value 0.172375 matches met2 only. The resistance of the estimate is right for met1 and met2 and too high on the upper layers; per net, the extracted resistance is 1.5 to 1.7 times the estimate in the sum and 3.9 times at the median, because of vias and pin stubs.
+
+Clock nets: the extracted capacitance per um of Steiner length is 0.214, 0.205 and 0.209 against 0.214962 of the estimate, so the clock capacitance stays. The extracted resistance per um is 0.00158, 0.00177 and 0.00148 kOhm, 8.9 to 10.7 times the estimate (vias of the tree).
+
+### Timing agreement
+
+The timer on a fixed routed netlist is run on the Steiner estimate scaled to each candidate (the SPEF of the Steiner state with the capacitance of the data nets multiplied, read back into the timer) and compared with the timer on the extracted networks of the same netlist. Setup worst slack, total negative slack and violating endpoints (ps):
+
+| signal C, fF per um | ibex.full | ibex.minimal | cv32e40p.default |
+|---|---|---|---|
+| extracted | -2100.9 / -15 205 243 / 37 540 | -664.7 / -1715.8 / 4 | -51.4 / -51.4 / 1 |
+| 0.1724 (platform) | -10.0 / -10.0 / 1 | 542.7 / 0 / 0 | 748.8 / 0 / 0 |
+| 0.2017 (x1.17) | -1385.7 / -3 680 372 / 14 788 | -185.8 / -342.6 / 2 | -33.4 / -33.4 / 1 |
+| 0.2079 (x1.206, C per routed um) | -1704.4 / -9 948 901 / 30 203 | -341.6 / -696.2 / 3 | -199.1 / -199.1 / 1 |
+| 0.2120 (x1.23) | -1917.1 / -16 184 064 / 36 913 | -445.8 / -1013.7 / 3 | -309.7 / -320.8 / 2 |
+| 0.2160 (x1.253) | -2121.1 / -23 872 029 / 42 439 | -545.8 / -1318.7 / 3 | -415.6 / -709.7 / 5 |
+| 0.2169 (x1.258, ibex.full sum) | -2165.5 / -25 695 405 / 43 395 | -567.6 / -1385.1 / 3 | -438.7 / -831.7 / 6 |
+| 0.2240 (x1.30) | -2537.2 / -42 879 917 / 52 716 | -757.6 / -2075.5 / 4 | -631.7 / -3237.1 / 30 |
+
+No flat value is best on all three designs: the value that matches the extracted slack is about 0.212 to 0.216 on ibex.full (TNS and violators at 0.212, worst slack at 0.216), 0.22 on ibex.minimal and 0.20 on cv32e40p.default. These runs keep the netlist and change only the estimate, so they show the agreement of the two timers on one netlist: 0.224 is above the value that matches the extraction there (ibex.full -2537 against -2101 ps). A flow that sizes for the estimate gives other netlists, and the full flows below decide the value: they end closed on the extracted networks at 0.224 and not at 0.216.
+
+Other candidates, on the same netlists (setup worst slack / TNS, at 0.2169):
+
+- Resistance of the data nets times 1.5: ibex.full -2669.8 / -44 304 650, ibex.minimal -580.4 / -1422.8, cv32e40p.default -447.8 / -887.3. Worse on every design: long nets carry less resistance than a scale gives, and a longer RC shields capacitance. The resistance stays.
+- Resistance of the clock nets times 9.5: setup changes by less than 45 ps; hold worst slack goes to -195.5 (ibex.full; extracted +59.1; platform estimate +272.1), 133.5 (ibex.minimal; extracted +188.2; +148.5) and 231.1 (cv32e40p.default; extracted +212.2; +249.3). A scalar does not move hold toward the extraction on all three, so the clock row stays.
+- A rate per direction, 0.242 fF per um horizontal and 0.193 vertical (the fit on the routed length per direction, ibex.full), applied with the routed share of each net: ibex.full -2227.7 / -26 872 364, ibex.minimal -826.4 / -2435.2, cv32e40p.default -404.8 / -680.6. It cuts the squared error of the per-net capacitance on the routed length by a third (ibex.full 3.39e6 to 2.24e6 fF squared) and agrees no better with the extracted timing than the flat 0.2169.
+
+The timer already has a layer-aware estimate: `wire.signal_layer_range` takes the mean of the layer values of each direction from `layer_rc`. For sky130 the tech LEF gives 0.0861 fF per um horizontal and 0.0805 vertical, about half of the platform value, so it is not a model for closure, and no kit table of the fitted layer rates exists. The per-direction rows above indicate no gain in timing agreement over the flat value; that is an emulation with the routed share of each net, not the Steiner share.
+
+### Flow
+
+Full flows of `bench corpus pnr` (ibex.minimal, cv32e40p.default) and of the flow on ibex.full from the netlist (placement, clock tree, global and detailed routing to zero violations, extraction, 8 threads), with the platform signal capacitance (0.172375), the pooled value 0.216 and the decision 0.224. Setup is worst slack / TNS / violating endpoints in ps; hold is worst slack in ps. "Steiner" is the timer on the estimate at the end of the flow (the same netlist and placement as the routed design), "extracted" the timer on the networks of `route.extract` of the routed design.
+
+| ibex.full | 0.172375 | 0.216 | 0.224 |
+|---|---|---|---|
+| setup, Steiner | +21.4 / 0 / 0 | +16.5 / 0 / 0 | +19.2 / 0 / 0 |
+| hold, Steiner | +270.0 | +171.7 | +236.7 |
+| setup, extracted | -2100.9 / -15 205 243 / 37 540 | -363.1 / -22 688 / 106 | +302.1 / 0 / 0 |
+| hold, extracted | +59.1 | +34.8 | +68.9 |
+| design rule violations at the end | 3 | 0 | 1 |
+| detailed-route violations | 0 | 0 | 0 |
+| detailed-route iterations to zero | 53 | 35 | 53 |
+| wire, m | 14.603 | 14.455 | 14.415 |
+| vias | 2 090 834 | 2 082 168 | 2 070 485 |
+| buffers (cells `buf`, `dlygate`) | 15 401 | 17 375 | 17 556 |
+| cell area, um2 | 2 469 277 | 2 418 668 | 2 460 380 |
+| clock tree buffers | 23 245 | 21 210 | 20 380 |
+
+| ibex.minimal | 0.172375 | 0.216 | 0.224 |
+|---|---|---|---|
+| setup, Steiner | +545.0 / 0 / 0 | +19.7 / 0 / 0 | +59.0 / 0 / 0 |
+| hold, Steiner | +145.2 | +126.0 | +119.2 |
+| setup, extracted | -664.7 / -1715.8 / 4 | +98.7 / 0 / 0 | +323.5 / 0 / 0 |
+| hold, extracted | +188.2 | +154.7 | +187.1 |
+| design rule violations at the end | 0 | 0 | 0 |
+| detailed-route violations | 0 | 0 | 0 |
+| detailed-route iterations to zero | 7 | 9 | 9 |
+| wire, m | 0.661 | 0.665 | 0.659 |
+| vias | 123 648 | 124 819 | 124 606 |
+| buffers | 835 | 952 | 956 |
+| cell area, um2 | 119 900 | 120 888 | 121 283 |
+| clock tree buffers | 705 | 676 | 706 |
+
+| cv32e40p.default | 0.172375 | 0.216 | 0.224 |
+|---|---|---|---|
+| setup, Steiner | +749.5 / 0 / 0 | +19.2 / 0 / 0 | +226.4 / 0 / 0 |
+| hold, Steiner | +226.0 | +231.6 | +251.8 |
+| setup, extracted | -51.4 / -51.4 / 1 | +287.2 / 0 / 0 | +877.3 / 0 / 0 |
+| hold, extracted | +212.2 | +207.6 | +233.0 |
+| design rule violations at the end | 0 | 0 | 0 |
+| detailed-route violations | 0 | 0 | 0 |
+| detailed-route iterations to zero | 8 | 10 | 9 |
+| wire, m | 0.907 | 0.906 | 0.906 |
+| vias | 172 051 | 171 889 | 172 117 |
+| buffers | 764 | 853 | 828 |
+| cell area, um2 | 162 272 | 163 732 | 164 011 |
+| clock tree buffers | 489 | 466 | 454 |
+
+The cell area counts the instances of the routed DEF except tap, fill and decap cells, with the sizes of the LEF; vias of ibex.full are counted by name in the DEF. The remaining design rule violation of ibex.full at 0.224 is one transition the repair has no move for (`repair_last`: DRV 2 489 to 1); the platform value leaves 3.
+
+At 0.224 the Steiner estimate at the end of the flow is below the extracted slack on every design (the optimiser sized for larger loads than the routed wires carry on most nets), and at 0.216 it is above it on ibex.full by 380 ps: the nets that carry the worst paths of ibex.full have more capacitance per um than the pool. The smaller designs close at every value.
+
+The time of the opt steps (`trees`, `drc_coarse`, both rebuffer steps, `repair`, `repair_legal`, `repair_last` and the four timing steps) was measured on a shared host at load 5 to 100: ibex.full 84 s (0.172375), 91 s (0.216) and 294 s (0.224), ibex.minimal 12, 7 and 10 s, cv32e40p.default 11, 8 and 21 s, so it is good to an order of magnitude only.
+
 ## Revisit when
 
 Tables from a field solver on published process data exist for a platform. The extraction could then be compared with a solver, not with another extractor.
+
+The estimate becomes a length- and layer-dependent model (the one delay model for buffered nets), or another design shows a rate of the worst paths far from 0.224 fF per um: the fit of the wire estimate is then run again on the corpus.

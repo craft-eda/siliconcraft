@@ -1658,7 +1658,7 @@ need = "RC tables fitted to global-route results; calibrate unrouted RC against 
 reference = "est set_layer_rc"
 status = "planned"
 issues = [61, 32]
-note = "Expected impact: high. Own design."
+note = "Own design. The sky130 corpus flow takes one signal capacitance per um fitted to routed extraction; the per-length, per-layer scale table is not built."
 
 [[capability]]
 guide = "timing/extraction#extraction-from-routed-shapes"

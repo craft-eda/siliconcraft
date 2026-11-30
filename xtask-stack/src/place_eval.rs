@@ -312,6 +312,29 @@ pub(crate) fn kit_wire(config_text: &str, kit: Kit) -> Result<WireRc> {
     WireRc::of(name, signal, clock)
 }
 
+/// The wire estimate of the corpus flow on `kit`: the rows `flow_wire_signal` and
+/// `flow_wire_clock` of `bench/reference/synth.toml` where the kit has them (the platform value
+/// calibrated to routed extraction), else the platform rows of [`kit_wire`]. The comparisons
+/// with the reference tools use [`kit_wire`], so both timers see the platform RC.
+pub(crate) fn flow_wire(config_text: &str, kit: Kit) -> Result<WireRc> {
+    let platform = kit_wire(config_text, kit)?;
+    match kit {
+        Kit::Sky130 => {
+            let cfg: Config =
+                toml::from_str(config_text).with_context(|| format!("bad {CONFIG}"))?;
+            let lib = cfg
+                .library
+                .get("sky130_hd")
+                .with_context(|| format!("{CONFIG}: no library `sky130_hd`"))?;
+            Ok(WireRc {
+                signal: lib.flow_wire_signal.unwrap_or(platform.signal),
+                clock: lib.flow_wire_clock.unwrap_or(platform.clock),
+            })
+        }
+        Kit::Asap7 => Ok(platform),
+    }
+}
+
 /// The knobs of the timing steps: the placement wire estimate with the unit RC of the kit and
 /// the delay calculation from the Liberty tables.
 fn timer_knobs(w: &WireRc) -> serde_json::Value {
@@ -2461,6 +2484,42 @@ dont_use = []
         assert_eq!(w.clock.capacitance_ff_per_um, 0.21);
         let e = kit_wire(CONFIG_TEXT, Kit::Asap7).unwrap_err().to_string();
         assert!(e.contains("kit `asap7` has no `wire_signal`"), "{e}");
+    }
+
+    /// The flow takes a calibrated row where the kit has one and the platform row otherwise;
+    /// the platform rows stay what the reference tools read.
+    #[test]
+    fn the_flow_wire_takes_the_calibrated_rows() {
+        let text = CONFIG_TEXT.replace(
+            "wire_clock =",
+            "flow_wire_signal = { resistance_kohm_per_um = 1.0e-3, capacitance_ff_per_um = 0.25 }\nwire_clock =",
+        );
+        let platform = kit_wire(&text, Kit::Sky130).unwrap();
+        let flow = flow_wire(&text, Kit::Sky130).unwrap();
+        assert_eq!(platform.signal.capacitance_ff_per_um, 0.17);
+        assert_eq!(flow.signal.capacitance_ff_per_um, 0.25);
+        assert_eq!(flow.clock, platform.clock);
+        let none = flow_wire(CONFIG_TEXT, Kit::Sky130).unwrap();
+        assert_eq!(none, kit_wire(CONFIG_TEXT, Kit::Sky130).unwrap());
+    }
+
+    /// The calibrated signal capacitance of the repository is above the platform value (the
+    /// extracted wires carry more than the estimate), its R and the clock row are the platform's.
+    #[test]
+    fn the_repository_flow_wire_is_the_calibrated_one() {
+        let text = std::fs::read_to_string(crate::workspace_root().join(CONFIG)).unwrap();
+        let platform = kit_wire(&text, Kit::Sky130).unwrap();
+        let flow = flow_wire(&text, Kit::Sky130).unwrap();
+        assert_eq!(flow.signal.capacitance_ff_per_um, 0.224);
+        assert_eq!(
+            flow.signal.resistance_kohm_per_um,
+            platform.signal.resistance_kohm_per_um
+        );
+        assert_eq!(flow.clock, platform.clock);
+        assert_eq!(
+            flow_wire(&text, Kit::Asap7).unwrap(),
+            kit_wire(&text, Kit::Asap7).unwrap()
+        );
     }
 
     /// The repository data is the RC of the pinned platform files: each row is checked against
