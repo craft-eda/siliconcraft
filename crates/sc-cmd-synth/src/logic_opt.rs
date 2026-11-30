@@ -27,7 +27,7 @@ pub(crate) struct LogicOptParams {}
 
 /// The output of `synth.logic_opt`. The gates are counted on the AIGs of the jobs, where an
 /// XOR is found again by its shape and counted as one XOR.
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Default, Serialize, JsonSchema)]
 pub(crate) struct LogicOptimisation {
     /// The number of jobs.
     pub jobs: u32,
@@ -153,6 +153,14 @@ impl Command<Ctx> for LogicOptCmd {
     #[allow(clippy::too_many_lines, reason = "subject, pass, report, commit")]
     fn run(&self, ctx: &mut Ctx, _: LogicOptParams) -> Result<LogicOptimisation, Diagnostic> {
         ctx.env.job.check()?;
+        // The pipeline of the step may leave the pass out: nothing is optimised.
+        if !ctx
+            .env
+            .pipeline_plan(&[LogicOpt::META.name])
+            .has(LogicOpt::META.name)
+        {
+            return Ok(LogicOptimisation::default());
+        }
         let snap = ctx.db.snapshot();
         let design = &snap.design;
         let Some(bit) = design.ext::<BitIr>(&BIT) else {

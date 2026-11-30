@@ -39,10 +39,24 @@ fn command_ir(host: &[&'static PassMeta]) -> IrKind {
     host.first().map_or(IrKind::Bit, |p| p.ir)
 }
 
-/// The canonical text of the default pipeline of `command`: the passes in order, no options,
-/// one segment for each run of passes on one IR.
-pub(crate) fn default_text(command: &str) -> Option<String> {
-    let host = hosted(command)?;
+/// Whether the default pipeline of `command` for `params` leaves out the pass `name`: the pass
+/// `scan` of `synthesize` runs only with the param `scan` on.
+fn left_out_by_default(command: &str, name: &str, params: &serde_json::Value) -> bool {
+    command == "synthesize"
+        && name == "scan"
+        && !params
+            .get("scan")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+}
+
+/// The canonical text of the default pipeline of `command` for the `params` of its step: the
+/// passes in order, no options, one segment for each run of passes on one IR.
+pub(crate) fn default_text(command: &str, params: &serde_json::Value) -> Option<String> {
+    let host: Vec<&'static PassMeta> = hosted(command)?
+        .into_iter()
+        .filter(|m| !left_out_by_default(command, m.name, params))
+        .collect();
     let spec = |p: &PassMeta| {
         Item::Pass(sc_pass::PassSpec {
             name: p.name.to_owned(),
@@ -217,6 +231,21 @@ pub(crate) fn check(
                 ));
             }
         }
+    }
+    // A pass that changes the IR cannot be skipped: what follows it needs the IR it makes.
+    if let Some(m) = host
+        .iter()
+        .find(|m| m.produces.is_some() && !metas.iter().any(|n| n.name == m.name))
+    {
+        return Err(err(
+            codes::PIPELINE_HANDOVER_OMITTED,
+            step,
+            format!(
+                "pipeline of step `{step}` leaves out pass `{}`, which hands the `{}` IR over and cannot be skipped",
+                m.name,
+                m.ir_after().anchor()
+            ),
+        ));
     }
     let checked = Checked {
         command: command.to_owned(),
@@ -427,7 +456,16 @@ impl Checked {
         walk(&parts)
     }
 
-    /// `APP0124` when a pass needs a fact that an earlier part of the step broke.
+    /// The stages of a staged command, each with the names of its passes.
+    fn stages(&self) -> impl Iterator<Item = &'static [PassMeta]> + '_ {
+        pipelines()
+            .filter(|p| p.command == self.command && !p.stage.is_empty())
+            .map(|p| p.passes)
+    }
+
+    /// `APP0124` when a pass needs a fact that an earlier part of the step broke. A staged
+    /// command has steps between its stages, which the walk cannot see, so the walk runs over
+    /// the passes of each stage on their own.
     pub(crate) fn fact_order(
         &self,
         step: &str,
@@ -435,7 +473,24 @@ impl Checked {
         epilogue: &FrameFacts,
     ) -> Option<Diagnostic> {
         if self.staged() {
-            return None;
+            return self.stages().find_map(|passes| {
+                let parts: Vec<FrameFacts> = self
+                    .metas
+                    .iter()
+                    .filter(|m| passes.iter().any(|p| p.name == m.name))
+                    .map(|m| m.facts)
+                    .collect();
+                walk(&parts).unsatisfiable.iter().next().map(|f| {
+                    err(
+                        codes::PIPELINE_FACTS,
+                        step,
+                        format!(
+                            "pipeline of step `{step}` needs fact `{}` after an earlier pass broke it",
+                            f.name()
+                        ),
+                    )
+                })
+            });
         }
         let got = self.facts(prologue, epilogue);
         got.unsatisfiable.iter().next().map(|f| {

@@ -225,6 +225,8 @@ pub(crate) const PIPELINE_FACTS: Code = Code::error("APP0124");
 pub(crate) const PIPELINE_SEGMENT: Code = Code::error("APP0125");
 /// A pass that hands another IR over is not the last pass of its segment.
 pub(crate) const PIPELINE_HANDOVER: Code = Code::error("APP0126");
+/// A pass that hands another IR over is left out of a pipeline.
+pub(crate) const PIPELINE_HANDOVER_OMITTED: Code = Code::error("APP0127");
 
 /// A knob name is unknown.
 pub(crate) const KNOB_UNKNOWN: Code = Code::error("APP0201");
@@ -954,6 +956,11 @@ pub const CODES: &[CodeInfo] = &[
         code: PIPELINE_HANDOVER,
         summary: "a pass that changes the IR does not end its segment",
         explanation: "A pass that hands another IR over (`lower`, `techmap`) is followed by a pass in the same segment, which would run on an IR the pipeline has left. End the segment after the pass and start a segment anchored on the IR it hands over. The message names the pass and the IR. Severity: error.",
+    },
+    CodeInfo {
+        code: PIPELINE_HANDOVER_OMITTED,
+        summary: "a pass that changes the IR is left out of a pipeline",
+        explanation: "A pass that hands another IR over (`lower`, `techmap`) makes the IR that the passes after it work on, so a pipeline cannot skip it. Every other pass of a pipeline is skipped when the text leaves it out. The message names the pass and the IR it hands over. Name the pass in its segment. Severity: error.",
     },
     CodeInfo {
         code: KNOB_UNKNOWN,

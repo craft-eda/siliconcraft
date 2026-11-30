@@ -274,6 +274,19 @@ fn check_live_lists(id: &str, meta: &CommandMeta) -> Option<Diagnostic> {
 }
 
 impl Registry {
+    /// The meta of command `id` for the `params` of a step or a call: the meta of the command,
+    /// except for `synthesize`, which has the meta of the stages its window runs. The window
+    /// reads the whole params object (`buffering`, `from`, `to` and `scan`), so the flow runner
+    /// and the contract check ask the same question.
+    pub(crate) fn meta_for(&self, id: &str, params: &serde_json::Value) -> Option<CommandMeta> {
+        let meta = self.command(id)?.meta();
+        Some(if id == "synthesize" {
+            sc_cmd_synth::window_meta(params).unwrap_or(meta)
+        } else {
+            meta
+        })
+    }
+
     /// An empty registry.
     #[must_use]
     pub fn new() -> Registry {

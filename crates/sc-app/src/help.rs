@@ -738,7 +738,7 @@ fn command_page(reg: &Registry, id: &str) -> Option<Page> {
     if let Some(host) = crate::pipeline::hosted(id) {
         let mut blocks = vec![Block::Para(format!(
             "The command runs the passes below in this order, written `{}`. A step names its own list in the `pipeline` key, with options for the passes; `sc help pass <name>` shows a pass.",
-            crate::pipeline::default_text(id).unwrap_or_default()
+            crate::pipeline::default_text(id, &serde_json::Value::Null).unwrap_or_default()
         ))];
         blocks.push(Block::Items(
             host.iter()

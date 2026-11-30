@@ -103,6 +103,11 @@ impl<'a> Part<'a> {
     pub(crate) fn param(&self, name: &str) -> Option<&'a Value> {
         self.params.and_then(|m| m.get(name))
     }
+
+    /// The whole params object of the command; empty when it has none.
+    pub(crate) fn params_value(&self) -> Value {
+        Value::Object(self.params.cloned().unwrap_or_default())
+    }
 }
 
 fn hook_parts<'a>(name: &str, hooks: &'a [Hook], out: &mut Vec<Part<'a>>) {
@@ -411,7 +416,8 @@ pub fn step_key_bytes(step: &Step, knobs: &BTreeMap<String, KnobValue>, inputs: 
 #[must_use]
 pub fn non_default_pipeline(step: &Step) -> Option<String> {
     let text = step.pipeline.as_ref()?;
-    (crate::pipeline::default_text(&step.command).as_deref() != Some(text)).then(|| text.clone())
+    (crate::pipeline::default_text(&step.command, &step.params).as_deref() != Some(text))
+        .then(|| text.clone())
 }
 
 /// The checkpoint hash and the input digests of the steps of a flow, by step index.

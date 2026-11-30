@@ -535,6 +535,22 @@ fn a_synthesize_window_with_no_stage_is_app1461() {
 }
 
 #[test]
+fn def_out_without_a_buffer_stage_is_app1464() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(word_design(false)));
+    let e = crate::synth_check::call(
+        &reg,
+        &mut c,
+        "synthesize",
+        json!({"to": "map", "def_out": "trial.def"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "APP1464", "{e:?}");
+    assert!(e.message.contains("def_out"), "{}", e.message);
+    assert!(bit_of(&c).is_none(), "nothing ran: {e:?}");
+}
+
+#[test]
 fn a_failed_later_stage_of_synthesize_restores_the_design() {
     let reg = registry();
     let mut c = ctx(&reg, true, Some(word_design(false)));

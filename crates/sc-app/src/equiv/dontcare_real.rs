@@ -127,14 +127,8 @@ fn synth(source: &str, top: &str) -> Synth {
         }),
     );
     run(&mut c, "elaborate", json!({"top": [top]}));
-    for id in [
-        "synth.lower",
-        "synth.remove_unread",
-        "synth.logic_opt",
-        "synth.map",
-    ] {
-        run(&mut c, id, json!({}));
-    }
+    // The stages from `lower` to `map`, no tie cells and no buffering.
+    run(&mut c, "synthesize", json!({"buffering": "off", "to": "map"}));
     let netlist = dir.path().join("net.v");
     run(
         &mut c,

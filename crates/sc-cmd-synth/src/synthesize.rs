@@ -1,18 +1,21 @@
 //! `synthesize`: the Word IR to a mapped, tied and buffered netlist, one default pipeline.
 //!
 //! The command is a table of stages and nothing else. A stage is a step (a function that reads
-//! the design and commits it: `remap`, `logical_trees`, `buffer`) or a body that runs hosted passes through `sc_pass`: `dce` (`seq_constprop`,
-//! `scorr`, `dce`), `logic_opt`, `clock_gating`, `datapath`, `uniquify`, `scan` and `ties` through
-//! `sc_pass::run_pass`, and `lower` and `map` through `sc_pass::run_transition`, because they
-//! change the IR (Word to Bit, Bit to netlist). The hosted passes are declared in
-//! `pipelines.rs`, and a `pipeline` key of the step names them as one text with a segment for
-//! each IR: `word(lower),bit(seq_constprop,scorr,dce,logic_opt,clock_gating,datapath,techmap),
-//! netlist(uniquify,scan,insert_ties)`. What a stage does besides its passes (the merge
-//! and the copy of the instances after `lower`, the output counts) edits the design and is the
-//! body of the stage. The command adds the order, the choice of the tail by `buffering` and
-//! the window `from` and `to` that a flow with a step between two stages uses, and the stage `scan` that `scan` adds.
-//! The knobs, diagnostics, phases and facts of the command are the union of its stages, built
-//! once from their metas.
+//! the design and commits it: `remap`, `logical_trees`, `buffer`) or a body that runs hosted
+//! passes through `sc_pass`: `dce` (`seq_constprop`, `scorr`, `dce`), `logic_opt`,
+//! `clock_gating`, `datapath`, `uniquify`, `scan` and `ties` through `sc_pass::run_pass`, and
+//! `lower` and `map` through `sc_pass::run_transition`, because they change the IR (Word to
+//! Bit, Bit to netlist). The hosted passes are declared in `pipelines.rs`, and a `pipeline`
+//! key of the step names them as one text with a segment for each IR:
+//! `word(lower),bit(seq_constprop,scorr,dce,logic_opt,clock_gating,datapath,techmap),
+//! netlist(uniquify,insert_ties)` (the pass `scan` is in the text only with `scan` on). A
+//! pass that the text leaves out does not run, except `lower` and `techmap`, which change the
+//! IR and which the text must name. What a stage does besides its passes (the merge and the
+//! copy of the instances after `lower`, the output counts) edits the design and is the body of
+//! the stage. The command adds the order, the choice of the tail by `buffering`, the window
+//! `from` and `to` that a flow with a step between two stages uses, and the stage `scan`
+//! that `scan` adds. The knobs, diagnostics, phases and facts of the command are the union of
+//! its stages, built once from their metas.
 
 use std::sync::OnceLock;
 
@@ -125,7 +128,9 @@ impl StageName {
     fn runs_with(self, buffering: Buffering, scan: bool) -> bool {
         match self {
             StageName::Scan => scan,
-            StageName::Uniquify | StageName::Remap => buffering != Buffering::Off,
+            // The scan chains need one copy of each module, whatever `buffering` is.
+            StageName::Uniquify => scan || buffering != Buffering::Off,
+            StageName::Remap => buffering != Buffering::Off,
             StageName::LogicalTrees => buffering == Buffering::Logical,
             StageName::Buffer => buffering == Buffering::Full,
             _ => true,
@@ -175,7 +180,8 @@ pub(crate) struct SynthesizeParams {
     #[serde(default)]
     pub scan_ports: ScanPorts,
     /// A DEF file for the trial placement the `buffer` stage ends on, as `def_out` of
-    /// `opt.buffer`. Not given: no file.
+    /// `opt.buffer`. Not given: no file. Given with a window that runs no `buffer` stage:
+    /// `APP1464`.
     #[serde(default)]
     pub def_out: Option<String>,
 }
@@ -249,14 +255,15 @@ fn run_stage(
             out.uniquify = Some(UniquifyCmd.run(ctx, DesignUniquifyParams {})?);
         }
         StageName::Scan => {
-            // The pipeline of the step may leave the pass out.
-            if ctx
+            // The pipeline of the step may leave the pass out; the stage did not run then.
+            if !ctx
                 .env
                 .pipeline_plan(&[sc_synth::Scan::META.name])
                 .has(sc_synth::Scan::META.name)
             {
-                out.scan = Some(ScanCmd.run(ctx, ports.clone())?);
+                return Ok(());
             }
+            out.scan = Some(ScanCmd.run(ctx, ports.clone())?);
         }
         StageName::Remap => {
             out.remap = Some(RemapTimingCmd.run(ctx, RemapTimingParams::default())?);
@@ -385,7 +392,13 @@ fn meta_of(stages: &[StageName]) -> CommandMeta {
     let (mut knobs, mut diagnostics, mut phases, mut optional) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let (mut analyses, mut progress): (Vec<&str>, Vec<(&str, &str)>) = (Vec::new(), Vec::new());
+    // The summary line of the step shows the metrics of the stages that ran: a window of one
+    // stage shows that stage's summary.
+    let mut summary: Vec<&str> = Vec::new();
     for m in &metas {
+        for name in m.summary_metrics {
+            push_new(&mut summary, *name);
+        }
         for k in m.knobs {
             push_new(&mut knobs, *k);
         }
@@ -464,6 +477,7 @@ params = { buffering = "off" }
     .with_optional_phases(leak(optional))
     .with_progress(leak(progress))
     .with_analyses(leak(analyses))
+    .with_summary(leak(summary))
     .with_facts(leak(requires), leak(provides), leak(invalidates));
     meta.keeps_power_intent = metas.iter().all(|m| m.keeps_power_intent);
     meta
@@ -480,6 +494,12 @@ impl Command<Ctx> for SynthesizeCmd {
 
     fn run(&self, ctx: &mut Ctx, params: SynthesizeParams) -> Result<Synthesis, Diagnostic> {
         let stages = plan(&params)?;
+        if params.def_out.is_some() && !stages.contains(&StageName::Buffer) {
+            return Err(Diagnostic::new(
+                crate::codes::SYNTHESIZE_DEF_WITHOUT_BUFFER,
+                "`def_out` is given and the window runs no `buffer` stage",
+            ));
+        }
         if !params.scan {
             if !params.scan_ports.is_default() {
                 return Err(Diagnostic::new(
@@ -584,6 +604,20 @@ mod tests {
                 Ties,
                 LogicalTrees
             ]
+        );
+    }
+
+    #[test]
+    fn scan_adds_its_stage_and_keeps_uniquify_with_buffering_off() {
+        use StageName::*;
+        let off = SynthesizeParams {
+            buffering: Buffering::Off,
+            scan: true,
+            ..SynthesizeParams::default()
+        };
+        assert_eq!(
+            names(&off),
+            [Lower, Dce, LogicOpt, ClockGating, Datapath, Map, Uniquify, Scan, Ties]
         );
     }
 

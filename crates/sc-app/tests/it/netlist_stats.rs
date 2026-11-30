@@ -284,6 +284,30 @@ fn instances_of_a_module_count_every_time() {
     assert_eq!(sh.cell_mix.other, 0);
 }
 
+/// The scan chains need one copy of each module, so `scan` runs the stage `uniquify` with
+/// `buffering` off, which leaves it out otherwise.
+#[test]
+fn scan_runs_uniquify_whatever_buffering_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut ctx) = session(dir.path(), HIER);
+    let e = crate::synth_check::stage(
+        &reg,
+        &mut ctx,
+        "uniquify",
+        json!({"buffering": "off", "scan": false}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "APP1461", "{e:?}");
+    let out = crate::synth_check::stage(
+        &reg,
+        &mut ctx,
+        "uniquify",
+        json!({"buffering": "off", "scan": true}),
+    )
+    .unwrap();
+    assert_eq!(out["copies"], 1, "{out}");
+}
+
 /// The whole result is the same at 1, 2 and 8 threads, on a design of two modules.
 #[test]
 fn stats_do_not_depend_on_the_thread_count() {

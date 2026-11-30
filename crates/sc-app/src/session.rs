@@ -444,10 +444,7 @@ fn run_command(
     };
     let before = ctx.db.snapshot().design;
     // `synthesize` keeps the power intent for the stages of its window, as the stage metas say.
-    let meta = (id == "synthesize")
-        .then(|| sc_cmd_synth::window_meta(&params))
-        .flatten()
-        .unwrap_or_else(|| cmd.meta());
+    let meta = reg.meta_for(id, &params).unwrap_or_else(|| cmd.meta());
     guard_command(&meta, &before)?;
     let out = guard(|| cmd.run_json(ctx, params))?;
     // A command whose edits the clock tree record cannot follow, or that moves its sinks,

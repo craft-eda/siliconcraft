@@ -14,6 +14,8 @@ pub const SYNTHESIZE_EMPTY: Code = Code::error("APP1461");
 pub const SYNTHESIZE_SCAN_OFF: Code = Code::error("APP1462");
 /// `synthesize` got `scan_ports` while its `scan` is off.
 pub const SYNTHESIZE_PORTS_WITHOUT_SCAN: Code = Code::error("APP1463");
+/// `synthesize` got `def_out` and its window runs no `buffer` stage.
+pub const SYNTHESIZE_DEF_WITHOUT_BUFFER: Code = Code::error("APP1464");
 /// Tie cells were added to a placed design and are unplaced.
 pub const TIE_UNPLACED: Code = Code::note("APP0904");
 
@@ -37,7 +39,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYNTHESIZE_EMPTY,
         summary: "the window of `synthesize` holds no stage",
-        explanation: "`synthesize` runs the stages from `from` to `to` that the choice of `buffering` includes. The window holds none of them, for example `from` and `to` both name a stage that `buffering` leaves out, so nothing would run and the step would end without a result. The message names the window and `buffering`. Widen the window or change `buffering`. The design is as it was. Severity: error.",
+        explanation: "`synthesize` runs the stages from `from` to `to` that the choice of `buffering` and of `scan` includes (the stage `scan` runs only with `scan` on, and the stage `uniquify` runs with `buffering` other than `off` or with `scan` on). The window holds none of them, for example `from` and `to` both name a stage that `buffering` leaves out, so nothing would run and the step would end without a result. The message names the window and `buffering`. Widen the window or change `buffering`. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYNTHESIZE_SCAN_OFF,
@@ -48,6 +50,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYNTHESIZE_PORTS_WITHOUT_SCAN,
         summary: "`synthesize` got `scan_ports` and `scan` is off",
         explanation: "The parameter `scan_ports` names test ports for the pass `scan`, which runs only when the parameter `scan` is on. Names that nothing reads are refused, not ignored. Set `scan` or drop `scan_ports`. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYNTHESIZE_DEF_WITHOUT_BUFFER,
+        summary: "`synthesize` got `def_out` and its window runs no `buffer` stage",
+        explanation: "The parameter `def_out` names the DEF file of the trial placement that the stage `buffer` ends on. The window of the step (`buffering`, `from` and `to`) runs no `buffer` stage, so no placement is made and nothing would write the file. A file that nothing writes is refused, not ignored. Run the stage (`buffering` `full`, with a window that includes `buffer`) or drop `def_out`. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: TIE_UNPLACED,

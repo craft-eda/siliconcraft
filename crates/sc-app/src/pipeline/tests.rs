@@ -3,6 +3,7 @@
 
 use sc_api::fact::{Fact, FactSet};
 use sc_pass::CheckKind;
+use serde_json::json;
 
 use super::*;
 use crate::buildid::BuildId;
@@ -172,6 +173,18 @@ fn a_pass_twice_is_app0118() {
 }
 
 #[test]
+fn a_pass_that_changes_the_ir_cannot_be_left_out_and_any_other_can() {
+    let m = message("synthesize", "word(lower),bit(dce)");
+    assert_eq!(code("synthesize", "word(lower),bit(dce)"), "APP0127");
+    assert!(
+        m.contains("leaves out pass `techmap`") && m.contains("netlist"),
+        "{m}"
+    );
+    let ok = step_text("synthesize", "word(lower),bit(techmap)");
+    assert!(Flow::parse(&ok, "f.toml", &reg()).is_ok());
+}
+
+#[test]
 fn a_pass_before_the_pass_it_consumes_is_app0119() {
     assert_eq!(
         code("synthesize", "word(lower),bit(dce, seq_constprop)"),
@@ -225,7 +238,7 @@ fn gates(knobs: &str, pipeline: &str) -> Result<(), (String, String)> {
 
 #[test]
 fn a_pass_named_with_its_enable_knob_off_is_app0120() {
-    let all = "word(lower),bit(seq_constprop,scorr,dce,clock_gating)";
+    let all = "word(lower),bit(seq_constprop,scorr,dce,clock_gating,techmap)";
     gates("", all).unwrap();
     let (c, m) = gates("seq_constprop = false", all).unwrap_err();
     assert_eq!(c, "APP0120");
@@ -243,18 +256,18 @@ fn a_pass_named_with_its_enable_knob_off_is_app0120() {
 
 #[test]
 fn a_pass_left_out_with_its_enable_knob_on_is_app0121() {
-    let (c, m) = gates("", "word(lower),bit(scorr, dce, clock_gating)").unwrap_err();
+    let (c, m) = gates("", "word(lower),bit(scorr, dce, clock_gating,techmap)").unwrap_err();
     assert_eq!(c, "APP0121");
     assert!(m.contains("leaves out pass `seq_constprop`"), "{m}");
     // With both knobs off the pass is left out; the pass without a gate may always be.
     assert!(
         gates(
             "seq_constprop = false\nscorr = false",
-            "word(lower),bit(dce, clock_gating)"
+            "word(lower),bit(dce, clock_gating,techmap)"
         )
         .is_ok()
     );
-    assert!(gates("", "word(lower),bit(seq_constprop, scorr, clock_gating)").is_ok());
+    assert!(gates("", "word(lower),bit(seq_constprop, scorr, clock_gating,techmap)").is_ok());
 }
 
 #[test]
@@ -263,7 +276,7 @@ fn a_set_of_the_knob_of_a_pass_option_is_app0122() {
     let flow = Flow::parse(
         &step_text(
             "synthesize",
-            "word(lower),bit(seq_constprop,scorr,dce,clock_gating{min_width=2})",
+            "word(lower),bit(seq_constprop,scorr,dce,clock_gating{min_width=2},techmap)",
         ),
         "f.toml",
         &reg,
@@ -288,7 +301,7 @@ fn a_set_of_the_knob_of_a_pass_option_is_app0122() {
         "{}[step.knobs.synth.clock_gating]\nmin_width = 5\n",
         step_text(
             "synthesize",
-            "word(lower),bit(seq_constprop,scorr,dce,clock_gating{min_width=2})"
+            "word(lower),bit(seq_constprop,scorr,dce,clock_gating{min_width=2},techmap)"
         )
     );
     let flow = Flow::parse(&text, "f.toml", &reg).unwrap();
@@ -302,7 +315,7 @@ fn the_canonical_text_is_the_same_for_every_spelling() {
         &reg,
         "s",
         "synthesize",
-        "word(lower),bit( seq_constprop, scorr, dce, clock_gating { min_width = 2 , implication = true } )",
+        "word(lower),bit( seq_constprop, scorr, dce, clock_gating { min_width = 2 , implication = true },techmap)",
     )
     .unwrap()
     .canonical();
@@ -310,13 +323,13 @@ fn the_canonical_text_is_the_same_for_every_spelling() {
         &reg,
         "s",
         "synthesize",
-        "word(lower),bit(seq_constprop,scorr,dce,clock_gating{implication=true,min_width=2})",
+        "word(lower),bit(seq_constprop,scorr,dce,clock_gating{implication=true,min_width=2},techmap)",
     )
     .unwrap()
     .canonical();
     assert_eq!(
         a,
-        "word(lower),bit(seq_constprop,scorr,dce,clock_gating{implication=true,min_width=2})"
+        "word(lower),bit(seq_constprop,scorr,dce,clock_gating{implication=true,min_width=2},techmap)"
     );
     assert_eq!(a, b);
 }
@@ -324,16 +337,23 @@ fn the_canonical_text_is_the_same_for_every_spelling() {
 #[test]
 fn the_default_text_names_every_pass_in_order() {
     assert_eq!(
-        default_text("elaborate").as_deref(),
+        default_text("elaborate", &json!({})).as_deref(),
         Some("word(ff_extract,width_reduce,gvn,canonicalize,resource_share)")
     );
     assert_eq!(
-        default_text("synthesize").as_deref(),
+        default_text("synthesize", &json!({})).as_deref(),
+        Some(
+            "word(lower),bit(seq_constprop,scorr,dce,logic_opt,clock_gating,datapath,techmap),netlist(uniquify,insert_ties)"
+        )
+    );
+    // The pass `scan` is in the default text with `scan` on only.
+    assert_eq!(
+        default_text("synthesize", &json!({"scan": true})).as_deref(),
         Some(
             "word(lower),bit(seq_constprop,scorr,dce,logic_opt,clock_gating,datapath,techmap),netlist(uniquify,scan,insert_ties)"
         )
     );
-    assert_eq!(default_text("db.stats"), None);
+    assert_eq!(default_text("db.stats", &json!({})), None);
 }
 
 #[test]
@@ -341,7 +361,7 @@ fn the_namespaces_of_a_default_pipeline_are_those_of_the_command() {
     let reg = reg();
     for host in crate::passes::pipelines() {
         let plain = format!("[[step]]\npath = \"s\"\ncommand = \"{}\"\n", host.command);
-        let named = step_text(host.command, &default_text(host.command).unwrap());
+        let named = step_text(host.command, &default_text(host.command, &json!({})).unwrap());
         let (a, b) = (
             Flow::parse(&plain, "f.toml", &reg).unwrap(),
             Flow::parse(&named, "f.toml", &reg).unwrap(),
@@ -383,22 +403,22 @@ fn a_step_without_the_key_hashes_as_before_and_with_the_key_differently() {
     let text = String::from_utf8(bytes).unwrap();
     assert!(!text.contains("pipeline"), "{text}");
     let named =
-        clock_gate_step("pipeline = \"word(lower),bit(seq_constprop,scorr,dce,clock_gating)\"\n");
+        clock_gate_step("pipeline = \"word(lower),bit(seq_constprop,scorr,dce,clock_gating,techmap)\"\n");
     assert_ne!(
         hash_of(&plain),
         hash_of(&named),
         "an explicit default pipeline is hashed"
     );
     let other = clock_gate_step(
-        "pipeline = \"word(lower),bit(seq_constprop,scorr,dce,clock_gating{min_width=2})\"\n",
+        "pipeline = \"word(lower),bit(seq_constprop,scorr,dce,clock_gating{min_width=2},techmap)\"\n",
     );
     assert_ne!(hash_of(&named), hash_of(&other));
     // The same options in another spelling and order give the same hash.
     let a = clock_gate_step(
-        "pipeline = \"word(lower),bit(seq_constprop,scorr,dce,clock_gating{min_width=2,implication=false})\"\n",
+        "pipeline = \"word(lower),bit(seq_constprop,scorr,dce,clock_gating{min_width=2,implication=false},techmap)\"\n",
     );
     let b = clock_gate_step(
-        "pipeline = \"word(lower),bit( seq_constprop, scorr, dce, clock_gating{ implication = false, min_width = 2 } )\"\n",
+        "pipeline = \"word(lower),bit( seq_constprop, scorr, dce, clock_gating{ implication = false, min_width = 2 },techmap)\"\n",
     );
     assert_eq!(hash_of(&a), hash_of(&b));
     assert_ne!(hash_of(&a), hash_of(&other));
@@ -409,13 +429,13 @@ fn the_text_in_the_step_key_is_the_canonical_text_pinned() {
     let reg = reg();
     let text = step_text(
         "synthesize",
-        "word(lower),bit(seq_constprop,scorr,dce,clock_gating{min_width=2,implication=false})",
+        "word(lower),bit(seq_constprop,scorr,dce,clock_gating{min_width=2,implication=false},techmap)",
     );
     let flow = Flow::parse(&text, "f.toml", &reg).unwrap();
     assert_eq!(
         flow.steps[0].pipeline.as_deref(),
         Some(
-            "word(lower),bit(seq_constprop,scorr,dce,clock_gating{implication=false,min_width=2})"
+            "word(lower),bit(seq_constprop,scorr,dce,clock_gating{implication=false,min_width=2},techmap)"
         )
     );
     let res = resolve(&reg, &flow, &[]).unwrap();
@@ -423,7 +443,7 @@ fn the_text_in_the_step_key_is_the_canonical_text_pinned() {
     let bytes = step_key_bytes(&flow.steps[0], &knobs, &serde_json::json!({}));
     let text = String::from_utf8(bytes).unwrap();
     assert!(
-        text.contains(r#""pipeline":"word(lower),bit(seq_constprop,scorr,dce,clock_gating{implication=false,min_width=2})""#),
+        text.contains(r#""pipeline":"word(lower),bit(seq_constprop,scorr,dce,clock_gating{implication=false,min_width=2},techmap)""#),
         "{text}"
     );
 }
@@ -445,7 +465,7 @@ fn the_lock_and_the_record_name_a_pipeline_only_when_it_is_not_the_default() {
     let named = Flow::parse(
         &step_text(
             "synthesize",
-            "word(lower),bit(seq_constprop,scorr,dce,logic_opt,clock_gating,datapath,techmap),netlist(uniquify,scan,insert_ties)",
+            "word(lower),bit(seq_constprop,scorr,dce,logic_opt,clock_gating,datapath,techmap),netlist(uniquify,insert_ties)",
         ),
         "f",
         &reg,
@@ -462,7 +482,7 @@ fn the_lock_and_the_record_name_a_pipeline_only_when_it_is_not_the_default() {
     let other = Flow::parse(
         &step_text(
             "synthesize",
-            "word(lower),bit(seq_constprop,scorr,dce,clock_gating{min_width=2})",
+            "word(lower),bit(seq_constprop,scorr,dce,clock_gating{min_width=2},techmap)",
         ),
         "f",
         &reg,
@@ -470,11 +490,11 @@ fn the_lock_and_the_record_name_a_pipeline_only_when_it_is_not_the_default() {
     .unwrap();
     assert_eq!(
         non_default_pipeline(&other.steps[0]).as_deref(),
-        Some("word(lower),bit(seq_constprop,scorr,dce,clock_gating{min_width=2})")
+        Some("word(lower),bit(seq_constprop,scorr,dce,clock_gating{min_width=2},techmap)")
     );
     assert_eq!(
         lock_of(&other).steps["s"].pipeline.as_deref(),
-        Some("word(lower),bit(seq_constprop,scorr,dce,clock_gating{min_width=2})")
+        Some("word(lower),bit(seq_constprop,scorr,dce,clock_gating{min_width=2},techmap)")
     );
 }
 
@@ -491,7 +511,7 @@ fn the_facts_of_the_default_pipeline_are_those_of_the_command() {
             &reg,
             "s",
             host.command,
-            &default_text(host.command).unwrap(),
+            &default_text(host.command, &json!({})).unwrap(),
         )
         .unwrap();
         let d = c.facts(&meta.prologue, &meta.epilogue);
@@ -507,7 +527,7 @@ fn the_facts_of_a_step_are_the_walk_over_the_passes_it_names() {
     let reg = reg();
     // A command with stages keeps its own contract whatever the text names.
     let flow = Flow::parse(
-        &step_text("synthesize", "word(lower),bit(dce)"),
+        &step_text("synthesize", "word(lower),bit(dce,techmap)"),
         "f.toml",
         &reg,
     )
