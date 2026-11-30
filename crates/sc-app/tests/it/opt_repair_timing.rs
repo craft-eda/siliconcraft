@@ -125,7 +125,7 @@ fn start_u(
     std::fs::write(&sf, s).unwrap();
     call(&reg, &mut c, "io.read_verilog", json!({"files": [vf]})).unwrap();
     call(&reg, &mut c, "io.read_sdc", json!({"files": [sf]})).unwrap();
-    call(&reg, &mut c, "design.uniquify", json!({})).unwrap();
+    crate::synth_check::stage(&reg, &mut c, "uniquify", json!({})).unwrap();
     call(
         &reg,
         &mut c,

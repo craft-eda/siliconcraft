@@ -2,7 +2,6 @@
 //! and what the passes then read.
 #![allow(clippy::unwrap_used, clippy::assert_is_empty, reason = "test code")]
 
-use crate::common::RunId as _;
 use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
@@ -91,7 +90,7 @@ fn block_modules(c: &Ctx) -> Vec<String> {
 }
 
 fn block(reg: &Registry, c: &mut Ctx, params: Value) -> Result<Value, Diagnostic> {
-    reg.run_id("design.block", c, params)
+    reg.command("design.block").unwrap().run_json(c, params)
 }
 
 fn leaf_id(c: &Ctx) -> ModuleId {
@@ -360,7 +359,9 @@ fn a_block_declared_before_a_netlist_read_guards_it() {
          endmodule\n",
     )
     .unwrap();
-    reg.run_id("io.read_verilog", &mut c, json!({ "files": [v] }))
+    reg.command("io.read_verilog")
+        .unwrap()
+        .run_json(&mut c, json!({ "files": [v] }))
         .unwrap();
     let e = edit_leaf(&mut c).unwrap_err();
     assert_eq!(Diagnostic::from(e).code().as_str(), "DB0021");

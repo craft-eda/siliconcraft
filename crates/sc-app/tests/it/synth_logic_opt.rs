@@ -6,7 +6,6 @@
     reason = "test code: the fixtures name their values by one letter"
 )]
 
-use crate::common::RunId as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -163,7 +162,7 @@ fn ctx(reg: &Registry, libs: bool, bit: Option<BitIr>, rig: Option<&Rig>) -> Ctx
 }
 
 fn call(reg: &Registry, ctx: &mut Ctx) -> Result<Value, Diagnostic> {
-    reg.run_id("synth.logic_opt", ctx, json!({}))
+    crate::synth_check::stage(reg, ctx, "logic_opt", json!({}))
 }
 
 fn emitted(ctx: &mut Ctx) -> Vec<Diagnostic> {
@@ -378,7 +377,7 @@ fn params_reject_unknown_fields() {
     let reg = registry();
     let r = rig("");
     let mut c = ctx(&reg, true, Some(duplicated()), Some(&r));
-    let e = reg.run_id("synth.logic_opt", &mut c, json!({"recipe": "A"}))
+    let e = crate::synth_check::call(&reg, &mut c, "synthesize", json!({"recipe": "A"}))
         .unwrap_err();
     assert_eq!(e.code().as_str(), "API0001");
     assert!(
@@ -395,7 +394,7 @@ fn logic_opt_running_jobs_are_named() {
     let r = rig("strash");
     let mut c = ctx(&reg, true, Some(three_modules()), Some(&r));
     let log = Arc::new(crate::common::StreamLog::default());
-    c.env.live = crate::common::live_to(&reg, "opt", "synth.logic_opt", &log);
+    c.env.live = crate::common::live_to(&reg, "opt", "synthesize", &log);
     assert_eq!(call(&reg, &mut c).unwrap()["jobs"], 3);
     let events = log.events();
     let optimise = events

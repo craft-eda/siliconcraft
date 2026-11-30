@@ -284,7 +284,7 @@ fn scope_all_keeps_a_liberty_dont_touch_buffer() {
     }
     call(&reg, &mut c, "io.read_verilog", json!({"files": [v]})).unwrap();
     call(&reg, &mut c, "io.read_sdc", json!({"files": [s]})).unwrap();
-    call(&reg, &mut c, "design.uniquify", json!({})).unwrap();
+    crate::synth_check::stage(&reg, &mut c, "uniquify", json!({})).unwrap();
     let _ = emitted(&mut c);
     let epoch = c.db.snapshot().epoch;
     let out = remove(&reg, &mut c, json!({"scope": "all"}), 1);

@@ -6,7 +6,6 @@
     reason = "test code; short names"
 )]
 
-use crate::common::RunId as _;
 use std::sync::Arc;
 
 use sc_api::knob::KnobValue;
@@ -80,7 +79,7 @@ fn marked(sdc: &str, tag: bool) -> Ctx {
 fn datapath(c: &mut Ctx, threads: usize) -> Value {
     let reg = registry();
     sc_kernel::run_at(threads, || {
-        reg.run_id("synth.datapath", c, json!({}))
+        crate::synth_check::stage(&reg, c, "datapath", json!({}))
     })
     .unwrap()
     .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message))
@@ -257,7 +256,7 @@ fn list(c: &mut Ctx, k: &str, v: &[&str]) {
 fn datapath_error(c: &mut Ctx) -> (String, String) {
     let reg = registry();
     let epoch = c.db.history_state().applied;
-    let e = reg.run_id("synth.datapath", c, json!({}))
+    let e = crate::synth_check::stage(&reg, c, "datapath", json!({}))
         .unwrap_err();
     assert_eq!(
         c.db.history_state().applied,
@@ -462,8 +461,9 @@ fn placed(period: u32) -> Ctx {
     knob(&mut c, "run.self_check", KnobValue::Bool(false));
     knob(&mut c, "place.timing.enabled", KnobValue::Bool(false));
     let reg = registry();
+    crate::synth_check::stage(&reg, &mut c, "map", json!({}))
+        .unwrap_or_else(|e| panic!("map: {}: {}", e.code().as_str(), e.message));
     let steps = [
-        ("synth.map", json!({})),
         (
             "floorplan.init",
             json!({
@@ -476,7 +476,7 @@ fn placed(period: u32) -> Ctx {
         ("place.legalize", json!({"scope": "all"})),
     ];
     for (cmd, params) in steps {
-        reg.run_id(cmd, &mut c, params)
+        crate::synth_check::call(&reg, &mut c, cmd, params)
             .unwrap_or_else(|e| panic!("{cmd}: {}: {}", e.code().as_str(), e.message));
     }
     c
@@ -574,7 +574,7 @@ fn a_failed_step_drops_the_provider_of_its_trial() {
     let reg = registry();
     loop {
         c.env.job = sc_kernel::Job::new(Some(budget));
-        let r = reg.run_id("synth.datapath", &mut c, json!({}));
+        let r = crate::synth_check::stage(&reg, &mut c, "datapath", json!({}));
         match r {
             Ok(_) => break,
             Err(_) => {

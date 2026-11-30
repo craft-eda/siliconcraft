@@ -6,7 +6,6 @@
     reason = "test code; literals read best as a, b, e"
 )]
 
-use crate::common::RunId as _;
 use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
@@ -18,7 +17,7 @@ use sc_db::Db;
 use sc_kernel::Ctx;
 use serde_json::{Value, json};
 
-use crate::synth_check::{call as call_any, emitted, flow_with, rig};
+use crate::synth_check::{call as call_any, emitted, flow_with, rig, stage};
 use crate::synth_map::{registry, sky130};
 
 fn ctx(reg: &Registry, libs: bool, bit: Option<BitIr>, on: bool) -> Ctx {
@@ -47,12 +46,12 @@ fn ctx(reg: &Registry, libs: bool, bit: Option<BitIr>, on: bool) -> Ctx {
     c
 }
 
-fn step(reg: &Registry, c: &mut Ctx, id: &str) -> Result<Value, Diagnostic> {
-    reg.run_id(id, c, json!({}))
+fn step(reg: &Registry, c: &mut Ctx, name: &str) -> Result<Value, Diagnostic> {
+    stage(reg, c, name, json!({}))
 }
 
 fn gate(reg: &Registry, c: &mut Ctx) -> Result<Value, Diagnostic> {
-    step(reg, c, "synth.clock_gating")
+    step(reg, c, "clock_gating")
 }
 
 fn bit_of(c: &Ctx) -> BitIr {
@@ -293,11 +292,11 @@ fn a_refused_gate_gives_one_syn0419_over_the_step_and_the_map() {
     let reg = registry();
     let mut c = ctx(&reg, true, Some(refused_gate()), true);
     gate(&reg, &mut c).unwrap();
-    step(&reg, &mut c, "synth.map").unwrap();
+    step(&reg, &mut c, "map").unwrap();
     assert_eq!(codes(&emitted(&mut c), "SYN0419").len(), 1);
     // Without the step the map reports it, as before.
     let mut c = ctx(&reg, true, Some(refused_gate()), true);
-    step(&reg, &mut c, "synth.map").unwrap();
+    step(&reg, &mut c, "map").unwrap();
     assert_eq!(codes(&emitted(&mut c), "SYN0419").len(), 1);
 }
 
@@ -318,7 +317,7 @@ fn the_lowering_keeps_the_enable_with_gating_on() {
             &reg,
             &r,
             "ff_async_reset",
-            &["synth.lower"],
+            &["lower"],
             &[("synth.clock_gating.enable", KnobValue::Bool(on))],
             None,
         );
@@ -351,7 +350,7 @@ fn an_ungated_register_keeps_its_enable_as_a_mux_in_front_of_d() {
         ],
         None,
     );
-    call_any(&reg, &mut c, "synth.lower", json!({})).unwrap();
+    stage(&reg, &mut c, "lower", json!({})).unwrap();
     // The lowering names the enables that it keeps on flops for the gating.
     let kept = codes(&emitted(&mut c), "SYN0130");
     assert_eq!(kept.len(), 1, "{kept:?}");
@@ -361,10 +360,10 @@ fn an_ungated_register_keeps_its_enable_as_a_mux_in_front_of_d() {
         "{}",
         kept[0]
     );
-    let out = call_any(&reg, &mut c, "synth.clock_gating", json!({})).unwrap();
+    let out = stage(&reg, &mut c, "clock_gating", json!({})).unwrap();
     assert_eq!(out["gates"], 0, "{out}");
     assert_eq!(out["classes"]["below_width"], 8, "{out}");
-    let mapped = call_any(&reg, &mut c, "synth.map", json!({})).unwrap();
+    let mapped = stage(&reg, &mut c, "map", json!({})).unwrap();
     let cells = mapped["by_cell"].as_object().unwrap();
     assert!(
         cells.keys().all(|k| !k.contains("lclkp")),
@@ -481,9 +480,9 @@ fn gated_flow(top: &str, min_width: i64) -> (Value, Value, Value) {
         ],
         None,
     );
-    call_any(&reg, &mut c, "synth.lower", json!({})).unwrap();
-    let gated = call_any(&reg, &mut c, "synth.clock_gating", json!({})).unwrap();
-    let mapped = call_any(&reg, &mut c, "synth.map", json!({})).unwrap();
+    stage(&reg, &mut c, "lower", json!({})).unwrap();
+    let gated = stage(&reg, &mut c, "clock_gating", json!({})).unwrap();
+    let mapped = stage(&reg, &mut c, "map", json!({})).unwrap();
     let checked = call_any(&reg, &mut c, "synth.check", json!({})).unwrap();
     (gated, mapped, checked)
 }

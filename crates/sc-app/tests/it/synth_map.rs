@@ -2,7 +2,6 @@
 //! `SC_SKY130_HD`).
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use crate::common::RunId as _;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
@@ -144,7 +143,7 @@ pub(crate) fn ctx(reg: &Registry, libs: bool, bit: Option<BitIr>) -> Ctx {
 }
 
 pub(crate) fn call(reg: &Registry, ctx: &mut Ctx) -> Result<Value, Diagnostic> {
-    reg.run_id("synth.map", ctx, json!({}))
+    crate::synth_check::stage(reg, ctx, "map", json!({}))
 }
 
 fn live_modules(ctx: &Ctx) -> usize {
@@ -577,7 +576,7 @@ fn a_critical_remap_after_flatten_remaps_by_the_netlist() {
     t.add_constraints("t.sdc", "default", cmds).unwrap();
     let _ = t.commit("sdc");
     call(&reg, &mut c).unwrap();
-    reg.run_id("design.flatten", &mut c, json!({}))
+    crate::synth_check::call(&reg, &mut c, "design.flatten", json!({}))
         .unwrap_or_else(|d| panic!("{d:?}"));
     // After the flatten every gate is named by its path: the stored table names instances that
     // the flatten replaced, and the remap reads the netlist as it is.
@@ -710,7 +709,7 @@ fn a_small_region_cost_cuts_regions_along_nets_and_the_remap_still_checks() {
     t.add_constraints("t.sdc", "default", cmds).unwrap();
     let _ = t.commit("sdc");
     call(&reg, &mut c).unwrap();
-    reg.run_id("design.flatten", &mut c, json!({}))
+    crate::synth_check::call(&reg, &mut c, "design.flatten", json!({}))
         .unwrap_or_else(|d| panic!("{d:?}"));
     let whole = scoped(&mut c, &reg, "noncritical", "percent_cells:0").unwrap();
     c.db.undo().unwrap();
@@ -1253,7 +1252,7 @@ fn map_names_the_modules_it_covers() {
         .knobs
         .insert("run.self_check".to_owned(), KnobValue::Bool(false));
     let log = Arc::new(crate::common::StreamLog::default());
-    c.env.live = crate::common::live_to(&reg, "map", "synth.map", &log);
+    c.env.live = crate::common::live_to(&reg, "map", "synthesize", &log);
     call(&reg, &mut c).unwrap();
     let mut units = log.units();
     units.sort();

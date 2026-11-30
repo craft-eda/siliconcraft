@@ -96,7 +96,7 @@ fn setup(
     std::fs::write(&s, SDC).unwrap();
     call(&reg, &mut c, "io.read_verilog", json!({"files": [v]})).unwrap();
     call(&reg, &mut c, "io.read_sdc", json!({"files": [s]})).unwrap();
-    call(&reg, &mut c, "design.uniquify", json!({})).unwrap();
+    crate::synth_check::stage(&reg, &mut c, "uniquify", json!({})).unwrap();
     if placed {
         call(
             &reg,

@@ -1,9 +1,8 @@
-//! `synth.lower`, `synth.remove_unread`, `synth.map` and `synth.check` on a design with a
+//! the stages `lower`, `dce` and `map` of `synthesize` and `synth.check` on a design with a
 //! register that nothing reads: the register is removed, the netlist has no flop for it, and
 //! `synth.check` passes with the register counted as unread (needs `SC_SKY130_HD`).
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use crate::common::RunId as _;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
@@ -157,7 +156,7 @@ fn ctx_with(reg: &Registry, ir: WordIr) -> Ctx {
 }
 
 fn call(reg: &Registry, c: &mut Ctx, id: &str) -> Result<Value, Diagnostic> {
-    reg.run_id(id, c, json!({}))
+    crate::synth_check::stage(reg, c, id, json!({}))
 }
 
 fn flops(c: &Ctx) -> usize {
@@ -176,15 +175,15 @@ fn flops(c: &Ctx) -> usize {
 fn the_flow_removes_an_unread_register_and_check_passes() {
     let reg = registry();
     let mut c = ctx(&reg);
-    call(&reg, &mut c, "synth.lower").unwrap();
-    let out = call(&reg, &mut c, "synth.remove_unread").unwrap();
+    call(&reg, &mut c, "lower").unwrap();
+    let out = call(&reg, &mut c, "dce").unwrap();
     assert_eq!(out["registers_removed"], 4, "{out}");
     assert_eq!(out["registers_before"], 8);
     assert_eq!(out["registers_after"], 4);
     assert_eq!(out["modules"], 1);
-    call(&reg, &mut c, "synth.map").unwrap();
+    call(&reg, &mut c, "map").unwrap();
     assert_eq!(flops(&c), 4, "the netlist has a flop for `q` only");
-    let checked = crate::synth_check::proved(call(&reg, &mut c, "synth.check").unwrap());
+    let checked = crate::synth_check::proved(crate::synth_check::call(&reg, &mut c, "synth.check", json!({})).unwrap());
     assert_eq!(checked["registers"], 4, "{checked}");
     assert_eq!(checked["unread_registers"], 4, "{checked}");
 }
@@ -193,10 +192,10 @@ fn the_flow_removes_an_unread_register_and_check_passes() {
 fn without_the_removal_the_netlist_keeps_it_and_check_pairs_it() {
     let reg = registry();
     let mut c = ctx(&reg);
-    call(&reg, &mut c, "synth.lower").unwrap();
-    call(&reg, &mut c, "synth.map").unwrap();
+    call(&reg, &mut c, "lower").unwrap();
+    call(&reg, &mut c, "map").unwrap();
     assert_eq!(flops(&c), 8);
-    let checked = crate::synth_check::proved(call(&reg, &mut c, "synth.check").unwrap());
+    let checked = crate::synth_check::proved(crate::synth_check::call(&reg, &mut c, "synth.check", json!({})).unwrap());
     assert_eq!(checked["registers"], 8, "{checked}");
     assert_eq!(checked["unread_registers"], 0, "{checked}");
 }
@@ -220,15 +219,15 @@ fn check_runs_no_hold_step_with_the_knob_off_whatever_equiv_resets_says() {
         "equiv.clock".into(),
         KnobValue::List(vec!["clk".into(), "posedge".into()]),
     );
-    call(&reg, &mut c, "synth.lower").unwrap();
+    call(&reg, &mut c, "lower").unwrap();
     // The knob is off: the pass removes `spare` as unread and notes nothing about holds.
-    let out = call(&reg, &mut c, "synth.remove_unread").unwrap();
+    let out = call(&reg, &mut c, "dce").unwrap();
     assert_eq!(out["registers_removed"], 4, "{out}");
-    call(&reg, &mut c, "synth.map").unwrap();
+    call(&reg, &mut c, "map").unwrap();
     assert_eq!(flops(&c), 4);
     // `spare` only holds its reset value and the netlist lacks it, so a hold step would claim
     // it. With the knob off the step does not run: it is an unread register, as before.
-    let checked = crate::synth_check::proved(call(&reg, &mut c, "synth.check").unwrap());
+    let checked = crate::synth_check::proved(crate::synth_check::call(&reg, &mut c, "synth.check", json!({})).unwrap());
     assert_eq!(checked["held_registers"], 0, "{checked}");
     assert_eq!(checked["unread_registers"], 4, "{checked}");
     assert!(
@@ -254,12 +253,12 @@ fn check_proves_the_held_registers_with_the_knob_at_its_default() {
         "equiv.clock".into(),
         KnobValue::List(vec!["clk".into(), "posedge".into()]),
     );
-    call(&reg, &mut c, "synth.lower").unwrap();
-    call(&reg, &mut c, "synth.remove_unread").unwrap();
-    call(&reg, &mut c, "synth.map").unwrap();
+    call(&reg, &mut c, "lower").unwrap();
+    call(&reg, &mut c, "dce").unwrap();
+    call(&reg, &mut c, "map").unwrap();
     assert_eq!(flops(&c), 4);
     let _ = c.env.events.take_sorted();
-    let checked = crate::synth_check::proved(call(&reg, &mut c, "synth.check").unwrap());
+    let checked = crate::synth_check::proved(crate::synth_check::call(&reg, &mut c, "synth.check", json!({})).unwrap());
     assert_eq!(checked["held_registers"], 4, "{checked}");
     let notes: Vec<_> = c
         .env
@@ -358,9 +357,9 @@ fn check_accounts_for_a_register_that_only_a_kept_enable_shows_as_held() {
     c.env
         .knobs
         .insert("synth.scorr".into(), KnobValue::Bool(false));
-    call(&reg, &mut c, "synth.lower").unwrap();
+    call(&reg, &mut c, "lower").unwrap();
     let _ = crate::synth_check::emitted(&mut c);
-    let out = call(&reg, &mut c, "synth.remove_unread").unwrap();
+    let out = call(&reg, &mut c, "dce").unwrap();
     assert_eq!(out["registers_removed"], 4, "{out}");
     assert_eq!(out["registers_held"], 4, "{out}");
     // Without the golden side the proved holds cannot be recorded for sign-off: one note says so.
@@ -373,9 +372,9 @@ fn check_accounts_for_a_register_that_only_a_kept_enable_shows_as_held() {
         unrecorded,
         ["4 register facts are not recorded for sign-off: `synth.scorr` is off"]
     );
-    call(&reg, &mut c, "synth.map").unwrap();
+    call(&reg, &mut c, "map").unwrap();
     assert_eq!(out["registers_removed"], 4, "{out}");
-    let checked = crate::synth_check::proved(call(&reg, &mut c, "synth.check").unwrap());
+    let checked = crate::synth_check::proved(crate::synth_check::call(&reg, &mut c, "synth.check", json!({})).unwrap());
     assert_eq!(checked["registers"], 4, "{checked}");
     assert_eq!(checked["held_registers"], 4, "{checked}");
 }

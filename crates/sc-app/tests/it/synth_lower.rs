@@ -6,7 +6,6 @@
     reason = "test code"
 )]
 
-use crate::common::RunId as _;
 use std::sync::{Arc, OnceLock};
 
 use sc_api::diag::Diagnostic;
@@ -165,7 +164,7 @@ fn ctx(reg: &Registry, libs: bool, word: Option<WordIr>) -> Ctx {
 }
 
 fn call(reg: &Registry, ctx: &mut Ctx, params: Value) -> Result<Value, Diagnostic> {
-    reg.run_id("synth.lower", ctx, params)
+    crate::synth_check::stage(reg, ctx, "lower", params)
 }
 
 fn emitted(ctx: &mut Ctx) -> Vec<Diagnostic> {
@@ -289,7 +288,7 @@ fn self_check_off_is_syn0005() {
         .filter(|d| d.code().as_str() == "SYN0005")
         .collect();
     assert_eq!(off.len(), 1, "{notes:?}");
-    assert!(off[0].message.contains("synth.lower"), "{}", off[0].message);
+    assert!(off[0].message.contains("pass lower "), "{}", off[0].message);
 }
 
 #[test]
@@ -339,7 +338,7 @@ fn live_events(word: WordIr, self_check: bool) -> Arc<crate::common::StreamLog> 
         .knobs
         .insert("run.self_check".to_owned(), KnobValue::Bool(self_check));
     let log = Arc::new(crate::common::StreamLog::default());
-    c.env.live = crate::common::live_to(&reg, "lower", "synth.lower", &log);
+    c.env.live = crate::common::live_to(&reg, "lower", "synthesize", &log);
     call(&reg, &mut c, json!({})).unwrap();
     log
 }
@@ -451,7 +450,7 @@ fn a_block_over_two_parameter_sets_is_applied_by_one_lower() {
         ids.push(m.raw());
     }
     let mut c = ctx(&reg, true, Some(ir));
-    reg.run_id("design.block", &mut c, json!({"module": "leaf"}))
+    crate::synth_check::call(&reg, &mut c, "design.block", json!({"module": "leaf"}))
         .unwrap();
     call(&reg, &mut c, json!({})).unwrap();
     let snap = c.db.snapshot();
@@ -529,10 +528,8 @@ fn a_synthesize_window_with_no_stage_is_app1461() {
     let reg = registry();
     let mut c = ctx(&reg, true, Some(word_design(false)));
     // `buffer` runs only with `buffering` full.
-    let e = reg.run_id("synthesize", 
-            &mut c,
-            json!({"from": "buffer", "to": "buffer", "buffering": "off"}),
-        )
+    let e = crate::synth_check::call(&reg, &mut c, "synthesize",
+            json!({"from": "buffer", "to": "buffer", "buffering": "off"}))
         .unwrap_err();
     assert_eq!(e.code().as_str(), "APP1461", "{e:?}");
     assert!(e.message.contains("Buffer"), "{}", e.message);
@@ -543,7 +540,7 @@ fn a_failed_later_stage_of_synthesize_restores_the_design() {
     let reg = registry();
     let mut c = ctx(&reg, true, Some(word_design(false)));
     // The design has no frozen Word IR, so `dce` fails after `lower` committed the Bit IR.
-    let e = reg.run_id("synthesize", &mut c, json!({"from": "lower", "to": "map"}))
+    let e = crate::synth_check::call(&reg, &mut c, "synthesize", json!({"from": "lower", "to": "map"}))
         .unwrap_err();
     assert!(
         bit_of(&c).is_none(),

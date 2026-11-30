@@ -2,7 +2,6 @@
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use crate::common::RunId as _;
 use sc_api::diag::Diagnostic;
 use sc_api::knob::Knobs as _;
 use sc_db::Db;
@@ -20,7 +19,7 @@ fn run(
     ctx: &mut Ctx,
     p: serde_json::Value,
 ) -> Result<serde_json::Value, Diagnostic> {
-    reg.run_id(id, ctx, p)
+    reg.command(id).unwrap().run_json(ctx, p)
 }
 
 /// A session with the sky130 library loaded and the Verilog `text` read.
@@ -630,7 +629,7 @@ fn no_library_means_no_statistics() {
 fn commands_print_the_statistics() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut ctx) = session(dir.path(), SMALL);
-    let out = run(&reg, "design.uniquify", &mut ctx, json!({})).unwrap();
+    let out = crate::synth_check::stage(&reg, &mut ctx, "uniquify", json!({})).unwrap();
     assert_eq!(out["copies"], 0);
     assert_eq!(out["netlist"]["cells"], 6);
     assert_eq!(out["netlist"]["flops"], 2);

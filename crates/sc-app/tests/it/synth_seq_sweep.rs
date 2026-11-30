@@ -50,12 +50,12 @@ fn run(top: &str, is_flat: bool, set: &[(&str, KnobValue)]) -> Run {
         // Every module that two places use stays a boundary, so the step works per module.
         knobs.push(("hier.share_min_gates", KnobValue::Int(0)));
     }
-    let mut c = flow_with(&reg, &rig, top, &["synth.lower"], &knobs, None);
+    let mut c = flow_with(&reg, &rig, top, &["lower"], &knobs, None);
     let _ = emitted(&mut c);
-    let sweep = call(&reg, &mut c, "synth.remove_unread", json!({})).unwrap();
+    let sweep = crate::synth_check::stage(&reg, &mut c, "dce", json!({})).unwrap();
     let sweep_diags = emitted(&mut c);
-    call(&reg, &mut c, "synth.logic_opt", json!({})).unwrap();
-    call(&reg, &mut c, "synth.map", json!({})).unwrap();
+    crate::synth_check::stage(&reg, &mut c, "logic_opt", json!({})).unwrap();
+    crate::synth_check::stage(&reg, &mut c, "map", json!({})).unwrap();
     let check = crate::synth_check::proved_result(call(&reg, &mut c, "synth.check", json!({})));
     Run {
         sweep,
@@ -185,8 +185,8 @@ fn the_record_file_names_the_merged_registers_as_the_golden_registers_and_the_re
     let rig = rig();
     let mut knobs = vec![reset("rst", "high"), clock()];
     knobs.extend(flat());
-    let mut c = flow_with(&reg, &rig, "seq_sweep_sync", &["synth.lower"], &knobs, None);
-    call(&reg, &mut c, "synth.remove_unread", json!({})).unwrap();
+    let mut c = flow_with(&reg, &rig, "seq_sweep_sync", &["lower"], &knobs, None);
+    crate::synth_check::stage(&reg, &mut c, "dce", json!({})).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("equiv-record");
     let w = call(

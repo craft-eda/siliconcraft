@@ -627,7 +627,7 @@ pub fn live_to(
         vec![Arc::clone(log) as Arc<dyn sc_app::stream::StreamListener>],
     );
     let m = reg
-        .command(if stage_of(command).is_some() { "synthesize" } else { command })
+        .command(command)
         .unwrap()
         .meta();
     sc_api::live::Live::for_step(
@@ -638,56 +638,4 @@ pub fn live_to(
         m.optional_phases,
         m.progress,
     )
-}
-
-/// The `synthesize` stage that a step of a synthesis test names. The stages are not commands;
-/// a test names one by its former id and the helper runs it as a one-stage window of
-/// `synthesize` and returns the output of the stage.
-pub fn stage_of(id: &str) -> Option<&'static str> {
-    Some(match id {
-        "synth.lower" => "lower",
-        "synth.remove_unread" => "dce",
-        "synth.logic_opt" => "logic_opt",
-        "synth.clock_gating" => "clock_gating",
-        "synth.datapath" => "datapath",
-        "synth.map" => "map",
-        "design.uniquify" => "uniquify",
-        "synth.insert_ties" => "ties",
-        _ => return None,
-    })
-}
-
-/// Runs a command by id; a stage id runs that stage of `synthesize` alone.
-pub trait RunId {
-    /// Runs `id` with `params` and returns its output (the output of the stage for a stage id).
-    fn run_id(
-        &self,
-        id: &str,
-        ctx: &mut Ctx,
-        params: serde_json::Value,
-    ) -> Result<serde_json::Value, Diagnostic>;
-}
-
-impl RunId for Registry {
-    fn run_id(
-        &self,
-        id: &str,
-        ctx: &mut Ctx,
-        params: serde_json::Value,
-    ) -> Result<serde_json::Value, Diagnostic> {
-        let Some(stage) = stage_of(id) else {
-            return self.command(id).unwrap().run_json(ctx, params);
-        };
-        // A stage takes no params of its own; a param a test gives reaches `synthesize`, which
-        // refuses it as an unknown field.
-        let mut window = serde_json::json!({"from": stage, "to": stage});
-        if let Some(extra) = params.as_object() {
-            window.as_object_mut().unwrap().extend(extra.clone());
-        }
-        let out = self
-            .command("synthesize")
-            .unwrap()
-            .run_json(ctx, window)?;
-        Ok(out[stage].clone())
-    }
 }

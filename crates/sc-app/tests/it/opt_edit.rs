@@ -245,13 +245,13 @@ fn uniquified(block: bool) -> (std::sync::Arc<sc_app::Registry>, Ctx) {
         call(&reg, &mut c, "design.block", json!({"module": "leaf"})).unwrap();
     }
     for id in [
-        "synth.lower",
-        "synth.remove_unread",
-        "synth.logic_opt",
-        "synth.map",
-        "design.uniquify",
+        "lower",
+        "dce",
+        "logic_opt",
+        "map",
+        "uniquify",
     ] {
-        call(&reg, &mut c, id, json!({})).unwrap();
+        crate::synth_check::stage(&reg, &mut c, id, json!({})).unwrap();
     }
     check(&reg, &mut c).unwrap();
     (reg, c)

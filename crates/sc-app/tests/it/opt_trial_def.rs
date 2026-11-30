@@ -2,7 +2,6 @@
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use crate::common::RunId as _;
 use sc_api::knob::{KnobValue, Knobs as _};
 use sc_core::names::NameLookup as _;
 use sc_db::{Db, PlacementOverlay};
@@ -23,7 +22,7 @@ endmodule
 ";
 
 fn run(reg: &Registry, c: &mut Ctx, id: &str, p: serde_json::Value) -> serde_json::Value {
-    reg.run_id(id, c, p).unwrap()
+    reg.command(id).unwrap().run_json(c, p).unwrap()
 }
 
 /// A session with the library and the two-level netlist, uniquified, the copy `leaf_1`
@@ -66,7 +65,7 @@ fn session(reg: &Registry, dir: &std::path::Path) -> Ctx {
     let v = dir.join("h.v");
     std::fs::write(&v, HIER_V).unwrap();
     run(reg, &mut c, "io.read_verilog", json!({"files": [v]}));
-    run(reg, &mut c, "design.uniquify", json!({}));
+    crate::synth_check::stage(reg, &mut c, "uniquify", json!({})).unwrap();
     run(reg, &mut c, "design.block", json!({"module": "leaf_1"}));
     let _ = c.env.events.take_sorted();
     c

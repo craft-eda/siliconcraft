@@ -7,12 +7,12 @@
     reason = "test code"
 )]
 
-use crate::common::RunId as _;
+use sc_api::command::CommandKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use crate::common::StreamLog;
-use sc_api::command::CommandKind;
+
 use sc_api::diag::Diagnostic;
 use sc_api::fact::{Fact, SYNTH_CONTRACTS};
 use sc_api::knob::{KnobValue, KnobValues};
@@ -144,7 +144,25 @@ pub(crate) fn call(
     id: &str,
     params: Value,
 ) -> Result<Value, Diagnostic> {
-    reg.run_id(id, c, params)
+    reg.command(id).unwrap().run_json(c, params)
+}
+
+/// Runs the stage `name` of `synthesize` (`lower`, `dce`, `logic_opt`, `clock_gating`,
+/// `datapath`, `map`, `uniquify`, `scan`, `ties`) as a window of that stage alone, with the
+/// other parameters of `synthesize` in `params` (`scan`, `scan_ports`), and returns the output
+/// of the stage. The stages are not commands: a window of `synthesize` is how a test runs one.
+pub(crate) fn stage(
+    reg: &Registry,
+    c: &mut Ctx,
+    name: &str,
+    params: Value,
+) -> Result<Value, Diagnostic> {
+    let mut window = json!({"from": name, "to": name});
+    if let Some(extra) = params.as_object() {
+        window.as_object_mut().unwrap().extend(extra.clone());
+    }
+    let out = reg.command("synthesize").unwrap().run_json(c, window)?;
+    Ok(out[name].clone())
 }
 
 pub(crate) fn emitted(c: &mut Ctx) -> Vec<Diagnostic> {
@@ -187,10 +205,10 @@ fn flow_top(reg: &Registry, rig: &Rig, top: &str, listener: Option<Arc<StreamLog
         rig,
         top,
         &[
-            "synth.lower",
-            "synth.remove_unread",
-            "synth.logic_opt",
-            "synth.map",
+            "lower",
+            "dce",
+            "logic_opt",
+            "map",
         ],
         // The flow lowers with `hier.mode = shared`, so `synth.check` must compare the hierarchy.
         &[
@@ -243,11 +261,11 @@ pub(crate) fn flow_with(
     .unwrap();
     for id in steps.iter().copied() {
         if let Some(l) = &listener {
-            c.env.live = crate::common::live_to(reg, id, id, l);
+            c.env.live = crate::common::live_to(reg, id, "synthesize", l);
             c.env.events.set_live(c.env.live.clone());
             id.clone_into(&mut c.env.step);
         }
-        call(reg, &mut c, id, json!({})).unwrap();
+        stage(reg, &mut c, id, json!({})).unwrap();
     }
     let _ = emitted(&mut c);
     c
@@ -549,15 +567,15 @@ fn synth_steps_send_their_summaries_and_phases() {
     c.env.step = "synth.check".to_owned();
     call(&reg, &mut c, "synth.check", json!({})).unwrap();
     let events = live.events();
-    for id in [
-        "synth.lower",
-        "synth.remove_unread",
-        "synth.logic_opt",
-        "synth.map",
-        "synth.check",
+    for (id, meta_id) in [
+        ("lower", "synth.lower"),
+        ("dce", "synth.remove_unread"),
+        ("logic_opt", "synth.logic_opt"),
+        ("map", "synth.map"),
+        ("synth.check", "synth.check"),
     ] {
-        let names = sc_cmd_synth::stage_meta(id)
-            .or_else(|| reg.command(id).map(|c| c.meta()))
+        let names = sc_cmd_synth::stage_meta(meta_id)
+            .or_else(|| reg.command(meta_id).map(|c| c.meta()))
             .unwrap()
             .summary_metrics;
         assert!(!names.is_empty(), "{id} lists no summary");
@@ -572,10 +590,10 @@ fn synth_steps_send_their_summaries_and_phases() {
         }
     }
     let phases = |id: &str| live.phases(id);
-    assert_eq!(phases("synth.logic_opt"), ["optimise"]);
+    assert_eq!(phases("logic_opt"), ["optimise"]);
     // The sub-phases of one module's map are nested in `map`; the order is the order of the passes.
     assert_eq!(
-        phases("synth.map"),
+        phases("map"),
         [
             "map",
             "map/flops",
@@ -639,10 +657,10 @@ fn check_passes_after_a_flow_with_either_engine() {
             &r,
             "ff_async_reset",
             &[
-                "synth.lower",
-                "synth.remove_unread",
-                "synth.logic_opt",
-                "synth.map",
+                "lower",
+                "dce",
+                "logic_opt",
+                "map",
             ],
             &[
                 ("hier.mode", KnobValue::Str("shared".into())),

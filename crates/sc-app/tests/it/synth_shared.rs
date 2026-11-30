@@ -6,7 +6,6 @@
     reason = "test code: the fixtures name their values by one letter"
 )]
 
-use crate::common::RunId as _;
 use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
@@ -146,7 +145,7 @@ fn ctx_of(reg: &Registry, set: &[(&str, KnobValue)], design: (WordIr, WModuleId)
 }
 
 fn lower(reg: &Registry, c: &mut Ctx) -> Result<Value, Diagnostic> {
-    reg.run_id("synth.lower", c, json!({}))
+    crate::synth_check::stage(reg, c, "lower", json!({}))
 }
 
 fn notes(c: &mut Ctx, code: &str) -> Vec<String> {
@@ -289,7 +288,7 @@ fn the_threshold_decides_what_stays_shared() {
 fn a_block_stays_shared_whatever_the_threshold() {
     let reg = registry();
     let mut c = ctx(&reg, &shared(1_000_000));
-    reg.run_id("design.block", &mut c, json!({"module": "leaf"}))
+    crate::synth_check::call(&reg, &mut c, "design.block", json!({"module": "leaf"}))
         .unwrap();
     lower(&reg, &mut c).unwrap();
     let ir = bit(&c);
@@ -340,8 +339,7 @@ fn remove_unread_keeps_the_logic_of_a_shared_leaf() {
     let mut c = ctx(&reg, &shared(0));
     lower(&reg, &mut c).unwrap();
     let run = |c: &mut Ctx, p: Value| {
-        reg.run_id("synth.remove_unread", c, p)
-            .unwrap()
+        crate::synth_check::stage(&reg, c, "dce", p).unwrap()
     };
     let out = run(&mut c, json!({}));
     assert_eq!(out["registers_removed"], 0, "{out}");
@@ -353,13 +351,19 @@ fn remove_unread_keeps_the_logic_of_a_shared_leaf() {
 /// Runs the commands in order, each with no parameters.
 fn steps(reg: &Registry, c: &mut Ctx, ids: &[&str]) {
     for id in ids {
-        reg.run_id(id, c, json!({}))
+        call(reg, c, id, json!({}))
             .unwrap_or_else(|e| panic!("{id}: {} {}", e.code().as_str(), e.message));
     }
 }
 
+/// Runs the stage `id` of `synthesize` when it is one (`lower`, `dce`, `map`, `uniquify`), else
+/// the registered command of that id.
 fn call(reg: &Registry, c: &mut Ctx, id: &str, p: Value) -> Result<Value, Diagnostic> {
-    reg.run_id(id, c, p)
+    if matches!(id, "lower" | "dce" | "logic_opt" | "map" | "uniquify") {
+        crate::synth_check::stage(reg, c, id, p)
+    } else {
+        crate::synth_check::call(reg, c, id, p)
+    }
 }
 
 fn reg_of(ir: &mut WordIr, m: WModuleId, clk: ValueId, d: ValueId) -> ValueId {
@@ -599,10 +603,10 @@ fn flow_bytes(reg: &Registry, set: &[(&str, KnobValue)], d: (WordIr, WModuleId))
         reg,
         &mut c,
         &[
-            "synth.lower",
-            "synth.remove_unread",
-            "synth.logic_opt",
-            "synth.map",
+            "lower",
+            "dce",
+            "logic_opt",
+            "map",
         ],
     );
     verilog(reg, &mut c)
@@ -633,7 +637,7 @@ fn copy_stops_at_blocks_and_shared_contents_at_any_depth() {
     let (word, top, _) = deep_design();
     let mut c = ctx_of(&reg, &shared(3), (word, top));
     call(&reg, &mut c, "design.block", json!({"module": "small"})).unwrap();
-    let lowered = call(&reg, &mut c, "synth.lower", json!({})).unwrap();
+    let lowered = call(&reg, &mut c, "lower", json!({})).unwrap();
     assert_eq!(lowered["modules"], 4, "{lowered}");
     let out = lowered["inline"].clone();
     let ir = bit(&c);
@@ -728,7 +732,7 @@ fn an_inout_content_stays_shared_below_the_threshold() {
         &[("hier.mode", KnobValue::Str("shared".into()))],
         (ir, top),
     );
-    let out = call(&reg, &mut c, "synth.lower", json!({}))
+    let out = call(&reg, &mut c, "lower", json!({}))
         .unwrap_or_else(|e| panic!("{e:?} {:?}", c.env.events.take_sorted().0));
     assert_eq!(out["inline"]["inlined"], true, "{out}");
     let out = bit(&c);
@@ -761,7 +765,7 @@ fn an_inout_content_stays_shared_below_the_threshold() {
 fn check_claims_equal_distinct_contents() {
     let reg = registry();
     let mut c = ctx(&reg, &shared(0));
-    steps(&reg, &mut c, &["synth.lower", "synth.map"]);
+    steps(&reg, &mut c, &["lower", "map"]);
     let out = call(&reg, &mut c, "synth.check", json!({})).unwrap();
     // `leaf` and `leaf__1` merged: two contents (`leaf`, `top`) for three occurrences. The golden
     // `leaf__1` is compared on its own with the netlist `leaf`: three modules compared.
@@ -771,7 +775,7 @@ fn check_claims_equal_distinct_contents() {
     assert_eq!(out["outputs_different"], 0, "{out}");
     // A flat flow has one content and one occurrence.
     let mut f = ctx(&reg, &[]);
-    steps(&reg, &mut f, &["synth.lower", "synth.map"]);
+    steps(&reg, &mut f, &["lower", "map"]);
     let out = call(&reg, &mut f, "synth.check", json!({})).unwrap();
     assert_eq!(
         (out["contents"].as_u64(), out["occurrences"].as_u64()),
@@ -790,7 +794,7 @@ fn a_wrong_cell_in_one_copy_is_named_by_path() {
     steps(
         &reg,
         &mut c,
-        &["synth.lower", "synth.map", "design.uniquify"],
+        &["lower", "map", "uniquify"],
     );
     // The data pin of the flop in the module of the instance `u1` moves to another net.
     let mut t = c.db.begin();
@@ -859,15 +863,15 @@ fn cell_names(c: &Ctx) -> Vec<String> {
 fn shared_names_match_flat_after_uniquify() {
     let reg = registry();
     let mut flat = ctx_of(&reg, &[], reg_design());
-    steps(&reg, &mut flat, &["synth.lower", "synth.map"]);
+    steps(&reg, &mut flat, &["lower", "map"]);
     let mut sh = ctx_of(&reg, &shared(0), reg_design());
     steps(
         &reg,
         &mut sh,
         &[
-            "synth.lower",
-            "synth.map",
-            "design.uniquify",
+            "lower",
+            "map",
+            "uniquify",
             "design.flatten",
         ],
     );
@@ -886,7 +890,7 @@ fn a_shared_netlist_runs_through_the_flow() {
     steps(
         &reg,
         &mut c,
-        &["synth.lower", "synth.map", "design.uniquify"],
+        &["lower", "map", "uniquify"],
     );
     {
         let snap = c.db.snapshot();
@@ -1024,7 +1028,7 @@ fn a_block_holding_a_shared_content_and_a_plain_child_is_copied_in_two_plans() {
     let mut c = ctx_of(&reg, &shared(8), two_parents());
     call(&reg, &mut c, "design.block", json!({"module": "blk"})).unwrap();
     let regions_before = c.db.snapshot().design.dp_regions.len();
-    let lowered = call(&reg, &mut c, "synth.lower", json!({})).unwrap();
+    let lowered = call(&reg, &mut c, "lower", json!({})).unwrap();
     assert_eq!(lowered["modules"], 4, "{lowered}");
     let out = lowered["inline"].clone();
     let ir = bit(&c);
@@ -1049,7 +1053,7 @@ fn a_block_holding_a_shared_content_and_a_plain_child_is_copied_in_two_plans() {
     assert!(out["regions"].as_u64().unwrap() >= 2, "{out}");
     assert!(c.db.snapshot().design.dp_regions.len() > regions_before);
     // The flow goes on and the check passes.
-    steps(&reg, &mut c, &["synth.map"]);
+    steps(&reg, &mut c, &["map"]);
     let checked = call(&reg, &mut c, "synth.check", json!({})).unwrap();
     assert_eq!(checked["contents"], 3, "{checked}");
     assert_eq!(checked["outputs_different"], 0, "{checked}");
@@ -1072,7 +1076,7 @@ fn the_shared_flow_is_the_same_at_one_and_eight_threads() {
             if let Some(b) = block {
                 call(&reg, &mut c, "design.block", json!({ "module": b })).unwrap();
             }
-            steps(&reg, &mut c, &["synth.lower", "synth.map"]);
+            steps(&reg, &mut c, &["lower", "map"]);
             verilog(&reg, &mut c)
         })
         .unwrap()
@@ -1096,7 +1100,7 @@ fn the_golden_side_keeps_every_member_unspecialised() {
     use sc_synth::{DatapathKnobs, DontUse, GoldMode, LowerOpts, MatchLib};
     let reg = registry();
     let mut c = ctx(&reg, &shared(0));
-    steps(&reg, &mut c, &["synth.lower"]);
+    steps(&reg, &mut c, &["lower"]);
     let snap = c.db.snapshot();
     let design = &snap.design;
     let libs = design.libs.as_deref().unwrap();
@@ -1132,7 +1136,7 @@ fn the_golden_side_keeps_every_member_unspecialised() {
 fn the_rule_that_no_constant_crosses_a_shared_port_is_what_the_check_needs() {
     let reg = registry();
     let mut c = ctx(&reg, &shared(0));
-    steps(&reg, &mut c, &["synth.lower"]);
+    steps(&reg, &mut c, &["lower"]);
     // The mutation: propagate with no boundary kept.
     let snap = c.db.snapshot();
     let design = &snap.design;
@@ -1144,7 +1148,7 @@ fn the_rule_that_no_constant_crosses_a_shared_port_is_what_the_check_needs() {
     let mut t = c.db.begin();
     t.set_extension(Arc::new(ir)).unwrap();
     let _ = t.commit("mutation");
-    steps(&reg, &mut c, &["synth.map"]);
+    steps(&reg, &mut c, &["map"]);
     let e = call(&reg, &mut c, "synth.check", json!({})).unwrap_err();
     assert_eq!(e.code().as_str(), "CHK0001", "{}", e.message);
     assert!(e.message.contains("module leaf"), "{}", e.message);
@@ -1157,9 +1161,9 @@ fn the_check_reads_the_record_of_the_copy() {
     let reg = registry();
     let mut c = ctx(&reg, &shared(0));
     let copied = |c: &Ctx| c.db.snapshot().design.ext::<Tops>(&TOPS).unwrap().copied();
-    steps(&reg, &mut c, &["synth.lower"]);
+    steps(&reg, &mut c, &["lower"]);
     assert_eq!(copied(&c), Some(sc_synth::CopyMode::Shared));
-    steps(&reg, &mut c, &["synth.map"]);
+    steps(&reg, &mut c, &["map"]);
     assert_eq!(copied(&c), Some(sc_synth::CopyMode::Shared));
     call(&reg, &mut c, "synth.check", json!({})).unwrap();
     c.env
@@ -1172,7 +1176,7 @@ fn the_check_reads_the_record_of_the_copy() {
         "{}",
         e.message
     );
-    steps(&reg, &mut c, &["synth.lower"]);
+    steps(&reg, &mut c, &["lower"]);
     assert_eq!(copied(&c), Some(sc_synth::CopyMode::Flat));
 }
 
@@ -1246,11 +1250,11 @@ fn a_relation_inside_a_copied_module_is_checked_and_recorded() {
         KnobValue::List(vec!["clk".to_owned(), "posedge".to_owned()]),
     ));
     let mut c = ctx_of(&reg, &set, pair_design());
-    steps(&reg, &mut c, &["synth.lower"]);
-    let first = call(&reg, &mut c, "synth.remove_unread", json!({})).unwrap();
+    steps(&reg, &mut c, &["lower"]);
+    let first = call(&reg, &mut c, "dce", json!({})).unwrap();
     assert_eq!(first["seq"]["merged"], 1, "{first}");
     let unrecorded = notes(&mut c, "SYN0608");
-    steps(&reg, &mut c, &["synth.map"]);
+    steps(&reg, &mut c, &["map"]);
     let out = call(&reg, &mut c, "synth.check", json!({}))
         .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message));
     assert_eq!(out["outputs_different"], 0, "{out}");
@@ -1346,7 +1350,7 @@ fn nested_design() -> (WordIr, WModuleId) {
 fn a_nested_merge_passes_the_check_and_each_member_is_compared() {
     let reg = registry();
     let mut c = ctx_of(&reg, &shared(0), nested_design());
-    steps(&reg, &mut c, &["synth.lower", "synth.map"]);
+    steps(&reg, &mut c, &["lower", "map"]);
     assert_eq!(live_names(&bit(&c)), ["leaf", "mid", "top"]);
     let out = call(&reg, &mut c, "synth.check", json!({}))
         .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message));
@@ -1421,7 +1425,7 @@ fn different_pair() -> (WordIr, WModuleId) {
 fn a_wrong_merge_is_found_by_the_compare_of_the_member() {
     let reg = registry();
     let mut c = ctx_of(&reg, &shared(0), different_pair());
-    steps(&reg, &mut c, &["synth.lower"]);
+    steps(&reg, &mut c, &["lower"]);
     // Both stay apart in a correct merge.
     assert_eq!(live_names(&bit(&c)), ["pa", "pb", "top"]);
     let mut ir = bit(&c);
@@ -1443,7 +1447,7 @@ fn a_wrong_merge_is_found_by_the_compare_of_the_member() {
     let mut t = c.db.begin();
     t.set_extension(Arc::new(ir)).unwrap();
     let _ = t.commit("wrong merge");
-    steps(&reg, &mut c, &["synth.map"]);
+    steps(&reg, &mut c, &["map"]);
     let e = call(&reg, &mut c, "synth.check", json!({})).unwrap_err();
     assert_eq!(e.code().as_str(), "CHK0001", "{}", e.message);
     assert!(
@@ -1470,7 +1474,7 @@ fn lower_inlines_under_flat() {
     assert_eq!(out["inline"]["modules_before"], 3, "{out}");
     assert_eq!(out["inline"]["modules_after"], 1, "{out}");
     assert_eq!(live_names(&bit(&c)), ["top"]);
-    steps(&reg, &mut c, &["synth.map"]);
+    steps(&reg, &mut c, &["map"]);
     let checked = call(&reg, &mut c, "synth.check", json!({})).unwrap();
     assert_eq!(checked["outputs_different"], 0, "{checked}");
 }
@@ -1510,7 +1514,7 @@ fn a_flat_design_without_instances_checks() {
     assert_eq!(out["inline"]["modules_after"], 1, "{out}");
     let rec = c.db.snapshot().design.ext::<Tops>(&TOPS).unwrap().copied();
     assert_eq!(rec, Some(sc_synth::CopyMode::Flat));
-    steps(&reg, &mut c, &["synth.map"]);
+    steps(&reg, &mut c, &["map"]);
     let checked = call(&reg, &mut c, "synth.check", json!({})).unwrap();
     assert_eq!(checked["outputs_different"], 0, "{checked}");
 }
@@ -1554,7 +1558,7 @@ fn flat_only_is_an_unknown_parameter() {
     let e = call(
         &reg,
         &mut c,
-        "synth.remove_unread",
+        "dce",
         json!({"flat_only": true}),
     )
     .unwrap_err();

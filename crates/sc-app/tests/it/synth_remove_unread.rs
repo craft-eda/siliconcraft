@@ -1,7 +1,6 @@
 //! `synth.remove_unread`: the contract, what the command commits, the note and how it fails.
 #![allow(clippy::unwrap_used, clippy::assert_is_empty, reason = "test code")]
 
-use crate::common::RunId as _;
 use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
@@ -71,7 +70,7 @@ fn ctx(reg: &Registry, bit: Option<BitIr>) -> Ctx {
 }
 
 fn call(reg: &Registry, c: &mut Ctx) -> Result<Value, Diagnostic> {
-    reg.run_id("synth.remove_unread", c, json!({}))
+    crate::synth_check::stage(reg, c, "dce", json!({}))
 }
 
 fn emitted(c: &mut Ctx) -> Vec<Diagnostic> {
