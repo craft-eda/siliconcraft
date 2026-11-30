@@ -10,56 +10,16 @@
 //! for `uniquify` the runner also requires that no module has more than one instance in the
 //! result.
 
+#![allow(dead_code, reason = "the checks are shared with the case binary of `sc-synth`")]
+
+#[path = "../../sc-synth/tests/case_checks.rs"]
+mod case_checks;
+
+use case_checks::{failure, one_instance_each, read_failure};
 use datatest_stable::Utf8Path;
-use sc_api::diag::Diagnostic;
 use sc_cmd_synth::host::run_netlist;
 use sc_libbuild::netlist_text::NetlistText;
 use sc_lit::{Case, Failure, Outcome, run_case};
-
-fn failure(d: &Diagnostic) -> Failure {
-    Failure {
-        code: d.code().as_str().to_owned(),
-        message: d.message.clone(),
-        bad_request: false,
-    }
-}
-
-fn read_failure(ds: &[Diagnostic]) -> Failure {
-    ds.first().map_or_else(
-        || Failure {
-            code: String::new(),
-            message: "the text does not read".to_owned(),
-            bad_request: false,
-        },
-        failure,
-    )
-}
-
-/// Every module of `after` that something instantiates has exactly one instance, by the module
-/// and instance names of the Verilog the writer gave.
-fn one_instance_each(printed: &str) -> Result<(), String> {
-    let mut modules = Vec::new();
-    for l in printed.lines() {
-        if let Some(rest) = l.strip_prefix("module ") {
-            modules.push(rest.split([' ', '(']).next().unwrap_or("").to_owned());
-        }
-    }
-    for m in &modules {
-        let n = printed
-            .lines()
-            .filter(|l| {
-                let t = l.trim_start();
-                t.split_whitespace().next() == Some(m.as_str())
-                    && !t.starts_with("module ")
-                    && t.ends_with('(')
-            })
-            .count();
-        if n > 1 {
-            return Err(format!("module {m} has {n} instances after the pass"));
-        }
-    }
-    Ok(())
-}
 
 fn netlist_run(path: &Utf8Path, case: &Case, name: Option<&str>) -> Result<Outcome, Failure> {
     if name.is_some() {

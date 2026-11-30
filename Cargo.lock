@@ -5180,6 +5180,7 @@ dependencies = [
  "sc-sat",
  "sc-stil",
  "sc-synth",
+ "sc-testdata",
  "sc-text",
  "sc-timing",
  "sc-word",

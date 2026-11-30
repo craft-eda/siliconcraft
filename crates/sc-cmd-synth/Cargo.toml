@@ -38,8 +38,10 @@ serde_json = { workspace = true }
 [dev-dependencies]
 sc-frontend = { path = "../sc-frontend", features = ["testing"] }
 sc-opt = { path = "../sc-opt", features = ["testing"] }
+sc-synth = { path = "../sc-synth", features = ["testing"] }
 sc-libbuild = { path = "../sc-libbuild" }
 sc-lit = { path = "../sc-lit" }
+sc-testdata = { path = "../sc-testdata" }
 datatest-stable = "0.3.3"
 
 # Own process: `datatest-stable` makes one test of each case file under `tests/passes/`, named by
