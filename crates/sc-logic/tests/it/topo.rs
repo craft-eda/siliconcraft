@@ -188,7 +188,6 @@ fn a_replace_onto_a_newer_gate_clears_the_flag_and_a_renumber_sets_it() {
     assert!(!s.aux().topo(), "h reads a gate with a greater id");
     s.renumber();
     assert!(s.aux().topo());
-
 }
 
 #[test]
