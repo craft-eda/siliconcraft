@@ -139,8 +139,8 @@ impl Command<Ctx> for PassCmd {
             &["path"],
         )
         .with_description(
-            "Reads the canonical text of a Word IR (`formats/word-text`, header `sc.word 1`) or of a Bit IR (`design/frontend-and-synthesis/bit-ir`, header `sc.bit 1`) or of a netlist (header `sc.netlist 1`, the library lines and structural Verilog), runs the passes of `pipeline` on it one after the other and prints the canonical text of the result. The IR is the one that the header names. Each pass runs as in a flow: its input and result are verified and its self-check runs.\n\n\
-            The pipeline is written as in the `pipeline` key of a flow step: `word(canonicalize, width_reduce)`, `bit(dce)` or `netlist(insert_ties)`. Its anchor must name the IR of the text; another anchor is refused. The Word passes are `canonicalise`, `narrow` and `value_numbering`; `canonicalise` takes a boolean option for each compare rule (`arms`, `decoders`, `min_max`, `sub_compare`, `add_eq`, `add_eq_shared`, `add_ult`) and `narrow` takes `facts`. The Bit pass is `remove_unread`; it takes no option. The netlist pass is `insert_ties`; it reads the knobs `tie.cell` and `tie.max_fanout` at their defaults. A nest is refused. No pass that converts one IR into another can run here, so a pipeline stays on the IR of its text.\n\n\
+            "Reads the text of a Word IR (`formats/word-text`, header `sc.word 1`), of a Bit IR (`design/frontend-and-synthesis/bit-ir`, header `sc.bit 1`) or of a netlist (header `sc.netlist 1`, then the library lines `liberty`, `tech_lef` and `cell_lef` with paths relative to the text, then structural Verilog), runs the passes of `pipeline` on it one after the other and prints the canonical text of the result. The IR is the one that the header names. Each pass runs as in a flow: its input and result are verified and its self-check runs. The notes of reading a netlist and its library are emitted.\n\n\
+            The pipeline is written as in the `pipeline` key of a flow step: `word(canonicalize, width_reduce)`, `bit(dce)` or `netlist(insert_ties)`. Its anchor must name the IR of the text; another anchor is refused. The Word passes are `canonicalize`, `width_reduce` and `gvn`; `canonicalize` takes a boolean option for each compare rule (`arms`, `decoders`, `min_max`, `sub_compare`, `add_eq`, `add_eq_shared`, `add_ult`) and `width_reduce` takes `facts`. The Bit pass is `dce`; it takes no option. The netlist pass is `insert_ties`; it takes the options `max_fanout` (an integer, `tie.max_fanout`) and `dont_use` (a list of name patterns, `synth.dont_use`), and reads `tie.cell` at its default. A nest is refused. No pass that converts one IR into another can run here, so a pipeline stays on the IR of its text.\n\n\
             It does not use the design of the session. The pass tests do not use it: they run the same code from the crate of the pass; see the contributing page \"Writing pass tests\".",
         )
         .with_examples(const { &[
@@ -152,16 +152,20 @@ impl Command<Ctx> for PassCmd {
                 "Remove the register that nothing reads from a Bit IR text",
                 "pass run --path crates/sc-app/help/data/dce.sb --pipeline 'bit(dce)'",
             ),
+            Example::command(
+                "Put a tie cell on the constant input of a netlist text",
+                "pass run --path crates/sc-app/help/data/ties.sn --pipeline 'netlist(insert_ties)'",
+            ),
         ] })
         .with_diagnostics(&[
             "PCM0001", "PCM0002", "PCM0003", "PCM0004", "SYN1501", "SYN1502", "SYN1503",
-            "SYN1504", "SYN1505", "SYN0001", "SYN0002", "SYN0006", "WRD0201", "BIT0601", "LB0148",
+            "SYN1504", "SYN1505", "SYN0001", "SYN0002", "SYN0006", "WRD0201", "BIT0601", "LB0148", "LB0149", "LB0150", "SYN1601", "SYN1602", "SYN1603", "SYN1604", "SYN1606", "SYN1607", "APP0901", "APP0902", "APP0903", "APP0905", "APP0906", "SYN0303",
         ])
         .with_outputs(&["out"])
         .with_plain_strings(&["pipeline"])
     }
 
-    fn run(&self, _: &mut Ctx, p: PassParams) -> Result<PassRan, Diagnostic> {
+    fn run(&self, ctx: &mut Ctx, p: PassParams) -> Result<PassRan, Diagnostic> {
         let text = read_input(&p.path)?;
         match header_ir(&text) {
             Some(Ir::Word) => {
@@ -181,6 +185,9 @@ impl Command<Ctx> for PassCmd {
                 );
                 let mut net = sc_libbuild::netlist_text::NetlistText::read(&text, &p.path, &base)
                     .map_err(first_of)?;
+                for n in net.notes() {
+                    ctx.env.emit(n.clone());
+                }
                 sc_synth::host::run_netlist(net.db_mut(), &p.pipeline, None)?;
                 finish(&p, net.print()?)
             }

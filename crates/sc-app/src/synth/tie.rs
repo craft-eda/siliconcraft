@@ -14,7 +14,7 @@ use sc_api::knob::Knobs as _;
 use sc_db::PlaceStatus;
 use sc_kernel::Ctx;
 use sc_pass::run_pass;
-use sc_synth::{InsertTies, NetlistRefinement, NetlistSubject, TieKnobs};
+use sc_synth::{InsertTies, NetlistRefinement, TieKnobs, with_subject};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -105,22 +105,34 @@ command = "synth.insert_ties"
     }
 
     fn run(&self, ctx: &mut Ctx, _: InsertTiesParams) -> Result<TiesInserted, Diagnostic> {
+        ctx.env.job.check()?;
+        // The pipeline of the step may leave the pass out; its options win over the knobs of the
+        // step for this pass only.
+        if !ctx
+            .env
+            .pipeline_plan(&[InsertTies::META.name])
+            .has(InsertTies::META.name)
+        {
+            return Ok(TiesInserted {
+                ties_low: 0,
+                ties_high: 0,
+                ties_both: 0,
+                loads: 0,
+                cell_low: None,
+                cell_high: None,
+                netlist: netlist_stats(&ctx.db),
+            });
+        }
         let mut pass = InsertTies::default();
-        // The subject owns the database while the pass runs; it goes back whatever happens.
-        let mut subject = NetlistSubject::new(std::mem::take(&mut ctx.db));
-        let ran = run_pass(&mut ctx.env, &mut pass, &mut subject, &NetlistRefinement);
-        ctx.db = subject.into_db();
+        let values = ctx.env.pass_knobs(InsertTies::META.name);
+        let step_knobs = std::mem::replace(&mut ctx.env.knobs, values);
+        // The database is lent to the subject for the run and is back whatever happens.
+        let ran = with_subject(&mut ctx.db, |subject| {
+            run_pass(&mut ctx.env, &mut pass, subject, &NetlistRefinement)
+        });
+        ctx.env.knobs = step_knobs;
         ran?;
         let r = &pass.report;
-        let mut out = TiesInserted {
-            ties_low: r.ties_low,
-            ties_high: r.ties_high,
-            ties_both: r.ties_both,
-            loads: r.loads,
-            cell_low: r.cell_low.clone(),
-            cell_high: r.cell_high.clone(),
-            netlist: netlist_stats(&ctx.db),
-        };
         let added = r.ties_low + r.ties_high - r.ties_both;
         if added > 0 {
             let snap = ctx.db.snapshot();
@@ -135,12 +147,17 @@ command = "synth.insert_ties"
                 ));
             }
         }
-        out.netlist = netlist_stats(&ctx.db);
-        Ok(out)
+        Ok(TiesInserted {
+            ties_low: r.ties_low,
+            ties_high: r.ties_high,
+            ties_both: r.ties_both,
+            loads: r.loads,
+            cell_low: r.cell_low.clone(),
+            cell_high: r.cell_high.clone(),
+            netlist: netlist_stats(&ctx.db),
+        })
     }
 }
 
-#[cfg(test)]
-mod built;
 #[cfg(test)]
 mod tests;

@@ -31,7 +31,7 @@ use sc_core::names::NameLookup;
 use sc_db::{Db, Design, Mark};
 use sc_pass::{SelfCheck, Subject, SubjectCodes};
 
-use crate::codes::{SYN1601, SYN1602, SYN1603, SYN1604, SYN1605};
+use crate::codes::{SYN1601, SYN1602, SYN1603, SYN1604, SYN1605, SYN1607};
 use crate::knobs::RunSelfCheck;
 
 pub use refine::NetlistRefinement;
@@ -47,7 +47,10 @@ pub struct NetlistSubject {
 }
 
 impl Clone for NetlistSubject {
-    /// A frozen copy: it holds the snapshot of this subject and shares its tables.
+    /// A frozen copy: a database that holds the snapshot of this subject (the tables are shared,
+    /// nothing is copied) and no mark. It is for reading: the check compares with it and the
+    /// verifier reads it; a pass must not edit it. [`Subject::save`] is the copy that also pins
+    /// the journal.
     fn clone(&self) -> Self {
         NetlistSubject {
             db: Db::from_snapshot(&self.db.snapshot()),
@@ -85,6 +88,26 @@ impl NetlistSubject {
     pub fn design(&self) -> Design {
         self.db.snapshot().design
     }
+}
+
+/// Runs `f` on a [`NetlistSubject`] that owns `db` for the call. The database goes back into
+/// `db` when `f` returns and when it unwinds, so a panic never leaves `db` empty.
+pub fn with_subject<R>(db: &mut Db, f: impl FnOnce(&mut NetlistSubject) -> R) -> R {
+    struct Back<'a> {
+        slot: &'a mut Db,
+        subject: NetlistSubject,
+    }
+    impl Drop for Back<'_> {
+        fn drop(&mut self) {
+            *self.slot = std::mem::take(&mut self.subject.db);
+        }
+    }
+    let taken = std::mem::take(db);
+    let mut back = Back {
+        slot: db,
+        subject: NetlistSubject::new(taken),
+    };
+    f(&mut back.subject)
 }
 
 /// The runner codes of the netlist subject. The metrics of a pass are `synth.<pass>.*`.
@@ -169,19 +192,28 @@ impl Subject for NetlistSubject {
         }
     }
 
-    fn restore(&mut self, mut saved: Self) {
-        if let Some(mark) = saved.mark.take() {
-            // A mark that cannot be taken back leaves the commit in place; the runner reports
-            // the error of the pass, and the command that owns the database restores its own
-            // checkpoint.
-            let _ = self.db.back_to(mark);
-        }
+    fn restore(&mut self, mut saved: Self) -> Result<(), Diagnostic> {
+        let Some(mark) = saved.mark.take() else {
+            return Ok(());
+        };
+        self.db.back_to(mark).map(|_| ()).map_err(|e| {
+            Diagnostic::new(
+                SYN1607,
+                format!("the commit of the pass could not be taken back: {e}"),
+            )
+        })
     }
 
-    fn keep(&mut self, mut saved: Self) {
-        if let Some(mark) = saved.mark.take() {
-            let _ = self.db.release_mark(mark);
-        }
+    fn keep(&mut self, mut saved: Self) -> Result<(), Diagnostic> {
+        let Some(mark) = saved.mark.take() else {
+            return Ok(());
+        };
+        self.db.release_mark(mark).map_err(|e| {
+            Diagnostic::new(
+                SYN1607,
+                format!("the journal mark of the pass could not be released: {e}"),
+            )
+        })
     }
 }
 

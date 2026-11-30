@@ -1,5 +1,6 @@
-//! Why this file is Rust: the runner behaviour of the netlist subject that text cannot say, the
-//! rollback of the database after a failed pass (epoch and content), and the self-check knobs.
+//! Why this file is Rust: the runner behaviour of the netlist subject that text cannot say (the
+//! rollback of the database through the journal, the epoch, the self-check knobs, a panic), the
+//! text reader (line ends, notes, codes) and the one-driver round trip of the writer.
 
 #![allow(clippy::unwrap_used, reason = "tests")]
 
@@ -7,7 +8,7 @@ use sc_api::knob::{KnobValue, Knobs as _};
 use sc_kernel::Env;
 use sc_libbuild::netlist_text::NetlistText;
 use sc_pass::run_pass;
-use sc_synth::{InsertTies, NetlistRefinement, NetlistSubject, TieFault, TieKnobs};
+use sc_synth::{InsertTies, NetlistRefinement, NetlistSubject, TieFault, TieKnobs, with_subject};
 
 const CASE: &str = "sc.netlist 1
 liberty libs/ties.lib
@@ -36,9 +37,12 @@ fn env(self_check: bool) -> Env {
     env
 }
 
+fn base() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests")
+}
+
 fn subject() -> NetlistSubject {
-    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
-    let text = NetlistText::read(CASE, "case", &base).unwrap();
+    let text = NetlistText::read(CASE, "case", &base()).unwrap();
     NetlistSubject::new(text.into_db())
 }
 
@@ -52,10 +56,11 @@ fn codes(env: &mut Env) -> Vec<String> {
 }
 
 #[test]
-fn a_fault_that_moves_a_load_to_the_wrong_constant_is_sync1603_and_taken_back() {
+fn a_fault_that_moves_a_load_to_the_wrong_constant_is_syn1603_and_taken_back() {
     let mut s = subject();
     let before = s.design();
-    let epoch = s.db().snapshot().epoch;
+    let (id, source) = (s.db().id(), s.db().source_identity());
+    let groups = s.db().history().len();
     let mut pass = InsertTies {
         fault: Some(TieFault::WrongValue),
         ..InsertTies::default()
@@ -63,15 +68,19 @@ fn a_fault_that_moves_a_load_to_the_wrong_constant_is_sync1603_and_taken_back() 
     let e = run_pass(&mut env(true), &mut pass, &mut s, &NetlistRefinement).unwrap_err();
     assert_eq!(e.code().as_str(), "SYN1603", "{e:?}");
     assert!(e.message.contains("pin A of instance g0"), "{}", e.message);
-    // The commit is gone: the design is the one before, as content.
+    // The commit is taken back through the journal (`back_to`), not by putting a copy in place:
+    // the same database, and its journal as before the pass.
+    assert_eq!(s.db().id(), id);
+    assert!(s.db().source_identity().same_db(&source));
+    assert_eq!(s.db().history().len(), groups);
     assert!(before.content_eq(&s.design()));
-    assert!(s.db().snapshot().epoch >= epoch);
 }
 
 #[test]
 fn a_kept_pass_commits_once_and_a_second_run_commits_nothing() {
     let mut s = subject();
     let mut env = env(true);
+    let groups = s.db().history().len();
     run_pass(
         &mut env,
         &mut InsertTies::default(),
@@ -80,7 +89,7 @@ fn a_kept_pass_commits_once_and_a_second_run_commits_nothing() {
     )
     .unwrap();
     let epoch = s.db().snapshot().epoch;
-    assert_eq!(s.db().history().len(), 2, "the load and the tie commit");
+    assert_eq!(s.db().history().len(), groups + 1, "one group for the pass");
     let r = run_pass(
         &mut env,
         &mut InsertTies::default(),
@@ -121,4 +130,101 @@ fn the_self_check_needs_its_two_knobs() {
     )
     .unwrap_err();
     assert_eq!(e.code().as_str(), "API0003");
+}
+
+#[test]
+fn a_panic_in_a_pass_leaves_the_database_in_place() {
+    let mut db = NetlistText::read(CASE, "case", &base()).unwrap().into_db();
+    let before = db.snapshot().design;
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        with_subject(&mut db, |_| panic!("the pass panics"));
+    }));
+    assert!(r.is_err());
+    assert!(
+        before.content_eq(&db.snapshot().design),
+        "the database is back"
+    );
+}
+
+// ---- the sc.netlist text -----------------------------------------------------------------------
+
+fn code_of(text: &str) -> String {
+    NetlistText::read(text, "t", &base())
+        .err()
+        .and_then(|d| d.into_iter().next())
+        .map(|d| d.code().as_str().to_owned())
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_text_with_crlf_line_ends_reads_as_the_same_netlist() {
+    let lf = NetlistText::read(CASE, "t", &base()).unwrap();
+    let crlf = NetlistText::read(&CASE.replace('\n', "\r\n"), "t", &base()).unwrap();
+    assert!(
+        lf.db()
+            .snapshot()
+            .design
+            .content_eq(&crlf.db().snapshot().design)
+    );
+    assert_eq!(lf.print().unwrap(), crlf.print().unwrap());
+}
+
+#[test]
+fn the_notes_of_the_library_and_the_reader_come_back_with_the_text() {
+    let t = NetlistText::read(CASE, "t", &base()).unwrap();
+    assert!(
+        t.notes()
+            .iter()
+            .any(|n| n.code().as_str().starts_with("LB")),
+        "the Liberty read gives its default notes: {:?}",
+        t.notes()
+            .iter()
+            .map(|n| n.code().as_str())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_bad_header_or_library_line_has_its_own_code_and_names_the_line() {
+    assert_eq!(code_of(""), "LB0148");
+    assert_eq!(code_of("sc.netlist 2\n"), "LB0148");
+    // A second liberty line, a missing tech_lef, a file that is not there, a library that
+    // does not load.
+    let twice = CASE.replace("tech_lef", "liberty libs/ties.lib\ntech_lef");
+    assert_eq!(code_of(&twice), "LB0148");
+    let e = NetlistText::read(&twice, "t", &base()).err().unwrap();
+    assert!(e[0].message.contains("line 3"), "{}", e[0].message);
+    assert_eq!(
+        code_of(&CASE.replace("tech_lef libs/ties.tlef\n", "")),
+        "LB0148"
+    );
+    let e = NetlistText::read(&CASE.replace("buf_1.lef", "nothing.lef"), "t", &base())
+        .err()
+        .unwrap();
+    assert_eq!(e[0].code().as_str(), "LB0149");
+    assert!(e[0].message.contains("line 4"), "{}", e[0].message);
+}
+
+// ---- one driver per port -----------------------------------------------------------------------
+
+#[test]
+fn an_output_port_on_a_constant_reads_back_with_one_driver() {
+    let text = CASE.replace(
+        "  sky130_fd_sc_hd__buf_1 g0 (.A(1'b1), .X(y));",
+        "  assign y = 1'b1;",
+    );
+    let mut t = NetlistText::read(&text, "t", &base()).unwrap();
+    sc_synth::host::run_netlist(t.db_mut(), "netlist(insert_ties)", None).unwrap();
+    let printed = t.print().unwrap();
+    assert_eq!(
+        printed.matches("assign y").count(),
+        1,
+        "the port has one driver:\n{printed}"
+    );
+    assert!(!printed.contains("assign y = 1'b1"), "{printed}");
+    // It reads back, and a second run has nothing to do.
+    let mut again = NetlistText::read(&printed, "t", &base()).unwrap();
+    let epoch = again.db().snapshot().epoch;
+    sc_synth::host::run_netlist(again.db_mut(), "netlist(insert_ties)", None).unwrap();
+    assert_eq!(again.db().snapshot().epoch, epoch);
 }

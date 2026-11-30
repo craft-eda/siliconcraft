@@ -528,6 +528,7 @@ fn the_check_reads_the_evidence_of_its_own_run_and_a_failed_run_leaves_none() {
 struct Journaled {
     toy: Toy,
     log: std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>,
+    fail_restore: bool,
 }
 
 impl Subject for Journaled {
@@ -553,12 +554,17 @@ impl Subject for Journaled {
         self.log.borrow_mut().push("save");
         self.clone()
     }
-    fn restore(&mut self, saved: Self) {
+    fn restore(&mut self, saved: Self) -> Result<(), Diagnostic> {
         self.log.borrow_mut().push("restore");
         self.toy = saved.toy;
+        if self.fail_restore {
+            return Err(Diagnostic::new(TST0003, "the mark is gone"));
+        }
+        Ok(())
     }
-    fn keep(&mut self, _: Self) {
+    fn keep(&mut self, _: Self) -> Result<(), Diagnostic> {
         self.log.borrow_mut().push("keep");
+        Ok(())
     }
 }
 
@@ -601,6 +607,7 @@ fn a_kept_pass_calls_save_then_keep_and_a_failed_one_save_then_restore() {
     let mut s = Journaled {
         toy: good(),
         log: log.clone(),
+        fail_restore: false,
     };
     run_pass(&mut env(), &mut SetJournaled(9), &mut s, &Never).unwrap();
     assert_eq!(*log.borrow(), ["save", "keep"]);
@@ -609,4 +616,22 @@ fn a_kept_pass_calls_save_then_keep_and_a_failed_one_save_then_restore() {
     run_pass(&mut env(), &mut SetJournaled(-1), &mut s, &Never).unwrap_err();
     assert_eq!(*log.borrow(), ["save", "restore"]);
     assert_eq!(s.toy.value, 9);
+}
+
+#[test]
+fn a_restore_that_fails_is_added_to_the_error_of_the_pass() {
+    let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let mut s = Journaled {
+        toy: good(),
+        log,
+        fail_restore: true,
+    };
+    let e = run_pass(&mut env(), &mut SetJournaled(-1), &mut s, &Never).unwrap_err();
+    assert_eq!(e.code().as_str(), "TST0100");
+    assert!(
+        e.message
+            .contains("could not be put back: the mark is gone"),
+        "{}",
+        e.message
+    );
 }

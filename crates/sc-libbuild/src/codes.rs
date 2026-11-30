@@ -477,10 +477,14 @@ pub const LB0146: Code = Code::warning("LB0146");
 /// A `min_pulse_width` or `minimum_period` value is negative (error).
 pub const LB0147: Code = Code::error("LB0147");
 
-/// The codes of the lib build.
 /// A netlist text has no valid header or library line.
 pub const LB0148: Code = Code::error("LB0148");
+/// A file that a netlist text names cannot be read.
+pub const LB0149: Code = Code::error("LB0149");
+/// The library of a netlist text does not load into a library set.
+pub const LB0150: Code = Code::error("LB0150");
 
+/// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: LB0001,
@@ -1627,7 +1631,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: LB0148,
         summary: "a netlist text has no valid header or library line",
-        explanation: "A netlist text for `pass.run` and the pass tests starts with the line `sc.netlist 1`, then the lines `liberty <path>`, `tech_lef <path>` and `cell_lef <path>` (paths relative to the directory of the text; a `liberty` and a `tech_lef` line are needed), then structural Verilog. The text lacks the header, has a line of another form, a library file cannot be read, or the library does not build. The message names the line. Nothing runs. Severity: error.",
+        explanation: "A netlist text for `pass.run` and the pass tests starts with the line `sc.netlist 1`, then the lines `liberty <path>`, `tech_lef <path>` and `cell_lef <path>` (paths relative to the directory of the text; a `liberty` and a `tech_lef` line are needed), then structural Verilog. The text lacks the header, the first line is another, a `liberty` or `tech_lef` line is missing or given twice. The message names the line. Nothing runs. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0149,
+        summary: "a file named by a netlist text cannot be read",
+        explanation: "A `liberty`, `tech_lef` or `cell_lef` line of a netlist text names a file that does not exist or cannot be read. The path is relative to the directory of the text. The message names the line and the cause. Nothing runs. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0150,
+        summary: "the library of a netlist text does not load",
+        explanation: "The files named by the library lines of a netlist text build a library, but the library does not load into a library set (a cell name twice, a list that is not valid) or the database refuses it. The message names the first library line and the cause. Nothing runs. Severity: error.",
     },
 ];
 
@@ -1644,9 +1658,9 @@ mod tests {
             assert!(seen.insert(s.to_owned()), "duplicate {s}");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
-        // LB0001 to LB0148 with no gap, except the retired `LB0111`.
-        assert_eq!(CODES.len(), 147);
-        for n in (1..=148).filter(|&n| n != 111) {
+        // LB0001 to LB0150 with no gap, except the retired `LB0111`.
+        assert_eq!(CODES.len(), 149);
+        for n in (1..=150).filter(|&n| n != 111) {
             assert!(
                 seen.contains(&format!("LB{n:04}")),
                 "LB{n:04} not registered"

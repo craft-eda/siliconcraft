@@ -7,24 +7,31 @@
 //!
 //! - a constant, when the net is marked constant or its one driver is a tie cell output
 //!   (`matchlib::tie_output`: a cell with no signal input whose output is constant);
-//! - else a source: its one driver, an instance output pin or an input port, keyed by name. A
-//!   net with no driver is a source keyed by its own name, and a net with several drivers a
-//!   source keyed by all of them.
+//! - else a source: its one driver, an instance output pin or an input port, keyed by module,
+//!   instance, pin and the name of its master (so a driver whose cell was swapped for another
+//!   is another source). A net with no driver is a source keyed by its own name, and a net with
+//!   several drivers a source keyed by all of them.
 //!
 //! The patterns give every source a word of its own (`synth.self_check_patterns` of them; the
 //! first is all zeros and the second all ones, so a constant against a source is always
 //! found) and a constant its value. A load of the input must be in the result and read the
 //! same word. Loads that only the result has (the pins a pass adds) are not compared: each
-//! one reads what a source or a constant gives, and no load of the input depends on it. The
-//! pass may therefore move a load from a constant net to the output of a tie cell of the same
-//! value, and nothing else.
+//! one reads what a source or a constant gives, and no load of the input depends on it.
+//!
+//! The check is of the connectivity, not of cell function: a cell is a source that keeps its
+//! name and master, and its logic is never evaluated. A pass that changes a function without
+//! changing a master or a connection is outside what it can see. Two loads of one name on a
+//! side cannot be paired and are `SYN1606`.
 //!
 //! Cost: the table of loads of each side is made in parallel by chunks of nets (cut by pins and
 //! ports), sorted by key, and the sides are compared in parallel by chunks of the input
 //! table, so the work is the pins and ports of the design and the order of the output does not
-//! depend on the thread count. Memory: 48 bytes per load, per side.
+//! depend on the thread count. Memory: 48 bytes per load (`Load`: key 16, net 4, position 8,
+//! value 24 with its tag, padded), per side.
 
 use sc_api::diag::Diagnostic;
+
+use crate::codes::SYN1606;
 use sc_core::id::{ModuleId, NetId, PinId, PortId};
 use sc_core::names::NameLookup;
 use sc_db::{Csr, Design, LibSet, MasterRef, PortDir};
@@ -151,19 +158,42 @@ fn loads(d: &Design) -> Result<Vec<Load>, Diagnostic> {
     })?;
     let mut all: Vec<Load> = per_chunk.into_iter().flatten().collect();
     all.sort_unstable_by_key(|l| l.key);
+    if let Some(i) = first_duplicate(&all) {
+        let (module, what) = label(d, &all[i]);
+        return Err(Diagnostic::new(
+            SYN1606,
+            format!("module {module}: two loads are named alike: {what}"),
+        ));
+    }
     Ok(all)
 }
 
-fn pin_key(d: &Design, tag: &[u8], pin: PinId) -> u128 {
+/// The name of the master of the instance `inst`.
+fn master_name<'a>(d: &'a Design, libs: Option<&'a LibSet>, inst: sc_core::id::InstId) -> &'a str {
+    match *d.insts.master.get(inst.raw()) {
+        MasterRef::LibCell(c) => libs.map_or("", |l| l.master(c).name.as_str()),
+        MasterRef::Module(m) => module_name(d, m),
+    }
+}
+
+/// The key of a pin. A driver (`tag` `D`) also names its master, so a cell swapped for another
+/// is another source; a load (`L`) is named by its place only.
+fn pin_key(d: &Design, libs: Option<&LibSet>, tag: &[u8], pin: PinId) -> u128 {
     let t = &d.pins;
     let inst = *t.inst.get(pin.raw());
     let module = *d.insts.parent.get(inst.raw());
+    let master = if tag == b"D" {
+        master_name(d, libs, inst)
+    } else {
+        ""
+    };
     hash(&[
         tag,
         module_name(d, module).as_bytes(),
         d.name(*d.insts.name.get(inst.raw())).as_bytes(),
         d.name(*t.port.get(pin.raw())).as_bytes(),
         &bit_bytes(t.bit_of(pin)),
+        master.as_bytes(),
     ])
 }
 
@@ -192,13 +222,13 @@ fn net_loads(
     for &p in pins {
         let drv = libs.is_some_and(|l| drives(d, l, dirs, p));
         if drv {
-            drivers.push(pin_key(d, b"D", p));
+            drivers.push(pin_key(d, libs, b"D", p));
             let inst = *d.pins.inst.get(p.raw());
             if let (Some(l), MasterRef::LibCell(c)) = (libs, *d.insts.master.get(inst.raw())) {
                 tie = constant_output(l.master(c), d.name(*d.pins.port.get(p.raw())));
             }
         } else {
-            readers.push((pin_key(d, b"L", p), At::Pin(p)));
+            readers.push((pin_key(d, libs, b"L", p), At::Pin(p)));
         }
     }
     for &p in ports {
@@ -234,6 +264,14 @@ fn net_loads(
     }
 }
 
+/// The index of the first load whose key equals that of the one before it, in a sorted table.
+fn first_duplicate(sorted: &[Load]) -> Option<usize> {
+    sorted
+        .windows(2)
+        .position(|w| w[0].key == w[1].key)
+        .map(|i| i + 1)
+}
+
 fn mix(mut x: u64) -> u64 {
     x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
     x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -260,14 +298,14 @@ fn word(v: Val, w: u32, seed: u64) -> u64 {
     }
 }
 
-fn describe(d: &Design, pins: &Csr, net: NetId, v: Val) -> String {
+fn describe(d: &Design, pins: &Csr, dirs: &PortDirs, net: NetId, v: Val) -> String {
     match v {
         Val::Const(b) => format!("constant {}", u8::from(b)),
         Val::Src(_) => {
             let net_name = d.name(*d.nets.name.get(net.raw()));
             let driver = pins.row(net.index()).iter().find_map(|&p| {
                 let libs = d.libs.as_deref()?;
-                drives(d, libs, &port_dirs(d), p).then(|| {
+                drives(d, libs, dirs, p).then(|| {
                     format!(
                         "{}.{}",
                         d.name(*d.insts.name.get(d.pins.inst.get(p.raw()).raw())),
@@ -346,11 +384,14 @@ impl Check<NetlistSubject> for NetlistRefinement {
             }
             Ok(out)
         })?;
-        let all: Vec<_> = found.into_iter().flatten().collect();
+        let mut all: Vec<_> = found.into_iter().flatten().collect();
         if all.is_empty() {
             return Ok(Vec::new());
         }
+        // The runner reports at most 16; describe no more than that.
+        all.truncate(16);
         let (pins_old, pins_new) = (old.net_pins(), new.net_pins());
+        let (dirs_old, dirs_new) = (port_dirs(&old), port_dirs(&new));
         let mut out = Vec::new();
         for (key, what) in all {
             let l = &lb[lb.binary_search_by_key(&key, |x| x.key).unwrap_or(0)];
@@ -360,7 +401,7 @@ impl Check<NetlistSubject> for NetlistRefinement {
                     unit,
                     what: name,
                     pattern: 0,
-                    before: describe(&old, &pins_old, l.net, l.val),
+                    before: describe(&old, &pins_old, &dirs_old, l.net, l.val),
                     after: "no such load".to_owned(),
                 },
                 Some((p, bv, av)) => {
@@ -369,12 +410,35 @@ impl Check<NetlistSubject> for NetlistRefinement {
                         unit,
                         what: name,
                         pattern: p,
-                        before: describe(&old, &pins_old, l.net, bv),
-                        after: describe(&new, &pins_new, m.net, av),
+                        before: describe(&old, &pins_old, &dirs_old, l.net, bv),
+                        after: describe(&new, &pins_new, &dirs_new, m.net, av),
                     }
                 }
             });
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn load(key: u128) -> Load {
+        Load {
+            key,
+            at: At::Port(PortId::new(0)),
+            net: NetId::new(0),
+            val: Val::Const(false),
+        }
+    }
+
+    #[test]
+    fn a_key_twice_in_a_sorted_table_is_found_at_its_second_place() {
+        let t: Vec<Load> = [1, 2, 2, 3].into_iter().map(load).collect();
+        assert_eq!(first_duplicate(&t), Some(2));
+        let t: Vec<Load> = [1, 2, 3].into_iter().map(load).collect();
+        assert_eq!(first_duplicate(&t), None);
+        assert_eq!(first_duplicate(&[]), None);
     }
 }

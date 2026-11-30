@@ -1,0 +1,65 @@
+# RUN: netlist(insert_ties)
+# MUTATE: insert_ties.skip_load
+sc.netlist 1
+liberty ../../libs/ties.lib
+tech_lef ../../libs/ties.tlef
+cell_lef ../../libs/buf_1.lef
+cell_lef ../../libs/conb_1.lef
+cell_lef ../../libs/inv_1.lef
+module sub (y, z);
+  output y, z;
+  sky130_fd_sc_hd__buf_1 m0 (.A(1'b1), .X(y));
+  sky130_fd_sc_hd__buf_1 m1 (.A(1'b0), .X(z));
+endmodule
+module top (y, z, s0, s1);
+  output y, z, s0, s1;
+  sky130_fd_sc_hd__buf_1 l0 (.A(1'b1), .X(y));
+  sky130_fd_sc_hd__buf_1 l1 (.A(1'b1), .X(z));
+  sub u_sub (.y(s0), .z(s1));
+endmodule
+# CHECK: sc.netlist 1
+# CHECK-NEXT: liberty ../../libs/ties.lib
+# CHECK-NEXT: tech_lef ../../libs/ties.tlef
+# CHECK-NEXT: cell_lef ../../libs/buf_1.lef
+# CHECK-NEXT: cell_lef ../../libs/conb_1.lef
+# CHECK-NEXT: cell_lef ../../libs/inv_1.lef
+# CHECK-NEXT: module sub (y, z);
+# CHECK-NEXT:   output y;
+# CHECK-NEXT:   output z;
+# CHECK-NEXT:   wire tie_both_0_lo_net;
+# CHECK-NEXT:   wire tie_both_0_hi_net;
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_1 m0 (
+# CHECK-NEXT:     .A(tie_both_0_hi_net),
+# CHECK-NEXT:     .X(y)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_1 m1 (
+# CHECK-NEXT:     .A(tie_both_0_lo_net),
+# CHECK-NEXT:     .X(z)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__conb_1 tie_both_0 (
+# CHECK-NEXT:     .LO(tie_both_0_lo_net),
+# CHECK-NEXT:     .HI(tie_both_0_hi_net)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule
+# CHECK: module top (y, z, s0, s1);
+# CHECK-NEXT:   output y;
+# CHECK-NEXT:   output z;
+# CHECK-NEXT:   output s0;
+# CHECK-NEXT:   output s1;
+# CHECK-NEXT:   wire tie_hi_0_net;
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_1 l0 (
+# CHECK-NEXT:     .A(tie_hi_0_net),
+# CHECK-NEXT:     .X(y)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_1 l1 (
+# CHECK-NEXT:     .A(tie_hi_0_net),
+# CHECK-NEXT:     .X(z)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sub u_sub (
+# CHECK-NEXT:     .y(s0),
+# CHECK-NEXT:     .z(s1)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__conb_1 tie_hi_0 (
+# CHECK-NEXT:     .HI(tie_hi_0_net)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule

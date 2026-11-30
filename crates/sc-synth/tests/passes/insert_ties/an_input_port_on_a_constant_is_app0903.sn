@@ -1,0 +1,14 @@
+# RUN: netlist(insert_ties)
+# EXPECT-DIAG: APP0903
+sc.netlist 1
+liberty ../../libs/ties.lib
+tech_lef ../../libs/ties.tlef
+cell_lef ../../libs/buf_1.lef
+cell_lef ../../libs/conb_1.lef
+cell_lef ../../libs/inv_1.lef
+module top (a, y);
+  input a;
+  output y;
+  assign a = 1'b1;
+  sky130_fd_sc_hd__buf_1 g0 (.A(a), .X(y));
+endmodule

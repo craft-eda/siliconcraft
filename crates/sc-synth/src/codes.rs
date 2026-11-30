@@ -542,6 +542,11 @@ pub const SYN1604: Code = Code::note("SYN1604");
 /// A pin or port of a netlist is on a dead net or on a net of another module.
 pub const SYN1605: Code = Code::error("SYN1605");
 
+/// Two loads of a netlist have one name, so the self-check cannot pair them.
+pub const SYN1606: Code = Code::error("SYN1606");
+/// The commit of a netlist pass could not be taken back or its journal mark released.
+pub const SYN1607: Code = Code::error("SYN1607");
+
 /// The library has no tie cell for a constant that the design uses.
 pub const TIE_NO_CELL: Code = Code::error("APP0901");
 /// The tie cell named by the `tie.cell` knob does not give a needed constant.
@@ -1781,7 +1786,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1506,
         summary: "a pass test names a mutation that does not exist",
-        explanation: "A `MUTATE:` line of a pass test names a test-only fault of a pass: `fold.<fault>` for the compare rules of `canonicalise`, `width_reduce.<rule>` for the rules of `narrow` and `facts.<rule>` for its analysis. The name is none of them. The test fails before it runs. Severity: error.",
+        explanation: "A `MUTATE:` line of a pass test names a test-only fault of a pass: `fold.<fault>` for the compare rules of `canonicalise`, `width_reduce.<rule>` for the rules of `narrow` and `facts.<rule>` for its analysis, `dce.read_register` for `remove_unread`, and `insert_ties.wrong_value` and `insert_ties.skip_load` for `insert_ties`. The name is none of them. The test fails before it runs. Severity: error.",
     },
     CodeInfo {
         code: SYN1601,
@@ -1796,7 +1801,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1603,
         summary: "the result of a netlist pass changes what a load reads",
-        explanation: "The self-check paired each load of the netlist before a pass (an instance pin that is not an output, an output port) with the same load after it, by module, instance and pin name, and ran what each one reads on the same patterns: a constant, or the value of its driver. A load reads another value after the pass, or the load is gone. The message names the module, the load and the first pattern; the payload holds both values. The pass is a bug. The commit of the pass is taken back. This is a check of our own work; sign-off is the external checker. Severity: error.",
+        explanation: "The self-check paired each load of the netlist before a pass (an instance pin that is not an output, an output port) with the same load after it, by module, instance and pin name, and ran what each one reads on the same patterns: a constant, or its driver (named by module, instance, pin and master). The check is of the connectivity: it does not evaluate cell functions. A load reads another value after the pass, or the load is gone. The message names the module, the load and the first pattern; the payload holds both values. The pass is a bug. The commit of the pass is taken back. This is a check of our own work; sign-off is the external checker. Severity: error.",
     },
     CodeInfo {
         code: SYN1604,
@@ -1809,28 +1814,38 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The netlist verifier found an instance pin or a module port that is connected to a net that is dead or that belongs to another module than the instance or the port. The message names the pin or port and the net. The netlist is inconsistent: a command or pass left it so. Severity: error.",
     },
     CodeInfo {
+        code: SYN1606,
+        summary: "two loads of a netlist have one name",
+        explanation: "The self-check of a netlist pass pairs the loads of the input with those of the result by module, instance and pin name (or port name and bit). Two loads of one side have the same name, for example two instances of a module with one name, so the pairing is not decided and the result cannot be compared. The message names the module and the name. The commit of the pass is taken back. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1607,
+        summary: "the commit of a netlist pass could not be taken back",
+        explanation: "A pass on the netlist ran on a mark of the journal of the database. After a failed pass the mark could not take the commit back, or after a good pass the mark could not be released: the journal no longer holds the groups of the mark. This is an internal fault. The message of the failed pass says that the rollback failed, so the database may hold the commit of that pass. Severity: error.",
+    },
+    CodeInfo {
         code: TIE_NO_CELL,
         summary: "the library has no tie cell for a constant",
-        explanation: "`synth.insert_ties` found a constant net with a load, and no usable cell of the loaded libraries has an output that is that constant and no signal input. The cell is chosen by function, not by name or LEF class: it needs a Liberty output function that is constant, so a cell with a tie class in LEF and no such function is not found. A cell marked `dont_use` is skipped. Load a library that has a tie cell for the constant; the message names the constant, and says so when no library is loaded. Severity: error.",
+        explanation: "The pass `insert_ties` (command `synth.insert_ties`) found a constant net with a load, and no usable cell of the loaded libraries has an output that is that constant and no signal input. The cell is chosen by function, not by name or LEF class: it needs a Liberty output function that is constant, so a cell with a tie class in LEF and no such function is not found. A cell marked `dont_use` is skipped. Load a library that has a tie cell for the constant; the message names the constant, and says so when no library is loaded. Severity: error.",
     },
     CodeInfo {
         code: TIE_CELL_CHOICE,
         summary: "the tie.cell choice does not give the constant",
-        explanation: "The `tie.cell` knob of `synth.insert_ties` names a cell that is not in the loaded libraries, or has a signal input, or has no output that is the constant the design needs, or it gives one constant to more than one cell. One cell serves both constants only if it has an output for each. Change the knob or clear it to choose by function. The message names the cell and the constant. Severity: error.",
+        explanation: "The `tie.cell` knob of the pass `insert_ties` names a cell that is not in the loaded libraries, or has a signal input, or has no output that is the constant the design needs, or it gives one constant to more than one cell. One cell serves both constants only if it has an output for each. Change the knob or clear it to choose by function. The message names the cell and the constant. Severity: error.",
     },
     CodeInfo {
         code: TIE_CONSTANT_DRIVEN,
         summary: "a constant net has a driver",
-        explanation: "`synth.insert_ties` found a constant net that an instance output or an input port of its module also drives. A tie cell would add a second driver, so nothing is changed. Remove the driver or clear the constant mark. The message names the net and the driver. Severity: error.",
+        explanation: "The pass `insert_ties` (command `synth.insert_ties`) found a constant net that an instance output or an input port of its module also drives. A tie cell would add a second driver, so nothing is changed. Remove the driver or clear the constant mark. The message names the net and the driver. Severity: error.",
     },
     CodeInfo {
         code: TIE_CELL_FLAGGED,
         summary: "the tie.cell choice has the Liberty dont_use flag",
-        explanation: "The `tie.cell` knob of `synth.insert_ties` names a cell whose Liberty `dont_use` flag is set. An explicit choice wins over the flag, so the cell is used as named. The flag still keeps the cell out of the choice by function. The message names the cell. Severity: note.",
+        explanation: "The `tie.cell` knob of the pass `insert_ties` names a cell whose Liberty `dont_use` flag is set. An explicit choice wins over the flag, so the cell is used as named. The flag still keeps the cell out of the choice by function. The message names the cell. Severity: note.",
     },
     CodeInfo {
         code: TIE_CELL_EXCLUDED,
         summary: "the tie.cell choice is excluded by synth.dont_use",
-        explanation: "The `tie.cell` knob of `synth.insert_ties` names a cell that a pattern of the knob `synth.dont_use` matches. Both knobs are the user's own choice and they contradict each other, so neither wins. Remove the cell from one of them. The message names the cell. Severity: error.",
+        explanation: "The `tie.cell` knob of the pass `insert_ties` names a cell that a pattern of the knob `synth.dont_use` matches. Both knobs are the user's own choice and they contradict each other, so neither wins. Remove the cell from one of them. The message names the cell. Severity: error.",
     },
 ];

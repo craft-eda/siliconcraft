@@ -8,11 +8,15 @@
 //!
 //! The pass reads the design once (`plan`: the loads of the constant nets by one scan of the
 //! nets, the choice of the cells, then the groups of each module, one task per module, put
-//! together in module order) and writes it in one transaction (`apply`, serial: it is the
-//! edit, in proportion to the loads moved). The scan is serial and linear in the nets and
-//! pins; every other part of the plan is per module. Names are `tie_lo_<k>`, `tie_hi_<k>` and
-//! `tie_both_<k>`, each free in its module. The self-check is [`crate::netlist::NetlistRefinement`]: every
-//! load of the input reads the same constant afterwards (`crate::netlist::NetlistRefinement`).
+//! together in module order) and writes it in one transaction (`apply`, serial). The scan of
+//! the nets and pins is serial and linear in the design. `apply` is in proportion to the loads
+//! moved, plus one scan of the instance and net rows for the names that are taken
+//! (`used_names`, linear in the design and read-only; the names of a module that gets a cell
+//! are kept, the others are dropped). Names are `tie_lo_<k>`, `tie_hi_<k>` and `tie_both_<k>`,
+//! each free in its module. A constant net that a move empties and that is no `<const0>` or
+//! `<const1>` net (the net of an `assign`) loses its constant mark, so the writer states no
+//! second driver for its port. The self-check is [`crate::netlist::NetlistRefinement`]: every
+//! load of the input reads the same constant afterwards.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -156,8 +160,17 @@ impl Pass<NetlistSubject> for InsertTies {
             Err(diags) => return Err(first_error(env, diags, "reading synth.dont_use")),
         };
         let max_fanout = match usize::try_from(knobs.max_fanout) {
-            Ok(n) if n > 0 => n,
-            _ => usize::MAX,
+            Ok(0) => usize::MAX,
+            Ok(n) => n,
+            Err(_) => {
+                return Err(Diagnostic::new(
+                    sc_api::diag::API0004,
+                    format!(
+                        "knob `tie.max_fanout` expects an integer of at least 0, got {}",
+                        knobs.max_fanout
+                    ),
+                ));
+            }
         };
         let design = subject.design();
         let phase = env.live.phase("plan");
@@ -244,10 +257,12 @@ impl Group {
 }
 
 /// The tie cell for one value: the cell and the index of its output pin.
-#[derive(Clone, Copy)]
-struct Choice {
-    cell: LibCellId,
-    pin: usize,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Choice {
+    /// The library cell.
+    pub cell: LibCellId,
+    /// The index of its output pin in the master.
+    pub pin: usize,
 }
 
 struct Plan {
@@ -285,7 +300,11 @@ impl Plan {
 
 /// The tie cell for `value` among `masters`, chosen by function (`sc_synth::tie_cell` and
 /// `best_tie`): usable, smallest area, lowest ID.
-fn pick_from<'a>(
+///
+/// The pass picks its cell with this function; the tests of the rule call it on hand-built
+/// libraries.
+#[must_use]
+pub fn pick_from<'a>(
     masters: impl Iterator<Item = (LibCellId, &'a Master)>,
     value: bool,
     dont_use: &DontUse,
@@ -709,7 +728,7 @@ fn plan(
 /// The instance and net names of each module of `modules`, in one pass over each table, so
 /// the cost does not grow with the number of modules times the design (a uniquified design has
 /// a copy per instance).
-pub(crate) fn used_names(d: &Design, modules: &BTreeSet<u32>) -> BTreeMap<u32, BTreeSet<String>> {
+fn used_names(d: &Design, modules: &BTreeSet<u32>) -> BTreeMap<u32, BTreeSet<String>> {
     let mut out: BTreeMap<u32, BTreeSet<String>> =
         modules.iter().map(|&m| (m, BTreeSet::new())).collect();
     for i in 0..d.insts.len() {
@@ -738,6 +757,7 @@ fn apply(
     let modules: BTreeSet<u32> = plan.groups.iter().map(|g| g.module.raw()).collect();
     let mut used = used_names(d, &modules);
     let mut counters: BTreeMap<(u32, &str), u32> = BTreeMap::new();
+    let mut emptied: BTreeSet<NetId> = BTreeSet::new();
     for g in &plan.groups {
         let names = used.entry(g.module.raw()).or_default();
         let stem = match g.outs.as_slice() {
@@ -772,10 +792,24 @@ fn apply(
             t.connect(tie_pin, Some(net))?;
             for load in &o.loads {
                 match *load {
-                    Load::Pin(p) => t.connect(p, Some(net))?,
-                    Load::Port(p) => t.connect_port(p, Some(net))?,
+                    Load::Pin(p) => {
+                        emptied.extend(*d.pins.net.get(p.raw()));
+                        t.connect(p, Some(net))?;
+                    }
+                    Load::Port(p) => {
+                        emptied.extend(d.ports.net_of(p));
+                        t.connect_port(p, Some(net))?;
+                    }
                 }
             }
+        }
+    }
+    // Every load of a constant net is in the plan, so these nets are empty now. The shared
+    // `<const0>` and `<const1>` nets keep their mark; the net of an `assign` loses it, or the
+    // writer would state it as a second driver of its port.
+    for n in emptied {
+        if !d.name(*d.nets.name.get(n.raw())).starts_with("<const") {
+            t.set_net_constant(n, None)?;
         }
     }
     Ok(())

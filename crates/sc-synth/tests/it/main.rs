@@ -31,6 +31,7 @@ mod flat_sweep;
 mod gvn;
 mod host;
 mod import;
+mod insert_ties;
 mod keep;
 mod logic_opt;
 mod lower;

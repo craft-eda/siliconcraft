@@ -1,10 +1,13 @@
+//! Why this file is Rust: the command `synth.insert_ties` through the registry on the sky130
+//! library (the DEF and Bookshelf writers, the contract, the note on a placed design, the map knob
+//! `tie.cell`, the pipeline of the step). The pass itself is tested on IR text
+//! (`sc-synth/tests/passes/insert_ties`) and on hand-built libraries (`sc-synth/tests/it/insert_ties.rs`).
 #![allow(clippy::unwrap_used, reason = "test code")]
 
 use sc_api::diag::{Diagnostic, Severity};
 use sc_api::fact::Fact;
 use sc_api::knob::{KnobValue, Knobs};
 use sc_core::geom::{Orient, Point, Rect};
-use sc_db::library::{Function, PinDirection};
 use sc_db::{Db, PlaceStatus};
 use sc_kernel::Ctx;
 use sc_libbuild::LibFitKnobs;
@@ -68,32 +71,6 @@ fn sclib(reg: &Registry, dir: &std::path::Path, name: &str) -> String {
     });
     run(reg, "lib.build", &mut new_ctx(), p).unwrap();
     out
-}
-
-/// The library of `lib` with every tie cell marked `dont_use`, in `dir/<name>`.
-fn sclib_without_ties(lib: &str, dir: &std::path::Path, name: &str) -> String {
-    let bytes = std::fs::read(lib).unwrap();
-    let (mut library, input_hash, meta) = sc_db::library::format::decode(&bytes).unwrap();
-    let mut marked = 0;
-    for m in &mut library.masters {
-        let no_input = m.pins.iter().all(|p| p.direction != PinDirection::Input);
-        let constant_out = m.pins.iter().any(|p| {
-            p.direction == PinDirection::Output
-                && matches!(&p.function, Some(Function::TruthTable { vars, .. }) if vars.is_empty())
-        });
-        if no_input && constant_out {
-            m.dont_use = true;
-            marked += 1;
-        }
-    }
-    assert!(marked > 0, "the library has no tie cell to remove");
-    let out = dir.join(name);
-    std::fs::write(
-        &out,
-        sc_db::library::format::encode(&library, input_hash, &meta).unwrap(),
-    )
-    .unwrap();
-    out.display().to_string()
 }
 
 fn load(reg: &Registry, lib: &str) -> Ctx {
@@ -266,28 +243,6 @@ fn verilog_constants_reach_bookshelf() {
 }
 
 #[test]
-fn library_without_tie_cells_is_app0901() {
-    let reg = standard();
-    let dir = tempfile::tempdir().unwrap();
-    let full = sclib(&reg, dir.path(), "hd.sclib");
-    let lib = sclib_without_ties(&full, dir.path(), "none.sclib");
-    let mut ctx = netlist(&reg, dir.path(), &lib, LITERALS_V);
-    let before = ctx.db.snapshot();
-    let e = run(&reg, "synth.insert_ties", &mut ctx, json!({})).unwrap_err();
-    assert_eq!(e.code().as_str(), "APP0901", "{e:?}");
-    assert!(e.message.contains("constant 0"), "{}", e.message);
-    // Both constants are missing: the other error is emitted as an event.
-    let ev = events(&mut ctx);
-    assert_eq!(ev.len(), 1, "{ev:?}");
-    assert_eq!(ev[0].code().as_str(), "APP0901");
-    assert!(ev[0].message.contains("constant 1"), "{}", ev[0].message);
-    // The design is untouched.
-    let after = ctx.db.snapshot();
-    assert_eq!(before.epoch, after.epoch);
-    assert!(before.design.content_eq(&after.design));
-}
-
-#[test]
 fn sky130_tie_cell_in_the_knob_is_app0901() {
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
@@ -314,46 +269,6 @@ fn sky130_tie_cell_in_the_knob_is_app0901() {
 }
 
 #[test]
-fn second_run_changes_nothing() {
-    let reg = standard();
-    let dir = tempfile::tempdir().unwrap();
-    let lib = sclib(&reg, dir.path(), "hd.sclib");
-    let mut ctx = netlist(&reg, dir.path(), &lib, LITERALS_V);
-    run(&reg, "synth.insert_ties", &mut ctx, json!({})).unwrap();
-    let first = ctx.db.snapshot();
-    let out = run(&reg, "synth.insert_ties", &mut ctx, json!({})).unwrap();
-    assert_eq!(
-        out,
-        json!({
-            "ties_low": 0, "ties_high": 0, "ties_both": 0, "loads": 0, "cell_low": null, "cell_high": null,
-            "netlist": {
-            "cells": 4, "flops": 0, "latches": 0, "clock_gates": 0, "area_um2": 17.5168,
-            // Pins: 3 per gate, 2 for the tie cell. Nets: a, y, z and the nets of the ties.
-            // Depth: the tie cell, then the gate it drives. Fanout: the tied-high net.
-            "instance_pins": 11, "ports": 3, "nets": 7, "logic_depth": 2, "largest_fanout": 3,
-            "logic_depth_no_repeaters": 2,
-            // The `and2` with no output pin connected reads nothing: it is dead.
-            "dead_cells": 1, "dead_area_um2": 6.256,
-            "classes": {
-                "inverter": {"cells": 0, "area_um2": 0.0}, "buffer": {"cells": 0, "area_um2": 0.0},
-                "flop": {"cells": 0, "area_um2": 0.0}, "latch": {"cells": 0, "area_um2": 0.0},
-                "clock_gate": {"cells": 0, "area_um2": 0.0}, "other": {"cells": 0, "area_um2": 0.0},
-                "logic": {"cells": 4, "area_um2": 17.5168},
-            },
-            "cell_mix": {"inverters": 0, "buffers": 0, "flops": 0, "other": 4},
-            "flop_area_share": 0.0,
-            "flop_array_cells": 0, "flop_array_area_share": 0.0,
-            "array_memories": 0, "array_groupings_max": 0, "array_shared_pairs_min": 0,
-            "high_fanout_nets": 0, "high_fanout_net_share": 0.0,
-            },
-        })
-    );
-    let second = ctx.db.snapshot();
-    assert_eq!(first.epoch, second.epoch);
-    assert!(first.design.content_eq(&second.design));
-}
-
-#[test]
 fn runs_are_deterministic() {
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
@@ -368,25 +283,6 @@ fn runs_are_deterministic() {
     }
     assert_eq!(texts[0], texts[1]);
     assert!(designs[0].design.content_eq(&designs[1].design));
-}
-
-#[test]
-fn fanout_knob_splits_a_shared_tie() {
-    let reg = standard();
-    let dir = tempfile::tempdir().unwrap();
-    let lib = sclib(&reg, dir.path(), "hd.sclib");
-    let mut ctx = netlist(&reg, dir.path(), &lib, LITERALS_V);
-    ctx.env
-        .knobs
-        .insert("tie.max_fanout".into(), KnobValue::Int(2));
-    let out = run(&reg, "synth.insert_ties", &mut ctx, json!({})).unwrap();
-    // Without the knob three high loads share one tie; with 2 they make a tie of two and a
-    // tie of one.
-    assert_eq!(out["ties_high"], 2);
-    assert_eq!(out["ties_low"], 1);
-    assert_eq!(out["loads"], 4);
-    assert_eq!(constant_pins(&ctx), 0);
-    write_def(&reg, &mut ctx, &dir.path().join("o.def")).unwrap();
 }
 
 fn set_cells(ctx: &mut Ctx, cells: &[(&str, &str)]) {
@@ -418,63 +314,6 @@ fn named_cell_is_checked() {
     let out = run(&reg, "synth.insert_ties", &mut ctx, json!({})).unwrap();
     assert_eq!(out["cell_low"], "sky130_fd_sc_hd__conb_1");
     assert_eq!(out["cell_high"], "sky130_fd_sc_hd__conb_1");
-}
-
-#[test]
-fn constant_net_with_a_driver_is_app0903() {
-    let reg = standard();
-    let dir = tempfile::tempdir().unwrap();
-    let lib = sclib(&reg, dir.path(), "hd.sclib");
-    let v = "module top (a, y);\n  input a;\n  output y;\n  wire n;\n  assign n = 1'b1;\n  \
-        sky130_fd_sc_hd__inv_1 u1 (.A(a), .Y(n));\n  \
-        sky130_fd_sc_hd__buf_1 u2 (.A(n), .X(y));\nendmodule\n";
-    let mut ctx = netlist(&reg, dir.path(), &lib, v);
-    let before = ctx.db.snapshot();
-    let e = run(&reg, "synth.insert_ties", &mut ctx, json!({})).unwrap_err();
-    assert_eq!(e.code().as_str(), "APP0903", "{e:?}");
-    assert!(
-        e.message.contains("`n`") && e.message.contains("`u1`") && e.message.contains("`Y`"),
-        "{}",
-        e.message
-    );
-    let after = ctx.db.snapshot();
-    assert_eq!(before.epoch, after.epoch);
-}
-
-#[test]
-fn output_port_on_a_constant_gets_a_tie() {
-    let reg = standard();
-    let dir = tempfile::tempdir().unwrap();
-    let lib = sclib(&reg, dir.path(), "hd.sclib");
-    let v = "module top (a, y, z);\n  input a;\n  output y;\n  output z;\n  assign z = 1'b0;\n  \
-        sky130_fd_sc_hd__inv_1 u1 (.A(a), .Y(y));\nendmodule\n";
-    let mut ctx = netlist(&reg, dir.path(), &lib, v);
-    let out = run(&reg, "synth.insert_ties", &mut ctx, json!({})).unwrap();
-    assert_eq!(out["ties_low"], 1);
-    assert_eq!(out["loads"], 1);
-    let text = write_def(&reg, &mut ctx, &dir.path().join("o.def")).unwrap();
-    assert!(
-        text.contains("- tie_lo_0_net ( tie_lo_0 LO ) ( PIN z ) ;"),
-        "{text}"
-    );
-}
-
-#[test]
-fn tie_names_avoid_existing_names() {
-    let reg = standard();
-    let dir = tempfile::tempdir().unwrap();
-    let lib = sclib(&reg, dir.path(), "hd.sclib");
-    let v = "module top (a, y);\n  input a;\n  output y;\n  wire tie_hi_0_net;\n  \
-        sky130_fd_sc_hd__buf_1 tie_hi_1 (.A(a), .X(tie_hi_0_net));\n  \
-        sky130_fd_sc_hd__nand2_1 u1 (.A(tie_hi_0_net), .B(1'b1), .Y(y));\nendmodule\n";
-    let mut ctx = netlist(&reg, dir.path(), &lib, v);
-    run(&reg, "synth.insert_ties", &mut ctx, json!({})).unwrap();
-    let text = write_def(&reg, &mut ctx, &dir.path().join("o.def")).unwrap();
-    // `tie_hi_0` would need the net name `tie_hi_0_net`, and `tie_hi_1` is an instance.
-    assert!(
-        text.contains("- tie_hi_2 sky130_fd_sc_hd__conb_1"),
-        "{text}"
-    );
 }
 
 #[test]
@@ -527,4 +366,66 @@ fn contract() {
         ]
     );
     assert!(m.undoable);
+}
+
+/// The plan of a step that names `insert_ties` with these options.
+fn plan(options: &[(&str, KnobValue)]) -> std::sync::Arc<sc_api::pipeline::PipelinePlan> {
+    std::sync::Arc::new(sc_api::pipeline::PipelinePlan {
+        passes: vec![sc_api::pipeline::PassPlan {
+            name: "insert_ties".to_owned(),
+            options: options
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), v.clone()))
+                .collect(),
+        }],
+    })
+}
+
+#[test]
+fn the_options_of_the_pass_in_the_pipeline_win_over_the_knobs_of_the_step() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let lib = sclib(&reg, dir.path(), "hd.sclib");
+    let mut ctx = netlist(&reg, dir.path(), &lib, LITERALS_V);
+    ctx.env.pipeline = Some(plan(&[("tie.max_fanout", KnobValue::Int(2))]));
+    let out = run(&reg, "synth.insert_ties", &mut ctx, json!({})).unwrap();
+    assert_eq!(out["ties_high"], 2, "{out}");
+    assert_eq!(out["ties_low"], 1, "{out}");
+    assert_eq!(out["loads"], 4, "{out}");
+    assert_eq!(ctx.env.unread_option(), None, "the pass read its option");
+    // The knob of the step is untouched, and a step with no pipeline reads it.
+    let mut ctx = netlist(&reg, dir.path(), &lib, LITERALS_V);
+    let out = run(&reg, "synth.insert_ties", &mut ctx, json!({})).unwrap();
+    assert_eq!(out["ties_high"], 1, "{out}");
+}
+
+#[test]
+fn an_option_the_pass_does_not_read_is_reported_after_the_step() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let lib = sclib(&reg, dir.path(), "hd.sclib");
+    let mut ctx = netlist(&reg, dir.path(), &lib, LITERALS_V);
+    ctx.env.pipeline = Some(plan(&[("sat.inproc_conflicts", KnobValue::Int(5))]));
+    run(&reg, "synth.insert_ties", &mut ctx, json!({})).unwrap();
+    assert_eq!(
+        ctx.env.unread_option(),
+        Some(("insert_ties".to_owned(), "sat.inproc_conflicts".to_owned()))
+    );
+}
+
+#[test]
+fn a_pipeline_that_leaves_the_pass_out_changes_nothing() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let lib = sclib(&reg, dir.path(), "hd.sclib");
+    let mut ctx = netlist(&reg, dir.path(), &lib, LITERALS_V);
+    ctx.env.pipeline = Some(std::sync::Arc::new(sc_api::pipeline::PipelinePlan {
+        passes: Vec::new(),
+    }));
+    let before = ctx.db.snapshot();
+    let out = run(&reg, "synth.insert_ties", &mut ctx, json!({})).unwrap();
+    assert_eq!(out["loads"], 0, "{out}");
+    let after = ctx.db.snapshot();
+    assert_eq!(before.epoch, after.epoch);
+    assert!(before.design.content_eq(&after.design));
 }

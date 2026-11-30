@@ -96,13 +96,24 @@ pub trait Subject: Clone {
 
     /// Puts the subject back as it was when [`Subject::save`] gave `saved`, after a failed
     /// pass. The default replaces the subject by the saved value.
-    fn restore(&mut self, saved: Self) {
+    ///
+    /// # Errors
+    /// A diagnostic when the subject could not be put back; the runner adds it to the error of
+    /// the pass, so no message promises a rollback that failed.
+    fn restore(&mut self, saved: Self) -> Result<(), Diagnostic> {
         *self = saved;
+        Ok(())
     }
 
     /// The pass was kept: lets go of what [`Subject::save`] pinned. The default has nothing
     /// to release.
-    fn keep(&mut self, _saved: Self) {}
+    ///
+    /// # Errors
+    /// A diagnostic when what `save` pinned could not be released; the runner fails the pass
+    /// with it.
+    fn keep(&mut self, _saved: Self) -> Result<(), Diagnostic> {
+        Ok(())
+    }
 }
 
 /// A pass on a subject.
@@ -221,11 +232,17 @@ where
         env, pass, &meta, subject, &before, check, &codes, self_check,
     ) {
         Ok(report) => {
-            subject.keep(before);
+            subject.keep(before)?;
             Ok(report)
         }
-        Err(e) => {
-            subject.restore(before);
+        Err(mut e) => {
+            if let Err(r) = subject.restore(before) {
+                e.message = format!(
+                    "{}; the subject could not be put back: {}",
+                    e.message, r.message
+                );
+                env.emit(r);
+            }
             Err(e)
         }
     }

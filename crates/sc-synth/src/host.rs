@@ -11,14 +11,21 @@
 //!   IR pass `dce`. A nest (`modules(..)`) is refused (`SYN1505`): every pass here
 //!   already runs its units in parallel.
 //! - Netlist. [`run_netlist`] runs the pass `insert_ties` on a database that holds the netlist,
-//!   through the runner on a [`NetlistSubject`]. The text of a netlist (`sc.netlist 1`, the
-//!   library lines and structural Verilog) is read in `sc-cmd-pass`, which may read files.
+//!   through the runner on a [`crate::netlist::NetlistSubject`] (the database is lent for the call and is back
+//!   in place on every exit, a panic included). It takes a design, not a text: the text of a
+//!   netlist (`sc.netlist 1`, the library lines and structural Verilog) is read by
+//!   `sc_libbuild::netlist_text`, because this crate takes no file reader. Its options are
+//!   `max_fanout` (an integer from 0 to 1000000, `tie.max_fanout`) and `dont_use` (a list of
+//!   name patterns, `synth.dont_use`), and for the tests `cell`, a list of `name=low`,
+//!   `name=high` or `name=both` that is the map knob `tie.cell` (a flow sets the knob, not an
+//!   option, because a pipeline option cannot be a map).
 //! - Options. The options of a pass are the knobs of the pipeline text: `canonicalize` takes
 //!   one boolean for each compare rule (`arms`, `decoders`, `min_max`, `sub_compare`, `add_eq`,
 //!   `add_eq_shared`, `add_ult`; the rules `const_fold` to `or_eq_ult` have none) and `narrow`
 //!   takes `facts`. Another option, or a value of another type, is `SYN1504`.
 //! - Mutations. [`Mutation`] names the test-only fault hooks of the passes (`fold.<name>`,
-//!   `width_reduce.<rule>`, `facts.<rule>`). The pass tests run a case against a mutation and must see
+//!   `width_reduce.<rule>`, `facts.<rule>`, `dce.read_register`, `insert_ties.wrong_value` and
+//!   `insert_ties.skip_load`). The pass tests run a case against a mutation and must see
 //!   it fail; no command reads one.
 //! - Cost. One run reads the text, runs the passes one after the other (each in parallel inside)
 //!   and prints; nothing here loops over modules times the design.
@@ -34,7 +41,7 @@ use sc_word::{FactRule, FoldFlag, FoldMutation, FoldOpts, NarrowRule, WordIr};
 use crate::codes::{SYN1501, SYN1502, SYN1503, SYN1504, SYN1505, SYN1506};
 use crate::dce::{BitRefinement, BitSubject, Dce, DceFault};
 use crate::insert_ties::{InsertTies, TieFault, TieKnobs};
-use crate::netlist::{NetlistRefinement, NetlistSubject};
+use crate::netlist::{NetlistRefinement, with_subject};
 use crate::word::{WordRefinement, WordSubject};
 use crate::{Canonicalize, Gvn, WidthReduce};
 
@@ -430,7 +437,7 @@ pub const NETLIST_PASSES: &[PassMeta] = &[InsertTies::META];
 
 /// Runs the netlist pipeline `pipeline` (`netlist(insert_ties)`) on `db`, which holds the netlist
 /// (the text side, which reads files, is `sc-cmd-pass`). Each pass runs through the runner on a
-/// [`NetlistSubject`], with its self-check; a failed pass takes its commit back.
+/// [`crate::netlist::NetlistSubject`], with its self-check; a failed pass takes its commit back.
 ///
 /// # Errors
 /// `SYN1501` to `SYN1506` for the pipeline and the mutation, and whatever the runner and the
@@ -446,23 +453,17 @@ pub fn run_netlist(
             return Err(unknown_pass(s, NETLIST_PASSES));
         }
     }
-    let mut subject = NetlistSubject::new(std::mem::take(db));
-    let mut result = Ok(());
-    for spec in &specs {
-        let run = netlist_env(spec).and_then(|mut env| {
+    with_subject(db, |subject| {
+        for spec in &specs {
+            let mut env = netlist_env(spec)?;
             let mut pass = InsertTies::default();
             if let Some(Mutation::Ties(f)) = mutation {
                 pass.fault = Some(f);
             }
-            run_pass(&mut env, &mut pass, &mut subject, &NetlistRefinement).map(|_| ())
-        });
-        if let Err(e) = run {
-            result = Err(e);
-            break;
+            run_pass(&mut env, &mut pass, subject, &NetlistRefinement)?;
         }
-    }
-    *db = subject.into_db();
-    result
+        Ok(())
+    })
 }
 
 /// The environment of one netlist pass: the hosted defaults with the options of `spec` set
@@ -471,14 +472,52 @@ fn netlist_env(spec: &PassSpec) -> Result<Env, Diagnostic> {
     let mut env = env("pass.netlist");
     for (k, v) in &spec.options {
         let (knob, value) = match (k.as_str(), v) {
-            ("max_fanout", KnobValue::Int(_)) => ("tie.max_fanout", v.clone()),
-            ("dont_use", KnobValue::List(_)) => ("synth.dont_use", v.clone()),
-            ("max_fanout" | "dont_use", other) => {
+            ("max_fanout", KnobValue::Int(n)) if (0..=1_000_000).contains(n) => {
+                ("tie.max_fanout", v.clone())
+            }
+            ("max_fanout", KnobValue::Int(n)) => {
                 return Err(err(
                     SYN1504,
                     format!(
-                        "column {}: option `{k}` of `{}` has another type than {other:?}",
+                        "column {}: option `max_fanout` of `{}` is an integer from 0 to 1000000, not {n}",
                         spec.column, spec.name
+                    ),
+                ));
+            }
+            ("dont_use", KnobValue::List(_)) => ("synth.dont_use", v.clone()),
+            ("cell", KnobValue::List(items)) => {
+                let mut map = std::collections::BTreeMap::new();
+                for item in items {
+                    let Some((name, which)) = item
+                        .split_once('=')
+                        .filter(|(_, w)| ["low", "high", "both"].contains(w))
+                    else {
+                        return Err(err(
+                            SYN1504,
+                            format!(
+                                "column {}: option `cell` of `{}` lists `name=low`, `name=high` or `name=both`, not `{item}`",
+                                spec.column, spec.name
+                            ),
+                        ));
+                    };
+                    map.insert(name.to_owned(), which.to_owned());
+                }
+                ("tie.cell", KnobValue::Map(map))
+            }
+            ("max_fanout" | "dont_use" | "cell", other) => {
+                return Err(err(
+                    SYN1504,
+                    format!(
+                        "column {}: option `{k}` of `{}` is {}, not {other:?}",
+                        spec.column,
+                        spec.name,
+                        if k == "max_fanout" {
+                            "an integer"
+                        } else if k == "cell" {
+                            "a list of `name=low|high|both`"
+                        } else {
+                            "a list of strings"
+                        }
                     ),
                 ));
             }
@@ -486,7 +525,7 @@ fn netlist_env(spec: &PassSpec) -> Result<Env, Diagnostic> {
                 return Err(err(
                     SYN1504,
                     format!(
-                        "column {}: `{}` has no option `{k}`; the options are max_fanout and dont_use",
+                        "column {}: `{}` has no option `{k}`; the options are max_fanout, dont_use and cell",
                         spec.column, spec.name
                     ),
                 ));

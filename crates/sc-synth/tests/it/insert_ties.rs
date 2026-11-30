@@ -1,10 +1,12 @@
-//! Tests on hand-built libraries and designs. They need no external library files.
+//! Why this file is Rust: the pass `insert_ties` on hand-built libraries and designs (tie cells
+//! with several outputs, capacitance limits, flags and special classes) that an IR text cannot
+//! write, with the checks of the epoch and of the events. They need no external library files.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use sc_api::knob::{KnobValue, Knobs};
+use sc_api::knob::{KnobValue, Knobs as _};
 use sc_core::geom::Point;
 use sc_core::id::{FootprintId, LibCellId, ModuleId, NetId};
 use sc_db::library::{
@@ -13,30 +15,10 @@ use sc_db::library::{
 };
 use sc_db::{Db, LibSet, LoadedLib, MasterRef, PortDir};
 use sc_kernel::Ctx;
+use sc_pass::run_pass;
+use sc_synth::insert_ties::pick_from;
+use sc_synth::{DontUse, InsertTies, NetlistRefinement, TieKnobs, with_subject};
 use serde_json::json;
-
-use sc_synth::{DontUse, SynthKnobs};
-
-use sc_synth::{best_tie, tie_cell};
-
-use super::TieKnobs;
-
-struct Picked {
-    cell: LibCellId,
-}
-
-/// The tie cell for `value` among `masters`: the rule of the pass (`tie_cell` and `best_tie`).
-fn pick_from<'a>(
-    masters: impl Iterator<Item = (LibCellId, &'a Master)>,
-    value: bool,
-    dont_use: &DontUse,
-) -> Option<Picked> {
-    let ties: Vec<_> = masters
-        .filter_map(|(id, m)| tie_cell(id, m, dont_use))
-        .collect();
-    best_tie(&ties, value).map(|(cell, _)| Picked { cell })
-}
-use crate::{BuildId, Registry};
 
 fn pin(name: &str, dir: PinDirection, function: Option<bool>, cap_ff: f64) -> MasterPin {
     MasterPin {
@@ -240,31 +222,19 @@ fn unusable_cells_are_not_picked() {
 
 fn new_ctx() -> Ctx {
     let mut ctx = Ctx::new(Db::new());
-    // The command declares `synth.dont_use` and `synth.self_check_patterns` of the `synth`
-    // knobs, and `run.self_check`, so a step has only those.
-    let synth = SynthKnobs::defs()
+    for d in sc_synth::dev_knob_defs()
         .into_iter()
-        .filter(|d| d.name == "synth.dont_use" || d.name == "synth.self_check_patterns");
-    let run = sc_synth::RunSelfCheck::defs();
-    for d in TieKnobs::defs().into_iter().chain(synth).chain(run) {
+        .chain(TieKnobs::defs())
+    {
         ctx.env.knobs.insert(d.name, d.default);
     }
-    // The self-check runs, so the runner raises no `SYN1604` note.
-    ctx.env
-        .knobs
-        .insert("run.self_check".into(), KnobValue::Bool(true));
     ctx
-}
-
-fn standard() -> Registry {
-    Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap()
 }
 
 /// A design with the library `masters` and the modules `top` (and `sub`, instantiated by
 /// `top`).
 struct Built {
     ctx: Ctx,
-    reg: Registry,
     top: ModuleId,
     sub: ModuleId,
     libs: Arc<LibSet>,
@@ -281,7 +251,6 @@ fn built(masters: Vec<Master>) -> Built {
     let libs = ctx.db.snapshot().design.libs.clone().unwrap();
     Built {
         ctx,
-        reg: standard(),
         top,
         sub,
         libs,
@@ -306,10 +275,20 @@ impl Built {
     }
 
     fn run(&mut self) -> Result<serde_json::Value, sc_api::diag::Diagnostic> {
-        self.reg
-            .command("synth.insert_ties")
-            .unwrap()
-            .run_json(&mut self.ctx, json!({}))
+        let mut pass = InsertTies::default();
+        let ctx = &mut self.ctx;
+        with_subject(&mut ctx.db, |s| {
+            run_pass(&mut ctx.env, &mut pass, s, &NetlistRefinement)
+        })?;
+        let r = &pass.report;
+        Ok(json!({
+            "ties_low": r.ties_low,
+            "ties_high": r.ties_high,
+            "ties_both": r.ties_both,
+            "loads": r.loads,
+            "cell_low": r.cell_low,
+            "cell_high": r.cell_high,
+        }))
     }
 
     /// The net of the pin `A` of the instance `inst`.

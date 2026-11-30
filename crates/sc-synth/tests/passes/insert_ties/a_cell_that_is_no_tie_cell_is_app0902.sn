@@ -1,0 +1,12 @@
+# RUN: netlist(insert_ties{cell=["sky130_fd_sc_hd__buf_1=low"]})
+# EXPECT-DIAG: APP0902
+sc.netlist 1
+liberty ../../libs/ties.lib
+tech_lef ../../libs/ties.tlef
+cell_lef ../../libs/buf_1.lef
+cell_lef ../../libs/conb_1.lef
+cell_lef ../../libs/inv_1.lef
+module top (y);
+  output y;
+  sky130_fd_sc_hd__buf_1 g0 (.A(1'b0), .X(y));
+endmodule

@@ -241,6 +241,8 @@ fn netlist_same_function(before: &NetlistText, after: &NetlistText) -> Res<()> {
     let key = |d: &sc_db::Design, p: u32| {
         let inst = *d.pins.inst.get(p);
         (
+            d.name(*d.modules.name.get(d.insts.parent.get(inst.raw()).raw()))
+                .to_owned(),
             d.name(*d.insts.name.get(inst.raw())).to_owned(),
             d.name(*d.pins.port.get(p)).to_owned(),
         )
