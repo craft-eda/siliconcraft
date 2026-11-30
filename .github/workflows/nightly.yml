@@ -44,7 +44,8 @@ jobs:
           branch: docs-site
           folder: docs/site/dist
           clean: true
-          force: false
+          force: true
+          single-commit: true
           commit-message: "docs(site): publish generated documentation"
 
   frontend-check:
