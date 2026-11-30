@@ -546,20 +546,18 @@ impl Model {
 
     /// The output of a register or latch.
     ///
-    /// Under independence, with `a = P(next = 1 | q = 0)` and `b = P(next = 0 | q = 1)` from the
-    /// next-state function with its own state fixed, the state is a two-state chain: its
-    /// probability is `p = a / (a + b)` and it changes per capture with the probability
-    /// `2ab / (a + b)` (for a next state that does not read the state this is `p = P(D)` and
-    /// `2p(1-p)`). A flop captures at half the toggle rate of its clock, so its density is that
-    /// probability times `d_clk / 2`. A register that never changes (`a + b = 0`) has no
-    /// stationary probability: it takes `power.input_duty`, density 0, and counts as a default.
+    /// The state probability is the stationary one of the two-state chain, `p = a / (a + b)` with
+    /// `a = P(next = 1 | q = 0)` and `b = P(next = 0 | q = 1)` from the next-state function with
+    /// its own state fixed. A register that never changes (`a + b = 0`) has no stationary
+    /// probability: it takes `power.input_duty`, density 0, and counts as a default.
     ///
-    /// Our own bound: when no assignment of the other inputs makes the register toggle by
-    /// itself (`N(0) = 1` and `N(1) = 0`), every change of the output follows a change of an
-    /// input, so the density is at most `d_in`, the density of the next-state function over
-    /// its non-state inputs. A latch is open while its enable is 1: it passes the data while
-    /// open and catches up with the data of the closed phase at each opening, so under the same
-    /// independence `d = d_in P(G) + changes * d_G / 2`, at most `d_in` (our own rule).
+    /// A flop changes at a capture with the probability of [`Table::register_change`]: the
+    /// next-state function with the state of the previous capture as an input, the other inputs
+    /// as two-state processes over two captures. The density is that probability times the
+    /// capture rate, half the toggle rate of its clock. A latch is open while its enable is 1: it
+    /// passes the data while open and catches up with the data of the closed phase at each
+    /// opening, so under independence `d = d_in P(G) + changes * d_G / 2`, at most `d_in` plus
+    /// the probability that it toggles by itself times `d_G / 2` (our own rule).
     fn eval_seq(&self, rd: &Rd<'_>, net: u32, cls: &Class, source: ActivitySource) -> Activity {
         let Some(rec) = self.seq_rec(cls) else {
             return rd.acts[net as usize];
@@ -602,17 +600,17 @@ impl Model {
             .iter()
             .any(|&l| l != NONE && self.class[l as usize].is_clock);
         let d_in = self.density(t, clocked, &probs[..nv], &dens[..nv]);
-        // Our own bound for every register: a change of the output that no input change
-        // causes needs an input assignment that makes the register toggle by itself, at that
-        // capture or the one before, so the density is at most `d_in` plus the probability of
-        // such an assignment times the capture rate. It is `d_in` for a register that cannot
-        // toggle by itself, and no bound for a toggle flop (`flips = 1`).
         let capture = d_clk / 2.0;
-        let bound = d_in + t.flips(0, &probs[..nv]) * capture;
         let d_state = if rec.latch {
+            // Our own bound for a latch: a change of the output that no input change causes
+            // needs an input assignment that makes it toggle by itself, so the density is at
+            // most `d_in` plus the probability of such an assignment times the capture rate.
+            let bound = d_in + t.flips(0, &probs[..nv]) * capture;
             (d_in * p_clk + changes * capture).min(bound)
+        } else if capture > 0.0 {
+            t.register_change(&probs[..nv], &dens[..nv], 1.0 / capture) * capture
         } else {
-            (changes * capture).min(bound)
+            0.0
         };
         make(
             self.eval_pins(&fwd, cls.inst, out, Some((p, d_state))),

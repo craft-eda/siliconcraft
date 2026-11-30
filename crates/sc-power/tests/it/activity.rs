@@ -128,29 +128,24 @@ fn clock_net_toggles_twice_per_period() {
     close(c.prob, 0.25);
 }
 
-/// A flop is not a buffer for the activity: its output holds the probability of the data, and
-/// toggles at most once per capture, with the probability 2 p (1 - p) under temporal
-/// independence, or as often as the data when that is less.
+/// A flop is not a buffer for the activity: its output holds the probability of the data and
+/// changes at a capture when the data differs from the one of the capture before, so its
+/// density is the change density of the data (at most `2 min(p, 1 - p)` per capture).
 #[test]
 fn register_output_uses_the_sequential_rule() {
     let snap = design(CLK_TREE, SDC);
-    // Capture rate: half the 0.2 toggles per ns of the clock, 0.1 per ns.
-    let capture = 0.1;
+    // Capture rate: half the 0.2 toggles per ns of the clock, 0.1 per ns; a period of 10 ns.
     let (a, _) = run(&snap, &[("d", 0.5, 0.3)]);
     let q = act(&snap, &a, "q");
     close(q.prob, 0.3);
-    // The data toggles 0.5 per ns, more than a period of 10 ns allows a signal of probability
-    // 0.3 (at most 2 * 0.3 per period, 0.06 per ns), and more than temporal independence
-    // allows: 2 * 0.3 * 0.7 * 0.1.
-    close(q.density, 2.0 * 0.3 * 0.7 * capture);
-    assert!(q.density < 0.06);
+    // The data toggles 0.5 per ns, more than a signal of probability 0.3 can change per
+    // capture (at most 2 * 0.3): 0.6 per capture, 0.06 per ns.
+    close(q.density, 0.06);
     assert_eq!(q.source, ActivitySource::Propagated);
-    // Slow data passes at its own rate.
+    // Slow data passes at its own rate: the plain flop has the density of its data.
     let (a, _) = run(&snap, &[("d", 0.01, 0.3)]);
     close(act(&snap, &a, "q").density, 0.01);
-    // Through the flop the density does not follow the combinational rule even for a buffer
-    // value: a data density of 0.06 would give 0.06 (the bound of the period for a signal of
-    // probability 0.3: the buffer passes the data density up to it).
+    // A buffer passes the data density up to the same bound.
     let snap2 = design(
         "module top(input clk, input d, output q);\n\
          sky130_fd_sc_hd__buf_1 b (.A(d), .X(q));\nendmodule\n",
@@ -175,8 +170,9 @@ fn gated_clock_follows_enable() {
     close(g.density, 0.2 * 0.25);
     close(g.prob, 0.5 * 0.25);
     assert_eq!(g.source, ActivitySource::Clock);
-    // The register on the gated clock captures at the gated rate: 2 * 0.5 * 0.5 * 0.025.
-    close(act(&snap, &a, "q").density, 2.0 * 0.25 * 0.025);
+    // The register on the gated clock captures at the gated rate 0.025 per ns; data of
+    // probability 0.5 at the largest rate changes at every capture.
+    close(act(&snap, &a, "q").density, 0.025);
     // An always-enabled gate passes the clock.
     let (a, _) = run(&snap, &[("en", 0.0, 1.0)]);
     close(act(&snap, &a, "g").density, 0.2);
@@ -387,8 +383,8 @@ fn a_wave_of_many_chunks_is_identical_at_1_and_8_threads() {
     let st = one.1;
     assert!(st.widest_wave_chunks > 4, "{st:?}");
     // The values are those of the order: the gate passes the clock (0.2 per ns), a flop on it
-    // captures 0.1 per ns, changes with the probability 2 * 0.5 * 0.5 = 0.5, so 0.05 per ns;
-    // the fast data does not bound it, and the flops behind pass what the first one gives.
+    // captures 0.1 per ns; data of probability 0.5 at the largest rate changes at every
+    // capture, so 0.1 per ns, and the flops behind pass what the first one gives.
     let (a, _) = run_at(1, || {
         propagate_with(&t, &snap, &PowerKnobs::default(), &user, &Job::new(None), 6).unwrap()
     })
@@ -397,7 +393,7 @@ fn a_wave_of_many_chunks_is_identical_at_1_and_8_threads() {
         close(act(&snap, &a, &format!("g{i}")).density, 0.2);
         for q in ["a", "b", "c"] {
             let x = act(&snap, &a, &format!("q{i}{q}"));
-            close(x.density, 0.05);
+            close(x.density, 0.1);
             close(x.prob, 0.5);
         }
     }
@@ -554,18 +550,20 @@ fn a_counter_settles_in_one_sweep_per_bit() {
     }
 }
 
-/// An enable flop changes only when its enable is 1 and the data differs: `e * 2p(1-p)` per
-/// capture, whatever the density of the data. The state is not a data input.
+/// An enable flop with an enable that holds from one capture to the next changes when the
+/// enable is 1 and the data changed: `P(en)` times the change probability of the data.
 #[test]
 fn an_enable_flop_changes_with_its_enable() {
     let v = "module top(input clk, input d, input de, output q);\n\
         sky130_fd_sc_hd__edfxtp_1 f (.CLK(clk), .D(d), .DE(de), .Q(q));\nendmodule\n";
     let snap = design(v, SDC);
-    // Capture rate 0.1 per ns; e = 0.1, p = 0.3: 0.1 * 2 * 0.3 * 0.7 * 0.1.
-    let (a, _) = run(&snap, &[("d", 0.5, 0.3), ("de", 0.001, 0.1)]);
+    // Capture rate 0.1 per ns, a period of 10 ns. The data changes with the probability 0.1
+    // per capture (0.01 per ns, p = 0.3), the enable is 1 with the probability 0.1 and holds:
+    // 0.1 * 0.1 per capture, 0.001 per ns.
+    let (a, _) = run(&snap, &[("d", 0.01, 0.3), ("de", 0.0, 0.1)]);
     let q = act(&snap, &a, "q");
     close(q.prob, 0.3);
-    close(q.density, 0.1 * 2.0 * 0.3 * 0.7 * 0.1);
+    close(q.density, 0.1 * 0.1 * 0.1);
     // An enable that is always 0 keeps the state: no stationary probability, so the default,
     // counted as such, and density 0.
     let (a, _) = run(&snap, &[("d", 0.5, 0.3), ("de", 0.0, 0.0)]);
@@ -573,9 +571,9 @@ fn an_enable_flop_changes_with_its_enable() {
     close(q.density, 0.0);
     close(q.prob, 0.5);
     assert_eq!(q.source, ActivitySource::Default);
-    // An enable that is always 1 is a plain flop.
+    // An enable that is always 1 is a plain flop: 0.6 per capture for fast data.
     let (a, _) = run(&snap, &[("d", 0.5, 0.3), ("de", 0.0, 1.0)]);
-    close(act(&snap, &a, "q").density, 2.0 * 0.3 * 0.7 * 0.1);
+    close(act(&snap, &a, "q").density, 0.06);
 }
 
 /// A hold multiplexer in front of a flop is the same register: the select is the enable.
@@ -586,16 +584,22 @@ fn a_hold_loop_through_a_multiplexer_is_an_enable_flop() {
         sky130_fd_sc_hd__mux2_1 m (.A0(q), .A1(din), .S(sel), .X(d));\n\
         sky130_fd_sc_hd__dfrtp_1 f (.CLK(clk), .D(d), .RESET_B(rst), .Q(q));\nendmodule\n";
     let snap = design(v, SDC);
+    // The select changes with the probability 0.01 per capture (h = 0.005): the joint
+    // probabilities of (sel, sel at the next capture) are 0.895, 0.005, 0.005, 0.095. The data
+    // (p = 0.3) changes with the probability 0.6. The state changes when the select is 1 at
+    // both captures and the data differs from the state: 0.095 * 0.6 = 0.057; or when it is 0
+    // then 1 and the data differs from the held state: 0.005 * (0.7 * 0.3 + 0.3 * 0.7) =
+    // 0.0021; 0.0591 per capture, 0.00591 per ns.
     let (a, _) = run(&snap, &[("din", 0.5, 0.3), ("sel", 0.001, 0.1)]);
     let q = act(&snap, &a, "q");
     close(q.prob, 0.3);
-    close(q.density, 0.1 * 2.0 * 0.3 * 0.7 * 0.1);
+    close(q.density, 0.00591);
     let st = a.solve();
     assert_eq!((st.components, st.largest), (1, 2), "{st:?}");
 }
 
 /// A flop that inverts its own output toggles at every capture without any input changing: the
-/// bound by the density of the inputs does not apply.
+/// density of the inputs does not bound it (1 per capture, 0.1 per ns).
 #[test]
 fn a_toggle_flop_is_not_bounded_by_its_inputs() {
     let v = "module top(input clk, output q);\n\
@@ -1025,11 +1029,15 @@ fn a_latch_free_gate_with_an_enable_from_its_own_registers_is_no_loop() {
     close(act(&snap, &a, "q").density, 0.0);
 }
 
-/// The bound of a register by the density of its inputs is `d_in` plus the probability that an
-/// input assignment makes it toggle by itself times the capture rate (0.1 per ns): continuous
-/// in that probability, `d_in` when it is 0, the rate of the rule when it is large.
-/// `D = s ? din : (q xor t)`; `s` and `din` at 0.5 and 0.001 per ns, so `d_in = 0.001`; the
-/// rate is `(0.25 + 0.5 P(t)) * 0.1` and the toggling probability `0.5 P(t)`.
+/// A register that holds, or toggles when a static input `t` is 1: `D = s ? din : (q xor t)`
+/// with `s` and `din` at 0.001 per ns and probability 0.5 (a change with the probability 0.01
+/// per capture, h = 0.005; a capture every 10 ns). With `t = 0` the register holds, and
+/// changes per capture with `0.495 * 0.01` (the select 1 twice, the data changed) plus
+/// `0.005 * 0.5` (the select 0 then 1, the data differs from the held value): 0.00745. With
+/// `t = 1` it toggles when the select is 0 (0.5), and when the select is 1 twice the data
+/// changed (`0.495 * 0.01`), or the select was 0 and the state is the inverse of its
+/// predecessor (`0.005 * 0.5`): 0.50745. A static `t` with probability `pt` mixes the two
+/// linearly, so the density is continuous in `pt`.
 #[test]
 fn the_bound_of_a_register_is_continuous_in_its_self_toggling() {
     let v = "module top(input clk, input s, input din, input t, output q);\n\
@@ -1043,13 +1051,11 @@ fn the_bound_of_a_register_is_continuous_in_its_self_toggling() {
             &snap,
             &[("s", 0.001, 0.5), ("din", 0.001, 0.5), ("t", 0.0, pt)],
         );
-        let rate = (0.25 + 0.5 * pt) * 0.1;
-        let bound = 0.001 + 0.5 * pt * 0.1;
+        let per_capture = 0.00745 + pt * (0.50745 - 0.00745);
         let q = act(&snap, &a, "q");
         close(q.prob, 0.5);
         assert!(
-            // The inputs change a little in the same period: second order in 0.01 per ns.
-            (q.density - rate.min(bound)).abs() < 1e-5,
+            (q.density - per_capture * 0.1).abs() < 1e-12,
             "pt {pt}: {q:?}"
         );
     }
@@ -1463,4 +1469,37 @@ fn reconvergent_fan_out_is_taken_as_independent() {
     let y = act(&snap, &a, "y");
     close(y.prob, 0.25);
     close(y.density, 0.375);
+}
+
+/// The change probability of a register per capture, by hand.
+#[test]
+fn register_change_of_a_plain_toggle_enable_and_counter_flop() {
+    let reg = |bits: u64, vars: usize| {
+        let vars = (0..vars)
+            .map(|i| {
+                if i == 0 {
+                    FnVar::State(0)
+                } else {
+                    FnVar::Pin(u16::try_from(i - 1).unwrap())
+                }
+            })
+            .collect();
+        Table::of(&Function::TruthTable { vars, bits }).unwrap()
+    };
+    let change = |t: &Table, p: &[f64], d: &[f64]| t.register_change(p, d, 1.0);
+    // Plain flop, next = D (variable 1): the change density of D, here 2h = 0.5.
+    let plain = reg(0b1100, 2);
+    close(change(&plain, &[0.5, 0.5], &[0.0, 0.5]), 0.5);
+    // Toggle flop, next = !q: 1 whatever the state probability.
+    let toggle = reg(0b01, 1);
+    close(change(&toggle, &[0.3], &[0.0]), 1.0);
+    // Enable flop, next = en ? D : q (variables q, en, D), with a static enable of
+    // probability 0.4 and data of probability 0.5 that changes with the probability 0.5:
+    // 0.4 * 0.5.
+    let enable = reg(0b1110_0010, 3);
+    close(change(&enable, &[0.5, 0.4, 0.5], &[0.0, 0.0, 0.5]), 0.2);
+    // Bit 1 of a counter, next = q1 xor q0 (variables q1, q0): q0 alternates every capture
+    // (p = 0.5, one change per capture), so the bit changes when q0 = 1: 0.5.
+    let bit1 = reg(0b0110, 2);
+    close(change(&bit1, &[0.5, 0.5], &[0.0, 1.0]), 0.5);
 }

@@ -170,6 +170,64 @@ impl Table {
         ((2.0 * prob - 2.0 * both) / period).max(0.0)
     }
 
+    /// The probability that a register changes at a capture, for the next-state function `self`
+    /// with the stored state as variable 0, the state probability `p[0]`, and the probabilities
+    /// and densities of the other variables per capture period `period`.
+    ///
+    /// The state `q` at the previous capture is an independent input with the probability
+    /// `p[0]`; the other inputs are two-state processes as in [`Table::change_density`], with
+    /// the values `x0` of the previous capture and `x1` of this one. The register holds
+    /// `s = N(q, x0)` and takes `N(s, x1)`, so
+    /// `P(change) = sum_s sum_{x0, x1} A_s(x0) J(x0, x1) B_s(x1)` with
+    /// `A_s(x0) = sum_q P(q) [N(q, x0) = s]` and `B_s(x1) = [N(s, x1) != s]`. A function that
+    /// does not read the state gives the change density of the data times `period`; a toggle
+    /// flop gives 1; an enable flop with an enable that holds across captures gives `P(en)`
+    /// times the change probability of the data.
+    ///
+    /// # Panics
+    /// When `p` or `d` has fewer entries than the function has variables.
+    #[must_use]
+    pub fn register_change(&self, probs: &[f64], dens: &[f64], period: f64) -> f64 {
+        let nvars = self.vars.len();
+        assert!(
+            probs.len() >= nvars && dens.len() >= nvars && nvars >= 1,
+            "an activity for every variable"
+        );
+        let rows = 1_usize << (nvars - 1);
+        let state = probs[0].clamp(0.0, 1.0);
+        let weight = [1.0 - state, state];
+        let mut total = 0.0;
+        for s in 0..2_usize {
+            let value = |r: usize| usize::from(self.bit(r));
+            let before: Vec<f64> = (0..rows)
+                .map(|x| {
+                    (0..2_usize)
+                        .filter(|&q| value(2 * x + q) == s)
+                        .map(|q| weight[q])
+                        .sum()
+                })
+                .collect();
+            let mut y: Vec<f64> = (0..rows)
+                .map(|x| if value(2 * x + s) == s { 0.0 } else { 1.0 })
+                .collect();
+            for i in 1..nvars {
+                let pi = probs[i].clamp(0.0, 1.0);
+                let rise = (dens[i].max(0.0) * period).min(2.0 * pi.min(1.0 - pi)) / 2.0;
+                let (j00, j01, j11) = (1.0 - pi - rise, rise, pi - rise);
+                let bit = 1_usize << (i - 1);
+                for r in 0..rows {
+                    if r & bit == 0 {
+                        let (lo, up) = (y[r], y[r | bit]);
+                        y[r] = j00 * lo + j01 * up;
+                        y[r | bit] = j01 * lo + j11 * up;
+                    }
+                }
+            }
+            total += before.iter().zip(&y).map(|(x, z)| x * z).sum::<f64>();
+        }
+        total.clamp(0.0, 1.0)
+    }
+
     /// The probability, over the other variables, that the output is 1 with variable `state`
     /// at 0 and 0 with it at 1: an input assignment for which a register whose stored state
     /// is that variable toggles by itself. The probability of variable `state` is not read.

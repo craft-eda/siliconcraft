@@ -44,16 +44,33 @@ It is evaluated exactly with one sweep of the $2 \times 2$ matrix of each input 
 
 **Why the change density.** Najm's sum counts simultaneous input changes as separate output changes. On deep logic (a network of XOR cells) the density then grows with the depth and passes the clock rate: on the contest design `aes_cipher_top` it reached 62 toggles per ns on a clock of 4 per ns, and the power was 2.8 times the reference. The change density is at most $2\min(P, 1-P)/T$ by construction. The rule, with the period of the fastest clock of the mode (1 ns with no clock), is the one of the reference tool [@opensta-power-activity]. Example: an AND of two inputs with probability 0.25 and densities 1.062 and 1.071 per ns at $T$ = 0.25 ns has $(0.125 - 2 \cdot 0.11725 \cdot 0.116125) / 0.25 = 0.391$ per ns; Najm's sum gives 0.533. The tests of `sc-power` hold the hand cases (AND, OR, XOR, INV, a multiplexer, a chain of three gates). Reconvergent fan-out is not tracked: the inputs of a gate are independent, so `a AND NOT a` has the activity of an AND of two independent inputs, not 0. The period is that of the fastest clock of the mode; the reference tool takes the fastest clock that launches the inputs of the function.
 
-**Evidence.** `aes_cipher_top` of the ISPD 2026 contest (ASAP7, 250 ps clock, the input netlist, the full RC SPEF of the global-route estimate, the default input activity), `power.report` against `report_power` of the reference tool on the same SPEF:
+**Evidence.** `aes_cipher_top` of the ISPD 2026 contest (ASAP7, 250 ps clock, the default input activity), `power.report` against `report_power` of the reference tool, both on the full RC SPEF of the global-route estimate of each netlist. The first table is the input netlist before and after the change density:
 
-| | Najm sum | change density | reference tool |
+| Input netlist | Najm sum | change density | reference tool |
 |---|---|---|---|
-| Internal (mW) | 20.08 | 9.02 | 8.64 |
-| Switching (mW) | 17.47 | 5.61 | 5.06 |
+| Internal (mW) | 20.08 | 8.47 | 8.64 |
+| Switching (mW) | 17.47 | 5.07 | 5.06 |
 | Leakage (mW) | 0.129 | 0.129 | 0.109 |
-| Sum of the net densities (per ns) | 32339 | 8139 | 7548 |
+| Sum of the net densities (per ns) | 32339 | 7539 | 7548 |
 
-The median density ratio per net is 1.01 (p90 1.13), and the probabilities agree to 0.001. The remaining gap is in the register outputs: a flop that can toggle by itself has the density bound $d_\mathrm{in} + P_\mathrm{self} f_\mathrm{capture}$ here (see Registers), and at most $d_\mathrm{in}$ in the reference tool. With the term $P_\mathrm{self} f_\mathrm{capture}$ left out, internal power is 2.4 % and switching power 0.8 % below the reference tool. The leakage differs by the rule of the last row of the table of differences (19 % on this design).
+The three netlists with the rule of this page (mW):
+
+| Netlist | Part | Here | Reference tool | Difference |
+|---|---|---|---|---|
+| Input | internal | 8.468 | 8.640 | -2.0 % |
+| | switching | 5.066 | 5.060 | +0.1 % |
+| | leakage | 0.1294 | 0.109 | +18.7 % |
+| | all | 13.664 | 13.800 | -1.0 % |
+| Baseline | internal | 8.171 | 8.170 | 0.0 % |
+| | switching | 5.432 | 5.420 | +0.2 % |
+| | leakage | 0.1475 | 0.124 | +19.0 % |
+| | all | 13.751 | 13.700 | +0.4 % |
+| Repaired by this tool | internal | 7.897 | 7.900 | 0.0 % |
+| | switching | 5.231 | 5.220 | +0.2 % |
+| | leakage | 0.1354 | 0.114 | +18.8 % |
+| | all | 13.263 | 13.200 | +0.5 % |
+
+On the input netlist the net densities have the median ratio 1.00 (p10 0.98, p90 1.02) and the probabilities agree to 0.001. The residual of the internal power there (-2.0 %) is in the registers (5.369 against 5.530 mW, -2.9 %; the combinational cells are -0.3 %). The suspected cause is the feedback registers (scan flops with a hold path), where the reference tool does not follow the state (see Registers); it is not isolated. The leakage differs by the rule of the last row of the table of differences.
 
 **Input default.** An input port with no value of its own toggles 0.1 times per cycle of the fastest clock, with duty 0.5 (`power.input_activity`, `power.input_duty`). This is the convention of the reference tool [@opensta-commands], not of the literature. The academic convention is random inputs, which are 1 half of the time and toggle 0.5 times per cycle [@ghosh-switching-activity, Sec. 4.2]. With no clock defined the default density is 0, as the reference tool documents, and a note says so (`PWR0006`). A note counts the nets that took a default (`PWR0001`).
 
@@ -71,12 +88,26 @@ The median density ratio per net is 1.01 (p90 1.13), and the probabilities agree
 
 A note says the mode is on and how many nets took the value (`PWR0029`); a value that is not valid is `PWR0030`. Its use is to compare the power of the cells with no activity model in between.
 
-**Registers.** A register output is not propagated through the flop as if it were combinational. With $a = P(\mathrm{next}=1 \mid q=0)$ and $b = P(\mathrm{next}=0 \mid q=1)$ from the next-state function, the state is a two-state chain under independence between captures. Its probability is $a/(a+b)$ and it changes at a capture with the probability $2ab/(a+b)$. The probability that the next state differs from the present state is the quantity of Ghosh, Devadas, Keutzer and White [@ghosh-switching-activity]. The system of state probabilities $P = F(P)$ is Monteiro and Devadas [@monteiro-devadas-sequential] and Tsui, Pedram and Despain [@tsui-pedram-despain-fsm], as summarised by Najm, Goel and Hajj [@najm-goel-hajj-sequential]; for one register it has a closed form, which the code uses. A plain D flop has $2p(1-p)$, an enable flop the enable probability times that. The density is the change probability times the capture rate, which is half the toggle rate of its clock. A data input that reads the register itself (a hold multiplexer, the inverter of a toggle flop) is looked through up to four levels of cells.
+**Registers.** A register output is not propagated through the flop as if it were combinational. With $a = P(\mathrm{next}=1 \mid q=0)$ and $b = P(\mathrm{next}=0 \mid q=1)$ from the next-state function, the state is a two-state chain: its probability is $a/(a+b)$ [@monteiro-devadas-sequential; @tsui-pedram-despain-fsm; @najm-goel-hajj-sequential]. For one register the system of state probabilities has a closed form, which the code uses.
 
-**Our own rules.** Four rules have no published source and are ours.
+A flop changes at a capture when the value it takes differs from the one it holds, the quantity of Ghosh, Devadas, Keutzer and White [@ghosh-switching-activity]. Let $N(q, x)$ be the next-state function of the state $q$ and the other inputs $x$. The inputs are two-state processes as for a gate: $x_0$ at the previous capture and $x_1$ at this one, with the joint probabilities $J$ of the change density. The state $q$ of the capture before is an independent input with the probability $a/(a+b)$. The flop holds $s = N(q, x_0)$ and takes $N(s, x_1)$, so
 
-- *The bound.* The default input activity is not independent from cycle to cycle, so the closed form alone would overestimate slow data. The density of a register is at most $d_\mathrm{in} + P_\mathrm{self}\, f_\mathrm{capture}$. Here $d_\mathrm{in}$ is the density of the next-state function over its non-state inputs, and $P_\mathrm{self}$ is the probability of an input assignment that makes the register toggle by itself. It is $d_\mathrm{in}$ for a register that cannot toggle by itself, and there is no bound for a toggle flop.
-- *The latch rule.* A latch passes the density of its data while it is open and catches up with the data of the closed phase at each opening: $d = \min(d_\mathrm{in} P(G) + c\, d_G/2,\ d_\mathrm{in} + P_\mathrm{self}\, d_G/2)$, with $c$ the change probability of the closed form and $d_G$ the density of the gate.
+$$
+P(\mathrm{change}) = \sum_{s} \sum_{x_0, x_1} A_s(x_0)\, J(x_0, x_1)\, B_s(x_1), \quad A_s(x_0) = \sum_q P(q)\,[N(q, x_0) = s], \quad B_s(x_1) = [N(s, x_1) \neq s]
+$$
+
+It is one sweep of the $J$ matrices per value of $s$, as for the change density. The density is the change probability times the capture rate, half the toggle rate of the clock. The cases follow:
+
+- A next state that does not read $q$ gives the change density of the data: the density of the data function, at most $2\min(P, 1-P)$ per capture. This is the cap of the reference tool, $\min(d_\mathrm{in}, \min(P, 1-P) \cdot d_\mathrm{clk})$.
+- A toggle flop (`N = !q`) gives 1 per capture, whatever the inputs.
+- An enable flop `N = en ? D : q` with an enable that holds from one capture to the next gives $P(\mathrm{en})$ times the change probability of $D$. An enable that changes between captures adds the term for a change from 0 to 1: the state is then the held value, which differs from $D$ with the probability $2P(D)(1-P(D))$.
+- A counter bit `N = q xor c` changes when the carry $c$ is 1, whatever its history: the second bit of a 2-bit counter has 0.5 per capture.
+
+A data input that reads the register itself (a hold multiplexer, the inverter of a toggle flop) is looked through up to four levels of cells; an input that is another register is a two-state process with the density and probability of that register.
+
+**Our own rules.** Three rules have no published source and are ours.
+
+- *The latch rule.* A latch passes the density of its data while it is open and catches up with the data of the closed phase at each opening: $d = \min(d_\mathrm{in} P(G) + c\, d_G/2,\ d_\mathrm{in} + P_\mathrm{self}\, d_G/2)$, with $c$ the change probability of the closed form $2ab/(a+b)$, $P_\mathrm{self}$ the probability of an input assignment that makes the latch toggle by itself, and $d_G$ the density of the gate.
 - *The clock gate rule.* A gate that latches its enable toggles its output with its clock while the enable is 1: the clock density times the probability of the enable or of the test enable. A latch-free gate takes the Boolean difference of the AND. A test enable that takes the input default keeps the gated clock running half the time, so a note counts such gates (`PWR0014`).
 - *The condition rules.* A `when` condition is rewritten over input pins and the state before it is read: an output pin becomes its function, and the state `IQ` takes the probability of the register output net (`IQN` its complement). An input pin the design does not connect takes 0.5 (`PWR0026`). A condition of more than 12 variables is not evaluated (`PWR0022`).
 
@@ -162,7 +193,7 @@ Each difference is a decision. The reference tool is OpenSTA 3.1.0; line numbers
 
 | Topic | Here | Reference tool |
 |---|---|---|
-| Register output | closed form $2ab/(a+b)$ per capture, bounded by what can change its inputs | the density of the data function; when that is faster than half the clock, $2p(1-p)$ times the clock density, lines 1024-1058 (a maximum, twice the expectation); no bound by what can change the inputs. A hold loop through the register output is an input of the data function (lines 869-893), so the loop feeds its own density back, up to that cap |
+| Register output | the change probability of the next-state function with the state of the previous capture as an input; the data density when the function does not read the state; 1 per capture for a toggle flop | the density of the data function, capped by $\min(P, 1-P)$ times the clock density, lines 1024-1058; a feedback register (a hold loop through its own output) takes the density of the data function with the state as an input of no activity yet (lines 869-893) and its density is only lowered from that value. Ours follows the state; the two agree where the next state does not read the state and differ for feedback registers |
 | Latch | own rule, above | data density times the duty when the data is faster than half the clock, lines 1042-1051 |
 | Clock gate | clock density times $P(\mathrm{en} \vee \mathrm{te})$ for a latching gate | $d_\mathrm{clk} p_\mathrm{en} + d_\mathrm{en} p_\mathrm{clk}$, the Boolean difference of an AND; ignores the test enable (lines 679-692, 766-788) |
 | No clock | default density 0 and a note, as its documentation says | 0.1 per time unit (lines 915-917) |
