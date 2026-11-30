@@ -155,7 +155,7 @@ impl Command<Ctx> for PassCmd {
         ] })
         .with_diagnostics(&[
             "PCM0001", "PCM0002", "PCM0003", "PCM0004", "SYN1501", "SYN1502", "SYN1503",
-            "SYN1504", "SYN1505", "SYN0001", "SYN0002", "SYN0006", "WRD0201", "BIT0601",
+            "SYN1504", "SYN1505", "SYN0001", "SYN0002", "SYN0006", "WRD0201", "BIT0601", "LB0148",
         ])
         .with_outputs(&["out"])
         .with_plain_strings(&["pipeline"])
@@ -179,9 +179,9 @@ impl Command<Ctx> for PassCmd {
                     || std::path::PathBuf::from("."),
                     std::path::Path::to_path_buf,
                 );
-                let mut net =
-                    sc_synth::host::NetlistText::read(&text, &p.path, &base).map_err(first_of)?;
-                sc_synth::host::run_netlist(&mut net, &p.pipeline, None)?;
+                let mut net = sc_libbuild::netlist_text::NetlistText::read(&text, &p.path, &base)
+                    .map_err(first_of)?;
+                sc_synth::host::run_netlist(net.db_mut(), &p.pipeline, None)?;
                 finish(&p, net.print()?)
             }
             None => Err(Diagnostic::new(

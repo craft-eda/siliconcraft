@@ -468,9 +468,6 @@ users = [
   "sc-tcl",
   "sc-server",
   "sc-libbuild",
-  # `host.rs` reads a netlist text (Verilog, through our reader and the library build) for the
-  # pass tests and `pass.run`.
-  "sc-synth",
   "xtask-stack",
   "sc-floorplan",
   "sc-equiv",

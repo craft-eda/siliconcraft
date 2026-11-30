@@ -478,6 +478,9 @@ pub const LB0146: Code = Code::warning("LB0146");
 pub const LB0147: Code = Code::error("LB0147");
 
 /// The codes of the lib build.
+/// A netlist text has no valid header or library line.
+pub const LB0148: Code = Code::error("LB0148");
+
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: LB0001,
@@ -1621,6 +1624,11 @@ pub const CODES: &[CodeInfo] = &[
         summary: "negative pulse width or period",
         explanation: "A `constraint_high` or `constraint_low` of a `min_pulse_width` group, or the `constraint` of a `minimum_period` group, is negative after unit conversion (Liberty Reference Manual R-2020.09, p312 and p314). The value is left out of the compiled group, which keeps its conditions. The message names the pin and the attribute. Severity: error.",
     },
+    CodeInfo {
+        code: LB0148,
+        summary: "a netlist text has no valid header or library line",
+        explanation: "A netlist text for `pass.run` and the pass tests starts with the line `sc.netlist 1`, then the lines `liberty <path>`, `tech_lef <path>` and `cell_lef <path>` (paths relative to the directory of the text; a `liberty` and a `tech_lef` line are needed), then structural Verilog. The text lacks the header, has a line of another form, a library file cannot be read, or the library does not build. The message names the line. Nothing runs. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -1636,9 +1644,9 @@ mod tests {
             assert!(seen.insert(s.to_owned()), "duplicate {s}");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
-        // LB0001 to LB0147 with no gap, except the retired `LB0111`.
-        assert_eq!(CODES.len(), 146);
-        for n in (1..=147).filter(|&n| n != 111) {
+        // LB0001 to LB0148 with no gap, except the retired `LB0111`.
+        assert_eq!(CODES.len(), 147);
+        for n in (1..=148).filter(|&n| n != 111) {
             assert!(
                 seen.contains(&format!("LB{n:04}")),
                 "LB{n:04} not registered"

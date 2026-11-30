@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 sc-api = { path = "../sc-api" }
 sc-kernel = { path = "../sc-kernel" }
+sc-libbuild = { path = "../sc-libbuild" }
 sc-pass = { path = "../sc-pass" }
 sc-synth = { path = "../sc-synth" }
 schemars = "1.2.3"

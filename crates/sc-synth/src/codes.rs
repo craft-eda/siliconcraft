@@ -3,7 +3,7 @@
 //! `SYN00xx` belong to the pass runner. `SYN01xx` are lowering, `SYN02xx` logic optimisation,
 //! `SYN03xx` library and `dont_use`, `SYN04xx` mapping, `SYN05xx` netlist, import and check and
 //! `SYN06xx` the removal of unread registers, `SYN07xx` the timing provider, `SYN08xx` the keep boundaries and `SYN09xx` hold constants (registers that only hold their reset
-//! value) and `SYN10xx` the inline step of flat synthesis, `SYN12xx` the clock gate insertion, `SYN16xx` the netlist subject of the pass runner and its text. The tie codes keep their `APP09xx` numbers.
+//! value) and `SYN10xx` the inline step of flat synthesis, `SYN12xx` the clock gate insertion, `SYN16xx` the netlist subject of the pass runner. The tie codes keep their `APP09xx` numbers.
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -541,8 +541,6 @@ pub const SYN1603: Code = Code::error("SYN1603");
 pub const SYN1604: Code = Code::note("SYN1604");
 /// A pin or port of a netlist is on a dead net or on a net of another module.
 pub const SYN1605: Code = Code::error("SYN1605");
-/// A netlist text has no valid header or library line.
-pub const SYN1606: Code = Code::error("SYN1606");
 
 /// The library has no tie cell for a constant that the design uses.
 pub const TIE_NO_CELL: Code = Code::error("APP0901");
@@ -1809,11 +1807,6 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1605,
         summary: "a pin or port is on a dead net or a net of another module",
         explanation: "The netlist verifier found an instance pin or a module port that is connected to a net that is dead or that belongs to another module than the instance or the port. The message names the pin or port and the net. The netlist is inconsistent: a command or pass left it so. Severity: error.",
-    },
-    CodeInfo {
-        code: SYN1606,
-        summary: "a netlist text has no valid header or library line",
-        explanation: "A netlist text for a pass command starts with the line `sc.netlist 1`, then the lines `liberty <path>`, `tech_lef <path>` and `cell_lef <path>` (one or more; paths relative to the directory of the text, quoted when they hold a space), then structural Verilog. The text lacks the header, has a line of another form, or the library files do not build. The message names the line. Nothing runs. Severity: error.",
     },
     CodeInfo {
         code: TIE_NO_CELL,

@@ -5,8 +5,8 @@
 
 use sc_api::knob::{KnobValue, Knobs as _};
 use sc_kernel::Env;
+use sc_libbuild::netlist_text::NetlistText;
 use sc_pass::run_pass;
-use sc_synth::host::NetlistText;
 use sc_synth::{InsertTies, NetlistRefinement, NetlistSubject, TieFault, TieKnobs};
 
 const CASE: &str = "sc.netlist 1

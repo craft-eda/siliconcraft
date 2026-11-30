@@ -14,6 +14,7 @@ pub mod fuzz;
 mod knobs;
 mod lowpower;
 mod merge;
+pub mod netlist_text;
 mod pads;
 mod physical;
 mod power;

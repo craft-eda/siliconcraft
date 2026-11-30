@@ -5110,6 +5110,7 @@ dependencies = [
  "sc-api",
  "sc-db",
  "sc-kernel",
+ "sc-libbuild",
  "sc-pass",
  "sc-synth",
  "schemars 1.2.3",
@@ -5485,6 +5486,7 @@ dependencies = [
  "sc-liberty",
  "sc-testdata",
  "sc-text",
+ "sc-verilog",
  "serde_json",
 ]
 

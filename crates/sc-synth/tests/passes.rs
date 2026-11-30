@@ -40,9 +40,10 @@ use sc_api::diag::Diagnostic;
 use sc_bit::name_key;
 use sc_check::{CheckOpts, Cut, CutPoint, OutStatus, check_comb, comb_cut, pair};
 use sc_kernel::Job;
+use sc_libbuild::netlist_text::NetlistText;
 use sc_lit::{Case, Failure, Outcome, run_case};
 use sc_sat::{BatSolver, Budget};
-use sc_synth::host::{BitText, Mutation, NetlistText, WordText, run_bit, run_netlist, run_word};
+use sc_synth::host::{BitText, Mutation, WordText, run_bit, run_netlist, run_word};
 use sc_word::WordIr;
 
 type Res<T> = Result<T, String>;
@@ -323,7 +324,7 @@ fn netlist_run(path: &Utf8Path, case: &Case, name: Option<&str>) -> Result<Outco
         NetlistText::read(&case.input, path.as_str(), &base).map_err(|d| read_failure(&d))?;
     let mut text =
         NetlistText::read(&case.input, path.as_str(), &base).map_err(|d| read_failure(&d))?;
-    run_netlist(&mut text, &case.run, mutation).map_err(|d| failure(&d))?;
+    run_netlist(text.db_mut(), &case.run, mutation).map_err(|d| failure(&d))?;
     Ok(Outcome {
         function: netlist_same_function(&before, &text),
         printed: text.print().map_err(|d| failure(&d))?,
