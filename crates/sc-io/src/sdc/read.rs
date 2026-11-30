@@ -8,7 +8,7 @@ use super::cmds::{Cx, PARSERS};
 use super::constructs::find;
 use super::eval::{Command, Skip, Vars, eval_skipping};
 use super::ports::PortNames;
-use crate::codes::{SDC0002, SDC0003, SDC0004, SDC0015};
+use crate::codes::{SDC0002, SDC0003, SDC0004, SDC0015, SDC0033, SDC0034};
 use crate::coverage::{Support, Tally};
 use crate::{ReadResult, Span};
 use sc_api::diag::{Diagnostic, Location, Severity};
@@ -147,12 +147,21 @@ fn command(cx: &mut Cx<'_>, c: &Command) -> Option<sc_db::constraints::Cmd> {
             None
         }
         Support::Ignored => {
-            cx.tally
-                .ignored(SDC0003, "top", name, c.name.span, row.note);
+            let code = if name == "set_wire_load_mode" {
+                SDC0034
+            } else {
+                SDC0003
+            };
+            cx.tally.ignored(code, "top", name, c.name.span, row.note);
             None
         }
         Support::Warned => {
-            cx.tally.warned(SDC0015, "top", name, c.name.span, row.note);
+            let code = if name == "set_clock_gating_check" {
+                SDC0033
+            } else {
+                SDC0015
+            };
+            cx.tally.warned(code, "top", name, c.name.span, row.note);
             None
         }
         Support::Supported => {
@@ -1079,6 +1088,43 @@ mod tests {
         for src in ["set_timing_derate 1.1", "set_max_time_borrow 1 a"] {
             assert_eq!(codes(&run(src).unwrap_err()), ["SDC0002"], "{src}");
         }
+    }
+
+    #[test]
+    fn clock_gating_check_margins_warn_with_their_own_code() {
+        let src = "set_clock_gating_check -rise -setup 0 \nset_clock_gating_check -fall -setup 0 \ncurrent_design t";
+        let (c, d) = run(src).unwrap();
+        assert_eq!(c.len(), 1);
+        assert_eq!(codes(&d), ["SDC0033"], "{d:?}");
+        assert_eq!(d[0].severity(), Severity::Warning);
+        assert_eq!(d[0].payload["count"], 2);
+        assert_eq!(text(src, &d[0]), "set_clock_gating_check");
+        assert!(
+            d[0].message
+                .contains("the margins of the gating checks are not applied"),
+            "{}",
+            d[0].message
+        );
+    }
+
+    #[test]
+    fn wire_load_mode_is_a_note_with_its_own_code() {
+        let src = "set_wire_load_mode enclosed\ncurrent_design t";
+        let (c, d) = run(src).unwrap();
+        assert_eq!(c.len(), 1);
+        assert_eq!(codes(&d), ["SDC0034"], "{d:?}");
+        assert_eq!(d[0].severity(), Severity::Note);
+        assert_eq!(d[0].payload["count"], 1);
+        assert_eq!(text(src, &d[0]), "set_wire_load_mode");
+        assert!(
+            d[0].message.contains("no wire load model is applied"),
+            "{}",
+            d[0].message
+        );
+        // The commands that name a model stay errors.
+        let d = errs("set_wire_load_model -name x");
+        assert_eq!(codes(&d), ["SDC0002"]);
+        assert!(d[0].message.contains("wire load models"), "{}", d[0].message);
     }
 
     #[test]

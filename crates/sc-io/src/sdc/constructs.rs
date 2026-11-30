@@ -129,12 +129,14 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Error("top", "operating conditions are not applied, so delays could be too low";
         "set_operating_conditions");
     Error("top", "wire load models are not applied, so wire delay could be too low";
-        "set_wire_load_min_block_size", "set_wire_load_mode", "set_wire_load_model",
+        "set_wire_load_min_block_size", "set_wire_load_model",
         "set_wire_load_selection_group");
+    Ignored("top", "the mode only picks which wire load model a net takes, and no wire load model is applied";
+        "set_wire_load_mode");
     Error("top", "port drive resistance is not applied, so delays could be too low"; "set_drive");
     Error("top", "fanout loads are not applied, so delays could be too low";
         "set_fanout_load", "set_port_fanout_number");
-    Error("top", "gating checks are not done, so violations could be missed";
+    Warned("top", "the margins of the gating checks are not applied, because no gating check is done";
         "set_clock_gating_check");
     Error("top", "jitter is not applied, so timing could be optimistic"; "set_clock_jitter");
     Error("top", "time borrowing limits are not supported, borrowing would be unlimited and results optimistic";
@@ -161,7 +163,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Error("set_wire_load_min_block_size argument", "wire load models are not applied, so wire delay could be too low";
         "size");
 
-    Error("set_wire_load_mode argument", "wire load models are not applied, so wire delay could be too low";
+    Ignored("set_wire_load_mode argument", "the mode only picks which wire load model a net takes, and no wire load model is applied";
         "mode_name");
 
     Error("set_wire_load_model", "wire load models are not applied, so wire delay could be too low";
@@ -247,10 +249,10 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "-name", "-default", "-weight", "-from", "-rise_from", "-fall_from", "-to", "-rise_to",
         "-fall_to", "-through", "-rise_through", "-fall_through", "-comment");
 
-    Error("set_clock_gating_check", "gating checks are not done, so violations could be missed";
+    Warned("set_clock_gating_check", "the margins of the gating checks are not applied, because no gating check is done";
         "-setup", "-hold", "-rise", "-fall", "-high", "-low");
 
-    Error("set_clock_gating_check argument", "gating checks are not done, so violations could be missed";
+    Warned("set_clock_gating_check argument", "the margins of the gating checks are not applied, because no gating check is done";
         "object_list");
 
     Supported("set_clock_groups", "";
@@ -1413,7 +1415,8 @@ mod tests {
             ("get_libs", Support::Error),
             ("set_disable_timing", Support::Error),
             ("set_max_area", Support::Ignored),
-            ("set_clock_gating_check", Support::Error),
+            ("set_clock_gating_check", Support::Warned),
+            ("set_wire_load_mode", Support::Ignored),
         ] {
             assert_eq!(find("top", name).unwrap().support, support, "{name}");
         }

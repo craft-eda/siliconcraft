@@ -298,6 +298,10 @@ pub const SDC0030: Code = Code::error("SDC0030");
 pub const SDC0031: Code = Code::error("SDC0031");
 /// The SDC writer cannot write a command that lacks a part SDC needs (error).
 pub const SDC0032: Code = Code::error("SDC0032");
+/// `set_clock_gating_check` skipped: no gating check is done, so its margins are not applied (warning).
+pub const SDC0033: Code = Code::warning("SDC0033");
+/// `set_wire_load_mode` skipped: no wire load model is applied, so the mode selects nothing (note).
+pub const SDC0034: Code = Code::note("SDC0034");
 
 /// A Verilog instance whose master is neither a module nor a library cell.
 pub const VLG0101: Code = Code::error("VLG0101");
@@ -1326,6 +1330,28 @@ pub const CODES: &[CodeInfo] = &[
                       and the part. Severity: error.",
     },
     CodeInfo {
+        code: SDC0033,
+        summary: "clock gating check margins not applied",
+        explanation: "The SDC file uses `set_clock_gating_check`, which sets the setup and hold \
+                      margins of the clock gating checks. The timer does not do gating checks \
+                      yet, so the command is skipped and no margin is applied. A design with \
+                      clock gating cells or gating logic on the clock network is not checked \
+                      for the enable arriving in time. One warning per file, at the first use, \
+                      with the number of uses in the message and in the payload `count`. \
+                      Severity: warning.",
+    },
+    CodeInfo {
+        code: SDC0034,
+        summary: "wire load mode ignored",
+        explanation: "The SDC file uses `set_wire_load_mode`, which picks how a wire load \
+                      model applies to nets that cross the hierarchy (`top`, `enclosed` or \
+                      `segmented`). The timer applies no wire load model, and the wire load \
+                      commands that name or select a model are errors, so the mode has nothing \
+                      to select and the command is skipped. Wire delay comes from the wire \
+                      model of the timer. One note per file, at the first use, with the number \
+                      of uses in the message and in the payload `count`. Severity: note.",
+    },
+    CodeInfo {
         code: SDC0025,
         summary: "skip of the flow that matches no command",
         explanation: "The flow names a line of an SDC file to leave out, and no command of \
@@ -1743,6 +1769,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 188);
+        assert_eq!(CODES.len(), 190);
     }
 }
