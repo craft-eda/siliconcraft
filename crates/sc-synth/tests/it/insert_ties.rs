@@ -921,3 +921,74 @@ fn a_named_tie_cell_wins_over_the_liberty_flag_but_not_over_the_knob() {
     assert_eq!(b.run().unwrap()["cell_high"], "tie2");
     assert_eq!(b.ctx.env.events.take_sorted().0.len(), 0);
 }
+
+// ---- the map knob `tie.cell` on the trimmed sky130 library of the IR-text cases ---------------
+
+/// Runs the pass on a netlist text of the library `lib` (a file under `tests/libs`) with the
+/// knobs `tie.cell` and `synth.dont_use`. The result and the codes of the events.
+fn run_text(
+    lib: &str,
+    cells: &[(&str, &str)],
+    dont_use: &[&str],
+) -> (
+    Result<serde_json::Value, sc_api::diag::Diagnostic>,
+    Vec<String>,
+) {
+    let text = format!(
+        "sc.netlist 1\nliberty libs/{lib}.lib\ntech_lef libs/ties.tlef\ncell_lef libs/buf_1.lef\n\
+         cell_lef libs/conb_1.lef\ncell_lef libs/inv_1.lef\nmodule top (y);\n  output y;\n  \
+         sky130_fd_sc_hd__buf_1 g0 (.A(1'b1), .X(y));\nendmodule\n"
+    );
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut b = built(vec![load_cell("load")]);
+    b.ctx.db = sc_libbuild::netlist_text::NetlistText::read(&text, "t", &base)
+        .unwrap()
+        .into_db();
+    let map: BTreeMap<String, String> = cells
+        .iter()
+        .map(|(n, w)| ((*n).to_owned(), (*w).to_owned()))
+        .collect();
+    b.ctx
+        .env
+        .knobs
+        .insert("tie.cell".into(), KnobValue::Map(map));
+    b.ctx.env.knobs.insert(
+        "synth.dont_use".into(),
+        KnobValue::List(dont_use.iter().map(|d| (*d).to_owned()).collect()),
+    );
+    let out = b.run();
+    let codes = b
+        .ctx
+        .env
+        .events
+        .take_sorted()
+        .0
+        .into_iter()
+        .map(|(_, _, d)| d.code().as_str().to_owned())
+        .collect();
+    (out, codes)
+}
+
+#[test]
+fn a_named_cell_that_is_no_tie_cell_is_app0902() {
+    let (out, _) = run_text("ties", &[("sky130_fd_sc_hd__buf_1", "low")], &[]);
+    assert_eq!(out.unwrap_err().code().as_str(), "APP0902");
+}
+
+#[test]
+fn a_named_cell_wins_over_the_liberty_flag_of_the_text_library_with_the_note_app0905() {
+    let (out, codes) = run_text("ties_flagged", &[("sky130_fd_sc_hd__conb_1", "both")], &[]);
+    let out = out.unwrap();
+    assert_eq!(out["cell_high"], "sky130_fd_sc_hd__conb_1");
+    assert!(codes.contains(&"APP0905".to_owned()), "{codes:?}");
+}
+
+#[test]
+fn a_named_cell_that_a_dont_use_pattern_excludes_is_app0906_on_the_text_library() {
+    let (out, _) = run_text(
+        "ties_flagged",
+        &[("sky130_fd_sc_hd__conb_1", "both")],
+        &["*conb*"],
+    );
+    assert_eq!(out.unwrap_err().code().as_str(), "APP0906");
+}

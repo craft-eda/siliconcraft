@@ -26,12 +26,11 @@
 //! Cost: the table of loads of each side is made in parallel by chunks of nets (cut by pins and
 //! ports), sorted by key, and the sides are compared in parallel by chunks of the input
 //! table, so the work is the pins and ports of the design and the order of the output does not
-//! depend on the thread count. Memory: 48 bytes per load (`Load`: key 16, net 4, position 8,
-//! value 24 with its tag, padded), per side.
+//! depend on the thread count. Memory: `size_of::<Load>()` bytes (at most 64, asserted below)
+//! per load, per side. The drivers are listed beside the loads, one row for each driving pin or
+//! port, and checked for equal keys too.
 
 use sc_api::diag::Diagnostic;
-
-use crate::codes::SYN1606;
 use sc_core::id::{ModuleId, NetId, PinId, PortId};
 use sc_core::names::NameLookup;
 use sc_db::{Csr, Design, LibSet, MasterRef, PortDir};
@@ -40,6 +39,9 @@ use sc_pass::{Check, Mismatch};
 
 use super::NetlistSubject;
 use super::roles::{PortDirs, constant_output, drives, port_dirs};
+use crate::codes::SYN1606;
+
+const _: () = assert!(std::mem::size_of::<Load>() <= 64);
 
 /// The check of a netlist pass, see the module documentation.
 #[derive(Debug, Default, Clone, Copy)]
@@ -140,6 +142,7 @@ fn loads(d: &Design) -> Result<Vec<Load>, Diagnostic> {
     let net_runs = chunks(&pins, &ports);
     let per_chunk = try_map(&net_runs, |_, &(lo, hi)| {
         let mut out = Vec::new();
+        let mut drv = Vec::new();
         for n in lo..hi {
             let id = NetId::new(n);
             if d.nets.is_alive(id) {
@@ -150,20 +153,27 @@ fn loads(d: &Design) -> Result<Vec<Load>, Diagnostic> {
                     id,
                     pins.row(n as usize),
                     ports.row(n as usize),
-                    &mut out,
+                    (&mut out, &mut drv),
                 );
             }
         }
-        Ok(out)
+        Ok((out, drv))
     })?;
-    let mut all: Vec<Load> = per_chunk.into_iter().flatten().collect();
+    let (mut all, mut drivers) = (Vec::new(), Vec::new());
+    for (l, dv) in per_chunk {
+        all.extend(l);
+        drivers.extend(dv);
+    }
     all.sort_unstable_by_key(|l| l.key);
-    if let Some(i) = first_duplicate(&all) {
-        let (module, what) = label(d, &all[i]);
-        return Err(Diagnostic::new(
-            SYN1606,
-            format!("module {module}: two loads are named alike: {what}"),
-        ));
+    drivers.sort_unstable_by_key(|l| l.key);
+    for (rows, kind) in [(&all, "loads"), (&drivers, "drivers")] {
+        if let Some(i) = first_duplicate(rows) {
+            let (module, what) = label(d, &rows[i]);
+            return Err(Diagnostic::new(
+                SYN1606,
+                format!("module {module}: two {kind} are named alike: {what}"),
+            ));
+        }
     }
     Ok(all)
 }
@@ -207,6 +217,16 @@ fn port_key(d: &Design, tag: &[u8], port: PortId) -> u128 {
     ])
 }
 
+/// A row of the driver table: the key is the only thing that is compared.
+fn driver_row(key: u128, at: At, net: NetId) -> Load {
+    Load {
+        key,
+        at,
+        net,
+        val: Val::Const(false),
+    }
+}
+
 fn net_loads(
     d: &Design,
     libs: Option<&LibSet>,
@@ -214,7 +234,7 @@ fn net_loads(
     net: NetId,
     pins: &[PinId],
     ports: &[PortId],
-    out: &mut Vec<Load>,
+    (out, drivers_out): (&mut Vec<Load>, &mut Vec<Load>),
 ) {
     let mut drivers: Vec<u128> = Vec::new();
     let mut tie: Option<bool> = None;
@@ -222,7 +242,9 @@ fn net_loads(
     for &p in pins {
         let drv = libs.is_some_and(|l| drives(d, l, dirs, p));
         if drv {
-            drivers.push(pin_key(d, libs, b"D", p));
+            let key = pin_key(d, libs, b"D", p);
+            drivers.push(key);
+            drivers_out.push(driver_row(key, At::Pin(p), net));
             let inst = *d.pins.inst.get(p.raw());
             if let (Some(l), MasterRef::LibCell(c)) = (libs, *d.insts.master.get(inst.raw())) {
                 tie = constant_output(l.master(c), d.name(*d.pins.port.get(p.raw())));
@@ -233,10 +255,16 @@ fn net_loads(
     }
     for &p in ports {
         match *d.ports.dir.get(p.raw()) {
-            PortDir::Input => drivers.push(port_key(d, b"D", p)),
+            PortDir::Input => {
+                let key = port_key(d, b"D", p);
+                drivers.push(key);
+                drivers_out.push(driver_row(key, At::Port(p), net));
+            }
             PortDir::Output => readers.push((port_key(d, b"L", p), At::Port(p))),
             PortDir::Inout => {
-                drivers.push(port_key(d, b"D", p));
+                let key = port_key(d, b"D", p);
+                drivers.push(key);
+                drivers_out.push(driver_row(key, At::Port(p), net));
                 readers.push((port_key(d, b"L", p), At::Port(p)));
             }
         }
@@ -330,7 +358,7 @@ fn label(d: &Design, l: &Load) -> (String, String) {
             d.name(*d.pins.port.get(p.raw())),
             d.name(*d.insts.name.get(d.pins.inst.get(p.raw()).raw()))
         ),
-        At::Port(p) => format!("output port {}", d.name(*d.ports.name.get(p.raw()))),
+        At::Port(p) => format!("port {}", d.name(*d.ports.name.get(p.raw()))),
     };
     (m, what)
 }

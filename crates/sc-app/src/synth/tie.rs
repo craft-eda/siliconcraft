@@ -18,8 +18,8 @@ use sc_synth::{InsertTies, NetlistRefinement, TieKnobs, with_subject};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use sc_synth::stats::{NetlistStats, netlist_stats};
 use crate::codes::TIE_UNPLACED;
+use sc_synth::stats::{NetlistStats, netlist_stats};
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     sc_api::command::Registry::add_knobs(reg, TieKnobs::defs());
@@ -51,6 +51,43 @@ pub struct TiesInserted {
     /// The statistics of the netlist after the command: `netlist.*` counts every module instance, a module instantiated `n` times counts `n` times; `netlist.ports` are the ports of the top module and `netlist.instance_pins` leave out power and ground pins. Absent when no library is loaded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub netlist: Option<NetlistStats>,
+}
+
+impl TiesInserted {
+    /// The output of a step that added nothing.
+    fn none(netlist: Option<NetlistStats>) -> Self {
+        TiesInserted {
+            ties_low: 0,
+            ties_high: 0,
+            ties_both: 0,
+            loads: 0,
+            cell_low: None,
+            cell_high: None,
+            netlist,
+        }
+    }
+}
+
+/// The environment of a step with the knob values of a pass swapped in; the knobs of the step
+/// are put back when this goes out of scope, a panic included.
+struct PassKnobs<'a> {
+    env: &'a mut sc_kernel::Env,
+    saved: Option<sc_api::knob::KnobValues>,
+}
+
+impl<'a> PassKnobs<'a> {
+    fn swap(env: &'a mut sc_kernel::Env, values: sc_api::knob::KnobValues) -> Self {
+        let saved = Some(std::mem::replace(&mut env.knobs, values));
+        PassKnobs { env, saved }
+    }
+}
+
+impl Drop for PassKnobs<'_> {
+    fn drop(&mut self) {
+        if let Some(k) = self.saved.take() {
+            self.env.knobs = k;
+        }
+    }
 }
 
 pub(crate) struct InsertTiesCmd;
@@ -113,25 +150,19 @@ command = "synth.insert_ties"
             .pipeline_plan(&[InsertTies::META.name])
             .has(InsertTies::META.name)
         {
-            return Ok(TiesInserted {
-                ties_low: 0,
-                ties_high: 0,
-                ties_both: 0,
-                loads: 0,
-                cell_low: None,
-                cell_high: None,
-                netlist: netlist_stats(&ctx.db),
-            });
+            return Ok(TiesInserted::none(netlist_stats(&ctx.db)));
         }
         let mut pass = InsertTies::default();
         let values = ctx.env.pass_knobs(InsertTies::META.name);
-        let step_knobs = std::mem::replace(&mut ctx.env.knobs, values);
-        // The database is lent to the subject for the run and is back whatever happens.
-        let ran = with_subject(&mut ctx.db, |subject| {
-            run_pass(&mut ctx.env, &mut pass, subject, &NetlistRefinement)
-        });
-        ctx.env.knobs = step_knobs;
-        ran?;
+        // The database is lent to the subject for the run and the knobs of the step are put
+        // back, whatever happens.
+        {
+            let guard = PassKnobs::swap(&mut ctx.env, values);
+            let env = &mut *guard.env;
+            with_subject(&mut ctx.db, |subject| {
+                run_pass(env, &mut pass, subject, &NetlistRefinement)
+            })?;
+        }
         let r = &pass.report;
         let added = r.ties_low + r.ties_high - r.ties_both;
         if added > 0 {

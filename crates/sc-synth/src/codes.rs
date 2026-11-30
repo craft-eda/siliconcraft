@@ -1821,7 +1821,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1607,
         summary: "the commit of a netlist pass could not be taken back",
-        explanation: "A pass on the netlist ran on a mark of the journal of the database. After a failed pass the mark could not take the commit back, or after a good pass the mark could not be released: the journal no longer holds the groups of the mark. This is an internal fault. The message of the failed pass says that the rollback failed, so the database may hold the commit of that pass. Severity: error.",
+        explanation: "A pass on the netlist ran on a mark of the journal of the database. After a failed pass the mark could not take the commit back, or after a good pass the mark could not be released: the journal no longer holds the groups of the mark. This is an internal fault. For a failed pass, its message says that the rollback failed, so the database may hold the commit of that pass; for a good pass, the pass fails with this code and its commit stays. Severity: error.",
     },
     CodeInfo {
         code: TIE_NO_CELL,

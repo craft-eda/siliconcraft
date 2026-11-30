@@ -4,18 +4,23 @@
 
 #![allow(clippy::unwrap_used, reason = "tests")]
 
+use sc_api::diag::Diagnostic;
 use sc_api::knob::{KnobValue, Knobs as _};
+use sc_core::id::InstId;
+use sc_core::names::NameLookup as _;
+use sc_db::MasterRef;
 use sc_kernel::Env;
 use sc_libbuild::netlist_text::NetlistText;
-use sc_pass::run_pass;
+use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta, run_pass};
 use sc_synth::{InsertTies, NetlistRefinement, NetlistSubject, TieFault, TieKnobs, with_subject};
 
 const CASE: &str = "sc.netlist 1
-liberty libs/ties.lib
+liberty libs/ties_swap.lib
 tech_lef libs/ties.tlef
 cell_lef libs/buf_1.lef
 cell_lef libs/conb_1.lef
 cell_lef libs/inv_1.lef
+cell_lef libs/buf_2.lef
 module top (y, z);
   output y, z;
   sky130_fd_sc_hd__buf_1 g0 (.A(1'b1), .X(y));
@@ -56,7 +61,7 @@ fn codes(env: &mut Env) -> Vec<String> {
 }
 
 #[test]
-fn a_fault_that_moves_a_load_to_the_wrong_constant_is_syn1603_and_taken_back() {
+fn a_fault_that_puts_both_values_on_one_pin_is_caught_and_taken_back() {
     let mut s = subject();
     let before = s.design();
     let (id, source) = (s.db().id(), s.db().source_identity());
@@ -66,8 +71,9 @@ fn a_fault_that_moves_a_load_to_the_wrong_constant_is_syn1603_and_taken_back() {
         ..InsertTies::default()
     };
     let e = run_pass(&mut env(true), &mut pass, &mut s, &NetlistRefinement).unwrap_err();
-    assert_eq!(e.code().as_str(), "SYN1603", "{e:?}");
-    assert!(e.message.contains("pin A of instance g0"), "{}", e.message);
+    // The fault ties both values to the pin LO of one cell: two drivers of one name.
+    assert_eq!(e.code().as_str(), "SYN1606", "{e:?}");
+    assert!(e.message.contains("two drivers"), "{}", e.message);
     // The commit is taken back through the journal (`back_to`), not by putting a copy in place:
     // the same database, and its journal as before the pass.
     assert_eq!(s.db().id(), id);
@@ -146,6 +152,140 @@ fn a_panic_in_a_pass_leaves_the_database_in_place() {
     );
 }
 
+// ---- a toy pass on the subject -----------------------------------------------------------------
+
+/// What the toy pass does to the netlist of `CASE`.
+#[derive(Clone, Copy)]
+enum Edit {
+    /// `g0` becomes a `buf_2`, which has the same pins.
+    SwapMaster,
+    /// A second instance named `g0` with a driven output.
+    SecondG0,
+    /// The journal marks are ended inside the pass, which then succeeds.
+    EndMarks,
+    /// The journal marks are ended inside the pass, which then fails with its own error.
+    EndMarksAndFail,
+}
+
+struct Toy(Edit);
+
+impl Pass<NetlistSubject> for Toy {
+    type Evidence = ();
+
+    fn meta(&self) -> PassMeta {
+        PassMeta::new("toy", "a toy pass", IrKind::Netlist).with_check(CheckKind::Output {
+            by: OutputBy::Simulate {
+                patterns: "synth.self_check_patterns",
+            },
+        })
+    }
+
+    fn run(&mut self, s: &mut NetlistSubject, _: &mut Env) -> Result<(), Diagnostic> {
+        let d = s.design();
+        let inst = |name: &str| {
+            (0..d.insts.len())
+                .find(|&i| d.name(*d.insts.name.get(i)) == name)
+                .map(InstId::new)
+                .unwrap()
+        };
+        let module = *d.insts.parent.get(inst("g0").raw());
+        match self.0 {
+            Edit::SwapMaster => {
+                let cell = d
+                    .libs
+                    .as_deref()
+                    .unwrap()
+                    .cell("sky130_fd_sc_hd__buf_2")
+                    .unwrap();
+                let mut t = s.db_mut().begin();
+                t.set_master(inst("g0"), MasterRef::LibCell(cell)).unwrap();
+                let _ = t.commit("toy");
+            }
+            Edit::SecondG0 => {
+                let cell = d
+                    .libs
+                    .as_deref()
+                    .unwrap()
+                    .cell("sky130_fd_sc_hd__buf_1")
+                    .unwrap();
+                let mut t = s.db_mut().begin();
+                let i = t.add_inst("g0", module, MasterRef::LibCell(cell)).unwrap();
+                let pin = t.add_pin(i, "X").unwrap();
+                let net = t.add_net("dup_net", module).unwrap();
+                t.connect(pin, Some(net)).unwrap();
+                let _ = t.commit("toy");
+            }
+            Edit::EndMarks | Edit::EndMarksAndFail => {
+                // A step boundary ends every mark of the journal.
+                s.db_mut().start_step();
+                if matches!(self.0, Edit::EndMarksAndFail) {
+                    return Err(Diagnostic::new(sc_api::diag::API0004, "the pass fails"));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn a_master_swapped_for_another_with_the_same_pins_is_syn1603() {
+    // The driver of the port `y` is another source once its master is another cell.
+    let mut s = subject();
+    let e = run_pass(
+        &mut env(true),
+        &mut Toy(Edit::SwapMaster),
+        &mut s,
+        &NetlistRefinement,
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "SYN1603", "{e:?}");
+    assert!(e.message.contains("port y"), "{}", e.message);
+}
+
+#[test]
+fn two_instances_with_one_name_are_syn1606() {
+    let mut s = subject();
+    let e = run_pass(
+        &mut env(true),
+        &mut Toy(Edit::SecondG0),
+        &mut s,
+        &NetlistRefinement,
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "SYN1606", "{e:?}");
+    assert!(e.message.contains("two drivers"), "{}", e.message);
+}
+
+#[test]
+fn a_rollback_that_fails_is_syn1607_in_the_events_and_in_the_message() {
+    let mut s = subject();
+    let mut env = env(true);
+    let e = run_pass(
+        &mut env,
+        &mut Toy(Edit::EndMarksAndFail),
+        &mut s,
+        &NetlistRefinement,
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "API0004", "{e:?}");
+    assert!(e.message.contains("could not be put back"), "{}", e.message);
+    assert!(codes(&mut env).contains(&"SYN1607".to_owned()));
+}
+
+#[test]
+fn a_mark_that_cannot_be_released_after_a_good_pass_is_syn1607() {
+    let mut s = subject();
+    let e = run_pass(
+        &mut env(true),
+        &mut Toy(Edit::EndMarks),
+        &mut s,
+        &NetlistRefinement,
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "SYN1607", "{e:?}");
+    assert!(e.message.contains("could not be released"), "{}", e.message);
+}
+
 // ---- the sc.netlist text -----------------------------------------------------------------------
 
 fn code_of(text: &str) -> String {
@@ -190,7 +330,7 @@ fn a_bad_header_or_library_line_has_its_own_code_and_names_the_line() {
     assert_eq!(code_of("sc.netlist 2\n"), "LB0148");
     // A second liberty line, a missing tech_lef, a file that is not there, a library that
     // does not load.
-    let twice = CASE.replace("tech_lef", "liberty libs/ties.lib\ntech_lef");
+    let twice = CASE.replace("tech_lef", "liberty libs/ties_swap.lib\ntech_lef");
     assert_eq!(code_of(&twice), "LB0148");
     let e = NetlistText::read(&twice, "t", &base()).err().unwrap();
     assert!(e[0].message.contains("line 3"), "{}", e[0].message);

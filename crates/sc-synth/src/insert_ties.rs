@@ -748,6 +748,11 @@ fn used_names(d: &Design, modules: &BTreeSet<u32>) -> BTreeMap<u32, BTreeSet<Str
     out
 }
 
+/// Whether `name` is the name of a shared constant net of a module (`Txn::add_const_net`).
+fn is_const_name(name: &str) -> bool {
+    name == "<const0>" || name == "<const1>"
+}
+
 fn apply(
     t: &mut sc_db::Txn<'_>,
     d: &Design,
@@ -808,7 +813,7 @@ fn apply(
     // `<const0>` and `<const1>` nets keep their mark; the net of an `assign` loses it, or the
     // writer would state it as a second driver of its port.
     for n in emptied {
-        if !d.name(*d.nets.name.get(n.raw())).starts_with("<const") {
+        if !is_const_name(d.name(*d.nets.name.get(n.raw()))) {
             t.set_net_constant(n, None)?;
         }
     }

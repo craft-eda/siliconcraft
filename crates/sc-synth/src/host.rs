@@ -16,9 +16,7 @@
 //!   netlist (`sc.netlist 1`, the library lines and structural Verilog) is read by
 //!   `sc_libbuild::netlist_text`, because this crate takes no file reader. Its options are
 //!   `max_fanout` (an integer from 0 to 1000000, `tie.max_fanout`) and `dont_use` (a list of
-//!   name patterns, `synth.dont_use`), and for the tests `cell`, a list of `name=low`,
-//!   `name=high` or `name=both` that is the map knob `tie.cell` (a flow sets the knob, not an
-//!   option, because a pipeline option cannot be a map).
+//!   name patterns, `synth.dont_use`).
 //! - Options. The options of a pass are the knobs of the pipeline text: `canonicalize` takes
 //!   one boolean for each compare rule (`arms`, `decoders`, `min_max`, `sub_compare`, `add_eq`,
 //!   `add_eq_shared`, `add_ult`; the rules `const_fold` to `or_eq_ult` have none) and `narrow`
@@ -436,8 +434,9 @@ pub fn run_bit(
 pub const NETLIST_PASSES: &[PassMeta] = &[InsertTies::META];
 
 /// Runs the netlist pipeline `pipeline` (`netlist(insert_ties)`) on `db`, which holds the netlist
-/// (the text side, which reads files, is `sc-cmd-pass`). Each pass runs through the runner on a
-/// [`crate::netlist::NetlistSubject`], with its self-check; a failed pass takes its commit back.
+/// (the text side, which reads files, is `sc_libbuild::netlist_text`). Each pass runs through
+/// the runner on a [`crate::netlist::NetlistSubject`], with its self-check; a failed pass takes
+/// its commit back.
 ///
 /// # Errors
 /// `SYN1501` to `SYN1506` for the pipeline and the mutation, and whatever the runner and the
@@ -485,26 +484,7 @@ fn netlist_env(spec: &PassSpec) -> Result<Env, Diagnostic> {
                 ));
             }
             ("dont_use", KnobValue::List(_)) => ("synth.dont_use", v.clone()),
-            ("cell", KnobValue::List(items)) => {
-                let mut map = std::collections::BTreeMap::new();
-                for item in items {
-                    let Some((name, which)) = item
-                        .split_once('=')
-                        .filter(|(_, w)| ["low", "high", "both"].contains(w))
-                    else {
-                        return Err(err(
-                            SYN1504,
-                            format!(
-                                "column {}: option `cell` of `{}` lists `name=low`, `name=high` or `name=both`, not `{item}`",
-                                spec.column, spec.name
-                            ),
-                        ));
-                    };
-                    map.insert(name.to_owned(), which.to_owned());
-                }
-                ("tie.cell", KnobValue::Map(map))
-            }
-            ("max_fanout" | "dont_use" | "cell", other) => {
+            ("max_fanout" | "dont_use", other) => {
                 return Err(err(
                     SYN1504,
                     format!(
@@ -513,8 +493,6 @@ fn netlist_env(spec: &PassSpec) -> Result<Env, Diagnostic> {
                         spec.name,
                         if k == "max_fanout" {
                             "an integer"
-                        } else if k == "cell" {
-                            "a list of `name=low|high|both`"
                         } else {
                             "a list of strings"
                         }
@@ -525,7 +503,7 @@ fn netlist_env(spec: &PassSpec) -> Result<Env, Diagnostic> {
                 return Err(err(
                     SYN1504,
                     format!(
-                        "column {}: `{}` has no option `{k}`; the options are max_fanout, dont_use and cell",
+                        "column {}: `{}` has no option `{k}`; the options are max_fanout and dont_use",
                         spec.column, spec.name
                     ),
                 ));

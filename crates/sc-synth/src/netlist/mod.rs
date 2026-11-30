@@ -91,7 +91,10 @@ impl NetlistSubject {
 }
 
 /// Runs `f` on a [`NetlistSubject`] that owns `db` for the call. The database goes back into
-/// `db` when `f` returns and when it unwinds, so a panic never leaves `db` empty.
+/// `db` when `f` returns and when it unwinds, so a panic never leaves `db` empty. After a panic
+/// the database is as the pass left it: the mark that [`Subject::save`] opened stays open until
+/// the step ends (it is no longer used), and a commit made before the panic stays. The host that
+/// catches the panic (the session of `sc-server`) stops the session, so neither is read again.
 pub fn with_subject<R>(db: &mut Db, f: impl FnOnce(&mut NetlistSubject) -> R) -> R {
     struct Back<'a> {
         slot: &'a mut Db,
