@@ -3,12 +3,13 @@
 use std::collections::BTreeMap;
 
 use sc_api::diag::{Code, Diagnostic};
-use sc_format::Span;
-use sc_format::coverage::times;
+
+use crate::Span;
+use crate::coverage::times;
 
 /// Folded notes and warnings, one diagnostic per (code, context, name).
 #[derive(Default)]
-pub(crate) struct Folds {
+pub struct Folds {
     rows: BTreeMap<(String, String, String), Fold>,
 }
 
@@ -20,7 +21,8 @@ struct Fold {
 }
 
 impl Folds {
-    pub(crate) fn add(
+    /// Records one occurrence of `(code, context, name)` at `span`.
+    pub fn add(
         &mut self,
         code: Code,
         context: &str,
@@ -44,7 +46,9 @@ impl Folds {
             });
     }
 
-    pub(crate) fn finish(self, file: &str) -> Vec<Diagnostic> {
+    /// Emits one diagnostic per distinct `(code, context, name)`, ordered by first span.
+    #[must_use]
+    pub fn finish(self, file: &str) -> Vec<Diagnostic> {
         let mut rows: Vec<_> = self.rows.into_iter().collect();
         rows.sort_by_key(|(_, f)| (f.first.start, f.first.end));
         rows.into_iter()

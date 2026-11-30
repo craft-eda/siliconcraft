@@ -7,20 +7,20 @@
 pub mod bookshelf;
 pub mod codes;
 pub mod def;
-pub(crate) mod folds;
 #[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
 pub mod fuzz;
 pub mod gds;
 pub mod lef;
-pub mod lefdef;
 pub mod sdc;
 pub mod verilog;
 
 // Crate-private aliases keep the `crate::` paths of the readers valid.
 #[cfg(test)]
 pub(crate) use sc_format::span;
-pub(crate) use sc_format::{MAX_DEPTH, ReadResult, Span, Spanned, check_len, coverage};
+pub(crate) use sc_format::{
+    MAX_DEPTH, ReadResult, Span, Spanned, check_len, coverage, folds, lefdef,
+};
 pub(crate) use sc_text::{glob, num};
 
 pub use codes::CODES;

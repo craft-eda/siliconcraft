@@ -5,7 +5,6 @@
 //! ([`pdn`]) and [`tap::tapcells`] work the same way.
 
 pub mod codes;
-pub mod def_file;
 pub mod finish;
 pub mod halo;
 pub mod init;

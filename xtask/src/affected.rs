@@ -218,6 +218,11 @@ pub fn select(ws: &Workspace, changed: &[String]) -> Selection {
     }
     let mut crates = closure(ws, &seeds);
     let mut tested = direct(ws, &seeds);
+    // `sc-ui` depends on `sc-server` (dev-dependency), which serves JSON from `sc-app` without
+    // sharing Rust DTO types; run `sc-ui` wire/session tests whenever `sc-app` changes.
+    if seeds.contains("sc-app") && crates.contains("sc-ui") {
+        tested.insert("sc-ui".to_owned());
+    }
     if tooling {
         crates.extend(
             ws.packages
@@ -787,10 +792,20 @@ mod tests {
         }
         // sc-steiner uses the Bookshelf reader in a test, so a change of the database mapping
         // layer does not select it, and a change of the reader does.
-        let def = sel(&ws, &["crates/sc-io/src/def/read.rs"]);
+        let def = sel(&ws, &["crates/sc-def/src/read.rs"]);
         assert!(
             !def.crates.contains("sc-steiner"),
-            "sc-steiner does not follow sc-io"
+            "sc-steiner does not follow sc-def"
+        );
+        for c in ["sc-floorplan", "sc-macro"] {
+            assert!(
+                !def.crates.contains(c),
+                "{c} does not follow sc-def after removing sc-floorplan from [readers]"
+            );
+        }
+        assert!(
+            !def.tested.contains("sc-opt"),
+            "sc-opt tests do not run on a sc-def change"
         );
         let bks = sel(&ws, &["crates/sc-bookshelf/src/read.rs"]);
         for c in ["sc-bookshelf", "sc-io", "sc-steiner", "sc-place"] {
@@ -798,6 +813,11 @@ mod tests {
         }
         let ui = sel(&ws, &["crates/sc-ui/src/lib.rs"]);
         assert_eq!(names(&ui), ["sc-ui"]);
+        let app = sel(&ws, &["crates/sc-app/src/inspect/model.rs"]);
+        assert!(
+            app.tested.contains("sc-ui"),
+            "sc-app JSON changes run sc-ui wire tests"
+        );
         let render = sel(&ws, &["crates/sc-render/src/lib.rs"]);
         assert!(
             render

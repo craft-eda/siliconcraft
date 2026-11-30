@@ -1607,6 +1607,11 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_gds::CODES],
         },
         CrateCodes {
+            krate: "sc-def",
+            about: "The DEF reader (`DEF0001` to `DEF0018`).",
+            codes: &[sc_def::CODES],
+        },
+        CrateCodes {
             krate: "sc-io",
             about: "The LEF (`LEF`) reader, the Verilog loader and writer (`VLG0101` and up) and the other file formats.",
             codes: &[sc_io::CODES],

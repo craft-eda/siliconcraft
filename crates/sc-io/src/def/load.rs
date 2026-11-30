@@ -18,17 +18,17 @@ use sc_db::{
 
 use crate::Span;
 use crate::codes::{
-    DEF0002, DEF0005, DEF0006, DEF0010, DEF0101, DEF0105, DEF0106, DEF0107, DEF0108, DEF0109,
-    DEF0110, DEF0111, DEF0112, DEF0113, DEF0114, DEF0119, DEF0120, DEF0121, DEF0124, DEF0125,
-    DEF0126, DEF0127, DEF0132, DEF0133,
+    DEF0101, DEF0105, DEF0106, DEF0107, DEF0108, DEF0109, DEF0110, DEF0111, DEF0112, DEF0113,
+    DEF0114, DEF0119, DEF0120, DEF0121, DEF0124, DEF0125, DEF0126, DEF0127, DEF0132, DEF0133,
 };
 use crate::def::annotate::Annotation;
 use crate::def::model::{
     Def, DefBlockageKind, DefDir, DefOrient, DefRegionKind, DefTrackDir, NameBit, NetConn, NetUse,
     Placement, Pt,
 };
-use crate::def::read::Folds;
+use crate::folds::Folds;
 use crate::glob::Pattern;
+use sc_def::codes::{DEF0002, DEF0005, DEF0006, DEF0010};
 
 /// The most glob steps the wildcard group members of one file may take in all. A step is one
 /// pass of the matching loop, a backtrack included, and one is a few nanoseconds, so the limit is
@@ -2098,7 +2098,7 @@ pub(in crate::def) mod tests {
         let rest = "PINS 1 ;\n - p + NET n + DIRECTION FEEDTHRU ;\nEND PINS\n";
         let (db, _, diags) = load_ok(&body(rest));
         assert_eq!(*db.snapshot().design.ports.dir.get(0), PortDir::Inout);
-        assert!(diags.iter().all(|x| x.code() != crate::codes::DEF0003));
+        assert!(diags.iter().all(|x| x.code() != sc_def::codes::DEF0003));
         let n: Vec<_> = diags.iter().filter(|x| x.code() == DEF0127).collect();
         assert_eq!((n.len(), n[0].payload["count"].clone()), (1, 1.into()));
     }

@@ -58,7 +58,8 @@ pub fn range(
 
 /// Why `declared` does not define a construct with the range `(first, removed)`, if it does
 /// not: the version that adds it, or the version that removes it.
-pub(crate) fn outside(
+#[must_use]
+pub fn outside(
     declared: Version,
     first: Version,
     removed: Option<Version>,

@@ -18,7 +18,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use sc_io::def::{DefOrient, Placement};
+use sc_def::{DefOrient, Placement};
 
 /// One placed component: location and orientation as `OpenROAD` names it.
 type Place = (i32, i32, &'static str);
@@ -40,7 +40,7 @@ fn or_orient(o: DefOrient) -> &'static str {
 /// The components of the DEF text by name (as our reader gives it, without escapes); an
 /// unplaced component has `None`.
 fn def_components(text: &[u8]) -> Result<BTreeMap<String, Option<Place>>> {
-    let (def, _) = sc_io::def::read(text, "design.def").map_err(|d| {
+    let (def, _) = sc_def::read(text, "design.def").map_err(|d| {
         anyhow::anyhow!(
             "our DEF reader refuses the file: {}",
             d.first().map_or(String::new(), |d| d.message.clone())

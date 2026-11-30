@@ -27,6 +27,7 @@ default-members = [
   "crates/sc-dft",
   "crates/sc-drc",
   "crates/sc-db",
+  "crates/sc-def",
   "crates/sc-equiv",
   "crates/sc-equiv-aig",
   "crates/sc-equiv-cert",

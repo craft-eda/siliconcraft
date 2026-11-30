@@ -13,9 +13,11 @@ sc-api = { path = "../sc-api" }
 sc-bit = { path = "../sc-bit" }
 sc-buffer = { path = "../sc-buffer" }
 sc-check = { path = "../sc-check" }
+sc-cmd-io = { path = "../sc-cmd-io" }
 sc-core = { path = "../sc-core" }
 sc-ctree = { path = "../sc-ctree" }
 sc-db = { path = "../sc-db" }
+sc-def = { path = "../sc-def" }
 sc-floorplan = { path = "../sc-floorplan" }
 sc-io = { path = "../sc-io" }
 sc-kernel = { path = "../sc-kernel" }

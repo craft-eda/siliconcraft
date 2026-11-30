@@ -14,7 +14,9 @@ sc-api = { path = "../sc-api" }
 sc-bit = { path = "../sc-bit" }
 sc-bookshelf = { path = "../sc-bookshelf" }
 sc-core = { path = "../sc-core" }
+sc-ctree = { path = "../sc-ctree" }
 sc-db = { path = "../sc-db" }
+sc-def = { path = "../sc-def" }
 sc-dft = { path = "../sc-dft" }
 sc-floorplan = { path = "../sc-floorplan" }
 sc-format = { path = "../sc-format" }

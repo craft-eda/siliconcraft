@@ -24,13 +24,6 @@ const FORMATS: &[Format] = &[
         versions: sc_io::lef::VERSIONS,
     },
     Format {
-        name: "DEF",
-        table: sc_io::def::CONSTRUCTS,
-        inventory: sc_io::def::INVENTORY,
-        min_entries: 350,
-        versions: sc_io::def::VERSIONS,
-    },
-    Format {
         name: "SDC",
         table: sc_io::sdc::CONSTRUCTS,
         inventory: sc_io::sdc::INVENTORY,
@@ -141,7 +134,7 @@ fn has_name_needs_a_boundary_on_both_sides() {
 fn lefdef() -> [(
     &'static str,
     &'static str,
-    &'static [sc_io::lefdef::Introduced],
+    &'static [sc_format::lefdef::Introduced],
 ); 2] {
     [
         (
@@ -149,11 +142,7 @@ fn lefdef() -> [(
             sc_io::lef::INVENTORY,
             sc_io::lef::constructs::INTRODUCED,
         ),
-        (
-            "DEF",
-            sc_io::def::INVENTORY,
-            sc_io::def::constructs::INTRODUCED,
-        ),
+        ("DEF", sc_def::INVENTORY, sc_def::constructs::INTRODUCED),
     ]
 }
 
@@ -249,7 +238,7 @@ fn lefdef_entries_cite_the_references() {
 
 #[test]
 fn version_ranges_match_the_inventory_notes() {
-    use sc_io::lefdef::Version::{V5_7, V5_8, V6_0};
+    use sc_format::lefdef::Version::{V5_7, V5_8, V6_0};
     for (format, inventory, introduced) in lefdef() {
         let items = parse_inventory(inventory).unwrap();
         for item in &items {
@@ -262,7 +251,7 @@ fn version_ranges_match_the_inventory_notes() {
             } else {
                 None
             };
-            let got = sc_io::lefdef::range(introduced, item.context, item.name);
+            let got = sc_format::lefdef::range(introduced, item.context, item.name);
             assert_eq!(got, want, "{format}: {item:?}");
         }
         for (context, name, _, _) in introduced {

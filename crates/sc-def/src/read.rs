@@ -5,7 +5,7 @@
 //! into option groups; each group is classified by the construct table. The reader never
 //! allocates from a declared count.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 use std::ops::Range;
 
 use sc_api::diag::{Code, Diagnostic, Severity};
@@ -14,15 +14,15 @@ use crate::codes::{
     DEF0001, DEF0002, DEF0003, DEF0004, DEF0005, DEF0007, DEF0008, DEF0009, DEF0010, DEF0011,
     DEF0012, DEF0013, DEF0014,
 };
+use crate::constructs::{self, Version, introduced};
 use crate::coverage::{Support, Tally};
-use crate::def::constructs::{self, Version, introduced};
-use crate::def::model::{
+pub(crate) use crate::folds::Folds;
+use crate::model::{
     Blockage, Component, Def, DefBlockageKind, DefDir, DefOrient, DefRegionKind, DefScanChain,
     DefTrackDir, Group, NameBit, Net, NetConn, NetUse, Pin, PinPort, Placement, Pt, Region, Row,
     ScanChains, Tracks,
 };
-use crate::def::scan::{Kind, Scanner, Tok};
-pub(crate) use crate::folds::Folds;
+use crate::scan::{Kind, Scanner, Tok};
 use crate::{ReadResult, Span, Spanned, check_len, num};
 
 #[path = "scanchains.rs"]
@@ -371,14 +371,14 @@ struct Reader<'a> {
     groups: Vec<Group>,
     /// The chains of `SCANCHAINS`; `None` before the section.
     scan: Option<Vec<DefScanChain>>,
-    scan_names: HashSet<String>,
-    special: HashSet<(String, Option<i32>)>,
-    special_wiring: Vec<crate::def::model::SpecialNet>,
-    special_supplies: Vec<crate::def::model::SpecialSupply>,
-    vias: Vec<crate::def::model::DefVia>,
-    gcell_grid: Vec<Spanned<crate::def::model::GcellLine>>,
-    nondefault_rules: Vec<crate::def::model::NonDefaultRule>,
-    sections: HashSet<&'static str>,
+    scan_names: BTreeSet<String>,
+    special: BTreeSet<(String, Option<i32>)>,
+    special_wiring: Vec<crate::model::SpecialNet>,
+    special_supplies: Vec<crate::model::SpecialSupply>,
+    vias: Vec<crate::model::DefVia>,
+    gcell_grid: Vec<Spanned<crate::model::GcellLine>>,
+    nondefault_rules: Vec<crate::model::NonDefaultRule>,
+    sections: BTreeSet<&'static str>,
     /// The Supported rows of the construct table that the text used, as (context, name).
     met: BTreeSet<(&'static str, &'static str)>,
     done: bool,
@@ -456,14 +456,14 @@ impl<'a> Reader<'a> {
             regions: Vec::new(),
             groups: Vec::new(),
             scan: None,
-            scan_names: HashSet::new(),
-            special: HashSet::new(),
+            scan_names: BTreeSet::new(),
+            special: BTreeSet::new(),
             special_wiring: Vec::new(),
             special_supplies: Vec::new(),
             vias: Vec::new(),
             gcell_grid: Vec::new(),
             nondefault_rules: Vec::new(),
-            sections: HashSet::new(),
+            sections: BTreeSet::new(),
             met: BTreeSet::new(),
             done: false,
         }
@@ -743,9 +743,7 @@ impl<'a> Reader<'a> {
                 return Ok(());
             }
             if after_dash && name == "SPECIALNETS" && t.kind == Kind::Word {
-                let bits = self
-                    .busbits
-                    .unwrap_or(crate::def::model::DEFAULT_BUSBITCHARS);
+                let bits = self.busbits.unwrap_or(crate::model::DEFAULT_BUSBITCHARS);
                 if let Ok(n) = name_bit(self.sc.bytes(t), bits) {
                     self.special.insert((n.name, n.bit));
                 }
@@ -1276,9 +1274,7 @@ impl<'a> Reader<'a> {
     }
 
     fn name_bit_of(&self, span: Span, raw: &[u8]) -> Result<Spanned<NameBit>, Bad> {
-        let bits = self
-            .busbits
-            .unwrap_or(crate::def::model::DEFAULT_BUSBITCHARS);
+        let bits = self.busbits.unwrap_or(crate::model::DEFAULT_BUSBITCHARS);
         match name_bit(raw, bits) {
             Ok(value) => Ok(Spanned { value, span }),
             Err(()) => Err(bad("the bus bit does not fit 32 bits", span)),
@@ -2088,10 +2084,10 @@ pub fn read(src: &[u8], file: &str) -> ReadResult<Def> {
 }
 
 /// The Supported rows of the construct table that a read used, as (context, name).
-pub(crate) type Met = BTreeSet<(&'static str, &'static str)>;
+pub type Met = BTreeSet<(&'static str, &'static str)>;
 
 /// Like [`read`], and also returns the Supported rows the text used.
-pub(crate) fn read_with(src: &[u8], file: &str) -> (ReadResult<Def>, Met) {
+pub fn read_with(src: &[u8], file: &str) -> (ReadResult<Def>, Met) {
     if let Err(d) = check_len(src, file) {
         return (Err(vec![d]), Met::new());
     }
@@ -2183,12 +2179,8 @@ impl Reader<'_> {
         def.bytes = self.sc.len() as u64;
         self.meet_orients();
         def.version.clone_from(&self.checked);
-        def.divider = self
-            .divider
-            .unwrap_or(crate::def::model::DEFAULT_DIVIDERCHAR);
-        def.busbits = self
-            .busbits
-            .unwrap_or(crate::def::model::DEFAULT_BUSBITCHARS);
+        def.divider = self.divider.unwrap_or(crate::model::DEFAULT_DIVIDERCHAR);
+        def.busbits = self.busbits.unwrap_or(crate::model::DEFAULT_BUSBITCHARS);
         def.dbu = self.dbu.take();
         def.die = self.die.take();
         def.rows = std::mem::take(&mut self.rows);
@@ -2201,9 +2193,7 @@ impl Reader<'_> {
                 .special
                 .contains(&(net.name.value.name.clone(), net.name.value.bit));
         }
-        let mut special: Vec<_> = self.special.drain().collect();
-        special.sort();
-        def.special_nets = special
+        def.special_nets = std::mem::take(&mut self.special)
             .into_iter()
             .map(|(name, bit)| NameBit { name, bit })
             .collect();
@@ -2228,7 +2218,7 @@ mod tests {
     use crate::codes::{
         DEF0001, DEF0002, DEF0003, DEF0004, DEF0005, DEF0007, DEF0008, DEF0011, DEF0012, DEF0013,
     };
-    use crate::def::constructs::CONSTRUCTS;
+    use crate::constructs::CONSTRUCTS;
 
     const HEAD: &str = "VERSION 5.8 ;\nDIVIDERCHAR \"/\" ;\nBUSBITCHARS \"[]\" ;\nDESIGN top ;\nUNITS DISTANCE MICRONS 1000 ;\n";
 

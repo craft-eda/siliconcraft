@@ -113,7 +113,10 @@ fn remote_open_spawns_forward_and_cleans_up() {
         "{argv}"
     );
     assert!(
-        argv.ends_with(&format!("session.sock:{}/session.sock nas", run.display())),
+        argv.ends_with(&format!(
+            "session.sock:{}/session.sock -- nas",
+            run.display()
+        )),
         "{argv}"
     );
     // The forward runs under the supervisor that ends it with the viewer: the process the session
@@ -158,10 +161,10 @@ fn remote_open_can_start_the_server_and_stops_both_processes() {
     let session = Session::open_remote(&spec, no_repaint(), &cancel).unwrap();
     let lines = logged(&log);
     assert_eq!(lines.len(), 2, "{lines:?}");
-    // The start: host, then one command line with every part quoted for the remote shell.
+    // The start: `--`, host, then one command line with every part quoted for the remote shell.
     let start = &lines[0].1;
     assert!(
-        start.starts_with("nas '/opt/sc/bin/sc' serve '/data/it'\\''s here.sckpt' --run '"),
+        start.starts_with("-- nas '/opt/sc/bin/sc' serve '/data/it'\\''s here.sckpt' --run '"),
         "{start}"
     );
     assert!(
@@ -172,6 +175,46 @@ fn remote_open_can_start_the_server_and_stops_both_processes() {
     let pids = session.pids();
     assert_eq!(pids.len(), 2);
     assert!(pids.iter().all(|p| alive(*p)));
+    drop(session);
+    assert!(
+        wait_dead(&pids),
+        "a process of the session is still running"
+    );
+}
+
+#[test]
+fn remote_open_terminates_ssh_options_before_a_dash_host() {
+    let (dir, running, run) = server();
+    let log = dir.path().join("ssh.log");
+    let ssh = fake_ssh(dir.path(), &log, &running.sock, false);
+    let cancel = AtomicBool::new(false);
+    let spec = RemoteSpec {
+        ssh: ssh.display().to_string(),
+        host: "-oProxyCommand=bad".into(),
+        run_dir: run.display().to_string(),
+        start: Some(RemoteStart {
+            sc: "/opt/sc/bin/sc".into(),
+            checkpoint: "/data/a.sckpt".into(),
+            live_work: None,
+        }),
+    };
+    let session = Session::open_remote(&spec, no_repaint(), &cancel).unwrap();
+    let lines = logged(&log);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(
+        lines[0].1.starts_with("-- -oProxyCommand=bad "),
+        "{}",
+        lines[0].1
+    );
+    assert!(
+        lines[1].1.ends_with(&format!(
+            "session.sock:{}/session.sock -- -oProxyCommand=bad",
+            run.display()
+        )),
+        "{}",
+        lines[1].1
+    );
+    let pids = session.pids();
     drop(session);
     assert!(
         wait_dead(&pids),

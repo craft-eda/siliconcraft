@@ -23,6 +23,34 @@ use sc_db::constraints::{
 /// The SDC commands the writer emits, one per command of the reader.
 pub const WRITTEN: &[&str] = super::constructs::PARSED;
 
+/// The Supported rows `(context, name)` that [`write()`] emits, for the coverage report.
+pub const WRITES: &[(&str, &str)] = &[
+    ("top", "create_clock"),
+    ("top", "create_generated_clock"),
+    ("top", "set_clock_latency"),
+    ("top", "set_clock_uncertainty"),
+    ("top", "set_clock_groups"),
+    ("top", "set_input_delay"),
+    ("top", "set_output_delay"),
+    ("top", "set_load"),
+    ("top", "set_driving_cell"),
+    ("top", "set_input_transition"),
+    ("top", "set_case_analysis"),
+    ("top", "set_ideal_network"),
+    ("top", "set_propagated_clock"),
+    ("top", "set_max_transition"),
+    ("top", "set_max_capacitance"),
+    ("top", "set_max_fanout"),
+    ("top", "set_false_path"),
+    ("top", "set_multicycle_path"),
+    ("top", "set_max_delay"),
+    ("top", "set_units"),
+    ("top", "current_design"),
+    ("top", "set_sense"),
+    ("top", "set_disable_clock_gating_check"),
+    ("top", "set_dont_touch"),
+];
+
 /// The text of a written file and what was left out.
 #[derive(Debug)]
 pub struct Written {

@@ -1,7 +1,7 @@
 //! The DEF model. Coordinates are in DEF database units, as written in the file; the loader
 //! scales them. Names are unescaped. The model uses format-local types only.
 
-use crate::def::Version;
+use crate::Version;
 use crate::{Span, Spanned};
 
 /// The `DIVIDERCHAR` when the statement is absent (LEF/DEF 5.8 p535).

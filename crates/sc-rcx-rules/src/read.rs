@@ -519,6 +519,7 @@ fn sub_section(kind: Kind, t: &[&str]) -> Kind {
 /// The diagnostics of the file, in the order of their line, when it has any error. Reading
 /// stops after [`MAX_ERRORS`] errors.
 pub fn read(data: &[u8], file: &str) -> Result<(Rules, Vec<Diagnostic>), Vec<Diagnostic>> {
+    sc_format::check_len(data, file).map_err(|d| vec![d])?;
     let text = match std::str::from_utf8(data) {
         Ok(t) => t,
         Err(e) => {

@@ -3,11 +3,11 @@
 
 use super::{Bad, Class, Cur, Flow, Reader, bad, dup, group_span, short, split, unescape};
 use crate::codes::{DEF0013, DEF0015, DEF0016};
-use crate::def::model::{
+use crate::model::{
     DefTrackDir, DefVia, DefViaRule, GcellLine, Pt, SpecialNet, SpecialSupply, Wire, WireItem,
     WireStatus,
 };
-use crate::def::scan::Tok;
+use crate::scan::Tok;
 use crate::{Span, Spanned};
 
 /// The keyword of a status, if `w` is one.
@@ -675,7 +675,7 @@ impl Reader<'_> {
             }
         }
         self.nondefault_rules
-            .push(crate::def::model::NonDefaultRule { name, layers });
+            .push(crate::model::NonDefaultRule { name, layers });
         Ok(())
     }
 

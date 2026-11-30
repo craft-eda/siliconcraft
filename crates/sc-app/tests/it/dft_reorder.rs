@@ -243,7 +243,7 @@ fn scan_def_written_from_the_record_reads_back_to_the_same_chains() {
     assert!(!plain.contains("SCANCHAINS"));
     set_record(&mut c, &["f0", "f1", "f2", "f3"], &["f2"]);
     let (text, _d2) = def_text(&mut c, "scan.def");
-    let (def, _) = sc_io::def::read(text.as_bytes(), "scan.def").unwrap();
+    let (def, _) = sc_def::read(text.as_bytes(), "scan.def").unwrap();
     let chains = def.scan_chains.unwrap().chains;
     // The fixed cell is a DEF chain of its own: three chains.
     assert_eq!(
@@ -282,7 +282,7 @@ fn scan_def_written_from_the_record_reads_back_to_the_same_chains() {
 }
 
 /// Every component and pin that the `SCANCHAINS` of `def` name exists in the design.
-fn check_names(d: &sc_db::Design, chains: &[sc_io::def::DefScanChain]) {
+fn check_names(d: &sc_db::Design, chains: &[sc_def::DefScanChain]) {
     let comp_pins = |comp: &str| -> Vec<String> {
         let i = inst(d, comp);
         d.pins_of(i)
@@ -314,7 +314,7 @@ fn scan_def_names_only_pins_of_the_component() {
     let mut c = session();
     set_record_with_mux(&mut c, &["f0", "f1", "f2", "f3"], &[], &["f1"]);
     let (text, _d) = def_text(&mut c, "mux.def");
-    let (def, _) = sc_io::def::read(text.as_bytes(), "mux.def").unwrap();
+    let (def, _) = sc_def::read(text.as_bytes(), "mux.def").unwrap();
     let chains = def.scan_chains.unwrap().chains;
     let snap = c.db.snapshot();
     check_names(&snap.design, &chains);
@@ -329,7 +329,7 @@ fn scan_def_names_only_pins_of_the_component() {
             .collect::<Vec<_>>(),
         ["f0", "f2", "f3"]
     );
-    let item = |comp: &str, i: &str, o: &str| sc_io::def::ScanItem {
+    let item = |comp: &str, i: &str, o: &str| sc_def::ScanItem {
         comp: comp.to_owned(),
         in_pin: Some(i.to_owned()),
         out_pin: Some(o.to_owned()),

@@ -3,6 +3,8 @@
 
 pub mod codes;
 pub mod coverage;
+pub mod folds;
+pub mod lefdef;
 pub mod span;
 
 use sc_api::diag::Diagnostic;
@@ -16,13 +18,13 @@ pub type ReadResult<T> = Result<(T, Vec<Diagnostic>), Vec<Diagnostic>>;
 /// The deepest Liberty group nesting the scanner accepts.
 pub const MAX_DEPTH: usize = 64;
 
-/// Checks that every byte offset of `src` fits a [`Span`].
+/// Checks that `len` fits a [`Span`].
 ///
 /// # Errors
 ///
-/// Returns `IO0001` when `src.len() > u32::MAX`.
-pub fn check_len(src: &[u8], file: &str) -> Result<(), Diagnostic> {
-    if u32::try_from(src.len()).is_ok() {
+/// Returns `IO0001` when `len > u32::MAX`.
+pub fn check_byte_len(len: usize, file: &str) -> Result<(), Diagnostic> {
+    if u32::try_from(len).is_ok() {
         return Ok(());
     }
     Err(
@@ -32,4 +34,26 @@ pub fn check_len(src: &[u8], file: &str) -> Result<(), Diagnostic> {
         }
         .loc(file)),
     )
+}
+
+/// Checks that every byte offset of `src` fits a [`Span`].
+///
+/// # Errors
+///
+/// Returns `IO0001` when `src.len() > u32::MAX`.
+pub fn check_len(src: &[u8], file: &str) -> Result<(), Diagnostic> {
+    check_byte_len(src.len(), file)
+}
+
+#[cfg(test)]
+mod len_tests {
+    use super::*;
+
+    #[test]
+    fn check_byte_len_rejects_above_u32_max() {
+        assert!(check_byte_len(u32::MAX as usize, "ok.txt").is_ok());
+        let d = check_byte_len((u32::MAX as usize) + 1, "big.txt").unwrap_err();
+        assert_eq!(d.code(), IO0001);
+        assert!(d.message.contains("longer than"), "{}", d.message);
+    }
 }

@@ -9,10 +9,10 @@
 
 use super::{Bad, Cur, Flow, Reader, bad, dup, short};
 use crate::codes::{DEF0017, DEF0018};
+use crate::constructs;
 use crate::coverage::Support;
-use crate::def::constructs;
-use crate::def::model::{DefScanChain, ScanItem};
-use crate::def::scan::Tok;
+use crate::model::{DefScanChain, ScanItem};
+use crate::scan::Tok;
 use crate::{Span, Spanned};
 
 /// A `( IN pin )`, `( OUT pin )` or `( BITS n )` group.

@@ -19,7 +19,7 @@ use sc_core::geom::Orient;
 use sc_core::id::InstId;
 use sc_core::names::NameLookup;
 use sc_db::{MasterRef, PlaceStatus};
-use sc_io::def::{NetConn, Placement};
+use sc_def::{NetConn, Placement};
 use sc_kernel::Ctx;
 use serde_json::{Value, json};
 
@@ -136,7 +136,7 @@ fn the_trial_placement_file_holds_every_cell_at_its_trial_place() {
     assert_eq!(with.out["drc_after"]["capacitance"], 0, "{}", with.out);
 
     let text = std::fs::read(&def).unwrap();
-    let (f, notes) = sc_io::def::read(&text, "trial.def").unwrap();
+    let (f, notes) = sc_def::read(&text, "trial.def").unwrap();
     assert!(notes.is_empty(), "{notes:?}");
     // Die, rows and pins of the overlay.
     let die = f.die.as_ref().unwrap().value;

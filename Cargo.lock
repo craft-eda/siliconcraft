@@ -4951,6 +4951,7 @@ dependencies = [
  "sc-ctree",
  "sc-cts",
  "sc-db",
+ "sc-def",
  "sc-dft",
  "sc-drc",
  "sc-equiv",
@@ -5114,7 +5115,9 @@ dependencies = [
  "sc-bit",
  "sc-bookshelf",
  "sc-core",
+ "sc-ctree",
  "sc-db",
+ "sc-def",
  "sc-dft",
  "sc-floorplan",
  "sc-format",
@@ -5191,9 +5194,11 @@ dependencies = [
  "sc-bit",
  "sc-buffer",
  "sc-check",
+ "sc-cmd-io",
  "sc-core",
  "sc-ctree",
  "sc-db",
+ "sc-def",
  "sc-floorplan",
  "sc-io",
  "sc-kernel",
@@ -5279,6 +5284,17 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "sc-def"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "sc-api",
+ "sc-format",
+ "sc-testdata",
+ "sc-text",
 ]
 
 [[package]]
@@ -5431,11 +5447,8 @@ dependencies = [
  "sc-alloc-probe",
  "sc-api",
  "sc-core",
- "sc-ctree",
  "sc-db",
  "sc-drc",
- "sc-format",
- "sc-io",
  "sc-kernel",
  "sc-pins",
  "serde",
@@ -5502,6 +5515,7 @@ dependencies = [
  "sc-bookshelf",
  "sc-core",
  "sc-db",
+ "sc-def",
  "sc-format",
  "sc-gds",
  "sc-testdata",
@@ -5710,6 +5724,7 @@ version = "0.0.0"
 dependencies = [
  "proptest",
  "sc-api",
+ "sc-format",
 ]
 
 [[package]]
@@ -5770,6 +5785,7 @@ name = "sc-saif"
 version = "0.0.0"
 dependencies = [
  "sc-api",
+ "sc-format",
 ]
 
 [[package]]
@@ -5852,6 +5868,7 @@ version = "0.0.0"
 dependencies = [
  "proptest",
  "sc-api",
+ "sc-format",
  "zstd",
 ]
 
@@ -8333,6 +8350,7 @@ dependencies = [
  "sc-cmd-timing",
  "sc-core",
  "sc-db",
+ "sc-def",
  "sc-drc",
  "sc-equiv-net",
  "sc-equiv-rtl",

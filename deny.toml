@@ -27,10 +27,15 @@ allow = ["OFL-1.1", "Ubuntu-font-1.0"]
 [bans]
 multiple-versions = "warn"
 
-# Git sources: the fork of the Tcl interpreter, pinned by rev in Cargo.toml. The other source
-# rules keep their defaults.
+# Git sources: the pinned Tcl interpreter fork and the pinned workstation forks in Cargo.toml.
 [sources]
-allow-git = ["https://github.com/silicon-org/molt-forked"]
+unknown-git = "deny"
+allow-git = [
+  "https://github.com/silicon-org/molt-forked",
+  "https://github.com/storytold/craft-libs",
+  "https://github.com/storytold/egui.git",
+  "https://github.com/storytold/winit.git",
+]
 
 [advisories]
 yanked = "deny"

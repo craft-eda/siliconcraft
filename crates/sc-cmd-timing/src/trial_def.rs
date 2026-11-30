@@ -8,7 +8,7 @@
 //! gets its trial place (status `PLACED`), the keep markers are cleared so that every module
 //! instance is expanded, and `sc_db::flatten` makes the flat design, which carries the place of
 //! each cell to its flat cell named `path/local`. The existing writer
-//! (`sc_floorplan::def_file::write_def_file`) writes it as DEF 5.8. Nothing is committed and the
+//! (`sc_cmd_io::def_file::write_def_file`) writes it as DEF 5.8. Nothing is committed and the
 //! fork is dropped. Positions are those of the trial: the rounded output of the global placement
 //! solver for the cells and the centroids for the buffers of the command, not legal and not on the
 //! rows or the sites. The routing tracks are those `floorplan.init` makes on the trial die without
@@ -23,10 +23,11 @@ use sc_api::diag::Diagnostic;
 use sc_core::id::{InstId, ModuleId};
 use sc_core::names::NameLookup as _;
 use sc_db::{Db, Design, MasterRef, PlaceStatus, PlacementOverlay};
-use sc_io::def::{SpecialViaForm, Version};
+use sc_def::Version;
+use sc_io::def::SpecialViaForm;
 use sc_opt::codes::{TRIAL_DEF_PLACED, TRIAL_DEF_UNPLACED};
 
-use sc_floorplan::def_file::write_def_file;
+use sc_cmd_io::def_file::write_def_file;
 
 /// The first part of a floorplan or placement that `design` already has, or `None`. The trial
 /// placement file holds the trial floorplan and placement only (`OPT0037`).

@@ -33,6 +33,7 @@ sc-cmd-synth = { path = "../crates/sc-cmd-synth" }
 sc-cmd-timing = { path = "../crates/sc-cmd-timing" }
 sc-core = { path = "../crates/sc-core" }
 sc-db = { path = "../crates/sc-db" }
+sc-def = { path = "../crates/sc-def" }
 sc-drc = { path = "../crates/sc-drc" }
 sc-equiv-net = { path = "../crates/sc-equiv-net" }
 sc-equiv-rtl = { path = "../crates/sc-equiv-rtl" }

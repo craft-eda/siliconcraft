@@ -42,7 +42,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use sc_db::{Db, LibSet};
-use sc_io::def::{self, LoadOptions, SpecialViaForm, SupplyNet, SupplyUse, Version, WriteOptions};
+use sc_def::Version;
+use sc_io::def::{self, LoadOptions, SpecialViaForm, SupplyNet, SupplyUse, WriteOptions};
 
 /// The routed DEF of this flow, as `OpenROAD` wrote it.
 const FIXTURE: &str = include_str!("../../bench/reference/routed-def/routed.def");
@@ -458,7 +459,7 @@ fn compare_to_db(db: &Db, text: &str) -> Result<Routing> {
 }
 
 fn load_db(libs: &LibSet, text: &str, what: &str) -> Result<Db> {
-    let (parsed, mut diags) = def::read::read(text.as_bytes(), what)
+    let (parsed, mut diags) = sc_def::read(text.as_bytes(), what)
         .map_err(|d| anyhow::anyhow!("{what}: read failed: {d:#?}"))?;
     let mut db = Db::new();
     let mut txn = db.begin();

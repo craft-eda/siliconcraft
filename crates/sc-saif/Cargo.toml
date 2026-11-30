@@ -10,3 +10,4 @@ workspace = true
 
 [dependencies]
 sc-api = { path = "../sc-api" }
+sc-format = { path = "../sc-format" }

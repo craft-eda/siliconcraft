@@ -26,6 +26,116 @@ mod route;
 #[path = "write_scan.rs"]
 mod scan;
 
+/// The Supported rows (context, name) that [`write()`] emits. A test reads back the
+/// output of a design that uses every feature and checks that the rows the reader meets are
+/// exactly these. The coverage page marks them. The writer leaves out `COVER` (the database
+/// has no cover status), `SPECIAL`, `PORT` and `USE` (the database has none) and the
+/// `FEEDTHRU` direction (stored as `INOUT`). `compNamePattern` is the DEF 5.8 form of a group's
+/// member list and `COMPONENTS` its DEF 6.0 form; a version writes one of them.
+pub const WRITTEN: &[(&str, &str)] = &[
+    ("top", "VERSION"),
+    ("top", "DIVIDERCHAR"),
+    ("top", "BUSBITCHARS"),
+    ("top", "DESIGN"),
+    ("top", "UNITS"),
+    ("top", "DIEAREA"),
+    ("top", "ROW"),
+    ("top", "TRACKS"),
+    ("top", "COMPONENTS"),
+    ("top", "PINS"),
+    ("top", "NETS"),
+    ("top", "BLOCKAGES"),
+    ("top", "REGIONS"),
+    ("top", "GROUPS"),
+    ("top", "VIAS"),
+    ("top", "SPECIALNETS"),
+    ("top", "GCELLGRID"),
+    ("top", "SCANCHAINS"),
+    ("SCANCHAINS", "PARTITION"),
+    ("SCANCHAINS", "MAXBITS"),
+    ("SCANCHAINS", "COMMONSCANPINS"),
+    ("SCANCHAINS", "START"),
+    ("SCANCHAINS", "FLOATING"),
+    ("SCANCHAINS", "ORDERED"),
+    ("SCANCHAINS", "STOP"),
+    ("SCANCHAINS", "IN"),
+    ("SCANCHAINS", "OUT"),
+    ("SCANCHAINS", "BITS"),
+    ("SCANCHAINS", "PIN"),
+    ("GCELLGRID", "X"),
+    ("GCELLGRID", "Y"),
+    ("GCELLGRID", "DO"),
+    ("GCELLGRID", "STEP"),
+    ("VIAS", "VIARULE"),
+    ("VIAS", "CUTSIZE"),
+    ("VIAS", "LAYERS"),
+    ("VIAS", "CUTSPACING"),
+    ("VIAS", "ENCLOSURE"),
+    ("VIAS", "ROWCOL"),
+    ("VIAS", "ORIGIN"),
+    ("VIAS", "OFFSET"),
+    ("VIAS", "PATTERN"),
+    ("VIAS", "RECT"),
+    ("NETS", "ROUTED"),
+    ("NETS", "FIXED"),
+    ("NETS", "COVER"),
+    ("NETS", "NOSHIELD"),
+    ("NETS wiring", "RECT"),
+    ("NETS wiring", "VIRTUAL"),
+    ("NETS wiring", "WIDTH"),
+    ("SPECIALNETS", "ROUTED"),
+    ("SPECIALNETS", "FIXED"),
+    ("SPECIALNETS", "COVER"),
+    ("SPECIALNETS wiring", "SHAPE"),
+    ("SPECIALNETS wiring", "RECT"),
+    ("SPECIALNETS wiring", "VIA"),
+    ("SPECIALNETS SHAPE", "STRIPE"),
+    ("SPECIALNETS SHAPE", "FOLLOWPIN"),
+    ("UNITS", "DISTANCE"),
+    ("UNITS", "MICRONS"),
+    ("ROW", "DO"),
+    ("ROW", "BY"),
+    ("ROW", "STEP"),
+    ("TRACKS", "X"),
+    ("TRACKS", "Y"),
+    ("TRACKS", "DO"),
+    ("TRACKS", "STEP"),
+    ("TRACKS", "LAYER"),
+    ("COMPONENTS", "PLACED"),
+    ("COMPONENTS", "FIXED"),
+    ("COMPONENTS", "UNPLACED"),
+    ("PINS", "NET"),
+    ("PINS", "DIRECTION"),
+    ("PINS", "PORT"),
+    ("PINS PORT", "PORT"),
+    ("PINS PORT", "LAYER"),
+    ("PINS PORT", "PLACED"),
+    ("PINS PORT", "FIXED"),
+    ("PINS DIRECTION", "INPUT"),
+    ("PINS DIRECTION", "OUTPUT"),
+    ("PINS DIRECTION", "INOUT"),
+    ("NETS", "PIN"),
+    ("BLOCKAGES", "LAYER"),
+    ("BLOCKAGES", "PLACEMENT"),
+    ("BLOCKAGES", "SOFT"),
+    ("BLOCKAGES", "PARTIAL"),
+    ("BLOCKAGES", "RECT"),
+    ("REGIONS", "TYPE"),
+    ("REGIONS TYPE", "FENCE"),
+    ("REGIONS TYPE", "GUIDE"),
+    ("GROUPS", "REGION"),
+    ("GROUPS", "COMPONENTS"),
+    ("GROUPS", "compNamePattern"),
+    ("ORIENT", "N"),
+    ("ORIENT", "S"),
+    ("ORIENT", "E"),
+    ("ORIENT", "W"),
+    ("ORIENT", "FN"),
+    ("ORIENT", "FS"),
+    ("ORIENT", "FE"),
+    ("ORIENT", "FW"),
+];
+
 type R<T> = Result<T, Diagnostic>;
 
 fn fail<T>(code: Code, msg: impl Into<String>) -> R<T> {
@@ -1131,8 +1241,9 @@ mod tests {
     use sc_db::{BusKind, Db, PlaceStatus, RegionKind};
 
     use super::*;
-    use crate::codes::{DEF0008, DEF0013, DEF0203, DEF0208, DEF0217, DEF0218, DEF0223};
+    use crate::codes::{DEF0203, DEF0208, DEF0217, DEF0218, DEF0223};
     use crate::def::model::{DefScanChain, ScanItem};
+    use sc_def::codes::{DEF0008, DEF0013};
 
     fn pt(x: i32, y: i32) -> Point {
         Point { x, y }
@@ -1346,7 +1457,7 @@ END DESIGN
             assert!(
                 diags
                     .iter()
-                    .filter(|d| d.code() == crate::codes::DEF0003)
+                    .filter(|d| d.code() == sc_def::codes::DEF0003)
                     .all(|d| d.payload["context"] != "SCANCHAINS"),
                 "{diags:#?}"
             );

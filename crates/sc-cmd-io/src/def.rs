@@ -3,11 +3,12 @@
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
+use sc_def::{self as def, Version};
 use sc_dft::ScanRecord;
 use sc_dft::codes::MUX_NOT_LINKED;
 use sc_floorplan::pdn::data::SupplyUse;
 use sc_format::IO0002;
-use sc_io::def::{self, LoadOptions, Mode, Version};
+use sc_io::def::{self as def_io, LoadOptions, Mode};
 use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -160,7 +161,7 @@ params = { def = "crates/sc-io/testdata/def/sky130_flat.def" }
             require_placed: self.placed,
         };
         let mut t = ctx.db.begin();
-        match def::load(&model, opts, &mut t) {
+        match def_io::load(&model, opts, &mut t) {
             Ok((s, d)) => {
                 diags.extend(d);
                 let _ = t.commit(id);
@@ -360,20 +361,16 @@ params = { out = "out/help/flat.def", def_version = "5.8" }
             DefVersionParam::V60 => Version::V6_0,
         };
         let form = match p.special_via_form {
-            SpecialViaFormParam::Via => def::SpecialViaForm::Via,
-            SpecialViaFormParam::Path => def::SpecialViaForm::Path,
+            SpecialViaFormParam::Via => def_io::SpecialViaForm::Via,
+            SpecialViaFormParam::Path => def_io::SpecialViaForm::Path,
         };
         let snap = ctx.db.snapshot();
         let scan = ScanRecord::of(&snap.design)
             .map(|rec| scan_chains(&snap.design, rec))
             .transpose()?;
-        for note in sc_floorplan::def_file::write_def_file(
-            &snap.design,
-            version,
-            form,
-            &p.out,
-            scan.as_ref(),
-        )? {
+        for note in
+            crate::def_file::write_def_file(&snap.design, version, form, &p.out, scan.as_ref())?
+        {
             ctx.env.emit(note);
         }
         Ok(DefWritten { out: p.out })

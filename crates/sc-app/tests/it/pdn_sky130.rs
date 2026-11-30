@@ -29,7 +29,8 @@ use sc_app::{BuildId, Registry};
 use sc_core::id::{SegId, ViaId};
 use sc_core::names::NameLookup;
 use sc_db::{Db, Design, MasterRef, RouteKind, RouteShape, ViaRef};
-use sc_io::def::{self, LoadOptions, Version};
+use sc_def::Version;
+use sc_io::def::{self, LoadOptions};
 
 #[derive(Clone, Default)]
 struct Memory(Arc<Mutex<MemorySink>>);
@@ -210,7 +211,7 @@ fn special_vias(d: &Design) -> Vec<String> {
 }
 
 fn reload(d: &Design, text: &str) -> Db {
-    let (parsed, _) = def::read::read(text.as_bytes(), "pdn.def").unwrap();
+    let (parsed, _) = sc_def::read(text.as_bytes(), "pdn.def").unwrap();
     let mut db = Db::new();
     let mut txn = db.begin();
     txn.set_libs((*d.libs.clone().unwrap()).clone()).unwrap();

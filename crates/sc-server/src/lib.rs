@@ -401,6 +401,7 @@ pub fn prepare(opts: &Options) -> Result<Ready, Diagnostic> {
         opts.config.clone(),
     );
     if let (Some((session, cancel, ring)), Some(live_opts)) = (loaded.session, &opts.live) {
+        let _ = state.registry.set(Some(Arc::clone(&live_opts.registry)));
         let live = live::Live::start(
             session,
             cancel,

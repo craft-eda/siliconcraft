@@ -95,7 +95,7 @@ mod tests {
         assert_eq!(summary.insts, INSTS, "instances of the netlist");
 
         let text = std::fs::read(dir.join("routed.def")).unwrap();
-        let (parsed, rd) = def::read::read(&text, "routed.def").unwrap();
+        let (parsed, rd) = sc_def::read(&text, "routed.def").unwrap();
         assert!(
             rd.iter()
                 .all(|d| d.severity() != sc_api::diag::Severity::Error),

@@ -1157,3 +1157,32 @@ fn a_net_of_many_pins_is_cut_bounded_and_boxed() {
     assert_eq!(v["items"].as_array().unwrap().len(), 7);
     assert_eq!(v["cut"], true);
 }
+
+#[test]
+fn a_stalled_post_body_times_out_with_408() {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let ck = write_checkpoint(dir.path());
+    let run = run_dir(dir.path(), "run");
+    let mut opts = options(&ck, &run);
+    opts.config.header_timeout = Duration::from_millis(150);
+    let server = start(&opts);
+    let mut sock = UnixStream::connect(&server.sock).unwrap();
+    sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let req = format!(
+        "POST /v1/{}/cmd/design.find HTTP/1.1\r\nHost: localhost\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{{\"partial\":",
+        server.cid
+    );
+    sock.write_all(req.as_bytes()).unwrap();
+    sock.flush().unwrap();
+    let mut reply = String::new();
+    sock.read_to_string(&mut reply).unwrap();
+    assert!(
+        reply.starts_with("HTTP/1.1 408 "),
+        "expected 408 Request Timeout, got: {reply}"
+    );
+    assert!(reply.contains("\"timeout\""), "{reply}");
+}

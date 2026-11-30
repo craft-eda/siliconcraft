@@ -1,6 +1,7 @@
 //! The commands that read and write design files, one module per format.
 
 pub mod codes;
+pub mod def_file;
 mod hierarchy;
 
 mod bookshelf;

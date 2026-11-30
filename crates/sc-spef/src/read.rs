@@ -401,6 +401,7 @@ fn diag(file: &str, code: Code, pos: Pos, msg: &str) -> Diagnostic {
 /// The errors found, at most [`MAX_ERRORS`], in input order (`SPF0101` to `SPF0119`,
 /// `SPF0121`). Each has a span; the message starts with the line.
 pub fn read(data: &[u8], file: &str) -> Result<(Spef, Vec<Diagnostic>), Vec<Diagnostic>> {
+    sc_format::check_len(data, file).map_err(|d| vec![d])?;
     let text = match std::str::from_utf8(data) {
         Ok(t) => t,
         Err(e) => {

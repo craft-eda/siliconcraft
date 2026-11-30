@@ -187,9 +187,9 @@ impl Wire {
 
 /// The wire of every routed net of a DEF that `sc` wrote: each path starts on its own layer.
 fn wires(file: &Path) -> Result<BTreeMap<String, Wire>> {
-    use sc_io::def::model::{Wire as W, WireItem};
+    use sc_def::model::{Wire as W, WireItem};
     let bytes = std::fs::read(file).with_context(|| format!("cannot read {}", file.display()))?;
-    let (def, _) = sc_io::def::read(&bytes, &file.display().to_string())
+    let (def, _) = sc_def::read(&bytes, &file.display().to_string())
         .map_err(|d| anyhow::anyhow!("{}: {}", file.display(), d[0].message))?;
     let mut out = BTreeMap::new();
     for n in def.nets.as_deref().unwrap_or_default() {
@@ -227,9 +227,9 @@ fn wires(file: &Path) -> Result<BTreeMap<String, Wire>> {
 /// net7`, so one electrical net has two legitimate names, the port name in the design and the
 /// net name in the DEF; the reference SPEF has the second. Maps the DEF net name to the port.
 fn port_aliases(def: &[u8], name: &str) -> Result<BTreeMap<String, String>> {
-    use sc_io::def::model::NetConn;
+    use sc_def::model::NetConn;
     let (def, _) =
-        sc_io::def::read(def, name).map_err(|d| anyhow::anyhow!("{name}: {}", d[0].message))?;
+        sc_def::read(def, name).map_err(|d| anyhow::anyhow!("{name}: {}", d[0].message))?;
     let mut out = BTreeMap::new();
     for n in def.nets.as_deref().unwrap_or_default() {
         let own = key(&n.name.value.name, n.name.value.bit);

@@ -117,19 +117,52 @@ fn model_or_state(view: &View, key: JobKey) -> Result<Arc<dyn ServedModel>, Resp
     }
 }
 
+/// Writer that rejects any write that would push the encoded reply past `limit` bytes, so an
+/// oversized JSON value never allocates its full text before returning 413.
+struct CappedWriter {
+    buf: Vec<u8>,
+    limit: usize,
+    exceeded: bool,
+}
+
+impl std::io::Write for CappedWriter {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if self.buf.len().saturating_add(data.len()) > self.limit {
+            self.exceeded = true;
+            return Err(std::io::Error::other("reply exceeds limit"));
+        }
+        self.buf.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// A timing body, refused with 413 when its text is over the limit of timing replies.
 fn capped_reply(config: &Config, body: &Value) -> Response<Full<Bytes>> {
-    let text = body.to_string();
-    if text.len() > config.max_timing_bytes {
-        return error_reply(&ApiError::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "too_large",
-            &format!(
-                "the reply is larger than the limit of {} bytes; ask for fewer items (a smaller `limit`, fewer paths, or names that are shorter)",
-                config.max_timing_bytes
-            ),
-        ));
+    let mut writer = CappedWriter {
+        buf: Vec::new(),
+        limit: config.max_timing_bytes,
+        exceeded: false,
+    };
+    if let Err(e) = serde_json::to_writer(&mut writer, body) {
+        if writer.exceeded {
+            return error_reply(&ApiError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "too_large",
+                &format!(
+                    "the reply is larger than the limit of {} bytes; ask for fewer items (a smaller `limit`, fewer paths, or names that are shorter)",
+                    config.max_timing_bytes
+                ),
+            ));
+        }
+        return error_reply(&ApiError::internal(&format!(
+            "cannot encode reply as JSON: {e}"
+        )));
     }
+    let text = String::from_utf8(writer.buf).unwrap_or_default();
     json_text_reply(StatusCode::OK, text, false)
 }
 
@@ -362,7 +395,12 @@ async fn cmd_post(
     cid: &str,
     name: &str,
 ) -> Response<Full<Bytes>> {
-    let params = body_json::<Value>(req, state.hub.config.max_body).await;
+    let params = body_json::<Value>(
+        req,
+        state.hub.config.max_body,
+        state.hub.config.header_timeout,
+    )
+    .await;
     cmd_run(state, cid, name, params).await
 }
 
@@ -441,20 +479,32 @@ fn read_only() -> ApiError {
     )
 }
 
-/// The JSON body of a POST, at most `max_body` bytes.
+/// The JSON body of a POST, at most `max_body` bytes and read within `timeout`.
 async fn body_json<T: serde::de::DeserializeOwned>(
     req: Request<Incoming>,
     max: usize,
+    timeout: std::time::Duration,
 ) -> Result<T, ApiError> {
-    let bytes = Limited::new(req.into_body(), max)
-        .collect()
+    let collected = tokio::time::timeout(timeout, Limited::new(req.into_body(), max).collect())
         .await
         .map_err(|_| {
             ApiError::new(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "too_large",
-                "the body is too large",
+                StatusCode::REQUEST_TIMEOUT,
+                "timeout",
+                "the request body timed out",
             )
+        })?;
+    let bytes = collected
+        .map_err(|e| {
+            if e.is::<http_body_util::LengthLimitError>() {
+                ApiError::new(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "too_large",
+                    "the body is too large",
+                )
+            } else {
+                ApiError::bad(&format!("cannot read the body: {e}"))
+            }
         })?
         .to_bytes();
     serde_json::from_slice(&bytes)
@@ -463,18 +513,19 @@ async fn body_json<T: serde::de::DeserializeOwned>(
 
 async fn post(state: &State, req: Request<Incoming>, parts: &[&str]) -> Result<Value, ApiError> {
     let max = state.hub.config.max_body;
+    let timeout = state.hub.config.header_timeout;
     match parts {
         ["", "v1", "command"] => {
             let live = state.live.as_ref().ok_or_else(read_only)?;
-            live.command(body_json(req, max).await?).await
+            live.command(body_json(req, max, timeout).await?).await
         }
         ["", "v1", "undo"] => {
             let live = state.live.as_ref().ok_or_else(read_only)?;
-            live.undo(body_json(req, max).await?).await
+            live.undo(body_json(req, max, timeout).await?).await
         }
         ["", "v1", "redo"] => {
             let live = state.live.as_ref().ok_or_else(read_only)?;
-            live.redo(body_json(req, max).await?).await
+            live.redo(body_json(req, max, timeout).await?).await
         }
         ["", "v1", cid, "job", key, action] => {
             let view = state
@@ -732,5 +783,32 @@ fn hier_tile(view: &crate::hub::View, digest: &str, id: sc_tiles::TileId) -> sc_
         Ok(Some(None)) => Lazy::Empty,
         Ok(Some(Some(bytes))) => Lazy::Blob(bytes),
         Err(_) => Lazy::Failed,
+    }
+}
+
+#[cfg(test)]
+mod capped_writer_tests {
+    use super::*;
+
+    #[test]
+    fn capped_writer_stops_at_limit_without_buffering_the_whole_value() {
+        let cfg = Config {
+            max_timing_bytes: 64,
+            ..Config::default()
+        };
+        let big = json!({ "items": vec!["x".repeat(100); 50] });
+        let mut w = CappedWriter {
+            buf: Vec::new(),
+            limit: cfg.max_timing_bytes,
+            exceeded: false,
+        };
+        assert!(serde_json::to_writer(&mut w, &big).is_err());
+        assert!(w.exceeded);
+        assert!(w.buf.len() <= cfg.max_timing_bytes);
+        let resp = capped_reply(&cfg, &big);
+        assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let small = json!({ "ok": true });
+        let resp = capped_reply(&cfg, &small);
+        assert_eq!(resp.status(), StatusCode::OK);
     }
 }

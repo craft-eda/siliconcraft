@@ -442,6 +442,7 @@ struct Parser<'a> {
 /// and `SAF0125`). Each has a
 /// span; the message starts with the line.
 pub fn read(data: &[u8], file: &str) -> Result<(Saif, Vec<Diagnostic>), Vec<Diagnostic>> {
+    sc_format::check_len(data, file).map_err(|d| vec![d])?;
     let text = match std::str::from_utf8(data) {
         Ok(t) => t,
         Err(e) => {

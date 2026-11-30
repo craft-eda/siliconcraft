@@ -851,7 +851,7 @@ impl Session {
             }
             line.push_str(" --exit-on-stdin-close");
             let mut cmd = Command::new(&spec.ssh);
-            cmd.arg(&spec.host).arg(line);
+            cmd.arg("--").arg(&spec.host).arg(line);
             let ready = start_server(&mut cmd, &mut owned, cancel)?;
             remote_socket = ready.socket.display().to_string();
         }
@@ -876,6 +876,7 @@ impl Session {
             "ServerAliveInterval=15".to_owned(),
             "-L".to_owned(),
             format!("{}:{remote_socket}", local.display()),
+            "--".to_owned(),
             spec.host.clone(),
         ];
         let (child, input) = spawn_supervised(&spec.ssh, &forward)

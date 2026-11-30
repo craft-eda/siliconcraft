@@ -97,7 +97,6 @@ hash-collections = [
   "crates/sc-io/src/def/annotate.rs",
   "crates/sc-io/src/def/load.rs",
   "crates/sc-io/src/def/load_route.rs",
-  "crates/sc-io/src/def/read.rs",
   "crates/sc-io/src/def/write.rs",
   "crates/sc-io/src/sdc/eval.rs",
   "crates/sc-io/src/verilog/load.rs",

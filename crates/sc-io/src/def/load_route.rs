@@ -15,10 +15,11 @@ use sc_db::{Design, RouteKind, RouteShape, RouteStatus, Seg, SegForm, TrackDir, 
 
 use crate::Span;
 use crate::codes::{
-    DEF0013, DEF0134, DEF0135, DEF0136, DEF0137, DEF0138, DEF0139, DEF0140, DEF0141, DEF0142,
+    DEF0134, DEF0135, DEF0136, DEF0137, DEF0138, DEF0139, DEF0140, DEF0141, DEF0142,
 };
 use crate::def::load::{Bail, Loader, NetKey, Plan, Step, key};
 use crate::def::model::{DefOrient, DefTrackDir, Pt, Wire, WireItem, WireStatus};
+use sc_def::codes::DEF0013;
 
 /// The vias the wiring of a file may make in all, arrays expanded, per byte of the file.
 const VIAS_PER_BYTE: u64 = 16;

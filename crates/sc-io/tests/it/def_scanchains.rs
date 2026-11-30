@@ -5,8 +5,8 @@
 
 use sc_api::coverage::Support;
 use sc_api::diag::{Diagnostic, Severity};
-use sc_io::codes::{DEF0003, DEF0005, DEF0007, DEF0008, DEF0012, DEF0017, DEF0018};
-use sc_io::def::{self, DefScanChain, ScanChains, ScanItem};
+use sc_def::codes::{DEF0003, DEF0005, DEF0007, DEF0008, DEF0012, DEF0017, DEF0018};
+use sc_def::{self as def, DefScanChain, ScanChains, ScanItem};
 
 const HEAD: &str = "VERSION 5.8 ;\nDIVIDERCHAR \"/\" ;\nBUSBITCHARS \"[]\" ;\nDESIGN top ;\nUNITS DISTANCE MICRONS 1000 ;\n";
 
