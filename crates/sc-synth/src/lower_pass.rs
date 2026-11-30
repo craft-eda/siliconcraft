@@ -193,6 +193,21 @@ impl LowerRefinement {
 impl Check<WordSubject, BitSubject> for LowerRefinement {
     type Evidence = Arc<Lowered>;
 
+    /// The check runs `check.sim_words` words of 64 patterns on every op of the Word IR, not
+    /// `synth.self_check_patterns` patterns: the runner charges that work, once.
+    fn cost(
+        &self,
+        _before: &WordSubject,
+        _after: &BitSubject,
+        charged: u64,
+        _patterns: u32,
+        env: &Env,
+    ) -> Result<u64, Diagnostic> {
+        let check = CheckKnobs::from_values(&env.knobs)?;
+        let words = u32::try_from(check.sim_words).unwrap_or(u32::MAX);
+        Ok(charged.saturating_mul(u64::from(words) * 64))
+    }
+
     fn check(
         &self,
         before: &WordSubject,
@@ -203,10 +218,6 @@ impl Check<WordSubject, BitSubject> for LowerRefinement {
     ) -> Result<Vec<Mismatch>, Diagnostic> {
         let check = CheckKnobs::from_values(&env.knobs)?;
         let words = u32::try_from(check.sim_words).unwrap_or(u32::MAX);
-        // The work of the check follows `check.sim_words`: the runner charges the check by
-        // `synth.self_check_patterns`, which is not the number of patterns this check runs.
-        env.job
-            .charge(sc_pass::Subject::work(before).saturating_mul(u64::from(words) * 64))?;
         let seed = env.rng(TaskKey(0)).next_u64();
         let _check = env.live.phase("self_check");
         let found = self_check_live(

@@ -262,6 +262,20 @@ impl TechmapRefinement {
 impl Check<BitSubject, NetlistSubject> for TechmapRefinement {
     type Evidence = Arc<Mapped>;
 
+    /// The read-back runs `check.sim_words` words on every node of the Bit IR; its budget
+    /// (`sat.inproc_conflicts`) is a conflict count, not a pattern count.
+    fn cost(
+        &self,
+        _before: &BitSubject,
+        _after: &NetlistSubject,
+        charged: u64,
+        _patterns: u32,
+        env: &Env,
+    ) -> Result<u64, Diagnostic> {
+        let words = CheckKnobs::from_values(&env.knobs)?.sim_words;
+        Ok(charged.saturating_mul(u64::try_from(words).unwrap_or(u64::MAX)))
+    }
+
     fn check(
         &self,
         before: &BitSubject,

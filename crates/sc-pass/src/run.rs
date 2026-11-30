@@ -174,6 +174,26 @@ pub trait Check<S, T = S> {
         env: &Env,
         patterns: u32,
     ) -> Result<Vec<Mismatch>, Diagnostic>;
+
+    /// The work of the check in work units, which the runner charges to the job once, before
+    /// [`Check::check`] runs (a check never charges its own work). `charged` is the work the
+    /// runner charged for the pass and `patterns` the pattern count of the self-check. The
+    /// default is every pattern costing as much as the pass, `charged` times `patterns`; a
+    /// check whose pattern count is a knob of its own (`check.sim_words`) or whose size is
+    /// not the one of the pass says so here.
+    ///
+    /// # Errors
+    /// `API0003` for a knob that is missing or has a bad value.
+    fn cost(
+        &self,
+        _before: &S,
+        _after: &T,
+        charged: u64,
+        patterns: u32,
+        _env: &Env,
+    ) -> Result<u64, Diagnostic> {
+        Ok(charged.saturating_mul(u64::from(patterns)))
+    }
 }
 
 /// The check of a pass whose meta says [`CheckKind::Exempt`]: the runner never calls it, so it
@@ -328,8 +348,9 @@ where
     env.job.check()?;
     guard_input(env, from, meta.name, &codes, self_check)?;
     let (mut to, evidence) = pass.run(from, env)?;
+    // The work of a transition is the work of its input: the result is made by that work.
     let settled = settle(
-        env, &meta, from, &to, None, &evidence, check, &codes, self_check,
+        env, &meta, from, &to, None, false, &evidence, check, &codes, self_check,
     )
     .and_then(|report| pass.keep(&mut to, env).map(|()| report));
     match settled {
@@ -390,13 +411,15 @@ where
     let evidence = pass.run(subject, env)?;
     let touched = subject.touched(before);
     settle(
-        env, meta, before, subject, touched, &evidence, check, codes, self_check,
+        env, meta, before, subject, touched, true, &evidence, check, codes, self_check,
     )
 }
 
 /// The steps after the pass ran, for a pass that edits its subject and for a transition: the
 /// verifier of the result, the charge, the check against the input, the metrics. `touched` is
 /// the units the pass changed, when the IR is the same on both sides and they are known.
+/// `charge_result` adds the work of the result to the charge: a pass that edits its subject
+/// does, a transition does not.
 #[allow(
     clippy::too_many_arguments,
     reason = "the private step of both runners with their already resolved inputs"
@@ -407,6 +430,7 @@ fn settle<S, T, E, C>(
     before: &S,
     after: &T,
     touched: Option<Vec<u32>>,
+    charge_result: bool,
     evidence: &E,
     check: &C,
     codes: &SubjectCodes,
@@ -439,7 +463,9 @@ where
             &codes.bad_result,
         ));
     }
-    let cost = before.work().saturating_add(after.work());
+    let cost = before
+        .work()
+        .saturating_add(if charge_result { after.work() } else { 0 });
     if !meta.charges_own_work {
         env.job.charge(cost)?;
     }
@@ -449,7 +475,7 @@ where
         // The reason is in help; there is nothing to compare and nothing to note.
     } else if self_check.on {
         patterns = self_check.patterns;
-        let check_cost = cost.saturating_mul(u64::from(patterns));
+        let check_cost = check.cost(before, after, cost, patterns, env)?;
         env.job.charge(check_cost)?;
         work = work.saturating_add(check_cost);
         let mut found = check.check(before, after, evidence, env, patterns)?;

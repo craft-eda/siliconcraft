@@ -10,7 +10,7 @@ use sc_api::knob::{KnobValue, KnobValues};
 use sc_kernel::{Env, Job};
 use sc_pass::{
     Check, CheckKind, IrKind, Mismatch, OutputBy, Pass, PassMeta, SelfCheck, Subject, SubjectCodes,
-    run_pass,
+    Transition, run_pass, run_transition,
 };
 
 const TST0001: Code = Code::error("TST0001");
@@ -634,4 +634,120 @@ fn a_restore_that_fails_is_added_to_the_error_of_the_pass() {
         "{}",
         e.message
     );
+}
+
+/// The result of the toy transition: a subject of another IR, of work 3.
+#[derive(Clone, Debug, PartialEq)]
+struct Wide(i32);
+
+impl Subject for Wide {
+    fn verify(&self) -> Vec<Diagnostic> {
+        vec![]
+    }
+
+    fn metrics(&self) -> Vec<(&'static str, f64)> {
+        vec![("value", f64::from(self.0))]
+    }
+
+    fn work(&self) -> u64 {
+        3
+    }
+
+    fn touched(&self, _: &Self) -> Option<Vec<u32>> {
+        None
+    }
+
+    fn codes() -> SubjectCodes {
+        Toy::codes()
+    }
+
+    fn self_check(knobs: &KnobValues) -> Result<SelfCheck, Diagnostic> {
+        Toy::self_check(knobs)
+    }
+}
+
+struct Widen;
+
+impl Transition<Toy, Wide> for Widen {
+    type Evidence = ();
+
+    fn meta(&self) -> PassMeta {
+        PassMeta::new("widen", "a toy transition", IrKind::Bit).with_check(CheckKind::Output {
+            by: OutputBy::Simulate {
+                patterns: "toy.patterns",
+            },
+        })
+    }
+
+    fn codes(&self) -> SubjectCodes {
+        Toy::codes()
+    }
+
+    fn run(&mut self, from: &Toy, _: &mut Env) -> Result<(Wide, ()), Diagnostic> {
+        Ok((Wide(from.value), ()))
+    }
+}
+
+/// A check of a transition that says what it costs: `cost` units for each of 7 words.
+struct Costed;
+
+impl Check<Toy, Wide> for Costed {
+    type Evidence = ();
+
+    fn check(
+        &self,
+        _: &Toy,
+        _: &Wide,
+        (): &(),
+        _: &Env,
+        _: u32,
+    ) -> Result<Vec<Mismatch>, Diagnostic> {
+        Ok(vec![])
+    }
+
+    fn cost(
+        &self,
+        before: &Toy,
+        _: &Wide,
+        charged: u64,
+        _: u32,
+        _: &Env,
+    ) -> Result<u64, Diagnostic> {
+        Ok(Subject::work(before).saturating_mul(7) + charged)
+    }
+}
+
+/// A check of a transition with the default cost.
+struct Plain;
+
+impl Check<Toy, Wide> for Plain {
+    type Evidence = ();
+
+    fn check(
+        &self,
+        _: &Toy,
+        _: &Wide,
+        (): &(),
+        _: &Env,
+        _: u32,
+    ) -> Result<Vec<Mismatch>, Diagnostic> {
+        Ok(vec![])
+    }
+}
+
+#[test]
+fn a_transition_charges_the_work_of_its_input_and_the_cost_of_its_check_once() {
+    let mut env = env();
+    let (_, report) = run_transition(&mut env, &mut Widen, &good(), &Costed).unwrap();
+    // The input costs 10 and the result 3 and is not charged. The check says 10 * 7 + 10.
+    assert_eq!(report.work, 10 + 80);
+    assert_eq!(env.job.progress().done, 10 + 80);
+}
+
+#[test]
+fn the_default_cost_of_a_check_is_the_charge_times_the_patterns() {
+    let mut env = env();
+    let (_, report) = run_transition(&mut env, &mut Widen, &good(), &Plain).unwrap();
+    assert_eq!(report.work, 10 * 65);
+    assert_eq!(env.job.progress().done, 10 * 65);
 }
