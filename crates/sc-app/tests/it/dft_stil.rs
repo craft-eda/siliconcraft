@@ -1,12 +1,12 @@
 //! `io.write_stil` through the registry (needs `SC_SKY130_HD`).
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use crate::common::RunId as _;
 use sc_api::diag::Diagnostic;
 use sc_api::knob::KnobValue;
 use sc_kernel::Ctx;
 use serde_json::{Value, json};
 
+use crate::synth_check::{call, stage};
 use crate::synth_map::{ctx, design, registry};
 
 fn knob(c: &mut Ctx, name: &str, v: KnobValue) {
@@ -14,7 +14,7 @@ fn knob(c: &mut Ctx, name: &str, v: KnobValue) {
 }
 
 fn run(c: &mut Ctx, command: &str, params: Value) -> Result<Value, Diagnostic> {
-    registry().run_id(command, c, params)
+    call(&registry(), c, command, params)
 }
 
 fn notes(c: &mut Ctx) -> Vec<(String, String)> {
@@ -30,8 +30,7 @@ fn notes(c: &mut Ctx) -> Vec<(String, String)> {
 fn mapped() -> Ctx {
     let reg = registry();
     let mut c = ctx(&reg, true, Some(design()));
-    knob(&mut c, "dft.scan", KnobValue::Bool(true));
-    run(&mut c, "synth.map", json!({})).unwrap();
+    stage(&reg, &mut c, "map", json!({ "scan": true })).unwrap();
     c
 }
 
@@ -42,7 +41,7 @@ fn out_path(dir: &tempfile::TempDir) -> String {
 #[test]
 fn a_default_test_period_is_a_note() {
     let mut c = mapped();
-    run(&mut c, "dft.insert", json!({})).unwrap();
+    stage(&registry(), &mut c, "scan", json!({ "scan": true })).unwrap();
     let _ = notes(&mut c);
     let dir = tempfile::tempdir().unwrap();
     let out = run(&mut c, "io.write_stil", json!({ "out": out_path(&dir) })).unwrap();
@@ -67,7 +66,7 @@ fn a_default_test_period_is_a_note() {
 #[test]
 fn a_given_test_period_is_used_without_a_note() {
     let mut c = mapped();
-    run(&mut c, "dft.insert", json!({})).unwrap();
+    stage(&registry(), &mut c, "scan", json!({ "scan": true })).unwrap();
     let _ = notes(&mut c);
     knob(&mut c, "dft.test_period_ns", KnobValue::Float(12.5));
     c.env.knobs.mark_given("dft.test_period_ns");
@@ -87,7 +86,7 @@ fn a_design_without_a_record_has_no_protocol() {
     assert_eq!(e.code().as_str(), "DFT0050");
     assert_eq!(
         e.message,
-        "the design has no scan record: run `dft.insert` first"
+        "the design has no scan record: run `synthesize` with `scan` first"
     );
     assert!(!dir.path().join("p.stil").exists());
 }

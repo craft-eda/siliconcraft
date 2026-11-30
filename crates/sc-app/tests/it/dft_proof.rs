@@ -17,7 +17,7 @@ use sc_dft::ScanRecord;
 use sc_kernel::Ctx;
 use serde_json::{Value, json};
 
-use crate::synth_check::{call, flow_with, proved, registry, rig};
+use crate::synth_check::{call, flow_with, proved, registry, rig, stage};
 
 const TOP: &str = "ff_sync_reset";
 
@@ -31,19 +31,13 @@ fn flow_dont_use(
 ) -> (Arc<sc_app::Registry>, Ctx, crate::synth_check::Rig) {
     let reg = registry();
     let r = rig();
-    let c = flow_with(
+    let mut c = flow_with(
         &reg,
         &r,
         TOP,
-        &[
-            "synth.lower",
-            "synth.remove_unread",
-            "synth.logic_opt",
-            "synth.map",
-        ],
+        &[],
         &[
             ("hier.mode", KnobValue::Str("shared".into())),
-            ("dft.scan", KnobValue::Bool(scan)),
             (
                 "synth.dont_use",
                 KnobValue::List(dont_use.iter().map(|s| (*s).to_owned()).collect()),
@@ -51,6 +45,10 @@ fn flow_dont_use(
         ],
         None,
     );
+    for name in ["lower", "dce", "logic_opt"] {
+        stage(&reg, &mut c, name, json!({})).unwrap();
+    }
+    stage(&reg, &mut c, "map", json!({ "scan": scan })).unwrap();
     (reg, c, r)
 }
 
@@ -68,12 +66,17 @@ fn notes(c: &mut Ctx) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The stage `scan` of `synthesize` with the test port names `ports`.
+fn insert(reg: &sc_app::Registry, c: &mut Ctx, ports: Value) -> Result<Value, Diagnostic> {
+    stage(reg, c, "scan", json!({ "scan": true, "scan_ports": ports }))
+}
+
 #[test]
 fn synth_check_proves_a_stitched_netlist() {
     let (reg, mut plain, _r) = flow(false);
     let base = proved(go(&reg, &mut plain, "synth.check").unwrap());
     let (reg, mut c, _r2) = flow(true);
-    let out = go(&reg, &mut c, "dft.insert").unwrap();
+    let out = insert(&reg, &mut c, json!({})).unwrap();
     assert!(out["scanned"].as_u64().unwrap() > 0, "{out}");
     let got = proved(go(&reg, &mut c, "synth.check").unwrap());
     // The registers are those of the flow without scan.
@@ -86,7 +89,7 @@ fn without_a_record_synth_check_is_as_before() {
     let (reg, mut plain, _r) = flow(false);
     let base = proved(go(&reg, &mut plain, "synth.check").unwrap());
     // Scan cells mapped, no insertion: no record, so the import has no constants and the scan
-    // enable pins are tied as `synth.map` leaves them.
+    // enable pins are tied as the `map` stage leaves them.
     let (reg, mut c, _r2) = flow(true);
     assert!(ScanRecord::of(&c.db.snapshot().design).is_none());
     let _ = notes(&mut c);
@@ -102,7 +105,7 @@ fn without_a_record_synth_check_is_as_before() {
 #[test]
 fn an_inserted_cell_on_a_functional_cone_is_an_error() {
     let (reg, mut c, _r) = flow(true);
-    go(&reg, &mut c, "dft.insert").unwrap();
+    insert(&reg, &mut c, json!({})).unwrap();
     // A cell of the functional logic claimed as added by the insertion.
     let (inst, name) = {
         let snap = c.db.snapshot();
@@ -149,7 +152,7 @@ fn dft_check(reg: &sc_app::Registry, c: &mut Ctx) -> Result<Value, Diagnostic> {
 #[test]
 fn dft_check_proves_every_link_of_a_stitched_chain() {
     let (reg, mut c, _r) = flow(true);
-    let ins = go(&reg, &mut c, "dft.insert").unwrap();
+    let ins = insert(&reg, &mut c, json!({})).unwrap();
     let cells = ins["scanned"].as_u64().unwrap();
     let _ = notes(&mut c);
     let out = dft_check(&reg, &mut c).unwrap();
@@ -163,7 +166,7 @@ fn dft_check_proves_every_link_of_a_stitched_chain() {
 #[test]
 fn dft_check_fails_a_cut_link_and_names_chain_and_position() {
     let (reg, mut c, _r) = flow(true);
-    go(&reg, &mut c, "dft.insert").unwrap();
+    insert(&reg, &mut c, json!({})).unwrap();
     // The scan in pin of the second cell of the first chain moves onto a functional net.
     let (pin, net) = {
         let snap = c.db.snapshot();
@@ -243,7 +246,7 @@ const INV: (&str, &str) = ("sky130_fd_sc_hd__inv_1", "Y");
 /// Both checks of a stitched design after `edit`: `synth.check` and the shift proof prove.
 fn proves_after(edit: impl FnOnce(&mut Ctx)) {
     let (reg, mut c, _r) = flow(true);
-    go(&reg, &mut c, "dft.insert").unwrap();
+    insert(&reg, &mut c, json!({})).unwrap();
     edit(&mut c);
     let _ = notes(&mut c);
     let got = proved(go(&reg, &mut c, "synth.check").unwrap());
@@ -320,7 +323,7 @@ fn shared_params() -> Value {
 fn a_shared_scan_enable_is_proved_by_synth_check_and_dft_check() {
     let (reg, mut c, _r) = flow(true);
     let before = c.db.snapshot().design.ports.len();
-    let out = call(&reg, &mut c, "dft.insert", shared_params()).unwrap();
+    let out = insert(&reg, &mut c, shared_params()).unwrap();
     assert_eq!(out["scan_enable"], "rst", "{out}");
     assert_eq!(out["scan_enable_shared"], true, "{out}");
     assert_eq!(out["test_mode"], "tm", "{out}");
@@ -338,12 +341,6 @@ fn a_shared_scan_enable_is_proved_by_synth_check_and_dft_check() {
 #[test]
 fn a_shared_scan_enable_without_test_mode_is_dft0060() {
     let (reg, mut c, _r) = flow(true);
-    let e = call(
-        &reg,
-        &mut c,
-        "dft.insert",
-        json!({ "shared_scan_enable": "rst" }),
-    )
-    .unwrap_err();
+    let e = insert(&reg, &mut c, json!({ "shared_scan_enable": "rst" })).unwrap_err();
     assert_eq!(e.code().as_str(), "DFT0060", "{}", e.message);
 }

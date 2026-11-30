@@ -1,8 +1,7 @@
-//! `dft.insert` through the registry: the flow from the test-ready mapping to a checked chain
+//! The `scan` stage of `synthesize` through the registry: the flow from the test-ready mapping to a checked chain
 //! (needs `SC_SKY130_HD`).
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use crate::common::RunId as _;
 use sc_api::diag::Diagnostic;
 use sc_api::knob::KnobValue;
 use sc_bit::{BitIr, DffSpec, SetReset};
@@ -10,6 +9,7 @@ use sc_dft::ScanRecord;
 use sc_kernel::Ctx;
 use serde_json::{Value, json};
 
+use crate::synth_check::{call, stage};
 use crate::synth_map::{ctx, design, registry};
 
 fn knob(c: &mut Ctx, name: &str, v: KnobValue) {
@@ -17,7 +17,11 @@ fn knob(c: &mut Ctx, name: &str, v: KnobValue) {
 }
 
 fn run(c: &mut Ctx, command: &str, params: Value) -> Result<Value, Diagnostic> {
-    registry().run_id(command, c, params)
+    call(&registry(), c, command, params)
+}
+
+fn insert(c: &mut Ctx, ports: Value) -> Result<Value, Diagnostic> {
+    stage(&registry(), c, "scan", json!({ "scan": true, "scan_ports": ports }))
 }
 
 fn notes(c: &mut Ctx) -> Vec<(String, String)> {
@@ -33,8 +37,7 @@ fn notes(c: &mut Ctx) -> Vec<(String, String)> {
 fn mapped() -> Ctx {
     let reg = registry();
     let mut c = ctx(&reg, true, Some(design()));
-    knob(&mut c, "dft.scan", KnobValue::Bool(true));
-    run(&mut c, "synth.map", json!({})).unwrap();
+    stage(&reg, &mut c, "map", json!({ "scan": true })).unwrap();
     c
 }
 
@@ -43,7 +46,7 @@ fn map_check_insert_check_is_clean() {
     let mut c = mapped();
     run(&mut c, "dft.check", json!({})).unwrap();
     let _ = notes(&mut c);
-    let out = run(&mut c, "dft.insert", json!({})).unwrap();
+    let out = insert(&mut c, json!({})).unwrap();
     assert_eq!(out["scanned"], 1, "{out}");
     assert_eq!(out["chains"][0]["name"], "chain0");
     assert_eq!(out["chains"][0]["length"], 1);
@@ -76,7 +79,7 @@ fn mix_clocks_is_an_error() {
     let mut c = mapped();
     knob(&mut c, "dft.mix", KnobValue::Str("clocks".into()));
     let epoch = c.db.snapshot().epoch;
-    let e = run(&mut c, "dft.insert", json!({})).unwrap_err();
+    let e = insert(&mut c, json!({})).unwrap_err();
     assert_eq!(e.code().as_str(), "DFT0030");
     assert_eq!(
         e.message,
@@ -88,15 +91,14 @@ fn mix_clocks_is_an_error() {
 #[test]
 fn named_ports_are_used_and_a_second_run_is_an_error() {
     let mut c = mapped();
-    let out = run(
+    let out = insert(
         &mut c,
-        "dft.insert",
         json!({ "scan_enable": "se", "scan_in": ["si"], "scan_out": ["so"] }),
     )
     .unwrap();
     assert_eq!(out["ports_created"], json!(["se", "si", "so"]));
     assert_eq!(out["scan_enable"], "se");
-    let e = run(&mut c, "dft.insert", json!({})).unwrap_err();
+    let e = insert(&mut c, json!({})).unwrap_err();
     assert_eq!(e.code().as_str(), "DFT0031");
     // The check takes the same names before the insertion: here the record holds them.
     run(&mut c, "dft.check", json!({ "scan_enable": "se" })).unwrap();
@@ -138,9 +140,8 @@ fn with_reset() -> BitIr {
 fn a_held_reset_port_is_listed_with_its_values() {
     let reg = registry();
     let mut c = ctx(&reg, true, Some(with_reset()));
-    knob(&mut c, "dft.scan", KnobValue::Bool(true));
-    run(&mut c, "synth.map", json!({})).unwrap();
-    let out = run(&mut c, "dft.insert", json!({})).unwrap();
+    stage(&reg, &mut c, "map", json!({ "scan": true })).unwrap();
+    let out = insert(&mut c, json!({})).unwrap();
     assert_eq!(out["held_ports"], 1, "{out}");
     assert_eq!(
         out["held"],
@@ -149,6 +150,6 @@ fn a_held_reset_port_is_listed_with_its_values() {
     );
     // Without a held port the list is empty.
     let mut c = mapped();
-    let out = run(&mut c, "dft.insert", json!({})).unwrap();
+    let out = insert(&mut c, json!({})).unwrap();
     assert_eq!(out["held"], json!([]), "{out}");
 }

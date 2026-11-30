@@ -2,7 +2,6 @@
 //! `SC_SKY130_HD`).
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use crate::common::RunId as _;
 use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
@@ -12,6 +11,7 @@ use sc_dft::{Chain, ChainCell, DomainKey, Edge, ScanEnd, ScanRecord, TestPorts};
 use sc_kernel::Ctx;
 use serde_json::{Value, json};
 
+use crate::synth_check::{call, stage};
 use crate::synth_map::{ctx, design, registry};
 
 fn knob(c: &mut Ctx, name: &str, v: KnobValue) {
@@ -19,7 +19,7 @@ fn knob(c: &mut Ctx, name: &str, v: KnobValue) {
 }
 
 fn run(c: &mut Ctx, command: &str) -> Result<Value, Diagnostic> {
-    registry().run_id(command, c, json!({}))
+    call(&registry(), c, command, json!({}))
 }
 
 fn codes(c: &mut Ctx) -> Vec<String> {
@@ -35,13 +35,12 @@ fn codes(c: &mut Ctx) -> Vec<String> {
 fn mapped(scan: bool, exclude: &[&str]) -> Ctx {
     let reg = registry();
     let mut c = ctx(&reg, true, Some(design()));
-    knob(&mut c, "dft.scan", KnobValue::Bool(scan));
     knob(
         &mut c,
         "dft.exclude",
         KnobValue::List(exclude.iter().map(|s| (*s).to_owned()).collect()),
     );
-    run(&mut c, "synth.map").unwrap();
+    stage(&reg, &mut c, "map", json!({ "scan": scan })).unwrap();
     c
 }
 

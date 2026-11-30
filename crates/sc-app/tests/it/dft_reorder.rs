@@ -218,7 +218,7 @@ fn a_design_without_a_record_has_no_reorder_and_no_report() {
         assert_eq!(e.code().as_str(), "DFT0050");
         assert_eq!(
             e.message,
-            "the design has no scan record: run `dft.insert` first"
+            "the design has no scan record: run `synthesize` with `scan` first"
         );
     }
 }
