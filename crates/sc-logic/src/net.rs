@@ -24,7 +24,8 @@ use std::fmt;
 use sc_aiger::{Aig, AigAnd};
 
 use crate::network::LocalLit;
-use crate::strash::{Fold, StrashTable, fold_and, fold_and_two_level, fold_xor, xor_shape};
+use crate::strash::{Fold, fold_and, fold_and_two_level, fold_xor, xor_shape};
+use sc_bit::hash::HashTable;
 
 /// The kind of a gate.
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
@@ -84,7 +85,7 @@ pub struct Xag {
     n_inputs: u32,
     gates: Vec<Gate>,
     outputs: Vec<LocalLit>,
-    table: StrashTable,
+    table: HashTable,
     two_level: bool,
 }
 
@@ -97,7 +98,7 @@ impl Xag {
             n_inputs,
             gates: Vec::new(),
             outputs: Vec::new(),
-            table: StrashTable::new(),
+            table: HashTable::new(),
             two_level: false,
         }
     }
@@ -172,8 +173,8 @@ impl Xag {
         match fold {
             Fold::Lit(l) => l,
             Fold::Gate { key, flip } => {
-                let node = if let Some(hit) = self.table.get(&key) {
-                    hit
+                let node = if let Some(hit) = self.table.get(&key.raw()) {
+                    LocalLit::new(hit, false)
                 } else {
                     let [a, b] = key.fanins();
                     let node = LocalLit::new(self.num_nodes(), false);
@@ -182,7 +183,7 @@ impl Xag {
                         fanins: [a, b],
                         tag: key.tag(),
                     });
-                    self.table.insert(key, node);
+                    self.table.insert(key.raw(), node.node());
                     node
                 };
                 node.not_if(flip)
@@ -231,13 +232,13 @@ impl Xag {
 
     /// The positive literal made for `key`, when it is in the table (no fold).
     pub(crate) fn table_get(&self, key: &crate::strash::StrashKey) -> Option<LocalLit> {
-        self.table.get(key)
+        self.table.get(&key.raw()).map(|n| LocalLit::new(n, false))
     }
 
     fn lookup(&self, fold: Fold) -> Option<LocalLit> {
         match fold {
             Fold::Lit(l) => Some(l),
-            Fold::Gate { key, flip } => self.table.get(&key).map(|n| n.not_if(flip)),
+            Fold::Gate { key, flip } => self.table.get(&key.raw()).map(|n| LocalLit::new(n, flip)),
         }
     }
 

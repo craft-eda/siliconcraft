@@ -12,160 +12,15 @@ use crate::net::{Gate, Kind};
 use crate::network::{Fanouts, Hashed, LocalLit, Network, OutSlot, Reader, Readers};
 use crate::storage::{Aux, Obj, Prov, Special, Storage};
 use crate::strash::StrashKey;
-
-/// The fanouts of a node, in list order. Most nodes have three or fewer, which stay inline (no
-/// allocation per node); a longer list lives in `heap` as a whole, so the list is always one
-/// slice.
-#[derive(Clone, Debug, Default)]
-struct FanList {
-    len: u32,
-    inline: [u32; 3],
-    heap: Vec<u32>,
-}
-
-impl FanList {
-    #[inline]
-    fn push(&mut self, x: u32) {
-        let n = self.len as usize;
-        if self.heap.is_empty() && n < 3 {
-            self.inline[n] = x;
-        } else {
-            if self.heap.is_empty() {
-                self.heap.extend_from_slice(&self.inline);
-            }
-            self.heap.push(x);
-        }
-        self.len += 1;
-    }
-
-    /// Removes the first entry equal to `x`, the order of the rest kept.
-    #[inline]
-    fn remove_first(&mut self, x: u32) {
-        let Some(p) = self.iter().position(|&e| e == x) else {
-            return;
-        };
-        if self.heap.is_empty() {
-            self.inline.copy_within(p + 1..self.len as usize, p);
-        } else {
-            self.heap.remove(p);
-        }
-        self.len -= 1;
-    }
-}
-
-impl std::ops::Deref for FanList {
-    type Target = [u32];
-    #[inline]
-    fn deref(&self) -> &[u32] {
-        if self.heap.is_empty() {
-            &self.inline[..self.len as usize]
-        } else {
-            &self.heap
-        }
-    }
-}
-
-/// The hash table of the AND nodes (`Abc_AigAnd`'s table): key is the two fanin literals, value
-/// the node. Open addressing on one array, looked up only, never iterated, so the order of
-/// the slots reaches no output. Sized by the nodes it holds.
-#[derive(Clone, Debug)]
-struct PairTable {
-    slots: Vec<(u64, u32)>,
-    /// Live entries and tombstones.
-    used: usize,
-    live: usize,
-}
-
-impl PairTable {
-    const EMPTY: u64 = u64::MAX;
-    const TOMB: u64 = u64::MAX - 1;
-
-    fn new() -> PairTable {
-        PairTable {
-            slots: vec![(Self::EMPTY, 0); 16],
-            used: 0,
-            live: 0,
-        }
-    }
-
-    #[inline]
-    fn start(&self, key: u64) -> usize {
-        let h = key.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        (h >> 32) as usize & (self.slots.len() - 1)
-    }
-
-    #[inline]
-    fn find(&self, key: u64) -> Option<usize> {
-        let mask = self.slots.len() - 1;
-        let mut i = self.start(key);
-        loop {
-            let (k, _) = self.slots[i];
-            if k == key {
-                return Some(i);
-            }
-            if k == Self::EMPTY {
-                return None;
-            }
-            i = (i + 1) & mask;
-        }
-    }
-
-    #[inline]
-    fn get(&self, key: u64) -> Option<u32> {
-        self.find(key).map(|i| self.slots[i].1)
-    }
-
-    #[inline]
-    fn remove(&mut self, key: u64) {
-        if let Some(i) = self.find(key) {
-            self.slots[i] = (Self::TOMB, 0);
-            self.live -= 1;
-        }
-    }
-
-    fn insert(&mut self, key: u64, id: u32) {
-        if let Some(i) = self.find(key) {
-            self.slots[i].1 = id;
-            return;
-        }
-        if (self.used + 1) * 2 > self.slots.len() {
-            let cap = if (self.live + 1) * 4 > self.slots.len() {
-                self.slots.len() * 2
-            } else {
-                self.slots.len()
-            };
-            let old = std::mem::replace(&mut self.slots, vec![(Self::EMPTY, 0); cap]);
-            self.used = 0;
-            for (k, v) in old {
-                if k < Self::TOMB {
-                    self.place(k, v);
-                }
-            }
-        }
-        self.place(key, id);
-        self.live += 1;
-    }
-
-    #[inline]
-    fn place(&mut self, key: u64, id: u32) {
-        let mask = self.slots.len() - 1;
-        let mut i = self.start(key);
-        while self.slots[i].0 < Self::TOMB {
-            i = (i + 1) & mask;
-        }
-        if self.slots[i].0 == Self::EMPTY {
-            self.used += 1;
-        }
-        self.slots[i] = (key, id);
-    }
-}
+use sc_bit::fan::FanList;
+use sc_bit::hash::HashTable;
 
 /// The mutable AIG.
 #[derive(Clone, Debug)]
 pub struct IncAig {
     objs: Vec<Obj>,
     fanouts: Vec<FanList>,
-    table: PairTable,
+    table: HashTable,
     n_inputs: u32,
     /// The driver of each output slot.
     outputs: Vec<LocalLit>,
@@ -175,15 +30,14 @@ pub struct IncAig {
     aux: Aux,
 }
 
-/// The table key of a key of the network: the two fanin literals.
+/// The key of a gate of the network: an `IncAig` stores AND gates in tag 0.
 #[inline]
-fn pair(key: &StrashKey) -> u64 {
+fn key(k: &StrashKey) -> sc_bit::hash::Key {
     assert!(
-        key.kind() == Kind::And && key.tag() == 0,
+        k.kind() == Kind::And && k.tag() == 0,
         "an IncAig stores AND gates in tag 0"
     );
-    let [a, b] = key.fanins();
-    (u64::from(a.raw()) << 32) | u64::from(b.raw())
+    k.raw()
 }
 
 impl IncAig {
@@ -193,7 +47,7 @@ impl IncAig {
         let mut a = IncAig {
             objs: Vec::new(),
             fanouts: Vec::new(),
-            table: PairTable::new(),
+            table: HashTable::new(),
             n_inputs,
             outputs: Vec::new(),
             out_at: Vec::new(),
@@ -269,7 +123,9 @@ impl Hashed for IncAig {
         if key.kind() != Kind::And || key.tag() != 0 {
             return None;
         }
-        self.table.get(pair(key)).map(|id| LocalLit::new(id, false))
+        self.table
+            .get(&key.raw())
+            .map(|id| LocalLit::new(id, false))
     }
 }
 
@@ -340,13 +196,13 @@ impl Storage for IncAig {
     }
 
     #[inline]
-    fn hash_insert(&mut self, key: &StrashKey, id: u32) {
-        self.table.insert(pair(key), id);
+    fn hash_insert(&mut self, k: &StrashKey, id: u32) {
+        self.table.insert(key(k), id);
     }
 
     #[inline]
-    fn hash_remove(&mut self, key: &StrashKey) {
-        self.table.remove(pair(key));
+    fn hash_remove(&mut self, k: &StrashKey) {
+        self.table.remove(&key(k));
     }
 
     #[inline]
@@ -396,10 +252,10 @@ impl Storage for IncAig {
         for d in &mut self.outputs {
             *d = conv(*d);
         }
-        self.table = PairTable::new();
+        self.table = HashTable::new();
         for id in 0..bound {
             if let Obj::And([a, b]) = self.objs[id as usize] {
-                self.table.insert(pair(&StrashKey::and(a, b, 0)), id);
+                self.table.insert(StrashKey::and(a, b, 0).raw(), id);
             }
         }
         // ABC's `Abc_NtkReassignIds` numbers the outputs right after the inputs

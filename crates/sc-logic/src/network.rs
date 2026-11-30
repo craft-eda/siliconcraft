@@ -3,7 +3,7 @@
 //!
 //! One literal encoding for every network: `node << 1 | complement`, node 0 the constant 0, so
 //! [`LocalLit::FALSE`] is literal 0 and [`LocalLit::TRUE`] literal 1, as in AIGER. [`LocalLit`] is
-//! the literal of a network whose ids are dense and its own (a session of the Bit IR, an
+//! the literal of a network whose ids are dense and its own (an
 //! [`IncAig`](crate::inc::IncAig), an [`Xag`]); `sc_bit::Lit` is the global row literal of the Bit
 //! IR with the same encoding, a separate type, and the two are translated only where a network is
 //! opened on the IR.

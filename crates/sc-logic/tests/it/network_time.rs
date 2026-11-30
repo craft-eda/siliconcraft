@@ -19,7 +19,7 @@
 //!   a sample is several runs), 5 samples on fresh copies, median and spread (largest less
 //!   smallest).
 //!
-//! The operations are generic over `Storage`, so the network of the Bit IR runs the same code.
+//! The operations are generic over `Storage`, so every storage runs the same code.
 
 #![allow(
     clippy::unwrap_used,

@@ -10,10 +10,12 @@ pub mod codes;
 pub mod cut;
 pub mod digest;
 pub mod ext;
+pub mod fan;
 pub mod flat;
 #[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
 pub mod fuzz;
+pub mod hash;
 pub mod ids;
 pub mod ir;
 pub mod kind;

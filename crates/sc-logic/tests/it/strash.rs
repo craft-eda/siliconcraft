@@ -3,9 +3,7 @@
 //! The evaluator is a table of gates over three inputs and shares no code with the crate but
 //! the literal type.
 
-use sc_logic::{
-    Fold, LocalLit, StrashKey, StrashTable, fold_and, fold_and_two_level, fold_xor, xor_shape,
-};
+use sc_logic::{Fold, LocalLit, StrashKey, fold_and, fold_and_two_level, fold_xor, xor_shape};
 
 #[derive(Clone, Copy)]
 struct G {
@@ -134,10 +132,10 @@ fn the_region_tag_is_part_of_the_key() {
     };
     assert_ne!(key(0), key(r));
     assert_eq!(key(r), key(r));
-    let mut t = StrashTable::new();
-    t.insert(key(0), lit(9, false));
-    assert_eq!(t.get(&key(0)), Some(lit(9, false)));
-    assert_eq!(t.get(&key(r)), None);
+    let mut t = sc_bit::hash::HashTable::new();
+    t.insert(key(0).raw(), 9);
+    assert_eq!(t.get(&key(0).raw()), Some(9));
+    assert_eq!(t.get(&key(r).raw()), None);
 }
 
 /// Every network of two gates (AND or XOR) over three inputs.
@@ -318,7 +316,7 @@ fn the_tag_is_part_of_an_xor_key_too() {
     };
     assert_ne!(key(0), key(3));
     assert_eq!(key(3).tag(), 3);
-    let mut t = StrashTable::new();
-    t.insert(key(0), lit(9, false));
-    assert_eq!(t.get(&key(3)), None);
+    let mut t = sc_bit::hash::HashTable::new();
+    t.insert(key(0).raw(), 9);
+    assert_eq!(t.get(&key(3).raw()), None);
 }

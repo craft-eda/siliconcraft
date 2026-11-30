@@ -5578,6 +5578,7 @@ dependencies = [
  "datatest-stable",
  "sc-aiger",
  "sc-api",
+ "sc-bit",
  "sc-kernel",
  "sc-lit",
  "sc-sat",

@@ -14,6 +14,7 @@ count-steps = []
 
 [dependencies]
 sc-aiger = { path = "../sc-aiger" }
+sc-bit = { path = "../sc-bit" }
 sc-api = { path = "../sc-api" }
 sc-kernel = { path = "../sc-kernel" }
 sc-lit = { path = "../sc-lit" }

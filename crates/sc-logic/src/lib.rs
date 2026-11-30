@@ -72,8 +72,7 @@ pub use network::{
 pub use par_sweep::{ParParams, ParStats, par_fraig};
 pub use storage::{Aux, Obj, Prov, Special, Storage};
 pub use strash::{
-    AndFanins, Fold, StrashKey, StrashTable, XorShape, fold_and, fold_and_two_level, fold_xor,
-    xor_shape,
+    AndFanins, Fold, StrashKey, XorShape, fold_and, fold_and_two_level, fold_xor, xor_shape,
 };
 pub use sweep::{Sweep, SweepError, SweepStats};
 pub use tt::Tt;

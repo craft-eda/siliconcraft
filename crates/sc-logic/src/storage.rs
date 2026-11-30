@@ -10,11 +10,10 @@
 //! The ids are dense and the storage's own: the constant is id 0, the inputs and the gates have
 //! the others. Outputs are not ids; they are slots ([`OutSlot`]) that read a literal and are
 //! readers in the fanout lists ([`Reader::Out`]). Where the inputs sit is the storage's choice
-//! ([`Storage::input_node`]); an [`IncAig`](crate::inc::IncAig) keeps them at ids `1..=n`, a
-//! session of the Bit IR has them where its cut points are.
+//! ([`Storage::input_node`]); an [`IncAig`](crate::inc::IncAig) keeps them at ids `1..=n`.
 //!
 //! The states of a node that only the Aig package makes ([`Special`]: buffer, floating, dead) are
-//! sparse: a session on the Bit IR keeps them in an overlay of the few nodes that have one.
+//! sparse: a storage can keep them in an overlay of the few nodes that have one.
 //!
 //! Source of the semantics: ABC `src/base/abc/abcAig.c`, `abcFanio.c`, `src/aig/aig` (see
 //! [`crate::algo`]), `YosysHQ/abc` at `6c5104934c90eb3cdef9ea063318f7588908a185` and
@@ -47,8 +46,8 @@ pub enum Obj {
     Dead,
 }
 
-/// A state of a node that is not a gate: set by [`Storage::set_state`]. A node of a session that
-/// is in one of these states is an entry of a sparse overlay.
+/// A state of a node that is not a gate: set by [`Storage::set_state`]. A storage may hold
+/// these states as a sparse overlay.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Special {
     /// A buffer of its driver.

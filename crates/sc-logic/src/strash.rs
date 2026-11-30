@@ -1,7 +1,7 @@
 //! Structural hashing of the XAG: the key of a gate, the folds that need no table and the table.
 //!
 //! This is the one place that decides which gates are the same gate. [`crate::Xag`] builds every
-//! gate through [`fold_and`] or [`fold_xor`], looks the key up in a [`StrashTable`] and makes the
+//! gate through [`fold_and`] or [`fold_xor`], looks the key up in a `sc_bit::hash::HashTable` and makes the
 //! node only on a miss; later the lowerer and the gate sink of the adders of `sc-synth` move
 //! onto it.
 //!
@@ -21,7 +21,7 @@
 //!   identities of Brummayer and Biere (reference key `brummayer06`); [`fold_and_two_level`] is that block.
 //!   `Aig_ObjIsExorType` of the same file is [`xor_shape`].
 //!
-//! Restructured: one key type and one table instead of a table inside each network, and the
+//! Restructured: one key type and one table (`sc_bit::hash`) instead of a table inside each network, and the
 //! operands are literals (an edge carries the polarity), so ABC's pointer compares are literal
 //! compares. The decisions are the same.
 //!
@@ -29,34 +29,39 @@
 //! operands with different tags are two gates, so a region keeps its own gates.
 
 use crate::network::LocalLit;
+use sc_bit::hash::Key;
 
 /// The identity of a gate: its kind, its operands in literal order and the region tag it hashes
 /// in. An XOR key has uncomplemented operands (the parity goes on the result, [`Fold::Gate`]).
+/// It is the one key of `sc_bit::hash`, over the raw literals, with the typed accessors of a
+/// network.
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
-pub struct StrashKey {
-    xor: bool,
-    a: LocalLit,
-    b: LocalLit,
-    tag: u32,
-}
+pub struct StrashKey(Key);
 
 impl StrashKey {
     /// The key of `a & b` in `tag`: the operands in literal order, as `fold_and` makes it.
     #[must_use]
     pub fn and(a: LocalLit, b: LocalLit, tag: u32) -> StrashKey {
-        let (a, b) = if a <= b { (a, b) } else { (b, a) };
-        StrashKey {
-            xor: false,
-            a,
-            b,
-            tag,
-        }
+        StrashKey(Key::and(a.raw(), b.raw(), tag))
+    }
+
+    /// The key of the XOR of `a` and `b` in `tag` and whether the result is complemented.
+    #[must_use]
+    pub fn xor(a: LocalLit, b: LocalLit, tag: u32) -> (StrashKey, bool) {
+        let (k, flip) = Key::xor(a.raw(), b.raw(), tag);
+        (StrashKey(k), flip)
+    }
+
+    /// The key of the table.
+    #[must_use]
+    pub fn raw(self) -> Key {
+        self.0
     }
 
     /// The kind of the gate.
     #[must_use]
     pub fn kind(self) -> crate::net::Kind {
-        if self.xor {
+        if self.0.is_xor() {
             crate::net::Kind::Xor
         } else {
             crate::net::Kind::And
@@ -66,19 +71,20 @@ impl StrashKey {
     /// Whether the gate is an XOR.
     #[must_use]
     pub fn is_xor(self) -> bool {
-        self.xor
+        self.0.is_xor()
     }
 
     /// The operands in literal order.
     #[must_use]
     pub fn fanins(self) -> [LocalLit; 2] {
-        [self.a, self.b]
+        let [a, b] = self.0.operands();
+        [LocalLit::from_raw(a), LocalLit::from_raw(b)]
     }
 
     /// The region tag the gate hashes in.
     #[must_use]
     pub fn tag(self) -> u32 {
-        self.tag
+        self.0.tag()
     }
 }
 
@@ -128,12 +134,7 @@ pub fn fold_and(a: LocalLit, b: LocalLit, tag: u32) -> Fold {
     }
     let (x, y) = if a <= b { (a, b) } else { (b, a) };
     Fold::Gate {
-        key: StrashKey {
-            xor: false,
-            a: x,
-            b: y,
-            tag,
-        },
+        key: StrashKey(Key::from_parts(false, x.raw(), y.raw(), tag)),
         flip: false,
     }
 }
@@ -164,12 +165,7 @@ pub fn fold_xor(a: LocalLit, b: LocalLit, tag: u32) -> Fold {
     // polarity of the constant node is already in it (the constant 1 is node 0 complemented).
     let (x, y) = if pa <= pb { (pa, pb) } else { (pb, pa) };
     Fold::Gate {
-        key: StrashKey {
-            xor: true,
-            a: x,
-            b: y,
-            tag,
-        },
+        key: StrashKey(Key::from_parts(true, x.raw(), y.raw(), tag)),
         flip,
     }
 }
@@ -411,103 +407,4 @@ pub fn xor_shape(top: [LocalLit; 2], fanins: AndFanins<'_>) -> Option<XorShape> 
         y: px[1],
         inner: [t0.node(), t1.node()],
     })
-}
-
-/// The table of the gates made: key to the literal of the node that was made for it. Open
-/// addressing with linear probing over a power of two slots and a fixed hash of the key, so a
-/// lookup costs the same on every run and no iteration order exists. It is only looked up and
-/// filled.
-#[derive(Clone, Debug, Default)]
-pub struct StrashTable {
-    slots: Vec<Option<(StrashKey, LocalLit)>>,
-    len: usize,
-}
-
-impl StrashTable {
-    /// An empty table.
-    #[must_use]
-    pub fn new() -> StrashTable {
-        StrashTable::default()
-    }
-
-    /// An empty table with room for `n` gates.
-    #[must_use]
-    pub fn with_capacity(n: usize) -> StrashTable {
-        let mut t = StrashTable::default();
-        t.grow_to((n * 2).next_power_of_two().max(8));
-        t
-    }
-
-    fn hash(key: &StrashKey) -> usize {
-        // splitmix64 over the words of the key.
-        let mut h = u64::from(key.a.raw()) << 32 | u64::from(key.b.raw());
-        h ^= u64::from(key.tag) << 1 | u64::from(key.xor);
-        h = (h ^ (h >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        h = (h ^ (h >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        h ^= h >> 31;
-        // Only the low bits pick the slot.
-        usize::try_from(h & 0xFFFF_FFFF).unwrap_or(0)
-    }
-
-    fn grow_to(&mut self, n: usize) {
-        let old = std::mem::replace(&mut self.slots, vec![None; n]);
-        self.len = 0;
-        for (k, v) in old.into_iter().flatten() {
-            self.insert(k, v);
-        }
-    }
-
-    /// The slot of `key`, or the empty slot where it would go.
-    fn find(&self, key: &StrashKey) -> usize {
-        let mask = self.slots.len() - 1;
-        let mut i = StrashTable::hash(key) & mask;
-        while let Some((k, _)) = &self.slots[i] {
-            if k == key {
-                break;
-            }
-            i = (i + 1) & mask;
-        }
-        i
-    }
-
-    /// The node made for `key`, as the positive literal it was inserted with.
-    #[must_use]
-    pub fn get(&self, key: &StrashKey) -> Option<LocalLit> {
-        if self.slots.is_empty() {
-            return None;
-        }
-        self.slots[self.find(key)].map(|(_, v)| v)
-    }
-
-    /// Records the node made for `key`. Returns the earlier entry, if any.
-    pub fn insert(&mut self, key: StrashKey, node: LocalLit) -> Option<LocalLit> {
-        if (self.len + 1) * 2 > self.slots.len() {
-            self.grow_to((self.slots.len() * 2).max(8));
-        }
-        let i = self.find(&key);
-        let old = self.slots[i].map(|(_, v)| v);
-        if old.is_none() {
-            self.len += 1;
-        }
-        self.slots[i] = Some((key, node));
-        old
-    }
-
-    /// The number of gates in the table.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.len
-    }
-
-    /// True when the table holds no gate.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-
-    /// Empties the table, keeping its room.
-    pub fn clear(&mut self) {
-        self.slots.fill(None);
-        self.len = 0;
-    }
 }

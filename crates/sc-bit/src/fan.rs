@@ -1,0 +1,72 @@
+//! The ordered reader list of a node of a network: one `u32` per reader, the order of insertion
+//! kept.
+//!
+//! Most nodes have three or fewer readers, which stay inline (no allocation per node); a longer
+//! list lives in `heap` as a whole, so the list is always one slice. What an entry means (a gate
+//! or an output slot) is the business of the network that owns the list; [`pack_gate`] and
+//! [`pack_slot`] are the packing of `sc-logic`'s `Reader`.
+
+/// The entry of the gate `g` (a local node number below 2^31): the number shifted left by one.
+#[must_use]
+#[inline]
+pub const fn pack_gate(g: u32) -> u32 {
+    g << 1
+}
+
+/// The entry of the output slot `s` (below 2^31): the number shifted left by one, low bit 1.
+#[must_use]
+#[inline]
+pub const fn pack_slot(s: u32) -> u32 {
+    s << 1 | 1
+}
+
+/// The readers of a node, in list order.
+#[derive(Clone, Debug, Default)]
+pub struct FanList {
+    len: u32,
+    inline: [u32; 3],
+    heap: Vec<u32>,
+}
+
+impl FanList {
+    /// Adds an entry at the end.
+    #[inline]
+    pub fn push(&mut self, x: u32) {
+        let n = self.len as usize;
+        if self.heap.is_empty() && n < 3 {
+            self.inline[n] = x;
+        } else {
+            if self.heap.is_empty() {
+                self.heap.extend_from_slice(&self.inline);
+            }
+            self.heap.push(x);
+        }
+        self.len += 1;
+    }
+
+    /// Removes the first entry equal to `x`, the order of the rest kept.
+    #[inline]
+    pub fn remove_first(&mut self, x: u32) {
+        let Some(p) = self.iter().position(|&e| e == x) else {
+            return;
+        };
+        if self.heap.is_empty() {
+            self.inline.copy_within(p + 1..self.len as usize, p);
+        } else {
+            self.heap.remove(p);
+        }
+        self.len -= 1;
+    }
+}
+
+impl std::ops::Deref for FanList {
+    type Target = [u32];
+    #[inline]
+    fn deref(&self) -> &[u32] {
+        if self.heap.is_empty() {
+            &self.inline[..self.len as usize]
+        } else {
+            &self.heap
+        }
+    }
+}
