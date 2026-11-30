@@ -231,6 +231,29 @@ fn scope_all_keeps_the_tree_of_a_set_dont_touch_buffer_with_its_note() {
     assert!(alive(&d, "d1") && alive(&d, "d2"));
 }
 
+/// The remove family: a buffer with the keep flag (no constraint at all) keeps its tree, with the
+/// note, as under `set_dont_touch`; the same chain without the flag is removed.
+#[test]
+fn scope_all_keeps_the_tree_of_a_kept_buffer_with_its_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = setup_with(dir.path(), &chain(), 50, "");
+    super::synth_check::keep(&mut c, &["d1"]);
+    let epoch = c.db.snapshot().epoch;
+    let out = remove(&reg, &mut c, json!({"scope": "all"}), 1);
+    assert_eq!(out["buffers"], 0, "{out}");
+    assert_eq!(c.db.snapshot().epoch, epoch);
+    let m = messages(&mut c);
+    let hit = m.iter().find(|(code, _)| code == "OPT0090").unwrap();
+    assert!(hit.1.contains("d1"), "{hit:?}");
+    let d = c.db.snapshot().design;
+    assert!(alive(&d, "d1") && alive(&d, "d2"));
+    // Without the flag the chain goes.
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = setup_with(dir.path(), &chain(), 50, "");
+    let out = remove(&reg, &mut c, json!({"scope": "all"}), 1);
+    assert_eq!(out["buffers"], 2, "{out}");
+}
+
 #[test]
 fn scope_all_keeps_the_tree_of_a_set_dont_touch_net_and_takes_a_later_false_out() {
     let dir = tempfile::tempdir().unwrap();

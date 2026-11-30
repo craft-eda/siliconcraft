@@ -182,6 +182,42 @@ fn a_shared_tie_becomes_one_tie_per_far_sink() {
     assert!(!live_ties(d).contains(&"tie_shared".to_owned()));
 }
 
+/// The mark: a tie cell with the keep flag (no constraint at all) is not split and not deleted;
+/// its loads stay on it, and the step says so once with `OPT0090`. The same shared tie without
+/// the flag is split.
+#[test]
+fn a_kept_tie_cell_is_not_split() {
+    let (reg, mut c) = start();
+    let flops = far_flops(&c.db.snapshot().design, 4);
+    shared_tie(&reg, &mut c, &flops);
+    super::synth_check::keep(&mut c, &["tie_shared"]);
+    let _ = emitted(&mut c);
+    let before = c.db.snapshot().epoch;
+    let out = call(&reg, &mut c, "place.split_ties", json!({})).unwrap();
+    assert_eq!(out["nets_split"], 0, "{out}");
+    assert_eq!(out["ties_added"], 0, "{out}");
+    assert_eq!(out["ties_removed"], 0, "{out}");
+    assert_eq!(c.db.snapshot().epoch, before);
+    let notes = emitted(&mut c);
+    let hits: Vec<_> = notes
+        .iter()
+        .filter(|n| n.code().as_str() == "OPT0090")
+        .collect();
+    assert_eq!(hits.len(), 1, "{notes:?}");
+    assert!(
+        hits[0].message.contains("tie_shared"),
+        "{}",
+        hits[0].message
+    );
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    assert!(live_ties(d).contains(&"tie_shared".to_owned()));
+    for &k in &flops {
+        let t = tie_of(d, d_pin(d, k));
+        assert_eq!(d.name(*d.insts.name.get(t.raw())), "tie_shared");
+    }
+}
+
 /// A tie cell with one load changes nothing, not even the epoch.
 #[test]
 fn a_tie_with_one_sink_is_unchanged() {

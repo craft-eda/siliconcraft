@@ -397,6 +397,22 @@ fn buffer_chain_placed(dir: &Path, extra: &str) -> (std::sync::Arc<sc_app::Regis
     (reg, c)
 }
 
+/// The rebuffer family: a buffer with the keep flag keeps its tree, as under `set_dont_touch`.
+#[test]
+fn a_kept_buffer_keeps_its_tree_under_rebuffer() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = buffer_chain_placed(dir.path(), "");
+    super::synth_check::keep(&mut c, &["b1"]);
+    let epoch = c.db.snapshot().epoch;
+    let out = rebuffer(&reg, &mut c, 1);
+    let m = codes(&mut c);
+    assert_eq!(out["buffers_out"], 0, "{out} {m:?}");
+    assert_eq!(out["rebuffered"], 0, "{out} {m:?}");
+    assert!(out["skipped"]["dont_touch"].as_u64().unwrap() >= 1, "{out}");
+    assert!(m.iter().any(|(code, _)| code == "OPT0090"), "{m:?}");
+    assert_eq!(c.db.snapshot().epoch, epoch);
+}
+
 #[test]
 fn a_marked_buffer_keeps_its_tree_and_an_unmarked_one_is_rebuffered() {
     // Without the mark the command takes the netlist buffers out and builds.

@@ -1895,7 +1895,8 @@ impl Timer {
         &self.graph
     }
 
-    /// The cells and nets the constraints mark `set_dont_touch`, as design instances and nets,
+    /// The cells and nets that stay as they are, as design instances and nets: the instances
+    /// that carry the keep flag, then the cells and nets the constraints mark `set_dont_touch`,
     /// in command order (a later `false` unmarks). Every design net of a marked flat net is
     /// marked. Empty for a source that is not the netlist.
     #[must_use]
@@ -1905,6 +1906,11 @@ impl Timer {
         let Some(nl) = self.src.as_netlist() else {
             return out;
         };
+        // The keep flag of the netlist is the first mark; a later `set_dont_touch false` of the
+        // constraints may still unmark it.
+        for i in nl.kept_insts() {
+            out.set_inst(i, true);
+        }
         for rec in &self.res.dont_touch {
             match rec.object {
                 Touch::Cell(c) => {

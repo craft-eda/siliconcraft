@@ -914,3 +914,47 @@ fn a_margin_does_not_take_out_a_tree_that_meets_the_limits() {
     assert!(marked(&c.db.snapshot().design).contains(&k), "{out}");
     assert_eq!(exact_drc(&reg, &mut c), 0);
 }
+
+/// The resize family: the repair resizes some cells; with the keep flag on exactly those cells
+/// (no constraint at all) none of them is resized, and the marked cells are named once each.
+#[test]
+fn a_kept_cell_is_not_resized_by_the_repair() {
+    use sc_core::names::NameLookup as _;
+    let go = |kept: &[String]| {
+        let dir = tempfile::tempdir().unwrap();
+        let (reg, mut c) = legal_start(dir.path(), 1);
+        let names: Vec<&str> = kept.iter().map(String::as_str).collect();
+        super::synth_check::keep(&mut c, &names);
+        let before = c.db.snapshot().design;
+        let _ = emitted(&mut c);
+        call(
+            &reg,
+            &mut c,
+            "opt.repair_design",
+            json!({"legalize_changed": true}),
+        )
+        .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message));
+        let notes = emitted(&mut c);
+        (before, c.db.snapshot().design, notes)
+    };
+    let (before, after, _) = go(&[]);
+    let resized: Vec<String> = (0..before.insts.len())
+        .filter(|&i| {
+            before.insts.is_alive(InstId::new(i))
+                && after.insts.is_alive(InstId::new(i))
+                && before.insts.master.get(i) != after.insts.master.get(i)
+        })
+        .map(|i| before.name(*before.insts.name.get(i)).to_owned())
+        .collect();
+    assert!(!resized.is_empty());
+    let (before, after, notes) = go(&resized);
+    for name in &resized {
+        let i = inst(&before, name);
+        assert_eq!(
+            before.insts.master.get(i.raw()),
+            after.insts.master.get(i.raw()),
+            "{name}"
+        );
+    }
+    assert!(notes.iter().any(|n| n.code().as_str() == "OPT0090"));
+}

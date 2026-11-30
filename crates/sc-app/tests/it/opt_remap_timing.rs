@@ -562,6 +562,25 @@ fn master_of_g0(c: &Ctx) -> String {
     snap.design.libs.as_deref().unwrap().master(m).name.clone()
 }
 
+/// The remap family: the gate `g0` with the keep flag (no constraint at all) is not resized or
+/// remapped by `opt.remap_timing`, with its note; the same design without the flag resizes it.
+#[test]
+fn a_kept_gate_is_left_as_it_is_by_the_remap() {
+    let big = m1_wns(&fanout_ctx(4, "nand2_8", 1000.0));
+    let period = 1000.0 - big - 20.0;
+    let mut free = fanout_ctx(4, "nand2_1", period);
+    remap(&mut free);
+    assert_ne!(master_of_g0(&free), "sky130_fd_sc_hd__nand2_1");
+    let mut c = fanout_ctx(4, "nand2_1", period);
+    let mut t = c.db.begin();
+    t.set_inst_keep(InstId::new(0), true).unwrap();
+    let _ = t.commit("keep g0");
+    let _ = emitted(&mut c);
+    let out = remap(&mut c);
+    assert_eq!(master_of_g0(&c), "sky130_fd_sc_hd__nand2_1", "{out}");
+    assert_eq!(out["rounds"][0]["resized"], 0, "{out}");
+}
+
 #[test]
 fn a_sized_region_is_not_spliced_again_and_keeps_its_instances() {
     // 4 sinks need the larger drive of the gate; the period leaves the worst slack at -20 ps

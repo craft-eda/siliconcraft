@@ -48,9 +48,11 @@ pub fn clock_network_timer_of(
     Ok(t)
 }
 
-/// The cells and nets the constraints mark `set_dont_touch`, for a command that has no timer of
-/// its own: the timer is built (graph and resolution, no update) only when a `set_dont_touch`
-/// that marks is in the constraints, and read with `Timer::dont_touch`, the one resolution.
+/// The instances that stay as they are, for a command that has no timer of its own: the
+/// instances with the keep flag (`(* keep *)`, read from the design) and the cells and nets the
+/// constraints mark `set_dont_touch`. The timer is built (graph and resolution, no update) only
+/// when a `set_dont_touch` that marks is in the constraints, and read with `Timer::dont_touch`,
+/// the one resolution.
 ///
 /// # Errors
 /// The errors of the timer build.
@@ -63,7 +65,14 @@ pub fn dont_touch_marks(ctx: &mut Ctx) -> Result<sc_db::dont_touch::DontTouch, D
         )
     });
     if !marks {
-        return Ok(sc_db::dont_touch::DontTouch::none());
+        let mut out = sc_db::dont_touch::DontTouch::none();
+        let d = &snap.design;
+        for i in (0..d.insts.len()).map(sc_core::id::InstId::new) {
+            if d.insts.is_alive(i) && d.insts.keep_of(i) {
+                out.set_inst(i, true);
+            }
+        }
+        return Ok(out);
     }
     let knobs = TimingKnobs::from_values(&ctx.env.knobs)?;
     let wire = WireKnobs::from_values(&ctx.env.knobs)?;

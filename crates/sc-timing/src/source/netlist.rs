@@ -262,6 +262,11 @@ impl NetlistSource {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// The live instances that carry the keep flag (`(* keep *)` in the RTL), ascending.
+    pub(crate) fn kept_insts(&self) -> Vec<InstId> {
+        kept_insts(&self.d)
+    }
+
     /// The design instance of the cell at this index of [`GraphInput::cells`].
     pub(crate) fn inst_of_cell(&self, c: u32) -> Option<InstId> {
         self.flat.cell_inst.get(c as usize).map(|&i| InstId::new(i))
@@ -1362,4 +1367,12 @@ impl TimingSource for NetlistSource {
     fn location(&self, pin: SrcPin, at: &Placed<'_>) -> Option<Point> {
         self.placed_location(at, pin)
     }
+}
+
+/// The live instances of `d` that carry the keep flag, ascending.
+pub(crate) fn kept_insts(d: &Design) -> Vec<InstId> {
+    (0..d.insts.len())
+        .map(InstId::new)
+        .filter(|&i| d.insts.is_alive(i) && d.insts.keep_of(i))
+        .collect()
 }

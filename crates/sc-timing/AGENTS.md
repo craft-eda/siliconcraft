@@ -68,3 +68,4 @@ Layer 3, see `xtask/layers.toml`. Owns the core types of the timer (`types.rs`: 
 - Do not add a unit newtype or a second ID scheme for the same object.
 - Do not widen a code. A new case gets a new code in the range of its change.
 - Add a new term to `GLOSSARY.md` where it is introduced.
+- `Timer::dont_touch` and `ctx::dont_touch_marks` give the instances with the keep flag (`insts.keep`, from `(* keep *)`) first, then the cells and nets of `set_dont_touch` in command order. Test: `tests/it/dont_touch_keep.rs`.

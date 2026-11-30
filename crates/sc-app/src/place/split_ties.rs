@@ -25,6 +25,7 @@ use sc_api::fact::Fact;
 use sc_core::geom::{Orient, Point};
 use sc_core::id::{InstId, IoPinId, LibCellId, ModuleId, NetId, PinId, PortId};
 use sc_core::names::NameLookup;
+use sc_db::dont_touch::DontTouch;
 use sc_db::library::PinDirection;
 use sc_db::{Design, LibSet, MasterRef, PlaceStatus, PortDir};
 use sc_kernel::{Ctx, try_map};
@@ -34,6 +35,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::codes::TIE_SPLIT_SKIPPED;
 use sc_cmd_timing::{ChangedPlaced, place_cells, stats, undo_commits};
+use sc_opt::guard::{Blocked, Fix, Guard};
 use sc_opt::pass_placer::Moved;
 
 /// Rows of a table per unit of the parallel scans.
@@ -92,6 +94,8 @@ struct Plan {
     disconnect: Vec<PinId>,
     nets_split: u64,
     skipped: Vec<Diagnostic>,
+    /// The tie cells and nets that a mark (`(* keep *)`, `set_dont_touch`) left as they are.
+    blocked: Blocked,
 }
 
 /// One output of a tie cell that drives a net.
@@ -327,8 +331,9 @@ fn tie_ports(d: &Design, nets: &[u32]) -> (BTreeMap<u32, Vec<PortId>>, BTreeMap<
 }
 
 /// Plans the split of the tie outputs of `d`. Nothing changes the design.
-fn plan(d: &Design) -> Result<Plan, Diagnostic> {
+fn plan(d: &Design, marks: &DontTouch) -> Result<Plan, Diagnostic> {
     let mut plan = Plan::default();
+    let mut guard = Guard::new(d, marks);
     let Some(libs) = d.libs.as_deref() else {
         return Ok(plan);
     };
@@ -350,11 +355,14 @@ fn plan(d: &Design) -> Result<Plan, Diagnostic> {
         let row =
             |m: &BTreeMap<u32, Vec<PinId>>| m.get(&out.net.raw()).cloned().unwrap_or_default();
         let net_name = d.name(*d.nets.name.get(out.net.raw()));
-        let skip = if *d.insts.status.get(i) == PlaceStatus::Fixed {
-            Some("the tie cell is fixed".to_owned())
-        } else {
-            None
-        };
+        // The one check of the edit API: a marked tie cell or net is left as it is.
+        let free = guard.inst_free(out.inst, Fix::Split) & guard.net_free(out.net, Fix::Split);
+        if !free {
+            *stay.entry(i).or_default() = true;
+            continue;
+        }
+        let skip = (*d.insts.status.get(i) == PlaceStatus::Fixed)
+            .then(|| "the tie cell is fixed".to_owned());
         let loads = match skip {
             Some(why) => Err(why),
             None => loads_of(
@@ -424,6 +432,7 @@ fn plan(d: &Design) -> Result<Plan, Diagnostic> {
         }
     }
     retire(&mut plan, &touched, &stay, &mut emptied);
+    plan.blocked = guard.finish();
     Ok(plan)
 }
 
@@ -513,7 +522,7 @@ impl Command<Ctx> for SplitTiesCmd {
         .with_description(
             "Splits the tie cells that drive more than one load. The tie stage of `synthesize` (`ties`) makes one tie cell per constant value, so one tie output can drive pins far apart, and the wire between them is long. This command gives every instance, and every port, that a tie output drives a tie cell of its own: the same library cell with only that output used. Pins of one instance that share a tie output stay together. A tie output with one load is left as it is.\n\n\
             The design may be unplaced or placed. When the old tie cell is placed, a new cell starts at the lower left corner of its instance (at the I/O pin for a port) if that load is placed, and is moved to the nearest free sites with the placement of changed cells (the cells around may move to make room; the repeaters and gates of a live clock tree are held; on a placement that is not legal the note `OPT0056` says they take free sites only). When the old tie cell is unplaced, or the load is not placed, the new cell is left unplaced and global placement places it; a new unplaced cell in a placed design means the placement is no longer complete. A port without a placed I/O pin stays on a placed old tie cell.\n\n\
-            A tie net is left as it is, with a note (`APP0907`), when another output or a bidirectional pin drives it, an input or bidirectional port is on it, a pin on it is of an instance of a module, or the tie cell is fixed. A tie cell with nothing left on its outputs is deleted with its nets; when only one output of a cell is split, its pin is disconnected and its empty net is deleted. The new cells are named `tie_split_<k>` in creation order, with the nets `tie_split_<k>_net`; a name in use is skipped. Constants do not change, so the netlist stays equivalent. The result is the same at any thread count. A design with no shared tie cell is left as it is, and a failed placement undoes the edit.",
+            A tie net is left as it is, with a note (`APP0907`), when another output or a bidirectional pin drives it, an input or bidirectional port is on it, a pin on it is of an instance of a module, or the tie cell is fixed. A tie cell or net that is kept (`(* keep *)`) or `set_dont_touch` is left as it is with a note (`OPT0090`), as every step that edits the netlist does. A tie cell with nothing left on its outputs is deleted with its nets; when only one output of a cell is split, its pin is disconnected and its empty net is deleted. The new cells are named `tie_split_<k>` in creation order, with the nets `tie_split_<k>_net`; a name in use is skipped. Constants do not change, so the netlist stays equivalent. The result is the same at any thread count. A design with no shared tie cell is left as it is, and a failed placement undoes the edit.",
         )
         .with_examples(const { &[Example::flow(
             "Split the tie cell of a legalised placement",
@@ -553,7 +562,7 @@ command = "place.split_ties"
 "#,
         )] })
         .with_see_also(&["synthesize", "place.legalize"])
-        .with_diagnostics(&["APP0907", "OPT0056", "KRN0002", "KRN0003"])
+        .with_diagnostics(&["APP0907", "OPT0056", "OPT0090", "KRN0002", "KRN0003"])
         .with_undoable(true)
         .with_cancellable(true)
         .with_facts(
@@ -571,9 +580,13 @@ command = "place.split_ties"
     fn run(&self, ctx: &mut Ctx, _: SplitTiesParams) -> Result<SplitTiesOut, Diagnostic> {
         let snap = ctx.db.snapshot();
         let d = &snap.design;
-        let mut plan = plan(d)?;
-        let nets_skipped = plan.skipped.len() as u64;
+        let marks = sc_timing::ctx::dont_touch_marks(ctx)?;
+        let mut plan = plan(d, &marks)?;
+        let nets_skipped = (plan.skipped.len() + plan.blocked.len()) as u64;
         for n in plan.skipped.drain(..) {
+            ctx.env.emit(n);
+        }
+        for n in plan.blocked.diagnostics("place.split_ties", d, d) {
             ctx.env.emit(n);
         }
         let mut out = SplitTiesOut {

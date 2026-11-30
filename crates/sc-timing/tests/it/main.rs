@@ -9,6 +9,7 @@ mod ceff_measure;
 mod ceff_sky130;
 mod common;
 mod determinism;
+mod dont_touch_keep;
 mod estimate;
 mod golden;
 mod incremental;

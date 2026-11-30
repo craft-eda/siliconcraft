@@ -52,6 +52,8 @@ pub enum Fix {
     Move,
     /// The exchange of the nets of two input pins of an instance.
     Swap,
+    /// The split of a shared tie cell into one cell for each load.
+    Split,
 }
 
 impl Fix {
@@ -64,6 +66,7 @@ impl Fix {
             Fix::Remap => "remap",
             Fix::Move => "move",
             Fix::Swap => "pin swap",
+            Fix::Split => "tie split",
         }
     }
 }

@@ -468,6 +468,15 @@ issues = [640]
 note = "`dce` stage removes registers and logic that nothing reads, across the instance tree. Its self-check runs with `run.self_check` on."
 
 [[capability]]
+guide = "synthesis/logic-optimisation#unread-registers"
+name = "Keep attribute on registers"
+need = "Keep a register and the logic it needs although nothing reads it, from the RTL attribute to the netlist"
+reference = "Yosys keep attribute"
+status = "done"
+issues = [1656]
+note = "`(* keep *)`, `keep = 1` and `keep = \"true\"` on a variable set the keep flag of the registers and latches that hold it. `dce` stage, the map and the netlist pass `netlist_dce` (stage `ties`) remove unread registers and logic but leave a kept one and what it reads. The flag lands on the netlist instance and is one of the don't-touch marks, so every step that edits the netlist and the split of tie cells leave the instance as it is; placement may still move it."
+
+[[capability]]
 guide = "synthesis/logic-optimisation#constant-and-equivalent-registers"
 name = "Constant and equivalent register detection, sequential sweeping"
 need = "Remove registers proven constant or equal; find constant, equal and opposite registers by simulation and then SAT, and merge them"
@@ -1441,7 +1450,7 @@ need = "Exclude cells or objects from optimisation"
 reference = "rsz set_dont_use, set_dont_touch"
 status = "done"
 issues = [801]
-note = "The Liberty flag and the knob `synth.dont_use` keep cells out of the usable library and out of tie insertion. `set_dont_touch` marks instances and nets that sizing, buffering, remap, hold repair and buffer removal and clock tree synthesis leave as they are."
+note = "The Liberty flag and the knob `synth.dont_use` keep cells out of the usable library and out of tie insertion. `set_dont_touch` and the keep flag of the RTL mark instances and nets that sizing, buffering, remap, hold repair, buffer removal, tie splitting and clock tree synthesis leave as they are."
 
 [[capability]]
 guide = "timing/timing-analysis#speed-and-use-by-optimisers"
