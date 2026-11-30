@@ -914,6 +914,10 @@ pub enum Suite {
         /// Measure how far back a reader of the change log asks before a rebuild is cheaper.
         #[arg(long)]
         change_log: bool,
+        /// Only `Timer::evaluate`: each resize of the trace is evaluated this many times on
+        /// the unchanged timer, for a profiler.
+        #[arg(long, value_name = "REPS")]
+        evaluate_only: Option<usize>,
     },
     /// The trade-off of `timing.pd_degree` and `timing.pd_alpha` on a placed design: wirelength
     /// and Elmore delay of Prim-Dijkstra trees against FLUTE trees, and the time to build them.
@@ -1713,6 +1717,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             threads,
             pin,
             change_log,
+            evaluate_only,
         } => {
             let o = crate::timing::bench::Opts {
                 designs: designs.clone(),
@@ -1726,6 +1731,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                 threads: *threads,
                 pin: *pin,
                 change_log: *change_log,
+                evaluate_only: *evaluate_only,
             };
             return crate::timing::bench::run(root, &o, &crate::ALLOC);
         }

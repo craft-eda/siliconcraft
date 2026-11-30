@@ -984,6 +984,9 @@ pub struct Opts {
     pub pin: bool,
     /// The measurement of the change log.
     pub change_log: bool,
+    /// Only `Timer::evaluate`: each resize of the trace is evaluated this many times on the
+    /// unchanged timer, with the cone size of each, and nothing else runs (for a profiler).
+    pub evaluate_only: Option<usize>,
 }
 
 /// Why the numbers of a run cannot be compared with the pinned ones, if they cannot: the pinned
@@ -1081,6 +1084,13 @@ pub fn run(root: &Path, o: &Opts, alloc: &'static sc_alloc_probe::Live) -> Resul
             .map_err(|d| anyhow::anyhow!("{}", d.message))??;
             continue;
         }
+        if let Some(reps) = o.evaluate_only {
+            run_at(o.threads, || {
+                evaluate_only(name, &mut db, &libs, &trace, &o.set, reps)
+            })
+            .map_err(|d| anyhow::anyhow!("{}", d.message))??;
+            continue;
+        }
         let runs: Vec<(String, Vec<String>)> = match &o.sweep {
             None => vec![(String::new(), o.set.clone())],
             Some(s) => {
@@ -1123,6 +1133,76 @@ pub fn run(root: &Path, o: &Opts, alloc: &'static sc_alloc_probe::Live) -> Resul
         }
         bail!("{} numbers beyond the reference", bad.len());
     }
+    Ok(())
+}
+
+/// Times `Timer::evaluate` alone: the timer is built and updated once, then each resize of the
+/// trace is evaluated `repeats` times with nothing committed (the evaluation puts the timer back),
+/// so a profiler sees the evaluation and little else. Prints the median and minimum time per
+/// call and the vertices and endpoints of the cones.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "counts become f64 for the statistics"
+)]
+fn evaluate_only(
+    name: &str,
+    db: &mut Db,
+    libs: &LibSet,
+    trace: &Trace,
+    set: &[String],
+    repeats: usize,
+) -> Result<()> {
+    let job = Job::new(None);
+    let wk = wire_knobs(set)?;
+    let est = knobs(set)?;
+    let (mut t, mut para) =
+        timer_of(db, &est, &wk, &job).map_err(|d| anyhow::anyhow!("{name}: {}", d.message))?;
+    t.update_full(&job)
+        .map_err(|d| anyhow::anyhow!("{name}: {}", d.message))?;
+    let res = resolve_design(db, trace)?;
+    let limit = est.cone_limit.try_into().unwrap_or(u32::MAX);
+    let snap = db.snapshot();
+    let at = sc_db::DesignPlacement::of(db.id(), &snap);
+    let (mut times, mut verts, mut ends, mut skipped) = (Vec::new(), Vec::new(), Vec::new(), 0_u64);
+    let w0 = now();
+    for s in &trace.steps {
+        let Some(mv) = resize_move(&s.edit, &res, libs) else {
+            continue;
+        };
+        for _ in 0..repeats {
+            let call_job = Job::new(None);
+            let e0 = now();
+            let r = t.evaluate(&mv, SC, limit, &at, &mut para, &call_job);
+            let dt = us(e0);
+            match r {
+                Ok(d) => {
+                    times.push(dt);
+                    verts.push(call_job.progress().done as f64);
+                    ends.push(d.endpoints.len() as f64);
+                }
+                Err(_) => skipped += 1,
+            }
+        }
+    }
+    println!(
+        "{name}: evaluate only, {} calls ({skipped} refused), wall {:.2} s, load average {:.1}",
+        times.len(),
+        secs(w0),
+        load_average()
+    );
+    println!(
+        "  per call: median {:.1} us, min {:.1} us, mean {:.1} us",
+        med(times.iter().copied()),
+        times.iter().copied().fold(f64::INFINITY, f64::min),
+        times.iter().sum::<f64>() / times.len().max(1) as f64
+    );
+    println!(
+        "  cone vertices: median {:.0}, mean {:.1}, max {:.0}; endpoints changed: median {:.0}",
+        med(verts.iter().copied()),
+        verts.iter().sum::<f64>() / verts.len().max(1) as f64,
+        verts.iter().copied().fold(0.0, f64::max),
+        med(ends.iter().copied())
+    );
     Ok(())
 }
 
@@ -1355,6 +1435,7 @@ mod tests {
             threads: 16,
             pin: false,
             change_log: false,
+            evaluate_only: None,
         };
         assert_eq!(reference_skipped(&o), None);
         o.trace = "t.jsonl".into();
