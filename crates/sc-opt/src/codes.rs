@@ -742,8 +742,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: DONT_TOUCH_BLOCKED,
-        summary: "a dont_touch object stopped a fix",
-        explanation: "The constraints mark an instance or a net with `set_dont_touch`, and a step of the optimiser had a fix that would have changed it: a resize, a buffer or buffer tree, a hold buffer, the removal of inserted buffers or the remap of a region. The fix was left out and the object is as it was. There is one note per object and step, in object order; the message names the object, its module, the step and the fixes. Severity: note.",
+        summary: "a marked don't-touch object stopped a fix",
+        explanation: "A marked object stopped an edit. An instance or a net is marked, and a step that edits the netlist had a fix that would have changed it, so it left the object as it was. Keep and `set_dont_touch` are one mark: the RTL attribute `keep` (the keep flag of a register or latch, which the map writes onto the instance) and the `set_dont_touch` commands of the constraints make one set, in command order, so a later `set_dont_touch ... false` unmarks a kept instance. The steps are a resize, a buffer or buffer tree, a hold buffer, the removal of inserted buffers, the remap of a region and the split of a tie cell (`place.split_ties`). The fix was left out and the object is as it was. There is one note per object and step, in object order; the message names the object, its module, the step and the fixes. Severity: note.",
     },
     CodeInfo {
         code: DONT_TOUCH_EDIT,

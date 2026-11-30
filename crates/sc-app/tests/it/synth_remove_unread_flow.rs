@@ -64,6 +64,11 @@ fn word_ir() -> WordIr {
 /// With `held`, `spare` is reset to 0 by the input `rst` (active high, asynchronous) and loads
 /// 0: it only ever holds its reset value, and nothing reads it.
 fn word_ir_with(held: bool) -> WordIr {
+    word_ir_opts(held, false)
+}
+
+/// As [`word_ir_with`], with the keep flag (`(* keep *)`) on `spare` when `keep_spare`.
+fn word_ir_opts(held: bool, keep_spare: bool) -> WordIr {
     let mut ir = WordIr::new();
     let m = ir.add_module("top").unwrap();
     let input = |ir: &mut WordIr, name: &str, width: u32| {
@@ -99,6 +104,9 @@ fn word_ir_with(held: bool) -> WordIr {
                 None,
             )
             .unwrap();
+        if keep_spare && name.starts_with("spare") {
+            ir.set_op_keep(op, true).unwrap();
+        }
         value(ir, op)
     };
     let q = reg(&mut ir, "q[3:0]", d);
@@ -188,6 +196,25 @@ fn the_flow_removes_an_unread_register_and_check_passes() {
     );
     assert_eq!(checked["registers"], 4, "{checked}");
     assert_eq!(checked["unread_registers"], 4, "{checked}");
+}
+
+/// A kept register that nothing reads stays through `dce`, the map (with its self-check on) and
+/// `synth.check`: the netlist has a flop for it and the check pairs it. The map must not remove
+/// it on one side of its own comparison only.
+#[test]
+fn a_kept_register_that_nothing_reads_stays_and_check_pairs_it() {
+    let reg = registry();
+    let mut c = ctx_with(&reg, word_ir_opts(false, true));
+    call(&reg, &mut c, "lower").unwrap();
+    let out = call(&reg, &mut c, "dce").unwrap();
+    assert_eq!(out["registers_removed"], 0, "{out}");
+    call(&reg, &mut c, "map").unwrap();
+    assert_eq!(flops(&c), 8, "the netlist keeps the flops of `spare`");
+    let checked = crate::synth_check::proved(
+        crate::synth_check::call(&reg, &mut c, "synth.check", json!({})).unwrap(),
+    );
+    assert_eq!(checked["registers"], 8, "{checked}");
+    assert_eq!(checked["unread_registers"], 0, "{checked}");
 }
 
 #[test]

@@ -1,0 +1,36 @@
+# RUN: bit(techmap)
+sc.bit 1
+module "top" {
+  %1 = input "clk_i" 0
+  %2 = input "en_i" 0
+  %3 = input "d" 0
+  %4 = latch "u_cg.clk_en" en ~%1 d %2
+  %5 = and %1, %4
+  %6 = dff "r" clk %5 d %3
+  %7 = dff "kept" clk %5 d %3 keep
+  output "q" 0 %6
+}
+# CHECK: sc.netlist 1
+# CHECK-NEXT: module top (clk_i, en_i, d, q);
+# CHECK-NEXT:   input clk_i;
+# CHECK-NEXT:   input en_i;
+# CHECK-NEXT:   input d;
+# CHECK-NEXT:   output q;
+# CHECK-NEXT:   wire kept;
+# CHECK-NEXT:   wire \u_cg.clk_en ;
+# CHECK-NEXT:   sky130_fd_sc_hd__dfxtp_1 r_reg (
+# CHECK-NEXT:     .CLK(\u_cg.clk_en ),
+# CHECK-NEXT:     .D(d),
+# CHECK-NEXT:     .Q(q)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__dfxtp_1 kept_reg (
+# CHECK-NEXT:     .CLK(\u_cg.clk_en ),
+# CHECK-NEXT:     .D(d),
+# CHECK-NEXT:     .Q(kept)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__dlclkp_1 \u_cg.clk_en_reg  (
+# CHECK-NEXT:     .CLK(clk_i),
+# CHECK-NEXT:     .GATE(en_i),
+# CHECK-NEXT:     .GCLK(\u_cg.clk_en )
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule

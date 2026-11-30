@@ -2381,11 +2381,7 @@ fn load_insts(r: &Reader, size: Sizes) -> Result<(InstTable, u32), CheckpointErr
             v => Some(Some(DpRegionId::new(v))),
         })?,
         origin: load(r, "insts.origin", inst_origin_from_code)?,
-        keep: load(r, "insts.keep", |v: u8| match v {
-            0 => Some(false),
-            1 => Some(true),
-            _ => None,
-        })?,
+        keep: load(r, "insts.keep", flag)?,
     };
     let len = table_len(&[
         ("insts.name", insts.name.len()),

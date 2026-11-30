@@ -791,6 +791,10 @@ fn check_text(c: sc_pass::CheckKind) -> String {
         } => format!(
             "output check by simulation on the patterns of `{patterns}`: a difference rejects the result"
         ),
+        CheckKind::Output { by: OutputBy::Scan } => {
+            "output check by a scan of the input and the output: a difference rejects the result"
+                .to_owned()
+        }
         CheckKind::Output {
             by: OutputBy::Prove { conflicts },
         } => format!(

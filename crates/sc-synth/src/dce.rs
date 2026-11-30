@@ -140,6 +140,8 @@ pub struct ModuleRemoval {
 pub enum DceFault {
     /// The first register that something reads is removed too, and its readers read 0.
     ReadRegister,
+    /// The keep flag is ignored: a kept register that nothing reads is removed.
+    IgnoreKeep,
 }
 
 /// The pass that removes what nothing reads.
@@ -213,7 +215,12 @@ impl Pass<BitSubject> for Dce {
         env.job.check()?;
         let _phase = env.live.phase("unread");
         self.removed.clear();
-        let mut unread = unread_to_remove(&subject.ir, &subject.tops, &subject.kept)?;
+        let mut unread = unread_to_remove(
+            &subject.ir,
+            &subject.tops,
+            &subject.kept,
+            self.fault != Some(DceFault::IgnoreKeep),
+        )?;
         if self.fault == Some(DceFault::ReadRegister) {
             let victim = (0..subject.ir.node_count()).map(NodeId::new).find(|n| {
                 subject.ir.is_alive(*n) && subject.ir.node_kind(*n).is_seq() && !unread.contains(n)
@@ -294,8 +301,13 @@ fn unread_to_remove(
     ir: &BitIr,
     tops: &[BModuleId],
     kept: &[BModuleId],
+    use_keep: bool,
 ) -> Result<Vec<NodeId>, Diagnostic> {
-    let roots = crate::keep_mark::kept_roots(ir);
+    let roots = if use_keep {
+        crate::keep_mark::kept_roots(ir)
+    } else {
+        Vec::new()
+    };
     let local = ir.unread_nodes_with_roots(&roots)?;
     let across = ir.unread_nodes_across_kept(&roots, tops, kept)?;
     let mut with_register: BTreeSet<u32> = BTreeSet::new();

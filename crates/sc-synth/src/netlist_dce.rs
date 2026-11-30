@@ -2,33 +2,37 @@
 //!
 //! A flop or gate can become unread after the map, a remap, a restructure or a repair. The pass
 //! removes every instance of a library cell that nothing reads, and what only such instances
-//! read, and leaves a kept or don't-touch instance and what it needs. The rule is the one of
-//! the Bit IR (`crate::keep_mark`): a marked instance is a root, everything else must be reached
-//! from a root.
+//! read, and leaves a marked instance and what it needs. The rule is the one of the Bit IR
+//! (`crate::keep_mark`): a marked instance is a root, everything else must be reached from a root.
 //!
+//! - The marks are one set, [`DontTouch`]: the instances with the keep flag (`insts.keep`, set by
+//!   the map from `(* keep *)`) and the cells and nets the constraints mark `set_dont_touch`, in
+//!   command order, so a later `set_dont_touch ... false` unmarks a kept instance here as in
+//!   every step that edits the netlist. The command gives the set to [`NetlistDce::new`]; it is
+//!   `sc_timing::ctx::dont_touch_marks`, the one function that computes it.
 //! - An instance is removable when its master is a logic cell of the core (`MasterClass::Core`
 //!   or a tie class) that the library describes, with at least one output, no bidirectional
 //!   signal pin, no special purpose (isolation, level shifter, always on, retention, switch, backup
-//!   supply), no pad data and no macro flag. An instance of a module and any other cell is a
-//!   root: it stays and so does what it reads.
+//!   supply), no pad data and no macro flag, and its placement status is not fixed. An instance of
+//!   a module and any other cell is a root: it stays and so does what it reads.
 //! - A root is also an instance that drives a net that a module output or bidirectional port
-//!   is on, an instance that drives a net that the constraints mark don't-touch, an instance
-//!   with the keep flag (`insts.keep`, set by the map from `(* keep *)`) and an instance that
-//!   the constraints mark don't-touch (`sc_timing::ctx::dont_touch_marks`; the command gives
-//!   the marks to [`NetlistDce::new`]).
+//!   is on, a net that is a boundary signal of a live arithmetic region (deleting its net would
+//!   dissolve the region and destroy the arithmetic mark), a net that the marks name, and a
+//!   marked instance.
 //! - An instance reads the drivers of the nets on its pins that its master does not drive.
 //!   One backward marking pass from the roots finds what is read ([`crate::keep_mark::unread_instances`]);
 //!   the rest is removed with the nets that no pin and no port is on any more (a net that is
 //!   marked constant stays).
 //!
-//! The pass reads the design once (one `net_pins` and one `inst_pins` table, linear in the pins)
-//! and writes in one transaction, in proportion to what it removes. The marking pass is serial:
-//! it is one linear walk over the reads, a small share of the stage, and inherently ordered
-//! (a backward reachability); the per-module notes are in module order.
+//! The pass reads the design once (one table of the pins of each net, of each instance and of the
+//! drivers of each net, linear in the pins) and writes in one transaction, in proportion to what
+//! it removes. The marking pass is serial: it is one linear walk over the reads, a small share of
+//! the stage, and inherently ordered (a backward reachability); the per-module notes are in
+//! module order.
 //!
-//! The self-check is [`NetlistDceRefinement`]: each removed instance was no root, and none of
-//! its output nets has a load or a port left outside the removed instances, found by a scan
-//! of the input that does not use the marking pass.
+//! The check is [`NetlistDceRefinement`], a structural scan: with the same marks, each removed
+//! instance was no root, and none of its output nets has a load, a port, a region or a mark left
+//! outside the removed instances, found by a scan of the input that does not use the marking pass.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -112,7 +116,7 @@ impl NetlistDce {
         IrKind::Netlist,
     )
     .with_parts(&[Fact::Netlist], &[Fact::Netlist])
-    .with_knobs(&["synth.self_check_patterns", "run.self_check"])
+    .with_knobs(&["run.self_check"])
     .with_codes(&["SYN1608"])
     .with_phases(&["plan", "apply"])
     .with_facts(
@@ -125,14 +129,10 @@ impl NetlistDce {
             Fact::GlobalRouted,
         ],
     )
-    .with_check(CheckKind::Output {
-        by: OutputBy::Simulate {
-            patterns: "synth.self_check_patterns",
-        },
-    });
+    .with_check(CheckKind::Output { by: OutputBy::Scan });
 
-    /// The pass with the instances and nets that the constraints mark don't-touch. The keep
-    /// flags of the design are read from the design itself.
+    /// The pass with the marks: the instances with the keep flag and the instances and nets of
+    /// `set_dont_touch`, resolved as one set (`sc_timing::ctx::dont_touch_marks`).
     #[must_use]
     pub fn new(marks: DontTouch) -> Self {
         NetlistDce {
@@ -161,13 +161,60 @@ pub fn removable(m: &Master) -> bool {
         })
 }
 
+/// The tables of a design that the pass and its check read, each built once in one pass over the
+/// pins: the pins of each net and of each instance, whether each pin drives its net, and the
+/// instances that drive each net.
+struct Tables {
+    net_pins: sc_db::Csr,
+    inst_pins: sc_db::Csr,
+    /// By pin ID: the pin is an output of its master.
+    drives: Vec<bool>,
+    /// By net: the instances that drive it (a row of instance indices).
+    drivers: sc_db::Csr<u32>,
+}
+
+impl Tables {
+    fn new(d: &Design, libs: &LibSet) -> Tables {
+        let dirs = port_dirs(d);
+        let output: Vec<bool> = (0..d.pins.len())
+            .map(|p| {
+                *d.pins.alive.get(p)
+                    && d.insts.is_alive(*d.pins.inst.get(p))
+                    && drives(d, libs, &dirs, sc_core::id::PinId::new(p))
+            })
+            .collect();
+        let drivers = sc_db::Csr::from_pairs(d.nets.len() as usize, || {
+            (0..d.pins.len() as usize).filter_map(|p| {
+                let p = u32::try_from(p).unwrap_or(u32::MAX);
+                if !output[p as usize] {
+                    return None;
+                }
+                let net = (*d.pins.net.get(p))?;
+                Some((net.index(), d.pins.inst.get(p).raw()))
+            })
+        });
+        Tables {
+            net_pins: d.net_pins(),
+            inst_pins: d.inst_pins(),
+            drives: output,
+            drivers,
+        }
+    }
+
+    /// The instances that drive net `n`.
+    fn drivers_of(&self, n: NetId) -> &[u32] {
+        if n.index() < self.drivers.rows() {
+            self.drivers.row(n.index())
+        } else {
+            &[]
+        }
+    }
+}
+
 /// The reads of the instances of a design.
 struct Graph<'a> {
     d: &'a Design,
-    libs: &'a LibSet,
-    dirs: crate::netlist::PortDirs,
-    net_pins: sc_db::Csr,
-    inst_pins: sc_db::Csr,
+    t: &'a Tables,
     roots: Vec<bool>,
 }
 
@@ -181,87 +228,108 @@ impl ReadGraph for Graph<'_> {
     }
 
     fn reads(&self, i: usize, out: &mut Vec<usize>) {
-        let d = self.d;
-        for &p in self.inst_pins.row(i) {
-            if drives(d, self.libs, &self.dirs, p) {
+        for &p in self.t.inst_pins.row(i) {
+            if self.t.drives[p.index()] {
                 continue;
             }
-            let Some(net) = *d.pins.net.get(p.raw()) else {
+            let Some(net) = *self.d.pins.net.get(p.raw()) else {
                 continue;
             };
-            for &q in self.net_pins.row(net.index()) {
-                if drives(d, self.libs, &self.dirs, q) {
-                    let j = d.pins.inst.get(q.raw()).index();
-                    if j != i {
-                        out.push(j);
-                    }
+            for &j in self.t.drivers_of(net) {
+                if j as usize != i {
+                    out.push(j as usize);
                 }
             }
         }
     }
 }
 
-/// The nets that a module output or bidirectional port is on, or that are marked.
-fn read_nets(d: &Design, marks: &DontTouch) -> BTreeSet<NetId> {
-    let mut nets: BTreeSet<NetId> = marks.nets().collect();
+/// The nets that are read whatever reads them, with the reason: the nets of the marks, the nets
+/// that a module output or bidirectional port is on, and the boundary nets of the live
+/// arithmetic regions (a region dissolves when its net is deleted).
+fn read_nets(d: &Design, marks: &DontTouch) -> BTreeMap<NetId, &'static str> {
+    let mut nets: BTreeMap<NetId, &'static str> = BTreeMap::new();
+    for n in marks.nets() {
+        nets.insert(n, "its net is marked don't-touch (keep or set_dont_touch)");
+    }
     for i in 0..d.ports.len() {
         let id = sc_core::id::PortId::new(i);
         if !d.ports.is_alive(id) || *d.ports.dir.get(i) == PortDir::Input {
             continue;
         }
         if let Some(n) = d.ports.net_of(id) {
-            nets.insert(n);
+            nets.entry(n).or_insert("an output port reads its net");
+        }
+    }
+    for r in (0..d.dp_regions.len()).map(sc_core::id::DpRegionId::new) {
+        if !d.dp_regions.is_alive(r) {
+            continue;
+        }
+        for &(_, net, _) in d.dp_regions.ports(r) {
+            if let Some(n) = net {
+                nets.entry(n)
+                    .or_insert("its net is a boundary signal of an arithmetic region");
+            }
         }
     }
     nets
 }
 
-/// Whether the live instance `i` is a root.
-fn root(d: &Design, libs: &LibSet, marks: &DontTouch, i: InstId, use_marks: bool) -> bool {
-    if use_marks && (d.insts.keep_of(i) || marks.inst(i)) {
-        return true;
+/// Why the live instance `i` stays whatever reads it, if it does: a marked instance (keep or
+/// `set_dont_touch`, as the one set of marks gives it), an instance of a module, a cell that is
+/// not a removable logic cell, a fixed instance.
+fn pinned(d: &Design, libs: &LibSet, marks: &DontTouch, i: InstId) -> Option<&'static str> {
+    if marks.inst(i) {
+        return Some("it is marked don't-touch (keep or set_dont_touch)");
+    }
+    if *d.insts.status.get(i.raw()) == sc_db::PlaceStatus::Fixed {
+        return Some("it is fixed");
     }
     match *d.insts.master.get(i.raw()) {
-        MasterRef::LibCell(c) => !removable(libs.master(c)),
-        MasterRef::Module(_) => true,
+        MasterRef::LibCell(c) if !removable(libs.master(c)) => {
+            Some("its master is not a logic cell")
+        }
+        MasterRef::LibCell(_) => None,
+        MasterRef::Module(_) => Some("it is an instance of a module"),
     }
 }
 
-/// The instances to remove, ascending.
-fn plan(d: &Design, libs: &LibSet, marks: &DontTouch, use_marks: bool) -> Vec<InstId> {
+/// What the pass found: the instances to remove, ascending, and the tables it read.
+struct Plan {
+    dead: Vec<InstId>,
+    tables: Tables,
+}
+
+/// The instances to remove. With `use_marks` off the marks (a fault of the tests) are ignored.
+fn plan(d: &Design, libs: &LibSet, marks: &DontTouch, use_marks: bool) -> Plan {
+    let none = DontTouch::none();
+    let marks = if use_marks { marks } else { &none };
     let n = d.insts.len() as usize;
-    let dirs = port_dirs(d);
-    let net_pins = d.net_pins();
-    let inst_pins = d.inst_pins();
+    let tables = Tables::new(d, libs);
     let mut roots: Vec<bool> = (0..n)
         .map(|i| {
             let id = InstId::new(u32::try_from(i).unwrap_or(u32::MAX));
-            !d.insts.is_alive(id) || root(d, libs, marks, id, use_marks)
+            !d.insts.is_alive(id) || pinned(d, libs, marks, id).is_some()
         })
         .collect();
-    // The drivers of the nets that a port reads, or that are marked, are roots.
-    for net in read_nets(d, marks) {
-        if net.index() >= net_pins.rows() {
-            continue;
-        }
-        for &q in net_pins.row(net.index()) {
-            if drives(d, libs, &dirs, q) {
-                roots[d.pins.inst.get(q.raw()).index()] = true;
-            }
+    // The drivers of the nets that are read whatever reads them are roots.
+    for net in read_nets(d, marks).into_keys() {
+        for &j in tables.drivers_of(net) {
+            roots[j as usize] = true;
         }
     }
-    let g = Graph {
-        d,
-        libs,
-        dirs,
-        net_pins,
-        inst_pins,
-        roots,
+    let dead = {
+        let g = Graph {
+            d,
+            t: &tables,
+            roots,
+        };
+        unread_instances(&g)
+            .into_iter()
+            .map(|i| InstId::new(u32::try_from(i).unwrap_or(u32::MAX)))
+            .collect()
     };
-    unread_instances(&g)
-        .into_iter()
-        .map(|i| InstId::new(u32::try_from(i).unwrap_or(u32::MAX)))
-        .collect()
+    Plan { dead, tables }
 }
 
 impl Pass<NetlistSubject> for NetlistDce {
@@ -280,7 +348,7 @@ impl Pass<NetlistSubject> for NetlistDce {
         };
         let phase = env.live.phase("plan");
         let use_marks = self.fault != Some(NetlistDceFault::IgnoreMarks);
-        let mut dead = plan(&design, libs, &self.marks, use_marks);
+        let Plan { mut dead, tables } = plan(&design, libs, &self.marks, use_marks);
         if self.fault == Some(NetlistDceFault::RemoveRead) {
             let victim = (0..design.insts.len()).map(InstId::new).find(|&i| {
                 design.insts.is_alive(i)
@@ -298,9 +366,8 @@ impl Pass<NetlistSubject> for NetlistDce {
             return Ok(());
         }
         let _phase = env.live.phase("apply");
-        let net_pins = design.net_pins();
+        let (net_pins, inst_pins) = (&tables.net_pins, &tables.inst_pins);
         let dead_set: BTreeSet<InstId> = dead.iter().copied().collect();
-        let inst_pins = design.inst_pins();
         let mut touched: BTreeSet<NetId> = BTreeSet::new();
         let mut by_module: BTreeMap<u32, (u32, Vec<String>)> = BTreeMap::new();
         for &i in &dead {
@@ -327,10 +394,12 @@ impl Pass<NetlistSubject> for NetlistDce {
                     .flatten()
             })
             .collect();
+        let read = read_nets(&design, &self.marks);
         let gone: Vec<NetId> = touched
             .into_iter()
             .filter(|n| {
                 !port_nets.contains(n)
+                    && !read.contains_key(n)
                     && design.nets.constant.get(n.raw()).is_none()
                     && net_pins
                         .row(n.index())
@@ -361,9 +430,20 @@ impl Pass<NetlistSubject> for NetlistDce {
     }
 }
 
-/// The self-check of [`NetlistDce`], see the module documentation.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct NetlistDceRefinement;
+/// The check of [`NetlistDce`], a structural scan, see the module documentation. It is given the
+/// marks the pass was given.
+#[derive(Debug, Clone)]
+pub struct NetlistDceRefinement {
+    marks: DontTouch,
+}
+
+impl NetlistDceRefinement {
+    /// The check for a pass that was given `marks`.
+    #[must_use]
+    pub fn new(marks: DontTouch) -> Self {
+        NetlistDceRefinement { marks }
+    }
+}
 
 impl Check<NetlistSubject> for NetlistDceRefinement {
     type Evidence = ();
@@ -390,46 +470,30 @@ impl Check<NetlistSubject> for NetlistDceRefinement {
         let Some(libs) = old.libs.as_deref() else {
             return Ok(Vec::new());
         };
-        let dirs = port_dirs(&old);
-        let net_pins = old.net_pins();
-        let inst_pins = old.inst_pins();
-        let ports = read_nets(&old, &DontTouch::none());
+        let t = Tables::new(&old, libs);
+        let read = read_nets(&old, &self.marks);
         let mut out = Vec::new();
         for &i in &removed {
             let name = old.name(*old.insts.name.get(i.raw())).to_owned();
             let module = old
                 .name(*old.modules.name.get(old.insts.parent.get(i.raw()).raw()))
                 .to_owned();
-            let mut why = None;
-            if old.insts.keep_of(i) {
-                why = Some("it is kept (`(* keep *)`)".to_owned());
-            }
-            if why.is_none()
-                && let MasterRef::LibCell(c) = *old.insts.master.get(i.raw())
-                && !removable(libs.master(c))
-            {
-                why = Some("its master is not a logic cell".to_owned());
-            }
-            if why.is_none()
-                && let MasterRef::Module(_) = *old.insts.master.get(i.raw())
-            {
-                why = Some("it is an instance of a module".to_owned());
-            }
+            let mut why = pinned(&old, libs, &self.marks, i).map(str::to_owned);
             if why.is_none() {
-                'pins: for &p in inst_pins.row(i.index()) {
-                    if !drives(&old, libs, &dirs, p) {
+                'pins: for &p in t.inst_pins.row(i.index()) {
+                    if !t.drives[p.index()] {
                         continue;
                     }
                     let Some(net) = *old.pins.net.get(p.raw()) else {
                         continue;
                     };
-                    if ports.contains(&net) {
-                        why = Some("an output port reads its net".to_owned());
+                    if let Some(reason) = read.get(&net) {
+                        why = Some((*reason).to_owned());
                         break;
                     }
-                    for &q in net_pins.row(net.index()) {
+                    for &q in t.net_pins.row(net.index()) {
                         let j = *old.pins.inst.get(q.raw());
-                        if !drives(&old, libs, &dirs, q) && !set.contains(&j) {
+                        if !t.drives[q.index()] && !set.contains(&j) {
                             let other = old.name(*old.insts.name.get(j.raw()));
                             why = Some(format!("the instance `{other}` still reads its net"));
                             break 'pins;

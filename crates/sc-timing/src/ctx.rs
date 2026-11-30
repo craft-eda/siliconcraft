@@ -50,27 +50,24 @@ pub fn clock_network_timer_of(
 
 /// The instances that stay as they are, for a command that has no timer of its own: the
 /// instances with the keep flag (`(* keep *)`, read from the design) and the cells and nets the
-/// constraints mark `set_dont_touch`. The timer is built (graph and resolution, no update) only
-/// when a `set_dont_touch` that marks is in the constraints, and read with `Timer::dont_touch`,
-/// the one resolution.
+/// constraints mark `set_dont_touch`, in command order (a later `false` unmarks, a kept instance
+/// included). The timer is built (graph and resolution, no update) only when a `set_dont_touch`
+/// is in the constraints, and read with `Timer::dont_touch`, the one resolution.
 ///
 /// # Errors
 /// The errors of the timer build.
 pub fn dont_touch_marks(ctx: &mut Ctx) -> Result<sc_db::dont_touch::DontTouch, Diagnostic> {
     let snap = ctx.db.snapshot();
-    let marks = snap.design.constraints.cmds.iter().any(|k| {
-        matches!(
-            k.cmd,
-            sc_db::constraints::Cmd::SetDontTouch { value: true, .. }
-        )
-    });
-    if !marks {
+    let commands = snap
+        .design
+        .constraints
+        .cmds
+        .iter()
+        .any(|k| matches!(k.cmd, sc_db::constraints::Cmd::SetDontTouch { .. }));
+    if !commands {
         let mut out = sc_db::dont_touch::DontTouch::none();
-        let d = &snap.design;
-        for i in (0..d.insts.len()).map(sc_core::id::InstId::new) {
-            if d.insts.is_alive(i) && d.insts.keep_of(i) {
-                out.set_inst(i, true);
-            }
+        for i in crate::source::netlist::kept_insts(&snap.design) {
+            out.set_inst(i, true);
         }
         return Ok(out);
     }

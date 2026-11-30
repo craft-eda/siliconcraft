@@ -145,7 +145,7 @@ impl Blocked {
                     DONT_TOUCH_BLOCKED,
                     format!(
                         "`{step}` left {kind} `{name}` of module `{module}` as it is: it is \
-                         dont_touch, so no {} was made",
+                         marked don't-touch (keep or set_dont_touch), so no {} was made",
                         fixes.join(" and no ")
                     ),
                 )

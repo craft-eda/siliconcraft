@@ -12,7 +12,7 @@
 //! AND form on the clock `!c`, so it is the same AND in the Bit IR and maps the same way, with
 //! the inverters of the clock and of the output placed by the cover.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind, SeqId, SetReset};
@@ -498,7 +498,14 @@ pub(crate) fn read_gates_as_enables(ir: &mut BitIr) -> Result<GateReading, Diagn
     for (seq, x) in data {
         ir.set_seq_data(seq, x)?;
     }
-    drop_unread_gates(ir)?;
+    let mut ands: Vec<NodeId> = chains
+        .values()
+        .flatten()
+        .flat_map(|c| c.ands.iter().copied())
+        .collect();
+    ands.sort_unstable_by_key(|n| n.raw());
+    ands.dedup();
+    drop_unread_gates(ir, &ands)?;
     Ok(out)
 }
 
@@ -542,16 +549,15 @@ fn fold_sync(
     Ok(x)
 }
 
-/// Kills what nothing reads after the gate edit: the gate ANDs and latches that the rewritten
-/// flops no longer read, every register that nothing reads and the RTL does not keep, and what
-/// only they read. A kept register is a root of the walk ([`crate::keep_mark::kept_roots`]), so it
-/// stays with the logic it reads; the other registers are no roots, so an unread register does
-/// not keep its cone alive. The walk is the local one of [`BitIr::unread_nodes_with_roots`]: a
-/// port bit, an instance input, a cell and a tri-state pin are read.
-fn drop_unread_gates(ir: &mut BitIr) -> Result<(), Diagnostic> {
-    let roots = crate::keep_mark::kept_roots(ir);
-    let dead = ir.unread_nodes_with_roots(&roots)?;
-    ir.kill_nodes(&dead)
+/// Kills the gate ANDs of `ands` that nothing reads, and their latches when only those ANDs
+/// read them.
+fn drop_unread_gates(ir: &mut BitIr, ands: &[NodeId]) -> Result<(), Diagnostic> {
+    let mut among: BTreeSet<NodeId> = ands.iter().copied().collect();
+    among.extend(
+        ands.iter()
+            .filter_map(|&a| latch_form(ir, a).map(|(_, _, l)| l)),
+    );
+    crate::dce::kill_unread_among(ir, &[], true, &among).map(|_| ())
 }
 
 #[cfg(test)]

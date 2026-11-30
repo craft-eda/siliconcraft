@@ -1857,7 +1857,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1608,
         summary: "instances that nothing reads were removed from the netlist",
-        explanation: "The pass `netlist_dce` removed instances of library cells that no pin, port or marked instance reads, with what only they read: flops and gates that became unread after the map, a remap or a repair. One note for each module, with the number removed and the first names. An instance that the RTL keeps (`(* keep *)`) or that the constraints mark `set_dont_touch`, and what it reads, stays; so does an instance of a module, a macro, a pad and a cell with a special purpose. Severity: note.",
+        explanation: "The pass `netlist_dce` removed instances of library cells that no pin, port or marked instance reads, with what only they read. The pass runs in the stage `ties` of `synthesize`, before the tie cells and before any buffering. One note for each module, with the number removed and the first names. An instance that is marked don't-touch (the RTL attribute `keep` or `set_dont_touch`), and what it reads, stays; so does a fixed instance, an instance of a module, a macro, a pad and a cell with a special purpose, and the driver of a net that a port, a mark or an arithmetic region names. Severity: note.",
     },
     CodeInfo {
         code: TIE_NO_CELL,

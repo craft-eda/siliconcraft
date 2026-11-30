@@ -30,7 +30,7 @@
 //!   `clock_gating` takes `min_width`, `implication`, `implication_conflicts` and
 //!   `max_candidates` (the knobs `synth.clock_gating.*`); `logic_opt` takes the knobs `logic_opt.*` as options (the native engine, no worker) and `dont_use`. Another option, or a value of another type, is `SYN1504`.
 //! - Mutations. [`Mutation`] names the test-only fault hooks of the passes (`fold.<name>`,
-//!   `width_reduce.<rule>`, `facts.<rule>`, `dce.read_register`, `insert_ties.wrong_value` and
+//!   `width_reduce.<rule>`, `facts.<rule>`, `dce.read_register`, `dce.ignore_keep`, `insert_ties.wrong_value` and
 //!   `insert_ties.skip_load`). The pass tests run a case against a mutation and must see
 //!   it fail; no command reads one.
 //! - Cost. One run reads the text, runs the passes one after the other (each in parallel inside)
@@ -114,7 +114,11 @@ impl Mutation {
                 .iter()
                 .find(|r| r.name() == rest)
                 .map(|r| Mutation::Facts(*r)),
-            "dce" => (rest == "read_register").then_some(Mutation::Dce(DceFault::ReadRegister)),
+            "dce" => match rest {
+                "read_register" => Some(Mutation::Dce(DceFault::ReadRegister)),
+                "ignore_keep" => Some(Mutation::Dce(DceFault::IgnoreKeep)),
+                _ => None,
+            },
             "insert_ties" => match rest {
                 "wrong_value" => Some(Mutation::Ties(TieFault::WrongValue)),
                 "skip_load" => Some(Mutation::Ties(TieFault::SkipLoad)),
@@ -126,7 +130,7 @@ impl Mutation {
             Diagnostic::new(
                 SYN1506,
                 format!(
-                    "`{name}` is no mutation: use `fold.<fault>`, `width_reduce.<rule>`, `facts.<rule>`, `dce.read_register`, `insert_ties.wrong_value` or `insert_ties.skip_load`"
+                    "`{name}` is no mutation: use `fold.<fault>`, `width_reduce.<rule>`, `facts.<rule>`, `dce.read_register`, `dce.ignore_keep`, `insert_ties.wrong_value` or `insert_ties.skip_load`"
                 ),
             )
         })
@@ -142,6 +146,7 @@ impl Mutation {
         v.extend(NarrowRule::ALL.iter().map(|r| Mutation::WidthReduce(*r)));
         v.extend(FactRule::ALL.iter().map(|r| Mutation::Facts(*r)));
         v.push(Mutation::Dce(DceFault::ReadRegister));
+        v.push(Mutation::Dce(DceFault::IgnoreKeep));
         v.push(Mutation::Ties(TieFault::WrongValue));
         v.push(Mutation::Ties(TieFault::SkipLoad));
         v

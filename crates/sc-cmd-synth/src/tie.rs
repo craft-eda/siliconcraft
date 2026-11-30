@@ -128,26 +128,33 @@ impl Command<Ctx> for InsertTiesCmd {
         )
     }
 
-    fn run(&self, ctx: &mut Ctx, p: InsertTiesParams) -> Result<TiesInserted, Diagnostic> {
+    fn run(&self, ctx: &mut Ctx, _: InsertTiesParams) -> Result<TiesInserted, Diagnostic> {
         ctx.env.job.check()?;
-        // The removal of the unread instances commits first; a failure of the tie cells takes it
-        // back, so a failed stage leaves the design as it found it.
-        let mark = ctx.db.mark();
-        match Self::run_stage(ctx, p) {
+        // The removal of the unread instances commits before the tie cells. A failure of the
+        // stage takes it back through the analyses manager, as `synthesize` does for its stages.
+        let start = ctx.env.analyses.mark(&mut ctx.db, &mut []);
+        match stage(ctx) {
             Ok(out) => {
-                ctx.db.release_mark(mark)?;
+                ctx.env.analyses.release(&mut ctx.db, start, &mut [])?;
                 Ok(out)
             }
-            Err(e) => {
-                let _ = ctx.db.back_to(mark);
+            Err(mut e) => {
+                if let Err(u) = ctx.env.analyses.back_to(&mut ctx.db, start, &mut []) {
+                    e.message = format!(
+                        "{} (and the removal of the unread instances could not be taken back: {})",
+                        e.message, u.message
+                    );
+                }
+                ctx.env.analyses.fail();
                 Err(e)
             }
         }
     }
 }
 
-impl InsertTiesCmd {
-    fn run_stage(ctx: &mut Ctx, _: InsertTiesParams) -> Result<TiesInserted, Diagnostic> {
+/// The body of `synth.insert_ties`: the pass `netlist_dce`, then the tie cells.
+fn stage(ctx: &mut Ctx) -> Result<TiesInserted, Diagnostic> {
+    {
         // The pipeline of the step may leave the pass out; its options win over the knobs of the
         // step for this pass only.
         let unread_instances = if ctx
@@ -209,13 +216,14 @@ impl InsertTiesCmd {
 /// kept (`(* keep *)`) and don't-touch ones stay with what they read. Returns the number removed.
 fn remove_unread(ctx: &mut Ctx) -> Result<u32, Diagnostic> {
     let marks = sc_timing::ctx::dont_touch_marks(ctx)?;
-    let mut pass = NetlistDce::new(marks);
+    let mut pass = NetlistDce::new(marks.clone());
+    let check = NetlistDceRefinement::new(marks);
     let values = ctx.env.pass_knobs(NetlistDce::META.name);
     {
         let guard = PassKnobs::swap(&mut ctx.env, values);
         let env = &mut *guard.env;
         with_subject(&mut ctx.db, |subject| {
-            run_pass(env, &mut pass, subject, &NetlistDceRefinement)
+            run_pass(env, &mut pass, subject, &check)
         })?;
     }
     for note in pass.report.notes() {

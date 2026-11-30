@@ -195,6 +195,7 @@ fn a_kept_tie_cell_is_not_split() {
     let before = c.db.snapshot().epoch;
     let out = call(&reg, &mut c, "place.split_ties", json!({})).unwrap();
     assert_eq!(out["nets_split"], 0, "{out}");
+    assert_eq!(out["nets_skipped"], 1, "one tie net, not one object: {out}");
     assert_eq!(out["ties_added"], 0, "{out}");
     assert_eq!(out["ties_removed"], 0, "{out}");
     assert_eq!(c.db.snapshot().epoch, before);

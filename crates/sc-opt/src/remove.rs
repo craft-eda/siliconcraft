@@ -64,7 +64,7 @@ impl Keep {
             Keep::OtherDriver => "a net of the tree has another driver or a bidirectional pin",
             Keep::Fixed => "a buffer of the tree is fixed",
             Keep::Loop => "the buffers drive each other in a loop",
-            Keep::DontTouch => "a buffer or a net of the tree is dont_touch",
+            Keep::DontTouch => "a buffer or a net of the tree is marked don't-touch",
             Keep::Clock => "a net of the tree is on the clock network",
             Keep::Constrained => "a buffer, a pin or a net of the tree is named by a constraint",
         }

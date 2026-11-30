@@ -96,6 +96,8 @@ struct Plan {
     skipped: Vec<Diagnostic>,
     /// The tie cells and nets that a mark (`(* keep *)`, `set_dont_touch`) left as they are.
     blocked: Blocked,
+    /// The tie nets that a mark left as they are (one for each tie output that was left out).
+    nets_blocked: u64,
 }
 
 /// One output of a tie cell that drives a net.
@@ -359,6 +361,7 @@ fn plan(d: &Design, marks: &DontTouch) -> Result<Plan, Diagnostic> {
         let free = guard.inst_free(out.inst, Fix::Split) & guard.net_free(out.net, Fix::Split);
         if !free {
             *stay.entry(i).or_default() = true;
+            plan.nets_blocked += 1;
             continue;
         }
         let skip = (*d.insts.status.get(i) == PlaceStatus::Fixed)
@@ -582,7 +585,7 @@ command = "place.split_ties"
         let d = &snap.design;
         let marks = sc_timing::ctx::dont_touch_marks(ctx)?;
         let mut plan = plan(d, &marks)?;
-        let nets_skipped = (plan.skipped.len() + plan.blocked.len()) as u64;
+        let nets_skipped = plan.skipped.len() as u64 + plan.nets_blocked;
         for n in plan.skipped.drain(..) {
             ctx.env.emit(n);
         }

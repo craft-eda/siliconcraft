@@ -474,7 +474,7 @@ need = "Keep a register and the logic it needs although nothing reads it, from t
 reference = "Yosys keep attribute"
 status = "done"
 issues = [1656]
-note = "`(* keep *)`, `keep = 1` and `keep = \"true\"` on a variable set the keep flag of the registers and latches that hold it. `dce` stage, the map and the netlist pass `netlist_dce` (stage `ties`) remove unread registers and logic but leave a kept one and what it reads. The flag lands on the netlist instance and is one of the don't-touch marks, so every step that edits the netlist and the split of tie cells leave the instance as it is; placement may still move it."
+note = "`(* keep *)`, `keep = 1` and `keep = \"true\"` on a variable set the keep flag of the registers and latches that hold it. The `dce` stage and the netlist pass `netlist_dce` (stage `ties`) remove unread registers and logic but leave a kept one and what it reads. A `keep` on a signal that no register holds is a note. The flag lands on the netlist instance and is one of the don't-touch marks, so every step that edits the netlist and the split of tie cells leave the instance as it is; placement may still move it."
 
 [[capability]]
 guide = "synthesis/logic-optimisation#constant-and-equivalent-registers"

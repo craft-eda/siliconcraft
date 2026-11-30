@@ -51,10 +51,7 @@ impl Fx {
             async_ctrl: None,
             sync_ctrl: None,
         };
-        let q = self.ir.dff(self.m, spec, name, None).unwrap().1;
-        // An output port reads the flop: a register that nothing reads is removed.
-        self.ir.add_output(self.m, name, 0, q).unwrap();
-        q
+        self.ir.dff(self.m, spec, name, None).unwrap().1
     }
 
     fn info(&self, q: Lit) -> (Option<Lit>, Option<Lit>) {
@@ -282,7 +279,6 @@ fn sync_fold(kind: SetReset, ctrl: Lit) {
         sync_ctrl: Some((ctrl, kind)),
     };
     let (seq, rq) = f.ir.dff(f.m, spec, "r", None).unwrap();
-    f.ir.add_output(f.m, "r", 0, rq).unwrap();
     assert_eq!(read_gates_as_enables(&mut f.ir).unwrap().moved, 1);
     let info = f.ir.seq_info(seq);
     assert_eq!((info.clk, info.en), (Some(f.clk), Some(f.en)));
@@ -336,7 +332,6 @@ fn a_gate_enable_that_is_the_output_of_the_flop_it_gates_is_read() {
         sync_ctrl: Some((f.own, SetReset::Reset)),
     };
     let (seq, rq) = f.ir.dff(f.m, spec, "r", None).unwrap();
-    f.ir.add_output(f.m, "r", 0, rq).unwrap();
     // The gate enable is the output of the flop (and the async control reads it too).
     let (g, _) = f.gate(f.clk, rq, "cg");
     f.ir.set_dff_controls(&[(seq, g, Some(f.own))]).unwrap();
@@ -380,10 +375,12 @@ fn flops_that_stay_on_a_gated_clock_are_counted_by_reason_and_module() {
     );
 }
 
-/// A register that nothing reads goes with the gate edit, and a register that the RTL keeps stays
-/// with the clock it needs, whatever reads it.
+/// The gate edit removes the gate AND and its latch and no register: a kept flop stays with its
+/// enable, and so does a flop that nothing reads and the RTL does not keep (`dce` and
+/// `netlist_dce` remove unread flops, on the golden copy and the imported one alike, so the map
+/// does not).
 #[test]
-fn an_unread_gated_flop_goes_and_a_kept_one_stays_with_its_enable() {
+fn the_gate_edit_removes_the_gate_and_its_latch_and_no_register() {
     let mut f = fx();
     let (g, q) = f.gate(f.clk, f.en, "cg");
     let spec = DffSpec {
@@ -393,13 +390,11 @@ fn an_unread_gated_flop_goes_and_a_kept_one_stays_with_its_enable() {
         async_ctrl: None,
         sync_ctrl: None,
     };
-    let (_, dead) = f.ir.dff(f.m, spec, "dead", None).unwrap();
+    let (_, unread) = f.ir.dff(f.m, spec, "unread", None).unwrap();
     let (seq, kept) = f.ir.dff(f.m, spec, "kept", None).unwrap();
     f.ir.set_seq_keep(seq, true);
-    let live = f.flop(g, None, "live");
-    assert_eq!(read_gates_as_enables(&mut f.ir).unwrap().moved, 3);
-    assert!(!f.alive(dead));
-    assert!(f.alive(kept) && f.alive(live));
+    assert_eq!(read_gates_as_enables(&mut f.ir).unwrap().moved, 2);
+    assert!(f.alive(kept) && f.alive(unread));
     assert_eq!(f.info(kept), (Some(f.clk), Some(f.en)));
     assert!(!f.alive(g) && !f.alive(q));
 }

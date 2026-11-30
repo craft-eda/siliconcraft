@@ -478,7 +478,7 @@ fn the_guard_filters_plans_and_notes_each_object_once() {
     assert!(
         notes[0]
             .message
-            .contains("it is dont_touch, so no resize was made"),
+            .contains("it is marked don't-touch (keep or set_dont_touch), so no resize was made"),
         "{}",
         notes[0].message
     );
