@@ -1076,10 +1076,11 @@ pub const CODES: &[CodeInfo] = &[
         code: LB0073,
         summary: "site defined twice",
         explanation: "A `SITE` of a cell LEF file has the name of a site that the technology LEF \
-                      or another cell LEF file already defines. A library may take its sites \
-                      from the technology LEF and from the cell LEF files, but each name once, \
-                      so a macro that names the site has one size and class. The message names \
-                      the site. Severity: error.",
+                      or another cell LEF file already defines, with another class, size or \
+                      symmetry. A library may take its sites from the technology LEF and from \
+                      the cell LEF files, but one name has one definition, so a macro that \
+                      names the site has one size and class. The same definition again is the \
+                      same site and is kept once. The message names the site. Severity: error.",
     },
     CodeInfo {
         code: LB0074,

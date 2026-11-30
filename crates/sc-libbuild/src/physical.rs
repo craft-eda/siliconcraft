@@ -670,8 +670,10 @@ fn pin_use(p: &Pin, macro_name: &str, file: &str, ctx: &mut Ctx) -> PinUse {
 }
 
 /// Adds the sites of the cell LEF files after those of the technology LEF, in file order. A
-/// cell LEF may define the site its macros use (the ASAP7 cell LEF does); a name defined twice
-/// is `LB0073`.
+/// cell LEF may define the site its macros use (the ASAP7 cell LEF does). A name that is defined
+/// again with the same class, size and symmetry is the same site and is kept once (the cell LEF
+/// files of the three ASAP7 Vt flavours each define it); one defined again with another class,
+/// size or symmetry is `LB0073`.
 pub(crate) fn cell_sites(
     lefs: &[(&str, &Lef)],
     dbu: DbuPerMicron,
@@ -680,7 +682,12 @@ pub(crate) fn cell_sites(
 ) {
     for &(file, lef) in lefs {
         for s in &lef.sites {
-            if sites.iter().any(|t| t.name == s.name) {
+            if let Some(old) = sites.iter().find(|t| t.name == s.name) {
+                // The comparison builds the site again; its own diagnostics belong to the
+                // first definition.
+                if *old == site(s, dbu, file, &mut Ctx::new()) {
+                    continue;
+                }
                 ctx.emit(
                     LB0073,
                     format!("site `{}` is defined twice", s.name),
@@ -1319,6 +1326,20 @@ END met2
         let d = ctx.finish();
         assert_eq!(codes(&d), ["LB0073"]);
         assert!(d[0].message.contains("site `unit`"), "{}", d[0].message);
+        assert_eq!(sites.len(), n + 1);
+        // The same site again, with the same class, size and symmetry, is kept once.
+        let same = lef(&src);
+        let mut ctx = Ctx::new();
+        cell_sites(&[("d.lef", &same)], dbu, &mut sites, &mut ctx);
+        assert_eq!(ctx.finish(), Vec::new());
+        assert_eq!(sites.len(), n + 1);
+        // The name again with another size is LB0073.
+        let other = lef(&src.replace("0.054 BY 0.27", "0.054 BY 0.54"));
+        let mut ctx = Ctx::new();
+        cell_sites(&[("e.lef", &other)], dbu, &mut sites, &mut ctx);
+        let d = ctx.finish();
+        assert_eq!(codes(&d), ["LB0073"]);
+        assert!(d[0].message.contains("site `cellsite`"), "{}", d[0].message);
         assert_eq!(sites.len(), n + 1);
     }
 
