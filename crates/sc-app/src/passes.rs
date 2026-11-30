@@ -14,8 +14,8 @@ use sc_api::fact::{Fact, FactSet, FrameFacts};
 use sc_api::knob::KnobDef;
 use sc_pass::{CheckKind, IrKind, PassMeta, SubjectCodes, walk};
 use sc_synth::{
-    Canonicalize, ClockGating, Dce, FfExtract, Gvn, ResourceShare, Scorr, SeqConstprop,
-    WidthReduce, runner_codes,
+    Canonicalize, ClockGating, Dce, FfExtract, Gvn, InsertTies, ResourceShare, Scorr, SeqConstprop,
+    WidthReduce, netlist_codes, runner_codes,
 };
 
 use crate::codes;
@@ -47,6 +47,11 @@ pub(crate) static PIPELINES: &[Pipeline] = &[
         command: "synth.remove_unread",
         passes: &[SeqConstprop::META, Scorr::META, Dce::META],
         subject: runner_codes,
+    },
+    Pipeline {
+        command: "synth.insert_ties",
+        passes: &[InsertTies::META],
+        subject: netlist_codes,
     },
     Pipeline {
         command: "synth.clock_gating",

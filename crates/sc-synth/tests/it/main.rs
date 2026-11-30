@@ -47,6 +47,7 @@ mod multi_cover;
 mod multi_delay;
 mod multi_pairs;
 mod net_region;
+mod netlist;
 mod pass_names;
 mod prefix;
 mod repeater;

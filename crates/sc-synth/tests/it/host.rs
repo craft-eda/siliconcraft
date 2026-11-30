@@ -33,7 +33,7 @@ fn the_list_of_mutations_is_every_name_once() {
     let all = Mutation::all();
     assert_eq!(
         all.len(),
-        8 + sc_word::NarrowRule::ALL.len() + sc_word::FactRule::ALL.len() + 1
+        8 + sc_word::NarrowRule::ALL.len() + sc_word::FactRule::ALL.len() + 1 + 2
     );
     for (i, m) in all.iter().enumerate() {
         assert!(!all[..i].contains(m), "{m:?} twice");

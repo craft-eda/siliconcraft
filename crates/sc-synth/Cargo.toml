@@ -25,12 +25,15 @@ sc-check = { path = "../sc-check" }
 sc-core = { path = "../sc-core" }
 sc-dft = { path = "../sc-dft" }
 sc-db = { path = "../sc-db" }
+sc-io = { path = "../sc-io" }
 sc-kernel = { path = "../sc-kernel" }
+sc-libbuild = { path = "../sc-libbuild" }
 sc-logic = { path = "../sc-logic" }
 sc-pass = { path = "../sc-pass" }
 sc-sat = { path = "../sc-sat" }
 sc-sim = { path = "../sc-sim" }
 sc-text = { path = "../sc-text" }
+sc-verilog = { path = "../sc-verilog" }
 sc-word = { path = "../sc-word" }
 sc-worker = { path = "../sc-worker" }
 blake3 = "1.8.7"
@@ -44,12 +47,9 @@ tracing = "0.1.44"
 [dev-dependencies]
 sc-logic = { path = "../sc-logic", features = ["count-steps"] }
 sc-synth = { path = ".", features = ["testing"] }
-sc-io = { path = "../sc-io" }
 sc-testdata = { path = "../sc-testdata" }
-sc-verilog = { path = "../sc-verilog" }
 sc-bit = { path = "../sc-bit", features = ["testing"] }
 sc-alloc-probe = { path = "../sc-alloc-probe" }
-sc-libbuild = { path = "../sc-libbuild" }
 sc-lit = { path = "../sc-lit" }
 datatest-stable = "0.3.3"
 tempfile = "3.27.0"

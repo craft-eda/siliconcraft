@@ -479,18 +479,8 @@ pub(crate) const START_ROOT: Code = Code::error("APP0706");
 /// A query of the library set ran on a design with no library.
 pub(crate) const NO_LIBRARY: Code = Code::error("APP0802");
 
-/// The library has no tie cell for a constant that the design uses.
-pub(crate) const TIE_NO_CELL: Code = Code::error("APP0901");
-/// The tie cell named by the `cell` parameter does not give a needed constant.
-pub(crate) const TIE_CELL_CHOICE: Code = Code::error("APP0902");
-/// A constant net has a driver.
-pub(crate) const TIE_CONSTANT_DRIVEN: Code = Code::error("APP0903");
 /// Tie cells were added to a placed design and are unplaced.
 pub(crate) const TIE_UNPLACED: Code = Code::note("APP0904");
-/// The tie cell named by the `cell` parameter is flagged `dont_use` in Liberty and used.
-pub(crate) const TIE_CELL_FLAGGED: Code = Code::note("APP0905");
-/// The tie cell named by the `cell` parameter is excluded by `synth.dont_use`.
-pub(crate) const TIE_CELL_EXCLUDED: Code = Code::error("APP0906");
 /// `place.split_ties` left a tie net as it is.
 pub(crate) const TIE_SPLIT_SKIPPED: Code = Code::note("APP0907");
 
@@ -1432,34 +1422,9 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A command that reads the compiled libraries of the design ran when the design has none. Run `lib.load` first. The message names the command. Severity: error.",
     },
     CodeInfo {
-        code: TIE_NO_CELL,
-        summary: "the library has no tie cell for a constant",
-        explanation: "`synth.insert_ties` found a constant net with a load, and no usable cell of the loaded libraries has an output that is that constant and no signal input. The cell is chosen by function, not by name or LEF class: it needs a Liberty output function that is constant, so a cell with a tie class in LEF and no such function is not found. A cell marked `dont_use` is skipped. Load a library that has a tie cell for the constant; the message names the constant, and says so when no library is loaded. Severity: error.",
-    },
-    CodeInfo {
-        code: TIE_CELL_CHOICE,
-        summary: "the tie.cell choice does not give the constant",
-        explanation: "The `tie.cell` knob of `synth.insert_ties` names a cell that is not in the loaded libraries, or has a signal input, or has no output that is the constant the design needs, or it gives one constant to more than one cell. One cell serves both constants only if it has an output for each. Change the knob or clear it to choose by function. The message names the cell and the constant. Severity: error.",
-    },
-    CodeInfo {
-        code: TIE_CONSTANT_DRIVEN,
-        summary: "a constant net has a driver",
-        explanation: "`synth.insert_ties` found a constant net that an instance output or an input port of its module also drives. A tie cell would add a second driver, so nothing is changed. Remove the driver or clear the constant mark. The message names the net and the driver. Severity: error.",
-    },
-    CodeInfo {
         code: TIE_UNPLACED,
         summary: "tie cells are unplaced in a placed design",
         explanation: "`synth.insert_ties` added tie cells to a design that has placed instances. The new cells have no position, so the placement is no longer complete and the `placed` fact no longer holds. Place or legalise the design again. The message gives the number of cells. Severity: note.",
-    },
-    CodeInfo {
-        code: TIE_CELL_FLAGGED,
-        summary: "the tie.cell choice has the Liberty dont_use flag",
-        explanation: "The `tie.cell` knob of `synth.insert_ties` names a cell whose Liberty `dont_use` flag is set. An explicit choice wins over the flag, so the cell is used as named. The flag still keeps the cell out of the choice by function. The message names the cell. Severity: note.",
-    },
-    CodeInfo {
-        code: TIE_CELL_EXCLUDED,
-        summary: "the tie.cell choice is excluded by synth.dont_use",
-        explanation: "The `tie.cell` knob of `synth.insert_ties` names a cell that a pattern of the knob `synth.dont_use` matches. Both knobs are the user's own choice and they contradict each other, so neither wins. Remove the cell from one of them. The message names the cell. Severity: error.",
     },
     CodeInfo {
         code: TIE_SPLIT_SKIPPED,

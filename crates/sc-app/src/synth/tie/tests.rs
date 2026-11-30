@@ -24,14 +24,19 @@ fn new_ctx() -> Ctx {
     // The command declares only `synth.dont_use` of the `synth` knobs, so a step has only that.
     let synth = SynthKnobs::defs()
         .into_iter()
-        .filter(|d| d.name == "synth.dont_use");
+        .filter(|d| d.name == "synth.dont_use" || d.name == "synth.self_check_patterns");
     let defs = LibFitKnobs::defs()
         .into_iter()
         .chain(TieKnobs::defs())
-        .chain(synth);
+        .chain(synth)
+        .chain(sc_synth::RunSelfCheck::defs());
     for d in defs {
         ctx.env.knobs.insert(d.name, d.default);
     }
+    // The self-check runs, so the runner raises no `SYN1604` note.
+    ctx.env
+        .knobs
+        .insert("run.self_check".into(), KnobValue::Bool(true));
     ctx
 }
 
@@ -512,6 +517,14 @@ fn contract() {
             Fact::GlobalRouted
         ]
     );
-    assert_eq!(m.knobs, ["tie", "synth.dont_use"]);
+    assert_eq!(
+        m.knobs,
+        [
+            "tie",
+            "synth.dont_use",
+            "synth.self_check_patterns",
+            "run.self_check"
+        ]
+    );
     assert!(m.undoable);
 }

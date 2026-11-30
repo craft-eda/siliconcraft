@@ -1,7 +1,7 @@
 //! The pass tests on IR text: one test for each case file under `tests/passes/`, named by its
 //! path (`datatest-stable`, its own process because of the harness). Page "Writing pass tests".
 //!
-//! A case file (`.sw` for the Word IR, `.sb` for the Bit IR) holds a `RUN:` line, the input text
+//! A case file (`.sw` for the Word IR, `.sb` for the Bit IR, `.sn` for a netlist) holds a `RUN:` line, the input text
 //! and `CHECK` lines (`sc-lit`). The runner
 //!
 //! 1. reads the input and runs the pipeline of the `RUN:` line (`sc_synth::host`, through the
@@ -11,7 +11,9 @@
 //! 3. checks the function of the result against the input: the reference evaluator
 //!    (`sc_word::Evaluator`, `refines`; every free value an input) for the Word IR, exhaustive
 //!    up to 20 free bits and a SAT proof on the lowered circuits above; `sc-check` on the cut of
-//!    each module for the Bit IR;
+//!    each module for the Bit IR; for a netlist, every load that read a constant is on the
+//!    output of a tie cell of that constant (read from the Liberty function) and no constant
+//!    net keeps a load;
 //! 4. runs each `MUTATE:` line: the pipeline with that test-only fault must fail, by an error of
 //!    the pass or its self-check, by a `CHECK` line, or by the function check.
 //!
@@ -40,7 +42,7 @@ use sc_check::{CheckOpts, Cut, CutPoint, OutStatus, check_comb, comb_cut, pair};
 use sc_kernel::Job;
 use sc_lit::{Case, Failure, Outcome, run_case};
 use sc_sat::{BatSolver, Budget};
-use sc_synth::host::{BitText, Mutation, WordText, run_bit, run_word};
+use sc_synth::host::{BitText, Mutation, NetlistText, WordText, run_bit, run_netlist, run_word};
 use sc_word::WordIr;
 
 type Res<T> = Result<T, String>;
@@ -214,6 +216,121 @@ fn bit_run(case: &Case, name: Option<&str>) -> Result<Outcome, Failure> {
     })
 }
 
+// ---- the netlist ------------------------------------------------------------------------------
+
+/// The constant that the output pin `pin` of the cell `master` gives, from its Liberty function.
+fn pin_constant(d: &sc_db::Design, inst: sc_core::id::InstId, pin: &str) -> Option<bool> {
+    use sc_db::library::Function;
+    let sc_db::MasterRef::LibCell(c) = *d.insts.master.get(inst.raw()) else {
+        return None;
+    };
+    let m = d.libs.as_deref()?.master(c);
+    match m.pins.iter().find(|p| p.name == pin)?.function.as_ref()? {
+        Function::TruthTable { vars, bits } if vars.is_empty() => Some(bits & 1 == 1),
+        _ => None,
+    }
+}
+
+/// The loads of the constant nets of `before` are, in `after`, on nets that a tie cell of that
+/// constant drives and nothing else drives, and `after` has no constant net with a load.
+fn netlist_same_function(before: &NetlistText, after: &NetlistText) -> Res<()> {
+    use sc_core::names::NameLookup;
+    let (b, a) = (before.db().snapshot().design, after.db().snapshot().design);
+    let (bp, ap) = (b.net_pins(), a.net_pins());
+    let key = |d: &sc_db::Design, p: u32| {
+        let inst = *d.pins.inst.get(p);
+        (
+            d.name(*d.insts.name.get(inst.raw())).to_owned(),
+            d.name(*d.pins.port.get(p)).to_owned(),
+        )
+    };
+    let mut expect = std::collections::BTreeMap::new();
+    for n in 0..b.nets.len() {
+        let id = sc_core::id::NetId::new(n);
+        if let Some(v) = b.nets.constant_of(id).filter(|_| b.nets.is_alive(id)) {
+            for &p in bp.row(n as usize) {
+                expect.insert(key(&b, p.raw()), v);
+            }
+        }
+    }
+    for n in 0..a.nets.len() {
+        let id = sc_core::id::NetId::new(n);
+        if !a.nets.is_alive(id) {
+            continue;
+        }
+        let pins = ap.row(n as usize);
+        let drivers: Vec<_> = pins
+            .iter()
+            .filter(|p| {
+                pin_constant(
+                    &a,
+                    *a.pins.inst.get(p.raw()),
+                    a.name(*a.pins.port.get(p.raw())),
+                )
+                .is_some()
+            })
+            .collect();
+        if a.nets.constant_of(id).is_some() && !pins.is_empty() {
+            return Err(format!(
+                "net {} is still constant and has a load",
+                a.name(*a.nets.name.get(n))
+            ));
+        }
+        for &p in pins {
+            if let Some(v) = expect.remove(&key(&a, p.raw())) {
+                let ok = drivers.len() == 1
+                    && pin_constant(
+                        &a,
+                        *a.pins.inst.get(drivers[0].raw()),
+                        a.name(*a.pins.port.get(drivers[0].raw())),
+                    ) == Some(v);
+                if !ok {
+                    return Err(format!(
+                        "load {:?} is not on a tie cell of constant {}",
+                        key(&a, p.raw()),
+                        u8::from(v)
+                    ));
+                }
+            }
+        }
+    }
+    for i in 0..a.ports.len() {
+        let id = sc_core::id::PortId::new(i);
+        if a.ports.is_alive(id)
+            && a.ports
+                .net_of(id)
+                .is_some_and(|n| a.nets.constant_of(n).is_some())
+        {
+            return Err(format!(
+                "port {} is still on a constant net",
+                a.name(*a.ports.name.get(i))
+            ));
+        }
+    }
+    if let Some((k, _)) = expect.iter().next() {
+        return Err(format!("load {k:?} of a constant net is gone"));
+    }
+    Ok(())
+}
+
+fn netlist_run(path: &Utf8Path, case: &Case, name: Option<&str>) -> Result<Outcome, Failure> {
+    let mutation = mutation(name)?;
+    let base = path.parent().map_or_else(
+        || std::path::PathBuf::from("."),
+        |p| p.as_std_path().to_path_buf(),
+    );
+    let before =
+        NetlistText::read(&case.input, path.as_str(), &base).map_err(|d| read_failure(&d))?;
+    let mut text =
+        NetlistText::read(&case.input, path.as_str(), &base).map_err(|d| read_failure(&d))?;
+    run_netlist(&mut text, &case.run, mutation).map_err(|d| failure(&d))?;
+    Ok(Outcome {
+        function: netlist_same_function(&before, &text),
+        printed: text.print().map_err(|d| failure(&d))?,
+        reference: Ok(()),
+    })
+}
+
 // ---- the runner -------------------------------------------------------------------------------
 
 fn word_case(path: &Utf8Path, text: String) -> datatest_stable::Result<()> {
@@ -224,7 +341,14 @@ fn bit_case(path: &Utf8Path, text: String) -> datatest_stable::Result<()> {
     Ok(run_case(path.as_str(), &text, &bit_run)?)
 }
 
+fn netlist_case(path: &Utf8Path, text: String) -> datatest_stable::Result<()> {
+    Ok(run_case(path.as_str(), &text, &|c, m| {
+        netlist_run(path, c, m)
+    })?)
+}
+
 datatest_stable::harness! {
     { test = word_case, root = "tests/passes", pattern = r"^.*\.sw$" },
     { test = bit_case, root = "tests/passes", pattern = r"^.*\.sb$" },
+    { test = netlist_case, root = "tests/passes", pattern = r"^.*\.sn$" },
 }

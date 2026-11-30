@@ -32,11 +32,13 @@ pub mod exact;
 pub mod ff_extract;
 pub mod host;
 pub mod inline;
+pub mod insert_ties;
 pub mod knobs;
 pub mod logic_opt;
 pub mod lower;
 pub mod map;
 pub mod matchlib;
+pub mod netlist;
 mod passes;
 pub mod seq_constprop;
 pub mod stats;
@@ -77,6 +79,7 @@ pub use ff_extract::{
     Unproven, ff_extract, holds::verify_holds, take_controls_with, verify_controls,
 };
 pub use gvn::{Gvn, NumberingCounts, gvn};
+pub use insert_ties::{InsertTies, TieFault, TieKnobs, TiesReport};
 pub use knobs::{
     ClockGateKnobs, DatapathKnobs, EquivPortKnobs, HierKnobs, LogicOptKnobs, MapKnobs,
     ProviderKnobs, RunSelfCheck, SynthKnobs, WireTrialKnobs, WordPassKnobs, dev_knob_defs,
@@ -109,6 +112,7 @@ pub use matchlib::{
     MatchedOutput, MultiCell, MultiLeftOut, MultiMatch, MultiOutput, MultiReason, Reason,
     RegionBuffer, ScanMux, best_tie, tie_cell, tie_output, usable,
 };
+pub use netlist::{NetlistRefinement, NetlistSubject, netlist_codes};
 pub use progress::{CheckProgress, LiveProgress};
 pub use resource_share::{ExclusiveCounts, ResourceShare, ShareOpts, resource_share};
 pub use scorr::base::GoldBase;

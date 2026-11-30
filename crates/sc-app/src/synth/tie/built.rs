@@ -17,7 +17,25 @@ use serde_json::json;
 
 use sc_synth::{DontUse, SynthKnobs};
 
-use super::{TieKnobs, pick_from};
+use sc_synth::{best_tie, tie_cell};
+
+use super::TieKnobs;
+
+struct Picked {
+    cell: LibCellId,
+}
+
+/// The tie cell for `value` among `masters`: the rule of the pass (`tie_cell` and `best_tie`).
+fn pick_from<'a>(
+    masters: impl Iterator<Item = (LibCellId, &'a Master)>,
+    value: bool,
+    dont_use: &DontUse,
+) -> Option<Picked> {
+    let ties: Vec<_> = masters
+        .filter_map(|(id, m)| tie_cell(id, m, dont_use))
+        .collect();
+    best_tie(&ties, value).map(|(cell, _)| Picked { cell })
+}
 use crate::{BuildId, Registry};
 
 fn pin(name: &str, dir: PinDirection, function: Option<bool>, cap_ff: f64) -> MasterPin {
@@ -222,13 +240,19 @@ fn unusable_cells_are_not_picked() {
 
 fn new_ctx() -> Ctx {
     let mut ctx = Ctx::new(Db::new());
-    // The command declares only `synth.dont_use` of the `synth` knobs, so a step has only that.
+    // The command declares `synth.dont_use` and `synth.self_check_patterns` of the `synth`
+    // knobs, and `run.self_check`, so a step has only those.
     let synth = SynthKnobs::defs()
         .into_iter()
-        .filter(|d| d.name == "synth.dont_use");
-    for d in TieKnobs::defs().into_iter().chain(synth) {
+        .filter(|d| d.name == "synth.dont_use" || d.name == "synth.self_check_patterns");
+    let run = sc_synth::RunSelfCheck::defs();
+    for d in TieKnobs::defs().into_iter().chain(synth).chain(run) {
         ctx.env.knobs.insert(d.name, d.default);
     }
+    // The self-check runs, so the runner raises no `SYN1604` note.
+    ctx.env
+        .knobs
+        .insert("run.self_check".into(), KnobValue::Bool(true));
     ctx
 }
 

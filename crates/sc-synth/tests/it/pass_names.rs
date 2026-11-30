@@ -3,7 +3,8 @@
 
 use sc_pass::names::{banned_spelling, camel, is_pass_name, is_snake};
 use sc_synth::{
-    Canonicalize, ClockGating, Dce, FfExtract, Gvn, ResourceShare, Scorr, SeqConstprop, WidthReduce,
+    Canonicalize, ClockGating, Dce, FfExtract, Gvn, InsertTies, ResourceShare, Scorr, SeqConstprop,
+    WidthReduce,
 };
 
 /// The id of a pass and the last segment of the name of its type.
@@ -24,6 +25,7 @@ fn registered() -> Vec<(&'static str, String)> {
         row::<Scorr>(Scorr::META.name),
         row::<Dce>(Dce::META.name),
         row::<ClockGating<'static>>(ClockGating::META.name),
+        row::<InsertTies>(InsertTies::META.name),
     ]
 }
 
@@ -57,7 +59,8 @@ fn the_ids_of_the_passes_are_the_expected_ones() {
             "seq_constprop",
             "scorr",
             "dce",
-            "clock_gating"
+            "clock_gating",
+            "insert_ties"
         ]
     );
 }
@@ -101,7 +104,7 @@ fn pass_ids(pipeline: &str) -> Vec<String> {
         }
     }
     text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .filter(|w| !w.is_empty() && !["word", "bit", "modules"].contains(w))
+        .filter(|w| !w.is_empty() && !["word", "bit", "netlist", "modules"].contains(w))
         .map(str::to_owned)
         .collect()
 }

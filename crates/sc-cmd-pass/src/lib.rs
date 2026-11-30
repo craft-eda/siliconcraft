@@ -1,6 +1,6 @@
 //! The generic pass command, `pass.run`.
 //!
-//! It reads an IR text (the header line says Word or Bit), runs a pipeline written as in the `pipeline` key of a flow step through
+//! It reads an IR text (the header line says Word, Bit or netlist), runs a pipeline written as in the `pipeline` key of a flow step through
 //! `sc_synth::host` and prints the canonical text. The pass tests of `sc-synth` and `sc-logic`
 //! run the same host code directly and do not go through these commands.
 
@@ -35,7 +35,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: PASS_HEADER,
         summary: "the header of an IR text names no IR",
-        explanation: "`pass.run` takes the IR from the first line of the text: `sc.word` for the Word IR, `sc.bit` for the Bit IR. The first line is neither, so the command cannot tell which passes may run. The message names the file. Nothing runs. Severity: error.",
+        explanation: "`pass.run` takes the IR from the first line of the text: `sc.word` for the Word IR, `sc.bit` for the Bit IR, `sc.netlist` for a netlist. The first line is none of them, so the command cannot tell which passes may run. The message names the file. Nothing runs. Severity: error.",
     },
     CodeInfo {
         code: PASS_SILENT,
@@ -109,14 +109,16 @@ fn first_of(ds: Vec<Diagnostic>) -> Diagnostic {
 enum Ir {
     Word,
     Bit,
+    Netlist,
 }
 
-/// The IR named by the first line of `text` (`sc.word` or `sc.bit`), or none.
+/// The IR named by the first line of `text` (`sc.word`, `sc.bit` or `sc.netlist`), or none.
 fn header_ir(text: &str) -> Option<Ir> {
     let first = text.lines().map(str::trim).find(|l| !l.is_empty())?;
     match first.split_whitespace().next()? {
         "sc.word" => Some(Ir::Word),
         "sc.bit" => Some(Ir::Bit),
+        "sc.netlist" => Some(Ir::Netlist),
         _ => None,
     }
 }
@@ -137,8 +139,8 @@ impl Command<Ctx> for PassCmd {
             &["path"],
         )
         .with_description(
-            "Reads the canonical text of a Word IR (`formats/word-text`, header `sc.word 1`) or of a Bit IR (`design/frontend-and-synthesis/bit-ir`, header `sc.bit 1`), runs the passes of `pipeline` on it one after the other and prints the canonical text of the result. The IR is the one that the header names. Each pass runs as in a flow: its input and result are verified and its self-check runs.\n\n\
-            The pipeline is written as in the `pipeline` key of a flow step: `word(canonicalize, width_reduce)` or `bit(dce)`. Its anchor must name the IR of the text; another anchor is refused. The Word passes are `canonicalise`, `narrow` and `value_numbering`; `canonicalise` takes a boolean option for each compare rule (`arms`, `decoders`, `min_max`, `sub_compare`, `add_eq`, `add_eq_shared`, `add_ult`) and `narrow` takes `facts`. The Bit pass is `remove_unread`; it takes no option. A nest is refused. No pass that converts one IR into another can run here, so a pipeline stays on the IR of its text.\n\n\
+            "Reads the canonical text of a Word IR (`formats/word-text`, header `sc.word 1`) or of a Bit IR (`design/frontend-and-synthesis/bit-ir`, header `sc.bit 1`) or of a netlist (header `sc.netlist 1`, the library lines and structural Verilog), runs the passes of `pipeline` on it one after the other and prints the canonical text of the result. The IR is the one that the header names. Each pass runs as in a flow: its input and result are verified and its self-check runs.\n\n\
+            The pipeline is written as in the `pipeline` key of a flow step: `word(canonicalize, width_reduce)`, `bit(dce)` or `netlist(insert_ties)`. Its anchor must name the IR of the text; another anchor is refused. The Word passes are `canonicalise`, `narrow` and `value_numbering`; `canonicalise` takes a boolean option for each compare rule (`arms`, `decoders`, `min_max`, `sub_compare`, `add_eq`, `add_eq_shared`, `add_ult`) and `narrow` takes `facts`. The Bit pass is `remove_unread`; it takes no option. The netlist pass is `insert_ties`; it reads the knobs `tie.cell` and `tie.max_fanout` at their defaults. A nest is refused. No pass that converts one IR into another can run here, so a pipeline stays on the IR of its text.\n\n\
             It does not use the design of the session. The pass tests do not use it: they run the same code from the crate of the pass; see the contributing page \"Writing pass tests\".",
         )
         .with_examples(const { &[
@@ -172,10 +174,20 @@ impl Command<Ctx> for PassCmd {
                 sc_synth::host::run_bit(&mut bit, &p.pipeline, None)?;
                 finish(&p, bit.print())
             }
+            Some(Ir::Netlist) => {
+                let base = std::path::Path::new(&p.path).parent().map_or_else(
+                    || std::path::PathBuf::from("."),
+                    std::path::Path::to_path_buf,
+                );
+                let mut net =
+                    sc_synth::host::NetlistText::read(&text, &p.path, &base).map_err(first_of)?;
+                sc_synth::host::run_netlist(&mut net, &p.pipeline, None)?;
+                finish(&p, net.print()?)
+            }
             None => Err(Diagnostic::new(
                 PASS_HEADER,
                 format!(
-                    "`{}` starts with neither `sc.word` nor `sc.bit`, so its IR is unknown",
+                    "`{}` starts with none of `sc.word`, `sc.bit` and `sc.netlist`, so its IR is unknown",
                     p.path
                 ),
             )),

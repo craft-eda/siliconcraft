@@ -1,0 +1,45 @@
+# RUN: netlist(insert_ties{max_fanout=2})
+# MUTATE: insert_ties.skip_load
+sc.netlist 1
+liberty ../../libs/ties.lib
+tech_lef ../../libs/ties.tlef
+cell_lef ../../libs/buf_1.lef
+cell_lef ../../libs/conb_1.lef
+cell_lef ../../libs/inv_1.lef
+module top (y0, y1, y2);
+  output y0, y1, y2;
+  sky130_fd_sc_hd__buf_1 g0 (.A(1'b1), .X(y0));
+  sky130_fd_sc_hd__buf_1 g1 (.A(1'b1), .X(y1));
+  sky130_fd_sc_hd__buf_1 g2 (.A(1'b1), .X(y2));
+endmodule
+# CHECK: sc.netlist 1
+# CHECK-NEXT: liberty ../../libs/ties.lib
+# CHECK-NEXT: tech_lef ../../libs/ties.tlef
+# CHECK-NEXT: cell_lef ../../libs/buf_1.lef
+# CHECK-NEXT: cell_lef ../../libs/conb_1.lef
+# CHECK-NEXT: cell_lef ../../libs/inv_1.lef
+# CHECK-NEXT: module top (y0, y1, y2);
+# CHECK-NEXT:   output y0;
+# CHECK-NEXT:   output y1;
+# CHECK-NEXT:   output y2;
+# CHECK-NEXT:   wire tie_hi_0_net;
+# CHECK-NEXT:   wire tie_hi_1_net;
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_1 g0 (
+# CHECK-NEXT:     .A(tie_hi_0_net),
+# CHECK-NEXT:     .X(y0)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_1 g1 (
+# CHECK-NEXT:     .A(tie_hi_0_net),
+# CHECK-NEXT:     .X(y1)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_1 g2 (
+# CHECK-NEXT:     .A(tie_hi_1_net),
+# CHECK-NEXT:     .X(y2)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__conb_1 tie_hi_0 (
+# CHECK-NEXT:     .HI(tie_hi_0_net)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__conb_1 tie_hi_1 (
+# CHECK-NEXT:     .HI(tie_hi_1_net)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule

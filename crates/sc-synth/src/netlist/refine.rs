@@ -1,0 +1,380 @@
+//! The self-check of a netlist pass: what every load reads must not change.
+//!
+//! A load is an instance pin that its master does not drive (a pin of a cell that is not an
+//! output, a pin of a module instance that is not an output port) and an output port of a
+//! module. Loads pair by name: module, instance and pin (or port), and the bit. Each load reads
+//! its net, and a net is read as
+//!
+//! - a constant, when the net is marked constant or its one driver is a tie cell output
+//!   (`matchlib::tie_output`: a cell with no signal input whose output is constant);
+//! - else a source: its one driver, an instance output pin or an input port, keyed by name. A
+//!   net with no driver is a source keyed by its own name, and a net with several drivers a
+//!   source keyed by all of them.
+//!
+//! The patterns give every source a word of its own (`synth.self_check_patterns` of them; the
+//! first is all zeros and the second all ones, so a constant against a source is always
+//! found) and a constant its value. A load of the input must be in the result and read the
+//! same word. Loads that only the result has (the pins a pass adds) are not compared: each
+//! one reads what a source or a constant gives, and no load of the input depends on it. The
+//! pass may therefore move a load from a constant net to the output of a tie cell of the same
+//! value, and nothing else.
+//!
+//! Cost: the table of loads of each side is made in parallel by chunks of nets (cut by pins and
+//! ports), sorted by key, and the sides are compared in parallel by chunks of the input
+//! table, so the work is the pins and ports of the design and the order of the output does not
+//! depend on the thread count. Memory: 48 bytes per load, per side.
+
+use sc_api::diag::Diagnostic;
+use sc_core::id::{ModuleId, NetId, PinId, PortId};
+use sc_core::names::NameLookup;
+use sc_db::{Csr, Design, LibSet, MasterRef, PortDir};
+use sc_kernel::{Env, try_map};
+use sc_pass::{Check, Mismatch};
+
+use super::NetlistSubject;
+use super::roles::{PortDirs, constant_output, drives, port_dirs};
+
+/// The check of a netlist pass, see the module documentation.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NetlistRefinement;
+
+/// What a load reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Val {
+    Const(bool),
+    Src(u128),
+}
+
+/// A load that differs: its key and, when it is still there, the first pattern and the two values.
+type Found = (u128, Option<(u32, Val, Val)>);
+
+#[derive(Clone, Copy, Debug)]
+enum At {
+    Pin(PinId),
+    Port(PortId),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Load {
+    key: u128,
+    at: At,
+    net: NetId,
+    val: Val,
+}
+
+fn hash(parts: &[&[u8]]) -> u128 {
+    let mut h = blake3::Hasher::new();
+    for p in parts {
+        h.update(&u64::try_from(p.len()).unwrap_or(u64::MAX).to_le_bytes());
+        h.update(p);
+    }
+    let out = h.finalize();
+    let b = out.as_bytes();
+    let mut x = [0u8; 16];
+    x.copy_from_slice(&b[..16]);
+    u128::from_le_bytes(x)
+}
+
+fn bit_bytes(bit: Option<i32>) -> [u8; 5] {
+    let mut b = [0u8; 5];
+    if let Some(v) = bit {
+        b[0] = 1;
+        b[1..].copy_from_slice(&v.to_le_bytes());
+    }
+    b
+}
+
+/// A row number as `u32` (the tables number their rows with `u32`).
+fn row_id(i: usize) -> u32 {
+    u32::try_from(i).unwrap_or(u32::MAX)
+}
+
+/// The nets of the design cut into runs of about `TARGET` pins and ports.
+fn chunks(pins: &Csr, ports: &Csr<PortId>) -> Vec<(u32, u32)> {
+    const TARGET: usize = 4096;
+    let n = pins.rows();
+    let mut out = Vec::new();
+    let (mut start, mut cost) = (0usize, 0usize);
+    for i in 0..n {
+        cost += 1 + pins.row(i).len() + ports.row(i).len();
+        if cost >= TARGET {
+            out.push((row_id(start), row_id(i + 1)));
+            start = i + 1;
+            cost = 0;
+        }
+    }
+    if start < n {
+        out.push((row_id(start), row_id(n)));
+    }
+    out
+}
+
+fn module_name(d: &Design, m: ModuleId) -> &str {
+    d.name(*d.modules.name.get(m.raw()))
+}
+
+/// The loads of `d`, sorted by key.
+fn loads(d: &Design) -> Result<Vec<Load>, Diagnostic> {
+    let libs = d.libs.as_deref();
+    let dirs = port_dirs(d);
+    let pins = d.net_pins();
+    let ports: Csr<PortId> = Csr::from_pairs(d.nets.len() as usize, || {
+        (0..d.ports.len()).filter_map(|i| {
+            let id = PortId::new(i);
+            if !*d.ports.alive.get(i) {
+                return None;
+            }
+            d.ports
+                .net_of(id)
+                .filter(|n| d.nets.is_alive(*n))
+                .map(|n| (n.index(), id))
+        })
+    });
+    let net_runs = chunks(&pins, &ports);
+    let per_chunk = try_map(&net_runs, |_, &(lo, hi)| {
+        let mut out = Vec::new();
+        for n in lo..hi {
+            let id = NetId::new(n);
+            if d.nets.is_alive(id) {
+                net_loads(
+                    d,
+                    libs,
+                    &dirs,
+                    id,
+                    pins.row(n as usize),
+                    ports.row(n as usize),
+                    &mut out,
+                );
+            }
+        }
+        Ok(out)
+    })?;
+    let mut all: Vec<Load> = per_chunk.into_iter().flatten().collect();
+    all.sort_unstable_by_key(|l| l.key);
+    Ok(all)
+}
+
+fn pin_key(d: &Design, tag: &[u8], pin: PinId) -> u128 {
+    let t = &d.pins;
+    let inst = *t.inst.get(pin.raw());
+    let module = *d.insts.parent.get(inst.raw());
+    hash(&[
+        tag,
+        module_name(d, module).as_bytes(),
+        d.name(*d.insts.name.get(inst.raw())).as_bytes(),
+        d.name(*t.port.get(pin.raw())).as_bytes(),
+        &bit_bytes(t.bit_of(pin)),
+    ])
+}
+
+fn port_key(d: &Design, tag: &[u8], port: PortId) -> u128 {
+    let t = &d.ports;
+    hash(&[
+        tag,
+        module_name(d, *t.module.get(port.raw())).as_bytes(),
+        d.name(*t.name.get(port.raw())).as_bytes(),
+        &bit_bytes(t.bit_of(port)),
+    ])
+}
+
+fn net_loads(
+    d: &Design,
+    libs: Option<&LibSet>,
+    dirs: &PortDirs,
+    net: NetId,
+    pins: &[PinId],
+    ports: &[PortId],
+    out: &mut Vec<Load>,
+) {
+    let mut drivers: Vec<u128> = Vec::new();
+    let mut tie: Option<bool> = None;
+    let mut readers: Vec<(u128, At)> = Vec::new();
+    for &p in pins {
+        let drv = libs.is_some_and(|l| drives(d, l, dirs, p));
+        if drv {
+            drivers.push(pin_key(d, b"D", p));
+            let inst = *d.pins.inst.get(p.raw());
+            if let (Some(l), MasterRef::LibCell(c)) = (libs, *d.insts.master.get(inst.raw())) {
+                tie = constant_output(l.master(c), d.name(*d.pins.port.get(p.raw())));
+            }
+        } else {
+            readers.push((pin_key(d, b"L", p), At::Pin(p)));
+        }
+    }
+    for &p in ports {
+        match *d.ports.dir.get(p.raw()) {
+            PortDir::Input => drivers.push(port_key(d, b"D", p)),
+            PortDir::Output => readers.push((port_key(d, b"L", p), At::Port(p))),
+            PortDir::Inout => {
+                drivers.push(port_key(d, b"D", p));
+                readers.push((port_key(d, b"L", p), At::Port(p)));
+            }
+        }
+    }
+    drivers.sort_unstable();
+    let val = if let Some(v) = d.nets.constant_of(net) {
+        Val::Const(v)
+    } else if let (1, Some(v)) = (drivers.len(), tie) {
+        Val::Const(v)
+    } else if drivers.is_empty() {
+        let module = *d.nets.parent.get(net.raw());
+        Val::Src(hash(&[
+            b"N",
+            module_name(d, module).as_bytes(),
+            d.name(*d.nets.name.get(net.raw())).as_bytes(),
+            &bit_bytes(d.nets.bit_of(net)),
+        ]))
+    } else {
+        let bytes: Vec<[u8; 16]> = drivers.iter().map(|k| k.to_le_bytes()).collect();
+        let refs: Vec<&[u8]> = bytes.iter().map(<[u8; 16]>::as_slice).collect();
+        Val::Src(hash(&refs))
+    };
+    for (key, at) in readers {
+        out.push(Load { key, at, net, val });
+    }
+}
+
+fn mix(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^ (x >> 31)
+}
+
+/// The word `w` of the patterns of a value.
+fn word(v: Val, w: u32, seed: u64) -> u64 {
+    match v {
+        Val::Const(b) => {
+            if b {
+                !0
+            } else {
+                0
+            }
+        }
+        Val::Src(k) => {
+            let lo = u64::try_from(k & u128::from(u64::MAX)).unwrap_or(0);
+            let hi = u64::try_from(k >> 64).unwrap_or(0);
+            let x = mix(lo ^ mix(hi ^ seed) ^ mix(u64::from(w)));
+            if w == 0 { (x & !1) | 2 } else { x }
+        }
+    }
+}
+
+fn describe(d: &Design, pins: &Csr, net: NetId, v: Val) -> String {
+    match v {
+        Val::Const(b) => format!("constant {}", u8::from(b)),
+        Val::Src(_) => {
+            let net_name = d.name(*d.nets.name.get(net.raw()));
+            let driver = pins.row(net.index()).iter().find_map(|&p| {
+                let libs = d.libs.as_deref()?;
+                drives(d, libs, &port_dirs(d), p).then(|| {
+                    format!(
+                        "{}.{}",
+                        d.name(*d.insts.name.get(d.pins.inst.get(p.raw()).raw())),
+                        d.name(*d.pins.port.get(p.raw()))
+                    )
+                })
+            });
+            driver.map_or_else(
+                || format!("net `{net_name}`"),
+                |n| format!("the output {n} on net `{net_name}`"),
+            )
+        }
+    }
+}
+
+/// The module and the text of a load.
+fn label(d: &Design, l: &Load) -> (String, String) {
+    let m = module_name(d, *d.nets.parent.get(l.net.raw())).to_owned();
+    let what = match l.at {
+        At::Pin(p) => format!(
+            "pin {} of instance {}",
+            d.name(*d.pins.port.get(p.raw())),
+            d.name(*d.insts.name.get(d.pins.inst.get(p.raw()).raw()))
+        ),
+        At::Port(p) => format!("output port {}", d.name(*d.ports.name.get(p.raw()))),
+    };
+    (m, what)
+}
+
+impl Check<NetlistSubject> for NetlistRefinement {
+    type Evidence = ();
+
+    fn check(
+        &self,
+        before: &NetlistSubject,
+        after: &NetlistSubject,
+        (): &(),
+        env: &Env,
+        patterns: u32,
+    ) -> Result<Vec<Mismatch>, Diagnostic> {
+        let (old, new) = (before.design(), after.design());
+        let (lb, la) = (loads(&old)?, loads(&new)?);
+        let words = patterns.div_ceil(64);
+        let seed = env.seed;
+        let spans: Vec<(usize, usize)> = (0..lb.len())
+            .step_by(8192)
+            .map(|first| (first, (first + 8192).min(lb.len())))
+            .collect();
+        let found = try_map(&spans, |_, &(lo, hi)| {
+            let mut out: Vec<Found> = Vec::new();
+            for l in &lb[lo..hi] {
+                let Ok(i) = la.binary_search_by_key(&l.key, |x| x.key) else {
+                    out.push((l.key, None));
+                    continue;
+                };
+                let m = la[i];
+                if m.val == l.val {
+                    continue;
+                }
+                let mut hit = None;
+                for w in 0..words {
+                    let mask = if (w + 1) * 64 <= patterns {
+                        !0u64
+                    } else {
+                        (1u64 << (patterns - w * 64)) - 1
+                    };
+                    let diff = (word(l.val, w, seed) ^ word(m.val, w, seed)) & mask;
+                    if diff != 0 {
+                        hit = Some(w * 64 + diff.trailing_zeros());
+                        break;
+                    }
+                }
+                if let Some(p) = hit {
+                    out.push((l.key, Some((p, l.val, m.val))));
+                }
+            }
+            Ok(out)
+        })?;
+        let all: Vec<_> = found.into_iter().flatten().collect();
+        if all.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (pins_old, pins_new) = (old.net_pins(), new.net_pins());
+        let mut out = Vec::new();
+        for (key, what) in all {
+            let l = &lb[lb.binary_search_by_key(&key, |x| x.key).unwrap_or(0)];
+            let (unit, name) = label(&old, l);
+            out.push(match what {
+                None => Mismatch {
+                    unit,
+                    what: name,
+                    pattern: 0,
+                    before: describe(&old, &pins_old, l.net, l.val),
+                    after: "no such load".to_owned(),
+                },
+                Some((p, bv, av)) => {
+                    let m = &la[la.binary_search_by_key(&key, |x| x.key).unwrap_or(0)];
+                    Mismatch {
+                        unit,
+                        what: name,
+                        pattern: p,
+                        before: describe(&old, &pins_old, l.net, bv),
+                        after: describe(&new, &pins_new, m.net, av),
+                    }
+                }
+            });
+        }
+        Ok(out)
+    }
+}
