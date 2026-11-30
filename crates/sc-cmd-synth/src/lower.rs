@@ -12,20 +12,20 @@ use sc_api::knob::Knobs;
 use sc_bit::{BitIr, NodeKind};
 use sc_check::{CheckKnobs, CheckOpts, MEMBER_TRIES};
 use sc_kernel::{Ctx, TaskKey};
+use sc_pass::run_transition;
 use sc_sat::{Budget, SatKnobs};
-use sc_synth::codes::{SYN0001, SYN0005, SYN0006, SYN0109, SYN0110};
+use sc_synth::codes::{SYN0001, SYN0109, SYN0110};
 use sc_synth::inline::KernelPar;
-use sc_synth::lower::check::self_check_live;
 use sc_synth::shared::{
     boundary_names, check_merged_are_boundaries, meet_notes, merge_classes, occurrences_below,
     port_meet_bits, roots_of, shared_boundaries, shared_note,
 };
 use sc_synth::{
-    ClockGateKnobs, DatapathKnobs, DontUse, HierKnobs, LowerOpts, MatchLib, TOPS, Tops,
-    WordPassKnobs, blocks_in, check_propagation, enables_kept_for_gating, lower_live,
+    Lower, LowerRefinement, WordSubject, ClockGateKnobs, DatapathKnobs, DontUse, HierKnobs, LowerOpts, MatchLib, TOPS, Tops,
+    WordPassKnobs, blocks_in, check_propagation,
     propagate_port_constants, tops_in, word_ids_of,
 };
-use sc_word::{VerifyOptions, WORD, WordIr, verify};
+use sc_word::{WORD, WordIr};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -85,7 +85,7 @@ pub(crate) struct Lowering {
 pub(crate) struct LowerCmd;
 
 /// The addend trees of the lowering: how many, and the most addends of one with its width.
-fn trees(out: &mut Lowering, lowered: &sc_synth::Lowered) {
+fn trees(out: &mut Lowering, lowered: &sc_synth::LoweringRest) {
     let mut best = (0usize, 0u32);
     for (k, a) in lowered.region_addends.iter().enumerate() {
         if a.is_empty() {
@@ -356,7 +356,7 @@ impl Command<Ctx> for LowerCmd {
         )
         .with_see_also(&["elaborate", "lib.load", "synthesize"])
         .with_diagnostics(&[
-            "SYN0001", "SYN0005", "SYN0006", "SYN0101", "SYN0102", "SYN0103", "SYN0105",
+            "SYN0001", "SYN0002", "SYN0005", "SYN0006", "SYN0101", "SYN0102", "SYN0103", "SYN0105",
             "SYN0106", "SYN0107", "SYN0108", "SYN0109", "SYN0110", "SYN0111", "SYN0113",
             "SYN0120", "SYN0121", "SYN0122", "SYN0123", "SYN0124", "SYN0125", "SYN0126", "SYN0127", "SYN0128",
             "SYN0129", "SYN0130", "SYN0134", "SYN0135", "SYN0136",
@@ -399,19 +399,13 @@ impl Command<Ctx> for LowerCmd {
                 "the design holds no Word IR: run `elaborate` first",
             ));
         };
-        let Some(libs) = design.libs.as_deref() else {
+        let Some(libs_set) = design.libs.as_ref() else {
             return Err(Diagnostic::new(
                 SYN0110,
                 "the design holds no library set: run `lib.load` first",
             ));
         };
-        if self_check {
-            let input = ctx.env.live.phase("verify_input");
-            let report = verify(word, &design.dp_regions, &VerifyOptions::structural(0));
-            refuse(ctx, report.diags, SYN0006, "input")?;
-            drop(input);
-        }
-        let lowering = ctx.env.live.phase("lower");
+        let libs: &sc_db::LibSet = libs_set;
         let lib = match MatchLib::new(libs, &dont_use) {
             Ok(l) => l,
             Err(diags) => return Err(fail(ctx, diags, "reading the usable library")),
@@ -423,78 +417,54 @@ impl Command<Ctx> for LowerCmd {
         let arrays = datapath.array_marks;
         let arith_base = design.dp_regions.len().max(ctx.db.high_water().dp_regions);
         let scans = WordPassKnobs::from_values(&ctx.env.knobs)?.lower_scans;
-        let mut lowered = match lower_live(
-            word,
-            libs,
-            &lib,
-            &LowerOpts {
-                // The regions of the adders go after the regions the design has.
-                arith_regions: (marks || arrays).then_some(arith_base),
-                adders: marks,
-                arrays,
-                scans,
-                ..LowerOpts::for_flow(datapath.clone(), gating, &lib)
-            },
-            &|d, n| ctx.env.live.progress(d, n),
-            &ctx.env.live,
-        ) {
-            Ok(l) => l,
-            Err(diags) => return Err(fail(ctx, diags, "lowering")),
+        // The pass `lower` runs through the runner: it verifies the Word IR, lowers, verifies
+        // the Bit IR, charges the job and compares each module with the Word IR.
+        let opts = LowerOpts {
+            // The regions of the adders go after the regions the design has.
+            arith_regions: (marks || arrays).then_some(arith_base),
+            adders: marks,
+            arrays,
+            scans,
+            ..LowerOpts::for_flow(datapath.clone(), gating, &lib)
         };
-        drop(lowering);
-        let regions = design
-            .dp_regions
-            .extended_to(arith_base + u32::try_from(lowered.regions.len()).unwrap_or(0));
+        let from = WordSubject {
+            ir: word.clone(),
+            regions: design.dp_regions.clone(),
+            onehot_conflicts: 0,
+        };
+        let mut pass = Lower::new(libs_set, &lib, &design.dp_regions, arith_base, gating, opts);
+        let refinement = LowerRefinement::default();
+        let made = run_transition(&mut ctx.env, &mut pass, &from, &refinement);
+        for d in refinement.take_rest() {
+            ctx.env.emit(d);
+        }
+        let (lowered_bit, _) = made?;
+        let regions = lowered_bit.regions.clone();
+        let mut bit = lowered_bit.ir;
+        let rest = std::mem::take(&mut pass.rest);
         ctx.env.job.check()?;
-        if self_check {
-            let result = ctx.env.live.phase("verify_result");
-            let report = sc_bit::verify_with(&lowered.bit, &regions, design.libs.as_deref());
-            refuse(ctx, report.diags, SYN0001, "result")?;
-            drop(result);
-        }
-        if gating {
-            for d in enables_kept_for_gating(&lowered.bit, &lib) {
-                ctx.env.emit(d);
-            }
-        }
-        let ops: u64 = word
-            .modules()
-            .into_iter()
-            .filter(|m| !word.is_library(*m))
-            .map(|m| word.ops_of(m).len() as u64)
-            .sum();
-        ctx.env.job.charge(ops.max(1))?;
-        if self_check {
-            self_check_step(ctx, word, &lowered, &check, ops)?;
-        } else {
-            ctx.env.emit(Diagnostic::new(
-                SYN0005,
-                "pass synth.lower was not compared with its input",
-            ));
-        }
         // With `hier.mode = shared` the modules of equal content become one (after the
         // comparison above, which is per lowered module), and the modules that stay shared are
         // the boundaries that no fact crosses.
         let mut retired = Vec::new();
         let mut shared = None;
         let min_gates = u32::try_from(hier.share_min_gates).unwrap_or(u32::MAX);
-        let tops = tops_in(&lowered.bit, word, design.ext::<Tops>(&TOPS));
+        let tops = tops_in(&bit, word, design.ext::<Tops>(&TOPS));
         let (kept, applied) = if hier.mode == "shared" {
             let _merge = ctx.env.live.phase("merge");
-            let roots = roots_of(&lowered.bit, &tops);
-            let class = merge_classes(&lowered.bit, design, &roots, min_gates);
-            let names: std::collections::BTreeMap<sc_bit::BModuleId, String> = lowered
-                .bit
+            let roots = roots_of(&bit, &tops);
+            let class = merge_classes(&bit, design, &roots, min_gates);
+            let names: std::collections::BTreeMap<sc_bit::BModuleId, String> = bit
                 .modules()
                 .into_iter()
-                .map(|m| (m, lowered.bit.module_name(m).to_owned()))
+                .map(|m| (m, bit.module_name(m).to_owned()))
                 .collect();
-            let report = sc_bit::merge::merge_equal(&mut lowered.bit, &KernelPar, &regions, &class);
+            let report = sc_bit::merge::merge_equal(&mut bit, &KernelPar, &regions, &class);
             retired.clone_from(&report.retired_regions);
-            let counts = occurrences_below(&lowered.bit);
-            let blocks = blocks_in(&lowered.bit, design);
-            let kept = shared_boundaries(&lowered.bit, &blocks, &counts, min_gates);
-            check_merged_are_boundaries(&lowered.bit, &kept, &report.members)
+            let counts = occurrences_below(&bit);
+            let blocks = blocks_in(&bit, design);
+            let kept = shared_boundaries(&bit, &blocks, &counts, min_gates);
+            check_merged_are_boundaries(&bit, &kept, &report.members)
                 .map_err(|d| fail(ctx, vec![d], "merging equal modules"))?;
             ctx.env.emit(shared_note(&report));
             for (name, v) in [
@@ -513,10 +483,10 @@ impl Command<Ctx> for LowerCmd {
             shared = Some((report.contents, report.occurrences));
             (kept, Some(applied))
         } else {
-            (blocks_in(&lowered.bit, design), None)
+            (blocks_in(&bit, design), None)
         };
-        let mut out = counts(&lowered.bit);
-        trees(&mut out, &lowered);
+        let mut out = counts(&bit);
+        trees(&mut out, &rest);
         let words = WordPassKnobs::from_values(&ctx.env.knobs)?;
         if words.count_scans {
             let _scans = ctx.env.live.phase("scans");
@@ -548,7 +518,7 @@ impl Command<Ctx> for LowerCmd {
         });
         let tops_rec = propagate_constants(
             ctx,
-            &mut lowered.bit,
+            &mut bit,
             design,
             &regions,
             word,
@@ -557,31 +527,31 @@ impl Command<Ctx> for LowerCmd {
             applied.as_ref(),
         )?;
         if applied.is_some() {
-            let bits = port_meet_bits(&lowered.bit, &tops, &kept);
+            let bits = port_meet_bits(&bit, &tops, &kept);
             ctx.env.events.metric(
                 None,
                 "synth.lower.meet_bits",
                 f64::from(u32::try_from(bits.len()).unwrap_or(u32::MAX)),
             );
-            for d in meet_notes(&lowered.bit, &bits) {
+            for d in meet_notes(&bit, &bits) {
                 ctx.env.emit(d);
             }
         }
         let _commit = ctx.env.live.phase("commit");
         let (notes, inlined) = commit(
             ctx,
-            lowered.bit,
+            bit,
             &tops_rec,
             arith_base,
-            &lowered.regions,
-            &lowered.region_addends,
+            &rest.regions,
+            &rest.region_addends,
             &retired,
             (word, &hier, design.libs.as_deref()),
         )?;
         // A refusal of the copy leaves the design as it was, so what the command reports comes
         // after the commit.
         record(ctx, &out);
-        for d in lowered.diags {
+        for d in rest.diags {
             ctx.env.emit(d);
         }
         for n in notes {
@@ -600,35 +570,5 @@ impl Command<Ctx> for LowerCmd {
                 .metric(None, &format!("synth.lower.inline.{name}"), v);
         }
         Ok(out)
-    }
-}
-
-/// The `self_check` phase: charges the job, compares every module of `lowered` with `word`
-/// and fails with the differences.
-fn self_check_step(
-    ctx: &mut Ctx,
-    word: &WordIr,
-    lowered: &sc_synth::Lowered,
-    check: &CheckKnobs,
-    ops: u64,
-) -> Result<(), Diagnostic> {
-    let words = u32::try_from(check.sim_words).unwrap_or(u32::MAX);
-    ctx.env
-        .job
-        .charge(ops.max(1).saturating_mul(u64::from(words) * 64))?;
-    let seed = ctx.env.rng(TaskKey(0)).next_u64();
-    let _check = ctx.env.live.phase("self_check");
-    let found = self_check_live(
-        word,
-        lowered,
-        words,
-        seed,
-        &|d, n| ctx.env.live.progress(d, n),
-        &ctx.env.live,
-    )?;
-    if found.is_empty() {
-        Ok(())
-    } else {
-        Err(fail(ctx, found, "checking the lowering"))
     }
 }

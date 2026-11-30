@@ -5,22 +5,21 @@
 //! step leaves the design as it was.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::knob::Knobs;
 use sc_bit::BModuleId;
 use sc_bit::{BIT, BitIr, MAX_NODES, NodeKind};
-use sc_check::{CheckKnobs, CheckOpts, MEMBER_TRIES};
-use sc_kernel::{Ctx, TaskKey};
-use sc_sat::{Budget, SatKnobs};
-use sc_synth::LiveProgress;
-use sc_synth::codes::{SYN0005, SYN0414, SYN0506, SYN0507, SYN0546};
+use sc_check::{CheckKnobs, CheckOpts};
+use sc_kernel::Ctx;
+use sc_sat::SatKnobs;
+use sc_pass::run_transition;
+use sc_synth::codes::{SYN0001, SYN0005, SYN0414, SYN0506, SYN0507};
 use sc_synth::net_region::design_gates;
 use sc_synth::{
-    DontUse, HierKnobs, LIT_NETS, MapKnobs, MapOpts, MatchLib, ProviderKnobs, StoredLitNets,
-    check_netlist_with, map_design_live,
+    BitSubject, DontUse, HierKnobs, LIT_NETS, MapKnobs, MapOpts, MatchLib, ProviderKnobs, Techmap,
+    TechmapRefinement,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -695,7 +694,7 @@ impl Command<Ctx> for MapCmd {
         .with_diagnostics(&[
             "OPT0090", "SYN0301", "SYN0304", "SYN0401", "SYN0402", "SYN0403", "SYN0404", "SYN0405",
             "SYN0406", "SYN0407", "SYN0408", "SYN0409", "SYN0411", "SYN0414", "SYN0461", "SYN0465", "SYN0416", "SYN0418", "SYN0501", "SYN0428", "SYN0429", "SYN0432", "SYN0433", "SYN0431", "SYN0538", "SYN0502", "SYN0503", "SYN0504", "SYN0505",
-            "SYN0005", "SYN0506", "SYN0507", "SYN0508", "SYN0509", "SYN0510", "SYN0511", "SYN0512",
+            "SYN0002", "SYN0005", "SYN0006", "SYN1602", "SYN0506", "SYN0507", "SYN0508", "SYN0509", "SYN0510", "SYN0511", "SYN0512",
             "SYN0513", "SYN0514", "SYN0515", "SYN0516", "SYN0517", "SYN0518", "SYN0540", "SYN0541",
             "SYN0520", "SYN0521", "SYN0522", "SYN0523", "SYN0524", "SYN0525", "SYN0526",
             "SYN0527", "SYN0528", "SYN0542", "SYN1301", "SYN1302", "SYN1303", "SYN1304", "SYN1305", "SYN1306", "SYN1307", "SYN1308", "SYN1309", "CHK0001", "CHK0002", "CHK0101", "CHK0102", "CHK0103", "CHK0104", "BIT0002",
@@ -778,69 +777,46 @@ impl Command<Ctx> for MapCmd {
             return run_scoped(ctx, &snap, bit, &lib, &map, &opts, checks.as_ref());
         }
         let aig_levels = Some(aig_levels(bit));
-        let mut t = ctx.db.begin();
-        let mapping = ctx.env.live.phase("map");
-        let progress = |d, n| ctx.env.live.progress(d, n);
-        let result = map_design_live(bit, &lib, libs, &opts, &mut t, &progress, &ctx.env.live);
-        let mapped = match result {
-            Ok(m) => m,
-            Err(diags) => {
-                drop(t);
-                return Err(fail(ctx, diags, "mapping"));
-            }
+        // The pass `techmap` runs through the runner: it verifies the Bit IR, maps and commits
+        // the netlist, verifies it and reads it back against the Bit IR. It is lent the database
+        // for the run, and the database comes back whether the pass succeeds or not.
+        let from = BitSubject {
+            ir: bit.clone(),
+            regions: design.dp_regions.clone(),
+            libs: design.libs.clone(),
+            tops: Vec::new(),
+            kept: Vec::new(),
         };
-        drop(mapping);
-        let check_phase = ctx.env.live.phase("check");
-        let mut counts: Option<(u64, u64, u64)> = None;
-        if self_check {
-            let words = u32::try_from(check.sim_words).unwrap_or(u32::MAX);
-            let opts = CheckOpts {
-                sim_words: words,
-                budget: Budget::conflicts(u64::try_from(sat.inproc_conflicts).unwrap_or(1)),
-                escalation: u64::try_from(check.escalation_conflicts).unwrap_or(0),
-                members: MEMBER_TRIES,
-                local: check.local_match,
-                seed: ctx.env.rng(TaskKey(0)).next_u64(),
-            };
-            let charged = ctx.env.job.charge(
-                u64::from(bit.node_count())
-                    .max(1)
-                    .saturating_mul(u64::from(words)),
-            );
-            if let Err(e) = charged {
-                drop(t);
+        let mut pass = Techmap::new(std::mem::take(&mut ctx.db), libs, &lib, &opts);
+        let refinement = TechmapRefinement::default();
+        let made = run_transition(&mut ctx.env, &mut pass, &from, &refinement);
+        let to = match made {
+            Ok((to, _)) => to,
+            Err(e) => {
+                ctx.db = pass.take_db().unwrap_or_default();
+                // The notes of the mapping (`SYN0513`) are not lost with the netlist.
+                if let Some(m) = &pass.mapped {
+                    for note in &m.notes {
+                        ctx.env.emit(note.clone());
+                    }
+                }
+                for d in refinement.take_notes() {
+                    ctx.env.emit(d);
+                }
                 return Err(e);
             }
-            match check_netlist_with(
-                bit,
-                t.design(),
-                Some(&mapped.stats.lit_nets),
-                &opts,
-                &ctx.env.job,
-                &LiveProgress(&ctx.env.live),
-            ) {
-                Ok(c) => {
-                    for note in c.notes {
-                        ctx.env.emit(note);
-                    }
-                    counts = Some((c.outputs.saturating_sub(c.unproved), c.unproved, 0));
-                }
-                Err(diags) => {
-                    drop(t);
-                    // The notes of the mapping (`SYN0513`) are not lost with the netlist.
-                    for note in mapped.notes {
-                        ctx.env.emit(note);
-                    }
-                    return Err(fail(ctx, diags, "checking the netlist"));
-                }
-            }
-        } else {
-            ctx.env.emit(Diagnostic::new(
-                SYN0005,
-                "pass synth.map was not compared with its input",
-            ));
+        };
+        ctx.db = to.into_db();
+        for note in refinement.take_notes() {
+            ctx.env.emit(note);
         }
-        drop(check_phase);
+        let counts = refinement.counts().map(|(proved, unproved)| (proved, unproved, 0u64));
+        let Some(mapped) = pass.mapped.take() else {
+            return Err(Diagnostic::new(
+                SYN0001,
+                "the pass techmap kept no mapping of the netlist it made",
+            ));
+        };
         let s = &mapped.stats;
         let mut out = Mapping {
             outputs_proved: counts.map(|c| c.0),
@@ -876,59 +852,6 @@ impl Command<Ctx> for MapCmd {
                 cells_pairs: mapped.pairs.taken_pairs,
             }),
         };
-        // The literal table, for the hints of `synth.check` and later readers.
-        let commit = ctx.env.live.phase("commit");
-        // The boundary nets of the arithmetic regions by role. A role literal is a demand of
-        // the cover, so its net exists; a constant has none and the port holds its value.
-        for (bm, r, ports) in bit.arith_regions() {
-            if r.raw() >= t.design().dp_regions.len() || !t.design().dp_regions.is_alive(r) {
-                continue;
-            }
-            let Some(nets) = s.lit_nets.module(bm) else {
-                continue;
-            };
-            // The net of a role is the net of its literal, or the net of the complement when the
-            // cover made the signal in the other polarity (the port says so). A constant has no
-            // net: the port holds its value. Any other signal must have a net.
-            let mut v = Vec::with_capacity(ports.len());
-            for &(role, l) in ports {
-                if l.node().raw() == 0 {
-                    v.push((role, None, l.is_compl()));
-                    continue;
-                }
-                let found = nets
-                    .net(l)
-                    .map(|n| (n, false))
-                    .or_else(|| nets.net(l.not()).map(|n| (n, true)));
-                // A node whose function is constant has no net: the port holds its value.
-                if found.is_none()
-                    && let Some(&value) = s.constants.get(&(bm.raw(), l.raw()))
-                {
-                    v.push((role, None, value));
-                    continue;
-                }
-                let Some((n, inverted)) = found else {
-                    drop(t);
-                    return Err(Diagnostic::new(
-                        SYN0546,
-                        format!(
-                            "the signal of the role {role:?} of the arithmetic region {r} has no net in the netlist"
-                        ),
-                    ));
-                };
-                v.push((role, Some(n), inverted));
-            }
-            if let Err(e) = t.set_dp_ports(r, v) {
-                drop(t);
-                return Err(Diagnostic::from(e));
-            }
-        }
-        if let Err(e) = t.set_extension(Arc::new(StoredLitNets::new(&s.lit_nets))) {
-            drop(t);
-            return Err(Diagnostic::from(e));
-        }
-        let _ = t.commit("synth.map");
-        drop(commit);
         out.netlist = netlist_stats(&ctx.db);
         record(ctx, &out);
         // The bytes of the cuts, the candidates and the tables of the area cover for each node
@@ -982,8 +905,8 @@ impl Command<Ctx> for MapCmd {
                     .metric(None, &format!("synth.map.{name}"), v as f64);
             }
         }
-        for note in mapped.notes {
-            ctx.env.emit(note);
+        for note in &mapped.notes {
+            ctx.env.emit(note.clone());
         }
         Ok(out)
     }
