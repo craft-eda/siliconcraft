@@ -7,13 +7,17 @@ use sc_api::command::Command as _;
 use sc_pass::HostedPipeline;
 
 use crate::clock_gate::ClockGateCmd;
+use crate::datapath::DatapathCmd;
+use crate::datapath_pass::Datapath;
+use crate::logic_opt::LogicOptCmd;
 use crate::lower::LowerCmd;
 use crate::map::MapCmd;
 use crate::remove_unread::RemoveUnreadCmd;
 use crate::tie::InsertTiesCmd;
+use crate::uniquify::{Uniquify, UniquifyCmd};
 use sc_synth::{
-    Canonicalize, ClockGating, Dce, FfExtract, Gvn, InsertTies, Lower, ResourceShare, Scorr,
-    SeqConstprop, Techmap, WidthReduce, netlist_codes, runner_codes, techmap_codes,
+    Canonicalize, ClockGating, Dce, FfExtract, Gvn, InsertTies, LogicOpt, Lower, ResourceShare,
+    Scorr, SeqConstprop, Techmap, WidthReduce, netlist_codes, runner_codes, techmap_codes,
 };
 
 /// The default pipeline of every command of this crate that runs passes.
@@ -47,9 +51,23 @@ pub static PIPELINES: &[HostedPipeline] = &[
     },
     HostedPipeline {
         command: "synthesize",
+        stage: "logic_opt",
+        meta: Some(|| LogicOptCmd.meta()),
+        passes: &[LogicOpt::META],
+        subject: runner_codes,
+    },
+    HostedPipeline {
+        command: "synthesize",
         stage: "clock_gating",
         meta: Some(|| ClockGateCmd.meta()),
         passes: &[ClockGating::META],
+        subject: runner_codes,
+    },
+    HostedPipeline {
+        command: "synthesize",
+        stage: "datapath",
+        meta: Some(|| DatapathCmd.meta()),
+        passes: &[Datapath::META],
         subject: runner_codes,
     },
     HostedPipeline {
@@ -58,6 +76,13 @@ pub static PIPELINES: &[HostedPipeline] = &[
         meta: Some(|| MapCmd.meta()),
         passes: &[Techmap::META],
         subject: techmap_codes,
+    },
+    HostedPipeline {
+        command: "synthesize",
+        stage: "uniquify",
+        meta: Some(|| UniquifyCmd.meta()),
+        passes: &[Uniquify::META],
+        subject: netlist_codes,
     },
     HostedPipeline {
         command: "synthesize",

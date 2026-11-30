@@ -8,6 +8,7 @@ mod check;
 mod clock_gate;
 pub mod codes;
 mod datapath;
+mod datapath_pass;
 mod dft;
 pub mod elaborate;
 mod golden_side;

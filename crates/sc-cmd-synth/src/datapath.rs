@@ -25,33 +25,27 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Stability};
-use sc_api::diag::{Diagnostic, Severity};
+use sc_api::diag::Diagnostic;
 use sc_api::knob::Knobs;
 use sc_bit::{BIT, BitIr, Lit};
-use sc_check::CheckKnobs;
 use sc_core::id::DpRegionId;
 use sc_core::names::NameLookup as _;
-use sc_db::{ArithKind, LibSet};
-use sc_kernel::{Ctx, TaskKey};
-use sc_synth::adders::pick;
-use sc_synth::codes::{
-    SYN0001, SYN1402, SYN1403, SYN1404, SYN1406, SYN1407, SYN1408, SYN1409, SYN1410, SYN1411,
-    SYN1412,
-};
-use sc_synth::datapath::{AdderSite, Pick, Skip, adder_sites, rebuild};
+use sc_db::{Db, LibSet};
+use sc_kernel::{Ctx, Env, fail_in};
+use sc_pass::{NoCheck, run_pass};
+use sc_synth::codes::{SYN1403, SYN1404, SYN1408, SYN1409, SYN1410, SYN1411, SYN1412};
+use sc_synth::datapath::{AdderSite, Skip};
 use sc_synth::prefix::AdderArch;
 use sc_synth::timing::ModuleNets;
 use sc_synth::{
-    DatapathKnobs, DontUse, FS_INF, Fs, LitNets, MapKnobs, MapOpts, MatchLib, SynthKnobs, fs_of_ps,
+    BitSubject, DatapathKnobs, FS_INF, Fs, LitNets, MapKnobs, MapOpts, MatchLib, fs_of_ps,
     map_design,
 };
-use sc_timing::{TimingKnobs, WireKnobs};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::adder_truth::{Spec, Truth};
 use super::rtl::contract;
-use sc_kernel::fail;
+use crate::datapath_pass::Datapath as DatapathPass;
 use sc_opt::provider::{NetlistTiming, ProviderScope};
 
 /// The parameters of `synth.datapath`: none. The knobs `datapath`, `map`, `synth`, `timing`,
@@ -140,11 +134,11 @@ pub(crate) struct RegionReport {
 }
 
 #[allow(clippy::cast_precision_loss, reason = "times of a few seconds in fs")]
-fn ps(fs: Fs) -> f64 {
+pub(crate) fn ps(fs: Fs) -> f64 {
     fs as f64 / 1000.0
 }
 
-fn profile(v: impl Iterator<Item = Fs>) -> Option<Profile> {
+pub(crate) fn profile(v: impl Iterator<Item = Fs>) -> Option<Profile> {
     let (mut lo, mut hi, mut any) = (FS_INF, i64::MIN, false);
     for t in v {
         any = true;
@@ -159,20 +153,20 @@ fn profile(v: impl Iterator<Item = Fs>) -> Option<Profile> {
 }
 
 /// The name of the record of a region.
-fn region_name(d: &sc_db::Design, r: DpRegionId) -> String {
+pub(crate) fn region_name(d: &sc_db::Design, r: DpRegionId) -> String {
     d.name(*d.dp_regions.name.get(r.raw())).to_owned()
 }
 
 /// What `datapath.force` and `datapath.exclude` say, by site.
 #[derive(Debug, Default)]
-struct Controls {
-    force: BTreeMap<usize, AdderArch>,
-    exclude: BTreeSet<usize>,
+pub(crate) struct Controls {
+    pub(crate) force: BTreeMap<usize, AdderArch>,
+    pub(crate) exclude: BTreeSet<usize>,
 }
 
 /// Reads the entries of `datapath.force` and `datapath.exclude` against the regions of the
 /// design.
-fn controls(
+pub(crate) fn controls(
     knobs: &DatapathKnobs,
     design: &sc_db::Design,
     sites: &[AdderSite],
@@ -272,16 +266,16 @@ pub(crate) struct DatapathCmd;
 
 /// The times a region reads from a trial: arrivals of its operand nodes, required times and
 /// loads of its outputs.
-struct Times {
-    arrive: BTreeMap<u32, Fs>,
-    required: Vec<Fs>,
-    load: Vec<f64>,
+pub(crate) struct Times {
+    pub(crate) arrive: BTreeMap<u32, Fs>,
+    pub(crate) required: Vec<Fs>,
+    pub(crate) load: Vec<f64>,
 }
 
 /// A trial map timed: the provider, its table and the netlist design.
-struct Trial {
-    prov: sc_kernel::Lease<NetlistTiming>,
-    nets: LitNets,
+pub(crate) struct Trial {
+    pub(crate) prov: sc_kernel::Lease<NetlistTiming>,
+    pub(crate) nets: LitNets,
 }
 
 /// The map options of the flow from the knobs, with `exact` exact passes.
@@ -289,7 +283,7 @@ struct Trial {
     clippy::expect_used,
     reason = "the knob registry keeps map.cut_size in 2..=6, map.priority_cuts in 1..=64"
 )]
-fn map_opts(map: &MapKnobs, exact: u8) -> MapOpts {
+pub(crate) fn map_opts(map: &MapKnobs, exact: u8) -> MapOpts {
     MapOpts {
         cut_size: u8::try_from(map.cut_size).expect("map.cut_size is in 2..=6"),
         priority_cuts: u16::try_from(map.priority_cuts).expect("map.priority_cuts is in 1..=64"),
@@ -300,39 +294,61 @@ fn map_opts(map: &MapKnobs, exact: u8) -> MapOpts {
     }
 }
 
-/// Maps `bit` with `opts` into a fork of the database and times the netlist: the estimate.
-fn trial(
-    ctx: &mut Ctx,
+/// Lends `env` to a context over `db` for one call, and takes both back when it returns or
+/// unwinds: the call needs a [`Ctx`] (the timing remap is a command body) and the pass holds the
+/// environment only.
+fn with_ctx<R>(env: &mut Env, db: Db, f: impl FnOnce(&mut Ctx) -> R) -> (R, Db) {
+    struct Back<'a> {
+        env: &'a mut Env,
+        ctx: Ctx,
+    }
+    impl Drop for Back<'_> {
+        fn drop(&mut self) {
+            *self.env = std::mem::take(&mut self.ctx.env);
+        }
+    }
+    let ctx = Ctx {
+        db,
+        env: std::mem::take(env),
+    };
+    let mut back = Back { env, ctx };
+    let r = f(&mut back.ctx);
+    let db = std::mem::take(&mut back.ctx.db);
+    (r, db)
+}
+
+/// Maps `bit` with `opts` into a fork of `db` and times the netlist: the estimate.
+pub(crate) fn trial(
+    env: &mut Env,
+    db: &Db,
     an: &mut sc_kernel::Analyses,
     bit: &BitIr,
     lib: &MatchLib,
     libs: &LibSet,
     opts: &MapOpts,
 ) -> Result<Trial, Diagnostic> {
-    let mut fork = ctx.db.fork();
+    let mut fork = db.fork();
     let mut t = fork.begin();
     let mapped = match map_design(bit, lib, libs, opts, &mut t) {
         Ok(m) => m,
         Err(diags) => {
             drop(t);
-            return Err(fail(ctx, diags, "the trial map"));
+            return Err(fail_in(env, diags, "the trial map"));
         }
     };
     let _ = t.commit("synth.datapath trial");
     // The timing remap of the flow runs on the trial, so the times are those of the netlist that
     // the flow reaches and not of the first cover (which is slower by the rounds of the remap).
-    let saved = std::mem::replace(&mut ctx.db, fork);
-    let remapped = sc_cmd_timing::remap_rounds(ctx);
-    fork = std::mem::replace(&mut ctx.db, saved);
+    let (remapped, fork) = with_ctx(env, fork, sc_cmd_timing::remap_rounds);
     remapped?;
     let nets = mapped.stats.lit_nets.clone();
     // The times are those of the step model of the flow (`step_model`: the delay of each arc
     // at its gain, a net above the gain target priced as an ideal buffer tree), not the tables
     // at the loads of a netlist that has no buffer trees and no sizing yet.
-    let knobs = ctx.env.knobs.clone();
+    let knobs = env.knobs.clone();
     let prov = an.lease::<NetlistTiming>(
         &fork,
-        &mut ctx.env,
+        env,
         ProviderScope::Trial(Box::new(mapped.stats.lit_nets)),
         knobs,
     )?;
@@ -340,15 +356,19 @@ fn trial(
 }
 
 /// The literal of `l` or of its complement that has a net in `e`.
-fn with_net(e: &ModuleNets, l: Lit) -> Lit {
+pub(crate) fn with_net(e: &ModuleNets, l: Lit) -> Lit {
     if e.net(l).is_some() { l } else { l.not() }
 }
 
 /// The times of every site from `trial`.
-fn site_times(ctx: &Ctx, trial: &mut Trial, sites: &[AdderSite]) -> Result<Vec<Times>, Diagnostic> {
+pub(crate) fn site_times(
+    env: &Env,
+    trial: &mut Trial,
+    sites: &[AdderSite],
+) -> Result<Vec<Times>, Diagnostic> {
     let mut out = Vec::with_capacity(sites.len());
     for s in sites {
-        ctx.env.job.check()?;
+        env.job.check()?;
         let Some(e) = trial.nets.module(s.module) else {
             out.push(Times {
                 arrive: BTreeMap::new(),
@@ -376,7 +396,7 @@ fn site_times(ctx: &Ctx, trial: &mut Trial, sites: &[AdderSite]) -> Result<Vec<T
         let gates: &[sc_core::id::InstId] = &[];
         let b = trial
             .prov
-            .times_in(e, gates, &inputs, &outputs, &ctx.env.job)?;
+            .times_in(e, gates, &inputs, &outputs, &env.job)?;
         let arrive = leaf_nodes
             .iter()
             .zip(&b.arrival)
@@ -466,11 +486,12 @@ impl Command<Ctx> for DatapathCmd {
         )
         .with_see_also(&["synthesize", "io.read_sdc"])
         .with_diagnostics(&[
-            "SYN0001", "SYN1401", "SYN1402", "SYN1403", "SYN1404", "SYN1405", "SYN1406", "SYN1407", "SYN1408", "SYN1409", "SYN1410", "SYN1411", "SYN1412", "APP1450",
+            "SYN0001", "SYN0006", "SYN1401", "SYN1402", "SYN1403", "SYN1404", "SYN1405", "SYN1406", "SYN1407", "SYN1408", "SYN1409", "SYN1410", "SYN1411", "SYN1412", "APP1450",
         ])
         .with_undoable(true)
         .with_cancellable(true)
-        .with_phases(&["estimate", "rank", "judge", "rebuild", "verify"])
+        .with_phases(&["estimate", "rank", "judge", "rebuild"])
+        .with_optional_phases(&["verify"])
         .with_summary(&["synth.datapath.sites", "synth.datapath.chosen"])
         .with_facts(
             contract("synth.datapath").requires,
@@ -481,42 +502,26 @@ impl Command<Ctx> for DatapathCmd {
 
     #[allow(
         clippy::too_many_lines,
-        clippy::too_many_arguments,
-        reason = "one command: knobs, estimate, rank, judge, rebuild, commit"
+        reason = "one stage: subject, pass, report, commit"
     )]
     fn run(&self, ctx: &mut Ctx, _: DatapathParams) -> Result<Datapath, Diagnostic> {
-        let mut an = sc_kernel::take(&mut ctx.env);
-        let r = datapath(ctx, &mut an);
-        sc_kernel::put_back(&mut ctx.env, an, r)
-    }
-}
-
-/// The step on the analyses of the session: the provider of each trial map is leased from them
-/// and dropped when its times are read.
-#[allow(
-    clippy::too_many_lines,
-    clippy::too_many_arguments,
-    reason = "one command: knobs, estimate, rank, judge, rebuild, commit"
-)]
-fn datapath(ctx: &mut Ctx, an: &mut sc_kernel::Analyses) -> Result<Datapath, Diagnostic> {
-    {
         ctx.env.job.check()?;
         let knobs = DatapathKnobs::from_values(&ctx.env.knobs)?;
-        let mut out = Datapath {
-            enabled: knobs.select,
-            ..Datapath::default()
-        };
-        if !knobs.select {
+        // The pipeline of the step may leave the pass out; with `datapath.select` off nothing
+        // is chosen and every count is 0.
+        if !knobs.select
+            || !ctx
+                .env
+                .pipeline_plan(&[DatapathPass::META.name])
+                .has(DatapathPass::META.name)
+        {
+            let out = Datapath {
+                enabled: false,
+                ..Datapath::default()
+            };
             metrics(ctx, &out);
             return Ok(out);
         }
-        let map = MapKnobs::from_values(&ctx.env.knobs)?;
-        SynthKnobs::from_values(&ctx.env.knobs)?;
-        CheckKnobs::from_values(&ctx.env.knobs)?;
-        let dont_use = match DontUse::from_knobs(&ctx.env.knobs) {
-            Ok(d) => d,
-            Err(diags) => return Err(fail(ctx, diags, "reading synth.dont_use")),
-        };
         let snap = ctx.db.snapshot();
         let design = &snap.design;
         let Some(bit) = design.ext::<BitIr>(&BIT) else {
@@ -525,328 +530,33 @@ fn datapath(ctx: &mut Ctx, an: &mut sc_kernel::Analyses) -> Result<Datapath, Dia
                 "the design holds no Bit IR: run `synth.lower` first",
             ));
         };
-        let Some(libs) = design.libs.as_deref() else {
+        if design.libs.is_none() {
             return Err(Diagnostic::new(
                 SYN1404,
                 "the design holds no library set: run `lib.load` first",
             ));
+        }
+        // The pass `datapath` runs through the runner: it reads the constraints and the library
+        // of the database, times trial maps and rebuilds the adders that change.
+        let mut subject = BitSubject {
+            ir: bit.clone(),
+            regions: design.dp_regions.clone(),
+            libs: design.libs.clone(),
+            tops: Vec::new(),
+            kept: Vec::new(),
         };
-        let lib = match MatchLib::new(libs, &dont_use) {
-            Ok(l) => l,
-            Err(diags) => return Err(fail(ctx, diags, "reading the usable library")),
-        };
-        let is_add = |r: DpRegionId| {
-            design
-                .dp_regions
-                .record(r)
-                .is_some_and(|rec| rec.kind == ArithKind::Add)
-        };
-        let (sites, skipped) = adder_sites(bit, &is_add);
-        out.regions = (sites.len() + skipped.len()) as u64;
-        out.sites = sites.len() as u64;
-        for why in Skip::ALL {
-            let n = skipped.iter().filter(|s| s.1 == why).count() as u64;
-            if n > 0 {
-                out.skipped.insert(why.name().to_owned(), n);
-            }
-        }
-        if !skipped.is_empty() {
-            let list: Vec<String> = out
-                .skipped
-                .iter()
-                .map(|(k, v)| format!("{v} {k}"))
-                .collect();
-            ctx.env.emit(Diagnostic::new(
-                SYN1402,
-                format!(
-                    "{} adder regions are left as lowered: {}",
-                    skipped.len(),
-                    list.join(", ")
-                ),
-            ));
-        }
-        let ctl = controls(&knobs, design, &sites, &skipped)?;
-        let rec_width = |r: DpRegionId| design.dp_regions.record(r).map_or(0, |x| x.width);
-        let skipped_reports: Vec<(DpRegionId, RegionReport)> = skipped
-            .iter()
-            .map(|&(r, why)| {
-                (
-                    r,
-                    RegionReport {
-                        region: region_name(design, r),
-                        width: rec_width(r),
-                        status: "skipped".to_owned(),
-                        skip: Some(why.name().to_owned()),
-                        base: None,
-                        chosen: None,
-                        candidates: Vec::new(),
-                        operand_arrival: None,
-                        result_required: None,
-                    },
-                )
-            })
-            .collect();
-        if sites.is_empty() {
-            out.report = skipped_reports.into_iter().map(|x| x.1).collect();
-            metrics(ctx, &out);
-            return Ok(out);
-        }
-        ctx.env
-            .job
-            .charge(u64::from(bit.node_count()).max(1).saturating_mul(2))?;
-        let tk = TimingKnobs::from_values(&ctx.env.knobs)?;
-        let wk = WireKnobs::from_values(&ctx.env.knobs)?;
-
-        // The estimate: the trial map with the area-flow pass only, timed.
-        let estimate = ctx.env.live.phase("estimate");
-        let mut first = trial(ctx, an, bit, &lib, libs, &map_opts(&map, 0))?;
-        let times = site_times(ctx, &mut first, &sites)?;
-        an.discard(first.prov);
-        drop(estimate);
-        out.trials = 1;
-
-        // The ranking: each candidate mapped as the flow maps and timed at the times.
-        let rank = ctx.env.live.phase("rank");
-        let opts = map_opts(&map, 2);
-        let Some(truth) = Truth::new(libs, &lib, &opts, &tk, &wk, None) else {
-            return Err(Diagnostic::new(
-                SYN1406,
-                "the usable library has no inverter to drive the candidate adders",
-            ));
-        };
-        let cap = usize::try_from(knobs.max_candidates).unwrap_or(8);
-        let archs: Vec<Vec<AdderArch>> = sites
-            .iter()
-            .enumerate()
-            .map(|(k, s)| {
-                if ctl.exclude.contains(&k) {
-                    return Vec::new();
-                }
-                let mut v = AdderArch::datapath_candidates(s.live(), cap);
-                if let Some(a) = ctl.force.get(&k)
-                    && !v.contains(a)
-                {
-                    v.push(*a);
-                }
-                v
-            })
-            .collect();
-        let tasks: Vec<(usize, AdderArch)> = archs
-            .iter()
-            .enumerate()
-            .flat_map(|(k, v)| v.iter().map(move |a| (k, *a)))
-            .collect();
-        out.timed = tasks.len() as u64;
-        let ranks = sc_kernel::try_map_costed(
-            &tasks,
-            |t| sites[t.0].a.len() as u64,
-            |_, &(k, arch)| {
-                let (s, t) = (&sites[k], &times[k]);
-                let arrive = |l: Lit| t.arrive.get(&l.node().raw()).copied().unwrap_or(0);
-                let spec = Spec {
-                    a: &s.a,
-                    b: &s.b,
-                    cin: s.cin,
-                    want: &s.want,
-                    arrive: &arrive,
-                    required: &t.required,
-                    load: &t.load,
-                };
-                truth.rank(arch, &spec)
-            },
-        )?;
-        drop(rank);
-        // The choice of each region: the first of the candidates that none beats.
-        let mut at = 0usize;
-        // The architecture each region has now: the stored one, Brent-Kung of the lowering
-        // for a region the step has not touched.
-        let mut base: Vec<AdderArch> = Vec::with_capacity(sites.len());
-        for s in &sites {
-            let code = design.dp_regions.record(s.region).map_or(0, |r| r.arch);
-            let Some(a) = AdderArch::from_code(code) else {
-                return Err(Diagnostic::new(
-                    SYN1407,
-                    format!(
-                        "region {} holds the architecture code {code}, which no adder has",
-                        s.region.raw()
-                    ),
-                ));
-            };
-            base.push(a);
-        }
-        let mut chosen: Vec<AdderArch> = Vec::with_capacity(sites.len());
-        let mut site_ranks: Vec<Vec<Option<(Fs, f64)>>> = Vec::with_capacity(sites.len());
-        for (k, v) in archs.iter().enumerate() {
-            let r = &ranks[at..at + v.len()];
-            at += v.len();
-            site_ranks.push(r.to_vec());
-            if ctl.exclude.contains(&k) {
-                chosen.push(base[k]);
-                continue;
-            }
-            if let Some(&a) = ctl.force.get(&k) {
-                chosen.push(a);
-                continue;
-            }
-            let live: Vec<(usize, (Fs, f64))> = r
-                .iter()
-                .enumerate()
-                .filter_map(|(k, x)| x.map(|x| (k, x)))
-                .collect();
-            let rs: Vec<(Fs, f64)> = live.iter().map(|x| x.1).collect();
-            chosen.push(match pick(&rs) {
-                Some(w) => v[live[w].0],
-                None => base[k],
-            });
-        }
-        let mut picks: Vec<Pick> = chosen
-            .iter()
-            .enumerate()
-            .filter(|(k, a)| **a != base[*k])
-            .map(|(site, &arch)| Pick { site, arch })
-            .collect();
-        let seed = ctx.env.rng(TaskKey(7)).next_u64();
-        let self_check = sc_synth::self_check_on(&ctx.env.knobs)?;
-
-        // The judgement: a second trial on the Bit IR with the choices made.
-        let mut result: Option<BitIr> = None;
-        let mut undone_sites: BTreeSet<usize> = BTreeSet::new();
-        let mut rebuilt = sc_synth::datapath::Rebuilt::default();
-        if !picks.is_empty() {
-            let judge = ctx.env.live.phase("judge");
-            let mut ir = bit.clone();
-            rebuilt = rebuild(&mut ir, &sites, &picks, seed, self_check)?;
-            let mut second = trial(ctx, an, &ir, &lib, libs, &map_opts(&map, 0))?;
-            out.trials = 2;
-            let mut undone: Vec<usize> = Vec::new();
-            for (k, p) in picks.iter().enumerate() {
-                if ctl.force.contains_key(&p.site) {
-                    continue;
-                }
-                let s = &sites[p.site];
-                let live = s.live();
-                let slower = p.arch.graph(live).depth() > base[p.site].graph(live).depth();
-                if !slower {
-                    continue;
-                }
-                let Some(e) = second.nets.module(s.module) else {
-                    continue;
-                };
-                // The result literals of the rebuilt region: the roles followed the replacement.
-                let ports = ir.arith_ports(s.module, s.region);
-                let results: Vec<Lit> = s
-                    .want
-                    .iter()
-                    .filter_map(|w| {
-                        let role = w.map_or(sc_db::Role::Cout, sc_db::Role::Sum);
-                        ports.iter().find(|p| p.0 == role).map(|p| with_net(e, p.1))
-                    })
-                    .collect();
-                let slack = second.prov.slack_in(e, &results, &ctx.env.job)?;
-                if slack.iter().any(|&v| !v.is_nan() && v < 0.0) {
-                    undone.push(k);
-                }
-            }
-            drop(judge);
-            an.discard(second.prov);
-            out.undone = undone.len() as u64;
-            undone_sites = undone.iter().map(|&k| picks[k].site).collect();
-            if undone.is_empty() {
-                result = Some(ir);
-            } else {
-                for &k in undone.iter().rev() {
-                    picks.remove(k);
-                }
-                if !picks.is_empty() {
-                    let _rebuild = ctx.env.live.phase("rebuild");
-                    let mut ir = bit.clone();
-                    rebuilt = rebuild(&mut ir, &sites, &picks, seed, self_check)?;
-                    result = Some(ir);
-                }
-            }
-        }
-        out.chosen = picks.len() as u64;
-        out.kept = (sites.len() - picks.len()) as u64;
-        let mut final_arch: Vec<AdderArch> = base.clone();
-        for p in &picks {
-            final_arch[p.site] = p.arch;
-        }
-        for (s, a) in sites.iter().zip(&final_arch) {
-            *out.by_family.entry(a.family(s.live())).or_insert(0) += 1;
-        }
-        let mut reports: Vec<(DpRegionId, RegionReport)> = skipped_reports;
-        for (k, s) in sites.iter().enumerate() {
-            let t = &times[k];
-            let status = if ctl.exclude.contains(&k) {
-                "excluded"
-            } else if ctl.force.contains_key(&k) {
-                "forced"
-            } else if undone_sites.contains(&k) {
-                "undone"
-            } else if final_arch[k] != base[k] {
-                "chosen"
-            } else {
-                "kept"
-            };
-            let arrive =
-                s.a.iter()
-                    .chain(&s.b)
-                    .filter_map(|l| t.arrive.get(&l.node().raw()).copied());
-            reports.push((
-                s.region,
-                RegionReport {
-                    region: region_name(design, s.region),
-                    width: rec_width(s.region),
-                    status: status.to_owned(),
-                    skip: None,
-                    base: Some(base[k].name()),
-                    chosen: Some(final_arch[k].name()),
-                    candidates: archs[k]
-                        .iter()
-                        .zip(&site_ranks[k])
-                        .map(|(a, r)| CandidateReport {
-                            arch: a.name(),
-                            slack_ps: r.map(|x| ps(x.0)),
-                            area_um2: r.map(|x| x.1),
-                        })
-                        .collect(),
-                    operand_arrival: profile(arrive),
-                    result_required: profile(t.required.iter().copied().filter(|&r| r != FS_INF)),
-                },
-            ));
-        }
-        reports.sort_by_key(|x| x.0);
-        out.report = reports.into_iter().map(|x| x.1).collect();
-        if let Some(ir) = result {
-            let _verify = ctx.env.live.phase("verify");
-            let bad: Vec<Diagnostic> = if sc_synth::self_check_on(&ctx.env.knobs)? {
-                sc_bit::verify_with(&ir, &design.dp_regions, design.libs.as_deref())
-                    .diags
-                    .into_iter()
-                    .filter(|d| d.severity() == Severity::Error)
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            if !bad.is_empty() {
-                let n = bad.len();
-                for d in bad {
-                    ctx.env.emit(d);
-                }
-                return Err(Diagnostic::new(
-                    SYN0001,
-                    format!("the result of pass synth.datapath fails the verifier with {n} errors"),
-                ));
-            }
-            out.gates_made = rebuilt.made;
-            out.gates_killed = rebuilt.killed;
+        let mut pass = DatapathPass::new(&ctx.db);
+        run_pass(&mut ctx.env, &mut pass, &mut subject, &NoCheck)?;
+        let (out, picks, rebuilt) = (std::mem::take(&mut pass.out), std::mem::take(&mut pass.picks), pass.rebuilt);
+        drop(pass);
+        if rebuilt {
             let mut t = ctx.db.begin();
-            if let Err(e) = t.set_extension(Arc::new(ir)) {
+            if let Err(e) = t.set_extension(Arc::new(subject.ir)) {
                 drop(t);
                 return Err(Diagnostic::from(e));
             }
-            for p in &picks {
-                if let Err(e) = t.set_dp_arch(sites[p.site].region, p.arch.code()) {
+            for (region, code) in picks {
+                if let Err(e) = t.set_dp_arch(region, code) {
                     drop(t);
                     return Err(Diagnostic::from(e));
                 }
