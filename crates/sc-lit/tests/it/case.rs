@@ -88,3 +88,16 @@ fn a_check_next_with_no_text_is_read_and_a_check_with_none_is_not() {
     assert_eq!(c.checks[1].text, "");
     assert!(c.checks[1].kind == sc_lit::Kind::Next);
 }
+
+#[test]
+fn the_sdc_line_names_one_file() {
+    let c = Case::parse("# RUN: bit(datapath)\n# SDC: tight.sdc\nsc.bit 1\n").unwrap();
+    assert_eq!(c.sdc.as_deref(), Some("tight.sdc"));
+    assert_eq!(c.input, "sc.bit 1\n");
+    assert_eq!(
+        error("# RUN: a\n# SDC: x.sdc\n# SDC: y.sdc\n"),
+        "line 3: a second `SDC:` line"
+    );
+    assert_eq!(error("# RUN: a\n# SDC:\n"), "line 2: `SDC:` has no text");
+    assert_eq!(Case::parse(CASE).unwrap().sdc, None);
+}

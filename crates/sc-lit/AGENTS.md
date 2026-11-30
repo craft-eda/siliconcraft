@@ -14,7 +14,7 @@ No dependencies. Test: `nix develop -c cargo nextest run -p sc-lit`.
 ## Invariants
 
 - A directive line starts with `# ` and an upper-case keyword and a colon; every other line is input. The checker works on lines and on literal text, never on patterns: a `CHECK` text has no variables and no regular expression.
-- Directives are `RUN:`, `EXPECT-DIAG:`, `EXPECT-REF:` (`<tool> "<command>" <commit> <file> <compare> <date>`: the recorded output of a published tool, `Reference`), `MUTATE:`, `CHECK:`, `CHECK-NEXT:`, `CHECK-NOT:` and `CHECK-DAG:`. An unknown keyword is an error, never input.
+- Directives are `RUN:`, `SDC:` (a constraint file next to the case, named only; the runner reads it), `EXPECT-DIAG:`, `EXPECT-REF:` (`<tool> "<command>" <commit> <file> <compare> <date>`: the recorded output of a published tool, `Reference`), `MUTATE:`, `CHECK:`, `CHECK-NEXT:`, `CHECK-NOT:` and `CHECK-DAG:`. An unknown keyword is an error, never input.
 - `CHECK-NOT` and `CHECK-DAG` follow the rules of LLVM FileCheck (a `CHECK-NOT` text may not occur between the previous match and the next one, or the end; a run of `CHECK-DAG` lines matches in any order after the previous match). The module page of `check.rs` says where this crate is stricter.
 - `bless` keeps every non-`CHECK` line as it is and writes the new `CHECK` lines last: one `CHECK:` and then one `CHECK-NEXT:` for each next line of the output.
 

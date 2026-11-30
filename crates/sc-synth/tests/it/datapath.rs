@@ -1,9 +1,10 @@
-//! Why this file is Rust: each architecture is proved equal to the region by an `sc-check` sweep and the faults are injected in Rust; the pass itself needs constraints and a trial map that only `synthesize` provides.
-//!
-//! The adder regions of the Bit IR and their rebuild (`sc_synth::datapath`): the boundary check,
-//! every architecture of the catalogue as a replacement (equal to the original by the sweep of
-//! `sc-check`, which is independent of the simulation check of the rebuild), the roles that follow
-//! the new outputs, the batch of several regions and the faults that the check must find.
+//! Why this file is Rust: the tests here are about the rebuild function (`sc_synth::datapath::rebuild`
+//! and `adder_sites`), not the results of the pass; they read the gates, the roles and the
+//! counts of the Bit IR (the boundary reasons, the roles that follow the new outputs, the gate and
+//! kill counts, the self-check on and off) and inject a wrong site, which no IR text can
+//! express. The results of the pass are cases: `sc-cmd-synth` `tests/passes/datapath/` (every
+//! architecture for an add, a sub and a neg with the same function, several regions in one
+//! batch, two adders in series, a tight and a loose period).
 #![allow(
     clippy::unwrap_used,
     clippy::many_single_char_names,
@@ -147,29 +148,6 @@ fn an_adder_region_is_a_site_with_its_operands_and_outputs() {
 }
 
 #[test]
-fn every_architecture_replaces_an_add_a_sub_and_a_neg_with_the_same_function() {
-    for kind in [OpKind::Add, OpKind::Sub, OpKind::Neg] {
-        let bit = marked(7, &[kind]);
-        let (sites, skipped) = adder_sites(&bit, &is_add);
-        assert!(skipped.is_empty(), "{kind:?}: {skipped:?}");
-        assert_eq!(sites.len(), 1, "{kind:?}");
-        let live = sites[0].live();
-        for arch in AdderArch::catalogue(live) {
-            let mut ir = bit.clone();
-            let picks = [Pick { site: 0, arch }];
-            rebuild(&mut ir, &sites, &picks, 1, true)
-                .unwrap_or_else(|d| panic!("{kind:?} {arch:?}: {d:?}"));
-            assert!(
-                sc_bit::verify(&ir, &regions(1)).diags.is_empty(),
-                "{kind:?} {}",
-                arch.name()
-            );
-            assert!(same(&bit, &ir), "{kind:?} {}", arch.name());
-        }
-    }
-}
-
-#[test]
 fn a_ripple_rebuild_has_fewer_gates_than_brent_kung_and_the_old_gates_are_gone() {
     let bit = marked(16, &[OpKind::Add]);
     let (sites, _) = adder_sites(&bit, &is_add);
@@ -239,28 +217,6 @@ fn the_roles_follow_the_new_outputs_and_the_region_is_a_site_again() {
     )
     .unwrap();
     assert!(same(&bit, &twice));
-}
-
-#[test]
-fn several_regions_are_rebuilt_in_one_batch() {
-    let bit = marked(5, &[OpKind::Add, OpKind::Sub, OpKind::Neg]);
-    let (sites, skipped) = adder_sites(&bit, &is_add);
-    assert!(skipped.is_empty(), "{skipped:?}");
-    assert_eq!(sites.len(), 3);
-    let archs = [
-        AdderArch::Ripple,
-        AdderArch::Sklansky,
-        AdderArch::KoggeStone,
-    ];
-    let picks: Vec<Pick> = archs
-        .iter()
-        .enumerate()
-        .map(|(site, &arch)| Pick { site, arch })
-        .collect();
-    let mut ir = bit.clone();
-    rebuild(&mut ir, &sites, &picks, 1, true).unwrap();
-    assert!(same(&bit, &ir));
-    assert_eq!(sc_bit::verify(&ir, &regions(3)).diags.len(), 0);
 }
 
 #[test]
@@ -352,55 +308,3 @@ fn a_kind_other_than_an_adder_is_never_a_site() {
     assert!(sites.is_empty() && skipped.is_empty());
 }
 
-/// Two adders in series: `x = a + b` is an output and the operand of `y = x + c`. Both are
-/// rebuilt in one batch: the new gates of the second read the old sums of the first, which the
-/// one replacement moves to the new sums.
-#[test]
-fn two_adders_in_series_are_rebuilt_in_one_batch() {
-    let mut ir = WordIr::new();
-    let m = ir.add_module("top").unwrap();
-    let a = input(&mut ir, m, "a", 6);
-    let b = input(&mut ir, m, "b", 6);
-    let c = input(&mut ir, m, "c", 6);
-    let x = nary(&mut ir, m, OpKind::Add, &[a, b]);
-    let y = nary(&mut ir, m, OpKind::Add, &[x, c]);
-    for (name, v) in [("x", x), ("y", y)] {
-        ir.add_op(m, OpSpec::Output { name, value: v }, None, None)
-            .unwrap();
-    }
-    let opts = LowerOpts {
-        arith_regions: Some(0),
-        ..LowerOpts::default()
-    };
-    let l = lower(&ir, libs(), match_lib(), &opts).unwrap();
-    let bit = l.bit;
-    let (sites, skipped) = adder_sites(&bit, &is_add);
-    assert!(skipped.is_empty(), "{skipped:?}");
-    assert_eq!(sites.len(), 2);
-    // The operand of the second adder is a gate of the first: the check must still stop there.
-    let first: std::collections::BTreeSet<u32> = sites
-        .iter()
-        .flat_map(|s| s.gates.iter().map(|g| g.raw()))
-        .collect();
-    assert!(
-        sites
-            .iter()
-            .any(|s| s.a.iter().any(|l| first.contains(&l.node().raw()))),
-        "no adder reads the other"
-    );
-    for archs in [
-        [AdderArch::Ripple, AdderArch::KoggeStone],
-        [AdderArch::KoggeStone, AdderArch::Ripple],
-        [AdderArch::Sklansky, AdderArch::Sklansky],
-    ] {
-        let picks: Vec<Pick> = archs
-            .iter()
-            .enumerate()
-            .map(|(site, &arch)| Pick { site, arch })
-            .collect();
-        let mut out = bit.clone();
-        rebuild(&mut out, &sites, &picks, 1, true).unwrap();
-        assert!(same(&bit, &out), "{archs:?}");
-        assert_eq!(sc_bit::verify(&out, &regions(2)).diags.len(), 0);
-    }
-}

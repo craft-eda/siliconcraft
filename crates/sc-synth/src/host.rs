@@ -172,6 +172,13 @@ impl WordText {
         sc_word::text::print(&self.ir, &self.db.snapshot().design)
     }
 
+    /// The database that holds the regions of the text, for a host that runs passes which read
+    /// more of the design.
+    #[must_use]
+    pub fn db(&self) -> &Db {
+        &self.db
+    }
+
     /// The datapath regions of the text.
     #[must_use]
     pub fn regions(&self) -> DpRegionTable {
@@ -203,6 +210,13 @@ impl BitText {
     #[must_use]
     pub fn print(&self) -> String {
         sc_bit::text::print(&self.ir, &self.db.snapshot().design)
+    }
+
+    /// The database that holds the regions of the text, for a host that runs passes which read
+    /// more of the design.
+    #[must_use]
+    pub fn db(&self) -> &Db {
+        &self.db
     }
 
     /// The datapath regions of the text.

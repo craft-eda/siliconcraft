@@ -4,10 +4,12 @@
 //! file      := { line }
 //! line      := directive | input
 //! directive := "# " keyword ": " text      the text is the rest of the line
-//! keyword   := RUN | EXPECT-DIAG | EXPECT-REF | MUTATE | CHECK | CHECK-NEXT | CHECK-NOT | CHECK-DAG
+//! keyword   := RUN | SDC | EXPECT-DIAG | EXPECT-REF | MUTATE | CHECK | CHECK-NEXT | CHECK-NOT | CHECK-DAG
 //! input     := any other line                the IR text, in order, with its own line ends
 //! ```
 //!
+//! `SDC:` names a constraint file, relative to the case file, for a pass that reads the
+//! constraints of the design (at most one; the runner reads it, this crate only names it).
 //! `RUN:` is the pipeline, written as in a flow file (`word(canonicalize)`), with the options
 //! of its passes as the knobs; exactly one. `EXPECT-DIAG:` is the code the run must fail with,
 //! at most one; a case with it has no `CHECK` line. `CHECK-NEXT:` with no text is an empty line of
@@ -22,6 +24,8 @@ use crate::check::{Check, Kind, matches};
 pub struct Case {
     /// The pipeline text of the `RUN:` line.
     pub run: String,
+    /// The file of `SDC:`, as written: relative to the case file.
+    pub sdc: Option<String>,
     /// The code of `EXPECT-DIAG:`.
     pub expect_diag: Option<String>,
     /// The `EXPECT-REF:` line: a recorded output of a published tool.
@@ -131,6 +135,7 @@ impl Case {
     /// `EXPECT-DIAG:` together with a `CHECK` line.
     pub fn parse(text: &str) -> Result<Case, CaseError> {
         let mut run: Option<String> = None;
+        let mut sdc: Option<String> = None;
         let mut expect_diag: Option<String> = None;
         let mut reference: Option<Reference> = None;
         let mut mutate = Vec::new();
@@ -151,6 +156,12 @@ impl Case {
                 "RUN" => {
                     if run.replace(body.to_owned()).is_some() {
                         return err(n, "a second `RUN:` line");
+                    }
+                    continue;
+                }
+                "SDC" => {
+                    if sdc.replace(body.to_owned()).is_some() {
+                        return err(n, "a second `SDC:` line");
                     }
                     continue;
                 }
@@ -200,6 +211,7 @@ impl Case {
         }
         Ok(Case {
             run,
+            sdc,
             expect_diag,
             reference,
             mutate,
