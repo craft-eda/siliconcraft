@@ -216,6 +216,17 @@ fn verify(db: &Db, work: &BitIr, seq: &SeqMap) {
 
 // ---- reading the design back -------------------------------------------------------------------
 
+/// One AND read by two ports, one of them inverted: two gates, an area, and no sequential area.
+/// The function and the names of the netlist are the case `one_and_one_inverter_for_two_ports_of_one_gate`.
+#[test]
+fn the_statistics_of_a_mapping_count_its_gates_and_its_area() {
+    let (_, out) = mapped(&and_design());
+    assert_eq!(out.stats.gates, 2);
+    assert_eq!(out.stats.cells(), 2);
+    assert!(out.stats.area_um2 > 0.0, "{}", out.stats.area_um2);
+    assert_eq!(out.stats.seq_area_um2, 0.0);
+}
+
 fn module_name(d: &Design, id: sc_core::id::ModuleId) -> String {
     d.name(*d.modules.name.get(id.raw())).to_owned()
 }

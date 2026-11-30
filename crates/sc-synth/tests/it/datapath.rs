@@ -2,9 +2,9 @@
 //! and `adder_sites`), not the results of the pass; they read the gates, the roles and the
 //! counts of the Bit IR (the boundary reasons, the roles that follow the new outputs, the gate and
 //! kill counts, the self-check on and off) and inject a wrong site, which no IR text can
-//! express. The results of the pass are cases: `sc-cmd-synth` `tests/passes/datapath/` (every
-//! architecture for an add, a sub and a neg with the same function, several regions in one
-//! batch, two adders in series, a tight and a loose period).
+//! express; every architecture of the catalogue as a replacement is checked here against the
+//! sweep of `sc-check`. The results of the pass are cases: `sc-cmd-synth` `tests/passes/datapath/`
+//! (several regions in one batch, two adders in series, a tight and a loose period).
 #![allow(
     clippy::unwrap_used,
     clippy::many_single_char_names,
@@ -145,6 +145,33 @@ fn an_adder_region_is_a_site_with_its_operands_and_outputs() {
     assert_eq!(s.cin, Lit::FALSE);
     assert_ne!(s.gates.len(), 0);
     assert!(s.want.iter().all(Option::is_some));
+}
+
+/// Every architecture of the catalogue replaces an add, a sub and a neg with the same function:
+/// the sweep of `sc-check` (`same`) is independent of the simulation check of the rebuild.
+#[test]
+fn every_architecture_replaces_an_add_a_sub_and_a_neg_with_the_same_function() {
+    for kind in [OpKind::Add, OpKind::Sub, OpKind::Neg] {
+        let bit = marked(7, &[kind]);
+        let (sites, skipped) = adder_sites(&bit, &is_add);
+        assert!(skipped.is_empty(), "{kind:?}: {skipped:?}");
+        assert_eq!(sites.len(), 1, "{kind:?}");
+        let live = sites[0].live();
+        let catalogue = AdderArch::catalogue(live);
+        assert!(catalogue.len() > 1, "{kind:?}: {catalogue:?}");
+        for arch in catalogue {
+            let mut ir = bit.clone();
+            let picks = [Pick { site: 0, arch }];
+            rebuild(&mut ir, &sites, &picks, 1, true)
+                .unwrap_or_else(|d| panic!("{kind:?} {arch:?}: {d:?}"));
+            assert!(
+                sc_bit::verify(&ir, &regions(1)).diags.is_empty(),
+                "{kind:?} {}",
+                arch.name()
+            );
+            assert!(same(&bit, &ir), "{kind:?} {}", arch.name());
+        }
+    }
 }
 
 #[test]
