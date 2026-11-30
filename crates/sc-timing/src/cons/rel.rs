@@ -260,7 +260,7 @@ impl<'a> Cx<'a> {
                     "full_name" => self.src.name(r),
                     "name" => {
                         let n = self.src.name(r);
-                        n.rsplit('/').next().unwrap_or(&n).to_owned()
+                        sc_core::hier_name::split_leaf(&n).1.to_owned()
                     }
                     other => return Err(format!("the attribute `{other}` is not read")),
                 };

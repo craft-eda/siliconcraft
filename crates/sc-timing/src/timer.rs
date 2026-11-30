@@ -699,7 +699,7 @@ impl Timer {
             });
             if let Some(&v) = lacking.first() {
                 let pin = src.names().pin(graph.vertex_src[v as usize]);
-                let inst = pin.rsplit_once('/').map_or(pin.as_str(), |(i, _)| i);
+                let inst = sc_core::hier_name::split_pin(&pin).map_or(pin.as_str(), |(i, _)| i);
                 let cell = info[v as usize]
                     .cell
                     .map_or_else(String::new, |id| libs.master(id).name.clone());
@@ -1635,7 +1635,10 @@ impl Timer {
                 .filter(|l| self.sv[self.cur].clipped.binary_search(&l.d.0).is_ok())
                 .map(|l| {
                     let pin = names.pin(self.graph.vertex_src[l.d.0 as usize]);
-                    format!("`{}`", pin.rsplit_once('/').map_or(pin.as_str(), |p| p.0))
+                    format!(
+                        "`{}`",
+                        sc_core::hier_name::split_pin(&pin).map_or(pin.as_str(), |(i, _)| i)
+                    )
                 })
                 .collect();
             notes.push(Diagnostic::new(
@@ -1659,7 +1662,10 @@ impl Timer {
                 .filter(|l| self.sv[self.cur].unsettled.binary_search(&l.d.0).is_ok())
                 .map(|l| {
                     let pin = names.pin(self.graph.vertex_src[l.d.0 as usize]);
-                    format!("`{}`", pin.rsplit_once('/').map_or(pin.as_str(), |p| p.0))
+                    format!(
+                        "`{}`",
+                        sc_core::hier_name::split_pin(&pin).map_or(pin.as_str(), |(i, _)| i)
+                    )
                 })
                 .collect();
             notes.push(Diagnostic::new(

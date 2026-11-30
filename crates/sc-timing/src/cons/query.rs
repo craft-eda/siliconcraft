@@ -181,7 +181,7 @@ impl Cx<'_> {
             .lib
             .pins_of(id)
             .iter()
-            .map(|p| format!("{cell_name}/{}", p.name))
+            .map(|p| crate::source::join_pin(&cell_name, &p.name))
             .collect();
         let mut out = Vec::new();
         for name in names {
@@ -219,17 +219,18 @@ impl Cx<'_> {
             }
         }
         if hier {
-            hits.extend(self.find(kind, &format!("*/{text}"), file, at)?);
+            let below = sc_core::hier_name::object_parts("*", text).concat();
+            hits.extend(self.find(kind, &below, file, at)?);
             hits.sort_unstable();
             hits.dedup();
             // Without a `/` in the pattern it must match the last level of a name.
-            if !text.contains('/') {
+            if !sc_core::hier_name::has_sep(text) {
                 let pat = Pattern::parse(text);
                 let mut kept = Vec::new();
                 for o in hits {
                     let mut hit = false;
                     for n in self.src.all_names(o) {
-                        let last = n.rsplit('/').next().unwrap_or(&n);
+                        let last = sc_core::hier_name::split_leaf(&n).1;
                         match pat.matches(last, &mut self.budget) {
                             Some(true) => {
                                 hit = true;
@@ -250,7 +251,7 @@ impl Cx<'_> {
                 let pat = Pattern::parse(text);
                 let mut kept = Vec::new();
                 for h in hier_hits {
-                    let last = h.name.rsplit('/').next().unwrap_or(&h.name);
+                    let last = sc_core::hier_name::split_leaf(&h.name).1;
                     match pat.matches(last, &mut self.budget) {
                         Some(true) => kept.push(h),
                         Some(false) => {}
@@ -845,7 +846,7 @@ impl Cx<'_> {
                 return None;
             };
             for pin in register_pins(libs, id, result) {
-                let name = format!("{cell_name}/{pin}");
+                let name = crate::source::join_pin(&cell_name, &pin);
                 let hits = self.find(QueryKind::Pin, &escape(&name), file, q.at)?;
                 out.extend(hits.into_iter().map(Obj::Src));
             }

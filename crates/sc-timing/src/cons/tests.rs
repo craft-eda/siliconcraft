@@ -2863,3 +2863,46 @@ fn and_and_or_are_the_words_of_the_filter_operators() {
         e[0].message
     );
 }
+
+#[test]
+fn flat_generate_cell_pin_resolves_and_round_trips_sdc() {
+    let mut fx = Fixture::new();
+    let inv = fx.cell("INV");
+    let top = fx.top;
+    fx.edit(|t| {
+        let a = t.add_net("a", top).unwrap();
+        let b = t.add_net("b", top).unwrap();
+        let clkn = t.add_net("clkn", top).unwrap();
+        let i = t.add_port(top, "i", None, PortDir::Input).unwrap();
+        let clk = t.add_port(top, "clk", None, PortDir::Input).unwrap();
+        let o = t.add_port(top, "o", None, PortDir::Output).unwrap();
+        t.connect_port(i, Some(a)).unwrap();
+        t.connect_port(clk, Some(clkn)).unwrap();
+        t.connect_port(o, Some(b)).unwrap();
+        leaf(t, top, "g[0].u/x", inv, &[("A", a), ("Y", b)]);
+    });
+    let pin_a = vertex(&fx, "g[0].u/x/A");
+    let text = format!("{U}{CLK}set_false_path -through [get_pins {{g[0].u/x/A}}]\n");
+    let cons1 = parse(&[("t.sdc", &text)]);
+    let libs = fx.snap().design.libs.clone();
+    let (r1, _) = ok(run_with(&fx, &cons1, libs.as_deref()));
+    assert_eq!(r1.exceptions.len(), 2);
+    for e in &r1.exceptions {
+        assert_eq!(e.through[0].pins, [pin_a]);
+    }
+
+    // SDC write -> read -> resolve round trip keeps the exact flat generate pin.
+    let written = sc_io::sdc::write(&cons1).unwrap();
+    let cons2 = parse(&[("roundtrip.sdc", &written.text)]);
+    let (r2, _) = ok(run_with(&fx, &cons2, libs.as_deref()));
+    assert_eq!(r2.exceptions.len(), 2);
+    for e in &r2.exceptions {
+        assert_eq!(e.through[0].pins, [pin_a]);
+    }
+
+    // -of_objects on the flat generate cell and -hierarchical leaf matching agree.
+    let (of_cell, _) = pins_of(&fx, "[get_pins -of_objects [get_cells {g[0].u/x}]]").unwrap();
+    assert!(of_cell.contains(&pin_a), "{of_cell:?}");
+    let (by_leaf, _) = pins_of(&fx, "[get_pins -hierarchical -filter {name == A}]").unwrap();
+    assert_eq!(by_leaf, [pin_a]);
+}

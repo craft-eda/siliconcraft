@@ -9,6 +9,7 @@
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
+use sc_core::hier_name;
 use sc_core::id::LibCellId;
 use sc_kernel::Job;
 use sc_text::glob::Pattern;
@@ -21,6 +22,18 @@ pub mod netlist;
 #[cfg(test)]
 mod netlist_tests;
 pub(crate) mod rejoin;
+
+/// Joins a flat instance path and a pin name through [`hier_name::pin`]. Falls back to
+/// [`hier_name::object_parts`] only when `pin` itself contains the separator.
+pub(crate) fn join_pin(inst_flat: &str, pin: &str) -> String {
+    if let Ok(s) = hier_name::seg(pin) {
+        let mut out = String::with_capacity(inst_flat.len() + 1 + pin.len());
+        hier_name::pin(&mut out, inst_flat, s);
+        out
+    } else {
+        hier_name::object_parts(inst_flat, pin).concat()
+    }
+}
 
 /// A pin of a source. The core treats the number as an opaque key; sources number their pins
 /// in ascending order of it, and the graph orders vertices of one level by it.

@@ -82,8 +82,8 @@ pub(crate) struct SpefWritten {
 }
 
 /// The instance and pin of a flat pin name: the pin is the part after the last `/`.
-fn split_pin(name: &str) -> Result<(&str, &str), Diagnostic> {
-    name.rsplit_once('/').ok_or_else(|| {
+fn split_pin(name: &str) -> Result<(sc_core::hier_name::HierPath, &str), Diagnostic> {
+    sc_core::hier_name::HierPath::split_pin(name).ok_or_else(|| {
         Diagnostic::new(
             INVARIANT,
             format!("the cell pin `{name}` has no instance part"),
@@ -99,7 +99,7 @@ fn node(t: &Timer, n: &NetParasitics, i: usize) -> Result<SpefNode, Diagnostic> 
         if t.cell_name(v).is_some() {
             let (inst, pin) = split_pin(&name)?;
             Ok(SpefNode::Pin {
-                inst: inst.to_owned(),
+                inst: inst.as_flat().to_owned(),
                 pin: pin.to_owned(),
             })
         } else {
@@ -451,5 +451,23 @@ params = { path = "out/help/flat.spef" }
         }
         out.path = p.path;
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "test code")]
+mod tests {
+    use super::{INVARIANT, split_pin};
+
+    #[test]
+    fn split_pin_handles_flat_generate_path_and_rejects_malformed() {
+        let (inst, pin) = split_pin("g[0].u/x/A").unwrap();
+        assert_eq!(inst.as_flat(), "g[0].u/x");
+        assert_eq!(pin, "A");
+
+        for bad in ["A", "/A", "a/", "a//A"] {
+            let err = split_pin(bad).unwrap_err();
+            assert_eq!(err.code(), INVARIANT, "{bad}: {err:?}");
+        }
     }
 }
