@@ -97,7 +97,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BIT0212,
         summary: "line form not valid",
-        explanation: "A line holds a carriage return at its end, an empty or repeated space, a leading zero, a character that is not a digit, or the wrong number of fields for its section. Severity: error.",
+        explanation: "A line holds a carriage return, an empty or repeated space, a leading zero, a character that is not a digit, or the wrong number of fields for its section. Severity: error.",
     },
     CodeInfo {
         code: BIT0213,

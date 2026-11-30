@@ -423,6 +423,23 @@ fn crlf_line_end() {
 }
 
 #[test]
+fn carriage_return_inside_symbol_name_is_bit0212() {
+    for input in [
+        &b"aag 1 1 0 0 0\n2\ni0 a\rb\n"[..],
+        &b"aag 1 1 0 0 0\n2\ni0 \rb\n"[..],
+    ] {
+        let diags = read(input, "test.aag").unwrap_err();
+        assert_eq!(diags.len(), 1);
+        assert_eq!(diags[0].code().as_str(), "BIT0212", "{:?}", diags[0]);
+        assert!(
+            diags[0].message.contains("carriage return"),
+            "{}",
+            diags[0].message
+        );
+    }
+}
+
+#[test]
 fn truncated_binary() {
     assert_eq!(code_of(b"aig 3 2 0 1 1\n6\n\x02"), "BIT0210");
     assert_eq!(code_of(b"aig 3 2 0 1 1\n6"), "BIT0210");
