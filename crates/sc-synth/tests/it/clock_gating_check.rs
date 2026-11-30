@@ -1,3 +1,5 @@
+//! Why this file is Rust: a wrapper pass edits the result and the record of the real pass to make each wrong result, which no text can write.
+//!
 //! The self-check of the clock gate pass: `run_pass` with `ClockGateRefinement`. A wrapper pass
 //! edits the result and the record after the real pass, so each test makes one kind of wrong
 //! result.

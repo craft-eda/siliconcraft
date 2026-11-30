@@ -1,3 +1,5 @@
+//! Why this file is Rust: the relations, solver calls, classes, budgets and thread-count runs of the sharing, which IR text cannot say; the shared gates that a Bit IR text shows are cases in `tests/passes/clock_gating/`.
+//!
 //! The sharing of clock gates by the pass: groups of equal enable functions share one gate (S1),
 //! groups below the least width join the gate of an enable they imply (S2). Every fixture runs
 //! through `run_pass` with `ClockGateRefinement` and must give `Ok` with nothing undecided.
@@ -131,24 +133,6 @@ fn a_small_group_whose_enable_implies_a_gated_enable_joins_its_gate() {
             "module top: 1 register bits joined the gate of an enable that their own enable implies, and keep their own enable (b[0])"
         ]
     );
-}
-
-#[test]
-fn the_tightest_proved_candidate_is_taken() {
-    let mut d = fx();
-    let (clk, e) = (d.clk, d.e);
-    let t = input(&mut d, "t");
-    let s = input(&mut d, "s");
-    let et = and(&mut d, e, t);
-    let ets = and(&mut d, et, s);
-    d.bus("a", 4, clk, Some(e));
-    d.bus("b", 4, clk, Some(et));
-    d.flop("c[0]", clk, Some(ets));
-    let m = d.m;
-    let done = share(d.ir, on(3));
-    assert_eq!(done.pass.report.gates, 2);
-    assert_eq!(gate_en_of(&done, m, "c[0]"), Some(et));
-    assert_eq!(by_name(&done.s.ir, m, "c[0]").en, Some(ets));
 }
 
 #[test]

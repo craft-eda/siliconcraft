@@ -1,0 +1,28 @@
+# RUN: bit(clock_gating)
+sc.bit 1
+module "top" {
+  %1 = input "clk" 0
+  %2 = input "clk2" 0
+  %3 = input "e" 0
+  %4 = input "f" 0
+  %5 = input "r" 0
+  %6 = input "x" 0
+  %7 = dff "big[0]" clk %1 d %6 en %3
+  %8 = dff "big[1]" clk %1 d %6 en %3
+  %9 = dff "big[2]" clk %1 d %6 en %3
+  %10 = dff "big[3]" clk %1 d %6 en %3
+  %11 = dff "small[0]" clk %1 d %6 en %4
+  %12 = dff "small[1]" clk %1 d %6 en %4
+  %13 = dff "small[2]" clk %1 d %6 en %4
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "top" {
+# CHECK:   %7 = dff "big[0]" clk %14 d %6
+# CHECK-NEXT:   %8 = dff "big[1]" clk %14 d %6
+# CHECK-NEXT:   %9 = dff "big[2]" clk %14 d %6
+# CHECK-NEXT:   %10 = dff "big[3]" clk %14 d %6
+# CHECK-NEXT:   %11 = dff "small[0]" clk %1 d %6 en %4
+# CHECK-NEXT:   %12 = dff "small[1]" clk %1 d %6 en %4
+# CHECK-NEXT:   %13 = dff "small[2]" clk %1 d %6 en %4
+# CHECK-NEXT:   %14 = clock_gate "clock_gate_0" clk %1 en %3 te %0
+# CHECK-NEXT: }

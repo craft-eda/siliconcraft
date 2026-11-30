@@ -469,6 +469,7 @@ impl ClockGating<'_> {
         "Put a clock gate in front of the registers that share an enable",
         IrKind::Bit,
     )
+    .hostable()
     .with_parts(&[Fact::Bit, Fact::Library], &[Fact::Bit])
     .with_knobs(&["synth", "run.self_check", "sat"])
     .with_options(&[

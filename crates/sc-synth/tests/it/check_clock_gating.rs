@@ -1,3 +1,5 @@
+//! Why this file is Rust: it builds gated Bit IR by hand and runs `check_golden` on both sides, which is no pass on IR text.
+//!
 //! `check_golden` reads a gated clock as an enable of its flops, on both sides: a clock gate
 //! that was added to the Bit IR after the lowering (the Word IR has the enable), an RTL gate in
 //! latch form, and the chain of both. The gated Bit IR is built by hand: lower with the

@@ -1,3 +1,5 @@
+//! Why this file is Rust: it lowers a Word IR with `ff_extract` and gating as the flow does and counts the classes of the pass, which no hosted pipeline runs.
+//!
 //! Clock gating of a memory written by rows, from the Word IR.
 //!
 //! The frontend writes the memory as one register for each row, and each row holds through the

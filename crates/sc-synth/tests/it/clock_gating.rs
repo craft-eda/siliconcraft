@@ -1,3 +1,5 @@
+//! Why this file is Rust: the counts, classes, notes and records of the report, the thread-count runs and library chains that IR text cannot say; the groups and gates that a Bit IR text shows are the cases in `tests/passes/clock_gating/`.
+//!
 //! The clock gate pass (`synth.clock_gating`): groups by enable literal, classes, notes, the clock
 //! trace, determinism. The pass is called directly, as `pass.run`.
 #![allow(
@@ -258,34 +260,6 @@ fn a_group_below_the_width_stays_ungated_with_its_class() {
 }
 
 #[test]
-fn literal_and_complement_are_two_groups() {
-    let mut d = fx();
-    let (clk, e) = (d.clk, d.e);
-    d.bus("p", 3, clk, Some(e));
-    d.bus("q", 3, clk, Some(e.not()));
-    let m = d.m;
-    let (s, pass) = run(d.ir, 3);
-    assert_eq!(pass.report.gates, 2);
-    let mut enables: Vec<Lit> = gates(&s.ir, m).iter().filter_map(|g| g.1.en).collect();
-    enables.sort();
-    assert_eq!(enables, [e, e.not()]);
-}
-
-#[test]
-fn registers_on_two_clocks_get_two_gates() {
-    let mut d = fx();
-    let (clk, clk2, e) = (d.clk, d.clk2, d.e);
-    d.bus("p", 3, clk, Some(e));
-    d.bus("q", 3, clk2, Some(e));
-    let m = d.m;
-    let (s, pass) = run(d.ir, 3);
-    assert_eq!(pass.report.gates, 2);
-    let mut clocks: Vec<Lit> = gates(&s.ir, m).iter().filter_map(|g| g.1.clk).collect();
-    clocks.sort();
-    assert_eq!(clocks, [clk, clk2]);
-}
-
-#[test]
 fn registers_without_an_enable_are_counted() {
     let mut d = fx();
     let clk = d.clk;
@@ -489,17 +463,6 @@ fn a_reset_under_the_enable_is_left_out_of_the_key() {
 }
 
 #[test]
-fn a_new_gate_name_that_is_taken_gets_an_underscore() {
-    let mut d = fx();
-    let (clk, e, m) = (d.clk, d.e, d.m);
-    d.flop("clock_gate_0", clk, None);
-    d.bus("a", 3, clk, Some(e));
-    let (s, _) = run(d.ir, 3);
-    let names: Vec<String> = gates(&s.ir, m).into_iter().map(|g| g.0).collect();
-    assert_eq!(names, ["clock_gate_0_"]);
-}
-
-#[test]
 fn each_module_gets_its_own_gates_and_notes() {
     let mut d = fx();
     let (clk, e) = (d.clk, d.e);
@@ -683,15 +646,6 @@ fn cell_chain(cells: &[(&str, &str, &str)], flops: u32) -> (Fx, Lit) {
 }
 
 #[test]
-fn a_clock_through_a_buffer_is_traced() {
-    let (d, buffered) = cell_chain(&[("buf_1", "A", "X")], 3);
-    let m = d.m;
-    let (s, pass) = run(d.ir, 3);
-    assert_eq!(pass.report.gates, 1);
-    assert_eq!(gates(&s.ir, m)[0].1.clk, Some(buffered));
-}
-
-#[test]
 fn a_clock_through_an_inverter_is_a_falling_edge() {
     let (d, _) = cell_chain(&[("inv_1", "A", "Y")], 1);
     let (_, pass) = run(d.ir, 1);
@@ -702,36 +656,6 @@ fn a_clock_through_an_inverter_is_a_falling_edge() {
             "module top: 1 register bits are on a falling or inverted clock, and the pass gates rising-edge flops only (b[0])"
         ]
     );
-}
-
-#[test]
-fn two_inverters_are_the_rising_edge_again() {
-    let (d, twice) = cell_chain(&[("inv_1", "A", "Y"), ("inv_1", "A", "Y")], 3);
-    let m = d.m;
-    let (s, pass) = run(d.ir, 3);
-    assert_eq!(pass.report.gates, 1);
-    assert_eq!(gates(&s.ir, m)[0].1.clk, Some(twice));
-}
-
-#[test]
-fn a_complemented_inverter_output_is_the_rising_edge() {
-    let mut d = fx();
-    let (m, e, clk) = (d.m, d.e, d.clk);
-    let c = cell("inv_1");
-    let (_, outs) =
-        d.ir.fixed_cell(
-            m,
-            c,
-            "u0",
-            &[(pin_index(c, "A"), clk)],
-            &[pin_index(c, "Y")],
-            None,
-        )
-        .unwrap();
-    d.bus("b", 3, outs[0].not(), Some(e));
-    let (s, pass) = run(d.ir, 3);
-    assert_eq!(pass.report.gates, 1);
-    assert_eq!(gates(&s.ir, m)[0].1.clk, Some(outs[0].not()));
 }
 
 #[test]
