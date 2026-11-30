@@ -36,6 +36,7 @@ pub mod insert_ties;
 pub mod knobs;
 pub mod logic_opt;
 pub mod lower;
+pub mod lower_pass;
 pub mod map;
 pub mod matchlib;
 pub mod netlist;
@@ -57,6 +58,7 @@ pub mod shared;
 pub mod specialise;
 pub mod stored;
 pub mod strash;
+pub mod techmap;
 pub mod timing;
 pub mod tops;
 pub mod word;
@@ -91,6 +93,7 @@ pub use logic_opt::{
     logic_opt_planned, logic_opt_with,
 };
 pub use lower::{DecoderFault, LowerOpts, Lowered, Trees, ValueMap, lower, lower_live, lower_with};
+pub use lower_pass::{Lower, LowerRefinement, LoweringRest};
 pub use map::net_region;
 pub use map::{
     AreaFlowEngine, BuildCounts, CellLine, CostModel, Cover, CoverEngine, CoverInput, CoverTiming,
@@ -128,6 +131,7 @@ pub use stored::{
     StoredLitNets,
 };
 pub use strash::{Strash, StrashReport};
+pub use techmap::{Techmap, TechmapRefinement, techmap_codes};
 pub use timing::{
     Bounds, DelayMode, LitNets, ModuleNets, NetShape, NetWire, NoWire, PlacedWire, RegionBounds,
     SpanWire, TimingProvider, TrialWire, WireModel, WlmWire, wire_model,

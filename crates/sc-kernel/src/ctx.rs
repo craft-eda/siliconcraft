@@ -46,21 +46,40 @@ impl Ctx {
 /// error, everything is emitted and the failure is the internal error `APP0801`, which names
 /// `what`.
 pub fn fail(ctx: &mut Ctx, diags: Vec<Diagnostic>, what: &str) -> Diagnostic {
+    fail_in(&mut ctx.env, diags, what)
+}
+
+/// [`fail`] for code that holds the environment and not the context (a pass).
+pub fn fail_in(env: &mut Env, diags: Vec<Diagnostic>, what: &str) -> Diagnostic {
+    let (failure, rest) = split_failure(diags, what);
+    for d in rest {
+        env.emit(d);
+    }
+    failure
+}
+
+/// The failure of a list of diagnostics, as [`fail`] reads it, and the diagnostics to emit
+/// besides it, in order. For code that cannot emit (the check of a pass holds the environment
+/// by reference) and hands the rest to its caller.
+#[must_use]
+pub fn split_failure(diags: Vec<Diagnostic>, what: &str) -> (Diagnostic, Vec<Diagnostic>) {
     let first = diags.iter().position(|d| d.severity() == Severity::Error);
     let mut failure = None;
+    let mut rest = Vec::new();
     for (i, d) in diags.into_iter().enumerate() {
         if Some(i) == first {
             failure = Some(d);
         } else {
-            ctx.env.emit(d);
+            rest.push(d);
         }
     }
-    failure.unwrap_or_else(|| {
+    let failure = failure.unwrap_or_else(|| {
         Diagnostic::new(
             crate::codes::SILENT_FAILURE,
             format!("{what} failed without an error diagnostic"),
         )
-    })
+    });
+    (failure, rest)
 }
 
 /// The bounds of a query command run by the viewer server.
