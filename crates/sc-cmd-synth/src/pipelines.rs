@@ -15,10 +15,10 @@ use crate::lower::LowerCmd;
 use crate::map::MapCmd;
 use crate::remove_unread::RemoveUnreadCmd;
 use crate::tie::InsertTiesCmd;
-use crate::uniquify::{Uniquify, UniquifyCmd};
+use crate::uniquify::UniquifyCmd;
 use sc_synth::{
     Canonicalize, ClockGating, Dce, FfExtract, Gvn, InsertTies, LogicOpt, Lower, ResourceShare,
-    Scan, Scorr, SeqConstprop, Techmap, WidthReduce, netlist_codes, runner_codes, techmap_codes,
+    Scan, Scorr, SeqConstprop, Techmap, Uniquify, WidthReduce, netlist_codes, runner_codes, techmap_codes,
 };
 
 /// The default pipeline of every command of this crate that runs passes.

@@ -21,12 +21,11 @@ use sc_pass::{IrKind, Item, NoCheck, PassSpec, Pipeline, run_pass, run_transitio
 use sc_synth::host::{WordText, host_env};
 use sc_synth::netlist::with_subject;
 use sc_synth::{
-    BitSubject, DatapathKnobs, DontUse, Lower, LowerOpts, LowerRefinement, MapKnobs, MatchLib,
+    BitSubject, Uniquify, DatapathKnobs, DontUse, Lower, LowerOpts, LowerRefinement, MapKnobs, MatchLib,
     WordSubject,
 };
 
 use crate::datapath_pass::Datapath as DatapathPass;
-use crate::uniquify::Uniquify;
 
 /// The netlist passes of this crate that can run on a text.
 pub const NETLIST_PASSES: &[sc_pass::PassMeta] = &[Uniquify::META];

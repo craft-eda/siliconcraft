@@ -98,7 +98,7 @@
 "sc-dft" = ["sc-sat", "sc-replay"]
 "sc-floorplan" = ["sc-drc"]
 "sc-macro" = ["sc-floorplan", "sc-place"]
-"sc-synth" = ["sc-sat", "sc-check", "sc-dft", "sc-logic"]
+"sc-synth" = ["sc-sat", "sc-check", "sc-dft", "sc-logic", "sc-power-intent"]
 "sc-cmd-synth" = ["sc-cmd-timing"]
 "sc-cmd-timing" = ["sc-cmd-io"]
 "sc-route" = ["sc-sat", "sc-drc"]
@@ -180,6 +180,13 @@ modules = [
 ]
 # The files of `modules` that may hold commands (`db.migrate`).
 commands = ["builtin.rs"]
+
+# The files of a command crate that hold a pass for now, as `<crate>/<path from src>`. Each entry
+# names the issue that removes it.
+[app.pass-exceptions]
+# The pass `datapath` runs the remap loop of `sc-opt` on trial maps, and that loop is not in
+# `sc_opt::engine` yet. Remove the entry when it moves there (issue #1660).
+"sc-cmd-synth/datapath_pass.rs" = "#1660"
 
 # Places that are still in `sc-app` and move to a command crate or a domain crate, each with the
 # slice that moves it. They may hold commands until they move.

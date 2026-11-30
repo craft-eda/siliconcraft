@@ -23,7 +23,6 @@ sc-io = { path = "../sc-io" }
 sc-kernel = { path = "../sc-kernel" }
 sc-opt = { path = "../sc-opt" }
 sc-pass = { path = "../sc-pass" }
-sc-power-intent = { path = "../sc-power-intent" }
 sc-sat = { path = "../sc-sat" }
 sc-stil = { path = "../sc-stil" }
 sc-synth = { path = "../sc-synth" }

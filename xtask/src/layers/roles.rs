@@ -45,6 +45,10 @@ pub(super) struct App {
     /// The entries that still have to move, with the slice that moves each.
     #[serde(default)]
     pub pending: BTreeMap<String, String>,
+    /// The files of a command crate that may hold a pass until it moves down, as
+    /// `<crate>/<path from src>`, each with the reason and the issue that removes the entry.
+    #[serde(default, rename = "pass-exceptions")]
+    pub pass_exceptions: BTreeMap<String, String>,
 }
 
 /// The roles a trait gives. The text is what a finding prints.
@@ -136,6 +140,10 @@ impl FileCtx<'_> {
 
     fn may_hold_passes(&self) -> bool {
         self.app.pass_layers.contains(&self.layer)
+            || self
+                .app
+                .pass_exceptions
+                .contains_key(&format!("{}/{}", self.krate, self.rel))
     }
 }
 
@@ -642,6 +650,16 @@ mod tests {
             Vec::<String>::new()
         );
         assert_eq!(scan("sc-pass", 2, "run.rs", PASS), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_pass_exception_covers_its_file_only() {
+        assert_eq!(
+            scan("sc-cmd-synth", 4, "datapath_pass.rs", PASS),
+            Vec::<String>::new()
+        );
+        assert_eq!(scan("sc-cmd-synth", 4, "datapath.rs", PASS).len(), 1);
+        assert_eq!(scan("sc-cmd-pass", 4, "datapath_pass.rs", PASS).len(), 1);
     }
 
     #[test]
