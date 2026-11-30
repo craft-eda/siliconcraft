@@ -277,11 +277,11 @@ pub fn scope_ordinals(ir: &BitIr, m: sc_bit::BModuleId) -> Vec<u32> {
     let mut path: Vec<String> = Vec::with_capacity(parents.len());
     for (k, &p) in parents.iter().enumerate() {
         let up = if p == u32::MAX || p as usize >= k {
-            String::new()
+            ""
         } else {
-            path[p as usize].clone()
+            path[p as usize].as_str()
         };
-        path.push(format!("{up}/{}", ir.str(names[k])));
+        path.push(sc_core::hier_name::object_parts(up, ir.str(names[k])).concat());
     }
     let mut by_path: Vec<u32> = (0..to32(path.len())).collect();
     by_path.sort_unstable_by(|&a, &b| path[a as usize].cmp(&path[b as usize]).then(a.cmp(&b)));

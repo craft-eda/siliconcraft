@@ -305,7 +305,13 @@ pub fn supply_nets(snap: &Snapshot, nets: &[Supply]) -> Result<SupplyPlan, Diagn
                 unconnected += 1;
                 unconnected_names.insert(pin.clone());
                 if listed.len() < LISTED {
-                    listed.push(format!("{}/{pin}", d.name(*d.insts.name.get(inst.raw()))));
+                    listed.push(
+                        sc_core::hier_name::object_parts(
+                            d.name(*d.insts.name.get(inst.raw())),
+                            pin,
+                        )
+                        .concat(),
+                    );
                 }
                 continue;
             };

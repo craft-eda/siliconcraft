@@ -31,7 +31,7 @@ pub(super) const KEY: u8 = b'5';
 /// `InvalidParams` when it is not one or two numbers.
 pub(super) fn parse(name: &str) -> Result<(u32, Option<u32>), Error> {
     let bad = || invalid("a ctree reference is `ctree:<tree>` or `ctree:<tree>/<node>`");
-    let (t, n) = match name.split_once('/') {
+    let (t, n) = match sc_core::hier_name::split_pin(name) {
         Some((t, n)) => (t, Some(n)),
         None => (name, None),
     };
@@ -43,7 +43,7 @@ pub(super) fn parse(name: &str) -> Result<(u32, Option<u32>), Error> {
 /// The text of a node after `ctree:`.
 #[must_use]
 pub(super) fn name(tree: u32, node: u32) -> String {
-    format!("{tree}/{node}")
+    sc_core::hier_name::object_parts(&tree.to_string(), &node.to_string()).concat()
 }
 
 /// The live clock tree record of the design.

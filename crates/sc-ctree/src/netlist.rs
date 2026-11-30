@@ -104,7 +104,7 @@ pub fn resolve_names(d: &Design, names: &[String]) -> std::collections::BTreeMap
     let cells: BTreeSet<&str> = want
         .iter()
         .filter(|w| !found.contains_key(**w))
-        .filter_map(|w| w.rsplit_once('/').map(|(c, _)| c))
+        .filter_map(|w| sc_core::hier_name::split_pin(w).map(|(c, _)| c))
         .collect();
     if !cells.is_empty() {
         for i in 0..d.insts.len() {
@@ -116,7 +116,9 @@ pub fn resolve_names(d: &Design, names: &[String]) -> std::collections::BTreeMap
                 continue;
             }
             for p in inst_pins(d, InstId::new(i)) {
-                let full = format!("{name}/{}", d.name(*d.pins.port.get(p.raw())));
+                let full =
+                    sc_core::hier_name::object_parts(name, d.name(*d.pins.port.get(p.raw())))
+                        .concat();
                 if want.contains(full.as_str()) {
                     found.entry(full).or_insert(Obj::Pin(p));
                 }
@@ -329,5 +331,37 @@ impl<'a> View<'a> {
             }
             Obj::Point => Point { x: 0, y: 0 },
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "test code")]
+mod tests {
+    use sc_db::{Db, MasterRef, PortDir};
+
+    use super::{Obj, resolve_names};
+
+    #[test]
+    fn resolve_names_round_trips_flat_generate_pin() {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let top = t.add_module("top");
+        let leaf = t.add_module("DFF");
+        t.set_top(Some(top)).unwrap();
+        let clk = t.add_net("clk", top).unwrap();
+        let p_clk = t.add_port(top, "clk", None, PortDir::Input).unwrap();
+        t.connect_port(p_clk, Some(clk)).unwrap();
+        let cell = t
+            .add_inst("g[0].u/x", top, MasterRef::Module(leaf))
+            .unwrap();
+        let ck = t.add_pin(cell, "CK").unwrap();
+        t.connect(ck, Some(clk)).unwrap();
+        let _ = t.commit("init");
+
+        let snap = db.snapshot();
+        let want = vec!["clk".to_owned(), "g[0].u/x/CK".to_owned()];
+        let found = resolve_names(&snap.design, &want);
+        assert_eq!(found.get("clk"), Some(&Obj::Port(p_clk)));
+        assert_eq!(found.get("g[0].u/x/CK"), Some(&Obj::Pin(ck)));
     }
 }
