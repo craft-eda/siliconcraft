@@ -38,7 +38,7 @@ use super::model::{
 use crate::common::{World, flat, inst};
 
 /// The driver of every net: `buf_2`.
-const DRIVER_CELL: usize = 1;
+pub const DRIVER_CELL: usize = 1;
 /// The floor of the recovery cases below the best required time, in ps.
 const FLOOR_BELOW_BEST_PS: f64 = 10.0;
 const SEED: u64 = 0x0A11_CE5E;
@@ -76,7 +76,7 @@ pub fn par_map<T: Sync, R: Send + PartialEq + std::fmt::Debug>(
 }
 
 /// The tree of stages of a solution of the program.
-fn solution_tree(sol: &Solution, terms: &[Term], bufs: &[BufferCell], drv: LibCellId) -> StageTree {
+pub fn solution_tree(sol: &Solution, terms: &[Term], bufs: &[BufferCell], drv: LibCellId) -> StageTree {
     let mut root_sinks = Vec::new();
     let mut stages: Vec<BufStage> = Vec::new();
     let mut stack: Vec<(u32, Option<usize>)> = vec![(sol.root, None)];
@@ -139,11 +139,11 @@ struct Got {
     miss: bool,
 }
 
-fn shape_of(net: &Net) -> Shape {
+pub fn shape_of(net: &Net) -> Shape {
     Shape::new(ENTRY, &net.terms, &knobs(net.step), Lut::load().unwrap())
 }
 
-fn dp_tree(m: &Sky, net: &Net) -> f64 {
+pub fn dp_tree(m: &Sky, net: &Net) -> f64 {
     let bufs = m.buffers(&net.pick);
     let k = knobs(net.step);
     let shape = shape_of(net);
@@ -294,9 +294,16 @@ fn recover_on_random_nets_against_the_least_width() {
     );
 }
 
-/// The planner of `opt.rebuffer` on an unbuffered net: the timing tree it keeps.
-fn plan_best(m: &Sky, net: &Net) -> f64 {
-    let bufs = m.buffers(&net.pick);
+/// The planner of `opt.rebuffer` on a net with the old tree `old` (`None`: no buffer), the
+/// driver cell `drv`, the slack of the old tree `slack_old` and the buffers `bufs`.
+pub fn plan_with_old(
+    m: &Sky,
+    net: &Net,
+    bufs: &[BufferCell],
+    drv: usize,
+    old: Option<StageTree>,
+    slack_old: f64,
+) -> sc_opt::rebuffer::NetPlan {
     let leaves: Vec<Term> = net
         .terms
         .iter()
@@ -307,7 +314,7 @@ fn plan_best(m: &Sky, net: &Net) -> f64 {
         })
         .collect();
     let root = RootStage {
-        cell: LibCellId::new(DRIVER_CELL as u32),
+        cell: LibCellId::new(drv as u32),
         out_pin: 0,
         driver: 0,
         port: None,
@@ -333,24 +340,24 @@ fn plan_best(m: &Sky, net: &Net) -> f64 {
         tree_insts: Vec::new(),
         leaves,
         entry: ENTRY,
-        source: Source::Driver(driver(DRIVER_CELL)),
+        source: Source::Driver(driver(drv)),
         root: RootStage {
             sinks: Vec::new(),
             ..root.clone()
         },
-        old: StageTree {
+        old: old.unwrap_or(StageTree {
             root,
             bufs: Vec::new(),
-        },
-        slack_old: 0.0,
-        buffers: &bufs,
+        }),
+        slack_old,
+        buffers: bufs,
         knobs: knobs(net.step),
         model: m,
         in_slew_ps: Some(SLEW_PS),
         recover_margin_ps: 0.0,
         isolate: true,
     };
-    let p = plan_net_with(
+    plan_net_with(
         &c,
         &Strip {
             hier: &hier,
@@ -359,8 +366,16 @@ fn plan_best(m: &Sky, net: &Net) -> f64 {
         },
         RECOVER_SKIP_WORK,
     )
-    .unwrap();
-    p.best.unwrap().q_root
+    .unwrap()
+}
+
+/// The timing tree of the planner on an unbuffered net.
+fn plan_best(m: &Sky, net: &Net) -> f64 {
+    let bufs = m.buffers(&net.pick);
+    plan_with_old(m, net, &bufs, DRIVER_CELL, None, 0.0)
+        .best
+        .unwrap()
+        .q_root
 }
 
 #[test]
@@ -379,6 +394,12 @@ fn the_rebuffer_planner_on_random_nets_against_the_exhaustive_best() {
 /// The tree builder with the program as its builder, on a design of one driver and `n` sinks:
 /// the required time of the tree it plans, by `evaluate`.
 fn build_tree(m: &Sky, net: &Net) -> f64 {
+    build_with(m, net, &m.buffers(&net.pick), DRIVER_CELL).0
+}
+
+/// The tree builder on `net` with `bufs` and the driver cell `drv`: the required time of its tree
+/// and the number of buffers it planned.
+pub fn build_with(m: &Sky, net: &Net, bufs: &[BufferCell], drv: usize) -> (f64, usize) {
     let mut w = World::new();
     let mut t = w.db.begin();
     let top = t.add_module("top");
@@ -396,7 +417,6 @@ fn build_tree(m: &Sky, net: &Net) -> f64 {
     assert_eq!(segs.segs.len(), 1);
     let seg = &segs.segs[0];
     // Sink `i` of the segment is the terminal `i` (the segment lists the pins in pin order).
-    let bufs = m.buffers(&net.pick);
     let input = NetInput {
         net_name: "a".into(),
         segs: &segs,
@@ -409,33 +429,45 @@ fn build_tree(m: &Sky, net: &Net) -> f64 {
             parent_inst: None,
             port_out: Vec::new(),
         }],
-        driver: Some(driver(DRIVER_CELL)),
-        buffers: bufs.clone(),
+        driver: Some(driver(drv)),
+        buffers: bufs.to_vec(),
         model: m,
         knobs: knobs(net.step),
         root_stage: false,
     };
     let b = build_net(&input).unwrap();
     // Rebuild the tree of stages from the plan.
-    let plan = &b.plan;
     let index_of: BTreeMap<PinId, usize> =
         seg.sinks.iter().enumerate().map(|(i, p)| (*p, i)).collect();
-    let mut net_of: Vec<NetRef> = vec![NetRef::Existing(a); net.terms.len()];
+    let tree = plan_stage_tree(
+        net,
+        &b.plan,
+        a,
+        &|p| index_of[&p],
+        bufs,
+        LibCellId::new(drv as u32),
+    );
+    (evaluate(m, &tree).unwrap().q_root, b.plan.buffers.len())
+}
+
+/// The tree of stages a plan makes of the net: the pins that no move names stay on `root`.
+pub fn plan_stage_tree(
+    net: &Net,
+    plan: &sc_opt::BufferPlan,
+    root: sc_core::id::NetId,
+    index_of: &dyn Fn(PinId) -> usize,
+    bufs: &[BufferCell],
+    drv: LibCellId,
+) -> StageTree {
+    let mut net_of: Vec<NetRef> = vec![NetRef::Existing(root); net.terms.len()];
     for mv in &plan.moves {
-        net_of[index_of[&mv.pin]] = mv.to;
+        net_of[index_of(mv.pin)] = mv.to;
     }
     let mut stages: Vec<BufStage> = Vec::new();
-    let sinks = items(
-        NetRef::Existing(a),
-        net,
-        plan,
-        &net_of,
-        &bufs,
-        &mut stages,
-    );
-    let tree = StageTree {
+    let sinks = items(NetRef::Existing(root), net, plan, &net_of, bufs, &mut stages);
+    StageTree {
         root: RootStage {
-            cell: LibCellId::new(DRIVER_CELL as u32),
+            cell: drv,
             out_pin: 0,
             driver: 0,
             port: None,
@@ -443,8 +475,7 @@ fn build_tree(m: &Sky, net: &Net) -> f64 {
             sinks,
         },
         bufs: stages,
-    };
-    evaluate(m, &tree).unwrap().q_root
+    }
 }
 
 fn items(

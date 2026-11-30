@@ -11,7 +11,49 @@
 # required times (`dp-*`, `plan-*`, `build-*`) are in ps, larger is better; `recover-*` is the
 # width in sites of the tree kept at a floor, smaller is better (a tree that misses the floor
 # counts as the best width and is counted in `recover-floor-misses`).
+# `*-buffers` and `rebuild-*` are counts (smaller is better); `upsize-q` is a required time in ps.
 
+[[case]]
+name = "upsize-q"
+today = -788.533
+best = -196.771
+source = "exhaustive search over the driver sizes and the trees of at most one buffer"
+
+[[case]]
+name = "needless-plan-buffers"
+today = 0.000
+best = 0.000
+source = "construction, confirmed by exhaustive search"
+
+[[case]]
+name = "nobuf-dp-buffers"
+today = 0.000
+best = 0.000
+source = "construction, confirmed by exhaustive search"
+
+[[case]]
+name = "nobuf-plan-buffers"
+today = 0.000
+best = 0.000
+source = "construction, confirmed by exhaustive search"
+
+[[case]]
+name = "nobuf-build-buffers"
+today = 0.000
+best = 0.000
+source = "construction, confirmed by exhaustive search"
+
+[[case]]
+name = "rebuild-sites"
+today = 14.000
+best = 8.000
+source = "exhaustive search of the grid, least width then fewest buffers on a path at the floor"
+
+[[case]]
+name = "rebuild-path-buffers"
+today = 3.000
+best = 2.000
+source = "exhaustive search of the grid, least width then fewest buffers on a path at the floor"
 
 [[case]]
 name = "recover-floor-misses"
@@ -282,3 +324,9 @@ name = "build-12-sinks"
 today = -3448.893
 best = -3376.098
 source = "exhaustive search of the grid, judged by tree::evaluate"
+
+[[case]]
+name = "needless-remove-buffers"
+today = 0.000
+best = 0.000
+source = "construction: the planted buffer is the only one added"

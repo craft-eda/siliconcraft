@@ -395,7 +395,7 @@ pub fn exhaust(
     bufs: &[BufferCell],
     sl: &[Slot],
     driver_cell: LibCellId,
-    mut visit: impl FnMut(&TreeEval),
+    mut visit: impl FnMut(&TreeEval, &StageTree),
 ) {
     let nb = bufs.len() + 1;
     let total = nb.pow(sl.len() as u32);
@@ -409,7 +409,7 @@ pub fn exhaust(
             })
             .collect();
         let t = tree_of(shape, terms, bufs, sl, &assign, driver_cell);
-        visit(&evaluate(m, &t).unwrap());
+        visit(&evaluate(m, &t).unwrap(), &t);
     }
 }
 
@@ -424,7 +424,7 @@ pub fn best_of(
     driver_cell: LibCellId,
 ) -> Best {
     let mut all: Vec<(f64, u64)> = Vec::new();
-    exhaust(m, shape, terms, bufs, sl, driver_cell, |e| {
+    exhaust(m, shape, terms, bufs, sl, driver_cell, |e, _| {
         all.push((e.q_root, e.area_sites));
     });
     let q = all.iter().map(|a| a.0).fold(f64::NEG_INFINITY, f64::max);
@@ -453,7 +453,7 @@ pub fn least_sites_at(
     floor: f64,
 ) -> Option<u64> {
     let mut best: Option<u64> = None;
-    exhaust(m, shape, terms, bufs, sl, driver_cell, |e| {
+    exhaust(m, shape, terms, bufs, sl, driver_cell, |e, _| {
         if e.q_root >= floor && best.is_none_or(|b| e.area_sites < b) {
             best = Some(e.area_sites);
         }
