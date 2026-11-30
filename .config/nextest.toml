@@ -11,3 +11,7 @@ default-filter = "not (package(sc-synth) & binary(it) & test(/^(lower_arith|lowe
 [profile.nightly]
 inherits = "default"
 default-filter = "all()"
+
+# The nightly report has its own path, so the test cache reads the report of the profile it ran.
+[profile.nightly.junit]
+path = "junit.xml"

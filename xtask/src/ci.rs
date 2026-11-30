@@ -261,6 +261,13 @@ fn test_env(icd: Option<&str>) -> Vec<(&str, &str)> {
     env
 }
 
+/// The nextest profile of the test steps: the full run (nightly) uses `nightly`, which also runs
+/// the slow tests that the default profile leaves out (`.config/nextest.toml`); an affected run
+/// keeps `default`.
+fn test_profile(sel: &Selection) -> &'static str {
+    if sel.is_full() { "nightly" } else { "default" }
+}
+
 /// The cargo steps: lint, build checks, rustdoc, unused dependencies and tests.
 fn cargo_checks(root: &Path, sel: &Selection, scope: &Scope, cache: bool) -> Result<()> {
     let icd = std::env::var("SC_LVP_ICD").ok();
@@ -294,7 +301,7 @@ fn cargo_checks(root: &Path, sel: &Selection, scope: &Scope, cache: bool) -> Res
     cmd::run("cargo-machete", &[])?;
     let tested = Scope::tested(sel);
     if !tested.is_empty() {
-        testcache::nextest(root, &tested.args(), &[], &seed, cache)?;
+        testcache::nextest(root, &tested.args(), &[], &seed, cache, test_profile(sel))?;
     }
     Ok(())
 }
@@ -384,7 +391,7 @@ fn feature_variants(
     for (krate, variants) in VARIANTS {
         let scope = ["-p".to_owned(), krate.to_owned()];
         for features in variants.iter().filter(|f| !f.contains(&"tracy")) {
-            testcache::nextest(root, &scope, features, seed, cache)?;
+            testcache::nextest(root, &scope, features, seed, cache, test_profile(sel))?;
         }
     }
     Ok(())
@@ -538,6 +545,27 @@ mod tests {
         let table: Vec<(&str, usize)> = VARIANTS.iter().map(|(c, v)| (*c, v.len())).collect();
         assert_eq!(table, [("sc-app", 2), ("sc-cli", 3)]);
         assert!(VARIANTS[1].1.contains(&&["--features", "highlight"][..]));
+    }
+
+    /// The full run passes the nightly profile to the test steps, so the slow tests run; an
+    /// affected run keeps the default profile. The profile names a section of the config.
+    #[test]
+    fn the_full_run_tests_with_the_nightly_profile() {
+        let ws = affected::Workspace::default();
+        let full = affected::full_selection(&ws, vec!["--full".into()]);
+        assert!(full.is_full());
+        assert_eq!(test_profile(&full), "nightly");
+        let part = Selection {
+            crates: ["a".to_owned()].into(),
+            ..Selection::default()
+        };
+        assert!(!part.is_full());
+        assert_eq!(test_profile(&part), "default");
+        let cfg = std::fs::read_to_string(crate::workspace_root().join(".config/nextest.toml"))
+            .unwrap();
+        for p in [test_profile(&full), test_profile(&part)] {
+            assert!(cfg.contains(&format!("[profile.{p}")), "{p}");
+        }
     }
 
     #[test]

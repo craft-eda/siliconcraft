@@ -398,14 +398,20 @@ impl Store {
 /// Runs `cargo nextest run <scope> <extra> --locked --no-tests=pass --no-fail-fast` for the
 /// binaries whose key has not passed yet, and records the binaries that the `JUnit` report shows
 /// as passed, also when the run failed.
+///
+/// `profile` is the nextest profile (`default`, or `nightly` for the full run, which also runs
+/// the slow tests). It is part of the run key, so a result of one profile never stands for the
+/// other, and the report is the one of that profile ([`junit_file`]).
 pub fn nextest(
     root: &Path,
     scope: &[String],
     extra: &[&str],
     env: &[(&str, &str)],
     enabled: bool,
+    profile: &str,
 ) -> Result<()> {
     let mut run_args: Vec<String> = vec!["nextest".into(), "run".into()];
+    run_args.extend(profile_args(profile));
     run_args.extend(scope.iter().cloned());
     run_args.extend(extra.iter().map(|s| (*s).to_owned()));
     run_args.extend(["--locked".into(), "--no-tests=pass".into()]);
@@ -424,6 +430,7 @@ pub fn nextest(
         return go(None);
     }
     let mut list: Vec<String> = vec!["nextest".into(), "list".into()];
+    list.extend(profile_args(profile));
     list.extend(scope.iter().cloned());
     list.extend(extra.iter().map(|s| (*s).to_owned()));
     list.extend(
@@ -482,7 +489,7 @@ pub fn nextest(
     let names: Vec<&str> = todo.iter().map(|(b, _)| b.id.as_str()).collect();
     eprintln!("ci: test cache: running {}", names.join(" "));
     let ids: Vec<&str> = cached.iter().map(|b| b.id.as_str()).collect();
-    let report = root.join(JUNIT_FILE);
+    let report = root.join(junit_file(profile));
     // A report of an earlier run must not be taken for this one.
     let _ = fs::remove_file(&report);
     let outcome = go((!ids.is_empty()).then(|| exclude_filter(&ids)));
@@ -505,10 +512,21 @@ pub fn nextest(
     )
 }
 
-/// Where nextest writes the `JUnit` report of the `default` profile (`[profile.default.junit]`
-/// in `.config/nextest.toml`), relative to the workspace root: nextest's `store.dir` is
+/// The arguments that select the profile: none for `default`.
+fn profile_args(profile: &str) -> Vec<String> {
+    if profile == "default" {
+        Vec::new()
+    } else {
+        vec!["--profile".into(), profile.into()]
+    }
+}
+
+/// Where nextest writes the `JUnit` report of the profile (`[profile.<name>.junit]` in
+/// `.config/nextest.toml`), relative to the workspace root: nextest's `store.dir` is
 /// `target/nextest` under the workspace root, whatever `CARGO_TARGET_DIR` says.
-const JUNIT_FILE: &str = "target/nextest/default/junit.xml";
+fn junit_file(profile: &str) -> String {
+    format!("target/nextest/{profile}/junit.xml")
+}
 
 /// The value of attribute `name` in the tag text `tag`.
 fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
@@ -855,7 +873,17 @@ mod tests {
         assert!(cfg.contains("[profile.default.junit]"), "{cfg}");
         assert!(cfg.contains("path = \"junit.xml\""), "{cfg}");
         assert!(!cfg.contains("[store]"), "{cfg}");
-        assert_eq!(JUNIT_FILE, "target/nextest/default/junit.xml");
+        assert_eq!(junit_file("default"), "target/nextest/default/junit.xml");
+        // The nightly profile writes its own report, and the config says so.
+        assert!(cfg.contains("[profile.nightly.junit]"), "{cfg}");
+        assert_eq!(junit_file("nightly"), "target/nextest/nightly/junit.xml");
+    }
+
+    /// The default profile adds no argument; another one names itself.
+    #[test]
+    fn a_profile_other_than_default_is_an_argument() {
+        assert!(profile_args("default").is_empty());
+        assert_eq!(profile_args("nightly"), ["--profile", "nightly"]);
     }
 
     #[test]
