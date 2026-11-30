@@ -2620,7 +2620,10 @@ fn drop_unread(
     (top, blanked): (&str, &mut Blanked),
     boundaries: &[BModuleId],
 ) -> u64 {
-    let kept = register_roots(gold, imp, by_name);
+    let mut kept = register_roots(gold, imp, by_name);
+    // A register that the RTL keeps is read whatever the netlist has: if the netlist lacks it
+    // the comparison reports it.
+    kept.extend(crate::keep_mark::kept_roots(gold));
     // One walk across the instance tree: an instance input is read only when the callee reads
     // the port bit, and an output of a callee only when an instance output of it is read. The
     // top of the netlist (and every module nothing instantiates) is read at its outputs.

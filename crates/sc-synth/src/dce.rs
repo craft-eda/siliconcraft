@@ -295,8 +295,9 @@ fn unread_to_remove(
     tops: &[BModuleId],
     kept: &[BModuleId],
 ) -> Result<Vec<NodeId>, Diagnostic> {
-    let local = ir.unread_nodes()?;
-    let across = ir.unread_nodes_across_kept(&[], tops, kept)?;
+    let roots = crate::keep_mark::kept_roots(ir);
+    let local = ir.unread_nodes_with_roots(&roots)?;
+    let across = ir.unread_nodes_across_kept(&roots, tops, kept)?;
     let mut with_register: BTreeSet<u32> = BTreeSet::new();
     for &n in &across {
         if ir.node_kind(n).is_seq()
@@ -412,7 +413,11 @@ impl Check<BitSubject> for BitRefinement {
         // Soundness: whatever the pass removed, the walk across the instance tree, run again
         // on the input, finds unread. An instance input or output port bit that is connected
         // to 0 afterwards is read by nobody then, so connecting it changes nothing observable.
-        let across = b.unread_nodes_across_kept(&[], &before.tops, &before.kept)?;
+        let across = b.unread_nodes_across_kept(
+            &crate::keep_mark::kept_roots(b),
+            &before.tops,
+            &before.kept,
+        )?;
         if let Some(n) = removed.iter().find(|n| across.binary_search(n).is_err()) {
             return Err(Diagnostic::new(
                 SYN0607,

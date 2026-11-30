@@ -121,6 +121,13 @@ fn netlist(reg: &Registry, dir: &std::path::Path, lib: &str, text: &str) -> Ctx 
         20,
         Point { x: 460, y: 0 },
     );
+    // The cells of these netlists have no readers; the stage `ties` must keep them.
+    let insts = t.design().insts.len();
+    for i in (0..insts).map(sc_core::id::InstId::new) {
+        if t.design().insts.is_alive(i) {
+            t.set_inst_keep(i, true).unwrap();
+        }
+    }
     let _ = t.commit("floorplan");
     let _ = ctx.env.events.take_sorted();
     ctx
@@ -175,6 +182,7 @@ fn verilog_constants_reach_def() {
     assert_eq!(
         out,
         json!({
+            "unread_instances": 0,
             "ties_low": 1,
             "ties_high": 1,
             "ties_both": 1,

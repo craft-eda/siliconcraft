@@ -8,7 +8,7 @@
 //! Bit, Bit to netlist). The hosted passes are declared in `pipelines.rs`, and a `pipeline`
 //! key of the step names them as one text with a segment for each IR:
 //! `word(lower),bit(seq_constprop,scorr,dce,logic_opt,clock_gating,datapath,techmap),
-//! netlist(uniquify,insert_ties)` (the pass `scan` is in the text only with `scan` on). A
+//! netlist(uniquify,netlist_dce,insert_ties)` (the pass `scan` is in the text only with `scan` on). A
 //! pass that the text leaves out does not run, except `lower` and `techmap`, which change the
 //! IR and which the text must name. What a stage does besides its passes (the merge and the
 //! copy of the instances after `lower`, the output counts) edits the design and is the body of

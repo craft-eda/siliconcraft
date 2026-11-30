@@ -1250,6 +1250,9 @@ impl Mw<'_> {
                 region,
                 stats,
             )?;
+            if ir.seq_info(seq).keep {
+                txn.set_inst_keep(inst, true)?;
+            }
             let master = self.libs.master(cell);
             let bound = self.libs.master(b.cell);
             let by_name = |idx: u16| -> Result<u16, Diagnostic> {

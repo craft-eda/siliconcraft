@@ -33,6 +33,7 @@ mod host;
 mod import;
 mod insert_ties;
 mod keep;
+mod keep_mark;
 mod logic_opt;
 mod lower;
 mod lower_arith;

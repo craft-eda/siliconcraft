@@ -82,6 +82,7 @@ impl Lowerer<'_> {
             .word
             .value_width(ValueId::new(self.word.op_results(op).start));
         let names = self.element_names(op, width)?;
+        let keep = self.word.op_keep(op);
         let clk = self.operand(md, args[0])?[0];
         let mut i = 2;
         let en = if shape.enable {
@@ -176,6 +177,9 @@ impl Lowerer<'_> {
                 }
             }
             let (seq, q) = self.bit.dff(md.b, spec, name, dp)?;
+            if keep {
+                self.bit.set_seq_keep(seq, true);
+            }
             md.late.push(Late {
                 seq,
                 value: args[1],
@@ -197,10 +201,14 @@ impl Lowerer<'_> {
             .word
             .value_width(ValueId::new(self.word.op_results(op).start));
         let names = self.element_names(op, width)?;
+        let keep = self.word.op_keep(op);
         let en = self.operand(md, args[0])?[0];
         let mut out = Vec::with_capacity(width as usize);
         for (k, name) in names.iter().enumerate() {
             let (seq, q) = self.bit.latch(md.b, en, Lit::FALSE, name, dp)?;
+            if keep {
+                self.bit.set_seq_keep(seq, true);
+            }
             md.late.push(Late {
                 seq,
                 value: args[1],

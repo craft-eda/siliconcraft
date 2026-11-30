@@ -1,0 +1,22 @@
+# RUN: bit(dce)
+sc.bit 1
+module "top" {
+  %1 = input "a" 0
+  %2 = input "b" 0
+  %3 = input "clk" 0
+  %4 = and %1, %2
+  %5 = dff "kept" clk %3 d %4 keep
+  %6 = dff "dead" clk %3 d %4
+  %7 = dff "live" clk %3 d %1
+  output "y" 0 %7
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "top" {
+# CHECK-NEXT:   %1 = input "a" 0
+# CHECK-NEXT:   %2 = input "b" 0
+# CHECK-NEXT:   %3 = input "clk" 0
+# CHECK-NEXT:   %4 = and %1, %2
+# CHECK-NEXT:   %5 = dff "kept" clk %3 d %4 keep
+# CHECK-NEXT:   %6 = dff "live" clk %3 d %1
+# CHECK-NEXT:   output "y" 0 %6
+# CHECK-NEXT: }

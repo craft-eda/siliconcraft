@@ -555,6 +555,9 @@ pub const SYN1606: Code = Code::error("SYN1606");
 /// The commit of a netlist pass could not be taken back or its journal mark released.
 pub const SYN1607: Code = Code::error("SYN1607");
 
+/// The pass `netlist_dce` removed instances that nothing reads.
+pub const SYN1608: Code = Code::note("SYN1608");
+
 /// The library has no tie cell for a constant that the design uses.
 pub const TIE_NO_CELL: Code = Code::error("APP0901");
 /// The tie cell named by the `tie.cell` knob does not give a needed constant.
@@ -1850,6 +1853,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1607,
         summary: "the commit of a netlist pass could not be taken back",
         explanation: "A pass on the netlist ran on a mark of the journal of the database. After a failed pass the mark could not take the commit back, or after a good pass the mark could not be released: the journal no longer holds the groups of the mark. This is an internal fault. For a failed pass, its message says that the rollback failed, so the database may hold the commit of that pass; for a good pass, the pass fails with this code and its commit stays. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1608,
+        summary: "instances that nothing reads were removed from the netlist",
+        explanation: "The pass `netlist_dce` removed instances of library cells that no pin, port or marked instance reads, with what only they read: flops and gates that became unread after the map, a remap or a repair. One note for each module, with the number removed and the first names. An instance that the RTL keeps (`(* keep *)`) or that the constraints mark `set_dont_touch`, and what it reads, stays; so does an instance of a module, a macro, a pad and a cell with a special purpose. Severity: note.",
     },
     CodeInfo {
         code: TIE_NO_CELL,
