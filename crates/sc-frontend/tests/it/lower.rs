@@ -374,6 +374,12 @@ fn ff_async_reset() -> Exchange {
 
 /// `always_ff @(posedge clk) q <= d;` on 4 bits, with `(* keep *)` on `q` when `keep` is set.
 fn ff_keep(keep: bool) -> Exchange {
+    ff_keep_on(keep, false)
+}
+
+/// As [`ff_keep`], with `(* keep *)` on the input `d` too when `keep_input` is set: a signal
+/// that no register holds.
+fn ff_keep_on(keep: bool, keep_input: bool) -> Exchange {
     let mut b = ExBuilder::new();
     let (t1, t4) = (b.bits(1, false, false), b.bits(4, false, false));
     let mut m = b.module("ff");
@@ -382,6 +388,9 @@ fn ff_keep(keep: bool) -> Exchange {
     let q = m.output("q", t4);
     if keep {
         m.set_keep(q);
+    }
+    if keep_input {
+        m.set_keep(d);
     }
     let rd = m.refv(d);
     let lq = m.refv(q);
@@ -405,6 +414,29 @@ fn keep_on_a_variable_is_the_keep_flag_of_its_register() {
     assert!(reg(&kept).contains(" keep"), "{kept}");
     assert!(!reg(&plain).contains("keep"), "{plain}");
     assert_eq!(reg(&kept).replace(" keep", ""), reg(&plain));
+}
+
+/// `keep` on a signal that no register holds has no effect: the note `RTL0276` names the signal;
+/// the register that is kept raises nothing.
+#[test]
+fn keep_on_a_signal_that_no_register_holds_is_a_note() {
+    let note = |ex: &Exchange| -> Vec<String> {
+        let l = lower(ex, &LowerOptions::defaults(), None).unwrap_or_else(|d| panic!("{d:#?}"));
+        l.diags
+            .iter()
+            .filter(|d| d.code().as_str() == "RTL0276")
+            .map(|d| d.message.clone())
+            .collect()
+    };
+    assert_eq!(note(&ff_keep(true)), Vec::<String>::new());
+    assert_eq!(note(&ff_keep(false)), Vec::<String>::new());
+    let got = note(&ff_keep_on(true, true));
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(
+        got[0].starts_with("`d` is declared with `keep`"),
+        "{}",
+        got[0]
+    );
 }
 
 /// The recorded cases whose Word IR makes the verifier raise a diagnostic, with its code. Every

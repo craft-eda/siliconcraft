@@ -137,6 +137,9 @@ pub(crate) struct Cx<'a> {
     /// The answers of `split::root_bit` for the ops built so far (ops do not change once built,
     /// and a placeholder is its own signal), one cache per module.
     pub roots: BTreeMap<(u32, u32), (u32, u32)>,
+    /// The variables whose register or latch got the keep flag (`proc::mark_keep`), for the
+    /// note on a `keep` that no register holds.
+    pub kept: std::collections::BTreeSet<u32>,
 }
 
 /// How the lowering of an expression reads a variable.

@@ -534,6 +534,7 @@ impl Run<'_> {
             known: std::collections::BTreeMap::new(),
             known_expr: std::collections::BTreeMap::new(),
             roots: std::collections::BTreeMap::new(),
+            kept: std::collections::BTreeSet::new(),
         };
         let (plan, wire_errs) = wires::scan(&cx, &calls, &leaves);
         if !wire_errs.is_empty() {
@@ -647,6 +648,7 @@ impl Run<'_> {
             return Err(errs);
         }
         wires::build(&mut cx, &inst_ops, &plan).map_err(one)?;
+        super::proc::note_unheld_keeps(&mut cx);
         // An output port that a tri-state driver drives is a tri-state source of the instances.
         let outs_tri = tri_outputs(self.ir, m, self.tri_below);
         let tri: BTreeSet<String> = outs_tri

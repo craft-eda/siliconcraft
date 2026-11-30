@@ -22,7 +22,7 @@ pub const CONSTRUCTS: &[Construct] = sc_api::construct_table! {
     Supported("lexical", "Operators are classified in context expression."; "operator token");
     Supported("lexical", "System names are classified in context system."; "system name");
     Supported("lexical", "Compiler directives are classified in context directive."; "compiler directive");
-    Supported("lexical", "The attribute `keep` (also `keep = 1` and `keep = \"true\"`) on a variable, net or register is the flag `keep` of the register or latch it makes: no pass removes it, and the logic it needs stays."; "attribute keep");
+    Supported("lexical", "The attribute `keep` (also `keep = 1` and `keep = \"true\"`) on a variable, net or register is the flag `keep` of the register or latch it makes: no pass removes it, and the logic it needs stays. On a signal that no register or latch holds it has no effect, and the note `RTL0276` says so."; "attribute keep");
     Ignored("lexical", "Every other attribute, including full_case and parallel_case, is ignored so that the logic follows the RTL as simulated."; "attribute");
     Error("lexical", "Built-in methods act on strings, enums, arrays and classes, which are not in the exchange schema of version 1."; "built-in method call");
     Ignored("directive", "Resets directive state of the preprocessor; no effect on the logic."; "`resetall");

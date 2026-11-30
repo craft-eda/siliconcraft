@@ -244,6 +244,8 @@ pub const RTL0273: Code = Code::error("RTL0273");
 pub const RTL0274: Code = Code::error("RTL0274");
 /// A port of the module that is an input or an output is connected to an `inout` pin.
 pub const RTL0275: Code = Code::error("RTL0275");
+/// The attribute `keep` is on a signal that no register or latch holds.
+pub const RTL0276: Code = Code::note("RTL0276");
 /// A construct is ignored, folded per construct.
 pub const RTL0301: Code = Code::note("RTL0301");
 /// A construct is not supported, folded per construct.
@@ -987,6 +989,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "An `inout` pin of an instance is connected to a net that is an input or an output port of the module. A pad wire passes through `inout` ports only: a port with a direction would let the wire reach the logic of the caller, or the logic drive the wire. The message names the instance, the pin and the port. Declare the port `inout`, or connect the pin to a net that is no port. Severity: error.",
     },
     CodeInfo {
+        code: RTL0276,
+        summary: "keep on a signal that no register holds",
+        explanation: "A variable or net is declared with the attribute `keep` (`(* keep *)`, `keep = 1` or `keep = \"true\"`), and no register or latch of the lowered module holds it: it is an input, a combinational signal or a net, so there is no state to keep and the attribute has no effect. Only a register or latch gets the keep flag. The message names the signal and the location is its declaration. Move the attribute to the register, or remove it. Severity: note.",
+    },
+    CodeInfo {
         code: RTL0301,
         summary: "construct ignored",
         explanation: "The RTL uses a construct that has no effect on the synthesised logic, such as an `initial` block, a delay or a display task. The construct is skipped. There is one note per construct and context, with the number of uses and the first location. Severity: note.",
@@ -1297,6 +1304,7 @@ mod tests {
             (RTL0273, "error"),
             (RTL0274, "error"),
             (RTL0275, "error"),
+            (RTL0276, "note"),
             (SLANG_ERROR, "error"),
             (SLANG_WARNING, "warning"),
             (SLANG_NOTE, "note"),

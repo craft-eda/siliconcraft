@@ -878,13 +878,35 @@ fn op(cx: &mut Cx<'_>, spec: OpSpec<'_>, span: &Span) -> R<ValueId> {
 }
 
 /// Gives the register or latch that makes `q` the keep flag when the variable `var` is declared
-/// with `(* keep *)`.
+/// with `(* keep *)`. `q` is the result of the `reg` or `latch` op that the caller has just built
+/// (`op` never returns another value for them), so the flag cannot be refused (`WRD0103`).
 fn mark_keep(cx: &mut Cx<'_>, var: u32, q: ValueId) -> R<()> {
     if cx.md.vars.get(var as usize).is_some_and(|v| v.keep) {
         let o = cx.ir.value_op(q);
         cx.ir.set_op_keep(o, true)?;
+        cx.kept.insert(var);
     }
     Ok(())
+}
+
+/// The note `RTL0276` for each variable that is declared with `(* keep *)` and that no register
+/// or latch holds, at its declaration, in variable order.
+pub(super) fn note_unheld_keeps(cx: &mut Cx<'_>) {
+    for (i, v) in cx.md.vars.iter().enumerate() {
+        let var = u32::try_from(i).unwrap_or(u32::MAX);
+        if v.keep && !cx.kept.contains(&var) {
+            cx.diags.push(
+                Diagnostic::new(
+                    crate::codes::RTL0276,
+                    format!(
+                        "`{}` is declared with `keep`, but no register or latch holds it, so the attribute has no effect",
+                        v.name
+                    ),
+                )
+                .at(super::location(cx.ex, &v.span)),
+            );
+        }
+    }
 }
 
 fn cut(cx: &mut Cx<'_>, s: &Seg, a: u32, b: u32, span: &Span) -> R<ValueId> {
