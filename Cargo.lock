@@ -5009,6 +5009,7 @@ name = "sc-bit"
 version = "0.0.0"
 dependencies = [
  "divan",
+ "hashbrown 0.17.1",
  "proptest",
  "sc-aiger",
  "sc-alloc-probe",

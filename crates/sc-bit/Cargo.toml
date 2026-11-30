@@ -16,6 +16,7 @@ sc-aiger = { path = "../sc-aiger" }
 sc-api = { path = "../sc-api" }
 sc-core = { path = "../sc-core" }
 sc-db = { path = "../sc-db" }
+hashbrown = { version = "0.17.1", default-features = false }
 sc-irtext = { path = "../sc-irtext" }
 serde_json = { workspace = true }
 

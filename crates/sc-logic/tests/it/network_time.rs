@@ -1,28 +1,26 @@
-//! CPU time and peak memory of the operations of a logic network, one process per (impl, file).
+//! CPU time and peak memory of the operations of a logic network, one process per file.
 //!
 //! Ignored: run in a release build with `SC_LOGIC_FILES` a `,` separated list of AIGER files
 //! (the EPFL AIGs of `SC_EPFL`, job files dumped by the `record` mode of `sc_fake_abc`):
 //!
 //! `cargo nextest run --release -p sc-logic --run-ignored only network_time --no-capture`
 //!
-//! The parent test starts this test binary again for each (impl, file) with `SC_NET_CHILD` set,
-//! so the peak resident memory (`VmHWM`) of a run belongs to that pair only.
+//! The parent test starts this test binary again for each file with `SC_NET_CHILD` set,
+//! so the peak resident memory (`VmHWM`) of a run belongs to that file only.
 //!
 //! Two ways to time an operation (`SC_NET_MODE`):
 //!
 //! - `steady` (the default): the operation runs many times in the one process, each run on a fresh
 //!   copy that is made and dropped outside the timed part, after three warm-up runs. The table has
 //!   the median, the spread (90th percentile less smallest, wall time of one run) and the number
-//!   of runs. This is what D1 compares: a run that is cold (first touch of the memory, a new
+//!   of runs. A run that is cold (first touch of the memory, a new
 //!   allocator state) is not what a pass sees.
-//! - `cold`: the CPU time of the calling thread (`/proc/thread-self/schedstat`, ticks of 4 ms, so
-//!   a sample is several runs), 5 samples on fresh copies, median and spread (largest less
+//! - `cold`: the CPU time of the calling thread (`/proc/thread-self/schedstat`, the run time in ns,
+//!   but the scheduler counts it in ticks, so a sample is several runs), 5 samples on fresh copies, median and spread (largest less
 //!   smallest).
 //!
 //! The operations are generic over `Storage`, so a new storage runs the same code as the
-//! `IncAig`. One implementation, one process for each file:
-//!
-//! - `incaig`: the operations on an `IncAig`, and the conversions `from_aig` (the `Xag`), `to_inc`
+//! `IncAig`. One process for each file runs the operations on an `IncAig` and the conversions `from_aig` (the `Xag`), `to_inc`
 //!   and `from_inc`.
 //!
 //! Inputs (`SC_LOGIC_FILES`, `,` separated). An entry is a path to an AIGER file, or
@@ -270,7 +268,7 @@ fn steady<T, R>(
 }
 
 /// The CPU time of the thread over `inner` runs per sample, `REPEATS` samples. The scheduler
-/// counts CPU time in ticks of 4 ms, so a sample runs the operation until it covers a quarter of
+/// counts CPU time in coarse ticks, so a sample runs the operation until it covers a quarter of
 /// a second (`inner` comes from the wall time of one run). Returns the number of calls of
 /// `fresh`.
 fn cold<T, R>(name: &str, fresh: &mut impl FnMut() -> T, f: &mut impl FnMut(&mut T) -> R) -> usize {
@@ -304,56 +302,45 @@ fn cold<T, R>(name: &str, fresh: &mut impl FnMut() -> T, f: &mut impl FnMut(&mut
 
 /// The operations on the network type `N`: `fresh(n_inputs)` makes a network with that many inputs
 /// and no gate, `make_base` the network of the file, and `copy` an independent copy of it (one
-/// that shares no memory that a write would have to copy first). `g` is the gates of the file when
-/// the network is made from them (the rows that build it again need them).
+/// that shares no memory that a write would have to copy first). `g` is the gates of the file
+/// (the rows that build the network again need them).
 fn run<N: Storage>(
-    g: Option<&Gates>,
+    g: &Gates,
     fresh: impl Fn(u32) -> N,
     make_base: impl Fn() -> N,
     copy: impl Fn(&N) -> N,
 ) {
     let base = make_base();
-    if let Some(g) = g {
-        println!(
-            "INFO ands {} inputs {} outputs {}",
-            g.ands.len(),
-            g.n_inputs,
-            g.outputs.len()
-        );
-        assert_eq!(base.num_outputs() as usize, g.outputs.len());
-        assert_eq!(base.num_ids(), 1 + g.n_inputs + g.ands.len() as u32);
-    } else {
-        println!(
-            "INFO ids {} inputs {} outputs {}",
-            base.num_ids(),
-            base.num_inputs(),
-            base.num_outputs()
-        );
-    }
+    println!(
+        "INFO ands {} inputs {} outputs {}",
+        g.ands.len(),
+        g.n_inputs,
+        g.outputs.len()
+    );
+    assert_eq!(base.num_outputs() as usize, g.outputs.len());
+    assert_eq!(base.num_ids(), 1 + g.n_inputs + g.ands.len() as u32);
     println!("INFO rss_after_read_kb {}", status_kb("VmHWM:"));
-    if let Some(g) = g {
-        op(
-            "build_miss",
-            || fresh(g.n_inputs),
-            |n| build(std::mem::replace(n, fresh(0)), g),
-        );
-        println!("INFO rss_after_build_kb {}", status_kb("VmHWM:"));
-        // the second build over the same network: every gate is a hit
-        op(
-            "build_hit",
-            || build(fresh(g.n_inputs), g).0,
-            |n| {
-                let mut map: Vec<LocalLit> =
-                    (0..=g.n_inputs).map(|i| LocalLit::new(i, false)).collect();
-                for f in &g.ands {
-                    let m = |l: LocalLit| map[l.node() as usize].not_if(l.is_compl());
-                    let l = n.and(m(f[0]), m(f[1]));
-                    map.push(l);
-                }
-                map.len()
-            },
-        );
-    }
+    op(
+        "build_miss",
+        || fresh(g.n_inputs),
+        |n| build(std::mem::replace(n, fresh(0)), g),
+    );
+    println!("INFO rss_after_build_kb {}", status_kb("VmHWM:"));
+    // the second build over the same network: every gate is a hit
+    op(
+        "build_hit",
+        || build(fresh(g.n_inputs), g).0,
+        |n| {
+            let mut map: Vec<LocalLit> =
+                (0..=g.n_inputs).map(|i| LocalLit::new(i, false)).collect();
+            for f in &g.ands {
+                let m = |l: LocalLit| map[l.node() as usize].not_if(l.is_compl());
+                let l = n.and(m(f[0]), m(f[1]));
+                map.push(l);
+            }
+            map.len()
+        },
+    );
     op(
         "fanout_walk_x3",
         || (),
@@ -532,9 +519,7 @@ fn run_incaig(file: &str) {
             sc_bit::Bytes::of_vec(&g.ands) + sc_bit::Bytes::of_vec(&g.outputs),
         )],
     );
-    run(Some(&g), IncAig::new, build_base, |n: &IncAig| {
-        counted(n.clone())
-    });
+    run(&g, IncAig::new, build_base, |n: &IncAig| counted(n.clone()));
     run_conversions(&aig);
     println!("INFO rss_peak_kb {}", status_kb("VmHWM:"));
 }
@@ -553,21 +538,21 @@ fn network_time() {
         .unwrap_or(1);
     let load = || std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
     println!("LOAD before {}", load().trim());
-    let pairs = (0..reps).flat_map(|rep| {
+    let runs = (0..reps).flat_map(|rep| {
         files
             .split(',')
             .filter(|f| !f.is_empty())
-            .map(move |file| (rep, "incaig", file))
+            .map(move |file| (rep, file))
     });
-    for (rep, imp, file) in pairs {
+    for (rep, file) in runs {
         {
             let out = Command::new(&exe)
                 .args(["--exact", "network_time::child", "--ignored", "--nocapture"])
-                .env("SC_NET_CHILD", format!("{imp}|{file}"))
+                .env("SC_NET_CHILD", file)
                 .output()
                 .expect("the child runs");
             let text = String::from_utf8_lossy(&out.stdout);
-            println!("== {imp} {file} rep {rep}");
+            println!("== {file} rep {rep}");
             for l in text.lines().filter(|l| {
                 ["ROW ", "INFO ", "MEM ", "COPIES ", "PEAK "]
                     .iter()
@@ -588,12 +573,8 @@ fn network_time() {
 #[test]
 #[ignore = "started by network_time"]
 fn child() {
-    let Ok(spec) = std::env::var("SC_NET_CHILD") else {
+    let Ok(file) = std::env::var("SC_NET_CHILD") else {
         return;
     };
-    let (imp, file) = spec.split_once('|').expect("impl|file");
-    match imp {
-        "incaig" => run_incaig(file),
-        other => panic!("unknown impl {other}"),
-    }
+    run_incaig(&file);
 }

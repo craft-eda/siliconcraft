@@ -25,7 +25,7 @@
 
 use super::{Edit, push_at};
 use crate::network::{Build, LocalLit, OutSlot, Reader};
-use crate::storage::{Obj, Prov, Special, Storage};
+use crate::storage::{Obj, Special, Storage};
 use crate::strash::StrashKey;
 
 /// The operations of the Aig package of ABC over a [`Storage`].
@@ -182,7 +182,7 @@ pub trait AigPackage: Edit {
     /// `Aig_ManDupDfs` into `target` (from [`Storage::begin_rebuild`]): a copy in the order of a
     /// walk from the outputs, the first fanin first; each output follows the nodes of its cone.
     /// Nodes without a path to an output are gone.
-    fn aig_dup_dfs_into(&self, target: &mut Self::Scratch) {
+    fn aig_dup_dfs_into(&self, target: &mut Self) {
         let mut map: Vec<Option<LocalLit>> = vec![None; self.num_ids() as usize];
         map[0] = Some(LocalLit::FALSE);
         for i in 0..self.num_inputs() {
@@ -209,7 +209,7 @@ pub trait AigPackage: Edit {
 
     /// `Aig_ManDupDfs` as a new network.
     #[must_use]
-    fn aig_dup_dfs_copy(&self) -> Self::Scratch {
+    fn aig_dup_dfs_copy(&self) -> Self {
         let mut target = self.begin_rebuild();
         self.aig_dup_dfs_into(&mut target);
         target
@@ -275,7 +275,7 @@ impl<S: Storage> AigPackage for S {}
 
 /// The level of a node from its fanins (`Aig_ObjLevelNew`): the node is above the higher
 /// fanin, a buffer is at the level of its driver.
-fn level_new<S: Storage + ?Sized>(s: &S, id: u32) -> u32 {
+fn level_new<S: Storage>(s: &S, id: u32) -> u32 {
     match s.obj(id) {
         Obj::And(f) => 1 + s.level(f[0].node()).max(s.level(f[1].node())),
         Obj::Buf(l) => s.level(l.node()),
@@ -284,7 +284,7 @@ fn level_new<S: Storage + ?Sized>(s: &S, id: u32) -> u32 {
 }
 
 /// `Aig_ObjReverseLevelNew`: one above the highest reverse level of the readers.
-fn rlevel_new<S: Storage + ?Sized>(s: &S, id: u32) -> u32 {
+fn rlevel_new<S: Storage>(s: &S, id: u32) -> u32 {
     1 + s
         .fanouts(id)
         .iter()
@@ -294,7 +294,7 @@ fn rlevel_new<S: Storage + ?Sized>(s: &S, id: u32) -> u32 {
 }
 
 /// `Aig_ObjConnect` of a node (two fanins) or a buffer (one).
-fn connect<S: Storage + ?Sized>(s: &mut S, id: u32, f0: LocalLit, f1: Option<LocalLit>) {
+fn connect<S: Storage>(s: &mut S, id: u32, f0: LocalLit, f1: Option<LocalLit>) {
     s.fanout_push(f0.node(), Reader::Gate(id));
     if let Some(f1) = f1 {
         s.fanout_push(f1.node(), Reader::Gate(id));
@@ -304,7 +304,7 @@ fn connect<S: Storage + ?Sized>(s: &mut S, id: u32, f0: LocalLit, f1: Option<Loc
         let aux = s.aux_mut();
         aux.level[id as usize] = lv;
         aux.phase[id as usize] = ph;
-        let key = StrashKey::and(f0, f1, s.prov(id).tag);
+        let key = StrashKey::and(f0, f1, 0);
         s.hash_insert(&key, id);
     } else {
         s.set_state(id, Special::Buf(f0));
@@ -317,13 +317,13 @@ fn connect<S: Storage + ?Sized>(s: &mut S, id: u32, f0: LocalLit, f1: Option<Loc
 
 /// `Aig_ObjDisconnect`: the object leaves the fanout lists of its fanins and the hash table and
 /// waits as [`Obj::Float`].
-fn disconnect<S: Storage + ?Sized>(s: &mut S, id: u32) {
+fn disconnect<S: Storage>(s: &mut S, id: u32) {
     match s.obj(id) {
         Obj::And(f) => {
             for fin in f {
                 s.fanout_remove(fin.node(), Reader::Gate(id));
             }
-            let key = StrashKey::and(f[0], f[1], s.prov(id).tag);
+            let key = StrashKey::and(f[0], f[1], 0);
             s.hash_remove(&key);
             s.set_state(id, Special::Float { buf: false });
         }
@@ -336,7 +336,7 @@ fn disconnect<S: Storage + ?Sized>(s: &mut S, id: u32) {
 }
 
 /// `Aig_ObjDelete`: frees a disconnected object without references.
-fn delete_obj<S: Storage + ?Sized>(s: &mut S, id: u32) {
+fn delete_obj<S: Storage>(s: &mut S, id: u32) {
     if matches!(s.obj(id), Obj::Float { buf: true })
         && let Some(p) = s.aux().bufs.iter().position(|&b| b == id)
     {
@@ -345,7 +345,7 @@ fn delete_obj<S: Storage + ?Sized>(s: &mut S, id: u32) {
     s.set_state(id, Special::Dead);
 }
 
-fn delete_rec<S: Storage + ?Sized>(s: &mut S, id: u32, free_top: bool) {
+fn delete_rec<S: Storage>(s: &mut S, id: u32, free_top: bool) {
     let fanins: Vec<LocalLit> = match s.obj(id) {
         Obj::And(f) => f.to_vec(),
         Obj::Buf(l) => vec![l],
@@ -365,7 +365,7 @@ fn delete_rec<S: Storage + ?Sized>(s: &mut S, id: u32, free_top: bool) {
 
 /// `Aig_ObjPatchFanin0`: an output slot takes another driver; the old driver is deleted when it
 /// has no reference left.
-fn patch_output<S: Storage + ?Sized>(s: &mut S, slot: OutSlot, driver: LocalLit) {
+fn patch_output<S: Storage>(s: &mut S, slot: OutSlot, driver: LocalLit) {
     let old = s.output(slot.0);
     s.fanout_remove(old.node(), Reader::Out(slot));
     s.set_driver(slot, driver);
@@ -378,7 +378,7 @@ fn patch_output<S: Storage + ?Sized>(s: &mut S, slot: OutSlot, driver: LocalLit)
 
 /// `Aig_ManPropagateBuffers`: replaces each node that has a buffer as fanin by a node on the
 /// drivers of the buffers, until no buffer is left.
-fn propagate_buffers<S: AigPackage + ?Sized>(s: &mut S, update_level: bool) {
+fn propagate_buffers<S: AigPackage>(s: &mut S, update_level: bool) {
     while let Some(&last) = s.aux().bufs.last() {
         let mut at = Reader::Gate(last);
         while let Reader::Gate(g) = at
@@ -401,7 +401,7 @@ fn propagate_buffers<S: AigPackage + ?Sized>(s: &mut S, update_level: bool) {
 }
 
 /// `Aig_NodeFixBufferFanins`.
-fn fix_buffer_fanins<S: AigPackage + ?Sized>(s: &mut S, at: Reader, update_level: bool) {
+fn fix_buffer_fanins<S: AigPackage>(s: &mut S, at: Reader, update_level: bool) {
     match at {
         Reader::Out(slot) => {
             let real = s.real_rec(s.output(slot.0));
@@ -410,19 +410,14 @@ fn fix_buffer_fanins<S: AigPackage + ?Sized>(s: &mut S, at: Reader, update_level
         Reader::Gate(id) => {
             if let Obj::And([f0, f1]) = s.obj(id) {
                 let (r0, r1) = (s.real_rec(f0), s.real_rec(f1));
-                let result = s.and_prov(r0, r1, Prov::default());
+                let result = s.and_gate(r0, r1);
                 s.aig_replace(id, result, update_level);
             }
         }
     }
 }
 
-fn dup_cone<S: Storage + ?Sized>(
-    old: &S,
-    new: &mut S::Scratch,
-    map: &mut [Option<LocalLit>],
-    root: u32,
-) {
+fn dup_cone<S: Storage>(old: &S, new: &mut S, map: &mut [Option<LocalLit>], root: u32) {
     let mut stack = vec![(root, false)];
     while let Some((n, done)) = stack.pop() {
         if map[n as usize].is_some() {
@@ -456,7 +451,7 @@ fn dup_cone<S: Storage + ?Sized>(
 
 /// `Aig_NodeDeref_rec`: removes the references of the cone of `id` down to the nodes that keep
 /// one (nodes at or below `level_min` are kept when it is not 0); the nodes it passes.
-fn deref_rec<S: Storage + ?Sized>(s: &mut S, id: u32, level_min: u32) -> u32 {
+fn deref_rec<S: Storage>(s: &mut S, id: u32, level_min: u32) -> u32 {
     let fanins: Vec<LocalLit> = match s.obj(id) {
         Obj::And(f) => f.to_vec(),
         Obj::Buf(l) => vec![l],
@@ -475,7 +470,7 @@ fn deref_rec<S: Storage + ?Sized>(s: &mut S, id: u32, level_min: u32) -> u32 {
 
 /// `Aig_NodeRef_rec` (and `Aig_NodeRefLabel_rec` when `label`): puts the references back; the
 /// nodes of the cone get the current traversal id.
-fn ref_rec<S: Storage + ?Sized>(s: &mut S, id: u32, level_min: u32, label: bool) -> u32 {
+fn ref_rec<S: Storage>(s: &mut S, id: u32, level_min: u32, label: bool) -> u32 {
     let fanins: Vec<LocalLit> = match s.obj(id) {
         Obj::And(f) => f.to_vec(),
         Obj::Buf(l) => vec![l],
@@ -497,13 +492,7 @@ fn ref_rec<S: Storage + ?Sized>(s: &mut S, id: u32, level_min: u32, label: bool)
     if fanins.len() == 1 { count } else { count + 1 }
 }
 
-fn supp_rec<S: Storage + ?Sized>(
-    s: &mut S,
-    id: u32,
-    level_min: u32,
-    supp: &mut Vec<u32>,
-    topmost: bool,
-) {
+fn supp_rec<S: Storage>(s: &mut S, id: u32, level_min: u32, supp: &mut Vec<u32>, topmost: bool) {
     if s.is_trav_current(id) {
         return;
     }

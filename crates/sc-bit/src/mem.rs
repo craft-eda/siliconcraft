@@ -27,18 +27,6 @@ impl Bytes {
             cap: v.capacity() as u64 * size,
         }
     }
-
-    /// Bytes that are in use and fully allocated: no slack.
-    #[must_use]
-    pub fn exact(n: u64) -> Bytes {
-        Bytes { used: n, cap: n }
-    }
-
-    /// The unused part of the allocation.
-    #[must_use]
-    pub fn slack(self) -> u64 {
-        self.cap.saturating_sub(self.used)
-    }
 }
 
 impl Add for Bytes {

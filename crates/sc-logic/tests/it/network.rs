@@ -5,7 +5,7 @@
 
 use sc_logic::inc::IncAig;
 use sc_logic::prelude::*;
-use sc_logic::{Aux, Kind, LocalLit, Obj, OutSlot, Prov, Reader, Readers, Special, Xag, from_aig};
+use sc_logic::{Aux, Kind, LocalLit, Obj, OutSlot, Reader, Readers, Special, Xag, from_aig};
 
 fn input(i: u32) -> LocalLit {
     LocalLit::new(1 + i, false)
@@ -384,7 +384,6 @@ impl Hashed for Plain {
 }
 
 impl Storage for Plain {
-    type Scratch = Plain;
     fn aux(&self) -> &Aux {
         &self.aux
     }
@@ -397,11 +396,7 @@ impl Storage for Plain {
     fn obj(&self, id: u32) -> Obj {
         self.objs.get(id as usize).copied().unwrap_or(Obj::Dead)
     }
-    fn prov(&self, _id: u32) -> Prov {
-        Prov::default()
-    }
-    fn push_gate(&mut self, kind: Kind, fanins: [LocalLit; 2], prov: Prov) -> u32 {
-        assert!(kind == Kind::And && prov == Prov::default());
+    fn push_gate(&mut self, fanins: [LocalLit; 2]) -> u32 {
         self.node(Obj::And(fanins))
     }
     fn set_gate(&mut self, id: u32, fanins: [LocalLit; 2]) {
@@ -480,7 +475,7 @@ impl Storage for Plain {
             }
         }
         self.aux.permute(new_of, bound);
-        self.aux.set_topo(self.topological_in(0, bound));
+        self.aux.set_topo(self.topological());
     }
     fn begin_rebuild(&self) -> Plain {
         Plain::new(self.n_inputs)

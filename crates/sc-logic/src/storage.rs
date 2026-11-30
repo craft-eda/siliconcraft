@@ -13,18 +13,17 @@
 //! ([`Storage::input_node`]); an [`IncAig`](crate::inc::IncAig) keeps them at ids `1..=n`.
 //!
 //! The states of a node that only the Aig package makes ([`Special`]: buffer, floating, dead) are
-//! sparse: a storage can keep them in an overlay of the few nodes that have one.
+//! rare.
 //!
 //! Source of the semantics: ABC `src/base/abc/abcAig.c`, `abcFanio.c`, `src/aig/aig` (see
 //! [`crate::algo`]), `YosysHQ/abc` at `6c5104934c90eb3cdef9ea063318f7588908a185` and
 //! `berkeley-abc/abc` at `bd23a971519f70b1a8dbb8d0a2c0574eeb69af69`.
 
-use crate::net::Kind;
 use crate::network::{Fanouts, Hashed, LocalLit, OutSlot, Reader};
 use crate::strash::StrashKey;
 
 /// What a node is, as the algorithms read it. The algorithms of [`crate::algo`] work on AND
-/// networks: a gate of another kind is not an [`Obj::And`] and they leave it alone.
+/// networks in tag 0.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Obj {
     /// The constant 0 (id 0).
@@ -46,8 +45,7 @@ pub enum Obj {
     Dead,
 }
 
-/// A state of a node that is not a gate: set by [`Storage::set_state`]. A storage may hold
-/// these states as a sparse overlay.
+/// A state of a node that is not a gate: set by [`Storage::set_state`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Special {
     /// A buffer of its driver.
@@ -59,15 +57,6 @@ pub enum Special {
     },
     /// Deleted.
     Dead,
-}
-
-/// Where a gate comes from and which region it hashes in.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-pub struct Prov {
-    /// The region tag: gates with different tags never merge.
-    pub tag: u32,
-    /// What the node stands for in the network it was made from (a row of the Bit IR); 0 for none.
-    pub origin: u32,
 }
 
 /// The state the algorithms keep for each node and between calls: levels, reverse levels, the
@@ -237,12 +226,9 @@ impl Aux {
 /// - [`Storage::push_gate`] and the constructor call [`Aux::push`] once per node, so every array
 ///   of [`Aux`] is as long as [`Network::num_ids`](crate::Network::num_ids).
 /// - The fanins of an [`Obj::And`] are in node order (fanin 0 the lower node), and a gate is in the
-///   table under the [`StrashKey`] of its fanins and tag once the algorithms put it there; the
+///   table under the [`StrashKey`] of its fanins (tag 0) once the algorithms put it there; the
 ///   storage never changes the table by itself, except in [`Storage::permute`].
-pub trait Storage: Fanouts + Hashed {
-    /// The network a rebuild is made in ([`Storage::begin_rebuild`]).
-    type Scratch: Storage;
-
+pub trait Storage: Fanouts + Hashed + Sized {
     /// The per-node state.
     fn aux(&self) -> &Aux;
 
@@ -264,12 +250,8 @@ pub trait Storage: Fanouts + Hashed {
         id
     }
 
-    /// The origin and tag of the gate `id`.
-    fn prov(&self, id: u32) -> Prov;
-
-    /// Makes a gate with an empty fanout list at the next id, at level 0; its id. A storage that
-    /// has only AND gates in tag 0 asserts that.
-    fn push_gate(&mut self, kind: Kind, fanins: [LocalLit; 2], prov: Prov) -> u32;
+    /// Makes an AND gate with an empty fanout list at the next id, at level 0; its id.
+    fn push_gate(&mut self, fanins: [LocalLit; 2]) -> u32;
 
     /// Makes `id` an AND node over `fanins` (a node that floats, or a gate that changes its
     /// fanins in place). Fanout lists and the table are not touched.
@@ -305,16 +287,16 @@ pub trait Storage: Fanouts + Hashed {
 
     /// A network for a rebuild: the constant and the inputs of this one (at the same levels) and
     /// nothing else.
-    fn begin_rebuild(&self) -> Self::Scratch;
+    #[must_use]
+    fn begin_rebuild(&self) -> Self;
 
     /// Takes the rebuilt network in the place of the nodes, outputs and tables of this one.
-    fn commit_rebuild(&mut self, built: Self::Scratch);
+    fn commit_rebuild(&mut self, built: Self);
 
-    /// Whether the AND nodes `lo..hi` (clipped to the ids) have only operands that are not gates
-    /// or have a lower id: the check behind [`Aux::topo`]. A range can be checked on its own, so
-    /// a storage can check blocks of ids in parallel.
-    fn topological_in(&self, lo: u32, hi: u32) -> bool {
-        (lo..hi.min(self.num_ids())).all(|id| match self.obj(id) {
+    /// Whether every AND node has only operands that are not gates or have a lower id: the
+    /// check behind [`Aux::topo`].
+    fn topological(&self) -> bool {
+        (0..self.num_ids()).all(|id| match self.obj(id) {
             Obj::And(f) => f
                 .iter()
                 .all(|l| l.node() < id || self.is_ci_or_const(l.node())),

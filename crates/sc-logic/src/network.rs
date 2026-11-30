@@ -346,7 +346,7 @@ impl Build for Xag {
 /// The creation of ABC (`Abc_AigAnd`) and the output list, for every storage.
 impl<S: Storage> Build for S {
     fn and(&mut self, a: LocalLit, b: LocalLit) -> LocalLit {
-        crate::algo::AigOps::and_prov(self, a, b, crate::storage::Prov::default())
+        crate::algo::AigOps::and_gate(self, a, b)
     }
 
     fn push_output(&mut self, driver: LocalLit) -> OutSlot {
