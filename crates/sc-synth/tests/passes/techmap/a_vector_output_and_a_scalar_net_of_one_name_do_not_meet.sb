@@ -1,0 +1,38 @@
+# RUN: bit(techmap)
+sc.bit 1
+module "top" {
+  %1 = input "clk" 0
+  %2 = input "a" 0
+  %3 = input "b" 0
+  %4 = and %2, %3
+  %5 = xor %2, %3
+  %6 = dff "r0" clk %1 d %4
+  %7 = dff "r1" clk %1 d %5
+  output "n0" 0 %6
+  output "n0" 1 %7
+}
+# CHECK: sc.netlist 1
+# CHECK-NEXT: module top (clk, a, b, n0);
+# CHECK-NEXT:   input clk;
+# CHECK-NEXT:   input a;
+# CHECK-NEXT:   input b;
+# CHECK-NEXT:   output [1:0] n0;
+# CHECK-NEXT:   wire n0_;
+# CHECK-NEXT:   wire n0_SUM;
+# CHECK-NEXT:   sky130_fd_sc_hd__dfxtp_1 r0_reg (
+# CHECK-NEXT:     .CLK(clk),
+# CHECK-NEXT:     .D(n0_),
+# CHECK-NEXT:     .Q(n0[0])
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__dfxtp_1 r1_reg (
+# CHECK-NEXT:     .CLK(clk),
+# CHECK-NEXT:     .D(n0_SUM),
+# CHECK-NEXT:     .Q(n0[1])
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__ha_1 g0 (
+# CHECK-NEXT:     .A(a),
+# CHECK-NEXT:     .B(b),
+# CHECK-NEXT:     .COUT(n0_),
+# CHECK-NEXT:     .SUM(n0_SUM)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule

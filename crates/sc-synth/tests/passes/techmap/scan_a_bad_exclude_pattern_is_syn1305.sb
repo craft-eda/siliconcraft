@@ -1,0 +1,12 @@
+# RUN: bit(techmap{scan=true, exclude=["q*", ""]})
+# EXPECT-DIAG: SYN1305
+sc.bit 1
+module "top" {
+  %1 = input "clk" 0
+  %2 = input "d" 0
+  %3 = input "d" 1
+  %4 = dff "q[0]" clk %1 d %2
+  %5 = dff "q[1]" clk %1 d %3
+  output "q_o" 0 %4
+  output "q_o" 1 %5
+}

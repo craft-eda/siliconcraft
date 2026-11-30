@@ -1,0 +1,60 @@
+# RUN: bit(techmap)
+sc.bit 1
+module "top" {
+  %1 = input "clk_i" 0
+  %2 = input "en_i" 0
+  %3 = input "test_en_i" 0
+  %4 = input "d" 0
+  %5 = input "d" 1
+  %6 = latch "u_cg.clk_en" en ~%1 d ~%8
+  %7 = and %1, %6
+  %8 = and ~%2, ~%7
+  %9 = dff "r[0]" clk %7 d %4
+  %10 = dff "r[1]" clk %7 d %5
+  output "q" 0 %9
+  output "q" 1 %10
+}
+# CHECK: sc.netlist 1
+# CHECK-NEXT: module top (clk_i, en_i, test_en_i, d, q);
+# CHECK-NEXT:   input clk_i;
+# CHECK-NEXT:   input en_i;
+# CHECK-NEXT:   input test_en_i;
+# CHECK-NEXT:   input [1:0] d;
+# CHECK-NEXT:   output [1:0] q;
+# CHECK-NEXT:   wire \u_cg.clk_en ;
+# CHECK-NEXT:   wire n0;
+# CHECK-NEXT:   wire n1;
+# CHECK-NEXT:   wire n2;
+# CHECK-NEXT:   sky130_fd_sc_hd__dlxtn_1 \u_cg.clk_en_reg  (
+# CHECK-NEXT:     .D(n2),
+# CHECK-NEXT:     .GATE_N(clk_i),
+# CHECK-NEXT:     .Q(\u_cg.clk_en )
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__dfxtp_1 \r_reg[0]  (
+# CHECK-NEXT:     .CLK(n0),
+# CHECK-NEXT:     .D(d[0]),
+# CHECK-NEXT:     .Q(q[0])
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__dfxtp_1 \r_reg[1]  (
+# CHECK-NEXT:     .CLK(n0),
+# CHECK-NEXT:     .D(d[1]),
+# CHECK-NEXT:     .Q(q[1])
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__clkinv_1 g0 (
+# CHECK-NEXT:     .A(n1),
+# CHECK-NEXT:     .Y(n0)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__nand2_1 g1 (
+# CHECK-NEXT:     .A(clk_i),
+# CHECK-NEXT:     .B(\u_cg.clk_en ),
+# CHECK-NEXT:     .Y(n1)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__nand2b_1 g2 (
+# CHECK-NEXT:     .A_N(en_i),
+# CHECK-NEXT:     .B(n1),
+# CHECK-NEXT:     .Y(n2)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule
+# CHECK-NEXT: // SYN0422: module top: latch u_cg.clk_en gates a clock, but its data reads the gated clock, so it stays a latch and an AND
+# CHECK-NEXT: // SYN0545: module top: 2 flops of the Bit IR run on a gated clock whose gate enable reads a gated clock of its chain, so their gate stays in the comparison and the clock is compared as it is; first r[0]
+# CHECK-NEXT: // SYN0545: module top: 2 flops of the netlist run on a gated clock whose gate enable reads a gated clock of its chain, so their gate stays in the comparison and the clock is compared as it is; first r[0]

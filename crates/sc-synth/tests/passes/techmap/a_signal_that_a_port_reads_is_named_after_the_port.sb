@@ -1,0 +1,19 @@
+# RUN: bit(techmap)
+sc.bit 1
+module "top" {
+  %1 = input "clk" 0
+  %2 = input "a" 0
+  %3 = dff "q" clk %1 d %2
+  output "qo" 0 %3
+}
+# CHECK: sc.netlist 1
+# CHECK-NEXT: module top (clk, a, qo);
+# CHECK-NEXT:   input clk;
+# CHECK-NEXT:   input a;
+# CHECK-NEXT:   output qo;
+# CHECK-NEXT:   sky130_fd_sc_hd__dfxtp_1 q_reg (
+# CHECK-NEXT:     .CLK(clk),
+# CHECK-NEXT:     .D(a),
+# CHECK-NEXT:     .Q(qo)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule

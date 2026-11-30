@@ -1,0 +1,18 @@
+# RUN: bit(techmap)
+sc.bit 1
+module "top" {
+  %1 = input "a" 0
+  output "one" 0 %0
+  output "zero" 0 ~%0
+  output "y" 0 %1
+}
+# CHECK: sc.netlist 1
+# CHECK-NEXT: module top (a, one, zero, y);
+# CHECK-NEXT:   input a;
+# CHECK-NEXT:   output one;
+# CHECK-NEXT:   output zero;
+# CHECK-NEXT:   output y;
+# CHECK-NEXT:   assign one = 1'b0;
+# CHECK-NEXT:   assign zero = 1'b1;
+# CHECK-NEXT:   assign y = a;
+# CHECK-NEXT: endmodule

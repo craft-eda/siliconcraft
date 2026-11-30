@@ -1,0 +1,11 @@
+# RUN: bit(techmap)
+# EXPECT-DIAG: SYN0518
+sc.bit 1
+module "alpha" {
+  %1 = input "a" 0
+  output "y" 0 ~%1
+}
+module "beta" {
+  %1 = input "a" 0
+  output "y" 0 ~%1
+}

@@ -1,0 +1,59 @@
+# RUN: bit(techmap{scan=true, exclude=["q_reg[1]", "q_reg[3]"]})
+sc.bit 1
+module "top" {
+  %1 = input "clk" 0
+  %2 = input "rst" 0
+  %3 = input "d" 0
+  %4 = input "d" 1
+  %5 = input "d" 2
+  %6 = input "d" 3
+  %7 = dff "q[0]" clk %1 d %3 async reset %2
+  %8 = dff "q[1]" clk %1 d %4 async reset %2
+  %9 = dff "q[2]" clk %1 d %5 async reset %2
+  %10 = dff "q[3]" clk %1 d %6 async reset %2
+  output "q_o" 0 %7
+  output "q_o" 1 %8
+  output "q_o" 2 %9
+  output "q_o" 3 %10
+}
+# CHECK: sc.netlist 1
+# CHECK-NEXT: module top (clk, rst, d, q_o);
+# CHECK-NEXT:   input clk;
+# CHECK-NEXT:   input rst;
+# CHECK-NEXT:   input [3:0] d;
+# CHECK-NEXT:   output [3:0] q_o;
+# CHECK-NEXT:   wire n0;
+# CHECK-NEXT:   sky130_fd_sc_hd__sdfrtp_1 \q_reg[0]  (
+# CHECK-NEXT:     .CLK(clk),
+# CHECK-NEXT:     .D(d[0]),
+# CHECK-NEXT:     .RESET_B(n0),
+# CHECK-NEXT:     .SCD(1'b0),
+# CHECK-NEXT:     .SCE(1'b0),
+# CHECK-NEXT:     .Q(q_o[0])
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__dfrtp_1 \q_reg[1]  (
+# CHECK-NEXT:     .CLK(clk),
+# CHECK-NEXT:     .D(d[1]),
+# CHECK-NEXT:     .RESET_B(n0),
+# CHECK-NEXT:     .Q(q_o[1])
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__sdfrtp_1 \q_reg[2]  (
+# CHECK-NEXT:     .CLK(clk),
+# CHECK-NEXT:     .D(d[2]),
+# CHECK-NEXT:     .RESET_B(n0),
+# CHECK-NEXT:     .SCD(1'b0),
+# CHECK-NEXT:     .SCE(1'b0),
+# CHECK-NEXT:     .Q(q_o[2])
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__dfrtp_1 \q_reg[3]  (
+# CHECK-NEXT:     .CLK(clk),
+# CHECK-NEXT:     .D(d[3]),
+# CHECK-NEXT:     .RESET_B(n0),
+# CHECK-NEXT:     .Q(q_o[3])
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__clkinv_1 g0 (
+# CHECK-NEXT:     .A(rst),
+# CHECK-NEXT:     .Y(n0)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule
+# CHECK-NEXT: // SYN1301: module top: 2 flop bits left plain because `dft.exclude` names them; the first: q_reg[1], q_reg[3]

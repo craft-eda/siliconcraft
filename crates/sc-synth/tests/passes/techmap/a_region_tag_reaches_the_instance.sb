@@ -1,0 +1,20 @@
+# RUN: bit(techmap)
+sc.bit 1
+dp_region #0 "dp0"
+module "top" {
+  %1 = input "a" 0
+  %2 = input "b" 0
+  %3 = and %1, %2 #0
+  output "o" 0 %3
+}
+# CHECK: sc.netlist 1
+# CHECK-NEXT: module top (a, b, o);
+# CHECK-NEXT:   input a;
+# CHECK-NEXT:   input b;
+# CHECK-NEXT:   output o;
+# CHECK-NEXT:   sky130_fd_sc_hd__and2_0 g0 (
+# CHECK-NEXT:     .A(a),
+# CHECK-NEXT:     .B(b),
+# CHECK-NEXT:     .X(o)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule

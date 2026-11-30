@@ -1,0 +1,46 @@
+# RUN: bit(techmap{dont_use=["sky130_fd_sc_hd__*dlclkp*"]})
+sc.bit 1
+module "top" {
+  %1 = input "clk_i" 0
+  %2 = input "en_i" 0
+  %3 = input "test_en_i" 0
+  %4 = input "d" 0
+  %5 = input "d" 1
+  %6 = latch "u_cg.clk_en" en ~%1 d %2
+  %7 = and %1, %6
+  %8 = dff "r[0]" clk %7 d %4
+  %9 = dff "r[1]" clk %7 d %5
+  output "q" 0 %8
+  output "q" 1 %9
+}
+# CHECK: sc.netlist 1
+# CHECK-NEXT: module top (clk_i, en_i, test_en_i, d, q);
+# CHECK-NEXT:   input clk_i;
+# CHECK-NEXT:   input en_i;
+# CHECK-NEXT:   input test_en_i;
+# CHECK-NEXT:   input [1:0] d;
+# CHECK-NEXT:   output [1:0] q;
+# CHECK-NEXT:   wire \u_cg.clk_en ;
+# CHECK-NEXT:   wire n0;
+# CHECK-NEXT:   sky130_fd_sc_hd__dlxtn_1 \u_cg.clk_en_reg  (
+# CHECK-NEXT:     .D(en_i),
+# CHECK-NEXT:     .GATE_N(clk_i),
+# CHECK-NEXT:     .Q(\u_cg.clk_en )
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__dfxtp_1 \r_reg[0]  (
+# CHECK-NEXT:     .CLK(n0),
+# CHECK-NEXT:     .D(d[0]),
+# CHECK-NEXT:     .Q(q[0])
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__dfxtp_1 \r_reg[1]  (
+# CHECK-NEXT:     .CLK(n0),
+# CHECK-NEXT:     .D(d[1]),
+# CHECK-NEXT:     .Q(q[1])
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__and2_0 g0 (
+# CHECK-NEXT:     .A(clk_i),
+# CHECK-NEXT:     .B(\u_cg.clk_en ),
+# CHECK-NEXT:     .X(n0)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule
+# CHECK-NEXT: // SYN0420: module top: latch u_cg.clk_en gates a clock, but the libraries have no usable latch-based clock-gate cell for rising-edge registers, so it stays a latch and an AND

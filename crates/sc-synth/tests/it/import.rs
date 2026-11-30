@@ -1,4 +1,4 @@
-//! Why this file is Rust: the mapped design is read back and proved equal to its Bit IR, one SAT proof for each case, over an in-memory library.
+//! Why this file is Rust: it tests the reader of a mapped netlist (`import`, the self-check of `synth.map`) on hand-built netlists, not the pass; one SAT proof for each case over an in-memory library.
 //!
 //! The netlist import and the self-check of `synth.map`: the mapped design read back as a Bit
 //! IR, compared with the Bit IR it was written from.

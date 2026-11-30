@@ -1,0 +1,33 @@
+# RUN: bit(techmap)
+sc.bit 1
+module "top" {
+  %1 = input "clk" 0
+  %2 = input "d" 0
+  %3 = dff "q[5]" clk %1 d %2
+  %4 = dff "mem[3][5]" clk %1 d %2
+  %5 = dff "g[1].c[3]" clk %1 d %2
+  output "o" 0 %3
+  output "o" 1 %4
+  output "o" 2 %5
+}
+# CHECK: sc.netlist 1
+# CHECK-NEXT: module top (clk, d, o);
+# CHECK-NEXT:   input clk;
+# CHECK-NEXT:   input d;
+# CHECK-NEXT:   output [2:0] o;
+# CHECK-NEXT:   sky130_fd_sc_hd__dfxtp_1 \q_reg[5]  (
+# CHECK-NEXT:     .CLK(clk),
+# CHECK-NEXT:     .D(d),
+# CHECK-NEXT:     .Q(o[0])
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__dfxtp_1 \mem_reg[3][5]  (
+# CHECK-NEXT:     .CLK(clk),
+# CHECK-NEXT:     .D(d),
+# CHECK-NEXT:     .Q(o[1])
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__dfxtp_1 \g[1].c_reg[3]  (
+# CHECK-NEXT:     .CLK(clk),
+# CHECK-NEXT:     .D(d),
+# CHECK-NEXT:     .Q(o[2])
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule

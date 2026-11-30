@@ -18,6 +18,12 @@
 //!   `sc_libbuild::netlist_text`, because this crate takes no file reader. Its options are
 //!   `max_fanout` (an integer from 0 to 1000000, `tie.max_fanout`) and `dont_use` (a list of
 //!   name patterns, `synth.dont_use`).
+//! - Techmap. [`run_techmap`] maps a Bit IR text to a netlist through the runner (`Techmap`, with
+//!   its read-back check) in a database of its own that holds the library set, and gives the
+//!   database and the notes of the mapping. The runner of the cases writes the Verilog of the
+//!   database, because this crate has no writer. Its options are `cut_size`, `priority_cuts`,
+//!   `multi_output`, `scan`, `no_scan_twin` (`mux` or `exclude`), `exclude` (a list of
+//!   patterns) and `dont_use`.
 //! - Options. The options of a pass are the knobs of the pipeline text: `canonicalize` takes
 //!   one boolean for each compare rule (`arms`, `decoders`, `min_max`, `sub_compare`, `add_eq`,
 //!   `add_eq_shared`, `add_ult`; the rules `const_fold` to `or_eq_ult` have none) and `narrow`
@@ -50,8 +56,10 @@ use crate::insert_ties::{InsertTies, TieFault, TieKnobs};
 use crate::knobs::{ClockGateKnobs, DatapathKnobs};
 use crate::lower::LowerOpts;
 use crate::lower_pass::{Lower, LowerRefinement};
+use crate::map::{MapOpts, NoScanTwin, ScanMap};
 use crate::matchlib::{DontUse, MatchLib};
 use crate::netlist::{NetlistRefinement, with_subject};
+use crate::techmap::{Techmap, TechmapRefinement};
 use crate::word::{WordRefinement, WordSubject};
 use crate::{Canonicalize, Gvn, WidthReduce};
 
@@ -846,4 +854,139 @@ fn netlist_env(spec: &PassSpec) -> Result<Env, Diagnostic> {
         env.knobs.insert(knob.to_owned(), value);
     }
     Ok(env)
+}
+
+// ---- the technology map ---------------------------------------------------------------------------
+
+/// The passes that run on a Bit IR text and give a netlist.
+pub const TECHMAP_PASSES: &[PassMeta] = &[Techmap::META];
+
+/// A netlist that [`run_techmap`] made: the database that holds it and the library set, and the
+/// notes of the mapping (those of the sequential mapping, then those of the read-back check).
+pub struct Techmapped {
+    /// The database of the netlist.
+    pub db: Db,
+    /// The notes, in the order the command emits them.
+    pub notes: Vec<Diagnostic>,
+}
+
+fn int_option(spec: &PassSpec, key: &str, value: &KnobValue, lo: i64, hi: i64) -> Result<i64, Diagnostic> {
+    match value {
+        KnobValue::Int(n) if (lo..=hi).contains(n) => Ok(*n),
+        other => Err(err(
+            SYN1504,
+            format!(
+                "column {}: option `{key}` of `{}` is an integer from {lo} to {hi}, not {other:?}",
+                spec.column, spec.name
+            ),
+        )),
+    }
+}
+
+/// The map options of the options of the pass `techmap` in `spec`, and the `dont_use` patterns.
+fn techmap_options(spec: &PassSpec) -> Result<(MapOpts, Vec<String>), Diagnostic> {
+    let mut opts = MapOpts::default();
+    let (mut scan, mut twin, mut exclude, mut dont_use) =
+        (false, NoScanTwin::Mux, Vec::new(), Vec::new());
+    for (k, v) in &spec.options {
+        match k.as_str() {
+            "cut_size" => opts.cut_size = u8::try_from(int_option(spec, k, v, 2, 6)?).unwrap_or(6),
+            "priority_cuts" => {
+                opts.priority_cuts = u16::try_from(int_option(spec, k, v, 1, 64)?).unwrap_or(8);
+            }
+            "multi_output" => opts.multi_output = bool_option(spec, k, v)?,
+            "scan" => scan = bool_option(spec, k, v)?,
+            "no_scan_twin" => match v {
+                KnobValue::Str(s) if s == "mux" => twin = NoScanTwin::Mux,
+                KnobValue::Str(s) if s == "exclude" => twin = NoScanTwin::Exclude,
+                other => {
+                    return Err(err(
+                        SYN1504,
+                        format!(
+                            "column {}: option `no_scan_twin` of `techmap` is `mux` or `exclude`, not {other:?}",
+                            spec.column
+                        ),
+                    ));
+                }
+            },
+            "exclude" | "dont_use" => match v {
+                KnobValue::List(l) if k == "exclude" => exclude.clone_from(l),
+                KnobValue::List(l) => dont_use.clone_from(l),
+                other => {
+                    return Err(err(
+                        SYN1504,
+                        format!(
+                            "column {}: option `{k}` of `techmap` is a list of strings, not {other:?}",
+                            spec.column
+                        ),
+                    ));
+                }
+            },
+            _ => {
+                return Err(err(
+                    SYN1504,
+                    format!(
+                        "column {}: `techmap` has no option `{k}`; the options are cut_size, priority_cuts, multi_output, scan, no_scan_twin, exclude and dont_use",
+                        spec.column
+                    ),
+                ));
+            }
+        }
+    }
+    if scan {
+        opts.scan = Some(ScanMap::new(&exclude, twin).map_err(|mut d| d.swap_remove(0))?);
+    }
+    Ok((opts, dont_use))
+}
+
+/// Runs the pipeline `pipeline` (`bit(techmap)`) on `text`: the Bit IR is mapped to the usable
+/// cells of `libs` (under `dont_use`) into a database of its own, through the runner, which
+/// verifies the Bit IR, the netlist and reads the netlist back against the Bit IR.
+///
+/// # Errors
+/// `SYN1501` to `SYN1505` for the pipeline, and whatever the runner and the pass raise.
+pub fn run_techmap(
+    text: &BitText,
+    pipeline: &str,
+    libs: &Arc<LibSet>,
+) -> Result<Techmapped, Diagnostic> {
+    let specs = passes(pipeline, IrKind::Bit)?;
+    let [spec] = &specs[..] else {
+        return Err(err(
+            SYN1503,
+            format!("pipeline `{pipeline}`: the map is the one pass of its pipeline"),
+        ));
+    };
+    if spec.name != Techmap::META.name {
+        return Err(unknown_pass(spec, TECHMAP_PASSES));
+    }
+    let (opts, patterns) = techmap_options(spec)?;
+    let mut env = env("pass.bit");
+    if !patterns.is_empty() {
+        env.knobs
+            .insert("synth.dont_use".to_owned(), KnobValue::List(patterns));
+    }
+    let dont_use = DontUse::from_knobs(&env.knobs)
+        .map_err(|d| fail_in(&mut env, d, "reading synth.dont_use"))?;
+    let lib = MatchLib::new(libs, &dont_use)
+        .map_err(|d| fail_in(&mut env, d, "reading the usable library"))?;
+    // The database of the text: the datapath regions of the case are in it.
+    let mut db = Db::from_snapshot(&text.db.snapshot());
+    {
+        let mut t = db.begin();
+        t.set_libs((**libs).clone())
+            .map_err(|e| err(SYN0110, format!("the library set does not set: {e}")))?;
+        let _ = t.commit("pass.techmap");
+    }
+    let from = bit_subject(text, Some(libs));
+    let refinement = TechmapRefinement::default();
+    let mut pass = Techmap::new(&mut db, libs, &lib, &opts);
+    let made = run_transition(&mut env, &mut pass, &from, &refinement).map(|_| ());
+    let mut notes = pass.mapped.take().map(|m| m.notes.clone()).unwrap_or_default();
+    drop(pass);
+    notes.extend(refinement.take_notes());
+    made?;
+    let (emitted, _) = env.events.take_sorted();
+    notes.extend(emitted.into_iter().map(|(_, _, d)| d));
+    Ok(Techmapped { db, notes })
 }

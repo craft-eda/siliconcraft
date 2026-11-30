@@ -1,4 +1,4 @@
-//! Why this file is Rust: the test-ready mapping counts cells and notes on in-memory libraries (sky130 and asap7) with `MapOpts::scan`, which the netlist text cannot give.
+//! Why this file is Rust: the test-ready mapping on the asap7 kit and a hand-made active-low library (the fixture library set of the cases is sky130), the counts of `Mapped::scan`, the thread-count determinism and the SAT proofs. The sky130 mapping is in `tests/passes/techmap/scan_*`.
 //!
 //! The test-ready mapping (`MapOpts::scan`): flops map to scan cells with the scan enable and the
 //! scan in at 0, a flop without a scan cell gets a multiplexer or is left out, and the netlist
@@ -21,7 +21,7 @@ use sc_core::id::ModuleId;
 use sc_core::names::NameLookup;
 use sc_db::{Db, Design, LibSet, MasterRef, PortDir, Txn};
 use sc_kernel::Job;
-use sc_synth::codes::{SYN0514, SYN1301, SYN1302, SYN1303, SYN1304, SYN1305, SYN1306, SYN1311};
+use sc_synth::codes::{SYN0514, SYN1302, SYN1303, SYN1304};
 use sc_synth::{
     DatapathKnobs, DontUse, LowerOpts, MapOpts, Mapped, MatchLib, NoScanTwin, ScanMap,
     check_golden, import, lower, map_design, propagate_port_constants,
@@ -150,11 +150,6 @@ pub(crate) fn map_in(
     Ok((db, out))
 }
 
-fn map(ir: &BitIr, scan: Option<ScanMap>) -> (Cells, Mapped) {
-    let (db, out) = map_in(ir, match_lib(), libs(), scan).unwrap_or_else(|d| panic!("{d:#?}"));
-    (cells_of(&db.snapshot().design, libs()), out)
-}
-
 /// The ASAP7 library without the scan cells filtered out by the `SDF*` pattern of the corpus kit.
 pub(crate) fn asap7_lib() -> &'static MatchLib {
     static M: OnceLock<MatchLib> = OnceLock::new();
@@ -175,48 +170,6 @@ pub(crate) fn on(c: &Cells, inst: &str, pin: &str) -> On {
 }
 
 // ---- the mapping -------------------------------------------------------------------------------
-
-#[test]
-fn scan_on_maps_every_flop_to_a_scan_cell() {
-    let ir = register(4, true, false);
-    let (c, out) = map(&ir, scan(NoScanTwin::Mux, &[]));
-    for i in 0..4 {
-        let f = format!("q_reg[{i}]");
-        assert_eq!(c[&f].0, "sdfrtp_1", "{f}");
-        assert_eq!(on(&c, &f, "SCE"), On::Const(false), "{f}");
-        assert_eq!(on(&c, &f, "SCD"), On::Const(false), "{f}");
-        assert_eq!(on(&c, &f, "D"), On::Net(format!("d[{i}]")), "{f}");
-        // The reset is active low: its inverter drives the pin.
-        assert!(matches!(on(&c, &f, "RESET_B"), On::Net(_)), "{f}");
-    }
-    assert_eq!(out.scan.mapped, 4);
-    assert_eq!(
-        (out.scan.mux, out.scan.excluded_user, out.scan.no_twin),
-        (0, 0, 0)
-    );
-    assert!(c.keys().all(|n| !n.ends_with("_scanmux")), "{:?}", c.keys());
-    // The area of the report includes the larger cells.
-    let (_, plain) = map(&ir, None);
-    assert!(out.stats.area_um2 > plain.stats.area_um2);
-}
-
-#[test]
-fn an_enable_flop_maps_to_the_scan_enable_flop_when_cheaper() {
-    let ir = register(2, false, true);
-    let (c, out) = map(&ir, scan(NoScanTwin::Mux, &[]));
-    for i in 0..2 {
-        let f = format!("q_reg[{i}]");
-        assert_eq!(c[&f].0, "sedfxtp_1", "{f}");
-        assert_eq!(on(&c, &f, "DE"), On::Net("en".to_owned()));
-        assert_eq!(on(&c, &f, "SCE"), On::Const(false));
-        assert_eq!(on(&c, &f, "SCD"), On::Const(false));
-    }
-    assert_eq!(out.scan.mapped, 2);
-    // It is the cheaper build: a scan flop with the enable as a multiplexer costs more.
-    let area = |n: &str| libs().master(cell(n)).area_um2.unwrap();
-    let mux = area("mux2_1");
-    assert!(area("sedfxtp_1") < area("sdfxtp_1") + mux);
-}
 
 #[test]
 fn a_flop_without_scan_twin_gets_a_mux_at_mapping() {
@@ -293,43 +246,6 @@ fn no_scan_twin_exclude_counts_the_flop() {
 }
 
 #[test]
-fn dft_exclude_leaves_matching_flops_plain() {
-    let ir = register(4, true, false);
-    let (c, out) = map(&ir, scan(NoScanTwin::Mux, &["q_reg[1]", "q_reg[3]"]));
-    assert_eq!(c["q_reg[0]"].0, "sdfrtp_1");
-    assert_eq!(c["q_reg[2]"].0, "sdfrtp_1");
-    for f in ["q_reg[1]", "q_reg[3]"] {
-        assert_eq!(c[f].0, "dfrtp_1", "{f}");
-        assert!(!c[f].1.contains_key("SCE"), "{f}");
-    }
-    assert!(c.keys().all(|n| !n.ends_with("_scanmux")));
-    assert_eq!((out.scan.mapped, out.scan.excluded_user), (2, 2));
-    assert_eq!(
-        note(&out, &SYN1301).message,
-        "module top: 2 flop bits left plain because `dft.exclude` names them; the first: q_reg[1], q_reg[3]"
-    );
-}
-
-#[test]
-fn a_pattern_of_dft_exclude_has_wildcards() {
-    let ir = register(4, false, false);
-    let (c, out) = map(&ir, scan(NoScanTwin::Mux, &["q_reg[?]"]));
-    assert_eq!(masters(&c, "q_reg"), ["dfxtp_1"; 4]);
-    assert_eq!(out.scan.excluded_user, 4);
-}
-
-#[test]
-fn a_bad_exclude_pattern_is_syn1305() {
-    let e = ScanMap::new(&["q*".to_owned(), String::new()], NoScanTwin::Mux).unwrap_err();
-    assert_eq!(e.len(), 1);
-    assert_eq!(e[0].code(), &SYN1305);
-    assert_eq!(
-        e[0].message,
-        "entry 1 of `dft.exclude`, ``, is not a valid pattern: it is empty"
-    );
-}
-
-#[test]
 fn a_missing_multiplexer_is_syn1304() {
     // No AND-OR cell and no multiplexer: the flop with no scan cell cannot take one.
     let globs = ["*x1p*_ASAP7*", "*xp*_ASAP7*", "AO22*"].map(str::to_owned);
@@ -344,37 +260,6 @@ fn a_missing_multiplexer_is_syn1304() {
     );
     // The knob at exclude maps the same design.
     map_in(&ir, &lib, asap7_libs(), scan(NoScanTwin::Exclude, &[])).unwrap();
-}
-
-#[test]
-fn scan_off_maps_identical_netlist() {
-    // The libraries have scan cells; with no options none is chosen, and the netlist is the
-    // one the options absent give, whatever the knob says elsewhere.
-    // An enable flop: the scan enable flop of the libraries is the cheaper cell for it.
-    let ir = register(4, false, true);
-    let text = |scan| {
-        let (db, _) = map_in(&ir, match_lib(), libs(), scan).unwrap();
-        sc_io::verilog::write(&db.snapshot().design).unwrap()
-    };
-    let off = text(None);
-    assert_eq!(off, {
-        let mut db = new_db();
-        let mut t = db.begin();
-        map_design(&ir, match_lib(), libs(), &MapOpts::default(), &mut t).unwrap();
-        let _ = t.commit("map");
-        sc_io::verilog::write(&db.snapshot().design).unwrap()
-    });
-    assert!(!off.contains("sdf") && !off.contains("sedf"), "{off}");
-    assert!(!off.contains("scanmux"));
-    // And the on case is another netlist.
-    assert_ne!(off, text(scan(NoScanTwin::Mux, &[])));
-    let (_, out) = map_in(&ir, match_lib(), libs(), None).unwrap();
-    assert_eq!(out.scan, sc_synth::ScanCounts::default());
-    assert!(
-        out.notes
-            .iter()
-            .all(|n| ![&SYN1301, &SYN1302, &SYN1303].contains(&n.code()))
-    );
 }
 
 #[test]
@@ -525,27 +410,6 @@ fn an_imported_scan_cell_with_its_enable_inactive_is_the_plain_flop() {
 
 // ---- patterns that match nothing ---------------------------------------------------------------
 
-#[test]
-fn patterns_of_dft_exclude_that_match_no_flop_are_a_note() {
-    let ir = register(2, false, false);
-    let (c, out) = map(&ir, scan(NoScanTwin::Mux, &["q_reg[1]", "nomatch*", "zz"]));
-    assert_eq!(c["q_reg[1]"].0, "dfxtp_1");
-    assert_eq!(
-        note(&out, &SYN1306).message,
-        "2 patterns of `dft.exclude` match no flop: nomatch*, zz"
-    );
-    let (_, out) = map(&ir, scan(NoScanTwin::Mux, &["q_reg[1]", "zz"]));
-    assert_eq!(
-        note(&out, &SYN1306).message,
-        "1 pattern of `dft.exclude` matches no flop: zz"
-    );
-    // Every pattern matched: no note. No pattern: no note.
-    let (_, out) = map(&ir, scan(NoScanTwin::Mux, &["q_reg[?]"]));
-    assert!(out.notes.iter().all(|n| *n.code() != SYN1306));
-    let (_, out) = map(&ir, scan(NoScanTwin::Mux, &[]));
-    assert!(out.notes.iter().all(|n| *n.code() != SYN1306));
-}
-
 // ---- an active-low scan enable -----------------------------------------------------------------
 
 /// The sky130 libraries with the scan enable of `sdfxtp_1` active low: `SCE` is
@@ -627,73 +491,3 @@ fn an_active_low_scan_enable_ties_to_one_and_reads_as_the_plain_flop() {
 }
 
 // ---- the clock gates -----------------------------------------------------------------------------
-
-/// A register on the output of a clock gate (enable `en`, no test enable).
-fn gated(width: u32) -> BitIr {
-    let mut ir = BitIr::new();
-    let m = ir.add_module("top");
-    let clk = ir.add_input(m, "clk", 0).unwrap();
-    let en = ir.add_input(m, "en", 0).unwrap();
-    let (_, gclk) = ir
-        .clock_gate(m, clk, en, sc_bit::Lit::FALSE, "icg", None)
-        .unwrap();
-    for i in 0..width {
-        let d = ir.add_input(m, "d", i).unwrap();
-        let spec = DffSpec {
-            clk: gclk,
-            d,
-            en: None,
-            async_ctrl: None,
-            sync_ctrl: None,
-        };
-        let (_, q) = ir.dff(m, spec, &format!("q[{i}]"), None).unwrap();
-        ir.add_output(m, "q_o", i, q).unwrap();
-    }
-    ir
-}
-
-#[test]
-fn scan_on_maps_clock_gates_with_a_test_pin() {
-    let ir = gated(2);
-    let (off, out_off) = map(&ir, None);
-    let gate = |c: &Cells| {
-        let hit: Vec<_> = c.iter().filter(|(_, v)| v.0.contains("dlclkp")).collect();
-        assert_eq!(hit.len(), 1, "{c:?}");
-        (hit[0].0.clone(), hit[0].1.0.clone(), hit[0].1.1.clone())
-    };
-    assert_eq!(gate(&off).1, "dlclkp_1", "{off:?}");
-    assert!(out_off.notes.iter().all(|n| n.code().as_str() != "SYN1311"));
-    let (on_, out) = map(&ir, scan(NoScanTwin::Mux, &[]));
-    let (name, master, _) = gate(&on_);
-    assert!(master.starts_with("sdlclkp"), "{master}");
-    // The test pin is tied to its inactive value.
-    assert_eq!(on(&on_, &name, "SCE"), On::Const(false));
-    assert!(
-        out.notes.iter().all(|n| n.code().as_str() != "SYN1311"),
-        "{:#?}",
-        out.notes
-    );
-}
-
-#[test]
-fn scan_on_without_a_test_gate_is_a_note() {
-    let ir = gated(2);
-    let globs = ["*sdlclkp*"].map(str::to_owned);
-    let lib = MatchLib::new(libs(), &DontUse::new(&globs).unwrap()).unwrap();
-    let (db, out) = map_in(&ir, &lib, libs(), scan(NoScanTwin::Mux, &[])).unwrap();
-    let c = cells_of(&db.snapshot().design, libs());
-    let gates: Vec<_> = c.values().filter(|v| v.0.contains("dlclkp")).collect();
-    assert_eq!(gates.len(), 1, "{c:?}");
-    assert_eq!(gates[0].0, "dlclkp_1");
-    let n = note(&out, &SYN1311);
-    let usable = lib.clock_gates().len();
-    assert_eq!(
-        n.message,
-        format!(
-            "1 clock gate took a cell without a test pin: none of the {usable} usable clock-gate cells of the libraries (sky130) has one, so the stage `scan` cannot wire the scan enable to the gate"
-        )
-    );
-    // Scan off: no note.
-    let (_, plain) = map_in(&ir, &lib, libs(), None).unwrap();
-    assert!(plain.notes.iter().all(|n| n.code() != SYN1311));
-}

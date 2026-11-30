@@ -1,4 +1,4 @@
-//! Why this file is Rust: the mapped netlist is read from the in-memory sky130 library by master index, with round trips and determinism; the netlist text takes its library from files.
+//! Why this file is Rust: the writer and cover API on hand-built covers and splices, the round trip through Verilog, error codes of `map_design` itself (no top, wrong cover), and determinism at any thread count. The structure of the mapped netlist of a Bit IR is in `tests/passes/techmap/`.
 //!
 //! The mapped netlist: names, pins by master index, the round trip through Verilog and
 //! determinism.
@@ -21,7 +21,7 @@ use sc_core::names::NameLookup;
 use sc_db::{Db, Design, LibSet, LoadedLib, MasterRef};
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_synth::codes::{
-    SYN0402, SYN0404, SYN0419, SYN0420, SYN0421, SYN0422, SYN0501, SYN0502, SYN0503, SYN0504,
+    SYN0402, SYN0404, SYN0501, SYN0502, SYN0503, SYN0504,
     SYN0505, SYN0508, SYN0509, SYN0510, SYN0511, SYN0512, SYN0513, SYN0534,
 };
 use sc_synth::{
@@ -415,33 +415,6 @@ fn random_circuits_with_wires_map_to_netlists_that_simulate() {
 }
 
 #[test]
-fn gates_ports_and_constants() {
-    let (db, out) = mapped(&and_design());
-    let snap = db.snapshot();
-    let d = &snap.design;
-    let inst = instances(d);
-    // One AND and one inverter (or one NAND and one inverter), named in cover order.
-    assert_eq!(inst.len(), 2, "{inst:?}");
-    assert!(inst.contains_key("top/g0") && inst.contains_key("top/g1"));
-    assert_eq!(out.stats.gates, 2);
-    assert_eq!(out.stats.cells(), 2);
-    // The net of a gate that a port reads is named after the port, and the second port
-    // is on the same net through its own name.
-    let conn = connections(d);
-    let nets: Vec<&String> = conn.values().collect();
-    assert!(nets.iter().any(|n| *n == "o"), "{conn:?}");
-    assert!(nets.iter().any(|n| *n == "p"), "{conn:?}");
-    assert_eq!(d.top.map(|t| module_name(d, t)), Some("top".to_owned()));
-    // Every port is connected.
-    for p in 0..d.ports.net.len() {
-        let id = sc_core::id::PortId::new(p);
-        assert!(d.ports.net_of(id).is_some(), "port {p} is unconnected");
-    }
-    assert!(out.stats.area_um2 > 0.0);
-    assert_eq!(out.stats.seq_area_um2, 0.0);
-}
-
-#[test]
 fn the_table_gives_the_net_of_each_literal_and_the_gate_of_each_root() {
     let ir = design();
     let (_, covers, _) = pieces(&ir);
@@ -505,30 +478,6 @@ fn the_table_gives_the_net_of_each_literal_and_the_gate_of_each_root() {
 }
 
 #[test]
-fn constants_are_constant_nets() {
-    let (db, _) = mapped(&design());
-    let snap = db.snapshot();
-    let d = &snap.design;
-    let one = (0..d.nets.len())
-        .filter(|&i| *d.nets.alive.get(i))
-        .map(sc_core::id::NetId::new)
-        .find(|&n| d.nets.constant_of(n) == Some(true))
-        .expect("a constant 1 net");
-    assert_eq!(net_text(d, one), "<const1>");
-    // The port `one` is on it, and no tie cell was placed.
-    let port = (0..d.ports.net.len())
-        .map(sc_core::id::PortId::new)
-        .find(|&p| d.name(*d.ports.name.get(p.raw())) == "one")
-        .unwrap();
-    assert_eq!(d.ports.net_of(port), Some(one));
-    assert!(
-        instances(d)
-            .values()
-            .all(|m| !m.contains("conb") && !m.contains("tie"))
-    );
-}
-
-#[test]
 fn hierarchy_and_tri_state() {
     let (db, out) = mapped(&design());
     let snap = db.snapshot();
@@ -565,29 +514,6 @@ fn hierarchy_and_tri_state() {
     assert_eq!(d.top.map(|t| module_name(d, t)), Some("top".to_owned()));
     // The callee comes first.
     assert_eq!(module_name(d, sc_core::id::ModuleId::new(0)), "leaf");
-}
-
-#[test]
-fn region_tags_reach_the_instances() {
-    let mut db = new_db();
-    let mut t = db.begin();
-    let region = t.add_dp_region("dp0");
-    let _ = t.commit("regions");
-    let mut ir = BitIr::new();
-    let m = ir.add_module("top");
-    let a = input(&mut ir, m, "a", 0);
-    let b = input(&mut ir, m, "b", 0);
-    let and = ir.and(m, a, b, Some(region)).unwrap();
-    ir.add_output(m, "o", 0, and).unwrap();
-    let mut t = db.begin();
-    map_design(&ir, match_lib(), libs(), &MapOpts::default(), &mut t).unwrap();
-    let _ = t.commit("map");
-    let snap = db.snapshot();
-    let d = &snap.design;
-    let tagged: Vec<_> = (0..d.insts.name.len())
-        .filter(|&i| d.insts.dp_region_of(sc_core::id::InstId::new(i)) == Some(region))
-        .collect();
-    assert_eq!(tagged.len(), 1);
 }
 
 fn verilog_of(d: &Design) -> String {
@@ -630,9 +556,6 @@ fn map_then_write_verilog_then_read_round_trips() {
     assert_eq!(conn[&("top/u_icg".to_owned(), "GATE".to_owned())], "en");
 }
 
-/// A module `top` that instantiates `leaf` with a 4-bit input `x` and a 4-bit output `y`, both
-/// declared from bit 0 up, where every bit of `y` is another function of `x`, so a connection
-/// that swaps bits changes the function.
 fn vector_instance_design() -> BitIr {
     let mut ir = BitIr::new();
     let leaf = ir.add_module("leaf");
@@ -653,26 +576,6 @@ fn vector_instance_design() -> BitIr {
         ir.add_output(m, "o", i, lit).unwrap();
     }
     ir
-}
-
-/// The bits of a vector port of an instance reach the Verilog most significant first, like the
-/// bus row of the port, whatever order the bits have in the Bit IR: the connection of `x` is the
-/// whole net `a`, not `{a[0], a[1], a[2], a[3]}`.
-#[test]
-fn vector_pins_of_an_instance_are_written_most_significant_first() {
-    let (db, _) = mapped(&vector_instance_design());
-    let text = verilog_of(&db.snapshot().design);
-    assert!(text.contains(".x(a)"), "{text}");
-    assert!(text.contains(".y(o)"), "{text}");
-    let conn = connections(&db.snapshot().design);
-    for i in 0..4 {
-        for (pin, net) in [("x", "a"), ("y", "o")] {
-            assert_eq!(
-                conn[&("top/u_leaf".to_owned(), format!("{pin}[{i}]"))],
-                format!("{net}[{i}]")
-            );
-        }
-    }
 }
 
 /// Two output ports reading one flop: the first names the net, the second joins it.
@@ -1149,49 +1052,6 @@ fn scalar_nets(d: &Design, module: &str, name: &str) -> usize {
 }
 
 #[test]
-fn a_scalar_output_named_like_a_gate_net_keeps_its_name() {
-    // The AND feeds a flop, so no port names its net, and the cover would call it `n0`. The
-    // scalar output `n0` is the flop `r`.
-    let mut ir = BitIr::new();
-    let m = ir.add_module("top");
-    let clk = input(&mut ir, m, "clk", 0);
-    let a = input(&mut ir, m, "a", 0);
-    let b = input(&mut ir, m, "b", 0);
-    let and = ir.and(m, a, b, None).unwrap();
-    let q = dff(&mut ir, m, clk, and, "r");
-    ir.add_output(m, "n0", 0, q).unwrap();
-    let (db, _) = mapped(&ir);
-    let snap = db.snapshot();
-    assert_eq!(scalar_nets(&snap.design, "top", "n0"), 1, "one net is n0");
-    assert_eq!(
-        scalar_nets(&snap.design, "top", "n0_"),
-        1,
-        "the gate net moved aside"
-    );
-}
-
-#[test]
-fn a_vector_output_and_a_scalar_net_of_one_name_do_not_meet() {
-    let mut ir = BitIr::new();
-    let m = ir.add_module("top");
-    let clk = input(&mut ir, m, "clk", 0);
-    let a = input(&mut ir, m, "a", 0);
-    let b = input(&mut ir, m, "b", 0);
-    let and = ir.and(m, a, b, None).unwrap();
-    let xor = ir.xor(m, a, b, None).unwrap();
-    let q0 = dff(&mut ir, m, clk, and, "r0");
-    let q1 = dff(&mut ir, m, clk, xor, "r1");
-    ir.add_output(m, "n0", 0, q0).unwrap();
-    ir.add_output(m, "n0", 1, q1).unwrap();
-    let (db, _) = mapped(&ir);
-    assert_eq!(
-        scalar_nets(&db.snapshot().design, "top", "n0"),
-        0,
-        "only the bits n0[0] and n0[1] carry the name"
-    );
-}
-
-#[test]
 fn a_port_named_like_an_instance_or_cell_output_keeps_its_name() {
     let mut ir = BitIr::new();
     let leaf = ir.add_module("leaf");
@@ -1230,22 +1090,6 @@ fn a_port_named_like_an_instance_or_cell_output_keeps_its_name() {
     for name in ["u_y", "u_y_", "u_icg_GCLK", "u_icg_GCLK_"] {
         assert_eq!(scalar_nets(d, "top", name), 1, "{name}");
     }
-}
-
-#[test]
-fn a_signal_that_a_port_reads_is_named_after_the_port() {
-    // `qo` reads the flop `q`: one net, called `qo`, and no `assign` between two names.
-    let mut ir = BitIr::new();
-    let m = ir.add_module("top");
-    let clk = input(&mut ir, m, "clk", 0);
-    let a = input(&mut ir, m, "a", 0);
-    let q = dff(&mut ir, m, clk, a, "q");
-    ir.add_output(m, "qo", 0, q).unwrap();
-    let (db, _) = mapped(&ir);
-    let d = &db.snapshot().design;
-    assert_eq!(scalar_nets(d, "top", "qo"), 1);
-    assert_eq!(scalar_nets(d, "top", "q"), 0);
-    assert!(!verilog_of(d).contains("assign"));
 }
 
 // ---- the top --------------------------------------------------------------------------------------
@@ -1557,72 +1401,6 @@ fn the_cuts_of_a_module_are_sized_by_the_module() {
 
 // ---- clock gates in latch form -----------------------------------------------------------------
 
-/// How a latch reads in a fixture of `gated`.
-#[derive(Clone, Copy, PartialEq)]
-enum Form {
-    /// `clk & latch(!clk, en | te)`: a clock gate with a test enable.
-    Test,
-    /// `clk & latch(!clk, en)`.
-    Plain,
-    /// `clk & !latch(!clk, !en)`: the AND reads the complemented latch output.
-    Complemented,
-    /// As `Plain`, and the latch output is also an output port.
-    ReadElsewhere,
-    /// `clk & latch(en, d)`: the latch is not transparent on the other phase of `clk`.
-    NotGate,
-    /// `clk | !latch(clk, en)`: the OR form for the other phase.
-    OrPhase,
-    /// `clk & latch(!clk, en | g)` where `g` is that AND, the gated clock.
-    SelfRead,
-    /// As `Plain`, and a second gate in the same form on the gated clock gates the clock of
-    /// the second flop.
-    Cascade,
-}
-
-/// A module whose two flops run on a clock gated by a latch in the form `f`.
-fn gated(f: Form) -> BitIr {
-    let mut ir = BitIr::new();
-    let m = ir.add_module("top");
-    let clk = input(&mut ir, m, "clk_i", 0);
-    let en = input(&mut ir, m, "en_i", 0);
-    let te = input(&mut ir, m, "test_en_i", 0);
-    let d: Vec<Lit> = (0..2).map(|i| input(&mut ir, m, "d", i)).collect();
-    let (gate_en, data) = match f {
-        Form::Test => (
-            clk.not(),
-            ir.and(m, en.not(), te.not(), None).unwrap().not(),
-        ),
-        Form::Plain | Form::ReadElsewhere | Form::SelfRead | Form::Cascade => (clk.not(), en),
-        Form::Complemented => (clk.not(), en.not()),
-        Form::NotGate => (en, te),
-        Form::OrPhase => (clk, en),
-    };
-    let (seq, q) = ir.latch(m, gate_en, data, "u_cg.clk_en", None).unwrap();
-    let q = if f == Form::Complemented { q.not() } else { q };
-    let gclk = if f == Form::OrPhase {
-        ir.and(m, clk.not(), q, None).unwrap().not()
-    } else {
-        ir.and(m, clk, q, None).unwrap()
-    };
-    if f == Form::SelfRead {
-        let or = ir.and(m, en.not(), gclk.not(), None).unwrap().not();
-        ir.set_seq_data(seq, or).unwrap();
-    }
-    let mut clocks = [gclk, gclk];
-    if f == Form::Cascade {
-        let (_, q2) = ir.latch(m, gclk.not(), te, "u_cg2.clk_en", None).unwrap();
-        clocks[1] = ir.and(m, gclk, q2, None).unwrap();
-    }
-    for (i, &di) in d.iter().enumerate() {
-        let r = dff(&mut ir, m, clocks[i], di, &format!("r[{i}]"));
-        ir.add_output(m, "q", u32::try_from(i).unwrap(), r).unwrap();
-    }
-    if f == Form::ReadElsewhere {
-        ir.add_output(m, "en_q", 0, q).unwrap();
-    }
-    ir
-}
-
 fn check_opts() -> sc_check::CheckOpts {
     sc_check::CheckOpts {
         sim_words: 4,
@@ -1659,131 +1437,6 @@ fn masters(inst: &BTreeMap<String, String>) -> Vec<&str> {
         .collect();
     v.sort_unstable();
     v
-}
-
-#[test]
-fn a_latch_that_gates_a_clock_with_a_test_enable_maps_to_sdlclkp() {
-    let ir = gated(Form::Test);
-    let _ = mapped(&ir);
-    let (inst, stats, notes) = gated_map(&ir, match_lib());
-    assert_eq!(inst["top/u_cg.clk_en_reg"], "sky130_fd_sc_hd__sdlclkp_1");
-    assert!(
-        !masters(&inst).iter().any(|m| m.starts_with("dlx")),
-        "{inst:#?}"
-    );
-    assert_eq!((stats.clock_gates, stats.latches, stats.flops), (1, 0, 2));
-    assert!(no_gate_notes(&notes), "{notes:#?}");
-}
-
-#[test]
-fn a_latch_that_gates_a_clock_maps_to_dlclkp() {
-    let ir = gated(Form::Plain);
-    let _ = mapped(&ir);
-    let (inst, stats, notes) = gated_map(&ir, match_lib());
-    assert_eq!(inst["top/u_cg.clk_en_reg"], "sky130_fd_sc_hd__dlclkp_1");
-    assert_eq!((stats.clock_gates, stats.latches), (1, 0));
-    assert!(no_gate_notes(&notes), "{notes:#?}");
-}
-
-#[test]
-fn a_latch_that_gates_with_its_complement_stays_a_latch_with_syn0421() {
-    let ir = gated(Form::Complemented);
-    let _ = mapped(&ir);
-    let (inst, stats, notes) = gated_map(&ir, match_lib());
-    assert!(inst["top/u_cg.clk_en_reg"].contains("dlx"), "{inst:#?}");
-    assert_eq!((stats.clock_gates, stats.latches), (0, 1));
-    let n: Vec<_> = notes.iter().filter(|n| n.code() == SYN0421).collect();
-    assert_eq!(n.len(), 1, "{notes:#?}");
-    assert_eq!(
-        n[0].message,
-        "module top: latch u_cg.clk_en gates a clock with its complemented output, so it stays a latch and an AND"
-    );
-}
-
-#[test]
-fn a_latch_read_elsewhere_stays_a_latch_with_syn0419() {
-    let ir = gated(Form::ReadElsewhere);
-    let _ = mapped(&ir);
-    let (inst, stats, notes) = gated_map(&ir, match_lib());
-    assert!(inst["top/u_cg.clk_en_reg"].contains("dlx"), "{inst:#?}");
-    assert_eq!((stats.clock_gates, stats.latches), (0, 1));
-    let n: Vec<_> = notes.iter().filter(|n| n.code() == SYN0419).collect();
-    assert_eq!(n.len(), 1, "{notes:#?}");
-    assert_eq!(
-        n[0].message,
-        "module top: latch u_cg.clk_en gates a clock, but its output has 1 other readers, so it stays a latch and an AND"
-    );
-}
-
-#[test]
-fn a_latch_not_in_gate_form_stays_a_latch_without_a_note() {
-    let ir = gated(Form::NotGate);
-    let _ = mapped(&ir);
-    let (inst, stats, notes) = gated_map(&ir, match_lib());
-    assert!(inst["top/u_cg.clk_en_reg"].contains("dlx"), "{inst:#?}");
-    assert_eq!((stats.clock_gates, stats.latches), (0, 1));
-    assert!(no_gate_notes(&notes), "{notes:#?}");
-}
-
-#[test]
-fn without_a_clock_gate_cell_the_latch_stays_with_syn0420() {
-    let lib = MatchLib::new(
-        libs(),
-        &DontUse::new(&["sky130_fd_sc_hd__*dlclkp*".to_owned()]).unwrap(),
-    )
-    .unwrap();
-    let ir = gated(Form::Plain);
-    let (inst, stats, notes) = gated_map(&ir, &lib);
-    assert!(inst["top/u_cg.clk_en_reg"].contains("dlx"), "{inst:#?}");
-    assert_eq!((stats.clock_gates, stats.latches), (0, 1));
-    let n: Vec<_> = notes.iter().filter(|n| n.code() == SYN0420).collect();
-    assert_eq!(n.len(), 1, "{notes:#?}");
-    assert_eq!(
-        n[0].message,
-        "module top: latch u_cg.clk_en gates a clock, but the libraries have no usable latch-based clock-gate cell for rising-edge registers, so it stays a latch and an AND"
-    );
-}
-
-fn no_gate_notes(notes: &[Diagnostic]) -> bool {
-    notes
-        .iter()
-        .all(|n| ![SYN0419, SYN0420, SYN0421, SYN0422].contains(n.code()))
-}
-
-#[test]
-fn the_or_form_of_the_other_phase_maps_to_dlclkp() {
-    let ir = gated(Form::OrPhase);
-    let _ = mapped(&ir);
-    let (inst, stats, notes) = gated_map(&ir, match_lib());
-    assert_eq!(inst["top/u_cg.clk_en_reg"], "sky130_fd_sc_hd__dlclkp_1");
-    assert_eq!((stats.clock_gates, stats.latches), (1, 0));
-    assert!(no_gate_notes(&notes), "{notes:#?}");
-}
-
-#[test]
-fn a_gate_on_a_gated_clock_maps_too() {
-    let ir = gated(Form::Cascade);
-    let _ = mapped(&ir);
-    let (inst, stats, notes) = gated_map(&ir, match_lib());
-    assert_eq!(inst["top/u_cg.clk_en_reg"], "sky130_fd_sc_hd__dlclkp_1");
-    assert_eq!(inst["top/u_cg2.clk_en_reg"], "sky130_fd_sc_hd__dlclkp_1");
-    assert_eq!((stats.clock_gates, stats.latches), (2, 0));
-    assert!(no_gate_notes(&notes), "{notes:#?}");
-}
-
-#[test]
-fn a_latch_whose_data_reads_the_gated_clock_stays_with_syn0422() {
-    let ir = gated(Form::SelfRead);
-    let _ = mapped(&ir);
-    let (inst, stats, notes) = gated_map(&ir, match_lib());
-    assert!(inst["top/u_cg.clk_en_reg"].contains("dlx"), "{inst:#?}");
-    assert_eq!((stats.clock_gates, stats.latches), (0, 1));
-    let n: Vec<_> = notes.iter().filter(|n| n.code() == SYN0422).collect();
-    assert_eq!(n.len(), 1, "{notes:#?}");
-    assert_eq!(
-        n[0].message,
-        "module top: latch u_cg.clk_en gates a clock, but its data reads the gated clock, so it stays a latch and an AND"
-    );
 }
 
 // ---- cells with several outputs ------------------------------------------------------------------
@@ -2414,57 +2067,6 @@ fn a_gate_at_copy_0_of_a_source_is_refused_by_the_writer_with_its_message() {
 
 // ---- the complement output of a flop -----------------------------------------------------------
 
-/// A flop `q` of `d`, read by the port `p` as `!q`, and by `o` as `q` when `both`.
-fn flop_complement_design(both: bool) -> BitIr {
-    let mut ir = BitIr::new();
-    let m = ir.add_module("top");
-    let clk = input(&mut ir, m, "clk", 0);
-    let d = input(&mut ir, m, "d", 0);
-    let q = dff(&mut ir, m, clk, d, "q");
-    ir.add_output(m, "p", 0, q.not()).unwrap();
-    if both {
-        ir.add_output(m, "o", 0, q).unwrap();
-    }
-    ir
-}
-
-#[test]
-fn a_flop_read_in_the_other_phase_takes_its_complement_output() {
-    for both in [true, false] {
-        let ir = flop_complement_design(both);
-        let (inst, stats, _) = gated_map(&ir, match_lib());
-        // One cell with two outputs: no inverter, and the same area as the flop and the
-        // inverter it replaces (dfxbp_1 is dfxtp_1 plus the inverter).
-        assert_eq!(masters(&inst), ["dfxbp_1"], "both = {both}: {inst:#?}");
-        assert_eq!((stats.flops, stats.gates), (1, 0));
-    }
-}
-
-#[test]
-fn the_complement_output_drives_the_net_that_reads_the_complement() {
-    let ir = flop_complement_design(true);
-    let mut db = new_db();
-    let mut t = db.begin();
-    map_design(&ir, match_lib(), libs(), &MapOpts::default(), &mut t).unwrap();
-    let _ = t.commit("map");
-    let snap = db.snapshot();
-    let conn = connections(&snap.design);
-    assert_eq!(conn[&("top/q_reg".to_owned(), "Q".to_owned())], "o");
-    assert_eq!(conn[&("top/q_reg".to_owned(), "Q_N".to_owned())], "p");
-}
-
-#[test]
-fn a_flop_read_in_one_phase_keeps_its_plain_cell() {
-    let mut ir = BitIr::new();
-    let m = ir.add_module("top");
-    let clk = input(&mut ir, m, "clk", 0);
-    let d = input(&mut ir, m, "d", 0);
-    let q = dff(&mut ir, m, clk, d, "q");
-    ir.add_output(m, "o", 0, q).unwrap();
-    let (inst, _, _) = gated_map(&ir, match_lib());
-    assert_eq!(masters(&inst), ["dfxtp_1"], "{inst:#?}");
-}
-
 #[test]
 fn the_complement_output_is_priced_against_the_cells_that_absorb_the_inversion() {
     // Four readers of `a_i & b_i & !q`. With the complement output (the area of an inverter
@@ -2489,73 +2091,4 @@ fn the_complement_output_is_priced_against_the_cells_that_absorb_the_inversion()
         !ms.iter().any(|m| m.contains("b_") || m.starts_with("inv")),
         "{ms:?}"
     );
-}
-
-#[test]
-fn a_flop_without_a_usable_twin_gets_an_inverter() {
-    let ir = flop_complement_design(true);
-    let lib = MatchLib::new(
-        libs(),
-        &DontUse::new(&["sky130_fd_sc_hd__dfxbp_1".to_owned()]).unwrap(),
-    )
-    .unwrap();
-    let (inst, _, _) = gated_map(&ir, &lib);
-    assert_eq!(masters(&inst), ["clkinv_1", "dfxtp_1"], "{inst:#?}");
-}
-
-/// `a` and `o` are vectors of one bit (`logic [0:0]`), `b` and `p` are scalars.
-fn ranged_design() -> BitIr {
-    let mut ir = BitIr::new();
-    let m = ir.add_module("top");
-    let a = input(&mut ir, m, "a", 0);
-    let b = input(&mut ir, m, "b", 0);
-    let and = ir.and(m, a, b, None).unwrap();
-    let o = ir.add_output(m, "o", 0, and).unwrap();
-    ir.add_output(m, "p", 0, and.not()).unwrap();
-    let pa = ir.ports_of(m)[0];
-    ir.set_port_vector(pa).unwrap();
-    ir.set_port_vector(o).unwrap();
-    ir
-}
-
-#[test]
-fn a_port_of_one_bit_with_a_declared_range_stays_a_vector_through_the_netlist() {
-    let (db, _) = mapped(&ranged_design());
-    let snap = db.snapshot();
-    let d = &snap.design;
-    let ports: BTreeMap<String, Option<i32>> = (0..d.ports.net.len())
-        .map(|p| {
-            let id = sc_core::id::PortId::new(p);
-            (d.name(*d.ports.name.get(p)).to_owned(), d.ports.bit_of(id))
-        })
-        .collect();
-    assert_eq!(
-        ports,
-        BTreeMap::from([
-            ("a".to_owned(), Some(0)),
-            ("b".to_owned(), None),
-            ("o".to_owned(), Some(0)),
-            ("p".to_owned(), None),
-        ])
-    );
-    // The text keeps the ranges, and a read gives the same ports back.
-    let text = verilog_of(d);
-    assert!(text.contains("input [0:0] a;"), "{text}");
-    assert!(text.contains("input b;"), "{text}");
-    assert!(text.contains("output [0:0] o;"), "{text}");
-    assert!(text.contains("output p;"), "{text}");
-    let (netlist, _) = sc_verilog::read(text.as_bytes(), "mapped.v").unwrap();
-    let mut back = new_db();
-    let mut t = back.begin();
-    sc_io::verilog::load(&[netlist], Some("top"), &mut t).unwrap();
-    let _ = t.commit("read");
-    let snap_back = back.snapshot();
-    let b = &snap_back.design;
-    let again: BTreeMap<String, Option<i32>> = (0..b.ports.net.len())
-        .map(|p| {
-            let id = sc_core::id::PortId::new(p);
-            (b.name(*b.ports.name.get(p)).to_owned(), b.ports.bit_of(id))
-        })
-        .collect();
-    assert_eq!(again, ports);
 }

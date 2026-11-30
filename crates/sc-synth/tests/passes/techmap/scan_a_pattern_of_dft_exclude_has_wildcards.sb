@@ -1,0 +1,28 @@
+# RUN: bit(techmap{scan=true, exclude=["q_reg[?]"]})
+sc.bit 1
+module "top" {
+  %1 = input "clk" 0
+  %2 = input "d" 0
+  %3 = input "d" 1
+  %4 = dff "q[0]" clk %1 d %2
+  %5 = dff "q[1]" clk %1 d %3
+  output "q_o" 0 %4
+  output "q_o" 1 %5
+}
+# CHECK: sc.netlist 1
+# CHECK-NEXT: module top (clk, d, q_o);
+# CHECK-NEXT:   input clk;
+# CHECK-NEXT:   input [1:0] d;
+# CHECK-NEXT:   output [1:0] q_o;
+# CHECK-NEXT:   sky130_fd_sc_hd__dfxtp_1 \q_reg[0]  (
+# CHECK-NEXT:     .CLK(clk),
+# CHECK-NEXT:     .D(d[0]),
+# CHECK-NEXT:     .Q(q_o[0])
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__dfxtp_1 \q_reg[1]  (
+# CHECK-NEXT:     .CLK(clk),
+# CHECK-NEXT:     .D(d[1]),
+# CHECK-NEXT:     .Q(q_o[1])
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule
+# CHECK-NEXT: // SYN1301: module top: 2 flop bits left plain because `dft.exclude` names them; the first: q_reg[0], q_reg[1]

@@ -1,0 +1,25 @@
+# RUN: bit(techmap)
+sc.bit 1
+module "top" {
+  %1 = input "a" 0 vector
+  %2 = input "b" 0
+  %3 = and %1, %2
+  output "o" 0 vector %3
+  output "p" 0 ~%3
+}
+# CHECK: sc.netlist 1
+# CHECK-NEXT: module top (a, b, o, p);
+# CHECK-NEXT:   input [0:0] a;
+# CHECK-NEXT:   input b;
+# CHECK-NEXT:   output [0:0] o;
+# CHECK-NEXT:   output p;
+# CHECK-NEXT:   sky130_fd_sc_hd__clkinv_1 g0 (
+# CHECK-NEXT:     .A(p),
+# CHECK-NEXT:     .Y(o)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__nand2_1 g1 (
+# CHECK-NEXT:     .A(a),
+# CHECK-NEXT:     .B(b),
+# CHECK-NEXT:     .Y(p)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule

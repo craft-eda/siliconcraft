@@ -4,7 +4,9 @@
 //! A case file (`.sw` for the Word IR, `.sb` for the Bit IR, `.sn` for a netlist) holds a `RUN:` line, the input text
 //! and `CHECK` lines (`sc-lit`). A `.sw` case whose `RUN:` line has `lower` runs across IRs
 //! (`sc_synth::host::run_text`, with the sky130 library set, built only for a case that needs
-//! it) and prints the Bit IR; a `.sb` case with `clock_gating` runs with the same library set.
+//! it) and prints the Bit IR; a `.sb` case with `clock_gating` runs with the same library set, and
+//! one with `techmap` maps the Bit IR to a netlist of that library set (`run_techmap`) and prints
+//! its Verilog with the notes of the mapping as `// SYNxxxx:` lines.
 //! The runner
 //!
 //! 1. reads the input and runs the pipeline of the `RUN:` line (`sc_synth::host`, through the
@@ -60,7 +62,9 @@ use sc_kernel::Job;
 use sc_libbuild::netlist_text::NetlistText;
 use sc_lit::{Case, Failure, Outcome, run_case};
 use sc_sat::{BatSolver, Budget};
-use sc_synth::host::{BitText, IrText, Mutation, WordText, run_netlist, run_text, run_word};
+use sc_synth::host::{
+    BitText, IrText, Mutation, WordText, run_netlist, run_techmap, run_text, run_word,
+};
 use sc_word::WordIr;
 
 type Res<T> = Result<T, String>;
@@ -426,7 +430,40 @@ fn bit_same_function(before: &BitText, after: &BitText, gating: bool) -> Res<()>
     Ok(())
 }
 
+/// The netlist of a `techmap` case: the header, the Verilog of the database and the notes of
+/// the mapping as comment lines (`// SYN0421: ...`), so a `CHECK` line can name a note.
+fn techmap_run(case: &Case, name: Option<&str>) -> Result<Outcome, Failure> {
+    if name.is_some() {
+        return Err(Failure {
+            code: String::new(),
+            message: "techmap has no fault hook: a case has no `MUTATE:` line".to_owned(),
+            bad_request: true,
+        });
+    }
+    let text = BitText::read(&case.input, "case").map_err(|d| read_failure(&d))?;
+    let made = run_techmap(&text, &case.run, lib_set()).map_err(|d| failure(&d))?;
+    let verilog = sc_io::verilog::write(&made.db.snapshot().design).map_err(|d| failure(&d))?;
+    let mut printed = format!("sc.netlist 1\n{verilog}");
+    for n in &made.notes {
+        printed.push_str(&format!(
+            "// {}: {}\n",
+            n.code().as_str(),
+            n.message.replace('\n', " ")
+        ));
+    }
+    // The function check of a map is the read-back proof of the pass, which runs in every case
+    // (`run.self_check`): a netlist that differs from the Bit IR is an error before this point.
+    Ok(Outcome {
+        function: Ok(()),
+        printed,
+        reference: Ok(()),
+    })
+}
+
 fn bit_run(case: &Case, name: Option<&str>) -> Result<Outcome, Failure> {
+    if has_pass(&case.run, "techmap") {
+        return techmap_run(case, name);
+    }
     let mutation = mutation(name)?;
     let before = BitText::read(&case.input, "case").map_err(|d| read_failure(&d))?;
     let text = BitText::read(&case.input, "case").map_err(|d| read_failure(&d))?;

@@ -1,0 +1,40 @@
+# RUN: bit(techmap)
+sc.bit 1
+module "top" {
+  %1 = input "clk" 0
+  %2 = input "d" 0
+  %3 = input "en" 0
+  %4 = input "rst_n" 0
+  %5 = input "clr" 0
+  %6 = dff "q[0]" clk %1 d %2 en %3 async reset ~%4 sync reset %5
+  output "q" 0 %6
+}
+# CHECK: sc.netlist 1
+# CHECK-NEXT: module top (clk, d, en, rst_n, clr, q);
+# CHECK-NEXT:   input clk;
+# CHECK-NEXT:   input d;
+# CHECK-NEXT:   input en;
+# CHECK-NEXT:   input rst_n;
+# CHECK-NEXT:   input clr;
+# CHECK-NEXT:   output q;
+# CHECK-NEXT:   wire n0;
+# CHECK-NEXT:   wire n1;
+# CHECK-NEXT:   sky130_fd_sc_hd__dfrtp_1 \q_reg[0]  (
+# CHECK-NEXT:     .CLK(clk),
+# CHECK-NEXT:     .D(n1),
+# CHECK-NEXT:     .RESET_B(rst_n),
+# CHECK-NEXT:     .Q(q)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__mux2i_1 g0 (
+# CHECK-NEXT:     .A0(q),
+# CHECK-NEXT:     .A1(d),
+# CHECK-NEXT:     .S(en),
+# CHECK-NEXT:     .Y(n0)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__nor2_1 g1 (
+# CHECK-NEXT:     .A(clr),
+# CHECK-NEXT:     .B(n0),
+# CHECK-NEXT:     .Y(n1)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule
+# CHECK-NEXT: // SYN0409: module top: flop bits with the enable on a pin 0, in the data 1; with the synchronous control on a pin 0, in the data 1; 0 chosen by the delay of the data path, the others by area
