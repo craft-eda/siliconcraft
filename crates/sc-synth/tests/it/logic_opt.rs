@@ -1,3 +1,5 @@
+//! Why this file is Rust: the pass runs against a fake ABC worker process and hand-built Bit IR with counts of jobs and exchanges, which an IR text case cannot start or count.
+//!
 //! The logic optimisation: the jobs of a module, the `abc` exchange, and the pass with the fake
 //! worker `sc-fake-abc` (CI never runs ABC). The modes of the fake are listed in its source.
 

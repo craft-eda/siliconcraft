@@ -1,3 +1,5 @@
+//! Why this file is Rust: the mapped netlist is read from the in-memory sky130 library by master index, with round trips and determinism; the netlist text takes its library from files.
+//!
 //! The mapped netlist: names, pins by master index, the round trip through Verilog and
 //! determinism.
 

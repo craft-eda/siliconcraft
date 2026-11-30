@@ -1,3 +1,5 @@
+//! Why this file is Rust: the test-ready mapping counts cells and notes on in-memory libraries (sky130 and asap7) with `MapOpts::scan`, which the netlist text cannot give.
+//!
 //! The test-ready mapping (`MapOpts::scan`): flops map to scan cells with the scan enable and the
 //! scan in at 0, a flop without a scan cell gets a multiplexer or is left out, and the netlist
 //! reads back as the plain design.

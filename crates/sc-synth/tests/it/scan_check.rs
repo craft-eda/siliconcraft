@@ -1,3 +1,5 @@
+//! Why this file is Rust: the netlist side is built by the mapper and the stitcher from an in-memory library, and the check is a SAT proof.
+//!
 //! The check of a netlist that holds a scan record: the test ports read in functional mode, the
 //! inserted cells resolved (`SYN1307`), the test ports left out of the comparison.
 

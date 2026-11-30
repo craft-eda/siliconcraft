@@ -1,3 +1,5 @@
+//! Why this file is Rust: each architecture is proved equal to the region by an `sc-check` sweep and the faults are injected in Rust; the pass itself needs constraints and a trial map that only `synthesize` provides.
+//!
 //! The adder regions of the Bit IR and their rebuild (`sc_synth::datapath`): the boundary check,
 //! every architecture of the catalogue as a replacement (equal to the original by the sweep of
 //! `sc-check`, which is independent of the simulation check of the rebuild), the roles that follow
