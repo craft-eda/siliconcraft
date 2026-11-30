@@ -4,7 +4,8 @@
 use sc_libbuild::netlist_text::NetlistText;
 
 fn libs() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../sc-cmd-timing/tests/libs")
+    std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap())
+        .join("../sc-cmd-timing/tests/libs")
 }
 
 const HEAD: &str = "sc.netlist 1\nliberty timing.lib\ntech_lef timing.tlef\n\
