@@ -5,7 +5,7 @@
 //!
 //! - `CHECK` finds the first place from that end on that holds the text.
 //! - `CHECK-NEXT` needs the text on the line after the line of the last match (so it may not
-//!   be the first check; the parser refuses that).
+//!   be the first check; the parser refuses that). With no text it needs an empty line.
 //! - `CHECK-NOT` is a condition on the region between the end of the previous match and the
 //!   start of the next match (or the end of the output): the text does not occur there.
 //! - `CHECK-DAG` lines in a row match in any order in the region after the previous match;
@@ -156,7 +156,14 @@ pub fn matches(checks: &[Check], output: &str) -> Result<(), String> {
                     let l = at.0 + 1;
                     lines
                         .get(l)
-                        .and_then(|x| x.find(&c.text))
+                        .and_then(|x| {
+                            // No text: the line is empty.
+                            if c.text.is_empty() {
+                                x.is_empty().then_some(0)
+                            } else {
+                                x.find(&c.text)
+                            }
+                        })
                         .map(|p| ((l, p), (l, p + c.text.len())))
                 };
                 let Some((a, b)) = hit else {

@@ -10,7 +10,8 @@
 //!
 //! `RUN:` is the pipeline, written as in a flow file (`word(canonicalize)`), with the options
 //! of its passes as the knobs; exactly one. `EXPECT-DIAG:` is the code the run must fail with,
-//! at most one; a case with it has no `CHECK` line. `MUTATE:` names a mutation of the pass
+//! at most one; a case with it has no `CHECK` line. `CHECK-NEXT:` with no text is an empty line of
+//! the output (blessing writes it for one). `MUTATE:` names a mutation of the pass
 //! (the test-only fault hooks); the case must fail under each one named. The `CHECK` lines
 //! are read by [`matches()`].
 
@@ -142,7 +143,8 @@ impl Case {
                 input.push('\n');
                 continue;
             };
-            if body.is_empty() {
+            // A `CHECK-NEXT:` with no text is an empty line of the output.
+            if body.is_empty() && kw != "CHECK-NEXT" {
                 return err(n, format!("`{kw}:` has no text"));
             }
             let kind = match kw {

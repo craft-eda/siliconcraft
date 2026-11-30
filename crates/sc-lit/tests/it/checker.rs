@@ -165,3 +165,13 @@ fn a_not_before_a_dag_run_holds_before_its_first_match() {
 fn no_check_matches_any_output() {
     assert_eq!(matches(&[], OUT), Ok(()));
 }
+
+#[test]
+fn next_with_no_text_is_an_empty_line() {
+    let out = "alpha\n\nbeta\n";
+    let ok = [c(Kind::Check, "alpha", 1), c(Kind::Next, "", 2), c(Kind::Next, "beta", 3)];
+    assert_eq!(matches(&ok, out), Ok(()));
+    let not_empty = [c(Kind::Check, "alpha", 1), c(Kind::Next, "", 2)];
+    let e = matches(&not_empty, "alpha\nbeta\n").unwrap_err();
+    assert!(e.contains("line 2") && e.contains("`beta`"), "{e}");
+}
