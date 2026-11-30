@@ -54,8 +54,8 @@ Lengths are DBU (`i32`) like every other length of the library; the classic and 
 
 ## Evidence
 
-- The ASAP7 technology LEF (`asap7_tech_1x_201209.lef`, the kit's and the flow's copy, which differ only in six implant layers) reads with three notes, all global settings (`CLEARANCEMEASURE`, `USEMINSPACING`, `PROPERTYDEFINITIONS`); the sky130 technology LEF reads with notes for the current density rules, `USEMINSPACING`, `PROPERTYDEFINITIONS` and `LEF0011` for the cut layers whose antenna ratio comes before `ANTENNAMODEL` (`tests/it/tech_rules.rs` of `sc-io`).
-- The sky130 cell LEF files carry a gate area on every input pin and a diffusion area on output pins, without `ANTENNAMODEL`; they read with one folded note, `LEF0012` (`tests/it/tech_rules.rs` of `sc-io`, `tests/it/sky130.rs` of `sc-libbuild`). The sky130 technology LEF gives `THICKNESS` on `li1` and the five metals (0.1, 0.35, 0.35, 0.8, 0.8, 1.2 um).
+- The ASAP7 technology LEF (`asap7_tech_1x_201209.lef`, the kit's and the flow's copy, which differ only in six implant layers) reads with three notes, all global settings (`CLEARANCEMEASURE`, `USEMINSPACING`, `PROPERTYDEFINITIONS`); the sky130 technology LEF reads with notes for the current density rules, `USEMINSPACING`, `PROPERTYDEFINITIONS` and `LEF0011` for the cut layers whose antenna ratio comes before `ANTENNAMODEL` (`tests/it/tech_rules.rs` of `sc-lef`).
+- The sky130 cell LEF files carry a gate area on every input pin and a diffusion area on output pins, without `ANTENNAMODEL`; they read with one folded note, `LEF0012` (`tests/it/tech_rules.rs` of `sc-lef`, `tests/it/sky130.rs` of `sc-libbuild`). The sky130 technology LEF gives `THICKNESS` on `li1` and the five metals (0.1, 0.35, 0.35, 0.8, 0.8, 1.2 um).
 - The library build of ASAP7 stores the rules in DBU with the rounding above (`tests/it/asap7.rs` of `sc-libbuild`).
 - The reference router's own test LEFs with `LEF58_*` rules (`gscl45nm.lef`, the gf180 technology LEF) read without an error; their unsupported properties and clauses are noted.
 

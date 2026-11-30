@@ -52,13 +52,13 @@ fn read_sdc_example() {
     let reg = standard();
     let mut ctx = Ctx::new(Db::new());
     let src = std::fs::read(example()).unwrap();
-    let (expected, diags) = sc_io::sdc::read(&src, &example()).unwrap();
+    let (expected, diags) = sc_sdc::read(&src, &example()).unwrap();
     let r = run(&reg, &mut ctx, json!({"files": [example()]})).unwrap();
     assert_eq!(r["commands"], expected.len());
     assert!(expected.len() > 30);
     let ignored: u64 = diags
         .iter()
-        .filter(|d| d.code() == sc_io::codes::SDC0003)
+        .filter(|d| d.code() == sc_sdc::SDC0003)
         .map(|d| d.payload["count"].as_u64().unwrap())
         .sum();
     assert_eq!(r["ignored"], ignored);
@@ -442,11 +442,7 @@ fn read_sdc_notes_reach_the_step() {
     assert_eq!(r["commands"], 1);
     assert_eq!(r["ignored"], 1);
     let (emitted, _) = ctx.env.events.take_sorted();
-    assert!(
-        emitted
-            .iter()
-            .any(|(_, _, d)| d.code() == sc_io::codes::SDC0003)
-    );
+    assert!(emitted.iter().any(|(_, _, d)| d.code() == sc_sdc::SDC0003));
 }
 
 #[test]
@@ -466,7 +462,7 @@ fn read_sdc_counts_warned_uses() {
     let (events, _) = ctx.env.events.take_sorted();
     let warns = events
         .iter()
-        .filter(|(_, _, d)| d.code() == sc_io::codes::SDC0015)
+        .filter(|(_, _, d)| d.code() == sc_sdc::SDC0015)
         .count();
     assert_eq!(warns, 2, "one folded warning per command");
 }

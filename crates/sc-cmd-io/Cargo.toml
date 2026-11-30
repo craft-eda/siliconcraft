@@ -27,6 +27,7 @@ sc-libbuild = { path = "../sc-libbuild" }
 sc-power = { path = "../sc-power" }
 sc-power-intent = { path = "../sc-power-intent" }
 sc-saif = { path = "../sc-saif" }
+sc-sdc = { path = "../sc-sdc" }
 sc-sdf = { path = "../sc-sdf" }
 sc-spef = { path = "../sc-spef" }
 sc-synth = { path = "../sc-synth" }

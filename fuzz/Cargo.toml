@@ -15,8 +15,9 @@ libfuzzer-sys = "0.4.9"
 sc-bit = { path = "../crates/sc-bit", features = ["testing"] }
 sc-db = { path = "../crates/sc-db", features = ["testing"] }
 sc-alloc-probe = { path = "../crates/sc-alloc-probe" }
-sc-io = { path = "../crates/sc-io", features = ["testing"] }
 sc-def = { path = "../crates/sc-def", features = ["testing"] }
+sc-lef = { path = "../crates/sc-lef", features = ["testing"] }
+sc-sdc = { path = "../crates/sc-sdc", features = ["testing"] }
 sc-bookshelf = { path = "../crates/sc-bookshelf", features = ["testing"] }
 sc-verilog = { path = "../crates/sc-verilog", features = ["testing"] }
 sc-liberty = { path = "../crates/sc-liberty", features = ["testing"] }

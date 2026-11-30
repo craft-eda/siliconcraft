@@ -278,11 +278,11 @@ fn build_core(
         .collect();
     let opened: &[sc_liberty::OpenedFile] = includes.as_deref().map_or(&[], |i| i.opened());
     let input_hash = hash(inputs, more, opened, knobs, rc, tool_version);
-    let tech = sc_io::lef::read(&inputs.tech_lef.bytes, &inputs.tech_lef.path);
+    let tech = sc_lef::read(&inputs.tech_lef.bytes, &inputs.tech_lef.path);
     let cells: Vec<_> = inputs
         .cell_lefs
         .iter()
-        .map(|f| sc_io::lef::read(&f.bytes, &f.path))
+        .map(|f| sc_lef::read(&f.bytes, &f.path))
         .collect();
 
     // Reader diagnostics, in input-file order. Any reader error ends the build here.
@@ -317,7 +317,7 @@ fn build_core(
         .collect();
     // In the order of the blake3 of their bytes, like the input hash: the order the files are
     // given in changes neither the sites nor which copy of a repeated name is kept.
-    let mut lefs: Vec<([u8; 32], &str, &sc_io::lef::Lef)> = inputs
+    let mut lefs: Vec<([u8; 32], &str, &sc_lef::Lef)> = inputs
         .cell_lefs
         .iter()
         .map(|f| (*blake3::hash(&f.bytes).as_bytes(), f.path.as_str()))
@@ -325,7 +325,7 @@ fn build_core(
         .map(|((d, p), l)| (d, p, l))
         .collect();
     lefs.sort_by_key(|(d, _, _)| *d);
-    let lefs: Vec<(&str, &sc_io::lef::Lef)> = lefs.into_iter().map(|(_, p, l)| (p, l)).collect();
+    let lefs: Vec<(&str, &sc_lef::Lef)> = lefs.into_iter().map(|(_, p, l)| (p, l)).collect();
 
     let library = import(
         &libs,
@@ -414,7 +414,7 @@ fn digests(
 }
 
 /// A VIA or VIARULE of a cell LEF is not stored: the library takes its vias from the technology LEF.
-fn note_cell_lef_vias(lefs: &[(&str, &sc_io::lef::Lef)], ctx: &mut Ctx) {
+fn note_cell_lef_vias(lefs: &[(&str, &sc_lef::Lef)], ctx: &mut Ctx) {
     for (path, lef) in lefs {
         for (n, kind) in [(lef.vias.len(), "VIA"), (lef.via_rules.len(), "VIARULE")] {
             for _ in 0..n {
@@ -432,9 +432,9 @@ fn note_cell_lef_vias(lefs: &[(&str, &sc_io::lef::Lef)], ctx: &mut Ctx) {
 /// Runs the import steps on read files. `None` when a step cannot continue.
 fn import(
     libs: &[(&str, &sc_liberty::Library)],
-    tech_lef: &sc_io::lef::Lef,
+    tech_lef: &sc_lef::Lef,
     tech_path: &str,
-    lefs: &[(&str, &sc_io::lef::Lef)],
+    lefs: &[(&str, &sc_lef::Lef)],
     knobs: &FitKnobs,
     rc: &TechRc,
     ctx: &mut Ctx,

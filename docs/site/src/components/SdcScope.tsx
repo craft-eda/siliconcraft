@@ -1,5 +1,5 @@
 // How the SDC reader puts the name in an object query into the model's form: `scope_query`,
-// `model_name` and `flat_name` in `crates/sc-io/src/sdc/eval.rs` and `scope.rs`. The checks run
+// `model_name` and `flat_name` in `crates/sc-sdc/src/eval.rs` and `scope.rs`. The checks run
 // in the order of `scope_query`; the first one that fires decides. One pattern is shown, without
 // the per-query `-hsc`. The server renders the default state; the controls appear when the
 // script runs.

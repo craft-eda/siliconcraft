@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use sc_api::diag::Diagnostic;
-use sc_io::lef::{Lef, Macro};
+use sc_lef::{Lef, Macro};
 use sc_liberty::{Cell, Library};
 
 use crate::codes::{LB0003, LB0004, LB0005, LB0012, LB0038, LB0042, LB0107};
@@ -15,7 +15,7 @@ fn is_power(use_: Option<&str>) -> bool {
 
 /// The direction word of a LEF pin as a Liberty direction, with the LEF default INPUT
 /// (LEF/DEF 5.7, p196) for a pin without `DIRECTION`. `None` for an unknown value.
-fn lef_direction(p: &sc_io::lef::Pin) -> Option<&'static str> {
+fn lef_direction(p: &sc_lef::Pin) -> Option<&'static str> {
     let Some(d) = p.direction.as_deref() else {
         return Some("input");
     };
@@ -358,7 +358,7 @@ mod tests {
         let dir = sc_testdata::sky130_hd();
         let read = |p: std::path::PathBuf| std::fs::read(p).unwrap();
         let tech_src = read(dir.join("sky130_fd_sc_hd__nom.tlef"));
-        let tech = sc_io::lef::read(&tech_src, "tech.lef").unwrap().0;
+        let tech = sc_lef::read(&tech_src, "tech.lef").unwrap().0;
         let lib_src = read(dir.join("sky130_fd_sc_hd__tt_025C_1v80.lib"));
         let lib = sc_liberty::read(&lib_src, "sky.lib").unwrap().0;
         let mut names: Vec<_> = std::fs::read_dir(dir.join("cells"))
@@ -369,7 +369,7 @@ mod tests {
         let files: Vec<(String, Lef)> = names
             .into_iter()
             .map(|p| {
-                let lef = sc_io::lef::read(&read(p.clone()), "cell.lef").unwrap().0;
+                let lef = sc_lef::read(&read(p.clone()), "cell.lef").unwrap().0;
                 (p.display().to_string(), lef)
             })
             .collect();

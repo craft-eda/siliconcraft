@@ -76,6 +76,7 @@ sc-gds = { path = "../sc-gds" }
 sc-io = { path = "../sc-io" }
 sc-verilog = { path = "../sc-verilog" }
 sc-kernel = { path = "../sc-kernel" }
+sc-lef = { path = "../sc-lef" }
 sc-pass = { path = "../sc-pass" }
 sc-libbuild = { path = "../sc-libbuild" }
 sc-liberty = { path = "../sc-liberty" }
@@ -83,6 +84,7 @@ sc-opt = { path = "../sc-opt" }
 sc-power = { path = "../sc-power" }
 sc-replay = { path = "../sc-replay" }
 sc-saif = { path = "../sc-saif" }
+sc-sdc = { path = "../sc-sdc" }
 sc-sdf = { path = "../sc-sdf" }
 sc-sat = { path = "../sc-sat" }
 sc-spef = { path = "../sc-spef" }

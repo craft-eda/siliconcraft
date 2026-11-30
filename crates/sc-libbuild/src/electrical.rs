@@ -3349,10 +3349,9 @@ pub(crate) mod tests {
         BUILT.get_or_init(|| {
             let dir = sc_testdata::sky130_hd();
             let read = |p: std::path::PathBuf| std::fs::read(p).unwrap();
-            let tech_lef =
-                sc_io::lef::read(&read(dir.join("sky130_fd_sc_hd__nom.tlef")), "tech.lef")
-                    .unwrap()
-                    .0;
+            let tech_lef = sc_lef::read(&read(dir.join("sky130_fd_sc_hd__nom.tlef")), "tech.lef")
+                .unwrap()
+                .0;
             let lib_src = read(dir.join("sky130_fd_sc_hd__tt_025C_1v80.lib"));
             let lib = sc_liberty::read(&lib_src, "sky.lib").unwrap().0;
             let mut names: Vec<_> = std::fs::read_dir(dir.join("cells"))
@@ -3360,14 +3359,14 @@ pub(crate) mod tests {
                 .map(|e| e.unwrap().path())
                 .collect();
             names.sort();
-            let files: Vec<(String, sc_io::lef::Lef)> = names
+            let files: Vec<(String, sc_lef::Lef)> = names
                 .into_iter()
                 .map(|p| {
-                    let l = sc_io::lef::read(&read(p.clone()), "cell.lef").unwrap().0;
+                    let l = sc_lef::read(&read(p.clone()), "cell.lef").unwrap().0;
                     (p.display().to_string(), l)
                 })
                 .collect();
-            let lefs: Vec<(&str, &sc_io::lef::Lef)> =
+            let lefs: Vec<(&str, &sc_lef::Lef)> =
                 files.iter().map(|(n, l)| (n.as_str(), l)).collect();
             let mut ctx = Ctx::new();
             let (dbu, _, layers, sites) = physical::tech(&tech_lef, "tech.lef", &mut ctx).unwrap();

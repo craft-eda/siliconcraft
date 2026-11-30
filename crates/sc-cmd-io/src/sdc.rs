@@ -3,8 +3,8 @@
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
-use sc_io::sdc;
 use sc_kernel::Ctx;
+use sc_sdc as sdc;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -107,7 +107,7 @@ pub(crate) struct SdcRead {
 /// has neither (no top is known).
 fn top_ports(d: &sc_db::Design) -> Option<sdc::PortNames> {
     if d.top.is_some() {
-        return sdc::PortNames::from_netlist(d);
+        return sc_io::sdc::port_names_from_netlist(d);
     }
     let ir = d.ext::<sc_bit::BitIr>(&sc_bit::BIT)?;
     // The top and the scalar ports are the ones the stage `map` writes the netlist with.
@@ -173,7 +173,7 @@ fn driving_cell_checks(
         let line = src[..at].split(|&b| b == b'\n').count();
         out.push(
             Diagnostic::new(
-                sc_io::codes::SDC0019,
+                sdc::SDC0019,
                 format!(
                     "{file}:{line}: set_driving_cell names library cell `{lib_cell}`, but {why}"
                 ),
@@ -310,13 +310,13 @@ params = { files = ["crates/sc-app/help/data/flat.sdc"] }
                     }
                 })
                 .collect();
-            match sdc::read_skipping(&src, file, ports.as_ref(), &mut vars, &skips) {
+            match sc_io::sdc::read_skipping(&src, file, ports.as_ref(), &mut vars, &skips) {
                 Ok((cmds, diags)) => {
                     for d in &diags {
                         let count = d.payload["count"].as_u64().unwrap_or(1);
-                        if d.code() == sc_io::codes::SDC0003 {
+                        if d.code() == sdc::SDC0003 {
                             ignored += count;
-                        } else if d.code() == sc_io::codes::SDC0015 {
+                        } else if d.code() == sdc::SDC0015 {
                             warned += count;
                         }
                     }
@@ -365,7 +365,7 @@ params = { files = ["crates/sc-app/help/data/flat.sdc"] }
                 .filter(|(_, u)| !**u)
                 .map(|(s, _)| {
                     Diagnostic::new(
-                        sc_io::codes::SDC0027,
+                        sdc::SDC0027,
                         format!(
                             "the skip of line {} of `{}` (`{}`) names a file that is not read",
                             s.line, s.file, s.reason

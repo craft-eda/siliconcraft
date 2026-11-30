@@ -16,6 +16,7 @@ sc-db = { path = "../sc-db" }
 sc-format = { path = "../sc-format" }
 sc-bookshelf = { path = "../sc-bookshelf" }
 sc-io = { path = "../sc-io" }
+sc-lef = { path = "../sc-lef" }
 sc-liberty = { path = "../sc-liberty" }
 sc-text = { path = "../sc-text" }
 sc-verilog = { path = "../sc-verilog" }

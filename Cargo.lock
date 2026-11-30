@@ -4965,6 +4965,7 @@ dependencies = [
  "sc-grid",
  "sc-io",
  "sc-kernel",
+ "sc-lef",
  "sc-libbuild",
  "sc-liberty",
  "sc-macro",
@@ -4980,6 +4981,7 @@ dependencies = [
  "sc-routefmt",
  "sc-saif",
  "sc-sat",
+ "sc-sdc",
  "sc-sdf",
  "sc-size",
  "sc-spef",
@@ -5128,6 +5130,7 @@ dependencies = [
  "sc-power",
  "sc-power-intent",
  "sc-saif",
+ "sc-sdc",
  "sc-sdf",
  "sc-spef",
  "sc-synth",
@@ -5527,6 +5530,7 @@ dependencies = [
  "sc-def",
  "sc-format",
  "sc-gds",
+ "sc-sdc",
  "sc-testdata",
  "sc-text",
  "sc-verilog",
@@ -5559,6 +5563,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-lef"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "sc-api",
+ "sc-format",
+ "sc-testdata",
+ "sc-text",
+ "serde_json",
+]
+
+[[package]]
 name = "sc-libbuild"
 version = "0.0.0"
 dependencies = [
@@ -5572,6 +5588,7 @@ dependencies = [
  "sc-db",
  "sc-format",
  "sc-io",
+ "sc-lef",
  "sc-liberty",
  "sc-testdata",
  "sc-text",
@@ -5808,6 +5825,19 @@ dependencies = [
  "proptest",
  "sc-api",
  "sc-kernel",
+]
+
+[[package]]
+name = "sc-sdc"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "sc-api",
+ "sc-core",
+ "sc-format",
+ "sc-testdata",
+ "sc-text",
+ "serde_json",
 ]
 
 [[package]]
@@ -8374,6 +8404,7 @@ dependencies = [
  "sc-grid",
  "sc-io",
  "sc-kernel",
+ "sc-lef",
  "sc-libbuild",
  "sc-liberty",
  "sc-logic",
@@ -8384,6 +8415,7 @@ dependencies = [
  "sc-routefmt",
  "sc-saif",
  "sc-sat",
+ "sc-sdc",
  "sc-size",
  "sc-spef",
  "sc-steiner",

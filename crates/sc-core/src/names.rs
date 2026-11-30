@@ -10,6 +10,20 @@ pub trait NameLookup {
     fn name(&self, id: NameId) -> &str;
 }
 
+/// The names a constraint file finds a port bit by: the bit name (`name` for a scalar,
+/// `name[bit]` for a vector bit) and, for a vector bit whose base name has no brackets, the
+/// base vector name.
+#[must_use]
+pub fn port_bit_names(name: &str, bit: Option<i32>) -> (String, Option<String>) {
+    match bit {
+        Some(b) => (
+            format!("{name}[{b}]"),
+            (!name.contains(['[', ']'])).then(|| name.to_owned()),
+        ),
+        None => (name.to_owned(), None),
+    }
+}
+
 /// Interns names. Text is stored verbatim, including escapes and bus bits.
 #[derive(Default, Debug)]
 pub struct NameInterner {

@@ -1,3 +1,3 @@
 #![no_main]
 
-libfuzzer_sys::fuzz_target!(|d: &[u8]| sc_io::fuzz::sdc(d));
+libfuzzer_sys::fuzz_target!(|d: &[u8]| sc_sdc::fuzz::sdc(d));

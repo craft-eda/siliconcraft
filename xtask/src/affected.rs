@@ -777,7 +777,7 @@ mod tests {
         // Nobody builds the dev-dependencies of a dependency: a test or fixture of sc-io does
         // not reach the checker through the dev edge of sc-liberty to sc-testdata.
         for file in [
-            "crates/sc-io/tests/it/keywords.rs",
+            "crates/sc-io/tests/it/def_scanchains.rs",
             "crates/sc-io/testdata/def/sky130_flat.def",
         ] {
             let s = sel(&ws, &[file]);
@@ -854,6 +854,19 @@ mod tests {
         assert!(sel(&ws, &["Cargo.lock"]).is_full());
         let docs = sel(&ws, &["docs/site/src/content/docs/design/index.md"]);
         assert!(docs.docs && docs.crates.is_empty());
+    }
+
+    #[test]
+    fn lef_and_sdc_changes_do_not_select_unrelated_crates() {
+        let ws = real();
+        let lef = sel(&ws, &["crates/sc-lef/src/read.rs"]);
+        for c in ["sc-steiner", "sc-floorplan", "sc-equiv-net", "sc-equiv"] {
+            assert!(!lef.crates.contains(c), "{c} does not follow sc-lef");
+        }
+        let sdc = sel(&ws, &["crates/sc-sdc/src/read.rs"]);
+        for c in ["sc-steiner", "sc-floorplan", "sc-equiv-net", "sc-equiv"] {
+            assert!(!sdc.crates.contains(c), "{c} does not follow sc-sdc");
+        }
     }
 
     #[test]

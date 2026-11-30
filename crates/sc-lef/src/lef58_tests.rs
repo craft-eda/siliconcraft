@@ -1,0 +1,768 @@
+//! Construct tests of the `LEF58_*` properties, `MINSIZE`, `MINIMUMCUT`, the antenna
+//! statements and the non-default rules.
+#![allow(
+    clippy::unwrap_used,
+    clippy::float_cmp,
+    clippy::many_single_char_names,
+    reason = "test code"
+)]
+
+use crate::{
+    AntennaRatio, ConvexOnly, CornerKind, CutClassRef, CutEdge, CutEnclosureKind, CutSameKind,
+    CutTableEntry, EnclosureSide, EolLength, ExceptSame, LayerRules, SpacingTable,
+};
+use sc_api::diag::Diagnostic;
+
+use crate::{Lef, read};
+
+/// A file with one layer of `kind` and the statements `body`.
+fn layer(kind: &str, body: &str) -> String {
+    format!("VERSION 5.8 ;\nLAYER x\n  TYPE {kind} ;\n{body}\nEND x\n")
+}
+
+fn ok(src: &str) -> (Lef, Vec<Diagnostic>) {
+    read(src.as_bytes(), "t.lef").unwrap_or_else(|d| panic!("{d:#?}"))
+}
+
+fn rules(src: &str) -> (LayerRules, Vec<Diagnostic>) {
+    let (lef, d) = ok(src);
+    (lef.layers[0].rules.clone(), d)
+}
+
+/// The rules of a routing layer with one property.
+fn routing(prop: &str, value: &str) -> (LayerRules, Vec<Diagnostic>) {
+    rules(&layer(
+        "ROUTING",
+        &format!("  PROPERTY {prop} \"{value}\" ;"),
+    ))
+}
+
+/// The rules of a cut layer with two classes `a` and `b` and one property.
+fn cut(prop: &str, value: &str) -> (LayerRules, Vec<Diagnostic>) {
+    rules(&layer(
+        "CUT",
+        &format!(
+            "  PROPERTY LEF58_CUTCLASS \"CUTCLASS a WIDTH 0.1 ; CUTCLASS b WIDTH 0.1 LENGTH 0.2 ;\" ;\n  PROPERTY {prop} \"{value}\" ;"
+        ),
+    ))
+}
+
+/// The (code, context, construct) of each diagnostic.
+fn notes(d: &[Diagnostic]) -> Vec<(String, String, String)> {
+    d.iter()
+        .map(|d| {
+            (
+                d.code().as_str().to_owned(),
+                d.payload["context"].as_str().unwrap_or("").to_owned(),
+                d.payload["construct"].as_str().unwrap_or("").to_owned(),
+            )
+        })
+        .collect()
+}
+
+fn note(code: &str, ctx: &str, name: &str) -> Vec<(String, String, String)> {
+    vec![(code.to_owned(), ctx.to_owned(), name.to_owned())]
+}
+
+/// The codes and messages of a file that does not read.
+fn errors(src: &str) -> Vec<(String, String)> {
+    read(src.as_bytes(), "t.lef")
+        .err()
+        .unwrap_or_else(|| panic!("reads: {src}"))
+        .iter()
+        .filter(|d| d.severity() == sc_api::diag::Severity::Error)
+        .map(|d| (d.code().as_str().to_owned(), d.message.clone()))
+        .collect()
+}
+
+fn one_error(src: &str, code: &str, part: &str) {
+    let e = errors(src);
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert_eq!(e[0].0, code, "{e:?}");
+    assert!(e[0].1.contains(part), "{e:?}");
+}
+
+#[test]
+fn eol_spacing_reads_every_clause() {
+    let (r, d) = routing(
+        "LEF58_SPACING",
+        "SPACING 0.1 ENDOFLINE 0.2 EXACTWIDTH WRONGDIRSPACING 0.3 OPPOSITEWIDTH 0.4 WITHIN 0.5 0.6 \
+         SAMEMASK ENDPRLSPACING 0.7 PRL 0.8 ENDTOEND 0.9 1.1 1.2 EXTENSION 1.3 1.4 OTHERENDWIDTH 1.5 \
+         MINLENGTH 1.6 TWOSIDES PARALLELEDGE SUBTRACTEOLWIDTH 1.7 WITHIN 1.8 PRL 1.9 MINLENGTH 2.1 \
+         TWOEDGES SAMEMETAL NONEOLCORNERONLY PARALLELSAMEMASK ENCLOSECUT BELOW 2.2 CUTSPACING 2.3 \
+         ALLCUTS ;",
+    );
+    assert!(d.is_empty(), "{d:?}");
+    let [e] = &r.eol_spacing[..] else { panic!() };
+    assert_eq!((e.space, e.eol_width, e.exact_width), (0.1, 0.2, true));
+    assert_eq!(
+        (e.wrong_dir_space, e.opposite_width),
+        (Some(0.3), Some(0.4))
+    );
+    assert_eq!(
+        (e.within, e.wrong_dir_within, e.same_mask),
+        (0.5, Some(0.6), true)
+    );
+    assert_eq!(e.end_prl, Some((0.7, 0.8)));
+    let t = e.end_to_end.as_ref().unwrap();
+    assert_eq!(
+        (t.space, t.cut_space, t.extension, t.other_end_width),
+        (0.9, Some((1.1, 1.2)), Some((1.3, Some(1.4))), Some(1.5))
+    );
+    assert_eq!(
+        e.length,
+        Some(EolLength::Min {
+            length: 1.6,
+            two_sides: true
+        })
+    );
+    let p = e.parallel_edge.as_ref().unwrap();
+    assert!(p.subtract_eol_width && p.two_edges && p.same_metal);
+    assert!(p.non_eol_corner_only && p.parallel_same_mask);
+    assert_eq!(
+        (p.space, p.within, p.prl, p.min_length),
+        (1.7, 1.8, Some(1.9), Some(2.1))
+    );
+    let c = e.enclose_cut.as_ref().unwrap();
+    assert_eq!(
+        (c.side, c.within, c.cut_spacing, c.all_cuts),
+        (Some(EnclosureSide::Below), 2.2, 2.3, true)
+    );
+}
+
+#[test]
+fn eol_spacing_minimal_and_without_a_last_semicolon() {
+    let (r, d) = routing(
+        "LEF58_SPACING",
+        "SPACING 0.1 ENDOFLINE 0.2 WITHIN 0.3 MAXLENGTH 0.4 ; SPACING 0.5 ENDOFLINE 0.6 WITHIN 0.7",
+    );
+    assert!(d.is_empty(), "{d:?}");
+    assert_eq!(r.eol_spacing.len(), 2);
+    let e = &r.eol_spacing[0];
+    assert_eq!(e.length, Some(EolLength::Max(0.4)));
+    assert!(e.end_to_end.is_none() && e.parallel_edge.is_none() && e.wrong_dir_within.is_none());
+    assert_eq!(r.eol_spacing[1].within, 0.7);
+}
+
+#[test]
+fn eol_spacing_clause_not_modelled_drops_the_rule_with_a_note() {
+    let (r, d) = routing(
+        "LEF58_SPACING",
+        "SPACING 0.1 ENDOFLINE 0.2 WITHIN 0.3 EXCEPTEXACTWIDTH 0.1 0.2 ; SPACING 0.1 ENDOFLINE 0.2 WITHIN 0.3 ;",
+    );
+    assert_eq!(r.eol_spacing.len(), 1);
+    assert_eq!(
+        notes(&d),
+        note("LEF0003", "LEF58_SPACING", "EXCEPTEXACTWIDTH")
+    );
+    let (r, d) = routing("LEF58_SPACING", "SPACING 0.1 WRONGDIRECTION 0.2 ;");
+    assert_eq!(r.eol_spacing.len(), 0);
+    // The rule is lost, and the layer keeps the fact that it has one.
+    assert!(r.wrong_direction_spacing);
+    let (r, _) = routing("LEF58_SPACING", "SPACING 0.1 ENDOFLINE 0.2 WITHIN 0.3 ;");
+    assert!(!r.wrong_direction_spacing);
+    assert_eq!(
+        notes(&d),
+        note("LEF0003", "LEF58_SPACING", "WRONGDIRECTION")
+    );
+}
+
+#[test]
+fn an_unknown_word_drops_the_rule_with_a_warning() {
+    let (r, d) = routing(
+        "LEF58_SPACING",
+        "SPACING 0.1 ENDOFLINE 0.2 WITHIN 0.3 FROBNICATE ;",
+    );
+    assert_eq!(r.eol_spacing.len(), 0);
+    assert_eq!(notes(&d), note("LEF0004", "LEF58_SPACING", "FROBNICATE"));
+}
+
+#[test]
+fn a_bad_value_is_an_error() {
+    one_error(
+        &layer(
+            "ROUTING",
+            "  PROPERTY LEF58_SPACING \"SPACING 0.1 ENDOFLINE x WITHIN 0.3 ;\" ;",
+        ),
+        "LEF0005",
+        "`x` is not a finite number",
+    );
+    // A clause of the property in the wrong place.
+    one_error(
+        &layer(
+            "ROUTING",
+            "  PROPERTY LEF58_EOLKEEPOUT \"EOLKEEPOUT 0.1 EXTENSION 0 0 0 CORNERONLY EXTENSION ;\" ;",
+        ),
+        "LEF0005",
+        "`EXTENSION` does not fit here",
+    );
+}
+
+#[test]
+fn keep_out_keeps_the_order_of_the_extensions() {
+    let (r, d) = routing(
+        "LEF58_EOLKEEPOUT",
+        "EOLKEEPOUT 0.1 EXTENSION 0.2 0.3 0.4 EXCEPTWITHIN 0.5 0.6 CORNERONLY ;",
+    );
+    assert!(d.is_empty(), "{d:?}");
+    let k = &r.eol_keepout[0];
+    assert_eq!(
+        (k.eol_width, k.backward, k.side, k.forward),
+        (0.1, 0.2, 0.3, 0.4)
+    );
+    assert_eq!((k.except_within, k.corner_only), (Some((0.5, 0.6)), true));
+    let (r, d) = routing(
+        "LEF58_EOLKEEPOUT",
+        "EOLKEEPOUT 0.1 EXTENSION 0.2 0.3 0.4 CLASS w ;",
+    );
+    assert_eq!(r.eol_keepout.len(), 0);
+    assert_eq!(notes(&d), note("LEF0003", "LEF58_EOLKEEPOUT", "CLASS"));
+}
+
+#[test]
+fn corner_spacing_reads_both_corners() {
+    let (r, d) = routing(
+        "LEF58_CORNERSPACING",
+        "CORNERSPACING CONVEXCORNER SAMEMASK CORNERONLY 0.1 EXCEPTEOL 0.2 EXCEPTJOGLENGTH 0.3 \
+         EDGELENGTH 0.4 INCLUDELSHAPE EXCEPTSAMENET WIDTH 0 SPACING 0.5 WIDTH 0.6 SPACING 0.7 0.8 ; \
+         CORNERSPACING CONCAVECORNER MINLENGTH 0.1 EXCEPTNOTCH EXCEPTSAMEMETAL WIDTH 0 SPACING 0.2 ;",
+    );
+    assert!(d.is_empty(), "{d:?}");
+    let [a, b] = &r.corner_spacing[..] else {
+        panic!()
+    };
+    let CornerKind::Convex {
+        same_mask,
+        only,
+        except_eol,
+    } = &a.corner
+    else {
+        panic!()
+    };
+    assert!(*same_mask);
+    assert_eq!(only, &Some(ConvexOnly::CornerOnly(0.1)));
+    let e = except_eol.as_ref().unwrap();
+    assert_eq!(
+        (e.eol_width, e.jog_length, e.edge_length, e.include_l_shape),
+        (0.2, Some(0.3), Some(0.4), true)
+    );
+    assert_eq!(a.except_same, Some(ExceptSame::Net));
+    assert_eq!(
+        (a.rows[1].width, a.rows[1].spacing, a.rows[1].spacing2),
+        (0.6, 0.7, Some(0.8))
+    );
+    assert_eq!(a.rows[0].spacing2, None);
+    assert_eq!(
+        b.corner,
+        CornerKind::Concave {
+            min_length: Some(0.1),
+            except_notch: Some(None)
+        }
+    );
+    assert_eq!(b.except_same, Some(ExceptSame::Metal));
+    // Rows out of order are refused, and the rule needs its `;`.
+    one_error(
+        &layer(
+            "ROUTING",
+            "  PROPERTY LEF58_CORNERSPACING \"CORNERSPACING CONVEXCORNER WIDTH 1 SPACING 1 WIDTH 0 SPACING 1 ;\" ;",
+        ),
+        "LEF0005",
+        "not ascending",
+    );
+    one_error(
+        &layer(
+            "ROUTING",
+            "  PROPERTY LEF58_CORNERSPACING \"CORNERSPACING CONVEXCORNER WIDTH 0 SPACING 1\" ;",
+        ),
+        "LEF0005",
+        "not closed by `;`",
+    );
+}
+
+#[test]
+fn width_table_pitch_on_grid_and_rect_only() {
+    let (r, d) = routing(
+        "LEF58_WIDTHTABLE",
+        "WIDTHTABLE 0.1 0.2 0.4 WRONGDIRECTION ;",
+    );
+    assert!(d.is_empty(), "{d:?}");
+    let t = &r.width_tables[0];
+    assert_eq!(t.widths, [0.1, 0.2, 0.4]);
+    assert!(t.wrong_direction && !t.orthogonal);
+    let (r, _) = routing("LEF_CDN_WIDTHTABLE", "WIDTHTABLE 0.1 ORTHOGONAL ;");
+    assert!(r.width_tables[0].orthogonal);
+    one_error(
+        &layer(
+            "ROUTING",
+            "  PROPERTY LEF58_WIDTHTABLE \"WIDTHTABLE 0.2 0.1 ;\" ;",
+        ),
+        "LEF0005",
+        "not ascending",
+    );
+    let (r, _) = routing("LEF58_PITCH", "PITCH 0.036 FIRSTLASTPITCH 0.045 ;");
+    let p = r.pitch.unwrap();
+    assert_eq!(
+        (p.pitch, p.pitch_y, p.first_last),
+        (0.036, None, Some(0.045))
+    );
+    let (r, _) = routing("LEF58_PITCH", "PITCH 0.1 0.2 ;");
+    assert_eq!(r.pitch.unwrap().pitch_y, Some(0.2));
+    let (r, _) = routing("LEF58_RIGHTWAYONGRIDONLY", "RIGHTWAYONGRIDONLY CHECKMASK ;");
+    assert!(r.right_way_on_grid_only.unwrap().check_mask);
+    let (r, _) = routing("LEF58_RECTONLY", "RECTONLY ;");
+    assert!(!r.rect_only.unwrap().except_non_core_pins);
+    one_error(
+        &layer(
+            "ROUTING",
+            "  PROPERTY LEF58_RECTONLY \"RECTONLY ;\" ;\n  PROPERTY LEF58_RECTONLY \"RECTONLY ;\" ;",
+        ),
+        "LEF0005",
+        "given twice",
+    );
+}
+
+#[test]
+fn a_property_on_the_wrong_layer_kind() {
+    one_error(
+        &layer(
+            "ROUTING",
+            "  PROPERTY LEF58_CUTCLASS \"CUTCLASS a WIDTH 0.1 ;\" ;",
+        ),
+        "LEF0005",
+        "only valid on a `CUT` layer",
+    );
+    // The cut and routing forms of a shared name are lost as a whole.
+    let (_, d) = rules(&layer(
+        "CUT",
+        "  PROPERTY LEF58_SPACING \"SPACING 0.1 ;\" ;",
+    ));
+    assert_eq!(notes(&d), note("LEF0003", "LEF58_SPACING CUT", "SPACING"));
+    let (_, d) = routing(
+        "LEF58_SPACINGTABLE",
+        "SPACINGTABLE PARALLELRUNLENGTH 0 WIDTH 0 0.1 ;",
+    );
+    assert_eq!(
+        notes(&d),
+        note("LEF0003", "LEF58_SPACINGTABLE ROUTING", "SPACINGTABLE")
+    );
+}
+
+#[test]
+fn layer_type() {
+    let (r, d) = rules(&layer(
+        "MASTERSLICE",
+        "  PROPERTY LEF58_TYPE \"TYPE PWELL ;\" ;",
+    ));
+    assert!(d.is_empty(), "{d:?}");
+    assert_eq!(r.lef58_type.as_deref(), Some("PWELL"));
+    let (r, d) = rules(&layer(
+        "CUT",
+        "  PROPERTY LEF58_TYPE \"TYPE TSV LAYER a b ;\" ;",
+    ));
+    assert_eq!(r.lef58_type, None);
+    assert_eq!(notes(&d), note("LEF0003", "LEF58_TYPE", "LAYER"));
+    let (r, d) = rules(&layer(
+        "MASTERSLICE",
+        "  PROPERTY LEF58_TYPE \"TYPE GLASS ;\" ;",
+    ));
+    assert_eq!(r.lef58_type, None);
+    assert_eq!(notes(&d), note("LEF0004", "LEF58_TYPE", "GLASS"));
+}
+
+#[test]
+fn custom_and_unmodelled_properties_are_noted() {
+    let (_, d) = rules(&layer(
+        "ROUTING",
+        "  PROPERTY myprop 3 LEF58_MINSTEP \"MINSTEP 0.1 ;\" ;",
+    ));
+    assert_eq!(
+        notes(&d),
+        [
+            note("LEF0003", "LAYER PROPERTY", "myprop"),
+            note("LEF0003", "LAYER PROPERTY", "LEF58_MINSTEP")
+        ]
+        .concat()
+    );
+}
+
+#[test]
+fn cut_classes_and_their_references() {
+    let (r, d) = cut("LEF58_ENCLOSURE", "ENCLOSURE CUTCLASS b BELOW 0.1 0.2 ;");
+    assert!(d.is_empty(), "{d:?}");
+    let names: Vec<&str> = r.cut_classes.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["a", "b"]);
+    assert_eq!(
+        (r.cut_classes[0].length, r.cut_classes[1].length),
+        (None, Some(0.2))
+    );
+    assert_eq!(r.cut_enclosure[0].cut_class, Some(1));
+    assert_eq!(r.cut_enclosure[0].side, Some(EnclosureSide::Below));
+    let src = layer(
+        "CUT",
+        "  PROPERTY LEF58_CUTCLASS \"CUTCLASS a WIDTH 0.1 ;\" ;\n  PROPERTY LEF58_ENCLOSURE \"ENCLOSURE CUTCLASS z 0.1 0.2 ;\" ;",
+    );
+    one_error(&src, "LEF0005", "unknown cut class `z`");
+    one_error(
+        &layer(
+            "CUT",
+            "  PROPERTY LEF58_CUTCLASS \"CUTCLASS a WIDTH 0.1 ; CUTCLASS a WIDTH 0.2 ;\" ;",
+        ),
+        "LEF0005",
+        "defined twice",
+    );
+    one_error(
+        &layer(
+            "CUT",
+            "  PROPERTY LEF58_CUTCLASS \"CUTCLASS a WIDTH 0.1 ORIENT R90 ;\" ;",
+        ),
+        "LEF0002",
+        "ORIENT",
+    );
+}
+
+#[test]
+fn cut_spacing_table_is_row_major() {
+    let (r, d) = cut(
+        "LEF58_SPACINGTABLE",
+        "SPACINGTABLE DEFAULT 0.3 SAMEMETAL LAYER v0 NOSTACK CENTERTOCENTER a TO b PRL 0.1 MAXXY \
+         a TO b 0.2 CUTCLASS a SIDE a END b a 0.1 - - 0.2 0.3 0.4 b - - 0.5 0.6 - - ;",
+    );
+    assert!(d.is_empty(), "{d:?}");
+    let [t] = &r.cut_spacing_tables[..] else {
+        panic!()
+    };
+    let a = |edge| CutClassRef { class: 0, edge };
+    let b = CutClassRef {
+        class: 1,
+        edge: None,
+    };
+    assert_eq!(t.cols, [a(Some(CutEdge::Side)), a(Some(CutEdge::End)), b]);
+    assert_eq!(t.rows, [a(None), b]);
+    assert_eq!((t.default, t.same), (Some(0.3), Some(CutSameKind::Metal)));
+    let l = t.layer.as_ref().unwrap();
+    assert_eq!(
+        (l.layer.as_str(), l.no_stack, l.non_zero_enclosure),
+        ("v0", true, false)
+    );
+    assert_eq!(t.center_to_center, [(a(None), b)]);
+    let prl = t.prl.as_ref().unwrap();
+    assert_eq!((prl.prl, prl.horizontal, prl.max_xy), (0.1, None, true));
+    assert_eq!(prl.pairs, [(a(None), b, 0.2)]);
+    let e = |s1, s2| CutTableEntry {
+        spacing1: s1,
+        spacing2: s2,
+    };
+    assert_eq!(t.entry(0, 0), Some(e(Some(0.1), None)));
+    assert_eq!(t.entry(0, 2), Some(e(Some(0.3), Some(0.4))));
+    assert_eq!(t.entry(1, 1), Some(e(Some(0.5), Some(0.6))));
+    assert_eq!(t.entry(1, 2), Some(e(None, None)));
+    // A short row, and a clause that is not modelled.
+    one_error(
+        &layer(
+            "CUT",
+            "  PROPERTY LEF58_CUTCLASS \"CUTCLASS a WIDTH 0.1 ;\" ;\n  PROPERTY LEF58_SPACINGTABLE \"SPACINGTABLE CUTCLASS a a 0.1 ;\" ;",
+        ),
+        "LEF0005",
+        "too few entries",
+    );
+    let (r, d) = cut(
+        "LEF58_SPACINGTABLE",
+        "SPACINGTABLE SAMEMASK CUTCLASS a a 0.1 0.1 ;",
+    );
+    assert_eq!(r.cut_spacing_tables.len(), 0);
+    assert_eq!(notes(&d), note("LEF0003", "LEF58_SPACINGTABLE", "SAMEMASK"));
+    // The orthogonal form is the classic table.
+    let (r, _) = cut(
+        "LEF58_SPACINGTABLE",
+        "SPACINGTABLE ORTHOGONAL WITHIN 0.1 SPACING 0.2 WITHIN 0.3 SPACING 0.4 ;",
+    );
+    assert_eq!(
+        r.spacing_tables,
+        [SpacingTable::Orthogonal {
+            rows: vec![(0.1, 0.2), (0.3, 0.4)]
+        }]
+    );
+}
+
+#[test]
+fn cut_enclosure_forms() {
+    let (r, d) = cut(
+        "LEF58_ENCLOSURE",
+        "ENCLOSURE CUTCLASS a ABOVE EOL 0.1 MINLENGTH 0.2 EOLONLY SHORTEDGEONEOL 0.3 0.4 ; \
+         ENCLOSURE END 0.5 SIDE 0.6 WIDTH 0.7 EXCEPTEXTRACUT 0.8 NOSHAREDEDGE ; \
+         ENCLOSURE 0.1 0.2 INCLUDEABUTTED ;",
+    );
+    assert_eq!(
+        notes(&d),
+        note("LEF0003", "LEF58_ENCLOSURE", "INCLUDEABUTTED")
+    );
+    let [e, f] = &r.cut_enclosure[..] else {
+        panic!()
+    };
+    assert_eq!(e.side, Some(EnclosureSide::Above));
+    assert_eq!(
+        e.kind,
+        CutEnclosureKind::Eol {
+            eol_width: 0.1,
+            min_length: Some(0.2),
+            eol_only: true,
+            short_edge_on_eol: true,
+            overhang1: 0.3,
+            overhang2: 0.4
+        }
+    );
+    assert_eq!(
+        f.kind,
+        CutEnclosureKind::EndSide {
+            end: 0.5,
+            side: 0.6
+        }
+    );
+    let w = f.width.as_ref().unwrap();
+    assert_eq!(
+        (w.width, w.except_extra_cut, w.prl),
+        (0.7, Some(0.8), Some(false))
+    );
+}
+
+#[test]
+fn min_size_and_minimum_cut() {
+    let (r, d) = rules(&layer(
+        "ROUTING",
+        "  MINSIZE 0.1 0.2 0.3 0.4 ;\n  MINIMUMCUT 2 WIDTH 0.5 WITHIN 0.6 FROMBELOW LENGTH 0.7 WITHIN 0.8 ;",
+    ));
+    assert!(d.is_empty(), "{d:?}");
+    assert_eq!(
+        r.min_size
+            .iter()
+            .map(|m| (m.width, m.length))
+            .collect::<Vec<_>>(),
+        [(0.1, 0.2), (0.3, 0.4)]
+    );
+    let m = &r.minimum_cut[0];
+    assert_eq!(
+        (m.cuts, m.width, m.within, m.from, m.length),
+        (
+            2,
+            0.5,
+            Some(0.6),
+            Some(EnclosureSide::Below),
+            Some((0.7, 0.8))
+        )
+    );
+    one_error(&layer("ROUTING", "  MINSIZE 0.1 ;"), "LEF0005", "pairs");
+    one_error(
+        &layer("ROUTING", "  MINIMUMCUT 0 WIDTH 1 ;"),
+        "LEF0005",
+        "positive",
+    );
+}
+
+#[test]
+fn antenna_models_and_tables() {
+    let (r, d) = rules(&layer(
+        "ROUTING",
+        "  ANTENNAAREARATIO 5 ;\n  ANTENNAMODEL OXIDE2 ;\n  ANTENNADIFFAREARATIO PWL ((0 1) ( 2 3 )) ;\n  \
+         ANTENNAAREAFACTOR 2 DIFFUSEONLY ;\n  ANTENNAMODEL OXIDE1 ;\n  ANTENNAAREARATIO 6 ;\n  ANTENNACUMROUTINGPLUSCUT ;",
+    ));
+    // OXIDE1 before any model, with a note; the later value for OXIDE1 wins.
+    assert_eq!(notes(&d), note("LEF0011", "LAYER", "ANTENNAAREARATIO"));
+    let [a1, a2] = &r.antenna[..] else {
+        panic!("{:?}", r.antenna)
+    };
+    assert_eq!(
+        (a1.oxide, a1.area_ratio, a1.cum_routing_plus_cut),
+        (1, Some(6.0), true)
+    );
+    assert_eq!(a2.oxide, 2);
+    assert_eq!(
+        a2.diff_area_ratio,
+        Some(AntennaRatio::Pwl(vec![(0.0, 1.0), (2.0, 3.0)]))
+    );
+    let f = a2.area_factor.as_ref().unwrap();
+    assert_eq!((f.value, f.diffuse_only), (2.0, true));
+    one_error(
+        &layer("ROUTING", "  ANTENNAMODEL OXIDE33 ;"),
+        "LEF0005",
+        "OXIDE32",
+    );
+    one_error(
+        &layer("ROUTING", "  ANTENNADIFFAREARATIO PWL ( ( 0 1 ) ;"),
+        "LEF0005",
+        "( ( x y )",
+    );
+    one_error(
+        &layer(
+            "ROUTING",
+            "  ANTENNADIFFAREARATIO PWL ( ( 0 1 ) ( 2 3 ) ( 2 4 ) ) ;",
+        ),
+        "LEF0013",
+        "must ascend",
+    );
+    one_error(
+        &layer(
+            "ROUTING",
+            "  ANTENNAAREADIFFREDUCEPWL ( ( 2 1 ) ( 1 3 ) ) ;",
+        ),
+        "LEF0013",
+        "must ascend",
+    );
+}
+
+#[test]
+fn non_default_rules() {
+    let src = "VERSION 5.8 ;\nNONDEFAULTRULE clk\n  HARDSPACING ;\n  LAYER m1\n    WIDTH 0.2 ;\n    DIAGWIDTH 0.3 ;\n    SPACING 0.4 ;\n  END m1\n  LAYER m2\n    WIDTH 0.5 ;\n    WIREEXTENSION 0.1 ;\n  END m2\n  VIA v DEFAULT\n    LAYER m1 ;\n    RECT 0 0 1 1 ;\n  END v\n  USEVIA v12 ;\n  USEVIARULE g ;\n  MINCUTS v1 2 ;\nEND clk\n";
+    let (lef, d) = ok(src);
+    let n = &lef.non_default_rules[0].rule;
+    assert_eq!(n.name, "clk");
+    assert!(n.hard_spacing);
+    assert_eq!(n.layers.len(), 2);
+    assert_eq!(
+        (
+            n.layers[0].layer.as_str(),
+            n.layers[0].width,
+            n.layers[0].spacing
+        ),
+        ("m1", 0.2, Some(0.4))
+    );
+    assert_eq!(n.layers[1].wire_extension, Some(0.1));
+    assert_eq!(
+        (n.use_vias.clone(), n.use_via_rules.clone()),
+        (vec!["v12".to_owned()], vec!["g".to_owned()])
+    );
+    assert_eq!(n.min_cuts, [("v1".to_owned(), 2)]);
+    assert_eq!(lef.vias.len(), 0);
+    assert_eq!(
+        notes(&d),
+        [
+            note("LEF0003", "NONDEFAULTRULE LAYER", "DIAGWIDTH"),
+            note("LEF0003", "NONDEFAULTRULE", "VIA")
+        ]
+        .concat()
+    );
+    one_error(
+        "NONDEFAULTRULE r\n  LAYER m1\n    SPACING 0.1 ;\n  END m1\n  LAYER m2\n    WIDTH 0.1 ;\n  END m2\nEND r\n",
+        "LEF0005",
+        "no `WIDTH`",
+    );
+}
+
+/// A file with one macro with one pin that has the statements `body`.
+fn pin(body: &str) -> String {
+    format!("VERSION 5.8 ;\nMACRO m\n  PIN a\n    DIRECTION INPUT ;\n{body}\n  END a\nEND m\n")
+}
+
+fn pin_antenna(body: &str) -> (crate::PinAntenna, Vec<Diagnostic>) {
+    let (lef, d) = ok(&pin(body));
+    (lef.macros[0].pins[0].antenna.clone(), d)
+}
+
+#[test]
+fn layer_thickness_is_read() {
+    let (r, d) = rules(&layer("ROUTING", "  THICKNESS 0.36 ;"));
+    assert_eq!(r.thickness_um, Some(0.36));
+    assert!(d.is_empty(), "{d:?}");
+    let (r, _) = rules(&layer("CUT", "  THICKNESS 0.1 ;"));
+    assert_eq!(r.thickness_um, Some(0.1));
+    one_error(
+        &layer("ROUTING", "  THICKNESS -0.1 ;"),
+        "LEF0005",
+        "not negative",
+    );
+    one_error(
+        &layer("ROUTING", "  THICKNESS x ;"),
+        "LEF0005",
+        "not a finite",
+    );
+    one_error(
+        &layer("ROUTING", "  THICKNESS 1 2 ;"),
+        "LEF0005",
+        "THICKNESS",
+    );
+}
+
+#[test]
+fn pin_antenna_areas_with_and_without_layer() {
+    let (a, d) = pin_antenna(
+        "    ANTENNADIFFAREA 0.4 ;\n    ANTENNADIFFAREA 0.5 LAYER met1 ;\n    \
+         ANTENNAPARTIALMETALAREA 1.5 ;\n    ANTENNAPARTIALMETALAREA 2.5 LAYER met2 ;\n    \
+         ANTENNAPARTIALMETALSIDEAREA 3.5 LAYER met1 ;\n    ANTENNAPARTIALCUTAREA 0.25 LAYER via ;\n    \
+         ANTENNAPARTIALCUTAREA 0.75 LAYER via ;",
+    );
+    assert!(d.is_empty(), "{d:?}");
+    let area = |l: Option<&str>, v: f64| crate::LayerArea {
+        layer: l.map(str::to_owned),
+        area_um2: v,
+    };
+    assert_eq!(a.diff_area, [area(None, 0.4), area(Some("met1"), 0.5)]);
+    assert_eq!(
+        a.partial_metal_area,
+        [area(None, 1.5), area(Some("met2"), 2.5)]
+    );
+    assert_eq!(a.partial_metal_side_area, [area(Some("met1"), 3.5)]);
+    // Given twice for one layer: the last value.
+    assert_eq!(a.partial_cut_area, [area(Some("via"), 0.75)]);
+    assert_eq!(a.models.len(), 0);
+}
+
+#[test]
+fn pin_antenna_models_group_the_statements_after_them() {
+    let (a, d) = pin_antenna(
+        "    ANTENNAGATEAREA 1.0 ;\n    ANTENNAMAXAREACAR 50 LAYER m1 ;\n    ANTENNAMODEL OXIDE2 ;\n    \
+         ANTENNAGATEAREA 3.0 LAYER m1 ;\n    ANTENNAMAXSIDEAREACAR 7 LAYER m1 ;\n    \
+         ANTENNAMAXCUTCAR 9 LAYER v1 ;\n    ANTENNAMODEL OXIDE1 ;\n    ANTENNAGATEAREA 2.0 ;\n    \
+         ANTENNADIFFAREA 4 ;",
+    );
+    // The statements before any model are OXIDE1 with a note; the later gate area wins.
+    let mut want = note("LEF0012", "PIN", "ANTENNAGATEAREA");
+    want.extend(note("LEF0012", "PIN", "ANTENNAMAXAREACAR"));
+    assert_eq!(notes(&d), want);
+    let [m1, m2] = &a.models[..] else {
+        panic!("{:?}", a.models)
+    };
+    assert_eq!(m1.oxide, 1);
+    assert_eq!(m1.gate_area.len(), 1);
+    assert_eq!(m1.gate_area[0].layer, None);
+    assert_eq!(m1.gate_area[0].area_um2, 2.0);
+    assert_eq!(m1.max_area_car.len(), 1);
+    assert_eq!(m1.max_area_car[0].layer, "m1");
+    assert_eq!(m1.max_area_car[0].ratio, 50.0);
+    assert_eq!(m2.oxide, 2);
+    assert_eq!(m2.gate_area[0].layer.as_deref(), Some("m1"));
+    assert_eq!(m2.gate_area[0].area_um2, 3.0);
+    assert_eq!(m2.max_side_area_car[0].ratio, 7.0);
+    assert_eq!(m2.max_cut_car[0].layer, "v1");
+    // The diffusion area does not depend on the model.
+    assert_eq!(a.diff_area[0].area_um2, 4.0);
+    assert!(m1.max_side_area_car.is_empty() && m2.max_area_car.is_empty());
+}
+
+#[test]
+fn pin_antenna_bad_values() {
+    one_error(&pin("    ANTENNAGATEAREA -1 ;"), "LEF0005", "not negative");
+    one_error(&pin("    ANTENNAGATEAREA x ;"), "LEF0005", "not a finite");
+    one_error(
+        &pin("    ANTENNADIFFAREA 1 LAYER ;"),
+        "LEF0005",
+        "expected a name",
+    );
+    one_error(
+        &pin("    ANTENNADIFFAREA 1 LAYER a b ;"),
+        "LEF0005",
+        "unexpected",
+    );
+    one_error(
+        &pin("    ANTENNAMAXAREACAR 5 ;"),
+        "LEF0005",
+        "LAYER layerName",
+    );
+    one_error(&pin("    ANTENNAMODEL OXIDE5 ;"), "LEF0005", "OXIDE4");
+    one_error(&pin("    ANTENNAMODEL OXIDE0 ;"), "LEF0005", "OXIDE4");
+    one_error(&pin("    ANTENNAMODEL ;"), "LEF0005", "expected a name");
+}
+
+#[test]
+fn pin_antenna_statements_still_ignored_are_notes() {
+    let (_, d) = ok(&pin("    ANTENNASIZE 1 LAYER m1 ;"));
+    assert_eq!(notes(&d), note("LEF0003", "PIN", "ANTENNASIZE"));
+}

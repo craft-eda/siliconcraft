@@ -12,6 +12,8 @@
 "sc-lit" = 0
 "sc-db" = 1
 "sc-def" = 1
+"sc-lef" = 1
+"sc-sdc" = 1
 "sc-liberty" = 1
 "sc-verilog" = 1
 "sc-bookshelf" = 1
@@ -471,6 +473,8 @@ why = "the checker reads files through the format crates, never the database map
 crates = [
   "sc-io",
   "sc-def",
+  "sc-lef",
+  "sc-sdc",
   "sc-liberty",
   "sc-verilog",
   "sc-bookshelf",

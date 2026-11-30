@@ -9,10 +9,6 @@ publish.workspace = true
 [lints]
 workspace = true
 
-[features]
-# The fuzz entry points, for the fuzz crate.
-testing = []
-
 [dependencies]
 sc-api = { path = "../sc-api" }
 sc-bookshelf = { path = "../sc-bookshelf" }
@@ -21,12 +17,12 @@ sc-db = { path = "../sc-db" }
 sc-def = { path = "../sc-def" }
 sc-format = { path = "../sc-format" }
 sc-gds = { path = "../sc-gds" }
+sc-sdc = { path = "../sc-sdc" }
 sc-text = { path = "../sc-text" }
 sc-verilog = { path = "../sc-verilog" }
 serde_json = { workspace = true }
 
 [dev-dependencies]
-sc-format = { path = "../sc-format", features = ["testing"] }
 proptest = "1.12.0"
 sc-testdata = { path = "../sc-testdata" }
 

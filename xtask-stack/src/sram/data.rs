@@ -209,7 +209,7 @@ pub fn read_macro(dir: &Path, name: &str) -> Result<Macro> {
     let lef_bytes = rd(".lef")?;
     let lib_bytes = rd("_TT_1p8V_25C.lib")?;
     let log = String::from_utf8(rd(".log")?)?;
-    let (lef, _) = sc_io::lef::read(&lef_bytes, name).map_err(|d| anyhow!("{name}.lef: {d:?}"))?;
+    let (lef, _) = sc_lef::read(&lef_bytes, name).map_err(|d| anyhow!("{name}.lef: {d:?}"))?;
     let (lib, _) = sc_liberty::read(&lib_bytes, name).map_err(|d| anyhow!("{name} lib: {d:?}"))?;
     let m = lef.macros.first().ok_or_else(|| anyhow!("no macro"))?;
     let (w, h) = m.size.ok_or_else(|| anyhow!("no SIZE"))?;
