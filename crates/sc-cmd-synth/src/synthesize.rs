@@ -355,6 +355,30 @@ fn union_meta() -> CommandMeta {
     meta_of(&StageName::ALL)
 }
 
+/// The facts of a run of stages: a stage needs what no earlier stage made, and what a later
+/// stage breaks or makes again replaces what an earlier one did.
+fn fold_facts(metas: &[CommandMeta]) -> (Vec<Fact>, Vec<Fact>, Vec<Fact>) {
+    // makes again replaces what an earlier one did.
+    let (mut requires, mut provides, mut invalidates): (Vec<Fact>, Vec<Fact>, Vec<Fact>) =
+        (Vec::new(), Vec::new(), Vec::new());
+    for m in metas {
+        for f in m.requires {
+            if !provides.contains(f) {
+                push_new(&mut requires, *f);
+            }
+        }
+        for f in m.invalidates {
+            provides.retain(|p| p != f);
+            push_new(&mut invalidates, *f);
+        }
+        for f in m.provides {
+            invalidates.retain(|p| p != f);
+            push_new(&mut provides, *f);
+        }
+    }
+    (requires, provides, invalidates)
+}
+
 /// The meta of `synthesize` for `stages`: the union of their metas.
 fn meta_of(stages: &[StageName]) -> CommandMeta {
     let metas: Vec<CommandMeta> = stages.iter().map(|s| s.body_meta()).collect();
@@ -387,25 +411,7 @@ fn meta_of(stages: &[StageName]) -> CommandMeta {
             }
         }
     }
-    // The facts: a stage needs what no earlier stage made, and what a later stage breaks or
-    // makes again replaces what an earlier one did.
-    let (mut requires, mut provides, mut invalidates): (Vec<Fact>, Vec<Fact>, Vec<Fact>) =
-        (Vec::new(), Vec::new(), Vec::new());
-    for m in &metas {
-        for f in m.requires {
-            if !provides.contains(f) {
-                push_new(&mut requires, *f);
-            }
-        }
-        for f in m.invalidates {
-            provides.retain(|p| p != f);
-            push_new(&mut invalidates, *f);
-        }
-        for f in m.provides {
-            invalidates.retain(|p| p != f);
-            push_new(&mut provides, *f);
-        }
-    }
+    let (requires, provides, invalidates) = fold_facts(&metas);
     let mut meta = CommandMeta::new(
         "synthesize",
         "Synthesize the elaborated design to a mapped, tied and buffered netlist",
