@@ -520,3 +520,93 @@ fn the_check_reads_the_evidence_of_its_own_run_and_a_failed_run_leaves_none() {
     run_pass(&mut env, &mut pass, &mut s, &check).unwrap();
     assert_eq!(check.0.take(), [1, 3]);
 }
+
+// ---- a subject with a journal: save, keep and restore --------------------------------------------
+
+/// A toy that logs the calls of the three hooks of the runner.
+#[derive(Clone, Debug)]
+struct Journaled {
+    toy: Toy,
+    log: std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>,
+}
+
+impl Subject for Journaled {
+    fn verify(&self) -> Vec<Diagnostic> {
+        self.toy.verify()
+    }
+    fn metrics(&self) -> Vec<(&'static str, f64)> {
+        self.toy.metrics()
+    }
+    fn work(&self) -> u64 {
+        self.toy.work()
+    }
+    fn touched(&self, since: &Self) -> Option<Vec<u32>> {
+        self.toy.touched(&since.toy)
+    }
+    fn codes() -> SubjectCodes {
+        Toy::codes()
+    }
+    fn self_check(knobs: &KnobValues) -> Result<SelfCheck, Diagnostic> {
+        Toy::self_check(knobs)
+    }
+    fn save(&mut self) -> Self {
+        self.log.borrow_mut().push("save");
+        self.clone()
+    }
+    fn restore(&mut self, saved: Self) {
+        self.log.borrow_mut().push("restore");
+        self.toy = saved.toy;
+    }
+    fn keep(&mut self, _: Self) {
+        self.log.borrow_mut().push("keep");
+    }
+}
+
+struct SetJournaled(i32);
+
+impl Pass<Journaled> for SetJournaled {
+    type Evidence = ();
+    fn meta(&self) -> PassMeta {
+        PassMeta::new("toy", "a toy pass", IrKind::Bit)
+            .with_check(CheckKind::Exempt { reason: "the test" })
+    }
+    fn run(&mut self, s: &mut Journaled, _: &mut Env) -> Result<(), Diagnostic> {
+        s.toy.value = self.0;
+        if self.0 < 0 {
+            return Err(Diagnostic::new(TST0100, "negative"));
+        }
+        Ok(())
+    }
+}
+
+struct Never;
+
+impl Check<Journaled> for Never {
+    type Evidence = ();
+    fn check(
+        &self,
+        _: &Journaled,
+        _: &Journaled,
+        (): &(),
+        _: &Env,
+        _: u32,
+    ) -> Result<Vec<Mismatch>, Diagnostic> {
+        Ok(vec![])
+    }
+}
+
+#[test]
+fn a_kept_pass_calls_save_then_keep_and_a_failed_one_save_then_restore() {
+    let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let mut s = Journaled {
+        toy: good(),
+        log: log.clone(),
+    };
+    run_pass(&mut env(), &mut SetJournaled(9), &mut s, &Never).unwrap();
+    assert_eq!(*log.borrow(), ["save", "keep"]);
+    assert_eq!(s.toy.value, 9);
+    log.borrow_mut().clear();
+    run_pass(&mut env(), &mut SetJournaled(-1), &mut s, &Never).unwrap_err();
+    assert_eq!(*log.borrow(), ["save", "restore"]);
+    assert_eq!(s.toy.value, 9);
+}

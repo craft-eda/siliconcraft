@@ -6,7 +6,8 @@
 //!    `bad_input` of the subject. The verifiers are self-checks: they and the comparison of
 //!    step 5 run with `run.self_check` only, which is off by default. A pass that needs a
 //!    property of its input (an acyclic Bit IR, say) tests it itself;
-//! 2. keeps the input as an explicit value, a clone of the subject: the input of a pass is
+//! 2. keeps the input as an explicit value ([`Subject::save`], a clone unless the subject says
+//!    otherwise): the input of a pass is
 //!    never read from a journal, because several passes of a command run on one working
 //!    subject and the command commits once;
 //! 3. runs the [`Pass`];
@@ -82,6 +83,26 @@ pub trait Subject: Clone {
     /// # Errors
     /// `API0003` for a knob that is missing or has a bad value.
     fn self_check(knobs: &KnobValues) -> Result<SelfCheck, Diagnostic>;
+
+    /// The value the runner keeps as the input of a pass, for the check and for a restore.
+    /// A subject whose clone is the whole input keeps the default, a clone. A subject that
+    /// edits a store with a journal (the netlist in the database) pins the journal here, so
+    /// that [`Subject::restore`] can take the edit back, and returns a frozen copy to compare
+    /// with.
+    #[must_use]
+    fn save(&mut self) -> Self {
+        self.clone()
+    }
+
+    /// Puts the subject back as it was when [`Subject::save`] gave `saved`, after a failed
+    /// pass. The default replaces the subject by the saved value.
+    fn restore(&mut self, saved: Self) {
+        *self = saved;
+    }
+
+    /// The pass was kept: lets go of what [`Subject::save`] pinned. The default has nothing
+    /// to release.
+    fn keep(&mut self, _saved: Self) {}
 }
 
 /// A pass on a subject.
@@ -195,13 +216,16 @@ where
             &codes.bad_input,
         ));
     }
-    let before = subject.clone();
+    let before = subject.save();
     match run_checked(
         env, pass, &meta, subject, &before, check, &codes, self_check,
     ) {
-        Ok(report) => Ok(report),
+        Ok(report) => {
+            subject.keep(before);
+            Ok(report)
+        }
         Err(e) => {
-            *subject = before;
+            subject.restore(before);
             Err(e)
         }
     }

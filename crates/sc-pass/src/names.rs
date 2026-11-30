@@ -32,6 +32,7 @@ pub const PASS_NAMES: &[&str] = &[
     // Clock gating and the netlist.
     "clock_gating",
     "techmap",
+    "insert_ties",
 ];
 
 /// British spellings that no pass name, knob or identifier may contain.
