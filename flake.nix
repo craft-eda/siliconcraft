@@ -18,6 +18,8 @@
         sky130-hd = pkgs.callPackage ./nix/sky130.nix { };
         # The ASAP7 RVT TT standard cells: Liberty, cell LEF and tech LEF.
         asap7 = pkgs.callPackage ./nix/asap7.nix { };
+        # The ASAP7 platform files of the ISPD 2026 contest: L, R and SL cells and the tech LEF.
+        asap7-ispd26 = pkgs.callPackage ./nix/asap7-ispd26.nix { };
         sky130-sram = pkgs.callPackage ./nix/sky130-sram.nix { };
         # The sky130 I/O cells (`sky130_ef_io` of open_pdks) and the IHP sg13g2 I/O cells.
         sky130-io = pkgs.callPackage ./nix/sky130-io.nix { };
@@ -35,6 +37,8 @@
           mockturtle-src = self.packages.${pkgs.stdenv.hostPlatform.system}.mockturtle-src;
         };
         ispd2005 = pkgs.callPackage ./nix/ispd2005.nix { };
+        # The public ISPD 2026 buffering and sizing benchmarks we read (aes and jpeg).
+        ispd26 = pkgs.callPackage ./nix/ispd26.nix { };
         # The headless Tracy 0.14.1 tools (`tracy-capture`, `tracy-csvexport`) that
         # `cargo xtask bench corpus profile` runs; the version of the Tracy client of `sc`.
         tracy-tools = pkgs.callPackage ./nix/tracy-tools.nix { };
@@ -146,6 +150,9 @@
           SC_SKY130_HD = self.packages.${pkgs.stdenv.hostPlatform.system}.sky130-hd;
           # The ASAP7 RVT TT Liberty files, the tech LEF and the cell LEF (`nix/asap7.nix`).
           SC_ASAP7 = self.packages.${pkgs.stdenv.hostPlatform.system}.asap7;
+          # The ASAP7 L, R and SL Liberty files, cell LEF files and tech LEF of the ISPD 2026
+          # contest (`nix/asap7-ispd26.nix`).
+          SC_ASAP7_ISPD26 = self.packages.${pkgs.stdenv.hostPlatform.system}.asap7-ispd26;
           # The efabless sky130 SRAM macros (LEF, Liberty, logs): the data behind the abstract
           # SRAM views.
           SC_SKY130_SRAM = self.packages.${pkgs.stdenv.hostPlatform.system}.sky130-sram;
@@ -167,12 +174,13 @@
           # `VK_ICD_FILENAMES`, so the workstation run from this shell keeps the real GPU.
           SC_LVP_ICD = "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${pkgs.stdenv.hostPlatform.parsed.cpu.name}.json";
         });
-        # The default shell plus the ISPD 2005 benchmarks (large downloads) and the contest
+        # The default shell plus the ISPD 2005 and ISPD 2026 benchmarks (large downloads) and the contest
         # scripts with the `perl` that runs them.
         bench = default.overrideAttrs (old: {
           nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.perl ];
           SC_ISPD2005 = self.packages.${pkgs.stdenv.hostPlatform.system}.ispd2005;
           SC_ISPD2005_SCRIPTS = self.packages.${pkgs.stdenv.hostPlatform.system}.ispd2005-scripts;
+          SC_ISPD26 = self.packages.${pkgs.stdenv.hostPlatform.system}.ispd26;
           SC_ISPD2008 = self.packages.${pkgs.stdenv.hostPlatform.system}.ispd2008;
           SC_ISPD2008_EVAL = self.packages.${pkgs.stdenv.hostPlatform.system}.ispd2008-eval;
         });
