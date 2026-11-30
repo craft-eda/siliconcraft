@@ -146,3 +146,12 @@ design = "cv32e40p.default"
 measured_cpu_s = 11144.6
 margin = 1.25
 note = "the detailed-route repair at its defaults, 0 violations at the end; droute 11118.5 s CPU and 4436.3 s wall at 8 threads (the late rows run on one thread); measured with --cpu-limit 40000"
+
+[kit.sky130.variant."ibex.full".route]
+commit = "99f930273a"
+date = "2026-11-30"
+loadavg = "1.2/n.a."
+design = "ibex.full"
+measured_cpu_s = 33109.0
+margin = 1.25
+note = "owner approved setting it to the last passing run, 2026-12-01; the detailed-route repair at its defaults (61 of 65 rows), 0 violations at the end; groute, droute and timing_route 33109 s CPU and 5581 s wall at 8 threads, droute about 32200 s of it; the router code is unchanged up to 0b24d28d4"
