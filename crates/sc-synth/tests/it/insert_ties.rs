@@ -939,7 +939,7 @@ fn run_text(
          cell_lef libs/conb_1.lef\ncell_lef libs/inv_1.lef\nmodule top (y);\n  output y;\n  \
          sky130_fd_sc_hd__buf_1 g0 (.A(1'b1), .X(y));\nendmodule\n"
     );
-    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let base = std::path::Path::new(crate::manifest_dir()).join("tests");
     let mut b = built(vec![load_cell("load")]);
     b.ctx.db = sc_libbuild::netlist_text::NetlistText::read(&text, "t", &base)
         .unwrap()

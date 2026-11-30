@@ -43,7 +43,7 @@ fn env(self_check: bool) -> Env {
 }
 
 fn base() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests")
+    std::path::Path::new(crate::manifest_dir()).join("tests")
 }
 
 fn subject() -> NetlistSubject {

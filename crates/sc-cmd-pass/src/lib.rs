@@ -287,7 +287,9 @@ mod tests {
 
     #[test]
     fn netlist_with_a_cell_without_lef_is_lb0003_error() {
-        let libs = concat!(env!("CARGO_MANIFEST_DIR"), "/../sc-synth/tests/libs");
+        let manifest =
+            std::env::var("CARGO_MANIFEST_DIR").expect("run the tests with cargo test or nextest");
+        let libs = format!("{manifest}/../sc-synth/tests/libs");
         let dir = std::env::temp_dir().join(format!("sc-cmd-pass-lef-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         let file = dir.join("t.sn");
