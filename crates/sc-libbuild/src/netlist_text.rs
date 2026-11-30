@@ -598,6 +598,8 @@ impl NetlistText {
             db,
             header: Vec::new(),
             notes,
+            sdc: Vec::new(),
+            wire_rc: None,
         })
     }
 
