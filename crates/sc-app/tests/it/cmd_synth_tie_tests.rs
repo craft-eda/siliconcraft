@@ -17,8 +17,8 @@ use sc_synth::SynthKnobs;
 use serde_json::json;
 use std::collections::BTreeMap;
 
-use sc_synth::TieKnobs;
 use sc_app::{BuildId, Registry};
+use sc_synth::TieKnobs;
 
 fn standard() -> Registry {
     Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap()

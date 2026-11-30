@@ -189,4 +189,3 @@ command = "synth.insert_ties"
         })
     }
 }
-
