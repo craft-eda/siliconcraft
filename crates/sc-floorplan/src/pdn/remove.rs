@@ -188,15 +188,23 @@ pub fn remove(
             None => stale += 1,
         }
     }
-    // The kept strategies forget the vias that go.
+    // The kept strategies forget the vias that go, and clear `other` links to removed
+    // strategies on kept via records that another kept strategy still keeps alive.
     for (oi, b) in data.built.iter_mut().enumerate() {
         if sel.contains(&oi) {
             continue;
         }
         let Some(b) = b.as_mut() else { continue };
         let defs = b.via_defs.clone();
-        b.vias
-            .retain(|r| key(oi, r, &defs).is_none_or(|k| !delete.contains(&k)));
+        b.vias.retain_mut(|r| {
+            if key(oi, r, &defs).is_some_and(|k| delete.contains(&k)) {
+                return false;
+            }
+            if r.other.is_some_and(|o| sel.contains(&(o as usize))) {
+                r.other = None;
+            }
+            true
+        });
     }
     plan_segs.sort_unstable();
     plan_vias.sort_unstable();

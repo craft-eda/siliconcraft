@@ -914,6 +914,45 @@ fn a_via_shared_by_two_strategies_stays_until_both_are_removed() {
 }
 
 #[test]
+fn remove_clears_stale_other_on_kept_shared_via_record() {
+    let mut db = shared_stacks();
+    // Strategy 2 (`s3`) shares a via with strategy 1 (`s2`) and with strategy 0 (`rails`).
+    // Give `s3`'s first via record `other = Some(1)` (pointing at `s2`) while also recording
+    // that via on `rails` (`other = None`) so removing `s2` keeps the via alive.
+    let mut data = super::data_of(&db.snapshot().design).unwrap().clone();
+    let s3_built = data.built[2].as_mut().unwrap();
+    let shared_def = s3_built.via_defs[s3_built.vias[0].def as usize].clone();
+    let mut kept_rec = s3_built.vias[0];
+    kept_rec.other = None;
+    s3_built.vias[0].other = Some(1);
+    let rails_built = data.built[0].as_mut().unwrap();
+    let def_idx = rails_built
+        .via_defs
+        .iter()
+        .position(|d| d == &shared_def)
+        .unwrap_or_else(|| {
+            rails_built.via_defs.push(shared_def);
+            rails_built.via_defs.len() - 1
+        });
+    kept_rec.def = u32::try_from(def_idx).unwrap();
+    rails_built.vias.push(kept_rec);
+    let mut t = db.begin();
+    t.set_extension(Arc::new(data)).unwrap();
+    let _ = t.commit("seed");
+
+    let plan = remove(&db.snapshot(), &["s2".into()], None).unwrap();
+    apply_remove(&mut db, &plan);
+    let snap = db.snapshot();
+    let after = super::data_of(&snap.design).unwrap();
+    let s3_after = after.built[2].as_ref().unwrap();
+    assert!(
+        s3_after.vias.iter().all(|r| r.other != Some(1)),
+        "kept via record still points at removed strategy 1: {:?}",
+        s3_after.vias
+    );
+}
+
+#[test]
 fn removing_shapes_deleted_elsewhere_is_a_note() {
     let mut db = built(1);
     let mut t = db.begin();
@@ -1272,6 +1311,32 @@ fn supply_pins_name_the_pg_pins_of_the_cells_per_net() {
     let e = super::supply::supply_pins(&db.snapshot().design).unwrap_err();
     assert_eq!(code(&e), "FLP0040");
     assert!(e.message.contains("`VSSX`"), "{}", e.message);
+}
+
+#[test]
+fn def_supply_pins_skips_pin_names_used_as_signal_pins_on_another_master() {
+    let mut sig = master("sig", MasterClass::Core, 200);
+    sig.pins.retain(|p| p.name != "VB");
+    sig.pins.push(pin("VB", PinUse::Signal, Vec::new()));
+    sig.pins.sort_by(|a, b| a.name.cmp(&b.name));
+    let libs = libset(vec![sig]);
+    let sig_id = libs.cell("sig").unwrap();
+    let mut db = design_on(1, libs);
+    let top = db.snapshot().design.top.unwrap();
+    let mut t = db.begin();
+    let u = t.add_inst("usig", top, MasterRef::LibCell(sig_id)).unwrap();
+    t.place(u, p(400, 0), Orient::N, PlaceStatus::Placed)
+        .unwrap();
+    let _ = t.commit("add sig");
+    apply_supply(&mut db, &supplies());
+    let snap = db.snapshot();
+    // `supply_pins` keeps `VB` for PG-only checks, while `def_supply_pins` skips it so DEF
+    // `( * VB )` does not tie `sig`'s signal pin to `VDD`.
+    let pg = super::supply::supply_pins(&snap.design).unwrap();
+    assert_eq!(pg[0].pins, ["VB", "VDD"]);
+    let def_pins = super::supply::def_supply_pins(&snap.design).unwrap();
+    assert_eq!(def_pins[0].pins, ["VDD"]);
+    assert_eq!(def_pins[1].pins, ["VSS"]);
 }
 
 #[test]
