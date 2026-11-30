@@ -227,11 +227,15 @@ struct Planner<'a> {
 
 fn pin_name(d: &sc_db::Design, p: sc_core::id::PinId) -> String {
     let inst = *d.pins.inst.get(p.raw());
-    format!(
-        "{}/{}",
-        sc_core::names::NameLookup::name(d, *d.insts.name.get(inst.raw())),
-        sc_core::names::NameLookup::name(d, *d.pins.port.get(p.raw()))
-    )
+    let inst_name = sc_core::names::NameLookup::name(d, *d.insts.name.get(inst.raw()));
+    let port_name = sc_core::names::NameLookup::name(d, *d.pins.port.get(p.raw()));
+    if let Ok(s) = sc_core::hier_name::seg(port_name) {
+        let mut out = String::with_capacity(inst_name.len() + 1 + port_name.len());
+        sc_core::hier_name::pin(&mut out, inst_name, s);
+        out
+    } else {
+        sc_core::hier_name::object_parts(inst_name, port_name).concat()
+    }
 }
 
 fn mid(a: sc_core::geom::Point, b: sc_core::geom::Point) -> sc_core::geom::Point {

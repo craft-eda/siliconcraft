@@ -582,11 +582,11 @@ impl Nets for Gathered<'_> {
                 inst,
                 u16::try_from(key).unwrap_or(u16::MAX),
             ),
-            Left::Unplaced | Left::NotInMaster => format!(
-                "{}/{}",
+            Left::Unplaced | Left::NotInMaster => sc_core::hier_name::object_parts(
                 self.d.names.get(self.d.insts.name.get(inst).raw()),
-                self.d.names.get(self.d.pins.port.get(key).raw())
-            ),
+                self.d.names.get(self.d.pins.port.get(key).raw()),
+            )
+            .concat(),
         }
     }
 }
@@ -603,5 +603,5 @@ pub fn gate_name(d: &Design, libs: &LibSet, inst: u32, pin: u16) -> String {
             .map_or_else(|| format!("pin#{pin}"), |p| p.name.clone()),
         _ => format!("pin#{pin}"),
     };
-    format!("{name}/{pin_name}")
+    sc_core::hier_name::object_parts(name, &pin_name).concat()
 }

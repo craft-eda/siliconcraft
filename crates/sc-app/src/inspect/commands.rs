@@ -1338,7 +1338,7 @@ impl Command<Ctx> for ObjectCmd {
             .map_err(|e| diag(&e))?;
             // The path of the children: that of the module, or the full name of the instance.
             let prefix = match kind {
-                Kind::Instance => format!("{full}/"),
+                Kind::Instance => sc_core::hier_name::scope_prefix_parts("", &full).concat(),
                 _ => built.path_of(id).unwrap_or_default().to_owned(),
             };
             out.children = Some(page_out(&page, |e| entry_out(e, &prefix)));

@@ -131,7 +131,7 @@ pub(super) fn guard(
     for &i in set {
         if let Some(p) = d.pins_of(i).first() {
             let full = flat.pin(SrcPin(p.raw()));
-            if let Some((inst, _)) = full.rsplit_once('/') {
+            if let Some((inst, _)) = sc_core::hier_name::split_pin(&full) {
                 inst_by_name.insert(inst.to_owned(), i);
             }
         }

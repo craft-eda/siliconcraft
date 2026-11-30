@@ -64,11 +64,7 @@ fn add_regions(
             String::new()
         };
         let path = plan.path(occ);
-        names.push(if path.is_empty() {
-            region
-        } else {
-            format!("{path}/{region}")
-        });
+        names.push(sc_core::hier_name::object_parts(&path, &region).concat());
     });
     if let Some(r) = missing {
         return Err(Diagnostic::new(

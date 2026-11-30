@@ -208,7 +208,7 @@ fn original_nets(t: &mut Timer, at: &dyn PlacementView, libs: &LibSet) -> Origin
             .collect();
         let name = t.name(d);
         let cell = t.cell_name(d).unwrap_or_default();
-        let pin = name.rsplit('/').next().unwrap_or("");
+        let pin = sc_core::hier_name::split_leaf(&name).1;
         infos.push(NetInfo {
             driver_cell: cell.clone(),
             drive_cap_ff: if cell.is_empty() {

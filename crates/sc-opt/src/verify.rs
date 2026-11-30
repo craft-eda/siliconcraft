@@ -306,21 +306,21 @@ impl<'a> Check<'_, 'a, '_> {
     fn pin_label(&self, pin: PinId) -> String {
         let a = self.after;
         let inst = *a.pins.inst.get(pin.raw());
-        format!(
-            "{}/{}",
+        sc_core::hier_name::object_parts(
             self.txn.name(*a.insts.name.get(inst.raw())),
-            self.txn.name(*a.pins.port.get(pin.raw()))
+            self.txn.name(*a.pins.port.get(pin.raw())),
         )
+        .concat()
     }
 
     fn net_label(&self, net: NetId) -> String {
         let a = self.after;
-        format!(
-            "{}/{}",
+        sc_core::hier_name::object_parts(
             self.txn
                 .name(*a.modules.name.get(a.nets.parent.get(net.raw()).raw())),
-            self.txn.name(*a.nets.name.get(net.raw()))
+            self.txn.name(*a.nets.name.get(net.raw())),
         )
+        .concat()
     }
 
     fn net_of(&self, pin: PinId) -> Option<NetId> {

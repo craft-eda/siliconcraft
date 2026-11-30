@@ -76,7 +76,7 @@ fn scope_of_under(under: &str) -> Result<ScopeParam, Diagnostic> {
 /// `APP1415` when it is not a scope and a number.
 pub(super) fn parse(name: &str) -> Result<(ScopeParam, u32), Diagnostic> {
     let err = || bad("a marker reference is `marker:<scope>/<n>`, for example `marker:all/17`");
-    let (s, n) = name.split_once('/').ok_or_else(err)?;
+    let (s, n) = sc_core::hier_name::split_pin(name).ok_or_else(err)?;
     let scope = scope_of_under(&format!("drc:{s}")).map_err(|_| err())?;
     let n = n.parse::<u32>().map_err(|_| err())?;
     Ok((scope, n))
@@ -85,7 +85,7 @@ pub(super) fn parse(name: &str) -> Result<(ScopeParam, u32), Diagnostic> {
 /// The text of a marker after `marker:`.
 #[must_use]
 pub(super) fn name(scope: ScopeParam, n: u32) -> String {
-    format!("{}/{n}", scope.name())
+    sc_core::hier_name::object_parts(scope.name(), &n.to_string()).concat()
 }
 
 /// The rule kind of a short name.
