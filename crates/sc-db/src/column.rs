@@ -201,6 +201,86 @@ impl<T: Clone, const CHUNK: usize, const FANOUT: usize> Column<T, CHUNK, FANOUT>
         Arc::make_mut(chunk)[r % CHUNK] = v;
     }
 
+    /// Rows per chunk.
+    pub const CHUNK_ROWS: usize = CHUNK;
+
+    /// Calls `f(i, rows)` for each chunk `i` of `chunks` (ascending, no repeats) with the rows of
+    /// the chunk to change. Only these chunks are made unique (a chunk that a clone shares is
+    /// copied first, the directory path to it too); every other chunk stays the allocation it
+    /// was, so a clone and the changed units still see exactly the chunks that were written.
+    ///
+    /// # Panics
+    ///
+    /// Panics when a chunk is past the last one or `chunks` is not ascending.
+    pub fn chunks_mut(&mut self, chunks: &[usize], mut f: impl FnMut(usize, &mut [T])) {
+        assert!(
+            chunks.windows(2).all(|w| w[0] < w[1]),
+            "the chunks are ascending and distinct"
+        );
+        let n = self.chunk_count();
+        let top = Arc::make_mut(&mut self.top);
+        for &i in chunks {
+            assert!(i < n, "chunk {i} out of range ({n} chunks)");
+            let node = &mut top[i / FANOUT];
+            let chunk = &mut Arc::make_mut(node)[i % FANOUT];
+            let rows: &mut Vec<T> = Arc::make_mut(chunk);
+            f(i, rows.as_mut_slice());
+        }
+    }
+
+    fn next_len(len: u32) -> u32 {
+        let Some(n) = len.checked_add(1) else {
+            panic!("column is full: row numbers are limited to u32");
+        };
+        n
+    }
+
+    /// Appends the rows of `rows` and returns the number of the first one. The last chunk is
+    /// filled, then whole chunks are added; each chunk is made unique once. The column stays
+    /// below `u32::MAX` rows.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the column would have more than `u32::MAX` rows.
+    pub fn extend(&mut self, rows: impl IntoIterator<Item = T>) -> u32 {
+        let first = self.len;
+        let mut rows = rows.into_iter();
+        let mut len = self.len;
+        let top = Arc::make_mut(&mut self.top);
+        loop {
+            let at = len as usize % CHUNK;
+            if at == 0 {
+                // the last chunk is full (or there is none): start a new one when a row comes
+                let Some(v) = rows.next() else { break };
+                if top.last().is_none_or(|n| n.len() == FANOUT) {
+                    top.push(Arc::new(Vec::new()));
+                }
+                if let Some(node) = top.last_mut() {
+                    let mut c = Vec::with_capacity(CHUNK.min(1 << 16));
+                    c.push(v);
+                    Arc::make_mut(node).push(Arc::new(c));
+                }
+                len = Self::next_len(len);
+                continue;
+            }
+            let Some(node) = top.last_mut() else { break };
+            let Some(chunk) = Arc::make_mut(node).last_mut() else {
+                break;
+            };
+            let chunk = Arc::make_mut(chunk);
+            while chunk.len() < CHUNK {
+                let Some(v) = rows.next() else {
+                    self.len = len;
+                    return first;
+                };
+                chunk.push(v);
+                len = Self::next_len(len);
+            }
+        }
+        self.len = len;
+        first
+    }
+
     /// Iterates over all rows in order.
     pub fn iter(&self) -> impl Iterator<Item = &T> {
         self.top
@@ -338,10 +418,126 @@ impl<T: Clone, const CHUNK: usize, const FANOUT: usize> Column<T, CHUNK, FANOUT>
     }
 }
 
+impl<T: Clone + PartialEq, const CHUNK: usize, const FANOUT: usize> Column<T, CHUNK, FANOUT> {
+    /// Writes `edits` (row, value; ascending rows, no repeats) and returns how many rows
+    /// changed. A row that already holds its value is not written, and a chunk with no changed
+    /// row is not made unique: the chunks a clone shares stay shared unless a value in them
+    /// differs.
+    ///
+    /// # Panics
+    ///
+    /// Panics when a row is past the end or the rows are not ascending.
+    pub fn set_sorted(&mut self, edits: &[(u32, T)]) -> usize {
+        assert!(
+            edits.windows(2).all(|w| w[0].0 < w[1].0),
+            "the rows are ascending and distinct"
+        );
+        let mut chunks: Vec<usize> = Vec::new();
+        let mut changed = 0;
+        for (row, v) in edits {
+            if self.get(*row) != v {
+                changed += 1;
+                let c = *row as usize / CHUNK;
+                if chunks.last() != Some(&c) {
+                    chunks.push(c);
+                }
+            }
+        }
+        let mut next = 0;
+        self.chunks_mut(&chunks, |c, rows| {
+            while next < edits.len() && edits[next].0 as usize / CHUNK < c {
+                next += 1;
+            }
+            while next < edits.len() && edits[next].0 as usize / CHUNK == c {
+                let (row, v) = &edits[next];
+                let slot = &mut rows[*row as usize % CHUNK];
+                if slot != v {
+                    *slot = v.clone();
+                }
+                next += 1;
+            }
+        });
+        changed
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn chunks_mut_makes_only_the_named_chunks_unique() {
+        let mut a: Column<u32, 4, 2> = Column::new();
+        for i in 0..20u32 {
+            a.push(i);
+        }
+        let since = a.clone();
+        a.chunks_mut(&[1, 4], |c, rows| rows[0] = 100 + u32::try_from(c).unwrap());
+        assert_eq!(*a.get(4), 101);
+        assert_eq!(*a.get(16), 104);
+        assert_eq!(*since.get(4), 4);
+        assert_eq!(a.changed_chunks(&since), vec![1, 4]);
+    }
+
+    #[test]
+    #[should_panic(expected = "ascending")]
+    fn chunks_mut_refuses_unordered_chunks() {
+        let mut a: Column<u32, 4, 2> = Column::new();
+        for i in 0..20u32 {
+            a.push(i);
+        }
+        a.chunks_mut(&[3, 1], |_, _| {});
+    }
+
+    #[test]
+    fn set_sorted_skips_equal_values_and_untouched_chunks() {
+        let mut a: Column<u32, 4, 2> = Column::new();
+        for i in 0..20u32 {
+            a.push(i);
+        }
+        let since = a.clone();
+        // row 5 keeps its value, rows 9 and 10 (chunk 2) and 17 (chunk 4) change
+        let n = a.set_sorted(&[(5, 5), (9, 90), (10, 100), (17, 170)]);
+        assert_eq!(n, 3);
+        assert_eq!(a.changed_chunks(&since), vec![2, 4]);
+        assert_eq!((*a.get(9), *a.get(10), *a.get(17)), (90, 100, 170));
+        assert_eq!(*a.get(5), 5);
+    }
+
+    #[test]
+    fn extend_matches_push_across_chunk_and_node_edges() {
+        for start in [0u32, 3, 4, 7, 8] {
+            for count in [0u32, 1, 4, 5, 13] {
+                let mut a: Column<u32, 4, 2> = Column::new();
+                let mut b: Column<u32, 4, 2> = Column::new();
+                for i in 0..start {
+                    a.push(i);
+                    b.push(i);
+                }
+                let first = a.extend(start..start + count);
+                for i in start..start + count {
+                    b.push(i);
+                }
+                assert_eq!(first, start);
+                assert_eq!(a.len(), b.len());
+                assert!(a.iter().eq(b.iter()), "start {start} count {count}");
+                assert_eq!(a.chunk_count(), b.chunk_count());
+            }
+        }
+    }
+
+    #[test]
+    fn extend_leaves_full_chunks_of_a_clone_shared() {
+        let mut a: Column<u32, 4, 2> = Column::new();
+        for i in 0..8u32 {
+            a.push(i);
+        }
+        let since = a.clone();
+        a.extend(8..10);
+        assert!(a.shares_chunk_with(&since, 0) && a.shares_chunk_with(&since, 1));
+        assert_eq!(a.changed_chunks(&since), vec![2]);
+    }
 
     #[test]
     fn push_get_across_chunks() {
