@@ -113,7 +113,7 @@ pub(crate) fn run(
     // The cover reads the model of the step (`m1`): the line of the cell at `timing.gain_target`
     // with the fanout term, the one the timer prices; `map.gain` and `map.fanout_term` do not
     // apply to a scoped map, and a value given for them is the note `APP1439`.
-    let tk = TimingKnobs::from_values(&ctx.env.knobs).map_err(&one)?;
+    let tk = TimingKnobs::from_values(&ctx.env.knobs).map_err(one)?;
     for n in step_model::region_notes(&ctx.env.knobs, &tk) {
         ctx.env.emit(n);
     }
