@@ -334,3 +334,28 @@ fn a_kind_other_than_an_adder_is_never_a_site() {
     let (sites, skipped) = adder_sites(&bit, &|_| false);
     assert!(sites.is_empty() && skipped.is_empty());
 }
+
+/// A region whose tag does not fit the hash key is not opened: the adder is lowered with no mark
+/// and nothing panics. With the base at the last tag, the first adder is marked and the others
+/// are not.
+#[test]
+fn a_region_past_the_largest_tag_is_not_opened() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    for k in 0..3 {
+        let a = input(&mut ir, m, &format!("a{k}"), 4);
+        let b = input(&mut ir, m, &format!("b{k}"), 4);
+        let v = nary(&mut ir, m, OpKind::Add, &[a, b]);
+        let out = OpSpec::Output {
+            name: &format!("y{k}"),
+            value: v,
+        };
+        ir.add_op(m, out, None, None).unwrap();
+    }
+    let opts = LowerOpts {
+        arith_regions: Some(sc_bit::hash::MAX_TAG - 1),
+        ..LowerOpts::default()
+    };
+    let l = lower(&ir, libs(), match_lib(), &opts).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!(l.regions.len(), 1);
+}

@@ -103,7 +103,7 @@ use sc_core::id::DpRegionId;
 use super::*;
 use crate::fan::{FanList, pack_gate, pack_slot};
 use crate::flat::{Par, Serial};
-use crate::hash::{HashTable, Key};
+use crate::hash::{HashTable, Key, tag_of};
 use crate::mem::Bytes;
 
 /// `ops[l][0]` of a buffer; `ops[l][1]` is its literal.
@@ -1878,11 +1878,6 @@ fn write_slots(ir: &mut BitIr, edits: &[(Slot, u32)]) {
     ir.ports.driver.set_sorted(&port);
     ir.tris.en.set_sorted(&en);
     ir.tris.data.set_sorted(&tdata);
-}
-
-#[inline]
-fn tag_of(dp: Option<DpRegionId>) -> u32 {
-    dp.map_or(0, |r| r.raw() + 1)
 }
 
 fn foreign(row: u32) -> Diagnostic {

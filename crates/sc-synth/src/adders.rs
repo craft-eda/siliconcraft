@@ -14,6 +14,7 @@
 use std::collections::HashMap;
 
 use sc_api::diag::Diagnostic;
+use sc_bit::hash::{HashTable, Key, tag_of};
 use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
 use sc_core::id::{DpRegionId, ModuleId};
 
@@ -32,8 +33,7 @@ pub struct BitSink<'a> {
     ir: &'a mut BitIr,
     m: BModuleId,
     dp: Option<DpRegionId>,
-    ands: HashMap<(u32, u32), Lit>,
-    xors: HashMap<(u32, u32), Lit>,
+    table: HashTable,
     /// The gates made, in creation order.
     pub made: Vec<NodeId>,
 }
@@ -45,18 +45,9 @@ impl<'a> BitSink<'a> {
             ir,
             m,
             dp,
-            ands: HashMap::new(),
-            xors: HashMap::new(),
+            table: HashTable::new(),
             made: Vec::new(),
         }
-    }
-}
-
-fn key(a: Lit, b: Lit) -> (u32, u32) {
-    if a.raw() <= b.raw() {
-        (a.raw(), b.raw())
-    } else {
-        (b.raw(), a.raw())
     }
 }
 
@@ -73,12 +64,13 @@ impl GateSink for BitSink<'_> {
         if b == Lit::TRUE {
             return Ok(a);
         }
-        if let Some(&l) = self.ands.get(&key(a, b)) {
-            return Ok(l);
+        let key = Key::and(a.raw(), b.raw(), tag_of(self.dp));
+        if let Some(hit) = self.table.get(&key) {
+            return Ok(Lit::from_raw(hit));
         }
         let l = self.ir.and(self.m, a, b, self.dp)?;
         self.made.push(l.node());
-        self.ands.insert(key(a, b), l);
+        self.table.insert(key, l.raw());
         Ok(l)
     }
 
@@ -106,14 +98,14 @@ impl GateSink for BitSink<'_> {
             return Ok(Lit::TRUE);
         }
         // The node of the positive literals; the parity of the complements goes outside.
-        let flip = a.is_compl() != b.is_compl();
-        let (pa, pb) = (Lit::new(a.node(), false), Lit::new(b.node(), false));
-        let l = if let Some(&l) = self.xors.get(&key(pa, pb)) {
-            l
+        let (key, flip) = Key::xor(a.raw(), b.raw(), tag_of(self.dp));
+        let l = if let Some(hit) = self.table.get(&key) {
+            Lit::from_raw(hit)
         } else {
+            let [pa, pb] = key.operands().map(Lit::from_raw);
             let l = self.ir.xor(self.m, pa, pb, self.dp)?;
             self.made.push(l.node());
-            self.xors.insert(key(pa, pb), l);
+            self.table.insert(key, l.raw());
             l
         };
         Ok(if flip { l.not() } else { l })

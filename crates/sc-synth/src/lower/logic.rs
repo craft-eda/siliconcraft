@@ -13,6 +13,7 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
+use sc_bit::hash::{Key, tag_of};
 use sc_bit::{BModuleId, Lit};
 use sc_core::id::DpRegionId;
 use sc_word::{OpId, OpKind};
@@ -68,14 +69,14 @@ impl Lowerer<'_> {
             return Ok(a);
         }
         let (x, y) = if a <= b { (a, b) } else { (b, a) };
-        let key = (false, x.raw(), y.raw(), self.strash_dp(dp));
-        if let Some(&hit) = self.strash.get(&key) {
-            return Ok(hit);
+        let key = Key::and(x.raw(), y.raw(), tag_of(self.strash_dp(dp)));
+        if let Some(hit) = self.strash.get(&key) {
+            return Ok(Lit::from_raw(hit));
         }
         let r = self.bit.and(m, x, y, dp)?;
         let at = 1 + self.level(x).max(self.level(y));
         self.levels.insert(r.node().raw(), at);
-        self.strash.insert(key, r);
+        self.strash.insert(key, r.raw());
         Ok(r)
     }
 
@@ -105,17 +106,15 @@ impl Lowerer<'_> {
             return Ok(a.not());
         }
         // The node stores uncomplemented fanins; the complements go into the result.
-        let flip = a.is_compl() != b.is_compl();
-        let (pa, pb) = (Lit::new(a.node(), false), Lit::new(b.node(), false));
-        let (x, y) = if pa <= pb { (pa, pb) } else { (pb, pa) };
-        let key = (true, x.raw(), y.raw(), self.strash_dp(dp));
-        let node = if let Some(&hit) = self.strash.get(&key) {
-            hit
+        let (key, flip) = Key::xor(a.raw(), b.raw(), tag_of(self.strash_dp(dp)));
+        let node = if let Some(hit) = self.strash.get(&key) {
+            Lit::from_raw(hit)
         } else {
+            let [x, y] = key.operands().map(Lit::from_raw);
             let r = self.bit.xor(m, x, y, dp)?;
             let at = 2 + self.level(x).max(self.level(y));
             self.levels.insert(r.node().raw(), at);
-            self.strash.insert(key, r);
+            self.strash.insert(key, r.raw());
             r
         };
         Ok(if flip { node.not() } else { node })

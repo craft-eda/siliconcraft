@@ -298,9 +298,6 @@ pub(crate) struct ModState {
 /// The record and the extra roles of a tree: its addends and their boundary literals.
 pub(crate) type PendingTree = (Vec<sc_db::Addend>, Vec<(sc_db::Role, Lit)>);
 
-/// The key of a hashed gate: is XOR, the two fanin literals, the region tag.
-pub(crate) type StrashKey = (bool, u32, u32, Option<sc_core::id::DpRegionId>);
-
 /// The state of one lowering.
 #[allow(
     clippy::struct_excessive_bools,
@@ -316,7 +313,7 @@ pub(crate) struct Lowerer<'a> {
     /// The gates of the module being lowered by (is XOR, fanin, fanin, region): the gate
     /// helpers reuse a gate that exists. Only looked up, never iterated, so it cannot reach an
     /// output. It is empty between modules and while placeholders are resolved.
-    pub(crate) strash: HashMap<StrashKey, Lit>,
+    pub(crate) strash: sc_bit::hash::HashTable,
     /// The AIG level of each gate the helpers made in the module being lowered, by node
     /// number (an AND is one level, an XOR two); a node that is not here (an input, a register
     /// output, a placeholder) is at level 0. Looked up only, and emptied with `strash`.
@@ -498,7 +495,7 @@ impl<'a> Lowerer<'a> {
             lib,
             carriers: crate::map::seq::carriers(lib),
             bit: BitIr::new(),
-            strash: HashMap::new(),
+            strash: sc_bit::hash::HashTable::new(),
             levels: HashMap::new(),
             ops_by_module,
             vals: vec![None; word.value_count() as usize],
@@ -666,7 +663,7 @@ impl<'a> Lowerer<'a> {
         {
             let pending = std::mem::take(&mut md.pending);
             // Resolving rewrites fanins, so the keys would be stale.
-            self.strash = HashMap::new();
+            self.strash = sc_bit::hash::HashTable::new();
             let _s =
                 tracing::info_span!("resolve_placeholders", placeholders = pending.len()).entered();
             if let Err(e) = self.bit.resolve_placeholders_since(mark, &pending) {

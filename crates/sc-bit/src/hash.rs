@@ -16,11 +16,13 @@
 //!
 //! The sc-logic network (`StrashKey`, the table of the `Xag` and of the `IncAig`) and the
 //! session of a Bit IR body ([`crate::BitBody`]) use this key and table. The hash of the
-//! lowerer of `sc-synth`, of the adder sink and of `sc-check` is still its own. Choice recorded
-//! (root rule on crates): `hashbrown::HashTable` (already a dependency of `sc-db`, passes
+//! lowerer of `sc-synth` and the adder sink (`BitSink`) hash through it too; the hash of
+//! `sc-check` is still its own. Choice recorded (root rule on crates): `hashbrown::HashTable` (already a dependency of `sc-db`, passes
 //! cargo-deny, the caller gives the hash and the equality, no hasher state), not an own
 //! open-addressing table; measured on the `IncAig` rows of `network_time` it took 0.54 to 0.85
 //! of the own table's time to build.
+
+use sc_core::id::DpRegionId;
 
 use crate::flat::Par;
 
@@ -31,6 +33,14 @@ pub struct Key {
     b: u32,
     /// `tag << 1 | xor`.
     tx: u32,
+}
+
+/// The tag of a gate made in region `dp`: 0 for none, else the region number plus one. The one
+/// mapping of the session and of the builders.
+#[must_use]
+#[inline]
+pub fn tag_of(dp: Option<DpRegionId>) -> u32 {
+    dp.map_or(0, |r| r.raw() + 1)
 }
 
 /// The largest region tag a key holds (31 bits: the low bit of the packed word is the kind).

@@ -12,7 +12,7 @@
 
 use sc_bit::{BitIr, Lit, NodeKind};
 use sc_synth::adders::{BitSink, build_adder};
-use sc_synth::prefix::{AdderArch, PrefixGraph};
+use sc_synth::prefix::{AdderArch, GateSink, PrefixGraph};
 
 /// Every graph is a prefix: each position's top cell covers exactly the positions `0..=i`.
 fn covers(g: &PrefixGraph) -> bool {
@@ -482,4 +482,24 @@ fn the_datapath_candidates_never_hold_ripple_and_keep_brent_kung_and_the_bound()
         assert!(p.contains(&AdderArch::BrentKung), "m {m}");
         assert!(p.len() <= 8, "m {m}: {}", p.len());
     }
+}
+
+#[test]
+fn the_sink_shares_an_xor_over_complemented_operands() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("t");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let (x, y, z, w) = {
+        let mut s = BitSink::new(&mut ir, m, None);
+        let x = s.xor(a, b).unwrap();
+        let y = s.xor(a.not(), b).unwrap();
+        let z = s.xor(b.not(), a.not()).unwrap();
+        let w = s.xor(b, a).unwrap();
+        assert_eq!(s.made.len(), 1, "one gate for the four");
+        (x, y, z, w)
+    };
+    assert_eq!(y, x.not());
+    assert_eq!(z, x);
+    assert_eq!(w, x);
 }
