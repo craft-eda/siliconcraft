@@ -31,6 +31,7 @@ sc-size = { path = "../crates/sc-size" }
 sc-aiger = { path = "../crates/sc-aiger" }
 sc-cli = { path = "../crates/sc-cli" }
 sc-cmd-synth = { path = "../crates/sc-cmd-synth" }
+sc-opt = { path = "../crates/sc-opt" }
 sc-cmd-timing = { path = "../crates/sc-cmd-timing" }
 sc-cmd-view = { path = "../crates/sc-cmd-view" }
 sc-core = { path = "../crates/sc-core" }

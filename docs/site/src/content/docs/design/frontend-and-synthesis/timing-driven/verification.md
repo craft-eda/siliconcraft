@@ -81,9 +81,9 @@ Targets, not gates, until a budget gate measures them. Reference sizes: 5 millio
 | Extra covers (K above 1) | about 64 bytes per extra cover per node and phase |
 | Table from literal to pin | 8 bytes per gate |
 | Trial placement overlay | 8 bytes per instance plus the timer's wire data |
-| Timer for the provider | the timer's own per-pin budget |
+| Timer view `Timing` | the timer's own per-pin budget |
 
-a scoped `map` stage (`map.scope = critical`) at most 2 times `map` stage with `map.scope = all` on the same module; the provider one full timer update; `opt.buffer` linear in sinks; `opt.size` under 50 rounds on the pinned designs.
+a scoped `map` stage (`map.scope = critical`) at most 2 times `map` stage with `map.scope = all` on the same module; the timer view one full timer update; `opt.buffer` linear in sinks; `opt.size` under 50 rounds on the pinned designs.
 
 ## Evidence
 
