@@ -27,6 +27,7 @@ pub mod cost;
 pub mod detailed;
 pub mod estimator;
 pub mod grid;
+pub mod groute;
 pub mod host;
 pub mod knobs;
 pub mod maze;

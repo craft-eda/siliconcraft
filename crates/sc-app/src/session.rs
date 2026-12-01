@@ -19,7 +19,6 @@ use sc_kernel::job::Progress;
 use sc_kernel::{Ctx, Env, Job, guard};
 use serde_json::Value;
 
-use crate::buildid::BuildId;
 use crate::codes;
 use crate::contract;
 use crate::flow::{Flow, Hook, Step};
@@ -27,6 +26,7 @@ use crate::prepare::{Prepared, RunOptions, prepare};
 use crate::registry::Registry;
 use crate::sink::{Sink, io_error};
 use crate::store::{CheckpointStore, Loaded, StepStore};
+use sc_cmd_base::BuildId;
 use sc_worker::Workers;
 
 mod interactive;

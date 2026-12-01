@@ -7,7 +7,7 @@
 //! timer, so a rerun or another knob set is another name, and a tile never stands for two
 //! contents.
 //!
-//! Index. [`NodeGrid`] is the item grid of `crate::grid` over the nodes of a tree: the point of a
+//! Index. [`NodeGrid`] is the item grid of `sc_grid::items` over the nodes of a tree: the point of a
 //! node is its position and its reach the edge to its parent, so an edge is found through the
 //! cell of its node and the few long edges (the top of the tree) are a list every tile reads. The
 //! grid is made once per timer from the record.
@@ -32,8 +32,8 @@ use sc_tiles::ctree::{CtreeTile, MAX_FEATURES, Point, Segment};
 use sc_tiles::{TileId, World};
 
 use super::cut::TreeAgg;
-use crate::grid::ItemGrid;
 use crate::served_timing::TimerModel;
+use sc_grid::ItemGrid;
 
 /// The most sinks of one tile.
 pub const SINK_CAP: usize = 60_000;
@@ -249,7 +249,7 @@ pub fn tile(
         aggs.push(model.cached(&format!("ctree-agg/{k}"), || {
             let mut lease = TimerModel::lease(Arc::clone(model)).map_err(|_| {
                 Diagnostic::new(
-                    crate::codes::SERVED_TIMER_BUSY,
+                    sc_cmd_base::codes::SERVED_TIMER_BUSY,
                     "the timer of the served view is in use by another request; ask again",
                 )
             })?;

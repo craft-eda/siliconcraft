@@ -14,12 +14,14 @@
 //! - [`congestion`]: the congestion estimator interface (`PlacedView`, `DemandView`,
 //!   `CongestionEstimator`) and ACE.
 //! - [`rudy`]: the RUDY wire demand and the provider `rudy`.
+//! - [`items`]: [`ItemGrid`], a parallel spatial grid index of point-and-reach items.
 //! - [`codes`]: the diagnostic codes (`GRD`).
 
 pub mod analysis;
 pub mod capacity;
 pub mod codes;
 pub mod congestion;
+pub mod items;
 pub mod layers;
 pub mod rank;
 pub mod reserve;
@@ -33,5 +35,6 @@ pub use analysis::{
 };
 pub use capacity::CapacityMap;
 pub use codes::CODES;
+pub use items::ItemGrid;
 pub use resource::ResourceModel;
 pub use tiles::{Tile, TileGrid};

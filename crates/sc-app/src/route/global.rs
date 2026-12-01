@@ -15,7 +15,7 @@ use serde::Serialize;
 use super::estimate::{
     Prepared, RouteEstimateParams, RouteEstimated, model_view, prepare, scope_of, summarize,
 };
-use super::groute::{GViaRow, GWire, Groute, GrouteGrid, GrouteLayer};
+use sc_route::groute::{GViaRow, GWire, Groute, GrouteGrid, GrouteLayer};
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(RouteGlobalCmd));

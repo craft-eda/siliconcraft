@@ -8,11 +8,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use sc_app::Registry;
 use sc_app::flow::Flow;
 use sc_app::prepare::RunOptions;
 use sc_app::run::{Invocation, execute};
 use sc_app::session::RunReport;
-use sc_app::{BuildId, Registry};
+use sc_cmd_base::BuildId;
 
 fn build() -> BuildId {
     BuildId::from_parts("0.0.0", Some("0123456789abcdef"), false)

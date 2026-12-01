@@ -23,7 +23,7 @@ use sc_api::diag::Diagnostic;
 use sc_tiles::hier::{DIMMED, SELECTED};
 
 use super::index::{HierIndex, Sort};
-use crate::codes::INSPECT_INVALID;
+use sc_cmd_base::codes::INSPECT_INVALID;
 
 /// The hues of the palette.
 pub const SLOTS: u8 = 12;

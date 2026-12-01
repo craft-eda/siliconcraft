@@ -10,7 +10,8 @@ use sc_kernel::Ctx;
 use sc_libbuild::LibFitKnobs;
 use serde_json::json;
 
-use sc_app::{BuildId, Registry};
+use sc_app::Registry;
+use sc_cmd_base::BuildId;
 
 fn standard() -> Registry {
     Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap()

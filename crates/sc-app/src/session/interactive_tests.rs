@@ -12,7 +12,7 @@ use super::*;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::buildid::BuildId;
+    use sc_cmd_base::BuildId;
     use sc_worker::Workers;
     use std::sync::Arc;
 

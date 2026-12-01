@@ -802,9 +802,10 @@ mod tests {
 
     #[test]
     fn flow_contracts_hold() {
+        use sc_app::Registry;
         use sc_app::flow::Flow;
         use sc_app::prepare::{RunOptions, prepare};
-        use sc_app::{BuildId, Registry};
+        use sc_cmd_base::BuildId;
         let build = BuildId::from_parts(env!("CARGO_PKG_VERSION"), None, false);
         let reg = Registry::standard(&build).unwrap();
         // The inputs exist, as `prepare` requires: the library and an SDC of a design.

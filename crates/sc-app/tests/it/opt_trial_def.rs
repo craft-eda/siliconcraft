@@ -8,7 +8,8 @@ use sc_db::{Db, PlacementOverlay};
 use sc_kernel::Ctx;
 use serde_json::json;
 
-use sc_app::{BuildId, Registry};
+use sc_app::Registry;
+use sc_cmd_base::BuildId;
 use sc_cmd_timing::write_trial_def;
 
 const HIER_V: &str = "

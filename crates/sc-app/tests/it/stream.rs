@@ -1463,10 +1463,11 @@ mod standard {
     use std::sync::Arc;
 
     use super::{Collect, StreamEvent};
+    use sc_app::Registry;
     use sc_app::flow::Flow;
     use sc_app::session::Session;
     use sc_app::sink::MemorySink;
-    use sc_app::{BuildId, Registry};
+    use sc_cmd_base::BuildId;
 
     fn step(path: &str, command: &str, params: &serde_json::Value) -> String {
         let params = toml::Value::try_from(params).unwrap();

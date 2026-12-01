@@ -11,7 +11,7 @@ use sc_api::event::{Event, EventBody};
 use serde_json::{Value, json};
 
 use super::{Sink, io_error};
-use crate::buildid::BuildId;
+use sc_cmd_base::BuildId;
 
 /// Our diagnostic field and the SARIF field it becomes. Used by the reference pages.
 pub const SARIF_MAPPING: &[(&str, &str)] = &[

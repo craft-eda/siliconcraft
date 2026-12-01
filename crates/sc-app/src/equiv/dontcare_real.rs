@@ -38,8 +38,8 @@ use serde_json::json;
 use super::meter::JobMeter;
 use super::runner::ProcessRunner;
 use super::slang;
-use crate::buildid::BuildId;
 use crate::registry::Registry;
+use sc_cmd_base::BuildId;
 
 /// The codes of the refusals that the don't-care rule made unnecessary.
 const RETIRED: [&str; 4] = ["EQV0024", "EQV0114", "EQV0151", "EQV0194"];

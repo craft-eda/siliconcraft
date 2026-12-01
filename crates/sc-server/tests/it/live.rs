@@ -6,8 +6,9 @@ use std::time::Duration;
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
+use sc_app::Registry;
 use sc_app::prepare::RunOptions;
-use sc_app::{BuildId, Registry};
+use sc_cmd_base::BuildId;
 use sc_core::geom::{Orient, Point};
 use sc_core::id::InstId;
 use sc_db::PlaceStatus;

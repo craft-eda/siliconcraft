@@ -54,6 +54,18 @@ pub fn hex(d: &[u8; 32]) -> String {
     })
 }
 
+/// The text of a blake3 digest as outputs and messages format it: `blake3:<hex>`.
+#[must_use]
+pub fn blake3_text(d: &[u8; 32]) -> String {
+    format!("blake3:{}", hex(d))
+}
+
+/// The `blake3:<hex>` digest of `bytes`.
+#[must_use]
+pub fn blake3_bytes(bytes: &[u8]) -> String {
+    blake3_text(blake3::hash(bytes).as_bytes())
+}
+
 /// A `Hasher` that gives the same `u64` on every run, build and host, unlike
 /// `std::hash::DefaultHasher`, which is not promised stable across Rust versions.
 ///

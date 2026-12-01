@@ -15,13 +15,14 @@ use std::sync::Arc;
 
 use clap::ArgMatches;
 use sc_api::diag::Diagnostic;
+use sc_app::Registry;
 use sc_app::codes::{FLOW_EMPTY, NO_TERMINAL, TRACE_NO_RUN_DIR};
 use sc_app::flow::Flow;
 use sc_app::prepare::RunOptions;
-use sc_app::resolve::parse_set;
 use sc_app::run::{Invocation, open_execution_live};
 use sc_app::session::CancelHandle;
-use sc_app::{BuildId, Registry};
+use sc_cmd_base::BuildId;
+use sc_cmd_base::parse_set;
 use sc_worker::Workers;
 
 use crate::plain::PlainOut;

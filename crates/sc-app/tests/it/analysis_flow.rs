@@ -16,12 +16,13 @@ use std::sync::{Arc, Mutex};
 
 use sc_api::diag::Diagnostic;
 use sc_api::event::{Event, EventBody, Metric};
+use sc_app::Registry;
 use sc_app::flow::Flow;
 use sc_app::prepare::RunOptions;
 use sc_app::run::{Invocation, execute_with};
 use sc_app::session::RunReport;
 use sc_app::sink::{MemorySink, Sink};
-use sc_app::{BuildId, Registry};
+use sc_cmd_base::BuildId;
 
 const INV: &str = "sky130_fd_sc_hd__inv_1";
 const DFF: &str = "sky130_fd_sc_hd__dfxtp_1";

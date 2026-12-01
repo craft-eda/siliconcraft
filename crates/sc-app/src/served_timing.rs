@@ -29,7 +29,7 @@ use crate::codes::SERVED_TIMING_NO_CLOCK;
 use crate::registry::Registry;
 use crate::timing::SummaryOut;
 
-pub use crate::served::BuildError;
+use sc_cmd_base::served::BuildError;
 
 /// Another request holds the timer; ask again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,7 +142,7 @@ pub fn unread_knobs<'a>(reg: &Registry, names: impl IntoIterator<Item = &'a str>
             timer.get(n).is_none()
                 && !metas
                     .iter()
-                    .any(|m| m.knobs.iter().any(|ns| crate::help::in_namespace(n, ns)))
+                    .any(|m| m.knobs.iter().any(|ns| sc_api::knob::in_namespace(n, ns)))
         })
         .map(str::to_owned)
         .collect()
@@ -251,7 +251,7 @@ pub fn build(
     })
 }
 
-impl crate::served::ServedModel for TimerModel {
+impl sc_cmd_base::served::ServedModel for TimerModel {
     fn ready_fields(&self) -> serde_json::Map<String, serde_json::Value> {
         let mut m = serde_json::Map::new();
         m.insert("wire_model".to_owned(), self.wire_model.clone().into());
@@ -262,8 +262,8 @@ impl crate::served::ServedModel for TimerModel {
         m
     }
 
-    fn lost(&self) -> Option<crate::served::Lost> {
-        self.poisoned().then_some(crate::served::Lost {
+    fn lost(&self) -> Option<sc_cmd_base::served::Lost> {
+        self.poisoned().then_some(sc_cmd_base::served::Lost {
             code: crate::codes::SERVED_TIMER_LOST,
             line: "a request panicked while it used the timer, so the timer was dropped; run it again",
         })

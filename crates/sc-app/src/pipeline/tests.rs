@@ -6,12 +6,12 @@ use sc_pass::CheckKind;
 use serde_json::json;
 
 use super::*;
-use crate::buildid::BuildId;
 use crate::config::{
     Identity, config_lock, non_default_pipeline, step_hashes, step_key_bytes, step_knobs,
 };
 use crate::flow::Flow;
 use crate::resolve::{namespaces, resolve};
+use sc_cmd_base::BuildId;
 
 fn reg() -> Registry {
     Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap()

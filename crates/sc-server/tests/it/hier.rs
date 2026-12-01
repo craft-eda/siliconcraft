@@ -4,7 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
-use sc_app::{BuildId, Registry};
+use sc_app::Registry;
+use sc_cmd_base::BuildId;
 use sc_core::geom::{Orient, Point};
 use sc_core::id::InstId;
 use sc_db::PlaceStatus;

@@ -24,9 +24,11 @@ use serde_json::{Value, json};
 use super::ViewHier;
 use super::colour::{ColourState, Op};
 use super::index::{HierIndex, Sort};
-use crate::BuildId;
 use crate::Registry;
-use crate::codes::{HIER_NONE, INSPECT_INVALID, INSPECT_NOT_FOUND};
+use sc_cmd_base::BuildId;
+use sc_cmd_base::codes::{INSPECT_INVALID, INSPECT_NOT_FOUND};
+
+use crate::codes::HIER_NONE;
 
 fn master(name: &str, class: MasterClass, size: Point, area: Option<f64>, fp: u32) -> Master {
     Master {

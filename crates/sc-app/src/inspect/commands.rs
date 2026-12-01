@@ -23,9 +23,9 @@ use super::{
     Limits, Mode, NetIndex, ObjectIndex, Page, PinPoint, find, hierarchy, instance_connections,
     net_points, net_shapes, session,
 };
-use crate::codes::{
-    INSPECT_AMBIGUOUS, INSPECT_BUDGET, INSPECT_INDEX, INSPECT_INVALID, INSPECT_NOT_FOUND,
-};
+use sc_cmd_base::codes::{INSPECT_AMBIGUOUS, INSPECT_INVALID, INSPECT_NOT_FOUND};
+
+use crate::codes::{INSPECT_BUDGET, INSPECT_INDEX};
 
 /// Rows in a page when `limit` is not given.
 pub(super) const DEFAULT_PAGE: u32 = 100;

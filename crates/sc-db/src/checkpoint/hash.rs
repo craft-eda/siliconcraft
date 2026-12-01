@@ -23,7 +23,7 @@ impl fmt::Display for Digest {
 /// The text of a digest as the outputs and the messages give it: `blake3:<hex>`.
 #[must_use]
 pub fn blake3_text(d: [u8; 32]) -> String {
-    format!("blake3:{}", Digest(d))
+    sc_core::digest::blake3_text(&d)
 }
 
 /// The input hash of a checkpoint. It does not cover the tool version.

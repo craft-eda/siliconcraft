@@ -14,7 +14,7 @@ use sc_libbuild::LibFitKnobs;
 use serde_json::{Value, json};
 
 fn standard() -> sc_app::Registry {
-    sc_app::Registry::standard(&sc_app::BuildId::from_parts("0.0.0", None, false)).unwrap()
+    sc_app::Registry::standard(&sc_cmd_base::BuildId::from_parts("0.0.0", None, false)).unwrap()
 }
 
 fn ctx() -> Ctx {

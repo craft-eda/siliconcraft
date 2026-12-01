@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 use clap::builder::ValueRange;
 use clap::{Command, ValueHint};
-use sc_app::{BuildId, Registry};
+use sc_app::Registry;
+use sc_cmd_base::BuildId;
 use serde_json::Value;
 
 use super::lex::Word;

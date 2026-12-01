@@ -556,10 +556,11 @@ fn judge(
 /// runs in this process (the registry of `sc-app`), so the wires are those the timer uses.
 fn our_spef(t: &Tools, work: &Path, wire: &crate::place_eval::WireRc) -> Result<PathBuf> {
     use crate::corpus::step_text;
+    use sc_app::Registry;
     use sc_app::flow::Flow;
     use sc_app::prepare::{RunOptions, prepare};
     use sc_app::session::Session;
-    use sc_app::{BuildId, Registry};
+    use sc_cmd_base::BuildId;
     use serde_json::json;
     let sclib = work.join("sky130_fd_sc_hd.sclib");
     sc_libbuild::build_files(

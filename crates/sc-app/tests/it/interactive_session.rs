@@ -278,13 +278,13 @@ fn setup_fresh(registry: Arc<sc_app::Registry>) -> Session {
 }
 fn setup_fresh_build(
     registry: Arc<sc_app::Registry>,
-    constructor_build: sc_app::BuildId,
+    constructor_build: sc_cmd_base::BuildId,
 ) -> Session {
     setup_fresh_identity(registry, constructor_build, &sc_worker::Workers::default())
 }
 fn setup_fresh_identity(
     registry: Arc<sc_app::Registry>,
-    constructor_build: sc_app::BuildId,
+    constructor_build: sc_cmd_base::BuildId,
     workers: &sc_worker::Workers,
 ) -> Session {
     Session::new(registry, constructor_build, workers).unwrap()
@@ -322,7 +322,7 @@ fn replay_envelope_reconstructs_ordered_overrides_output_and_checkpoint_hash() {
         "diag.policy={ TST0003 = 'warn' }",
     ]
     .iter()
-    .map(|value| sc_app::resolve::parse_set(value).unwrap())
+    .map(|value| sc_cmd_base::parse_set(value).unwrap())
     .collect();
     let result = original
         .run_interactive(
@@ -354,7 +354,7 @@ fn replay_envelope_reconstructs_ordered_overrides_output_and_checkpoint_hash() {
     reconstructed.set = envelope.execution.set;
     reconstructed.hermetic = envelope.execution.hermetic;
     reconstructed.python = envelope.execution.python;
-    reconstructed.build = sc_app::BuildId {
+    reconstructed.build = sc_cmd_base::BuildId {
         text: envelope.execution.build.text,
         known: envelope.execution.build.known,
     };
@@ -890,7 +890,7 @@ fn hooks_have_exact_dense_evidence_and_policy_rejection_recovers_all_groups() {
     let mut options = opts();
     options
         .set
-        .push(sc_app::resolve::parse_set("diag.policy={ TST0001 = 'deny' }").unwrap());
+        .push(sc_cmd_base::parse_set("diag.policy={ TST0001 = 'deny' }").unwrap());
     let denied = session
         .run_interactive(
             session.canonical_command_key().unwrap(),

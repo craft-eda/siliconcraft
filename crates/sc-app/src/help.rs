@@ -485,10 +485,7 @@ fn knob_class_text(c: KnobClass) -> &'static str {
     }
 }
 
-/// Whether knob `name` is read by a command that declares namespace `ns`.
-pub(crate) fn in_namespace(name: &str, ns: &str) -> bool {
-    name == ns || (name.starts_with(ns) && name.as_bytes().get(ns.len()) == Some(&b'.'))
-}
+use sc_api::knob::in_namespace;
 
 fn knob_item(k: &KnobDef) -> Item {
     let mut lines = vec![k.doc.trim().to_owned()];
@@ -1161,7 +1158,7 @@ pub fn knob_list(reg: &Registry, width: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::BuildId;
+    use sc_cmd_base::BuildId;
 
     fn reg() -> Registry {
         Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap()

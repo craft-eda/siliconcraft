@@ -19,10 +19,11 @@ use std::sync::{Arc, Mutex};
 
 use sc_api::diag::Diagnostic;
 use sc_api::event::{Event, Metric};
+use sc_app::Registry;
 use sc_app::flow::Flow;
 use sc_app::session::Session;
 use sc_app::sink::{MemorySink, Sink};
-use sc_app::{BuildId, Registry};
+use sc_cmd_base::BuildId;
 use sc_db::{RouteKind, ViaRef};
 
 #[derive(Clone, Default)]

@@ -6,7 +6,7 @@
 //! - the markers of each rule kind, ascending: with the layer range (the list is sorted by layer
 //!   first) a filter by rule and layer is a slice, and its count two binary searches;
 //! - the markers of each owner (a net, or the instance of a pin or an obstruction), ascending;
-//! - an item grid of the rectangles (`crate::grid`) for the tiles of the markers;
+//! - an item grid of the rectangles (`sc_grid::items`) for the tiles of the markers;
 //! - the bins of [`BIN_UM`] µm: a marker is in the bin of the centre of its rectangle (the one
 //!   definition, [`DrcModel::bin_of`]), each bin with the count of each rule kind and its markers,
 //!   ascending.
@@ -32,8 +32,8 @@ use sc_tiles::{TileId, World};
 use serde_json::{Map, Value};
 
 use super::ScopeParam;
-use crate::grid::ItemGrid;
-use crate::served::{BuildError, ServedModel};
+use sc_cmd_base::served::{BuildError, ServedModel};
+use sc_grid::ItemGrid;
 
 /// The edge of a bin of the density raster in µm. Fixed: the bins are the coarse view of the
 /// markers, and one size keeps a bin the same object at every zoom level.

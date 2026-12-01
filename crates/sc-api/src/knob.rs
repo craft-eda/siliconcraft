@@ -10,6 +10,12 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::command::Stability;
 use crate::diag::Diagnostic;
 
+/// Whether knob `name` belongs to namespace `ns` (exact match or `ns.<rest>`).
+#[must_use]
+pub fn in_namespace(name: &str, ns: &str) -> bool {
+    name == ns || (name.starts_with(ns) && name.as_bytes().get(ns.len()) == Some(&b'.'))
+}
+
 /// A knob value. TOML and JSON read and write it as a plain value.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
 #[serde(untagged)]

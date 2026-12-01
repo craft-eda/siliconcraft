@@ -11,8 +11,9 @@ use std::sync::{Arc, OnceLock};
 use sc_api::diag::Diagnostic;
 
 use sc_api::knob::{KnobValue, KnobValues};
-use sc_app::{BuildId, Registry};
+use sc_app::Registry;
 use sc_bit::{BIT, BitIr, NodeKind};
+use sc_cmd_base::BuildId;
 use sc_db::{Db, LibSet, LoadedLib};
 use sc_kernel::{Ctx, Job};
 use sc_libbuild::{LibInputs, SourceFile, build};

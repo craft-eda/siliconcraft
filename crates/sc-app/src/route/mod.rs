@@ -8,7 +8,6 @@ mod detailed;
 pub(crate) mod estimate;
 mod extract;
 mod global;
-pub(crate) mod groute;
 mod guides;
 mod pin_access;
 mod read_guides;

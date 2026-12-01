@@ -42,7 +42,7 @@ pub(super) fn normalized_settings(
     set.iter()
         .map(|(name, value)| {
             let value = if let KnobValue::Float(value) = value {
-                crate::resolve::knob_value(name, &toml::Value::Float(*value))?;
+                sc_cmd_base::knob_value(name, &toml::Value::Float(*value))?;
                 KnobValue::Float(if *value == 0.0 { 0.0 } else { *value })
             } else {
                 value.clone()

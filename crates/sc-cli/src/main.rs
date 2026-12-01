@@ -6,7 +6,7 @@
 
 use std::process::ExitCode;
 
-use sc_app::BuildId;
+use sc_cmd_base::BuildId;
 use sc_worker::Workers;
 
 /// The build id of this binary: the package version with the source commit.

@@ -131,7 +131,8 @@ impl State {
     pub(crate) fn registry(&self) -> Option<Arc<sc_app::Registry>> {
         self.registry
             .get_or_init(|| {
-                let build = sc_app::BuildId::from_parts(env!("CARGO_PKG_VERSION"), None, false);
+                let build =
+                    sc_cmd_base::BuildId::from_parts(env!("CARGO_PKG_VERSION"), None, false);
                 sc_app::Registry::standard(&build).ok().map(Arc::new)
             })
             .clone()

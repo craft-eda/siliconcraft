@@ -7,7 +7,8 @@ use std::collections::BTreeMap;
 
 use clap::{Arg, ArgAction, Command, ValueHint, value_parser};
 use sc_api::command_line::{CommandDescriptor, command_root, registry_branch, registry_leaf};
-use sc_app::{BuildId, Registry};
+use sc_app::Registry;
+use sc_cmd_base::BuildId;
 
 pub use sc_api::command_line::params_from_matches;
 

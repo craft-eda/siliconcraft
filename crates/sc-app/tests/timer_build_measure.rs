@@ -129,8 +129,8 @@ struct Sample {
 
 /// The knobs of the environment and the model they ask for.
 fn knobs_of_env(db: Db) -> (Db, TimingKnobs, WireKnobs, Option<Buffered>) {
-    let reg =
-        sc_app::Registry::standard(&sc_app::BuildId::from_parts("0.0.0", None, false)).unwrap();
+    let reg = sc_app::Registry::standard(&sc_cmd_base::BuildId::from_parts("0.0.0", None, false))
+        .unwrap();
     let mut c = Ctx::new(db);
     for k in reg.knobs() {
         c.env.knobs.insert(k.name.clone(), k.default.clone());

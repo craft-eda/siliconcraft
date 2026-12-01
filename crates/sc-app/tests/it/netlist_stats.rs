@@ -10,7 +10,8 @@ use serde_json::json;
 
 use std::fmt::Write as _;
 
-use sc_app::{BuildId, Registry};
+use sc_app::Registry;
+use sc_cmd_base::BuildId;
 use sc_synth::stats::*;
 
 fn run(

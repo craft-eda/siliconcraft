@@ -11,7 +11,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::colour::{ColourState, Entry, Op};
-use crate::codes::INSPECT_INVALID;
+use sc_cmd_base::codes::INSPECT_INVALID;
 
 pub(crate) fn add_all(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(ColourCmd));

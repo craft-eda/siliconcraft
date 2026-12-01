@@ -418,7 +418,7 @@ pub(crate) fn run(root: &Path, opts: &Opts) -> Result<()> {
     };
     // The table pricing, one in-process flow per row, in parallel, results in row order.
     let load_ff = reference_load_ff(&libs)?;
-    let reg = sc_app::Registry::standard(&sc_app::BuildId::from_parts("0.0.0", None, false))
+    let reg = sc_app::Registry::standard(&sc_cmd_base::BuildId::from_parts("0.0.0", None, false))
         .map_err(|d| anyhow!("registry: {}", d.message))?;
     let priced: Vec<Result<(f64, f64), String>> = sc_kernel::run_at(opts.threads, || {
         sc_kernel::try_map(&jobs, |_, &(w, p, arch)| {

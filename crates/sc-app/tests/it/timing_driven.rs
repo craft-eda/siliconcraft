@@ -19,7 +19,8 @@ use std::sync::OnceLock;
 
 use sc_api::diag::Diagnostic;
 use sc_api::knob::{KnobType, KnobValue, Knobs};
-use sc_app::{BuildId, Registry};
+use sc_app::Registry;
+use sc_cmd_base::BuildId;
 use sc_db::Db;
 use sc_kernel::{Ctx, Job, run_at};
 use sc_libbuild::{LibFitKnobs, LibSyntheticKnobs};

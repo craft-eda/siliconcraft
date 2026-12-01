@@ -24,7 +24,8 @@ use sc_timing::{TimingKnobs, WireKnobs};
 use serde_json::{Value, json};
 
 use super::{StepWeights, TimerWeigher, UpdateStat, step_weights, unconstrained};
-use crate::{BuildId, Registry};
+use crate::Registry;
+use sc_cmd_base::BuildId;
 
 #[path = "../../../tests/it/common/generated.rs"]
 mod generated;

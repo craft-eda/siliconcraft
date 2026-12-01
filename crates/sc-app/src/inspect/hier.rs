@@ -20,9 +20,9 @@ use super::commands::{
 };
 use super::model::ref_text;
 use super::{Kind, Limits, Mode};
-use crate::codes::{INSPECT_INVALID, INSPECT_NOT_FOUND};
 use crate::hier::colour::ColourState;
 use crate::hier::index::{HierIndex, Sort};
+use sc_cmd_base::codes::{INSPECT_INVALID, INSPECT_NOT_FOUND};
 
 /// The most rows of a page of `hier_node`.
 pub(super) const MAX_PAGE: usize = 50;

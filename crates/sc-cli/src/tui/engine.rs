@@ -643,9 +643,9 @@ mod tests {
     use std::path::Path;
     use std::sync::Mutex;
 
-    use sc_app::BuildId;
     use sc_app::config::config_lock;
-    use sc_app::resolve::parse_set;
+    use sc_cmd_base::BuildId;
+    use sc_cmd_base::parse_set;
     use sc_worker::Workers;
 
     use super::*;

@@ -35,8 +35,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::check::{RuleCount, check_design, layer_name, rule_counts, tally, violations_text};
-use super::groute::{GROUTE, Groute};
 use super::pin_access::{Built, build, inst_name};
+use sc_route::groute::{GROUTE, Groute};
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add_knobs(RouteDetailedKnobs::defs());

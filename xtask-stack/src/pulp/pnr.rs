@@ -4104,8 +4104,8 @@ mod tests {
     #[test]
     fn every_step_of_the_flow_has_the_facts_it_requires() {
         use sc_api::fact::{Fact, FactSet};
-        let reg =
-            sc_app::Registry::standard(&sc_app::BuildId::from_parts("0", None, false)).unwrap();
+        let reg = sc_app::Registry::standard(&sc_cmd_base::BuildId::from_parts("0", None, false))
+            .unwrap();
         let fp = FloorplanRecord::new(
             "unithd",
             0.6,
@@ -4208,8 +4208,8 @@ mod tests {
             Some(&grid),
         )
         .unwrap();
-        let reg =
-            sc_app::Registry::standard(&sc_app::BuildId::from_parts("0", None, false)).unwrap();
+        let reg = sc_app::Registry::standard(&sc_cmd_base::BuildId::from_parts("0", None, false))
+            .unwrap();
         let flow = sc_app::flow::Flow::parse(&text, "flow.toml", &reg).unwrap();
         let res = sc_app::resolve::resolve(&reg, &flow, &[]).unwrap();
         let at = |p: &str| {
@@ -4251,8 +4251,8 @@ mod tests {
             None,
         )
         .unwrap();
-        let reg =
-            sc_app::Registry::standard(&sc_app::BuildId::from_parts("0", None, false)).unwrap();
+        let reg = sc_app::Registry::standard(&sc_cmd_base::BuildId::from_parts("0", None, false))
+            .unwrap();
         let flow = sc_app::flow::Flow::parse(&text, "flow.toml", &reg).unwrap();
         let res = sc_app::resolve::resolve(&reg, &flow, &[]).unwrap();
         let at = |p: &str| {
@@ -4899,8 +4899,8 @@ mod tests {
         assert!(step("halos").contains("halo_um = 2.0"), "{text}");
         // The first placement stops both mixed-size phases early; the second keeps the defaults,
         // starts from the first, and no tap is there yet for either.
-        let reg =
-            sc_app::Registry::standard(&sc_app::BuildId::from_parts("0", None, false)).unwrap();
+        let reg = sc_app::Registry::standard(&sc_cmd_base::BuildId::from_parts("0", None, false))
+            .unwrap();
         let flow = sc_app::flow::Flow::parse(&text, "flow.toml", &reg).unwrap();
         let res = sc_app::resolve::resolve(&reg, &flow, &[]).unwrap();
         let knob = |p: &str, k: &str| {
@@ -4991,8 +4991,8 @@ mod tests {
         assert!(place.contains(r#"status = "fixed""#), "{place}");
         assert!(!text.contains("cgp_overflow_stop"), "{text}");
         assert!(!text.contains("legalize_halo"), "{text}");
-        let reg =
-            sc_app::Registry::standard(&sc_app::BuildId::from_parts("0", None, false)).unwrap();
+        let reg = sc_app::Registry::standard(&sc_cmd_base::BuildId::from_parts("0", None, false))
+            .unwrap();
         sc_app::flow::Flow::parse(&text, "flow.toml", &reg).unwrap();
         let all = steps_with(true, true, MacroFlow::Manual, false);
         let at = |p: &str| all.iter().position(|s| *s == p).unwrap();
@@ -5093,8 +5093,8 @@ mod tests {
         assert!(place.contains("halo_um = 2.0"), "{place}");
         assert!(!text.contains("cgp_overflow_stop"), "{text}");
         assert!(!text.contains("legalize_halo"), "{text}");
-        let reg =
-            sc_app::Registry::standard(&sc_app::BuildId::from_parts("0", None, false)).unwrap();
+        let reg = sc_app::Registry::standard(&sc_cmd_base::BuildId::from_parts("0", None, false))
+            .unwrap();
         sc_app::flow::Flow::parse(&text, "flow.toml", &reg).unwrap();
         let all = steps_with(true, true, MacroFlow::Auto, false);
         let at = |p: &str| all.iter().position(|s| *s == p).unwrap();

@@ -106,7 +106,7 @@ pub(crate) fn served_model(ctx: &Ctx) -> Option<Arc<crate::served_timing::TimerM
 
 fn busy(_: crate::served_timing::Busy) -> Diagnostic {
     Diagnostic::new(
-        crate::codes::SERVED_TIMER_BUSY,
+        sc_cmd_base::codes::SERVED_TIMER_BUSY,
         "the timer of the served view is in use by another request; ask again",
     )
 }
