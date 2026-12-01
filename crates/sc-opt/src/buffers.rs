@@ -214,7 +214,8 @@ pub fn usable(cands: Vec<Cand>) -> (Vec<Buf>, Vec<Diagnostic>) {
 
 /// The buffers of `ids` the timer sees as buffers and their widths in sites. A buffer whose
 /// width is no whole number of sites has no width for the cost of the dynamic program; a split
-/// does not use that cost, so it takes the width of one site.
+/// does not use that cost, so it takes the width of one site. The notes for the cells left out
+/// (`OPT0029`, `OPT0030`) are dropped: the callers read a list the command has already checked.
 #[must_use]
 pub fn buffer_set(tm: &Timer, libs: &LibSet, ids: &[LibCellId]) -> (Vec<Buf>, Vec<u32>) {
     let (bufs, _) = buffer_list(tm, libs, ids);
@@ -226,6 +227,7 @@ pub fn buffer_set(tm: &Timer, libs: &LibSet, ids: &[LibCellId]) -> (Vec<Buf>, Ve
 }
 
 /// The buffers that may be inserted this round: the cells of `ids` the timer sees as buffers.
+#[must_use]
 pub fn buffer_list(tm: &Timer, libs: &LibSet, ids: &[LibCellId]) -> (Vec<Buf>, Vec<Diagnostic>) {
     usable(
         ids.iter()
@@ -245,6 +247,8 @@ pub fn buffer_list(tm: &Timer, libs: &LibSet, ids: &[LibCellId]) -> (Vec<Buf>, V
     )
 }
 
+/// The buffer cells of `bufs` (all, or the positions `only`) for the stage model on a net with
+/// the generic limits `g`: the limits of their pins on that net, `widths` in sites.
 #[must_use]
 pub fn cells_of(
     tm: &DrcReady<'_>,

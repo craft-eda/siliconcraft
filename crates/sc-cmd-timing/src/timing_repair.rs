@@ -100,7 +100,7 @@ use sc_opt::BufferPlan;
 use sc_opt::HierState;
 use sc_opt::buffers::buffer_set;
 use sc_opt::engine::read::{
-    Read, Reader, Req, StageIn, StageMoves, edges, pins, site_um2, split_plan, stage_moves,
+    Basis, Read, Req, StageIn, StageMoves, edges, pins, site_area, split_plan, stage_moves,
 };
 use sc_opt::pass_placer::{Moved, PassPlacer, manhattan};
 use sc_opt::swap::SwapPlan;
@@ -911,19 +911,9 @@ fn propose(
     let paths_phase = ctx.env.live.phase("paths");
     let paths = tr.worst_paths(&sel, El::Late)?;
     drop(paths_phase);
-    let drc = tr.drc()?;
-    let ix = drc.drc_index();
-    let limit_pins = ix.visited();
-    let rd = Reader {
-        tr,
-        drc,
-        ix: &ix,
-        design,
-        libs,
-        at,
-        fallback: inp.fallback,
-        sequential: inp.sequential,
-    };
+    let basis = Basis::new(tr, design, libs, at, inp.fallback, inp.sequential)?;
+    let limit_pins = basis.ix.visited();
+    let rd = basis.reader();
     // The stages, a stage once, on the worst path that has it.
     let pvs: Vec<Vec<sc_timing::types::VertexId>> = paths
         .iter()
@@ -936,17 +926,11 @@ fn propose(
     let mut seen: BTreeSet<u32> = BTreeSet::new();
     let mut work: Vec<(usize, Req)> = Vec::new();
     for (pi, pv) in pvs.iter().enumerate() {
-        for rq in rd.requests(pv) {
-            if seen.insert(pv[rq.output].0) {
-                work.push((pi, rq));
-            }
+        for rq in rd.new_requests(pv, &mut seen) {
+            work.push((pi, rq));
         }
     }
-    let inputs = drc.driver_inputs();
-    let model = tr
-        .timer()
-        .stage_calc(sc_timing::Scenario(0), StageWire::of(!tr.has_wire_model()))?
-        .with_inputs(&inputs);
+    let model = basis.model()?;
     let stages_phase = ctx.env.live.phase("stages");
     let n_nets = design.nets.len() as usize;
     // The moves that rewire the net of a driver are made by the passes of the worst-slack phase
@@ -1721,12 +1705,7 @@ fn body(
         ));
     };
     let sizes = Sizes::new(libs0, |n| dont_use.matches(n));
-    let Some(site) = site_um2(libs0) else {
-        return Err(Diagnostic::new(
-            sc_timing::codes::NO_LIBRARY,
-            "the library set has no core site: the area of a move is counted in sites",
-        ));
-    };
+    let site = site_area(libs0, ": the area of a move is counted in sites")?;
     let fallback = (ok.max_fanout > 0).then(|| {
         #[allow(clippy::cast_precision_loss, reason = "a limit")]
         let v = ok.max_fanout as f64;

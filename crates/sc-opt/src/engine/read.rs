@@ -1,18 +1,20 @@
 //! A stage of a worst path as `sc_opt::setup` reads it: the driver instance, its net, the sinks
 //! with their slack, the stage in front of it and the limits, read from the timer.
+//! [`Basis`] is what a read starts from, [`stage_moves`] reads a stage with its candidates and
+//! its best swap, [`split_plan`] makes the edit of a split and [`site_area`] gives the area unit.
 //!
 //! Everything here reads the timer through [`sc_timing::TimingReady`] (`&self`), so the stages
 //! of a round are read in parallel, one unit per stage. The cost of a stage is its net (the
 //! sinks, their slack and the limits of the net) and the net of its fan-in stage.
 
-use crate::setup::{
-    Candidate, CellData, Cells, Class, Dirs, Env, FanIn, Limits, NetRef, Next, PinData, Side, Sink,
-    Stage, candidates,
-};
 use std::collections::BTreeSet;
 
 use crate::buffers::{Buf, cells_of};
 use crate::plan::{BufferPlan, NetRef as PlanNet, NewBuffer, PinMove};
+use crate::setup::{
+    Candidate, CellData, Cells, Class, Dirs, Env, FanIn, Limits, NetRef, Next, PinData, Side, Sink,
+    Stage, candidates,
+};
 use crate::swap::{SwapPlan, best_swap};
 use sc_api::diag::Diagnostic;
 use sc_buffer::{Sizes, StageDetail, StageModel, StageSink};
@@ -22,6 +24,7 @@ use sc_db::library::PinDirection;
 use sc_db::{Design, LibSet, PlaceStatus, PlacementView};
 use sc_timing::drc::{DrcIndex, DrcReady, GenericLimits, NetKind, NetLimits, SinkLimit};
 use sc_timing::path::PointKind;
+use sc_timing::stage::{DriverInputs, StageCalc, StageWire};
 use sc_timing::types::{El, VertexId};
 use sc_timing::{Path, TimingReady};
 
@@ -38,6 +41,79 @@ pub struct Reader<'a> {
     /// Whether the driver of a stage may be a sequential cell: the clock pin is then left out of
     /// the stage (the clock is ideal before the clock tree), as is the stage in front of it.
     pub sequential: bool,
+}
+
+/// What a read of stages starts from: the limit index and the driver inputs of the timer, and
+/// what the stages are read against.
+pub struct Basis<'a> {
+    tr: TimingReady<'a>,
+    pub drc: DrcReady<'a>,
+    pub ix: DrcIndex<'a>,
+    inputs: DriverInputs<'a>,
+    design: &'a Design,
+    libs: &'a LibSet,
+    at: &'a dyn PlacementView,
+    fallback: Option<f64>,
+    sequential: bool,
+}
+
+impl<'a> Basis<'a> {
+    /// The basis of the reads of `tr`: `fallback` is the fanout limit of a driver that has none,
+    /// `sequential` whether the driver of a stage may be a sequential cell.
+    ///
+    /// # Errors
+    /// What the timer reports for the limits.
+    pub fn new(
+        tr: TimingReady<'a>,
+        design: &'a Design,
+        libs: &'a LibSet,
+        at: &'a dyn PlacementView,
+        fallback: Option<f64>,
+        sequential: bool,
+    ) -> Result<Basis<'a>, Diagnostic> {
+        let drc = tr.drc()?;
+        Ok(Basis {
+            tr,
+            drc,
+            ix: drc.drc_index(),
+            inputs: drc.driver_inputs(),
+            design,
+            libs,
+            at,
+            fallback,
+            sequential,
+        })
+    }
+
+    /// The reader of the stages.
+    #[must_use]
+    pub fn reader(&self) -> Reader<'_> {
+        Reader {
+            tr: self.tr,
+            drc: self.drc,
+            ix: &self.ix,
+            design: self.design,
+            libs: self.libs,
+            at: self.at,
+            fallback: self.fallback,
+            sequential: self.sequential,
+        }
+    }
+
+    /// The stage model at the input slews of the timer.
+    ///
+    /// # Errors
+    /// What the timer reports for the model.
+    pub fn model(&self) -> Result<StageCalc<'_>, Diagnostic> {
+        Ok(self
+            .tr
+            .timer()
+            .stage_calc(
+                sc_timing::Scenario(0),
+                StageWire::of(!self.tr.has_wire_model()),
+            )?
+            .with_inputs(&self.inputs))
+    }
 }
 
 /// The pin vertices of a path, from the start to the endpoint.
@@ -86,6 +162,14 @@ impl Reader<'_> {
         let lp = self.tr.leaf_pin(sc_timing::Scenario(0), pin, self.at)?;
         (self.direction(lp.cell, lp.lib_pin) == Some(dir))
             .then(|| (*self.design.pins.inst.get(pin.raw()), lp))
+    }
+
+    /// The stages of the path with the pins `pv` that are not in `seen` yet, which takes their
+    /// output pins: a stage is read once, on the worst path that has it.
+    pub fn new_requests(&self, pv: &[VertexId], seen: &mut BTreeSet<u32>) -> Vec<Req> {
+        let mut out = self.requests(pv);
+        out.retain(|rq| seen.insert(pv[rq.output].0));
+        out
     }
 
     /// The stages of a path in order: every output pin of a leaf cell that is entered through an
@@ -743,8 +827,10 @@ pub fn stage_moves(
 }
 
 /// The area of one core site in um^2.
-#[must_use]
-pub fn site_um2(libs: &LibSet) -> Option<f64> {
+///
+/// # Errors
+/// `NO_LIBRARY` with `why` after "the library set has no core site" when there is none.
+pub fn site_area(libs: &LibSet, why: &str) -> Result<f64, Diagnostic> {
     let dbu = f64::from(libs.dbu_per_micron());
     libs.sites()
         .iter()
@@ -752,6 +838,12 @@ pub fn site_um2(libs: &LibSet) -> Option<f64> {
         .map(|s| f64::from(s.size.x) * f64::from(s.size.y) / (dbu * dbu))
         .filter(|a| a.is_finite() && *a > 0.0)
         .min_by(f64::total_cmp)
+        .ok_or_else(|| {
+            Diagnostic::new(
+                sc_timing::codes::NO_LIBRARY,
+                format!("the library set has no core site{why}"),
+            )
+        })
 }
 
 /// The edit of a split of the stage `stage`: the sinks `sinks` (indices into its loads) move

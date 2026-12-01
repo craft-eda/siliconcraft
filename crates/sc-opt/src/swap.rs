@@ -78,6 +78,13 @@ pub struct SwapPlan {
 
 /// The best swap of the path pin of the stage `s`, with its candidate (estimated gain, no area).
 ///
+/// The gain is read from the cell's own arcs ([`sc_buffer::StageModel::driver_pin_delays`]) at the
+/// load and input slews of the stage, on the output edge of the path, and from the slacks at the
+/// two input pins: the signal of the path with slack `sa` through an arc of `da`, the other with
+/// slack `sb` through `db`. After the swap they are `sa + da - db` and `sb + db - da`; the move
+/// has the gain of the better worst of the two, and none when the other signal would end below
+/// the path.
+///
 /// # Errors
 /// What the stage model reports.
 #[allow(clippy::too_many_lines, reason = "one scan of the other pins in order")]

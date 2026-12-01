@@ -9,12 +9,11 @@ use sc_buffer::Sizes;
 use sc_core::id::{LibCellId, NetId, PinId};
 use sc_db::Db;
 use sc_opt::setup::{Candidate, Dirs, Stage};
-use sc_timing::stage::StageWire;
 use sc_timing::types::El;
 use sc_timing::{Scenario, Timer};
 
 use sc_opt::buffers::buffer_set;
-use sc_opt::engine::read::{Read, Reader, StageIn, StageMoves, edges, pins, site_um2, stage_moves};
+use sc_opt::engine::read::{Basis, Read, StageIn, StageMoves, edges, pins, site_area, stage_moves};
 
 /// What a read of the stages asks for.
 #[derive(Clone, Debug)]
@@ -85,31 +84,12 @@ pub fn proposals(
     let Some(path) = paths[0].as_ref() else {
         return Ok(Vec::new());
     };
-    let drc = tr.drc()?;
-    let ix = drc.drc_index();
-    let rd = Reader {
-        tr,
-        drc,
-        ix: &ix,
-        design,
-        libs,
-        at: &at,
-        fallback: None,
-        sequential: o.sequential,
-    };
+    let basis = Basis::new(tr, design, libs, &at, None, o.sequential)?;
+    let rd = basis.reader();
     let (pv, pe) = (pins(path), edges(path));
-    let inputs = drc.driver_inputs();
-    let model = tr
-        .timer()
-        .stage_calc(Scenario(0), StageWire::of(!tr.has_wire_model()))?
-        .with_inputs(&inputs);
+    let model = basis.model()?;
     let sizes = Sizes::new(libs, |_| false);
-    let Some(site) = site_um2(libs) else {
-        return Err(Diagnostic::new(
-            sc_timing::codes::NO_LIBRARY,
-            "the library set has no core site",
-        ));
-    };
+    let site = site_area(libs, "")?;
     let (bufs, widths) = buffer_set(tr.timer(), libs, &o.buffers);
     let dirs = Dirs::new();
     let swapped = BTreeSet::new();
@@ -124,12 +104,12 @@ pub fn proposals(
         site_um2: site,
         swapped: Some(&swapped),
     };
-    let mut seen = BTreeSet::new();
     let mut out = Vec::new();
-    for (i, rq) in rd.requests(&pv).into_iter().enumerate() {
-        if !seen.insert(pv[rq.output].0) {
-            continue;
-        }
+    for (i, rq) in rd
+        .new_requests(&pv, &mut BTreeSet::new())
+        .into_iter()
+        .enumerate()
+    {
         let id = u32::try_from(i).unwrap_or(u32::MAX);
         let Read::Stage(m) = stage_moves(&sin, id, path, &pv, &pe, rq)? else {
             continue;
