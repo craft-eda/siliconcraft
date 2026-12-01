@@ -4,7 +4,7 @@
 
 use sc_core::geom::Rect;
 use sc_kernel::{Job, run_at};
-use sc_route::cost::{CostModel, LogisticCost, NthuCost, UNIT};
+use sc_route::cost::{CostModel, LogisticCost, NthuCost, RefineCost, UNIT};
 use sc_route::grid::{DemandMap, RouteGrid};
 use sc_route::maze::{MazeBox, MazeUnits, MazeWork, route_net};
 use sc_route::pattern::{
@@ -71,6 +71,10 @@ fn the_cost_of_no_capacity_is_the_largest_multiplier_and_held_there() {
     // The negotiated cost holds it as well.
     let n = NthuCost::new(&c, 3);
     assert_eq!(n.wire_unit(0, 0, 100, 0, 0), n.max_unit());
+    // And the cost of the refinement stage, above an edge that one more wire overflows.
+    let r = RefineCost::new(&c);
+    assert_eq!(r.wire_unit(0, 0, 100, 0, 0), r.max_unit());
+    assert!(r.wire_unit(0, 0, 100, 0, 0) > r.wire_unit(0, 1, 100, 100_000, 0));
 }
 
 #[test]
@@ -154,6 +158,56 @@ fn nets_across_a_wall_leave_it_and_the_result_is_the_same_at_any_thread_count() 
         })
         .collect();
     assert_eq!(states[0].0, 0, "wire in the wall");
+    assert_eq!(states[0], states[1]);
+    assert_eq!(states[0], states[2]);
+}
+
+/// A wall on layers 0 to 3 in columns 0 to 49 of rows 8 to 11 of a 60 by 20 grid (layer 4
+/// is horizontal and cannot cross it), and nets from row 1 to row 18 in columns 5 and 7, far
+/// from its end: the way round lies 43 columns beyond their pins.
+fn long_wall_case() -> (RouteGrid, Nets) {
+    let wall = Rect::new(pt(0, 800), pt(5000, 1200));
+    let blocked: Vec<Vec<Rect>> = (0..4).map(|_| vec![wall]).collect();
+    let g = grid(60, 20, 5, &blocked);
+    let view = Nets::of(vec![
+        vec![pt(550, 150), pt(550, 1850)],
+        vec![pt(750, 150), pt(750, 1850)],
+    ]);
+    (g, view)
+}
+
+#[test]
+fn a_net_across_a_wall_wider_than_the_largest_margin_goes_round_it_at_any_thread_count() {
+    // The largest margin, 4 GCells, holds no way round the wall: only a box that covers the
+    // wall the route crossed does.
+    let (g, view) = long_wall_case();
+    let mut neg = negotiation();
+    neg.margin_max = 4;
+    let states: Vec<_> = [1, 2, 8]
+        .into_iter()
+        .map(|t| {
+            run_at(t, || {
+                let mut r = router_neg(&g, WINDOW, neg.clone());
+                r.route(&view, &Job::new(None)).unwrap();
+                let mut in_wall = 0_u64;
+                for l in 0..4 {
+                    for (t, d) in r.demand().layer(l).into_iter().enumerate() {
+                        if g.cap().length(l, u32::try_from(t).unwrap()) == 0 {
+                            in_wall += u64::from(d);
+                        }
+                    }
+                }
+                (
+                    in_wall,
+                    r.negotiation().unwrap().kept().overflowed,
+                    r.state(),
+                )
+            })
+            .unwrap()
+        })
+        .collect();
+    assert_eq!(states[0].0, 0, "wire in the wall");
+    assert_eq!(states[0].1, 0, "overflow left");
     assert_eq!(states[0], states[1]);
     assert_eq!(states[0], states[2]);
 }

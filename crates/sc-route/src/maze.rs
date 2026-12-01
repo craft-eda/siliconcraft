@@ -108,6 +108,42 @@ impl MazeBox {
         }
     }
 
+    /// The smallest box that holds both.
+    #[must_use]
+    pub fn union(self, o: MazeBox) -> MazeBox {
+        MazeBox {
+            lo: (self.lo.0.min(o.lo.0), self.lo.1.min(o.lo.1)),
+            hi: (self.hi.0.max(o.hi.0), self.hi.1.max(o.hi.1)),
+        }
+    }
+
+    /// The box grown by `margin` `GCell`s on every side, inside the grid.
+    #[must_use]
+    pub fn grown(self, margin: GIdx, grid: &RouteGrid) -> MazeBox {
+        MazeBox::around(&[self.lo, self.hi], margin, grid)
+    }
+
+    /// Whether `GCell` `c` lies in the box.
+    #[must_use]
+    pub fn holds(&self, c: (GIdx, GIdx)) -> bool {
+        (self.lo.0..=self.hi.0).contains(&c.0) && (self.lo.1..=self.hi.1).contains(&c.1)
+    }
+
+    /// How far the box reaches beyond `inner` on its farthest side, in `GCell`s; 0 when it does
+    /// not.
+    #[must_use]
+    pub fn reach(&self, inner: MazeBox) -> GIdx {
+        [
+            inner.lo.0.saturating_sub(self.lo.0),
+            inner.lo.1.saturating_sub(self.lo.1),
+            self.hi.0.saturating_sub(inner.hi.0),
+            self.hi.1.saturating_sub(inner.hi.1),
+        ]
+        .into_iter()
+        .max()
+        .unwrap_or(0)
+    }
+
     /// The columns and rows.
     #[must_use]
     pub fn size(&self) -> (usize, usize) {

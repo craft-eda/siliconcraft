@@ -14,7 +14,14 @@
 //!    `route.global.margin + route.global.margin_growth * t` `GCell`s, at most
 //!    `route.global.margin_max`, `t` the times it was routed by maze before (the bounded box of
 //!    NTHU-Route 2.0 and NCTU-GR 2.0, grown on every reroute), shrunk to `route.maze.max_nodes`
-//!    nodes. A net whose box of pins alone is larger keeps its route and is counted.
+//!    nodes. A net whose box of pins alone is larger keeps its route and is counted. The box
+//!    also holds the box of the net's old maze route, so the old route lies inside it, and,
+//!    when the route crossed a wall (an edge with no track) outside the `GCell`s of its pins,
+//!    the box of that wall grown by the margin, so a way round lies inside it (a rule of ours:
+//!    the published routers grow every box by a constant or with the length of the net, and
+//!    a wall wider than the margin holds no way round in either; walls that do not fit the node
+//!    bound at margin 0 are left out). Finding the walls walks the wall from each crossing not
+//!    yet covered, in the parallel scan of the nets: work in proportion to the wall.
 //! 4. The nets are taken in the order (half-perimeter of the box of their pins, net) and run by
 //!    [`crate::schedule`]: disjoint regions for small nets, bulk-synchronous batches for large
 //!    ones. The result does not depend on the thread count.
@@ -35,7 +42,8 @@
 //! iterations while overflow is left. It differs from an iteration of the main stage in three
 //! ways: every net on an overflowed edge and layer is ripped up, in the order of the most
 //! overflowed edges crossed first (no order by box); an edge costs 1 if one more wire overflows
-//! it and 0 otherwise ([`RefineCost`], with a length tie-break of our own); the box margin
+//! it and 0 otherwise ([`RefineCost`], with a length tie-break of our own, and a wall at the
+//! blocked cost of the other stages); the box margin
 //! grows by `route.global.refine_margin_growth` per iteration of the stage; every net runs in
 //! regions (one after the other inside a region, as one-by-one routing), never in a bulk batch.
 //! It ends earlier after `route.global.refine_patience` iterations without a better state. The best state seen is restored: the
@@ -64,7 +72,7 @@ use sc_kernel::{Job, try_map, try_map_costed};
 use crate::codes::{MAZE_TOO_LARGE, OVERFLOW_LEFT, SCHEDULE};
 use crate::connection::{Kept, split};
 use crate::cost::{CostModel, LogisticCost, MAX_HISTORY, NthuCost, RefineCost, UNIT};
-use crate::grid::GIdx;
+use crate::grid::{GIdx, RouteGrid};
 use crate::knobs::{RouteGlobalKnobs, RouteMazeKnobs};
 use crate::maze::{GVia, MazeBox, MazeStats, MazeUnits, MazeWork, for_wire_demand, route_net_kept};
 use crate::pattern::{DpCtx, GridRun, LengthWork, NetLengths, for_demand, net_vias};
@@ -340,6 +348,135 @@ fn order_key(refine: bool, half_perimeter: u32, overflowed_edges: u32) -> u32 {
     } else {
         half_perimeter
     }
+}
+
+fn gidx_of(v: usize) -> GIdx {
+    GIdx::try_from(v).unwrap_or(GIdx::MAX)
+}
+
+/// Whether the edge into tile `t` on layer `l` has no track: a wall (an obstruction). The
+/// first tile of a row (column) of a horizontal (vertical) layer holds no edge and is no wall.
+fn blocked(grid: &RouteGrid, l: usize, t: usize) -> bool {
+    let (i, j) = grid.tiles().coords(t);
+    let along = if grid.horizontal(l) { i } else { j };
+    #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
+    let tile = t as sc_grid::Tile;
+    along > 0 && grid.cap().tracks(l, tile) == 0
+}
+
+/// The box of the wall on layer `l` through `GCell` `(i, j)`: the run of wall edges along its
+/// row and the run along its column, from that `GCell` on. For a rectangular obstruction it is
+/// the obstruction; the walk costs its width plus its height.
+fn wall_of(grid: &RouteGrid, l: usize, (i, j): (usize, usize)) -> MazeBox {
+    let g = grid.tiles();
+    let wall = |a: usize, b: usize| blocked(grid, l, g.index(a, b));
+    let (mut x0, mut x1, mut y0, mut y1) = (i, i, j, j);
+    while x0 > 0 && wall(x0 - 1, j) {
+        x0 -= 1;
+    }
+    while x1 + 1 < g.nx() && wall(x1 + 1, j) {
+        x1 += 1;
+    }
+    while y0 > 0 && wall(i, y0 - 1) {
+        y0 -= 1;
+    }
+    while y1 + 1 < g.ny() && wall(i, y1 + 1) {
+        y1 += 1;
+    }
+    MazeBox {
+        lo: (gidx_of(x0), gidx_of(y0)),
+        hi: (gidx_of(x1), gidx_of(y1)),
+    }
+}
+
+/// The box of the walls on the edges `walled` (layer, tile) that a route crossed, except those
+/// at a `GCell` of a pin of `cells` (a pin in a wall connects through it); `None` for none.
+/// `sorted` is scratch.
+fn walls_crossed(
+    grid: &RouteGrid,
+    walled: &[(usize, usize)],
+    cells: &[(GIdx, GIdx)],
+    sorted: &mut Vec<(GIdx, GIdx)>,
+) -> Option<MazeBox> {
+    sorted.clear();
+    sorted.extend_from_slice(cells);
+    sorted.sort_unstable();
+    let cell = |(a, b): (usize, usize)| (gidx_of(a), gidx_of(b));
+    let mut wall: Option<MazeBox> = None;
+    for &(l, t) in walled {
+        let (i, j) = grid.tiles().coords(t);
+        let prev = if grid.horizontal(l) {
+            (i - 1, j)
+        } else {
+            (i, j - 1)
+        };
+        if sorted.binary_search(&cell((i, j))).is_ok()
+            || sorted.binary_search(&cell(prev)).is_ok()
+            || wall.is_some_and(|w| w.holds(cell((i, j))))
+        {
+            continue;
+        }
+        let w = wall_of(grid, l, (i, j));
+        wall = Some(wall.map_or(w, |b| b.union(w)));
+    }
+    wall
+}
+
+/// The box of a net and its margin: at margin `m`, the pins `cells` grown by `m`, the box of
+/// the old route and the walls crossed grown by `m`. A box above `max_nodes` shrinks its margin
+/// from `m0`; when the walls do not fit at margin 0, the box goes without them (the old route
+/// always fits: it lay in a box within the bound).
+fn fitted_box(
+    grid: &RouteGrid,
+    (cells, route, wall): (&[(GIdx, GIdx)], Option<MazeBox>, Option<MazeBox>),
+    m0: GIdx,
+    max_nodes: u64,
+) -> (GIdx, MazeBox) {
+    let nl = grid.layers();
+    let at = |m: GIdx, wall: Option<MazeBox>| {
+        let mut b = MazeBox::around(cells, m, grid);
+        if let Some(r) = route {
+            b = b.union(r);
+        }
+        if let Some(w) = wall {
+            b = b.union(w.grown(m, grid));
+        }
+        b
+    };
+    let fit = |wall: Option<MazeBox>| {
+        let mut m = m0;
+        let mut bx = at(m, wall);
+        while m > 0 && bx.nodes(nl) > max_nodes {
+            m -= 1;
+            bx = at(m, wall);
+        }
+        (m, bx)
+    };
+    let (m, bx) = fit(wall);
+    if wall.is_some() && bx.nodes(nl) > max_nodes {
+        return fit(None);
+    }
+    (m, bx)
+}
+
+/// The box of the `GCell`s of a maze route; `None` for an empty route.
+fn route_box(grid: &RouteGrid, runs: &[GridRun], vias: &[GVia]) -> Option<MazeBox> {
+    let mut b: Option<MazeBox> = None;
+    let mut add = |lo: (GIdx, GIdx), hi: (GIdx, GIdx)| {
+        let n = MazeBox { lo, hi };
+        b = Some(b.map_or(n, |o| o.union(n)));
+    };
+    for r in runs {
+        if grid.horizontal(usize::from(r.layer)) {
+            add((r.lo, r.line), (r.hi, r.line));
+        } else {
+            add((r.line, r.lo), (r.line, r.hi));
+        }
+    }
+    for v in vias {
+        add((v.x, v.y), (v.x, v.y));
+    }
+    b
 }
 
 /// The maze routes of the nets that have one, in net order: offsets into the runs and vias.
@@ -634,19 +771,28 @@ impl PatternRouter {
             let mut skipped = 0_u64;
             let mut legs = Vec::new();
             let mut cells = Vec::new();
+            let mut sorted = Vec::new();
+            let mut walled = Vec::new();
             #[allow(
                 clippy::needless_range_loop,
                 reason = "the net index names the route too"
             )]
             for net in c * NET_GRAIN..((c + 1) * NET_GRAIN).min(self.nets) {
                 let mut hits = 0_u32;
-                if let Some((runs, _)) = self.maze.get(off32(net)) {
-                    for_wire_demand(grid, runs, |l, t, _| hits += u32::from(over(l, t)));
+                walled.clear();
+                let mut hit = |l: usize, t: usize| {
+                    let o = over(l, t);
+                    hits += u32::from(o);
+                    if o && blocked(grid, l, t) {
+                        walled.push((l, t));
+                    }
+                };
+                let old = self.maze.get(off32(net));
+                if let Some((runs, _)) = old {
+                    for_wire_demand(grid, runs, |l, t, _| hit(l, t));
                 } else {
                     self.with_route(net, |tree, recs| {
-                        for_demand(grid, tree, recs, &mut legs, |l, t, _| {
-                            hits += u32::from(over(l, t));
-                        });
+                        for_demand(grid, tree, recs, &mut legs, |l, t, _| hit(l, t));
                     });
                 }
                 if hits == 0 {
@@ -658,6 +804,12 @@ impl PatternRouter {
                     skipped += 1;
                     continue;
                 }
+                // The walls the route crossed outside the `GCell`s of its pins: the box below
+                // covers each of them, so it holds a way round.
+                let wall = walls_crossed(grid, &walled, &cells, &mut sorted);
+                // The box of the old maze route: it lies in the box of the net's last search,
+                // and the box never loses it, so the take-out stays inside the box.
+                let route_box = old.and_then(|(runs, vias)| route_box(grid, runs, vias));
                 // The refinement stage grows the margin by its own step per iteration on top of
                 // the margin the net had at the end of the main stage (so its old route stays in
                 // the box), and its cap grows with it.
@@ -666,13 +818,12 @@ impl PatternRouter {
                     .saturating_mul(u32::from(tries[net]))
                     .saturating_add(step);
                 let cap = u32::from(neg.margin_max.max(neg.margin)).saturating_add(step);
-                let mut m =
+                let m0 =
                     GIdx::try_from((u32::from(neg.margin) + grow).min(cap)).unwrap_or(GIdx::MAX);
-                let mut bx = MazeBox::around(&cells, m, grid);
-                while m > 0 && bx.nodes(nl) > neg.max_nodes {
-                    m -= 1;
-                    bx = MazeBox::around(&cells, m, grid);
-                }
+                let (m, bx) = fitted_box(grid, (&cells, route_box, wall), m0, neg.max_nodes);
+                // A search reaches as far from its start and aim as the box reaches beyond the
+                // pins, at least the margin.
+                let m = m.max(bx.reach(own));
                 let hp = u32::from(own.hi.0 - own.lo.0) + u32::from(own.hi.1 - own.lo.1);
                 // Only the connections on overflow, from the second maze route of a net on.
                 let kept = if neg.rip_connections && refine.is_none() {

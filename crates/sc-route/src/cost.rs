@@ -400,8 +400,10 @@ pub const REFINE_OVER: u32 = 1 << 20;
 /// path undecided; here a free edge costs [`UNIT`] per DBU of wire (the term of the layer
 /// added, as in [`NthuCost`]) and an edge that one more wire would overflow [`REFINE_OVER`]
 /// per DBU, so the search finds a path with the fewest overflowed edges and, among those, the
-/// shortest (proposed: the tie-break and the factor are ours). The via costs what it does in
-/// the base. The history plays no part.
+/// shortest (proposed: the tie-break and the factor are ours). An edge with no track costs
+/// [`BLOCKED_UNIT`], as in every cost: the paper's test counts it as one overflowed edge, so a
+/// path across a macro would cost as many units as a detour of the same count of overflowed
+/// edges round it. The via costs what it does in the base. The history plays no part.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RefineCost {
     via: u64,
@@ -421,6 +423,11 @@ impl RefineCost {
 
 impl CostModel for RefineCost {
     fn wire_unit(&self, layer: usize, tracks: u32, along: i64, demand: u32, _history: u32) -> u32 {
+        // No track at all: a wall, priced as in the other costs, so the stage does not trade
+        // a crossing of a wall for a detour over overflowed edges.
+        if tracks == 0 {
+            return BLOCKED_UNIT;
+        }
         let used = (i64::from(demand) << TRACK_FRAC) / along.max(1);
         if used + (1 << TRACK_FRAC) > i64::from(tracks) {
             REFINE_OVER
@@ -441,10 +448,9 @@ impl CostModel for RefineCost {
         (u64::from(REFINE_OVER) * along.max(0).unsigned_abs()).max(self.via)
     }
 
-    /// An upper bound, not the cost of an overflowed edge: no step of the refinement stage is
-    /// counted as saturated.
+    /// The cost of a wall ([`BLOCKED_UNIT`]): only a step over a wall counts as saturated.
     fn max_unit(&self) -> u32 {
-        u32::MAX
+        BLOCKED_UNIT
     }
 }
 
@@ -637,7 +643,7 @@ mod tests {
 
     #[test]
     fn the_refinement_cost_is_the_overflow_test_with_a_length_tie_break() {
-        use super::{REFINE_OVER, RefineCost};
+        use super::{BLOCKED_UNIT, REFINE_OVER, RefineCost};
         let c = RefineCost::new(&LogisticCost::new(4.0, 1.0, 7).with_layer_extra(vec![100, 0]));
         // Ten free tracks of a 100 DBU GCell: nine used leaves room for one more wire.
         assert_eq!(c.wire_unit(0, 10 << 8, 100, 900, 0), UNIT + 100);
@@ -645,8 +651,10 @@ mod tests {
         // Ten used: one more overflows, whatever the history.
         assert_eq!(c.wire_unit(1, 10 << 8, 100, 1000, 0), REFINE_OVER);
         assert_eq!(c.wire_unit(1, 10 << 8, 100, 1000, 99 * UNIT), REFINE_OVER);
-        // No capacity: always over.
-        assert_eq!(c.wire_unit(1, 0, 100, 0, 0), REFINE_OVER);
+        // No track: a wall, above any overflowed edge.
+        assert_eq!(c.wire_unit(1, 0, 100, 0, 0), BLOCKED_UNIT);
+        // A fraction of a track left still overflows with one more wire.
+        assert_eq!(c.wire_unit(1, 1, 100, 0, 0), REFINE_OVER);
         assert_eq!(c.via(), 7 * u64::from(UNIT));
         assert_eq!(c.min_unit(), UNIT);
         assert_eq!(c.max_unit(), u32::MAX);
