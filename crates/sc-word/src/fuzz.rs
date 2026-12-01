@@ -350,6 +350,9 @@ pub fn constructs() -> Vec<(String, Check)> {
         "array_get",
         "array_inject",
         "bitcast",
+        "memory",
+        "read_port",
+        "write_port",
     ] {
         let o = op.to_owned();
         add(&format!("op.{op}"), Box::new(move |t| has_op(t, &o)));

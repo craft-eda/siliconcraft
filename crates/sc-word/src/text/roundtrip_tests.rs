@@ -450,6 +450,35 @@ fn all_ops(ir: &mut WordIr, plan: &Plan) {
         None,
         false,
     );
+    // A memory of one row (the handle has the type of an array, so it is never an output), a
+    // read port, and two write ports: the order of the ports is their priority.
+    let mem_name = format!("mem{n}");
+    let mem = add_array(
+        ir,
+        OpSpec::Memory {
+            name: &mem_name,
+            rows: 1,
+            width: w,
+        },
+        None,
+    );
+    add(ir, OpSpec::ReadPort { mem, addr: s }, None, true);
+    for (priority, (data, mask)) in [(a, b), (b, a)].into_iter().enumerate() {
+        add(
+            ir,
+            OpSpec::WritePort {
+                mem,
+                clk,
+                addr: s,
+                en: t,
+                data,
+                mask,
+                priority: u32::try_from(priority).unwrap() * 3,
+            },
+            None,
+            false,
+        );
+    }
     // Registers: the seven forms, with the names of the register grammar.
     let reset = |kind| Reset {
         kind,

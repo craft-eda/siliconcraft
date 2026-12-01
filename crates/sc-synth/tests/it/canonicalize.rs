@@ -1426,7 +1426,10 @@ fn memory_ops_are_not_folded_merged_or_dropped() {
     let d = b.k(3, 5);
     let ones = b.ones(3);
     let nomask = b.k(3, 0);
-    for (en, mask) in [(one, ones), (zero, ones), (one, nomask)] {
+    for (priority, (en, mask)) in [(one, ones), (zero, ones), (one, nomask)]
+        .into_iter()
+        .enumerate()
+    {
         b.op(OpSpec::WritePort {
             mem,
             clk,
@@ -1434,6 +1437,7 @@ fn memory_ops_are_not_folded_merged_or_dropped() {
             en,
             data: d,
             mask,
+            priority: priority as u32,
         });
     }
     let r0 = b.op(OpSpec::ReadPort { mem, addr: a });
@@ -1447,20 +1451,63 @@ fn memory_ops_are_not_folded_merged_or_dropped() {
     assert_eq!(count(OpKind::Memory), 1);
     assert_eq!(count(OpKind::WritePort), 3);
     assert_eq!(count(OpKind::ReadPort), 2);
-    // The order of the write ports is kept.
-    let ports: Vec<_> = live
-        .iter()
-        .filter(|o| out.op_kind(**o) == OpKind::WritePort)
-        .map(|o| out.op_args(*o)[3..].to_vec())
-        .collect();
-    let before: Vec<_> =
-        b.ir.ops_of(b.ir.modules()[0])
-            .into_iter()
-            .filter(|o| b.ir.op_kind(*o) == OpKind::WritePort)
-            .map(|o| b.ir.op_args(o)[3..].to_vec())
-            .collect();
-    assert_eq!(ports.len(), before.len());
-    for (x, y) in ports.iter().zip(&before) {
-        assert_eq!(x.len(), y.len());
+    // The write ports are kept in order, with their enables and masks and their priorities.
+    assert_eq!(ports_of(&out), ports_of(&b.ir));
+    assert_eq!(
+        ports_of(&b.ir),
+        vec![(0, 1, 7), (1, 0, 7), (2, 1, 0)],
+        "the order the test builds: (priority, enable, mask)"
+    );
+    // The comparison can fail: a module with the first two ports swapped differs.
+    let mut swapped = B::new();
+    let clk = swapped.input("clk", 1);
+    let a = swapped.input("a", 2);
+    let mem = swapped.op(OpSpec::Memory {
+        name: "m",
+        rows: 4,
+        width: 3,
+    });
+    let (one, zero, d, ones) = (
+        swapped.k(1, 1),
+        swapped.k(1, 0),
+        swapped.k(3, 5),
+        swapped.ones(3),
+    );
+    for (priority, en) in [(0, zero), (1, one)] {
+        swapped.op(OpSpec::WritePort {
+            mem,
+            clk,
+            addr: a,
+            en,
+            data: d,
+            mask: ones,
+            priority,
+        });
     }
+    assert_ne!(ports_of(&swapped.ir)[..2], ports_of(&b.ir)[..2]);
+}
+
+/// The write ports of the first module in op order, each as (priority, the constant of its
+/// enable, the constant of its mask); a port operand that is no constant counts as 99.
+fn ports_of(ir: &WordIr) -> Vec<(u32, u64, u64)> {
+    let konst = |v: ValueId| {
+        let op = ir.value_op(v);
+        if ir.op_kind(op) == OpKind::Const {
+            u64::from(ir.const_bits(op).words()[0])
+        } else {
+            99
+        }
+    };
+    ir.ops_of(ir.modules()[0])
+        .into_iter()
+        .filter(|o| ir.op_kind(*o) == OpKind::WritePort)
+        .map(|o| {
+            let args = ir.op_args(o);
+            (
+                ir.write_priority(o).unwrap(),
+                konst(args[3]),
+                konst(args[5]),
+            )
+        })
+        .collect()
 }

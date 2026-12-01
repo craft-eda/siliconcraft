@@ -210,6 +210,9 @@ pub fn copy(ir: &WordIr, free: Free, probe: Option<(ValueId, u64)>) -> Copy {
                     dcs.push((v, w));
                     Some(v)
                 }
+                OpKind::Memory | OpKind::ReadPort | OpKind::WritePort => {
+                    copy_memory_op(&mut b, ir, op, &args)
+                }
                 OpKind::Icmp => Some(b.cmp(ir.icmp_pred(op).unwrap(), args[0], args[1])),
                 OpKind::Slice => Some(b.slice(args[0], attr[0], w)),
                 OpKind::Replicate => Some(b.op(OpSpec::Replicate {
@@ -247,6 +250,44 @@ pub fn copy(ir: &WordIr, free: Free, probe: Option<(ValueId, u64)>) -> Copy {
         b.out("xs_out", x);
     }
     Copy { ir: b.ir, dcs, map }
+}
+
+/// The copy of a memory op: a memory and a read port give their value, a write port has none.
+fn copy_memory_op(b: &mut B, ir: &WordIr, op: OpId, args: &[ValueId]) -> Option<ValueId> {
+    let attr = ir.op_attr(op);
+    match ir.op_kind(op) {
+        OpKind::Memory => {
+            let name = ir.str(StrId::new(attr[1])).to_owned();
+            let (rows, width) = ir.memory_shape(op).unwrap();
+            Some(b.op(OpSpec::Memory {
+                name: &name,
+                rows,
+                width,
+            }))
+        }
+        OpKind::ReadPort => Some(b.op(OpSpec::ReadPort {
+            mem: args[0],
+            addr: args[1],
+        })),
+        _ => {
+            b.ir.add_op(
+                b.m,
+                OpSpec::WritePort {
+                    mem: args[0],
+                    clk: args[1],
+                    addr: args[2],
+                    en: args[3],
+                    data: args[4],
+                    mask: args[5],
+                    priority: attr[0],
+                },
+                None,
+                None,
+            )
+            .unwrap();
+            None
+        }
+    }
 }
 
 /// A one-hot mux; with `Free::All` a select that is not one-hot gives a fresh input.
@@ -327,6 +368,51 @@ pub fn exhaustive(before: &WordIr, after: &WordIr) {
     }
 }
 
+/// The memories of the module with their contents value, their bits and their write ports in
+/// priority order, by memory name. A memory is state: its contents are inputs of an exhaustive
+/// run, and its next contents are compared as the outputs are.
+pub fn memories(ir: &WordIr) -> Vec<(String, OpId, ValueId, u32, Vec<OpId>)> {
+    let m = ir.modules()[0];
+    let mut v: Vec<_> = ir
+        .memory_ports(m)
+        .into_iter()
+        .map(|(op, ports)| {
+            let val = value(ir, op);
+            (
+                ir.str(StrId::new(ir.op_attr(op)[1])).to_owned(),
+                op,
+                val,
+                ir.value_width(val),
+                ports,
+            )
+        })
+        .collect();
+    v.sort_by(|a, b| a.0.cmp(&b.0));
+    v
+}
+
+/// The inputs of a module, then the contents of its memories as inputs `mem:<name>`.
+fn inputs_with_memories(ir: &WordIr) -> Vec<(String, ValueId, u32)> {
+    let mut v = inputs_of(ir);
+    v.extend(
+        memories(ir)
+            .into_iter()
+            .map(|(n, _, val, bits, _)| (format!("mem:{n}"), val, bits)),
+    );
+    v
+}
+
+/// The values to compare after one evaluation: the outputs, then the next contents of each
+/// memory.
+fn observed(ir: &WordIr, outs: &[ValueId], vals: &[(ValueId, sc_word::Val)]) -> Vec<sc_word::Val> {
+    let get = |v: ValueId| vals.iter().find(|(id, _)| *id == v).unwrap().1.clone();
+    let mut seen: Vec<sc_word::Val> = outs.iter().map(|o| get(*o)).collect();
+    for (_, op, _, _, ports) in memories(ir) {
+        seen.push(sc_word::memory_next(ir, op, &ports, vals).unwrap());
+    }
+    seen
+}
+
 /// [`exhaustive`] as a result, so a test can show that a mutated rule fails it.
 pub fn try_exhaustive(before: &WordIr, after: &WordIr) -> Result<(), String> {
     let (bf, bdc) = freed(before);
@@ -336,7 +422,20 @@ pub fn try_exhaustive(before: &WordIr, after: &WordIr) -> Result<(), String> {
         Evaluator::new(&af, af.modules()[0]).unwrap(),
     );
     let (ob, oa) = (outputs(&bf), outputs(&af));
-    let (ib, ia) = (inputs_of(&bf), inputs_of(&af));
+    let (ib, ia) = (inputs_with_memories(&bf), inputs_with_memories(&af));
+    let names = |l: &[(String, ValueId, u32)]| {
+        l.iter()
+            .filter(|x| !x.0.starts_with("dc"))
+            .map(|x| x.0.clone())
+            .collect::<Vec<_>>()
+    };
+    if names(&ib) != names(&ia) {
+        return Err(format!(
+            "the inputs and memories differ: {:?} against {:?}",
+            names(&ib),
+            names(&ia)
+        ));
+    }
     let real: Vec<&(String, ValueId, u32)> =
         ib.iter().filter(|(n, _, _)| !n.starts_with("dc")).collect();
     let bits: u32 = real.iter().map(|(_, _, w)| *w).sum();
@@ -361,24 +460,22 @@ pub fn try_exhaustive(before: &WordIr, after: &WordIr) -> Result<(), String> {
         }
         free
     };
-    let get = |vals: &[(ValueId, sc_word::Val)], v: ValueId| {
-        vals.iter().find(|(id, _)| *id == v).unwrap().1.clone()
-    };
     for p in 0..1u64 << bits {
         // The input names of the two sides are the same, in the same order.
         let ra: Vec<(String, ValueId, u32)> = ia.clone();
         for ca in 0..1u64 << na {
             let va = ea.eval(&assign(&ra, p, ca)).unwrap();
-            let target: Vec<_> = oa.iter().map(|v| get(&va, *v)).collect();
+            let target = observed(&af, &oa, &va);
             let ok = (0..1u64 << nb).any(|cb| {
                 let vb = eb.eval(&assign(&ib, p, cb)).unwrap();
-                ob.iter()
+                observed(&bf, &ob, &vb)
+                    .iter()
                     .zip(&target)
-                    .all(|(o, t)| refines(&get(&vb, *o), t))
+                    .all(|(o, t)| refines(o, t))
             });
             if !ok {
                 let vb = eb.eval(&assign(&ib, p, 0)).unwrap();
-                let want: Vec<_> = ob.iter().map(|o| get(&vb, *o)).collect();
+                let want = observed(&bf, &ob, &vb);
                 return Err(format!(
                     "pattern {p}, choice {ca}: no original choice matches: before {want:?} after {target:?}"
                 ));

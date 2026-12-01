@@ -181,6 +181,18 @@ module "arrays" {
 }
 "#;
 
+const MEMORIES: &str = r#"sc.word 1
+module "memories" {
+  %0 = input "clk" : i1
+  %1 = input "a" : i2
+  %2 = input "d" : i8
+  %3 = memory "mem" keep : !array<4 x i8>
+  write_port %3, %0, %1, %0, %2, %2 prio 0
+  %4 = read_port %3, %1 : i8
+  output "r" %4
+}
+"#;
+
 const EXAMPLES: &[&str] = &[
     BASIC,
     OPS,
@@ -191,6 +203,7 @@ const EXAMPLES: &[&str] = &[
     LIBRARY,
     VECTOR_PORTS,
     ARRAYS,
+    MEMORIES,
 ];
 
 fn read(text: &str) -> Result<(WordIr, Db), Vec<Diagnostic>> {

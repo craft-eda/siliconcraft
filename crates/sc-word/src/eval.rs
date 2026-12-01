@@ -7,8 +7,9 @@
 //! `tristate` that is off produce, and which reaches the result bits it can change,
 //! conservatively per op. [`refines`] is the one comparison of two values. The evaluator does
 //! not cross instances and holds no state: module inputs and the results of `reg`, `latch`,
-//! `clock_gate` and `inst` (and the outputs of a library module) are free values that the
-//! caller gives. [`reg_next`], [`latch_next`] and [`clock_gate_next`] give the next state.
+//! `clock_gate`, `memory` (its contents, `rows * width` bits with row 0 in the lowest bits) and
+//! `inst` (and the outputs of a library module) are free values that the caller gives.
+//! [`reg_next`], [`latch_next`], [`clock_gate_next`] and [`memory_next`] give the next state.
 //!
 //! Values of at most 64 bits are held in `u64`, wider ones in `BigUint`; both run the same
 //! op code through the private `Word` trait.
@@ -24,7 +25,8 @@ use std::collections::BTreeSet;
 #[path = "eval_parallel.rs"]
 mod parallel;
 pub use parallel::{
-    LaneVal, Lanes, ParallelEvaluator, PlaneVals, latch_next_lanes, reg_next_lanes,
+    LaneVal, Lanes, ParallelEvaluator, PlaneVals, latch_next_lanes, memory_next_lanes,
+    reg_next_lanes,
 };
 
 use num_bigint::{BigInt, BigUint, Sign};
@@ -477,7 +479,7 @@ fn step<W: Word>(n: &Node, a: &[&V<W>]) -> V<W> {
         OpKind::ArrayCreate => pack(a.iter().map(|x| (&x.b, &x.c)), wa[0], w),
         // An index that is not fully cared about, or of at least the number of elements,
         // gives a don't-care element.
-        OpKind::ArrayGet => match a[1].b.small().filter(|_| a[1].full(wa[1])) {
+        OpKind::ArrayGet | OpKind::ReadPort => match a[1].b.small().filter(|_| a[1].full(wa[1])) {
             Some(i) if i < wa[0] / w => {
                 let at = i * w;
                 V {
@@ -619,6 +621,8 @@ fn step<W: Word>(n: &Node, a: &[&V<W>]) -> V<W> {
         | OpKind::Reg
         | OpKind::Latch
         | OpKind::ClockGate
+        | OpKind::Memory
+        | OpKind::WritePort
         | OpKind::Inst => unreachable!("{} is not evaluated by step", n.kind.name()),
     }
 }
@@ -749,12 +753,16 @@ fn shift<W: Word>(kind: OpKind, x: &V<W>, by: &V<W>, w: u32) -> V<W> {
     }
 }
 
-/// The kinds whose results the caller gives: ports, state and instances.
+/// The kinds whose results the caller gives, or that the evaluator does not run: ports, state
+/// (a `memory` gives its contents; a `write_port` has no result and acts in [`memory_next`])
+/// and instances.
 fn is_source(kind: OpKind) -> bool {
     matches!(
         kind,
         OpKind::Input
             | OpKind::Output
+            | OpKind::Memory
+            | OpKind::WritePort
             | OpKind::Reg
             | OpKind::Latch
             | OpKind::ClockGate
@@ -1240,4 +1248,143 @@ pub fn clock_gate_next(
         latched: l.val(1),
         out: out.val(1),
     })
+}
+
+/// The memories of module `m` with their write ports, in the order of the ops: each entry is
+/// the `memory` op and its `write_port` ops in priority order (the later port wins), one pass
+/// over the ops of the module. A memory with no port has an empty list.
+#[must_use]
+pub fn write_ports(ir: &WordIr, m: WModuleId) -> Vec<(OpId, Vec<OpId>)> {
+    ir.memory_ports(m)
+}
+
+/// The 32 bits of `words` from bit `pos` on, 0 past the end.
+fn window(words: &[u32], pos: usize) -> u32 {
+    let (i, off) = (pos / 32, pos % 32);
+    let lo = words.get(i).copied().unwrap_or(0) >> off;
+    if off == 0 {
+        lo
+    } else {
+        lo | words.get(i + 1).copied().unwrap_or(0) << (32 - off)
+    }
+}
+
+/// The contents that a `memory` holds after the next rising clock edge.
+///
+/// `ports` are its `write_port` ops in priority order ([`write_ports`]); `vals` holds the
+/// present contents of the memory and the operands of every port, sorted by `ValueId` as
+/// [`Evaluator::eval`] returns them. The ports apply one after the other, so the later port
+/// wins where two write the same bit. A port writes the bits of row `addr` that its mask has
+/// at 1 when its enable is 1, and nothing when `addr` is not below the number of rows. A
+/// don't-care enable, mask bit or address keeps the bits on which a write and no write agree
+/// (an address that is not fully cared about may reach any row). A port on a known row costs
+/// the width of a row, one on an unknown address the contents; the rows are cut and put
+/// together once.
+///
+/// # Errors
+/// `WRD0303` when `mem` is not a `memory` or a port is not a `write_port`, `WRD0301` when `vals`
+/// lacks a value that the formula reads.
+pub fn memory_next(
+    ir: &WordIr,
+    mem: OpId,
+    ports: &[OpId],
+    vals: &[(ValueId, Val)],
+) -> Result<Val, Diagnostic> {
+    let m = Reader::new(ir, mem, OpKind::Memory, "memory_next", vals)?;
+    let present = &vals
+        .binary_search_by_key(&m.out, |(k, _)| *k)
+        .map_err(|_| {
+            Diagnostic::new(
+                WRD0301,
+                format!(
+                    "memory_next of {mem} reads {}, which the values do not give",
+                    m.out
+                ),
+            )
+        })
+        .map(|i| &vals[i].1)?;
+    let total = result_width(ir, mem);
+    let ty = ir.value_ty(m.out);
+    let crate::ty::Ty::Array { len: rows, elem: w } = ty else {
+        return Err(Diagnostic::new(
+            WRD0303,
+            format!("memory_next needs a memory of rows, and {mem} has the type {ty}"),
+        ));
+    };
+    // The contents as words of bits and of care; a port changes the rows it reaches in place,
+    // so a call costs the words of the contents once and a row for each port on a known row.
+    let words = (total as usize).div_ceil(32);
+    let mut sb: Vec<u32> = (0..words).map(|i| present.bits.words()[i]).collect();
+    let mut sc: Vec<u32> = (0..words).map(|i| present.care.words()[i]).collect();
+    for (b, c) in sb.iter_mut().zip(&sc) {
+        *b &= *c;
+    }
+    let full = BigUint::mask(w);
+    let mut ordered = ports.to_vec();
+    ordered.sort_by_key(|p| (ir.op_attr(*p)[0], p.raw()));
+    for p in &ordered {
+        let r = Reader::new(ir, *p, OpKind::WritePort, "memory_next", vals)?;
+        let (addr, en, data, mask) = (r.arg(2)?, r.arg(3)?, r.arg(4)?, r.arg(5)?);
+        let wa = ir.value_width(r.args[2]);
+        let en1 = en.c.bit(0) && en.b.bit(0);
+        let en0 = en.c.bit(0) && !en.b.bit(0);
+        let mk1 = mask.c.and(&mask.b);
+        let mk0 = mask.c.xor(&mask.b.and(&mask.c));
+        let d = if en1 { mk1 } else { BigUint::ZERO };
+        let n = if en0 { full.clone() } else { mk0 };
+        let maybe = full.xor(&d.or(&n));
+        let apply =
+            |at: u32, wd: &BigUint, nw: &BigUint, mb: &BigUint, sb: &mut [u32], sc: &mut [u32]| {
+                let ob = BigUint::of_bits(&bit_words(sb, at, w));
+                let oc = BigUint::of_bits(&bit_words(sc, at, w));
+                let both = oc.and(&data.c).and(&ob.xor(&data.b).xor(&full)).and(mb);
+                let c = wd.and(&data.c).or(&oc.and(nw)).or(&both);
+                let b = wd.and(&data.b).or(&ob.and(nw)).or(&ob.and(mb)).and(&c);
+                put_words(sb, at, &b.to_bits(w));
+                put_words(sc, at, &c.to_bits(w));
+            };
+        if addr.full(wa) {
+            if let Some(i) = addr.b.small().filter(|i| *i < rows) {
+                apply(i * w, &d, &n, &maybe, &mut sb, &mut sc);
+            }
+        } else {
+            let any = full.xor(&n);
+            for i in 0..rows {
+                apply(i * w, &BigUint::ZERO, &n, &any, &mut sb, &mut sc);
+            }
+        }
+    }
+    Ok(Val {
+        bits: Bits::from_raw(total, sb),
+        care: Bits::from_raw(total, sc),
+    })
+}
+
+/// Bits `at .. at + w` of `words` as bits of width `w`.
+fn bit_words(words: &[u32], at: u32, w: u32) -> Bits {
+    let out: Vec<u32> = (0..w.div_ceil(32))
+        .map(|j| {
+            let x = window(words, at as usize + 32 * j as usize);
+            let rest = w - 32 * j;
+            if rest >= 32 {
+                x
+            } else {
+                x & ((1u32 << rest) - 1)
+            }
+        })
+        .collect();
+    Bits::from_raw(w, out)
+}
+
+/// Writes the bits of `row` at bit `at` of `words`.
+fn put_words(words: &mut [u32], at: u32, row: &Bits) {
+    for k in 0..row.width() {
+        let pos = (at + k) as usize;
+        let (i, off) = (pos / 32, pos % 32);
+        if row.bit(k) {
+            words[i] |= 1 << off;
+        } else {
+            words[i] &= !(1 << off);
+        }
+    }
 }

@@ -15,7 +15,9 @@ use crate::op::OpKind;
 /// A stage of the pipeline, by what it leaves legal.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Stage {
-    /// After `sroa`: an array value only as the array operand of `array_get`, made by
+    /// After `memory_map`: no `memory`, no `read_port`, no `write_port`.
+    MemoryMap,
+    /// After `sroa`, and what `memory_map` refuses: an array value only as the array operand of `array_get`, made by
     /// `array_create`, a constant of array type or `bitcast`; no `array_inject`, no `reg` of
     /// array type.
     Sroa,
@@ -28,10 +30,47 @@ pub enum Stage {
 impl Stage {
     fn name(self) -> &'static str {
         match self {
+            Stage::MemoryMap => "memory_map",
             Stage::Sroa => "sroa",
             Stage::Expand => "expand",
             Stage::RefineUndef => "refine_undef",
         }
+    }
+}
+
+/// What the `memory_map` stage does not allow, which every later stage does not allow either.
+fn memory_why(kind: OpKind) -> Option<String> {
+    matches!(kind, OpKind::Memory | OpKind::ReadPort | OpKind::WritePort)
+        .then(|| "a memory op is not legal".to_owned())
+}
+
+/// What the `sroa` stage does not allow beside the memory ops: `array_inject`, a `reg` of array
+/// type, an array value made by another op than `array_create`, a constant or `bitcast`, and an
+/// array value read by an op other than the array operand of an `array_get`.
+fn sroa_why(
+    ctx: &Ctx<'_>,
+    kind: OpKind,
+    o: u32,
+    array_result: bool,
+    other_use: &[bool],
+) -> Option<String> {
+    if kind == OpKind::ArrayInject {
+        Some("an `array_inject` is not legal".to_owned())
+    } else if kind == OpKind::Reg && array_result {
+        Some("a `reg` of array type is not legal".to_owned())
+    } else if array_result && !matches!(kind, OpKind::ArrayCreate | OpKind::Const | OpKind::Bitcast)
+    {
+        Some("an array value is made by `array_create`, a constant or `bitcast` only".to_owned())
+    } else if ctx
+        .results_of(o)
+        .any(|r| ctx.elem(r) != 0 && other_use[r as usize])
+    {
+        Some(
+            "an array value is read by an op other than the array operand of `array_get`"
+                .to_owned(),
+        )
+    } else {
+        None
     }
 }
 
@@ -80,33 +119,21 @@ pub fn check_stage(ir: &WordIr, stage: Stage) -> Vec<Diagnostic> {
             let array_result = ctx.results_of(o).any(|r| ctx.elem(r) != 0);
             let array_operand = args.iter().any(|a| *a < ctx.values && ctx.elem(*a) != 0);
             let why: Option<String> = match stage {
+                Stage::MemoryMap => memory_why(kind),
                 Stage::Sroa => {
-                    if kind == OpKind::ArrayInject {
-                        Some("an `array_inject` is not legal".to_owned())
-                    } else if kind == OpKind::Reg && array_result {
-                        Some("a `reg` of array type is not legal".to_owned())
-                    } else if array_result
-                        && !matches!(kind, OpKind::ArrayCreate | OpKind::Const | OpKind::Bitcast)
-                    {
-                        Some("an array value is made by `array_create`, a constant or `bitcast` only".to_owned())
-                    } else if ctx
-                        .results_of(o)
-                        .any(|r| ctx.elem(r) != 0 && other_use[r as usize])
-                    {
-                        Some("an array value is read by an op other than the array operand of `array_get`".to_owned())
-                    } else {
-                        None
-                    }
+                    memory_why(kind).or_else(|| sroa_why(&ctx, kind, o, array_result, &other_use))
                 }
-                Stage::Expand => expand_why(kind, array_result, array_operand),
-                Stage::RefineUndef => {
+                Stage::Expand => {
+                    memory_why(kind).or_else(|| expand_why(kind, array_result, array_operand))
+                }
+                Stage::RefineUndef => memory_why(kind).or_else(|| {
                     expand_why(kind, array_result, array_operand).or_else(|| match kind {
                         OpKind::DontCare | OpKind::Freeze => {
                             Some("`dontcare` and `freeze` are not legal".to_owned())
                         }
                         _ => None,
                     })
-                }
+                }),
             };
             if let Some(why) = why {
                 ctx.fault(

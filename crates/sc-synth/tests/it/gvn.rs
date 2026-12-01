@@ -626,7 +626,7 @@ fn memory_module() -> B {
         rows: 4,
         width: 3,
     });
-    for _ in 0..2 {
+    for priority in 0..2 {
         b.op(OpSpec::WritePort {
             mem,
             clk,
@@ -634,6 +634,7 @@ fn memory_module() -> B {
             en,
             data: d,
             mask: k,
+            priority,
         });
     }
     let r0 = b.op(OpSpec::ReadPort { mem, addr: a });

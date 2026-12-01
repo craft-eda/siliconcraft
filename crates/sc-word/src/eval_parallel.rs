@@ -337,7 +337,7 @@ fn step(n: &Node, a: &[Lanes<'_>], out: &mut Out) {
                 out.c[at..at + wa[0]].copy_from_slice(x.care);
             }
         }
-        OpKind::ArrayGet => {
+        OpKind::ArrayGet | OpKind::ReadPort => {
             let full = all_of(a[1].care);
             let (low, high_zero) = index_split(a[1].bits, wa[0] / w);
             for i in 0..wa[0] / w {
@@ -490,6 +490,8 @@ fn step(n: &Node, a: &[Lanes<'_>], out: &mut Out) {
         | OpKind::Reg
         | OpKind::Latch
         | OpKind::ClockGate
+        | OpKind::Memory
+        | OpKind::WritePort
         | OpKind::Inst => unreachable!("{} is not evaluated by step", n.kind.name()),
     }
 }
@@ -763,6 +765,64 @@ pub fn latch_next_lanes(
 ) -> Result<LaneVal, Diagnostic> {
     let r = Reader::new(ir, op, OpKind::Latch, "latch_next", vals)?;
     Ok(select_val(r.arg(0)?, r.arg(1)?, r.present()?))
+}
+
+/// [`memory_next`](super::memory_next) on 64 patterns: the contents of a `memory` after the next
+/// rising clock edge, from its `write_port` ops `ports` in priority order
+/// ([`write_ports`](super::write_ports)). `vals` is the result of [`ParallelEvaluator::eval`].
+///
+/// # Errors
+/// `WRD0303` when `mem` is not a `memory` or a port is not a `write_port`, `WRD0301` when `vals`
+/// lacks a value that the formula reads.
+pub fn memory_next_lanes(
+    ir: &WordIr,
+    mem: OpId,
+    ports: &[OpId],
+    vals: &PlaneVals<'_>,
+) -> Result<LaneVal, Diagnostic> {
+    let m = Reader::new(ir, mem, OpKind::Memory, "memory_next", vals)?;
+    let present = m.present()?;
+    let crate::ty::Ty::Array { len, elem } = ir.value_ty(m.out) else {
+        return Err(Diagnostic::new(
+            WRD0303,
+            format!("memory_next needs a memory of rows, and {mem} has no rows"),
+        ));
+    };
+    let (rows, w) = (len as usize, elem as usize);
+    let mut state = LaneVal {
+        bits: present.bits.to_vec(),
+        care: present.care.to_vec(),
+    };
+    let mut ordered = ports.to_vec();
+    ordered.sort_by_key(|p| (ir.op_attr(*p)[0], p.raw()));
+    for p in &ordered {
+        let r = Reader::new(ir, *p, OpKind::WritePort, "memory_next", vals)?;
+        let (addr, en, data, mask) = (r.arg(2)?, r.arg(3)?, r.arg(4)?, r.arg(5)?);
+        // A port whose enable is 0 in every pattern changes nothing.
+        if en.care[0] & !en.bits[0] == ALL {
+            continue;
+        }
+        let full = all_of(addr.care);
+        let (low, high_zero) = index_split(addr.bits, rows);
+        let en1 = en.care[0] & en.bits[0];
+        let en0 = en.care[0] & !en.bits[0];
+        for i in 0..rows {
+            let hot = full & high_zero & index_is(low, i);
+            for k in 0..w {
+                let (mk1, mk0) = (mask.care[k] & mask.bits[k], mask.care[k] & !mask.bits[k]);
+                let wd = hot & en1 & mk1;
+                let nw = en0 | mk0 | (full & !hot);
+                let maybe = !(wd | nw);
+                let at = i * w + k;
+                let (ob, oc) = (state.bits[at], state.care[at]);
+                let (db, dc) = (data.bits[k], data.care[k]);
+                let c = (wd & dc) | (nw & oc) | (maybe & oc & dc & !(ob ^ db));
+                state.care[at] = c;
+                state.bits[at] = ((wd & db) | (nw & ob) | (maybe & ob)) & c;
+            }
+        }
+    }
+    Ok(state)
 }
 
 #[cfg(test)]

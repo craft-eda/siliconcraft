@@ -65,7 +65,10 @@ impl Printer<'_> {
             out.push_str(" = ");
         }
         out.push_str(kind_text(kind));
-        if matches!(kind, OpKind::Reg | OpKind::Latch | OpKind::ClockGate) {
+        if matches!(
+            kind,
+            OpKind::Reg | OpKind::Latch | OpKind::ClockGate | OpKind::Memory
+        ) {
             out.push(' ');
             quote(string(ir, attr[1]), out);
         }
@@ -97,6 +100,14 @@ impl Printer<'_> {
                 let _ = write!(out, " {}", hex(ir.const_bits(op).words()));
             }
             OpKind::DontCare => {}
+            OpKind::WritePort => {
+                let _ = write!(out, " {} prio {}", self.list(&args), attr[0]);
+            }
+            OpKind::Memory => {
+                if attr[0] & REG_KEEP != 0 {
+                    out.push_str(" keep");
+                }
+            }
             OpKind::Icmp => {
                 let pred = Pred::from_code(attr[0])
                     .map_or_else(|| format!("bad{}", attr[0]), |p| pred_text(p).to_owned());
@@ -121,18 +132,7 @@ impl Printer<'_> {
                     out.push_str(" keep");
                 }
             }
-            OpKind::Inst => {
-                out.push(' ');
-                let callee = WModuleId::new(attr[0]);
-                if callee.raw() < ir.modules_alive.len() {
-                    quote(ir.module_name(callee), out);
-                } else {
-                    quote("", out);
-                }
-                out.push(' ');
-                quote(string(ir, attr[1]), out);
-                let _ = write!(out, " ({})", self.list(&args));
-            }
+            OpKind::Inst => self.inst(op, &args, out),
             _ => {
                 let _ = write!(out, " {}", self.list(&args));
             }
@@ -152,6 +152,22 @@ impl Printer<'_> {
             loc(s.file, s.start, s.end, out);
         }
         out.push('\n');
+    }
+
+    /// The callee, the instance name and the arguments of an `inst`.
+    fn inst(&self, op: OpId, args: &[ValueId], out: &mut String) {
+        let ir = self.ir;
+        let attr = ir.op_attr(op);
+        out.push(' ');
+        let callee = WModuleId::new(attr[0]);
+        if callee.raw() < ir.modules_alive.len() {
+            quote(ir.module_name(callee), out);
+        } else {
+            quote("", out);
+        }
+        out.push(' ');
+        quote(string(ir, attr[1]), out);
+        let _ = write!(out, " ({})", self.list(args));
     }
 
     /// The `inout` ports of a module and its attach entries, after the ops.

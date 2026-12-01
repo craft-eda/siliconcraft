@@ -84,6 +84,18 @@ pub const WRD0141: Code = Code::error("WRD0141");
 pub const WRD0142: Code = Code::error("WRD0142");
 /// An array type is not valid.
 pub const WRD0143: Code = Code::error("WRD0143");
+/// The value of a memory is read by an op that is no port op, or not as its memory operand.
+pub const WRD0150: Code = Code::error("WRD0150");
+/// The memory operand of a port op is not the value of a memory.
+pub const WRD0151: Code = Code::error("WRD0151");
+/// The write ports of one memory have different clocks.
+pub const WRD0152: Code = Code::error("WRD0152");
+/// A memory has no name, or a name that another memory of its module has.
+pub const WRD0153: Code = Code::error("WRD0153");
+/// The result of a memory is not an array type.
+pub const WRD0154: Code = Code::error("WRD0154");
+/// The priorities of the write ports of one memory do not rise in the order of the ops.
+pub const WRD0155: Code = Code::error("WRD0155");
 /// A syntax error in the text form.
 pub const WRD0201: Code = Code::error("WRD0201");
 /// A name in the text form is not defined.
@@ -281,7 +293,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WRD0140,
         summary: "op or type not legal at this stage",
-        explanation: "A stage of the pipeline lists the ops and types that may still exist after it (`verify::check_stage`): after `sroa` an array value exists only as the array operand of an `array_get` (made by `array_create`, a constant of array type or a `bitcast`), and there is no `array_inject` and no `reg` of array type; after the expand passes there is no array type, no array op and no `bitcast` to or from an array; after `refine_undef` there is no `dontcare` and no `freeze`. The message names the op, the stage and the rule. Run the pass of the stage, or remove the op. Severity: error.",
+        explanation: "A stage of the pipeline lists the ops and types that may still exist after it (`verify::check_stage`): after `memory_map` there is no `memory`, `read_port` or `write_port`; after `sroa` an array value exists only as the array operand of an `array_get` (made by `array_create`, a constant of array type or a `bitcast`), and there is no `array_inject` and no `reg` of array type; after the expand passes there is no array type, no array op and no `bitcast` to or from an array; after `refine_undef` there is no `dontcare` and no `freeze`. The message names the op, the stage and the rule. Run the pass of the stage, or remove the op. Severity: error.",
     },
     CodeInfo {
         code: WRD0141,
@@ -297,6 +309,36 @@ pub const CODES: &[CodeInfo] = &[
         code: WRD0143,
         summary: "array type not valid",
         explanation: "An array type `!array<N x iW>` has no element (`N` or `W` is 0), has more than 16777216 bits in all (`N * W`), or a value whose element width does not divide its width. The message names the op and the sizes. Severity: error.",
+    },
+    CodeInfo {
+        code: WRD0150,
+        summary: "a memory is read by an op other than a port op",
+        explanation: "The value of a `word.memory` is a handle that names the memory: its type is `!array<N x iW>` for `N` rows of `W` bits, and only the first operand of a `word.read_port` or a `word.write_port` may read it (`verify`, `WordIr::add_op`). A port op takes it in no other place. Any other op (an `array_get`, a `mux`, a `reg`, an `output`) cannot read the contents of a memory; read a row with a `read_port`. The message names the op and the value. Severity: error.",
+    },
+    CodeInfo {
+        code: WRD0151,
+        summary: "the memory operand of a port op is not a memory",
+        explanation: "The first operand of a `word.read_port` or `word.write_port` is the value of a `word.memory` of the same module. The message names the port op and the operand. Severity: error.",
+    },
+    CodeInfo {
+        code: WRD0152,
+        summary: "write ports of one memory have different clocks",
+        explanation: "The `word.write_port` ops of one memory all take the same clock value (the same value of the module, not merely the same clock net), so the state of the memory is one set of rows that one clock updates, and the priorities of the ports are one order. A memory written at two clocks needs two memories. The message names the memory and the two ports. Severity: error.",
+    },
+    CodeInfo {
+        code: WRD0153,
+        summary: "memory name empty or used twice",
+        explanation: "A `word.memory` has a name that is not empty and that no other memory of its module has: a memory is paired by its name when two designs are compared. The message names the memory and, for a repeated name, the first memory with it. Severity: error.",
+    },
+    CodeInfo {
+        code: WRD0154,
+        summary: "the result of a memory is not an array",
+        explanation: "A `word.memory` has one result, of the type `!array<N x iW>`: `N` rows of `W` bits, at least one row, at most 2^24 bits in all. The text form `%m = memory \"name\" : i8` gives the type of an integer, which has no rows. The message names the memory and the type. Severity: error.",
+    },
+    CodeInfo {
+        code: WRD0155,
+        summary: "write port priorities do not rise in op order",
+        explanation: "Each `word.write_port` carries a priority, its first attribute word, and the ports of one memory apply in the order of their priorities: the higher one wins where two write one bit. The priorities of a memory rise strictly in the order of its ports in the module, so an edit that moves or rebuilds a port out of its place, or gives two ports one priority, is found. The message names the memory and the two ports. Severity: error.",
     },
     CodeInfo {
         code: WRD0122,
@@ -430,6 +472,6 @@ mod tests {
                 c.code.as_str()
             );
         }
-        assert_eq!(seen.len(), 50);
+        assert_eq!(seen.len(), 56);
     }
 }

@@ -16,6 +16,9 @@
 //! - `input`, `output`, `reg`, `latch`, `clock_gate`, `inst`, `tristate` and `dontcare` have no
 //!   key: a port, a state element and an instance is one object, and each `dontcare` is its own
 //!   free choice.
+//! - `memory`, `read_port` and `write_port` have no key either: a memory is state, the write ports
+//!   of one memory apply in the order of their ops (two equal ports are not one), and a read port
+//!   is opaque until a pass states when two reads of one memory are one value.
 //!
 //! [`number_module`] numbers one module without changing it and returns what to replace. The
 //! values on a word cycle, and the values that read them, get no number (the ops of a cycle have
@@ -89,6 +92,9 @@ pub fn is_numbered(k: OpKind) -> bool {
         | OpKind::ArrayGet
         | OpKind::ArrayInject
         | OpKind::Bitcast
+        | OpKind::Memory
+        | OpKind::ReadPort
+        | OpKind::WritePort
         | OpKind::Tristate
         | OpKind::Reg
         | OpKind::Latch

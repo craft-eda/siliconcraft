@@ -256,6 +256,7 @@ impl<'a> P<'a> {
         let (args, extra) = self.operands(kind, library)?;
         let want = match kind {
             OpKind::Output => Some(usize::from(library)),
+            OpKind::WritePort => Some(0),
             OpKind::Inst => None,
             _ => Some(1),
         };
@@ -440,10 +441,6 @@ impl<'a> P<'a> {
             }
             OpKind::Zext | OpKind::Sext => (self.c.values_n(1)?, Extra::None),
             OpKind::Mux => (self.c.values_n(3)?, Extra::None),
-            OpKind::ClockGate => {
-                let (name, _) = self.c.string("the clock gate name")?;
-                (self.c.values_n(3)?, Extra::Seq(name, 0))
-            }
             OpKind::Tristate => (self.c.values_n(2)?, Extra::None),
             OpKind::OnehotMux => {
                 let array = self.c.is_ident("array");
@@ -452,15 +449,17 @@ impl<'a> P<'a> {
                 }
                 (self.c.values()?, Extra::Num(u32::from(array)))
             }
-            OpKind::Latch => {
-                let (name, _) = self.c.string("the latch name")?;
-                let args = self.c.values_n(2)?;
-                let mut flags = 0;
-                if self.c.is_ident("keep") {
-                    self.c.pos += 1;
-                    flags |= REG_KEEP;
+            OpKind::ClockGate | OpKind::Latch | OpKind::Memory => self.named_state(kind)?,
+            OpKind::WritePort => {
+                let args = self.c.values_n(6)?;
+                let t = self.c.bump();
+                if t.tok != Tok::Ident || self.c.text(t.span) != "prio" {
+                    return self
+                        .c
+                        .fail(t.span, "expected `prio` and the priority of the port");
                 }
-                (args, Extra::Seq(name, flags))
+                let (n, _) = self.c.dec("the priority")?;
+                (args, Extra::Num(n))
             }
             OpKind::Reg => self.reg()?,
             OpKind::Inst => {
@@ -484,6 +483,27 @@ impl<'a> P<'a> {
             }
             _ => (self.c.values()?, Extra::None),
         })
+    }
+
+    /// The operands of a clock gate, a latch and a memory: a name, the values and the keep flag.
+    fn named_state(&mut self, kind: OpKind) -> R<(Vec<Name<'a>>, Extra)> {
+        let what = match kind {
+            OpKind::ClockGate => "the clock gate name",
+            OpKind::Latch => "the latch name",
+            _ => "the memory name",
+        };
+        let (name, _) = self.c.string(what)?;
+        let args = match kind {
+            OpKind::ClockGate => self.c.values_n(3)?,
+            OpKind::Latch => self.c.values_n(2)?,
+            _ => vec![],
+        };
+        let mut flags = 0;
+        if kind != OpKind::ClockGate && self.c.is_ident("keep") {
+            self.c.pos += 1;
+            flags |= REG_KEEP;
+        }
+        Ok((args, Extra::Seq(name, flags)))
     }
 
     fn reg(&mut self) -> R<(Vec<Name<'a>>, Extra)> {

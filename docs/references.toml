@@ -191,6 +191,18 @@ venue = "LLVM CIRCT, include/circt/Dialect/HW/HWAggregates.td"
 url = "https://github.com/llvm/circt/blob/59b984a55383732e1b15eb5924c66b306574b21c/include/circt/Dialect/HW/HWAggregates.td"
 note = "Commit 59b984a55383732e1b15eb5924c66b306574b21c"
 
+[circt-seq]
+title = "SeqOps.td - Seq ops (seq.firmem, seq.firmem.read_port, seq.firmem.write_port)"
+venue = "LLVM CIRCT, include/circt/Dialect/Seq/SeqOps.td"
+url = "https://github.com/llvm/circt/blob/59b984a55383732e1b15eb5924c66b306574b21c/include/circt/Dialect/Seq/SeqOps.td"
+note = "Commit 59b984a55383732e1b15eb5924c66b306574b21c"
+
+[yosys-mem]
+title = "kernel/mem.h (struct MemRd, struct MemWr: priority_mask, per-bit en)"
+venue = "YosysHQ/yosys, kernel/mem.h"
+url = "https://github.com/YosysHQ/yosys/blob/9e75a4385e78fcbeb8a4699e1615454ddcebbb2f/kernel/mem.h"
+note = "Commit 9e75a4385e78fcbeb8a4699e1615454ddcebbb2f"
+
 # Placement
 
 [eplace15]

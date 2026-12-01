@@ -356,12 +356,12 @@ fn load(
         let kind = *ops_kind.get(i);
         let [_, n_results] = *ops_results.get(i);
         let [_, n_args] = *ops_args.get(i);
-        // An output has a driver and no result, except in a library module, where it has a
+        // An output and a write port have no result; an output has a driver, except in a library module, where it has a
         // result (its width) and no driver.
         let library = *modules_library.get(*ops_module.get(i));
         let want_results = match kind {
             OpKind::Output if library => Some(1),
-            OpKind::Output => Some(0),
+            OpKind::Output | OpKind::WritePort => Some(0),
             OpKind::Inst => None,
             _ => Some(1),
         };
@@ -380,6 +380,9 @@ fn load(
                     n(OPS_ATTR),
                     "an instance names a module or string out of range",
                 ));
+            }
+            OpKind::Memory if a1 >= n_str => {
+                return Err(r.malformed(n(OPS_ATTR), "a memory name is not a string of the pool"));
             }
             OpKind::Reg | OpKind::Latch | OpKind::ClockGate => {
                 // The name lists the bits of the op. A file of an older layout holds the

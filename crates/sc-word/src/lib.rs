@@ -36,7 +36,8 @@ pub use codes::CODES;
 pub use decoders::{DecoderGroup, decoder_groups};
 pub use eval::{
     Evaluator, GateNext, LaneVal, Lanes, ParallelEvaluator, PlaneVals, Val, clock_gate_next,
-    eval_comb, latch_next, latch_next_lanes, refines, reg_next, reg_next_lanes,
+    eval_comb, latch_next, latch_next_lanes, memory_next, memory_next_lanes, refines, reg_next,
+    reg_next_lanes, write_ports,
 };
 pub use ext::{WORD, WORD_GOLDEN};
 pub use facts::{FactRule, Facts};
@@ -66,6 +67,8 @@ mod attach_tests;
 mod eval_care_tests;
 #[cfg(test)]
 mod eval_tests;
+#[cfg(test)]
+mod memory_tests;
 #[cfg(test)]
 mod tests;
 

@@ -88,11 +88,17 @@ pub enum OpKind {
     ArrayInject = 102,
     /// The same bits as another type.
     Bitcast = 103,
+    /// A memory of equal rows: state with write ports and read ports.
+    Memory = 110,
+    /// A combinational read of one row of a memory.
+    ReadPort = 111,
+    /// A write of one row of a memory at the clock edge.
+    WritePort = 112,
 }
 
 impl OpKind {
     /// Every kind, in code order.
-    pub const ALL: [OpKind; 40] = [
+    pub const ALL: [OpKind; 43] = [
         OpKind::Input,
         OpKind::Output,
         OpKind::Const,
@@ -133,6 +139,9 @@ impl OpKind {
         OpKind::ArrayGet,
         OpKind::ArrayInject,
         OpKind::Bitcast,
+        OpKind::Memory,
+        OpKind::ReadPort,
+        OpKind::WritePort,
     ];
 
     /// The pinned code.
@@ -191,6 +200,9 @@ impl OpKind {
             OpKind::ArrayGet => "word.array_get",
             OpKind::ArrayInject => "word.array_inject",
             OpKind::Bitcast => "word.bitcast",
+            OpKind::Memory => "word.memory",
+            OpKind::ReadPort => "word.read_port",
+            OpKind::WritePort => "word.write_port",
         }
     }
 }
@@ -414,6 +426,47 @@ pub enum OpSpec<'a> {
         /// The result type.
         to: Ty,
     },
+    /// A memory: `rows` rows of `width` bits and no port yet. Its value is the handle that the
+    /// port ops name, of the type `!array<rows x iwidth>` (the contents, row 0 in the lowest
+    /// bits); no other op reads it.
+    Memory {
+        /// The name of the memory, unique among the memories of the module.
+        name: &'a str,
+        /// The number of rows, at least 1.
+        rows: u32,
+        /// The width of a row in bits.
+        width: u32,
+    },
+    /// A combinational read of the row `addr` of a memory. An address of at least the number
+    /// of rows gives a free value.
+    ReadPort {
+        /// The memory.
+        mem: ValueId,
+        /// The address, an integer of any width.
+        addr: ValueId,
+    },
+    /// A write at the rising edge of `clk`: when `en` is 1, the bits of row `addr` that `mask`
+    /// selects take the bits of `data`. An address of at least the number of rows writes
+    /// nothing. The write ports of one memory apply in the order of their `priority`, so the
+    /// higher one wins where two write the same bit. The op has no result.
+    WritePort {
+        /// The memory.
+        mem: ValueId,
+        /// The clock, one bit; the same value for every write port of a memory.
+        clk: ValueId,
+        /// The address, an integer of any width.
+        addr: ValueId,
+        /// The enable, one bit.
+        en: ValueId,
+        /// The data, one row wide.
+        data: ValueId,
+        /// The per-bit write mask, one row wide: a bit of 1 writes that bit of the row.
+        mask: ValueId,
+        /// The priority of the port among the write ports of its memory: a later (higher)
+        /// port wins where two write one bit. The priorities of a memory rise strictly in the
+        /// order of its ports (`WRD0155`).
+        priority: u32,
+    },
     /// A tri-state driver.
     Tristate {
         /// The enable, one bit.
@@ -515,6 +568,9 @@ mod tests {
             (101, ArrayGet, "word.array_get"),
             (102, ArrayInject, "word.array_inject"),
             (103, Bitcast, "word.bitcast"),
+            (110, Memory, "word.memory"),
+            (111, ReadPort, "word.read_port"),
+            (112, WritePort, "word.write_port"),
         ];
         assert_eq!(OpKind::ALL.len(), table.len());
         for (i, (code, kind, name)) in table.iter().enumerate() {
@@ -523,7 +579,7 @@ mod tests {
             assert_eq!(kind.name(), *name);
             assert_eq!(OpKind::ALL[i], *kind);
         }
-        for code in [0, 6, 18, 27, 104, 255] {
+        for code in [0, 6, 18, 27, 104, 109, 113, 255] {
             assert_eq!(OpKind::from_code(code), None, "{code}");
         }
         for code in 0..=u8::MAX {

@@ -12,7 +12,8 @@ use sc_db::tables::DpRegionTable;
 
 use crate::codes::{
     WRD0101, WRD0102, WRD0103, WRD0105, WRD0106, WRD0107, WRD0108, WRD0109, WRD0112, WRD0113,
-    WRD0116, WRD0117, WRD0118, WRD0119, WRD0120, WRD0121, WRD0131, WRD0142, WRD0143,
+    WRD0116, WRD0117, WRD0118, WRD0119, WRD0120, WRD0121, WRD0131, WRD0142, WRD0143, WRD0150,
+    WRD0151, WRD0152, WRD0153, WRD0154, WRD0155,
 };
 use crate::ids::{MAX_WIDTH, OpId, StrId};
 use crate::ir::{PORT_VECTOR, REG_KEEP, Role, WordIr, check_reg_flags};
@@ -202,6 +203,12 @@ impl<'a> Ctx<'a> {
         Ok(*self.ir.values_width.get(v))
     }
 
+    /// Whether value `v` is the result of a `memory` op; `v` is in range.
+    pub(crate) fn is_memory_value(&self, v: u32) -> bool {
+        let op = *self.ir.values_op.get(v);
+        op < self.ops && *self.ir.ops_kind.get(op) == OpKind::Memory
+    }
+
     /// The element width of value `v` (0 for an integer); `v` is in range.
     pub(crate) fn elem(&self, v: u32) -> u32 {
         *self.ir.values_elem.get(v)
@@ -259,6 +266,7 @@ pub fn verify(ir: &WordIr, dp_regions: &DpRegionTable, opts: &VerifyOptions<'_>)
     }
     check_ports(&ctx, &mut sink);
     check_seq_names(&ctx, &mut sink);
+    check_memories(&ctx, &mut sink);
     check_library(&ctx, &mut sink);
     check_regions(&ctx, dp_regions, &mut sink);
     wires::check(&ctx, &mut sink);
@@ -545,6 +553,75 @@ fn check_seq_names(ctx: &Ctx<'_>, sink: &mut Sink) {
     }
 }
 
+/// What the check of the write ports of one memory has seen: the first port, its clock, and the
+/// last port with its priority.
+type PortSeen = (u32, u32, Option<(u32, u32)>);
+
+/// The memories of one module have names that are not empty and not shared, and the write ports
+/// of one memory have one clock.
+fn check_memories(ctx: &Ctx<'_>, sink: &mut Sink) {
+    let ir = ctx.ir;
+    for m in 0..ctx.mods {
+        let mut names: BTreeMap<&str, u32> = BTreeMap::new();
+        // Per memory value: the first write port, its clock, and the last port with its priority.
+        let mut clocks: BTreeMap<u32, PortSeen> = BTreeMap::new();
+        for &o in &ctx.ops_by_module[m as usize] {
+            match *ir.ops_kind.get(o) {
+                OpKind::Memory => {
+                    let s = ir.ops_attr.get(o)[1];
+                    let name = ir.str(StrId::new(s));
+                    if name.is_empty() {
+                        ctx.fault(sink, o, WRD0153, format!("wop#{o} has no name"));
+                    } else if let Some(first) = names.insert(name, o) {
+                        ctx.fault(
+                            sink,
+                            o,
+                            WRD0153,
+                            format!("the name {name:?} of wop#{o} is the name of wop#{first}"),
+                        );
+                    }
+                }
+                OpKind::WritePort => {
+                    let Some(args) = ctx.args_of(o) else { continue };
+                    let ok = |i: usize| args.get(i).is_some_and(|v| *v < ctx.values);
+                    if !ok(0) || !ok(1) || !ctx.is_memory_value(args[0]) {
+                        continue;
+                    }
+                    let prio = ir.ops_attr.get(o)[0];
+                    let seen = clocks.entry(args[0]).or_insert((o, args[1], None));
+                    let first = (seen.0, seen.1);
+                    if let Some((last_op, last_prio)) = seen.2
+                        && prio <= last_prio
+                    {
+                        ctx.fault(
+                            sink,
+                            o,
+                            WRD0155,
+                            format!(
+                                "wop#{o} writes wval#{} with the priority {prio}, and wop#{last_op}, before it, has {last_prio}",
+                                args[0]
+                            ),
+                        );
+                    }
+                    seen.2 = Some((o, prio));
+                    if first.1 != args[1] {
+                        ctx.fault(
+                            sink,
+                            o,
+                            WRD0152,
+                            format!(
+                                "wop#{o} writes wval#{} at the clock wval#{}, and wop#{} writes it at wval#{}",
+                                args[0], args[1], first.0, first.1
+                            ),
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 /// A library module holds ports only.
 fn check_library(ctx: &Ctx<'_>, sink: &mut Sink) {
     for m in 0..ctx.mods {
@@ -644,7 +721,8 @@ fn check_regions(ctx: &Ctx<'_>, table: &DpRegionTable, sink: &mut Sink) {
 /// The number of operands of a kind: `(min, max)`. `None` for `reg` and `inst`.
 fn arity(kind: OpKind) -> Option<(usize, usize)> {
     Some(match kind {
-        OpKind::Input | OpKind::Const | OpKind::DontCare => (0, 0),
+        OpKind::Input | OpKind::Const | OpKind::DontCare | OpKind::Memory => (0, 0),
+        OpKind::WritePort => (6, 6),
         OpKind::ArrayCreate => (1, usize::MAX),
         OpKind::Output
         | OpKind::Neg
@@ -671,6 +749,7 @@ fn arity(kind: OpKind) -> Option<(usize, usize)> {
         | OpKind::Icmp
         | OpKind::Tristate
         | OpKind::ArrayGet
+        | OpKind::ReadPort
         | OpKind::Latch => (2, 2),
         OpKind::Mux | OpKind::ClockGate | OpKind::ArrayInject => (3, 3),
         OpKind::OnehotMux => (3, usize::MAX),
@@ -770,7 +849,7 @@ fn check_op(ctx: &Ctx<'_>, sink: &mut Sink, o: u32) {
     let result_count = declared as usize;
     let want_results = match kind {
         OpKind::Output if library => Some(1),
-        OpKind::Output => Some(0),
+        OpKind::Output | OpKind::WritePort => Some(0),
         OpKind::Inst => None,
         _ => Some(1),
     };
@@ -853,7 +932,21 @@ fn check_op(ctx: &Ctx<'_>, sink: &mut Sink, o: u32) {
     let Some(w) = all_widths else {
         return;
     };
+    for (i, a) in args.iter().enumerate() {
+        if ctx.is_memory_value(*a) && !(crate::ir::takes_memory(kind) && i == 0) {
+            ctx.fault(
+                sink,
+                o,
+                WRD0150,
+                format!(
+                    "{}: operand {i} wval#{a} is the value of a memory, which only a port op reads, as its first operand",
+                    kind.name()
+                ),
+            );
+        }
+    }
     check_types(ctx, sink, o, &args, &w, rw);
+    check_memory_ops(ctx, sink, o, &args, &w, rw);
     let name = kind.name();
     let r = rw.unwrap_or(0);
     let has_result = rw.is_some();
@@ -1047,6 +1140,7 @@ fn check_types(ctx: &Ctx<'_>, sink: &mut Sink, o: u32, args: &[u32], w: &[u32], 
     let array_result = matches!(
         kind,
         OpKind::Const
+            | OpKind::Memory
             | OpKind::ArrayCreate
             | OpKind::ArrayInject
             | OpKind::Bitcast
@@ -1078,6 +1172,78 @@ fn check_types(ctx: &Ctx<'_>, sink: &mut Sink, o: u32, args: &[u32], w: &[u32], 
     }
     if let Some(r) = rw {
         check_array_ops(ctx, sink, o, &el, res_elem, w, r);
+    }
+}
+
+/// The rules of `memory`, `read_port` and `write_port`: the result type of a memory, and for a
+/// port op the memory operand, the integer operands and the widths against the row width.
+fn check_memory_ops(
+    ctx: &Ctx<'_>,
+    sink: &mut Sink,
+    o: u32,
+    args: &[u32],
+    w: &[u32],
+    rw: Option<u32>,
+) {
+    let kind = *ctx.ir.ops_kind.get(o);
+    let name = kind.name();
+    if kind == OpKind::Memory {
+        if let Some(r) = ctx.results_of(o).next()
+            && ctx.elem(r) == 0
+        {
+            ctx.fault(
+                sink,
+                o,
+                WRD0154,
+                format!(
+                    "{name}: the result wval#{r} is an integer of {} bits, not an array of rows",
+                    ctx.ir.values_width.get(r)
+                ),
+            );
+        }
+        return;
+    }
+    if !crate::ir::takes_memory(kind) {
+        return;
+    }
+    if !ctx.is_memory_value(args[0]) {
+        ctx.fault(
+            sink,
+            o,
+            WRD0151,
+            format!(
+                "{name}: operand 0 wval#{} is not the value of a memory",
+                args[0]
+            ),
+        );
+        return;
+    }
+    let row = ctx.elem(args[0]);
+    if args[1..]
+        .iter()
+        .any(|a| ctx.elem(*a) != 0 && !ctx.is_memory_value(*a))
+    {
+        ctx.fault(
+            sink,
+            o,
+            WRD0142,
+            format!("{name}: an address, clock, enable, data or mask is an array"),
+        );
+        return;
+    }
+    let bad = match kind {
+        OpKind::ReadPort => rw.is_some_and(|r| r != row),
+        _ => w[1] != 1 || w[3] != 1 || w[4] != row || w[5] != row,
+    };
+    if bad {
+        ctx.fault(
+            sink,
+            o,
+            WRD0101,
+            format!(
+                "{name}: operand widths {w:?} and result width {rw:?} against rows of {row} bits (a clock and an enable have 1 bit, data, mask and the result the row width)"
+            ),
+        );
     }
 }
 

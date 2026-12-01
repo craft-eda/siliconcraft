@@ -30,6 +30,8 @@ fn pulls(k: OpKind) -> bool {
     !matches!(
         k,
         OpKind::Reg
+            | OpKind::Memory
+            | OpKind::WritePort
             | OpKind::Latch
             | OpKind::ClockGate
             | OpKind::Inst

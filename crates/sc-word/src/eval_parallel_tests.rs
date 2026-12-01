@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 
 use super::*;
 use crate::bits::Bits;
-use crate::eval::{Val, latch_next, reg_next};
+use crate::eval::{Val, latch_next, memory_next, reg_next, write_ports};
 use crate::op::{OpSpec, Reset, ResetKind};
 use crate::ty::Ty;
 
@@ -46,6 +46,10 @@ struct Gen {
     vals: Vec<(ValueId, u32)>,
     kinds: BTreeSet<u8>,
     names: u32,
+    /// The memories made so far, each with the clock of its write ports.
+    memories: Vec<(ValueId, ValueId)>,
+    /// The write ports made so far: the priority of the next one, rising for every memory.
+    ports_made: u32,
 }
 
 fn bits_of(width: u32, words: &[u32]) -> Bits {
@@ -83,6 +87,8 @@ impl Gen {
             vals: Vec::new(),
             kinds: BTreeSet::new(),
             names: 0,
+            memories: Vec::new(),
+            ports_made: 0,
         };
         for _ in 0..3 {
             g.input(1);
@@ -427,6 +433,61 @@ impl Gen {
         }
     }
 
+    /// One random memory op: a memory of 1 to 6 rows of up to 40 bits, a read port or a write
+    /// port of one of them, with addresses of 1 to 5 bits so that addresses in and out of range
+    /// both occur. The write ports of a memory share its clock.
+    fn memory_step(&mut self) {
+        let pick = |g: &mut Gen| {
+            let n = u32::try_from(g.memories.len()).ok().filter(|n| *n > 0)?;
+            Some(g.memories[g.rng.below(n) as usize])
+        };
+        match self.rng.below(6) {
+            0 => {
+                let rows = 1 + self.rng.below(6);
+                let width = [1, 2, 3, 8, 33, 40][self.rng.below(6) as usize];
+                let Some(clk) = self.pick_w(1) else { return };
+                let name = self.name("mem");
+                let spec = OpSpec::Memory {
+                    name: &name,
+                    rows,
+                    width,
+                };
+                if let Some(mem) = self.add(spec) {
+                    self.memories.push((mem, clk));
+                }
+            }
+            1 | 2 => {
+                if let (Some((mem, _)), Some(addr)) = (pick(self), self.index()) {
+                    self.add(OpSpec::ReadPort { mem, addr });
+                }
+            }
+            _ => {
+                let Some((mem, clk)) = pick(self) else { return };
+                let Ty::Array { elem, .. } = self.ir.value_ty(mem) else {
+                    return;
+                };
+                if let (Some(addr), Some(en), Some(data), Some(mask)) = (
+                    self.index(),
+                    self.pick_w(1),
+                    self.pick_w(elem),
+                    self.pick_w(elem),
+                ) {
+                    self.ports_made += 1;
+                    let priority = self.ports_made;
+                    self.add(OpSpec::WritePort {
+                        mem,
+                        clk,
+                        addr,
+                        en,
+                        data,
+                        mask,
+                        priority,
+                    });
+                }
+            }
+        }
+    }
+
     fn register(&mut self, d: ValueId) {
         let w = self.width(d);
         let Some(clk) = self.pick_w(1) else { return };
@@ -470,7 +531,11 @@ impl Gen {
             .filter(|v| {
                 matches!(
                     self.ir.op_kind(self.ir.value_op(*v)),
-                    OpKind::Input | OpKind::Reg | OpKind::Latch | OpKind::ClockGate
+                    OpKind::Input
+                        | OpKind::Reg
+                        | OpKind::Memory
+                        | OpKind::Latch
+                        | OpKind::ClockGate
                 )
             })
             .collect()
@@ -563,6 +628,10 @@ struct Seen {
     zero_divisor: u32,
     /// Shifts whose amount has a care mask that is neither full nor empty.
     partial_amount: u32,
+    /// Memories with at least one write port.
+    writes: u32,
+    /// Next contents of such a memory that are not fully defined.
+    partial_writes: u32,
 }
 
 /// Counts the corner cases that the operands of `op` hit in one pattern.
@@ -658,6 +727,26 @@ fn compare(
                 seen.partial += 1;
             }
         }
+        for (mem, ports) in write_ports(&g.ir, g.m) {
+            let have = memory_next_lanes(&g.ir, mem, &ports, &got).map_err(|d| d.message)?;
+            let want = memory_next(&g.ir, mem, &ports, &want).map_err(|d| d.message)?;
+            let have = Val {
+                bits: lane(&have.bits, l),
+                care: lane(&have.care, l),
+            };
+            if have != want {
+                return Err(format!(
+                    "pattern {l}: next contents of {mem} after {} ports, bits {:?} care {:?}, want bits {:?} care {:?}",
+                    ports.len(),
+                    have.bits,
+                    have.care,
+                    want.bits,
+                    want.care
+                ));
+            }
+            seen.writes += u32::from(!ports.is_empty());
+            seen.partial_writes += u32::from(!want.is_known());
+        }
         for op in g.ir.ops_of(g.m) {
             count_corners(&g.ir, op, &want, seen);
             let (par_next, ref_next) = match g.ir.op_kind(op) {
@@ -698,6 +787,9 @@ fn module(seed: u64) -> Gen {
         if i % 3 == 0 {
             g.array_step();
         }
+        if i % 3 == 1 {
+            g.memory_step();
+        }
     }
     g
 }
@@ -737,6 +829,12 @@ fn parallel_evaluator_equals_the_reference_on_random_modules() {
         seen.partial_amount >= 50,
         "shift amounts with partial care: {}",
         seen.partial_amount
+    );
+    assert!(seen.writes >= 2000, "memories with ports: {}", seen.writes);
+    assert!(
+        seen.partial_writes >= 100,
+        "contents that are not fully defined: {}",
+        seen.partial_writes
     );
 }
 

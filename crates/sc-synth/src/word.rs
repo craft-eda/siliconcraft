@@ -12,9 +12,12 @@
 //!   position among the instances for an `inst`), and the operand index;
 //! - each `reg` by what it does, not by its operands, so a pass may move logic between the data
 //!   and the controls of a register: its clock, its next state (`sc_word::reg_next`) and, for
-//!   an asynchronous reset, the reset signal and value, keyed by its name.
+//!   an asynchronous reset, the reset signal and value, keyed by its name;
+//! - each `memory` by what it does: the clock of its write ports and its next contents
+//!   (`sc_word::memory_next`, the ports applied by their priority), keyed by its name, so a
+//!   pass may move, merge or drop write ports as long as the contents stay.
 //!
-//! The free values of a pattern are the inputs (keyed by name) and the results of those four
+//! The free values of a pattern are the inputs (keyed by name) and the results of those five
 //! kinds of op (keyed by kind, position and result index). They get the same bits on both
 //! sides. Modules pair by name; library modules are not compared.
 
@@ -25,7 +28,7 @@ use sc_db::DpRegionTable;
 use sc_kernel::{Env, TaskKey};
 use sc_word::{
     Bits, Evaluator, OpId, OpKind, ResetKind, StrId, Val, ValueId, VerifyOptions, WModuleId,
-    WordIr, refines, reg_next, verify,
+    WordIr, memory_next, refines, reg_next, verify,
 };
 
 use crate::codes::{SYN0003, SYN0004};
@@ -114,11 +117,12 @@ impl Subject for WordSubject {
     }
 }
 
-/// Registers, latches, clock gates and instances: the ops whose results are free values.
+/// Registers, latches, clock gates, memories and instances: the ops whose results are free
+/// values.
 fn is_state(k: OpKind) -> bool {
     matches!(
         k,
-        OpKind::Reg | OpKind::Latch | OpKind::ClockGate | OpKind::Inst
+        OpKind::Reg | OpKind::Latch | OpKind::ClockGate | OpKind::Memory | OpKind::Inst
     )
 }
 
@@ -133,6 +137,8 @@ enum Key {
     RegPart(String, &'static str),
     /// The next state of a register.
     RegNext(String),
+    /// The next contents of a memory.
+    MemNext(String),
 }
 
 impl Key {
@@ -144,6 +150,7 @@ impl Key {
             Key::Operand(k, o, i) => format!("operand {i} of {k} {o:?}"),
             Key::RegPart(o, part) => format!("{part} of word.reg {o:?}"),
             Key::RegNext(o) => format!("next state of word.reg {o:?}"),
+            Key::MemNext(o) => format!("next contents of word.memory {o:?}"),
         }
     }
 }
@@ -156,12 +163,16 @@ struct Side {
     cuts: BTreeMap<Key, ValueId>,
     /// The registers whose next state is compared.
     regs: BTreeMap<Key, OpId>,
+    /// The memories whose next contents are compared, with their write ports in priority order.
+    mems: BTreeMap<Key, (OpId, Vec<OpId>)>,
 }
 
 fn side(ir: &WordIr, m: WModuleId) -> Side {
     let mut free = BTreeMap::new();
     let mut cuts = BTreeMap::new();
     let mut regs = BTreeMap::new();
+    let mut mems = BTreeMap::new();
+    let ports = ir.memory_ports(m);
     let mut ordinal: BTreeMap<&'static str, u32> = BTreeMap::new();
     for op in ir.ops_of(m) {
         let kind = ir.op_kind(op);
@@ -206,6 +217,20 @@ fn side(ir: &WordIr, m: WModuleId) -> Side {
                         }
                         regs.insert(Key::RegNext(at.clone()), op);
                     }
+                    (OpKind::Memory, _) => {
+                        let ports = ports
+                            .iter()
+                            .find(|(mem, _)| *mem == op)
+                            .map(|(_, p)| p.clone())
+                            .unwrap_or_default();
+                        if let Some(first) = ports.first() {
+                            cuts.insert(
+                                Key::RegPart(at.clone(), "write clock"),
+                                ir.op_args(*first)[1],
+                            );
+                        }
+                        mems.insert(Key::MemNext(at.clone()), (op, ports));
+                    }
                     _ => {
                         for (i, a) in (0u32..).zip(args) {
                             cuts.insert(Key::Operand(name, at.clone(), i), a);
@@ -216,7 +241,12 @@ fn side(ir: &WordIr, m: WModuleId) -> Side {
             _ => {}
         }
     }
-    Side { free, cuts, regs }
+    Side {
+        free,
+        cuts,
+        regs,
+        mems,
+    }
 }
 
 /// The refinement check of the Word IR.
@@ -359,6 +389,14 @@ impl Check<WordSubject> for WordRefinement {
             if let Some(k) = sa.regs.keys().find(|k| !sb.regs.contains_key(*k)) {
                 return Err(unpaired(name, &format!("{} is new", k.describe())));
             }
+            for k in sb.mems.keys() {
+                if !sa.mems.contains_key(k) {
+                    return Err(unpaired(name, &format!("{} is missing", k.describe())));
+                }
+            }
+            if let Some(k) = sa.mems.keys().find(|k| !sb.mems.contains_key(*k)) {
+                return Err(unpaired(name, &format!("{} is new", k.describe())));
+            }
             let eb = Evaluator::new(b, mb).map_err(|e| cannot_evaluate(name, "before", &e))?;
             let ea = Evaluator::new(a, *ma).map_err(|e| cannot_evaluate(name, "after", &e))?;
             let mut rng = env.rng(TaskKey(index));
@@ -405,6 +443,28 @@ impl Check<WordSubject> for WordRefinement {
                             pattern: p,
                             before: text(x),
                             after: text(y),
+                        });
+                    }
+                }
+                for (k, (mem_b, ports_b)) in &sb.mems {
+                    if bad.contains(k) {
+                        continue;
+                    }
+                    let Some((mem_a, ports_a)) = sa.mems.get(k) else {
+                        continue;
+                    };
+                    let x = memory_next(b, *mem_b, ports_b, &rb)
+                        .map_err(|e| cannot_evaluate(name, "before", &e))?;
+                    let y = memory_next(a, *mem_a, ports_a, &ra)
+                        .map_err(|e| cannot_evaluate(name, "after", &e))?;
+                    if !refines(&x, &y) {
+                        bad.insert(k);
+                        found.push(Mismatch {
+                            unit: name.to_owned(),
+                            what: k.describe(),
+                            pattern: p,
+                            before: text(&x),
+                            after: text(&y),
                         });
                     }
                 }

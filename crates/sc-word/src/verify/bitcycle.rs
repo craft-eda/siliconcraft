@@ -131,9 +131,13 @@ impl Rule {
 /// The rule of an op. `library` says that the op is a port of a library module.
 pub(super) const fn rule_of(kind: OpKind, library: bool) -> Rule {
     match kind {
-        OpKind::Input | OpKind::Const | OpKind::DontCare | OpKind::Reg | OpKind::Latch => {
-            Rule::None
-        }
+        OpKind::Input
+        | OpKind::Const
+        | OpKind::DontCare
+        | OpKind::Reg
+        | OpKind::Latch
+        | OpKind::Memory
+        | OpKind::WritePort => Rule::None,
         OpKind::Output => {
             if library {
                 Rule::All
@@ -152,7 +156,8 @@ pub(super) const fn rule_of(kind: OpKind, library: bool) -> Rule {
         | OpKind::Icmp
         | OpKind::ArrayCreate
         | OpKind::ArrayGet
-        | OpKind::ArrayInject => Rule::All,
+        | OpKind::ArrayInject
+        | OpKind::ReadPort => Rule::All,
         OpKind::And | OpKind::Or | OpKind::Xor | OpKind::Not | OpKind::Freeze | OpKind::Bitcast => {
             Rule::Same
         }

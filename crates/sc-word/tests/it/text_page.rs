@@ -10,8 +10,8 @@ use std::path::Path;
 
 use sc_db::Db;
 use sc_word::{
-    Bits, Evaluator, OpId, OpKind, Pred, StrId, Val, ValueId, WModuleId, WordIr, latch_next, parse,
-    print, reg_next,
+    Bits, Evaluator, OpId, OpKind, Pred, StrId, Val, ValueId, WModuleId, WordIr, latch_next,
+    memory_next, parse, print, reg_next, write_ports,
 };
 
 const PAGE: &str = "../../docs/site/src/content/docs/formats/word-text.md";
@@ -221,6 +221,7 @@ struct Observed {
 /// The top module of an example (its last module), prepared for evaluation.
 struct Top<'a> {
     ir: &'a WordIr,
+    module: WModuleId,
     ops: Vec<OpId>,
     eval: Evaluator<'a>,
     inputs: BTreeMap<String, ValueId>,
@@ -253,6 +254,7 @@ impl<'a> Top<'a> {
         let eval = Evaluator::new(ir, module).unwrap();
         Some(Top {
             ir,
+            module,
             ops,
             eval,
             inputs,
@@ -272,7 +274,12 @@ impl<'a> Top<'a> {
     fn initial(&self, rng: &mut Rng) -> State {
         self.ops
             .iter()
-            .filter(|op| matches!(self.ir.op_kind(**op), OpKind::Reg | OpKind::Latch))
+            .filter(|op| {
+                matches!(
+                    self.ir.op_kind(**op),
+                    OpKind::Reg | OpKind::Latch | OpKind::Memory
+                )
+            })
             .map(|op| (self.result(*op), rng.bits(self.width(self.result(*op)))))
             .collect()
     }
@@ -361,6 +368,11 @@ impl<'a> Top<'a> {
                 now[&self.result(*op)].clone()
             };
             next.insert(self.result(*op), value);
+        }
+        // A memory takes the writes of its ports at the same edge.
+        for (mem, ports) in write_ports(self.ir, self.module) {
+            let next_rows = memory_next(self.ir, mem, &ports, after).unwrap();
+            next.insert(self.result(mem), from_bits(&next_rows.bits));
         }
         next
     }

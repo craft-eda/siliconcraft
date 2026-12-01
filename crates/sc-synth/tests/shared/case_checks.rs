@@ -49,7 +49,8 @@ pub fn free_bits(before: &WordIr, after: &WordIr) -> u32 {
         .iter()
         .filter(|(n, _, _)| !n.starts_with("dc"))
         .map(|(_, _, w)| *w)
-        .sum();
+        .sum::<u32>()
+        + word_oracle::memories(&bf).iter().map(|m| m.3).sum::<u32>();
     real + bdc.iter().map(|(_, w)| *w).sum::<u32>() + adc.iter().map(|(_, w)| *w).sum::<u32>()
 }
 
@@ -65,8 +66,12 @@ pub fn word_same_function(before: &WordIr, after: &WordIr) -> Res<()> {
     if live(before) != 1 || live(after) != 1 {
         return Err("a Word IR case has exactly one module".to_owned());
     }
+    let has_memory =
+        !word_oracle::memories(before).is_empty() || !word_oracle::memories(after).is_empty();
     if free_bits(before, after) <= 20 {
         word_oracle::try_exhaustive(before, after)
+    } else if has_memory {
+        Err("a case with a memory has at most 20 bits of inputs, free values and contents (the check is exhaustive)".to_owned())
     } else {
         let b = word_oracle::copy(before, word_oracle::Free::All, None);
         let a = word_oracle::copy(after, word_oracle::Free::All, None);

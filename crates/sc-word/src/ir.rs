@@ -12,7 +12,7 @@ use sc_db::Column;
 use crate::bits::Bits;
 use crate::codes::{
     WRD0001, WRD0002, WRD0003, WRD0004, WRD0101, WRD0102, WRD0103, WRD0106, WRD0109, WRD0118,
-    WRD0119, WRD0122, WRD0142, WRD0143,
+    WRD0119, WRD0122, WRD0142, WRD0143, WRD0150, WRD0151,
 };
 use crate::ids::{MAX_WIDTH, NONE, OpId, StrId, ValueId, WModuleId};
 use crate::op::{OpKind, OpSpec, Pred, ResetKind, SrcSpan};
@@ -151,7 +151,15 @@ pub(crate) fn takes_arrays(kind: OpKind) -> bool {
             | OpKind::Freeze
             | OpKind::Mux
             | OpKind::Reg
+            | OpKind::ReadPort
+            | OpKind::WritePort
     )
+}
+
+/// Whether an op of this kind may read the value of a `memory`: a port op, as its first
+/// operand. No other op reads a memory.
+pub(crate) fn takes_memory(kind: OpKind) -> bool {
+    matches!(kind, OpKind::ReadPort | OpKind::WritePort)
 }
 
 /// The counters that the cost tests of the passes read: the work of a pass in op rows read and in
@@ -573,27 +581,33 @@ impl WordIr {
         })
     }
 
-    /// Whether a `reg` or `latch` carries the keep flag (`(* keep *)` in the RTL).
+    /// Whether a `reg`, `latch` or `memory` carries the keep flag (`(* keep *)` in the RTL).
     #[must_use]
     pub fn op_keep(&self, op: OpId) -> bool {
-        matches!(self.op_kind(op), OpKind::Reg | OpKind::Latch)
-            && self.op_attr(op)[0] & REG_KEEP != 0
+        matches!(
+            self.op_kind(op),
+            OpKind::Reg | OpKind::Latch | OpKind::Memory
+        ) && self.op_attr(op)[0] & REG_KEEP != 0
     }
 
-    /// Sets or clears the keep flag of a `reg` or `latch`.
+    /// Sets or clears the keep flag of a `reg`, `latch` or `memory`.
     ///
     /// # Errors
-    /// `WRD0003` on a frozen copy, `WRD0103` when `op` is missing, dead, or neither a `reg` nor
-    /// a `latch`.
+    /// `WRD0003` on a frozen copy, `WRD0103` when `op` is missing, dead, or none of those.
     pub fn set_op_keep(&mut self, op: OpId, keep: bool) -> Result<(), Diagnostic> {
         self.check_editable()?;
         if op.raw() >= self.ops_alive.len()
             || !self.is_alive(op)
-            || !matches!(self.op_kind(op), OpKind::Reg | OpKind::Latch)
+            || !matches!(
+                self.op_kind(op),
+                OpKind::Reg | OpKind::Latch | OpKind::Memory
+            )
         {
             return Err(err(
                 WRD0103,
-                format!("{op} does not exist, was killed or is not a word.reg or word.latch"),
+                format!(
+                    "{op} does not exist, was killed or is not a word.reg, word.latch or word.memory"
+                ),
             ));
         }
         let [flags, name] = *self.ops_attr.get(op.raw());
@@ -604,6 +618,52 @@ impl WordIr {
         };
         self.ops_attr.set(op.raw(), [flags, name]);
         Ok(())
+    }
+
+    /// The priority of a `write_port` among the ports of its memory, `None` for any other op.
+    #[must_use]
+    pub fn write_priority(&self, op: OpId) -> Option<u32> {
+        (self.op_kind(op) == OpKind::WritePort).then(|| self.op_attr(op)[0])
+    }
+
+    /// The rows and the row width of a `memory` op, `None` for any other op.
+    #[must_use]
+    pub fn memory_shape(&self, op: OpId) -> Option<(u32, u32)> {
+        if self.op_kind(op) != OpKind::Memory {
+            return None;
+        }
+        match self.value_ty(ValueId::new(self.op_results(op).start)) {
+            Ty::Array { len, elem } => Some((len, elem)),
+            Ty::Int(_) => None,
+        }
+    }
+
+    /// The memories of module `m` with their `write_port` ops in priority order (the lowest
+    /// priority first, the later port wins; equal priorities, which the verifier refuses, stay in
+    /// op order), in one pass over the ops of the module and a sort of each list. A memory with
+    /// no port has an empty list.
+    #[must_use]
+    pub fn memory_ports(&self, m: WModuleId) -> Vec<(OpId, Vec<OpId>)> {
+        let mut mems: Vec<(OpId, Vec<OpId>)> = Vec::new();
+        let mut at: BTreeMap<ValueId, usize> = BTreeMap::new();
+        let ops = self.ops_of(m);
+        for op in &ops {
+            if self.op_kind(*op) == OpKind::Memory {
+                at.insert(ValueId::new(self.op_results(*op).start), mems.len());
+                mems.push((*op, Vec::new()));
+            }
+        }
+        for op in &ops {
+            if self.op_kind(*op) == OpKind::WritePort
+                && let Some(i) = self.op_args(*op).first().and_then(|v| at.get(v))
+            {
+                mems[*i].1.push(*op);
+            }
+        }
+        for (_, ports) in &mut mems {
+            ports.sort_by_key(|p| (self.op_attr(*p)[0], p.raw()));
+        }
+        mems
     }
 
     /// The predicate of an `icmp` op. `None` when `op` is not an `icmp` or its code is unknown.
@@ -719,6 +779,18 @@ impl WordIr {
         }
     }
 
+    /// The type of `mem`, which must be the value of a `memory`.
+    fn memory_ty(&self, mem: ValueId) -> Result<Ty, Diagnostic> {
+        if self.op_kind(self.value_op(mem)) == OpKind::Memory {
+            Ok(self.value_ty(mem))
+        } else {
+            Err(err(
+                WRD0151,
+                format!("{mem} is not the value of a word.memory"),
+            ))
+        }
+    }
+
     fn is_const_value(&self, v: ValueId) -> bool {
         self.op_kind(self.value_op(v)) == OpKind::Const
     }
@@ -761,6 +833,18 @@ impl WordIr {
                 WRD0142,
                 format!(
                     "{}: operand {a} is an array, and this op reads integers only",
+                    shape.kind.name()
+                ),
+            ));
+        }
+        if let Some(a) = shape.args.iter().enumerate().find_map(|(i, a)| {
+            let is_mem = self.op_kind(self.value_op(*a)) == OpKind::Memory;
+            (is_mem && !(takes_memory(shape.kind) && i == 0)).then_some(a)
+        }) {
+            return Err(err(
+                WRD0150,
+                format!(
+                    "{}: operand {a} is the value of a memory, which only a port op reads, as its first operand",
                     shape.kind.name()
                 ),
             ));
@@ -1187,6 +1271,93 @@ impl WordIr {
                     ));
                 }
                 Ok(Shape::plain(OpKind::Tristate, vec![en, data], [0, 0], wd))
+            }
+            OpSpec::Memory { name, rows, width } => {
+                let Some(ty) = Ty::array(rows, width) else {
+                    return Err(err(
+                        WRD0143,
+                        format!(
+                            "word.memory: {rows} rows of {width} bits are not between 1 and {MAX_WIDTH} bits in all"
+                        ),
+                    ));
+                };
+                Ok(Shape {
+                    kind: OpKind::Memory,
+                    args: vec![],
+                    attr: Attr::Seq(0, name),
+                    results: vec![ty],
+                })
+            }
+            OpSpec::ReadPort { mem, addr } => {
+                self.live_in(m, mem)?;
+                self.live_in(m, addr)?;
+                let Ty::Array { elem, .. } = self.memory_ty(mem)? else {
+                    unreachable!("memory_ty gives arrays");
+                };
+                if self.op_kind(self.value_op(addr)) == OpKind::Memory {
+                    return Err(err(
+                        WRD0150,
+                        format!("word.read_port: the address {addr} is the value of a memory"),
+                    ));
+                }
+                if self.value_ty(addr).is_array() {
+                    return Err(err(WRD0142, "word.read_port: the address is an array"));
+                }
+                Ok(Shape::plain(
+                    OpKind::ReadPort,
+                    vec![mem, addr],
+                    [0, 0],
+                    elem,
+                ))
+            }
+            OpSpec::WritePort {
+                mem,
+                clk,
+                addr,
+                en,
+                data,
+                mask,
+                priority,
+            } => {
+                let vals = [clk, addr, en, data, mask];
+                let widths = vals
+                    .iter()
+                    .map(|v| self.live_in(m, *v))
+                    .collect::<Result<Vec<_>, _>>()?;
+                self.live_in(m, mem)?;
+                let Ty::Array { elem, .. } = self.memory_ty(mem)? else {
+                    unreachable!("memory_ty gives arrays");
+                };
+                if let Some(v) = vals
+                    .iter()
+                    .find(|v| self.op_kind(self.value_op(**v)) == OpKind::Memory)
+                {
+                    return Err(err(
+                        WRD0150,
+                        format!("word.write_port: operand {v} is the value of a memory"),
+                    ));
+                }
+                if vals.iter().any(|v| self.value_ty(*v).is_array()) {
+                    return Err(err(
+                        WRD0142,
+                        "word.write_port: the clock, address, enable, data or mask is an array",
+                    ));
+                }
+                if widths[0] != 1 || widths[2] != 1 || widths[3] != elem || widths[4] != elem {
+                    return Err(err(
+                        WRD0101,
+                        format!(
+                            "word.write_port: the clock, enable, data and mask have widths {}, {}, {} and {}; a clock and an enable have 1 bit, data and mask the {elem} bits of a row",
+                            widths[0], widths[2], widths[3], widths[4]
+                        ),
+                    ));
+                }
+                Ok(Shape {
+                    kind: OpKind::WritePort,
+                    args: vec![mem, clk, addr, en, data, mask],
+                    attr: Attr::Plain([priority, 0]),
+                    results: vec![],
+                })
             }
             OpSpec::Reg {
                 name,

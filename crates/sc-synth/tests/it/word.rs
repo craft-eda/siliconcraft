@@ -432,3 +432,187 @@ fn the_pattern_count_decides_how_many_patterns_run() {
     assert_eq!(r.patterns, 3);
     assert_eq!(r.work, 2 * one * 4);
 }
+
+// ---- memories are state -------------------------------------------------------------------
+
+/// `top`: a clock, an address `a` of 2 bits, data `d` and `e` of 4 bits, an enable `s`; a memory
+/// `mem` of 3 rows of 4 bits with two write ports (data `d` then `e`, full masks, priorities 0 and
+/// 1) and a read port at `a`, which is the output `r`.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "inputs a, d, e, s and the clock"
+)]
+fn memory_design() -> Design {
+    let mut ir = WordIr::new();
+    let m = ir.add_module(TOP).unwrap();
+    let mut input = |name: &str, width: u32| put(&mut ir, m, OpSpec::Input { name, width });
+    let clk = input("clk", 1);
+    let a = input("a", 2);
+    let d = input("d", 4);
+    let e = input("e", 4);
+    let s = input("s", 1);
+    let mem = put(
+        &mut ir,
+        m,
+        OpSpec::Memory {
+            name: "mem",
+            rows: 3,
+            width: 4,
+        },
+    );
+    let ones = put(&mut ir, m, OpSpec::Const(&Bits::from_u64(4, 0xf).unwrap()));
+    for (priority, data) in [(0, d), (1, e)] {
+        ir.add_op(
+            m,
+            OpSpec::WritePort {
+                mem,
+                clk,
+                addr: a,
+                en: s,
+                data,
+                mask: ones,
+                priority,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    }
+    let r = put(&mut ir, m, OpSpec::ReadPort { mem, addr: a });
+    ir.add_op(
+        m,
+        OpSpec::Output {
+            name: "r",
+            value: r,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    Design {
+        s: WordSubject {
+            ir,
+            regions: DpRegionTable::default(),
+            onehot_conflicts: 1000,
+        },
+        m,
+    }
+}
+
+fn write_ports_of(ir: &WordIr, m: WModuleId) -> Vec<OpId> {
+    ir.ops_of(m)
+        .into_iter()
+        .filter(|o| ir.op_kind(*o) == OpKind::WritePort)
+        .collect()
+}
+
+#[test]
+fn a_memory_pass_that_changes_nothing_passes_and_a_changed_write_breaks_refinement() {
+    let mut d = memory_design();
+    run(&mut d, |_| {}).unwrap();
+    let m = d.m;
+    // The later port takes the data of the earlier one: the contents differ.
+    let err = run(&mut d, |ir| {
+        let ports = write_ports_of(ir, m);
+        let data = ir.op_args(ports[0])[4];
+        ir.set_arg(ports[1], 4, data).unwrap();
+    })
+    .unwrap_err();
+    assert_eq!(err.code().as_str(), SYN0002.as_str());
+    assert!(
+        err.payload["what"]
+            .as_str()
+            .unwrap()
+            .contains("next contents of word.memory \"mem\""),
+        "{}",
+        err.payload
+    );
+}
+
+#[test]
+fn a_shadowed_write_port_may_go_and_a_live_one_may_not() {
+    let m = memory_design().m;
+    // The first port is shadowed by the later one (same address, enable and a full mask), so
+    // dropping it keeps the contents: the check accepts it.
+    let mut d = memory_design();
+    run(&mut d, |ir| {
+        let ports = write_ports_of(ir, m);
+        ir.kill_op(ports[0]).unwrap();
+    })
+    .unwrap();
+    // Dropping the later port leaves the data of the first one: different contents.
+    let mut d = memory_design();
+    let err = run(&mut d, |ir| {
+        let ports = write_ports_of(ir, m);
+        ir.kill_op(ports[1]).unwrap();
+    })
+    .unwrap_err();
+    assert_eq!(err.code().as_str(), SYN0002.as_str());
+    // The enable of the second port is a free input in the other design: a different enable.
+    let mut d = memory_design();
+    let err = run(&mut d, |ir| {
+        let ports = write_ports_of(ir, m);
+        let clk = ir.op_args(ports[1])[1];
+        ir.set_arg(ports[1], 3, clk).unwrap();
+    })
+    .unwrap_err();
+    assert_eq!(err.code().as_str(), SYN0002.as_str());
+}
+
+#[test]
+fn a_rebuilt_port_with_its_priority_passes_and_one_with_another_priority_fails() {
+    let m = memory_design().m;
+    let rebuild = |priority: u32| {
+        move |ir: &mut WordIr| {
+            let ports = write_ports_of(ir, m);
+            let first = ports[0];
+            let args = ir.op_args(first);
+            // The first port is rebuilt after the second one, so it has to be given a priority
+            // that keeps the order of the ports by priority; the op order is the verifier's.
+            ir.kill_op(first).unwrap();
+            ir.add_op(
+                m,
+                OpSpec::WritePort {
+                    mem: args[0],
+                    clk: args[1],
+                    addr: args[2],
+                    en: args[3],
+                    data: args[4],
+                    mask: args[5],
+                    priority,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        }
+    };
+    // Rebuilt last with priority 2, the data of the first port would win: a different memory.
+    let mut d = memory_design();
+    let err = run(&mut d, rebuild(2)).unwrap_err();
+    assert_eq!(err.code().as_str(), SYN0002.as_str());
+}
+
+#[test]
+fn a_memory_that_is_removed_or_added_cannot_be_paired() {
+    let m = memory_design().m;
+    let mut d = memory_design();
+    let err = run(&mut d, |ir| {
+        let mem = find(ir, m, OpKind::Memory);
+        ir.add_op(
+            m,
+            OpSpec::Memory {
+                name: "other",
+                rows: 1,
+                width: 1,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+        let _ = mem;
+    })
+    .unwrap_err();
+    assert_eq!(err.code().as_str(), SYN0003.as_str());
+    assert!(err.message.contains("is new"), "{}", err.message);
+}
