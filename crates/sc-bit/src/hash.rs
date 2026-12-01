@@ -4,22 +4,25 @@
 //! and the region tag it hashes in; an XOR key has uncomplemented operands (the parity goes on
 //! the result). Two gates with different tags never merge, so a datapath region keeps its own
 //! gates. The key is over raw `u32` literals (`node << 1 | complement`): the same encoding for
-//! the global literals of the Bit IR and for the local ones of a network.
+//! the global literals of the Bit IR and for the local ones of a session.
 //!
-//! The table is a `hashbrown::HashTable` over `(key, node)` with the fixed hash of the key, so a
-//! lookup costs the same on every run and no iteration order exists: the table is only looked up
-//! and changed.
+//! The table is a vector of `hashbrown::HashTable` shards over `(key, node)` with the fixed hash
+//! of the key, so a lookup costs the same on every run and no iteration order exists: the table
+//! is only looked up and changed. The shard is picked by bits of the hash that neither the slot
+//! (low bits) nor the control byte (top 7 bits) of `hashbrown` use. One shard for a small table;
+//! the number of shards depends only on the number of items, so [`HashTable::build`] fills the
+//! shards in parallel, each in the order of the items, and the result does not depend on the
+//! number of threads.
 //!
-//! Why here: this is the one structural hash, owned by the crate of the Bit IR so the logic
-//! network (`StrashKey`, the table of the `Xag` and of the `IncAig`, in `sc-logic`) uses it now and
-//! the Bit IR and the lowerer of `sc-synth` can use it later; the hash of the lowerer, of the
-//! adder sink and of `sc-check` is still its own. Choice recorded (root rule on crates): the
-//! table is `hashbrown::HashTable` (already a dependency of `sc-db`, passes cargo-deny, the
-//! caller gives the hash and the equality, no hasher state), not an own open-addressing table.
-//! Measured (release, `network_time` steady, `IncAig` rows, median of 3 interleaved runs against
-//! the own table, load average about 12 on 16 cores): `build_miss` and `build_hit` 0.54 to 0.85 of
-//! the own table's time, `renumber` 0.76 to 0.79, `replace_1pct` 0.98 to 1.03 (inside the spread),
-//! on `multiplier`, `voter` and a generated AIG of 100000 gates.
+//! The sc-logic network (`StrashKey`, the table of the `Xag` and of the `IncAig`) and the
+//! session of a Bit IR body ([`crate::BitBody`]) use this key and table. The hash of the
+//! lowerer of `sc-synth`, of the adder sink and of `sc-check` is still its own. Choice recorded
+//! (root rule on crates): `hashbrown::HashTable` (already a dependency of `sc-db`, passes
+//! cargo-deny, the caller gives the hash and the equality, no hasher state), not an own
+//! open-addressing table; measured on the `IncAig` rows of `network_time` it took 0.54 to 0.85
+//! of the own table's time to build.
+
+use crate::flat::Par;
 
 /// The identity of a gate over raw literals.
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
@@ -118,34 +121,66 @@ impl Key {
     }
 }
 
-/// The table of the gates: key to the node made for it.
-///
-/// The table is `hashbrown::HashTable` over `(key, node)` entries with the fixed hash of
-/// [`Key`], so a lookup costs the same on every run. It is only looked up and changed: no code
-/// iterates it, so its slot order reaches no output.
-#[derive(Clone, Debug, Default)]
+/// Items per task of [`HashTable::build`].
+const BUILD_CHUNK: usize = 16_384;
+/// The most shards are `1 << MAX_SHARD_BITS`.
+const MAX_SHARD_BITS: u32 = 5;
+/// The bit of the hash where the shard number starts: above the slot bits and below the 7 bits of
+/// the control byte.
+const SHARD_AT: u32 = 40;
+
+type Shard = hashbrown::HashTable<(Key, u32)>;
+
+/// The table of the gates: key to the node made for it, in shards.
+#[derive(Clone, Debug)]
 pub struct HashTable {
-    t: hashbrown::HashTable<(Key, u32)>,
+    shards: Vec<Shard>,
+    mask: usize,
+}
+
+impl Default for HashTable {
+    fn default() -> Self {
+        HashTable::new()
+    }
 }
 
 impl HashTable {
-    /// An empty table.
+    /// An empty table of one shard.
     #[must_use]
     pub fn new() -> HashTable {
-        HashTable::default()
+        HashTable::with_shards(0)
+    }
+
+    fn with_shards(bits: u32) -> HashTable {
+        HashTable {
+            shards: (0..1usize << bits)
+                .map(|_| hashbrown::HashTable::new())
+                .collect(),
+            mask: (1usize << bits) - 1,
+        }
+    }
+
+    #[inline]
+    fn shard_of(&self, h: u64) -> usize {
+        (h >> SHARD_AT) as usize & self.mask
     }
 
     /// The node made for `key`.
     #[must_use]
     #[inline]
     pub fn get(&self, key: &Key) -> Option<u32> {
-        self.t.find(key.hash(), |e| e.0 == *key).map(|e| e.1)
+        let h = key.hash();
+        self.shards[self.shard_of(h)]
+            .find(h, |e| e.0 == *key)
+            .map(|e| e.1)
     }
 
     /// Records the node made for `key`; returns the node it had before, if any.
     #[inline]
     pub fn insert(&mut self, key: Key, id: u32) -> Option<u32> {
-        match self.t.entry(key.hash(), |e| e.0 == key, |e| e.0.hash()) {
+        let h = key.hash();
+        let s = self.shard_of(h);
+        match self.shards[s].entry(h, |e| e.0 == key, |e| e.0.hash()) {
             hashbrown::hash_table::Entry::Occupied(mut o) => {
                 Some(std::mem::replace(&mut o.get_mut().1, id))
             }
@@ -159,44 +194,114 @@ impl HashTable {
     /// Forgets `key`; returns its node.
     #[inline]
     pub fn remove(&mut self, key: &Key) -> Option<u32> {
-        self.t
-            .find_entry(key.hash(), |e| e.0 == *key)
+        let h = key.hash();
+        let s = self.shard_of(h);
+        self.shards[s]
+            .find_entry(h, |e| e.0 == *key)
             .ok()
             .map(|o| o.remove().0.1)
     }
 
-    /// The bytes of the table: the entries in use against the entries the allocation holds
+    /// The bytes of the table: the entries in use against the entries the allocations hold
     /// (16 bytes each; the control bytes are not counted).
     #[must_use]
     pub fn bytes(&self) -> crate::mem::Bytes {
         let size = std::mem::size_of::<(Key, u32)>() as u64;
+        let cap: usize = self.shards.iter().map(hashbrown::HashTable::capacity).sum();
         crate::mem::Bytes {
             used: self.len() as u64 * size,
-            cap: self.t.capacity() as u64 * size,
+            cap: cap as u64 * size,
         }
     }
 
     /// The number of keys in the table.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.t.len()
+        self.shards.iter().map(hashbrown::HashTable::len).sum()
     }
 
     /// Whether the table holds no key.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.t.is_empty()
+        self.len() == 0
+    }
+
+    /// Makes room for `extra` more keys, spread over the shards.
+    pub fn reserve(&mut self, extra: usize) {
+        let each = extra / self.shards.len() + 1;
+        for s in &mut self.shards {
+            s.reserve(each, |e| e.0.hash());
+        }
     }
 
     /// Empties the table, keeping its room.
     pub fn clear(&mut self) {
-        self.t.clear();
+        for s in &mut self.shards {
+            s.clear();
+        }
+    }
+
+    /// Builds the table of `items` items in order: `item(i)` is the key and the node of item `i`,
+    /// or `None` for an item that is no gate. An item whose key is in the table already (an
+    /// earlier item has it) is not put in; the pair (this node, the node that holds the key) is
+    /// returned, in item order. So the lowest item wins and the result is the same at any thread
+    /// count: the shards are filled in parallel, each one in the order of the items, and their
+    /// number follows `items` only. The memory held at once is the entries of one chunk per
+    /// running thread and the table.
+    pub fn build<P: Par>(
+        par: &P,
+        items: usize,
+        item: impl Fn(usize) -> Option<(Key, u32)> + Sync,
+    ) -> (HashTable, Vec<(u32, u32)>) {
+        let bits = (items / 65_536)
+            .next_power_of_two()
+            .trailing_zeros()
+            .min(MAX_SHARD_BITS);
+        let mut table = HashTable::with_shards(bits);
+        let n_shards = table.shards.len();
+        let chunks = items.div_ceil(BUILD_CHUNK);
+        // per chunk, the entries of each shard in item order
+        let probe = &table;
+        let parts: Vec<Vec<Vec<(Key, u32)>>> = par.map(chunks, |c| {
+            let mut by_shard: Vec<Vec<(Key, u32)>> = vec![Vec::new(); n_shards];
+            for i in c * BUILD_CHUNK..((c + 1) * BUILD_CHUNK).min(items) {
+                if let Some((k, id)) = item(i) {
+                    by_shard[probe.shard_of(k.hash())].push((k, id));
+                }
+            }
+            by_shard
+        });
+        let built: Vec<(Shard, Vec<(u32, u32)>)> = par.map(n_shards, |s| {
+            let count: usize = parts.iter().map(|p| p[s].len()).sum();
+            let mut sh = Shard::with_capacity(count);
+            let mut dups = Vec::new();
+            for p in &parts {
+                for &(k, id) in &p[s] {
+                    let h = k.hash();
+                    if let Some(e) = sh.find(h, |e| e.0 == k) {
+                        dups.push((id, e.1));
+                    } else {
+                        sh.insert_unique(h, (k, id), |e| e.0.hash());
+                    }
+                }
+            }
+            (sh, dups)
+        });
+        let mut dups = Vec::new();
+        for (s, (sh, d)) in built.into_iter().enumerate() {
+            table.shards[s] = sh;
+            dups.extend(d);
+        }
+        dups.sort_unstable();
+        (table, dups)
     }
 }
 
 #[cfg(test)]
+#[allow(clippy::cast_possible_truncation, reason = "test indices are small")]
 mod tests {
     use super::*;
+    use crate::flat::Serial;
 
     #[test]
     fn a_key_is_the_kind_the_operands_in_order_and_the_tag() {
@@ -250,5 +355,39 @@ mod tests {
         }
         t.clear();
         assert!(t.is_empty() && t.get(&Key::and(2, 4, 0)).is_none());
+    }
+
+    #[test]
+    fn build_keeps_the_lowest_item_and_reports_the_others_in_order() {
+        // item i has key (i % 7, i % 7 + 1): every key repeats; sharded (more than 65536 items)
+        let n = 300_000usize;
+        let item = |i: usize| {
+            if i % 11 == 5 {
+                return None;
+            }
+            let k = (i % 7919) as u32;
+            Some((Key::and(2 * k + 2, 2 * k + 4, 0), i as u32))
+        };
+        let (t, dups) = HashTable::build(&Serial, n, item);
+        let mut want = HashTable::new();
+        let mut want_dups = Vec::new();
+        for i in 0..n {
+            if let Some((k, id)) = item(i) {
+                match want.get(&k) {
+                    Some(first) => want_dups.push((id, first)),
+                    None => {
+                        want.insert(k, id);
+                    }
+                }
+            }
+        }
+        assert_eq!(dups, want_dups);
+        assert_eq!(t.len(), want.len());
+        assert!(t.shards.len() > 1);
+        for i in 0..n {
+            if let Some((k, _)) = item(i) {
+                assert_eq!(t.get(&k), want.get(&k));
+            }
+        }
     }
 }

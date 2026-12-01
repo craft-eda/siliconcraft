@@ -3,8 +3,22 @@
 //!
 //! Most nodes have three or fewer readers, which stay inline (no allocation per node); a longer
 //! list lives in `heap` as a whole, so the list is always one slice. What an entry means (a gate
-//! or an output slot) is the business of the network that owns the list (`sc-logic` packs its
-//! `Reader` in it).
+//! or an output slot) is the business of the network that owns the list; [`pack_gate`] and
+//! [`pack_slot`] are the packing of `sc-logic`'s `Reader`.
+
+/// The entry of the gate `g` (a local node number below 2^31): the number shifted left by one.
+#[must_use]
+#[inline]
+pub const fn pack_gate(g: u32) -> u32 {
+    g << 1
+}
+
+/// The entry of the output slot `s` (below 2^31): the number shifted left by one, low bit 1.
+#[must_use]
+#[inline]
+pub const fn pack_slot(s: u32) -> u32 {
+    s << 1 | 1
+}
 
 /// The readers of a node, in list order.
 #[derive(Clone, Debug, Default)]

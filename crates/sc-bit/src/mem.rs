@@ -1,4 +1,4 @@
-//! Byte counts of the structures of a network, for the measurements that explain peak memory.
+//! Byte counts of the structures of a session, for the measurements that explain peak memory.
 //!
 //! Nothing here runs unless a measurement asks: the `footprint` methods read lengths and
 //! capacities and allocate nothing but the answer.
@@ -27,6 +27,18 @@ impl Bytes {
             cap: v.capacity() as u64 * size,
         }
     }
+
+    /// Bytes that are in use and fully allocated: no slack.
+    #[must_use]
+    pub fn exact(n: u64) -> Bytes {
+        Bytes { used: n, cap: n }
+    }
+
+    /// The unused part of the allocation.
+    #[must_use]
+    pub fn slack(self) -> u64 {
+        self.cap.saturating_sub(self.used)
+    }
 }
 
 impl Add for Bytes {
@@ -43,4 +55,17 @@ impl AddAssign for Bytes {
     fn add_assign(&mut self, o: Bytes) {
         *self = *self + o;
     }
+}
+
+/// The bytes of one column of the IR: the rows it holds and the part of them that does not share
+/// its chunks with an older clone (what a write to the clone's source had to copy).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct ColumnBytes {
+    /// `table.column`, as in [`crate::COLUMNS`].
+    pub name: &'static str,
+    /// Bytes of the rows of the column.
+    pub bytes: u64,
+    /// Bytes of the chunks that are not the same allocation as the chunk of the clone compared
+    /// with; zero when no clone was given.
+    pub copied: u64,
 }
