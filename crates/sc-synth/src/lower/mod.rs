@@ -22,6 +22,7 @@
 
 mod arith;
 mod bits;
+pub mod casts;
 pub mod check;
 mod cmp;
 pub use cmp::DecoderFault;
@@ -96,6 +97,10 @@ pub struct LowerOpts {
     /// flow).
     #[doc(hidden)]
     pub scan_fault: scan::ScanFault,
+    /// A fault in the cast lowering, for the tests that must fail (`CastFault::None` in every
+    /// flow).
+    #[doc(hidden)]
+    pub cast_fault: casts::CastFault,
 }
 
 /// Which sums [`LowerOpts::trees`] lowers as one counter tree.
@@ -124,6 +129,7 @@ impl Default for LowerOpts {
             probes: sc_bit::Probes::default(),
             scans: false,
             scan_fault: scan::ScanFault::None,
+            cast_fault: casts::CastFault::None,
         }
     }
 }
@@ -147,6 +153,7 @@ impl LowerOpts {
             probes: sc_bit::Probes::default(),
             scans: false,
             scan_fault: scan::ScanFault::None,
+            cast_fault: casts::CastFault::None,
         }
     }
 
@@ -361,6 +368,7 @@ pub(crate) struct Lowerer<'a> {
     /// Whether increments, decrements and negations are lowered as scans.
     pub(crate) scans: bool,
     pub(crate) scan_fault: scan::ScanFault,
+    pub(crate) cast_fault: casts::CastFault,
     /// Whether the adders of the Dadda stage are logged now: while the matrix of a logged tree
     /// is summed.
     pub(crate) log_cells: bool,
@@ -377,7 +385,8 @@ pub(crate) struct Lowerer<'a> {
 /// The Word IR should pass its verifier; this function does not panic on one that does not.
 ///
 /// # Errors
-/// All the diagnostics, notes included, when any is an error: `SYN0101` for an op that has no
+/// All the diagnostics, notes included, when any is an error: `WRD0140` for an op that is not
+/// legal at the expand stage (checked first, nothing is lowered), `SYN0101` for an op that has no
 /// lowering, `SYN0103` and `SYN0105` for tri-state drivers, `SYN0106` for an instance of a
 /// module with a tri-state port, `SYN0107` for ops that cannot be ordered, `SYN0108`,
 /// `SYN0111` for a library module that does not match the library, and the
@@ -418,6 +427,10 @@ pub fn lower_live(
     progress: &dyn Fn(u64, u64),
     live: &Live,
 ) -> Result<Lowered, Vec<Diagnostic>> {
+    let illegal = sc_word::check_stage(word, sc_word::Stage::Expand);
+    if !illegal.is_empty() {
+        return Err(illegal);
+    }
     let top = tracing::info_span!(
         "lower",
         modules = tracing::field::Empty,
@@ -442,6 +455,7 @@ pub fn lower_live(
         l.chain_roots.clone_from(&opts.chain_roots);
         l.scans = opts.scans;
         l.scan_fault = opts.scan_fault;
+        l.cast_fault = opts.cast_fault;
         l
     };
     let order = {
@@ -521,6 +535,7 @@ impl<'a> Lowerer<'a> {
             chain_roots: BTreeSet::new(),
             scans: false,
             scan_fault: scan::ScanFault::None,
+            cast_fault: casts::CastFault::None,
             log_cells: false,
             cell_log: Vec::new(),
             last_rows: None,
@@ -863,15 +878,9 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// The literals of each result of `op`. An error is recorded, and the results are 0.
-    fn lower_op(&mut self, md: &mut ModState, op: OpId) -> Vec<Vec<Lit>> {
-        let kind = self.word.op_kind(op);
-        if kind != OpKind::Concat {
-            self.check_tri_operands(md, op);
-        }
-        let one = |r: R<Vec<Lit>>| r.map(|l| vec![l]);
-        // The ops with a counter tree, an array or a barrel shifter get a span of their own,
-        // named by kind. The cheap ops are covered by the span of the module body.
+    /// The span of an op with a counter tree, an array or a barrel shifter, named by kind. The
+    /// cheap ops are covered by the span of the module body.
+    fn heavy_span(&self, op: OpId, kind: OpKind) -> Option<tracing::span::EnteredSpan> {
         let heavy = match kind {
             OpKind::Mul
             | OpKind::DivU
@@ -885,14 +894,24 @@ impl<'a> Lowerer<'a> {
             OpKind::Sub | OpKind::Neg => self.trees.contains_key(&op),
             _ => false,
         };
-        let _heavy = heavy.then(|| {
+        heavy.then(|| {
             let width = self
                 .word
                 .op_results(op)
                 .next()
                 .map_or(0, |v| self.word.value_width(ValueId::new(v)));
             tracing::info_span!("lower_op", kind = ?kind, width).entered()
-        });
+        })
+    }
+
+    /// The literals of each result of `op`. An error is recorded, and the results are 0.
+    fn lower_op(&mut self, md: &mut ModState, op: OpId) -> Vec<Vec<Lit>> {
+        let kind = self.word.op_kind(op);
+        if kind != OpKind::Concat {
+            self.check_tri_operands(md, op);
+        }
+        let one = |r: R<Vec<Lit>>| r.map(|l| vec![l]);
+        let _heavy = self.heavy_span(op, kind);
         let result = match kind {
             OpKind::Const
             | OpKind::DontCare
@@ -924,6 +943,7 @@ impl<'a> Lowerer<'a> {
             }
             OpKind::Icmp => one(self.lower_icmp(md, op)),
             OpKind::Shl | OpKind::ShrU | OpKind::ShrS => one(self.lower_shift(md, op, kind)),
+            OpKind::Bitcast | OpKind::Freeze => one(self.lower_cast(md, op, kind)),
             OpKind::Mux => one(self.lower_mux(md, op)),
             OpKind::OnehotMux => one(self.lower_onehot(md, op)),
             OpKind::Tristate => one(self.lower_tristate(md, op)),

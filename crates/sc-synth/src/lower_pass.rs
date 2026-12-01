@@ -81,7 +81,7 @@ impl<'a> Lower<'a> {
                 "hier",
             ])
             .with_codes(&[
-                "SYN0101", "SYN0102", "SYN0103", "SYN0105", "SYN0129", "SYN0130",
+                "SYN0101", "SYN0102", "SYN0103", "SYN0105", "SYN0129", "SYN0130", "WRD0140",
             ])
             .with_phases(&["lower", "self_check"])
             .with_facts(&[Fact::Word, Fact::Library], &[Fact::Bit], &[Fact::Netlist])

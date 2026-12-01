@@ -40,6 +40,7 @@ mod lower_arith;
 mod lower_measure;
 mod lower_mul;
 mod lower_scan;
+mod lower_stage;
 mod lower_tree;
 mod lut;
 mod map;

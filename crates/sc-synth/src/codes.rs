@@ -624,7 +624,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0101,
         summary: "op has no lowering to the Bit IR",
-        explanation: "The lowering from the Word IR to the Bit IR has no rule for this op or for this `icmp` predicate. Every op kind and predicate of a Word IR that passes its verifier has a rule, so the code reports an IR that the verifier would have refused. The message names the module, the op, its kind and its number of operands. The command fails and the design is unchanged. Severity: error.",
+        explanation: "The lowering from the Word IR to the Bit IR has no rule for this op or for this `icmp` predicate. Ops that are not legal at the expand stage (array and memory ops, array types) are refused before the rule match with `WRD0140`; every other op kind and predicate of a Word IR that passes its verifier has a rule, so the code reports an IR that the verifier would have refused. The message names the module, the op, its kind and its number of operands. The command fails and the design is unchanged. Severity: error.",
     },
     CodeInfo {
         code: SYN0102,

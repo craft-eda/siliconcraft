@@ -58,6 +58,7 @@ use crate::insert_ties::{InsertTies, TieFault, TieKnobs};
 use crate::knobs::{ClockGateKnobs, DatapathKnobs, DftKnobs, LogicOptKnobs};
 use crate::logic_opt::LogicOpt;
 use crate::lower::LowerOpts;
+use crate::lower::casts::CastFault;
 use crate::lower_pass::{Lower, LowerRefinement};
 use crate::map::{MapOpts, NoScanTwin, ScanMap};
 use crate::matchlib::{DontUse, MatchLib};
@@ -80,6 +81,8 @@ pub enum Mutation {
     Dce(DceFault),
     /// A fault of `insert_ties`.
     Ties(TieFault),
+    /// A fault of the cast lowering of `lower`.
+    Lower(CastFault),
 }
 
 /// The names of the faults of `canonicalize`, as the `MUTATE:` line of a case writes them after
@@ -119,6 +122,14 @@ impl Mutation {
                 "ignore_keep" => Some(Mutation::Dce(DceFault::IgnoreKeep)),
                 _ => None,
             },
+            "lower" => match rest {
+                "bitcast_swaps_low_bits" => Some(Mutation::Lower(CastFault::BitcastSwapsLowBits)),
+                "bitcast_closes_open_bits" => {
+                    Some(Mutation::Lower(CastFault::BitcastClosesOpenBits))
+                }
+                "freeze_keeps_open_bits" => Some(Mutation::Lower(CastFault::FreezeKeepsOpenBits)),
+                _ => None,
+            },
             "insert_ties" => match rest {
                 "wrong_value" => Some(Mutation::Ties(TieFault::WrongValue)),
                 "skip_load" => Some(Mutation::Ties(TieFault::SkipLoad)),
@@ -130,7 +141,7 @@ impl Mutation {
             Diagnostic::new(
                 SYN1506,
                 format!(
-                    "`{name}` is no mutation: use `fold.<fault>`, `width_reduce.<rule>`, `facts.<rule>`, `dce.read_register`, `dce.ignore_keep`, `insert_ties.wrong_value` or `insert_ties.skip_load`"
+                    "`{name}` is no mutation: use `fold.<fault>`, `width_reduce.<rule>`, `facts.<rule>`, `dce.read_register`, `dce.ignore_keep`, `insert_ties.wrong_value`, `insert_ties.skip_load`, `lower.bitcast_swaps_low_bits`, `lower.bitcast_closes_open_bits` or `lower.freeze_keeps_open_bits`"
                 ),
             )
         })
@@ -149,6 +160,9 @@ impl Mutation {
         v.push(Mutation::Dce(DceFault::IgnoreKeep));
         v.push(Mutation::Ties(TieFault::WrongValue));
         v.push(Mutation::Ties(TieFault::SkipLoad));
+        v.push(Mutation::Lower(CastFault::BitcastSwapsLowBits));
+        v.push(Mutation::Lower(CastFault::BitcastClosesOpenBits));
+        v.push(Mutation::Lower(CastFault::FreezeKeepsOpenBits));
         v
     }
 }
@@ -347,7 +361,7 @@ enum WordPass {
     Gvn(Gvn),
     /// The pass that hands the Bit IR over; it ends its segment. The flag is the option
     /// `controls`.
-    Lower(bool),
+    Lower(bool, CastFault),
 }
 
 /// The passes that run on a Word IR text.
@@ -419,7 +433,11 @@ fn word_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Di
                 }
                 controls = bool_option(spec, k, v)?;
             }
-            Ok(WordPass::Lower(controls))
+            let fault = match mutation {
+                Some(Mutation::Lower(f)) => f,
+                _ => CastFault::None,
+            };
+            Ok(WordPass::Lower(controls, fault))
         }
         _ => Err(unknown_pass(spec, WORD_PASSES)),
     }
@@ -462,6 +480,7 @@ fn lower_word(
     env: &mut Env,
     libs: Option<&Arc<LibSet>>,
     controls: bool,
+    fault: CastFault,
 ) -> Result<BitSubject, Diagnostic> {
     let Some(libs) = libs else {
         return Err(err(
@@ -474,6 +493,7 @@ fn lower_word(
     let lib = MatchLib::new(libs, &dont_use)
         .map_err(|d| fail_in(env, d, "reading the usable library"))?;
     let mut opts = LowerOpts::for_flow(DatapathKnobs::from_values(&env.knobs)?, false, &lib);
+    opts.cast_fault = fault;
     if controls {
         // Every register control stays on its flop, whatever the library: the lowering of the
         // controls itself.
@@ -509,7 +529,7 @@ fn word_segment(
             WordPass::Canonicalize(p) => run_pass(env, p, subject, &WordRefinement)?,
             WordPass::WidthReduce(p) => run_pass(env, p, subject, &WordRefinement)?,
             WordPass::Gvn(p) => run_pass(env, p, subject, &WordRefinement)?,
-            WordPass::Lower(controls) => {
+            WordPass::Lower(controls, fault) => {
                 if i + 1 != n {
                     return Err(err(
                         SYN1508,
@@ -519,7 +539,7 @@ fn word_segment(
                         ),
                     ));
                 }
-                return lower_word(subject, env, libs, *controls).map(Some);
+                return lower_word(subject, env, libs, *controls, *fault).map(Some);
             }
         };
     }

@@ -360,6 +360,7 @@ impl Command<Ctx> for LowerCmd {
             "SYN0106", "SYN0107", "SYN0108", "SYN0109", "SYN0110", "SYN0111", "SYN0113",
             "SYN0120", "SYN0121", "SYN0122", "SYN0123", "SYN0124", "SYN0125", "SYN0126", "SYN0127", "SYN0128",
             "SYN0129", "SYN0130", "SYN0134", "SYN0135", "SYN0136",
+            "WRD0140",
             "SYN0303", "SYN0304", "SYN1002", "SYN1003", "SYN1004", "SYN1005", "SYN1006", "SYN1007",
             "SYN1008", "SYN1009", "SYN1011", "SYN1012", "SYN1013",
             "CHK0001",

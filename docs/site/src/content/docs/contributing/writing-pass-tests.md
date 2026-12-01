@@ -67,8 +67,9 @@ A test must be able to fail. `MUTATE:` names a fault that the pass carries for i
 | `width_reduce.<rule>` | A rule of `narrow` (`NarrowRule::name`: `known_const`, `add_narrow`, ...). |
 | `facts.<rule>` | A rule of the analysis that `narrow` reads (`FactRule::name`). |
 | `dce.read_register` | `remove_unread` also removes a register that something reads. |
+| `lower.<fault>` | A fault of the cast lowering of `lower`: `bitcast_swaps_low_bits`, `bitcast_closes_open_bits` (a `bitcast` loses the open bits of its operand), `freeze_keeps_open_bits` (a `freeze` keeps them). |
 
-`lower` and `clock_gating` have no fault hook: their cases have no `MUTATE:` line, and the `CHECK` lines are the guard (a `CHECK-NEXT` run of lines fails when a gate appears or goes away, `CHECK-NOT` for what must not be made).
+`clock_gating` has no fault hook, and `lower` only the cast faults above: the other cases have no `MUTATE:` line, and the `CHECK` lines are the guard (a `CHECK-NEXT` run of lines fails when a gate appears or goes away, `CHECK-NOT` for what must not be made).
 
 A positive case names the fault of its rule. A negative case has none: its failure is the rule firing where it must not, which the `CHECK` lines see. A new fault hook goes into `Mutation` in `sc_synth::host`, with the case that detects it.
 
