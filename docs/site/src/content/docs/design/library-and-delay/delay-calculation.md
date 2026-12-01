@@ -10,7 +10,7 @@ The timer reads cell delays from a packed library through one trait, `DelayCalc`
 |---|---|---|
 | `estimate` | the fitted plane and slew line of the arc (see "Cell delay model"), with the gain clamped to the fit range | the delay-only loops of placement and synthesis; never a check or repair of design rules |
 | `correlate` | the NLDM tables: bilinear inside, linear extrapolation outside | correlation, reports, and every check or repair of design rules (`opt.buffer`, the design-rule columns of the corpus) |
-| `gain` | the fitted plane at the actual gain, unclamped; on a net that sizing cannot bring to the target gain `timing.gain_target` the plane at the target plus an ideal tree of the reference buffer | timing a netlist before buffering (the `gain` mode of the synthesis provider) |
+| `gain` | the fitted plane at the actual gain, unclamped; on a net that sizing cannot bring to the target gain `timing.gain_target` the plane at the target plus an ideal tree of the reference buffer | timing a netlist before buffering (the gain regime of the timer view of synthesis) |
 
 ### Packed library
 

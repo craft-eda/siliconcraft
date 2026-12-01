@@ -133,7 +133,7 @@ The result is bit-identical to a full estimate on the same placement and capacit
 
 - **Dirty set.** Nets whose pins moved; nets created or removed by netlist edits (split and merge of a buffered net); nets whose topology kind changed (criticality bucket); nets whose box covers a GCell whose capacity changed (macro moved, power grid rebuilt, blockage edited). `sc-app` builds the set from the transaction delta; the router never polls.
 - **Changed nets.** The router returns the nets whose final route changed, in pass 1 or pass 2, and `sc-app` passes them to the timer as wire-dirty nets.
-- **Ownership.** The live router belongs to the `sc-app` command that runs a loop: the optimisation loop, routability-driven placement, the synthesis provider's trial, or a timing command with `timing.wire = groute`. It lives as long as that command and is never checkpointed or shared between commands. Every command starts from a full estimate, so a resumed flow sees the same values as an uninterrupted one by construction.
+- **Ownership.** The live router belongs to the `sc-app` command that runs a loop: the optimisation loop, routability-driven placement, or a timing command with `timing.wire = groute`. It lives as long as that command and is never checkpointed or shared between commands. Every command starts from a full estimate, so a resumed flow sees the same values as an uninterrupted one by construction.
 - **Determinism.** Pass 1 runs in parallel (`try_map` over chunks of 1024 nets) and adds its demand with atomic integer additions, whose sum does not depend on order. Pass 2 runs the nets of `R` in the fixed net order in batches: a batch is a run of nets of `R` whose boxes (in blocks of 8 by 8 GCells) are disjoint from each other and from every earlier net that is still unrouted, found in a window of 512 nets. A net reads and writes demand inside its box only, so a batch routed in parallel equals routing its nets one by one (tested with a window of 1). Batch formation reads no thread count. The pattern DP is the `LayerAssign` trait with the CPU implementation only. Commands and gates read a full estimate, or an incremental state that equals it; the debug knob `route.estimate.check_full`, as `timing.check_full` for the timer, is not built.
 - **Work units and cancellation.** One work unit per pattern-routed tree edge; cancellation at batch boundaries; a cancelled estimate returns nothing.
 
@@ -158,10 +158,6 @@ The timer owns the per-net wire source trait `NetWireSource`; `sc-route` does no
 Clock nets with a `ctree` record are still pattern-routed on the `given` topology, so their demand is in the congestion map; their RC comes from `ctree` by the precedence above. Non-default rule width and spacing enter as a per-net demand weight in tracks, which the API carries from the start.
 
 **Decision: `groute` is a `NetWireSource`, not a second wire path.** Evidence: the timer's per-net cache is already invalidated per net, and clock nets already need a per-net source for their stored topology. Revisit when: the trait cannot carry per-segment wire RC with a pin map.
-
-## Serving synthesis: the `route` wire model
-
-The `route` wire model of the synthesis provider is: the trial placement overlay, then a `GlobalRouter` run through the engine API in `sc-app` on the overlay's `PlacedView`, then the timer's `groute` source on the overlay. It does not run the `route.estimate` command, which requires `placed` and reads the committed design. `WireModel` has a placed kind that names the timer wire source the provider uses (`trial` names `steiner`, `route` names `groute`); see [slack and wire models](/design/frontend-and-synthesis/timing-driven/slack-and-wire-models/#wire-models). Between trial refreshes the provider keeps the router and calls `reroute(dirty, estimate)` on the nets that synthesis edits changed; the exact replay keeps the result equal to a fresh estimate.
 
 ## Outputs and the congestion map
 
