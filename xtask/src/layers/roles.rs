@@ -654,12 +654,25 @@ mod tests {
 
     #[test]
     fn a_pass_exception_covers_its_file_only() {
+        let mut app = real();
+        app.pass_exceptions
+            .insert("sc-cmd-synth/kept_pass.rs".to_owned(), "#0".to_owned());
+        let scan_with = |krate: &str, rel: &str| {
+            let ctx = FileCtx {
+                app: &app,
+                krate,
+                layer: 4,
+                rel,
+                shown: rel,
+            };
+            scan_source(&ctx, PASS)
+        };
         assert_eq!(
-            scan("sc-cmd-synth", 4, "datapath_pass.rs", PASS),
+            scan_with("sc-cmd-synth", "kept_pass.rs"),
             Vec::<String>::new()
         );
-        assert_eq!(scan("sc-cmd-synth", 4, "datapath.rs", PASS).len(), 1);
-        assert_eq!(scan("sc-cmd-pass", 4, "datapath_pass.rs", PASS).len(), 1);
+        assert_eq!(scan_with("sc-cmd-synth", "other.rs").len(), 1);
+        assert_eq!(scan_with("sc-cmd-pass", "kept_pass.rs").len(), 1);
     }
 
     #[test]
