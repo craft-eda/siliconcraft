@@ -597,7 +597,7 @@ impl Response {
         }
         let mut v = u;
         for k in 0..self.n {
-            v += self.a[k] / self.q[k] * (1.0 - (-self.q[k] * u).exp());
+            v += self.a[k] / self.q[k] * one_minus_exp_neg(-self.q[k] * u);
         }
         v / dt
     }
@@ -615,7 +615,7 @@ impl Response {
         }
         let mut v = 1.0;
         for k in 0..self.n {
-            v += self.a[k] * (-self.q[k] * u).exp();
+            v = plus_decayed(v, self.a[k], -self.q[k] * u);
         }
         v
     }
@@ -694,6 +694,47 @@ fn driver_resistance(t: ArcOut, c: f64, f: &Frac, derate: f64) -> f64 {
     tail / (c * ((1.0 - f.out) / (1.0 - f.hi)).ln())
 }
 
+/// The largest argument for which `f64::exp` returns `+0.0`: the result below it is under half
+/// of the smallest subnormal, so it rounds to zero.
+const EXP_ZERO_BELOW: f64 = -745.133_219_101_941_2;
+
+/// Below this argument `exp` is under `2^-54`, so `1 - exp` rounds to 1 (a tie goes to even).
+const EXP_NEGLIGIBLE_BELOW: f64 = -38.0;
+
+/// At and below this argument `exp` is under `3.4e-308`, in the subnormal range or just above.
+const EXP_TINY_BELOW: f64 = -708.0;
+
+/// `exp(x)` bit for bit, without the slow error path of the C library for a result of zero.
+/// NaN and larger arguments go to `exp`.
+#[inline]
+fn exp_neg(x: f64) -> f64 {
+    if x <= EXP_ZERO_BELOW { 0.0 } else { x.exp() }
+}
+
+/// `1 - exp(x)` bit for bit: the exponential is not computed where it cannot change the
+/// difference, which is the case for most of the poles of a response that has settled. A
+/// subnormal result of `exp` takes the slow path of the C library, about ten times a normal one.
+#[inline]
+fn one_minus_exp_neg(x: f64) -> f64 {
+    if x < EXP_NEGLIGIBLE_BELOW {
+        1.0
+    } else {
+        1.0 - exp_neg(x)
+    }
+}
+
+/// `v + a * exp(x)` bit for bit: where `|a| * 3.4e-308 < |v| * 2^-54`, which is below half an
+/// ulp of `v`, the term cannot change the sum and `exp` is not computed. A NaN comparison is
+/// false, so a NaN goes the long way.
+#[inline]
+fn plus_decayed(v: f64, a: f64, x: f64) -> f64 {
+    if x <= EXP_TINY_BELOW && a.abs() * 3.4e-308 < v.abs() * (0.5 * f64::EPSILON * 0.5) {
+        v
+    } else {
+        v + a * exp_neg(x)
+    }
+}
+
 /// The response of a saturated ramp (start `t0`, duration `dt`, swing 1) through `Rd` into a
 /// capacitor, `tau = Rd C`, at time `t`: eq. (8) to (10) with the swing normalised to 1.
 fn ramp_response(t: f64, t0: f64, dt: f64, tau: f64) -> f64 {
@@ -702,7 +743,7 @@ fn ramp_response(t: f64, t0: f64, dt: f64, tau: f64) -> f64 {
         if u < 0.0 {
             0.0
         } else {
-            u / dt - tau / dt * (1.0 - (-u / tau).exp())
+            u / dt - tau / dt * one_minus_exp_neg(-u / tau)
         }
     };
     single(t) - if t - t0 >= dt { single(t - dt) } else { 0.0 }
@@ -719,7 +760,7 @@ fn pi_charge(pi: Pi, rd: f64, dt: f64) -> Option<f64> {
     let z = pi.r * pi.c1 * pi.c2;
     let k1 = (c - q1 * z) / (-q1 * b * (q2 - q1));
     let k2 = (c - q2 * z) / (-q2 * b * (q1 - q2));
-    let avg = |k: f64, q: f64| k * (1.0 - (-q * dt).exp()) / (q * dt);
+    let avg = |k: f64, q: f64| k * one_minus_exp_neg(-q * dt) / (q * dt);
     Some(c + avg(k1, q1) + avg(k2, q2))
 }
 
@@ -749,7 +790,7 @@ fn single_pole_charge(pi: Pi, rd: f64, dt: f64) -> f64 {
 
 /// The same charge for the capacitor `ce` behind `Rd` (`tau = Rd ce`): eq. (14).
 fn ceff_charge(ce: f64, tau: f64, dt: f64) -> f64 {
-    ce * (1.0 - tau / dt * (1.0 - (-dt / tau).exp()))
+    ce * (1.0 - tau / dt * one_minus_exp_neg(-dt / tau))
 }
 
 /// Solves `j x = f` by Gaussian elimination with partial pivoting.

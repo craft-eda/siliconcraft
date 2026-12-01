@@ -720,3 +720,94 @@ fn the_early_stop_of_the_ramp_solve_keeps_every_bit_of_the_full_run() {
     }
     assert!(oks > 1000, "{oks} of {compared} solved");
 }
+
+#[test]
+fn exp_neg_is_exp_around_the_zero_boundary() {
+    // The threshold is the largest argument whose exponential is zero.
+    assert_eq!(EXP_ZERO_BELOW.exp().to_bits(), 0.0f64.to_bits());
+    let above = f64::from_bits(EXP_ZERO_BELOW.to_bits() - 1);
+    assert!(above > EXP_ZERO_BELOW && above.exp() > 0.0);
+    let mut x = EXP_ZERO_BELOW;
+    for _ in 0..64 {
+        x = f64::from_bits(x.to_bits() + 1);
+        assert_eq!(exp_neg(x).to_bits(), x.exp().to_bits());
+    }
+    let mut x = EXP_ZERO_BELOW;
+    for _ in 0..64 {
+        assert_eq!(exp_neg(x).to_bits(), x.exp().to_bits());
+        x = f64::from_bits(x.to_bits() - 1);
+    }
+    for x in [0.0, -1.0, -708.4, -745.0, -1e3, -1e300, f64::NEG_INFINITY] {
+        assert_eq!(exp_neg(x).to_bits(), x.exp().to_bits(), "{x}");
+    }
+    assert!(exp_neg(f64::NAN).is_nan());
+}
+
+#[test]
+fn one_minus_exp_neg_is_the_difference_bit_for_bit() {
+    // Dense around the threshold and on a sweep far below it.
+    let mut x = EXP_NEGLIGIBLE_BELOW;
+    for _ in 0..200 {
+        for y in [
+            x,
+            f64::from_bits(x.to_bits() + 1),
+            f64::from_bits(x.to_bits() - 1),
+        ] {
+            assert_eq!(
+                one_minus_exp_neg(y).to_bits(),
+                (1.0 - y.exp()).to_bits(),
+                "{y}"
+            );
+        }
+        x = f64::from_bits(x.to_bits() + 1);
+    }
+    for i in 0..4000 {
+        let y = -f64::from(i) * 0.25;
+        assert_eq!(
+            one_minus_exp_neg(y).to_bits(),
+            (1.0 - y.exp()).to_bits(),
+            "{y}"
+        );
+    }
+    assert!(one_minus_exp_neg(f64::NAN).is_nan());
+}
+
+#[test]
+fn plus_decayed_is_the_sum_bit_for_bit() {
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        f64::from((seed >> 32) as u32) / 4_294_967_296.0
+    };
+    for _ in 0..200_000 {
+        let v = (next() - 0.5) * 10f64.powf(next() * 40.0 - 20.0);
+        let a = (next() - 0.5) * 10f64.powf(next() * 700.0 - 350.0);
+        let x = -700.0 - next() * 60.0;
+        assert_eq!(
+            plus_decayed(v, a, x).to_bits(),
+            (v + a * x.exp()).to_bits(),
+            "{v} {a} {x}"
+        );
+    }
+    for _ in 0..200_000 {
+        let v = (next() - 0.5) * 10f64.powf(-next() * 12.0);
+        let a = (next() - 0.5) * 10f64.powf(290.0 + next() * 18.0);
+        let x = -708.0 - next() * 37.0;
+        assert_eq!(
+            plus_decayed(v, a, x).to_bits(),
+            (v + a * x.exp()).to_bits(),
+            "{v} {a} {x}"
+        );
+    }
+    // A term that matters is added, a zero sum stays exact.
+    assert_eq!(
+        plus_decayed(0.0, 1e300, -709.0).to_bits(),
+        (1e300 * (-709.0f64).exp()).to_bits()
+    );
+    assert_eq!(
+        plus_decayed(1.0, f64::NAN, -709.0).to_bits(),
+        (1.0 + f64::NAN).to_bits()
+    );
+}
