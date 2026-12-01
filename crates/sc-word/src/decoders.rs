@@ -58,12 +58,14 @@ impl DecoderGroup {
 }
 
 /// The gates of the plain form of `m` constants of `n` bits.
-fn plain_cost(n: u32, m: u64) -> u64 {
+#[must_use]
+pub fn plain_cost(n: u32, m: u64) -> u64 {
     m * u64::from(n.saturating_sub(1))
 }
 
 /// The gates of a split into `fields` of the distinct constants `consts`.
-fn split_cost(fields: &[(u32, u32)], consts: &[u64]) -> u64 {
+#[must_use]
+pub fn split_cost(fields: &[(u32, u32)], consts: &[u64]) -> u64 {
     let mut gates = 0u64;
     for (lo, fw) in fields {
         let mask = if *fw >= 64 {
@@ -79,31 +81,69 @@ fn split_cost(fields: &[(u32, u32)], consts: &[u64]) -> u64 {
     gates + consts.len() as u64 * (fields.len() as u64 - 1)
 }
 
-/// The split of `n` bits for the distinct sorted constants `consts` with the fewest gates, or
-/// empty when the plain form is not more expensive.
-#[must_use]
-pub fn best_split(n: u32, consts: &[u64]) -> Vec<(u32, u32)> {
-    let mut best = plain_cost(n, consts.len() as u64);
+/// The cheapest form of `n` bits: the gates and the split (empty for the plain form, which wins
+/// ties). `plain` is the gates of the plain form and `cost` those of a split into the given
+/// fields. The candidates are every split into two and every split into three fields.
+fn cheapest(n: u32, plain: u64, cost: impl Fn(&[(u32, u32)]) -> u64) -> (u64, Vec<(u32, u32)>) {
+    let mut best = plain;
     let mut out: Vec<(u32, u32)> = Vec::new();
     for c in 1..n {
         let f = [(0, c), (c, n - c)];
-        let cost = split_cost(&f, consts);
-        if cost < best {
-            best = cost;
+        let g = cost(&f);
+        if g < best {
+            best = g;
             out = f.to_vec();
         }
     }
     for c1 in 1..n {
         for c2 in c1 + 1..n {
             let f = [(0, c1), (c1, c2 - c1), (c2, n - c2)];
-            let cost = split_cost(&f, consts);
-            if cost < best {
-                best = cost;
+            let g = cost(&f);
+            if g < best {
+                best = g;
                 out = f.to_vec();
             }
         }
     }
-    out
+    (best, out)
+}
+
+/// The split of `n` bits for the distinct sorted constants `consts` with the fewest gates, or
+/// empty when the plain form is not more expensive.
+#[must_use]
+pub fn best_split(n: u32, consts: &[u64]) -> Vec<(u32, u32)> {
+    cheapest(n, plain_cost(n, consts.len() as u64), |f| {
+        split_cost(f, consts)
+    })
+    .1
+}
+
+/// The gates of the cheapest form of the decode of the positions `0..n` (a dense range of
+/// `bits(n - 1)` bits). It is the count of [`best_split`] with [`split_cost`] for the list
+/// `0..n`, in closed form and without the [`MAX_CONSTANTS`] bound: a field of `fw` bits from bit
+/// `lo` takes `min(2^fw, ceil(n / 2^lo))` distinct values. The cost is O(l^2) for `l` bits.
+#[must_use]
+pub fn dense_gates(n: u64) -> u64 {
+    if n < 2 {
+        return 0;
+    }
+    let l = 64 - (n - 1).leading_zeros();
+    let values = |lo: u32, fw: u32| -> u64 {
+        let reach = n.div_ceil(1u64 << lo);
+        if fw >= 64 {
+            reach
+        } else {
+            reach.min(1u64 << fw)
+        }
+    };
+    cheapest(l, plain_cost(l, n), |fields| {
+        let mut gates = n * (fields.len() as u64 - 1);
+        for (lo, fw) in fields {
+            gates += values(*lo, *fw) * u64::from(fw - 1);
+        }
+        gates
+    })
+    .0
 }
 
 /// The decoder groups of `ops` (the ops of one module): the `eq` ops without a datapath tag of
