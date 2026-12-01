@@ -1240,6 +1240,7 @@ pub(super) fn grow_tree(
 ) -> PieceRoute {
     let kit = router.kit;
     let me = router.input.nets[net as usize].id;
+    let class = router.input.nets[net as usize].class;
     let mut out = PieceRoute::default();
     let (nx, ny) = s.size;
     let inside = |x: u16, y: u16| {
@@ -1420,7 +1421,9 @@ pub(super) fn grow_tree(
                 .collect();
             out.searches += 1;
             let (pops0, pushes0) = (s.work.pops, s.work.pushes);
+            let t0 = super::counters::lap();
             let found = s.work.run(&view, sources);
+            s.ctr.search_ns += super::counters::ns_since(t0);
             let boxed: u64 = (0..view.g.grids.len())
                 .map(|l| {
                     let (i0, i1, c0, c1) = view.region[l];
@@ -1433,6 +1436,7 @@ pub(super) fn grow_tree(
                 boxed,
                 s.nodes as u64,
                 multi,
+                class,
             );
             let Some(found) = found else {
                 out.failed = true;
@@ -3475,6 +3479,7 @@ mod tests {
             wires: Vec::new(),
             vias: Vec::new(),
             alts: Vec::new(),
+            class: crate::detailed::NetClass::default(),
         };
         let mut router = Router {
             kit: &kit,

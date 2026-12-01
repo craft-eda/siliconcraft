@@ -104,7 +104,7 @@ use sc_drc::{Class, Engine, Owner, Rule, Shape, Store, Tech, Violation};
 use sc_kernel::Job;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::counters::Counters;
+use super::counters::{Counters, lap, ns_since};
 use super::flows::{self, ClipGrowth, Crossing, Flow, FlowState, GBox, GuideMarker};
 use super::graph::{Kit, LayerUse, Marks, WindowGraph};
 use super::incr::ClipMarks;
@@ -189,6 +189,8 @@ pub struct IterDone<'a> {
     pub busy_ns: u64,
     /// The wall time of the iteration in nanoseconds (0 for row 0).
     pub wall_ns: u64,
+    /// The counters of the iteration.
+    pub ctr: &'a Counters,
 }
 
 /// Why the repair stopped.
@@ -232,6 +234,9 @@ pub struct RepairReport {
     pub stop_iteration: u32,
     /// The counters of the iterations.
     pub search: Counters,
+    /// The counters of each iteration, indexed like `iterations` (rows that were not run by this
+    /// call, those before a resume, are empty).
+    pub row_ctr: Vec<Counters>,
     /// The resident set and its peak in KiB at the phase boundaries.
     pub rss: Vec<(&'static str, u64, u64)>,
     /// The last row sent and the stop, for the command to end the loop with the figures of
@@ -2025,6 +2030,9 @@ struct Tried {
     now: Vec<Violation>,
     /// True when the new shapes stayed.
     kept: bool,
+    /// The nanoseconds of the edit and of the check of its parts (metrics only).
+    edit_ns: u64,
+    check_ns: u64,
 }
 
 /// Replaces the shapes `mine` of `local` by `news` and keeps them when the parts of the edit hold
@@ -2043,22 +2051,39 @@ fn try_edit(
     keep_all: bool,
     compact: &impl Fn(&mut Engine) -> bool,
 ) -> Option<Tried> {
+    let t0 = lap();
     let (new_ids, area) = edit_with_parts(local, mine, news, floor, win);
     if !compact(local) {
         return None;
     }
+    let mut edit_ns = ns_since(t0);
     // The violations the window held in these parts, and as it counts them now.
+    let t0 = lap();
     let was = viol.iter().filter(|v| in_parts(&area, v)).count();
     let now = now_in(local, &area, win);
+    let check_ns = ns_since(t0);
     if keep_all || now.len() <= was {
         viol.retain(|v| !in_parts(&area, v));
         viol.extend(now.iter().copied());
         *mine = new_ids;
-        return Some(Tried { now, kept: true });
+        return Some(Tried {
+            now,
+            kept: true,
+            edit_ns,
+            check_ns,
+        });
     }
+    let t0 = lap();
     let (back, _, _) = local.edit(&new_ids, old);
     *mine = back;
-    compact(local).then_some(Tried { now, kept: false })
+    let compacted = compact(local);
+    edit_ns += ns_since(t0);
+    compacted.then_some(Tried {
+        now,
+        kept: false,
+        edit_ns,
+        check_ns,
+    })
 }
 
 /// Routes the plans of a clip one net at a time and keeps the final state when the clip has no
@@ -2872,7 +2897,9 @@ pub(super) fn run_queue(
     else {
         return (none, 0, false, 0, 0, ClipStat::default());
     };
+    let t0 = lap();
     let before = local.check_local(area);
+    search.ctr.check_ns += ns_since(t0);
     // A marker is in the queue of the clip when its rectangle meets the route box, or a shape of
     // one of its owners that meets the marker does (`route_queue_update_from_marker` of the
     // reference: the aggressors and victims of a marker count as the marker does).
@@ -2958,15 +2985,20 @@ pub(super) fn run_queue(
     let mut present = vec![true; members.len()];
     if (0..members.len()).any(|i| live[i] && members[i].empty) {
         let floor = (kit.xs[1] - kit.xs[0]) / 4;
+        let t0 = lap();
         for i in (0..members.len()).filter(|&i| live[i] && members[i].empty) {
             let (_, _) = edit_with_parts(&mut local, &mine[i], &[], floor, area);
             mine[i] = Vec::new();
             present[i] = false;
         }
-        if !compact(&mut local) {
+        let compacted = compact(&mut local);
+        search.ctr.marks_ns += ns_since(t0);
+        if !compacted {
             return (none, 0, false, 0, 0, ClipStat::default());
         }
+        let t0 = lap();
         viol = local.check_local(area);
+        search.ctr.check_ns += ns_since(t0);
     }
     let mut tries = vec![0u32; members.len()];
     let mut queue: std::collections::VecDeque<Entry> = if row.mode == RipUp::Drc {
@@ -3009,6 +3041,7 @@ pub(super) fn run_queue(
     // The markers the clip starts with: the violations in its area, on the metal that is there.
     {
         let ms: Vec<(u16, Rect)> = before.iter().map(|x| (x.layer, x.rect)).collect();
+        let t0 = lap();
         mark_objects(
             kit,
             input,
@@ -3019,6 +3052,7 @@ pub(super) fn run_queue(
             &ids,
             w.rect,
         );
+        search.ctr.marks_ns += ns_since(t0);
     }
     let mut searches = 0u64;
     let mut failed = 0u64;
@@ -3040,6 +3074,7 @@ pub(super) fn run_queue(
             seen[i] = Some((version, marks.len()));
             let fresh: Vec<Marker> = marks.iter().map(|x| (x.layer, x.rect)).collect();
             queue.extend(update_entries(&marks, Some(i), &ids, live, &tries, Some(i)));
+            let t0 = lap();
             mark_objects(
                 kit,
                 input,
@@ -3050,6 +3085,7 @@ pub(super) fn run_queue(
                 &ids,
                 w.rect,
             );
+            search.ctr.marks_ns += ns_since(t0);
             continue;
         }
         if entry.stamp != tries[i]
@@ -3081,9 +3117,11 @@ pub(super) fn run_queue(
         let near = grown(bx, reach);
         // The whole marks, not only those about the box: the extension for the minimum area
         // reads the marks out to the window.
+        let t0 = lap();
         clip_marks.leave_out(router, base, &ids, i, &mut |r, j| {
             mark_member(r, &ids, &current, &access, &placed, j, near);
         });
+        search.ctr.marks_ns += ns_since(t0);
         #[cfg(test)]
         {
             // The marks equal the full marking: the base and every other member.
@@ -3123,6 +3161,7 @@ pub(super) fn run_queue(
             };
             let r = grow_tree(router, w.lo, p.net, p.cells, bx, terms, &extra, search);
             searches += r.searches;
+            search.ctr.searches_per_route.add(r.searches);
             if r.failed {
                 failed += 1;
                 if !present[i] {
@@ -3131,10 +3170,13 @@ pub(super) fn run_queue(
                     let old = shapes_of(kit, input, me, &current[i].0, &current[i].1);
                     let floor = (kit.xs[1] - kit.xs[0]) / 4;
                     let acc = std::mem::take(&mut kept_acc[i]);
+                    let t0 = lap();
                     let (n, _) = edit_with_parts(&mut local, &acc, &old, floor, area);
                     mine[i] = n;
                     present[i] = true;
-                    if !compact(&mut local) {
+                    let compacted = compact(&mut local);
+                    search.ctr.marks_ns += ns_since(t0);
+                    if !compacted {
                         return (
                             none,
                             searches,
@@ -3144,13 +3186,16 @@ pub(super) fn run_queue(
                             ClipStat::default(),
                         );
                     }
+                    let t0 = lap();
                     viol = local.check_local(area);
+                    search.ctr.check_ns += ns_since(t0);
                     let marks: Vec<Violation> = viol
                         .iter()
                         .filter(|x| x.owners.contains(&Some(Owner::Net(me))))
                         .copied()
                         .collect();
                     let fresh: Vec<Marker> = marks.iter().map(|x| (x.layer, x.rect)).collect();
+                    let t0 = lap();
                     mark_objects(
                         kit,
                         input,
@@ -3161,6 +3206,7 @@ pub(super) fn run_queue(
                         &ids,
                         w.rect,
                     );
+                    search.ctr.marks_ns += ns_since(t0);
                     queue.extend(update_entries(&marks, Some(i), &ids, live, &tries, Some(i)));
                 }
                 continue;
@@ -3215,7 +3261,12 @@ pub(super) fn run_queue(
             }
         }
         let out = if let Some(now) = same.clone() {
-            Tried { now, kept: true }
+            Tried {
+                now,
+                kept: true,
+                edit_ns: 0,
+                check_ns: 0,
+            }
         } else {
             let news = shapes_of(kit, input, me, &wires, &vias);
             let old = shapes_of(kit, input, me, &current[i].0, &current[i].1);
@@ -3245,6 +3296,8 @@ pub(super) fn run_queue(
                     ClipStat::default(),
                 );
             };
+            search.ctr.marks_ns += out.edit_ns;
+            search.ctr.check_ns += out.check_ns;
             // The corner spacing violations of the new metal get a patch (a wire past the other
             // shape), which stays when the parts around it hold no more violations.
             if out.kept && !patch_only {
@@ -3273,6 +3326,8 @@ pub(super) fn run_queue(
                             ClipStat::default(),
                         );
                     };
+                    search.ctr.marks_ns += second.edit_ns;
+                    search.ctr.check_ns += second.check_ns;
                     if second.kept {
                         wires = more;
                         out = second;
@@ -3290,7 +3345,9 @@ pub(super) fn run_queue(
             .collect();
         let fresh: Vec<Marker> = marks.iter().map(|x| (x.layer, x.rect)).collect();
         // The prices of the clip decay after every reroute (`TritonRoute-WXL` Alg. 12).
+        let t0 = lap();
         decay(&mut extra, row.decay as f32);
+        search.ctr.marks_ns += ns_since(t0);
         if out.kept && same.is_none() {
             present[i] = true;
             current[i] = (wires, vias);
@@ -3298,6 +3355,7 @@ pub(super) fn run_queue(
             changed[i] = true;
             clip_marks.changed(i);
         }
+        let t0 = lap();
         mark_objects(
             kit,
             input,
@@ -3308,6 +3366,7 @@ pub(super) fn run_queue(
             &ids,
             w.rect,
         );
+        search.ctr.marks_ns += ns_since(t0);
         // The route is a new version of the clip; the check of the net found its violations.
         version += 1;
         seen[i] = Some((version, fresh.len()));
@@ -3322,13 +3381,20 @@ pub(super) fn run_queue(
             if !present[i] {
                 let old = shapes_of(kit, input, ids[i], &current[i].0, &current[i].1);
                 let acc = std::mem::take(&mut kept_acc[i]);
+                let t0 = lap();
                 let (n, _) = edit_with_parts(&mut local, &acc, &old, floor, area);
+                search.ctr.marks_ns += ns_since(t0);
                 mine[i] = n;
                 present[i] = true;
             }
         }
     }
+    let t0 = lap();
     let after = local.check_local(area).len();
+    search.ctr.check_ns += ns_since(t0);
+    for &t in tries.iter().filter(|&&t| t > 0) {
+        search.ctr.tries.add(u64::from(t));
+    }
     let stat = ClipStat {
         searched: tries.iter().filter(|&&t| t > 0).count() as u64,
         init,
@@ -3814,6 +3880,7 @@ impl Repair<'_> {
                 pops: 0,
                 busy_ns: 0,
                 wall_ns: 0,
+                ctr: &Counters::default(),
             });
         }
         let mut best = match &resumed {
@@ -3875,6 +3942,7 @@ impl Repair<'_> {
         let rows_done = if fresh0 { 0 } else { done as usize + 1 };
         report.pops.resize(rows_done, 0);
         report.busy_ns.resize(rows_done, 0);
+        report.row_ctr.resize(rows_done, Counters::default());
         let last = o.iterations.min(strategy::ROWS as u32 - 1);
         let first_k = if fresh0 { 0 } else { done + 1 };
         for k in first_k..=last {
@@ -3937,6 +4005,7 @@ impl Repair<'_> {
             };
             let mut changed_by_flow = false;
             let (mut busy_it, mut pops_it) = (0u64, 0u64);
+            let mut row_ctr = Counters::default();
             let mut stat = RepairIter {
                 windows: wins.len() as u64,
                 colours: u64::from(colours),
@@ -4214,6 +4283,7 @@ impl Repair<'_> {
                                 }
                             }
                             report.search.merge(&c);
+                            row_ctr.merge(&c);
                         }
                         if !ps.is_empty() {
                             stat.clips_run += 1;
@@ -4350,6 +4420,7 @@ impl Repair<'_> {
             report.iterations.push(it);
             report.pops.push(pops_it);
             report.busy_ns.push(busy_it);
+            report.row_ctr.push(row_ctr);
             report.stop_iteration = k;
             if let Some(it) = report.iterations.last() {
                 on_iter(&IterDone {
@@ -4361,6 +4432,7 @@ impl Repair<'_> {
                     pops: pops_it,
                     busy_ns: busy_it,
                     wall_ns: u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX),
+                    ctr: &report.row_ctr[k as usize],
                 });
             }
             if total < best.0 {

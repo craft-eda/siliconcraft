@@ -112,6 +112,7 @@ pub(crate) fn net(id: u32, terminals: Vec<Terminal>) -> DetailedNet {
         alts: Vec::new(),
         wires: Vec::new(),
         vias: Vec::new(),
+        class: sc_route::detailed::NetClass::default(),
     }
 }
 
@@ -704,7 +705,11 @@ pub(crate) fn scatter() -> (DetailedInput, Tech) {
 
 #[test]
 fn the_repair_is_the_same_at_any_thread_count() {
-    let (i, t) = scatter();
+    let (mut i, t) = scatter();
+    for (k, n) in i.nets.iter_mut().enumerate() {
+        n.class.clock = k % 3 == 0;
+        n.class.ndr = k % 5 == 0;
+    }
     let e = store_of(t.clone(), Vec::new());
     let o = DetailedOptions {
         wrong_way_factor: 3,
@@ -713,12 +718,33 @@ fn the_repair_is_the_same_at_any_thread_count() {
     let at = |threads| {
         sc_kernel::run_at(threads, || {
             let x = pass(&i, &e, &o);
-            (x.routes, x.opens, x.repair.iterations)
+            // The byte counters follow the pooled memory of a thread and are not compared.
+            let rows: Vec<_> = x
+                .repair
+                .row_ctr
+                .iter()
+                .map(|c| {
+                    (
+                        (c.searches, c.pops, c.pushes, c.clock, c.ndr),
+                        (
+                            c.tries.clone(),
+                            c.searches_per_route.clone(),
+                            c.wide_searches,
+                        ),
+                        (c.pops_per_search.clone(), c.windows, c.refused),
+                    )
+                })
+                .collect();
+            (x.routes, x.opens, x.repair.iterations, rows)
         })
         .unwrap()
     };
     let one = at(1);
     assert!(one.2.len() > 2, "{:?}", one.2);
+    assert_eq!(one.3.len(), one.2.len());
+    assert!(one.3.iter().any(|c| c.1.0.count() > 0 && c.1.1.count() > 0));
+    assert!(one.3.iter().any(|c| c.0.3.pops > 0 && c.0.4.pops > 0));
+    assert!(one.3.iter().all(|c| c.0.3.pops + c.0.4.pops <= 2 * c.0.1));
     assert!(
         one.2[1].colours > 1 && one.2[1].windows >= 4,
         "{:?}",
@@ -1133,6 +1159,7 @@ fn pin_net(id: u32, pins: Vec<(Terminal, Vec<Terminal>)>) -> DetailedNet {
         alts,
         wires: Vec::new(),
         vias: Vec::new(),
+        class: sc_route::detailed::NetClass::default(),
     }
 }
 
@@ -1956,6 +1983,71 @@ fn the_counters_of_row_0_count_its_searches_and_graph() {
     assert_eq!(c.marks_bytes.max, 360 * 4 * 4);
     assert_eq!(c.record_bytes.max, 360 * 16);
     assert_eq!((c.refused, c.refused_same), (0, 0));
+}
+
+#[test]
+fn the_counters_of_row_0_split_the_searches_by_the_class_of_the_net() {
+    use sc_route::detailed::NetClass;
+    // Three straight nets of one window, one row each, so each pops the 10 states of the earlier
+    // test: a clock net, a net with a non-default rule and a plain one.
+    let mut clock = net(1, vec![term(100, 500, 0), term(1900, 500, 0)]);
+    clock.class = NetClass {
+        clock: true,
+        ndr: false,
+    };
+    let mut ndr = net(2, vec![term(100, 1100, 0), term(1900, 1100, 0)]);
+    ndr.class = NetClass {
+        clock: false,
+        ndr: true,
+    };
+    let plain = net(3, vec![term(100, 1700, 0), term(1900, 1700, 0)]);
+    let i = input(1, vec![clock, ndr, plain]);
+    let e = store_of(tech(|_| {}), Vec::new());
+    let r = pass(&i, &e, &options());
+    let c = &r.repair.search;
+    assert_eq!((c.searches, c.pops), (3, 30));
+    assert_eq!((c.clock.searches, c.clock.pops), (1, 10));
+    assert_eq!((c.ndr.searches, c.ndr.pops), (1, 10));
+    // The same counters of row 0 alone, and none of the class in a plain run.
+    let row0 = &r.repair.row_ctr[0];
+    assert_eq!((row0.clock.searches, row0.clock.pops), (1, 10));
+    assert_eq!((row0.ndr.searches, row0.ndr.pops), (1, 10));
+    let none = pass(
+        &input(1, vec![net(7, vec![term(100, 500, 0), term(1900, 500, 0)])]),
+        &e,
+        &options(),
+    );
+    assert_eq!(none.repair.search.clock.searches, 0);
+    assert_eq!(none.repair.search.ndr.pops, 0);
+}
+
+#[test]
+fn the_counters_of_a_row_count_the_routes_and_the_searches_of_each() {
+    let i = input(1, vec![net(7, vec![term(100, 500, 0), term(1900, 500, 0)])]);
+    let e = store_of(tech(|_| {}), Vec::new());
+    let r = pass(&i, &e, &options());
+    let row0 = &r.repair.row_ctr[0];
+    // One net, routed once with one search, whose 10 pops are far below half the 360 nodes.
+    assert_eq!((row0.tries.count(), row0.tries.sum()), (1, 1));
+    assert_eq!(
+        (
+            row0.searches_per_route.count(),
+            row0.searches_per_route.sum()
+        ),
+        (1, 1)
+    );
+    assert_eq!(row0.wide_searches, 0);
+    // Every row has a record and the rows add up to the total, the times apart.
+    assert_eq!(r.repair.row_ctr.len(), r.repair.iterations.len());
+    let mut sum = sc_route::detailed::counters::Counters::default();
+    for c in &r.repair.row_ctr {
+        sum.merge(c);
+    }
+    assert_eq!(sum.without_times(), r.repair.search.without_times());
+    // The three parts of the busy time are inside the busy time.
+    let t = &r.repair.search;
+    assert!(t.search_ns > 0, "{t:?}");
+    assert!(t.search_ns + t.marks_ns + t.check_ns <= t.busy_ns, "{t:?}");
 }
 
 #[test]

@@ -6,6 +6,8 @@
 //! thread count (the times and the resident sets excepted). Nothing here reads back into the
 //! router: the output of a pass does not change.
 
+use super::NetClass;
+
 /// Sub-buckets per power of two of a [`Hist`]: a percentile is exact below 16 and within 1/8 of
 /// its value above.
 const SUB: u32 = 8;
@@ -128,6 +130,36 @@ impl Stat {
     }
 }
 
+/// The searches of a class of nets and the states they expanded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Work {
+    /// The path searches.
+    pub searches: u64,
+    /// The states taken from the queues and expanded.
+    pub pops: u64,
+}
+
+impl Work {
+    fn merge(&mut self, o: &Work) {
+        self.searches += o.searches;
+        self.pops += o.pops;
+    }
+}
+
+/// The clock of the busy-time split: a metric only, never read back into a route.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the busy time of a part of a window goes to a metric and never to a result"
+)]
+pub(super) fn lap() -> std::time::Instant {
+    std::time::Instant::now()
+}
+
+/// The nanoseconds since `t0`.
+pub(super) fn ns_since(t0: std::time::Instant) -> u64 {
+    u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX)
+}
+
 /// The counters of the repair, summed over its clips.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Counters {
@@ -140,6 +172,17 @@ pub struct Counters {
     /// Of the searches, those with more than one unfinished terminal, and their pops.
     pub multi_searches: u64,
     pub multi_pops: u64,
+    /// The searches and states of the nets of a clock tree (also in `searches` and `pops`).
+    pub clock: Work,
+    /// The searches and states of the nets with a non-default routing rule (also in `searches`
+    /// and `pops`).
+    pub ndr: Work,
+    /// Per net and clip the routes of the net in the clip (its tries).
+    pub tries: Hist,
+    /// Per route (one try of a net in a clip) its searches.
+    pub searches_per_route: Hist,
+    /// The searches that expanded more than half the nodes of their window.
+    pub wide_searches: u64,
     /// Per search the states it expanded.
     pub pops_per_search: Hist,
     /// Per search the states of its box (the lines and coordinates it may use, all states).
@@ -180,6 +223,13 @@ pub struct Counters {
     pub too_large: u64,
     /// The busy time of all windows, in nanoseconds (not the same at every run).
     pub busy_ns: u64,
+    /// Of the busy time, the searches, in nanoseconds.
+    pub search_ns: u64,
+    /// Of the busy time, the marks of the searches and the edits of the clip engine, in
+    /// nanoseconds.
+    pub marks_ns: u64,
+    /// Of the busy time, the rule checks of the clip, in nanoseconds.
+    pub check_ns: u64,
     /// The busy time of the refused windows, in nanoseconds.
     pub refused_busy_ns: u64,
     /// The busy time of the windows refused again with nothing changed, in nanoseconds.
@@ -194,6 +244,14 @@ impl Counters {
         self.pushes += o.pushes;
         self.multi_searches += o.multi_searches;
         self.multi_pops += o.multi_pops;
+        self.clock.merge(&o.clock);
+        self.ndr.merge(&o.ndr);
+        self.tries.merge(&o.tries);
+        self.searches_per_route.merge(&o.searches_per_route);
+        self.wide_searches += o.wide_searches;
+        self.search_ns += o.search_ns;
+        self.marks_ns += o.marks_ns;
+        self.check_ns += o.check_ns;
         self.pops_per_search.merge(&o.pops_per_search);
         self.box_states.merge(&o.box_states);
         self.box_permille.merge(&o.box_permille);
@@ -217,7 +275,21 @@ impl Counters {
         self.refused_same_busy_ns += o.refused_same_busy_ns;
     }
 
-    /// One search: what it popped and pushed and the box it was allowed.
+    /// The counters without the times: what two runs at any thread counts have in common.
+    #[must_use]
+    pub fn without_times(&self) -> Counters {
+        Counters {
+            busy_ns: 0,
+            refused_busy_ns: 0,
+            refused_same_busy_ns: 0,
+            search_ns: 0,
+            marks_ns: 0,
+            check_ns: 0,
+            ..self.clone()
+        }
+    }
+
+    /// One search: what it popped and pushed, the box it was allowed and the class of its net.
     pub fn search(
         &mut self,
         pops: u64,
@@ -225,8 +297,18 @@ impl Counters {
         box_states: u64,
         window_states: u64,
         multi: bool,
+        class: NetClass,
     ) {
         self.searches += 1;
+        for (on, w) in [(class.clock, &mut self.clock), (class.ndr, &mut self.ndr)] {
+            if on {
+                w.searches += 1;
+                w.pops += pops;
+            }
+        }
+        if pops.saturating_mul(2) > window_states {
+            self.wide_searches += 1;
+        }
         if multi {
             self.multi_searches += 1;
             self.multi_pops += pops;
@@ -268,6 +350,29 @@ pub fn resident_kib() -> (u64, u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_search_counts_its_class_and_whether_it_popped_over_half_its_window() {
+        let mut c = Counters::default();
+        let clock = NetClass {
+            clock: true,
+            ndr: false,
+        };
+        let both = NetClass {
+            clock: true,
+            ndr: true,
+        };
+        c.search(8, 9, 20, 16, false, clock);
+        c.search(7, 9, 20, 16, false, both);
+        c.search(3, 4, 20, 16, true, NetClass::default());
+        assert_eq!((c.searches, c.pops), (3, 18));
+        assert_eq!((c.clock.searches, c.clock.pops), (2, 15));
+        assert_eq!((c.ndr.searches, c.ndr.pops), (1, 7));
+        // 8 pops are half of 16 (not over), 7 is under, so none is wide; 9 of 16 is.
+        assert_eq!(c.wide_searches, 0);
+        c.search(9, 9, 20, 16, false, NetClass::default());
+        assert_eq!(c.wide_searches, 1);
+    }
 
     #[test]
     fn buckets_are_exact_below_16_and_within_an_eighth_above() {

@@ -113,6 +113,7 @@ fn net(
         alts: Vec::new(),
         wires,
         vias,
+        class: crate::detailed::NetClass::default(),
     }
 }
 

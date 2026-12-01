@@ -27,8 +27,8 @@ use sc_route::codes::{REPAIR_STOP, SAVED_ROWS};
 use sc_route::detailed::repair::{IterDone, RepairReport, RepairStop};
 use sc_route::detailed::strategy::RipUp;
 use sc_route::detailed::{
-    DetailedInput, DetailedLayer, DetailedNet, DetailedOptions, DetailedResult, Effort, Terminal,
-    route_rows, saved::RowIo,
+    DetailedInput, DetailedLayer, DetailedNet, DetailedOptions, DetailedResult, Effort, NetClass,
+    Terminal, route_rows, saved::RowIo,
 };
 use sc_route::{RouteDetailedKnobs, RoutePinAccessKnobs};
 use schemars::JsonSchema;
@@ -351,6 +351,14 @@ fn input_of(
         }
     }
     let routes: Vec<_> = g.routes().collect();
+    // The nets of the clock trees: they only sort the counters of the repair. The design holds
+    // no non-default routing rule of a net, so no net is of that class.
+    let clock_nets: std::collections::BTreeSet<u32> = sc_ctree::ClockTreeRecord::of(d)
+        .map(sc_ctree::ClockTreeRecord::clock_nets)
+        .unwrap_or_default()
+        .into_iter()
+        .map(sc_core::id::NetId::raw)
+        .collect();
     let mut nets = Vec::new();
     // A port on a net with no placed I/O pin has no access either.
     let placed_ports: std::collections::BTreeSet<u32> = built.io_port.values().copied().collect();
@@ -419,6 +427,10 @@ fn input_of(
             alts,
             wires,
             vias,
+            class: NetClass {
+                clock: clock_nets.contains(&row),
+                ndr: false,
+            },
         });
     }
     let bounds = |v: &[i64]| -> Vec<i32> {
@@ -547,6 +559,48 @@ fn emit_iteration(ev: &mut sc_api::event::EventBuf, d: &IterDone<'_>, layers: &[
             *n as f64,
         );
     }
+    emit_row_counters(ev, it.iteration, d.ctr);
+}
+
+/// The counters of one finished iteration as metrics `route.detailed.row.*`, tagged with the
+/// iteration: the searches and states of the clock nets and of the nets with a non-default rule
+/// next to those of all nets, the routes per net and the searches per route (the percentiles
+/// are the low end of their bucket), the searches over half their window, and the busy time
+/// split in the searches, the marks and engine edits, and the rule checks (nanoseconds, summed
+/// over the threads; the only values that differ between thread counts).
+#[allow(clippy::cast_precision_loss, reason = "counts")]
+fn emit_row_counters(
+    ev: &mut sc_api::event::EventBuf,
+    iteration: u32,
+    c: &sc_route::detailed::counters::Counters,
+) {
+    let mut put = |name: &str, v: u64| {
+        ev.metric(
+            Some(iteration),
+            &format!("route.detailed.row.{name}"),
+            v as f64,
+        );
+    };
+    put("searches", c.searches);
+    put("pops", c.pops);
+    put("clock_searches", c.clock.searches);
+    put("clock_pops", c.clock.pops);
+    put("ndr_searches", c.ndr.searches);
+    put("ndr_pops", c.ndr.pops);
+    for (name, h) in [
+        ("tries", &c.tries),
+        ("searches_per_route", &c.searches_per_route),
+    ] {
+        put(&format!("{name}.count"), h.count());
+        put(&format!("{name}.sum"), h.sum());
+        put(&format!("{name}.p50"), h.quantile(1, 2));
+        put(&format!("{name}.p90"), h.quantile(9, 10));
+        put(&format!("{name}.max"), h.max());
+    }
+    put("wide_searches", c.wide_searches);
+    put("search_ns", c.search_ns);
+    put("marks_ns", c.marks_ns);
+    put("check_ns", c.check_ns);
 }
 
 /// The counters of a phase as metrics `route.detailed.ctr.<phase>.*` (times in nanoseconds; the

@@ -81,6 +81,15 @@ pub struct Terminal {
     pub via: Option<u32>,
 }
 
+/// The class of a net for the counters of the repair: the repair routes every class alike.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct NetClass {
+    /// A net of a clock tree.
+    pub clock: bool,
+    /// A net with a non-default routing rule.
+    pub ndr: bool,
+}
+
 /// A net to route.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct DetailedNet {
@@ -96,6 +105,8 @@ pub struct DetailedNet {
     pub wires: Vec<GWire>,
     /// The vias of its guide.
     pub vias: Vec<GGuideVia>,
+    /// Its class; it only sorts the counters of the repair and changes no route.
+    pub class: NetClass,
 }
 
 /// The input of a pass.
