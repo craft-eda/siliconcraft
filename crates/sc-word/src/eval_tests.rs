@@ -1771,7 +1771,15 @@ fn unverified_ops_are_wrd0103_and_wrd0109() {
         .unwrap();
     let xv = value(&ir, x);
     let m = ir.add_module("top").unwrap();
-    let foreign = ir.add_op_unchecked(m, OpKind::Not, &[xv], [0, 0], &[4], None, None);
+    let foreign = ir.add_op_unchecked(
+        m,
+        OpKind::Not,
+        &[xv],
+        [0, 0],
+        &[crate::ty::Ty::Int(4)],
+        None,
+        None,
+    );
     let d = Evaluator::new(&ir, m).unwrap_err();
     assert_eq!(d.code().as_str(), "WRD0103");
     assert_eq!(
@@ -1792,7 +1800,15 @@ fn unverified_ops_are_wrd0103_and_wrd0109() {
         )
         .unwrap();
     let av = value(&ir, a);
-    let bad = ir.add_op_unchecked(m, OpKind::Icmp, &[av, av], [10, 0], &[1], None, None);
+    let bad = ir.add_op_unchecked(
+        m,
+        OpKind::Icmp,
+        &[av, av],
+        [10, 0],
+        &[crate::ty::Ty::Int(1)],
+        None,
+        None,
+    );
     let d = Evaluator::new(&ir, m).unwrap_err();
     assert_eq!(d.code().as_str(), "WRD0109");
     assert_eq!(

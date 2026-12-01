@@ -622,7 +622,12 @@ impl FoldGraph {
             let one = results.len() == 1;
             let tagged = ir.op_dp_region(*op).is_some();
             let array = ir.is_array_read(*op);
-            pure_op[i] = is_numbered(kind) && one;
+            // An op that reads or makes an array is opaque to the rules, which know widths only.
+            let typed = results
+                .clone()
+                .chain(ir.op_args(*op).into_iter().map(ValueId::raw))
+                .any(|v| ir.value_ty(ValueId::new(v)).is_array());
+            pure_op[i] = is_numbered(kind) && one && !typed;
             for r in results {
                 let Some(k) = node(ValueId::new(r)) else {
                     continue;

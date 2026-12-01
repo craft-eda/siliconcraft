@@ -20,7 +20,7 @@ use sc_irtext::harness::{mutated, runner};
 use super::{kind_text, parse, pred_text, print};
 use crate::tests::{db_with, registry, write_db};
 use crate::{
-    Bits, OpKind, OpSpec, Pred, Reset, ResetKind, SrcSpan, ValueId, WModuleId, WORD, WordIr,
+    Bits, OpKind, OpSpec, Pred, Reset, ResetKind, SrcSpan, Ty, ValueId, WModuleId, WORD, WordIr,
 };
 
 fn read(text: &str) -> (WordIr, Db) {
@@ -382,6 +382,74 @@ fn all_ops(ir: &mut WordIr, plan: &Plan) {
     ir.set_array_read(marked_op).unwrap();
     add(ir, OpSpec::Tristate { en: t, data: a }, None, false);
     let _ = cat;
+    // Arrays: an array value is never an output, so each array is read by an op that makes an
+    // integer. One element keeps the array within the width limit at every boundary width.
+    let aty = Ty::array(1, w).unwrap();
+    let add_array = |ir: &mut WordIr, spec: OpSpec<'_>, tag: Option<DpRegionId>| {
+        let op = ir.add_op(m, spec, tag, None).unwrap();
+        ValueId::new(ir.op_results(op).start)
+    };
+    let arr = add_array(ir, OpSpec::ArrayCreate { args: &[a] }, None);
+    let arr_k = add_array(
+        ir,
+        OpSpec::ConstArray {
+            bits: &ir.const_bits(ir.value_op(c)),
+            elem: w,
+        },
+        Some(r0),
+    );
+    let arr_b = add_array(ir, OpSpec::Bitcast { a: b, to: aty }, None);
+    let arr_i = add_array(ir, OpSpec::ArrayInject { a: arr, i: s, v: b }, None);
+    let arr_m = add_array(
+        ir,
+        OpSpec::Mux {
+            sel: t,
+            t: arr_i,
+            f: arr_k,
+        },
+        None,
+    );
+    let arr_f = add_array(ir, OpSpec::Freeze { a: arr_m }, None);
+    let name = reg_name("arr", 8, w);
+    let arr_r = add_array(
+        ir,
+        OpSpec::Reg {
+            name: &name,
+            clk,
+            d: arr_f,
+            en: None,
+            reset: Some(Reset {
+                kind: ResetKind::Async,
+                signal: s,
+                value: arr_k,
+            }),
+        },
+        None,
+    );
+    for v in [arr_b, arr_r] {
+        add(ir, OpSpec::ArrayGet { a: v, i: s }, None, true);
+    }
+    add(
+        ir,
+        OpSpec::Bitcast {
+            a: arr_i,
+            to: Ty::Int(w),
+        },
+        None,
+        false,
+    );
+    add(ir, OpSpec::Freeze { a }, None, false);
+    let pair = add_array(ir, OpSpec::ArrayCreate { args: &[a, b] }, None);
+    add(ir, OpSpec::ArrayGet { a: pair, i: s }, None, false);
+    add(
+        ir,
+        OpSpec::Bitcast {
+            a: pair,
+            to: Ty::Int(2 * w),
+        },
+        None,
+        false,
+    );
     // Registers: the seven forms, with the names of the register grammar.
     let reset = |kind| Reset {
         kind,

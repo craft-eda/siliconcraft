@@ -149,8 +149,13 @@ pub(super) const fn rule_of(kind: OpKind, library: bool) -> Rule {
         | OpKind::AndR
         | OpKind::OrR
         | OpKind::XorR
-        | OpKind::Icmp => Rule::All,
-        OpKind::And | OpKind::Or | OpKind::Xor | OpKind::Not => Rule::Same,
+        | OpKind::Icmp
+        | OpKind::ArrayCreate
+        | OpKind::ArrayGet
+        | OpKind::ArrayInject => Rule::All,
+        OpKind::And | OpKind::Or | OpKind::Xor | OpKind::Not | OpKind::Freeze | OpKind::Bitcast => {
+            Rule::Same
+        }
         OpKind::Shl | OpKind::ShrU | OpKind::ShrS => Rule::Shift,
         OpKind::Slice => Rule::Slice,
         OpKind::Concat => Rule::Concat,

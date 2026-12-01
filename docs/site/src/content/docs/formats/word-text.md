@@ -11,11 +11,11 @@ A text starts with the header `sc.word 1`. The number is the version of the text
 
 A writer produces the canonical form only. The reference reader accepts only the canonical form: any other spacing, a blank line, a leading zero, an upper-case hex digit or a missing final newline is `WRD0201`. A reader written from this page must accept every canonical text. It may accept more only if each extra text has the meaning that this page gives to the canonical text it stands for.
 
-The Word IR has modules, ops and values. A value is one result of an op and is a bit vector of fixed width. There is no 4-state value and no memory op. A module can have `inout` ports and an attach list, the wires of a pad: they pass through the hierarchy and no op reads or drives them (see Wires below). Hierarchy is kept: an `inst` op instantiates another module.
+The Word IR has modules, ops and values. A value is one result of an op and is a bit vector of fixed width. There is no 4-state value and no memory op. A value is an integer or an array of integers (see [Values, widths and signedness](#values-widths-and-signedness)). A module can have `inout` ports and an attach list, the wires of a pad: they pass through the hierarchy and no op reads or drives them (see Wires below). Hierarchy is kept: an `inst` op instantiates another module.
 
 ## Lexical rules
 
-A text is UTF-8. A line ends with `\n`, the last line too. The only blanks are single spaces; there are no tabs, no comments and no blank lines. Spaces are placed as the grammar below writes them: none before `,`, `)`, `..` and the line end, none after `(` and `..`, one space everywhere else, and two spaces of indent for the lines inside a module.
+A text is UTF-8. A line ends with `\n`, the last line too. The only blanks are single spaces; there are no tabs, no comments and no blank lines. Spaces are placed as the grammar below writes them: none before `,`, `)`, `..`, `<`, `>` and the line end, none after `(`, `..`, `!` and `<`, one space everywhere else, and two spaces of indent for the lines inside a module.
 
 | Token | Form |
 |---|---|
@@ -25,11 +25,11 @@ A text is UTF-8. A line ends with `\n`, the last line too. The only blanks are s
 | decimal | digits without a leading zero (`0` is one digit), at most `4294967295`. |
 | hex constant | `0x` and then lower-case hex digits `[0-9a-f]+` without a leading zero (`0x0` is zero). |
 | string | `"`, characters, `"`. A string holds one line. `\"`, `\\` and `\n` stand for a quote, a backslash and a newline; `\xHH` (two lower-case hex digits) stands for a control byte (0x00 to 0x1f except newline, and 0x7f). Every other character, including every non-ASCII UTF-8 character, stands for itself. A raw control byte in a string, and any other escape, is an error. |
-| punctuation | `=` `,` `:` `(` `)` `{` `}` `..` |
+| punctuation | `=` `,` `:` `(` `)` `{` `}` `..` `!` `<` `>` |
 
 The string is the only place where a name can hold arbitrary characters (module names, port names, instance names, region names, file names and the names of registers). The name of a register has a syntax of its own inside the decoded string; see [Names of registers](#names-of-registers).
 
-Limits of the reference reader, each `WRD0205` when exceeded: a text of at most 2^32 - 2 bytes (the largest text whose byte offsets, the end included, are below the 32-bit value that marks a clamped offset), and all constants of the text together at most 2^22 32-bit words (a constant has the words of its type, not of its digits). A type `iN` has $1 \le N \le 16777216$ (2^24), else `WRD0206`. A reader allocates by these limits, never by a count in the text.
+Limits of the reference reader, each `WRD0205` when exceeded: a text of at most 2^32 - 2 bytes (the largest text whose byte offsets, the end included, are below the 32-bit value that marks a clamped offset), and all constants of the text together at most 2^22 32-bit words (a constant has the words of its type, not of its digits). A type `iN` has $1 \le N \le 16777216$ (2^24), else `WRD0206`. A type `!array<N x iW>` has $N \ge 1$, $W$ as above and $N \cdot W \le 16777216$, else `WRD0208` (a width that is not an `iN` type is `WRD0206`); the reader checks the limit before it builds anything from the numbers. A reader allocates by these limits, never by a count in the text.
 
 Cost of the reference reader on a text of `n` bytes with `k` ops, `v` values and `s` distinct names: the header is read first, from its own line, so a text that is not a Word IR text costs one line. Lexing, the syntax tree and the building of the rows are linear in `n`; name resolution is $O(v \log v)$ (an ordered map of the names of a module) and interning names in the string pool is $O(k \log s)$; the rows are built twice, once for the verifier and once again after it passed, and the first build is freed before the second, so one IR exists at a time besides the token list and the syntax tree; the verifier is linear in `k` plus the work of the cycle rule. The token list (40 bytes a token), the syntax tree and the resolved names stay alive until the second build. Measured live peak of a read, on a text of 37 MB made of the module of a recorded design repeated (the size of the largest EPFL design): about 18.4 bytes per text byte (681 MB), of which 1.2 bytes per text byte stay as the IR; with the first IR kept alive the peak was 19.5 bytes per text byte. A hostile text whose tokens are one byte each costs at least 40 bytes per text byte before the first error, so the largest accepted text can need more than 160 GiB; a caller that reads text it does not trust bounds the size itself. The printer allocates about 5 bytes per byte of text it writes (cumulative, measured on the goldens).
 
@@ -56,7 +56,9 @@ line        = "  " , [ results , " = " ] , op , [ " : " , types ] ,
 results     = value , { ", " , value } ;
 types       = type , { ", " , type } ;
 values      = value , { ", " , value } ;
-type        = "i" , dec ;
+type        = inttype | arraytype ;
+inttype     = "i" , dec ;
+arraytype   = "!array<" , dec , " x " , inttype , ">" ;
 value       = "%" , namechar , { namechar } ;
 regionref   = "#" , dec ;
 hex         = "0x" , hexdigit , { hexdigit } ;
@@ -73,6 +75,8 @@ op          = "input " , string , [ " vector" ]
             | "replicate " , value , ", " , dec
             | "mux " , value , ", " , value , ", " , value
             | "onehot_mux " , [ "array " ] , values
+            | "array_get " , value , ", " , value
+            | "array_inject " , value , ", " , value , ", " , value
             | "tristate " , value , ", " , value
             | "reg " , string , " " , value , ", " , value ,
               [ " en " , value ] , [ " rst " , ( "sync" | "sync_en" | "async" ) , " " , value , ", " , value ] , [ " keep" ]
@@ -81,8 +85,8 @@ op          = "input " , string , [ " vector" ]
             | "inst " , string , " " , string , " (" , [ values ] , ")" ;
 
 listop       = "add" | "and" | "or" | "xor" | "concat" | "sub" | "mul" | "divu" | "divs"
-            | "modu" | "mods" | "shl" | "shru" | "shrs" ;
-unary       = "neg" | "not" | "and_r" | "or_r" | "xor_r" | "zext" | "sext" ;
+            | "modu" | "mods" | "shl" | "shru" | "shrs" | "array_create" ;
+unary       = "neg" | "not" | "and_r" | "or_r" | "xor_r" | "zext" | "sext" | "freeze" | "bitcast" ;
 pred        = "eq" | "ne" | "ult" | "ule" | "ugt" | "uge" | "slt" | "sle" | "sgt" | "sge" ;
 
 (* terminals, as in the table of the lexical rules *)
@@ -102,7 +106,7 @@ escape      = backslash , ( quote | backslash | "n" ) | backslash , "x" , hexdig
 - **Order of lines.** The `dp_region` lines come before the first module. A module name is unique in the text, and a module does not instantiate itself, directly or through others. The text names no top module: the caller names it, or it is the module that no `inst` names.
 - **Wires.** An `inout` line adds an `inout` port to the module, after the ops; it is not an op and has no value. An `attach` line is one wire of the module: its name and members, all of one width. A member is the bits `lo..hi` (`lo` included, `hi` excluded) of an `inout` port of the module (`port "name"`), of an `inout` pin of an instance (`pin "instance" "port"`, the `inout` port of the callee) or of an output pin of an instance, which drives the wire (`drive "instance" "output"`), or of an input pin of an instance of a cell, a load such as an analog input on a pad wire (`load "instance" "input"`; its operand is a `dontcare`, the bits come from the wire, `WRD0129`). An instance is named by its instance name, so a module whose instances are members of a wire has no two instances with that name (`WRD0128`). A bit is in the graph or on a wire, never both: no op reads an output pin that drives a wire, and an `inout` bit has no value (`WRD0123`). A wire has at most one driver pin (`WRD0124`), its members have one width (`WRD0125`), every bit of an `inout` port of a module with a body is on a wire (`WRD0126`) and a bit is on one wire (`WRD0127`). A wire with a port of the module as its only member is named like that port. The `inout` pins of a library module are the pins of the cell: it has no attach line. Flattening merges the wires through the `inout` ports of the modules between.
 - **Ports.** The `input` lines of a module give its inputs in port order, the `output` lines its outputs in port order. A port name is unique among the inputs, outputs and `inout` ports of its module. The word `vector` after the name marks a port of one bit that the RTL declares with a range (`logic [0:0] q`): the netlist names its bit `q[0]`, where a port of one bit without the mark is the scalar `q`. A wider port is a vector already and takes no mark (`WRD0109`); the mark is not part of the port index. An `inout` port of one bit takes the mark in the same way (`inout "pad" vector : i1`), and the netlist writes its bit as `pad[0]`. `inst` binds its arguments to the inputs of the callee in port order and returns the callee outputs in port order.
-- **Operand counts.** `add`, `and`, `or`, `xor` and `concat` take 2 or more operands. `sub`, `mul`, `divu`, `divs`, `modu`, `mods`, `shl`, `shru`, `shrs` take 2. `neg`, `not`, `and_r`, `or_r`, `xor_r`, `zext`, `sext`, `slice`, `replicate` take 1. `icmp` takes 2, `mux` 3, `tristate` 2, `onehot_mux` 3 or more (the select and at least two data values), `latch` 2, `clock_gate` 3. `reg` takes the clock and the data, then the enable if `en` is written, then the reset and its value if `rst` is written.
+- **Operand counts.** `add`, `and`, `or`, `xor` and `concat` take 2 or more operands. `sub`, `mul`, `divu`, `divs`, `modu`, `mods`, `shl`, `shru`, `shrs` take 2. `neg`, `not`, `and_r`, `or_r`, `xor_r`, `zext`, `sext`, `slice`, `replicate`, `freeze`, `bitcast` take 1. `array_create` takes 1 or more (one per element). `array_get` takes 2, `array_inject` 3. `icmp` takes 2, `mux` 3, `tristate` 2, `onehot_mux` 3 or more (the select and at least two data values), `latch` 2, `clock_gate` 3. `reg` takes the clock and the data, then the enable if `en` is written, then the reset and its value if `rst` is written.
 - **Region and location.** `dp_region` lines and the `#k` tag of a line belong to datapath optimisation, and `loc` is a byte range of a source file. None of them has a meaning for the value of a module; a reader parses them and may drop them. A region number is declared once: a second `dp_region` line with the same number is `WRD0203`, whatever its name. A tag names a declared region, and a declared region has an op that uses it (`WRD0202`, `WRD0207`). In `loc "f" a..b` the reference reader does not compare `a` and `b`: `a > b` is read and kept, and has no meaning. A writer writes `a <= b`.
 - **Empty ports.** A module may have no inputs, no outputs, or neither. No rule of the verifier counts ports. A module without outputs has no behaviour to observe, and an `inst` of a callee without outputs has no result. The canonical writer numbers the regions `#0`, `#1`, ... in the order of their lines.
 
@@ -110,7 +114,9 @@ The reference reader works in two phases. While it reads, it finds the syntax, n
 
 | Code | Rule |
 |---|---|
-| `WRD0101` | The widths of operands and result obey the table of the ops below. |
+| `WRD0101` | The widths of operands and result obey the table of the ops below, and an array operand has the type that its op names (`array_get` and `array_inject` read an array and an integer index, `mux` and `reg` data have one type, a `bitcast` keeps the number of bits). |
+| `WRD0142` | An array is read and made by `array_get`, `array_inject`, `bitcast`, `freeze`, `mux` and `reg` only; every other op reads and makes integers, and the select of a `mux` and the clock, enable and reset of a `reg` are integers. |
+| `WRD0143` | An array type has an element, at most 2^24 bits in all, and an element width that divides its width. |
 | `WRD0102` | The operand count obeys the rule above. |
 | `WRD0104` | There is no combinational cycle by the rule of [Combinational cycles](#combinational-cycles): a word graph without instances has no cycle, and a cycle through instances needs a cycle of bits. A loop must pass a `reg`, a `latch`, the enable inputs of a `clock_gate` or a registered output of a library cell. |
 | `WRD0105` | Port names are unique in a module. |
@@ -130,7 +136,7 @@ The reference reader works in two phases. While it reads, it finds the syntax, n
 | `WRD0128` | An instance on a wire has a name that no other instance of its module has. |
 | `WRD0129` | A load on a wire is an input of a library module and its operand is a `dontcare`. |
 
-The reference reader gives `WRD0201` for a syntax error, `WRD0202` for a value, region or callee that is not defined, `WRD0203` for a name defined twice, `WRD0204` for a bad header or version, `WRD0205` for a budget, `WRD0206` for a type width, `WRD0207` for an unused region and `WRD0115` for a constant that does not fit.
+The reference reader gives `WRD0201` for a syntax error, `WRD0202` for a value, region or callee that is not defined, `WRD0203` for a name defined twice, `WRD0204` for a bad header or version, `WRD0205` for a budget, `WRD0206` for a type width, `WRD0207` for an unused region, `WRD0208` for the size of an array type and `WRD0115` for a constant that does not fit.
 
 ## Values, widths and signedness
 
@@ -138,11 +144,13 @@ A value of type `iW` is a vector of `W` bits, bit 0 least significant. There is 
 
 A constant is written as its unsigned value in lower-case hex. It must fit the type.
 
+A value of type `!array<N x iW>` is an array of `N` elements of `W` bits, element 0 first. It holds `N * W` bits: element `k` is bits `k * W` to `k * W + W - 1`, so element 0 is in the lowest bits. `bitcast` between an array and an integer or another array is the identity on these bits. The Word IR has no ports of array type: an array stays inside a module. An array is read by `array_get`, `array_inject`, `bitcast`, `freeze`, `mux` and `reg` only, and a `reg` of array type is named by the bits of the whole array. A constant of array type is written as one hex number of all `N * W` bits, element 0 in the low digits.
+
 ## Free values and don't-care
 
 A module may have bits that no rule fixes. The text form has no 4-state value; such a bit is a free value: it may be any value, and each free value is independent of every other one and of the same free value in an earlier or later step. The meaning of a module is the set of its behaviours over all choices of its free values. Something that holds "for a module" holds for every choice.
 
-Free values come from five places, each stated at its op: `dontcare`, a division or remainder by zero, a `onehot_mux` whose select is not one-hot, a `tristate` that is off, and the initial state (every `reg`, every `latch` and the enable latch of every `clock_gate`). The output of an `inst` of a library module is free as well (see `inst`).
+Free values come from six places, each stated at its op: `dontcare`, an `array_get` whose index is not below the number of elements, a division or remainder by zero, a `onehot_mux` whose select is not one-hot, a `tristate` that is off, and the initial state (every `reg`, every `latch` and the enable latch of every `clock_gate`). The output of an `inst` of a library module is free as well (see `inst`).
 
 An input is not a free value of the module: the caller gives every input in every step.
 
@@ -160,6 +168,7 @@ Each row gives the form of the line, the widths, and the value. In every row `W`
 | `op.output` | `output "name" %v` | any | Output `k` of the module has the value of `%v`. The line has no result. | |
 | `op.output.lib` | `%v = output "name" %i, ... : iW` (in a `library`) | `W`. | The port of a library cell. It has no driver; the listed inputs are the inputs it depends on combinationally, in input order and each once, none for a registered output. | |
 | `op.const` | `%v = const 0xH : iW` | `W`. | `H`, which must be below 2^W. | All. |
+| `op.const.array` | `%v = const 0xH : !array<N x iW>` | `N * W` bits. | `H`, which must be below 2^(N * W); element `k` is bits `k * W` to `k * W + W - 1`. | All. |
 | `op.dontcare` | `%v = dontcare : iW` | `W`. | A free value. | None. |
 
 ### Arithmetic
@@ -211,6 +220,18 @@ The shift amount is unsigned and has the width of the value. The ten predicates 
 | `op.replicate` | `%v = replicate %a, N : iR` | $N \ge 1$, $R = W \cdot N$. | `N` copies of `a`, bit `i` of the result is bit `i mod W` of `a`. | The same bits. |
 | `op.zext` | `%v = zext %a : iR` | `R > W`. | `a` with zero bits above. | The added bits are defined. |
 | `op.sext` | `%v = sext %a : iR` | `R > W`. | `a` with copies of its bit `W-1` above. | The added bits take the care of the sign bit. |
+
+### Arrays and fixed values
+
+| Id | Form | Widths | Value | Defined bits |
+|---|---|---|---|---|
+| `op.array_create` | `%v = array_create %e0, %e1, ... : !array<N x iW>` | `N` operands of width `W`, no array. | The array whose element `k` is `ek`. | The same bits. |
+| `op.array_get` | `%v = array_get %a, %i : iW` | `a` is `!array<N x iW>`, `i` an integer of any width, `R = W`. | Element `u(i)` of `a`. If `u(i) >= N` the result is a free value of `W` bits. | The bits of the element if `i` is fully defined and below `N`; else none. |
+| `op.array_inject` | `%v = array_inject %a, %i, %e : !array<N x iW>` | `a` is `!array<N x iW>`, `i` an integer of any width, `e` has width `W`, the result has the type of `a`. | `a` with element `u(i)` set to `e`. If `u(i) >= N` the result is `a`. | If `i` is fully defined and below `N`: the bits of `a` outside the element and the bits of `e`; if it is fully defined and not below `N`: the bits of `a`. Otherwise a bit is defined if that bit of `a` and the same bit of `e` are both defined and equal. |
+| `op.bitcast` | `%v = bitcast %a : T` | `T` is any type with the number of bits of `a`. | The same bits as `a`, in the type `T`. | The same bits. |
+| `op.freeze` | `%v = freeze %a : T` | `T` is the type of `a`. | The value of `a`. A bit of `a` that is a free value takes one value, and every reader of `%v` sees it. | The care bits of `a`: the evaluator does not tell that two readers see one value, so it gives such a bit as not defined. |
+
+An index is an integer of any width. `mux` and `reg` take arrays of one type in their data operands and give the same type.
 
 ### Selection and tri-state
 
@@ -290,6 +311,11 @@ A module has a combinational cycle (`WRD0104`) in exactly these cases, and a rea
 | `output.lib` | `all` | every bit of the listed inputs of the library cell |
 | `const` | `none` | nothing |
 | `dontcare` | `none` | nothing |
+| `freeze` | `same` | bit `j` of the operand |
+| `bitcast` | `same` | bit `j` of the operand |
+| `array_create` | `all` | every bit of every operand |
+| `array_get` | `all` | every bit of both operands |
+| `array_inject` | `all` | every bit of the three operands |
 | `add` | `prefix` | bits `0` to `j` of every operand |
 | `sub` | `prefix` | bits `0` to `j` of both operands |
 | `mul` | `prefix` | bits `0` to `j` of both operands |
@@ -1034,6 +1060,60 @@ step 0: d=1 e=a5 -> p=x q=xx r=5a
 step 1: d=2 e=00 -> p=1 q=a5 r=ff
 ```
 
+Arrays: `array_create`, `array_get` (an index past the end gives a free value, `x`), `array_inject` (an index past the end changes nothing), `bitcast` and a constant of array type. Element 0 is in the low bits:
+
+```sc.word
+sc.word 1
+module "top" {
+  %0 = input "a" : i4
+  %1 = input "b" : i4
+  %2 = input "i" : i2
+  %3 = input "e" : i4
+  %4 = array_create %0, %1 : !array<2 x i4>
+  %5 = array_get %4, %2 : i4
+  %6 = array_inject %4, %2, %3 : !array<2 x i4>
+  %7 = bitcast %6 : i8
+  %8 = const 0x4321 : !array<4 x i4>
+  %9 = array_get %8, %2 : i4
+  output "g" %5
+  output "bits" %7
+  output "k" %9
+}
+```
+
+```expect
+step 0: a=3 b=7 i=1 e=9 -> g=7 bits=93 k=2
+step 1: a=3 b=7 i=2 e=9 -> g=x bits=73 k=3
+step 2: a=3 b=7 i=0 e=9 -> g=3 bits=79 k=1
+```
+
+A register of array type, read with a free index, and `freeze` of the free read (the evaluator gives a frozen free bit as not defined):
+
+```sc.word
+sc.word 1
+module "top" {
+  %0 = input "clk" : i1
+  %1 = input "v" : i4
+  %2 = input "i" : i1
+  %3 = reg "q[7:0]" %0, %4 : !array<2 x i4>
+  %4 = array_inject %3, %2, %1 : !array<2 x i4>
+  %5 = array_get %3, %2 : i4
+  %6 = dontcare : i1
+  %7 = array_get %3, %6 : i4
+  %8 = freeze %7 : i4
+  output "q" %5
+  output "u" %7
+  output "f" %8
+}
+```
+
+```expect
+step 0: v=5 i=0 -> q=x u=x f=x
+step 1: v=6 i=0 -> q=5 u=x f=x
+step 2: v=7 i=1 -> q=x u=x f=x
+step 3: v=8 i=1 -> q=7 u=x f=x
+```
+
 ## Construct table
 
 One row per construct. The id is stable. A reader keeps an inventory with one row per id: supported, or refused with a code.
@@ -1052,10 +1132,12 @@ One row per construct. The id is stable. A reader keeps an inventory with one ro
 | `module` | `module "name" { ... }` | Grammar |
 | `library` | `library "cell" { ... }` | Instances |
 | `type` | the type `iN` | Values, widths and signedness |
+| `type.array` | the type `!array<N x iW>` | Values, widths and signedness |
 | `op.input` | `input` | Ops |
 | `op.output` | `output` of a module | Ops |
 | `op.output.lib` | `output` of a library | Ops |
 | `op.const` | `const` | Ops |
+| `op.const.array` | `const` of an array type | Ops |
 | `op.dontcare` | `dontcare` | Ops |
 | `op.add` | `add` | Ops |
 | `op.sub` | `sub` | Ops |
@@ -1093,6 +1175,11 @@ One row per construct. The id is stable. A reader keeps an inventory with one ro
 | `op.mux` | `mux` | Ops |
 | `op.onehot_mux` | `onehot_mux` | Ops |
 | `op.tristate` | `tristate` | Ops |
+| `op.freeze` | `freeze` | Ops |
+| `op.array_create` | `array_create` | Ops |
+| `op.array_get` | `array_get` | Ops |
+| `op.array_inject` | `array_inject` | Ops |
+| `op.bitcast` | `bitcast` | Ops |
 | `reg.plain` | `reg` with clock and data | State |
 | `reg.en` | `reg` with an enable | State |
 | `reg.sync` | `reg` with a synchronous reset | State |

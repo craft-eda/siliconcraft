@@ -1,0 +1,159 @@
+//! The legality of ops and types per stage of the pipeline.
+//!
+//! A stage lists what may still exist after it. [`check_stage`] reports every live op that
+//! breaks the list of a stage, and [`check_undef_single_use`] the rule that a free value is
+//! read once. Both are separate from [`verify`](super::verify): a design is legal at the
+//! stages that it has not reached.
+
+use sc_api::diag::Diagnostic;
+
+use super::{Ctx, Sink};
+use crate::codes::{WRD0140, WRD0141};
+use crate::ir::WordIr;
+use crate::op::OpKind;
+
+/// A stage of the pipeline, by what it leaves legal.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Stage {
+    /// After `sroa`: an array value only as the array operand of `array_get`, made by
+    /// `array_create`, a constant of array type or `bitcast`; no `array_inject`, no `reg` of
+    /// array type.
+    Sroa,
+    /// After the expand passes: no array type, no array op, no `bitcast` to or from an array.
+    Expand,
+    /// After `refine_undef`: no `dontcare` and no `freeze`, and what the expand stage refuses.
+    RefineUndef,
+}
+
+impl Stage {
+    fn name(self) -> &'static str {
+        match self {
+            Stage::Sroa => "sroa",
+            Stage::Expand => "expand",
+            Stage::RefineUndef => "refine_undef",
+        }
+    }
+}
+
+/// What the expand stage does not allow, which every later stage does not allow either.
+fn expand_why(kind: OpKind, array_result: bool, array_operand: bool) -> Option<String> {
+    if matches!(
+        kind,
+        OpKind::ArrayCreate | OpKind::ArrayGet | OpKind::ArrayInject
+    ) {
+        Some("an array op is not legal".to_owned())
+    } else if array_result || array_operand {
+        Some("an array type is not legal".to_owned())
+    } else {
+        None
+    }
+}
+
+/// The ops of the live modules of `ir` that are not legal after `stage`, as `WRD0140`
+/// diagnostics sorted by op.
+#[must_use]
+pub fn check_stage(ir: &WordIr, stage: Stage) -> Vec<Diagnostic> {
+    let ctx = Ctx::new(ir);
+    let mut sink = Sink::default();
+    // For each value, whether a use other than the array operand of an `array_get` reads it.
+    let mut other_use = vec![false; ctx.values as usize];
+    if stage == Stage::Sroa {
+        for ops in &ctx.ops_by_module {
+            for &o in ops {
+                let kind = *ir.ops_kind.get(o);
+                let Some(args) = ctx.args_of(o) else { continue };
+                for (i, a) in args.iter().enumerate() {
+                    if (i != 0 || kind != OpKind::ArrayGet)
+                        && let Some(slot) = other_use.get_mut(*a as usize)
+                    {
+                        *slot = true;
+                    }
+                }
+            }
+        }
+    }
+    for ops in &ctx.ops_by_module {
+        for &o in ops {
+            let kind = *ir.ops_kind.get(o);
+            let name = kind.name();
+            let args = ctx.args_of(o).unwrap_or_default();
+            let array_result = ctx.results_of(o).any(|r| ctx.elem(r) != 0);
+            let array_operand = args.iter().any(|a| *a < ctx.values && ctx.elem(*a) != 0);
+            let why: Option<String> = match stage {
+                Stage::Sroa => {
+                    if kind == OpKind::ArrayInject {
+                        Some("an `array_inject` is not legal".to_owned())
+                    } else if kind == OpKind::Reg && array_result {
+                        Some("a `reg` of array type is not legal".to_owned())
+                    } else if array_result
+                        && !matches!(kind, OpKind::ArrayCreate | OpKind::Const | OpKind::Bitcast)
+                    {
+                        Some("an array value is made by `array_create`, a constant or `bitcast` only".to_owned())
+                    } else if ctx
+                        .results_of(o)
+                        .any(|r| ctx.elem(r) != 0 && other_use[r as usize])
+                    {
+                        Some("an array value is read by an op other than the array operand of `array_get`".to_owned())
+                    } else {
+                        None
+                    }
+                }
+                Stage::Expand => expand_why(kind, array_result, array_operand),
+                Stage::RefineUndef => {
+                    expand_why(kind, array_result, array_operand).or_else(|| match kind {
+                        OpKind::DontCare | OpKind::Freeze => {
+                            Some("`dontcare` and `freeze` are not legal".to_owned())
+                        }
+                        _ => None,
+                    })
+                }
+            };
+            if let Some(why) = why {
+                ctx.fault(
+                    &mut sink,
+                    o,
+                    WRD0140,
+                    format!("{name} of wop#{o} after {}: {why}", stage.name()),
+                );
+            }
+        }
+    }
+    sink.finish()
+}
+
+/// The `dontcare` ops of the live modules of `ir` that are not read by exactly one operand
+/// slot, as `WRD0141` diagnostics sorted by op.
+#[must_use]
+pub fn check_undef_single_use(ir: &WordIr) -> Vec<Diagnostic> {
+    let ctx = Ctx::new(ir);
+    let mut uses = vec![0u32; ctx.values as usize];
+    for ops in &ctx.ops_by_module {
+        for &o in ops {
+            for a in ctx.args_of(o).unwrap_or_default() {
+                if let Some(n) = uses.get_mut(a as usize) {
+                    *n = n.saturating_add(1);
+                }
+            }
+        }
+    }
+    let mut sink = Sink::default();
+    for ops in &ctx.ops_by_module {
+        for &o in ops {
+            if *ir.ops_kind.get(o) != OpKind::DontCare {
+                continue;
+            }
+            for r in ctx.results_of(o) {
+                let n = uses[r as usize];
+                if n != 1 {
+                    ctx.fault(
+                        &mut sink,
+                        o,
+                        WRD0141,
+                        format!("word.dontcare wop#{o} has {n} uses, not 1"),
+                    );
+                }
+            }
+        }
+    }
+    sink.finish()
+}

@@ -12,11 +12,12 @@ use sc_db::Column;
 use crate::bits::Bits;
 use crate::codes::{
     WRD0001, WRD0002, WRD0003, WRD0004, WRD0101, WRD0102, WRD0103, WRD0106, WRD0109, WRD0118,
-    WRD0119, WRD0122,
+    WRD0119, WRD0122, WRD0142, WRD0143,
 };
 use crate::ids::{MAX_WIDTH, NONE, OpId, StrId, ValueId, WModuleId};
 use crate::op::{OpKind, OpSpec, Pred, ResetKind, SrcSpan};
 use crate::rank::IdSet;
+use crate::ty::Ty;
 
 /// Whether a value is the one a design is edited in, or a frozen copy of it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -84,6 +85,9 @@ pub struct WordIr {
     pub(crate) strings: Column<Arc<str>>,
     pub(crate) values_op: Column<u32>,
     pub(crate) values_width: Column<u32>,
+    /// Per value: the element width of an array value, 0 for an integer. The width above is
+    /// then the number of elements times this.
+    pub(crate) values_elem: Column<u32>,
     /// Derived from `strings`: the first row of each string.
     pub(crate) intern: Arc<BTreeMap<Arc<str>, u32>>,
     /// Derived: the port ops (inputs and outputs) of each module in creation order.
@@ -119,11 +123,15 @@ struct Shape<'a> {
     kind: OpKind,
     args: Vec<ValueId>,
     attr: Attr<'a>,
-    results: Vec<u32>,
+    results: Vec<Ty>,
 }
 
 impl Shape<'_> {
     fn plain(kind: OpKind, args: Vec<ValueId>, attr: [u32; 2], result: u32) -> Self {
+        Shape::typed(kind, args, attr, Ty::Int(result))
+    }
+
+    fn typed(kind: OpKind, args: Vec<ValueId>, attr: [u32; 2], result: Ty) -> Self {
         Shape {
             kind,
             args,
@@ -131,6 +139,19 @@ impl Shape<'_> {
             results: vec![result],
         }
     }
+}
+
+/// The kinds whose operands may be arrays. Every other kind reads integers only.
+pub(crate) fn takes_arrays(kind: OpKind) -> bool {
+    matches!(
+        kind,
+        OpKind::ArrayGet
+            | OpKind::ArrayInject
+            | OpKind::Bitcast
+            | OpKind::Freeze
+            | OpKind::Mux
+            | OpKind::Reg
+    )
 }
 
 /// The counters that the cost tests of the passes read: the work of a pass in op rows read and in
@@ -279,6 +300,7 @@ impl WordIr {
             strings: Column::new(),
             values_op: Column::new(),
             values_width: Column::new(),
+            values_elem: Column::new(),
             intern: Arc::new(BTreeMap::new()),
             ports: Arc::new(Vec::new()),
             mod_ops: Arc::new(Vec::new()),
@@ -625,6 +647,19 @@ impl WordIr {
         *self.values_width.get(v.raw())
     }
 
+    /// The type of a value.
+    ///
+    /// # Panics
+    /// Panics when `v` is not a value of this IR.
+    #[must_use]
+    pub fn value_ty(&self, v: ValueId) -> Ty {
+        let (w, e) = (
+            *self.values_width.get(v.raw()),
+            *self.values_elem.get(v.raw()),
+        );
+        Ty::from_stored(w, e).unwrap_or(Ty::Int(w))
+    }
+
     /// The op that makes a value.
     #[must_use]
     pub fn value_op(&self, v: ValueId) -> OpId {
@@ -719,6 +754,17 @@ impl WordIr {
         self.check_module(m)?;
         self.check_library_form(m, &spec)?;
         let shape = self.plan(m, &spec)?;
+        if !takes_arrays(shape.kind)
+            && let Some(a) = shape.args.iter().find(|a| self.value_ty(**a).is_array())
+        {
+            return Err(err(
+                WRD0142,
+                format!(
+                    "{}: operand {a} is an array, and this op reads integers only",
+                    shape.kind.name()
+                ),
+            ));
+        }
         let attr = match shape.attr {
             Attr::Plain(a) => a,
             Attr::Port(name, kind) => {
@@ -752,7 +798,7 @@ impl WordIr {
 
     /// Adds an op without checking its operands: the building block of `add_op` and of the
     /// text parser. `attr` is stored as given, so names and constants are already in the
-    /// pools. `results` holds the width of each result value. A port op joins the ports of
+    /// pools. `results` holds the type of each result value. A port op joins the ports of
     /// its module.
     ///
     /// # Panics
@@ -767,7 +813,7 @@ impl WordIr {
         kind: OpKind,
         args: &[ValueId],
         attr: [u32; 2],
-        results: &[u32],
+        results: &[Ty],
         dp_region: Option<DpRegionId>,
         span: Option<SrcSpan<'_>>,
     ) -> OpId {
@@ -779,7 +825,9 @@ impl WordIr {
         let id = self.ops_alive.len();
         for w in results {
             self.values_op.push(id);
-            self.values_width.push(*w);
+            let (width, elem) = w.stored();
+            self.values_width.push(width);
+            self.values_elem.push(elem);
         }
         self.ops_args.push([start, self.args_value.len() - start]);
         self.ops_results.push([first, self.values_op.len() - first]);
@@ -868,7 +916,7 @@ impl WordIr {
                     kind: OpKind::Input,
                     args: vec![],
                     attr: Attr::Port(name, OpKind::Input),
-                    results: vec![w],
+                    results: vec![Ty::Int(w)],
                 })
             }
             OpSpec::Output { name, value } => {
@@ -900,7 +948,7 @@ impl WordIr {
                     kind: OpKind::Output,
                     args: deps.to_vec(),
                     attr: Attr::Port(name, OpKind::Output),
-                    results: vec![w],
+                    results: vec![Ty::Int(w)],
                 })
             }
             OpSpec::Const(bits) => {
@@ -909,12 +957,114 @@ impl WordIr {
                     kind: OpKind::Const,
                     args: vec![],
                     attr: Attr::Const(bits),
-                    results: vec![w],
+                    results: vec![Ty::Int(w)],
                 })
             }
             OpSpec::DontCare { width } => {
                 let w = result_width("word.dontcare", u64::from(width))?;
                 Ok(Shape::plain(OpKind::DontCare, vec![], [0, 0], w))
+            }
+            OpSpec::ConstArray { bits, elem } => {
+                let w = result_width("word.const", u64::from(bits.width()))?;
+                let Some(ty) = Ty::from_stored(w, elem).filter(|t| t.is_array()) else {
+                    return Err(err(
+                        WRD0143,
+                        format!("word.const: {w} bits are not an array of {elem}-bit elements"),
+                    ));
+                };
+                Ok(Shape {
+                    kind: OpKind::Const,
+                    args: vec![],
+                    attr: Attr::Const(bits),
+                    results: vec![ty],
+                })
+            }
+            OpSpec::Freeze { a } => {
+                self.live_in(m, a)?;
+                Ok(Shape::typed(
+                    OpKind::Freeze,
+                    vec![a],
+                    [0, 0],
+                    self.value_ty(a),
+                ))
+            }
+            OpSpec::ArrayCreate { args } => {
+                let widths = args
+                    .iter()
+                    .map(|a| self.live_in(m, *a))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let Some(&elem) = widths.first() else {
+                    return Err(err(
+                        WRD0102,
+                        "word.array_create takes at least 1 element, got 0",
+                    ));
+                };
+                if args.iter().any(|a| self.value_ty(*a).is_array()) {
+                    return Err(err(WRD0142, "word.array_create: an element is an array"));
+                }
+                if widths.iter().any(|w| *w != elem) {
+                    return Err(err(
+                        WRD0101,
+                        format!("word.array_create: element widths differ: {widths:?}"),
+                    ));
+                }
+                let len = u32::try_from(widths.len()).unwrap_or(u32::MAX);
+                let Some(ty) = Ty::array(len, elem) else {
+                    return Err(err(
+                        WRD0143,
+                        format!(
+                            "word.array_create: {len} elements of {elem} bits are more than {MAX_WIDTH} bits"
+                        ),
+                    ));
+                };
+                Ok(Shape::typed(OpKind::ArrayCreate, args.to_vec(), [0, 0], ty))
+            }
+            OpSpec::ArrayGet { a, i } => {
+                self.live_in(m, a)?;
+                self.live_in(m, i)?;
+                let (Ty::Array { elem, .. }, Ty::Int(_)) = (self.value_ty(a), self.value_ty(i))
+                else {
+                    return Err(err(
+                        WRD0101,
+                        "word.array_get: the operands are an array and an integer index",
+                    ));
+                };
+                Ok(Shape::plain(OpKind::ArrayGet, vec![a, i], [0, 0], elem))
+            }
+            OpSpec::ArrayInject { a, i, v } => {
+                self.live_in(m, a)?;
+                self.live_in(m, i)?;
+                self.live_in(m, v)?;
+                let (ta, ti, tv) = (self.value_ty(a), self.value_ty(i), self.value_ty(v));
+                let ok = matches!((ta, ti, tv), (Ty::Array { elem, .. }, Ty::Int(_), Ty::Int(w)) if w == elem);
+                if !ok {
+                    return Err(err(
+                        WRD0101,
+                        format!(
+                            "word.array_inject: operand types {ta}, {ti}, {tv}: an array, an integer index and an element"
+                        ),
+                    ));
+                }
+                Ok(Shape::typed(OpKind::ArrayInject, vec![a, i, v], [0, 0], ta))
+            }
+            OpSpec::Bitcast { a, to } => {
+                let wa = self.live_in(m, a)?;
+                if Ty::from_stored(to.stored().0, to.stored().1) != Some(to) {
+                    return Err(err(
+                        WRD0143,
+                        format!("word.bitcast: the type {to} is not a valid type"),
+                    ));
+                }
+                if wa != to.bits() {
+                    return Err(err(
+                        WRD0101,
+                        format!(
+                            "word.bitcast: the operand has {wa} bits, the type {to} has {}",
+                            to.bits()
+                        ),
+                    ));
+                }
+                Ok(Shape::typed(OpKind::Bitcast, vec![a], [0, 0], to))
             }
             OpSpec::Nary { kind, args } => self.plan_nary(m, kind, args),
             OpSpec::Icmp { pred, a, b } => {
@@ -974,16 +1124,28 @@ impl WordIr {
                     self.live_in(m, t)?,
                     self.live_in(m, f)?,
                 );
+                if self.value_ty(sel).is_array() {
+                    return Err(err(WRD0142, "word.mux: the select is an array"));
+                }
                 if ws != 1 {
                     return Err(err(WRD0101, format!("word.mux: the select has width {ws}")));
                 }
-                if wt != wf {
+                if wt != wf || self.value_ty(t) != self.value_ty(f) {
                     return Err(err(
                         WRD0101,
-                        format!("word.mux: data have widths {wt} and {wf}"),
+                        format!(
+                            "word.mux: data have types {} and {}",
+                            self.value_ty(t),
+                            self.value_ty(f)
+                        ),
                     ));
                 }
-                Ok(Shape::plain(OpKind::Mux, vec![sel, t, f], [0, 0], wt))
+                Ok(Shape::typed(
+                    OpKind::Mux,
+                    vec![sel, t, f],
+                    [0, 0],
+                    self.value_ty(t),
+                ))
             }
             OpSpec::OnehotMux { sel, data } => {
                 let ws = self.live_in(m, sel)?;
@@ -1035,6 +1197,7 @@ impl WordIr {
             } => self.plan_reg(m, name, clk, d, en, reset),
             OpSpec::Latch { name, en, d } => {
                 let (we, wd) = (self.live_in(m, en)?, self.live_in(m, d)?);
+                let wd_ty = Ty::Int(wd);
                 if we != 1 {
                     return Err(err(
                         WRD0101,
@@ -1045,7 +1208,7 @@ impl WordIr {
                     kind: OpKind::Latch,
                     args: vec![en, d],
                     attr: Attr::Seq(0, name),
-                    results: vec![wd],
+                    results: vec![wd_ty],
                 })
             }
             OpSpec::ClockGate { name, clk, en, te } => {
@@ -1059,7 +1222,7 @@ impl WordIr {
                     kind: OpKind::ClockGate,
                     args: vec![clk, en, te],
                     attr: Attr::Seq(0, name),
-                    results: vec![1],
+                    results: vec![Ty::Int(1)],
                 })
             }
             OpSpec::Inst { callee, name, args } => self.plan_inst(m, callee, name, args),
@@ -1140,20 +1303,23 @@ impl WordIr {
         en: Option<ValueId>,
         reset: Option<crate::op::Reset>,
     ) -> Result<Shape<'s>, Diagnostic> {
-        let (wc, wd) = (self.live_in(m, clk)?, self.live_in(m, d)?);
+        self.live_in(m, clk)?;
+        self.live_in(m, d)?;
+        let wd_ty = self.value_ty(d);
         let mut args = vec![clk, d];
         let mut flags = 0;
         let one_bit = |what: &str, v: ValueId| -> Result<(), Diagnostic> {
             let w = self.live_in(m, v)?;
+            if self.value_ty(v).is_array() {
+                return Err(err(WRD0142, format!("word.reg: {what} is an array")));
+            }
             if w == 1 {
                 Ok(())
             } else {
                 Err(err(WRD0101, format!("word.reg: {what} has width {w}")))
             }
         };
-        if wc != 1 {
-            return Err(err(WRD0101, format!("word.reg: clk has width {wc}")));
-        }
+        one_bit("clk", clk)?;
         if let Some(en) = en {
             one_bit("en", en)?;
             args.push(en);
@@ -1161,11 +1327,14 @@ impl WordIr {
         }
         if let Some(r) = reset {
             one_bit("rst", r.signal)?;
-            let wv = self.live_in(m, r.value)?;
-            if wv != wd {
+            self.live_in(m, r.value)?;
+            if self.value_ty(r.value) != wd_ty {
                 return Err(err(
                     WRD0101,
-                    format!("word.reg: reset value has width {wv}, data has width {wd}"),
+                    format!(
+                        "word.reg: reset value has type {}, data has type {wd_ty}",
+                        self.value_ty(r.value)
+                    ),
                 ));
             }
             if r.kind == ResetKind::Async && !self.is_const_value(r.value) {
@@ -1188,7 +1357,7 @@ impl WordIr {
             kind: OpKind::Reg,
             args,
             attr: Attr::Seq(flags, name),
-            results: vec![wd],
+            results: vec![wd_ty],
         })
     }
 
@@ -1230,7 +1399,7 @@ impl WordIr {
         let results = self
             .port_ops(callee, OpKind::Output)
             .iter()
-            .map(|o| self.port_width(*o))
+            .map(|o| Ty::Int(self.port_width(*o)))
             .collect();
         Ok(Shape {
             kind: OpKind::Inst,
@@ -1261,11 +1430,16 @@ impl WordIr {
             ));
         }
         let new = self.live_in(self.op_module(op), v)?;
-        let old = self.value_width(ValueId::new(*self.args_value.get(start + i)));
-        if new != old {
+        let old_v = ValueId::new(*self.args_value.get(start + i));
+        let old = self.value_width(old_v);
+        if new != old || self.value_ty(old_v) != self.value_ty(v) {
             return Err(err(
                 WRD0101,
-                format!("operand {i} of {op} has width {old}, {v} has width {new}"),
+                format!(
+                    "operand {i} of {op} has type {}, {v} has type {}",
+                    self.value_ty(old_v),
+                    self.value_ty(v)
+                ),
             ));
         }
         if self.is_async_reset_value(op, i) && !self.is_const_value(v) {
@@ -1309,7 +1483,7 @@ impl WordIr {
         let name = self.op_attr(op)[1];
         let name_text = self.str(StrId::new(name)).to_owned();
         let shape = self.plan_reg(m, &name_text, clk, d, en, reset)?;
-        let width = self.value_width(ValueId::new(self.op_results(op).start));
+        let width = self.value_ty(ValueId::new(self.op_results(op).start));
         if shape.results != [width] {
             return Err(err(
                 WRD0101,
@@ -1344,10 +1518,14 @@ impl WordIr {
         self.check_editable()?;
         let wo = self.live_value(old)?;
         let wn = self.live_in(self.op_module(self.value_op(old)), new)?;
-        if wo != wn {
+        if wo != wn || self.value_ty(old) != self.value_ty(new) {
             return Err(err(
                 WRD0101,
-                format!("{old} has width {wo}, {new} has width {wn}"),
+                format!(
+                    "{old} has type {}, {new} has type {}",
+                    self.value_ty(old),
+                    self.value_ty(new)
+                ),
             ));
         }
         if old == new {
@@ -1405,10 +1583,14 @@ impl WordIr {
             let om = self.op_module(self.value_op(*old));
             owners.insert(om.raw());
             let wn = self.live_in(om, *new)?;
-            if wo != wn {
+            if wo != wn || self.value_ty(*old) != self.value_ty(*new) {
                 return Err(err(
                     WRD0101,
-                    format!("{old} has width {wo}, {new} has width {wn}"),
+                    format!(
+                        "{old} has type {}, {new} has type {}",
+                        self.value_ty(*old),
+                        self.value_ty(*new)
+                    ),
                 ));
             }
             to.insert(old.raw(), new.raw());
@@ -1627,6 +1809,7 @@ impl WordIr {
         let values = (0..self.values_op.len()).all(|i| {
             self.values_op.get(i) == other.values_op.get(i)
                 && self.values_width.get(i) == other.values_width.get(i)
+                && self.values_elem.get(i) == other.values_elem.get(i)
         });
         modules
             && values

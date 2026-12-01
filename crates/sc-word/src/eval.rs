@@ -469,6 +469,25 @@ fn step<W: Word>(n: &Node, a: &[&V<W>]) -> V<W> {
     let m = W::mask(w);
     match n.kind {
         OpKind::DontCare => V::unknown(),
+        // The same bits and care: a don't-care bit is one fixed value for every use of the
+        // result, which the care mask cannot say (it holds no relation between two uses), so the
+        // bit stays don't-care. A care bit of 0 makes no claim, and is sound.
+        OpKind::Freeze | OpKind::Bitcast => a[0].clone(),
+        // Element 0 is in the lowest bits.
+        OpKind::ArrayCreate => pack(a.iter().map(|x| (&x.b, &x.c)), wa[0], w),
+        // An index that is not fully cared about, or of at least the number of elements,
+        // gives a don't-care element.
+        OpKind::ArrayGet => match a[1].b.small().filter(|_| a[1].full(wa[1])) {
+            Some(i) if i < wa[0] / w => {
+                let at = i * w;
+                V {
+                    b: a[0].b.shr(at).and(&m),
+                    c: a[0].c.shr(at).and(&m),
+                }
+            }
+            _ => V::unknown(),
+        },
+        OpKind::ArrayInject => array_inject(a, wa, w),
         OpKind::Add | OpKind::Sub | OpKind::Neg | OpKind::Mul => {
             // Bit i of the result depends on bits 0 to i of every operand.
             let c = a.iter().fold(m.clone(), |c, x| c.and(&low(&x.c, w)));
@@ -601,6 +620,67 @@ fn step<W: Word>(n: &Node, a: &[&V<W>]) -> V<W> {
         | OpKind::Latch
         | OpKind::ClockGate
         | OpKind::Inst => unreachable!("{} is not evaluated by step", n.kind.name()),
+    }
+}
+
+/// The array of `total` bits whose elements of `ew` bits are the given (bits, care) pairs, element
+/// 0 first. It writes each element into the words of the result once, so the work is
+/// proportional to the bits and not to the bits times the number of elements.
+fn pack<'a, W: Word + 'a>(
+    parts: impl Iterator<Item = (&'a W, &'a W)>,
+    ew: u32,
+    total: u32,
+) -> V<W> {
+    let words = (total as usize).div_ceil(32);
+    let (mut b, mut c) = (vec![0u32; words], vec![0u32; words]);
+    for (k, (pb, pc)) in parts.enumerate() {
+        let at = k * ew as usize;
+        for (dst, src) in [(&mut b, pb.to_bits(ew)), (&mut c, pc.to_bits(ew))] {
+            for (j, word) in src.words().iter().enumerate() {
+                let pos = at + 32 * j;
+                let (i, off) = (pos / 32, pos % 32);
+                dst[i] |= word << off;
+                if off != 0 && i + 1 < words {
+                    dst[i + 1] |= word >> (32 - off);
+                }
+            }
+        }
+    }
+    let make = |w: Vec<u32>| {
+        W::of_bits(&Bits::from_words(total, &w).unwrap_or_else(|_| Bits::zero(total)))
+    };
+    V {
+        b: make(b),
+        c: make(c),
+    }
+}
+
+/// `array_inject(a, i, v)` on an array of `total` bits with elements of `wa[2]` bits: the array
+/// with element `i` set to `v`. An index of at least the number of elements changes nothing. An
+/// index that is not fully cared about may be any element, so each bit of the result is cared
+/// about where the array and `v` are, and agree.
+fn array_inject<W: Word>(a: &[&V<W>], wa: &[u32], total: u32) -> V<W> {
+    let (ew, len) = (wa[2], total / wa[2]);
+    let known = a[1].full(wa[1]);
+    if known {
+        return match a[1].b.small() {
+            Some(i) if i < len => {
+                let at = i * ew;
+                let hole = W::mask(total).xor(&W::mask(ew).shl(at));
+                V {
+                    b: a[0].b.and(&hole).or(&a[2].b.shl(at)),
+                    c: a[0].c.and(&hole).or(&a[2].c.shl(at)),
+                }
+            }
+            _ => a[0].clone(),
+        };
+    }
+    let V { b: vb, c: vc } = pack((0..len).map(|_| (&a[2].b, &a[2].c)), ew, total);
+    let both = a[0].c.and(&vc);
+    let c = both.xor(&both.and(&a[0].b.xor(&vb)));
+    V {
+        b: a[0].b.and(&c),
+        c,
     }
 }
 

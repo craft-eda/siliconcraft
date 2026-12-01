@@ -1327,3 +1327,82 @@ fn the_ops_that_a_rule_adds_come_before_their_readers() {
     let (after, _) = run(&busy());
     assert_operands_precede(&after, "busy");
 }
+
+// ---- arrays are opaque to the rules -----------------------------------------------------------
+
+/// A constant of an integer type and a constant of an array type with the same bits are two
+/// values: numbering keys them by type, so they are never merged.
+#[test]
+fn a_constant_array_and_an_integer_constant_of_equal_bits_are_not_merged() {
+    let mut b = B::new();
+    let i = b.input("i", 1);
+    let int0 = b.k(8, 0);
+    let bits = sc_word::Bits::from_u64(8, 0).unwrap();
+    let arr0 = b.op(OpSpec::ConstArray {
+        bits: &bits,
+        elem: 4,
+    });
+    let arr1 = b.op(OpSpec::ConstArray {
+        bits: &bits,
+        elem: 2,
+    });
+    let g0 = b.op(OpSpec::ArrayGet { a: arr0, i });
+    let g1 = b.op(OpSpec::ArrayGet { a: arr1, i });
+    b.out("k", int0);
+    b.out("g0", g0);
+    b.out("g1", g1);
+    let (out, _) = run(&b.ir);
+    let live: Vec<_> = out.ops_of(out.modules()[0]);
+    let consts: Vec<_> = live
+        .iter()
+        .filter(|o| out.op_kind(**o) == OpKind::Const)
+        .map(|o| out.value_ty(value(&out, *o)))
+        .collect();
+    assert_eq!(consts.len(), 3, "{consts:?}");
+    assert!(consts.contains(&sc_word::Ty::Int(8)));
+    assert!(consts.contains(&sc_word::Ty::array(2, 4).unwrap()));
+    assert!(consts.contains(&sc_word::Ty::array(4, 2).unwrap()));
+}
+
+/// A `mux` of array constants is not folded as an integer `mux`: `mux(s, 1, 0)` on one-bit
+/// arrays is not the select, and the type of every array stays.
+#[test]
+fn a_mux_of_array_constants_keeps_its_type() {
+    let mut b = B::new();
+    let s = b.input("s", 1);
+    let i = b.input("i", 1);
+    let one = sc_word::Bits::from_u64(1, 1).unwrap();
+    let zero = sc_word::Bits::from_u64(1, 0).unwrap();
+    let a1 = b.op(OpSpec::ConstArray {
+        bits: &one,
+        elem: 1,
+    });
+    let a0 = b.op(OpSpec::ConstArray {
+        bits: &zero,
+        elem: 1,
+    });
+    let m = b.mux(s, a1, a0);
+    let same = b.mux(s, a1, a1);
+    let sel = b.mux(s, a0, a1);
+    let g = b.op(OpSpec::ArrayGet { a: m, i });
+    let h = b.op(OpSpec::ArrayGet { a: same, i });
+    let n = b.op(OpSpec::ArrayGet { a: sel, i });
+    b.out("g", g);
+    b.out("h", h);
+    b.out("n", n);
+    let (out, _) = run(&b.ir);
+    verified(&out);
+    let live = out.ops_of(out.modules()[0]);
+    let muxes: Vec<_> = live
+        .iter()
+        .filter(|o| out.op_kind(**o) == OpKind::Mux)
+        .collect();
+    assert_eq!(muxes.len(), 3, "no mux is folded away or into an integer");
+    for o in muxes {
+        assert_eq!(
+            out.value_ty(value(&out, *o)),
+            sc_word::Ty::array(1, 1).unwrap()
+        );
+    }
+    assert!(!live.iter().any(|o| out.op_kind(*o) == OpKind::Not));
+}

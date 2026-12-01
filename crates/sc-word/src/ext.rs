@@ -145,6 +145,11 @@ macro_rules! sections {
                 doc: "Running byte offsets of the strings in the string pool.",
             },
             SectionDoc {
+                name: concat!($p, ".values.elem"),
+                kind: ElemKind::U32,
+                doc: "Per value: the element width in bits of an array value, 0 for an integer; the width is then a multiple of it.",
+            },
+            SectionDoc {
                 name: concat!($p, ".values.op"),
                 kind: ElemKind::U32,
                 doc: "Per value: the OpId of the op that makes it.",
@@ -200,8 +205,9 @@ const OPS_SPAN: usize = 21;
 const OPS_SPAN_FILE: usize = 22;
 const STRINGS_BYTES: usize = 23;
 const STRINGS_OFFSETS: usize = 24;
-const VALUES_OP: usize = 25;
-const VALUES_WIDTH: usize = 26;
+const VALUES_ELEM: usize = 25;
+const VALUES_OP: usize = 26;
+const VALUES_WIDTH: usize = 27;
 
 fn load_working(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
     load(r, &WORD, Role::Working)
@@ -251,6 +257,7 @@ fn load(
     let member_a = r.column(n(ATTACH_MEMBERS_A), Some::<[u32; 2]>)?;
     let member_b = r.column(n(ATTACH_MEMBERS_B), Some::<[u32; 2]>)?;
     let member_hi = r.column(n(ATTACH_MEMBERS_HI), Some::<u32>)?;
+    let values_elem = r.column(n(VALUES_ELEM), Some::<u32>)?;
     let values_op = r.column(n(VALUES_OP), Some::<u32>)?;
     let values_width = r.column(n(VALUES_WIDTH), Some::<u32>)?;
 
@@ -271,6 +278,7 @@ fn load(
         (n(OPS_SPAN_FILE), ops_span_file.len()),
     ])?;
     let n_val = r.same_len(&[
+        (n(VALUES_ELEM), values_elem.len()),
         (n(VALUES_OP), values_op.len()),
         (n(VALUES_WIDTH), values_width.len()),
     ])?;
@@ -298,12 +306,22 @@ fn load(
             return Err(r.malformed(n(MODULES_NAME), "a name is not a string of the pool"));
         }
     }
-    for (op, w) in values_op.iter().zip(values_width.iter()) {
+    for ((op, w), e) in values_op
+        .iter()
+        .zip(values_width.iter())
+        .zip(values_elem.iter())
+    {
         if *op >= n_ops {
             return Err(r.malformed(n(VALUES_OP), "an op is out of range"));
         }
         if !(1..=MAX_WIDTH).contains(w) {
             return Err(r.malformed(n(VALUES_WIDTH), "a width is not between 1 and the maximum"));
+        }
+        if *e != 0 && w % e != 0 {
+            return Err(r.malformed(
+                n(VALUES_ELEM),
+                "an element width does not divide the width of its array",
+            ));
         }
     }
     for v in args_value.iter() {
@@ -511,6 +529,7 @@ fn load(
         strings,
         values_op,
         values_width,
+        values_elem,
         intern: Arc::new(intern),
         ports: Arc::new(ports),
         mod_ops: Arc::new(mod_ops.into_iter().map(Arc::new).collect()),
@@ -590,6 +609,7 @@ impl Extension for WordIr {
             RawSection::pod(n(OPS_SPAN_FILE), ElemKind::U32, &self.ops_span_file),
             bytes,
             offsets,
+            RawSection::pod(n(VALUES_ELEM), ElemKind::U32, &self.values_elem),
             RawSection::pod(n(VALUES_OP), ElemKind::U32, &self.values_op),
             RawSection::pod(n(VALUES_WIDTH), ElemKind::U32, &self.values_width),
         ])

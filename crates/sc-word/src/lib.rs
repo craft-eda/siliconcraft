@@ -26,6 +26,7 @@ pub mod order;
 pub mod rank;
 pub mod seqname;
 pub mod text;
+pub mod ty;
 pub mod units;
 pub mod verify;
 
@@ -51,8 +52,14 @@ pub use op::{OpKind, OpSpec, Pred, Reset, ResetKind, SrcSpan};
 pub use rank::ValueRank;
 pub use seqname::{Overlaps, bit_count, bit_names, overlap};
 pub use text::{MAX_CONST_WORDS, MAX_TEXT_BYTES, parse, print};
-pub use verify::{OneHot, OneHotProver, Report, StructuralProver, VerifyOptions, verify};
+pub use ty::Ty;
+pub use verify::{
+    OneHot, OneHotProver, Report, Stage, StructuralProver, VerifyOptions, check_stage,
+    check_undef_single_use, verify,
+};
 
+#[cfg(test)]
+mod array_tests;
 #[cfg(test)]
 mod attach_tests;
 #[cfg(test)]

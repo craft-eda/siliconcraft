@@ -15,7 +15,7 @@ use sc_db::Column;
 use crate::ir::WordIr;
 
 /// The columns, in the order of their numbers.
-pub const COLUMNS: [&str; 25] = [
+pub const COLUMNS: [&str; 26] = [
     "args_value",
     "consts_words",
     "modules_alive",
@@ -32,6 +32,7 @@ pub const COLUMNS: [&str; 25] = [
     "ops_span_file",
     "strings",
     "values_op",
+    "values_elem",
     "values_width",
     "wires.inout_module",
     "wires.inout_name",
@@ -93,6 +94,7 @@ impl WordIr {
         a.col(&n.ops_span_file, &s.ops_span_file);
         a.col(&n.strings, &s.strings);
         a.col(&n.values_op, &s.values_op);
+        a.col(&n.values_elem, &s.values_elem);
         a.col(&n.values_width, &s.values_width);
         let (w, v) = (&n.wires, &s.wires);
         a.col(&w.inout_module, &v.inout_module);

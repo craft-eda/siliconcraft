@@ -2,6 +2,7 @@
 
 use crate::bits::Bits;
 use crate::ids::{ValueId, WModuleId};
+use crate::ty::Ty;
 
 /// What an op does. The codes are stored in checkpoints and never change.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -15,6 +16,8 @@ pub enum OpKind {
     Const = 3,
     /// A value that optimisation may pick freely.
     DontCare = 4,
+    /// A value that is fixed: the operand where it is defined, one fixed value elsewhere.
+    Freeze = 5,
     /// Sum of two or more values.
     Add = 10,
     /// Difference.
@@ -77,15 +80,24 @@ pub enum OpKind {
     ClockGate = 82,
     /// Instance of another module.
     Inst = 90,
+    /// An array of equal integer elements.
+    ArrayCreate = 100,
+    /// One element of an array.
+    ArrayGet = 101,
+    /// An array with one element replaced.
+    ArrayInject = 102,
+    /// The same bits as another type.
+    Bitcast = 103,
 }
 
 impl OpKind {
     /// Every kind, in code order.
-    pub const ALL: [OpKind; 35] = [
+    pub const ALL: [OpKind; 40] = [
         OpKind::Input,
         OpKind::Output,
         OpKind::Const,
         OpKind::DontCare,
+        OpKind::Freeze,
         OpKind::Add,
         OpKind::Sub,
         OpKind::Mul,
@@ -117,6 +129,10 @@ impl OpKind {
         OpKind::Latch,
         OpKind::ClockGate,
         OpKind::Inst,
+        OpKind::ArrayCreate,
+        OpKind::ArrayGet,
+        OpKind::ArrayInject,
+        OpKind::Bitcast,
     ];
 
     /// The pinned code.
@@ -139,6 +155,7 @@ impl OpKind {
             OpKind::Output => "word.output",
             OpKind::Const => "word.const",
             OpKind::DontCare => "word.dontcare",
+            OpKind::Freeze => "word.freeze",
             OpKind::Add => "word.add",
             OpKind::Sub => "word.sub",
             OpKind::Mul => "word.mul",
@@ -170,6 +187,10 @@ impl OpKind {
             OpKind::Latch => "word.latch",
             OpKind::ClockGate => "word.clock_gate",
             OpKind::Inst => "word.inst",
+            OpKind::ArrayCreate => "word.array_create",
+            OpKind::ArrayGet => "word.array_get",
+            OpKind::ArrayInject => "word.array_inject",
+            OpKind::Bitcast => "word.bitcast",
         }
     }
 }
@@ -291,6 +312,13 @@ pub enum OpSpec<'a> {
     },
     /// A constant.
     Const(&'a Bits),
+    /// A constant array: `bits` holds all elements, element 0 in the lowest bits.
+    ConstArray {
+        /// The bits of the elements.
+        bits: &'a Bits,
+        /// The width of an element, which divides the width of `bits`.
+        elem: u32,
+    },
     /// A value that may be anything.
     DontCare {
         /// The width in bits.
@@ -352,6 +380,39 @@ pub enum OpSpec<'a> {
         sel: ValueId,
         /// The data values, at least two.
         data: &'a [ValueId],
+    },
+    /// A fixed value: the operand where it is defined, one fixed value elsewhere.
+    Freeze {
+        /// The operand, of any type.
+        a: ValueId,
+    },
+    /// An array of the operands, element 0 first.
+    ArrayCreate {
+        /// The elements, at least one, all of one width.
+        args: &'a [ValueId],
+    },
+    /// An element of an array.
+    ArrayGet {
+        /// The array.
+        a: ValueId,
+        /// The index, an integer; an index of at least the number of elements gives `undef`.
+        i: ValueId,
+    },
+    /// An array with one element replaced.
+    ArrayInject {
+        /// The array.
+        a: ValueId,
+        /// The index, an integer; an index of at least the number of elements changes nothing.
+        i: ValueId,
+        /// The new element, of the element width of `a`.
+        v: ValueId,
+    },
+    /// The same bits as another type of the same total width.
+    Bitcast {
+        /// The operand, of any type.
+        a: ValueId,
+        /// The result type.
+        to: Ty,
     },
     /// A tri-state driver.
     Tristate {
@@ -418,6 +479,7 @@ mod tests {
             (2, Output, "word.output"),
             (3, Const, "word.const"),
             (4, DontCare, "word.dontcare"),
+            (5, Freeze, "word.freeze"),
             (10, Add, "word.add"),
             (11, Sub, "word.sub"),
             (12, Mul, "word.mul"),
@@ -449,6 +511,10 @@ mod tests {
             (81, Latch, "word.latch"),
             (82, ClockGate, "word.clock_gate"),
             (90, Inst, "word.inst"),
+            (100, ArrayCreate, "word.array_create"),
+            (101, ArrayGet, "word.array_get"),
+            (102, ArrayInject, "word.array_inject"),
+            (103, Bitcast, "word.bitcast"),
         ];
         assert_eq!(OpKind::ALL.len(), table.len());
         for (i, (code, kind, name)) in table.iter().enumerate() {
@@ -457,7 +523,7 @@ mod tests {
             assert_eq!(kind.name(), *name);
             assert_eq!(OpKind::ALL[i], *kind);
         }
-        for code in [0, 5, 18, 27, 255] {
+        for code in [0, 6, 18, 27, 104, 255] {
             assert_eq!(OpKind::from_code(code), None, "{code}");
         }
         for code in 0..=u8::MAX {

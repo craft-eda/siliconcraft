@@ -21,7 +21,8 @@ const FILE: &str = "fuzz.wir";
 
 /// The codes of the text reader; each has a span.
 const READER_CODES: &[&str] = &[
-    "WRD0201", "WRD0202", "WRD0203", "WRD0204", "WRD0205", "WRD0206", "WRD0207", "WRD0115",
+    "WRD0201", "WRD0202", "WRD0203", "WRD0204", "WRD0205", "WRD0206", "WRD0207", "WRD0208",
+    "WRD0115",
 ];
 
 /// Parses `data` as text of the Word IR.
@@ -293,6 +294,19 @@ pub fn constructs() -> Vec<(String, Check)> {
         Box::new(|t| any_text(t, |x| x.contains("\nlibrary \""))),
     );
     add("type", Box::new(|t| any_text(t, |x| x.contains(" : i"))));
+    add(
+        "type.array",
+        Box::new(|t| any_text(t, |x| x.contains(" : !array<"))),
+    );
+    add(
+        "op.const.array",
+        Box::new(|t| {
+            any_text(t, |x| {
+                x.lines()
+                    .any(|l| l.contains(" = const 0x") && l.contains(" : !array<"))
+            })
+        }),
+    );
     add("op.input", Box::new(|t| has_op(t, "input")));
     add(
         "op.output",
@@ -331,6 +345,11 @@ pub fn constructs() -> Vec<(String, Check)> {
         "mux",
         "onehot_mux",
         "tristate",
+        "freeze",
+        "array_create",
+        "array_get",
+        "array_inject",
+        "bitcast",
     ] {
         let o = op.to_owned();
         add(&format!("op.{op}"), Box::new(move |t| has_op(t, &o)));

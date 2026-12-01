@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 use crate::ids::{NONE, OpId, StrId, ValueId, WModuleId};
 use crate::ir::WordIr;
 use crate::op::OpKind;
+use crate::ty::Ty;
 
 /// Whether `a` and `b` have the same live structure: modules, ops, operands (by position,
 /// forward operands included), widths, names, constants, region tags and source places. Killed
@@ -143,9 +144,9 @@ impl WordIr {
                     }
                     _ => self.op_attr(op),
                 };
-                let widths: Vec<u32> = self
+                let widths: Vec<Ty> = self
                     .op_results(op)
-                    .map(|r| self.value_width(ValueId::new(r)))
+                    .map(|r| self.value_ty(ValueId::new(r)))
                     .collect();
                 let region = self.op_dp_region(op).and_then(|r| {
                     let k = rank.binary_search(&r.raw()).ok()?;

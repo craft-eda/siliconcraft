@@ -11,6 +11,7 @@ use super::*;
 use crate::bits::Bits;
 use crate::eval::{Val, latch_next, reg_next};
 use crate::op::{OpSpec, Reset, ResetKind};
+use crate::ty::Ty;
 
 /// `SplitMix64`.
 struct Rng(u64);
@@ -330,6 +331,102 @@ impl Gen {
         }
     }
 
+    /// An array value of the module, if there is one.
+    fn pick_array(&mut self) -> Option<ValueId> {
+        let arrays: Vec<ValueId> = self
+            .vals
+            .iter()
+            .map(|(v, _)| *v)
+            .filter(|v| self.ir.value_ty(*v).is_array())
+            .collect();
+        (!arrays.is_empty())
+            .then(|| arrays[self.rng.below(u32::try_from(arrays.len()).unwrap_or(1)) as usize])
+    }
+
+    /// An index: a small value of 1 to 5 bits (often in range), or a value that is partly
+    /// unknown (a quotient, which is free for a zero divisor).
+    fn index(&mut self) -> Option<ValueId> {
+        let iw = [1, 2, 3, 5][self.rng.below(4) as usize];
+        if self.rng.chance(20) {
+            let x = self.pick_w(iw)?;
+            let y = self.pick_w(iw)?;
+            return self.add(OpSpec::Nary {
+                kind: OpKind::DivU,
+                args: &[x, y],
+            });
+        }
+        self.amount(iw)
+    }
+
+    /// One random array op: arrays of 1 to 6 elements of up to 40 bits, index widths from 1 to
+    /// 5 bits so that indexes in and out of range both occur.
+    fn array_step(&mut self) {
+        match self.rng.below(8) {
+            0 => {
+                let v = self.pick();
+                let w = self.width(v);
+                if self.ir.value_ty(v).is_array() || w > 40 {
+                    return;
+                }
+                let mut args = vec![v];
+                for _ in 0..self.rng.below(5) {
+                    if let Some(x) = self.pick_w(w) {
+                        args.push(x);
+                    }
+                }
+                self.add(OpSpec::ArrayCreate { args: &args });
+            }
+            1 => {
+                let v = self.pick();
+                let w = self.width(v);
+                let t = self.ir.value_ty(v);
+                if w > 120 {
+                    return;
+                }
+                let to = if t.is_array() && self.rng.chance(40) {
+                    Ty::Int(w)
+                } else {
+                    let divs: Vec<u32> = (1..=w).filter(|e| w.is_multiple_of(*e)).collect();
+                    let e = divs[self.rng.below(u32::try_from(divs.len()).unwrap_or(1)) as usize];
+                    Ty::array(w / e, e).unwrap()
+                };
+                self.add(OpSpec::Bitcast { a: v, to });
+            }
+            2 | 3 => {
+                if let (Some(a), Some(i)) = (self.pick_array(), self.index()) {
+                    self.add(OpSpec::ArrayGet { a, i });
+                }
+            }
+            4 | 5 => {
+                let Some(a) = self.pick_array() else { return };
+                let Ty::Array { elem, .. } = self.ir.value_ty(a) else {
+                    return;
+                };
+                if let (Some(i), Some(v)) = (self.index(), self.pick_w(elem)) {
+                    self.add(OpSpec::ArrayInject { a, i, v });
+                }
+            }
+            6 => {
+                let v = self.pick();
+                self.add(OpSpec::Freeze { a: v });
+            }
+            _ => {
+                let Some(t) = self.pick_array() else { return };
+                let ty = self.ir.value_ty(t);
+                let same: Vec<ValueId> = self
+                    .vals
+                    .iter()
+                    .map(|(v, _)| *v)
+                    .filter(|v| self.ir.value_ty(*v) == ty)
+                    .collect();
+                let f = same[self.rng.below(u32::try_from(same.len()).unwrap_or(1)) as usize];
+                if let Some(sel) = self.pick_w(1) {
+                    self.add(OpSpec::Mux { sel, t, f });
+                }
+            }
+        }
+    }
+
     fn register(&mut self, d: ValueId) {
         let w = self.width(d);
         let Some(clk) = self.pick_w(1) else { return };
@@ -596,8 +693,11 @@ fn compare(
 
 fn module(seed: u64) -> Gen {
     let mut g = Gen::new(seed);
-    for _ in 0..60 {
+    for i in 0..60 {
         g.step();
+        if i % 3 == 0 {
+            g.array_step();
+        }
     }
     g
 }

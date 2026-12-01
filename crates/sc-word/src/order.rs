@@ -22,6 +22,7 @@ use crate::ir::WordIr;
 use crate::numbering::is_numbered;
 use crate::op::{OpKind, SrcSpan};
 use crate::rank::ValueRank;
+use crate::ty::Ty;
 
 /// Whether an op of this kind reads its operands in the same cycle, so they come first. A port
 /// row does not move, so an output pulls nothing.
@@ -151,9 +152,9 @@ impl WordIr {
             .iter()
             .map(|op| {
                 let args: Vec<ValueId> = self.op_args(*op).iter().map(|a| map(*a)).collect();
-                let results: Vec<u32> = self
+                let results: Vec<Ty> = self
                     .op_results(*op)
-                    .map(|r| self.value_width(ValueId::new(r)))
+                    .map(|r| self.value_ty(ValueId::new(r)))
                     .collect();
                 (
                     self.op_kind(*op),

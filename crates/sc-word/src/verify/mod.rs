@@ -12,7 +12,7 @@ use sc_db::tables::DpRegionTable;
 
 use crate::codes::{
     WRD0101, WRD0102, WRD0103, WRD0105, WRD0106, WRD0107, WRD0108, WRD0109, WRD0112, WRD0113,
-    WRD0116, WRD0117, WRD0118, WRD0119, WRD0120, WRD0121, WRD0131,
+    WRD0116, WRD0117, WRD0118, WRD0119, WRD0120, WRD0121, WRD0131, WRD0142, WRD0143,
 };
 use crate::ids::{MAX_WIDTH, OpId, StrId};
 use crate::ir::{PORT_VECTOR, REG_KEEP, Role, WordIr, check_reg_flags};
@@ -21,9 +21,11 @@ use crate::op::{OpKind, Pred};
 mod bitcycle;
 mod cycle;
 mod onehot;
+mod stage;
 mod wires;
 
 pub use onehot::{OneHot, OneHotProver, StructuralProver};
+pub use stage::{Stage, check_stage, check_undef_single_use};
 
 /// What the verifier uses.
 pub struct VerifyOptions<'a> {
@@ -198,6 +200,11 @@ impl<'a> Ctx<'a> {
             ));
         }
         Ok(*self.ir.values_width.get(v))
+    }
+
+    /// The element width of value `v` (0 for an integer); `v` is in range.
+    pub(crate) fn elem(&self, v: u32) -> u32 {
+        *self.ir.values_elem.get(v)
     }
 
     /// Adds module and op to a diagnostic: the payload, and the span as the location.
@@ -638,6 +645,7 @@ fn check_regions(ctx: &Ctx<'_>, table: &DpRegionTable, sink: &mut Sink) {
 fn arity(kind: OpKind) -> Option<(usize, usize)> {
     Some(match kind {
         OpKind::Input | OpKind::Const | OpKind::DontCare => (0, 0),
+        OpKind::ArrayCreate => (1, usize::MAX),
         OpKind::Output
         | OpKind::Neg
         | OpKind::Not
@@ -647,6 +655,8 @@ fn arity(kind: OpKind) -> Option<(usize, usize)> {
         | OpKind::Slice
         | OpKind::Replicate
         | OpKind::Zext
+        | OpKind::Freeze
+        | OpKind::Bitcast
         | OpKind::Sext => (1, 1),
         OpKind::Add | OpKind::And | OpKind::Or | OpKind::Xor | OpKind::Concat => (2, usize::MAX),
         OpKind::Sub
@@ -660,8 +670,9 @@ fn arity(kind: OpKind) -> Option<(usize, usize)> {
         | OpKind::ShrS
         | OpKind::Icmp
         | OpKind::Tristate
+        | OpKind::ArrayGet
         | OpKind::Latch => (2, 2),
-        OpKind::Mux | OpKind::ClockGate => (3, 3),
+        OpKind::Mux | OpKind::ClockGate | OpKind::ArrayInject => (3, 3),
         OpKind::OnehotMux => (3, usize::MAX),
         OpKind::Reg | OpKind::Inst => return None,
     })
@@ -842,6 +853,7 @@ fn check_op(ctx: &Ctx<'_>, sink: &mut Sink, o: u32) {
     let Some(w) = all_widths else {
         return;
     };
+    check_types(ctx, sink, o, &args, &w, rw);
     let name = kind.name();
     let r = rw.unwrap_or(0);
     let has_result = rw.is_some();
@@ -943,7 +955,17 @@ fn check_op(ctx: &Ctx<'_>, sink: &mut Sink, o: u32) {
                 ),
             );
         }
-        OpKind::Mux if has_result && (w[0] != 1 || w[1] != w[2] || w[1] != r) => {
+        OpKind::Mux
+            if has_result
+                && (w[0] != 1
+                    || w[1] != w[2]
+                    || w[1] != r
+                    || ctx.elem(args[1]) != ctx.elem(args[2])
+                    || res
+                        .clone()
+                        .next()
+                        .is_some_and(|x| ctx.elem(x) != ctx.elem(args[1]))) =>
+        {
             ctx.fault(
                 sink,
                 o,
@@ -985,6 +1007,153 @@ fn check_op(ctx: &Ctx<'_>, sink: &mut Sink, o: u32) {
     }
 }
 
+/// The type rules: arrays only where an op takes them, the element width of every array
+/// divides its width, and the rules of the array ops.
+fn check_types(ctx: &Ctx<'_>, sink: &mut Sink, o: u32, args: &[u32], w: &[u32], rw: Option<u32>) {
+    let ir = ctx.ir;
+    let kind = *ir.ops_kind.get(o);
+    let name = kind.name();
+    let res = ctx.results_of(o);
+    let res_elem = res.clone().next().map_or(0, |r| ctx.elem(r));
+    let el: Vec<u32> = args.iter().map(|a| ctx.elem(*a)).collect();
+    for r in res.clone() {
+        let (width, e) = (*ir.values_width.get(r), ctx.elem(r));
+        if e != 0 && !width.is_multiple_of(e) {
+            ctx.fault(
+                sink,
+                o,
+                WRD0143,
+                format!(
+                    "{name}: the element width {e} of wval#{r} does not divide its width {width}"
+                ),
+            );
+            return;
+        }
+    }
+    for (a, e) in args.iter().zip(&el) {
+        let width = *ir.values_width.get(*a);
+        if *e != 0 && !width.is_multiple_of(*e) {
+            ctx.fault(
+                sink,
+                o,
+                WRD0143,
+                format!(
+                    "{name}: the element width {e} of wval#{a} does not divide its width {width}"
+                ),
+            );
+            return;
+        }
+    }
+    let array_result = matches!(
+        kind,
+        OpKind::Const
+            | OpKind::ArrayCreate
+            | OpKind::ArrayInject
+            | OpKind::Bitcast
+            | OpKind::Freeze
+            | OpKind::Mux
+            | OpKind::Reg
+    );
+    if !crate::ir::takes_arrays(kind) && el.iter().any(|e| *e != 0) {
+        ctx.fault(
+            sink,
+            o,
+            WRD0142,
+            format!("{name}: an operand is an array, and this op reads integers only"),
+        );
+        return;
+    }
+    if !array_result && res_elem != 0 {
+        ctx.fault(
+            sink,
+            o,
+            WRD0142,
+            format!("{name}: the result is an array, and this op makes integers only"),
+        );
+        return;
+    }
+    if kind == OpKind::Mux && el[0] != 0 {
+        ctx.fault(sink, o, WRD0142, format!("{name}: the select is an array"));
+        return;
+    }
+    if let Some(r) = rw {
+        check_array_ops(ctx, sink, o, &el, res_elem, w, r);
+    }
+}
+
+/// The rules of the array ops, `freeze` and `bitcast` on operand element widths `el`, operand
+/// widths `w`, and a result of `r` bits with element width `res_elem`.
+fn check_array_ops(
+    ctx: &Ctx<'_>,
+    sink: &mut Sink,
+    o: u32,
+    el: &[u32],
+    res_elem: u32,
+    w: &[u32],
+    r: u32,
+) {
+    let kind = *ctx.ir.ops_kind.get(o);
+    let name = kind.name();
+    match kind {
+        OpKind::Freeze | OpKind::Bitcast if w[0] != r => {
+            ctx.fault(
+                sink,
+                o,
+                WRD0101,
+                format!("{name}: the operand has {} bits, the result {r}", w[0]),
+            );
+        }
+        OpKind::Freeze if el[0] != res_elem => {
+            ctx.fault(
+                sink,
+                o,
+                WRD0101,
+                format!("{name}: the operand and the result have different types"),
+            );
+        }
+        OpKind::ArrayCreate => {
+            if w.iter().any(|x| *x != w[0])
+                || res_elem != w[0]
+                || u64::from(r) != u64::from(w[0]) * w.len() as u64
+            {
+                ctx.fault(
+                    sink,
+                    o,
+                    WRD0101,
+                    format!("{name}: element widths {w:?}, result of {r} bits with elements of {res_elem}"),
+                );
+            }
+        }
+        OpKind::ArrayGet if el[0] == 0 || el[1] != 0 || r != el[0] || res_elem != 0 => {
+            ctx.fault(
+                sink,
+                o,
+                WRD0101,
+                format!(
+                    "{name}: the operands are an array and an integer index, the result is the element ({} and {} bit elements, result {r})",
+                    el[0], el[1]
+                ),
+            );
+        }
+        OpKind::ArrayInject
+            if el[0] == 0
+                || el[1] != 0
+                || el[2] != 0
+                || w[2] != el[0]
+                || w[0] != r
+                || res_elem != el[0] =>
+        {
+            ctx.fault(
+                sink,
+                o,
+                WRD0101,
+                format!("{name}: the operands are an array, an integer index and an element of its element width; the result has the type of the array"),
+            );
+        }
+        _ => {}
+    }
+}
+
 /// The width rules and the reset rule of a register with valid flags.
 fn check_reg(
     ctx: &Ctx<'_>,
@@ -995,15 +1164,29 @@ fn check_reg(
     rw: Option<u32>,
     flags: u32,
 ) {
+    let controls: Vec<usize> = std::iter::once(0)
+        .chain((flags & 1 != 0).then_some(2))
+        .chain((flags & 2 != 0).then_some(2 + usize::from(flags & 1 != 0)))
+        .collect();
+    if controls.iter().any(|i| ctx.elem(args[*i]) != 0) {
+        ctx.fault(
+            sink,
+            o,
+            WRD0142,
+            "word.reg: the clock, the enable or the reset signal is an array".to_owned(),
+        );
+        return;
+    }
     let one = |i: usize| w[i] == 1;
-    let mut ok = one(0) && rw.is_none_or(|r| w[1] == r);
+    let res_elem = ctx.results_of(o).next().map_or(0, |r| ctx.elem(r));
+    let mut ok = one(0) && rw.is_none_or(|r| w[1] == r) && ctx.elem(args[1]) == res_elem;
     let mut i = 2;
     if flags & 1 != 0 {
         ok &= one(i);
         i += 1;
     }
     if flags & 2 != 0 {
-        ok &= one(i) && w[i + 1] == w[1];
+        ok &= one(i) && w[i + 1] == w[1] && ctx.elem(args[i + 1]) == res_elem;
         if flags & 4 != 0 {
             let v = args[i + 1];
             let producer = *ctx.ir.values_op.get(v);

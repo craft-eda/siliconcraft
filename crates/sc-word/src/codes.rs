@@ -76,6 +76,14 @@ pub const WRD0129: Code = Code::error("WRD0129");
 pub const WRD0130: Code = Code::error("WRD0130");
 /// A `word.onehot_mux` has an attribute other than the array-read mark.
 pub const WRD0131: Code = Code::error("WRD0131");
+/// An op or type is not legal at a stage of the pipeline.
+pub const WRD0140: Code = Code::error("WRD0140");
+/// A `dontcare` has more than one use.
+pub const WRD0141: Code = Code::error("WRD0141");
+/// An array where an op reads or makes integers only.
+pub const WRD0142: Code = Code::error("WRD0142");
+/// An array type is not valid.
+pub const WRD0143: Code = Code::error("WRD0143");
 /// A syntax error in the text form.
 pub const WRD0201: Code = Code::error("WRD0201");
 /// A name in the text form is not defined.
@@ -88,6 +96,8 @@ pub const WRD0204: Code = Code::error("WRD0204");
 pub const WRD0205: Code = Code::error("WRD0205");
 /// A type width in the text form is out of range.
 pub const WRD0206: Code = Code::error("WRD0206");
+/// The size of an array type in the text form is out of range.
+pub const WRD0208: Code = Code::error("WRD0208");
 /// A region is declared in the text form and no op uses it.
 pub const WRD0207: Code = Code::error("WRD0207");
 /// The evaluator reads a value that its caller does not give.
@@ -269,6 +279,26 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A `word.onehot_mux` carries one attribute, the array-read mark: its first attribute word is 0 (no mark) or 1 (the op is the decoded read of an array) and its second is 0. Any other value is not a mark the format knows. The message names the two words. Severity: error.",
     },
     CodeInfo {
+        code: WRD0140,
+        summary: "op or type not legal at this stage",
+        explanation: "A stage of the pipeline lists the ops and types that may still exist after it (`verify::check_stage`): after `sroa` an array value exists only as the array operand of an `array_get` (made by `array_create`, a constant of array type or a `bitcast`), and there is no `array_inject` and no `reg` of array type; after the expand passes there is no array type, no array op and no `bitcast` to or from an array; after `refine_undef` there is no `dontcare` and no `freeze`. The message names the op, the stage and the rule. Run the pass of the stage, or remove the op. Severity: error.",
+    },
+    CodeInfo {
+        code: WRD0141,
+        summary: "a dontcare has more than one use",
+        explanation: "A `word.dontcare` is read by more than one operand slot of live ops, or by none (`verify::check_undef_single_use`). Each use of a free value is one choice, so a pass that would give one a second use makes a new op, and `gvn` and `canonicalize` never merge two of them. The message names the op and the number of uses. Severity: error.",
+    },
+    CodeInfo {
+        code: WRD0142,
+        summary: "array where the op takes integers",
+        explanation: "An op other than `array_get`, `array_inject`, `bitcast`, `freeze`, `mux` and `reg` reads an operand of array type or makes a result of array type: only those ops take or make arrays, and `array_create` takes integer elements. A port has an integer type. The message names the op and says whether the operand or the result is the array. Read the element with `array_get` or cast the array with `bitcast` first. Severity: error.",
+    },
+    CodeInfo {
+        code: WRD0143,
+        summary: "array type not valid",
+        explanation: "An array type `!array<N x iW>` has no element (`N` or `W` is 0), has more than 16777216 bits in all (`N * W`), or a value whose element width does not divide its width. The message names the op and the sizes. Severity: error.",
+    },
+    CodeInfo {
         code: WRD0122,
         summary: "reset under the enable without an enable",
         explanation: "A `word.reg` has a synchronous reset that acts only while the enable is 1 (`rst sync_en`), and no enable, or an asynchronous reset. Such a reset needs an enable to act under; a register without one has a plain synchronous reset (`rst sync`). The message names the flags. Severity: error.",
@@ -348,6 +378,11 @@ pub const CODES: &[CodeInfo] = &[
                       takes no others. The span marks the region. Severity: error.",
     },
     CodeInfo {
+        code: WRD0208,
+        summary: "array size in the text form out of range",
+        explanation: "The type `!array<N x iW>` of the text form has `N` or `W` equal to 0 or out of the range of a type width, or `N * W` above 16777216 (2^24). The reader checks the limit before it builds anything from the numbers. The message names the sizes. Severity: error.",
+    },
+    CodeInfo {
         code: WRD0301,
         summary: "evaluator reads a value that is not given",
         explanation: "The evaluator needs a value that its caller does not give: \
@@ -395,6 +430,6 @@ mod tests {
                 c.code.as_str()
             );
         }
-        assert_eq!(seen.len(), 45);
+        assert_eq!(seen.len(), 50);
     }
 }

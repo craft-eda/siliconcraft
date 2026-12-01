@@ -16,11 +16,14 @@ use super::{
 };
 use crate::attach::{Member, MemberOf};
 use crate::bits::Bits;
-use crate::codes::{WRD0115, WRD0201, WRD0202, WRD0203, WRD0204, WRD0205, WRD0206, WRD0207};
+use crate::codes::{
+    WRD0115, WRD0201, WRD0202, WRD0203, WRD0204, WRD0205, WRD0206, WRD0207, WRD0208,
+};
 use crate::ids::{MAX_WIDTH, NONE, ValueId, WModuleId};
 use crate::ir::{PORT_VECTOR, REG_ASYNC, REG_EN_FIRST, REG_ENABLE, REG_KEEP, REG_RESET, WordIr};
 use crate::knobs::WordKnobs;
 use crate::op::{OpKind, SrcSpan};
+use crate::ty::Ty;
 use crate::verify::{VerifyOptions, verify};
 
 // ----- syntax tree -----
@@ -46,7 +49,7 @@ struct Line<'a> {
     kind: OpKind,
     args: Vec<Name<'a>>,
     extra: Extra,
-    types: Vec<(u32, Span)>,
+    types: Vec<(Ty, Span)>,
     region: Option<(u32, Span)>,
     loc: Option<Loc>,
 }
@@ -167,7 +170,7 @@ impl<'a> P<'a> {
                     let (name, _) = self.c.string("the port name")?;
                     let vector = self.vector_mark();
                     self.c.expect(&Tok::Colon, "`:` and the type")?;
-                    let (width, _) = self.ty()?;
+                    let (width, _) = self.int_ty()?;
                     self.c.end_of_line()?;
                     inouts.push(InoutAst {
                         name,
@@ -311,7 +314,47 @@ impl<'a> P<'a> {
         })
     }
 
-    fn ty(&mut self) -> R<(u32, Span)> {
+    /// A type: an integer such as `i8` or an array such as `!array<4 x i8>`. The sizes are
+    /// checked against the width limit before anything is built from them.
+    fn ty(&mut self) -> R<(Ty, Span)> {
+        if self.c.peek().tok != Tok::Bang {
+            let (w, span) = self.int_ty()?;
+            return Ok((Ty::Int(w), span));
+        }
+        let start = self.c.bump().span;
+        let word = self.c.bump();
+        if word.tok != Tok::Ident || self.c.text(word.span) != "array" {
+            return self.c.fail(word.span, "expected `array` after `!`");
+        }
+        self.c.expect(&Tok::Lt, "`<`")?;
+        let (len, len_span) = self.c.dec("the number of elements")?;
+        let x = self.c.bump();
+        if x.tok != Tok::Ident || self.c.text(x.span) != "x" {
+            return self.c.fail(
+                x.span,
+                "expected `x` between the count and the element type",
+            );
+        }
+        let (elem, _) = self.int_ty()?;
+        let end = self.c.expect(&Tok::Gt, "`>`")?;
+        let span = Span {
+            start: start.start,
+            end: end.end,
+        };
+        match Ty::array(len, elem) {
+            Some(ty) => Ok((ty, span)),
+            None => Err(TextError {
+                code: WRD0208,
+                span: Span {
+                    start: len_span.start,
+                    end: end.end,
+                },
+                msg: format!("an array has at least 1 element and at most {MAX_WIDTH} bits in all"),
+            }),
+        }
+    }
+
+    fn int_ty(&mut self) -> R<(u32, Span)> {
         let t = self.c.bump();
         if t.tok == Tok::Ident
             && let Some(d) = self.c.text(t.span).strip_prefix('i')
@@ -606,8 +649,8 @@ fn resolve(ast: &Ast<'_>, src: &str, file: &str) -> Result<Resolution, Vec<Diagn
                 }
             }
             let mut bits = None;
-            if let (Extra::Hex(span), Some(w)) = (&l.extra, l.types.first()) {
-                match constant(src, file, *span, *w, &mut budget) {
+            if let (Extra::Hex(span), Some((ty, wspan))) = (&l.extra, l.types.first()) {
+                match constant(src, file, *span, (ty.bits(), *wspan), &mut budget) {
                     Ok(b) => bits = Some(b),
                     Err(d) => diags.push(d),
                 }
@@ -800,7 +843,7 @@ fn build(
                 }
                 Extra::None => [0, 0],
             };
-            let widths: Vec<u32> = l.types.iter().map(|t| t.0).collect();
+            let widths: Vec<Ty> = l.types.iter().map(|t| t.0).collect();
             let span = l.loc.as_ref().map(|s| SrcSpan {
                 file: &s.file,
                 start: s.start,

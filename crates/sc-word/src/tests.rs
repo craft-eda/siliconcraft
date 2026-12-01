@@ -1390,9 +1390,9 @@ fn small() -> WordIr {
 fn word_load_rejects_bad_codes() {
     let ir = small();
     assert_eq!(ir.op_count(), 3);
-    let cases: [(&'static str, ElemKind, Vec<u8>); 12] = [
+    let cases: [(&'static str, ElemKind, Vec<u8>); 13] = [
         ("word.ops.kind", ElemKind::U8, vec![1, 0, 23]),
-        ("word.ops.kind", ElemKind::U8, vec![1, 5, 23]),
+        ("word.ops.kind", ElemKind::U8, vec![1, 6, 23]),
         (
             "word.ops.args",
             ElemKind::U32x2,
@@ -1413,6 +1413,8 @@ fn word_load_rejects_bad_codes() {
         ),
         ("word.ops.alive", ElemKind::U8, vec![1, 1, 2]),
         ("word.values.width", ElemKind::U32, u32s(&[8, 8, 0])),
+        // An element width that does not divide the width of its array.
+        ("word.values.elem", ElemKind::U32, u32s(&[0, 3, 0])),
         ("word.modules.name", ElemKind::U32, u32s(&[77])),
         (
             "word.ops.span_file",
@@ -1582,7 +1584,7 @@ fn word_sections_match_def() {
     }
     assert_eq!(WORD.name, "word");
     assert_eq!(WORD_GOLDEN.name, "word.golden");
-    assert_eq!(WORD.sections.len(), 27);
+    assert_eq!(WORD.sections.len(), 28);
     for s in WORD_GOLDEN.sections {
         assert!(s.name.starts_with("word.golden."), "{}", s.name);
     }

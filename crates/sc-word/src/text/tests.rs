@@ -159,6 +159,28 @@ module "v" {
 }
 "#;
 
+const ARRAYS: &str = r#"sc.word 1
+module "arrays" {
+  %0 = input "a" : i4
+  %1 = input "i" : i2
+  %2 = input "c" : i1
+  %3 = array_create %0, %0, %0 : !array<3 x i4>
+  %4 = array_get %3, %1 : i4
+  %5 = array_inject %3, %1, %0 : !array<3 x i4>
+  %6 = bitcast %5 : i12
+  %7 = const 0xfff : !array<3 x i4>
+  %8 = freeze %7 : !array<3 x i4>
+  %9 = array_get %8, %1 : i4
+  %10 = bitcast %0 : !array<1 x i4>
+  %11 = reg "q[3:0]" %2, %10 : !array<1 x i4>
+  %12 = array_get %11, %1 : i4
+  output "g" %4
+  output "flat" %6
+  output "k" %9
+  output "q" %12
+}
+"#;
+
 const EXAMPLES: &[&str] = &[
     BASIC,
     OPS,
@@ -168,6 +190,7 @@ const EXAMPLES: &[&str] = &[
     EMPTY,
     LIBRARY,
     VECTOR_PORTS,
+    ARRAYS,
 ];
 
 fn read(text: &str) -> Result<(WordIr, Db), Vec<Diagnostic>> {

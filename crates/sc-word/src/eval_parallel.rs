@@ -326,6 +326,54 @@ fn step(n: &Node, a: &[Lanes<'_>], out: &mut Out) {
     out.unknown(w);
     match n.kind {
         OpKind::DontCare => {}
+        OpKind::Freeze | OpKind::Bitcast => {
+            out.b.copy_from_slice(a[0].bits);
+            out.c.copy_from_slice(a[0].care);
+        }
+        OpKind::ArrayCreate => {
+            for (i, x) in a.iter().enumerate() {
+                let at = i * wa[0];
+                out.b[at..at + wa[0]].copy_from_slice(x.bits);
+                out.c[at..at + wa[0]].copy_from_slice(x.care);
+            }
+        }
+        OpKind::ArrayGet => {
+            let full = all_of(a[1].care);
+            let (low, high_zero) = index_split(a[1].bits, wa[0] / w);
+            for i in 0..wa[0] / w {
+                let hot = full & high_zero & index_is(low, i);
+                for k in 0..w {
+                    out.b[k] |= hot & a[0].bits[i * w + k];
+                    out.c[k] |= hot & a[0].care[i * w + k];
+                }
+            }
+        }
+        OpKind::ArrayInject => {
+            let ew = wa[2];
+            let full = all_of(a[1].care);
+            let (low, high_zero) = index_split(a[1].bits, w / ew);
+            for i in 0..w / ew {
+                let hot = full & high_zero & index_is(low, i);
+                for k in 0..ew {
+                    let at = i * ew + k;
+                    let (ab, ac) = (a[0].bits[at], a[0].care[at]);
+                    let (vb, vc) = (a[2].bits[k], a[2].care[k]);
+                    // A known index: the element or the new value; an unknown one: where both
+                    // are cared about and agree.
+                    let cu = ac & vc & !(ab ^ vb);
+                    out.c[at] = if full == ALL {
+                        (hot & vc) | (!hot & ac)
+                    } else {
+                        (full & ((hot & vc) | (!hot & ac))) | (!full & cu)
+                    };
+                    out.b[at] = if full == ALL {
+                        (hot & vb) | (!hot & ab)
+                    } else {
+                        (full & ((hot & vb) | (!hot & ab))) | (!full & ab & cu)
+                    };
+                }
+            }
+        }
         OpKind::Add | OpKind::Sub | OpKind::Neg | OpKind::Mul => arith(n.kind, a, w, out),
         OpKind::DivU | OpKind::DivS | OpKind::ModU | OpKind::ModS => divide(n.kind, a, w, out),
         OpKind::And => {
@@ -444,6 +492,30 @@ fn step(n: &Node, a: &[Lanes<'_>], out: &mut Out) {
         | OpKind::ClockGate
         | OpKind::Inst => unreachable!("{} is not evaluated by step", n.kind.name()),
     }
+}
+
+/// The planes of an index that a count of `n` elements needs, and the patterns whose higher
+/// planes are all 0, so the compare with each element number reads `ceil(log2 n)` planes
+/// and not the width of the index.
+fn index_split(idx: &[u64], n: usize) -> (&[u64], u64) {
+    let need = (n.max(2) - 1).bit_width() as usize;
+    if idx.len() <= need {
+        (idx, ALL)
+    } else {
+        (&idx[..need], !any_of(&idx[need..]))
+    }
+}
+
+/// The patterns whose index (bit planes `idx`, low plane first) is `i`.
+fn index_is(idx: &[u64], i: usize) -> u64 {
+    // An index of fewer bits than `i` has never reaches `i`.
+    if idx.len() < usize::BITS as usize && i >> idx.len() != 0 {
+        return 0;
+    }
+    idx.iter().enumerate().fold(ALL, |s, (j, p)| {
+        let bit = j < usize::BITS as usize && (i >> j) & 1 == 1;
+        s & if bit { *p } else { !p }
+    })
 }
 
 /// `add`, `sub`, `neg` and `mul`: bit `i` of the result is cared about when bits 0 to `i` of

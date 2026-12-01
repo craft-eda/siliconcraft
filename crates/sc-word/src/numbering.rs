@@ -46,6 +46,8 @@ pub struct ValueKey {
     args: Vec<u32>,
     /// The bits of a constant.
     bits: Vec<u32>,
+    /// The element width of an array result, 0 for an integer.
+    elem: u32,
 }
 
 /// Whether ops of this kind have a key. Every kind is listed, so a new kind is a compile error.
@@ -82,6 +84,11 @@ pub fn is_numbered(k: OpKind) -> bool {
         OpKind::Input
         | OpKind::Output
         | OpKind::DontCare
+        | OpKind::Freeze
+        | OpKind::ArrayCreate
+        | OpKind::ArrayGet
+        | OpKind::ArrayInject
+        | OpKind::Bitcast
         | OpKind::Tristate
         | OpKind::Reg
         | OpKind::Latch
@@ -131,7 +138,11 @@ impl ValueKey {
             bits = ir.const_bits(op).words().to_vec();
         }
         let args: Vec<u32> = ir.op_args(op).into_iter().map(number).collect();
-        Some(ValueKey::of_parts(kind, attr, width, region, args, bits))
+        let mut key = ValueKey::of_parts(kind, attr, width, region, args, bits);
+        if let crate::ty::Ty::Array { elem, .. } = ir.value_ty(ValueId::new(results.start)) {
+            key.elem = elem;
+        }
+        Some(key)
     }
 
     /// The key of an op made of these parts, with the same normal form as [`ValueKey::of`]: an
@@ -166,6 +177,7 @@ impl ValueKey {
             region,
             args,
             bits,
+            elem: 0,
         }
     }
 
@@ -180,6 +192,7 @@ impl ValueKey {
             region: crate::ids::NONE,
             args: args.to_vec(),
             bits: Vec::new(),
+            elem: 0,
         }
     }
 
@@ -193,6 +206,7 @@ impl ValueKey {
             region: crate::ids::NONE,
             args: Vec::new(),
             bits: bits.words().to_vec(),
+            elem: 0,
         }
     }
 }

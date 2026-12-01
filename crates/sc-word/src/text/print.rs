@@ -139,7 +139,7 @@ impl Printer<'_> {
         }
         if !results.is_empty() {
             let types: Vec<String> = results
-                .map(|r| format!("i{}", ir.value_width(ValueId::new(r))))
+                .map(|r| ir.value_ty(ValueId::new(r)).to_string())
                 .collect();
             let _ = write!(out, " : {}", types.join(", "));
         }
