@@ -1251,7 +1251,7 @@ fn below_floor(libs: &sc_db::LibSet, floor: Option<LibCellId>, to: LibCellId) ->
 ///   above `timing.gain_target` times the input capacitance of the largest cell of its family,
 ///   which the timer prices as an ideal tree with no area); and
 /// - the cone of the move keeps every endpoint it reaches met, or no worse than it is
-///   ([`Timing::downsize_fits`], which counts the losses of the moves of the pass).
+///   ([`sc_opt::remap::downsize_fits`], which counts the losses of the moves of the pass).
 ///
 /// The moves of a pass are one transaction and one sync. The pass is kept only when none of the
 /// worst slack, the total negative slack and the number of violating endpoints is worse than
