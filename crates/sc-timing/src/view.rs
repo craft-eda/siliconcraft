@@ -7,8 +7,8 @@
 //!
 //! The boundary of a region is given by nets: the leaves feed the logic of the region, the
 //! roots are the nets it drives. The arrival of a leaf is the latest late arrival over the tags
-//! and edges at the driver pin of its flat net, scenarios included; `NaN` where none reaches it
-//! and for a pin of the ideal clock network, which carries no data. The required time of a root
+//! and edges at the driver pin of its flat net, over the scenarios with a setup check; `NaN`
+//! where none reaches it and for a pin of the ideal clock network, which carries no data. The required time of a root
 //! is the earliest over its sinks that are no gate of the region: the input pins of the other
 //! cells on the net, and, when the net leaves the module through an output port or an instance
 //! of another module, every sink of the flat net outside the module. A flat net has one driver,
@@ -17,7 +17,7 @@
 //!
 //! The scalar of a pin: the latest late arrival over its tags and edges; the earliest late
 //! required time over its tags and edges that have one. Pin slack is the timer's, the worse
-//! edge, the worst over the scenarios.
+//! edge, the worst over the scenarios with a setup check.
 //!
 //! Work and memory: the pin tables (pins by net, ports by net) are built once per snapshot in
 //! one pass over each table and patched by the rows a commit changed; a query costs its region
@@ -34,7 +34,6 @@ use sc_kernel::{Env, Job};
 
 use crate::codes::NET_NOT_TIMED;
 use crate::graph::NONE;
-use crate::prop::tags::ExcState;
 use crate::regime::{Regime, regime};
 use crate::source::SrcPin;
 use crate::{El, Rf, Scenario, Timer, TimingKnobs, VertexId, WireKnobs};
@@ -588,10 +587,10 @@ impl Timing {
             };
             let f = self.flat(net)? as usize;
             let driver = self.timer.graph().nets.driver[f];
-            let (sinks, _) = self.cut_sinks(module, &region, net, f, driver);
+            let sinks = self.cut_sinks(module, &region, net, f, driver);
             let mut req = f64::INFINITY;
             for &v in &sinks {
-                req = req.min(self.required(v)?.0);
+                req = req.min(self.required(v)?);
             }
             required.push(req);
             load_ff.push(self.max_load(&sinks)?);
@@ -616,12 +615,16 @@ impl Timing {
         &self.timer
     }
 
-    /// The scenarios of the timer in order: a value that has no worst over the scenarios is
-    /// read in each in turn and combined by the caller.
+    /// The scenarios the late reads of the view take the worst over, in order: those with
+    /// `setup = true`, as `Timer::slack(v, Scenario::WORST, El::Late)` reads them. A scenario
+    /// that covers hold only has no late side to read.
     #[must_use]
     pub fn scenarios(&self) -> Vec<Scenario> {
-        (0..self.timer.scenarios().len())
-            .map(|i| Scenario(u16::try_from(i).unwrap_or(u16::MAX)))
+        self.timer
+            .scenario_list(Scenario::WORST, Some(El::Late))
+            .unwrap_or_default()
+            .into_iter()
+            .map(Scenario)
             .collect()
     }
 
@@ -683,33 +686,22 @@ impl Timing {
         Ok(best)
     }
 
-    /// The earliest late required time at `v` over its tags, edges and scenarios that have one
-    /// (infinite without one), and whether tags of different exception states give different
-    /// required times there (one of them none), so the scalar is pessimistic for some launch.
-    fn required(&mut self, v: u32) -> Result<(f64, bool), Diagnostic> {
+    /// The earliest late required time at `v` over its tags, edges and scenarios that have
+    /// one; infinite without one.
+    fn required(&mut self, v: u32) -> Result<f64, Diagnostic> {
         let mut best = f64::INFINITY;
-        let mut by_state: BTreeMap<u32, f64> = BTreeMap::new();
         for sc in self.scenarios() {
             let per = self.timer.required(VertexId(v), sc)?;
-            let tags = self.timer.tags(sc)?;
-            for (tag, r) in &per {
-                let state = tags.get(*tag).map_or(ExcState::NONE, |t| t.exc).0;
-                let mut t_best = f64::INFINITY;
+            for (_, r) in &per {
                 for rf in Rf::ALL {
                     let x = r[El::Late.idx()][rf.idx()];
                     if x.is_finite() {
-                        t_best = t_best.min(x);
+                        best = best.min(x);
                     }
                 }
-                best = best.min(t_best);
-                let e = by_state.entry(state).or_insert(f64::INFINITY);
-                *e = e.min(t_best);
             }
         }
-        let mut values = by_state.values();
-        let first = values.next().copied();
-        let mixed = first.is_some_and(|f| values.any(|x| x.to_bits() != f.to_bits()));
-        Ok((best, mixed))
+        Ok(best)
     }
 
     /// The vertex of design pin `p`.
@@ -718,8 +710,8 @@ impl Timing {
     }
 
     /// The vertices of the sinks of design net `net` of `module` (flat net `f`, driver vertex
-    /// `driver`) that no instance of `gates` holds, ascending. Second, those of them outside
-    /// the module (output ports, the pins behind instances and output ports), ascending.
+    /// `driver`) that no instance of `gates` holds, ascending, with those outside the module
+    /// (output ports, the pins behind instances and output ports) when the net leaves it.
     fn cut_sinks(
         &self,
         module: ModuleId,
@@ -727,7 +719,7 @@ impl Timing {
         net: NetId,
         f: usize,
         driver: u32,
-    ) -> (Vec<u32>, Vec<u32>) {
+    ) -> Vec<u32> {
         let t = &self.tables;
         let mut out: BTreeSet<u32> = BTreeSet::new();
         let mut boundary = t
@@ -751,7 +743,6 @@ impl Timing {
                 }
             }
         }
-        let mut outside: BTreeSet<u32> = BTreeSet::new();
         if boundary {
             let g = self.timer.graph();
             for &s in g.nets.sinks.row(f) {
@@ -761,11 +752,10 @@ impl Timing {
                     .is_some_and(|i| *t.d.insts.parent.get(i.raw()) == module);
                 if !local && !self.timer.clock_net().is_ideal(VertexId(s)) {
                     out.insert(s);
-                    outside.insert(s);
                 }
             }
         }
-        (out.into_iter().collect(), outside.into_iter().collect())
+        out.into_iter().collect()
     }
 }
 

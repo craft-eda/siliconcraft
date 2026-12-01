@@ -378,9 +378,8 @@ fn bits(v: &[f64]) -> Vec<u64> {
 }
 
 #[test]
-fn boundary_matches_times_in() {
-    // The numbers of the module comment as literals: the `times_in` of the netlist provider
-    // that this view replaces gave them on this fixture in the gain mode.
+fn boundary_is_the_hand_values_of_the_gain_regime() {
+    // The numbers of the module comment as literals.
     let f = fixture();
     let env = env();
     let mut p = Timing::new(&f.db, &env).unwrap();
@@ -479,6 +478,72 @@ fn sync_patches_tables_without_rebuild() {
     assert_eq!(bits(&a.required), bits(&b.required));
     assert_eq!(bits(&a.load_ff), bits(&b.load_ff));
     assert_eq!(bits(&a.load_ff), bits(&[1.0]), "one buffer pin, 1 fF");
+}
+
+/// Two scenarios of one corner and one mode, the first with a hold check only: a late read
+/// takes the scenarios with a setup check, so the figures, the slacks and the times equal
+/// those of the one-scenario timer, and a violation is counted once.
+#[test]
+fn late_reads_skip_a_scenario_without_a_setup_check() {
+    let tight = |db: &mut Db| {
+        // `a` arrives after the clock edge: the endpoint `f1/D` violates by 129 ps.
+        let (cmds, _) = sc_io::sdc::read(
+            b"set_units -time ps -capacitance fF\nset_input_delay 1100 -clock clk -add_delay [get_ports a]\n",
+            "tight.sdc",
+        )
+        .unwrap();
+        let mut t = db.begin();
+        t.add_constraints("tight.sdc", "default", cmds).unwrap();
+        let _ = t.commit("tight");
+    };
+    let mut one = fixture();
+    tight(&mut one.db);
+    let mut two = fixture();
+    tight(&mut two.db);
+    let corner = two.db.snapshot().design.corners[0].name.clone();
+    let scenario = |name: &str, setup: bool| sc_db::ScenarioDef {
+        name: name.to_owned(),
+        corner: corner.clone(),
+        mode: "default".to_owned(),
+        setup,
+        hold: true,
+    };
+    let mut t = two.db.begin();
+    t.set_scenarios(vec![scenario("hold_only", false), scenario("both", true)])
+        .unwrap();
+    let _ = t.commit("scenarios");
+    let env = env();
+    let mut p1 = Timing::new(&one.db, &env).unwrap();
+    let mut p2 = Timing::new(&two.db, &env).unwrap();
+    assert_eq!(p2.scenarios(), vec![crate::Scenario(1)]);
+    let want = p1.figures().unwrap();
+    assert_eq!(want.violators, 1, "the fixture violates once");
+    assert!(want.tns_ps < 0.0);
+    assert_eq!(p2.figures().unwrap(), want, "a violation is counted once");
+    let nets = one.nets;
+    let s = p2.net_slack(&nets, &env.job).unwrap();
+    assert_eq!(bits(&s), bits(&p1.net_slack(&nets, &env.job).unwrap()));
+    let outs: [&[NetId]; 2] = [&[nets[3]], &[nets[3], nets[6]]];
+    assert_eq!(
+        bits(&p2.inst_slack(&outs, &env.job).unwrap()),
+        bits(&p1.inst_slack(&outs, &env.job).unwrap())
+    );
+    let [a, b, clk, _, n2, q, y] = nets.map(Some);
+    let [u1, u2, u3] = one.insts;
+    let ask = |p: &mut Timing| {
+        p.boundary(
+            one.top,
+            &[u1, u2, u3],
+            &[a, b, clk, q],
+            &[n2, y],
+            &env.job,
+        )
+        .unwrap()
+    };
+    let (x, y) = (ask(&mut p2), ask(&mut p1));
+    assert_eq!(bits(&x.arrival), bits(&y.arrival));
+    assert_eq!(bits(&x.required), bits(&y.required));
+    assert_eq!(bits(&x.load_ff), bits(&y.load_ff));
 }
 
 #[test]
