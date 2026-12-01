@@ -32,6 +32,7 @@ sc-aiger = { path = "../crates/sc-aiger" }
 sc-cli = { path = "../crates/sc-cli" }
 sc-cmd-synth = { path = "../crates/sc-cmd-synth" }
 sc-cmd-timing = { path = "../crates/sc-cmd-timing" }
+sc-cmd-view = { path = "../crates/sc-cmd-view" }
 sc-core = { path = "../crates/sc-core" }
 sc-db = { path = "../crates/sc-db" }
 sc-def = { path = "../crates/sc-def" }

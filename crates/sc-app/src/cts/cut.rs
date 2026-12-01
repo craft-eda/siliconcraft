@@ -1084,7 +1084,7 @@ pub(super) fn run(
     let out_name = out_verts.iter().map(|v| v.map(|v| t.name(v))).collect();
     let cell = objs
         .iter()
-        .map(|&o| crate::inspect::ctree::cell_of(&snap.design, o))
+        .map(|&o| sc_cmd_view::inspect::ctree::cell_of(&snap.design, o))
         .collect();
     Ok(cut(
         &net,

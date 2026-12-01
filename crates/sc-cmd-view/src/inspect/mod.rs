@@ -7,12 +7,12 @@
 
 mod commands;
 mod connect;
-pub(crate) mod ctree;
+pub mod ctree;
 mod find;
 mod hier;
 mod hierarchy;
 mod index;
-mod markers;
+pub mod markers;
 pub mod model;
 mod names;
 mod net;
@@ -24,13 +24,16 @@ pub(crate) use commands::add_all;
 pub use commands::{KindParam, MatchParam, PageOut};
 pub use connect::{Connection, Dir, PinPoint, instance_connections, net_points};
 pub use find::{FindError, FindOut, FindQuery, Found, Mode, find};
-pub(crate) use hier::check as hier_check;
+pub use hier::check as hier_check;
 pub use hierarchy::hierarchy;
 pub use index::{LazyNetIndex, NetIndex};
+pub use markers::{
+    MarkerFilter, MarkerFindRequest, MarkerItem, MarkerObject, MarkerOwner, MarkerPage,
+    MarkerSource,
+};
 pub use names::{Built, Children, ObjectIndex};
 pub use net::{Endpoint, net_endpoints, net_endpoints_in};
-pub(crate) use properties::instance_rect;
-pub use properties::{Properties, properties};
+pub use properties::{Properties, instance_rect, properties};
 pub use shapes::{NetShapeRow, NetShapes, net_shapes};
 
 use sc_db::Design;

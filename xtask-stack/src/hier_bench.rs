@@ -469,18 +469,20 @@ fn in_process(what: &str, design: &sc_db::Design, threads: usize) -> Result<()> 
     sc_kernel::run_at(threads, || -> Result<()> {
         let rss0 = status_kib(pid, "VmRSS:");
         let (s_index, h) = timed(pid, every, || {
-            sc_app::hier::HierIndex::build(design).map_err(|d| anyhow::anyhow!(d.message))
+            sc_cmd_view::hier::HierIndex::build(design).map_err(|d| anyhow::anyhow!(d.message))
         })?;
         let rss_index = status_kib(pid, "VmRSS:");
         let mut rows: Vec<(String, Step)> =
             vec![("hierarchy index (with its trigrams)".into(), s_index)];
         let (s_glob, n_glob) = timed(pid, every, || {
-            Ok(h.matched(sc_app::inspect::Mode::Glob, "*stage*").list.len())
+            Ok(h.matched(sc_cmd_view::inspect::Mode::Glob, "*stage*")
+                .list
+                .len())
         })?;
         rows.push((format!("filter glob `*stage*` ({n_glob} matches)"), s_glob));
         for pat in ["exst", "stg3", "lane", "gen_unit", "g"] {
             let (s, (n, bytes)) = timed(pid, every, || {
-                let m = h.matched(sc_app::inspect::Mode::Fuzzy, pat);
+                let m = h.matched(sc_cmd_view::inspect::Mode::Fuzzy, pat);
                 Ok((m.list.len(), m.bytes()))
             })?;
             rows.push((
@@ -510,7 +512,7 @@ fn in_process(what: &str, design: &sc_db::Design, threads: usize) -> Result<()> 
             rows.push(("coverage pyramid".into(), s_cover));
             let base = vector_from
                 .checked_sub(1)
-                .map(|f| sc_app::hier::cover::Far::base(h.cells(), &world, f));
+                .map(|f| sc_cmd_view::hier::cover::Far::base(h.cells(), &world, f));
             levels = Some((
                 world,
                 vector_from,

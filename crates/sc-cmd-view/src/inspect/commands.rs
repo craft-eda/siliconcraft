@@ -10,6 +10,8 @@
 //! (`APP1415`), never clamped, a walk above its work budget is `APP1417`, an index that cannot be
 //! built is `APP1419`, and an object that does not exist is `APP1416`.
 
+use std::sync::Arc;
+
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Serving, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
@@ -17,6 +19,7 @@ use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::markers::{MarkerFindRequest, MarkerOwner, MarkerSource};
 use super::model::{self, ref_text};
 use super::{
     Connection, Endpoint, Entry, Error, ErrorKind, FindError, FindQuery, Kind, LazyNetIndex,
@@ -32,9 +35,14 @@ pub(super) const DEFAULT_PAGE: u32 = 100;
 /// Other pins listed per net of an instance when `nearest` is not given.
 const DEFAULT_NEAREST: usize = 32;
 
-pub(crate) fn add_all(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
-    reg.add(Box::new(FindCmd));
-    reg.add(Box::new(ObjectCmd));
+pub(crate) fn add_all(
+    reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>,
+    markers: Option<Arc<dyn MarkerSource>>,
+) {
+    reg.add(Box::new(FindCmd {
+        markers: markers.clone(),
+    }));
+    reg.add(Box::new(ObjectCmd { markers }));
 }
 
 /// The kinds of object that can be inspected.
@@ -156,7 +164,7 @@ fn page_out<T, U>(p: &Page<T>, f: impl Fn(&T) -> U) -> PageOut<U> {
 
 /// A row of a hierarchy or search page.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct EntryOut {
+pub(super) struct EntryOut {
     /// `module`, `instance` or `net`.
     pub kind: String,
     /// The row.
@@ -196,7 +204,7 @@ fn entry_out(e: &Entry, prefix: &str) -> EntryOut {
 
 /// The owner of a pin or port: its instance or its module.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct OwnerOut {
+pub(super) struct OwnerOut {
     /// `instance` or `module`.
     pub kind: String,
     /// The row.
@@ -207,7 +215,7 @@ pub struct OwnerOut {
 
 /// A pin or port, as in a list of points.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct PinRef {
+pub(super) struct PinRef {
     /// `pin` or `port`.
     pub kind: String,
     /// The row.
@@ -220,7 +228,7 @@ pub struct PinRef {
 
 /// An endpoint with its place and direction.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct PointOut {
+pub(super) struct PointOut {
     /// The pin or port.
     pub pin: PinRef,
     /// Its instance or module.
@@ -268,7 +276,7 @@ fn point_out(p: &PinPoint) -> PointOut {
 
 /// The net of a pin.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct NetRef {
+pub(super) struct NetRef {
     /// The row.
     pub id: u32,
     /// The name.
@@ -277,7 +285,7 @@ pub struct NetRef {
 
 /// What one pin of an instance is connected to.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct ConnectionOut {
+pub(super) struct ConnectionOut {
     /// The pin of the instance.
     pub pin: PointOut,
     /// The net, if the pin is connected.
@@ -420,7 +428,7 @@ impl From<MatchParam> for Mode {
 /// The parameters of `design.find`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct FindParams {
+pub(super) struct FindParams {
     /// The scope of the kinds that live in a record and not in the name index: `ctree:<tree>` for
     /// `ctree_node`, which lists the nodes of that tree in record order (parent before child). One
     /// scope, so that a later scope (a module) is one more kind of reference, not a second parameter.
@@ -479,7 +487,7 @@ pub struct FindParams {
 
 /// The output of `design.find`.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct FindOutput {
+pub(super) struct FindOutput {
     /// The objects, by kind (module, instance, net, pin, port) and then by full name in byte
     /// order (with `fuzzy`: best match first); none with `count`.
     pub items: Vec<ItemOut>,
@@ -495,7 +503,7 @@ pub struct FindOutput {
 
 /// One object found.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct ItemOut {
+pub(super) struct ItemOut {
     /// `module`, `instance`, `net`, `pin` or `port`.
     pub kind: String,
     /// The row.
@@ -601,70 +609,71 @@ fn node_fields(
 
 /// `design.find` of kind `marker`: one kind, no name pattern, a page of the check of `under`.
 fn find_markers(
+    markers: Option<&dyn MarkerSource>,
     ctx: &Ctx,
     snap: &sc_db::Snapshot,
     p: &FindParams,
-    kinds: &[Kind],
-    filter: &super::markers::MarkerFilter<'_>,
     limits: &Limits,
     budget: u64,
 ) -> Result<FindOutput, Diagnostic> {
-    if kinds.len() != 1 {
-        return Err(Diagnostic::new(
-            INSPECT_INVALID,
-            "`marker` cannot be asked with other kinds: it has its own order, that of the check",
-        ));
-    }
     if p.name.is_some() || p.match_mode != MatchParam::Glob {
         return Err(Diagnostic::new(
             INSPECT_INVALID,
             "`marker` has no name pattern: filter by `rule`, `layer`, `owner` and `within`",
         ));
     }
+    let Some(markers) = markers else {
+        return Err(Diagnostic::new(
+            INSPECT_INVALID,
+            "no marker source is registered",
+        ));
+    };
     let d = &snap.design;
     let names = Names::of(ctx, snap);
     let built = names.built(d).map_err(|e| diag(&e))?;
     let size = super::page_limit(page_size(p.limit), limits).map_err(|e| diag(&e))?;
-    let page = super::markers::find(
-        ctx,
-        d,
-        built,
-        p.under.as_deref(),
-        p.after.as_deref(),
-        size,
-        p.count,
-        budget,
-        filter,
-    )?;
-    let scope = page.model.scope;
     let want_owners = p.fields.iter().any(|f| f == "owners");
+    let filter = super::markers::MarkerFilter {
+        rule: &p.rule,
+        layer: p.layer.as_deref(),
+        owner: p.owner.as_deref(),
+        within: p.within,
+    };
+    let req = MarkerFindRequest {
+        under: p.under.as_deref(),
+        after: p.after.as_deref(),
+        limit: size,
+        count_only: p.count,
+        budget,
+        filter: &filter,
+        fields: &p.fields,
+        want_owners,
+    };
+    let page = markers.find(ctx, d, built, &req)?;
     Ok(FindOutput {
         items: page
             .items
-            .iter()
-            .map(|&i| {
-                let name = super::markers::name(scope, i);
-                ItemOut {
-                    kind: Kind::Marker.name().to_owned(),
-                    id: i,
-                    reference: ref_text(Kind::Marker, &name),
-                    name,
-                    module: None,
-                    score: None,
-                    positions: Vec::new(),
-                    module_positions: Vec::new(),
-                    fields: super::markers::fields(d, &page.model, i, &|k| {
-                        p.fields.iter().any(|w| w == k)
-                    })
+            .into_iter()
+            .map(|item| ItemOut {
+                kind: Kind::Marker.name().to_owned(),
+                id: item.id,
+                reference: ref_text(Kind::Marker, &item.name),
+                name: item.name,
+                module: None,
+                score: None,
+                positions: Vec::new(),
+                module_positions: Vec::new(),
+                fields: item
+                    .fields
                     .into_iter()
                     .map(|(k, v)| FieldOut {
                         name: k.to_owned(),
                         value: v,
                     })
                     .collect(),
-                    owners: want_owners
-                        .then(|| marker_owners(d, built, &page.model.violations[i as usize])),
-                }
+                owners: item
+                    .owners
+                    .map(|os| os.into_iter().map(marker_owner_out).collect()),
             })
             .collect(),
         next: page.next,
@@ -673,7 +682,10 @@ fn find_markers(
     })
 }
 
-pub(super) struct FindCmd;
+#[derive(Default)]
+pub(super) struct FindCmd {
+    markers: Option<Arc<dyn MarkerSource>>,
+}
 
 impl Command<Ctx> for FindCmd {
     type Params = FindParams;
@@ -705,19 +717,25 @@ impl Command<Ctx> for FindCmd {
         let bound = ctx.env.query_limits.map_or(DEFAULT_WORK, |q| q.max_work);
         let kinds: Vec<Kind> = p.kind.iter().map(|k| Kind::from(*k)).collect();
         check_fields(&kinds, &p.fields)?;
+        if kinds.contains(&Kind::HierNode) {
+            return super::hier::find(ctx, &snap, &p, &kinds, &limits);
+        }
+        if kinds.contains(&Kind::Marker) {
+            if kinds.len() != 1 {
+                return Err(Diagnostic::new(
+                    INSPECT_INVALID,
+                    "`marker` cannot be asked with other kinds: it has its own order, that of the check",
+                ));
+            }
+            let budget = p.work.map_or(bound, |w| w.min(bound));
+            return find_markers(self.markers.as_deref(), ctx, &snap, &p, &limits, budget);
+        }
         let filter = super::markers::MarkerFilter {
             rule: &p.rule,
             layer: p.layer.as_deref(),
             owner: p.owner.as_deref(),
             within: p.within,
         };
-        if kinds.contains(&Kind::HierNode) {
-            return super::hier::find(ctx, &snap, &p, &kinds, &limits);
-        }
-        if kinds.contains(&Kind::Marker) {
-            let budget = p.work.map_or(bound, |w| w.min(bound));
-            return find_markers(ctx, &snap, &p, &kinds, &filter, &limits, budget);
-        }
         super::markers::no_filters(&filter)?;
         let q = FindQuery {
             mode: p.match_mode.into(),
@@ -768,7 +786,7 @@ impl Command<Ctx> for FindCmd {
 /// What `design.object` adds to the properties of the object.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum IncludeParam {
+pub(super) enum IncludeParam {
     /// An instance: what each of its pins is connected to.
     Connections,
     /// A net: its pins and ports with their places and directions.
@@ -786,7 +804,7 @@ pub enum IncludeParam {
 /// The order of the children of a hierarchy node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum SortParam {
+pub(super) enum SortParam {
     /// By area of the subtree, the largest first.
     Area,
     /// By instance name, digit runs as numbers.
@@ -796,7 +814,7 @@ pub enum SortParam {
 /// The parameters of `design.object`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ObjectParams {
+pub(super) struct ObjectParams {
     /// The object as a typed reference: `inst:`, `net:`, `pin:`, `port:` or `module:` and the
     /// name. Without `ref`, `kind` and `id`, the top module.
     #[serde(default, rename = "ref")]
@@ -831,7 +849,7 @@ pub struct ObjectParams {
 
 /// One named field of an object.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct FieldOut {
+pub(super) struct FieldOut {
     /// The name of the field.
     pub name: String,
     /// Its value as text.
@@ -840,7 +858,7 @@ pub struct FieldOut {
 
 /// One rectangle of the wiring of a net.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct ShapeOut {
+pub(super) struct ShapeOut {
     /// The technology layer index (that of the cut for a via part).
     pub layer: u16,
     /// The name of the layer, `L<index>` when the library does not list it.
@@ -856,7 +874,7 @@ pub struct ShapeOut {
 
 /// The wiring of a net.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct ShapesOut {
+pub(super) struct ShapesOut {
     /// The rectangles, segments first, then vias.
     pub items: Vec<ShapeOut>,
     /// True when more rectangles matched than `limit`.
@@ -869,7 +887,7 @@ pub struct ShapesOut {
 
 /// The output of `design.object`.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct ObjectOut {
+pub(super) struct ObjectOut {
     /// `module`, `instance`, `net`, `pin` or `port`.
     pub kind: String,
     /// The row.
@@ -908,7 +926,7 @@ pub struct ObjectOut {
 
 /// An owner of a marker.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct MarkerOwnerOut {
+pub(super) struct MarkerOwnerOut {
     /// `net` or `instance` for an object of the design; `io_pin`, `supply` or `blockage` else.
     pub kind: String,
     /// The typed reference of a net or an instance.
@@ -918,28 +936,17 @@ pub struct MarkerOwnerOut {
     pub name: String,
 }
 
-/// The owners of a marker, in the order of the check.
-fn marker_owners(
-    d: &sc_db::Design,
-    built: &super::Built,
-    v: &sc_drc::Violation,
-) -> Vec<MarkerOwnerOut> {
-    v.owners
-        .iter()
-        .flatten()
-        .map(|o| {
-            let (kind, reference, name) = super::markers::owner_out(d, built, *o);
-            MarkerOwnerOut {
-                kind,
-                reference,
-                name,
-            }
-        })
-        .collect()
+fn marker_owner_out(o: MarkerOwner) -> MarkerOwnerOut {
+    MarkerOwnerOut {
+        kind: o.kind,
+        reference: o.reference,
+        name: o.name,
+    }
 }
 
 /// `design.object` of a marker: its rectangle, its fields and its owners.
 fn marker_object(
+    markers: Option<&dyn MarkerSource>,
     ctx: &Ctx,
     snap: &sc_db::Snapshot,
     p: &ObjectParams,
@@ -957,20 +964,25 @@ fn marker_object(
             Kind::Marker,
         ));
     }
+    let Some(markers) = markers else {
+        return Err(Diagnostic::new(
+            INSPECT_INVALID,
+            "no marker source is registered",
+        ));
+    };
     let d = &snap.design;
-    let (model, scope, n) = super::markers::target(ctx, asked)?;
     let names = Names::of(ctx, snap);
     let built = names.built(d).map_err(|e| diag(&e))?;
-    let v = &model.violations[n as usize];
-    let name = super::markers::name(scope, n);
+    let m = markers.object(ctx, d, built, asked)?;
     Ok(ObjectOut {
         kind: Kind::Marker.name().to_owned(),
-        id: n,
-        reference: ref_text(Kind::Marker, &name),
-        name,
+        id: m.id,
+        reference: ref_text(Kind::Marker, &m.name),
+        name: m.name,
         has_children: false,
-        rect: Some([v.rect.lo.x, v.rect.lo.y, v.rect.hi.x, v.rect.hi.y]),
-        fields: super::markers::fields(d, &model, n, &|_| true)
+        rect: Some(m.rect),
+        fields: m
+            .fields
             .into_iter()
             .map(|(k, v)| FieldOut {
                 name: k.to_owned(),
@@ -982,7 +994,7 @@ fn marker_object(
         children: None,
         shapes: None,
         path: None,
-        owners: Some(marker_owners(d, built, v)),
+        owners: Some(m.owners.into_iter().map(marker_owner_out).collect()),
     })
 }
 
@@ -1202,7 +1214,10 @@ fn shapes_out(
     })
 }
 
-pub(super) struct ObjectCmd;
+#[derive(Default)]
+pub(super) struct ObjectCmd {
+    markers: Option<Arc<dyn MarkerSource>>,
+}
 
 impl Command<Ctx> for ObjectCmd {
     type Params = ObjectParams;
@@ -1240,7 +1255,13 @@ impl Command<Ctx> for ObjectCmd {
             return ctree_object(d, &p, id, asked.as_deref().unwrap_or("0/0"), &limits);
         }
         if kind == Kind::Marker {
-            return marker_object(ctx, &snap, &p, asked.as_deref().unwrap_or_default());
+            return marker_object(
+                self.markers.as_deref(),
+                ctx,
+                &snap,
+                &p,
+                asked.as_deref().unwrap_or_default(),
+            );
         }
         if kind == Kind::HierNode {
             return super::hier::object(ctx, &snap, &p, id, &limits);

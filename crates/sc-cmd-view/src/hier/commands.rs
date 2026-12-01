@@ -21,7 +21,7 @@ pub(crate) fn add_all(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
 /// What `view.colour` does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum ColourOp {
+pub(crate) enum ColourOp {
     /// Gives the state as it is.
     #[default]
     Get,
@@ -45,7 +45,7 @@ pub enum ColourOp {
 /// The parameters of `view.colour`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ColourParams {
+pub(crate) struct ColourParams {
     /// What to do; `get` without it.
     #[serde(default)]
     pub op: ColourOp,
@@ -79,13 +79,13 @@ pub struct ColourParams {
 
 /// The most coloured rows an answer carries (`colours_total` says how many there are; `next` asks
 /// the page after).
-pub const MAX_ROWS: usize = 500;
+pub(crate) const MAX_ROWS: usize = 500;
 /// The most nodes `nodes` may name.
-pub const MAX_SHOWN: usize = 200;
+pub(crate) const MAX_SHOWN: usize = 200;
 
 /// The colour a node shows.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct ShownColour {
+pub(crate) struct ShownColour {
     /// The node.
     pub node: u32,
     /// The hue it is drawn in, 0 to 11; none when no colour reaches it or the colour that
@@ -97,7 +97,7 @@ pub struct ShownColour {
 
 /// A coloured node.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct ColourRow {
+pub(crate) struct ColourRow {
     /// The node.
     pub node: u32,
     /// The instance name.
@@ -120,7 +120,7 @@ pub struct ColourRow {
 
 /// The state of the colours and the selection.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct ColourOut {
+pub(crate) struct ColourOut {
     /// The version of the state: it grows with every change.
     pub version: u64,
     /// The digest of the state, the name of its tile group `hier-<digest>` (`0` when empty).
@@ -402,7 +402,7 @@ impl Command<Ctx> for ColourCmd {
 /// What `view.select` does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum SelectOp {
+pub(crate) enum SelectOp {
     /// Gives the selection as it is.
     #[default]
     Get,
@@ -417,7 +417,7 @@ pub enum SelectOp {
 /// The parameters of `view.select`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct SelectParams {
+pub(crate) struct SelectParams {
     /// What to do; `get` without it.
     #[serde(default)]
     pub op: SelectOp,

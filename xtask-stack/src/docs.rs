@@ -1434,10 +1434,10 @@ a Parquet file with one row group and no compression.\n\n\
     out
 }
 
-/// The fields of the objects of the design queries, from the object model of `sc_app::inspect`.
+/// The fields of the objects of the design queries, from the object model of `sc_cmd_view::inspect`.
 fn design_fields_page() -> String {
-    use sc_app::inspect::model;
-    let mut out = header("Design object fields", "sc_app::inspect::model");
+    use sc_cmd_view::inspect::model;
+    let mut out = header("Design object fields", "sc_cmd_view::inspect::model");
     out.push_str(
         "`design.find` and `design.object` read one object model. Every object has the base \
 properties below; `design.object` lists the fields of its kind under `fields`, each a name and a \
@@ -2444,10 +2444,10 @@ mod tests {
     #[test]
     fn the_design_field_page_lists_every_field_of_the_model() {
         let page = design_fields_page();
-        for f in sc_app::inspect::model::FIELDS {
+        for f in sc_cmd_view::inspect::model::FIELDS {
             assert!(page.contains(&format!("| `{}` |", f.name)), "{}", f.name);
         }
-        for kind in sc_app::inspect::model::ALL_KINDS {
+        for kind in sc_cmd_view::inspect::model::ALL_KINDS {
             assert!(
                 page.contains(&format!("## {}", kind.name())),
                 "{}",

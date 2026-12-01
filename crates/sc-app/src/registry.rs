@@ -122,8 +122,6 @@ fn pending(reg: &mut dyn sc_api::command::Registry<Ctx>, _build: &BuildId) {
     crate::route::add_all(reg);
     crate::timing::add_all(reg);
     crate::power::add_all(reg);
-    crate::inspect::add_all(reg);
-    crate::hier::add_all(reg);
     crate::equiv::add_all(reg);
 }
 
@@ -150,7 +148,7 @@ fn add_standard_knobs(reg: &mut Registry) {
 }
 
 /// The one list of the crates that register commands, in registration order.
-pub(crate) fn entries() -> [CrateEntry<Ctx, BuildId>; 6] {
+pub(crate) fn entries() -> [CrateEntry<Ctx, BuildId>; 7] {
     [
         CrateEntry {
             krate: OWNER_APP,
@@ -181,6 +179,14 @@ pub(crate) fn entries() -> [CrateEntry<Ctx, BuildId>; 6] {
             about: "The optimisation commands: buffering, repair and remap.",
             codes: &[],
             register: |reg, _| sc_cmd_timing::register(reg),
+        },
+        CrateEntry {
+            krate: "sc-cmd-view",
+            about: "The design inspection and hierarchy view commands (`APP`).",
+            codes: &[],
+            register: |reg, _| {
+                sc_cmd_view::register(reg, Some(std::sync::Arc::new(crate::markers::DrcMarkers)));
+            },
         },
         CrateEntry {
             krate: OWNER_PENDING,

@@ -847,7 +847,7 @@ fn a_hierarchy_selected_in_the_tree_keeps_the_hue_of_its_cells_on_the_canvas() {
 
 /// The end-to-end test of a raster level: a design of 25 201 cells (so level 0 of the hierarchy
 /// layer is a raster) is coloured by depth and `blk` selected through `Hier`; the tile of
-/// `sc_app::hier::tile` comes from the served view as bytes, goes through the fetch and the decode
+/// `sc_cmd_view::hier::tile` comes from the served view as bytes, goes through the fetch and the decode
 /// of the core and is drawn. The tile holds bins, the bins over `blk` are drawn in its hue at full
 /// strength (not the selection colour) and those over `rest` in its hue, dimmed.
 #[test]

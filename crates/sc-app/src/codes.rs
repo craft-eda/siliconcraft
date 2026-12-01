@@ -322,20 +322,12 @@ pub const SERVE_START: Code = Code::error("APP1410");
 pub const SERVED_TIMING_NO_CLOCK: Code = Code::error("APP1411");
 /// A request panicked while it held the timer of the served view.
 pub const SERVED_TIMER_LOST: Code = Code::error("APP1414");
-/// A design query would do more work than its budget.
-pub const INSPECT_BUDGET: Code = Code::error("APP1417");
-/// The name index of the design cannot be built.
-pub const INSPECT_INDEX: Code = Code::error("APP1419");
 /// A `--set` knob of `sc serve` that no servable command and not the timer reads.
 pub const SERVE_KNOB_UNREAD: Code = Code::note("APP1420");
 /// A served request of a command asks for a file to be written.
 pub const SERVED_NO_FILE: Code = Code::error("APP1421");
 /// A query asks for the markers of a rule check that the served view has not run.
 pub const SERVED_DRC_NOT_RUN: Code = Code::error("APP1422");
-/// A query about the hierarchy of a design that has no recorded hierarchy.
-pub const HIER_NONE: Code = Code::error("APP1423");
-/// The recorded hierarchy of a design is not a tree.
-pub const HIER_MALFORMED: Code = Code::error("APP1424");
 /// A timing command names a scenario the design does not have.
 pub const UNKNOWN_SCENARIO: Code = Code::error("APP1425");
 /// A step times one corner of a design that has more.
@@ -1146,26 +1138,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "`sc serve --live` accepted a command and the pyramid of the new state could not be built, stored or published (a build error, a full disk, or a panic of the builder thread). The server goes on with the view it had; `GET /v1/status` shows the code, the message and the epoch of the view that stayed in `build_error` until a later rebuild succeeds. The message names the cause. Severity: error.",
     },
     CodeInfo {
-        code: INSPECT_BUDGET,
-        summary: "a design query would do more work than its budget",
-        explanation: "`design.find` walks the name index of the design, and every key and every transition of the pattern automaton it visits is counted. The walk stopped because it would visit more than `work`, or than the bound of the server. Ask for fewer kinds, a pattern with a longer literal start (`lsu*` walks only the names under it), a later cursor, or raise `work` up to the bound. Severity: error.",
-    },
-    CodeInfo {
-        code: INSPECT_INDEX,
-        summary: "the name index of the design cannot be built",
-        explanation: "The name index that `design.find` and `design.object` read could not be built from the design: it has more names than the index takes (134 million), an instance tree that reaches a module by more than a million paths, or a chunk of rows with more than 4 GiB of name bytes, or the index builder failed. The message names the cause. The request is fine; the design is not for this index. Severity: error.",
-    },
-    CodeInfo {
-        code: HIER_NONE,
-        summary: "the design has no recorded hierarchy",
-        explanation: "A query about the hierarchy (`design.object` or `design.find` on `hier_node`, `view.colour` or `view.select` with a change, `timing.slack` with `scope`) was made on a design that `design.flatten` has not flattened, so there is no instance tree to read. The call had no effect. Run `design.flatten` first. Severity: error.",
-    },
-    CodeInfo {
-        code: HIER_MALFORMED,
-        summary: "the recorded hierarchy is not a tree",
-        explanation: "The instance tree that `design.flatten` recorded has a node whose parent is not above it or a top that has a parent, so the hierarchy index cannot be built. The design is damaged, not the request. Report it with the design. Severity: error.",
-    },
-    CodeInfo {
         code: UNKNOWN_SCENARIO,
         summary: "a timing command names a scenario the design does not have",
         explanation: "The `scenario` parameter of a timing command names a scenario that the timer does not time. The message names it and lists the scenarios of the design (`timing.scenarios`). Give one of them, or leave `scenario` out for the worst over the scenarios. Severity: error.",
@@ -1813,6 +1785,11 @@ pub fn registered() -> Vec<CrateCodes> {
         codes: &[sc_cmd_synth::CODES],
     });
     all.push(CrateCodes {
+        krate: "sc-cmd-view",
+        about: "The design inspection and hierarchy view commands (`APP`).",
+        codes: &[sc_cmd_view::CODES],
+    });
+    all.push(CrateCodes {
         krate: "sc-app",
         about: "The registry and the application (`APP`).",
         codes: &[CODES],
@@ -1843,6 +1820,7 @@ mod tests {
                 "sc-cmd-pass",
                 "sc-cmd-io",
                 "sc-cmd-synth",
+                "sc-cmd-view",
                 "sc-app"
             ]
         );

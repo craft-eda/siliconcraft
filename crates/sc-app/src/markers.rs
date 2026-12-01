@@ -21,38 +21,114 @@
 use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
+use sc_cmd_base::codes::{INSPECT_AMBIGUOUS, INSPECT_INVALID, INSPECT_NOT_FOUND};
+use sc_cmd_view::inspect::model::{parse_ref, ref_text};
+use sc_cmd_view::inspect::{
+    Built, ErrorKind, Kind, MarkerFilter, MarkerFindRequest, MarkerItem, MarkerObject, MarkerOwner,
+    MarkerPage, MarkerSource,
+};
 use sc_db::Design;
-use sc_drc::{Measure, Owner, Rule};
+use sc_drc::{Measure, Owner, Rule, Violation};
 use sc_kernel::Ctx;
 
-use super::model::{parse_ref, ref_text};
-use super::{Built, ErrorKind, Kind};
 use crate::route::ScopeParam;
 use crate::route::served::{DrcModel, OwnerKey, Select, model_for, rule_index};
-use sc_cmd_base::codes::{INSPECT_AMBIGUOUS, INSPECT_INVALID, INSPECT_NOT_FOUND};
 
-/// What a marker query asks, beyond the page.
-#[derive(Clone, Debug, Default)]
-pub struct MarkerFilter<'a> {
-    /// The rule kinds, by short name (`metal_spacing`); none for all.
-    pub rule: &'a [String],
-    /// The layer, by name.
-    pub layer: Option<&'a str>,
-    /// A `net:` or `inst:` reference.
-    pub owner: Option<&'a str>,
-    /// A box `[x0, y0, x1, y1]` in DBU, the upper edges outside; a marker is in when the centre
-    /// of its rectangle is.
-    pub within: Option<[i32; 4]>,
-}
+/// `MarkerSource` backed by `route::served::DrcModel`.
+pub(crate) struct DrcMarkers;
 
-impl MarkerFilter<'_> {
-    /// Whether any filter is given.
-    #[must_use]
-    pub fn any(&self) -> bool {
-        !self.rule.is_empty()
-            || self.layer.is_some()
-            || self.owner.is_some()
-            || self.within.is_some()
+impl MarkerSource for DrcMarkers {
+    fn find(
+        &self,
+        ctx: &Ctx,
+        design: &Design,
+        built: &Built,
+        req: &MarkerFindRequest<'_>,
+    ) -> Result<MarkerPage, Diagnostic> {
+        let Some(under) = req.under else {
+            return Err(bad("`marker` needs `under`: `drc:<scope>`"));
+        };
+        let scope = scope_of_under(under)?;
+        let model = model_for(ctx, scope)?;
+        let after = match req.after {
+            None => None,
+            Some(cursor) => {
+                let (kind, text) = parse_ref(cursor).map_err(|e| bad(e.message))?;
+                let (after_scope, idx) = if kind == Kind::Marker {
+                    parse(text)?
+                } else {
+                    return Err(bad("`after` is a `marker:` reference"));
+                };
+                if after_scope != scope {
+                    return Err(bad("`after` is a marker of the check of `under`"));
+                }
+                if idx as usize >= model.violations.len() {
+                    return Err(bad("`after` is past the last marker of the check"));
+                }
+                Some(idx)
+            }
+        };
+        let sel = select(design, built, req.filter)?;
+        if req.count_only {
+            // With `after`, the matches after the cursor: a viewer finds the place of a marker in
+            // a list as the count less this.
+            let (total, cut, _) = model.count(&sel, after, req.budget);
+            return Ok(MarkerPage {
+                items: Vec::new(),
+                next: None,
+                count: Some(total),
+                cut,
+            });
+        }
+        let walk = model.page(&sel, after, req.limit, req.budget);
+        // The next page starts after the last marker of this one, or after the last one looked at
+        // when the budget cut the walk.
+        let resume = if walk.cut {
+            walk.last
+        } else if walk.more {
+            walk.ids.last().copied()
+        } else {
+            None
+        };
+        let scope = model.scope;
+        let items = walk
+            .ids
+            .iter()
+            .map(|&idx| MarkerItem {
+                id: idx,
+                name: name(scope, idx),
+                fields: fields(design, &model, idx, &|key| {
+                    req.fields.iter().any(|f| f == key)
+                }),
+                owners: req
+                    .want_owners
+                    .then(|| violation_owners(design, built, &model.violations[idx as usize])),
+            })
+            .collect();
+        Ok(MarkerPage {
+            items,
+            next: resume.map(|idx| ref_text(Kind::Marker, &name(scope, idx))),
+            count: None,
+            cut: walk.cut,
+        })
+    }
+
+    fn object(
+        &self,
+        ctx: &Ctx,
+        d: &Design,
+        built: &Built,
+        asked: &str,
+    ) -> Result<MarkerObject, Diagnostic> {
+        let (model, scope, n) = target(ctx, asked)?;
+        let v = &model.violations[n as usize];
+        Ok(MarkerObject {
+            id: n,
+            name: name(scope, n),
+            rect: [v.rect.lo.x, v.rect.lo.y, v.rect.hi.x, v.rect.hi.y],
+            fields: fields(d, &model, n, &|_| true),
+            owners: violation_owners(d, built, v),
+        })
     }
 }
 
@@ -71,10 +147,7 @@ fn scope_of_under(under: &str) -> Result<ScopeParam, Diagnostic> {
 }
 
 /// The scope and the number of the text after `marker:`: `all/17`.
-///
-/// # Errors
-/// `APP1415` when it is not a scope and a number.
-pub(super) fn parse(name: &str) -> Result<(ScopeParam, u32), Diagnostic> {
+fn parse(name: &str) -> Result<(ScopeParam, u32), Diagnostic> {
     let err = || bad("a marker reference is `marker:<scope>/<n>`, for example `marker:all/17`");
     let (s, n) = sc_core::hier_name::split_pin(name).ok_or_else(err)?;
     let scope = scope_of_under(&format!("drc:{s}")).map_err(|_| err())?;
@@ -84,7 +157,7 @@ pub(super) fn parse(name: &str) -> Result<(ScopeParam, u32), Diagnostic> {
 
 /// The text of a marker after `marker:`.
 #[must_use]
-pub(super) fn name(scope: ScopeParam, n: u32) -> String {
+fn name(scope: ScopeParam, n: u32) -> String {
     sc_core::hier_name::object_parts(scope.name(), &n.to_string()).concat()
 }
 
@@ -116,7 +189,7 @@ fn layer_of(d: &Design, text: &str) -> Result<u16, Diagnostic> {
 /// The owner a reference names.
 fn owner_of(d: &Design, built: &Built, text: &str) -> Result<OwnerKey, Diagnostic> {
     let (kind, n) = parse_ref(text).map_err(|e| bad(e.message))?;
-    let to = |e: super::Error| {
+    let to = |e: sc_cmd_view::inspect::Error| {
         let code = match e.kind {
             ErrorKind::NotFound => INSPECT_NOT_FOUND,
             ErrorKind::Ambiguous => INSPECT_AMBIGUOUS,
@@ -156,98 +229,24 @@ fn select(d: &Design, built: &Built, f: &MarkerFilter<'_>) -> Result<Select, Dia
     })
 }
 
-/// A page of markers.
-pub(super) struct MarkerPage {
-    /// The markers of the page: number and model.
-    pub(super) items: Vec<u32>,
-    /// The cursor of the next page.
-    pub(super) next: Option<String>,
-    /// With `count`, the number of matches.
-    pub(super) count: Option<u64>,
-    /// The work budget stopped the walk.
-    pub(super) cut: bool,
-    /// The model the page is of.
-    pub(super) model: Arc<DrcModel>,
-}
-
-/// `design.find` of kind `marker`.
-///
-/// # Errors
-/// `APP1415` for a bad parameter, `APP1422` on a served view whose check has not run, the
-/// errors of the check in a session.
-#[allow(
-    clippy::many_single_char_names,
-    clippy::too_many_arguments,
-    reason = "the parts of a find request; d the design, f the filter"
-)]
-pub(super) fn find(
-    ctx: &Ctx,
-    d: &Design,
-    built: &Built,
-    under: Option<&str>,
-    after: Option<&str>,
-    limit: usize,
-    count_only: bool,
-    budget: u64,
-    f: &MarkerFilter<'_>,
-) -> Result<MarkerPage, Diagnostic> {
-    let Some(under) = under else {
-        return Err(bad("`marker` needs `under`: `drc:<scope>`"));
-    };
-    let scope = scope_of_under(under)?;
-    let model = model_for(ctx, scope)?;
-    let after = match after {
-        None => None,
-        Some(a) => {
-            let (k, n) = parse_ref(a).map_err(|e| bad(e.message))?;
-            let (s, i) = if k == Kind::Marker {
-                parse(n)?
-            } else {
-                return Err(bad("`after` is a `marker:` reference"));
-            };
-            if s != scope {
-                return Err(bad("`after` is a marker of the check of `under`"));
+/// The owners of a violation, in the order of the check.
+fn violation_owners(d: &Design, built: &Built, v: &Violation) -> Vec<MarkerOwner> {
+    v.owners
+        .iter()
+        .flatten()
+        .map(|o| {
+            let (kind, reference, name) = owner_out(d, built, *o);
+            MarkerOwner {
+                kind,
+                reference,
+                name,
             }
-            if i as usize >= model.violations.len() {
-                return Err(bad("`after` is past the last marker of the check"));
-            }
-            Some(i)
-        }
-    };
-    let sel = select(d, built, f)?;
-    if count_only {
-        // With `after`, the matches after the cursor: a viewer finds the place of a marker in a
-        // list as the count less this.
-        let (n, cut, _) = model.count(&sel, after, budget);
-        return Ok(MarkerPage {
-            items: Vec::new(),
-            next: None,
-            count: Some(n),
-            cut,
-            model,
-        });
-    }
-    let w = model.page(&sel, after, limit, budget);
-    // The next page starts after the last marker of this one, or after the last one looked at
-    // when the budget cut the walk.
-    let resume = if w.cut {
-        w.last
-    } else if w.more {
-        w.ids.last().copied()
-    } else {
-        None
-    };
-    Ok(MarkerPage {
-        next: resume.map(|i| ref_text(Kind::Marker, &name(scope, i))),
-        items: w.ids,
-        count: None,
-        cut: w.cut,
-        model,
-    })
+        })
+        .collect()
 }
 
 /// The name a viewer shows for an owner, with its kind and reference when it is an object.
-pub(super) fn owner_out(d: &Design, built: &Built, o: Owner) -> (String, Option<String>, String) {
+fn owner_out(d: &Design, built: &Built, o: Owner) -> (String, Option<String>, String) {
     let inst = |i: u32| built.full_name(d, Kind::Instance, i);
     match o {
         Owner::Net(n) => {
@@ -278,7 +277,7 @@ pub(super) fn owner_out(d: &Design, built: &Built, o: Owner) -> (String, Option<
 }
 
 /// The fields of marker `i` that `want` accepts, in the order of the field table.
-pub(super) fn fields(
+fn fields(
     d: &Design,
     m: &DrcModel,
     i: u32,
@@ -327,14 +326,7 @@ pub(super) fn fields(
 }
 
 /// The marker a `marker:` reference names, with its model.
-///
-/// # Errors
-/// `APP1415` for a bad reference, `APP1416` for a number past the last marker, `APP1422` on a
-/// served view whose check has not run.
-pub(super) fn target(
-    ctx: &Ctx,
-    name: &str,
-) -> Result<(Arc<DrcModel>, ScopeParam, u32), Diagnostic> {
+fn target(ctx: &Ctx, name: &str) -> Result<(Arc<DrcModel>, ScopeParam, u32), Diagnostic> {
     let (scope, n) = parse(name)?;
     let model = model_for(ctx, scope)?;
     if n as usize >= model.violations.len() {
@@ -348,17 +340,4 @@ pub(super) fn target(
         ));
     }
     Ok((model, scope, n))
-}
-
-/// Refuses the marker filters for a kind that is not `marker`.
-///
-/// # Errors
-/// `APP1415` when a marker filter is given.
-pub(super) fn no_filters(f: &MarkerFilter<'_>) -> Result<(), Diagnostic> {
-    if f.any() {
-        return Err(bad(
-            "`rule`, `layer`, `owner` and `within` are the filters of `marker`",
-        ));
-    }
-    Ok(())
 }

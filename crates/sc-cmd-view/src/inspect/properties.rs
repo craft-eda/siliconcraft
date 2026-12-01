@@ -29,7 +29,8 @@ fn orient_name(o: Orient) -> &'static str {
 }
 
 /// `[x0, y0, x1, y1]` in DBU of a placed instance with a library master whose box fits 32 bits.
-pub(crate) fn instance_rect(d: &Design, id: u32) -> Option<[i32; 4]> {
+#[must_use]
+pub fn instance_rect(d: &Design, id: u32) -> Option<[i32; 4]> {
     if *d.insts.status.get(id) == PlaceStatus::Unplaced {
         return None;
     }

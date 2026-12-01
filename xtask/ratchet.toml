@@ -2,7 +2,7 @@
 # rewrites this file from the code and refuses to raise a count or add a file.
 
 too-many-lines = 717
-too-many-arguments = 222
+too-many-arguments = 221
 
 hash-collections = [
   "crates/sc-aiger/src/model.rs",
@@ -13,7 +13,6 @@ hash-collections = [
   "crates/sc-app/src/floorplan/macro_place.rs",
   "crates/sc-app/src/floorplan/pins.rs",
   "crates/sc-app/src/floorplan/place_pins.rs",
-  "crates/sc-app/src/hier/index.rs",
   "crates/sc-app/src/phases.rs",
   "crates/sc-app/src/place/legalize.rs",
   "crates/sc-bit/src/aiger/convert.rs",
@@ -35,6 +34,7 @@ hash-collections = [
   "crates/sc-cmd-timing/src/rebuffer.rs",
   "crates/sc-cmd-timing/src/reference.rs",
   "crates/sc-cmd-timing/src/source.rs",
+  "crates/sc-cmd-view/src/hier/index.rs",
   "crates/sc-core/src/names.rs",
   "crates/sc-core/src/sorted.rs",
   "crates/sc-ctree/src/adopt.rs",

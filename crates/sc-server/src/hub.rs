@@ -52,12 +52,12 @@ pub(crate) struct View {
     asked: Mutex<Clock>,
     /// The rows of each net, built by the first query that starts from a net. It lives and
     /// dies with the view, so a content id switch drops it.
-    pub(crate) net_index: Arc<sc_app::inspect::LazyNetIndex>,
+    pub(crate) net_index: Arc<sc_cmd_view::inspect::LazyNetIndex>,
     /// The names of the view, built by the first query that needs one.
-    pub(crate) object_index: Arc<sc_app::inspect::ObjectIndex>,
+    pub(crate) object_index: Arc<sc_cmd_view::inspect::ObjectIndex>,
     /// The hierarchy of the view: its index, built by the first query that needs it, and the
     /// colours and selection of the window, the command line and agents.
-    pub(crate) hier: Arc<sc_app::hier::ViewHier>,
+    pub(crate) hier: Arc<sc_cmd_view::hier::ViewHier>,
     /// The jobs of this view (the timer, the rule check of each scope), each built on the first
     /// request that needs it. They die with the view, and a build that is running is cancelled
     /// when the view stops being the current one.
@@ -88,7 +88,7 @@ impl View {
             asked: Mutex::new(Clock::now()),
             net_index: Arc::default(),
             object_index: Arc::default(),
-            hier: Arc::new(sc_app::hier::ViewHier::for_world(world)),
+            hier: Arc::new(sc_cmd_view::hier::ViewHier::for_world(world)),
             jobs: crate::job::Jobs::new(epoch, &knobs),
             knobs,
         }

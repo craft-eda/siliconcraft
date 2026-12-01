@@ -239,7 +239,7 @@ impl<'a> Detail<'a> {
             let inst = d.pins.inst.get(src.0).raw();
             DetailAt {
                 at,
-                rect: crate::inspect::instance_rect(d, inst),
+                rect: sc_cmd_view::inspect::instance_rect(d, inst),
                 inst: Some(d.name(*d.insts.name.get(inst)).to_owned()),
             }
         } else {
@@ -557,7 +557,7 @@ impl HierTiming {
         reason = "a pass over the nodes by row index, two checks side by side"
     )]
     fn build(
-        h: &crate::hier::HierIndex,
+        h: &sc_cmd_view::hier::HierIndex,
         t: &mut Timer,
         sc: Scenario,
     ) -> Result<HierTiming, Diagnostic> {
@@ -605,14 +605,15 @@ fn scope_slack(
     cacheable: bool,
 ) -> Result<SlackOut, Diagnostic> {
     let bad = |m: &str| Diagnostic::new(sc_cmd_base::codes::INSPECT_INVALID, m.to_owned());
-    let (kind, name) = crate::inspect::model::parse_ref(scope).map_err(|e| bad(&e.message))?;
-    if kind != crate::inspect::Kind::HierNode {
+    let (kind, name) =
+        sc_cmd_view::inspect::model::parse_ref(scope).map_err(|e| bad(&e.message))?;
+    if kind != sc_cmd_view::inspect::Kind::HierNode {
         return Err(bad("`scope` is a `hier:<node>` reference"));
     }
     let snap = ctx.db.snapshot();
-    let view = crate::hier::of(ctx);
+    let view = sc_cmd_view::hier::of(ctx);
     let h = view.index(&snap.design)?;
-    let node = crate::inspect::hier_check(h, name)?;
+    let node = sc_cmd_view::inspect::hier_check(h, name)?;
     // The served cache holds the worst over the scenarios; a named scenario is made on its own.
     let sums = match super::served_model(ctx) {
         Some(m) if cacheable => m.cached("hier-timing", || HierTiming::build(h, t, sc))?,

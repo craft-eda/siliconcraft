@@ -413,7 +413,7 @@ fn the_filters_hold_no_matcher_of_their_own() {
             .to_owned()
     };
     let layers = code(include_str!("filter.rs"));
-    let trigram = code(include_str!("../../../sc-app/src/hier/trigram.rs"));
+    let trigram = code(include_str!("../../../sc-cmd-view/src/hier/trigram.rs"));
     for (file, src) in [("layers/filter.rs", &layers), ("hier/trigram.rs", &trigram)] {
         for own in [
             ".contains(",

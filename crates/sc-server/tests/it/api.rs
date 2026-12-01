@@ -9,7 +9,7 @@ use crate::fixture::{
     Running, options, run_dir, start, write_big_net_checkpoint, write_checkpoint,
     write_wired_checkpoint,
 };
-use sc_app::inspect::{self, Limits, NetIndex};
+use sc_cmd_view::inspect::{self, Limits, NetIndex};
 
 fn setup() -> (tempfile::TempDir, Running) {
     let dir = tempfile::tempdir().unwrap();

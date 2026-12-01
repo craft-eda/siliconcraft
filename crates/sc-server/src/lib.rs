@@ -29,7 +29,7 @@ use hyper::{Request, Response};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use sc_api::diag::Diagnostic;
 use sc_app::codes::{SERVE_ACCEPT_RETRY, SERVE_IO, SERVE_STOPPED};
-use sc_app::inspect::Limits;
+use sc_cmd_view::inspect::Limits;
 use sc_db::Snapshot;
 use sc_tiles::Archive;
 use tokio::sync::{Notify, Semaphore};
