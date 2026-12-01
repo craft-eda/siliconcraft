@@ -1,0 +1,497 @@
+//! Tests of the timer view on a hand-made netlist with a library whose delays are linear in
+//! load, so every value is computed by hand.
+//!
+//! The netlist (`top`): `u1 = INV(a)`, `u2 = AND2(u1, b)`, flop `f1` on `clk` with `D = u2`,
+//! `u3 = INV(f1/Q)` drives the output `y`. Every input pin has 1 fF. Every delay arc is
+//! `d = 10 + 2 * load` ps (output slew 20 ps); the flop has setup 5 ps. The SDC: clock `clk`
+//! of period 1000, input delay 100 on `a` and `b`, output delay 200 and `set_load 20` on `y`.
+//!
+//! By hand, in the gain regime: `u1/Y` 100 + 12 = 112; `u2/Y` 112 + 12 = 124; `f1/D` required
+//! 1000 - 5 = 995, slack 871; `f1/Q` 12; `u3` drives 20 fF, gain 20 above the target 4: the
+//! driver at gain 4 (18) plus two stages of the reference buffer (18 each): 54, `y` 66,
+//! required 800, slack 734.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    reason = "test code: short net names of the hand-made netlists"
+)]
+
+use std::sync::Arc;
+
+use sc_core::geom::Point;
+use sc_core::id::{FootprintId, InstId, LibCellId, ModuleId, NetId};
+use sc_db::library::{
+    ArcKind, DelayKind, Fit, FittedDelay, FnVar, Footprint, Function, Library, Master, MasterClass,
+    MasterPin, Nldm, PinDirection, PinThresholds, PinUse, Sense, SeqKind, Sequential, SlewFit,
+    Symmetry, Table, TableVar, Thresholds, TimingArc,
+};
+use sc_db::{Db, LibSet, LoadedLib, MasterRef, PortDir, Txn};
+use sc_kernel::Ctx;
+
+use crate::Timing;
+
+fn pin(name: &str, dir: PinDirection, function: Option<Function>) -> MasterPin {
+    MasterPin {
+        name: name.to_owned(),
+        direction: dir,
+        use_: PinUse::Signal,
+        cap_ff: if dir == PinDirection::Input { 1.0 } else { 0.0 },
+        rise_cap_ff: None,
+        fall_cap_ff: None,
+        max_transition_ps: None,
+        max_cap_ff: None,
+        max_fanout: None,
+        fanout_load: None,
+        function,
+        three_state: None,
+        shapes: vec![],
+        thresholds: PinThresholds::default(),
+        pad: None,
+        antenna: sc_db::library::PinAntenna::default(),
+        internal: Vec::new(),
+        supply: None,
+        related: sc_db::library::RelatedPins::default(),
+        power_down: None,
+        low_power: sc_db::library::PinLowPower::default(),
+        pulse: sc_db::library::PinPulse::default(),
+    }
+}
+
+fn tt(vars: &[u16], bits: u64) -> Option<Function> {
+    Some(Function::TruthTable {
+        vars: vars.iter().map(|&p| FnVar::Pin(p)).collect(),
+        bits,
+    })
+}
+
+/// `d = 10 + 2 * load` on slews 1 and 100 and loads 1 and 10; slew 20; fit `10 + 2h`.
+fn delay_arc(from: u16, to: u16, kind: ArcKind, sense: Sense) -> TimingArc {
+    let delay = Table {
+        var_1: Some(TableVar::InputSlewPs),
+        index_1: vec![1.0, 100.0],
+        var_2: Some(TableVar::LoadFf),
+        index_2: vec![1.0, 10.0],
+        values: vec![12.0, 30.0, 12.0, 30.0],
+    };
+    let slew = Table {
+        var_1: None,
+        index_1: vec![],
+        var_2: None,
+        index_2: vec![],
+        values: vec![20.0],
+    };
+    let fit = Fit {
+        a_ps: 10.0,
+        b_ps: 2.0,
+        c: 0.0,
+        e_ps: 0.0,
+        rms_ps: 0.0,
+        max_ps: 0.0,
+        samples: 144,
+        clamped: 0,
+        slew_lo_ps: 1.0,
+        slew_hi_ps: 100.0,
+        gain_lo: 0.5,
+        gain_hi: 4.25,
+        log_term: false,
+    };
+    let s = SlewFit {
+        f_ps: 20.0,
+        g_ps: 0.0,
+        k: 0.0,
+        rms_ps: 0.0,
+    };
+    TimingArc {
+        from,
+        to,
+        kind,
+        sense,
+        when: None,
+        tables: Arc::new(Nldm {
+            cell_rise: Some(delay.clone()),
+            cell_fall: Some(delay),
+            rise_transition: Some(slew.clone()),
+            fall_transition: Some(slew),
+            ..Nldm::default()
+        }),
+        fit: Some(Arc::new(FittedDelay {
+            rise: Some(fit.clone()),
+            fall: Some(fit),
+            rise_slew: Some(s.clone()),
+            fall_slew: Some(s),
+        })),
+        sdf: None,
+    }
+}
+
+fn setup_arc(from: u16, to: u16) -> TimingArc {
+    let c = Table {
+        var_1: None,
+        index_1: vec![],
+        var_2: None,
+        index_2: vec![],
+        values: vec![5.0],
+    };
+    TimingArc {
+        from,
+        to,
+        kind: ArcKind::SetupRising,
+        sense: Sense::Non,
+        when: None,
+        tables: Arc::new(Nldm {
+            rise_constraint: Some(c.clone()),
+            fall_constraint: Some(c),
+            ..Nldm::default()
+        }),
+        fit: None,
+        sdf: None,
+    }
+}
+
+fn master(name: &str, pins: Vec<MasterPin>, arcs: Vec<TimingArc>) -> Master {
+    Master {
+        name: name.to_owned(),
+        class: MasterClass::Core,
+        size: Point { x: 460, y: 2720 },
+        site: None,
+        symmetry: Symmetry::default(),
+        area_um2: Some(1.0),
+        dont_use: false,
+        special: Vec::new(),
+        has_liberty: true,
+        liberty_footprint: None,
+        estimated: false,
+        buses: Vec::new(),
+        pins,
+        obstructions: vec![],
+        seq: None,
+        arcs,
+        family: None,
+        footprint: FootprintId::new(0),
+        io: None,
+        frame: sc_db::library::MasterFrame::default(),
+        leakage_nw: None,
+        leakage_states: Vec::new(),
+        low_power: sc_db::library::MasterLowPower::default(),
+    }
+}
+
+fn libs() -> LibSet {
+    libs_with(false)
+}
+
+/// The library of the module comment; with `inv4` also `INV4`, an inverter with four times the
+/// input capacitance and area of `INV`: the largest cell of the family of `INV`.
+fn libs_with(inv4: bool) -> LibSet {
+    use PinDirection::{Input, Output};
+    let and2 = master(
+        "AND2",
+        vec![
+            pin("A", Input, None),
+            pin("B", Input, None),
+            pin("Y", Output, tt(&[0, 1], 0b1000)),
+        ],
+        vec![
+            delay_arc(0, 2, ArcKind::Combinational, Sense::Positive),
+            delay_arc(1, 2, ArcKind::Combinational, Sense::Positive),
+        ],
+    );
+    let buf = master(
+        "BUF",
+        vec![pin("A", Input, None), pin("Y", Output, tt(&[0], 0b10))],
+        vec![delay_arc(0, 1, ArcKind::Combinational, Sense::Positive)],
+    );
+    let mut dff = master(
+        "DFF",
+        vec![
+            pin("CK", Input, None),
+            pin("D", Input, None),
+            pin("Q", Output, None),
+        ],
+        vec![
+            delay_arc(0, 2, ArcKind::RisingEdge, Sense::Non),
+            setup_arc(0, 1),
+        ],
+    );
+    dff.seq = Some(Sequential {
+        kind: SeqKind::Flop,
+        clocked_on: tt(&[0], 0b10),
+        next_state: tt(&[1], 0b10),
+        clear: None,
+        preset: None,
+        clocked_on_also: None,
+        clear_preset_var1: None,
+        clear_preset_var2: None,
+        clock_gate: None,
+        scan: None,
+    });
+    let inv = master(
+        "INV",
+        vec![pin("A", Input, None), pin("Y", Output, tt(&[0], 0b01))],
+        vec![delay_arc(0, 1, ArcKind::Combinational, Sense::Negative)],
+    );
+    let mut masters = vec![and2, buf, dff, inv];
+    if inv4 {
+        let mut big = master(
+            "INV4",
+            vec![pin("A", Input, None), pin("Y", Output, tt(&[0], 0b01))],
+            vec![delay_arc(0, 1, ArcKind::Combinational, Sense::Negative)],
+        );
+        big.pins[0].cap_ff = 4.0;
+        big.area_um2 = Some(4.0);
+        masters.push(big);
+    }
+    let members = (0..masters.len())
+        .map(|i| LibCellId::new(u32::try_from(i).unwrap()))
+        .collect();
+    let lib = Library {
+        route: sc_db::library::RouteRules::default(),
+        name: "lib".to_owned(),
+        dbu_per_micron: 1000,
+        manufacturing_grid: 5,
+        delay: DelayKind::Liberty,
+        ref_slew: None,
+        inputs: vec![],
+        layers: vec![],
+        sites: vec![],
+        masters,
+        families: vec![],
+        footprints: vec![Footprint { members }],
+        thresholds: Thresholds::default(),
+        design_rules: sc_db::library::DesignRules::default(),
+        wire_loads: sc_db::library::WireLoads::default(),
+        nom_voltage_v: None,
+        operating_conditions: Vec::new(),
+        default_operating_conditions: None,
+        source_units: None,
+    };
+    LibSet::from_libraries(
+        "tt",
+        vec![LoadedLib {
+            path: "lib".to_owned(),
+            digest: [0; 32],
+            library: Arc::new(lib),
+        }],
+    )
+    .unwrap()
+}
+
+const SDC: &str = "set_units -time ps -capacitance fF
+create_clock -name clk -period 1000 [get_ports clk]
+set_input_delay 100 -clock clk [get_ports {a b}]
+set_output_delay 200 -clock clk [get_ports y]
+set_load 20 [get_ports y]
+";
+
+struct Fixture {
+    db: Db,
+    top: ModuleId,
+    nets: [NetId; 7],
+    insts: [InstId; 3],
+}
+
+fn leaf(t: &mut Txn<'_>, top: ModuleId, name: &str, cell: &str, pins: &[(&str, NetId)]) -> InstId {
+    let c = t.design().libs.as_ref().unwrap().cell(cell).unwrap();
+    let i = t.add_inst(name, top, MasterRef::LibCell(c)).unwrap();
+    for &(p, n) in pins {
+        let pin = t.add_pin(i, p).unwrap();
+        t.connect(pin, Some(n)).unwrap();
+    }
+    i
+}
+
+/// The netlist of the module comment. `nets` are `a`, `b`, `clk`, `n1`, `n2`, `q`, `y`;
+/// `insts` are `u1`, `u2`, `u3`.
+fn fixture() -> Fixture {
+    let mut db = Db::new();
+    let mut t = db.begin();
+    t.set_libs(libs()).unwrap();
+    let top = t.add_module("top");
+    t.set_top(Some(top)).unwrap();
+    let net = |t: &mut Txn<'_>, name: &str, dir: Option<PortDir>| {
+        let n = t.add_net(name, top).unwrap();
+        if let Some(d) = dir {
+            let p = t.add_port(top, name, None, d).unwrap();
+            t.connect_port(p, Some(n)).unwrap();
+        }
+        n
+    };
+    let a = net(&mut t, "a", Some(PortDir::Input));
+    let b = net(&mut t, "b", Some(PortDir::Input));
+    let clk = net(&mut t, "clk", Some(PortDir::Input));
+    let y = net(&mut t, "y", Some(PortDir::Output));
+    let n1 = net(&mut t, "n1", None);
+    let n2 = net(&mut t, "n2", None);
+    let q = net(&mut t, "q", None);
+    let u1 = leaf(&mut t, top, "u1", "INV", &[("A", a), ("Y", n1)]);
+    let u2 = leaf(&mut t, top, "u2", "AND2", &[("A", n1), ("B", b), ("Y", n2)]);
+    leaf(
+        &mut t,
+        top,
+        "f1",
+        "DFF",
+        &[("CK", clk), ("D", n2), ("Q", q)],
+    );
+    let u3 = leaf(&mut t, top, "u3", "INV", &[("A", q), ("Y", y)]);
+    let (cmds, _) = sc_io::sdc::read(SDC.as_bytes(), "t.sdc").unwrap();
+    t.add_constraints("t.sdc", "default", cmds).unwrap();
+    let _ = t.commit("fixture");
+    Fixture {
+        db,
+        top,
+        nets: [a, b, clk, n1, n2, q, y],
+        insts: [u1, u2, u3],
+    }
+}
+
+/// An environment with the timer knobs at their defaults.
+fn env() -> sc_kernel::Env {
+    use sc_api::knob::Knobs as _;
+    let mut c = Ctx::new(Db::new());
+    let mut knobs = sc_api::knob::KnobValues::new();
+    for d in crate::TimingKnobs::defs()
+        .into_iter()
+        .chain(crate::WireKnobs::defs())
+    {
+        knobs.insert(d.name.clone(), d.default.clone());
+    }
+    c.env.knobs = knobs;
+    c.env
+}
+
+/// Bits of a list of times, NaN as one pattern, for exact comparison.
+fn bits(v: &[f64]) -> Vec<u64> {
+    v.iter()
+        .map(|x| if x.is_nan() { u64::MAX } else { x.to_bits() })
+        .collect()
+}
+
+#[test]
+fn boundary_matches_times_in() {
+    // The numbers of the module comment as literals: the `times_in` of the netlist provider
+    // that this view replaces gave them on this fixture in the gain mode.
+    let f = fixture();
+    let env = env();
+    let mut p = Timing::new(&f.db, &env).unwrap();
+    let [a, b, clk, _, n2, q, y] = f.nets.map(Some);
+    let [u1, u2, u3] = f.insts;
+    // The whole module: `clk` is on the ideal clock network and has no arrival; the flop is a
+    // sink outside the gates (1 fF), `y` has the `set_load` of 20 fF.
+    let m = p
+        .boundary(f.top, &[u1, u2, u3], &[a, b, clk, q], &[n2, y], &env.job)
+        .unwrap();
+    assert_eq!(bits(&m.arrival), bits(&[100.0, 100.0, f64::NAN, 12.0]));
+    assert_eq!(bits(&m.required), bits(&[995.0, 800.0]));
+    assert_eq!(bits(&m.load_ff), bits(&[1.0, 20.0]));
+    // The region `u1`, `u2`.
+    let r = p
+        .boundary(f.top, &[u1, u2], &[a, b], &[n2], &env.job)
+        .unwrap();
+    assert_eq!(bits(&r.arrival), bits(&[100.0, 100.0]));
+    assert_eq!(bits(&r.required), bits(&[995.0]));
+    assert_eq!(bits(&r.load_ff), bits(&[1.0]));
+    // The region `u3`.
+    let r = p.boundary(f.top, &[u3], &[q], &[y], &env.job).unwrap();
+    assert_eq!(bits(&r.arrival), bits(&[12.0]));
+    assert_eq!(bits(&r.required), bits(&[800.0]));
+    assert_eq!(bits(&r.load_ff), bits(&[20.0]));
+    // A net that is not asked for has no time.
+    let r = p
+        .boundary(f.top, &[u3], &[None], &[None], &env.job)
+        .unwrap();
+    assert_eq!(bits(&r.arrival), bits(&[f64::NAN]));
+    assert_eq!(bits(&r.required), bits(&[f64::INFINITY]));
+    assert_eq!(bits(&r.load_ff), bits(&[0.0]));
+}
+
+#[test]
+fn net_slack_and_figures_are_the_hand_values_of_the_gain_regime() {
+    let f = fixture();
+    let env = env();
+    let mut p = Timing::new(&f.db, &env).unwrap();
+    assert_eq!(p.regime(), crate::Regime::Gain);
+    let [a, b, clk, n1, n2, q, y] = f.nets;
+    // `u1/Y` 871, `u2/Y` 871, `y` 800 - (12 + 54) = 734, `b` 995 - 12 - 100 = 883.
+    let s = p.net_slack(&[n1, n2, y, b, a, q, clk], &env.job).unwrap();
+    assert_eq!(bits(&s[..4]), bits(&[871.0, 871.0, 734.0, 883.0]));
+    let fig = p.figures().unwrap();
+    assert_eq!(fig.wns_ps.map(f64::to_bits), Some(734.0f64.to_bits()));
+    assert_eq!(fig.violators, 0);
+    // The slack of an instance is the least over its output nets.
+    let i = p.inst_slack(&[&[n1], &[n1, y], &[]], &env.job).unwrap();
+    assert_eq!(bits(&i[..2]), bits(&[871.0, 734.0]));
+    assert!(i[2].is_nan());
+    assert!(!p.is_constant(n1));
+}
+
+/// The patch of the tables and the timer after a commit: the view equals a fresh one and
+/// neither the tables nor the timer is built again.
+#[test]
+fn sync_patches_tables_without_rebuild() {
+    let mut f = fixture();
+    let env = env();
+    let mut p = Timing::new(&f.db, &env).unwrap();
+    let [_, _, _, n1, _, _, y] = f.nets;
+    let before = p.net_slack(&[n1, y], &env.job).unwrap();
+    // Move the sink `u2/A` to a new net driven by a new buffer: the rows of `n1` change.
+    let mut t = f.db.begin();
+    let nb = t.add_net("nb", f.top).unwrap();
+    leaf(&mut t, f.top, "ub", "BUF", &[("A", n1), ("Y", nb)]);
+    let pin = t.design().pins_of(f.insts[1])[0];
+    t.connect(pin, Some(nb)).unwrap();
+    let _ = t.commit("buffer");
+    p.sync(&f.db, &env.job).unwrap();
+    assert_eq!(p.table_rebuilds(), 0);
+    assert!(p.timer_rebuilds().is_empty(), "{:?}", p.timer_rebuilds());
+    let mut fresh = Timing::new(&f.db, &env).unwrap();
+    let live = [n1, nb, y];
+    let got = p.net_slack(&live, &env.job).unwrap();
+    assert_eq!(bits(&got), bits(&fresh.net_slack(&live, &env.job).unwrap()));
+    assert_ne!(bits(&got[..1]), bits(&before[..1]), "the buffer costs delay");
+    // A boundary of the new state reads the patched rows: the sinks of `n1` outside the
+    // region `u1` are the buffer's input pin now.
+    let ask = |t: &mut Timing| {
+        t.boundary(
+            f.top,
+            &[f.insts[0]],
+            &[Some(f.nets[0])],
+            &[Some(n1)],
+            &env.job,
+        )
+        .unwrap()
+    };
+    let (a, b) = (ask(&mut p), ask(&mut fresh));
+    assert_eq!(bits(&a.required), bits(&b.required));
+    assert_eq!(bits(&a.load_ff), bits(&b.load_ff));
+    assert_eq!(bits(&a.load_ff), bits(&[1.0]), "one buffer pin, 1 fF");
+}
+
+#[test]
+fn a_net_the_timer_lacks_is_tim0824() {
+    let f = fixture();
+    let env = env();
+    let mut p = Timing::new(&f.db, &env).unwrap();
+    let e = p
+        .boundary(f.top, &[], &[Some(NetId::new(999))], &[], &env.job)
+        .unwrap_err();
+    assert_eq!(e.code().as_str(), "TIM0824", "{e:?}");
+}
+
+#[test]
+fn values_are_bit_identical_at_1_8_and_16_threads() {
+    let f = fixture();
+    let env = env();
+    let all = f.nets;
+    let run = |threads| {
+        sc_kernel::run_at(threads, || {
+            let mut p = Timing::new(&f.db, &env).unwrap();
+            let s = bits(&p.net_slack(&all, &env.job).unwrap());
+            (s, p.figures().unwrap())
+        })
+    };
+    let one = run(1);
+    assert_eq!(one, run(8));
+    assert_eq!(one, run(16));
+}

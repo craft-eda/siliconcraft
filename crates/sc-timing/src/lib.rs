@@ -45,6 +45,7 @@ pub mod para;
 pub mod path;
 pub mod prop;
 pub mod ready;
+pub mod regime;
 pub mod report;
 pub mod scenario;
 #[cfg(test)]
@@ -60,6 +61,7 @@ mod step_tests;
 mod testdb;
 pub mod timer;
 pub mod types;
+pub mod view;
 pub mod wire;
 
 pub use codes::CODES;
@@ -73,4 +75,6 @@ pub use ready::{TimingGuard, TimingReady};
 pub use source::TimingSource;
 pub use step::{StepCfg, StepKey, StepTimers};
 pub use timer::Timer;
+pub use view::{BoundaryTimes, Figures, Timing};
+pub use regime::{Regime, regime};
 pub use types::{ArcId, ClockId, El, NetIdx, Rf, Scenario, TagId, VertexId};

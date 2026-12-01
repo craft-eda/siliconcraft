@@ -408,6 +408,8 @@ pub const SDF_EDGES_DEFAULT: Code = Code::note("TIM0821");
 pub const SDF_EDGES_CLASH: Code = Code::warning("TIM0822");
 /// An `sdf_edges` asks for a start edge on an arc that has no clock edge.
 pub const SDF_EDGE_UNUSED: Code = Code::warning("TIM0823");
+/// A net of a boundary query that the timed netlist lacks.
+pub const NET_NOT_TIMED: Code = Code::error("TIM0824");
 /// The design has no scenario in the mode a timer is asked for.
 pub const SCENARIO_NO_MODE: Code = Code::error("TIM0820");
 
@@ -1966,6 +1968,11 @@ pub const CODES: &[CodeInfo] = &[
         summary: "an interconnect with the same pin at both ends",
         explanation: "The timer has a net delay from a pin to itself, which happens for a bidirectional pin split into a driver and a sink. SDF has no such interconnect, so it is left out. The message counts them and names the first. Severity: warning.",
     },
+    CodeInfo {
+        code: NET_NOT_TIMED,
+        summary: "a net the timed netlist lacks",
+        explanation: "A boundary query of the timer view (`Timing::boundary`) names a net that is not alive in the netlist the timer holds. The caller read the net from another state of the design than the timer is at. The message names the net. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -2019,7 +2026,7 @@ mod tests {
                 "TIM0725", "TIM0726", "TIM0727", "TIM0728", "TIM0729", "TIM0801", "TIM0802",
                 "TIM0803", "TIM0804", "TIM0805", "TIM0806", "TIM0807", "TIM0808", "TIM0809",
                 "TIM0810", "TIM0811", "TIM0812", "TIM0813", "TIM0814", "TIM0815", "TIM0816",
-                "TIM0817", "TIM0818", "TIM0819", "TIM0820", "TIM0821", "TIM0822", "TIM0823"
+                "TIM0817", "TIM0818", "TIM0819", "TIM0820", "TIM0821", "TIM0822", "TIM0823", "TIM0824"
             ]
         );
     }
