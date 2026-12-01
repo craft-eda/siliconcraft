@@ -27,7 +27,7 @@ pub struct SlackBudget {
 }
 
 /// Judges the downsizing of `inst` to `to` against the slack that is left: the cone of the
-/// move ([`Timer::evaluate`], in each scenario) must keep every endpoint it reaches met, or
+/// move ([`sc_timing::Timer::evaluate`], in each scenario) must keep every endpoint it reaches met, or
 /// no worse than it is when it is not met, counting the changes of the moves `budget` already holds.
 /// A move that passes is added to `budget`; the timer is not changed (nothing is
 /// committed). A move the timer cannot judge (another shape, a cone cut at the limit) is

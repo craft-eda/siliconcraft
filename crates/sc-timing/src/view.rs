@@ -311,7 +311,7 @@ impl sc_kernel::Analysis for Timing {
     fn build(
         db: &Db,
         env: &mut Env,
-        _: &(),
+        &(): &(),
         _: &sc_api::knob::KnobValues,
     ) -> Result<Timing, Diagnostic> {
         Timing::new(db, env)

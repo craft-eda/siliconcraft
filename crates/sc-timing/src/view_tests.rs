@@ -59,11 +59,11 @@ fn pin(name: &str, dir: PinDirection, function: Option<Function>) -> MasterPin {
     }
 }
 
-fn tt(vars: &[u16], bits: u64) -> Option<Function> {
-    Some(Function::TruthTable {
+fn truth_table(vars: &[u16], bits: u64) -> Function {
+    Function::TruthTable {
         vars: vars.iter().map(|&p| FnVar::Pin(p)).collect(),
         bits,
-    })
+    }
 }
 
 /// `d = 10 + 2 * load` on slews 1 and 100 and loads 1 and 10; slew 20; fit `10 + 2h`.
@@ -191,7 +191,7 @@ fn libs_with(inv4: bool) -> LibSet {
         vec![
             pin("A", Input, None),
             pin("B", Input, None),
-            pin("Y", Output, tt(&[0, 1], 0b1000)),
+            pin("Y", Output, Some(truth_table(&[0, 1], 0b1000))),
         ],
         vec![
             delay_arc(0, 2, ArcKind::Combinational, Sense::Positive),
@@ -200,7 +200,10 @@ fn libs_with(inv4: bool) -> LibSet {
     );
     let buf = master(
         "BUF",
-        vec![pin("A", Input, None), pin("Y", Output, tt(&[0], 0b10))],
+        vec![
+            pin("A", Input, None),
+            pin("Y", Output, Some(truth_table(&[0], 0b10))),
+        ],
         vec![delay_arc(0, 1, ArcKind::Combinational, Sense::Positive)],
     );
     let mut dff = master(
@@ -217,8 +220,8 @@ fn libs_with(inv4: bool) -> LibSet {
     );
     dff.seq = Some(Sequential {
         kind: SeqKind::Flop,
-        clocked_on: tt(&[0], 0b10),
-        next_state: tt(&[1], 0b10),
+        clocked_on: Some(truth_table(&[0], 0b10)),
+        next_state: Some(truth_table(&[1], 0b10)),
         clear: None,
         preset: None,
         clocked_on_also: None,
@@ -229,14 +232,20 @@ fn libs_with(inv4: bool) -> LibSet {
     });
     let inv = master(
         "INV",
-        vec![pin("A", Input, None), pin("Y", Output, tt(&[0], 0b01))],
+        vec![
+            pin("A", Input, None),
+            pin("Y", Output, Some(truth_table(&[0], 0b01))),
+        ],
         vec![delay_arc(0, 1, ArcKind::Combinational, Sense::Negative)],
     );
     let mut masters = vec![and2, buf, dff, inv];
     if inv4 {
         let mut big = master(
             "INV4",
-            vec![pin("A", Input, None), pin("Y", Output, tt(&[0], 0b01))],
+            vec![
+                pin("A", Input, None),
+                pin("Y", Output, Some(truth_table(&[0], 0b01))),
+            ],
             vec![delay_arc(0, 1, ArcKind::Combinational, Sense::Negative)],
         );
         big.pins[0].cap_ff = 4.0;
