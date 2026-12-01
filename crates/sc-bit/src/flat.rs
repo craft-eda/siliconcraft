@@ -226,6 +226,41 @@ fn leaf_name(path: &HierPath, what: &str, name: &str, mname: &str) -> Result<Hie
 pub trait Par: Sync {
     /// The values `f(0)` to `f(n - 1)`, in index order.
     fn map<R: Send, F: Fn(usize) -> R + Sync>(&self, n: usize, f: F) -> Vec<R>;
+
+    /// `f(k, part)` for the parts of `data` that `bounds` cut, in any schedule, and the values in
+    /// part order: part `k` is `data[bounds[k]..bounds[k + 1]]`, so every element has one writer
+    /// and the result does not depend on the schedule. A pool that runs the parts on several
+    /// threads overrides it; the default runs them in order on the calling thread.
+    ///
+    /// # Panics
+    /// When `bounds` is not ascending or ends past `data`.
+    fn parts_mut<T: Send, R: Send, F: Fn(usize, &mut [T]) -> R + Sync>(
+        &self,
+        data: &mut [T],
+        bounds: &[usize],
+        f: F,
+    ) -> Vec<R> {
+        split_parts(data, bounds)
+            .into_iter()
+            .enumerate()
+            .map(|(k, s)| f(k, s))
+            .collect()
+    }
+}
+
+/// The parts of `data` that `bounds` cut (see [`Par::parts_mut`]).
+///
+/// # Panics
+/// When `bounds` is not ascending or ends past `data`.
+pub fn split_parts<'a, T>(data: &'a mut [T], bounds: &[usize]) -> Vec<&'a mut [T]> {
+    let mut parts = Vec::with_capacity(bounds.len().saturating_sub(1));
+    let (_, mut rest) = data.split_at_mut(bounds.first().copied().unwrap_or(0));
+    for w in bounds.windows(2) {
+        let (head, tail) = rest.split_at_mut(w[1] - w[0]);
+        parts.push(head);
+        rest = tail;
+    }
+    parts
 }
 
 /// The map on the calling thread.

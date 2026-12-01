@@ -15,6 +15,8 @@
 use sc_db::Column;
 
 use super::BitIr;
+use crate::ids::BModuleId;
+use crate::mem::{Bytes, ColumnBytes};
 
 /// The unit of the arithmetic mark (`BitIr::arith`): column `0xFFFF`, chunk 0.
 pub const ARITH_UNIT: u32 = 0xFFFF << 16;
@@ -91,30 +93,54 @@ pub fn column_name(unit: u32) -> &'static str {
     }
 }
 
+/// What a walk over the columns of two values does with each pair of columns.
+trait Visit {
+    fn col<T: Clone>(&mut self, now: &Column<T>, since: &Column<T>);
+}
+
 struct Acc {
     out: Vec<u32>,
     next: u16,
 }
 
-impl Acc {
+impl Visit for Acc {
     fn col<T: Clone>(&mut self, now: &Column<T>, since: &Column<T>) {
         now.push_changed_units(since, self.next, &mut self.out);
         self.next += 1;
     }
 }
 
+/// The bytes of every column, and of the chunks that differ from the clone.
+struct Sizes {
+    out: Vec<ColumnBytes>,
+}
+
+impl Visit for Sizes {
+    fn col<T: Clone>(&mut self, now: &Column<T>, since: &Column<T>) {
+        let size = std::mem::size_of::<T>() as u64;
+        let bytes = (0..now.chunk_count())
+            .map(|i| now.chunk(i).len() as u64 * size)
+            .sum();
+        let copied = now
+            .changed_chunks(since)
+            .into_iter()
+            .filter(|&i| i < now.chunk_count())
+            .map(|i| now.chunk(i).len() as u64 * size)
+            .sum();
+        let name = COLUMNS.get(self.out.len()).copied().unwrap_or("?");
+        self.out.push(ColumnBytes {
+            name,
+            bytes,
+            copied,
+        });
+    }
+}
+
 impl BitIr {
-    /// The units that differ from `since`, an older clone of this value, sorted and without
-    /// repeats: the chunks of the columns that are not the same allocation, and
-    /// [`ARITH_UNIT`] when the arithmetic mark differs. A unit that is not listed holds the
-    /// same rows in both values.
-    #[must_use]
-    pub fn changed_units(&self, since: &BitIr) -> Vec<u32> {
-        let mut a = Acc {
-            out: Vec::new(),
-            next: 0,
-        };
-        let (n, s) = (self, since);
+    /// Calls `v.col` for each column of `self` with the column of `s` (the same table and
+    /// column), in the order of [`COLUMNS`].
+    fn walk<V: Visit>(&self, s: &BitIr, a: &mut V) {
+        let n = self;
         a.col(&n.modules.alive, &s.modules.alive);
         a.col(&n.modules.name, &s.modules.name);
         a.col(&n.modules.scopes, &s.modules.scopes);
@@ -172,7 +198,32 @@ impl BitIr {
         a.col(&n.wires.a, &s.wires.a);
         a.col(&n.wires.b, &s.wires.b);
         a.col(&n.strings, &s.strings);
+    }
+
+    /// The bytes of every column, in the order of [`COLUMNS`]. With `since`, an older clone of
+    /// this value, `copied` is the bytes of the chunks that are not the same allocation: what
+    /// the writes since the clone copied. Chunks are counted by their rows; the spare room of an
+    /// allocation is not.
+    #[must_use]
+    pub fn column_bytes(&self, since: Option<&BitIr>) -> Vec<ColumnBytes> {
+        let mut v = Sizes { out: Vec::new() };
+        self.walk(since.unwrap_or(self), &mut v);
+        v.out
+    }
+
+    /// The units that differ from `since`, an older clone of this value, sorted and without
+    /// repeats: the chunks of the columns that are not the same allocation, and
+    /// [`ARITH_UNIT`] when the arithmetic mark differs. A unit that is not listed holds the
+    /// same rows in both values.
+    #[must_use]
+    pub fn changed_units(&self, since: &BitIr) -> Vec<u32> {
+        let mut a = Acc {
+            out: Vec::new(),
+            next: 0,
+        };
+        self.walk(since, &mut a);
         debug_assert_eq!(usize::from(a.next), COLUMNS.len());
+        let (n, s) = (self, since);
         let mut out = a.out;
         if n.arith != s.arith {
             out.push(ARITH_UNIT);
@@ -180,5 +231,11 @@ impl BitIr {
         out.sort_unstable();
         out.dedup();
         out
+    }
+
+    /// The bytes of the row list of module `m` (the rows of its nodes).
+    #[must_use]
+    pub fn module_rows_bytes(&self, m: BModuleId) -> Bytes {
+        Bytes::of_vec(&self.rows_of(m).nodes)
     }
 }

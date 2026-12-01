@@ -25,9 +25,13 @@ use crate::kind::{ASYNC_SETS, BitPortDir, CellKind, NodeKind, SEQ_KEEP, SYNC_SET
 use crate::lit::Lit;
 use crate::wires::{Wire, WireMember, WireTable, member_row};
 
+mod body;
 mod graft;
 mod units;
 mod uses;
+pub use body::{BitBody, BodyBytes, Committed, Opened, State, View};
+#[cfg(test)]
+pub(crate) use body::{IdentKind, OpenState};
 pub use units::{ARITH_UNIT, COLUMNS, column_name};
 pub use uses::{Hits, UseIndex};
 
@@ -582,12 +586,18 @@ impl BitIr {
         Ok(())
     }
 
+    /// The most nodes the IR holds ([`MAX_NODES`]; a test can lower it).
+    #[allow(clippy::unused_self, reason = "a test lowers the limit of one value")]
+    fn node_limit(&self) -> u32 {
+        #[cfg(test)]
+        return self.max_nodes;
+        #[cfg(not(test))]
+        return MAX_NODES;
+    }
+
     /// Room for `n` more nodes.
     fn room(&self, n: u32) -> Result<(), Diagnostic> {
-        #[cfg(test)]
-        let limit = self.max_nodes;
-        #[cfg(not(test))]
-        let limit = MAX_NODES;
+        let limit = self.node_limit();
         match self.nodes.alive.len().checked_add(n) {
             Some(total) if total <= limit => Ok(()),
             _ => Err(Diagnostic::new(
@@ -1491,6 +1501,27 @@ impl BitIr {
         self.cells.alive.len()
     }
 
+    /// Makes this value share no column chunk, no row list and no table with a clone of it: the
+    /// next write copies nothing. For measurements that time edits on a fresh copy of a value.
+    #[cfg(any(test, feature = "testing"))]
+    #[doc(hidden)]
+    pub fn unshare(&mut self) {
+        fn own<T: Clone>(c: &mut Column<T>) {
+            let chunks = (0..c.chunk_count()).map(|i| c.chunk(i).to_vec()).collect();
+            *c = Column::from_chunks(chunks).unwrap_or_default();
+        }
+        own(&mut self.nodes.alive);
+        own(&mut self.nodes.fanin);
+        own(&mut self.nodes.kind);
+        own(&mut self.nodes.module);
+        own(&mut self.nodes.dp_region);
+        own(&mut self.nodes.origin);
+        own(&mut self.ports.driver);
+        own(&mut self.seqs.data);
+        let rows: Vec<Arc<ModRows>> = self.rows.iter().map(|r| Arc::new((**r).clone())).collect();
+        self.rows = Arc::new(rows);
+    }
+
     /// The rows of module `m`, or none for a module that does not exist.
     pub(crate) fn rows_of(&self, m: BModuleId) -> &ModRows {
         static EMPTY: ModRows = ModRows {
@@ -2060,9 +2091,9 @@ impl BitIr {
     /// Moves the role literals of the arithmetic regions that name a replaced node to the
     /// replacement (same function), so a pass that replaces a node keeps the mark. One pass
     /// over the role literals, nothing when there are none.
-    pub(crate) fn follow_arith(&mut self, pairs: &[(Lit, Lit)]) {
+    pub(crate) fn follow_arith(&mut self, pairs: &[(Lit, Lit)]) -> u32 {
         if self.arith.is_empty() || pairs.is_empty() {
-            return;
+            return 0;
         }
         let map: std::collections::HashMap<u32, (Lit, Lit)> = pairs
             .iter()
@@ -2071,15 +2102,40 @@ impl BitIr {
         let hit =
             |ports: &Vec<(Role, Lit)>| ports.iter().any(|(_, l)| map.contains_key(&l.node().raw()));
         if !self.arith.values().any(hit) {
-            return;
+            return 0;
         }
+        let mut moved = 0u32;
         for ports in Arc::make_mut(&mut self.arith).values_mut() {
             for (_, l) in ports.iter_mut() {
                 if let Some(&(old, new)) = map.get(&l.node().raw()) {
                     *l = Lit::from_raw(new.raw() ^ ((l.raw() ^ old.raw()) & 1));
+                    moved += 1;
                 }
             }
         }
+        moved
+    }
+
+    /// Drops the role literals of the arithmetic regions that name a node in `nodes` (the node
+    /// of each literal; ascending or not), and returns how many roles it dropped. A session
+    /// calls it when the replacement of a node did not survive the session.
+    pub(crate) fn drop_arith(&mut self, nodes: &[Lit]) -> u32 {
+        if self.arith.is_empty() || nodes.is_empty() {
+            return 0;
+        }
+        let set: std::collections::HashSet<u32> = nodes.iter().map(|l| l.node().raw()).collect();
+        let hit =
+            |ports: &Vec<(Role, Lit)>| ports.iter().any(|(_, l)| set.contains(&l.node().raw()));
+        if !self.arith.values().any(hit) {
+            return 0;
+        }
+        let mut dropped = 0u32;
+        for ports in Arc::make_mut(&mut self.arith).values_mut() {
+            let before = ports.len();
+            ports.retain(|(_, l)| !set.contains(&l.node().raw()));
+            dropped += u32::try_from(before - ports.len()).unwrap_or(u32::MAX);
+        }
+        dropped
     }
 
     /// Replaces every use of `old` by `new`, and every use of `!old` by `!new`. The uses are

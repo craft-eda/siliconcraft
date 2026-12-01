@@ -26,7 +26,7 @@ use crate::lit::Lit;
 pub struct Hits(Vec<(u32, Slot)>);
 
 /// The readers of a set of tracked nodes. See the module documentation.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct UseIndex {
     // Keyed by node, looked up only, never iterated.
     lists: HashMap<u32, Vec<Slot>>,

@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use sc_core::id::{DpRegionId, LibCellId};
 
-use crate::flat::{FlatPlan, Par, Serial};
+use crate::flat::{FlatPlan, Par, Serial, split_parts};
 use crate::flat_refusal_tests::{hand_design, leaf_and_mid, same_behaviour};
 use crate::*;
 
@@ -36,6 +36,35 @@ impl Par for Threads {
                             break;
                         }
                         let r = f(i);
+                        out.lock().unwrap().push((i, r));
+                    }
+                });
+            }
+        });
+        let mut v = out.into_inner().unwrap();
+        v.sort_by_key(|x| x.0);
+        v.into_iter().map(|x| x.1).collect()
+    }
+
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the test map takes parts from a shared iterator on purpose, so the schedule changes from run to run, and puts the results back by part"
+    )]
+    fn parts_mut<T: Send, R: Send, F: Fn(usize, &mut [T]) -> R + Sync>(
+        &self,
+        data: &mut [T],
+        bounds: &[usize],
+        f: F,
+    ) -> Vec<R> {
+        let todo = Mutex::new(split_parts(data, bounds).into_iter().enumerate());
+        let out: Mutex<Vec<(usize, R)>> = Mutex::new(Vec::new());
+        std::thread::scope(|s| {
+            for _ in 0..self.0 {
+                s.spawn(|| {
+                    loop {
+                        let next = todo.lock().unwrap().next();
+                        let Some((i, part)) = next else { break };
+                        let r = f(i, part);
                         out.lock().unwrap().push((i, r));
                     }
                 });

@@ -30,6 +30,8 @@ pub mod verify;
 pub mod wires;
 
 #[cfg(test)]
+mod body_tests;
+#[cfg(test)]
 mod ext_tests;
 #[cfg(test)]
 mod flat_arcs_tests;
@@ -65,10 +67,13 @@ pub use digest::{ModuleDigests, definition_name};
 pub use ext::BIT;
 pub use ids::{BInstId, BModuleId, BPortId, BStrId, CellId, MAX_NODES, NONE, NodeId, SeqId, TriId};
 pub use ir::{ARITH_UNIT, COLUMNS, column_name};
-pub use ir::{BitIr, BitMark, DffSpec, Hits, Probes, SeqInfo, SetReset, UseIndex};
+pub use ir::{
+    BitBody, BitIr, BitMark, BodyBytes, Committed, DffSpec, Hits, Opened, Probes, SeqInfo,
+    SetReset, State, UseIndex, View,
+};
 pub use kind::{ASYNC_SETS, BitPortDir, CellKind, NodeKind, SEQ_KEEP, SYNC_SETS};
 pub use lit::Lit;
-pub use mem::Bytes;
+pub use mem::{Bytes, ColumnBytes};
 pub use merge::{MergeReport, merge_equal};
 pub use names::{name_key, name_key_in};
 pub use order::{Loop, post_order};
