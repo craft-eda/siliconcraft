@@ -23,6 +23,8 @@ sc-sim = { path = "../sc-sim" }
 
 [dev-dependencies]
 sc-bit = { path = "../sc-bit", features = ["testing"] }
+sc-core = { path = "../sc-core" }
+sc-db = { path = "../sc-db" }
 datatest-stable = "0.3.3"
 
 # Own process: `datatest-stable` makes one test of each case file under `tests/data/<pass>/`,

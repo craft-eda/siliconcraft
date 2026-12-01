@@ -5651,6 +5651,8 @@ dependencies = [
  "sc-aiger",
  "sc-api",
  "sc-bit",
+ "sc-core",
+ "sc-db",
  "sc-kernel",
  "sc-lit",
  "sc-sat",

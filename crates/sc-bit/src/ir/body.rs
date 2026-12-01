@@ -38,6 +38,13 @@
 //! session (readers keep the literal they have); it is not put in the table, and a change of its
 //! operands keeps its parity at commit.
 //!
+//! Every role entry of the arithmetic regions of the module is one reference on the local node
+//! that holds it ([`BitBody::pinned`]): an edit-sized sorted list of (local id, count), built at
+//! open. A replacement ([`BitBody::note_replace`]) moves the count to the node of the
+//! replacement and a renumbering moves it with the node, so the network can leave a pinned node
+//! out of every delete path. At commit the roles are resolved by a reverse composition over the
+//! journal on identities (a self-flip, a repeated old and a chain are one case).
+//!
 //! Commit validates everything first (room for the new rows, operands that are live nodes of
 //! the module, no change of kind, no buffer or floating node left) and then writes only what
 //! changed: the operand fields of the rows that were edited, the drivers of the slots that were
@@ -60,7 +67,8 @@
 //! the blocks), the hashing (in shards) and the reader lists (a bucket sort by range of readers,
 //! stable in the order of the gates) run in tasks. Serial parts, each small against the work
 //! around it: the lists of tasks (one entry for each block), the joins of lists whose length is
-//! the number of rows with equal operands (`ties`, `flips`: edit-sized), the reader lists
+//! the number of rows with equal operands (`ties`, `flips`: edit-sized), the role references
+//! (one lookup for each role entry, a few for each arithmetic region), the reader lists
 //! (`Vec<FanList>`) are joined from the ranges by a move, and the table of the duplicates is
 //! sorted once. The levels and phases that `BitNet` computes after the open are serial, and
 //! inherently ordered (a level is one above the higher operand: a chain as long as the depth).
@@ -530,6 +538,10 @@ pub struct BitBody<B> {
     ties: Vec<(u32, bool)>,
     /// The XOR rows with an odd number of complements in the IR, ascending.
     flips: Vec<u32>,
+    /// The role references: every role entry of the module is one reference on the local node
+    /// that holds it now, as (local id, count) sorted by id. Edit-sized: a replacement moves
+    /// the count of the old node to the node of its replacement.
+    pins: BTreeMap<u32, u32>,
     table: HashTable,
     /// The identities that no local id names any more (dropped by a renumbering): a row dies at
     /// commit, a gate made in the session gets no row.
@@ -808,11 +820,11 @@ impl<B: BorrowMut<BitIr>> BitBody<B> {
         let glob = open_glob(par, ir.borrow(), m, n);
         let g2l = G2l::build(par, &glob);
         let mut ops: Vec<[u32; 2]> = vec![[0, 0]; n];
-        let (parts, slot_ir, drv) = {
+        let (parts, slot_ir, drv, pins) = {
             let r: &BitIr = ir.borrow();
             let mut ok = open_scan(par, r, &glob, &g2l, &mut ops).map_err(foreign)?;
             let (slot_ir, drv) = open_slots(par, r, m, &mut ok, &glob, &g2l).map_err(foreign)?;
-            (ok, slot_ir, drv)
+            (ok, slot_ir, drv, role_pins(r, m, &g2l))
         };
         drop(g2l);
         let any_tag = parts.iter().any(|p| p.any_tag);
@@ -884,6 +896,7 @@ impl<B: BorrowMut<BitIr>> BitBody<B> {
             special: Vec::new(),
             ties,
             flips,
+            pins,
             table,
             dropped: Vec::new(),
             replaced: Vec::new(),
@@ -1007,6 +1020,10 @@ impl<B: BorrowMut<BitIr>> BitBody<B> {
                 + Bytes::of_vec(&self.special)
                 + Bytes::of_vec(&self.ties)
                 + Bytes::of_vec(&self.flips)
+                + Bytes {
+                    used: self.pins.len() as u64 * 8,
+                    cap: self.pins.len() as u64 * 8,
+                }
                 + Bytes::of_vec(&self.origins),
             journal: Bytes::of_vec(&self.dropped) + Bytes::of_vec(&self.replaced),
         }
@@ -1302,8 +1319,16 @@ impl<B: BorrowMut<BitIr>> BitBody<B> {
     }
 
     /// Records that `old` is replaced by the local literal `new`, so the roles of the
-    /// arithmetic regions follow at commit, and counts one edit.
+    /// arithmetic regions follow at commit, and counts one edit. The role references on `old`
+    /// move to the node of `new`.
     pub fn note_replace(&mut self, old: u32, new: u32) {
+        self.note_replace_pins(old, new, true);
+    }
+
+    /// [`BitBody::note_replace`], with the role references left where they are when
+    /// `move_pins` is false (a fault for the tests of the invariant).
+    #[doc(hidden)]
+    pub fn note_replace_pins(&mut self, old: u32, new: u32, move_pins: bool) {
         self.edits += 1;
         if !self.ir().arith.is_empty() {
             self.replaced.push(Repl {
@@ -1312,6 +1337,35 @@ impl<B: BorrowMut<BitIr>> BitBody<B> {
                 compl: new & 1 == 1,
             });
         }
+        if move_pins {
+            self.move_pins(old, new >> 1);
+        }
+    }
+
+    /// Moves the role references of local node `from` to `to` (nothing when they are the same
+    /// node or `from` holds none). O(log P) for P pinned nodes.
+    fn move_pins(&mut self, from: u32, to: u32) {
+        if from == to {
+            return;
+        }
+        if let Some(count) = self.pins.remove(&from) {
+            *self.pins.entry(to).or_insert(0) += count;
+        }
+    }
+
+    /// Whether local node `l` holds a role reference: a role of an arithmetic region of the
+    /// module names it (it was moved here by a replacement, or it named the node at open). A
+    /// node that is pinned must not be deleted by the edits of the session.
+    #[inline]
+    #[must_use]
+    pub fn pinned(&self, l: u32) -> bool {
+        self.pins.contains_key(&l)
+    }
+
+    /// The role references as (local id, count), ascending, for the tests.
+    #[cfg(test)]
+    pub(crate) fn pin_list(&self) -> Vec<(u32, u32)> {
+        self.pins.iter().map(|(&l, &c)| (l, c)).collect()
     }
 
     /// Renumbers in place: local `o` becomes `new_of[o]` (`u32::MAX`: the node is dropped and
@@ -1393,6 +1447,7 @@ impl<B: BorrowMut<BitIr>> BitBody<B> {
         keep(&mut self.died);
         keep(&mut self.special);
         keep(&mut self.flips);
+        self.remap_pins(new_of);
         let mut ties: Vec<(u32, bool)> = self
             .ties
             .iter()
@@ -1413,6 +1468,18 @@ impl<B: BorrowMut<BitIr>> BitBody<B> {
             .fill(u32::try_from(self.leaves.len() + 1).unwrap_or(u32::MAX));
         self.permuted = true;
         self.rehash();
+    }
+
+    /// The role references after a renumbering: a reference on a node that is dropped goes with
+    /// it (the commit leaves the role as it was; a role on a dead row is allowed).
+    fn remap_pins(&mut self, new_of: &[u32]) {
+        self.pins = std::mem::take(&mut self.pins)
+            .into_iter()
+            .filter_map(|(l, c)| {
+                let nl = new_of[l as usize];
+                (nl != u32::MAX).then_some((nl, c))
+            })
+            .collect();
     }
 
     /// The table from the gates.
@@ -1688,33 +1755,46 @@ impl<B: BorrowMut<BitIr>> BitBody<B> {
         Ok(slot_edits)
     }
 
-    /// The roles: each chain of the journal ends at a row or at a gate made; the ones that move
-    /// to a row, and the ones that end at a gate that is dead and drop their role.
+    /// The roles, by a reverse composition over the journal. The identities that the journal
+    /// names (row ids and gates made, which survive a renumbering) are a sorted list; walking the
+    /// entries from the last to the first, the final place of `old` is the final place of the
+    /// node of `new` (as it stands after the later entries), complemented as `new` is. So a
+    /// self-flip, a repeated `old` and a chain are all one case. A role that ends at a row moves
+    /// to it with the polarity; one that ends at a gate made that got no row is dropped.
+    ///
+    /// Memory: two entries for each replacement. Time: O(J log J) for J replacements, a sort and
+    /// one walk of the journal: edit-sized, and serial because the commit has no `Par`.
     fn role_moves(&self, made_row: &[u32]) -> (Vec<(Lit, Lit)>, Vec<Lit>) {
         let mut shifts: Vec<(Lit, Lit)> = Vec::new();
         let mut lost: Vec<Lit> = Vec::new();
         if self.replaced.is_empty() {
             return (shifts, lost);
         }
-        let mut pairs: BTreeMap<u32, (u32, bool)> = BTreeMap::new();
+        let mut keys: Vec<u32> = Vec::with_capacity(2 * self.replaced.len());
         for r in &self.replaced {
-            pairs.insert(r.old, (r.new, r.compl));
+            keys.push(r.old);
+            keys.push(r.new);
         }
-        for (&o, &(n0, c0)) in &pairs {
-            if o & MADE != 0 {
+        keys.sort_unstable();
+        keys.dedup();
+        // where each identity ends: (identity, complemented), the identity of itself to start
+        let mut end: Vec<(u32, bool)> = keys.iter().map(|&k| (k, false)).collect();
+        let mut is_old = vec![false; keys.len()];
+        for r in self.replaced.iter().rev() {
+            // every identity of the journal is a key, so the partition point is its place
+            let o = keys.partition_point(|&k| k < r.old);
+            let n = keys.partition_point(|&k| k < r.new);
+            let (id, c) = end[n];
+            end[o] = (id, c ^ r.compl);
+            is_old[o] = true;
+        }
+        for (i, &o) in keys.iter().enumerate() {
+            // a role names a row of the open, never a gate made
+            if !is_old[i] || o & MADE != 0 {
                 continue;
             }
-            let (mut n, mut c) = (n0, c0);
-            let mut guard = 0;
-            while let Some(&(next, nc)) = pairs.get(&n) {
-                n = next;
-                c ^= nc;
-                guard += 1;
-                if guard > pairs.len() {
-                    break;
-                }
-            }
-            if n == o {
+            let (n, c) = end[i];
+            if n == o && !c {
                 continue;
             }
             let row = if n & MADE != 0 {
@@ -1733,6 +1813,23 @@ impl<B: BorrowMut<BitIr>> BitBody<B> {
         }
         (shifts, lost)
     }
+}
+
+/// The role references of module `m` at open: each role entry of its arithmetic regions is one
+/// reference on the local node that its literal names, as (local id, count). A literal of a row
+/// of another module or the constant holds nothing. Serial, one lookup in the map of row ids for
+/// each role entry: the entries are a few for each arithmetic region, against the work of the
+/// open that is done for every row.
+fn role_pins(ir: &BitIr, m: BModuleId, g2l: &G2l) -> BTreeMap<u32, u32> {
+    let mut pins = BTreeMap::new();
+    for (_, ports) in ir.arith_regions_of(m) {
+        for (_, l) in ports {
+            if let Some(local) = to_local(g2l, l.raw()).filter(|&x| x >> 1 != 0) {
+                *pins.entry(local >> 1).or_insert(0) += 1;
+            }
+        }
+    }
+    pins
 }
 
 /// The table key of the gate in `e` at local id `l`, none for a node that is not hashed: not a

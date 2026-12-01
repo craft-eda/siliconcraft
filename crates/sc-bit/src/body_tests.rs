@@ -516,6 +516,138 @@ fn a_role_follows_a_chain_through_a_gate_made_to_an_open_row_with_the_polarity()
     );
 }
 
+/// The ports of region 0 after the session `edit` ran on `small()` with the roles `roles`.
+fn roles_after(
+    roles: Vec<(Role, Lit)>,
+    edit: impl FnOnce(&mut BitBody<&mut BitIr>),
+) -> (Vec<(Role, Lit)>, Committed) {
+    let (mut ir, m, _) = small();
+    let r = DpRegionId::new(0);
+    ir.set_arith_ports(m, r, roles);
+    let done = {
+        let (mut body, _) = BitBody::open(&mut ir, m, &Serial).unwrap();
+        edit(&mut body);
+        body.commit().unwrap().1
+    };
+    (ir.arith_ports(m, r).to_vec(), done)
+}
+
+#[test]
+fn a_role_on_a_self_flipped_xor_resolves_to_the_complement() {
+    let (_, _, [_, _, _, x]) = small();
+    // x is local 4: the XOR is replaced by its own complement (a flip)
+    let (ports, done) = roles_after(vec![(Role::Sum(0), x)], |b| b.note_replace(4, 9));
+    assert_eq!(ports, vec![(Role::Sum(0), x.not())]);
+    assert_eq!((done.moved, done.roles_dropped), (1, 0));
+}
+
+#[test]
+fn flips_compose_by_parity() {
+    let (_, _, [_, _, _, x]) = small();
+    let (two, done) = roles_after(vec![(Role::Sum(0), x)], |b| {
+        b.note_replace(4, 9);
+        b.note_replace(4, 9);
+    });
+    assert_eq!(two, vec![(Role::Sum(0), x)], "two flips are none");
+    assert_eq!(done.moved, 0);
+    let (three, done) = roles_after(vec![(Role::Sum(0), x)], |b| {
+        for _ in 0..3 {
+            b.note_replace(4, 9);
+        }
+    });
+    assert_eq!(three, vec![(Role::Sum(0), x.not())]);
+    assert_eq!(done.moved, 1);
+}
+
+#[test]
+fn a_chain_replace_flip_replace_keeps_the_polarity_of_the_flip() {
+    let (_, _, [a, b, g, _]) = small();
+    // g -> a, a -> !a (a flip), a -> b: the role on g ends on !b
+    let (ports, done) = roles_after(vec![(Role::Sum(0), g)], |body| {
+        body.note_replace(3, 2);
+        body.note_replace(1, 3);
+        body.note_replace(1, 4);
+    });
+    assert_eq!(ports, vec![(Role::Sum(0), b.not())]);
+    assert_eq!((done.moved, done.roles_dropped), (1, 0));
+    // the role on a itself: a -> !a, a -> b is !b as well
+    let (ports, _) = roles_after(vec![(Role::Sum(0), a)], |body| {
+        body.note_replace(1, 3);
+        body.note_replace(1, 4);
+    });
+    assert_eq!(ports, vec![(Role::Sum(0), b.not())]);
+}
+
+#[test]
+fn a_repeated_old_moves_the_role_once_to_the_first_replacement() {
+    let (_, _, [a, _, g, _]) = small();
+    // g -> a, then g -> b: the role left g at the first entry, so it is on a
+    let (ports, done) = roles_after(vec![(Role::Sum(0), g)], |body| {
+        body.note_replace(3, 2);
+        body.note_replace(3, 4);
+    });
+    assert_eq!(ports, vec![(Role::Sum(0), a)]);
+    assert_eq!(done.moved, 1);
+}
+
+#[test]
+fn a_chain_through_a_flip_to_a_dead_gate_made_drops_the_role_once() {
+    let (_, _, [_, _, g, _]) = small();
+    let (ports, done) = roles_after(vec![(Role::Sum(0), g)], |body| {
+        let k = body.push_gate(false, [2, 5], 0, 0);
+        body.note_replace(3, k << 1);
+        body.note_replace(k, k << 1 | 1);
+        body.set_state(k, State::Dead);
+    });
+    assert_eq!(ports, vec![]);
+    assert_eq!((done.roles_dropped, done.moved), (1, 0));
+}
+
+#[test]
+fn a_chain_through_a_flip_to_a_gate_made_that_lives_moves_with_the_polarity() {
+    let (_, _, [_, _, g, _]) = small();
+    let (ports, done) = roles_after(vec![(Role::Sum(0), g)], |body| {
+        let k = body.push_gate(false, [2, 4], 0, 0);
+        body.note_replace(3, k << 1);
+        body.note_replace(k, k << 1 | 1);
+    });
+    assert_eq!(ports, vec![(Role::Sum(0), Lit::new(NodeId::new(5), true))]);
+    assert_eq!((done.roles_dropped, done.moved), (0, 1));
+}
+
+#[test]
+fn a_role_is_a_reference_that_moves_with_the_replacement() {
+    let (_, _, [_, _, g, x]) = small();
+    let (mut ir, m, _) = small();
+    ir.set_arith_ports(
+        m,
+        DpRegionId::new(0),
+        vec![(Role::Sum(0), g), (Role::Sum(1), g.not()), (Role::Cout, x)],
+    );
+    let (mut body, _) = BitBody::open(&mut ir, m, &Serial).unwrap();
+    // g is local 3 and x local 4; one reference on each node for each role entry
+    assert_eq!(body.pin_list(), [(3, 2), (4, 1)]);
+    assert!(body.pinned(3) && body.pinned(4) && !body.pinned(1));
+    // g is replaced by the complement of local 1: its references go there
+    body.note_replace(3, 3);
+    assert_eq!(body.pin_list(), [(1, 2), (4, 1)]);
+    // a replacement onto a node that holds a reference adds the counts
+    body.note_replace(1, 8);
+    assert_eq!(body.pin_list(), [(4, 3)]);
+    // a flip keeps the node
+    body.note_replace(4, 9);
+    assert_eq!(body.pin_list(), [(4, 3)]);
+    // a renumbering moves the references and a dropped node loses them
+    let new_of = vec![0, 1, 2, 4, 3];
+    body.permute(&new_of, 5);
+    assert_eq!(body.pin_list(), [(3, 3)]);
+    body.permute(&[0, 1, 2, 3, u32::MAX], 4);
+    assert_eq!(body.pin_list(), [(3, 3)]);
+    assert!(body.pinned(3));
+    body.permute(&[0, 1, 2, u32::MAX], 3);
+    assert_eq!(body.pin_list(), []);
+}
+
 #[test]
 fn footprint_counts_every_structure_of_the_session() {
     let (mut ir, m, _) = small();

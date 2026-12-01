@@ -23,7 +23,7 @@
 //! worklists are local vectors by level, and the marks are epochs. The recursions follow the
 //! source; their depth is the depth of the cone they walk.
 
-use super::{Edit, push_at};
+use super::{Edit, is_pinned, push_at};
 use crate::network::{Build, LocalLit, OutSlot, Reader};
 use crate::storage::{Obj, Prov, Special, Storage};
 use crate::strash::StrashKey;
@@ -80,6 +80,8 @@ pub trait AigPackage: Edit {
         self.aux_mut().delta[nr as usize] -= 1;
         let make_buf = new.is_compl() || self.refs(nr) > 0 || !self.is_and(nr);
         if make_buf {
+            // `old` becomes a buffer that goes away: its references move to the replacement
+            self.note_replace(old, new);
             connect(self, old, new, None);
             self.aux_mut().bufs.push(old);
             propagate_buffers(self, update_level);
@@ -91,6 +93,8 @@ pub trait AigPackage: Edit {
         let level_old = self.level(old);
         disconnect(self, nr);
         connect(self, old, f0, Some(f1));
+        // `nr` is merged into `old`, which keeps its id: the references of `nr` move there
+        self.note_replace(nr, LocalLit::new(old, false));
         delete_obj(self, nr);
         self.aux_mut().level[old as usize] = level_old;
         self.aig_update_level(old);
@@ -346,6 +350,10 @@ fn delete_obj<S: Storage + ?Sized>(s: &mut S, id: u32) {
 }
 
 fn delete_rec<S: Storage + ?Sized>(s: &mut S, id: u32, free_top: bool) {
+    // a node that a role holds is neither freed nor disconnected: it stays with its cone
+    if free_top && is_pinned(s, id) {
+        return;
+    }
     let fanins: Vec<LocalLit> = match s.obj(id) {
         Obj::And(f) => f.to_vec(),
         Obj::Buf(l) => vec![l],
@@ -392,7 +400,9 @@ fn propagate_buffers<S: AigPackage + ?Sized>(s: &mut S, update_level: bool) {
         if let Reader::Gate(g) = at
             && s.is_buf(g)
         {
-            // a buffer nothing reads: remove it with its cone
+            // a buffer nothing reads: remove it with its cone (its references moved with the
+            // replacement that made it, so it is not pinned and `delete_rec` frees it)
+            debug_assert!(!is_pinned(s, g), "a buffer holds no role reference");
             delete_rec(s, g, true);
             continue;
         }

@@ -20,6 +20,7 @@ mod network;
 mod network_time;
 mod par_sweep;
 mod parity;
+mod pins;
 mod recipe;
 mod recipe_time;
 mod refactor;

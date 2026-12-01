@@ -391,6 +391,10 @@ pub trait Edit: AigOps {
         if aux.stack_new.iter().any(|l| l.node() == id) {
             return;
         }
+        // a role holds the node: it stays, with the cone it reads
+        if is_pinned(self, id) {
+            return;
+        }
         let Obj::And(f) = self.obj(id) else {
             return;
         };
@@ -436,6 +440,13 @@ pub trait Edit: AigOps {
 }
 
 impl<S: Storage> Edit for S {}
+
+/// Whether the delete paths must leave `id` alone: a role holds it ([`Storage::pinned`]),
+/// unless the fault of the tests turns the invariant off.
+#[inline]
+pub(crate) fn is_pinned<S: Storage + ?Sized>(s: &S, id: u32) -> bool {
+    !s.aux().faults.ignore_pins && s.pinned(id)
+}
 
 fn replace_int<S: Edit + ?Sized>(s: &mut S, old: u32, new: LocalLit, update_level: bool) {
     // the packed entries are copied as they are stored: the lists change while the cascade runs

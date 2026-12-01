@@ -71,6 +71,17 @@ pub struct Prov {
     pub origin: u32,
 }
 
+/// Faults for the tests of the invariants of the edits: a test turns one on and sees its checks
+/// fail. All are off by default; each costs one read of a flag where it is checked.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Faults {
+    /// A node that holds a role reference ([`Storage::pinned`]) is deleted like any other (only the
+    /// guards of the delete paths are off; the references still move with a replacement).
+    pub ignore_pins: bool,
+    /// A replacement leaves the role references on the old node (`note_replace` of a session).
+    pub pins_not_moved: bool,
+}
+
 /// The state the algorithms keep for each node and between calls: levels, reverse levels, the
 /// phase, traversal ids, temporary reference changes, marks and worklists. Arrays are indexed by
 /// node id and grow with [`Aux::push`]; a storage calls it for every node it makes.
@@ -103,6 +114,8 @@ pub struct Aux {
     /// How many times the reverse levels were made by the reverse DFS of ABC because `topo`
     /// was off.
     pub(crate) reverse_fallbacks: u64,
+    /// The faults of the tests (see [`Faults`]); kept by [`Aux::permute`].
+    pub faults: Faults,
 }
 
 impl Default for Aux {
@@ -127,6 +140,7 @@ impl Default for Aux {
             // a network without nodes is in order
             topo: true,
             reverse_fallbacks: 0,
+            faults: Faults::default(),
         }
     }
 }
@@ -234,6 +248,7 @@ impl Aux {
         }
         fresh.level_max = self.level_max;
         fresh.reverse_fallbacks = self.reverse_fallbacks;
+        fresh.faults = self.faults;
         // the storage checks its new ids and sets the flag
         fresh.topo = false;
         *self = fresh;
@@ -334,6 +349,15 @@ pub trait Storage: Fanouts + Hashed {
     /// arithmetic regions and counts the edit; the default does nothing.
     #[inline]
     fn note_replace(&mut self, _old: u32, _new: LocalLit) {}
+
+    /// Whether `id` holds a reference that is not a reader: a role of an arithmetic region
+    /// names it. No edit of the network deletes a pinned node: the delete paths leave it (and the
+    /// cone it reads) in place, and a replacement moves the reference to the node that takes
+    /// over ([`Storage::note_replace`]). A storage without roles has none.
+    #[inline]
+    fn pinned(&self, _id: u32) -> bool {
+        false
+    }
 
     /// Whether the AND nodes `lo..hi` (clipped to the ids) have only operands that are not gates
     /// or have a lower id: the check behind [`Aux::topo`]. A range can be checked on its own, so

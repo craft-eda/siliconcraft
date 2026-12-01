@@ -28,7 +28,7 @@ use crate::algo::{AigOps, Edit};
 use crate::inc::IncAig;
 use crate::net::{Gate, Kind};
 use crate::network::{Fanouts, Hashed, LocalLit, Network, OutSlot, Reader, Readers};
-use crate::storage::{Aux, Obj, Prov, Special, Storage};
+use crate::storage::{Aux, Faults, Obj, Prov, Special, Storage};
 use crate::strash::StrashKey;
 
 /// What [`BitNet::open`] did to the duplicates it found.
@@ -40,8 +40,9 @@ pub struct OpenReport {
     pub merged: u32,
     /// The gates with equal operands (`x & x`, `x ^ x`) that were replaced by their value.
     pub ties: u32,
-    /// The gates that stay, because an XOR reads them: the cascade does not rewrite an XOR
-    /// reader. Their other readers moved to the earlier gate.
+    /// The gates that stay, because an XOR reads them (the cascade does not rewrite an XOR
+    /// reader) or because a role holds them (a pinned unread duplicate counts here). Their other
+    /// readers moved to the earlier gate.
     pub kept: u32,
 }
 
@@ -79,11 +80,29 @@ impl<B: BorrowMut<BitIr>> BitNet<B> {
     where
         B: Sync,
     {
+        BitNet::open_with(ir, m, par, Faults::default())
+    }
+
+    /// [`BitNet::open`] with the faults of the tests on from the start of the session (the
+    /// merges of the open are edits too).
+    ///
+    /// # Errors
+    /// As [`BitNet::open`].
+    pub fn open_with<P: Par>(
+        ir: B,
+        m: BModuleId,
+        par: &P,
+        faults: Faults,
+    ) -> Result<(BitNet<B>, OpenReport), Diagnostic>
+    where
+        B: Sync,
+    {
         let (body, opened) = BitBody::open(ir, m, par)?;
         let mut net = BitNet {
             body,
             aux: Aux::new(),
         };
+        net.aux.faults = faults;
         let bound = net.body.id_bound();
         net.aux.grow_to(bound as usize);
         // the ids are topological when every block of them is (blocks are checked in parallel)
@@ -135,6 +154,10 @@ impl<B: BorrowMut<BitIr>> BitNet<B> {
     /// Removes a gate that nothing reads, an XOR too, with the operands that lose their last
     /// reader.
     fn remove_unread(&mut self, id: u32) {
+        // a role holds the node: it stays, with its operands
+        if crate::algo::is_pinned(self, id) {
+            return;
+        }
         match self.body.view(id) {
             View::And(_) => self.delete_node(id),
             View::Xor(f) => {
@@ -370,6 +393,11 @@ impl<B: BorrowMut<BitIr>> Storage for BitNet<B> {
     }
 
     #[inline]
+    fn pinned(&self, id: u32) -> bool {
+        self.body.pinned(id)
+    }
+
+    #[inline]
     fn tag(&self, id: u32) -> u32 {
         self.body.tag(id)
     }
@@ -438,7 +466,8 @@ impl<B: BorrowMut<BitIr>> Storage for BitNet<B> {
 
     #[inline]
     fn note_replace(&mut self, old: u32, new: LocalLit) {
-        self.body.note_replace(old, raw(new));
+        let move_pins = !self.aux.faults.pins_not_moved;
+        self.body.note_replace_pins(old, raw(new), move_pins);
     }
 
     fn permute(&mut self, new_of: &[u32], bound: u32) {
@@ -507,7 +536,9 @@ impl<B: BorrowMut<BitIr>> Storage for BitNet<B> {
             "the operands of the session are rows of its module"
         );
         let fallbacks = self.aux.reverse_fallbacks;
+        let faults = self.aux.faults;
         self.aux = built.aux().clone();
         self.aux.reverse_fallbacks += fallbacks;
+        self.aux.faults = faults;
     }
 }
