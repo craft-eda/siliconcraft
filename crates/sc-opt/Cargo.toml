@@ -11,7 +11,6 @@ workspace = true
 
 [dependencies]
 sc-api = { path = "../sc-api" }
-sc-bit = { path = "../sc-bit" }
 sc-buffer = { path = "../sc-buffer" }
 sc-core = { path = "../sc-core" }
 sc-ctree = { path = "../sc-ctree" }
