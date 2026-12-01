@@ -2,8 +2,6 @@
 
 use sc_api::diag::{Code, CodeInfo};
 
-/// The stage `datapath` could not map or time a candidate adder alone.
-pub const ADDER_TRUTH_FAILED: Code = Code::error("APP1450");
 /// The stage `lower` could not map the logic that the scan structures cover.
 pub const SCAN_AREA_FAILED: Code = Code::note("APP1451");
 /// `synthesize` got a `from` stage that comes after its `to` stage.
@@ -21,11 +19,6 @@ pub const TIE_UNPLACED: Code = Code::note("APP0904");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
-    CodeInfo {
-        code: ADDER_TRUTH_FAILED,
-        summary: "a candidate adder could not be mapped and timed alone",
-        explanation: "The stage `datapath` ranks each candidate adder by mapping it alone with the area map of the flow and timing it with the netlist timer. The map, the constraints or the timer failed for one candidate; the message names the candidate, the part that failed and its reason. The step stops with this diagnostic and the design is as it was. Report it with the design and the step knobs. Severity: error.",
-    },
     CodeInfo {
         code: SCAN_AREA_FAILED,
         summary: "the area of the scan structures could not be measured",

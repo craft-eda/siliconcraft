@@ -4,6 +4,8 @@ use sc_api::diag::{Code, CodeInfo};
 
 /// A step is given a knob that its timing model fixes.
 pub const STEP_MODEL_FIXES: Code = Code::note("APP1439");
+/// The stage `datapath` could not map or time a candidate adder alone.
+pub const ADDER_TRUTH_FAILED: Code = Code::error("APP1450");
 /// A repeater cell left out of the buffered-net model.
 pub const BUFFERED_CELL_DROPPED: Code = Code::note("APP1213");
 /// The buffer list has no usable buffer.
@@ -793,6 +795,11 @@ pub const CODES: &[CodeInfo] = &[
         summary: "a step is given a knob that its timing model fixes",
         explanation: "The step times with a named model (`m1` for the remap of the critical region), and the model fixes some knobs: `map.gain` at `timing.gain_target`, `map.fanout_term` at true, `timing.buffered` at off, `timing.delay_calc` at gain and `timing.wire` at none. The knob was given another value for the step; the model's value is used and the given value is not. The message names the model, the knob, the value it is fixed at and the given value. Leave the knob out, or set it to the value of the model. Severity: note.",
     },
+    CodeInfo {
+        code: ADDER_TRUTH_FAILED,
+        summary: "a candidate adder could not be mapped and timed alone",
+        explanation: "The stage `datapath` ranks each candidate adder by mapping it alone with the area map of the flow and timing it with the netlist timer. The map, the constraints or the timer failed for one candidate; the message names the candidate, the part that failed and its reason. The step stops with this diagnostic and the design is as it was. Report it with the design and the step knobs. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -815,6 +822,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 104);
+        assert_eq!(CODES.len(), 105);
     }
 }

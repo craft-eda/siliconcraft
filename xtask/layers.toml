@@ -189,9 +189,6 @@ commands = ["builtin.rs"]
 # The files of a command crate that hold a pass for now, as `<crate>/<path from src>`. Each entry
 # names the issue that removes it.
 [app.pass-exceptions]
-# The pass `datapath` runs the remap loop of `sc-opt` on trial maps, and that loop is not in
-# `sc_opt::engine` yet. Remove the entry when it moves there (issue #1660).
-"sc-cmd-synth/datapath_pass.rs" = "#1660"
 
 # Places that are still in `sc-app` and move to a command crate or a domain crate, each with the
 # slice that moves it. They may hold commands until they move.
@@ -485,6 +482,8 @@ crates = [
 ]
 users = [
   "sc-app",
+  # The ground truth of the adder ranking states its constraints as SDC text and reads them.
+  "sc-opt",
   "sc-cmd-io",
   "sc-cmd-synth",
   "sc-cmd-timing",

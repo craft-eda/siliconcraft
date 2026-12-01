@@ -3,12 +3,10 @@
 //! `synth.check` and the stage `ties`, the `uniquify` stage of `synthesize` and the design for test commands
 //! (`dft.*`, `io.write_stil`). [`register`] adds them and their knobs to a registry.
 
-pub mod adder_truth;
 mod check;
 mod clock_gate;
 pub mod codes;
 mod datapath;
-mod datapath_pass;
 mod dft;
 pub mod elaborate;
 mod golden_side;

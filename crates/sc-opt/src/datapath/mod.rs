@@ -19,37 +19,272 @@
 //! times the largest candidate module, plus one netlist in a fork of the database while a trial
 //! is timed.
 
-use std::collections::BTreeSet;
+mod trial;
+pub mod truth;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs;
-use sc_bit::{BitIr, Lit};
+use sc_bit::{BIT, BitIr, Lit};
 use sc_check::CheckKnobs;
 use sc_core::id::DpRegionId;
+use sc_core::names::NameLookup as _;
 use sc_db::{ArithKind, Db};
 use sc_kernel::{Env, TaskKey, fail_in};
-use sc_pass::{CheckKind, IrKind, Pass, PassMeta};
+use sc_pass::{CheckKind, IrKind, NoCheck, Pass, PassMeta, run_pass};
 use sc_synth::adders::pick;
-use sc_synth::codes::{SYN1402, SYN1404, SYN1406, SYN1407};
-use sc_synth::datapath::{Pick, Skip, adder_sites, rebuild};
+use sc_synth::codes::{
+    SYN1402, SYN1403, SYN1404, SYN1406, SYN1407, SYN1408, SYN1409, SYN1410, SYN1411, SYN1412,
+};
+use sc_synth::datapath::{AdderSite, Pick, Skip, adder_sites, rebuild};
 use sc_synth::prefix::AdderArch;
 use sc_synth::{BitSubject, DatapathKnobs, DontUse, FS_INF, Fs, MapKnobs, MatchLib, SynthKnobs};
+use sc_synth::MapOpts;
 use sc_timing::{TimingKnobs, WireKnobs};
+use schemars::JsonSchema;
+use serde::Serialize;
 
-use crate::adder_truth::{Spec, Truth};
-use crate::datapath::{
-    CandidateReport, Datapath as Output, RegionReport, controls, map_opts, profile, ps,
-    region_name, site_times, slack_in, trial, with_net,
-};
+use self::trial::{site_times, slack_in, trial, with_net};
+use self::truth::{Spec, Truth};
+
+/// The output of the stage `datapath`.
+#[derive(Debug, Default, Serialize, JsonSchema)]
+#[schemars(rename = "Datapath")]
+pub struct DatapathOut {
+    /// Whether `datapath.select` was on. Off, every count is 0 and nothing changed.
+    pub enabled: bool,
+    /// The adder regions of the Bit IR.
+    pub regions: u64,
+    /// The regions with an intact boundary, whose architecture the step chose.
+    pub sites: u64,
+    /// The regions rebuilt as another architecture than the one they had.
+    pub chosen: u64,
+    /// The regions that keep the architecture they had.
+    pub kept: u64,
+    /// The regions moved to a slower architecture by the first choice and put back by the second
+    /// trial.
+    pub undone: u64,
+    /// The candidate adders mapped and timed.
+    pub timed: u64,
+    /// The regions left as lowered, by reason.
+    pub skipped: BTreeMap<String, u64>,
+    /// The regions of each architecture family after the step.
+    pub by_family: BTreeMap<String, u64>,
+    /// The gates the new adders hold.
+    pub gates_made: u64,
+    /// The gates of the old adders that were removed.
+    pub gates_killed: u64,
+    /// The trial maps made (1, or 2 with a choice to judge).
+    pub trials: u64,
+    /// One entry for each adder region, in region order: what the step read, timed and chose.
+    pub report: Vec<RegionReport>,
+}
+
+/// The least, the greatest and the spread of a set of times, in ps.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct Profile {
+    /// The least time, in ps.
+    pub min: f64,
+    /// The greatest time, in ps.
+    pub max: f64,
+    /// The greatest minus the least, in ps.
+    pub spread: f64,
+}
+
+/// One candidate architecture of a region as the ranking timed it.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct CandidateReport {
+    /// The architecture.
+    pub arch: String,
+    /// The worst slack at the result nets with the times of the trial map (the least over the
+    /// required times of the results; `null` for a candidate the ranking left out).
+    pub slack_ps: Option<f64>,
+    /// The area of the mapped candidate in um2 (`null` for a candidate the ranking left out).
+    pub area_um2: Option<f64>,
+}
+
+/// What the stage `datapath` did with one adder region.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct RegionReport {
+    /// The name of the region record (module path and region name).
+    pub region: String,
+    /// The operand width.
+    pub width: u32,
+    /// `skipped`, `excluded`, `forced`, `chosen` (another architecture than it had), `undone`
+    /// (put back by the second trial) or `kept`.
+    pub status: String,
+    /// The reason of a skipped region (the reasons of `SYN1402`).
+    pub skip: Option<String>,
+    /// The architecture the region had.
+    pub base: Option<String>,
+    /// The architecture the region has after the step.
+    pub chosen: Option<String>,
+    /// The candidates the ranking timed, in the order of the catalogue.
+    pub candidates: Vec<CandidateReport>,
+    /// The arrival of the trial map at the operand bits.
+    pub operand_arrival: Option<Profile>,
+    /// The required time of the trial map at the result bits (those that have one).
+    pub result_required: Option<Profile>,
+}
+
+#[allow(clippy::cast_precision_loss, reason = "times of a few seconds in fs")]
+pub fn ps(fs: Fs) -> f64 {
+    fs as f64 / 1000.0
+}
+
+pub fn profile(v: impl Iterator<Item = Fs>) -> Option<Profile> {
+    let (mut lo, mut hi, mut any) = (FS_INF, i64::MIN, false);
+    for t in v {
+        any = true;
+        lo = lo.min(t);
+        hi = hi.max(t);
+    }
+    any.then(|| Profile {
+        min: ps(lo),
+        max: ps(hi),
+        spread: ps(hi - lo),
+    })
+}
+
+/// The name of the record of a region.
+pub fn region_name(d: &sc_db::Design, r: DpRegionId) -> String {
+    d.name(*d.dp_regions.name.get(r.raw())).to_owned()
+}
+
+/// What `datapath.force` and `datapath.exclude` say, by site.
+#[derive(Debug, Default)]
+pub struct Controls {
+    pub force: BTreeMap<usize, AdderArch>,
+    pub exclude: BTreeSet<usize>,
+}
+
+/// Reads the entries of `datapath.force` and `datapath.exclude` against the regions of the
+/// design.
+pub fn controls(
+    knobs: &DatapathKnobs,
+    design: &sc_db::Design,
+    sites: &[AdderSite],
+    skipped: &[(DpRegionId, Skip)],
+) -> Result<Controls, Diagnostic> {
+    let mut c = Controls::default();
+    if knobs.force.is_empty() && knobs.exclude.is_empty() {
+        return Ok(c);
+    }
+    let site_of: BTreeMap<String, usize> = sites
+        .iter()
+        .enumerate()
+        .map(|(k, s)| (region_name(design, s.region), k))
+        .collect();
+    let skip_of: BTreeMap<String, Skip> = skipped
+        .iter()
+        .map(|&(r, why)| (region_name(design, r), why))
+        .collect();
+    let find = |entry: &str, name: &str| -> Result<usize, Diagnostic> {
+        if let Some(&k) = site_of.get(name) {
+            return Ok(k);
+        }
+        if let Some(why) = skip_of.get(name) {
+            return Err(Diagnostic::new(
+                SYN1411,
+                format!(
+                    "`{entry}`: region `{name}` is left as lowered ({}) and cannot be controlled",
+                    why.name()
+                ),
+            ));
+        }
+        let known: Vec<&str> = site_of
+            .keys()
+            .chain(skip_of.keys())
+            .take(12)
+            .map(String::as_str)
+            .collect();
+        Err(Diagnostic::new(
+            SYN1409,
+            format!(
+                "`{entry}`: no adder region is named `{name}` (adder regions: {})",
+                known.join(", ")
+            ),
+        ))
+    };
+    let mut seen: BTreeSet<usize> = BTreeSet::new();
+    for e in &knobs.force {
+        let Some((r, a)) = e
+            .split_once('=')
+            .filter(|(r, a)| !r.is_empty() && !a.is_empty())
+        else {
+            return Err(Diagnostic::new(
+                SYN1408,
+                format!("`{e}` is not `<region>=<architecture>`"),
+            ));
+        };
+        let k = find(e, r)?;
+        if !seen.insert(k) {
+            return Err(Diagnostic::new(
+                SYN1412,
+                format!("region `{r}` is named twice"),
+            ));
+        }
+        let cat = AdderArch::catalogue(sites[k].live());
+        let Some(arch) = cat.iter().copied().find(|x| x.name() == a) else {
+            let names: Vec<String> = cat.iter().map(|x| x.name()).collect();
+            return Err(Diagnostic::new(
+                SYN1410,
+                format!(
+                    "`{e}`: region `{r}` cannot take `{a}` (architectures: {})",
+                    names.join(", ")
+                ),
+            ));
+        };
+        c.force.insert(k, arch);
+    }
+    for e in &knobs.exclude {
+        if e.is_empty() || e.contains('=') {
+            return Err(Diagnostic::new(
+                SYN1408,
+                format!("`{e}` is not a region name"),
+            ));
+        }
+        let k = find(e, e)?;
+        if !seen.insert(k) {
+            return Err(Diagnostic::new(
+                SYN1412,
+                format!("region `{e}` is named twice"),
+            ));
+        }
+        c.exclude.insert(k);
+    }
+    Ok(c)
+}
+
+
+/// The map options of the flow from the knobs, with `exact` exact passes.
+#[allow(
+    clippy::expect_used,
+    reason = "the knob registry keeps map.cut_size in 2..=6, map.priority_cuts in 1..=64"
+)]
+pub fn map_opts(map: &MapKnobs, exact: u8) -> MapOpts {
+    MapOpts {
+        cut_size: u8::try_from(map.cut_size).expect("map.cut_size is in 2..=6"),
+        priority_cuts: u16::try_from(map.priority_cuts).expect("map.priority_cuts is in 1..=64"),
+        node_limit: sc_bit::MAX_NODES,
+        multi_output: map.multi_output == "on",
+        scan: None,
+        exact_passes: exact,
+    }
+}
+
+
 
 /// The choice of the architecture of every adder region.
-pub(crate) struct Datapath<'a> {
+pub struct Datapath<'a> {
     /// The database of the design, borrowed for the run: the trial maps are written into forks
     /// of it, so the constraints and the library of the design are the ones of the step.
     db: &'a Db,
     /// What the last run did, for the stage to report.
-    pub out: Output,
+    pub out: DatapathOut,
     /// The regions whose architecture changed, with the architecture code, in region order of
     /// the choice; the stage commits them with the Bit IR.
     pub picks: Vec<(DpRegionId, u32)>,
@@ -59,10 +294,10 @@ pub(crate) struct Datapath<'a> {
 
 impl<'a> Datapath<'a> {
     /// A pass that reads the constraints of `db`.
-    pub(crate) fn new(db: &'a Db) -> Self {
+    pub fn new(db: &'a Db) -> Self {
         Datapath {
             db,
-            out: Output::default(),
+            out: DatapathOut::default(),
             picks: Vec::new(),
             rebuilt: false,
         }
@@ -70,7 +305,7 @@ impl<'a> Datapath<'a> {
 
     /// The description of the pass. Its check is exempt: the rebuild compares each new adder
     /// with its region, and the runner verifies the Bit IR.
-    pub(crate) const META: PassMeta = PassMeta::new(
+    pub const META: PassMeta = PassMeta::new(
         "datapath",
         "Choose the architecture of every adder region from the times of a trial map",
         IrKind::Bit,
@@ -113,7 +348,7 @@ impl Pass<BitSubject> for Datapath<'_> {
     }
 
     fn run(&mut self, subject: &mut BitSubject, env: &mut Env) -> Result<(), Diagnostic> {
-        self.out = Output::default();
+        self.out = DatapathOut::default();
         self.picks.clear();
         self.rebuilt = false;
         let mut an = sc_kernel::take(env);
@@ -138,9 +373,9 @@ impl Datapath<'_> {
     ) -> Result<(), Diagnostic> {
         env.job.check()?;
         let knobs = DatapathKnobs::from_values(&env.knobs)?;
-        let mut out = Output {
+        let mut out = DatapathOut {
             enabled: knobs.select,
-            ..Output::default()
+            ..DatapathOut::default()
         };
         let map = MapKnobs::from_values(&env.knobs)?;
         SynthKnobs::from_values(&env.knobs)?;
@@ -465,4 +700,64 @@ impl Datapath<'_> {
         self.out = out;
         Ok(())
     }
+}
+
+/// The body of the stage `datapath`, which the pass test host runs too: with `datapath.select`
+/// on, the pass `datapath` runs through the runner on the Bit IR and the library set of `db`
+/// (it reads the constraints and the region records there, times trial maps and rebuilds the
+/// adders that change), and what it chose is committed in one transaction: the Bit IR and the
+/// architecture of each region. With `datapath.select` off nothing is chosen and every count is
+/// 0.
+///
+/// # Errors
+/// `SYN1403` without a Bit IR, `SYN1404` without a library set, and whatever the runner and the
+/// pass raise. The design is as it was.
+pub fn choose_architectures(env: &mut Env, db: &mut Db) -> Result<DatapathOut, Diagnostic> {
+    if !DatapathKnobs::from_values(&env.knobs)?.select {
+        return Ok(DatapathOut::default());
+    }
+    let snap = db.snapshot();
+    let design = &snap.design;
+    let Some(bit) = design.ext::<BitIr>(&BIT) else {
+        return Err(Diagnostic::new(
+            SYN1403,
+            "the design holds no Bit IR: run the stage `lower` of `synthesize` first",
+        ));
+    };
+    if design.libs.is_none() {
+        return Err(Diagnostic::new(
+            SYN1404,
+            "the design holds no library set: run `lib.load` first",
+        ));
+    }
+    let mut subject = BitSubject {
+        ir: bit.clone(),
+        regions: design.dp_regions.clone(),
+        libs: design.libs.clone(),
+        tops: Vec::new(),
+        kept: Vec::new(),
+    };
+    let mut pass = Datapath::new(db);
+    run_pass(env, &mut pass, &mut subject, &NoCheck)?;
+    let (out, picks, rebuilt) = (
+        std::mem::take(&mut pass.out),
+        std::mem::take(&mut pass.picks),
+        pass.rebuilt,
+    );
+    drop(pass);
+    if rebuilt {
+        let mut t = db.begin();
+        if let Err(e) = t.set_extension(Arc::new(subject.ir)) {
+            drop(t);
+            return Err(Diagnostic::from(e));
+        }
+        for (region, code) in picks {
+            if let Err(e) = t.set_dp_arch(region, code) {
+                drop(t);
+                return Err(Diagnostic::from(e));
+            }
+        }
+        let _ = t.commit("synth.datapath");
+    }
+    Ok(out)
 }

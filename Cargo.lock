@@ -5684,6 +5684,7 @@ dependencies = [
 name = "sc-opt"
 version = "0.0.0"
 dependencies = [
+ "datatest-stable",
  "sc-api",
  "sc-bit",
  "sc-buffer",
@@ -5695,7 +5696,9 @@ dependencies = [
  "sc-io",
  "sc-kernel",
  "sc-libbuild",
+ "sc-lit",
  "sc-opt",
+ "sc-pass",
  "sc-pins",
  "sc-place",
  "sc-sat",
@@ -5703,6 +5706,7 @@ dependencies = [
  "sc-synth",
  "sc-testdata",
  "sc-timing",
+ "sc-word",
  "schemars 1.2.3",
  "serde",
  "serde_json",

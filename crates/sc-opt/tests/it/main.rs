@@ -4,8 +4,15 @@
     reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
 )]
 
+#[path = "../../../sc-synth/tests/shared/case_checks.rs"]
+#[allow(dead_code, reason = "the checks are shared with the case binary of `sc-synth`")]
+mod case_checks;
 mod buffers;
 mod common;
+mod datapath_host_codes;
+#[path = "../support/datapath_host.rs"]
+#[allow(dead_code, reason = "the pass cases use the printed result; the code tests use the errors")]
+mod datapath_host;
 mod edit;
 mod expose;
 mod hier_patch;

@@ -15,7 +15,7 @@
 use std::fmt::Write as _;
 
 use sc_api::knob::KnobValue;
-use sc_cmd_synth::adder_truth::BenchTruth;
+use sc_opt::datapath::truth::BenchTruth;
 use sc_db::Db;
 use sc_kernel::Ctx;
 use sc_synth::adders::{adder_module, pick};

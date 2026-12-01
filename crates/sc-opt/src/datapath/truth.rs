@@ -28,7 +28,7 @@ use sc_timing::{El, Scenario, Timer, TimingKnobs, WireKnobs};
 use crate::codes::ADDER_TRUTH_FAILED as TRUTH_FAILED;
 
 /// The mapper and the timer of the ground truth, and the reference driver and load.
-pub(crate) struct Truth<'a> {
+pub struct Truth<'a> {
     libs: &'a LibSet,
     lib: &'a MatchLib,
     opts: &'a MapOpts,
@@ -41,7 +41,7 @@ pub(crate) struct Truth<'a> {
 }
 
 /// The operands and the outputs of one region, in region literals.
-pub(crate) struct Spec<'a> {
+pub struct Spec<'a> {
     /// The operand literals of bit 0 upward.
     pub a: &'a [Lit],
     /// The second operand.
@@ -62,7 +62,7 @@ impl<'a> Truth<'a> {
     /// The ground truth for `libs`, mapped with `opts`, the leaves driven by the cell `driver`
     /// (an inverter; the smallest inverter of the usable library without one). `None` for a
     /// driver that is not in the library or has no input and output pin.
-    pub(crate) fn new(
+    pub fn new(
         libs: &'a LibSet,
         lib: &'a MatchLib,
         opts: &'a MapOpts,
@@ -112,7 +112,7 @@ impl<'a> Truth<'a> {
         clippy::items_after_statements,
         reason = "ps and fs of a few seconds at most; one candidate from build to rank"
     )]
-    pub(crate) fn rank(
+    pub fn rank(
         &self,
         arch: AdderArch,
         spec: &Spec<'_>,

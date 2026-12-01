@@ -19,6 +19,7 @@
 pub mod buffered;
 pub mod buffers;
 pub mod codes;
+pub mod datapath;
 pub mod edit;
 pub mod engine;
 pub mod guard;
