@@ -1,21 +1,19 @@
-//! The step model M1 and the incremental sync of its provider (needs `SC_SKY130_HD`).
+//! The step model M1 and the incremental sync of the timer view (needs `SC_SKY130_HD`).
 #![allow(
     clippy::unwrap_used,
     clippy::many_single_char_names,
     reason = "test code; short names"
 )]
 
-use sc_api::knob::{KnobValue, KnobValues, Knobs as _};
+use sc_api::knob::{KnobValue, KnobValues};
 use sc_core::id::{InstId, NetId};
 use sc_kernel::Analyses;
 use sc_kernel::{Ctx, run_at};
-use sc_opt::provider::ProviderOpts;
-use sc_opt::provider::{NetlistTiming, ProviderScope, StepFigures};
 use sc_opt::step_model;
 use sc_synth::net_region::{NetView, design_gates, import_region};
-use sc_synth::{Bounds, CellLine, DelayMode, LitNets, MatchDelay, MatchLib, NoWire};
+use sc_synth::{CellLine, MatchDelay, MatchLib};
 use sc_timing::TimingKnobs;
-use sc_timing::{El, Scenario, WireKnobs};
+use sc_timing::{Figures, Timing};
 
 use super::synth_map::{call, knob, registry, scoped, sky130, timed_ctx};
 
@@ -51,17 +49,17 @@ fn remap(c: &mut Ctx) {
 }
 
 #[test]
-fn sync_after_a_splice_equals_a_fresh_provider() {
+fn sync_after_a_splice_equals_a_fresh_timer() {
     let mut c = mapped();
-    let mut p = NetlistTiming::for_model_in(&c.db, &c.env).unwrap();
+    let mut p = Timing::new(&c.db, &c.env).unwrap();
     let before = c.db.snapshot().epoch;
     remap(&mut c);
     assert_ne!(c.db.snapshot().epoch, before);
     p.sync(&c.db, &c.env.job).unwrap();
     let nets = live_nets(&c);
-    let got = p.net_slack_ready(&nets, &c.env.job).unwrap();
-    let mut fresh = NetlistTiming::for_model(&c.db.snapshot(), &c.env).unwrap();
-    let want = fresh.net_slack_ready(&nets, &c.env.job).unwrap();
+    let got = p.net_slack(&nets, &c.env.job).unwrap();
+    let mut fresh = Timing::new(&c.db, &c.env).unwrap();
+    let want = fresh.net_slack(&nets, &c.env.job).unwrap();
     assert!(got.iter().any(|s| s.is_finite()));
     assert_eq!(bits(&got), bits(&want));
     assert_eq!(p.table_rebuilds(), 0);
@@ -71,36 +69,34 @@ fn sync_after_a_splice_equals_a_fresh_provider() {
 }
 
 #[test]
-fn sync_after_an_undo_equals_the_provider_before_the_splice() {
+fn sync_after_an_undo_equals_the_timer_before_the_splice() {
     let mut c = mapped();
     let nets = live_nets(&c);
-    let mut p = NetlistTiming::for_model_in(&c.db, &c.env).unwrap();
-    let start = p.net_slack_ready(&nets, &c.env.job).unwrap();
+    let mut p = Timing::new(&c.db, &c.env).unwrap();
+    let start = p.net_slack(&nets, &c.env.job).unwrap();
     remap(&mut c);
     p.sync(&c.db, &c.env.job).unwrap();
     c.db.undo().unwrap();
     c.db.discard_redo();
     p.sync(&c.db, &c.env.job).unwrap();
-    let back = p.net_slack_ready(&nets, &c.env.job).unwrap();
+    let back = p.net_slack(&nets, &c.env.job).unwrap();
     assert_eq!(bits(&back), bits(&start));
     assert_eq!(p.table_rebuilds(), 0);
     assert!(p.timer_rebuilds().is_empty(), "{:?}", p.timer_rebuilds());
 }
 
-/// The slack bits of every live net of the provider the manager serves for the step model.
-fn leased_bits(an: &mut Analyses, c: &mut Ctx, nets: &[NetId]) -> (Vec<u64>, StepFigures) {
+/// The slack bits of every live net of the timer view the manager serves for the step model.
+fn leased_bits(an: &mut Analyses, c: &mut Ctx, nets: &[NetId]) -> (Vec<u64>, Figures) {
     let knobs = c.env.knobs.clone();
-    let mut l = an
-        .lease::<NetlistTiming>(&c.db, &mut c.env, ProviderScope::StepModel, knobs)
-        .unwrap();
-    let bits = bits(&l.net_slack_ready(nets, &c.env.job).unwrap());
+    let mut l = an.lease::<Timing>(&c.db, &mut c.env, (), knobs).unwrap();
+    let bits = bits(&l.net_slack(nets, &c.env.job).unwrap());
     let figures = l.figures().unwrap();
     an.give_back(&c.db, l);
     (bits, figures)
 }
 
 #[test]
-fn a_provider_the_manager_syncs_equals_a_fresh_build_and_is_served_once() {
+fn a_timer_the_manager_syncs_equals_a_fresh_build_and_is_served_once() {
     let mut c = mapped();
     let nets = live_nets(&c);
     let mut an = Analyses::new();
@@ -116,11 +112,8 @@ fn a_provider_the_manager_syncs_equals_a_fresh_build_and_is_served_once() {
     remap(&mut c);
     let live = live_nets(&c);
     let (got, figures) = leased_bits(&mut an, &mut c, &live);
-    let mut fresh = NetlistTiming::for_model(&c.db.snapshot(), &c.env).unwrap();
-    assert_eq!(
-        got,
-        bits(&fresh.net_slack_ready(&live, &c.env.job).unwrap())
-    );
+    let mut fresh = Timing::new(&c.db, &c.env).unwrap();
+    assert_eq!(got, bits(&fresh.net_slack(&live, &c.env.job).unwrap()));
     assert_eq!(figures, fresh.figures().unwrap());
     let s = an.stats();
     assert_eq!(s.len(), 1);
@@ -131,7 +124,7 @@ fn a_provider_the_manager_syncs_equals_a_fresh_build_and_is_served_once() {
 }
 
 #[test]
-fn a_provider_of_another_database_or_other_knobs_is_never_served() {
+fn a_timer_of_another_database_or_other_knobs_is_never_served() {
     let mut c = mapped();
     let nets = live_nets(&c);
     let mut an = Analyses::new();
@@ -156,8 +149,8 @@ fn slack_reads_are_the_same_at_any_thread_count() {
     let c = mapped();
     let nets = live_nets(&c);
     let read = || {
-        let mut p = NetlistTiming::for_model(&c.db.snapshot(), &c.env).unwrap();
-        bits(&p.net_slack_ready(&nets, &c.env.job).unwrap())
+        let mut p = Timing::new(&c.db, &c.env).unwrap();
+        bits(&p.net_slack(&nets, &c.env.job).unwrap())
     };
     let one = run_at(1, read).unwrap();
     assert_eq!(run_at(8, read).unwrap(), one);
@@ -244,25 +237,18 @@ fn a_given_map_gain_fanout_term_or_buffered_says_so_with_app1439() {
     );
 }
 
-fn bounds_bits(b: &Bounds) -> Vec<Vec<u64>> {
-    [&b.arrival, &b.required, &b.load]
-        .iter()
-        .map(|v| v.iter().map(|x| x.to_bits()).collect())
-        .collect()
-}
-
 /// The times of regions cut from the gates of the design after a splice, read through the
-/// synced provider and through a fresh one: bit for bit equal. The second half of the gates
+/// synced timer view and through a fresh one: bit for bit equal. The second half of the gates
 /// holds the cells the splice made, and its outputs feed the first half and the sinks the
 /// splice moved, so the pin tables after the patch decide the required times and the loads.
 #[test]
-fn the_times_of_a_region_after_a_splice_equal_a_fresh_provider() {
+fn the_times_of_a_region_after_a_splice_equal_a_fresh_timer() {
     let mut c = mapped();
-    let mut p = NetlistTiming::for_model_in(&c.db, &c.env).unwrap();
+    let mut p = Timing::new(&c.db, &c.env).unwrap();
     remap(&mut c);
     p.sync(&c.db, &c.env.job).unwrap();
     assert_eq!(p.table_rebuilds(), 0);
-    let mut fresh = NetlistTiming::for_model(&c.db.snapshot(), &c.env).unwrap();
+    let mut fresh = Timing::new(&c.db, &c.env).unwrap();
     let snap = c.db.snapshot();
     let d = &snap.design;
     let view = NetView::new(d);
@@ -276,114 +262,30 @@ fn the_times_of_a_region_after_a_splice_equal_a_fresh_provider() {
             }
             let r = import_region(d, &view, m, part).unwrap();
             let ids: Vec<InstId> = r.region.gates.iter().map(|x| x.1).collect();
-            let got = p
-                .times_in(&r.nets, &ids, &r.region.leaves, &r.outputs, &c.env.job)
-                .unwrap();
-            let want = fresh
-                .times_in(&r.nets, &ids, &r.region.leaves, &r.outputs, &c.env.job)
-                .unwrap();
-            assert!(got.required.iter().any(|x| x.is_finite()));
-            assert_eq!(bounds_bits(&got), bounds_bits(&want));
+            let got = sc_synth::region_times(
+                &mut p,
+                &r.nets,
+                m,
+                &ids,
+                &r.region.leaves,
+                &r.outputs,
+                &c.env.job,
+            )
+            .unwrap();
+            let want = sc_synth::region_times(
+                &mut fresh,
+                &r.nets,
+                m,
+                &ids,
+                &r.region.leaves,
+                &r.outputs,
+                &c.env.job,
+            )
+            .unwrap();
+            assert!(got.outputs.iter().any(|o| o.1 != sc_synth::FS_INF));
+            assert_eq!(got, want);
             cuts += 1;
         }
     }
     assert!(cuts >= 2);
-}
-
-/// The sky130 library with every table value times `k`, as the corner `slow`.
-fn slow_corner(k: f64) -> sc_db::LibSet {
-    let mut s = sky130().clone();
-    "slow".clone_into(&mut s.corner);
-    for l in &mut s.libs {
-        let lib = std::sync::Arc::make_mut(&mut l.library);
-        for m in &mut lib.masters {
-            for a in &mut m.arcs {
-                let n = std::sync::Arc::make_mut(&mut a.tables);
-                for t in [
-                    &mut n.cell_rise,
-                    &mut n.cell_fall,
-                    &mut n.rise_transition,
-                    &mut n.fall_transition,
-                ]
-                .into_iter()
-                .flatten()
-                {
-                    t.values.iter_mut().for_each(|v| *v *= k);
-                }
-            }
-        }
-    }
-    s
-}
-
-/// Every read of the loop is the worst over the scenarios: the seeds, the keep rule and the
-/// figures. The gain mode of the step model times the first corner only (`TIM0805`), so the
-/// provider is read in the mode of the tables, which times both corners.
-#[test]
-fn the_reads_are_the_worst_over_the_scenarios() {
-    let mut c = mapped();
-    let first = c.db.snapshot().design.corners[0].name.clone();
-    let mut t = c.db.begin();
-    t.add_corner("slow", "slow", slow_corner(2.0)).unwrap();
-    let def = |name: &str, corner: &str| sc_db::ScenarioDef {
-        name: name.to_owned(),
-        corner: corner.to_owned(),
-        mode: "default".to_owned(),
-        setup: true,
-        hold: true,
-    };
-    t.set_scenarios(vec![def("typ", &first), def("slow", "slow")])
-        .unwrap();
-    let _ = t.commit("scenarios");
-    let tk = TimingKnobs::from_values(&c.env.knobs).unwrap();
-    let wk = WireKnobs::from_values(&c.env.knobs).unwrap();
-    let mut p = NetlistTiming::new(
-        &c.db.snapshot(),
-        &tk,
-        &wk,
-        ProviderOpts {
-            delay: DelayMode::Nldm,
-        },
-        Box::new(NoWire),
-        LitNets::default(),
-        &c.env.job,
-    )
-    .unwrap();
-    let nets = live_nets(&c);
-    let ready = p.net_slack_ready(&nets, &c.env.job).unwrap();
-    let worst = p.net_slack(&nets, &c.env.job).unwrap();
-    assert_eq!(bits(&ready), bits(&worst));
-    // The slow corner decides: no net is better than in the first scenario, some are worse.
-    let tm = p.timer_mut();
-    let mut slower = 0;
-    for (&n, r) in nets.iter().zip(&ready) {
-        let Some(f) = tm.graph_net(n) else { continue };
-        let v = tm.graph().nets.driver[f as usize];
-        if v == sc_timing::graph::NONE {
-            continue;
-        }
-        let one = tm
-            .slack(sc_timing::VertexId(v), Scenario(0), El::Late)
-            .unwrap()
-            .map_or(f64::INFINITY, |[a, b]| a.min(b));
-        assert!(*r <= one, "net {}: {r} > {one}", n.raw());
-        slower += usize::from(*r < one);
-    }
-    assert!(slower > 0);
-    let f = p.figures().unwrap();
-    let tm = p.timer_mut();
-    let (w0, t0) = tm.wns_tns(Scenario(0), El::Late).unwrap();
-    let (w1, t1) = tm.wns_tns(Scenario(1), El::Late).unwrap();
-    assert!(w1.unwrap() < w0.unwrap());
-    assert_eq!(f.wns_ps.unwrap().to_bits(), w1.unwrap().to_bits());
-    assert_eq!(f.tns_ps.to_bits(), (t0 + t1).to_bits());
-    // The violating endpoints are those of both scenarios.
-    let violators = |tm: &mut sc_timing::Timer, s: u16| {
-        let g = tm.timing_ready(Scenario(s)).unwrap();
-        g.ready().violating_endpoints(El::Late).len() as u64
-    };
-    let (v0, v1) = (violators(tm, 0), violators(tm, 1));
-    assert!(v1 > 0);
-    assert_eq!(f.violators, v0 + v1);
-    assert!(f.wns_fixed.unwrap() < 0);
 }

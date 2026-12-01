@@ -1407,7 +1407,7 @@ fn m1_arc(c: &Ctx, cell: &str, from: u16, to: Option<u16>, load_ff: f64) -> i64 
 
 /// The worst slack of the M1 provider of the committed design, in ps.
 fn m1_wns(c: &Ctx) -> f64 {
-    let mut p = sc_opt::provider::NetlistTiming::for_model_in(&c.db, &c.env).unwrap();
+    let mut p = sc_timing::Timing::new(&c.db, &c.env).unwrap();
     p.figures().unwrap().wns_ps.unwrap()
 }
 

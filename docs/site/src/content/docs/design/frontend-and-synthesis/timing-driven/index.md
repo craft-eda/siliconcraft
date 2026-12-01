@@ -14,7 +14,7 @@ Each stage ends with a gate on the [verification](/design/frontend-and-synthesis
 | Stage | Delivers |
 |---|---|
 | B Baseline | A clean area-only sweep of the benchmark corpus, with timing recorded (worst and total negative slack, maximum fanout, maximum slew, clamped-gain count) in both delay modes and by OpenSTA; equivalence proved |
-| S0 Timing for synthesis | The `TimingProvider` trait with a delay mode and a wire model; boundary times per module; slack per cover root and per region; the `timing.drc` query; SDC design-rule limits supported |
+| S0 Timing for synthesis | The timer view `sc_timing::Timing` in the gain regime; boundary times of a region; slack per net and per instance; the `timing.drc` query; SDC design-rule limits supported |
 | W Wire model | The `WireModel` interface; `none`, Liberty wire-load models, calibrated tables and the trial placement; refresh after large changes; the correlation harness against placed and routed timing; a default per technology |
 | S1 Delay-oriented mapping | Delay per match at a target gain on a recorded library view; one structural load model with the fanout term; delay-ranked cuts; the delay-optimal pass; area recovery under required times; the critical-set selector; scope and splice with a map record; shared modules mapped once; register builds by arrival; K covers per node; the `area_delay` objective |
 | S2 Buffering and sizing | The crate `sc-opt`; `opt.buffer` (built: clustered buffer trees for the nets at the high-fanout threshold, per module segment, on a trial placement) and `opt.size`; the move interface with rollback; a report of drivers it cannot fix |
@@ -25,7 +25,7 @@ Each stage ends with a gate on the [verification](/design/frontend-and-synthesis
 flowchart TD
   bit["Bit IR after logic_opt"] --> dp["datapath: trial map, adder choice"]
   dp --> m0["map: first netlist"]
-  m0 --> prov["TimingProvider: delay mode, wire model"]
+  m0 --> prov["Timing: gain regime"]
   wire["WireModel: none, wlm, table, trial"] --> prov
   prov -->|"slack classes"| lo["Logic moves: ReplaceCone"]
   prov -->|"boundary times"| md["map scope=critical"]
@@ -43,7 +43,7 @@ Every stage from S1 on is judged on placed and routed timing, on sky130 and on t
 
 | Crate | Layer | Holds |
 |---|---|---|
-| `sc-synth` | existing | The `TimingProvider` and `WireModel` traits, the delay-aware mapper, the logic move policies, the datapath catalogue |
+| `sc-synth` | existing | The `WireModel` trait and the region times from `Timing`, the delay-aware mapper, the logic move policies, the datapath catalogue |
 | `sc-opt` | L3, new | Buffering, sizing, the move kinds and the move loop with rollback; its own provider trait for move evaluation, slack and design-rule queries |
 | `sc-app` | existing | The implementations of both provider traits on the netlist timer, and the trial placement overlay |
 

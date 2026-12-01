@@ -40,7 +40,7 @@ use sc_timing::{TimingKnobs, WireKnobs};
 use crate::adder_truth::{Spec, Truth};
 use crate::datapath::{
     CandidateReport, Datapath as Output, RegionReport, controls, map_opts, profile, ps,
-    region_name, site_times, trial, with_net,
+    region_name, site_times, slack_in, trial, with_net,
 };
 
 /// The choice of the architecture of every adder region.
@@ -366,7 +366,7 @@ impl Datapath<'_> {
                         ports.iter().find(|p| p.0 == role).map(|p| with_net(e, p.1))
                     })
                     .collect();
-                let slack = second.prov.slack_in(e, &results, &env.job)?;
+                let slack = slack_in(&mut second.prov, e, &results, &env.job)?;
                 if slack.iter().any(|&v| !v.is_nan() && v < 0.0) {
                     undone.push(k);
                 }

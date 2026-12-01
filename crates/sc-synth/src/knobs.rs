@@ -174,9 +174,6 @@ sc_api::knobs! {
         /// wire models"). A design with movable macros also runs the filler phase and macro
         /// legalisation in full, outside the budget.
         work_per_cell: i64 = 6_000, range(1, 1_000_000_000), measured("X-TRIAL, sky130 and ASAP7 PULP corpus designs, trial placement design page"), experimental, semantic;
-        /// The share of instances that are new since the last trial from which the provider
-        /// notes (`SYN0706`) that the trial is out of date. Proposed.
-        refresh_share: f64 = 0.1, range(0.0, 1.0), proposed, experimental, semantic;
     }
 }
 

@@ -30,7 +30,6 @@ pub mod names;
 pub mod pass_placer;
 pub mod plan;
 pub mod port;
-pub mod provider;
 pub mod rebuffer;
 pub mod remap;
 pub mod remove;

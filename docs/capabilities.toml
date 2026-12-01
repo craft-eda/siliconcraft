@@ -510,7 +510,7 @@ need = "Arrival and required times at the cut points of each module, slack per c
 reference = "ABC with a timing-driven mapper; OpenROAD repair_timing estimates"
 status = "in-progress"
 issues = [336]
-note = "The timing provider gives boundary times, slack per literal and region times from the netlist timer, with delay modes `nldm` and `gain` and the wire models `none` and `trial`."
+note = "The timer view gives boundary times of a region and slack per net and instance of a mapped netlist from the netlist timer, in the gain regime with no wire model."
 
 [[capability]]
 guide = "synthesis/mapping#trial-placement"
@@ -519,7 +519,7 @@ need = "Place the cells of the whole hierarchy coarsely without committing a flo
 reference = "OpenROAD global_placement with estimate_parasitics -placement"
 status = "in-progress"
 issues = [407, 70]
-note = "`place.trial` places the whole hierarchy coarsely in an overlay so synthesis timing can use real wire lengths; its defaults are unmeasured."
+note = "`place.trial` places the whole hierarchy coarsely in an overlay and reports the positions; synthesis timing does not read it; its defaults are unmeasured."
 
 [[capability]]
 guide = "synthesis/elaboration#selectors"
@@ -2671,7 +2671,7 @@ reference = "none"
 status = "done"
 issues = [300]
 own = true
-note = "`map` stage with `map.scope = critical` or `noncritical` remaps the gates picked by provider slack plus a halo of fan-in gates, in place on the netlist as it is."
+note = "`map` stage with `map.scope = critical` or `noncritical` remaps the gates picked by slack of the timer view plus a halo of fan-in gates, in place on the netlist as it is."
 
 [[capability]]
 guide = "synthesis/mapping#relaxing-constraints"

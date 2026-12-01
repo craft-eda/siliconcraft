@@ -147,11 +147,6 @@ name = "trace_tracy"
 path = "tests/trace_tracy.rs"
 required-features = ["tracy"]
 
-# Own process: changes the working directory (ignored measurement).
-[[test]]
-name = "provider_measure"
-path = "tests/provider_measure.rs"
-
 # Own process: samples the CPU time of every thread of the process and resets its peak
 # resident set (ignored measurement).
 [[test]]

@@ -441,35 +441,19 @@ pub struct ModuleTimes {
 }
 
 impl ModuleTimes {
-    /// The times of `b` (ps, scenario by scenario) in femtoseconds: per cut point the latest
-    /// arrival and the earliest required time over the scenarios. A missing arrival is 0 and
-    /// counted; an infinite required time is no entry.
-    #[must_use]
-    pub fn from_bounds(b: &crate::timing::Bounds) -> ModuleTimes {
-        ModuleTimes::collect(
-            b.scenarios.max(1),
-            &b.inputs,
-            &b.arrival,
-            &b.outputs,
-            &b.required,
-            &b.load,
-        )
-    }
-
     /// The times of the boundary `b` of a region with leaves `inputs` and roots `outputs` (the
-    /// literals of the entries of `b`, in order): as [`ModuleTimes::from_bounds`] with one
-    /// value per cut point, the worst over the scenarios the timer already took.
+    /// literals of the entries of `b`, in order), in femtoseconds: a missing arrival is 0 and
+    /// counted; an infinite required time is no entry.
     #[must_use]
     pub fn from_boundary(
         inputs: &[Lit],
         outputs: &[Lit],
         b: &sc_timing::BoundaryTimes,
     ) -> ModuleTimes {
-        ModuleTimes::collect(1, inputs, &b.arrival, outputs, &b.required, &b.load_ff)
+        ModuleTimes::collect(inputs, &b.arrival, outputs, &b.required, &b.load_ff)
     }
 
     fn collect(
-        s: usize,
         inputs_in: &[Lit],
         arrival: &[f64],
         outputs_in: &[Lit],
@@ -479,7 +463,7 @@ impl ModuleTimes {
         let mut missing = 0;
         let mut inputs = Vec::with_capacity(inputs_in.len());
         for (i, &l) in inputs_in.iter().enumerate() {
-            let vals = arrival.get(i * s..(i + 1) * s).unwrap_or(&[]);
+            let vals = arrival.get(i..=i).unwrap_or(&[]);
             let a = vals.iter().filter_map(|&v| fs_of_ps(v)).max();
             if a.is_none() {
                 missing += 1;
@@ -489,13 +473,13 @@ impl ModuleTimes {
         let mut outputs = Vec::with_capacity(outputs_in.len());
         let mut loads = Vec::with_capacity(outputs_in.len());
         for (i, &l) in outputs_in.iter().enumerate() {
-            let vals = required.get(i * s..(i + 1) * s).unwrap_or(&[]);
+            let vals = required.get(i..=i).unwrap_or(&[]);
             if let Some(r) = vals.iter().filter_map(|&v| fs_of_ps(v)).min()
                 && r != FS_INF
             {
                 outputs.push((l, r));
             }
-            let caps = load.get(i * s..(i + 1) * s).unwrap_or(&[]);
+            let caps = load.get(i..=i).unwrap_or(&[]);
             if let Some(c) = caps
                 .iter()
                 .copied()
@@ -573,17 +557,14 @@ mod tests {
     }
 
     #[test]
-    fn the_load_of_an_output_is_its_largest_over_the_scenarios() {
+    fn the_load_of_an_output_is_its_largest_over_the_copies_of_its_gate() {
         let (a, b, c) = (Lit::from_raw(10), Lit::from_raw(4), Lit::from_raw(6));
-        let bounds = crate::timing::Bounds {
-            scenarios: 2,
-            inputs: Vec::new(),
+        let boundary = sc_timing::BoundaryTimes {
             arrival: Vec::new(),
-            outputs: vec![a, b, c],
-            required: vec![1.0; 6],
-            load: vec![3.0, 5.0, f64::NAN, 2.0, f64::NAN, f64::NAN],
+            required: vec![1.0; 4],
+            load_ff: vec![3.0, 2.0, 5.0, f64::NAN],
         };
-        let t = ModuleTimes::from_bounds(&bounds);
+        let t = ModuleTimes::from_boundary(&[], &[a, b, a, c], &boundary);
         assert_eq!(t.loads, vec![(b, 2.0), (a, 5.0)]);
         assert_eq!(t.load(a), Some(5.0));
         assert_eq!(t.load(c), None);

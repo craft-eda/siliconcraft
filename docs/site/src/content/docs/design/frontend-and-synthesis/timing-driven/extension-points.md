@@ -9,7 +9,7 @@ No decision of timing-driven synthesis may make another published method hard to
 
 ```mermaid
 flowchart TD
-  wm["E11 WireModel"] --> prov["E2 TimingProvider"]
+  wm["E11 WireModel"] --> prov["E2 Timing view"]
   bt["E4 Boundary times"] --> prov
   prov --> md["E1 MatchDelay"]
   lv["E13 Library view"] --> md
@@ -30,7 +30,7 @@ flowchart TD
 | ID | Interface | Implementations | Keeps open | Experiment |
 |---|---|---|---|---|
 | E1 | `MatchDelay`: `pin_delay(cell, pin, load)` and `fanout_delay(load, cell)`, the fanout costed per candidate; the reference capacitance `C_ref` a model parameter | Own-cell gain line at `h_t` with the ideal-tree stage count and the candidate's `C_in` (default); family line; sizeless actual gain (structural load over the mean input capacitance of the family) [@hu03]; load-binned delay; logical-effort load distribution; a slew term | Load-dependent and sizeless mapping | Rank correlation of pass-D arrival with slack after sizing and after place and route, per model |
-| E2 | `TimingProvider`: boundary times, times and slack of literals, region times, refresh; WNS on every delay run; copy lists of shared modules; a delay mode (`nldm`, `gain`, `nldm_drc`) and a wire model; one scenario as a vector of length 1 | Netlist timer (default) | A Bit IR timing view, a placement-aware provider, several scenarios | Netlist-based against Bit IR-based boundary times; each delay mode's rank correlation [@otten98; @kudva02] |
+| E2 | `sc_timing::Timing`: boundary times of a region, slack of nets and instances, figures; copy lists of shared modules; the gain regime and no wire model; the worst over the scenarios | Netlist timer (default) | A Bit IR timing view, a placement-aware regime, a wire model | Netlist-based against Bit IR-based boundary times; each regime's rank correlation [@otten98; @kudva02] |
 | E3 | `CoverObjective`: `rank` over a candidate view (arrival, required time, slack, area flow or exact area, cut rank, cell, input pin capacitance, level; optional power and wire length) and `accept`; a tie tolerance in femtoseconds; up to K non-dominated covers per node and phase | Area; delay with lexicographic ranking; weighted `area_delay`; weights per slack class; normalised multi-objective ranking [@kudva02]; level and pin-capacitance terms | Area-delay curves per node [@chaudhary95; @kukimoto98]; size choice inside the mapper with (class, size) candidates | Frontier per objective and per K at the named points |
 | E4 | Boundary times per cut point | A scalar, worst over tags (default); per tag | Exact multi-clock and exception handling in the mapper | Count and slack of endpoints the collapse makes pessimistic |
 | E5 | Cut sources | One structure (default); structural choices | Removal of structural bias | Delay and area with and without choices |

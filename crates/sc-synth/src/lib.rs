@@ -136,8 +136,7 @@ pub use stored::{
 pub use strash::{Strash, StrashReport};
 pub use techmap::{Techmap, TechmapRefinement, techmap_codes};
 pub use timing::{
-    Bounds, DelayMode, LitNets, ModuleNets, NetShape, NetWire, NoWire, PlacedWire, RegionBounds,
-    SpanWire, TimingProvider, TrialWire, WireModel, WlmWire, region_times, wire_model,
+    LitNets, ModuleNets, NetShape, NetWire, NoWire, SpanWire, WireModel, region_times,
 };
 pub use tops::{CopyMode, TOPS, Tops, applied_in, blocks_in, is_module_of, word_ids_of};
 pub use uniquify::Uniquify;

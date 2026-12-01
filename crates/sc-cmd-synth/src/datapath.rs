@@ -28,7 +28,7 @@ use sc_api::command::{Command, CommandKind, CommandMeta, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::knob::Knobs;
 use sc_bit::{BIT, BitIr, Lit};
-use sc_core::id::DpRegionId;
+use sc_core::id::{DpRegionId, NetId};
 use sc_core::names::NameLookup as _;
 use sc_db::{Db, LibSet};
 use sc_kernel::{Ctx, Env, fail_in};
@@ -46,7 +46,7 @@ use serde::{Deserialize, Serialize};
 
 use super::rtl::contract;
 use crate::datapath_pass::Datapath as DatapathPass;
-use sc_opt::provider::{NetlistTiming, ProviderScope};
+use sc_timing::Timing;
 
 /// The parameters of the stage `datapath`: none. The knobs `datapath`, `map`, `synth`, `timing`,
 /// `wire` and `opt` steer it.
@@ -274,7 +274,7 @@ pub(crate) struct Times {
 
 /// A trial map timed: the provider, its table and the netlist design.
 pub(crate) struct Trial {
-    pub(crate) prov: sc_kernel::Lease<NetlistTiming>,
+    pub(crate) prov: sc_kernel::Lease<Timing>,
     pub(crate) nets: LitNets,
 }
 
@@ -346,18 +346,38 @@ pub(crate) fn trial(
     // at its gain, a net above the gain target priced as an ideal buffer tree), not the tables
     // at the loads of a netlist that has no buffer trees and no sizing yet.
     let knobs = env.knobs.clone();
-    let prov = an.lease::<NetlistTiming>(
-        &fork,
-        env,
-        ProviderScope::Trial(Box::new(mapped.stats.lit_nets)),
-        knobs,
-    )?;
+    let prov = an.lease::<Timing>(&fork, env, (), knobs)?;
     Ok(Trial { prov, nets })
 }
 
 /// The literal of `l` or of its complement that has a net in `e`.
 pub(crate) fn with_net(e: &ModuleNets, l: Lit) -> Lit {
     if e.net(l).is_some() { l } else { l.not() }
+}
+
+/// The slack of the driver of each literal of `lits` (nets of `e`, which may be a copy of the
+/// module the timer holds): the k-th time a literal is asked for is the k-th copy of its gate,
+/// and more asks than copies read the last one.
+pub(crate) fn slack_in(
+    timing: &mut Timing,
+    e: &ModuleNets,
+    lits: &[Lit],
+    job: &sc_kernel::Job,
+) -> Result<Vec<f64>, Diagnostic> {
+    let mut seen: BTreeMap<u32, usize> = BTreeMap::new();
+    let mut nets: Vec<Option<NetId>> = Vec::with_capacity(lits.len());
+    for &l in lits {
+        let k = seen.entry(l.raw()).or_insert(0);
+        let rows = e.nets_of(l);
+        nets.push(rows.get(*k).or(rows.last()).map(|r| r.1));
+        *k += 1;
+    }
+    let known: Vec<NetId> = nets.iter().flatten().copied().collect();
+    let mut slack = timing.net_slack(&known, job)?.into_iter();
+    Ok(nets
+        .iter()
+        .map(|n| n.map_or(f64::NAN, |_| slack.next().unwrap_or(f64::NAN)))
+        .collect())
 }
 
 /// The times of every site from `trial`.
@@ -393,8 +413,11 @@ pub(crate) fn site_times(
         let outputs: Vec<Lit> = s.outs.iter().map(|&l| with_net(e, l)).collect();
         // The remap replaces cells, so the tag of a region is not read from the cells: the
         // times are those of the nets (the required time is the least of all the readers).
-        let gates: &[sc_core::id::InstId] = &[];
-        let b = trial.prov.times_in(e, gates, &inputs, &outputs, &env.job)?;
+        let leaf_nets: Vec<Option<NetId>> = inputs.iter().map(|&l| e.net(l)).collect();
+        let root_nets: Vec<Option<NetId>> = outputs.iter().map(|&l| e.net(l)).collect();
+        let b = trial
+            .prov
+            .boundary(e.module, &[], &leaf_nets, &root_nets, &env.job)?;
         let arrive = leaf_nodes
             .iter()
             .zip(&b.arrival)
@@ -421,7 +444,7 @@ pub(crate) fn site_times(
             })
             .collect();
         let load = b
-            .load
+            .load_ff
             .iter()
             .map(|&c| if c.is_nan() || c < 0.0 { 0.0 } else { c })
             .collect();

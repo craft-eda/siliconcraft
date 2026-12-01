@@ -183,14 +183,8 @@ pub const SYN0421: Code = Code::note("SYN0421");
 pub const SYN0422: Code = Code::note("SYN0422");
 /// Flops stay on a gated clock in the comparison: they read the gated clock complemented.
 pub const SYN0544: Code = Code::note("SYN0544");
-/// The library has no default wire-load model: the wire-load wire model has no wire.
-pub const SYN0426: Code = Code::note("SYN0426");
-/// The default wire-load model of the library lacks a value the wire-load wire model needs.
-pub const SYN0427: Code = Code::error("SYN0427");
 /// Flops stay on a gated clock in the comparison: a gate enable reads a gated clock of its chain.
 pub const SYN0545: Code = Code::note("SYN0545");
-/// The library has a wire-load resistance and no `pulling_resistance_unit` to read it in.
-pub const SYN0437: Code = Code::error("SYN0437");
 /// The knob `map.critical_range` was given and replaces the measured timer error.
 pub const SYN0461: Code = Code::note("SYN0461");
 /// No measured timer error for the model of a scoped map: the registered range applies.
@@ -299,20 +293,6 @@ pub const SYN0607: Code = Code::error("SYN0607");
 /// Register facts of the run cannot be recorded for sign-off.
 pub const SYN0608: Code = Code::note("SYN0608");
 
-/// Required times of tags with different exception states were collapsed at cut points.
-pub const SYN0701: Code = Code::note("SYN0701");
-/// The delay mode `nldm_drc` cannot run.
-pub const SYN0702: Code = Code::error("SYN0702");
-/// The wire model gives a net a wire that the provider cannot apply.
-pub const SYN0703: Code = Code::error("SYN0703");
-/// The table from literals to nets does not match the timed netlist.
-pub const SYN0704: Code = Code::error("SYN0704");
-/// A placed wire model was given to a provider that has no trial placement.
-pub const SYN0705: Code = Code::error("SYN0705");
-/// The share of instances new since the trial exceeds `synth.wire.refresh_share`.
-pub const SYN0706: Code = Code::note("SYN0706");
-/// New instances found no placed neighbour on a refresh of the trial.
-pub const SYN0707: Code = Code::note("SYN0707");
 /// The site knob of the trial holds more than one name.
 pub const SYN0708: Code = Code::error("SYN0708");
 /// A tap cell knob of the trial holds more than one name.
@@ -1017,24 +997,9 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "`synth.check` and the read-back of the stage `map` read a gated clock (a clock gate, or the AND of a literal `c` and a latch transparent while `c` is 0) as the enable of the flops it clocks. A flop that reads the gated clock complemented runs on the other edge of the gate output, which an enable cannot say, so it is not read that way: the gate stays in the comparison and the clock of the flop is compared as it is. The message names the circuit, the module, the number of flops and the first one; the payload has the same. One note for each module and circuit. Severity: note.",
     },
     CodeInfo {
-        code: SYN0426,
-        summary: "the library has no default wire-load model",
-        explanation: "The wire-load wire model takes the wire of a net from the `default_wire_load` model of the library (the length by fanout, the capacitance and the resistance per length). The library has no `wire_load` group, or its `default_wire_load` is missing or names no group, so there is no model to take. The wire model gives no wire: a net is its pin capacitances plus `set_load`. The message says which case it is. Severity: note.",
-    },
-    CodeInfo {
-        code: SYN0427,
-        summary: "the default wire-load model lacks a value",
-        explanation: "The wire-load wire model needs the `capacitance`, the `resistance`, the `slope` and at least one `fanout_length` of the default `wire_load` group of the library, and the group lacks some of them. No value is filled in. The message names the model and the missing values. Severity: error.",
-    },
-    CodeInfo {
         code: SYN0545,
         summary: "flops on a gated clock whose gate enable reads a gated clock of its chain stay on it in the comparison",
         explanation: "`synth.check` and the read-back of the stage `map` read a gated clock (a clock gate, or the AND of a literal `c` and a latch transparent while `c` is 0, along a chain) as the enable of the flops it clocks. When the enable of a gate of the chain reads a gated clock of that chain, the enable would depend on the clock that it gates, so the flops are not read that way: the gate stays in the comparison and the clock of the flop is compared as it is. The message names the circuit, the module, the number of flops and the first one; the payload has the same. One note for each module and circuit. Severity: note.",
-    },
-    CodeInfo {
-        code: SYN0437,
-        summary: "the wire-load resistance has no unit",
-        explanation: "The default wire-load model has a `resistance` and the library gives no usable `pulling_resistance_unit`. The reference gives the `resistance` of a `wire_load` group no unit and states no default for the library unit, so the wire-load wire model reads it in the `pulling_resistance_unit` (our reading) and cannot without one. No unit is assumed. The message names the model. Severity: error.",
     },
     CodeInfo {
         code: SYN0461,
@@ -1255,41 +1220,6 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0608,
         summary: "register facts cannot be recorded for sign-off",
         explanation: "The stage `dce` proved register facts (registers that hold a constant, registers equal to another or to its complement) but has no golden side to name their registers on, because `synth.scorr` is off. The facts are applied as before, and the design gets no `equiv_record` entry for them, so `equiv.netlist` with `record` has no hint for the registers that were removed. The message gives the number of facts and the reason. Severity: note.",
-    },
-    CodeInfo {
-        code: SYN0701,
-        summary: "required times of different exception states collapsed at cut points",
-        explanation: "The timing provider gives one required time per cut point: the earliest over the timing tags that have one, so a false path does not count. At the cut points the message counts, tags with different exception states have different required times: an exception covers only some of the launches that reach them, and the cut point keeps the tighter required time, which is pessimistic for the other launches. One note per module. Severity: note.",
-    },
-    CodeInfo {
-        code: SYN0702,
-        summary: "the delay mode nldm_drc cannot run",
-        explanation: "The delay mode `nldm_drc` times the netlist after design-rule buffering of a scratch copy. This build has no design-rule buffering, so the mode cannot run. Use `nldm` or `gain`. Severity: error.",
-    },
-    CodeInfo {
-        code: SYN0703,
-        summary: "a wire model gives a wire the provider cannot apply",
-        explanation: "The wire model of the timing provider gave a net a wire capacitance and resistance, and the provider times nets with their pin capacitances and `set_load` only. The message names the model and the net. Use the wire model `none`. Severity: error.",
-    },
-    CodeInfo {
-        code: SYN0704,
-        summary: "the literal table does not match the timed netlist",
-        explanation: "The timing provider reads the table from literals to nets that the mapping wrote, and the table names a module or a net that the timed netlist lacks: the table belongs to another netlist. The message names the module or the net. Give the provider the table of the netlist it times. Severity: error.",
-    },
-    CodeInfo {
-        code: SYN0705,
-        summary: "a placed wire model has no trial placement",
-        explanation: "The wire model `trial` times nets on the Steiner trees of a trial placement, and the provider was built without one. The message names the model. Build the provider through the synthesis step, which runs the trial placement, or give it the placement overlay. Severity: error.",
-    },
-    CodeInfo {
-        code: SYN0706,
-        summary: "the trial placement is out of date",
-        explanation: "The timing provider times a netlist that has changed since the trial placement: the share of instances without a trial place, which take the centroid of their fan-in, is above `synth.wire.refresh_share`. The message gives the count, the share and the limit. Run the trial placement again. Severity: note.",
-    },
-    CodeInfo {
-        code: SYN0707,
-        summary: "new instances have no placed neighbour on a trial refresh",
-        explanation: "A refresh of the timing provider puts each instance that the trial placement did not place at the centroid of the placed drivers of the nets it reads, or of its other placed neighbours. The message counts the instances that had neither and sit at the centre of the core. Run the trial placement again. Severity: note.",
     },
     CodeInfo {
         code: SYN0708,
