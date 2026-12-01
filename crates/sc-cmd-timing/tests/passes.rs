@@ -68,7 +68,6 @@ fn collect() -> Collect {
     c.knobs.extend(sc_timing::HfnKnobs::defs());
     c.knobs.extend(sc_synth::knobs::SynthKnobs::defs());
     c.knobs.extend(sc_synth::MapKnobs::defs());
-    c.knobs.extend(sc_synth::ProviderKnobs::defs());
     c.knobs.extend(sc_check::CheckKnobs::defs());
     c.knobs.extend(sc_sat::SatKnobs::defs());
     c

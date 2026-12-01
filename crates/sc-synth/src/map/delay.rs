@@ -446,27 +446,56 @@ impl ModuleTimes {
     /// counted; an infinite required time is no entry.
     #[must_use]
     pub fn from_bounds(b: &crate::timing::Bounds) -> ModuleTimes {
-        let s = b.scenarios.max(1);
+        ModuleTimes::collect(
+            b.scenarios.max(1),
+            &b.inputs,
+            &b.arrival,
+            &b.outputs,
+            &b.required,
+            &b.load,
+        )
+    }
+
+    /// The times of the boundary `b` of a region with leaves `inputs` and roots `outputs` (the
+    /// literals of the entries of `b`, in order): as [`ModuleTimes::from_bounds`] with one
+    /// value per cut point, the worst over the scenarios the timer already took.
+    #[must_use]
+    pub fn from_boundary(
+        inputs: &[Lit],
+        outputs: &[Lit],
+        b: &sc_timing::BoundaryTimes,
+    ) -> ModuleTimes {
+        ModuleTimes::collect(1, inputs, &b.arrival, outputs, &b.required, &b.load_ff)
+    }
+
+    fn collect(
+        s: usize,
+        inputs_in: &[Lit],
+        arrival: &[f64],
+        outputs_in: &[Lit],
+        required: &[f64],
+        load: &[f64],
+    ) -> ModuleTimes {
         let mut missing = 0;
-        let mut inputs = Vec::with_capacity(b.inputs.len());
-        for (i, &l) in b.inputs.iter().enumerate() {
-            let vals = b.arrival.get(i * s..(i + 1) * s).unwrap_or(&[]);
+        let mut inputs = Vec::with_capacity(inputs_in.len());
+        for (i, &l) in inputs_in.iter().enumerate() {
+            let vals = arrival.get(i * s..(i + 1) * s).unwrap_or(&[]);
             let a = vals.iter().filter_map(|&v| fs_of_ps(v)).max();
             if a.is_none() {
                 missing += 1;
             }
             inputs.push((l, a.unwrap_or(0)));
         }
-        let mut outputs = Vec::with_capacity(b.outputs.len());
-        let mut loads = Vec::with_capacity(b.outputs.len());
-        for (i, &l) in b.outputs.iter().enumerate() {
-            let vals = b.required.get(i * s..(i + 1) * s).unwrap_or(&[]);
+        let mut outputs = Vec::with_capacity(outputs_in.len());
+        let mut loads = Vec::with_capacity(outputs_in.len());
+        for (i, &l) in outputs_in.iter().enumerate() {
+            let vals = required.get(i * s..(i + 1) * s).unwrap_or(&[]);
             if let Some(r) = vals.iter().filter_map(|&v| fs_of_ps(v)).min()
                 && r != FS_INF
             {
                 outputs.push((l, r));
             }
-            let caps = b.load.get(i * s..(i + 1) * s).unwrap_or(&[]);
+            let caps = load.get(i * s..(i + 1) * s).unwrap_or(&[]);
             if let Some(c) = caps
                 .iter()
                 .copied()

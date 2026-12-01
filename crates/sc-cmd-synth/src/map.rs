@@ -18,8 +18,8 @@ use sc_sat::SatKnobs;
 use sc_synth::codes::{SYN0001, SYN0005, SYN0414, SYN0506, SYN0507};
 use sc_synth::net_region::design_gates;
 use sc_synth::{
-    BitSubject, DftKnobs, DontUse, HierKnobs, LIT_NETS, MapKnobs, MapOpts, MatchLib, ProviderKnobs,
-    Techmap, TechmapRefinement,
+    BitSubject, DftKnobs, DontUse, HierKnobs, LIT_NETS, MapKnobs, MapOpts, MatchLib, Techmap,
+    TechmapRefinement,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -32,7 +32,6 @@ use sc_synth::stats::{NetlistStats, netlist_stats};
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     sc_api::command::Registry::add_knobs(reg, HierKnobs::defs());
-    sc_api::command::Registry::add_knobs(reg, ProviderKnobs::defs());
 }
 
 /// The parameters of the `map` stage: `scan`. The knobs `map`, `synth`, `dft` and `hier` steer it.
@@ -338,7 +337,7 @@ enum Done {
 /// The one round of a scoped map, for the round driver: no sizing, a judge that keeps, and the
 /// outcome of the command.
 struct MapRound<'a> {
-    prov: &'a mut sc_opt::provider::NetlistTiming,
+    prov: &'a mut sc_timing::Timing,
     st: &'a mut sc_synth::rewrite::EngineState,
     map: &'a MapKnobs,
     fixed: &'a BTreeSet<String>,
@@ -347,12 +346,7 @@ struct MapRound<'a> {
 }
 
 impl sc_synth::rewrite::RoundHooks for MapRound<'_> {
-    fn parts(
-        &mut self,
-    ) -> (
-        &mut dyn sc_synth::rewrite::RoundTiming,
-        &mut sc_synth::rewrite::EngineState,
-    ) {
+    fn parts(&mut self) -> (&mut sc_timing::Timing, &mut sc_synth::rewrite::EngineState) {
         (&mut *self.prov, &mut *self.st)
     }
 
@@ -556,12 +550,7 @@ fn scoped_with(
     an.give_back(&ctx.db, prov);
     an.give_back(&ctx.db, st);
     let knobs = ctx.env.knobs.clone();
-    let worst_after = match an.lease::<sc_opt::provider::NetlistTiming>(
-        &ctx.db,
-        &mut ctx.env,
-        sc_opt::provider::ProviderScope::Synth,
-        knobs,
-    ) {
+    let worst_after = match an.lease::<sc_timing::Timing>(&ctx.db, &mut ctx.env, (), knobs) {
         Ok(mut p) => {
             let w = scoped::worst_gate_slack(&mut p, &after.design, &fixed, &ctx.env.job)
                 .ok()

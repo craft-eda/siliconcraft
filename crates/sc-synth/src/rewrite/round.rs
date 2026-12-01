@@ -14,7 +14,7 @@ use sc_check::CheckOpts;
 use sc_core::id::{InstId, ModuleId, NetId};
 use sc_core::names::NameLookup;
 use sc_db::Snapshot;
-use sc_kernel::{Env, Job};
+use sc_kernel::Env;
 use sc_pass::rewrite::{
     Fail, Gain, Generator, Layout, Phases, Priority, RoundCfg, Seeding, Target, run_round,
 };
@@ -25,52 +25,11 @@ use super::report::{NoopWhy, Planned, ScopeReport};
 use super::state::{EngineState, Names};
 use crate::codes::{SYN0418, SYN0507};
 use crate::net_region::{
-    GateInst, NetRegion, check_region, cover_is_current, grow_with, import_after, import_region,
+    NetRegion, check_region, cover_is_current, grow_with, import_after, import_region,
     split_by_cost,
 };
-use crate::timing::{Bounds, ModuleNets};
+use crate::timing::region_times;
 use crate::{MapOpts, MatchLib, ModuleTimes, RegionCover, no_buffer, splice};
-use sc_bit::Lit;
-
-/// What a round reads of the timer. The provider of `sc-app` implements it on the netlist timer;
-/// this crate never depends on `sc-timing`.
-pub trait RoundTiming {
-    /// The slack of each gate of `gates` (module, then instance order); NaN for a gate none of
-    /// whose nets the timer knows.
-    ///
-    /// # Errors
-    /// The errors of the timer.
-    fn gate_slack_ready(
-        &mut self,
-        gates: &[(ModuleId, Vec<GateInst>)],
-        job: &Job,
-    ) -> Result<Vec<f64>, Diagnostic>;
-
-    /// The times of the region of module nets `e` made of `gates`: the arrivals at `inputs` and
-    /// the required times and loads at `outputs`.
-    ///
-    /// # Errors
-    /// The errors of the timer.
-    fn times_in(
-        &mut self,
-        e: &ModuleNets,
-        gates: &[InstId],
-        inputs: &[Lit],
-        outputs: &[Lit],
-        job: &Job,
-    ) -> Result<Bounds, Diagnostic>;
-
-    /// Whether net `n` is a constant of the timer (a tie, a case analysis or a value propagated
-    /// from them).
-    fn net_is_constant(&self, n: NetId) -> bool;
-
-    /// Brings the timer to the latest commit of `db` (after a commit or a take-back of the
-    /// driver). Work: the edit.
-    ///
-    /// # Errors
-    /// The errors of the timer.
-    fn sync(&mut self, db: &sc_db::Db, job: &Job) -> Result<(), Diagnostic>;
-}
 
 /// One region of a module, read and timed, ready to cover.
 pub(super) struct Prepared {
@@ -152,7 +111,7 @@ pub(super) struct Spliced {
 pub(super) struct NetTarget<'a, 'b> {
     w: Wave<'a>,
     env: &'a Env,
-    prov: &'a mut dyn RoundTiming,
+    prov: &'a mut sc_timing::Timing,
     st: &'a EngineState,
     t: &'a mut sc_db::Txn<'b>,
     names: Names<'a>,
@@ -170,10 +129,12 @@ impl NetTarget<'_, '_> {
         let (env, design, rw) = (self.env, self.w.before, self.w.rw);
         let bounds_phase = env.live.phase("bounds");
         let st = self.st;
-        let slack = self
-            .prov
-            .gate_slack_ready(&st.gates, &env.job)
-            .map_err(one)?;
+        let outs: Vec<&[NetId]> = st
+            .gates
+            .iter()
+            .flat_map(|(_, g)| g.iter().map(|x| x.outputs.as_slice()))
+            .collect();
+        let slack = self.prov.inst_slack(&outs, &env.job).map_err(one)?;
         let worst = slack
             .iter()
             .copied()
@@ -228,22 +189,18 @@ impl NetTarget<'_, '_> {
         let gate_ids: Vec<InstId> = region.region.gates.iter().map(|x| x.1).collect();
         drop(import_phase);
         let bounds_phase = env.live.phase("bounds");
-        let b = self
-            .prov
-            .times_in(
-                &region.nets,
-                &gate_ids,
-                &region.region.leaves,
-                &region.outputs,
-                &env.job,
-            )
-            .map_err(one)?;
-        let const_leaf = region
-            .leaf_nets
-            .iter()
-            .any(|&n| self.prov.net_is_constant(n));
+        let times = region_times(
+            self.prov,
+            &region.nets,
+            *m,
+            &gate_ids,
+            &region.region.leaves,
+            &region.outputs,
+            &env.job,
+        )
+        .map_err(one)?;
+        let const_leaf = region.leaf_nets.iter().any(|&n| self.prov.is_constant(n));
         drop(bounds_phase);
-        let times = ModuleTimes::from_bounds(&b);
         if times.missing > 0 {
             self.report.notes.push(
                 Diagnostic::new(
@@ -471,7 +428,7 @@ impl<'a, 'b> Generator<NetTarget<'a, 'b>> for NetGen<'_> {
 )]
 pub(super) fn rewrite_round(
     env: &Env,
-    prov: &mut dyn RoundTiming,
+    prov: &mut sc_timing::Timing,
     st: &mut EngineState,
     snap: &Snapshot,
     t: &mut sc_db::Txn<'_>,

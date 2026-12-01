@@ -31,7 +31,7 @@ use sc_pass::rewrite::{Seeding, Step, drive};
 use super::generator::RemapGenerator;
 use super::hooks::Hooks;
 use super::report::{NoopWhy, Planned, ScopeReport};
-use super::round::{RoundTiming, rewrite_round};
+use super::round::rewrite_round;
 use super::state::EngineState;
 use crate::{MapOpts, MatchLib};
 
@@ -82,7 +82,7 @@ pub enum Flow {
 /// The parts of a loop that a caller supplies.
 pub trait RoundHooks {
     /// The timer, and the state of the gates, for the round.
-    fn parts(&mut self) -> (&mut dyn RoundTiming, &mut EngineState);
+    fn parts(&mut self) -> (&mut sc_timing::Timing, &mut EngineState);
 
     /// A round starts (the progress of the caller).
     fn begin(&mut self, _cx: &Ctx, _round: u32, _limit: u32) {}

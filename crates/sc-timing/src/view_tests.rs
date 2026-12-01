@@ -449,7 +449,11 @@ fn sync_patches_tables_without_rebuild() {
     let live = [n1, nb, y];
     let got = p.net_slack(&live, &env.job).unwrap();
     assert_eq!(bits(&got), bits(&fresh.net_slack(&live, &env.job).unwrap()));
-    assert_ne!(bits(&got[..1]), bits(&before[..1]), "the buffer costs delay");
+    assert_ne!(
+        bits(&got[..1]),
+        bits(&before[..1]),
+        "the buffer costs delay"
+    );
     // A boundary of the new state reads the patched rows: the sinks of `n1` outside the
     // region `u1` are the buffer's input pin now.
     let ask = |t: &mut Timing| {

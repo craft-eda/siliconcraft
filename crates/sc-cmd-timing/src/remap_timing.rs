@@ -48,19 +48,18 @@ use sc_opt::codes::{
 };
 use sc_sat::SatKnobs;
 use sc_synth::{CutRank, DontUse, MapKnobs, MapOpts, MatchLib, RegionRun, Relax, TimerError};
-use sc_timing::TimingKnobs;
+use sc_timing::{Figures, Timing, TimingKnobs};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::timing_repair::design_area;
 use sc_kernel::fail;
-use sc_opt::provider::{NetlistTiming, ProviderScope, SlackBudget, StepFigures};
+use sc_opt::remap::{SlackBudget, downsize_fits, exclude_marked};
 use sc_opt::rewrite::{RoundView, Sized, drivers_of, in_tree_regime, size_by_gain, topo_order};
-use sc_opt::scoped::exclude_marked;
 use sc_opt::step_model;
 use sc_synth::rewrite::{
-    EngineState, Flow, Next, NoopWhy, RemapGenerator, RoundEdit, RoundError, RoundHooks,
-    RoundTiming, Rounds, ScopeReport, Selector, Verdict, fixed_names,
+    EngineState, Flow, Next, NoopWhy, RemapGenerator, RoundEdit, RoundError, RoundHooks, Rounds,
+    ScopeReport, Selector, Verdict, fixed_names,
 };
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
@@ -104,12 +103,7 @@ fn round_kept(before_wns_fs: i64, after_wns_fs: i64) -> bool {
 /// total negative slack and the number of violating endpoints no worse, so a met design may
 /// spend its slack but no endpoint goes from met to violating while the worst path is elsewhere)
 /// and the area is smaller.
-fn area_kept(
-    now: &StepFigures,
-    base: &StepFigures,
-    before_area_fp: i64,
-    after_area_fp: i64,
-) -> bool {
+fn area_kept(now: &Figures, base: &Figures, before_area_fp: i64, after_area_fp: i64) -> bool {
     no_worse(now, base) && after_area_fp < before_area_fp
 }
 
@@ -521,9 +515,8 @@ fn body(ctx: &mut Ctx, an: &mut Analyses, rows: &mut Rows) -> Result<RemapTiming
         .map(fixed_names)
         .unwrap_or_default();
     let knobs = ctx.env.knobs.clone();
-    let mut prov =
-        an.lease::<NetlistTiming>(&ctx.db, &mut ctx.env, ProviderScope::StepModel, knobs)?;
-    let timing_notes: Vec<Diagnostic> = sc_synth::TimingProvider::notes(&*prov).to_vec();
+    let mut prov = an.lease::<Timing>(&ctx.db, &mut ctx.env, (), knobs)?;
+    let timing_notes: Vec<Diagnostic> = prov.notes().to_vec();
     for n in timing_notes {
         ctx.env.emit(n);
     }
@@ -617,7 +610,7 @@ fn body(ctx: &mut Ctx, an: &mut Analyses, rows: &mut Rows) -> Result<RemapTiming
     // propagated from them) stay as they are: the net is never folded and no edit makes the
     // timer build again. The regions grow from the other gates, so the constants of a design do
     // not stop the remap.
-    out.constant_gates = st.exclude_constants(&snap0.design, |n| prov.net_is_constant(n));
+    out.constant_gates = st.exclude_constants(&snap0.design, |n| prov.is_constant(n));
     let mut rounds_of = Rounds {
         limit: rounds,
         generator: &critical,
@@ -739,19 +732,19 @@ struct Pending {
     after_remap: RemapFigures,
     after: RemapFigures,
     /// The figures of the timer after the sizing.
-    f: StepFigures,
+    f: Figures,
 }
 
 /// The rounds of the critical remap: what they keep across rounds and the sizing, the judge and
 /// the bookkeeping of a round, for the round driver.
 struct RemapRounds<'a> {
-    prov: &'a mut NetlistTiming,
+    prov: &'a mut Timing,
     st: &'a mut EngineState,
     rows: &'a mut Rows,
     out: &'a mut RemapTimingOut,
     cur: RemapFigures,
     /// The figures after the last kept round: what the area remap is judged against.
-    base_figs: StepFigures,
+    base_figs: Figures,
     wns_fs: i64,
     /// The cells the kept rounds made.
     made: BTreeSet<InstId>,
@@ -801,7 +794,7 @@ impl RemapRounds<'_> {
 }
 
 impl RoundHooks for RemapRounds<'_> {
-    fn parts(&mut self) -> (&mut dyn RoundTiming, &mut EngineState) {
+    fn parts(&mut self) -> (&mut Timing, &mut EngineState) {
         (&mut *self.prov, &mut *self.st)
     }
 
@@ -1060,12 +1053,12 @@ struct AreaPending {
 /// The one round of the area remap, for the round driver: kept only when the figures are no
 /// worse and the area is smaller.
 struct AreaRemap<'a> {
-    prov: &'a mut NetlistTiming,
+    prov: &'a mut Timing,
     st: &'a mut EngineState,
     rows: &'a mut Rows,
     out: &'a mut RemapTimingOut,
     cur: RemapFigures,
-    base_figs: StepFigures,
+    base_figs: Figures,
     noted_epsilon: &'a mut bool,
     /// The rounds of the loop before it: the area remap is the row after them.
     round: u32,
@@ -1073,7 +1066,7 @@ struct AreaRemap<'a> {
 }
 
 impl RoundHooks for AreaRemap<'_> {
-    fn parts(&mut self) -> (&mut dyn RoundTiming, &mut EngineState) {
+    fn parts(&mut self) -> (&mut Timing, &mut EngineState) {
         (&mut *self.prov, &mut *self.st)
     }
 
@@ -1212,7 +1205,7 @@ struct Recovery {
     /// The change of the cell area, in um^2.
     area_delta_um2: f64,
     /// The figures after the last pass that was kept.
-    figures: StepFigures,
+    figures: Figures,
 }
 
 /// What the area recovery reads besides the design and the timer.
@@ -1225,13 +1218,13 @@ struct RecoverIn<'a> {
     /// above it times the input capacitance of the largest cell of its family) does not shrink.
     gain_target: f64,
     /// The figures after the round: a pass is kept only when none of them gets worse.
-    base: StepFigures,
+    base: Figures,
 }
 
 /// Whether the figures `now` are no worse than `base`: the worst slack at or above the smaller
 /// of the base and zero (a met design may spend its slack), the total negative slack not more
 /// negative, the number of violating endpoints not larger.
-fn no_worse(now: &StepFigures, base: &StepFigures) -> bool {
+fn no_worse(now: &Figures, base: &Figures) -> bool {
     let wns_ok = match (now.wns_fixed, base.wns_fixed) {
         (Some(n), Some(b)) => n >= b.min(0),
         (None, _) => false,
@@ -1258,7 +1251,7 @@ fn below_floor(libs: &sc_db::LibSet, floor: Option<LibCellId>, to: LibCellId) ->
 ///   above `timing.gain_target` times the input capacitance of the largest cell of its family,
 ///   which the timer prices as an ideal tree with no area); and
 /// - the cone of the move keeps every endpoint it reaches met, or no worse than it is
-///   ([`NetlistTiming::downsize_fits`], which counts the losses of the moves of the pass).
+///   ([`Timing::downsize_fits`], which counts the losses of the moves of the pass).
 ///
 /// The moves of a pass are one transaction and one sync. The pass is kept only when none of the
 /// worst slack, the total negative slack and the number of violating endpoints is worse than
@@ -1275,7 +1268,7 @@ fn below_floor(libs: &sc_db::LibSet, floor: Option<LibCellId>, to: LibCellId) ->
 fn recover_area(
     ctx: &mut Ctx,
     an: &mut Analyses,
-    prov: &mut NetlistTiming,
+    prov: &mut Timing,
     st: &mut EngineState,
     cands: &[InstId],
     input: &RecoverIn<'_>,
@@ -1323,7 +1316,7 @@ fn recover_area(
                 };
                 in_tree_regime(d, &rv, &unit, i, input.gain_target)?
             };
-            if !tree && prov.downsize_fits(&place, i, to, &mut budget, &ctx.env.job)? {
+            if !tree && downsize_fits(prov, &place, i, to, &mut budget, &ctx.env.job)? {
                 saved += area(to) - area(cur);
                 picks.push((i, to));
             }
@@ -1374,7 +1367,7 @@ fn take_back(
     ctx: &mut Ctx,
     an: &mut Analyses,
     mark: sc_kernel::Mark,
-    prov: &mut NetlistTiming,
+    prov: &mut Timing,
     held: &mut [&mut dyn sc_kernel::Rollback],
     code: &Code,
     what: &str,
@@ -1430,8 +1423,8 @@ mod tests {
         assert!(!below_floor(libs, None, cell("nand2_1")));
     }
 
-    fn figures(wns: Option<i64>, tns: i64, violators: u64) -> StepFigures {
-        StepFigures {
+    fn figures(wns: Option<i64>, tns: i64, violators: u64) -> Figures {
+        Figures {
             wns_fixed: wns,
             tns_fixed: tns,
             wns_ps: None,

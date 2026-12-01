@@ -989,7 +989,6 @@ fn m1_ctx() -> sc_kernel::Ctx {
     let mut knobs = sc_api::knob::KnobValues::new();
     let defs = [
         sc_synth::MapKnobs::defs(),
-        sc_synth::ProviderKnobs::defs(),
         sc_synth::knobs::SynthKnobs::defs(),
         sc_timing::TimingKnobs::defs(),
         sc_timing::WireKnobs::defs(),

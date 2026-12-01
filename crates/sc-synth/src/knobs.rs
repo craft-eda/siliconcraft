@@ -129,22 +129,6 @@ sc_api::knobs! {
 }
 
 sc_api::knobs! {
-    /// Knobs of the timing provider of synthesis (`timing::TimingProvider`). Registered by the
-    /// first command that reads them.
-    pub struct ProviderKnobs in "synth.provider" {
-        /// The delay mode: `nldm` the timer on the NLDM tables, `gain` the fitted line at the
-        /// actual gain with an ideal buffer tree above `timing.gain_target`, `nldm_drc` the
-        /// tables after design-rule buffering. Proposed; the default is set by the rank
-        /// correlation of the modes against slack after sizing and after place and route.
-        delay: String = "nldm", one_of("nldm", "gain", "nldm_drc"), proposed, experimental, semantic;
-        /// The wire model: `none` times nets by their pin capacitances and `set_load`; `trial`
-        /// places the cells coarsely (`synth.wire.*`, never committed) and times every net on
-        /// its Steiner tree.
-        wire: String = "none", one_of("none", "trial"), proposed, experimental, semantic;
-    }
-}
-
-sc_api::knobs! {
     /// Knobs of the trial placement behind the wire model `trial` and the command
     /// `place.trial`. Registered by the first command that reads them. The other knobs of the
     /// placement are those of `place.global` and `place.mlg`.

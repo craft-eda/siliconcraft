@@ -6,77 +6,35 @@
 use std::collections::BTreeSet;
 
 use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs;
 use sc_bit::BitIr;
 use sc_check::CheckOpts;
 use sc_core::id::NetId;
 use sc_db::Snapshot;
 use sc_kernel::{Analyses, Lease};
-use sc_kernel::{Ctx, Env};
-use sc_opt::scoped::exclude_marked;
+use sc_kernel::Ctx;
+use sc_opt::remap::exclude_marked;
+use sc_opt::step_model;
 use sc_synth::codes::SYN0507;
-use sc_synth::net_region::{GateInst, design_gates};
+use sc_synth::net_region::design_gates;
 use sc_synth::rewrite::{
     Ended, EngineState, RemapGenerator, RoundError, RoundHooks, Rounds, Selector, fixed_names,
     run_rounds,
 };
-use sc_synth::timing::{BufferedWire, WireModel, wire_model};
-use sc_synth::{CellLine, CutRank, MapKnobs, MapOpts, MatchLib, ProviderKnobs, RegionRun, Relax};
+use sc_synth::{CellLine, CutRank, MapKnobs, MapOpts, MatchLib, RegionRun, Relax};
 
-use sc_opt::provider::{NetlistTiming, ProviderScope};
-
-/// `wire` with the buffered-net model of `timing.buffered` on top, as the timer of the provider
-/// has it.
-fn buffered_wire(
-    env: &Env,
-    libs: &sc_db::LibSet,
-    wire: Box<dyn WireModel>,
-) -> Result<Box<dyn WireModel>, Diagnostic> {
-    let tk = sc_timing::TimingKnobs::from_values(&env.knobs)?;
-    let wk = sc_timing::WireKnobs::from_values(&env.knobs)?;
-    Ok(match sc_opt::buffered::of_knobs(env, libs, &tk, &wk)? {
-        Some((b, _)) => Box::new(BufferedWire::new(wire, b.model)),
-        None => wire,
-    })
-}
-
-/// The slack of each gate of `gates`: the least over its output nets (NaN for a gate none of
-/// whose nets the timer knows).
-fn gate_slacks(
-    prov: &mut NetlistTiming,
-    gates: &[GateInst],
-    job: &sc_kernel::Job,
-) -> Result<Vec<f64>, Diagnostic> {
-    let nets: Vec<NetId> = gates
-        .iter()
-        .flat_map(|g| g.outputs.iter().copied())
-        .collect();
-    let slack = prov.net_slack(&nets, job)?;
-    let mut at = 0;
-    let mut out = Vec::with_capacity(gates.len());
-    for g in gates {
-        let mut s = f64::NAN;
-        for &x in &slack[at..at + g.outputs.len()] {
-            if !x.is_nan() && (s.is_nan() || x < s) {
-                s = x;
-            }
-        }
-        at += g.outputs.len();
-        out.push(s);
-    }
-    Ok(out)
-}
+use sc_timing::Timing;
 
 /// The least finite slack of the gates of the design, in ps.
 pub(crate) fn worst_gate_slack(
-    prov: &mut NetlistTiming,
+    prov: &mut Timing,
     d: &sc_db::Design,
     fixed: &BTreeSet<String>,
     job: &sc_kernel::Job,
 ) -> Result<Option<f64>, Diagnostic> {
     let mut worst: Option<f64> = None;
     for (_, gates) in design_gates(d, fixed)? {
-        for s in gate_slacks(prov, &gates, job)? {
+        let outs: Vec<&[NetId]> = gates.iter().map(|g| g.outputs.as_slice()).collect();
+        for s in prov.inst_slack(&outs, job)? {
             if s.is_finite() {
                 worst = Some(worst.map_or(s, |w: f64| w.min(s)));
             }
@@ -98,7 +56,7 @@ pub(crate) fn prepare(
     an: &mut Analyses,
     snap: &Snapshot,
     bit: &BitIr,
-) -> Result<(Lease<NetlistTiming>, Lease<EngineState>), Diagnostic> {
+) -> Result<(Lease<Timing>, Lease<EngineState>), Diagnostic> {
     let design = &snap.design;
     if design.libs.as_deref().is_none() {
         return Err(Diagnostic::new(
@@ -111,7 +69,7 @@ pub(crate) fn prepare(
     drop(gates_phase);
     let bounds_phase = ctx.env.live.phase("bounds");
     let knobs = ctx.env.knobs.clone();
-    let prov = an.lease::<NetlistTiming>(&ctx.db, &mut ctx.env, ProviderScope::Synth, knobs)?;
+    let prov = an.lease::<Timing>(&ctx.db, &mut ctx.env, (), knobs)?;
     drop(bounds_phase);
     // The marked cells and nets of `set_dont_touch` are no gates of a region.
     let blocked = exclude_marked(&mut st, design, &prov.dont_touch());
@@ -149,17 +107,7 @@ pub(crate) fn run(
         )));
     };
     let env = &ctx.env;
-    let pk = ProviderKnobs::from_values(&env.knobs).map_err(one)?;
-    #[allow(
-        clippy::expect_used,
-        reason = "the knob registry keeps synth.provider.wire to its values"
-    )]
-    let wire = buffered_wire(
-        env,
-        lib_set,
-        wire_model(&pk.wire).expect("a wire model of the knob"),
-    )
-    .map_err(one)?;
+    let wire = step_model::wire();
     let model = CellLine::new(lib_set, lib, map.gain, map.fanout_term);
     let crit = map.scope == "critical";
     let run = RegionRun {
@@ -183,7 +131,7 @@ pub(crate) fn run(
         percent: map.critical_percent,
         range: map.critical_range,
         range_given: env.knobs.is_given("map.critical_range"),
-        model: pk.delay.clone(),
+        model: step_model::NAME.to_owned(),
         measured: None,
     };
     #[allow(

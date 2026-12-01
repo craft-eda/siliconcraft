@@ -5995,6 +5995,7 @@ dependencies = [
  "sc-synth",
  "sc-testdata",
  "sc-text",
+ "sc-timing",
  "sc-verilog",
  "sc-word",
  "sc-worker",

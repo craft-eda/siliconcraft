@@ -87,8 +87,7 @@ pub use gvn::{Gvn, NumberingCounts, gvn};
 pub use insert_ties::{InsertTies, TieFault, TieKnobs, TiesReport};
 pub use knobs::{
     ClockGateKnobs, DatapathKnobs, DftKnobs, EquivPortKnobs, HierKnobs, LogicOptKnobs, MapKnobs,
-    ProviderKnobs, RunSelfCheck, SynthKnobs, WireTrialKnobs, WordPassKnobs, dev_knob_defs,
-    self_check_on,
+    RunSelfCheck, SynthKnobs, WireTrialKnobs, WordPassKnobs, dev_knob_defs, self_check_on,
 };
 pub use logic_opt::{
     AbcExchange, Engine, JobStatus, LogicOpt, LogicOptOpts, OptReport, PlanStats, RefusalStats,
@@ -138,7 +137,7 @@ pub use strash::{Strash, StrashReport};
 pub use techmap::{Techmap, TechmapRefinement, techmap_codes};
 pub use timing::{
     Bounds, DelayMode, LitNets, ModuleNets, NetShape, NetWire, NoWire, PlacedWire, RegionBounds,
-    SpanWire, TimingProvider, TrialWire, WireModel, WlmWire, wire_model,
+    SpanWire, TimingProvider, TrialWire, WireModel, WlmWire, region_times, wire_model,
 };
 pub use tops::{CopyMode, TOPS, Tops, applied_in, blocks_in, is_module_of, word_ids_of};
 pub use uniquify::Uniquify;
