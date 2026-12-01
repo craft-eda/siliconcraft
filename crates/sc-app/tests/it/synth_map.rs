@@ -582,6 +582,8 @@ fn a_scoped_map_covers_with_the_step_model_whatever_map_gain_says() {
             c.env.knobs.mark_given("map.gain");
             knob(&mut c, "map.fanout_term", KnobValue::Bool(false));
             c.env.knobs.mark_given("map.fanout_term");
+            knob(&mut c, "timing.wire", KnobValue::Str("steiner".into()));
+            c.env.knobs.mark_given("timing.wire");
         }
         let _ = emitted(&mut c);
         scoped(&mut c, &reg, "critical", "slack").unwrap();
@@ -599,17 +601,15 @@ fn a_scoped_map_covers_with_the_step_model_whatever_map_gain_says() {
         given, base,
         "a scoped map ignores map.gain and map.fanout_term"
     );
-    assert_eq!(notes.len(), 2, "{notes:?}");
-    assert!(
-        notes[0].contains("fixes `map.gain` at `timing.gain_target` = 4"),
-        "{}",
-        notes[0]
-    );
-    assert!(
-        notes[1].contains("fixes `map.fanout_term` at true"),
-        "{}",
-        notes[1]
-    );
+    assert_eq!(notes.len(), 3, "{notes:?}");
+    // The timer view raises its note first (`prepare`), then the cover its two.
+    for (note, want) in notes.iter().zip([
+        "fixes `timing.wire` at \"none\"",
+        "fixes `map.gain` at `timing.gain_target` = 4",
+        "fixes `map.fanout_term` at true",
+    ]) {
+        assert!(note.contains(want), "{note}");
+    }
 }
 
 #[test]

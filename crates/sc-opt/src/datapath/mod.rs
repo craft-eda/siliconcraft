@@ -457,10 +457,6 @@ impl Datapath<'_> {
         let estimate = env.live.phase("estimate");
         let mut first = trial(env, self.db, an, bit, &lib, libs, &map_opts(&map, 0))?;
         let times = site_times(env, &mut first, &sites)?;
-        // The notes of the timer view, once for the pass (the second trial has the same ones).
-        for n in first.prov.notes().to_vec() {
-            env.emit(n);
-        }
         an.discard(first.prov);
         drop(estimate);
         out.trials = 1;

@@ -72,7 +72,7 @@ pub(crate) fn prepare(
     let knobs = ctx.env.knobs.clone();
     let prov = an.lease::<Timing>(&ctx.db, &mut ctx.env, (), knobs)?;
     drop(bounds_phase);
-    for n in prov.notes().to_vec() {
+    for n in prov.model_notes().to_vec() {
         ctx.env.emit(n);
     }
     // The marked cells and nets of `set_dont_touch` are no gates of a region.

@@ -570,6 +570,7 @@ fn a_given_knob_the_regime_fixes_is_app1439_of_every_view() {
         "the step times with the model `m1`, which fixes `timing.buffered` at \"off\"; the value `on` given for the step is not used".to_owned(),
     ];
     assert_eq!(fixes(&p), want);
+    assert_eq!(p.model_notes().len(), 1, "the regime notes alone");
     let mut t = f.db.begin();
     let top = f.top;
     t.add_net("extra", top).unwrap();

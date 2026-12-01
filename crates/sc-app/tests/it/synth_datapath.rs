@@ -565,6 +565,26 @@ fn each_trial_map_leases_its_timer_view_and_drops_it_after_its_times_are_read() 
     );
 }
 
+/// The trial maps are timed in the gain regime, which fixes `timing.buffered`: a value given for
+/// it is the note `APP1439` once for each trial map (the rounds of the timing remap of a trial
+/// raise the notes of its timer view).
+#[test]
+fn a_given_timing_buffered_is_app1439_for_each_trial_map() {
+    let mut c = marked(&sdc(400), true);
+    knob(&mut c, "timing.buffered", KnobValue::Str("on".into()));
+    c.env.knobs.mark_given("timing.buffered");
+    let _ = emitted(&mut c);
+    let out = datapath(&mut c, 1);
+    assert_eq!(out["trials"], 2, "{out}");
+    let notes: Vec<String> = emitted(&mut c)
+        .into_iter()
+        .filter(|d| d.code().as_str() == "APP1439")
+        .map(|d| d.message)
+        .collect();
+    let one = "the step times with the model `m1`, which fixes `timing.buffered` at \"off\"; the value `on` given for the step is not used";
+    assert_eq!(notes, [one, one]);
+}
+
 /// A step that fails after it leased a timer view leaves none behind.
 #[test]
 fn a_failed_step_drops_the_timer_view_of_its_trial() {

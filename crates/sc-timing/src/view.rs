@@ -380,6 +380,13 @@ impl Timing {
         self.regime
     }
 
+    /// The `APP1439` notes of the regime alone: what a step that reads no other note of the
+    /// timer raises.
+    #[must_use]
+    pub fn model_notes(&self) -> &[Diagnostic] {
+        &self.model_notes
+    }
+
     /// The notes of the view: the `APP1439` notes of its regime (a knob the regime fixes was
     /// given another value), then those of the timer build and update.
     #[must_use]
