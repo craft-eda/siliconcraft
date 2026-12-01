@@ -5182,7 +5182,6 @@ dependencies = [
  "sc-equiv",
  "sc-format",
  "sc-frontend",
- "sc-io",
  "sc-kernel",
  "sc-libbuild",
  "sc-lit",
@@ -5207,7 +5206,6 @@ version = "0.0.0"
 dependencies = [
  "datatest-stable",
  "sc-api",
- "sc-bit",
  "sc-buffer",
  "sc-check",
  "sc-cmd-io",
@@ -8434,7 +8432,6 @@ dependencies = [
  "sc-check",
  "sc-cli",
  "sc-cmd-base",
- "sc-cmd-synth",
  "sc-cmd-timing",
  "sc-cmd-view",
  "sc-core",

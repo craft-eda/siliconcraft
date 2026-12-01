@@ -19,7 +19,6 @@ sc-dft = { path = "../sc-dft" }
 sc-equiv = { path = "../sc-equiv" }
 sc-format = { path = "../sc-format" }
 sc-frontend = { path = "../sc-frontend" }
-sc-io = { path = "../sc-io" }
 sc-kernel = { path = "../sc-kernel" }
 sc-opt = { path = "../sc-opt" }
 sc-pass = { path = "../sc-pass" }
