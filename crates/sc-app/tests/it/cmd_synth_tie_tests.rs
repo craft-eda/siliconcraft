@@ -121,13 +121,6 @@ fn netlist(reg: &Registry, dir: &std::path::Path, lib: &str, text: &str) -> Ctx 
         20,
         Point { x: 460, y: 0 },
     );
-    // The cells of these netlists have no readers; the stage `ties` must keep them.
-    let insts = t.design().insts.len();
-    for i in (0..insts).map(sc_core::id::InstId::new) {
-        if t.design().insts.is_alive(i) {
-            t.set_inst_keep(i, true).unwrap();
-        }
-    }
     let _ = t.commit("floorplan");
     let _ = ctx.env.events.take_sorted();
     ctx
@@ -166,40 +159,6 @@ fn constant_pins(ctx: &Ctx) -> usize {
         .sum()
 }
 
-/// One mark: a kept instance that a later `set_dont_touch ... false` of the constraints unmarks
-/// is removed by the stage as an unread instance, and without the command it stays. The marks
-/// are those of the timer (`sc_timing::ctx::dont_touch_marks`), the same set as in every step
-/// that edits the netlist.
-#[test]
-fn a_later_unmark_of_a_kept_instance_lets_the_stage_remove_it() {
-    let reg = standard();
-    let dir = tempfile::tempdir().unwrap();
-    let lib = sclib(&reg, dir.path(), "hd.sclib");
-    // `u3` reads only constants and nothing reads it; `netlist` gives every instance the keep flag.
-    let mut kept = netlist(&reg, dir.path(), &lib, LITERALS_V);
-    assert_eq!(ties(&reg, &mut kept).unwrap()["unread_instances"], 0);
-    let mut ctx = netlist(&reg, dir.path(), &lib, LITERALS_V);
-    // The timer that resolves the constraints reads the timing and wire knobs.
-    for d in sc_timing::TimingKnobs::defs()
-        .into_iter()
-        .chain(sc_timing::WireKnobs::defs())
-    {
-        ctx.env.knobs.insert(d.name, d.default);
-    }
-    let sdc = dir.path().join("unmark.sdc");
-    std::fs::write(&sdc, "set_dont_touch [get_cells u3] false\n").unwrap();
-    run(&reg, "io.read_sdc", &mut ctx, json!({"files": [sdc]})).unwrap();
-    let _ = ctx.env.events.take_sorted();
-    let out = ties(&reg, &mut ctx).unwrap();
-    assert_eq!(out["unread_instances"], 1, "{out}");
-    let notes = events(&mut ctx);
-    let note = notes
-        .iter()
-        .find(|n| n.code().as_str() == "SYN1608")
-        .unwrap_or_else(|| panic!("{notes:?}"));
-    assert!(note.message.contains("u3"), "{}", note.message);
-}
-
 #[test]
 fn verilog_constants_reach_def() {
     let reg = standard();
@@ -216,7 +175,6 @@ fn verilog_constants_reach_def() {
     assert_eq!(
         out,
         json!({
-            "unread_instances": 0,
             "ties_low": 1,
             "ties_high": 1,
             "ties_both": 1,
@@ -322,40 +280,6 @@ fn sky130_tie_cell_in_the_knob_is_app0901() {
     );
     let out = ties(&reg, &mut ctx).unwrap();
     assert_eq!(out["cell_low"], "sky130_fd_sc_hd__conb_1");
-}
-
-/// The stage `ties` takes back the removal of the unread instances when the tie cells fail (the
-/// command `synth.insert_ties` takes its own mark, and `synthesize` takes one around its stages): the library has no usable tie cell, and the instance that nothing reads is still
-/// there afterwards.
-#[test]
-fn a_failed_tie_stage_leaves_the_unread_instances_in_place() {
-    let reg = standard();
-    let dir = tempfile::tempdir().unwrap();
-    let lib = sclib(&reg, dir.path(), "hd.sclib");
-    let mut ctx = netlist(&reg, dir.path(), &lib, LITERALS_V);
-    // `u3` reads only constants and nothing reads it: without the keep flag the pass removes it.
-    let mut t = ctx.db.begin();
-    let u3 = (0..t.design().insts.len())
-        .map(sc_core::id::InstId::new)
-        .find(|&i| t.name(*t.design().insts.name.get(i.raw())) == "u3")
-        .unwrap();
-    t.set_inst_keep(u3, false).unwrap();
-    let _ = t.commit("unkeep");
-    ctx.env.knobs.insert(
-        "synth.dont_use".into(),
-        KnobValue::List(vec!["sky130_fd_sc_hd__conb_?".to_owned()]),
-    );
-    let live = |c: &Ctx| {
-        let snap = c.db.snapshot();
-        let d = &snap.design;
-        (0..d.insts.len())
-            .filter(|&i| *d.insts.alive.get(i))
-            .count()
-    };
-    let before = live(&ctx);
-    let e = ties(&reg, &mut ctx).unwrap_err();
-    assert_eq!(e.code().as_str(), "APP0901", "{e:?}");
-    assert_eq!(live(&ctx), before, "the removal of `u3` is taken back");
 }
 
 #[test]

@@ -376,9 +376,8 @@ fn flops_that_stay_on_a_gated_clock_are_counted_by_reason_and_module() {
 }
 
 /// The gate edit removes the gate AND and its latch and no register: a kept flop stays with its
-/// enable, and so does a flop that nothing reads and the RTL does not keep (`dce` and
-/// `netlist_dce` remove unread flops, on the golden copy and the imported one alike, so the map
-/// does not).
+/// enable, and so does a flop that nothing reads and the RTL does not keep (`dce` removes
+/// unread flops, on the golden copy and the imported one alike, so the map does not).
 #[test]
 fn the_gate_edit_removes_the_gate_and_its_latch_and_no_register() {
     let mut f = fx();

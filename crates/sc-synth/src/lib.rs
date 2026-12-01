@@ -41,7 +41,6 @@ pub mod lower_pass;
 pub mod map;
 pub mod matchlib;
 pub mod netlist;
-pub mod netlist_dce;
 mod passes;
 pub mod seq_constprop;
 pub mod stats;
@@ -120,7 +119,6 @@ pub use matchlib::{
     RegionBuffer, ScanMux, best_tie, tie_cell, tie_output, usable,
 };
 pub use netlist::{NetlistRefinement, NetlistSubject, netlist_codes, with_subject};
-pub use netlist_dce::{NetlistDce, NetlistDceFault, NetlistDceRefinement, NetlistDceReport};
 pub use progress::{CheckProgress, LiveProgress};
 pub use resource_share::{ExclusiveCounts, ResourceShare, ShareOpts, resource_share};
 pub use scan_pass::{Scan, ScanPorts, ScanSelect};

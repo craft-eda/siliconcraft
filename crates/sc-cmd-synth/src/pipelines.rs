@@ -17,9 +17,9 @@ use crate::remove_unread::RemoveUnreadCmd;
 use crate::tie::InsertTiesCmd;
 use crate::uniquify::UniquifyCmd;
 use sc_synth::{
-    Canonicalize, ClockGating, Dce, FfExtract, Gvn, InsertTies, LogicOpt, Lower, NetlistDce,
-    ResourceShare, Scan, Scorr, SeqConstprop, Techmap, Uniquify, WidthReduce, netlist_codes,
-    runner_codes, techmap_codes,
+    Canonicalize, ClockGating, Dce, FfExtract, Gvn, InsertTies, LogicOpt, Lower, ResourceShare,
+    Scan, Scorr, SeqConstprop, Techmap, Uniquify, WidthReduce, netlist_codes, runner_codes,
+    techmap_codes,
 };
 
 /// The default pipeline of every command of this crate that runs passes.
@@ -97,7 +97,7 @@ pub static PIPELINES: &[HostedPipeline] = &[
         command: "synthesize",
         stage: "ties",
         meta: Some(|| InsertTiesCmd.meta()),
-        passes: &[NetlistDce::META, InsertTies::META],
+        passes: &[InsertTies::META],
         subject: netlist_codes,
     },
 ];

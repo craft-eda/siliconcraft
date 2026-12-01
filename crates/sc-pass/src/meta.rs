@@ -26,9 +26,6 @@ pub enum OutputBy {
         /// The full name of the knob.
         patterns: &'static str,
     },
-    /// By a scan of the input and the output for the property the pass guarantees (no pattern
-    /// and no budget): there is no knob.
-    Scan,
     /// By a proof within a conflict budget; `conflicts` is the knob that gives it.
     Prove {
         /// The full name of the knob.
@@ -276,7 +273,7 @@ impl PassMeta {
                 by: OutputBy::Prove { conflicts },
             }
             | CheckKind::Claims { conflicts, .. } => Some(conflicts),
-            CheckKind::Output { by: OutputBy::Scan } | CheckKind::Exempt { .. } => None,
+            CheckKind::Exempt { .. } => None,
         }
     }
 }

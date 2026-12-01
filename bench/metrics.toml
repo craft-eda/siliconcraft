@@ -1341,14 +1341,6 @@ digits = 1
 better = "none"
 
 [[metric]]
-key = "ties.unread_instances"
-stage = "synth"
-label = "ties: unread instances removed"
-unit = ""
-digits = 0
-better = "none"
-
-[[metric]]
 key = "ties.ties_low"
 stage = "synth"
 label = "ties: ties low"

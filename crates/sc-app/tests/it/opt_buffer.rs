@@ -311,7 +311,6 @@ fn clock_and_constant_nets_are_skipped_with_their_notes() {
     c.env
         .knobs
         .insert("tie.max_fanout".into(), KnobValue::Int(300));
-    super::synth_check::keep_all(&mut c);
     call(
         &reg,
         &mut c,

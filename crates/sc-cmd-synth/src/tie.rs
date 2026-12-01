@@ -14,9 +14,7 @@ use sc_api::knob::Knobs as _;
 use sc_db::PlaceStatus;
 use sc_kernel::Ctx;
 use sc_pass::run_pass;
-use sc_synth::{
-    InsertTies, NetlistDce, NetlistDceRefinement, NetlistRefinement, TieKnobs, with_subject,
-};
+use sc_synth::{InsertTies, NetlistRefinement, TieKnobs, with_subject};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -36,10 +34,6 @@ pub(crate) struct InsertTiesParams {}
 /// The output of the `ties` stage.
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct TiesInserted {
-    /// The number of instances that nothing read, removed before the tie cells (the pass
-    /// `netlist_dce`; an instance with `(* keep *)` or `set_dont_touch`, and what it reads,
-    /// stays).
-    pub unread_instances: u32,
     /// The number of tie cells added for constant 0.
     pub ties_low: u32,
     /// The number of tie cells added for constant 1.
@@ -60,9 +54,8 @@ pub(crate) struct TiesInserted {
 
 impl TiesInserted {
     /// The output of a step that added nothing.
-    fn none(unread_instances: u32, netlist: Option<NetlistStats>) -> Self {
+    fn none(netlist: Option<NetlistStats>) -> Self {
         TiesInserted {
-            unread_instances,
             ties_low: 0,
             ties_high: 0,
             ties_both: 0,
@@ -117,7 +110,7 @@ impl Command<Ctx> for InsertTiesCmd {
             New cells are unplaced. Names are `tie_lo_<k>` and `tie_hi_<k>` per module, and `tie_both_<k>` for a cell that serves both values, with the nets `tie_both_<k>_lo_net` and `tie_both_<k>_hi_net`. A constant net with a driver is an error, and so is a missing tie cell. Running it again changes nothing. The statistics in the output count every module instance, and `logic_depth` is the largest depth of one module: paths that cross a module boundary are not followed.",
         )
         .with_see_also(&["synthesize", "io.read_verilog", "place.global"])
-        .with_diagnostics(&["APP0901", "APP0902", "APP0903", "APP0904", "APP0905", "APP0906", "SYN0303", "SYN1601", "SYN1602", "SYN1603", "SYN1604", "SYN1608"])
+        .with_diagnostics(&["APP0901", "APP0902", "APP0903", "APP0904", "APP0905", "APP0906", "SYN0303", "SYN1601", "SYN1602", "SYN1603", "SYN1604"])
         .with_phases(&["plan"])
         .with_optional_phases(&["apply"])
         .with_undoable(true)
@@ -130,48 +123,14 @@ impl Command<Ctx> for InsertTiesCmd {
 
     fn run(&self, ctx: &mut Ctx, _: InsertTiesParams) -> Result<TiesInserted, Diagnostic> {
         ctx.env.job.check()?;
-        // The removal of the unread instances commits before the tie cells. A failure of the
-        // stage takes it back through the analyses manager, as `synthesize` does for its stages.
-        let start = ctx.env.analyses.mark(&mut ctx.db, &mut []);
-        match stage(ctx) {
-            Ok(out) => {
-                ctx.env.analyses.release(&mut ctx.db, start, &mut [])?;
-                Ok(out)
-            }
-            Err(mut e) => {
-                if let Err(u) = ctx.env.analyses.back_to(&mut ctx.db, start, &mut []) {
-                    e.message = format!(
-                        "{} (and the removal of the unread instances could not be taken back: {})",
-                        e.message, u.message
-                    );
-                }
-                ctx.env.analyses.fail();
-                Err(e)
-            }
-        }
-    }
-}
-
-/// The body of `synth.insert_ties`: the pass `netlist_dce`, then the tie cells.
-fn stage(ctx: &mut Ctx) -> Result<TiesInserted, Diagnostic> {
-    {
         // The pipeline of the step may leave the pass out; its options win over the knobs of the
         // step for this pass only.
-        let unread_instances = if ctx
-            .env
-            .pipeline_plan(&[NetlistDce::META.name])
-            .has(NetlistDce::META.name)
-        {
-            remove_unread(ctx)?
-        } else {
-            0
-        };
         if !ctx
             .env
             .pipeline_plan(&[InsertTies::META.name])
             .has(InsertTies::META.name)
         {
-            return Ok(TiesInserted::none(unread_instances, netlist_stats(&ctx.db)));
+            return Ok(TiesInserted::none(netlist_stats(&ctx.db)));
         }
         let mut pass = InsertTies::default();
         let values = ctx.env.pass_knobs(InsertTies::META.name);
@@ -200,7 +159,6 @@ fn stage(ctx: &mut Ctx) -> Result<TiesInserted, Diagnostic> {
             }
         }
         Ok(TiesInserted {
-            unread_instances,
             ties_low: r.ties_low,
             ties_high: r.ties_high,
             ties_both: r.ties_both,
@@ -210,24 +168,4 @@ fn stage(ctx: &mut Ctx) -> Result<TiesInserted, Diagnostic> {
             netlist: netlist_stats(&ctx.db),
         })
     }
-}
-
-/// Runs the pass `netlist_dce` on the netlist of `ctx`: the instances that nothing reads go, the
-/// kept (`(* keep *)`) and don't-touch ones stay with what they read. Returns the number removed.
-fn remove_unread(ctx: &mut Ctx) -> Result<u32, Diagnostic> {
-    let marks = sc_timing::ctx::dont_touch_marks(ctx)?;
-    let mut pass = NetlistDce::new(marks.clone());
-    let check = NetlistDceRefinement::new(marks);
-    let values = ctx.env.pass_knobs(NetlistDce::META.name);
-    {
-        let guard = PassKnobs::swap(&mut ctx.env, values);
-        let env = &mut *guard.env;
-        with_subject(&mut ctx.db, |subject| {
-            run_pass(env, &mut pass, subject, &check)
-        })?;
-    }
-    for note in pass.report.notes() {
-        ctx.env.emit(note);
-    }
-    Ok(pass.report.instances())
 }

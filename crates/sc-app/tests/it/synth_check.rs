@@ -175,20 +175,6 @@ pub(crate) fn stage(
     Ok(out[name].clone())
 }
 
-/// Gives every live instance the keep flag: a hand-written netlist whose cells nothing reads and
-/// that the stage `ties` must not remove (`netlist_dce` leaves a kept instance alone).
-pub(crate) fn keep_all(c: &mut Ctx) {
-    let snap = c.db.snapshot();
-    let d = &snap.design;
-    let mut t = c.db.begin();
-    for i in (0..d.insts.len()).map(InstId::new) {
-        if d.insts.is_alive(i) {
-            t.set_inst_keep(i, true).unwrap();
-        }
-    }
-    let _ = t.commit("keep all");
-}
-
 /// Gives the instances `names` the keep flag (`(* keep *)` in the RTL): the one mark that every
 /// step reads like `set_dont_touch`. Used by the honour-the-mark tests.
 pub(crate) fn keep(c: &mut Ctx, names: &[&str]) {
