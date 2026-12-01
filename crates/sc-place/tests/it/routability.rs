@@ -13,6 +13,8 @@
     reason = "tests; hand values compared exactly, bit vectors compared without printing"
 )]
 
+use std::fmt::Write as _;
+
 use crate::common;
 
 use common::{design, model, synthetic};
@@ -2039,4 +2041,102 @@ fn going_back_to_a_pass_brings_back_its_shape_sizes_and_target() {
     // And the state before the first pass has no shape.
     apply(&mut h.d, &h.m, &st);
     assert_eq!(h.d.shape(), [] as [f64; 0]);
+}
+
+/// A mixed-size design whose macros are fixed where the first placement left them: the macro
+/// nodes are terminals with places on rows and sites, spread over the core.
+fn fixed_macros(n: usize, macros: usize) -> PlaceModel {
+    let mut parts = common::synthetic_mixed(n, macros, 11);
+    let side: i32 = parts
+        .scl
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("SubrowOrigin : 0 NumSites :"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let macro_index = |name: &str| name.strip_prefix('m').and_then(|k| k.parse::<usize>().ok());
+    let mut nodes = String::new();
+    for l in parts.nodes.lines() {
+        let name = l.split_whitespace().next().unwrap_or("");
+        nodes.push_str(l);
+        if macro_index(name).is_some() {
+            nodes.push_str("\tterminal");
+        }
+        nodes.push('\n');
+    }
+    let nodes = nodes.replace(
+        "NumTerminals : 16",
+        &format!("NumTerminals : {}", 16 + macros),
+    );
+    let mut pl = String::new();
+    for l in parts.pl.lines() {
+        let name = l.split_whitespace().next().unwrap_or("");
+        if let Some(k) = macro_index(name) {
+            let k = i32::try_from(k).unwrap();
+            let x = 4 + (k % 2) * (side / 2);
+            let y = 8 + (k / 2) * (side / 4);
+            writeln!(pl, "{name} {x} {} : N /FIXED", y - y % 4).unwrap();
+        } else {
+            pl.push_str(l);
+            pl.push('\n');
+        }
+    }
+    parts.nodes = nodes;
+    parts.pl = pl;
+    model(&design(&parts)).0
+}
+
+#[test]
+fn the_passes_run_among_fixed_macros_and_inflate_standard_cells_only() {
+    let m = fixed_macros(3000, 4);
+    // `multi_row` is for movable objects only: a fixed macro is a fixed object taller than a row.
+    let tall: Vec<usize> = (0..m.objs.len())
+        .filter(|&i| m.objs.size(i, m.objs.orient[i]).1 > m.rows.height)
+        .collect();
+    assert_eq!(tall.len(), 4);
+    assert!(
+        tall.iter()
+            .all(|&i| !m.objs.movable[i] && !m.objs.multi_row[i])
+    );
+    let map = calibrated(&m, 12, 0.8);
+    let k = rounds_knobs();
+    let (_, iters, diags) = run_rounds(&m, &map, &k, 2);
+    assert!(iters > 10);
+    assert!(passes_of(&diags) >= 2, "{diags:?}");
+    assert!(added_percent(&diags) > 0.0, "{diags:?}");
+    assert!(diags.iter().all(|d| d.code().as_str() != "PLC0410"));
+    // The macros stay where they are.
+    let r = run_at(2, || {
+        let mut env = Env {
+            step: "gp".into(),
+            seed: 3,
+            ..Env::default()
+        };
+        routable(&m, Init::Center, &k, None, &map, &mut env).unwrap()
+    })
+    .unwrap();
+    for &i in &tall {
+        assert_eq!(r.x[i], f64::from(m.objs.at[i].x));
+        assert_eq!(r.y[i], f64::from(m.objs.at[i].y));
+    }
+}
+
+#[test]
+fn passes_among_fixed_macros_do_not_depend_on_the_thread_count() {
+    let m = fixed_macros(3000, 4);
+    let map = calibrated(&m, 12, 0.8);
+    let k = rounds_knobs();
+    let one = run_rounds(&m, &map, &k, 1);
+    assert!(passes_of(&one.2) >= 2);
+    assert!(one.0 == run_rounds(&m, &map, &k, 8).0, "8 threads");
+}
+
+#[test]
+fn passes_with_a_movable_macro_are_plc0410() {
+    let m = model(&design(&common::synthetic_mixed(500, 4, 3))).0;
+    let map = flat(grid_of(&m, 12), 1 << 20);
+    let mut env = Env::default();
+    let e = routable(&m, Init::Center, &rounds_knobs(), None, &map, &mut env).unwrap_err();
+    assert_eq!(e.code().as_str(), "PLC0410");
 }

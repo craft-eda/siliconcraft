@@ -92,8 +92,8 @@
 //! - `gpl` rounds the sides to whole units; we keep them real. A removed filler has size 0
 //!   instead of leaving the variable list, so the vectors of a paused state stay valid; it has no
 //!   charge and no force.
-//! - The ratio is by the tile of the cell centre. Fixed objects and macros are never inflated;
-//!   the mixed-size flow does not run passes.
+//! - The ratio is by the tile of the cell centre. Fixed objects and fixed macros are never inflated;
+//!   a movable macro is refused (`PLC0410`), so the mixed-size flow does not run passes.
 //!
 //! # Cost, parallelism and memory
 //!

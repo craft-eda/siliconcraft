@@ -317,17 +317,20 @@ const FIRST_PLACEMENT_KNOBS: [(&str, f64); 1] = [("place.global.overflow_stop", 
 /// design page).
 /// The step knob of the second global placement (`global`) that turns on cell inflation by the
 /// congestion of the routing grid of the kit, for a kit with routing data and a variant without
-/// memory macros ([`routability`]). With it ibex.full sky130 has 94 % less global routing
+/// movable memory macros ([`routability`]). With it ibex.full sky130 has 94 % less global routing
 /// overflow and 35 % fewer first-pass detailed violations for 6 % more HPWL; a design whose RUDY
 /// congestion is below the target (ibex.minimal on both kits) places as before, bit for bit
 /// (measured on the global placement design page).
 const ROUTABILITY_KNOB: &str = "place.routability.enabled";
 
 /// Whether the second global placement of the variant gets the routing grid of the kit for
-/// `place.routability` (params `tile_um`, `min_layer`, `max_layer` of `route.global`). Not for a
-/// variant with memory macros: mixed-size placement has no inflation rounds.
+/// `place.routability` (params `tile_um`, `min_layer`, `max_layer` of `route.global`). Every
+/// variant gets it, with memory macros too: the macros are fixed in the second placement (placed
+/// before it by the macro placer or a DEF), so the rounds inflate standard cells only, and the
+/// capacity map has the obstructions of the macros. Not the mixed-size flow
+/// (`--macro-placer mixed`), whose macros are movable there (`PLC0410`).
 fn routability(fp: &FloorplanRecord) -> bool {
-    fp.macros.is_none()
+    fp.macro_flow() != MacroFlow::Mixed
 }
 
 const FIRST_PLACEMENT_MACRO_KNOBS: [(&str, f64); 1] = [("place.global.cgp_overflow_stop", 0.5)];
@@ -4128,6 +4131,45 @@ mod tests {
                 });
             }
         }
+    }
+
+    /// The second global placement of a variant with fixed memory macros runs the inflation
+    /// rounds on the routing grid of the kit; the mixed-size flow, whose macros are movable
+    /// there, does not (`PLC0410`).
+    #[test]
+    fn the_second_placement_inflates_cells_among_fixed_macros_only() {
+        let grid = RouteGrid {
+            tile_um: 6.9,
+            min_layer: "met1".into(),
+            max_layer: "met5".into(),
+            reserve: None,
+        };
+        let io = crate::pulp::kit::IoLayers {
+            horizontal: vec!["met3".into()],
+            vertical: vec!["met2".into()],
+        };
+        let global = |placer: Option<&str>| {
+            let mut fp = FloorplanRecord::new("unithd", 0.6, &io, &[], &[]);
+            fp.macros = Some(MacroRecord {
+                halo_um: 2.0,
+                lefs: Vec::new(),
+                libertys: Vec::new(),
+                placement: None,
+                placer: placer.map(str::to_owned),
+                channel_um: Some([80.0, 80.0]),
+            });
+            let text = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), None, Some(&grid)).unwrap();
+            let at = text.find("path = \"global\"").unwrap();
+            let block = &text[at..];
+            let block = &block[..block.find("[[step]]").unwrap_or(block.len())];
+            block.to_owned()
+        };
+        let fixed = global(Some("hier"));
+        assert!(fixed.contains("place.routability.enabled"), "{fixed}");
+        assert!(fixed.contains("tile_um"), "{fixed}");
+        let mixed = global(None);
+        assert!(!mixed.contains("place.routability.enabled"), "{mixed}");
+        assert!(!mixed.contains("tile_um"), "{mixed}");
     }
 
     #[test]
