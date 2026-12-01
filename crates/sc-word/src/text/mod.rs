@@ -56,6 +56,7 @@ pub(crate) fn dialect() -> Dialect {
         syntax: WRD0201,
         tilde: false,
         arrow: false,
+        angle: true,
     }
 }
 

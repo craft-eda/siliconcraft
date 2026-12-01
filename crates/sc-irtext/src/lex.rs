@@ -14,6 +14,9 @@ pub struct Dialect {
     pub tilde: bool,
     /// Whether `->` is a token.
     pub arrow: bool,
+    /// Whether `!`, `<` and `>` are tokens (the angle brackets of a type such as
+    /// `!array<4 x i8>`).
+    pub angle: bool,
 }
 
 /// One token.
@@ -51,6 +54,12 @@ pub enum Tok {
     Tilde,
     /// `->`, only in a dialect that has it.
     Arrow,
+    /// `!`, only in a dialect that has angle brackets.
+    Bang,
+    /// `<`, only in a dialect that has angle brackets.
+    Lt,
+    /// `>`, only in a dialect that has angle brackets.
+    Gt,
     /// The end of a line.
     Newline,
     /// The end of the text.
@@ -135,6 +144,14 @@ pub fn lex(src: &str, dia: &Dialect) -> Result<Vec<Token>, TextError> {
             b'~' if dia.tilde => {
                 i += 1;
                 Tok::Tilde
+            }
+            b'!' | b'<' | b'>' if dia.angle => {
+                i += 1;
+                match c {
+                    b'!' => Tok::Bang,
+                    b'<' => Tok::Lt,
+                    _ => Tok::Gt,
+                }
             }
             b'-' if dia.arrow && b.get(i + 1) == Some(&b'>') => {
                 i += 2;
@@ -273,7 +290,7 @@ fn string(src: &str, start: usize, d: &Dialect) -> Result<(String, usize), TextE
 }
 
 /// Checks the spaces of the canonical form: no space before `,`, `)`, `..` and the line end
-/// or after `(`, `..` and `~`, one space elsewhere, and two spaces of indent inside a block.
+/// or after `(`, `..` and `~`, none before `<` and `>` and after `!` and `<`, one space elsewhere, and two spaces of indent inside a block.
 ///
 /// # Errors
 /// The syntax code of `d` at the first token with another gap.
@@ -291,8 +308,13 @@ pub fn check_layout(toks: &[Token], d: &Dialect) -> Result<(), TextError> {
             }
             if in_block { 2 } else { 0 }
         } else {
-            let tight = matches!(t.tok, Tok::Comma | Tok::RParen | Tok::DotDot | Tok::Newline)
-                || matches!(prev, Some(Tok::LParen | Tok::DotDot | Tok::Tilde));
+            let tight = matches!(
+                t.tok,
+                Tok::Comma | Tok::RParen | Tok::DotDot | Tok::Newline | Tok::Lt | Tok::Gt
+            ) || matches!(
+                prev,
+                Some(Tok::LParen | Tok::DotDot | Tok::Tilde | Tok::Bang | Tok::Lt)
+            );
             u32::from(!tight)
         };
         if t.gap != want {

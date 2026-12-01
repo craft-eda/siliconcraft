@@ -43,6 +43,7 @@ pub(crate) fn dialect() -> Dialect {
         syntax: BIT0601,
         tilde: true,
         arrow: true,
+        angle: false,
     }
 }
 

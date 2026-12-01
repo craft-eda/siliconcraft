@@ -15,6 +15,7 @@ fn plain() -> Dialect {
         syntax: SYN,
         tilde: false,
         arrow: false,
+        angle: false,
     }
 }
 
@@ -23,6 +24,7 @@ fn full() -> Dialect {
         syntax: SYN,
         tilde: true,
         arrow: true,
+        angle: true,
     }
 }
 
@@ -91,6 +93,43 @@ fn tilde_and_arrow_belong_to_a_dialect() {
     // A lone minus is not an arrow even where arrows exist.
     let (_, msg, s, e) = lex_error("a - b\n", &full());
     assert_eq!((msg.as_str(), s, e), ("unexpected character", 2, 3));
+}
+
+#[test]
+fn angle_brackets_belong_to_a_dialect() {
+    assert_eq!(
+        kinds("!array<4 x i8>\n", &full()),
+        [
+            Tok::Bang,
+            Tok::Ident,
+            Tok::Lt,
+            Tok::Dec(4),
+            Tok::Ident,
+            Tok::Ident,
+            Tok::Gt,
+            Tok::Newline,
+            Tok::Eof
+        ]
+    );
+    for src in ["!a\n", "<a\n", "a>\n"] {
+        let (code, msg, _, _) = lex_error(src, &plain());
+        assert_eq!(
+            (code.as_str(), msg.as_str()),
+            ("TST0001", "unexpected character")
+        );
+    }
+    // The layout: no space after `!` and `<`, none before `<` and `>`, one elsewhere.
+    for (src, ok) in [
+        ("a : !array<4 x i8>\n", true),
+        ("a : ! array<4 x i8>\n", false),
+        ("a : !array <4 x i8>\n", false),
+        ("a : !array< 4 x i8>\n", false),
+        ("a : !array<4 x i8 >\n", false),
+        ("a : !array<4  x i8>\n", false),
+    ] {
+        let toks = lex(src, &full()).unwrap();
+        assert_eq!(check_layout(&toks, &full()).is_ok(), ok, "{src}");
+    }
 }
 
 #[test]
