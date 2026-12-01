@@ -899,7 +899,7 @@ pub(in crate::map) fn delay_cover<C: CostModel + ?Sized>(
         Timing::no_delay,
     )?;
     let mut cover = c.cover;
-    crate::map::fold::fold_constant_pins(&mut cover, input.lib);
+    crate::map::fold::fold_constant_pins(&mut cover, input.lib, &input.external_reads());
     let cell_area = cover.area;
     Ok(CoverResult {
         cover,

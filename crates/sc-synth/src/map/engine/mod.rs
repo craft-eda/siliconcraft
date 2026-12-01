@@ -37,6 +37,20 @@ use super::objective::area_cover;
 use super::timed::{DelayInputs, delay_cover};
 use crate::matchlib::{FlopTwin, MatchLib};
 
+impl CoverInput<'_> {
+    /// The literals that the consumers outside the cover read: the demands and both phases of
+    /// each role node.
+    pub(in crate::map) fn external_reads(&self) -> Vec<Lit> {
+        let mut v = self.demands.to_vec();
+        for &n in self.role_nodes {
+            let node = sc_bit::NodeId::new(n);
+            v.push(Lit::new(node, false));
+            v.push(Lit::new(node, true));
+        }
+        v
+    }
+}
+
 /// What every engine reads, made once per module.
 #[derive(Clone, Copy)]
 pub struct CoverInput<'a> {

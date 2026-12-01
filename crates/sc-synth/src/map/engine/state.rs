@@ -137,7 +137,7 @@ pub(in crate::map) fn cover_with<O: Objective<Value = f64, Mark = ()>>(
 ) -> Result<CoverResult, Diagnostic> {
     let c = cover_run(&input.run(), obj, mode)?;
     let mut cover = c.cover;
-    crate::map::fold::fold_constant_pins(&mut cover, input.lib);
+    crate::map::fold::fold_constant_pins(&mut cover, input.lib, &input.external_reads());
     let cell_area = cover.area;
     Ok(CoverResult {
         cover,

@@ -16,7 +16,9 @@
 //! a wire reads its target, so each literal that a gate, a wire or a consumer reads stays driven.
 //! A gate that no cell of the left function implements without a negation stays as it is; so does
 //! a gate with several outputs or with copies, and a gate on or after a connection loop, which is
-//! never visited in order. No cover has a loop: a debug build asserts it here, and the read-back
+//! never visited in order. A fold can drop a pin the function no longer depends on (an `a21oi`
+//! with a constant 0 on `A2` no longer reads `A1`): the gate that only that pin read, and what only
+//! it read, are removed ([`remove_orphans`]), so the cover has no unread gate. No cover has a loop: a debug build asserts it here, and the read-back
 //! check of the written netlist refuses one (`SYN0517`).
 
 use std::collections::BTreeMap;
@@ -38,7 +40,7 @@ fn constant(l: Lit) -> Option<bool> {
 /// is the whole design, and so is this): one sort of the outputs of the cover and one binary
 /// search per pin, linear in the cover up to the logarithm of the sort; memory is one entry per
 /// output and pin.
-pub(crate) fn fold_constant_pins(cover: &mut Cover, lib: &MatchLib) -> u32 {
+pub(crate) fn fold_constant_pins(cover: &mut Cover, lib: &MatchLib, roots: &[Lit]) -> u32 {
     // A gate takes a constant pin only from a constant leaf or a gate folded to a constant, so a
     // cover without one has nothing to fold.
     if !cover
@@ -59,6 +61,8 @@ pub(crate) fn fold_constant_pins(cover: &mut Cover, lib: &MatchLib) -> u32 {
     // does not depend on the order of the visit.
     let mut delta: Vec<Option<f64>> = vec![None; gates.len()];
     let mut wires: Vec<(Lit, Lit)> = Vec::new();
+    // The inputs that a changed gate no longer reads: their drivers may be read by nothing now.
+    let mut dropped: Vec<Lit> = Vec::new();
     for (at, &i) in order.gates.iter().enumerate() {
         let g = &mut gates[i];
         for l in &mut g.inputs {
@@ -82,6 +86,7 @@ pub(crate) fn fold_constant_pins(cover: &mut Cover, lib: &MatchLib) -> u32 {
             Fold::Keep => {}
             Fold::Wire(to) => {
                 changed += 1;
+                dropped.extend(g.inputs.iter().copied());
                 delta[i] = Some(-lib.cell_area(g.cell).unwrap_or(0.0));
                 subst.insert(g.root.raw(), to);
                 wires.push((g.root, to));
@@ -89,6 +94,7 @@ pub(crate) fn fold_constant_pins(cover: &mut Cover, lib: &MatchLib) -> u32 {
             }
             Fold::Cell(cell, inputs) => {
                 changed += 1;
+                dropped.extend(g.inputs.iter().filter(|l| !inputs.contains(l)).copied());
                 delta[i] =
                     Some(lib.cell_area(cell).unwrap_or(0.0) - lib.cell_area(g.cell).unwrap_or(0.0));
                 g.cell = cell;
@@ -112,7 +118,79 @@ pub(crate) fn fold_constant_pins(cover: &mut Cover, lib: &MatchLib) -> u32 {
     }
     cover.wires.extend(wires);
     cover.wires.sort_by_key(|w| w.0.raw());
+    remove_orphans(cover, lib, roots, &dropped);
     changed
+}
+
+/// Removes the gates that nothing reads any more because a fold dropped the pin that read them,
+/// and the gates only they read. A gate goes only when a dropped pin led to it (a gate that the
+/// cover made unread is not this function's to judge) and no gate, no wire and none of `roots`
+/// (the literals that the consumers outside the cover read: the demands and the role nodes)
+/// reads it. A gate with copies stays.
+///
+/// Serial, linear in the gates (a map from output literal to gate, two walks over the inputs).
+fn remove_orphans(cover: &mut Cover, lib: &MatchLib, roots: &[Lit], dropped: &[Lit]) {
+    if dropped.is_empty() {
+        return;
+    }
+    let mut drv: BTreeMap<u32, usize> = BTreeMap::new();
+    for (i, g) in cover.gates.iter().enumerate() {
+        if g.copy == 0 {
+            for r in g.roots() {
+                drv.insert(r.raw(), i);
+            }
+        }
+    }
+    let gate_of = |c: &Cover, l: Lit| drv.get(&c.driver(l).raw()).copied();
+    // The gates that a dropped pin led to, through their inputs.
+    let mut cand = vec![false; cover.gates.len()];
+    let mut stack: Vec<usize> = dropped.iter().filter_map(|&l| gate_of(cover, l)).collect();
+    while let Some(i) = stack.pop() {
+        if std::mem::replace(&mut cand[i], true) {
+            continue;
+        }
+        stack.extend(
+            cover.gates[i]
+                .inputs
+                .iter()
+                .filter_map(|&l| gate_of(cover, l)),
+        );
+    }
+    // The gates that are read: from the roots backward, through every gate.
+    let mut read = vec![false; cover.gates.len()];
+    let mut stack: Vec<usize> = roots.iter().filter_map(|&l| gate_of(cover, l)).collect();
+    stack.extend(
+        cover
+            .wires
+            .iter()
+            .filter_map(|w| drv.get(&w.1.raw()).copied()),
+    );
+    // A gate with copies, and what it reads, stays.
+    stack.extend((0..cover.gates.len()).filter(|&i| cover.gates[i].copy != 0 || !cand[i]));
+    while let Some(i) = stack.pop() {
+        if std::mem::replace(&mut read[i], true) {
+            continue;
+        }
+        stack.extend(
+            cover.gates[i]
+                .inputs
+                .iter()
+                .filter_map(|&l| gate_of(cover, l)),
+        );
+    }
+    if read.iter().all(|&r| r) {
+        return;
+    }
+    let mut keep = read.iter();
+    let mut gone = 0.0;
+    cover.gates.retain(|g| {
+        let k = *keep.next().unwrap_or(&true);
+        if !k {
+            gone += lib.cell_area(g.cell).unwrap_or(0.0);
+        }
+        k
+    });
+    cover.area -= gone;
 }
 
 /// The gates of a cover in the order of their connections.
@@ -358,6 +436,13 @@ mod tests {
         }
     }
 
+    /// `fold_constant_pins` with every output of the gates read from outside, so no gate is
+    /// removed as unread.
+    fn fold(c: &mut Cover, lib: &MatchLib) -> u32 {
+        let roots: Vec<Lit> = c.gates.iter().flat_map(Gate::roots).collect();
+        fold_constant_pins(c, lib, &roots)
+    }
+
     fn name(c: LibCellId) -> String {
         libs().0.master(c).name.clone()
     }
@@ -369,7 +454,7 @@ mod tests {
             cell("nand2_1"),
             vec![l(5), Lit::TRUE],
         )]);
-        assert_eq!(fold_constant_pins(&mut c, &libs().1), 1);
+        assert_eq!(fold(&mut c, &libs().1), 1);
         assert_eq!(c.gates.len(), 1);
         assert_eq!(name(c.gates[0].cell), "sky130_fd_sc_hd__clkinv_1");
         assert_eq!(c.gates[0].inputs, vec![l(5)]);
@@ -383,7 +468,7 @@ mod tests {
             cell("a21oi_1"),
             vec![l(5), l(6), Lit::FALSE],
         )]);
-        assert_eq!(fold_constant_pins(&mut c, &libs().1), 1);
+        assert_eq!(fold(&mut c, &libs().1), 1);
         assert_eq!(name(c.gates[0].cell), "sky130_fd_sc_hd__nand2_1");
         let mut ins = c.gates[0].inputs.clone();
         ins.sort_by_key(|x| x.raw());
@@ -398,7 +483,7 @@ mod tests {
             Gate::single(l(10), cell("and2_1"), vec![l(5), Lit::FALSE]),
             Gate::single(l(11), cell("or2_1"), vec![l(10), l(6)]),
         ]);
-        assert_eq!(fold_constant_pins(&mut c, &libs().1), 2);
+        assert_eq!(fold(&mut c, &libs().1), 2);
         assert_eq!(c.gates, Vec::<Gate>::new());
         assert_eq!(c.area, 0.0);
         assert_eq!(c.driver(l(10)), Lit::FALSE);
@@ -406,10 +491,45 @@ mod tests {
     }
 
     #[test]
+    fn a_gate_that_only_a_dropped_pin_read_goes_with_its_cone() {
+        // g10 = a21oi(g20, 0, y) is !y: the pin A1 is dropped with the constant on A2, so g20 =
+        // nor2(a, b), which only that pin read, is read by nothing now. g40 is read by the consumer outside the cover and stays.
+        let before = cover_of(vec![
+            Gate::single(l(10), cell("a21oi_1"), vec![l(20), Lit::FALSE, l(6)]),
+            Gate::single(l(20), cell("nor2_1"), vec![l(1), l(2)]),
+            Gate::single(l(40), cell("nor2_1"), vec![l(1), l(2)]),
+        ]);
+        let mut c = before.clone();
+        let roots = [l(10), l(40)];
+        assert_eq!(fold_constant_pins(&mut c, &libs().1, &roots), 1);
+        let kept: Vec<u32> = c.gates.iter().map(|g| g.root.raw()).collect();
+        assert_eq!(kept, vec![l(10).raw(), l(40).raw()]);
+        assert_eq!(name(c.gates[0].cell), "sky130_fd_sc_hd__clkinv_1");
+        let lib = &libs().1;
+        let area: f64 = c.gates.iter().map(|g| lib.cell_area(g.cell).unwrap()).sum();
+        assert!((c.area - area).abs() < 1e-9, "{} {area}", c.area);
+    }
+
+    #[test]
+    fn a_dropped_pin_keeps_the_gate_that_another_gate_or_a_consumer_reads() {
+        // g20 is read by the folded gate through the dropped pin and by g50, g30 is read by
+        // the consumer.
+        let mut c = cover_of(vec![
+            Gate::single(l(10), cell("a21oi_1"), vec![l(20), Lit::FALSE, l(6)]),
+            Gate::single(l(20), cell("nor2_1"), vec![l(1), l(2)]),
+            Gate::single(l(30), cell("and2_1"), vec![l(1), l(3)]),
+            Gate::single(l(50), cell("and2_1"), vec![l(20), l(3)]),
+        ]);
+        let roots = [l(10), l(30), l(50)];
+        assert_eq!(fold_constant_pins(&mut c, &libs().1, &roots), 1);
+        assert_eq!(c.gates.len(), 4);
+    }
+
+    #[test]
     fn a_gate_without_a_constant_is_left_alone() {
         let g = Gate::single(l(10), cell("nand2_1"), vec![l(5), l(6)]);
         let mut c = cover_of(vec![g.clone()]);
-        assert_eq!(fold_constant_pins(&mut c, &libs().1), 0);
+        assert_eq!(fold(&mut c, &libs().1), 0);
         assert_eq!(c.gates, vec![g]);
     }
 
@@ -475,7 +595,7 @@ mod tests {
             Gate::single(l(30), cell("and2_1"), vec![l(1), Lit::FALSE]),
         ]);
         let mut c = before.clone();
-        let changed = fold_constant_pins(&mut c, &libs().1);
+        let changed = fold(&mut c, &libs().1);
         assert_eq!(undriven(&before, &c), Vec::<(String, Lit)>::new());
         assert_eq!(changed, 3);
         assert_eq!(c.gates, Vec::<Gate>::new());
@@ -605,7 +725,7 @@ mod tests {
         for seed in 0..400 {
             let before = random_cover(seed);
             let mut after = before.clone();
-            changed += fold_constant_pins(&mut after, lib);
+            changed += fold(&mut after, lib);
             assert_eq!(
                 undriven(&before, &after),
                 Vec::<(String, Lit)>::new(),
