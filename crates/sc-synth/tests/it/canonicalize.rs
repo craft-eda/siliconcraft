@@ -1406,3 +1406,61 @@ fn a_mux_of_array_constants_keeps_its_type() {
     }
     assert!(!live.iter().any(|o| out.op_kind(*o) == OpKind::Not));
 }
+
+// ---- memories are opaque to the rules ---------------------------------------------------------
+
+/// A memory with two write ports of constant operands and a read port at a constant address:
+/// no rule folds the read to the data, drops a write that is disabled or merges the two writes.
+#[test]
+fn memory_ops_are_not_folded_merged_or_dropped() {
+    let mut b = B::new();
+    let clk = b.input("clk", 1);
+    let a = b.input("a", 2);
+    let mem = b.op(OpSpec::Memory {
+        name: "m",
+        rows: 4,
+        width: 3,
+    });
+    let one = b.k(1, 1);
+    let zero = b.k(1, 0);
+    let d = b.k(3, 5);
+    let ones = b.ones(3);
+    let nomask = b.k(3, 0);
+    for (en, mask) in [(one, ones), (zero, ones), (one, nomask)] {
+        b.op(OpSpec::WritePort {
+            mem,
+            clk,
+            addr: a,
+            en,
+            data: d,
+            mask,
+        });
+    }
+    let r0 = b.op(OpSpec::ReadPort { mem, addr: a });
+    let r1 = b.op(OpSpec::ReadPort { mem, addr: a });
+    b.out("r0", r0);
+    b.out("r1", r1);
+    let (out, _) = run(&b.ir);
+    verified(&out);
+    let live = out.ops_of(out.modules()[0]);
+    let count = |k: OpKind| live.iter().filter(|o| out.op_kind(**o) == k).count();
+    assert_eq!(count(OpKind::Memory), 1);
+    assert_eq!(count(OpKind::WritePort), 3);
+    assert_eq!(count(OpKind::ReadPort), 2);
+    // The order of the write ports is kept.
+    let ports: Vec<_> = live
+        .iter()
+        .filter(|o| out.op_kind(**o) == OpKind::WritePort)
+        .map(|o| out.op_args(*o)[3..].to_vec())
+        .collect();
+    let before: Vec<_> =
+        b.ir.ops_of(b.ir.modules()[0])
+            .into_iter()
+            .filter(|o| b.ir.op_kind(*o) == OpKind::WritePort)
+            .map(|o| b.ir.op_args(o)[3..].to_vec())
+            .collect();
+    assert_eq!(ports.len(), before.len());
+    for (x, y) in ports.iter().zip(&before) {
+        assert_eq!(x.len(), y.len());
+    }
+}

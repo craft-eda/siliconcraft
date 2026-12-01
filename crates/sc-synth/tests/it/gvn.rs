@@ -612,6 +612,64 @@ fn two_tristate_drivers_do_not_merge() {
     nothing_merges(b);
 }
 
+/// A module with a memory, two equal read ports and two equal write ports (so equal that a key
+/// would merge them: the second port is the one that wins, so they are two ops).
+fn memory_module() -> B {
+    let mut b = B::new();
+    let clk = b.input("clk", 1);
+    let a = b.input("a", 2);
+    let en = b.input("en", 1);
+    let d = b.input("d", 3);
+    let k = b.input("k", 3);
+    let mem = b.op(OpSpec::Memory {
+        name: "m",
+        rows: 4,
+        width: 3,
+    });
+    for _ in 0..2 {
+        b.op(OpSpec::WritePort {
+            mem,
+            clk,
+            addr: a,
+            en,
+            data: d,
+            mask: k,
+        });
+    }
+    let r0 = b.op(OpSpec::ReadPort { mem, addr: a });
+    let r1 = b.op(OpSpec::ReadPort { mem, addr: a });
+    b.out("r0", r0);
+    b.out("r1", r1);
+    b
+}
+
+#[test]
+fn write_ports_read_ports_and_memories_do_not_merge() {
+    let b = memory_module();
+    let (after, counts) = run(&b.ir);
+    assert_eq!(counts.merged, 0);
+    assert!(after.content_eq(&b.ir));
+    let kinds: Vec<OpKind> = after
+        .ops_of(after.modules()[0])
+        .into_iter()
+        .map(|o| after.op_kind(o))
+        .collect();
+    assert_eq!(
+        kinds.iter().filter(|k| **k == OpKind::WritePort).count(),
+        2,
+        "the two write ports stay: their order is the priority"
+    );
+    assert_eq!(kinds.iter().filter(|k| **k == OpKind::ReadPort).count(), 2);
+    // Two memories of one shape do not merge either.
+    let mut b = memory_module();
+    b.op(OpSpec::Memory {
+        name: "n",
+        rows: 4,
+        width: 3,
+    });
+    nothing_merges(b);
+}
+
 #[test]
 fn state_ops_with_the_same_operands_do_not_merge() {
     let mut b = B::new();

@@ -1527,3 +1527,152 @@ fn array_nodes_grow_with_the_array_and_not_with_the_index() {
         }
     }
 }
+
+// ---- memories -------------------------------------------------------------------------------
+
+/// A memory of three rows of four bits with two write ports (the second wins) and a read port.
+const MEMORY_TEXT: &str = "sc.word 1\nmodule \"top\" {\n  %0 = input \"clk\" : i1\n  \
+    %1 = input \"wa\" : i3\n  %2 = input \"we\" : i1\n  %3 = input \"wd\" : i4\n  \
+    %4 = input \"wm\" : i4\n  %5 = input \"w2\" : i1\n  %6 = input \"ra\" : i3\n  \
+    %7 = input \"d2\" : i4\n  %8 = input \"m2\" : i4\n  %9 = memory \"mem\" : !array<3 x i4>\n  \
+    write_port %9, %0, %1, %2, %3, %4 prio 0\n  write_port %9, %0, %1, %5, %7, %8 prio 1\n  \
+    %10 = read_port %9, %6 : i4\n  output \"r\" %10\n}\n";
+
+/// The outputs and the next value of each row register of the model of a memory text, with the
+/// rows `rows` as the present state.
+fn memory_step(
+    m: &Verified,
+    inputs: &[(&str, u128)],
+    rows: &[u128],
+    free: u128,
+) -> (u128, Vec<u128>) {
+    let model = m.model();
+    let id = model.top;
+    let module = &model.modules[id.index()];
+    assert_eq!(module.regs.len(), rows.len(), "one register for each row");
+    let state: BTreeMap<(ModuleId, SigId), u128> = module
+        .regs
+        .iter()
+        .zip(rows)
+        .map(|(r, v)| ((id, r.q), *v))
+        .collect();
+    let ins: BTreeMap<String, u128> = inputs.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect();
+    let i = Interp { model, free };
+    let out = i.run(id, &ins, &state)["r"];
+    let mut cx = Ctx {
+        m: module,
+        id,
+        inputs: &ins,
+        state: &state,
+        memo: BTreeMap::new(),
+        insts: BTreeMap::new(),
+    };
+    let next = module.regs.iter().map(|r| i.get(&mut cx, r.d)).collect();
+    (out, next)
+}
+
+/// The model of a memory has the meaning of the page for every address, enable and mask, with
+/// two ports: the later wins, a mask keeps the other bits, an address past the last row writes
+/// nothing and reads a free value. The oracle is written from the page, not from an evaluator.
+#[test]
+fn a_memory_maps_to_one_register_for_each_row_with_the_meaning_of_the_page() {
+    let m = map(MEMORY_TEXT, "top");
+    let names = [
+        ("clk", 1u32),
+        ("wa", 3),
+        ("we", 1),
+        ("wd", 4),
+        ("wm", 4),
+        ("w2", 1),
+        ("ra", 3),
+        ("d2", 4),
+        ("m2", 4),
+    ];
+    let mut seed = 0x1234_5678_9abc_def0u64;
+    let mut next_rand = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let mut past = 0;
+    let mut priority = 0;
+    for _ in 0..3000 {
+        let v: BTreeMap<&str, u128> = names
+            .iter()
+            .map(|(n, w)| (*n, u128::from(next_rand()) & mask(*w)))
+            .collect();
+        let rows: Vec<u128> = (0..3).map(|_| u128::from(next_rand()) & 0xf).collect();
+        let inputs: Vec<(&str, u128)> = v.iter().map(|(k, x)| (*k, *x)).collect();
+        // The page: each port in turn, row = (row & !m) | (d & m).
+        let mut want = rows.clone();
+        let mut hit_by_both = false;
+        for (en, d, k) in [(v["we"], v["wd"], v["wm"]), (v["w2"], v["d2"], v["m2"])] {
+            let a = v["wa"] as usize;
+            if en == 1 && a < 3 {
+                hit_by_both |= want[a] != rows[a] && k & (v["wm"]) != 0;
+                want[a] = (want[a] & !k) | (d & k);
+            }
+        }
+        priority += u32::from(hit_by_both && v["w2"] == 1);
+        let (lo, next_lo) = memory_step(&m, &inputs, &rows, 0);
+        let (hi, next_hi) = memory_step(&m, &inputs, &rows, u128::MAX);
+        assert_eq!(next_lo, want, "{inputs:?} {rows:?}");
+        assert_eq!(next_hi, want, "{inputs:?} {rows:?}");
+        let ra = v["ra"] as usize;
+        if ra < 3 {
+            assert_eq!((lo, hi), (rows[ra], rows[ra]), "{inputs:?} {rows:?}");
+        } else {
+            assert_eq!((lo, hi), (0, 0xf), "a free read: {inputs:?}");
+            past += 1;
+        }
+    }
+    assert!(past > 100, "reads past the end: {past}");
+    assert!(priority > 20, "both ports write one row: {priority}");
+}
+
+#[test]
+fn the_registers_of_a_memory_are_named_by_row_and_a_memory_with_no_port_keeps_its_rows() {
+    let m = map(MEMORY_TEXT, "top");
+    let t = top_module(&m);
+    let names: Vec<String> = t.regs.iter().map(|r| r.name.to_string()).collect();
+    assert_eq!(names, ["mem[0][3:0]", "mem[1][3:0]", "mem[2][3:0]"]);
+    // One clock for all rows.
+    assert!(t.regs.iter().all(|r| r.clk == t.regs[0].clk));
+    let rom = "sc.word 1\nmodule \"top\" {\n  %0 = input \"a\" : i2\n  %1 = memory \"rom\" : !array<2 x i1>\n  \
+        %2 = read_port %1, %0 : i1\n  output \"r\" %2\n}\n";
+    let m = map(rom, "top");
+    let t = top_module(&m);
+    assert_eq!(t.regs.len(), 2);
+    for r in &t.regs {
+        assert_eq!(r.d, r.q, "a row without a port keeps its value");
+    }
+    // A name with punctuation is quoted into the register name.
+    let odd = rom.replace("\"rom\"", "\"a[1].b\"");
+    let t = map(&odd, "top");
+    assert_eq!(top_module(&t).regs.len(), 2);
+}
+
+/// The rows of a memory are registers named `name[k][W-1:0]`. A register of the module that
+/// names a bit of such a row is the ordinary clash of two names of one bit: `WRD0121`, the same
+/// code as for two registers.
+#[test]
+fn a_register_named_like_a_row_of_a_memory_is_wrd0121() {
+    let text = "sc.word 1\nmodule \"top\" {\n  %0 = input \"clk\" : i1\n  %1 = input \"d\" : i4\n  \
+        %2 = memory \"mem\" : !array<2 x i4>\n  %3 = reg \"mem[1][3:0]\" %0, %1 : i4\n  \
+        %4 = read_port %2, %0 : i4\n  output \"q\" %3\n  output \"r\" %4\n}\n";
+    let d = to_model(&parse(text), "top").unwrap_err();
+    assert_eq!(codes(&d), ["WRD0121"], "{d:#?}");
+    assert!(d[0].message.contains("mem[1][3:0]"), "{}", d[0].message);
+}
+
+/// The ports apply by their priority, not by where the text lists them: gaps are fine.
+#[test]
+fn the_write_ports_of_a_memory_apply_by_priority() {
+    let text = MEMORY_TEXT
+        .replace("prio 0", "prio 5")
+        .replace("prio 1", "prio 9");
+    let a = map(MEMORY_TEXT, "top");
+    let b = map(&text, "top");
+    assert_eq!(a.model(), b.model());
+}

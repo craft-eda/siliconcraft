@@ -191,6 +191,19 @@ fn visit(
     order.push(m);
 }
 
+/// `name` with a backslash before each character that the grammar of register names reads as
+/// punctuation.
+fn escape_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for c in name.chars() {
+        if matches!(c, '\\' | ',' | '.' | '[' | ']') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
 fn str_of(ir: &WordIr, id: u32) -> &str {
     ir.str(StrId::new(id))
 }
@@ -260,7 +273,8 @@ enum Arity {
 /// elsewhere (`reg`, `inst`).
 fn arity(kind: OpKind) -> Option<Arity> {
     Some(match kind {
-        OpKind::Input | OpKind::Const | OpKind::DontCare => Arity::Exact(0),
+        OpKind::Input | OpKind::Const | OpKind::DontCare | OpKind::Memory => Arity::Exact(0),
+        OpKind::WritePort => Arity::Exact(6),
         OpKind::Output
         | OpKind::Neg
         | OpKind::Not
@@ -286,6 +300,7 @@ fn arity(kind: OpKind) -> Option<Arity> {
         | OpKind::Icmp
         | OpKind::Tristate
         | OpKind::ArrayGet
+        | OpKind::ReadPort
         | OpKind::Latch => Arity::Exact(2),
         OpKind::Mux | OpKind::ClockGate | OpKind::ArrayInject => Arity::Exact(3),
         OpKind::Add | OpKind::And | OpKind::Or | OpKind::Xor | OpKind::Concat => Arity::AtLeast(2),
@@ -335,6 +350,8 @@ struct Cx<'a> {
     loads: std::collections::BTreeSet<(OpId, u32)>,
     /// The position in `insts` of each instance op that has one.
     inst_pos: BTreeMap<OpId, u32>,
+    /// The write ports of each memory of the module, in priority order, by the memory op.
+    ports_of: BTreeMap<OpId, Vec<OpId>>,
     /// The cell of each library module met so far, shared by all instances of all modules.
     cells: &'a mut BTreeMap<WModuleId, CellTarget>,
     /// The Liberty cells: which library modules are clock gates.
@@ -511,6 +528,79 @@ impl Cx<'_> {
         // The first operand of a concatenation holds the most significant bits.
         parts.reverse();
         self.emit(Op::Concat, parts, out);
+    }
+
+    /// A memory of `R` rows of `W` bits: `R` registers of `W` bits named `name[k][W-1:0]` (row
+    /// `k`), and the contents `out` as their concatenation, row 0 in the low bits. The write
+    /// ports apply to each row in the order of the ops, so the later port wins: for each port the
+    /// row takes the bits of `data` that the mask selects when the enable is 1 and the address
+    /// is the row. An address of at least the number of rows is no row. The registers have the
+    /// clock of the ports; a memory with no port keeps its rows by a clock that never rises.
+    /// The nodes grow with the rows, the width and the ports, not with the width of an address.
+    fn map_memory(&mut self, op: OpId, out: SigId) {
+        let ir = self.ir;
+        let Some((rows, w)) = ir.memory_shape(op) else {
+            self.internal(OpKind::Memory, "has no rows");
+            return;
+        };
+        let name = str_of(ir, ir.op_attr(op)[1]).to_owned();
+        let ports = self.ports_of.get(&op).cloned().unwrap_or_default();
+        let clk = match ports.first() {
+            Some(p) => {
+                let c = ir.op_args(*p)[1];
+                self.sig(c)
+            }
+            None => self.tmp(Op::Const(Bits4::new(vec![Bit4::Zero])), Vec::new(), 1),
+        };
+        let q: Vec<SigId> = (0..rows).map(|_| self.new_sig(w)).collect();
+        let mut cur = q.clone();
+        let kb = Self::index_bits(rows);
+        for p in &ports {
+            let a: Vec<SigId> = ir.op_args(*p).into_iter().map(|v| self.sig(v)).collect();
+            if ir.op_args(*p)[1] != ir.op_args(*ports.first().unwrap_or(p))[1] {
+                self.internal(OpKind::WritePort, "has another clock than the first port");
+                return;
+            }
+            let (lo, high) = self.array_index(a[2], rows);
+            let below = high.map(|h| self.tmp(Op::Not, vec![h], 1));
+            let en = match below {
+                Some(b) => self.tmp(Op::And, vec![a[3], b], 1),
+                None => a[3],
+            };
+            for (k, row) in cur.iter_mut().enumerate() {
+                let at = self.tmp(Op::Const(Bits4::from_u64(kb, k as u64)), Vec::new(), kb);
+                let hit = self.tmp(Op::Eq, vec![lo, at], 1);
+                let on = self.tmp(Op::And, vec![hit, en], 1);
+                let wide = self.tmp(Op::Repl(w), vec![on], w);
+                let wm = self.tmp(Op::And, vec![wide, a[5]], w);
+                let keep = self.tmp(Op::Not, vec![wm], w);
+                let old = self.tmp(Op::And, vec![*row, keep], w);
+                let new = self.tmp(Op::And, vec![a[4], wm], w);
+                *row = self.tmp(Op::Or, vec![old, new], w);
+            }
+        }
+        for (k, (d, q)) in cur.iter().zip(&q).enumerate() {
+            let text = if w == 1 {
+                format!("{}[{k}]", escape_name(&name))
+            } else {
+                format!("{}[{k}][{}:0]", escape_name(&name), w - 1)
+            };
+            let name = self.seq_name("memory row", &text, w);
+            self.regs.push(Reg {
+                name,
+                clk,
+                edge: Edge::Pos,
+                d: *d,
+                en: None,
+                sync_rst: None,
+                async_rst: None,
+                init: None,
+                q: *q,
+            });
+        }
+        let mut concat = q;
+        concat.reverse();
+        self.emit(Op::Concat, concat, out);
     }
 
     /// Division or remainder: the result is free when the divisor is zero.
@@ -926,6 +1016,8 @@ impl Cx<'_> {
                     });
                 }
                 OpKind::Inst => self.map_inst(op, &args, &results, ids),
+                // A write port acts through the registers of its memory (`map_memory`).
+                OpKind::WritePort => {}
                 _ => self.internal(kind, "makes no value"),
             }
             return;
@@ -993,7 +1085,8 @@ impl Cx<'_> {
                 elems.reverse();
                 self.emit(Op::Concat, elems, out);
             }
-            OpKind::ArrayGet => self.array_get(&args, out),
+            OpKind::ArrayGet | OpKind::ReadPort => self.array_get(&args, out),
+            OpKind::Memory => self.map_memory(op, out),
             OpKind::ArrayInject => self.array_inject(&args, out),
             OpKind::OnehotMux => self.onehot(&args, out),
             // The model has the driver as an op; the enable and the data are named in it.
@@ -1031,6 +1124,8 @@ impl Cx<'_> {
                 self.map_reg(op, &args, out, name);
             }
             OpKind::Inst => self.map_inst(op, &args, &results, ids),
+            // No result: handled before this match.
+            OpKind::WritePort => {}
         }
     }
 }
@@ -1066,6 +1161,7 @@ fn map_module(
         insts: Vec::new(),
         loads,
         inst_pos: BTreeMap::new(),
+        ports_of: ir.memory_ports(m).into_iter().collect(),
         cells,
         lib,
     };

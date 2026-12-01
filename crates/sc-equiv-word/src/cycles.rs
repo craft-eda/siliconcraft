@@ -344,6 +344,7 @@ fn op_edges(
         | OpKind::Const
         | OpKind::DontCare
         | OpKind::Reg
+        | OpKind::Memory
         | OpKind::Latch => {}
         OpKind::ClockGate => {
             if let (Some((base, _)), Some(t)) = (
