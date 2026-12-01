@@ -397,7 +397,10 @@ fn read_chunk(
         };
         if m.seq.is_some() {
             s.seq = area;
-        } else if sc_synth::is_buffer(m) {
+        } else if m
+            .repeater()
+            .is_some_and(|r| r.kind == sc_db::library::Repeater::Buffer)
+        {
             s.buf = area;
         }
         if let Some(rect) = crate::inspect::instance_rect(d, row)

@@ -14,7 +14,7 @@ Analyses keep their own commands, extended with flags: `timing.summary`, `timing
 
 ## Object model
 
-The kinds are `module`, `instance`, `net`, `pin` and `port`. Each has a fixed table of fields, defined once in `sc_app::inspect::model`; the [field reference](/reference/design-fields/) is generated from it, and a test checks that every field the code gives is in the table.
+The kinds are `module`, `instance`, `net`, `pin` and `port`. Each has a fixed table of fields, defined once in `sc_cmd_view::inspect::model`; the [field reference](/reference/design-fields/) is generated from it, and a test checks that every field the code gives is in the table.
 
 A name is the full name of the netlist: for an object of the top module the name as stored (a flat design stores `a/b/c` as one name), for an object inside an instance of a module the path of instance names from the top module and then the local name, one name for every path that reaches the module. A pin is `instance/pin` and a bus bit is `name[bit]`. A reference is the kind in front of the name: `inst:`, `net:`, `pin:`, `port:`, `module:`. The names in an answer of `design.object` are full names too: the name the reference gave, or, for an object asked by row, the canonical path (the first path in byte order) and its name; the children of an instance are the full name of the instance, a `/` and the local name, so every reference in an answer resolves.
 

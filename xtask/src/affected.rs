@@ -218,9 +218,10 @@ pub fn select(ws: &Workspace, changed: &[String]) -> Selection {
     }
     let mut crates = closure(ws, &seeds);
     let mut tested = direct(ws, &seeds);
-    // `sc-ui` depends on `sc-server` (dev-dependency), which serves JSON from `sc-app` without
-    // sharing Rust DTO types; run `sc-ui` wire/session tests whenever `sc-app` changes.
-    if seeds.contains("sc-app") && crates.contains("sc-ui") {
+    // `sc-ui` depends on `sc-server` (dev-dependency), which serves JSON from `sc-app` and
+    // `sc-cmd-view` without sharing Rust DTO types; run `sc-ui` wire/session tests whenever
+    // either changes.
+    if (seeds.contains("sc-app") || seeds.contains("sc-cmd-view")) && crates.contains("sc-ui") {
         tested.insert("sc-ui".to_owned());
     }
     if tooling {
@@ -813,10 +814,10 @@ mod tests {
         }
         let ui = sel(&ws, &["crates/sc-ui/src/lib.rs"]);
         assert_eq!(names(&ui), ["sc-ui"]);
-        let app = sel(&ws, &["crates/sc-app/src/inspect/model.rs"]);
+        let view = sel(&ws, &["crates/sc-cmd-view/src/inspect/model.rs"]);
         assert!(
-            app.tested.contains("sc-ui"),
-            "sc-app JSON changes run sc-ui wire tests"
+            view.tested.contains("sc-ui"),
+            "sc-cmd-view JSON changes run sc-ui wire tests"
         );
         let render = sel(&ws, &["crates/sc-render/src/lib.rs"]);
         assert!(

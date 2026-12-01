@@ -114,7 +114,8 @@ pub(super) fn path_to_root(t: &Tree, node: u32) -> Vec<u32> {
 }
 
 /// The master of the instance of a pin, when it has a library master.
-pub(crate) fn cell_of(d: &Design, obj: Obj) -> Option<String> {
+#[must_use]
+pub fn cell_of(d: &Design, obj: Obj) -> Option<String> {
     let Obj::Pin(p) = obj else {
         return None;
     };

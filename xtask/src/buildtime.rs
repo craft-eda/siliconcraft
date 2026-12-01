@@ -89,6 +89,13 @@ pub const POINTS: &[Point] = &[
         func: "fn run(",
     },
     Point {
+        name: "design.find",
+        krate: "sc-cmd-view",
+        file: "crates/sc-cmd-view/src/inspect/commands.rs",
+        after: "impl Command<Ctx> for FindCmd",
+        func: "fn run(",
+    },
+    Point {
         name: "domain:sc-timing",
         krate: "sc-timing",
         file: "crates/sc-timing/src/graph/mod.rs",

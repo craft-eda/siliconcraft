@@ -24,9 +24,8 @@ use serde_json::{Value, json};
 use super::ViewHier;
 use super::colour::{ColourState, Op};
 use super::index::{HierIndex, Sort};
-use crate::Registry;
-use sc_cmd_base::BuildId;
 use sc_cmd_base::codes::{INSPECT_INVALID, INSPECT_NOT_FOUND};
+use sc_cmd_base::testing::Runner;
 
 use crate::codes::HIER_NONE;
 
@@ -178,9 +177,15 @@ fn flat(extra: usize) -> Db {
     db
 }
 
+fn runner() -> Runner {
+    let mut reg = Runner::new();
+    crate::register(&mut reg, None);
+    reg
+}
+
 struct Fixture {
     ctx: Ctx,
-    reg: Registry,
+    reg: Runner,
     view: Arc<ViewHier>,
 }
 
@@ -190,14 +195,14 @@ fn fixture(extra: usize) -> Fixture {
     ctx.env.provided.put(Arc::clone(&view));
     Fixture {
         ctx,
-        reg: Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap(),
+        reg: runner(),
         view,
     }
 }
 
 impl Fixture {
     fn run(&mut self, id: &str, p: Value) -> Result<Value, Diagnostic> {
-        self.reg.command(id).unwrap().run_json(&mut self.ctx, p)
+        self.reg.run(&mut self.ctx, id, p)
     }
 
     fn index(&self) -> Arc<HierIndex> {
@@ -562,13 +567,7 @@ fn a_design_without_a_recorded_hierarchy_says_so() {
         .run("view.select", json!({"op": "set", "nodes": [0]}))
         .unwrap_err();
     assert_eq!(e.code(), &HIER_NONE);
-    for cmd in [
-        "design.object",
-        "design.find",
-        "view.colour",
-        "view.select",
-        "timing.slack",
-    ] {
+    for cmd in ["design.object", "design.find", "view.colour", "view.select"] {
         let m = f.reg.command(cmd).unwrap().meta();
         assert!(
             m.diagnostics.contains(&"APP1423") && m.diagnostics.contains(&"APP1424"),
@@ -1548,7 +1547,7 @@ fn cva6_like() -> Fixture {
     ctx.env.provided.put(Arc::clone(&view));
     Fixture {
         ctx,
-        reg: Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap(),
+        reg: runner(),
         view,
     }
 }

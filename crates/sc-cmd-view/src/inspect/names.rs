@@ -48,14 +48,14 @@ use super::model::{KINDS, live};
 use super::{Error, ErrorKind, Kind, instance_live};
 
 /// The value of a key that more than one object has.
-pub const AMBIGUOUS: u64 = u64::MAX;
+pub(super) const AMBIGUOUS: u64 = u64::MAX;
 
 /// The most prefixes (paths from the top module) one module may have: an instance tree that
 /// expands beyond it is refused, not built.
 const MAX_PREFIXES: usize = 1 << 20;
 
 /// The most keys of an index: 134 million, about 3 GiB of entries while it builds.
-pub const MAX_KEYS: u64 = 1 << 27;
+pub(super) const MAX_KEYS: u64 = 1 << 27;
 
 /// Rows made into keys together.
 const CHUNK: u32 = 1 << 16;
@@ -65,13 +65,13 @@ const SPLIT: u64 = 1 << 14;
 
 /// The key byte of a kind.
 #[must_use]
-pub fn kind_byte(kind: Kind) -> u8 {
+pub(super) fn kind_byte(kind: Kind) -> u8 {
     b'0' + u8::try_from(KINDS.iter().position(|k| *k == kind).unwrap_or(0)).unwrap_or(0)
 }
 
 /// The kind of a key byte.
 #[must_use]
-pub fn kind_of_byte(b: u8) -> Option<Kind> {
+pub(super) fn kind_of_byte(b: u8) -> Option<Kind> {
     if b == super::ctree::KEY {
         return Some(Kind::CtreeNode);
     }

@@ -46,7 +46,7 @@ pub(super) fn parse(name: &str) -> Result<u32, Diagnostic> {
 /// # Errors
 /// `APP1415` for a bad reference, `APP1416` for a node that is not there, `APP1423` for no recorded
 /// hierarchy and `APP1424` for a record that is not a tree.
-pub(crate) fn check(h: &HierIndex, name: &str) -> Result<u32, Diagnostic> {
+pub fn check(h: &HierIndex, name: &str) -> Result<u32, Diagnostic> {
     let n = parse(name)?;
     if n >= h.len() {
         return Err(Diagnostic::new(

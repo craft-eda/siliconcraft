@@ -26,19 +26,10 @@ tracy = ["dep:tracing-tracy"]
 
 [dependencies]
 blake3 = "1.8.7"
-# The finite state transducer of the name index of the design queries (`inspect/names.rs`).
-fst = { version = "0.4.7", default-features = false }
 # getrusage, for the CPU time of the phases.
 nix = { version = "0.31.3", default-features = false, features = ["resource", "time"] }
 parquet = { version = "60.0.0", default-features = false, optional = true }
 rayon = "1.12.0"
-# The dense DFA of a name pattern, run as an automaton over the name index.
-regex-automata = { version = "0.4.18", default-features = false, features = [
-  "std",
-  "syntax",
-  "dfa-build",
-  "dfa-search",
-] }
 
 sc-api = { path = "../sc-api" }
 sc-aiger = { path = "../sc-aiger" }
@@ -52,6 +43,7 @@ sc-cmd-io = { path = "../sc-cmd-io" }
 sc-cmd-pass = { path = "../sc-cmd-pass" }
 sc-cmd-synth = { path = "../sc-cmd-synth" }
 sc-cmd-timing = { path = "../sc-cmd-timing" }
+sc-cmd-view = { path = "../sc-cmd-view" }
 sc-core = { path = "../sc-core", features = ["fuzzy"] }
 sc-db = { path = "../sc-db" }
 sc-def = { path = "../sc-def" }
@@ -91,7 +83,6 @@ sc-power-intent = { path = "../sc-power-intent" }
 sc-upf = { path = "../sc-upf" }
 sc-tiles = { path = "../sc-tiles" }
 sc-synth = { path = "../sc-synth" }
-sc-text = { path = "../sc-text" }
 sc-wave = { path = "../sc-wave" }
 sc-pins = { path = "../sc-pins" }
 sc-steiner = { path = "../sc-steiner" }

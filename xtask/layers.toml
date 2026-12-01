@@ -78,6 +78,7 @@
 "sc-cmd-pass" = 4
 "sc-cmd-synth" = 4
 "sc-cmd-timing" = 4
+"sc-cmd-view" = 4
 "sc-app" = 5
 "sc-cli" = 6
 "sc-server" = 6
@@ -104,6 +105,7 @@
 "sc-synth" = ["sc-sat", "sc-check", "sc-dft", "sc-logic", "sc-power-intent"]
 "sc-cmd-synth" = ["sc-cmd-timing"]
 "sc-cmd-timing" = ["sc-cmd-io"]
+"sc-cmd-view" = ["sc-cmd-base"]
 "sc-route" = ["sc-sat", "sc-drc"]
 "sc-extract" = ["sc-drc"]
 "sc-opt" = ["sc-synth", "sc-place", "sc-timing", "sc-floorplan"]
@@ -199,8 +201,7 @@ commands = ["builtin.rs"]
 "finish" = "RF21"
 "floorplan" = "RF21"
 "floorplan.rs" = "RF21"
-"hier" = "RF18"
-"inspect" = "RF18"
+"markers.rs" = "RF21"
 "place" = "RF21"
 "power" = "RF20"
 "route" = "RF21"

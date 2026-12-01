@@ -233,11 +233,13 @@ fn command_error(d: &sc_api::diag::Diagnostic) -> ApiError {
     ];
     let (status, kind) = if bad_request.contains(code)
         || *code == sc_cmd_base::codes::INSPECT_INVALID
-        || *code == sc_app::codes::INSPECT_BUDGET
+        || *code == sc_cmd_view::codes::INSPECT_BUDGET
         || *code == sc_cmd_base::codes::INSPECT_AMBIGUOUS
     {
         (StatusCode::BAD_REQUEST, "invalid_params")
-    } else if *code == sc_cmd_base::codes::INSPECT_NOT_FOUND || *code == sc_app::codes::HIER_NONE {
+    } else if *code == sc_cmd_base::codes::INSPECT_NOT_FOUND
+        || *code == sc_cmd_view::codes::HIER_NONE
+    {
         (StatusCode::NOT_FOUND, "not_found")
     } else if *code == SERVED_TIMER_BUSY {
         (StatusCode::TOO_MANY_REQUESTS, "busy")

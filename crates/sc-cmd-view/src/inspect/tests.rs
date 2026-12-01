@@ -748,13 +748,13 @@ fn the_commands_answer_an_index_that_cannot_be_built_with_its_code_and_cause() {
         serde_json::json!({"kind": "module", "id": 0, "include": "children"}),
         serde_json::json!({"ref": "inst:i0"}),
     ] {
-        let e = ObjectCmd
+        let e = ObjectCmd::default()
             .run(&mut ctx, serde_json::from_value(params).unwrap())
             .unwrap_err();
         assert_eq!(e.code().as_str(), "APP1419");
         assert!(e.message.contains("paths"), "{}", e.message);
     }
-    let e = FindCmd
+    let e = FindCmd::default()
         .run(
             &mut ctx,
             serde_json::from_value(serde_json::json!({"name": "i0"})).unwrap(),

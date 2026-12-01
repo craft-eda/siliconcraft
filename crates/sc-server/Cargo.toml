@@ -21,6 +21,7 @@ rayon = "1.12.0"
 sc-api = { path = "../sc-api" }
 sc-app = { path = "../sc-app" }
 sc-cmd-base = { path = "../sc-cmd-base" }
+sc-cmd-view = { path = "../sc-cmd-view" }
 sc-core = { path = "../sc-core", optional = true }
 sc-db = { path = "../sc-db" }
 sc-kernel = { path = "../sc-kernel" }
