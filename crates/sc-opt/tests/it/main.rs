@@ -6,10 +6,6 @@
 
 mod buffers;
 #[path = "../../../sc-synth/tests/shared/case_checks.rs"]
-#[allow(
-    dead_code,
-    reason = "the checks are shared with the case binary of `sc-synth`"
-)]
 mod case_checks;
 mod common;
 #[path = "../support/datapath_host.rs"]

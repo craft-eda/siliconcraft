@@ -118,7 +118,7 @@ pub trait RoundHooks {
     /// The errors of the timer.
     fn committed(&mut self, cx: &mut Cx<'_>) -> Result<(), Diagnostic> {
         let _sync = cx.env.live.phase("sync");
-        self.parts().0.sync(&cx.db, &cx.env.job)
+        self.parts().0.sync(cx.db, &cx.env.job)
     }
 
     /// A round that found no region: the region cost to plan it again with (no commit, the
@@ -230,14 +230,14 @@ fn take_back(
 ) -> Result<(), Diagnostic> {
     {
         let (_, st) = h.parts();
-        an.back_to(&mut cx.db, mark, &mut [st]).map_err(|e| {
+        an.back_to(cx.db, mark, &mut [st]).map_err(|e| {
             Diagnostic::new(
                 code.clone(),
                 format!("{what} could not be taken back: {}", e.message),
             )
         })?;
     }
-    h.parts().0.sync(&cx.db, &cx.env.job)
+    h.parts().0.sync(cx.db, &cx.env.job)
 }
 
 /// Runs the rounds of `r` with `h`.
@@ -280,13 +280,13 @@ fn one_round(
     let snap = cx.db.snapshot();
     let mark = {
         let (_, st) = h.parts();
-        an.mark(&mut cx.db, &mut [st])
+        an.mark(cx.db, &mut [st])
     };
     let mut t = cx.db.begin();
     let planned = {
         let (prov, st) = h.parts();
         rewrite_round(
-            &cx.env,
+            cx.env,
             prov,
             st,
             &snap,
@@ -312,9 +312,9 @@ fn one_round(
             drop(t);
             {
                 let (_, st) = h.parts();
-                an.release(&mut cx.db, mark, &mut [st])?;
+                an.release(cx.db, mark, &mut [st])?;
             }
-            h.notes(&mut cx.env, Some(&why), &rep);
+            h.notes(cx.env, Some(&why), &rep);
             if matches!(why, NoopWhy::NoRegion)
                 && let Some(cost) = h.replan(&why, &rep, r.region_cost)
             {
@@ -329,7 +329,7 @@ fn one_round(
         }
         Planned::Spliced(rep) => (rep, true),
     };
-    h.notes(&mut cx.env, None, &rep);
+    h.notes(cx.env, None, &rep);
     let mut notes: Vec<Diagnostic> = Vec::new();
     let splice_delta = if spliced {
         h.before_commit(&mut t, &rep)?;
@@ -355,7 +355,7 @@ fn one_round(
     if h.after_splice(cx, an, &mut edit)? == Flow::NoEdit {
         {
             let (_, st) = h.parts();
-            an.release(&mut cx.db, mark, &mut [st])?;
+            an.release(cx.db, mark, &mut [st])?;
         }
         h.no_edit(cx, round, None, &rep);
         return Ok(Step::End {
@@ -367,7 +367,7 @@ fn one_round(
         Verdict::Keep => {
             {
                 let (_, st) = h.parts();
-                an.release(&mut cx.db, mark, &mut [st])?;
+                an.release(cx.db, mark, &mut [st])?;
             }
             h.kept(cx, an, &mut edit)?
         }

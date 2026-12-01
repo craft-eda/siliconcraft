@@ -62,6 +62,7 @@ impl<'a> Truth<'a> {
     /// The ground truth for `libs`, mapped with `opts`, the leaves driven by the cell `driver`
     /// (an inverter; the smallest inverter of the usable library without one). `None` for a
     /// driver that is not in the library or has no input and output pin.
+    #[must_use]
     pub fn new(
         libs: &'a LibSet,
         lib: &'a MatchLib,

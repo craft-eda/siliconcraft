@@ -131,11 +131,11 @@ pub struct RegionReport {
 }
 
 #[allow(clippy::cast_precision_loss, reason = "times of a few seconds in fs")]
-pub fn ps(fs: Fs) -> f64 {
+fn ps(fs: Fs) -> f64 {
     fs as f64 / 1000.0
 }
 
-pub fn profile(v: impl Iterator<Item = Fs>) -> Option<Profile> {
+fn profile(v: impl Iterator<Item = Fs>) -> Option<Profile> {
     let (mut lo, mut hi, mut any) = (FS_INF, i64::MIN, false);
     for t in v {
         any = true;
@@ -150,20 +150,20 @@ pub fn profile(v: impl Iterator<Item = Fs>) -> Option<Profile> {
 }
 
 /// The name of the record of a region.
-pub fn region_name(d: &sc_db::Design, r: DpRegionId) -> String {
+fn region_name(d: &sc_db::Design, r: DpRegionId) -> String {
     d.name(*d.dp_regions.name.get(r.raw())).to_owned()
 }
 
 /// What `datapath.force` and `datapath.exclude` say, by site.
 #[derive(Debug, Default)]
-pub struct Controls {
-    pub force: BTreeMap<usize, AdderArch>,
-    pub exclude: BTreeSet<usize>,
+struct Controls {
+    force: BTreeMap<usize, AdderArch>,
+    exclude: BTreeSet<usize>,
 }
 
 /// Reads the entries of `datapath.force` and `datapath.exclude` against the regions of the
 /// design.
-pub fn controls(
+fn controls(
     knobs: &DatapathKnobs,
     design: &sc_db::Design,
     sites: &[AdderSite],
@@ -264,7 +264,7 @@ pub fn controls(
     clippy::expect_used,
     reason = "the knob registry keeps map.cut_size in 2..=6, map.priority_cuts in 1..=64"
 )]
-pub fn map_opts(map: &MapKnobs, exact: u8) -> MapOpts {
+fn map_opts(map: &MapKnobs, exact: u8) -> MapOpts {
     MapOpts {
         cut_size: u8::try_from(map.cut_size).expect("map.cut_size is in 2..=6"),
         priority_cuts: u16::try_from(map.priority_cuts).expect("map.priority_cuts is in 1..=64"),

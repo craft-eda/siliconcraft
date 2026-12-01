@@ -280,6 +280,9 @@ const CHUNK: u32 = 4096;
 /// The cell area of the design in um^2: a fixed-tree sum over the live leaf cells, in parallel
 /// by chunks of instances (one partial sum per chunk, added in order), the same at any thread
 /// count. Read once, when the first round is made.
+///
+/// # Errors
+/// The code `NO_LIBRARY` of `sc-timing`: the design has no library set.
 pub fn design_area(snap: &Snapshot) -> Result<f64, Diagnostic> {
     let design = &snap.design;
     let Some(libs) = design.libs.as_deref() else {
@@ -672,7 +675,7 @@ fn body(
         .map(fixed_names)
         .unwrap_or_default();
     let knobs = ctx.env.knobs.clone();
-    let mut prov = an.lease::<Timing>(&ctx.db, &mut ctx.env, (), knobs)?;
+    let mut prov = an.lease::<Timing>(ctx.db, ctx.env, (), knobs)?;
     let timing_notes: Vec<Diagnostic> = prov.notes().to_vec();
     for n in timing_notes {
         ctx.env.emit(n);
@@ -696,7 +699,7 @@ fn body(
             "the design has no worst setup slack under the step model: nothing is remapped",
         ));
         "no_slack".clone_into(&mut out.stop);
-        an.give_back(&ctx.db, prov);
+        an.give_back(ctx.db, prov);
         return Ok(out);
     };
     let rounds = u32::try_from(rk.rounds).unwrap_or(u32::MAX);
@@ -712,7 +715,7 @@ fn body(
         ));
         "met".clone_into(&mut out.stop);
         rows.finish(ctx, "met", &cur);
-        an.give_back(&ctx.db, prov);
+        an.give_back(ctx.db, prov);
         return Ok(out);
     }
     // The epsilon of `wns_range` is the measured error of the timer of the model, or the
@@ -757,9 +760,9 @@ fn body(
     let check = CheckKnobs::from_values(&ctx.env.knobs)?;
     let sat = SatKnobs::from_values(&ctx.env.knobs)?;
     let checks = sc_synth::self_check_on(&ctx.env.knobs)?
-        .then(|| sc_synth::check_opts(&ctx.env, &check, &sat));
+        .then(|| sc_synth::check_opts(&*ctx.env, &check, &sat));
     let critical = RemapGenerator::critical(run(opts.multi_output), select.clone(), halo);
-    let mut st = an.lease::<EngineState>(&ctx.db, &mut ctx.env, fixed, ())?;
+    let mut st = an.lease::<EngineState>(ctx.db, ctx.env, fixed, ())?;
     // The marked cells and nets are no gates of a region and are not sized.
     let marks = prov.dont_touch();
     let mut blocked = exclude_marked(&mut st, &snap0.design, &marks);
@@ -877,8 +880,8 @@ fn body(
         .map(|(k, v)| (k.to_owned(), v))
         .collect();
     rows.finish(ctx, stop, &cur);
-    an.give_back(&ctx.db, st);
-    an.give_back(&ctx.db, prov);
+    an.give_back(ctx.db, st);
+    an.give_back(ctx.db, prov);
     Ok(out)
 }
 
@@ -1067,7 +1070,7 @@ impl RoundHooks for RemapRounds<'_> {
             self.st.at(cx.db.snapshot().epoch);
             edit.notes.extend(change.notes);
             let _sync = cx.env.live.phase("sync");
-            self.prov.sync(&cx.db, &cx.env.job)?;
+            self.prov.sync(cx.db, &cx.env.job)?;
             self.prov.figures()?
         } else if let Some(f0) = remap_f {
             // Nothing to size: the figures after the remap are those of the round.
@@ -1481,7 +1484,7 @@ fn recover_area(
         if picks.is_empty() {
             break;
         }
-        let mark = an.mark(&mut ctx.db, &mut []);
+        let mark = an.mark(ctx.db, &mut []);
         let mut t = ctx.db.begin();
         for &(i, to) in &picks {
             if let Err(e) = t.set_master(i, MasterRef::LibCell(to)) {
@@ -1491,7 +1494,7 @@ fn recover_area(
         }
         let change = t.commit("opt.remap_timing recover");
         st.at(ctx.db.snapshot().epoch);
-        prov.sync(&ctx.db, &ctx.env.job)?;
+        prov.sync(ctx.db, &ctx.env.job)?;
         let f = prov.figures()?;
         if !no_worse(&f, &base) {
             take_back(
@@ -1505,7 +1508,7 @@ fn recover_area(
             )?;
             break;
         }
-        an.release(&mut ctx.db, mark, &mut [])?;
+        an.release(ctx.db, mark, &mut [])?;
         for n in change.notes {
             ctx.env.emit(n);
         }
@@ -1529,13 +1532,13 @@ fn take_back(
     code: &Code,
     what: &str,
 ) -> Result<(), Diagnostic> {
-    an.back_to(&mut ctx.db, mark, held).map_err(|e| {
+    an.back_to(ctx.db, mark, held).map_err(|e| {
         Diagnostic::new(
             code.clone(),
             format!("{what} could not be taken back: {}", e.message),
         )
     })?;
-    prov.sync(&ctx.db, &ctx.env.job)
+    prov.sync(ctx.db, &ctx.env.job)
 }
 
 #[cfg(test)]
