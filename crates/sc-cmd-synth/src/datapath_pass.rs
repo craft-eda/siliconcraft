@@ -4,7 +4,7 @@
 //! The pass reads the knobs `datapath.*`, `map.*`, `synth.*`, `timing.*` and `wire.*` from the
 //! environment and the constraints (the SDC) from the database it borrows: each trial map is
 //! written into a fork of that database and timed by the netlist timer, which is leased from
-//! the analyses of the step ([`sc_opt::provider::NetlistTiming`]) and dropped when its times
+//! the analyses of the step ([`sc_timing::Timing`]) and dropped when its times
 //! are read. The Bit IR and the region table are the subject: the pass rebuilds the regions that
 //! change in `subject.ir` and sets their architecture in `subject.regions`; what the stage
 //! commits (the Bit IR, the architecture codes) it reads from the pass.
