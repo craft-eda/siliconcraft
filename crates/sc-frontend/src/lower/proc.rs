@@ -28,7 +28,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
-use sc_word::{Bits, OpKind, OpSpec, Reset, ResetKind, ValueId, ValueRank, WordIr};
+use sc_word::fold::{Decided, Operand, decide_operands, fold_constants};
+use sc_word::{Bits, OpKind, OpSpec, Reset, ResetKind, ValueId, ValueRank};
 
 use super::driver::{DriverKind, Drivers};
 use super::expr::expr;
@@ -1236,12 +1237,12 @@ fn fold_bits(
                         steps.extend(ir.op_args(o).into_iter().map(Step::Enter));
                     }
                     // An op of arithmetic or logic of values that fold: the value of the op,
-                    // which the Word IR evaluator gives (`eval_const`).
+                    // which `sc_word::fold::fold_constants` gives.
                     k if is_nary(k) => {
                         steps.push(Step::Exit(x));
                         steps.extend(ir.op_args(o).into_iter().map(Step::Enter));
                     }
-                    // A select between two arms that are the same constant is that constant,
+                    // A select between arms that are the same constant is that constant,
                     // whatever the select is; the select itself is not looked at.
                     OpKind::Mux | OpKind::OnehotMux => {
                         steps.push(Step::Exit(x));
@@ -1272,7 +1273,18 @@ fn fold_bits(
                         }
                         lsb_first
                     }
-                    OpKind::Mux | OpKind::OnehotMux => {
+                    // The rule of the two-arm `mux` is `MuxSame` of `sc_word::fold`, with the
+                    // select opaque; a `onehot_mux` has no such rule (a zero select gives 0),
+                    // the frontend takes it under its one-hot assumption.
+                    OpKind::Mux => {
+                        let (t, f) = (get(1)?, get(2)?);
+                        let ops = [Operand::Opaque, Operand::Const(t), Operand::Const(f)];
+                        let (_, Decided::Arg(i)) = decide_operands(OpKind::Mux, w, &ops)? else {
+                            return None;
+                        };
+                        bits_of(get(i)?)
+                    }
+                    OpKind::OnehotMux => {
                         let first = bits_of(get(1)?);
                         for i in 2..args.len() {
                             if bits_of(get(i)?) != first {
@@ -1282,11 +1294,15 @@ fn fold_bits(
                         first
                     }
                     k if is_nary(k) => {
-                        let mut ins = Vec::with_capacity(args.len());
+                        let mut ops = Vec::with_capacity(args.len());
                         for i in 0..args.len() {
-                            ins.push(get(i)?.clone());
+                            ops.push(Operand::Const(get(i)?));
                         }
-                        bits_of(&eval_const(k, &ins, w)?)
+                        let b = fold_constants(k, [0, 0], w, &ops)?;
+                        if b.width() != w {
+                            return None;
+                        }
+                        bits_of(&b)
                     }
                     OpKind::Replicate => {
                         let one = bits_of(get(0)?);
@@ -1338,26 +1354,6 @@ fn is_nary(k: OpKind) -> bool {
             | OpKind::ShrU
             | OpKind::ShrS
     )
-}
-
-/// The value of the op `kind` on the constants `ins`, by the Word IR evaluator in a module of its
-/// own: one interpreter for the ops, so a folded reset value is what the evaluator gives. `None`
-/// when the op does not evaluate (a division by zero) or its value has an unknown bit.
-fn eval_const(kind: OpKind, ins: &[Bits], width: u32) -> Option<Bits> {
-    let mut ir = WordIr::new();
-    let m = ir.add_module("fold").ok()?;
-    let mut args = Vec::with_capacity(ins.len());
-    for b in ins {
-        let op = ir.add_op(m, OpSpec::Const(b), None, None).ok()?;
-        args.push(ValueId::new(ir.op_results(op).start));
-    }
-    let op = ir
-        .add_op(m, OpSpec::Nary { kind, args: &args }, None, None)
-        .ok()?;
-    let out = ValueId::new(ir.op_results(op).start);
-    let vals = sc_word::eval_comb(&ir, m, &[]).ok()?;
-    let (_, v) = vals.into_iter().find(|(id, _)| *id == out)?;
-    (v.is_known() && v.bits.width() == width).then_some(v.bits)
 }
 
 /// `Bits` from bits, least significant first.
