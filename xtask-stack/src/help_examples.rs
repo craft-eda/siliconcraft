@@ -32,7 +32,8 @@ use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
 use sc_api::command::{ExampleKind, ExampleNeeds};
-use sc_app::{BuildId, Registry};
+use sc_app::Registry;
+use sc_cmd_base::BuildId;
 
 use crate::{cmd, examples};
 

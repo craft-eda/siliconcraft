@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Arg, Command, Subcommand};
 use sc_api::knob::KnobType;
-use sc_app::{BuildId, Registry};
+use sc_app::Registry;
+use sc_cmd_base::BuildId;
 use sc_db::SectionRegistry;
 use sc_db::checkpoint::format::{
     ALIGN, CHUNK_ROWS, ElemKind, FieldDoc, HEADER_FIELDS, HEADER_LEN, MANIFEST_FIELDS,

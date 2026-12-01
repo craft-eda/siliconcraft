@@ -10,9 +10,10 @@
 use std::sync::Arc;
 
 use sc_api::event::EventBody;
+use sc_app::Registry;
 use sc_app::flow::Flow;
 use sc_app::session::Session;
-use sc_app::{BuildId, Registry};
+use sc_cmd_base::BuildId;
 use serde_json::json;
 
 use super::place_sky130::{Memory, flow_text, step};

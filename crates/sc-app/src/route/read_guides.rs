@@ -35,8 +35,8 @@ use sc_routefmt::guides::{GDE0003, GuideNet, read};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::groute::{GViaRow, GWire, Groute, GrouteGrid, GrouteLayer};
 use crate::place::maps::{die, die_grid};
+use sc_route::groute::{GViaRow, GWire, Groute, GrouteGrid, GrouteLayer};
 
 /// Nets per task of the conversion.
 const NET_GRAIN: usize = 1 << 10;

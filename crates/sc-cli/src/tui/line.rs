@@ -27,7 +27,8 @@ pub(crate) fn parse(cat: &Catalog, text: &str) -> Result<Line, LineError> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use sc_app::{BuildId, Registry};
+    use sc_app::Registry;
+    use sc_cmd_base::BuildId;
     use serde_json::json;
 
     #[derive(serde::Deserialize, schemars::JsonSchema)]

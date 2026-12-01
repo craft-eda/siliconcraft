@@ -97,9 +97,9 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::BuildId;
     use crate::registry::Registry;
     use sc_api::command::Registry as _;
+    use sc_cmd_base::BuildId;
 
     fn ctx_with_insts() -> Ctx {
         let mut db = Db::new();
@@ -395,7 +395,7 @@ mod tests {
             to: None,
             set: set
                 .iter()
-                .map(|s| crate::resolve::parse_set(s).unwrap())
+                .map(|s| sc_cmd_base::parse_set(s).unwrap())
                 .collect(),
             hermetic: false,
             python: false,

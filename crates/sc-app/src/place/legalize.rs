@@ -420,7 +420,8 @@ mod tests {
     use sc_libbuild::{LibFitKnobs, LibSyntheticKnobs};
     use serde_json::{Value, json};
 
-    use crate::{BuildId, Registry};
+    use crate::Registry;
+    use sc_cmd_base::BuildId;
 
     fn standard() -> Registry {
         Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap()

@@ -10,7 +10,6 @@
     reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
 )]
 
-pub mod buildid;
 pub(crate) mod builtin;
 pub mod codes;
 pub mod config;
@@ -22,7 +21,6 @@ pub(crate) mod equiv;
 pub(crate) mod finish;
 pub(crate) mod floorplan;
 pub mod flow;
-pub mod grid;
 pub mod help;
 pub mod hier;
 pub mod inspect;
@@ -55,7 +53,6 @@ pub mod stream;
 pub(crate) mod timing;
 pub mod trace;
 
-pub use buildid::BuildId;
 pub use registry::Registry;
 #[doc(hidden)]
 pub use registry::{harness_host, load_checkpoint};

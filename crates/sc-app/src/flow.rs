@@ -578,7 +578,7 @@ impl Flow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::BuildId;
+    use sc_cmd_base::BuildId;
 
     fn reg() -> Registry {
         Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap()

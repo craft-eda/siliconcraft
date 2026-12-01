@@ -26,6 +26,7 @@ sc-blif = { path = "../crates/sc-blif" }
 sc-buffer = { path = "../crates/sc-buffer" }
 sc-check = { path = "../crates/sc-check" }
 sc-app = { path = "../crates/sc-app" }
+sc-cmd-base = { path = "../crates/sc-cmd-base" }
 sc-size = { path = "../crates/sc-size" }
 sc-aiger = { path = "../crates/sc-aiger" }
 sc-cli = { path = "../crates/sc-cli" }

@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex};
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
-use sc_app::{BuildId, Registry};
+use sc_app::Registry;
+use sc_cmd_base::BuildId;
 use sc_kernel::Ctx;
 use sc_kernel::backend::{Backend, backend_knob, opt_out_knob};
 use schemars::JsonSchema;

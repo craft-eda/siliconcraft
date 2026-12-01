@@ -27,9 +27,9 @@ use sc_kernel::Ctx;
 
 use super::model::{parse_ref, ref_text};
 use super::{Built, ErrorKind, Kind};
-use crate::codes::{INSPECT_AMBIGUOUS, INSPECT_INVALID, INSPECT_NOT_FOUND};
 use crate::route::ScopeParam;
 use crate::route::served::{DrcModel, OwnerKey, Select, model_for, rule_index};
+use sc_cmd_base::codes::{INSPECT_AMBIGUOUS, INSPECT_INVALID, INSPECT_NOT_FOUND};
 
 /// What a marker query asks, beyond the page.
 #[derive(Clone, Debug, Default)]

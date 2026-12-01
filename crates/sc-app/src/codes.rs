@@ -230,10 +230,6 @@ pub(crate) const PIPELINE_HANDOVER_OMITTED: Code = Code::error("APP0127");
 
 /// A knob name is unknown.
 pub(crate) const KNOB_UNKNOWN: Code = Code::error("APP0201");
-/// A `--set` argument has no `=`.
-pub(crate) const SET_FORM: Code = Code::error("APP0202");
-/// A knob value cannot be parsed.
-pub(crate) const KNOB_VALUE: Code = Code::error("APP0203");
 /// One knob is set twice in one table.
 pub(crate) const KNOB_TWICE: Code = Code::error("APP0204");
 /// A run-scoped knob is set in a step.
@@ -324,18 +320,10 @@ pub const SERVE_REBUILD: Code = Code::error("APP1409");
 pub const SERVE_START: Code = Code::error("APP1410");
 /// The served checkpoint cannot be timed: no constraints, or constraints with no clock.
 pub const SERVED_TIMING_NO_CLOCK: Code = Code::error("APP1411");
-/// The timer of the served view is in use by another request.
-pub const SERVED_TIMER_BUSY: Code = Code::error("APP1412");
 /// A request panicked while it held the timer of the served view.
 pub const SERVED_TIMER_LOST: Code = Code::error("APP1414");
-/// A design query was asked for something outside what it accepts.
-pub const INSPECT_INVALID: Code = Code::error("APP1415");
-/// A design query was asked for an object that does not exist.
-pub const INSPECT_NOT_FOUND: Code = Code::error("APP1416");
 /// A design query would do more work than its budget.
 pub const INSPECT_BUDGET: Code = Code::error("APP1417");
-/// A reference by name matches two objects.
-pub const INSPECT_AMBIGUOUS: Code = Code::error("APP1418");
 /// The name index of the design cannot be built.
 pub const INSPECT_INDEX: Code = Code::error("APP1419");
 /// A `--set` knob of `sc serve` that no servable command and not the timer reads.
@@ -968,16 +956,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A flow `[knobs]` table, a step `knobs` table or a `--set` argument names a knob that is not registered. The message names the knob. Check the spelling, or see the knobs reference page. Severity: error.",
     },
     CodeInfo {
-        code: SET_FORM,
-        summary: "`--set` argument is malformed",
-        explanation: "A `--set` argument must have the form `name=value`. It has no `=`, or the name before the `=` is empty. Fix the argument. Severity: error.",
-    },
-    CodeInfo {
-        code: KNOB_VALUE,
-        summary: "knob value cannot be parsed",
-        explanation: "The value of a knob is a TOML date or time, an array with an entry that is not a string, a non-finite float (nan, inf), or a table with values that are not strings. Knob values are booleans, integers, finite floats, strings, a table of strings for a map knob, or an array of strings for a list knob. The message names the knob. Severity: error.",
-    },
-    CodeInfo {
         code: KNOB_TWICE,
         summary: "one knob set twice in one table",
         explanation: "A knob table sets the same knob twice, for example as `demo.density` and as a nested `[demo]` table with `density`. Both forms name the same knob. Keep one of them. Severity: error.",
@@ -1168,29 +1146,14 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "`sc serve --live` accepted a command and the pyramid of the new state could not be built, stored or published (a build error, a full disk, or a panic of the builder thread). The server goes on with the view it had; `GET /v1/status` shows the code, the message and the epoch of the view that stayed in `build_error` until a later rebuild succeeds. The message names the cause. Severity: error.",
     },
     CodeInfo {
-        code: INSPECT_INVALID,
-        summary: "a design query is asked for something it does not accept",
-        explanation: "A design query (`design.find` or `design.object`) got a page size of zero or above the limit, a cursor past the last row or one that is not a reference, a cursor or `count` with a fuzzy search, a fuzzy search without a name, an empty or too long name pattern, a name pattern whose automaton would be too large or is not valid, a box with a corner out of order, a reference that is not `kind:name`, an object given in more than one way, or a part (`connections`, `pins`, `children`, `shapes`) that does not apply to the kind of the object. The message names the parameter. Ask for something inside the limit; a request above a limit is refused, never clamped. Severity: error.",
-    },
-    CodeInfo {
         code: INSPECT_BUDGET,
         summary: "a design query would do more work than its budget",
         explanation: "`design.find` walks the name index of the design, and every key and every transition of the pattern automaton it visits is counted. The walk stopped because it would visit more than `work`, or than the bound of the server. Ask for fewer kinds, a pattern with a longer literal start (`lsu*` walks only the names under it), a later cursor, or raise `work` up to the bound. Severity: error.",
     },
     CodeInfo {
-        code: INSPECT_AMBIGUOUS,
-        summary: "a name matches two objects",
-        explanation: "The whole name of a lookup (`design.object` by reference, or `design.find` with a name that has no wildcard) belongs to two objects of the same kind: a name stored whole in the top module (a flat design stores `a/b/c` as one name) equals the path of instance names and the local name of another object. Ask for the object by `kind` and `id`, which `design.find` gives for each; a pattern lists both. Severity: error.",
-    },
-    CodeInfo {
         code: INSPECT_INDEX,
         summary: "the name index of the design cannot be built",
         explanation: "The name index that `design.find` and `design.object` read could not be built from the design: it has more names than the index takes (134 million), an instance tree that reaches a module by more than a million paths, or a chunk of rows with more than 4 GiB of name bytes, or the index builder failed. The message names the cause. The request is fine; the design is not for this index. Severity: error.",
-    },
-    CodeInfo {
-        code: INSPECT_NOT_FOUND,
-        summary: "a design query is asked for an object that does not exist",
-        explanation: "The row of a module, instance, net, pin or port that a design query was asked for is not live: it is past the last row, deleted, or in a module that is deleted. Search for the object again. Severity: error.",
     },
     CodeInfo {
         code: HIER_NONE,
@@ -1241,11 +1204,6 @@ pub const CODES: &[CodeInfo] = &[
         code: SERVED_TIMER_LOST,
         summary: "the timer of the served view was lost in a panic",
         explanation: "A request panicked while it used the timer of the served view, which may have left the timer half updated, so the timer is dropped and the state of the timer is `failed`. Every timing request answers with that state until the timer is built again (`POST /v1/{cid}/job/timing/rerun`). Severity: error.",
-    },
-    CodeInfo {
-        code: SERVED_TIMER_BUSY,
-        summary: "the timer of the served view is in use",
-        explanation: "A command that reads the timer of a served view found the timer taken by another request. The timer is shared by the requests of the view and used by one at a time; the server answers `429`. Ask again. Severity: error.",
     },
     CodeInfo {
         code: SERVED_TIMING_NO_CLOCK,
@@ -1835,6 +1793,11 @@ pub fn registered() -> Vec<CrateCodes> {
     ];
     all.extend(equiv_codes());
     all.push(CrateCodes {
+        krate: "sc-cmd-base",
+        about: "Shared items of the command crates (`APP`).",
+        codes: &[sc_cmd_base::CODES],
+    });
+    all.push(CrateCodes {
         krate: "sc-cmd-pass",
         about: "The generic pass commands (`PCM`).",
         codes: &[sc_cmd_pass::CODES],
@@ -1876,6 +1839,7 @@ mod tests {
                 "sc-equiv-word",
                 "sc-equiv-model",
                 "sc-equiv-net",
+                "sc-cmd-base",
                 "sc-cmd-pass",
                 "sc-cmd-io",
                 "sc-cmd-synth",

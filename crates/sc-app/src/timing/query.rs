@@ -508,7 +508,7 @@ params = { pin = "f0/D" }
             }
             _ => {
                 return Err(Diagnostic::new(
-                    crate::codes::INSPECT_INVALID,
+                    sc_cmd_base::codes::INSPECT_INVALID,
                     "give `pin` or `scope`, one of them",
                 ));
             }
@@ -604,7 +604,7 @@ fn scope_slack(
     sc: Scenario,
     cacheable: bool,
 ) -> Result<SlackOut, Diagnostic> {
-    let bad = |m: &str| Diagnostic::new(crate::codes::INSPECT_INVALID, m.to_owned());
+    let bad = |m: &str| Diagnostic::new(sc_cmd_base::codes::INSPECT_INVALID, m.to_owned());
     let (kind, name) = crate::inspect::model::parse_ref(scope).map_err(|e| bad(&e.message))?;
     if kind != crate::inspect::Kind::HierNode {
         return Err(bad("`scope` is a `hier:<node>` reference"));

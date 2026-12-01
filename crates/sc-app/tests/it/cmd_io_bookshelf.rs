@@ -14,10 +14,12 @@ use sc_kernel::Ctx;
 use sc_libbuild::{LibFitKnobs, LibSyntheticKnobs};
 use serde_json::{Value, json};
 
+use sc_app::Registry;
 use sc_app::config::step_hashes;
 use sc_app::flow::Flow;
-use sc_app::resolve::{parse_set, resolve};
-use sc_app::{BuildId, Registry};
+use sc_app::resolve::resolve;
+use sc_cmd_base::BuildId;
+use sc_cmd_base::parse_set;
 
 fn standard() -> Registry {
     Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap()

@@ -675,7 +675,7 @@ fn tree_latency(
     if let Some(model) = crate::timing::served_model(ctx) {
         let Ok(mut t) = crate::served_timing::TimerModel::lease(model) else {
             return Err(Diagnostic::new(
-                crate::codes::SERVED_TIMER_BUSY,
+                sc_cmd_base::codes::SERVED_TIMER_BUSY,
                 "the timer of the served view is in use by another request; ask again",
             ));
         };

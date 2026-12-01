@@ -37,7 +37,7 @@ use sc_tiles::{TileId, World};
 
 use super::cover::{Far, TILE_BINS};
 use super::index::HierIndex;
-use crate::codes::INSPECT_INVALID;
+use sc_cmd_base::codes::INSPECT_INVALID;
 
 /// Tiles of the cell path with more cells than this are drawn as bins.
 pub const VECTOR_MAX: usize = 24_000;

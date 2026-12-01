@@ -16,12 +16,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::buildid::BuildId;
 use crate::codes;
 use crate::flow::{Flow, Hook, Step};
 use crate::param_path::values;
 use crate::registry::Registry;
 use crate::resolve::{Resolution, namespaces, readable};
+use sc_cmd_base::BuildId;
 use sc_db::checkpoint::{CheckpointHash, StepKey};
 use sc_worker::Workers;
 
@@ -197,11 +197,11 @@ fn producer(
 }
 
 fn hex_text(hash: blake3::Hash) -> String {
-    format!("blake3:{}", hash.to_hex())
+    sc_core::digest::blake3_text(hash.as_bytes())
 }
 
 fn blake3_text(bytes: &[u8]) -> String {
-    hex_text(blake3::hash(bytes))
+    sc_core::digest::blake3_bytes(bytes)
 }
 
 /// The digest of one input file: the body digest of a `.sclib` (read from its header
@@ -621,7 +621,8 @@ mod tests {
 
     use super::*;
     use crate::knobs::{DiagKnobs, RunKnobs};
-    use crate::resolve::{parse_set, resolve};
+    use crate::resolve::resolve;
+    use sc_cmd_base::parse_set;
 
     sc_api::knobs! {
         /// Demo knobs.

@@ -40,7 +40,8 @@ use sc_app::flow::{Flow, Step, StepPath};
 use sc_app::prepare::RunOptions;
 use sc_app::run::Invocation;
 
-use sc_app::{BuildId, Registry};
+use sc_app::Registry;
+use sc_cmd_base::BuildId;
 use sc_worker::Workers;
 
 /// The error stream, shared by the plain output and the code that prints diagnostics.

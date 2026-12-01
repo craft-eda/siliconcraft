@@ -29,8 +29,8 @@ use sc_db::{Design, HIER, HierRecord, MasterRef, PlaceStatus};
 
 use super::cover::{Cover, Far};
 use crate::codes::{HIER_MALFORMED, HIER_NONE};
-use crate::grid::ItemGrid;
 use crate::inspect::Mode;
+use sc_grid::ItemGrid;
 
 /// Instance rows per task.
 const CHUNK: usize = 16 * 1024;

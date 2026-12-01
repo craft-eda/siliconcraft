@@ -22,10 +22,11 @@ use std::sync::{Arc, Mutex};
 
 use sc_api::diag::Diagnostic;
 use sc_api::event::{Event, Metric, StepStatus};
+use sc_app::Registry;
 use sc_app::flow::Flow;
 use sc_app::session::Session;
 use sc_app::sink::{MemorySink, Sink};
-use sc_app::{BuildId, Registry};
+use sc_cmd_base::BuildId;
 use sc_core::id::{SegId, ViaId};
 use sc_core::names::NameLookup;
 use sc_db::{Db, Design, MasterRef, RouteKind, RouteShape, ViaRef};

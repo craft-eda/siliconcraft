@@ -25,7 +25,7 @@ pub fn section_registry() -> SectionRegistry {
         &sc_dft::SCAN,
         &sc_floorplan::PDN,
         &sc_floorplan::TAP,
-        &crate::route::groute::GROUTE,
+        &sc_route::groute::GROUTE,
         &sc_pins::PIN_RULES,
         &sc_power_intent::POWER_INTENT,
         &sc_power::ACTIVITY,

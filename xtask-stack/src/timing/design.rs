@@ -292,7 +292,7 @@ pub fn ibex(root: &Path, libs: &LibSet) -> Result<Db> {
         );
     }
     let sdc = root.join("bench/designs/ibex-small/ibex-small.sdc");
-    let reg = sc_app::Registry::standard(&sc_app::BuildId::from_parts("0.0.0", None, false))
+    let reg = sc_app::Registry::standard(&sc_cmd_base::BuildId::from_parts("0.0.0", None, false))
         .map_err(|d| anyhow::anyhow!("registry: {}", d.message))?;
     let mut db = Db::new();
     let mut t = db.begin();

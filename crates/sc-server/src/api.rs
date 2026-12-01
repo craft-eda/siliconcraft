@@ -6,7 +6,8 @@ use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::{Bytes, Incoming};
 use hyper::header::{ALLOW, CACHE_CONTROL, CONTENT_TYPE, HeaderValue, IF_NONE_MATCH};
 use hyper::{Method, Request, Response, StatusCode};
-use sc_app::served::{JobKey, ServedModel};
+use sc_app::served::JobKey;
+use sc_cmd_base::served::ServedModel;
 
 use serde_json::{Value, json};
 
@@ -218,8 +219,8 @@ fn query_params(query: &Query) -> Value {
 fn command_error(d: &sc_api::diag::Diagnostic) -> ApiError {
     use sc_app::codes::{
         QUERY_NO_CLOCK, QUERY_NO_PIN, QUERY_PAGE_LIMIT, QUERY_SCAN_LIMIT, QUERY_WALK_LIMIT,
-        SERVED_TIMER_BUSY,
     };
+    use sc_cmd_base::codes::SERVED_TIMER_BUSY;
     let code = d.code();
     let message = format!("{}: {}", code.as_str(), d.message);
     let bad_request = [
@@ -231,12 +232,12 @@ fn command_error(d: &sc_api::diag::Diagnostic) -> ApiError {
         QUERY_SCAN_LIMIT,
     ];
     let (status, kind) = if bad_request.contains(code)
-        || *code == sc_app::codes::INSPECT_INVALID
+        || *code == sc_cmd_base::codes::INSPECT_INVALID
         || *code == sc_app::codes::INSPECT_BUDGET
-        || *code == sc_app::codes::INSPECT_AMBIGUOUS
+        || *code == sc_cmd_base::codes::INSPECT_AMBIGUOUS
     {
         (StatusCode::BAD_REQUEST, "invalid_params")
-    } else if *code == sc_app::codes::INSPECT_NOT_FOUND || *code == sc_app::codes::HIER_NONE {
+    } else if *code == sc_cmd_base::codes::INSPECT_NOT_FOUND || *code == sc_app::codes::HIER_NONE {
         (StatusCode::NOT_FOUND, "not_found")
     } else if *code == SERVED_TIMER_BUSY {
         (StatusCode::TOO_MANY_REQUESTS, "busy")
@@ -768,7 +769,7 @@ fn ctree_tile(view: &crate::hub::View, b: &str, id: sc_tiles::TileId) -> sc_tile
     match sc_app::ctree_tiles::tile(&view.snapshot, &model, &view.archive.meta().world, id, &job) {
         Ok(Some(bytes)) => Lazy::Blob(bytes),
         Ok(None) => Lazy::Empty,
-        Err(e) if e.code() == sc_app::codes::SERVED_TIMER_BUSY => Lazy::Busy,
+        Err(e) if e.code() == sc_cmd_base::codes::SERVED_TIMER_BUSY => Lazy::Busy,
         Err(_) => Lazy::Failed,
     }
 }

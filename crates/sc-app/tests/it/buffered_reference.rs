@@ -88,7 +88,7 @@ fn setup(
     )
     .unwrap();
     for s in SETS {
-        let (k, v) = sc_app::resolve::parse_set(s).unwrap();
+        let (k, v) = sc_cmd_base::parse_set(s).unwrap();
         c.env.knobs.insert(k, v);
     }
     let (v, s) = (dir.join("d.v"), dir.join("d.sdc"));

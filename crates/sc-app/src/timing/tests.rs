@@ -20,7 +20,8 @@ use sc_libbuild::{LibFitKnobs, LibSyntheticKnobs};
 use sc_timing::{TimingKnobs, WireKnobs};
 use serde_json::{Value, json};
 
-use crate::{BuildId, Registry};
+use crate::Registry;
+use sc_cmd_base::BuildId;
 
 /// `(setup rise, setup fall, hold rise, hold fall)` of the endpoints of `small.v`, in the
 /// order `u_f3/D`, `u_f1/D`, `u_f2/D`, `y`, `z`, as in `sc-timing/tests/it/golden.rs`.

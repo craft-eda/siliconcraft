@@ -8,7 +8,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use sc_app::BuildId;
+use sc_cmd_base::BuildId;
 use sc_db::library::format::decode;
 
 /// A writer whose bytes the test can read afterwards.

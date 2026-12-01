@@ -10,7 +10,6 @@ use sc_db::Db;
 use sc_db::checkpoint::{self, CheckpointHash, Digest, OwnedCheckpoint, Reader};
 use sc_worker::Workers;
 
-use crate::buildid::BuildId;
 use crate::codes::{
     CHECKPOINT_OUTSIDE_RUN, CHECKPOINT_UNRESOLVED, STORE_ALIAS, STORE_BUILD, STORE_BUILD_HERMETIC,
     STORE_HASH, STORE_MISSING,
@@ -19,6 +18,7 @@ use crate::flow::StepPath;
 use crate::rundir::{RunDir, checkpoints_in};
 use crate::sections::section_registry;
 use crate::sink::io_error;
+use sc_cmd_base::BuildId;
 
 /// The tool version a checkpoint records and a resume compares:
 /// `"<build> workers:<blake3 hex of the canonical JSON of Workers::identity()>"`. A set

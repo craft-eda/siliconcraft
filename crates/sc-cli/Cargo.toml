@@ -52,6 +52,7 @@ ratatui-textarea = { version = "0.9.3", default-features = false, features = [
 ], optional = true }
 sc-api = { path = "../sc-api", features = ["command_line"] }
 sc-app = { path = "../sc-app" }
+sc-cmd-base = { path = "../sc-cmd-base" }
 sc-core = { path = "../sc-core" }
 sc-db = { path = "../sc-db" }
 sc-mmap = { path = "../sc-mmap" }

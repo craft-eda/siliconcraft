@@ -12,86 +12,10 @@ use crate::codes;
 use crate::flow::{Flow, Hook};
 use crate::registry::Registry;
 
+use sc_cmd_base::knob_value;
+
 /// Knobs that are set once for a whole run. A step's `knobs` may not set them.
 pub const RUN_SCOPED: &[&str] = &["run.threads"];
-
-/// Parses a `--set name=value` argument.
-///
-/// The value is read as a TOML value. A bare word that is no TOML value is a string.
-/// A table of strings is a `Map` knob value and an array of strings is a `List` knob value
-/// (`--set 'synth.dont_use=["a*", "b?"]'`, quoted for the shell). The name is not checked here.
-///
-/// # Errors
-/// `APP0202` if the argument has no `=`. `APP0203` if the value is a date, a time, an
-/// array with an entry that is not a string, a non-finite float or a table with values that
-/// are not strings.
-pub fn parse_set(arg: &str) -> Result<(String, KnobValue), Diagnostic> {
-    let Some((name, text)) = arg.split_once('=') else {
-        return Err(Diagnostic::new(
-            codes::SET_FORM,
-            format!("`--set {arg}` has no `=`; write `--set name=value`"),
-        ));
-    };
-    let name = name.trim();
-    if name.is_empty() {
-        return Err(Diagnostic::new(
-            codes::SET_FORM,
-            format!("`--set {arg}` has an empty knob name; write `--set name=value`"),
-        ));
-    }
-    let value = match toml::from_str::<toml::Table>(&format!("v = {text}")) {
-        Ok(mut t) if t.len() == 1 => t.remove("v").unwrap_or_else(|| text.into()),
-        _ => toml::Value::String(text.trim().to_owned()),
-    };
-    Ok((name.to_owned(), knob_value(name, &value)?))
-}
-
-/// Converts a TOML value to a knob value. The name is for messages.
-///
-/// # Errors
-/// `APP0203` for a date, a time, an array with an entry that is not a string, a non-finite
-/// float or a table with values
-/// that are not strings.
-pub fn knob_value(name: &str, v: &toml::Value) -> Result<KnobValue, Diagnostic> {
-    let bad = |what: &str| {
-        Err(Diagnostic::new(
-            codes::KNOB_VALUE,
-            format!("knob `{name}` has {what}, which is not a knob value"),
-        ))
-    };
-    match v {
-        toml::Value::Boolean(b) => Ok(KnobValue::Bool(*b)),
-        toml::Value::Integer(i) => Ok(KnobValue::Int(*i)),
-        toml::Value::Float(f) if f.is_finite() => Ok(KnobValue::Float(*f)),
-        toml::Value::Float(_) => bad("a non-finite float"),
-        toml::Value::String(s) => Ok(KnobValue::Str(s.clone())),
-        toml::Value::Datetime(_) => bad("a date or time"),
-        toml::Value::Array(items) => {
-            let mut list = Vec::with_capacity(items.len());
-            for (i, x) in items.iter().enumerate() {
-                let Some(s) = x.as_str() else {
-                    return bad(&format!(
-                        "an array with an entry that is not a string (#{i})"
-                    ));
-                };
-                list.push(s.to_owned());
-            }
-            Ok(KnobValue::List(list))
-        }
-        toml::Value::Table(t) => {
-            let mut m = BTreeMap::new();
-            for (k, x) in t {
-                let Some(s) = x.as_str() else {
-                    return bad(&format!(
-                        "a table with a value that is not a string (`{k}`)"
-                    ));
-                };
-                m.insert(k.clone(), s.to_owned());
-            }
-            Ok(KnobValue::Map(m))
-        }
-    }
-}
 
 /// Walks a knob table into `knob name -> checked value`.
 fn flatten(
@@ -161,7 +85,7 @@ pub(crate) fn readable(name: &str, namespaces: &[&str]) -> bool {
         || name.starts_with("diag.")
         || namespaces
             .iter()
-            .any(|ns| name == *ns || name.starts_with(&format!("{ns}.")))
+            .any(|ns| sc_api::knob::in_namespace(name, ns))
 }
 
 fn in_step(d: Diagnostic, step: &str) -> Diagnostic {
@@ -382,6 +306,7 @@ impl Resolution {
 mod tests {
     use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
     use sc_api::knob::Knobs;
+    use sc_cmd_base::parse_set;
     use sc_kernel::Ctx;
 
     use super::*;

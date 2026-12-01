@@ -6,8 +6,9 @@ use std::path::Path;
 
 use sc_api::command::CommandKind;
 use sc_api::event::StepStatus;
+use sc_app::Registry;
 use sc_app::session::{Session, guard_command};
-use sc_app::{BuildId, Registry};
+use sc_cmd_base::BuildId;
 use sc_db::Design;
 
 use crate::upf::{diagnostics, netlist, run, step, upf_file};

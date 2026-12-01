@@ -16,12 +16,12 @@ use common::{flow_of, main_flow, opts, registry};
 use sc_api::diag::Diagnostic;
 use sc_api::event::StepStatus;
 use sc_api::fact::FactSet;
-use sc_app::BuildId;
 use sc_app::flow::Flow;
 use sc_app::prepare::RunOptions;
 use sc_app::run::{Invocation, execute, execute_with};
 use sc_app::session::RunReport;
 use sc_app::sink::Sink;
+use sc_cmd_base::BuildId;
 use sc_db::Db;
 use sc_db::checkpoint::{self, Reader};
 

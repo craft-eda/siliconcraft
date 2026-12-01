@@ -238,7 +238,7 @@ fn pdn_knobs(sets: &[String]) -> Result<PdnKnobs> {
     }
     for arg in sets.iter().filter(|a| a.trim_start().starts_with("pdn.")) {
         let (name, value) =
-            sc_app::resolve::parse_set(arg).map_err(|d| anyhow::anyhow!("{}", d.message))?;
+            sc_cmd_base::parse_set(arg).map_err(|d| anyhow::anyhow!("{}", d.message))?;
         if !PdnKnobs::defs().iter().any(|d| d.name == name) {
             bail!("`--set {arg}`: `{name}` is not a `pdn` knob");
         }

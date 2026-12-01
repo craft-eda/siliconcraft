@@ -6,10 +6,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use sc_api::diag::Diagnostic;
 use sc_api::event::{Event, EventBody, Metric};
+use sc_app::Registry;
 use sc_app::flow::Flow;
 use sc_app::session::{RunReport, Session};
 use sc_app::sink::{MemorySink, Sink};
-use sc_app::{BuildId, Registry};
+use sc_cmd_base::BuildId;
 use sc_power_intent::PowerIntent;
 use sc_testdata::{TWO_DOMAIN_TOP_UPF, TWO_DOMAIN_TOP_V};
 use sc_upf::model::StrategyKind;

@@ -4931,7 +4931,6 @@ dependencies = [
  "fst",
  "nix",
  "parquet",
- "postcard",
  "proptest",
  "rayon",
  "regex-automata",
@@ -4943,6 +4942,7 @@ dependencies = [
  "sc-bookshelf",
  "sc-buffer",
  "sc-check",
+ "sc-cmd-base",
  "sc-cmd-io",
  "sc-cmd-pass",
  "sc-cmd-synth",
@@ -5084,6 +5084,7 @@ dependencies = [
  "rustix 1.1.6",
  "sc-api",
  "sc-app",
+ "sc-cmd-base",
  "sc-core",
  "sc-db",
  "sc-format",
@@ -5106,6 +5107,16 @@ dependencies = [
  "tree-sitter",
  "tree-sitter-systemverilog",
  "unicode-width",
+]
+
+[[package]]
+name = "sc-cmd-base"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
+ "sc-kernel",
+ "serde_json",
+ "toml",
 ]
 
 [[package]]
@@ -5859,6 +5870,7 @@ dependencies = [
  "rustix 1.1.6",
  "sc-api",
  "sc-app",
+ "sc-cmd-base",
  "sc-core",
  "sc-db",
  "sc-kernel",
@@ -5981,6 +5993,7 @@ dependencies = [
  "sc-api",
  "sc-app",
  "sc-bit",
+ "sc-cmd-base",
  "sc-core",
  "sc-db",
  "sc-format",
@@ -8389,6 +8402,7 @@ dependencies = [
  "sc-buffer",
  "sc-check",
  "sc-cli",
+ "sc-cmd-base",
  "sc-cmd-synth",
  "sc-cmd-timing",
  "sc-core",

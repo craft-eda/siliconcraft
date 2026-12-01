@@ -1252,10 +1252,11 @@ mod tests {
     use ratatui::buffer::Buffer;
     use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
     use sc_api::knob::Knobs as _;
+    use sc_app::Registry;
     use sc_app::flow::Flow;
     use sc_app::knobs::{DiagKnobs, RunKnobs};
     use sc_app::prepare::RunOptions;
-    use sc_app::{BuildId, Registry};
+    use sc_cmd_base::BuildId;
     use sc_kernel::Ctx;
     use sc_worker::Workers;
     use schemars::JsonSchema;
@@ -2204,7 +2205,7 @@ mod tests {
         let cores =
             std::thread::available_parallelism().map_or(1, |n| u32::try_from(n.get()).unwrap());
         assert_eq!(run_threads(&reg, &inv), cores, "0 is all cores");
-        inv.opts.set = vec![sc_app::resolve::parse_set("run.threads=3").unwrap()];
+        inv.opts.set = vec![sc_cmd_base::parse_set("run.threads=3").unwrap()];
         assert_eq!(run_threads(&reg, &inv), 3);
     }
 

@@ -10,12 +10,12 @@ use sc_api::fact::FactSet;
 use sc_api::knob::{KnobDef, Knobs};
 use sc_kernel::Ctx;
 
-use crate::buildid::BuildId;
 use crate::codes::{self, registered};
 use crate::equiv::knobs::all_defs;
 use crate::knobs::{DiagKnobs, RunKnobs};
 use crate::param_path::{classified_strings, is_file_param};
 use sc_check::CheckKnobs;
+use sc_cmd_base::BuildId;
 use sc_place::knobs::DpKnobs;
 use sc_sat::SatKnobs;
 use sc_synth::{MapKnobs, RunSelfCheck, SynthKnobs};
@@ -57,7 +57,7 @@ fn check_param_name(id: &str, name: &str) -> Option<Diagnostic> {
 pub fn harness_host() -> sc_cmd_timing::Host<'static> {
     sc_cmd_timing::Host {
         load: &load_checkpoint,
-        parse_set: &crate::resolve::parse_set,
+        parse_set: &sc_cmd_base::parse_set,
     }
 }
 
@@ -80,7 +80,7 @@ pub fn load_checkpoint(
         ctx.env.knobs.insert(k.name.clone(), k.default.clone());
     }
     for s in sets {
-        let (k, v) = crate::resolve::parse_set(s)?;
+        let (k, v) = sc_cmd_base::parse_set(s)?;
         ctx.env.knobs.insert(k, v);
     }
     Ok(ctx)

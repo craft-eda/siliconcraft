@@ -320,8 +320,8 @@ fn check_facts(id: &str, meta: &CommandMeta, passes: &[PassMeta]) -> Option<Diag
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::buildid::BuildId;
     use crate::registry::Registry;
+    use sc_cmd_base::BuildId;
     use sc_pass::{CheckKind, IrKind, OutputBy};
     use sc_synth::{ClockGating, Dce, FfExtract, SeqConstprop, WidthReduce, runner_codes};
 

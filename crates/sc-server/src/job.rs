@@ -23,7 +23,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-use sc_app::served::{BuildError, JobKey, ServedModel};
+use sc_app::served::JobKey;
+use sc_cmd_base::served::{BuildError, ServedModel};
 use sc_db::Snapshot;
 use sc_kernel::Job;
 use serde_json::{Value, json};
@@ -429,7 +430,7 @@ pub mod gate {
         }
     }
 
-    pub(super) fn remember(m: &Arc<dyn sc_app::served::ServedModel>) {
+    pub(super) fn remember(m: &Arc<dyn sc_cmd_base::served::ServedModel>) {
         if let Ok(t) = Arc::clone(m).into_any().downcast::<TimerModel>() {
             *crate::hub::lock(&MODEL) = Some(t);
         }

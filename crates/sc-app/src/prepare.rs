@@ -8,7 +8,6 @@ use sc_api::diag::Diagnostic;
 use sc_api::knob::{KnobClass, KnobValue};
 use sc_worker::Workers;
 
-use crate::buildid::BuildId;
 use crate::codes;
 use crate::config::{Identity, StepHashes, step_hashes_seeded};
 use crate::contract::{Contracts, check_contracts_seeded};
@@ -17,6 +16,7 @@ use crate::policy::Policy;
 use crate::registry::Registry;
 use crate::resolve::{Resolution, resolve};
 use sc_api::fact::FactSet;
+use sc_cmd_base::BuildId;
 use sc_db::checkpoint::CheckpointHash;
 
 /// The options of one run.
@@ -239,7 +239,7 @@ mod tests {
 
     use super::*;
     use crate::knobs::{DiagKnobs, RunKnobs};
-    use crate::resolve::parse_set;
+    use sc_cmd_base::parse_set;
 
     sc_api::knobs! {
         /// Demo knobs.

@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use clap::ArgMatches;
 use sc_api::diag::Diagnostic;
-use sc_app::BuildId;
 use sc_app::codes::SERVE_START;
+use sc_cmd_base::BuildId;
 use sc_worker::Workers;
 use serde_json::json;
 

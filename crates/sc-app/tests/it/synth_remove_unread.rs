@@ -6,8 +6,9 @@ use std::sync::Arc;
 use sc_api::diag::Diagnostic;
 
 use sc_api::knob::{KnobValue, KnobValues};
-use sc_app::{BuildId, Registry};
+use sc_app::Registry;
 use sc_bit::{BIT, BitIr, DffSpec, Lit};
+use sc_cmd_base::BuildId;
 use sc_db::Db;
 use sc_kernel::Ctx;
 use serde_json::{Value, json};

@@ -1217,7 +1217,7 @@ better = "none"
     #[test]
     fn every_array_of_a_step_output_has_an_entry() {
         // A long array is stored as its length (`step_output`), a number the registry must name.
-        let build = sc_app::BuildId::from_parts(env!("CARGO_PKG_VERSION"), None, false);
+        let build = sc_cmd_base::BuildId::from_parts(env!("CARGO_PKG_VERSION"), None, false);
         let commands = sc_app::Registry::standard(&build).unwrap();
         let reg = Registry::load(&crate::workspace_root()).unwrap();
         let mut missing = Vec::new();
@@ -1325,7 +1325,7 @@ better = "none"
 
     #[test]
     fn every_number_of_a_step_output_has_an_entry() {
-        let build = sc_app::BuildId::from_parts(env!("CARGO_PKG_VERSION"), None, false);
+        let build = sc_cmd_base::BuildId::from_parts(env!("CARGO_PKG_VERSION"), None, false);
         let commands = sc_app::Registry::standard(&build).unwrap();
         let reg = Registry::load(&crate::workspace_root()).unwrap();
         let mut missing = Vec::new();

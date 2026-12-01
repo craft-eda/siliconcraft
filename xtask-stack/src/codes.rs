@@ -152,6 +152,7 @@ mod tests {
             ("sc-place", vec!["PLC"]),
             ("sc-frontend", vec!["RTL"]),
             ("sc-app", vec!["APP"]),
+            ("sc-cmd-base", vec!["APP"]),
             ("sc-cmd-pass", vec!["PCM"]),
             ("sc-cmd-io", vec!["APP"]),
             ("sc-cmd-synth", vec!["APP"]),

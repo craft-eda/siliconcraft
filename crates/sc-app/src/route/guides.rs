@@ -16,7 +16,7 @@ use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::groute::{GROUTE, Groute};
+use sc_route::groute::{GROUTE, Groute};
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(WriteGuidesCmd));
@@ -179,8 +179,8 @@ params = { out = "out/design.guide" }
 mod tests {
     #![allow(clippy::unwrap_used, reason = "test code")]
 
-    use super::super::groute::{GrouteGrid, GrouteLayer};
     use super::*;
+    use sc_route::groute::{GrouteGrid, GrouteLayer};
 
     #[test]
     fn the_guides_of_a_hand_route() {
