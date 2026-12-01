@@ -668,9 +668,6 @@ impl Command<Ctx> for MapCmd {
                 "opt",
                 "timing",
                 "wire",
-                "place.global",
-                "place.mlg",
-                "kernel.backend.place",
             ],
             &[],
         )

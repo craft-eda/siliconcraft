@@ -6,7 +6,7 @@ use sc_api::fact::{Fact, SYNTH_CONTRACTS};
 
 use crate::clock_gate::ClockGateCmd;
 use crate::datapath::DatapathCmd;
-use crate::datapath_pass::Datapath;
+use sc_opt::datapath::Datapath;
 use crate::dft::insert::ScanCmd;
 use crate::logic_opt::LogicOptCmd;
 use crate::lower::LowerCmd;
@@ -120,10 +120,7 @@ fn map_contract_and_knobs() {
             "sat",
             "opt",
             "timing",
-            "wire",
-            "place.global",
-            "place.mlg",
-            "kernel.backend.place"
+            "wire"
         ]
     );
     assert_eq!(m.kind, CommandKind::Mutation);
