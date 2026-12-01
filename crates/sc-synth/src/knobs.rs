@@ -193,10 +193,13 @@ sc_api::knobs! {
         /// they arrive no later (pass D) or meet the required times (area recovery). A scoped map
         /// takes none, whatever this says.
         multi_output: String = "on", one_of("off", "on"), proposed, experimental, semantic;
-        /// The target stage gain `h_t` of the delay of a match, `p + g*h_t` (fanout of 4).
+        /// The target stage gain `h_t` of the delay of a match, `p + g*h_t` (fanout of 4). A scoped
+        /// map covers at `timing.gain_target` instead (the model of the step, `APP1439` for a
+        /// value given).
         gain: f64 = 4.0, range(1.5, 16.0), literature("Sutherland, Sproull and Harris, Logical Effort, 1999, the fanout-of-4 point"), experimental, semantic;
         /// Whether a node whose load exceeds `map.gain` times the input capacitance of its cell
-        /// pays for the ideal buffer tree that buffering builds.
+        /// pays for the ideal buffer tree that buffering builds. A scoped map takes it on,
+        /// whatever this says (`APP1439` for a value given).
         fanout_term: bool = true, any, literature("Sutherland, Sproull and Harris, Logical Effort, 1999; Rezvani and Pedram, 2003"), experimental, semantic;
         /// How outputs that miss their required time are relaxed in a scoped map:
         /// `per_output` each to its own best arrival; `worst` every output of the module to at

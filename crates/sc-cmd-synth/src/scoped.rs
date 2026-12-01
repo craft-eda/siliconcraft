@@ -6,6 +6,7 @@
 use std::collections::BTreeSet;
 
 use sc_api::diag::Diagnostic;
+use sc_api::knob::Knobs as _;
 use sc_bit::BitIr;
 use sc_check::CheckOpts;
 use sc_core::id::NetId;
@@ -20,9 +21,9 @@ use sc_synth::rewrite::{
     Ended, EngineState, RemapGenerator, RoundError, RoundHooks, Rounds, Selector, fixed_names,
     run_rounds,
 };
-use sc_synth::{CellLine, CutRank, MapKnobs, MapOpts, MatchLib, RegionRun, Relax};
+use sc_synth::{CutRank, MapKnobs, MapOpts, MatchLib, RegionRun, Relax};
 
-use sc_timing::Timing;
+use sc_timing::{Timing, TimingKnobs};
 
 /// The least finite slack of the gates of the design, in ps.
 pub(crate) fn worst_gate_slack(
@@ -109,9 +110,16 @@ pub(crate) fn run(
             "the design holds no library set: run `lib.load` first",
         )));
     };
+    // The cover reads the model of the step (`m1`): the line of the cell at `timing.gain_target`
+    // with the fanout term, the one the timer prices; `map.gain` and `map.fanout_term` do not
+    // apply to a scoped map, and a value given for them is the note `APP1439`.
+    let tk = TimingKnobs::from_values(&ctx.env.knobs).map_err(&one)?;
+    for n in step_model::region_notes(&ctx.env.knobs, &tk) {
+        ctx.env.emit(n);
+    }
     let env = &ctx.env;
     let wire = step_model::model_wire();
-    let model = CellLine::new(lib_set, lib, map.gain, map.fanout_term);
+    let model = step_model::region_model(lib_set, lib, &tk);
     let crit = map.scope == "critical";
     let run = RegionRun {
         model: &model,

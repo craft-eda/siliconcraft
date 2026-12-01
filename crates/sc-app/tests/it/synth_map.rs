@@ -567,6 +567,51 @@ fn a_scoped_map_needs_no_earlier_literal_table() {
     assert!(out["scope"]["replaced"].as_u64().unwrap() > 0, "{out}");
 }
 
+/// A scoped map covers with the model `m1` (the cell line at `timing.gain_target`, the fanout
+/// term on), so `map.gain` and `map.fanout_term` do not reach it: a value given for them is the
+/// note `APP1439` and the result is that of the defaults.
+#[test]
+fn a_scoped_map_covers_with_the_step_model_whatever_map_gain_says() {
+    let reg = registry();
+    let run = |given: bool| {
+        let mut c = timed_ctx(&reg, 10);
+        call(&reg, &mut c).unwrap();
+        knob(&mut c, "map.critical_slack", KnobValue::Float(1e9));
+        if given {
+            knob(&mut c, "map.gain", KnobValue::Float(12.0));
+            c.env.knobs.mark_given("map.gain");
+            knob(&mut c, "map.fanout_term", KnobValue::Bool(false));
+            c.env.knobs.mark_given("map.fanout_term");
+        }
+        let _ = emitted(&mut c);
+        scoped(&mut c, &reg, "critical", "slack").unwrap();
+        let notes: Vec<String> = emitted(&mut c)
+            .into_iter()
+            .filter(|d| d.code().as_str() == "APP1439")
+            .map(|d| d.message)
+            .collect();
+        (insts(&c), notes)
+    };
+    let (base, none) = run(false);
+    let (given, notes) = run(true);
+    assert!(none.is_empty(), "{none:?}");
+    assert_eq!(
+        given, base,
+        "a scoped map ignores map.gain and map.fanout_term"
+    );
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(
+        notes[0].contains("fixes `map.gain` at `timing.gain_target` = 4"),
+        "{}",
+        notes[0]
+    );
+    assert!(
+        notes[1].contains("fixes `map.fanout_term` at true"),
+        "{}",
+        notes[1]
+    );
+}
+
 #[test]
 fn a_critical_remap_after_flatten_remaps_by_the_netlist() {
     let reg = registry();
