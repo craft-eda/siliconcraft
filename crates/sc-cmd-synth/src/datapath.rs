@@ -24,8 +24,8 @@
 use sc_api::command::{Command, CommandKind, CommandMeta, Stability};
 use sc_api::diag::Diagnostic;
 use sc_kernel::Ctx;
-use sc_opt::datapath::{Datapath as DatapathPass, choose_architectures};
 pub(crate) use sc_opt::datapath::DatapathOut as Datapath;
+use sc_opt::datapath::{Datapath as DatapathPass, choose_architectures};
 use schemars::JsonSchema;
 use serde::Deserialize;
 

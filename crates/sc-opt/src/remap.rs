@@ -274,7 +274,6 @@ fn show(v: &KnobValue) -> String {
     }
 }
 
-
 /// The instances per partial sum of `design_area`.
 const CHUNK: u32 = 4096;
 
@@ -304,7 +303,6 @@ pub fn design_area(snap: &Snapshot) -> Result<f64, Diagnostic> {
     });
     Ok(parts.into_iter().sum())
 }
-
 
 /// Where a round starts: met worst slacks are done (`OPT0081`), nothing is remapped. A worst
 /// slack that is met leaves no critical region: the epsilon-critical set is the gates within
@@ -618,7 +616,11 @@ fn two_output_cells(d: &sc_db::Design) -> u64 {
     clippy::cast_precision_loss,
     reason = "the rounds and the area remap in order; counts of a row"
 )]
-fn body(ctx: &mut Cx<'_>, an: &mut Analyses, rows: &mut Rows) -> Result<RemapTimingOut, Diagnostic> {
+fn body(
+    ctx: &mut Cx<'_>,
+    an: &mut Analyses,
+    rows: &mut Rows,
+) -> Result<RemapTimingOut, Diagnostic> {
     let rk = OptRemapTimingKnobs::from_values(&ctx.env.knobs)?;
     let map = MapKnobs::from_values(&ctx.env.knobs)?;
     let tk = TimingKnobs::from_values(&ctx.env.knobs)?;

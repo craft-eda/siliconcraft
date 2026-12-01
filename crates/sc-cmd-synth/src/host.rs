@@ -10,9 +10,9 @@
 use sc_api::diag::Diagnostic;
 use sc_db::Db;
 use sc_pass::{IrKind, Item, NoCheck, Pipeline, run_pass};
+use sc_synth::Uniquify;
 use sc_synth::codes::{SYN1502, SYN1503, SYN1504, SYN1505, SYN1507};
 use sc_synth::netlist::with_subject;
-use sc_synth::Uniquify;
 
 /// The netlist passes of this crate that can run on a text.
 pub const NETLIST_PASSES: &[sc_pass::PassMeta] = &[Uniquify::META];

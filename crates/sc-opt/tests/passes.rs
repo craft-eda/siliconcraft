@@ -23,9 +23,9 @@ mod datapath_host;
 mod case_checks;
 
 use case_checks::{bit_same_function, failure, lib_set, read_failure};
+use datapath_host::run_datapath;
 use datatest_stable::Utf8Path;
 use sc_lit::{Case, Failure, Outcome, run_case};
-use datapath_host::run_datapath;
 use sc_synth::host::WordText;
 
 fn datapath_run(path: &Utf8Path, case: &Case, name: Option<&str>) -> Result<Outcome, Failure> {

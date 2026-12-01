@@ -71,12 +71,12 @@ use sc_buffer::Sizes;
 use sc_core::id::{Epoch, InstId, LibCellId};
 use sc_db::{DesignPlacement, InstOrigin, MasterRef, PlaceStatus, Snapshot};
 use sc_kernel::{CommitKey, Ctx, commit_round, try_map};
-use sc_opt::remap::design_area;
 use sc_opt::codes::{
     BATCH_UNDONE, CYCLE_RESTART, ENDPOINT_GIVEN_UP, PASS_LIMIT, PASS_MOVE_TOO_FAR,
     RESIZES_REVERTED, ROUND_HOLD_ENDPOINTS, TIMING_UNDO, TOTAL_NO_MOVE, TOTAL_PATIENCE,
     WNS_PHASE_END,
 };
+use sc_opt::remap::design_area;
 use sc_opt::setup::{Candidate, Class, Dir, Dirs, Move, rank};
 use sc_opt::{
     HierDelta, Names, OptBufferKnobs, OptKnobs, OptRepairTimingKnobs, ResizePlan, usable_buffers,

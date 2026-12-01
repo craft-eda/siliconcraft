@@ -8,7 +8,6 @@ use sc_pass::HostedPipeline;
 
 use crate::clock_gate::ClockGateCmd;
 use crate::datapath::DatapathCmd;
-use sc_opt::datapath::Datapath;
 use crate::dft::insert::ScanCmd;
 use crate::logic_opt::LogicOptCmd;
 use crate::lower::LowerCmd;
@@ -16,6 +15,7 @@ use crate::map::MapCmd;
 use crate::remove_unread::RemoveUnreadCmd;
 use crate::tie::InsertTiesCmd;
 use crate::uniquify::UniquifyCmd;
+use sc_opt::datapath::Datapath;
 use sc_synth::{
     Canonicalize, ClockGating, Dce, FfExtract, Gvn, InsertTies, LogicOpt, Lower, ResourceShare,
     Scan, Scorr, SeqConstprop, Techmap, Uniquify, WidthReduce, netlist_codes, runner_codes,

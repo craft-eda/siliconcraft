@@ -112,11 +112,7 @@ impl<'a> Truth<'a> {
         clippy::items_after_statements,
         reason = "ps and fs of a few seconds at most; one candidate from build to rank"
     )]
-    pub fn rank(
-        &self,
-        arch: AdderArch,
-        spec: &Spec<'_>,
-    ) -> Result<Option<(Fs, f64)>, Diagnostic> {
+    pub fn rank(&self, arch: AdderArch, spec: &Spec<'_>) -> Result<Option<(Fs, f64)>, Diagnostic> {
         let fail = |what: &str, d: &Diagnostic| {
             Diagnostic::new(
                 TRUTH_FAILED,

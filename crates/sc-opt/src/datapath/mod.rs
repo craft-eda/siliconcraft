@@ -35,6 +35,7 @@ use sc_core::names::NameLookup as _;
 use sc_db::{ArithKind, Db};
 use sc_kernel::{Env, TaskKey, fail_in};
 use sc_pass::{CheckKind, IrKind, NoCheck, Pass, PassMeta, run_pass};
+use sc_synth::MapOpts;
 use sc_synth::adders::pick;
 use sc_synth::codes::{
     SYN1402, SYN1403, SYN1404, SYN1406, SYN1407, SYN1408, SYN1409, SYN1410, SYN1411, SYN1412,
@@ -42,7 +43,6 @@ use sc_synth::codes::{
 use sc_synth::datapath::{AdderSite, Pick, Skip, adder_sites, rebuild};
 use sc_synth::prefix::AdderArch;
 use sc_synth::{BitSubject, DatapathKnobs, DontUse, FS_INF, Fs, MapKnobs, MatchLib, SynthKnobs};
-use sc_synth::MapOpts;
 use sc_timing::{TimingKnobs, WireKnobs};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -259,7 +259,6 @@ pub fn controls(
     Ok(c)
 }
 
-
 /// The map options of the flow from the knobs, with `exact` exact passes.
 #[allow(
     clippy::expect_used,
@@ -275,8 +274,6 @@ pub fn map_opts(map: &MapKnobs, exact: u8) -> MapOpts {
         exact_passes: exact,
     }
 }
-
-
 
 /// The choice of the architecture of every adder region.
 pub struct Datapath<'a> {

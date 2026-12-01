@@ -6,7 +6,6 @@ use sc_api::fact::{Fact, SYNTH_CONTRACTS};
 
 use crate::clock_gate::ClockGateCmd;
 use crate::datapath::DatapathCmd;
-use sc_opt::datapath::Datapath;
 use crate::dft::insert::ScanCmd;
 use crate::logic_opt::LogicOptCmd;
 use crate::lower::LowerCmd;
@@ -14,6 +13,7 @@ use crate::map::MapCmd;
 use crate::remove_unread::RemoveUnreadCmd;
 use crate::tie::InsertTiesCmd;
 use crate::uniquify::UniquifyCmd;
+use sc_opt::datapath::Datapath;
 use sc_synth::Uniquify;
 
 fn row_of(m: &CommandMeta) -> &'static [Fact] {

@@ -48,10 +48,7 @@ pub(super) fn trial(
     let _ = t.commit("synth.datapath trial");
     // The timing remap of the flow runs on the trial, so the times are those of the netlist that
     // the flow reaches and not of the first cover (which is slower by the rounds of the remap).
-    crate::remap::run_rounds(&mut sc_kernel::Cx {
-        db: &mut fork,
-        env,
-    })?;
+    crate::remap::run_rounds(&mut sc_kernel::Cx { db: &mut fork, env })?;
     let nets = mapped.stats.lit_nets.clone();
     // The times are those of the step model of the flow (`step_model`: the delay of each arc
     // at its gain, a net above the gain target priced as an ideal buffer tree), not the tables
@@ -167,4 +164,3 @@ pub(super) fn site_times(
     }
     Ok(out)
 }
-
