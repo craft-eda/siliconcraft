@@ -441,30 +441,19 @@ pub struct ModuleTimes {
 }
 
 impl ModuleTimes {
-    /// The times of the boundary `b` of a region with leaves `inputs` and roots `outputs` (the
-    /// literals of the entries of `b`, in order), in femtoseconds: a missing arrival is 0 and
+    /// The times of the boundary `b` of a region with leaves `inputs_in` and roots `outputs_in`
+    /// (the literals of the entries of `b`, in order), in femtoseconds: a missing arrival is 0 and
     /// counted; an infinite required time is no entry.
     #[must_use]
     pub fn from_boundary(
-        inputs: &[Lit],
-        outputs: &[Lit],
-        b: &sc_timing::BoundaryTimes,
-    ) -> ModuleTimes {
-        ModuleTimes::collect(inputs, &b.arrival, outputs, &b.required, &b.load_ff)
-    }
-
-    fn collect(
         inputs_in: &[Lit],
-        arrival: &[f64],
         outputs_in: &[Lit],
-        required: &[f64],
-        load: &[f64],
+        b: &sc_timing::BoundaryTimes,
     ) -> ModuleTimes {
         let mut missing = 0;
         let mut inputs = Vec::with_capacity(inputs_in.len());
         for (i, &l) in inputs_in.iter().enumerate() {
-            let vals = arrival.get(i..=i).unwrap_or(&[]);
-            let a = vals.iter().filter_map(|&v| fs_of_ps(v)).max();
+            let a = fs_of_ps(b.arrival[i]);
             if a.is_none() {
                 missing += 1;
             }
@@ -473,20 +462,13 @@ impl ModuleTimes {
         let mut outputs = Vec::with_capacity(outputs_in.len());
         let mut loads = Vec::with_capacity(outputs_in.len());
         for (i, &l) in outputs_in.iter().enumerate() {
-            let vals = required.get(i..=i).unwrap_or(&[]);
-            if let Some(r) = vals.iter().filter_map(|&v| fs_of_ps(v)).min()
+            if let Some(r) = fs_of_ps(b.required[i])
                 && r != FS_INF
             {
                 outputs.push((l, r));
             }
-            let caps = load.get(i..=i).unwrap_or(&[]);
-            if let Some(c) = caps
-                .iter()
-                .copied()
-                .filter(|c| c.is_finite())
-                .reduce(f64::max)
-            {
-                loads.push((l, c));
+            if b.load_ff[i].is_finite() {
+                loads.push((l, b.load_ff[i]));
             }
         }
         inputs.sort_by_key(|e| e.0.raw());

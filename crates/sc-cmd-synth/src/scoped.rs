@@ -13,8 +13,8 @@ use sc_core::id::NetId;
 use sc_db::Snapshot;
 use sc_kernel::Ctx;
 use sc_kernel::{Analyses, Lease};
+use sc_opt::guard::exclude_marked;
 use sc_opt::remap as step_model;
-use sc_opt::remap::exclude_marked;
 use sc_synth::codes::SYN0507;
 use sc_synth::net_region::design_gates;
 use sc_synth::rewrite::{

@@ -186,19 +186,9 @@ impl NetTarget<'_, '_> {
             }
             Err(d) => return Err(one(d)),
         };
-        let gate_ids: Vec<InstId> = region.region.gates.iter().map(|x| x.1).collect();
         drop(import_phase);
         let bounds_phase = env.live.phase("bounds");
-        let times = region_times(
-            self.prov,
-            &region.nets,
-            *m,
-            &gate_ids,
-            &region.region.leaves,
-            &region.outputs,
-            &env.job,
-        )
-        .map_err(one)?;
+        let times = region_times(self.prov, &region, &env.job).map_err(one)?;
         let const_leaf = region.leaf_nets.iter().any(|&n| self.prov.is_constant(n));
         drop(bounds_phase);
         if times.missing > 0 {

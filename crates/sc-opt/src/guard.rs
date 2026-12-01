@@ -22,6 +22,7 @@ use sc_core::id::{InstId, NetId};
 use sc_core::names::NameLookup;
 use sc_db::Design;
 use sc_db::dont_touch::DontTouch;
+use sc_synth::rewrite::EngineState;
 
 use crate::codes::{DONT_TOUCH_BLOCKED, DONT_TOUCH_REBUILD};
 use crate::plan::{BufferPlan, ResizePlan};
@@ -260,4 +261,38 @@ impl<'a> Guard<'a> {
     pub fn finish(self) -> Blocked {
         self.blocked
     }
+}
+
+/// Takes the gates out of `st` that `dont_touch` marks, or that have a pin on a marked net: a
+/// region never holds them, so a marked net stays a leaf net and nothing replaces a marked
+/// instance. Returns the objects that stopped the remap. One pass over the pins of the
+/// design, once per command, and only when a net is marked.
+pub fn exclude_marked(st: &mut EngineState, d: &Design, dt: &DontTouch) -> Blocked {
+    let mut blocked = Blocked::default();
+    if dt.is_empty() {
+        return blocked;
+    }
+    let mut hit: BTreeSet<InstId> = BTreeSet::new();
+    if dt.nets().next().is_some() {
+        for p in 0..d.pins.len() {
+            if let Some(n) = *d.pins.net.get(p)
+                && dt.net(n)
+            {
+                let inst = *d.pins.inst.get(p);
+                if st.is_gate(inst) {
+                    hit.insert(inst);
+                    blocked.add(Object::Net(n), Fix::Remap);
+                }
+            }
+        }
+    }
+    for i in dt.insts() {
+        if st.is_gate(i) {
+            hit.insert(i);
+            blocked.add(Object::Inst(i), Fix::Remap);
+        }
+    }
+    let hit: Vec<InstId> = hit.into_iter().collect();
+    st.exclude(d, &hit);
+    blocked
 }

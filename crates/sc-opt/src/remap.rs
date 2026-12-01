@@ -38,7 +38,7 @@ use sc_bit::{BIT, BitIr};
 use sc_buffer::Sizes;
 use sc_check::CheckKnobs;
 use sc_core::id::{InstId, LibCellId};
-use sc_db::{LibSet, MasterRef, Snapshot};
+use sc_db::{LibSet, MasterRef};
 use sc_kernel::{Analyses, Cx, Job, fail_in};
 use sc_sat::SatKnobs;
 use sc_synth::rewrite::{
@@ -141,45 +141,6 @@ pub fn downsize_fits(
     Ok(true)
 }
 
-/// Takes the gates out of `st` that `dont_touch` marks, or that have a pin on a marked net: a
-/// region never holds them, so a marked net stays a leaf net and nothing replaces a marked
-/// instance. Returns the objects that stopped the remap. One pass over the pins of the
-/// design, once per command, and only when a net is marked.
-pub fn exclude_marked(
-    st: &mut EngineState,
-    d: &sc_db::Design,
-    dt: &sc_db::dont_touch::DontTouch,
-) -> crate::Blocked {
-    use crate::{Blocked, Fix, Object};
-    let mut blocked = Blocked::default();
-    if dt.is_empty() {
-        return blocked;
-    }
-    let mut hit: BTreeSet<InstId> = BTreeSet::new();
-    if dt.nets().next().is_some() {
-        for p in 0..d.pins.len() {
-            if let Some(n) = *d.pins.net.get(p)
-                && dt.net(n)
-            {
-                let inst = *d.pins.inst.get(p);
-                if st.is_gate(inst) {
-                    hit.insert(inst);
-                    blocked.add(Object::Net(n), Fix::Remap);
-                }
-            }
-        }
-    }
-    for i in dt.insts() {
-        if st.is_gate(i) {
-            hit.insert(i);
-            blocked.add(Object::Inst(i), Fix::Remap);
-        }
-    }
-    let hit: Vec<InstId> = hit.into_iter().collect();
-    st.exclude(d, &hit);
-    blocked
-}
-
 /// The name of the model, in notes and in the output of the step.
 pub const MODEL: &str = sc_timing::regime::GAIN_MODEL;
 
@@ -228,39 +189,6 @@ pub fn region_notes(knobs: &KnobValues, timing: &TimingKnobs) -> Vec<Diagnostic>
 #[must_use]
 pub fn measured_error() -> Option<TimerError> {
     None
-}
-
-/// The instances per partial sum of `design_area`.
-const CHUNK: u32 = 4096;
-
-/// The cell area of the design in um^2: a fixed-tree sum over the live leaf cells, in parallel
-/// by chunks of instances (one partial sum per chunk, added in order), the same at any thread
-/// count. Read once, when the first round is made.
-///
-/// # Errors
-/// The code `NO_LIBRARY` of `sc-timing`: the design has no library set.
-pub fn design_area(snap: &Snapshot) -> Result<f64, Diagnostic> {
-    let design = &snap.design;
-    let Some(libs) = design.libs.as_deref() else {
-        return Err(Diagnostic::new(
-            sc_timing::codes::NO_LIBRARY,
-            "the design has no library set",
-        ));
-    };
-    let n = design.insts.len();
-    let chunks = n.div_ceil(CHUNK) as usize;
-    let parts = sc_kernel::map_range(chunks, |c| {
-        let lo = u32::try_from(c).unwrap_or(u32::MAX).saturating_mul(CHUNK);
-        (lo..n.min(lo.saturating_add(CHUNK)))
-            .map(InstId::new)
-            .filter(|&i| design.insts.is_alive(i))
-            .map(|i| match *design.insts.master.get(i.raw()) {
-                MasterRef::LibCell(m) => libs.master(m).area_um2.unwrap_or(0.0),
-                MasterRef::Module(_) => 0.0,
-            })
-            .sum::<f64>()
-    });
-    Ok(parts.into_iter().sum())
 }
 
 /// Where a round starts: met worst slacks are done (`OPT0081`), nothing is remapped. A worst
@@ -637,7 +565,7 @@ fn body(
         ctx.env.emit(n);
     }
     let f0 = prov.figures()?;
-    let area0 = design_area(&snap0)?;
+    let area0 = crate::area::design_area(&snap0)?;
     let two0 = two_output_cells(&snap0.design);
     let cur = RemapFigures {
         wns_ps: f0.wns_ps,
@@ -721,7 +649,7 @@ fn body(
     let mut st = an.lease::<EngineState>(ctx.db, ctx.env, fixed, ())?;
     // The marked cells and nets are no gates of a region and are not sized.
     let marks = prov.dont_touch();
-    let mut blocked = exclude_marked(&mut st, &snap0.design, &marks);
+    let mut blocked = crate::guard::exclude_marked(&mut st, &snap0.design, &marks);
     // The gates that touch a constant net of the timer (a tie, a case analysis, a value
     // propagated from them) stay as they are: the net is never folded and no edit makes the
     // timer build again. The regions grow from the other gates, so the constants of a design do

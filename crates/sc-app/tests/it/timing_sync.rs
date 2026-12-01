@@ -269,29 +269,27 @@ fn the_times_of_a_region_after_a_splice_equal_a_fresh_timer() {
                 continue;
             }
             let r = import_region(d, &view, m, part).unwrap();
-            let ids: Vec<InstId> = r.region.gates.iter().map(|x| x.1).collect();
-            let got = sc_synth::region_times(
-                &mut p,
-                &r.nets,
-                m,
-                &ids,
-                &r.region.leaves,
-                &r.outputs,
-                &c.env.job,
-            )
-            .unwrap();
-            let want = sc_synth::region_times(
-                &mut fresh,
-                &r.nets,
-                m,
-                &ids,
-                &r.region.leaves,
-                &r.outputs,
-                &c.env.job,
-            )
-            .unwrap();
+            let got = sc_synth::region_times(&mut p, &r, &c.env.job).unwrap();
+            let want = sc_synth::region_times(&mut fresh, &r, &c.env.job).unwrap();
             assert!(got.outputs.iter().any(|o| o.1 != sc_synth::FS_INF));
             assert_eq!(got, want);
+            // The times are those of `Timing::boundary` at the leaf and output nets of the
+            // region, with its own gates as the inside.
+            let ids: Vec<InstId> = r.region.gates.iter().map(|x| x.1).collect();
+            let some = |v: &[sc_core::id::NetId]| v.iter().map(|&n| Some(n)).collect::<Vec<_>>();
+            let b = p
+                .boundary(
+                    r.nets.module,
+                    &ids,
+                    &some(&r.leaf_nets),
+                    &some(&r.output_nets),
+                    &c.env.job,
+                )
+                .unwrap();
+            assert_eq!(
+                got,
+                sc_synth::ModuleTimes::from_boundary(&r.region.leaves, &r.outputs, &b)
+            );
             cuts += 1;
         }
     }

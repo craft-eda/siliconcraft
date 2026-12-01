@@ -12,11 +12,13 @@
 //! inverter, as in the bench. The cost of a rank is one map and one timer build of a module of
 //! the size of the adder: candidates times adder size.
 
-use std::fmt::Write as _;
 use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 use sc_bit::{BitIr, Lit};
+use sc_db::constraints::{
+    Cmd, Constraint, IoDir, LoadKind, MinMax, ObjSpec, Query, QueryKind, RiseFall, SrcSpan, Unit,
+};
 use sc_db::library::PinDirection;
 use sc_db::{Db, LibSet};
 use sc_kernel::Job;
@@ -193,39 +195,92 @@ impl<'a> Truth<'a> {
         // The constraints: the arrivals and required times in ps, a period far above both.
         const PERIOD: f64 = 1.0e9;
         let ps = |f: Fs| f as f64 / 1000.0;
-        let mut sdc = format!(
-            "set_units -time ps -capacitance fF\ncreate_clock -name clk -period {PERIOD}\nset_driving_cell -lib_cell {} -pin {} [all_inputs]\n",
-            self.drive.0, self.drive.1
-        );
-        for (k, &n) in leaves.iter().enumerate() {
-            let t = (spec.arrive)(Lit::new(sc_bit::NodeId::new(n), false));
-            let _ = writeln!(
-                sdc,
-                "set_input_delay {} -clock clk [get_ports {{i[{k}]}}]",
-                ps(t)
-            );
-        }
-        for k in 0..outs.len() {
-            let c = spec
-                .load
-                .get(k)
-                .copied()
-                .filter(|c| *c > 0.0)
-                .unwrap_or(self.load_ff);
-            let r = spec.required.get(k).copied().unwrap_or(FS_INF);
-            let od = if r == FS_INF { 0.0 } else { PERIOD - ps(r) };
-            let _ = writeln!(sdc, "set_load {c} [get_ports {{o[{k}]}}]");
-            let _ = writeln!(
-                sdc,
-                "set_output_delay {od} -clock clk [get_ports {{o[{k}]}}]"
-            );
-        }
-        let (cmds, _) = sc_io::sdc::read(sdc.as_bytes(), "adder.sdc").map_err(|d| {
-            fail(
-                "constraints",
-                &Diagnostic::new(TRUTH_FAILED, format!("{d:?}")),
-            )
-        })?;
+        let cmds = {
+            let at = SrcSpan { start: 0, end: 0 };
+            let port = |name: &str, k: usize| {
+                let pats = vec![format!("{name}[{k}]")];
+                vec![ObjSpec::Query(Query::plain(QueryKind::Ports, pats, at))]
+            };
+            let clock = || {
+                Some(ObjSpec::Name {
+                    text: "clk".to_owned(),
+                    at,
+                })
+            };
+            let io = |dir: IoDir, value: f64, ports: Vec<ObjSpec>| Cmd::SetIoDelay {
+                dir,
+                value,
+                clock: clock(),
+                clock_fall: false,
+                add_delay: false,
+                source_latency_included: false,
+                network_latency_included: false,
+                reference_pin: None,
+                rf: RiseFall::Both,
+                mm: MinMax::Both,
+                ports,
+            };
+            let unit = |u: &str| Unit {
+                multiplier: 1.0,
+                unit: u.to_owned(),
+            };
+            let mut cmds = vec![
+                Cmd::SetUnits {
+                    time: Some(unit("ps")),
+                    capacitance: Some(unit("fF")),
+                    resistance: None,
+                    voltage: None,
+                    current: None,
+                    power: None,
+                },
+                Cmd::CreateClock {
+                    name: Some("clk".to_owned()),
+                    period: PERIOD,
+                    waveform: None,
+                    sources: Vec::new(),
+                    add: false,
+                },
+                Cmd::SetDrivingCell {
+                    lib_cell: self.drive.0.clone(),
+                    library: None,
+                    pin: Some(self.drive.1.clone()),
+                    from_pin: None,
+                    rf: RiseFall::Both,
+                    mm: MinMax::Both,
+                    input_transition_rise: None,
+                    input_transition_fall: None,
+                    ports: vec![ObjSpec::Query(Query::plain(
+                        QueryKind::AllInputs,
+                        Vec::new(),
+                        at,
+                    ))],
+                },
+            ];
+            for (k, &n) in leaves.iter().enumerate() {
+                let t = (spec.arrive)(Lit::new(sc_bit::NodeId::new(n), false));
+                cmds.push(io(IoDir::Input, ps(t), port("i", k)));
+            }
+            for k in 0..outs.len() {
+                let c = spec
+                    .load
+                    .get(k)
+                    .copied()
+                    .filter(|c| *c > 0.0)
+                    .unwrap_or(self.load_ff);
+                let r = spec.required.get(k).copied().unwrap_or(FS_INF);
+                let od = if r == FS_INF { 0.0 } else { PERIOD - ps(r) };
+                cmds.push(Cmd::SetLoad {
+                    value: c,
+                    mm: MinMax::Both,
+                    kind: LoadKind::Total,
+                    objects: port("o", k),
+                });
+                cmds.push(io(IoDir::Output, od, port("o", k)));
+            }
+            cmds.into_iter()
+                .map(|cmd| Constraint { file: 0, at, cmd })
+                .collect::<Vec<_>>()
+        };
         let ir = Arc::new(ir);
         let mut db = Db::new();
         let mut t = db.begin();

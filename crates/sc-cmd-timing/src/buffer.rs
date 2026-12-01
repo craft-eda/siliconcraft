@@ -958,7 +958,7 @@ fn run_body(
     // The cell area before the first edit, for the rows.
     let rows = if ex.repair {
         let rounds = u32::try_from(bk.rounds).unwrap_or(u32::MAX);
-        super::buffer_rows::Rows::new(rounds, sc_opt::remap::design_area(&snap)?, !drc_mode)
+        super::buffer_rows::Rows::new(rounds, sc_opt::area::design_area(&snap)?, !drc_mode)
     } else {
         super::buffer_rows::Rows::default()
     };
@@ -1021,7 +1021,7 @@ fn run_body(
             .before(first.transition + first.capacitance + first.fanout);
         if st.rows.is_on() && did.is_some() {
             // The cells of the trees taken out change the area: one more sum.
-            match sc_opt::remap::design_area(&ctx.db.snapshot()) {
+            match sc_opt::area::design_area(&ctx.db.snapshot()) {
                 Ok(a) => st.rows.removal(rm.trees, a),
                 Err(e) => return Err(undo_commits(ctx, commits, e)),
             }
@@ -1174,7 +1174,7 @@ fn run_body(
     }
     // The cells the recovery took out changed the area: one more sum of the design.
     let end_area = if out.recovery.as_ref().is_some_and(|r| r.removed > 0) {
-        match sc_opt::remap::design_area(&ctx.db.snapshot()) {
+        match sc_opt::area::design_area(&ctx.db.snapshot()) {
             Ok(a) => Some(a),
             Err(e) => {
                 rows.fail(&ctx.env.live);

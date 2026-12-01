@@ -354,40 +354,28 @@ mod mock {
     }
 }
 
-/// The times of a region of module `module` (the nets of its literals in `e`, which may be a
-/// copy of the module the table names) made of `gates`: the arrivals at `leaves`, the required
-/// times and loads at `roots`.
-///
-/// The leaf of a literal without a net has no arrival. The net of a root is the one of the copy
-/// of the gate that is in the region: the nets of a literal are the net of a source first (when
-/// the gates are a buffer tree on it) and then one for each gate.
+/// The times of `region` (read from the netlist as it is now): the arrivals at its leaf nets,
+/// the required times and loads at its output nets, the gates of the region being no sinks.
 ///
 /// # Errors
-/// The errors of the timer.
+/// The errors of the timer; `TIM0824` for a net the timed netlist lacks.
 pub fn region_times(
     timing: &mut sc_timing::Timing,
-    e: &ModuleNets,
-    module: ModuleId,
-    gates: &[InstId],
-    leaves: &[Lit],
-    roots: &[Lit],
+    region: &crate::net_region::NetRegion,
     job: &Job,
 ) -> Result<crate::ModuleTimes, Diagnostic> {
-    let region: std::collections::BTreeSet<u32> = gates.iter().map(|i| i.raw()).collect();
-    let leaf_nets: Vec<Option<NetId>> = leaves.iter().map(|&l| e.net(l)).collect();
-    let root_nets: Vec<Option<NetId>> = roots
-        .iter()
-        .map(|&l| {
-            let rows = e.nets_of(l);
-            let skip = rows.len().saturating_sub(e.gates_of(l).len());
-            e.gates_of(l)
-                .iter()
-                .position(|g| region.contains(&g.1.raw()))
-                .and_then(|k| rows.get(skip + k))
-                .map(|r| r.1)
-                .or_else(|| e.net(l))
-        })
-        .collect();
-    let b = timing.boundary(module, gates, &leaf_nets, &root_nets, job)?;
-    Ok(crate::ModuleTimes::from_boundary(leaves, roots, &b))
+    let gates: Vec<InstId> = region.region.gates.iter().map(|g| g.1).collect();
+    let some = |nets: &[NetId]| nets.iter().map(|&n| Some(n)).collect::<Vec<_>>();
+    let b = timing.boundary(
+        region.nets.module,
+        &gates,
+        &some(&region.leaf_nets),
+        &some(&region.output_nets),
+        job,
+    )?;
+    Ok(crate::ModuleTimes::from_boundary(
+        &region.region.leaves,
+        &region.outputs,
+        &b,
+    ))
 }

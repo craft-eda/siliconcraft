@@ -482,8 +482,6 @@ crates = [
 ]
 users = [
   "sc-app",
-  # The ground truth of the adder ranking states its constraints as SDC text and reads them.
-  "sc-opt",
   "sc-cmd-io",
   "sc-cmd-synth",
   "sc-cmd-timing",

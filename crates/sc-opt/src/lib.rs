@@ -16,6 +16,7 @@
 //! - `run`: [`build_net`], the tree of one flat net, with the clustering, the buffer choice and
 //!   the dynamic program of `sc-buffer`.
 
+pub mod area;
 pub mod buffered;
 pub mod buffers;
 pub mod codes;

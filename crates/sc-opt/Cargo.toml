@@ -19,7 +19,6 @@ sc-ctree = { path = "../sc-ctree" }
 sc-db = { path = "../sc-db" }
 sc-floorplan = { path = "../sc-floorplan" }
 sc-kernel = { path = "../sc-kernel" }
-sc-io = { path = "../sc-io" }
 sc-libbuild = { path = "../sc-libbuild", optional = true }
 sc-pass = { path = "../sc-pass" }
 sc-pins = { path = "../sc-pins" }
@@ -38,6 +37,7 @@ schemars = "1.2.3"
 testing = ["dep:sc-libbuild", "dep:sc-testdata"]
 
 [dev-dependencies]
+sc-io = { path = "../sc-io" }
 datatest-stable = "0.3.3"
 sc-lit = { path = "../sc-lit" }
 sc-synth = { path = "../sc-synth", features = ["testing"] }
