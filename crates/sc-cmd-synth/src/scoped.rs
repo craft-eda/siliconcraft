@@ -1,7 +1,7 @@
 //! The scoped rewrites of the netlist as the commands run them: the stage `map` with
 //! `map.scope = critical | noncritical` and the round loop of `opt.remap_timing`. The round
 //! itself is `sc_synth::rewrite::run_rounds`; this module holds what needs the timer and the
-//! commands: the provider, the marked cells (`set_dont_touch`) and the generator of the scope.
+//! commands: the timer view, the marked cells (`set_dont_touch`) and the generator of the scope.
 
 use std::collections::BTreeSet;
 
@@ -43,14 +43,14 @@ pub(crate) fn worst_gate_slack(
     Ok(worst)
 }
 
-/// The state and the provider of a scoped map, leased from `an`: the gates of the design (the
-/// leaf names of the cells the RTL instantiates stay out of regions), then the provider of
-/// synthesis on its netlist, then the marked cells and nets taken out of the gate lists
+/// The state and the timer view of a scoped map, leased from `an`: the gates of the design (the
+/// leaf names of the cells the RTL instantiates stay out of regions), then the view of the
+/// timer on its netlist, then the marked cells and nets taken out of the gate lists
 /// (`set_dont_touch`), whose notes are emitted here. Give both back with
 /// [`sc_kernel::Analyses::give_back`] when the command is done.
 ///
 /// # Errors
-/// The errors of the state and of the provider.
+/// The errors of the state and of the timer view.
 pub(crate) fn prepare(
     ctx: &mut Ctx,
     an: &mut Analyses,
@@ -71,6 +71,9 @@ pub(crate) fn prepare(
     let knobs = ctx.env.knobs.clone();
     let prov = an.lease::<Timing>(&ctx.db, &mut ctx.env, (), knobs)?;
     drop(bounds_phase);
+    for n in prov.notes().to_vec() {
+        ctx.env.emit(n);
+    }
     // The marked cells and nets of `set_dont_touch` are no gates of a region.
     let blocked = exclude_marked(&mut st, design, &prov.dont_touch());
     for d in blocked.diagnostics("map", design, design) {
@@ -80,7 +83,7 @@ pub(crate) fn prepare(
 }
 
 /// The stage `map` with `map.scope = critical | noncritical`: one round of the round driver with the
-/// rewrite the scope names, with the provider and the state of [`prepare`] held by `hooks`.
+/// rewrite the scope names, with the timer view and the state of [`prepare`] held by `hooks`.
 ///
 /// # Errors
 /// As [`run_rounds`].

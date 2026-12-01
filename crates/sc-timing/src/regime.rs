@@ -6,11 +6,76 @@
 //! of its driver's sizing family is an ideal tree of the smallest buffer (Sutherland, Sproull and
 //! Harris 1999), and any other net is timed unbuffered at its real gain; a flop output reads its
 //! table, or a tree where that is faster, and the output slew follows the input slew. It has no
-//! wire and no buffered-net model. A netlist without a placement is read in this regime.
+//! wire and no buffered-net model. Every netlist is read in this regime, placed or not; it is the
+//! only regime.
 
+use sc_api::diag::Diagnostic;
+use sc_api::knob::{KnobValue, KnobValues};
 use sc_db::Design;
 
 use crate::TimingKnobs;
+use crate::codes::STEP_MODEL_FIXES;
+
+/// The name of the model of the gain regime, in notes and in the output of a step.
+pub const GAIN_MODEL: &str = "m1";
+
+/// A knob that a model fixes: the value it is fixed at and the text that names it in a note.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fixed {
+    /// The knob.
+    pub name: &'static str,
+    /// The value the model uses.
+    pub value: KnobValue,
+    /// How the note names the value.
+    pub text: String,
+}
+
+/// One `APP1439` note per knob of `fixed` that `knobs` gives another value than the model's,
+/// in the order of `fixed`. A knob that is not given, or given the value of the model, gets
+/// none: the value it has is the one that is used.
+#[must_use]
+pub fn fixed_notes(model: &str, knobs: &KnobValues, fixed: &[Fixed]) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    for f in fixed {
+        if !knobs.is_given(f.name) {
+            continue;
+        }
+        let Some(given) = knobs.get(f.name) else {
+            continue;
+        };
+        if *given == f.value {
+            continue;
+        }
+        let shown = show(given);
+        out.push(
+            Diagnostic::new(
+                STEP_MODEL_FIXES,
+                format!(
+                    "the step times with the model `{model}`, which fixes `{}` at {}; the value `{shown}` given for the step is not used",
+                    f.name, f.text
+                ),
+            )
+            .with_payload(serde_json::json!({
+                "model": model, "knob": f.name, "given": shown, "fixed": f.text,
+            })),
+        );
+    }
+    out
+}
+
+/// The text of a knob value in a message.
+#[must_use]
+pub fn show(v: &KnobValue) -> String {
+    match v {
+        KnobValue::Bool(b) => b.to_string(),
+        KnobValue::Int(i) => i.to_string(),
+        KnobValue::Float(f) => f.to_string(),
+        KnobValue::Str(s) => s.clone(),
+        KnobValue::Map(m) => format!("{m:?}"),
+        KnobValue::List(l) => l.join(","),
+        KnobValue::Unset => "unset".to_owned(),
+    }
+}
 
 /// The regime of a view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,6 +91,39 @@ pub fn regime(_d: &Design) -> Regime {
 }
 
 impl Regime {
+    /// The name of the model of the regime.
+    #[must_use]
+    pub fn model(self) -> &'static str {
+        match self {
+            Regime::Gain => GAIN_MODEL,
+        }
+    }
+
+    /// The knobs of the timer that the regime fixes, in the order `timing.buffered`,
+    /// `timing.delay_calc`, `timing.wire`: the one list of them (`Regime::knobs` applies the
+    /// last two; the timer is built without the buffered-net model).
+    #[must_use]
+    pub fn fixed(self) -> Vec<Fixed> {
+        match self {
+            Regime::Gain => ["off", "gain", "none"]
+                .into_iter()
+                .zip(["timing.buffered", "timing.delay_calc", "timing.wire"])
+                .map(|(v, name)| Fixed {
+                    name,
+                    value: KnobValue::Str(v.to_owned()),
+                    text: format!("\"{v}\""),
+                })
+                .collect(),
+        }
+    }
+
+    /// The `APP1439` notes of a view in this regime: one per knob it fixes that `knobs` gives
+    /// another value.
+    #[must_use]
+    pub fn notes(self, knobs: &KnobValues) -> Vec<Diagnostic> {
+        fixed_notes(self.model(), knobs, &self.fixed())
+    }
+
     /// The knobs of the timer of this regime: `timing.delay_calc` and `timing.wire` are the
     /// regime's, every other knob is the caller's.
     #[must_use]

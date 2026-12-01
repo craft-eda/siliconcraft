@@ -49,6 +49,7 @@ use sc_synth::{
     CellLine, CutRank, DontUse, MapKnobs, MapOpts, MatchLib, NoWire, RegionRun, Relax, TimerError,
     WireModel,
 };
+use sc_timing::regime::{Fixed, fixed_notes};
 use sc_timing::{El, Figures, Timing, TimingKnobs};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -56,7 +57,7 @@ use serde::Serialize;
 use crate::OptRemapTimingKnobs;
 use crate::codes::{
     REMAP_AREA_UNDONE, REMAP_MET, REMAP_NO_GAIN, REMAP_NO_GATE, REMAP_NO_SLACK,
-    REMAP_RECOVER_UNDO_FAILED, REMAP_ROUND_LIMIT, REMAP_UNDO_FAILED, STEP_MODEL_FIXES,
+    REMAP_RECOVER_UNDO_FAILED, REMAP_ROUND_LIMIT, REMAP_UNDO_FAILED,
 };
 use crate::rewrite::{RoundView, Sized, drivers_of, in_tree_regime, size_by_gain, topo_order};
 
@@ -180,7 +181,7 @@ pub fn exclude_marked(
 }
 
 /// The name of the model, in notes and in the output of the step.
-pub const MODEL: &str = "m1";
+pub const MODEL: &str = sc_timing::regime::GAIN_MODEL;
 
 /// The wire model of the step.
 #[must_use]
@@ -194,61 +195,29 @@ pub fn region_model(libs: &LibSet, lib: &MatchLib, timing: &TimingKnobs) -> Cell
     CellLine::new(libs, lib, timing.gain_target, true)
 }
 
-/// One `APP1439` note per knob the step was given that the model fixes, in the order
-/// `map.gain`, `map.fanout_term`, `timing.buffered`, `timing.delay_calc`, `timing.wire`. A
-/// knob given the value of the model gets none: the value it is given is the one that is
-/// used. `timing` holds the gain target the step reads (its default when it is not given).
+/// One `APP1439` note per knob of the region cover that the step was given another value for:
+/// `map.gain` (fixed at `timing.gain_target`) and `map.fanout_term` (fixed at true), in that
+/// order. The knobs of the timer are fixed by its regime and noted by [`Timing::notes`]
+/// ([`sc_timing::Regime::fixed`]). `timing` holds the gain target the step reads (its default
+/// when it is not given).
 #[must_use]
-pub fn model_notes(knobs: &KnobValues, timing: &TimingKnobs) -> Vec<Diagnostic> {
-    let target = show(&KnobValue::Float(timing.gain_target));
-    let fixed: [(&str, KnobValue, String); 5] = [
-        (
-            "map.gain",
-            KnobValue::Float(timing.gain_target),
-            format!("`timing.gain_target` = {target}"),
-        ),
-        ("map.fanout_term", KnobValue::Bool(true), "true".to_owned()),
-        (
-            "timing.buffered",
-            KnobValue::Str("off".to_owned()),
-            "\"off\"".to_owned(),
-        ),
-        (
-            "timing.delay_calc",
-            KnobValue::Str("gain".to_owned()),
-            "\"gain\"".to_owned(),
-        ),
-        (
-            "timing.wire",
-            KnobValue::Str("none".to_owned()),
-            "\"none\"".to_owned(),
-        ),
+pub fn region_notes(knobs: &KnobValues, timing: &TimingKnobs) -> Vec<Diagnostic> {
+    let fixed = [
+        Fixed {
+            name: "map.gain",
+            value: KnobValue::Float(timing.gain_target),
+            text: format!(
+                "`timing.gain_target` = {}",
+                sc_timing::regime::show(&KnobValue::Float(timing.gain_target))
+            ),
+        },
+        Fixed {
+            name: "map.fanout_term",
+            value: KnobValue::Bool(true),
+            text: "true".to_owned(),
+        },
     ];
-    let mut out = Vec::new();
-    for (name, value, text) in fixed {
-        if !knobs.is_given(name) {
-            continue;
-        }
-        let Some(given) = knobs.get(name) else {
-            continue;
-        };
-        if *given == value {
-            continue;
-        }
-        out.push(
-            Diagnostic::new(
-                STEP_MODEL_FIXES,
-                format!(
-                    "the step times with the model `{MODEL}`, which fixes `{name}` at {text}; the value `{}` given for the step is not used",
-                    show(given)
-                ),
-            )
-            .with_payload(serde_json::json!({
-                "model": MODEL, "knob": name, "given": show(given), "fixed": text,
-            })),
-        );
-    }
-    out
+    fixed_notes(MODEL, knobs, &fixed)
 }
 
 /// The error of the timer of the model as one distance in ps: `None`. The error of the model
@@ -259,19 +228,6 @@ pub fn model_notes(knobs: &KnobValues, timing: &TimingKnobs) -> Vec<Diagnostic> 
 #[must_use]
 pub fn measured_error() -> Option<TimerError> {
     None
-}
-
-/// The text of a knob value in a message.
-fn show(v: &KnobValue) -> String {
-    match v {
-        KnobValue::Bool(b) => b.to_string(),
-        KnobValue::Int(i) => i.to_string(),
-        KnobValue::Float(f) => f.to_string(),
-        KnobValue::Str(s) => s.clone(),
-        KnobValue::Map(m) => format!("{m:?}"),
-        KnobValue::List(l) => l.join(","),
-        KnobValue::Unset => "unset".to_owned(),
-    }
 }
 
 /// The instances per partial sum of `design_area`.
@@ -654,7 +610,7 @@ fn body(
         Ok(d) => d,
         Err(diags) => return Err(fail_in(ctx.env, diags, "reading synth.dont_use")),
     };
-    for n in model_notes(&ctx.env.knobs, &tk) {
+    for n in region_notes(&ctx.env.knobs, &tk) {
         ctx.env.emit(n);
     }
     let snap0 = ctx.db.snapshot();
@@ -1521,7 +1477,7 @@ fn recover_area(
 }
 
 /// Takes the commits since `mark` back (the database and the hooks of `held`, then one sync of
-/// the provider); `code` is the error when the database cannot take them back and `what` names
+/// the timer view); `code` is the error when the database cannot take them back and `what` names
 /// them.
 fn take_back(
     ctx: &mut Cx<'_>,
@@ -1650,7 +1606,7 @@ mod model_tests {
         k.insert("map.gain".into(), KnobValue::Float(4.0));
         k.insert("map.fanout_term".into(), KnobValue::Bool(true));
         k.insert("timing.buffered".into(), KnobValue::Str("off".into()));
-        let notes = model_notes(&k, &TimingKnobs::default());
+        let notes = region_notes(&k, &TimingKnobs::default());
         assert_eq!(notes, Vec::<Diagnostic>::new());
     }
 }

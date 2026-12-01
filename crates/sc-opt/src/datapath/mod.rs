@@ -14,7 +14,7 @@
 //!
 //! Parallel: the candidates of all regions are one list of tasks by cost (`try_map_costed`);
 //! the trial map and the timer build are parallel as they are in the stage `map`; the reads of the
-//! times of the regions are serial (the provider takes `&mut self`), one call for each region
+//! times of the regions are serial (the timer view takes `&mut self`), one call for each region
 //! sized by its own gates; the undo decision is one comparison per region. Memory: threads
 //! times the largest candidate module, plus one netlist in a fork of the database while a trial
 //! is timed.
@@ -356,7 +356,7 @@ impl Pass<BitSubject> for Datapath<'_> {
 
 impl Datapath<'_> {
     /// The estimate, the ranking, the judgement and the rebuild, on the analyses of the session:
-    /// the provider of each trial map is leased from them and dropped when its times are read.
+    /// the timer view of each trial map is leased from them and dropped when its times are read.
     #[allow(
         clippy::too_many_lines,
         clippy::too_many_arguments,
@@ -457,6 +457,10 @@ impl Datapath<'_> {
         let estimate = env.live.phase("estimate");
         let mut first = trial(env, self.db, an, bit, &lib, libs, &map_opts(&map, 0))?;
         let times = site_times(env, &mut first, &sites)?;
+        // The notes of the timer view, once for the pass (the second trial has the same ones).
+        for n in first.prov.notes().to_vec() {
+            env.emit(n);
+        }
         an.discard(first.prov);
         drop(estimate);
         out.trials = 1;

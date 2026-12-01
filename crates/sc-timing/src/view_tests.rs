@@ -531,19 +531,51 @@ fn late_reads_skip_a_scenario_without_a_setup_check() {
     let [a, b, clk, _, n2, q, y] = nets.map(Some);
     let [u1, u2, u3] = one.insts;
     let ask = |p: &mut Timing| {
-        p.boundary(
-            one.top,
-            &[u1, u2, u3],
-            &[a, b, clk, q],
-            &[n2, y],
-            &env.job,
-        )
-        .unwrap()
+        p.boundary(one.top, &[u1, u2, u3], &[a, b, clk, q], &[n2, y], &env.job)
+            .unwrap()
     };
     let (x, y) = (ask(&mut p2), ask(&mut p1));
     assert_eq!(bits(&x.arrival), bits(&y.arrival));
     assert_eq!(bits(&x.required), bits(&y.required));
     assert_eq!(bits(&x.load_ff), bits(&y.load_ff));
+}
+
+/// A knob the regime fixes that is given another value is one `APP1439` note of the view,
+/// kept after a sync; a knob at the value of the regime, or not given, has none.
+#[test]
+fn a_given_knob_the_regime_fixes_is_app1439_of_every_view() {
+    let mut f = fixture();
+    let mut e = env();
+    let p = Timing::new(&f.db, &e).unwrap();
+    assert!(p.notes().iter().all(|n| n.code().as_str() != "APP1439"));
+    e.knobs.insert(
+        "timing.wire".into(),
+        sc_api::knob::KnobValue::Str("none".into()),
+    );
+    e.knobs.mark_given("timing.wire");
+    e.knobs.insert(
+        "timing.buffered".into(),
+        sc_api::knob::KnobValue::Str("on".into()),
+    );
+    e.knobs.mark_given("timing.buffered");
+    let mut p = Timing::new(&f.db, &e).unwrap();
+    let fixes = |p: &Timing| -> Vec<String> {
+        p.notes()
+            .iter()
+            .filter(|n| n.code().as_str() == "APP1439")
+            .map(|n| n.message.clone())
+            .collect()
+    };
+    let want = vec![
+        "the step times with the model `m1`, which fixes `timing.buffered` at \"off\"; the value `on` given for the step is not used".to_owned(),
+    ];
+    assert_eq!(fixes(&p), want);
+    let mut t = f.db.begin();
+    let top = f.top;
+    t.add_net("extra", top).unwrap();
+    let _ = t.commit("edit");
+    p.sync(&f.db, &e.job).unwrap();
+    assert_eq!(fixes(&p), want, "the notes survive a sync");
 }
 
 #[test]

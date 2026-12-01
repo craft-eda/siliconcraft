@@ -176,6 +176,14 @@ fn the_m1_region_model_reads_the_gain_target_and_the_fanout_term() {
     assert_ne!(delay(&m1), delay(&at4));
 }
 
+/// The notes of a step that casts the region cover and times in the gain regime: the two
+/// knobs of the cover, then the knobs of the regime.
+fn model_notes(k: &KnobValues, tk: &TimingKnobs) -> Vec<sc_api::diag::Diagnostic> {
+    let mut n = step_model::region_notes(k, tk);
+    n.extend(sc_timing::Regime::Gain.notes(k));
+    n
+}
+
 #[test]
 fn a_given_map_gain_fanout_term_or_buffered_says_so_with_app1439() {
     let mut k = KnobValues::new();
@@ -183,7 +191,7 @@ fn a_given_map_gain_fanout_term_or_buffered_says_so_with_app1439() {
         k.insert(r.name.clone(), r.default.clone());
     }
     let tk = TimingKnobs::default();
-    let notes = step_model::model_notes(&k, &tk);
+    let notes = model_notes(&k, &tk);
     assert!(notes.is_empty(), "{notes:?}");
     k.insert("map.gain".into(), KnobValue::Float(5.0));
     k.mark_given("map.gain");
@@ -198,7 +206,7 @@ fn a_given_map_gain_fanout_term_or_buffered_says_so_with_app1439() {
     k.mark_given("timing.delay_calc");
     k.insert("timing.wire".into(), KnobValue::Str("steiner".into()));
     k.mark_given("timing.wire");
-    let notes = step_model::model_notes(&k, &tk);
+    let notes = model_notes(&k, &tk);
     assert_eq!(notes.len(), 5, "{notes:?}");
     for n in &notes {
         assert_eq!(n.code().as_str(), "APP1439");
@@ -229,7 +237,7 @@ fn a_given_map_gain_fanout_term_or_buffered_says_so_with_app1439() {
         gain_target: 6.0,
         ..TimingKnobs::default()
     };
-    let notes = step_model::model_notes(&k, &tk6);
+    let notes = model_notes(&k, &tk6);
     assert!(
         notes[0].message.contains("`timing.gain_target` = 6;"),
         "{}",

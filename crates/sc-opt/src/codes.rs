@@ -2,8 +2,6 @@
 
 use sc_api::diag::{Code, CodeInfo};
 
-/// A step is given a knob that its timing model fixes.
-pub const STEP_MODEL_FIXES: Code = Code::note("APP1439");
 /// The stage `datapath` could not map or time a candidate adder alone.
 pub const ADDER_TRUTH_FAILED: Code = Code::error("APP1450");
 /// A repeater cell left out of the buffered-net model.
@@ -789,11 +787,6 @@ pub const CODES: &[CodeInfo] = &[
                       a cell of `opt.buffers` out: its steady slew and spacing did not settle, it \
                       has no arc, it meets no limit, or nothing bounds its spacing. The message \
                       names the cell and the reason. Severity: note.",
-    },
-    CodeInfo {
-        code: STEP_MODEL_FIXES,
-        summary: "a step is given a knob that its timing model fixes",
-        explanation: "The step times with a named model (`m1` for the remap of the critical region), and the model fixes some knobs: `map.gain` at `timing.gain_target`, `map.fanout_term` at true, `timing.buffered` at off, `timing.delay_calc` at gain and `timing.wire` at none. The knob was given another value for the step; the model's value is used and the given value is not. The message names the model, the knob, the value it is fixed at and the given value. Leave the knob out, or set it to the value of the model. Severity: note.",
     },
     CodeInfo {
         code: ADDER_TRUTH_FAILED,

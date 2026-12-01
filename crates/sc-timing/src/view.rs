@@ -293,6 +293,8 @@ pub struct Timing {
     timer: Timer,
     tables: Tables,
     regime: Regime,
+    /// The `APP1439` notes of the regime for the knobs the view was built with.
+    model_notes: Vec<Diagnostic>,
     notes: Vec<Diagnostic>,
     epoch: Epoch,
     /// Builds of the tables after the first: syncs whose commit the patch could not take.
@@ -347,7 +349,8 @@ impl Timing {
         let snap = db.snapshot();
         let regime = regime(&snap.design);
         let k = regime.knobs(&tk);
-        let (mut timer, mut notes) = Timer::from_db_buffered(
+        let model_notes = regime.notes(&env.knobs);
+        let (mut timer, build_notes) = Timer::from_db_buffered(
             db,
             &sc_db::DesignPlacement::of(db.id(), &snap),
             &mut crate::Estimator::new(),
@@ -357,11 +360,14 @@ impl Timing {
             &env.job,
         )?;
         timer.update_full(&env.job)?;
+        let mut notes = model_notes.clone();
+        notes.extend(build_notes);
         notes.extend(timer.notes()?.iter().cloned());
         Ok(Timing {
             timer,
             tables: Tables::new(&snap),
             regime,
+            model_notes,
             notes,
             epoch: snap.epoch,
             table_rebuilds: 0,
@@ -374,7 +380,8 @@ impl Timing {
         self.regime
     }
 
-    /// The notes of the timer build and update.
+    /// The notes of the view: the `APP1439` notes of its regime (a knob the regime fixes was
+    /// given another value), then those of the timer build and update.
     #[must_use]
     pub fn notes(&self) -> &[Diagnostic] {
         &self.notes
@@ -408,7 +415,8 @@ impl Timing {
             self.table_rebuilds += 1;
         }
         self.epoch = snap.epoch;
-        self.notes = self.timer.build_notes().to_vec();
+        self.notes = self.model_notes.clone();
+        self.notes.extend(self.timer.build_notes().iter().cloned());
         self.notes.extend(self.timer.notes()?.iter().cloned());
         Ok(())
     }

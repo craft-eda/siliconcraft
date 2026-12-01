@@ -16,7 +16,7 @@
 //!
 //! Parallel: the candidates of all regions are one list of tasks by cost (`try_map_costed`);
 //! the trial map and the timer build are parallel as they are in the stage `map`; the reads of the
-//! times of the regions are serial (the provider takes `&mut self`), one call for each region
+//! times of the regions are serial (the timer view takes `&mut self`), one call for each region
 //! sized by its own gates; the undo decision is one comparison per region. Memory: threads
 //! times the largest candidate module, plus one netlist in a fork of the database while a trial
 //! is timed.
@@ -89,7 +89,7 @@ impl Command<Ctx> for DatapathCmd {
         )
         .with_see_also(&["synthesize", "io.read_sdc"])
         .with_diagnostics(&[
-            "SYN0001", "SYN0006", "SYN1401", "SYN1402", "SYN1403", "SYN1404", "SYN1405", "SYN1406", "SYN1407", "SYN1408", "SYN1409", "SYN1410", "SYN1411", "SYN1412", "APP1450",
+            "SYN0001", "SYN0006", "SYN1401", "SYN1402", "SYN1403", "SYN1404", "SYN1405", "SYN1406", "SYN1407", "SYN1408", "SYN1409", "SYN1410", "SYN1411", "SYN1412", "APP1450", "APP1439", "TIM0824",
         ])
         .with_undoable(true)
         .with_cancellable(true)

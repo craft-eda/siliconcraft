@@ -6095,6 +6095,7 @@ dependencies = [
  "sc-testdata",
  "sc-text",
  "sc-verilog",
+ "serde_json",
  "tempfile",
 ]
 

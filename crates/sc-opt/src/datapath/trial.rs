@@ -21,7 +21,7 @@ pub(super) struct Times {
     pub(super) load: Vec<f64>,
 }
 
-/// A trial map timed: the provider, its table and the netlist design.
+/// A trial map timed: the timer view, its table and the netlist design.
 pub(super) struct Trial {
     pub(super) prov: sc_kernel::Lease<Timing>,
     pub(super) nets: LitNets,
@@ -192,9 +192,9 @@ mod tests {
     #![allow(clippy::unwrap_used, reason = "tests")]
 
     use sc_api::knob::Knobs as _;
+    use sc_bit::BModuleId;
     use sc_bit::NodeId;
     use sc_core::id::{InstId, ModuleId};
-    use sc_bit::BModuleId;
     use sc_core::names::NameLookup as _;
 
     use super::*;
@@ -218,8 +218,18 @@ mod tests {
     #[test]
     fn the_kth_ask_of_a_literal_reads_the_kth_copy() {
         let (a, b, c) = (NetId::new(1), NetId::new(2), NetId::new(3));
-        let e = table(vec![(lit(2, false), a), (lit(3, false), b), (lit(3, false), c)]);
-        let asks = [lit(3, false), lit(2, false), lit(3, false), lit(3, false), lit(9, false)];
+        let e = table(vec![
+            (lit(2, false), a),
+            (lit(3, false), b),
+            (lit(3, false), c),
+        ]);
+        let asks = [
+            lit(3, false),
+            lit(2, false),
+            lit(3, false),
+            lit(3, false),
+            lit(9, false),
+        ];
         assert_eq!(
             copy_nets(&e, &asks),
             vec![Some(b), Some(a), Some(c), Some(c), None]

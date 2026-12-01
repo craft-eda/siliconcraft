@@ -18,6 +18,7 @@ sc-kernel = { path = "../sc-kernel" }
 sc-sdf = { path = "../sc-sdf" }
 sc-steiner = { path = "../sc-steiner" }
 sc-text = { path = "../sc-text" }
+serde_json = { workspace = true }
 
 [dev-dependencies]
 sc-alloc-probe = { path = "../sc-alloc-probe" }

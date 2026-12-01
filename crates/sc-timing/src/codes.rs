@@ -410,6 +410,8 @@ pub const SDF_EDGES_CLASH: Code = Code::warning("TIM0822");
 pub const SDF_EDGE_UNUSED: Code = Code::warning("TIM0823");
 /// A net of a boundary query that the timed netlist lacks.
 pub const NET_NOT_TIMED: Code = Code::error("TIM0824");
+/// A step is given a knob that its timing model fixes.
+pub const STEP_MODEL_FIXES: Code = Code::note("APP1439");
 /// The design has no scenario in the mode a timer is asked for.
 pub const SCENARIO_NO_MODE: Code = Code::error("TIM0820");
 
@@ -1971,7 +1973,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: NET_NOT_TIMED,
         summary: "a net the timed netlist lacks",
-        explanation: "A boundary query of the timer view (`Timing::boundary`) names a net that is not alive in the netlist the timer holds. The caller read the net from another state of the design than the timer is at. The message names the net. Severity: error.",
+        explanation: "A query of the timer view (`Timing::boundary`, `Timing::net_slack` through a literal table) names a net that is not alive in the netlist the timer holds. The caller read the net from another state of the design than the timer is at. The message names the net. Severity: error.",
+    },
+    CodeInfo {
+        code: STEP_MODEL_FIXES,
+        summary: "a step is given a knob that its timing model fixes",
+        explanation: "The step times with a named model (`m1`, the gain regime of the timer), and the model fixes some knobs: `timing.buffered` at off, `timing.delay_calc` at gain and `timing.wire` at none, and for the remap of the critical region also `map.gain` at `timing.gain_target` and `map.fanout_term` at true. The knob was given another value for the step; the model's value is used and the given value is not. The message names the model, the knob, the value it is fixed at and the given value. Leave the knob out, or set it to the value of the model. Severity: note.",
     },
 ];
 
@@ -1985,7 +1992,10 @@ mod tests {
         for c in CODES {
             let name = c.code.as_str();
             assert!(c.code.is_valid(), "{name}");
-            assert!(name.starts_with("TIM") || name == "APP1426", "{name}");
+            assert!(
+                name.starts_with("TIM") || name == "APP1426" || name == "APP1439",
+                "{name}"
+            );
             assert!(seen.insert(name.to_owned()), "duplicate {name}");
             assert!(!c.summary.is_empty(), "{name}");
             let last = c.explanation.rsplit(". ").next().unwrap_or_default();
