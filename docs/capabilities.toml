@@ -510,7 +510,7 @@ need = "Arrival and required times at the cut points of each module, slack per c
 reference = "ABC with a timing-driven mapper; OpenROAD repair_timing estimates"
 status = "in-progress"
 issues = [336]
-note = "The timer view gives boundary times of a region and slack per net and instance of a mapped netlist from the netlist timer, in the gain regime with no wire model."
+note = "The timer view gives boundary times of a region and slack per net and instance of a mapped netlist from the netlist timer in the gain regime with no wire model, and the design-rule and stage reads of the repair commands in the placed regime; the regime is the state of the value, so a query of the other regime does not compile."
 
 [[capability]]
 guide = "synthesis/mapping#trial-placement"

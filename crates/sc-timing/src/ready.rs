@@ -14,6 +14,7 @@ use sc_kernel::map_range;
 
 use crate::path::Path;
 use crate::scenario::Held;
+use crate::stage::{StageCalc, StageWire};
 use crate::timer::Timer;
 use crate::types::{El, Scenario, VertexId};
 
@@ -61,6 +62,16 @@ impl<'a> TimingReady<'a> {
     #[must_use]
     pub fn timer(&self) -> &'a Timer {
         self.t
+    }
+
+    /// The stage model of the timer (first scenario): the delay mode, the wire context and the
+    /// library the timer runs, so an estimate reads what the timer reads.
+    ///
+    /// # Errors
+    /// What `Timer::stage_calc` reports.
+    pub fn stage(&self) -> Result<StageCalc<'_>, Diagnostic> {
+        self.t
+            .stage_calc(Scenario(0), StageWire::of(!self.has_wire_model()))
     }
 
     /// The scenario the view reads.

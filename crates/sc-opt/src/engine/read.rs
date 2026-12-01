@@ -24,7 +24,7 @@ use sc_db::library::PinDirection;
 use sc_db::{Design, LibSet, PlaceStatus, PlacementView};
 use sc_timing::drc::{DrcIndex, DrcReady, GenericLimits, NetKind, NetLimits, SinkLimit};
 use sc_timing::path::PointKind;
-use sc_timing::stage::{DriverInputs, StageCalc, StageWire};
+use sc_timing::stage::{DriverInputs, StageCalc};
 use sc_timing::types::{El, VertexId};
 use sc_timing::{Path, TimingReady};
 
@@ -105,14 +105,7 @@ impl<'a> Basis<'a> {
     /// # Errors
     /// What the timer reports for the model.
     pub fn model(&self) -> Result<StageCalc<'_>, Diagnostic> {
-        Ok(self
-            .tr
-            .timer()
-            .stage_calc(
-                sc_timing::Scenario(0),
-                StageWire::of(!self.tr.has_wire_model()),
-            )?
-            .with_inputs(&self.inputs))
+        Ok(self.tr.stage()?.with_inputs(&self.inputs))
     }
 }
 
