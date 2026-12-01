@@ -2634,6 +2634,8 @@ struct Prepared {
     /// The macros of the variant, for the die of the `floorplan` step ([`super::die`]); none:
     /// the flow file is used as written.
     macro_record: Option<MacroRecord>,
+    /// The utilisation of the variant ([`super::utilisation`]) for the die of its macros.
+    utilisation: f64,
 }
 
 /// The folder of a run of variant `id`: the variant's folder, with the tag of the run below it.
@@ -2643,6 +2645,29 @@ fn work_dir(env: &Env, id: &str) -> PathBuf {
         Some(t) => d.join(t),
         None => d,
     }
+}
+
+/// The floorplan record of a variant: the kit and run settings, and the utilisation of its row in
+/// `bench/corpus/pnr-utilisation.toml` (else [`FLOORPLAN_UTILISATION`]).
+fn variant_floorplan(env: &Env, v: &Variant) -> Result<FloorplanRecord> {
+    let mut fp = FloorplanRecord::new(
+        &env.buffering_kit.site,
+        env.place_density,
+        &env.buffering_kit.io_layers,
+        &env.o.extra_sets,
+        env.tracks,
+    );
+    fp.utilisation = super::utilisation::Utilisations::builtin()?.of(&v.id, FLOORPLAN_UTILISATION);
+    fp.pdn = env.pdn.cloned();
+    fp.rcx_rules =
+        (env.route.is_some() && env.o.kit == Kit::Sky130).then(|| env.root.join(RCX_RULES));
+    fp.front = env.o.front.measures();
+    fp.buffer_order = env.o.buffer_order;
+    if fp.scan {
+        fp.scan_ports = super::scan::ports_of(env.root, &v.id)?;
+    }
+    fp.rtl_trace = env.o.rtl_trace.clone().unwrap_or_default();
+    Ok(fp)
 }
 
 /// Builds the flow file and the knobs of a variant, shared by both thread runs.
@@ -2691,22 +2716,7 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepare
     )?;
     let sdc = work.join(KEPT_SDC);
     std::fs::write(&sdc, text)?;
-    let mut fp = FloorplanRecord::new(
-        &env.buffering_kit.site,
-        env.place_density,
-        &env.buffering_kit.io_layers,
-        &env.o.extra_sets,
-        env.tracks,
-    );
-    fp.pdn = env.pdn.cloned();
-    fp.rcx_rules =
-        (env.route.is_some() && env.o.kit == Kit::Sky130).then(|| env.root.join(RCX_RULES));
-    fp.front = env.o.front.measures();
-    fp.buffer_order = env.o.buffer_order;
-    if fp.scan {
-        fp.scan_ports = super::scan::ports_of(env.root, &v.id)?;
-    }
-    fp.rtl_trace = env.o.rtl_trace.clone().unwrap_or_default();
+    let mut fp = variant_floorplan(env, v)?;
     let mut sclibs = env.sclibs.to_vec();
     let mut black_boxes = None;
     if !v.macros.is_empty() {
@@ -2758,6 +2768,7 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepare
         sets,
         macros: fp.macro_flow(),
         macro_record: fp.macros.clone(),
+        utilisation: fp.utilisation,
     })
 }
 
@@ -3234,7 +3245,7 @@ fn floorplan_flow_of(
         .context("cannot read the netlist for the die")?;
     let (cells, uses) = super::die::macro_uses(&text, areas, &m.lefs)?;
     let Some(u) =
-        super::die::effective_utilisation(cells, &uses, m.halo_um, channel, FLOORPLAN_UTILISATION)
+        super::die::effective_utilisation(cells, &uses, m.halo_um, channel, p.utilisation)
     else {
         return Ok(p.flow.clone());
     };
@@ -5876,6 +5887,7 @@ mod tests {
             sets: vec![],
             macros: MacroFlow::Auto,
             macro_record: macros,
+            utilisation: FLOORPLAN_UTILISATION,
         }
     }
 
@@ -5939,6 +5951,48 @@ mod tests {
         let at = text.find("utilisation = ").unwrap() + "utilisation = ".len();
         let got_u: f64 = text[at..].split(' ').next().unwrap().parse().unwrap();
         assert!((got_u - u).abs() < 1e-12, "{text} {u:?}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The die of a variant with macros takes the utilisation of the variant: the cells of the
+    /// same netlist at 0.35 need a larger core than at 0.5.
+    #[test]
+    fn the_macro_die_takes_the_utilisation_of_the_variant() {
+        let dir = std::env::temp_dir().join(format!("die-util-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("out")).unwrap();
+        let lef = dir.join("ram.lef");
+        std::fs::write(&lef, "MACRO ram\n  SIZE 700 BY 500 ;\nEND ram\n").unwrap();
+        std::fs::write(
+            dir.join("out/netlist.v"),
+            "module top (a);\n  ram r0 (.a(a));\n  ram r1 (.a(a));\n  inv g (.A(a));\nendmodule\n",
+        )
+        .unwrap();
+        let mut kit = LibCells::new();
+        kit.insert(
+            "inv".into(),
+            crate::synth_area::LibCell {
+                area: 1.85e6,
+                kind: crate::synth_area::CellKind::Other,
+                class: "",
+            },
+        );
+        let rec = MacroRecord {
+            halo_um: 2.0,
+            lefs: vec![lef],
+            libertys: vec![],
+            placement: None,
+            placer: Some("hier".into()),
+            channel_um: Some([80.0, 80.0]),
+        };
+        let mut p = die_prepared(Some(rec), &dir);
+        p.utilisation = 0.35;
+        let got = floorplan_flow_of(&kit, &p, &dir, "floorplan").unwrap();
+        let text = std::fs::read_to_string(&got).unwrap();
+        // Footprint 904_800 um2, cells 1.85e6 / 0.35.
+        let u = 2_550_000.0 / (904_800.0 + 1.85e6 / 0.35);
+        let at = text.find("utilisation = ").unwrap() + "utilisation = ".len();
+        let got_u: f64 = text[at..].split(' ').next().unwrap().parse().unwrap();
+        assert!((got_u - u).abs() < 1e-9, "{text} {u:?}");
         std::fs::remove_dir_all(&dir).ok();
     }
 

@@ -42,6 +42,7 @@ pub(crate) mod step_output;
 pub(crate) mod summary;
 pub(crate) mod synth;
 pub(crate) mod timing;
+pub(crate) mod utilisation;
 pub(crate) mod windows;
 
 use std::path::{Path, PathBuf};

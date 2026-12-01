@@ -443,6 +443,7 @@ pub(super) fn prepare(env: &Env, v: &Variant) -> Result<Prepared> {
         sets,
         macros: macro_flow,
         macro_record: None,
+        utilisation: fp.utilisation,
     })
 }
 

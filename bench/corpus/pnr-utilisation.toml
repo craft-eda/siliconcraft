@@ -1,0 +1,17 @@
+# The floorplan utilisation of `bench corpus pnr` per variant, where it differs from the harness
+# value of 0.5 (`FLOORPLAN_UTILISATION`, page `benchmarks/corpus-pnr-method`). A variant without a
+# row keeps 0.5. A variant that has memory macros takes its value for the cell part of the die
+# (`xtask-stack/src/pulp/die.rs`). A row names a variant of `pulp.toml` or `rtl-bench.toml`
+# (an unknown name is an error).
+#
+# `utilisation`: in (0, 1).
+# `source`: who decided it and when.
+# `evidence`: the runs behind it, with their key numbers.
+# `remove_when`: the condition to delete the row; the row is a workaround, not a setting.
+
+[[variant]]
+id = "cvfpu.full"
+utilisation = 0.35
+source = "owner ruling, 2026-12-01"
+evidence = """At 0.5 the global route of our flow has 3,357 um of overflow, 72.9 % of the GCells at use 0.8 or more, demand ratio 0.855 and wire ratio 0.667; the reference flow's global route on the same netlist and die stops with GRT-0116 (24,598 overflowing edge-layers), and on the reference synthesis netlist (173,017 cells against our 183,451) it still stops (2,518), with 49 to 54 % of the GCells at use 0.8 or more (.scratch/route-place/cvfpu-full/refsynth/SUMMARY.md, .scratch/route-place/cvfpu-full/refroute/SUMMARY.md). ibex.full closes at 0.36 to 0.42."""
+remove_when = "issue #1682: cvfpu.full closes at 0.5; then delete this row"
