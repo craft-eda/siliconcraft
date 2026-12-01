@@ -1,9 +1,9 @@
 //! The remap of a netlist against the timer, step 2 of the synthesis flow: the round loop of the
 //! critical remap (Singh et al. 1988: remap the epsilon-critical region and judge the whole
 //! round), its area remap and recovery, the gates a `set_dont_touch` mark takes out of a remap
-//! ([`crate::guard::exclude_marked`]) and the model of the step ([`MODEL`]).
+//! ([`crate::guard::exclude_marked`]) and the model of the step ([`GAIN_MODEL`]).
 //!
-//! The timer is [`Timing`] in the gain regime (model [`MODEL`]): no wire, no buffered-net
+//! The timer is [`Timing`] in the gain regime (model [`GAIN_MODEL`]): no wire, no buffered-net
 //! model. A round is one round of the round driver (`sc_synth::rewrite::run_rounds`) with the critical `RemapGenerator` (the gates within
 //! epsilon of the worst slack, grown by `map.scope_halo`, covered for delay and then for area
 //! under the required times, with cells that have two outputs as candidates beside
@@ -32,13 +32,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::{Code, Diagnostic};
-use sc_api::knob::{KnobValue, KnobValues, Knobs as _};
+use sc_api::knob::Knobs as _;
 use sc_api::progress::{Kind, remap_timing_iter};
 use sc_bit::{BIT, BitIr};
 use sc_buffer::Sizes;
 use sc_check::CheckKnobs;
 use sc_core::id::{InstId, LibCellId};
-use sc_db::{LibSet, MasterRef};
+use sc_db::MasterRef;
 use sc_kernel::{Analyses, Cx, Job, fail_in};
 use sc_sat::SatKnobs;
 use sc_synth::rewrite::{
@@ -47,10 +47,9 @@ use sc_synth::rewrite::{
 };
 use sc_synth::{
     CellLine, CutRank, DontUse, MapKnobs, MapOpts, MatchLib, NoWire, RegionRun, Relax, TimerError,
-    WireModel,
 };
-use sc_timing::regime::{Fixed, fixed_notes};
-use sc_timing::{El, Figures, Timing, TimingKnobs};
+use sc_timing::regime::{GAIN_MODEL, fixed_notes};
+use sc_timing::{El, Figures, Regime, Timing, TimingKnobs};
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -139,46 +138,6 @@ pub fn downsize_fits(
         u[1] += df;
     }
     Ok(true)
-}
-
-/// The name of the model, in notes and in the output of the step.
-pub const MODEL: &str = sc_timing::regime::GAIN_MODEL;
-
-/// The wire model of the step.
-#[must_use]
-pub fn model_wire() -> Box<dyn WireModel> {
-    Box::new(NoWire)
-}
-
-/// The arc model of a region cover: `CellLine::new(libs, lib, timing.gain_target, true)`.
-#[must_use]
-pub fn region_model(libs: &LibSet, lib: &MatchLib, timing: &TimingKnobs) -> CellLine {
-    CellLine::new(libs, lib, timing.gain_target, true)
-}
-
-/// One `APP1439` note per knob of the region cover that the step was given another value for:
-/// `map.gain` (fixed at `timing.gain_target`) and `map.fanout_term` (fixed at true), in that
-/// order. The knobs of the timer are fixed by its regime and noted by [`Timing::notes`]
-/// ([`sc_timing::Regime::fixed`]). `timing` holds the gain target the step reads (its default
-/// when it is not given).
-#[must_use]
-pub fn region_notes(knobs: &KnobValues, timing: &TimingKnobs) -> Vec<Diagnostic> {
-    let fixed = [
-        Fixed {
-            name: "map.gain",
-            value: KnobValue::Float(timing.gain_target),
-            text: format!(
-                "`timing.gain_target` = {}",
-                sc_timing::regime::show(&KnobValue::Float(timing.gain_target))
-            ),
-        },
-        Fixed {
-            name: "map.fanout_term",
-            value: KnobValue::Bool(true),
-            text: "true".to_owned(),
-        },
-    ];
-    fixed_notes(MODEL, knobs, &fixed)
 }
 
 /// The error of the timer of the model as one distance in ps: `None`. The error of the model
@@ -519,7 +478,7 @@ fn body(
     };
     let mut out = RemapTimingOut {
         enabled: rk.enabled,
-        model: MODEL.to_owned(),
+        model: GAIN_MODEL.to_owned(),
         start: zero,
         end: zero,
         rounds: Vec::new(),
@@ -538,7 +497,11 @@ fn body(
         Ok(d) => d,
         Err(diags) => return Err(fail_in(ctx.env, diags, "reading synth.dont_use")),
     };
-    for n in region_notes(&ctx.env.knobs, &tk) {
+    for n in fixed_notes(
+        GAIN_MODEL,
+        &ctx.env.knobs,
+        &Regime::cover_fixed(tk.gain_target),
+    ) {
         ctx.env.emit(n);
     }
     let snap0 = ctx.db.snapshot();
@@ -604,11 +567,11 @@ fn body(
     }
     // The epsilon of `wns_range` is the measured error of the timer of the model, or the
     // registered range with `SYN0465`, noted once per command.
-    let wire = model_wire();
-    let line = region_model(libs0, &lib, &tk);
+    let wire = NoWire;
+    let line = CellLine::gain(libs0, &lib, &tk);
     let run = |groups: bool| RegionRun {
         model: &line,
-        wire: &*wire,
+        wire: &wire,
         rank: CutRank::Arrival { area_slot: true },
         relax: if map.relax == "worst" {
             Relax::Worst
@@ -624,7 +587,7 @@ fn body(
         percent: map.critical_percent,
         range: map.critical_range,
         range_given: ctx.env.knobs.is_given("map.critical_range"),
-        model: MODEL.to_owned(),
+        model: GAIN_MODEL.to_owned(),
         measured,
     };
     #[allow(
@@ -1519,11 +1482,13 @@ mod tests {
 #[cfg(test)]
 mod model_tests {
     use super::*;
+    use sc_api::knob::{KnobValue, KnobValues};
+    use sc_synth::WireModel as _;
 
     #[test]
     fn m1_has_no_model_wire() {
-        assert_eq!(MODEL, "m1");
-        assert_eq!(model_wire().name(), "none");
+        assert_eq!(GAIN_MODEL, "m1");
+        assert_eq!(NoWire.name(), "none");
         assert!(measured_error().is_none());
     }
 
@@ -1534,7 +1499,11 @@ mod model_tests {
         k.insert("map.gain".into(), KnobValue::Float(4.0));
         k.insert("map.fanout_term".into(), KnobValue::Bool(true));
         k.insert("timing.buffered".into(), KnobValue::Str("off".into()));
-        let notes = region_notes(&k, &TimingKnobs::default());
+        let notes = fixed_notes(
+            GAIN_MODEL,
+            &k,
+            &Regime::cover_fixed(TimingKnobs::default().gain_target),
+        );
         assert_eq!(notes, Vec::<Diagnostic>::new());
     }
 }

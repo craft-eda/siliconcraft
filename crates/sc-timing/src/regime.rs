@@ -117,6 +117,28 @@ impl Regime {
         }
     }
 
+    /// The knobs of the region cover that the gain regime fixes: `map.gain` at
+    /// `timing.gain_target` (`gain_target` is the value the step reads) and `map.fanout_term`
+    /// at true, in that order.
+    #[must_use]
+    pub fn cover_fixed(gain_target: f64) -> Vec<Fixed> {
+        vec![
+            Fixed {
+                name: "map.gain",
+                value: KnobValue::Float(gain_target),
+                text: format!(
+                    "`timing.gain_target` = {}",
+                    show(&KnobValue::Float(gain_target))
+                ),
+            },
+            Fixed {
+                name: "map.fanout_term",
+                value: KnobValue::Bool(true),
+                text: "true".to_owned(),
+            },
+        ]
+    }
+
     /// The `APP1439` notes of a view in this regime: one per knob it fixes that `knobs` gives
     /// another value.
     #[must_use]

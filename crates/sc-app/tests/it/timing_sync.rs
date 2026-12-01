@@ -9,7 +9,6 @@ use sc_api::knob::{KnobValue, KnobValues};
 use sc_core::id::{InstId, NetId};
 use sc_kernel::Analyses;
 use sc_kernel::{Ctx, run_at};
-use sc_opt::remap as step_model;
 use sc_synth::net_region::{NetView, design_gates, import_region};
 use sc_synth::{CellLine, MatchDelay, MatchLib};
 use sc_timing::TimingKnobs;
@@ -164,7 +163,7 @@ fn the_m1_region_model_reads_the_gain_target_and_the_fanout_term() {
         gain_target: 6.0,
         ..TimingKnobs::default()
     };
-    let m1 = step_model::region_model(libs, &lib, &tk);
+    let m1 = CellLine::gain(libs, &lib, &tk);
     let at6 = CellLine::new(libs, &lib, 6.0, true);
     let at4 = CellLine::new(libs, &lib, 4.0, true);
     let cell = libs.cell("sky130_fd_sc_hd__nand2_1").unwrap();
@@ -179,7 +178,11 @@ fn the_m1_region_model_reads_the_gain_target_and_the_fanout_term() {
 /// The notes of a step that casts the region cover and times in the gain regime: the two
 /// knobs of the cover, then the knobs of the regime.
 fn model_notes(k: &KnobValues, tk: &TimingKnobs) -> Vec<sc_api::diag::Diagnostic> {
-    let mut n = step_model::region_notes(k, tk);
+    let mut n = sc_timing::regime::fixed_notes(
+        sc_timing::regime::GAIN_MODEL,
+        k,
+        &sc_timing::Regime::cover_fixed(tk.gain_target),
+    );
     n.extend(sc_timing::Regime::Gain.notes(k));
     n
 }

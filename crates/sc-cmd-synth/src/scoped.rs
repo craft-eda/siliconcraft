@@ -14,14 +14,13 @@ use sc_db::Snapshot;
 use sc_kernel::Ctx;
 use sc_kernel::{Analyses, Lease};
 use sc_opt::guard::exclude_marked;
-use sc_opt::remap as step_model;
 use sc_synth::codes::SYN0507;
 use sc_synth::net_region::design_gates;
 use sc_synth::rewrite::{
     Ended, EngineState, RemapGenerator, RoundError, RoundHooks, Rounds, Selector, fixed_names,
     run_rounds,
 };
-use sc_synth::{CutRank, MapKnobs, MapOpts, MatchLib, RegionRun, Relax};
+use sc_synth::{CellLine, CutRank, MapKnobs, MapOpts, MatchLib, NoWire, RegionRun, Relax};
 
 use sc_timing::{Timing, TimingKnobs};
 
@@ -114,16 +113,20 @@ pub(crate) fn run(
     // with the fanout term, the one the timer prices; `map.gain` and `map.fanout_term` do not
     // apply to a scoped map, and a value given for them is the note `APP1439`.
     let tk = TimingKnobs::from_values(&ctx.env.knobs).map_err(one)?;
-    for n in step_model::region_notes(&ctx.env.knobs, &tk) {
+    for n in sc_timing::regime::fixed_notes(
+        sc_timing::regime::GAIN_MODEL,
+        &ctx.env.knobs,
+        &sc_timing::Regime::cover_fixed(tk.gain_target),
+    ) {
         ctx.env.emit(n);
     }
     let env = &ctx.env;
-    let wire = step_model::model_wire();
-    let model = step_model::region_model(lib_set, lib, &tk);
+    let wire = NoWire;
+    let model = CellLine::gain(lib_set, lib, &tk);
     let crit = map.scope == "critical";
     let run = RegionRun {
         model: &model,
-        wire: &*wire,
+        wire: &wire,
         rank: CutRank::Arrival { area_slot: true },
         relax: if map.relax == "worst" {
             Relax::Worst
@@ -142,7 +145,7 @@ pub(crate) fn run(
         percent: map.critical_percent,
         range: map.critical_range,
         range_given: env.knobs.is_given("map.critical_range"),
-        model: step_model::MODEL.to_owned(),
+        model: sc_timing::regime::GAIN_MODEL.to_owned(),
         measured: None,
     };
     #[allow(

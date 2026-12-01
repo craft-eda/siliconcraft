@@ -116,6 +116,13 @@ pub struct CellLine {
 }
 
 impl CellLine {
+    /// The line of the gain regime of the timer: the cells of `lib` at `timing.gain_target`
+    /// with the fanout term, the one the timer prices.
+    #[must_use]
+    pub fn gain(libs: &LibSet, lib: &MatchLib, timing: &sc_timing::TimingKnobs) -> CellLine {
+        CellLine::new(libs, lib, timing.gain_target, true)
+    }
+
     /// The model for the cells of `lib` at target gain `gain` (above 1), with the fanout term
     /// when `fanout_term`.
     ///
