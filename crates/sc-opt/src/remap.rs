@@ -49,7 +49,7 @@ use sc_synth::{
     CellLine, CutRank, DontUse, MapKnobs, MapOpts, MatchLib, NoWire, RegionRun, Relax, TimerError,
 };
 use sc_timing::regime::{GAIN_MODEL, fixed_notes};
-use sc_timing::{El, Figures, Regime, Timing, TimingKnobs};
+use sc_timing::{El, Figures, GainView, Regime, Timing, TimingKnobs};
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -91,7 +91,7 @@ pub struct SlackBudget {
 /// puts it back), so one timer judges one move at a time, and the budget makes the answer of
 /// a move depend on the moves accepted before it.
 pub fn downsize_fits(
-    timing: &mut Timing,
+    timing: &mut GainView,
     place: &dyn sc_db::PlacementView,
     inst: InstId,
     to: sc_core::id::LibCellId,
@@ -521,13 +521,14 @@ fn body(
         .ext::<BitIr>(&BIT)
         .map(fixed_names)
         .unwrap_or_default();
-    let knobs = ctx.env.knobs.clone();
-    let mut prov = an.lease::<Timing>(ctx.db, ctx.env, (), knobs)?;
-    let timing_notes: Vec<Diagnostic> = prov.notes().to_vec();
+    let key = sc_timing::TimingKey::of(ctx.env)?;
+    let mut prov = an.lease::<Timing>(ctx.db, ctx.env, (), key)?;
+    let view = prov.gain(ctx.db, ctx.env)?;
+    let timing_notes: Vec<Diagnostic> = view.notes().to_vec();
     for n in timing_notes {
         ctx.env.emit(n);
     }
-    let f0 = prov.figures()?;
+    let f0 = view.figures()?;
     let area0 = crate::area::design_area(&snap0)?;
     let two0 = two_output_cells(&snap0.design);
     let cur = RemapFigures {
@@ -611,13 +612,13 @@ fn body(
     let critical = RemapGenerator::critical(run(opts.multi_output), select.clone(), halo);
     let mut st = an.lease::<EngineState>(ctx.db, ctx.env, fixed, ())?;
     // The marked cells and nets are no gates of a region and are not sized.
-    let marks = prov.dont_touch();
+    let marks = view.dont_touch();
     let mut blocked = crate::guard::exclude_marked(&mut st, &snap0.design, &marks);
     // The gates that touch a constant net of the timer (a tie, a case analysis, a value
     // propagated from them) stay as they are: the net is never folded and no edit makes the
     // timer build again. The regions grow from the other gates, so the constants of a design do
     // not stop the remap.
-    out.constant_gates = st.exclude_constants(&snap0.design, |n| prov.is_constant(n));
+    out.constant_gates = st.exclude_constants(&snap0.design, |n| view.is_constant(n));
     let mut rounds_of = Rounds {
         limit: rounds,
         generator: &critical,
@@ -632,7 +633,7 @@ fn body(
     let mut noted_epsilon = false;
     let (ended, cur, made, base_figs) = {
         let mut hooks = RemapRounds {
-            prov: &mut prov,
+            prov: &mut *view,
             st: &mut st,
             rows: &mut *rows,
             out: &mut out,
@@ -695,7 +696,7 @@ fn body(
             undo: Some((REMAP_UNDO_FAILED, "a remap round")),
         };
         let mut hooks = AreaRemap {
-            prov: &mut prov,
+            prov: &mut *view,
             st: &mut st,
             rows: &mut *rows,
             out: &mut out,
@@ -720,8 +721,8 @@ fn body(
         }
     }
     stop.clone_into(&mut out.stop);
-    out.table_rebuilds = prov.table_rebuilds();
-    out.timer_rebuilds = prov
+    out.table_rebuilds = view.table_rebuilds();
+    out.timer_rebuilds = view
         .timer_rebuilds()
         .into_iter()
         .map(|(k, v)| (k.to_owned(), v))
@@ -745,7 +746,7 @@ struct Pending {
 /// The rounds of the critical remap: what they keep across rounds and the sizing, the judge and
 /// the bookkeeping of a round, for the round driver.
 struct RemapRounds<'a> {
-    prov: &'a mut Timing,
+    prov: &'a mut GainView,
     st: &'a mut EngineState,
     rows: &'a mut Rows,
     out: &'a mut RemapTimingOut,
@@ -801,7 +802,7 @@ impl RemapRounds<'_> {
 }
 
 impl RoundHooks for RemapRounds<'_> {
-    fn parts(&mut self) -> (&mut Timing, &mut EngineState) {
+    fn parts(&mut self) -> (&mut GainView, &mut EngineState) {
         (&mut *self.prov, &mut *self.st)
     }
 
@@ -1060,7 +1061,7 @@ struct AreaPending {
 /// The one round of the area remap, for the round driver: kept only when the figures are no
 /// worse and the area is smaller.
 struct AreaRemap<'a> {
-    prov: &'a mut Timing,
+    prov: &'a mut GainView,
     st: &'a mut EngineState,
     rows: &'a mut Rows,
     out: &'a mut RemapTimingOut,
@@ -1073,7 +1074,7 @@ struct AreaRemap<'a> {
 }
 
 impl RoundHooks for AreaRemap<'_> {
-    fn parts(&mut self) -> (&mut Timing, &mut EngineState) {
+    fn parts(&mut self) -> (&mut GainView, &mut EngineState) {
         (&mut *self.prov, &mut *self.st)
     }
 
@@ -1275,7 +1276,7 @@ fn below_floor(libs: &sc_db::LibSet, floor: Option<LibCellId>, to: LibCellId) ->
 fn recover_area(
     ctx: &mut Cx<'_>,
     an: &mut Analyses,
-    prov: &mut Timing,
+    prov: &mut GainView,
     st: &mut EngineState,
     cands: &[InstId],
     input: &RecoverIn<'_>,
@@ -1374,7 +1375,7 @@ fn take_back(
     ctx: &mut Cx<'_>,
     an: &mut Analyses,
     mark: sc_kernel::Mark,
-    prov: &mut Timing,
+    prov: &mut GainView,
     held: &mut [&mut dyn sc_kernel::Rollback],
     code: &Code,
     what: &str,

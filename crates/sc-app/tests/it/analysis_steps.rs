@@ -366,7 +366,7 @@ fn the_analyses_the_commands_name_exist() {
         .unwrap()
         .finish()
         .unwrap();
-    let known = ["step_timers"];
+    let known = ["timing"];
     let mut named = std::collections::BTreeSet::new();
     for c in reg.commands() {
         for n in c.meta().analyses {
@@ -379,5 +379,5 @@ fn the_analyses_the_commands_name_exist() {
         }
     }
     assert_eq!(named.len(), known.len());
-    assert_eq!(<sc_timing::StepTimers as Analysis>::NAME, known[0]);
+    assert_eq!(<sc_timing::Timing as Analysis>::NAME, known[0]);
 }

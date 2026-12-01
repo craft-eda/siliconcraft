@@ -37,7 +37,7 @@ use sc_opt::codes::{
 };
 use sc_opt::{BufferPlan, NetRef, NewBuffer, PinMove, buffer_pins, remove};
 
-use sc_timing::Path;
+use sc_timing::{Path, Rules, Timing, TimingKey};
 
 use super::*;
 
@@ -854,9 +854,9 @@ fn violators(tr: TimingReady<'_>, el: El) -> Vec<(usize, f64)> {
 
 /// The placements of the prefixes of the kept rounds: as `PlaceRun` of the setup mode, for the
 /// buffers and sizes of the hold rounds.
-struct HoldRun<'a, 'c> {
+struct HoldRun<'a> {
     kept: &'a mut Vec<HKept>,
-    cfg: &'a TimerCfg<'c>,
+    cfg: &'a Rules,
     round: u32,
     hold0: &'a [(usize, f64)],
     setup0: &'a [(usize, f64)],
@@ -878,12 +878,12 @@ struct HJudged {
     setup: HoldHarm,
 }
 
-impl HoldRun<'_, '_> {
+impl HoldRun<'_> {
     fn judge(
         &mut self,
         ctx: &mut Ctx,
         hs: &mut HierState,
-        timers: &mut StepTimers,
+        timers: &mut Timing,
         commits: &mut u32,
         n: usize,
     ) -> Result<bool, Diagnostic> {
@@ -935,7 +935,8 @@ impl HoldRun<'_, '_> {
         )?;
         let snap = ctx.db.snapshot();
         let committed = DesignPlacement::of(ctx.db.id(), &snap);
-        let (tm, _) = timers.get(&ctx.db, &committed, self.cfg, &ctx.env.job)?;
+        let (tm_view, _) = timers.placed(&ctx.db, &committed, *self.cfg, &ctx.env.job)?;
+        let tm = tm_view.timer();
         let guard = tm.timing_ready(sc_timing::Scenario(0))?;
         let tr = guard.ready();
         let (figures, _) = read_figures(tr, 0.0)?;
@@ -1051,12 +1052,13 @@ struct Now {
 
 fn read_now(
     ctx: &mut Ctx,
-    timers: &mut StepTimers,
-    cfg: &TimerCfg<'_>,
+    timers: &mut Timing,
+    cfg: &Rules,
 ) -> Result<(Now, Snapshot), Diagnostic> {
     let snap = ctx.db.snapshot();
     let committed = DesignPlacement::of(ctx.db.id(), &snap);
-    let (tm, _) = timers.get(&ctx.db, &committed, cfg, &ctx.env.job)?;
+    let (tm_view, _) = timers.placed(&ctx.db, &committed, *cfg, &ctx.env.job)?;
+    let tm = tm_view.timer();
     let guard = tm.timing_ready(sc_timing::Scenario(0))?;
     let tr = guard.ready();
     let (fp, _) = read_figures(tr, 0.0)?;
@@ -1077,8 +1079,8 @@ fn read_now(
 fn remove_surplus(
     ctx: &mut Ctx,
     hs: &mut HierState,
-    timers: &mut StepTimers,
-    cfg: &TimerCfg<'_>,
+    timers: &mut Timing,
+    cfg: &Rules,
     commits: &mut u32,
     hold0: &[(usize, f64)],
     setup0: &[(usize, f64)],
@@ -1086,7 +1088,8 @@ fn remove_surplus(
 ) -> Result<(Vec<String>, f64), Diagnostic> {
     let snap = ctx.db.snapshot();
     let committed = DesignPlacement::of(ctx.db.id(), &snap);
-    let (tm, _) = timers.get(&ctx.db, &committed, cfg, &ctx.env.job)?;
+    let (tm_view, _) = timers.placed(&ctx.db, &committed, *cfg, &ctx.env.job)?;
+    let tm = tm_view.timer();
     let guard = tm.timing_ready(sc_timing::Scenario(0))?;
     let tr = guard.ready();
     let before_hold = hold_base(&violators(tr, El::Early));
@@ -1219,17 +1222,20 @@ pub(super) fn body(
         let v = ok.max_fanout as f64;
         v
     });
-    let cfg = TimerCfg {
-        tk: &tk,
-        wk: &wk,
+    let cfg = Rules {
         fanout_fallback: fallback,
         margin: sc_timing::drc::LimitMargin::of_percent(bk.slew_margin, bk.cap_margin),
     };
-    let mut timers = an.lease::<StepTimers>(
+    let mut timers = an.lease::<Timing>(
         &ctx.db,
         &mut ctx.env,
         (),
-        cfg.key(u32::try_from(hk.threshold).unwrap_or(u32::MAX), false),
+        TimingKey {
+            tk: tk.clone(),
+            wk: wk.clone(),
+            bound: u32::try_from(hk.threshold).unwrap_or(u32::MAX),
+            per_call: false,
+        },
     )?;
     let mut hs = an.lease::<HierState>(&ctx.db, &mut ctx.env, (), false)?;
     let zero = Figures {
@@ -1287,7 +1293,8 @@ pub(super) fn body(
         let committed = DesignPlacement::of(ctx.db.id(), &snap);
         let timing = ctx.env.live.phase("timing");
         let update = ctx.env.live.phase("update");
-        let (tm, notes) = timers.get(&ctx.db, &committed, &cfg, &ctx.env.job)?;
+        let (tm_view, notes) = timers.placed(&ctx.db, &committed, cfg, &ctx.env.job)?;
+        let tm = tm_view.timer();
         let guard = tm.timing_ready(sc_timing::Scenario(0))?;
         let tr = guard.ready();
         drop(update);
@@ -1487,7 +1494,8 @@ pub(super) fn body(
             let snap1 = ctx.db.snapshot();
             let committed1 = DesignPlacement::of(ctx.db.id(), &snap1);
             let update = ctx.env.live.phase("update");
-            let (tm, _) = timers.get(&ctx.db, &committed1, &cfg, &ctx.env.job)?;
+            let (tm_view, _) = timers.placed(&ctx.db, &committed1, cfg, &ctx.env.job)?;
+            let tm = tm_view.timer();
             let guard = tm.timing_ready(sc_timing::Scenario(0))?;
             let tr1 = guard.ready();
             drop(update);

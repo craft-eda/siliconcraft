@@ -708,7 +708,7 @@ fn an_error_in_a_later_level_restores_the_epoch() {
             .find(|(m, _)| *m == n)
             .map_or(0, |(_, s)| s.builds)
     };
-    assert_eq!((built("step_timers"), built("hier_state")), (1, 1));
+    assert_eq!((built("timing"), built("hier_state")), (1, 1));
     assert!(
         c.env.analyses.held().is_empty(),
         "{:?}",
@@ -1090,7 +1090,7 @@ fn a_repair_after_a_rebuffer_on_the_kept_timer_equals_one_on_a_new_timer() {
         if keep {
             let mut held = c.env.analyses.held();
             held.sort_unstable();
-            assert_eq!(held, ["hier_state", "step_timers"]);
+            assert_eq!(held, ["hier_state", "timing"]);
         } else {
             c.env.analyses = sc_kernel::Analyses::new();
         }
@@ -1100,7 +1100,7 @@ fn a_repair_after_a_rebuffer_on_the_kept_timer_equals_one_on_a_new_timer() {
             .analyses
             .stats()
             .into_iter()
-            .find(|(n, _)| *n == "step_timers")
+            .find(|(n, _)| *n == "timing")
             .map(|(_, s)| s)
             .unwrap_or_default();
         runs.push((out.to_string(), design_text(&c), stats.builds));

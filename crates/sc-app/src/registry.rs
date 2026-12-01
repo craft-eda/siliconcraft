@@ -212,7 +212,7 @@ impl Default for Registry {
 /// value for this step (a value of an analysis that crosses steps, `Analysis::CROSSES_STEPS`), so
 /// they differ between a straight run and a resumed one. They are `analysis.` (what the manager
 /// reports of itself) and the counts of the timer of `opt.buffer` and `opt.repair_timing`
-/// (`sc_timing::StepTimers`, the one value that crosses steps): its work per round and the work
+/// (`sc_timing::Timing`, the one value that crosses steps): its work per round and the work
 /// of its syncs. The other counters that commands write (`<command>.repair.hier.*`, of
 /// `sc_opt::HierState`) come from values that do not cross steps and are not in the list. The
 /// identity check of `bench corpus identity` and the test of a resumed flow leave these metrics
@@ -1313,7 +1313,7 @@ mod tests {
         ok.summary_metrics = &["opt.buffer.repair.hier.builds", "hpwl"];
         assert!(with(vec![ok]).is_ok());
         for name in [
-            "analysis.step_timers.work",
+            "analysis.timing.work",
             "opt.buffer.repair.timer.rebuilds",
             "opt.repair_timing.timer.built",
             "opt.repair_timing.sync.rows",

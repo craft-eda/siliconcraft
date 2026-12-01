@@ -37,15 +37,15 @@ use sc_opt::{
     BufferPlan, Entry, HierDelta, HierState, Names, ResizePlan, apply, build_net, port_buffer,
 };
 use sc_synth::DontUse;
-use sc_timing::StepTimers;
+use sc_timing::Timer;
 use sc_timing::cons::DrcClass;
 use sc_timing::drc::{DrcRecord, DrcReport};
-use sc_timing::{Timer, TimingKnobs, WireKnobs};
+use sc_timing::{Rules, Timing};
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use super::buffer_rows::Rows;
-use super::drc_view::{DrcCounts, Ready, TimerCfg};
+use super::drc_view::{DrcCounts, Ready};
 use super::source::{NetJob, Source};
 use sc_opt::buffers::{Buf, buffer_list};
 use sc_timing::stage::{StageCalc, StageWire};
@@ -127,8 +127,6 @@ pub(super) struct RepairIn<'a> {
     /// trees did not run).
     pub first_notes: bool,
     pub rounds: u32,
-    pub tk: &'a TimingKnobs,
-    pub wk: &'a WireKnobs,
     pub fanout_fallback: Option<f64>,
     pub margin: sc_timing::drc::LimitMargin,
     pub ids: &'a [LibCellId],
@@ -144,7 +142,7 @@ pub(super) struct RepairState {
     /// The trial placement with the buffers placed, `None` for logical.
     pub overlay: Option<PlacementOverlay>,
     /// The estimator and the timer of the command.
-    pub timers: sc_kernel::Lease<StepTimers>,
+    pub timers: sc_kernel::Lease<Timing>,
     /// The drivers that got a tree or were tried.
     pub buffered: BTreeSet<Drv>,
     /// The drivers whose tree attempt gave notes, which name why the net is left.
@@ -938,13 +936,11 @@ pub(super) fn repair(
             Some(o) => o,
             None => &committed,
         };
-        let cfg = TimerCfg {
-            tk: inp.tk,
-            wk: inp.wk,
+        let cfg = Rules {
             fanout_fallback: inp.fanout_fallback,
             margin: inp.margin,
         };
-        let (guard, timer_notes, rep) = st.timers.round(&mut ctx.env, &ctx.db, at, &cfg, round)?;
+        let (guard, timer_notes, rep) = st.timers.round(&mut ctx.env, &ctx.db, at, cfg, round)?;
         let tm = Ready::of(&guard);
         let marks = st.hier.marks(|| tm.timer().dont_touch());
         let counts = DrcCounts::of(&rep);

@@ -3,7 +3,7 @@
 //! `Timer::design_rules` per class.
 //!
 //! `opt.buffer` leases one parasitics estimator and one timer for the whole command from the
-//! analysis manager (`sc_timing::StepTimers`): the first call builds the timer, every later call syncs it with the
+//! analysis manager (`sc_timing::Timing`): the first call builds the timer, every later call syncs it with the
 //! commits and the moves since (`Timer::sync`, which syncs the estimator). The repair queries
 //! read the timer only through [`Ready`], which runs the forward pass to the end and holds the
 //! timer borrowed while they read.
@@ -37,9 +37,6 @@ pub(super) fn knobs(tk: &TimingKnobs, placed: bool) -> TimingKnobs {
     tk
 }
 
-/// The configuration of the timer of the stage, the same for every call.
-pub(super) type TimerCfg<'a> = sc_timing::StepCfg<'a>;
-
 /// A timer whose arrivals and slews are up to date. Made only by [`Ready::of`] from the guard of
 /// `Timer::drc_ready`, which runs the forward pass to the end; it holds the timer borrowed, so no sync or edit comes between it and
 /// the reads (`net_limits`, `net_stage`, the stage estimates), in a release build too.
@@ -52,7 +49,7 @@ impl<'a> Ready<'a> {
     /// # Errors
     /// The errors of `Timer::forward_ready` and `Timer::drc_ready`.
     pub(super) fn guard<'t>(tm: &'t mut Timer, job: &Job) -> Result<DrcGuard<'t>, Diagnostic> {
-        tm.forward_ready(&sc_timing::StepTimers::meter(job))?;
+        tm.forward_ready(&sc_timing::Timing::meter(job))?;
         tm.drc_ready(sc_timing::Scenario(0))
     }
 

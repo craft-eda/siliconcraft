@@ -50,14 +50,16 @@ fn remap(c: &mut Ctx) {
 #[test]
 fn sync_after_a_splice_equals_a_fresh_timer() {
     let mut c = mapped();
-    let mut p = Timing::new(&c.db, &c.env).unwrap();
+    let mut p_t = Timing::new(&c.db, &c.env).unwrap();
+    let p = p_t.gain(&c.db, &c.env).unwrap();
     let before = c.db.snapshot().epoch;
     remap(&mut c);
     assert_ne!(c.db.snapshot().epoch, before);
     p.sync(&c.db, &c.env.job).unwrap();
     let nets = live_nets(&c);
     let got = p.net_slack(&nets, &c.env.job).unwrap();
-    let mut fresh = Timing::new(&c.db, &c.env).unwrap();
+    let mut fresh_t = Timing::new(&c.db, &c.env).unwrap();
+    let fresh = fresh_t.gain(&c.db, &c.env).unwrap();
     let want = fresh.net_slack(&nets, &c.env.job).unwrap();
     assert!(got.iter().any(|s| s.is_finite()));
     assert_eq!(bits(&got), bits(&want));
@@ -71,7 +73,8 @@ fn sync_after_a_splice_equals_a_fresh_timer() {
 fn sync_after_an_undo_equals_the_timer_before_the_splice() {
     let mut c = mapped();
     let nets = live_nets(&c);
-    let mut p = Timing::new(&c.db, &c.env).unwrap();
+    let mut p_t = Timing::new(&c.db, &c.env).unwrap();
+    let p = p_t.gain(&c.db, &c.env).unwrap();
     let start = p.net_slack(&nets, &c.env.job).unwrap();
     remap(&mut c);
     p.sync(&c.db, &c.env.job).unwrap();
@@ -86,10 +89,11 @@ fn sync_after_an_undo_equals_the_timer_before_the_splice() {
 
 /// The slack bits of every live net of the timer view the manager serves for the step model.
 fn leased_bits(an: &mut Analyses, c: &mut Ctx, nets: &[NetId]) -> (Vec<u64>, Figures) {
-    let knobs = c.env.knobs.clone();
-    let mut l = an.lease::<Timing>(&c.db, &mut c.env, (), knobs).unwrap();
-    let bits = bits(&l.net_slack(nets, &c.env.job).unwrap());
-    let figures = l.figures().unwrap();
+    let key = sc_timing::TimingKey::of(&c.env).unwrap();
+    let mut l = an.lease::<Timing>(&c.db, &mut c.env, (), key).unwrap();
+    let view = l.gain(&c.db, &c.env).unwrap();
+    let bits = bits(&view.net_slack(nets, &c.env.job).unwrap());
+    let figures = view.figures().unwrap();
     an.give_back(&c.db, l);
     (bits, figures)
 }
@@ -111,7 +115,8 @@ fn a_timer_the_manager_syncs_equals_a_fresh_build_and_is_served_once() {
     remap(&mut c);
     let live = live_nets(&c);
     let (got, figures) = leased_bits(&mut an, &mut c, &live);
-    let mut fresh = Timing::new(&c.db, &c.env).unwrap();
+    let mut fresh_t = Timing::new(&c.db, &c.env).unwrap();
+    let fresh = fresh_t.gain(&c.db, &c.env).unwrap();
     assert_eq!(got, bits(&fresh.net_slack(&live, &c.env.job).unwrap()));
     assert_eq!(figures, fresh.figures().unwrap());
     let s = an.stats();
@@ -120,6 +125,11 @@ fn a_timer_the_manager_syncs_equals_a_fresh_build_and_is_served_once() {
     // The same epoch again: served without a sync.
     leased_bits(&mut an, &mut c, &live);
     assert_eq!(an.stats()[0].1.reused, 1);
+    // The step ends: the gain value does not cross it, the next lease builds it again.
+    an.end_of_step(&c.db, &|n| n == "timing");
+    an.begin_step(&c.db);
+    leased_bits(&mut an, &mut c, &live);
+    assert_eq!(an.stats()[0].1.builds, 2);
 }
 
 #[test]
@@ -148,7 +158,8 @@ fn slack_reads_are_the_same_at_any_thread_count() {
     let c = mapped();
     let nets = live_nets(&c);
     let read = || {
-        let mut p = Timing::new(&c.db, &c.env).unwrap();
+        let mut p_t = Timing::new(&c.db, &c.env).unwrap();
+        let p = p_t.gain(&c.db, &c.env).unwrap();
         bits(&p.net_slack(&nets, &c.env.job).unwrap())
     };
     let one = run_at(1, read).unwrap();
@@ -255,11 +266,13 @@ fn a_given_map_gain_fanout_term_or_buffered_says_so_with_app1439() {
 #[test]
 fn the_times_of_a_region_after_a_splice_equal_a_fresh_timer() {
     let mut c = mapped();
-    let mut p = Timing::new(&c.db, &c.env).unwrap();
+    let mut p_t = Timing::new(&c.db, &c.env).unwrap();
+    let p = p_t.gain(&c.db, &c.env).unwrap();
     remap(&mut c);
     p.sync(&c.db, &c.env.job).unwrap();
     assert_eq!(p.table_rebuilds(), 0);
-    let mut fresh = Timing::new(&c.db, &c.env).unwrap();
+    let mut fresh_t = Timing::new(&c.db, &c.env).unwrap();
+    let fresh = fresh_t.gain(&c.db, &c.env).unwrap();
     let snap = c.db.snapshot();
     let d = &snap.design;
     let view = NetView::new(d);
@@ -272,8 +285,8 @@ fn the_times_of_a_region_after_a_splice_equal_a_fresh_timer() {
                 continue;
             }
             let r = import_region(d, &view, m, part).unwrap();
-            let got = sc_synth::region_times(&mut p, &r, &c.env.job).unwrap();
-            let want = sc_synth::region_times(&mut fresh, &r, &c.env.job).unwrap();
+            let got = sc_synth::region_times(p, &r, &c.env.job).unwrap();
+            let want = sc_synth::region_times(fresh, &r, &c.env.job).unwrap();
             assert!(got.outputs.iter().any(|o| o.1 != sc_synth::FS_INF));
             assert_eq!(got, want);
             // The times are those of `Timing::boundary` at the leaf and output nets of the

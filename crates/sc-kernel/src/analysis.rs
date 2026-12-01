@@ -170,6 +170,10 @@ pub trait Analysis: Rollback + Send + Sync + Sized + 'static {
     /// a value that is behind `epoch` is synced or built again at the next request. The default
     /// does nothing.
     fn settle(&mut self, _epoch: Epoch) {}
+
+    /// The step ends and the value is kept for the next one: a value that may be served inside
+    /// the step that built it but not after it marks itself. The default does nothing.
+    fn cross_step(&mut self) {}
 }
 
 /// A shared value, synced to the epoch it was lent at. Workers of a parallel phase get this and
@@ -281,6 +285,8 @@ struct Slot {
     crosses: bool,
     /// The bytes the value holds ([`Analysis::bytes`]).
     size: fn(&(dyn Any + Send + Sync)) -> u64,
+    /// Tells the value it crosses the end of a step ([`Analysis::cross_step`]).
+    cross: fn(&mut (dyn Any + Send + Sync)),
     /// Syncs the value to the epoch of the database: whether it is still there.
     sync_now: fn(&mut Slot, &Db, &mut Env) -> Result<Option<bool>, Diagnostic>,
     /// Whether the key of the value still holds without the knobs of the step that has not
@@ -336,6 +342,13 @@ fn sync_slot<A: Analysis>(
 /// The bytes of a value of type `A`.
 fn size_of_value<A: Analysis>(v: &(dyn Any + Send + Sync)) -> u64 {
     v.downcast_ref::<A>().map_or(0, A::bytes)
+}
+
+/// Tells a value of type `A` that it crosses the end of a step.
+fn cross_value<A: Analysis>(v: &mut (dyn Any + Send + Sync)) {
+    if let Some(a) = v.downcast_mut::<A>() {
+        a.cross_step();
+    }
 }
 
 /// The analyses of a session, one value per type.
@@ -523,6 +536,7 @@ impl Analyses {
             db: db.id(),
             crosses: A::CROSSES_STEPS,
             size: size_of_value::<A>,
+            cross: cross_value::<A>,
             sync_now: sync_slot::<A>,
             key_holds: key_holds_slot::<A>,
         });
@@ -641,13 +655,14 @@ impl Analyses {
     pub fn end_of_step(&mut self, db: &Db, keep: &dyn Fn(&'static str) -> bool) -> StepEnd {
         let mut out = StepEnd::default();
         let id = db.id();
-        self.slots.retain(|s| {
-            let State::Idle(v) = &s.state else {
+        self.slots.retain_mut(|s| {
+            let State::Idle(v) = &mut s.state else {
                 return false;
             };
             if !s.crosses || !keep(s.name) || s.db != id {
                 return false;
             }
+            (s.cross)(&mut **v);
             out.kept.push((s.name, (s.size)(&**v)));
             true
         });

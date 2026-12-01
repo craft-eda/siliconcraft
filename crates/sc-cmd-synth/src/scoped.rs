@@ -22,11 +22,11 @@ use sc_synth::rewrite::{
 };
 use sc_synth::{CellLine, CutRank, MapKnobs, MapOpts, MatchLib, NoWire, RegionRun, Relax};
 
-use sc_timing::{Timing, TimingKnobs};
+use sc_timing::{GainView, Timing, TimingKnobs};
 
 /// The least finite slack of the gates of the design, in ps.
 pub(crate) fn worst_gate_slack(
-    prov: &mut Timing,
+    prov: &mut GainView,
     d: &sc_db::Design,
     fixed: &BTreeSet<String>,
     job: &sc_kernel::Job,
@@ -68,14 +68,15 @@ pub(crate) fn prepare(
     let mut st = an.lease::<EngineState>(&ctx.db, &mut ctx.env, fixed_names(bit), ())?;
     drop(gates_phase);
     let bounds_phase = ctx.env.live.phase("bounds");
-    let knobs = ctx.env.knobs.clone();
-    let prov = an.lease::<Timing>(&ctx.db, &mut ctx.env, (), knobs)?;
+    let key = sc_timing::TimingKey::of(&ctx.env)?;
+    let mut prov = an.lease::<Timing>(&ctx.db, &mut ctx.env, (), key)?;
+    let view = prov.gain(&ctx.db, &ctx.env)?;
     drop(bounds_phase);
-    for n in prov.model_notes().to_vec() {
+    for n in view.model_notes().to_vec() {
         ctx.env.emit(n);
     }
     // The marked cells and nets of `set_dont_touch` are no gates of a region.
-    let blocked = exclude_marked(&mut st, design, &prov.dont_touch());
+    let blocked = exclude_marked(&mut st, design, &view.dont_touch());
     for d in blocked.diagnostics("map", design, design) {
         ctx.env.emit(d);
     }

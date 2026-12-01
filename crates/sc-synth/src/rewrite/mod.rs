@@ -6,7 +6,7 @@
 //! round for them and for the remap, and [`RemapGenerator`] is not to be grown for them.
 //!
 //! One round reads the regions from the netlist as it is now (`net_region`), covers them apart
-//! under the times of a [`sc_timing::Timing`], splices the covers into one transaction in region order
+//! under the times of a [`sc_timing::GainView`], splices the covers into one transaction in region order
 //! and checks each region by simulation before the transaction commits (`rewrite_round`).
 //!
 //! - [`EngineState`] carries the gates of each module, the net view and the next names across

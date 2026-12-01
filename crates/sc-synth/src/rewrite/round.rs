@@ -111,7 +111,7 @@ pub(super) struct Spliced {
 pub(super) struct NetTarget<'a, 'b> {
     w: Wave<'a>,
     env: &'a Env,
-    prov: &'a mut sc_timing::Timing,
+    prov: &'a mut sc_timing::GainView,
     st: &'a EngineState,
     t: &'a mut sc_db::Txn<'b>,
     names: Names<'a>,
@@ -418,7 +418,7 @@ impl<'a, 'b> Generator<NetTarget<'a, 'b>> for NetGen<'_> {
 )]
 pub(super) fn rewrite_round(
     env: &Env,
-    prov: &mut sc_timing::Timing,
+    prov: &mut sc_timing::GainView,
     st: &mut EngineState,
     snap: &Snapshot,
     t: &mut sc_db::Txn<'_>,

@@ -337,7 +337,7 @@ enum Done {
 /// The one round of a scoped map, for the round driver: no sizing, a judge that keeps, and the
 /// outcome of the command.
 struct MapRound<'a> {
-    prov: &'a mut sc_timing::Timing,
+    prov: &'a mut sc_timing::GainView,
     st: &'a mut sc_synth::rewrite::EngineState,
     map: &'a MapKnobs,
     fixed: &'a BTreeSet<String>,
@@ -346,7 +346,7 @@ struct MapRound<'a> {
 }
 
 impl sc_synth::rewrite::RoundHooks for MapRound<'_> {
-    fn parts(&mut self) -> (&mut sc_timing::Timing, &mut sc_synth::rewrite::EngineState) {
+    fn parts(&mut self) -> (&mut sc_timing::GainView, &mut sc_synth::rewrite::EngineState) {
         (&mut *self.prov, &mut *self.st)
     }
 
@@ -500,8 +500,12 @@ fn scoped_with(
     };
     // The regions are checked one by one before the commit (`SYN0429`), not the whole netlist.
     let fixed = sc_synth::rewrite::fixed_names(bit);
+    let view = match prov.gain(&ctx.db, &ctx.env) {
+        Ok(v) => v,
+        Err(d) => return Err(fail(ctx, vec![d], "mapping the scope")),
+    };
     let mut hooks = MapRound {
-        prov: &mut prov,
+        prov: view,
         st: &mut st,
         map,
         fixed: &fixed,
@@ -549,12 +553,15 @@ fn scoped_with(
     // never holds two) when the slack is read.
     an.give_back(&ctx.db, prov);
     an.give_back(&ctx.db, st);
-    let knobs = ctx.env.knobs.clone();
-    let worst_after = match an.lease::<sc_timing::Timing>(&ctx.db, &mut ctx.env, (), knobs) {
+    let key = sc_timing::TimingKey::of(&ctx.env);
+    let leased = key.and_then(|k| an.lease::<sc_timing::Timing>(&ctx.db, &mut ctx.env, (), k));
+    let worst_after = match leased {
         Ok(mut p) => {
-            let w = scoped::worst_gate_slack(&mut p, &after.design, &fixed, &ctx.env.job)
-                .ok()
-                .flatten();
+            let w = p.gain(&ctx.db, &ctx.env).ok().and_then(|v| {
+                scoped::worst_gate_slack(v, &after.design, &fixed, &ctx.env.job)
+                    .ok()
+                    .flatten()
+            });
             an.discard(p);
             w
         }

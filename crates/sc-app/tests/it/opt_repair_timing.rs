@@ -2183,11 +2183,11 @@ fn the_setup_mode_leases_each_analysis_once_and_keeps_the_timer_and_the_index() 
     let (reg, mut c) = start(dir.path(), 60, 1.0, "");
     let out = run(&reg, &mut c, 1, json!({"legalize_changed": true}));
     assert!(out["placements_tried"].as_u64().unwrap() >= 1, "{out}");
-    for name in ["step_timers", "hier_state", "pass_placer"] {
+    for name in ["timing", "hier_state", "pass_placer"] {
         let s = analysis(&c, name);
         assert_eq!(s.builds, 1, "{name}: {s:?}");
     }
-    assert_eq!(c.env.analyses.held(), ["step_timers", "hier_state"]);
+    assert_eq!(c.env.analyses.held(), ["timing", "hier_state"]);
 }
 
 /// The hold mode leases its timer and index the same way.
@@ -2196,10 +2196,10 @@ fn the_hold_mode_leases_its_timer_and_index_once() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start(dir.path(), 60, 1.0, "");
     run(&reg, &mut c, 1, json!({"mode": "hold"}));
-    for name in ["step_timers", "hier_state"] {
+    for name in ["timing", "hier_state"] {
         let s = analysis(&c, name);
         assert_eq!(s.builds, 1, "{name}: {s:?}");
     }
     assert_eq!(analysis(&c, "pass_placer").builds, 0);
-    assert_eq!(c.env.analyses.held(), ["step_timers", "hier_state"]);
+    assert_eq!(c.env.analyses.held(), ["timing", "hier_state"]);
 }

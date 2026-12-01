@@ -94,7 +94,6 @@ mod hold;
 pub(crate) use hold::HoldOut;
 
 use super::buffer::undo_commits;
-use super::drc_view::TimerCfg;
 use super::place_changed::{ChangedPlaced, emit_moves, place_cells, require_legal, stats};
 use sc_kernel::fail;
 use sc_opt::BufferPlan;
@@ -105,7 +104,7 @@ use sc_opt::engine::read::{
 };
 use sc_opt::pass_placer::{Moved, PassPlacer, manhattan};
 use sc_opt::swap::SwapPlan;
-use sc_timing::StepTimers;
+use sc_timing::{Rules, Timing, TimingKey};
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(RepairTimingCmd));
@@ -470,7 +469,7 @@ params = {}
 "#,
         )] })
         .with_see_also(&["opt.repair_design", "place.legalize", "timing.report"])
-        .with_analyses(&["step_timers"])
+        .with_analyses(&["timing"])
         .with_diagnostics(&[
             "OPT0090", "OPT0091",
             "APP1426",
@@ -1682,9 +1681,7 @@ fn body(
         let v = ok.max_fanout as f64;
         v
     });
-    let cfg = TimerCfg {
-        tk: &tk,
-        wk: &wk,
+    let cfg = Rules {
         fanout_fallback: fallback,
         margin: sc_timing::drc::LimitMargin::of_percent(bk.slew_margin, bk.cap_margin),
     };
@@ -1712,11 +1709,16 @@ fn body(
     let stage_budget = u32::try_from(rk.stage_budget).unwrap_or(u32::MAX);
     let patience = u32::try_from(rk.endpoint_patience).unwrap_or(u32::MAX);
     let total_patience = u32::try_from(rk.total_patience).unwrap_or(u32::MAX);
-    let mut timers = an.lease::<StepTimers>(
+    let mut timers = an.lease::<Timing>(
         &ctx.db,
         &mut ctx.env,
         (),
-        cfg.key(u32::try_from(hk.threshold).unwrap_or(u32::MAX), false),
+        TimingKey {
+            tk: tk.clone(),
+            wk: wk.clone(),
+            bound: u32::try_from(hk.threshold).unwrap_or(u32::MAX),
+            per_call: false,
+        },
     )?;
     let mut hs = an.lease::<HierState>(&ctx.db, &mut ctx.env, (), false)?;
     let mut dirs = Dirs::new();
@@ -1819,7 +1821,8 @@ fn body(
         let committed = DesignPlacement::of(ctx.db.id(), &snap);
         let timing = ctx.env.live.phase("timing");
         let update = ctx.env.live.phase("update");
-        let (tm, notes) = timers.get(&ctx.db, &committed, &cfg, &ctx.env.job)?;
+        let (tm_view, notes) = timers.placed(&ctx.db, &committed, cfg, &ctx.env.job)?;
+        let tm = tm_view.timer();
         let guard = tm.timing_ready(sc_timing::Scenario(0))?;
         let tr = guard.ready();
         drop(update);
@@ -2252,7 +2255,8 @@ fn body(
         let snap1 = ctx.db.snapshot();
         let committed1 = DesignPlacement::of(ctx.db.id(), &snap1);
         let update = ctx.env.live.phase("update");
-        let (tm, _) = timers.get(&ctx.db, &committed1, &cfg, &ctx.env.job)?;
+        let (tm_view, _) = timers.placed(&ctx.db, &committed1, cfg, &ctx.env.job)?;
+        let tm = tm_view.timer();
         let guard = tm.timing_ready(sc_timing::Scenario(0))?;
         let tr1 = guard.ready();
         drop(update);

@@ -6,12 +6,15 @@
 //! of its driver's sizing family is an ideal tree of the smallest buffer (Sutherland, Sproull and
 //! Harris 1999), and any other net is timed unbuffered at its real gain; a flop output reads its
 //! table, or a tree where that is faster, and the output slew follows the input slew. It has no
-//! wire and no buffered-net model. Every netlist is read in this regime, placed or not; it is the
-//! only regime.
+//! wire and no buffered-net model. A netlist with no position is read in this regime.
+//!
+//! The placed regime takes the timer knobs as the reader gives them; a view is placed when a
+//! cell has a position at the placement it is read at ([`regime`]).
 
 use sc_api::diag::Diagnostic;
 use sc_api::knob::{KnobValue, KnobValues};
-use sc_db::Design;
+use sc_core::id::InstId;
+use sc_db::{Design, MasterRef, PlacementView};
 
 use crate::TimingKnobs;
 use crate::codes::STEP_MODEL_FIXES;
@@ -77,17 +80,29 @@ pub fn show(v: &KnobValue) -> String {
     }
 }
 
+/// The name of the model of the placed regime, in notes and in the output of a step.
+pub const PLACED_MODEL: &str = "placed";
+
 /// The regime of a view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Regime {
     /// The gain mode of the timer, no wire, no buffered-net model.
     Gain,
+    /// The timer knobs as the reader gives them (the delays from the tables, the wire from the
+    /// positions): what the repair commands read.
+    Placed,
 }
 
-/// The regime a netlist is read in: every netlist, placed or not, reads in the gain regime.
+/// The regime of a view of `d` at the positions of `at`: the placed regime when a cell has a
+/// position there, the gain regime otherwise. It scans the instances until the first position.
 #[must_use]
-pub fn regime(_d: &Design) -> Regime {
-    Regime::Gain
+pub fn regime(d: &Design, at: &dyn PlacementView) -> Regime {
+    let placed = (0..d.insts.len()).any(|i| {
+        *d.insts.alive.get(i)
+            && matches!(*d.insts.master.get(i), MasterRef::LibCell(_))
+            && at.inst_place(InstId::new(i)).is_some()
+    });
+    if placed { Regime::Placed } else { Regime::Gain }
 }
 
 impl Regime {
@@ -96,6 +111,7 @@ impl Regime {
     pub fn model(self) -> &'static str {
         match self {
             Regime::Gain => GAIN_MODEL,
+            Regime::Placed => PLACED_MODEL,
         }
     }
 
@@ -114,6 +130,7 @@ impl Regime {
                     text: format!("\"{v}\""),
                 })
                 .collect(),
+            Regime::Placed => Vec::new(),
         }
     }
 
@@ -156,6 +173,7 @@ impl Regime {
                 "none".clone_into(&mut k.wire);
                 "gain".clone_into(&mut k.delay_calc);
             }
+            Regime::Placed => {}
         }
         k
     }

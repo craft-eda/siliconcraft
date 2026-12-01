@@ -256,18 +256,9 @@ fn a_resumed_two_step_repair_flow_equals_the_straight_one() {
     let edits = serde_json::from_str::<serde_json::Value>(&output(&straight, "rebuffer")).unwrap();
     assert!(edits["buffers_in"].as_u64().unwrap() > 0, "{edits}");
     // The straight run reused the timer, the resumed run built one: the meter says so.
-    assert_eq!(
-        ss.metric("repair", "analysis.step_timers.reused"),
-        Some(1.0)
-    );
-    assert_eq!(
-        rs.metric("repair", "analysis.step_timers.reused"),
-        Some(0.0)
-    );
-    assert_eq!(
-        rs.metric("repair", "analysis.step_timers.builds"),
-        Some(1.0)
-    );
+    assert_eq!(ss.metric("repair", "analysis.timing.reused"), Some(1.0));
+    assert_eq!(rs.metric("repair", "analysis.timing.reused"), Some(0.0));
+    assert_eq!(rs.metric("repair", "analysis.timing.builds"), Some(1.0));
     // The same checkpoint, output, diagnostics and metrics.
     assert!(checkpoint(&a, "rebuffer") == checkpoint(&b, "rebuffer"));
     assert!(checkpoint(&a, "repair") == checkpoint(&c, "repair"));

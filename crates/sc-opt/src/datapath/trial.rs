@@ -10,7 +10,7 @@ use sc_kernel::{Env, fail_in};
 use sc_synth::datapath::AdderSite;
 use sc_synth::timing::ModuleNets;
 use sc_synth::{FS_INF, Fs, LitNets, MapOpts, MatchLib, fs_of_ps, map_design};
-use sc_timing::Timing;
+use sc_timing::{GainView, Timing};
 use sc_timing::codes::NET_NOT_TIMED;
 
 /// The times a region reads from a trial: arrivals of its operand nodes, required times and
@@ -21,9 +21,10 @@ pub(super) struct Times {
     pub(super) load: Vec<f64>,
 }
 
-/// A trial map timed: the timer view, its table and the netlist design.
+/// A trial map timed: the timer view, its table and the netlist design (`fork`).
 pub(super) struct Trial {
     pub(super) prov: sc_kernel::Lease<Timing>,
+    pub(super) fork: Db,
     pub(super) nets: LitNets,
 }
 
@@ -54,9 +55,10 @@ pub(super) fn trial(
     // The times are those of the step model of the flow (`step_model`: the delay of each arc
     // at its gain, a net above the gain target priced as an ideal buffer tree), not the tables
     // at the loads of a netlist that has no buffer trees and no sizing yet.
-    let knobs = env.knobs.clone();
-    let prov = an.lease::<Timing>(&fork, env, (), knobs)?;
-    Ok(Trial { prov, nets })
+    let key = sc_timing::TimingKey::of(env)?;
+    let mut prov = an.lease::<Timing>(&fork, env, (), key)?;
+    prov.gain(&fork, env)?;
+    Ok(Trial { prov, fork, nets })
 }
 
 /// The literal of `l` or of its complement that has a net in `e`.
@@ -86,7 +88,7 @@ fn copy_nets(e: &ModuleNets, lits: &[Lit]) -> Vec<Option<NetId>> {
 /// # Errors
 /// `TIM0824` for a net of the table that the timed netlist lacks; the errors of the timer.
 pub(super) fn slack_in(
-    timing: &mut Timing,
+    timing: &mut GainView,
     e: &ModuleNets,
     lits: &[Lit],
     job: &sc_kernel::Job,
@@ -147,6 +149,7 @@ pub(super) fn site_times(
         let root_nets: Vec<Option<NetId>> = outputs.iter().map(|&l| e.net(l)).collect();
         let b = trial
             .prov
+            .gain(&trial.fork, env)?
             .boundary(e.module, &[], &leaf_nets, &root_nets, &env.job)?;
         let arrive = leaf_nodes
             .iter()
@@ -262,11 +265,11 @@ mod tests {
             .find(|&n| snap.design.name(*snap.design.nets.name.get(n.raw())) == "n1")
             .unwrap();
         let ok = table(vec![(lit(3, false), n1)]);
-        let got = slack_in(&mut t, &ok, &[lit(3, false), lit(7, false)], &env.job).unwrap();
+        let got = slack_in(t.gain(&db, &env).unwrap(), &ok, &[lit(3, false), lit(7, false)], &env.job).unwrap();
         assert_eq!(got[0], f64::INFINITY);
         assert!(got[1].is_nan());
         let bad = table(vec![(lit(3, false), NetId::new(9999))]);
-        let e = slack_in(&mut t, &bad, &[lit(3, false)], &env.job).unwrap_err();
+        let e = slack_in(t.gain(&db, &env).unwrap(), &bad, &[lit(3, false)], &env.job).unwrap_err();
         assert_eq!(e.code().as_str(), "TIM0824", "{e:?}");
         assert!(e.message.contains("9999"), "{}", e.message);
     }

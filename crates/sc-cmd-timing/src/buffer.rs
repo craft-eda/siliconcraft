@@ -33,7 +33,7 @@ use sc_timing::{HfnKnobs, TimingKnobs, WireKnobs};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::drc_view::{DrcCounts, Ready, TimerCfg, knobs as timer_knobs};
+use super::drc_view::{DrcCounts, Ready, knobs as timer_knobs};
 use super::place_changed::{ChangedPlaced, place_changed};
 use super::recover::{RecoverIn, RecoveryOut, recover};
 use super::remove::{Commit, RemovalOut, inserted, remove_trees};
@@ -45,8 +45,9 @@ use sc_opt::HierState;
 use sc_opt::buffers::buffer_list;
 use sc_opt::trial::trial_placement;
 use sc_synth::stats::{NetlistStats, netlist_stats};
-use sc_timing::StepTimers;
 use sc_timing::stage::StageWire;
+use sc_timing::drc::DrcNets;
+use sc_timing::{Rules, Timing, TimingKey};
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(BufferCmd));
@@ -206,7 +207,7 @@ params = {}
 "#,
         )] })
         .with_see_also(&["place.trial", "timing.drc", "synthesize"])
-        .with_analyses(&["step_timers"])
+        .with_analyses(&["timing"])
         .with_diagnostics(&[
             "OPT0090", "OPT0091",
             "APP1426",
@@ -323,7 +324,7 @@ params = {}
 "#,
         )] })
         .with_see_also(&["opt.buffer", "opt.remove_buffers", "place.legalize", "timing.drc"])
-        .with_analyses(&["step_timers"])
+        .with_analyses(&["timing"])
         .with_diagnostics(&[
             "OPT0090", "OPT0091",
             "APP1426",
@@ -473,7 +474,7 @@ params = {}
 "#,
         )] })
         .with_see_also(&["opt.buffer", "opt.repair_design", "opt.remove_buffers", "place.legalize"])
-        .with_analyses(&["step_timers"])
+        .with_analyses(&["timing"])
         .with_diagnostics(&[
             "OPT0090", "OPT0091",
             "APP1426",
@@ -584,7 +585,7 @@ params = {}
 "#,
         )] })
         .with_see_also(&["opt.buffer_trees", "opt.buffer", "opt.remove_buffers", "synthesize"])
-        .with_analyses(&["step_timers"])
+        .with_analyses(&["timing"])
         .with_diagnostics(&[
             "OPT0090", "OPT0091",
             "APP1426",
@@ -962,17 +963,20 @@ fn run_body(
     } else {
         super::buffer_rows::Rows::default()
     };
-    let cfg = TimerCfg {
-        tk: &tk2,
-        wk: &wk,
+    let cfg = Rules {
         fanout_fallback: fallback,
         margin: sc_timing::drc::LimitMargin::of_percent(bk.slew_margin, bk.cap_margin),
     };
-    let timers = an.lease::<StepTimers>(
+    let timers = an.lease::<Timing>(
         &ctx.db,
         &mut ctx.env,
         (),
-        cfg.key(u32::try_from(hk.threshold).unwrap_or(u32::MAX), per_round),
+        TimingKey {
+            tk: tk2.clone(),
+            wk: wk.clone(),
+            bound: u32::try_from(hk.threshold).unwrap_or(u32::MAX),
+            per_call: per_round,
+        },
     )?;
     let hier_state = an.lease::<HierState>(&ctx.db, &mut ctx.env, (), per_round)?;
     let mut st = RepairState {
@@ -993,8 +997,6 @@ fn run_body(
         ok: &ok,
         bk: &bk,
         tk: &tk,
-        tk2: &tk2,
-        wk: &wk,
         hk: &hk,
         fallback,
         margin: cfg.margin,
@@ -1074,8 +1076,6 @@ fn run_body(
     let rin = RepairIn {
         first_notes: drc_mode,
         rounds: u32::try_from(bk.rounds).unwrap_or(u32::MAX),
-        tk: &tk2,
-        wk: &wk,
         fanout_fallback: fallback,
         margin: cfg.margin,
         ids: &ids,
@@ -1204,11 +1204,7 @@ fn run_body(
 }
 
 /// The design-rule counts of the design on its end placement, by the timer of the command.
-fn end_check(
-    ctx: &mut Ctx,
-    cfg: &TimerCfg<'_>,
-    st: &mut RepairState,
-) -> Result<DrcCounts, Diagnostic> {
+fn end_check(ctx: &mut Ctx, cfg: &Rules, st: &mut RepairState) -> Result<DrcCounts, Diagnostic> {
     let snap = ctx.db.snapshot();
     let committed = sc_db::DesignPlacement::of(ctx.db.id(), &snap);
     let at: &dyn sc_db::PlacementView = match &st.overlay {
@@ -1216,11 +1212,8 @@ fn end_check(
         None => &committed,
     };
     // The notes of the timer were given with the first check of the command.
-    let (tm, _) = st.timers.get(&ctx.db, at, cfg, &ctx.env.job)?;
-    let rep = tm
-        .drc_ready(sc_timing::Scenario(0))?
-        .ready()
-        .design_rules(sc_timing::drc::DrcNets::All);
+    let (view, _) = st.timers.placed(&ctx.db, at, *cfg, &ctx.env.job)?;
+    let rep = view.design_rules(DrcNets::All)?;
     Ok(DrcCounts::of(&rep))
 }
 
@@ -1233,7 +1226,7 @@ fn stale(
     snap: &Snapshot,
     hier: &Hier<'_>,
     marked: &[sc_core::id::InstId],
-    cfg: &TimerCfg<'_>,
+    cfg: &Rules,
     rule: &TreeIn<'_>,
     st: &mut RepairState,
 ) -> Result<
@@ -1250,28 +1243,20 @@ fn stale(
         Some(o) => o,
         None => &committed,
     };
-    let (tm, notes) = st.timers.get(&ctx.db, at, cfg, &ctx.env.job)?;
+    let (view, notes) = st.timers.placed(&ctx.db, at, *cfg, &ctx.env.job)?;
     for n in notes {
         ctx.env.emit(n);
     }
-    let rep = tm
-        .drc_ready(sc_timing::Scenario(0))?
-        .ready()
-        .design_rules(sc_timing::drc::DrcNets::All);
-    let first = DrcCounts::of(&rep);
+    let first = DrcCounts::of(&view.design_rules(DrcNets::All)?);
     // The margin steers the repair of a broken net; it never decides that a tree comes out. A
     // tree goes only where a net of it breaks a limit as it is.
-    let exact = TimerCfg {
-        tk: cfg.tk,
-        wk: cfg.wk,
+    let exact = Rules {
         fanout_fallback: cfg.fanout_fallback,
         margin: sc_timing::drc::LimitMargin::NONE,
     };
-    let (tm, _) = st.timers.get(&ctx.db, at, &exact, &ctx.env.job)?;
-    let rep = tm
-        .drc_ready(sc_timing::Scenario(0))?
-        .ready()
-        .design_rules(sc_timing::drc::DrcNets::All);
+    let (view, _) = st.timers.placed(&ctx.db, at, exact, &ctx.env.job)?;
+    let rep = view.design_rules(DrcNets::All)?;
+    let tm = view.timer();
     let viol: BTreeSet<sc_core::id::NetId> = rep
         .records
         .iter()
@@ -1378,8 +1363,6 @@ struct TreeIn<'a> {
     ok: &'a OptKnobs,
     bk: &'a OptBufferKnobs,
     tk: &'a TimingKnobs,
-    tk2: &'a TimingKnobs,
-    wk: &'a WireKnobs,
     hk: &'a HfnKnobs,
     fallback: Option<f64>,
     margin: sc_timing::drc::LimitMargin,
@@ -1519,7 +1502,6 @@ fn trees(
 ) -> Result<bool, Diagnostic> {
     let design = &snap.design;
     let (libs, ids, logical, hk) = (t.libs, t.ids, t.logical, t.hk);
-    let (tk2, wk) = (t.tk2, t.wk);
     let committed = sc_db::DesignPlacement::of(ctx.db.id(), snap);
     let at: &dyn sc_db::PlacementView = match &st.overlay {
         Some(o) => o,
@@ -1528,23 +1510,17 @@ fn trees(
     // The timer, the selection and the trees.
     let build = ctx.env.live.phase("build");
     let timing = ctx.env.live.phase("timing");
-    let cfg = TimerCfg {
-        tk: tk2,
-        wk,
+    let cfg = Rules {
         fanout_fallback: t.fallback,
         margin: t.margin,
     };
-    let (tm, notes) = st.timers.get(&ctx.db, at, &cfg, &ctx.env.job)?;
+    let (view, notes) = st.timers.placed(&ctx.db, at, cfg, &ctx.env.job)?;
     for n in notes {
         ctx.env.emit(n);
     }
-    let marks = st.hier.marks(|| tm.dont_touch());
-    let before = sc_timing::drc::DrcNets::All;
-    let rep = tm
-        .drc_ready(sc_timing::Scenario(0))?
-        .ready()
-        .design_rules(before);
-    let first = DrcCounts::of(&rep);
+    let marks = st.hier.marks(|| view.timer().dont_touch());
+    let first = DrcCounts::of(&view.design_rules(DrcNets::All)?);
+    let tm = view.timer();
     out.drc_before = Some(first);
     // The command's first figures, before the trees are built.
     st.rows.start(

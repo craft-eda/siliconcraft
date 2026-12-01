@@ -73,14 +73,14 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::buffer::step_dbu;
-use super::drc_view::{Ready, TimerCfg, knobs as timer_knobs};
+use super::drc_view::{Ready, knobs as timer_knobs};
 use super::remove_guard;
 use super::repair::apply_placed;
 use super::source::{Skip, Source};
 use sc_kernel::fail;
 use sc_opt::HierState;
 use sc_opt::buffers::{Buf, buffer_list, cells_of, sites_of};
-use sc_timing::StepTimers;
+use sc_timing::{Rules, Timing, TimingKey};
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(RebufferCmd));
@@ -723,7 +723,7 @@ params = {}
 "#,
         )] })
         .with_see_also(&["opt.remove_buffers", "opt.buffer_trees", "opt.repair_design"])
-        .with_analyses(&["step_timers"])
+        .with_analyses(&["timing"])
         .with_diagnostics(&[
             "OPT0001", "OPT0002", "OPT0003", "OPT0004", "OPT0010", "OPT0011", "OPT0012", "OPT0013",
             "OPT0021", "OPT0022", "OPT0023", "OPT0028", "OPT0029", "OPT0030", "OPT0116", "OPT0094",
@@ -815,24 +815,28 @@ fn body(
         let v = ok.max_fanout as f64;
         v
     });
-    let cfg = TimerCfg {
-        tk: &tk2,
-        wk: &wk,
+    let cfg = Rules {
         fanout_fallback: fallback,
         margin: sc_timing::drc::LimitMargin::of_percent(bk.slew_margin, bk.cap_margin),
     };
-    let mut timers = an.lease::<StepTimers>(
+    let mut timers = an.lease::<Timing>(
         &ctx.db,
         &mut ctx.env,
         (),
-        cfg.key(u32::try_from(hk.threshold).unwrap_or(u32::MAX), false),
+        TimingKey {
+            tk: tk2.clone(),
+            wk: wk.clone(),
+            bound: u32::try_from(hk.threshold).unwrap_or(u32::MAX),
+            per_call: false,
+        },
     )?;
     let dp_sinks = u32::try_from(bk.dp_sinks).unwrap_or(u32::MAX);
 
     // The setup and the roots, from the timer on the placement as it is.
     let timing = ctx.env.live.phase("timing");
     let committed = DesignPlacement::of(ctx.db.id(), &snap0);
-    let (tm, notes) = timers.get(&ctx.db, &committed, &cfg, &ctx.env.job)?;
+    let (tm_view, notes) = timers.placed(&ctx.db, &committed, cfg, &ctx.env.job)?;
+    let tm = tm_view.timer();
     for n in notes {
         ctx.env.emit(n);
     }
@@ -983,7 +987,7 @@ fn body(
         let mut rows: Vec<AboveRow> = Vec::new();
         let d = &snap0.design;
         for (id, leaves, v) in &above {
-            let tmm = timers.get(&ctx.db, &committed, &cfg, &ctx.env.job)?.0;
+            let tmm = timers.placed(&ctx.db, &committed, cfg, &ctx.env.job)?.0.timer();
             let slack = tmm
                 .slack(*v, SC, El::Late)?
                 .map(|s| s[0].min(s[1]))
@@ -1042,7 +1046,7 @@ fn body(
         let snap = ctx.db.snapshot();
         let committed = DesignPlacement::of(ctx.db.id(), &snap);
         let read = ctx.env.live.phase("read");
-        let tm = timers.get(&ctx.db, &committed, &cfg, &ctx.env.job)?.0;
+        let tm = timers.placed(&ctx.db, &committed, cfg, &ctx.env.job)?.0.timer();
         // The values this level reads: the stages the last level edited and the required times
         // down to the roots of this one; what lies downstream keeps the slews it had.
         let lo = ids_of
@@ -1066,7 +1070,7 @@ fn body(
             &stops,
             PARTIAL_BEYOND,
             lo,
-            &sc_timing::StepTimers::meter(&ctx.env.job),
+            &Timing::meter(&ctx.env.job),
         )?;
         // 1. The trees of the roots, in parallel.
         let hier = hs.get(snap.epoch, &snap.design, libs)?;

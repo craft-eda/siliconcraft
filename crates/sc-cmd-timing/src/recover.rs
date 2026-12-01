@@ -33,17 +33,17 @@ use sc_kernel::{Ctx, try_map};
 use sc_opt::{Hier, buffer_pins};
 use sc_timing::drc::DrcReady;
 use sc_timing::drc::{DrcIndex, NetKind, SinkLimit};
-use sc_timing::{El, Rf, Scenario, Timer};
+use sc_timing::{El, Rf, Rules, Scenario, Timer};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use super::drc_view::{Ready, TimerCfg};
+use super::drc_view::Ready;
 use super::remove::inserted;
 use super::repair::RepairState;
 
 /// What the recovery reads.
 pub(super) struct RecoverIn<'a> {
-    pub cfg: &'a TimerCfg<'a>,
+    pub cfg: &'a Rules,
     /// The fanout limit of a driver with none from the constraints or the library.
     pub fallback: Option<f64>,
     /// `opt.buffer.limit_share`: the share of each limit the trees fill, which the estimate
@@ -306,7 +306,8 @@ fn measure(
     out.measures += 1;
     let at = sc_db::DesignPlacement::of(ctx.db.id(), snap);
     let sync = ctx.env.live.phase("sync");
-    let (tm, _) = st.timers.get(&ctx.db, &at, inp.cfg, &ctx.env.job)?;
+    let (tm_view, _) = st.timers.placed(&ctx.db, &at, *inp.cfg, &ctx.env.job)?;
+    let tm = tm_view.timer();
     drop(sync);
     let mut nets: Vec<NetId> = cands.iter().flat_map(|c| c.watch.iter().copied()).collect();
     nets.sort_unstable();
@@ -503,7 +504,8 @@ pub(super) fn recover(
         let at = sc_db::DesignPlacement::of(ctx.db.id(), &snap);
         let cand_phase = ctx.env.live.phase("candidates");
         let mut cands: Vec<Cand> = {
-            let (tm, _) = st.timers.get(&ctx.db, &at, inp.cfg, &ctx.env.job)?;
+            let (tm_view, _) = st.timers.placed(&ctx.db, &at, *inp.cfg, &ctx.env.job)?;
+            let tm = tm_view.timer();
             let guard = Ready::guard(tm, &ctx.env.job)?;
             let tm = Ready::of(&guard);
             let ix = tm.drc_index();

@@ -768,12 +768,12 @@ fn a_repair_leases_one_timer_and_one_index_and_keeps_both_after_it() {
     let (reg, mut c) = start(dir.path(), 1);
     place(&reg, &mut c);
     run(&reg, &mut c, "opt.repair_design", 1);
-    for name in ["step_timers", "hier_state"] {
+    for name in ["timing", "hier_state"] {
         let s = analysis(&c, name);
         assert_eq!(s.builds, 1, "{name}: {s:?}");
         assert_eq!(s.rebuilds, 0, "{name}: {s:?}");
     }
-    assert_eq!(c.env.analyses.held(), ["step_timers", "hier_state"]);
+    assert_eq!(c.env.analyses.held(), ["timing", "hier_state"]);
 }
 
 /// A command stopped by a cancel in its loop leaves no lease in the manager, and the next run
@@ -797,7 +797,7 @@ fn a_stopped_repair_drops_its_leases() {
     c.env.job = sc_kernel::Job::default();
     c.env.live = sc_api::live::Live::none();
     run(&reg, &mut c, "opt.repair_design", 1);
-    assert!(analysis(&c, "step_timers").builds > 1);
+    assert!(analysis(&c, "timing").builds > 1);
 }
 
 /// The key of a timer is every knob its values are built with; the limit margin of a command is
@@ -805,14 +805,12 @@ fn a_stopped_repair_drops_its_leases() {
 #[test]
 fn a_timer_is_keyed_by_its_knobs_and_not_by_the_limit_margin() {
     use sc_api::knob::Knobs as _;
-    use sc_timing::{StepCfg, StepTimers, TimingKnobs, WireKnobs};
+    use sc_timing::{Rules, Timing, TimingKey, TimingKnobs, WireKnobs};
     let dir = tempfile::tempdir().unwrap();
     let (_reg, mut c) = start(dir.path(), 1);
     let tk = TimingKnobs::from_values(&c.env.knobs).unwrap();
     let wk = WireKnobs::from_values(&c.env.knobs).unwrap();
-    let cfg = |margin: f64| StepCfg {
-        tk: &tk,
-        wk: &wk,
+    let cfg = |margin: f64| Rules {
         fanout_fallback: None,
         margin: sc_timing::drc::LimitMargin::of_percent(margin, 0.0),
     };
@@ -820,18 +818,28 @@ fn a_timer_is_keyed_by_its_knobs_and_not_by_the_limit_margin() {
     // One request that reads the timer, on the committed placement, and gives it back.
     let read = |an: &mut sc_kernel::Analyses, c: &mut Ctx, margin: f64, bound: u32| {
         let mut l = an
-            .lease::<StepTimers>(&c.db, &mut c.env, (), cfg(margin).key(bound, false))
+            .lease::<Timing>(
+                &c.db,
+                &mut c.env,
+                (),
+                TimingKey {
+                    tk: tk.clone(),
+                    wk: wk.clone(),
+                    bound,
+                    per_call: false,
+                },
+            )
             .unwrap();
         let snap = c.db.snapshot();
         let at = sc_db::DesignPlacement::of(c.db.id(), &snap);
-        l.get(&c.db, &at, &cfg(margin), &c.env.job).unwrap();
+        l.placed(&c.db, &at, cfg(margin), &c.env.job).unwrap();
         an.give_back(&c.db, l);
     };
     let stats = |an: &sc_kernel::Analyses| {
         let s = an
             .stats()
             .into_iter()
-            .find(|(n, _)| *n == "step_timers")
+            .find(|(n, _)| *n == "timing")
             .unwrap()
             .1;
         (s.builds, s.rebuilds, s.syncs)
@@ -857,11 +865,11 @@ fn the_trees_only_command_gives_its_values_back() {
     let (reg, mut c) = start(dir.path(), 1);
     place(&reg, &mut c);
     run(&reg, &mut c, "opt.buffer_trees", 1);
-    assert_eq!(c.env.analyses.held(), ["step_timers", "hier_state"]);
+    assert_eq!(c.env.analyses.held(), ["timing", "hier_state"]);
     // The next command, on the committed placement, is served by them: no timer is built.
-    let before = analysis(&c, "step_timers").builds;
+    let before = analysis(&c, "timing").builds;
     run(&reg, &mut c, "opt.repair_design", 1);
-    assert_eq!(analysis(&c, "step_timers").builds, before);
+    assert_eq!(analysis(&c, "timing").builds, before);
 }
 
 /// The exact-limit violations of the design: `timing.drc` reads the limits as they are.

@@ -3114,12 +3114,12 @@ fn full_arrivals(t: &mut Timer, n: u32) -> Vec<u64> {
 }
 
 /// The timer of the repair steps, kept by the analysis manager across the end of a step.
-mod step_timers {
+mod timing {
     use super::*;
     use sc_db::DesignPlacement;
     use sc_kernel::{Analyses, Env};
     use sc_timing::drc::LimitMargin;
-    use sc_timing::{StepCfg, StepTimers};
+    use sc_timing::{Rules, Timing, TimingKey};
 
     /// The timer knobs of the tests: the wire model of the repair steps.
     struct Cfg {
@@ -3135,12 +3135,19 @@ mod step_timers {
             }
         }
 
-        fn step(&self) -> StepCfg<'_> {
-            StepCfg {
-                tk: &self.tk,
-                wk: &self.wk,
+        fn step() -> Rules {
+            Rules {
                 fanout_fallback: None,
                 margin: LimitMargin::of_percent(0.0, 0.0),
+            }
+        }
+
+        fn key(&self) -> TimingKey {
+            TimingKey {
+                tk: self.tk.clone(),
+                wk: self.wk.clone(),
+                bound: 11,
+                per_call: false,
             }
         }
     }
@@ -3155,13 +3162,12 @@ mod step_timers {
         db: &Db,
         c: &Cfg,
     ) -> (Vec<u64>, String, Vec<String>) {
-        let mut l = an
-            .lease::<StepTimers>(db, env, (), c.step().key(11, false))
-            .unwrap();
+        let mut l = an.lease::<Timing>(db, env, (), c.key()).unwrap();
         let snap = db.snapshot();
         let at = DesignPlacement::of(db.id(), &snap);
         let out = {
-            let (t, notes) = l.get(db, &at, &c.step(), &env.job).unwrap();
+            let (t_view, notes) = l.placed(db, &at, Cfg::step(), &env.job).unwrap();
+            let t = t_view.timer();
             assert!(!t.is_partial(), "the partial mode was not ended");
             assert!(!t.forward_pending(), "the forward frontier is pending");
             // `state` brings the values up to date before it reads them, which would hide a
@@ -3203,7 +3209,7 @@ mod step_timers {
         for &e in es {
             apply(d, e);
         }
-        an.end_of_step(&d.db, &|n| n == "step_timers").kept.len()
+        an.end_of_step(&d.db, &|n| n == "timing").kept.len()
     }
 
     /// (1) A timer kept across the end of a step, after a random edit sequence, holds what a
@@ -3269,8 +3275,8 @@ mod step_timers {
                 apply_topology(&mut d, &mut unused, kind, 17 * k, 29 * k),
                 "step {i}: {kind:?} changed nothing"
             );
-            assert_eq!(an.end_of_step(&d.db, &|n| n == "step_timers").kept.len(), 1);
-            an.prepare(&d.db, &mut env, &|n| n == "step_timers");
+            assert_eq!(an.end_of_step(&d.db, &|n| n == "timing").kept.len(), 1);
+            an.prepare(&d.db, &mut env, &|n| n == "timing");
             d.db.start_step();
             an.begin_step(&d.db);
             let got = read_full(&mut an, &mut env, &d.db, &c);
@@ -3310,10 +3316,8 @@ mod step_timers {
         let snap = d.db.snapshot();
         let at = DesignPlacement::of(d.db.id(), &snap);
         // The request syncs the kept value (the edits came between two steps), on the meter.
-        let mut l = an
-            .lease::<StepTimers>(&d.db, &mut env, (), c.step().key(11, false))
-            .unwrap();
-        l.get(&d.db, &at, &c.step(), &env.job).unwrap();
+        let mut l = an.lease::<Timing>(&d.db, &mut env, (), c.key()).unwrap();
+        l.placed(&d.db, &at, Cfg::step(), &env.job).unwrap();
         an.give_back(&d.db, l);
         let metered = total(&env) - before;
         // The fresh timer syncs the same edits and brings its values up to date, as the kept value does.
@@ -3371,13 +3375,12 @@ mod step_timers {
                 apply(&mut d, e);
             }
             // A command that syncs the timer and brings only a stage of it up to date.
-            let mut l = an
-                .lease::<StepTimers>(&d.db, &mut env, (), c.step().key(11, false))
-                .unwrap();
+            let mut l = an.lease::<Timing>(&d.db, &mut env, (), c.key()).unwrap();
             let snap = d.db.snapshot();
             let at = DesignPlacement::of(d.db.id(), &snap);
             {
-                let (t, _) = l.get(&d.db, &at, &c.step(), &env.job).unwrap();
+                let (t_view, _) = l.placed(&d.db, &at, Cfg::step(), &env.job).unwrap();
+            let t = t_view.timer();
                 let n = u32::try_from(t.graph().vertices()).unwrap();
                 let low: Vec<VertexId> = (0..n)
                     .map(VertexId)
@@ -3391,7 +3394,7 @@ mod step_timers {
                 assert!(t.is_partial());
             }
             an.give_back(&d.db, l);
-            assert_eq!(an.end_of_step(&d.db, &|n| n == "step_timers").kept.len(), 1);
+            assert_eq!(an.end_of_step(&d.db, &|n| n == "timing").kept.len(), 1);
             an.begin_step(&d.db);
             let got = read(&mut an, &mut env, &d.db, &c);
             let want = state(&mut fresh(&d.db, &c.tk));
@@ -3413,13 +3416,12 @@ mod step_timers {
             edit_and_end(&mut an, &mut d, es);
             an.begin_step(&d.db);
             // A holder that also reads through a job of its own, as the repair commands do.
-            let mut l = an
-                .lease::<StepTimers>(&d.db, &mut env, (), c.step().key(11, false))
-                .unwrap();
+            let mut l = an.lease::<Timing>(&d.db, &mut env, (), c.key()).unwrap();
             let snap = d.db.snapshot();
             let at = DesignPlacement::of(d.db.id(), &snap);
-            let (t, _) = l.get(&d.db, &at, &c.step(), &env.job).unwrap();
-            t.forward_ready(&StepTimers::meter(&env.job)).unwrap();
+            let (t_view, _) = l.placed(&d.db, &at, Cfg::step(), &env.job).unwrap();
+            let t = t_view.timer();
+            t.forward_ready(&Timing::meter(&env.job)).unwrap();
             an.give_back(&d.db, l);
         }
         assert_eq!(env.job.progress().done, 0);
@@ -3454,14 +3456,12 @@ mod step_timers {
         let snap = d.db.snapshot();
         // A view of its own, not the committed placement of the database.
         let overlay = DesignPlacement::new(&snap);
-        let mut l = an
-            .lease::<StepTimers>(&d.db, &mut env, (), c.step().key(11, false))
-            .unwrap();
-        l.get(&d.db, &overlay, &c.step(), &env.job).unwrap();
+        let mut l = an.lease::<Timing>(&d.db, &mut env, (), c.key()).unwrap();
+        l.placed(&d.db, &overlay, Cfg::step(), &env.job).unwrap();
         an.give_back(&d.db, l);
-        an.end_of_step(&d.db, &|n| n == "step_timers");
+        an.end_of_step(&d.db, &|n| n == "timing");
         // It cannot be synced to the committed placement: the sync before the next step drops it.
-        an.prepare(&d.db, &mut env, &|n| n == "step_timers");
+        an.prepare(&d.db, &mut env, &|n| n == "timing");
         assert!(an.is_empty());
     }
 }

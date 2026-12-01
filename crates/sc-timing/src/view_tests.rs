@@ -30,7 +30,8 @@ use sc_db::library::{
 use sc_db::{Db, LibSet, LoadedLib, MasterRef, PortDir, Txn};
 use sc_kernel::Ctx;
 
-use crate::Timing;
+use crate::view::State;
+use crate::{GainView, Timing};
 
 fn pin(name: &str, dir: PinDirection, function: Option<Function>) -> MasterPin {
     MasterPin {
@@ -382,7 +383,8 @@ fn boundary_is_the_hand_values_of_the_gain_regime() {
     // The numbers of the module comment as literals.
     let f = fixture();
     let env = env();
-    let mut p = Timing::new(&f.db, &env).unwrap();
+    let mut p_t = Timing::new(&f.db, &env).unwrap();
+    let p = p_t.gain(&f.db, &env).unwrap();
     let [a, b, clk, _, n2, q, y] = f.nets.map(Some);
     let [u1, u2, u3] = f.insts;
     // The whole module: `clk` is on the ideal clock network and has no arrival; the flop is a
@@ -418,8 +420,8 @@ fn boundary_is_the_hand_values_of_the_gain_regime() {
 fn net_slack_and_figures_are_the_hand_values_of_the_gain_regime() {
     let f = fixture();
     let env = env();
-    let mut p = Timing::new(&f.db, &env).unwrap();
-    assert_eq!(p.regime(), crate::Regime::Gain);
+    let mut p_t = Timing::new(&f.db, &env).unwrap();
+    let p = p_t.gain(&f.db, &env).unwrap();
     let [a, b, clk, n1, n2, q, y] = f.nets;
     // `u1/Y` 871, `u2/Y` 871, `y` 800 - (12 + 54) = 734, `b` 995 - 12 - 100 = 883.
     let s = p.net_slack(&[n1, n2, y, b, a, q, clk], &env.job).unwrap();
@@ -440,7 +442,8 @@ fn net_slack_and_figures_are_the_hand_values_of_the_gain_regime() {
 fn sync_patches_tables_without_rebuild() {
     let mut f = fixture();
     let env = env();
-    let mut p = Timing::new(&f.db, &env).unwrap();
+    let mut p_t = Timing::new(&f.db, &env).unwrap();
+    let p = p_t.gain(&f.db, &env).unwrap();
     let [_, _, _, n1, _, _, y] = f.nets;
     let before = p.net_slack(&[n1, y], &env.job).unwrap();
     // Move the sink `u2/A` to a new net driven by a new buffer: the rows of `n1` change.
@@ -453,7 +456,8 @@ fn sync_patches_tables_without_rebuild() {
     p.sync(&f.db, &env.job).unwrap();
     assert_eq!(p.table_rebuilds(), 0);
     assert!(p.timer_rebuilds().is_empty(), "{:?}", p.timer_rebuilds());
-    let mut fresh = Timing::new(&f.db, &env).unwrap();
+    let mut fresh_t = Timing::new(&f.db, &env).unwrap();
+    let fresh = fresh_t.gain(&f.db, &env).unwrap();
     let live = [n1, nb, y];
     let got = p.net_slack(&live, &env.job).unwrap();
     assert_eq!(bits(&got), bits(&fresh.net_slack(&live, &env.job).unwrap()));
@@ -464,7 +468,7 @@ fn sync_patches_tables_without_rebuild() {
     );
     // A boundary of the new state reads the patched rows: the sinks of `n1` outside the
     // region `u1` are the buffer's input pin now.
-    let ask = |t: &mut Timing| {
+    let ask = |t: &mut GainView| {
         t.boundary(
             f.top,
             &[f.insts[0]],
@@ -474,7 +478,7 @@ fn sync_patches_tables_without_rebuild() {
         )
         .unwrap()
     };
-    let (a, b) = (ask(&mut p), ask(&mut fresh));
+    let (a, b) = (ask(&mut *p), ask(&mut *fresh));
     assert_eq!(bits(&a.required), bits(&b.required));
     assert_eq!(bits(&a.load_ff), bits(&b.load_ff));
     assert_eq!(bits(&a.load_ff), bits(&[1.0]), "one buffer pin, 1 fF");
@@ -513,8 +517,10 @@ fn late_reads_skip_a_scenario_without_a_setup_check() {
         .unwrap();
     let _ = t.commit("scenarios");
     let env = env();
-    let mut p1 = Timing::new(&one.db, &env).unwrap();
-    let mut p2 = Timing::new(&two.db, &env).unwrap();
+    let mut p1_t = Timing::new(&one.db, &env).unwrap();
+    let p1 = p1_t.gain(&one.db, &env).unwrap();
+    let mut p2_t = Timing::new(&two.db, &env).unwrap();
+    let p2 = p2_t.gain(&two.db, &env).unwrap();
     assert_eq!(p2.scenarios(), vec![crate::Scenario(1)]);
     let want = p1.figures().unwrap();
     assert_eq!(want.violators, 1, "the fixture violates once");
@@ -530,11 +536,11 @@ fn late_reads_skip_a_scenario_without_a_setup_check() {
     );
     let [a, b, clk, _, n2, q, y] = nets.map(Some);
     let [u1, u2, u3] = one.insts;
-    let ask = |p: &mut Timing| {
+    let ask = |p: &mut GainView| {
         p.boundary(one.top, &[u1, u2, u3], &[a, b, clk, q], &[n2, y], &env.job)
             .unwrap()
     };
-    let (x, y) = (ask(&mut p2), ask(&mut p1));
+    let (x, y) = (ask(&mut *p2), ask(&mut *p1));
     assert_eq!(bits(&x.arrival), bits(&y.arrival));
     assert_eq!(bits(&x.required), bits(&y.required));
     assert_eq!(bits(&x.load_ff), bits(&y.load_ff));
@@ -546,7 +552,8 @@ fn late_reads_skip_a_scenario_without_a_setup_check() {
 fn a_given_knob_the_regime_fixes_is_app1439_of_every_view() {
     let mut f = fixture();
     let mut e = env();
-    let p = Timing::new(&f.db, &e).unwrap();
+    let mut p_t = Timing::new(&f.db, &e).unwrap();
+    let p = p_t.gain(&f.db, &e).unwrap();
     assert!(p.notes().iter().all(|n| n.code().as_str() != "APP1439"));
     e.knobs.insert(
         "timing.wire".into(),
@@ -558,8 +565,9 @@ fn a_given_knob_the_regime_fixes_is_app1439_of_every_view() {
         sc_api::knob::KnobValue::Str("on".into()),
     );
     e.knobs.mark_given("timing.buffered");
-    let mut p = Timing::new(&f.db, &e).unwrap();
-    let fixes = |p: &Timing| -> Vec<String> {
+    let mut p_t = Timing::new(&f.db, &e).unwrap();
+    let p = p_t.gain(&f.db, &e).unwrap();
+    let fixes = |p: &GainView| -> Vec<String> {
         p.notes()
             .iter()
             .filter(|n| n.code().as_str() == "APP1439")
@@ -569,14 +577,14 @@ fn a_given_knob_the_regime_fixes_is_app1439_of_every_view() {
     let want = vec![
         "the step times with the model `m1`, which fixes `timing.buffered` at \"off\"; the value `on` given for the step is not used".to_owned(),
     ];
-    assert_eq!(fixes(&p), want);
+    assert_eq!(fixes(p), want);
     assert_eq!(p.model_notes().len(), 1, "the regime notes alone");
     let mut t = f.db.begin();
     let top = f.top;
     t.add_net("extra", top).unwrap();
     let _ = t.commit("edit");
     p.sync(&f.db, &e.job).unwrap();
-    assert_eq!(fixes(&p), want, "the notes survive a sync");
+    assert_eq!(fixes(p), want, "the notes survive a sync");
 }
 
 /// A root net that an instance of another module reads leaves the module: the sinks behind
@@ -615,7 +623,8 @@ fn a_root_net_read_by_a_module_instance_has_the_sinks_behind_it() {
     t.add_constraints("t.sdc", "default", cmds).unwrap();
     let _ = t.commit("design");
     let env = env();
-    let mut p = Timing::new(&db, &env).unwrap();
+    let mut p_t = Timing::new(&db, &env).unwrap();
+    let p = p_t.gain(&db, &env).unwrap();
     let r = p
         .boundary(top, &[u1], &[Some(a)], &[Some(n1)], &env.job)
         .unwrap();
@@ -629,7 +638,8 @@ fn a_root_net_read_by_a_module_instance_has_the_sinks_behind_it() {
 fn a_net_the_timer_lacks_is_tim0824() {
     let f = fixture();
     let env = env();
-    let mut p = Timing::new(&f.db, &env).unwrap();
+    let mut p_t = Timing::new(&f.db, &env).unwrap();
+    let p = p_t.gain(&f.db, &env).unwrap();
     let e = p
         .boundary(f.top, &[], &[Some(NetId::new(999))], &[], &env.job)
         .unwrap_err();
@@ -643,7 +653,8 @@ fn values_are_bit_identical_at_1_8_and_16_threads() {
     let all = f.nets;
     let run = |threads| {
         sc_kernel::run_at(threads, || {
-            let mut p = Timing::new(&f.db, &env).unwrap();
+            let mut p_t = Timing::new(&f.db, &env).unwrap();
+            let p = p_t.gain(&f.db, &env).unwrap();
             let s = bits(&p.net_slack(&all, &env.job).unwrap());
             (s, p.figures().unwrap())
         })
@@ -651,4 +662,194 @@ fn values_are_bit_identical_at_1_8_and_16_threads() {
     let one = run(1);
     assert_eq!(one, run(8));
     assert_eq!(one, run(16));
+}
+
+/// A trial overlay with `u1` placed: the one cell of the fixture that has a position.
+fn overlay_of(f: &Fixture) -> sc_db::PlacementOverlay {
+    use sc_core::geom::Rect;
+    let snap = f.db.snapshot();
+    let die = Rect::new(Point { x: 0, y: 0 }, Point { x: 1000, y: 1000 });
+    let mut o = sc_db::PlacementOverlay::new(
+        die,
+        die,
+        Vec::new(),
+        Vec::new(),
+        usize::try_from(snap.design.insts.len()).unwrap(),
+        snap.design.generation,
+    );
+    o.place(f.insts[0], Point { x: 10, y: 10 }, sc_core::geom::Orient::N);
+    o
+}
+
+#[test]
+fn regime_follows_the_positions_read() {
+    use crate::{Regime, regime};
+    let f = fixture();
+    let snap = f.db.snapshot();
+    // No cell has a position at the committed placement: the gain regime.
+    let committed = sc_db::DesignPlacement::of(f.db.id(), &snap);
+    assert_eq!(regime(&snap.design, &committed), Regime::Gain);
+    // A trial overlay with one placed cell: the placed regime.
+    assert_eq!(regime(&snap.design, &overlay_of(&f)), Regime::Placed);
+}
+
+fn rules() -> crate::Rules {
+    crate::Rules {
+        fanout_fallback: None,
+        margin: crate::drc::LimitMargin::of_percent(0.0, 0.0),
+    }
+}
+
+/// A value holds the state of the last read: a placed read after a gain read builds the placed
+/// view (one timer), the next placed read syncs it, and a gain read builds the gain view again.
+#[test]
+fn a_view_read_in_the_other_state_is_built_again() {
+    let f = fixture();
+    let env = env();
+    let overlay = overlay_of(&f);
+    let mut t = Timing::new(&f.db, &env).unwrap();
+    t.gain(&f.db, &env).unwrap();
+    assert!(matches!(t.state, State::Gain(_)));
+    assert_eq!(t.placed(&f.db, &overlay, rules(), &env.job).unwrap().0.built, 1);
+    assert!(matches!(t.state, State::Placed(_)));
+    assert_eq!(t.placed(&f.db, &overlay, rules(), &env.job).unwrap().0.built, 1);
+    t.gain(&f.db, &env).unwrap();
+    assert!(matches!(t.state, State::Gain(_)));
+}
+
+/// A gain value is not served to the next step: the manager builds it again, so the notes of the
+/// step are those of its env.
+#[test]
+fn a_gain_value_is_not_reused_across_a_step() {
+    use sc_kernel::Analyses;
+    let f = fixture();
+    let (mut an, mut env) = (Analyses::new(), env());
+    let key = crate::TimingKey::of(&env).unwrap();
+    let mut l = an.lease::<Timing>(&f.db, &mut env, (), key.clone()).unwrap();
+    let notes = l.gain(&f.db, &env).unwrap().notes().to_vec();
+    assert!(notes.iter().all(|n| n.code().as_str() != "APP1439"));
+    an.give_back(&f.db, l);
+    an.end_of_step(&f.db, &|n| n == "timing");
+    // The next step gives `timing.buffered` a value the gain regime does not use; it is no part
+    // of the key.
+    env.knobs.insert(
+        "timing.buffered".into(),
+        sc_api::knob::KnobValue::Str("on".into()),
+    );
+    env.knobs.mark_given("timing.buffered");
+    an.begin_step(&f.db);
+    let mut l = an.lease::<Timing>(&f.db, &mut env, (), key).unwrap();
+    let notes = l.gain(&f.db, &env).unwrap().notes().to_vec();
+    assert!(
+        notes.iter().any(|n| n.code().as_str() == "APP1439"),
+        "{notes:?}"
+    );
+}
+
+/// A rules read of a netlist with no position (`opt.logical_trees`) is of the placed setup: the
+/// delays come from the tables, never from the gain model, which times a net above the gain
+/// target as an ideal tree and so hides the overload the check looks for. `u3` drives the 20 fF
+/// of `y`: the worst slack is 734 ps in the gain model (see the head of the file) and 769.5 ps
+/// with the tables.
+#[test]
+fn a_rules_read_on_an_unplaced_netlist_times_with_the_tables_not_the_gain_model() {
+    use crate::{El, Scenario};
+    let f = fixture();
+    let env = env();
+    let snap = f.db.snapshot();
+    let at = sc_db::DesignPlacement::of(f.db.id(), &snap);
+    let wns = |t: &mut crate::Timer| {
+        let guard = t.timing_ready(Scenario(0)).unwrap();
+        guard.ready().wns_tns(El::Late).0
+    };
+    let mut gain = Timing::new(&f.db, &env).unwrap();
+    assert_eq!(wns(gain.gain(&f.db, &env).unwrap().timer_mut()), Some(734.0));
+    let mut t = Timing::new(&f.db, &env).unwrap();
+    let (p, _) = t.placed(&f.db, &at, rules(), &env.job).unwrap();
+    assert_eq!(wns(p.timer()), Some(769.5));
+}
+
+/// The timer of the repair steps as a value of the analysis manager, on the small sky130 design
+/// of `incr::tests` (needs `SC_SKY130_HD`).
+mod placed_reads {
+    #![allow(clippy::unwrap_used, reason = "test code")]
+    use sc_core::id::LibCellId;
+    use sc_db::{Db, DesignPlacement, MasterRef};
+    use sc_kernel::{Analyses, Env};
+
+    use crate::drc::LimitMargin;
+    use crate::incr::SKIP_DIRTY_NET;
+    use crate::incr::edit::tests::{PINS, inst, slacks, timer};
+    use crate::incr::tests::{chain, common};
+    use crate::{Rules, Timing, TimingKey, TimingKnobs, WireKnobs};
+
+    fn cell(name: &str) -> LibCellId {
+        common::sky130()
+            .cell(&format!("sky130_fd_sc_hd__{name}"))
+            .unwrap()
+    }
+
+    /// Commits the resize of the instance `i` to the cell `to`.
+    fn resize(db: &mut Db, i: &str, to: &str) {
+        let inst = inst(db, i);
+        let mut x = db.begin();
+        x.set_master(inst, MasterRef::LibCell(cell(to))).unwrap();
+        let _ = x.commit("resize");
+    }
+
+    /// What a command that leases the timer reads: the slacks of the named pins, once the request
+    /// has served the value.
+    fn read(an: &mut Analyses, env: &mut Env, db: &Db) -> Vec<u64> {
+        let key = TimingKey {
+            tk: TimingKnobs::default(),
+            wk: WireKnobs::default(),
+            bound: 11,
+            per_call: false,
+        };
+        let rules = Rules {
+            fanout_fallback: None,
+            margin: LimitMargin::of_percent(0.0, 0.0),
+        };
+        let mut l = an.lease::<Timing>(db, env, (), key).unwrap();
+        let snap = db.snapshot();
+        let at = DesignPlacement::of(db.id(), &snap);
+        let out = {
+            let (p, _) = l.placed(db, &at, rules, &env.job).unwrap();
+            let t = p.timer();
+            t.update(&Timing::meter(&env.job)).unwrap();
+            slacks(t, &PINS)
+        };
+        an.give_back(db, l);
+        out
+    }
+
+    /// A kept timer synced through the manager reads what a fresh timer reads; the same sync that
+    /// leaves one dirty net out reads another value for some net. So the comparison with a fresh
+    /// build is the one that catches a sync that misses a net.
+    #[test]
+    fn a_sync_that_skips_one_dirty_net_differs_from_a_fresh_timer() {
+        let mut differs = Vec::new();
+        for skip in [None, Some(0), Some(1), Some(2)] {
+            let (mut db, _) = chain();
+            let (mut an, mut env) = (Analyses::new(), Env::default());
+            read(&mut an, &mut env, &db);
+            an.end_of_step(&db, &|n| n == "timing");
+            // A resize changes the load of the nets of the pins of the cell.
+            resize(&mut db, "g3", "inv_4");
+            resize(&mut db, "g1", "inv_2");
+            an.begin_step(&db);
+            SKIP_DIRTY_NET.with(|s| s.set(skip));
+            let got = read(&mut an, &mut env, &db);
+            SKIP_DIRTY_NET.with(|s| s.set(None));
+            let want = slacks(&mut timer(&db, &TimingKnobs::default()), &PINS);
+            match skip {
+                None => assert!(got == want, "the unmutated sync differs from a fresh timer"),
+                Some(k) => differs.push((k, got != want)),
+            }
+        }
+        assert!(
+            differs.iter().any(|d| d.1),
+            "no skipped net changed a value: {differs:?}"
+        );
+    }
 }
