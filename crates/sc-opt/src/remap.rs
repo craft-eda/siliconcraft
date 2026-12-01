@@ -1,7 +1,7 @@
 //! The remap of a netlist against the timer, step 2 of the synthesis flow: the round loop of the
 //! critical remap (Singh et al. 1988: remap the epsilon-critical region and judge the whole
 //! round), its area remap and recovery, the gates a `set_dont_touch` mark takes out of a remap
-//! ([`exclude_marked`]) and the model of the step ([`MODEL`]).
+//! ([`crate::guard::exclude_marked`]) and the model of the step ([`MODEL`]).
 //!
 //! The timer is [`Timing`] in the gain regime (model [`MODEL`]): no wire, no buffered-net
 //! model. A round is one round of the round driver (`sc_synth::rewrite::run_rounds`) with the critical `RemapGenerator` (the gates within
