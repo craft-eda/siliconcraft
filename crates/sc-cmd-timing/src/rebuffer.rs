@@ -987,7 +987,10 @@ fn body(
         let mut rows: Vec<AboveRow> = Vec::new();
         let d = &snap0.design;
         for (id, leaves, v) in &above {
-            let tmm = timers.placed(&ctx.db, &committed, cfg, &ctx.env.job)?.0.timer();
+            let tmm = timers
+                .placed(&ctx.db, &committed, cfg, &ctx.env.job)?
+                .0
+                .timer();
             let slack = tmm
                 .slack(*v, SC, El::Late)?
                 .map(|s| s[0].min(s[1]))
@@ -1046,7 +1049,10 @@ fn body(
         let snap = ctx.db.snapshot();
         let committed = DesignPlacement::of(ctx.db.id(), &snap);
         let read = ctx.env.live.phase("read");
-        let tm = timers.placed(&ctx.db, &committed, cfg, &ctx.env.job)?.0.timer();
+        let tm = timers
+            .placed(&ctx.db, &committed, cfg, &ctx.env.job)?
+            .0
+            .timer();
         // The values this level reads: the stages the last level edited and the required times
         // down to the roots of this one; what lies downstream keeps the slews it had.
         let lo = ids_of

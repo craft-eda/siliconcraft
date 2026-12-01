@@ -3380,7 +3380,7 @@ mod timing {
             let at = DesignPlacement::of(d.db.id(), &snap);
             {
                 let (t_view, _) = l.placed(&d.db, &at, Cfg::step(), &env.job).unwrap();
-            let t = t_view.timer();
+                let t = t_view.timer();
                 let n = u32::try_from(t.graph().vertices()).unwrap();
                 let low: Vec<VertexId> = (0..n)
                     .map(VertexId)

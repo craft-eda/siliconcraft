@@ -598,12 +598,7 @@ impl Datapath<'_> {
                         ports.iter().find(|p| p.0 == role).map(|p| with_net(e, p.1))
                     })
                     .collect();
-                let slack = slack_in(
-                    second.prov.gain(&second.fork, env)?,
-                    e,
-                    &results,
-                    &env.job,
-                )?;
+                let slack = slack_in(second.prov.gain(&second.fork, env)?, e, &results, &env.job)?;
                 if slack.iter().any(|&v| !v.is_nan() && v < 0.0) {
                     undone.push(k);
                 }

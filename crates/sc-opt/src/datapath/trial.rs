@@ -10,8 +10,8 @@ use sc_kernel::{Env, fail_in};
 use sc_synth::datapath::AdderSite;
 use sc_synth::timing::ModuleNets;
 use sc_synth::{FS_INF, Fs, LitNets, MapOpts, MatchLib, fs_of_ps, map_design};
-use sc_timing::{GainView, Timing};
 use sc_timing::codes::NET_NOT_TIMED;
+use sc_timing::{GainView, Timing};
 
 /// The times a region reads from a trial: arrivals of its operand nodes, required times and
 /// loads of its outputs.
@@ -147,10 +147,13 @@ pub(super) fn site_times(
         // times are those of the nets (the required time is the least of all the readers).
         let leaf_nets: Vec<Option<NetId>> = inputs.iter().map(|&l| e.net(l)).collect();
         let root_nets: Vec<Option<NetId>> = outputs.iter().map(|&l| e.net(l)).collect();
-        let b = trial
-            .prov
-            .gain(&trial.fork, env)?
-            .boundary(e.module, &[], &leaf_nets, &root_nets, &env.job)?;
+        let b = trial.prov.gain(&trial.fork, env)?.boundary(
+            e.module,
+            &[],
+            &leaf_nets,
+            &root_nets,
+            &env.job,
+        )?;
         let arrive = leaf_nodes
             .iter()
             .zip(&b.arrival)
@@ -265,7 +268,13 @@ mod tests {
             .find(|&n| snap.design.name(*snap.design.nets.name.get(n.raw())) == "n1")
             .unwrap();
         let ok = table(vec![(lit(3, false), n1)]);
-        let got = slack_in(t.gain(&db, &env).unwrap(), &ok, &[lit(3, false), lit(7, false)], &env.job).unwrap();
+        let got = slack_in(
+            t.gain(&db, &env).unwrap(),
+            &ok,
+            &[lit(3, false), lit(7, false)],
+            &env.job,
+        )
+        .unwrap();
         assert_eq!(got[0], f64::INFINITY);
         assert!(got[1].is_nan());
         let bad = table(vec![(lit(3, false), NetId::new(9999))]);

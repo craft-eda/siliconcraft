@@ -710,9 +710,21 @@ fn a_view_read_in_the_other_state_is_built_again() {
     let mut t = Timing::new(&f.db, &env).unwrap();
     t.gain(&f.db, &env).unwrap();
     assert!(matches!(t.state, State::Gain(_)));
-    assert_eq!(t.placed(&f.db, &overlay, rules(), &env.job).unwrap().0.built, 1);
+    assert_eq!(
+        t.placed(&f.db, &overlay, rules(), &env.job)
+            .unwrap()
+            .0
+            .built,
+        1
+    );
     assert!(matches!(t.state, State::Placed(_)));
-    assert_eq!(t.placed(&f.db, &overlay, rules(), &env.job).unwrap().0.built, 1);
+    assert_eq!(
+        t.placed(&f.db, &overlay, rules(), &env.job)
+            .unwrap()
+            .0
+            .built,
+        1
+    );
     t.gain(&f.db, &env).unwrap();
     assert!(matches!(t.state, State::Gain(_)));
 }
@@ -725,7 +737,9 @@ fn a_gain_value_is_not_reused_across_a_step() {
     let f = fixture();
     let (mut an, mut env) = (Analyses::new(), env());
     let key = crate::TimingKey::of(&env).unwrap();
-    let mut l = an.lease::<Timing>(&f.db, &mut env, (), key.clone()).unwrap();
+    let mut l = an
+        .lease::<Timing>(&f.db, &mut env, (), key.clone())
+        .unwrap();
     let notes = l.gain(&f.db, &env).unwrap().notes().to_vec();
     assert!(notes.iter().all(|n| n.code().as_str() != "APP1439"));
     an.give_back(&f.db, l);
@@ -763,7 +777,10 @@ fn a_rules_read_on_an_unplaced_netlist_times_with_the_tables_not_the_gain_model(
         guard.ready().wns_tns(El::Late).0
     };
     let mut gain = Timing::new(&f.db, &env).unwrap();
-    assert_eq!(wns(gain.gain(&f.db, &env).unwrap().timer_mut()), Some(734.0));
+    assert_eq!(
+        wns(gain.gain(&f.db, &env).unwrap().timer_mut()),
+        Some(734.0)
+    );
     let mut t = Timing::new(&f.db, &env).unwrap();
     let (p, _) = t.placed(&f.db, &at, rules(), &env.job).unwrap();
     assert_eq!(wns(p.timer()), Some(769.5));

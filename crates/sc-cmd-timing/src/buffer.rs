@@ -45,8 +45,8 @@ use sc_opt::HierState;
 use sc_opt::buffers::buffer_list;
 use sc_opt::trial::trial_placement;
 use sc_synth::stats::{NetlistStats, netlist_stats};
-use sc_timing::stage::StageWire;
 use sc_timing::drc::DrcNets;
+use sc_timing::stage::StageWire;
 use sc_timing::{Rules, Timing, TimingKey};
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {

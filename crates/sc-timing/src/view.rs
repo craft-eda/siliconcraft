@@ -746,7 +746,11 @@ impl PlacedView {
     /// # Errors
     /// As `Timer::drc_ready`.
     pub fn design_rules(&mut self, nets: DrcNets) -> Result<DrcReport, Diagnostic> {
-        Ok(self.timer.drc_ready(Scenario(0))?.ready().design_rules(nets))
+        Ok(self
+            .timer
+            .drc_ready(Scenario(0))?
+            .ready()
+            .design_rules(nets))
     }
 }
 
