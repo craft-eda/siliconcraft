@@ -556,10 +556,10 @@ fn each_trial_map_leases_its_provider_and_drops_it_after_its_times_are_read() {
     let mut c = marked(&sdc(400), true);
     let out = datapath(&mut c, 1);
     assert_eq!(out["trials"], 2, "{out}");
-    let s = stats(&c, "netlist_timing");
+    let s = stats(&c, "timing");
     assert_eq!(s.builds, 2, "{s:?}");
     assert!(
-        !c.env.analyses.held().contains(&"netlist_timing"),
+        !c.env.analyses.held().contains(&"timing"),
         "{:?}",
         c.env.analyses.held()
     );
@@ -578,7 +578,7 @@ fn a_failed_step_drops_the_provider_of_its_trial() {
             Ok(_) => break,
             Err(_) => {
                 assert!(
-                    !c.env.analyses.held().contains(&"netlist_timing"),
+                    !c.env.analyses.held().contains(&"timing"),
                     "budget {budget}: {:?}",
                     c.env.analyses.held()
                 );
