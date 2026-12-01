@@ -27,8 +27,6 @@ mod repair;
 pub mod size_input;
 mod source;
 mod timing_repair;
-mod timing_stage;
-mod timing_swap;
 mod trial_def;
 
 /// The stage estimates of `opt.repair_timing` for the agreement tests of the crate.

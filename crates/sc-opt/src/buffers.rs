@@ -1,14 +1,21 @@
 //! The buffers `opt.buffer` may insert.
 
 use sc_api::diag::Diagnostic;
+use sc_buffer::BufferCell;
+use sc_core::geom::Point;
 use sc_core::id::LibCellId;
 use sc_db::LibSet;
 use sc_db::library::{Master, Site};
 use sc_synth::DontUse;
+use sc_timing::Timer;
+use sc_timing::drc::{DrcReady, GenericLimits};
+use sc_timing::stage::{BufferTiming, pin_offset};
 
 use crate::edit::buffer_pins;
 
-use crate::codes::{NO_BUFFER, NOT_A_BUFFER, NOT_A_CELL, SKIP_BUFFER_SITES};
+use crate::codes::{
+    NO_BUFFER, NOT_A_BUFFER, NOT_A_CELL, SKIP_BUFFER_AREA, SKIP_BUFFER_SITES, SKIP_BUFFER_TIMING,
+};
 
 /// Why a buffer is left out of the list, if it is.
 fn excluded(m: &Master, dont_use: &DontUse) -> Option<&'static str> {
@@ -143,4 +150,174 @@ pub fn site_widths(libs: &LibSet, cells: &[LibCellId]) -> (Vec<(LibCellId, u32)>
         }
     }
     (kept, notes)
+}
+
+/// The buffers that may be inserted, with what the timer knows of them.
+pub struct Buf {
+    pub cell: LibCellId,
+    pub name: String,
+    pub area: f64,
+    pub timing: BufferTiming,
+    /// Where its input and output pins are from the place of the cell (`stage::pin_offset`).
+    pub in_off: Point,
+    pub out_off: Point,
+}
+
+/// A cell of the buffer list with what the library and the timer know of it.
+pub struct Cand {
+    pub cell: LibCellId,
+    pub name: String,
+    pub area: Option<f64>,
+    pub timing: Option<BufferTiming>,
+    /// Where its input and output pins are from the place of the cell (`stage::pin_offset`),
+    /// (0, 0) without `timing`.
+    pub offs: (Point, Point),
+}
+
+/// The buffers that may be used, in list order, and a note for each cell left out: one without
+/// a buffer arc for the timer (`OPT0029`) or without an area (`OPT0030`).
+#[must_use]
+pub fn usable(cands: Vec<Cand>) -> (Vec<Buf>, Vec<Diagnostic>) {
+    let mut bufs = Vec::new();
+    let mut notes = Vec::new();
+    for c in cands {
+        match (c.timing, c.area) {
+            (Some(timing), Some(area)) => {
+                bufs.push(Buf {
+                    cell: c.cell,
+                    name: c.name,
+                    area,
+                    in_off: c.offs.0,
+                    out_off: c.offs.1,
+                    timing,
+                });
+            }
+            (None, _) => notes.push(Diagnostic::new(
+                SKIP_BUFFER_TIMING,
+                format!(
+                    "buffer `{}` is left out: the timer has no buffer arc for it (one input, \
+                     one output, one positive unate combinational arc)",
+                    c.name
+                ),
+            )),
+            (_, None) => notes.push(Diagnostic::new(
+                SKIP_BUFFER_AREA,
+                format!(
+                    "buffer `{}` is left out: the library gives it no area",
+                    c.name
+                ),
+            )),
+        }
+    }
+    (bufs, notes)
+}
+
+/// The buffers that may be inserted this round: the cells of `ids` the timer sees as buffers.
+pub fn buffer_list(tm: &Timer, libs: &LibSet, ids: &[LibCellId]) -> (Vec<Buf>, Vec<Diagnostic>) {
+    usable(
+        ids.iter()
+            .map(|&c| {
+                let m = libs.master(c);
+                let timing = tm.buffer_timing(sc_timing::Scenario(0), c);
+                let off = |p: u16| pin_offset(m, usize::from(p));
+                Cand {
+                    cell: c,
+                    name: m.name.clone(),
+                    area: m.area_um2,
+                    offs: timing.map_or_else(Default::default, |t| (off(t.in_pin), off(t.out_pin))),
+                    timing,
+                }
+            })
+            .collect(),
+    )
+}
+
+#[must_use]
+pub fn cells_of(
+    tm: &DrcReady<'_>,
+    g: &GenericLimits,
+    bufs: &[Buf],
+    widths: &[u32],
+    only: Option<&[usize]>,
+) -> Vec<BufferCell> {
+    let inf = |v: Option<f64>| v.unwrap_or(f64::INFINITY);
+    let make = |i: usize| {
+        let b = &bufs[i];
+        let li = tm.pin_limits(g, b.cell, b.timing.in_pin);
+        let lo = tm.pin_limits(g, b.cell, b.timing.out_pin);
+        BufferCell {
+            cell: b.cell,
+            name: b.name.clone(),
+            area_um2: b.area,
+            in_cap_ff: b.timing.in_cap_ff,
+            in_fanout: b.timing.in_fanout_load.unwrap_or(1.0),
+            in_max_trans: inf(li.max_transition),
+            out_max_cap: inf(lo.max_cap),
+            out_max_fanout: inf(lo.max_fanout),
+            out_max_trans: inf(lo.max_transition),
+            in_off: b.in_off,
+            out_off: b.out_off,
+            width_sites: widths[i],
+        }
+    };
+    match only {
+        Some(ix) => ix.iter().map(|&i| make(i)).collect(),
+        None => (0..bufs.len()).map(make).collect(),
+    }
+}
+
+/// The width of `cell` in whole placement sites; `None` when the cell has no site, a site of no
+/// width, or a width that is not a whole number of site widths (no rounding, and a database unit
+/// is never a site).
+#[must_use]
+pub fn sites_of(libs: &LibSet, cell: LibCellId) -> Option<u32> {
+    width_in_sites(libs.master(cell), libs.sites())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn timing() -> BufferTiming {
+        BufferTiming {
+            in_pin: 0,
+            out_pin: 1,
+            in_cap_ff: 1.0,
+            in_fanout_load: None,
+        }
+    }
+
+    fn cand(id: u32, name: &str, area: Option<f64>, t: Option<BufferTiming>) -> Cand {
+        Cand {
+            cell: LibCellId::new(id),
+            name: name.to_owned(),
+            area,
+            timing: t,
+            offs: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_buffer_without_timing_or_area_is_left_out_with_a_note() {
+        let (bufs, notes) = usable(vec![
+            cand(0, "ok", Some(2.0), Some(timing())),
+            cand(1, "no_arc", Some(2.0), None),
+            cand(2, "no_area", None, Some(timing())),
+            cand(3, "ok2", Some(3.0), Some(timing())),
+        ]);
+        let names: Vec<_> = bufs.iter().map(|b| b.name.as_str()).collect();
+        assert_eq!(names, ["ok", "ok2"]);
+        let codes: Vec<_> = notes.iter().map(|n| n.code().as_str()).collect();
+        assert_eq!(codes, ["OPT0029", "OPT0030"]);
+        assert!(
+            notes[0].message.contains("`no_arc`"),
+            "{}",
+            notes[0].message
+        );
+        assert!(
+            notes[1].message.contains("`no_area`"),
+            "{}",
+            notes[1].message
+        );
+    }
 }

@@ -5,22 +5,22 @@
 //! of a round are read in parallel, one unit per stage. The cost of a stage is its net (the
 //! sinks, their slack and the limits of the net) and the net of its fan-in stage.
 
+use crate::setup::{
+    CellData, Cells, Class, FanIn, Limits, NetRef, Next, PinData, Side, Sink, Stage,
+};
 use sc_api::diag::Diagnostic;
 use sc_buffer::{StageDetail, StageSink};
 use sc_core::geom::Point;
 use sc_core::id::{InstId, LibCellId, NetId, PortId};
 use sc_db::library::PinDirection;
 use sc_db::{Design, LibSet, PlaceStatus, PlacementView};
-use sc_opt::setup::{
-    CellData, Cells, Class, FanIn, Limits, NetRef, Next, PinData, Side, Sink, Stage,
-};
 use sc_timing::drc::{DrcIndex, DrcReady, GenericLimits, NetKind, NetLimits, SinkLimit};
 use sc_timing::path::PointKind;
 use sc_timing::types::{El, VertexId};
 use sc_timing::{Path, TimingReady};
 
 /// What a stage is read from.
-pub(super) struct Reader<'a> {
+pub struct Reader<'a> {
     pub tr: TimingReady<'a>,
     pub drc: DrcReady<'a>,
     pub ix: &'a DrcIndex<'a>,
@@ -35,7 +35,8 @@ pub(super) struct Reader<'a> {
 }
 
 /// The pin vertices of a path, from the start to the endpoint.
-pub(super) fn pins(path: &Path) -> Vec<VertexId> {
+#[must_use]
+pub fn pins(path: &Path) -> Vec<VertexId> {
     path.points
         .iter()
         .filter(|p| p.kind == PointKind::Pin)
@@ -44,7 +45,8 @@ pub(super) fn pins(path: &Path) -> Vec<VertexId> {
 }
 
 /// The edge (0 rise, 1 fall) at each pin of a path, parallel to [`pins`].
-pub(super) fn edges(path: &Path) -> Vec<usize> {
+#[must_use]
+pub fn edges(path: &Path) -> Vec<usize> {
     path.points
         .iter()
         .filter(|p| p.kind == PointKind::Pin)
@@ -55,7 +57,7 @@ pub(super) fn edges(path: &Path) -> Vec<usize> {
 /// A stage of a path as three positions in the pin list: the input pin of the driver, its output
 /// pin and the next pin, the sink the path goes on to.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Req {
+pub struct Req {
     pub input: usize,
     pub output: usize,
     pub sink: usize,
@@ -82,7 +84,8 @@ impl Reader<'_> {
 
     /// The stages of a path in order: every output pin of a leaf cell that is entered through an
     /// input pin of the same cell and followed by a pin.
-    pub(super) fn requests(&self, pv: &[VertexId]) -> Vec<Req> {
+    #[must_use]
+    pub fn requests(&self, pv: &[VertexId]) -> Vec<Req> {
         let mut out = Vec::new();
         for j in 1..pv.len().saturating_sub(1) {
             let (Some((io, _)), Some((ii, _))) = (
@@ -135,7 +138,7 @@ fn sink_trans(nl: &NetLimits) -> f64 {
 }
 
 /// What the cell data of a stage needs besides the stage.
-pub(super) struct Extra {
+pub struct Extra {
     /// The graph net the driver drives.
     pub flat: u32,
     /// The graph nets on the input pins of the driver, ascending, without repeats.
@@ -156,7 +159,7 @@ pub(super) struct Extra {
 }
 
 /// What the setup time of a flop is read from (the data slews come from the stages).
-pub(super) struct SetupRead {
+pub struct SetupRead {
     /// The data pin of the cell.
     pub d_pin: u16,
     /// The late clock slew at the clock pin of the stage in ps.
@@ -164,7 +167,7 @@ pub(super) struct SetupRead {
 }
 
 /// An input pin of a stage's driver.
-pub(super) struct InPin {
+pub struct InPin {
     pub pin: sc_core::id::PinId,
     /// The index of the pin among the pins of the cell.
     pub lib_pin: u16,
@@ -176,7 +179,7 @@ pub(super) struct InPin {
 }
 
 /// The result of reading one stage.
-pub(super) enum Read {
+pub enum Read {
     /// A stage that is not a plain data stage, with its class.
     Left(Class),
     /// A stage the timer cannot describe (no place, no limits, a sink off the net).
@@ -188,14 +191,8 @@ pub(super) enum Read {
 impl Reader<'_> {
     /// Reads the stage `rq` of `path` with the index `id`.
     #[allow(clippy::too_many_lines, reason = "one read of a stage in order")]
-    pub(super) fn stage(
-        &self,
-        id: u32,
-        path: &Path,
-        pv: &[VertexId],
-        pe: &[usize],
-        rq: Req,
-    ) -> Read {
+    #[must_use]
+    pub fn stage(&self, id: u32, path: &Path, pv: &[VertexId], pe: &[usize], rq: Req) -> Read {
         let d = self.design;
         let (Some((inst, out)), Some((_, inp))) = (
             self.leaf(pv[rq.output], PinDirection::Output),
@@ -584,7 +581,7 @@ impl Reader<'_> {
 }
 
 /// The cell data of the candidates of one stage.
-pub(super) struct StageCells<'a> {
+pub struct StageCells<'a> {
     pub rd: &'a Reader<'a>,
     pub extra: &'a Extra,
 }

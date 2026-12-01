@@ -75,10 +75,11 @@ use serde::{Deserialize, Serialize};
 use super::buffer::step_dbu;
 use super::drc_view::{Ready, TimerCfg, knobs as timer_knobs};
 use super::remove_guard;
-use super::repair::{apply_placed, buffer_list};
-use super::source::{Buf, Skip, Source};
+use super::repair::apply_placed;
+use super::source::{Skip, Source};
 use sc_kernel::fail;
 use sc_opt::HierState;
+use sc_opt::buffers::{Buf, buffer_list, cells_of, sites_of};
 use sc_timing::StepTimers;
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
@@ -603,46 +604,6 @@ impl Setup {
     fn cells(&self, tm: &sc_timing::drc::DrcReady<'_>, g: &GenericLimits) -> Vec<BufferCell> {
         cells_of(tm, g, &self.bufs, &self.widths, Some(&self.fast))
     }
-}
-
-pub(super) fn cells_of(
-    tm: &sc_timing::drc::DrcReady<'_>,
-    g: &GenericLimits,
-    bufs: &[Buf],
-    widths: &[u32],
-    only: Option<&[usize]>,
-) -> Vec<BufferCell> {
-    let inf = |v: Option<f64>| v.unwrap_or(f64::INFINITY);
-    let make = |i: usize| {
-        let b = &bufs[i];
-        let li = tm.pin_limits(g, b.cell, b.timing.in_pin);
-        let lo = tm.pin_limits(g, b.cell, b.timing.out_pin);
-        BufferCell {
-            cell: b.cell,
-            name: b.name.clone(),
-            area_um2: b.area,
-            in_cap_ff: b.timing.in_cap_ff,
-            in_fanout: b.timing.in_fanout_load.unwrap_or(1.0),
-            in_max_trans: inf(li.max_transition),
-            out_max_cap: inf(lo.max_cap),
-            out_max_fanout: inf(lo.max_fanout),
-            out_max_trans: inf(lo.max_transition),
-            in_off: b.in_off,
-            out_off: b.out_off,
-            width_sites: widths[i],
-        }
-    };
-    match only {
-        Some(ix) => ix.iter().map(|&i| make(i)).collect(),
-        None => (0..bufs.len()).map(make).collect(),
-    }
-}
-
-/// The width of `cell` in whole placement sites; `None` when the cell has no site, a site of no
-/// width, or a width that is not a whole number of site widths (no rounding, and a database unit
-/// is never a site).
-pub(super) fn sites_of(libs: &LibSet, cell: LibCellId) -> Option<u32> {
-    sc_opt::width_in_sites(libs.master(cell), libs.sites())
 }
 
 /// The tree of stages of the old tree.

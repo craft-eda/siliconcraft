@@ -4,7 +4,7 @@
 //! A pass is one commit and its judgement. It reads the setup-violating endpoints (slack below
 //! `opt.repair_timing.setup_margin`), worst first, walks the worst path of the endpoint of the
 //! pass in parallel on the read view of the timer (`TimingReady`), reads the stages of the path
-//! in parallel (one unit per stage, `timing_stage.rs`), takes the candidates of `sc_opt::setup`
+//! in parallel (one unit per stage, `sc_opt::engine::read`), takes the candidates of `sc_opt::setup`
 //! (resizes; the worst-slack phase also the split of a load and, with `swap_pins`, the swap of
 //! two input pins) and keeps the best candidate of a
 //! stage and [`MOVES_PER_PATH`] of the path. A stage on several paths belongs to the worst of
@@ -96,11 +96,12 @@ pub(crate) use hold::HoldOut;
 use super::buffer::undo_commits;
 use super::drc_view::TimerCfg;
 use super::place_changed::{ChangedPlaced, emit_moves, place_cells, require_legal, stats};
-use super::timing_stage::{Read, Reader, StageCells, edges, pins};
-use super::timing_swap::{SwapPlan, best_swap};
 use sc_kernel::fail;
 use sc_opt::HierState;
+use sc_opt::buffers::{buffer_list, cells_of, sites_of};
+use sc_opt::engine::read::{Extra, Read, Reader, Req, StageCells, edges, pins};
 use sc_opt::pass_placer::{Moved, PassPlacer, manhattan};
+use sc_opt::swap::{SwapPlan, best_swap};
 use sc_timing::StepTimers;
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
@@ -893,7 +894,7 @@ fn site_um2(libs: &sc_db::LibSet) -> Option<f64> {
 fn split_plan(
     design: &sc_db::Design,
     stage: &sc_opt::setup::Stage,
-    extra: &super::timing_stage::Extra,
+    extra: &Extra,
     sinks: &[u32],
     buffer: LibCellId,
     at: sc_core::geom::Point,
@@ -983,7 +984,7 @@ fn propose(
         .map(|p| p.as_ref().map(edges).unwrap_or_default())
         .collect();
     let mut seen: BTreeSet<u32> = BTreeSet::new();
-    let mut work: Vec<(usize, super::timing_stage::Req)> = Vec::new();
+    let mut work: Vec<(usize, Req)> = Vec::new();
     for (pi, pv) in pvs.iter().enumerate() {
         for rq in rd.requests(pv) {
             if seen.insert(pv[rq.output].0) {
@@ -1004,12 +1005,12 @@ fn propose(
     let (bufs, widths) = if inp.buffers.is_empty() {
         (Vec::new(), Vec::new())
     } else {
-        let (bufs, _) = super::repair::buffer_list(tr.timer(), libs, inp.buffers);
+        let (bufs, _) = buffer_list(tr.timer(), libs, inp.buffers);
         // A buffer whose width is no whole number of sites has no width for the cost of the
         // dynamic program; a split does not use that cost, so it takes the width of one site.
         let widths: Vec<u32> = bufs
             .iter()
-            .map(|b| super::rebuffer::sites_of(libs, b.cell).unwrap_or(1))
+            .map(|b| sites_of(libs, b.cell).unwrap_or(1))
             .collect();
         (bufs, widths)
     };
@@ -1030,7 +1031,7 @@ fn propose(
                 let blist = if bufs.is_empty() || !rewire {
                     Vec::new()
                 } else {
-                    super::rebuffer::cells_of(&drc, &extra.nl.generic, &bufs, &widths, None)
+                    cells_of(&drc, &extra.nl.generic, &bufs, &widths, None)
                 };
                 let env = Env {
                     model: &model,

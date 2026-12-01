@@ -13,8 +13,9 @@ use sc_timing::stage::StageWire;
 use sc_timing::types::El;
 use sc_timing::{Scenario, Timer};
 
-use super::timing_stage::{Read, Reader, StageCells, edges, pins};
-use super::timing_swap::best_swap;
+use sc_opt::buffers::{buffer_list, cells_of, sites_of};
+use sc_opt::engine::read::{Read, Reader, StageCells, edges, pins};
+use sc_opt::swap::best_swap;
 
 /// What a read of the stages asks for.
 #[derive(Clone, Debug)]
@@ -121,10 +122,10 @@ pub fn proposals(
             "the library set has no core site",
         ));
     };
-    let (bufs, _) = super::repair::buffer_list(tr.timer(), libs, &o.buffers);
+    let (bufs, _) = buffer_list(tr.timer(), libs, &o.buffers);
     let widths: Vec<u32> = bufs
         .iter()
-        .map(|b| super::rebuffer::sites_of(libs, b.cell).unwrap_or(1))
+        .map(|b| sites_of(libs, b.cell).unwrap_or(1))
         .collect();
     let dirs = Dirs::new();
     let mut seen = BTreeSet::new();
@@ -145,7 +146,7 @@ pub fn proposals(
         let blist = if bufs.is_empty() {
             Vec::new()
         } else {
-            super::rebuffer::cells_of(&drc, &extra.nl.generic, &bufs, &widths, None)
+            cells_of(&drc, &extra.nl.generic, &bufs, &widths, None)
         };
         let env = Env {
             model: &model,

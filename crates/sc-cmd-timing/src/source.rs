@@ -7,14 +7,13 @@ use std::collections::HashMap;
 use sc_api::diag::Diagnostic;
 use sc_buffer::{BufferCell, BuildKnobs, DriverIn, Src, StageModel, Term};
 use sc_core::geom::Point;
-use sc_core::id::{LibCellId, NetId};
+use sc_core::id::NetId;
 use sc_core::names::NameLookup;
 use sc_db::{Design, HierRecord, LibSet, PlaceStatus, PortDir};
-use sc_opt::codes::{SKIP_BUFFER_AREA, SKIP_BUFFER_TIMING};
+use sc_opt::buffers::Buf;
 use sc_opt::{Entry, Hier, Link, NetInput, SegError, SegInput, Segments};
 use sc_timing::codes::PIN_UNPLACED;
 use sc_timing::drc::{GenericLimits, NetKind, NetLimits};
-use sc_timing::stage::BufferTiming;
 
 use super::drc_view::Ready;
 
@@ -53,65 +52,6 @@ impl NetJob {
             .map(|s| (s.sinks.len() + s.pins.len() + s.ports.len()) as u64)
             .sum()
     }
-}
-
-/// The buffers that may be inserted, with what the timer knows of them.
-pub(super) struct Buf {
-    pub cell: LibCellId,
-    pub name: String,
-    pub area: f64,
-    pub timing: BufferTiming,
-    /// Where its input and output pins are from the place of the cell (`stage::pin_offset`).
-    pub in_off: Point,
-    pub out_off: Point,
-}
-
-/// A cell of the buffer list with what the library and the timer know of it.
-pub(super) struct Cand {
-    pub cell: LibCellId,
-    pub name: String,
-    pub area: Option<f64>,
-    pub timing: Option<BufferTiming>,
-    /// Where its input and output pins are from the place of the cell (`stage::pin_offset`),
-    /// (0, 0) without `timing`.
-    pub offs: (Point, Point),
-}
-
-/// The buffers that may be used, in list order, and a note for each cell left out: one without
-/// a buffer arc for the timer (`OPT0029`) or without an area (`OPT0030`).
-pub(super) fn usable(cands: Vec<Cand>) -> (Vec<Buf>, Vec<Diagnostic>) {
-    let mut bufs = Vec::new();
-    let mut notes = Vec::new();
-    for c in cands {
-        match (c.timing, c.area) {
-            (Some(timing), Some(area)) => {
-                bufs.push(Buf {
-                    cell: c.cell,
-                    name: c.name,
-                    area,
-                    in_off: c.offs.0,
-                    out_off: c.offs.1,
-                    timing,
-                });
-            }
-            (None, _) => notes.push(Diagnostic::new(
-                SKIP_BUFFER_TIMING,
-                format!(
-                    "buffer `{}` is left out: the timer has no buffer arc for it (one input, \
-                     one output, one positive unate combinational arc)",
-                    c.name
-                ),
-            )),
-            (_, None) => notes.push(Diagnostic::new(
-                SKIP_BUFFER_AREA,
-                format!(
-                    "buffer `{}` is left out: the library gives it no area",
-                    c.name
-                ),
-            )),
-        }
-    }
-    (bufs, notes)
 }
 
 /// What a net is read from.
@@ -523,53 +463,5 @@ impl Source<'_> {
             knobs,
             root_stage: self.root_stage,
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn timing() -> BufferTiming {
-        BufferTiming {
-            in_pin: 0,
-            out_pin: 1,
-            in_cap_ff: 1.0,
-            in_fanout_load: None,
-        }
-    }
-
-    fn cand(id: u32, name: &str, area: Option<f64>, t: Option<BufferTiming>) -> Cand {
-        Cand {
-            cell: LibCellId::new(id),
-            name: name.to_owned(),
-            area,
-            timing: t,
-            offs: Default::default(),
-        }
-    }
-
-    #[test]
-    fn a_buffer_without_timing_or_area_is_left_out_with_a_note() {
-        let (bufs, notes) = usable(vec![
-            cand(0, "ok", Some(2.0), Some(timing())),
-            cand(1, "no_arc", Some(2.0), None),
-            cand(2, "no_area", None, Some(timing())),
-            cand(3, "ok2", Some(3.0), Some(timing())),
-        ]);
-        let names: Vec<_> = bufs.iter().map(|b| b.name.as_str()).collect();
-        assert_eq!(names, ["ok", "ok2"]);
-        let codes: Vec<_> = notes.iter().map(|n| n.code().as_str()).collect();
-        assert_eq!(codes, ["OPT0029", "OPT0030"]);
-        assert!(
-            notes[0].message.contains("`no_arc`"),
-            "{}",
-            notes[0].message
-        );
-        assert!(
-            notes[1].message.contains("`no_area`"),
-            "{}",
-            notes[1].message
-        );
     }
 }

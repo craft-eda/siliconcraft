@@ -46,7 +46,8 @@ use serde::Serialize;
 
 use super::buffer_rows::Rows;
 use super::drc_view::{DrcCounts, Ready, TimerCfg};
-use super::source::{Buf, NetJob, Source};
+use super::source::{NetJob, Source};
+use sc_opt::buffers::{Buf, buffer_list};
 use sc_timing::stage::{StageCalc, StageWire};
 
 /// What drives a flat net, for the rule that a driver gets a tree once.
@@ -873,30 +874,6 @@ fn counts_text(c: DrcCounts) -> String {
     format!(
         "{} capacitance, {} transition, {} fanout",
         c.capacitance, c.transition, c.fanout
-    )
-}
-
-/// The buffers that may be inserted this round: the cells of `ids` the timer sees as buffers.
-pub(super) fn buffer_list(
-    tm: &Timer,
-    libs: &LibSet,
-    ids: &[LibCellId],
-) -> (Vec<Buf>, Vec<Diagnostic>) {
-    super::source::usable(
-        ids.iter()
-            .map(|&c| {
-                let m = libs.master(c);
-                let timing = tm.buffer_timing(sc_timing::Scenario(0), c);
-                let off = |p: u16| sc_timing::stage::pin_offset(m, usize::from(p));
-                super::source::Cand {
-                    cell: c,
-                    name: m.name.clone(),
-                    area: m.area_um2,
-                    offs: timing.map_or_else(Default::default, |t| (off(t.in_pin), off(t.out_pin))),
-                    timing,
-                }
-            })
-            .collect(),
     )
 }
 

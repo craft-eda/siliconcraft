@@ -37,13 +37,12 @@ use super::drc_view::{DrcCounts, Ready, TimerCfg, knobs as timer_knobs};
 use super::place_changed::{ChangedPlaced, place_changed};
 use super::recover::{RecoverIn, RecoveryOut, recover};
 use super::remove::{Commit, RemovalOut, inserted, remove_trees};
-use super::repair::{
-    Drv, RepairIn, RepairOut, RepairState, apply_placed, buffer_list, no_tree_why, repair,
-};
-use super::source::{self, NetJob, Skip, Source};
+use super::repair::{Drv, RepairIn, RepairOut, RepairState, apply_placed, no_tree_why, repair};
+use super::source::{NetJob, Skip, Source};
 use super::trial_def;
 use sc_kernel::fail;
 use sc_opt::HierState;
+use sc_opt::buffers::buffer_list;
 use sc_opt::trial::trial_placement;
 use sc_synth::stats::{NetlistStats, netlist_stats};
 use sc_timing::StepTimers;
@@ -1459,7 +1458,7 @@ pub(super) struct StageHit {
 fn stage_nets(
     source: &Source<'_>,
     ix: &sc_timing::drc::DrcIndex<'_>,
-    bufs: &[source::Buf],
+    bufs: &[sc_opt::buffers::Buf],
     model: &dyn sc_buffer::StageModel,
     knobs: &BuildKnobs,
 ) -> Result<Vec<StageHit>, Diagnostic> {

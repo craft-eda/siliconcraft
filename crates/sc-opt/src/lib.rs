@@ -20,6 +20,7 @@ pub mod buffered;
 pub mod buffers;
 pub mod codes;
 pub mod edit;
+pub mod engine;
 pub mod guard;
 pub mod hier_state;
 pub mod hooks;
