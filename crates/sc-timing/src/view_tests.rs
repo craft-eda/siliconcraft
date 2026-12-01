@@ -578,6 +578,52 @@ fn a_given_knob_the_regime_fixes_is_app1439_of_every_view() {
     assert_eq!(fixes(&p), want, "the notes survive a sync");
 }
 
+/// A root net that an instance of another module reads leaves the module: the sinks behind
+/// the instance, in the flat net, count for its required time and load. `top` holds `u1 =
+/// INV(a)` and the instance `s` of `sub`, which holds `g = INV(i)` and drives `y`; `n1` is read
+/// by `s` only, so without the module-instance rule it has no sink.
+#[test]
+fn a_root_net_read_by_a_module_instance_has_the_sinks_behind_it() {
+    let mut db = Db::new();
+    let mut t = db.begin();
+    t.set_libs(libs()).unwrap();
+    let top = t.add_module("top");
+    t.set_top(Some(top)).unwrap();
+    let sub = t.add_module("sub");
+    let port = |t: &mut Txn<'_>, m: ModuleId, name: &str, dir: PortDir| {
+        let n = t.add_net(name, m).unwrap();
+        let p = t.add_port(m, name, None, dir).unwrap();
+        t.connect_port(p, Some(n)).unwrap();
+        n
+    };
+    let i = port(&mut t, sub, "i", PortDir::Input);
+    let o = port(&mut t, sub, "o", PortDir::Output);
+    leaf(&mut t, sub, "g", "INV", &[("A", i), ("Y", o)]);
+    let a = port(&mut t, top, "a", PortDir::Input);
+    port(&mut t, top, "b", PortDir::Input);
+    port(&mut t, top, "clk", PortDir::Input);
+    let y = port(&mut t, top, "y", PortDir::Output);
+    let n1 = t.add_net("n1", top).unwrap();
+    let u1 = leaf(&mut t, top, "u1", "INV", &[("A", a), ("Y", n1)]);
+    let s = t.add_inst("s", top, MasterRef::Module(sub)).unwrap();
+    for (pin, net) in [("i", n1), ("o", y)] {
+        let q = t.add_pin(s, pin).unwrap();
+        t.connect(q, Some(net)).unwrap();
+    }
+    let (cmds, _) = sc_io::sdc::read(SDC.as_bytes(), "t.sdc").unwrap();
+    t.add_constraints("t.sdc", "default", cmds).unwrap();
+    let _ = t.commit("design");
+    let env = env();
+    let mut p = Timing::new(&db, &env).unwrap();
+    let r = p
+        .boundary(top, &[u1], &[Some(a)], &[Some(n1)], &env.job)
+        .unwrap();
+    // The sink is `g/A` (1 fF) behind the instance; `g` drives the 20 fF of `y` in the tree
+    // regime (54 ps), and `y` is required at 1000 - 200.
+    assert_eq!(bits(&r.load_ff), bits(&[1.0]));
+    assert_eq!(bits(&r.required), bits(&[746.0]));
+}
+
 #[test]
 fn a_net_the_timer_lacks_is_tim0824() {
     let f = fixture();

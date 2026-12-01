@@ -302,6 +302,47 @@ fn the_trial_places_pads_as_movable_objects_with_a_note() {
     );
 }
 
+/// The pin of a pad has a location in the trial, so the timer that `timing.predict` and the
+/// reference timer build on the trial overlay (`Timer::new_placed`, wire `steiner`) does not stop
+/// with `TIM0401` on the net of a pad.
+#[test]
+fn a_pad_pin_has_a_location_in_the_trial_and_the_placed_timer_does_not_stop() {
+    use sc_api::knob::Knobs as _;
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let lib = sclib_with_pad(&reg, dir.path(), 40);
+    let mut ctx = session_in(
+        &reg,
+        dir.path(),
+        1200,
+        &lib,
+        "  tpad pad0 (.PAD(in0));\n  tpad pad1 (.PAD(in1));\n",
+    );
+    ctx.env
+        .knobs
+        .insert("timing.wire".into(), KnobValue::Str("steiner".into()));
+    let snap = ctx.db.snapshot();
+    let k = WireTrialKnobs::from_values(&ctx.env.knobs).unwrap();
+    let t = trial_placement(&snap, &k, &mut ctx.env).unwrap();
+    let tk = sc_timing::TimingKnobs::from_values(&ctx.env.knobs).unwrap();
+    let wk = sc_timing::WireKnobs::from_values(&ctx.env.knobs).unwrap();
+    let (mut timer, _) = sc_timing::Timer::new_placed(
+        &snap,
+        &t.overlay,
+        &mut sc_timing::Estimator::new(),
+        &tk,
+        &wk,
+        None,
+        &ctx.env.job,
+    )
+    .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message));
+    timer.update_full(&ctx.env.job).unwrap();
+    let (worst, _) = timer
+        .wns_tns(sc_timing::Scenario(0), sc_timing::El::Late)
+        .unwrap();
+    assert!(worst.is_some_and(f64::is_finite), "worst slack {worst:?}");
+}
+
 /// A pad larger than the trial core is no macro of the legaliser and adds no density: the trial
 /// runs (no `PLC0502`, no `PLC0503`), the pad is a point, and its pin has the location of the
 /// point.
