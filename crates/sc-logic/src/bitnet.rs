@@ -1,0 +1,513 @@
+//! The Bit IR as a network: [`BitNet`] is a module session ([`sc_bit::BitBody`]) with the per-node
+//! state of the algorithms ([`Aux`]), and implements [`Storage`], so every algorithm written over
+//! the storage runs on the rows of a module.
+//!
+//! The trait is implemented here (and not in `sc-bit`) because the trait is `sc-logic`'s: `sc-bit`
+//! is below this crate and does not know it. The two literal types are translated only here: the
+//! session works on raw local literals, the algorithms on [`LocalLit`], with the same encoding.
+//!
+//! What the algorithms see of a module: the constant is id 0, the ids follow the rows of the
+//! module, the cut points (inputs, registers, cell and instance outputs) are the inputs
+//! ([`Storage::input_node`]) and an AND row is an [`Obj::And`]. An XOR row is a leaf of the AND
+//! algorithms ([`Obj::Input`]) that still reads its operands (it is a [`Reader::Gate`] of both and
+//! has a gate in [`Network::gate_of`]); the cascade of `replace` leaves it as it is, so the
+//! XOR rows are the business of the pass that works on them. The outputs are the slots of the
+//! module: port drivers, register controls and data, cell and instance pins and tri-state pins.
+//!
+//! [`BitNet::open`] opens the session and merges the gates that have the same operands as an
+//! earlier gate (lowest id wins) through `replace`; each merge is an edit. The merge is serial
+//! and costs by the duplicates, the rest of the open is parallel (see `sc_bit::BitBody`).
+
+use std::borrow::BorrowMut;
+
+use sc_api::diag::Diagnostic;
+use sc_bit::flat::Par;
+use sc_bit::{BIT0101, BModuleId, BitBody, BitIr, Committed, State, View};
+
+use crate::algo::{AigOps, Edit};
+use crate::inc::IncAig;
+use crate::net::{Gate, Kind};
+use crate::network::{Fanouts, Hashed, LocalLit, Network, OutSlot, Reader, Readers};
+use crate::storage::{Aux, Obj, Prov, Special, Storage};
+use crate::strash::StrashKey;
+
+/// What [`BitNet::open`] did to the duplicates it found.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct OpenReport {
+    /// The gates with the key of an earlier gate.
+    pub duplicates: u32,
+    /// Of those, the gates that were merged into the earlier gate and are dead now.
+    pub merged: u32,
+    /// The gates with equal operands (`x & x`, `x ^ x`) that were replaced by their value.
+    pub ties: u32,
+    /// The gates that stay, because an XOR reads them: the cascade does not rewrite an XOR
+    /// reader. Their other readers moved to the earlier gate.
+    pub kept: u32,
+}
+
+/// The ids checked by one task of the open for [`Aux::topo`].
+const TOPO_BLOCK: u32 = 65_536;
+
+/// A module of the Bit IR as a mutable network.
+#[derive(Clone, Debug)]
+pub struct BitNet<B> {
+    body: BitBody<B>,
+    aux: Aux,
+}
+
+#[inline]
+fn raw(l: LocalLit) -> u32 {
+    l.raw()
+}
+
+#[inline]
+fn lit_of(r: u32) -> LocalLit {
+    LocalLit::from_raw(r)
+}
+
+#[inline]
+fn lit(r: u32) -> LocalLit {
+    LocalLit::from_raw(r)
+}
+
+impl<B: BorrowMut<BitIr>> BitNet<B> {
+    /// Opens a session on module `m`, makes the levels and merges the duplicate gates.
+    ///
+    /// # Errors
+    /// As [`BitBody::open`], and `BIT0101` for a loop through the gates of the module.
+    pub fn open<P: Par>(ir: B, m: BModuleId, par: &P) -> Result<(BitNet<B>, OpenReport), Diagnostic>
+    where
+        B: Sync,
+    {
+        let (body, opened) = BitBody::open(ir, m, par)?;
+        let mut net = BitNet {
+            body,
+            aux: Aux::new(),
+        };
+        let bound = net.body.id_bound();
+        net.aux.grow_to(bound as usize);
+        // the ids are topological when every block of them is (blocks are checked in parallel)
+        let blocks = bound.div_ceil(TOPO_BLOCK) as usize;
+        let ok = par.map(blocks, |b| {
+            let lo = u32::try_from(b).unwrap_or(u32::MAX) * TOPO_BLOCK;
+            net.topological_in(lo, lo.saturating_add(TOPO_BLOCK))
+        });
+        let topo = ok.iter().all(|&b| b);
+        net.settle(topo)?;
+        net.aux.set_topo(topo);
+        let mut report = OpenReport {
+            duplicates: u32::try_from(opened.duplicates.len()).unwrap_or(u32::MAX),
+            ..OpenReport::default()
+        };
+        // a gate over one node twice is the operand (an XOR the constant): replace it first
+        for (t, lit) in opened.ties {
+            if !net.is_live(t) {
+                continue;
+            }
+            if net.num_fanouts(t) > 0 {
+                net.replace(t, lit_of(lit), true);
+            }
+            if net.num_fanouts(t) == 0 {
+                net.remove_unread(t);
+            }
+            report.ties += 1;
+        }
+        for (d, k) in opened.duplicates {
+            if !net.is_live(d) {
+                continue;
+            }
+            if net.num_fanouts(d) > 0 {
+                net.replace(d, LocalLit::new(k, false), true);
+            }
+            if net.num_fanouts(d) == 0 {
+                net.remove_unread(d);
+            }
+            if net.is_live(d) {
+                report.kept += 1;
+            } else {
+                report.merged += 1;
+            }
+        }
+        net.aux.unhashed.clear();
+        Ok((net, report))
+    }
+
+    /// Removes a gate that nothing reads, an XOR too, with the operands that lose their last
+    /// reader.
+    fn remove_unread(&mut self, id: u32) {
+        match self.body.view(id) {
+            View::And(_) => self.delete_node(id),
+            View::Xor(f) => {
+                for x in f {
+                    self.body.reader_remove(x >> 1, sc_bit::fan::pack_gate(id));
+                }
+                self.body.set_state(id, State::Dead);
+                for x in f {
+                    let n = x >> 1;
+                    if self.is_and(n) && self.num_fanouts(n) == 0 {
+                        self.delete_node(n);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The levels and the phase of every node. Serial, and inherently ordered: the level of a
+    /// node is one above its higher operand, so the nodes go in dependency order (a chain as
+    /// long as the depth). When the ids are topological that order is the id order, one pass
+    /// with no stack; else an iterative walk, so a body that is not numbered in topological
+    /// order costs the same.
+    fn settle(&mut self, topo: bool) -> Result<(), Diagnostic> {
+        let n = self.body.id_bound();
+        if topo {
+            // the check of `topo` reads AND rows only: an XOR row with a later operand sends the
+            // body to the walk below
+            let mut ordered = true;
+            for id in 1..n {
+                if let View::And(f) | View::Xor(f) = self.body.view(id) {
+                    if f[0] >> 1 >= id || f[1] >> 1 >= id {
+                        ordered = false;
+                        break;
+                    }
+                    let xor = matches!(self.body.view(id), View::Xor(_));
+                    let p0 = self.phase_real(lit(f[0]));
+                    let p1 = self.phase_real(lit(f[1]));
+                    self.aux.level[id as usize] =
+                        1 + self.level(f[0] >> 1).max(self.level(f[1] >> 1));
+                    self.aux.phase[id as usize] = if xor { p0 ^ p1 } else { p0 & p1 };
+                }
+            }
+            if ordered {
+                return Ok(());
+            }
+        }
+        // 0 not seen, 1 on the stack, 2 done
+        let mut st = vec![0u8; n as usize];
+        let mut stack: Vec<u32> = Vec::new();
+        for root in 1..n {
+            if st[root as usize] == 2 {
+                continue;
+            }
+            stack.push(root);
+            while let Some(&id) = stack.last() {
+                let ops = match self.body.view(id) {
+                    View::And(f) | View::Xor(f) => Some(f),
+                    _ => None,
+                };
+                let Some(f) = ops else {
+                    st[id as usize] = 2;
+                    stack.pop();
+                    continue;
+                };
+                st[id as usize] = 1;
+                let mut waiting = false;
+                for x in f {
+                    let c = (x >> 1) as usize;
+                    match st[c] {
+                        0 => {
+                            stack.push(x >> 1);
+                            waiting = true;
+                        }
+                        1 => {
+                            return Err(Diagnostic::new(
+                                BIT0101,
+                                "the gates of the module make a loop".to_owned(),
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+                if waiting {
+                    continue;
+                }
+                let l = 1 + self.level(f[0] >> 1).max(self.level(f[1] >> 1));
+                let p0 = self.phase_real(lit(f[0]));
+                let p1 = self.phase_real(lit(f[1]));
+                let xor = matches!(self.body.view(id), View::Xor(_));
+                self.aux.level[id as usize] = l;
+                self.aux.phase[id as usize] = if xor { p0 ^ p1 } else { p0 & p1 };
+                st[id as usize] = 2;
+                stack.pop();
+            }
+        }
+        Ok(())
+    }
+
+    /// The session.
+    #[must_use]
+    pub fn body(&self) -> &BitBody<B> {
+        &self.body
+    }
+
+    /// The session, to change.
+    pub fn body_mut(&mut self) -> &mut BitBody<B> {
+        &mut self.body
+    }
+
+    /// The bytes of the structures of the session and of the per-node state, by name, for the
+    /// measurements of peak memory. The IR is not counted (see [`sc_bit::BitIr::column_bytes`]).
+    #[must_use]
+    pub fn footprint(&self) -> Vec<(&'static str, sc_bit::Bytes)> {
+        let mut v: Vec<_> = self.body.footprint().parts().to_vec();
+        v.push(("aux", self.aux.footprint()));
+        v
+    }
+
+    /// The replacements and merges done so far.
+    #[must_use]
+    pub fn edits(&self) -> u64 {
+        self.body.edits()
+    }
+
+    /// Writes the session back to the IR ([`BitBody::commit`]).
+    ///
+    /// # Errors
+    /// `BIT0101` when a buffer or a floating node is left.
+    pub fn commit(self) -> Result<(B, Committed), Diagnostic> {
+        self.body.commit()
+    }
+}
+
+impl<B: BorrowMut<BitIr>> Network for BitNet<B> {
+    #[inline]
+    fn num_inputs(&self) -> u32 {
+        u32::try_from(self.body.leaves().len()).unwrap_or(u32::MAX)
+    }
+
+    #[inline]
+    fn num_ids(&self) -> u32 {
+        self.body.id_bound()
+    }
+
+    #[inline]
+    fn gate_of(&self, node: u32) -> Option<Gate> {
+        match self.body.view(node) {
+            View::And(f) => Some(Gate {
+                kind: Kind::And,
+                fanins: f.map(lit),
+                tag: self.body.tag(node),
+            }),
+            View::Xor(f) => Some(Gate {
+                kind: Kind::Xor,
+                fanins: f.map(lit),
+                tag: self.body.tag(node),
+            }),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    fn fanins(&self, node: u32) -> Option<[LocalLit; 2]> {
+        self.body.fanin_lits(node).map(|f| f.map(lit))
+    }
+
+    #[inline]
+    fn num_outputs(&self) -> u32 {
+        self.body.num_slots()
+    }
+
+    #[inline]
+    fn output(&self, k: u32) -> LocalLit {
+        lit(self.body.driver(k))
+    }
+}
+
+impl<B: BorrowMut<BitIr>> Fanouts for BitNet<B> {
+    #[inline]
+    fn fanouts(&self, node: u32) -> Readers<'_> {
+        Readers::new(self.body.readers(node))
+    }
+
+    #[inline]
+    fn level(&self, node: u32) -> u32 {
+        self.aux.level[node as usize]
+    }
+}
+
+impl<B: BorrowMut<BitIr>> Hashed for BitNet<B> {
+    #[inline]
+    fn hash_lookup(&self, key: &StrashKey) -> Option<LocalLit> {
+        self.body
+            .table_get(&key.raw())
+            .map(|id| LocalLit::new(id, false))
+    }
+}
+
+impl<B: BorrowMut<BitIr>> Storage for BitNet<B> {
+    type Scratch = IncAig;
+
+    #[inline]
+    fn aux(&self) -> &Aux {
+        &self.aux
+    }
+
+    #[inline]
+    fn aux_mut(&mut self) -> &mut Aux {
+        &mut self.aux
+    }
+
+    #[inline]
+    fn input_node(&self, i: u32) -> u32 {
+        self.body.leaves()[i as usize]
+    }
+
+    #[inline]
+    fn obj(&self, id: u32) -> Obj {
+        match self.body.view(id) {
+            View::Const => Obj::Const,
+            View::Leaf | View::Xor(_) => Obj::Input,
+            View::And(f) => Obj::And(f.map(lit)),
+            View::State(State::Buf(l)) => Obj::Buf(lit(l)),
+            View::State(State::Float { buf }) => Obj::Float { buf },
+            View::State(State::Dead) => Obj::Dead,
+        }
+    }
+
+    #[inline]
+    fn abc_id(&self, id: u32) -> u32 {
+        id + self.body.slots_before(id)
+    }
+
+    #[inline]
+    fn tag(&self, id: u32) -> u32 {
+        self.body.tag(id)
+    }
+
+    #[inline]
+    fn prov(&self, id: u32) -> Prov {
+        Prov {
+            tag: self.body.tag(id),
+            origin: self.body.origin(id),
+        }
+    }
+
+    #[inline]
+    fn push_gate(&mut self, kind: Kind, fanins: [LocalLit; 2], prov: Prov) -> u32 {
+        self.aux.push();
+        self.body
+            .push_gate(kind == Kind::Xor, fanins.map(raw), prov.tag, prov.origin)
+    }
+
+    #[inline]
+    fn set_gate(&mut self, id: u32, fanins: [LocalLit; 2]) {
+        self.body.set_fanins(id, fanins.map(raw));
+    }
+
+    #[inline]
+    fn set_state(&mut self, id: u32, state: Special) {
+        self.body.set_state(
+            id,
+            match state {
+                Special::Buf(l) => State::Buf(raw(l)),
+                Special::Float { buf } => State::Float { buf },
+                Special::Dead => State::Dead,
+            },
+        );
+    }
+
+    #[inline]
+    fn fanout_push(&mut self, of: u32, reader: Reader) {
+        self.body.reader_push(of, reader.pack());
+    }
+
+    #[inline]
+    fn fanout_remove(&mut self, of: u32, reader: Reader) {
+        self.body.reader_remove(of, reader.pack());
+    }
+
+    #[inline]
+    fn hash_insert(&mut self, key: &StrashKey, id: u32) {
+        self.body.table_insert(key.raw(), id);
+    }
+
+    #[inline]
+    fn hash_remove(&mut self, key: &StrashKey) {
+        self.body.table_remove(&key.raw());
+    }
+
+    #[inline]
+    fn push_slot(&mut self, driver: LocalLit) -> OutSlot {
+        OutSlot(self.body.push_slot(raw(driver)))
+    }
+
+    #[inline]
+    fn set_driver(&mut self, slot: OutSlot, driver: LocalLit) {
+        self.body.set_driver(slot.0, raw(driver));
+    }
+
+    #[inline]
+    fn note_replace(&mut self, old: u32, new: LocalLit) {
+        self.body.note_replace(old, raw(new));
+    }
+
+    fn permute(&mut self, new_of: &[u32], bound: u32) {
+        self.body.permute(new_of, bound);
+        self.aux.permute(new_of, bound);
+        self.aux.topo = self.topological_in(0, bound);
+    }
+
+    fn begin_rebuild(&self) -> IncAig {
+        let n = self.num_inputs();
+        let mut fresh = IncAig::new(n);
+        for i in 0..n {
+            fresh.set_level(1 + i, self.level(self.input_node(i)));
+        }
+        fresh
+    }
+
+    /// Takes the nodes of an [`IncAig`] built over the inputs of this session in the place of the
+    /// gates: the old gates die at commit, the new ones are rows made now, and the local ids
+    /// start again as in the network that `begin_rebuild` made (the constant, the inputs, the
+    /// gates). Every output slot reads what the output of the same number read in `built`.
+    ///
+    /// # Panics
+    /// When the session has an XOR row (the rebuild is of AND networks) or `built` has a node
+    /// that is not an AND or has another number of outputs.
+    fn commit_rebuild(&mut self, built: IncAig) {
+        let n_in = self.num_inputs();
+        assert!(
+            (1..self.num_ids()).all(|i| !matches!(self.body.view(i), View::Xor(_))),
+            "a rebuild is of AND networks: the session has an XOR row"
+        );
+        assert_eq!(
+            built.num_outputs(),
+            self.num_outputs(),
+            "the rebuilt network has the outputs of the session"
+        );
+        let mut map: Vec<u32> = vec![0; built.num_ids() as usize];
+        for i in 0..n_in {
+            map[(1 + i) as usize] = self.input_node(i);
+        }
+        let conv = |map: &[u32], l: LocalLit| LocalLit::new(map[l.node() as usize], l.is_compl());
+        for b in (1 + n_in)..built.num_ids() {
+            let Obj::And(f) = built.obj(b) else {
+                panic!("the rebuilt network has a node that is not an AND");
+            };
+            let p = Prov::default();
+            let id = self.push_gate(Kind::And, [conv(&map, f[0]), conv(&map, f[1])], p);
+            map[b as usize] = id;
+        }
+        // the final numbering is that of `built`: constant, inputs, gates
+        let mut new_of = vec![u32::MAX; self.num_ids() as usize];
+        new_of[0] = 0;
+        for i in 0..n_in {
+            new_of[self.input_node(i) as usize] = 1 + i;
+        }
+        for b in (1 + n_in)..built.num_ids() {
+            new_of[map[b as usize] as usize] = b;
+        }
+        self.permute(&new_of, built.num_ids());
+        for k in 0..built.num_outputs() {
+            self.body.set_driver(k, raw(built.output(k)));
+        }
+        let rebuilt = self.body.rebuild_fanouts();
+        assert!(
+            rebuilt.is_ok(),
+            "the operands of the session are rows of its module"
+        );
+        let fallbacks = self.aux.reverse_fallbacks;
+        self.aux = built.aux().clone();
+        self.aux.reverse_fallbacks += fallbacks;
+    }
+}

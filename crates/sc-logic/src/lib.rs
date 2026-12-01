@@ -28,6 +28,7 @@
 
 pub mod algo;
 pub mod balance;
+pub mod bitnet;
 pub mod cut;
 pub mod dar;
 mod dar_balance;
@@ -63,6 +64,7 @@ pub mod window;
 pub use algo::aigpkg::AigPackage;
 pub use algo::{AigOps, Edit};
 pub use balance::{BalanceParams, balance, depth, levels};
+pub use bitnet::{BitNet, OpenReport};
 pub use fraig::{FraigParams, fraig};
 pub use functional_reduction::{FrParams, FrStats, functional_reduction};
 pub use net::{Gate, Kind, NetError, Prices, Xag, from_aig, isomorphic};

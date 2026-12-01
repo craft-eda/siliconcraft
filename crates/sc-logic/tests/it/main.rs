@@ -9,6 +9,7 @@
 )]
 
 mod balance;
+mod bitnet;
 mod cut;
 mod dar;
 mod factor;

@@ -1,4 +1,4 @@
-//! The `topo` flag of a network and the reverse levels of a network whose ids are not in
+//! The `topo` flag of a network and the reverse levels of a body whose rows are not in
 //! topological order: the reverse levels of the reverse DFS of ABC equal those of the ordered
 //! network, the flag follows the edits, and the passes agree after a renumber.
 
@@ -8,12 +8,14 @@
     reason = "a failed unwrap is a failed test, and the test networks are small"
 )]
 
+use sc_bit::flat::Serial;
+use sc_bit::{BModuleId, BitIr, Lit};
 use sc_logic::inc::IncAig;
 use sc_logic::prelude::*;
 use sc_logic::refactor::{RefactorParams, refactor_net};
 use sc_logic::resub::{ResubParams, resub_net};
 use sc_logic::rwr::{RewriteParams, from_inc, rewrite_net, to_inc};
-use sc_logic::{LocalLit, from_aig, parity};
+use sc_logic::{BitNet, LocalLit, from_aig, parity};
 
 use super::network::observe;
 
@@ -39,6 +41,37 @@ fn has_chain(inc: &IncAig) -> bool {
         inc.gate_of(i)
             .is_some_and(|g| g.fanins.iter().any(|l| inc.is_and(l.node())))
     })
+}
+
+/// The module of `inc` with its gate rows in reverse order: rows first, operands after.
+fn reversed_module(inc: &IncAig) -> (BitIr, BModuleId) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("m");
+    let mut lits: Vec<Lit> = vec![Lit::FALSE];
+    for i in 0..inc.num_inputs() {
+        lits.push(ir.add_input(m, "i", i).unwrap());
+    }
+    let first = lits.len();
+    let n = inc.num_ids() as usize;
+    lits.resize(n, Lit::FALSE);
+    for k in (first..n).rev() {
+        lits[k] = ir.and(m, Lit::TRUE, Lit::TRUE, None).unwrap();
+    }
+    let conv = |lits: &[Lit], l: LocalLit| {
+        Lit::from_raw(lits[l.node() as usize].raw() ^ u32::from(l.is_compl()))
+    };
+    for k in first..n {
+        let f = inc.gate_of(k as u32).unwrap().fanins;
+        // operand 1 first: a write sorts the pair, and the placeholder is the smallest literal
+        for i in [1, 0] {
+            ir.set_fanin(lits[k].node(), i, conv(&lits, f[i])).unwrap();
+        }
+    }
+    for k in 0..inc.num_outputs() {
+        ir.add_output(m, "o", k, conv(&lits, inc.output(k)))
+            .unwrap();
+    }
+    (ir, m)
 }
 
 fn network(aig: &sc_aiger::Aig) -> Option<IncAig> {
@@ -79,6 +112,73 @@ fn reverse_levels_of_reversed_rows_equal_those_of_the_ordered_network() {
                 "{name} level {id}"
             );
         }
+    }
+    assert!(n >= 10, "{n} inputs");
+}
+
+#[test]
+fn a_session_on_reversed_rows_has_the_reverse_levels_of_incaig_and_renumber_sets_the_flag() {
+    let mut n = 0;
+    for (name, aig) in inputs() {
+        let Some(mut inc) = network(&aig) else {
+            continue;
+        };
+        n += 1;
+        let new_of = reversed(&inc);
+        let (mut ir, m) = reversed_module(&inc);
+        let (mut net, _) = BitNet::open(&mut ir, m, &Serial).unwrap();
+        assert!(
+            !net.aux().topo(),
+            "{name}: the open finds the reversed rows"
+        );
+        net.start_reverse_levels();
+        inc.start_reverse_levels();
+        assert_eq!(net.aux().reverse_fallbacks(), 1, "{name}");
+        for id in 0..inc.num_ids() {
+            assert_eq!(
+                net.required_level(new_of[id as usize]),
+                inc.required_level(id),
+                "{name} node {id}"
+            );
+        }
+        net.stop_reverse_levels();
+        inc.stop_reverse_levels();
+        // after the renumber the two are the same network, and the flag is on again
+        // (the operands of the reversed network are in another order, so its walk from the
+        // outputs numbers the nodes in another order than the ordered network's)
+        let mut twin = inc.clone();
+        twin.permute(&new_of, inc.num_ids());
+        net.renumber();
+        twin.renumber();
+        assert!(net.aux().topo() && twin.aux().topo(), "{name}");
+        // the order of the readers in a list depends on how the rows were read, so the lists
+        // are compared as sets
+        let shape = |s: &dyn Fn(u32) -> (String, Vec<String>, u32)| {
+            (0..twin.num_ids()).map(s).collect::<Vec<_>>()
+        };
+        let of = |o: String, mut f: Vec<String>, l: u32| {
+            f.sort();
+            (o, f, l)
+        };
+        assert_eq!(
+            shape(&|i| of(
+                format!("{:?}", net.obj(i)),
+                net.fanouts(i).iter().map(|r| format!("{r:?}")).collect(),
+                net.level(i)
+            )),
+            shape(&|i| of(
+                format!("{:?}", twin.obj(i)),
+                twin.fanouts(i).iter().map(|r| format!("{r:?}")).collect(),
+                twin.level(i)
+            )),
+            "{name} after renumber"
+        );
+        net.start_reverse_levels();
+        assert_eq!(
+            net.aux().reverse_fallbacks(),
+            1,
+            "{name}: no second fallback"
+        );
     }
     assert!(n >= 10, "{n} inputs");
 }
@@ -188,6 +288,22 @@ fn a_replace_onto_a_newer_gate_clears_the_flag_and_a_renumber_sets_it() {
     assert!(!s.aux().topo(), "h reads a gate with a greater id");
     s.renumber();
     assert!(s.aux().topo());
+
+    // the same on the rows of a module
+    let mut ir = BitIr::new();
+    let m = ir.add_module("m");
+    let [x, y, z] = [0, 1, 2].map(|i| ir.add_input(m, "i", i).unwrap());
+    let a = ir.and(m, x, y, None).unwrap();
+    let h = ir.and(m, a, z, None).unwrap();
+    let b = ir.and(m, y, z, None).unwrap();
+    ir.add_output(m, "o", 0, h).unwrap();
+    ir.add_output(m, "o", 1, b).unwrap();
+    let (mut net, _) = BitNet::open(&mut ir, m, &Serial).unwrap();
+    assert!(net.aux().topo());
+    net.replace(4, LocalLit::new(6, false), true);
+    assert!(!net.aux().topo());
+    net.renumber();
+    assert!(net.aux().topo());
 }
 
 #[test]
@@ -197,4 +313,33 @@ fn a_replace_by_an_older_node_keeps_the_flag() {
     // b is replaced by an input: its readers read an older node
     s.replace(b.node(), older, true);
     assert!(s.aux().topo());
+}
+
+#[test]
+fn the_open_checks_every_block_of_ids() {
+    // 140 000 gates over the inputs only: three blocks of 65 536 ids, none reads a later row
+    let mut ir = BitIr::new();
+    let m = ir.add_module("m");
+    let ins: Vec<Lit> = (0..600).map(|i| ir.add_input(m, "i", i).unwrap()).collect();
+    let mut rows = Vec::new();
+    'outer: for i in 0..ins.len() {
+        for j in i + 1..ins.len() {
+            if rows.len() == 140_000 {
+                break 'outer;
+            }
+            rows.push(ir.and(m, ins[i], ins[j], None).unwrap());
+        }
+    }
+    for (k, r) in rows.iter().enumerate().take(4) {
+        ir.add_output(m, "o", k as u32, *r).unwrap();
+    }
+    let (net, _) = BitNet::open(&mut ir, m, &Serial).unwrap();
+    assert!(net.aux().topo());
+    drop(net);
+    // a row in the last block reads a later row of the module
+    let late = rows[139_990];
+    let later = rows[139_995];
+    ir.set_fanin(late.node(), 1, later).unwrap();
+    let (net, _) = BitNet::open(&mut ir, m, &Serial).unwrap();
+    assert!(!net.aux().topo(), "the violation is in the third block");
 }
