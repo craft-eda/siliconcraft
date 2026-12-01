@@ -11,7 +11,9 @@ workspace = true
 
 [dependencies]
 sc-api = { path = "../sc-api" }
+sc-bit = { path = "../sc-bit" }
 sc-buffer = { path = "../sc-buffer" }
+sc-check = { path = "../sc-check" }
 sc-core = { path = "../sc-core" }
 sc-ctree = { path = "../sc-ctree" }
 sc-db = { path = "../sc-db" }
@@ -20,11 +22,14 @@ sc-kernel = { path = "../sc-kernel" }
 sc-libbuild = { path = "../sc-libbuild", optional = true }
 sc-pins = { path = "../sc-pins" }
 sc-place = { path = "../sc-place" }
+sc-sat = { path = "../sc-sat" }
 sc-steiner = { path = "../sc-steiner" }
 sc-synth = { path = "../sc-synth" }
 sc-testdata = { path = "../sc-testdata", optional = true }
 sc-timing = { path = "../sc-timing" }
+serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { workspace = true }
+schemars = "1.2.3"
 
 # The fixtures of `rewrite::tests` for the tests of `sc-app`.
 [features]
@@ -36,7 +41,6 @@ sc-libbuild = { path = "../sc-libbuild" }
 # The sky130 fixtures of `rewrite::fixtures` for the oracle bench.
 sc-opt = { path = ".", features = ["testing"] }
 sc-testdata = { path = "../sc-testdata" }
-serde = { version = "1.0.229", features = ["derive"] }
 toml = "1.1.7"
 
 [[test]]

@@ -316,7 +316,7 @@ pub(crate) fn trial(
     let _ = t.commit("synth.datapath trial");
     // The timing remap of the flow runs on the trial, so the times are those of the netlist that
     // the flow reaches and not of the first cover (which is slower by the rounds of the remap).
-    sc_cmd_timing::remap_rounds(&mut sc_kernel::Cx {
+    sc_opt::remap::run_rounds(&mut sc_kernel::Cx {
         db: &mut fork,
         env,
     })?;

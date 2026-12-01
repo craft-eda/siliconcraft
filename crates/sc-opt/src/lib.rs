@@ -37,7 +37,6 @@ pub mod rewrite;
 pub mod run;
 pub mod segment;
 pub mod setup;
-pub mod step_model;
 pub mod swap;
 pub mod tree;
 pub mod trial;

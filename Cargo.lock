@@ -5685,7 +5685,9 @@ name = "sc-opt"
 version = "0.0.0"
 dependencies = [
  "sc-api",
+ "sc-bit",
  "sc-buffer",
+ "sc-check",
  "sc-core",
  "sc-ctree",
  "sc-db",
@@ -5696,10 +5698,12 @@ dependencies = [
  "sc-opt",
  "sc-pins",
  "sc-place",
+ "sc-sat",
  "sc-steiner",
  "sc-synth",
  "sc-testdata",
  "sc-timing",
+ "schemars 1.2.3",
  "serde",
  "serde_json",
  "toml",

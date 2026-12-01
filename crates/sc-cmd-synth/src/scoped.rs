@@ -13,7 +13,7 @@ use sc_db::Snapshot;
 use sc_kernel::Ctx;
 use sc_kernel::{Analyses, Lease};
 use sc_opt::remap::exclude_marked;
-use sc_opt::step_model;
+use sc_opt::remap as step_model;
 use sc_synth::codes::SYN0507;
 use sc_synth::net_region::design_gates;
 use sc_synth::rewrite::{
@@ -107,7 +107,7 @@ pub(crate) fn run(
         )));
     };
     let env = &ctx.env;
-    let wire = step_model::wire();
+    let wire = step_model::model_wire();
     let model = CellLine::new(lib_set, lib, map.gain, map.fanout_term);
     let crit = map.scope == "critical";
     let run = RegionRun {
@@ -131,7 +131,7 @@ pub(crate) fn run(
         percent: map.critical_percent,
         range: map.critical_range,
         range_given: env.knobs.is_given("map.critical_range"),
-        model: step_model::NAME.to_owned(),
+        model: step_model::MODEL.to_owned(),
         measured: None,
     };
     #[allow(

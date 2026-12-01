@@ -9,7 +9,7 @@ use sc_api::knob::{KnobValue, KnobValues};
 use sc_core::id::{InstId, NetId};
 use sc_kernel::Analyses;
 use sc_kernel::{Ctx, run_at};
-use sc_opt::step_model;
+use sc_opt::remap as step_model;
 use sc_synth::net_region::{NetView, design_gates, import_region};
 use sc_synth::{CellLine, MatchDelay, MatchLib};
 use sc_timing::TimingKnobs;
@@ -183,7 +183,7 @@ fn a_given_map_gain_fanout_term_or_buffered_says_so_with_app1439() {
         k.insert(r.name.clone(), r.default.clone());
     }
     let tk = TimingKnobs::default();
-    let notes = step_model::notes(&k, &tk);
+    let notes = step_model::model_notes(&k, &tk);
     assert!(notes.is_empty(), "{notes:?}");
     k.insert("map.gain".into(), KnobValue::Float(5.0));
     k.mark_given("map.gain");
@@ -198,7 +198,7 @@ fn a_given_map_gain_fanout_term_or_buffered_says_so_with_app1439() {
     k.mark_given("timing.delay_calc");
     k.insert("timing.wire".into(), KnobValue::Str("steiner".into()));
     k.mark_given("timing.wire");
-    let notes = step_model::notes(&k, &tk);
+    let notes = step_model::model_notes(&k, &tk);
     assert_eq!(notes.len(), 5, "{notes:?}");
     for n in &notes {
         assert_eq!(n.code().as_str(), "APP1439");
@@ -229,7 +229,7 @@ fn a_given_map_gain_fanout_term_or_buffered_says_so_with_app1439() {
         gain_target: 6.0,
         ..TimingKnobs::default()
     };
-    let notes = step_model::notes(&k, &tk6);
+    let notes = step_model::model_notes(&k, &tk6);
     assert!(
         notes[0].message.contains("`timing.gain_target` = 6;"),
         "{}",

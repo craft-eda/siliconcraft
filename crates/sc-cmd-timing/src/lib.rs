@@ -92,8 +92,7 @@ pub fn verify_of_edit(
 pub use buffer::undo_commits;
 pub use buffer::{BufferCmd, BufferOut, BufferParams, LogicalTreesCmd, LogicalTreesParams};
 pub use place_changed::{ChangedPlaced, place_cells, place_changed_cells, stats};
-pub use remap_timing::run_rounds as remap_rounds;
-pub use remap_timing::{RemapTimingCmd, RemapTimingOut, RemapTimingParams};
+pub use remap_timing::{RemapTimingCmd, RemapTimingParams};
 // Public for the test of `sc-app` that runs it on a session (`tests/it/opt_trial_def.rs`).
 #[doc(hidden)]
 pub use trial_def::write_trial_def;

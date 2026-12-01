@@ -108,7 +108,7 @@
 "sc-cmd-view" = ["sc-cmd-base"]
 "sc-route" = ["sc-sat", "sc-drc"]
 "sc-extract" = ["sc-drc"]
-"sc-opt" = ["sc-synth", "sc-place", "sc-timing", "sc-floorplan"]
+"sc-opt" = ["sc-synth", "sc-place", "sc-timing", "sc-floorplan", "sc-check", "sc-sat"]
 "sc-power" = ["sc-timing"]
 "sc-replay" = ["sc-power"]
 "sc-irtext" = ["sc-db"]

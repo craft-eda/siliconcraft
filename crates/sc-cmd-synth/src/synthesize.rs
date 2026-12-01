@@ -37,8 +37,9 @@ use crate::dft::insert::{Inserted, ScanCmd};
 use crate::uniquify::{DesignUniquified, DesignUniquifyParams, UniquifyCmd};
 use sc_cmd_timing::{
     BufferCmd, BufferOut, BufferParams, LogicalTreesCmd, LogicalTreesParams, RemapTimingCmd,
-    RemapTimingOut, RemapTimingParams,
+    RemapTimingParams,
 };
+use sc_opt::remap::RemapTimingOut;
 use sc_synth::ScanPorts;
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {

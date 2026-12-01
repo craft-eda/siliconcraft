@@ -1329,7 +1329,7 @@ fn m1_arc(c: &Ctx, cell: &str, from: u16, to: Option<u16>, load_ff: f64) -> i64 
     let snap = c.db.snapshot();
     let libs = snap.design.libs.as_deref().unwrap();
     let lib = sc_synth::MatchLib::new(libs, &sc_synth::DontUse::default()).unwrap();
-    let model = sc_opt::step_model::region_model(libs, &lib, &sc_timing::TimingKnobs::default());
+    let model = sc_opt::remap::region_model(libs, &lib, &sc_timing::TimingKnobs::default());
     let id = libs.cell(&format!("sky130_fd_sc_hd__{cell}")).unwrap();
     let d = match to {
         Some(t) => model.arc_delay(id, from, t, load_ff),
