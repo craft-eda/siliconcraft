@@ -74,7 +74,7 @@ Ranking compares integers for times and `f64::total_cmp` for area. A cell withou
 ```mermaid
 flowchart TD
   view["Library view: usable cells"] --> md["MatchDelay: pin delay, fanout delay"]
-  prov["Provider: arrivals, required times, slack, WNS"] --> cuts["Cuts ranked by arrival, area slot"]
+  prov["Timer view: arrivals, required times, slack, WNS"] --> cuts["Cuts ranked by arrival, area slot"]
   md --> cuts
   cuts --> d["Pass D: least arrival"]
   d --> req["Required times, relax missed outputs"]

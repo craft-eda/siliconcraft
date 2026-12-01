@@ -165,7 +165,7 @@ impl NetTarget<'_, '_> {
     }
 
     /// Reads region `index` from the netlist as it was before any splice (a region touches no
-    /// gate of another) and times it by the provider. `None` for a region that cannot be read
+    /// gate of another) and times it with the timer view. `None` for a region that cannot be read
     /// (`SYN0432`, `SYN0433`): it is left as it is and says so.
     fn prepare_one(&mut self, index: usize) -> Result<Option<Prepared>, Fail> {
         let one = |d: Diagnostic| vec![d];
@@ -234,7 +234,7 @@ impl Target for NetTarget<'_, '_> {
     type Replacement = RegionCover;
     type Spliced = Spliced;
 
-    /// Serial (the provider needs `&mut`; the reads are small against the covers).
+    /// Serial (the timer view needs `&mut`; the reads are small against the covers).
     fn prepare(&mut self, _first: usize, sites: &[usize]) -> Result<Vec<Option<Prepared>>, Fail> {
         let mut wave: Vec<Option<Prepared>> = Vec::with_capacity(sites.len());
         for &i in sites {
@@ -414,7 +414,7 @@ impl<'a, 'b> Generator<NetTarget<'a, 'b>> for NetGen<'_> {
 /// on it. When the round spliced something, `st` is patched (a mark that is taken back, with the
 /// hooks of `st`, undoes it).
 ///
-/// The provider is read serially for the times of each region; the covers and the region checks
+/// The timer view is read serially for the times of each region; the covers and the region checks
 /// run in parallel (`sc_kernel::try_map`, results in region order); the splices run serially in
 /// region order. So the netlist is the same at any thread count. Regions are handled in waves of
 /// a few times the thread count: a wave holds the scratch Bit IR of its regions only, so the

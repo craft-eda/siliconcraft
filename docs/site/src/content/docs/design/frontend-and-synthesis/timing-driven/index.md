@@ -3,7 +3,7 @@ title: Timing-driven synthesis
 description: How slack, wire models, delay-aware mapping, buffering and sizing, logic moves and datapath choice enter synthesis.
 ---
 
-This section covers timing-driven synthesis: the stages, the crates, the commands, the decisions behind them and the interfaces that keep other published methods possible. Synthesis maps for area only today. The timing provider of stage S0 is built (see [Slack and wire models](/design/frontend-and-synthesis/timing-driven/slack-and-wire-models/)); no command reads it yet. For the rest the pages state the design the code follows, and the [capability matrix](/overview/capabilities/) holds the status of each part.
+This section covers timing-driven synthesis: the stages, the crates, the commands, the decisions behind them and the interfaces that keep other published methods possible. The timer view of stage S0, `sc_timing::Timing`, is built and read by the remap, the scoped map and the datapath choice (see [Slack and wire models](/design/frontend-and-synthesis/timing-driven/slack-and-wire-models/)). For the rest the pages state the design the code follows, and the [capability matrix](/overview/capabilities/) holds the status of each part.
 
 Timing enters synthesis in five places. The timer gives synthesis boundary times and slack. A wire model makes that slack reflect wires. The mapper chooses covers by arrival and recovers area under required times. A buffering and sizing step makes the timing of a mapped netlist meaningful. Logic optimisation and datapath choice act where slack is negative, as moves the timer judges.
 
@@ -44,10 +44,11 @@ Every stage from S1 on is judged on placed and routed timing, on sky130 and on t
 | Crate | Layer | Holds |
 |---|---|---|
 | `sc-synth` | existing | The `WireModel` trait and the region times from `Timing`, the delay-aware mapper, the logic move policies, the datapath catalogue |
-| `sc-opt` | L3, new | Buffering, sizing, the move kinds and the move loop with rollback; its own provider trait for move evaluation, slack and design-rule queries |
-| `sc-app` | existing | The implementations of both provider traits on the netlist timer, and the trial placement overlay |
+| `sc-timing` | existing | The timer view `Timing` in its regime: boundary times, slack per net and per instance, the figures |
+| `sc-opt` | L3, new | The remap of the critical region and the datapath choice on `Timing`; buffering, sizing, the move kinds and the move loop with rollback |
+| `sc-app` | existing | The trial placement overlay |
 
-`sc-synth` and `sc-opt` do not depend on `sc-timing`. `sc-app` implements their provider traits with the timer, as placement does for its net weights. `sc-opt` is also the optimisation crate after placement, which adds placement-aware moves to the same loop.
+`sc-synth` reads the timer view `sc_timing::Timing` for the times of a region and of a round; `sc-opt` judges its moves on it. `sc-opt` is also the optimisation crate after placement, which adds placement-aware moves to the same loop.
 
 No maintained Rust crate does technology mapping, fanout optimisation or gate sizing; the search is repeated before `sc-opt` is created.
 
@@ -73,7 +74,7 @@ dce
 logic_opt              (recipe A)
 io.read_sdc
 datapath               (adder architecture from the times of a trial map)
-map                    (first netlist; provider and wire model read it)
+map                    (first netlist; the timer view reads it)
 logic_opt              (slack mode: cone replacement moves)
 map    scope=critical
 uniquify              (before opt.buffer)
@@ -101,7 +102,7 @@ Every decision has its evidence and its revisit condition here or on the page in
 |---|---|---|---|
 | A clean area-only corpus sweep comes before the delay stages; S0 and W start at once | Every gate is a change against the area-only flow; S0 and W change no netlist | Never for the order; the sweep's list of excused designs is set at its review | [Verification](/design/frontend-and-synthesis/timing-driven/verification/) |
 | Slack comes from timing a first, area-mapped netlist with the real timer | SDC, exceptions, latches and clock gates are then exact; a Bit IR timing view would need Bit IR names for every SDC query, which exist only for ports and registers | A design is too large to map twice, or the Bit IR view correlates as well | [Slack and wire models](/design/frontend-and-synthesis/timing-driven/slack-and-wire-models/) |
-| The provider takes a delay mode: `nldm`, `gain` or `nldm_drc` | Without buffers, NLDM slack of a first netlist ranks fanout, not logic depth; gain-based synthesis holds the stage gain fixed so delay does not depend on load [@otten98; @kudva02; @hu03] | The rank-correlation gate picks one mode on every technology | [Slack and wire models](/design/frontend-and-synthesis/timing-driven/slack-and-wire-models/) |
+| The timer view reads a netlist in the gain regime | Without buffers, NLDM slack of a first netlist ranks fanout, not logic depth; gain-based synthesis holds the stage gain fixed so delay does not depend on load [@otten98; @kudva02; @hu03] | The rank-correlation gate picks another mode on a technology | [Slack and wire models](/design/frontend-and-synthesis/timing-driven/slack-and-wire-models/) |
 | Synthesis times with no wire; the choice comes from rank correlation against placed and routed timing | Wire delay is a large share of path delay in advanced nodes [@alpert07; @alpert08]; wire-load tables are a poor predictor [@gopalakrishnan02] | A commercial-grade kit, or a model that wins on every technology | [Slack and wire models](/design/frontend-and-synthesis/timing-driven/slack-and-wire-models/) |
 | The mapper uses a load-independent, gain-based delay per match plus a fanout term | Loads are unknown during covering; the gain model matches the fitted delay lines and the buffering that follows [@sutherland99; @hu03] | A load-dependent model correlates better with slack after sizing | [Mapping with timing](/design/frontend-and-synthesis/timing-driven/mapping-with-timing/) |
 | Delay-ranked cuts, a delay-optimal pass, then the existing area passes under required times | Published pass order [@mishchenko07; @mishchenko07b; @chen04; @kukimoto98] on the structure the mapper already has | The area cost at loose constraints exceeds its gate | [Mapping with timing](/design/frontend-and-synthesis/timing-driven/mapping-with-timing/) |

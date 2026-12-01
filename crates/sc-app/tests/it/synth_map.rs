@@ -1338,7 +1338,7 @@ fn m1_arc(c: &Ctx, cell: &str, from: u16, to: Option<u16>, load_ff: f64) -> i64 
     d.unwrap() + model.fanout_delay(load_ff, id)
 }
 
-/// The worst slack of the M1 provider of the committed design, in ps.
+/// The worst slack of the M1 timer view of the committed design, in ps.
 fn m1_wns(c: &Ctx) -> f64 {
     let mut p = sc_timing::Timing::new(&c.db, &c.env).unwrap();
     p.figures().unwrap().wns_ps.unwrap()

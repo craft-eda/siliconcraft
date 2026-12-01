@@ -54,7 +54,7 @@ fn family_of(libs: &LibSet, sizes: &Sizes, cell: LibCellId) -> Vec<(LibCellId, f
 /// Whether a net of `inst` is in the tree regime of the step model: its load is above
 /// `target` times the gain unit of the largest cell of the sizing family of `inst`, so sizing
 /// alone cannot bring it to the target gain and the timer prices it as an ideal buffer tree.
-/// `unit_ff` gives that unit of a cell: the timer's own (`NetlistTiming::tree_unit_ff`), the
+/// `unit_ff` gives that unit of a cell: the timer's own (`sc_timing::Timing::tree_unit_ff`), the
 /// smallest over the arcs of the cell of the same arc of the largest cell of its family, so
 /// the regime has one source and one input capacitance, the per-arc pin of the timer. The
 /// regime is a property of the net and the family, not of the drive of `inst`. A cell without

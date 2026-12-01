@@ -21,7 +21,7 @@
 //! - [`BitTarget`] is the Bit IR as a target of the same driver (`Layout::Claims`, dirty seeding),
 //!   [`BitFold`] its first generator and [`RewriteRefinement`] the check of a pass that adds nodes;
 //! - [`Hooks`] are the test faults, all off unless a test sets one (feature `testing`);
-//! - the callers keep what needs the timer and the commands: the provider, `dont_touch` and
+//! - the callers keep what needs the timer and the commands: the timer view, `dont_touch` and
 //!   the sizing of the cells a round made.
 
 mod bit;

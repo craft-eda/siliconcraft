@@ -84,7 +84,7 @@ pub struct PinTimes {
     /// The late slack of the pin in ps (the worse edge), infinity when unconstrained.
     pub slack: f64,
     /// The earliest late required time of the pin over its tags and edges in ps, infinity when
-    /// unconstrained (the scalar the timing provider reads).
+    /// unconstrained (the scalar the timer view reads).
     pub required: f64,
 }
 

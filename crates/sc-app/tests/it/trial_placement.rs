@@ -1,6 +1,5 @@
-//! The trial placement and the wire model `trial` on a generated sky130 design (needs
-//! `SC_SKY130_HD`): nothing is committed, the positions are the same at any thread count, the
-//! timer times the nets on the trial, and a refresh puts a new instance at its driver.
+//! The trial placement on a generated sky130 design (needs
+//! `SC_SKY130_HD`): nothing is committed and the positions are the same at any thread count.
 #![allow(
     clippy::unwrap_used,
     clippy::too_many_lines,

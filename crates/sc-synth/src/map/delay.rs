@@ -2,7 +2,7 @@
 //! times of a module's cut points ([`ModuleTimes`]).
 //!
 //! Every arrival, required time and delay of the mapper is an [`Fs`], an `i64` count of
-//! femtoseconds. A library delay (`f64` ps) is rounded once per table entry and a provider time
+//! femtoseconds. A library delay (`f64` ps) is rounded once per table entry and a time of the timer view
 //! once at the entry, both half to even ([`fs_of_ps`]). An infinite required time is
 //! [`FS_INF`]; additions saturate and [`sub`] keeps [`FS_INF`]. Then `a + d <= r` and `r - d`
 //! are exact, so the incumbent of a node always meets the required time computed from it.
@@ -421,7 +421,7 @@ pub(crate) fn node_load(s: Sinks, c_ref: f64, wire: &dyn WireModel) -> (f64, Fs)
     }
 }
 
-/// The times of the cut points of one module, in femtoseconds, as the provider gave them,
+/// The times of the cut points of one module, in femtoseconds, as the timer view gave them,
 /// collapsed over scenarios (the latest arrival and the earliest required time per cut point).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ModuleTimes {

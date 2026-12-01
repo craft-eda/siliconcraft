@@ -32,7 +32,7 @@ pub struct NetWire {
     pub res_kohm: f64,
 }
 
-/// A model of the wires of a netlist before placement: an argument of the provider.
+/// A model of the wires of a netlist before placement.
 pub trait WireModel: Send + Sync {
     /// The knob value of the model (`none`, ...).
     fn name(&self) -> &str;

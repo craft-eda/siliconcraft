@@ -2,7 +2,7 @@
 //!
 //! `SYN00xx` belong to the pass runner. `SYN01xx` are lowering, `SYN02xx` logic optimisation,
 //! `SYN03xx` library and `dont_use`, `SYN04xx` mapping, `SYN05xx` netlist, import and check and
-//! `SYN06xx` the removal of unread registers, `SYN07xx` the timing provider, `SYN08xx` the keep boundaries and `SYN09xx` hold constants (registers that only hold their reset
+//! `SYN06xx` the removal of unread registers, `SYN07xx` the trial placement knobs, `SYN08xx` the keep boundaries and `SYN09xx` hold constants (registers that only hold their reset
 //! value) and `SYN10xx` the inline step of flat synthesis, `SYN12xx` the clock gate insertion, `SYN16xx` the netlist subject of the pass runner. The tie codes keep their `APP09xx` numbers.
 
 use sc_api::diag::{Code, CodeInfo};

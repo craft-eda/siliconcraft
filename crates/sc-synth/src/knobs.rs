@@ -205,7 +205,7 @@ sc_api::knobs! {
         /// What the map covers: `all` the whole Bit IR, written as a new netlist; `critical`
         /// the gates of the netlist that `map.critical` picks, plus `map.scope_halo` levels
         /// of their fan-in gates; `noncritical` the other gates. A gate is a library cell named
-        /// `g<k>` with a Liberty function, never a buffer or a cell of the RTL. A scoped map covers its region under the provider's times and splices
+        /// `g<k>` with a Liberty function, never a buffer or a cell of the RTL. A scoped map covers its region under the times of the timer view and splices
         /// it into the netlist.
         scope: String = "all", one_of("all", "critical", "noncritical"), proposed, experimental, semantic;
         /// The critical-set selector: `slack` takes the gates whose slack is below

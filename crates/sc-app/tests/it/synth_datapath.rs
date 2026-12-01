@@ -549,10 +549,10 @@ fn stats(c: &Ctx, name: &str) -> sc_kernel::Stats {
         .unwrap_or_default()
 }
 
-/// Each trial map leases its timing provider from the manager and drops it once its times are
+/// Each trial map leases its timer view from the manager and drops it once its times are
 /// read, so the step holds none after it.
 #[test]
-fn each_trial_map_leases_its_provider_and_drops_it_after_its_times_are_read() {
+fn each_trial_map_leases_its_timer_view_and_drops_it_after_its_times_are_read() {
     let mut c = marked(&sdc(400), true);
     let out = datapath(&mut c, 1);
     assert_eq!(out["trials"], 2, "{out}");
@@ -565,9 +565,9 @@ fn each_trial_map_leases_its_provider_and_drops_it_after_its_times_are_read() {
     );
 }
 
-/// A step that fails after it leased a provider leaves none behind.
+/// A step that fails after it leased a timer view leaves none behind.
 #[test]
-fn a_failed_step_drops_the_provider_of_its_trial() {
+fn a_failed_step_drops_the_timer_view_of_its_trial() {
     let mut c = marked(&sdc(400), true);
     let mut budget = 2_000_u64;
     let reg = registry();
