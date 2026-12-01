@@ -76,8 +76,7 @@ use sc_opt::codes::{
     RESIZES_REVERTED, ROUND_HOLD_ENDPOINTS, TIMING_UNDO, TOTAL_NO_MOVE, TOTAL_PATIENCE,
     WNS_PHASE_END,
 };
-use sc_opt::setup::{Candidate, Class, Dir, Dirs, Env, Move, candidates, rank};
-use sc_opt::{BufferPlan, NetRef as PlanNet, NewBuffer, PinMove};
+use sc_opt::setup::{Candidate, Class, Dir, Dirs, Move, rank};
 use sc_opt::{
     HierDelta, Names, OptBufferKnobs, OptKnobs, OptRepairTimingKnobs, ResizePlan, usable_buffers,
 };
@@ -97,11 +96,14 @@ use super::buffer::undo_commits;
 use super::drc_view::TimerCfg;
 use super::place_changed::{ChangedPlaced, emit_moves, place_cells, require_legal, stats};
 use sc_kernel::fail;
+use sc_opt::BufferPlan;
 use sc_opt::HierState;
-use sc_opt::buffers::{buffer_list, cells_of, sites_of};
-use sc_opt::engine::read::{Extra, Read, Reader, Req, StageCells, edges, pins};
+use sc_opt::buffers::buffer_set;
+use sc_opt::engine::read::{
+    Read, Reader, Req, StageIn, StageMoves, edges, pins, site_um2, split_plan, stage_moves,
+};
 use sc_opt::pass_placer::{Moved, PassPlacer, manhattan};
-use sc_opt::swap::{SwapPlan, best_swap};
+use sc_opt::swap::SwapPlan;
 use sc_timing::StepTimers;
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
@@ -877,58 +879,6 @@ fn drop_read_conflicts(won: Vec<Prop>) -> Vec<Prop> {
     out
 }
 
-/// The site area in um^2: the smallest core site of the library set, `None` without one.
-fn site_um2(libs: &sc_db::LibSet) -> Option<f64> {
-    let dbu = f64::from(libs.dbu_per_micron());
-    libs.sites()
-        .iter()
-        .filter(|s| s.class == sc_db::library::SiteClass::Core)
-        .map(|s| f64::from(s.size.x) * f64::from(s.size.y) / (dbu * dbu))
-        .filter(|a| a.is_finite() && *a > 0.0)
-        .min_by(f64::total_cmp)
-}
-
-/// The edit of a split of the stage `stage`: the sinks `sinks` (indices into its loads) move
-/// behind a new buffer `buffer` with its origin at `at`. `None` when a pin is not on the net of
-/// the driver in the module of that net (the edit makes one new net in that module).
-fn split_plan(
-    design: &sc_db::Design,
-    stage: &sc_opt::setup::Stage,
-    extra: &Extra,
-    sinks: &[u32],
-    buffer: LibCellId,
-    at: sc_core::geom::Point,
-) -> Option<BufferPlan> {
-    let module = *design.nets.parent.get(stage.net.raw());
-    let mut moves = Vec::with_capacity(sinks.len());
-    for &i in sinks {
-        let pin = (*extra.sink_pins.get(i as usize)?)?;
-        let inst = *design.pins.inst.get(pin.raw());
-        if *design.pins.net.get(pin.raw()) != Some(stage.net)
-            || *design.insts.parent.get(inst.raw()) != module
-        {
-            return None;
-        }
-        moves.push(PinMove {
-            pin,
-            to: PlanNet::New(0),
-        });
-    }
-    Some(BufferPlan {
-        net: Some(stage.net),
-        nets: vec![module],
-        buffers: vec![NewBuffer {
-            module,
-            cell: buffer,
-            at,
-            input: PlanNet::Existing(stage.net),
-            output: PlanNet::New(0),
-        }],
-        moves,
-        punches: Vec::new(),
-    })
-}
-
 /// The proposals of a round.
 #[allow(clippy::too_many_lines, reason = "the steps of a proposal in order")]
 fn propose(
@@ -1002,72 +952,51 @@ fn propose(
     // The moves that rewire the net of a driver are made by the passes of the worst-slack phase
     // only: a failed batch of the total phase is halved by its resizes.
     let rewire = phase == Phase::Wns;
-    let (bufs, widths) = if inp.buffers.is_empty() {
-        (Vec::new(), Vec::new())
-    } else {
-        let (bufs, _) = buffer_list(tr.timer(), libs, inp.buffers);
-        // A buffer whose width is no whole number of sites has no width for the cost of the
-        // dynamic program; a split does not use that cost, so it takes the width of one site.
-        let widths: Vec<u32> = bufs
-            .iter()
-            .map(|b| sites_of(libs, b.cell).unwrap_or(1))
-            .collect();
-        (bufs, widths)
+    let (bufs, widths) = buffer_set(tr.timer(), libs, inp.buffers);
+    let sin = StageIn {
+        rd: &rd,
+        model: &model,
+        sizes: inp.sizes,
+        bufs: if rewire { &bufs } else { &[] },
+        widths: &widths,
+        dirs,
+        limit_share: inp.limit_share,
+        site_um2: inp.site_um2,
+        swapped: (rewire && inp.swap).then_some(done_swaps),
     };
     let items = try_map(&work, |i, &(pi, rq)| {
         let Some(path) = paths[pi].as_ref() else {
             return Ok((Some(Class::Data), None));
         };
         let id = u32::try_from(i).unwrap_or(u32::MAX);
-        match rd.stage(id, path, &pvs[pi], &pes[pi], rq) {
+        match stage_moves(&sin, id, path, &pvs[pi], &pes[pi], rq)? {
             Read::Left(c) => Ok((Some(c), None)),
             Read::Shape => Ok((None, None)),
-            Read::Stage(b) => {
-                let (stage, extra) = *b;
-                let cells = StageCells {
-                    rd: &rd,
-                    extra: &extra,
-                };
-                let blist = if bufs.is_empty() || !rewire {
-                    Vec::new()
-                } else {
-                    cells_of(&drc, &extra.nl.generic, &bufs, &widths, None)
-                };
-                let env = Env {
-                    model: &model,
-                    sizes: inp.sizes,
-                    cells: &cells,
-                    buffers: &blist,
-                    limit_share: inp.limit_share,
-                    split_margin_ps: 0.0,
-                    site_um2: inp.site_um2,
-                };
+            Read::Stage(m) => {
+                let StageMoves {
+                    stage,
+                    extra,
+                    candidates,
+                    swap: pin_trade,
+                } = *m;
                 // The best candidate that can be made: a split only moves pins that sit on the
                 // net of the driver in the module of that net.
                 let mut split = None;
-                let found = candidates(&stage, &env, dirs)?
-                    .into_iter()
-                    .find(|c| match &c.mv {
-                        Move::Resize { .. } | Move::Swap { .. } => true,
-                        Move::Split {
-                            buffer, sinks, at, ..
-                        } => {
-                            split =
-                                split_plan(design, &stage, &extra, sinks, *buffer, *at).map(|p| {
-                                    let area = bufs
-                                        .iter()
-                                        .find(|b| b.cell == *buffer)
-                                        .map_or(0.0, |b| b.area);
-                                    (p, area)
-                                });
-                            split.is_some()
-                        }
-                    });
-                let pin_trade = if rewire && inp.swap && !done_swaps.contains(&stage.inst) {
-                    best_swap(&env, libs, &stage, &extra)?
-                } else {
-                    None
-                };
+                let found = candidates.into_iter().find(|c| match &c.mv {
+                    Move::Resize { .. } | Move::Swap { .. } => true,
+                    Move::Split {
+                        buffer, sinks, at, ..
+                    } => {
+                        split = split_plan(design, &stage, &extra, sinks, *buffer, *at).map(|p| {
+                            let area = bufs
+                                .iter()
+                                .find(|b| b.cell == *buffer)
+                                .map_or(0.0, |b| b.area);
+                            (p, area)
+                        });
+                        split.is_some()
+                    }
+                });
                 let (cand, trade) = match (found, pin_trade) {
                     (Some(best), Some((by_swap, plan))) if by_swap.gain_fs > best.gain_fs => {
                         (by_swap, Some(plan))

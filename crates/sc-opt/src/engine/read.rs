@@ -6,10 +6,16 @@
 //! sinks, their slack and the limits of the net) and the net of its fan-in stage.
 
 use crate::setup::{
-    CellData, Cells, Class, FanIn, Limits, NetRef, Next, PinData, Side, Sink, Stage,
+    Candidate, CellData, Cells, Class, Dirs, Env, FanIn, Limits, NetRef, Next, PinData, Side, Sink,
+    Stage, candidates,
 };
+use std::collections::BTreeSet;
+
+use crate::buffers::{Buf, cells_of};
+use crate::plan::{BufferPlan, NetRef as PlanNet, NewBuffer, PinMove};
+use crate::swap::{SwapPlan, best_swap};
 use sc_api::diag::Diagnostic;
-use sc_buffer::{StageDetail, StageSink};
+use sc_buffer::{Sizes, StageDetail, StageModel, StageSink};
 use sc_core::geom::Point;
 use sc_core::id::{InstId, LibCellId, NetId, PortId};
 use sc_db::library::PinDirection;
@@ -179,13 +185,13 @@ pub struct InPin {
 }
 
 /// The result of reading one stage.
-pub enum Read {
+pub enum Read<T = (Stage, Extra)> {
     /// A stage that is not a plain data stage, with its class.
     Left(Class),
     /// A stage the timer cannot describe (no place, no limits, a sink off the net).
     Shape,
     /// A data stage.
-    Stage(Box<(Stage, Extra)>),
+    Stage(Box<T>),
 }
 
 impl Reader<'_> {
@@ -668,4 +674,124 @@ impl Cells for StageCells<'_> {
             limits: limits(lim, rd.fallback),
         })
     }
+}
+
+/// What [`stage_moves`] reads a stage with. `bufs` (with their `widths`) are the buffers a split
+/// may use, none for no split; `swapped` is the instances a swap was proposed for (a swap is made
+/// once), `None` for no swap.
+pub struct StageIn<'a> {
+    pub rd: &'a Reader<'a>,
+    pub model: &'a dyn StageModel,
+    pub sizes: &'a Sizes,
+    pub bufs: &'a [Buf],
+    pub widths: &'a [u32],
+    pub dirs: &'a Dirs,
+    pub limit_share: f64,
+    pub site_um2: f64,
+    pub swapped: Option<&'a BTreeSet<InstId>>,
+}
+
+/// A stage of a path with its moves: every resize and split with a positive estimated gain, best
+/// first, and the best swap of the path pin.
+pub struct StageMoves {
+    pub stage: Stage,
+    pub extra: Extra,
+    pub candidates: Vec<Candidate>,
+    pub swap: Option<(Candidate, SwapPlan)>,
+}
+
+/// Reads the stage `rq` of `path` with the index `id` and gives its candidates and its best swap.
+///
+/// # Errors
+/// What the stage model reports.
+pub fn stage_moves(
+    i: &StageIn<'_>,
+    id: u32,
+    path: &Path,
+    pv: &[VertexId],
+    pe: &[usize],
+    rq: Req,
+) -> Result<Read<StageMoves>, Diagnostic> {
+    let rd = i.rd;
+    let (stage, extra) = match rd.stage(id, path, pv, pe, rq) {
+        Read::Left(c) => return Ok(Read::Left(c)),
+        Read::Shape => return Ok(Read::Shape),
+        Read::Stage(b) => *b,
+    };
+    let cells = StageCells { rd, extra: &extra };
+    let blist = cells_of(&rd.drc, &extra.nl.generic, i.bufs, i.widths, None);
+    let env = Env {
+        model: i.model,
+        sizes: i.sizes,
+        cells: &cells,
+        buffers: &blist,
+        limit_share: i.limit_share,
+        split_margin_ps: 0.0,
+        site_um2: i.site_um2,
+    };
+    let candidates = candidates(&stage, &env, i.dirs)?;
+    let swap = match i.swapped {
+        Some(done) if !done.contains(&stage.inst) => best_swap(&env, rd.libs, &stage, &extra)?,
+        _ => None,
+    };
+    Ok(Read::Stage(Box::new(StageMoves {
+        stage,
+        extra,
+        candidates,
+        swap,
+    })))
+}
+
+/// The area of one core site in um^2.
+#[must_use]
+pub fn site_um2(libs: &LibSet) -> Option<f64> {
+    let dbu = f64::from(libs.dbu_per_micron());
+    libs.sites()
+        .iter()
+        .filter(|s| s.class == sc_db::library::SiteClass::Core)
+        .map(|s| f64::from(s.size.x) * f64::from(s.size.y) / (dbu * dbu))
+        .filter(|a| a.is_finite() && *a > 0.0)
+        .min_by(f64::total_cmp)
+}
+
+/// The edit of a split of the stage `stage`: the sinks `sinks` (indices into its loads) move
+/// behind a new buffer `buffer` with its origin at `at`. `None` when a pin is not on the net of
+/// the driver in the module of that net (the edit makes one new net in that module).
+#[must_use]
+pub fn split_plan(
+    design: &Design,
+    stage: &Stage,
+    extra: &Extra,
+    sinks: &[u32],
+    buffer: LibCellId,
+    at: Point,
+) -> Option<BufferPlan> {
+    let module = *design.nets.parent.get(stage.net.raw());
+    let mut moves = Vec::with_capacity(sinks.len());
+    for &i in sinks {
+        let pin = (*extra.sink_pins.get(i as usize)?)?;
+        let inst = *design.pins.inst.get(pin.raw());
+        if *design.pins.net.get(pin.raw()) != Some(stage.net)
+            || *design.insts.parent.get(inst.raw()) != module
+        {
+            return None;
+        }
+        moves.push(PinMove {
+            pin,
+            to: PlanNet::New(0),
+        });
+    }
+    Some(BufferPlan {
+        net: Some(stage.net),
+        nets: vec![module],
+        buffers: vec![NewBuffer {
+            module,
+            cell: buffer,
+            at,
+            input: PlanNet::Existing(stage.net),
+            output: PlanNet::New(0),
+        }],
+        moves,
+        punches: Vec::new(),
+    })
 }

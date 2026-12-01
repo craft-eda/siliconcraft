@@ -212,6 +212,19 @@ pub fn usable(cands: Vec<Cand>) -> (Vec<Buf>, Vec<Diagnostic>) {
     (bufs, notes)
 }
 
+/// The buffers of `ids` the timer sees as buffers and their widths in sites. A buffer whose
+/// width is no whole number of sites has no width for the cost of the dynamic program; a split
+/// does not use that cost, so it takes the width of one site.
+#[must_use]
+pub fn buffer_set(tm: &Timer, libs: &LibSet, ids: &[LibCellId]) -> (Vec<Buf>, Vec<u32>) {
+    let (bufs, _) = buffer_list(tm, libs, ids);
+    let widths = bufs
+        .iter()
+        .map(|b| sites_of(libs, b.cell).unwrap_or(1))
+        .collect();
+    (bufs, widths)
+}
+
 /// The buffers that may be inserted this round: the cells of `ids` the timer sees as buffers.
 pub fn buffer_list(tm: &Timer, libs: &LibSet, ids: &[LibCellId]) -> (Vec<Buf>, Vec<Diagnostic>) {
     usable(
