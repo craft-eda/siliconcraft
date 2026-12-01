@@ -9,6 +9,7 @@ pub(crate) mod budget;
 pub(crate) mod elaborate;
 pub(crate) use elaborate::{load_average, physical_cores};
 pub(crate) mod buffering;
+pub(crate) mod die;
 pub(crate) mod endpoints;
 pub(crate) mod epfl;
 pub(crate) mod epfl_best;
@@ -378,6 +379,10 @@ pub enum Action {
             requires = "front_at"
         )]
         keep_steps: Vec<String>,
+        /// Stop after this step of the flow (a partial run for a measurement; the checkpoint of
+        /// the step stays).
+        #[arg(long, hide = true, value_name = "STEP")]
+        stop_after: Option<String>,
         /// Search the smallest period the flow meets: from the relaxed period step down by 0.9
         /// to the first miss, then bisect to 1 %. With `--record` the result goes to
         /// `bench/corpus/pulp-periods.toml` (`sky130_min_ps`, or `orfs_min_ps` with
@@ -742,6 +747,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             front_at,
             all_out,
             keep_steps,
+            stop_after,
             min_search,
             front_summary,
             control,
@@ -763,7 +769,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 threads: threads.map_or_else(elaborate::physical_cores, |t| t.max(1)),
                 compare: false,
                 extra_sets: set.clone(),
-                stop_after: None,
+                stop_after: stop_after.clone(),
                 front: if *front {
                     pnr::FrontMode::Front
                 } else if *min_search {

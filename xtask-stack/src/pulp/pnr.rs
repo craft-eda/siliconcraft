@@ -2628,6 +2628,9 @@ struct Prepared {
     sets: Vec<String>,
     /// How the flow places the memory macros of the variant.
     macros: MacroFlow,
+    /// The macros of the variant, for the die of the `floorplan` step ([`super::die`]); none:
+    /// the flow file is used as written.
+    macro_record: Option<MacroRecord>,
 }
 
 /// The folder of a run of variant `id`: the variant's folder, with the tag of the run below it.
@@ -2746,12 +2749,12 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepare
     let mut sets = set_args(v, &dont_use, env.buffering_kit, env.equiv)?;
     sets.extend(super::scan::flow_sets(fp.scan_ports.as_ref()));
     std::fs::write(work.join("sets.txt"), sets.join("\n"))?;
-    let macros = fp.macro_flow();
     Ok(Prepared {
         work,
         flow,
         sets,
-        macros,
+        macros: fp.macro_flow(),
+        macro_record: fp.macros.clone(),
     })
 }
 
@@ -2944,7 +2947,16 @@ fn run_thread(
             break;
         }
         let load = load_average();
-        let mut argv = step_argv(env.sc, &p.flow, &all, i, &sets);
+        let flow = match floorplan_flow(env, p, run_dir, step) {
+            Ok(f) => f,
+            Err(e) => {
+                let (row, fail) = failed_step(step, Status::Error, format!("{e:#}"));
+                rows.push(row);
+                failure = Some(fail);
+                break;
+            }
+        };
+        let mut argv = step_argv(env.sc, &flow, &all, i, &sets);
         argv.push("--print-output".into());
         let measured = measure(
             env.exe,
@@ -3183,6 +3195,53 @@ fn run_finished(all: &[&str], last_ok: Option<&str>, power_failed: bool) -> bool
 fn netlist_cells(env: &Env, run_dir: &Path) -> Option<u64> {
     let text = std::fs::read_to_string(run_dir.join("out/netlist.v")).ok()?;
     design_totals(&text, env.areas).ok().map(|t| t.cells)
+}
+
+/// The flow file for `step`. The `floorplan` step of a variant with macros gets the utilisation
+/// that makes the core the macro footprint plus the cells at the kit utilisation
+/// ([`super::die`]), from the netlist the synthesis wrote; every other step, and a variant with
+/// no macro, reads the flow file as written.
+fn floorplan_flow(env: &Env, p: &Prepared, run_dir: &Path, step: &str) -> Result<PathBuf> {
+    floorplan_flow_of(env.areas, p, run_dir, step)
+}
+
+/// [`floorplan_flow`] on the kit cells.
+fn floorplan_flow_of(
+    areas: &LibCells,
+    p: &Prepared,
+    run_dir: &Path,
+    step: &str,
+) -> Result<PathBuf> {
+    let patched = run_dir.join("flow-floorplan.toml");
+    let (Some(m), "floorplan") = (&p.macro_record, step) else {
+        // The steps after the floorplan read the flow file it ran with: the chain hash of a
+        // step holds the parameters of every step before it.
+        return Ok(if p.macro_record.is_some() && patched.is_file() {
+            patched
+        } else {
+            p.flow.clone()
+        });
+    };
+    // The channel is reserved by the macro placer only.
+    let channel = match (&m.placer, m.placement.is_some(), m.channel_um) {
+        (Some(_), false, Some(c)) => c,
+        _ => [0.0, 0.0],
+    };
+    let text = std::fs::read_to_string(run_dir.join("out/netlist.v"))
+        .context("cannot read the netlist for the die")?;
+    let (cells, uses) = super::die::macro_uses(&text, areas, &m.lefs)?;
+    let Some(u) =
+        super::die::effective_utilisation(cells, &uses, m.halo_um, channel, FLOORPLAN_UTILISATION)
+    else {
+        return Ok(p.flow.clone());
+    };
+    println!(
+        "floorplan: {} macros, cells {cells:.0} um2, floorplan.init utilisation {u:.6}",
+        uses.iter().map(|m| m.count).sum::<u64>()
+    );
+    let flow_text = std::fs::read_to_string(&p.flow)?;
+    std::fs::write(&patched, super::die::with_utilisation(&flow_text, u)?)?;
+    Ok(patched)
 }
 
 /// The first 32 hex digits of the SHA-256 of a step's checkpoint or alias file in `run_dir`,
@@ -5760,6 +5819,85 @@ mod tests {
             assert_eq!(a[a.len() - 2], "--set");
             assert_eq!(a[a.len() - 1], "x=1");
         }
+    }
+
+    fn die_prepared(macros: Option<MacroRecord>, dir: &Path) -> Prepared {
+        let flow = dir.join("flow.toml");
+        std::fs::write(
+            &flow,
+            "[[step]]\npath = \"floorplan\"\ncommand = \"floorplan.init\"\nparams = { aspect_ratio = 1.0, utilisation = 0.5 }\n",
+        )
+        .unwrap();
+        Prepared {
+            work: dir.to_path_buf(),
+            flow,
+            sets: vec![],
+            macros: MacroFlow::Auto,
+            macro_record: macros,
+        }
+    }
+
+    /// A design with no macro reads the flow file as written: its die is the one of the corpus
+    /// utilisation, exactly as before.
+    #[test]
+    fn a_variant_without_macros_keeps_its_flow_and_its_die() {
+        let dir = std::env::temp_dir().join(format!("die-none-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("out")).unwrap();
+        std::fs::write(dir.join("out/netlist.v"), "module top;\nendmodule\n").unwrap();
+        let p = die_prepared(None, &dir);
+        let got = floorplan_flow_of(&BTreeMap::new(), &p, &dir, "floorplan").unwrap();
+        assert_eq!(got, p.flow);
+        assert!(
+            std::fs::read_to_string(&got)
+                .unwrap()
+                .contains("utilisation = 0.5 }")
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A variant with macros gets the utilisation of the macro footprint plus the cells at 0.5,
+    /// in a flow file of its own, and only for the floorplan step.
+    #[test]
+    fn a_variant_with_macros_gets_the_macro_plus_cell_die() {
+        let dir = std::env::temp_dir().join(format!("die-macros-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("out")).unwrap();
+        let lef = dir.join("ram.lef");
+        std::fs::write(&lef, "MACRO ram\n  SIZE 700 BY 500 ;\nEND ram\n").unwrap();
+        std::fs::write(
+            dir.join("out/netlist.v"),
+            "module top (a);\n  ram r0 (.a(a));\n  ram r1 (.a(a));\n  inv g (.A(a));\nendmodule\n",
+        )
+        .unwrap();
+        let mut kit = LibCells::new();
+        kit.insert(
+            "inv".into(),
+            crate::synth_area::LibCell {
+                area: 1.85e6,
+                kind: crate::synth_area::CellKind::Other,
+                class: "",
+            },
+        );
+        let rec = MacroRecord {
+            halo_um: 2.0,
+            lefs: vec![lef],
+            libertys: vec![],
+            placement: None,
+            placer: Some("hier".into()),
+            channel_um: Some([80.0, 80.0]),
+        };
+        let p = die_prepared(Some(rec), &dir);
+        assert_eq!(floorplan_flow_of(&kit, &p, &dir, "taps").unwrap(), p.flow);
+        let got = floorplan_flow_of(&kit, &p, &dir, "floorplan").unwrap();
+        assert_ne!(got, p.flow);
+        // The steps after it read the same file.
+        assert_eq!(floorplan_flow_of(&kit, &p, &dir, "taps").unwrap(), got);
+        let text = std::fs::read_to_string(&got).unwrap();
+        // Core 4_604_800 um2 holds 1.85e6 + 700000 of macro: 2_550_000 / 4_604_800.
+        let u = 2_550_000.0 / 4_604_800.0;
+        let at = text.find("utilisation = ").unwrap() + "utilisation = ".len();
+        let got_u: f64 = text[at..].split(' ').next().unwrap().parse().unwrap();
+        assert!((got_u - u).abs() < 1e-12, "{text} {u:?}");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

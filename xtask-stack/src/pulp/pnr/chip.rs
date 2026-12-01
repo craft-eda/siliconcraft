@@ -442,6 +442,7 @@ pub(super) fn prepare(env: &Env, v: &Variant) -> Result<Prepared> {
         flow,
         sets,
         macros: macro_flow,
+        macro_record: None,
     })
 }
 
