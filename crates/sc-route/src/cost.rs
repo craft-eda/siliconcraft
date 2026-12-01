@@ -33,6 +33,19 @@ const SPAN: i64 = 64;
 /// The fractional bits of a track in the capacity map (1/256 track).
 const TRACK_FRAC: u32 = sc_grid::capacity::TRACK_FRAC_BITS;
 
+/// The multiplier of a `GCell` and layer with no track at all (an obstruction covers it) in
+/// [`LogisticCost`]: the largest a `u32` holds, as [`NthuCost`] holds its own cost there, so
+/// that a wire there costs more than any detour through `GCell`s with tracks and a search
+/// takes one only when its pins leave no other way.
+///
+/// The published costs have no finite value there: the expected overflow of CUGR (eq. (4b),
+/// demand over capacity) and the `((d + 1) / c)^5` of NTHU-Route 2.0 (eq. (8)) grow without
+/// bound as the capacity `c` goes to 0, and NCTU-GR 2.0 sends a net round the grid edges that
+/// cross obstacles through a via to another layer (TCAD 2013, p. 717, Fig. 6). The value is
+/// held finite, so a net with a pin inside a blocked region still connects: the search pays
+/// it for the `GCell`s it cannot avoid and takes the route with the fewest of them.
+pub const BLOCKED_UNIT: u32 = u32::MAX;
+
 /// The cost of routing resources.
 ///
 /// The determinism contract: every method is a pure function of its arguments, so a route
@@ -125,10 +138,6 @@ impl LogisticCost {
         self.layer_extra.get(layer).copied().unwrap_or(0)
     }
 
-    fn max_extra(&self) -> u32 {
-        self.layer_extra.iter().copied().max().unwrap_or(0)
-    }
-
     /// The multiplier at `free` free tracks in 1/256 track.
     #[must_use]
     pub fn multiplier(&self, free: i64) -> u32 {
@@ -142,6 +151,10 @@ impl LogisticCost {
 
 impl CostModel for LogisticCost {
     fn wire_unit(&self, layer: usize, tracks: u32, along: i64, demand: u32, _history: u32) -> u32 {
+        // No track at all: an obstruction, whatever the demand.
+        if tracks == 0 {
+            return BLOCKED_UNIT;
+        }
         // Demand in 1/256 track: DBU of wire over the length of the GCell along the tracks.
         let used = (i64::from(demand) << TRACK_FRAC) / along.max(1);
         self.multiplier(i64::from(tracks) - used)
@@ -158,12 +171,7 @@ impl CostModel for LogisticCost {
     }
 
     fn max_unit(&self) -> u32 {
-        self.table
-            .iter()
-            .copied()
-            .max()
-            .unwrap_or(UNIT)
-            .saturating_add(self.max_extra())
+        BLOCKED_UNIT
     }
 }
 
@@ -442,7 +450,9 @@ impl CostModel for RefineCost {
 
 #[cfg(test)]
 mod tests {
-    use super::{CostModel, LogisticCost, NEGOTIATED_MAX_UNIT, NTHU_ONE, NthuCost, UNIT};
+    use super::{
+        BLOCKED_UNIT, CostModel, LogisticCost, NEGOTIATED_MAX_UNIT, NTHU_ONE, NthuCost, UNIT,
+    };
 
     #[test]
     fn the_multiplier_falls_with_free_tracks() {
@@ -469,7 +479,7 @@ mod tests {
         // Four free tracks of a 100 DBU GCell, 400 DBU of wire in it: none left.
         assert_eq!(c.wire_unit(0, 4 << 8, 100, 400, 0), 3 * UNIT);
         assert_eq!(c.via(), 7 * u64::from(UNIT));
-        assert_eq!(c.max_step(100), 5 * u64::from(UNIT) * 100);
+        assert_eq!(c.max_step(100), u64::from(BLOCKED_UNIT) * 100);
     }
 
     #[test]
@@ -481,9 +491,10 @@ mod tests {
         assert_eq!(c.wire_unit(2, 100 << 8, 100, 0, 0), UNIT);
         // No free track: 1 + 4 / 2 + the term.
         assert_eq!(c.wire_unit(0, 4 << 8, 100, 400, 0), 3 * UNIT + 100);
-        // The largest step and multiplier hold it, so the ring of the queue is large enough.
-        assert_eq!(c.max_unit(), 5 * UNIT + 100);
-        assert_eq!(c.max_step(100), u64::from(5 * UNIT + 100) * 100);
+        // The largest step and multiplier are those of a GCell with no track.
+        assert_eq!(c.wire_unit(0, 0, 100, 0, 0), BLOCKED_UNIT);
+        assert_eq!(c.max_unit(), BLOCKED_UNIT);
+        assert_eq!(c.max_step(100), u64::from(BLOCKED_UNIT) * 100);
         // The negotiated cost scales the term of the layer with its base cost b and the via of
         // its base with b (eq. (15)): the ratios to the empty wire stay.
         let n = NthuCost::new(&c, 1);
