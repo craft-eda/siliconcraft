@@ -45,6 +45,13 @@ impl StrashKey {
         StrashKey(Key::and(a.raw(), b.raw(), tag))
     }
 
+    /// The key of the XOR of `a` and `b` in `tag` and whether the result is complemented.
+    #[must_use]
+    pub fn xor(a: LocalLit, b: LocalLit, tag: u32) -> (StrashKey, bool) {
+        let (k, flip) = Key::xor(a.raw(), b.raw(), tag);
+        (StrashKey(k), flip)
+    }
+
     /// The key of the table.
     #[must_use]
     pub fn raw(self) -> Key {

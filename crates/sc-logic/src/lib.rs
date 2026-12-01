@@ -70,7 +70,7 @@ pub use network::{
     Build, Fanouts, Hashed, LocalLit, Network, OutSlot, Reader, Readers, ReadersIter,
 };
 pub use par_sweep::{ParParams, ParStats, par_fraig};
-pub use storage::{Aux, Obj, Special, Storage};
+pub use storage::{Aux, Obj, Prov, Special, Storage};
 pub use strash::{
     AndFanins, Fold, StrashKey, XorShape, fold_and, fold_and_two_level, fold_xor, xor_shape,
 };

@@ -5,7 +5,7 @@
 
 use sc_logic::inc::IncAig;
 use sc_logic::prelude::*;
-use sc_logic::{Aux, Kind, LocalLit, Obj, OutSlot, Reader, Readers, Special, Xag, from_aig};
+use sc_logic::{Aux, Kind, LocalLit, Obj, OutSlot, Prov, Reader, Readers, Special, Xag, from_aig};
 
 fn input(i: u32) -> LocalLit {
     LocalLit::new(1 + i, false)
@@ -384,6 +384,7 @@ impl Hashed for Plain {
 }
 
 impl Storage for Plain {
+    type Scratch = Plain;
     fn aux(&self) -> &Aux {
         &self.aux
     }
@@ -396,7 +397,11 @@ impl Storage for Plain {
     fn obj(&self, id: u32) -> Obj {
         self.objs.get(id as usize).copied().unwrap_or(Obj::Dead)
     }
-    fn push_gate(&mut self, fanins: [LocalLit; 2]) -> u32 {
+    fn prov(&self, _id: u32) -> Prov {
+        Prov::default()
+    }
+    fn push_gate(&mut self, kind: Kind, fanins: [LocalLit; 2], prov: Prov) -> u32 {
+        assert!(kind == Kind::And && prov == Prov::default());
         self.node(Obj::And(fanins))
     }
     fn set_gate(&mut self, id: u32, fanins: [LocalLit; 2]) {
@@ -475,7 +480,7 @@ impl Storage for Plain {
             }
         }
         self.aux.permute(new_of, bound);
-        self.aux.set_topo(self.topological());
+        self.aux.set_topo(self.topological_in(0, bound));
     }
     fn begin_rebuild(&self) -> Plain {
         Plain::new(self.n_inputs)
@@ -504,7 +509,7 @@ pub(crate) fn observe<S: Storage>(a: &S) -> Vec<String> {
 /// inputs differs between storages before the renumbering, so what is compared before it is what
 /// does not name an input: the levels of the gates, the nodes that left the table, the required
 /// level; after it every node is compared.
-fn scenario<S: Storage>(mut a: S) -> Vec<String> {
+pub(crate) fn scenario<S: Storage>(mut a: S) -> Vec<String> {
     let (x, y, z) = (a.input(0), a.input(1), a.input(2));
     let g1 = a.and(x, y);
     let g2 = a.and(g1, z);

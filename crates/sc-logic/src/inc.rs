@@ -10,7 +10,7 @@
 
 use crate::net::{Gate, Kind};
 use crate::network::{Fanouts, Hashed, LocalLit, Network, OutSlot, Reader, Readers};
-use crate::storage::{Aux, Obj, Special, Storage};
+use crate::storage::{Aux, Obj, Prov, Special, Storage};
 use crate::strash::StrashKey;
 use sc_bit::fan::FanList;
 use sc_bit::hash::HashTable;
@@ -151,6 +151,8 @@ impl Hashed for IncAig {
 }
 
 impl Storage for IncAig {
+    type Scratch = IncAig;
+
     #[inline]
     fn aux(&self) -> &Aux {
         &self.aux
@@ -177,7 +179,16 @@ impl Storage for IncAig {
     }
 
     #[inline]
-    fn push_gate(&mut self, fanins: [LocalLit; 2]) -> u32 {
+    fn prov(&self, _id: u32) -> Prov {
+        Prov::default()
+    }
+
+    #[inline]
+    fn push_gate(&mut self, kind: Kind, fanins: [LocalLit; 2], prov: Prov) -> u32 {
+        assert!(
+            kind == Kind::And && prov == Prov::default(),
+            "an IncAig stores AND gates in tag 0"
+        );
         self.node(Obj::And(fanins))
     }
 
@@ -271,7 +282,7 @@ impl Storage for IncAig {
         // ABC's `Abc_NtkReassignIds` numbers the outputs right after the inputs
         self.out_at.fill(1 + self.n_inputs);
         self.aux.permute(new_of, bound);
-        self.aux.topo = self.topological();
+        self.aux.topo = self.topological_in(0, bound);
     }
 
     fn begin_rebuild(&self) -> IncAig {

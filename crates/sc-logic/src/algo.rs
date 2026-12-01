@@ -26,8 +26,9 @@
 
 pub mod aigpkg;
 
+use crate::net::Kind;
 use crate::network::{LocalLit, OutSlot, Reader};
-use crate::storage::{Obj, Special, Storage};
+use crate::storage::{Obj, Prov, Special, Storage};
 use crate::strash::StrashKey;
 
 fn sorted(a: LocalLit, b: LocalLit) -> (LocalLit, LocalLit) {
@@ -60,16 +61,16 @@ pub(crate) fn push_at(by_level: &mut Vec<Vec<u32>>, at: u32, id: u32) {
     by_level[at].push(id);
 }
 
-/// The key of an AND node over `f`: the mutable AIG has AND gates in tag 0 only.
-fn key_of(f: [LocalLit; 2]) -> StrashKey {
-    StrashKey::and(f[0], f[1], 0)
+/// The key of the AND node `id` over `f`.
+fn key_of<S: Storage + ?Sized>(s: &S, id: u32, f: [LocalLit; 2]) -> StrashKey {
+    StrashKey::and(f[0], f[1], s.tag(id))
 }
 
 /// Records that `id` now reads `f`: an operand that is a gate with a greater id makes the ids
 /// not topological ([`crate::storage::Aux::topo`]). Every edit of the operands of a node in the
 /// shared algorithms calls it, so a storage cannot miss one. (A new node reads older nodes only:
 /// its id is the greatest.)
-pub(crate) fn note_operands<S: Storage>(s: &mut S, id: u32, f: [LocalLit; 2]) {
+pub(crate) fn note_operands<S: Storage + ?Sized>(s: &mut S, id: u32, f: [LocalLit; 2]) {
     if s.aux().topo
         && f.iter()
             .any(|l| l.node() > id && !s.is_ci_or_const(l.node()))
@@ -79,10 +80,16 @@ pub(crate) fn note_operands<S: Storage>(s: &mut S, id: u32, f: [LocalLit; 2]) {
 }
 
 /// Takes `id` out of the hash table.
-fn table_delete<S: Storage>(s: &mut S, id: u32) {
+///
+/// Only the entry of `id` goes: a gate that is not in the table (a duplicate that a session on the
+/// Bit IR found when it opened and that waits to be merged) must not take the entry of the gate
+/// that holds its key.
+fn table_delete<S: Storage + ?Sized>(s: &mut S, id: u32) {
     if let Obj::And(f) = s.obj(id) {
-        let key = key_of(f);
-        s.hash_remove(&key);
+        let key = key_of(s, id, f);
+        if s.hash_lookup(&key).is_some_and(|l| l.node() == id) {
+            s.hash_remove(&key);
+        }
     }
 }
 
@@ -105,9 +112,9 @@ pub trait AigOps: Storage {
         self.fanout_push(driver.node(), Reader::Out(slot));
     }
 
-    /// `Abc_AigAndLookup`: the node of `a & b` if it exists, with the trivial cases first.
-    /// Nothing is found when a fanin has no fanouts.
-    fn and_lookup(&self, a: LocalLit, b: LocalLit) -> Option<LocalLit> {
+    /// `Abc_AigAndLookup` in `tag`: the node of `a & b` if it exists, with the trivial cases
+    /// first. Nothing is found when a fanin has no fanouts.
+    fn and_lookup_in(&self, a: LocalLit, b: LocalLit, tag: u32) -> Option<LocalLit> {
         if a == b {
             return Some(a);
         }
@@ -131,21 +138,26 @@ pub trait AigOps: Storage {
         if self.num_fanouts(a.node()) == 0 || self.num_fanouts(b.node()) == 0 {
             return None;
         }
-        self.hash_lookup(&StrashKey::and(a, b, 0))
+        self.hash_lookup(&StrashKey::and(a, b, tag))
     }
 
-    /// `Abc_AigAnd`: lookup, else create.
-    fn and_gate(&mut self, a: LocalLit, b: LocalLit) -> LocalLit {
-        if let Some(l) = self.and_lookup(a, b) {
+    /// `Abc_AigAndLookup` in tag 0.
+    fn and_lookup(&self, a: LocalLit, b: LocalLit) -> Option<LocalLit> {
+        self.and_lookup_in(a, b, 0)
+    }
+
+    /// `Abc_AigAnd` for a gate of `prov`: lookup in its tag, else create.
+    fn and_prov(&mut self, a: LocalLit, b: LocalLit, prov: Prov) -> LocalLit {
+        if let Some(l) = self.and_lookup_in(a, b, prov.tag) {
             return l;
         }
         let (p0, p1) = sorted(a, b);
-        let id = self.push_gate([p0, p1]);
+        let id = self.push_gate(Kind::And, [p0, p1], prov);
         let level = 1 + self.level(p0.node()).max(self.level(p1.node()));
         self.aux_mut().level[id as usize] = level;
         self.fanout_push(p0.node(), Reader::Gate(id));
         self.fanout_push(p1.node(), Reader::Gate(id));
-        self.hash_insert(&StrashKey::and(p0, p1, 0), id);
+        self.hash_insert(&StrashKey::and(p0, p1, prov.tag), id);
         let p = self.phase_real(p0) & self.phase_real(p1);
         self.aux_mut().phase[id as usize] = p;
         LocalLit::new(id, false)
@@ -206,11 +218,11 @@ pub trait AigOps: Storage {
     /// node are visited in the order of its fanout list, and a node is listed after all of its
     /// readers. The walk starts at the inputs, never at the constant, and does not enter an
     /// output, so a node that no input reaches is not listed (ABC leaves its reverse level at 0).
-    /// A gate that is not an AND is walked through, so the nodes it feeds are reached, and
-    /// listed; the caller skips what is not an AND.
+    /// A gate that is not an AND (an XOR row of a session) is walked through, so the nodes it
+    /// feeds are reached, and listed; the caller skips what is not an AND.
     ///
     /// Source: `Abc_NtkDfsReverse` and `Abc_NtkDfsReverse_rec`, `src/base/abc/abcDfs.c`, and
-    /// `Abc_NtkStartReverseLevels`, `src/base/abci/abcTiming.c`, `berkeley-abc/abc` at
+    /// `Abc_NtkStartReverseLevels`, `src/base/abci/abcTiming.c`, `YosysHQ/abc` at
     /// `bd23a971519f70b1a8dbb8d0a2c0574eeb69af69`. The walk is iterative (a deep network must
     /// not overflow the stack).
     fn dfs_reverse(&self) -> Vec<u32> {
@@ -425,9 +437,12 @@ pub trait Edit: AigOps {
 
 impl<S: Storage> Edit for S {}
 
-fn replace_int<S: Edit>(s: &mut S, old: u32, new: LocalLit, update_level: bool) {
-    let readers: Vec<Reader> = s.fanouts(old).to_vec();
-    for r in readers {
+fn replace_int<S: Edit + ?Sized>(s: &mut S, old: u32, new: LocalLit, update_level: bool) {
+    // the packed entries are copied as they are stored: the lists change while the cascade runs
+    s.note_replace(old, new);
+    let readers: Vec<u32> = s.fanouts(old).packed().to_vec();
+    for p in readers {
+        let r = Reader::unpack(p);
         let fo = match r {
             Reader::Out(slot) => {
                 let d = s.output(slot.0);
@@ -460,7 +475,7 @@ fn replace_int<S: Edit>(s: &mut S, old: u32, new: LocalLit, update_level: bool) 
         let i = usize::from(f[1].node() == old);
         let fanin1 = new.not_if(f[i].is_compl());
         let fanin2 = f[i ^ 1];
-        if let Some(found) = s.and_lookup(fanin1, fanin2) {
+        if let Some(found) = s.and_lookup_in(fanin1, fanin2, s.tag(fo)) {
             let aux = s.aux_mut();
             aux.stack_old.push(fo);
             aux.stack_new.push(found);
@@ -490,7 +505,7 @@ fn replace_int<S: Edit>(s: &mut S, old: u32, new: LocalLit, update_level: bool) 
         s.fanout_push(p1.node(), Reader::Gate(fo));
         let lv = 1 + s.level(p0.node()).max(s.level(p1.node()));
         s.aux_mut().level[fo as usize] = lv;
-        let key = key_of([p0, p1]);
+        let key = key_of(s, fo, [p0, p1]);
         s.hash_insert(&key, fo);
         if update_level {
             let reverse = s.aux().reverse;
@@ -508,15 +523,17 @@ fn replace_int<S: Edit>(s: &mut S, old: u32, new: LocalLit, update_level: bool) 
     }
 }
 
-fn update_level_int<S: Storage>(s: &mut S) {
+fn update_level_int<S: Storage + ?Sized>(s: &mut S) {
     let mut at = 0;
     while at < s.aux().levels_a.len() {
         let row = std::mem::take(&mut s.aux_mut().levels_a[at]);
         for id in row.into_iter().flatten() {
             s.aux_mut().mark_a[id as usize] = false;
-            let readers: Vec<Reader> = s.fanouts(id).to_vec();
-            for r in readers {
-                let Reader::Gate(fo) = r else { continue };
+            let readers: Vec<u32> = s.fanouts(id).packed().to_vec();
+            for p in readers {
+                let Reader::Gate(fo) = Reader::unpack(p) else {
+                    continue;
+                };
                 let Obj::And(f) = s.obj(fo) else {
                     continue;
                 };
@@ -541,7 +558,7 @@ fn update_level_int<S: Storage>(s: &mut S) {
     s.aux_mut().levels_a.clear();
 }
 
-fn update_level_r_int<S: Storage>(s: &mut S) {
+fn update_level_r_int<S: Storage + ?Sized>(s: &mut S) {
     let mut at = 0;
     while at < s.aux().levels_b.len() {
         let row = std::mem::take(&mut s.aux_mut().levels_b[at]);
@@ -579,7 +596,7 @@ fn update_level_r_int<S: Storage>(s: &mut S) {
     s.aux_mut().levels_b.clear();
 }
 
-fn deref_label<S: Storage>(s: &mut S, id: u32, touched: &mut Vec<u32>) -> u32 {
+fn deref_label<S: Storage + ?Sized>(s: &mut S, id: u32, touched: &mut Vec<u32>) -> u32 {
     let t = s.aux().trav_id;
     s.aux_mut().trav[id as usize] = t;
     let Obj::And(f) = s.obj(id) else {

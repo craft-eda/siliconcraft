@@ -3,7 +3,7 @@
 //!
 //! One literal encoding for every network: `node << 1 | complement`, node 0 the constant 0, so
 //! [`LocalLit::FALSE`] is literal 0 and [`LocalLit::TRUE`] literal 1, as in AIGER. [`LocalLit`] is
-//! the literal of a network whose ids are dense and its own (an
+//! the literal of a network whose ids are dense and its own (a session of the Bit IR, an
 //! [`IncAig`](crate::inc::IncAig), an [`Xag`]); `sc_bit::Lit` is the global row literal of the Bit
 //! IR with the same encoding, a separate type, and the two are translated only where a network is
 //! opened on the IR.
@@ -231,6 +231,13 @@ impl<'a> Readers<'a> {
         ReadersIter(self.0.iter())
     }
 
+    /// The packed entries ([`Reader::pack`]) as they are stored.
+    #[must_use]
+    #[inline]
+    pub fn packed(&self) -> &'a [u32] {
+        self.0
+    }
+
     /// The readers as a vector.
     #[must_use]
     pub fn to_vec(&self) -> Vec<Reader> {
@@ -346,7 +353,7 @@ impl Build for Xag {
 /// The creation of ABC (`Abc_AigAnd`) and the output list, for every storage.
 impl<S: Storage> Build for S {
     fn and(&mut self, a: LocalLit, b: LocalLit) -> LocalLit {
-        crate::algo::AigOps::and_gate(self, a, b)
+        crate::algo::AigOps::and_prov(self, a, b, crate::storage::Prov::default())
     }
 
     fn push_output(&mut self, driver: LocalLit) -> OutSlot {
