@@ -26,3 +26,4 @@ Layer 3, see `xtask/layers.toml`. Maps the Word IR (read with sc-word's text rea
 - `nix develop -c cargo nextest run -p sc-equiv-word`
 - Design pages: `design/equivalence-check/index.md`.
 - Wires: `to_model` turns the attach list into `Model::wires` (`Cx::wires`) and leaves out the input pin of each `load` member, as the other mappings do. Test: `tests/it/wires.rs` (the flat wires of the model equal `WordIr::flat_wires`).
+- Arrays are flat signals of `N * W` bits (element 0 low). `array_get` is a tree on the low `ceil(log2 N)` bits of the index with a free value past the end, `array_inject` a mux per element on a compare with a constant of that width, and an index wider than the count is cut and reduced once (`array_index`), so the nodes grow with `N * W`, not with the index width. `freeze` and `bitcast` are one-operand concatenations: a free value of the model is one value for all readers.

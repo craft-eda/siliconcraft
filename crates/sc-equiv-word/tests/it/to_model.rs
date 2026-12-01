@@ -1393,3 +1393,137 @@ fn an_instance_name_with_the_separator_is_eqv0353() {
     assert_eq!(codes(&d), ["EQV0353"], "{d:#?}");
     assert!(d[0].message.contains("`a/b`"), "{}", d[0].message);
 }
+
+// ---- arrays ---------------------------------------------------------------------------------
+
+/// A module of `n` elements of `ew` bits (`x` as one integer), an index `i` of `iw` bits and
+/// an element `e`: the element `i` and the array with element `i` set to `e`.
+fn array_text(n: u32, ew: u32, iw: u32) -> String {
+    format!(
+        "sc.word 1\nmodule \"top\" {{\n  %0 = input \"x\" : i{w}\n  %1 = input \"i\" : i{iw}\n  \
+         %2 = input \"e\" : i{ew}\n  %3 = bitcast %0 : !array<{n} x i{ew}>\n  \
+         %4 = array_get %3, %1 : i{ew}\n  %5 = array_inject %3, %1, %2 : !array<{n} x i{ew}>\n  \
+         %6 = bitcast %5 : i{w}\n  output \"g\" %4\n  output \"flat\" %6\n}}\n",
+        w = n * ew
+    )
+}
+
+/// The mapped model gives the element and the injected array that the page states, for every
+/// index, and a free value (the one the test passes) for an element past the end.
+#[test]
+fn the_array_ops_map_to_the_meaning_of_the_page() {
+    // (elements, element width, index width): a count that is and is not a power of two, an
+    // index of fewer, as many and more bits than the count needs.
+    let configs = [
+        (1, 3, 1),
+        (1, 2, 4),
+        (2, 2, 1),
+        (2, 3, 3),
+        (3, 2, 1),
+        (3, 2, 2),
+        (3, 2, 4),
+        (4, 1, 2),
+        (5, 2, 3),
+        (6, 1, 6),
+        (7, 1, 3),
+        (5, 1, 12),
+    ];
+    for (n, ew, iw) in configs {
+        let m = map(&array_text(n, ew, iw), "top");
+        let w = n * ew;
+        let stride = (1u64 << w.min(12)) / 97 + 1;
+        let mut past_the_end = 0u32;
+        for x in (0..1u64 << w.min(12)).step_by(stride as usize) {
+            for i in (0..1u64 << iw.min(8)).chain([(1u64 << iw.min(63)) - 1]) {
+                for e in 0..1u64 << ew {
+                    let inputs = [
+                        ("x", u128::from(x)),
+                        ("i", u128::from(i)),
+                        ("e", u128::from(e)),
+                    ];
+                    let at = |free: u128| eval_all(&m, &inputs, free);
+                    let (lo, hi) = (at(0), at(u128::MAX));
+                    let elem_mask = (1u128 << ew) - 1;
+                    let ctx = format!("n={n} ew={ew} iw={iw} x={x:#x} i={i} e={e}");
+                    if i < u64::from(n) {
+                        let shift = ew * i as u32;
+                        let want_g = (u128::from(x) >> shift) & elem_mask;
+                        let want_flat =
+                            (u128::from(x) & !(elem_mask << shift)) | (u128::from(e) << shift);
+                        assert_eq!((lo["g"], hi["g"]), (want_g, want_g), "g {ctx}");
+                        assert_eq!(
+                            (lo["flat"], hi["flat"]),
+                            (want_flat, want_flat),
+                            "flat {ctx}"
+                        );
+                    } else {
+                        // Past the end: a free element, and the array is unchanged.
+                        assert_eq!((lo["g"], hi["g"]), (0, elem_mask), "g is free: {ctx}");
+                        assert_eq!(
+                            (lo["flat"], hi["flat"]),
+                            (u128::from(x), u128::from(x)),
+                            "flat is the array: {ctx}"
+                        );
+                        past_the_end += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            past_the_end > 0,
+            u64::from(n) < 1u64 << iw.min(63),
+            "an index past the end occurs exactly when the count is below 2^iw: n={n} iw={iw}"
+        );
+    }
+}
+
+#[test]
+fn array_create_freeze_and_a_constant_array_map() {
+    let text = "sc.word 1\nmodule \"top\" {\n  %0 = input \"a\" : i4\n  %1 = input \"b\" : i4\n  \
+        %2 = input \"c\" : i4\n  %3 = array_create %0, %1, %2 : !array<3 x i4>\n  \
+        %4 = freeze %3 : !array<3 x i4>\n  %5 = bitcast %4 : i12\n  \
+        %6 = const 0xcba : !array<3 x i4>\n  %7 = bitcast %6 : i12\n  \
+        %8 = freeze %0 : i4\n  output \"flat\" %5\n  output \"k\" %7\n  output \"f\" %8\n}\n";
+    let m = map(text, "top");
+    let got = eval_all(&m, &[("a", 0xa), ("b", 0xb), ("c", 0xc)], 0);
+    assert_eq!(got["flat"], 0xcba);
+    assert_eq!(got["k"], 0xcba);
+    assert_eq!(got["f"], 0xa);
+}
+
+#[test]
+fn array_nodes_grow_with_the_array_and_not_with_the_index() {
+    // The nodes that compare the index have the width of the count, so an index of a million
+    // bits costs one more slice and one reduction, not a comparison of its own width per element.
+    for n in [16u32, 64, 256] {
+        for iw in [1u32, 8, 1 << 20] {
+            let text = array_text(n, 1, iw);
+            let m = map(&text, "top");
+            let t = top_module(&m);
+            let kb = 32 - (n - 1).leading_zeros();
+            assert!(
+                t.nodes.len() <= 12 * n as usize,
+                "n={n} iw={iw}: {} nodes",
+                t.nodes.len()
+            );
+            for node in &t.nodes {
+                if let Op::Const(b) = &node.op {
+                    assert!(
+                        b.width() <= kb.max(1) || b.width() == n,
+                        "n={n} iw={iw}: a constant of {} bits",
+                        b.width()
+                    );
+                }
+            }
+            if iw >= 1 << 20 {
+                // Only the cut of the index and its reduction see its width.
+                let wide = t
+                    .nodes
+                    .iter()
+                    .filter(|x| t.sigs[x.out.index()].width > n.max(kb))
+                    .count();
+                assert!(wide <= 2, "n={n}: {wide} nodes of the index width");
+            }
+        }
+    }
+}

@@ -353,7 +353,9 @@ fn op_edges(
                 b.edge(base, t)?;
             }
         }
-        OpKind::And | OpKind::Or | OpKind::Xor | OpKind::Not if equal => {
+        OpKind::And | OpKind::Or | OpKind::Xor | OpKind::Not | OpKind::Freeze | OpKind::Bitcast
+            if equal =>
+        {
             if let Some((base, w)) = r0.and_then(|r| b.result_bits(r)) {
                 for j in 0..w {
                     for a in &args {
@@ -556,6 +558,8 @@ fn equal_ok(kind: OpKind, equal: bool) -> bool {
             | OpKind::Or
             | OpKind::Xor
             | OpKind::Not
+            | OpKind::Freeze
+            | OpKind::Bitcast
             | OpKind::Add
             | OpKind::Sub
             | OpKind::Mul

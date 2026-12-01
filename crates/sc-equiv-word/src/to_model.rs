@@ -270,7 +270,10 @@ fn arity(kind: OpKind) -> Option<Arity> {
         | OpKind::Zext
         | OpKind::Sext
         | OpKind::Slice
+        | OpKind::Freeze
+        | OpKind::Bitcast
         | OpKind::Replicate => Arity::Exact(1),
+        OpKind::ArrayCreate => Arity::AtLeast(1),
         OpKind::Sub
         | OpKind::Mul
         | OpKind::DivU
@@ -282,8 +285,9 @@ fn arity(kind: OpKind) -> Option<Arity> {
         | OpKind::ShrS
         | OpKind::Icmp
         | OpKind::Tristate
+        | OpKind::ArrayGet
         | OpKind::Latch => Arity::Exact(2),
-        OpKind::Mux | OpKind::ClockGate => Arity::Exact(3),
+        OpKind::Mux | OpKind::ClockGate | OpKind::ArrayInject => Arity::Exact(3),
         OpKind::Add | OpKind::And | OpKind::Or | OpKind::Xor | OpKind::Concat => Arity::AtLeast(2),
         OpKind::OnehotMux => Arity::AtLeast(3),
         OpKind::Reg | OpKind::Inst => return None,
@@ -397,6 +401,116 @@ impl Cx<'_> {
                 kind.name()
             ),
         ));
+    }
+
+    /// The bits of `n` elements' index: `ceil(log2 n)`, at least 1.
+    fn index_bits(n: u32) -> u32 {
+        (n - 1).bit_width().max(1)
+    }
+
+    /// An index of an array of `n` elements, as the low `index_bits(n)` bits `lo` and the flag
+    /// `high` that a higher bit is set (none when the index has no higher bit). The index is
+    /// cut so that the nodes that compare it have the width of the count, not of the index.
+    fn array_index(&mut self, idx: SigId, n: u32) -> (SigId, Option<SigId>) {
+        let kb = Self::index_bits(n);
+        let iw = self.width(idx);
+        match iw.cmp(&kb) {
+            std::cmp::Ordering::Equal => (idx, None),
+            std::cmp::Ordering::Less => {
+                let lo = self.tmp(
+                    Op::Ext {
+                        signed: false,
+                        width: kb,
+                    },
+                    vec![idx],
+                    kb,
+                );
+                (lo, None)
+            }
+            std::cmp::Ordering::Greater => {
+                let lo = self.tmp(Op::Slice { lo: 0, width: kb }, vec![idx], kb);
+                let top = self.tmp(
+                    Op::Slice {
+                        lo: kb,
+                        width: iw - kb,
+                    },
+                    vec![idx],
+                    iw - kb,
+                );
+                let high = self.tmp(Op::RedOr, vec![top], 1);
+                (lo, Some(high))
+            }
+        }
+    }
+
+    /// The element `k` of the array `a` of elements of `ew` bits.
+    fn element(&mut self, a: SigId, k: u32, ew: u32) -> SigId {
+        self.tmp(
+            Op::Slice {
+                lo: k * ew,
+                width: ew,
+            },
+            vec![a],
+            ew,
+        )
+    }
+
+    /// `array_get`: element `i`; an index of at least the number of elements gives a free value
+    /// (one for this op). The elements are chosen by a tree on the bits of the index.
+    fn array_get(&mut self, args: &[SigId], out: SigId) {
+        let (ew, total) = (self.width(out), self.width(args[0]));
+        let n = total / ew;
+        let kb = Self::index_bits(n);
+        let (lo, high) = self.array_index(args[1], n);
+        let mut cur: Vec<SigId> = (0..n).map(|k| self.element(args[0], k, ew)).collect();
+        // The positions past the end read the last element: the flag below replaces them.
+        cur.resize(1usize << kb, cur[cur.len() - 1]);
+        for j in 0..kb {
+            let bit = self.tmp(Op::Slice { lo: j, width: 1 }, vec![lo], 1);
+            cur = cur
+                .chunks(2)
+                .map(|p| self.tmp(COND, vec![bit, p[1], p[0]], ew))
+                .collect();
+        }
+        let mut past = high;
+        if u64::from(n) != 1u64 << kb {
+            let count = self.tmp(Op::Const(Bits4::from_u64(kb, u64::from(n))), Vec::new(), kb);
+            let ge = self.tmp(Op::Ge { signed: false }, vec![lo, count], 1);
+            past = Some(match past {
+                Some(h) => self.tmp(Op::Or, vec![h, ge], 1),
+                None => ge,
+            });
+        }
+        match past {
+            Some(p) => {
+                let free = self.free(ew);
+                self.emit(COND, vec![p, free, cur[0]], out);
+            }
+            None => self.emit(Op::Concat, vec![cur[0]], out),
+        }
+    }
+
+    /// `array_inject`: the array with element `i` replaced; an index of at least the number of
+    /// elements changes nothing.
+    fn array_inject(&mut self, args: &[SigId], out: SigId) {
+        let (total, ew) = (self.width(args[0]), self.width(args[2]));
+        let n = total / ew;
+        let kb = Self::index_bits(n);
+        let (lo, high) = self.array_index(args[1], n);
+        let below = high.map(|h| self.tmp(Op::Not, vec![h], 1));
+        let mut parts = Vec::new();
+        for k in 0..n {
+            let old = self.element(args[0], k, ew);
+            let at = self.tmp(Op::Const(Bits4::from_u64(kb, u64::from(k))), Vec::new(), kb);
+            let mut hit = self.tmp(Op::Eq, vec![lo, at], 1);
+            if let Some(b) = below {
+                hit = self.tmp(Op::And, vec![hit, b], 1);
+            }
+            parts.push(self.tmp(COND, vec![hit, args[2], old], ew));
+        }
+        // The first operand of a concatenation holds the most significant bits.
+        parts.reverse();
+        self.emit(Op::Concat, parts, out);
     }
 
     /// Division or remainder: the result is free when the divisor is zero.
@@ -860,7 +974,9 @@ impl Cx<'_> {
                 args,
                 out,
             ),
-            OpKind::Concat => self.emit(Op::Concat, args, out),
+            // A free value of the model is one value for all its uses, which is the meaning of
+            // `freeze`; an `undef` has one use, so its two meanings are the same here.
+            OpKind::Concat | OpKind::Freeze | OpKind::Bitcast => self.emit(Op::Concat, args, out),
             OpKind::Replicate => self.emit(Op::Repl(attr[0]), args, out),
             OpKind::Zext | OpKind::Sext => self.emit(
                 Op::Ext {
@@ -871,6 +987,14 @@ impl Cx<'_> {
                 out,
             ),
             OpKind::Mux => self.emit(COND, args, out),
+            OpKind::ArrayCreate => {
+                // The first element is in the lowest bits.
+                let mut elems = args;
+                elems.reverse();
+                self.emit(Op::Concat, elems, out);
+            }
+            OpKind::ArrayGet => self.array_get(&args, out),
+            OpKind::ArrayInject => self.array_inject(&args, out),
             OpKind::OnehotMux => self.onehot(&args, out),
             // The model has the driver as an op; the enable and the data are named in it.
             OpKind::Tristate => self.emit(
