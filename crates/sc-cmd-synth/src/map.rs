@@ -403,7 +403,7 @@ impl sc_synth::rewrite::RoundHooks for MapRound<'_> {
         Ok(())
     }
 
-    fn committed(&mut self, _: &mut Ctx) -> Result<(), Diagnostic> {
+    fn committed(&mut self, _: &mut sc_kernel::Cx<'_>) -> Result<(), Diagnostic> {
         // The provider is behind the netlist now: the manager makes it again, and the value
         // goes when the slack is read.
         Ok(())
@@ -420,7 +420,7 @@ impl sc_synth::rewrite::RoundHooks for MapRound<'_> {
 
     fn no_edit(
         &mut self,
-        _: &mut Ctx,
+        _: &mut sc_kernel::Cx<'_>,
         _: u32,
         _: Option<&sc_synth::rewrite::NoopWhy>,
         rep: &sc_synth::rewrite::ScopeReport,
@@ -430,7 +430,7 @@ impl sc_synth::rewrite::RoundHooks for MapRound<'_> {
 
     fn after_splice(
         &mut self,
-        _: &mut Ctx,
+        _: &mut sc_kernel::Cx<'_>,
         _: &mut sc_kernel::Analyses,
         _: &mut sc_synth::rewrite::RoundEdit<'_>,
     ) -> Result<sc_synth::rewrite::Flow, Diagnostic> {
@@ -439,7 +439,7 @@ impl sc_synth::rewrite::RoundHooks for MapRound<'_> {
 
     fn judge(
         &mut self,
-        _: &mut Ctx,
+        _: &mut sc_kernel::Cx<'_>,
         _: &mut sc_kernel::Analyses,
     ) -> Result<sc_synth::rewrite::Verdict, Diagnostic> {
         Ok(sc_synth::rewrite::Verdict::Keep)
@@ -447,7 +447,7 @@ impl sc_synth::rewrite::RoundHooks for MapRound<'_> {
 
     fn kept(
         &mut self,
-        _: &mut Ctx,
+        _: &mut sc_kernel::Cx<'_>,
         _: &mut sc_kernel::Analyses,
         _: &mut sc_synth::rewrite::RoundEdit<'_>,
     ) -> Result<sc_synth::rewrite::Next, Diagnostic> {
@@ -456,7 +456,7 @@ impl sc_synth::rewrite::RoundHooks for MapRound<'_> {
 
     fn undone(
         &mut self,
-        _: &mut Ctx,
+        _: &mut sc_kernel::Cx<'_>,
         _: &mut sc_synth::rewrite::RoundEdit<'_>,
     ) -> Result<sc_synth::rewrite::Next, Diagnostic> {
         Ok(sc_synth::rewrite::Next::Stop("undone"))
@@ -508,7 +508,7 @@ fn scoped_with(
         checks_on: checks.is_some(),
         done: None,
     };
-    if let Err(e) = scoped::run(ctx, an, lib, map, opts, checks, &mut hooks) {
+    if let Err(e) = scoped::run(&mut ctx.cx(), an, lib, map, opts, checks, &mut hooks) {
         return Err(match e {
             sc_synth::rewrite::RoundError::Round(diags) => fail(ctx, diags, "mapping the scope"),
             sc_synth::rewrite::RoundError::Hook(d) => d,

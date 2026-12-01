@@ -24,7 +24,7 @@
 use sc_api::diag::{Code, Diagnostic};
 use sc_check::CheckOpts;
 use sc_db::Snapshot;
-use sc_kernel::{Analyses, Ctx, Env};
+use sc_kernel::{Analyses, Cx, Env};
 pub use sc_pass::rewrite::Ended;
 use sc_pass::rewrite::{Seeding, Step, drive};
 
@@ -85,7 +85,7 @@ pub trait RoundHooks {
     fn parts(&mut self) -> (&mut sc_timing::Timing, &mut EngineState);
 
     /// A round starts (the progress of the caller).
-    fn begin(&mut self, _cx: &Ctx, _round: u32, _limit: u32) {}
+    fn begin(&mut self, _cx: &Cx<'_>, _round: u32, _limit: u32) {}
 
     /// Whether a round whose regions all have the cells their cover gives still goes to
     /// [`RoundHooks::after_splice`] (the remap sizes the cells it left) or ends like any round
@@ -116,7 +116,7 @@ pub trait RoundHooks {
     ///
     /// # Errors
     /// The errors of the timer.
-    fn committed(&mut self, cx: &mut Ctx) -> Result<(), Diagnostic> {
+    fn committed(&mut self, cx: &mut Cx<'_>) -> Result<(), Diagnostic> {
         let _sync = cx.env.live.phase("sync");
         self.parts().0.sync(&cx.db, &cx.env.job)
     }
@@ -126,7 +126,7 @@ pub trait RoundHooks {
     fn replan(&mut self, why: &NoopWhy, rep: &ScopeReport, region_cost: u64) -> Option<u64>;
 
     /// The loop ends because a round made no change and did not replan.
-    fn no_edit(&mut self, cx: &mut Ctx, round: u32, why: Option<&NoopWhy>, rep: &ScopeReport);
+    fn no_edit(&mut self, cx: &mut Cx<'_>, round: u32, why: Option<&NoopWhy>, rep: &ScopeReport);
 
     /// What the round did after its splices: the sizing, its commit and the syncs. The timer is
     /// at the commit of the splices when `edit.spliced`.
@@ -135,7 +135,7 @@ pub trait RoundHooks {
     /// A diagnostic that ends the loop.
     fn after_splice(
         &mut self,
-        cx: &mut Ctx,
+        cx: &mut Cx<'_>,
         an: &mut Analyses,
         edit: &mut RoundEdit<'_>,
     ) -> Result<Flow, Diagnostic>;
@@ -144,7 +144,7 @@ pub trait RoundHooks {
     ///
     /// # Errors
     /// A diagnostic that ends the loop.
-    fn judge(&mut self, cx: &mut Ctx, an: &mut Analyses) -> Result<Verdict, Diagnostic>;
+    fn judge(&mut self, cx: &mut Cx<'_>, an: &mut Analyses) -> Result<Verdict, Diagnostic>;
 
     /// The round was kept and its mark ended.
     ///
@@ -152,7 +152,7 @@ pub trait RoundHooks {
     /// A diagnostic that ends the loop.
     fn kept(
         &mut self,
-        cx: &mut Ctx,
+        cx: &mut Cx<'_>,
         an: &mut Analyses,
         edit: &mut RoundEdit<'_>,
     ) -> Result<Next, Diagnostic>;
@@ -161,7 +161,7 @@ pub trait RoundHooks {
     ///
     /// # Errors
     /// A diagnostic that ends the loop.
-    fn undone(&mut self, cx: &mut Ctx, edit: &mut RoundEdit<'_>) -> Result<Next, Diagnostic>;
+    fn undone(&mut self, cx: &mut Cx<'_>, edit: &mut RoundEdit<'_>) -> Result<Next, Diagnostic>;
 }
 
 /// What a loop is told besides its hooks.
@@ -221,7 +221,7 @@ pub fn area_delta(before: &sc_db::Design, after: &sc_db::Design, rep: &ScopeRepo
 /// # Errors
 /// `code` when the database cannot take them back; the errors of the sync.
 fn take_back(
-    cx: &mut Ctx,
+    cx: &mut Cx<'_>,
     an: &mut Analyses,
     mark: sc_kernel::Mark,
     h: &mut dyn RoundHooks,
@@ -251,7 +251,7 @@ fn take_back(
 /// rest. The database holds what the failed round committed under its open mark; the caller
 /// fails the step.
 pub fn run_rounds(
-    cx: &mut Ctx,
+    cx: &mut Cx<'_>,
     an: &mut Analyses,
     r: &mut Rounds<'_>,
     h: &mut dyn RoundHooks,
@@ -268,7 +268,7 @@ pub fn run_rounds(
     reason = "the steps of one round in order, see the module"
 )]
 fn one_round(
-    cx: &mut Ctx,
+    cx: &mut Cx<'_>,
     an: &mut Analyses,
     r: &mut Rounds<'_>,
     h: &mut dyn RoundHooks,

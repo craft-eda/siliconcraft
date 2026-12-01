@@ -294,29 +294,6 @@ pub(crate) fn map_opts(map: &MapKnobs, exact: u8) -> MapOpts {
     }
 }
 
-/// Lends `env` to a context over `db` for one call, and takes both back when it returns or
-/// unwinds: the call needs a [`Ctx`] (the timing remap is a command body) and the pass holds the
-/// environment only.
-fn with_ctx<R>(env: &mut Env, db: Db, f: impl FnOnce(&mut Ctx) -> R) -> (R, Db) {
-    struct Back<'a> {
-        env: &'a mut Env,
-        ctx: Ctx,
-    }
-    impl Drop for Back<'_> {
-        fn drop(&mut self) {
-            *self.env = std::mem::take(&mut self.ctx.env);
-        }
-    }
-    let ctx = Ctx {
-        db,
-        env: std::mem::take(env),
-    };
-    let mut back = Back { env, ctx };
-    let r = f(&mut back.ctx);
-    let db = std::mem::take(&mut back.ctx.db);
-    (r, db)
-}
-
 /// Maps `bit` with `opts` into a fork of `db` and times the netlist: the estimate.
 pub(crate) fn trial(
     env: &mut Env,
@@ -339,8 +316,10 @@ pub(crate) fn trial(
     let _ = t.commit("synth.datapath trial");
     // The timing remap of the flow runs on the trial, so the times are those of the netlist that
     // the flow reaches and not of the first cover (which is slower by the rounds of the remap).
-    let (remapped, fork) = with_ctx(env, fork, sc_cmd_timing::remap_rounds);
-    remapped?;
+    sc_cmd_timing::remap_rounds(&mut sc_kernel::Cx {
+        db: &mut fork,
+        env,
+    })?;
     let nets = mapped.stats.lit_nets.clone();
     // The times are those of the step model of the flow (`step_model`: the delay of each arc
     // at its gain, a net above the gain target priced as an ideal buffer tree), not the tables

@@ -30,7 +30,26 @@ pub struct Ctx {
     pub env: Env,
 }
 
+/// The parts of a [`Ctx`] that a loop of a pass needs, borrowed: a pass that holds the database
+/// and the environment from different owners (a trial fork and the environment of the step)
+/// builds one without a [`Ctx`].
+#[derive(Debug)]
+pub struct Cx<'a> {
+    /// The database.
+    pub db: &'a mut Db,
+    /// Knobs, job, step path, seed and event buffer.
+    pub env: &'a mut Env,
+}
+
 impl Ctx {
+    /// The borrowed parts of this context.
+    pub fn cx(&mut self) -> Cx<'_> {
+        Cx {
+            db: &mut self.db,
+            env: &mut self.env,
+        }
+    }
+
     /// A context over `db` with a default environment.
     #[must_use]
     pub fn new(db: Db) -> Ctx {

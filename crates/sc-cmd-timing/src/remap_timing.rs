@@ -40,7 +40,7 @@ use sc_check::CheckKnobs;
 use sc_core::id::{InstId, LibCellId};
 use sc_db::MasterRef;
 use sc_kernel::Analyses;
-use sc_kernel::Ctx;
+use sc_kernel::{Ctx, Cx};
 use sc_opt::OptRemapTimingKnobs;
 use sc_opt::codes::{
     REMAP_AREA_UNDONE, REMAP_MET, REMAP_NO_GAIN, REMAP_NO_GATE, REMAP_NO_SLACK,
@@ -53,7 +53,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::timing_repair::design_area;
-use sc_kernel::fail;
+use sc_kernel::fail_in;
 use sc_opt::remap::{SlackBudget, downsize_fits, exclude_marked};
 use sc_opt::rewrite::{RoundView, Sized, drivers_of, in_tree_regime, size_by_gain, topo_order};
 use sc_opt::step_model;
@@ -332,12 +332,13 @@ params = {}
         let mut an = sc_kernel::take(&mut ctx.env);
         let mut rows = Rows::new(0);
         // The commits of the rounds, to take back when the command fails.
-        let start = an.mark(&mut ctx.db, &mut []);
-        let r = match body(ctx, &mut an, &mut rows) {
-            Ok(o) => an.release(&mut ctx.db, start, &mut []).map(|()| o),
+        let mut cx = ctx.cx();
+        let start = an.mark(cx.db, &mut []);
+        let r = match body(&mut cx, &mut an, &mut rows) {
+            Ok(o) => an.release(cx.db, start, &mut []).map(|()| o),
             Err(mut e) => {
-                rows.fail(ctx);
-                if let Err(u) = an.back_to(&mut ctx.db, start, &mut []) {
+                rows.fail(&cx);
+                if let Err(u) = an.back_to(cx.db, start, &mut []) {
                     e.message = format!(
                         "{} (and the commits of the earlier rounds could not be taken back: {})",
                         e.message, u.message
@@ -350,16 +351,16 @@ params = {}
     }
 }
 
-/// The remap of the critical region on the design of `ctx`, rounds included, for a caller that
+/// The remap of the critical region on the design of `cx`, rounds included, for a caller that
 /// reads the times of the result.
 ///
 /// # Errors
 /// The errors of the remap rounds.
-pub fn run_rounds(ctx: &mut Ctx) -> Result<(), Diagnostic> {
+pub fn run_rounds(cx: &mut Cx<'_>) -> Result<(), Diagnostic> {
     // The database may be a scratch one that goes after the call, so nothing is kept for the step.
     let mut an = Analyses::new();
     let mut rows = Rows::new(0);
-    body(ctx, &mut an, &mut rows).map(|_| ())
+    body(cx, &mut an, &mut rows).map(|_| ())
 }
 
 /// The rows of the loop (`remap_timing.iter`): the start as iteration 0, one row per round and
@@ -388,7 +389,7 @@ impl Rows {
         }
     }
 
-    fn put(&mut self, ctx: &Ctx, iter: u32, kept: f64, f: &RemapFigures, moves: [f64; 5]) {
+    fn put(&mut self, ctx: &Cx<'_>, iter: u32, kept: f64, f: &RemapFigures, moves: [f64; 5]) {
         let wns = f.wns_ps.unwrap_or(0.0) + 0.0;
         let tns = f.tns_ps + 0.0;
         let mut v = vec![kept, wns, tns, f.area_um2];
@@ -404,7 +405,7 @@ impl Rows {
 
     /// The run failed after its first row: its edits are taken back, and the loop stops with
     /// `failed`. A loop that sent no row sends no stop.
-    fn fail(&mut self, ctx: &Ctx) {
+    fn fail(&mut self, ctx: &Cx<'_>) {
         if self.shown.take().is_some() {
             ctx.env.live.stop(self.kind, "failed");
         }
@@ -412,7 +413,7 @@ impl Rows {
 
     /// The stop, after one more row with the figures of the end when they differ from the last
     /// row. A loop that sent no row sends no stop.
-    fn finish(&mut self, ctx: &Ctx, code: &'static str, end: &RemapFigures) {
+    fn finish(&mut self, ctx: &Cx<'_>, code: &'static str, end: &RemapFigures) {
         if let Some(s) = self.shown.take() {
             let now = [
                 end.wns_ps.unwrap_or(0.0) + 0.0,
@@ -463,7 +464,7 @@ fn two_output_cells(d: &sc_db::Design) -> u64 {
     clippy::cast_precision_loss,
     reason = "the rounds and the area remap in order; counts of a row"
 )]
-fn body(ctx: &mut Ctx, an: &mut Analyses, rows: &mut Rows) -> Result<RemapTimingOut, Diagnostic> {
+fn body(ctx: &mut Cx<'_>, an: &mut Analyses, rows: &mut Rows) -> Result<RemapTimingOut, Diagnostic> {
     let rk = OptRemapTimingKnobs::from_values(&ctx.env.knobs)?;
     let map = MapKnobs::from_values(&ctx.env.knobs)?;
     let tk = TimingKnobs::from_values(&ctx.env.knobs)?;
@@ -492,7 +493,7 @@ fn body(ctx: &mut Ctx, an: &mut Analyses, rows: &mut Rows) -> Result<RemapTiming
     }
     let dont_use = match DontUse::from_knobs(&ctx.env.knobs) {
         Ok(d) => d,
-        Err(diags) => return Err(fail(ctx, diags, "reading synth.dont_use")),
+        Err(diags) => return Err(fail_in(ctx.env, diags, "reading synth.dont_use")),
     };
     for n in step_model::notes(&ctx.env.knobs, &tk) {
         ctx.env.emit(n);
@@ -506,7 +507,7 @@ fn body(ctx: &mut Ctx, an: &mut Analyses, rows: &mut Rows) -> Result<RemapTiming
     };
     let lib = match MatchLib::new(libs0, &dont_use) {
         Ok(l) => l,
-        Err(diags) => return Err(fail(ctx, diags, "reading the usable library")),
+        Err(diags) => return Err(fail_in(ctx.env, diags, "reading the usable library")),
     };
     let sizes = Sizes::new(libs0, |n| dont_use.matches(n));
     let fixed = snap0
@@ -643,7 +644,7 @@ fn body(ctx: &mut Ctx, an: &mut Analyses, rows: &mut Rows) -> Result<RemapTiming
         let ended = match sc_synth::rewrite::run_rounds(ctx, an, &mut rounds_of, &mut hooks) {
             Ok(e) => e,
             Err(RoundError::Round(diags)) => {
-                return Err(fail(ctx, diags, "remapping the critical region"));
+                return Err(fail_in(ctx.env, diags, "remapping the critical region"));
             }
             Err(RoundError::Hook(d)) => return Err(d),
         };
@@ -700,7 +701,7 @@ fn body(ctx: &mut Ctx, an: &mut Analyses, rows: &mut Rows) -> Result<RemapTiming
         };
         match sc_synth::rewrite::run_rounds(ctx, an, &mut area_rounds, &mut hooks) {
             Ok(_) => {}
-            Err(RoundError::Round(diags)) => return Err(fail(ctx, diags, "the area remap")),
+            Err(RoundError::Round(diags)) => return Err(fail_in(ctx.env, diags, "the area remap")),
             Err(RoundError::Hook(d)) => return Err(d),
         }
         cur = hooks.cur;
@@ -798,7 +799,7 @@ impl RoundHooks for RemapRounds<'_> {
         (&mut *self.prov, &mut *self.st)
     }
 
-    fn begin(&mut self, cx: &Ctx, round: u32, limit: u32) {
+    fn begin(&mut self, cx: &Cx<'_>, round: u32, limit: u32) {
         cx.env.live.progress(u64::from(round), u64::from(limit) + 1);
     }
 
@@ -818,7 +819,7 @@ impl RoundHooks for RemapRounds<'_> {
         (rep.constant_left > 0 && region_cost > 1).then(|| (region_cost / 4).max(1))
     }
 
-    fn no_edit(&mut self, cx: &mut Ctx, round: u32, why: Option<&NoopWhy>, rep: &ScopeReport) {
+    fn no_edit(&mut self, cx: &mut Cx<'_>, round: u32, why: Option<&NoopWhy>, rep: &ScopeReport) {
         let what = match why {
             Some(NoopWhy::NoGate(n)) => format!("no gate is in the scope ({n} gates)"),
             Some(NoopWhy::NoRegion) => format!(
@@ -840,7 +841,7 @@ impl RoundHooks for RemapRounds<'_> {
 
     fn after_splice(
         &mut self,
-        cx: &mut Ctx,
+        cx: &mut Cx<'_>,
         _: &mut Analyses,
         edit: &mut RoundEdit<'_>,
     ) -> Result<Flow, Diagnostic> {
@@ -936,7 +937,7 @@ impl RoundHooks for RemapRounds<'_> {
         Ok(Flow::Judge)
     }
 
-    fn judge(&mut self, _: &mut Ctx, _: &mut Analyses) -> Result<Verdict, Diagnostic> {
+    fn judge(&mut self, _: &mut Cx<'_>, _: &mut Analyses) -> Result<Verdict, Diagnostic> {
         let Some(p) = &self.pending else {
             return Ok(Verdict::TakeBack);
         };
@@ -949,7 +950,7 @@ impl RoundHooks for RemapRounds<'_> {
 
     fn kept(
         &mut self,
-        cx: &mut Ctx,
+        cx: &mut Cx<'_>,
         an: &mut Analyses,
         edit: &mut RoundEdit<'_>,
     ) -> Result<Next, Diagnostic> {
@@ -1015,7 +1016,7 @@ impl RoundHooks for RemapRounds<'_> {
         })
     }
 
-    fn undone(&mut self, cx: &mut Ctx, edit: &mut RoundEdit<'_>) -> Result<Next, Diagnostic> {
+    fn undone(&mut self, cx: &mut Cx<'_>, edit: &mut RoundEdit<'_>) -> Result<Next, Diagnostic> {
         let Some(p) = self.pending.take() else {
             return Ok(Next::Stop("no_gain"));
         };
@@ -1078,7 +1079,7 @@ impl RoundHooks for AreaRemap<'_> {
         None
     }
 
-    fn no_edit(&mut self, _: &mut Ctx, _: u32, _: Option<&NoopWhy>, rep: &ScopeReport) {
+    fn no_edit(&mut self, _: &mut Cx<'_>, _: u32, _: Option<&NoopWhy>, rep: &ScopeReport) {
         if rep.skipped_larger > 0 {
             self.out.area_remap = Some(AreaRemapOut {
                 regions: rep.regions,
@@ -1094,7 +1095,7 @@ impl RoundHooks for AreaRemap<'_> {
 
     fn after_splice(
         &mut self,
-        cx: &mut Ctx,
+        cx: &mut Cx<'_>,
         _: &mut Analyses,
         edit: &mut RoundEdit<'_>,
     ) -> Result<Flow, Diagnostic> {
@@ -1145,7 +1146,7 @@ impl RoundHooks for AreaRemap<'_> {
         Ok(Flow::Judge)
     }
 
-    fn judge(&mut self, _: &mut Ctx, _: &mut Analyses) -> Result<Verdict, Diagnostic> {
+    fn judge(&mut self, _: &mut Cx<'_>, _: &mut Analyses) -> Result<Verdict, Diagnostic> {
         Ok(if self.pending.as_ref().is_some_and(|p| p.kept) {
             Verdict::Keep
         } else {
@@ -1155,7 +1156,7 @@ impl RoundHooks for AreaRemap<'_> {
 
     fn kept(
         &mut self,
-        cx: &mut Ctx,
+        cx: &mut Cx<'_>,
         _: &mut Analyses,
         edit: &mut RoundEdit<'_>,
     ) -> Result<Next, Diagnostic> {
@@ -1168,7 +1169,7 @@ impl RoundHooks for AreaRemap<'_> {
         Ok(Next::Go)
     }
 
-    fn undone(&mut self, cx: &mut Ctx, _: &mut RoundEdit<'_>) -> Result<Next, Diagnostic> {
+    fn undone(&mut self, cx: &mut Cx<'_>, _: &mut RoundEdit<'_>) -> Result<Next, Diagnostic> {
         if let Some(p) = self.pending.take() {
             cx.env.emit(Diagnostic::new(
                 REMAP_AREA_UNDONE,
@@ -1266,7 +1267,7 @@ fn below_floor(libs: &sc_db::LibSet, floor: Option<LibCellId>, to: LibCellId) ->
 /// # Errors
 /// The errors of the timer and the transaction.
 fn recover_area(
-    ctx: &mut Ctx,
+    ctx: &mut Cx<'_>,
     an: &mut Analyses,
     prov: &mut Timing,
     st: &mut EngineState,
@@ -1364,7 +1365,7 @@ fn recover_area(
 /// the provider); `code` is the error when the database cannot take them back and `what` names
 /// them.
 fn take_back(
-    ctx: &mut Ctx,
+    ctx: &mut Cx<'_>,
     an: &mut Analyses,
     mark: sc_kernel::Mark,
     prov: &mut Timing,

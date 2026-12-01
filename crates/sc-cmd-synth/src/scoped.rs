@@ -89,7 +89,7 @@ pub(crate) fn prepare(
     reason = "the steps of one scoped map, in order"
 )]
 pub(crate) fn run(
-    ctx: &mut Ctx,
+    ctx: &mut sc_kernel::Cx<'_>,
     an: &mut Analyses,
     lib: &MatchLib,
     map: &MapKnobs,
