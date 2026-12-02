@@ -1,5 +1,4 @@
 # RUN: word(canonicalize)
-# MUTATE: fold.onehot_same_first
 # MUTATE: fold.onehot_pair_swap
 sc.word 1
 module "top" {

@@ -274,6 +274,7 @@ fn finish(
                     ("folded", pass.counts.folded),
                     ("fold_unproven", pass.counts.fold_unproven),
                     ("hold_arms", pass.counts.hold_arms),
+                    ("onehot_holds", pass.counts.onehot_holds),
                 ] {
                     ctx.env.events.metric(
                         None,

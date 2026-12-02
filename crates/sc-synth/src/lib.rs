@@ -80,8 +80,9 @@ pub use codes::CODES;
 pub use dce::{BitRefinement, BitSubject, Dce, DceFault, ModuleRemoval};
 pub use equiv_record::{EQUIV_RECORD, EquivRecord, RecordKind, RecordRow};
 pub use ff_extract::{
-    Carriers, ControlCounts, ENUMERATE_SELECTS, FfExtract, FlopKind, Limit, ProofBudget, Taken,
-    Unproven, ff_extract, holds::verify_holds, take_controls_with, verify_controls,
+    Carriers, ControlCounts, ControlFault, ENUMERATE_SELECTS, FfExtract, FlopKind, Limit,
+    ProofBudget, Taken, Unproven, ff_extract, holds::verify_holds, take_controls_faulted,
+    take_controls_with, verify_controls,
 };
 pub use gvn::{Gvn, NumberingCounts, gvn};
 pub use insert_ties::{InsertTies, TieFault, TieKnobs, TiesReport};

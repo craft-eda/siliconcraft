@@ -4,7 +4,7 @@ use crate::WordIr;
 use crate::bits::Bits;
 use crate::codes::{WRD0110, WRD0111};
 use crate::decode::{Graph, decode};
-use crate::ids::OpId;
+use crate::ids::{OpId, ValueId};
 use crate::op::{OpKind, Pred};
 use sc_api::diag::Diagnostic;
 
@@ -114,6 +114,27 @@ impl Graph for Values<'_> {
 
     fn pred(&self, n: u32) -> Option<Pred> {
         self.0.icmp_pred(OpId::new(self.producer(n)?))
+    }
+}
+
+/// What the decode of a select proves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SelectDecode {
+    /// No two bits of the select are set together.
+    pub exclusive: bool,
+    /// One bit of the select is set for every value.
+    pub total: bool,
+}
+
+/// The decode of the select value `sel` (see `decode.rs`): whether its bits test one value
+/// against constants, so that at most one (`exclusive`) and at least one (`total`) is set. A
+/// select that is no such decode proves neither.
+#[must_use]
+pub fn select_decode(ir: &WordIr, sel: ValueId) -> SelectDecode {
+    let d = decode(&Values(ir), sel.raw());
+    SelectDecode {
+        exclusive: d.exclusive,
+        total: d.total,
     }
 }
 

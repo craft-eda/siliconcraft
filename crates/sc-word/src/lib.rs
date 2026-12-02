@@ -58,8 +58,8 @@ pub use seqname::{Overlaps, bit_count, bit_names, overlap};
 pub use text::{MAX_CONST_WORDS, MAX_TEXT_BYTES, parse, print};
 pub use ty::Ty;
 pub use verify::{
-    OneHot, OneHotProver, Report, Stage, StructuralProver, VerifyOptions, check_stage,
-    check_undef_single_use, verify,
+    OneHot, OneHotProver, Report, SelectDecode, Stage, StructuralProver, VerifyOptions,
+    check_stage, check_undef_single_use, select_decode, verify,
 };
 
 #[cfg(test)]

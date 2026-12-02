@@ -61,6 +61,7 @@ use crate::codes::{SYN0114, SYN0115, SYN0116};
 
 mod arms;
 pub mod holds;
+mod onehot;
 use crate::word::WordSubject;
 use sc_api::fact::Fact;
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
@@ -88,6 +89,8 @@ pub struct ControlCounts {
     /// Hold arms that were the register through `slice` and `concat` and became the register
     /// itself (`arms`).
     pub hold_arms: u32,
+    /// Hold entries split off a `onehot_mux` into a `mux` (`onehot`).
+    pub onehot_holds: u32,
 }
 
 /// What one usable flop of the library has, as the mapping reads it.
@@ -410,9 +413,43 @@ pub fn take_controls_with(
     budget: ProofBudget,
     job: &Job,
 ) -> Result<Taken, Diagnostic> {
-    let mut ir = word.clone();
+    take_controls_faulted(word, budget, job, ControlFault::None)
+}
+
+/// A fault that a test puts into the pass, so that its cases must fail. Never set outside
+/// tests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ControlFault {
+    /// No fault.
+    #[default]
+    None,
+    /// A hold entry is split off a `onehot_mux` whose select is not proved exclusive.
+    OnehotUnproved,
+}
+
+/// [`take_controls_with`] with a fault of the pass, for the tests.
+///
+/// # Errors
+/// As [`take_controls_with`].
+pub fn take_controls_faulted(
+    word: &WordIr,
+    budget: ProofBudget,
+    job: &Job,
+    fault: ControlFault,
+) -> Result<Taken, Diagnostic> {
     let mut counts = ControlCounts::default();
     let mut notes = Vec::new();
+    // A hold entry of a `onehot_mux` becomes the hold arm of a `mux`. The checks below read
+    // the module as it is after that rewrite on both sides; the rewrite itself is an exact
+    // refinement that the runner of the pass checks against the input of the pass.
+    let mut split = word.clone();
+    for m in word.modules() {
+        if !word.is_library(m) {
+            counts.onehot_holds += onehot::normalise_module(&mut split, m, fault)?;
+        }
+    }
+    let word = &split;
+    let mut ir = word.clone();
     for m in word.modules() {
         if word.is_library(m) {
             continue;
@@ -1101,6 +1138,8 @@ pub struct FfExtract {
     pub counts: ControlCounts,
     /// The note `SYN0115` for each register the last run left as it was.
     pub notes: Vec<Diagnostic>,
+    /// A fault of the pass, for the tests.
+    pub fault: ControlFault,
 }
 
 impl FfExtract {
@@ -1129,7 +1168,7 @@ impl Pass<WordSubject> for FfExtract {
     }
 
     fn run(&mut self, subject: &mut WordSubject, env: &mut Env) -> Result<(), Diagnostic> {
-        let t = take_controls_with(&subject.ir, self.budget, &env.job)?;
+        let t = take_controls_faulted(&subject.ir, self.budget, &env.job, self.fault)?;
         subject.ir = t.ir;
         self.counts = t.counts;
         self.notes = t.notes;

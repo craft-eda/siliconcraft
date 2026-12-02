@@ -24,8 +24,8 @@ use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta, run_pass};
 use sc_synth::lower::check::self_check;
 use sc_synth::{
-    ControlCounts, DontUse, FfExtract, LowerOpts, Lowered, MatchLib, ProofBudget, WordRefinement,
-    WordSubject, ff_extract, lower, take_controls_with,
+    ControlCounts, ControlFault, DontUse, FfExtract, LowerOpts, Lowered, MatchLib, ProofBudget,
+    WordRefinement, WordSubject, ff_extract, lower, take_controls_with,
 };
 
 use crate::common;
@@ -304,6 +304,7 @@ fn a_hold_in_either_phase_is_the_enable() {
             folded: 0,
             fold_unproven: 0,
             hold_arms: 0,
+            onehot_holds: 0,
         }
     );
     for k in 0..2 {
@@ -588,6 +589,137 @@ fn a_wrong_rewrite_is_found_by_the_check_against_the_input() {
     );
     // The runner leaves the subject as it was.
     assert!(s.ir.content_eq(&ir));
+}
+
+/// A register `q <= case (s) 0: x; 1: q; 2: y; 3: z` of a 2-bit selector: the merge of the paths
+/// is one `onehot_mux` over the hits of the four values, with the register output as the entry
+/// of the second path.
+fn case_hold(
+    ir: &mut WordIr,
+    m: WModuleId,
+    clk: ValueId,
+    s: ValueId,
+    data: [ValueId; 3],
+) -> ValueId {
+    let mut hits = Vec::new();
+    for k in 0..4u64 {
+        let c = konst(ir, m, 2, k);
+        hits.push(icmp_eq(ir, m, s, c));
+    }
+    fed_reg(ir, m, "q[3:0]", clk, 4, None, None, |ir, q| {
+        hits.reverse();
+        let sel = ir
+            .add_op(
+                m,
+                OpSpec::Nary {
+                    kind: OpKind::Concat,
+                    args: &hits,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        let sel = value(ir, sel);
+        let entries = [data[0], q, data[1], data[2]];
+        let op = ir
+            .add_op(
+                m,
+                OpSpec::OnehotMux {
+                    sel,
+                    data: &entries,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        value(ir, op)
+    })
+}
+
+#[test]
+fn a_hold_entry_of_a_onehot_mux_is_the_enable() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, m, "clk", 1);
+    let s = input(&mut ir, m, "s", 2);
+    let data = [
+        input(&mut ir, m, "x", 4),
+        input(&mut ir, m, "y", 4),
+        input(&mut ir, m, "z", 4),
+    ];
+    let q = case_hold(&mut ir, m, clk, s, data);
+    output(&mut ir, m, "q", q);
+    let (out, counts, _) = take(&ir);
+    assert_eq!(
+        (counts.onehot_holds, counts.holds, counts.registers),
+        (1, 1, 1)
+    );
+    // The register loads where the hit of the hold path is clear, and its data is the
+    // `onehot_mux` of the other three paths.
+    let sh = shape(&out, q);
+    assert!(sh.en.is_some());
+    let d = out.value_op(sh.d);
+    assert_eq!(out.op_kind(d), OpKind::OnehotMux);
+    assert_eq!(out.op_args(d)[1..], data);
+}
+
+#[test]
+fn a_hold_entry_of_a_select_that_is_not_proved_exclusive_stays() {
+    // The raw conditions of a `unique`: two of them can hold together, and the value is then
+    // `undef`, which the split would turn into the register. It stays; the fault splits it.
+    let build = || {
+        let mut ir = WordIr::new();
+        let m = ir.add_module("top").unwrap();
+        let clk = input(&mut ir, m, "clk", 1);
+        let (a, b, c) = (
+            input(&mut ir, m, "a", 1),
+            input(&mut ir, m, "b", 1),
+            input(&mut ir, m, "c", 1),
+        );
+        let (x, y) = (input(&mut ir, m, "x", 4), input(&mut ir, m, "y", 4));
+        let q = fed_reg(&mut ir, m, "q[3:0]", clk, 4, None, None, |ir, q| {
+            let sel = ir
+                .add_op(
+                    m,
+                    OpSpec::Nary {
+                        kind: OpKind::Concat,
+                        args: &[c, b, a],
+                    },
+                    None,
+                    None,
+                )
+                .unwrap();
+            let sel = value(ir, sel);
+            let op = ir
+                .add_op(
+                    m,
+                    OpSpec::OnehotMux {
+                        sel,
+                        data: &[x, q, y],
+                    },
+                    None,
+                    None,
+                )
+                .unwrap();
+            value(ir, op)
+        });
+        output(&mut ir, m, "q", q);
+        (ir, q)
+    };
+    let (ir, q) = build();
+    let (out, counts, _) = take(&ir);
+    assert_eq!((counts.onehot_holds, counts.holds), (0, 0));
+    assert!(shape(&out, q).en.is_none());
+    let mut s = subject(&ir);
+    let mut pass = FfExtract {
+        fault: ControlFault::OnehotUnproved,
+        ..FfExtract::default()
+    };
+    run_pass(&mut env(), &mut pass, &mut s, &WordRefinement).unwrap();
+    assert_eq!(
+        pass.counts.onehot_holds, 1,
+        "the fault splits an unproved select"
+    );
 }
 
 /// `SplitMix64`.

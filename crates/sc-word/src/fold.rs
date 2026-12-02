@@ -1457,8 +1457,9 @@ impl FoldGraph {
     /// `undef` that the select gives is one value per op), so a free value may be read by two
     /// users in the new form where it had two separate values before.
     ///
-    /// - [`Rule::OnehotPair`]: two entries whose bits are one the `not` of the other are a
-    ///   `mux` on the first bit. Exactly one bit is always set, so the op never gives `undef`.
+    /// - [`Rule::OnehotPair`]: two values under bits that are one the `not` of the other, or
+    ///   under a select proved exclusive and total (exactly one bit always set), are a `mux` on
+    ///   the `or` of the bits of the first value. The op never gives `undef`.
     /// - [`Rule::OnehotSame`]: entries with one value are one entry whose bit is the `or` of
     ///   theirs, when the select is proved exclusive (no two bits set together): a select bit set
     ///   is then the one bit of the group, so the value is the same and both sides are `undef`
@@ -1485,22 +1486,29 @@ impl FoldGraph {
                 groups.push((*d, vec![bit(k)]));
             }
         }
+        let proved = decode(self, t.args[0]);
+        // Two values under a select with exactly one bit always set: the bit of the second is
+        // the `not` of the bit of the first, a `mux` on the `or` of the bits of the first.
+        let complementary =
+            n == 2 && (self.not_of(bit(0)) == Some(bit(1)) || self.not_of(bit(1)) == Some(bit(0)));
+        if groups.len() == 2 && ((proved.exclusive && proved.total) || complementary) {
+            let first = match groups[0].1[..] {
+                [one] => one,
+                _ => self.mk(Term::nary(OpKind::Or, 1, groups[0].1.clone()), None),
+            };
+            let (d0, d1) = if self.mutated(FoldMutation::OnehotPairSwap) {
+                (groups[1].0, groups[0].0)
+            } else {
+                (groups[0].0, groups[1].0)
+            };
+            return Some((
+                Rule::OnehotPair,
+                Out::Term(Term::nary(OpKind::Mux, t.width, vec![first, d0, d1])),
+            ));
+        }
         if groups.len() == n {
-            let (a, b) = (bit(0), bit(1));
-            if n == 2 && (self.not_of(a) == Some(b) || self.not_of(b) == Some(a)) {
-                let (d0, d1) = if self.mutated(FoldMutation::OnehotPairSwap) {
-                    (data[1], data[0])
-                } else {
-                    (data[0], data[1])
-                };
-                return Some((
-                    Rule::OnehotPair,
-                    Out::Term(Term::nary(OpKind::Mux, t.width, vec![a, d0, d1])),
-                ));
-            }
             return None;
         }
-        let proved = decode(self, t.args[0]);
         let unproved = self.mutated(FoldMutation::OnehotSameUnproved);
         if !(proved.exclusive || unproved) {
             return None;

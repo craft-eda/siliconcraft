@@ -875,6 +875,29 @@ fn onehot_pair_is_a_mux_on_complementary_selects() {
 }
 
 #[test]
+fn onehot_pair_is_a_mux_on_two_values_under_a_total_decode() {
+    // Entries a, a, b, b under the four hits of a 2-bit value: exactly one bit is set, so the
+    // second value is the `not` of the first and the op is a `mux` on the `or` of its hits.
+    let c = Case::pos(Rule::OnehotPair);
+    check(&c, &|b, o| {
+        let sel = decode_select(b, o, 4, false);
+        vec![b.op(OpSpec::OnehotMux {
+            sel,
+            data: &[o.a, o.a, o.b, o.b],
+        })]
+    });
+    // Three hits leave a value with no bit set, where the op is `undef`: it stays.
+    let c = Case::neg(Rule::OnehotPair);
+    check(&c, &|b, o| {
+        let sel = decode_select(b, o, 3, false);
+        vec![b.op(OpSpec::OnehotMux {
+            sel,
+            data: &[o.a, o.a, o.b],
+        })]
+    });
+}
+
+#[test]
 fn onehot_pair_needs_complementary_selects() {
     let c = Case::neg(Rule::OnehotPair);
     check(&c, &|b, o| {
