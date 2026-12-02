@@ -197,6 +197,17 @@ impl CutStore {
         self.sets.get(node as usize)?.as_deref()
     }
 
+    /// The bytes of the cut sets: the table of sets and the cuts of every set (in use and
+    /// allocated), for the measurements of memory.
+    #[must_use]
+    pub fn footprint(&self) -> sc_bit::Bytes {
+        let mut b = sc_bit::Bytes::of_vec(&self.sets);
+        for set in self.sets.iter().flatten() {
+            b += sc_bit::Bytes::of_vec(set);
+        }
+        b
+    }
+
     /// Gives an input the cut of itself (`Cut_NodeSetTriv`, `add_unit_cut`).
     pub fn set_input(&mut self, node: u32) {
         *self.slot(node) = Some(vec![Cut::new(&[node], 0b10)]);

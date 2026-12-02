@@ -5653,6 +5653,7 @@ dependencies = [
  "sc-db",
  "sc-kernel",
  "sc-lit",
+ "sc-logic",
  "sc-sat",
  "sc-sim",
 ]

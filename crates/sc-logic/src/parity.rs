@@ -317,6 +317,79 @@ pub fn check(
     }
 }
 
+/// Runs `cmds` on `aig` in one Bit IR session, as the node ports run on the stored body, and
+/// reads the result back: the input is normalised as the other rows are (`from_aig`, then
+/// `to_aig`, ports without symbols), made a module, opened ([`crate::BitNet::open`], serial), run
+/// command by command in that one session, committed and read back as an AIG. The result is
+/// comparable with the output of `run_commands` on the same input by [`isomorphic`].
+///
+/// Commands with a generic port: `rewrite` and `rewrite -z`.
+///
+/// # Errors
+/// An input a pass refuses, a command that has no generic port, an open that is not clean (any
+/// duplicate, tie or kept gate in the report), or a Bit IR error.
+#[cfg(any(test, feature = "testing"))]
+pub fn via_session(aig: &Aig, cmds: &[&str]) -> Result<Xag, NetError> {
+    via_session_with(aig, cmds, crate::storage::Faults::default())
+}
+
+/// [`via_session`] with the faults of the tests on from the start of the session.
+///
+/// # Errors
+/// As [`via_session`].
+#[cfg(any(test, feature = "testing"))]
+pub fn via_session_with(
+    aig: &Aig,
+    cmds: &[&str],
+    faults: crate::storage::Faults,
+) -> Result<Xag, NetError> {
+    via_session_ir(aig, cmds, faults).map(|(x, ..)| x)
+}
+
+/// [`via_session_with`] that also hands back the committed Bit IR and its module, for the tests
+/// that check the IR itself.
+///
+/// # Errors
+/// As [`via_session`].
+#[cfg(any(test, feature = "testing"))]
+pub fn via_session_ir(
+    aig: &Aig,
+    cmds: &[&str],
+    faults: crate::storage::Faults,
+) -> Result<(Xag, sc_bit::BitIr, sc_bit::BModuleId), NetError> {
+    use crate::bitnet::{BitNet, OpenReport};
+    use crate::rwr::{RewriteParams, rewrite_in};
+    use sc_bit::BitIr;
+    use sc_bit::aiger::{aig_to_module, module_to_aig};
+    use sc_bit::flat::Serial;
+
+    let err = |what: &str, d: &dyn std::fmt::Debug| NetError(format!("{what}: {d:?}"));
+    let x = from_aig(aig)?;
+    let mut ir = BitIr::new();
+    let (m, _) = aig_to_module(&x.to_aig(), &mut ir, "m").map_err(|d| err("module", &d))?;
+    {
+        let (mut net, rep) =
+            BitNet::open_with(&mut ir, m, &Serial, faults).map_err(|d| err("open", &d))?;
+        if rep != OpenReport::default() {
+            return Err(NetError(format!("the open is not clean: {rep:?}")));
+        }
+        for c in cmds {
+            let params = match *c {
+                "rewrite" => RewriteParams::default(),
+                "rewrite -z" => RewriteParams {
+                    use_zeros: true,
+                    ..RewriteParams::default()
+                },
+                _ => return Err(NetError(format!("`{c}` has no generic port"))),
+            };
+            rewrite_in(&mut net, params);
+        }
+        net.commit().map_err(|d| err("commit", &d))?;
+    }
+    let out = module_to_aig(&ir, m).map_err(|d| err("read back", &d))?;
+    Ok((from_aig(&out)?, ir, m))
+}
+
 /// The name of the tool of the rows of the mockturtle driver (`nix/mockturtle-driver`).
 pub const MOCKTURTLE: &str = "mockturtle";
 

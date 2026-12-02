@@ -123,6 +123,9 @@ pub struct Faults {
     /// ([`crate::algo::AigOps::start_reverse_levels`]) and the update of the levels and reverse
     /// levels in `replace` leave it out.
     pub xor_levels_stale: bool,
+    /// [`crate::dec::count_new`] accepts a graph whose gate is the root itself (the lookup finds
+    /// the root), so the replacement of a node by a graph that reads it makes a loop.
+    pub root_not_refused: bool,
 }
 
 /// The state the algorithms keep for each node and between calls: levels, reverse levels, the

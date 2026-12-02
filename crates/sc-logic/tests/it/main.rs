@@ -33,6 +33,7 @@ mod recipe;
 mod recipe_time;
 mod refactor;
 mod resub;
+mod rewrite_session;
 mod rwr;
 mod script_parity;
 mod strash;

@@ -105,7 +105,7 @@ pub fn count_new_level<G: DecShape, S: Storage>(
             a0 = f0.not_if(c0);
             a1 = f1.not_if(c1);
             and = aig.and_lookup_in(a0, a1, tag);
-            if and.is_some_and(|l| l.node() == root) {
+            if and.is_some_and(|l| l.node() == root) && !aig.aux().faults.root_not_refused {
                 return None;
             }
         }

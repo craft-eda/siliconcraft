@@ -764,6 +764,8 @@ fn open_glob<P: Par>(par: &P, ir: &BitIr, m: BModuleId, n: usize) -> Vec<u32> {
     let mut glob = vec![0u32; n];
     let rows = &ir.rows_of(m).nodes;
     par.parts_mut(&mut glob[1..], &block_bounds(n - 1, BLOCK), |b, dst| {
+        // the probe of the cost tests: the rows this open reads, counted where they are copied
+        ir.note_visits(dst.len() as u64);
         dst.copy_from_slice(&rows[b * BLOCK..b * BLOCK + dst.len()]);
     });
     glob

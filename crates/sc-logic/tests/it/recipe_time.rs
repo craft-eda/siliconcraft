@@ -10,9 +10,8 @@
 //!
 //! `SC_NET_IMPS` (default `incaig`) picks the implementations: `incaig` runs the commands on an
 //! `IncAig`; `bitbody` opens the same network as a Bit IR module, times the open and the commit
-//! at 1, 8 and 16 threads, and runs a command on the session when the command has a generic port
-//! (none yet; the row says so). Each (impl, file) is one process (this test binary again, with
-//! `SC_RT_CHILD` set), so `VmHWM` belongs to it alone, and runs `SC_NET_REPS` times (default 5);
+//! at 1, 8 and 16 threads, and runs `rewrite` and `rewrite -z` on the session (`rewrite_in`) between the two. Each (impl, file) is one process (this test binary again, with
+//! `SC_RT_CHILD` set; `SC_RT_NO_CMD` leaves the session unedited), so `VmHWM` belongs to it alone, and runs `SC_NET_REPS` times (default 5);
 //! the table has the median and the spread (largest less smallest) of each row. The inputs are
 //! files or `gen:<ands>` (the seeded random AIG of `network_time`).
 
@@ -124,12 +123,18 @@ fn abc_peak_kib(abc: &str, file: &str, cmds: &[&str]) -> u64 {
     reason = "a harness that cannot read is a failed test"
 )]
 fn inputs() -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = std::env::var("SC_LOGIC_FILES")
-        .unwrap_or_default()
-        .split(':')
-        .filter(|f| !f.is_empty())
-        .map(|f| (f.to_string(), f.to_string()))
-        .collect();
+    // `:` separates the files, and `gen:<ands>` keeps its own `:`
+    let list = std::env::var("SC_LOGIC_FILES").unwrap_or_default();
+    let mut parts = list.split(':').filter(|f| !f.is_empty());
+    let mut out: Vec<(String, String)> = Vec::new();
+    while let Some(f) = parts.next() {
+        let f = if f == "gen" {
+            format!("gen:{}", parts.next().unwrap_or("0"))
+        } else {
+            f.to_string()
+        };
+        out.push((f.clone(), f));
+    }
     let dir = std::env::var("SC_LOGIC_WORK")
         .map_or_else(|_| std::env::temp_dir(), std::path::PathBuf::from);
     for f in &mut out {
@@ -215,6 +220,14 @@ fn child_incaig(file: &str) {
         "INFO {} KiB resident with the network alone",
         status_kib(std::process::id(), "VmRSS:").unwrap_or(0)
     );
+    let (used, cap) = cur
+        .footprint()
+        .iter()
+        .fold((0, 0), |a, (_, b)| (a.0 + b.used, a.1 + b.cap));
+    println!(
+        "INFO incaig network {used} B used {cap} B allocated, {} ids",
+        cur.num_ids()
+    );
     for c in RECIPE_A_COMMANDS {
         reset_peak();
         let (t, k) = (Instant::now(), thread_cpu());
@@ -233,6 +246,7 @@ fn child_bitbody(file: &str) {
     use sc_bit::BitIr;
     use sc_bit::aiger::aig_to_module;
     use sc_bit::flat::Serial;
+    use sc_logic::rwr::{RewriteParams, rewrite_in};
     use sc_logic::{BitNet, KernelPar};
     let bytes = std::fs::read(file).expect("read file");
     let aig = sc_aiger::read(&bytes, file).expect("parse");
@@ -252,7 +266,7 @@ fn child_bitbody(file: &str) {
         copy.unshare();
         reset_peak();
         let (t, k) = (Instant::now(), process_cpu());
-        let (net, _) = if threads == 1 {
+        let (mut net, _) = if threads == 1 {
             BitNet::open(Box::new(copy), m, &Serial).expect("opens")
         } else {
             pool.install(|| BitNet::open(Box::new(copy), m, &KernelPar))
@@ -264,6 +278,40 @@ fn child_bitbody(file: &str) {
             process_cpu() - k,
             net.num_ands(),
         );
+        // the commands are serial (the walk over the ids is the loop of ABC): on this thread
+        // `SC_RT_NO_CMD` set: the open and the commit alone (the session is not edited)
+        let cmds: &[(&str, bool)] = if std::env::var_os("SC_RT_NO_CMD").is_some() {
+            &[]
+        } else {
+            &[("rewrite", false), ("rewrite_z", true)]
+        };
+        for &(label, use_zeros) in cmds {
+            reset_peak();
+            let (t, k) = (Instant::now(), thread_cpu());
+            let stats = rewrite_in(
+                &mut net,
+                RewriteParams {
+                    use_zeros,
+                    ..RewriteParams::default()
+                },
+            );
+            let (used, cap) = net
+                .footprint()
+                .iter()
+                .fold((0, 0), |a, (_, b)| (a.0 + b.used, a.1 + b.cap));
+            println!(
+                "INFO {label}@{threads} session {used} B used {cap} B allocated, cut sets {} B used {} B allocated, {} ids",
+                stats.cut_bytes.used,
+                stats.cut_bytes.cap,
+                net.num_ids()
+            );
+            row(
+                &format!("{label}@{threads}"),
+                t.elapsed().as_secs_f64(),
+                thread_cpu() - k,
+                net.num_ands(),
+            );
+        }
         reset_peak();
         let (t, k) = (Instant::now(), process_cpu());
         let _ = if threads == 1 {
@@ -279,7 +327,6 @@ fn child_bitbody(file: &str) {
             0,
         );
     }
-    println!("INFO no command has a generic port on a session yet");
 }
 
 #[test]

@@ -431,6 +431,8 @@ pub struct RewriteStats {
     pub cuts_bad: u32,
     /// Cuts evaluated.
     pub cuts_good: u32,
+    /// The bytes of the cut sets at the end of the run.
+    pub cut_bytes: sc_bit::Bytes,
 }
 
 struct Best {
@@ -441,15 +443,15 @@ struct Best {
     class: u8,
 }
 
-struct Rw<'a> {
-    aig: IncAig,
+struct Rw<'a, S: Storage> {
+    aig: &'a mut S,
     cuts: CutStore,
     lib: &'a Library,
     params: RewriteParams,
     stats: RewriteStats,
 }
 
-impl Rw<'_> {
+impl<S: Storage> Rw<'_, S> {
     /// `Rwr_NodeRewrite`: the best cut and subgraph of `node`.
     fn best_for(&mut self, node: u32) -> Option<Best> {
         self.stats.considered += 1;
@@ -458,7 +460,7 @@ impl Rw<'_> {
         } else {
             i64::MAX
         };
-        self.cuts.compute_recursive_in(&self.aig, node);
+        self.cuts.compute_recursive_in(&*self.aig, node);
         let list = self.cuts.get(node).unwrap_or_default();
         let mut best: Option<Best> = None;
         let mut gain_best = -1i64;
@@ -500,7 +502,7 @@ impl Rw<'_> {
             let mut gain_cur = -1i64;
             let mut graph_best: Option<usize> = None;
             for (gi, g) in self.lib.subgraphs(class).iter().enumerate() {
-                let Some(added) = dec::count_new(&self.aig, node, g, &leaves, saved, required)
+                let Some(added) = dec::count_new(&*self.aig, node, g, &leaves, saved, required)
                 else {
                     continue;
                 };
@@ -529,7 +531,7 @@ impl Rw<'_> {
             if !self.aig.is_and(id) {
                 continue;
             }
-            if self.aig.num_fanouts(id) > 1000 || dec::skips_root(&self.aig, id) {
+            if self.aig.num_fanouts(id) > 1000 || dec::skips_root(&*self.aig, id) {
                 continue;
             }
             let Some(best) = self.best_for(id) else {
@@ -541,7 +543,7 @@ impl Rw<'_> {
             let lib = self.lib;
             let g = &lib.subgraphs(best.class)[best.graph];
             let prov = self.aig.prov(id);
-            let new = dec::build(&mut self.aig, g, &best.leaves, best.compl, prov);
+            let new = dec::build(&mut *self.aig, g, &best.leaves, best.compl, prov);
             self.aig.replace(id, new, self.params.update_level);
             for gone in self.aig.take_unhashed() {
                 self.cuts.forget(gone);
@@ -633,6 +635,19 @@ pub fn rewrite(x: &Xag, params: RewriteParams) -> Result<(Xag, RewriteStats), Ne
 /// the next one).
 #[must_use]
 pub fn rewrite_net(mut aig: IncAig, params: RewriteParams) -> (IncAig, RewriteStats) {
+    let stats = rewrite_in(&mut aig, params);
+    (aig, stats)
+}
+
+/// [`rewrite_net`] on any [`Storage`], in place: the one copy of the port, run on an `IncAig` or
+/// on the session of a Bit IR module ([`crate::BitNet`]).
+///
+/// The walk over the ids is the loop of ABC and is inherently ordered: a replacement changes
+/// what the nodes after it see. A node that nothing reads and a role holds is no root
+/// ([`dec::skips_root`]). Cuts stay inside one region tag, gates are built in the tag and with
+/// the origin of the root, and an XOR row of a session is a leaf of the cuts. On an `IncAig`
+/// there are no roles, tags or XOR rows, so none of this changes its result.
+pub fn rewrite_in<S: Storage>(aig: &mut S, params: RewriteParams) -> RewriteStats {
     if params.update_level {
         aig.start_reverse_levels();
     }
@@ -652,5 +667,6 @@ pub fn rewrite_net(mut aig: IncAig, params: RewriteParams) -> (IncAig, RewriteSt
     };
     rw.run();
     rw.aig.renumber();
-    (rw.aig, rw.stats)
+    rw.stats.cut_bytes = rw.cuts.footprint();
+    rw.stats
 }
