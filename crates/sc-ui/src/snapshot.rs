@@ -227,7 +227,7 @@ pub fn window_settings(path: Option<&Path>) -> Result<(Look, Vec<String>), Strin
         }
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
-    let entries: std::collections::HashMap<String, String> =
+    let entries: std::collections::BTreeMap<String, String> =
         ron::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     let Some(saved) = entries.get(crate::settings::KEY) else {
         return Ok((
@@ -403,7 +403,7 @@ mod tests {
     use sc_craft_adapter::docking::Workspace;
 
     fn app_ron(dir: &Path, entries: &[(&str, &str)]) -> std::path::PathBuf {
-        let map: std::collections::HashMap<&str, &str> = entries.iter().copied().collect();
+        let map: std::collections::BTreeMap<&str, &str> = entries.iter().copied().collect();
         let path = dir.join("app.ron");
         std::fs::write(&path, ron::to_string(&map).unwrap()).unwrap();
         path
