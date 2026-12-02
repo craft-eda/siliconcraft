@@ -20,6 +20,16 @@
 //! are total with it when each cube that it excludes implies one of theirs. Without such a part
 //! the parts are total when they test one value and hold every constant of it.
 //!
+//! Under assumptions. [`decode_under`] answers for the points where some one-bit values are
+//! known (assumed true or false), which is what a consumer knows when the select only matters on
+//! a path. A value assumed false takes its cubes out of the space (each is a set of points that
+//! cannot occur), a value assumed true confines the space to its cubes, an `and` assumed true
+//! assumes each operand, an `or` assumed false each operand and a `not` flips the assumption. A
+//! value that is no decode of constants is dropped, which only loses precision. The parts are
+//! total under the assumptions when every point that no part holds is a point that cannot
+//! occur: a cube of the else that is inside a cube assumed false, or that no cube of an assumed
+//! true value meets. `exclusive` does not read the assumptions.
+//!
 //! Cost. The walk visits each node once (`NODE_LIMIT` nodes in all, `CUBE_LIMIT` cubes: a
 //! precision bound, a select above it is no decode), and the exclusion test is the pairs of
 //! cubes.
@@ -211,10 +221,67 @@ fn within(inner: &Cube, outer: &Cube) -> bool {
 /// The decode of the select made by `concat`, whose operands are its parts. Anything that is not
 /// a decode of constants is `Decode::default()`: neither exclusive nor total.
 pub(crate) fn decode<G: Graph>(g: &G, concat: u32) -> Decode {
-    decode_parts(g, concat).unwrap_or_default()
+    decode_under(g, concat, &[])
 }
 
-fn decode_parts<G: Graph>(g: &G, concat: u32) -> Option<Decode> {
+/// What is known of the points that matter: sets of cubes that cannot occur and sets of cubes
+/// that contain every point that can.
+#[derive(Default)]
+struct Facts {
+    /// Cubes that are never set.
+    off: Vec<Cube>,
+    /// Unions of cubes; every point that can occur is in each of them.
+    on: Vec<BTreeSet<Cube>>,
+}
+
+impl<G: Graph> Walk<'_, G> {
+    /// Takes the assumption that the one-bit value `n` is `truth` into `facts`. A value that is
+    /// no decode of constants adds nothing.
+    fn assume(&mut self, n: u32, truth: bool, depth: u32, facts: &mut Facts) -> Option<()> {
+        if depth > DEPTH_LIMIT || self.g.width(n)? != 1 {
+            return None;
+        }
+        self.nodes += 1;
+        (self.nodes <= NODE_LIMIT).then_some(())?;
+        match self.g.kind(n)? {
+            OpKind::Not => {
+                let x = *self.g.args(n)?.first()?;
+                self.assume(x, !truth, depth + 1, facts)
+            }
+            OpKind::And if truth => {
+                for c in self.operands(n, OpKind::And)? {
+                    // Each operand on its own; one that is no decode loses only itself.
+                    let _ = self.assume(c, true, depth + 1, facts);
+                }
+                Some(())
+            }
+            OpKind::Or if !truth => {
+                for c in self.operands(n, OpKind::Or)? {
+                    let _ = self.assume(c, false, depth + 1, facts);
+                }
+                Some(())
+            }
+            _ => {
+                let cubes = self.cubes(n, 0)?;
+                if truth {
+                    facts.on.push(cubes);
+                } else {
+                    facts.off.extend(cubes);
+                }
+                (facts.off.len() <= CUBE_LIMIT).then_some(())
+            }
+        }
+    }
+}
+
+/// [`decode`] for the points where each value of `assumed` (a one-bit value and the value it is
+/// known to have) holds. The select is `exclusive` as without the assumptions, and `total` when
+/// no point that can occur sets no part. An assumption that is no decode of constants is dropped.
+pub(crate) fn decode_under<G: Graph>(g: &G, concat: u32, assumed: &[(u32, bool)]) -> Decode {
+    decode_parts(g, concat, assumed).unwrap_or_default()
+}
+
+fn decode_parts<G: Graph>(g: &G, concat: u32, assumed: &[(u32, bool)]) -> Option<Decode> {
     if g.kind(concat)? != OpKind::Concat {
         return None;
     }
@@ -229,6 +296,10 @@ fn decode_parts<G: Graph>(g: &G, concat: u32) -> Option<Decode> {
         total_cubes += h.cubes.len();
         (total_cubes <= CUBE_LIMIT).then_some(())?;
         hits.push(h);
+    }
+    let mut facts = Facts::default();
+    for (n, truth) in assumed {
+        let _ = walk.assume(*n, *truth, 0, &mut facts);
     }
     let pos: Vec<&Hit> = hits.iter().filter(|h| !h.negated).collect();
     let neg: Vec<&Hit> = hits.iter().filter(|h| h.negated).collect();
@@ -249,10 +320,12 @@ fn decode_parts<G: Graph>(g: &G, concat: u32) -> Option<Decode> {
                 .iter()
                 .all(|c| other.cubes.iter().any(|s| within(c, s)))
         });
-        other
-            .cubes
-            .iter()
-            .all(|s| pos.iter().any(|h| h.cubes.iter().any(|c| within(s, c))))
+        // A point of the else that no part holds must be a point that cannot occur.
+        other.cubes.iter().all(|s| {
+            pos.iter().any(|h| h.cubes.iter().any(|c| within(s, c)))
+                || facts.off.iter().any(|a| within(s, a))
+                || facts.on.iter().any(|set| set.iter().all(|t| apart(s, t)))
+        })
     } else {
         // Without an else: one value tested by every cube, every constant of it held.
         let mut x = None;
@@ -264,6 +337,13 @@ fn decode_parts<G: Graph>(g: &G, concat: u32) -> Option<Decode> {
             union.insert(k);
             *x.get_or_insert(*v) == *v
         });
+        for c in &facts.off {
+            if let [(v, k)] = &c[..]
+                && Some(*v) == x
+            {
+                union.insert(k);
+            }
+        }
         match x {
             Some(v) if single => {
                 let w = g.width(v)?;

@@ -5,6 +5,7 @@ mod decoders;
 mod keep;
 mod order;
 mod parse_with;
+mod select_decode;
 mod text_page;
 
 /// The folder of this crate, read at run time: `env!` keeps the path of the worktree whose build

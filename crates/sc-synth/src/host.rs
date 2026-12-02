@@ -6,7 +6,7 @@
 //! a flow, with the input check, the result check and the self-check, and `print` writes the
 //! canonical text of the result.
 //!
-//! - Passes. A pass runs here on the IR of its anchor only: the Word IR passes `canonicalize`, `width_reduce`, `gvn` and `lower`, and the
+//! - Passes. A pass runs here on the IR of its anchor only: the Word IR passes `ff_extract`, `canonicalize`, `width_reduce`, `gvn` and `lower`, and the
 //!   Bit IR passes `dce`, `clock_gating` and `logic_opt`. `lower`, `clock_gating` and `logic_opt` read the library set
 //!   that [`run_text`] is given. A nest (`modules(..)`) is refused (`SYN1505`): every pass here
 //!   already runs its units in parallel.
@@ -30,8 +30,8 @@
 //!   `clock_gating` takes `min_width`, `implication`, `implication_conflicts` and
 //!   `max_candidates` (the knobs `synth.clock_gating.*`); `logic_opt` takes the knobs `logic_opt.*` as options (the native engine, no worker) and `dont_use`. Another option, or a value of another type, is `SYN1504`.
 //! - Mutations. [`Mutation`] names the test-only fault hooks of the passes (`fold.<name>`,
-//!   `width_reduce.<rule>`, `facts.<rule>`, `gvn.<fault>`, `dce.read_register`, `dce.ignore_keep`, `insert_ties.wrong_value` and
-//!   `insert_ties.skip_load`). The pass tests run a case against a mutation and must see
+//!   `width_reduce.<rule>`, `facts.<rule>`, `gvn.<fault>`, `dce.read_register`, `dce.ignore_keep`, `insert_ties.wrong_value`,
+//!   `insert_ties.skip_load`, `ff_extract.onehot_unproved`, `ff_extract.onehot_no_assumptions` and `ff_extract.onehot_total`). The pass tests run a case against a mutation and must see
 //!   it fail; no command reads one.
 //! - Cost. One run reads the text, runs the passes one after the other (each in parallel inside)
 //!   and prints; nothing here loops over modules times the design.
@@ -54,6 +54,7 @@ use crate::codes::{
     SYN1510,
 };
 use crate::dce::{BitRefinement, BitSubject, Dce, DceFault};
+use crate::ff_extract::{ControlFault, FfExtract};
 use crate::insert_ties::{InsertTies, TieFault, TieKnobs};
 use crate::knobs::{ClockGateKnobs, DatapathKnobs, DftKnobs, LogicOptKnobs};
 use crate::logic_opt::LogicOpt;
@@ -85,6 +86,8 @@ pub enum Mutation {
     Lower(CastFault),
     /// A fault of the numbering of `gvn`.
     Gvn(NumberFault),
+    /// A fault of the hold entries of a `onehot_mux` in `ff_extract`.
+    FfExtract(ControlFault),
 }
 
 /// The names of the faults of `gvn`, as the `MUTATE:` line of a case writes them after `gvn.`.
@@ -165,6 +168,14 @@ impl Mutation {
                 .iter()
                 .find(|(n, _)| *n == rest)
                 .map(|(_, f)| Mutation::Gvn(*f)),
+            "ff_extract" => match rest {
+                "onehot_unproved" => Some(Mutation::FfExtract(ControlFault::OnehotUnproved)),
+                "onehot_no_assumptions" => {
+                    Some(Mutation::FfExtract(ControlFault::OnehotNoAssumptions))
+                }
+                "onehot_total" => Some(Mutation::FfExtract(ControlFault::OnehotTotal)),
+                _ => None,
+            },
             "insert_ties" => match rest {
                 "wrong_value" => Some(Mutation::Ties(TieFault::WrongValue)),
                 "skip_load" => Some(Mutation::Ties(TieFault::SkipLoad)),
@@ -176,7 +187,7 @@ impl Mutation {
             Diagnostic::new(
                 SYN1506,
                 format!(
-                    "`{name}` is no mutation: use `fold.<fault>`, `width_reduce.<rule>`, `facts.<rule>`, `dce.read_register`, `dce.ignore_keep`, `gvn.<fault>`, `insert_ties.wrong_value`, `insert_ties.skip_load`, `lower.bitcast_swaps_low_bits`, `lower.bitcast_closes_open_bits` or `lower.freeze_keeps_open_bits`"
+                    "`{name}` is no mutation: use `fold.<fault>`, `width_reduce.<rule>`, `facts.<rule>`, `dce.read_register`, `dce.ignore_keep`, `gvn.<fault>`, `insert_ties.wrong_value`, `insert_ties.skip_load`, `ff_extract.onehot_unproved`, `ff_extract.onehot_no_assumptions`, `ff_extract.onehot_total`, `lower.bitcast_swaps_low_bits`, `lower.bitcast_closes_open_bits` or `lower.freeze_keeps_open_bits`"
                 ),
             )
         })
@@ -196,6 +207,9 @@ impl Mutation {
         v.push(Mutation::Dce(DceFault::IgnoreKeep));
         v.push(Mutation::Ties(TieFault::WrongValue));
         v.push(Mutation::Ties(TieFault::SkipLoad));
+        v.push(Mutation::FfExtract(ControlFault::OnehotUnproved));
+        v.push(Mutation::FfExtract(ControlFault::OnehotNoAssumptions));
+        v.push(Mutation::FfExtract(ControlFault::OnehotTotal));
         v.push(Mutation::Lower(CastFault::BitcastSwapsLowBits));
         v.push(Mutation::Lower(CastFault::BitcastClosesOpenBits));
         v.push(Mutation::Lower(CastFault::FreezeKeepsOpenBits));
@@ -392,6 +406,7 @@ const FLAGS: &[(&str, FoldFlag)] = &[
 
 /// The Word IR passes of a pipeline text, built with their options and the mutation.
 enum WordPass {
+    FfExtract(FfExtract),
     Canonicalize(Canonicalize),
     WidthReduce(WidthReduce),
     Gvn(Gvn),
@@ -402,6 +417,7 @@ enum WordPass {
 
 /// The passes that run on a Word IR text.
 pub const WORD_PASSES: &[PassMeta] = &[
+    FfExtract::META,
     Canonicalize::META,
     WidthReduce::META,
     Gvn::META,
@@ -410,6 +426,14 @@ pub const WORD_PASSES: &[PassMeta] = &[
 
 fn word_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Diagnostic> {
     match spec.name.as_str() {
+        n if n == FfExtract::META.name => {
+            no_options(spec)?;
+            let mut p = FfExtract::default();
+            if let Some(Mutation::FfExtract(f)) = mutation {
+                p.fault = f;
+            }
+            Ok(WordPass::FfExtract(p))
+        }
         n if n == Canonicalize::META.name => {
             let mut opts = FoldOpts::all();
             for (k, v) in &spec.options {
@@ -566,6 +590,7 @@ fn word_segment(
     let n = list.len();
     for (i, p) in list.iter_mut().enumerate() {
         match p {
+            WordPass::FfExtract(p) => run_pass(env, p, subject, &WordRefinement)?,
             WordPass::Canonicalize(p) => run_pass(env, p, subject, &WordRefinement)?,
             WordPass::WidthReduce(p) => run_pass(env, p, subject, &WordRefinement)?,
             WordPass::Gvn(p) => run_pass(env, p, subject, &WordRefinement)?,

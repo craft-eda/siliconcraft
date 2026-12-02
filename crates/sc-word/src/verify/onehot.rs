@@ -3,7 +3,7 @@
 use crate::WordIr;
 use crate::bits::Bits;
 use crate::codes::{WRD0110, WRD0111};
-use crate::decode::{Graph, decode};
+use crate::decode::{Graph, decode, decode_under};
 use crate::ids::{OpId, ValueId};
 use crate::op::{OpKind, Pred};
 use sc_api::diag::Diagnostic;
@@ -28,7 +28,7 @@ pub trait OneHotProver {
 }
 
 /// Decides constant selects: proved when exactly one bit is set, refuted otherwise. A select of
-/// decoded hits of one value ([`decoded_hits`]) is proved. Any other select is unknown.
+/// decoded hits of one value (`decoded_hits`) is proved. Any other select is unknown.
 pub struct StructuralProver;
 
 impl OneHotProver for StructuralProver {
@@ -132,6 +132,21 @@ pub struct SelectDecode {
 #[must_use]
 pub fn select_decode(ir: &WordIr, sel: ValueId) -> SelectDecode {
     let d = decode(&Values(ir), sel.raw());
+    SelectDecode {
+        exclusive: d.exclusive,
+        total: d.total,
+    }
+}
+
+/// [`select_decode`] for the points where each one-bit value of `assumed` has the paired
+/// boolean value. `exclusive` is as without the assumptions; `total` holds when no point that
+/// satisfies them sets no bit of the select, so a result that is read only under them can take
+/// the select as total. An assumption that is no decode of constants is dropped, which only
+/// loses precision.
+#[must_use]
+pub fn select_decode_under(ir: &WordIr, sel: ValueId, assumed: &[(ValueId, bool)]) -> SelectDecode {
+    let assumed: Vec<(u32, bool)> = assumed.iter().map(|(v, t)| (v.raw(), *t)).collect();
+    let d = decode_under(&Values(ir), sel.raw(), &assumed);
     SelectDecode {
         exclusive: d.exclusive,
         total: d.total,

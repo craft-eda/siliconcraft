@@ -59,7 +59,7 @@ pub use text::{MAX_CONST_WORDS, MAX_TEXT_BYTES, parse, print};
 pub use ty::Ty;
 pub use verify::{
     OneHot, OneHotProver, Report, SelectDecode, Stage, StructuralProver, VerifyOptions,
-    check_stage, check_undef_single_use, select_decode, verify,
+    check_stage, check_undef_single_use, select_decode, select_decode_under, verify,
 };
 
 #[cfg(test)]

@@ -18,12 +18,26 @@
 //! controls then take `mux(sel[k], q, rest)` as a hold. The rewrite is checked by the runner of
 //! the pass against the input, like the rest of the pass.
 //!
+//! Totality under the path. The data of the register only matters where the register takes it:
+//! the enable of the register is set, and each multiplexer of the peeled chain (an earlier
+//! split `mux(sel[j], q, rest)` or a hold) picks the arm on the path to the `onehot_mux`. Those
+//! conditions hold wherever the value of the `onehot_mux` is read, so the select needs to be
+//! total only there (`sc_word::select_decode_under` with the conditions as assumptions). The
+//! argument for the entry that is left alone: at a point where the conditions hold and a bit
+//! of the select is set, the exclusive select has one bit, so `mux(sel[k], q, e)` is `q` when
+//! that bit is `k` and `e` when it is the other; at a point where the conditions do not hold
+//! the value of the `onehot_mux` is not read, because the multiplexers above it or the enable
+//! take another arm, so both sides of the register agree there. The two forms of the next state
+//! of the register are equal at every point, with no refinement of `undef`: a select that is
+//! not total even under the conditions stays, and `undef` stays for the pass `refine_undef`.
+//! Each condition that is no decode of constants is dropped, which keeps the answer sound.
+//!
 //! Cost. One walk of at most [`MAX_DEPTH`] multiplexers for each register and one decode (linear
 //! in the trees of the select bits) for each `onehot_mux` that holds the register, serial, since
 //! each rewrite changes the data the next walk of the register reads; every edit is a few ops.
 
 use sc_api::diag::Diagnostic;
-use sc_word::{OpId, OpKind, OpSpec, ValueId, WModuleId, WordIr, select_decode};
+use sc_word::{OpId, OpKind, OpSpec, ValueId, WModuleId, WordIr, select_decode_under};
 
 use super::{ControlFault, Step, step};
 
@@ -39,19 +53,32 @@ struct Hold {
 }
 
 /// The first `onehot_mux` on the peeled data of register `op` that holds its output, if the
-/// select proves exclusive (and total when the rest is one entry).
+/// select proves exclusive (and total, under the conditions of the path, when the rest is one
+/// entry).
 fn find(ir: &WordIr, op: OpId, q: ValueId, fault: ControlFault) -> Option<Hold> {
     let mut parent = (op, 1u32);
     let mut d = ir.op_args(op)[1];
+    // What holds wherever the value of the data is read: the enable of the register, and the
+    // select of each multiplexer on the path with the value that takes the arm on the path.
+    let mut path: Vec<(ValueId, bool)> = Vec::new();
+    if ir.reg_shape(op).is_some_and(|s| s.enable) {
+        path.push((ir.op_args(op)[2], true));
+    }
     for _ in 0..MAX_DEPTH {
         let o = ir.value_op(d);
         match ir.op_kind(o) {
             OpKind::OnehotMux => {
                 let args = ir.op_args(o);
                 let k = args[1..].iter().position(|a| *a == q)?;
-                let decode = select_decode(ir, args[0]);
+                let assumed: &[(ValueId, bool)] = if fault == ControlFault::OnehotNoAssumptions {
+                    &[]
+                } else {
+                    &path
+                };
+                let decode = select_decode_under(ir, args[0], assumed);
                 let proved = decode.exclusive || fault == ControlFault::OnehotUnproved;
-                let ok = proved && (args.len() > 3 || decode.total);
+                let total = decode.total || fault == ControlFault::OnehotTotal;
+                let ok = proved && (args.len() > 3 || total);
                 return ok.then_some(Hold {
                     parent: parent.0,
                     at: parent.1,
@@ -62,7 +89,14 @@ fn find(ir: &WordIr, op: OpId, q: ValueId, fault: ControlFault) -> Option<Hold> 
             OpKind::Mux => {
                 let args = ir.op_args(o);
                 let next = match step(ir, d, q)? {
-                    Step::Hold(_, _, x) | Step::Reset(_, _, _, x) => x,
+                    Step::Hold(sel, take, x) => {
+                        path.push((sel, take));
+                        x
+                    }
+                    Step::Reset(sel, active, _, x) => {
+                        path.push((sel, !active));
+                        x
+                    }
                 };
                 let at = if args[1] == next { 1 } else { 2 };
                 parent = (o, at);

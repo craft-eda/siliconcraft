@@ -163,6 +163,57 @@ pub struct Copy {
     pub map: std::collections::BTreeMap<u32, ValueId>,
 }
 
+/// A register is a free input `reg_<name>` (its output) with the output `next_<name>` that is
+/// `en ? d : q`, so a case with state is compared as its next-state function. A reset is not
+/// part of it: the cases of the controls of a register hold their reset in the text of the
+/// register and are compared by the pass check. Gives the registers of `all`.
+fn reg_inputs(
+    ir: &WordIr,
+    b: &mut B,
+    map: &mut std::collections::BTreeMap<u32, ValueId>,
+    all: &[OpId],
+) -> Vec<OpId> {
+    let regs: Vec<OpId> = all
+        .iter()
+        .copied()
+        .filter(|o| ir.op_kind(*o) == OpKind::Reg)
+        .collect();
+    for r in &regs {
+        let w = ir.value_width(value(ir, *r));
+        let q = b.input(&format!("reg_{}", reg_name(ir, *r)), w);
+        map.insert(value(ir, *r).raw(), q);
+    }
+    regs
+}
+
+/// The outputs `next_<name>` of the registers `regs`, once their operands are copied.
+fn reg_outputs(
+    ir: &WordIr,
+    b: &mut B,
+    map: &std::collections::BTreeMap<u32, ValueId>,
+    regs: &[OpId],
+) {
+    for r in regs {
+        let args = ir.op_args(*r);
+        let q = map[&value(ir, *r).raw()];
+        let d = map[&args[1].raw()];
+        let next = if ir.reg_shape(*r).is_some_and(|s| s.enable) {
+            b.mux(map[&args[2].raw()], d, q)
+        } else {
+            d
+        };
+        b.out(&format!("next_{}", reg_name(ir, *r)), next);
+    }
+}
+
+/// The name of a register, as a word of letters, digits and `_`.
+fn reg_name(ir: &WordIr, r: OpId) -> String {
+    ir.str(StrId::new(ir.op_attr(r)[1]))
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect()
+}
+
 /// A copy of the module with the free values of `free` as inputs. With `probe = (v, mask)` the
 /// value `v` is read as `(v & mask) | (xs & !mask)` where `xs` is a new input: the bits outside
 /// the mask are arbitrary. A mask of all ones makes the same function with the input present.
@@ -180,9 +231,10 @@ pub fn copy(ir: &WordIr, free: Free, probe: Option<(ValueId, u64)>) -> Copy {
         .copied()
         .filter(|o| ir.op_kind(*o) == OpKind::Output)
         .collect();
+    let regs = reg_inputs(ir, &mut b, &mut map, &all);
     let mut todo: Vec<OpId> = all
         .into_iter()
-        .filter(|o| ir.op_kind(*o) != OpKind::Output)
+        .filter(|o| !matches!(ir.op_kind(*o), OpKind::Output | OpKind::Reg))
         .collect();
     while !todo.is_empty() {
         let before = todo.len();
@@ -251,6 +303,7 @@ pub fn copy(ir: &WordIr, free: Free, probe: Option<(ValueId, u64)>) -> Copy {
         let name = ir.str(StrId::new(ir.op_attr(op)[0])).to_owned();
         b.out(&name, map[&ir.op_args(op)[0].raw()]);
     }
+    reg_outputs(ir, &mut b, &map, &regs);
     if let Some(x) = probe_input {
         b.out("xs_out", x);
     }

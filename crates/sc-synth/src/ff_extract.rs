@@ -425,6 +425,10 @@ pub enum ControlFault {
     None,
     /// A hold entry is split off a `onehot_mux` whose select is not proved exclusive.
     OnehotUnproved,
+    /// The select of a hold entry is taken as total under no conditions of the path.
+    OnehotNoAssumptions,
+    /// The select of a hold entry is taken as total whatever the conditions say.
+    OnehotTotal,
 }
 
 /// [`take_controls_with`] with a fault of the pass, for the tests.
