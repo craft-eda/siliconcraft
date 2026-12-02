@@ -1,19 +1,16 @@
-//! The one place that builds a multi-way select.
+//! The builder of the select of an unpacked array read.
 //!
-//! A select is an object: its kind, its entries, its select signals and the arm that an
-//! unmatched select takes. [`build`] returns the value of its bits. The read of an
-//! unpacked array with a computed index builds through it, and so does the merge of the paths
-//! of a `case` statement whose labels are distinct constants (`Merge::Exclusive` in `stmt.rs`, by
-//! `state::exclusive`), so that how a select is implemented is decided here and nowhere else.
+//! A select is an object: its entries, its position and the arm that an unmatched position
+//! takes. [`build`] returns the value of its bits. The entries are picked by a position, entry
+//! `p` when the position is `p`. A position at or above the number of entries takes the default
+//! arm, when the caller gives one; the caller guards the positions that its type can reach and
+//! no entry covers (the window of an array read), so the decoded form may give 0 there. The
+//! form is the decoded AND-OR where it has fewer AND nodes than the tree of `mux` ops
+//! ([`decoded_is_smaller`]), else the tree.
 //!
-//! - [`SelectKind::Indexed`]: the entries are picked by a position, entry `p` when the position
-//!   is `p`. A position at or above the number of entries takes the default arm, when the
-//!   caller gives one; the caller guards the positions that its type can reach and no entry
-//!   covers (the window of an array read), so the decoded form may give 0 there.
-//!   The form is the decoded AND-OR where it has fewer AND nodes than the tree of `mux` ops
-//!   ([`decoded_is_smaller`]), else the tree.
-//! - [`SelectKind::OneHot`]: the entries are picked by one condition each; with no condition
-//!   true the result is 0. The conditions are taken as exclusive.
+//! The merge of the paths of a `case` or `unique` statement is no select of this builder: it is
+//! one `onehot_mux` of the hits (`state::exclusive`, `state::onehot`), and the choice of its form
+//! is left to the passes.
 //!
 //! A select keeps no identity in the Bit IR today: its gates carry no tag of their own, and
 //! nothing reads a select again after it is built.
@@ -28,28 +25,13 @@ use crate::exchange::model::Span;
 
 type R<T> = Result<T, Diagnostic>;
 
-/// How the entries are picked.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum SelectKind {
-    Indexed,
-    OneHot,
-}
-
-/// The select signals.
-#[derive(Clone, Copy, Debug)]
-pub(super) enum Signals<'a> {
-    /// A position of `width` bits, bit 0 the least significant.
-    Position { pos: ValueId, width: u32 },
-    /// One one-bit condition for each entry.
-    Conditions(&'a [ValueId]),
-}
-
 /// A select: what to build.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Select<'a> {
-    pub(super) kind: SelectKind,
     pub(super) entries: &'a [ValueId],
-    pub(super) signals: Signals<'a>,
+    /// The position, bit 0 the least significant, and its width.
+    pub(super) pos: ValueId,
+    pub(super) width: u32,
     /// The arm of an unmatched select, when there is one.
     pub(super) default: Option<ValueId>,
 }
@@ -126,8 +108,7 @@ fn gated(cx: &mut Cx<'_>, cond: ValueId, entry: ValueId, w: u32, span: &Span) ->
 /// Builds the select and returns its value.
 ///
 /// # Errors
-/// The errors of the ops, and `None` entries or a select signal that does not fit its kind
-/// give the error of `bad`.
+/// The errors of the ops, and no entries give the error of `bad`.
 pub(super) fn build(
     cx: &mut Cx<'_>,
     s: &Select<'_>,
@@ -135,19 +116,7 @@ pub(super) fn build(
     bad: &dyn Fn(&Cx<'_>) -> Diagnostic,
     span: &Span,
 ) -> R<ValueId> {
-    match (s.kind, s.signals) {
-        (SelectKind::Indexed, Signals::Position { pos, width }) => {
-            indexed(cx, s, pos, width, w, bad, span)
-        }
-        (SelectKind::OneHot, Signals::Conditions(c)) if c.len() == s.entries.len() => {
-            let mut terms = Vec::with_capacity(c.len());
-            for (k, e) in c.iter().zip(s.entries) {
-                terms.push(gated(cx, *k, *e, w, span)?);
-            }
-            or_of_terms(cx, &terms, span)
-        }
-        _ => Err(bad(cx)),
-    }
+    indexed(cx, s, s.pos, s.width, w, bad, span)
 }
 
 fn indexed(

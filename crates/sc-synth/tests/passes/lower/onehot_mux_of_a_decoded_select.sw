@@ -20,7 +20,13 @@ module "top" {
 }
 # CHECK: sc.bit 1
 # CHECK-NEXT: module "top" {
-# CHECK:   %7 = and ~%1, ~%2
+# CHECK-NEXT:   %1 = input "x" 0
+# CHECK-NEXT:   %2 = input "x" 1
+# CHECK-NEXT:   %3 = input "d0" 0
+# CHECK-NEXT:   %4 = input "d1" 0
+# CHECK-NEXT:   %5 = input "d2" 0
+# CHECK-NEXT:   %6 = input "d3" 0
+# CHECK-NEXT:   %7 = and ~%1, ~%2
 # CHECK-NEXT:   %8 = and %1, ~%2
 # CHECK-NEXT:   %9 = and ~%1, %2
 # CHECK-NEXT:   %10 = and %1, %2

@@ -33,7 +33,7 @@ use super::expr::{
     and_all, concat, icmp, int_const, konst, mux, nary, resize_at, slice, width as value_width,
 };
 use super::name::Layouts;
-use super::select_build::{Select, SelectKind, Signals, build};
+use super::select_build::{Select, build};
 use super::{Cx, location};
 use crate::codes::{RTL0212, RTL0222, RTL0250};
 use crate::exchange::model::{Exchange, FieldInit, Module, Span, Type};
@@ -365,9 +365,9 @@ pub(super) fn read_element(
         let pos = low_position(cx, (v, signed), (g.left, g.left <= g.right), levels, span)?;
         let wp = levels;
         let sel = Select {
-            kind: SelectKind::Indexed,
             entries: &entries,
-            signals: Signals::Position { pos, width: wp },
+            pos,
+            width: wp,
             default: dflt,
         };
         build(cx, &sel, ew, &|cx| too_big(cx, span), span)?

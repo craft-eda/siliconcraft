@@ -124,6 +124,9 @@ const FOLD_MUTATIONS: &[(&str, FoldMutation)] = &[
         "array_get_inject_keeps_dontcare",
         FoldMutation::ArrayGetInjectKeepsDontcare,
     ),
+    ("onehot_same_first", FoldMutation::OnehotSameFirst),
+    ("onehot_same_unproved", FoldMutation::OnehotSameUnproved),
+    ("onehot_pair_swap", FoldMutation::OnehotPairSwap),
 ];
 
 impl Mutation {

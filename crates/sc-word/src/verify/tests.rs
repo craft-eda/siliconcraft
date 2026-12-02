@@ -1112,6 +1112,256 @@ fn onehot_const_zero_warns() {
     expect(&r, "WRD0111", op, "is never one-hot");
 }
 
+/// The value of an `nary` op.
+fn nv(ir: &mut WordIr, m: WModuleId, kind: OpKind, args: &[ValueId]) -> ValueId {
+    let op = nary(ir, m, kind, args);
+    val(ir, op)
+}
+
+/// A module with a 2-bit input `x` and the one-bit tests `x == k` for each `k` of `ks`, as the
+/// parts of the select of a `onehot_mux` of 8-bit inputs; `extra` adds the bits after them.
+fn decoded(
+    ks: &[u64],
+    extra: impl FnOnce(&mut WordIr, WModuleId, &[ValueId]) -> Vec<ValueId>,
+) -> Report {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let x = input(&mut ir, m, "x", 2);
+    let mut hits = Vec::new();
+    for k in ks {
+        let c = konst(&mut ir, m, 2, *k);
+        let op = ir
+            .add_op(
+                m,
+                OpSpec::Icmp {
+                    pred: Pred::Eq,
+                    a: x,
+                    b: c,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        hits.push(val(&ir, op));
+    }
+    hits.extend(extra(&mut ir, m, &hits));
+    let data: Vec<ValueId> = (0..hits.len())
+        .map(|i| input(&mut ir, m, &format!("d{i}"), 8))
+        .collect();
+    hits.reverse();
+    let sel = nv(&mut ir, m, OpKind::Concat, &hits);
+    ir.add_op(m, OpSpec::OnehotMux { sel, data: &data }, None, None)
+        .unwrap();
+    run(&ir, &table(0))
+}
+
+#[test]
+fn onehot_decode_of_every_value_is_proved() {
+    let r = decoded(&[0, 1, 2, 3], |_, _, _| Vec::new());
+    assert_eq!(codes(&r), Vec::<String>::new());
+    assert_eq!(r.assumed.len(), 0);
+}
+
+#[test]
+fn onehot_decode_that_misses_a_value_is_assumed() {
+    let r = decoded(&[0, 1, 2], |_, _, _| Vec::new());
+    assert_eq!(codes(&r), ["WRD0110"]);
+}
+
+#[test]
+fn onehot_decode_with_its_else_is_proved() {
+    // x == 0, x == 2 and the else: not (x == 0 or x == 2).
+    let r = decoded(&[0, 2], |ir, m, hits| {
+        let any = nv(ir, m, OpKind::Or, hits);
+        vec![nv(ir, m, OpKind::Not, &[any])]
+    });
+    assert_eq!(codes(&r), Vec::<String>::new());
+    // The else of another set of values is not the complement of the tests.
+    let r = decoded(&[0, 2], |ir, m, hits| {
+        vec![nv(ir, m, OpKind::Not, &hits[..1])]
+    });
+    assert_eq!(codes(&r), ["WRD0110"]);
+}
+
+#[test]
+fn onehot_decode_with_a_label_twice_is_assumed() {
+    // x == 1 in two bits: both are set together.
+    let r = decoded(&[0, 1, 1, 2, 3], |_, _, _| Vec::new());
+    assert_eq!(codes(&r), ["WRD0110"]);
+}
+
+#[test]
+fn onehot_decode_looks_through_extensions() {
+    // x is 2 bits; the tests are made on its 3-bit extensions, zero or sign, as a `case` of a
+    // wider label does: x == 0, x == 1 (sext), x == 2 (zext), x == 3 (sext: 3'b111).
+    let build = |last: u64| {
+        let mut ir = WordIr::new();
+        let m = ir.add_module("top").unwrap();
+        let x = input(&mut ir, m, "x", 2);
+        let z = ir
+            .add_op(
+                m,
+                OpSpec::Ext {
+                    kind: OpKind::Zext,
+                    a: x,
+                    width: 3,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        let sx = ir
+            .add_op(
+                m,
+                OpSpec::Ext {
+                    kind: OpKind::Sext,
+                    a: x,
+                    width: 3,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        let (z, sx) = (val(&ir, z), val(&ir, sx));
+        let mut hits = Vec::new();
+        for (e, k) in [(z, 0), (sx, 1), (z, 2), (sx, last)] {
+            let c = konst(&mut ir, m, 3, k);
+            let op = ir
+                .add_op(
+                    m,
+                    OpSpec::Icmp {
+                        pred: Pred::Eq,
+                        a: e,
+                        b: c,
+                    },
+                    None,
+                    None,
+                )
+                .unwrap();
+            hits.push(val(&ir, op));
+        }
+        let data: Vec<ValueId> = (0..4)
+            .map(|i| input(&mut ir, m, &format!("d{i}"), 8))
+            .collect();
+        hits.reverse();
+        let sel = nv(&mut ir, m, OpKind::Concat, &hits);
+        ir.add_op(m, OpSpec::OnehotMux { sel, data: &data }, None, None)
+            .unwrap();
+        run(&ir, &table(0))
+    };
+    assert_eq!(codes(&build(0b111)), Vec::<String>::new());
+    // 3'b011 is no sign extension of a 2-bit value, so that test is never true and x == 3 is
+    // not covered.
+    assert_eq!(codes(&build(0b011)), ["WRD0110"]);
+}
+
+#[test]
+fn onehot_decode_of_two_results_of_one_instance_is_assumed() {
+    // `q == 1` and `p == 0` over two 1-bit results of one `inst` test two values, not one: both
+    // are set when q = 1 and p = 0. The key is the value, never the op that makes it.
+    let mut ir = WordIr::new();
+    let callee = ir.add_module("callee").unwrap();
+    let a = input(&mut ir, callee, "a", 1);
+    let b = input(&mut ir, callee, "b", 1);
+    output(&mut ir, callee, "p", a);
+    output(&mut ir, callee, "q", b);
+    let m = ir.add_module("top").unwrap();
+    let (x, y) = (input(&mut ir, m, "x", 1), input(&mut ir, m, "y", 1));
+    let inst = ir
+        .add_op(
+            m,
+            OpSpec::Inst {
+                callee,
+                name: "u",
+                args: &[x, y],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let results = ir.op_results(inst);
+    let (p, q) = (ValueId::new(results.start), ValueId::new(results.start + 1));
+    let (zero, one) = (konst(&mut ir, m, 1, 0), konst(&mut ir, m, 1, 1));
+    let hq = ir
+        .add_op(
+            m,
+            OpSpec::Icmp {
+                pred: Pred::Eq,
+                a: q,
+                b: one,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let hp = ir
+        .add_op(
+            m,
+            OpSpec::Icmp {
+                pred: Pred::Eq,
+                a: p,
+                b: zero,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let (hq, hp) = (val(&ir, hq), val(&ir, hp));
+    let sel = nv(&mut ir, m, OpKind::Concat, &[hq, hp]);
+    let (d0, d1) = (input(&mut ir, m, "d0", 8), input(&mut ir, m, "d1", 8));
+    ir.add_op(
+        m,
+        OpSpec::OnehotMux {
+            sel,
+            data: &[d0, d1],
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(codes(&run(&ir, &table(0))), ["WRD0110"]);
+}
+
+#[test]
+fn onehot_decode_of_two_values_is_assumed() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let x = input(&mut ir, m, "x", 1);
+    let y = input(&mut ir, m, "y", 1);
+    let one = konst(&mut ir, m, 1, 1);
+    let zero = konst(&mut ir, m, 1, 0);
+    let hx = ir
+        .add_op(
+            m,
+            OpSpec::Icmp {
+                pred: Pred::Eq,
+                a: x,
+                b: one,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let hy = ir
+        .add_op(
+            m,
+            OpSpec::Icmp {
+                pred: Pred::Eq,
+                a: y,
+                b: zero,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let (vy, vx) = (val(&ir, hy), val(&ir, hx));
+    let sel = nv(&mut ir, m, OpKind::Concat, &[vy, vx]);
+    let (a, b) = (input(&mut ir, m, "a", 8), input(&mut ir, m, "b", 8));
+    ir.add_op(m, OpSpec::OnehotMux { sel, data: &[a, b] }, None, None)
+        .unwrap();
+    assert_eq!(codes(&run(&ir, &table(0))), ["WRD0110"]);
+}
+
 #[test]
 fn onehot_budget_is_passed_to_the_prover() {
     struct Spy(std::cell::Cell<u64>);

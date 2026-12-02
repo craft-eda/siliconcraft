@@ -63,7 +63,7 @@ A test must be able to fail. `MUTATE:` names a fault that the pass carries for i
 
 | Name | Fault |
 |---|---|
-| `fold.<fault>` | A compare rule of `canonicalise` (`decoder_off_by_one`, `decoder_any_base`, `min_max_arms`, `borrow_low`, `add_eq_plain_k`, `add_ult_no_one`, `shift_off`, `arm_complement`). |
+| `fold.<fault>` | A compare rule of `canonicalise` (`decoder_off_by_one`, `decoder_any_base`, `min_max_arms`, `borrow_low`, `add_eq_plain_k`, `add_ult_no_one`, `shift_off`, `arm_complement`, `onehot_same_first`, `onehot_pair_swap`). |
 | `fold.array_get_<fault>` | A fault of the fold of `array_get` through `array_create` and `array_inject` (`create_off_by_one`, `inject_always_hit`, `wraps_index`, `keeps_dontcare`, `inject_keeps_dontcare`). |
 | `width_reduce.<rule>` | A rule of `narrow` (`NarrowRule::name`: `known_const`, `add_narrow`, ...). |
 | `facts.<rule>` | A rule of the analysis that `narrow` reads (`FactRule::name`). |

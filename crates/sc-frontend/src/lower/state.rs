@@ -32,16 +32,12 @@
 
 mod map;
 
-use std::collections::BTreeMap;
-
 use sc_api::diag::Diagnostic;
 use sc_word::{OpKind, OpSpec, ValueId};
 
 use super::Cx;
 use super::expr::support::{const_of, const_value, emit_op, slice_value, value_width};
-use super::select_build::{Select, SelectKind, Signals, build};
 use super::split::root_bit;
-use crate::codes::RTL0252;
 use crate::exchange::model::Span;
 
 type R<T> = Result<T, Diagnostic>;
@@ -58,7 +54,8 @@ pub(crate) enum Cond {
 }
 
 /// The terms of a tree of ops of `kind` (`and` or `or`) above `root`, at most `LIMIT` ops deep
-/// into the tree, the root itself included.
+/// into the tree, the root itself included. `LIMIT` is a stated precision bound of `implied`: a
+/// deeper tree only loses the answer "implied", never gives a wrong one.
 fn terms(cx: &Cx<'_>, root: ValueId, kind: OpKind) -> Vec<ValueId> {
     const LIMIT: usize = 256;
     let mut out = Vec::new();
@@ -192,165 +189,51 @@ impl Cond {
         })
     }
 
-    /// One of the conditions, picked by a one-hot select.
-    fn onehot(pick: Pick<'_>, conds: &[Cond], cx: &mut Cx<'_>, span: &Span) -> R<Cond> {
+    /// One of the conditions, picked by a one-hot select: one `onehot_mux` of the conditions.
+    /// With `hits` given, which are exclusive and exhaustive by construction, it is in the
+    /// algebra of conditions instead, so that it stays simple for `implied` and for the constants
+    /// (a control flag is no data): the chain of `Cond::mux` on the hits in entry order, the last
+    /// entry the else. One form, whatever the counts: where the conditions are `Always` or
+    /// `Never` the algebra gives the `or` of the hits of the `Always` entries, or the `not` of
+    /// the hit of the one `Never` entry, as the constants decide.
+    fn onehot(
+        (sel, hits): (ValueId, Option<&[ValueId]>),
+        conds: &[Cond],
+        cx: &mut Cx<'_>,
+        span: &Span,
+    ) -> R<Cond> {
         if conds.iter().all(|c| *c == conds[0]) {
             return Ok(conds[0]);
         }
-        if let Pick::Exact(hits) = pick {
+        if let Some(hits) = hits {
             return Cond::exclusive(hits, conds, cx, span);
         }
         let mut data = Vec::with_capacity(conds.len());
         for c in conds {
             data.push(c.value(cx, span)?);
         }
-        Ok(Cond::Val(pick_value(cx, pick, &data, span)?))
+        Ok(Cond::Val(pick_value(cx, sel, &data, span)?))
     }
 
-    /// One of the conditions, picked by exclusive and exhaustive `hits`, in the algebra of
-    /// conditions so that the result stays simple: where every condition is `Always` or
-    /// `Never` it is the `or` of the hits of the `Always` ones or the `not` of the `or` of the
-    /// hits of the `Never` ones, whichever has fewer (one hit gives the hit or its `not`, which
-    /// a later `or` with its complement folds to `Always`); else the `or` of each hit `and` its
-    /// condition.
     fn exclusive(hits: &[ValueId], conds: &[Cond], cx: &mut Cx<'_>, span: &Span) -> R<Cond> {
-        let any = |cx: &mut Cx<'_>, vs: &[ValueId]| -> R<Cond> {
-            match vs {
-                [one] => Ok(Cond::Val(*one)),
-                _ => Ok(Cond::Val(emit_op(
-                    cx,
-                    OpSpec::Nary {
-                        kind: OpKind::Or,
-                        args: vs,
-                    },
-                    span,
-                )?)),
-            }
+        let Some((last, rest)) = conds.split_last() else {
+            return Ok(Cond::Never);
         };
-        if conds
-            .iter()
-            .all(|c| matches!(c, Cond::Always | Cond::Never))
-        {
-            let on: Vec<ValueId> = hits
-                .iter()
-                .zip(conds)
-                .filter(|(_, c)| **c == Cond::Always)
-                .map(|(h, _)| *h)
-                .collect();
-            let off: Vec<ValueId> = hits
-                .iter()
-                .zip(conds)
-                .filter(|(_, c)| **c == Cond::Never)
-                .map(|(h, _)| *h)
-                .collect();
-            return if on.len() <= off.len() {
-                any(cx, &on)
-            } else {
-                any(cx, &off)?.not(cx, span)
-            };
-        }
-        let mut acc = Cond::Never;
-        for (h, c) in hits.iter().zip(conds) {
-            let term = Cond::Val(*h).and(*c, cx, span)?;
-            acc = acc.or(term, cx, span)?;
+        let mut acc = *last;
+        for (h, c) in hits.iter().zip(rest).rev() {
+            acc = Cond::mux(*h, *c, acc, cx, span)?;
         }
         Ok(acc)
     }
 }
 
-/// How a merge of paths picks the value of the path that is taken.
-#[derive(Clone, Copy, Debug)]
-enum Pick<'a> {
-    /// A `onehot_mux` whose select has one bit per path (`unique`: the select is taken as
-    /// one-hot, and where it is not the value is a don't-care).
-    Mux(ValueId),
-    /// The hit of each path, which are exclusive and cover every case by construction (labels
-    /// that are distinct constants, the last path being the one where no other hits): the
-    /// select builder's AND-OR form, with no don't-care.
-    Exact(&'a [ValueId]),
-}
-
-/// The value of the path that is taken, `data[k]` being the value of path `k`.
-fn pick_value(cx: &mut Cx<'_>, pick: Pick<'_>, data: &[ValueId], span: &Span) -> R<ValueId> {
-    match pick {
-        Pick::Mux(sel) => by_runs(cx, data, span, &mut |cx, cut, _| {
-            emit_op(cx, OpSpec::OnehotMux { sel, data: cut }, span)
-        }),
-        Pick::Exact(hits) => exact_pick(cx, hits, data, span),
-    }
-}
-
-/// The select of exclusive and exhaustive `hits` over `data`. Paths with the same value are one
-/// entry whose hit is the OR of theirs. With `d` distinct values the AND-OR form has `2d - 1`
-/// AND nodes a bit and the tree of `mux` ops `3 (d - 1)`: one value is the value, two are one
-/// `mux` (the other hit is its complement), and from three the AND-OR form is smaller, so it is
-/// built by the select builder.
-fn exact_pick(cx: &mut Cx<'_>, hits: &[ValueId], data: &[ValueId], span: &Span) -> R<ValueId> {
-    // The entries with one value, found by the value or, for a constant, by its bits; the
-    // groups keep the order of their first entry.
-    let mut groups: Vec<(ValueId, Vec<ValueId>)> = Vec::new();
-    let mut by_value: BTreeMap<ValueId, usize> = BTreeMap::new();
-    let mut by_const: BTreeMap<(u32, u128), usize> = BTreeMap::new();
-    for (h, v) in hits.iter().zip(data) {
-        let at = match const_of(cx, *v) {
-            Some(k) => by_const.get(&k).copied(),
-            None => by_value.get(v).copied(),
-        };
-        if let Some(i) = at {
-            groups[i].1.push(*h);
-            continue;
-        }
-        match const_of(cx, *v) {
-            Some(k) => by_const.insert(k, groups.len()),
-            None => by_value.insert(*v, groups.len()),
-        };
-        groups.push((*v, vec![*h]));
-    }
-    let any = |cx: &mut Cx<'_>, hs: &[ValueId]| -> R<ValueId> {
-        match hs {
-            [one] => Ok(*one),
-            _ => emit_op(
-                cx,
-                OpSpec::Nary {
-                    kind: OpKind::Or,
-                    args: hs,
-                },
-                span,
-            ),
-        }
-    };
-    match groups.as_slice() {
-        [] => Err(Diagnostic::new(RTL0252, "a merge of no paths")),
-        [(v, _)] => Ok(*v),
-        [(a, ha), (b, _)] => {
-            let sel = any(cx, ha)?;
-            emit_op(cx, OpSpec::Mux { sel, t: *a, f: *b }, span)
-        }
-        _ => {
-            let mut conds = Vec::with_capacity(groups.len());
-            let mut entries = Vec::with_capacity(groups.len());
-            for (v, hs) in &groups {
-                conds.push(any(cx, hs)?);
-                entries.push(*v);
-            }
-            let sels = Signals::Conditions(&conds);
-            by_runs(cx, &entries, span, &mut |cx, cut, len| {
-                let sel = Select {
-                    kind: SelectKind::OneHot,
-                    entries: cut,
-                    signals: sels,
-                    default: None,
-                };
-                build(
-                    cx,
-                    &sel,
-                    len,
-                    &|_| Diagnostic::new(RTL0252, "a merge of paths did not build"),
-                    span,
-                )
-            })
-        }
-    }
+/// The value of the path that is taken, `data[k]` being the value of path `k`: one `onehot_mux`
+/// on the select `sel`, which has one bit for each path. The runs of bits that no path writes
+/// differently are that signal.
+fn pick_value(cx: &mut Cx<'_>, sel: ValueId, data: &[ValueId], span: &Span) -> R<ValueId> {
+    by_runs(cx, data, span, &mut |cx, cut, _| {
+        emit_op(cx, OpSpec::OnehotMux { sel, data: cut }, span)
+    })
 }
 
 /// How the bits of a run are merged: the slices of the entries and their width.
@@ -695,7 +578,12 @@ pub(crate) fn merge2(cx: &mut Cx<'_>, c: Cond, t: State, f: State, span: &Span) 
 }
 
 /// One variable merged by a one-hot select over `lists`, one list per path.
-fn onehot_segs(cx: &mut Cx<'_>, pick: Pick<'_>, lists: &[&[Seg]], span: &Span) -> R<Vec<Seg>> {
+fn onehot_segs(
+    cx: &mut Cx<'_>,
+    pick: (ValueId, Option<&[ValueId]>),
+    lists: &[&[Seg]],
+    span: &Span,
+) -> R<Vec<Seg>> {
     let bs = bounds(lists);
     let mut at = vec![0usize; lists.len()];
     let mut out = Vec::new();
@@ -721,10 +609,16 @@ fn onehot_segs(cx: &mut Cx<'_>, pick: Pick<'_>, lists: &[&[Seg]], span: &Span) -
         if asg == Cond::Never {
             continue;
         }
-        let value = if values.iter().all(|v| *v == values[0]) {
+        // One value (the same constant counts as one value, with the location of its first
+        // literal, as `mux` of equal constant arms does) is that value.
+        let same = |v: ValueId| {
+            v == values[0]
+                || matches!((const_of(cx, v), const_of(cx, values[0])), (Some(a), Some(b)) if a == b)
+        };
+        let value = if values.iter().all(|v| same(*v)) {
             values[0]
         } else {
-            pick_value(cx, pick, &values, span)?
+            pick_value(cx, pick.0, &values, span)?
         };
         out.push(Seg {
             lo: a,
@@ -736,7 +630,12 @@ fn onehot_segs(cx: &mut Cx<'_>, pick: Pick<'_>, lists: &[&[Seg]], span: &Span) -
     Ok(out)
 }
 
-fn onehot_maps(cx: &mut Cx<'_>, pick: Pick<'_>, maps: &[&VarMap], span: &Span) -> R<VarMap> {
+fn onehot_maps(
+    cx: &mut Cx<'_>,
+    pick: (ValueId, Option<&[ValueId]>),
+    maps: &[&VarMap],
+    span: &Span,
+) -> R<VarMap> {
     VarMap::combine(maps, |_, lists| {
         let refs: Vec<&[Seg]> = lists.iter().map(Vec::as_slice).collect();
         onehot_segs(cx, pick, &refs, span)
@@ -749,24 +648,15 @@ fn onehot_maps(cx: &mut Cx<'_>, pick: Pick<'_>, maps: &[&VarMap], span: &Span) -
 /// # Errors
 /// The errors of the ops.
 pub(crate) fn onehot(cx: &mut Cx<'_>, hits: &[ValueId], states: &[State], span: &Span) -> R<State> {
-    // The first hit is bit 0 of the select, and `concat` takes its operands most significant
-    // first.
-    let rev: Vec<ValueId> = hits.iter().rev().copied().collect();
-    let sels = emit_op(
-        cx,
-        OpSpec::Nary {
-            kind: OpKind::Concat,
-            args: &rev,
-        },
-        span,
-    )?;
-    merge_states(cx, Pick::Mux(sels), states, span)
+    let sels = select_of(cx, hits, span)?;
+    merge_states(cx, (sels, None), states, span)
 }
 
 /// The state after a selection whose `hits` are exclusive and exhaustive by construction (the
-/// labels of a `case` are distinct constants, the last path is the one that no other hits):
-/// each variable takes the value of the path that hits, as the AND-OR form of the select
-/// builder, with no don't-care.
+/// labels of a `case` are distinct constants, the last path is the one that no other hits): each
+/// variable takes the value of the path that hits, as one `onehot_mux` (the select is one-hot by
+/// construction, so the op never gives `undef`). The control flags keep the algebra of
+/// conditions (see `Cond::onehot`).
 ///
 /// # Errors
 /// The errors of the ops.
@@ -776,10 +666,30 @@ pub(crate) fn exclusive(
     states: &[State],
     span: &Span,
 ) -> R<State> {
-    merge_states(cx, Pick::Exact(hits), states, span)
+    let sels = select_of(cx, hits, span)?;
+    merge_states(cx, (sels, Some(hits)), states, span)
 }
 
-fn merge_states(cx: &mut Cx<'_>, pick: Pick<'_>, states: &[State], span: &Span) -> R<State> {
+/// The select of a `onehot_mux` over `hits`: the first hit is bit 0, and `concat` takes its
+/// operands most significant first.
+fn select_of(cx: &mut Cx<'_>, hits: &[ValueId], span: &Span) -> R<ValueId> {
+    let rev: Vec<ValueId> = hits.iter().rev().copied().collect();
+    emit_op(
+        cx,
+        OpSpec::Nary {
+            kind: OpKind::Concat,
+            args: &rev,
+        },
+        span,
+    )
+}
+
+fn merge_states(
+    cx: &mut Cx<'_>,
+    pick: (ValueId, Option<&[ValueId]>),
+    states: &[State],
+    span: &Span,
+) -> R<State> {
     let conds = |f: fn(&State) -> Cond| states.iter().map(f).collect::<Vec<Cond>>();
     let live = Cond::onehot(pick, &conds(|s| s.live), cx, span)?;
     let brk = Cond::onehot(pick, &conds(|s| s.brk), cx, span)?;

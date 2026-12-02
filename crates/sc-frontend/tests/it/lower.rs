@@ -22,7 +22,7 @@ use sc_frontend::lower::{LowerOptions, lower};
 use sc_word::{VerifyOptions, print, verify};
 
 /// The recorded cases: the files of `tests/exchange`, which `cargo xtask frontend record` writes.
-const RECORDED: [&str; 198] = [
+const RECORDED: [&str; 201] = [
     "arrays",
     "case_full_four_state",
     "case_hold_field",
@@ -215,6 +215,9 @@ const RECORDED: [&str; 198] = [
     "type_param_nested",
     "type_param_structs",
     "type_param_widths",
+    "unique_case_default",
+    "unique_case_no_match",
+    "unique_if_overlap",
     "unpacked_array_slice",
     "unsupported_mix",
     "unsupported_ports",
@@ -439,11 +442,12 @@ fn keep_on_a_signal_that_no_register_holds_is_a_note() {
     );
 }
 
-/// The recorded cases whose Word IR makes the verifier raise a diagnostic, with its code. Every
-/// other golden case verifies with no diagnostic at all.
+/// The recorded cases whose Word IR makes the verifier raise a diagnostic, with its code: the
+/// select of a `unique` that no decode proves one-hot is assumed (`WRD0110`). Every other golden
+/// case verifies with no diagnostic at all.
 const VERIFIER_DIAGS: &[(&str, &str)] = &[
-    ("case_hold_field_unique", "WRD0110"),
-    ("comb_if_case", "WRD0110"),
+    ("unique_case_no_match", "WRD0110"),
+    ("unique_if_overlap", "WRD0110"),
 ];
 
 /// The Word IR text of a lowering that must verify clean, except for the verifier diagnostics

@@ -15,14 +15,14 @@ module "latch_unread" {
   %12 = mux %11, %3, %4 : i4 loc "latch_unread.sv" 1087..1100
   %13 = or %6, %8 : i1 loc "latch_unread.sv" 938..1139
   %14 = not %13 : i1 loc "latch_unread.sv" 938..1139
-  %15 = mux %6, %10, %3 : i4 loc "latch_unread.sv" 938..1139
-  %16 = or %6, %14 : i1 loc "latch_unread.sv" 938..1139
-  %17 = mux %16, %4, %12 : i4 loc "latch_unread.sv" 938..1139
+  %15 = concat %14, %8, %6 : i3 loc "latch_unread.sv" 938..1139
+  %16 = onehot_mux %15, %10, %3, %3 : i4 loc "latch_unread.sv" 938..1139
+  %17 = onehot_mux %15, %4, %12, %4 : i4 loc "latch_unread.sv" 938..1139
   %18 = slice %1, 1 : i1 loc "latch_unread.sv" 1192..1197
   %19 = mux %18, %3, %21 : i4 loc "latch_unread.sv" 1217..1221
   %20 = latch "held[3:0]" %2, %4 : i4 loc "latch_unread.sv" 894..1228
   %21 = latch "part[3:0]" %18, %3 : i4 loc "latch_unread.sv" 894..1228
-  output "y" %15 loc "latch_unread.sv" 708..709
+  output "y" %16 loc "latch_unread.sv" 708..709
   output "w" %17 loc "latch_unread.sv" 734..735
   output "q" %20 loc "latch_unread.sv" 760..761
   output "r" %19 loc "latch_unread.sv" 786..787

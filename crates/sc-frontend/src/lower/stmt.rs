@@ -351,8 +351,7 @@ enum Merge {
     Chain,
     /// The entries whose labels are distinct constants, so that at most one matches: each
     /// variable takes the value of the entry that matches, the last entry being the else (no
-    /// other matches). The select builder decides the form for each variable by the number of
-    /// distinct values.
+    /// other matches). Each variable is one `onehot_mux` of the hits; the passes choose its form.
     Exclusive,
     /// A `onehot_mux` over the matches.
     OneHot,
@@ -2414,8 +2413,8 @@ impl<'e> Exec<'e> {
             Merge::Exclusive => {
                 // The labels are distinct constants, so the hits of the entries are exclusive;
                 // the last entry is the else, the paths where no other entry hits. Each
-                // variable takes the value of the entry that hits, as the select builder builds
-                // it (`state::exclusive`).
+                // variable takes the value of the entry that hits, as one `onehot_mux`
+                // (`state::exclusive`).
                 let n = entries.len();
                 let mut hits = Vec::with_capacity(n);
                 for (c, _) in &entries[..n - 1] {

@@ -1,9 +1,11 @@
 //! The one-hot select rule of `onehot_mux`.
 
 use crate::WordIr;
+use crate::bits::Bits;
 use crate::codes::{WRD0110, WRD0111};
+use crate::decode::{Graph, decode};
 use crate::ids::OpId;
-use crate::op::OpKind;
+use crate::op::{OpKind, Pred};
 use sc_api::diag::Diagnostic;
 
 use super::{Ctx, Obj, Sink, VerifyOptions};
@@ -25,8 +27,8 @@ pub trait OneHotProver {
     fn prove(&self, ir: &WordIr, op: OpId, conflicts: u64) -> OneHot;
 }
 
-/// Decides constant selects: proved when exactly one bit is set, refuted otherwise. Any other
-/// select is unknown.
+/// Decides constant selects: proved when exactly one bit is set, refuted otherwise. A select of
+/// decoded hits of one value ([`decoded_hits`]) is proved. Any other select is unknown.
 pub struct StructuralProver;
 
 impl OneHotProver for StructuralProver {
@@ -40,6 +42,14 @@ impl OneHotProver for StructuralProver {
             return OneHot::Unknown;
         }
         let producer = *ir.values_op.get(v);
+        if producer < ir.ops_alive.len() && *ir.ops_kind.get(producer) == OpKind::Concat {
+            let d = decode(&Values(ir), v);
+            return if d.exclusive && d.total {
+                OneHot::Proved
+            } else {
+                OneHot::Unknown
+            };
+        }
         if producer >= ir.ops_alive.len() || *ir.ops_kind.get(producer) != OpKind::Const {
             return OneHot::Unknown;
         }
@@ -55,6 +65,55 @@ impl OneHotProver for StructuralProver {
         } else {
             OneHot::Refuted
         }
+    }
+}
+
+/// The Word IR as the graph of the decode: a key is a value, so two results of one op are two
+/// keys. Every index is checked, since the IR may come from a loader.
+struct Values<'a>(&'a WordIr);
+
+impl Values<'_> {
+    fn producer(&self, v: u32) -> Option<u32> {
+        let ir = self.0;
+        (v < ir.values_op.len()).then_some(())?;
+        let p = *ir.values_op.get(v);
+        (p < ir.ops_alive.len()).then_some(p)
+    }
+}
+
+impl Graph for Values<'_> {
+    fn kind(&self, n: u32) -> Option<OpKind> {
+        Some(*self.0.ops_kind.get(self.producer(n)?))
+    }
+
+    fn args(&self, n: u32) -> Option<Vec<u32>> {
+        let ir = self.0;
+        let [start, count] = *ir.ops_args.get(self.producer(n)?);
+        let end = start.checked_add(count)?;
+        (end <= ir.args_value.len()).then_some(())?;
+        (start..end)
+            .map(|i| {
+                let v = *ir.args_value.get(i);
+                self.producer(v).map(|_| v)
+            })
+            .collect()
+    }
+
+    fn constant(&self, n: u32) -> Option<Bits> {
+        let ir = self.0;
+        let p = self.producer(n)?;
+        (*ir.ops_kind.get(p) == OpKind::Const).then_some(())?;
+        let [first, count] = *ir.ops_attr.get(p);
+        (u64::from(first) + u64::from(count) <= u64::from(ir.consts_words.len())).then_some(())?;
+        Some(ir.const_bits(OpId::new(p)))
+    }
+
+    fn width(&self, n: u32) -> Option<u32> {
+        (n < self.0.values_width.len()).then(|| *self.0.values_width.get(n))
+    }
+
+    fn pred(&self, n: u32) -> Option<Pred> {
+        self.0.icmp_pred(OpId::new(self.producer(n)?))
     }
 }
 

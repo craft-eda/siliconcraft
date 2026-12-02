@@ -1,8 +1,7 @@
 //! The merge of a plain `case` whose labels are constants with no x or z bit (IEEE 1800-2023
 //! 12.5): no two labels with different values match together, so the hits are exclusive and
-//! each variable takes the value of the entry that hits, by the select builder (an AND-OR of
-//! the hits over the distinct values, a `mux` for two values); every other selection keeps the
-//! priority chain.
+//! each variable takes the value of the entry that hits, as one `onehot_mux` over the hits (the
+//! choice of its form is left to the passes); every other selection keeps the priority chain.
 
 use std::collections::HashMap;
 
@@ -168,9 +167,9 @@ fn check_all(sel: (u32, bool), items: &[&[Label]], default: bool) -> Lowered {
 }
 
 #[test]
-fn distinct_constants_merge_as_an_and_or_of_the_hits() {
-    // case (s) with eight distinct 4-bit labels and a default: nine entries with nine distinct
-    // values, so one AND of each value with its hit and one OR, no `mux`.
+fn distinct_constants_merge_as_one_onehot_mux_of_the_hits() {
+    // case (s) with eight distinct 4-bit labels and a default: nine entries, one `onehot_mux`
+    // whose select is the eight compares and the else, no `and` and no `mux`.
     let items: [&[Label]; 8] = [
         &[(4, false, "7")],
         &[(4, false, "0")],
@@ -183,21 +182,22 @@ fn distinct_constants_merge_as_an_and_or_of_the_hits() {
     ];
     let l = check_all((4, false), &items, true);
     assert_eq!(count(&l, OpKind::Mux), 0, "{}", text(&l));
-    assert_eq!(count(&l, OpKind::OnehotMux), 0, "{}", text(&l));
-    // The nine terms, and no other AND: the hits are compares.
-    assert_eq!(count(&l, OpKind::And), 9, "{}", text(&l));
+    assert_eq!(count(&l, OpKind::OnehotMux), 1, "{}", text(&l));
+    assert_eq!(count(&l, OpKind::And), 0, "{}", text(&l));
     // Items that cover every value of a two-state selector need no default: eight entries.
     let labels: Vec<[Label; 1]> = HEX.iter().map(|h| [(3, false, *h)]).collect();
     let items: Vec<&[Label]> = labels.iter().map(<[Label; 1]>::as_slice).collect();
     let l = check_all((3, false), &items, false);
     assert_eq!(count(&l, OpKind::Mux), 0, "{}", text(&l));
-    assert_eq!(count(&l, OpKind::And), 8, "{}", text(&l));
+    assert_eq!(count(&l, OpKind::OnehotMux), 1, "{}", text(&l));
+    assert_eq!(count(&l, OpKind::And), 0, "{}", text(&l));
 }
 
 #[test]
-fn entries_with_the_same_value_share_a_term() {
-    // Eight labels whose items give two values: the hits of the items with one value are
-    // OR-ed, and two values are one `mux`; with a third value (the default) three terms.
+fn entries_with_the_same_value_stay_entries_of_the_onehot_mux() {
+    // Eight labels whose items give two values: one `onehot_mux` of eight entries; `canonicalize`
+    // joins the equal entries (rule `onehot_same`). With a third value (the default) it is the
+    // same op.
     let items: [&[Label]; 8] = [
         &[(3, false, "0")],
         &[(3, false, "1")],
@@ -212,7 +212,8 @@ fn entries_with_the_same_value_share_a_term() {
     let l = lowered(&const_case_with((3, false), &items, &vals, false));
     assert_eq!(l.diags, Vec::new());
     assert_clean(&l);
-    assert_eq!(count(&l, OpKind::Mux), 1, "{}", text(&l));
+    assert_eq!(count(&l, OpKind::Mux), 0, "{}", text(&l));
+    assert_eq!(count(&l, OpKind::OnehotMux), 1, "{}", text(&l));
     assert_eq!(count(&l, OpKind::And), 0, "{}", text(&l));
     for s in 0..8u128 {
         assert_eq!(
@@ -226,7 +227,8 @@ fn entries_with_the_same_value_share_a_term() {
     assert_eq!(l.diags, Vec::new());
     assert_clean(&l);
     assert_eq!(count(&l, OpKind::Mux), 0, "{}", text(&l));
-    assert_eq!(count(&l, OpKind::And), 3, "{}", text(&l));
+    assert_eq!(count(&l, OpKind::OnehotMux), 1, "{}", text(&l));
+    assert_eq!(count(&l, OpKind::And), 0, "{}", text(&l));
     for s in 0..8u128 {
         let want = if s < 4 {
             u128::from(vals[s as usize])
@@ -248,7 +250,8 @@ fn duplicate_labels_keep_the_first_item() {
         &[(2, false, "3")],
     ];
     let l = check_all((2, false), &items, true);
-    assert_eq!(count(&l, OpKind::And), 4, "{}", text(&l));
+    assert_eq!(count(&l, OpKind::OnehotMux), 1, "{}", text(&l));
+    assert_eq!(count(&l, OpKind::And), 0, "{}", text(&l));
     assert_eq!(count(&l, OpKind::Icmp), 3, "{}", text(&l));
 }
 
@@ -267,7 +270,7 @@ fn labels_compare_in_the_wider_width_and_shared_sign() {
         &[(3, true, "2")],
     ];
     let l = check_all((2, true), &items, true);
-    assert_eq!(count(&l, OpKind::OnehotMux), 0, "{}", text(&l));
+    assert_eq!(count(&l, OpKind::OnehotMux), 1, "{}", text(&l));
 }
 
 #[test]
@@ -431,20 +434,24 @@ fn random_cases_with_few_values_equal_the_rule_at_every_selector_value() {
 }
 
 #[test]
-fn two_and_three_entries_merge_by_their_hits() {
+fn two_and_three_entries_are_one_onehot_mux_of_their_hits() {
     let a: [Label; 1] = [(2, false, "0")];
     let b: [Label; 1] = [(2, false, "1")];
-    // Two entries (one item and the default) with two values: one `mux`.
+    // Two entries (one item and the default) with two values: one `onehot_mux`; `canonicalize`
+    // makes it a `mux` (rule `onehot_pair`).
     let l = check_all((2, false), &[&a], true);
-    assert_eq!(count(&l, OpKind::Mux), 1, "{}", text(&l));
-    // Three entries with three values: an AND-OR, no `mux`.
+    assert_eq!(count(&l, OpKind::Mux), 0, "{}", text(&l));
+    assert_eq!(count(&l, OpKind::OnehotMux), 1, "{}", text(&l));
+    // Three entries with three values: one `onehot_mux`.
     let l = check_all((2, false), &[&a, &b], true);
     assert_eq!(count(&l, OpKind::Mux), 0, "{}", text(&l));
-    assert_eq!(count(&l, OpKind::And), 3, "{}", text(&l));
+    assert_eq!(count(&l, OpKind::OnehotMux), 1, "{}", text(&l));
+    assert_eq!(count(&l, OpKind::And), 0, "{}", text(&l));
     // Two entries over a one-bit selector that the labels cover: no default, no latch.
     let (z, o): ([Label; 1], [Label; 1]) = ([(1, false, "0")], [(1, false, "1")]);
     let l = check_all((1, false), &[&z, &o], false);
-    assert_eq!(count(&l, OpKind::Mux), 1, "{}", text(&l));
+    assert_eq!(count(&l, OpKind::Mux), 0, "{}", text(&l));
+    assert_eq!(count(&l, OpKind::OnehotMux), 1, "{}", text(&l));
     // Three entries with a default that does not cover: the paths that match nothing hold.
     check_held((2, false), &[&a, &b], &[1, 2]);
 }

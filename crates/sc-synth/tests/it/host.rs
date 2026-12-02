@@ -9,6 +9,9 @@ fn every_mutation_name_of_the_page_parses_and_no_other() {
     for name in [
         "fold.decoder_off_by_one",
         "fold.arm_complement",
+        "fold.onehot_same_first",
+        "fold.onehot_same_unproved",
+        "fold.onehot_pair_swap",
         "width_reduce.known_const",
         "width_reduce.guarded_dividend",
         "facts.add_known",
@@ -35,7 +38,7 @@ fn the_list_of_mutations_is_every_name_once() {
     let all = Mutation::all();
     assert_eq!(
         all.len(),
-        (8 + 5) + 5 + sc_word::NarrowRule::ALL.len() + sc_word::FactRule::ALL.len() + 2 + 2 + 3
+        (11 + 5) + 5 + sc_word::NarrowRule::ALL.len() + sc_word::FactRule::ALL.len() + 2 + 2 + 3
     );
     for (i, m) in all.iter().enumerate() {
         assert!(!all[..i].contains(m), "{m:?} twice");

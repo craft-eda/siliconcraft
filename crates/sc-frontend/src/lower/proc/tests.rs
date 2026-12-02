@@ -385,9 +385,10 @@ fn case_first_match_wins() {
         }
     }
     // Item 2 is overlapped by item 1 for s = 1, so the hit of `b` still tests s == 2: three
-    // entries with three values, an AND-OR of the hits.
+    // entries, one `onehot_mux` of the hits.
     assert_eq!(count(&l, OpKind::Mux), 0, "{}", text(&l));
-    assert_eq!(count(&l, OpKind::And), 3, "{}", text(&l));
+    assert_eq!(count(&l, OpKind::OnehotMux), 1, "{}", text(&l));
+    assert_eq!(count(&l, OpKind::And), 0, "{}", text(&l));
 }
 
 /// `case*` over a 4-bit selector `s` (the input `a`) with the items `(value, x, z)` giving `a`,
@@ -594,13 +595,68 @@ fn a_unique_case_is_no_array_read_whatever_the_marks_say() {
 }
 
 #[test]
-fn unique_case_is_onehot_mux() {
-    // unique case over all four values: one `onehot_mux`, whose select the prover cannot decide,
-    // so the verifier notes the assumption (WRD0110).
+fn unique_case_over_every_value_is_one_proved_onehot_mux() {
+    // unique case over all four values: one `onehot_mux` whose select is the four compares of
+    // `s` with the four constants, so the verifier proves it one-hot and notes nothing.
     let l = lowered(&four_way(CaseKind::Case, Check::Unique, false));
     assert_eq!(l.diags, Vec::new());
     assert_eq!(count(&l, OpKind::OnehotMux), 1, "{}", text(&l));
     assert_eq!(count(&l, OpKind::Mux), 0, "{}", text(&l));
+    let report = verify(&l);
+    assert_eq!(report.diags, Vec::new());
+    assert_eq!(report.assumed.len(), 0);
+    for s in 0..4u128 {
+        let got = run(&l, &[("s", s), ("a", 1), ("b", 2), ("c", 4), ("d", 8)])["y"];
+        assert_eq!(got, 1 << s, "s={s}");
+    }
+    // With a default and items that cover every value, the default is no path: the same op.
+    let l = lowered(&four_way(CaseKind::Case, Check::Unique, true));
+    assert_eq!(count(&l, OpKind::OnehotMux), 1, "{}", text(&l));
+    assert_eq!(l.diags, Vec::new());
+    for s in 0..4u128 {
+        let got = run(&l, &[("s", s), ("a", 1), ("b", 2), ("c", 4), ("d", 8)])["y"];
+        assert_eq!(got, 1 << s, "s={s}");
+    }
+}
+
+/// `unique case (s)` over the first three of the 2-bit items of [`four_way`], giving `a`, `b`
+/// and `c` to `y`, and `y = 15` as the default when `default` is set.
+fn three_way_unique(default: bool) -> Exchange {
+    comb_module(|m, v| {
+        let (a, b, c, s, y) = (v[0], v[1], v[2], v[4], v[6]);
+        let sel = rd(m, s);
+        let keys: Vec<u32> = ["0", "1", "2"].iter().map(|k| kw(m, 2, k)).collect();
+        let mut bodies = Vec::new();
+        for x in [a, b, c] {
+            let r = rd(m, x);
+            bodies.push(asg(m, y, r));
+        }
+        let default = if default {
+            let z = kw(m, 4, "f");
+            Some(asg(m, y, z))
+        } else {
+            None
+        };
+        let items: Vec<(&[u32], u32)> = (0..3).map(|k| (&keys[k..=k], bodies[k])).collect();
+        stmt_case(m, CaseKind::Case, Check::Unique, sel, &items, default)
+    })
+}
+
+/// The output `y` of the module with every don't-care bit read as 0 and as 1.
+fn y_both_ways(l: &Lowered, ins: &[(&str, u128)]) -> (u128, u128) {
+    let full = full_inputs(l, ins);
+    let refs: Vec<(&str, u128)> = full.iter().map(|(n, v)| (n.as_str(), *v)).collect();
+    let at = |dc| eval_state(&built(l), &refs, dc, &Storage::new()).0["y"];
+    (at(Dc::Zero), at(Dc::Ones))
+}
+
+#[test]
+fn unique_case_without_a_default_gives_undef_where_no_item_matches() {
+    // The select has one bit for each item and no entry for the paths that match none, so it
+    // is not one-hot there and the op gives `undef`; the verifier assumes it (WRD0110).
+    let l = lowered(&three_way_unique(false));
+    assert_eq!(l.diags, Vec::new());
+    assert_eq!(count(&l, OpKind::OnehotMux), 1, "{}", text(&l));
     let report = verify(&l);
     let notes: Vec<_> = report
         .diags
@@ -610,25 +666,31 @@ fn unique_case_is_onehot_mux() {
     assert_eq!(notes.len(), 1, "{:?}", report.diags);
     assert_eq!(notes[0].severity(), Severity::Note);
     assert_eq!(report.assumed.len(), 1);
-    assert_eq!(
-        report
-            .diags
-            .iter()
-            .filter(|d| d.severity() != Severity::Note)
-            .count(),
-        0
-    );
-    for s in 0..4u128 {
-        let got = run(&l, &[("s", s), ("a", 1), ("b", 2), ("c", 4), ("d", 8)])["y"];
-        assert_eq!(got, 1 << s, "s={s}");
+    let ins = [("a", 1), ("b", 2), ("c", 4)];
+    for s in 0..3u128 {
+        let mut v = ins.to_vec();
+        v.push(("s", s));
+        assert_eq!(y_both_ways(&l, &v), (1 << s, 1 << s), "s={s}");
     }
-    // With a default, the paths that match no item take it, and the default is one more entry.
-    let l = lowered(&four_way(CaseKind::Case, Check::Unique, true));
-    assert_eq!(count(&l, OpKind::OnehotMux), 1, "{}", text(&l));
+    let mut v = ins.to_vec();
+    v.push(("s", 3));
+    let (zero, ones) = y_both_ways(&l, &v);
+    assert_ne!(zero, ones, "no item matches, so y is undef");
+}
+
+#[test]
+fn unique_case_with_a_default_takes_it_where_no_item_matches() {
+    // The default is one more entry, hit where no item hits: one `onehot_mux` of four entries,
+    // and every value of `s` has a defined result.
+    let l = lowered(&three_way_unique(true));
     assert_eq!(l.diags, Vec::new());
+    assert_eq!(count(&l, OpKind::OnehotMux), 1, "{}", text(&l));
+    let ins = [("a", 1), ("b", 2), ("c", 4)];
     for s in 0..4u128 {
-        let got = run(&l, &[("s", s), ("a", 1), ("b", 2), ("c", 4), ("d", 8)])["y"];
-        assert_eq!(got, 1 << s, "s={s}");
+        let mut v = ins.to_vec();
+        v.push(("s", s));
+        let want = if s < 3 { 1 << s } else { 15 };
+        assert_eq!(y_both_ways(&l, &v), (want, want), "s={s}");
     }
 }
 
@@ -671,14 +733,14 @@ fn unique0_case_without_a_match_keeps_the_old_value() {
 
 #[test]
 fn priority_case_with_distinct_labels_merges_by_hits() {
-    // priority case: first match wins, with mux and no onehot_mux. The four items cover every
-    // value of the two-state selector, so the last item is the else: the labels are distinct
-    // constants, so the four values are an AND-OR of the hits, with no mux.
+    // priority case: first match wins. The four items cover every value of the two-state
+    // selector, so the last item is the else: the labels are distinct constants, so the four
+    // values are one `onehot_mux` of the hits, with no mux and no and.
     let l = lowered(&four_way(CaseKind::Case, Check::Priority, true));
     assert_eq!(l.diags, Vec::new());
-    assert_eq!(count(&l, OpKind::OnehotMux), 0, "{}", text(&l));
+    assert_eq!(count(&l, OpKind::OnehotMux), 1, "{}", text(&l));
     assert_eq!(count(&l, OpKind::Mux), 0, "{}", text(&l));
-    assert_eq!(count(&l, OpKind::And), 4, "{}", text(&l));
+    assert_eq!(count(&l, OpKind::And), 0, "{}", text(&l));
     assert_clean(&l);
     for s in 0..4u128 {
         let got = run(&l, &[("s", s), ("a", 1), ("b", 2), ("c", 4), ("d", 8)])["y"];
@@ -712,8 +774,13 @@ fn unique_if_is_onehot_mux() {
     let l = lowered(&if_chain(Check::Unique));
     assert_eq!(l.diags, Vec::new());
     assert_eq!(count(&l, OpKind::OnehotMux), 1, "{}", text(&l));
-    // The paths where en and s == 1 are both true violate unique; the others are as the chain
-    // says.
+    // The paths where en and s == 1 are both true violate unique: the select has two bits set
+    // and y is undef (the owner rule), with no `and` of the later condition with the earlier's
+    // negation.
+    assert_eq!(count(&l, OpKind::And), 0, "{}", text(&l));
+    let (zero, ones) = y_both_ways(&l, &[("en", 1), ("s", 1), ("a", 3), ("b", 5), ("c", 7)]);
+    assert_ne!(zero, ones, "an overlap of unique conditions is undef");
+    // The others are as the chain says.
     for en in 0..2u128 {
         for s in 0..4u128 {
             if en == 1 && s == 1 {
@@ -5789,7 +5856,7 @@ fn pin_entry(out: &mut String, name: &str, ex: &Exchange) {
 /// `scaling`. A change of the state that does not change the IR leaves this digest as it is.
 /// When the lowering changes on purpose, write the text with `SC_DUMP=<file>`, review the diff
 /// and put the new digest here.
-const DIGEST: &str = "c9e0ddd04329d5a62ce3008bdb49973074488d81f04d3a6982aebf3d5604f269";
+const DIGEST: &str = "ed4d758d5ccaf958cceb811812947f90f49595fcbb1d43a66ac034f2704b816d";
 
 #[test]
 fn state_propagation_keeps_the_ir() {

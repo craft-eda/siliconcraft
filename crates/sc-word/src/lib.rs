@@ -8,6 +8,7 @@
 pub mod attach;
 pub mod bits;
 pub mod codes;
+mod decode;
 pub mod decoders;
 pub mod eval;
 pub mod ext;

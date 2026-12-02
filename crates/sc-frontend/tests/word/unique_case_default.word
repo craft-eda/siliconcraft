@@ -1,0 +1,20 @@
+sc.word 1
+module "unique_case_default" {
+  %0 = input "s" : i2 loc "unique_case_default.sv" 183..184
+  %1 = input "a" : i4 loc "unique_case_default.sv" 209..210
+  %2 = input "b" : i4 loc "unique_case_default.sv" 235..236
+  %3 = input "c" : i4 loc "unique_case_default.sv" 261..262
+  %4 = const 0x0 : i2 loc "unique_case_default.sv" 316..425
+  %5 = icmp eq %0, %4 : i1 loc "unique_case_default.sv" 316..425
+  %6 = const 0x1 : i2 loc "unique_case_default.sv" 316..425
+  %7 = icmp eq %0, %6 : i1 loc "unique_case_default.sv" 316..425
+  %8 = const 0x2 : i2 loc "unique_case_default.sv" 316..425
+  %9 = icmp eq %0, %8 : i1 loc "unique_case_default.sv" 316..425
+  %10 = or %5, %7 : i1 loc "unique_case_default.sv" 316..425
+  %11 = or %10, %9 : i1 loc "unique_case_default.sv" 316..425
+  %12 = not %11 : i1 loc "unique_case_default.sv" 316..425
+  %13 = const 0xf : i4 loc "unique_case_default.sv" 408..412
+  %14 = concat %12, %9, %7, %5 : i4 loc "unique_case_default.sv" 316..425
+  %15 = onehot_mux %14, %1, %2, %3, %13 : i4 loc "unique_case_default.sv" 316..425
+  output "y" %15 loc "unique_case_default.sv" 287..288
+}

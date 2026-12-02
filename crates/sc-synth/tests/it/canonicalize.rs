@@ -759,6 +759,141 @@ fn onehot_const_needs_exactly_one_constant_bit_and_no_other() {
     });
 }
 
+/// The select of a decode of `t`: the hits of the first `n` values of `t`, bit 0 the hit of 0,
+/// and, when `with_else`, the bit of the paths that no hit has.
+fn decode_select(b: &mut B, o: &Ops, n: u64, with_else: bool) -> ValueId {
+    let mut hits = Vec::new();
+    for k in 0..n {
+        let c = b.k(2, k);
+        hits.push(b.op(OpSpec::Icmp {
+            pred: Pred::Eq,
+            a: o.t,
+            b: c,
+        }));
+    }
+    let mut parts = hits.clone();
+    if with_else {
+        let any = b.op(OpSpec::Nary {
+            kind: OpKind::Or,
+            args: &hits,
+        });
+        parts.push(b.op(OpSpec::Nary {
+            kind: OpKind::Not,
+            args: &[any],
+        }));
+    }
+    parts.reverse();
+    b.op(OpSpec::Nary {
+        kind: OpKind::Concat,
+        args: &parts,
+    })
+}
+
+#[test]
+fn onehot_same_joins_the_selects_of_equal_entries_of_a_decode() {
+    // Entries a, b, a, c under the hits of 0, 1, 2 and the else of a decode of `t`: the first and
+    // third share one select bit, the `or` of theirs. The select is exclusive, so both sides
+    // are `undef` where no bit is set and equal elsewhere.
+    let c = Case::pos(Rule::OnehotSame);
+    check(&c, &|b, o| {
+        let sel = decode_select(b, o, 3, true);
+        let x = b.n2(OpKind::Xor, o.a, o.b);
+        vec![b.op(OpSpec::OnehotMux {
+            sel,
+            data: &[o.a, o.b, o.a, x],
+        })]
+    });
+}
+
+#[test]
+fn onehot_same_of_all_equal_entries_needs_a_total_select() {
+    // The four hits of a 2-bit value cover it: always a bit set, so the entry.
+    check(&Case::pos(Rule::OnehotSame).left(&[]), &|b, o| {
+        let sel = decode_select(b, o, 4, false);
+        vec![b.op(OpSpec::OnehotMux {
+            sel,
+            data: &[o.a, o.a, o.a, o.a],
+        })]
+    });
+    // Three hits leave a value with no bit set, where the op is `undef`: it stays.
+    check(&Case::neg(Rule::OnehotSame), &|b, o| {
+        let sel = decode_select(b, o, 3, false);
+        vec![b.op(OpSpec::OnehotMux {
+            sel,
+            data: &[o.a, o.a, o.a],
+        })]
+    });
+}
+
+#[test]
+fn onehot_same_needs_an_exclusive_select_and_equal_entries() {
+    // The raw conditions of a `unique`: an overlap is `undef`, and stays so.
+    let c = Case::neg(Rule::OnehotSame);
+    check(&c, &|b, o| {
+        let t0 = b.op(OpSpec::Slice {
+            a: o.t,
+            low: 0,
+            width: 1,
+        });
+        let sel = b.op(OpSpec::Nary {
+            kind: OpKind::Concat,
+            args: &[t0, o.s, t0],
+        });
+        vec![b.op(OpSpec::OnehotMux {
+            sel,
+            data: &[o.a, o.b, o.a],
+        })]
+    });
+    // A decode with no equal entries.
+    check(&c, &|b, o| {
+        let sel = decode_select(b, o, 3, true);
+        let (x, y) = (b.n2(OpKind::Xor, o.a, o.b), b.n2(OpKind::And, o.a, o.b));
+        vec![b.op(OpSpec::OnehotMux {
+            sel,
+            data: &[o.a, o.b, x, y],
+        })]
+    });
+}
+
+#[test]
+fn onehot_pair_is_a_mux_on_complementary_selects() {
+    let c = Case::pos(Rule::OnehotPair);
+    check(&c, &|b, o| {
+        let n = b.op(OpSpec::Nary {
+            kind: OpKind::Not,
+            args: &[o.s],
+        });
+        let sel = b.op(OpSpec::Nary {
+            kind: OpKind::Concat,
+            args: &[n, o.s],
+        });
+        vec![b.op(OpSpec::OnehotMux {
+            sel,
+            data: &[o.a, o.b],
+        })]
+    });
+}
+
+#[test]
+fn onehot_pair_needs_complementary_selects() {
+    let c = Case::neg(Rule::OnehotPair);
+    check(&c, &|b, o| {
+        let t0 = b.op(OpSpec::Slice {
+            a: o.t,
+            low: 0,
+            width: 1,
+        });
+        let sel = b.op(OpSpec::Nary {
+            kind: OpKind::Concat,
+            args: &[t0, o.s],
+        });
+        vec![b.op(OpSpec::OnehotMux {
+            sel,
+            data: &[o.a, o.b],
+        })]
+    });
+}
+
 // ---- compares ----------------------------------------------------------------------------------
 
 #[test]

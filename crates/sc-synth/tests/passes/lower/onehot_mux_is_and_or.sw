@@ -11,7 +11,19 @@ module "top" {
 }
 # CHECK: sc.bit 1
 # CHECK-NEXT: module "top" {
-# CHECK:   %13 = and %1, %5
+# CHECK-NEXT:   %1 = input "sel" 0
+# CHECK-NEXT:   %2 = input "sel" 1
+# CHECK-NEXT:   %3 = input "sel" 2
+# CHECK-NEXT:   %4 = input "sel" 3
+# CHECK-NEXT:   %5 = input "d0" 0
+# CHECK-NEXT:   %6 = input "d0" 1
+# CHECK-NEXT:   %7 = input "d1" 0
+# CHECK-NEXT:   %8 = input "d1" 1
+# CHECK-NEXT:   %9 = input "d2" 0
+# CHECK-NEXT:   %10 = input "d2" 1
+# CHECK-NEXT:   %11 = input "d3" 0
+# CHECK-NEXT:   %12 = input "d3" 1
+# CHECK-NEXT:   %13 = and %1, %5
 # CHECK-NEXT:   %14 = and %2, %7
 # CHECK-NEXT:   %15 = and %3, %9
 # CHECK-NEXT:   %16 = and %4, %11
@@ -26,4 +38,5 @@ module "top" {
 # CHECK-NEXT:   %25 = and ~%22, ~%23
 # CHECK-NEXT:   %26 = and %24, %25
 # CHECK-NEXT:   output "y" 0 ~%19
-# CHECK: }
+# CHECK-NEXT:   output "y" 1 ~%26
+# CHECK-NEXT: }

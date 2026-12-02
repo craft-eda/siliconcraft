@@ -1,0 +1,16 @@
+sc.word 1
+module "unique_case_no_match" {
+  %0 = input "s" : i2 loc "unique_case_no_match.sv" 238..239
+  %1 = input "a" : i4 loc "unique_case_no_match.sv" 264..265
+  %2 = input "b" : i4 loc "unique_case_no_match.sv" 290..291
+  %3 = input "c" : i4 loc "unique_case_no_match.sv" 316..317
+  %4 = const 0x0 : i2 loc "unique_case_no_match.sv" 371..455
+  %5 = icmp eq %0, %4 : i1 loc "unique_case_no_match.sv" 371..455
+  %6 = const 0x1 : i2 loc "unique_case_no_match.sv" 371..455
+  %7 = icmp eq %0, %6 : i1 loc "unique_case_no_match.sv" 371..455
+  %8 = const 0x2 : i2 loc "unique_case_no_match.sv" 371..455
+  %9 = icmp eq %0, %8 : i1 loc "unique_case_no_match.sv" 371..455
+  %10 = concat %9, %7, %5 : i3 loc "unique_case_no_match.sv" 371..455
+  %11 = onehot_mux %10, %1, %2, %3 : i4 loc "unique_case_no_match.sv" 371..455
+  output "y" %11 loc "unique_case_no_match.sv" 342..343
+}

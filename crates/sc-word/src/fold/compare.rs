@@ -65,6 +65,12 @@ pub enum FoldMutation {
     ArrayGetKeepsDontcare,
     /// `array_get` of an `array_inject`: a `dontcare` injected value is taken too.
     ArrayGetInjectKeepsDontcare,
+    /// `onehot_same`: the select of a group of equal entries is its first bit, not the `or`.
+    OnehotSameFirst,
+    /// `onehot_same`: the select need not be proved exclusive or total.
+    OnehotSameUnproved,
+    /// `onehot_pair`: the arms of the `mux` swap.
+    OnehotPairSwap,
 }
 
 /// One of the compare rules.
@@ -146,7 +152,7 @@ impl FoldGraph {
         self.opts = opts;
     }
 
-    fn mutated(&self, m: FoldMutation) -> bool {
+    pub(super) fn mutated(&self, m: FoldMutation) -> bool {
         self.opts.mutation == Some(m)
     }
 

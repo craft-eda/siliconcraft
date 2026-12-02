@@ -2877,7 +2877,9 @@ fn a_marked_decoded_read_is_one_onehot_op_and_is_right_for_every_index() {
                 .find(|o| low.ir.op_kind(*o) == OpKind::OnehotMux)
                 .unwrap();
             assert!(low.ir.is_array_read(op));
-            // The verifier assumes the select one-hot and says so, once.
+            // The decoded hits of every value of the position are proved one-hot (n = 16, a
+            // position of 4 bits); with positions left over the verifier assumes the select
+            // one-hot and says so, once.
             let r = sc_word::verify(
                 &low.ir,
                 &Design::new().dp_regions,
@@ -2888,13 +2890,15 @@ fn a_marked_decoded_read_is_one_onehot_op_and_is_right_for_every_index() {
                 .iter()
                 .filter(|d| d.code().as_str() == "WRD0110")
                 .collect();
-            assert_eq!(notes.len(), 1, "{:?}", r.diags);
-            assert!(
-                notes[0].message.starts_with("the select of wop#")
-                    && notes[0].message.ends_with(" is assumed one-hot"),
-                "{}",
-                notes[0].message
-            );
+            assert_eq!(notes.len(), usize::from(n != 16), "{:?}", r.diags);
+            for note in &notes {
+                assert!(
+                    note.message.starts_with("the select of wop#")
+                        && note.message.ends_with(" is assumed one-hot"),
+                    "{}",
+                    note.message
+                );
+            }
             let ins: Vec<(String, u128)> = (0..n).map(|k| (format!("a[{k}]"), data(k))).collect();
             for raw in 0..(1u128 << iw) {
                 let mut with_i = ins.clone();

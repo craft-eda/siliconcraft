@@ -524,7 +524,7 @@ note = "`place.trial` places the whole hierarchy coarsely in an overlay and repo
 [[capability]]
 guide = "synthesis/elaboration#selectors"
 name = "Don't-care select arms, case merge and array write decode"
-need = "Take the other arm of a select where one arm is a don't care, build the merge of a case with distinct constant labels as an AND-OR of the hits over the distinct values, and decode the write position of an array like its read"
+need = "Take the other arm of a select where one arm is a don't care, build the merge of a case with distinct constant labels as one `onehot_mux` of the hits, and decode the write position of an array like its read"
 reference = "none"
 status = "done"
 issues = [1333]

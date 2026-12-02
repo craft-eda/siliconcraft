@@ -38,6 +38,8 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 
+use crate::decode::{Graph, decode};
+
 use sc_api::diag::Diagnostic;
 use sc_core::sorted::SortedMap;
 
@@ -125,6 +127,8 @@ rules! {
     MuxNested => "mux_nested",
     DontcareArm => "dontcare_arm",
     OnehotConst => "onehot_const",
+    OnehotSame => "onehot_same",
+    OnehotPair => "onehot_pair",
     PredNe => "pred_ne",
     PredUgt => "pred_ugt",
     PredUge => "pred_uge",
@@ -234,6 +238,31 @@ fn is_all(b: &Bits, one: bool) -> bool {
 
 /// The op of `kind` over constant operands, evaluated with the reference evaluator, when every
 /// bit of the result is cared about.
+/// The fold graph as the graph of the decode: a key is a node, and an equal value is one node.
+impl Graph for FoldGraph {
+    fn kind(&self, n: u32) -> Option<OpKind> {
+        Some(self.vk(n))
+    }
+
+    fn args(&self, n: u32) -> Option<Vec<u32>> {
+        Some(self.args[n as usize].iter().map(|a| self.fin(*a)).collect())
+    }
+
+    fn constant(&self, n: u32) -> Option<Bits> {
+        self.cb(n).cloned()
+    }
+
+    fn width(&self, n: u32) -> Option<u32> {
+        Some(self.w(n))
+    }
+
+    fn pred(&self, n: u32) -> Option<Pred> {
+        (self.vk(n) == OpKind::Icmp)
+            .then(|| Pred::from_code(self.attr[n as usize][0]))
+            .flatten()
+    }
+}
+
 fn eval_const(kind: OpKind, attr: [u32; 2], width: u32, args: &[&Bits]) -> Option<Bits> {
     let mut ir = WordIr::new();
     let m = ir.add_module("fold").ok()?;
@@ -1411,12 +1440,90 @@ impl FoldGraph {
     }
 
     fn fold_onehot(&mut self, t: &Term) -> Option<(Rule, Out)> {
-        let c = self.cb(t.args[0])?;
+        let Some(c) = self.cb(t.args[0]) else {
+            return self.fold_onehot_bits(t);
+        };
         let set: Vec<u32> = (0..c.width()).filter(|i| c.bit(*i)).collect();
         if let [i] = set[..] {
             return Some((Rule::OnehotConst, Out::Node(t.args[1 + i as usize])));
         }
         None
+    }
+
+    /// A `onehot_mux` whose select is a `concat` of one-bit values, bit `k` the operand `k`
+    /// from the right. Both rules are equalities, never a refinement of an `undef` (that is
+    /// `refine_undef`), and they read the decode of the select (`decode.rs`). "Equality" is as
+    /// the other rules have it: it holds when a free value has one value for all its readers (an
+    /// `undef` that the select gives is one value per op), so a free value may be read by two
+    /// users in the new form where it had two separate values before.
+    ///
+    /// - [`Rule::OnehotPair`]: two entries whose bits are one the `not` of the other are a
+    ///   `mux` on the first bit. Exactly one bit is always set, so the op never gives `undef`.
+    /// - [`Rule::OnehotSame`]: entries with one value are one entry whose bit is the `or` of
+    ///   theirs, when the select is proved exclusive (no two bits set together): a select bit set
+    ///   is then the one bit of the group, so the value is the same and both sides are `undef`
+    ///   where no bit is set. When all entries have one value the result is that value, and the
+    ///   select must also be proved total (a bit is always set), else the op gives `undef` where
+    ///   none is. A select that is not proved, such as the raw conditions of a `unique`, keeps its
+    ///   op: an overlap there is `undef` and stays so.
+    fn fold_onehot_bits(&mut self, t: &Term) -> Option<(Rule, Out)> {
+        let parts = self.as_op(t.args[0], OpKind::Concat)?.to_vec();
+        let data = &t.args[1..];
+        let n = data.len();
+        if parts.len() != n || parts.iter().any(|p| self.w(*p) != 1) {
+            return None;
+        }
+        // The bit of entry `k`.
+        let bit = |k: usize| parts[n - 1 - k];
+        let mut at: BTreeMap<u32, usize> = BTreeMap::new();
+        let mut groups: Vec<(u32, Vec<u32>)> = Vec::with_capacity(n);
+        for (k, d) in data.iter().enumerate() {
+            if let Some(g) = at.get(d) {
+                groups[*g].1.push(bit(k));
+            } else {
+                at.insert(*d, groups.len());
+                groups.push((*d, vec![bit(k)]));
+            }
+        }
+        if groups.len() == n {
+            let (a, b) = (bit(0), bit(1));
+            if n == 2 && (self.not_of(a) == Some(b) || self.not_of(b) == Some(a)) {
+                let (d0, d1) = if self.mutated(FoldMutation::OnehotPairSwap) {
+                    (data[1], data[0])
+                } else {
+                    (data[0], data[1])
+                };
+                return Some((
+                    Rule::OnehotPair,
+                    Out::Term(Term::nary(OpKind::Mux, t.width, vec![a, d0, d1])),
+                ));
+            }
+            return None;
+        }
+        let proved = decode(self, t.args[0]);
+        let unproved = self.mutated(FoldMutation::OnehotSameUnproved);
+        if !(proved.exclusive || unproved) {
+            return None;
+        }
+        if let [(d, _)] = groups[..] {
+            return (proved.total || unproved).then_some((Rule::OnehotSame, Out::Node(d)));
+        }
+        let mut bits = Vec::with_capacity(groups.len());
+        for (_, g) in groups.iter().rev() {
+            bits.push(match g[..] {
+                [one] => one,
+                _ if self.mutated(FoldMutation::OnehotSameFirst) => g[0],
+                _ => self.mk(Term::nary(OpKind::Or, 1, g.clone()), None),
+            });
+        }
+        let width = u32::try_from(bits.len()).ok()?;
+        let sel = self.mk(Term::nary(OpKind::Concat, width, bits), None);
+        let mut args = vec![sel];
+        args.extend(groups.iter().map(|g| g.0));
+        Some((
+            Rule::OnehotSame,
+            Out::Term(Term::nary(OpKind::OnehotMux, t.width, args)),
+        ))
     }
 
     fn fold_icmp(&mut self, t: &Term) -> Option<(Rule, Out)> {

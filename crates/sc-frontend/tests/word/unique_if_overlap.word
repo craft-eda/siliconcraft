@@ -1,0 +1,15 @@
+sc.word 1
+module "unique_if_overlap" {
+  %0 = input "en" : i1 loc "unique_if_overlap.sv" 308..310
+  %1 = input "s" : i2 loc "unique_if_overlap.sv" 335..336
+  %2 = input "a" : i4 loc "unique_if_overlap.sv" 361..362
+  %3 = input "b" : i4 loc "unique_if_overlap.sv" 387..388
+  %4 = input "c" : i4 loc "unique_if_overlap.sv" 413..414
+  %5 = const 0x1 : i2 loc "unique_if_overlap.sv" 508..512
+  %6 = icmp eq %1, %5 : i1 loc "unique_if_overlap.sv" 503..512
+  %7 = or %0, %6 : i1 loc "unique_if_overlap.sv" 468..536
+  %8 = not %7 : i1 loc "unique_if_overlap.sv" 468..536
+  %9 = concat %8, %6, %0 : i3 loc "unique_if_overlap.sv" 468..536
+  %10 = onehot_mux %9, %2, %3, %4 : i4 loc "unique_if_overlap.sv" 468..536
+  output "y" %10 loc "unique_if_overlap.sv" 439..440
+}
