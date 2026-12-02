@@ -173,6 +173,10 @@ fn punch_ports(
 /// than the plan says, plans out of net order), `OPT0026` for a module whose names were not
 /// scanned, `OPT0091` for a plan that changes an object of `dont_touch` (the callers filter
 /// with [`crate::Guard`] first).
+#[allow(
+    clippy::too_many_lines,
+    reason = "the steps of one edit, in plan order"
+)]
 pub fn apply(
     txn: &mut Txn<'_>,
     libs: &LibSet,
