@@ -482,6 +482,10 @@ pub struct DrcDraw {
     pub min_px: f32,
     /// The width of the outline and the cross of a marker, in physical pixels.
     pub line_px: f32,
+    /// The canvas colour at the strength the layout is dimmed with (straight RGBA): a quad of it
+    /// is drawn over the layout and under the first piece of the layer, as the clock tree layer
+    /// does. A zero alpha draws none.
+    pub layout_dim: [f32; 4],
 }
 
 impl DrcDraw {
@@ -1519,6 +1523,44 @@ impl CallbackTrait for TileCallback {
                 let (Some(dd), Some(_)) = (params, &tile.drc) else {
                     continue;
                 };
+                if !dimmed && dd.layout_dim[3] > 0.0 {
+                    // Once, after the layout and before the first piece of the layer.
+                    dimmed = true;
+                    let plain = Uniform {
+                        offset: [0.0; 2],
+                        view: self.view,
+                        scale: self.scale,
+                        tile_size: 0.0,
+                        phase: [0.0; 2],
+                        stroke: [0.0; 4],
+                        fill: dd.layout_dim,
+                        pcolor: [0.0; 4],
+                        boost: 1.0,
+                        pattern: 0,
+                        flags: 0,
+                        tier: 0,
+                        offset_lo: [0.0; 2],
+                        ext_px: 1.0,
+                        outline_px: 0.0,
+                        runs: [[0; 4]; 16],
+                    };
+                    let at = bytes.len();
+                    bytes.extend_from_slice(bytemuck::bytes_of(&plain));
+                    bytes.resize(at + align, 0);
+                    state.frame.push(Prepared {
+                        dim: true,
+                        ct: false,
+                        drc: false,
+                        hier: false,
+                        group: d.group,
+                        source: d.source,
+                        layer: 0,
+                        raster: false,
+                        uoffset: at as u32,
+                        clip: [0, 0, self.view[0] as i32, self.view[1] as i32],
+                    });
+                    count += 1;
+                }
                 let base = Uniform {
                     offset: d.offset,
                     view: self.view,
@@ -1774,6 +1816,7 @@ mod tests {
             max_bin: 38.0,
             min_px: 20.0,
             line_px: 2.8,
+            layout_dim: [0.0; 4],
         };
         let base = Uniform::zeroed();
         let u = d.uniform(&base);

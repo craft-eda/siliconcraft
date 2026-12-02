@@ -435,6 +435,7 @@ fn a_tiny_marker_is_drawn_at_the_least_size_in_the_hue_of_its_rule() {
         max_bin: 1.0,
         min_px: 12.0,
         line_px: 2.0,
+        layout_dim: [0.0; 4],
     };
     let Some(px) = render_with(true, &[], None, Some((tile.clone(), draw(0))), None, None) else {
         return;
@@ -1876,6 +1877,7 @@ fn the_route_map_draws_its_cells_as_strong_as_their_use_and_the_images_do_not_ch
             max_bin: 2000.0,
             min_px: 0.0,
             line_px: 0.0,
+            layout_dim: [0.0; 4],
         };
         let view = HeatView {
             mode: HeatMode::Use,

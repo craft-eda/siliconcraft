@@ -996,7 +996,7 @@ pub fn overlay_tokens(dark: bool) -> OverlayTokens {
             ],
             arrival: [rgb(52, 84, 170), rgb(0, 106, 100), rgb(128, 110, 0)],
             hier: hier_hues(false),
-            heat: [rgb(45, 100, 155), rgb(170, 80, 0)],
+            heat: [rgb(20, 70, 150), rgb(150, 65, 0)],
         }
     }
 }
@@ -1565,6 +1565,73 @@ mod tests {
         let a = Color32::from_rgb(100, 165, 245);
         let b = Color32::from_rgb(100, 175, 245);
         assert!(VISION.iter().any(|(_, m)| seen_distance(a, b, *m) < 0.04));
+    }
+
+    /// The layout under the route map is dimmed as under the clock tree layer (`LAYOUT_DIM`), and
+    /// the use and the overflow hue read against the dimmed layout (the cell, the macro and the
+    /// metals of both schemes) with a contrast of 1.4 for normal vision and both deficiencies. The
+    /// canvas has a dark and a light look, so these two are the four themes. Undimmed, the hues
+    /// do not.
+    #[test]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the mix is clamped to 0..=255"
+    )]
+    fn the_heat_hues_stand_out_against_the_dimmed_layout() {
+        use sc_render::ObjectRole;
+        let dim = crate::ctree::tilelayer::LAYOUT_DIM;
+        let over = |layout: Color32, back: Color32, dim: f32| {
+            let b = back.gamma_multiply(dim).to_srgba_unmultiplied();
+            let a = f32::from(b[3]) / 255.0;
+            let mix = |l: u8, k: u8| {
+                let v = (f32::from(l) * (1.0 - a) + f32::from(k) * a)
+                    .round()
+                    .clamp(0.0, 255.0);
+                v as u8
+            };
+            Color32::from_rgb(
+                mix(layout.r(), b[0]),
+                mix(layout.g(), b[1]),
+                mix(layout.b(), b[2]),
+            )
+        };
+        let mut least = [f32::MAX; 2];
+        for dark in [true, false] {
+            let h = overlay_tokens(dark).heat;
+            for scheme in [LayerScheme::Generated, LayerScheme::Classic] {
+                let style = resolve(&catalog(6), dark, scheme);
+                let mut layout: Vec<(String, Color32)> = vec![
+                    ("cell".into(), style.object(ObjectRole::Cell).stroke.color),
+                    ("cell fill".into(), style.object(ObjectRole::Cell).fill),
+                    ("block".into(), style.object(ObjectRole::Block).fill),
+                ];
+                layout.extend(
+                    style
+                        .technologies
+                        .iter()
+                        .map(|(i, g)| (format!("layer {i}"), g.stroke.color)),
+                );
+                for (what, color) in &layout {
+                    for (name, matrix) in VISION {
+                        for (k, hue) in h.iter().enumerate() {
+                            let dimmed =
+                                seen_contrast(*hue, over(*color, style.background, dim), matrix);
+                            let plain =
+                                seen_contrast(*hue, over(*color, style.background, 0.0), matrix);
+                            least[0] = least[0].min(plain);
+                            least[1] = least[1].min(dimmed);
+                            assert!(
+                                dimmed >= 1.4,
+                                "heat[{k}] on the dimmed {what}, dark {dark}, {scheme:?}, {name}: {dimmed:.2}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        // The check can fail: undimmed, the hues sit closer to the layout than the limit.
+        assert!(least[0] < 1.4 && least[1] >= 1.4, "{least:?}");
     }
 
     /// The short rule is an error colour: red in both themes (OKLCH hue 15 to 35 degrees), so a

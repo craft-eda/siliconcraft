@@ -286,6 +286,12 @@ pub fn draw_params(
         max_bin: max as f32,
         min_px: 0.0,
         line_px: 0.0,
+        // The layout under the map is dimmed as under the clock tree layer.
+        layout_dim: style
+            .back
+            .gamma_multiply(crate::ctree::tilelayer::LAYOUT_DIM)
+            .to_srgba_unmultiplied()
+            .map(|v| f32::from(v) / 255.0),
     })
 }
 
