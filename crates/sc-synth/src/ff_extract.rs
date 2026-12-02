@@ -228,7 +228,7 @@ struct Plan {
     bypassed: Vec<OpId>,
 }
 
-fn plan(ir: &WordIr, op: OpId) -> Option<Plan> {
+fn plan(ir: &WordIr, op: OpId, fault: ControlFault) -> Option<Plan> {
     let shape = ir.reg_shape(op)?;
     let args = ir.op_args(op);
     let q = ValueId::new(ir.op_results(op).start);
@@ -246,7 +246,10 @@ fn plan(ir: &WordIr, op: OpId) -> Option<Plan> {
         let mux = ir.value_op(d);
         match s {
             // A hold below a reset under the enable would gate that reset too.
-            Step::Hold(sel, take, x) if !matches!(reset, Some((_, _, _, ResetKind::SyncEn))) => {
+            Step::Hold(sel, take, x)
+                if fault == ControlFault::HoldBelowEnableReset
+                    || !matches!(reset, Some((_, _, _, ResetKind::SyncEn))) =>
+            {
                 terms.push((sel, take));
                 holds += 1;
                 d = x;
@@ -436,6 +439,64 @@ pub enum ControlFault {
     OnehotFlipReset,
     /// A multiplexer of the path is edited in place even when another op reads it.
     OnehotInPlace,
+    /// A hold taken as the enable of a register loads when its select is 0.
+    EnablePolarity,
+    /// A reset branch taken as the synchronous reset is active when its select is 0.
+    ResetPolarity,
+    /// A reset taken below an enable is a reset that wins over the enable.
+    ResetOverEnable,
+    /// A hold below a reset under the enable is taken as an enable term too.
+    HoldBelowEnableReset,
+    /// Of several enable terms only the first is the enable.
+    LostEnableTerm,
+    /// A hold on top of the data is removed without the proof that it is redundant.
+    HoldUnproved,
+    /// The enable is removed without the proof that it is redundant.
+    EnableUnproved,
+    /// The enable is removed even when a reset acts under it.
+    EnableUnderResetDropped,
+}
+
+impl ControlFault {
+    /// Every fault but `None`, in a fixed order.
+    pub const ALL: [ControlFault; 14] = [
+        ControlFault::OnehotUnproved,
+        ControlFault::OnehotNoAssumptions,
+        ControlFault::OnehotTotal,
+        ControlFault::OnehotFlipHold,
+        ControlFault::OnehotFlipReset,
+        ControlFault::OnehotInPlace,
+        ControlFault::EnablePolarity,
+        ControlFault::ResetPolarity,
+        ControlFault::ResetOverEnable,
+        ControlFault::HoldBelowEnableReset,
+        ControlFault::LostEnableTerm,
+        ControlFault::HoldUnproved,
+        ControlFault::EnableUnproved,
+        ControlFault::EnableUnderResetDropped,
+    ];
+
+    /// The name as the `MUTATE:` line of a case writes it after `ff_extract.`.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            ControlFault::None => "none",
+            ControlFault::OnehotUnproved => "onehot_unproved",
+            ControlFault::OnehotNoAssumptions => "onehot_no_assumptions",
+            ControlFault::OnehotTotal => "onehot_total",
+            ControlFault::OnehotFlipHold => "onehot_flip_hold",
+            ControlFault::OnehotFlipReset => "onehot_flip_reset",
+            ControlFault::OnehotInPlace => "onehot_in_place",
+            ControlFault::EnablePolarity => "enable_polarity",
+            ControlFault::ResetPolarity => "reset_polarity",
+            ControlFault::ResetOverEnable => "reset_over_enable",
+            ControlFault::HoldBelowEnableReset => "hold_below_enable_reset",
+            ControlFault::LostEnableTerm => "lost_enable_term",
+            ControlFault::HoldUnproved => "hold_unproved",
+            ControlFault::EnableUnproved => "enable_unproved",
+            ControlFault::EnableUnderResetDropped => "enable_under_reset_dropped",
+        }
+    }
 }
 
 /// [`take_controls_with`] with a fault of the pass, for the tests.
@@ -492,12 +553,13 @@ pub fn take_controls_faulted(
             .collect();
         let mut bypassed = Vec::new();
         for op in regs {
-            if let Some(p) = plan(&ir, op)
+            if let Some(p) = plan(&ir, op, fault)
                 && !take(
                     word,
                     &mut ir,
                     (m, op),
                     &p,
+                    fault,
                     (budget, job),
                     &idx,
                     &mut counts,
@@ -508,7 +570,7 @@ pub fn take_controls_faulted(
                 // The register keeps its multiplexers as data (`SYN0115`).
                 continue;
             }
-            let f = holds::fold(&mut ir, &idx, m, op, budget, job)?;
+            let f = holds::fold(&mut ir, &idx, m, op, budget, job, fault)?;
             counts.folded += f.holds;
             bypassed.extend(f.removed);
             if let Some(n) = f.note {
@@ -532,6 +594,7 @@ fn take(
     ir: &mut WordIr,
     (m, op): (WModuleId, OpId),
     p: &Plan,
+    fault: ControlFault,
     (budget, job): (ProofBudget, &Job),
     idx: &holds::Concats,
     counts: &mut ControlCounts,
@@ -541,7 +604,11 @@ fn take(
     let mut added = Vec::new();
     let mut ens = Vec::with_capacity(p.terms.len());
     for (sel, take) in &p.terms {
-        ens.push(phase(ir, m, *sel, *take, op, &mut added)?);
+        let high = *take != (fault == ControlFault::EnablePolarity);
+        ens.push(phase(ir, m, *sel, high, op, &mut added)?);
+    }
+    if fault == ControlFault::LostEnableTerm {
+        ens.truncate(1);
     }
     let en = match ens.as_slice() {
         [] => None,
@@ -563,8 +630,19 @@ fn take(
     let reset = match p.reset {
         None => None,
         Some((sel, active, value, kind)) => Some(Reset {
-            kind,
-            signal: phase(ir, m, sel, active, op, &mut added)?,
+            kind: if fault == ControlFault::ResetOverEnable && kind == ResetKind::SyncEn {
+                ResetKind::Sync
+            } else {
+                kind
+            },
+            signal: phase(
+                ir,
+                m,
+                sel,
+                active != (fault == ControlFault::ResetPolarity),
+                op,
+                &mut added,
+            )?,
             value,
         }),
     };

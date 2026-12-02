@@ -120,7 +120,7 @@ pub use matchlib::{
 };
 pub use netlist::{NetlistRefinement, NetlistSubject, netlist_codes, with_subject};
 pub use progress::{CheckProgress, LiveProgress};
-pub use resource_share::{ExclusiveCounts, ResourceShare, ShareOpts, resource_share};
+pub use resource_share::{ExclusiveCounts, ResourceShare, ShareFault, ShareOpts, resource_share};
 pub use scan_pass::{Scan, ScanPorts, ScanSelect};
 pub use scorr::base::GoldBase;
 pub use scorr::check::{Copies, Occurrences, Placement, add_copies, occurrences_of};

@@ -65,17 +65,22 @@ A test must be able to fail. `MUTATE:` names a fault that the pass carries for i
 |---|---|
 | `fold.<fault>` | A compare rule of `canonicalise` (`decoder_off_by_one`, `decoder_any_base`, `min_max_arms`, `borrow_low`, `add_eq_plain_k`, `add_ult_no_one`, `shift_off`, `arm_complement`, `onehot_same_first`, `onehot_same_unproved`, `onehot_pair_swap`). |
 | `fold.array_get_<fault>` | A fault of the fold of `array_get` through `array_create` and `array_inject` (`create_off_by_one`, `inject_always_hit`, `wraps_index`, `keeps_undef`, `inject_keeps_undef`). |
-| `ff_extract.<fault>` | A fault of the hold entries of a `onehot_mux` in `ff_extract` (`onehot_unproved`, `onehot_no_assumptions`, `onehot_total`, `onehot_flip_hold`, `onehot_flip_reset`, `onehot_in_place`). |
+| `ff_extract.<fault>` | A fault of `ff_extract`: the hold entries of a `onehot_mux` (`onehot_unproved`, `onehot_no_assumptions`, `onehot_total`, `onehot_flip_hold`, `onehot_flip_reset`, `onehot_in_place`), the controls it takes (`enable_polarity`, `reset_polarity`, `reset_over_enable`, `hold_below_enable_reset`, `lost_enable_term`) and the holds it removes (`hold_unproved`, `enable_unproved`, `enable_under_reset_dropped`). |
 | `width_reduce.<rule>` | A rule of `narrow` (`NarrowRule::name`: `known_const`, `add_narrow`, ...). |
 | `facts.<rule>` | A rule of the analysis that `narrow` reads (`FactRule::name`). |
-| `gvn.<fault>` | A fault of the numbering of `gvn` (`merge_write_ports`, `read_port_any_address`, `drop_elem_width`, `merge_freeze`, `merge_undef`). |
+| `gvn.<fault>` | A fault of the numbering of `gvn` (`merge_write_ports`, `read_port_any_address`, `drop_elem_width`, `merge_freeze`, `merge_undef`, `drop_region`, `unsorted_operands`, `no_mirror`, `drop_attr`, `drop_width`, `highest_wins`). |
 | `strash.<fault>` | A fault of the structural hashing of `strash` (`max_id_wins`, `wrong_constant`, `two_level_off`, `fold_across_tags`, `merge_across_tags`, `drop_xor_complement`, `drop_self_flip`, `recover_shared`, `price_ignores_sharing`, `no_rehash`, `single_recovery_round`, `keep_dangling`, `skip_array_regions`). |
+| `resource_share.<fault>` | A fault of the sharing of `resource_share` (`overlap_shares`, `no_loop_check`, `no_taint_check`, `no_gain_check`, `key_ignores_tag`, `key_ignores_width`, `splits_addend_tree`, `output_not_observed`, `write_port_not_observed`, `latch_not_observed`, `clock_gate_not_observed`, `tristate_not_observed`, `select_not_observed`, `onehot_arm_bit_zero`, `open_shares`, `undef_arm_conditional`, `swapped_arm`, `swapped_operands`, `signed_drops_sign`, `signed_no_negate`, `signed_ignores_tag`; the option `conflicts` of the pass sets the budget of one proof). |
 | `dce.read_register` | `remove_unread` also removes a register that something reads. |
 | `lower.<fault>` | A fault of the cast lowering of `lower`: `bitcast_swaps_low_bits`, `bitcast_closes_open_bits` (a `bitcast` loses the open bits of its operand), `freeze_keeps_open_bits` (a `freeze` keeps them). |
 
 `clock_gating` has no fault hook, and `lower` only the cast faults above: the other cases have no `MUTATE:` line, and the `CHECK` lines are the guard (a `CHECK-NEXT` run of lines fails when a gate appears or goes away, `CHECK-NOT` for what must not be made).
 
 A positive case names the fault of its rule. A negative case has none: its failure is the rule firing where it must not, which the `CHECK` lines see. A new fault hook goes into `Mutation` in `sc_synth::host`, with the case that detects it.
+
+## The check of the cases
+
+`pass_cases` (`sc-cmd-synth` `tests/it/pass_cases.rs`) reads the workspace and fails when a registered pass (the passes of the default pipelines and of the host lists) has no case that runs (a file of a type that the harness of its crate runs, whose `RUN:` line names the pass), when a pass has no fault hook, when a fault hook (a variant of a fault enum of a pass, `<group>.<variant>`) is named by no `MUTATE:` line of a case that runs, or when `Mutation::all()` has no mutation of its name. A fault enum that the check does not know is an error too. The known failures are one list in the file (`GAPS`); an entry whose failure is gone fails the check, so the list only shrinks.
 
 ## Blessing
 

@@ -30,7 +30,7 @@
 //!   `clock_gating` takes `min_width`, `implication`, `implication_conflicts` and
 //!   `max_candidates` (the knobs `synth.clock_gating.*`); `logic_opt` takes the knobs `logic_opt.*` as options (the native engine, no worker) and `dont_use`. Another option, or a value of another type, is `SYN1504`.
 //! - Mutations. [`Mutation`] names the test-only fault hooks of the passes (`fold.<name>`,
-//!   `width_reduce.<rule>`, `facts.<rule>`, `gvn.<fault>`, `strash.<fault>`, `dce.read_register`, `dce.ignore_keep`, `insert_ties.wrong_value`,
+//!   `width_reduce.<rule>`, `facts.<rule>`, `gvn.<fault>`, `strash.<fault>`, `resource_share.<fault>`, `dce.read_register`, `dce.ignore_keep`, `insert_ties.wrong_value`,
 //!   `insert_ties.skip_load`, `ff_extract.onehot_unproved`, `ff_extract.onehot_no_assumptions`, `ff_extract.onehot_total`, `ff_extract.onehot_flip_hold`, `ff_extract.onehot_flip_reset` and `ff_extract.onehot_in_place`). The pass tests run a case against a mutation and must see
 //!   it fail; no command reads one.
 //! - Cost. One run reads the text, runs the passes one after the other (each in parallel inside)
@@ -69,7 +69,7 @@ use crate::scan_pass::{Scan, ScanPorts};
 use crate::strash::{Strash, StrashFault};
 use crate::techmap::{Techmap, TechmapRefinement};
 use crate::word::{WordRefinement, WordSubject};
-use crate::{Canonicalize, Gvn, WidthReduce};
+use crate::{Canonicalize, Gvn, ResourceShare, ShareFault, WidthReduce};
 
 /// A test-only fault of a pass, by name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,16 +92,9 @@ pub enum Mutation {
     FfExtract(ControlFault),
     /// A fault of the structural hashing of `strash`.
     Strash(StrashFault),
+    /// A fault of the sharing of `resource_share`.
+    ResourceShare(ShareFault),
 }
-
-/// The names of the faults of `gvn`, as the `MUTATE:` line of a case writes them after `gvn.`.
-const GVN_MUTATIONS: &[(&str, NumberFault)] = &[
-    ("merge_write_ports", NumberFault::MergeWritePorts),
-    ("read_port_any_address", NumberFault::ReadPortAnyAddress),
-    ("drop_elem_width", NumberFault::DropElemWidth),
-    ("merge_freeze", NumberFault::MergeFreeze),
-    ("merge_undef", NumberFault::MergeUndef),
-];
 
 /// The names of the faults of `canonicalize`, as the `MUTATE:` line of a case writes them after
 /// `fold.`.
@@ -165,22 +158,16 @@ impl Mutation {
                 "freeze_keeps_open_bits" => Some(Mutation::Lower(CastFault::FreezeKeepsOpenBits)),
                 _ => None,
             },
-            "gvn" => GVN_MUTATIONS
+            "gvn" => NumberFault::ALL
                 .iter()
-                .find(|(n, _)| *n == rest)
-                .map(|(_, f)| Mutation::Gvn(*f)),
-            "ff_extract" => match rest {
-                "onehot_unproved" => Some(Mutation::FfExtract(ControlFault::OnehotUnproved)),
-                "onehot_no_assumptions" => {
-                    Some(Mutation::FfExtract(ControlFault::OnehotNoAssumptions))
-                }
-                "onehot_total" => Some(Mutation::FfExtract(ControlFault::OnehotTotal)),
-                "onehot_flip_hold" => Some(Mutation::FfExtract(ControlFault::OnehotFlipHold)),
-                "onehot_flip_reset" => Some(Mutation::FfExtract(ControlFault::OnehotFlipReset)),
-                "onehot_in_place" => Some(Mutation::FfExtract(ControlFault::OnehotInPlace)),
-                _ => None,
-            },
+                .find(|f| f.name() == rest)
+                .map(|f| Mutation::Gvn(*f)),
+            "ff_extract" => ControlFault::ALL
+                .iter()
+                .find(|f| f.name() == rest)
+                .map(|f| Mutation::FfExtract(*f)),
             "strash" => StrashFault::parse(rest).map(Mutation::Strash),
+            "resource_share" => ShareFault::parse(rest).map(Mutation::ResourceShare),
             "insert_ties" => match rest {
                 "wrong_value" => Some(Mutation::Ties(TieFault::WrongValue)),
                 "skip_load" => Some(Mutation::Ties(TieFault::SkipLoad)),
@@ -192,10 +179,44 @@ impl Mutation {
             Diagnostic::new(
                 SYN1506,
                 format!(
-                    "`{name}` is no mutation: use `fold.<fault>`, `width_reduce.<rule>`, `facts.<rule>`, `dce.read_register`, `dce.ignore_keep`, `gvn.<fault>`, `strash.<fault>`, `insert_ties.wrong_value`, `insert_ties.skip_load`, `ff_extract.onehot_unproved`, `ff_extract.onehot_no_assumptions`, `ff_extract.onehot_total`, `ff_extract.onehot_flip_hold`, `ff_extract.onehot_flip_reset`, `ff_extract.onehot_in_place`, `lower.bitcast_swaps_low_bits`, `lower.bitcast_closes_open_bits` or `lower.freeze_keeps_open_bits`"
+                    "`{name}` is no mutation: use `fold.<fault>`, `width_reduce.<rule>`, `facts.<rule>`, `dce.read_register`, `dce.ignore_keep`, `gvn.<fault>`, `strash.<fault>`, `resource_share.<fault>`, `insert_ties.wrong_value`, `insert_ties.skip_load`, `ff_extract.onehot_unproved`, `ff_extract.onehot_no_assumptions`, `ff_extract.onehot_total`, `ff_extract.onehot_flip_hold`, `ff_extract.onehot_flip_reset`, `ff_extract.onehot_in_place`, `lower.bitcast_swaps_low_bits`, `lower.bitcast_closes_open_bits` or `lower.freeze_keeps_open_bits`"
                 ),
             )
         })
+    }
+
+    /// The name of the mutation, as `parse` takes it (`group.fault`).
+    #[must_use]
+    pub fn name(&self) -> String {
+        match self {
+            Mutation::Fold(m) => {
+                let n = FOLD_MUTATIONS
+                    .iter()
+                    .find(|(_, f)| f == m)
+                    .map_or("?", |(n, _)| *n);
+                format!("fold.{n}")
+            }
+            Mutation::WidthReduce(r) => format!("width_reduce.{}", r.name()),
+            Mutation::Facts(r) => format!("facts.{}", r.name()),
+            Mutation::Dce(DceFault::ReadRegister) => "dce.read_register".to_owned(),
+            Mutation::Dce(DceFault::IgnoreKeep) => "dce.ignore_keep".to_owned(),
+            Mutation::Ties(TieFault::WrongValue) => "insert_ties.wrong_value".to_owned(),
+            Mutation::Ties(TieFault::SkipLoad) => "insert_ties.skip_load".to_owned(),
+            Mutation::Lower(CastFault::None) => "lower.none".to_owned(),
+            Mutation::Lower(CastFault::BitcastSwapsLowBits) => {
+                "lower.bitcast_swaps_low_bits".to_owned()
+            }
+            Mutation::Lower(CastFault::BitcastClosesOpenBits) => {
+                "lower.bitcast_closes_open_bits".to_owned()
+            }
+            Mutation::Lower(CastFault::FreezeKeepsOpenBits) => {
+                "lower.freeze_keeps_open_bits".to_owned()
+            }
+            Mutation::Gvn(f) => format!("gvn.{}", f.name()),
+            Mutation::FfExtract(f) => format!("ff_extract.{}", f.name()),
+            Mutation::Strash(f) => format!("strash.{}", f.name()),
+            Mutation::ResourceShare(f) => format!("resource_share.{}", f.name()),
+        }
     }
 
     /// Every mutation, in a fixed order.
@@ -207,18 +228,14 @@ impl Mutation {
             .collect();
         v.extend(NarrowRule::ALL.iter().map(|r| Mutation::WidthReduce(*r)));
         v.extend(FactRule::ALL.iter().map(|r| Mutation::Facts(*r)));
-        v.extend(GVN_MUTATIONS.iter().map(|(_, f)| Mutation::Gvn(*f)));
+        v.extend(NumberFault::ALL.iter().map(|f| Mutation::Gvn(*f)));
         v.extend(StrashFault::ALL.iter().map(|f| Mutation::Strash(*f)));
+        v.extend(ShareFault::ALL.iter().map(|f| Mutation::ResourceShare(*f)));
         v.push(Mutation::Dce(DceFault::ReadRegister));
         v.push(Mutation::Dce(DceFault::IgnoreKeep));
         v.push(Mutation::Ties(TieFault::WrongValue));
         v.push(Mutation::Ties(TieFault::SkipLoad));
-        v.push(Mutation::FfExtract(ControlFault::OnehotUnproved));
-        v.push(Mutation::FfExtract(ControlFault::OnehotNoAssumptions));
-        v.push(Mutation::FfExtract(ControlFault::OnehotTotal));
-        v.push(Mutation::FfExtract(ControlFault::OnehotFlipHold));
-        v.push(Mutation::FfExtract(ControlFault::OnehotFlipReset));
-        v.push(Mutation::FfExtract(ControlFault::OnehotInPlace));
+        v.extend(ControlFault::ALL.iter().map(|f| Mutation::FfExtract(*f)));
         v.push(Mutation::Lower(CastFault::BitcastSwapsLowBits));
         v.push(Mutation::Lower(CastFault::BitcastClosesOpenBits));
         v.push(Mutation::Lower(CastFault::FreezeKeepsOpenBits));
@@ -419,6 +436,7 @@ enum WordPass {
     Canonicalize(Canonicalize),
     WidthReduce(WidthReduce),
     Gvn(Gvn),
+    ResourceShare(ResourceShare),
     /// The pass that hands the Bit IR over; it ends its segment. The flag is the option
     /// `controls`.
     Lower(bool, CastFault),
@@ -430,6 +448,7 @@ pub const WORD_PASSES: &[PassMeta] = &[
     Canonicalize::META,
     WidthReduce::META,
     Gvn::META,
+    ResourceShare::META,
     Lower::META,
 ];
 
@@ -491,6 +510,26 @@ fn word_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Di
                 p.fault = Some(f);
             }
             Ok(WordPass::Gvn(p))
+        }
+        n if n == ResourceShare::META.name => {
+            let mut p = ResourceShare::default();
+            for (k, v) in &spec.options {
+                if k != "conflicts" {
+                    return Err(err(
+                        SYN1504,
+                        format!(
+                            "column {}: `resource_share` has no option `{k}`; the option is conflicts",
+                            spec.column
+                        ),
+                    ));
+                }
+                p.conflicts =
+                    Some(u64::try_from(int_option(spec, k, v, 1, 1_000_000)?).unwrap_or(1));
+            }
+            if let Some(Mutation::ResourceShare(f)) = mutation {
+                p.fault = Some(f);
+            }
+            Ok(WordPass::ResourceShare(p))
         }
         n if n == Lower::META.name => {
             let mut controls = false;
@@ -603,6 +642,7 @@ fn word_segment(
             WordPass::Canonicalize(p) => run_pass(env, p, subject, &WordRefinement)?,
             WordPass::WidthReduce(p) => run_pass(env, p, subject, &WordRefinement)?,
             WordPass::Gvn(p) => run_pass(env, p, subject, &WordRefinement)?,
+            WordPass::ResourceShare(p) => run_pass(env, p, subject, &WordRefinement)?,
             WordPass::Lower(controls, fault) => {
                 if i + 1 != n {
                     return Err(err(

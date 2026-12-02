@@ -11,7 +11,7 @@ use super::cond::{self, Arena, CondId, FALSE, TRUE};
 use super::cost::{Operand, mux_cost, op_cost};
 use super::graph::{Contract, ModGraph};
 use super::prove::{Excl, Prover};
-use super::{ExclusiveCounts, ModulePlan, ShareOpts};
+use super::{ExclusiveCounts, ModulePlan, ShareFault, ShareOpts};
 
 /// One share to apply.
 pub(super) struct ClusterPlan {
@@ -253,7 +253,7 @@ impl<'a> Planner<'a> {
     fn new(ir: &'a WordIr, g: &'a ModGraph, opts: &'a ShareOpts, job: &Job) -> Planner<'a> {
         let n = g.len();
         let mut arena = Arena::new(64 * n + 4096);
-        let act = cond::activations(g, &mut arena);
+        let act = cond::activations(g, &mut arena, opts.fault);
         Planner {
             ir,
             g,
@@ -285,7 +285,9 @@ impl<'a> Planner<'a> {
             if !candidate(kind)
                 || *act == TRUE
                 || *act == FALSE
-                || (self.opts.require_gain && in_tree(g, node))
+                || (self.opts.require_gain
+                    && self.opts.fault != Some(ShareFault::SplitsAddendTree)
+                    && in_tree(g, node))
             {
                 continue;
             }
@@ -293,9 +295,17 @@ impl<'a> Planner<'a> {
             let key = Key {
                 kind: kind.code(),
                 attr: ir.op_attr(op)[0],
-                width: ir.value_width(g.args[node][0]),
+                width: if self.opts.fault == Some(ShareFault::KeyIgnoresWidth) {
+                    0
+                } else {
+                    ir.value_width(g.args[node][0])
+                },
                 nargs: g.args[node].len(),
-                region: ir.op_dp_region(op).map(sc_core::id::DpRegionId::raw),
+                region: if self.opts.fault == Some(ShareFault::KeyIgnoresTag) {
+                    None
+                } else {
+                    ir.op_dp_region(op).map(sc_core::id::DpRegionId::raw)
+                },
             };
             groups
                 .entry(key)
@@ -314,7 +324,9 @@ impl<'a> Planner<'a> {
         atoms.extend(cand_atoms);
         atoms.sort_unstable();
         atoms.dedup();
-        if atoms.iter().any(|a| self.tainted[*a as usize]) {
+        if self.opts.fault != Some(ShareFault::NoTaintCheck)
+            && atoms.iter().any(|a| self.tainted[*a as usize])
+        {
             self.counts.loops += 1;
             return Ok(Join::Refused);
         }
@@ -322,6 +334,7 @@ impl<'a> Planner<'a> {
         members.push(cand);
         members.sort_unstable();
         if self.opts.require_gain
+            && self.opts.fault != Some(ShareFault::NoGainCheck)
             && gain(ir, g, &self.arena, &self.act, &members)
                 <= gain(ir, g, &self.arena, &self.act, &cl.members)
         {
@@ -338,7 +351,7 @@ impl<'a> Planner<'a> {
                 .iter()
                 .any(|a| self.contract.marked(*a) || members.contains(a))
             || self.used.iter().any(|a| self.contract.marked(*a));
-        if hit {
+        if hit && self.opts.fault != Some(ShareFault::NoLoopCheck) {
             self.counts.loops += 1;
             return Ok(Join::Refused);
         }
@@ -347,10 +360,12 @@ impl<'a> Planner<'a> {
             .exclusive(&self.arena, cl.acc, self.act[cand as usize])?
         {
             Excl::Yes => {}
+            Excl::No if self.opts.fault == Some(ShareFault::OverlapShares) => {}
             Excl::No => {
                 self.counts.overlapping += 1;
                 return Ok(Join::Refused);
             }
+            Excl::Open if self.opts.fault == Some(ShareFault::OpenShares) => {}
             Excl::Open => {
                 self.counts.open += 1;
                 return Ok(Join::Refused);

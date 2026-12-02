@@ -22,6 +22,7 @@ use std::collections::BTreeMap;
 
 use sc_word::{OpKind, ValueId};
 
+use super::ShareFault;
 use super::graph::ModGraph;
 
 /// The id of a node of an [`Arena`].
@@ -209,19 +210,29 @@ impl Arena {
 /// The activation of every node. A node on a cycle of words, or that reads one, is not in
 /// the order and keeps `True`; so does every node upstream of one, because one of its readers
 /// is such a node.
-pub(super) fn activations(g: &ModGraph, arena: &mut Arena) -> Vec<CondId> {
+pub(super) fn activations(
+    g: &ModGraph,
+    arena: &mut Arena,
+    fault: Option<ShareFault>,
+) -> Vec<CondId> {
     let n = g.len();
     let mut act = vec![TRUE; n];
+    let blind = fault.and_then(ShareFault::blind_kind);
     // Sinks first: the readers of a node come before it.
     let mut by_order: Vec<u32> = g.order.clone();
     by_order.reverse();
     for p in by_order {
         let pi = p as usize;
         let mut acc = FALSE;
+        // The fault of a blind observation point matters only where something else reads the
+        // node too, so it is looked up for that fault only.
+        let others =
+            blind.is_some_and(|k| g.users[pi].iter().any(|(u, _)| g.kinds[*u as usize] != k));
         for (u, pos) in &g.users[pi] {
             let ui = *u as usize;
             let contrib = match g.kinds[ui] {
                 // A write port is read at every edge, as a register is: its memory is state.
+                k if others && Some(k) == blind => FALSE,
                 OpKind::Output
                 | OpKind::WritePort
                 | OpKind::Reg
@@ -229,10 +240,18 @@ pub(super) fn activations(g: &ModGraph, arena: &mut Arena) -> Vec<CondId> {
                 | OpKind::ClockGate
                 | OpKind::Inst
                 | OpKind::Tristate => TRUE,
-                OpKind::Mux => mux_arm(g, arena, act[ui], *u, *pos),
+                OpKind::Mux => mux_arm(g, arena, act[ui], *u, *pos, fault),
                 OpKind::OnehotMux => {
                     if *pos == 0 {
-                        act[ui]
+                        if fault == Some(ShareFault::SelectNotObserved) {
+                            FALSE
+                        } else {
+                            act[ui]
+                        }
+                    } else if fault == Some(ShareFault::OnehotArmBitZero) {
+                        let sel = g.args[ui][0];
+                        let atom = arena.atom(sel, 0);
+                        arena.and(atom, act[ui])
                     } else {
                         let sel = g.args[ui][0];
                         let atom = arena.atom(sel, pos - 1);
@@ -251,19 +270,31 @@ pub(super) fn activations(g: &ModGraph, arena: &mut Arena) -> Vec<CondId> {
     act
 }
 
-fn mux_arm(g: &ModGraph, arena: &mut Arena, own: CondId, u: u32, pos: u32) -> CondId {
+fn mux_arm(
+    g: &ModGraph,
+    arena: &mut Arena,
+    own: CondId,
+    u: u32,
+    pos: u32,
+    fault: Option<ShareFault>,
+) -> CondId {
     let args = &g.args[u as usize];
     if pos == 0 {
-        return own;
+        return if fault == Some(ShareFault::SelectNotObserved) {
+            FALSE
+        } else {
+            own
+        };
     }
     let other = if pos == 1 { args[2] } else { args[1] };
-    let other_free = g
-        .node_of(other)
-        .is_some_and(|o| g.kinds[o as usize] == OpKind::Undef);
+    let other_free = fault != Some(ShareFault::UndefArmConditional)
+        && g.node_of(other)
+            .is_some_and(|o| g.kinds[o as usize] == OpKind::Undef);
     if other_free {
         return own;
     }
     let s = arena.atom(args[0], 0);
-    let lit = if pos == 1 { s } else { arena.not(s) };
+    let first = (pos == 1) != (fault == Some(ShareFault::SwappedArm));
+    let lit = if first { s } else { arena.not(s) };
     arena.and(lit, own)
 }

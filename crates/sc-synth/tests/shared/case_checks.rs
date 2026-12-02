@@ -66,6 +66,22 @@ pub fn word_same_function(before: &WordIr, after: &WordIr) -> Res<()> {
     if live(before) != 1 || live(after) != 1 {
         return Err("a Word IR case has exactly one module".to_owned());
     }
+    // The reference evaluator has no value for the state of a latch, a clock gate, a tri-state
+    // driver or an instance: such a case is left to the self-check of the pass and its
+    // `CHECK` lines, as a case of `lower` is.
+    let opaque = |ir: &WordIr| {
+        ir.modules().into_iter().any(|m| {
+            ir.ops_of(m).into_iter().any(|o| {
+                matches!(
+                    ir.op_kind(o),
+                    OpKind::Latch | OpKind::ClockGate | OpKind::Inst | OpKind::Tristate
+                )
+            })
+        })
+    };
+    if opaque(before) || opaque(after) {
+        return Ok(());
+    }
     let has_memory =
         !word_oracle::memories(before).is_empty() || !word_oracle::memories(after).is_empty();
     if free_bits(before, after) <= 20 {

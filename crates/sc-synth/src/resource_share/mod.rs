@@ -54,6 +54,127 @@ use sc_word::{OpId, OpSpec, ValueId, WModuleId, WordIr};
 use crate::word::WordSubject;
 use cond::{Cond, CondId};
 
+/// A test-only fault of the pass, one for each rule that keeps a share sound or a decision that
+/// the cases show. No flow sets one; the cases name them as `resource_share.<name>`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShareFault {
+    /// Two conditions that the solver shows can hold together are shared anyway.
+    OverlapShares,
+    /// The loop check of a share is left out.
+    NoLoopCheck,
+    /// A share may read a select that an earlier share changed.
+    NoTaintCheck,
+    /// The area gate is left out.
+    NoGainCheck,
+    /// The region tag is not part of what ops must share.
+    KeyIgnoresTag,
+    /// The width is not part of what ops must share.
+    KeyIgnoresWidth,
+    /// An op of an addend tree may be split by an operand mux.
+    SplitsAddendTree,
+    /// A read by an output does not make an op active when something else reads it too.
+    OutputNotObserved,
+    /// An arm beside a `undef` arm is active under its select only.
+    UndefArmConditional,
+    /// The second arm of a `mux` is active under the select and the first under its complement.
+    SwappedArm,
+    /// The operand muxes take their arms the wrong way round.
+    SwappedOperands,
+    /// A signed compare reads the sign bit of one operand only.
+    SignedDropsSign,
+    /// A read by a write port does not make an op active when something else reads it too.
+    WritePortNotObserved,
+    /// A read by a latch does not make an op active when something else reads it too.
+    LatchNotObserved,
+    /// A read by a clock gate does not make an op active when something else reads it too.
+    ClockGateNotObserved,
+    /// A read by a tri-state buffer does not make an op active when something else reads it too.
+    TristateNotObserved,
+    /// A read as the select of a `mux` or a `onehot_mux` does not make an op active.
+    SelectNotObserved,
+    /// Every arm of a `onehot_mux` is active under bit 0 of its select.
+    OnehotArmBitZero,
+    /// A pair whose proof stops at the conflict budget is shared anyway.
+    OpenShares,
+    /// `sle` and `sge` are not the complement of the shared chain.
+    SignedNoNegate,
+    /// A signed compare shares the chain of an `ult` with another region tag.
+    SignedIgnoresTag,
+}
+
+impl ShareFault {
+    /// Every fault, in a fixed order.
+    pub const ALL: [ShareFault; 21] = [
+        ShareFault::OverlapShares,
+        ShareFault::NoLoopCheck,
+        ShareFault::NoTaintCheck,
+        ShareFault::NoGainCheck,
+        ShareFault::KeyIgnoresTag,
+        ShareFault::KeyIgnoresWidth,
+        ShareFault::SplitsAddendTree,
+        ShareFault::OutputNotObserved,
+        ShareFault::WritePortNotObserved,
+        ShareFault::LatchNotObserved,
+        ShareFault::ClockGateNotObserved,
+        ShareFault::TristateNotObserved,
+        ShareFault::SelectNotObserved,
+        ShareFault::OnehotArmBitZero,
+        ShareFault::OpenShares,
+        ShareFault::UndefArmConditional,
+        ShareFault::SwappedArm,
+        ShareFault::SwappedOperands,
+        ShareFault::SignedDropsSign,
+        ShareFault::SignedNoNegate,
+        ShareFault::SignedIgnoresTag,
+    ];
+
+    /// The name as the `MUTATE:` line of a case writes it after `resource_share.`.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            ShareFault::OverlapShares => "overlap_shares",
+            ShareFault::NoLoopCheck => "no_loop_check",
+            ShareFault::NoTaintCheck => "no_taint_check",
+            ShareFault::NoGainCheck => "no_gain_check",
+            ShareFault::KeyIgnoresTag => "key_ignores_tag",
+            ShareFault::KeyIgnoresWidth => "key_ignores_width",
+            ShareFault::SplitsAddendTree => "splits_addend_tree",
+            ShareFault::OutputNotObserved => "output_not_observed",
+            ShareFault::WritePortNotObserved => "write_port_not_observed",
+            ShareFault::LatchNotObserved => "latch_not_observed",
+            ShareFault::ClockGateNotObserved => "clock_gate_not_observed",
+            ShareFault::TristateNotObserved => "tristate_not_observed",
+            ShareFault::SelectNotObserved => "select_not_observed",
+            ShareFault::OnehotArmBitZero => "onehot_arm_bit_zero",
+            ShareFault::OpenShares => "open_shares",
+            ShareFault::UndefArmConditional => "undef_arm_conditional",
+            ShareFault::SwappedArm => "swapped_arm",
+            ShareFault::SwappedOperands => "swapped_operands",
+            ShareFault::SignedDropsSign => "signed_drops_sign",
+            ShareFault::SignedNoNegate => "signed_no_negate",
+            ShareFault::SignedIgnoresTag => "signed_ignores_tag",
+        }
+    }
+
+    /// The fault called `name`.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<ShareFault> {
+        ShareFault::ALL.into_iter().find(|f| f.name() == name)
+    }
+
+    /// The kind of observation point that the fault makes blind, if it is one of those.
+    pub(super) fn blind_kind(self) -> Option<sc_word::OpKind> {
+        match self {
+            ShareFault::OutputNotObserved => Some(sc_word::OpKind::Output),
+            ShareFault::WritePortNotObserved => Some(sc_word::OpKind::WritePort),
+            ShareFault::LatchNotObserved => Some(sc_word::OpKind::Latch),
+            ShareFault::ClockGateNotObserved => Some(sc_word::OpKind::ClockGate),
+            ShareFault::TristateNotObserved => Some(sc_word::OpKind::Tristate),
+            _ => None,
+        }
+    }
+}
+
 /// What the pass may use.
 #[derive(Clone, Copy, Debug)]
 pub struct ShareOpts {
@@ -62,6 +183,8 @@ pub struct ShareOpts {
     /// Share only where the estimated area falls. The unit tests of the rules switch it off to
     /// test every kind at every width.
     pub require_gain: bool,
+    /// A fault for the tests of the pass; `None` in every flow.
+    pub fault: Option<ShareFault>,
 }
 
 impl ShareOpts {
@@ -71,6 +194,7 @@ impl ShareOpts {
         ShareOpts {
             conflicts,
             require_gain: true,
+            fault: None,
         }
     }
 }
@@ -149,7 +273,7 @@ pub fn resource_share(
     opts: &ShareOpts,
     job: &Job,
 ) -> Result<(WordIr, ExclusiveCounts), Diagnostic> {
-    let (shared_signed, signed) = signed::share_signed(word)?;
+    let (shared_signed, signed) = signed::share_signed(word, opts.fault)?;
     let word = &shared_signed;
     let modules: Vec<WModuleId> = word
         .modules()
@@ -172,7 +296,7 @@ pub fn resource_share(
         if plan.clusters.is_empty() {
             continue;
         }
-        counts.muxes += apply(&mut ir, *m, &plan)?;
+        counts.muxes += apply(&mut ir, *m, &plan, opts.fault)?;
         grown.push(*m);
     }
     let orders = try_map_costed(
@@ -284,7 +408,12 @@ fn mux_by(
 }
 
 /// Applies the shares of one module. Returns the number of muxes added.
-fn apply(ir: &mut WordIr, m: WModuleId, plan: &ModulePlan) -> Result<u32, Diagnostic> {
+fn apply(
+    ir: &mut WordIr,
+    m: WModuleId,
+    plan: &ModulePlan,
+    fault: Option<ShareFault>,
+) -> Result<u32, Diagnostic> {
     let mut b = Builder {
         arena: &plan.arena,
         built: BTreeMap::new(),
@@ -302,7 +431,11 @@ fn apply(ir: &mut WordIr, m: WModuleId, plan: &ModulePlan) -> Result<u32, Diagno
             let mut acc = vals[k - 1];
             for j in (0..k - 1).rev() {
                 if vals[j] != acc {
-                    acc = mux_by(ir, m, &mut b, cl.selects[j], vals[j], acc)?;
+                    acc = if fault == Some(ShareFault::SwappedOperands) {
+                        mux_by(ir, m, &mut b, cl.selects[j], acc, vals[j])?
+                    } else {
+                        mux_by(ir, m, &mut b, cl.selects[j], vals[j], acc)?
+                    };
                     muxes += 1;
                 }
             }
@@ -325,6 +458,11 @@ fn apply(ir: &mut WordIr, m: WModuleId, plan: &ModulePlan) -> Result<u32, Diagno
 /// The pass of [`resource_share`] for the runner.
 #[derive(Debug, Default)]
 pub struct ResourceShare {
+    /// The conflict budget of one exclusion proof, when it is not `sat.inproc_conflicts` (the
+    /// option `conflicts` of the pass on IR text).
+    pub conflicts: Option<u64>,
+    /// A fault for the tests of the pass; `None` in every flow.
+    pub fault: Option<ShareFault>,
     /// What the last run did.
     pub counts: ExclusiveCounts,
 }
@@ -357,7 +495,11 @@ impl Pass<WordSubject> for ResourceShare {
 
     fn run(&mut self, subject: &mut WordSubject, env: &mut Env) -> Result<(), Diagnostic> {
         let sat = sc_sat::SatKnobs::from_values(&env.knobs)?;
-        let opts = ShareOpts::new(u64::try_from(sat.inproc_conflicts).unwrap_or(1));
+        let conflicts = self
+            .conflicts
+            .unwrap_or_else(|| u64::try_from(sat.inproc_conflicts).unwrap_or(1));
+        let mut opts = ShareOpts::new(conflicts);
+        opts.fault = self.fault;
         let (ir, counts) = resource_share(&subject.ir, &opts, &env.job)?;
         subject.ir = ir;
         self.counts = counts;

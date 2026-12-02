@@ -22,6 +22,7 @@ use sc_word::{OpId, OpKind, OpSpec, Pred, ValueId, WModuleId, WordIr};
 
 use sc_kernel::try_map_costed;
 
+use super::ShareFault;
 use super::graph::ModGraph;
 
 /// A signed compare to rewrite on the `ult` of the same operands.
@@ -40,7 +41,7 @@ pub(super) struct Rewrite {
 }
 
 /// The rewrites of one module.
-fn plan(ir: &WordIr, g: &ModGraph) -> Vec<Rewrite> {
+fn plan(ir: &WordIr, g: &ModGraph, fault: Option<ShareFault>) -> Vec<Rewrite> {
     let mut ults: BTreeMap<(ValueId, ValueId), (OpId, Option<u32>)> = BTreeMap::new();
     for (i, op) in g.ops.iter().enumerate() {
         if g.kinds[i] == OpKind::Icmp && ir.icmp_pred(*op) == Some(Pred::Ult) {
@@ -71,7 +72,9 @@ fn plan(ir: &WordIr, g: &ModGraph) -> Vec<Rewrite> {
         let Some((uop, tag)) = ults.get(&(x, y)) else {
             continue;
         };
-        if *tag != ir.op_dp_region(*op).map(sc_core::id::DpRegionId::raw) {
+        if fault != Some(ShareFault::SignedIgnoresTag)
+            && *tag != ir.op_dp_region(*op).map(sc_core::id::DpRegionId::raw)
+        {
             continue;
         }
         let both_const = [x, y].iter().all(|v| {
@@ -105,7 +108,12 @@ fn const_sign(ir: &WordIr, g: &ModGraph, v: ValueId) -> Option<bool> {
 }
 
 /// Applies the rewrites of module `m`. Returns the number of compares replaced.
-fn apply(ir: &mut WordIr, m: WModuleId, plan: &[Rewrite]) -> Result<u32, Diagnostic> {
+fn apply(
+    ir: &mut WordIr,
+    m: WModuleId,
+    plan: &[Rewrite],
+    fault: Option<ShareFault>,
+) -> Result<u32, Diagnostic> {
     let mut map: BTreeMap<ValueId, ValueId> = BTreeMap::new();
     let mut chains: BTreeMap<(ValueId, ValueId), ValueId> = BTreeMap::new();
     let mut dead: Vec<OpId> = Vec::new();
@@ -119,6 +127,9 @@ fn apply(ir: &mut WordIr, m: WModuleId, plan: &[Rewrite]) -> Result<u32, Diagnos
             let mut terms = vec![r.ult];
             let mut flip = false;
             for (v, c) in [(r.x, cx), (r.y, cy)] {
+                if fault == Some(ShareFault::SignedDropsSign) && v == r.y && v != r.x {
+                    continue;
+                }
                 if let Some(bit) = c {
                     flip ^= bit;
                     continue;
@@ -160,7 +171,7 @@ fn apply(ir: &mut WordIr, m: WModuleId, plan: &[Rewrite]) -> Result<u32, Diagnos
             chains.insert(key, v);
             v
         };
-        let v = if r.negate {
+        let v = if r.negate && fault != Some(ShareFault::SignedNoNegate) {
             let n = ir.add_op(
                 m,
                 OpSpec::Nary {
@@ -188,7 +199,10 @@ fn apply(ir: &mut WordIr, m: WModuleId, plan: &[Rewrite]) -> Result<u32, Diagnos
 /// Parallel per module (costed by its op count) for the plans; the edits are applied one module
 /// after the other in module order (serial, edit-sized), and a module that got edits is put in
 /// order again. Memory is one graph per thread.
-pub(super) fn share_signed(word: &WordIr) -> Result<(WordIr, u32), Diagnostic> {
+pub(super) fn share_signed(
+    word: &WordIr,
+    fault: Option<ShareFault>,
+) -> Result<(WordIr, u32), Diagnostic> {
     let modules: Vec<WModuleId> = word
         .modules()
         .into_iter()
@@ -197,7 +211,7 @@ pub(super) fn share_signed(word: &WordIr) -> Result<(WordIr, u32), Diagnostic> {
     let plans = try_map_costed(
         &modules,
         |m| word.ops_of(*m).len() as u64,
-        |_, m| Ok(plan(word, &ModGraph::load(word, *m))),
+        |_, m| Ok(plan(word, &ModGraph::load(word, *m), fault)),
     )?;
     let mut ir = word.clone();
     let mut n = 0;
@@ -206,7 +220,7 @@ pub(super) fn share_signed(word: &WordIr) -> Result<(WordIr, u32), Diagnostic> {
         if p.is_empty() {
             continue;
         }
-        n += apply(&mut ir, *m, p)?;
+        n += apply(&mut ir, *m, p, fault)?;
         grown.push(*m);
     }
     let orders = try_map_costed(

@@ -9,3 +9,4 @@
 mod case_checks;
 
 mod host_codes;
+mod pass_cases;

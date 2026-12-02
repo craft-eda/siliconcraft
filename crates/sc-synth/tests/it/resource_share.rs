@@ -26,6 +26,7 @@ fn run_with(ir: &WordIr, gain: bool, conflicts: u64) -> (WordIr, ExclusiveCounts
     let opts = ShareOpts {
         conflicts,
         require_gain: gain,
+        fault: None,
     };
     resource_share(ir, &opts, &Job::default()).unwrap_or_else(|d| panic!("{d:#?}"))
 }
@@ -523,6 +524,7 @@ fn a_value_read_by_an_instance_is_always_active() {
         &ShareOpts {
             conflicts: 1000,
             require_gain: false,
+            fault: None,
         },
         &Job::default(),
     )

@@ -39,14 +39,15 @@ fn the_list_of_mutations_is_every_name_once() {
     assert_eq!(
         all.len(),
         (11 + 5)
-            + 5
+            + sc_word::NumberFault::ALL.len()
             + sc_word::NarrowRule::ALL.len()
             + sc_word::FactRule::ALL.len()
             + 2
             + 2
             + 3
-            + 6
+            + sc_synth::ControlFault::ALL.len()
             + 13
+            + sc_synth::ShareFault::ALL.len()
     );
     for (i, m) in all.iter().enumerate() {
         assert!(!all[..i].contains(m), "{m:?} twice");

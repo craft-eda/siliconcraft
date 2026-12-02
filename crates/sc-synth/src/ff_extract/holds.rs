@@ -42,7 +42,7 @@ use sc_kernel::Job;
 use sc_sat::{Budget, Lit, SatResult, SatSolver};
 use sc_word::{OpId, OpKind, ResetKind, ValueId, WModuleId, WordIr};
 
-use super::{Cnf, Limit, ProofBudget, reg_parts};
+use super::{Cnf, ControlFault, Limit, ProofBudget, reg_parts};
 use crate::codes::{SYN0117, SYN0118, SYN0119};
 
 /// `w` bits of value `v` from bit `lo` on.
@@ -831,6 +831,7 @@ pub(super) fn fold(
     op: OpId,
     budget: ProofBudget,
     job: &Job,
+    fault: ControlFault,
 ) -> Result<Folded, Diagnostic> {
     let mut out = Folded::default();
     let Some((d0, en0, reset)) = reg_parts(ir, op) else {
@@ -843,7 +844,15 @@ pub(super) fn fold(
         ir.module_name(m),
         reg_name(ir, op)
     );
-    let holds = |x: ValueId, c: ValueId, want: bool, ir: &WordIr| {
+    let holds = |x: ValueId, c: ValueId, want: bool, ir: &WordIr, enable: bool| {
+        let unproved = if enable {
+            fault == ControlFault::EnableUnproved
+        } else {
+            fault == ControlFault::HoldUnproved
+        };
+        if unproved {
+            return Ok(Verdict::Same);
+        }
         if !touches(ir, x, q, budget.ops) {
             return Ok(Verdict::Differs(String::new()));
         }
@@ -853,7 +862,7 @@ pub(super) fn fold(
     };
     // The holds on top of the data, outermost first.
     while let Some((s, loads, x)) = top_hold(ir, idx, d, q, budget.ops) {
-        match holds(x, s, !loads, ir)? {
+        match holds(x, s, !loads, ir, false)? {
             Verdict::Same => {
                 out.removed.push(ir.value_op(d));
                 out.holds += 1;
@@ -868,10 +877,11 @@ pub(super) fn fold(
     }
     // The enable, unless a reset acts under it.
     if let Some(e) = en
-        && !matches!(reset, Some((ResetKind::SyncEn, _, _)))
+        && (fault == ControlFault::EnableUnderResetDropped
+            || !matches!(reset, Some((ResetKind::SyncEn, _, _))))
         && out.note.is_none()
     {
-        match holds(d, e, false, ir)? {
+        match holds(d, e, false, ir, true)? {
             Verdict::Same => {
                 en = None;
                 out.holds += 1;

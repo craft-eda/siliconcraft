@@ -57,6 +57,53 @@ pub enum NumberFault {
     MergeFreeze,
     /// Two `undef` ops of one width are one.
     MergeUndef,
+    /// The region tag is not part of the key.
+    DropRegion,
+    /// The operands of a commutative op are not sorted.
+    UnsortedOperands,
+    /// An `icmp` is not keyed by the predicate of its mirror pair that is kept.
+    NoMirror,
+    /// The attributes of an op (an extract offset) are not part of the key.
+    DropAttr,
+    /// The result width is not part of the key.
+    DropWidth,
+    /// The highest value of a class stays, not the lowest.
+    HighestWins,
+}
+
+impl NumberFault {
+    /// Every fault, in a fixed order.
+    pub const ALL: [NumberFault; 11] = [
+        NumberFault::MergeWritePorts,
+        NumberFault::ReadPortAnyAddress,
+        NumberFault::DropElemWidth,
+        NumberFault::MergeFreeze,
+        NumberFault::MergeUndef,
+        NumberFault::DropRegion,
+        NumberFault::UnsortedOperands,
+        NumberFault::NoMirror,
+        NumberFault::DropAttr,
+        NumberFault::DropWidth,
+        NumberFault::HighestWins,
+    ];
+
+    /// The name as the `MUTATE:` line of a case writes it after `gvn.`.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            NumberFault::MergeWritePorts => "merge_write_ports",
+            NumberFault::ReadPortAnyAddress => "read_port_any_address",
+            NumberFault::DropElemWidth => "drop_elem_width",
+            NumberFault::MergeFreeze => "merge_freeze",
+            NumberFault::MergeUndef => "merge_undef",
+            NumberFault::DropRegion => "drop_region",
+            NumberFault::UnsortedOperands => "unsorted_operands",
+            NumberFault::NoMirror => "no_mirror",
+            NumberFault::DropAttr => "drop_attr",
+            NumberFault::DropWidth => "drop_width",
+            NumberFault::HighestWins => "highest_wins",
+        }
+    }
 }
 
 /// Whether ops of kind `k` get a key, with the fault of a test.
@@ -183,7 +230,7 @@ impl ValueKey {
             bits = ir.const_bits(op).words().to_vec();
         }
         let args: Vec<u32> = ir.op_args(op).into_iter().map(number).collect();
-        let mut key = ValueKey::of_parts(kind, attr, width, region, args, bits);
+        let mut key = ValueKey::of_parts_faulty(kind, attr, width, region, args, bits, fault);
         if let crate::ty::Ty::Array { elem, .. } = ir.value_ty(ValueId::new(results.start))
             && fault != Some(NumberFault::DropElemWidth)
         {
@@ -202,13 +249,33 @@ impl ValueKey {
     #[must_use]
     pub fn of_parts(
         kind: OpKind,
-        mut attr: [u32; 2],
+        attr: [u32; 2],
         width: u32,
         region: u32,
-        mut args: Vec<u32>,
+        args: Vec<u32>,
         bits: Vec<u32>,
     ) -> ValueKey {
+        ValueKey::of_parts_faulty(kind, attr, width, region, args, bits, None)
+    }
+
+    /// [`ValueKey::of_parts`] with the fault of a test.
+    fn of_parts_faulty(
+        kind: OpKind,
+        mut attr: [u32; 2],
+        mut width: u32,
+        mut region: u32,
+        mut args: Vec<u32>,
+        bits: Vec<u32>,
+        fault: Option<NumberFault>,
+    ) -> ValueKey {
+        if fault == Some(NumberFault::DropRegion) {
+            region = crate::ids::NONE;
+        }
+        if fault == Some(NumberFault::DropWidth) {
+            width = 0;
+        }
         if kind == OpKind::Icmp
+            && fault != Some(NumberFault::NoMirror)
             && let Some(p) = Pred::from_code(attr[0])
         {
             let (c, swap) = canonical_pred(p);
@@ -217,8 +284,11 @@ impl ValueKey {
                 args.reverse();
             }
         }
-        if commutes(kind, attr[0]) {
+        if commutes(kind, attr[0]) && fault != Some(NumberFault::UnsortedOperands) {
             args.sort_unstable();
+        }
+        if fault == Some(NumberFault::DropAttr) && kind != OpKind::Icmp {
+            attr = [0, 0];
         }
         ValueKey {
             kind: kind.code(),
@@ -436,7 +506,11 @@ pub fn number_module_with(ir: &WordIr, m: WModuleId, fault: Option<NumberFault>)
             && let Some(c) = rank.rank(number[r as usize])
         {
             let c = c as usize;
-            lowest[c] = lowest[c].min(v);
+            lowest[c] = if fault == Some(NumberFault::HighestWins) {
+                lowest[c].max(v)
+            } else {
+                lowest[c].min(v)
+            };
         }
     }
     let mut dups: Vec<(u32, u32, usize)> = Vec::new();
