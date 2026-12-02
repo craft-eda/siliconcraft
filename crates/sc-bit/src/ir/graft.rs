@@ -290,6 +290,14 @@ impl BitIr {
             self.modules.scopes.set(m.raw(), part.module_scopes(pm));
             let names: Vec<&str> = names.iter().map(|&s| part.str(s)).collect();
             self.set_scope_tree(m, &parents, &names)?;
+            let modules = part.scope_modules(pm);
+            if modules.iter().any(Option::is_some) {
+                let texts: Vec<&str> = modules
+                    .iter()
+                    .map(|s| s.map_or("", |s| part.str(s)))
+                    .collect();
+                self.set_scope_modules(m, &texts)?;
+            }
         }
         for (r, ports) in part.arith_regions_of(pm) {
             let mapped: Vec<_> = ports

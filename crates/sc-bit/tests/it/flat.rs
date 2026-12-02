@@ -145,3 +145,24 @@ fn the_partial_copy_written_back_flattens_to_the_flat_copy() {
         assert_eq!(shape(&again), shape(&reference));
     }
 }
+
+#[test]
+fn the_written_back_body_keeps_the_module_of_each_scope() {
+    let (ir, top, mid, _, _) = design(false);
+    let mut ir2 = ir.clone();
+    let part = partial(&ir2, top, &[mid]);
+    let pm = part.modules()[0];
+    let names = |b: &BitIr, m| -> Vec<Option<String>> {
+        b.scope_modules(m)
+            .iter()
+            .map(|s| s.map(|s| b.str(s).to_owned()))
+            .collect()
+    };
+    let want = names(&part, pm);
+    assert!(
+        want.iter().any(Option::is_some),
+        "the copy names no module: {want:?}"
+    );
+    ir2.replace_body(top, &part).unwrap();
+    assert_eq!(names(&ir2, top), want);
+}

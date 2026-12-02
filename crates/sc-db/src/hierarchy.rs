@@ -349,6 +349,45 @@ impl Markers {
     }
 }
 
+/// A hierarchy record with its [`HierRecord::path_index`], for the lookups of an edit that names
+/// new cells.
+#[derive(Clone, Debug)]
+pub struct ScopeLookup {
+    rec: HierRecord,
+    index: HashMap<String, u32>,
+}
+
+impl ScopeLookup {
+    /// The common parent scope of the flat objects `names`: the longest path that is a prefix,
+    /// by segments, of the recorded scope of every name (see [`HierRecord::scope_of`]; a name in
+    /// an unrecorded scope counts as its nearest recorded ancestor). The root for no name, a
+    /// name at the top, or scopes with nothing in common.
+    #[must_use]
+    pub fn common_scope<'a>(
+        &self,
+        names: impl IntoIterator<Item = &'a str>,
+    ) -> hier_name::HierPath {
+        let mut common: Option<&str> = None;
+        for name in names {
+            let path = self.rec.path_of(&self.index, name);
+            common = Some(match common {
+                None => path,
+                Some(c) => {
+                    let n: usize = hier_name::split(c)
+                        .zip(hier_name::split(path))
+                        .take_while(|(a, b)| a == b)
+                        .map(|(a, _)| a.len() + 1)
+                        .sum();
+                    &c[..n.saturating_sub(1)]
+                }
+            });
+        }
+        common
+            .and_then(|c| hier_name::HierPath::parse(hier_name::Form::Flat, c).ok())
+            .unwrap_or_default()
+    }
+}
+
 impl HierRecord {
     /// The text of string `id` of the tree.
     ///
@@ -606,6 +645,16 @@ impl HierRecord {
             (0, _) => "",
             // The scope text ends one separator before the local name.
             (_, local) => &name[..name.len() - local.len() - 1],
+        }
+    }
+
+    /// The lookup of scopes by flat name of this record, built once and read by
+    /// [`ScopeLookup::common_scope`].
+    #[must_use]
+    pub fn scope_lookup(&self) -> ScopeLookup {
+        ScopeLookup {
+            index: self.path_index(),
+            rec: self.clone(),
         }
     }
 

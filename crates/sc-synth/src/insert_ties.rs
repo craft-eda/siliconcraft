@@ -23,10 +23,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use sc_api::diag::{Diagnostic, Severity};
 use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
+use sc_core::hier_name::HierPath;
 use sc_core::id::{LibCellId, ModuleId, NetId, PinId, PortId};
 use sc_core::names::NameLookup;
 use sc_db::library::Master;
-use sc_db::{Design, LibSet, MasterRef, PortDir};
+use sc_db::{Design, HIER, HierRecord, LibSet, MasterRef, PortDir};
 use sc_kernel::{Env, try_map_costed};
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
 
@@ -762,6 +763,10 @@ fn apply(
     let mut used = used_names(d, &modules);
     let mut counters: BTreeMap<(u32, &str), u32> = BTreeMap::new();
     let mut emptied: BTreeSet<NetId> = BTreeSet::new();
+    let lookup = d
+        .ext::<HierRecord>(&HIER)
+        .filter(|r| r.is_flat())
+        .map(HierRecord::scope_lookup);
     for g in &plan.groups {
         let names = used.entry(g.module.raw()).or_default();
         let stem = match g.outs.as_slice() {
@@ -788,11 +793,28 @@ fn apply(
         };
         names.insert(inst_name.clone());
         names.extend(net_names.iter().cloned());
-        let inst = t.add_inst(&inst_name, g.module, MasterRef::LibCell(g.cell))?;
+        // In a flat design with a record the cell and its nets sit in the common parent scope of
+        // its loads (a port is at the top). A cell with no load stays in the top scope, as the
+        // cells of the scan chains do.
+        let scope = match &lookup {
+            Some(lookup) => {
+                let loads = g.outs.iter().flat_map(|o| &o.loads).map(|l| match *l {
+                    Load::Pin(p) => d.name(*d.insts.name.get(d.pins.inst.get(p.raw()).raw())),
+                    Load::Port(_) => "",
+                });
+                lookup.common_scope(loads)
+            }
+            _ => HierPath::root(),
+        };
+        let inst = t.add_inst(
+            &scope.object(&inst_name),
+            g.module,
+            MasterRef::LibCell(g.cell),
+        )?;
         for (o, net_name) in g.outs.iter().zip(&net_names) {
             let pin_name = libs.master(g.cell).pins[o.pin].name.clone();
             let tie_pin = t.add_pin(inst, &pin_name)?;
-            let net = t.add_net(net_name, g.module)?;
+            let net = t.add_net(&scope.object(net_name), g.module)?;
             t.connect(tie_pin, Some(net))?;
             for load in &o.loads {
                 match *load {

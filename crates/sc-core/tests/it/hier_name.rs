@@ -305,3 +305,19 @@ fn default_path_is_the_root() {
     assert_eq!(HierPath::default(), HierPath::root());
     assert_eq!(HierPath::default().render(Form::Flat).unwrap(), "");
 }
+
+#[test]
+fn an_escaped_scope_or_leaf_is_one_segment() {
+    // `split_leaf` of a flat name gives text that `seg` takes, so naming never falls back to bare.
+    let name = r"gen_sram\[0\]/u\[1\]/g\[2\]";
+    let (scope, leaf) = split_leaf(name);
+    assert_eq!(leaf, r"g\[2\]");
+    assert!(seg(leaf).is_ok());
+    let p = HierPath::parse(Form::Flat, scope.unwrap()).unwrap();
+    assert_eq!(
+        p.segments().collect::<Vec<_>>(),
+        [r"gen_sram\[0\]", r"u\[1\]"]
+    );
+    assert_eq!(p.object(leaf), name);
+    assert_eq!(p.join(seg(leaf).unwrap()).as_flat(), name);
+}

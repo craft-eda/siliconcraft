@@ -9,12 +9,11 @@
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
-use sc_core::hier_name::{self, Form, HierPath};
 use sc_core::id::{InstId, NetId};
 use sc_core::names::NameLookup;
 use sc_db::dont_touch::DontTouch;
 use sc_db::library::{FnVar, Function, Master, PinDirection};
-use sc_db::{Design, HIER, HierRecord, InstOrigin, LibSet, MasterRef, PortDir, Txn};
+use sc_db::{Design, InstOrigin, LibSet, MasterRef, PortDir, Txn};
 use sc_synth::is_buffer;
 
 use crate::codes::{BAD_PLAN, DONT_TOUCH_EDIT, PLAN_NOT_A_BUFFER};
@@ -34,46 +33,30 @@ pub struct Applied {
     pub resized: usize,
 }
 
-/// The paths of the scopes of a flat design with a hierarchy record, `None` for any other
-/// design.
-fn recorded_scopes(d: &sc_db::Design) -> Option<std::collections::BTreeSet<String>> {
-    let rec = d.ext::<HierRecord>(&HIER).filter(|r| r.is_flat())?;
-    Some(
-        rec.insts()
-            .iter()
-            .skip(1)
-            .map(|h| rec.str(h.path).to_owned())
-            .collect(),
-    )
-}
-
-/// The name of a new buffer of `module`: the next free `g<k>`, in the scope of the cells it
-/// serves when the design has a record. That scope is the one of the first instance of `module`
-/// that a pin of `moves` belongs to. The driver of the net would be the cell to follow, but
-/// finding it reads every pin of the design (no index from a net to its pins), while the sinks
-/// that move are in the plan; they lie in the scope of their driver but for the nets that cross
-/// a scope. A plan with no such pin gives a bare name in the top scope.
+/// The name of a new buffer of `module`: the next free `g<k>`, in the common parent scope of the
+/// cells it serves when the design has a record. Those are the instances of `module` that a pin
+/// of `moves` belongs to, each mapped to its nearest recorded scope, and the scope is their
+/// lowest common ancestor, so it does not depend on the order of the moves. The driver of the
+/// net would be the cell to follow, but finding it reads every pin of the design (no index from
+/// a net to its pins), while the sinks that move are in the plan; they lie in the scope of their
+/// driver but for the nets that cross a scope. A plan with no such pin gives a bare name in the
+/// top scope.
 fn buffer_name(
     d: &sc_db::Design,
     names: &mut Names,
-    scopes: Option<&std::collections::BTreeSet<String>>,
     module: sc_core::id::ModuleId,
     moves: &[crate::plan::PinMove],
 ) -> Result<String, Diagnostic> {
     let local = names.inst(module)?;
-    let Some(scopes) = scopes else {
+    let Some(scopes) = names.scopes() else {
         return Ok(local);
     };
-    let scope = moves.iter().find_map(|m| {
-        let inst = *d.pins.inst.get(m.pin.raw());
-        if *d.insts.parent.get(inst.raw()) != module {
-            return None;
-        }
-        let (scope, _) = hier_name::split_leaf(d.name(*d.insts.name.get(inst.raw())));
-        let scope = scope.filter(|s| scopes.contains(*s))?;
-        HierPath::parse(Form::Flat, scope).ok()
-    });
-    Ok(scope.map_or(local.clone(), |s| s.object(&local)))
+    let sinks = moves
+        .iter()
+        .map(|m| *d.pins.inst.get(m.pin.raw()))
+        .filter(|&i| *d.insts.parent.get(i.raw()) == module)
+        .map(|i| d.name(*d.insts.name.get(i.raw())));
+    Ok(scopes.common_scope(sinks).object(&local))
 }
 
 /// The names of the input and output pin of a buffer, `None` when `m` is no buffer.
@@ -203,7 +186,6 @@ pub fn apply(
 ) -> Result<Applied, Diagnostic> {
     check_dont_touch(txn, plans, resizes, dont_touch)?;
     let mut out = Applied::default();
-    let scopes = recorded_scopes(txn.design());
     let mut last: Option<NetId> = None;
     for plan in plans {
         if let Some(n) = plan.net {
@@ -253,7 +235,7 @@ pub fn apply(
             };
             let (input, output) = (input.to_owned(), output.to_owned());
             let (in_net, out_net) = (resolve(b.input)?, resolve(b.output)?);
-            let name = buffer_name(txn.design(), names, scopes.as_ref(), b.module, &plan.moves)?;
+            let name = buffer_name(txn.design(), names, b.module, &plan.moves)?;
             let inst = txn.add_inst(&name, b.module, MasterRef::LibCell(b.cell))?;
             txn.set_inst_origin(inst, origin)?;
             let pin_in = txn.add_pin(inst, &input)?;

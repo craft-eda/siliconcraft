@@ -620,3 +620,72 @@ fn a_failed_placement_takes_the_edit_back() {
     // The edit was kept on success.
     assert_eq!(live_ties(&c.db.snapshot().design).len(), n0 + 3);
 }
+
+/// In a flat design with a hierarchy record a split tie cell and its net are named in the scope
+/// of the instance they serve; the number counts over the module.
+#[test]
+fn a_split_tie_is_named_in_the_scope_of_its_load() {
+    let (reg, mut c) = start();
+    {
+        let snap = c.db.snapshot();
+        let d = &snap.design;
+        let cell = d.libs.as_deref().unwrap().cell(TIE).unwrap();
+        let top = d.top.unwrap();
+        let flop = *d.insts.master.get(find(d, "f3").raw());
+        let mut t = c.db.begin();
+        for i in 0..d.insts.len() {
+            if d.insts.is_alive(InstId::new(i)) {
+                t.place(
+                    InstId::new(i),
+                    Point { x: 0, y: 0 },
+                    Orient::N,
+                    PlaceStatus::Unplaced,
+                )
+                .unwrap();
+            }
+        }
+        let net: NetId = t.add_net("tie_shared_net", top).unwrap();
+        let tie = t
+            .add_inst("tie_shared", top, MasterRef::LibCell(cell))
+            .unwrap();
+        let hi = t.add_pin(tie, "HI").unwrap();
+        t.connect(hi, Some(net)).unwrap();
+        for name in ["u_a/x/l0", r"gen\[0\]/l1"] {
+            let i = t.add_inst(name, top, flop).unwrap();
+            let p = t.add_pin(i, "D").unwrap();
+            t.connect(p, Some(net)).unwrap();
+        }
+        let mut b = sc_db::hierarchy::TreeBuilder::default();
+        for (path, name, parent) in [
+            ("", "", u32::MAX),
+            ("u_a", "u_a", 0),
+            ("u_a/x", "x", 1),
+            (r"gen\[0\]", r"gen\[0\]", 0),
+        ] {
+            let (path, name) = (b.pool.id(path), b.pool.id(name));
+            let module = b.pool.id("");
+            b.insts.push(sc_db::hierarchy::HInst {
+                path,
+                name,
+                parent,
+                module,
+                def: module,
+                before_cells: 0,
+                seq: 0,
+            });
+        }
+        let rec = sc_db::HierRecord::default().with_tree(b.finish());
+        t.set_extension(Arc::new(rec)).unwrap();
+        let _ = t.commit("scoped shared tie");
+    }
+    let out = call(&reg, &mut c, "place.split_ties", json!({})).unwrap();
+    assert_eq!(out["ties_added"], 2, "{out}");
+    let snap = c.db.snapshot();
+    let mut names = live_ties(&snap.design);
+    names.sort();
+    assert_eq!(
+        names,
+        [r"gen\[0\]/tie_split_1", "u_a/x/tie_split_0"],
+        "{out}"
+    );
+}

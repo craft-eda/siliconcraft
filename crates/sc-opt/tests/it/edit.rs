@@ -610,3 +610,130 @@ fn a_buffer_for_sinks_under_a_scope_is_named_in_that_scope() {
     assert_eq!(run(&mut w.db, mk(moves)), "u_core/g8");
     assert_eq!(run(&mut w.db, mk(Vec::new())), "g9");
 }
+
+/// The name of the buffer that `apply` makes for sinks with the given flat names, in a flat
+/// design that records the scopes `scopes` (paths, parents first), and that moves the sinks in
+/// the order `order`.
+fn buffer_name_for(scopes: &[&str], sinks: &[&str], order: &[usize]) -> String {
+    use crate::common::{World, inst};
+    let mut w = World::new();
+    let mut t = w.db.begin();
+    let top = t.add_module("top");
+    t.set_top(Some(top)).unwrap();
+    let input = t.add_net("in", top).unwrap();
+    let a = t.add_net("a", top).unwrap();
+    inst(
+        &w.libs,
+        &mut t,
+        top,
+        "drv",
+        "INV1",
+        &[("A", input), ("Y", a)],
+    );
+    let ids: Vec<_> = sinks
+        .iter()
+        .map(|s| inst(&w.libs, &mut t, top, s, "INV1", &[("A", a)]))
+        .collect();
+    let mut b = sc_db::hierarchy::TreeBuilder::default();
+    let mut rows: Vec<&str> = vec![""];
+    rows.extend_from_slice(scopes);
+    for path in &rows {
+        let parent = if path.is_empty() {
+            u32::MAX
+        } else {
+            let up = path.rsplit_once('/').map_or("", |(p, _)| p);
+            u32::try_from(rows.iter().position(|r| *r == up).unwrap()).unwrap()
+        };
+        let name = path.rsplit('/').next().unwrap();
+        let (path, name) = (b.pool.id(path), b.pool.id(name));
+        let module = b.pool.id("");
+        b.insts.push(sc_db::hierarchy::HInst {
+            path,
+            name,
+            parent,
+            module,
+            def: module,
+            before_cells: 0,
+            seq: 0,
+        });
+    }
+    let rec = sc_db::HierRecord::default().with_tree(b.finish());
+    t.set_extension(std::sync::Arc::new(rec)).unwrap();
+    let _ = t.commit("design");
+    let snap = w.db.snapshot();
+    let moves: Vec<PinMove> = order
+        .iter()
+        .map(|&k| PinMove {
+            pin: pin_of(&snap.design, ids[k], "A"),
+            to: NetRef::New(0),
+        })
+        .collect();
+    let plan = BufferPlan {
+        net: None,
+        punches: Vec::new(),
+        nets: vec![top],
+        buffers: vec![NewBuffer {
+            module: top,
+            cell: cell(&w.libs, "BUF1"),
+            at: origin(),
+            input: NetRef::Existing(a),
+            output: NetRef::New(0),
+        }],
+        moves,
+    };
+    let mut names = Names::scan(&snap.design, &[top]);
+    let mut t = w.db.begin();
+    let done = apply(
+        &mut t,
+        &w.libs,
+        &mut names,
+        &[plan],
+        &[],
+        sc_db::InstOrigin::Repair,
+        &sc_db::dont_touch::DontTouch::none(),
+    )
+    .unwrap();
+    let _ = t.commit("buffer");
+    let d = w.db.snapshot().design;
+    w.db.name(*d.insts.name.get(done.buffers[0].0.raw()))
+        .to_owned()
+}
+
+/// Sinks under `u_a/x` and `u_b/y` get a buffer in their common parent, the top, whatever the
+/// order of the moves; sinks under two children of one scope get that scope; a sink in an
+/// unrecorded scope counts as its nearest recorded ancestor.
+#[test]
+fn a_buffer_is_named_in_the_common_parent_scope_of_its_sinks() {
+    let scopes = ["u_a", "u_a/x", "u_b", "u_b/y", "u_c", "u_c/p", "u_c/q"];
+    let sinks = ["u_a/x/s0", "u_b/y/s1", "u_c/p/s2", "u_c/q/s3", "u_c/zz/s4"];
+    for order in [[0, 1], [1, 0]] {
+        assert_eq!(buffer_name_for(&scopes, &sinks, &order), "g0", "{order:?}");
+    }
+    for order in [[2, 3], [3, 2]] {
+        assert_eq!(
+            buffer_name_for(&scopes, &sinks, &order),
+            "u_c/g0",
+            "{order:?}"
+        );
+    }
+    // An unrecorded `u_c/zz` is `u_c`; with a sink under `u_c/p` the common scope is `u_c`.
+    for order in [[2, 4], [4, 2]] {
+        assert_eq!(
+            buffer_name_for(&scopes, &sinks, &order),
+            "u_c/g0",
+            "{order:?}"
+        );
+    }
+    assert_eq!(buffer_name_for(&scopes, &sinks, &[0]), "u_a/x/g0");
+}
+
+/// A scope or leaf with an escaped bracket is one segment through the buffer naming.
+#[test]
+fn an_escaped_scope_name_is_kept_in_the_buffer_name() {
+    let scopes = [r"gen_sram\[0\]", r"gen_sram\[0\]/u"];
+    let sinks = [r"gen_sram\[0\]/u/s\[1\]", r"gen_sram\[0\]/u/s\[2\]"];
+    assert_eq!(
+        buffer_name_for(&scopes, &sinks, &[0, 1]),
+        r"gen_sram\[0\]/u/g0"
+    );
+}

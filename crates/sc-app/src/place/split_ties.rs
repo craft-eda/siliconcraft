@@ -23,11 +23,12 @@ use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_core::geom::{Orient, Point};
+use sc_core::hier_name::HierPath;
 use sc_core::id::{InstId, IoPinId, LibCellId, ModuleId, NetId, PinId, PortId};
 use sc_core::names::NameLookup;
 use sc_db::dont_touch::DontTouch;
 use sc_db::library::PinDirection;
-use sc_db::{Design, LibSet, MasterRef, PlaceStatus, PortDir};
+use sc_db::{Design, HIER, HierRecord, LibSet, MasterRef, PlaceStatus, PortDir};
 use sc_kernel::{Ctx, try_map};
 use sc_synth::tie_output;
 use schemars::JsonSchema;
@@ -182,7 +183,10 @@ fn used_names(d: &Design) -> Result<BTreeSet<(u32, String)>, Diagnostic> {
                 .filter_map(|i| {
                     let (m, n) = row(i);
                     let text = d.name(n);
-                    text.starts_with(PREFIX).then(|| (m, text.to_owned()))
+                    sc_core::hier_name::split_leaf(text)
+                        .1
+                        .starts_with(PREFIX)
+                        .then(|| (m, text.to_owned()))
                 })
                 .collect::<Vec<_>>())
         })?;
@@ -470,10 +474,27 @@ fn apply(
     let mut counters: BTreeMap<u32, u32> = BTreeMap::new();
     let mut made: BTreeSet<InstId> = BTreeSet::new();
     let mut added = 0u64;
+    let lookup = d
+        .ext::<HierRecord>(&HIER)
+        .filter(|r| r.is_flat())
+        .map(HierRecord::scope_lookup);
     for tie in &plan.ties {
+        // In a flat design with a record the cell and its net sit in the common parent scope of
+        // its sinks (a port is at the top). A tie with no sink stays in the top scope.
+        let scope = match &lookup {
+            Some(lookup) => {
+                let sinks = tie
+                    .sinks
+                    .iter()
+                    .map(|p| d.name(*d.insts.name.get(d.pins.inst.get(p.raw()).raw())))
+                    .chain(tie.ports.iter().map(|_| ""));
+                lookup.common_scope(sinks)
+            }
+            _ => HierPath::root(),
+        };
         let k = counters.entry(tie.module.raw()).or_insert(0);
         let (name, net_name) = loop {
-            let name = format!("{PREFIX}{k}");
+            let name = scope.object(&format!("{PREFIX}{k}"));
             let net_name = format!("{name}_net");
             *k += 1;
             let m = tie.module.raw();

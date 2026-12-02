@@ -993,3 +993,78 @@ fn a_named_cell_that_a_dont_use_pattern_excludes_is_app0906_on_the_text_library(
     );
     assert_eq!(out.unwrap_err().code().as_str(), "APP0906");
 }
+
+/// Sets a hierarchy record with the scopes `paths` (parents first) on the design.
+fn record_scopes(b: &mut Built, paths: &[&str]) {
+    let mut tb = sc_db::hierarchy::TreeBuilder::default();
+    let mut rows: Vec<&str> = vec![""];
+    rows.extend_from_slice(paths);
+    for path in &rows {
+        let parent = if path.is_empty() {
+            u32::MAX
+        } else {
+            let up = path.rsplit_once('/').map_or("", |(p, _)| p);
+            u32::try_from(rows.iter().position(|r| *r == up).unwrap()).unwrap()
+        };
+        let name = path.rsplit('/').next().unwrap();
+        let (path, name) = (tb.pool.id(path), tb.pool.id(name));
+        let module = tb.pool.id("");
+        tb.insts.push(sc_db::hierarchy::HInst {
+            path,
+            name,
+            parent,
+            module,
+            def: module,
+            before_cells: 0,
+            seq: 0,
+        });
+    }
+    let rec = sc_db::HierRecord::default().with_tree(tb.finish());
+    let mut t = b.ctx.db.begin();
+    t.set_extension(Arc::new(rec)).unwrap();
+    let _ = t.commit("record");
+}
+
+/// The sorted names of the instances of `module` that have `tie_` in their local name.
+fn tie_names(b: &Built, module: ModuleId) -> Vec<String> {
+    let snap = b.ctx.db.snapshot();
+    let d = &snap.design;
+    let mut v: Vec<String> = (0..d.insts.len())
+        .filter(|&i| *d.insts.alive.get(i) && *d.insts.parent.get(i) == module)
+        .map(|i| b.ctx.db.name(*d.insts.name.get(i)).to_owned())
+        .filter(|n| n.rsplit('/').next().unwrap().starts_with("tie_"))
+        .collect();
+    v.sort();
+    v
+}
+
+/// In a flat design with a record a tie cell is named in the common parent scope of its loads;
+/// loads in two sibling scopes leave it at the top.
+#[test]
+fn a_tie_cell_is_named_in_the_common_scope_of_its_loads() {
+    let mut b = built(vec![tie("tie1", 2.0), load_cell("load")]);
+    let top = b.top;
+    record_scopes(&mut b, &["u_a", "u_a/x", "u_a/y", "u_b"]);
+    b.load(top, "u_a/x/l0", true);
+    b.load(top, "u_a/y/l1", true);
+    b.run().unwrap();
+    assert_eq!(tie_names(&b, top), ["u_a/tie_hi_0"]);
+    // Loads in two sibling scopes of the top: the tie cell stays at the top.
+    let mut b = built(vec![tie("tie1", 2.0), load_cell("load")]);
+    record_scopes(&mut b, &["u_a", "u_a/x", "u_b"]);
+    b.load(top, "u_a/x/l0", true);
+    b.load(top, "u_b/l1", true);
+    b.run().unwrap();
+    assert_eq!(tie_names(&b, top), ["tie_hi_0"]);
+}
+
+/// An escaped scope name is one segment in a tie name.
+#[test]
+fn a_tie_cell_below_an_escaped_scope_keeps_it() {
+    let mut b = built(vec![tie("tie1", 2.0), load_cell("load")]);
+    let top = b.top;
+    record_scopes(&mut b, &[r"gen_sram\[0\]"]);
+    b.load(top, r"gen_sram\[0\]/l0", true);
+    b.run().unwrap();
+    assert_eq!(tie_names(&b, top), [r"gen_sram\[0\]/tie_hi_0"]);
+}
