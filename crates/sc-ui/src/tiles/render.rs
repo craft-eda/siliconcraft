@@ -83,16 +83,32 @@ fn render(
 }
 
 /// [`render`] with the rule check layer: the bytes of its marker tile and its draw.
-#[allow(clippy::too_many_lines, reason = "one scene, set up in order")]
-fn render_with(
-    with_layer: bool,
-    hidden: &[u32],
-    selection: Option<(u32, Vec<[u32; 2]>)>,
-    drc: Option<(Vec<u8>, DrcDraw)>,
-    hier: Option<(Vec<u8>, HierDraw)>,
-    route: Option<(Vec<u8>, DrcDraw, crate::kit::overlay::heat::HeatView)>,
-) -> Option<Vec<u8>> {
-    let (device, queue) = device_or_skip()?;
+/// One step of waiting for the plan of a frame to be drawn from the tiles of its own level: every
+/// tile the view needs is known (`Plan::sharp`) and every group in `groups` has a draw from a
+/// decoded tile of the level of the plan. A frame taken before that is drawn, wholly or in part,
+/// from the stand-ins of the plan (the root or an ancestor, as the first answer is the root's),
+/// and its pixels are those of a frame in the middle of a zoom, not of the scene.
+fn settled(
+    core: &mut Core,
+    cam: &super::Camera,
+    view: [f64; 2],
+    now: f64,
+    groups: &[u16],
+) -> Option<super::Plan> {
+    core.poll(now);
+    let plan = core.plan(cam, view, 1.0, now);
+    let own = groups.iter().all(|g| {
+        plan.draws
+            .iter()
+            .any(|d| d.group == *g && d.source.z == plan.z && core.loaded(*g, d.source).is_some())
+    });
+    (plan.sharp && own).then_some(plan)
+}
+
+/// The scene of the clock tree tests: the world, the encoded layout tile (one big instance), the
+/// encoded clock tree tile (an elbow and a sink of each of two trees) and the metadata of the
+/// pyramid.
+fn scene() -> (World, Vec<u8>, Vec<u8>, ClientMeta) {
     let world = World {
         origin: [0, 0],
         log2_side: 20,
@@ -167,6 +183,20 @@ fn render_with(
         counts: Vec::new(),
         group_bytes: Vec::new(),
     };
+    (world, layout, ct, meta)
+}
+
+#[allow(clippy::too_many_lines, reason = "one scene, set up in order")]
+fn render_with(
+    with_layer: bool,
+    hidden: &[u32],
+    selection: Option<(u32, Vec<[u32; 2]>)>,
+    drc: Option<(Vec<u8>, DrcDraw)>,
+    hier: Option<(Vec<u8>, HierDraw)>,
+    route: Option<(Vec<u8>, DrcDraw, crate::kit::overlay::heat::HeatView)>,
+) -> Option<Vec<u8>> {
+    let (device, queue) = device_or_skip()?;
+    let (world, layout, ct, meta) = scene();
     let (drc_bytes, drc_draw) = drc.unzip();
     let (hier_bytes, hier_draw) = hier.unzip();
     let (route_bytes, route_draw, route_view) = match route {
@@ -208,26 +238,20 @@ fn render_with(
         scale: 0.001,
     };
     let view = [f64::from(SIZE); 2];
-    let mut plan = core.plan(&cam, view, 1.0, 0.0);
+    let mut wanted = vec![sc_tiles::PLACEMENT, CTREE_GROUP];
+    if drc_draw.is_some() {
+        wanted.push(DRC_GROUP);
+    }
+    if hier_draw.is_some() {
+        wanted.push(HIER_GROUP);
+    }
+    if route_draw.is_some() {
+        wanted.push(super::ROUTE_GROUP);
+    }
     let mut t = 0;
-    crate::testwait::until("the tiles of the groups", || {
+    let plan = crate::testwait::until("the tiles of the groups", || {
         t += 1;
-        core.poll(f64::from(t));
-        plan = core.plan(&cam, view, 1.0, f64::from(t));
-        let mut has = |g: u16| {
-            plan.draws
-                .iter()
-                .any(|d| d.group == g && core.loaded(g, d.source).is_some())
-        };
-        if has(sc_tiles::PLACEMENT)
-            && has(CTREE_GROUP)
-            && (drc_draw.is_none() || has(DRC_GROUP))
-            && (hier_draw.is_none() || has(HIER_GROUP))
-            && (route_draw.is_none() || has(super::ROUTE_GROUP))
-        {
-            return Some(());
-        }
-        None
+        settled(&mut core, &cam, view, f64::from(t), &wanted)
     });
     assert!(
         plan.draws.iter().any(|d| d.group == CTREE_GROUP),
@@ -2032,4 +2056,115 @@ fn snapshot_image_path(dark: bool) -> std::path::PathBuf {
             "snapshot-route-{}.png",
             if dark { "dark" } else { "light" }
         ))
+}
+
+/// A source that holds back every tile below the root until it is opened, as a loaded box does for
+/// the tiles that were asked after the root.
+struct Gated {
+    inner: Src,
+    open: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+}
+
+impl Gated {
+    fn wait(&self, id: TileId) {
+        if id.z > 0 {
+            let (open, changed) = &*self.open;
+            let mut g = open.lock().unwrap();
+            while !*g {
+                g = changed.wait(g).unwrap();
+            }
+        }
+    }
+}
+
+impl TileSource for Gated {
+    fn get(&self, cid: &str, group: u16, id: TileId) -> Result<Option<Vec<u8>>, String> {
+        self.wait(id);
+        self.inner.get(cid, group, id)
+    }
+    fn get_named(&self, cid: &str, group: &str, id: TileId) -> Result<Option<Vec<u8>>, String> {
+        self.wait(id);
+        self.inner.get_named(cid, group, id)
+    }
+}
+
+/// The root is the first tile to arrive, and the plan then draws it as the stand-in of the tiles of
+/// its level. A frame taken then has the pixels of a frame in the middle of a zoom, so the render
+/// tests wait for the plan to be drawn from its own tiles (`settled`): while the tiles of the level
+/// are held back the plan is not settled, though a decoded draw of every group is there, and once
+/// they arrive every draw is from the level of the plan.
+#[test]
+fn a_plan_is_not_settled_while_the_root_stands_in_for_the_tiles_of_its_level() {
+    if super::offscreen::device().is_none() {
+        eprintln!("no adapter: skipped");
+        return;
+    }
+    let (_, layout, ct, meta) = scene();
+    let open = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    let src = Gated {
+        inner: Src {
+            layout,
+            ct,
+            drc: Vec::new(),
+            hier: Vec::new(),
+            route: Vec::new(),
+        },
+        open: Arc::clone(&open),
+    };
+    let mut core = Core::new(Arc::new(src), meta, 2, 1 << 26, crate::testwait::repaint());
+    let groups = [sc_tiles::PLACEMENT, CTREE_GROUP];
+    core.set_groups(&groups);
+    core.set_ctree_build(Some(1));
+    let cam = super::Camera {
+        center: [250_000.0, 250_000.0],
+        scale: 0.001,
+    };
+    let view = [f64::from(SIZE); 2];
+    let mut t = 0;
+    // The root arrives and stands in for the tile of the level.
+    let standing = crate::testwait::until("the roots of the groups", || {
+        t += 1;
+        core.poll(f64::from(t));
+        let plan = core.plan(&cam, view, 1.0, f64::from(t));
+        groups
+            .iter()
+            .all(|g| {
+                plan.draws
+                    .iter()
+                    .any(|d| d.group == *g && core.loaded(*g, d.source).is_some())
+            })
+            .then_some(plan)
+    });
+    assert!(standing.z > 0, "the view is below the root");
+    assert!(!standing.sharp, "the tiles of the level are held back");
+    // Each group has a decoded draw (what the render tests waited for) and the draws are the
+    // stand-ins from the root, and the plan is not settled.
+    assert!(
+        standing.draws.iter().all(|d| d.source.z == 0),
+        "{:?}",
+        standing.draws
+    );
+    assert!(
+        settled(&mut core, &cam, view, 1000.0, &groups).is_none(),
+        "a frame of the stand-in is not taken"
+    );
+    {
+        let (flag, changed) = &*open;
+        *flag.lock().unwrap() = true;
+        changed.notify_all();
+    }
+    let plan = crate::testwait::until("the tiles of the level", || {
+        t += 1;
+        settled(&mut core, &cam, view, f64::from(t), &groups)
+    });
+    assert!(plan.sharp);
+    for g in groups {
+        assert!(
+            plan.draws
+                .iter()
+                .filter(|d| d.group == g)
+                .all(|d| d.source.z == plan.z),
+            "group {g}: every draw is from the level of the plan"
+        );
+    }
 }
