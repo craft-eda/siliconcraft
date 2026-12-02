@@ -169,6 +169,8 @@ pub(crate) const PASS_AFTER: Code = Code::error("APP0052");
 pub(crate) const PASS_GATE: Code = Code::error("APP0054");
 /// A command stamped `sc-app` is not one of the commands `sc-app` may register.
 pub(crate) const COMMAND_OWNER: Code = Code::error("APP0055");
+/// A pass declares an input kind that is no op kind of its IR.
+pub(crate) const PASS_INPUT_KIND: Code = Code::error("APP0057");
 /// A pass id is the name of an anchor or of a unit kind.
 pub(crate) const PASS_ID_RESERVED: Code = Code::error("APP0053");
 
@@ -840,6 +842,11 @@ pub const CODES: &[CodeInfo] = &[
         code: PASS_GATE,
         summary: "the enable knob of a pass is not a boolean knob that the pass declares",
         explanation: "`PassMeta::gate` names the knob that switches a pass on, and a pipeline names the pass if and only if the knob is on. The knob must exist, be boolean, be declared among the knobs of the pass and be one that other commands replay. The message names the command, the pass and the knob. Severity: error.",
+    },
+    CodeInfo {
+        code: PASS_INPUT_KIND,
+        summary: "a pass declares an input kind that is no op kind of its IR",
+        explanation: "`PassMeta::input_kinds` lists the op kinds that a pass needs in its subject, and the runner skips the pass when the subject holds none of them. A name that is no op kind of the IR of the pass would never match, so the pass would be skipped or run by accident; only the Word IR has op kinds to name, so a pass on another IR declares none. The message names the command, the pass and the kind. Severity: error.",
     },
     CodeInfo {
         code: COMMAND_OWNER,

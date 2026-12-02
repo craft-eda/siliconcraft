@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::{Diagnostic, Location, Severity};
 use sc_db::LibSet;
-use sc_word::{ValueId, WModuleId, WordIr};
+use sc_word::{Anchor, OpKind, ValueId, WModuleId, WordIr};
 
 use crate::codes::RTL0303;
 use crate::constructs::lookup;
@@ -443,6 +443,25 @@ pub fn lower_counted(
             all.extend(fold.finish());
             sort_diags(&mut all);
             Err(all)
+        }
+    }
+}
+
+/// Gives every `undef` op an anchor: its number among the `undef` ops of its module, in creation
+/// order, so the number is unique in the module and does not depend on a thread count. The
+/// command `elaborate` calls it on the result of the lowering before the passes and the frozen
+/// copy of the Word IR, so the working and the frozen value hold equal anchors. The lowering
+/// itself leaves the IR unanchored. The scan is one read of the kind of each op, small against the
+/// lowering that made them.
+pub fn anchor_undefs(ir: &mut WordIr) {
+    for m in ir.modules() {
+        let mut next = 0u32;
+        for op in ir.ops_of(m) {
+            if ir.op_kind(op) == OpKind::Undef
+                && ir.set_op_anchor(op, Some(Anchor::source(next))).is_ok()
+            {
+                next += 1;
+            }
         }
     }
 }

@@ -143,15 +143,24 @@ impl Printer<'_> {
                 .collect();
             let _ = write!(out, " : {}", types.join(", "));
         }
+        self.tags(op, out);
+        if let Some(s) = ir.op_span(op) {
+            loc(s.file, s.start, s.end, out);
+        }
+        out.push('\n');
+    }
+
+    /// The region tag and the anchor of an op, each preceded by a space.
+    fn tags(&self, op: OpId, out: &mut String) {
+        let ir = self.ir;
         if let Some(r) = ir.op_dp_region(op)
             && let Some(k) = self.regions.get(&r.raw())
         {
             region_tag(*k, out);
         }
-        if let Some(s) = ir.op_span(op) {
-            loc(s.file, s.start, s.end, out);
+        if let Some(a) = ir.op_anchor(op) {
+            let _ = write!(out, " anchor {a}");
         }
-        out.push('\n');
     }
 
     /// The callee, the instance name and the arguments of an `inst`.

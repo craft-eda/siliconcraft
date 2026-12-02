@@ -238,8 +238,10 @@ fn finish(
     check()?;
     // The hold multiplexers and constant reset branches become register controls, checked by
     // the runner against the Word IR of the frontend, before the copy is frozen.
+    let mut word = lowered.ir;
+    sc_frontend::lower::anchor_undefs(&mut word);
     let mut subject = WordSubject {
-        ir: lowered.ir,
+        ir: word,
         regions: design.dp_regions.clone(),
         onehot_conflicts: onehot,
     };
@@ -357,7 +359,8 @@ fn finish(
                         .with(sc_word::FoldFlag::SubCompare, rules)
                         .with(sc_word::FoldFlag::AddEq, rules)
                         .with(sc_word::FoldFlag::AddEqShared, switches.add_eq_shared)
-                        .with(sc_word::FoldFlag::AddUlt, rules),
+                        .with(sc_word::FoldFlag::AddUlt, rules)
+                        .with(sc_word::FoldFlag::NoUndefArm, !switches.canonicalize_undef),
                 );
                 if let Err(e) = run_pass(&mut ctx.env, &mut canon, &mut subject, &WordRefinement) {
                     diags.push(e);
@@ -472,6 +475,7 @@ fn finish(
     // The relations of an earlier run name registers of the old design.
     t.remove_extension(&sc_synth::SEQ_RELATIONS);
     t.remove_extension(&sc_synth::EQUIV_RECORD);
+    t.remove_extension(&sc_word::UNDEF_RECORDS);
     let _ = t.commit("elaborate");
     for d in diags {
         ctx.env.emit(d);
@@ -760,6 +764,67 @@ mod tests {
         let d = c.db.snapshot().design;
         assert!(d.ext::<WordIr>(&WORD).is_none());
         assert!(d.ext::<WordIr>(&WORD_GOLDEN).is_none());
+    }
+
+    /// Two modules that each drive an output with an unknown value of a four-state type, so the
+    /// lowering makes an `undef` op in each.
+    fn with_undefs() -> slang::Elaborated {
+        let mut ex = ExBuilder::new();
+        let bit4 = ex.bits(1, false, true);
+        let mut leaf = ex.module("a");
+        let out = leaf.output("y", bit4);
+        let (lhs, rhs) = (leaf.refv(out), leaf.xconst(bit4, "0", "1", "0"));
+        leaf.assign(lhs, rhs);
+        let callee = leaf.done();
+        let mut top = ex.module("top");
+        let (o1, o2) = (top.output("y", bit4), top.output("z", bit4));
+        let (rin, rout) = (top.refv(o1), top.refv(o2));
+        top.inst("u", callee, &[Some(rin)]);
+        let x = top.xconst(bit4, "0", "1", "0");
+        top.assign(rout, x);
+        top.done();
+        slang::Elaborated {
+            exchange: ex.finish(&[1]),
+            diags: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn elaborate_anchors_every_undef_before_the_frozen_copy_and_drops_old_records() {
+        let mut c = ctx();
+        // The records of an earlier run name ops of the old design.
+        let mut t = c.db.begin();
+        t.set_extension(Arc::new(sc_word::UndefRecords::default()))
+            .unwrap();
+        let _ = t.commit("old records");
+        finish(&mut c, with_undefs(), b"bundle", &[], &|| Ok(())).unwrap();
+        let d = c.db.snapshot().design;
+        assert!(
+            d.ext::<sc_word::UndefRecords>(&sc_word::UNDEF_RECORDS)
+                .is_none()
+        );
+        let work = d.ext::<WordIr>(&WORD).unwrap();
+        let golden = d.ext::<WordIr>(&WORD_GOLDEN).unwrap();
+        let mut undefs = 0;
+        for m in work.modules() {
+            let mut bases = Vec::new();
+            for op in work.ops_of(m) {
+                let anchor = work.op_anchor(op);
+                if work.op_kind(op) == sc_word::OpKind::Undef {
+                    undefs += 1;
+                    bases.push(anchor.expect("a live undef has an anchor").base);
+                } else {
+                    assert_eq!(anchor, None, "{op}");
+                }
+                // The frozen copy holds the same anchor on the same op.
+                assert_eq!(golden.op_anchor(op), anchor, "{op}");
+            }
+            let n = bases.len();
+            bases.sort_unstable();
+            bases.dedup();
+            assert_eq!(bases.len(), n, "a base is used twice in a module");
+        }
+        assert!(undefs >= 2, "the exchange made {undefs} undef ops");
     }
 
     /// The code of a source text: comments and the contents of string and char literals become

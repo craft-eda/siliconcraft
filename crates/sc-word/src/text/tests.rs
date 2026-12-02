@@ -1178,3 +1178,34 @@ fn a_vector_mark_on_a_wide_port_is_wrd0109() {
         bad.message
     );
 }
+
+#[test]
+fn an_anchor_the_reader_cannot_keep_is_a_syntax_error() {
+    let text =
+        |tail: &str| format!("sc.word 1\nmodule \"m\" {{\n  %0 = undef : i1 anchor {tail}\n}}\n");
+    // The base is below 4294967295 and the number of a padding op is below 2147483648.
+    for (tail, at, msg) in [
+        (
+            "4294967295",
+            "4294967295",
+            "the base of an anchor is below 4294967295",
+        ),
+        (
+            "1 pad 2147483648",
+            "2147483648",
+            "the number of a padding op is below 2147483648",
+        ),
+    ] {
+        check(&text(tail), "WRD0201", at, msg);
+    }
+    // The limits themselves read, and so does every form of a leaf.
+    for ok in ["4294967294", "0 high", "0 op", "0 pad 2147483647"] {
+        assert!(parse_text_ok(&text(ok)), "{ok}");
+    }
+}
+
+fn parse_text_ok(text: &str) -> bool {
+    let mut db = Db::new();
+    let mut txn = db.begin();
+    parse(text, "t.wir", &mut txn).is_ok()
+}

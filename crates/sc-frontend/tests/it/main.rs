@@ -1,5 +1,6 @@
 //! The integration tests of `sc-frontend`: one binary, one module per former test file.
 
+mod anchor;
 mod fixtures;
 mod fold;
 mod lower;

@@ -84,6 +84,15 @@ pub trait Subject: Clone {
     /// `API0003` for a knob that is missing or has a bad value.
     fn self_check(knobs: &KnobValues) -> Result<SelfCheck, Diagnostic>;
 
+    /// Whether the subject holds an op of one of `kinds` (the names of op kinds of its IR). The
+    /// runner asks it for a pass that declares `PassMeta::input_kinds`, and does not run the
+    /// pass when the answer is no. The default says yes, so a subject that does not answer
+    /// never skips a pass. An implementation scans in parallel per unit of the subject and
+    /// answers the same at any thread count.
+    fn holds_kinds(&self, _kinds: &[&str]) -> bool {
+        true
+    }
+
     /// The value the runner keeps as the input of a pass, for the check and for a restore.
     /// A subject whose clone is the whole input keeps the default, a clone. A subject that
     /// edits a store with a journal (the netlist in the database) pins the journal here, so
@@ -273,6 +282,8 @@ pub struct PassReport {
     pub work: u64,
     /// The number of units the pass changed ([`Subject::touched`]), `None` when not known.
     pub touched: Option<usize>,
+    /// The pass did not run: the subject holds none of its `PassMeta::input_kinds`.
+    pub skipped: bool,
 }
 
 /// The most mismatches a failed check reports.
@@ -298,6 +309,16 @@ where
     C: Check<S, S, Evidence = P::Evidence>,
 {
     let meta = pass.meta();
+    if !meta.input_kinds.is_empty() && !subject.holds_kinds(meta.input_kinds) {
+        // Nothing to do: no run, no metric, no event.
+        return Ok(PassReport {
+            pass: meta.name,
+            patterns: 0,
+            work: 0,
+            touched: Some(0),
+            skipped: true,
+        });
+    }
     let codes = S::codes();
     let self_check = S::self_check(&env.knobs)?;
     env.job.check()?;
@@ -512,6 +533,7 @@ where
         patterns,
         work,
         touched: touched.map(|u| u.len()),
+        skipped: false,
     })
 }
 

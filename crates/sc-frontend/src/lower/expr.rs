@@ -36,7 +36,6 @@ use crate::exchange::model::{
 
 type R<T> = Result<T, Diagnostic>;
 
-pub(crate) mod affine;
 pub(crate) mod support;
 
 /// A packed type.
@@ -1536,7 +1535,7 @@ fn build_select(cx: &mut Cx<'_>, s: &Sel<'_>, args: &[ValueId]) -> R<ValueId> {
 const TREE_BITS: u32 = 16;
 
 /// A select of single bits with a computed start `st` as a balanced `mux` tree on the bits of
-/// the value `x` below the affine form `c * x + d` of the start ([`affine::affine`]): one leaf
+/// the value `x` below the affine form `c * x + d` of the start ([`sc_word::affine::affine`]): one leaf
 /// per value of `x`, the bits of the padded base at that start when the start is in the window
 /// `[lo_w, hi_w]` of valid starts, else the out-of-range value. `None` when `x` is wider than
 /// [`TREE_BITS`] or the tree (leaves times bits) costs no less than the shift (bits of the
@@ -1556,7 +1555,7 @@ fn start_tree(
     (n_w, t): (u32, Ty),
 ) -> R<Option<ValueId>> {
     let span = s.span;
-    let f = affine::affine(cx, st, signed);
+    let f = sc_word::affine::affine(cx.ir, st, signed);
     let xw = width(cx, f.x);
     if f.c == 0 || xw > TREE_BITS {
         return Ok(None);
@@ -1573,7 +1572,7 @@ fn start_tree(
     let mut out: Option<ValueId> = None;
     let mut level = Vec::with_capacity(usize::try_from(leaves).unwrap_or(0));
     for u in 0..leaves {
-        let xv = f.x_of_bits(cx, u128::from(u));
+        let xv = f.x_of_bits(cx.ir, u128::from(u));
         let sv = f.c.checked_mul(xv).and_then(|m| m.checked_add(f.d));
         let leaf = match sv {
             Some(sv) if (lo_w..=hi_w).contains(&sv) => {

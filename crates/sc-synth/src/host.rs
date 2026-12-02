@@ -25,7 +25,7 @@
 //!   patterns) and `dont_use`.
 //! - Options. The options of a pass are the knobs of the pipeline text: `canonicalize` takes
 //!   one boolean for each compare rule (`arms`, `decoders`, `min_max`, `sub_compare`, `add_eq`,
-//!   `add_eq_shared`, `add_ult`; the rules `const_fold` to `or_eq_ult` have none) and `narrow`
+//!   `add_eq_shared`, `add_ult`, and `undef`, which is on by default and off turns the rule `undef_arm` off; the rules `const_fold` to `or_eq_ult` have none) and `narrow`
 //!   takes `facts`; `lower` takes `controls` (every register control stays on its flop, whatever the library);
 //!   `clock_gating` takes `min_width`, `implication`, `implication_conflicts` and
 //!   `max_candidates` (the knobs `synth.clock_gating.*`); `logic_opt` takes the knobs `logic_opt.*` as options (the native engine, no worker) and `dont_use`. Another option, or a value of another type, is `SYN1504`.
@@ -36,6 +36,7 @@
 //! - Cost. One run reads the text, runs the passes one after the other (each in parallel inside)
 //!   and prints; nothing here loops over modules times the design.
 
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use sc_api::diag::{Code, Diagnostic};
@@ -46,7 +47,10 @@ use sc_db::{Db, DpRegionTable, LibSet};
 use sc_kernel::{Env, fail_in};
 use sc_pass::{IrKind, Item, PassMeta, PassSpec, Pipeline, run_pass, run_transition};
 use sc_sat::SatKnobs;
-use sc_word::{FactRule, FoldFlag, FoldMutation, FoldOpts, NarrowRule, NumberFault, WordIr};
+use sc_word::{
+    FactRule, FoldFlag, FoldMutation, FoldOpts, NarrowRule, NumberFault, UndefRecord, UndefRecords,
+    WordIr,
+};
 
 use crate::clock_gating::{ClockGateOpts, ClockGateRefinement, ClockGating};
 use crate::codes::{
@@ -124,6 +128,7 @@ const FOLD_MUTATIONS: &[(&str, FoldMutation)] = &[
     ("onehot_same_first", FoldMutation::OnehotSameFirst),
     ("onehot_same_unproved", FoldMutation::OnehotSameUnproved),
     ("onehot_pair_swap", FoldMutation::OnehotPairSwap),
+    ("undef_on", FoldMutation::UndefOn),
 ];
 
 impl Mutation {
@@ -248,6 +253,9 @@ pub struct WordText {
     db: Db,
     /// The Word IR.
     pub ir: WordIr,
+    /// The undef records that the passes of [`run_word`] wrote (the merges of `gvn`), one run
+    /// for each pass that wrote any. Not part of the text of the IR.
+    pub undef: UndefRecords,
 }
 
 impl WordText {
@@ -260,13 +268,28 @@ impl WordText {
         let mut txn = db.begin();
         let (ir, _) = sc_word::text::parse(text, file, &mut txn)?;
         let _ = txn.commit("pass.word");
-        Ok(WordText { db, ir })
+        Ok(WordText {
+            db,
+            ir,
+            undef: UndefRecords::default(),
+        })
     }
 
     /// The canonical text of the IR.
     #[must_use]
     pub fn print(&self) -> String {
         sc_word::text::print(&self.ir, &self.db.snapshot().design)
+    }
+
+    /// The text of the IR followed by the undef records, one line each (`// undef: <module>
+    /// anchor <anchor> = <value>`), for the pass tests.
+    #[must_use]
+    pub fn print_with_records(&self) -> String {
+        let mut out = self.print();
+        for r in self.undef.rows() {
+            let _ = writeln!(out, "{r}");
+        }
+        out
     }
 
     /// The database that holds the regions of the text, for a host that runs passes which read
@@ -452,6 +475,33 @@ pub const WORD_PASSES: &[PassMeta] = &[
     Lower::META,
 ];
 
+fn canonicalize_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Diagnostic> {
+    let mut opts = FoldOpts::all();
+    for (k, v) in &spec.options {
+        // `undef` is the one option with the inverted sense: off turns the rule
+        // `undef_arm` off.
+        if k == "undef" {
+            opts = opts.with(FoldFlag::NoUndefArm, !bool_option(spec, k, v)?);
+            continue;
+        }
+        let Some((_, flag)) = FLAGS.iter().find(|(n, _)| n == k) else {
+            return Err(err(
+                SYN1504,
+                format!(
+                    "column {}: `canonicalize` has no option `{k}`; the options are {}, undef",
+                    spec.column,
+                    FLAGS.iter().map(|f| f.0).collect::<Vec<_>>().join(", ")
+                ),
+            ));
+        };
+        opts = opts.with(*flag, bool_option(spec, k, v)?);
+    }
+    if let Some(Mutation::Fold(m)) = mutation {
+        opts = opts.mutated(m);
+    }
+    Ok(WordPass::Canonicalize(Canonicalize::with(opts)))
+}
+
 fn word_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Diagnostic> {
     match spec.name.as_str() {
         n if n == FfExtract::META.name => {
@@ -462,26 +512,7 @@ fn word_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Di
             }
             Ok(WordPass::FfExtract(p))
         }
-        n if n == Canonicalize::META.name => {
-            let mut opts = FoldOpts::all();
-            for (k, v) in &spec.options {
-                let Some((_, flag)) = FLAGS.iter().find(|(n, _)| n == k) else {
-                    return Err(err(
-                        SYN1504,
-                        format!(
-                            "column {}: `canonicalize` has no option `{k}`; the options are {}",
-                            spec.column,
-                            FLAGS.iter().map(|f| f.0).collect::<Vec<_>>().join(", ")
-                        ),
-                    ));
-                };
-                opts = opts.with(*flag, bool_option(spec, k, v)?);
-            }
-            if let Some(Mutation::Fold(m)) = mutation {
-                opts = opts.mutated(m);
-            }
-            Ok(WordPass::Canonicalize(Canonicalize::with(opts)))
-        }
+        n if n == Canonicalize::META.name => canonicalize_pass(spec, mutation),
         n if n == WidthReduce::META.name => {
             let mut p = WidthReduce::default();
             for (k, v) in &spec.options {
@@ -694,6 +725,19 @@ pub fn run_word(
         ));
     }
     text.ir = subject.ir;
+    for p in &list {
+        if let WordPass::Gvn(g) = p
+            && !g.records.is_empty()
+        {
+            let run = text.undef.next_run();
+            let rows: Vec<UndefRecord> = g
+                .records
+                .iter()
+                .map(|r| UndefRecord { run, ..r.clone() })
+                .collect();
+            text.undef = text.undef.appended(&rows);
+        }
+    }
     Ok(())
 }
 

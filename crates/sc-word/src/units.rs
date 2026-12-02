@@ -15,7 +15,7 @@ use sc_db::Column;
 use crate::ir::WordIr;
 
 /// The columns, in the order of their numbers.
-pub const COLUMNS: [&str; 26] = [
+pub const COLUMNS: [&str; 27] = [
     "args_value",
     "consts_words",
     "modules_alive",
@@ -27,6 +27,7 @@ pub const COLUMNS: [&str; 26] = [
     "ops_kind",
     "ops_module",
     "ops_dp_region",
+    "ops_anchor",
     "ops_results",
     "ops_span",
     "ops_span_file",
@@ -89,6 +90,7 @@ impl WordIr {
         a.col(&n.ops_kind, &s.ops_kind);
         a.col(&n.ops_module, &s.ops_module);
         a.col(&n.ops_dp_region, &s.ops_dp_region);
+        a.col(&n.ops_anchor, &s.ops_anchor);
         a.col(&n.ops_results, &s.ops_results);
         a.col(&n.ops_span, &s.ops_span);
         a.col(&n.ops_span_file, &s.ops_span_file);

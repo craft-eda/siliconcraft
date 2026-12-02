@@ -95,6 +95,11 @@ macro_rules! sections {
                 doc: "Per op: 1 when live, 0 when killed.",
             },
             SectionDoc {
+                name: concat!($p, ".ops.anchor"),
+                kind: ElemKind::U32x2,
+                doc: "Per op: its anchor [base, leaf code], or [u32::MAX, 0] for none; the code is 0 for a source op, 1 for the high index padding, 2 for an anchored undef op and 3 plus d for the padding op d.",
+            },
+            SectionDoc {
                 name: concat!($p, ".ops.args"),
                 kind: ElemKind::U32x2,
                 doc: "Per op: [start, count] of its operands in the operand pool.",
@@ -195,19 +200,20 @@ const MODULES_ALIVE: usize = 11;
 const MODULES_LIBRARY: usize = 12;
 const MODULES_NAME: usize = 13;
 const OPS_ALIVE: usize = 14;
-const OPS_ARGS: usize = 15;
-const OPS_ATTR: usize = 16;
-const OPS_DP_REGION: usize = 17;
-const OPS_KIND: usize = 18;
-const OPS_MODULE: usize = 19;
-const OPS_RESULTS: usize = 20;
-const OPS_SPAN: usize = 21;
-const OPS_SPAN_FILE: usize = 22;
-const STRINGS_BYTES: usize = 23;
-const STRINGS_OFFSETS: usize = 24;
-const VALUES_ELEM: usize = 25;
-const VALUES_OP: usize = 26;
-const VALUES_WIDTH: usize = 27;
+const OPS_ANCHOR: usize = 15;
+const OPS_ARGS: usize = 16;
+const OPS_ATTR: usize = 17;
+const OPS_DP_REGION: usize = 18;
+const OPS_KIND: usize = 19;
+const OPS_MODULE: usize = 20;
+const OPS_RESULTS: usize = 21;
+const OPS_SPAN: usize = 22;
+const OPS_SPAN_FILE: usize = 23;
+const STRINGS_BYTES: usize = 24;
+const STRINGS_OFFSETS: usize = 25;
+const VALUES_ELEM: usize = 26;
+const VALUES_OP: usize = 27;
+const VALUES_WIDTH: usize = 28;
 
 fn load_working(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
     load(r, &WORD, Role::Working)
@@ -239,6 +245,9 @@ fn load(
     let modules_library = r.column(n(MODULES_LIBRARY), flag)?;
     let modules_name = r.column(n(MODULES_NAME), Some::<u32>)?;
     let ops_alive = Counted::from_column(r.column(n(OPS_ALIVE), flag)?);
+    let ops_anchor = r.column(n(OPS_ANCHOR), |w: [u32; 2]| {
+        crate::undef::Anchor::words_valid(w).then_some(w)
+    })?;
     let ops_args = r.column(n(OPS_ARGS), Some::<[u32; 2]>)?;
     let ops_attr = r.column(n(OPS_ATTR), Some::<[u32; 2]>)?;
     let ops_dp_region = r.dp_region_tags(n(OPS_DP_REGION))?;
@@ -268,6 +277,7 @@ fn load(
     ])?;
     let n_ops = r.same_len(&[
         (n(OPS_ALIVE), ops_alive.len()),
+        (n(OPS_ANCHOR), ops_anchor.len()),
         (n(OPS_ARGS), ops_args.len()),
         (n(OPS_ATTR), ops_attr.len()),
         (n(OPS_DP_REGION), ops_dp_region.len()),
@@ -521,6 +531,7 @@ fn load(
         modules_library,
         modules_name,
         ops_alive,
+        ops_anchor,
         ops_args,
         ops_attr,
         ops_kind,
@@ -602,6 +613,7 @@ impl Extension for WordIr {
             RawSection::mapped(n(OPS_ALIVE), ElemKind::U8, &self.ops_alive, |b| {
                 u8::from(*b)
             }),
+            RawSection::pod(n(OPS_ANCHOR), ElemKind::U32x2, &self.ops_anchor),
             RawSection::pod(n(OPS_ARGS), ElemKind::U32x2, &self.ops_args),
             RawSection::pod(n(OPS_ATTR), ElemKind::U32x2, &self.ops_attr),
             RawSection::dp_region_tags(n(OPS_DP_REGION), &self.ops_dp_region),

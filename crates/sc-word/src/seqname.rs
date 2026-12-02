@@ -18,7 +18,8 @@
 //! names `q[0]` to `q[3]`; `s.f[3:0],s.g` names five bits.
 //!
 //! [`bit_count`] checks a name and counts its bits without building them, [`bit_names`] lists
-//! them, and [`overlap`] finds two names of one module that share a bit.
+//! them, [`element_name`] names a run of them, and [`overlap`] finds two names of one module
+//! that share a bit.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -177,6 +178,111 @@ pub fn bit_names(name: &str, width: u32) -> Option<Vec<String>> {
     Some(out)
 }
 
+/// The index ranges, by position in each dimension, of the boxes that cover the positions
+/// `[a, b)` of a row-major enumeration over `dims` (the last dimension fastest), in order. A
+/// box is one `(first, last)` pair of positions per dimension. `a < b <= product(dims)`.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "a and b bound the run, r the rows, x and y the sub-run"
+)]
+fn boxes(dims: &[u64], a: u64, b: u64) -> Vec<Vec<(u64, u64)>> {
+    let Some((&first, rest)) = dims.split_first() else {
+        return vec![Vec::new()];
+    };
+    if rest.is_empty() {
+        return vec![vec![(a, b - 1)]];
+    }
+    let stride: u64 = rest.iter().product();
+    let (ra, rb) = (a / stride, (b - 1) / stride);
+    debug_assert!(rb < first);
+    let row = |r0: u64, r1: u64, sub: Option<(u64, u64)>| -> Vec<Vec<(u64, u64)>> {
+        match sub {
+            Some((x, y)) => boxes(rest, x, y)
+                .into_iter()
+                .map(|mut v| {
+                    v.insert(0, (r0, r1));
+                    v
+                })
+                .collect(),
+            None => vec![
+                std::iter::once((r0, r1))
+                    .chain(rest.iter().map(|d| (0, d - 1)))
+                    .collect(),
+            ],
+        }
+    };
+    if ra == rb {
+        let whole = a.is_multiple_of(stride) && b.is_multiple_of(stride);
+        return row(
+            ra,
+            ra,
+            (!whole).then_some((a % stride, (b - 1) % stride + 1)),
+        );
+    }
+    let mut out = Vec::new();
+    let head_full = a.is_multiple_of(stride);
+    let tail_full = b.is_multiple_of(stride);
+    if !head_full {
+        out.extend(row(ra, ra, Some((a % stride, stride))));
+    }
+    let (m0, m1) = (
+        if head_full { ra } else { ra + 1 },
+        if tail_full { rb } else { rb - 1 },
+    );
+    if m0 <= m1 {
+        out.extend(row(m0, m1, None));
+    }
+    if !tail_full {
+        out.extend(row(rb, rb, Some((0, b - rb * stride))));
+    }
+    out
+}
+
+/// The name of the `width` bits from bit `lo` (least significant bit first) of the bits that
+/// `name` names, or `None` when `name` is not a name or the run is empty or reaches past its
+/// bits. The result names exactly those bits, in the same order: `bit_names` of the result is
+/// the run of `bit_names` of `name`. A run that does not fit in one selector is several
+/// pieces, the most significant first. This is the name of the register that holds one
+/// element of an array register named `name`: for `m[3:0][7:0]`, `lo = 16` and `width = 8` give
+/// `m[2][7:0]`.
+#[must_use]
+#[allow(
+    clippy::many_single_char_names,
+    reason = "a and b bound the run in the order of the pieces, x and y cut it per piece"
+)]
+pub fn element_name(name: &str, lo: u32, width: u32) -> Option<String> {
+    let total = bit_count(name)?;
+    let (lo, width) = (u64::from(lo), u64::from(width));
+    if width == 0 || lo.checked_add(width)? > total {
+        return None;
+    }
+    // The run in the order of the pieces, the most significant bit first.
+    let (a, b) = (total - lo - width, total - lo);
+    let mut out: Vec<String> = Vec::new();
+    let mut start = 0u64;
+    for p in pieces(name)? {
+        let dims: Vec<u64> = p.sels.iter().map(|s| s.len()).collect();
+        let n: u64 = dims.iter().product();
+        let (x, y) = (a.max(start), b.min(start + n));
+        if x < y {
+            for bx in boxes(&dims, x - start, y - start) {
+                let mut piece = p.prefix.to_owned();
+                for (s, (k0, k1)) in p.sels.iter().zip(bx) {
+                    let (i0, i1) = (s.at(k0), s.at(k1));
+                    let _ = if k0 == k1 {
+                        write!(piece, "[{i0}]")
+                    } else {
+                        write!(piece, "[{i0}:{i1}]")
+                    };
+                }
+                out.push(piece);
+            }
+        }
+        start += n;
+    }
+    Some(out.join(","))
+}
+
 /// The boxes of the names with one prefix and one number of selectors.
 #[derive(Default)]
 struct Bucket {
@@ -250,6 +356,62 @@ mod tests {
 
     fn names(name: &str, width: u32) -> Vec<String> {
         bit_names(name, width).unwrap()
+    }
+
+    #[test]
+    fn an_element_name_names_the_run_it_was_cut_from() {
+        let all = [
+            "m[3:0][7:0]",
+            "m[0:3][0:7]",
+            "q[7:0]",
+            "q",
+            "a,b[2:0],c[0:3]",
+            "m[1][7:6],m[0][1:0]",
+        ];
+        for name in all {
+            let total = u32::try_from(bit_count(name).unwrap()).unwrap();
+            let whole = names(name, total);
+            for lo in 0..total {
+                for w in 1..=(total - lo) {
+                    let e = element_name(name, lo, w)
+                        .unwrap_or_else(|| panic!("{name} lo {lo} width {w}"));
+                    assert_eq!(
+                        names(&e, w),
+                        whole[lo as usize..(lo + w) as usize],
+                        "{name} lo {lo} width {w} gave {e}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_element_of_an_array_name_is_one_selector_per_row() {
+        assert_eq!(
+            element_name("mem[0:15][7:0]", 0, 8).unwrap(),
+            "mem[15][7:0]"
+        );
+        assert_eq!(
+            element_name("mem[0:15][7:0]", 8, 8).unwrap(),
+            "mem[14][7:0]"
+        );
+        assert_eq!(element_name("m[3:0][7:0]", 16, 8).unwrap(), "m[2][7:0]");
+        assert_eq!(element_name("q", 0, 1).unwrap(), "q");
+        // A run over a row boundary is two pieces, the upper one first.
+        assert_eq!(
+            element_name("m[3:0][7:0]", 4, 8).unwrap(),
+            "m[1][3:0],m[0][7:4]"
+        );
+        // Whole rows are one selector.
+        assert_eq!(element_name("m[3:0][7:0]", 8, 16).unwrap(), "m[2:1][7:0]");
+    }
+
+    #[test]
+    fn an_element_name_refuses_what_is_no_run() {
+        assert_eq!(element_name("m[3:0][7:0]", 0, 0), None);
+        assert_eq!(element_name("m[3:0][7:0]", 30, 3), None);
+        assert_eq!(element_name("m[3:0][7:0]", u32::MAX, 2), None);
+        assert_eq!(element_name("", 0, 1), None);
     }
 
     #[test]

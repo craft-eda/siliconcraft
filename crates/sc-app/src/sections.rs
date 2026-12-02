@@ -38,6 +38,7 @@ pub fn section_registry() -> SectionRegistry {
         &sc_synth::MAP_RECORD,
         &sc_synth::SEQ_RELATIONS,
         &sc_synth::TOPS,
+        &sc_word::UNDEF_RECORDS,
     ] {
         reg.register(def)
             .expect("the extension definitions of this build are valid");
@@ -80,6 +81,7 @@ mod tests {
                 "slang.bundle",
                 "tap",
                 "tops",
+                "undef_records",
                 "word",
                 "word.golden"
             ]

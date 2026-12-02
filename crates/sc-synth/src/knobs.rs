@@ -286,6 +286,11 @@ sc_api::knobs! {
         /// canonical compares of the Word IR. Off, the pass is not in the default pipeline,
         /// and a pipeline that names it is `APP0120`.
         canonicalize: bool = true, any, proposed, experimental, semantic;
+        /// The rule `undef_arm` of `canonicalize`: a free value that only one select reads takes
+        /// the value of the other arm. Off, the free value stays, as the padding of an expansion
+        /// must until the check has read its record. (The name is not `canonicalize.undef`:
+        /// the knob `synth.word.canonicalize` is a leaf, and a leaf cannot be a prefix.)
+        canonicalize_undef: bool = true, any, proposed, experimental, semantic;
         /// Specialise the arms of a select under its condition where the clone joins a compare
         /// that the module has (rule 6 of `canonicalize`).
         arm_specialise: bool = true, any, proposed, experimental, semantic;

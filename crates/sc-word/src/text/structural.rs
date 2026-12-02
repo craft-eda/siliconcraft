@@ -161,6 +161,9 @@ impl WordIr {
                     region,
                     self.op_span(op),
                 );
+                if let Some(a) = self.op_anchor(op) {
+                    out.ops_anchor.set(new_op.raw(), a.words());
+                }
                 op_map.insert(op.raw(), new_op);
             }
             // The wires: the inout ports and the entries, with the instances of the copy.

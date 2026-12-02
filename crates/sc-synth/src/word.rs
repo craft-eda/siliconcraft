@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
 use sc_db::DpRegionTable;
-use sc_kernel::{Env, TaskKey};
+use sc_kernel::{Env, TaskKey, try_map_costed};
 use sc_word::{
     Bits, Evaluator, OpId, OpKind, ResetKind, StrId, Val, ValueId, VerifyOptions, WModuleId,
     WordIr, memory_next, refines, reg_next, verify,
@@ -106,6 +106,49 @@ impl Subject for WordSubject {
             "a column is missing from changed_units"
         );
         Some(units)
+    }
+
+    /// Whether a live op of a module that is no library has one of the kinds, named as the text
+    /// form names them. One scan per module, in parallel and costed by the op count; the answer
+    /// is the same at any thread count. A name that is no op kind says yes: the pass runs
+    /// rather than being skipped for a misspelt name (`sc-app` refuses such a name in a
+    /// `PassMeta`, `APP0057`).
+    fn holds_kinds(&self, kinds: &[&str]) -> bool {
+        let text = |k: OpKind| {
+            let n = k.name();
+            n.strip_prefix("word.").unwrap_or(n)
+        };
+        if kinds
+            .iter()
+            .any(|k| !OpKind::ALL.iter().any(|o| text(*o) == *k))
+        {
+            return true;
+        }
+        let want: Vec<OpKind> = OpKind::ALL
+            .iter()
+            .copied()
+            .filter(|k| kinds.contains(&text(*k)))
+            .collect();
+        let modules: Vec<WModuleId> = self
+            .ir
+            .modules()
+            .into_iter()
+            .filter(|m| !self.ir.is_library(*m))
+            .collect();
+        let found = try_map_costed(
+            &modules,
+            |m| self.ir.ops_of(*m).len() as u64,
+            |_, m| {
+                Ok(self
+                    .ir
+                    .ops_of(*m)
+                    .into_iter()
+                    .any(|op| want.contains(&self.ir.op_kind(op))))
+            },
+        );
+        // A scan that fails (a cancelled job) says yes: the runner then runs the pass and
+        // reports the cancel itself.
+        found.map_or(true, |v| v.into_iter().any(|b| b))
     }
 
     fn codes() -> SubjectCodes {

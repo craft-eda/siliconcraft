@@ -18,6 +18,7 @@ use crate::ids::{MAX_WIDTH, NONE, OpId, StrId, ValueId, WModuleId};
 use crate::op::{OpKind, OpSpec, Pred, ResetKind, SrcSpan};
 use crate::rank::IdSet;
 use crate::ty::Ty;
+use crate::undef::Anchor;
 
 /// Whether a value is the one a design is edited in, or a frozen copy of it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -79,6 +80,8 @@ pub struct WordIr {
     pub(crate) ops_kind: Column<OpKind>,
     pub(crate) ops_module: Counted<u32>,
     pub(crate) ops_dp_region: Column<Option<DpRegionId>>,
+    /// Per op: the stored words of its anchor (`crate::undef`), `[u32::MAX, 0]` for none.
+    pub(crate) ops_anchor: Column<[u32; 2]>,
     pub(crate) ops_results: Column<[u32; 2]>,
     pub(crate) ops_span: Column<[u32; 2]>,
     pub(crate) ops_span_file: Column<u32>,
@@ -302,6 +305,7 @@ impl WordIr {
             ops_kind: Column::new(),
             ops_module: Counted::new(),
             ops_dp_region: Column::new(),
+            ops_anchor: Column::new(),
             ops_results: Column::new(),
             ops_span: Column::new(),
             ops_span_file: Column::new(),
@@ -674,6 +678,29 @@ impl WordIr {
             .flatten()
     }
 
+    /// The anchor of an op, if it has one.
+    #[must_use]
+    pub fn op_anchor(&self, op: OpId) -> Option<Anchor> {
+        Anchor::from_words(*self.ops_anchor.get(op.raw()))
+    }
+
+    /// Sets or clears the anchor of an op. A pass that rebuilds an op gives the new op the
+    /// anchor of the old one, as it gives it the region tag.
+    ///
+    /// # Errors
+    /// `WRD0003` on a golden value, `WRD0103` when the op does not exist or was killed.
+    pub fn set_op_anchor(&mut self, op: OpId, anchor: Option<Anchor>) -> Result<(), Diagnostic> {
+        self.check_editable()?;
+        if op.raw() >= self.ops_alive.len() || !self.is_alive(op) {
+            return Err(err(WRD0103, format!("{op} does not exist or was killed")));
+        }
+        self.ops_anchor.set(
+            op.raw(),
+            anchor.map_or(crate::undef::NONE_WORDS, Anchor::words),
+        );
+        Ok(())
+    }
+
     /// The datapath region tag of an op.
     #[must_use]
     pub fn op_dp_region(&self, op: OpId) -> Option<DpRegionId> {
@@ -919,6 +946,7 @@ impl WordIr {
         self.ops_kind.push(kind);
         self.ops_module.push(m.raw());
         self.ops_dp_region.push(dp_region);
+        self.ops_anchor.push(crate::undef::NONE_WORDS);
         if let Some(s) = span {
             let file = self.intern(s.file);
             self.ops_span.push([s.start, s.end]);
@@ -2013,6 +2041,7 @@ impl WordIr {
             && attr_eq
             && self.op_module(op) == o.op_module(op)
             && self.op_dp_region(op) == o.op_dp_region(op)
+            && self.op_anchor(op) == o.op_anchor(op)
             && self.op_results(op) == o.op_results(op)
             && self.op_args(op) == o.op_args(op)
             && self.op_span(op) == o.op_span(op)

@@ -96,6 +96,10 @@ pub const WRD0153: Code = Code::error("WRD0153");
 pub const WRD0154: Code = Code::error("WRD0154");
 /// The priorities of the write ports of one memory do not rise in the order of the ops.
 pub const WRD0155: Code = Code::error("WRD0155");
+/// An op that is no source of undefined bits has an anchor.
+pub const WRD0156: Code = Code::error("WRD0156");
+/// Two live ops of one module have one anchor.
+pub const WRD0157: Code = Code::error("WRD0157");
 /// A syntax error in the text form.
 pub const WRD0201: Code = Code::error("WRD0201");
 /// A name in the text form is not defined.
@@ -341,6 +345,16 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "Each `word.write_port` carries a priority, its first attribute word, and the ports of one memory apply in the order of their priorities: the higher one wins where two write one bit. The priorities of a memory rise strictly in the order of its ports in the module, so an edit that moves or rebuilds a port out of its place, or gives two ports one priority, is found. The message names the memory and the two ports. Severity: error.",
     },
     CodeInfo {
+        code: WRD0156,
+        summary: "an anchor on an op that is no source of undefined bits",
+        explanation: "An anchor names an op that makes a choice about undefined bits, so only `word.undef`, `word.array_get` and `word.read_port` carry one (`word.undef` also for the padding ops of an expansion). An anchor on any other op names nothing that a record can refine. The message names the op and its kind. Severity: error.",
+    },
+    CodeInfo {
+        code: WRD0157,
+        summary: "two ops of one module have the same anchor",
+        explanation: "The key of an anchor, its base and its leaf, is unique among the live ops of a module, so a record names one op. Two live ops with one key mean that a pass copied an anchor instead of moving it; `gvn` keeps the smaller anchor on the survivor of a merge and the dead op is gone. The message names the module and the two ops. Severity: error.",
+    },
+    CodeInfo {
         code: WRD0122,
         summary: "reset under the enable without an enable",
         explanation: "A `word.reg` has a synchronous reset that acts only while the enable is 1 (`rst sync_en`), and no enable, or an asynchronous reset. Such a reset needs an enable to act under; a register without one has a plain synchronous reset (`rst sync`). The message names the flags. Severity: error.",
@@ -472,6 +486,6 @@ mod tests {
                 c.code.as_str()
             );
         }
-        assert_eq!(seen.len(), 56);
+        assert_eq!(seen.len(), 58);
     }
 }

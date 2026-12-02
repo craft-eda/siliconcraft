@@ -2812,7 +2812,7 @@ fn a_member_initial_value_with_z_bits_is_rtl0201() {
 fn the_decoded_read_is_taken_where_it_has_fewer_ands() {
     // The tree is 3 (n - 1) ANDs a bit, the decoded form 2 n - 1 a bit plus the decode, which
     // is built once: 4 for 4 entries, 12 for 8, 48 for 32, 3 for 3. So w (n - 2) > decode.
-    use crate::lower::select_build::{decode_nodes as dn, decoded_is_smaller as d};
+    use sc_word::select_form::{decode_nodes as dn, decoded_is_smaller as d};
     assert_eq!((dn(2, 4), dn(3, 8), dn(5, 32), dn(2, 3)), (4, 12, 48, 3));
     assert!(!d(4, 2) && d(4, 3));
     assert!(!d(8, 2) && d(8, 3));

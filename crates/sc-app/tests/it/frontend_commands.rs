@@ -1499,6 +1499,7 @@ fn section_registry_has_rtl() {
             "slang.bundle",
             "tap",
             "tops",
+            "undef_records",
             "word",
             "word.golden"
         ]

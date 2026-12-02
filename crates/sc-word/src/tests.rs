@@ -16,8 +16,8 @@ use sc_db::checkpoint::{CheckpointHash, ElemKind, read_owned, write};
 use sc_db::{Db, Extension, SectionRegistry};
 
 use crate::{
-    Bits, MAX_WIDTH, OpId, OpKind, OpSpec, Pred, Reset, ResetKind, Role, SrcSpan, StrId, ValueId,
-    WModuleId, WORD, WORD_GOLDEN, WordIr,
+    Anchor, Bits, Leaf, MAX_WIDTH, OpId, OpKind, OpSpec, Pred, Reset, ResetKind, Role, SrcSpan,
+    StrId, ValueId, WModuleId, WORD, WORD_GOLDEN, WordIr,
 };
 
 fn bits(width: u32, v: u64) -> Bits {
@@ -1584,7 +1584,7 @@ fn word_sections_match_def() {
     }
     assert_eq!(WORD.name, "word");
     assert_eq!(WORD_GOLDEN.name, "word.golden");
-    assert_eq!(WORD.sections.len(), 28);
+    assert_eq!(WORD.sections.len(), 29);
     for s in WORD_GOLDEN.sections {
         assert!(s.name.starts_with("word.golden."), "{}", s.name);
     }
@@ -2187,4 +2187,213 @@ fn changed_units_name_the_chunks_an_edit_wrote() {
         Extension::changed_units(&ir, &since),
         Some(ir.changed_units(&since))
     );
+}
+
+// ----- anchors -----
+
+fn anchored() -> WordIr {
+    let mut ir = sample();
+    let top = ir.modules()[1];
+    // The `undef` op of `top` and three more, one anchor of each form of a leaf.
+    ir.set_op_anchor(OpId::new(10), Some(Anchor::source(7)))
+        .unwrap();
+    for a in [
+        Anchor::source(8).with_leaf(Leaf::Pad(3)),
+        Anchor::source(9).with_leaf(Leaf::High),
+        Anchor::source(10).with_leaf(Leaf::Op),
+    ] {
+        let u = ir
+            .add_op(top, OpSpec::Undef { width: 2 }, None, None)
+            .unwrap();
+        ir.set_op_anchor(u, Some(a)).unwrap();
+    }
+    ir
+}
+
+#[test]
+fn an_op_has_no_anchor_until_one_is_set() {
+    let ir = sample();
+    assert!((0..ir.op_count()).all(|o| ir.op_anchor(OpId::new(o)).is_none()));
+    let a = anchored();
+    let first = ir.op_count();
+    assert_eq!(a.op_anchor(OpId::new(10)), Some(Anchor::source(7)));
+    assert_eq!(
+        a.op_anchor(OpId::new(first)),
+        Some(Anchor::source(8).with_leaf(Leaf::Pad(3)))
+    );
+    // Clearing it again.
+    let mut b = a.clone();
+    b.set_op_anchor(OpId::new(10), None).unwrap();
+    assert_eq!(b.op_anchor(OpId::new(10)), None);
+    // A different anchor is a different content.
+    assert!(!a.content_eq(&b));
+    assert!(a.content_eq(&a.clone()));
+}
+
+#[test]
+fn an_anchor_is_set_on_a_live_working_op_only() {
+    let mut ir = sample();
+    let d = ir
+        .set_op_anchor(OpId::new(9_999), Some(Anchor::source(1)))
+        .unwrap_err();
+    assert_eq!(d.code().as_str(), "WRD0103");
+    let mut golden = ir.golden();
+    let d = golden
+        .set_op_anchor(OpId::new(10), Some(Anchor::source(1)))
+        .unwrap_err();
+    assert_eq!(d.code().as_str(), "WRD0003");
+    // The golden copy keeps the anchors of the working value.
+    let a = anchored();
+    assert_eq!(a.golden().op_anchor(OpId::new(10)), Some(Anchor::source(7)));
+}
+
+#[test]
+fn anchor_words_are_canonical_and_ordered_by_base_then_leaf() {
+    let leaves = [
+        None,
+        Some(Leaf::High),
+        Some(Leaf::Op),
+        Some(Leaf::Pad(0)),
+        Some(Leaf::Pad(41)),
+        Some(Leaf::Pad(crate::undef::MAX_PAD)),
+    ];
+    for l in leaves {
+        let a = Anchor { base: 5, leaf: l };
+        assert_eq!(Anchor::from_words(a.words()), Some(a));
+    }
+    let mut sorted: Vec<Anchor> = leaves
+        .iter()
+        .map(|l| Anchor { base: 5, leaf: *l })
+        .collect();
+    sorted.push(Anchor::source(4));
+    sorted.sort();
+    assert_eq!(sorted[0], Anchor::source(4));
+    assert_eq!(sorted[1], Anchor::source(5));
+    assert_eq!(sorted[2].leaf, Some(Leaf::High));
+    assert!(Anchor::words_valid(crate::undef::NONE_WORDS));
+    // The absence has no leaf; a code past the last pad is no anchor.
+    assert!(!Anchor::words_valid([u32::MAX, 1]));
+    assert!(!Anchor::words_valid([3, u32::MAX]));
+    assert_eq!(Anchor::source(3).to_string(), "3");
+    assert_eq!(
+        Anchor::source(3).with_leaf(Leaf::Pad(2)).to_string(),
+        "3 pad 2"
+    );
+}
+
+#[test]
+fn word_checkpoint_round_trips_the_anchor_column() {
+    let ir = anchored();
+    let golden = ir.golden();
+    let db = db_with(vec![Arc::new(ir.clone()), Arc::new(golden.clone())], 2);
+    let dir = tempfile::tempdir().unwrap();
+    let w = write_db(&db, &dir.path().join("a"));
+    let (loaded, _) = read_owned(&w.file, &registry()).unwrap();
+    let snap = loaded.snapshot();
+    let got = snap.design.ext::<WordIr>(&WORD).unwrap();
+    let got_golden = snap.design.ext::<WordIr>(&WORD_GOLDEN).unwrap();
+    assert!(got.content_eq(&ir));
+    assert!(got_golden.content_eq(&golden));
+    for op in 0..ir.op_count() {
+        let op = OpId::new(op);
+        assert_eq!(got.op_anchor(op), ir.op_anchor(op), "{op}");
+        assert_eq!(got_golden.op_anchor(op), ir.op_anchor(op), "{op}");
+    }
+    let w2 = write_db(&loaded, &dir.path().join("b"));
+    assert_eq!(w.manifest_hash, w2.manifest_hash);
+    // The section is in the file under its name.
+    assert!(WORD.sections.iter().any(|s| s.name == "word.ops.anchor"));
+    assert!(
+        WORD_GOLDEN
+            .sections
+            .iter()
+            .any(|s| s.name == "word.golden.ops.anchor")
+    );
+}
+
+#[test]
+fn word_load_rejects_a_bad_anchor_column() {
+    let ir = small();
+    assert_eq!(ir.op_count(), 3);
+    let none = u32::MAX;
+    for bytes in [
+        // An absent anchor with a leaf.
+        u32s(&[none, 0, none, 1, none, 0]),
+        // A leaf code past the last padding op.
+        u32s(&[none, 0, 3, u32::MAX, none, 0]),
+        // A column of another length than its table.
+        u32s(&[none, 0]),
+    ] {
+        let d = load_error(ir.clone(), "word.ops.anchor", ElemKind::U32x2, bytes);
+        assert_eq!(d.code().as_str(), "DB0106");
+        assert!(d.message.contains("word.ops.anchor"), "{}", d.message);
+    }
+    // A good one loads.
+    let good = u32s(&[none, 0, 5, 2, none, 0]);
+    let c = Crafted {
+        inner: ir,
+        section: "word.ops.anchor",
+        kind: ElemKind::U32x2,
+        bytes: good,
+    };
+    let db = db_with(vec![Arc::new(c)], 1);
+    let dir = tempfile::tempdir().unwrap();
+    let w = write_db(&db, &dir.path().join("a"));
+    let (loaded, _) = read_owned(&w.file, &registry()).unwrap();
+    let snap = loaded.snapshot();
+    let got = snap.design.ext::<WordIr>(&WORD).unwrap();
+    assert_eq!(
+        got.op_anchor(OpId::new(1)),
+        Some(Anchor::source(5).with_leaf(Leaf::Op))
+    );
+}
+
+#[test]
+fn reorder_module_carries_the_anchor_of_each_op() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", 4);
+    let u = ir
+        .add_op(m, OpSpec::Undef { width: 4 }, None, None)
+        .unwrap();
+    let u2 = ir
+        .add_op(m, OpSpec::Undef { width: 4 }, None, None)
+        .unwrap();
+    let uv = val(&ir, u);
+    let not = nary(&mut ir, m, OpKind::Not, &[uv]).unwrap();
+    let sum = nary(&mut ir, m, OpKind::Add, &[a, uv]).unwrap();
+    ir.set_op_anchor(u, Some(Anchor::source(3).with_leaf(Leaf::Pad(1))))
+        .unwrap();
+    ir.set_op_anchor(u2, Some(Anchor::source(4))).unwrap();
+    // The `add` before the `not`.
+    let order: Vec<OpId> = [a_op(&ir, a), u, u2, sum, not].to_vec();
+    ir.reorder_module(m, &order).unwrap();
+    let live = ir.ops_of(m);
+    let mut anchors: Vec<Option<Anchor>> = live
+        .iter()
+        .filter(|o| ir.op_kind(**o) == OpKind::Undef)
+        .map(|o| ir.op_anchor(*o))
+        .collect();
+    anchors.sort();
+    assert_eq!(
+        anchors,
+        [
+            Some(Anchor::source(3).with_leaf(Leaf::Pad(1))),
+            Some(Anchor::source(4))
+        ]
+    );
+    let not_op = live
+        .iter()
+        .find(|o| ir.op_kind(**o) == OpKind::Not)
+        .unwrap();
+    assert_eq!(ir.op_anchor(*not_op), None);
+    // The rows were rebuilt: the old undef ops are dead and the new ones have new ids.
+    assert!(
+        live.iter()
+            .all(|o| o.raw() > u2.raw() || ir.op_kind(*o) == OpKind::Input)
+    );
+}
+
+fn a_op(ir: &WordIr, v: ValueId) -> OpId {
+    ir.value_op(v)
 }

@@ -89,7 +89,7 @@ fn word_run(case: &Case, name: Option<&str>) -> Result<Outcome, Failure> {
     run_word(&mut text, &case.run, mutation).map_err(|d| failure(&d))?;
     Ok(Outcome {
         function: word_same_function(&before.ir, &text.ir),
-        printed: text.print(),
+        printed: text.print_with_records(),
         reference: Ok(()),
     })
 }

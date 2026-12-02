@@ -52,7 +52,8 @@ member      = "port " , string , " " , range
 range       = dec , ".." , dec ;
 
 line        = "  " , [ results , " = " ] , op , [ " : " , types ] ,
-              [ " " , regionref ] , [ " loc " , string , " " , dec , ".." , dec ] , NL ;
+              [ " " , regionref ] , [ " anchor " , dec , [ " high" | " op" | " pad " , dec ] ] ,
+              [ " loc " , string , " " , dec , ".." , dec ] , NL ;
 results     = value , { ", " , value } ;
 types       = type , { ", " , type } ;
 values      = value , { ", " , value } ;
@@ -111,6 +112,7 @@ escape      = backslash , ( quote | backslash | "n" ) | backslash , "x" , hexdig
 - **Ports.** The `input` lines of a module give its inputs in port order, the `output` lines its outputs in port order. A port name is unique among the inputs, outputs and `inout` ports of its module. The word `vector` after the name marks a port of one bit that the RTL declares with a range (`logic [0:0] q`): the netlist names its bit `q[0]`, where a port of one bit without the mark is the scalar `q`. A wider port is a vector already and takes no mark (`WRD0109`); the mark is not part of the port index. An `inout` port of one bit takes the mark in the same way (`inout "pad" vector : i1`), and the netlist writes its bit as `pad[0]`. `inst` binds its arguments to the inputs of the callee in port order and returns the callee outputs in port order.
 - **Operand counts.** `add`, `and`, `or`, `xor` and `concat` take 2 or more operands. `sub`, `mul`, `divu`, `divs`, `modu`, `mods`, `shl`, `shru`, `shrs` take 2. `neg`, `not`, `and_r`, `or_r`, `xor_r`, `zext`, `sext`, `extract`, `replicate`, `freeze`, `bitcast` take 1. `array_create` takes 1 or more (one per element). `array_get` takes 2, `array_inject` 3. `memory` takes none, `read_port` 2, `write_port` 6 and the priority `P`. `icmp` takes 2, `mux` 3, `tristate` 2, `onehot_mux` 3 or more (the select and at least two data values), `latch` 2, `clock_gate` 3. `reg` takes the clock and the data, then the enable if `en` is written, then the reset and its value if `rst` is written.
 - **Region and location.** `dp_region` lines and the `#k` tag of a line belong to datapath optimisation, and `loc` is a byte range of a source file. None of them has a meaning for the value of a module; a reader parses them and may drop them. A region number is declared once: a second `dp_region` line with the same number is `WRD0203`, whatever its name. A tag names a declared region, and a declared region has an op that uses it (`WRD0202`, `WRD0207`). In `loc "f" a..b` the reference reader does not compare `a` and `b`: `a > b` is read and kept, and has no meaning. A writer writes `a <= b`.
+- **Anchor.** `anchor b` marks an op that is a source of undefined bits (`undef`, `array_get` or `read_port`; an anchor on any other op is `WRD0156`) and names it for the records of the passes: the base `b` is a number below 4294967295 that is unique among the anchored ops of its module (the base with its leaf is the key; a key used twice is `WRD0157`), and the optional word names a padding op of the mechanical form of that source: `high` the padding of a high index bit, `op` an anchored `undef` op, `pad d` the padding op number `d` of the form (`d` below 2147483648). The anchor has no meaning for the value of a module; a reader parses it and a pass that rebuilds an op carries it, as it carries the region tag. A base above the limit, or a `pad` number above it, is `WRD0201`.
 - **Empty ports.** A module may have no inputs, no outputs, or neither. No rule of the verifier counts ports. A module without outputs has no behaviour to observe, and an `inst` of a callee without outputs has no result. The canonical writer numbers the regions `#0`, `#1`, ... in the order of their lines.
 
 The reference reader works in two phases. While it reads, it finds the syntax, name, budget, width and constant errors listed after the table (`WRD0201` to `WRD0207` and `WRD0115`). When the IR is built, `sc_word::parse` runs the verifier of the Word IR and returns every error of the table, so the reference reader enforces all of them. The rules of the table are not part of the grammar. In particular `WRD0104` (a combinational cycle) and `WRD0121` (the grammar and the bit count of a register name) are checked on the built IR, never while reading: the reader takes a register name as an opaque string. A reader that does not check one of these rules must not rely on it being false.
@@ -126,6 +128,8 @@ The reference reader works in two phases. While it reads, it finds the syntax, n
 | `WRD0153` | A `memory` has a name that is not empty and that no other memory of its module has. |
 | `WRD0154` | The result of a `memory` is an array type. |
 | `WRD0155` | The priorities of the write ports of one memory rise strictly in the order of the ports. |
+| `WRD0156` | Only `undef`, `array_get` and `read_port` carry an anchor. |
+| `WRD0157` | The key of an anchor (base and leaf) is used by one live op of a module. |
 | `WRD0102` | The operand count obeys the rule above. |
 | `WRD0104` | There is no combinational cycle by the rule of [Combinational cycles](#combinational-cycles): a word graph without instances has no cycle, and a cycle through instances needs a cycle of bits. A loop must pass a `reg`, a `latch`, the enable inputs of a `clock_gate` or a registered output of a library cell. |
 | `WRD0105` | Port names are unique in a module. |
@@ -1092,7 +1096,7 @@ step 0: d=1 e=a5 -> p=x q=xx r=5a
 step 1: d=2 e=00 -> p=1 q=a5 r=ff
 ```
 
-Arrays: `array_create`, `array_get` (an index past the end gives a free value, `x`), `array_inject` (an index past the end changes nothing), `bitcast` and a constant of array type. Element 0 is in the low bits:
+Arrays, with anchors on the two reads: `array_create`, `array_get` (an index past the end gives a free value, `x`), `array_inject` (an index past the end changes nothing), `bitcast` and a constant of array type. Element 0 is in the low bits:
 
 ```sc.word
 sc.word 1
@@ -1102,11 +1106,11 @@ module "top" {
   %2 = input "i" : i2
   %3 = input "e" : i4
   %4 = array_create %0, %1 : !array<2 x i4>
-  %5 = array_get %4, %2 : i4
+  %5 = array_get %4, %2 : i4 anchor 1 high
   %6 = array_inject %4, %2, %3 : !array<2 x i4>
   %7 = bitcast %6 : i8
   %8 = const 0x4321 : !array<4 x i4>
-  %9 = array_get %8, %2 : i4
+  %9 = array_get %8, %2 : i4 anchor 2 pad 1
   output "g" %5
   output "bits" %7
   output "k" %9
@@ -1191,6 +1195,7 @@ One row per construct. The id is stable. A reader keeps an inventory with one ro
 | `lex.value` | value names `%name` | Lexical rules |
 | `layout` | the canonical spaces and lines | Lexical rules |
 | `region` | `dp_region` lines and `#k` tags | Grammar |
+| `anchor` | the `anchor` clause of a line | Grammar |
 | `loc` | the `loc` clause of a line | Grammar |
 | `module` | `module "name" { ... }` | Grammar |
 | `library` | `library "cell" { ... }` | Instances |

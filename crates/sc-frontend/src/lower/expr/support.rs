@@ -52,13 +52,7 @@ fn mask(w: u32) -> u128 {
 
 /// `v` of `w` bits as a signed number.
 pub(crate) fn sx(v: u128, w: u32) -> i128 {
-    if w == 0 {
-        0
-    } else if w < WIDE && v >> (w - 1) & 1 == 1 {
-        (v | !mask(w)).cast_signed()
-    } else {
-        v.cast_signed()
-    }
+    sc_word::affine::sx(v, w)
 }
 
 impl KConst {
@@ -870,19 +864,7 @@ pub(crate) fn case_range_hit(
 
 /// The constant that op `v` makes, when it is a `const` of at most 128 bits.
 pub(crate) fn const_of(cx: &Cx<'_>, v: ValueId) -> Option<(u32, u128)> {
-    let op = cx.ir.value_op(v);
-    if cx.ir.op_kind(op) != OpKind::Const {
-        return None;
-    }
-    let bits = cx.ir.const_bits(op);
-    if bits.width() > WIDE {
-        return None;
-    }
-    let mut v = 0u128;
-    for (i, w) in bits.words().iter().enumerate() {
-        v |= u128::from(*w) << (32 * i);
-    }
-    Some((bits.width(), v))
+    sc_word::affine::const_of(cx.ir, v)
 }
 
 /// The value of `v` when the ops above it are constants: `const`, extensions, extracts and sums,

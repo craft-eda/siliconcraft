@@ -2030,3 +2030,55 @@ fn escaped_characters_in_sequential_names_verify() {
     ]);
     ok(&ir);
 }
+
+#[test]
+fn an_anchor_is_on_a_source_of_undefined_bits_only() {
+    use crate::Anchor;
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", 4);
+    let sum = nary(&mut ir, m, OpKind::Add, &[a, a]);
+    let u = ir
+        .add_op(m, OpSpec::Undef { width: 4 }, None, None)
+        .unwrap();
+    ir.set_op_anchor(u, Some(Anchor::source(1))).unwrap();
+    ok(&ir);
+    ir.set_op_anchor(sum, Some(Anchor::source(2))).unwrap();
+    let r = run(&ir, &table(0));
+    assert_eq!(codes(&r), ["WRD0156"]);
+    assert!(
+        r.diags[0].message.contains("word.add"),
+        "{}",
+        r.diags[0].message
+    );
+}
+
+#[test]
+fn an_anchor_key_is_used_by_one_live_op_of_a_module() {
+    use crate::{Anchor, Leaf};
+    let mut ir = WordIr::new();
+    let (m, n) = (ir.add_module("a").unwrap(), ir.add_module("b").unwrap());
+    let undef = |ir: &mut WordIr, m, a: Anchor| {
+        let u = ir
+            .add_op(m, OpSpec::Undef { width: 1 }, None, None)
+            .unwrap();
+        ir.set_op_anchor(u, Some(a)).unwrap();
+        u
+    };
+    // The same base with another leaf, and the same key in another module, are fine.
+    undef(&mut ir, m, Anchor::source(1));
+    undef(&mut ir, m, Anchor::source(1).with_leaf(Leaf::High));
+    undef(&mut ir, n, Anchor::source(1));
+    ok(&ir);
+    let twin = undef(&mut ir, m, Anchor::source(1));
+    let r = run(&ir, &table(0));
+    assert_eq!(codes(&r), ["WRD0157"]);
+    assert!(
+        r.diags[0].message.contains("anchor 1"),
+        "{}",
+        r.diags[0].message
+    );
+    // A killed op holds no key.
+    ir.kill_ops(&[twin]).unwrap();
+    ok(&ir);
+}

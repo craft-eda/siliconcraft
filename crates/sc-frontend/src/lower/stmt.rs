@@ -38,7 +38,6 @@ use sc_word::{Bits, OpKind, OpSpec, ValueId};
 
 use super::Cx;
 use super::Reads;
-use super::expr::affine::affine;
 use super::expr::expr;
 use super::expr::support::{
     CaseKey, KConst, LoopBound, case_hit, case_key, case_range_hit, compound, const_cone,
@@ -60,6 +59,7 @@ use crate::exchange::check::expr_ty;
 use crate::exchange::model::{
     BinOp, CaseItem, CaseKind, Check, Expr, InsideItem, PortDir, Span, Stmt, Type, UnaryOp, VarKind,
 };
+use sc_word::affine::affine;
 
 type R<T> = Result<T, Diagnostic>;
 
@@ -100,11 +100,11 @@ struct Row {
 /// `c * x + d`, ascending in `x`; `None` when the form does not narrow the `n_pos` offsets of
 /// `[a, b]` (then every offset is a candidate, compared on `offset` itself).
 fn reachable(cx: &Cx<'_>, offset: ValueId, (a, b): (i128, i128), n_pos: u32) -> Option<Vec<Row>> {
-    let f = affine(cx, offset, true);
+    let f = affine(cx.ir, offset, true);
     if f.c == 0 {
         return None;
     }
-    let (xl, xh) = f.x_range(cx)?;
+    let (xl, xh) = f.x_range(cx.ir)?;
     // `c * x + d` in `[a, b]`, with `x` in `[xl, xh]`.
     let ceil = |n: i128, m: i128| -> i128 { -((-n).div_euclid(m)) };
     let (lo, hi) = if f.c > 0 {
@@ -129,7 +129,7 @@ fn reachable(cx: &Cx<'_>, offset: ValueId, (a, b): (i128, i128), n_pos: u32) -> 
         out.push(Row {
             p: f.c * xv + f.d,
             x: f.x,
-            bits: f.x_bits(cx, xv),
+            bits: f.x_bits(cx.ir, xv),
         });
     }
     Some(out)

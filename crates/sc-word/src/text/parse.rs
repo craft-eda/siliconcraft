@@ -24,6 +24,7 @@ use crate::ir::{PORT_VECTOR, REG_ASYNC, REG_EN_FIRST, REG_ENABLE, REG_KEEP, REG_
 use crate::knobs::WordKnobs;
 use crate::op::{OpKind, SrcSpan};
 use crate::ty::Ty;
+use crate::undef::{Anchor, Leaf, MAX_PAD};
 use crate::verify::{VerifyOptions, verify};
 
 // ----- syntax tree -----
@@ -51,6 +52,7 @@ struct Line<'a> {
     extra: Extra,
     types: Vec<(Ty, Span)>,
     region: Option<(u32, Span)>,
+    anchor: Option<Anchor>,
     loc: Option<Loc>,
 }
 
@@ -302,6 +304,7 @@ impl<'a> P<'a> {
             }
         }
         let region = self.c.region_tag();
+        let anchor = self.anchor()?;
         let loc = self.c.loc()?;
         self.c.end_of_line()?;
         Ok(Line {
@@ -311,8 +314,38 @@ impl<'a> P<'a> {
             extra,
             types,
             region,
+            anchor,
             loc,
         })
+    }
+
+    /// An optional anchor: `anchor <base>`, then `high`, `op` or `pad <d>` for a leaf.
+    fn anchor(&mut self) -> R<Option<Anchor>> {
+        if !self.c.eat_ident("anchor") {
+            return Ok(None);
+        }
+        let (base, span) = self.c.dec("the base of the anchor")?;
+        if base == NONE {
+            return self
+                .c
+                .fail(span, "the base of an anchor is below 4294967295");
+        }
+        let leaf = if self.c.eat_ident("high") {
+            Some(Leaf::High)
+        } else if self.c.eat_ident("op") {
+            Some(Leaf::Op)
+        } else if self.c.eat_ident("pad") {
+            let (d, span) = self.c.dec("the number of the padding op")?;
+            if d > MAX_PAD {
+                return self
+                    .c
+                    .fail(span, "the number of a padding op is below 2147483648");
+            }
+            Some(Leaf::Pad(d))
+        } else {
+            None
+        };
+        Ok(Some(Anchor { base, leaf }))
     }
 
     /// A type: an integer such as `i8` or an array such as `!array<4 x i8>`. The sizes are
@@ -869,7 +902,7 @@ fn build(
                 start: s.start,
                 end: s.end,
             });
-            op_ids.push(ir.add_op_unchecked(
+            let new = ir.add_op_unchecked(
                 *m,
                 l.kind,
                 &r.args,
@@ -877,7 +910,11 @@ fn build(
                 &widths,
                 r.region.and_then(|i| region_ids.get(i).copied()),
                 span,
-            ));
+            );
+            if let Some(a) = l.anchor {
+                ir.ops_anchor.set(new.raw(), a.words());
+            }
+            op_ids.push(new);
         }
         for (a, members) in ast_m.attaches.iter().zip(wires) {
             let list: Vec<Member> = members

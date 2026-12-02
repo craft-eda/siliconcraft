@@ -164,6 +164,7 @@ impl WordIr {
                     self.op_attr(*op),
                     results,
                     self.op_dp_region(*op),
+                    self.op_anchor(*op),
                     self.op_span(*op)
                         .map(|s| (s.file.to_owned(), s.start, s.end)),
                 )
@@ -182,13 +183,16 @@ impl WordIr {
             let [start, _] = *self.ops_args.get(o.raw());
             self.args_value.set(start, v.raw());
         }
-        for (kind, args, attr, results, dp, span) in &rows {
+        for (kind, args, attr, results, dp, anchor, span) in &rows {
             let span = span.as_ref().map(|(file, start, end)| SrcSpan {
                 file,
                 start: *start,
                 end: *end,
             });
-            self.add_op_unchecked(m, *kind, args, *attr, results, *dp, span);
+            let new = self.add_op_unchecked(m, *kind, args, *attr, results, *dp, span);
+            if let Some(a) = anchor {
+                self.ops_anchor.set(new.raw(), a.words());
+            }
         }
         let entries = self.wires.by_module[m.index()].entries.clone();
         for e in entries {

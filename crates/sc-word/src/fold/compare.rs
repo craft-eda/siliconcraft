@@ -71,6 +71,8 @@ pub enum FoldMutation {
     OnehotSameUnproved,
     /// `onehot_pair`: the arms of the `mux` swap.
     OnehotPairSwap,
+    /// `undef_arm` stays on although `NoUndefArm` is set.
+    UndefOn,
 }
 
 /// One of the compare rules.
@@ -90,6 +92,11 @@ pub enum FoldFlag {
     AddEqShared,
     /// Rule 12c: `ult(add(zext, zext), c)` as a borrow.
     AddUlt,
+    /// The rule `undef_arm` (a free value that only a select reads takes the value of the other
+    /// arm) is off. The sense is inverted: the default is the rule on, so every caller of
+    /// `FoldOpts::default()` keeps it. A padding `undef` that a pass makes survives the fold
+    /// when this is set.
+    NoUndefArm,
 }
 
 impl FoldFlag {
@@ -98,7 +105,8 @@ impl FoldFlag {
     }
 }
 
-/// Which of the compare rules are on. The default is all off: the rules of before.
+/// Which of the compare rules are on. The default is all off: the rules of before. The flag
+/// `NoUndefArm` is the exception that is off by default and turns a rule that is always on, off.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FoldOpts {
     flags: u8,

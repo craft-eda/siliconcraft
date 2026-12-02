@@ -1435,6 +1435,9 @@ impl FoldGraph {
             return Some(hit);
         }
         // A free value that only this select reads takes the value of the other arm.
+        if self.opts.has(FoldFlag::NoUndefArm) && !self.mutated(FoldMutation::UndefOn) {
+            return None;
+        }
         let free = |g: &FoldGraph, n: u32| {
             g.kind[n as usize] == OpKind::Undef && g.readers[n as usize] == 1
         };

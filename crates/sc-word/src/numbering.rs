@@ -69,11 +69,13 @@ pub enum NumberFault {
     DropWidth,
     /// The highest value of a class stays, not the lowest.
     HighestWins,
+    /// A merge of two anchored ops writes no alias for the anchor that goes.
+    DropAlias,
 }
 
 impl NumberFault {
     /// Every fault, in a fixed order.
-    pub const ALL: [NumberFault; 11] = [
+    pub const ALL: [NumberFault; 12] = [
         NumberFault::MergeWritePorts,
         NumberFault::ReadPortAnyAddress,
         NumberFault::DropElemWidth,
@@ -85,6 +87,7 @@ impl NumberFault {
         NumberFault::DropAttr,
         NumberFault::DropWidth,
         NumberFault::HighestWins,
+        NumberFault::DropAlias,
     ];
 
     /// The name as the `MUTATE:` line of a case writes it after `gvn.`.
@@ -102,6 +105,7 @@ impl NumberFault {
             NumberFault::DropAttr => "drop_attr",
             NumberFault::DropWidth => "drop_width",
             NumberFault::HighestWins => "highest_wins",
+            NumberFault::DropAlias => "drop_alias",
         }
     }
 }

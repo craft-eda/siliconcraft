@@ -29,6 +29,7 @@ mod exact;
 mod ff_extract;
 mod flat_sweep;
 mod gvn;
+mod holds_kinds;
 mod host;
 mod import;
 mod insert_ties;

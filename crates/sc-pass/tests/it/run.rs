@@ -46,6 +46,15 @@ impl Subject for Toy {
         Some(if self == since { vec![] } else { vec![0] })
     }
 
+    /// The toy holds the kind `pos` when its value is above 0 and `neg` when it is below.
+    fn holds_kinds(&self, kinds: &[&str]) -> bool {
+        kinds.iter().any(|k| match *k {
+            "pos" => self.value > 0,
+            "neg" => self.value < 0,
+            _ => false,
+        })
+    }
+
     fn codes() -> SubjectCodes {
         SubjectCodes {
             metric_prefix: "toy",
@@ -106,6 +115,21 @@ impl Pass<Toy> for SetTo {
             Some(d) => Err(d),
             None => Ok(()),
         }
+    }
+}
+
+/// A pass that needs a positive value in its subject.
+struct NeedsPositive(SetTo);
+
+impl Pass<Toy> for NeedsPositive {
+    type Evidence = ();
+
+    fn meta(&self) -> PassMeta {
+        self.0.meta().with_input_kinds(&["pos"])
+    }
+
+    fn run(&mut self, subject: &mut Toy, env: &mut Env) -> Result<(), Diagnostic> {
+        self.0.run(subject, env)
     }
 }
 
@@ -750,4 +774,51 @@ fn the_default_cost_of_a_check_is_the_charge_times_the_patterns() {
     let (_, report) = run_transition(&mut env, &mut Widen, &good(), &Plain).unwrap();
     assert_eq!(report.work, 10 * 65);
     assert_eq!(env.job.progress().done, 10 * 65);
+}
+
+#[test]
+fn a_pass_whose_subject_holds_none_of_its_kinds_is_skipped_without_trace() {
+    let mut env = env();
+    let mut toy = Toy {
+        value: -3,
+        valid: true,
+    };
+    let mut pass = NeedsPositive(SetTo::new(9));
+    let check = SameValue::new(1);
+    let r = run_pass(&mut env, &mut pass, &mut toy, &check).unwrap();
+    assert!(r.skipped);
+    assert_eq!((r.pass, r.work, r.patterns), ("toy", 0, 0));
+    // No run, no check, no charge, no metric and no event; the subject is untouched.
+    assert!(!pass.0.ran.get());
+    assert_eq!(check.seen_patterns.get(), None);
+    assert_eq!(env.job.progress().done, 0);
+    assert_eq!(toy.value, -3);
+    let (diags, metrics) = env.events.take_sorted();
+    assert_eq!(diags.len(), 0);
+    assert_eq!(metrics.len(), 0);
+}
+
+#[test]
+fn a_pass_whose_subject_holds_one_of_its_kinds_runs_as_any_pass() {
+    let mut env = env();
+    let mut toy = good();
+    let mut pass = NeedsPositive(SetTo::new(4));
+    let r = run_pass(&mut env, &mut pass, &mut toy, &SameValue::new(1)).unwrap();
+    assert!(!r.skipped);
+    assert!(pass.0.ran.get());
+    assert_eq!(r.work, 20 * 65);
+    assert_eq!(env.events.take_sorted().1.len(), 4);
+}
+
+#[test]
+fn a_pass_with_no_input_kinds_always_runs() {
+    let mut env = env();
+    let mut toy = Toy {
+        value: -3,
+        valid: true,
+    };
+    let mut pass = SetTo::new(-3);
+    let r = run_pass(&mut env, &mut pass, &mut toy, &SameValue::new(1)).unwrap();
+    assert!(!r.skipped);
+    assert!(pass.ran.get());
 }

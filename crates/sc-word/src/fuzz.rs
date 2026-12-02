@@ -284,6 +284,14 @@ pub fn constructs() -> Vec<(String, Check)> {
             })
         }),
     );
+    add(
+        "anchor",
+        Box::new(|t| {
+            any_text(t, |x| {
+                x.contains(" anchor ") && x.contains(" high") && x.contains(" pad ")
+            })
+        }),
+    );
     add("loc", Box::new(|t| any_text(t, |x| x.contains(" loc \""))));
     add(
         "module",

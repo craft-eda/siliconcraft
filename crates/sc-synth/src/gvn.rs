@@ -31,7 +31,9 @@ use std::collections::BTreeMap;
 use sc_api::diag::Diagnostic;
 use sc_kernel::{Env, try_map_costed};
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
-use sc_word::{NumberFault, Numbering, WModuleId, WordIr, number_module_with};
+use sc_word::{
+    Anchor, NumberFault, Numbering, UndefRecord, UndefValue, WModuleId, WordIr, number_module_with,
+};
 
 use crate::word::WordSubject;
 
@@ -68,6 +70,22 @@ pub fn gvn_with(
     word: &WordIr,
     fault: Option<NumberFault>,
 ) -> Result<(WordIr, NumberingCounts), Diagnostic> {
+    let (ir, counts, _) = gvn_records(word, fault)?;
+    Ok((ir, counts))
+}
+
+/// [`gvn_with`] and the records of the merges of anchored ops. A merge of two ops that have
+/// anchors keeps the smaller anchor on the survivor and writes `Alias(other -> smaller)` in
+/// module order and then in the order of the merges (the dead value ascends), so the records
+/// do not depend on the thread count. A merge where one op has no anchor gives the survivor the
+/// other anchor and writes nothing. The records are rows of run 0; the caller numbers the run.
+///
+/// # Errors
+/// As [`gvn`].
+pub fn gvn_records(
+    word: &WordIr,
+    fault: Option<NumberFault>,
+) -> Result<(WordIr, NumberingCounts, Vec<UndefRecord>), Diagnostic> {
     let modules: Vec<WModuleId> = word
         .modules()
         .into_iter()
@@ -80,19 +98,51 @@ pub fn gvn_with(
     )?;
     let mut ir = word.clone();
     let mut counts = NumberingCounts::default();
-    for plan in plans {
+    let mut records = Vec::new();
+    for (m, plan) in modules.iter().zip(plans) {
         counts.numbered += plan.numbered;
         counts.cyclic += plan.cyclic;
         counts.tree_cuts += plan.tree_cuts;
         if plan.merges.is_empty() && plan.dead.is_empty() {
             continue;
         }
+        // Anchors first: the dead ops are read before they are killed.
+        let mut merges = plan.merges.clone();
+        merges.sort_by_key(|(dead, _)| *dead);
+        for (dead, rep) in &merges {
+            let (gone, kept) = (ir.value_op(*dead), ir.value_op(*rep));
+            let (a_gone, a_kept) = (ir.op_anchor(gone), ir.op_anchor(kept));
+            let Some(a_gone) = a_gone else {
+                continue;
+            };
+            let Some(a_kept) = a_kept else {
+                ir.set_op_anchor(kept, Some(a_gone)).map_err(bad)?;
+                continue;
+            };
+            if a_gone == a_kept {
+                continue;
+            }
+            let (small, large): (Anchor, Anchor) = if a_gone < a_kept {
+                (a_gone, a_kept)
+            } else {
+                (a_kept, a_gone)
+            };
+            ir.set_op_anchor(kept, Some(small)).map_err(bad)?;
+            if fault != Some(NumberFault::DropAlias) {
+                records.push(UndefRecord {
+                    run: 0,
+                    module: ir.module_name(*m).to_owned(),
+                    anchor: large,
+                    value: UndefValue::Alias(small),
+                });
+            }
+        }
         let map: BTreeMap<_, _> = plan.merges.iter().copied().collect();
         ir.replace_uses_map(&map).map_err(bad)?;
         ir.kill_ops(&plan.dead).map_err(bad)?;
         counts.merged += u32::try_from(plan.dead.len()).unwrap_or(u32::MAX);
     }
-    Ok((ir, counts))
+    Ok((ir, counts, records))
 }
 
 /// The pass of [`gvn`] for the runner.
@@ -102,6 +152,8 @@ pub struct Gvn {
     pub fault: Option<NumberFault>,
     /// What the last run did.
     pub counts: NumberingCounts,
+    /// The records of the merges of anchored ops of the last run (run 0).
+    pub records: Vec<UndefRecord>,
 }
 
 impl Gvn {
@@ -131,9 +183,10 @@ impl Pass<WordSubject> for Gvn {
     }
 
     fn run(&mut self, subject: &mut WordSubject, _env: &mut Env) -> Result<(), Diagnostic> {
-        let (ir, counts) = gvn_with(&subject.ir, self.fault)?;
+        let (ir, counts, records) = gvn_records(&subject.ir, self.fault)?;
         subject.ir = ir;
         self.counts = counts;
+        self.records = records;
         Ok(())
     }
 }

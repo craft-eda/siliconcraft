@@ -6,7 +6,7 @@
 //! arm, when the caller gives one; the caller guards the positions that its type can reach and
 //! no entry covers (the window of an array read), so the decoded form may give 0 there. The
 //! form is the decoded AND-OR where it has fewer AND nodes than the tree of `mux` ops
-//! ([`decoded_is_smaller`]), else the tree.
+//! ([`sc_word::select_form::decoded_is_smaller`]), else the tree.
 //!
 //! The merge of the paths of a `case` or `unique` statement is no select of this builder: it is
 //! one `onehot_mux` of the hits (`state::exclusive`, `state::onehot`), and the choice of its form
@@ -16,6 +16,7 @@
 //! nothing reads a select again after it is built.
 
 use sc_api::diag::Diagnostic;
+use sc_word::select_form::decoded_is_smaller;
 use sc_word::{OpKind, OpSpec, Pred, ValueId};
 
 use super::Cx;
@@ -34,30 +35,6 @@ pub(super) struct Select<'a> {
     pub(super) width: u32,
     /// The arm of an unmatched select, when there is one.
     pub(super) default: Option<ValueId>,
-}
-
-/// The nodes of the decode of `k` distinct positions of `l` bits that the lowering builds: the
-/// position is compared with each constant as a balanced AND of its bits (the list cut in the
-/// middle, the first half the smaller), so terms over the low half of the bits are shared by
-/// all that have them. A literal costs nothing.
-pub(super) fn decode_nodes(l: u32, k: u64) -> u64 {
-    if l <= 1 {
-        return 0;
-    }
-    let a = l / 2;
-    let b = l - a;
-    decode_nodes(a, k.min(1u64 << a)) + decode_nodes(b, k.div_ceil(1u64 << a)) + k
-}
-
-/// Whether the decoded form of `n` entries of `w` bits has fewer AND nodes than the tree of
-/// `mux` ops. A `mux` is three ANDs, so the tree costs `3 (n - 1)` a bit. The decoded form costs
-/// `n` ANDs of the hits with the entries and `n - 1` ORs a bit, `2n - 1`, plus the decode once
-/// for all bits, [`decode_nodes`]. It is smaller when `w (n - 2) > decode_nodes`. The tree is
-/// an upper bound for a count that is no power of two, and the folding of constant entries
-/// (a table) is not counted for either form.
-pub(super) fn decoded_is_smaller(n: u64, w: u32) -> bool {
-    let l = 64 - n.saturating_sub(1).leading_zeros();
-    n >= 3 && u64::from(w) * (n - 2) > decode_nodes(l, n)
 }
 
 /// Whether every entry of a read is a constant: each a `const`, or an extract of one value that is

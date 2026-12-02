@@ -13,7 +13,7 @@ use sc_db::tables::DpRegionTable;
 use crate::codes::{
     WRD0101, WRD0102, WRD0103, WRD0105, WRD0106, WRD0107, WRD0108, WRD0109, WRD0112, WRD0113,
     WRD0116, WRD0117, WRD0118, WRD0119, WRD0120, WRD0121, WRD0131, WRD0142, WRD0143, WRD0150,
-    WRD0151, WRD0152, WRD0153, WRD0154, WRD0155,
+    WRD0151, WRD0152, WRD0153, WRD0154, WRD0155, WRD0156, WRD0157,
 };
 use crate::ids::{MAX_WIDTH, OpId, StrId};
 use crate::ir::{PORT_VECTOR, REG_KEEP, Role, WordIr, check_reg_flags};
@@ -269,6 +269,7 @@ pub fn verify(ir: &WordIr, dp_regions: &DpRegionTable, opts: &VerifyOptions<'_>)
     check_memories(&ctx, &mut sink);
     check_library(&ctx, &mut sink);
     check_regions(&ctx, dp_regions, &mut sink);
+    check_anchors(&ctx, &mut sink);
     wires::check(&ctx, &mut sink);
     cycle::check(&ctx, &mut sink);
     let assumed = onehot::check(&ctx, opts, &mut sink);
@@ -714,6 +715,41 @@ fn check_regions(ctx: &Ctx<'_>, table: &DpRegionTable, sink: &mut Sink) {
             None => {
                 home.insert(r.raw(), m);
             }
+        }
+    }
+}
+
+/// Anchors: only an op that is a source of undefined bits has one, and the key of an anchor is
+/// unique among the live ops of a module.
+fn check_anchors(ctx: &Ctx<'_>, sink: &mut Sink) {
+    let ir = ctx.ir;
+    let mut seen: BTreeMap<(u32, (u32, u32)), u32> = BTreeMap::new();
+    for o in 0..ctx.ops {
+        if !*ir.ops_alive.get(o) {
+            continue;
+        }
+        let Some(a) = ir.op_anchor(OpId::new(o)) else {
+            continue;
+        };
+        let kind = *ir.ops_kind.get(o);
+        if !matches!(kind, OpKind::Undef | OpKind::ArrayGet | OpKind::ReadPort) {
+            ctx.fault(
+                sink,
+                o,
+                WRD0156,
+                format!("wop#{o} is a {} and has the anchor {a}", kind.name()),
+            );
+            continue;
+        }
+        let m = *ir.ops_module.get(o);
+        let w = a.words();
+        if let Some(first) = seen.insert((m, (w[0], w[1])), o) {
+            ctx.fault(
+                sink,
+                o,
+                WRD0157,
+                format!("wop#{o} and wop#{first} of wmod#{m} have the anchor {a}"),
+            );
         }
     }
 }

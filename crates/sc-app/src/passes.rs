@@ -177,6 +177,14 @@ pub(crate) fn check_pipeline(
                 );
             }
         }
+        if let Some(k) = pass.input_kinds.iter().find(|k| !is_input_kind(pass.ir, k)) {
+            return err(
+                codes::PASS_INPUT_KIND,
+                format!(
+                    "pass `{name}` of command `{id}` declares the input kind `{k}`, which is no op kind of its IR"
+                ),
+            );
+        }
         if let Some(k) = pass.check_knob() {
             let declared = pass.knobs.iter().any(|ns| under(ns, k));
             if !declared || !knobs.contains_key(k) {
@@ -190,6 +198,15 @@ pub(crate) fn check_pipeline(
         }
     }
     check_facts(id, meta, passes)
+}
+
+/// Whether `kind` names an op of the IR `ir`: the text name of a Word IR op. The other IRs have
+/// no op kind to name.
+fn is_input_kind(ir: IrKind, kind: &str) -> bool {
+    ir == IrKind::Word
+        && sc_word::OpKind::ALL
+            .iter()
+            .any(|k| k.name().strip_prefix("word.").unwrap_or(k.name()) == kind)
 }
 
 /// The id of the pass at `i`: its form, that no earlier pass has it, and that each pass it
@@ -566,6 +583,30 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn an_input_kind_that_is_no_op_of_the_ir_of_the_pass_is_app0057() {
+        let word = |kinds: &'static [&'static str]| {
+            check(
+                "elaborate",
+                &[WidthReduce::META.with_after(&[]).with_input_kinds(kinds)],
+            )
+        };
+        for bad in [
+            &["array_gett"][..],
+            &["array_get", "word.undef"],
+            &["Undef"],
+        ] {
+            assert_eq!(word(bad).as_deref(), Some("APP0057"), "{bad:?}");
+        }
+        // The text names of Word IR ops are accepted.
+        assert_ne!(word(&["array_get", "undef"]).as_deref(), Some("APP0057"));
+        // A pass on another IR has no op kind to name.
+        assert_eq!(
+            clock_gate(|m| m.with_input_kinds(&["undef"])).as_deref(),
+            Some("APP0057")
+        );
     }
 
     #[test]

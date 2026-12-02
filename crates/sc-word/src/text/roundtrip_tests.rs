@@ -20,7 +20,8 @@ use sc_irtext::harness::{mutated, runner};
 use super::{kind_text, parse, pred_text, print};
 use crate::tests::{db_with, registry, write_db};
 use crate::{
-    Bits, OpKind, OpSpec, Pred, Reset, ResetKind, SrcSpan, Ty, ValueId, WModuleId, WORD, WordIr,
+    Anchor, Bits, Leaf, OpKind, OpSpec, Pred, Reset, ResetKind, SrcSpan, Ty, ValueId, WModuleId,
+    WORD, WordIr,
 };
 
 fn read(text: &str) -> (WordIr, Db) {
@@ -246,7 +247,12 @@ fn all_ops(ir: &mut WordIr, plan: &Plan) {
         results.extend(r.map(ValueId::new));
         ValueId::new(ir.op_results(op).start)
     };
-    add(ir, OpSpec::Undef { width: w }, None, false);
+    let anchor = |ir: &mut WordIr, v: ValueId, a: Anchor| {
+        let op = ir.value_op(v);
+        ir.set_op_anchor(op, Some(a)).unwrap();
+    };
+    let u = add(ir, OpSpec::Undef { width: w }, None, false);
+    anchor(ir, u, Anchor::source(0));
     let nary = [
         OpKind::Add,
         OpKind::Sub,
@@ -426,8 +432,9 @@ fn all_ops(ir: &mut WordIr, plan: &Plan) {
         },
         None,
     );
-    for v in [arr_b, arr_r] {
-        add(ir, OpSpec::ArrayGet { a: v, i: s }, None, true);
+    for (v, leaf) in [(arr_b, Leaf::High), (arr_r, Leaf::Op)] {
+        let g = add(ir, OpSpec::ArrayGet { a: v, i: s }, None, true);
+        anchor(ir, g, Anchor::source(1).with_leaf(leaf));
     }
     add(
         ir,
@@ -440,7 +447,8 @@ fn all_ops(ir: &mut WordIr, plan: &Plan) {
     );
     add(ir, OpSpec::Freeze { a }, None, false);
     let pair = add_array(ir, OpSpec::ArrayCreate { args: &[a, b] }, None);
-    add(ir, OpSpec::ArrayGet { a: pair, i: s }, None, false);
+    let g = add(ir, OpSpec::ArrayGet { a: pair, i: s }, None, false);
+    anchor(ir, g, Anchor::source(2).with_leaf(Leaf::Pad(7)));
     add(
         ir,
         OpSpec::Bitcast {
@@ -462,7 +470,8 @@ fn all_ops(ir: &mut WordIr, plan: &Plan) {
         },
         None,
     );
-    add(ir, OpSpec::ReadPort { mem, addr: s }, None, true);
+    let g = add(ir, OpSpec::ReadPort { mem, addr: s }, None, true);
+    anchor(ir, g, Anchor::source(3));
     for (priority, (data, mask)) in [(a, b), (b, a)].into_iter().enumerate() {
         add(
             ir,
