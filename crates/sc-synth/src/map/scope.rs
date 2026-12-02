@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
+use sc_core::hier_name;
 use sc_core::id::{InstId, LibCellId, ModuleId, NetId};
 use sc_core::names::NameLookup;
 use sc_db::library::{Master, Repeater};
@@ -23,6 +24,7 @@ use super::delay::{FS_INF, Fs, MatchDelay, ModuleTimes};
 use super::engine::CoverInput;
 use super::engine::cuts::{CutRank, CutTimes, enumerate_timed_slots_with};
 use super::netlist::{check_outputs, gate_pins};
+use super::scopes::{name_in, scope_paths};
 use super::timed::DelayInputs;
 use crate::codes::{SYN0416, SYN0431, SYN0461, SYN0465, SYN0534};
 use crate::knobs::CRITICAL_RANGE_DEFAULT;
@@ -483,12 +485,14 @@ fn push_back(back: &mut Vec<Lit>, x: Lit, l: Lit) {
 }
 
 /// The next free index `k` of the names `g<k>` and `n<k>` of each module: one more than the
-/// largest such name of a live instance or net of the module. One pass over the design.
+/// largest such local name of a live instance or net of the module, in any scope (the name
+/// `u1/g5` has the local name `g5`). One pass over the design.
 #[must_use]
 pub fn next_names(d: &Design) -> BTreeMap<u32, u32> {
     let mut out: BTreeMap<u32, u32> = BTreeMap::new();
     let mut see = |m: ModuleId, name: &str, p: char| {
-        if let Some(k) = name.strip_prefix(p).and_then(|r| r.parse::<u32>().ok()) {
+        let (_, local) = hier_name::split_leaf(name);
+        if let Some(k) = local.strip_prefix(p).and_then(|r| r.parse::<u32>().ok()) {
             let e = out.entry(m.raw()).or_insert(0);
             *e = (*e).max(k.saturating_add(1));
         }
@@ -520,7 +524,9 @@ pub struct Spliced {
 /// Replaces the gates of `region` in netlist module `e.module` by the cells of `cover`, in
 /// one transaction: the region's instances are deleted, the outputs keep their nets (and IDs),
 /// the nets of the other region roots are reused for new internal signals, new gates and nets
-/// continue the names of the module from `next`, and the literal table is updated. Instances
+/// continue the names of the module from `next`, and the literal table is updated. A new cell
+/// is named in the scope of its deciding root (`<scope path>/g<k>`, from the scope tree of
+/// `ir`; the bare name when it has none), so the hierarchy record stays true. Instances
 /// outside the region are not touched.
 ///
 /// An output the cover drives with no gate of its own is driven by `buffer`.
@@ -546,6 +552,7 @@ pub fn splice(
     next: &mut u32,
 ) -> Result<Spliced, Diagnostic> {
     let dm = e.module;
+    let scopes = scope_paths(ir, e.bit);
     if buffer.is_none() && !cover.feeds.is_empty() {
         return Err(no_buffer(
             txn.name(*txn.design().modules.name.get(dm.raw())),
@@ -625,7 +632,11 @@ pub fn splice(
             )));
         }
         let inst = txn
-            .add_inst(&format!("g{next}"), dm, MasterRef::LibCell(g.cell))
+            .add_inst(
+                &name_in(&scopes, g.origin(ir), &format!("g{next}")),
+                dm,
+                MasterRef::LibCell(g.cell),
+            )
             .map_err(Diagnostic::from)?;
         *next += 1;
         txn.set_inst_dp_region(inst, ir.node_dp_region(g.deciding_root().node()))
@@ -689,7 +700,11 @@ pub fn splice(
             };
             let master = libs.master(buf);
             let inst = txn
-                .add_inst(&format!("g{next}"), dm, MasterRef::LibCell(buf))
+                .add_inst(
+                    &name_in(&scopes, ir.node_origin(out.node()), &format!("g{next}")),
+                    dm,
+                    MasterRef::LibCell(buf),
+                )
                 .map_err(Diagnostic::from)?;
             *next += 1;
             txn.set_inst_dp_region(inst, ir.node_dp_region(out.node()))

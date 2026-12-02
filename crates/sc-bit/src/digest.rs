@@ -445,6 +445,12 @@ impl<'a> Local<'a> {
         for &i in self.scope_rows {
             s.word(*t.parent.get(i));
             self.string(s, *t.name.get(i));
+            let im = *t.inst_module.get(i);
+            if im == NONE {
+                s.word(NONE);
+            } else {
+                self.string(s, im);
+            }
         }
         self.region_rows(s);
         // By region rank, so the stream does not depend on the order of the raw region IDs.

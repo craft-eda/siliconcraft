@@ -21,7 +21,7 @@ use sc_sat::Budget;
 use sc_synth::codes::{SYN0428, SYN0429, SYN0431, SYN0432, SYN0433};
 use sc_synth::fs_of_ps;
 use sc_synth::net_region::{
-    NetRegion, NetView, check_region, design_gates, grow, import_after, import_region,
+    FixedCells, NetRegion, NetView, check_region, design_gates, grow, import_after, import_region,
     region_gates, split_by_cost,
 };
 use sc_synth::{
@@ -31,8 +31,8 @@ use sc_synth::{
 
 use crate::common::fixture::{cell, libs, match_lib, new_db};
 
-fn none() -> BTreeSet<String> {
-    BTreeSet::new()
+fn none() -> FixedCells {
+    FixedCells::default()
 }
 
 /// `leaf`: `y = !(a & b) ^ c`; `top` instantiates it twice, on its own inputs.
@@ -212,7 +212,8 @@ fn a_buffer_and_a_cell_not_named_as_a_gate_are_not_region_gates() {
     assert!(!insts.contains(&keep.raw()), "u_keep is not named g<k>");
     // `g99` looks like a gate by its name; the RTL instantiated it, so the caller says so.
     assert!(insts.contains(&g99.raw()), "by its name alone it is a gate");
-    let fixed: BTreeSet<String> = ["g99".to_owned()].into();
+    let mut fixed = FixedCells::default();
+    fixed.insert_exact("g99");
     let insts: BTreeSet<u32> = region_gates(d, top(d), &fixed)
         .unwrap()
         .iter()
@@ -1628,4 +1629,96 @@ fn a_net_from_a_sum_region_gate_to_other_logic_is_a_region_output() {
     let r = import_region(d, &NetView::new(d), top(d), reg).unwrap();
     assert_eq!(r.outputs.len(), plain_outputs + 1);
     assert!(r.output_nets.contains(&internal_net));
+}
+
+/// The scope part of a flat instance name (`u0` of `u0/g3`), empty for a bare name.
+fn scope_of(name: &str) -> String {
+    sc_core::hier_name::split_leaf(name)
+        .0
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// A region of gates under a scope is replaced by cells named in that scope (`u0/g<k>`), the
+/// scope of the root they are chosen for, with a number no cell of the module has: the
+/// hierarchy record stays true after the remap.
+#[test]
+fn a_region_under_a_scope_is_spliced_into_that_scope() {
+    let mut db = flat();
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let gates = region_gates(d, top(d), &none()).unwrap();
+    let seed = driver_of_port(d, "o1");
+    let scope = scope_of(&inst_name(d, seed));
+    assert!(
+        !scope.is_empty(),
+        "the gates of the flat design are in scopes"
+    );
+    let reg = grow(d, &gates, &[seed], 8)[0].clone();
+    assert!(
+        reg.iter().all(|i| scope_of(&inst_name(d, *i)) == scope),
+        "the region lies in one scope"
+    );
+    let r = import_region(d, &NetView::new(d), top(d), &reg).unwrap();
+    let (created, _) = remap(&mut db, &r, false);
+    assert_ne!(created.len(), 0);
+    let snap = db.snapshot();
+    let d = &snap.design;
+    for i in &created {
+        let name = inst_name(d, *i);
+        assert_eq!(scope_of(&name), scope, "{name}");
+        assert!(
+            sc_core::hier_name::split_leaf(&name).1.starts_with('g'),
+            "{name}"
+        );
+    }
+    let all: Vec<String> = (0..d.insts.len())
+        .filter(|&i| *d.insts.alive.get(i))
+        .map(|i| d.name(*d.insts.name.get(i)).to_owned())
+        .collect();
+    let distinct: BTreeSet<&String> = all.iter().collect();
+    assert_eq!(distinct.len(), all.len(), "no name twice: {all:?}");
+    // The numbers are unique over the module whatever the scope.
+    let locals: Vec<&str> = all
+        .iter()
+        .map(|n| sc_core::hier_name::split_leaf(n).1)
+        .filter(|l| l.starts_with('g'))
+        .collect();
+    let distinct: BTreeSet<&&str> = locals.iter().collect();
+    assert_eq!(distinct.len(), locals.len(), "{locals:?}");
+}
+
+/// An RTL cell of an inlined body is kept by its full name: `u0/g0` stays out of the regions and
+/// `u1/g0`, the same local name in another scope, is still a gate. A cell of a module without a
+/// scope tree is kept by its local name in every scope.
+#[test]
+fn a_fixed_cell_of_a_body_is_kept_by_its_full_name_and_not_by_its_leaf() {
+    let db = flat();
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let all = region_gates(d, top(d), &none()).unwrap();
+    let names: Vec<String> = all.iter().map(|g| inst_name(d, g.inst)).collect();
+    assert!(
+        names.iter().any(|n| n == "u1/g0") && names.iter().any(|n| n == "u2/g0"),
+        "{names:?}"
+    );
+    let mut fixed = FixedCells::default();
+    fixed.insert_exact("u1/g0");
+    let rest: Vec<String> = region_gates(d, top(d), &fixed)
+        .unwrap()
+        .iter()
+        .map(|g| inst_name(d, g.inst))
+        .collect();
+    assert_eq!(rest.len(), names.len() - 1, "{rest:?}");
+    assert!(rest.iter().any(|n| n == "u2/g0"), "{rest:?}");
+    assert!(!rest.iter().any(|n| n == "u1/g0"), "{rest:?}");
+    // By local name, every scope loses its `g0`.
+    let mut by_leaf = FixedCells::default();
+    by_leaf.insert_leaf("g0");
+    let rest: Vec<String> = region_gates(d, top(d), &by_leaf)
+        .unwrap()
+        .iter()
+        .map(|g| inst_name(d, g.inst))
+        .collect();
+    assert!(!rest.iter().any(|n| n.ends_with("/g0")), "{rest:?}");
 }

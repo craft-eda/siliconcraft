@@ -220,6 +220,13 @@ fn every_row_carries_the_occurrence_it_came_from() {
             path.rsplit('/').next().unwrap()
         );
     }
+    // Each scope also names the module the occurrence was an instance of.
+    let modules = flat.scope_modules(m);
+    assert_eq!(modules.len(), 7);
+    for (o, name) in modules.iter().enumerate() {
+        let want = ir.module_name(plan.module(u32::try_from(o).unwrap()));
+        assert_eq!(flat.str(name.expect("a module name")), want, "scope {o}");
+    }
     let parents = plan.origin_parents();
     assert_eq!(parents[0], u32::MAX);
     for o in 1..7_u32 {

@@ -15,6 +15,7 @@
 use std::fmt;
 use std::ops::Range;
 
+use sc_core::hier_name;
 use sc_core::id::{ModuleId, NetId};
 use sc_core::names::NameLookup;
 
@@ -91,6 +92,9 @@ impl Names {
         let Ok(i) = self.modules.binary_search(&m) else {
             return;
         };
+        // A name inside a scope (`u1/g5`, the flat name of a cell of a scope) takes its index
+        // from its local name, so a new name never repeats an index of any scope.
+        let (_, name) = hier_name::split_leaf(name);
         // A name at the top of the range is ignored: the next index would wrap.
         if let Some(k) = index_of(name, INST_PREFIX).and_then(|k| k.checked_add(1)) {
             self.next_inst[i] = self.next_inst[i].max(k);
@@ -177,6 +181,16 @@ mod tests {
         assert_eq!(index_of("g_1", "g"), None);
         assert_eq!(index_of("sc_hfn0", "sc_hfn"), Some(0));
         assert_eq!(index_of("xg1", "g"), None);
+    }
+
+    #[test]
+    fn a_name_in_a_scope_counts_by_its_local_name() {
+        let m = ModuleId::new(0);
+        let mut a = Names::new(&[m]);
+        a.see(m, "u_core/g9");
+        a.see(m, "u_core/v/sc_hfn4");
+        assert_eq!(a.inst(m).unwrap(), "g10");
+        assert_eq!(a.net(m).unwrap(), "sc_hfn5");
     }
 
     #[test]

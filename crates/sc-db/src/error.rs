@@ -105,6 +105,8 @@ pub const DB0044: Code = Code::error("DB0044");
 
 /// Code `DB0045`: the journal does not hold what a mark was opened on.
 pub const DB0045: Code = Code::error("DB0045");
+/// Code `DB0046`: the hierarchy record lists scopes and no ports, pins or nets.
+pub const DB0046: Code = Code::error("DB0046");
 
 /// Code `DB0201`: cell defined in two libraries.
 pub const DB0201: Code = Code::error("DB0201");
@@ -199,6 +201,15 @@ pub enum DbError {
     /// below the mark, or the group after it is not the one it was opened before).
     #[error("the journal does not hold the groups of the mark")]
     MarkMismatch,
+    /// The record lists scopes and no ports, pins or nets (the scopes of an inlined body), so
+    /// there is no boundary to write a module for.
+    #[error(
+        "the hierarchy record lists {scopes} scopes and no ports, pins or nets: a body that was inlined has no module boundary to write"
+    )]
+    ScopesOnly {
+        /// The number of scopes of the record.
+        scopes: usize,
+    },
     /// A generation tag does not match the current one.
     #[error("stale ID: generation {got}, expected {expected}")]
     StaleId {
@@ -527,6 +538,7 @@ impl DbError {
             DbError::NothingToRedo => DB0005,
             DbError::StaleMark => DB0044,
             DbError::MarkMismatch => DB0045,
+            DbError::ScopesOnly { .. } => DB0046,
             DbError::StaleId { .. } => DB0006,
             DbError::WrongModule { .. } => DB0007,
             DbError::BitRange => DB0008,
@@ -851,6 +863,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "`Db::back_to` was given an open mark whose groups the journal no longer holds: more groups were taken back than were committed since the mark, or the group after the mark is not the one that was committed after it. The call had no effect. This is a bug of the caller. Severity: error.",
     },
     CodeInfo {
+        code: DB0046,
+        summary: "hierarchy record has scopes and no boundaries",
+        explanation: "`unflatten`, and so `io.write_verilog` with `hierarchy = recorded`, was given a design whose `hier` record lists more than one scope and no port, pin or net, while the top module has nets. Flat synthesis (`hier.mode = flat`) inlines the hierarchy before the netlist is made and the stage `map` records only the scopes, so that cells keep their place for the macro placer and the views; the instance boundaries are gone and no module can be written for them. The call had no effect. Write the netlist with `hierarchy = stored`, or synthesise with `hier.mode = shared` to keep boundaries. Severity: error.",
+    },
+    CodeInfo {
         code: DB0042,
         summary: "through points and through edges differ in number",
         explanation: "A timing exception given to the database has a different number of `-through` lists and `-through` edges (`through` and `through_rf`). Each list needs one edge selection, so a list would be left without an edge or an edge without a list. The message gives the two numbers. The call had no effect. Give one edge for each list. Severity: error.",
@@ -1087,6 +1104,7 @@ mod tests {
             DbError::NothingToRedo,
             DbError::StaleMark,
             DbError::MarkMismatch,
+            DbError::ScopesOnly { scopes: 2 },
             DbError::StaleId {
                 expected: 1,
                 got: 0,

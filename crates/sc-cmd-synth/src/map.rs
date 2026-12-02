@@ -4,7 +4,7 @@
 //! pass on the snapshot, and opens its transaction only for the write, so a failure of any
 //! step leaves the design as it was.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Stability};
 use sc_api::diag::Diagnostic;
@@ -268,7 +268,7 @@ fn module_levels(bit: &BitIr, m: BModuleId) -> u32 {
 
 /// The counts of the netlist in `d`: modules, library cells, their area and names, module
 /// instances, and the gates a region may take (`net_region::design_gates`).
-fn netlist_counts(d: &sc_db::Design, fixed: &BTreeSet<String>) -> Mapping {
+fn netlist_counts(d: &sc_db::Design, fixed: &sc_synth::net_region::FixedCells) -> Mapping {
     let mut out = Mapping {
         outputs_proved: None,
         outputs_unproved: None,
@@ -340,7 +340,7 @@ struct MapRound<'a> {
     prov: &'a mut sc_timing::GainView,
     st: &'a mut sc_synth::rewrite::EngineState,
     map: &'a MapKnobs,
-    fixed: &'a BTreeSet<String>,
+    fixed: &'a sc_synth::net_region::FixedCells,
     checks_on: bool,
     done: Option<Done>,
 }

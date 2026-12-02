@@ -2114,6 +2114,7 @@ fn a_body_with_a_scope_tree_names_its_gates_by_scope_and_records_the_scopes() {
     ir.set_module_scopes(m, 3).unwrap();
     ir.set_scope_tree(m, &[u32::MAX, 0, 1], &["", "u1", "v"])
         .unwrap();
+    ir.set_scope_modules(m, &["top", "mid", "leaf"]).unwrap();
     let a = input(&mut ir, m, "a", 0);
     let b = input(&mut ir, m, "b", 0);
     let c = input(&mut ir, m, "c", 0);
@@ -2141,7 +2142,19 @@ fn a_body_with_a_scope_tree_names_its_gates_by_scope_and_records_the_scopes() {
     assert_eq!(paths, ["", "u1", "u1/v"]);
     let parents: Vec<u32> = rec.insts().iter().map(|h| h.parent).collect();
     assert_eq!(parents, [u32::MAX, 0, 1]);
+    // Each scope has the module it was an instance of, and the definition is that module.
+    let modules: Vec<(&str, &str)> = rec
+        .insts()
+        .iter()
+        .map(|h| (rec.str(h.module), rec.str(h.def)))
+        .collect();
+    assert_eq!(modules, [("top", "top"), ("mid", "mid"), ("leaf", "leaf")]);
     assert!(rec.validate().is_ok());
+    // The record lists no boundary, so the hierarchy cannot be written back from it.
+    let err = sc_db::unflatten(d).unwrap_err();
+    let diag = Diagnostic::from(err);
+    assert_eq!(*diag.code(), sc_db::error::DB0046, "{diag:?}");
+    assert!(diag.message.contains("3 scopes"), "{}", diag.message);
     // A body with no scope tree has neither the names nor the record.
     let (db, _) = mapped(&and_design());
     assert!(
@@ -2150,4 +2163,76 @@ fn a_body_with_a_scope_tree_names_its_gates_by_scope_and_records_the_scopes() {
             .ext::<sc_db::HierRecord>(&sc_db::HIER)
             .is_none()
     );
+}
+
+/// A body of four scopes (`u_a`, `u_a/inner`, `u_b` and the root) with many gates in each.
+fn scoped_body() -> BitIr {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    ir.set_module_scopes(m, 4).unwrap();
+    ir.set_scope_tree(m, &[u32::MAX, 0, 1, 0], &["", "u_a", "inner", "u_b"])
+        .unwrap();
+    ir.set_scope_modules(m, &["top", "mod_a", "mod_in", "mod_b"])
+        .unwrap();
+    let ins: Vec<Lit> = (0..48).map(|i| input(&mut ir, m, "i", i)).collect();
+    for scope in 0..4_u32 {
+        let mut acc = ins[scope as usize];
+        for (k, &x) in ins.iter().enumerate().skip(4) {
+            let step = k + scope as usize;
+            acc = match step % 3 {
+                0 => ir.xor(m, acc, x, None).unwrap(),
+                1 => ir.and(m, acc, x.not(), None).unwrap(),
+                _ => ir.and(m, acc.not(), x, None).unwrap(),
+            };
+            ir.set_node_origin(acc.node(), scope).unwrap();
+        }
+        ir.add_output(m, "o", scope, acc).unwrap();
+    }
+    ir
+}
+
+/// The origin decides the name of a gate, so the names are part of what must not depend on the
+/// thread count: the netlist text and the record are the same in pools of 1, 2, 8 and 16.
+#[test]
+fn the_names_of_a_scoped_body_are_the_same_at_any_thread_count() {
+    let ir = scoped_body();
+    let run = || {
+        let mut db = new_db();
+        let mut t = db.begin();
+        map_design(&ir, match_lib(), libs(), &MapOpts::default(), &mut t).unwrap();
+        let _ = t.commit("map");
+        let snap = db.snapshot();
+        let d = &snap.design;
+        let names: Vec<String> = (0..d.insts.len())
+            .filter(|&i| *d.insts.alive.get(i))
+            .map(|i| d.name(*d.insts.name.get(i)).to_owned())
+            .collect();
+        let rec = d.ext::<sc_db::HierRecord>(&sc_db::HIER).unwrap();
+        let paths: Vec<String> = rec
+            .insts()
+            .iter()
+            .map(|h| rec.str(h.path).to_owned())
+            .collect();
+        (verilog_of(d), names, paths)
+    };
+    let first = sc_kernel::determinism_check(run);
+    for scope in ["u_a/g", "u_a/inner/g", "u_b/g"] {
+        assert!(
+            first.1.iter().any(|n| n.starts_with(scope)),
+            "{scope}: {:?}",
+            first.1
+        );
+    }
+    assert!(
+        first.1.iter().any(|n| !n.contains('/')),
+        "root gates are bare"
+    );
+    assert_eq!(first.2, ["", "u_a", "u_a/inner", "u_b"]);
+    for threads in [1, 2, 8, 16] {
+        assert_eq!(
+            sc_kernel::pool(threads).unwrap().install(run),
+            first,
+            "{threads} threads"
+        );
+    }
 }

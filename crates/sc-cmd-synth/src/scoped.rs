@@ -3,8 +3,6 @@
 //! itself is `sc_synth::rewrite::run_rounds`; this module holds what needs the timer and the
 //! commands: the timer view, the marked cells (`set_dont_touch`) and the generator of the scope.
 
-use std::collections::BTreeSet;
-
 use sc_api::diag::Diagnostic;
 use sc_api::knob::Knobs as _;
 use sc_bit::BitIr;
@@ -28,7 +26,7 @@ use sc_timing::{GainView, Timing, TimingKnobs};
 pub(crate) fn worst_gate_slack(
     prov: &mut GainView,
     d: &sc_db::Design,
-    fixed: &BTreeSet<String>,
+    fixed: &sc_synth::net_region::FixedCells,
     job: &sc_kernel::Job,
 ) -> Result<Option<f64>, Diagnostic> {
     let mut worst: Option<f64> = None;
@@ -174,7 +172,7 @@ pub(crate) fn run(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeMap;
 
     use sc_core::id::{InstId, ModuleId, NetId};
     use sc_db::{Db, MasterRef};
@@ -227,7 +225,7 @@ mod tests {
     #[test]
     fn commits_are_patched_in_place_and_taken_off_newest_first() {
         let (mut db, _g0, g1) = chain(1);
-        let none = BTreeSet::new();
+        let none = sc_synth::net_region::FixedCells::default();
         let start = db.snapshot();
         let mut st = EngineState::new(&start.design, none.clone()).unwrap();
         st.on_mark(1);
@@ -263,9 +261,13 @@ mod tests {
         use sc_kernel::Analyses;
         let (mut db, g0, g1) = chain(1);
         let (mut env, mut an) = (sc_kernel::Env::default(), Analyses::new());
-        let none = BTreeSet::new();
+        let none = sc_synth::net_region::FixedCells::default();
         let fresh = |db: &Db| {
-            let st = EngineState::new(&db.snapshot().design, BTreeSet::new()).unwrap();
+            let st = EngineState::new(
+                &db.snapshot().design,
+                sc_synth::net_region::FixedCells::default(),
+            )
+            .unwrap();
             (st.gates().to_vec(), st.names().clone())
         };
         let mut st = an
@@ -300,7 +302,12 @@ mod tests {
         let (mut db, g0, g1) = chain(1);
         let (mut env, mut an) = (sc_kernel::Env::default(), Analyses::new());
         let mut st = an
-            .lease::<EngineState>(&db, &mut env, BTreeSet::new(), ())
+            .lease::<EngineState>(
+                &db,
+                &mut env,
+                sc_synth::net_region::FixedCells::default(),
+                (),
+            )
             .unwrap();
         let (gates0, names0) = (st.gates().to_vec(), st.names().clone());
         st.exclude(&db.snapshot().design, &[g0]);
@@ -311,7 +318,12 @@ mod tests {
         an.give_back(&db, st);
         // After the take-back and the return the state is the one before the round.
         let st = an
-            .lease::<EngineState>(&db, &mut env, BTreeSet::new(), ())
+            .lease::<EngineState>(
+                &db,
+                &mut env,
+                sc_synth::net_region::FixedCells::default(),
+                (),
+            )
             .unwrap();
         assert_eq!((st.gates().to_vec(), st.names().clone()), (gates0, names0));
     }
@@ -320,7 +332,8 @@ mod tests {
     fn a_released_mark_leaves_no_undo_record() {
         let (mut db, _g0, g1) = chain(1);
         let start = db.snapshot();
-        let mut st = EngineState::new(&start.design, BTreeSet::new()).unwrap();
+        let mut st =
+            EngineState::new(&start.design, sc_synth::net_region::FixedCells::default()).unwrap();
         st.on_mark(1);
         let _g7 = swap(&mut db, &mut st, g1, "g7", 8);
         let after = st.gates().to_vec();

@@ -27,7 +27,7 @@ use sc_bit::{
     BInstId, BModuleId, BitIr, BitPortDir, CellId, CellKind, CutPoint, Lit, NodeId, NodeKind,
     TriId, TriPin,
 };
-use sc_core::hier_name::{self, HierPath};
+use sc_core::hier_name::HierPath;
 use sc_core::id::{DpRegionId, InstId, LibCellId, ModuleId, NetId, PortId};
 use sc_db::hierarchy::{HInst, TreeBuilder};
 use sc_db::library::{FnVar, Function, Master, PinDirection, PinUse};
@@ -36,6 +36,7 @@ use sc_db::{BusKind, HIER, HierRecord, LibSet, MasterRef, PortDir, Txn};
 use super::cover::{Cover, Gate};
 use super::delay::ModuleTimes;
 use super::scan::MuxBind;
+use super::scopes::{name_in, scope_paths};
 use super::seq::{DemandSink, SeqMap};
 use crate::codes::{
     SYN0501, SYN0502, SYN0503, SYN0504, SYN0505, SYN0508, SYN0509, SYN0510, SYN0511, SYN0512,
@@ -446,39 +447,17 @@ pub fn write(
     Ok(stats)
 }
 
-/// The instance path of each scope of module `m` of the flat body, from its scope tree, or an
-/// empty list when the module has none or a name is no path segment.
-fn scope_paths(ir: &BitIr, m: BModuleId) -> Vec<String> {
-    let Some((parents, names)) = ir.scope_tree(m) else {
-        return Vec::new();
-    };
-    let mut paths: Vec<HierPath> = Vec::with_capacity(parents.len());
-    for (k, (&p, &n)) in parents.iter().zip(&names).enumerate() {
-        if k == 0 {
-            paths.push(HierPath::root());
-            continue;
-        }
-        let Ok(seg) = hier_name::seg(ir.str(n)) else {
-            return Vec::new();
-        };
-        let Some(parent) = paths.get(p as usize) else {
-            return Vec::new();
-        };
-        let path = parent.join(seg);
-        paths.push(path);
-    }
-    paths.iter().map(|p| p.as_flat().to_owned()).collect()
-}
-
-/// The tree of the hierarchy record for the scopes of module `m`: one instance for each scope,
-/// no ports, pins or nets (the body was inlined, so no boundary is left), and no module (the
-/// scope tree does not say which module an instance was).
+/// The tree of the hierarchy record for the scopes of module `m`: one instance for each scope
+/// with the module it was an instance of (from the scope tree of the body; the top is the
+/// module `m` itself), and no ports, pins or nets, because the body was inlined and no
+/// boundary is left.
 fn scope_tree_record(ir: &BitIr, m: BModuleId) -> Option<sc_db::hierarchy::Tree> {
     let paths = scope_paths(ir, m);
     let (parents, names) = ir.scope_tree(m)?;
     if paths.is_empty() || paths.len() != parents.len() {
         return None;
     }
+    let modules = ir.scope_modules(m);
     let mut b = TreeBuilder::default();
     let none = b.pool.id("");
     let mut seen: BTreeMap<u32, u32> = BTreeMap::new();
@@ -491,13 +470,20 @@ fn scope_tree_record(ir: &BitIr, m: BModuleId) -> Option<sc_db::hierarchy::Tree>
             *n += 1;
             (parents[k], b.pool.id(ir.str(names[k])), seq)
         };
-        let path = b.pool.id(path);
+        // A scope the builder of the tree gave no module is the module `m` for the top and
+        // has no module name below it.
+        let module = match modules.get(k).copied().flatten() {
+            Some(s) => b.pool.id(ir.str(s)),
+            None if k == 0 => b.pool.id(ir.module_name(m)),
+            None => none,
+        };
+        let path = b.pool.id(path.as_flat());
         b.insts.push(HInst {
             path,
             name,
             parent,
-            module: none,
-            def: none,
+            module,
+            def: module,
             before_cells: 0,
             seq,
         });
@@ -569,7 +555,7 @@ impl Names {
 struct Mw<'a> {
     /// The instance path of each scope of the module (the scope tree of the inline), empty when
     /// the module has none: a gate is named by the path of the scope it comes from.
-    scope_paths: Vec<String>,
+    scope_paths: Vec<HierPath>,
     ir: &'a BitIr,
     libs: &'a LibSet,
     seq: &'a SeqMap,
@@ -1411,11 +1397,7 @@ impl Mw<'_> {
             }
             // The cell takes the region tag of the root that decides the group.
             let region = self.ir.node_dp_region(g.deciding_root().node());
-            let scope = g.origin(self.ir) as usize;
-            let gate_name = match self.scope_paths.get(scope) {
-                Some(path) if !path.is_empty() => format!("{path}/g{k}"),
-                _ => format!("g{k}"),
-            };
+            let gate_name = name_in(&self.scope_paths, g.origin(self.ir), &format!("g{k}"));
             let inst = self.add_cell(txn, &gate_name, false, g.cell, region, stats)?;
             for root in g.roots() {
                 self.gate_insts.push((root, g.copy, inst));

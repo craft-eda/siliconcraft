@@ -22,13 +22,14 @@ use crate::mem::{Bytes, ColumnBytes};
 pub const ARITH_UNIT: u32 = 0xFFFF << 16;
 
 /// The columns, as `table.column`, in the order of their numbers.
-pub const COLUMNS: [&str; 57] = [
+pub const COLUMNS: [&str; 58] = [
     "modules.alive",
     "modules.name",
     "modules.scopes",
     "scopes.module",
     "scopes.parent",
     "scopes.name",
+    "scopes.inst_module",
     "nodes.alive",
     "nodes.fanin",
     "nodes.kind",
@@ -147,6 +148,7 @@ impl BitIr {
         a.col(&n.scope_rows.module, &s.scope_rows.module);
         a.col(&n.scope_rows.parent, &s.scope_rows.parent);
         a.col(&n.scope_rows.name, &s.scope_rows.name);
+        a.col(&n.scope_rows.inst_module, &s.scope_rows.inst_module);
         a.col(&n.nodes.alive, &s.nodes.alive);
         a.col(&n.nodes.fanin, &s.nodes.fanin);
         a.col(&n.nodes.kind, &s.nodes.kind);

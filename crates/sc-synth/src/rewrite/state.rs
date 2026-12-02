@@ -8,18 +8,25 @@ use sc_core::id::{Epoch, InstId, ModuleId, NetId};
 use sc_kernel::{Analysis, Refresh, Rollback};
 
 use super::report::ScopeReport;
-use crate::net_region::{GateInst, NetView, design_gates, gate_inst};
+use crate::net_region::{FixedCells, GateInst, NetView, design_gates, gate_inst};
 use crate::next_names;
 
-/// The leaf names of the cells the RTL instantiates, in any module of `bit`: such a cell stays
-/// whatever its name. Over-excluding by leaf name is safe: a gate is left out of a region.
+/// The cells the RTL instantiates, in any module of `bit`: such a cell stays whatever its name.
+/// A module with a scope tree (an inlined body) names its cells by their flat path and keeps
+/// each by that full name; any other module keeps the local name in every scope, and
+/// over-excluding is safe: a gate is left out of a region.
 #[must_use]
-pub fn fixed_names(bit: &BitIr) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
+pub fn fixed_names(bit: &BitIr) -> FixedCells {
+    let mut out = FixedCells::default();
     for m in bit.modules() {
+        let exact = bit.scope_tree(m).is_some();
         for c in bit.cells_of(m) {
             let name = bit.str(bit.cell_name(c));
-            out.insert(name.rsplit('/').next().unwrap_or(name).to_owned());
+            if exact {
+                out.insert_exact(name);
+            } else {
+                out.insert_leaf(name);
+            }
         }
     }
     out
@@ -127,7 +134,7 @@ pub struct EngineState {
     pub(super) gates: Gates,
     pub(super) view: NetView,
     pub(super) names: BTreeMap<u32, u32>,
-    fixed: BTreeSet<String>,
+    fixed: FixedCells,
     /// The undo records of the commits since the oldest open mark, oldest first.
     commits: Vec<Undo>,
     /// The open marks: their number and how many undo records there were when they opened.
@@ -144,7 +151,7 @@ impl EngineState {
     ///
     /// # Errors
     /// The errors of `design_gates`.
-    pub fn new(d: &sc_db::Design, fixed: BTreeSet<String>) -> Result<EngineState, Diagnostic> {
+    pub fn new(d: &sc_db::Design, fixed: FixedCells) -> Result<EngineState, Diagnostic> {
         Ok(EngineState {
             gates: design_gates(d, &fixed)?,
             view: NetView::new(d),
@@ -419,14 +426,14 @@ impl Rollback for EngineState {
 impl Analysis for EngineState {
     const NAME: &'static str = "engine_state";
     const CROSSES_STEPS: bool = false;
-    /// The leaf names of the cells the RTL instantiates: the gates read them.
-    type Scope = BTreeSet<String>;
+    /// The cells the RTL instantiates: the gates read them.
+    type Scope = FixedCells;
     type Knobs = ();
 
     fn build(
         db: &sc_db::Db,
         _: &mut sc_kernel::Env,
-        fixed: &BTreeSet<String>,
+        fixed: &FixedCells,
         (): &(),
     ) -> Result<EngineState, Diagnostic> {
         let snap = db.snapshot();
@@ -499,7 +506,7 @@ mod tests {
     }
 
     #[test]
-    fn an_rtl_cell_named_like_a_gate_is_a_fixed_name_by_its_leaf() {
+    fn an_rtl_cell_of_a_module_without_scopes_is_a_fixed_name_by_its_leaf() {
         let mut ir = BitIr::new();
         let m = ir.add_module("top");
         ir.fixed_cell(m, LibCellId::new(0), "g7", &[], &[], None)
@@ -508,7 +515,10 @@ mod tests {
             .unwrap();
         ir.fixed_cell(m, LibCellId::new(0), "keep", &[], &[], None)
             .unwrap();
-        let names: Vec<String> = fixed_names(&ir).into_iter().collect();
-        assert_eq!(names, ["g12", "g7", "keep"]);
+        let fixed = fixed_names(&ir);
+        assert_eq!(
+            fixed.names(),
+            (Vec::<&str>::new(), vec!["g12", "g7", "keep"])
+        );
     }
 }

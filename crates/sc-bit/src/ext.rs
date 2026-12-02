@@ -229,6 +229,11 @@ pub static BIT: ExtensionDef = ExtensionDef {
             "1 for a port of one bit that the RTL declares with a range, such as `logic [0:0] q`, and 0 otherwise.",
         ),
         sd(
+            "bit.scopes.inst_module",
+            ElemKind::U32,
+            "The name of the module each scope was an instance of, as a string ID, or 4294967295 when it is not known.",
+        ),
+        sd(
             "bit.scopes.module",
             ElemKind::U32,
             "The module of each row of the scope trees; the rows of one module follow each other in scope order.",
@@ -750,12 +755,20 @@ fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
         module: words(r, "bit.scopes.module")?,
         name: words(r, "bit.scopes.name")?,
         parent: words(r, "bit.scopes.parent")?,
+        inst_module: words(r, "bit.scopes.inst_module")?,
     };
     r.same_len(&[
         ("bit.scopes.module", scope_rows.module.len()),
         ("bit.scopes.name", scope_rows.name.len()),
         ("bit.scopes.parent", scope_rows.parent.len()),
+        ("bit.scopes.inst_module", scope_rows.inst_module.len()),
     ])?;
+    if !below(&scope_rows.inst_module, n_str, true) {
+        return bad(
+            "bit.scopes.inst_module",
+            "a scope names a module name that is not a string",
+        );
+    }
     if !below(&scope_rows.module, n_mod, false) || !below(&scope_rows.name, n_str, false) {
         return bad(
             "bit.scopes.module",
@@ -941,6 +954,7 @@ impl Extension for BitIr {
             u32s("bit.ports.module", &ports.module),
             u32s("bit.ports.name", &ports.name),
             RawSection::pod("bit.ports.vector", ElemKind::U8, &ports.vector),
+            u32s("bit.scopes.inst_module", &self.scope_rows.inst_module),
             u32s("bit.scopes.module", &self.scope_rows.module),
             u32s("bit.scopes.name", &self.scope_rows.name),
             u32s("bit.scopes.parent", &self.scope_rows.parent),

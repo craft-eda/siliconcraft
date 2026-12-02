@@ -106,6 +106,9 @@ pub(crate) struct ScopeTable {
     pub parent: Column<u32>,
     /// The instance name of the scope in its parent, a string ID.
     pub name: Column<u32>,
+    /// The name of the module the scope was an instance of, a string ID, or [`NONE`] when the
+    /// builder of the tree did not say.
+    pub inst_module: Column<u32>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -3169,6 +3172,7 @@ impl BitIr {
             && same(&a.scope_rows.module, &b.scope_rows.module)
             && same(&a.scope_rows.parent, &b.scope_rows.parent)
             && same(&a.scope_rows.name, &b.scope_rows.name)
+            && same(&a.scope_rows.inst_module, &b.scope_rows.inst_module)
             && a.arith == b.arith
     }
 }
@@ -3286,8 +3290,47 @@ impl BitIr {
             self.scope_rows.module.push(m.raw());
             self.scope_rows.parent.push(p);
             self.scope_rows.name.push(n);
+            self.scope_rows.inst_module.push(NONE);
         }
         Ok(())
+    }
+
+    /// Names the module each scope of module `m` was an instance of (`""` for none), one entry
+    /// for each scope of its tree.
+    ///
+    /// # Errors
+    /// `DB0001` or `DB0002` for a dead or missing module, `BIT0115` when the module has no
+    /// tree or the list is not one entry for each scope.
+    pub fn set_scope_modules(&mut self, m: BModuleId, modules: &[&str]) -> Result<(), Diagnostic> {
+        self.check_module(m)?;
+        let rows: Vec<u32> = (0..self.scope_rows.module.len())
+            .filter(|&i| *self.scope_rows.module.get(i) == m.raw())
+            .collect();
+        if rows.is_empty() || rows.len() != modules.len() {
+            return Err(Diagnostic::new(
+                BIT0115,
+                format!("{m}: the module names do not match the scope tree"),
+            ));
+        }
+        for (&row, name) in rows.iter().zip(modules) {
+            let n = self.intern(name);
+            self.scope_rows.inst_module.set(row, n);
+        }
+        Ok(())
+    }
+
+    /// The module each scope of module `m` was an instance of, in scope order: `None` for a
+    /// scope whose tree did not say, and an empty list when the module has no tree.
+    #[must_use]
+    pub fn scope_modules(&self, m: BModuleId) -> Vec<Option<BStrId>> {
+        let t = &self.scope_rows;
+        (0..t.module.len())
+            .filter(|&i| *t.module.get(i) == m.raw())
+            .map(|i| {
+                let v = *t.inst_module.get(i);
+                (v != NONE).then(|| BStrId::new(v))
+            })
+            .collect()
     }
 
     /// Sets the scope count of module `m`.

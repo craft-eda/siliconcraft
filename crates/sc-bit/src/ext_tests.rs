@@ -101,6 +101,8 @@ fn sample() -> BitIr {
     ir.set_module_scopes(top, 3).unwrap();
     ir.set_scope_tree(top, &[u32::MAX, 0, 1], &["", "a", "b"])
         .unwrap();
+    ir.set_scope_modules(top, &["top", "leaf_a", "leaf_b"])
+        .unwrap();
     ir.set_node_origin(and.node(), 2).unwrap();
     ir.set_node_origin(q.node(), 1).unwrap();
     ir.set_node_origin(outs[0].node(), 2).unwrap();
@@ -690,7 +692,7 @@ fn bit_sections_match_def() {
     assert!(BIT.sections.windows(2).all(|w| w[0].name < w[1].name));
     assert!(BIT.sections.iter().all(|s| s.name.starts_with("bit.")));
     assert_eq!(BIT.name, "bit");
-    assert_eq!(BIT.sections.len(), 63);
+    assert_eq!(BIT.sections.len(), 64);
     // The definition registers.
     let mut r = SectionRegistry::core();
     r.register(&BIT).unwrap();

@@ -1231,7 +1231,8 @@ fn put_bit(h: &mut blake3::Hasher, b: Option<i32>) {
 /// [`DbError::NoTop`] without a top module. [`DbError::NoHierRecord`] when the design has no
 /// recorded tree. [`DbError::ScopeNetUnnamed`] when a cell is on a net its scope does not name.
 /// [`DbError::MissingModule`] when a cell is an instance of a module the design lacks.
-/// [`DbError::HierInvariant`] when the record fails its checks.
+/// [`DbError::HierInvariant`] when the record fails its checks. [`DbError::ScopesOnly`] when it
+/// lists several scopes and no port, pin or net, and the top module has nets.
 pub fn unflatten(d: &Design) -> Result<Design, DbError> {
     Ok(unflatten_db(d)?.snapshot().design)
 }
@@ -1264,6 +1265,14 @@ pub fn unflatten_db_counted(d: &Design, scan: &Probe) -> Result<Db, DbError> {
     let n = insts.len();
     let index = rec.path_index();
     let ix = Index::counted(d, scan);
+    if n > 1
+        && rec.ports().is_empty()
+        && rec.pins().is_empty()
+        && rec.nets().is_empty()
+        && ix.nets.get(&top).is_some_and(|v| !v.is_empty())
+    {
+        return Err(DbError::ScopesOnly { scopes: n });
+    }
     let no_i: Vec<InstId> = Vec::new();
     let no_n: Vec<NetId> = Vec::new();
     let no_p: Vec<PortId> = Vec::new();

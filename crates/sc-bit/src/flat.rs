@@ -1371,6 +1371,9 @@ impl<'a> FlatPlan<'a> {
         }
         let empty = st.intern("");
         let names = self.names(&mut st, empty)?;
+        let scope_modules: Vec<u32> = (0..count(self.occs.len())?)
+            .map(|o| st.intern(src.module_name(self.layout_of(o).module)))
+            .collect();
         let scope_names: Vec<u32> = self
             .occs
             .iter()
@@ -1586,6 +1589,7 @@ impl<'a> FlatPlan<'a> {
             ir.scope_rows.module.push(0);
             ir.scope_rows.parent.push(occ.parent);
             ir.scope_rows.name.push(scope_names[o]);
+            ir.scope_rows.inst_module.push(scope_modules[o]);
         }
         self.write_wires(&mut ir, &order, &top_inouts)?;
         // The boundary literals of the arithmetic regions, on the new region of each

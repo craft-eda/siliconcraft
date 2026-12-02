@@ -41,6 +41,7 @@ use sc_check::{
     CHK0001, CHK0002, CHK0101, CheckOpts, CheckReport, Cut, CutPoint, Hint, PairIndex, Pairs,
     SeqPin, check_comb_outputs, comb_cut,
 };
+use sc_core::hier_name;
 use sc_core::id::{DpRegionId, InstId, LibCellId, ModuleId, NetId};
 use sc_core::names::NameLookup;
 use sc_db::library::{Function, Master, PinDirection, PinUse, SeqKind};
@@ -376,6 +377,9 @@ struct Inlined {
 /// order of the ports (the position of an instance pin).
 struct ModHint {
     fixed: BTreeSet<String>,
+    /// The flat paths of the scopes of the module's scope tree (an inlined body): a gate the
+    /// writer made in such a scope is named `<path>/g<k>`.
+    scopes: BTreeSet<String>,
     ports: Vec<(String, u32, BitPortDir)>,
 }
 
@@ -395,8 +399,20 @@ impl Hints {
                 .filter(|&c| ir.cell_kind(c) == CellKind::Fixed)
                 .map(|c| ir.str(ir.cell_name(c)).to_owned())
                 .collect();
+            let scopes = super::scopes::scope_paths(ir, m)
+                .iter()
+                .filter(|p| !p.is_root())
+                .map(|p| p.as_flat().to_owned())
+                .collect();
             let ports = port_list(ir, m);
-            modules.insert(ir.module_name(m).to_owned(), ModHint { fixed, ports });
+            modules.insert(
+                ir.module_name(m).to_owned(),
+                ModHint {
+                    fixed,
+                    scopes,
+                    ports,
+                },
+            );
         }
         Hints { modules }
     }
@@ -631,6 +647,21 @@ fn import_one(
 }
 
 impl Imp<'_> {
+    /// Whether the instance `name` of module `module` is named like a gate of the writer: a bare
+    /// `g<k>`, or, with the hints of the Bit IR at hand, `<scope path>/g<k>` where the path is
+    /// a scope of the module's scope tree. Without hints a name with a path is no gate, so a
+    /// cell of the RTL called `u0/g3` stays a fixed cell.
+    fn is_gate_inst(&self, module: &str, name: &str) -> bool {
+        if is_gate_name(name) {
+            return true;
+        }
+        let Some(hint) = self.hints.and_then(|h| h.modules.get(module)) else {
+            return false;
+        };
+        let (scope, leaf) = hier_name::split_leaf(name);
+        is_gate_name(leaf) && scope.is_some_and(|s| hint.scopes.contains(s))
+    }
+
     fn mname(&self, m: ModuleId) -> String {
         self.d.name(*self.d.modules.name.get(m.raw())).to_owned()
     }
@@ -1246,8 +1277,7 @@ impl Imp<'_> {
                         || tri.is_some()
                         || (!is_seq
                             && !rtl
-                            && (is_gate_name(super::net_region::leaf_name(&iname))
-                                || is_scan_mux_name(&iname)));
+                            && (self.is_gate_inst(&sc.module, &iname) || is_scan_mux_name(&iname)));
                     if logic
                         && let Some((_, _, Some(net))) = pins
                             .iter()
@@ -1339,8 +1369,7 @@ impl Imp<'_> {
                         });
                     } else if !is_seq
                         && !rtl
-                        && (is_gate_name(super::net_region::leaf_name(&iname))
-                            || is_scan_mux_name(&iname))
+                        && (self.is_gate_inst(&sc.module, &iname) || is_scan_mux_name(&iname))
                     {
                         let cf = self
                             .comb_of(cell)

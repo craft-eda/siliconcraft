@@ -277,7 +277,7 @@ fn the_times_of_a_region_after_a_splice_equal_a_fresh_timer() {
     let d = &snap.design;
     let view = NetView::new(d);
     let mut cuts = 0;
-    for (m, gates) in design_gates(d, &std::collections::BTreeSet::new()).unwrap() {
+    for (m, gates) in design_gates(d, &sc_synth::net_region::FixedCells::default()).unwrap() {
         let all: Vec<InstId> = gates.iter().map(|g| g.inst).collect();
         let half = all.len() / 2;
         for part in [&all[..], &all[half..], &all[..half]] {

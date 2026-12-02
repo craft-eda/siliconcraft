@@ -24,6 +24,7 @@ use std::sync::Arc;
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
 use sc_check::{CheckOpts, CutPoint, OutStatus, check_simulated, comb_cut, pair};
+use sc_core::hier_name;
 use sc_core::id::{InstId, ModuleId, NetId, PinId};
 use sc_core::names::NameLookup;
 use sc_db::library::{Master, PinDirection, PinUse};
@@ -31,6 +32,7 @@ use sc_db::{Csr, Design, LibSet, MasterRef};
 
 use super::import::{CombFn, comb_fn, is_gate_name, table_lit, tie_outputs};
 use super::scope::{Region, is_buffer};
+use super::scopes::ScopeSet;
 use crate::codes::{SYN0428, SYN0429, SYN0432, SYN0433, SYN0507, SYN0515, SYN0517, SYN0521};
 use crate::timing::ModuleNets;
 
@@ -47,9 +49,45 @@ pub struct GateInst {
     pub outputs: Vec<NetId>,
 }
 
-/// The part of an instance name after the last `/`.
-pub(super) fn leaf_name(name: &str) -> &str {
-    name.rsplit('/').next().unwrap_or(name)
+/// The cells the RTL instantiates: a region never holds one, whatever it is called.
+///
+/// A cell of a body with a scope tree (the inline of `hier.mode = flat`) is kept by its full
+/// flat name, so the RTL cell `u0/g3` leaves `u1/g3` alone. A cell of a module that is no
+/// inlined body is kept by its local name in every scope, because the module may be flattened
+/// into a scope later and then has the name `<path>/<name>` (over-excluding is safe: a gate
+/// is left out of a region).
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FixedCells {
+    exact: BTreeSet<String>,
+    leaves: BTreeSet<String>,
+}
+
+impl FixedCells {
+    /// Keeps the cell with the flat name `name` only.
+    pub fn insert_exact(&mut self, name: &str) {
+        self.exact.insert(name.to_owned());
+    }
+
+    /// Keeps every cell whose local name (the part after the last separator) is the local name
+    /// of `name`.
+    pub fn insert_leaf(&mut self, name: &str) {
+        self.leaves.insert(hier_name::split_leaf(name).1.to_owned());
+    }
+
+    /// Whether the instance named `name` (flat name) is an RTL cell.
+    #[must_use]
+    pub fn contains(&self, name: &str) -> bool {
+        self.exact.contains(name) || self.leaves.contains(hier_name::split_leaf(name).1)
+    }
+
+    /// The full names and the local names, in that order, each ascending.
+    #[must_use]
+    pub fn names(&self) -> (Vec<&str>, Vec<&str>) {
+        (
+            self.exact.iter().map(String::as_str).collect(),
+            self.leaves.iter().map(String::as_str).collect(),
+        )
+    }
 }
 
 fn libs_of(d: &Design) -> Res<&LibSet> {
@@ -67,7 +105,7 @@ fn read_gate(
     d: &Design,
     libs: &LibSet,
     i: InstId,
-    fixed: &BTreeSet<String>,
+    fixed: &FixedCells,
     buffers: bool,
     cache: &mut BTreeMap<u32, Result<Arc<CombFn>, String>>,
 ) -> Result<Arc<CombFn>, String> {
@@ -78,11 +116,11 @@ fn read_gate(
         return Err("it is a module instance".to_owned());
     };
     let name = d.name(*d.insts.name.get(i.raw()));
-    let leaf = leaf_name(name);
+    let leaf = hier_name::split_leaf(name).1;
     if !is_gate_name(leaf) {
         return Err(format!("its name `{name}` is not `g<k>`"));
     }
-    if fixed.contains(leaf) {
+    if fixed.contains(name) {
         return Err("the RTL instantiates a cell of this name".to_owned());
     }
     let m = libs.master(c);
@@ -128,7 +166,7 @@ fn pin_nets(d: &Design, m: &Master, i: InstId) -> Res<Vec<Option<NetId>>> {
 ///
 /// # Errors
 /// `SYN0507` without a library set; `SYN0521` for a pin that a master lacks.
-pub fn design_gates(d: &Design, fixed: &BTreeSet<String>) -> Res<Vec<(ModuleId, Vec<GateInst>)>> {
+pub fn design_gates(d: &Design, fixed: &FixedCells) -> Res<Vec<(ModuleId, Vec<GateInst>)>> {
     let libs = libs_of(d)?;
     let mut cache = BTreeMap::new();
     let mut out: BTreeMap<u32, Vec<GateInst>> = BTreeMap::new();
@@ -162,7 +200,7 @@ pub fn design_gates(d: &Design, fixed: &BTreeSet<String>) -> Res<Vec<(ModuleId, 
 ///
 /// # Errors
 /// `SYN0507` without a library set; `SYN0521` for a pin that a master lacks.
-pub fn gate_inst(d: &Design, i: InstId, fixed: &BTreeSet<String>) -> Res<Option<GateInst>> {
+pub fn gate_inst(d: &Design, i: InstId, fixed: &FixedCells) -> Res<Option<GateInst>> {
     let libs = libs_of(d)?;
     let mut cache = BTreeMap::new();
     let Ok(f) = read_gate(d, libs, i, fixed, false, &mut cache) else {
@@ -239,7 +277,7 @@ pub fn cover_is_current(d: &Design, r: &NetRegion, c: &super::scope::RegionCover
 ///
 /// # Errors
 /// As [`design_gates`].
-pub fn region_gates(d: &Design, module: ModuleId, fixed: &BTreeSet<String>) -> Res<Vec<GateInst>> {
+pub fn region_gates(d: &Design, module: ModuleId, fixed: &FixedCells) -> Res<Vec<GateInst>> {
     Ok(design_gates(d, fixed)?
         .into_iter()
         .find(|(m, _)| *m == module)
@@ -743,7 +781,7 @@ fn import_inner(
     // Every instance is a gate of the module. The names of the RTL cells are the caller's:
     // a region never holds one, and this check is by name and function only.
     let mut cache = BTreeMap::new();
-    let none = BTreeSet::new();
+    let none = FixedCells::default();
     let mut gs: Vec<(InstId, Arc<CombFn>, Vec<Option<NetId>>)> = Vec::with_capacity(ids.len());
     for &i in &ids {
         let why = if i.raw() >= d.insts.len() {
@@ -799,6 +837,21 @@ fn import_inner(
     }
     let mut ir = BitIr::new();
     let bm = ir.add_module("region");
+    // The scopes of the gates (by the path of their names) are the scopes of the scratch
+    // module, so that the cells of a cover carry the scope of the root they are chosen for and
+    // a splice can name them there. A region of gates with no scope has none.
+    let scopes = ScopeSet::of_names(ids.iter().map(|i| d.name(*d.insts.name.get(i.raw()))));
+    let scope_of: Option<BTreeMap<u32, u32>> = scopes.is_scoped().then(|| {
+        ids.iter()
+            .map(|i| (i.raw(), scopes.index_of(d.name(*d.insts.name.get(i.raw())))))
+            .collect()
+    });
+    if scope_of.is_some() {
+        let names: Vec<&str> = scopes.names.iter().map(String::as_str).collect();
+        let count = u32::try_from(names.len()).unwrap_or(u32::MAX);
+        ir.set_module_scopes(bm, count)?;
+        ir.set_scope_tree(bm, &scopes.parents, &names)?;
+    }
     let mut lit: BTreeMap<u32, Lit> = BTreeMap::new();
     let mut leaves = Leaves::default();
     for &n in want.leaves {
@@ -853,6 +906,7 @@ fn import_inner(
             }
             // A new input made while the variables were read stays; the variables of this
             // gate that were read before `waiting` are read again on the next visit.
+            let first = ir.node_count();
             let l = table_lit(
                 &mut ir,
                 bm,
@@ -861,6 +915,11 @@ fn import_inner(
                 ls.len(),
                 &ls,
             )?;
+            if let Some(s) = scope_of.as_ref().and_then(|m| m.get(&inst.raw())) {
+                for k in first..ir.node_count() {
+                    ir.set_node_origin(NodeId::new(k), *s)?;
+                }
+            }
             lit.insert(n.raw(), l);
             stack.pop();
             open.remove(&n.raw());
@@ -908,6 +967,9 @@ fn import_inner(
             // The same function as a leaf or another root: the net gets a node of its own, so
             // the nets stay apart as the netlist has them (readers inside still read `l`).
             l = ir.and(bm, l, l, d.insts.dp_region_of(gs[gi].0))?;
+            if let Some(s) = scope_of.as_ref().and_then(|m| m.get(&gs[gi].0.raw())) {
+                ir.set_node_origin(l.node(), *s)?;
+            }
             nets_rows.insert(l.raw(), NetId::new(n));
         } else {
             nets_rows.insert(l.raw(), NetId::new(n));

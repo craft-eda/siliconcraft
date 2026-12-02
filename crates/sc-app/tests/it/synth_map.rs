@@ -523,11 +523,14 @@ pub(crate) fn insts(c: &Ctx) -> Vec<(u32, String, String)> {
 
 /// The gates of the netlist as a region may take them: (0, instance), ascending.
 pub(crate) fn gates(c: &Ctx) -> Vec<(u32, u32)> {
-    sc_synth::net_region::design_gates(&c.db.snapshot().design, &std::collections::BTreeSet::new())
-        .unwrap()
-        .into_iter()
-        .flat_map(|(_, g)| g.into_iter().map(|x| (0, x.inst.raw())))
-        .collect()
+    sc_synth::net_region::design_gates(
+        &c.db.snapshot().design,
+        &sc_synth::net_region::FixedCells::default(),
+    )
+    .unwrap()
+    .into_iter()
+    .flat_map(|(_, g)| g.into_iter().map(|x| (0, x.inst.raw())))
+    .collect()
 }
 
 /// The stage `map` with `map.scope` and `map.critical` set; `percent_cells:<p>` sets
@@ -2175,4 +2178,36 @@ fn the_scopes_of_an_inlined_body_reach_the_flatten_and_the_macro_placer() {
             && names.iter().any(|n| n.starts_with("u1/v/g")),
         "{names:?}"
     );
+}
+
+/// The markers of `design.block` are in the record before the stage `map` runs (the RTL flow
+/// marks a definition by name before the design has a module). The record that the stage
+/// writes for the scopes of an inlined body keeps them.
+#[test]
+#[allow(clippy::many_single_char_names, reason = "short names of one fixture")]
+fn the_markers_of_design_block_survive_the_record_of_the_scopes() {
+    let reg = registry();
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    ir.set_module_scopes(m, 2).unwrap();
+    ir.set_scope_tree(m, &[u32::MAX, 0], &["", "u1"]).unwrap();
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let x = ir.and(m, a, b, None).unwrap();
+    ir.set_node_origin(x.node(), 1).unwrap();
+    ir.add_output(m, "x", 0, x).unwrap();
+    let mut c = ctx(&reg, true, Some(ir));
+    let mut t = c.db.begin();
+    sc_db::set_block(&mut t, "core").unwrap();
+    let _ = t.commit("design.block");
+    call(&reg, &mut c).unwrap();
+    let snap = c.db.snapshot();
+    let rec = snap
+        .design
+        .ext::<sc_db::HierRecord>(&sc_db::HIER)
+        .expect("the record");
+    assert_eq!(sc_db::blocks(rec).collect::<Vec<_>>(), ["core"]);
+    assert!(rec.is_block("core"));
+    let paths: Vec<&str> = rec.insts().iter().map(|h| rec.str(h.path)).collect();
+    assert_eq!(paths, ["", "u1"], "the scopes are there beside the marker");
 }

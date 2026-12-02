@@ -27,6 +27,7 @@ pub mod netlist;
 mod objective;
 pub mod scan;
 pub mod scope;
+mod scopes;
 pub mod seq;
 mod timed;
 pub mod units;

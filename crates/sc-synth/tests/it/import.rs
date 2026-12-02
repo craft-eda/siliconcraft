@@ -2054,3 +2054,56 @@ fn a_flop_with_a_synchronous_reset_pin_reads_back_in_both_priorities() {
         let _ = other;
     }
 }
+
+/// A body with a scope tree (`top`, `u0`) that has an RTL cell `u0/g3` kept as it is, and
+/// logic in scope `u0` that the mapper names `u0/g<k>`.
+fn scoped_with_an_rtl_cell() -> BitIr {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    ir.set_module_scopes(m, 2).unwrap();
+    ir.set_scope_tree(m, &[u32::MAX, 0], &["", "u0"]).unwrap();
+    let a = input(&mut ir, m, "a", 0);
+    let b = input(&mut ir, m, "b", 0);
+    let c = input(&mut ir, m, "c", 0);
+    let (_, o) = ir
+        .fixed_cell(
+            m,
+            cell("and2_1"),
+            "u0/g3",
+            &[(pin("and2_1", "A"), a), (pin("and2_1", "B"), b)],
+            &[pin("and2_1", "X")],
+            None,
+        )
+        .unwrap();
+    let x = ir.xor(m, o[0], c, None).unwrap();
+    ir.set_node_origin(x.node(), 1).unwrap();
+    ir.add_output(m, "y", 0, x).unwrap();
+    ir
+}
+
+/// With the Bit IR at hand, `u0/g<k>` of a scope of its scope tree is logic and the RTL cell
+/// `u0/g3` stays a cell; without it a name with a path is no gate, so the RTL cell is never
+/// read as logic.
+#[test]
+fn a_gate_in_a_scope_is_logic_with_hints_and_a_cell_of_the_rtl_called_so_is_never_logic() {
+    let ir = scoped_with_an_rtl_cell();
+    let db = mapped(&ir);
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let names: BTreeSet<String> = (0..d.insts.len())
+        .filter(|&i| *d.insts.alive.get(i))
+        .map(|i| d.name(*d.insts.name.get(i)).to_owned())
+        .collect();
+    assert!(names.contains("u0/g3"), "{names:?}");
+    assert!(names.iter().any(|n| n.starts_with("u0/g") && n != "u0/g3"));
+    check(&ir, d).unwrap_or_else(|e| panic!("{e:#?}"));
+    // No hints: `u0/g3` is a fixed cell, and so is the gate of the scope.
+    let (imp, top) = import(d, d.top.unwrap(), false).unwrap();
+    let fixed: BTreeSet<String> = imp
+        .cells_of(top)
+        .into_iter()
+        .map(|c| imp.str(imp.cell_name(c)).to_owned())
+        .collect();
+    assert!(fixed.contains("u0/g3"), "{fixed:?}");
+    assert_eq!(fixed.len(), 2, "{fixed:?}");
+}
