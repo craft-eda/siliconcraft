@@ -30,7 +30,7 @@
 //!   `clock_gating` takes `min_width`, `implication`, `implication_conflicts` and
 //!   `max_candidates` (the knobs `synth.clock_gating.*`); `logic_opt` takes the knobs `logic_opt.*` as options (the native engine, no worker) and `dont_use`. Another option, or a value of another type, is `SYN1504`.
 //! - Mutations. [`Mutation`] names the test-only fault hooks of the passes (`fold.<name>`,
-//!   `width_reduce.<rule>`, `facts.<rule>`, `dce.read_register`, `dce.ignore_keep`, `insert_ties.wrong_value` and
+//!   `width_reduce.<rule>`, `facts.<rule>`, `gvn.<fault>`, `dce.read_register`, `dce.ignore_keep`, `insert_ties.wrong_value` and
 //!   `insert_ties.skip_load`). The pass tests run a case against a mutation and must see
 //!   it fail; no command reads one.
 //! - Cost. One run reads the text, runs the passes one after the other (each in parallel inside)
@@ -46,7 +46,7 @@ use sc_db::{Db, DpRegionTable, LibSet};
 use sc_kernel::{Env, fail_in};
 use sc_pass::{IrKind, Item, PassMeta, PassSpec, Pipeline, run_pass, run_transition};
 use sc_sat::SatKnobs;
-use sc_word::{FactRule, FoldFlag, FoldMutation, FoldOpts, NarrowRule, WordIr};
+use sc_word::{FactRule, FoldFlag, FoldMutation, FoldOpts, NarrowRule, NumberFault, WordIr};
 
 use crate::clock_gating::{ClockGateOpts, ClockGateRefinement, ClockGating};
 use crate::codes::{
@@ -83,7 +83,18 @@ pub enum Mutation {
     Ties(TieFault),
     /// A fault of the cast lowering of `lower`.
     Lower(CastFault),
+    /// A fault of the numbering of `gvn`.
+    Gvn(NumberFault),
 }
+
+/// The names of the faults of `gvn`, as the `MUTATE:` line of a case writes them after `gvn.`.
+const GVN_MUTATIONS: &[(&str, NumberFault)] = &[
+    ("merge_write_ports", NumberFault::MergeWritePorts),
+    ("read_port_any_address", NumberFault::ReadPortAnyAddress),
+    ("drop_elem_width", NumberFault::DropElemWidth),
+    ("merge_freeze", NumberFault::MergeFreeze),
+    ("merge_dontcare", NumberFault::MergeDontcare),
+];
 
 /// The names of the faults of `canonicalize`, as the `MUTATE:` line of a case writes them after
 /// `fold.`.
@@ -96,6 +107,23 @@ const FOLD_MUTATIONS: &[(&str, FoldMutation)] = &[
     ("add_ult_no_one", FoldMutation::AddUltNoOne),
     ("shift_off", FoldMutation::ShiftOff),
     ("arm_complement", FoldMutation::ArmComplement),
+    (
+        "array_get_create_off_by_one",
+        FoldMutation::ArrayGetCreateOffByOne,
+    ),
+    (
+        "array_get_inject_always_hit",
+        FoldMutation::ArrayGetInjectAlwaysHit,
+    ),
+    ("array_get_wraps_index", FoldMutation::ArrayGetWrapsIndex),
+    (
+        "array_get_keeps_dontcare",
+        FoldMutation::ArrayGetKeepsDontcare,
+    ),
+    (
+        "array_get_inject_keeps_dontcare",
+        FoldMutation::ArrayGetInjectKeepsDontcare,
+    ),
 ];
 
 impl Mutation {
@@ -130,6 +158,10 @@ impl Mutation {
                 "freeze_keeps_open_bits" => Some(Mutation::Lower(CastFault::FreezeKeepsOpenBits)),
                 _ => None,
             },
+            "gvn" => GVN_MUTATIONS
+                .iter()
+                .find(|(n, _)| *n == rest)
+                .map(|(_, f)| Mutation::Gvn(*f)),
             "insert_ties" => match rest {
                 "wrong_value" => Some(Mutation::Ties(TieFault::WrongValue)),
                 "skip_load" => Some(Mutation::Ties(TieFault::SkipLoad)),
@@ -141,7 +173,7 @@ impl Mutation {
             Diagnostic::new(
                 SYN1506,
                 format!(
-                    "`{name}` is no mutation: use `fold.<fault>`, `width_reduce.<rule>`, `facts.<rule>`, `dce.read_register`, `dce.ignore_keep`, `insert_ties.wrong_value`, `insert_ties.skip_load`, `lower.bitcast_swaps_low_bits`, `lower.bitcast_closes_open_bits` or `lower.freeze_keeps_open_bits`"
+                    "`{name}` is no mutation: use `fold.<fault>`, `width_reduce.<rule>`, `facts.<rule>`, `dce.read_register`, `dce.ignore_keep`, `gvn.<fault>`, `insert_ties.wrong_value`, `insert_ties.skip_load`, `lower.bitcast_swaps_low_bits`, `lower.bitcast_closes_open_bits` or `lower.freeze_keeps_open_bits`"
                 ),
             )
         })
@@ -156,6 +188,7 @@ impl Mutation {
             .collect();
         v.extend(NarrowRule::ALL.iter().map(|r| Mutation::WidthReduce(*r)));
         v.extend(FactRule::ALL.iter().map(|r| Mutation::Facts(*r)));
+        v.extend(GVN_MUTATIONS.iter().map(|(_, f)| Mutation::Gvn(*f)));
         v.push(Mutation::Dce(DceFault::ReadRegister));
         v.push(Mutation::Dce(DceFault::IgnoreKeep));
         v.push(Mutation::Ties(TieFault::WrongValue));
@@ -417,7 +450,11 @@ fn word_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Di
         }
         n if n == Gvn::META.name => {
             no_options(spec)?;
-            Ok(WordPass::Gvn(Gvn::default()))
+            let mut p = Gvn::default();
+            if let Some(Mutation::Gvn(f)) = mutation {
+                p.fault = Some(f);
+            }
+            Ok(WordPass::Gvn(p))
         }
         n if n == Lower::META.name => {
             let mut controls = false;

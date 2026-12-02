@@ -1262,3 +1262,86 @@ fn signed_compares_of_different_marks_stay() {
     assert_eq!(after.op_dp_region(ult), Some(DpRegionId::new(0)));
     exhaustive(&ir, &after);
 }
+
+// ---- memories and arrays ----------------------------------------------------------------------
+
+/// A memory of two rows of one bit.
+fn memory(b: &mut B) -> ValueId {
+    b.op(OpSpec::Memory {
+        name: "m",
+        rows: 2,
+        width: 1,
+    })
+}
+
+#[test]
+fn adds_behind_read_ports_under_a_select_share() {
+    // A read port is no root: the add behind it is active when the read is.
+    let mut b = B::new();
+    let i = ins(&mut b, 1);
+    let mem = memory(&mut b);
+    let x = b.n2(OpKind::Add, i.a, i.b);
+    let y = b.n2(OpKind::Add, i.c, i.d);
+    let rx = b.op(OpSpec::ReadPort { mem, addr: x });
+    let ry = b.op(OpSpec::ReadPort { mem, addr: y });
+    let o = b.mux(i.s, rx, ry);
+    b.out("o", o);
+    let (after, counts) = run(&b.ir);
+    assert_eq!(counts.shared, 1);
+    assert_eq!(count_kind(&after, OpKind::Add), 1);
+    assert_eq!(count_kind(&after, OpKind::ReadPort), 2);
+    exhaustive(&b.ir, &after);
+    verified(&after);
+}
+
+#[test]
+fn adds_behind_array_gets_under_a_select_share() {
+    // The index of an `array_get` is active when the element is read.
+    let mut b = B::new();
+    let i = ins(&mut b, 1);
+    let e0 = b.input("e0", 2);
+    let e1 = b.input("e1", 2);
+    let arr = b.op(OpSpec::ArrayCreate { args: &[e0, e1] });
+    let x = b.n2(OpKind::Add, i.a, i.b);
+    let y = b.n2(OpKind::Add, i.c, i.d);
+    let gx = b.op(OpSpec::ArrayGet { a: arr, i: x });
+    let gy = b.op(OpSpec::ArrayGet { a: arr, i: y });
+    let o = b.mux(i.s, gx, gy);
+    b.out("o", o);
+    let (after, counts) = run(&b.ir);
+    assert_eq!(counts.shared, 1);
+    assert_eq!(count_kind(&after, OpKind::Add), 1);
+    verified(&after);
+}
+
+#[test]
+fn adds_behind_a_select_that_feeds_a_write_port_share() {
+    // The data of a write port is read at every edge, like an output: the two adds behind the
+    // arms of its select are exclusive, so they share.
+    let mut b = B::new();
+    let i = ins(&mut b, 1);
+    let clk = b.input("clk", 1);
+    let en = b.input("en", 1);
+    let mask = b.k(1, 1);
+    let mem = memory(&mut b);
+    let x = b.n2(OpKind::Add, i.a, i.b);
+    let y = b.n2(OpKind::Add, i.c, i.d);
+    let data = b.mux(i.s, x, y);
+    b.op(OpSpec::WritePort {
+        mem,
+        clk,
+        addr: i.a,
+        en,
+        data,
+        mask,
+        priority: 0,
+    });
+    let r = b.op(OpSpec::ReadPort { mem, addr: i.b });
+    b.out("r", r);
+    let (after, counts) = run(&b.ir);
+    assert_eq!(counts.shared, 1);
+    assert_eq!(count_kind(&after, OpKind::Add), 1);
+    assert_eq!(count_kind(&after, OpKind::WritePort), 1);
+    exhaustive(&b.ir, &after);
+    verified(&after);
+}

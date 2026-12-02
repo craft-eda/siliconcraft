@@ -645,11 +645,10 @@ fn memory_module() -> B {
 }
 
 #[test]
-fn write_ports_read_ports_and_memories_do_not_merge() {
+fn write_ports_and_memories_do_not_merge_and_equal_read_ports_do() {
     let b = memory_module();
     let (after, counts) = run(&b.ir);
-    assert_eq!(counts.merged, 0);
-    assert!(after.content_eq(&b.ir));
+    assert_eq!(counts.merged, 1, "the second read port is the first");
     let kinds: Vec<OpKind> = after
         .ops_of(after.modules()[0])
         .into_iter()
@@ -660,15 +659,24 @@ fn write_ports_read_ports_and_memories_do_not_merge() {
         2,
         "the two write ports stay: their order is the priority"
     );
-    assert_eq!(kinds.iter().filter(|k| **k == OpKind::ReadPort).count(), 2);
-    // Two memories of one shape do not merge either.
+    assert_eq!(kinds.iter().filter(|k| **k == OpKind::ReadPort).count(), 1);
+    // Two memories of one shape do not merge, and a read port of each stays.
     let mut b = memory_module();
-    b.op(OpSpec::Memory {
+    let n = b.op(OpSpec::Memory {
         name: "n",
         rows: 4,
         width: 3,
     });
-    nothing_merges(b);
+    let a = b.input("a2", 2);
+    let r2 = b.op(OpSpec::ReadPort { mem: n, addr: a });
+    b.out("r2", r2);
+    let (after, _) = run(&b.ir);
+    let reads = after
+        .ops_of(after.modules()[0])
+        .into_iter()
+        .filter(|o| after.op_kind(*o) == OpKind::ReadPort)
+        .count();
+    assert_eq!(reads, 2);
 }
 
 #[test]

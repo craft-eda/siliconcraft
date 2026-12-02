@@ -8,6 +8,11 @@
 //!   `arith_removed` counts the arithmetic ops (`add`, `sub`, `mul`, `neg`, divisions, shifts
 //!   and order compares) that the pass removed on balance, so a fold that drops an adder is
 //!   visible.
+//! - Arrays. An `array_get` at a constant index below the number of elements of an
+//!   `array_create`, or of an `array_inject` chain with constant indices over one, is the element
+//!   ([`sc_word::array_get_folds`]); a variable index, an index past the last element and every
+//!   other array op stay. The arrays that no one reads any more are removed. The other rules see
+//!   the array ops as opaque values, as they see the ports of a memory.
 //! - Free values. Every rule is an equality on the Word semantics except `dontcare_arm`, which
 //!   resolves a free value that only one select reads to the other arm: a refinement.
 //! - Order. A plan adds its ops at the end of the module, so after the plans every op is put
@@ -25,7 +30,9 @@
 use sc_api::diag::Diagnostic;
 use sc_kernel::{Env, try_map_costed};
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
-use sc_word::{FoldGraph, FoldOpts, FoldPlan, FoldStats, OpKind, Pred, WModuleId, WordIr};
+use sc_word::{
+    FoldGraph, FoldOpts, FoldPlan, FoldStats, OpKind, Pred, WModuleId, WordIr, array_get_folds,
+};
 
 use crate::word::WordSubject;
 
@@ -115,6 +122,34 @@ pub(crate) fn apply_plans(
     Ok((ir, added_ops, killed_ops))
 }
 
+/// Folds the `array_get` ops of the modules ([`array_get_folds`]): the modules are read in
+/// parallel, the edits are applied one module after the other (serial and edit-sized: one
+/// `replace_uses_map` and one `kill_unread_among` per module that has a fold). Returns the new
+/// Word IR and the modules that changed, or `None` when no module has a fold (nothing is copied
+/// then).
+fn fold_array_gets(
+    word: &WordIr,
+    modules: &[WModuleId],
+    opts: FoldOpts,
+) -> Result<Option<(WordIr, Vec<WModuleId>)>, Diagnostic> {
+    let folds = try_map_costed(
+        modules,
+        |m| word.ops_of(*m).len() as u64,
+        |_, m| Ok(array_get_folds(word, *m, opts.mutation)),
+    )?;
+    let mut out: Option<(WordIr, Vec<WModuleId>)> = None;
+    for (m, f) in modules.iter().zip(folds) {
+        if f.replace.is_empty() {
+            continue;
+        }
+        let (ir, changed) = out.get_or_insert_with(|| (word.clone(), Vec::new()));
+        ir.replace_uses_map(&f.replace)?;
+        ir.kill_unread_among(*m, f.candidates)?;
+        changed.push(*m);
+    }
+    Ok(out)
+}
+
 /// Folds and canonicalizes every module of `word`. Returns the new Word IR and the counts.
 ///
 /// # Errors
@@ -136,28 +171,51 @@ pub fn canonicalize_with(
         .into_iter()
         .filter(|m| !word.is_library(*m))
         .collect();
-    let plans = try_map_costed(
-        &modules,
-        |m| word.ops_of(*m).len() as u64,
-        |_, m| {
-            let mut g = FoldGraph::load(word, *m);
-            g.set_opts(opts);
-            g.run();
-            Ok((g.plan(), g.stats().clone()))
-        },
-    )?;
     let mut counts = CanonCounts {
         arith_before: arith_ops(word, &modules),
         ..CanonCounts::default()
     };
-    let mut folds = Vec::with_capacity(plans.len());
-    for (plan, stats) in plans {
-        counts.stats.add(&stats);
-        folds.push(plan);
-    }
-    let (ir, added, killed) = apply_plans(word, &modules, &folds)?;
-    counts.added = added;
-    counts.killed = killed;
+    // The folds of the graph make constants that decide more `array_get` ops (`zext` of a
+    // constant index), and a fold of an `array_get` makes more for the graph: the two repeat
+    // until the `array_get` fold finds nothing, so a second run changes nothing. Each round
+    // removes at least one `array_get`, so the rounds end. The first round runs the graph on
+    // every module; each later round runs the graph only on the modules that the `array_get`
+    // fold changed in the round before, and the `array_get` fold only on the modules that the
+    // graph changed, so the work of the later rounds follows the edits and not the design.
+    let mut active = modules.clone();
+    let mut folded = fold_array_gets(word, &modules, opts)?.map(|(ir, _)| ir);
+    let ir = loop {
+        let cur = folded.as_ref().unwrap_or(word);
+        let plans = try_map_costed(
+            &active,
+            |m| cur.ops_of(*m).len() as u64,
+            |_, m| {
+                let mut g = FoldGraph::load(cur, *m);
+                g.set_opts(opts);
+                g.run();
+                Ok((g.plan(), g.stats().clone()))
+            },
+        )?;
+        let mut folds = Vec::with_capacity(plans.len());
+        let mut graph_changed = Vec::new();
+        for (m, (plan, stats)) in active.iter().zip(plans) {
+            counts.stats.add(&stats);
+            if !plan.is_empty() {
+                graph_changed.push(*m);
+            }
+            folds.push(plan);
+        }
+        let (ir, added, killed) = apply_plans(cur, &active, &folds)?;
+        counts.added += added;
+        counts.killed += killed;
+        match fold_array_gets(&ir, &graph_changed, opts)? {
+            Some((next, changed)) => {
+                active = changed;
+                folded = Some(next);
+            }
+            None => break ir,
+        }
+    };
     counts.arith_after = arith_ops(&ir, &modules);
     Ok((ir, counts))
 }

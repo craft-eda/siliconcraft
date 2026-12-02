@@ -221,7 +221,9 @@ pub(super) fn activations(g: &ModGraph, arena: &mut Arena) -> Vec<CondId> {
         for (u, pos) in &g.users[pi] {
             let ui = *u as usize;
             let contrib = match g.kinds[ui] {
+                // A write port is read at every edge, as a register is: its memory is state.
                 OpKind::Output
+                | OpKind::WritePort
                 | OpKind::Reg
                 | OpKind::Latch
                 | OpKind::ClockGate

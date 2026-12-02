@@ -64,8 +64,10 @@ A test must be able to fail. `MUTATE:` names a fault that the pass carries for i
 | Name | Fault |
 |---|---|
 | `fold.<fault>` | A compare rule of `canonicalise` (`decoder_off_by_one`, `decoder_any_base`, `min_max_arms`, `borrow_low`, `add_eq_plain_k`, `add_ult_no_one`, `shift_off`, `arm_complement`). |
+| `fold.array_get_<fault>` | A fault of the fold of `array_get` through `array_create` and `array_inject` (`create_off_by_one`, `inject_always_hit`, `wraps_index`, `keeps_dontcare`, `inject_keeps_dontcare`). |
 | `width_reduce.<rule>` | A rule of `narrow` (`NarrowRule::name`: `known_const`, `add_narrow`, ...). |
 | `facts.<rule>` | A rule of the analysis that `narrow` reads (`FactRule::name`). |
+| `gvn.<fault>` | A fault of the numbering of `gvn` (`merge_write_ports`, `read_port_any_address`, `drop_elem_width`, `merge_freeze`, `merge_dontcare`). |
 | `dce.read_register` | `remove_unread` also removes a register that something reads. |
 | `lower.<fault>` | A fault of the cast lowering of `lower`: `bitcast_swaps_low_bits`, `bitcast_closes_open_bits` (a `bitcast` loses the open bits of its operand), `freeze_keeps_open_bits` (a `freeze` keeps them). |
 

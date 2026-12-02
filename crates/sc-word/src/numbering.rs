@@ -16,9 +16,14 @@
 //! - `input`, `output`, `reg`, `latch`, `clock_gate`, `inst`, `tristate` and `dontcare` have no
 //!   key: a port, a state element and an instance is one object, and each `dontcare` is its own
 //!   free choice.
-//! - `memory`, `read_port` and `write_port` have no key either: a memory is state, the write ports
-//!   of one memory apply in the order of their ops (two equal ports are not one), and a read port
-//!   is opaque until a pass states when two reads of one memory are one value.
+//! - `freeze` has no key: each `freeze` is one fixed value of its own, so two of them are two
+//!   values even for equal operands.
+//! - `array_create`, `array_get`, `array_inject`, `bitcast` and `read_port` have a key. The type
+//!   of the result is part of it (the element width of an array), so a `bitcast` of one value to
+//!   two array types is two values. A `read_port` is keyed by its memory and its address: two
+//!   reads of one memory at one address in one step are one value.
+//! - `memory` and `write_port` have no key: a memory is state, and the write ports of one memory
+//!   apply in the order of their ops, so two equal ports are not one.
 //!
 //! [`number_module`] numbers one module without changing it and returns what to replace. The
 //! values on a word cycle, and the values that read them, get no number (the ops of a cycle have
@@ -36,6 +41,30 @@ use crate::ids::{OpId, ValueId, WModuleId};
 use crate::ir::WordIr;
 use crate::op::{OpKind, Pred};
 use crate::rank::ValueRank;
+
+/// A fault of the numbering for the tests of the pass `gvn` (the `gvn.<name>` mutations of the
+/// pass tests). No flow sets one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NumberFault {
+    /// Two write ports with equal operands are one: the later one is removed, whatever the ports
+    /// between them write.
+    MergeWritePorts,
+    /// A `read_port` is keyed by its memory only.
+    ReadPortAnyAddress,
+    /// The element width of an array result is not part of the key.
+    DropElemWidth,
+    /// Two `freeze` ops of one operand are one.
+    MergeFreeze,
+    /// Two `dontcare` ops of one width are one.
+    MergeDontcare,
+}
+
+/// Whether ops of kind `k` get a key, with the fault of a test.
+fn keyed_kind(k: OpKind, fault: Option<NumberFault>) -> bool {
+    is_numbered(k)
+        || (k == OpKind::Freeze && fault == Some(NumberFault::MergeFreeze))
+        || (k == OpKind::DontCare && fault == Some(NumberFault::MergeDontcare))
+}
 
 /// The key of a value: what makes two ops one.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -83,17 +112,17 @@ pub fn is_numbered(k: OpKind) -> bool {
         | OpKind::Zext
         | OpKind::Sext
         | OpKind::Mux
-        | OpKind::OnehotMux => true,
-        OpKind::Input
-        | OpKind::Output
-        | OpKind::DontCare
-        | OpKind::Freeze
+        | OpKind::OnehotMux
         | OpKind::ArrayCreate
         | OpKind::ArrayGet
         | OpKind::ArrayInject
         | OpKind::Bitcast
+        | OpKind::ReadPort => true,
+        OpKind::Input
+        | OpKind::Output
+        | OpKind::DontCare
+        | OpKind::Freeze
         | OpKind::Memory
-        | OpKind::ReadPort
         | OpKind::WritePort
         | OpKind::Tristate
         | OpKind::Reg
@@ -128,9 +157,19 @@ impl ValueKey {
     /// that has no key ([`is_numbered`]) or more than one result.
     #[must_use]
     pub fn of(ir: &WordIr, op: OpId, number: &dyn Fn(ValueId) -> u32) -> Option<ValueKey> {
+        ValueKey::of_faulty(ir, op, number, None)
+    }
+
+    /// [`ValueKey::of`] with the fault of a test.
+    fn of_faulty(
+        ir: &WordIr,
+        op: OpId,
+        number: &dyn Fn(ValueId) -> u32,
+        fault: Option<NumberFault>,
+    ) -> Option<ValueKey> {
         let kind = ir.op_kind(op);
         let results = ir.op_results(op);
-        if !is_numbered(kind) || results.len() != 1 {
+        if !keyed_kind(kind, fault) || results.len() != 1 {
             return None;
         }
         let width = ir.value_width(ValueId::new(results.start));
@@ -145,8 +184,13 @@ impl ValueKey {
         }
         let args: Vec<u32> = ir.op_args(op).into_iter().map(number).collect();
         let mut key = ValueKey::of_parts(kind, attr, width, region, args, bits);
-        if let crate::ty::Ty::Array { elem, .. } = ir.value_ty(ValueId::new(results.start)) {
+        if let crate::ty::Ty::Array { elem, .. } = ir.value_ty(ValueId::new(results.start))
+            && fault != Some(NumberFault::DropElemWidth)
+        {
             key.elem = elem;
+        }
+        if kind == OpKind::ReadPort && fault == Some(NumberFault::ReadPortAnyAddress) {
+            key.args.truncate(1);
         }
         Some(key)
     }
@@ -270,7 +314,8 @@ pub struct Numbering {
     /// `(duplicate, representative)`, in increasing order of the duplicate. A representative is
     /// never itself a duplicate.
     pub merges: Vec<(ValueId, ValueId)>,
-    /// The ops of the duplicates, in the same order.
+    /// The ops of the duplicates, in the same order, then (only under the test fault
+    /// `MergeWritePorts`) write ports that have no result and so no pair in `merges`.
     pub dead: Vec<OpId>,
     /// Ops that have a key and got no number: on a word cycle or reading one.
     pub cyclic: u32,
@@ -283,12 +328,19 @@ pub struct Numbering {
 
 /// Numbers the values of module `m` and lists the duplicates. The module is not changed.
 #[must_use]
+pub fn number_module(ir: &WordIr, m: WModuleId) -> Numbering {
+    number_module_with(ir, m, None)
+}
+
+/// [`number_module`] with the fault of a test. `MergeWritePorts` lists the later of two write
+/// ports with equal operands in `dead` and in no pair of `merges` (a port has no result).
+#[must_use]
 #[allow(
     clippy::too_many_lines,
     clippy::many_single_char_names,
     reason = "one walk in four steps (edges, order, classes, merges) over shared tables; i is an op position, n their count, r and c ranks, v a value, m the module"
 )]
-pub fn number_module(ir: &WordIr, m: WModuleId) -> Numbering {
+pub fn number_module_with(ir: &WordIr, m: WModuleId, fault: Option<NumberFault>) -> Numbering {
     let ops = ir.ops_of(m);
     let rank = ValueRank::of_results(ir, &ops);
     let n = ops.len();
@@ -303,7 +355,7 @@ pub fn number_module(ir: &WordIr, m: WModuleId) -> Numbering {
     }
     let keyed: Vec<bool> = ops
         .iter()
-        .map(|op| is_numbered(ir.op_kind(*op)) && ir.op_results(*op).len() == 1)
+        .map(|op| keyed_kind(ir.op_kind(*op), fault) && ir.op_results(*op).len() == 1)
         .collect();
     // The edges from the op that makes a keyed operand to the keyed op that reads it.
     let args: Vec<Vec<ValueId>> = ops
@@ -352,9 +404,12 @@ pub fn number_module(ir: &WordIr, m: WModuleId) -> Numbering {
         let Some(r) = rank.rank(res.raw()) else {
             continue;
         };
-        let key = ValueKey::of(ir, op, &|a| {
-            rank.rank(a.raw()).map_or(a.raw(), |k| number[k as usize])
-        });
+        let key = ValueKey::of_faulty(
+            ir,
+            op,
+            &|a| rank.rank(a.raw()).map_or(a.raw(), |k| number[k as usize]),
+            fault,
+        );
         if let Some(key) = key {
             let first = table.intern(key, res);
             number[r as usize] = first.raw();
@@ -409,6 +464,25 @@ pub fn number_module(ir: &WordIr, m: WModuleId) -> Numbering {
         }
         out.merges.push((ValueId::new(v), ValueId::new(rep)));
         out.dead.push(ops[i]);
+    }
+    if fault == Some(NumberFault::MergeWritePorts) {
+        // Equal after the merges above: the operands are taken through them.
+        let rep: std::collections::BTreeMap<u32, u32> =
+            out.merges.iter().map(|(d, r)| (d.raw(), r.raw())).collect();
+        let mut first: std::collections::BTreeMap<Vec<u32>, OpId> =
+            std::collections::BTreeMap::new();
+        for op in &ops {
+            if ir.op_kind(*op) == OpKind::WritePort {
+                let args: Vec<u32> = ir
+                    .op_args(*op)
+                    .iter()
+                    .map(|a| rep.get(&a.raw()).copied().unwrap_or(a.raw()))
+                    .collect();
+                if first.insert(args, *op).is_some() {
+                    out.dead.push(*op);
+                }
+            }
+        }
     }
     out
 }

@@ -50,9 +50,11 @@ use crate::op::{OpKind, OpSpec, Pred};
 use crate::rank::ValueRank;
 
 mod arms;
+mod array;
 mod compare;
 mod narrowing;
 pub use arms::{ARM_CLONES, ARM_VISITS, FIELD_BITS, MODULE_CLONES};
+pub use array::{ArrayFolds, array_get_folds};
 pub use compare::{FoldFlag, FoldMutation, FoldOpts};
 pub use narrowing::{NarrowOpts, NarrowRule, NarrowStats};
 
@@ -627,7 +629,17 @@ impl FoldGraph {
                 .clone()
                 .chain(ir.op_args(*op).into_iter().map(ValueId::raw))
                 .any(|v| ir.value_ty(ValueId::new(v)).is_array());
-            pure_op[i] = is_numbered(kind) && one && !typed;
+            // The array and memory ops have a key for `gvn` and are not rewritten here: the rules
+            // know widths only, and a `bitcast` changes a type.
+            let widths_only = !matches!(
+                kind,
+                OpKind::ArrayCreate
+                    | OpKind::ArrayGet
+                    | OpKind::ArrayInject
+                    | OpKind::Bitcast
+                    | OpKind::ReadPort
+            );
+            pure_op[i] = is_numbered(kind) && widths_only && one && !typed;
             for r in results {
                 let Some(k) = node(ValueId::new(r)) else {
                     continue;

@@ -204,7 +204,12 @@ pub fn copy(ir: &WordIr, free: Free, probe: Option<(ValueId, u64)>) -> Copy {
                     Some(b.input(&name, w))
                 }
                 OpKind::Output => None,
-                OpKind::Const => Some(b.op(OpSpec::Const(&ir.const_bits(op)))),
+                OpKind::Const
+                | OpKind::ArrayCreate
+                | OpKind::ArrayGet
+                | OpKind::ArrayInject
+                | OpKind::Bitcast
+                | OpKind::Freeze => Some(copy_typed_op(&mut b, ir, op, &args)),
                 OpKind::DontCare => {
                     let v = b.input(&format!("dc{}", dcs.len()), w);
                     dcs.push((v, w));
@@ -250,6 +255,32 @@ pub fn copy(ir: &WordIr, free: Free, probe: Option<(ValueId, u64)>) -> Copy {
         b.out("xs_out", x);
     }
     Copy { ir: b.ir, dcs, map }
+}
+
+/// The copy of a constant or of an op that reads or makes an array, with the type of its result.
+fn copy_typed_op(b: &mut B, ir: &WordIr, op: OpId, args: &[ValueId]) -> ValueId {
+    let ty = ir.value_ty(ValueId::new(ir.op_results(op).start));
+    match ir.op_kind(op) {
+        OpKind::Const => {
+            let bits = ir.const_bits(op);
+            match ty {
+                sc_word::Ty::Array { elem, .. } => b.op(OpSpec::ConstArray { bits: &bits, elem }),
+                sc_word::Ty::Int(_) => b.op(OpSpec::Const(&bits)),
+            }
+        }
+        OpKind::ArrayCreate => b.op(OpSpec::ArrayCreate { args }),
+        OpKind::ArrayGet => b.op(OpSpec::ArrayGet {
+            a: args[0],
+            i: args[1],
+        }),
+        OpKind::ArrayInject => b.op(OpSpec::ArrayInject {
+            a: args[0],
+            i: args[1],
+            v: args[2],
+        }),
+        OpKind::Bitcast => b.op(OpSpec::Bitcast { a: args[0], to: ty }),
+        _ => b.op(OpSpec::Freeze { a: args[0] }),
+    }
 }
 
 /// The copy of a memory op: a memory and a read port give their value, a write port has none.

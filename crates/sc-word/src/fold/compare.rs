@@ -54,6 +54,17 @@ pub enum FoldMutation {
     ShiftOff,
     /// Rule 6: the facts of an arm are the complement of the ones its condition gives.
     ArmComplement,
+    /// `array_get` of an `array_create`: the element after the one asked for.
+    ArrayGetCreateOffByOne,
+    /// `array_get` of an `array_inject`: the injected element, whatever the indices.
+    ArrayGetInjectAlwaysHit,
+    /// `array_get`: an index past the last element wraps round, and so folds.
+    ArrayGetWrapsIndex,
+    /// `array_get` of an `array_create`: a `dontcare` element is taken too, so its value has a
+    /// second reader.
+    ArrayGetKeepsDontcare,
+    /// `array_get` of an `array_inject`: a `dontcare` injected value is taken too.
+    ArrayGetInjectKeepsDontcare,
 }
 
 /// One of the compare rules.

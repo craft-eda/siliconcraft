@@ -1825,3 +1825,114 @@ fn a_memory_of_sixteen_thousand_rows_is_rewritten() {
     assert_eq!(t.counts.hold_arms, rows);
     assert_eq!(t.counts.holds, rows);
 }
+
+// ---- arrays and memories ----------------------------------------------------------------------
+
+/// An array register of two elements of two bits, named `name`, whose data `next(q)` may read
+/// its own output.
+fn array_reg(
+    ir: &mut WordIr,
+    m: WModuleId,
+    name: &str,
+    clk: ValueId,
+    next: impl FnOnce(&mut WordIr, ValueId) -> ValueId,
+) -> ValueId {
+    let bits = Bits::from_u64(4, 0).unwrap();
+    let seed = ir
+        .add_op(
+            m,
+            OpSpec::ConstArray {
+                bits: &bits,
+                elem: 2,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let seed = value(ir, seed);
+    let op = ir
+        .add_op(
+            m,
+            OpSpec::Reg {
+                name,
+                clk,
+                d: seed,
+                en: None,
+                reset: None,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let q = value(ir, op);
+    let d = next(ir, q);
+    ir.set_arg(op, 1, d).unwrap();
+    q
+}
+
+/// The element `i` of `a`, as an integer of two bits.
+fn get(ir: &mut WordIr, m: WModuleId, a: ValueId, i: ValueId) -> ValueId {
+    let op = ir.add_op(m, OpSpec::ArrayGet { a, i }, None, None).unwrap();
+    value(ir, op)
+}
+
+/// Runs the pass through the runner and gives the Word IR and the counts.
+fn take_arrays(ir: &WordIr) -> (WordIr, ControlCounts) {
+    let mut s = subject(ir);
+    let mut pass = FfExtract::default();
+    run_pass(&mut env(), &mut pass, &mut s, &WordRefinement).unwrap_or_else(|d| panic!("{d:#?}"));
+    let report = verify(&s.ir, &regions(), &VerifyOptions::structural(1000));
+    assert_eq!(report.diags, []);
+    (s.ir, pass.counts)
+}
+
+#[test]
+fn an_array_register_takes_a_hold_and_a_reset_as_a_whole() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, m, "clk", 1);
+    let (c, r, i) = (
+        input(&mut ir, m, "c", 1),
+        input(&mut ir, m, "r", 1),
+        input(&mut ir, m, "i", 1),
+    );
+    let (e0, e1) = (input(&mut ir, m, "e0", 2), input(&mut ir, m, "e1", 2));
+    let x = {
+        let op = ir
+            .add_op(m, OpSpec::ArrayCreate { args: &[e0, e1] }, None, None)
+            .unwrap();
+        value(&ir, op)
+    };
+    let zero = {
+        let bits = Bits::from_u64(4, 0).unwrap();
+        let op = ir
+            .add_op(
+                m,
+                OpSpec::ConstArray {
+                    bits: &bits,
+                    elem: 2,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        value(&ir, op)
+    };
+    // if (r) q <= 0; else if (c) q <= x;
+    let q = array_reg(&mut ir, m, "q[3:0]", clk, |ir, q| {
+        let hold = mux(ir, m, c, x, q);
+        mux(ir, m, r, zero, hold)
+    });
+    let o = get(&mut ir, m, q, i);
+    output(&mut ir, m, "o", o);
+    let (out, counts) = take_arrays(&ir);
+    let s = shape(&out, q);
+    assert_eq!((s.d, s.en), (x, Some(c)));
+    assert_eq!(s.reset, Some((ResetKind::Sync, r, zero)));
+    assert_eq!(out.value_ty(q), ir.value_ty(q));
+    assert!(out.ops_of(m).iter().all(|o| out.op_kind(*o) != OpKind::Mux));
+    assert_eq!(
+        (counts.registers, counts.holds, counts.resets, counts.bits),
+        (1, 1, 1, 4)
+    );
+}

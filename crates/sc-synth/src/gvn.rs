@@ -10,6 +10,12 @@
 //!   lost. An arithmetic op that merges is one op, and the lowering makes one record for it.
 //!   `tree_cuts` counts the duplicate `add` ops that an `add` reads: after the merge the value
 //!   has more than one reader and ends the addend trees of its readers.
+//! - Arrays and memories. The ops `array_create`, `array_get`, `array_inject` and `bitcast` are
+//!   numbered like any other op, with the element width of an array result in the key, and a
+//!   `read_port` is numbered by its memory and its address. A `write_port` is never merged: the
+//!   ports of one memory apply in the order of their priority, so two ports with equal operands
+//!   are two writes, and a `memory` is state. A `freeze` is one fixed value of its own and a
+//!   `dontcare` one free value of its own, so neither merges.
 //! - Free values. The ops that merge are equal functions of equal operands, so the merged value
 //!   has the free value (a division by zero, a select that is not one-hot) that each of them
 //!   had, now shared: a refinement of the module before.
@@ -25,7 +31,7 @@ use std::collections::BTreeMap;
 use sc_api::diag::Diagnostic;
 use sc_kernel::{Env, try_map_costed};
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
-use sc_word::{Numbering, WModuleId, WordIr, number_module};
+use sc_word::{NumberFault, Numbering, WModuleId, WordIr, number_module_with};
 
 use crate::word::WordSubject;
 
@@ -51,6 +57,17 @@ fn bad(d: Diagnostic) -> Diagnostic {
 /// # Errors
 /// A diagnostic of the Word IR edits, which only a fault of the pass can cause.
 pub fn gvn(word: &WordIr) -> Result<(WordIr, NumberingCounts), Diagnostic> {
+    gvn_with(word, None)
+}
+
+/// [`gvn`] with the fault of a test.
+///
+/// # Errors
+/// As [`gvn`].
+pub fn gvn_with(
+    word: &WordIr,
+    fault: Option<NumberFault>,
+) -> Result<(WordIr, NumberingCounts), Diagnostic> {
     let modules: Vec<WModuleId> = word
         .modules()
         .into_iter()
@@ -59,7 +76,7 @@ pub fn gvn(word: &WordIr) -> Result<(WordIr, NumberingCounts), Diagnostic> {
     let plans: Vec<Numbering> = try_map_costed(
         &modules,
         |m| word.ops_of(*m).len() as u64,
-        |_, m| Ok(number_module(word, *m)),
+        |_, m| Ok(number_module_with(word, *m, fault)),
     )?;
     let mut ir = word.clone();
     let mut counts = NumberingCounts::default();
@@ -67,7 +84,7 @@ pub fn gvn(word: &WordIr) -> Result<(WordIr, NumberingCounts), Diagnostic> {
         counts.numbered += plan.numbered;
         counts.cyclic += plan.cyclic;
         counts.tree_cuts += plan.tree_cuts;
-        if plan.merges.is_empty() {
+        if plan.merges.is_empty() && plan.dead.is_empty() {
             continue;
         }
         let map: BTreeMap<_, _> = plan.merges.iter().copied().collect();
@@ -81,6 +98,8 @@ pub fn gvn(word: &WordIr) -> Result<(WordIr, NumberingCounts), Diagnostic> {
 /// The pass of [`gvn`] for the runner.
 #[derive(Debug, Default)]
 pub struct Gvn {
+    /// A fault for the tests of the pass; `None` in every flow.
+    pub fault: Option<NumberFault>,
     /// What the last run did.
     pub counts: NumberingCounts,
 }
@@ -112,7 +131,7 @@ impl Pass<WordSubject> for Gvn {
     }
 
     fn run(&mut self, subject: &mut WordSubject, _env: &mut Env) -> Result<(), Diagnostic> {
-        let (ir, counts) = gvn(&subject.ir)?;
+        let (ir, counts) = gvn_with(&subject.ir, self.fault)?;
         subject.ir = ir;
         self.counts = counts;
         Ok(())
