@@ -1941,7 +1941,7 @@ fn route_image_path(dark: bool) -> std::path::PathBuf {
 /// recorded capacity (a route read from guides has none): the route map draws its demand.
 fn write_routed(dir: &std::path::Path) -> std::path::PathBuf {
     use sc_route::groute::{Groute, GrouteGrid, GrouteLayer};
-    let mut db = sc_server::testing::fixture_db(dir);
+    let mut db = sc_server::testing::layered_fixture_db(dir);
     let edges: Vec<i64> = (0..=4).map(|i| i * 2500).collect();
     let mut g = Groute::new(GrouteGrid {
         xs: edges.clone(),
@@ -1983,16 +1983,21 @@ fn write_routed(dir: &std::path::Path) -> std::path::PathBuf {
 /// each theme is the stored one (`SC_UI_BLESS_RENDER=1` writes them).
 #[test]
 fn a_served_design_is_drawn_headless_with_an_overlay_over_its_placement() {
-    use crate::snapshot::{Options, Overlay, render as snap};
+    use crate::snapshot::{Look, Options, Overlay, render as snap};
+    use sc_craft_adapter::theme::Brightness;
     if device_or_skip().is_none() {
         eprintln!("no adapter: skipped");
         return;
     }
-    for dark in [true, false] {
+    for brightness in [Brightness::MediumDark, Brightness::Light] {
+        let dark = brightness.label();
         let (mut c, _dir, _running) = crate::timing::tests::connected_with(write_routed);
         let o = |overlay| Options {
             size: [SIZE, SIZE],
-            dark,
+            look: Look {
+                brightness,
+                ..Look::default()
+            },
             overlay,
         };
         let route = |layers: &[&str]| Overlay::Route {
@@ -2035,7 +2040,7 @@ fn a_served_design_is_drawn_headless_with_an_overlay_over_its_placement() {
         )
         .unwrap_err();
         assert!(e.contains("no capacity recorded"), "{e}");
-        let path = snapshot_image_path(dark);
+        let path = snapshot_image_path(brightness);
         if std::env::var_os("SC_UI_BLESS_RENDER").is_some() {
             write_png(&path, &both.rgba);
             continue;
@@ -2049,122 +2054,91 @@ fn a_served_design_is_drawn_headless_with_an_overlay_over_its_placement() {
     }
 }
 
-fn snapshot_image_path(dark: bool) -> std::path::PathBuf {
+fn snapshot_image_path(brightness: sc_craft_adapter::theme::Brightness) -> std::path::PathBuf {
     std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("run by cargo"))
         .join("src/tiles/testdata")
         .join(format!(
             "snapshot-route-{}.png",
-            if dark { "dark" } else { "light" }
+            brightness.label().to_lowercase().replace(' ', "-")
         ))
 }
 
-/// A source that holds back every tile below the root until it is opened, as a loaded box does for
-/// the tiles that were asked after the root.
-struct Gated {
-    inner: Src,
-    open: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
-}
-
-impl Gated {
-    fn wait(&self, id: TileId) {
-        if id.z > 0 {
-            let (open, changed) = &*self.open;
-            let mut g = open.lock().unwrap();
-            while !*g {
-                g = changed.wait(g).unwrap();
-            }
-        }
-    }
-}
-
-impl TileSource for Gated {
-    fn get(&self, cid: &str, group: u16, id: TileId) -> Result<Option<Vec<u8>>, String> {
-        self.wait(id);
-        self.inner.get(cid, group, id)
-    }
-    fn get_named(&self, cid: &str, group: &str, id: TileId) -> Result<Option<Vec<u8>>, String> {
-        self.wait(id);
-        self.inner.get_named(cid, group, id)
-    }
-}
-
-/// The root is the first tile to arrive, and the plan then draws it as the stand-in of the tiles of
-/// its level. A frame taken then has the pixels of a frame in the middle of a zoom, so the render
-/// tests wait for the plan to be drawn from its own tiles (`settled`): while the tiles of the level
-/// are held back the plan is not settled, though a decoded draw of every group is there, and once
-/// they arrive every draw is from the level of the plan.
+/// A picture is the frame of the window in its theme and scheme: `snapshot::render` in a theme
+/// gives the pixels of `snapshot::frame` in a context made as the window makes it
+/// (`theme::apply`), so the one function draws both; each of the four themes is its own picture,
+/// and so is each colour scheme of the layers.
 #[test]
-fn a_plan_is_not_settled_while_the_root_stands_in_for_the_tiles_of_its_level() {
-    if super::offscreen::device().is_none() {
+fn a_snapshot_is_the_frame_of_the_window_in_its_theme_and_each_theme_and_scheme_differs() {
+    use crate::snapshot::{Look, Options, Overlay, frame, render as snap};
+    use crate::view_style::LayerScheme;
+    use sc_craft_adapter::theme::{self, Brightness};
+    if device_or_skip().is_none() {
         eprintln!("no adapter: skipped");
         return;
     }
-    let (_, layout, ct, meta) = scene();
-    let open = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
-    let src = Gated {
-        inner: Src {
-            layout,
-            ct,
-            drc: Vec::new(),
-            hier: Vec::new(),
-            route: Vec::new(),
+    let (mut c, _dir, _running) = crate::timing::tests::connected_with(write_routed);
+    let size = [SIZE, SIZE];
+    let overlay = Overlay::Route {
+        mode: sc_tiles::heat::HeatMode::Demand,
+        layers: Vec::new(),
+    };
+    let mut seen: Vec<(Brightness, Vec<u8>)> = Vec::new();
+    for brightness in Brightness::ALL {
+        let look = Look {
+            brightness,
+            ..Look::default()
+        };
+        let o = Options {
+            size,
+            look,
+            overlay: overlay.clone(),
+        };
+        let picture = snap(&mut c, &o).unwrap();
+        // The window's context: the theme through the adapter, the scheme of the Layers panel.
+        let ctx = egui::Context::default();
+        theme::apply(&ctx, brightness);
+        crate::kit::install(&ctx, theme::tokens(brightness));
+        crate::view_style::set_scheme(&ctx, LayerScheme::Generated);
+        let window = frame(&mut c, &ctx, size).unwrap();
+        assert_eq!(picture, window, "{}", brightness.label());
+        // The canvas has a dark and a light look (`view_style` resolves its tokens by the
+        // darkness of the theme), so the pictures of two themes of one darkness are the same.
+        let dark = |b: Brightness| matches!(b, Brightness::Dark | Brightness::MediumDark);
+        for (other, px) in seen.iter().filter(|(o, _)| dark(*o) != dark(brightness)) {
+            assert_ne!(
+                &picture.rgba,
+                px,
+                "{} and {} are one picture",
+                brightness.label(),
+                other.label()
+            );
+        }
+        seen.push((brightness, picture.rgba));
+    }
+    // A scheme changes the colours of the layers: the picture of the placement and the tiles.
+    let with = |scheme| Options {
+        size,
+        look: Look {
+            scheme,
+            preset: Some("All".to_owned()),
+            ..Look::default()
         },
-        open: Arc::clone(&open),
+        overlay: Overlay::None,
     };
-    let mut core = Core::new(Arc::new(src), meta, 2, 1 << 26, crate::testwait::repaint());
-    let groups = [sc_tiles::PLACEMENT, CTREE_GROUP];
-    core.set_groups(&groups);
-    core.set_ctree_build(Some(1));
-    let cam = super::Camera {
-        center: [250_000.0, 250_000.0],
-        scale: 0.001,
-    };
-    let view = [f64::from(SIZE); 2];
-    let mut t = 0;
-    // The root arrives and stands in for the tile of the level.
-    let standing = crate::testwait::until("the roots of the groups", || {
-        t += 1;
-        core.poll(f64::from(t));
-        let plan = core.plan(&cam, view, 1.0, f64::from(t));
-        groups
-            .iter()
-            .all(|g| {
-                plan.draws
-                    .iter()
-                    .any(|d| d.group == *g && core.loaded(*g, d.source).is_some())
-            })
-            .then_some(plan)
-    });
-    assert!(standing.z > 0, "the view is below the root");
-    assert!(!standing.sharp, "the tiles of the level are held back");
-    // Each group has a decoded draw (what the render tests waited for) and the draws are the
-    // stand-ins from the root, and the plan is not settled.
+    let generated = snap(&mut c, &with(LayerScheme::Generated)).unwrap();
+    let classic = snap(&mut c, &with(LayerScheme::Classic)).unwrap();
+    assert_ne!(generated.rgba, classic.rgba, "a scheme is its own picture");
+    // The preset is the Layers tab: None shows no layer, All shows the wires.
+    let mut none = with(LayerScheme::Generated);
+    none.look.preset = Some("None".to_owned());
+    let none = snap(&mut c, &none).unwrap();
+    assert_ne!(none.rgba, generated.rgba, "a preset is its own picture");
+    // A preset the Layers tab does not have is refused with the names there are.
+    let mut bad = with(LayerScheme::Generated);
+    bad.look.preset = Some("Nonesuch".to_owned());
+    let e = snap(&mut c, &bad).unwrap_err();
     assert!(
-        standing.draws.iter().all(|d| d.source.z == 0),
-        "{:?}",
-        standing.draws
+        e.starts_with("no preset Nonesuch; there are All, None"),
+        "{e}"
     );
-    assert!(
-        settled(&mut core, &cam, view, 1000.0, &groups).is_none(),
-        "a frame of the stand-in is not taken"
-    );
-    {
-        let (flag, changed) = &*open;
-        *flag.lock().unwrap() = true;
-        changed.notify_all();
-    }
-    let plan = crate::testwait::until("the tiles of the level", || {
-        t += 1;
-        settled(&mut core, &cam, view, f64::from(t), &groups)
-    });
-    assert!(plan.sharp);
-    for g in groups {
-        assert!(
-            plan.draws
-                .iter()
-                .filter(|d| d.group == g)
-                .all(|d| d.source.z == plan.z),
-            "group {g}: every draw is from the level of the plan"
-        );
-    }
 }

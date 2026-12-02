@@ -105,9 +105,13 @@ fn libset_of(dir: &Path, master: Master, layers: Vec<Layer>) -> LibSet {
 /// The design of [`write_checkpoint`] as a database, for a test that adds to it before it writes
 /// the checkpoint.
 pub fn fixture_db(dir: &Path) -> Db {
+    fixture_with_layers(dir, Vec::new())
+}
+
+fn fixture_with_layers(dir: &Path, layers: Vec<Layer>) -> Db {
     let mut db = Db::new();
     let mut t = db.begin();
-    t.set_libs(libset(dir)).unwrap();
+    t.set_libs(libset_of(dir, bare_master(), layers)).unwrap();
     let top = t.add_module("top");
     let sub = t.add_module("sub");
     t.set_top(Some(top)).unwrap();
@@ -336,6 +340,34 @@ pub fn wired_db(dir: &Path) -> Db {
     .unwrap();
     t.set_die(Some(rect(0, 0, 10_000, 10_000))).unwrap();
     let _ = t.commit("fixture");
+    db
+}
+
+/// [`fixture_db`] with the layers M1, V1 and M2 and two wide wires of the net `n0` on M1 and M2
+/// (3 000 DBU long and 400 wide), so a tile has wires on two routing layers.
+pub fn layered_fixture_db(dir: &Path) -> Db {
+    use sc_db::route_tables::Seg;
+    let mut db = fixture_with_layers(dir, wired_layers());
+    let mut t = db.begin();
+    let net = t.add_net("nw", sc_core::id::ModuleId::new(0)).unwrap();
+    let p = |x, y| Point { x, y };
+    t.add_seg(Seg::wire(
+        net,
+        LayerId::new(0),
+        p(1000, 2000),
+        p(4000, 2000),
+        400,
+    ))
+    .unwrap();
+    t.add_seg(Seg::wire(
+        net,
+        LayerId::new(2),
+        p(4000, 2000),
+        p(4000, 5000),
+        400,
+    ))
+    .unwrap();
+    let _ = t.commit("wires");
     db
 }
 

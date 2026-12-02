@@ -672,11 +672,15 @@ impl Pyramid {
             }) = self.cache.peek(&id)
             {
                 let pick = Arc::clone(pick);
-                self.pending.push(GpuOp::Upload(Arc::new(Upload {
-                    loaded: pick,
-                    rasters: f.rasters,
-                    heat: self.heat,
-                })));
+                if pick.route.is_some() {
+                    self.replace_heat_upload(id, pick);
+                } else {
+                    self.pending.push(GpuOp::Upload(Arc::new(Upload {
+                        loaded: pick,
+                        rasters: f.rasters,
+                        heat: self.heat,
+                    })));
+                }
             }
             return;
         }
@@ -765,13 +769,23 @@ impl Pyramid {
                     let e = self.heat_max.entry(k.1.z).or_insert(0);
                     *e = (*e).max(r.max_value(v.mode, v.mask));
                 }
-                self.pending.push(GpuOp::Upload(Arc::new(Upload {
-                    loaded: pick,
-                    rasters: Vec::new(),
-                    heat: v,
-                })));
+                self.replace_heat_upload(k, pick);
             }
         }
+    }
+
+    /// The GPU copy of the route map tile `k` is made again for the view `self.heat`: an upload
+    /// of a resident key is ignored by the GPU, so the copy is freed first, and an upload of an
+    /// older view that has not been handed out is dropped.
+    fn replace_heat_upload(&mut self, k: Key, pick: Arc<Loaded>) {
+        self.pending
+            .retain(|op| !matches!(op, GpuOp::Upload(u) if u.key() == k));
+        self.pending.push(GpuOp::Evict(k));
+        self.pending.push(GpuOp::Upload(Arc::new(Upload {
+            loaded: pick,
+            rasters: Vec::new(),
+            heat: self.heat,
+        })));
     }
 
     /// The GPU was cleared: every decoded blob keeps its pick data (labels and picking go on) and
@@ -1311,6 +1325,20 @@ impl Core {
     #[must_use]
     pub fn bin_max(&self, group: u16, z: u8) -> Option<u64> {
         self.active.bin_max.get(&(group, z)).copied()
+    }
+
+    /// The GPU state is new (a snapshot paints each frame with a fresh one): every decoded blob is
+    /// uploaded again from its cached bytes, as after a cleared GPU. The pick data stays.
+    pub fn gpu_lost(&mut self) {
+        for p in std::iter::once(&mut self.active).chain(self.staging.as_mut()) {
+            p.reupload_decoded();
+        }
+    }
+
+    /// Decodes for an upload after [`Core::gpu_lost`] are still on their way.
+    #[must_use]
+    pub fn reuploading(&self) -> bool {
+        !self.active.reupload.is_empty()
     }
 
     /// The largest value of the decoded route map tiles of level `z` of the pyramid on screen in

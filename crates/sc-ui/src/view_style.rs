@@ -101,8 +101,12 @@ pub fn scheme_select(ui: &mut egui::Ui) {
     ) {
         scheme = items[i];
     }
-    ui.ctx()
-        .data_mut(|data| data.insert_temp(egui::Id::unique("layer-scheme"), scheme));
+    set_scheme(ui.ctx(), scheme);
+}
+
+/// Selects the colour scheme of the layers of `ctx`, as the select of the Layers panel does.
+pub fn set_scheme(ctx: &Context, scheme: LayerScheme) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique("layer-scheme"), scheme));
 }
 
 /// The width of the colour scheme select, for the filter field beside it.

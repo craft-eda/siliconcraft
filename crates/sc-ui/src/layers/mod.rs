@@ -12,7 +12,7 @@ mod tests;
 pub mod view;
 
 pub use command::{is_layers as is_layers_line, parse as parse_command};
-pub use presets::SavedPresets;
+pub use presets::{BUILTIN, SavedPresets};
 pub use project::Projection;
 
 use sc_tiles::Kind;

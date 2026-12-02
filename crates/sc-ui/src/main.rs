@@ -1,14 +1,17 @@
 //! `sc-ui [--local CHECKPOINT [--live]] [--socket PATH] [--remote HOST RUN_DIR [--start CHECKPOINT [--live-work DIR]]]`
 //!
 //! With `--snapshot FILE.png` there is no window: the design is drawn into a picture of `--size
-//! WxH` (default 1024x1024) in the `--theme dark|light` with `--overlay none|route|drc|hier`; the
-//! route map takes `--route-mode use|overflow|demand` and `--route-layers met1,met2`.
+//! WxH` (default 1024x1024) with `--overlay none|route|drc|hier`; the route map takes
+//! `--route-mode use|overflow|demand` and `--route-layers met1,met2`. The look is the window's
+//! default (Medium Dark, generated layer colours) unless `--window-settings [FILE]` reads the saved
+//! settings of the window; `--theme dark|medium-dark|medium-light|light`, `--scheme
+//! generated|classic` and `--preset NAME` override either.
 #![allow(
     unreachable_pub,
     reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
 )]
 
-use sc_ui::snapshot::{Options, Overlay};
+use sc_ui::snapshot::{Look, Options, Overlay};
 use sc_ui::{LocalSpec, OpenSpec, RemoteSpec, RemoteStart};
 
 /// What the command line asks for: a server to open and, for a picture, where it goes and what it
@@ -18,8 +21,50 @@ struct Args {
     snapshot: Option<(std::path::PathBuf, Options)>,
 }
 
+/// The overlay named `name`, with the mode and layers of the route map.
+fn overlay_of(
+    name: &str,
+    mode: sc_tiles::heat::HeatMode,
+    layers: Vec<String>,
+) -> Result<Overlay, String> {
+    match name {
+        "none" => Ok(Overlay::None),
+        "route" => Ok(Overlay::Route { mode, layers }),
+        "drc" => Ok(Overlay::Drc),
+        "hier" => Ok(Overlay::Hier),
+        _ => Err("--overlay is none, route, drc or hier".into()),
+    }
+}
+
+/// The look: the defaults, or the window's saved settings when asked, then the flags.
+fn look_of(
+    window_settings: Option<&Option<std::path::PathBuf>>,
+    theme: Option<String>,
+    scheme: Option<String>,
+    preset: Option<String>,
+) -> Result<Look, String> {
+    let mut look = Look::default();
+    if let Some(path) = window_settings {
+        let (saved, notes) = sc_ui::snapshot::window_settings(path.as_deref())?;
+        for note in notes {
+            eprintln!("note: {note}");
+        }
+        look = saved;
+    }
+    if let Some(t) = theme {
+        look.brightness = sc_ui::snapshot::parse_brightness(&t)?;
+    }
+    if let Some(s) = scheme {
+        look.scheme = sc_ui::snapshot::parse_scheme(&s)?;
+    }
+    if preset.is_some() {
+        look.preset = preset;
+    }
+    Ok(look)
+}
+
 fn parse() -> Result<Args, String> {
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
     let mut spec: Option<OpenSpec> = None;
     let mut live = false;
     let mut start: Option<String> = None;
@@ -28,7 +73,11 @@ fn parse() -> Result<Args, String> {
     let mut local: Option<String> = None;
     let mut out: Option<std::path::PathBuf> = None;
     let mut size = [1024u32, 1024];
-    let mut dark = true;
+    let mut theme: Option<String> = None;
+    let mut scheme: Option<String> = None;
+    let mut preset: Option<String> = None;
+    // `--window-settings` alone reads the file the window writes, with a path that one.
+    let mut window_settings: Option<Option<std::path::PathBuf>> = None;
     let mut overlay = "none".to_owned();
     let mut mode = sc_tiles::heat::HeatMode::Use;
     let mut layers: Vec<String> = Vec::new();
@@ -54,12 +103,12 @@ fn parse() -> Result<Args, String> {
                     h.parse().map_err(|_| "--size is WxH")?,
                 ];
             }
-            "--theme" => {
-                dark = match value("dark or light")?.as_str() {
-                    "dark" => true,
-                    "light" => false,
-                    _ => return Err("--theme is dark or light".into()),
-                };
+            "--theme" => theme = Some(value("dark, medium-dark, medium-light or light")?),
+            "--scheme" => scheme = Some(value("generated or classic")?),
+            "--preset" => preset = Some(value("a preset of the Layers tab")?),
+            "--window-settings" => {
+                let path = args.next_if(|n| !n.starts_with("--")).map(Into::into);
+                window_settings = Some(path);
             }
             "--overlay" => overlay = value("none, route, drc or hier")?,
             "--route-mode" => {
@@ -98,19 +147,14 @@ fn parse() -> Result<Args, String> {
             }),
         }));
     }
-    let overlay = match overlay.as_str() {
-        "none" => Overlay::None,
-        "route" => Overlay::Route { mode, layers },
-        "drc" => Overlay::Drc,
-        "hier" => Overlay::Hier,
-        _ => return Err("--overlay is none, route, drc or hier".into()),
-    };
+    let overlay = overlay_of(&overlay, mode, layers)?;
+    let look = look_of(window_settings.as_ref(), theme, scheme, preset)?;
     let snapshot = out.map(|p| {
         (
             p,
             Options {
                 size,
-                dark,
+                look,
                 overlay,
             },
         )
