@@ -2130,3 +2130,45 @@ fn map_emits_dp_ports_for_every_live_adder_region() {
         "an operand that the adder reads as it is has a plain port"
     );
 }
+
+/// The corpus flow maps an inlined body and flattens it again: the macro placer reads the scopes
+/// from the `hier` record (`Problem::build` takes it when `is_flat`), so the record that the
+/// stage `map` writes from the scope tree of the body must be there after `design.flatten`
+/// (nothing to expand) and name the gates of each scope by its path.
+#[test]
+fn the_scopes_of_an_inlined_body_reach_the_flatten_and_the_macro_placer() {
+    let reg = registry();
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    ir.set_module_scopes(m, 3).unwrap();
+    ir.set_scope_tree(m, &[u32::MAX, 0, 1], &["", "u1", "v"])
+        .unwrap();
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let c = ir.add_input(m, "c", 0).unwrap();
+    let d = ir.add_input(m, "d", 0).unwrap();
+    let x = ir.and(m, a, b, None).unwrap();
+    let y = ir.xor(m, c, d, None).unwrap();
+    ir.set_node_origin(x.node(), 1).unwrap();
+    ir.set_node_origin(y.node(), 2).unwrap();
+    ir.add_output(m, "x", 0, x).unwrap();
+    ir.add_output(m, "y", 0, y).unwrap();
+    let mut c = ctx(&reg, true, Some(ir));
+    call(&reg, &mut c).unwrap();
+    crate::synth_check::call(&reg, &mut c, "design.flatten", json!({}))
+        .unwrap_or_else(|d| panic!("{d:?}"));
+    let snap = c.db.snapshot();
+    let rec = snap
+        .design
+        .ext::<sc_db::HierRecord>(&sc_db::HIER)
+        .filter(|h| h.is_flat())
+        .expect("the macro placer finds a hierarchy record");
+    let paths: Vec<&str> = rec.insts().iter().map(|h| rec.str(h.path)).collect();
+    assert_eq!(paths, ["", "u1", "u1/v"]);
+    let names: Vec<String> = insts(&c).into_iter().map(|i| i.1).collect();
+    assert!(
+        names.iter().any(|n| n.starts_with("u1/g"))
+            && names.iter().any(|n| n.starts_with("u1/v/g")),
+        "{names:?}"
+    );
+}

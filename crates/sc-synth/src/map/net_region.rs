@@ -48,7 +48,7 @@ pub struct GateInst {
 }
 
 /// The part of an instance name after the last `/`.
-fn leaf_name(name: &str) -> &str {
+pub(super) fn leaf_name(name: &str) -> &str {
     name.rsplit('/').next().unwrap_or(name)
 }
 

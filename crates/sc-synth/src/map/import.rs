@@ -1244,7 +1244,10 @@ impl Imp<'_> {
                     let logic = element.is_some()
                         || (!rtl && tie_outputs(master).is_some())
                         || tri.is_some()
-                        || (!is_seq && !rtl && (is_gate_name(&iname) || is_scan_mux_name(&iname)));
+                        || (!is_seq
+                            && !rtl
+                            && (is_gate_name(super::net_region::leaf_name(&iname))
+                                || is_scan_mux_name(&iname)));
                     if logic
                         && let Some((_, _, Some(net))) = pins
                             .iter()
@@ -1334,7 +1337,10 @@ impl Imp<'_> {
                             shape,
                             nets,
                         });
-                    } else if !is_seq && !rtl && (is_gate_name(&iname) || is_scan_mux_name(&iname))
+                    } else if !is_seq
+                        && !rtl
+                        && (is_gate_name(super::net_region::leaf_name(&iname))
+                            || is_scan_mux_name(&iname))
                     {
                         let cf = self
                             .comb_of(cell)

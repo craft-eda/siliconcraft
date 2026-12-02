@@ -2103,3 +2103,51 @@ fn the_complement_output_is_priced_against_the_cells_that_absorb_the_inversion()
         "{ms:?}"
     );
 }
+
+/// A flat body that carries the scope tree of its inline: the gates are named by the path of
+/// the scope they come from, and the design holds a hierarchy record with the scopes (no
+/// ports, pins or nets), so a later step sees the hierarchy the body came from.
+#[test]
+fn a_body_with_a_scope_tree_names_its_gates_by_scope_and_records_the_scopes() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    ir.set_module_scopes(m, 3).unwrap();
+    ir.set_scope_tree(m, &[u32::MAX, 0, 1], &["", "u1", "v"])
+        .unwrap();
+    let a = input(&mut ir, m, "a", 0);
+    let b = input(&mut ir, m, "b", 0);
+    let c = input(&mut ir, m, "c", 0);
+    let d = input(&mut ir, m, "d", 0);
+    let x = ir.and(m, a, b, None).unwrap();
+    let y = ir.xor(m, c, d, None).unwrap();
+    ir.set_node_origin(x.node(), 1).unwrap();
+    ir.set_node_origin(y.node(), 2).unwrap();
+    ir.add_output(m, "x", 0, x).unwrap();
+    ir.add_output(m, "y", 0, y).unwrap();
+    let (db, _) = mapped(&ir);
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let names: Vec<String> = (0..d.insts.len())
+        .filter(|&i| *d.insts.alive.get(i))
+        .map(|i| d.name(*d.insts.name.get(i)).to_owned())
+        .collect();
+    assert!(
+        names.iter().any(|n| n.starts_with("u1/g"))
+            && names.iter().any(|n| n.starts_with("u1/v/g")),
+        "{names:?}"
+    );
+    let rec = d.ext::<sc_db::HierRecord>(&sc_db::HIER).unwrap();
+    let paths: Vec<&str> = rec.insts().iter().map(|h| rec.str(h.path)).collect();
+    assert_eq!(paths, ["", "u1", "u1/v"]);
+    let parents: Vec<u32> = rec.insts().iter().map(|h| h.parent).collect();
+    assert_eq!(parents, [u32::MAX, 0, 1]);
+    assert!(rec.validate().is_ok());
+    // A body with no scope tree has neither the names nor the record.
+    let (db, _) = mapped(&and_design());
+    assert!(
+        db.snapshot()
+            .design
+            .ext::<sc_db::HierRecord>(&sc_db::HIER)
+            .is_none()
+    );
+}
