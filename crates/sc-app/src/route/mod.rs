@@ -9,6 +9,7 @@ pub(crate) mod estimate;
 mod extract;
 mod global;
 mod guides;
+pub mod map;
 mod pin_access;
 mod read_guides;
 pub mod served;

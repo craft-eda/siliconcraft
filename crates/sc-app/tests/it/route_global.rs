@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::timing_driven::{new_ctx, run, sclib, standard};
 
-fn placed() -> sc_kernel::Ctx {
+pub(crate) fn placed() -> sc_kernel::Ctx {
     let reg = standard();
     let mut ctx = new_ctx();
     for d in sc_route::RouteEstimateKnobs::defs()
@@ -39,7 +39,7 @@ fn placed() -> sc_kernel::Ctx {
 }
 
 /// Small grid cells on two layers, so the 20 cells congest it.
-fn params() -> Value {
+pub(crate) fn params() -> Value {
     json!({"tile_um": 0.7, "min_layer": "met1", "max_layer": "met2"})
 }
 

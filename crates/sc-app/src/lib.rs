@@ -36,6 +36,7 @@ pub mod registry;
 pub mod resolve;
 pub(crate) mod route;
 pub use route::ScopeParam;
+pub use route::map as route_map;
 pub use route::served as served_drc;
 #[doc(hidden)]
 pub(crate) mod power;

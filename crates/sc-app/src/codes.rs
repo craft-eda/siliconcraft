@@ -320,6 +320,10 @@ pub const SERVE_REBUILD: Code = Code::error("APP1409");
 pub const SERVE_START: Code = Code::error("APP1410");
 /// The served checkpoint cannot be timed: no constraints, or constraints with no clock.
 pub const SERVED_TIMING_NO_CLOCK: Code = Code::error("APP1411");
+/// The served design has no global route, so there is no route map.
+pub const SERVED_ROUTE_NONE: Code = Code::error("APP1465");
+/// The capacity made again for the route map is not on the grid of the stored route.
+pub const SERVED_ROUTE_STALE: Code = Code::error("APP1466");
 /// A request panicked while it held the timer of the served view.
 pub const SERVED_TIMER_LOST: Code = Code::error("APP1414");
 /// A `--set` knob of `sc serve` that no servable command and not the timer reads.
@@ -1181,6 +1185,16 @@ pub const CODES: &[CodeInfo] = &[
         code: SERVED_TIMING_NO_CLOCK,
         summary: "the served design cannot be timed: no clock",
         explanation: "The timing routes of `sc serve` build one timer per content id. The checkpoint has no timing constraints, or its constraints define no clock, so no endpoint has a capture clock and there is nothing to report. The state of the timer is `unavailable` with this code and the message says which of the two it is. Read an SDC file that defines a clock (`io.read_sdc`) before the checkpoint is written. Severity: error.",
+    },
+    CodeInfo {
+        code: SERVED_ROUTE_NONE,
+        summary: "the served design has no global route",
+        explanation: "The route map of `sc serve` draws the demand and the capacity of the routing grid of the stored global route (`route.global`, or `io.read_guides` for a route of another tool). The checkpoint has none, so there is nothing to show. The state of the route map is `unavailable` with this code. Run `route.global` before the checkpoint is written. Severity: error.",
+    },
+    CodeInfo {
+        code: SERVED_ROUTE_STALE,
+        summary: "the capacity of the served design is not the one its route was planned on",
+        explanation: "The route map of `sc serve` makes the capacity of the routing grid again from the design with the inputs `route.global` recorded in the route, and compares it with what the router planned on. It checks the columns, rows and layers of the grid and a digest of the free tracks of every GCell on every layer. Either differs, so the design changed after the route (a cell or macro moved, a blockage or special wiring changed, cells were added) and the demand cannot be shown against that capacity. Run `route.global` again on the design. Severity: error.",
     },
     CodeInfo {
         code: SERVE_START,

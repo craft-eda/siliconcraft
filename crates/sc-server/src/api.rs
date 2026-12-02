@@ -682,12 +682,21 @@ const DRC_BIN_GROUP: &str = "drcbin-";
 /// The group of the hierarchy colour layer: `hier-<digest>`, the digest of the colours and the
 /// selection it draws (`view.colour`).
 const HIER_GROUP: &str = "hier-";
+/// The group of the route map layer: `route-<source>-<build>`, the build of the job `route`; the
+/// only source is `groute`, the stored global route.
+const ROUTE_GROUP: &str = "route-";
 
 /// Whether `group` is a layer made on request from a job of the view.
 fn lazy_group(group: &str) -> bool {
-    [CTREE_GROUP, DRC_GROUP, DRC_BIN_GROUP, HIER_GROUP]
-        .iter()
-        .any(|p| group.starts_with(p))
+    [
+        CTREE_GROUP,
+        DRC_GROUP,
+        DRC_BIN_GROUP,
+        HIER_GROUP,
+        ROUTE_GROUP,
+    ]
+    .iter()
+    .any(|p| group.starts_with(p))
 }
 
 /// The build number at the end of a lazy group name: digits without a leading zero.
@@ -722,6 +731,9 @@ fn lazy_tile(view: &crate::hub::View, group: &str, id: sc_tiles::TileId) -> sc_t
     if let Some(digest) = group.strip_prefix(HIER_GROUP) {
         return hier_tile(view, digest, id);
     }
+    if let Some(rest) = group.strip_prefix(ROUTE_GROUP) {
+        return route_tile(view, rest, id);
+    }
     let (bins, rest) = match group.strip_prefix(DRC_BIN_GROUP) {
         Some(r) => (true, r),
         None => match group.strip_prefix(DRC_GROUP) {
@@ -750,6 +762,30 @@ fn lazy_tile(view: &crate::hub::View, group: &str, id: sc_tiles::TileId) -> sc_t
         Ok(t) if t.markers.is_empty() && t.bins.is_empty() => Lazy::Empty,
         Ok(t) => Lazy::Blob(sc_tiles::drc::encode(&t)),
         Err(_) => Lazy::Failed,
+    }
+}
+
+/// The route map tile `id` of `view` for `groute-<build>`: nothing for another source or a build
+/// that is not the current one.
+fn route_tile(view: &crate::hub::View, rest: &str, id: sc_tiles::TileId) -> sc_tiles::serve::Lazy {
+    use sc_tiles::serve::Lazy;
+    let Some(model) = rest
+        .strip_prefix("groute-")
+        .and_then(build_of)
+        .and_then(|build| model_of_build(view, JobKey::RouteMap, build))
+        .and_then(|m| {
+            m.into_any()
+                .downcast::<sc_app::route_map::RouteMapModel>()
+                .ok()
+        })
+    else {
+        return Lazy::Unknown;
+    };
+    let t = model.tile(&view.archive.meta().world, id);
+    if t.cells.is_empty() {
+        Lazy::Empty
+    } else {
+        Lazy::Blob(sc_tiles::heat::encode(&t))
     }
 }
 

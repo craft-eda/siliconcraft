@@ -17,5 +17,6 @@ mod drc;
 mod fixture;
 mod hier;
 mod live;
+mod route_map;
 mod session;
 mod timing;

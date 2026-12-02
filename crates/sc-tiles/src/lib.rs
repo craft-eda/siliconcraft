@@ -12,6 +12,7 @@ pub mod frames;
 #[cfg(feature = "build")]
 mod geometry;
 mod grid;
+pub mod heat;
 pub mod hier;
 pub mod http;
 mod raster;

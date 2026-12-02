@@ -23,15 +23,18 @@ pub enum JobKey {
     Timing,
     /// The rule check of the view in one scope.
     Drc(ScopeParam),
+    /// The demand and the capacity of the routing grid of the stored global route.
+    RouteMap,
 }
 
 impl JobKey {
     /// Every key, in order: a view has one job of each.
-    pub const ALL: [JobKey; 4] = [
+    pub const ALL: [JobKey; 5] = [
         JobKey::Timing,
         JobKey::Drc(ScopeParam::Routed),
         JobKey::Drc(ScopeParam::Wiring),
         JobKey::Drc(ScopeParam::All),
+        JobKey::RouteMap,
     ];
 
     /// The key as it is written in a route: `timing` or `drc:<scope>`.
@@ -40,6 +43,7 @@ impl JobKey {
         match self {
             JobKey::Timing => "timing".to_owned(),
             JobKey::Drc(s) => format!("drc:{}", s.name()),
+            JobKey::RouteMap => "route".to_owned(),
         }
     }
 
@@ -55,6 +59,7 @@ impl JobKey {
         match self {
             JobKey::Timing => "timer",
             JobKey::Drc(_) => "rule check",
+            JobKey::RouteMap => "route map",
         }
     }
 
@@ -74,6 +79,8 @@ impl JobKey {
             JobKey::Timing => crate::served_timing::build(snap, knobs, job, step)
                 .map(|m| Arc::new(m) as Arc<dyn ServedModel>),
             JobKey::Drc(scope) => crate::route::served::build(snap, scope, job, step)
+                .map(|m| Arc::new(m) as Arc<dyn ServedModel>),
+            JobKey::RouteMap => crate::route::map::build(snap, job, step)
                 .map(|m| Arc::new(m) as Arc<dyn ServedModel>),
         }
     }

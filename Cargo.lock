@@ -5902,6 +5902,7 @@ dependencies = [
  "sc-core",
  "sc-db",
  "sc-kernel",
+ "sc-route",
  "sc-server",
  "sc-tiles",
  "sc-worker",

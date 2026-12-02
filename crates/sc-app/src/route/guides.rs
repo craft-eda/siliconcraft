@@ -202,6 +202,7 @@ mod tests {
                 },
             ],
             pin_layer: -1,
+            capacity: None,
         });
         g.push(
             4,

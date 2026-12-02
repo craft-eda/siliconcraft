@@ -90,6 +90,7 @@ mod route_check;
 mod route_detailed;
 mod route_estimate;
 mod route_global;
+mod route_map;
 mod route_pin_access;
 mod route_read_guides;
 mod route_rows;

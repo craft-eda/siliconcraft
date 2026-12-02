@@ -44,6 +44,7 @@ rustix = { version = "1.1.5", features = ["fs", "process", "std"] }
 [dev-dependencies]
 sc-api = { path = "../sc-api", features = ["testing"] }
 sc-core = { path = "../sc-core" }
+sc-route = { path = "../sc-route" }
 sc-worker = { path = "../sc-worker" }
 schemars = "1.2.3"
 tokio = { version = "1", features = ["test-util"] }

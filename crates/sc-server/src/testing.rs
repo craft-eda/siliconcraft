@@ -102,9 +102,9 @@ fn libset_of(dir: &Path, master: Master, layers: Vec<Layer>) -> LibSet {
     .unwrap()
 }
 
-/// top: nets n0, n1; instances u0 (100, 200), u1 (500, 200) placed, sub0 (module `sub`);
-/// module `sub` holds leaf0. Pins u0.a, u1.a -> n0 and u1.b -> n1. Die 10000 x 10000.
-pub fn write_checkpoint(dir: &Path) -> PathBuf {
+/// The design of [`write_checkpoint`] as a database, for a test that adds to it before it writes
+/// the checkpoint.
+pub fn fixture_db(dir: &Path) -> Db {
     let mut db = Db::new();
     let mut t = db.begin();
     t.set_libs(libset(dir)).unwrap();
@@ -135,6 +135,13 @@ pub fn write_checkpoint(dir: &Path) -> PathBuf {
     )))
     .unwrap();
     let _ = t.commit("fixture");
+    db
+}
+
+/// top: nets n0, n1; instances u0 (100, 200), u1 (500, 200) placed, sub0 (module `sub`);
+/// module `sub` holds leaf0. Pins u0.a, u1.a -> n0 and u1.b -> n1. Die 10000 x 10000.
+pub fn write_checkpoint(dir: &Path) -> PathBuf {
+    let db = fixture_db(dir);
     let facts = sc_api::fact::FactSet::default();
     let hash = sc_db::checkpoint::state_seed(&db, facts).unwrap();
     let path = dir.join("in.sckpt");

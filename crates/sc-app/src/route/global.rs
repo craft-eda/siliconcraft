@@ -15,7 +15,7 @@ use serde::Serialize;
 use super::estimate::{
     Prepared, RouteEstimateParams, RouteEstimated, model_view, prepare, scope_of, summarize,
 };
-use sc_route::groute::{GViaRow, GWire, Groute, GrouteGrid, GrouteLayer};
+use sc_route::groute::{GViaRow, GWire, Groute, GrouteCapacity, GrouteGrid, GrouteLayer};
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(RouteGlobalCmd));
@@ -77,7 +77,7 @@ fn um(v: f64, dbu: u32) -> f64 {
 }
 
 /// The stored route of every net of `prep` with at least two pins.
-fn stored(prep: &Prepared) -> Groute {
+fn stored(prep: &Prepared, capacity: GrouteCapacity) -> Groute {
     let r = prep.est.router();
     let g = r.grid();
     let [ax, ay] = g.tiles().axis();
@@ -94,6 +94,7 @@ fn stored(prep: &Prepared) -> Groute {
             })
             .collect(),
         pin_layer: r.pin_layer(),
+        capacity: Some(capacity),
     });
     let (mut runs, mut vias, mut pins) = (Vec::new(), Vec::new(), Vec::new());
     let mut wires: Vec<GWire> = Vec::new();
@@ -247,7 +248,14 @@ params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
             let saturated: u64 = rep.iterations.iter().map(|s| s.maze.saturated).sum();
             ev.metric(None, "route.global.saturated", saturated as f64);
         }
-        let value = stored(&prep);
+        let capacity = GrouteCapacity::of(
+            p.tile_um,
+            &p.min_layer,
+            &p.max_layer,
+            &sc_route::RouteEstimateKnobs::from_values(&ctx.env.knobs)?,
+            sc_route::groute::capacity_digest(prep.est.router().grid().cap()),
+        );
+        let value = stored(&prep, capacity);
         debug_assert_eq!(value.validate(), Ok(()));
         let mut t = ctx.db.begin();
         if let Err(e) = t.set_extension(Arc::new(value)) {

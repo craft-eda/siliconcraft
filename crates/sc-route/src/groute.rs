@@ -2,7 +2,8 @@
 //!
 //! Two sections, each a format byte and a canonical postcard encoding:
 //! - `groute.grid`: the grid cell boundaries per axis in DBU, the routing layers (name and
-//!   direction) and the pin layer as an index into them;
+//!   direction), the pin layer as an index into them and, for a route of `route.global`, the
+//!   inputs of the capacity the router planned on (`GrouteCapacity`);
 //! - `groute.nets`: per routed net (by net row, ascending) its wires (layer, row or column,
 //!   first and last grid cell, from grid cell centre to grid cell centre), its vias (lower layer, grid cell)
 //!   and the grid cells of its pins, as offsets into three lists.
@@ -31,6 +32,89 @@ pub struct GrouteLayer {
     pub horizontal: bool,
 }
 
+/// The inputs of the capacity of a step beyond the design, as `route.estimate` and `route.global`
+/// read them (`sc_route::host::usable_capacity`): with the design they give the capacity the
+/// router planned on again. Floats are stored by their bits, so the value is exact.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct GrouteCapacity {
+    /// The side of a `GCell` in microns before merging, as bits.
+    pub tile_um: u64,
+    /// The lowest routing layer of the step.
+    pub min_layer: String,
+    /// The highest routing layer of the step.
+    pub max_layer: String,
+    /// `route.estimate.coarsen`.
+    pub coarsen: i64,
+    /// `route.estimate.reserve_max`, `reserve_min`, `reserve_mid`, `reserve_slope` and
+    /// `reserve_rudy_weight`, as bits.
+    pub reserve: [u64; 5],
+    /// `route.estimate.reserve_layers`.
+    pub reserve_layers: Vec<String>,
+    /// A digest of the capacity the router planned on ([`capacity_digest`]): the free tracks of
+    /// every `GCell` on every layer of its edge view. The capacity made again from the design must
+    /// give the same digest, or the design changed after the route (a cell, a macro, a blockage or
+    /// special wiring).
+    pub digest: [u8; 32],
+}
+
+/// The digest of an edge view `cap`: BLAKE3 over the number of layers and `GCell`s and the free
+/// tracks of each layer in `GCell` order (little endian). The grid is checked on its own.
+#[must_use]
+pub fn capacity_digest(cap: &sc_grid::capacity::CapacityMap) -> [u8; 32] {
+    let mut h = blake3::Hasher::new();
+    h.update(&(cap.layers().len() as u64).to_le_bytes());
+    h.update(&(cap.grid().len() as u64).to_le_bytes());
+    for l in cap.layers() {
+        for t in &l.tracks {
+            h.update(&t.to_le_bytes());
+        }
+    }
+    *h.finalize().as_bytes()
+}
+
+impl GrouteCapacity {
+    /// The inputs of a step with the layer range and the grid side it was given and the knobs.
+    #[must_use]
+    pub fn of(
+        tile_um: f64,
+        min_layer: &str,
+        max_layer: &str,
+        k: &crate::RouteEstimateKnobs,
+        digest: [u8; 32],
+    ) -> Self {
+        let r = crate::host::reserve_params(k);
+        GrouteCapacity {
+            tile_um: tile_um.to_bits(),
+            min_layer: min_layer.to_owned(),
+            max_layer: max_layer.to_owned(),
+            coarsen: k.coarsen,
+            reserve: [r.max, r.min, r.mid, r.slope, r.rudy_weight].map(f64::to_bits),
+            reserve_layers: r.layers,
+            digest,
+        }
+    }
+
+    /// The side of a `GCell` in microns before merging.
+    #[must_use]
+    pub fn tile_um(&self) -> f64 {
+        f64::from_bits(self.tile_um)
+    }
+
+    /// The reserve settings.
+    #[must_use]
+    pub fn reserve(&self) -> sc_grid::usable::ReserveParams {
+        let [max, min, mid, slope, rudy_weight] = self.reserve.map(f64::from_bits);
+        sc_grid::usable::ReserveParams {
+            max,
+            min,
+            mid,
+            slope,
+            rudy_weight,
+            layers: self.reserve_layers.clone(),
+        }
+    }
+}
+
 /// The value of `groute.grid`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
 pub struct GrouteGrid {
@@ -42,7 +126,12 @@ pub struct GrouteGrid {
     pub layers: Vec<GrouteLayer>,
     /// The layer of the pins as an index into the layers (below 0 under the lowest).
     pub pin_layer: i32,
+    /// What the capacity of the router was built from; none for a route read from guides.
+    pub capacity: Option<GrouteCapacity>,
 }
+
+/// The nets per task of [`Groute::demand`].
+const NET_CHUNK: usize = 1024;
 
 /// A wire: layer, row (horizontal layer) or column, first and last grid cell along it.
 pub type GWire = (u8, u16, u16, u16);
@@ -98,7 +187,7 @@ pub static GROUTE: ExtensionDef = ExtensionDef {
         SectionDoc {
             name: "groute.grid",
             kind: ElemKind::U8,
-            doc: "A format byte (1), then the postcard encoding of the GCell boundaries along x and y in DBU, the routing layers (name, horizontal) and the pin layer as an index into them. The reader checks the format byte, the canonical form, at least one GCell per axis with ascending boundaries, at most 65535 GCells per axis, at least one layer and at most 255.",
+            doc: "A format byte (1), then the postcard encoding of the GCell boundaries along x and y in DBU, the routing layers (name, horizontal), the pin layer as an index into them and, for a route of `route.global`, the inputs of its capacity (the side of a GCell, the layer range, the coarsening and the reserve settings; none for a route read from guides). The reader checks the format byte, the canonical form, at least one GCell per axis with ascending boundaries, at most 65535 GCells per axis, at least one layer and at most 255.",
         },
         SectionDoc {
             name: "groute.nets",
@@ -160,7 +249,13 @@ impl Groute {
     /// What is wrong with the bytes.
     pub fn from_bytes(grid: &[u8], nets: &[u8]) -> Result<Groute, String> {
         let g = Groute {
-            grid: decode(grid)?,
+            grid: decode(grid).map_err(|e| {
+                if decode::<GridBefore>(grid).is_ok() {
+                    OLD_GRID.to_owned()
+                } else {
+                    e
+                }
+            })?,
             nets: decode(nets)?,
         };
         g.validate()?;
@@ -221,6 +316,81 @@ impl Groute {
         Ok(())
     }
 
+    /// The grid of the router for this route over the capacity `cap` (the edge view the router
+    /// planned on, see `sc_grid::capacity::CapacityMap::edges`), or, without one, over a
+    /// capacity of no tracks at all, which gives the demand and nothing to divide it by.
+    ///
+    /// # Errors
+    /// `GRD0002` for a grid the route does not describe, `GRD0007` and `RTE0001` to `RTE0003`
+    /// from the grid of the router (a capacity of another size, too many columns, no layer of a
+    /// direction).
+    pub fn route_grid(
+        &self,
+        cap: Option<sc_grid::capacity::CapacityMap>,
+    ) -> Result<crate::RouteGrid, sc_api::diag::Diagnostic> {
+        let cap = if let Some(c) = cap {
+            c
+        } else {
+            let to = |v: &[i64]| -> Vec<sc_core::geom::Dbu> {
+                v.iter()
+                    .map(|x| sc_core::geom::Dbu::try_from(*x).unwrap_or(sc_core::geom::Dbu::MAX))
+                    .collect()
+            };
+            let grid = sc_grid::TileGrid::from_edges(&to(&self.grid.xs), &to(&self.grid.ys))?;
+            let tiles = grid.len();
+            let layers = self
+                .grid
+                .layers
+                .iter()
+                .enumerate()
+                .map(|(l, x)| sc_grid::capacity::LayerMap {
+                    id: sc_core::id::LayerId::new(u32::try_from(l).unwrap_or(u32::MAX)),
+                    horizontal: x.horizontal,
+                    tracks: vec![0; tiles],
+                    track_count: 0,
+                    total_dbu: 0,
+                    blocked_dbu: 0,
+                })
+                .collect();
+            sc_grid::capacity::CapacityMap::from_layers(grid, layers)?
+        };
+        crate::RouteGrid::from_edges(cap)
+    }
+
+    /// The demand of the stored wires per layer and `GCell` (the edge into the `GCell`, as the
+    /// router counts it: one `GCell` length per crossed edge, `RouteGrid::walk`), the same
+    /// numbers `route.global` ends with. Nets are summed in parallel into the atomic map of the
+    /// router, so the result does not depend on the thread count; memory is the map, 4 bytes
+    /// per `GCell` and layer.
+    ///
+    /// # Errors
+    /// `RTE0005` when a `GCell` holds more than 2^32 - 1 DBU on a layer.
+    pub fn demand(
+        &self,
+        grid: &crate::RouteGrid,
+    ) -> Result<crate::grid::DemandMap, sc_api::diag::Diagnostic> {
+        let n = &self.nets;
+        let map = crate::grid::DemandMap::new(grid.layers(), grid.tiles().len());
+        let chunks: Vec<usize> = (0..n.nets.len().div_ceil(NET_CHUNK)).collect();
+        sc_kernel::try_map(&chunks, |_, &c| {
+            let (lo, hi) = (c * NET_CHUNK, ((c + 1) * NET_CHUNK).min(n.nets.len()));
+            for &(l, line, a, b) in &n.wires[n.wire_off[lo] as usize..n.wire_off[hi] as usize] {
+                let along = |i: u16| {
+                    if grid.horizontal(usize::from(l)) {
+                        grid.centre_x(i)
+                    } else {
+                        grid.centre_y(i)
+                    }
+                };
+                let leg = crate::grid::Leg::new(l, line, along(a), along(b));
+                grid.walk(&leg, |t, len| map.add(usize::from(l), t, len));
+            }
+            Ok(())
+        })?;
+        map.check()?;
+        Ok(map)
+    }
+
     /// The routed nets, in net order.
     pub fn routes(&self) -> impl Iterator<Item = NetRoute<'_>> {
         let n = &self.nets;
@@ -268,6 +438,27 @@ impl Groute {
     }
 }
 
+/// What a `groute.grid` written before the capacity inputs says when it is loaded.
+pub const OLD_GRID: &str = "was written before the capacity inputs; run route.global again";
+
+/// The section a load error is about: `groute.grid` for an old grid, else `groute.nets`.
+fn section_of(error: &str) -> &'static str {
+    if error == OLD_GRID {
+        "groute.grid"
+    } else {
+        "groute.nets"
+    }
+}
+
+/// The grid section as it was before the capacity inputs.
+#[derive(Serialize, Deserialize)]
+struct GridBefore {
+    xs: Vec<i64>,
+    ys: Vec<i64>,
+    layers: Vec<GrouteLayer>,
+    pin_layer: i32,
+}
+
 fn load(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
     let grid: Vec<u8> = r
         .column("groute.grid", Some::<u8>)?
@@ -279,7 +470,7 @@ fn load(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
         .iter()
         .copied()
         .collect();
-    let v = Groute::from_bytes(&grid, &nets).map_err(|e| r.malformed("groute.nets", &e))?;
+    let v = Groute::from_bytes(&grid, &nets).map_err(|e| r.malformed(section_of(&e), &e))?;
     Ok(Arc::new(v))
 }
 
@@ -366,6 +557,7 @@ mod tests {
                 },
             ],
             pin_layer: -1,
+            capacity: None,
         });
         g.push(0, &[(0, 0, 0, 2)], &[], &[(0, 0), (2, 0)]);
         g.push(
@@ -411,6 +603,52 @@ mod tests {
         let mut o = g;
         o.nets.via_off[1] = 2;
         assert_eq!(o.validate().unwrap_err(), "has bad via offsets");
+    }
+
+    #[test]
+    fn a_grid_from_before_the_capacity_inputs_says_so_and_names_its_section() {
+        let g = sample();
+        let (_, nets) = g.to_bytes().unwrap();
+        let old = encode(&GridBefore {
+            xs: g.grid.xs.clone(),
+            ys: g.grid.ys.clone(),
+            layers: g.grid.layers.clone(),
+            pin_layer: g.grid.pin_layer,
+        })
+        .unwrap();
+        let e = Groute::from_bytes(&old, &nets).unwrap_err();
+        assert_eq!(
+            e,
+            "was written before the capacity inputs; run route.global again"
+        );
+        assert_eq!(section_of(&e), "groute.grid");
+        // Any other fault is about the nets, and garbage is not mistaken for an old grid.
+        assert_eq!(section_of("has a bad wire"), "groute.nets");
+        assert_ne!(Groute::from_bytes(&[9, 9], &nets).unwrap_err(), OLD_GRID);
+    }
+
+    #[test]
+    fn the_digest_follows_every_free_track_of_every_layer() {
+        let cap = |tracks: Vec<u32>| {
+            let grid = sc_grid::TileGrid::from_edges(&[0, 10, 20], &[0, 10]).unwrap();
+            let layer = |id: u32, t: Vec<u32>| sc_grid::capacity::LayerMap {
+                id: sc_core::id::LayerId::new(id),
+                horizontal: id == 0,
+                tracks: t,
+                track_count: 0,
+                total_dbu: 0,
+                blocked_dbu: 0,
+            };
+            sc_grid::capacity::CapacityMap::from_layers(
+                grid,
+                vec![layer(0, tracks), layer(1, vec![256, 256])],
+            )
+            .unwrap()
+        };
+        let a = capacity_digest(&cap(vec![256, 512]));
+        assert_eq!(a, capacity_digest(&cap(vec![256, 512])));
+        assert_ne!(a, capacity_digest(&cap(vec![256, 511])), "one track");
+        assert_ne!(a, capacity_digest(&cap(vec![512, 256])), "the order");
     }
 
     #[test]

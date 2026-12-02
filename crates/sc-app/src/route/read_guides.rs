@@ -442,6 +442,7 @@ params = { guides = "out/help/read_guides.guide", tile_um = 6.9, min_layer = "me
                 })
                 .collect(),
             pin_layer: -i32::try_from(below).unwrap_or(i32::MAX),
+            capacity: None,
         });
         let mut with_guide = vec![false; d.nets.len() as usize];
         for (row, below, (wires, vias, pins, gone)) in routes.into_iter().flatten() {
