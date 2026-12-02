@@ -99,6 +99,13 @@ pub struct Faults {
     /// [`CutStore::compute_recursive_in`](crate::cut::CutStore::compute_recursive_in) does not give
     /// an XOR row (an input in the AND view) the cut of itself, so the cuts of its readers lack it.
     pub xor_leaf_unseeded: bool,
+    /// The cuts of a session ignore the region tags ([`crate::network::Network::cut_tag`] gives 0
+    /// for every node), so a cut crosses a region and [`crate::cut::reconv_cut`] expands a node of
+    /// another region: both rules of the cuts are off.
+    pub cut_across_tags: bool,
+    /// [`crate::dec::count_new`] and [`crate::dec::build`] look up and make gates in tag 0 instead
+    /// of the tag of the root.
+    pub build_in_tag0: bool,
 }
 
 /// The state the algorithms keep for each node and between calls: levels, reverse levels, the

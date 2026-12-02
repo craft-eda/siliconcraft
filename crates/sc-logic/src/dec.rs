@@ -1,4 +1,4 @@
-//! Pricing and building of a decomposition graph in an [`IncAig`]: the one copy for the passes
+//! Pricing and building of a decomposition graph in a [`Storage`]: the one copy for the passes
 //! that replace a cone by a graph (`rewrite`, `refactor`).
 //!
 //! Source: ABC `src/bool/dec/decAbc.c` (`Dec_GraphToNetworkCount`, `Dec_GraphToNetwork`),
@@ -6,9 +6,9 @@
 //! leaves, AND nodes in creation order, and a root edge ([`DecShape`]): the 4-input subgraphs of
 //! the rewriting library and the factored forms of [`crate::factor`].
 
-use crate::inc::IncAig;
+use crate::algo::AigOps;
 use crate::network::LocalLit;
-use crate::prelude::*;
+use crate::storage::{Prov, Storage};
 
 /// The shape of a decomposition graph. Nodes are numbered leaves first (`0..num_leaves`), then
 /// the AND nodes in creation order. An edge is a node and a complement bit.
@@ -30,8 +30,8 @@ pub trait DecShape {
 /// when more than `node_max` nodes would be added, when a node would be the root itself or when
 /// a node would be above `level_max`. A graph that is a constant or a leaf adds nothing.
 #[must_use]
-pub fn count_new<G: DecShape>(
-    aig: &IncAig,
+pub fn count_new<G: DecShape, S: Storage>(
+    aig: &S,
     root: u32,
     g: &G,
     leaves: &[LocalLit],
@@ -44,8 +44,8 @@ pub fn count_new<G: DecShape>(
 /// [`count_new`] with the level the root of the graph would have in the network (0 for a
 /// constant or a leaf), as `Dar_RefactTryGraph` leaves it in the root node of the graph.
 #[must_use]
-pub fn count_new_level<G: DecShape>(
-    aig: &IncAig,
+pub fn count_new_level<G: DecShape, S: Storage>(
+    aig: &S,
     root: u32,
     g: &G,
     leaves: &[LocalLit],
@@ -55,6 +55,12 @@ pub fn count_new_level<G: DecShape>(
     if g.is_const() || g.root().0 < g.num_leaves() {
         return Some((0, 0));
     }
+    // Gates are looked up in the tag of the root: an equal gate of another region is not reused.
+    let tag = if aig.aux().faults.build_in_tag0 {
+        0
+    } else {
+        aig.tag(root)
+    };
     let nl = g.num_leaves();
     let n = nl + g.num_and();
     // One row per graph node: its literal in the network (when it exists) and its level.
@@ -70,7 +76,7 @@ pub fn count_new_level<G: DecShape>(
         if let (Some(f0), Some(f1)) = (rows[i0].0, rows[i1].0) {
             a0 = f0.not_if(c0);
             a1 = f1.not_if(c1);
-            and = aig.and_lookup(a0, a1);
+            and = aig.and_lookup_in(a0, a1, tag);
             if and.is_some_and(|l| l.node() == root) {
                 return None;
             }
@@ -100,8 +106,20 @@ pub fn count_new_level<G: DecShape>(
 }
 
 /// `Dec_GraphToNetwork`: builds the graph over `leaves` in `aig` (hashing, so existing nodes
-/// are reused) and returns the root, complemented when `compl`.
-pub fn build<G: DecShape>(aig: &mut IncAig, g: &G, leaves: &[LocalLit], compl: bool) -> LocalLit {
+/// are reused) and returns the root, complemented when `compl`. The gates it makes take `prov`,
+/// the tag and origin of the root it replaces, and are looked up in that tag.
+pub fn build<G: DecShape, S: Storage>(
+    aig: &mut S,
+    g: &G,
+    leaves: &[LocalLit],
+    compl: bool,
+    prov: Prov,
+) -> LocalLit {
+    let prov = if aig.aux().faults.build_in_tag0 {
+        Prov { tag: 0, ..prov }
+    } else {
+        prov
+    };
     let (r, rc) = g.root();
     let rc = rc ^ compl;
     if g.is_const() {
@@ -115,7 +133,7 @@ pub fn build<G: DecShape>(aig: &mut IncAig, g: &G, leaves: &[LocalLit], compl: b
         let [(i0, c0), (i1, c1)] = g.and_edges(k);
         let a = func[i0].not_if(c0);
         let b = func[i1].not_if(c1);
-        let l = aig.and(a, b);
+        let l = aig.and_prov(a, b, prov);
         func.push(l);
     }
     func[r].not_if(rc)

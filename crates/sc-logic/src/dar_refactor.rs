@@ -181,6 +181,7 @@ fn refactor_node(aig: &mut IncAig, cur: u32, p: RefactorParams) {
         return;
     }
     let leaves: Vec<LocalLit> = cut.iter().map(|&i| LocalLit::new(i, false)).collect();
-    let new = dec::build(aig, &graph, &leaves, false);
+    let prov = aig.prov(cur);
+    let new = dec::build(aig, &graph, &leaves, false, prov);
     aig.aig_replace(cur, new, p.update_level);
 }

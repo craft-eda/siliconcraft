@@ -393,6 +393,15 @@ impl<B: BorrowMut<BitIr>> Network for BitNet<B> {
     }
 
     #[inline]
+    fn cut_tag(&self, node: u32) -> u32 {
+        if self.aux.faults.cut_across_tags {
+            0
+        } else {
+            self.body.tag(node)
+        }
+    }
+
+    #[inline]
     fn num_outputs(&self) -> u32 {
         self.body.num_slots()
     }

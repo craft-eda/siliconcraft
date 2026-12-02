@@ -254,7 +254,8 @@ impl Rf {
             let Some(found) = self.best_for(id) else {
                 continue;
             };
-            let new = dec::build(&mut self.aig, &found.graph, &found.leaves, false);
+            let prov = self.aig.prov(id);
+            let new = dec::build(&mut self.aig, &found.graph, &found.leaves, false, prov);
             self.aig.replace(id, new, self.params.update_level);
         }
     }

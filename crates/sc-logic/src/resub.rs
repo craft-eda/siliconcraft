@@ -714,7 +714,8 @@ pub fn resub_net(mut aig: IncAig, params: ResubParams) -> Result<(IncAig, ResubS
             .iter()
             .map(|&n| LocalLit::new(n, false))
             .collect();
-        let new = build(&mut aig, &graph, &lits, false);
+        let prov = aig.prov(id);
+        let new = build(&mut aig, &graph, &lits, false, prov);
         aig.replace(id, new, params.update_level);
         stats.replaced += 1;
         stats.gained += u32::try_from(gain).unwrap_or(0);

@@ -29,6 +29,8 @@
 //! on it. The sort key of mockturtle's `cut_enumeration_update_cut` is the default (the number
 //! of leaves).
 
+use std::borrow::Cow;
+
 use crate::net::{Kind, Xag};
 use crate::network::LocalLit;
 use crate::prelude::*;
@@ -225,16 +227,26 @@ impl CutStore {
             // Not a gate: the cuts it has, if any, stay as they are.
             return self.get(node).unwrap_or_default();
         };
+        // One tag compare for each fanin: a fanin of another tag is a leaf, its trivial cut only
+        // (built when it is picked, so nothing extra runs without tags).
+        let tag = g.cut_tag(node);
+        let cross = f.map(|l| g.cut_tag(l.node()) != tag);
         let have = (
-            self.get(f[0].node()).is_some(),
-            self.get(f[1].node()).is_some(),
+            cross[0] || self.get(f[0].node()).is_some(),
+            cross[1] || self.get(f[1].node()).is_some(),
         );
         let (set, hits) = {
-            let l0 = self.get(f[0].node()).unwrap_or_default();
-            let l1 = self.get(f[1].node()).unwrap_or_default();
+            let pick = |i: usize| -> Cow<'_, [Cut]> {
+                if cross[i] {
+                    Cow::Owned(vec![Cut::new(&[f[i].node()], 0b10)])
+                } else {
+                    Cow::Borrowed(self.get(f[i].node()).unwrap_or_default())
+                }
+            };
+            let (l0, l1) = (pick(0), pick(1));
             match self.params.order {
-                CutOrder::Abc => self.compute_abc(node, kind, f, l0, l1, have.0 && have.1),
-                CutOrder::Mockturtle => (self.compute_mt(node, kind, f, l0, l1), 0),
+                CutOrder::Abc => self.compute_abc(node, kind, f, &l0, &l1, have.0 && have.1),
+                CutOrder::Mockturtle => (self.compute_mt(node, kind, f, &l0, &l1), 0),
             }
         };
         self.limit_hits += hits;
@@ -491,11 +503,21 @@ pub fn enumerate(xag: &Xag, params: CutParams) -> CutStore {
 /// The cost of taking `node` out of the leaves of a reconvergence-driven cut
 /// (`Abc_NodeGetLeafCostOne`): the number of leaves it brings in, or 999 when it cannot be
 /// expanded.
-fn leaf_cost<S: Storage>(g: &S, visited: &[u32], node: u32, fanin_stop: usize) -> u32 {
+fn leaf_cost<S: Storage>(
+    g: &S,
+    visited: &[u32],
+    node: u32,
+    fanin_stop: usize,
+    root_tag: u32,
+) -> u32 {
     let Some(f) = g.and_fanins(node) else {
         // an input (or the constant) cannot be expanded
         return 999;
     };
+    if g.cut_tag(node) != root_tag {
+        // a node of another region is a leaf of the cut
+        return 999;
+    }
     let new = |l: LocalLit| u32::from(!visited.contains(&l.node()));
     let cost = new(f[0]) + new(f[1]);
     if cost < 2 {
@@ -539,6 +561,7 @@ pub fn reconv_cut<S: Storage>(
     fanin_stop: usize,
 ) -> Option<Vec<u32>> {
     let f = g.and_fanins(root)?;
+    let root_tag = g.cut_tag(root);
     let mut visited: Vec<u32> = Vec::with_capacity(32);
     visited.extend([root, f[0].node(), f[1].node()]);
     let mut leaves: Vec<u32> = Vec::with_capacity(size_max + 2);
@@ -547,7 +570,7 @@ pub fn reconv_cut<S: Storage>(
         let mut best_cost = 100u32;
         let mut best: Option<u32> = None;
         for &leaf in &leaves {
-            let cost = leaf_cost(g, &visited, leaf, fanin_stop);
+            let cost = leaf_cost(g, &visited, leaf, fanin_stop, root_tag);
             if best_cost > cost
                 || (best_cost == cost && best.is_some_and(|b| g.level(leaf) > g.level(b)))
             {

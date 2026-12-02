@@ -540,7 +540,8 @@ impl Rw<'_> {
             }
             let lib = self.lib;
             let g = &lib.subgraphs(best.class)[best.graph];
-            let new = dec::build(&mut self.aig, g, &best.leaves, best.compl);
+            let prov = self.aig.prov(id);
+            let new = dec::build(&mut self.aig, g, &best.leaves, best.compl, prov);
             self.aig.replace(id, new, self.params.update_level);
             for gone in self.aig.take_unhashed() {
                 self.cuts.forget(gone);

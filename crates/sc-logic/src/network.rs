@@ -134,6 +134,14 @@ pub trait Network {
     fn cut_gate(&self, node: u32) -> Option<(Kind, [LocalLit; 2])> {
         self.gate_of(node).map(|g| (g.kind, g.fanins))
     }
+
+    /// The region tag the cuts compare: a cut never has a leaf of another tag than its root (a
+    /// fanin of another tag gives only its trivial cut, and the reconvergence-driven cut does not
+    /// expand a node of another tag). Default: the tag of the gate, 0 for a non-gate. A storage
+    /// with one region returns 0 and the rule is a no-op.
+    fn cut_tag(&self, node: u32) -> u32 {
+        self.gate_of(node).map_or(0, |g| g.tag)
+    }
 }
 
 /// A network that finds the node of a gate that exists.

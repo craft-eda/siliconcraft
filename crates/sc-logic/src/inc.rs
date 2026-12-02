@@ -92,6 +92,12 @@ impl IncAig {
 }
 
 impl Network for IncAig {
+    /// One region: every node is in tag 0.
+    #[inline]
+    fn cut_tag(&self, _node: u32) -> u32 {
+        0
+    }
+
     #[inline]
     fn num_inputs(&self) -> u32 {
         self.n_inputs
