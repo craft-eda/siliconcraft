@@ -1,0 +1,218 @@
+{
+  "schema_version": 2,
+  "sweep_id": "20261202T074131Z-sc-elaborate",
+  "target_id": "sc-elaborate",
+  "corpus_version": "0.1.0",
+  "corpus_commit": "034bb6818d0e88a4d16fa489bed59510c20dda22",
+  "corpus_path": "/nix/store/rdd86c007qirnn17i877ya7clzhpk3hx-rtl-bench-0.1.0",
+  "siliconcraft_commit": "3391cdcb9a420d26807df9fbc34138b6d811254f",
+  "siliconcraft_dirty": false,
+  "flake_lock_sha256": "187d63f65b46f5cfa3ac830a5d0c182693cd0ca7ab8e486c3876fcf4b4f6d4f4",
+  "tool_version": "workers /nix/store/dnqz5ym8hjrhl6bdqyh7xiqn7352hpkc-sc-workers/workers.json",
+  "timeout_s": 1800,
+  "mem_cap_mib": 24576,
+  "machine": {
+    "host_id": "7b7ee67b86330e03",
+    "cpu_model": "AMD EPYC 9B45",
+    "cores": 16,
+    "mem_total_mib": 64305,
+    "kernel": "6.12.117+deb13-cloud-amd64"
+  },
+  "rows": [
+    {
+      "design_id": "rtl-bench/blackparrot.unicore",
+      "cells_estimate": 0,
+      "status": "ok",
+      "slang_args": [],
+      "slang_args_applied": true,
+      "outcome": {
+        "status": "ok",
+        "error_codes": {},
+        "warning_codes": {
+          "RTL0203": 7,
+          "RTL0216": 3,
+          "RTL0402": 13249
+        },
+        "constructs": [],
+        "slang": {},
+        "first_error": null,
+        "word": {
+          "modules": 465,
+          "ops": 30423,
+          "registers": 227,
+          "latches": 0,
+          "bytes": 7049736,
+          "sha256": "d9140fd4652b69895e3254b499f0fc9e7dc22be6b6f4a892da5d162eca523b0f",
+          "verify_errors": 0
+        },
+        "reference_cells": null
+      },
+      "exit_code": 0,
+      "signal": null,
+      "wall_s": 6.8,
+      "max_rss_mib": 393,
+      "sampled_peak_mib": 460,
+      "leftover_processes": 0,
+      "loadavg_start": "1.00 2.44 3.03",
+      "loadavg_end": "1.00 2.42 3.02",
+      "log": "out/corpus/rtl-bench/20261202T074131Z-sc-elaborate/blackparrot.unicore.log"
+    },
+    {
+      "design_id": "rtl-bench/boom.smallv3",
+      "cells_estimate": 0,
+      "status": "ok",
+      "slang_args": [
+        "--timescale=1ns/1ps"
+      ],
+      "slang_args_applied": true,
+      "outcome": {
+        "status": "ok",
+        "error_codes": {},
+        "warning_codes": {
+          "RTL0013": 4,
+          "RTL0204": 1,
+          "RTL0402": 2034
+        },
+        "constructs": [],
+        "slang": {},
+        "first_error": null,
+        "word": {
+          "modules": 555,
+          "ops": 99333,
+          "registers": 11225,
+          "latches": 1,
+          "bytes": 25518975,
+          "sha256": "348a0839277d4ddd0669910a136df2a7c0433222d49cd3931bbafa40fac7b881",
+          "verify_errors": 0
+        },
+        "reference_cells": null
+      },
+      "exit_code": 0,
+      "signal": null,
+      "wall_s": 20.9,
+      "max_rss_mib": 397,
+      "sampled_peak_mib": 572,
+      "leftover_processes": 0,
+      "loadavg_start": "1.00 2.42 3.02",
+      "loadavg_end": "1.00 2.30 2.97",
+      "log": "out/corpus/rtl-bench/20261202T074131Z-sc-elaborate/boom.smallv3.log"
+    },
+    {
+      "design_id": "rtl-bench/opentitan.earlgrey",
+      "cells_estimate": 0,
+      "status": "ok",
+      "slang_args": [],
+      "slang_args_applied": true,
+      "outcome": {
+        "status": "ok",
+        "error_codes": {},
+        "warning_codes": {
+          "RTL0013": 1,
+          "RTL0212": 3,
+          "RTL0216": 13,
+          "RTL0235": 1,
+          "RTL0250": 1,
+          "RTL0402": 14489
+        },
+        "constructs": [],
+        "slang": {},
+        "first_error": null,
+        "word": {
+          "modules": 1635,
+          "ops": 238096,
+          "registers": 3594,
+          "latches": 2,
+          "bytes": 87311923,
+          "sha256": "3fd2ea9eba9d6bae869dcaa4bf7f8e5026ac4b365aa867cfb8d87f5db8771bef",
+          "verify_errors": 0
+        },
+        "reference_cells": null
+      },
+      "exit_code": 0,
+      "signal": null,
+      "wall_s": 69.6,
+      "max_rss_mib": 1048,
+      "sampled_peak_mib": 1336,
+      "leftover_processes": 0,
+      "loadavg_start": "1.00 2.30 2.97",
+      "loadavg_end": "1.00 2.03 2.82",
+      "log": "out/corpus/rtl-bench/20261202T074131Z-sc-elaborate/opentitan.earlgrey.log"
+    },
+    {
+      "design_id": "rtl-bench/vortex.default",
+      "cells_estimate": 0,
+      "status": "ok",
+      "slang_args": [],
+      "slang_args_applied": true,
+      "outcome": {
+        "status": "ok",
+        "error_codes": {},
+        "warning_codes": {
+          "RTL0204": 2,
+          "RTL0212": 1,
+          "RTL0402": 783
+        },
+        "constructs": [],
+        "slang": {},
+        "first_error": null,
+        "word": {
+          "modules": 518,
+          "ops": 37295,
+          "registers": 2105,
+          "latches": 2,
+          "bytes": 10599695,
+          "sha256": "5d973999d15ea4817eb173ab767e6026d733b1abea20c00014f7b8910a0e7680",
+          "verify_errors": 0
+        },
+        "reference_cells": null
+      },
+      "exit_code": 0,
+      "signal": null,
+      "wall_s": 8.4,
+      "max_rss_mib": 329,
+      "sampled_peak_mib": 380,
+      "leftover_processes": 0,
+      "loadavg_start": "1.00 2.03 2.82",
+      "loadavg_end": "1.00 2.01 2.81",
+      "log": "out/corpus/rtl-bench/20261202T074131Z-sc-elaborate/vortex.default.log"
+    },
+    {
+      "design_id": "rtl-bench/wally.rv64gc",
+      "cells_estimate": 0,
+      "status": "ok",
+      "slang_args": [],
+      "slang_args_applied": true,
+      "outcome": {
+        "status": "ok",
+        "error_codes": {},
+        "warning_codes": {
+          "RTL0204": 3,
+          "RTL0402": 539
+        },
+        "constructs": [],
+        "slang": {},
+        "first_error": null,
+        "word": {
+          "modules": 267,
+          "ops": 26624,
+          "registers": 487,
+          "latches": 3,
+          "bytes": 5613886,
+          "sha256": "53cfecb5ff5f74bee713938dd0b6192e3c2a314d1c640989181e42bc32de0a63",
+          "verify_errors": 0
+        },
+        "reference_cells": null
+      },
+      "exit_code": 0,
+      "signal": null,
+      "wall_s": 4.4,
+      "max_rss_mib": 116,
+      "sampled_peak_mib": 131,
+      "leftover_processes": 0,
+      "loadavg_start": "1.00 2.01 2.81",
+      "loadavg_end": "1.00 1.99 2.80",
+      "log": "out/corpus/rtl-bench/20261202T074131Z-sc-elaborate/wally.rv64gc.log"
+    }
+  ],
+  "skipped": []
+}
