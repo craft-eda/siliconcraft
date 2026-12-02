@@ -63,6 +63,7 @@ struct Src {
     ct: Vec<u8>,
     drc: Vec<u8>,
     hier: Vec<u8>,
+    route: Vec<u8>,
 }
 
 impl TileSource for Src {
@@ -74,6 +75,7 @@ impl TileSource for Src {
             "ctree-1" => Ok(Some(self.ct.clone())),
             "drc-all-1" => Ok(Some(self.drc.clone())),
             "hier-1" => Ok(Some(self.hier.clone())),
+            "route-groute-1" => Ok(Some(self.route.clone())),
             other => panic!("no group {other}"),
         }
     }
@@ -103,7 +105,7 @@ fn render(
     hidden: &[u32],
     selection: Option<(u32, Vec<[u32; 2]>)>,
 ) -> Option<Vec<u8>> {
-    render_with(with_layer, hidden, selection, None, None)
+    render_with(with_layer, hidden, selection, None, None, None)
 }
 
 /// [`render`] with the rule check layer: the bytes of its marker tile and its draw.
@@ -114,6 +116,7 @@ fn render_with(
     selection: Option<(u32, Vec<[u32; 2]>)>,
     drc: Option<(Vec<u8>, DrcDraw)>,
     hier: Option<(Vec<u8>, HierDraw)>,
+    route: Option<(Vec<u8>, DrcDraw, crate::kit::overlay::heat::HeatView)>,
 ) -> Option<Vec<u8>> {
     let (device, queue) = device_or_skip()?;
     let world = World {
@@ -192,12 +195,17 @@ fn render_with(
     };
     let (drc_bytes, drc_draw) = drc.unzip();
     let (hier_bytes, hier_draw) = hier.unzip();
+    let (route_bytes, route_draw, route_view) = match route {
+        Some((b, d, v)) => (Some(b), Some(d), Some(v)),
+        None => (None, None, None),
+    };
     let mut core = Core::new(
         Arc::new(Src {
             layout,
             ct,
             drc: drc_bytes.unwrap_or_default(),
             hier: hier_bytes.unwrap_or_default(),
+            route: route_bytes.unwrap_or_default(),
         }),
         meta,
         2,
@@ -212,6 +220,11 @@ fn render_with(
     if hier_draw.is_some() {
         groups.push(HIER_GROUP);
         core.set_lazy(HIER_GROUP, Some("hier-1"));
+    }
+    if let Some(v) = route_view {
+        groups.push(super::ROUTE_GROUP);
+        core.set_lazy(super::ROUTE_GROUP, Some("route-groute-1"));
+        core.set_heat_view(v);
     }
     core.set_groups(&groups);
     core.set_ctree_build(Some(1));
@@ -236,6 +249,7 @@ fn render_with(
             && has(CTREE_GROUP)
             && (drc_draw.is_none() || has(DRC_GROUP))
             && (hier_draw.is_none() || has(HIER_GROUP))
+            && (route_draw.is_none() || has(super::ROUTE_GROUP))
         {
             return Some(());
         }
@@ -296,6 +310,7 @@ fn render_with(
         }),
         drc: drc_draw,
         hier: hier_draw,
+        route: route_draw,
         center: cam.center,
         origin_px: [0.0, 0.0],
     };
@@ -509,7 +524,7 @@ fn a_tiny_marker_is_drawn_at_the_least_size_in_the_hue_of_its_rule() {
         min_px: 12.0,
         line_px: 2.0,
     };
-    let Some(px) = render_with(true, &[], None, Some((tile.clone(), draw(0))), None) else {
+    let Some(px) = render_with(true, &[], None, Some((tile.clone(), draw(0))), None, None) else {
         return;
     };
     // The view is centred on (250 000, 250 000) at 1 px per 1000 DBU: the marker is 50 px left
@@ -539,7 +554,7 @@ fn a_tiny_marker_is_drawn_at_the_least_size_in_the_hue_of_its_rule() {
         pixel(&px, cx + 9, cy)
     );
     // The rule kind off: nothing.
-    let Some(off) = render_with(true, &[], None, Some((tile, draw(1 << 3))), None) else {
+    let Some(off) = render_with(true, &[], None, Some((tile, draw(1 << 3))), None, None) else {
         return;
     };
     assert!(
@@ -588,7 +603,7 @@ fn a_selected_bin_of_a_raster_tile_is_drawn_as_selected_and_the_rest_dimmed_in_i
         line_px: 1.0,
         layout_dim: [0.0; 4],
     };
-    let Some(px) = render_with(false, &[], None, None, Some((tile, draw))) else {
+    let Some(px) = render_with(false, &[], None, None, Some((tile, draw)), None) else {
         return;
     };
     // Bin (30, 30): x 245 760 to 253 952 is pixel 123.8 to 132, y 124 to 132.2 from the top.
@@ -708,7 +723,7 @@ fn draw_served(
         plan,
         (cam, [0.0; 2], [SIZE as f32; 2]),
         f64::from(ppp),
-        (None, None, hier),
+        (None, None, hier, None),
     );
     paint(device, queue, &cb, ppp)
 }
@@ -1366,6 +1381,7 @@ fn measure_the_whole_die_with_every_group() {
             ctree: None,
             drc: None,
             hier: None,
+            route: None,
             center: cam.center,
             origin_px: [0.0, 0.0],
         };
@@ -1524,6 +1540,7 @@ fn render_raster(cam: &super::Camera) -> Option<(Vec<u8>, usize, u64)> {
         ct: Vec::new(),
         drc: Vec::new(),
         hier: Vec::new(),
+        route: Vec::new(),
     };
     let mut core = Core::new(Arc::new(src), meta, 2, 1 << 26, crate::testwait::repaint());
     let view = [f64::from(SIZE); 2];
@@ -1569,6 +1586,7 @@ fn render_raster(cam: &super::Camera) -> Option<(Vec<u8>, usize, u64)> {
         ctree: None,
         drc: None,
         hier: None,
+        route: None,
         center: cam.center,
         origin_px: [0.0, 0.0],
     };
@@ -1806,6 +1824,7 @@ fn render_io_cells(dark: bool) -> Option<(Vec<u8>, sc_render::RenderStyle)> {
         ctree: None,
         drc: None,
         hier: None,
+        route: None,
         center: cam.center,
         origin_px: [0.0, 0.0],
     };
@@ -1907,4 +1926,100 @@ fn io_cells_are_drawn_as_dotted_cells_in_a_colour_of_their_own() {
             "dark {dark}: {differ} channels differ from the stored image"
         );
     }
+}
+
+/// The route map: cells of the encoded tile go through the fetch, the decode, the mode and the
+/// bins of the rule check, and are drawn in the heat hue, as strong as their value over the
+/// largest one. The picture of each theme is compared with the stored one
+/// (`SC_UI_BLESS_RENDER=1` writes them); the rest of the checks do not need it.
+#[test]
+fn the_route_map_draws_its_cells_as_strong_as_their_use_and_the_images_do_not_change() {
+    use crate::kit::overlay::heat::HeatView;
+    use sc_tiles::heat::{ALL_LAYERS, HeatMode, HeatTile};
+    for dark in [true, false] {
+        // Four cells of 30 000 DBU (30 px) in a row: use 0, 50, 100 and 200 percent
+        // on one layer (capacity 40 000 DBU of track in each).
+        let cap = 40_000u64 << 8;
+        let tile = HeatTile {
+            id: None,
+            layers: 1,
+            factor: 1,
+            has_cap: true,
+            first: [0, 0],
+            xs: vec![130_000, 160_000, 190_000, 220_000, 250_000],
+            ys: vec![230_000, 270_000],
+            cells: vec![[0, 0], [1, 0], [2, 0], [3, 0]],
+            demand: vec![0, 20_000, 40_000, 80_000],
+            cap: vec![cap; 4],
+        };
+        let bytes = sc_tiles::heat::encode(&tile);
+        let style = crate::view_style::overlay_tokens(dark);
+        let hue = style.heat[0];
+        let [r, g, b, a] = hue.to_srgba_unmultiplied();
+        let draw = DrcDraw {
+            colors: Vec::new(),
+            hidden: 0,
+            alert: [r, g, b, a].map(|v| f32::from(v) / 255.0),
+            max_bin: 2000.0,
+            min_px: 0.0,
+            line_px: 0.0,
+        };
+        let view = HeatView {
+            mode: HeatMode::Use,
+            mask: ALL_LAYERS,
+        };
+        let Some(px) = render_with(false, &[], None, None, None, Some((bytes, draw, view))) else {
+            eprintln!("no adapter: skipped");
+            return;
+        };
+        // 1 px = 1000 DBU, the view is centred on (250 000, 250 000): x 145 000, the middle of the
+        // first cell, is at 23 px, and y 265 000 at row 113, clear of the clock tree.
+        let at = |i: u32| pixel(&px, 23 + 30 * i, 113);
+        let away = |p: [u8; 4], q: [u8; 4]| {
+            (0..3)
+                .map(|k| i32::from(p[k]).abs_diff(i32::from(q[k])))
+                .sum::<u32>()
+        };
+        let empty = pixel(&px, 10, 10);
+        // Use 0 is not drawn (no cell with no value); the others get stronger with their use.
+        assert!(
+            away(at(0), empty) < 6,
+            "a cell with no use is not drawn: {:?} {empty:?}",
+            at(0)
+        );
+        let (a1, a2, a3) = (away(at(1), empty), away(at(2), empty), away(at(3), empty));
+        assert!(a1 > 10 && a2 > a1 && a3 > a2, "dark {dark}: {a1} {a2} {a3}");
+        // The hue is the one of the token: the strongest cell is nearer to it than the weakest.
+        let toward = |p: [u8; 4]| {
+            (0..3)
+                .map(|k| i32::from(p[k]).abs_diff(i32::from([r, g, b][k])))
+                .sum::<u32>()
+        };
+        assert!(
+            toward(at(3)) < toward(at(1)),
+            "dark {dark}: {:?} {:?}",
+            at(3),
+            at(1)
+        );
+        let path = route_image_path(dark);
+        if std::env::var_os("SC_UI_BLESS_RENDER").is_some() {
+            write_png(&path, &px);
+            continue;
+        }
+        let want = read_png(&path);
+        let differ = px.iter().zip(&want).filter(|(a, b)| a != b).count();
+        assert_eq!(
+            differ, 0,
+            "dark {dark}: {differ} channels differ from the stored image"
+        );
+    }
+}
+
+fn route_image_path(dark: bool) -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("run by cargo"))
+        .join("src/tiles/testdata")
+        .join(format!(
+            "route-map-{}.png",
+            if dark { "dark" } else { "light" }
+        ))
 }

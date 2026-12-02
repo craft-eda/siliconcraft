@@ -25,6 +25,8 @@ pub struct Upload {
     pub loaded: Arc<Loaded>,
     /// The rasters of the blob, held only until the upload is acknowledged.
     pub rasters: Vec<(Layer, Raster)>,
+    /// What a route map tile is drawn as (the instances are made from it at the upload).
+    pub heat: crate::kit::overlay::heat::HeatView,
 }
 
 impl Upload {

@@ -58,6 +58,8 @@ pub enum What {
     Path,
     ClockTree,
     FlyLines,
+    /// The route map: the use, the overflow or the demand of the routing grid.
+    RouteMap,
 }
 
 /// How a count is shown.
@@ -393,6 +395,11 @@ impl LayerState {
                         mk("an.drc", "DRC markers", What::Drc, true),
                         mk("an.path", "Timing path", What::Path, true),
                         mk("an.cts", "Clock tree", What::ClockTree, false),
+                        {
+                            let mut it = mk("an.route", "Route map", What::RouteMap, false);
+                            it.pick = false;
+                            it
+                        },
                         fly,
                     ],
                 },
@@ -611,7 +618,20 @@ impl LayerState {
     /// A click on a kind row of an expanded row.
     pub fn click_sub(&mut self, id: &str, sub: usize, col: Col) {
         self.restore();
-        if let Some(s) = self.item_mut(id).and_then(|i| i.subs.get_mut(sub)) {
+        // The modes of the route map are a choice: one is on, a click on it changes nothing.
+        let mode = self
+            .item(id)
+            .and_then(|i| i.subs.get(sub))
+            .is_some_and(|s| s.key.starts_with("mode:"));
+        if mode && col == Col::Visible {
+            if let Some(i) = self.item_mut(id) {
+                for (k, s) in i.subs.iter_mut().enumerate() {
+                    if s.key.starts_with("mode:") {
+                        s.v = k == sub;
+                    }
+                }
+            }
+        } else if let Some(s) = self.item_mut(id).and_then(|i| i.subs.get_mut(sub)) {
             match col {
                 Col::Visible => s.v = !s.v,
                 Col::Selectable => {
@@ -851,6 +871,21 @@ fn layer_kinds(cut: bool) -> &'static [Kind] {
 /// The rule check: violations, version and the rules `(short name, title, count)`.
 pub type DrcIn = (u64, Option<u64>, Vec<(String, String, u64)>);
 
+/// What the route map knows: whether the route has a capacity (else its demand only), and the
+/// names of the routing layers, lowest first.
+pub type RouteIn = (bool, Vec<String>);
+
+/// The kinds of heat the rows of the route map choose between: key, name and mode.
+pub const ROUTE_MODES: [(&str, &str, sc_tiles::heat::HeatMode); 3] = [
+    ("mode:use", "Use", sc_tiles::heat::HeatMode::Use),
+    (
+        "mode:overflow",
+        "Overflow",
+        sc_tiles::heat::HeatMode::Overflow,
+    ),
+    ("mode:demand", "Demand", sc_tiles::heat::HeatMode::Demand),
+];
+
 /// How far an analysis is, for the count of its row.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Run {
@@ -874,6 +909,9 @@ pub struct Analyses {
     pub cts_run: Run,
     /// The clock trees `(number, name)` and the number of the selected one.
     pub trees: Option<(Vec<(u32, String)>, u32)>,
+    pub route_run: Run,
+    /// The route map of the design.
+    pub route: Option<RouteIn>,
 }
 
 /// The count text of an analysis row that has no data (yet): "not run", "running", "failed", or
@@ -926,6 +964,7 @@ impl LayerState {
         if let Some(i) = self.item_mut("an.path") {
             i.count = Count::Text(if a.path { "selected" } else { "no path" }.into());
         }
+        self.sync_route(a);
         if let Some(i) = self.item_mut("an.cts") {
             match (&a.trees, a.cts_run) {
                 (Some((trees, selected)), Run::Done) => {
@@ -957,6 +996,55 @@ impl LayerState {
                         pick: true,
                         count: Count::None,
                     });
+                }
+                (_, run) => {
+                    i.count = run_count(run);
+                    if run == Run::Idle {
+                        i.subs.clear();
+                    }
+                }
+            }
+        }
+    }
+
+    /// The rows of the route map: its mode and layers, kept as the user left them.
+    fn sync_route(&mut self, a: &Analyses) {
+        let keep = |old: &[Sub], key: &str| old.iter().find(|s| s.key == key).map(|s| (s.v, s.s));
+        if let Some(i) = self.item_mut("an.route") {
+            match (&a.route, a.route_run) {
+                (Some((capacity, layers)), Run::Done) => {
+                    i.count =
+                        Count::Text(if *capacity { "capacity" } else { "demand only" }.into());
+                    let old = std::mem::take(&mut i.subs);
+                    let sub = |key: String, name: String, v: bool| Sub {
+                        key,
+                        kind: None,
+                        name,
+                        v,
+                        s: false,
+                        pick: false,
+                        count: Count::None,
+                    };
+                    // Without a capacity there is nothing to divide the demand by: the one mode
+                    // is the demand. One mode is on, as the user left it.
+                    let modes: Vec<(&str, &str)> = ROUTE_MODES
+                        .iter()
+                        .filter(|m| *capacity || m.0 == "mode:demand")
+                        .map(|m| (m.0, m.1))
+                        .collect();
+                    let chosen = modes
+                        .iter()
+                        .find(|m| keep(&old, m.0).is_some_and(|(v, _)| v))
+                        .map_or(modes[0].0, |m| m.0);
+                    i.subs = modes
+                        .iter()
+                        .map(|(k, n)| sub((*k).to_owned(), (*n).to_owned(), *k == chosen))
+                        .chain(layers.iter().enumerate().map(|(l, n)| {
+                            let key = format!("layer:{l}");
+                            let v = keep(&old, &key).is_none_or(|(v, _)| v);
+                            sub(key, n.clone(), v)
+                        }))
+                        .collect();
                 }
                 (_, run) => {
                     i.count = run_count(run);

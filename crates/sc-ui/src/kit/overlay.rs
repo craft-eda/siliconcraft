@@ -10,6 +10,8 @@ use egui::{Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2
 
 use crate::view_style::OverlayStyle;
 
+pub mod heat;
+
 /// The gap between the end of a fly-line and the pin it points at.
 pub const FLY_STOP: f32 = 5.0;
 /// The length of the arrow head of a fly-line.

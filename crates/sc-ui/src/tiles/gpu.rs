@@ -399,14 +399,56 @@ pub fn drc_instances(
     for b in t.bins.iter().filter(|b| b.total() > 0) {
         let x = i64::from(b.at[0]) * bin;
         let y = i64::from(b.at[1]) * bin;
-        let Some(cell) = cut_to_die([x, y, x + bin, y + bin], die) else {
+        if let Some(i) = bin_instance([x, y, x + bin, y + bin], origin, die, b.total()) {
+            out.push(i);
+        }
+    }
+    out
+}
+
+/// The instance of one cell of a heat map: its rectangle `r` cut to the die `die` when one is
+/// given, drawn as strong as `value` over the largest value of the frame. The one function of
+/// the bins of the rule check and of the cells of the route map; nothing when the cell is
+/// outside the die.
+#[must_use]
+pub fn bin_instance(
+    r: [i64; 4],
+    origin: [i64; 2],
+    die: Option<[i64; 4]>,
+    value: u64,
+) -> Option<DrcInst> {
+    let cell = cut_to_die(r, die)?;
+    let r = cell.map(|v| i32::try_from(v).unwrap_or(i32::MAX));
+    Some(DrcInst {
+        rect: instance_rect(r, origin),
+        meta: [BIN_BIT, u32::try_from(value).unwrap_or(u32::MAX)],
+    })
+}
+
+/// The instances of a route map tile in `view`: one per cell with a value above 0.
+#[must_use]
+pub fn heat_instances(
+    t: &sc_tiles::heat::HeatTile,
+    view: crate::kit::overlay::heat::HeatView,
+    origin: [i64; 2],
+    die: Option<[i64; 4]>,
+) -> Vec<DrcInst> {
+    // A route without capacity has demand only.
+    let mode = if t.has_cap {
+        view.mode
+    } else {
+        sc_tiles::heat::HeatMode::Demand
+    };
+    let mut out = Vec::with_capacity(t.cells.len());
+    for k in 0..t.cells.len() {
+        let v = t.value(k, mode, view.mask);
+        let Some(r) = t.rect(k) else { continue };
+        if v == 0 {
             continue;
-        };
-        let r = cell.map(|v| i32::try_from(v).unwrap_or(i32::MAX));
-        out.push(DrcInst {
-            rect: instance_rect(r, origin),
-            meta: [BIN_BIT, u32::try_from(b.total()).unwrap_or(u32::MAX)],
-        });
+        }
+        if let Some(i) = bin_instance(r.map(i64::from), origin, die, v) {
+            out.push(i);
+        }
     }
     out
 }
@@ -1031,6 +1073,25 @@ impl GpuState {
                 bytes,
             };
         }
+        if let Some(t) = &l.route {
+            let data = heat_instances(t, up.heat, origin, die);
+            let buf = (!data.is_empty()).then(|| {
+                let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("route map instances"),
+                    contents: bytemuck::cast_slice(&data),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+                (buf, data.len() as u32)
+            });
+            let bytes = buf_bytes(buf.as_ref());
+            return GpuTile {
+                layers: Vec::new(),
+                ct: None,
+                drc: buf,
+                hier: None,
+                bytes,
+            };
+        }
         if let Some(t) = &l.hier {
             let data = hier_instances(t, origin, die);
             let buf = (!data.is_empty()).then(|| {
@@ -1171,6 +1232,9 @@ pub struct TileCallback {
     pub ctree: Option<CtreeDraw>,
     /// The rule check layer of this frame, if it is on.
     pub drc: Option<DrcDraw>,
+    /// The route map layer of this frame, if it is on: the bins path of the rule check with its
+    /// own hue and largest value.
+    pub route: Option<DrcDraw>,
     /// The hierarchy layer of this frame, if it is on.
     pub hier: Option<HierDraw>,
     /// The camera centre in DBU (f64, for the pattern phase).
@@ -1443,8 +1507,16 @@ impl CallbackTrait for TileCallback {
                 count += 1;
                 continue;
             }
-            if d.group == super::DRC_GROUP || d.group == super::DRC_BIN_GROUP {
-                let (Some(dd), Some(_)) = (&self.drc, &tile.drc) else {
+            if d.group == super::DRC_GROUP
+                || d.group == super::DRC_BIN_GROUP
+                || d.group == super::ROUTE_GROUP
+            {
+                let params = if d.group == super::ROUTE_GROUP {
+                    &self.route
+                } else {
+                    &self.drc
+                };
+                let (Some(dd), Some(_)) = (params, &tile.drc) else {
                     continue;
                 };
                 let base = Uniform {

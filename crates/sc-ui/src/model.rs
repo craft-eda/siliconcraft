@@ -89,6 +89,7 @@ enum Wait {
     Ctree,
     Drc,
     Hier,
+    Route,
     /// An object asked for by its reference: its kind and full name.
     RefLookup(String, String),
 }
@@ -151,6 +152,8 @@ pub struct Connected {
     pub ctree: crate::ctree::ClockTree,
     /// The DRC panel: the check, the list, the picked marker.
     pub drc: crate::drc::Drc,
+    /// The route map layer.
+    pub routemap: crate::routemap::RouteMap,
     /// The hierarchy browser: the tree, the filter, the colours and the selection.
     pub hier: crate::hier::Hier,
     /// The number of the last selection on the canvas (`crate::slot::next_selection`).
@@ -253,6 +256,7 @@ impl Connected {
             ctree: crate::ctree::ClockTree::new(&meta.cid),
             drc: crate::drc::Drc::new(&meta.cid),
             hier: crate::hier::Hier::new(&meta.cid),
+            routemap: crate::routemap::RouteMap::new(&meta.cid),
             canvas_at: 0,
             canvas_px: [0.0, 0.0],
             console: String::new(),
@@ -306,6 +310,11 @@ impl Connected {
     /// Sends a request of the DRC panel to the session threads.
     pub fn send_drc(&mut self, ask: crate::drc::Ask) {
         self.send(Req::Drc(ask), Wait::Drc);
+    }
+
+    /// Sends a request of the route map to the session threads.
+    pub fn send_route(&mut self, ask: crate::routemap::Ask) {
+        self.send(Req::Route(ask), Wait::Route);
     }
 
     /// Sends a request of the hierarchy browser to the session threads.
@@ -481,6 +490,26 @@ impl Connected {
                         .collect()
                 })
             }),
+            route_run: if self.routemap.running() {
+                Run::Running
+            } else if self.routemap.build().is_some() {
+                Run::Done
+            } else if self
+                .routemap
+                .state
+                .as_ref()
+                .is_some_and(|s| s.state == "failed")
+            {
+                Run::Failed
+            } else {
+                Run::Idle
+            },
+            route: self.routemap.build().map(|_| {
+                (
+                    self.routemap.has_capacity(),
+                    crate::routemap::layer_names(&self.routemap),
+                )
+            }),
             path: self.timing.path.is_some(),
             cts_run: run(&crate::ctree::view::status(self)),
             trees: self
@@ -543,6 +572,7 @@ impl Connected {
         self.layer_tiles();
         let p = self.layers.project();
         self.drc.layer_on = p.drc;
+        self.routemap.on = p.route;
         self.drc.hidden.clone_from(&p.drc_off_rules);
         self.ctree.show_sinks = p.sinks;
         if let Some(trees) = &self.ctree.trees {
@@ -759,6 +789,9 @@ impl Connected {
         for ask in self.drc.tick(now) {
             self.send_drc(ask);
         }
+        for ask in self.routemap.tick(now) {
+            self.send_route(ask);
+        }
         self.hier.sync_timer(
             self.timing
                 .state
@@ -856,6 +889,10 @@ impl Connected {
             (Wait::Drc, Resp::Drc(ans)) => {
                 let (now, active) = (self.now(), self.cid());
                 self.drc.apply(now, &active, ans);
+            }
+            (Wait::Route, Resp::Route(ans)) => {
+                let (now, active) = (self.now(), self.cid());
+                self.routemap.apply(now, &active, ans);
             }
             (Wait::Hier, Resp::Hier(ans)) => {
                 let (now, active) = (self.now(), self.cid());

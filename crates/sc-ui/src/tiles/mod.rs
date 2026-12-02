@@ -371,12 +371,17 @@ pub const DRC_GROUP: u16 = u16::MAX - 2;
 pub const DRC_BIN_GROUP: u16 = u16::MAX - 3;
 /// The group of the hierarchy colour layer, `hier-<digest>` on the tile route.
 pub const HIER_GROUP: u16 = u16::MAX - 4;
+/// The group of the route map layer, `route-<source>-<build>` on the tile route.
+pub const ROUTE_GROUP: u16 = u16::MAX - 5;
 
 /// Whether `group` is built on request by the server (a name on the tile route), not a group of
 /// the archive.
 #[must_use]
 pub fn is_lazy(group: u16) -> bool {
-    matches!(group, CTREE_GROUP | DRC_GROUP | DRC_BIN_GROUP | HIER_GROUP)
+    matches!(
+        group,
+        CTREE_GROUP | DRC_GROUP | DRC_BIN_GROUP | HIER_GROUP | ROUTE_GROUP
+    )
 }
 
 /// The paint order of a group: the placement layers first, then the technology layers from the
@@ -391,6 +396,9 @@ pub fn group_rank(group: u16) -> u32 {
     } else if group == HIER_GROUP {
         // The colours of the hierarchy lie over the layout and its technology layers.
         u32::from(u16::MAX)
+    } else if group == ROUTE_GROUP {
+        // The route map lies over the layout and below the colours of the hierarchy.
+        u32::from(u16::MAX) - 1
     } else {
         1 + u32::from(group)
     }
@@ -412,7 +420,10 @@ pub fn pick_bytes(l: &Loaded) -> usize {
         .hier
         .as_ref()
         .map_or(0, |h| (h.cells.len() + h.bins.len()) * 24);
-    tile_pick_bytes(&l.tile) + l.raster_layers.len() * 8 + ct + drc + hier
+    let route = l.route.as_ref().map_or(0, |r| {
+        r.cells.len() * 8 + (r.demand.len() + r.cap.len()) * 8
+    });
+    tile_pick_bytes(&l.tile) + l.raster_layers.len() * 8 + ct + drc + hier + route
 }
 
 /// The bytes the GPU holds for a decoded blob: 16 bytes a rectangle and a texture of
@@ -436,7 +447,8 @@ pub fn gpu_bytes(l: &Loaded) -> usize {
         .hier
         .as_ref()
         .map_or(0, |h| (h.cells.len() + h.bins.len()) * 24);
-    rects * 16 + kinds.len() * sc_tiles::RASTER_BYTES + ct + drc + hier
+    let route = l.route.as_ref().map_or(0, |r| r.cells.len() * 24);
+    rects * 16 + kinds.len() * sc_tiles::RASTER_BYTES + ct + drc + hier + route
 }
 
 /// The bytes of the vectors and labels of a tile.
@@ -514,6 +526,11 @@ pub struct Pyramid {
     /// The largest bin total seen per rule check bin group and level, from every bin tile that
     /// arrived (kept or not), so the legend holds while the view pans.
     bin_max: HashMap<(u16, u8), u64>,
+    /// The largest value of the decoded route map tiles in the view `heat`, per level, for the
+    /// same legend.
+    heat_max: HashMap<u8, u64>,
+    /// What the route map tiles are uploaded as: a mode and a layer.
+    heat: crate::kit::overlay::heat::HeatView,
     /// The tiles the last plan needed (nearest to the centre first).
     last_needed: Vec<TileId>,
     /// Bytes and number of the blobs that arrived (decoded or empty), per group and level.
@@ -550,6 +567,8 @@ impl Pyramid {
             decoded: HashSet::new(),
             reupload: HashSet::new(),
             bin_max: HashMap::new(),
+            heat_max: HashMap::new(),
+            heat: crate::kit::overlay::heat::HeatView::default(),
             last_needed: Vec::new(),
             seen_level: HashMap::new(),
             seen_kind: HashMap::new(),
@@ -578,6 +597,9 @@ impl Pyramid {
         }
         self.failed.retain(|k, _| k.0 != group);
         self.bin_max.retain(|k, _| k.0 != group);
+        if group == ROUTE_GROUP {
+            self.heat_max.clear();
+        }
         // A queued decode of the group's bytes is of the old name: it goes too.
         self.fetcher.forget_group(group);
     }
@@ -638,6 +660,11 @@ impl Pyramid {
             let e = self.bin_max.entry((id.0, id.1.z)).or_insert(0);
             *e = (*e).max(m);
         }
+        if let Some(r) = &f.loaded.route {
+            let m = r.max_value(self.heat.mode, self.heat.mask);
+            let e = self.heat_max.entry(id.1.z).or_insert(0);
+            *e = (*e).max(m);
+        }
         if self.reupload.remove(&id) {
             // Its pick data stayed; the GPU lost its copy and takes the new decode.
             if let Some(Entry::Blob {
@@ -648,6 +675,7 @@ impl Pyramid {
                 self.pending.push(GpuOp::Upload(Arc::new(Upload {
                     loaded: pick,
                     rasters: f.rasters,
+                    heat: self.heat,
                 })));
             }
             return;
@@ -675,6 +703,7 @@ impl Pyramid {
                 self.pending.push(GpuOp::Upload(Arc::new(Upload {
                     loaded: pick,
                     rasters: f.rasters,
+                    heat: self.heat,
                 })));
                 // The pick data counts too: back under the cap, the kept blobs aside.
                 for k in self.cache.trim(&self.keep) {
@@ -710,6 +739,39 @@ impl Pyramid {
             e.size()
         });
         self.gpu_evict(id);
+    }
+
+    /// A new view of the route map: the decoded route map tiles go to the GPU again from their
+    /// pick data (they have no raster, so nothing is decoded again).
+    fn set_heat_view(&mut self, v: crate::kit::overlay::heat::HeatView) {
+        if self.heat == v {
+            return;
+        }
+        self.heat = v;
+        self.heat_max.clear();
+        let keys: Vec<Key> = self
+            .decoded
+            .iter()
+            .copied()
+            .filter(|k| k.0 == ROUTE_GROUP)
+            .collect();
+        for k in keys {
+            if let Some(Entry::Blob {
+                pick: Some(pick), ..
+            }) = self.cache.peek(&k)
+            {
+                let pick = Arc::clone(pick);
+                if let Some(r) = &pick.route {
+                    let e = self.heat_max.entry(k.1.z).or_insert(0);
+                    *e = (*e).max(r.max_value(v.mode, v.mask));
+                }
+                self.pending.push(GpuOp::Upload(Arc::new(Upload {
+                    loaded: pick,
+                    rasters: Vec::new(),
+                    heat: v,
+                })));
+            }
+        }
     }
 
     /// The GPU was cleared: every decoded blob keeps its pick data (labels and picking go on) and
@@ -1249,6 +1311,21 @@ impl Core {
     #[must_use]
     pub fn bin_max(&self, group: u16, z: u8) -> Option<u64> {
         self.active.bin_max.get(&(group, z)).copied()
+    }
+
+    /// The largest value of the decoded route map tiles of level `z` of the pyramid on screen in
+    /// the view set (the legend of the route map), in O(1).
+    #[must_use]
+    pub fn heat_max(&self, z: u8) -> Option<u64> {
+        self.active.heat_max.get(&z).copied()
+    }
+
+    /// Sets what the route map tiles are drawn as. A change gives every decoded route map tile to
+    /// the GPU again as the new view; the pick data stays.
+    pub fn set_heat_view(&mut self, v: crate::kit::overlay::heat::HeatView) {
+        for p in std::iter::once(&mut self.active).chain(self.staging.as_mut()) {
+            p.set_heat_view(v);
+        }
     }
 
     /// The bytes the tile cache on screen really holds for group `group`.

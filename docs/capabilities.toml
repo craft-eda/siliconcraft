@@ -1866,7 +1866,7 @@ need = "Interactive layout and timing views"
 reference = "gui (Qt)"
 status = "in-progress"
 issues = [63, 168, 1049]
-note = "A native workstation shell with docking panels and a layout canvas over a design served by `sc serve`, with layer, hierarchy, timing, clock tree and design rule panels."
+note = "A native workstation shell with docking panels and a layout canvas over a design served by `sc serve`, with layer, hierarchy, timing, clock tree and design rule panels, and a routing congestion heat map (use, overflow or demand per GCell and layer) from the stored global route."
 
 [[capability]]
 guide = "working/gui#tile-pyramid"

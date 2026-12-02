@@ -113,6 +113,7 @@ fn row_swatch(it: &Item, look: &Look) -> Sw {
         What::Path => Sw::Ctl(Swatch::Line(look.overlay.selection)),
         What::ClockTree => Sw::Grad(look.overlay.series.arrival),
         What::FlyLines => Sw::Ctl(Swatch::Line(look.overlay.highlight)),
+        What::RouteMap => Sw::Ctl(Swatch::Fill(look.overlay.series.heat[0])),
     }
 }
 
@@ -143,6 +144,10 @@ fn kind_swatch(it: &Item, s: &Sub, look: &Look) -> Sw {
             Sw::Ctl(Swatch::Fill(look.overlay.series.arrival[2]))
         }
         (What::ClockTree, _) => Sw::Ctl(Swatch::Line(look.overlay.text)),
+        (What::RouteMap, _) if s.key == "mode:overflow" => {
+            Sw::Ctl(Swatch::Fill(look.overlay.series.heat[1]))
+        }
+        (What::RouteMap, _) => Sw::Ctl(Swatch::Fill(look.overlay.series.heat[0])),
         _ => Sw::Pat(Pattern::Solid, 1, c),
     }
 }

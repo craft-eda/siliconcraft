@@ -34,6 +34,8 @@ pub struct Loaded {
     pub drc: Option<sc_tiles::drc::DrcTile>,
     /// The content of the hierarchy group ([`super::HIER_GROUP`]).
     pub hier: Option<sc_tiles::hier::HierTile>,
+    /// The content of the route map group ([`super::ROUTE_GROUP`]).
+    pub route: Option<sc_tiles::heat::HeatTile>,
 }
 
 /// A blob that arrived: its compressed bytes as received and what one decode of them gave.
@@ -325,7 +327,7 @@ pub fn decode_blob(group: u16, id: TileId, bytes: Arc<[u8]>) -> Result<Fetched, 
         rasters: Vec::new(),
         labels: Vec::new(),
     };
-    let loaded = |tile, raster_layers, ctree, drc, hier| Loaded {
+    let loaded = |tile, raster_layers, ctree, drc, hier, route| Loaded {
         group,
         id,
         tile,
@@ -333,21 +335,37 @@ pub fn decode_blob(group: u16, id: TileId, bytes: Arc<[u8]>) -> Result<Fetched, 
         ctree,
         drc,
         hier,
+        route,
     };
     let (loaded, rasters) = if group == super::CTREE_GROUP {
         let t = sc_tiles::ctree::decode(&bytes, &limits).map_err(|e| e.to_string())?;
-        (loaded(empty(), Vec::new(), Some(t), None, None), Vec::new())
+        (
+            loaded(empty(), Vec::new(), Some(t), None, None, None),
+            Vec::new(),
+        )
     } else if group == super::HIER_GROUP {
         let t = sc_tiles::hier::decode(&bytes, &limits).map_err(|e| e.to_string())?;
-        (loaded(empty(), Vec::new(), None, None, Some(t)), Vec::new())
+        (
+            loaded(empty(), Vec::new(), None, None, Some(t), None),
+            Vec::new(),
+        )
+    } else if group == super::ROUTE_GROUP {
+        let t = sc_tiles::heat::decode(&bytes, &limits).map_err(|e| e.to_string())?;
+        (
+            loaded(empty(), Vec::new(), None, None, None, Some(t)),
+            Vec::new(),
+        )
     } else if group == super::DRC_GROUP || group == super::DRC_BIN_GROUP {
         let t = sc_tiles::drc::decode(&bytes, &limits).map_err(|e| e.to_string())?;
-        (loaded(empty(), Vec::new(), None, Some(t), None), Vec::new())
+        (
+            loaded(empty(), Vec::new(), None, Some(t), None, None),
+            Vec::new(),
+        )
     } else {
         let mut tile = decode(&bytes, &limits).map_err(|e| e.to_string())?;
         let rasters = std::mem::take(&mut tile.rasters);
         let layers = rasters.iter().map(|r| r.0).collect();
-        (loaded(tile, layers, None, None, None), rasters)
+        (loaded(tile, layers, None, None, None, None), rasters)
     };
     Ok(Fetched {
         bytes,

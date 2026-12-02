@@ -725,6 +725,18 @@ pub fn show(
             crate::tiles::DRC_GROUP
         });
     }
+    // The route map: one group named by the build of the job, drawn as the Layers tab says.
+    c.routemap.view = crate::kit::overlay::heat::HeatView {
+        mode: c.proj.route_mode,
+        mask: c.proj.route_mask,
+    };
+    c.core.set_heat_view(c.routemap.view);
+    let route_name = c.routemap.group_name();
+    c.core
+        .set_lazy(crate::tiles::ROUTE_GROUP, route_name.as_deref());
+    if route_name.is_some() {
+        shown.push(crate::tiles::ROUTE_GROUP);
+    }
     // The hierarchy colours: one group named by the state of the server.
     c.core.set_lazy(
         crate::tiles::HIER_GROUP,
@@ -748,6 +760,11 @@ pub fn show(
             r(a[1].max(b[1])),
         ]
     });
+    let route = crate::routemap::draw_params(
+        &c.routemap,
+        &overlay_style,
+        c.core.heat_max(plan.z).unwrap_or(1),
+    );
     let drc = crate::drc::tilelayer::draw_params(
         &c.drc,
         &overlay_style,
@@ -825,7 +842,7 @@ pub fn show(
         &plan,
         (&cam, origin_px, size_px),
         ppp,
-        (ctree, drc, hier),
+        (ctree, drc, hier, route),
     );
     ui.painter().add(egui::Shape::Callback(
         egui_wgpu::Callback::new_paint_callback(rect, cb),
@@ -895,6 +912,15 @@ pub fn show(
         None
     };
     crate::drc::tilelayer::follow_card(&mut c.drc, bin_hover);
+    // The route map cell under the pointer is the card of the layer.
+    c.routemap.pointer = resp.hover_pos();
+    c.routemap.card = if c.routemap.group_name().is_some() {
+        resp.hover_pos()
+            .map(|p| to_world(rect, &c.cam, p))
+            .and_then(|w| crate::routemap::cell_at(c, w, &plan.draws))
+    } else {
+        None
+    };
     // The hierarchy under the pointer: its cluster is asked for once per cell and shown as a tip.
     let hovered_cell = if tool.picks_hierarchy() {
         resp.hover_pos()
@@ -999,10 +1025,11 @@ pub(crate) fn tile_callback(
     plan: &Plan,
     (cam, origin_px, size_px): (&Camera, [f32; 2], [f32; 2]),
     ppp: f64,
-    (ctree, drc, hier): (
+    (ctree, drc, hier, route): (
         Option<crate::tiles::gpu::CtreeDraw>,
         Option<crate::tiles::gpu::DrcDraw>,
         Option<crate::tiles::gpu::HierDraw>,
+        Option<crate::tiles::gpu::DrcDraw>,
     ),
 ) -> TileCallback {
     let st = style_for(ctx);
@@ -1031,6 +1058,7 @@ pub(crate) fn tile_callback(
         ctree,
         drc,
         hier,
+        route,
     }
 }
 
@@ -1067,6 +1095,7 @@ pub fn hud(
         crate::hier::tilelayer::hud(ui, &mut flow, c, style, view, fit);
     }
     crate::drc::tilelayer::hud(ui, rect, &mut flow, c, style, z);
+    crate::routemap::hud(ui, rect, &mut flow, c, style, z);
     flow.placed().to_vec()
 }
 

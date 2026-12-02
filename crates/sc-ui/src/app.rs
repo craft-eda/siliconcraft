@@ -558,6 +558,7 @@ impl eframe::App for Workstation {
                 || c.ctree.needs_wake(c.clock)
                 || c.drc.needs_wake(c.clock)
                 || c.hier.needs_wake(c.clock)
+                || c.routemap.needs_wake(c.clock)
             {
                 ctx.request_repaint_after(std::time::Duration::from_millis(500));
             }

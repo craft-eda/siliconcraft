@@ -872,6 +872,9 @@ pub struct OverlayTokens {
     /// The twelve hues of the hierarchy colours: OKLCH hues every 30 degrees from 20 at chroma
     /// 0.12 with a lightness for each (`HIER_LIGHTNESS`), darker in the light theme. Used for slots 0 to 11 in the tree, the palette, the legend and the layer.
     pub hier: [Color32; 12],
+    /// The route map: the use or demand of the routing grid, and its overflow. The two stay
+    /// apart for normal vision and the two common deficiencies (checked in the tests).
+    pub heat: [Color32; 2],
 }
 
 /// The alpha of the fill of a coloured cell at a lightness of 100 percent of the layer opacity.
@@ -966,6 +969,7 @@ pub fn overlay_tokens(dark: bool) -> OverlayTokens {
             ],
             arrival: [rgb(61, 123, 217), rgb(70, 198, 184), rgb(232, 224, 106)],
             hier: hier_hues(true),
+            heat: [rgb(100, 165, 245), rgb(243, 153, 54)],
         }
     } else {
         OverlayTokens {
@@ -988,6 +992,7 @@ pub fn overlay_tokens(dark: bool) -> OverlayTokens {
             ],
             arrival: [rgb(52, 84, 170), rgb(0, 106, 100), rgb(128, 110, 0)],
             hier: hier_hues(false),
+            heat: [rgb(45, 100, 155), rgb(170, 80, 0)],
         }
     }
 }
@@ -1437,6 +1442,7 @@ mod tests {
                 ("drc", t.drc.to_vec()),
                 ("arrival", t.arrival.to_vec()),
                 ("hier", t.hier.to_vec()),
+                ("heat", t.heat.to_vec()),
             ] {
                 for (name, matrix) in VISION {
                     for (i, a) in colors.iter().enumerate() {
@@ -1509,6 +1515,7 @@ mod tests {
                 ("drc", t.drc.to_vec()),
                 ("arrival", t.arrival.to_vec()),
                 ("hier", t.hier.to_vec()),
+                ("heat", t.heat.to_vec()),
             ]
             .into_iter()
             .flat_map(|(n, v)| {
@@ -1537,6 +1544,23 @@ mod tests {
             }
             assert!(bad.is_empty(), "{} collisions: {bad:#?}", bad.len());
         }
+    }
+
+    /// The use and the overflow hue of the route map stay apart (0.04 in `OKLab`) for normal
+    /// vision and the two common deficiencies, in both themes.
+    #[test]
+    fn the_heat_hues_stay_apart_under_every_vision_model() {
+        for dark in [true, false] {
+            let h = overlay_tokens(dark).heat;
+            for (name, matrix) in VISION {
+                let d = seen_distance(h[0], h[1], matrix);
+                assert!(d >= 0.04, "dark {dark}, {name}: {d:.3}");
+            }
+        }
+        // The check can fail: two hues of one family are not apart.
+        let a = Color32::from_rgb(100, 165, 245);
+        let b = Color32::from_rgb(100, 175, 245);
+        assert!(VISION.iter().any(|(_, m)| seen_distance(a, b, *m) < 0.04));
     }
 
     /// The short rule is an error colour: red in both themes (OKLCH hue 15 to 35 degrees), so a

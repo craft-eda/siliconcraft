@@ -19,6 +19,7 @@ mod netview;
 mod open;
 mod panels;
 pub mod preview;
+mod routemap;
 mod ruler;
 mod session;
 mod settings;

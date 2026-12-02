@@ -44,6 +44,10 @@ pub struct Projection {
     /// The path can be picked.
     pub path_pick: bool,
     pub fly: bool,
+    /// The route map is drawn, with the mode of its chosen row and the layers that are on.
+    pub route: bool,
+    pub route_mode: sc_tiles::heat::HeatMode,
+    pub route_mask: u64,
 }
 
 impl Projection {
@@ -98,6 +102,9 @@ impl LayerState {
             drc_pick: true,
             drc_unpick_rules: BTreeSet::new(),
             drc_off_rules: BTreeSet::new(),
+            route: false,
+            route_mode: sc_tiles::heat::HeatMode::Use,
+            route_mask: sc_tiles::heat::ALL_LAYERS,
             cts: false,
             cts_off: BTreeSet::new(),
             sinks: true,
@@ -171,9 +178,33 @@ impl LayerState {
                         p.path_pick = i.s;
                     }
                     What::FlyLines => p.fly = drawn,
+                    What::RouteMap => route_of(i, &mut p, drawn),
                 }
             }
         }
         p
+    }
+}
+
+/// The route map row: whether it is drawn, its chosen mode and the layers that are on (a bit
+/// each). With no layer row yet every layer is on.
+fn route_of(i: &super::Item, p: &mut Projection, drawn: bool) {
+    p.route = drawn;
+    if let Some(m) = super::ROUTE_MODES
+        .iter()
+        .find(|m| i.subs.iter().any(|s| s.v && s.key == m.0))
+    {
+        p.route_mode = m.2;
+    }
+    let layers: Vec<(usize, bool)> = i
+        .subs
+        .iter()
+        .filter_map(|s| s.key.strip_prefix("layer:")?.parse().ok().map(|l| (l, s.v)))
+        .collect();
+    if !layers.is_empty() {
+        p.route_mask = layers
+            .iter()
+            .filter(|(_, v)| *v)
+            .fold(0, |m, (l, _)| m | 1u64 << (*l).min(63));
     }
 }

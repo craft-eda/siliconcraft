@@ -132,6 +132,8 @@ pub enum Req {
     Drc(crate::drc::Ask),
     /// A request of the hierarchy browser.
     Hier(crate::hier::Ask),
+    /// A request of the route map.
+    Route(crate::routemap::Ask),
 }
 
 /// The answer to a [`Req`].
@@ -200,6 +202,8 @@ pub enum Resp {
     Ctree(crate::ctree::Answer),
     /// The answer to a DRC request.
     Drc(crate::drc::Answer),
+    /// The answer to a route map request.
+    Route(crate::routemap::Answer),
     /// The answer to a hierarchy request.
     Hier(crate::hier::Answer),
     /// The request failed.
@@ -601,6 +605,7 @@ fn serve_job(api: &Api, shared: &Mutex<Shared>, req: Req) -> Resp {
         Req::Ctree(ask) => Resp::Ctree(crate::ctree::wire::serve(api, ask)),
         Req::Drc(ask) => Resp::Drc(crate::drc::wire::serve(api, ask)),
         Req::Hier(ask) => Resp::Hier(crate::hier::wire::serve(api, ask)),
+        Req::Route(ask) => Resp::Route(crate::routemap::serve(api, ask)),
         Req::Cancel => match api.cancel() {
             Ok(_) => Resp::Cancelled,
             Err(e) => fail(e),

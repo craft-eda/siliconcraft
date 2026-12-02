@@ -351,7 +351,7 @@ fn filter_terms_are_alternatives_and_empty_text_shows_all() {
     assert!(!o.contains(&"t.met2".to_string()));
     s.q = "  ".into();
     assert!(!s.filtering());
-    assert_eq!(s.order().len(), 8 + 11 + 4);
+    assert_eq!(s.order().len(), 8 + 11 + 5);
 }
 
 #[test]
@@ -1290,7 +1290,7 @@ fn the_filter_and_the_solo_banner_lay_out_at_dock_width() {
     c.layers.click("t.met3", Col::Visible, ALT);
     let texts = panel_texts(&mut c, &mut presets, 340.0, 900.0);
     assert_inside_and_apart(&texts, 340.0, 900.0, "filtered and solo at 340");
-    assert!(find(&texts, "5 of 23 match").is_some(), "{texts:?}");
+    assert!(find(&texts, "5 of 24 match").is_some(), "{texts:?}");
     assert!(find(&texts, "Show 5").is_some() && find(&texts, "Hide 5").is_some());
     assert!(find(&texts, "Solo ").is_some() && find(&texts, "met3").is_some());
     assert!(find(&texts, "Esc or Alt-click to restore").is_some());

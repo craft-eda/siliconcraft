@@ -302,21 +302,13 @@ fn hud_bins(
     let tok = crate::kit::tokens(ui.ctx());
     let dbu = dbu_of(c);
     let max = max_bin(c, z);
-    let stops = [
-        style.alert.gamma_multiply(0.1),
-        style.alert.gamma_multiply(0.55),
-        style.alert,
-    ];
-    let _ = crate::kit::hud::scale_legend(
+    crate::kit::overlay::heat::legend(
+        ui,
         ui.painter(),
         flow,
         "Markers per bin",
-        "1",
-        &crate::kit::axis::group(max),
-        "",
-        &stops,
-        tok.text,
-        tok.text_dim,
+        ("1", &crate::kit::axis::group(max)),
+        crate::kit::overlay::heat::hue(&style, None),
         style.back,
     );
     let Some((r, b)) = c.drc.card.clone() else {
