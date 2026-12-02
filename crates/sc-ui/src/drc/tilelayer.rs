@@ -106,6 +106,8 @@ pub fn draw_params(d: &Drc, style: &OverlayStyle, ppp: f32, max_bin: u64) -> Opt
         min_px: MARKER_MIN * ppp,
         line_px: LINE_POINTS * ppp,
         layout_dim: [0.0; 4],
+        warm: [0.0; 4],
+        scale: crate::tiles::gpu::BinScale::Alert,
     })
 }
 

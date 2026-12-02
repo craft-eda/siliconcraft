@@ -203,6 +203,7 @@ pub fn legend(
         tok.text,
         tok.text_dim,
         style.back,
+        None,
     );
 }
 

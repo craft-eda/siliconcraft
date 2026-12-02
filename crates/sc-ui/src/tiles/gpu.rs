@@ -486,7 +486,40 @@ pub struct DrcDraw {
     /// is drawn over the layout and under the first piece of the layer, as the clock tree layer
     /// does. A zero alpha draws none.
     pub layout_dim: [f32; 4],
+    /// The second hue of a diverging scale (the warm one above the midpoint), straight RGBA.
+    pub warm: [f32; 4],
+    /// How a bin is coloured from its value.
+    pub scale: BinScale,
 }
+
+/// How the value of a bin gives its colour (`vs_drc` has the same three cases).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinScale {
+    /// One hue, `0.08 + 0.85 * value / max`, with a half-pixel gap between bins: the rule check.
+    Alert,
+    /// One hue from transparent at 0 to strong at the largest value, cells abutting.
+    Sequential,
+    /// The cool hue fading to transparent at 0 up to the midpoint (this value), the warm hue
+    /// from the midpoint, strong at twice the midpoint; cells abutting.
+    Diverging(u32),
+}
+
+impl BinScale {
+    /// The `flags` and the midpoint of the uniform.
+    fn bits(self) -> (u32, f32) {
+        match self {
+            BinScale::Alert => (0, 0.0),
+            BinScale::Sequential => (FLAG_SEQUENTIAL, 0.0),
+            #[allow(clippy::cast_precision_loss, reason = "a midpoint far below 2^24")]
+            BinScale::Diverging(mid) => (FLAG_DIVERGING, mid.max(1) as f32),
+        }
+    }
+}
+
+/// `flags` bit of a sequential bin scale (as in the shader).
+const FLAG_SEQUENTIAL: u32 = 4;
+/// `flags` bit of a diverging bin scale (as in the shader).
+const FLAG_DIVERGING: u32 = 8;
 
 impl DrcDraw {
     /// The uniform of a draw: the hues packed as RGBA8 in the runs, four to an entry.
@@ -496,8 +529,12 @@ impl DrcDraw {
             let b = c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u32);
             runs[i / 4][i % 4] = b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24);
         }
+        let (flags, mid) = self.scale.bits();
         Uniform {
             stroke: self.alert,
+            pcolor: self.warm,
+            flags,
+            phase: [mid, 0.0],
             boost: self.max_bin.max(1.0),
             tier: self.hidden,
             ext_px: self.min_px,
@@ -1817,6 +1854,8 @@ mod tests {
             min_px: 20.0,
             line_px: 2.8,
             layout_dim: [0.0; 4],
+            warm: [0.0; 4],
+            scale: BinScale::Alert,
         };
         let base = Uniform::zeroed();
         let u = d.uniform(&base);

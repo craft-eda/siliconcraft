@@ -279,6 +279,7 @@ pub fn draw_params(
     };
     let h = heat::hue(style, Some(mode));
     let [r, g, b, a] = h.to_srgba_unmultiplied();
+    let warm = style.series.heat[1].to_srgba_unmultiplied();
     Some(crate::tiles::gpu::DrcDraw {
         colors: Vec::new(),
         hidden: 0,
@@ -286,6 +287,8 @@ pub fn draw_params(
         max_bin: max as f32,
         min_px: 0.0,
         line_px: 0.0,
+        warm: warm.map(|v| f32::from(v) / 255.0),
+        scale: heat::scale_of(mode),
         // The layout under the map is dimmed as under the clock tree layer.
         layout_dim: style
             .back
@@ -412,18 +415,36 @@ pub fn hud(
         HeatMode::Overflow => "Route overflow",
         HeatMode::Demand => "Route demand",
     };
-    heat::legend(
-        ui,
-        ui.painter(),
-        flow,
-        title,
-        (
-            &heat::value_text(mode, 0, dbu),
-            &heat::value_text(mode, max, dbu),
-        ),
-        heat::hue(&style, Some(mode)),
-        style.back,
-    );
+    if mode == HeatMode::Use {
+        // The scale turns at full use: below it the cool hue, above it the warm one up to twice
+        // the capacity.
+        heat::legend_diverging(
+            ui,
+            ui.painter(),
+            flow,
+            title,
+            (
+                &heat::value_text(mode, 0, dbu),
+                &heat::value_text(mode, u64::from(heat::USE_MID), dbu),
+                &heat::value_text(mode, sc_tiles::heat::USE_CAP_PERMILLE, dbu),
+            ),
+            (style.series.heat[0], style.series.heat[1]),
+            style.back,
+        );
+    } else {
+        heat::legend(
+            ui,
+            ui.painter(),
+            flow,
+            title,
+            (
+                &heat::value_text(mode, 0, dbu),
+                &heat::value_text(mode, max, dbu),
+            ),
+            heat::hue(&style, Some(mode)),
+            style.back,
+        );
+    }
     // The card is the cell under the pointer (the canvas sets it each frame).
     let Some((l, k)) = c.routemap.card.clone() else {
         return;

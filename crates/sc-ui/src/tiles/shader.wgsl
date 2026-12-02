@@ -332,7 +332,11 @@ fn fs_ct(in: CtOut) -> @location(0) vec4<f32> {
 // in the hue of its rule; the hues are RGBA8 in `runs`, four to an entry, by the rule kind in the
 // low byte of the first id word. `tier` has a bit per rule kind that is off. A bin (bit 31 of the
 // first word) is its rectangle in the alert hue `stroke`, its alpha 0.08 + 0.85 * count / `boost`,
-// with a half-pixel gap to its neighbours.
+// with a half-pixel gap to its neighbours. A bin of the route map has `flags` bit 2 (one hue from
+// transparent at 0, alpha 0.90 * value / `boost`) or bit 3 (diverging at the midpoint `phase.x`:
+// `stroke` below it at alpha 0.35 * value / midpoint, the hue `pcolor` from it at alpha
+// 0.55 + 0.40 * min(1, (value - midpoint) / midpoint)); its cells abut, and a cell at least 24
+// pixels across has a brighter edge a pixel wide.
 struct DrcOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) uv: vec2<f32>,
@@ -378,9 +382,22 @@ fn vs_drc(
     o.uv = c;
     o.size_px = half_px * 2.0;
     if (bin) {
-        let a = 0.08 + min(1.0, f32(ids.y) / u.boost) * 0.85;
-        o.color = vec4<f32>(u.stroke.rgb, a);
-        o.bin = 1u;
+        let v = f32(ids.y);
+        if ((u.flags & 8u) != 0u) {
+            if (v < u.phase.x) {
+                o.color = vec4<f32>(u.stroke.rgb, 0.35 * v / u.phase.x);
+            } else {
+                o.color = vec4<f32>(u.pcolor.rgb, 0.55 + 0.40 * min(1.0, (v - u.phase.x) / u.phase.x));
+            }
+            o.bin = 2u;
+        } else if ((u.flags & 4u) != 0u) {
+            o.color = vec4<f32>(u.stroke.rgb, 0.90 * min(1.0, v / u.boost));
+            o.bin = 2u;
+        } else {
+            let a = 0.08 + min(1.0, f32(ids.y) / u.boost) * 0.85;
+            o.color = vec4<f32>(u.stroke.rgb, a);
+            o.bin = 1u;
+        }
     } else {
         o.color = rule_color(rule);
         o.bin = 0u;
@@ -397,6 +414,14 @@ fn fs_drc(in: DrcOut) -> @location(0) vec4<f32> {
             return vec4<f32>(0.0);
         }
         return vec4<f32>(in.color.rgb * in.color.a, in.color.a);
+    }
+    if (in.bin == 2u) {
+        // The cells abut; a wide cell has a brighter edge.
+        var a = in.color.a;
+        if (min(in.size_px.x, in.size_px.y) >= 24.0 && d < 1.0) {
+            a = min(1.0, a + 0.25);
+        }
+        return vec4<f32>(in.color.rgb * a, a);
     }
     var col = vec4<f32>(0.0);
     col = over(col, in.color.rgb, 0.14);

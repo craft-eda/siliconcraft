@@ -136,6 +136,7 @@ pub fn scale_legend(
     ink: Color32,
     dim: Color32,
     back: Color32,
+    mid: Option<(&str, &[Color32; 3])>,
 ) -> Rect {
     let small = FontId::proportional(11.0);
     let mono = crate::kit::mono(11.0);
@@ -152,6 +153,7 @@ pub fn scale_legend(
         + 6.0
         + ramp_w
         + 6.0
+        + mid.map_or(0.0, |(m, _)| wid(m, &mono) + 6.0 + ramp_w + 6.0)
         + wid(hi, &mono)
         + 4.0
         + wid(unit, &small);
@@ -178,6 +180,21 @@ pub fn scale_legend(
         );
     }
     x += ramp_w + 6.0;
+    if let Some((label, second)) = mid {
+        // A second ramp after the labelled midpoint: a scale that turns there.
+        text(label, &mono, ink, &mut x);
+        x += 6.0;
+        for i in 0..steps {
+            let a = x + ramp_w * i as f32 / steps as f32;
+            let b = x + ramp_w * (i + 1) as f32 / steps as f32;
+            painter.rect_filled(
+                Rect::from_min_max(Pos2::new(a, at.y - 4.0), Pos2::new(b, at.y + 4.0)),
+                0.0,
+                arrival_color(second, (i as f32 + 0.5) / steps as f32),
+            );
+        }
+        x += ramp_w + 6.0;
+    }
     text(hi, &mono, ink, &mut x);
     x += 4.0;
     text(unit, &small, dim, &mut x);

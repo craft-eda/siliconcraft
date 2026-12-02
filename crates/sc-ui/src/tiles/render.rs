@@ -436,6 +436,8 @@ fn a_tiny_marker_is_drawn_at_the_least_size_in_the_hue_of_its_rule() {
         min_px: 12.0,
         line_px: 2.0,
         layout_dim: [0.0; 4],
+        warm: [0.0; 4],
+        scale: crate::tiles::gpu::BinScale::Alert,
     };
     let Some(px) = render_with(true, &[], None, Some((tile.clone(), draw(0))), None, None) else {
         return;
@@ -1868,16 +1870,17 @@ fn the_route_map_draws_its_cells_as_strong_as_their_use_and_the_images_do_not_ch
         };
         let bytes = sc_tiles::heat::encode(&tile);
         let style = crate::view_style::overlay_tokens(dark);
-        let hue = style.heat[0];
-        let [r, g, b, a] = hue.to_srgba_unmultiplied();
+        let rgb = |c: egui::Color32| c.to_srgba_unmultiplied().map(|v| f32::from(v) / 255.0);
         let draw = DrcDraw {
             colors: Vec::new(),
             hidden: 0,
-            alert: [r, g, b, a].map(|v| f32::from(v) / 255.0),
+            alert: rgb(style.heat[0]),
             max_bin: 2000.0,
             min_px: 0.0,
             line_px: 0.0,
             layout_dim: [0.0; 4],
+            warm: rgb(style.heat[1]),
+            scale: crate::kit::overlay::heat::scale_of(HeatMode::Use),
         };
         let view = HeatView {
             mode: HeatMode::Use,
@@ -1904,18 +1907,35 @@ fn the_route_map_draws_its_cells_as_strong_as_their_use_and_the_images_do_not_ch
         );
         let (a1, a2, a3) = (away(at(1), empty), away(at(2), empty), away(at(3), empty));
         assert!(a1 > 10 && a2 > a1 && a3 > a2, "dark {dark}: {a1} {a2} {a3}");
-        // The hue is the one of the token: the strongest cell is nearer to it than the weakest.
-        let toward = |p: [u8; 4]| {
+        // The scale turns at full use: 50 % is nearer the cool hue than the warm one, 100 % and
+        // 200 % are nearer the warm one.
+        let [c, w] = [style.heat[0], style.heat[1]].map(|h| {
+            let [r, g, b, _] = h.to_srgba_unmultiplied();
+            [r, g, b]
+        });
+        let dist = |p: [u8; 4], h: [u8; 3]| {
             (0..3)
-                .map(|k| i32::from(p[k]).abs_diff(i32::from([r, g, b][k])))
+                .map(|k| i32::from(p[k]).abs_diff(i32::from(h[k])))
                 .sum::<u32>()
         };
+        assert!(dist(at(1), c) < dist(at(1), w), "dark {dark}: 50 % is cool");
         assert!(
-            toward(at(3)) < toward(at(1)),
-            "dark {dark}: {:?} {:?}",
-            at(3),
-            at(1)
+            dist(at(2), w) < dist(at(2), c),
+            "dark {dark}: 100 % is warm"
         );
+        assert!(
+            dist(at(3), w) < dist(at(2), w),
+            "dark {dark}: 200 % is warmer"
+        );
+        // The cells abut: no gap between the second and third cell (the edge between the second and
+        // the third cell is at x 190 000, pixel 68).
+        for x in [67, 68] {
+            let edge = pixel(&px, x, 113);
+            assert!(
+                away(edge, empty) > 10,
+                "a gap between cells at {x}: {edge:?}"
+            );
+        }
         let path = route_image_path(dark);
         if std::env::var_os("SC_UI_BLESS_RENDER").is_some() {
             write_png(&path, &px);

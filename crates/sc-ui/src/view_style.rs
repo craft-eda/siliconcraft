@@ -1579,6 +1579,7 @@ mod tests {
         reason = "the mix is clamped to 0..=255"
     )]
     fn the_heat_hues_stand_out_against_the_dimmed_layout() {
+        use crate::kit::overlay::heat::{COOL_ALPHA, WARM_BASE_ALPHA, WARM_SPAN_ALPHA, over_back};
         use sc_render::ObjectRole;
         let dim = crate::ctree::tilelayer::LAYOUT_DIM;
         let over = |layout: Color32, back: Color32, dim: f32| {
@@ -1626,6 +1627,23 @@ mod tests {
                                 "heat[{k}] on the dimmed {what}, dark {dark}, {scheme:?}, {name}: {dimmed:.2}"
                             );
                         }
+                        // The cells as drawn over the dimmed layout: the use turns at full use
+                        // (the last cool step and the first warm one are apart) and the strongest
+                        // warm step stands out from the layout.
+                        let under = over(*color, style.background, dim);
+                        let cool_end = over_back(h[0], COOL_ALPHA, under);
+                        let warm_start = over_back(h[1], WARM_BASE_ALPHA, under);
+                        let warm_top = over_back(h[1], WARM_BASE_ALPHA + WARM_SPAN_ALPHA, under);
+                        let turn = seen_distance(cool_end, warm_start, matrix);
+                        assert!(
+                            turn >= 0.04,
+                            "the use turn on the dimmed {what}, dark {dark}, {scheme:?}, {name}: {turn:.3}"
+                        );
+                        let top = seen_contrast(warm_top, under, matrix);
+                        assert!(
+                            top >= 1.4,
+                            "the strongest use on the dimmed {what}, dark {dark}, {scheme:?}, {name}: {top:.2}"
+                        );
                     }
                 }
             }
