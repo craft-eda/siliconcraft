@@ -29,9 +29,12 @@ mod body;
 mod graft;
 mod units;
 mod uses;
-pub use body::{BitBody, BodyBytes, Committed, Opened, State, View};
+pub use body::{
+    Applied, ApplyFaults, Batch, BitBody, BodyBytes, Committed, Counts, FanMode, NewGate, Opened,
+    Readers, State, View,
+};
 #[cfg(test)]
-pub(crate) use body::{IdentKind, OpenFaults, OpenState};
+pub(crate) use body::{ApplyState, IdentKind, OpenFaults, OpenState};
 pub use units::{ARITH_UNIT, COLUMNS, column_name};
 pub use uses::{Hits, UseIndex};
 

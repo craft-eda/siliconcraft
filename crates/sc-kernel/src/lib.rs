@@ -80,7 +80,7 @@ pub use csr::csr_from_pairs;
 pub use ctx::{Ctx, Cx, Env, QueryLimits, fail, fail_in, split_failure};
 pub use fixed::{FixedAccum, FixedScale, fixed_add, round_dbu};
 pub use job::{Job, JobChargeError, Progress, guard};
-pub use levels::{Levels, levels, reach};
+pub use levels::{INLINE_WAVE, Levels, levels, reach};
 pub use map::{try_map, try_map_costed, try_map_deps};
 pub use pool::{determinism_check, pool, run_at, serial, threads};
 pub use reduce::{GRAIN, tree_reduce};

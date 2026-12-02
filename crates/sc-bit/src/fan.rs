@@ -50,6 +50,19 @@ impl FanList {
         self.len += 1;
     }
 
+    /// Puts the entries in the canonical order of a list built from the gates and slots: the
+    /// gates by number, then the slots by number (equal entries stay next to each other). The
+    /// order of [`crate::BitBody::open`], of a rebuild and of the lists `apply` changes.
+    pub fn sort_canonical(&mut self) {
+        let n = self.len as usize;
+        let s: &mut [u32] = if self.heap.is_empty() {
+            &mut self.inline[..n]
+        } else {
+            &mut self.heap
+        };
+        s.sort_unstable_by_key(|&x| (x & 1, x >> 1));
+    }
+
     /// Removes the first entry equal to `x`, the order of the rest kept.
     #[inline]
     pub fn remove_first(&mut self, x: u32) {

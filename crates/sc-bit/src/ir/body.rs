@@ -118,6 +118,7 @@
 
 use std::borrow::BorrowMut;
 use std::collections::BTreeMap;
+use std::marker::PhantomData;
 
 use sc_api::diag::Diagnostic;
 use sc_core::id::DpRegionId;
@@ -127,6 +128,19 @@ use crate::fan::{FanList, pack_gate, pack_slot};
 use crate::flat::{Par, Serial};
 use crate::hash::{HashTable, Key, tag_of};
 use crate::mem::Bytes;
+
+mod acyclic;
+mod apply;
+mod commit;
+mod fanmode;
+mod par_commit;
+
+#[cfg(test)]
+pub(crate) use apply::ApplyState;
+pub use apply::{Applied, ApplyFaults, Batch, NewGate};
+use fanmode::Event;
+pub use fanmode::{Counts, FanMode, Readers};
+use par_commit::{set_par, sort_dedup_par, sort_par};
 
 /// `ops[l][0]` of a buffer; `ops[l][1]` is its literal.
 const BUF: u32 = u32::MAX;
@@ -509,9 +523,10 @@ pub struct Committed {
 }
 
 /// A session on the rows of one module. `B` is the handle on the IR: `&mut BitIr` for a pass,
-/// `Box<BitIr>` for a session that owns its value.
+/// `Box<BitIr>` for a session that owns its value. `F` is the mode ([`FanMode`]): `Readers`
+/// (the default) keeps the reader list of every node, `Counts` the number of references on it.
 #[derive(Clone, Debug)]
-pub struct BitBody<B> {
+pub struct BitBody<B, F: FanMode = Readers> {
     ir: B,
     module: BModuleId,
     /// Operands, kind and state of every local id (see the module doc).
@@ -532,7 +547,7 @@ pub struct BitBody<B> {
     made_kind: BTreeMap<u32, bool>,
     /// The local ids that are leaves (no operands), ascending.
     leaves: Vec<u32>,
-    fan: Vec<FanList>,
+    fan: F::Fan,
     /// The places of the IR that the slots are, in slot order.
     slot_ir: Vec<Slot>,
     /// The driver of every slot as a local literal: the places of the IR, then the scratch slots
@@ -559,6 +574,9 @@ pub struct BitBody<B> {
     /// The identities that no local id names any more (dropped by a renumbering): a row dies at
     /// commit, a gate made in the session gets no row.
     dropped: Vec<u32>,
+    /// The gates that are not in the table because a lower gate holds their key, ascending: the
+    /// duplicates of the open, and the gates a later `apply` found a holder for. Edit-sized.
+    dups: Vec<u32>,
     /// The journal of the replacements on identities, in order.
     replaced: Vec<Repl>,
     /// After a renumbering: the local id of each gate made, `u32::MAX` for one that was dropped.
@@ -568,6 +586,7 @@ pub struct BitBody<B> {
     permuted: bool,
     /// A gate was made past the node limit: the commit gives `BIT0002`.
     full: bool,
+    mode: PhantomData<F>,
 }
 
 /// The form of the identity map, for the tests.
@@ -1030,23 +1049,56 @@ fn parity_walk<P: Par>(
     Ok((state, join(par, &lists)))
 }
 
-impl<B: BorrowMut<BitIr>> BitBody<B> {
-    /// Opens a session on every row of module `m`.
+impl<B: BorrowMut<BitIr>> BitBody<B, Readers> {
+    /// Opens a session on every row of module `m`, with the reader list of every node.
     ///
     /// # Errors
     /// `DB0001` or `DB0002` for a dead or missing module, `BIT0101` for an operand or a driver
     /// that is a node of another module.
-    pub fn open<P: Par>(ir: B, m: BModuleId, par: &P) -> Result<(BitBody<B>, Opened), Diagnostic> {
-        Self::open_with(ir, m, par, OpenFaults::default())
+    pub fn open<P: Par>(ir: B, m: BModuleId, par: &P) -> Result<(Self, Opened), Diagnostic> {
+        Self::open_inner(ir, m, par, OpenFaults::default())
     }
 
     /// [`BitBody::open`] with the faults of the tests.
+    #[cfg(test)]
     pub(crate) fn open_with<P: Par>(
         ir: B,
         m: BModuleId,
         par: &P,
         faults: OpenFaults,
-    ) -> Result<(BitBody<B>, Opened), Diagnostic> {
+    ) -> Result<(Self, Opened), Diagnostic> {
+        Self::open_inner(ir, m, par, faults)
+    }
+}
+
+impl<B: BorrowMut<BitIr>> BitBody<B, Counts> {
+    /// Opens a session on every row of module `m` that keeps the number of references on every
+    /// node (gate readers, slot readers and role references, counted in parallel) and no reader
+    /// list. The table of the gates is not built: it is empty with room for every gate (reserved
+    /// once, in parallel for each shard), for the pass that fills it, and `Opened::duplicates` is
+    /// empty.
+    ///
+    /// # Errors
+    /// As [`BitBody::open`].
+    pub fn open_counts<P: Par>(ir: B, m: BModuleId, par: &P) -> Result<(Self, Opened), Diagnostic> {
+        Self::open_inner(ir, m, par, OpenFaults::default())
+    }
+
+    /// The references on local node `l`: its gate readers (one for each operand that names it),
+    /// its slot readers and its role references.
+    #[must_use]
+    pub fn refs(&self, l: u32) -> u32 {
+        self.fan.get(l)
+    }
+}
+
+impl<B: BorrowMut<BitIr>, F: FanMode> BitBody<B, F> {
+    fn open_inner<P: Par>(
+        ir: B,
+        m: BModuleId,
+        par: &P,
+        faults: OpenFaults,
+    ) -> Result<(Self, Opened), Diagnostic> {
         ir.borrow().check_module(m)?;
         let n = ir.borrow().rows_of(m).nodes.len() + 1;
         let glob = open_glob(par, ir.borrow(), m, n);
@@ -1079,31 +1131,25 @@ impl<B: BorrowMut<BitIr>> BitBody<B> {
         } else {
             Tags::Flag
         };
-        let (table, dups) = {
+        let (table, dups) = if F::BUILDS_TABLE {
             let (ops, tags) = (&ops, &tags);
             HashTable::build(par, n.saturating_sub(1), |i| {
                 let l = i + 1;
                 let key = gate_key(ops[l], tags.get(l as u32))?;
                 Some((key, l as u32))
             })
+        } else {
+            // the pass that uses this mode fills the table: one reservation, every shard in
+            // its own task
+            let gates = n.saturating_sub(1 + leaves.len());
+            (HashTable::reserved(par, gates), Vec::new())
         };
-        let fan = build_readers(par, &ops, &drv);
-        let tie_lits: Vec<(u32, u32)> = ties
-            .iter()
-            // an XOR of equal nodes is the constant 0 in the session
-            .map(|&(l, xor)| (l, if xor { 0 } else { ops[l as usize][0] }))
-            .collect();
+        let fan = F::build(par, &ops, &drv, &pins);
+        let dup_ids: Vec<u32> = dups.iter().map(|d| d.0).collect();
+        let tie_lits = tie_literals(&ties, &ops);
         let base = ir.borrow().nodes.alive.len();
         let limit = ir.borrow().node_limit();
-        let mut out_at = vec![0u32; slot_ir.len()];
-        let at = u32::try_from(leaves.len() + 1).unwrap_or(u32::MAX);
-        par.parts_mut(
-            &mut out_at,
-            &block_bounds(slot_ir.len(), BLOCK),
-            |_, dst| {
-                dst.fill(at);
-            },
-        );
+        let out_at = open_out_at(par, slot_ir.len(), leaves.len());
         let ident = Ident::of_open(par, glob);
         let mut body = BitBody {
             ir,
@@ -1129,11 +1175,13 @@ impl<B: BorrowMut<BitIr>> BitBody<B> {
             pins,
             table,
             dropped: Vec::new(),
+            dups: dup_ids,
             replaced: Vec::new(),
             made_at: Vec::new(),
             edits: 0,
             permuted: false,
             full: false,
+            mode: PhantomData,
         };
         body.journal_self_flips(&canon.odd);
         // the lists that the joins made have no slack to keep; the room to grow is the reserve
@@ -1178,7 +1226,7 @@ impl<B: BorrowMut<BitIr>> BitBody<B> {
     /// the open made with no slack).
     fn reserve_arrays(&mut self, extra: usize) {
         self.ops.reserve_exact(extra);
-        self.fan.reserve_exact(extra);
+        F::reserve(&mut self.fan, extra);
         if let Tags::Dense(v) = &mut self.tags {
             v.reserve_exact(extra);
         }
@@ -1202,21 +1250,13 @@ impl<B: BorrowMut<BitIr>> BitBody<B> {
         self.ir.borrow_mut()
     }
 
-    /// Everything the open made, for the tests that compare opens at several thread counts.
+    /// The reader lists as a fresh build over the rows gives them, for the tests.
     #[cfg(test)]
-    pub(crate) fn open_state(&self) -> OpenState {
-        let n = self.ops.len() as u32;
-        OpenState {
-            glob: self.ident.to_dense(self.ops.len()),
-            ops: self.ops.clone(),
-            tags: (0..n).map(|l| self.tags.get(l)).collect(),
-            leaves: self.leaves.clone(),
-            slots: self.slot_ir.clone(),
-            drv: self.drv.clone(),
-            out_at: self.out_at.clone(),
-            readers: (0..n).map(|l| self.fan[l as usize].to_vec()).collect(),
-            ties: self.ties.clone(),
-        }
+    pub(crate) fn rebuilt_readers(&self) -> Vec<Vec<u32>> {
+        build_readers(&Serial, &self.ops, &self.drv)
+            .iter()
+            .map(|f| f.to_vec())
+            .collect()
     }
 
     /// The form of the identity map, for the tests.
@@ -1246,16 +1286,13 @@ impl<B: BorrowMut<BitIr>> BitBody<B> {
     /// [`BitIr::column_bytes`]).
     #[must_use]
     pub fn footprint(&self) -> BodyBytes {
-        let mut heap = Bytes::default();
-        for f in &self.fan {
-            heap += f.heap_bytes();
-        }
+        let (fan_lists, heap) = F::bytes(&self.fan);
         BodyBytes {
             ops: Bytes::of_vec(&self.ops),
             glob: self.ident.bytes(),
             tags: self.tags.bytes(),
             leaves: Bytes::of_vec(&self.leaves),
-            fan_lists: Bytes::of_vec(&self.fan),
+            fan_lists,
             fan_heap: heap,
             slots: Bytes::of_vec(&self.slot_ir)
                 + Bytes::of_vec(&self.drv)
@@ -1451,7 +1488,7 @@ impl<B: BorrowMut<BitIr>> BitBody<B> {
         if origin != 0 {
             self.origins.push((k, origin));
         }
-        self.fan.push(FanList::default());
+        F::grow(&mut self.fan, 1);
         l
     }
 
@@ -1469,25 +1506,6 @@ impl<B: BorrowMut<BitIr>> BitBody<B> {
             State::Dead => self.died.push(l),
             State::Buf(_) | State::Float { .. } => self.special.push(l),
         }
-    }
-
-    /// The readers of `l`, packed ([`pack_gate`], [`pack_slot`]), in order.
-    #[must_use]
-    #[inline]
-    pub fn readers(&self, l: u32) -> &[u32] {
-        &self.fan[l as usize]
-    }
-
-    /// Adds a reader at the end of the list of `of`.
-    #[inline]
-    pub fn reader_push(&mut self, of: u32, packed: u32) {
-        self.fan[of as usize].push(packed);
-    }
-
-    /// Removes the first entry `packed` of `of`.
-    #[inline]
-    pub fn reader_remove(&mut self, of: u32, packed: u32) {
-        self.fan[of as usize].remove_first(packed);
     }
 
     /// The node of the gate with `key` over local literals.
@@ -1632,6 +1650,142 @@ impl<B: BorrowMut<BitIr>> BitBody<B> {
         self.pins.iter().map(|(&l, &c)| (l, c)).collect()
     }
 
+    /// The table from the gates.
+    fn rehash(&mut self) {
+        let mut t = HashTable::new();
+        for l in 1..self.ops.len() as u32 {
+            if let Some(key) = gate_key(self.ops[l as usize], self.tags.get(l)) {
+                t.insert(key, l);
+            }
+        }
+        self.table = t;
+    }
+
+    /// The row operands of local node `l` as the literals of the IR, in literal order. An XOR
+    /// row is written in normal form (no complement).
+    fn row_lits(&self, l: u32, made_row: &[u32]) -> [u32; 2] {
+        let [a, b] = self.ops[l as usize];
+        let (ga, gb) = (self.global(a, made_row), self.global(b, made_row));
+        if a < b {
+            return [ga.min(gb), ga.max(gb)];
+        }
+        let (x, y) = (ga.min(gb), ga.max(gb));
+        [x, y]
+    }
+
+    /// Checks that a gate may read local node `o`.
+    fn check_reads(&self, row: u32, o: u32) -> Result<(), Diagnostic> {
+        match self.ops.get((o >> 1) as usize) {
+            None => Err(bit0101(format!(
+                "row {row} reads local node {}, which is not in the session",
+                o >> 1
+            ))),
+            Some(&e) if is_gone(e) => Err(bit0101(format!(
+                "row {row} reads local node {}, which is dead or not a gate",
+                o >> 1
+            ))),
+            Some(_) => Ok(()),
+        }
+    }
+
+    /// The roles, by a reverse composition over the journal. The identities that the journal
+    /// names (row ids and gates made, which survive a renumbering) are a sorted list; walking the
+    /// entries from the last to the first, the final place of `old` is the final place of the
+    /// node of `new` (as it stands after the later entries), complemented as `new` is. So a
+    /// self-flip, a repeated `old` and a chain are all one case. A role that ends at a row moves
+    /// to it with the polarity; one that ends at a gate made that got no row is dropped.
+    ///
+    /// Memory: two entries for each replacement. Time: the identities are sorted in blocks
+    /// through `par` ([`sort_dedup_par`]); the walk of the journal is one pass of O(J) steps for J
+    /// replacements, serial because each step reads what the later ones wrote (the chain of a
+    /// role is ordered), and edit-sized.
+    fn role_moves<P: Par>(&self, par: &P, made_row: &[u32]) -> (Vec<(Lit, Lit)>, Vec<Lit>) {
+        let mut shifts: Vec<(Lit, Lit)> = Vec::new();
+        let mut lost: Vec<Lit> = Vec::new();
+        if self.replaced.is_empty() {
+            return (shifts, lost);
+        }
+        let mut keys: Vec<u32> = Vec::with_capacity(2 * self.replaced.len());
+        for r in &self.replaced {
+            keys.push(r.old);
+            keys.push(r.new);
+        }
+        let keys = sort_dedup_par(par, keys);
+        // where each identity ends: (identity, complemented), the identity of itself to start
+        let mut end: Vec<(u32, bool)> = keys.iter().map(|&k| (k, false)).collect();
+        let mut is_old = vec![false; keys.len()];
+        for r in self.replaced.iter().rev() {
+            // every identity of the journal is a key, so the partition point is its place
+            let o = keys.partition_point(|&k| k < r.old);
+            let n = keys.partition_point(|&k| k < r.new);
+            let (id, c) = end[n];
+            end[o] = (id, c ^ r.compl);
+            is_old[o] = true;
+        }
+        for (i, &o) in keys.iter().enumerate() {
+            // a role names a row of the open, never a gate made
+            if !is_old[i] || o & MADE != 0 {
+                continue;
+            }
+            let (n, c) = end[i];
+            if n == o && !c {
+                continue;
+            }
+            let row = if n & MADE != 0 {
+                made_row[(n & !MADE) as usize]
+            } else {
+                n
+            };
+            if row == u32::MAX {
+                lost.push(Lit::from_raw(o << 1));
+            } else {
+                shifts.push((
+                    Lit::from_raw(o << 1),
+                    Lit::from_raw(row << 1 | u32::from(c)),
+                ));
+            }
+        }
+        (shifts, lost)
+    }
+}
+
+impl<B: BorrowMut<BitIr>> BitBody<B, Readers> {
+    /// Everything the open made, for the tests that compare opens at several thread counts.
+    #[cfg(test)]
+    pub(crate) fn open_state(&self) -> OpenState {
+        let n = self.ops.len() as u32;
+        OpenState {
+            glob: self.ident.to_dense(self.ops.len()),
+            ops: self.ops.clone(),
+            tags: (0..n).map(|l| self.tags.get(l)).collect(),
+            leaves: self.leaves.clone(),
+            slots: self.slot_ir.clone(),
+            drv: self.drv.clone(),
+            out_at: self.out_at.clone(),
+            readers: (0..n).map(|l| self.fan[l as usize].to_vec()).collect(),
+            ties: self.ties.clone(),
+        }
+    }
+
+    /// The readers of `l`, packed ([`pack_gate`], [`pack_slot`]), in order.
+    #[must_use]
+    #[inline]
+    pub fn readers(&self, l: u32) -> &[u32] {
+        &self.fan[l as usize]
+    }
+
+    /// Adds a reader at the end of the list of `of`.
+    #[inline]
+    pub fn reader_push(&mut self, of: u32, packed: u32) {
+        self.fan[of as usize].push(packed);
+    }
+
+    /// Removes the first entry `packed` of `of`.
+    #[inline]
+    pub fn reader_remove(&mut self, of: u32, packed: u32) {
+        self.fan[of as usize].remove_first(packed);
+    }
+
     /// Renumbers in place: local `o` becomes `new_of[o]` (`u32::MAX`: the node is dropped and
     /// dies at commit) in a session of `bound` ids. Entries of dropped gates leave the reader
     /// lists, the order of the rest is kept, the table is made again and the leaves are the
@@ -1719,6 +1873,13 @@ impl<B: BorrowMut<BitIr>> BitBody<B> {
             .collect();
         ties.sort_unstable();
         self.ties = ties;
+        self.dups = self
+            .dups
+            .iter()
+            .map(|&l| new_of[l as usize])
+            .filter(|&l| l != u32::MAX)
+            .collect();
+        self.dups.sort_unstable();
         for d in &mut self.drv {
             *d = map(*d);
         }
@@ -1745,17 +1906,6 @@ impl<B: BorrowMut<BitIr>> BitBody<B> {
             .collect();
     }
 
-    /// The table from the gates.
-    fn rehash(&mut self) {
-        let mut t = HashTable::new();
-        for l in 1..self.ops.len() as u32 {
-            if let Some(key) = gate_key(self.ops[l as usize], self.tags.get(l)) {
-                t.insert(key, l);
-            }
-        }
-        self.table = t;
-    }
-
     /// Clears every reader list and builds them again from the gates and the slots.
     ///
     /// # Errors
@@ -1763,314 +1913,6 @@ impl<B: BorrowMut<BitIr>> BitBody<B> {
     pub fn rebuild_fanouts(&mut self) -> Result<(), Diagnostic> {
         self.fan = build_readers(&Serial, &self.ops, &self.drv);
         Ok(())
-    }
-
-    /// The row operands of local node `l` as the literals of the IR, in literal order. An XOR
-    /// row is written in normal form (no complement).
-    fn row_lits(&self, l: u32, made_row: &[u32]) -> [u32; 2] {
-        let [a, b] = self.ops[l as usize];
-        let (ga, gb) = (self.global(a, made_row), self.global(b, made_row));
-        if a < b {
-            return [ga.min(gb), ga.max(gb)];
-        }
-        let (x, y) = (ga.min(gb), ga.max(gb));
-        [x, y]
-    }
-
-    /// Checks that a gate may read local node `o`.
-    fn check_reads(&self, row: u32, o: u32) -> Result<(), Diagnostic> {
-        match self.ops.get((o >> 1) as usize) {
-            None => Err(bit0101(format!(
-                "row {row} reads local node {}, which is not in the session",
-                o >> 1
-            ))),
-            Some(&e) if is_gone(e) => Err(bit0101(format!(
-                "row {row} reads local node {}, which is dead or not a gate",
-                o >> 1
-            ))),
-            Some(_) => Ok(()),
-        }
-    }
-
-    /// Writes the session back: kills the rows that died, writes the operands and slot drivers
-    /// that changed, appends the rows of the gates made that are alive, moves the roles along
-    /// the replacements and returns the handle. Dead rows stay (no compaction); the slots that
-    /// the session made are dropped.
-    ///
-    /// The gates made in the session get their rows here, in the order they were made, the ones
-    /// that are dead (made, then replaced and deleted, or dropped by a renumbering) left out, so
-    /// the rows follow creation order and no dead row is made. A role that a replacement chain
-    /// carries to such a gate is dropped. Everything is checked before the first write, so a
-    /// failed commit has written nothing.
-    ///
-    /// Serial, and sized by the edits and the gates made.
-    ///
-    /// # Errors
-    /// `BIT0002` when the rows made do not fit. `BIT0101` when a buffer or a floating node is
-    /// left (the session has to propagate them first), a node that is not a gate died, an
-    /// edited row changed its kind or a row or slot reads a node that is dead.
-    pub fn commit(self) -> Result<(B, Committed), Diagnostic> {
-        if self.full {
-            return Err(Diagnostic::new(
-                BIT0002,
-                format!("a Bit IR holds at most {} nodes", self.limit),
-            ));
-        }
-        // nothing is written below until every check has passed
-        self.check_open_state()?;
-        let (made_local, made_row, n_rows) = self.made_rows();
-        self.ir().room(n_rows)?;
-        let n_made = self.n_made as usize;
-        let discarded = u32::try_from(n_made).unwrap_or(u32::MAX) - n_rows;
-        let kill = self.rows_to_kill()?;
-        let fanin_edits = self.edited_operands(&made_row)?;
-        let new_rows = self.new_rows(&made_local, &made_row, n_rows)?;
-        let slot_edits = self.edited_slots(&made_row)?;
-        let (shifts, lost) = self.role_moves(&made_row);
-        let killed = u32::try_from(kill.len()).unwrap_or(u32::MAX);
-        // write
-        let BitBody {
-            mut ir,
-            module,
-            base,
-            ..
-        } = self;
-        let irm: &mut BitIr = ir.borrow_mut();
-        irm.nodes.fanin.set_sorted(&fanin_edits);
-        let kills: Vec<(u32, bool)> = kill.iter().map(|&g| (g, false)).collect();
-        irm.nodes.alive.set_sorted(&kills);
-        write_slots(irm, &slot_edits);
-        if !new_rows.is_empty() {
-            irm.nodes
-                .alive
-                .extend(std::iter::repeat_n(true, new_rows.len()));
-            irm.nodes.fanin.extend(new_rows.iter().map(|r| r.0));
-            irm.nodes.kind.extend(new_rows.iter().map(|r| r.1));
-            irm.nodes
-                .module
-                .extend(std::iter::repeat_n(module.raw(), new_rows.len()));
-            irm.nodes.dp_region.extend(
-                new_rows
-                    .iter()
-                    .map(|r| r.2.checked_sub(1).map(DpRegionId::new)),
-            );
-            irm.nodes.origin.extend(new_rows.iter().map(|r| r.3));
-            if let Some(r) = irm.rows_mut(module.index()) {
-                r.nodes.extend(base..base + n_rows);
-            }
-        }
-        let moved = irm.follow_arith(&shifts);
-        let roles_dropped = irm.drop_arith(&lost);
-        Ok((
-            ir,
-            Committed {
-                killed,
-                made: n_rows,
-                discarded,
-                moved,
-                roles_dropped,
-            },
-        ))
-    }
-
-    /// Fails for a node that is still a buffer or floating at commit.
-    fn check_open_state(&self) -> Result<(), Diagnostic> {
-        let mut special = self.special.clone();
-        special.sort_unstable();
-        special.dedup();
-        for &l in &special {
-            let e = self.ops[l as usize];
-            if is_open_state(e) {
-                return Err(bit0101(format!(
-                    "local node {l} is still {:?} at commit; propagate the buffers first",
-                    decode_special(e[0], e[1])
-                )));
-            }
-        }
-        Ok(())
-    }
-
-    /// The local id of every gate made, the row of each (`u32::MAX` for one that is dead) and
-    /// the number of rows made.
-    fn made_rows(&self) -> (Vec<u32>, Vec<u32>, u32) {
-        let n_made = self.n_made as usize;
-        let made_local: Vec<u32> = match &self.ident {
-            Ident::Runs { n_open, .. } => (0..n_made as u32).map(|k| n_open + k).collect(),
-            Ident::Dense(_) => self.made_at.clone(),
-        };
-        let mut made_row = vec![u32::MAX; n_made];
-        let mut n_rows = 0u32;
-        for (k, &l) in made_local.iter().enumerate() {
-            if l != u32::MAX && self.ops[l as usize][0] < NOGATE {
-                made_row[k] = self.base + n_rows;
-                n_rows += 1;
-            }
-        }
-        (made_local, made_row, n_rows)
-    }
-
-    /// The rows of the IR that die, sorted; fails for a row that is not a gate.
-    fn rows_to_kill(&self) -> Result<Vec<u32>, Diagnostic> {
-        let mut kill: Vec<u32> = Vec::new();
-        let mut died = self.died.clone();
-        died.sort_unstable();
-        died.dedup();
-        for &l in &died {
-            let g = self.ident.get(l);
-            if self.ops[l as usize] == [NOGATE, DEAD] && g & MADE == 0 {
-                kill.push(g);
-            }
-        }
-        kill.extend(self.dropped.iter().copied().filter(|&g| g & MADE == 0));
-        kill.sort_unstable();
-        kill.dedup();
-        let ir: &BitIr = self.ir.borrow();
-        kill.retain(|&g| *ir.nodes.alive.get(g));
-        for &g in &kill {
-            if !matches!(ir.nodes.kind.get(g), NodeKind::And | NodeKind::Xor) {
-                return Err(bit0101(format!("row {g} is not a gate and cannot die")));
-            }
-        }
-        Ok(kill)
-    }
-
-    /// The operands of the rows that were edited, by row; fails for a row that changed its kind
-    /// or reads a dead node.
-    fn edited_operands(&self, made_row: &[u32]) -> Result<Vec<(u32, [u32; 2])>, Diagnostic> {
-        let ir: &BitIr = self.ir.borrow();
-        let mut touched = self.touched.clone();
-        touched.sort_unstable();
-        touched.dedup();
-        let mut fanin_edits: Vec<(u32, [u32; 2])> = Vec::new();
-        for &l in &touched {
-            let g = self.ident.get(l);
-            let [a, b] = self.ops[l as usize];
-            if g & MADE != 0 || a >= NOGATE {
-                continue;
-            }
-            let xor = a > b || (a == b && self.tie_is_xor(l));
-            let want = if xor { NodeKind::Xor } else { NodeKind::And };
-            if *ir.nodes.kind.get(g) != want {
-                return Err(bit0101(format!(
-                    "row {g} is {:?} and the session made it {want:?}: a row keeps its kind",
-                    ir.nodes.kind.get(g)
-                )));
-            }
-            self.check_reads(g, a)?;
-            self.check_reads(g, b)?;
-            fanin_edits.push((g, self.row_lits(l, made_row)));
-        }
-        fanin_edits.sort_unstable_by_key(|e| e.0);
-        Ok(fanin_edits)
-    }
-
-    /// The rows made that are alive, in the order they were made: operands, tag and origin.
-    fn new_rows(
-        &self,
-        made_local: &[u32],
-        made_row: &[u32],
-        n_rows: u32,
-    ) -> Result<Vec<NewRow>, Diagnostic> {
-        let mut new_rows: Vec<NewRow> = Vec::with_capacity(n_rows as usize);
-        for k in 0..self.n_made as usize {
-            if made_row[k] == u32::MAX {
-                continue;
-            }
-            let l = made_local[k];
-            let row = made_row[k];
-            let [a, b] = self.ops[l as usize];
-            let kind = if a > b { NodeKind::Xor } else { NodeKind::And };
-            self.check_reads(row, a)?;
-            self.check_reads(row, b)?;
-            new_rows.push((
-                self.row_lits(l, made_row),
-                kind,
-                self.tags.get(l),
-                self.origins
-                    .binary_search_by_key(&(k as u32), |e| e.0)
-                    .map_or(0, |i| self.origins[i].1),
-            ));
-        }
-        Ok(new_rows)
-    }
-
-    /// The slots that were set to a driver that differs from the IR, sorted.
-    fn edited_slots(&self, made_row: &[u32]) -> Result<Vec<(Slot, u32)>, Diagnostic> {
-        let ir: &BitIr = self.ir.borrow();
-        let mut sd = self.slot_dirty.clone();
-        sd.sort_unstable();
-        sd.dedup();
-        let mut slot_edits: Vec<(Slot, u32)> = Vec::new();
-        for &s in &sd {
-            let d = self.drv[s as usize];
-            self.check_reads(u32::MAX, d)?;
-            let raw = self.global(d, made_row);
-            let slot = self.slot_ir[s as usize];
-            if ir.read(slot) != raw {
-                slot_edits.push((slot, raw));
-            }
-        }
-        slot_edits.sort_unstable();
-        Ok(slot_edits)
-    }
-
-    /// The roles, by a reverse composition over the journal. The identities that the journal
-    /// names (row ids and gates made, which survive a renumbering) are a sorted list; walking the
-    /// entries from the last to the first, the final place of `old` is the final place of the
-    /// node of `new` (as it stands after the later entries), complemented as `new` is. So a
-    /// self-flip, a repeated `old` and a chain are all one case. A role that ends at a row moves
-    /// to it with the polarity; one that ends at a gate made that got no row is dropped.
-    ///
-    /// Memory: two entries for each replacement. Time: O(J log J) for J replacements, a sort and
-    /// one walk of the journal: edit-sized, and serial because the commit has no `Par`.
-    fn role_moves(&self, made_row: &[u32]) -> (Vec<(Lit, Lit)>, Vec<Lit>) {
-        let mut shifts: Vec<(Lit, Lit)> = Vec::new();
-        let mut lost: Vec<Lit> = Vec::new();
-        if self.replaced.is_empty() {
-            return (shifts, lost);
-        }
-        let mut keys: Vec<u32> = Vec::with_capacity(2 * self.replaced.len());
-        for r in &self.replaced {
-            keys.push(r.old);
-            keys.push(r.new);
-        }
-        keys.sort_unstable();
-        keys.dedup();
-        // where each identity ends: (identity, complemented), the identity of itself to start
-        let mut end: Vec<(u32, bool)> = keys.iter().map(|&k| (k, false)).collect();
-        let mut is_old = vec![false; keys.len()];
-        for r in self.replaced.iter().rev() {
-            // every identity of the journal is a key, so the partition point is its place
-            let o = keys.partition_point(|&k| k < r.old);
-            let n = keys.partition_point(|&k| k < r.new);
-            let (id, c) = end[n];
-            end[o] = (id, c ^ r.compl);
-            is_old[o] = true;
-        }
-        for (i, &o) in keys.iter().enumerate() {
-            // a role names a row of the open, never a gate made
-            if !is_old[i] || o & MADE != 0 {
-                continue;
-            }
-            let (n, c) = end[i];
-            if n == o && !c {
-                continue;
-            }
-            let row = if n & MADE != 0 {
-                made_row[(n & !MADE) as usize]
-            } else {
-                n
-            };
-            if row == u32::MAX {
-                lost.push(Lit::from_raw(o << 1));
-            } else {
-                shifts.push((
-                    Lit::from_raw(o << 1),
-                    Lit::from_raw(row << 1 | u32::from(c)),
-                ));
-            }
-        }
-        (shifts, lost)
     }
 }
 
@@ -2089,6 +1931,25 @@ fn role_pins(ir: &BitIr, m: BModuleId, g2l: &G2l) -> BTreeMap<u32, u32> {
         }
     }
     pins
+}
+
+/// The literal each row with equal operands is equal to: an XOR of equal nodes is the constant 0
+/// in the session.
+fn tie_literals(ties: &[(u32, bool)], ops: &[[u32; 2]]) -> Vec<(u32, u32)> {
+    ties.iter()
+        .map(|&(l, xor)| (l, if xor { 0 } else { ops[l as usize][0] }))
+        .collect()
+}
+
+/// The number of local ids when each slot of the IR was made: all at the open, the leaves and
+/// the constant (the numbering of the outputs of the AIG of ABC).
+fn open_out_at<P: Par>(par: &P, slots: usize, leaves: usize) -> Vec<u32> {
+    let mut out_at = vec![0u32; slots];
+    let at = u32::try_from(leaves + 1).unwrap_or(u32::MAX);
+    par.parts_mut(&mut out_at, &block_bounds(slots, BLOCK), |_, dst| {
+        dst.fill(at);
+    });
+    out_at
 }
 
 /// The table key of the gate in `e` at local id `l`, none for a node that is not hashed: not a
@@ -2193,44 +2054,6 @@ fn find_slots<P: Par>(par: &P, ir: &BitIr, m: BModuleId, seqs: &[u32], glob: &[u
         slots
     });
     join_with(par, &parts, Slot::PortDriver(0))
-}
-
-/// Writes the slot values (sorted by slot) in the columns that hold them.
-fn write_slots(ir: &mut BitIr, edits: &[(Slot, u32)]) {
-    let mut ctrl: Vec<(u32, [u32; 2])> = Vec::new();
-    let (mut data, mut asyn, mut sync) = (Vec::new(), Vec::new(), Vec::new());
-    let (mut cell, mut inst, mut port) = (Vec::new(), Vec::new(), Vec::new());
-    let (mut en, mut tdata) = (Vec::new(), Vec::new());
-    for &(s, v) in edits {
-        match s {
-            Slot::Fanin(..) => {}
-            Slot::SeqCtrl(i, k) => {
-                if ctrl.last().is_none_or(|e| e.0 != i) {
-                    ctrl.push((i, *ir.seqs.ctrl.get(i)));
-                }
-                if let Some(e) = ctrl.last_mut() {
-                    e.1[k] = v;
-                }
-            }
-            Slot::SeqData(i) => data.push((i, v)),
-            Slot::SeqAsync(i) => asyn.push((i, v)),
-            Slot::SeqSync(i) => sync.push((i, v)),
-            Slot::CellPin(i) => cell.push((i, v)),
-            Slot::InstPin(i) => inst.push((i, v)),
-            Slot::PortDriver(i) => port.push((i, v)),
-            Slot::TriEn(i) => en.push((i, v)),
-            Slot::TriData(i) => tdata.push((i, v)),
-        }
-    }
-    ir.seqs.ctrl.set_sorted(&ctrl);
-    ir.seqs.data.set_sorted(&data);
-    ir.seqs.async_.set_sorted(&asyn);
-    ir.seqs.sync.set_sorted(&sync);
-    ir.cells.pin_lit.set_sorted(&cell);
-    ir.insts.pin_lit.set_sorted(&inst);
-    ir.ports.driver.set_sorted(&port);
-    ir.tris.en.set_sorted(&en);
-    ir.tris.data.set_sorted(&tdata);
 }
 
 fn foreign(row: u32) -> Diagnostic {

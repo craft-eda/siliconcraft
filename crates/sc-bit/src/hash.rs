@@ -24,6 +24,8 @@
 
 use sc_core::id::DpRegionId;
 
+use std::sync::Mutex;
+
 use crate::flat::Par;
 
 /// The identity of a gate over raw literals.
@@ -134,7 +136,15 @@ impl Key {
 /// Items per task of [`HashTable::build`].
 const BUILD_CHUNK: usize = 16_384;
 /// The most shards are `1 << MAX_SHARD_BITS`.
-const MAX_SHARD_BITS: u32 = 5;
+const MAX_SHARD_BITS: u32 = 8;
+/// The number of shard bits of a table that holds `items` keys: a function of `items` only.
+fn shard_bits(items: usize) -> u32 {
+    (items / 65_536)
+        .next_power_of_two()
+        .trailing_zeros()
+        .min(MAX_SHARD_BITS)
+}
+
 /// The bit of the hash where the shard number starts: above the slot bits and below the 7 bits of
 /// the control byte.
 const SHARD_AT: u32 = 40;
@@ -244,6 +254,48 @@ impl HashTable {
         }
     }
 
+    /// An empty table with room for `items` keys: the shard count follows `items` only and every
+    /// shard reserves its share in its own task, so the table is the same at any thread count and
+    /// its memory is one allocation per shard, made once.
+    #[must_use]
+    pub fn reserved<P: Par>(par: &P, items: usize) -> HashTable {
+        let mut t = HashTable::with_shards(shard_bits(items));
+        t.reserve_par(par, items);
+        t
+    }
+
+    /// [`HashTable::reserve`] with every shard reserved in its own task. Serial: the list of
+    /// parts (one entry for each shard).
+    pub fn reserve_par<P: Par>(&mut self, par: &P, extra: usize) {
+        let each = extra / self.shards.len() + 1;
+        let bounds: Vec<usize> = (0..=self.shards.len()).collect();
+        par.parts_mut(&mut self.shards, &bounds, |_, part| {
+            for s in part {
+                s.reserve(each, |e| e.0.hash());
+            }
+        });
+    }
+
+    /// A view for tasks that insert, look up and remove at once: every shard behind its own
+    /// lock. Keys of different shards never wait for each other; the table is borrowed for the
+    /// life of the view.
+    #[must_use]
+    pub fn striped(&mut self) -> Striped<'_> {
+        Striped {
+            mask: self.mask,
+            shards: self.shards.iter_mut().map(Mutex::new).collect(),
+        }
+    }
+
+    /// The entries as (key, node) in a fixed order, for the tests that check the table against
+    /// the gates.
+    #[cfg(test)]
+    pub(crate) fn entries(&self) -> Vec<(Key, u32)> {
+        let mut v: Vec<(Key, u32)> = self.shards.iter().flat_map(|s| s.iter().copied()).collect();
+        v.sort_unstable_by_key(|e| (e.0.a, e.0.b, e.0.tx));
+        v
+    }
+
     /// Empties the table, keeping its room.
     pub fn clear(&mut self) {
         for s in &mut self.shards {
@@ -263,11 +315,7 @@ impl HashTable {
         items: usize,
         item: impl Fn(usize) -> Option<(Key, u32)> + Sync,
     ) -> (HashTable, Vec<(u32, u32)>) {
-        let bits = (items / 65_536)
-            .next_power_of_two()
-            .trailing_zeros()
-            .min(MAX_SHARD_BITS);
-        let mut table = HashTable::with_shards(bits);
+        let mut table = HashTable::with_shards(shard_bits(items));
         let n_shards = table.shards.len();
         let chunks = items.div_ceil(BUILD_CHUNK);
         // per chunk, the entries of each shard in item order
@@ -304,6 +352,112 @@ impl HashTable {
         }
         dups.sort_unstable();
         (table, dups)
+    }
+}
+
+/// The table seen by tasks that change it at once ([`HashTable::striped`]): one lock for each
+/// shard. The result of a set of calls does not depend on their order: an insert keeps the
+/// lowest node of a key and a removal names the node it expects.
+pub struct Striped<'a> {
+    mask: usize,
+    shards: Vec<Mutex<&'a mut Shard>>,
+}
+
+#[allow(
+    clippy::must_use_candidate,
+    reason = "a caller that only wants the effect ignores the answer"
+)]
+impl<'a> Striped<'a> {
+    #[inline]
+    fn shard_of(&self, h: u64) -> usize {
+        (h >> SHARD_AT) as usize & self.mask
+    }
+
+    #[inline]
+    fn lock(&self, h: u64) -> std::sync::MutexGuard<'_, &'a mut Shard> {
+        // a task that panicked while it held the lock leaves the shard as it was
+        self.shards[self.shard_of(h)]
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Records `id` for `key` when the key is absent or held by a higher node, and returns the
+    /// node that holds the key afterwards (the lowest node ever offered for it). A node with the
+    /// pending bit (bit 31) is higher than every node without it, so a pass can offer its nodes
+    /// pending and keep what an earlier wave made.
+    #[inline]
+    pub fn find_or_insert_min(&self, key: Key, id: u32) -> u32 {
+        let h = key.hash();
+        let mut g = self.lock(h);
+        match g.entry(h, |e| e.0 == key, |e| e.0.hash()) {
+            hashbrown::hash_table::Entry::Occupied(mut o) => {
+                let held = &mut o.get_mut().1;
+                if id < *held {
+                    *held = id;
+                }
+                *held
+            }
+            hashbrown::hash_table::Entry::Vacant(v) => {
+                v.insert((key, id));
+                id
+            }
+        }
+    }
+
+    /// [`Striped::find_or_insert_min`] that also says which node lost the key: `None` when the
+    /// key was absent or `id` was not the lowest; the node that held it when `id` took it.
+    #[inline]
+    pub fn offer_min(&self, key: Key, id: u32) -> (u32, Option<u32>) {
+        let h = key.hash();
+        let mut g = self.lock(h);
+        match g.entry(h, |e| e.0 == key, |e| e.0.hash()) {
+            hashbrown::hash_table::Entry::Occupied(mut o) => {
+                let held = &mut o.get_mut().1;
+                if id < *held {
+                    let old = std::mem::replace(held, id);
+                    (id, Some(old))
+                } else {
+                    (*held, None)
+                }
+            }
+            hashbrown::hash_table::Entry::Vacant(v) => {
+                v.insert((key, id));
+                (id, None)
+            }
+        }
+    }
+
+    /// The node that holds `key`.
+    #[must_use]
+    #[inline]
+    pub fn get(&self, key: &Key) -> Option<u32> {
+        let h = key.hash();
+        self.lock(h).find(h, |e| e.0 == *key).map(|e| e.1)
+    }
+
+    /// Forgets `key` when it is held by `id`; returns whether it was. A gate that lost its key to
+    /// a lower one leaves the entry of the holder alone.
+    #[inline]
+    pub fn remove_if(&self, key: &Key, id: u32) -> bool {
+        let h = key.hash();
+        let mut g = self.lock(h);
+        match g.find_entry(h, |e| e.0 == *key) {
+            Ok(o) if o.get().1 == id => {
+                o.remove();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Forgets `key`; returns its node.
+    #[inline]
+    pub fn remove(&self, key: &Key) -> Option<u32> {
+        let h = key.hash();
+        let mut g = self.lock(h);
+        g.find_entry(h, |e| e.0 == *key)
+            .ok()
+            .map(|o| o.remove().0.1)
     }
 }
 
@@ -365,6 +519,57 @@ mod tests {
         }
         t.clear();
         assert!(t.is_empty() && t.get(&Key::and(2, 4, 0)).is_none());
+    }
+
+    #[test]
+    fn the_shard_count_follows_the_item_count_only_and_reserve_is_per_shard() {
+        use crate::flat_par_tests::Threads;
+        for items in [0usize, 100, 70_000, 300_000, 20_000_000] {
+            let a = HashTable::reserved(&Serial, items);
+            let b = HashTable::reserved(&Threads(8), items);
+            assert_eq!(a.shards.len(), b.shards.len());
+            assert_eq!(a.shards.len(), 1usize << shard_bits(items));
+            assert!(
+                a.shards
+                    .iter()
+                    .all(|s| s.capacity() >= items / a.shards.len())
+            );
+        }
+        assert_eq!(HashTable::reserved(&Serial, 20_000_000).shards.len(), 256);
+    }
+
+    #[test]
+    fn striped_inserts_keep_the_lowest_node_in_any_order_and_remove_if_names_the_holder() {
+        use crate::flat_par_tests::Threads;
+        let keys: Vec<Key> = (0..2000u32)
+            .map(|i| Key::and(2 * (i % 97) + 2, 2 * (i % 97) + 4, 0))
+            .collect();
+        for threads in [1usize, 8] {
+            let mut t = HashTable::reserved(&Serial, keys.len());
+            let s = t.striped();
+            // 2000 offers for 97 keys, the node of an offer is its index, offered by many tasks
+            Threads(threads).map(keys.len(), |i| {
+                let id = (keys.len() - 1 - i) as u32;
+                s.find_or_insert_min(keys[id as usize], id);
+            });
+            for (k, key) in keys.iter().enumerate().take(97) {
+                assert_eq!(s.get(key), Some(k as u32), "{threads} threads");
+            }
+            assert!(
+                !s.remove_if(&keys[0], 5000),
+                "a node that does not hold the key"
+            );
+            assert!(s.remove_if(&keys[0], 0));
+            assert_eq!(s.get(&keys[0]), None);
+            assert_eq!(s.remove(&keys[1]), Some(1));
+            assert_eq!(s.remove(&keys[1]), None);
+            // a pending node never beats a final one
+            assert_eq!(s.find_or_insert_min(keys[2], 7 | 1 << 31), 2);
+            assert_eq!(s.find_or_insert_min(keys[0], 9 | 1 << 31), 9 | 1 << 31);
+            assert_eq!(s.find_or_insert_min(keys[0], 3), 3);
+            drop(s);
+            assert_eq!(t.len(), 96);
+        }
     }
 
     #[test]

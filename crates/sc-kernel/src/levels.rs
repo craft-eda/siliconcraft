@@ -20,8 +20,9 @@ use crate::reduce::GRAIN;
 use crate::rows::{compact, cost_ranges, map_range, row_offsets};
 
 /// A wave of fewer vertices runs on the calling thread: a data constant, the cost of the tasks
-/// is above the cost of the wave.
-pub(crate) const INLINE_WAVE: usize = 1024;
+/// is above the cost of the wave. Exported so that a pass that cuts its own waves (the strash of
+/// the Bit IR body) uses the same threshold, tuned in one place.
+pub const INLINE_WAVE: usize = 1024;
 
 /// The result of [`levels`].
 #[derive(Clone, Debug, PartialEq, Eq)]

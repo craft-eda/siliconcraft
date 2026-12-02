@@ -228,6 +228,48 @@ impl<T: Clone, const CHUNK: usize, const FANOUT: usize> Column<T, CHUNK, FANOUT>
         }
     }
 
+    /// The handles of the chunks in `chunks` (ascending, no repeats), in that order, for a caller
+    /// that writes them from parallel tasks: the top vector and the directory nodes that hold them
+    /// are made unique here, serially (O(chunks / FANOUT) copies of at most `FANOUT` pointers each,
+    /// and only for the nodes that hold a named chunk), and a task then calls `Arc::make_mut` on its
+    /// own handle, so a chunk that a clone shares is copied inside the task and every other chunk
+    /// stays the allocation it was.
+    ///
+    /// # Panics
+    ///
+    /// Panics when a chunk is past the last one or `chunks` is not ascending.
+    pub fn unique_chunks(&mut self, chunks: &[usize]) -> Vec<&mut Chunk<T>> {
+        assert!(
+            chunks.windows(2).all(|w| w[0] < w[1]),
+            "the chunks are ascending and distinct"
+        );
+        let n = self.chunk_count();
+        if let Some(&last) = chunks.last() {
+            assert!(last < n, "chunk {last} out of range ({n} chunks)");
+        }
+        let mut out: Vec<&mut Chunk<T>> = Vec::with_capacity(chunks.len());
+        if chunks.is_empty() {
+            return out;
+        }
+        let top = Arc::make_mut(&mut self.top);
+        let mut next = 0;
+        for (ni, node) in top.iter_mut().enumerate() {
+            if next == chunks.len() {
+                break;
+            }
+            if chunks[next] / FANOUT != ni {
+                continue;
+            }
+            for (ci, chunk) in Arc::make_mut(node).iter_mut().enumerate() {
+                if next < chunks.len() && chunks[next] == ni * FANOUT + ci {
+                    out.push(chunk);
+                    next += 1;
+                }
+            }
+        }
+        out
+    }
+
     fn next_len(len: u32) -> u32 {
         let Some(n) = len.checked_add(1) else {
             panic!("column is full: row numbers are limited to u32");
@@ -478,6 +520,37 @@ mod tests {
         assert_eq!(*a.get(16), 104);
         assert_eq!(*since.get(4), 4);
         assert_eq!(a.changed_chunks(&since), vec![1, 4]);
+    }
+
+    #[test]
+    fn unique_chunks_hands_out_the_named_chunks_and_copies_only_when_written() {
+        let mut a: Column<u32, 4, 2> = Column::new();
+        for i in 0..40u32 {
+            a.push(i);
+        }
+        let since = a.clone();
+        {
+            let mut hs = a.unique_chunks(&[1, 4, 9]);
+            assert_eq!(hs.len(), 3);
+            // nothing is copied until a task calls make_mut: the chunks are still shared
+            for h in &mut hs {
+                assert_eq!(Arc::strong_count(&**h), 2);
+            }
+            Arc::make_mut(hs[1])[0] = 400;
+        }
+        assert_eq!(*a.get(16), 400);
+        assert_eq!(*since.get(16), 16);
+        // only the chunk that was written is another allocation
+        assert_eq!(a.changed_chunks(&since), vec![4]);
+        assert_eq!(a.unique_chunks(&[]).len(), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "out of range")]
+    fn unique_chunks_refuses_a_chunk_past_the_end() {
+        let mut a: Column<u32, 4, 2> = Column::new();
+        a.push(1);
+        let _ = a.unique_chunks(&[1]);
     }
 
     #[test]

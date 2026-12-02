@@ -30,6 +30,8 @@ pub mod verify;
 pub mod wires;
 
 #[cfg(test)]
+mod apply_tests;
+#[cfg(test)]
 mod body_tests;
 #[cfg(test)]
 mod ext_tests;
@@ -68,8 +70,8 @@ pub use ext::BIT;
 pub use ids::{BInstId, BModuleId, BPortId, BStrId, CellId, MAX_NODES, NONE, NodeId, SeqId, TriId};
 pub use ir::{ARITH_UNIT, COLUMNS, column_name};
 pub use ir::{
-    BitBody, BitIr, BitMark, BodyBytes, Committed, DffSpec, Hits, Opened, Probes, SeqInfo,
-    SetReset, State, UseIndex, View,
+    Applied, ApplyFaults, Batch, BitBody, BitIr, BitMark, BodyBytes, Committed, Counts, DffSpec,
+    FanMode, Hits, NewGate, Opened, Probes, Readers, SeqInfo, SetReset, State, UseIndex, View,
 };
 pub use kind::{ASYNC_SETS, BitPortDir, CellKind, NodeKind, SEQ_KEEP, SYNC_SETS};
 pub use lit::Lit;

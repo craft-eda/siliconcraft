@@ -288,7 +288,10 @@ impl<B: BorrowMut<BitIr>> BitNet<B> {
     ///
     /// # Errors
     /// `BIT0101` when a buffer or a floating node is left.
-    pub fn commit(self) -> Result<(B, Committed), Diagnostic> {
+    pub fn commit(self) -> Result<(B, Committed), Diagnostic>
+    where
+        B: Sync,
+    {
         self.body.commit()
     }
 }
