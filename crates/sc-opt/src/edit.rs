@@ -34,27 +34,46 @@ pub struct Applied {
     pub resized: usize,
 }
 
-/// The scope of the cells a buffer serves: the scope in `index` (the paths of the recorded
-/// scopes) of the first instance of `module` that a pin of `moves` belongs to. The driver of
-/// the net would be the cell to follow, but finding it reads every pin of the design (no index
-/// from a net to its pins), while the sinks that move are in the plan; they lie in the scope of
-/// their driver but for the nets that cross a scope. `None` for a plan with no such pin: the
-/// buffer is then in the top scope.
-fn sink_scope(
+/// The paths of the scopes of a flat design with a hierarchy record, `None` for any other
+/// design.
+fn recorded_scopes(d: &sc_db::Design) -> Option<std::collections::BTreeSet<String>> {
+    let rec = d.ext::<HierRecord>(&HIER).filter(|r| r.is_flat())?;
+    Some(
+        rec.insts()
+            .iter()
+            .skip(1)
+            .map(|h| rec.str(h.path).to_owned())
+            .collect(),
+    )
+}
+
+/// The name of a new buffer of `module`: the next free `g<k>`, in the scope of the cells it
+/// serves when the design has a record. That scope is the one of the first instance of `module`
+/// that a pin of `moves` belongs to. The driver of the net would be the cell to follow, but
+/// finding it reads every pin of the design (no index from a net to its pins), while the sinks
+/// that move are in the plan; they lie in the scope of their driver but for the nets that cross
+/// a scope. A plan with no such pin gives a bare name in the top scope.
+fn buffer_name(
     d: &sc_db::Design,
-    index: &std::collections::HashMap<String, u32>,
+    names: &mut Names,
+    scopes: Option<&std::collections::BTreeSet<String>>,
     module: sc_core::id::ModuleId,
     moves: &[crate::plan::PinMove],
-) -> Option<HierPath> {
-    moves.iter().find_map(|m| {
+) -> Result<String, Diagnostic> {
+    let local = names.inst(module)?;
+    let Some(scopes) = scopes else {
+        return Ok(local);
+    };
+    let scope = moves.iter().find_map(|m| {
         let inst = *d.pins.inst.get(m.pin.raw());
         if *d.insts.parent.get(inst.raw()) != module {
             return None;
         }
         let (scope, _) = hier_name::split_leaf(d.name(*d.insts.name.get(inst.raw())));
-        let scope = scope.filter(|s| index.contains_key(*s))?;
+        let scope = scope.filter(|s| scopes.contains(*s))?;
         HierPath::parse(Form::Flat, scope).ok()
-    })
+    });
+    Ok(scope.map_or(local.clone(), |s| s.object(&local)))
 }
 
 /// The names of the input and output pin of a buffer, `None` when `m` is no buffer.
@@ -173,10 +192,6 @@ fn punch_ports(
 /// than the plan says, plans out of net order), `OPT0026` for a module whose names were not
 /// scanned, `OPT0091` for a plan that changes an object of `dont_touch` (the callers filter
 /// with [`crate::Guard`] first).
-#[allow(
-    clippy::too_many_lines,
-    reason = "the steps of one edit, in plan order"
-)]
 pub fn apply(
     txn: &mut Txn<'_>,
     libs: &LibSet,
@@ -188,13 +203,7 @@ pub fn apply(
 ) -> Result<Applied, Diagnostic> {
     check_dont_touch(txn, plans, resizes, dont_touch)?;
     let mut out = Applied::default();
-    // The scopes of a flat design with a hierarchy record: a new buffer is named in the scope
-    // of the cells it serves, so the record stays true.
-    let scopes = txn
-        .design()
-        .ext::<HierRecord>(&HIER)
-        .filter(|r| r.is_flat())
-        .map(HierRecord::path_index);
+    let scopes = recorded_scopes(txn.design());
     let mut last: Option<NetId> = None;
     for plan in plans {
         if let Some(n) = plan.net {
@@ -244,14 +253,7 @@ pub fn apply(
             };
             let (input, output) = (input.to_owned(), output.to_owned());
             let (in_net, out_net) = (resolve(b.input)?, resolve(b.output)?);
-            let local = names.inst(b.module)?;
-            let name = match scopes
-                .as_ref()
-                .and_then(|ix| sink_scope(txn.design(), ix, b.module, &plan.moves))
-            {
-                Some(scope) => scope.object(&local),
-                None => local,
-            };
+            let name = buffer_name(txn.design(), names, scopes.as_ref(), b.module, &plan.moves)?;
             let inst = txn.add_inst(&name, b.module, MasterRef::LibCell(b.cell))?;
             txn.set_inst_origin(inst, origin)?;
             let pin_in = txn.add_pin(inst, &input)?;
