@@ -29,6 +29,7 @@
 pub mod algo;
 pub mod balance;
 pub mod bitnet;
+pub mod body_strash;
 pub mod cut;
 pub mod dar;
 mod dar_balance;
@@ -65,6 +66,9 @@ pub use algo::aigpkg::AigPackage;
 pub use algo::{AigOps, Edit};
 pub use balance::{BalanceParams, balance, depth, levels};
 pub use bitnet::{BitNet, OpenReport};
+pub use body_strash::{
+    KernelPar, Pass1Report, StrashFaults, StrashOpts, strash_pass1, strash_pass1_with,
+};
 pub use fraig::{FraigParams, fraig};
 pub use functional_reduction::{FrParams, FrStats, functional_reduction};
 pub use net::{Gate, Kind, NetError, Prices, Xag, from_aig, isomorphic};

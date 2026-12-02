@@ -134,6 +134,7 @@ mod apply;
 mod commit;
 mod fanmode;
 mod par_commit;
+mod pass_view;
 
 #[cfg(test)]
 pub(crate) use apply::ApplyState;
@@ -141,6 +142,7 @@ pub use apply::{Applied, ApplyFaults, Batch, NewGate};
 use fanmode::Event;
 pub use fanmode::{Counts, FanMode, Readers};
 use par_commit::{set_par, sort_dedup_par, sort_par};
+pub use pass_view::PassView;
 
 /// `ops[l][0]` of a buffer; `ops[l][1]` is its literal.
 const BUF: u32 = u32::MAX;
@@ -357,6 +359,39 @@ fn to_local(g2l: &G2l, raw: u32) -> Option<u32> {
     }
     let l = g2l.get(g);
     (l != G2l::NONE).then_some(l << 1 | (raw & 1))
+}
+
+/// Whether the row `l` with equal operands is an XOR, from the sorted list of ties.
+#[inline]
+fn tie_is_xor(ties: &[(u32, bool)], l: u32) -> bool {
+    ties.binary_search_by_key(&l, |e| e.0)
+        .is_ok_and(|i| ties[i].1)
+}
+
+/// What local node `l` is, from the rows and the ties of a session (the one decode of
+/// [`BitBody::view`] and [`PassView::view`]).
+#[inline]
+fn view_of(ops: &[[u32; 2]], ties: &[(u32, bool)], l: u32) -> View {
+    let [a, b] = ops[l as usize];
+    if a >= NOGATE {
+        return decode_special(a, b);
+    }
+    if a < b {
+        View::And([a, b])
+    } else if a > b {
+        View::Xor([b, a])
+    } else if tie_is_xor(ties, l) {
+        View::Xor([a, a])
+    } else {
+        View::And([a, a])
+    }
+}
+
+/// The operands of a gate, the lower first; `None` for a node that is no gate.
+#[inline]
+fn fanin_lits_of(ops: &[[u32; 2]], l: u32) -> Option<[u32; 2]> {
+    let [a, b] = ops[l as usize];
+    (a < NOGATE).then(|| [a.min(b), a.max(b)])
 }
 
 /// The region tags of the gates: no array while no gate has a region.
@@ -1236,6 +1271,12 @@ impl<B: BorrowMut<BitIr>, F: FanMode> BitBody<B, F> {
         }
     }
 
+    /// The number of keys in the table of the gates.
+    #[must_use]
+    pub fn table_len(&self) -> usize {
+        self.table.len()
+    }
+
     /// The IR as at open: the session changes its own arrays and writes the IR only at commit.
     #[must_use]
     pub fn ir(&self) -> &BitIr {
@@ -1356,9 +1397,7 @@ impl<B: BorrowMut<BitIr>, F: FanMode> BitBody<B, F> {
     }
 
     fn tie_is_xor(&self, l: u32) -> bool {
-        self.ties
-            .binary_search_by_key(&l, |e| e.0)
-            .is_ok_and(|i| self.ties[i].1)
+        tie_is_xor(&self.ties, l)
     }
 
     /// Whether the row of local node `l` is an XOR, from the IR or from the gates made.
@@ -1380,19 +1419,7 @@ impl<B: BorrowMut<BitIr>, F: FanMode> BitBody<B, F> {
     #[inline]
     #[must_use]
     pub fn view(&self, l: u32) -> View {
-        let [a, b] = self.ops[l as usize];
-        if a >= NOGATE {
-            return decode_special(a, b);
-        }
-        if a < b {
-            View::And([a, b])
-        } else if a > b {
-            View::Xor([b, a])
-        } else if self.tie_is_xor(l) {
-            View::Xor([a, a])
-        } else {
-            View::And([a, a])
-        }
+        view_of(&self.ops, &self.ties, l)
     }
 
     /// The operands of local node `l` when it is a gate (an AND or an XOR), as local literals,
@@ -1401,12 +1428,7 @@ impl<B: BorrowMut<BitIr>, F: FanMode> BitBody<B, F> {
     #[inline]
     #[must_use]
     pub fn fanin_lits(&self, l: u32) -> Option<[u32; 2]> {
-        let [a, b] = self.ops[l as usize];
-        if a >= NOGATE {
-            None
-        } else {
-            Some([a.min(b), a.max(b)])
-        }
+        fanin_lits_of(&self.ops, l)
     }
 
     /// The region tag of a node (0 for none).

@@ -19,14 +19,7 @@ use sc_bit::{BModuleId, BitIr};
 use sc_db::LibSet;
 
 /// The parallel map of the flat copy: the one of the kernel, on the pool the caller runs in.
-#[derive(Copy, Clone, Debug, Default)]
-pub struct KernelPar;
-
-impl Par for KernelPar {
-    fn map<R: Send, F: Fn(usize) -> R + Sync>(&self, n: usize, f: F) -> Vec<R> {
-        sc_kernel::rows::map_range(n, f)
-    }
-}
+pub use sc_logic::KernelPar;
 
 use crate::codes::{
     SYN1002, SYN1003, SYN1004, SYN1005, SYN1006, SYN1007, SYN1008, SYN1009, SYN1011, SYN1012,

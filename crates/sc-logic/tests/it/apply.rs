@@ -43,8 +43,8 @@ fn lit_of(
     v.not_if(l.is_compl())
 }
 
-/// The rows of the simulation of every output of module `m` over fixed random patterns.
-fn simulate(ir: &mut BitIr, m: BModuleId) -> Vec<Vec<u64>> {
+/// The network of module `m` as an `Xag`, one output for each output slot.
+pub(crate) fn xag_of(ir: &mut BitIr, m: BModuleId) -> Xag {
     let (net, _) = BitNet::open(&mut *ir, m, &Serial).unwrap();
     let mut x = Xag::new(net.num_inputs());
     let mut memo = vec![None; net.num_ids() as usize];
@@ -52,8 +52,15 @@ fn simulate(ir: &mut BitIr, m: BModuleId) -> Vec<Vec<u64>> {
         let d = lit_of(&net, &mut x, &mut memo, net.output(k));
         x.add_output(d);
     }
+    x
+}
+
+/// The rows of the simulation of every output of module `m` over fixed random patterns.
+pub(crate) fn simulate(ir: &mut BitIr, m: BModuleId) -> Vec<Vec<u64>> {
+    let x = xag_of(ir, m);
+    let net_inputs = x.num_inputs() as usize;
     let mut s = 0x9E37_79B9_7F4A_7C15_u64;
-    let patterns: Vec<Vec<u64>> = (0..net.num_inputs())
+    let patterns: Vec<Vec<u64>> = (0..net_inputs)
         .map(|_| {
             (0..4)
                 .map(|_| {
@@ -68,10 +75,10 @@ fn simulate(ir: &mut BitIr, m: BModuleId) -> Vec<Vec<u64>> {
     x.simulate(&patterns)
 }
 
-struct Rng(u64);
+pub(crate) struct Rng(pub(crate) u64);
 
 impl Rng {
-    fn below(&mut self, n: usize) -> usize {
+    pub(crate) fn below(&mut self, n: usize) -> usize {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;

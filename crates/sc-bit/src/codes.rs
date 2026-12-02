@@ -20,6 +20,8 @@ pub const BIT0004: Code = Code::error("BIT0004");
 pub const BIT0005: Code = Code::error("BIT0005");
 /// A cell or instance on a wire cannot be removed.
 pub const BIT0006: Code = Code::error("BIT0006");
+/// A pass needs a session with an empty gate table.
+pub const BIT0007: Code = Code::error("BIT0007");
 /// A fanin is not valid.
 pub const BIT0101: Code = Code::error("BIT0101");
 /// An operand is not sorted, or another kind has a stray value.
@@ -141,6 +143,14 @@ pub const CODES: &[CodeInfo] = &[
         code: BIT0006,
         summary: "cell or instance on a wire cannot be removed",
         explanation: "`BitIr::kill_cell` and `BitIr::kill_inst` refuse a cell or an instance that is a member of a wire: as an `inout` pin, a load, or the owner of the output that drives the wire. Removing it would take a member off the wire without a word. Take it off the wire first. Nothing is changed. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0007,
+        summary: "session table is not empty",
+        explanation: "A pass that fills the table of gates of a session (the structural hashing of \
+                      `sc-logic`) needs the empty table that `BitBody::open_counts` reserved, and \
+                      the table of this session already holds keys: the pass ran on it before, or \
+                      the session was edited. Open a new session. Nothing is changed. Severity: error.",
     },
     CodeInfo {
         code: BIT0101,

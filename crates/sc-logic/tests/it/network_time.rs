@@ -80,6 +80,7 @@ use sc_bit::aiger::{
 };
 use sc_bit::flat::Serial;
 use sc_bit::origin::FlatScopes;
+use sc_logic::KernelPar;
 use sc_logic::inc::IncAig;
 use sc_logic::rwr::{from_inc, to_inc};
 use sc_logic::{BitNet, LocalLit, Obj, Reader, from_aig};
@@ -776,31 +777,6 @@ fn ir_lines(who: &str, ir: &BitIr, m: sc_bit::BModuleId, since: Option<&BitIr>) 
     let rows = ir.module_rows_bytes(m);
     println!("MEM {who} module_rows {} {}", rows.used, rows.cap);
     println!("MEM {who} ir_total {all} {copied}");
-}
-
-/// The parallel map of the open: the one of the kernel, on the pool the caller runs in.
-struct KernelPar;
-
-impl sc_bit::flat::Par for KernelPar {
-    fn map<R: Send, F: Fn(usize) -> R + Sync>(&self, n: usize, f: F) -> Vec<R> {
-        sc_kernel::rows::map_range(n, f)
-    }
-
-    fn parts_mut<T: Send, R: Send, F: Fn(usize, &mut [T]) -> R + Sync>(
-        &self,
-        data: &mut [T],
-        bounds: &[usize],
-        f: F,
-    ) -> Vec<R> {
-        let out: std::sync::Mutex<Vec<(usize, R)>> = std::sync::Mutex::new(Vec::new());
-        sc_kernel::rows::for_ranges_mut(data, bounds, |k, part| {
-            let r = f(k, part);
-            out.lock().unwrap().push((k, r));
-        });
-        let mut v = out.into_inner().unwrap();
-        v.sort_by_key(|e| e.0);
-        v.into_iter().map(|e| e.1).collect()
-    }
 }
 
 fn run_bitbody(file: &str) {

@@ -585,6 +585,41 @@ fn a_flipped_xor_complements_every_reader_and_slot_and_is_journalled_when_it_hol
     );
 }
 
+#[test]
+fn a_replacement_by_a_flipped_xor_names_the_row_and_the_roles_follow_both() {
+    // x = a ^ b is flipped; l = a & c is replaced by x: the readers of l read the row of x as it
+    // is, the other readers of x read its complement, and the role of l resolves through the flip
+    let mut ir = BitIr::new();
+    let m = ir.add_module("m");
+    let [a, b, c, d] = [0, 1, 2, 3].map(|i| ir.add_input(m, "i", i).unwrap());
+    let x = ir.xor(m, a, b, None).unwrap();
+    let l = ir.and(m, a, c, None).unwrap();
+    let o = ir.and(m, l, d, None).unwrap();
+    let h = ir.and(m, x, c, None).unwrap();
+    ir.add_output(m, "o", 0, o).unwrap();
+    ir.add_output(m, "h", 0, h).unwrap();
+    let r = DpRegionId::new(0);
+    ir.set_arith_ports(m, r, vec![(Role::Sum(0), l), (Role::Sum(1), x)]);
+    let (xn, ln) = (x.node().raw(), l.node().raw());
+    let batch = Batch {
+        replace: vec![(ln, xn << 1)],
+        self_flips: vec![xn],
+        ..Batch::default()
+    };
+    let before = {
+        let mut copy = ir.clone();
+        let (mut body, _) = BitBody::open(&mut copy, m, &Serial).unwrap();
+        body.apply(&Serial, &batch).unwrap();
+        assert_eq!(and_view(&body, o.node().raw()), [d.raw(), xn << 1]);
+        assert_eq!(and_view(&body, h.node().raw()), [c.raw(), xn << 1 | 1]);
+        body.commit().unwrap();
+        copy
+    };
+    let ports = before.arith_ports(m, r);
+    assert!(ports.contains(&(Role::Sum(0), x)), "{ports:?}");
+    assert!(ports.contains(&(Role::Sum(1), x.not())), "{ports:?}");
+}
+
 /// Everything an apply leaves in the session, at 1, 8 and 16 threads.
 fn apply_state_at<P: Par>(par: &P, seed: u64) -> (ApplyState, Vec<Vec<u32>>) {
     let (mut ir, m) = random_net(seed, 40, 52_000, 0);

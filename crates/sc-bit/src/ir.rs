@@ -31,7 +31,7 @@ mod units;
 mod uses;
 pub use body::{
     Applied, ApplyFaults, Batch, BitBody, BodyBytes, Committed, Counts, FanMode, NewGate, Opened,
-    Readers, State, View,
+    PassView, Readers, State, View,
 };
 #[cfg(test)]
 pub(crate) use body::{ApplyState, IdentKind, OpenFaults, OpenState};

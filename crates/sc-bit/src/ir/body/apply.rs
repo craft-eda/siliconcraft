@@ -63,7 +63,10 @@
 //!
 //! # Preconditions
 //!
-//! A replacement names a literal whose node is not itself replaced, killed or flipped (no chain);
+//! A replacement names a literal whose node is not itself replaced or killed (no chain); the literal
+//! names the row as the batch leaves it, so for a node that the batch flips the replaced readers
+//! read the row itself and only the other readers of the node are complemented (the roles of
+//! the replaced node resolve through the flip: the journal holds the flips first);
 //! a gate that is in `set_ops` holds the final operands of its row (they are not translated); an
 //! XOR whose operand is replaced by a complemented literal must be given its new operands and
 //! be flipped by the caller (an odd parity cannot be kept inside an XOR row). The apply refuses
@@ -146,6 +149,8 @@ pub struct ApplyFaults {
     pub slots_untranslated: bool,
     /// The result is not checked for a loop.
     pub no_loop_check: bool,
+    /// The role references stay on the replaced nodes instead of moving to the replacements.
+    pub roles_not_moved: bool,
 }
 
 /// Gates of the frontier that one task of the sweep takes.
@@ -191,6 +196,7 @@ struct BlockOut {
     touched: Vec<u32>,
     died: Vec<u32>,
     journal: Vec<Repl>,
+    flip_journal: Vec<Repl>,
     events: Vec<Event>,
     stale: Vec<(Key, u32)>,
     fresh: Vec<(Key, u32)>,
@@ -289,6 +295,11 @@ impl<B: BorrowMut<BitIr> + Sync, F: FanMode> BitBody<B, F> {
         self.write_blocks(par, &outs);
         let (slot_dirty, slot_events) = self.translate_slots(par, &maps, faults);
         let mut stale: Vec<(Key, u32)> = Vec::new();
+        // the self-flips come first: a replacement by a flipped node names the row as the
+        // batch leaves it, so the roles resolve the replacement before the flip
+        for o in &outs {
+            self.replaced.extend_from_slice(&o.flip_journal);
+        }
         for o in &outs {
             self.touched.extend_from_slice(&o.touched);
             self.died.extend_from_slice(&o.died);
@@ -300,7 +311,9 @@ impl<B: BorrowMut<BitIr> + Sync, F: FanMode> BitBody<B, F> {
         ev.extend(slot_events);
         ev.append(&mut events);
         self.slot_dirty.extend(slot_dirty);
-        self.move_role_references(&b.replace);
+        if !faults.roles_not_moved {
+            self.move_role_references(&b.replace);
+        }
         self.edits += b.replace.len() as u64;
         let swept = if faults.no_sweep {
             Swept::default()
@@ -414,7 +427,7 @@ impl<B: BorrowMut<BitIr> + Sync, F: FanMode> BitBody<B, F> {
             let n = new >> 1;
             if !self.is_gate_now(old) {
                 Some(format!("replace {old}: not a gate"))
-            } else if u64::from(n) >= total || in_rep(n) || in_flip(n) || in_kill(n) {
+            } else if u64::from(n) >= total || in_rep(n) || in_kill(n) {
                 Some(format!(
                     "replace {old}: the node of {new} is out of range or edited"
                 ))
@@ -569,7 +582,7 @@ impl<B: BorrowMut<BitIr> + Sync, F: FanMode> BitBody<B, F> {
             for &g in &b.self_flips[range(&b.self_flips)] {
                 if self.pins.contains_key(&g) {
                     let id = self.ident.get(g);
-                    out.journal.push(Repl {
+                    out.flip_journal.push(Repl {
                         old: id,
                         new: id,
                         compl: true,
