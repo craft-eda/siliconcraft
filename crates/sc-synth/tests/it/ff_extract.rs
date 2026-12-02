@@ -715,11 +715,42 @@ fn a_hold_entry_of_a_select_that_is_not_proved_exclusive_stays() {
         fault: ControlFault::OnehotUnproved,
         ..FfExtract::default()
     };
-    run_pass(&mut env(), &mut pass, &mut s, &WordRefinement).unwrap();
-    assert_eq!(
-        pass.counts.onehot_holds, 1,
-        "the fault splits an unproved select"
+    // The split of an unproved select fixes the `undef` of two bits set together: the run-time
+    // check of the split, which compares the `undef` bits too, finds it, where the check of the
+    // runner (a refinement) would let it pass.
+    let e = run_pass(&mut env(), &mut pass, &mut s, &WordRefinement).unwrap_err();
+    assert_eq!(e.code().as_str(), "SYN0137");
+    assert!(
+        e.message.contains("next state of register"),
+        "{}",
+        e.message
     );
+    assert!(s.ir.content_eq(&ir));
+}
+
+#[test]
+fn the_residual_select_of_a_split_with_entries_left_stays_a_proved_decode() {
+    // Four paths of a 2-bit selector, the hold among them: three entries are left, and the
+    // select of them must still be exclusive and total, or the verifier would only assume it
+    // one-hot (WRD0110) and the facts of `width_reduce` would be lost.
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, m, "clk", 1);
+    let s = input(&mut ir, m, "s", 2);
+    let data = [
+        input(&mut ir, m, "x", 4),
+        input(&mut ir, m, "y", 4),
+        input(&mut ir, m, "z", 4),
+    ];
+    let q = case_hold(&mut ir, m, clk, s, data);
+    output(&mut ir, m, "q", q);
+    let (out, counts, _) = take(&ir);
+    assert_eq!(counts.onehot_holds, 1);
+    let d = out.value_op(shape(&out, q).d);
+    assert_eq!(out.op_kind(d), OpKind::OnehotMux);
+    let sel = out.op_args(d)[0];
+    let decode = sc_word::select_decode_under(&out, sel, &[]);
+    assert!(decode.exclusive && decode.total, "{decode:?}");
 }
 
 /// `SplitMix64`.

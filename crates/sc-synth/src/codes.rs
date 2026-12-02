@@ -86,6 +86,8 @@ pub const SYN0134: Code = Code::note("SYN0134");
 pub const SYN0135: Code = Code::note("SYN0135");
 /// A module that stands for merged modules is not a boundary.
 pub const SYN0136: Code = Code::error("SYN0136");
+/// The split of the hold entries of a `onehot_mux` changed what a module shows.
+pub const SYN0137: Code = Code::error("SYN0137");
 /// A worker job of the logic optimisation failed.
 pub const SYN0201: Code = Code::error("SYN0201");
 /// A job result was not accepted: its gain is below the threshold.
@@ -745,6 +747,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0135,
         summary: "constants at the inputs of a shared module are not used",
         explanation: "With `hier.mode = shared` a module that stays shared (a block, a module that more than one place uses and that has `hier.share_min_gates` gates or more, or a module with a tri-state or `inout` port) is a boundary: no constant or equality crosses its ports. This note counts, for one such module, the input bits that every occurrence ties to the same constant, so the module keeps the logic that the constant would fold, and names the first of them. The count is read from the instance pins after the propagation: the bits that every instance of the module connects to the same constant. One note for each module with such bits. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0137,
+        summary: "the split of the hold entries of a onehot_mux changed what the module shows",
+        explanation: "Before it takes the controls, `ff_extract` splits the entry of a `onehot_mux` that is the register output off the data of the register, `mux(bit, q, onehot_mux(rest))`. The split is an equality: the value of every op that something reads is the same, `undef` bits included, so it is not a refinement of an `undef`. The pass checks it on random patterns, with all zeros and all ones, by the reference evaluator on the module before and after: the outputs, the operands of the latches, clock gates and instances, the next state of every register and the asynchronous reset signal and value. The message names the value and the pattern. The fault is in the pass, not in the design; the Word IR is left as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN0136,
@@ -1724,7 +1731,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1506,
         summary: "a pass test names a mutation that does not exist",
-        explanation: "A `MUTATE:` line of a pass test names a test-only fault of a pass: `fold.<fault>` for the compare rules of `canonicalise`, `width_reduce.<rule>` for the rules of `narrow` and `facts.<rule>` for its analysis, `dce.read_register` for `remove_unread`, `insert_ties.wrong_value` and `insert_ties.skip_load` for `insert_ties`, and `ff_extract.onehot_unproved`, `ff_extract.onehot_no_assumptions` and `ff_extract.onehot_total` for the hold entries of `ff_extract`. The name is none of them. The test fails before it runs. Severity: error.",
+        explanation: "A `MUTATE:` line of a pass test names a test-only fault of a pass: `fold.<fault>` for the compare rules of `canonicalise`, `width_reduce.<rule>` for the rules of `narrow` and `facts.<rule>` for its analysis, `dce.read_register` for `remove_unread`, `insert_ties.wrong_value` and `insert_ties.skip_load` for `insert_ties`, and `ff_extract.onehot_unproved`, `ff_extract.onehot_no_assumptions` `ff_extract.onehot_total`, `ff_extract.onehot_flip_hold`, `ff_extract.onehot_flip_reset` and `ff_extract.onehot_in_place` for the hold entries of `ff_extract`. The name is none of them. The test fails before it runs. Severity: error.",
     },
     CodeInfo {
         code: SYN1507,

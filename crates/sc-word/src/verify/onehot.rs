@@ -28,7 +28,7 @@ pub trait OneHotProver {
 }
 
 /// Decides constant selects: proved when exactly one bit is set, refuted otherwise. A select of
-/// decoded hits of one value (`decoded_hits`) is proved. Any other select is unknown.
+/// hits that decode as exclusive and total (`decode.rs`) is proved. Any other select is unknown.
 pub struct StructuralProver;
 
 impl OneHotProver for StructuralProver {
@@ -127,22 +127,12 @@ pub struct SelectDecode {
 }
 
 /// The decode of the select value `sel` (see `decode.rs`): whether its bits test one value
-/// against constants, so that at most one (`exclusive`) and at least one (`total`) is set. A
-/// select that is no such decode proves neither.
-#[must_use]
-pub fn select_decode(ir: &WordIr, sel: ValueId) -> SelectDecode {
-    let d = decode(&Values(ir), sel.raw());
-    SelectDecode {
-        exclusive: d.exclusive,
-        total: d.total,
-    }
-}
-
-/// [`select_decode`] for the points where each one-bit value of `assumed` has the paired
-/// boolean value. `exclusive` is as without the assumptions; `total` holds when no point that
-/// satisfies them sets no bit of the select, so a result that is read only under them can take
-/// the select as total. An assumption that is no decode of constants is dropped, which only
-/// loses precision.
+/// against constants, so that at most one (`exclusive`) and at least one (`total`) is set, for
+/// the points where each one-bit value of `assumed` has the paired boolean value (none: every
+/// point). `exclusive` does not read the assumptions; `total` holds when every point that
+/// satisfies them sets a bit, so a result that is read only under them can take the select as
+/// total. A select that is no such decode proves neither, and an assumption that is no decode of
+/// constants is dropped, which only loses precision.
 #[must_use]
 pub fn select_decode_under(ir: &WordIr, sel: ValueId, assumed: &[(ValueId, bool)]) -> SelectDecode {
     let assumed: Vec<(u32, bool)> = assumed.iter().map(|(v, t)| (v.raw(), *t)).collect();

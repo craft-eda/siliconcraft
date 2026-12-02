@@ -16,7 +16,8 @@ use sc_kernel::Job;
 use sc_sat::{BatSolver, Budget};
 use sc_synth::{LowerOpts, lower};
 use sc_word::{
-    Bits, Evaluator, OpId, OpKind, OpSpec, Pred, StrId, ValueId, WModuleId, WordIr, refines,
+    Bits, Evaluator, OpId, OpKind, OpSpec, Pred, ResetKind, StrId, ValueId, WModuleId, WordIr,
+    refines,
 };
 
 use super::fixture::{libs, match_lib};
@@ -163,10 +164,16 @@ pub struct Copy {
     pub map: std::collections::BTreeMap<u32, ValueId>,
 }
 
-/// A register is a free input `reg_<name>` (its output) with the output `next_<name>` that is
-/// `en ? d : q`, so a case with state is compared as its next-state function. A reset is not
-/// part of it: the cases of the controls of a register hold their reset in the text of the
-/// register and are compared by the pass check. Gives the registers of `all`.
+/// A register is a free input `reg_<name>` (its output) with the output `next_<name>`, its next
+/// state as `sc_word::reg_next` has it: the data, held by the enable, under a synchronous reset
+/// (which acts only while the enable is 1 for a reset under the enable). An asynchronous reset
+/// is not part of the next state: its signal and value are the outputs `arst_<name>` and
+/// `arstv_<name>`. So a case with state is compared as its next-state function and its
+/// asynchronous reset. Gives the registers of `all`.
+///
+/// # Panics
+/// On a register whose flags the verifier would refuse: the oracle models every kind that is
+/// legal and refuses the rest.
 fn reg_inputs(
     ir: &WordIr,
     b: &mut B,
@@ -179,6 +186,11 @@ fn reg_inputs(
         .filter(|o| ir.op_kind(*o) == OpKind::Reg)
         .collect();
     for r in &regs {
+        assert!(
+            ir.reg_shape(*r).is_some(),
+            "the oracle does not model the flags of register {}: they are not a legal combination",
+            reg_name(ir, *r)
+        );
         let w = ir.value_width(value(ir, *r));
         let q = b.input(&format!("reg_{}", reg_name(ir, *r)), w);
         map.insert(value(ir, *r).raw(), q);
@@ -186,7 +198,7 @@ fn reg_inputs(
     regs
 }
 
-/// The outputs `next_<name>` of the registers `regs`, once their operands are copied.
+/// The outputs of the registers `regs` (see [`reg_inputs`]), once their operands are copied.
 fn reg_outputs(
     ir: &WordIr,
     b: &mut B,
@@ -194,15 +206,33 @@ fn reg_outputs(
     regs: &[OpId],
 ) {
     for r in regs {
+        let shape = ir.reg_shape(*r).unwrap();
         let args = ir.op_args(*r);
+        let name = reg_name(ir, *r);
         let q = map[&value(ir, *r).raw()];
         let d = map[&args[1].raw()];
-        let next = if ir.reg_shape(*r).is_some_and(|s| s.enable) {
-            b.mux(map[&args[2].raw()], d, q)
-        } else {
-            d
+        let en = shape.enable.then(|| map[&args[2].raw()]);
+        let at = 2 + usize::from(shape.enable);
+        let reset = shape
+            .reset
+            .map(|k| (k, map[&args[at].raw()], map[&args[at + 1].raw()]));
+        let hold = |b: &mut B, x: ValueId| en.map_or(x, |e| b.mux(e, x, q));
+        let next = match reset {
+            None | Some((ResetKind::Async, _, _)) => hold(b, d),
+            Some((ResetKind::Sync, r, v)) => {
+                let enabled = hold(b, d);
+                b.mux(r, v, enabled)
+            }
+            Some((ResetKind::SyncEn, r, v)) => {
+                let loaded = b.mux(r, v, d);
+                hold(b, loaded)
+            }
         };
-        b.out(&format!("next_{}", reg_name(ir, *r)), next);
+        b.out(&format!("next_{name}"), next);
+        if let Some((ResetKind::Async, r, v)) = reset {
+            b.out(&format!("arst_{name}"), r);
+            b.out(&format!("arstv_{name}"), v);
+        }
     }
 }
 

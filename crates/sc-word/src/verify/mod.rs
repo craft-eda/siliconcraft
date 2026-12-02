@@ -25,9 +25,7 @@ mod onehot;
 mod stage;
 mod wires;
 
-pub use onehot::{
-    OneHot, OneHotProver, SelectDecode, StructuralProver, select_decode, select_decode_under,
-};
+pub use onehot::{OneHot, OneHotProver, SelectDecode, StructuralProver, select_decode_under};
 pub use stage::{Stage, check_stage, check_undef_single_use};
 
 /// What the verifier uses.

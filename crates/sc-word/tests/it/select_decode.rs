@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used, reason = "a test panics on failure")]
 
 use sc_db::Db;
-use sc_word::{SelectDecode, ValueId, WordIr, parse, select_decode, select_decode_under};
+use sc_word::{SelectDecode, ValueId, WordIr, parse, select_decode_under};
 
 /// `a` is two bits; `%5`, `%6`, `%7`, `%14` are the hits of the values 0, 1, 2, 3.
 /// `%10` is the select of a `case` over 0 with the else (the default is bit 1), `%16` the
@@ -54,18 +54,14 @@ fn under(sel: u32, assumed: &[(u32, bool)]) -> SelectDecode {
 fn without_assumptions_it_is_the_plain_decode() {
     let ir = ir();
     assert_eq!(
-        select_decode(&ir, v(10)),
+        select_decode_under(&ir, v(10), &[]),
         SelectDecode {
             exclusive: true,
             total: false
         }
     );
     assert_eq!(
-        select_decode_under(&ir, v(10), &[]),
-        select_decode(&ir, v(10))
-    );
-    assert_eq!(
-        select_decode(&ir, v(16)),
+        select_decode_under(&ir, v(16), &[]),
         SelectDecode {
             exclusive: true,
             total: false

@@ -429,6 +429,12 @@ pub enum ControlFault {
     OnehotNoAssumptions,
     /// The select of a hold entry is taken as total whatever the conditions say.
     OnehotTotal,
+    /// The enable of a hold above the entry is assumed with the other value.
+    OnehotFlipHold,
+    /// The reset branch above the entry is assumed with the other value.
+    OnehotFlipReset,
+    /// A multiplexer of the path is edited in place even when another op reads it.
+    OnehotInPlace,
 }
 
 /// [`take_controls_with`] with a fault of the pass, for the tests.
@@ -444,13 +450,26 @@ pub fn take_controls_faulted(
     let mut counts = ControlCounts::default();
     let mut notes = Vec::new();
     // A hold entry of a `onehot_mux` becomes the hold arm of a `mux`. The checks below read
-    // the module as it is after that rewrite on both sides; the rewrite itself is an exact
-    // refinement that the runner of the pass checks against the input of the pass.
+    // the module as it is after that rewrite on both sides; the rewrite itself is checked
+    // below as an equality of what each module shows, `undef` included.
     let mut split = word.clone();
+    let mut split_modules = Vec::new();
     for m in word.modules() {
         if !word.is_library(m) {
-            counts.onehot_holds += onehot::normalise_module(&mut split, m, fault)?;
+            let n = onehot::normalise_module(&mut split, m, fault)?;
+            counts.onehot_holds += n;
+            if n > 0 {
+                split_modules.push(m);
+            }
         }
+    }
+    // The split is an equality, with `undef` kept: nothing else checks that at run time, since
+    // the checks below read the module after the split on both sides.
+    {
+        let (before, after): (&WordIr, &WordIr) = (word, &split);
+        sc_kernel::try_map(&split_modules, |_, m| {
+            onehot::verify_splits(before, after, *m)
+        })?;
     }
     let word = &split;
     let mut ir = word.clone();
@@ -1155,7 +1174,7 @@ impl FfExtract {
     )
     .with_parts(&[Fact::Word], &[Fact::Word])
     .with_knobs(&["synth", "run.self_check"])
-    .with_codes(&["SYN0114", "SYN0115", "SYN0116", "SYN0117", "SYN0118", "SYN0119"])
+    .with_codes(&["SYN0114", "SYN0115", "SYN0116", "SYN0117", "SYN0118", "SYN0119", "SYN0137"])
     .with_facts(&[Fact::Word], &[], &[])
     .with_check(CheckKind::Output {
         by: OutputBy::Simulate {
