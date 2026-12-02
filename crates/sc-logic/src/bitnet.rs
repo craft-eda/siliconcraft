@@ -473,6 +473,14 @@ impl<B: BorrowMut<BitIr>> Storage for BitNet<B> {
         self.body.pinned(id)
     }
 
+    fn pinned_nodes(&self) -> Vec<u32> {
+        self.body
+            .role_holders()
+            .into_iter()
+            .map(|(l, _)| l)
+            .collect()
+    }
+
     #[inline]
     fn tag(&self, id: u32) -> u32 {
         self.body.tag(id)

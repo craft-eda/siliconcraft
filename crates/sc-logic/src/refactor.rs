@@ -248,7 +248,10 @@ impl Rf {
     fn run(&mut self) {
         let n_ids = self.aig.num_ids();
         for id in 0..n_ids {
-            if !self.aig.is_and(id) || self.aig.num_fanouts(id) > FANOUT_LIMIT {
+            if !self.aig.is_and(id)
+                || self.aig.num_fanouts(id) > FANOUT_LIMIT
+                || dec::skips_root(&self.aig, id)
+            {
                 continue;
             }
             let Some(found) = self.best_for(id) else {

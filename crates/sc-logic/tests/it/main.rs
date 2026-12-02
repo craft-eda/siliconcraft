@@ -28,6 +28,7 @@ mod odd_xor;
 mod par_sweep;
 mod parity;
 mod pins;
+mod ports_roles;
 mod recipe;
 mod recipe_time;
 mod refactor;

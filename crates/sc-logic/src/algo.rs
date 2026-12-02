@@ -28,7 +28,7 @@ pub mod aigpkg;
 
 use crate::net::Kind;
 use crate::network::{LocalLit, OutSlot, Reader};
-use crate::storage::{Obj, Prov, Special, Storage};
+use crate::storage::{Obj, Prov, Special, Storage, is_input_node, row_fanins};
 use crate::strash::StrashKey;
 
 fn sorted(a: LocalLit, b: LocalLit) -> (LocalLit, LocalLit) {
@@ -73,7 +73,7 @@ fn key_of<S: Storage + ?Sized>(s: &S, id: u32, f: [LocalLit; 2]) -> StrashKey {
 pub(crate) fn note_operands<S: Storage + ?Sized>(s: &mut S, id: u32, f: [LocalLit; 2]) {
     if s.aux().topo
         && f.iter()
-            .any(|l| l.node() > id && !s.is_ci_or_const(l.node()))
+            .any(|l| l.node() > id && !is_input_node(s, l.node()))
     {
         s.aux_mut().topo = false;
     }
@@ -177,9 +177,22 @@ pub trait AigOps: Storage {
     /// the same).
     fn dfs_each<F: FnMut(u32, [LocalLit; 2])>(&self, mut visit: F) {
         let mut seen = vec![false; self.num_ids() as usize];
+        let roots: Vec<u32> = (0..self.num_outputs())
+            .map(|k| self.output(k).node())
+            .collect();
+        self.dfs_from(&roots, &mut seen, &mut visit);
+    }
+
+    /// The walk of [`AigOps::dfs_each`] from `roots` in turn, with the `seen` marks of the caller,
+    /// so a second walk lists only what the first did not.
+    fn dfs_from<F: FnMut(u32, [LocalLit; 2])>(
+        &self,
+        roots: &[u32],
+        seen: &mut [bool],
+        visit: &mut F,
+    ) {
         let mut stack: Vec<(u32, bool)> = Vec::new();
-        for k in 0..self.num_outputs() {
-            let root = self.output(k).node();
+        for &root in roots {
             stack.push((root, false));
             while let Some((n, done)) = stack.pop() {
                 if let Some(f) = self.fanins(n) {
@@ -219,7 +232,7 @@ pub trait AigOps: Storage {
     /// readers. The walk starts at the inputs, never at the constant, and does not enter an
     /// output, so a node that no input reaches is not listed (ABC leaves its reverse level at 0).
     /// A gate that is not an AND (an XOR row of a session) is walked through, so the nodes it
-    /// feeds are reached, and listed; the caller skips what is not an AND.
+    /// feeds are reached, and listed; the caller takes the gate rows.
     ///
     /// Source: `Abc_NtkDfsReverse` and `Abc_NtkDfsReverse_rec`, `src/base/abc/abcDfs.c`, and
     /// `Abc_NtkStartReverseLevels`, `src/base/abci/abcTiming.c`, `YosysHQ/abc` at
@@ -283,7 +296,7 @@ pub trait AigOps: Storage {
         if self.aux().topo {
             // ids are topological: the reverse order visits readers first
             for id in (0..self.num_ids()).rev() {
-                if self.is_and(id) {
+                if row_fanins(self, id).is_some() {
                     let r = self.rlevel_new(id);
                     self.aux_mut().rlevel[id as usize] = r;
                 }
@@ -292,7 +305,7 @@ pub trait AigOps: Storage {
             // a node can read a node with a greater id: the order of `Abc_NtkDfsReverse`
             self.aux_mut().reverse_fallbacks += 1;
             for id in self.dfs_reverse() {
-                if self.is_and(id) {
+                if row_fanins(self, id).is_some() {
                     let r = self.rlevel_new(id);
                     self.aux_mut().rlevel[id as usize] = r;
                 }
@@ -330,7 +343,9 @@ pub trait AigOps: Storage {
     /// `Abc_NtkReassignIds`, in place: the constant, the inputs, then the nodes the outputs read
     /// in depth-first order get ids in that order ([`Storage::permute`] moves them). The fanins
     /// of a node are swapped when the new ids are not in order (`Abc_AigRehash`), the lists of
-    /// fanouts keep their order, and the table is built again. Nodes no output reads are dropped;
+    /// fanouts keep their order, and the table is built again. The walk then starts at the nodes a
+    /// role holds ([`Storage::pinned_nodes`], in pin order), so an unread pinned node keeps an id.
+    /// Nodes no output and no role reads are dropped;
     /// marks, traversal ids and the nodes taken out of the table are forgotten.
     fn renumber(&mut self) {
         let mut new_of = vec![u32::MAX; self.num_ids() as usize];
@@ -339,9 +354,23 @@ pub trait AigOps: Storage {
             new_of[self.input_node(i) as usize] = 1 + i;
         }
         let mut next = 1 + self.num_inputs();
-        for n in self.dfs() {
+        let mut number = |n: u32, _: [LocalLit; 2]| {
             new_of[n as usize] = next;
             next += 1;
+        };
+        let mut seen = vec![false; self.num_ids() as usize];
+        let outs: Vec<u32> = (0..self.num_outputs())
+            .map(|k| self.output(k).node())
+            .collect();
+        self.dfs_from(&outs, &mut seen, &mut number);
+        // a node that a role holds keeps its id with the cone it reads, even when nothing reads it
+        if !self.aux().faults.renumber_drops_pins {
+            let pins: Vec<u32> = self
+                .pinned_nodes()
+                .into_iter()
+                .filter(|&n| self.is_live(n))
+                .collect();
+            self.dfs_from(&pins, &mut seen, &mut number);
         }
         self.permute(&new_of, next);
     }
@@ -468,7 +497,7 @@ fn replace_int<S: Edit + ?Sized>(s: &mut S, old: u32, new: LocalLit, update_leve
                 let d = s.output(slot.0);
                 let f1 = new.node();
                 let reverse = s.aux().reverse;
-                let ci = s.is_ci_or_const(f1);
+                let ci = is_input_node(s, f1);
                 let aux = s.aux_mut();
                 if aux.mark_b[f1 as usize] {
                     aux.mark_b[f1 as usize] = false;
@@ -650,7 +679,7 @@ fn update_level_int<S: Storage + ?Sized>(s: &mut S) {
                 let Reader::Gate(fo) = Reader::unpack(p) else {
                     continue;
                 };
-                let Obj::And(f) = s.obj(fo) else {
+                let Some(f) = row_fanins(s, fo) else {
                     continue;
                 };
                 let new = 1 + s.level(f[0].node()).max(s.level(f[1].node()));
@@ -680,12 +709,12 @@ fn update_level_r_int<S: Storage + ?Sized>(s: &mut S) {
         let row = std::mem::take(&mut s.aux_mut().levels_b[at]);
         for id in row.into_iter().flatten() {
             s.aux_mut().mark_b[id as usize] = false;
-            let Obj::And(f) = s.obj(id) else {
+            let Some(f) = row_fanins(s, id) else {
                 continue;
             };
             for fin in f {
                 let n = fin.node();
-                if s.is_ci_or_const(n) {
+                if is_input_node(s, n) {
                     continue;
                 }
                 let new = 1 + s
@@ -723,7 +752,8 @@ fn deref_label<S: Storage + ?Sized>(s: &mut S, id: u32, touched: &mut Vec<u32>) 
         let n = fin.node();
         s.aux_mut().delta[n as usize] -= 1;
         touched.push(n);
-        if s.refs(n) == 0 {
+        // a pinned node stays whatever its references: it is not freed with the cone
+        if s.refs(n) == 0 && (s.aux().faults.pins_not_counted || !is_pinned(s, n)) {
             count += deref_label(s, n, touched);
         }
     }

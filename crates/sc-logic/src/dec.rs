@@ -8,7 +8,31 @@
 
 use crate::algo::AigOps;
 use crate::network::LocalLit;
-use crate::storage::{Prov, Storage};
+use crate::storage::{Prov, Storage, is_input_node};
+
+/// Whether the root loops of the node ports pass over `id`: a node that nothing reads and a role
+/// holds. A replacement would only delete the cone it reads and move the role (`replace` has no
+/// reader to change), so the node is no root. Without roles (`IncAig`) it is never true.
+#[must_use]
+pub fn skips_root<S: Storage>(aig: &S, id: u32) -> bool {
+    aig.num_fanouts(id) == 0 && aig.pinned(id) && !aig.aux().faults.visit_unread_roots
+}
+
+/// Whether `node` may take the place of `root`: a root that holds a role is not replaced by a
+/// node outside its region tag (the role would move into another region). The constant and the
+/// inputs are in no region, so they may take over. Without roles (`IncAig`) it is always true.
+///
+/// The limit of the rule: it is asked where a root is replaced by a chosen node. A fold inside
+/// the cascade of `replace` (for example `L & 1` becoming `L`) can still move a role to a node of
+/// another region; that follows from the function and is not refused.
+#[must_use]
+pub fn may_take_over<S: Storage>(aig: &S, root: u32, node: u32) -> bool {
+    node == 0
+        || is_input_node(aig, node)
+        || !aig.pinned(root)
+        || aig.tag(node) == aig.tag(root)
+        || aig.aux().faults.pinned_root_across_tags
+}
 
 /// The shape of a decomposition graph. Nodes are numbered leaves first (`0..num_leaves`), then
 /// the AND nodes in creation order. An edge is a node and a complement bit.
@@ -52,8 +76,12 @@ pub fn count_new_level<G: DecShape, S: Storage>(
     node_max: i64,
     level_max: i64,
 ) -> Option<(i64, i64)> {
-    if g.is_const() || g.root().0 < g.num_leaves() {
+    if g.is_const() {
         return Some((0, 0));
+    }
+    if g.root().0 < g.num_leaves() {
+        // the root is replaced by a leaf
+        return may_take_over(aig, root, leaves[g.root().0].node()).then_some((0, 0));
     }
     // Gates are looked up in the tag of the root: an equal gate of another region is not reused.
     let tag = if aig.aux().faults.build_in_tag0 {
@@ -101,6 +129,12 @@ pub fn count_new_level<G: DecShape, S: Storage>(
             return None;
         }
         rows[nl + k] = (and, new_level);
+    }
+    // the root of the graph is a node that exists: it takes the place of the root
+    if let Some(l) = rows[g.root().0].0
+        && !may_take_over(aig, root, l.node())
+    {
+        return None;
     }
     Some((counter, rows[g.root().0].1))
 }

@@ -106,6 +106,23 @@ pub struct Faults {
     /// [`crate::dec::count_new`] and [`crate::dec::build`] look up and make gates in tag 0 instead
     /// of the tag of the root.
     pub build_in_tag0: bool,
+    /// [`crate::algo::Edit::mffc_label`] counts and frees a pinned fanin whose references drop to
+    /// 0, as if no role held it.
+    pub pins_not_counted: bool,
+    /// [`crate::algo::AigOps::renumber`] numbers only the cone of the outputs, so an unread
+    /// pinned node is dropped with its role.
+    pub renumber_drops_pins: bool,
+    /// The root loops of the node ports visit a pinned node that nothing reads
+    /// ([`crate::dec::skips_root`] says no).
+    pub visit_unread_roots: bool,
+    /// [`crate::dec::may_take_over`] lets a node of another region tag take over a root that holds
+    /// a role.
+    pub pinned_root_across_tags: bool,
+    /// An XOR row is an input of the level rules, as before it was a gate there: the check of the
+    /// `topo` flag ([`Storage::topological_in`], `note_operands`), the reverse levels
+    /// ([`crate::algo::AigOps::start_reverse_levels`]) and the update of the levels and reverse
+    /// levels in `replace` leave it out.
+    pub xor_levels_stale: bool,
 }
 
 /// The state the algorithms keep for each node and between calls: levels, reverse levels, the
@@ -281,6 +298,22 @@ impl Aux {
     }
 }
 
+/// The fanins of the gate row `id`: an AND node, or an XOR row of a session (an input of the AND
+/// view that still reads its operands). Under [`Faults::xor_levels_stale`] only the AND nodes.
+pub(crate) fn row_fanins<S: Storage + ?Sized>(s: &S, id: u32) -> Option<[LocalLit; 2]> {
+    match s.obj(id) {
+        Obj::And(f) => Some(f),
+        Obj::Input if !s.aux().faults.xor_levels_stale => s.gate_of(id).map(|g| g.fanins),
+        _ => None,
+    }
+}
+
+/// Whether `n` is an input of the level rules: the constant or an input that is no gate row.
+/// Exactly the XOR rows are not (a buffer, a floating or a dead node keep their treatment).
+pub(crate) fn is_input_node<S: Storage + ?Sized>(s: &S, n: u32) -> bool {
+    s.is_ci_or_const(n) && (s.aux().faults.xor_levels_stale || s.gate_of(n).is_none())
+}
+
 /// The storage of a mutable AIG. A `Storage` is also a [`Network`](crate::Network) (the reads),
 /// [`Fanouts`] (readers and levels) and [`Hashed`] (the table of the gates); this trait adds the
 /// writes. The algorithms of [`crate::algo`] are written over it and nothing else.
@@ -409,12 +442,18 @@ pub trait Storage: Fanouts + Hashed {
     /// or have a lower id: the check behind [`Aux::topo`]. A range can be checked on its own, so
     /// a storage can check blocks of ids in parallel.
     fn topological_in(&self, lo: u32, hi: u32) -> bool {
-        (lo..hi.min(self.num_ids())).all(|id| match self.obj(id) {
-            Obj::And(f) => f
+        (lo..hi.min(self.num_ids())).all(|id| match row_fanins(self, id) {
+            Some(f) => f
                 .iter()
-                .all(|l| l.node() < id || self.is_ci_or_const(l.node())),
-            _ => true,
+                .all(|l| l.node() < id || is_input_node(self, l.node())),
+            None => true,
         })
+    }
+
+    /// The nodes that hold a role, in the order of their ids (the order of the pins). A storage
+    /// without roles has none.
+    fn pinned_nodes(&self) -> Vec<u32> {
+        Vec::new()
     }
 
     /// The fanins of `id` when it is a live AND node: the AND view of the network. An XOR row of

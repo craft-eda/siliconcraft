@@ -529,7 +529,7 @@ impl Rw<'_> {
             if !self.aig.is_and(id) {
                 continue;
             }
-            if self.aig.num_fanouts(id) > 1000 {
+            if self.aig.num_fanouts(id) > 1000 || dec::skips_root(&self.aig, id) {
                 continue;
             }
             let Some(best) = self.best_for(id) else {

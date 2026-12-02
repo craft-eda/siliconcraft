@@ -25,7 +25,7 @@
 //! form that is found saves at least one node (the tries stop before they could save none).
 
 use crate::cut::reconv_cut;
-use crate::dec::{DecShape, build};
+use crate::dec::{self, DecShape, build};
 use crate::inc::IncAig;
 use crate::net::{NetError, Xag};
 use crate::network::LocalLit;
@@ -657,7 +657,7 @@ pub fn resub_net(mut aig: IncAig, params: ResubParams) -> Result<(IncAig, ResubS
     let mut marks = Marks::new();
     let n_ids = aig.num_ids();
     for id in 0..n_ids {
-        if !aig.is_and(id) || aig.num_fanouts(id) > NODE_FANOUT_MAX {
+        if !aig.is_and(id) || aig.num_fanouts(id) > NODE_FANOUT_MAX || dec::skips_root(&aig, id) {
             continue;
         }
         let Some(leaves) = reconv_cut(&aig, id, k, 100_000) else {
@@ -714,6 +714,14 @@ pub fn resub_net(mut aig: IncAig, params: ResubParams) -> Result<(IncAig, ResubS
             .iter()
             .map(|&n| LocalLit::new(n, false))
             .collect();
+        // a root that holds a role is not replaced by a divisor of another region
+        let (r, _) = graph.root();
+        if !graph.is_const()
+            && r < graph.num_leaves()
+            && !dec::may_take_over(&aig, id, lits[r].node())
+        {
+            continue;
+        }
         let prov = aig.prov(id);
         let new = build(&mut aig, &graph, &lits, false, prov);
         aig.replace(id, new, params.update_level);
