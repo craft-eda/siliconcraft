@@ -74,12 +74,25 @@ pub struct Prov {
 /// Faults for the tests of the invariants of the edits: a test turns one on and sees its checks
 /// fail. All are off by default; each costs one read of a flag where it is checked.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each fault is its own independent switch of the tests"
+)]
 pub struct Faults {
     /// A node that holds a role reference ([`Storage::pinned`]) is deleted like any other (only the
     /// guards of the delete paths are off; the references still move with a replacement).
     pub ignore_pins: bool,
     /// A replacement leaves the role references on the old node (`note_replace` of a session).
     pub pins_not_moved: bool,
+    /// `replace` leaves the readers that are not ANDs (XOR rows) as they are, as before
+    /// [`Storage::replace_in_other`].
+    pub xor_readers_skipped: bool,
+    /// An XOR reader that hits a gate in the table takes the gate without the complement of the
+    /// fold ([`Storage::replace_in_other`]).
+    pub xor_hit_flip_lost: bool,
+    /// An XOR reader whose new key is not in the table and has a complement gets a fresh row
+    /// without that complement ([`Storage::replace_in_other`]).
+    pub xor_fresh_flip_lost: bool,
 }
 
 /// The state the algorithms keep for each node and between calls: levels, reverse levels, the
@@ -349,6 +362,26 @@ pub trait Storage: Fanouts + Hashed {
     /// arithmetic regions and counts the edit; the default does nothing.
     #[inline]
     fn note_replace(&mut self, _old: u32, _new: LocalLit) {}
+
+    /// The replacement of `old` by `new` in the reader `fo` of `old` that is not an AND (an XOR
+    /// row of a session on the Bit IR); `replace` calls it for every such reader, with the
+    /// operand of `fo` that is `old` still in place. It is the analogue of mockturtle
+    /// `xag_network::replace_in_node` under `substitute_node` (`include/mockturtle/networks/xag.hpp`,
+    /// `a3f817de`), with the normalisation of the complements of `create_xor`: the gate takes the
+    /// new operand and the parity of the complements moves to its output. The answer is the entry
+    /// `(fo, literal)` for the replacement stack of `replace` (`fo` keeps its function until it is
+    /// popped, so no entry waits for a row that changed), or `None` when `fo` was changed in
+    /// place (no complement) or is not a reader this storage handles:
+    /// - the gate over the new operands is in the table as `h` (with the complement `c`): `h ^ c`;
+    /// - the operands are equal or a constant: `const ^ c`, the value the XOR folds to;
+    /// - the gate is not in the table and has a complement `c`: a fresh row `r` is made and
+    ///   hashed, `r ^ c`.
+    ///
+    /// The default handles nothing.
+    #[inline]
+    fn replace_in_other(&mut self, _fo: u32, _old: u32, _new: LocalLit) -> Option<(u32, LocalLit)> {
+        None
+    }
 
     /// Whether `id` holds a reference that is not a reader: a role of an arithmetic region
     /// names it. No edit of the network deletes a pinned node: the delete paths leave it (and the

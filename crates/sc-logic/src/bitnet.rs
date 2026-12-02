@@ -21,6 +21,7 @@
 use std::borrow::BorrowMut;
 
 use sc_api::diag::Diagnostic;
+use sc_bit::fan::pack_gate;
 use sc_bit::flat::Par;
 use sc_bit::{BIT0101, BModuleId, BitBody, BitIr, Committed, State, View};
 
@@ -29,7 +30,7 @@ use crate::inc::IncAig;
 use crate::net::{Gate, Kind};
 use crate::network::{Fanouts, Hashed, LocalLit, Network, OutSlot, Reader, Readers};
 use crate::storage::{Aux, Faults, Obj, Prov, Special, Storage};
-use crate::strash::StrashKey;
+use crate::strash::{Fold, StrashKey, fold_xor};
 
 /// What [`BitNet::open`] did to the duplicates it found.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -468,6 +469,67 @@ impl<B: BorrowMut<BitIr>> Storage for BitNet<B> {
     fn note_replace(&mut self, old: u32, new: LocalLit) {
         let move_pins = !self.aux.faults.pins_not_moved;
         self.body.note_replace_pins(old, raw(new), move_pins);
+    }
+
+    fn replace_in_other(&mut self, fo: u32, old: u32, new: LocalLit) -> Option<(u32, LocalLit)> {
+        let View::Xor(f) = self.body.view(fo) else {
+            return None;
+        };
+        let tag = self.body.tag(fo);
+        // the operands of an XOR row are uncomplemented: the new operand takes the place of `old`
+        let i = usize::from(f[1] >> 1 == old);
+        let (a, b) = (new.not_if(f[i] & 1 == 1), lit(f[i ^ 1]));
+        let (key, flip) = match fold_xor(a, b, tag) {
+            Fold::Lit(l) => return Some((fo, l)),
+            Fold::Gate { key, flip } => (key, flip),
+        };
+        let k = key.raw();
+        let faults = self.aux.faults;
+        // `old` is not a hit: it is being replaced, so the function of its key is not the one of
+        // the new gate
+        if let Some(h) = self.body.table_get(&k).filter(|&h| h != old) {
+            let c = flip && !faults.xor_hit_flip_lost;
+            return Some((fo, LocalLit::new(h, c)));
+        }
+        let ops = key.fanins();
+        if flip {
+            // `fo` keeps its function until it is replaced: the gate with the complement is a
+            // fresh row that the readers of `fo` take (no entry waits for a row that changed)
+            let prov = Prov {
+                tag,
+                origin: self.body.origin(fo),
+            };
+            let row = self.push_gate(Kind::Xor, ops, prov);
+            if row == 0 {
+                // the session is full: the commit refuses it (`BIT0002`)
+                return None;
+            }
+            for l in ops {
+                self.body.reader_push(l.node(), pack_gate(row));
+            }
+            self.body.table_insert(k, row);
+            let [p0, p1] = ops;
+            let level = 1 + self.level(p0.node()).max(self.level(p1.node()));
+            let phase = self.phase_real(p0) ^ self.phase_real(p1);
+            self.aux.level[row as usize] = level;
+            self.aux.phase[row as usize] = phase;
+            let c = !faults.xor_fresh_flip_lost;
+            return Some((fo, LocalLit::new(row, c)));
+        }
+        // no complement: `fo` is the new gate, changed in place
+        let cur = StrashKey::xor(lit(f[0]), lit(f[1]), tag).0.raw();
+        if self.body.table_get(&cur) == Some(fo) {
+            self.body.table_remove(&cur);
+        }
+        for x in f {
+            self.body.reader_remove(x >> 1, pack_gate(fo));
+        }
+        self.body.set_fanins(fo, ops.map(raw));
+        for l in ops {
+            self.body.reader_push(l.node(), pack_gate(fo));
+        }
+        self.body.table_insert(k, fo);
+        None
     }
 
     fn permute(&mut self, new_of: &[u32], bound: u32) {

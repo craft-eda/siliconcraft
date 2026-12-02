@@ -361,6 +361,9 @@ pub trait Edit: AigOps {
         while let Some(o) = self.aux_mut().stack_old.pop() {
             let n = self.aux_mut().stack_new.pop().unwrap_or(LocalLit::FALSE);
             if self.num_fanouts(o) == 0 {
+                delete_xor(self, o);
+                // a fresh row made for it that nothing reads now goes too
+                delete_xor(self, n.node());
                 continue;
             }
             replace_int(self, o, n, update_level);
@@ -396,6 +399,7 @@ pub trait Edit: AigOps {
             return;
         }
         let Obj::And(f) = self.obj(id) else {
+            delete_xor(self, id);
             return;
         };
         table_delete(self, id);
@@ -415,8 +419,13 @@ pub trait Edit: AigOps {
         self.set_state(id, Special::Dead);
         for fin in f {
             let n = fin.node();
-            if self.is_and(n) && self.num_fanouts(n) == 0 {
-                self.delete_node(n);
+            if self.num_fanouts(n) == 0 {
+                if self.is_and(n) {
+                    self.delete_node(n);
+                } else {
+                    // an XOR row that lost its last reader goes too
+                    delete_xor(self, n);
+                }
             }
         }
     }
@@ -481,6 +490,17 @@ fn replace_int<S: Edit + ?Sized>(s: &mut S, old: u32, new: LocalLit, update_leve
             Reader::Gate(g) => g,
         };
         let Obj::And(f) = s.obj(fo) else {
+            if s.aux().faults.xor_readers_skipped {
+                continue;
+            }
+            if let Some((t, l)) = s.replace_in_other(fo, old, new) {
+                // `fo` is replaced in turn; it keeps its function until then
+                let aux = s.aux_mut();
+                aux.stack_old.push(t);
+                aux.stack_new.push(l);
+            } else {
+                relevel_xor(s, fo, new.node(), update_level);
+            }
             continue;
         };
         let i = usize::from(f[1].node() == old);
@@ -531,6 +551,86 @@ fn replace_int<S: Edit + ?Sized>(s: &mut S, old: u32, new: LocalLit, update_leve
     }
     if s.num_fanouts(old) == 0 {
         s.delete_node(old);
+    }
+}
+
+/// An XOR row that was changed in place by [`Storage::replace_in_other`] (it now reads
+/// `new_node`): its level and phase, and the worklists, as for an AND changed in place.
+fn relevel_xor<S: Storage + ?Sized>(s: &mut S, fo: u32, new_node: u32, update_level: bool) {
+    let Some(g) = s.gate_of(fo) else {
+        return;
+    };
+    if g.kind != Kind::Xor || !g.fanins.iter().any(|l| l.node() == new_node) {
+        return;
+    }
+    note_operands(s, fo, g.fanins);
+    let aux = s.aux_mut();
+    if aux.mark_a[fo as usize] {
+        aux.mark_a[fo as usize] = false;
+        remove_level(&mut aux.levels_a, aux.level[fo as usize], fo);
+    }
+    if aux.mark_b[fo as usize] {
+        aux.mark_b[fo as usize] = false;
+        remove_level(&mut aux.levels_b, aux.rlevel[fo as usize], fo);
+    }
+    aux.unhashed.push(fo);
+    let [p0, p1] = g.fanins;
+    let ph = s.phase_real(p0) ^ s.phase_real(p1);
+    s.aux_mut().phase[fo as usize] = ph;
+    s.aux_mut().level[fo as usize] = 1 + s.level(p0.node()).max(s.level(p1.node()));
+    if update_level {
+        let reverse = s.aux().reverse;
+        let aux = s.aux_mut();
+        aux.mark_a[fo as usize] = true;
+        push_level(&mut aux.levels_a, aux.level[fo as usize], fo);
+        if reverse {
+            aux.mark_b[fo as usize] = true;
+            push_level(&mut aux.levels_b, aux.rlevel[fo as usize], fo);
+        }
+    }
+}
+
+/// Removes an XOR row that nothing reads (the one a replacement took the readers of), with the
+/// operands that lose their last reader, unless a role holds it or it waits on the replacement
+/// stacks. A node that is not an XOR gate is left.
+fn delete_xor<S: Edit + ?Sized>(s: &mut S, id: u32) {
+    let Some(g) = s.gate_of(id) else {
+        return;
+    };
+    if g.kind != Kind::Xor || s.num_fanouts(id) != 0 || is_pinned(s, id) {
+        return;
+    }
+    // it waits to be replaced or is the replacement of a node that does
+    if s.aux().stack_new.iter().any(|l| l.node() == id) || s.aux().stack_old.contains(&id) {
+        return;
+    }
+    let key = StrashKey::xor(g.fanins[0], g.fanins[1], g.tag).0;
+    if s.hash_lookup(&key).is_some_and(|l| l.node() == id) {
+        s.hash_remove(&key);
+    }
+    let aux = s.aux_mut();
+    aux.unhashed.push(id);
+    if aux.mark_a[id as usize] {
+        aux.mark_a[id as usize] = false;
+        remove_level(&mut aux.levels_a, aux.level[id as usize], id);
+    }
+    if aux.mark_b[id as usize] {
+        aux.mark_b[id as usize] = false;
+        remove_level(&mut aux.levels_b, aux.rlevel[id as usize], id);
+    }
+    for fin in g.fanins {
+        s.fanout_remove(fin.node(), Reader::Gate(id));
+    }
+    s.set_state(id, Special::Dead);
+    for fin in g.fanins {
+        let n = fin.node();
+        if s.num_fanouts(n) == 0 {
+            if s.is_and(n) {
+                s.delete_node(n);
+            } else {
+                delete_xor(s, n);
+            }
+        }
     }
 }
 

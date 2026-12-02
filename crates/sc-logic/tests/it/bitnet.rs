@@ -262,7 +262,7 @@ fn merged<P: Par>(par: &P, ir: &BitIr, m: BModuleId) -> Merged {
 }
 
 #[test]
-fn an_xor_that_reads_a_duplicate_keeps_it_and_the_other_readers_move() {
+fn an_xor_that_reads_a_duplicate_moves_to_the_earlier_gate_and_the_duplicate_goes() {
     let mut ir = BitIr::new();
     let m = ir.add_module("m");
     let [a, b, c] = [0, 1, 2].map(|i| ir.add_input(m, "i", i).unwrap());
@@ -274,14 +274,14 @@ fn an_xor_that_reads_a_duplicate_keeps_it_and_the_other_readers_move() {
     ir.add_output(m, "h", 0, h).unwrap();
     ir.add_output(m, "g", 0, g1).unwrap();
     let (net, rep) = BitNet::open(&mut ir, m, &Serial).unwrap();
-    assert_eq!((rep.duplicates, rep.merged, rep.kept), (1, 0, 1));
-    // the AND reads g1 now; the XOR still reads the copy, which stays alive
+    assert_eq!((rep.duplicates, rep.merged, rep.kept), (1, 1, 0));
+    // the AND and the XOR read g1 now, and the copy is gone
     assert_eq!(net.gate_of(7).unwrap().fanins[1].node(), 4);
-    assert_eq!(net.gate_of(6).unwrap().fanins[1].node(), 5);
-    assert!(net.is_live(5));
+    assert_eq!(net.gate_of(6).unwrap().fanins[1].node(), 4);
+    assert!(!net.is_live(5));
     let (_, done) = net.commit().unwrap();
-    assert_eq!(done.killed, 0);
-    assert!(ir.is_alive(g2.node()));
+    assert_eq!(done.killed, 1);
+    assert!(!ir.is_alive(g2.node()));
 }
 
 #[test]
@@ -360,13 +360,12 @@ fn rows_with_equal_operands_are_replaced_at_open_and_count_as_edits() {
     assert_eq!(outs[3], LocalLit::FALSE.not());
     // r = 0 & b is the constant: it is read by the output only, which moved
     assert!(net.edits() >= 3, "{}", net.edits());
-    // t1 is read by an XOR, so it stays alive with its operands; t2 and t3 are gone
-    assert!(net.is_live(3));
-    assert!(!net.is_live(4) && !net.is_live(5));
+    // the XOR that read t1 reads a now; t1, t2 and t3 are gone
+    assert!(!net.is_live(3) && !net.is_live(4) && !net.is_live(5));
     let (_, done) = net.commit().unwrap();
-    assert!(done.killed >= 2);
-    assert!(ir.is_alive(t1.node()));
-    // the written outputs: a, !a, 0, 1, the constant of r, the XOR still over the row t1
+    assert!(done.killed >= 3);
+    assert!(!ir.is_alive(t1.node()));
+    // the written outputs: a, !a, 0, 1, the constant of r, the XOR over a and b
     let ports = ir.ports_of(m);
     let outs: Vec<u32> = ports
         .iter()
@@ -374,9 +373,6 @@ fn rows_with_equal_operands_are_replaced_at_open_and_count_as_edits() {
         .map(|p| ir.port_info(*p).driver)
         .collect();
     assert_eq!(&outs[..5], &[a.raw(), a.not().raw(), 0, 1, 0]);
-    assert_eq!(
-        ir.fanins(ir.nodes_of(m).last().copied().unwrap()),
-        [b, Lit::from_raw(t1.raw())]
-    );
+    assert_eq!(ir.fanins(ir.nodes_of(m).last().copied().unwrap()), [a, b]);
     let _ = a;
 }
