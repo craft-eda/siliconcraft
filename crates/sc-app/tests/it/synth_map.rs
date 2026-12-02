@@ -2136,6 +2136,10 @@ fn map_emits_dp_ports_for_every_live_adder_region() {
 /// stage `map` writes from the scope tree of the body must be there after `design.flatten`
 /// (nothing to expand) and name the gates of each scope by its path.
 #[test]
+#[allow(
+    clippy::many_single_char_names,
+    reason = "the pins of one small design"
+)]
 fn the_scopes_of_an_inlined_body_reach_the_flatten_and_the_macro_placer() {
     let reg = registry();
     let mut ir = BitIr::new();
