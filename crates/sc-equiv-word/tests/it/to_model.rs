@@ -255,9 +255,9 @@ fn eval_out(m: &Verified, out: &str, inputs: &[(&str, u128)], free: u128) -> u12
 // ---- free values ---------------------------------------------------------------------------
 
 #[test]
-fn dontcare_is_free() {
+fn undef_is_free() {
     let m = map(
-        "sc.word 1\nmodule \"top\" {\n  %0 = dontcare : i8\n  output \"y\" %0\n}\n",
+        "sc.word 1\nmodule \"top\" {\n  %0 = undef : i8\n  output \"y\" %0\n}\n",
         "top",
     );
     let t = top_module(&m);
@@ -984,19 +984,19 @@ fn inst_cycle_ir() -> WordIr {
         "sc.word 1\nmodule \"pass\" {\n  %0 = input \"a\" : i2\n  output \"y\" %0\n}\n\
          module \"top\" {\n  %0 = input \"x\" : i1\n  %1 = input \"z\" : i1\n  \
          %2 = concat %0, %1 : i2\n  %3 = inst \"pass\" \"u\" (%2) : i2\n  \
-         %4 = slice %3, 1 : i1\n  %5 = slice %3, 0 : i1\n  output \"hi\" %4\n  output \"lo\" %5\n}\n",
+         %4 = extract %3, 1 : i1\n  %5 = extract %3, 0 : i1\n  output \"hi\" %4\n  output \"lo\" %5\n}\n",
     )
 }
 
-fn feed_back(ir: &mut WordIr, slice_value: usize) {
+fn feed_back(ir: &mut WordIr, extract_value: usize) {
     let top = module_named(ir, "top");
     let concat = find_op(ir, top, OpKind::Concat);
-    let slices: Vec<_> = ir
+    let extracts: Vec<_> = ir
         .ops_of(top)
         .into_iter()
-        .filter(|o| ir.op_kind(*o) == OpKind::Slice)
+        .filter(|o| ir.op_kind(*o) == OpKind::Extract)
         .collect();
-    let v = ValueId::new(ir.op_results(slices[slice_value]).start);
+    let v = ValueId::new(ir.op_results(extracts[extract_value]).start);
     ir.set_arg(concat, 1, v).unwrap();
 }
 
@@ -1329,13 +1329,13 @@ fn op_semantics_at_one_point() {
     let text = "sc.word 1\nmodule \"top\" {\n  %0 = input \"a\" : i8\n  %1 = input \"b\" : i8\n  \
         %2 = sub %0, %1 : i8\n  %3 = sub %1, %0 : i8\n  %4 = shru %0, %1 : i8\n  \
         %5 = shrs %0, %1 : i8\n  %6 = shl %0, %1 : i8\n  %7 = concat %0, %1 : i16\n  \
-        %8 = concat %1, %0 : i16\n  %9 = slice %0, 2 : i3\n  %10 = zext %0 : i12\n  \
+        %8 = concat %1, %0 : i16\n  %9 = extract %0, 2 : i3\n  %10 = zext %0 : i12\n  \
         %11 = sext %0 : i12\n  %12 = icmp ult %0, %1 : i1\n  %13 = icmp slt %0, %1 : i1\n  \
         %14 = icmp ugt %0, %1 : i1\n  %15 = icmp sgt %0, %1 : i1\n  %16 = icmp ule %0, %1 : i1\n  \
         %17 = icmp sle %0, %1 : i1\n  %18 = icmp uge %0, %1 : i1\n  %19 = icmp sge %0, %1 : i1\n  \
         %20 = icmp eq %0, %1 : i1\n  %21 = icmp ne %0, %1 : i1\n  %22 = replicate %1, 2 : i16\n  \
         output \"sub\" %2\n  output \"rsub\" %3\n  output \"shru\" %4\n  output \"shrs\" %5\n  \
-        output \"shl\" %6\n  output \"cat\" %7\n  output \"rcat\" %8\n  output \"slice\" %9\n  \
+        output \"shl\" %6\n  output \"cat\" %7\n  output \"rcat\" %8\n  output \"extract\" %9\n  \
         output \"zext\" %10\n  output \"sext\" %11\n  output \"ult\" %12\n  output \"slt\" %13\n  \
         output \"ugt\" %14\n  output \"sgt\" %15\n  output \"ule\" %16\n  output \"sle\" %17\n  \
         output \"uge\" %18\n  output \"sge\" %19\n  output \"eq\" %20\n  output \"ne\" %21\n  \
@@ -1349,7 +1349,7 @@ fn op_semantics_at_one_point() {
         ("shl", 0xe0),
         ("cat", 0x9c03),
         ("rcat", 0x039c),
-        ("slice", 7),
+        ("extract", 7),
         ("zext", 0x09c),
         ("sext", 0xf9c),
         ("ult", 0),
@@ -1494,7 +1494,7 @@ fn array_create_freeze_and_a_constant_array_map() {
 #[test]
 fn array_nodes_grow_with_the_array_and_not_with_the_index() {
     // The nodes that compare the index have the width of the count, so an index of a million
-    // bits costs one more slice and one reduction, not a comparison of its own width per element.
+    // bits costs one more extract and one reduction, not a comparison of its own width per element.
     for n in [16u32, 64, 256] {
         for iw in [1u32, 8, 1 << 20] {
             let text = array_text(n, 1, iw);

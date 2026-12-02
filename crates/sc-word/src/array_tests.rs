@@ -246,7 +246,7 @@ fn freeze_constants_and_integer_only_ops_in_the_builder() {
     let d = err(
         &mut ir,
         m,
-        OpSpec::Slice {
+        OpSpec::Extract {
             a: arr,
             low: 0,
             width: 4,
@@ -666,7 +666,7 @@ fn an_index_that_is_not_defined_gives_an_unknown_element() {
     let free1 = make(
         &mut ir,
         m,
-        OpSpec::Slice {
+        OpSpec::Extract {
             a: free,
             low: 0,
             width: 1,
@@ -831,7 +831,7 @@ fn freeze_and_mux_and_reg_of_arrays_keep_bits_and_care() {
     // readers see one value).
     let mut ir = WordIr::new();
     let m = ir.add_module("top").unwrap();
-    let u = make(&mut ir, m, OpSpec::DontCare { width: 4 });
+    let u = make(&mut ir, m, OpSpec::Undef { width: 4 });
     let au = make(
         &mut ir,
         m,
@@ -1146,21 +1146,21 @@ fn each_rule_of_the_sroa_stage_and_the_others() {
         "a bitcast of integers is legal"
     );
     assert_eq!(stage_codes(&ir, Stage::RefineUndef), vec![]);
-    // refine_undef: no dontcare, no freeze.
-    let u = make(&mut ir, m, OpSpec::DontCare { width: 4 });
+    // refine_undef: no undef, no freeze.
+    let u = make(&mut ir, m, OpSpec::Undef { width: 4 });
     let f = make(&mut ir, m, OpSpec::Freeze { a: u });
     output(&mut ir, m, "f", f);
     let r = stage_codes(&ir, Stage::RefineUndef);
     assert_eq!(r.len(), 2, "{r:?}");
     assert!(
         r.iter()
-            .any(|(_, m)| m.contains("word.dontcare") && m.contains("refine_undef"))
+            .any(|(_, m)| m.contains("word.undef") && m.contains("refine_undef"))
     );
     assert!(r.iter().any(|(_, m)| m.contains("word.freeze")));
     // A killed op is not checked.
     let mut ir = WordIr::new();
     let m = ir.add_module("top").unwrap();
-    let u = make(&mut ir, m, OpSpec::DontCare { width: 4 });
+    let u = make(&mut ir, m, OpSpec::Undef { width: 4 });
     let f = make(&mut ir, m, OpSpec::Freeze { a: u });
     assert_eq!(stage_codes(&ir, Stage::RefineUndef).len(), 2);
     ir.kill_ops(&[ir.value_op(f), ir.value_op(u)]).unwrap();
@@ -1168,11 +1168,11 @@ fn each_rule_of_the_sroa_stage_and_the_others() {
 }
 
 #[test]
-fn a_dontcare_is_read_by_exactly_one_operand() {
+fn a_undef_is_read_by_exactly_one_operand() {
     let mut ir = WordIr::new();
     let m = ir.add_module("top").unwrap();
     let a = input(&mut ir, m, "a", 4);
-    let u = make(&mut ir, m, OpSpec::DontCare { width: 4 });
+    let u = make(&mut ir, m, OpSpec::Undef { width: 4 });
     // No use.
     let r = check_undef_single_use(&ir);
     assert_eq!(r.len(), 1);
@@ -1202,7 +1202,7 @@ fn a_dontcare_is_read_by_exactly_one_operand() {
     let r = check_undef_single_use(&ir);
     assert_eq!(r.len(), 1);
     assert!(r[0].message.contains("2 uses"), "{}", r[0].message);
-    let z = make(&mut ir, m, OpSpec::DontCare { width: 4 });
+    let z = make(&mut ir, m, OpSpec::Undef { width: 4 });
     let w = make(
         &mut ir,
         m,

@@ -106,9 +106,9 @@ fn mux(ir: &mut WordIr, m: WModuleId, sel: ValueId, t: ValueId, f: ValueId) -> V
     value(ir, op)
 }
 
-fn slice(ir: &mut WordIr, m: WModuleId, a: ValueId, low: u32, width: u32) -> ValueId {
+fn extract(ir: &mut WordIr, m: WModuleId, a: ValueId, low: u32, width: u32) -> ValueId {
     let op = ir
-        .add_op(m, OpSpec::Slice { a, low, width }, None, None)
+        .add_op(m, OpSpec::Extract { a, low, width }, None, None)
         .unwrap();
     value(ir, op)
 }
@@ -369,9 +369,9 @@ fn an_arm_that_is_part_of_the_register_or_another_value_stays_data() {
         input(&mut ir, m, "x", 2),
         input(&mut ir, m, "y", 2),
     );
-    // A slice of the register at other bits is another value: the hold stays data.
+    // An extract of the register at other bits is another value: the hold stays data.
     let part = fed_reg(&mut ir, m, "part[3:0]", clk, 4, None, None, |ir, q| {
-        let s = slice(ir, m, q, 2, 2);
+        let s = extract(ir, m, q, 2, 2);
         let low = mux(ir, m, c, x, s);
         nary(ir, m, OpKind::Concat, &[y, low])
     });
@@ -1465,12 +1465,12 @@ fn rows(implied: bool) -> Rows {
         let mut rows = Vec::new();
         let mut held = Vec::new();
         for i in 0..2u32 {
-            let qi = slice(ir, m, q, 2 * i, 2);
+            let qi = extract(ir, m, q, 2 * i, 2);
             let k = konst(ir, m, 1, u64::from(i));
             let e = icmp_eq(ir, m, wp, k);
             let w = mux(ir, m, e, x, qi);
             rows.push(mux(ir, m, g, w, qi));
-            held.push(slice(ir, m, q, 2 * i, 2));
+            held.push(extract(ir, m, q, 2 * i, 2));
         }
         rows.reverse();
         held.reverse();
@@ -1565,7 +1565,7 @@ enum Misplaced {
 }
 
 /// A register `q[3:0]` with the data `mux(c, concat(row1, row0), concat(q[3:2], q[1:0]))`, each
-/// row `mux(c, mux(wp == i, x, s_i), s_i)` with `s_i` the slice of `q` that `how` names.
+/// row `mux(c, mux(wp == i, x, s_i), s_i)` with `s_i` the extract of `q` that `how` names.
 fn misplaced_rows(how: Misplaced) -> (WordIr, ValueId) {
     let mut ir = WordIr::new();
     let m = ir.add_module("top").unwrap();
@@ -1575,7 +1575,7 @@ fn misplaced_rows(how: Misplaced) -> (WordIr, ValueId) {
         input(&mut ir, m, "wp", 1),
         input(&mut ir, m, "x", 2),
     );
-    // The low bit of the slice that row 0 and row 1 hold.
+    // The low bit of the extract that row 0 and row 1 hold.
     let lows = match how {
         Misplaced::Swapped => [2, 0],
         Misplaced::Shifted => [1, 2],
@@ -1584,14 +1584,14 @@ fn misplaced_rows(how: Misplaced) -> (WordIr, ValueId) {
     let q = fed_reg(&mut ir, m, "q[3:0]", clk, 4, None, None, |ir, q| {
         let mut rows = Vec::new();
         for i in (0..2u32).rev() {
-            let s = slice(ir, m, q, lows[i as usize], 2);
+            let s = extract(ir, m, q, lows[i as usize], 2);
             let k = konst(ir, m, 1, u64::from(i));
             let e = icmp_eq(ir, m, wp, k);
             let w = mux(ir, m, e, x, s);
             rows.push(mux(ir, m, c, w, s));
         }
         let mem = nary(ir, m, OpKind::Concat, &rows);
-        let held = [slice(ir, m, q, 2, 2), slice(ir, m, q, 0, 2)];
+        let held = [extract(ir, m, q, 2, 2), extract(ir, m, q, 0, 2)];
         let q_cat = nary(ir, m, OpKind::Concat, &held);
         mux(ir, m, c, mem, q_cat)
     });
@@ -1653,7 +1653,7 @@ fn enabled_rows(implied: bool, hold: bool, reset: Option<ResetKind>) -> (WordIr,
     let q = fed_reg(&mut ir, m, "q[3:0]", clk, 4, en, reset, |ir, q| {
         let mut rows = Vec::new();
         for i in (0..2u32).rev() {
-            let qi = slice(ir, m, q, 2 * i, 2);
+            let qi = extract(ir, m, q, 2 * i, 2);
             let k = konst(ir, m, 1, u64::from(i));
             let e = icmp_eq(ir, m, wp, k);
             let w = mux(ir, m, e, x, qi);
@@ -1802,7 +1802,7 @@ fn a_hold_whose_proof_does_not_finish_stays() {
         note.message
     );
 }
-// ----- hold arms that are the register through slice and concat -----
+// ----- hold arms that are the register through extract and concat -----
 
 /// How the data of a row is written around the hold `mux(hit_k, wdata, row_k)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1818,7 +1818,7 @@ enum Style {
 }
 
 /// A memory as the frontend makes it: one register `mem[k][7:0]` for each row, and every row
-/// holds through the `concat` of all rows: `mux(hit_k, wdata, slice(concat(rows), 8k, 8))`.
+/// holds through the `concat` of all rows: `mux(hit_k, wdata, extract(concat(rows), 8k, 8))`.
 struct RowMem {
     ir: WordIr,
     m: WModuleId,
@@ -1859,12 +1859,12 @@ fn row_registers(rows: u32, style: Style, arm: impl Fn(u32) -> u32) -> RowMem {
     for (k, r) in (0..rows).zip(&regs) {
         let c = konst(&mut ir, m, bits, u64::from(k));
         let hit = icmp_eq(&mut ir, m, addr, c);
-        let held = slice(&mut ir, m, all, 8 * arm(k), 8);
+        let held = extract(&mut ir, m, all, 8 * arm(k), 8);
         let inner = mux(&mut ir, m, hit, wdata, held);
         let d = match style {
             Style::Plain => inner,
             Style::Nested => {
-                let again = slice(&mut ir, m, all, 8 * arm(k), 8);
+                let again = extract(&mut ir, m, all, 8 * arm(k), 8);
                 mux(&mut ir, m, en, inner, again)
             }
             Style::ResetHigh => mux(&mut ir, m, rst, zero, inner),
@@ -1923,13 +1923,13 @@ fn a_row_that_reads_itself_through_the_concat_of_all_rows_holds() {
         let info = l.bit.seq_info(l.bit.seq_of(node.node()).unwrap());
         assert_eq!(info.en, Some(lit(&l, r.hits[i / 8])), "bit {i}");
     }
-    // The slices of the hold arms are gone: nothing reads them.
-    let slices = out
+    // The extracts of the hold arms are gone: nothing reads them.
+    let extracts = out
         .ops_of(r.m)
         .into_iter()
-        .filter(|o| out.op_kind(*o) == OpKind::Slice)
+        .filter(|o| out.op_kind(*o) == OpKind::Extract)
         .count();
-    assert_eq!(slices, 0);
+    assert_eq!(extracts, 0);
 }
 
 #[test]
@@ -1969,13 +1969,13 @@ fn the_walk_goes_through_nested_holds_and_constant_branches() {
                 "{style:?}"
             );
         }
-        // No slice of the memory is left: every arm was found.
-        let slices = out
+        // No extract of the memory is left: every arm was found.
+        let extracts = out
             .ops_of(r.m)
             .into_iter()
-            .filter(|o| out.op_kind(*o) == OpKind::Slice)
+            .filter(|o| out.op_kind(*o) == OpKind::Extract)
             .count();
-        assert_eq!(slices, 0, "{style:?}");
+        assert_eq!(extracts, 0, "{style:?}");
     }
 }
 

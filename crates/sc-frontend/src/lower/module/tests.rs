@@ -343,7 +343,7 @@ fn copy(m: &mut ModBuilder<'_>, lhs: u32, rhs: u32) {
 
 #[test]
 fn undriven_read_by_type() {
-    // A four-state variable reads as dontcare, a two-state one as 0, and one with an initial
+    // A four-state variable reads as undef, a two-state one as 0, and one with an initial
     // value as that value; each gives one RTL0203 warning.
     let mut b = ExBuilder::new();
     let l4 = b.bits(4, false, true);
@@ -372,7 +372,7 @@ fn undriven_read_by_type() {
     let l = lowered(&ex);
     assert_eq!(
         text(&l),
-        "sc.word 1\nmodule \"t\" {\n  %0 = dontcare : i4\n  %1 = const 0x0 : i4\n  \
+        "sc.word 1\nmodule \"t\" {\n  %0 = undef : i4\n  %1 = const 0x0 : i4\n  \
          %2 = const 0x5 : i4\n  output \"y4\" %0\n  output \"y2\" %1\n  output \"yi\" %2\n}\n"
     );
     let w: Vec<&Diagnostic> = of(&l.diags, &RTL0203);
@@ -740,7 +740,7 @@ fn array_and_struct_ports_are_split() {
         text(&l),
         "sc.word 1\nmodule \"t\" {\n  %0 = input \"a[0]\" : i8\n  %1 = input \"a[1]\" : i8\n  \
          %2 = input \"s.x\" : i4\n  %3 = input \"s.y\" : i8\n  %4 = input \"b\" : i1\n  \
-         %5 = dontcare : i8\n  output \"o[0]\" %5\n  %6 = dontcare : i8\n  output \"o[1]\" %6\n  \
+         %5 = undef : i8\n  output \"o[0]\" %5\n  %6 = undef : i8\n  output \"o[1]\" %6\n  \
          output \"y\" %4\n}\n"
     );
     // The output array is never driven: one warning that names both elements.
@@ -828,7 +828,7 @@ fn unconnected_input_is_rtl0216() {
     assert_eq!(
         text(&l),
         "sc.word 1\nmodule \"leaf\" {\n  %0 = input \"a\" : i8\n  %1 = input \"b\" : i8\n  \
-         output \"y\" %0\n}\nmodule \"top\" {\n  %0 = input \"x\" : i8\n  %1 = dontcare : i8\n  \
+         output \"y\" %0\n}\nmodule \"top\" {\n  %0 = input \"x\" : i8\n  %1 = undef : i8\n  \
          %2 = inst \"leaf\" \"u0\" (%0, %1) : i8\n  output \"o\" %2\n}\n"
     );
     assert_clean(&l);
@@ -863,8 +863,8 @@ fn concat_left_side_targets() {
     assert_eq!(l.diags, Vec::new());
     assert_eq!(
         text(&l),
-        "sc.word 1\nmodule \"t\" {\n  %0 = input \"x\" : i8\n  %1 = slice %0, 4 : i4\n  \
-         %2 = slice %0, 0 : i4\n  output \"oa\" %1\n  output \"ob\" %2\n}\n"
+        "sc.word 1\nmodule \"t\" {\n  %0 = input \"x\" : i8\n  %1 = extract %0, 4 : i4\n  \
+         %2 = extract %0, 0 : i4\n  output \"oa\" %1\n  output \"ob\" %2\n}\n"
     );
     assert_eq!(
         run(&l, &[("x", 0xa5)])
@@ -1360,9 +1360,9 @@ fn instance_array_expanded_per_element() {
     assert_eq!(
         text(&l),
         "sc.word 1\nmodule \"leaf\" {\n  %0 = input \"a\" : i1\n  %1 = not %0 : i1\n  \
-         output \"y\" %1\n}\nmodule \"top\" {\n  %0 = input \"a\" : i3\n  %1 = slice %0, 0 : i1\n  \
-         %2 = inst \"leaf\" \"u[0]\" (%1) : i1\n  %3 = slice %0, 1 : i1\n  \
-         %4 = inst \"leaf\" \"u[1]\" (%3) : i1\n  %5 = slice %0, 2 : i1\n  \
+         output \"y\" %1\n}\nmodule \"top\" {\n  %0 = input \"a\" : i3\n  %1 = extract %0, 0 : i1\n  \
+         %2 = inst \"leaf\" \"u[0]\" (%1) : i1\n  %3 = extract %0, 1 : i1\n  \
+         %4 = inst \"leaf\" \"u[1]\" (%3) : i1\n  %5 = extract %0, 2 : i1\n  \
          %6 = inst \"leaf\" \"u[2]\" (%5) : i1\n  %7 = concat %6, %4, %2 : i3\n  \
          output \"y\" %7\n}\n"
     );
@@ -1648,7 +1648,7 @@ fn unknown_undriven_read_reaches_a_two_state_conversion() {
 
 #[test]
 fn driven_four_state_read_is_not_unknown() {
-    // The placeholder of a driven variable is a `dontcare` op until it is resolved, but it is
+    // The placeholder of a driven variable is an `undef` op until it is resolved, but it is
     // not an unknown value: no note.
     let mut b = ExBuilder::new();
     let l4 = b.bits(4, false, true);
@@ -1755,7 +1755,7 @@ fn undriven_net_reads_as_z() {
     );
     assert_eq!(
         text(&l),
-        "sc.word 1\nmodule \"t\" {\n  %0 = dontcare : i2\n  output \"y\" %0\n}\n"
+        "sc.word 1\nmodule \"t\" {\n  %0 = undef : i2\n  output \"y\" %0\n}\n"
     );
 }
 
@@ -2667,7 +2667,7 @@ fn an_operand_outside_the_set_is_not_sliced_bit_by_bit() {
     let sliced_w =
         l.ir.ops_of(top)
             .into_iter()
-            .filter(|o| l.ir.op_kind(*o) == OpKind::Slice)
+            .filter(|o| l.ir.op_kind(*o) == OpKind::Extract)
             .filter(|o| {
                 let src = l.ir.value_op(l.ir.op_args(*o)[0]);
                 l.ir.op_kind(src) == OpKind::Input && l.ir.value_width(l.ir.op_args(*o)[0]) == 4096

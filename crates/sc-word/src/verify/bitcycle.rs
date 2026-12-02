@@ -83,7 +83,7 @@ pub(super) enum Rule {
     /// variable one, and for that every bit of the amount.
     Shift,
     /// Bit `low + j` of the operand.
-    Slice,
+    Extract,
     /// The bit of the operand that the result bit comes from.
     Concat,
     /// Bit `j mod W` of the operand.
@@ -114,7 +114,7 @@ impl Rule {
             Rule::Prefix => "prefix",
             Rule::All => "all",
             Rule::Shift => "shift",
-            Rule::Slice => "slice",
+            Rule::Extract => "extract",
             Rule::Concat => "concat",
             Rule::Replicate => "replicate",
             Rule::Zext => "zext",
@@ -133,7 +133,7 @@ pub(super) const fn rule_of(kind: OpKind, library: bool) -> Rule {
     match kind {
         OpKind::Input
         | OpKind::Const
-        | OpKind::DontCare
+        | OpKind::Undef
         | OpKind::Reg
         | OpKind::Latch
         | OpKind::Memory
@@ -162,7 +162,7 @@ pub(super) const fn rule_of(kind: OpKind, library: bool) -> Rule {
             Rule::Same
         }
         OpKind::Shl | OpKind::ShrU | OpKind::ShrS => Rule::Shift,
-        OpKind::Slice => Rule::Slice,
+        OpKind::Extract => Rule::Extract,
         OpKind::Concat => Rule::Concat,
         OpKind::Replicate => Rule::Replicate,
         OpKind::Zext => Rule::Zext,
@@ -777,7 +777,7 @@ impl<'a, 'b> Builder<'a, 'b> {
                     from(self, 2, j, j);
                 }
             }
-            Rule::Slice => {
+            Rule::Extract => {
                 let Some(wa) = known(0) else { return false };
                 let low = self.ctx.ir.ops_attr.get(o)[0];
                 if args.len() != 1 || u64::from(low) + u64::from(w) > u64::from(wa) {

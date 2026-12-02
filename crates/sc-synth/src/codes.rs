@@ -21,7 +21,7 @@ pub const SYN0005: Code = Code::note("SYN0005");
 pub const SYN0006: Code = Code::error("SYN0006");
 /// An op has no lowering to the Bit IR.
 pub const SYN0101: Code = Code::error("SYN0101");
-/// A `dontcare` was lowered to 0.
+/// An `undef` was lowered to 0.
 pub const SYN0102: Code = Code::note("SYN0102");
 /// No usable cell drives a tri-state port.
 pub const SYN0103: Code = Code::error("SYN0103");
@@ -71,7 +71,7 @@ pub const SYN0126: Code = Code::error("SYN0126");
 pub const SYN0127: Code = Code::error("SYN0127");
 /// A wire of the Word IR cannot be lowered.
 pub const SYN0128: Code = Code::error("SYN0128");
-/// A select took the other arm of a `dontcare` arm.
+/// A select took the other arm of an `undef` arm.
 pub const SYN0129: Code = Code::note("SYN0129");
 /// Register enables kept on the flop only for clock gating.
 pub const SYN0130: Code = Code::note("SYN0130");
@@ -610,8 +610,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: SYN0102,
-        summary: "dontcare lowered to 0",
-        explanation: "A `dontcare` value may take any value, and the lowering takes 0, the value that costs the least: every candidate has the same cost, so the tie goes to 0. The note is raised once per module and counts the bits. The Word IR leaves the bit open, so the self-check does not compare it. Severity: note.",
+        summary: "undef lowered to 0",
+        explanation: "An `undef` value may take any value, and the lowering takes 0, the value that costs the least: every candidate has the same cost, so the tie goes to 0. The note is raised once per module and counts the bits. The Word IR leaves the bit open, so the self-check does not compare it. Severity: note.",
     },
     CodeInfo {
         code: SYN0103,
@@ -661,7 +661,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0117,
         summary: "a hold removed from a register as redundant was not redundant",
-        explanation: "After it takes the controls, `ff_extract` removes a hold of a register that its data already makes: a hold multiplexer on top of the data, or the enable, whose data is the register itself on every bit wherever the hold does not load. It then checks the register exactly against its operands before: the data is cut into runs of bits that no `concat` splits, each run is followed through `slice`, `concat` and the multiplexers of one-bit selects, and for every value of the atoms of the selects and controls the two sides must reach the same bits. The register here reaches other bits for the select values and the bits the message names, or its clock or reset changed. A check that does not finish is not this code but the note `SYN0118`. The fault is in the pass, not in the design; the Word IR is left as it was. Severity: error.",
+        explanation: "After it takes the controls, `ff_extract` removes a hold of a register that its data already makes: a hold multiplexer on top of the data, or the enable, whose data is the register itself on every bit wherever the hold does not load. It then checks the register exactly against its operands before: the data is cut into runs of bits that no `concat` splits, each run is followed through `extract`, `concat` and the multiplexers of one-bit selects, and for every value of the atoms of the selects and controls the two sides must reach the same bits. The register here reaches other bits for the select values and the bits the message names, or its clock or reset changed. A check that does not finish is not this code but the note `SYN0118`. The fault is in the pass, not in the design; the Word IR is left as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN0118,
@@ -720,8 +720,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: SYN0129,
-        summary: "select took the other arm of a dontcare",
-        explanation: "A `mux` has don't-care bits in one arm. A `dontcare` may take any value, so the lowering takes the bits of the other arm there, which makes no gate. The note is raised once per module and counts the bits of the selects that did so. The Word IR leaves the don't-care bits open, so the self-check does not compare them. Severity: note.",
+        summary: "select took the other arm of an undef",
+        explanation: "A `mux` has don't-care bits in one arm. An `undef` may take any value, so the lowering takes the bits of the other arm there, which makes no gate. The note is raised once per module and counts the bits of the selects that did so. The Word IR leaves the don't-care bits open, so the self-check does not compare them. Severity: note.",
     },
     CodeInfo {
         code: SYN0130,

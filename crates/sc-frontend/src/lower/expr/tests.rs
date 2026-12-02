@@ -117,23 +117,23 @@ fn m4(v: i128) -> u128 {
 }
 
 #[test]
-fn x_literal_bits_are_dontcare() {
+fn x_literal_bits_are_undef() {
     let ex = one_out(&[], (4, false, true), |m, _, ty| {
         m.xconst(ty, "8", "5", "0")
     });
     let b = lower_ok(&ex);
     assert_eq!(
         b.text(),
-        "sc.word 1\nmodule \"t\" {\n  %0 = const 0x1 : i1 loc \"test.sv\" 0..0\n  %1 = dontcare : i1 loc \"test.sv\" 0..0\n  %2 = const 0x0 : i1 loc \"test.sv\" 0..0\n  %3 = dontcare : i1 loc \"test.sv\" 0..0\n  %4 = concat %0, %1, %2, %3 : i4 loc \"test.sv\" 0..0\n  output \"y\" %4\n}\n"
+        "sc.word 1\nmodule \"t\" {\n  %0 = const 0x1 : i1 loc \"test.sv\" 0..0\n  %1 = undef : i1 loc \"test.sv\" 0..0\n  %2 = const 0x0 : i1 loc \"test.sv\" 0..0\n  %3 = undef : i1 loc \"test.sv\" 0..0\n  %4 = concat %0, %1, %2, %3 : i4 loc \"test.sv\" 0..0\n  output \"y\" %4\n}\n"
     );
-    // Runs of x bits are one dontcare, runs of known bits one constant.
+    // Runs of x bits are one undef, runs of known bits one constant.
     let ex = one_out(&[], (8, false, true), |m, _, ty| {
         m.xconst(ty, "a0", "c", "0")
     });
     let b = lower_ok(&ex);
     assert_eq!(
         b.text(),
-        "sc.word 1\nmodule \"t\" {\n  %0 = const 0xa : i4 loc \"test.sv\" 0..0\n  %1 = dontcare : i2 loc \"test.sv\" 0..0\n  %2 = const 0x0 : i2 loc \"test.sv\" 0..0\n  %3 = concat %0, %1, %2 : i8 loc \"test.sv\" 0..0\n  output \"y\" %3\n}\n"
+        "sc.word 1\nmodule \"t\" {\n  %0 = const 0xa : i4 loc \"test.sv\" 0..0\n  %1 = undef : i2 loc \"test.sv\" 0..0\n  %2 = const 0x0 : i2 loc \"test.sv\" 0..0\n  %3 = concat %0, %1, %2 : i8 loc \"test.sv\" 0..0\n  output \"y\" %3\n}\n"
     );
     // A literal without x bits is one constant, also across words.
     let ex = one_out(&[], (70, false, false), |m, _, ty| {
@@ -142,14 +142,14 @@ fn x_literal_bits_are_dontcare() {
     let b = lower_ok(&ex);
     assert_eq!(b.count(OpKind::Const), 1);
     assert_eq!(b.count(OpKind::Concat), 0);
-    // An x run across the word boundary stays one dontcare.
+    // An x run across the word boundary stays one undef.
     let ex = one_out(&[], (70, false, true), |m, _, ty| {
         m.xconst(ty, "0", "3ffffffffffffff000", "0")
     });
     let b = lower_ok(&ex);
     assert_eq!(
         b.text(),
-        "sc.word 1\nmodule \"t\" {\n  %0 = dontcare : i58 loc \"test.sv\" 0..0\n  %1 = const 0x0 : i12 loc \"test.sv\" 0..0\n  %2 = concat %0, %1 : i70 loc \"test.sv\" 0..0\n  output \"y\" %2\n}\n"
+        "sc.word 1\nmodule \"t\" {\n  %0 = undef : i58 loc \"test.sv\" 0..0\n  %1 = const 0x0 : i12 loc \"test.sv\" 0..0\n  %2 = concat %0, %1 : i70 loc \"test.sv\" 0..0\n  output \"y\" %2\n}\n"
     );
 }
 
@@ -236,7 +236,7 @@ fn mixed_sign_div_is_divu() {
 #[test]
 fn div_by_zero_by_type() {
     for op in [BinOp::Div, BinOp::Mod] {
-        // A 2-state result is 0, whatever a dontcare would pick.
+        // A 2-state result is 0, whatever an undef would pick.
         let two = lower_ok(&binary(
             op,
             (4, false, false),
@@ -244,13 +244,13 @@ fn div_by_zero_by_type() {
             (4, false, false),
         ));
         assert_eq!(two.count(OpKind::Mux), 1, "{}", two.text());
-        assert_eq!(two.count(OpKind::DontCare), 0);
+        assert_eq!(two.count(OpKind::Undef), 0);
         for x in 0..16 {
             for dc in [Dc::Zero, Dc::Ones] {
                 assert_eq!(run(&two, &[("a", x), ("b", 0)], dc), 0);
             }
         }
-        // A 4-state result is the dontcare of the op.
+        // A 4-state result is the undef of the op.
         let four = lower_ok(&binary(
             op,
             (4, false, true),
@@ -313,23 +313,23 @@ fn time_type_is_64_bit() {
     // 6-8).
     let row = crate::lookup("type", "time").unwrap();
     assert!(row.note.contains("64-bit unsigned 4-state"), "{}", row.note);
-    // An x literal of type `time` lowers its x bits to dontcare.
+    // An x literal of type `time` lowers its x bits to undef.
     let lit = |four: bool| {
         one_out(&[], (64, false, four), |m, _, ty| {
             m.xconst(ty, "ff00", "ff", "0")
         })
     };
     let b = lower_ok(&lit(true));
-    assert_eq!(b.count(OpKind::DontCare), 1, "{}", b.text());
+    assert_eq!(b.count(OpKind::Undef), 1, "{}", b.text());
     assert_eq!(b.count(OpKind::Concat), 1);
-    assert!(b.text().contains("dontcare : i8"), "{}", b.text());
+    assert!(b.text().contains("undef : i8"), "{}", b.text());
     assert_eq!(run(&b, &[], Dc::Zero), 0xff00);
     assert_eq!(run(&b, &[], Dc::Ones), 0xffff);
     // The state flag decides: the same literal in a 2-state type has its x bits at 0.
     let b = lower_ok(&lit(false));
-    assert_eq!(b.count(OpKind::DontCare), 0, "{}", b.text());
+    assert_eq!(b.count(OpKind::Undef), 0, "{}", b.text());
     assert_eq!(run(&b, &[], Dc::Ones), 0xff00);
-    // A division by zero of `time` values is a dontcare, without the 2-state mux.
+    // A division by zero of `time` values is an undef, without the 2-state mux.
     let b = lower_ok(&binary(
         BinOp::Div,
         (64, false, true),
@@ -439,20 +439,20 @@ fn with_x_const(op: BinOp, k_first: bool, x: &'static str, z: &'static str) -> E
 
 #[test]
 fn compare_with_x_const() {
-    // A relational compare with an x or z bit is x: a dontcare, and no compare is lowered.
+    // A relational compare with an x or z bit is x: an undef, and no compare is lowered.
     for op in [BinOp::Lt, BinOp::Le, BinOp::Gt, BinOp::Ge] {
         for (x, z) in [("1", "0"), ("0", "4")] {
             for k_first in [false, true] {
                 let b = lower_ok(&with_x_const(op, k_first, x, z));
                 assert_eq!(b.count(OpKind::Icmp), 0, "{op:?}: {}", b.text());
-                assert_eq!(b.count(OpKind::DontCare), 1);
+                assert_eq!(b.count(OpKind::Undef), 1);
                 assert_eq!(run(&b, &[("a", 3)], Dc::Zero), 0);
                 assert_eq!(run(&b, &[("a", 3)], Dc::Ones), 1);
             }
         }
     }
     // Slang gives the result of a compare of four-state operands a four-state type; a
-    // `bit` target converts it afterwards, and the dontcare stays (with a note).
+    // `bit` target converts it afterwards, and the undef stays (with a note).
     let ex = one_out(&[("a", (4, false, true))], BIT, |m, v, ty| {
         let ra = m.refv(v[0]);
         let t = m.bits(4, false, true);
@@ -467,7 +467,7 @@ fn compare_with_x_const() {
         })
     });
     let b = lower_ok(&ex);
-    assert_eq!(b.count(OpKind::DontCare), 1);
+    assert_eq!(b.count(OpKind::Undef), 1);
     assert_eq!(run(&b, &[("a", 3)], Dc::Ones), 1);
     assert_eq!(b.diags.len(), 1);
     assert_eq!(b.diags[0].code(), RTL0225);
@@ -514,7 +514,7 @@ fn weq_masks_x_bits() {
         let b = lower_ok(&ex);
         assert_eq!(b.count(OpKind::And), 1, "{}", b.text());
         assert_eq!(
-            b.count(OpKind::DontCare),
+            b.count(OpKind::Undef),
             0,
             "x and z bits are masked, not lowered"
         );
@@ -775,7 +775,7 @@ fn pow_forms() {
         bin(m, BinOp::Pow, a, k, ty)
     });
     let b = lower_ok(&ex);
-    assert_eq!(b.count(OpKind::DontCare), 1);
+    assert_eq!(b.count(OpKind::Undef), 1);
 }
 
 #[test]
@@ -917,7 +917,12 @@ fn concat_repl_conv_cond_member() {
         ((4, true), (8, true), ConvKind::Resize, Some(OpKind::Sext)),
         ((4, true), (8, false), ConvKind::Resize, Some(OpKind::Sext)),
         ((4, false), (8, true), ConvKind::Resize, Some(OpKind::Zext)),
-        ((8, true), (4, true), ConvKind::Resize, Some(OpKind::Slice)),
+        (
+            (8, true),
+            (4, true),
+            ConvKind::Resize,
+            Some(OpKind::Extract),
+        ),
         ((4, true), (4, false), ConvKind::Keep, None),
     ] {
         let ex = one_out(
@@ -972,7 +977,7 @@ fn concat_repl_conv_cond_member() {
             if c != 0 { 3 } else { 9 }
         );
     }
-    // member: a slice of the packed value.
+    // member: an extract of the packed value.
     let ex = one_out(
         &[("a", (8, false, false))],
         (3, false, false),
@@ -1356,7 +1361,7 @@ fn out_of_range_read_by_type() {
         },
     );
     let b2 = lower_ok(&two);
-    assert_eq!(b2.count(OpKind::DontCare), 0);
+    assert_eq!(b2.count(OpKind::Undef), 0);
     assert_eq!(b2.count(OpKind::Mux), 1, "{}", b2.text());
     let four = one_out(
         &[("a", (4, false, true)), ("i", (32, true, false))],
@@ -1375,7 +1380,7 @@ fn out_of_range_read_by_type() {
         },
     );
     let b4 = lower_ok(&four);
-    assert_eq!(b4.count(OpKind::DontCare), 1, "{}", b4.text());
+    assert_eq!(b4.count(OpKind::Undef), 1, "{}", b4.text());
     for a in 0..16u128 {
         for i in -6i128..=9 {
             let iv = (i as u128) & 0xffff_ffff;
@@ -1500,7 +1505,7 @@ fn signed_index_below_range() {
 #[test]
 fn partial_part_select_per_bit() {
     // logic [3:0] a; a[i +: 4] with i = 2: the low two bits read a[3:2], the high two are
-    // dontcare.
+    // undef.
     let part = |dir, left, right, base_ty: Ty, n: u32, elem: u32| {
         one_out(
             &[("a", base_ty), ("i", (32, true, false))],
@@ -1524,7 +1529,7 @@ fn partial_part_select_per_bit() {
     let b = lower_ok(&part(PartDir::Up, 3, 0, (4, false, true), 4, 1));
     assert_eq!(run(&b, &[("a", 0b1011), ("i", 2)], Dc::Zero), 0b0010);
     assert_eq!(run(&b, &[("a", 0b1011), ("i", 2)], Dc::Ones), 0b1110);
-    // Every start, every value, both dontcare values, all four shapes against the rule.
+    // Every start, every value, both undef values, all four shapes against the rule.
     let shapes = [
         (PartDir::Up, 3i32, 0i32, 1u32, 4u32),
         (PartDir::Down, 3, 0, 1, 3),
@@ -1617,7 +1622,7 @@ fn inside_wildcard_items() {
         )
     };
     let b = lower_ok(&inside(vec![0]));
-    assert_eq!(b.count(OpKind::DontCare), 0);
+    assert_eq!(b.count(OpKind::Undef), 0);
     for a in 0..16u128 {
         assert_eq!(
             run(&b, &[("a", a), ("b", 0)], Dc::Zero),
@@ -1914,10 +1919,7 @@ fn spans_follow_expressions() {
     assert_eq!(span_of(OpKind::Add), vec![other(3, 20)]);
     assert_eq!(span_of(OpKind::Zext), vec![("test.sv".to_owned(), 30, 40)]);
     assert_eq!(span_of(OpKind::Const), vec![other(10, 15), other(10, 15)]);
-    assert_eq!(
-        span_of(OpKind::DontCare),
-        vec![other(10, 15), other(10, 15)]
-    );
+    assert_eq!(span_of(OpKind::Undef), vec![other(10, 15), other(10, 15)]);
     assert_eq!(span_of(OpKind::Concat), vec![other(10, 15)]);
 }
 
@@ -2003,7 +2005,7 @@ fn resize_and_truth_carry_the_span_of_their_operand() {
         .collect();
     assert_eq!(
         kinds,
-        vec![(OpKind::Sext, 8), (OpKind::Slice, 2), (OpKind::OrR, 1)]
+        vec![(OpKind::Sext, 8), (OpKind::Extract, 2), (OpKind::OrR, 1)]
     );
 }
 
@@ -2012,7 +2014,7 @@ fn const_slice_reads_bits_of_a_constant_through_slices_extensions_and_concats() 
     use sc_word::{Bits, OpSpec, ValueId, WordIr};
 
     use super::super::Cx;
-    use super::support::const_slice;
+    use super::support::const_extract;
     use crate::fold::Fold;
 
     let ex = one_out(&[], (4, false, false), |m, _, ty| m.konst(ty, "3"));
@@ -2051,22 +2053,22 @@ fn const_slice_reads_bits_of_a_constant_through_slices_extensions_and_concats() 
         add(&mut cx, OpSpec::Const(&c4l)),
     );
     // A constant: bits inside it, and no neighbouring bits.
-    assert_eq!(const_slice(&cx, k8, 2, 4), Some(0x9));
-    assert_eq!(const_slice(&cx, k8, 4, 4), Some(0xa));
-    assert_eq!(const_slice(&cx, k8, 6, 4), None);
-    assert_eq!(const_slice(&cx, k8, 8, 1), None);
-    // A slice adds its offset.
+    assert_eq!(const_extract(&cx, k8, 2, 4), Some(0x9));
+    assert_eq!(const_extract(&cx, k8, 4, 4), Some(0xa));
+    assert_eq!(const_extract(&cx, k8, 6, 4), None);
+    assert_eq!(const_extract(&cx, k8, 8, 1), None);
+    // An extract adds its offset.
     let s = add(
         &mut cx,
-        OpSpec::Slice {
+        OpSpec::Extract {
             a: k8,
             low: 2,
             width: 4,
         },
     );
-    assert_eq!(const_slice(&cx, s, 0, 4), Some(0x9));
-    assert_eq!(const_slice(&cx, s, 1, 3), Some(0x4));
-    assert_eq!(const_slice(&cx, s, 2, 4), None);
+    assert_eq!(const_extract(&cx, s, 0, 4), Some(0x9));
+    assert_eq!(const_extract(&cx, s, 1, 3), Some(0x4));
+    assert_eq!(const_extract(&cx, s, 2, 4), None);
     // A zero extension: the bits of the operand, and no bit above it.
     let z = add(
         &mut cx,
@@ -2076,10 +2078,10 @@ fn const_slice_reads_bits_of_a_constant_through_slices_extensions_and_concats() 
             width: 8,
         },
     );
-    assert_eq!(const_slice(&cx, z, 0, 4), Some(0xf));
-    assert_eq!(const_slice(&cx, z, 2, 2), Some(0x3));
-    assert_eq!(const_slice(&cx, z, 2, 4), None);
-    assert_eq!(const_slice(&cx, z, 0, 8), None);
+    assert_eq!(const_extract(&cx, z, 0, 4), Some(0xf));
+    assert_eq!(const_extract(&cx, z, 2, 2), Some(0x3));
+    assert_eq!(const_extract(&cx, z, 2, 4), None);
+    assert_eq!(const_extract(&cx, z, 0, 8), None);
     // A concatenation: the first operand is the most significant, and a range across two
     // operands is not read.
     let cat = add(
@@ -2089,11 +2091,11 @@ fn const_slice_reads_bits_of_a_constant_through_slices_extensions_and_concats() 
             args: &[kh, kl],
         },
     );
-    assert_eq!(const_slice(&cx, cat, 0, 4), Some(0x5));
-    assert_eq!(const_slice(&cx, cat, 4, 4), Some(0x3));
-    assert_eq!(const_slice(&cx, cat, 2, 4), None);
+    assert_eq!(const_extract(&cx, cat, 0, 4), Some(0x5));
+    assert_eq!(const_extract(&cx, cat, 4, 4), Some(0x3));
+    assert_eq!(const_extract(&cx, cat, 2, 4), None);
     // A constant of more than 128 bits is not read.
-    assert_eq!(const_slice(&cx, k8, 0, 129), None);
+    assert_eq!(const_extract(&cx, k8, 0, 129), None);
 }
 
 fn keep(m: &mut ModBuilder<'_>, a: u32, ty: u32) -> u32 {
@@ -2114,7 +2116,7 @@ fn four_state_constants_in_two_state_conversions_are_zero() {
         keep(m, k, ty)
     });
     let b = lower_ok(&ex);
-    assert_eq!(b.count(OpKind::DontCare), 0, "{}", b.text());
+    assert_eq!(b.count(OpKind::Undef), 0, "{}", b.text());
     assert_eq!(run(&b, &[], Dc::Ones), 8);
     assert_eq!(run(&b, &[], Dc::Zero), 8);
     assert_eq!(b.diags.len(), 0, "{:?}", b.diags);
@@ -2126,7 +2128,7 @@ fn four_state_constants_in_two_state_conversions_are_zero() {
     });
     assert_eq!(run(&lower_ok(&ex), &[], Dc::Ones), 8);
     // bit y = (a == 4'b10x0); the known bits decide when they differ, otherwise x stays a
-    // dontcare, with a note.
+    // undef, with a note.
     let ex = one_out(&[("a", (4, false, true))], BIT, |m, v, ty| {
         let ra = m.refv(v[0]);
         let t = m.bits(4, false, true);
@@ -2158,7 +2160,7 @@ fn four_state_constants_in_two_state_conversions_are_zero() {
 }
 
 #[test]
-fn unknown_values_in_two_state_conversions_stay_dontcare_with_a_folded_note() {
+fn unknown_values_in_two_state_conversions_stay_undef_with_a_folded_note() {
     // Division by zero and an index out of range, converted to bit types.
     let div = |m: &mut ModBuilder<'_>, v: &[u32]| {
         let (a, b) = (m.refv(v[0]), m.refv(v[1]));
@@ -2186,7 +2188,7 @@ fn unknown_values_in_two_state_conversions_stay_dontcare_with_a_folded_note() {
         "an unknown value reaches a 2-state conversion and is treated as don't care (1 time)"
     );
     // Two conversions fold into one note with the count; the out-of-range read stays a
-    // dontcare.
+    // undef.
     let ex = one_out(
         &[
             ("a", (4, false, true)),
@@ -2230,7 +2232,7 @@ fn unknown_values_in_two_state_conversions_stay_dontcare_with_a_folded_note() {
     assert_eq!(
         run(&b, &ins, Dc::Ones) & 1,
         1,
-        "the bit read out of range is dontcare"
+        "the bit read out of range is undef"
     );
     // A variable that cannot be x is converted without a note.
     let ex = one_out(&[("a", (4, false, true))], (4, false, false), |m, v, ty| {
@@ -2397,7 +2399,7 @@ fn reorder_cuts_blocks_from_the_right_and_reverses_them() {
 fn a_block_of_the_width_or_more_is_no_reorder() {
     for block in [8, 9, 100] {
         let b = reorder_of(8, block);
-        assert_eq!(b.count(OpKind::Slice), 0, "block {block}");
+        assert_eq!(b.count(OpKind::Extract), 0, "block {block}");
         assert_eq!(b.count(OpKind::Concat), 0, "block {block}");
     }
 }
@@ -2406,7 +2408,7 @@ fn a_block_of_the_width_or_more_is_no_reorder() {
 fn reorder_reads_its_operand_once() {
     let b = reorder_of(16, 4);
     assert_eq!(b.reads, [(0, 0, 16)]);
-    assert_eq!(b.count(OpKind::Slice), 4);
+    assert_eq!(b.count(OpKind::Extract), 4);
     assert_eq!(b.count(OpKind::Concat), 1);
 }
 

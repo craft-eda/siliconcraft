@@ -12,10 +12,10 @@ module "two_state_x" {
   %0 = input "a" : i1 loc "two_state_x.sv" 731..732
   %1 = input "clk" : i1 loc "two_state_x.sv" 895..898
   %2 = const 0x0 : i1 loc "two_state_x.sv" 1073..1077
-  %3 = dontcare : i1 loc "two_state_x.sv" 1161..1165
+  %3 = undef : i1 loc "two_state_x.sv" 1161..1165
   %4 = and %3, %0 : i1 loc "two_state_x.sv" 1161..1169
   %5 = const 0x0 : i32 loc "two_state_x.sv" 1237..1247
-  %6 = slice %5, 0 : i1 loc "two_state_x.sv" 1267..1274
+  %6 = extract %5, 0 : i1 loc "two_state_x.sv" 1267..1274
   %7 = const 0x0 : i1 loc "two_state_x.sv" 552..556
   %8 = const 0x0 : i1 loc "two_state_x.sv" 1325..1329
   %9 = xor %8, %0 : i1 loc "two_state_x.sv" 636..641

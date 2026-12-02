@@ -13,8 +13,8 @@
 //!   state op, an instance or an output, or after [`WALK`] ops.
 //! - A fact is an unsigned `icmp` of a value with a constant of at most 64 bits: an upper
 //!   bound (`ule`, `ult`, and their mirrors), a lower bound (`uge`, `ugt`) or both (`eq`).
-//!   It bounds every value that reads the same bits: the same value or a `slice` of the same
-//!   bits of the same source (the frontend makes one `slice` op per read of a field).
+//!   It bounds every value that reads the same bits: the same value or an `extract` of the same
+//!   bits of the same source (the frontend makes one `extract` op per read of a field).
 //! - The interval of the dividend under the facts: a constant is itself, a value with facts is
 //!   their intersection, `sub` and `add` of two operands follow the intervals when they cannot
 //!   wrap, `zext` keeps the interval of its operand; anything else is its whole width. Values
@@ -65,8 +65,8 @@ struct Fact {
     range: Range,
 }
 
-/// A value up to the slices it is taken through: the source, the lowest bit and the width.
-/// The frontend makes one `slice` op per read of a field, so two reads of the same bits are
+/// A value up to the extracts it is taken through: the source, the lowest bit and the width.
+/// The frontend makes one `extract` op per read of a field, so two reads of the same bits are
 /// two values with one key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Key {
@@ -85,7 +85,7 @@ pub fn key(ir: &WordIr, v: ValueId) -> Key {
     };
     loop {
         let op = ir.value_op(k.base);
-        if ir.op_kind(op) != OpKind::Slice {
+        if ir.op_kind(op) != OpKind::Extract {
             return k;
         }
         k.low += ir.op_attr(op)[0];

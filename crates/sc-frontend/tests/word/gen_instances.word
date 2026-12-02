@@ -6,25 +6,25 @@ module "gen_instances_leaf" {
 }
 module "gen_instances" {
   %0 = input "d" : i10 loc "gen_instances.sv" 503..504
-  %1 = slice %0, 0 : i1 loc "gen_instances.sv" 606..610
+  %1 = extract %0, 0 : i1 loc "gen_instances.sv" 606..610
   %2 = inst "gen_instances_leaf" "g[0].u" (%1) : i1 loc "gen_instances.sv" 600..622
-  %3 = slice %0, 1 : i1 loc "gen_instances.sv" 606..610
+  %3 = extract %0, 1 : i1 loc "gen_instances.sv" 606..610
   %4 = inst "gen_instances_leaf" "g[1].u" (%3) : i1 loc "gen_instances.sv" 600..622
-  %5 = slice %0, 2 : i1 loc "gen_instances.sv" 698..704
+  %5 = extract %0, 2 : i1 loc "gen_instances.sv" 698..704
   %6 = inst "gen_instances_leaf" "genblk2[0].u" (%5) : i1 loc "gen_instances.sv" 692..718
-  %7 = slice %0, 3 : i1 loc "gen_instances.sv" 698..704
+  %7 = extract %0, 3 : i1 loc "gen_instances.sv" 698..704
   %8 = inst "gen_instances_leaf" "genblk2[1].u" (%7) : i1 loc "gen_instances.sv" 692..718
-  %9 = slice %0, 4 : i1 loc "gen_instances.sv" 777..781
+  %9 = extract %0, 4 : i1 loc "gen_instances.sv" 777..781
   %10 = inst "gen_instances_leaf" "cond.u" (%9) : i1 loc "gen_instances.sv" 771..793
-  %11 = slice %0, 5 : i1 loc "gen_instances.sv" 845..849
+  %11 = extract %0, 5 : i1 loc "gen_instances.sv" 845..849
   %12 = inst "gen_instances_leaf" "genblk4.u" (%11) : i1 loc "gen_instances.sv" 839..861
-  %13 = slice %0, 6 : i1 loc "gen_instances.sv" 917..921
+  %13 = extract %0, 6 : i1 loc "gen_instances.sv" 917..921
   %14 = inst "gen_instances_leaf" "outer.a\\.b" (%13) : i1 loc "gen_instances.sv" 908..933
-  %15 = slice %0, 7 : i1 loc "gen_instances.sv" 980..984
+  %15 = extract %0, 7 : i1 loc "gen_instances.sv" 980..984
   %16 = inst "gen_instances_leaf" "outer.a.b" (%15) : i1 loc "gen_instances.sv" 974..996
-  %17 = slice %0, 8 : i1 loc "gen_instances.sv" 1050..1054
+  %17 = extract %0, 8 : i1 loc "gen_instances.sv" 1050..1054
   %18 = inst "gen_instances_leaf" "outer.a.deep.u" (%17) : i1 loc "gen_instances.sv" 1044..1066
-  %19 = slice %0, 9 : i1 loc "gen_instances.sv" 1121..1125
+  %19 = extract %0, 9 : i1 loc "gen_instances.sv" 1121..1125
   %20 = inst "gen_instances_leaf" "top" (%19) : i1 loc "gen_instances.sv" 1113..1137
   %21 = concat %20, %18, %16, %14, %12, %10, %8, %6, %4, %2 : i10 loc "gen_instances.sv" 529..530
   output "y" %21 loc "gen_instances.sv" 529..530

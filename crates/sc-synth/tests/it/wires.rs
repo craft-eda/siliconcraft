@@ -97,7 +97,7 @@ fn pads() -> (WordIr, WModuleId) {
     let pad = inst(&mut ir, top, c, "u_pad", a);
     let drv = inst(&mut ir, top, c, "u_drv", a);
     let placeholder = ir
-        .add_op(top, OpSpec::DontCare { width: 1 }, None, None)
+        .add_op(top, OpSpec::Undef { width: 1 }, None, None)
         .unwrap();
     let dc = val(&ir, placeholder);
     let load = inst(&mut ir, top, c, "u_load", dc);

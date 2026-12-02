@@ -270,21 +270,21 @@ fn array_read_dynamic_is_decoded() {
                         let want = if four && dc == Dc::Ones { 0xff } else { 0 };
                         assert_eq!(
                             y, want,
-                            "{bounds:?} four={four} invalid index {idx} {dc:?}: 0 for two-state, dontcare for four-state"
+                            "{bounds:?} four={four} invalid index {idx} {dc:?}: 0 for two-state, undef for four-state"
                         );
                     }
                 }
             }
             assert_eq!(saw_invalid, (iw, signed) != (2, false), "{bounds:?}");
-            let dontcares = b.count(OpKind::DontCare);
-            assert_eq!(dontcares > 0, four && saw_invalid, "{bounds:?} four={four}");
+            let undefs = b.count(OpKind::Undef);
+            assert_eq!(undefs > 0, four && saw_invalid, "{bounds:?} four={four}");
         }
     }
 }
 
 #[test]
 fn array_read_out_of_range_constant_by_type() {
-    // a[7] and a[-1] of a 4-element array: 0 for a two-state element, dontcare for four-state.
+    // a[7] and a[-1] of a 4-element array: 0 for a two-state element, undef for four-state.
     for four in [false, true] {
         let mut b = ExBuilder::new();
         let te = b.bits(8, false, four);
@@ -373,7 +373,7 @@ fn slice_read_const_bounds() {
 #[test]
 fn slice_read_elements_outside_read_the_default() {
     // An element of a slice outside the dimension is an invalid index and reads 0 for a
-    // two-state element and dontcare for a four-state one (Table 7-1); the others are read.
+    // two-state element and undef for a four-state one (Table 7-1); the others are read.
     // The dimension and the slice go the same way, up and down, and stick out at either end
     // or wholly.
     for four in [false, true] {
@@ -2266,7 +2266,7 @@ fn constant_table_read_with_a_computed_index_is_decoded() {
                         assert_eq!(y, u128::from(vals[p]), "{bounds:?} index {raw}");
                     } else {
                         // IEEE 1800-2023 7.4.5: an out of range read is the default of the
-                        // type, 0 for two-state and dontcare for four-state.
+                        // type, 0 for two-state and undef for four-state.
                         let want = if four && dc == Dc::Ones { 0xff } else { 0 };
                         assert_eq!(y, want, "{bounds:?} four={four} invalid index {raw}");
                     }
@@ -2323,7 +2323,7 @@ fn constant_table_size_warning_rtl0250() {
 fn recorded_constant_tables_read_their_elements_and_defaults() {
     // The worker's `rom_param_shapes`: an array of structs, a 2-D table, an x element, a
     // descending range and a signed element, each read with a computed index. An index outside
-    // the range reads the default of the element type (IEEE 1800-2023 7.4.5): dontcare, so 0
+    // the range reads the default of the element type (IEEE 1800-2023 7.4.5): undef, so 0
     // or all ones by the evaluation mode, for these four-state elements.
     let path =
         std::path::Path::new(crate::manifest_dir()).join("tests/exchange/rom_param_shapes.json");
@@ -2716,7 +2716,7 @@ fn invalid_index_reads_the_initial_values_of_struct_members() {
     // IEEE 1800-2023 Table 7-1, page 157: a struct read with an invalid index has the value of
     // the initial assignment (7.2.2, page 148) for a member that has one, and the value of
     // Table 7-1 for its type for the others: 0 for a two-state member and x for a four-state
-    // one (here dontcare, so 0 or all ones by the evaluation mode). A member that is a struct
+    // one (here undef, so 0 or all ones by the evaluation mode). A member that is a struct
     // applies the rule to its own members.
     let mut b = ExBuilder::new();
     let t = init_types(&mut b);

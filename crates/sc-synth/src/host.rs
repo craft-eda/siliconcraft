@@ -100,7 +100,7 @@ const GVN_MUTATIONS: &[(&str, NumberFault)] = &[
     ("read_port_any_address", NumberFault::ReadPortAnyAddress),
     ("drop_elem_width", NumberFault::DropElemWidth),
     ("merge_freeze", NumberFault::MergeFreeze),
-    ("merge_dontcare", NumberFault::MergeDontcare),
+    ("merge_undef", NumberFault::MergeUndef),
 ];
 
 /// The names of the faults of `canonicalize`, as the `MUTATE:` line of a case writes them after
@@ -123,13 +123,10 @@ const FOLD_MUTATIONS: &[(&str, FoldMutation)] = &[
         FoldMutation::ArrayGetInjectAlwaysHit,
     ),
     ("array_get_wraps_index", FoldMutation::ArrayGetWrapsIndex),
+    ("array_get_keeps_undef", FoldMutation::ArrayGetKeepsUndef),
     (
-        "array_get_keeps_dontcare",
-        FoldMutation::ArrayGetKeepsDontcare,
-    ),
-    (
-        "array_get_inject_keeps_dontcare",
-        FoldMutation::ArrayGetInjectKeepsDontcare,
+        "array_get_inject_keeps_undef",
+        FoldMutation::ArrayGetInjectKeepsUndef,
     ),
     ("onehot_same_first", FoldMutation::OnehotSameFirst),
     ("onehot_same_unproved", FoldMutation::OnehotSameUnproved),

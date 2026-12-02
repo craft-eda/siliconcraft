@@ -248,7 +248,7 @@ pub fn sample_irs() -> (sc_word::WordIr, sc_bit::BitIr) {
     let region = Some(sc_core::id::DpRegionId::new(0));
     let mut word = sc_word::WordIr::new();
     let wm = word.add_module("top").unwrap();
-    word.add_op(wm, sc_word::OpSpec::DontCare { width: 3 }, region, None)
+    word.add_op(wm, sc_word::OpSpec::Undef { width: 3 }, region, None)
         .unwrap();
     let mut bit = sc_bit::BitIr::new();
     let bm = bit.add_module("top");

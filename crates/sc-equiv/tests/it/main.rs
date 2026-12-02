@@ -8,7 +8,7 @@ mod cells;
 mod cert;
 mod clock_gate_run;
 mod common;
-mod dontcare_cert;
+mod dont_care_cert;
 mod facts;
 mod hier_e2e;
 mod hold_run;

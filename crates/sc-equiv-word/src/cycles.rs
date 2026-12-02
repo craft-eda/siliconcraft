@@ -110,7 +110,7 @@ fn word_graph(ir: &WordIr, m: WModuleId, with_inst: bool) -> WordGraph {
     for o in &ops {
         let args = ir.op_args(*o);
         let read: Vec<ValueId> = match ir.op_kind(*o) {
-            OpKind::Reg | OpKind::Latch | OpKind::Input | OpKind::Const | OpKind::DontCare => {
+            OpKind::Reg | OpKind::Latch | OpKind::Input | OpKind::Const | OpKind::Undef => {
                 continue;
             }
             OpKind::Output => {
@@ -342,7 +342,7 @@ fn op_edges(
         OpKind::Input
         | OpKind::Output
         | OpKind::Const
-        | OpKind::DontCare
+        | OpKind::Undef
         | OpKind::Reg
         | OpKind::Memory
         | OpKind::Latch => {}
@@ -408,7 +408,7 @@ fn op_edges(
                 }
             }
         }
-        OpKind::Slice => {
+        OpKind::Extract => {
             if let (Some((base, w)), Some(a)) = (r0.and_then(|r| b.result_bits(r)), args.first()) {
                 let lo = ir.op_attr(op)[0];
                 for j in 0..w {
@@ -981,8 +981,8 @@ mod tests {
     /// `f` maps `a[3:0]` to `y = {a[hi], a[lo]}`. `top` feeds `y` back into the low bits of `a`.
     fn two_class_ir(hi: u32, lo: u32) -> WordIr {
         let text = format!(
-            "sc.word 1\nmodule \"f\" {{\n  %0 = input \"a\" : i4\n  %1 = slice %0, {hi} : i1\n  \
-             %2 = slice %0, {lo} : i1\n  %3 = concat %1, %2 : i2\n  output \"y\" %3\n}}\n\
+            "sc.word 1\nmodule \"f\" {{\n  %0 = input \"a\" : i4\n  %1 = extract %0, {hi} : i1\n  \
+             %2 = extract %0, {lo} : i1\n  %3 = concat %1, %2 : i2\n  output \"y\" %3\n}}\n\
              module \"top\" {{\n  %0 = input \"x\" : i2\n  %1 = input \"w\" : i2\n  \
              %2 = concat %0, %1 : i4\n  %3 = inst \"f\" \"u\" (%2) : i2\n  output \"o\" %3\n}}\n"
         );
@@ -1092,12 +1092,12 @@ mod tests {
             args: &[c],
         };
         let y = add(&mut ir, top, inst);
-        let slice = OpSpec::Slice {
+        let extract = OpSpec::Extract {
             a: y,
             low: lo,
             width: 4095,
         };
-        let s = add(&mut ir, top, slice);
+        let s = add(&mut ir, top, extract);
         ir.set_arg(concat, 1, s).unwrap_or_else(|d| panic!("{d:?}"));
         ir
     }
@@ -1120,7 +1120,7 @@ mod tests {
             codes_of(&check_with(&ir, &order, tight)),
             Vec::<&str>::new()
         );
-        // The same callee with the slice at 0: z[i] = y[i] = a[i] = z[i].
+        // The same callee with the extract at 0: z[i] = y[i] = a[i] = z[i].
         let ir = big_ir(0);
         let order = [module(&ir, "big"), module(&ir, "top")];
         let e = check(&ir, &order);

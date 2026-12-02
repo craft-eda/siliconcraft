@@ -63,7 +63,7 @@ impl M {
     }
 
     fn bit(&mut self, v: ValueId, i: u32) -> ValueId {
-        self.make(OpSpec::Slice {
+        self.make(OpSpec::Extract {
             a: v,
             low: i,
             width: 1,
@@ -355,7 +355,7 @@ fn a_priority_mux_over_wide_data_is_one_group_of_lanes() {
     let mut prev = m.konst(w, 0);
     for k in 0..n {
         let sk = m.bit(s, k);
-        let dk = m.make(OpSpec::Slice {
+        let dk = m.make(OpSpec::Extract {
             a: d,
             low: k * w,
             width: w,

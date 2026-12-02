@@ -325,7 +325,7 @@ fn step(n: &Node, a: &[Lanes<'_>], out: &mut Out) {
     let wa: Vec<usize> = n.wa.iter().map(|x| *x as usize).collect();
     out.unknown(w);
     match n.kind {
-        OpKind::DontCare => {}
+        OpKind::Undef => {}
         OpKind::Freeze | OpKind::Bitcast => {
             out.b.copy_from_slice(a[0].bits);
             out.c.copy_from_slice(a[0].care);
@@ -428,7 +428,7 @@ fn step(n: &Node, a: &[Lanes<'_>], out: &mut Out) {
             None => unreachable!("an icmp is prepared with its predicate"),
         },
         OpKind::Shl | OpKind::ShrU | OpKind::ShrS => shift(n.kind, a[0], a[1], out),
-        OpKind::Slice => {
+        OpKind::Extract => {
             let low = n.attr[0] as usize;
             out.b.copy_from_slice(&a[0].bits[low..low + w]);
             out.c.copy_from_slice(&a[0].care[low..low + w]);

@@ -19,7 +19,7 @@ module "top" {
 # CHECK-NEXT:   output "o1" %7
 # CHECK-NEXT:   %2 = const 0x3 : i4
 # CHECK-NEXT:   %3 = and %0, %2 : i4
-# CHECK-NEXT:   %4 = slice %3, 0 : i2
+# CHECK-NEXT:   %4 = extract %3, 0 : i2
 # CHECK-NEXT:   %5 = zext %4 : i4
 # CHECK-NEXT:   %6 = divu %5, %1 : i4
 # CHECK-NEXT:   %7 = modu %5, %1 : i4

@@ -4,7 +4,7 @@ sc.word 1
 module "top" {
   %0 = input "s" : i1
   %1 = input "x" : i3
-  %2 = dontcare : i3
+  %2 = undef : i3
   %3 = bitcast %2 : i3
   %4 = mux %0, %3, %1 : i3
   output "o" %4

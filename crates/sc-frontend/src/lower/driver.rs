@@ -9,7 +9,7 @@
 //!    write the same range with the same defined constant (`RTL0265`). Each variable is cut at
 //!    every range boundary, so a piece of it has at most one driver.
 //! 2. Every unit is lowered in exchange order. A read of a variable is the `concat` of one
-//!    `word.dontcare` placeholder per piece it covers, made when the piece is first read.
+//!    `word.undef` placeholder per piece it covers, made when the piece is first read.
 //!    [`Drivers::drive`] gives the pieces of a write their values.
 //!
 //! [`Drivers::resolve`] then gives each placeholder the value of its driver, follows the chains
@@ -18,7 +18,7 @@
 //! `kill_ops`, so its cost is linear in the module. A chain that comes back to itself without
 //! an op is `RTL0217`. A piece that nothing drives takes the default of IEEE 1800-2023 Table
 //! 6-7: the initial value of its variable if it has one, else 0 for a two-state type and
-//! `word.dontcare` for a four-state type, with one `RTL0203` warning per variable. A real
+//! `word.undef` for a four-state type, with one `RTL0203` warning per variable. A real
 //! combinational cycle stays in the IR for the verifier (`WRD0104`).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -807,7 +807,7 @@ impl<'a> Drivers<'a> {
         }
     }
 
-    /// The ops that merged drivers replaced (the `tristate` ops and the slices of them): they are
+    /// The ops that merged drivers replaced (the `tristate` ops and the extracts of them): they are
     /// dead once the merge has taken their operands. The list is handed over once.
     pub(crate) fn take_merged_ops(&mut self) -> Vec<OpId> {
         std::mem::take(&mut self.merged_ops)
@@ -1254,7 +1254,7 @@ impl<'a> Drivers<'a> {
     }
 
     /// The value of bits `[lo, lo + width)` of `var`: the placeholders of the pieces they
-    /// cover, joined by `concat`, and cut by `slice` at the ends.
+    /// cover, joined by `concat`, and cut by `extract` at the ends.
     ///
     /// # Errors
     /// `RTL0252` for bits outside the variable, and the errors of the ops.
@@ -1309,7 +1309,7 @@ impl<'a> Drivers<'a> {
                 let sp = src(cx.ex, span);
                 let op = cx.ir.add_op(
                     cx.m,
-                    OpSpec::Slice {
+                    OpSpec::Extract {
                         a: ph,
                         low: a - plo,
                         width: b - a,
@@ -1358,7 +1358,7 @@ impl<'a> Drivers<'a> {
         piece.value
     }
 
-    /// The placeholder of piece `k` of `var`, a `dontcare` made on the first use.
+    /// The placeholder of piece `k` of `var`, an `undef` made on the first use.
     fn piece_placeholder(
         &mut self,
         cx: &mut Cx<'_>,
@@ -1380,7 +1380,7 @@ impl<'a> Drivers<'a> {
         };
         let op = cx.ir.add_op(
             cx.m,
-            OpSpec::DontCare {
+            OpSpec::Undef {
                 width: piece.hi - piece.lo,
             },
             None,
@@ -1457,7 +1457,7 @@ impl<'a> Drivers<'a> {
                 let sp = src(cx.ex, span);
                 let op = cx.ir.add_op(
                     cx.m,
-                    OpSpec::Slice {
+                    OpSpec::Extract {
                         a: value,
                         low: plo - lo,
                         width: phi - plo,
@@ -1628,7 +1628,7 @@ impl Drivers<'_> {
     }
 
     /// The value of piece `k` of `var`, which nothing drives: the initial value of the variable
-    /// if it has one, else 0 for a two-state type and `dontcare` for a four-state type. It is
+    /// if it has one, else 0 for a two-state type and `undef` for a four-state type. It is
     /// made on the first read and kept.
     fn default_piece(
         &mut self,
@@ -1698,7 +1698,7 @@ impl Drivers<'_> {
             let sp = src(cx.ex, span);
             let op = cx.ir.add_op(
                 cx.m,
-                OpSpec::Slice {
+                OpSpec::Extract {
                     a: whole,
                     low: lo,
                     width,
@@ -1710,7 +1710,7 @@ impl Drivers<'_> {
         }
         let op = if four {
             cx.ir
-                .add_op(cx.m, OpSpec::DontCare { width }, None, Some(sp))?
+                .add_op(cx.m, OpSpec::Undef { width }, None, Some(sp))?
         } else {
             let zero = Bits::from_u64(width, 0)?;
             cx.ir.add_op(cx.m, OpSpec::Const(&zero), None, Some(sp))?

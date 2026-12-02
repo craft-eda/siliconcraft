@@ -768,7 +768,7 @@ fn signed_division_rounds_toward_zero() {
 }
 
 #[test]
-fn div_by_zero_is_dontcare() {
+fn div_by_zero_is_undef() {
     // A constant zero divisor: zeros, and the note SYN0113 counts the bits.
     let mut ir = WordIr::new();
     let m = ir.add_module("top").unwrap();
@@ -802,7 +802,7 @@ fn div_by_zero_is_dontcare() {
 }
 
 #[test]
-fn pow2_divisor_is_slice() {
+fn pow2_divisor_is_extract() {
     for width in [4u32, 8, 16] {
         for k in 0..width {
             let (ir, a, y) = div_const(width, OpKind::DivU, 1 << k);

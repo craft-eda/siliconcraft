@@ -2,8 +2,8 @@
 sc.word 1
 module "top" {
   %0 = input "s" : i1
-  %1 = dontcare : i3
-  %2 = dontcare : i3
+  %1 = undef : i3
+  %2 = undef : i3
   %3 = mux %0, %1, %2 : i3
   %4 = const 0x0 : i3
   %5 = input "a" : i3

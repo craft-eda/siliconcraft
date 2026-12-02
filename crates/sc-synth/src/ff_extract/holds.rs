@@ -19,7 +19,7 @@
 //! implication that is proved exactly.
 //!
 //! The implication is proved, never assumed: the data is cut into runs of bits that no
-//! `concat` splits (a row of a memory is one run), each run is walked through `slice`,
+//! `concat` splits (a row of a memory is one run), each run is walked through `extract`,
 //! `concat` and the multiplexers of one-bit selects to the values it chooses from, and for
 //! every value of the atoms of the selects (the values under `not`, `and`, `or`, `xor`,
 //! one-bit `mux` and constants) with `s != l` the run must reach the bits of `q` it stands
@@ -55,7 +55,7 @@ pub(super) struct Slot {
 
 /// What [`resolve`] finds.
 pub(super) enum Res {
-    /// The op that makes the bits, through `slice` and `concat`.
+    /// The op that makes the bits, through `extract` and `concat`.
     At(Slot),
     /// A `concat` whose parts split the bits: the slot of the `concat` and the first cut,
     /// counted from the low bit of the slot.
@@ -127,12 +127,12 @@ fn part_at(ir: &WordIr, idx: &Concats, op: OpId, lo: u32) -> Option<(u32, ValueI
     None
 }
 
-/// Follows `s` through `slice` and `concat` to the op that makes its bits.
+/// Follows `s` through `extract` and `concat` to the op that makes its bits.
 pub(super) fn resolve(ir: &WordIr, idx: &Concats, mut s: Slot) -> Res {
     loop {
         let op = ir.value_op(s.v);
         match ir.op_kind(op) {
-            OpKind::Slice => {
+            OpKind::Extract => {
                 s.lo += ir.op_attr(op)[0];
                 s.v = ir.op_args(op)[0];
             }
@@ -695,7 +695,7 @@ fn compare(
     Ok(Verdict::Same)
 }
 
-/// `v` is the whole value `q`, through `slice` and `concat` only.
+/// `v` is the whole value `q`, through `extract` and `concat` only.
 pub(super) fn is_whole(ir: &WordIr, idx: &Concats, v: ValueId, q: ValueId, limit: usize) -> bool {
     let mut stack = vec![(
         Slot {
@@ -733,7 +733,7 @@ pub(super) fn is_whole(ir: &WordIr, idx: &Concats, v: ValueId, q: ValueId, limit
     true
 }
 
-/// Some bits of `q` can reach `x` through `slice`, `concat` and the arms of multiplexers, or
+/// Some bits of `q` can reach `x` through `extract`, `concat` and the arms of multiplexers, or
 /// the search passed `limit` values. When none can, `x` never equals `q` and there is nothing
 /// to prove.
 fn touches(ir: &WordIr, x: ValueId, q: ValueId, limit: usize) -> bool {
@@ -748,7 +748,7 @@ fn touches(ir: &WordIr, x: ValueId, q: ValueId, limit: usize) -> bool {
         }
         let op = ir.value_op(v);
         match ir.op_kind(op) {
-            OpKind::Slice | OpKind::Concat => stack.extend(ir.op_args(op)),
+            OpKind::Extract | OpKind::Concat => stack.extend(ir.op_args(op)),
             OpKind::Mux => stack.extend(&ir.op_args(op)[1..]),
             _ => {}
         }

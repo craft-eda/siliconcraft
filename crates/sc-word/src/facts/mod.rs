@@ -13,7 +13,7 @@
 //!
 //! Forward rules are in [`forward`], the backward ones here. Every rule is derived from the
 //! table of the ops in `formats/word-text.md`: a division by zero, a `onehot_mux` whose select
-//! is not one-hot and a `dontcare` are free values, so nothing is known of them, and a shift by
+//! is not one-hot and an `undef` are free values, so nothing is known of them, and a shift by
 //! the width or more gives 0 or the sign fill.
 //!
 //! - Cycles. A value on a word cycle, and every value that reads one, gets no fact (all bits
@@ -90,7 +90,7 @@ impl Facts {
             if d.konst[i] != NONE {
                 fwd[i] = Fv::konst(&d.consts[d.konst[i] as usize]);
             }
-            if d.kind[i] == OpKind::DontCare && mutant == Some(R::DontcareFree) {
+            if d.kind[i] == OpKind::Undef && mutant == Some(R::UndefFree) {
                 fwd[i] = Fv::konst(&Bits::zero(d.width[i]));
             }
         }
@@ -300,9 +300,9 @@ fn demand_struct(nd: &Node<'_>, dem: &mut [Vec<u64>]) {
     let args = &d.args[i];
     let high = l::highest(dm).unwrap_or(0);
     match d.kind[i] {
-        OpKind::Slice => {
+        OpKind::Extract => {
             let a = args[0];
-            let low = if m(R::DemandSlice) { 0 } else { d.attr[i][0] };
+            let low = if m(R::DemandExtract) { 0 } else { d.attr[i][0] };
             let mut mask = l::zeros(d.width[a as usize]);
             l::insert(&mut mask, low, dm, w);
             give(dem, a, &mask);

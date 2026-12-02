@@ -23,7 +23,7 @@ pub enum Stage {
     Sroa,
     /// After the expand passes: no array type, no array op, no `bitcast` to or from an array.
     Expand,
-    /// After `refine_undef`: no `dontcare` and no `freeze`, and what the expand stage refuses.
+    /// After `refine_undef`: no `undef` and no `freeze`, and what the expand stage refuses.
     RefineUndef,
 }
 
@@ -128,8 +128,8 @@ pub fn check_stage(ir: &WordIr, stage: Stage) -> Vec<Diagnostic> {
                 }
                 Stage::RefineUndef => memory_why(kind).or_else(|| {
                     expand_why(kind, array_result, array_operand).or_else(|| match kind {
-                        OpKind::DontCare | OpKind::Freeze => {
-                            Some("`dontcare` and `freeze` are not legal".to_owned())
+                        OpKind::Undef | OpKind::Freeze => {
+                            Some("`undef` and `freeze` are not legal".to_owned())
                         }
                         _ => None,
                     })
@@ -148,7 +148,7 @@ pub fn check_stage(ir: &WordIr, stage: Stage) -> Vec<Diagnostic> {
     sink.finish()
 }
 
-/// The `dontcare` ops of the live modules of `ir` that are not read by exactly one operand
+/// The `undef` ops of the live modules of `ir` that are not read by exactly one operand
 /// slot, as `WRD0141` diagnostics sorted by op.
 #[must_use]
 pub fn check_undef_single_use(ir: &WordIr) -> Vec<Diagnostic> {
@@ -166,7 +166,7 @@ pub fn check_undef_single_use(ir: &WordIr) -> Vec<Diagnostic> {
     let mut sink = Sink::default();
     for ops in &ctx.ops_by_module {
         for &o in ops {
-            if *ir.ops_kind.get(o) != OpKind::DontCare {
+            if *ir.ops_kind.get(o) != OpKind::Undef {
                 continue;
             }
             for r in ctx.results_of(o) {
@@ -176,7 +176,7 @@ pub fn check_undef_single_use(ir: &WordIr) -> Vec<Diagnostic> {
                         &mut sink,
                         o,
                         WRD0141,
-                        format!("word.dontcare wop#{o} has {n} uses, not 1"),
+                        format!("word.undef wop#{o} has {n} uses, not 1"),
                     );
                 }
             }

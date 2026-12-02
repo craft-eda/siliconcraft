@@ -92,7 +92,7 @@ fn memory(rows: u32) -> WordIr {
         let row = add(
             &mut ir,
             m,
-            OpSpec::Slice {
+            OpSpec::Extract {
                 a: q,
                 low: 8 * k,
                 width: 8,

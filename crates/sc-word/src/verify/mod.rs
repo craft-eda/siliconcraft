@@ -721,7 +721,7 @@ fn check_regions(ctx: &Ctx<'_>, table: &DpRegionTable, sink: &mut Sink) {
 /// The number of operands of a kind: `(min, max)`. `None` for `reg` and `inst`.
 fn arity(kind: OpKind) -> Option<(usize, usize)> {
     Some(match kind {
-        OpKind::Input | OpKind::Const | OpKind::DontCare | OpKind::Memory => (0, 0),
+        OpKind::Input | OpKind::Const | OpKind::Undef | OpKind::Memory => (0, 0),
         OpKind::WritePort => (6, 6),
         OpKind::ArrayCreate => (1, usize::MAX),
         OpKind::Output
@@ -730,7 +730,7 @@ fn arity(kind: OpKind) -> Option<(usize, usize)> {
         | OpKind::AndR
         | OpKind::OrR
         | OpKind::XorR
-        | OpKind::Slice
+        | OpKind::Extract
         | OpKind::Replicate
         | OpKind::Zext
         | OpKind::Freeze
@@ -1006,7 +1006,7 @@ fn check_op(ctx: &Ctx<'_>, sink: &mut Sink, o: u32) {
                 );
             }
         }
-        OpKind::Slice if has_result && u64::from(attr[0]) + u64::from(r) > u64::from(w[0]) => {
+        OpKind::Extract if has_result && u64::from(attr[0]) + u64::from(r) > u64::from(w[0]) => {
             ctx.fault(
                 sink,
                 o,

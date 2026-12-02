@@ -2,7 +2,7 @@ sc.word 1
 module "cond_const_arms" {
   %0 = input "a" : i4 loc "cond_const_arms.sv" 453..454
   %1 = input "b" : i4 loc "cond_const_arms.sv" 479..480
-  %2 = dontcare : i1 loc "cond_const_arms.sv" 902..906
+  %2 = undef : i1 loc "cond_const_arms.sv" 902..906
   %3 = mux %2, %0, %1 : i4 loc "cond_const_arms.sv" 901..915
   output "y_false" %0 loc "cond_const_arms.sv" 505..512
   output "y_proc" %0 loc "cond_const_arms.sv" 537..543

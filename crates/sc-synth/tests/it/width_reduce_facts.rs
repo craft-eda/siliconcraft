@@ -3,7 +3,7 @@
 //! the rule that the oracle must reject.
 //!
 //! The oracle. A module is copied with every free value of the format page as an input shared by
-//! its readers (a `dontcare`, a division by zero, a `onehot_mux` whose select is not one-hot).
+//! its readers (an `undef`, a division by zero, a `onehot_mux` whose select is not one-hot).
 //! At widths 1 to 4 the reference evaluator runs it on every input and every choice of the free
 //! values and checks, for every value, that each known bit holds and that the value is in its
 //! interval. A demanded mask is checked by the probe: the value is replaced by `(v & D) | (x &
@@ -170,8 +170,8 @@ pub fn demand_sound(ir: &WordIr, mutant: Option<FactRule>) -> Result<(), String>
         if d == low(w) {
             continue;
         }
-        let same = copy(ir, Free::DontCare, Some((orig, low(w)))).ir;
-        let probed = copy(ir, Free::DontCare, Some((orig, d))).ir;
+        let same = copy(ir, Free::Undef, Some((orig, low(w)))).ir;
+        let probed = copy(ir, Free::Undef, Some((orig, d))).ir;
         if wide {
             try_proved_equal(&same, &probed)
                 .map_err(|e| format!("{orig:?} demanded {d:#x}: {e}"))?;
@@ -753,15 +753,15 @@ fn a_shift_by_a_range_of_amounts_has_the_range() {
 }
 
 #[test]
-fn slice_takes_the_known_bits_of_its_range() {
-    let c = FactCase::new(FactRule::SliceKnown).from(2);
+fn extract_takes_the_known_bits_of_its_range() {
+    let c = FactCase::new(FactRule::ExtractKnown).from(2);
     fact_case(
         &c,
         &|b, o| {
             let hi = b.k(o.w, low(o.w) & !0b11);
             let masked = b.n2(OpKind::And, o.a, hi);
             let x = odd(b, masked, o.w);
-            vec![b.slice(x, 0, 1), b.slice(o.a, 0, 1)]
+            vec![b.extract(x, 0, 1), b.extract(o.a, 0, 1)]
         },
         &|v, outs, _| {
             assert_eq!(v.one(outs[0]), 1);
@@ -898,10 +898,10 @@ fn add_sub_neg_mul_demand_the_low_bits_of_their_operands() {
             let mut outs = Vec::new();
             for kind in [OpKind::Add, OpKind::Sub, OpKind::Mul] {
                 let r = b.n2(kind, o.a, o.b);
-                outs.push(b.slice(r, 0, k));
+                outs.push(b.extract(r, 0, k));
             }
             let n = b.n1(OpKind::Neg, o.a);
-            outs.push(b.slice(n, 0, k));
+            outs.push(b.extract(n, 0, k));
             outs
         },
         &|v, _, o| {
@@ -920,7 +920,7 @@ fn shl_demands_the_low_bits_of_the_value_and_the_whole_amount() {
         &|b, o| {
             let k = o.w / 2;
             let r = b.n2(OpKind::Shl, o.a, o.b);
-            vec![b.slice(r, 0, k)]
+            vec![b.extract(r, 0, k)]
         },
         &|v, _, o| {
             assert_eq!(v.dem(o.a), low(o.w / 2));
@@ -937,7 +937,7 @@ fn shr_demands_the_bits_from_the_lowest_demanded_one() {
         &|b, o| {
             let r = b.n2(OpKind::ShrU, o.a, o.b);
             let q = b.n2(OpKind::ShrS, o.a, o.b);
-            vec![b.slice(r, 1, o.w - 1), b.slice(q, 1, o.w - 1)]
+            vec![b.extract(r, 1, o.w - 1), b.extract(q, 1, o.w - 1)]
         },
         &|v, _, o| {
             assert_eq!(v.dem(o.a), low(o.w) & !1);
@@ -977,9 +977,9 @@ fn and_and_or_beside_a_constant_skip_the_bits_it_decides() {
 }
 
 #[test]
-fn slice_shifts_the_demand_by_its_low_bit() {
-    let c = FactCase::new(FactRule::DemandSlice).from(2);
-    demand_case(&c, &|b, o| vec![b.slice(o.a, 1, o.w - 1)], &|v, _, o| {
+fn extract_shifts_the_demand_by_its_low_bit() {
+    let c = FactCase::new(FactRule::DemandExtract).from(2);
+    demand_case(&c, &|b, o| vec![b.extract(o.a, 1, o.w - 1)], &|v, _, o| {
         assert_eq!(v.dem(o.a), low(o.w) & !1);
     });
 }
@@ -992,7 +992,7 @@ fn concat_gives_each_operand_its_part() {
         &|b, o| {
             let r = b.n2(OpKind::Concat, o.a, o.b);
             let k = o.w / 2;
-            vec![b.slice(r, k, o.w)]
+            vec![b.extract(r, k, o.w)]
         },
         &|v, _, o| {
             let k = o.w / 2;
@@ -1011,7 +1011,7 @@ fn extensions_demand_the_operand_and_the_sign() {
             let s = b.ext(OpKind::Sext, o.a, o.w + 2);
             let z = b.ext(OpKind::Zext, o.b, o.w + 2);
             // The fill of the sign extension, and the low bits of the zero extension.
-            vec![b.slice(s, o.w + 1, 1), b.slice(z, 0, 1)]
+            vec![b.extract(s, o.w + 1, 1), b.extract(z, 0, 1)]
         },
         &|v, _, o| {
             assert_eq!(v.dem(o.a), 1 << (o.w - 1));
@@ -1027,7 +1027,7 @@ fn replicate_demands_every_copy() {
         &c,
         &|b, o| {
             let r = b.op(OpSpec::Replicate { a: o.a, count: 2 });
-            vec![b.slice(r, o.w - 1, 2)]
+            vec![b.extract(r, o.w - 1, 2)]
         },
         &|v, _, o| assert_eq!(v.dem(o.a), 1 | 1 << (o.w - 1)),
     );
@@ -1040,7 +1040,7 @@ fn mux_demands_its_select_and_the_demanded_bits_of_both_arms() {
         &c,
         &|b, o| {
             let r = b.mux(o.s, o.a, o.b);
-            vec![b.slice(r, 0, o.w / 2)]
+            vec![b.extract(r, 0, o.w / 2)]
         },
         &|v, _, o| {
             assert_eq!(v.dem(o.s), 1);
@@ -1059,7 +1059,7 @@ fn compares_reductions_and_divisions_demand_their_operands_whole() {
             let x = b.cmp(Pred::Ult, o.a, o.b);
             let r = b.n1(OpKind::OrR, o.b);
             let d = b.n2(OpKind::DivU, o.a, o.b);
-            vec![x, r, b.slice(d, 0, 1)]
+            vec![x, r, b.extract(d, 0, 1)]
         },
         &|v, _, o| {
             assert_eq!(v.dem(o.a), low(o.w));
@@ -1077,8 +1077,8 @@ fn nothing_known(v: &View, x: ValueId, w: u32) {
 }
 
 #[test]
-fn a_dontcare_is_a_free_value_with_no_facts() {
-    let c = FactCase::new(FactRule::DontcareFree);
+fn a_undef_is_a_free_value_with_no_facts() {
+    let c = FactCase::new(FactRule::UndefFree);
     fact_case(
         &c,
         &|b, o| {

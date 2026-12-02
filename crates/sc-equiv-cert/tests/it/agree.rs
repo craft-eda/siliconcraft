@@ -282,7 +282,7 @@ fn seeded_wrong_certificates() {
     assert!(rejected[0] > 0);
 }
 
-/// The certificates of the don't-care rule (`dontcare_cert.rs` of `sc-equiv`): a register that
+/// The certificates of the don't-care rule (`dont_care_cert.rs` of `sc-equiv`): a register that
 /// stores an x while the netlist resolves it to the complement of the gold value. Witness A
 /// (the full proof, the pair guarded by the gold x rail) is accepted by both checkers. Witness B is the witness of the run with
 /// the guard dropped in `Reduced::back_rails`: the pair is false in a reachable state, so both

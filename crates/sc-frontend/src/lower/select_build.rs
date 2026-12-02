@@ -20,7 +20,7 @@ use sc_word::{OpKind, OpSpec, Pred, ValueId};
 
 use super::Cx;
 use super::expr::support::emit_op;
-use super::expr::{icmp, int_const, mux, nary, resize_at, slice};
+use super::expr::{extract, icmp, int_const, mux, nary, resize_at};
 use crate::exchange::model::Span;
 
 type R<T> = Result<T, Diagnostic>;
@@ -60,7 +60,7 @@ pub(super) fn decoded_is_smaller(n: u64, w: u32) -> bool {
     n >= 3 && u64::from(w) * (n - 2) > decode_nodes(l, n)
 }
 
-/// Whether every entry of a read is a constant: each a `const`, or a slice of one value that is
+/// Whether every entry of a read is a constant: each a `const`, or an extract of one value that is
 /// a `const` or a `concat` of `const`s (the elements of a constant table). Such a read is a
 /// table, not the read of a memory. The base is looked at once, so the cost is the entries.
 fn constant_entries(cx: &Cx<'_>, entries: &[ValueId]) -> bool {
@@ -71,7 +71,7 @@ fn constant_entries(cx: &Cx<'_>, entries: &[ValueId]) -> bool {
     let mut base = None;
     for e in entries {
         let op = cx.ir.value_op(*e);
-        if cx.ir.op_kind(op) != OpKind::Slice {
+        if cx.ir.op_kind(op) != OpKind::Extract {
             return false;
         }
         let b = cx.ir.op_args(op)[0];
@@ -165,7 +165,7 @@ fn indexed(
         if layer.len() == 1 {
             break;
         }
-        let sel = slice(cx, pos, j, 1, span)?;
+        let sel = extract(cx, pos, j, 1, span)?;
         let mut next = Vec::with_capacity(layer.len().div_ceil(2));
         for pair in layer.chunks(2) {
             next.push(match pair {

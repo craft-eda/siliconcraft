@@ -41,9 +41,9 @@ use super::Reads;
 use super::expr::affine::affine;
 use super::expr::expr;
 use super::expr::support::{
-    CaseKey, KConst, LoopBound, case_hit, case_key, case_range_hit, compound, const_cone, const_of,
-    const_slice, const_value, covers_all, emit_op, expr_kids, expr_node, expr_span, kval,
-    loop_bound, packed_type, slice_value, static_hit, static_range_hit, sx, truth_value,
+    CaseKey, KConst, LoopBound, case_hit, case_key, case_range_hit, compound, const_cone,
+    const_extract, const_of, const_value, covers_all, emit_op, expr_kids, expr_node, expr_span,
+    extract_value, kval, loop_bound, packed_type, static_hit, static_range_hit, sx, truth_value,
     value_width, xz_const,
 };
 use super::expr::{BitSel, Extent, Level, static_window, unknown_cond};
@@ -452,7 +452,7 @@ impl Env<'_> {
             });
             if four_state(cx, var) {
                 self.local_x = true;
-                emit_op(cx, OpSpec::DontCare { width: b - a }, span)
+                emit_op(cx, OpSpec::Undef { width: b - a }, span)
             } else {
                 const_value(cx, b - a, 0, span)
             }
@@ -483,7 +483,7 @@ impl Reads for Env<'_> {
             if pos < a {
                 parts.push(self.outside(cx, var, pos, a, span)?);
             }
-            let v = slice_value(cx, s.value, a - s.lo, b - a, span)?;
+            let v = extract_value(cx, s.value, a - s.lo, b - a, span)?;
             // Bits that were assigned under the paths that are live now, or under paths that
             // contain them, are assigned.
             let asg = match s.asg {
@@ -814,7 +814,7 @@ impl<'e> Exec<'e> {
                     && sg.lo <= lo
                     && sg.hi >= lo + width
                     && sg.asg == Cond::Always
-                    && let Some(bits) = const_slice(cx, sg.value, lo - sg.lo, width)
+                    && let Some(bits) = const_extract(cx, sg.value, lo - sg.lo, width)
                 {
                     cx.known_expr.insert(
                         i,
@@ -1211,7 +1211,7 @@ impl<'e> Exec<'e> {
         let mut pos = total;
         for (t, w) in parts {
             pos -= w;
-            let part = slice_value(cx, value, pos, w, span)?;
+            let part = extract_value(cx, value, pos, w, span)?;
             self.write_target(cx, t, part, nonblocking, span)?;
         }
         Ok(())
@@ -1246,7 +1246,7 @@ impl<'e> Exec<'e> {
             } => {
                 self.check_writable(cx, var, span)?;
                 self.partial_writes.push((var, *span, unpacked));
-                let sub = slice_value(cx, part, skip, width, span)?;
+                let sub = extract_value(cx, part, skip, width, span)?;
                 self.write(cx, nonblocking, var, (lo, lo + width), sub, guard, span)
             }
             Target::Elem {
@@ -1260,7 +1260,7 @@ impl<'e> Exec<'e> {
                 self.check_writable(cx, var, span)?;
                 let part = if skip > 0 || value_width(cx, part) != width {
                     self.partial_writes.push((var, *span, true));
-                    slice_value(cx, part, skip, width, span)?
+                    extract_value(cx, part, skip, width, span)?
                 } else {
                     part
                 };
@@ -1301,7 +1301,7 @@ impl<'e> Exec<'e> {
                         u32::try_from(hi).unwrap_or(0),
                     );
                     let skip = u32::try_from(i128::from(lo) - p).unwrap_or(0);
-                    let sub = slice_value(cx, part, skip, hi - lo, span)?;
+                    let sub = extract_value(cx, part, skip, hi - lo, span)?;
                     return self.write(cx, nonblocking, var, (lo, hi), sub, guard, span);
                 }
                 let region = (rlo, rhi);
@@ -1393,7 +1393,7 @@ impl<'e> Exec<'e> {
                     )?);
                 }
             } else {
-                let high = slice_value(cx, l.pos, bits, pw - bits, span)?;
+                let high = extract_value(cx, l.pos, bits, pw - bits, span)?;
                 let zero = const_value(cx, pw - bits, 0, span)?;
                 let inside = emit_op(
                     cx,
@@ -1544,7 +1544,7 @@ impl<'e> Exec<'e> {
         }
         let mut vbit: Vec<ValueId> = Vec::with_capacity(width as usize);
         for j in 0..width {
-            vbit.push(slice_value(cx, value, j, 1, span)?);
+            vbit.push(extract_value(cx, value, j, 1, span)?);
         }
         // Where bit `j` of the value is inside every value that the window is clipped at.
         let inside = window_inside(cx, extents, width, span)?;
@@ -1643,7 +1643,7 @@ impl<'e> Exec<'e> {
                 u32::try_from(lo).unwrap_or(0),
                 u32::try_from(hi).unwrap_or(0),
             );
-            let sub = slice_value(cx, value, skip, hi - lo, span)?;
+            let sub = extract_value(cx, value, skip, hi - lo, span)?;
             let guard = base.and(Cond::Val(*hit), cx, span)?;
             let map = if nonblocking {
                 &mut self.st.nba
@@ -2769,7 +2769,7 @@ fn write_bits(
             out.push(Seg {
                 lo: s.lo,
                 hi,
-                value: slice_value(cx, s.value, 0, hi - s.lo, span)?,
+                value: extract_value(cx, s.value, 0, hi - s.lo, span)?,
                 asg: s.asg,
             });
         }
@@ -2785,7 +2785,7 @@ fn write_bits(
             Some(s) => Some(Seg {
                 lo: b,
                 hi: b + 1,
-                value: slice_value(cx, s.value, b - s.lo, 1, span)?,
+                value: extract_value(cx, s.value, b - s.lo, 1, span)?,
                 asg: s.asg,
             }),
             None => None,
@@ -2831,7 +2831,7 @@ fn write_bits(
             out.push(Seg {
                 lo,
                 hi: s.hi,
-                value: slice_value(cx, s.value, lo - s.lo, s.hi - lo, span)?,
+                value: extract_value(cx, s.value, lo - s.lo, s.hi - lo, span)?,
                 asg: s.asg,
             });
         }

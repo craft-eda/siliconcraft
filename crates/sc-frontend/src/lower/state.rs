@@ -36,7 +36,7 @@ use sc_api::diag::Diagnostic;
 use sc_word::{OpKind, OpSpec, ValueId};
 
 use super::Cx;
-use super::expr::support::{const_of, const_value, emit_op, slice_value, value_width};
+use super::expr::support::{const_of, const_value, emit_op, extract_value, value_width};
 use super::split::root_bit;
 use crate::exchange::model::Span;
 
@@ -236,14 +236,14 @@ fn pick_value(cx: &mut Cx<'_>, sel: ValueId, data: &[ValueId], span: &Span) -> R
     })
 }
 
-/// How the bits of a run are merged: the slices of the entries and their width.
+/// How the bits of a run are merged: the extracts of the entries and their width.
 type RunPick<'a> = dyn FnMut(&mut Cx<'_>, &[ValueId], u32) -> R<ValueId> + 'a;
 
 /// One value of the merge of `entries` (one per path, of one width): the runs of bits, most
 /// significant first, where every entry has the same signal (a field that no path writes) are
 /// that signal, with no read of the select, as the `mux` of a two-way merge is for `split` (a
 /// select may read the variable itself through a signal of the module, and that is no loop);
-/// `pick` merges the other runs, given the slices of the entries and their width.
+/// `pick` merges the other runs, given the extracts of the entries and their width.
 fn by_runs(
     cx: &mut Cx<'_>,
     entries: &[ValueId],
@@ -258,12 +258,12 @@ fn by_runs(
     let mut parts = Vec::with_capacity(runs.len());
     for (lo, len, same) in runs.into_iter().rev() {
         if same {
-            parts.push(slice_value(cx, entries[0], lo, len, span)?);
+            parts.push(extract_value(cx, entries[0], lo, len, span)?);
             continue;
         }
         let mut cut = Vec::with_capacity(entries.len());
         for e in entries {
-            cut.push(slice_value(cx, *e, lo, len, span)?);
+            cut.push(extract_value(cx, *e, lo, len, span)?);
         }
         parts.push(pick(cx, &cut, len)?);
     }
@@ -388,7 +388,7 @@ impl State {
 
 /// A segment cut to bits `[a, b)`.
 fn cut(cx: &mut Cx<'_>, s: &Seg, a: u32, b: u32, span: &Span) -> R<ValueId> {
-    slice_value(cx, s.value, a - s.lo, b - a, span)
+    extract_value(cx, s.value, a - s.lo, b - a, span)
 }
 
 /// Writes `value` to bits `[lo, hi)` of `var` on the paths where `guard` holds. Where the bits
@@ -420,7 +420,7 @@ pub(crate) fn write_map(
     let old = map.overlap(var, lo, hi);
     let mut out: Vec<Seg> = Vec::with_capacity(old.len() + 2);
     let mut pos = lo;
-    let new = |cx: &mut Cx<'_>, a: u32, b: u32| slice_value(cx, value, a - lo, b - a, span);
+    let new = |cx: &mut Cx<'_>, a: u32, b: u32| extract_value(cx, value, a - lo, b - a, span);
     // `old` holds only the segments that have bits in `[lo, hi)`; the others stay in the map.
     for &s in &old {
         if s.lo < lo {

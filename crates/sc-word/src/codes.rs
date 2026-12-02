@@ -78,7 +78,7 @@ pub const WRD0130: Code = Code::error("WRD0130");
 pub const WRD0131: Code = Code::error("WRD0131");
 /// An op or type is not legal at a stage of the pipeline.
 pub const WRD0140: Code = Code::error("WRD0140");
-/// A `dontcare` has more than one use.
+/// An `undef` has more than one use.
 pub const WRD0141: Code = Code::error("WRD0141");
 /// An array where an op reads or makes integers only.
 pub const WRD0142: Code = Code::error("WRD0142");
@@ -200,7 +200,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WRD0109,
         summary: "attribute not valid",
-        explanation: "An attribute of an op is not valid for its kind: a slice outside its \
+        explanation: "An attribute of an op is not valid for its kind: an extract outside its \
                       operand, a replicate count of zero, reset flags that name an \
                       asynchronous reset without a reset or set a bit above bit 3, or an \
                       asynchronous reset value that is not the result of a `word.const` op, or the \
@@ -214,7 +214,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WRD0111,
         summary: "one-hot select is not one-hot",
-        explanation: "The select of a `word.onehot_mux` is a constant with zero or two or more bits set, so the result is a don't-care. Severity: warning.",
+        explanation: "The select of a `word.onehot_mux` is a constant with zero or two or more bits set, so the result is `undef`. Severity: warning.",
     },
     CodeInfo {
         code: WRD0112,
@@ -278,7 +278,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WRD0129,
         summary: "a load on a wire has a value from the graph",
-        explanation: "A member of an attach entry is an input pin of an instance (a load, such as an analog input on a pad wire) and it is not an input of a library module (a cell), or its operand is not a `word.dontcare`. The bits of a load come from the wire, not from the graph, so its operand is a placeholder that no logic fills; a value from the graph would put the bit in the graph and on the wire. The message names the wire and the pin. Severity: error.",
+        explanation: "A member of an attach entry is an input pin of an instance (a load, such as an analog input on a pad wire) and it is not an input of a library module (a cell), or its operand is not a `word.undef`. The bits of a load come from the wire, not from the graph, so its operand is a placeholder that no logic fills; a value from the graph would put the bit in the graph and on the wire. The message names the wire and the pin. Severity: error.",
     },
     CodeInfo {
         code: WRD0130,
@@ -293,12 +293,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WRD0140,
         summary: "op or type not legal at this stage",
-        explanation: "A stage of the pipeline lists the ops and types that may still exist after it (`verify::check_stage`): after `memory_map` there is no `memory`, `read_port` or `write_port`; after `sroa` an array value exists only as the array operand of an `array_get` (made by `array_create`, a constant of array type or a `bitcast`), and there is no `array_inject` and no `reg` of array type; after the expand passes there is no array type, no array op and no `bitcast` to or from an array; after `refine_undef` there is no `dontcare` and no `freeze`. The message names the op, the stage and the rule. Run the pass of the stage, or remove the op. Severity: error.",
+        explanation: "A stage of the pipeline lists the ops and types that may still exist after it (`verify::check_stage`): after `memory_map` there is no `memory`, `read_port` or `write_port`; after `sroa` an array value exists only as the array operand of an `array_get` (made by `array_create`, a constant of array type or a `bitcast`), and there is no `array_inject` and no `reg` of array type; after the expand passes there is no array type, no array op and no `bitcast` to or from an array; after `refine_undef` there is no `undef` and no `freeze`. The message names the op, the stage and the rule. Run the pass of the stage, or remove the op. Severity: error.",
     },
     CodeInfo {
         code: WRD0141,
-        summary: "a dontcare has more than one use",
-        explanation: "A `word.dontcare` is read by more than one operand slot of live ops, or by none (`verify::check_undef_single_use`). Each use of a free value is one choice, so a pass that would give one a second use makes a new op, and `gvn` and `canonicalize` never merge two of them. The message names the op and the number of uses. Severity: error.",
+        summary: "an undef has more than one use",
+        explanation: "A `word.undef` is read by more than one operand slot of live ops, or by none (`verify::check_undef_single_use`). Each use of a free value is one choice, so a pass that would give one a second use makes a new op, and `gvn` and `canonicalize` never merge two of them. The message names the op and the number of uses. Severity: error.",
     },
     CodeInfo {
         code: WRD0142,

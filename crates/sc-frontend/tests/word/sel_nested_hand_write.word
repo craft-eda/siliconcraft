@@ -5,7 +5,7 @@ module "sel_nested_hand_write" {
   %2 = input "s" : i1 loc "sel_nested_hand_write.sv" 435..436
   %3 = input "d" : i2 loc "sel_nested_hand_write.sv" 466..467
   %4 = zext %1 : i34 loc "sel_nested_hand_write.sv" 537..541
-  %5 = slice %4, 1 : i33 loc "sel_nested_hand_write.sv" 537..551
+  %5 = extract %4, 1 : i33 loc "sel_nested_hand_write.sv" 537..551
   %6 = const 0x0 : i33 loc "sel_nested_hand_write.sv" 537..551
   %7 = icmp eq %5, %6 : i1 loc "sel_nested_hand_write.sv" 537..551
   %8 = const 0x0 : i1 loc "sel_nested_hand_write.sv" 537..551
@@ -19,13 +19,13 @@ module "sel_nested_hand_write" {
   %16 = const 0x1 : i1 loc "sel_nested_hand_write.sv" 537..551
   %17 = icmp eq %2, %16 : i1 loc "sel_nested_hand_write.sv" 537..551
   %18 = and %10, %15 : i1 loc "sel_nested_hand_write.sv" 537..551
-  %19 = slice %0, 0 : i2 loc "sel_nested_hand_write.sv" 537..551
+  %19 = extract %0, 0 : i2 loc "sel_nested_hand_write.sv" 537..551
   %20 = mux %18, %3, %19 : i2 loc "sel_nested_hand_write.sv" 537..551
-  %21 = slice %0, 2 : i2 loc "sel_nested_hand_write.sv" 537..551
-  %22 = slice %3, 0 : i1 loc "sel_nested_hand_write.sv" 537..551
+  %21 = extract %0, 2 : i2 loc "sel_nested_hand_write.sv" 537..551
+  %22 = extract %3, 0 : i1 loc "sel_nested_hand_write.sv" 537..551
   %23 = and %10, %17 : i1 loc "sel_nested_hand_write.sv" 537..551
-  %24 = slice %20, 0 : i1 loc "sel_nested_hand_write.sv" 537..551
-  %25 = slice %20, 1 : i1 loc "sel_nested_hand_write.sv" 537..551
+  %24 = extract %20, 0 : i1 loc "sel_nested_hand_write.sv" 537..551
+  %25 = extract %20, 1 : i1 loc "sel_nested_hand_write.sv" 537..551
   %26 = mux %23, %22, %25 : i1 loc "sel_nested_hand_write.sv" 537..551
   %27 = const 0x0 : i1 loc "sel_nested_hand_write.sv" 537..551
   %28 = icmp eq %2, %27 : i1 loc "sel_nested_hand_write.sv" 537..551
@@ -33,10 +33,10 @@ module "sel_nested_hand_write" {
   %30 = icmp eq %2, %29 : i1 loc "sel_nested_hand_write.sv" 537..551
   %31 = and %13, %28 : i1 loc "sel_nested_hand_write.sv" 537..551
   %32 = mux %31, %3, %21 : i2 loc "sel_nested_hand_write.sv" 537..551
-  %33 = slice %3, 0 : i1 loc "sel_nested_hand_write.sv" 537..551
+  %33 = extract %3, 0 : i1 loc "sel_nested_hand_write.sv" 537..551
   %34 = and %13, %30 : i1 loc "sel_nested_hand_write.sv" 537..551
-  %35 = slice %32, 0 : i1 loc "sel_nested_hand_write.sv" 537..551
-  %36 = slice %32, 1 : i1 loc "sel_nested_hand_write.sv" 537..551
+  %35 = extract %32, 0 : i1 loc "sel_nested_hand_write.sv" 537..551
+  %36 = extract %32, 1 : i1 loc "sel_nested_hand_write.sv" 537..551
   %37 = mux %34, %33, %36 : i1 loc "sel_nested_hand_write.sv" 537..551
   %38 = concat %37, %35, %26, %24 : i4 loc "sel_nested_hand_write.sv" 504..558
   output "y" %38 loc "sel_nested_hand_write.sv" 497..498

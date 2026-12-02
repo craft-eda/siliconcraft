@@ -91,7 +91,7 @@ impl Reads for Inputs {
         let file = super::file_path(cx.ex, span);
         let op = cx.ir.add_op(
             cx.m,
-            sc_word::OpSpec::Slice {
+            sc_word::OpSpec::Extract {
                 a: v,
                 low: lo,
                 width,

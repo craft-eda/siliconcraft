@@ -4,9 +4,9 @@
 //! on every completion of the values that the format leaves open. The reference evaluator is
 //! three-valued, and a bit that is open before a split can be cared about after it where the
 //! arms agree, so a comparison of its values would reject a correct split. So both modules are
-//! completed first ([`complete`]): each `dontcare`, each `onehot_mux` whose select is not
+//! completed first ([`complete`]): each `undef`, each `onehot_mux` whose select is not
 //! one-hot and each division by zero becomes `mux(defined, value, free)` with one free input,
-//! and the free input of a `dontcare` is keyed by the `dontcare` (the same op on both sides),
+//! and the free input of an `undef` is keyed by the `undef` (the same op on both sides),
 //! the one of a `onehot_mux` or a division by its width (the residual `onehot_mux` of a split
 //! is open where the whole one was, and gets the value of the whole one). Both completed
 //! modules then run on the same free values and are compared two-valued: a difference is a
@@ -32,7 +32,7 @@ use crate::codes::SYN0137;
 /// The random patterns of the check of a module, after the all-zeros and all-ones ones.
 const PATTERNS: u32 = 96;
 
-/// What a free input stands for: a source of the module (0, its value), a `dontcare` (1, its
+/// What a free input stands for: a source of the module (0, its value), an `undef` (1, its
 /// value) or an open `onehot_mux` or division of a width (2, the width).
 type Key = (u32, u32);
 
@@ -121,7 +121,7 @@ fn complete(ir: &WordIr, m: WModuleId) -> Result<Completed, Diagnostic> {
         // The operands as the completion has left them: an earlier open value is completed.
         let args = c.op_args(op);
         match ir.op_kind(op) {
-            OpKind::DontCare => {
+            OpKind::Undef => {
                 let name = format!("__dc{}", v.raw());
                 let i = new_value(
                     &mut c,
@@ -277,7 +277,7 @@ fn shown(
 ) -> Result<Vec<(String, Val)>, Diagnostic> {
     let get = |v: ValueId| -> Val {
         vals.binary_search_by_key(&v, |x| x.0)
-            .map_or_else(|_| Val::dont_care(ir.value_width(v)), |i| vals[i].1.clone())
+            .map_or_else(|_| Val::undef(ir.value_width(v)), |i| vals[i].1.clone())
     };
     let operands = |o: OpId, out: &mut Vec<(String, Val)>| {
         for (i, a) in ir.op_args(o).iter().enumerate() {

@@ -7,7 +7,7 @@
 //! - `array_get(array_inject(a, j, v), k)` is `v` when `j` is the constant `k`, and
 //!   `array_get(a, k)` when `j` is another constant (below the number of elements or not: an
 //!   index that is not below it changes nothing);
-//! - an element that is a `dontcare` is never taken: the answer would be a second reader of one
+//! - an element that is an `undef` is never taken: the answer would be a second reader of one
 //!   free value (`WRD0141`, one free value for each use);
 //! - an `array_inject` with an index that is not a constant stops the walk, and so does any
 //!   other op, a `mux` or a `reg` included. An index that is not below the number of elements
@@ -65,7 +65,7 @@ fn element(
 ) -> Option<ValueId> {
     // Each step reads an earlier op, so the walk ends; the bound is the number of ops anyway.
     let free = |v: ValueId, keep: FoldMutation| {
-        ir.op_kind(ir.value_op(v)) == OpKind::DontCare && fault != Some(keep)
+        ir.op_kind(ir.value_op(v)) == OpKind::Undef && fault != Some(keep)
     };
     for _ in 0..=ir.op_count() {
         let op = ir.value_op(a);
@@ -82,14 +82,14 @@ fn element(
                 return usize::try_from(k)
                     .ok()
                     .and_then(|k| args.get(k).copied())
-                    .filter(|e| !free(*e, FoldMutation::ArrayGetKeepsDontcare));
+                    .filter(|e| !free(*e, FoldMutation::ArrayGetKeepsUndef));
             }
             OpKind::ArrayInject => {
                 seen.push(op);
                 let j = const_index(ir, args[1])?;
                 if j == k || fault == Some(FoldMutation::ArrayGetInjectAlwaysHit) {
                     return Some(args[2])
-                        .filter(|e| !free(*e, FoldMutation::ArrayGetInjectKeepsDontcare));
+                        .filter(|e| !free(*e, FoldMutation::ArrayGetInjectKeepsUndef));
                 }
                 a = args[0];
             }

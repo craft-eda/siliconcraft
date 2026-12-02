@@ -5,7 +5,7 @@ module "top" {
   %0 = input "clk" : i1
   %1 = input "c" : i1
   %2 = input "in" : i2
-  %3 = dontcare : i2
+  %3 = undef : i2
   %4 = mux %1, %2, %3 : i2
   %5 = input "x" : i4
   %6 = const 0x0 : i2
@@ -29,7 +29,7 @@ module "top" {
 # CHECK-NEXT:   %0 = input "clk" : i1
 # CHECK-NEXT:   %1 = input "c" : i1
 # CHECK-NEXT:   %2 = input "in" : i2
-# CHECK-NEXT:   %3 = dontcare : i2
+# CHECK-NEXT:   %3 = undef : i2
 # CHECK-NEXT:   %4 = mux %1, %2, %3 : i2
 # CHECK-NEXT:   %5 = input "x" : i4
 # CHECK-NEXT:   %6 = const 0x0 : i2

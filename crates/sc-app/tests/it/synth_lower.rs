@@ -76,7 +76,7 @@ fn output(ir: &mut WordIr, m: WModuleId, name: &str, value: ValueId) {
         .unwrap();
 }
 
-/// `q <= sel ? a & b : (dontcare ^ b)`, with a clock; one flop per bit of two bits.
+/// `q <= sel ? a & b : (undef ^ b)`, with a clock; one flop per bit of two bits.
 fn word_design(with_add: bool) -> WordIr {
     let mut ir = WordIr::new();
     let m = ir.add_module("top").unwrap();
@@ -85,7 +85,7 @@ fn word_design(with_add: bool) -> WordIr {
     let a = input(&mut ir, m, "a", 2);
     let b = input(&mut ir, m, "b", 2);
     let dc = ir
-        .add_op(m, OpSpec::DontCare { width: 2 }, None, None)
+        .add_op(m, OpSpec::Undef { width: 2 }, None, None)
         .unwrap();
     let dc = ValueId::new(ir.op_results(dc).start);
     let and = nary(&mut ir, m, OpKind::And, &[a, b]);
@@ -211,7 +211,7 @@ fn lower_commits_the_bit_ir() {
         .count();
     assert_eq!(flops, 2);
     assert_ne!(c.db.snapshot().epoch, before);
-    // The note about the `dontcare` is emitted once, and the metrics are recorded.
+    // The note about the `undef` is emitted once, and the metrics are recorded.
     let notes = emitted(&mut c);
     let dc: Vec<_> = notes
         .iter()
@@ -465,7 +465,7 @@ fn chain_design() -> WordIr {
         let op = ir
             .add_op(
                 m,
-                OpSpec::Slice {
+                OpSpec::Extract {
                     a: v,
                     low,
                     width: 1,

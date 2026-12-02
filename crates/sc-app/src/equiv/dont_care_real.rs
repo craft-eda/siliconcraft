@@ -1,5 +1,5 @@
 //! The don't-care rule of the equivalence check against our own synthesis, with the real tools:
-//! small RTL in which an x reaches a two-state conversion (`tests/rtl/dontcare/dc_*.sv`) is
+//! small RTL in which an x reaches a two-state conversion (`tests/rtl/dont_care/dc_*.sv`) is
 //! read by the pinned slang worker, synthesised to a sky130 netlist (`elaborate` to
 //! The stage `map`), written, and checked with `run_netlist` against the gold of the same RTL.
 //!
@@ -13,7 +13,7 @@
 //!
 //! Needs the tool manifests of `nix develop .#synth` (`SC_WORKERS`, `SC_EQUIV_TOOLS`,
 //! `SC_SKY130_HD`), so the tests are `#[ignore]`:
-//! `nix develop .#synth -c cargo nextest run -p sc-app equiv::dontcare_real --run-ignored only --no-capture`.
+//! `nix develop .#synth -c cargo nextest run -p sc-app equiv::dont_care_real --run-ignored only --no-capture`.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
 use std::num::NonZeroUsize;
@@ -87,7 +87,7 @@ impl Synth {
 }
 
 fn rtl_dir() -> String {
-    format!("{}/tests/rtl/dontcare", crate::manifest_dir())
+    format!("{}/tests/rtl/dont_care", crate::manifest_dir())
 }
 
 /// Reads `source`, synthesises `top` with our flow and writes the netlist.

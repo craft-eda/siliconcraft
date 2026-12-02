@@ -1,12 +1,12 @@
-//! Hold arms that are the register through `slice` and `concat`.
+//! Hold arms that are the register through `extract` and `concat`.
 //!
 //! The frontend writes a memory as one register for each row, and each row holds through the
-//! `concat` of all rows: `mux(hit_k, x, slice(concat(rows), row k))`. That arm is the bits of the
+//! `concat` of all rows: `mux(hit_k, x, extract(concat(rows), row k))`. That arm is the bits of the
 //! register of the row, but not its output value, and [`ff_extract`] takes only a hold whose
-//! arm is the output value. [`normalise_module`] replaces an arm that resolves (through `slice`
+//! arm is the output value. [`normalise_module`] replaces an arm that resolves (through `extract`
 //! and `concat`) to the whole register by its output, so each row hold is the enable of its
-//! register, and removes the `slice` and `concat` ops that nothing reads then, the whole chain
-//! of them (`slice(slice(concat))`), while an op that something else reads stays. The rewrite
+//! register, and removes the `extract` and `concat` ops that nothing reads then, the whole chain
+//! of them (`extract(extract(concat))`), while an op that something else reads stays. The rewrite
 //! is exact: the arm and the output are the same bits. The exact check of the controls reads
 //! such an arm as the register on both of its sides, so it covers this rewrite too.
 //!
@@ -42,7 +42,7 @@ use super::holds::{Concats, Res, Slot, resolve};
 /// The most multiplexers of the data of one register that the walk goes through.
 const MAX_DEPTH: usize = 256;
 
-/// The hold arms of register `op` that are the register through `slice` and `concat`: the
+/// The hold arms of register `op` that are the register through `extract` and `concat`: the
 /// multiplexer, the index of the operand and the register output.
 fn arm_edits(ir: &WordIr, idx: &Concats, op: OpId) -> Vec<(OpId, u32, ValueId)> {
     let mut out = Vec::new();
@@ -91,13 +91,13 @@ fn arm_edits(ir: &WordIr, idx: &Concats, op: OpId) -> Vec<(OpId, u32, ValueId)> 
     out
 }
 
-/// The ops that made `v` from a larger value: the chain of `slice` ops down to the first other
+/// The ops that made `v` from a larger value: the chain of `extract` ops down to the first other
 /// op, which is a `concat` or the value itself.
 fn chain(ir: &WordIr, mut v: ValueId, dead: &mut Vec<OpId>) {
     loop {
         let op = ir.value_op(v);
         match ir.op_kind(op) {
-            OpKind::Slice => {
+            OpKind::Extract => {
                 dead.push(op);
                 v = ir.op_args(op)[0];
             }
@@ -110,7 +110,7 @@ fn chain(ir: &WordIr, mut v: ValueId, dead: &mut Vec<OpId>) {
     }
 }
 
-/// Makes every hold arm of the registers of module `m` that is the register through `slice` and
+/// Makes every hold arm of the registers of module `m` that is the register through `extract` and
 /// `concat` the register output, and removes the ops that nothing reads then. `idx` is the table
 /// of the module. Returns the number of arms changed.
 ///

@@ -20,7 +20,7 @@ module "top" {
 # CHECK-NEXT:   %5 = not %2 : i3
 # CHECK-NEXT:   %6 = and %4, %5 : i3
 # CHECK-NEXT:   %7 = or %3, %6 : i3
-# CHECK-NEXT:   %8 = slice %7, 0 : i2
+# CHECK-NEXT:   %8 = extract %7, 0 : i2
 # CHECK-NEXT:   %9 = const 0x0 : i1
 # CHECK-NEXT:   %10 = concat %8, %9 : i3
 # CHECK-NEXT:   %11 = xor %0, %1, %2 : i3

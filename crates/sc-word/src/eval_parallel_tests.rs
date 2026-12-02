@@ -133,14 +133,14 @@ impl Gen {
         self.vals[i as usize].0
     }
 
-    /// `v` resized to `w` bits: a slice, or a zero or sign extension.
+    /// `v` resized to `w` bits: an extract, or a zero or sign extension.
     fn fit(&mut self, v: ValueId, w: u32) -> Option<ValueId> {
         let cw = self.width(v);
         match cw.cmp(&w) {
             std::cmp::Ordering::Equal => Some(v),
             std::cmp::Ordering::Greater => {
                 let low = self.rng.below(cw - w + 1);
-                self.add(OpSpec::Slice {
+                self.add(OpSpec::Extract {
                     a: v,
                     low,
                     width: w,
@@ -205,7 +205,7 @@ impl Gen {
         match n {
             0..=3 => {
                 let cw = WIDTHS[self.rng.below(16) as usize];
-                self.add(OpSpec::DontCare { width: cw });
+                self.add(OpSpec::Undef { width: cw });
             }
             4..=6 => {
                 let cw = WIDTHS[self.rng.below(16) as usize];
@@ -265,7 +265,7 @@ impl Gen {
             51..=54 => {
                 let width = 1 + self.rng.below(w);
                 let low = self.rng.below(w - width + 1);
-                self.add(OpSpec::Slice { a: v, low, width });
+                self.add(OpSpec::Extract { a: v, low, width });
             }
             55..=58 => {
                 let x = self.pick();

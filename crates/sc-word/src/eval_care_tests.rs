@@ -2,7 +2,7 @@
 //! value under every completion of the don't-care bits of the operands.
 //!
 //! Each case builds one op on operands of at most 6 bits whose don't-care bits come from
-//! `dontcare` pieces, evaluates it, and compares each cared result bit with the `u128`
+//! `undef` pieces, evaluates it, and compares each cared result bit with the `u128`
 //! reference under all completions. A completion under which the reference is undefined (a
 //! zero divisor, a select that is not one-hot, a `tristate` that is off) allows any value, so
 //! then no bit may be cared about.
@@ -91,7 +91,7 @@ enum P {
     Bin(OpKind),
     Un(OpKind),
     Icmp(Pred),
-    Slice(u32, u32),
+    Extract(u32, u32),
     Concat,
     Replicate(u32),
     Ext(OpKind, u32),
@@ -125,13 +125,13 @@ fn op_of(i: usize, w: u32, r: &mut Rng) -> P {
         13..18 => P::Un(uns[i - 13]),
         18 => P::Icmp(preds[r.below(10) as usize]),
         19 => {
-            // From a wide value, a slice near bit 64 half of the time.
+            // From a wide value, an extract near bit 64 half of the time.
             let low = if w > 66 && r.below(2) == 0 {
                 58 + r.below(8) as u32
             } else {
                 r.below(u64::from(w)) as u32
             };
-            P::Slice(low, 1 + r.below(u64::from(w - low)) as u32)
+            P::Extract(low, 1 + r.below(u64::from(w - low)) as u32)
         }
         // A result must fit the 128 bits of the reference.
         20 if w < 128 => P::Concat,
@@ -155,7 +155,7 @@ fn op_of(i: usize, w: u32, r: &mut Rng) -> P {
 fn widths(p: P, w: u32, r: &mut Rng) -> Vec<u32> {
     match p {
         P::Bin(_) | P::Icmp(_) => vec![w, w],
-        P::Un(_) | P::Slice(..) | P::Replicate(_) | P::Ext(..) => vec![w],
+        P::Un(_) | P::Extract(..) | P::Replicate(_) | P::Ext(..) => vec![w],
         P::Concat => vec![w, 1 + r.below(u64::from((128 - w).min(6))) as u32],
         P::Mux => vec![1, w, w],
         P::Onehot => {
@@ -223,7 +223,7 @@ fn reference(p: P, x: &[u128], ws: &[u32]) -> Option<u128> {
                 Pred::Sge => sa >= sb,
             })
         }
-        P::Slice(low, n) => (x[0] >> low) & mask(n),
+        P::Extract(low, n) => (x[0] >> low) & mask(n),
         P::Concat => (x[0] << ws[1]) | x[1],
         P::Replicate(n) => (0..n).fold(0, |v: u128, _| v.checked_shl(w).unwrap_or(0) | x[0]),
         P::Ext(OpKind::Zext, _) => x[0],
@@ -255,7 +255,7 @@ fn add(ir: &mut WordIr, m: WModuleId, spec: OpSpec<'_>) -> ValueId {
     ValueId::new(ir.op_results(op).start)
 }
 
-/// An operand of `w` bits: the input `input` with its bits in `dc` replaced by `dontcare`
+/// An operand of `w` bits: the input `input` with its bits in `dc` replaced by `undef`
 /// pieces.
 fn operand(ir: &mut WordIr, m: WModuleId, input: ValueId, w: u32, dc: u128) -> ValueId {
     if dc == 0 {
@@ -271,12 +271,12 @@ fn operand(ir: &mut WordIr, m: WModuleId, input: ValueId, w: u32, dc: u128) -> V
         }
         let n = hi - lo;
         pieces.push(if is_dc {
-            add(ir, m, OpSpec::DontCare { width: n })
+            add(ir, m, OpSpec::Undef { width: n })
         } else {
             add(
                 ir,
                 m,
-                OpSpec::Slice {
+                OpSpec::Extract {
                     a: input,
                     low: lo,
                     width: n,
@@ -416,10 +416,10 @@ fn run_op(p: P, ws: &[u32], x: &[u128], dc: &[u128]) -> Val {
                 b: ops[1],
             },
         ),
-        P::Slice(low, width) => add(
+        P::Extract(low, width) => add(
             &mut ir,
             m,
-            OpSpec::Slice {
+            OpSpec::Extract {
                 a: ops[0],
                 low,
                 width,
@@ -593,8 +593,8 @@ fn ops_across_the_64_bit_boundary() {
     );
     let r = run_op(P::Un(OpKind::XorR), &w65, &[1 << 64], &[0b1]);
     assert_eq!(num(&r.care), 0, "xor_r needs every bit");
-    // A slice of bits 58 to 64 keeps a don't-care bit 62 in place.
-    let r = run_op(P::Slice(58, 7), &w65, &[all], &[1 << 62]);
+    // An extract of bits 58 to 64 keeps a don't-care bit 62 in place.
+    let r = run_op(P::Extract(58, 7), &w65, &[all], &[1 << 62]);
     assert_eq!((num(&r.bits), num(&r.care)), (0x6f, 0x6f));
     // `icmp ult` from 65 bits needs every bit; `eq` is decided by bit 64.
     let r = run_op(P::Icmp(Pred::Ult), &[65, 65], &[0, 1 << 64], &[0b1, 0]);

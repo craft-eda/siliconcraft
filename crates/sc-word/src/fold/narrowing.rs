@@ -3,7 +3,7 @@
 //!
 //! The pass reads the facts of [`crate::facts`] and rebuilds the module in one visit in
 //! topological order, with the constructor of the graph, so a new term is folded and merged with
-//! the equal terms like any other (a `slice` of a `zext` is the operand). A node is replaced by
+//! the equal terms like any other (an `extract` of a `zext` is the operand). A node is replaced by
 //! a value that agrees with it on the bits that its readers demand; every rule below keeps that.
 //!
 //! - `known_const`: a value whose demanded bits are all known is the constant of its known
@@ -11,14 +11,14 @@
 //! - `add_narrow`, `sub_narrow`, `mul_narrow`, `neg_narrow`, `shl_narrow`: the low `k` bits of
 //!   these results depend on the low `k` bits of the operands only (a shift also on the whole
 //!   amount), so with `k` the greatest of the demanded and the possibly set bits the op is
-//!   `zext(op_k(slice(a, 0, k), ...))`. A shift amount of `k` or more still gives 0: the
+//!   `zext(op_k(extract(a, 0, k), ...))`. A shift amount of `k` or more still gives 0: the
 //!   amount is saturated to all ones when a bit above `k` is set.
 //! - `icmp_prefix`: operands whose top bits are known and equal compare on the rest (a signed
 //!   compare becomes unsigned: the sign is in the equal part).
-//! - `shift_amount`: an amount below `2^j` is `zext(slice(b, 0, j))`, so the lowering builds
+//! - `shift_amount`: an amount below `2^j` is `zext(extract(b, 0, j))`, so the lowering builds
 //!   fewer stages.
 //! - `div_dividend`, `guarded_dividend`: the dividend of a `divu` or `modu` is
-//!   `zext(slice(d, 0, k))` when its value range ends below `2^k`, by the facts or by the
+//!   `zext(extract(d, 0, k))` when its value range ends below `2^k`, by the facts or by the
 //!   guards around the result ([`crate::guards`]).
 //!
 //! Marks. An op with a datapath region tag and the read of an array are frozen in the graph, so
@@ -201,11 +201,11 @@ impl FoldGraph {
         st.fired[r as usize] += 1;
     }
 
-    fn slice_of(&mut self, a: u32, low: u32, w: u32) -> u32 {
+    fn extract_of(&mut self, a: u32, low: u32, w: u32) -> u32 {
         if low == 0 && w == self.width[a as usize] {
             a
         } else {
-            self.mk(Term::slice(a, low, w), None)
+            self.mk(Term::extract(a, low, w), None)
         }
     }
 
@@ -319,16 +319,16 @@ impl FoldGraph {
             return None;
         }
         let mut narrowed: Vec<u32> = Vec::with_capacity(args.len());
-        narrowed.push(self.slice_of(args[0], 0, k));
+        narrowed.push(self.extract_of(args[0], 0, k));
         if kind == OpKind::Shl {
             let j = f.of(old[1]).used_bits();
             let amount = args[1];
-            let low = self.slice_of(amount, 0, k);
+            let low = self.extract_of(amount, 0, k);
             let sat = if j <= k || opts.mutant == Some(NarrowRule::ShlNarrow) {
                 low
             } else {
                 // A bit at or above `k` makes the amount all ones, which is `k` or more.
-                let high = self.slice_of(amount, k, w - k);
+                let high = self.extract_of(amount, k, w - k);
                 let any = self.mk(Term::nary(OpKind::OrR, 1, vec![high]), None);
                 let fill = self.mk(Term::new(OpKind::Replicate, [k, 0], k, vec![any]), None);
                 self.mk(Term::nary(OpKind::Or, k, vec![low, fill]), None)
@@ -336,7 +336,7 @@ impl FoldGraph {
             narrowed.push(sat);
         } else {
             for a in &args[1..] {
-                narrowed.push(self.slice_of(*a, 0, k));
+                narrowed.push(self.extract_of(*a, 0, k));
             }
         }
         let narrow = self.mk(Term::nary(kind, k, narrowed), None);
@@ -367,7 +367,7 @@ impl FoldGraph {
         if j >= w || self.konst[b] != NONE || narrow_already {
             return None;
         }
-        let low = self.slice_of(args[1], 0, j);
+        let low = self.extract_of(args[1], 0, j);
         let amount = self.zext_to(low, w);
         if amount == args[1] {
             return None;
@@ -415,8 +415,8 @@ impl FoldGraph {
         };
         let low = w - t;
         let (a, b) = (
-            self.slice_of(args[0], 0, low),
-            self.slice_of(args[1], 0, low),
+            self.extract_of(args[0], 0, low),
+            self.extract_of(args[1], 0, low),
         );
         Self::fire(st, NarrowRule::IcmpPrefix);
         Some(self.mk(Term::icmp(pred, a, b), None))
@@ -462,7 +462,7 @@ impl FoldGraph {
         let nd = if k == 0 {
             self.konst(Bits::zero(w))
         } else {
-            let s = self.slice_of(args[0], 0, k);
+            let s = self.extract_of(args[0], 0, k);
             self.zext_to(s, w)
         };
         Self::fire(st, rule);

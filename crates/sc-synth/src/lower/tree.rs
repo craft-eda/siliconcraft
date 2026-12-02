@@ -22,7 +22,7 @@
 //! way), except the operand of an extension: that value is narrower than `w` and stays an
 //! operand whatever op makes it, because the truncation at its own width does not commute
 //! with the sum of the root. A value that is wider than `w` is only reached through a
-//! `slice`, which is an operand as well.
+//! `extract`, which is an operand as well.
 //!
 //! A tree is lowered this way when it has three addends or more, or a product; with fewer
 //! plain addends it is the adder that it always was. The record of the tree (one `Addend` for

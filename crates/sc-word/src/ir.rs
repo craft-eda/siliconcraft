@@ -1044,9 +1044,9 @@ impl WordIr {
                     results: vec![Ty::Int(w)],
                 })
             }
-            OpSpec::DontCare { width } => {
-                let w = result_width("word.dontcare", u64::from(width))?;
-                Ok(Shape::plain(OpKind::DontCare, vec![], [0, 0], w))
+            OpSpec::Undef { width } => {
+                let w = result_width("word.undef", u64::from(width))?;
+                Ok(Shape::plain(OpKind::Undef, vec![], [0, 0], w))
             }
             OpSpec::ConstArray { bits, elem } => {
                 let w = result_width("word.const", u64::from(bits.width()))?;
@@ -1166,16 +1166,16 @@ impl WordIr {
                     1,
                 ))
             }
-            OpSpec::Slice { a, low, width } => {
+            OpSpec::Extract { a, low, width } => {
                 let wa = self.live_in(m, a)?;
-                let w = result_width("word.slice", u64::from(width))?;
+                let w = result_width("word.extract", u64::from(width))?;
                 if u64::from(low) + u64::from(w) > u64::from(wa) {
                     return Err(err(
                         WRD0109,
-                        format!("word.slice: bits {low}+{w} are outside the {wa}-bit operand"),
+                        format!("word.extract: bits {low}+{w} are outside the {wa}-bit operand"),
                     ));
                 }
-                Ok(Shape::plain(OpKind::Slice, vec![a], [low, 0], w))
+                Ok(Shape::plain(OpKind::Extract, vec![a], [low, 0], w))
             }
             OpSpec::Replicate { a, count } => {
                 let wa = self.live_in(m, a)?;

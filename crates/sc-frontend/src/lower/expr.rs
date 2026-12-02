@@ -6,7 +6,7 @@
 //! call stack never grows with the depth of an expression.
 //!
 //! Four-state values are not carried: an `x` bit of a constant, a division by zero, a compare
-//! with an `x` operand and an index out of range give `word.dontcare` for a four-state result
+//! with an `x` operand and an index out of range give `word.undef` for a four-state result
 //! type and 0 for a two-state one (IEEE 1800-2023 11.4.3, 11.4.4, 11.5.1 and Table 6-7). A
 //! `z` bit is `RTL0201`: a z value is lowered only as the idle arm of a tri-state driver
 //! (`tristate`).
@@ -337,8 +337,8 @@ fn const_bits(cx: &Cx<'_>, v: ValueId) -> Option<Bits> {
 /// (a wrong operand count or width) is not folded, so `add_op` reports it.
 ///
 /// `later` is `Some((low, width))` when the ops are folded again after the module is
-/// resolved (`refold`): `low` is the offset of a `slice` and `width` the width of the
-/// result, and then a `slice` or a `concat` of constants only is a constant too.
+/// resolved (`refold`): `low` is the offset of an `extract` and `width` the width of the
+/// result, and then an `extract` or a `concat` of constants only is a constant too.
 fn fold_op(
     cx: &Cx<'_>,
     kind: OpKind,
@@ -362,8 +362,8 @@ fn fold_op(
         }
         (OpKind::Not, [_]) => ([0, 0], w),
         (OpKind::OrR | OpKind::AndR, [_]) => ([0, 0], 1),
-        // A `slice` or a `concat` of constants folds only once the module is resolved.
-        (OpKind::Slice, [a]) => {
+        // An `extract` or a `concat` of constants folds only once the module is resolved.
+        (OpKind::Extract, [a]) => {
             let (low, out) = later?;
             if out == 0 || u64::from(low) + u64::from(out) > u64::from(width(cx, *a)) {
                 return None;
@@ -473,7 +473,7 @@ pub(super) fn refold(cx: &mut Cx<'_>, seeds: &[ValueId]) -> R<bool> {
                 | OpKind::Not
                 | OpKind::OrR
                 | OpKind::AndR
-                | OpKind::Slice
+                | OpKind::Extract
                 | OpKind::Concat
         ) {
             continue;
@@ -550,11 +550,11 @@ pub(super) fn icmp(cx: &mut Cx<'_>, pred: Pred, a: ValueId, b: ValueId, span: &S
     emit(cx, OpSpec::Icmp { pred, a, b }, span)
 }
 
-pub(super) fn slice(cx: &mut Cx<'_>, a: ValueId, low: u32, w: u32, span: &Span) -> R<ValueId> {
+pub(super) fn extract(cx: &mut Cx<'_>, a: ValueId, low: u32, w: u32, span: &Span) -> R<ValueId> {
     if low == 0 && width(cx, a) == w {
         return Ok(a);
     }
-    emit(cx, OpSpec::Slice { a, low, width: w }, span)
+    emit(cx, OpSpec::Extract { a, low, width: w }, span)
 }
 
 pub(super) fn mux(
@@ -580,7 +580,7 @@ fn reorder(cx: &mut Cx<'_>, a: ValueId, block: u32, span: &Span) -> R<ValueId> {
     let mut low = 0;
     while low < n {
         let w = block.min(n - low);
-        parts.push(slice(cx, a, low, w, span)?);
+        parts.push(extract(cx, a, low, w, span)?);
         low += w;
     }
     concat(cx, &parts, span)
@@ -619,10 +619,10 @@ pub(super) fn int_const(cx: &mut Cx<'_>, w: u32, v: i128, span: &Span) -> R<Valu
     emit(cx, OpSpec::Const(&bits), span)
 }
 
-/// The value of a result type that is x: `dontcare` for a four-state type, else 0.
+/// The value of a result type that is x: `undef` for a four-state type, else 0.
 fn unknown(cx: &mut Cx<'_>, t: Ty, w: u32, span: &Span) -> R<ValueId> {
     if t.four {
-        emit(cx, OpSpec::DontCare { width: w }, span)
+        emit(cx, OpSpec::Undef { width: w }, span)
     } else {
         int_const(cx, w, 0, span)
     }
@@ -640,7 +640,7 @@ fn resize_sp(
         std::cmp::Ordering::Equal => Ok(v),
         std::cmp::Ordering::Less => emit_sp(
             cx,
-            OpSpec::Slice {
+            OpSpec::Extract {
                 a: v,
                 low: 0,
                 width: w,
@@ -687,7 +687,7 @@ fn span_of_value(cx: &Cx<'_>, v: ValueId) -> Option<(String, u32, u32)> {
         .map(|s| (s.file.to_owned(), s.start, s.end))
 }
 
-/// Zero-extends, sign-extends or slices `v` to `width` bits. The ops carry the span of the
+/// Zero-extends, sign-extends or extracts `v` to `width` bits. The ops carry the span of the
 /// op that made `v`. An error cannot happen for a value of this module; it is added to the
 /// diagnostics and `v` is returned.
 #[cfg_attr(
@@ -814,7 +814,7 @@ fn bad_const(cx: &Cx<'_>, span: &Span, what: &str) -> Diagnostic {
 
 /// A constant of the exchange: `value`, `x` and `z` masks as hex, in `width` bits.
 ///
-/// Bits under `x` become `word.dontcare` slices, joined by `concat` with the slices of
+/// Bits under `x` become `word.undef` extracts, joined by `concat` with the extracts of
 /// known bits, most significant first.
 ///
 /// # Errors
@@ -882,7 +882,7 @@ fn emit_words(
         }
         let len = hi - lo;
         parts.push(if is_x {
-            emit(cx, OpSpec::DontCare { width: len }, span)?
+            emit(cx, OpSpec::Undef { width: len }, span)?
         } else {
             let mut w = vec![0u32; (len as usize).div_ceil(32)];
             for b in 0..len {
@@ -1423,7 +1423,7 @@ fn build_select(cx: &mut Cx<'_>, s: &Sel<'_>, args: &[ValueId]) -> R<ValueId> {
         if pos + len < n_w {
             parts.push(unknown(cx, t, n_w - pos - len, span)?);
         }
-        parts.push(slice(cx, base, low, len, span)?);
+        parts.push(extract(cx, base, low, len, span)?);
         if pos > 0 {
             parts.push(unknown(cx, t, pos, span)?);
         }
@@ -1497,11 +1497,11 @@ fn build_select(cx: &mut Cx<'_>, s: &Sel<'_>, args: &[ValueId]) -> R<ValueId> {
         let e_max = pw.checked_sub(n_w).ok_or_else(|| range_err(cx, span))? / s.elem;
         let mut level = Vec::new();
         for e in 0..=e_max {
-            level.push(slice(cx, padded, e * s.elem, n_w, span)?);
+            level.push(extract(cx, padded, e * s.elem, n_w, span)?);
         }
         let mut b = 0;
         while level.len() > 1 {
-            let bit = slice(cx, off, b, 1, span)?;
+            let bit = extract(cx, off, b, 1, span)?;
             let mut next = Vec::with_capacity(level.len().div_ceil(2));
             for pair in level.chunks(2) {
                 next.push(match pair {
@@ -1522,12 +1522,12 @@ fn build_select(cx: &mut Cx<'_>, s: &Sel<'_>, args: &[ValueId]) -> R<ValueId> {
     // are dropped; outside the window the result is the pad anyway.
     let aw = bit_len(u64::from(width(cx, padded))).max(1);
     let amt = if aw < wp {
-        slice(cx, amt, 0, aw, span)?
+        extract(cx, amt, 0, aw, span)?
     } else {
         amt
     };
     let shifted = shift(cx, OpKind::ShrU, padded, amt, span)?;
-    let picked = slice(cx, shifted, 0, n_w, span)?;
+    let picked = extract(cx, shifted, 0, n_w, span)?;
     let out_of_window = unknown(cx, t, n_w, span)?;
     mux(cx, inwin, picked, out_of_window, span)
 }
@@ -1588,7 +1588,7 @@ fn start_tree(
                     .ok()
                     .filter(|o| u64::from(*o) + u64::from(n_w) <= u64::from(pw))
                     .ok_or_else(|| range_err(cx, span))?;
-                slice(cx, padded, off, n_w, span)?
+                extract(cx, padded, off, n_w, span)?
             }
             _ => match out {
                 Some(v) => v,
@@ -1599,7 +1599,7 @@ fn start_tree(
     }
     let mut b = 0;
     while level.len() > 1 {
-        let bit = slice(cx, f.x, b, 1, span)?;
+        let bit = extract(cx, f.x, b, 1, span)?;
         let mut next = Vec::with_capacity(level.len().div_ceil(2));
         for pair in level.chunks(2) {
             next.push(match pair {
@@ -1633,12 +1633,12 @@ fn shift(cx: &mut Cx<'_>, kind: OpKind, a: ValueId, amt: ValueId, span: &Span) -
         let amt = resize_at(cx, amt, wa, false, span)?;
         return nary(cx, kind, &[a, amt], span);
     }
-    let low = slice(cx, amt, 0, wa, span)?;
-    let high = slice(cx, amt, wa, wb - wa, span)?;
+    let low = extract(cx, amt, 0, wa, span)?;
+    let high = extract(cx, amt, wa, wb - wa, span)?;
     let big = truth_at(cx, high, span)?;
     let shifted = nary(cx, kind, &[a, low], span)?;
     let fill = if kind == OpKind::ShrS {
-        let msb = slice(cx, a, wa - 1, 1, span)?;
+        let msb = extract(cx, a, wa - 1, 1, span)?;
         if wa == 1 {
             msb
         } else {
@@ -1805,7 +1805,7 @@ fn pow_computed(
     let w = width(cx, a);
     let one = int_const(cx, w, 1, span)?;
     if two && signed {
-        let sign = slice(cx, e, ew - 1, 1, span)?;
+        let sign = extract(cx, e, ew - 1, 1, span)?;
         let zero = int_const(cx, w, 0, span)?;
         let sh = shift(cx, OpKind::Shl, one, e, span)?;
         return mux(cx, sign, zero, sh, span);
@@ -1825,7 +1825,7 @@ fn pow_computed(
     let mut result: Option<ValueId> = None;
     let mut sq = a;
     for k in 0..low {
-        let bit = slice(cx, src, k, 1, span)?;
+        let bit = extract(cx, src, k, 1, span)?;
         let term = mux(cx, bit, sq, one, span)?;
         result = Some(match result {
             None => term,
@@ -1836,9 +1836,9 @@ fn pow_computed(
         }
     }
     if mag > k_max {
-        let hi = slice(cx, src, k_max, mag - k_max, span)?;
+        let hi = extract(cx, src, k_max, mag - k_max, span)?;
         let any = truth_at(cx, hi, span)?;
-        let a0 = slice(cx, a, 0, 1, span)?;
+        let a0 = extract(cx, a, 0, 1, span)?;
         let a0 = resize_at(cx, a0, w, false, span)?;
         let term = mux(cx, any, a0, one, span)?;
         result = Some(match result {
@@ -1850,8 +1850,8 @@ fn pow_computed(
     if !sg {
         return Ok(pos);
     }
-    let sign = slice(cx, src, bits - 1, 1, span)?;
-    let odd = slice(cx, src, 0, 1, span)?;
+    let sign = extract(cx, src, bits - 1, 1, span)?;
+    let odd = extract(cx, src, 0, 1, span)?;
     let neg = pow_negative(cx, a, Parity::Value(odd), t, span)?;
     mux(cx, sign, neg, pos, span)
 }
@@ -1951,7 +1951,7 @@ fn count_ones(cx: &mut Cx<'_>, x: ValueId, span: &Span) -> R<(ValueId, u32)> {
     let cw = (32 - w.leading_zeros()).max(1);
     let mut level = Vec::new();
     for i in 0..w {
-        let bit = slice(cx, x, i, 1, span)?;
+        let bit = extract(cx, x, i, 1, span)?;
         level.push(resize_at(cx, bit, cw, false, span)?);
     }
     while level.len() > 1 {
@@ -1996,7 +1996,7 @@ pub(crate) fn expr(cx: &mut Cx<'_>, rd: &mut dyn Reads, e: u32) -> R<ValueId> {
     rd.unknown();
     let mut steps = vec![Step::Enter(e)];
     let mut vals: Vec<ValueId> = Vec::new();
-    // Whether each value may be x: a `dontcare` or a division by zero is in its cone.
+    // Whether each value may be x: an `undef` or a division by zero is in its cone.
     let mut maybe_x: Vec<bool> = Vec::new();
     while let Some(step) = steps.pop() {
         match step {
@@ -2005,9 +2005,9 @@ pub(crate) fn expr(cx: &mut Cx<'_>, rd: &mut dyn Reads, e: u32) -> R<ValueId> {
                 match plan(cx, rd, i)? {
                     Plan::Leaf(v) => {
                         vals.push(v);
-                        maybe_x.push(made_dontcare(cx, before));
+                        maybe_x.push(made_undef(cx, before));
                     }
-                    // The ops that a read makes may be placeholders, which are `dontcare` ops
+                    // The ops that a read makes may be placeholders, which are `undef` ops
                     // that are not unknown values, so the reader says whether the bits are.
                     Plan::Read(v) => {
                         vals.push(v);
@@ -2030,7 +2030,7 @@ pub(crate) fn expr(cx: &mut Cx<'_>, rd: &mut dyn Reads, e: u32) -> R<ValueId> {
                 let mut zero_div = false;
                 let v = build(cx, i, &args, arg_x.iter().any(|x| *x), &mut zero_div)?;
                 vals.push(v);
-                maybe_x.push(arg_x.contains(&true) || zero_div || made_dontcare(cx, before));
+                maybe_x.push(arg_x.contains(&true) || zero_div || made_undef(cx, before));
             }
         }
     }
@@ -2038,9 +2038,9 @@ pub(crate) fn expr(cx: &mut Cx<'_>, rd: &mut dyn Reads, e: u32) -> R<ValueId> {
         .ok_or_else(|| Diagnostic::new(RTL0252, "the expression gave no value"))
 }
 
-/// Whether an op that `build` or `plan` made, from op `before` on, is a `dontcare`.
-fn made_dontcare(cx: &Cx<'_>, before: u32) -> bool {
-    (before..cx.ir.op_count()).any(|o| cx.ir.op_kind(sc_word::OpId::new(o)) == OpKind::DontCare)
+/// Whether an op that `build` or `plan` made, from op `before` on, is an `undef`.
+fn made_undef(cx: &Cx<'_>, before: u32) -> bool {
+    (before..cx.ir.op_count()).any(|o| cx.ir.op_kind(sc_word::OpId::new(o)) == OpKind::Undef)
 }
 
 /// The error of a construct record that an `unsupported` expression points to.
@@ -2377,7 +2377,7 @@ fn build(
                 _ => resize_at(cx, args[0], to.width, from.signed, span),
             }
         }
-        Expr::Member { lo, width: w, .. } => slice(cx, args[0], *lo, *w, span),
+        Expr::Member { lo, width: w, .. } => extract(cx, args[0], *lo, *w, span),
         Expr::Index { .. } | Expr::Range { .. } | Expr::Part { .. } => {
             let Some(s) = sel_of(cx, e)? else {
                 return Err(range_err(cx, span));
@@ -2410,7 +2410,7 @@ fn build(
             let t = flat_info(cx, *ty, span)?;
             let off = field_offset(cx, *base, *index, span)?;
             let lo = u32::try_from(off).map_err(|_| range_err(cx, span))?;
-            slice(cx, args[0], lo, t.width, span)
+            extract(cx, args[0], lo, t.width, span)
         }
         Expr::Pattern { ty, .. } => build_pattern(cx, *ty, args, span),
         Expr::Sys {

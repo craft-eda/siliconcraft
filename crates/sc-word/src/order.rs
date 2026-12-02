@@ -37,7 +37,7 @@ fn pulls(k: OpKind) -> bool {
             | OpKind::Inst
             | OpKind::Input
             | OpKind::Output
-            | OpKind::DontCare
+            | OpKind::Undef
             | OpKind::Const
     )
 }

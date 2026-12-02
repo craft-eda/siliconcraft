@@ -289,7 +289,7 @@ sc_api::knobs! {
         /// Specialise the arms of a select under its condition where the clone joins a compare
         /// that the module has (rule 6 of `canonicalize`).
         arm_specialise: bool = true, any, proposed, experimental, semantic;
-        /// The compare rules of `canonicalize`: decoders (`slice(shl(1, x), i, 1)` is
+        /// The compare rules of `canonicalize`: decoders (`extract(shl(1, x), i, 1)` is
         /// `eq(x, i)`) and shifts by a constant as bit moves, one order of minimum and maximum, a
         /// compare and a subtract of one pair as one subtract, `eq` of a sum without a carry chain
         /// and `ult` of a sum as a borrow (rules 10 to 12).

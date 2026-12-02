@@ -11,14 +11,14 @@ module "latch_unread" {
   %8 = icmp eq %1, %7 : i1 loc "latch_unread.sv" 938..1139
   %9 = xor %3, %4 : i4 loc "latch_unread.sv" 981..986
   %10 = and %4, %9 : i4 loc "latch_unread.sv" 1000..1008
-  %11 = slice %3, 0 : i1 loc "latch_unread.sv" 1073..1077
+  %11 = extract %3, 0 : i1 loc "latch_unread.sv" 1073..1077
   %12 = mux %11, %3, %4 : i4 loc "latch_unread.sv" 1087..1100
   %13 = or %6, %8 : i1 loc "latch_unread.sv" 938..1139
   %14 = not %13 : i1 loc "latch_unread.sv" 938..1139
   %15 = concat %14, %8, %6 : i3 loc "latch_unread.sv" 938..1139
   %16 = onehot_mux %15, %10, %3, %3 : i4 loc "latch_unread.sv" 938..1139
   %17 = onehot_mux %15, %4, %12, %4 : i4 loc "latch_unread.sv" 938..1139
-  %18 = slice %1, 1 : i1 loc "latch_unread.sv" 1192..1197
+  %18 = extract %1, 1 : i1 loc "latch_unread.sv" 1192..1197
   %19 = mux %18, %3, %21 : i4 loc "latch_unread.sv" 1217..1221
   %20 = latch "held[3:0]" %2, %4 : i4 loc "latch_unread.sv" 894..1228
   %21 = latch "part[3:0]" %18, %3 : i4 loc "latch_unread.sv" 894..1228

@@ -15,7 +15,7 @@
 //!   `read_port` is numbered by its memory and its address. A `write_port` is never merged: the
 //!   ports of one memory apply in the order of their priority, so two ports with equal operands
 //!   are two writes, and a `memory` is state. A `freeze` is one fixed value of its own and a
-//!   `dontcare` one free value of its own, so neither merges.
+//!   `undef` one free value of its own, so neither merges.
 //! - Free values. The ops that merge are equal functions of equal operands, so the merged value
 //!   has the free value (a division by zero, a select that is not one-hot) that each of them
 //!   had, now shared: a refinement of the module before.

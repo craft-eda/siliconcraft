@@ -45,22 +45,22 @@ module "cond_unknown_reach" {
   %42 = mux %41, %1, %2 : i4 loc "cond_unknown_reach.sv" 2369..2422
   %43 = not %0 : i1 loc "cond_unknown_reach.sv" 2547..2549
   %44 = mux %43, %1, %2 : i4 loc "cond_unknown_reach.sv" 2541..2591
-  %45 = dontcare : i1 loc "cond_unknown_reach.sv" 2909..2916
+  %45 = undef : i1 loc "cond_unknown_reach.sv" 2909..2916
   %46 = and %0, %45 : i1 loc "cond_unknown_reach.sv" 2902..2917
   %47 = mux %46, %1, %2 : i4 loc "cond_unknown_reach.sv" 2898..2949
-  %48 = dontcare : i1 loc "cond_unknown_reach.sv" 2992..2995
+  %48 = undef : i1 loc "cond_unknown_reach.sv" 2992..2995
   %49 = and %0, %48 : i1 loc "cond_unknown_reach.sv" 2986..2995
-  %50 = dontcare : i1 loc "cond_unknown_reach.sv" 3001..3008
+  %50 = undef : i1 loc "cond_unknown_reach.sv" 3001..3008
   %51 = or %49, %50 : i1 loc "cond_unknown_reach.sv" 2985..3009
   %52 = mux %51, %1, %2 : i4 loc "cond_unknown_reach.sv" 2981..3045
   %53 = const 0xa : i4 loc "cond_unknown_reach.sv" 3174..3182
   %54 = and %1, %53 : i4 loc "cond_unknown_reach.sv" 3174..3182
   %55 = const 0x8 : i4 loc "cond_unknown_reach.sv" 3174..3182
   %56 = icmp eq %54, %55 : i1 loc "cond_unknown_reach.sv" 3174..3182
-  %57 = dontcare : i1 loc "cond_unknown_reach.sv" 3174..3182
+  %57 = undef : i1 loc "cond_unknown_reach.sv" 3174..3182
   %58 = const 0x1 : i1 loc "cond_unknown_reach.sv" 3174..3182
   %59 = mux %56, %57, %58 : i1 loc "cond_unknown_reach.sv" 3174..3182
-  %60 = dontcare : i1 loc "cond_unknown_reach.sv" 3188..3195
+  %60 = undef : i1 loc "cond_unknown_reach.sv" 3188..3195
   %61 = or %59, %60 : i1 loc "cond_unknown_reach.sv" 3173..3196
   %62 = mux %61, %1, %2 : i4 loc "cond_unknown_reach.sv" 3169..3230
   output "y_weq" %8 loc "cond_unknown_reach.sv" 680..685

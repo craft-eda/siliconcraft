@@ -2,7 +2,7 @@
 //!
 //! Every Word value becomes a signal, every op a node (or a few), and the state ops become
 //! registers, latches and clock gates. Each case that the format page marks as free becomes an
-//! explicit `Free` node: `dontcare`, a division or remainder by zero, a `onehot_mux` off
+//! explicit `Free` node: `undef`, a division or remainder by zero, a `onehot_mux` off
 //! one-hot. A `tristate` is a model `Op::Tristate`. The model is returned only after the verifier of the
 //! model has accepted it.
 
@@ -273,7 +273,7 @@ enum Arity {
 /// elsewhere (`reg`, `inst`).
 fn arity(kind: OpKind) -> Option<Arity> {
     Some(match kind {
-        OpKind::Input | OpKind::Const | OpKind::DontCare | OpKind::Memory => Arity::Exact(0),
+        OpKind::Input | OpKind::Const | OpKind::Undef | OpKind::Memory => Arity::Exact(0),
         OpKind::WritePort => Arity::Exact(6),
         OpKind::Output
         | OpKind::Neg
@@ -283,7 +283,7 @@ fn arity(kind: OpKind) -> Option<Arity> {
         | OpKind::XorR
         | OpKind::Zext
         | OpKind::Sext
-        | OpKind::Slice
+        | OpKind::Extract
         | OpKind::Freeze
         | OpKind::Bitcast
         | OpKind::Replicate => Arity::Exact(1),
@@ -1035,7 +1035,7 @@ impl Cx<'_> {
                 sig: args[0],
             }),
             OpKind::Const => self.emit(Op::Const(bits4(ir, op)), Vec::new(), out),
-            OpKind::DontCare => self.emit(Op::Free, Vec::new(), out),
+            OpKind::Undef => self.emit(Op::Free, Vec::new(), out),
             OpKind::Add => self.fold(&Op::Add, &args, out),
             OpKind::And => self.fold(&Op::And, &args, out),
             OpKind::Or => self.fold(&Op::Or, &args, out),
@@ -1058,7 +1058,7 @@ impl Cx<'_> {
                 Some(p) => self.emit(pred_op(p), args, out),
                 None => self.internal(kind, "has a predicate that is not one of the ten"),
             },
-            OpKind::Slice => self.emit(
+            OpKind::Extract => self.emit(
                 Op::Slice {
                     lo: attr[0],
                     width: w,
@@ -1216,7 +1216,7 @@ mod tests {
             "sc.word 1\nmodule \"pass\" {\n  %0 = input \"a\" : i2\n  output \"y\" %0\n}\n\
              module \"top\" {\n  %0 = input \"x\" : i1\n  %1 = input \"z\" : i1\n  \
              %2 = concat %0, %1 : i2\n  %3 = inst \"pass\" \"u\" (%2) : i2\n  \
-             %4 = slice %3, 1 : i1\n  %5 = slice %3, 0 : i1\n  output \"hi\" %4\n  output \"lo\" %5\n}\n",
+             %4 = extract %3, 1 : i1\n  %5 = extract %3, 0 : i1\n  output \"hi\" %4\n  output \"lo\" %5\n}\n",
         );
         let top = ir
             .modules()
@@ -1228,11 +1228,11 @@ mod tests {
             .iter()
             .find(|o| ir.op_kind(**o) == OpKind::Concat)
             .unwrap_or_else(|| panic!("no concat"));
-        let slice = *ops
+        let extract = *ops
             .iter()
-            .find(|o| ir.op_kind(**o) == OpKind::Slice)
-            .unwrap_or_else(|| panic!("no slice"));
-        let hi = ValueId::new(ir.op_results(slice).start);
+            .find(|o| ir.op_kind(**o) == OpKind::Extract)
+            .unwrap_or_else(|| panic!("no extract"));
+        let hi = ValueId::new(ir.op_results(extract).start);
         ir.set_arg(concat, 1, hi)
             .unwrap_or_else(|d| panic!("{d:?}"));
         ir

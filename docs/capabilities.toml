@@ -4545,7 +4545,7 @@ status = "planned"
 
 [[architecture]]
 kind = "Dividers and remainder"
-name = "Power-of-two slice or shift"
+name = "Power-of-two extract or shift"
 capability = "Datapath extraction and generation (adders, multipliers, compressors)"
 status = "done"
 evidence = ["crates/sc-synth/src/lower/div.rs"]

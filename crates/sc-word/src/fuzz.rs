@@ -267,7 +267,7 @@ pub fn constructs() -> Vec<(String, Check)> {
     add("lex.hex", Box::new(|t| has_op(t, "const")));
     add(
         "lex.dec",
-        Box::new(|t| has_op(t, "slice") && has_op(t, "replicate")),
+        Box::new(|t| has_op(t, "extract") && has_op(t, "replicate")),
     );
     add("lex.value", Box::new(|t| any_text(t, |x| x.contains(" %"))));
     add(
@@ -318,7 +318,7 @@ pub fn constructs() -> Vec<(String, Check)> {
     );
     for op in [
         "const",
-        "dontcare",
+        "undef",
         "add",
         "sub",
         "mul",
@@ -337,7 +337,7 @@ pub fn constructs() -> Vec<(String, Check)> {
         "shl",
         "shru",
         "shrs",
-        "slice",
+        "extract",
         "concat",
         "replicate",
         "zext",

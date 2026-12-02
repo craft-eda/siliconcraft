@@ -295,10 +295,10 @@ fn a_duplicate_icmp_merges_for_every_predicate() {
 }
 
 #[test]
-fn a_duplicate_slice_zext_sext_and_replicate_merge() {
+fn a_duplicate_extract_zext_sext_and_replicate_merge() {
     rule(1, WIDE, &|b, o| {
         let s = |b: &mut B| {
-            b.op(OpSpec::Slice {
+            b.op(OpSpec::Extract {
                 a: o.a,
                 low: 0,
                 width: 1,
@@ -350,10 +350,10 @@ fn a_duplicate_mux_and_onehot_mux_merge() {
 
 #[test]
 fn a_different_attribute_width_or_kind_does_not_merge() {
-    // Different attributes: slices of other bits, replications of another count.
+    // Different attributes: extracts of other bits, replications of another count.
     rule(0, WIDE, &|b, o| {
         let w = b.ir.value_width(o.a);
-        let x = b.op(OpSpec::Slice {
+        let x = b.op(OpSpec::Extract {
             a: o.a,
             low: 0,
             width: 1,
@@ -362,7 +362,7 @@ fn a_different_attribute_width_or_kind_does_not_merge() {
             // One bit only: the other value is its complement.
             return (x, b.nary(OpKind::Not, &[x]));
         }
-        let y = b.op(OpSpec::Slice {
+        let y = b.op(OpSpec::Extract {
             a: o.a,
             low: w - 1,
             width: 1,
@@ -591,10 +591,10 @@ fn nothing_merges(mut b: B) {
 }
 
 #[test]
-fn two_dontcares_are_two_free_choices() {
+fn two_undefs_are_two_free_choices() {
     let mut b = B::new();
-    let x = b.op(OpSpec::DontCare { width: 3 });
-    let y = b.op(OpSpec::DontCare { width: 3 });
+    let x = b.op(OpSpec::Undef { width: 3 });
+    let y = b.op(OpSpec::Undef { width: 3 });
     b.out("x", x);
     b.out("y", y);
     nothing_merges(b);
@@ -958,7 +958,7 @@ fn a_value_on_a_word_cycle_and_its_readers_get_no_number() {
     let z = b.konst(1, 0);
     let w = b.nary(OpKind::Concat, &[z, i]);
     let lo = |b: &mut B| {
-        b.op(OpSpec::Slice {
+        b.op(OpSpec::Extract {
             a: w,
             low: 0,
             width: 1,

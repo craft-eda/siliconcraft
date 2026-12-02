@@ -23,5 +23,5 @@ module "top" {
 # CHECK-NEXT:   %6 = not %5 : i5
 # CHECK-NEXT:   %7 = const 0x1 : i5
 # CHECK-NEXT:   %8 = add %3, %4, %6, %7 : i5
-# CHECK-NEXT:   %9 = slice %8, 4 : i1
+# CHECK-NEXT:   %9 = extract %8, 4 : i1
 # CHECK-NEXT: }

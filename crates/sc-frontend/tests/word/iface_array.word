@@ -2,10 +2,10 @@ sc.word 1
 module "iface_array_tx" {
   %0 = input "sel" : i2 loc "iface_array.sv" 396..399
   %1 = input "x" : i4 loc "iface_array.sv" 423..424
-  %2 = slice %0, 0 : i1 loc "iface_array.sv" 521..527
+  %2 = extract %0, 0 : i1 loc "iface_array.sv" 521..527
   %3 = const 0x0 : i4 loc "iface_array.sv" 592..593
   %4 = add %1, %3 : i4 loc "iface_array.sv" 588..593
-  %5 = slice %0, 1 : i1 loc "iface_array.sv" 521..527
+  %5 = extract %0, 1 : i1 loc "iface_array.sv" 521..527
   %6 = const 0x1 : i4 loc "iface_array.sv" 592..593
   %7 = add %1, %6 : i4 loc "iface_array.sv" 588..593
   output "ch[0].v" %2 loc "iface_array.sv" 263..264

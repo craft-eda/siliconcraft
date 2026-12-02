@@ -2,13 +2,13 @@ sc.word 1
 module "cond_struct_param" {
   %0 = input "a" : i4 loc "cond_struct_param.sv" 560..561
   %1 = input "sel" : i1 loc "cond_struct_param.sv" 586..589
-  %2 = dontcare : i1 loc "cond_struct_param.sv" 1938..1943
-  %3 = dontcare : i1 loc "cond_struct_param.sv" 1945..1954
-  %4 = dontcare : i1 loc "cond_struct_param.sv" 1956..1965
-  %5 = dontcare : i1 loc "cond_struct_param.sv" 1967..1975
-  %6 = dontcare : i1 loc "cond_struct_param.sv" 1977..1985
-  %7 = dontcare : i1 loc "cond_struct_param.sv" 1987..1995
-  %8 = dontcare : i1 loc "cond_struct_param.sv" 1997..2004
+  %2 = undef : i1 loc "cond_struct_param.sv" 1938..1943
+  %3 = undef : i1 loc "cond_struct_param.sv" 1945..1954
+  %4 = undef : i1 loc "cond_struct_param.sv" 1956..1965
+  %5 = undef : i1 loc "cond_struct_param.sv" 1967..1975
+  %6 = undef : i1 loc "cond_struct_param.sv" 1977..1985
+  %7 = undef : i1 loc "cond_struct_param.sv" 1987..1995
+  %8 = undef : i1 loc "cond_struct_param.sv" 1997..2004
   %9 = concat %2, %3, %4, %5, %6, %7, %8 : i7 loc "cond_struct_param.sv" 1937..2005
   %10 = not %0 : i4 loc "cond_struct_param.sv" 1158..1160
   %11 = mux %1, %10, %0 : i4 loc "cond_struct_param.sv" 1144..1161

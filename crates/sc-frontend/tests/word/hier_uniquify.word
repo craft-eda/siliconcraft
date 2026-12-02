@@ -16,7 +16,7 @@ module "hier_uniquify" {
   %1 = inst "leaf" "u0" (%0) : i8 loc "hier_uniquify.sv" 324..343
   %2 = not %0 : i8 loc "hier_uniquify.sv" 368..370
   %3 = inst "leaf" "u1" (%2) : i8 loc "hier_uniquify.sv" 361..381
-  %4 = slice %0, 0 : i4 loc "hier_uniquify.sv" 406..412
+  %4 = extract %0, 0 : i4 loc "hier_uniquify.sv" 406..412
   %5 = inst "leaf__1" "u2" (%4) : i4 loc "hier_uniquify.sv" 399..422
   output "y8a" %1 loc "hier_uniquify.sv" 246..249
   output "y8b" %3 loc "hier_uniquify.sv" 274..277

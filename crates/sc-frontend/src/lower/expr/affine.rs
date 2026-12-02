@@ -2,7 +2,7 @@
 //! exact for every value of `x`.
 //!
 //! A start such as `8*i + 3` is lowered as `add(mul(zext(i), 8), 3)`. The form follows the
-//! ops from `v` down through extensions, low slices, concatenations with constants, and sums,
+//! ops from `v` down through extensions, low extracts, concatenations with constants, and sums,
 //! differences, products, negations and left shifts with one computed operand, to the value `x`
 //! at the bottom (`i`). Each op is modular in its width, so each step is checked: the values
 //! that `c * x + d` takes for every `x` must be inside the range of the op's width, read signed
@@ -136,7 +136,7 @@ fn below(cx: &Cx<'_>, (v, signed): (ValueId, bool)) -> Option<(ValueId, bool)> {
             let a = *args.first()?;
             (signed || ir.value_width(a) == w).then_some((a, signed))
         }
-        OpKind::Slice => {
+        OpKind::Extract => {
             let a = *args.first()?;
             (ir.op_attr(op)[0] == 0).then_some((a, signed))
         }
@@ -170,7 +170,7 @@ fn lift(cx: &Cx<'_>, v: ValueId, signed: bool, a: &Affine) -> Option<Affine> {
     // `2^w`; the first one that keeps the form in range is taken.
     let consts = |k: u128| -> [i128; 2] { [sx(k, w), k.cast_signed()] };
     match ir.op_kind(op) {
-        OpKind::Zext | OpKind::Sext | OpKind::Slice => fits(*a),
+        OpKind::Zext | OpKind::Sext | OpKind::Extract => fits(*a),
         OpKind::Neg => fits(with(a.c.checked_neg()?, a.d.checked_neg()?)),
         OpKind::Add => {
             let mut k: u128 = 0;

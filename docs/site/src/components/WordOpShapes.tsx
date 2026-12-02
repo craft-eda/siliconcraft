@@ -1,6 +1,6 @@
 // Operand and result widths of some Word IR ops. The rules are the width checks of the builder
 // (`WordIr::add_op`, `crates/sc-word/src/ir.rs`) and the op table of the page; the codes are the
-// ones the builder raises. The server renders `slice` at its defaults, so the figure reads
+// ones the builder raises. The server renders `extract` at its defaults, so the figure reads
 // without JavaScript; the controls appear when the script runs.
 
 import { useEffect, useId, useRef, useState } from "react";
@@ -29,7 +29,7 @@ const wrongResult = (w: number) => (w < 1 || w > MAX_WIDTH ? `WRD0101: width ${w
 
 const OPS: OpDef[] = [
   {
-    name: "slice",
+    name: "extract",
     params: [
       { key: "w", label: "operand width", min: 1, def: 8 },
       { key: "low", label: "low", min: 0, def: 2 },
@@ -37,7 +37,7 @@ const OPS: OpDef[] = [
     ],
     shape: ({ w, low, r }) => ({
       args: [["a", w]],
-      text: `slice %0, ${low}`,
+      text: `extract %0, ${low}`,
       result: r,
       error: wrongResult(r) ?? (low + r > w ? `WRD0109: bits ${low}+${r} are outside the ${w}-bit operand` : undefined),
     }),

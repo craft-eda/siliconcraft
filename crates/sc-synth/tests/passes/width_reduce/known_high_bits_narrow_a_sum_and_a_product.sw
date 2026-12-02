@@ -21,8 +21,8 @@ module "top" {
 # CHECK-NEXT:   %3 = and %0, %2 : i4
 # CHECK-NEXT:   %4 = and %1, %2 : i4
 # CHECK-NEXT:   %5 = mul %3, %4 : i4
-# CHECK-NEXT:   %6 = slice %3, 0 : i3
-# CHECK-NEXT:   %7 = slice %4, 0 : i3
+# CHECK-NEXT:   %6 = extract %3, 0 : i3
+# CHECK-NEXT:   %7 = extract %4, 0 : i3
 # CHECK-NEXT:   %8 = add %6, %7 : i3
 # CHECK-NEXT:   %9 = zext %8 : i4
 # CHECK-NEXT: }

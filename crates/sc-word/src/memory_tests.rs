@@ -466,7 +466,7 @@ fn a_read_port_makes_a_combinational_edge_and_a_write_port_none() {
     let g = make(
         &mut f.ir,
         f.m,
-        OpSpec::Slice {
+        OpSpec::Extract {
             a: r,
             low: 0,
             width: 3,
@@ -642,10 +642,10 @@ fn the_later_write_port_wins_where_two_write_the_same_bit() {
 fn a_free_enable_mask_bit_or_address_keeps_the_bits_on_which_both_agree() {
     let mut f = fixture();
     let (m, a, en, d, k) = (f.m, f.a, f.en, f.d, f.k);
-    // An unknown enable: from a dontcare.
-    let dc1 = make(&mut f.ir, m, OpSpec::DontCare { width: 1 });
-    let dc3 = make(&mut f.ir, m, OpSpec::DontCare { width: 3 });
-    let dc4 = make(&mut f.ir, m, OpSpec::DontCare { width: 4 });
+    // An unknown enable: from an undef.
+    let dc1 = make(&mut f.ir, m, OpSpec::Undef { width: 1 });
+    let dc3 = make(&mut f.ir, m, OpSpec::Undef { width: 3 });
+    let dc4 = make(&mut f.ir, m, OpSpec::Undef { width: 4 });
     // Three memories of the same shape, one for each case, so the ports do not meet.
     let mut mems = Vec::new();
     for (i, (addr, enable, mask)) in [(a, dc1, k), (dc3, en, k), (a, en, dc4)]

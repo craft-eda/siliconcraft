@@ -177,7 +177,7 @@ fn assert_known(v: &Val, want: &Bits, what: &str) {
     assert_eq!(&v.bits, want, "{what}");
 }
 
-fn assert_dont_care(v: &Val, what: &str) {
+fn assert_undef(v: &Val, what: &str) {
     assert_eq!(num(&v.care), 0, "{what}: care {:?}", v.care);
     assert_eq!(split(&v.care).1, 0, "{what}");
     assert_eq!(num(&v.bits), 0, "{what}: don't-care bits are 0");
@@ -233,7 +233,7 @@ fn binary_ops_match_u128_reference() {
                     let what = format!("{} {a:#x} {b:#x} at {w}", kind.name());
                     match reference(kind, a, *b, w) {
                         Some(r) => assert_known(&got, &bits(w, r), &what),
-                        None => assert_dont_care(&got, &what),
+                        None => assert_undef(&got, &what),
                     }
                 }
             }
@@ -336,13 +336,13 @@ fn wide_arithmetic_wraps() {
 }
 
 #[test]
-fn div_by_zero_is_dont_care() {
+fn div_by_zero_is_undef() {
     for w in [1, 7, 64, 65, 130] {
         for kind in [OpKind::DivU, OpKind::DivS, OpKind::ModU, OpKind::ModS] {
             let one = binary(kind, w);
             for a in [0, 1, mask(w.min(128))] {
                 let got = one.eval(&[bits(w, a), bits(w, 0)]);
-                assert_dont_care(&got, &format!("{} {a:#x} by 0 at {w}", kind.name()));
+                assert_undef(&got, &format!("{} {a:#x} by 0 at {w}", kind.name()));
                 assert_eq!(got.care.width(), w);
             }
         }
@@ -528,15 +528,15 @@ fn bit_ops_move_bits() {
         let m = mask(w);
         let a = 0x0123_4567_89ab_cdef_fedc_ba98_7654_3210 & m;
         if w > 1 {
-            let slice = One::op(&[w], |ins| OpSpec::Slice {
+            let extract = One::op(&[w], |ins| OpSpec::Extract {
                 a: ins[0],
                 low: 1,
                 width: w - 1,
             });
             assert_known(
-                &slice.eval(&[bits(w, a)]),
+                &extract.eval(&[bits(w, a)]),
                 &bits(w - 1, a >> 1),
-                &format!("slice at {w}"),
+                &format!("extract at {w}"),
             );
         }
         let cat = One::new(&[w, 3], |ir, md, ins| {
@@ -625,7 +625,7 @@ fn bit_ops_move_bits() {
 }
 
 #[test]
-fn onehot_violation_is_dont_care() {
+fn onehot_violation_is_undef() {
     for w in WIDTHS {
         let one = One::new(&[3, w, w, w], |ir, md, ins| {
             let op = ir
@@ -655,28 +655,28 @@ fn onehot_violation_is_dont_care() {
             let got = one.eval(&args);
             match want {
                 Some(i) => assert_known(&got, &data[i], &format!("sel {sel:#b} at {w}")),
-                None => assert_dont_care(&got, &format!("sel {sel:#b} at {w}")),
+                None => assert_undef(&got, &format!("sel {sel:#b} at {w}")),
             }
         }
     }
 }
 
 #[test]
-fn dontcare_is_all_dont_care_and_propagates() {
+fn undef_is_all_undef_and_propagates() {
     let w = 8;
-    // `dontcare` alone.
+    // `undef` alone.
     let dc = One::new(&[], |ir, md, _| {
         let op = ir
-            .add_op(md, OpSpec::DontCare { width: w }, None, None)
+            .add_op(md, OpSpec::Undef { width: w }, None, None)
             .unwrap();
         value(ir, op)
     });
-    assert_dont_care(&dc.eval(&[]), "dontcare");
-    // `op(x, dontcare)` for an op of `kind`.
+    assert_undef(&dc.eval(&[]), "undef");
+    // `op(x, undef)` for an op of `kind`.
     let with_dc = |kind: OpKind| {
         One::new(&[w], move |ir, md, ins| {
             let d = ir
-                .add_op(md, OpSpec::DontCare { width: w }, None, None)
+                .add_op(md, OpSpec::Undef { width: w }, None, None)
                 .unwrap();
             let args = [ins[0], value(ir, d)];
             let op = ir
@@ -690,19 +690,19 @@ fn dontcare_is_all_dont_care_and_propagates() {
     assert_eq!((num(&and.bits), num(&and.care)), (0, 0xf0));
     let or = with_dc(OpKind::Or).eval(&[bits(w, 0x0f)]);
     assert_eq!((num(&or.bits), num(&or.care)), (0x0f, 0x0f));
-    assert_dont_care(&with_dc(OpKind::Xor).eval(&[bits(w, 0x0f)]), "xor");
-    assert_dont_care(&with_dc(OpKind::Add).eval(&[bits(w, 1)]), "add");
-    assert_dont_care(&with_dc(OpKind::DivU).eval(&[bits(w, 1)]), "divu");
-    assert_dont_care(&with_dc(OpKind::Shl).eval(&[bits(w, 1)]), "shl by dontcare");
+    assert_undef(&with_dc(OpKind::Xor).eval(&[bits(w, 0x0f)]), "xor");
+    assert_undef(&with_dc(OpKind::Add).eval(&[bits(w, 1)]), "add");
+    assert_undef(&with_dc(OpKind::DivU).eval(&[bits(w, 1)]), "divu");
+    assert_undef(&with_dc(OpKind::Shl).eval(&[bits(w, 1)]), "shl by undef");
     // A don't-care bit 3 reaches bits 3 and up of a sum.
     let part = One::new(&[w], |ir, md, ins| {
         let d = ir
-            .add_op(md, OpSpec::DontCare { width: 1 }, None, None)
+            .add_op(md, OpSpec::Undef { width: 1 }, None, None)
             .unwrap();
         let lo = ir
             .add_op(
                 md,
-                OpSpec::Slice {
+                OpSpec::Extract {
                     a: ins[0],
                     low: 0,
                     width: 3,
@@ -714,7 +714,7 @@ fn dontcare_is_all_dont_care_and_propagates() {
         let hi = ir
             .add_op(
                 md,
-                OpSpec::Slice {
+                OpSpec::Extract {
                     a: ins[0],
                     low: 4,
                     width: 4,
@@ -754,12 +754,12 @@ fn dontcare_is_all_dont_care_and_propagates() {
     // A shift moves care bits and shifts in known zeros.
     let shifted = One::new(&[w], |ir, md, ins| {
         let d = ir
-            .add_op(md, OpSpec::DontCare { width: 4 }, None, None)
+            .add_op(md, OpSpec::Undef { width: 4 }, None, None)
             .unwrap();
         let lo = ir
             .add_op(
                 md,
-                OpSpec::Slice {
+                OpSpec::Extract {
                     a: ins[0],
                     low: 0,
                     width: 4,
@@ -802,7 +802,7 @@ fn dontcare_is_all_dont_care_and_propagates() {
     // A don't-care select keeps the bits on which both data agree.
     let mux = One::new(&[w, w], |ir, md, ins| {
         let d = ir
-            .add_op(md, OpSpec::DontCare { width: 1 }, None, None)
+            .add_op(md, OpSpec::Undef { width: 1 }, None, None)
             .unwrap();
         let op = ir
             .add_op(
@@ -825,7 +825,7 @@ fn dontcare_is_all_dont_care_and_propagates() {
         en: ins[0],
         data: ins[1],
     });
-    assert_dont_care(&tri.eval(&[bits(1, 0), bits(w, 5)]), "tristate off");
+    assert_undef(&tri.eval(&[bits(1, 0), bits(w, 5)]), "tristate off");
     assert_known(
         &tri.eval(&[bits(1, 1), bits(w, 5)]),
         &bits(w, 5),
@@ -834,12 +834,12 @@ fn dontcare_is_all_dont_care_and_propagates() {
     // `eq` is decided by one known bit that differs.
     let eq = One::new(&[w, w], |ir, md, ins| {
         let d = ir
-            .add_op(md, OpSpec::DontCare { width: 4 }, None, None)
+            .add_op(md, OpSpec::Undef { width: 4 }, None, None)
             .unwrap();
         let lo = ir
             .add_op(
                 md,
-                OpSpec::Slice {
+                OpSpec::Extract {
                     a: ins[0],
                     low: 0,
                     width: 4,
@@ -879,7 +879,7 @@ fn dontcare_is_all_dont_care_and_propagates() {
         &bits(1, 0),
         "eq differs",
     );
-    assert_dont_care(
+    assert_undef(
         &eq.eval(&[bits(w, 0x0f), bits(w, 0xff)]),
         "eq on the known bits only",
     );
@@ -1279,7 +1279,7 @@ fn reg_next_follows_enable_and_reset() {
     let s = state(true, None);
     let mut vals = s.vals(0b1100, 0, 0, 0b1010);
     let e = vals.iter_mut().find(|(v, _)| *v == s.ins[2]).unwrap();
-    e.1 = Val::dont_care(1);
+    e.1 = Val::undef(1);
     let got = reg_next(&s.ir, s.reg, &vals).unwrap();
     assert_eq!((num(&got.bits), num(&got.care)), (0b1000, 0xf9));
 }
@@ -1324,10 +1324,10 @@ fn refines_needs_every_reference_care_bit() {
     assert!(refines(&known(8, 5), &known(8, 5)));
     assert!(!refines(&known(8, 5), &known(8, 4)));
     // The implementation may fix a bit that the reference leaves open.
-    assert!(refines(&Val::dont_care(8), &known(8, 0x33)));
+    assert!(refines(&Val::undef(8), &known(8, 0x33)));
     assert!(refines(&part(8, 0b01, 0b11), &known(8, 0b1101)));
     // It may not leave open a bit that the reference fixes.
-    assert!(!refines(&known(8, 5), &Val::dont_care(8)));
+    assert!(!refines(&known(8, 5), &Val::undef(8)));
     assert!(!refines(&part(8, 0b01, 0b11), &part(8, 0b01, 0b01)));
     // Nor change one.
     assert!(!refines(&part(8, 0b01, 0b11), &known(8, 0b11)));
@@ -1347,12 +1347,12 @@ fn refines_needs_every_reference_care_bit() {
 
 #[test]
 fn implementation_that_drops_care_does_not_refine() {
-    // The reference is `not a`; implementations that turn it into a `dontcare` or into a
+    // The reference is `not a`; implementations that turn it into an `undef` or into a
     // `tristate` that is off leave a fixed bit open.
     let reference = unary(OpKind::Not, 8).eval(&[bits(8, 0xa5)]);
     let dc = One::new(&[8], |ir, md, _| {
         let op = ir
-            .add_op(md, OpSpec::DontCare { width: 8 }, None, None)
+            .add_op(md, OpSpec::Undef { width: 8 }, None, None)
             .unwrap();
         value(ir, op)
     });
@@ -1509,8 +1509,7 @@ fn clock_gate_next_latches_the_enable_while_the_clock_is_low() {
     assert_eq!(run(1, 0, 0, 1), (1, 1));
     assert_eq!(run(1, 1, 1, 0), (0, 0));
     let input = ir.value_op(ins[0]);
-    let d =
-        clock_gate_next(&ir, input, &vals_of(&ir, m, &ins, gv), &Val::dont_care(1)).unwrap_err();
+    let d = clock_gate_next(&ir, input, &vals_of(&ir, m, &ins, gv), &Val::undef(1)).unwrap_err();
     assert_eq!(d.code().as_str(), "WRD0303");
     assert_eq!(
         d.message,
@@ -1647,7 +1646,7 @@ fn binary_ops_match_big_reference_at_130_bits() {
                 let what = format!("{} {a:#x} {b:#x} at {w}", kind.name());
                 match reference_big(kind, &a, &b, w) {
                     Some(r) => assert_known(&got, &big_bits(w, &r), &what),
-                    None => assert_dont_care(&got, &what),
+                    None => assert_undef(&got, &what),
                 }
             }
         }

@@ -537,7 +537,7 @@ fn a_narrow_inner_value_stays_an_operand() {
     let (adds, trees) = adders(&l);
     assert_eq!((adds, trees.len()), (2, 1), "{:?}", l.regions);
     assert_eq!(l.region_addends[trees[0]][0].ext, Ext::Zero);
-    // A wide inner value cut by a slice is an operand too.
+    // A wide inner value cut by an extract is an operand too.
     check(
         &[8, 8, 4, 4],
         &|ir, m, i| {
@@ -545,7 +545,7 @@ fn a_narrow_inner_value_stays_an_operand() {
             let s = ir
                 .add_op(
                     m,
-                    OpSpec::Slice {
+                    OpSpec::Extract {
                         a: t,
                         low: 0,
                         width: 4,

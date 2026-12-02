@@ -1,9 +1,9 @@
 //! The proof that two activation conditions never hold together.
 //!
 //! The atoms of a condition are values of the module. The prover encodes the cone of each atom
-//! to CNF with the Word semantics of `and`, `or`, `xor`, `not`, `slice`, `concat`, extensions,
+//! to CNF with the Word semantics of `and`, `or`, `xor`, `not`, `extract`, `concat`, extensions,
 //! `replicate`, `mux`, the reductions, `icmp`, `add`, `sub` and `neg`. Every other value (an
-//! input, a register, an instance output, a `dontcare`, a division, a shifter, a product, a
+//! input, a register, an instance output, an `undef`, a division, a shifter, a product, a
 //! `onehot_mux`) is a fresh vector of variables, which allows every behaviour that it can have,
 //! free values included, so a proof of exclusion over it holds for every choice. Past the budget
 //! of variables a value is fresh too. The same value always has the same literals.
@@ -294,7 +294,7 @@ impl<'a> Prover<'a> {
                 }
                 vec![acc]
             }
-            OpKind::Slice => {
+            OpKind::Extract => {
                 let low = self.ir.op_attr(op)[0] as usize;
                 ops[0][low..low + w].to_vec()
             }
@@ -418,7 +418,7 @@ fn is_encoded(k: OpKind) -> bool {
             | OpKind::AndR
             | OpKind::OrR
             | OpKind::XorR
-            | OpKind::Slice
+            | OpKind::Extract
             | OpKind::Concat
             | OpKind::Replicate
             | OpKind::Zext

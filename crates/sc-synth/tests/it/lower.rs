@@ -120,9 +120,9 @@ fn konst(ir: &mut WordIr, m: WModuleId, width: u32, v: u64) -> ValueId {
     value(ir, op)
 }
 
-fn slice(ir: &mut WordIr, m: WModuleId, a: ValueId, low: u32, width: u32) -> ValueId {
+fn extract(ir: &mut WordIr, m: WModuleId, a: ValueId, low: u32, width: u32) -> ValueId {
     let op = ir
-        .add_op(m, OpSpec::Slice { a, low, width }, None, None)
+        .add_op(m, OpSpec::Extract { a, low, width }, None, None)
         .unwrap();
     value(ir, op)
 }
@@ -276,15 +276,15 @@ fn reductions_are_balanced() {
 // ---- bits -------------------------------------------------------------------------------------
 
 #[test]
-fn dontcare_is_zero_with_one_note_per_module() {
+fn undef_is_zero_with_one_note_per_module() {
     let mut ir = WordIr::new();
     let m = ir.add_module("top").unwrap();
     let a = input(&mut ir, m, "a", 4);
     let d1 = ir
-        .add_op(m, OpSpec::DontCare { width: 4 }, None, None)
+        .add_op(m, OpSpec::Undef { width: 4 }, None, None)
         .unwrap();
     let d2 = ir
-        .add_op(m, OpSpec::DontCare { width: 2 }, None, None)
+        .add_op(m, OpSpec::Undef { width: 2 }, None, None)
         .unwrap();
     let x = nary_of(&mut ir, m, OpKind::Xor, a, d1);
     output(&mut ir, m, "x", x);
@@ -312,14 +312,12 @@ fn dontcare_is_zero_with_one_note_per_module() {
 // ---- don't-care arms of a select --------------------------------------------------------------
 
 fn dc(ir: &mut WordIr, m: WModuleId, width: u32) -> ValueId {
-    let op = ir
-        .add_op(m, OpSpec::DontCare { width }, None, None)
-        .unwrap();
+    let op = ir.add_op(m, OpSpec::Undef { width }, None, None).unwrap();
     value(ir, op)
 }
 
 #[test]
-fn a_select_arm_of_dontcare_bits_counts_the_bits_in_one_note() {
+fn a_select_arm_of_undef_bits_counts_the_bits_in_one_note() {
     let mut ir = WordIr::new();
     let m = ir.add_module("top").unwrap();
     let s = input(&mut ir, m, "s", 1);
@@ -933,7 +931,7 @@ fn design() -> WordIr {
     let s = input(&mut ir, leaf, "s", 2);
     let c = konst(&mut ir, leaf, 8, 0x5a);
     let n = nary(&mut ir, leaf, OpKind::Xor, &[x, c, x]);
-    let low = slice(&mut ir, leaf, s, 0, 1);
+    let low = extract(&mut ir, leaf, s, 0, 1);
     let m = mux(&mut ir, leaf, low, n, c);
     let r = reg(&mut ir, leaf, "r[7:0]", clk, m, None, None);
     let red = nary(&mut ir, leaf, OpKind::OrR, &[r]);
@@ -1406,13 +1404,13 @@ fn self_check_finds_a_wrong_lowering() {
 
 #[test]
 fn self_check_compares_care_bits_only() {
-    // The evaluator leaves the bits of the `dontcare` open; the Bit IR has 0 there. The XOR
+    // The evaluator leaves the bits of the `undef` open; the Bit IR has 0 there. The XOR
     // with an input is open as well, so the check passes whatever the input is.
     let mut ir = WordIr::new();
     let m = ir.add_module("top").unwrap();
     let a = input(&mut ir, m, "a", 3);
     let d = ir
-        .add_op(m, OpSpec::DontCare { width: 3 }, None, None)
+        .add_op(m, OpSpec::Undef { width: 3 }, None, None)
         .unwrap();
     let x = nary_of(&mut ir, m, OpKind::Xor, a, d);
     output(&mut ir, m, "x", x);
@@ -1479,7 +1477,7 @@ fn a_ring_of_fields_through_two_instances_lowers_without_a_bit_loop() {
     let mut ir = WordIr::new();
     let leaf = ir.add_module("leaf").unwrap();
     let x = input(&mut ir, leaf, "x", 2);
-    let x0 = slice(&mut ir, leaf, x, 0, 1);
+    let x0 = extract(&mut ir, leaf, x, 0, 1);
     let zero = konst(&mut ir, leaf, 1, 0);
     let y = nary(&mut ir, leaf, OpKind::Concat, &[x0, zero]);
     output(&mut ir, leaf, "y", y);
@@ -1504,7 +1502,10 @@ fn a_ring_of_fields_through_two_instances_lowers_without_a_bit_loop() {
     let u0 = inst(&mut ir, "u0", args0);
     let u1 = inst(&mut ir, "u1", args1);
     let (y0, y1) = (value(&ir, u0), value(&ir, u1));
-    let (h0, h1) = (slice(&mut ir, top, y0, 1, 1), slice(&mut ir, top, y1, 1, 1));
+    let (h0, h1) = (
+        extract(&mut ir, top, y0, 1, 1),
+        extract(&mut ir, top, y1, 1, 1),
+    );
     let into0 = nary(&mut ir, top, OpKind::Concat, &[h1, a]);
     let into1 = nary(&mut ir, top, OpKind::Concat, &[h0, b]);
     ir.set_arg(u0, 0, into0).unwrap();
@@ -1523,7 +1524,10 @@ fn a_ring_where_a_field_reads_itself_through_an_instance_is_refused_before_the_l
     let mut ir = WordIr::new();
     let leaf = ir.add_module("leaf").unwrap();
     let x = input(&mut ir, leaf, "x", 2);
-    let (x0, x1) = (slice(&mut ir, leaf, x, 0, 1), slice(&mut ir, leaf, x, 1, 1));
+    let (x0, x1) = (
+        extract(&mut ir, leaf, x, 0, 1),
+        extract(&mut ir, leaf, x, 1, 1),
+    );
     let both = nary(&mut ir, leaf, OpKind::Xor, &[x0, x1]);
     let zero = konst(&mut ir, leaf, 1, 0);
     let y = nary(&mut ir, leaf, OpKind::Concat, &[both, zero]);
@@ -1544,7 +1548,7 @@ fn a_ring_where_a_field_reads_itself_through_an_instance_is_refused_before_the_l
         )
         .unwrap();
     let yv = value(&ir, u);
-    let h = slice(&mut ir, top, yv, 1, 1);
+    let h = extract(&mut ir, top, yv, 1, 1);
     let into = nary(&mut ir, top, OpKind::Concat, &[h, a]);
     ir.set_arg(u, 0, into).unwrap();
     output(&mut ir, top, "p", yv);

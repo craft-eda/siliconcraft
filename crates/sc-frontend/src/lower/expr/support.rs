@@ -21,8 +21,8 @@ use sc_api::diag::Diagnostic;
 use sc_word::{Bits, OpKind, OpSpec, Pred, ValueId};
 
 use super::{
-    BinOp, CVal, ConvKind, Expr, R, Ty, UnaryOp, any_set, cval, emit, err, expr, icmp, int_const,
-    nary, node, range_hit, resize_at, shift, slice, truth_at, ty_of, wild_compare, word_get,
+    BinOp, CVal, ConvKind, Expr, R, Ty, UnaryOp, any_set, cval, emit, err, expr, extract, icmp,
+    int_const, nary, node, range_hit, resize_at, shift, truth_at, ty_of, wild_compare, word_get,
 };
 use crate::codes::RTL0252;
 use crate::exchange::model::{CaseKind, InsideItem, Span};
@@ -885,7 +885,7 @@ pub(crate) fn const_of(cx: &Cx<'_>, v: ValueId) -> Option<(u32, u128)> {
     Some((bits.width(), v))
 }
 
-/// The value of `v` when the ops above it are constants: `const`, extensions, slices and sums,
+/// The value of `v` when the ops above it are constants: `const`, extensions, extracts and sums,
 /// differences and products of those, of at most 128 bits. The ops of a computed index that
 /// fold to a constant give the offset of a write.
 pub(crate) fn const_cone(cx: &Cx<'_>, v: ValueId) -> Option<(u32, u128)> {
@@ -910,7 +910,7 @@ pub(crate) fn const_cone(cx: &Cx<'_>, v: ValueId) -> Option<(u32, u128)> {
                     }
                     OpKind::Zext
                     | OpKind::Sext
-                    | OpKind::Slice
+                    | OpKind::Extract
                     | OpKind::Add
                     | OpKind::Sub
                     | OpKind::Mul => {
@@ -935,7 +935,7 @@ pub(crate) fn const_cone(cx: &Cx<'_>, v: ValueId) -> Option<(u32, u128)> {
                 let r = match ir.op_kind(op) {
                     OpKind::Zext => first.1,
                     OpKind::Sext => sx(first.1, first.0).cast_unsigned(),
-                    OpKind::Slice => first.1 >> ir.op_attr(op)[0],
+                    OpKind::Extract => first.1 >> ir.op_attr(op)[0],
                     OpKind::Add => args.iter().fold(0u128, |a, b| a.wrapping_add(b.1)),
                     OpKind::Sub => first.1.wrapping_sub(args.get(1)?.1),
                     _ => first.1.wrapping_mul(args.get(1)?.1),
@@ -948,9 +948,9 @@ pub(crate) fn const_cone(cx: &Cx<'_>, v: ValueId) -> Option<(u32, u128)> {
 }
 
 /// Bits `lo` to `lo + width` (at most 128) of value `v` when they come from one constant of any
-/// width: the value is looked through slices, extensions and the parts of a concatenation. The
+/// width: the value is looked through extracts, extensions and the parts of a concatenation. The
 /// constant struct that a subroutine takes as an argument is such a value.
-pub(crate) fn const_slice(cx: &Cx<'_>, v: ValueId, lo: u32, width: u32) -> Option<u128> {
+pub(crate) fn const_extract(cx: &Cx<'_>, v: ValueId, lo: u32, width: u32) -> Option<u128> {
     if width > WIDE {
         return None;
     }
@@ -974,7 +974,7 @@ pub(crate) fn const_slice(cx: &Cx<'_>, v: ValueId, lo: u32, width: u32) -> Optio
                 }
                 return Some(out);
             }
-            OpKind::Slice => {
+            OpKind::Extract => {
                 lo += ir.op_attr(op)[0];
                 cur = *args.first()?;
             }
@@ -1203,14 +1203,14 @@ pub(crate) fn truth_value(cx: &mut Cx<'_>, v: ValueId, span: &Span) -> R<ValueId
 ///
 /// # Errors
 /// The errors of the op.
-pub(crate) fn slice_value(
+pub(crate) fn extract_value(
     cx: &mut Cx<'_>,
     a: ValueId,
     low: u32,
     w: u32,
     span: &Span,
 ) -> R<ValueId> {
-    slice(cx, a, low, w, span)
+    extract(cx, a, low, w, span)
 }
 
 /// The packed type of an expression.

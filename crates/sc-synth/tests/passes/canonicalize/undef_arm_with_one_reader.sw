@@ -3,7 +3,7 @@ sc.word 1
 module "top" {
   %0 = input "a" : i4
   %1 = input "s" : i1
-  %2 = dontcare : i4
+  %2 = undef : i4
   %3 = mux %1, %0, %2 : i4
   output "o0" %3
 }

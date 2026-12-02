@@ -18,6 +18,6 @@ module "top" {
 # CHECK-NEXT:   %2 = zext %0 : i4
 # CHECK-NEXT:   %3 = zext %1 : i4
 # CHECK-NEXT:   %4 = sub %2, %3 : i4
-# CHECK-NEXT:   %5 = slice %4, 0 : i3
-# CHECK-NEXT:   %6 = slice %4, 3 : i1
+# CHECK-NEXT:   %5 = extract %4, 0 : i3
+# CHECK-NEXT:   %6 = extract %4, 3 : i1
 # CHECK-NEXT: }

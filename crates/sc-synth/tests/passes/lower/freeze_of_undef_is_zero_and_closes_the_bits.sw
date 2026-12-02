@@ -4,7 +4,7 @@ sc.word 1
 module "top" {
   %0 = input "s" : i1
   %1 = input "x" : i2
-  %2 = dontcare : i2
+  %2 = undef : i2
   %3 = freeze %2 : i2
   %4 = mux %0, %3, %1 : i2
   output "z" %3

@@ -11,7 +11,7 @@ module "top" {
 # CHECK-NEXT: module "top" {
 # CHECK-NEXT:   %0 = input "a" : i4
 # CHECK-NEXT:   output "y" %3
-# CHECK-NEXT:   %1 = slice %0, 2 : i2
+# CHECK-NEXT:   %1 = extract %0, 2 : i2
 # CHECK-NEXT:   %2 = const 0x0 : i2
 # CHECK-NEXT:   %3 = concat %2, %1 : i4
 # CHECK-NEXT: }

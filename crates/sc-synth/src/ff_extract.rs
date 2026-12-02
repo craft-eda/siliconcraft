@@ -39,7 +39,7 @@
 //! equivalence model carry the controls. The runner checks the result against the Word IR of
 //! the frontend with [`crate::WordRefinement`], which compares every register by its next state.
 //!
-//! Before the controls, `arms` makes a hold arm that is the register through `slice` and
+//! Before the controls, `arms` makes a hold arm that is the register through `extract` and
 //! `concat` (a memory row that holds through the `concat` of all rows) the register output, so
 //! that each row hold is the enable of its register.
 //!
@@ -87,7 +87,7 @@ pub struct ControlCounts {
     pub folded: u32,
     /// Registers that keep a hold because its proof did not finish (`SYN0118`).
     pub fold_unproven: u32,
-    /// Hold arms that were the register through `slice` and `concat` and became the register
+    /// Hold arms that were the register through `extract` and `concat` and became the register
     /// itself (`arms`).
     pub hold_arms: u32,
     /// Hold entries split off a `onehot_mux` into a `mux` (`onehot`).
@@ -481,7 +481,7 @@ pub fn take_controls_faulted(
         // The large `concat` ops of the module, found by index: the ops of the rows do not
         // change below, so the table stays valid for the whole module.
         let idx = holds::Concats::of_module(&ir, m);
-        // A hold arm that is the register through `slice` and `concat` becomes the register.
+        // A hold arm that is the register through `extract` and `concat` becomes the register.
         // The exact check below compares against the input and reads such an arm as the
         // register on both sides.
         counts.hold_arms += arms::normalise_module(&mut ir, m, &idx)?;
@@ -725,8 +725,8 @@ struct Side {
     muxes: Muxes,
 }
 
-/// The pieces of `slice` and `concat` that is the register itself, read as its output. A hold
-/// arm that is the bits of the register through `slice` and `concat` is the register, so both
+/// The pieces of `extract` and `concat` that is the register itself, read as its output. A hold
+/// arm that is the bits of the register through `extract` and `concat` is the register, so both
 /// sides of a check name the same arm whether `arms` rewrote it or not.
 struct Canon<'a> {
     ir: &'a WordIr,
@@ -740,7 +740,7 @@ struct Canon<'a> {
 const WHOLE_LIMIT: usize = 64;
 
 impl Canon<'_> {
-    /// `q` when `v` is the whole register through `slice` and `concat`, else `v`.
+    /// `q` when `v` is the whole register through `extract` and `concat`, else `v`.
     fn of(&self, v: ValueId) -> ValueId {
         let whole = v == self.q
             || (self.ir.value_width(v) == self.w

@@ -81,12 +81,12 @@ fn add_op_checks_local_rules() {
         "WRD0002"
     );
 
-    let slice =
-        |ir: &mut WordIr, a, low, width| ir.add_op(m, OpSpec::Slice { a, low, width }, None, None);
-    assert_eq!(code(slice(&mut ir, a8, 6, 4)), "WRD0109");
-    assert_eq!(code(slice(&mut ir, a8, u32::MAX, 4)), "WRD0109");
-    assert_eq!(code(slice(&mut ir, a8, 0, 0)), "WRD0101");
-    let ok = slice(&mut ir, a8, 4, 4).unwrap();
+    let ex =
+        |i: &mut WordIr, a, low, width| i.add_op(m, OpSpec::Extract { a, low, width }, None, None);
+    assert_eq!(code(ex(&mut ir, a8, 6, 4)), "WRD0109");
+    assert_eq!(code(ex(&mut ir, a8, u32::MAX, 4)), "WRD0109");
+    assert_eq!(code(ex(&mut ir, a8, 0, 0)), "WRD0101");
+    let ok = ex(&mut ir, a8, 4, 4).unwrap();
     assert_eq!(ir.value_width(val(&ir, ok)), 4);
 
     let ext =
@@ -146,7 +146,7 @@ fn add_op_checks_local_rules() {
     for width in [0, MAX_WIDTH + 1] {
         let r = ir.add_op(m, OpSpec::Input { name: "w", width }, None, None);
         assert_eq!(code(r), "WRD0101");
-        let r = ir.add_op(m, OpSpec::DontCare { width }, None, None);
+        let r = ir.add_op(m, OpSpec::Undef { width }, None, None);
         assert_eq!(code(r), "WRD0101");
     }
     let r = ir.add_op(
@@ -445,7 +445,7 @@ fn killed_and_missing_operands_are_wrd0103() {
         None,
     );
     assert!(r.is_ok());
-    let r = ir.add_op(WModuleId::new(5), OpSpec::DontCare { width: 1 }, None, None);
+    let r = ir.add_op(WModuleId::new(5), OpSpec::Undef { width: 1 }, None, None);
     assert_eq!(code(r), "WRD0103");
     assert_eq!(code(ir.kill_op(n)), "WRD0103");
     assert_eq!(code(ir.kill_op(OpId::new(99))), "WRD0103");
@@ -528,7 +528,7 @@ fn const_and_span_queries() {
     let s = ir.op_span(c).unwrap();
     assert_eq!((s.file, s.start, s.end), ("a.v", 4, 9));
     let d = ir
-        .add_op(m, OpSpec::DontCare { width: 3 }, None, None)
+        .add_op(m, OpSpec::Undef { width: 3 }, None, None)
         .unwrap();
     assert!(ir.op_span(d).is_none());
     assert_eq!(ir.op_dp_region(d), None);
@@ -599,7 +599,7 @@ fn replace_uses_counts() {
     assert_eq!(code(ir.set_arg(u1, 0, ValueId::new(500))), "WRD0103");
 }
 
-/// A module with `n` placeholders `dontcare : i8`, a `not` of each, and a constant for each.
+/// A module with `n` placeholders `undef : i8`, a `not` of each, and a constant for each.
 fn placeholders(n: u32) -> (WordIr, WModuleId, Vec<ValueId>, Vec<ValueId>, Vec<OpId>) {
     let mut ir = WordIr::new();
     let m = ir.add_module("top").unwrap();
@@ -608,7 +608,7 @@ fn placeholders(n: u32) -> (WordIr, WModuleId, Vec<ValueId>, Vec<ValueId>, Vec<O
     let mut users = Vec::new();
     for i in 0..n {
         let op = ir
-            .add_op(m, OpSpec::DontCare { width: 8 }, None, None)
+            .add_op(m, OpSpec::Undef { width: 8 }, None, None)
             .unwrap();
         ph.push(val(&ir, op));
         real.push(konst(&mut ir, m, 8, u64::from(i % 256)));
@@ -917,7 +917,7 @@ fn sample() -> WordIr {
     let wide = Bits::from_words(70, &[0xdead_beef, 7, 0x3f]).unwrap();
     ir.add_op(top, OpSpec::Const(&wide), Some(r1), span(40))
         .unwrap();
-    ir.add_op(top, OpSpec::DontCare { width: 4 }, None, None)
+    ir.add_op(top, OpSpec::Undef { width: 4 }, None, None)
         .unwrap();
     let u = ir
         .add_op(
@@ -948,7 +948,7 @@ fn sample() -> WordIr {
     let s = ir
         .add_op(
             top,
-            OpSpec::Slice {
+            OpSpec::Extract {
                 a: q,
                 low: 2,
                 width: 3,
@@ -1498,7 +1498,7 @@ fn word_load_rejects_dp_region_out_of_range() {
         let m = ir.add_module("top").unwrap();
         ir.add_op(
             m,
-            OpSpec::DontCare { width: 1 },
+            OpSpec::Undef { width: 1 },
             Some(DpRegionId::new(9)),
             None,
         )
@@ -1521,7 +1521,7 @@ fn word_load_rejects_dp_region_out_of_range() {
     let m = ir.add_module("top").unwrap();
     ir.add_op(
         m,
-        OpSpec::DontCare { width: 1 },
+        OpSpec::Undef { width: 1 },
         Some(DpRegionId::new(0)),
         None,
     )
@@ -1538,13 +1538,13 @@ fn retag_changes_working_not_golden() {
     let mut ir = WordIr::new();
     let m = ir.add_module("top").unwrap();
     let a = ir
-        .add_op(m, OpSpec::DontCare { width: 1 }, Some(r0), None)
+        .add_op(m, OpSpec::Undef { width: 1 }, Some(r0), None)
         .unwrap();
     let b = ir
-        .add_op(m, OpSpec::DontCare { width: 1 }, Some(r1), None)
+        .add_op(m, OpSpec::Undef { width: 1 }, Some(r1), None)
         .unwrap();
     let c = ir
-        .add_op(m, OpSpec::DontCare { width: 1 }, None, None)
+        .add_op(m, OpSpec::Undef { width: 1 }, None, None)
         .unwrap();
     let golden = ir.golden();
 
@@ -1679,7 +1679,7 @@ fn golden_cannot_be_edited() {
     let before = g.clone();
     assert_eq!(code(g.add_module("x")), "WRD0003");
     assert_eq!(
-        code(g.add_op(m, OpSpec::DontCare { width: 1 }, None, None)),
+        code(g.add_op(m, OpSpec::Undef { width: 1 }, None, None)),
         "WRD0003"
     );
     assert_eq!(code(g.set_arg(OpId::new(2), 0, v)), "WRD0003");
@@ -1800,7 +1800,7 @@ fn loaded_value_survives_edits() {
 
 #[test]
 fn merge_refuses_regions_in_different_word_modules() {
-    let dc = OpSpec::DontCare { width: 1 };
+    let dc = OpSpec::Undef { width: 1 };
     let (r0, r1) = (DpRegionId::new(0), DpRegionId::new(1));
     let mut ir = WordIr::new();
     let (m0, m1) = (ir.add_module("a").unwrap(), ir.add_module("b").unwrap());
@@ -1839,7 +1839,7 @@ fn set_extension_refuses_tags_outside_the_region_table() {
     let m = ir.add_module("a").unwrap();
     ir.add_op(
         m,
-        OpSpec::DontCare { width: 1 },
+        OpSpec::Undef { width: 1 },
         Some(DpRegionId::new(5)),
         None,
     )

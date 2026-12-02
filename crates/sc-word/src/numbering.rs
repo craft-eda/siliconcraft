@@ -13,8 +13,8 @@
 //! - A constant is keyed by its bits, not by its place in the constant pool.
 //! - The datapath region tag and the array flag of a `onehot_mux` (an attribute) are part of the
 //!   key, so two ops merge only with equal marks and no mark is lost.
-//! - `input`, `output`, `reg`, `latch`, `clock_gate`, `inst`, `tristate` and `dontcare` have no
-//!   key: a port, a state element and an instance is one object, and each `dontcare` is its own
+//! - `input`, `output`, `reg`, `latch`, `clock_gate`, `inst`, `tristate` and `undef` have no
+//!   key: a port, a state element and an instance is one object, and each `undef` is its own
 //!   free choice.
 //! - `freeze` has no key: each `freeze` is one fixed value of its own, so two of them are two
 //!   values even for equal operands.
@@ -55,15 +55,15 @@ pub enum NumberFault {
     DropElemWidth,
     /// Two `freeze` ops of one operand are one.
     MergeFreeze,
-    /// Two `dontcare` ops of one width are one.
-    MergeDontcare,
+    /// Two `undef` ops of one width are one.
+    MergeUndef,
 }
 
 /// Whether ops of kind `k` get a key, with the fault of a test.
 fn keyed_kind(k: OpKind, fault: Option<NumberFault>) -> bool {
     is_numbered(k)
         || (k == OpKind::Freeze && fault == Some(NumberFault::MergeFreeze))
-        || (k == OpKind::DontCare && fault == Some(NumberFault::MergeDontcare))
+        || (k == OpKind::Undef && fault == Some(NumberFault::MergeUndef))
 }
 
 /// The key of a value: what makes two ops one.
@@ -106,7 +106,7 @@ pub fn is_numbered(k: OpKind) -> bool {
         | OpKind::Shl
         | OpKind::ShrU
         | OpKind::ShrS
-        | OpKind::Slice
+        | OpKind::Extract
         | OpKind::Concat
         | OpKind::Replicate
         | OpKind::Zext
@@ -120,7 +120,7 @@ pub fn is_numbered(k: OpKind) -> bool {
         | OpKind::ReadPort => true,
         OpKind::Input
         | OpKind::Output
-        | OpKind::DontCare
+        | OpKind::Undef
         | OpKind::Freeze
         | OpKind::Memory
         | OpKind::WritePort

@@ -3,7 +3,7 @@ sc.word 1
 module "top" {
   %0 = input "a" : i4
   %1 = input "b" : i3
-  %2 = slice %0, 1 : i2
+  %2 = extract %0, 1 : i2
   %3 = concat %1, %0, %2 : i9
   %4 = replicate %1, 3 : i9
   %5 = zext %1 : i8

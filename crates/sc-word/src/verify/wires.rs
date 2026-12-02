@@ -91,13 +91,13 @@ fn key(of: MemberOf) -> Key {
 type Readers = BTreeMap<u32, Vec<(u32, Option<(u32, u32)>)>>;
 
 /// The users of the values of module `m`: value to the first op that reads it, and what it
-/// reads of it (a `slice` reads a range, any other op the whole value).
+/// reads of it (an `extract` reads a range, any other op the whole value).
 fn readers(ctx: &Ctx<'_>, m: u32) -> Readers {
     let ir = ctx.ir;
     let mut out: Readers = BTreeMap::new();
     for o in &ctx.ops_by_module[m as usize] {
         let op = OpId::new(*o);
-        let range = (ir.op_kind(op) == OpKind::Slice).then(|| {
+        let range = (ir.op_kind(op) == OpKind::Extract).then(|| {
             let low = ir.op_attr(op)[0];
             let w = ir
                 .op_results(op)
@@ -272,15 +272,14 @@ fn check_module(ctx: &Ctx<'_>, sink: &mut Sink, m: WModuleId) {
                 // A load takes its bits from the wire: the operand is a placeholder.
                 let callee = ir.inst_callee(m, inst);
                 let arg = ir.op_args(inst).get(pin as usize).copied();
-                let placeholder =
-                    arg.is_some_and(|v| ir.op_kind(ir.value_op(v)) == OpKind::DontCare);
+                let placeholder = arg.is_some_and(|v| ir.op_kind(ir.value_op(v)) == OpKind::Undef);
                 if !callee.is_some_and(|c| ir.is_library(c)) || !placeholder {
                     fault(
                         sink,
                         Diagnostic::new(
                             WRD0129,
                             format!(
-                                "{what} is a load on the wire {:?} of module {mname:?}: it must be an input of a cell, with a `dontcare` operand",
+                                "{what} is a load on the wire {:?} of module {mname:?}: it must be an input of a cell, with an `undef` operand",
                                 e.name
                             ),
                         ),

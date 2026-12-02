@@ -15,7 +15,7 @@ pub enum OpKind {
     /// A constant.
     Const = 3,
     /// A value that optimisation may pick freely.
-    DontCare = 4,
+    Undef = 4,
     /// A value that is fixed: the operand where it is defined, one fixed value elsewhere.
     Freeze = 5,
     /// Sum of two or more values.
@@ -57,7 +57,7 @@ pub enum OpKind {
     /// Arithmetic shift right.
     ShrS = 42,
     /// A range of bits.
-    Slice = 50,
+    Extract = 50,
     /// Concatenation, first operand most significant.
     Concat = 51,
     /// Repetition of a value.
@@ -102,7 +102,7 @@ impl OpKind {
         OpKind::Input,
         OpKind::Output,
         OpKind::Const,
-        OpKind::DontCare,
+        OpKind::Undef,
         OpKind::Freeze,
         OpKind::Add,
         OpKind::Sub,
@@ -123,7 +123,7 @@ impl OpKind {
         OpKind::Shl,
         OpKind::ShrU,
         OpKind::ShrS,
-        OpKind::Slice,
+        OpKind::Extract,
         OpKind::Concat,
         OpKind::Replicate,
         OpKind::Zext,
@@ -163,7 +163,7 @@ impl OpKind {
             OpKind::Input => "word.input",
             OpKind::Output => "word.output",
             OpKind::Const => "word.const",
-            OpKind::DontCare => "word.dontcare",
+            OpKind::Undef => "word.undef",
             OpKind::Freeze => "word.freeze",
             OpKind::Add => "word.add",
             OpKind::Sub => "word.sub",
@@ -184,7 +184,7 @@ impl OpKind {
             OpKind::Shl => "word.shl",
             OpKind::ShrU => "word.shru",
             OpKind::ShrS => "word.shrs",
-            OpKind::Slice => "word.slice",
+            OpKind::Extract => "word.extract",
             OpKind::Concat => "word.concat",
             OpKind::Replicate => "word.replicate",
             OpKind::Zext => "word.zext",
@@ -332,7 +332,7 @@ pub enum OpSpec<'a> {
         elem: u32,
     },
     /// A value that may be anything.
-    DontCare {
+    Undef {
         /// The width in bits.
         width: u32,
     },
@@ -353,7 +353,7 @@ pub enum OpSpec<'a> {
         b: ValueId,
     },
     /// A range of bits.
-    Slice {
+    Extract {
         /// The operand.
         a: ValueId,
         /// The lowest bit taken.
@@ -531,7 +531,7 @@ mod tests {
             (1, Input, "word.input"),
             (2, Output, "word.output"),
             (3, Const, "word.const"),
-            (4, DontCare, "word.dontcare"),
+            (4, Undef, "word.undef"),
             (5, Freeze, "word.freeze"),
             (10, Add, "word.add"),
             (11, Sub, "word.sub"),
@@ -552,7 +552,7 @@ mod tests {
             (40, Shl, "word.shl"),
             (41, ShrU, "word.shru"),
             (42, ShrS, "word.shrs"),
-            (50, Slice, "word.slice"),
+            (50, Extract, "word.extract"),
             (51, Concat, "word.concat"),
             (52, Replicate, "word.replicate"),
             (53, Zext, "word.zext"),

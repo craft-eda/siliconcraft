@@ -92,8 +92,8 @@ impl B {
         self.k(width, (1u64 << width) - 1)
     }
 
-    pub fn slice(&mut self, a: ValueId, low: u32, width: u32) -> ValueId {
-        self.op(OpSpec::Slice { a, low, width })
+    pub fn extract(&mut self, a: ValueId, low: u32, width: u32) -> ValueId {
+        self.op(OpSpec::Extract { a, low, width })
     }
 
     pub fn ext(&mut self, kind: OpKind, a: ValueId, width: u32) -> ValueId {
@@ -105,7 +105,7 @@ impl B {
     }
 
     pub fn dc(&mut self, width: u32) -> ValueId {
-        self.op(OpSpec::DontCare { width })
+        self.op(OpSpec::Undef { width })
     }
 }
 
@@ -141,17 +141,17 @@ pub fn sorted(k: &[OpKind]) -> Vec<OpKind> {
 /// Which free values a copy turns into inputs `dc<k>`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Free {
-    /// Each `dontcare`.
-    DontCare,
-    /// Each `dontcare`, each division by zero (`mux(b == 0, dc, div)`) and each `onehot_mux`
+    /// Each `undef`.
+    Undef,
+    /// Each `undef`, each division by zero (`mux(b == 0, dc, div)`) and each `onehot_mux`
     /// whose select is not one-hot (`mux(one_hot(sel), onehot_mux, dc)`): every free value of
     /// the format page, one input each, shared by all readers.
     All,
 }
 
-/// A copy of the module with each `dontcare` an input `dc<k>`, and the list of those inputs.
+/// A copy of the module with each `undef` an input `dc<k>`, and the list of those inputs.
 pub fn freed(ir: &WordIr) -> (WordIr, Vec<(ValueId, u32)>) {
-    let c = copy(ir, Free::DontCare, None);
+    let c = copy(ir, Free::Undef, None);
     (c.ir, c.dcs)
 }
 
@@ -292,7 +292,7 @@ pub fn copy(ir: &WordIr, free: Free, probe: Option<(ValueId, u64)>) -> Copy {
                 | OpKind::ArrayInject
                 | OpKind::Bitcast
                 | OpKind::Freeze => Some(copy_typed_op(&mut b, ir, op, &args)),
-                OpKind::DontCare => {
+                OpKind::Undef => {
                     let v = b.input(&format!("dc{}", dcs.len()), w);
                     dcs.push((v, w));
                     Some(v)
@@ -301,7 +301,7 @@ pub fn copy(ir: &WordIr, free: Free, probe: Option<(ValueId, u64)>) -> Copy {
                     copy_memory_op(&mut b, ir, op, &args)
                 }
                 OpKind::Icmp => Some(b.cmp(ir.icmp_pred(op).unwrap(), args[0], args[1])),
-                OpKind::Slice => Some(b.slice(args[0], attr[0], w)),
+                OpKind::Extract => Some(b.extract(args[0], attr[0], w)),
                 OpKind::Replicate => Some(b.op(OpSpec::Replicate {
                     a: args[0],
                     count: attr[0],

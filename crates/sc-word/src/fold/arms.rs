@@ -9,8 +9,8 @@
 //!
 //! 1. Facts. The select of a `onehot_mux` is a `concat` of one-bit conditions, the condition of
 //!    data operand `i` being bit `i`. A conjunct (an operand of a one-bit `and`, flattened) of a
-//!    condition that is an `eq` of a field with a constant, a `not` of one, or a one-bit slice
-//!    of a field, bounds the field to a set of values. A field is a value up to its `slice` ops
+//!    condition that is an `eq` of a field with a constant, a `not` of one, or a one-bit extract
+//!    of a field, bounds the field to a set of values. A field is a value up to its `extract` ops
 //!    of at most [`FIELD_BITS`] bits, so a set is a `u64` bit mask. The `1` arm of a `mux` has the
 //!    conjuncts of its select; its `0` arm has the complement when the select is one conjunct.
 //! 2. Specialising. A field with one value is that constant, an `eq` of a field with a constant
@@ -100,7 +100,7 @@ impl FoldGraph {
     fn key_of_node(&self, n: u32) -> Field {
         let mut n = self.fin(n);
         let (mut low, width) = (0, self.w(n));
-        while self.vk(n) == OpKind::Slice {
+        while self.vk(n) == OpKind::Extract {
             low += self.attr[n as usize][0];
             n = self.fin(self.args[n as usize][0]);
         }
@@ -135,7 +135,7 @@ impl FoldGraph {
                 let (k, s) = self.fact_of_conj(self.args[c as usize][0])?;
                 Some((k, full(k.2) & !s))
             }
-            OpKind::Slice if self.w(c) == 1 => Some((self.key_of_node(c), 0b10)),
+            OpKind::Extract if self.w(c) == 1 => Some((self.key_of_node(c), 0b10)),
             _ => None,
         }
     }

@@ -21,7 +21,7 @@ module "top" {
 # CHECK-NEXT:   %3 = zext %0 : i4
 # CHECK-NEXT:   %4 = zext %1 : i4
 # CHECK-NEXT:   %5 = sub %3, %4 : i4
-# CHECK-NEXT:   %6 = slice %5, 3 : i1
+# CHECK-NEXT:   %6 = extract %5, 3 : i1
 # CHECK-NEXT:   %7 = mux %6, %0, %2 : i3
-# CHECK-NEXT:   %8 = slice %5, 0 : i3
+# CHECK-NEXT:   %8 = extract %5, 0 : i3
 # CHECK-NEXT: }

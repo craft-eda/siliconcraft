@@ -4,16 +4,16 @@ module "top" {
   %0 = input "s" : i1
   %1 = input "a3" : i3
   %2 = input "b4" : i4
-  %3 = dontcare : i1
+  %3 = undef : i1
   %4 = replicate %3, 3 : i3
   %5 = mux %0, %4, %1 : i3
-  %6 = dontcare : i2
+  %6 = undef : i2
   %7 = zext %6 : i4
   %8 = mux %0, %7, %2 : i4
-  %9 = dontcare : i2
+  %9 = undef : i2
   %10 = sext %9 : i4
   %11 = mux %0, %10, %2 : i4
-  %12 = dontcare : i3
+  %12 = undef : i3
   %13 = and %12, %1 : i3
   %14 = mux %0, %13, %1 : i3
   output "rep" %5

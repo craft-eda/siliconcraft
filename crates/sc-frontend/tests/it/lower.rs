@@ -656,7 +656,7 @@ fn an_unknown_constant_in_a_condition_is_three_valued_and_never_a_dont_care() {
     // `<` against x bits is a don't care: one in `y_opq`; in `y_opmix` and `y_dead` the whole
     // condition is lowered as it is, so each unknown part is one (the golden holds no op that a
     // three-valued part built before the walk gave up).
-    assert_eq!(text.matches("dontcare").count(), 5, "{text}");
+    assert_eq!(text.matches("undef").count(), 5, "{text}");
 }
 
 /// A field of a struct-typed parameter in an `if` condition or a `case` selector is a constant

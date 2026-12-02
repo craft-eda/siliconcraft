@@ -4,7 +4,7 @@ module "cond_unknown_compound" {
   %1 = input "a" : i4 loc "cond_unknown_compound.sv" 832..833
   %2 = input "b" : i4 loc "cond_unknown_compound.sv" 858..859
   %3 = not %1 : i4 loc "cond_unknown_compound.sv" 1759..1761
-  %4 = dontcare : i1 loc "cond_unknown_compound.sv" 1389..1392
+  %4 = undef : i1 loc "cond_unknown_compound.sv" 1389..1392
   %5 = mux %4, %1, %2 : i4 loc "cond_unknown_compound.sv" 1398..1435
   %6 = const 0xa : i4 loc "cond_unknown_compound.sv" 1805..1814
   %7 = and %1, %6 : i4 loc "cond_unknown_compound.sv" 1805..1814

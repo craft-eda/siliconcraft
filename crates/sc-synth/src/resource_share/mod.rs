@@ -214,7 +214,7 @@ fn value_of(
             } else {
                 let op = ir.add_op(
                     m,
-                    OpSpec::Slice {
+                    OpSpec::Extract {
                         a: v,
                         low: bit,
                         width: 1,

@@ -3,9 +3,9 @@
 //!
 //! The rules are peephole rewrites in the sense of McKeeman (1965) and of the canonicalization
 //! of MLIR and CIRCT's `comb` dialect: a constant folds, an identity drops an operand, a bit
-//! move is one slice or concat, a select with equal arms is its arm, and a compare has one
+//! move is one extract or concat, a select with equal arms is its arm, and a compare has one
 //! canonical predicate. Every rule is an equality on the Word semantics (or, for
-//! [`Rule::DontcareArm`], a refinement of a free value), so a rewritten module refines the
+//! [`Rule::UndefArm`], a refinement of a free value), so a rewritten module refines the
 //! module before it.
 //!
 //! [`FoldGraph::load`] reads one module into a dense local graph with one node for each value.
@@ -110,11 +110,11 @@ rules! {
     ShiftZero => "shift_zero",
     DoubleNot => "double_not",
     DoubleNeg => "double_neg",
-    SliceFull => "slice_full",
-    SliceOfSlice => "slice_of_slice",
-    SliceOfConcat => "slice_of_concat",
-    SliceOfZext => "slice_of_zext",
-    SliceOfSext => "slice_of_sext",
+    ExtractFull => "extract_full",
+    ExtractOfExtract => "extract_of_extract",
+    ExtractOfConcat => "extract_of_concat",
+    ExtractOfZext => "extract_of_zext",
+    ExtractOfSext => "extract_of_sext",
     ConcatFlatten => "concat_flatten",
     ConcatAdjacent => "concat_adjacent",
     ZextOfZext => "zext_of_zext",
@@ -125,7 +125,7 @@ rules! {
     MuxNotBool => "mux_not_bool",
     MuxNotSelect => "mux_not_select",
     MuxNested => "mux_nested",
-    DontcareArm => "dontcare_arm",
+    UndefArm => "undef_arm",
     OnehotConst => "onehot_const",
     OnehotSame => "onehot_same",
     OnehotPair => "onehot_pair",
@@ -146,7 +146,7 @@ rules! {
     EqConcat => "eq_concat",
     SltZero => "slt_zero",
     ArmSpecialise => "arm_specialise",
-    DecoderSlice => "decoder_slice",
+    DecoderExtract => "decoder_extract",
     ShiftConst => "shift_const",
     MinMaxOrder => "min_max_order",
     SubCompare => "sub_compare",
@@ -194,8 +194,8 @@ impl Term {
         Term::nary(OpKind::Not, width, vec![a])
     }
 
-    fn slice(a: u32, low: u32, width: u32) -> Term {
-        Term::new(OpKind::Slice, [low, 0], width, vec![a])
+    fn extract(a: u32, low: u32, width: u32) -> Term {
+        Term::new(OpKind::Extract, [low, 0], width, vec![a])
     }
 
     fn icmp(pred: Pred, a: u32, b: u32) -> Term {
@@ -277,7 +277,7 @@ fn eval_const(kind: OpKind, attr: [u32; 2], width: u32, args: &[&Bits]) -> Optio
             a: *vals.first()?,
             b: *vals.get(1)?,
         },
-        OpKind::Slice => OpSpec::Slice {
+        OpKind::Extract => OpSpec::Extract {
             a: *vals.first()?,
             low: attr[0],
             width,
@@ -513,7 +513,7 @@ impl FoldPlan {
                     a: args[0],
                     b: args[1],
                 },
-                OpKind::Slice => OpSpec::Slice {
+                OpKind::Extract => OpSpec::Extract {
                     a: args[0],
                     low: n.attr[0],
                     width: n.width,
@@ -682,7 +682,7 @@ impl FoldGraph {
                 self.old_op[k] = *op;
                 self.frozen[k] = !pure_op[i] || tagged || array;
                 self.killable[k] =
-                    one && ((pure_op[i] && !tagged && !array) || kind == OpKind::DontCare);
+                    one && ((pure_op[i] && !tagged && !array) || kind == OpKind::Undef);
                 if pure_op[i] {
                     self.args[k] = ir.op_args(*op).into_iter().filter_map(&node).collect();
                 }
@@ -1114,7 +1114,7 @@ impl FoldGraph {
             OpKind::Neg => self
                 .as_op(t.args[0], OpKind::Neg)
                 .map(|a| (Rule::DoubleNeg, Out::Node(a[0]))),
-            OpKind::Slice => self.fold_slice(t),
+            OpKind::Extract => self.fold_extract(t),
             OpKind::Concat => self.fold_concat(t),
             OpKind::Zext => self.as_op(t.args[0], OpKind::Zext).map(|a| {
                 (
@@ -1286,18 +1286,21 @@ impl FoldGraph {
             .then(|| (Rule::ShiftZero, Out::Node(t.args[0])))
     }
 
-    fn fold_slice(&mut self, t: &Term) -> Option<(Rule, Out)> {
+    fn fold_extract(&mut self, t: &Term) -> Option<(Rule, Out)> {
         let (x, low, w) = (t.args[0], t.attr[0], t.width);
         if low == 0 && w == self.w(x) {
-            return Some((Rule::SliceFull, Out::Node(x)));
+            return Some((Rule::ExtractFull, Out::Node(x)));
         }
-        if let Some(hit) = self.decoder_slice(x, low, w) {
+        if let Some(hit) = self.decoder_extract(x, low, w) {
             return Some(hit);
         }
         match self.vk(x) {
-            OpKind::Slice => {
+            OpKind::Extract => {
                 let (y, l2) = (self.args[x as usize][0], self.attr[x as usize][0]);
-                Some((Rule::SliceOfSlice, Out::Term(Term::slice(y, l2 + low, w))))
+                Some((
+                    Rule::ExtractOfExtract,
+                    Out::Term(Term::extract(y, l2 + low, w)),
+                ))
             }
             OpKind::Concat => {
                 let parts = self.args[x as usize].clone();
@@ -1308,7 +1311,7 @@ impl FoldGraph {
                     let lo = low.max(off);
                     let hi = (low + w).min(off + wp);
                     if lo < hi {
-                        let piece = self.mk(Term::slice(*p, lo - off, hi - lo), None);
+                        let piece = self.mk(Term::extract(*p, lo - off, hi - lo), None);
                         pieces.push(piece);
                     }
                     off += wp;
@@ -1319,15 +1322,15 @@ impl FoldGraph {
                 } else {
                     Out::Term(Term::nary(OpKind::Concat, w, pieces))
                 };
-                Some((Rule::SliceOfConcat, out))
+                Some((Rule::ExtractOfConcat, out))
             }
             OpKind::Zext => {
                 let y = self.args[x as usize][0];
                 let wy = self.w(y);
                 if low + w <= wy {
-                    Some((Rule::SliceOfZext, Out::Term(Term::slice(y, low, w))))
+                    Some((Rule::ExtractOfZext, Out::Term(Term::extract(y, low, w))))
                 } else if low >= wy {
-                    Some((Rule::SliceOfZext, Out::Const(zeros(w))))
+                    Some((Rule::ExtractOfZext, Out::Const(zeros(w))))
                 } else {
                     None
                 }
@@ -1336,11 +1339,11 @@ impl FoldGraph {
                 let y = self.args[x as usize][0];
                 let wy = self.w(y);
                 if low + w <= wy {
-                    Some((Rule::SliceOfSext, Out::Term(Term::slice(y, low, w))))
+                    Some((Rule::ExtractOfSext, Out::Term(Term::extract(y, low, w))))
                 } else if low >= wy {
-                    let sign = self.mk(Term::slice(y, wy - 1, 1), None);
+                    let sign = self.mk(Term::extract(y, wy - 1, 1), None);
                     Some((
-                        Rule::SliceOfSext,
+                        Rule::ExtractOfSext,
                         Out::Term(Term::new(OpKind::Replicate, [w, 0], w, vec![sign])),
                     ))
                 } else {
@@ -1365,19 +1368,21 @@ impl FoldGraph {
                 Out::Term(Term::nary(OpKind::Concat, t.width, flat)),
             ));
         }
-        // Two neighbours that are adjacent slices of one value: the upper one starts where the
+        // Two neighbours that are adjacent extracts of one value: the upper one starts where the
         // lower one ends.
         for i in 0..t.args.len() - 1 {
             let (hi, lo) = (t.args[i], t.args[i + 1]);
-            let (Some(a), Some(b)) = (self.as_op(hi, OpKind::Slice), self.as_op(lo, OpKind::Slice))
-            else {
+            let (Some(a), Some(b)) = (
+                self.as_op(hi, OpKind::Extract),
+                self.as_op(lo, OpKind::Extract),
+            ) else {
                 continue;
             };
             if a[0] != b[0] || self.attr[hi as usize][0] != self.attr[lo as usize][0] + self.w(lo) {
                 continue;
             }
             let joined = self.mk(
-                Term::slice(a[0], self.attr[lo as usize][0], self.w(hi) + self.w(lo)),
+                Term::extract(a[0], self.attr[lo as usize][0], self.w(hi) + self.w(lo)),
                 None,
             );
             let mut rest = t.args[..i].to_vec();
@@ -1431,12 +1436,12 @@ impl FoldGraph {
         }
         // A free value that only this select reads takes the value of the other arm.
         let free = |g: &FoldGraph, n: u32| {
-            g.kind[n as usize] == OpKind::DontCare && g.readers[n as usize] == 1
+            g.kind[n as usize] == OpKind::Undef && g.readers[n as usize] == 1
         };
         if free(self, a) {
-            return Some((Rule::DontcareArm, Out::Node(b)));
+            return Some((Rule::UndefArm, Out::Node(b)));
         }
-        free(self, b).then_some((Rule::DontcareArm, Out::Node(a)))
+        free(self, b).then_some((Rule::UndefArm, Out::Node(a)))
     }
 
     fn fold_onehot(&mut self, t: &Term) -> Option<(Rule, Out)> {
@@ -1552,7 +1557,7 @@ impl FoldGraph {
             Pred::Slt => {
                 let w = self.w(a);
                 (self.is_zero(b) && w > 0)
-                    .then(|| (Rule::SltZero, Out::Term(Term::slice(a, w - 1, 1))))
+                    .then(|| (Rule::SltZero, Out::Term(Term::extract(a, w - 1, 1))))
             }
             Pred::Eq => self.fold_eq(a, b).or_else(|| self.add_eq(a, b)),
             _ => None,

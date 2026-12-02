@@ -22,7 +22,7 @@ module "top" {
 # CHECK-NEXT:   %6 = not %2 : i3
 # CHECK-NEXT:   %7 = and %5, %6 : i3
 # CHECK-NEXT:   %8 = or %4, %7 : i3
-# CHECK-NEXT:   %9 = slice %8, 0 : i2
+# CHECK-NEXT:   %9 = extract %8, 0 : i2
 # CHECK-NEXT:   %10 = const 0x0 : i1
 # CHECK-NEXT:   %11 = concat %9, %10 : i3
 # CHECK-NEXT:   %12 = xor %0, %1, %2 : i3

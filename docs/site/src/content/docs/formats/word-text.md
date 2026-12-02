@@ -67,11 +67,11 @@ op          = "input " , string , [ " vector" ]
             | "output " , string , [ " vector" ] , " " , value
             | "output " , string , [ " vector" ] , [ " " , values ]
             | "const " , hex
-            | "dontcare"
+            | "undef"
             | listop , " " , values
             | unary , " " , value
             | "icmp " , pred , " " , value , ", " , value
-            | "slice " , value , ", " , dec
+            | "extract " , value , ", " , dec
             | "replicate " , value , ", " , dec
             | "mux " , value , ", " , value , ", " , value
             | "onehot_mux " , [ "array " ] , values
@@ -107,9 +107,9 @@ escape      = backslash , ( quote | backslash | "n" ) | backslash , "x" , hexdig
 - **Results.** Every op has exactly one result, except `output` (none in a `module`, one in a `library`) and `inst` (one per output of the callee, in port order, and none for a callee without outputs). The line names as many values as the op has results, and then `: ` and as many types, in the same order. A line with no result has no `=` and no type.
 - **Values.** A value name is defined once per module and used only in the module that defines it. A use may come before the definition (a register reads values defined below it). The canonical writer numbers the results `%0`, `%1`, ... in line order per module; a reader takes any name that the token rule allows. The first result of an op gets the next free value, so the value order is the line order.
 - **Order of lines.** The `dp_region` lines come before the first module. A module name is unique in the text, and a module does not instantiate itself, directly or through others. The text names no top module: the caller names it, or it is the module that no `inst` names.
-- **Wires.** An `inout` line adds an `inout` port to the module, after the ops; it is not an op and has no value. An `attach` line is one wire of the module: its name and members, all of one width. A member is the bits `lo..hi` (`lo` included, `hi` excluded) of an `inout` port of the module (`port "name"`), of an `inout` pin of an instance (`pin "instance" "port"`, the `inout` port of the callee) or of an output pin of an instance, which drives the wire (`drive "instance" "output"`), or of an input pin of an instance of a cell, a load such as an analog input on a pad wire (`load "instance" "input"`; its operand is a `dontcare`, the bits come from the wire, `WRD0129`). An instance is named by its instance name, so a module whose instances are members of a wire has no two instances with that name (`WRD0128`). A bit is in the graph or on a wire, never both: no op reads an output pin that drives a wire, and an `inout` bit has no value (`WRD0123`). A wire has at most one driver pin (`WRD0124`), its members have one width (`WRD0125`), every bit of an `inout` port of a module with a body is on a wire (`WRD0126`) and a bit is on one wire (`WRD0127`). A wire with a port of the module as its only member is named like that port. The `inout` pins of a library module are the pins of the cell: it has no attach line. Flattening merges the wires through the `inout` ports of the modules between.
+- **Wires.** An `inout` line adds an `inout` port to the module, after the ops; it is not an op and has no value. An `attach` line is one wire of the module: its name and members, all of one width. A member is the bits `lo..hi` (`lo` included, `hi` excluded) of an `inout` port of the module (`port "name"`), of an `inout` pin of an instance (`pin "instance" "port"`, the `inout` port of the callee) or of an output pin of an instance, which drives the wire (`drive "instance" "output"`), or of an input pin of an instance of a cell, a load such as an analog input on a pad wire (`load "instance" "input"`; its operand is an `undef`, the bits come from the wire, `WRD0129`). An instance is named by its instance name, so a module whose instances are members of a wire has no two instances with that name (`WRD0128`). A bit is in the graph or on a wire, never both: no op reads an output pin that drives a wire, and an `inout` bit has no value (`WRD0123`). A wire has at most one driver pin (`WRD0124`), its members have one width (`WRD0125`), every bit of an `inout` port of a module with a body is on a wire (`WRD0126`) and a bit is on one wire (`WRD0127`). A wire with a port of the module as its only member is named like that port. The `inout` pins of a library module are the pins of the cell: it has no attach line. Flattening merges the wires through the `inout` ports of the modules between.
 - **Ports.** The `input` lines of a module give its inputs in port order, the `output` lines its outputs in port order. A port name is unique among the inputs, outputs and `inout` ports of its module. The word `vector` after the name marks a port of one bit that the RTL declares with a range (`logic [0:0] q`): the netlist names its bit `q[0]`, where a port of one bit without the mark is the scalar `q`. A wider port is a vector already and takes no mark (`WRD0109`); the mark is not part of the port index. An `inout` port of one bit takes the mark in the same way (`inout "pad" vector : i1`), and the netlist writes its bit as `pad[0]`. `inst` binds its arguments to the inputs of the callee in port order and returns the callee outputs in port order.
-- **Operand counts.** `add`, `and`, `or`, `xor` and `concat` take 2 or more operands. `sub`, `mul`, `divu`, `divs`, `modu`, `mods`, `shl`, `shru`, `shrs` take 2. `neg`, `not`, `and_r`, `or_r`, `xor_r`, `zext`, `sext`, `slice`, `replicate`, `freeze`, `bitcast` take 1. `array_create` takes 1 or more (one per element). `array_get` takes 2, `array_inject` 3. `memory` takes none, `read_port` 2, `write_port` 6 and the priority `P`. `icmp` takes 2, `mux` 3, `tristate` 2, `onehot_mux` 3 or more (the select and at least two data values), `latch` 2, `clock_gate` 3. `reg` takes the clock and the data, then the enable if `en` is written, then the reset and its value if `rst` is written.
+- **Operand counts.** `add`, `and`, `or`, `xor` and `concat` take 2 or more operands. `sub`, `mul`, `divu`, `divs`, `modu`, `mods`, `shl`, `shru`, `shrs` take 2. `neg`, `not`, `and_r`, `or_r`, `xor_r`, `zext`, `sext`, `extract`, `replicate`, `freeze`, `bitcast` take 1. `array_create` takes 1 or more (one per element). `array_get` takes 2, `array_inject` 3. `memory` takes none, `read_port` 2, `write_port` 6 and the priority `P`. `icmp` takes 2, `mux` 3, `tristate` 2, `onehot_mux` 3 or more (the select and at least two data values), `latch` 2, `clock_gate` 3. `reg` takes the clock and the data, then the enable if `en` is written, then the reset and its value if `rst` is written.
 - **Region and location.** `dp_region` lines and the `#k` tag of a line belong to datapath optimisation, and `loc` is a byte range of a source file. None of them has a meaning for the value of a module; a reader parses them and may drop them. A region number is declared once: a second `dp_region` line with the same number is `WRD0203`, whatever its name. A tag names a declared region, and a declared region has an op that uses it (`WRD0202`, `WRD0207`). In `loc "f" a..b` the reference reader does not compare `a` and `b`: `a > b` is read and kept, and has no meaning. A writer writes `a <= b`.
 - **Empty ports.** A module may have no inputs, no outputs, or neither. No rule of the verifier counts ports. A module without outputs has no behaviour to observe, and an `inst` of a callee without outputs has no result. The canonical writer numbers the regions `#0`, `#1`, ... in the order of their lines.
 
@@ -131,7 +131,7 @@ The reference reader works in two phases. While it reads, it finds the syntax, n
 | `WRD0105` | Port names are unique in a module. |
 | `WRD0106` | An `inst` has one argument per input of the callee and one result per output, with the widths of the ports. |
 | `WRD0107` | A region tag names a declared region, the ops of one region are in one module, and in a working IR (not a golden copy) the region is not dissolved. |
-| `WRD0109` | An attribute fits its op: a `slice` inside its operand, a `replicate` count of at least 1, the reset value of an asynchronous reset is the result of a `const`. |
+| `WRD0109` | An attribute fits its op: an `extract` inside its operand, a `replicate` count of at least 1, the reset value of an asynchronous reset is the result of a `const`. |
 | `WRD0112`, `WRD0114` | Module names are unique, and the hierarchy has no recursion. |
 | `WRD0115` | A constant fits its type. |
 | `WRD0118`, `WRD0119` | A library module holds ports only, and its outputs have the library form. |
@@ -143,7 +143,7 @@ The reference reader works in two phases. While it reads, it finds the syntax, n
 | `WRD0126` | Every bit of an `inout` port of a module with a body is on a wire. |
 | `WRD0127` | A bit is on one wire. |
 | `WRD0128` | An instance on a wire has a name that no other instance of its module has. |
-| `WRD0129` | A load on a wire is an input of a library module and its operand is a `dontcare`. |
+| `WRD0129` | A load on a wire is an input of a library module and its operand is an `undef`. |
 
 The reference reader gives `WRD0201` for a syntax error, `WRD0202` for a value, region or callee that is not defined, `WRD0203` for a name defined twice, `WRD0204` for a bad header or version, `WRD0205` for a budget, `WRD0206` for a type width, `WRD0207` for an unused region, `WRD0208` for the size of an array type and `WRD0115` for a constant that does not fit.
 
@@ -159,7 +159,7 @@ A value of type `!array<N x iW>` is an array of `N` elements of `W` bits, elemen
 
 A module may have bits that no rule fixes. The text form has no 4-state value; such a bit is a free value: it may be any value, and each free value is independent of every other one and of the same free value in an earlier or later step. The meaning of a module is the set of its behaviours over all choices of its free values. Something that holds "for a module" holds for every choice.
 
-Free values come from seven places, each stated at its op: `dontcare`, an `array_get` or `read_port` whose index is not below the number of elements, a division or remainder by zero, a `onehot_mux` whose select is not one-hot, a `tristate` that is off, and the initial state (every `reg`, every `latch`, every row of every `memory` and the enable latch of every `clock_gate`). The output of an `inst` of a library module is free as well (see `inst`).
+Free values come from seven places, each stated at its op: `undef`, an `array_get` or `read_port` whose index is not below the number of elements, a division or remainder by zero, a `onehot_mux` whose select is not one-hot, a `tristate` that is off, and the initial state (every `reg`, every `latch`, every row of every `memory` and the enable latch of every `clock_gate`). The output of an `inst` of a library module is free as well (see `inst`).
 
 An input is not a free value of the module: the caller gives every input in every step.
 
@@ -178,7 +178,7 @@ Each row gives the form of the line, the widths, and the value. In every row `W`
 | `op.output.lib` | `%v = output "name" %i, ... : iW` (in a `library`) | `W`. | The port of a library cell. It has no driver; the listed inputs are the inputs it depends on combinationally, in input order and each once, none for a registered output. | |
 | `op.const` | `%v = const 0xH : iW` | `W`. | `H`, which must be below 2^W. | All. |
 | `op.const.array` | `%v = const 0xH : !array<N x iW>` | `N * W` bits. | `H`, which must be below 2^(N * W); element `k` is bits `k * W` to `k * W + W - 1`. | All. |
-| `op.dontcare` | `%v = dontcare : iW` | `W`. | A free value. | None. |
+| `op.undef` | `%v = undef : iW` | `W`. | A free value. | None. |
 
 ### Arithmetic
 
@@ -224,7 +224,7 @@ The shift amount is unsigned and has the width of the value. The ten predicates 
 
 | Id | Form | Widths | Value | Defined bits |
 |---|---|---|---|---|
-| `op.slice` | `%v = slice %a, L : iR` | $0 < R$, $L + R \le W$. | Bits `L` to $L + R - 1$ of `a`; bit `i` of the result is bit `L + i` of `a`. | The same bits. |
+| `op.extract` | `%v = extract %a, L : iR` | $0 < R$, $L + R \le W$. | Bits `L` to $L + R - 1$ of `a`; bit `i` of the result is bit `L + i` of `a`. | The same bits. |
 | `op.concat` | `concat %a, %b, ...` | `R` is the sum of the widths. | The first operand is the most significant: `concat %a, %b` is $a \cdot 2^{W_b} + b$. | The same bits. |
 | `op.replicate` | `%v = replicate %a, N : iR` | $N \ge 1$, $R = W \cdot N$. | `N` copies of `a`, bit `i` of the result is bit `i mod W` of `a`. | The same bits. |
 | `op.zext` | `%v = zext %a : iR` | `R > W`. | `a` with zero bits above. | The added bits are defined. |
@@ -255,7 +255,7 @@ An index is an integer of any width. `mux` and `reg` take arrays of one type in 
 | Id | Form | Widths | Value | Defined bits |
 |---|---|---|---|---|
 | `op.mux` | `mux %s, %t, %f` | `s` has 1 bit, `t`, `f` and the result `W`. | `t` if `s` is 1, else `f`. | If `s` is defined, the bits of the chosen operand. Otherwise bit `i` is defined if `t` and `f` are both defined and equal at `i`. |
-| `op.onehot_mux` | `onehot_mux [array] %s, %d0, %d1, ...` | `s` has `N` bits, there are $N \ge 2$ data values of width `W`, `R = W`. | `d_i` if exactly one bit of `s` is set and it is bit `i`. If no bit or two or more bits are set, the result is a free value of `W` bits. | The bits of `d_i` if `s` is fully defined with one bit set; else none. |
+| `op.onehot_mux` | `onehot_mux [array] %s, %d0, %d1, ...` | `s` has `N` bits, there are $N \ge 2$ data values of width `W`, `R = W`. | `d_i` if exactly one bit of `s` is set and it is bit `i`. If no bit or two or more bits are set, the result is `undef` of `W` bits (a free value for this use). | The bits of `d_i` if `s` is fully defined with one bit set; else none. |
 | `op.tristate` | `tristate %e, %d` | `e` has 1 bit, `d` and the result `W`. | `d` if `e` is 1. If `e` is 0 the result is a free value. | The bits of `d` if `e` is defined and 1; else none. |
 
 The mark `array` on a `onehot_mux` says that the op is the decoded read of an array with a computed index; it does not change the value, and synthesis may keep the read together as a region. Any other attribute of the op is `WRD0131`.
@@ -327,7 +327,7 @@ A **library module** (`library "cell" { ... }`) stands for a cell of a cell libr
 
 A module has a combinational cycle (`WRD0104`) in exactly these cases, and a reader must report `WRD0104` in them and in no other.
 
-1. **Without instances.** Take the **word graph** of the module with every `inst` removed: one node for each value and an edge from each operand of an op to its result, except the operands of `reg` and `latch` (a `write_port` has no result and makes no edge) and the `en` and `te` operands of `clock_gate`. If this graph has a cycle, the module has a combinational cycle, also when no bit depends on itself: `%1 = slice %2, 0 : i4` with `%2 = concat %1, %0 : i8` is a cycle. A reader orders the ops of a module by value.
+1. **Without instances.** Take the **word graph** of the module with every `inst` removed: one node for each value and an edge from each operand of an op to its result, except the operands of `reg` and `latch` (a `write_port` has no result and makes no edge) and the `en` and `te` operands of `clock_gate`. If this graph has a cycle, the module has a combinational cycle, also when no bit depends on itself: `%1 = extract %2, 0 : i4` with `%2 = concat %1, %0 : i8` is a cycle. A reader orders the ops of a module by value.
 2. **Through instances.** Otherwise, a cycle of the word graph that passes an `inst` (a result of an `inst` read by its own arguments, through ops and other instances) is a combinational cycle only if the **bit graph** has a cycle. The bit graph has one node for every bit of every value of the module and, for every result bit of every op, an edge from each operand bit that the result bit reads, by the table below. The graph does not look at values: a `mux` with a constant select reads both data operands.
 3. **Bounds.** The reference reader builds the bit graph only for the values on a cycle of the word graph, and stops, and reports the cycle of the word graph, when one bit graph has more than 2^27 nodes or when a summary of a callee (the bits of the inputs that each output bit reads, see below) needs more than 2^26 words of 8 bytes. The nodes are one per bit of those values, one per bit for each chain of an op of the rule `prefix` or of a variable `shift`, one extra node for each other op that reads all bits (`all`, the select of `onehot_mux`, the amount of a `shift`, `clock_gate`), and one for each class of an instance (the input bits that reach the same output bits); the words are the live bit sets of the summary and its lists of classes, two numbers to a word. A reader with other bounds may report a cycle for a module that the reference accepts, and must not accept a module that the reference reports for a bit cycle.
 
@@ -339,7 +339,7 @@ A module has a combinational cycle (`WRD0104`) in exactly these cases, and a rea
 | `output` | `none` | nothing (a module output has no result) |
 | `output.lib` | `all` | every bit of the listed inputs of the library cell |
 | `const` | `none` | nothing |
-| `dontcare` | `none` | nothing |
+| `undef` | `none` | nothing |
 | `freeze` | `same` | bit `j` of the operand |
 | `bitcast` | `same` | bit `j` of the operand |
 | `array_create` | `all` | every bit of every operand |
@@ -367,7 +367,7 @@ A module has a combinational cycle (`WRD0104`) in exactly these cases, and a rea
 | `shl` | `shift` | see below |
 | `shru` | `shift` | see below |
 | `shrs` | `shift` | see below |
-| `slice` | `slice` | bit `L + j` of the operand |
+| `extract` | `extract` | bit `L + j` of the operand |
 | `concat` | `concat` | the bit of the operand that it comes from: with operand `i` of width `Wi`, result bit `j` is bit `j - (sum of the widths after i)` of the operand `i` that holds it |
 | `replicate` | `replicate` | bit `j mod W` of the operand |
 | `zext` | `zext` | bit `j` of the operand if `j < W`, else nothing |
@@ -552,13 +552,13 @@ step 2: a=07 b=01 c=03 -> and3=01 or=07 xor=06 not=f8 andr=0 orr=1 xorr=1
 step 3: a=00 b=ff c=aa -> and3=00 or=ff xor=ff not=ff andr=0 orr=0 xorr=0
 ```
 
-A `dontcare` operand: a defined 0 decides an `and`, a defined 1 decides an `or`, and a `xor` stays free.
+An `undef` operand: a defined 0 decides an `and`, a defined 1 decides an `or`, and a `xor` stays free.
 
 ```sc.word
 sc.word 1
 module "top" {
   %0 = input "a" : i8
-  %1 = dontcare : i8
+  %1 = undef : i8
   %2 = and %0, %1 : i8
   %3 = or %0, %1 : i8
   %4 = xor %0, %1 : i8
@@ -633,13 +633,13 @@ step 2: a=16 b=ff -> shl=00 shru=00 shrs=00
 step 3: a=97 b=07 -> shl=80 shru=01 shrs=ff
 ```
 
-Slice, concatenation, replication and extension:
+Extract, concatenation, replication and extension:
 
 ```sc.word
 sc.word 1
 module "top" {
   %0 = input "a" : i8
-  %1 = slice %0, 2 : i4
+  %1 = extract %0, 2 : i4
   %2 = concat %1, %0, %1 : i16
   %3 = replicate %1, 3 : i12
   %4 = zext %1 : i8
@@ -666,7 +666,7 @@ module "top" {
   %0 = input "s" : i1
   %1 = input "a" : i8
   %2 = input "b" : i8
-  %3 = dontcare : i1
+  %3 = undef : i1
   %4 = mux %0, %1, %2 : i8
   %5 = mux %3, %1, %2 : i8
   output "y" %4
@@ -680,7 +680,7 @@ step 1: s=0 a=f0 b=ff -> y=ff z=fx
 step 2: s=1 a=12 b=12 -> y=12 z=12
 ```
 
-`onehot_mux`: bit `i` of the select picks data value `i`; a select that is not one-hot gives a free result.
+`onehot_mux`: bit `i` of the select picks data value `i`; a select that is not one-hot gives `undef`.
 
 ```sc.word
 sc.word 1
@@ -1161,7 +1161,7 @@ module "top" {
   %3 = reg "q[7:0]" %0, %4 : !array<2 x i4>
   %4 = array_inject %3, %2, %1 : !array<2 x i4>
   %5 = array_get %3, %2 : i4
-  %6 = dontcare : i1
+  %6 = undef : i1
   %7 = array_get %3, %6 : i4
   %8 = freeze %7 : i4
   output "q" %5
@@ -1201,7 +1201,7 @@ One row per construct. The id is stable. A reader keeps an inventory with one ro
 | `op.output.lib` | `output` of a library | Ops |
 | `op.const` | `const` | Ops |
 | `op.const.array` | `const` of an array type | Ops |
-| `op.dontcare` | `dontcare` | Ops |
+| `op.undef` | `undef` | Ops |
 | `op.add` | `add` | Ops |
 | `op.sub` | `sub` | Ops |
 | `op.mul` | `mul` | Ops |
@@ -1230,7 +1230,7 @@ One row per construct. The id is stable. A reader keeps an inventory with one ro
 | `op.shl` | `shl` | Ops |
 | `op.shru` | `shru` | Ops |
 | `op.shrs` | `shrs` | Ops |
-| `op.slice` | `slice` | Ops |
+| `op.extract` | `extract` | Ops |
 | `op.concat` | `concat` | Ops |
 | `op.replicate` | `replicate` | Ops |
 | `op.zext` | `zext` | Ops |

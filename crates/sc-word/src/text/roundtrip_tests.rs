@@ -246,7 +246,7 @@ fn all_ops(ir: &mut WordIr, plan: &Plan) {
         results.extend(r.map(ValueId::new));
         ValueId::new(ir.op_results(op).start)
     };
-    add(ir, OpSpec::DontCare { width: w }, None, false);
+    add(ir, OpSpec::Undef { width: w }, None, false);
     let nary = [
         OpKind::Add,
         OpKind::Sub,
@@ -307,7 +307,7 @@ fn all_ops(ir: &mut WordIr, plan: &Plan) {
     let low = w / 3;
     add(
         ir,
-        OpSpec::Slice {
+        OpSpec::Extract {
             a,
             low,
             width: w - low,
@@ -317,7 +317,7 @@ fn all_ops(ir: &mut WordIr, plan: &Plan) {
     );
     add(
         ir,
-        OpSpec::Slice {
+        OpSpec::Extract {
             a,
             low: 0,
             width: 1,
@@ -327,7 +327,7 @@ fn all_ops(ir: &mut WordIr, plan: &Plan) {
     );
     add(
         ir,
-        OpSpec::Slice {
+        OpSpec::Extract {
             a,
             low: w - 1,
             width: 1,

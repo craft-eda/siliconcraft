@@ -218,7 +218,7 @@ pub fn transfer(kind: OpKind, attr: [u32; 2], w: u32, a: &[&Fv], mutant: Option<
             m(R::OrderKnown),
         ),
         OpKind::Shl | OpKind::ShrU | OpKind::ShrS => shift(kind, a[0], a[1], w, mutant),
-        OpKind::Slice => slice_of(a, attr, w, m(R::SliceKnown)),
+        OpKind::Extract => extract_of(a, attr, w, m(R::ExtractKnown)),
         OpKind::Concat => concat(a, w, m(R::ConcatKnown)),
         OpKind::Replicate => replicate(a, attr, w, m(R::ReplicateKnown)),
         OpKind::Zext => zext(a, w, m(R::ZextKnown)),
@@ -278,7 +278,7 @@ fn bit_xor(a: &[&Fv], w: u32, broken: bool) -> Fv {
     Fv::from_kb(w, l::and_not(&known, &val), l::and(&known, &val))
 }
 
-fn slice_of(a: &[&Fv], attr: [u32; 2], w: u32, broken: bool) -> Fv {
+fn extract_of(a: &[&Fv], attr: [u32; 2], w: u32, broken: bool) -> Fv {
     let at = attr[0] + u32::from(broken);
     let f = Fv::from_kb(
         w,

@@ -911,7 +911,7 @@ pub(super) fn note_unheld_keeps(cx: &mut Cx<'_>) {
 }
 
 fn cut(cx: &mut Cx<'_>, s: &Seg, a: u32, b: u32, span: &Span) -> R<ValueId> {
-    crate::lower::expr::support::slice_value(cx, s.value, a - s.lo, b - a, span)
+    crate::lower::expr::support::extract_value(cx, s.value, a - s.lo, b - a, span)
 }
 
 fn concat(cx: &mut Cx<'_>, parts_lsb_first: &[ValueId], span: &Span) -> R<ValueId> {
@@ -1001,7 +1001,7 @@ fn comb(
         for (a, b, seg) in pieces(&done.st.cur, var, lo, hi) {
             let (v, asg) = match seg {
                 Some(s) => (cut(cx, &s, a, b, &span)?, Some(s.asg)),
-                None => (op(cx, OpSpec::DontCare { width: b - a }, &span)?, None),
+                None => (op(cx, OpSpec::Undef { width: b - a }, &span)?, None),
             };
             match runs.last_mut() {
                 Some(r) if r.2 == asg => {
@@ -1183,7 +1183,7 @@ fn folded<'a>(
 }
 
 /// The value of `v` as bits when it is a constant op or a concatenation, replication,
-/// extension or slice of constants, or a `mux` or `onehot_mux` whose data inputs are all the
+/// extension or extract of constants, or a `mux` or `onehot_mux` whose data inputs are all the
 /// same constant (the select is not looked at). The read of bits that exactly one continuous
 /// assignment drives is the value of that assignment (`Drivers::assigned_value`), also through
 /// a chain of such reads. `cache` holds the bits of each such read already followed in the
@@ -1220,7 +1220,7 @@ fn fold_bits(
                     OpKind::Const => {
                         vals.insert(x, ir.const_bits(o));
                     }
-                    OpKind::DontCare => {
+                    OpKind::Undef => {
                         let y = d.assigned_value(x)?;
                         if !open.insert(x) {
                             return None;
@@ -1232,7 +1232,7 @@ fn fold_bits(
                     | OpKind::Replicate
                     | OpKind::Zext
                     | OpKind::Sext
-                    | OpKind::Slice => {
+                    | OpKind::Extract => {
                         steps.push(Step::Exit(x));
                         steps.extend(ir.op_args(o).into_iter().map(Step::Enter));
                     }
@@ -1315,7 +1315,7 @@ fn fold_bits(
                         b.resize(w as usize, fill);
                         b
                     }
-                    // Only the bits of the slice are read, so a slice of a large table costs
+                    // Only the bits of the extract are read, so an extract of a large table costs
                     // its own width.
                     _ => {
                         let b = get(0)?;
@@ -1785,7 +1785,7 @@ fn pure_op(kind: OpKind) -> bool {
     matches!(
         kind,
         OpKind::Const
-            | OpKind::DontCare
+            | OpKind::Undef
             | OpKind::Add
             | OpKind::Sub
             | OpKind::Mul
@@ -1805,7 +1805,7 @@ fn pure_op(kind: OpKind) -> bool {
             | OpKind::Shl
             | OpKind::ShrU
             | OpKind::ShrS
-            | OpKind::Slice
+            | OpKind::Extract
             | OpKind::Concat
             | OpKind::Replicate
             | OpKind::Zext

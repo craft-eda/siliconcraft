@@ -1046,7 +1046,7 @@ fn design() -> WordIr {
         let low = ir
             .add_op(
                 m,
-                OpSpec::Slice {
+                OpSpec::Extract {
                     a: e,
                     low: 0,
                     width: 4,

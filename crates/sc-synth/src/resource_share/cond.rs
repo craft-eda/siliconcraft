@@ -6,7 +6,7 @@
 //! reader's own result. The walk is conservative, so the condition holds for the lowered form
 //! too (a larger condition only costs a share, never makes a wrong one):
 //!
-//! - a `mux` passes an arm under its select (or its complement). An arm beside a `dontcare`
+//! - a `mux` passes an arm under its select (or its complement). An arm beside an `undef`
 //!   arm passes always, because the refinement may pick the other arm for the free value;
 //! - arm `i` of a `onehot_mux` passes under bit `i` of the select, not under "exactly bit i";
 //! - a path that enters a `mux` or `onehot_mux` by the select adds no condition;
@@ -259,7 +259,7 @@ fn mux_arm(g: &ModGraph, arena: &mut Arena, own: CondId, u: u32, pos: u32) -> Co
     let other = if pos == 1 { args[2] } else { args[1] };
     let other_free = g
         .node_of(other)
-        .is_some_and(|o| g.kinds[o as usize] == OpKind::DontCare);
+        .is_some_and(|o| g.kinds[o as usize] == OpKind::Undef);
     if other_free {
         return own;
     }

@@ -1,6 +1,6 @@
 //! Certificates of the don't-care rule with a register that stores an x: the recorded gold
 //! `dc_reg` (`sc-equiv-rtl/tests/rtl/dc_reg.sv`) holds an x in its low bit after the first
-//! clock, and the hand-written netlist `tests/dontcare/dc_reg_comp.v` resolves that x to 1, the
+//! clock, and the hand-written netlist `tests/dont_care/dc_reg_comp.v` resolves that x to 1, the
 //! complement of the value the gold keeps. The pair of the registers is only true where the
 //! gold bit is defined, so the certificate needs the guarded form of the pair.
 //!
@@ -26,7 +26,7 @@ use sc_equiv::verdict::{BitStatus, RunStatus};
 const RETIRED: [&str; 4] = ["EQV0024", "EQV0114", "EQV0151", "EQV0194"];
 
 fn netlist() -> String {
-    std::fs::read_to_string(Path::new(crate::manifest_dir()).join("tests/dontcare/dc_reg_comp.v"))
+    std::fs::read_to_string(Path::new(crate::manifest_dir()).join("tests/dont_care/dc_reg_comp.v"))
         .unwrap()
 }
 

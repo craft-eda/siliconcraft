@@ -420,7 +420,7 @@ impl<'a> P<'a> {
                 }
                 (vec![], Extra::Hex(t.span))
             }
-            OpKind::DontCare => (vec![], Extra::None),
+            OpKind::Undef => (vec![], Extra::None),
             OpKind::Icmp => {
                 let t = self.c.bump();
                 let pred = if t.tok == Tok::Ident {
@@ -433,7 +433,7 @@ impl<'a> P<'a> {
                 };
                 (self.c.values_n(2)?, Extra::Pred(pred))
             }
-            OpKind::Slice | OpKind::Replicate => {
+            OpKind::Extract | OpKind::Replicate => {
                 let a = self.c.value()?;
                 self.c.expect(&Tok::Comma, "`,`")?;
                 let (n, _) = self.c.dec("a number")?;

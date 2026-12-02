@@ -17,7 +17,7 @@ pub(crate) fn add_all(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     netlist::add(reg);
 }
 #[cfg(test)]
-mod dontcare_real;
+mod dont_care_real;
 #[cfg(test)]
 mod hold_real;
 #[cfg(test)]

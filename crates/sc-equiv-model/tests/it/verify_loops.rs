@@ -148,7 +148,7 @@ fn a_bit_cycle_through_an_instance_is_eqv0303_and_names_the_bits() {
 
 #[test]
 fn a_cycle_without_instances_is_decided_at_bit_level() {
-    // low = slice word, 0 : i1 and word = concat low, zero : i2 is a cycle of the word graph,
+    // low = extract word, 0 : i1 and word = concat low, zero : i2 is a cycle of the word graph,
     // and of bits: the low bit of `word` is `low` (the last operand of a concatenation is its
     // low part).
     let mut b = B::new("top");

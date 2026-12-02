@@ -10,7 +10,7 @@ module "tristate_var_plain" {
   %3 = mux %0, %7, %2 : i4 loc "tristate_var_plain.sv" 480..497
   %4 = or %0, %1 : i1 loc "tristate_var_plain.sv" 480..497
   %5 = tristate %4, %3 : i4 loc "tristate_var_plain.sv" 480..497
-  %6 = dontcare : i4 loc "tristate_var_plain.sv" 431..432
+  %6 = undef : i4 loc "tristate_var_plain.sv" 431..432
   %7 = inst "pass" "r" (%6) : i4 loc "tristate_var_plain.sv" 425..441
   output "bus" %5 loc "tristate_var_plain.sv" 392..395
 }

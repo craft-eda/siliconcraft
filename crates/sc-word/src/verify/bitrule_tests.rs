@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::Ctx;
-use super::bit_tests::{add, callee, nary, ring, run_cycles, slice, val};
+use super::bit_tests::{add, callee, extract, nary, ring, run_cycles, val};
 use super::bitcycle::{LAST_SIZE, Memo, rule_of};
 use crate::{Bits, OpKind, OpSpec, ValueId, WModuleId, WordIr};
 
@@ -197,13 +197,13 @@ fn cases() -> Vec<Case> {
         reads: Box::new(|_| vec![(0, 0), (0, 1), (1, 0), (1, 1)]),
     });
     v.push(Case {
-        op: "slice",
+        op: "extract",
         ins: vec![4],
         make: Box::new(|ir, m, x| {
             add(
                 ir,
                 m,
-                OpSpec::Slice {
+                OpSpec::Extract {
                     a: x[0],
                     low: 1,
                     width: 2,
@@ -530,7 +530,7 @@ fn ring_of(ir: &mut WordIr, c: WModuleId, ins: &[u32], feed: Feed) -> Vec<String
         .unwrap();
     let y = val(ir, inst);
     let (out, port, bit) = feed;
-    let from = slice(ir, t, y, out);
+    let from = extract(ir, t, y, out);
     let w = ins[port];
     let joined = if w == 1 {
         from
@@ -541,7 +541,7 @@ fn ring_of(ir: &mut WordIr, c: WModuleId, ins: &[u32], feed: Feed) -> Vec<String
                 if b == bit {
                     from
                 } else {
-                    slice(ir, t, args[port], b)
+                    extract(ir, t, args[port], b)
                 }
             })
             .collect();
@@ -611,16 +611,16 @@ fn beside(op: &'static str, kind: OpKind, pos: &[Feed], neg: &[Feed]) -> Ring {
         op,
         &[3],
         move |ir, m, x| {
-            let lo = slice(ir, m, x[0], 0);
-            let hi = slice(ir, m, x[0], 1);
+            let lo = extract(ir, m, x[0], 0);
+            let hi = extract(ir, m, x[0], 1);
             let two = nary(ir, m, OpKind::Concat, &[hi, lo]);
             let r = if matches!(kind, OpKind::AndR | OpKind::OrR | OpKind::XorR) {
                 nary(ir, m, kind, &[two])
             } else {
                 let q = nary(ir, m, kind, &[two, two]);
-                slice(ir, m, q, 0)
+                extract(ir, m, q, 0)
             };
-            let x2 = slice(ir, m, x[0], 2);
+            let x2 = extract(ir, m, x[0], 2);
             nary(ir, m, OpKind::Concat, &[r, x2])
         },
         pos,
@@ -709,13 +709,13 @@ fn rings() -> Vec<Ring> {
         ),
         // selection
         ring_case(
-            "slice",
+            "extract",
             &[4],
             |ir, m, x| {
                 add(
                     ir,
                     m,
-                    OpSpec::Slice {
+                    OpSpec::Extract {
                         a: x[0],
                         low: 1,
                         width: 2,
@@ -778,11 +778,11 @@ fn rings() -> Vec<Ring> {
             "mux",
             &[5],
             |ir, m, x| {
-                let sel = slice(ir, m, x[0], 4);
+                let sel = extract(ir, m, x[0], 4);
                 let t = add(
                     ir,
                     m,
-                    OpSpec::Slice {
+                    OpSpec::Extract {
                         a: x[0],
                         low: 0,
                         width: 2,
@@ -791,7 +791,7 @@ fn rings() -> Vec<Ring> {
                 let f = add(
                     ir,
                     m,
-                    OpSpec::Slice {
+                    OpSpec::Extract {
                         a: x[0],
                         low: 2,
                         width: 2,
@@ -810,7 +810,7 @@ fn rings() -> Vec<Ring> {
                 let sel = add(
                     ir,
                     m,
-                    OpSpec::Slice {
+                    OpSpec::Extract {
                         a: x[0],
                         low: 4,
                         width: 2,
@@ -819,7 +819,7 @@ fn rings() -> Vec<Ring> {
                 let d0 = add(
                     ir,
                     m,
-                    OpSpec::Slice {
+                    OpSpec::Extract {
                         a: x[0],
                         low: 0,
                         width: 2,
@@ -828,7 +828,7 @@ fn rings() -> Vec<Ring> {
                 let d1 = add(
                     ir,
                     m,
-                    OpSpec::Slice {
+                    OpSpec::Extract {
                         a: x[0],
                         low: 2,
                         width: 2,
@@ -851,11 +851,11 @@ fn rings() -> Vec<Ring> {
             "tristate",
             &[3],
             |ir, m, x| {
-                let en = slice(ir, m, x[0], 2);
+                let en = extract(ir, m, x[0], 2);
                 let data = add(
                     ir,
                     m,
-                    OpSpec::Slice {
+                    OpSpec::Extract {
                         a: x[0],
                         low: 0,
                         width: 2,
@@ -928,8 +928,8 @@ fn rings() -> Vec<Ring> {
         "icmp",
         &[3],
         |ir, m, x| {
-            let lo = slice(ir, m, x[0], 0);
-            let hi = slice(ir, m, x[0], 1);
+            let lo = extract(ir, m, x[0], 0);
+            let hi = extract(ir, m, x[0], 1);
             let two = nary(ir, m, OpKind::Concat, &[hi, lo]);
             let r = add(
                 ir,
@@ -940,7 +940,7 @@ fn rings() -> Vec<Ring> {
                     b: two,
                 },
             );
-            let x2 = slice(ir, m, x[0], 2);
+            let x2 = extract(ir, m, x[0], 2);
             nary(ir, m, OpKind::Concat, &[r, x2])
         },
         &[(1, 0, 1), (1, 0, 0)],

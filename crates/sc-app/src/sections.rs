@@ -99,7 +99,7 @@ mod tests {
         let mut word = WordIr::new();
         let wm = word.add_module("top").unwrap();
         let op = word
-            .add_op(wm, OpSpec::DontCare { width: 1 }, Some(r0), None)
+            .add_op(wm, OpSpec::Undef { width: 1 }, Some(r0), None)
             .unwrap();
         let golden = word.golden();
         let mut bit = BitIr::new();

@@ -16,7 +16,7 @@ module "top" {
 # CHECK-NEXT:   output "o0" %6
 # CHECK-NEXT:   %2 = const 0x3 : i4
 # CHECK-NEXT:   %3 = and %1, %2 : i4
-# CHECK-NEXT:   %4 = slice %3, 0 : i2
+# CHECK-NEXT:   %4 = extract %3, 0 : i2
 # CHECK-NEXT:   %5 = zext %4 : i4
 # CHECK-NEXT:   %6 = shl %0, %5 : i4
 # CHECK-NEXT: }

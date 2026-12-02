@@ -2,7 +2,7 @@ sc.word 1
 module "cond_unknown_ternary" {
   %0 = input "a" : i4 loc "cond_unknown_ternary.sv" 265..266
   %1 = input "b" : i4 loc "cond_unknown_ternary.sv" 291..292
-  %2 = dontcare : i1 loc "cond_unknown_ternary.sv" 335..338
+  %2 = undef : i1 loc "cond_unknown_ternary.sv" 335..338
   %3 = mux %2, %0, %1 : i4 loc "cond_unknown_ternary.sv" 335..346
   output "y" %3 loc "cond_unknown_ternary.sv" 317..318
 }

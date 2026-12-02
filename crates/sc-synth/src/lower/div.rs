@@ -3,7 +3,7 @@
 //! - A divisor that is the constant 0 is a don't-care in the Word IR: the result is 0 and the
 //!   note `SYN0113` counts the bits. A divisor that is not constant makes no extra gates for
 //!   zero: the array gives whatever it gives, and the bits are don't-care.
-//! - `divu` and `modu` by `2^k` are a slice: the quotient is `a >> k` and the remainder the
+//! - `divu` and `modu` by `2^k` are an extract: the quotient is `a >> k` and the remainder the
 //!   low `k` bits.
 //! - `divs` and `mods` by `2^k` (a positive power of two) round toward zero with a sign bias
 //!   (our own derivation): `t = a + (2^k - 1)` when `a` is negative, else `a`; the quotient is the

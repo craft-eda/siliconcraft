@@ -6,11 +6,11 @@ module "top" {
   %1 = zext %0 : i8
   %2 = const 0x1 : i8
   %3 = shl %2, %1 : i8
-  %4 = slice %3, 0 : i1
-  %5 = slice %3, 1 : i1
-  %6 = slice %3, 3 : i1
-  %7 = slice %3, 5 : i1
-  %8 = slice %3, 7 : i1
+  %4 = extract %3, 0 : i1
+  %5 = extract %3, 1 : i1
+  %6 = extract %3, 3 : i1
+  %7 = extract %3, 5 : i1
+  %8 = extract %3, 7 : i1
   output "o0" %4
   output "o1" %5
   output "o2" %6

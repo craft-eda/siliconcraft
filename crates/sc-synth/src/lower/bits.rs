@@ -1,4 +1,4 @@
-//! Ops that move bits: constants, `dontcare`, slices, `concat`, `replicate` and extensions.
+//! Ops that move bits: constants, `undef`, extracts, `concat`, `replicate` and extensions.
 //! They make no node.
 
 use sc_bit::Lit;
@@ -7,8 +7,8 @@ use sc_word::{OpId, OpKind, ValueId};
 use super::{Lowerer, ModState, R};
 
 impl Lowerer<'_> {
-    /// The literals of `const`, `dontcare`, `slice`, `concat`, `replicate`, `zext` and `sext`.
-    /// A `dontcare` is 0 and is counted for the note of its module.
+    /// The literals of `const`, `undef`, `extract`, `concat`, `replicate`, `zext` and `sext`.
+    /// An `undef` is 0 and is counted for the note of its module.
     pub(crate) fn lower_bits(&mut self, md: &mut ModState, op: OpId, kind: OpKind) -> R<Vec<Lit>> {
         let lits = self.bit_lits(md, op, kind)?;
         self.move_dc(md, op, kind, lits.len());
@@ -21,8 +21,8 @@ impl Lowerer<'_> {
         let args = self.word.op_args(op);
         let of = |md: &ModState, v: ValueId| md.dc.get(&v).cloned();
         let mask: Option<Vec<bool>> = match kind {
-            OpKind::DontCare => Some(vec![true; width]),
-            OpKind::Slice => of(md, args[0]).map(|m| {
+            OpKind::Undef => Some(vec![true; width]),
+            OpKind::Extract => of(md, args[0]).map(|m| {
                 let low = self.word.op_attr(op)[0] as usize;
                 m[low..low + width].to_vec()
             }),
@@ -68,11 +68,11 @@ impl Lowerer<'_> {
                     .map(|k| if bits.bit(k) { Lit::TRUE } else { Lit::FALSE })
                     .collect())
             }
-            OpKind::DontCare => {
-                md.dontcare_bits += u64::from(width);
+            OpKind::Undef => {
+                md.undef_bits += u64::from(width);
                 Ok(vec![Lit::FALSE; width as usize])
             }
-            OpKind::Slice => {
+            OpKind::Extract => {
                 let a = self.operand(md, args[0])?;
                 let low = self.word.op_attr(op)[0] as usize;
                 Ok(a[low..low + width as usize].to_vec())

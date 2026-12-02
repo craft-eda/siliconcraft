@@ -3,17 +3,17 @@
 //! A variable of an unpacked type is stored as one packed leaf per element or field (see
 //! `name`), the first leaf in the lowest bits, and an expression of such a type is the
 //! `concat` of its leaves: a whole array is a flat value, and an element or a field is a
-//! constant `slice` of it. This module holds what a computed index needs:
+//! constant `extract` of it. This module holds what a computed index needs:
 //!
-//! - [`read_element`] reads `a[i]`. A constant index is a slice. A computed index is a tree of
+//! - [`read_element`] reads `a[i]`. A constant index is an `extract`. A computed index is a tree of
 //!   `mux` ops over the elements, balanced on the bits of the element position from the least
 //!   significant, with the value of an invalid index (IEEE 1800-2023 7.4.5, Table 7-1) at the
 //!   leaves that no element fills and where a compare finds the index outside the dimension:
-//!   0 for a two-state element and `word.dontcare` for a four-state one, leaf by leaf for a
+//!   0 for a two-state element and `word.undef` for a four-state one, leaf by leaf for a
 //!   struct, except a member with an initial assignment, which reads that value (Table 7-1,
 //!   7.2.2).
 //! - [`read_slice`] reads a slice `a[i:j]` with constant bounds: the elements are consecutive
-//!   leaves, so a slice inside the dimension is one constant `slice` of the array, and an
+//!   leaves, so a slice inside the dimension is one constant `extract` of the array, and an
 //!   element of it outside the dimension reads the value of Table 7-1 (IEEE 1800-2023 7.4.5,
 //!   page 156 and 157). 7.4.5 defines only an invalid index; a slice that sticks out is our
 //!   reading, by analogy with 11.5.1 for packed vectors.
@@ -30,7 +30,7 @@ use sc_api::diag::Diagnostic;
 use sc_word::{OpKind, OpSpec, Pred, ValueId};
 
 use super::expr::{
-    and_all, concat, icmp, int_const, konst, mux, nary, resize_at, slice, width as value_width,
+    and_all, concat, extract, icmp, int_const, konst, mux, nary, resize_at, width as value_width,
 };
 use super::name::Layouts;
 use super::select_build::{Select, build};
@@ -145,7 +145,7 @@ fn default_segments<'a>(ex: &'a Exchange, layouts: &Layouts, ty: u32) -> Vec<Seg
 }
 
 /// The value of an invalid index for type `ty` (IEEE 1800-2023 7.4.5, Table 7-1): 0 for the
-/// two-state leaves and `word.dontcare` for the four-state ones, except a struct member with
+/// two-state leaves and `word.undef` for the four-state ones, except a struct member with
 /// an initial assignment (7.2.2), which reads that value.
 ///
 /// # Errors
@@ -156,7 +156,7 @@ pub(super) fn default_value(cx: &mut Cx<'_>, ty: u32, span: &Span) -> R<ValueId>
     // The parts go from the lowest bits up; a `concat` lists the most significant first.
     for seg in segs.into_iter().rev() {
         parts.push(match seg {
-            Seg::Run(w, true) => super::expr::emit(cx, OpSpec::DontCare { width: w }, span)?,
+            Seg::Run(w, true) => super::expr::emit(cx, OpSpec::Undef { width: w }, span)?,
             Seg::Run(w, false) => int_const(cx, w, 0, span)?,
             Seg::Lit(init, w) => konst(cx, &init.value, &init.x, &init.z, w, span)?,
         });
@@ -205,7 +205,7 @@ pub(super) fn read_slice(
     if u64::from(low) + u64::from(len) > u64::from(value_width(cx, base)) {
         return Err(too_big(cx, span));
     }
-    let inside = slice(cx, base, low, len, span)?;
+    let inside = extract(cx, base, low, len, span)?;
     if j0 == 0 && j1 == count {
         return Ok(inside);
     }
@@ -333,7 +333,7 @@ pub(super) fn read_element(
                 None => default_value(cx, g.elem_ty, span),
                 Some(p) => {
                     let low = u32::try_from(p * u64::from(ew)).map_err(|_| too_big(cx, span))?;
-                    slice(cx, base, low, ew, span)
+                    extract(cx, base, low, ew, span)
                 }
             };
         }
@@ -349,7 +349,7 @@ pub(super) fn read_element(
     let mut entries: Vec<ValueId> = Vec::new();
     for p in 0..n {
         let low = u32::try_from(p * u64::from(ew)).map_err(|_| too_big(cx, span))?;
-        entries.push(slice(cx, base, low, ew, span)?);
+        entries.push(extract(cx, base, low, ew, span)?);
     }
     let window = in_window(cx, g, (v, signed), span)?;
     // The arm of an invalid index: the window takes it, and the tree takes it at the leaves

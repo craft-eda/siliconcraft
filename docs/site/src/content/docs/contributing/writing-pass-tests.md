@@ -50,10 +50,10 @@ The text of a check is a literal substring of a line. There are no variables and
 
 Every case is checked twice. The `CHECK` lines say what the pass printed. The function check says the result still does what the input did, so a wrong rewrite fails even when the `CHECK` lines match.
 
-- Word IR: the reference evaluator (`sc_word::Evaluator` with `refines`), with every `dontcare`, division by zero and non one-hot `onehot_mux` a free input. Up to 20 free bits it is exhaustive; above that the two sides are lowered and proved equal by SAT. Keep a case at three or four bits unless the width is the point: a wide case builds the sky130 library once for the process.
+- Word IR: the reference evaluator (`sc_word::Evaluator` with `refines`), with every `undef`, division by zero and non one-hot `onehot_mux` a free input. Up to 20 free bits it is exhaustive; above that the two sides are lowered and proved equal by SAT. Keep a case at three or four bits unless the width is the point: a wide case builds the sky130 library once for the process.
 - Bit IR: `sc-check` on the combinational cut of each module, paired by name. A register that the pass removed is left out of the pairing; every output port bit must be in both.
 - Bit IR after `clock_gating`: the same, without the clock, enable and gate pins of the elements, which the pass changes by design (the enable of a register moves to a gate and its clock to the gate output). The ports and the data and reset pins of the registers are compared, and no output may depend on the output of a gate that the pass added. That a gate has the right enable is the self-check of the pass (it proves each enable again), which runs in every case, and the `CHECK` lines.
-- Word IR to Bit IR (`lower`): the Bit IR is simulated on every input pattern and each care bit of each output of the evaluator must equal the output port bit of the same name. A free value (a `dontcare`, a division by zero, a `onehot_mux` that is not one-hot) is no care bit. Keep a case at 20 input bits or fewer: it is exhaustive. A module with a `reg`, `latch`, `clock_gate`, `inst` or `tristate` is not compared, because the evaluator needs the values of its state; the self-check of the pass compares those on random patterns, and the `CHECK` lines say what the case is about.
+- Word IR to Bit IR (`lower`): the Bit IR is simulated on every input pattern and each care bit of each output of the evaluator must equal the output port bit of the same name. A free value (an `undef`, a division by zero, a `onehot_mux` that is not one-hot) is no care bit. Keep a case at 20 input bits or fewer: it is exhaustive. A module with a `reg`, `latch`, `clock_gate`, `inst` or `tristate` is not compared, because the evaluator needs the values of its state; the self-check of the pass compares those on random patterns, and the `CHECK` lines say what the case is about.
 
 A case has exactly one module (Word IR), except a `lower` case, which may have several (a hierarchy is not compared).
 
@@ -64,11 +64,11 @@ A test must be able to fail. `MUTATE:` names a fault that the pass carries for i
 | Name | Fault |
 |---|---|
 | `fold.<fault>` | A compare rule of `canonicalise` (`decoder_off_by_one`, `decoder_any_base`, `min_max_arms`, `borrow_low`, `add_eq_plain_k`, `add_ult_no_one`, `shift_off`, `arm_complement`, `onehot_same_first`, `onehot_same_unproved`, `onehot_pair_swap`). |
-| `fold.array_get_<fault>` | A fault of the fold of `array_get` through `array_create` and `array_inject` (`create_off_by_one`, `inject_always_hit`, `wraps_index`, `keeps_dontcare`, `inject_keeps_dontcare`). |
+| `fold.array_get_<fault>` | A fault of the fold of `array_get` through `array_create` and `array_inject` (`create_off_by_one`, `inject_always_hit`, `wraps_index`, `keeps_undef`, `inject_keeps_undef`). |
 | `ff_extract.<fault>` | A fault of the hold entries of a `onehot_mux` in `ff_extract` (`onehot_unproved`, `onehot_no_assumptions`, `onehot_total`, `onehot_flip_hold`, `onehot_flip_reset`, `onehot_in_place`). |
 | `width_reduce.<rule>` | A rule of `narrow` (`NarrowRule::name`: `known_const`, `add_narrow`, ...). |
 | `facts.<rule>` | A rule of the analysis that `narrow` reads (`FactRule::name`). |
-| `gvn.<fault>` | A fault of the numbering of `gvn` (`merge_write_ports`, `read_port_any_address`, `drop_elem_width`, `merge_freeze`, `merge_dontcare`). |
+| `gvn.<fault>` | A fault of the numbering of `gvn` (`merge_write_ports`, `read_port_any_address`, `drop_elem_width`, `merge_freeze`, `merge_undef`). |
 | `strash.<fault>` | A fault of the structural hashing of `strash` (`max_id_wins`, `wrong_constant`, `two_level_off`, `fold_across_tags`, `merge_across_tags`, `drop_xor_complement`, `drop_self_flip`, `recover_shared`, `price_ignores_sharing`, `no_rehash`, `single_recovery_round`, `keep_dangling`, `skip_array_regions`). |
 | `dce.read_register` | `remove_unread` also removes a register that something reads. |
 | `lower.<fault>` | A fault of the cast lowering of `lower`: `bitcast_swaps_low_bits`, `bitcast_closes_open_bits` (a `bitcast` loses the open bits of its operand), `freeze_keeps_open_bits` (a `freeze` keeps them). |

@@ -247,7 +247,7 @@ fn dropping_a_care_bit_breaks_refinement() {
     let err = run(&mut d, |ir| {
         let and = find(ir, m, OpKind::And);
         let dc = ir
-            .add_op(m, OpSpec::DontCare { width: 8 }, None, None)
+            .add_op(m, OpSpec::Undef { width: 8 }, None, None)
             .unwrap();
         ir.replace_uses(val(ir, and), val(ir, dc)).unwrap();
         ir.kill_op(and).unwrap();
@@ -266,11 +266,11 @@ fn dropping_a_care_bit_breaks_refinement() {
 
 #[test]
 fn fixing_a_dont_care_bit_is_a_refinement() {
-    // Before: y = dontcare. After: y = 5.
+    // Before: y = undef. After: y = 5.
     let mut ir = WordIr::new();
     let m = ir.add_module(TOP).unwrap();
     let dc = ir
-        .add_op(m, OpSpec::DontCare { width: 8 }, None, None)
+        .add_op(m, OpSpec::Undef { width: 8 }, None, None)
         .unwrap();
     ir.add_op(
         m,

@@ -24,7 +24,7 @@ module \"ring\" {
   %0 = input \"oe\" : i1
   %1 = inst \"PAD\" \"u_pad\" (%0) : i1
   %2 = inst \"DRV\" \"u_drv\" (%0) : i4
-  %3 = dontcare : i4
+  %3 = undef : i4
   %4 = inst \"ADC\" \"u_adc\" (%3) : i1
   output \"q\" %1
   inout \"io\" : i4

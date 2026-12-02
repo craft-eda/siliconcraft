@@ -11,7 +11,7 @@ module "concat_repl" {
   %8 = const 0x1 : i2 loc "concat_repl.sv" 422..427
   %9 = concat %7, %8 : i12 loc "concat_repl.sv" 410..428
   %10 = replicate %2, 2 : i2 loc "concat_repl.sv" 449..455
-  %11 = slice %0, 0 : i2 loc "concat_repl.sv" 458..464
+  %11 = extract %0, 0 : i2 loc "concat_repl.sv" 458..464
   %12 = concat %11, %1 : i6 loc "concat_repl.sv" 457..473
   %13 = concat %10, %12 : i8 loc "concat_repl.sv" 448..474
   output "cat2" %3 loc "concat_repl.sv" 187..191

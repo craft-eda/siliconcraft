@@ -1193,9 +1193,9 @@ fn a_concat_target_merges_and_leaves_no_dead_slice() {
     let bl = built(&l);
     // The driver of `w` and the merged driver of `y`.
     assert_eq!(bl.count(OpKind::Tristate), 2);
-    // The slice of the driver for `w`, and the slice of its data for `y`: the slice of the
+    // The extract of the driver for `w`, and the extract of its data for `y`: the extract of the
     // tri-state value for `y` is gone.
-    assert_eq!(bl.count(OpKind::Slice), 2);
+    assert_eq!(bl.count(OpKind::Extract), 2);
     let want = |e0: u128, e1: u128, dc: Dc| {
         let dcv = if dc == Dc::Ones { 15 } else { 0 };
         let y = if e0 == 1 {

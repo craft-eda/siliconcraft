@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use sc_api::diag::Diagnostic;
 use sc_word::{OpId, OpKind, OpSpec, ValueId, WordIr};
 
-use super::expr::support::{emit_op, expr_kids, expr_node, slice_value, taken_arm, truth_value};
+use super::expr::support::{emit_op, expr_kids, expr_node, extract_value, taken_arm, truth_value};
 use super::expr::{ty_info, z_const};
 use super::{Cx, location};
 use crate::codes::RTL0252;
@@ -145,7 +145,7 @@ pub(super) fn drive(cx: &mut Cx<'_>, d: &Driver, cond: ValueId, data: ValueId) -
 }
 
 /// The enable and the data of bits `[low, low + width)` of the value of a tri-state driver
-/// (`drive`, or a `slice` of it), with the ops that the merge replaces: the `slice` if there is
+/// (`drive`, or an `extract` of it), with the ops that the merge replaces: the `extract` if there is
 /// one, and the `tristate` op.
 ///
 /// # Errors
@@ -161,7 +161,7 @@ pub(super) fn split(
     let mut whole = value;
     let mut at = low;
     let mut ops = Vec::new();
-    if cx.ir.op_kind(op) == OpKind::Slice {
+    if cx.ir.op_kind(op) == OpKind::Extract {
         at += cx.ir.op_attr(op)[0];
         ops.push(op);
         whole = cx.ir.op_args(op)[0];
@@ -172,12 +172,12 @@ pub(super) fn split(
         (OpKind::Tristate, [en, data]) => {
             let (en, data) = (*en, *data);
             ops.push(op);
-            Ok(((en, slice_value(cx, data, at, width, span)?), ops))
+            Ok(((en, extract_value(cx, data, at, width, span)?), ops))
         }
         (OpKind::Inst, _) => match en_port {
             Some(j) => {
                 let en = ValueId::new(cx.ir.op_results(op).start + j);
-                Ok(((en, slice_value(cx, whole, at, width, span)?), ops))
+                Ok(((en, extract_value(cx, whole, at, width, span)?), ops))
             }
             None => Err(
                 Diagnostic::new(RTL0252, "an instance output does not export its enable")
@@ -242,7 +242,7 @@ pub(super) fn merge(cx: &mut Cx<'_>, parts: &[(ValueId, ValueId)], span: &Span) 
     emit_op(cx, OpSpec::Tristate { en, data }, span)
 }
 
-/// Removes the ops `ops` that nothing reads: the `tristate` ops and the slices that `split`
+/// Removes the ops `ops` that nothing reads: the `tristate` ops and the extracts that `split`
 /// returned. A `tristate` op that another target still reads stays.
 ///
 /// # Errors
@@ -250,7 +250,7 @@ pub(super) fn merge(cx: &mut Cx<'_>, parts: &[(ValueId, ValueId)], span: &Span) 
 pub(super) fn remove_merged(cx: &mut Cx<'_>, ops: &[OpId]) -> R<()> {
     let mod_ops = cx.ir.ops_of(cx.m);
     let mut users = super::proc::Users::new(cx, &mod_ops);
-    // A slice is made after the `tristate` op that it cuts, so the later ops go first.
+    // An extract is made after the `tristate` op that it cuts, so the later ops go first.
     let mut cand: Vec<OpId> = ops.to_vec();
     cand.sort_unstable_by_key(|o| std::cmp::Reverse(o.raw()));
     cand.dedup();

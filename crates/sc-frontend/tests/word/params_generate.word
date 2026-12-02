@@ -2,20 +2,20 @@ sc.word 1
 module "params_generate" {
   %0 = input "a" : i4 loc "params_generate.sv" 288..289
   %1 = input "sel" : i3 loc "params_generate.sv" 316..319
-  %2 = slice %1, 0 : i1 loc "params_generate.sv" 1102..1108
+  %2 = extract %1, 0 : i1 loc "params_generate.sv" 1102..1108
   %3 = replicate %2, 4 : i4 loc "params_generate.sv" 1099..1110
   %4 = const 0x2 : i2 loc "params_generate.sv" 653..654
-  %5 = slice %0, 0 : i1 loc "params_generate.sv" 766..770
-  %6 = slice %1, 0 : i1 loc "params_generate.sv" 773..783
+  %5 = extract %0, 0 : i1 loc "params_generate.sv" 766..770
+  %6 = extract %1, 0 : i1 loc "params_generate.sv" 773..783
   %7 = xor %5, %6 : i1 loc "params_generate.sv" 766..783
-  %8 = slice %0, 1 : i1 loc "params_generate.sv" 766..770
-  %9 = slice %1, 1 : i1 loc "params_generate.sv" 773..783
+  %8 = extract %0, 1 : i1 loc "params_generate.sv" 766..770
+  %9 = extract %1, 1 : i1 loc "params_generate.sv" 773..783
   %10 = xor %8, %9 : i1 loc "params_generate.sv" 766..783
-  %11 = slice %0, 2 : i1 loc "params_generate.sv" 766..770
-  %12 = slice %1, 2 : i1 loc "params_generate.sv" 773..783
+  %11 = extract %0, 2 : i1 loc "params_generate.sv" 766..770
+  %12 = extract %1, 2 : i1 loc "params_generate.sv" 773..783
   %13 = xor %11, %12 : i1 loc "params_generate.sv" 766..783
-  %14 = slice %0, 3 : i1 loc "params_generate.sv" 766..770
-  %15 = slice %1, 0 : i1 loc "params_generate.sv" 773..783
+  %14 = extract %0, 3 : i1 loc "params_generate.sv" 766..770
+  %15 = extract %1, 0 : i1 loc "params_generate.sv" 773..783
   %16 = xor %14, %15 : i1 loc "params_generate.sv" 766..783
   output "y" %0 loc "params_generate.sv" 345..346
   %17 = concat %16, %13, %10, %7 : i4 loc "params_generate.sv" 373..374

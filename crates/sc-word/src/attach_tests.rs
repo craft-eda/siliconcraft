@@ -302,8 +302,8 @@ fn a_wire_that_logic_reads_is_wrd0123() {
 }
 
 #[test]
-fn a_slice_that_reads_other_bits_is_not_a_read_of_the_wire() {
-    // The wire covers bits 0..2 of the 4-bit driver output; a slice of bits 2..4 is logic that
+fn an_extract_that_reads_other_bits_is_not_a_read_of_the_wire() {
+    // The wire covers bits 0..2 of the 4-bit driver output; an extract of bits 2..4 is logic that
     // reads other bits.
     let mut ir = WordIr::new();
     let (pad, drv) = cells(&mut ir);
@@ -336,7 +336,7 @@ fn a_slice_that_reads_other_bits_is_not_a_read_of_the_wire() {
     let hi = ir
         .add_op(
             top,
-            OpSpec::Slice {
+            OpSpec::Extract {
                 a: o,
                 low: 2,
                 width: 2,
@@ -360,7 +360,7 @@ fn a_slice_that_reads_other_bits_is_not_a_read_of_the_wire() {
     let lo = ir
         .add_op(
             top,
-            OpSpec::Slice {
+            OpSpec::Extract {
                 a: o,
                 low: 1,
                 width: 2,
@@ -665,7 +665,7 @@ fn flattening_merges_the_wires_through_the_inout_ports_of_a_child() {
 }
 
 #[test]
-fn flattening_follows_slices_bit_by_bit() {
+fn flattening_follows_extracts_bit_by_bit() {
     // `top.lo` (2 bits) is bits 0..2 and `top.hi` (2 bits) is bits 2..4 of the inout `p`.
     let mut ir = WordIr::new();
     let (pad, _) = cells(&mut ir);
@@ -751,7 +751,7 @@ fn load_model(bad_operand: bool) -> (WordIr, WModuleId, OpId) {
         a
     } else {
         let d = ir
-            .add_op(top, OpSpec::DontCare { width: 4 }, None, None)
+            .add_op(top, OpSpec::Undef { width: 4 }, None, None)
             .unwrap();
         val(&ir, d)
     };
@@ -834,7 +834,7 @@ fn a_load_with_an_operand_from_the_graph_is_wrd0129() {
     assert_eq!(got[0].0, "WRD0129");
     assert_eq!(
         got[0].1,
-        "u_adc.ai is a load on the wire \"io\" of module \"top\": it must be an input of a cell, with a `dontcare` operand"
+        "u_adc.ai is a load on the wire \"io\" of module \"top\": it must be an input of a cell, with an `undef` operand"
     );
 }
 
@@ -856,7 +856,7 @@ fn a_load_on_an_instance_of_a_module_with_a_body_is_wrd0129() {
     let top = ir.add_module("top").unwrap();
     ir.add_inout(top, "io", 4).unwrap();
     let d = ir
-        .add_op(top, OpSpec::DontCare { width: 4 }, None, None)
+        .add_op(top, OpSpec::Undef { width: 4 }, None, None)
         .unwrap();
     let dv = val(&ir, d);
     let u = ir

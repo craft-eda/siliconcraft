@@ -6,10 +6,10 @@ module "arrays" {
   %3 = input "raddr" : i2 loc "arrays.sv" 248..253
   %4 = input "wdata" : i8 loc "arrays.sv" 278..283
   %5 = concat %99, %98, %97, %96 : i32 loc "arrays.sv" 759..762
-  %6 = slice %5, 0 : i8 loc "arrays.sv" 759..769
-  %7 = slice %5, 8 : i8 loc "arrays.sv" 759..769
-  %8 = slice %5, 16 : i8 loc "arrays.sv" 759..769
-  %9 = slice %5, 24 : i8 loc "arrays.sv" 759..769
+  %6 = extract %5, 0 : i8 loc "arrays.sv" 759..769
+  %7 = extract %5, 8 : i8 loc "arrays.sv" 759..769
+  %8 = extract %5, 16 : i8 loc "arrays.sv" 759..769
+  %9 = extract %5, 24 : i8 loc "arrays.sv" 759..769
   %10 = const 0x0 : i2 loc "arrays.sv" 759..769
   %11 = icmp eq %3, %10 : i1 loc "arrays.sv" 759..769
   %12 = sext %11 : i8 loc "arrays.sv" 759..769
@@ -32,15 +32,15 @@ module "arrays" {
   %29 = const 0x3 : i8 loc "arrays.sv" 492..496
   %30 = const 0x4 : i8 loc "arrays.sv" 498..502
   %31 = concat %30, %29, %28, %27 : i32 loc "arrays.sv" 478..503
-  %32 = slice %31, 0 : i8 loc "arrays.sv" 791..794
-  %33 = slice %31, 8 : i8 loc "arrays.sv" 791..794
-  %34 = slice %31, 16 : i8 loc "arrays.sv" 791..794
-  %35 = slice %31, 24 : i8 loc "arrays.sv" 791..794
+  %32 = extract %31, 0 : i8 loc "arrays.sv" 791..794
+  %33 = extract %31, 8 : i8 loc "arrays.sv" 791..794
+  %34 = extract %31, 16 : i8 loc "arrays.sv" 791..794
+  %35 = extract %31, 24 : i8 loc "arrays.sv" 791..794
   %36 = concat %35, %34, %33, %32 : i32 loc "arrays.sv" 791..794
-  %37 = slice %36, 0 : i8 loc "arrays.sv" 791..801
-  %38 = slice %36, 8 : i8 loc "arrays.sv" 791..801
-  %39 = slice %36, 16 : i8 loc "arrays.sv" 791..801
-  %40 = slice %36, 24 : i8 loc "arrays.sv" 791..801
+  %37 = extract %36, 0 : i8 loc "arrays.sv" 791..801
+  %38 = extract %36, 8 : i8 loc "arrays.sv" 791..801
+  %39 = extract %36, 16 : i8 loc "arrays.sv" 791..801
+  %40 = extract %36, 24 : i8 loc "arrays.sv" 791..801
   %41 = const 0x0 : i2 loc "arrays.sv" 791..801
   %42 = icmp eq %3, %41 : i1 loc "arrays.sv" 791..801
   %43 = sext %42 : i8 loc "arrays.sv" 791..801
@@ -64,7 +64,7 @@ module "arrays" {
   %61 = concat %60, %104, %103 : i8 loc "arrays.sv" 831..865
   %62 = xor %59, %61 : i8 loc "arrays.sv" 791..865
   %63 = zext %2 : i34 loc "arrays.sv" 608..618
-  %64 = slice %63, 2 : i32 loc "arrays.sv" 608..627
+  %64 = extract %63, 2 : i32 loc "arrays.sv" 608..627
   %65 = const 0x0 : i32 loc "arrays.sv" 608..627
   %66 = icmp eq %64, %65 : i1 loc "arrays.sv" 608..627
   %67 = const 0x0 : i2 loc "arrays.sv" 608..627
@@ -83,9 +83,9 @@ module "arrays" {
   %80 = and %1, %72 : i1 loc "arrays.sv" 600..628
   %81 = and %1, %75 : i1 loc "arrays.sv" 600..628
   %82 = and %1, %78 : i1 loc "arrays.sv" 600..628
-  %83 = slice %4, 0 : i4 loc "arrays.sv" 647..657
-  %84 = slice %4, 4 : i4 loc "arrays.sv" 677..687
-  %85 = slice %4, 0 : i4 loc "arrays.sv" 711..721
+  %83 = extract %4, 0 : i4 loc "arrays.sv" 647..657
+  %84 = extract %4, 4 : i4 loc "arrays.sv" 677..687
+  %85 = extract %4, 0 : i4 loc "arrays.sv" 711..721
   %86 = concat %1, %85 : i5 loc "arrays.sv" 704..733
   %87 = mux %79, %4, %96 : i8 loc "arrays.sv" 565..740
   %88 = reg "mem[0][7:0]" %0, %87 : i8 loc "arrays.sv" 565..740
@@ -96,15 +96,15 @@ module "arrays" {
   %93 = mux %82, %4, %99 : i8 loc "arrays.sv" 565..740
   %94 = reg "mem[3][7:0]" %0, %93 : i8 loc "arrays.sv" 565..740
   %95 = concat %94, %92, %90, %88 : i32 loc "arrays.sv" 565..740
-  %96 = slice %95, 0 : i8 loc "arrays.sv" 565..740
-  %97 = slice %95, 8 : i8 loc "arrays.sv" 565..740
-  %98 = slice %95, 16 : i8 loc "arrays.sv" 565..740
-  %99 = slice %95, 24 : i8 loc "arrays.sv" 565..740
+  %96 = extract %95, 0 : i8 loc "arrays.sv" 565..740
+  %97 = extract %95, 8 : i8 loc "arrays.sv" 565..740
+  %98 = extract %95, 16 : i8 loc "arrays.sv" 565..740
+  %99 = extract %95, 24 : i8 loc "arrays.sv" 565..740
   %100 = reg "grid[0][0][3:0]" %0, %83 : i4 loc "arrays.sv" 565..740
   %101 = reg "grid[1][1][3:0]" %0, %84 : i4 loc "arrays.sv" 565..740
   %102 = reg "ents[0].valid,ents[0].tag[3:0]" %0, %86 : i5 loc "arrays.sv" 565..740
-  %103 = slice %102, 0 : i4 loc "arrays.sv" 565..740
-  %104 = slice %102, 4 : i1 loc "arrays.sv" 565..740
+  %103 = extract %102, 0 : i4 loc "arrays.sv" 565..740
+  %104 = extract %102, 4 : i1 loc "arrays.sv" 565..740
   output "rdata" %26 loc "arrays.sv" 308..313
   output "init_sel" %62 loc "arrays.sv" 338..346
 }

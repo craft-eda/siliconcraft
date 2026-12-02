@@ -99,7 +99,7 @@ impl Printer<'_> {
             OpKind::Const => {
                 let _ = write!(out, " {}", hex(ir.const_bits(op).words()));
             }
-            OpKind::DontCare => {}
+            OpKind::Undef => {}
             OpKind::WritePort => {
                 let _ = write!(out, " {} prio {}", self.list(&args), attr[0]);
             }
@@ -122,7 +122,7 @@ impl Printer<'_> {
                 let mark = if ir.is_array_read(op) { "array " } else { "" };
                 let _ = write!(out, " {mark}{}", self.list(&args));
             }
-            OpKind::Slice | OpKind::Replicate => {
+            OpKind::Extract | OpKind::Replicate => {
                 let _ = write!(out, " {}, {}", self.arg(&args, 0), attr[0]);
             }
             OpKind::Reg => self.reg(&args, attr[0], out),

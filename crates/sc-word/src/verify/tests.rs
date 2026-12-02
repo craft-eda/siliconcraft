@@ -885,7 +885,7 @@ fn library_instance_in_loop_is_wrd0104() {
 fn tagged(ir: &mut WordIr, m: WModuleId, r: u32) -> OpId {
     ir.add_op(
         m,
-        OpSpec::DontCare { width: 1 },
+        OpSpec::Undef { width: 1 },
         Some(DpRegionId::new(r)),
         None,
     )
@@ -1542,7 +1542,7 @@ pub(crate) fn build(modules: &[Vec<Step>]) -> WordIr {
                         [(x >> 4) as usize % 4],
                     args: &[a, b],
                 },
-                3 => OpSpec::Slice {
+                3 => OpSpec::Extract {
                     a,
                     low: x % wa,
                     width: 1 + (x >> 8) % (wa - x % wa),
@@ -1662,7 +1662,7 @@ pub(crate) fn build(modules: &[Vec<Step>]) -> WordIr {
                     count: 1 + x % 3,
                 },
                 15 => OpSpec::Tristate { en: one, data: a },
-                16 => OpSpec::DontCare { width: 1 + x % 40 },
+                16 => OpSpec::Undef { width: 1 + x % 40 },
                 _ => {
                     if let Some(op) = killable.pop()
                         && ir.kill_op(op).is_ok()

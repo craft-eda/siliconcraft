@@ -1,12 +1,12 @@
 sc.word 1
 module "gen_names" {
   %0 = input "a" : i4 loc "gen_names.sv" 298..299
-  %1 = slice %0, 0 : i1 loc "gen_names.sv" 435..439
-  %2 = slice %0, 1 : i1 loc "gen_names.sv" 435..439
-  %3 = slice %0, 2 : i1 loc "gen_names.sv" 535..541
-  %4 = slice %0, 3 : i1 loc "gen_names.sv" 535..541
-  %5 = slice %0, 0 : i1 loc "gen_names.sv" 615..619
-  %6 = slice %0, 1 : i1 loc "gen_names.sv" 695..699
+  %1 = extract %0, 0 : i1 loc "gen_names.sv" 435..439
+  %2 = extract %0, 1 : i1 loc "gen_names.sv" 435..439
+  %3 = extract %0, 2 : i1 loc "gen_names.sv" 535..541
+  %4 = extract %0, 3 : i1 loc "gen_names.sv" 535..541
+  %5 = extract %0, 0 : i1 loc "gen_names.sv" 615..619
+  %6 = extract %0, 1 : i1 loc "gen_names.sv" 695..699
   %7 = concat %4, %3, %2, %1 : i4 loc "gen_names.sv" 324..325
   output "y" %7 loc "gen_names.sv" 324..325
 }

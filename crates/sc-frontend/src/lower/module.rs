@@ -1402,7 +1402,7 @@ fn drive_parts(
         } else {
             add(
                 cx,
-                OpSpec::Slice {
+                OpSpec::Extract {
                     a: value,
                     low: pos,
                     width: *w,
@@ -1434,7 +1434,7 @@ fn drive_parts(
             } => {
                 let inside = add(
                     cx,
-                    OpSpec::Slice {
+                    OpSpec::Extract {
                         a: part,
                         low: *skip,
                         width: *width,
@@ -1499,7 +1499,7 @@ fn instance(
         if is_load(k) {
             // A load takes its bits from the wire: its operand is a placeholder.
             for w in &port.widths {
-                args.push(add(cx, OpSpec::DontCare { width: *w }, span)?);
+                args.push(add(cx, OpSpec::Undef { width: *w }, span)?);
             }
             continue;
         }
@@ -1526,7 +1526,7 @@ fn instance(
                 } else {
                     add(
                         cx,
-                        OpSpec::Slice {
+                        OpSpec::Extract {
                             a: v,
                             low,
                             width: *w,
@@ -1552,7 +1552,7 @@ fn instance(
                     })),
                 );
             for w in &port.widths {
-                args.push(add(cx, OpSpec::DontCare { width: *w }, span)?);
+                args.push(add(cx, OpSpec::Undef { width: *w }, span)?);
             }
         }
     }

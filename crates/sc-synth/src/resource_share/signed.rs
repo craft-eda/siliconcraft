@@ -125,7 +125,7 @@ fn apply(ir: &mut WordIr, m: WModuleId, plan: &[Rewrite]) -> Result<u32, Diagnos
                 }
                 let s = ir.add_op(
                     m,
-                    OpSpec::Slice {
+                    OpSpec::Extract {
                         a: v,
                         low: w - 1,
                         width: 1,

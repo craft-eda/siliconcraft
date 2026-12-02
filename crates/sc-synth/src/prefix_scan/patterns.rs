@@ -243,7 +243,7 @@ impl View<'_> {
                 && s.kind == PatternKind::Neg
                 && s.x == plain
             {
-                let sign = self.producer(sel, OpKind::Slice).is_some_and(|sl| {
+                let sign = self.producer(sel, OpKind::Extract).is_some_and(|sl| {
                     self.ir.op_args(sl)[0] == plain
                         && self.ir.op_attr(sl)[0] + 1 == self.ir.value_width(plain)
                 });

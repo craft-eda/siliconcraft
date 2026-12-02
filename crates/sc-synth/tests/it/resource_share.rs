@@ -1,7 +1,7 @@
 //! Sharing of mutually exclusive operators (`resource_share`): one test for each decision of
 //! the activation walk, one for each op kind that shares, one for each check that keeps a share
 //! sound, and the marks. Each share is exhaustive at widths 1 to 4 against the reference
-//! evaluator (each `dontcare` an input shared by its readers) and proved by SAT on the lowered
+//! evaluator (each `undef` an input shared by its readers) and proved by SAT on the lowered
 //! circuits at wider widths (see `common/word_oracle.rs`).
 
 #![allow(
@@ -469,7 +469,7 @@ fn a_value_read_by_a_clock_gate_is_always_active() {
     observed_never_shares(|b, x, s| {
         let clk = b.input("clk", 1);
         let te = b.input("te", 1);
-        let en = b.op(OpSpec::Slice {
+        let en = b.op(OpSpec::Extract {
             a: x,
             low: 0,
             width: 1,

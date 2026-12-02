@@ -10,11 +10,11 @@ module "pad_cell" {
 module "padring" {
   %0 = input "oe_i" : i2 loc "inout_padring.sv" 547..551
   %1 = input "out_i" : i2 loc "inout_padring.sv" 574..579
-  %2 = slice %0, 0 : i1 loc "inout_padring.sv" 752..759
-  %3 = slice %1, 0 : i1 loc "inout_padring.sv" 776..784
+  %2 = extract %0, 0 : i1 loc "inout_padring.sv" 752..759
+  %3 = extract %1, 0 : i1 loc "inout_padring.sv" 776..784
   %4 = inst "pad_cell" "g_pad[0].u_pad" (%2, %3) : i1 loc "inout_padring.sv" 730..841
-  %5 = slice %0, 1 : i1 loc "inout_padring.sv" 752..759
-  %6 = slice %1, 1 : i1 loc "inout_padring.sv" 776..784
+  %5 = extract %0, 1 : i1 loc "inout_padring.sv" 752..759
+  %6 = extract %1, 1 : i1 loc "inout_padring.sv" 776..784
   %7 = inst "pad_cell" "g_pad[1].u_pad" (%5, %6) : i1 loc "inout_padring.sv" 730..841
   %8 = concat %7, %4 : i2 loc "inout_padring.sv" 602..606
   output "in_o" %8 loc "inout_padring.sv" 602..606

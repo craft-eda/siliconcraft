@@ -22,11 +22,11 @@ module "top" {
 # CHECK-NEXT:   output "o1" %4
 # CHECK-NEXT:   output "o2" %7
 # CHECK-NEXT:   output "o3" %8
-# CHECK-NEXT:   %1 = slice %0, 1 : i2
+# CHECK-NEXT:   %1 = extract %0, 1 : i2
 # CHECK-NEXT:   %2 = const 0x0 : i1
 # CHECK-NEXT:   %3 = concat %2, %1 : i3
 # CHECK-NEXT:   %4 = sext %1 : i3
-# CHECK-NEXT:   %5 = slice %0, 2 : i1
+# CHECK-NEXT:   %5 = extract %0, 2 : i1
 # CHECK-NEXT:   %6 = const 0x0 : i2
 # CHECK-NEXT:   %7 = concat %6, %5 : i3
 # CHECK-NEXT:   %8 = replicate %5, 3 : i3

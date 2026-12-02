@@ -13,7 +13,7 @@
 //!   ([`sc_word::array_get_folds`]); a variable index, an index past the last element and every
 //!   other array op stay. The arrays that no one reads any more are removed. The other rules see
 //!   the array ops as opaque values, as they see the ports of a memory.
-//! - Free values. Every rule is an equality on the Word semantics except `dontcare_arm`, which
+//! - Free values. Every rule is an equality on the Word semantics except `undef_arm`, which
 //!   resolves a free value that only one select reads to the other arm: a refinement.
 //! - Order. A plan adds its ops at the end of the module, so after the plans every op is put
 //!   after the combinational ops it reads by [`WordIr::reorder_module`] (new IDs; the orders are found in parallel,

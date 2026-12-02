@@ -287,7 +287,7 @@ fn pattern_module(kind: PatternKind, width: u32) -> Result<WordIr, Diagnostic> {
             f: x,
         })?,
         PatternKind::Abs => {
-            let s = mk(OpSpec::Slice {
+            let s = mk(OpSpec::Extract {
                 a: x,
                 low: width.saturating_sub(1),
                 width: 1,

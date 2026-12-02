@@ -23,8 +23,8 @@ pub(super) fn nary(ir: &mut WordIr, m: WModuleId, kind: OpKind, args: &[ValueId]
     add(ir, m, OpSpec::Nary { kind, args })
 }
 
-pub(super) fn slice(ir: &mut WordIr, m: WModuleId, a: ValueId, low: u32) -> ValueId {
-    add(ir, m, OpSpec::Slice { a, low, width: 1 })
+pub(super) fn extract(ir: &mut WordIr, m: WModuleId, a: ValueId, low: u32) -> ValueId {
+    add(ir, m, OpSpec::Extract { a, low, width: 1 })
 }
 
 /// A module with input `x` (2 bits, field `hi` is bit 1, field `lo` is bit 0) and output `y`
@@ -39,9 +39,9 @@ pub(super) fn callee(ir: &mut WordIr, name: &str, real: bool) -> WModuleId {
             width: 2,
         },
     );
-    let lo = slice(ir, c, x, 0);
+    let lo = extract(ir, c, x, 0);
     let hi = if real {
-        let h = slice(ir, c, x, 1);
+        let h = extract(ir, c, x, 1);
         nary(ir, c, OpKind::Xor, &[lo, h])
     } else {
         lo
@@ -83,13 +83,13 @@ pub(super) fn ring(ir: &mut WordIr, c: WModuleId, n: usize) -> WModuleId {
         };
         let inst = ir.add_op(m, spec, None, None).unwrap();
         let y = val(ir, inst);
-        let hi = slice(ir, m, y, 1);
+        let hi = extract(ir, m, y, 1);
         x = nary(ir, m, OpKind::Concat, &[hi, a]);
         feed.push(x);
     }
     // The first instance reads the last field.
     let cat = ir.value_op(first);
-    let back = slice_of_last(ir, m, &feed);
+    let back = extract_of_last(ir, m, &feed);
     ir.set_arg(cat, 0, back).unwrap();
     add(
         ir,
@@ -102,9 +102,9 @@ pub(super) fn ring(ir: &mut WordIr, c: WModuleId, n: usize) -> WModuleId {
     m
 }
 
-fn slice_of_last(ir: &mut WordIr, m: WModuleId, feed: &[ValueId]) -> ValueId {
+fn extract_of_last(ir: &mut WordIr, m: WModuleId, feed: &[ValueId]) -> ValueId {
     let last = *feed.last().unwrap();
-    slice(ir, m, last, 1)
+    extract(ir, m, last, 1)
 }
 
 /// The cycle diagnostics of the whole IR, and whether the word graph of any module has a cycle.
@@ -160,7 +160,7 @@ fn a_field_that_reaches_itself_through_an_instance_is_a_cycle() {
         msgs[0].starts_with("combinational cycle in top: "),
         "{msgs:?}"
     );
-    // The cycle passes the instance, the slice of its output and the concatenation.
+    // The cycle passes the instance, the extract of its output and the concatenation.
     let ops = msgs[0].split(": ").nth(1).unwrap().split(", ").count();
     assert!(ops >= 3, "{msgs:?}");
 }
@@ -215,7 +215,7 @@ fn an_op_that_mixes_bits_keeps_the_cycle() {
             width: 2,
         },
     );
-    let lo = slice(&mut ir, c, x, 0);
+    let lo = extract(&mut ir, c, x, 0);
     let sum = nary(&mut ir, c, OpKind::Add, &[lo, lo]);
     let zero = Bits::from_u64(1, 0).unwrap();
     let z = add(&mut ir, c, OpSpec::Const(&zero));
@@ -244,7 +244,7 @@ fn an_op_that_mixes_bits_keeps_the_cycle() {
         },
     );
     let sum = nary(&mut ir, c, OpKind::Add, &[x, x]);
-    let hi = slice(&mut ir, c, sum, 1);
+    let hi = extract(&mut ir, c, sum, 1);
     let z = add(&mut ir, c, OpSpec::Const(&zero));
     let y = nary(&mut ir, c, OpKind::Concat, &[hi, z]);
     add(
@@ -276,7 +276,7 @@ fn two_way(z_reads: u32, s_drives: u32) -> usize {
             width: 2,
         },
     );
-    let r = slice(&mut ir, z, z_in, z_reads);
+    let r = extract(&mut ir, z, z_in, z_reads);
     let empty = nary(&mut ir, z, OpKind::Not, &[r]);
     let c0 = add(&mut ir, z, OpSpec::Const(&zero));
     let z_out = nary(&mut ir, z, OpKind::Concat, &[empty, c0]);
@@ -298,7 +298,7 @@ fn two_way(z_reads: u32, s_drives: u32) -> usize {
             width: 2,
         },
     );
-    let e = slice(&mut ir, s, s_in, 1);
+    let e = extract(&mut ir, s, s_in, 1);
     let c0 = add(&mut ir, s, OpSpec::Const(&zero));
     let parts = if s_drives == 1 { [e, c0] } else { [c0, e] };
     let s_out = nary(&mut ir, s, OpKind::Concat, &parts);
@@ -383,7 +383,7 @@ fn an_arbiter_like_port_where_every_output_reads_every_input_stays_a_loop() {
             width: 2,
         },
     );
-    let (x0, x1) = (slice(&mut ir, c, x, 0), slice(&mut ir, c, x, 1));
+    let (x0, x1) = (extract(&mut ir, c, x, 0), extract(&mut ir, c, x, 1));
     let any = nary(&mut ir, c, OpKind::Or, &[x0, x1]);
     let y = nary(&mut ir, c, OpKind::Concat, &[any, any]);
     add(

@@ -37,7 +37,7 @@ fn an_array_read_is_left_alone() {
     let r = b.op(OpSpec::OnehotMux { sel, data: &[x, y] });
     let op = b.ir.value_op(r);
     b.ir.set_array_read(op).unwrap();
-    let s = b.slice(r, 0, 1);
+    let s = b.extract(r, 0, 1);
     b.out("o", s);
     let (after, counts) = run(&b.ir);
     assert_eq!(counts.stats.total(), 0);
@@ -59,7 +59,7 @@ fn many_modules() -> WordIr {
         for i in 0..(4 + 30 * k) {
             let s = b.n2(OpKind::Add, x, y);
             let p = b.n2(OpKind::Mul, s, y);
-            let t = b.slice(p, 0, 3 + i % 4);
+            let t = b.extract(p, 0, 3 + i % 4);
             let c = b.cmp(Pred::Ult, t, t);
             b.out(&format!("o{i}"), t);
             b.out(&format!("c{i}"), c);
@@ -110,7 +110,7 @@ fn the_pass_runs_through_the_runner_and_its_self_check() {
 fn the_facts_off_pass_only_narrows_guarded_divisions() {
     let (b, _, _) = module(4, &|b, o| {
         let r = b.n2(OpKind::Add, o.a, o.b);
-        vec![b.slice(r, 0, 2)]
+        vec![b.extract(r, 0, 2)]
     })
     .unwrap();
     let opts = NarrowOpts::default();

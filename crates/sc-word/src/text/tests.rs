@@ -41,7 +41,7 @@ module "ops" {
   %2 = input "s" : i1
   %3 = input "c" : i4
   %4 = const 0x5 : i8
-  %5 = dontcare : i8
+  %5 = undef : i8
   %6 = add %0, %1, %4 : i8 #0 loc "ops.sv" 10..20
   %7 = sub %0, %1 : i8
   %8 = mul %0, %1 : i8
@@ -70,7 +70,7 @@ module "ops" {
   %31 = shl %0, %1 : i8
   %32 = shru %0, %1 : i8
   %33 = shrs %0, %1 : i8
-  %34 = slice %0, 2 : i4
+  %34 = extract %0, 2 : i4
   %35 = concat %3, %3 : i8
   %36 = replicate %3, 3 : i12
   %37 = zext %3 : i8
@@ -93,8 +93,8 @@ module "ops" {
 const INSTS: &str = r#"sc.word 1
 module "multi" {
   %0 = input "a" : i8
-  %1 = slice %0, 0 : i4
-  %2 = slice %0, 4 : i4
+  %1 = extract %0, 0 : i4
+  %2 = extract %0, 4 : i4
   output "lo" %1
   output "hi" %2
   output "all" %0
@@ -819,7 +819,7 @@ fn only_the_canonical_form_is_accepted() {
             "no leading zeros",
         ),
         (
-            module("  %0 = input \"a\" : i8\n  %1 = slice %0, 02 : i4\n"),
+            module("  %0 = input \"a\" : i8\n  %1 = extract %0, 02 : i4\n"),
             "02",
             "no leading zeros",
         ),
@@ -1102,7 +1102,7 @@ fn verifier_spans_name_the_source_file_not_the_text() {
 fn a_word_cycle_without_an_instance_is_wrd0104_also_when_no_bit_loops() {
     // %1 is the low nibble of %2 and %2 is {%1, %0}: bit by bit %1 is %0, but the word graph
     // of the module has a cycle and no instance is on it.
-    let text = "sc.word 1\nmodule \"m\" {\n  %0 = input \"a\" : i4\n  %1 = slice %2, 0 : i4\n  %2 = concat %1, %0 : i8\n  output \"y\" %2\n}\n";
+    let text = "sc.word 1\nmodule \"m\" {\n  %0 = input \"a\" : i4\n  %1 = extract %2, 0 : i4\n  %2 = concat %1, %0 : i8\n  output \"y\" %2\n}\n";
     let d = fails(text);
     assert_eq!(d.len(), 1, "{d:?}");
     assert_eq!(d[0].code().as_str(), "WRD0104");

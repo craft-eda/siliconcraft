@@ -60,7 +60,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Dirty frontier | The vertices of the timing graph whose inputs changed since their values were computed. The readers of the timer propagate from it, level by level, only as far as they need. | `sc_timing::incr` |
 | Dirty set | The database records (IDs) and die regions changed by a journal group, or the flag `netlist` for a bulk transaction that may have changed any of them. Incremental engines and the renderer consume it. | `db::Dirty` |
 | Early stop | In an incremental update, a vertex whose new values equal the old ones bit for bit marks no neighbour, so the update ends where the change dies out. | `sc_timing::incr` |
-| Don't-care value | The result of `word.dontcare`: optimisation may pick any value, lowering picks the lowest-cost one, ties to 0. | `sc_word::OpKind::DontCare` |
+| Don't-care value | The result of `word.undef`: optimisation may pick any value, lowering picks the lowest-cost one, ties to 0. | `sc_word::OpKind::Undef` |
 | Epoch | The version number published by each commit. Snapshots are identified by epoch. | `db::Epoch` |
 | Event | A record in `events.jsonl`: a step start, a diagnostic or a step end, ordered by step, task key and sequence number. | `api::event::Event` |
 | Exception state | The part of a timer tag that says which timing exceptions a path is in and how far it is through their `-through` lists. Tags with different states never merge, so an exception applies exactly. | `sc_timing::prop::exc` |
@@ -179,7 +179,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Usable cell | A library cell that synthesis may choose: its Liberty `dont_use` flag is off and no pattern of `synth.dont_use` matches its name. | `sc_synth::usable` |
 | View | An immutable struct-of-arrays export of a snapshot, cut to what one kernel needs. | `kernel::View` |
 | Witness | A circuit that proves the safety properties of `model.aig` when the pinned certificate checker accepts it. A trace is the other kind of evidence: it shows a difference. | `sc_equiv_search::witness` |
-| Word IR | The word-level representation: ops after CIRCT semantics with signedness on the ops, `dontcare`, `tristate`, registers, latches and clock gates, with hierarchy kept. It has no memory op and no 4-state values. | `sc_word::WordIr` |
+| Word IR | The word-level representation: ops after CIRCT semantics with signedness on the ops, `undef`, `tristate`, registers, latches and clock gates, with hierarchy kept. It has no memory op and no 4-state values. | `sc_word::WordIr` |
 | Word IR golden | The frozen copy of the Word IR (`word.golden`) that `elaborate` sets with `word`, in the same transaction. No other command writes it, and every edit method refuses it. Later results are checked against it. | `sc_word::WORD_GOLDEN` |
 | Work unit | The counted amount of work used for budgets and cancellation instead of wall-clock time. | `kernel::Job::charge` |
 | Worker | An external binary that runs one job per process, such as slang, ABC, mockturtle or CaDiCaL. | `sc_worker` |

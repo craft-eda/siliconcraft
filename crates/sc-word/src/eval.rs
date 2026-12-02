@@ -3,7 +3,7 @@
 //!
 //! [`Evaluator`] evaluates the combinational ops of one module; [`eval_comb`] prepares one and
 //! runs it once. Every value carries a care mask: a care bit of 0 marks a don't-care bit,
-//! which `dontcare`, a division by zero, a `onehot_mux` whose select is not one-hot and a
+//! which `undef`, a division by zero, a `onehot_mux` whose select is not one-hot and a
 //! `tristate` that is off produce, and which reaches the result bits it can change,
 //! conservatively per op. [`refines`] is the one comparison of two values. The evaluator does
 //! not cross instances and holds no state: module inputs and the results of `reg`, `latch`,
@@ -61,7 +61,7 @@ impl Val {
 
     /// A value whose every bit is don't-care.
     #[must_use]
-    pub fn dont_care(width: u32) -> Val {
+    pub fn undef(width: u32) -> Val {
         Val {
             bits: Bits::zero(width),
             care: Bits::zero(width),
@@ -470,7 +470,7 @@ fn step<W: Word>(n: &Node, a: &[&V<W>]) -> V<W> {
     let wa = &n.wa;
     let m = W::mask(w);
     match n.kind {
-        OpKind::DontCare => V::unknown(),
+        OpKind::Undef => V::unknown(),
         // The same bits and care: a don't-care bit is one fixed value for every use of the
         // result, which the care mask cannot say (it holds no relation between two uses), so the
         // bit stays don't-care. A care bit of 0 makes no claim, and is sound.
@@ -559,7 +559,7 @@ fn step<W: Word>(n: &Node, a: &[&V<W>]) -> V<W> {
             None => unreachable!("an icmp is prepared with its predicate"),
         },
         OpKind::Shl | OpKind::ShrU | OpKind::ShrS => shift(n.kind, a[0], a[1], w),
-        OpKind::Slice => {
+        OpKind::Extract => {
             let low = n.attr[0];
             V {
                 b: a[0].b.shr(low).and(&m),

@@ -1,7 +1,7 @@
 //! Rules 10, 11 and 12 of the canonicalization (issue #1618): decoders, minimum and maximum,
 //! add and compare, and the lowering of shifts by a constant.
 //!
-//! - Rule 10, decoders. `slice(shl(1, x), i, 1)` is `eq(x, i)` (the shift of 1 by `x` has bit
+//! - Rule 10, decoders. `extract(shl(1, x), i, 1)` is `eq(x, i)` (the shift of 1 by `x` has bit
 //!   `i` set exactly when `x == i`, since `i` is below the width of the result). The shift
 //!   amount has the width of the shifted value; a decoder of a narrower index reads `zext(x)`,
 //!   and `eq_zext` makes the compare 0 for an `i` above its range. Every decoder output over `x` is then one `eq`, which value
@@ -60,11 +60,11 @@ pub enum FoldMutation {
     ArrayGetInjectAlwaysHit,
     /// `array_get`: an index past the last element wraps round, and so folds.
     ArrayGetWrapsIndex,
-    /// `array_get` of an `array_create`: a `dontcare` element is taken too, so its value has a
+    /// `array_get` of an `array_create`: an `undef` element is taken too, so its value has a
     /// second reader.
-    ArrayGetKeepsDontcare,
-    /// `array_get` of an `array_inject`: a `dontcare` injected value is taken too.
-    ArrayGetInjectKeepsDontcare,
+    ArrayGetKeepsUndef,
+    /// `array_get` of an `array_inject`: an `undef` injected value is taken too.
+    ArrayGetInjectKeepsUndef,
     /// `onehot_same`: the select of a group of equal entries is its first bit, not the `or`.
     OnehotSameFirst,
     /// `onehot_same`: the select need not be proved exclusive or total.
@@ -78,7 +78,7 @@ pub enum FoldMutation {
 pub enum FoldFlag {
     /// Rule 6: specialise the arms of a select under its condition.
     Arms,
-    /// Rule 10: `slice(shl(1, x), i, 1)` is `eq(x, i)`; shifts by a constant are bit moves.
+    /// Rule 10: `extract(shl(1, x), i, 1)` is `eq(x, i)`; shifts by a constant are bit moves.
     Decoders,
     /// Rule 11: one order of the operands of a minimum and a maximum.
     MinMax,
@@ -161,8 +161,8 @@ impl FoldGraph {
         (b.width() <= 64).then(|| (0..b.width()).fold(0u64, |v, i| v | u64::from(b.bit(i)) << i))
     }
 
-    /// Rule 10 on `slice(x, low, 1)`.
-    pub(super) fn decoder_slice(&mut self, x: u32, low: u32, w: u32) -> Option<(Rule, Out)> {
+    /// Rule 10 on `extract(x, low, 1)`.
+    pub(super) fn decoder_extract(&mut self, x: u32, low: u32, w: u32) -> Option<(Rule, Out)> {
         if !self.opts.has(FoldFlag::Decoders) || w != 1 || self.vk(x) != OpKind::Shl {
             return None;
         }
@@ -178,11 +178,11 @@ impl FoldGraph {
             index += 1;
         }
         if wx < 64 && index >= 1u64 << wx {
-            return Some((Rule::DecoderSlice, Out::Const(zeros(1))));
+            return Some((Rule::DecoderExtract, Out::Const(zeros(1))));
         }
         let k = self.konst(Bits::from_u64(wx, index).ok()?);
         Some((
-            Rule::DecoderSlice,
+            Rule::DecoderExtract,
             Out::Term(Term::icmp(Pred::Eq, amount, k)),
         ))
     }
@@ -244,7 +244,7 @@ impl FoldGraph {
             let carries = if w == 1 {
                 self.konst(zeros(1))
             } else {
-                let low = self.mk(Term::slice(t, 0, w - 1), None);
+                let low = self.mk(Term::extract(t, 0, w - 1), None);
                 let z = self.konst(zeros(1));
                 self.mk(Term::nary(OpKind::Concat, w, vec![low, z]), None)
             };
@@ -284,7 +284,7 @@ impl FoldGraph {
         let one = self
             .konst(Bits::from_u64(e, u64::from(!self.mutated(FoldMutation::AddUltNoOne))).ok()?);
         let sum = self.mk(Term::nary(OpKind::Add, e, vec![xe, ye, nc, one]), None);
-        Some((Rule::AddUltBorrow, Out::Term(Term::slice(sum, w, 1))))
+        Some((Rule::AddUltBorrow, Out::Term(Term::extract(sum, w, 1))))
     }
 
     /// Shifts by a constant as bit moves.
@@ -299,7 +299,7 @@ impl FoldGraph {
             return Some((
                 Rule::ShiftConst,
                 if signed {
-                    let sign = self.mk(Term::slice(a, w - 1, 1), None);
+                    let sign = self.mk(Term::extract(a, w - 1, 1), None);
                     Out::Term(Term::new(OpKind::Replicate, [w, 0], w, vec![sign]))
                 } else {
                     Out::Const(zeros(w))
@@ -310,7 +310,7 @@ impl FoldGraph {
         if self.mutated(FoldMutation::ShiftOff) && c + 1 < w {
             c += 1;
         }
-        let hi = self.mk(Term::slice(a, c, w - c), None);
+        let hi = self.mk(Term::extract(a, c, w - c), None);
         let out = if signed {
             Term::new(OpKind::Sext, [0, 0], w, vec![hi])
         } else {
@@ -361,13 +361,13 @@ impl FoldGraph {
                 let ea = self.mk(Term::new(ext, [0, 0], e, vec![a]), None);
                 let eb = self.mk(Term::new(ext, [0, 0], e, vec![b]), None);
                 let d = self.mk(Term::nary(OpKind::Sub, e, vec![ea, eb]), None);
-                let diff = self.mk(Term::slice(d, 0, w), None);
+                let diff = self.mk(Term::extract(d, 0, w), None);
                 let at = if self.mutated(FoldMutation::BorrowLow) {
                     w - 1
                 } else {
                     w
                 };
-                let borrow = self.mk(Term::slice(d, at, 1), None);
+                let borrow = self.mk(Term::extract(d, at, 1), None);
                 self.rep[n] = diff;
                 self.rep[ci] = borrow;
                 self.stats.fired[Rule::SubCompare as usize] += 1;

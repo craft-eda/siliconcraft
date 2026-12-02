@@ -31,7 +31,7 @@ macro_rules! fact_rules {
 }
 
 fact_rules! {
-    DontcareFree => "dontcare_free", "A `dontcare` has no facts: it is a free value shared by its readers (mutation: it is read as 0).";
+    UndefFree => "undef_free", "An `undef` has no facts: it is a free value shared by its readers (mutation: it is read as 0).";
     AddKnown => "add_known", "Known bits of a sum: the carry into each bit (mutation: the carry in is 1).";
     SubKnown => "sub_known", "Known bits of a difference: `a + !b + 1` (mutation: without the 1, so `a + !b`).";
     NegKnown => "neg_known", "Known bits of a negation: `0 - a` (mutation: `!a`).";
@@ -52,7 +52,7 @@ fact_rules! {
     ShrUKnown => "shru_known", "Known bits of `shru` (mutation: the fill is a known 1).";
     ShrSKnown => "shrs_known", "Known bits of `shrs` (mutation: the fill is a known 0).";
     ShiftRange => "shift_range", "Interval of a shift by a range of amounts (mutation: the amounts swapped).";
-    SliceKnown => "slice_known", "Known bits of a `slice` (mutation: one bit too high).";
+    ExtractKnown => "extract_known", "Known bits of an `extract` (mutation: one bit too high).";
     ConcatKnown => "concat_known", "Known bits of a `concat` (mutation: the operands swapped).";
     ReplicateKnown => "replicate_known", "Known bits of a `replicate` (mutation: one copy).";
     ZextKnown => "zext_known", "Known bits of a `zext` (mutation: the added bits are a known 1).";
@@ -64,7 +64,7 @@ fact_rules! {
     DemandShr => "demand_shr", "Demanded bits of `shru` and `shrs`: the bits from the lowest demanded one (mutation: one bit higher).";
     DemandAnd => "demand_and", "Demanded bits of `and` beside a constant (mutation: the bits that the constant clears).";
     DemandOr => "demand_or", "Demanded bits of `or` beside a constant (mutation: the bits that the constant sets).";
-    DemandSlice => "demand_slice", "Demanded bits of a `slice` (mutation: not shifted by the low bit).";
+    DemandExtract => "demand_extract", "Demanded bits of an `extract` (mutation: not shifted by the low bit).";
     DemandConcat => "demand_concat", "Demanded bits of a `concat` (mutation: the offsets swapped).";
     DemandExt => "demand_ext", "Demanded bits of `zext` and `sext`, with the sign bit for `sext` (mutation: no sign bit).";
     DemandReplicate => "demand_replicate", "Demanded bits of a `replicate` (mutation: the first copy only).";

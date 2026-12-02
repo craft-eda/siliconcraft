@@ -3,31 +3,31 @@ module "seq_names" {
   %0 = input "clk" : i1 loc "seq_names.sv" 246..249
   %1 = input "en" : i1 loc "seq_names.sv" 279..281
   %2 = input "d" : i8 loc "seq_names.sv" 311..312
-  %3 = slice %2, 0 : i4 loc "seq_names.sv" 529..535
-  %4 = slice %2, 4 : i4 loc "seq_names.sv" 559..565
-  %5 = slice %2, 0 : i4 loc "seq_names.sv" 582..588
-  %6 = slice %2, 4 : i4 loc "seq_names.sv" 613..619
-  %7 = slice %2, 0 : i4 loc "seq_names.sv" 636..642
-  %8 = slice %2, 4 : i4 loc "seq_names.sv" 668..674
-  %9 = slice %13, 0 : i4 loc "seq_names.sv" 484..845
+  %3 = extract %2, 0 : i4 loc "seq_names.sv" 529..535
+  %4 = extract %2, 4 : i4 loc "seq_names.sv" 559..565
+  %5 = extract %2, 0 : i4 loc "seq_names.sv" 582..588
+  %6 = extract %2, 4 : i4 loc "seq_names.sv" 613..619
+  %7 = extract %2, 0 : i4 loc "seq_names.sv" 636..642
+  %8 = extract %2, 4 : i4 loc "seq_names.sv" 668..674
+  %9 = extract %13, 0 : i4 loc "seq_names.sv" 484..845
   %10 = mux %1, %4, %9 : i4 loc "seq_names.sv" 484..845
   %11 = reg "q[3:0]" %0, %10 : i4 loc "seq_names.sv" 484..845
   %12 = reg "q[7:4]" %0, %3 : i4 loc "seq_names.sv" 484..845
   %13 = concat %12, %11 : i8 loc "seq_names.sv" 484..845
-  %14 = slice %18, 0 : i4 loc "seq_names.sv" 484..845
+  %14 = extract %18, 0 : i4 loc "seq_names.sv" 484..845
   %15 = mux %1, %6, %14 : i4 loc "seq_names.sv" 484..845
   %16 = reg "qa[4:7]" %0, %15 : i4 loc "seq_names.sv" 484..845
   %17 = reg "qa[0:3]" %0, %5 : i4 loc "seq_names.sv" 484..845
   %18 = concat %17, %16 : i8 loc "seq_names.sv" 484..845
   %19 = reg "qb[7:4]" %0, %7 : i4 loc "seq_names.sv" 484..845
-  %20 = slice %23, 4 : i4 loc "seq_names.sv" 484..845
+  %20 = extract %23, 4 : i4 loc "seq_names.sv" 484..845
   %21 = mux %1, %8, %20 : i4 loc "seq_names.sv" 484..845
   %22 = reg "qb[11:8]" %0, %21 : i4 loc "seq_names.sv" 484..845
   %23 = concat %22, %19 : i8 loc "seq_names.sv" 484..845
   %24 = concat %2, %2 : i16 loc "seq_names.sv" 484..845
   %25 = reg "qm[1:0][7:0]" %0, %24 : i16 loc "seq_names.sv" 484..845
   %26 = concat %2, %2 : i16 loc "seq_names.sv" 484..845
-  %27 = slice %30, 16 : i16 loc "seq_names.sv" 484..845
+  %27 = extract %30, 16 : i16 loc "seq_names.sv" 484..845
   %28 = mux %1, %26, %27 : i16 loc "seq_names.sv" 484..845
   %29 = reg "qm[3:2][7:0]" %0, %28 : i16 loc "seq_names.sv" 484..845
   %30 = concat %29, %25 : i32 loc "seq_names.sv" 484..845
@@ -38,10 +38,10 @@ module "seq_names" {
   %35 = mux %1, %33, %34 : i16 loc "seq_names.sv" 484..845
   %36 = reg "mem[3:2][7:0]" %0, %35 : i16 loc "seq_names.sv" 484..845
   %37 = concat %36, %32 : i32 loc "seq_names.sv" 484..845
-  %38 = slice %37, 0 : i8 loc "seq_names.sv" 484..845
-  %39 = slice %37, 8 : i8 loc "seq_names.sv" 484..845
-  %40 = slice %37, 16 : i8 loc "seq_names.sv" 484..845
-  %41 = slice %37, 24 : i8 loc "seq_names.sv" 484..845
+  %38 = extract %37, 0 : i8 loc "seq_names.sv" 484..845
+  %39 = extract %37, 8 : i8 loc "seq_names.sv" 484..845
+  %40 = extract %37, 16 : i8 loc "seq_names.sv" 484..845
+  %41 = extract %37, 24 : i8 loc "seq_names.sv" 484..845
   output "q" %13 loc "seq_names.sv" 342..343
   output "qa" %18 loc "seq_names.sv" 373..375
   output "qb" %23 loc "seq_names.sv" 405..407

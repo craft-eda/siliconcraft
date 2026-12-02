@@ -1,12 +1,12 @@
 sc.word 1
 module "iface_array2d_tx" {
   %0 = input "x" : i6 loc "iface_array2d.sv" 249..250
-  %1 = slice %0, 0 : i1 loc "iface_array2d.sv" 369..377
-  %2 = slice %0, 1 : i1 loc "iface_array2d.sv" 369..377
-  %3 = slice %0, 2 : i1 loc "iface_array2d.sv" 369..377
-  %4 = slice %0, 3 : i1 loc "iface_array2d.sv" 369..377
-  %5 = slice %0, 4 : i1 loc "iface_array2d.sv" 369..377
-  %6 = slice %0, 5 : i1 loc "iface_array2d.sv" 369..377
+  %1 = extract %0, 0 : i1 loc "iface_array2d.sv" 369..377
+  %2 = extract %0, 1 : i1 loc "iface_array2d.sv" 369..377
+  %3 = extract %0, 2 : i1 loc "iface_array2d.sv" 369..377
+  %4 = extract %0, 3 : i1 loc "iface_array2d.sv" 369..377
+  %5 = extract %0, 4 : i1 loc "iface_array2d.sv" 369..377
+  %6 = extract %0, 5 : i1 loc "iface_array2d.sv" 369..377
   output "p[0][0].v" %1 loc "iface_array2d.sv" 129..130
   output "p[0][1].v" %2 loc "iface_array2d.sv" 129..130
   output "p[0][2].v" %3 loc "iface_array2d.sv" 129..130

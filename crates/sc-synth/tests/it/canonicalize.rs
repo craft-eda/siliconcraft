@@ -1,7 +1,7 @@
 //! Canonicalization and folding of the Word IR (`canonicalize`): one unit test for each rule
 //! of `sc_word::fold` (a positive case, a negative case where it must not fire) and for the
 //! marks. Each case runs at widths 1 to 4 and at wider widths. At widths 1 to 4 it is exhaustive
-//! with the reference evaluator: each free value (a `dontcare`) is an input shared by its
+//! with the reference evaluator: each free value (an `undef`) is an input shared by its
 //! readers, and for every input and every choice on the rewritten side some choice on the
 //! original side gives the same outputs. At wider widths it is proved by SAT on the lowered
 //! circuits of the two sides with the free values as inputs, the original side with the choice
@@ -188,7 +188,7 @@ fn const_fold_folds_every_kind_of_op() {
         }
         v.push(b.cmp(Pred::Ult, x, y));
         v.push(b.cmp(Pred::Sge, x, y));
-        v.push(b.slice(x, 1, 1));
+        v.push(b.extract(x, 1, 1));
         v.push(b.n2(OpKind::Concat, x, y));
         v.push(b.op(OpSpec::Replicate { a: x, count: 2 }));
         v.push(b.ext(OpKind::Zext, x, w + 1));
@@ -481,75 +481,77 @@ fn shift_zero_is_the_operand_for_every_shift() {
 // ---- bit moves ---------------------------------------------------------------------------------
 
 unit_case!(
-    slice_full_is_the_operand,
-    a_partial_slice_stays,
-    Rule::SliceFull,
+    extract_full_is_the_operand,
+    a_partial_extract_stays,
+    Rule::ExtractFull,
     &[],
-    |b, o| vec![b.slice(o.a, 0, o.w)],
+    |b, o| vec![b.extract(o.a, 0, o.w)],
     |b, o| {
         if o.w < 2 {
             return vec![];
         }
-        vec![b.slice(o.a, 0, o.w - 1)]
+        vec![b.extract(o.a, 0, o.w - 1)]
     }
 );
 
 #[test]
-fn slice_of_slice_is_one_slice() {
-    let c = Case::pos(Rule::SliceOfSlice).from(3).left(&[OpKind::Slice]);
+fn extract_of_extract_is_one_extract() {
+    let c = Case::pos(Rule::ExtractOfExtract)
+        .from(3)
+        .left(&[OpKind::Extract]);
     check(&c, &|b, o| {
-        let x = b.slice(o.a, 1, o.w - 1);
-        vec![b.slice(x, 1, o.w - 2)]
+        let x = b.extract(o.a, 1, o.w - 1);
+        vec![b.extract(x, 1, o.w - 2)]
     });
-    let c = Case::neg(Rule::SliceOfSlice).from(2);
-    check(&c, &|b, o| vec![b.slice(o.a, 1, o.w - 1)]);
+    let c = Case::neg(Rule::ExtractOfExtract).from(2);
+    check(&c, &|b, o| vec![b.extract(o.a, 1, o.w - 1)]);
 }
 
 #[test]
-fn slice_of_concat_takes_the_part_or_a_smaller_concat() {
-    let c = Case::pos(Rule::SliceOfConcat).left(&[]);
+fn extract_of_concat_takes_the_part_or_a_smaller_concat() {
+    let c = Case::pos(Rule::ExtractOfConcat).left(&[]);
     check(&c, &|b, o| {
         let x = b.n2(OpKind::Concat, o.a, o.b);
-        vec![b.slice(x, 0, o.w), b.slice(x, o.w, o.w)]
+        vec![b.extract(x, 0, o.w), b.extract(x, o.w, o.w)]
     });
-    let c = Case::pos(Rule::SliceOfConcat).from(2);
+    let c = Case::pos(Rule::ExtractOfConcat).from(2);
     check(&c, &|b, o| {
         let x = b.n2(OpKind::Concat, o.a, o.b);
-        vec![b.slice(x, 1, o.w)]
+        vec![b.extract(x, 1, o.w)]
     });
-    let c = Case::neg(Rule::SliceOfConcat);
+    let c = Case::neg(Rule::ExtractOfConcat);
     check(&c, &|b, o| {
         let x = b.n2(OpKind::And, o.a, o.b);
-        vec![b.slice(x, 0, 1)]
+        vec![b.extract(x, 0, 1)]
     });
 }
 
 #[test]
-fn slice_of_zext_takes_the_operand_or_zero() {
-    let c = Case::pos(Rule::SliceOfZext);
+fn extract_of_zext_takes_the_operand_or_zero() {
+    let c = Case::pos(Rule::ExtractOfZext);
     check(&c, &|b, o| {
         let x = b.ext(OpKind::Zext, o.a, o.w + 3);
-        vec![b.slice(x, 0, o.w), b.slice(x, o.w, 3)]
+        vec![b.extract(x, 0, o.w), b.extract(x, o.w, 3)]
     });
-    // A slice over the edge of the operand has bits of both: not rewritten.
-    let c = Case::neg(Rule::SliceOfZext).left(&[OpKind::Slice, OpKind::Zext]);
+    // An extract over the edge of the operand has bits of both: not rewritten.
+    let c = Case::neg(Rule::ExtractOfZext).left(&[OpKind::Extract, OpKind::Zext]);
     check(&c, &|b, o| {
         let x = b.ext(OpKind::Zext, o.a, o.w + 3);
-        vec![b.slice(x, 0, o.w + 1)]
+        vec![b.extract(x, 0, o.w + 1)]
     });
 }
 
 #[test]
-fn slice_of_sext_takes_the_operand_or_the_sign() {
-    let c = Case::pos(Rule::SliceOfSext);
+fn extract_of_sext_takes_the_operand_or_the_sign() {
+    let c = Case::pos(Rule::ExtractOfSext);
     check(&c, &|b, o| {
         let x = b.ext(OpKind::Sext, o.a, o.w + 3);
-        vec![b.slice(x, 0, o.w), b.slice(x, o.w, 3)]
+        vec![b.extract(x, 0, o.w), b.extract(x, o.w, 3)]
     });
-    let c = Case::neg(Rule::SliceOfSext).left(&[OpKind::Slice, OpKind::Sext]);
+    let c = Case::neg(Rule::ExtractOfSext).left(&[OpKind::Extract, OpKind::Sext]);
     check(&c, &|b, o| {
         let x = b.ext(OpKind::Sext, o.a, o.w + 3);
-        vec![b.slice(x, 0, o.w + 1)]
+        vec![b.extract(x, 0, o.w + 1)]
     });
 }
 
@@ -565,25 +567,25 @@ fn concat_flatten_makes_one_concat() {
 }
 
 #[test]
-fn concat_adjacent_joins_slices_of_one_value() {
+fn concat_adjacent_joins_extracts_of_one_value() {
     let c = Case::pos(Rule::ConcatAdjacent).from(2).left(&[]);
     check(&c, &|b, o| {
-        let hi = b.slice(o.a, 1, o.w - 1);
-        let lo = b.slice(o.a, 0, 1);
+        let hi = b.extract(o.a, 1, o.w - 1);
+        let lo = b.extract(o.a, 0, 1);
         vec![b.n2(OpKind::Concat, hi, lo)]
     });
     // The low part first is a rotation, not a join.
     let c = Case::neg(Rule::ConcatAdjacent).from(2);
     check(&c, &|b, o| {
-        let lo = b.slice(o.a, 0, 1);
-        let hi = b.slice(o.a, 1, o.w - 1);
+        let lo = b.extract(o.a, 0, 1);
+        let hi = b.extract(o.a, 1, o.w - 1);
         vec![b.n2(OpKind::Concat, lo, hi)]
     });
-    // Slices of two values are not one.
+    // Extracts of two values are not one.
     let c = Case::neg(Rule::ConcatAdjacent).from(2);
     check(&c, &|b, o| {
-        let hi = b.slice(o.a, 1, o.w - 1);
-        let lo = b.slice(o.b, 0, 1);
+        let hi = b.extract(o.a, 1, o.w - 1);
+        let lo = b.extract(o.b, 0, 1);
         vec![b.n2(OpKind::Concat, hi, lo)]
     });
 }
@@ -690,18 +692,18 @@ fn mux_nested_takes_the_arm_of_the_inner_select() {
     });
     // Another select inside: both stay.
     let c =
-        Case::neg(Rule::MuxNested).left(&[OpKind::Mux, OpKind::Mux, OpKind::Slice, OpKind::Xor]);
+        Case::neg(Rule::MuxNested).left(&[OpKind::Mux, OpKind::Mux, OpKind::Extract, OpKind::Xor]);
     check(&c, &|b, o| {
         let x = b.n2(OpKind::Xor, o.a, o.b);
-        let s0 = b.slice(o.t, 0, 1);
+        let s0 = b.extract(o.t, 0, 1);
         let inner = b.mux(s0, o.a, o.b);
         vec![b.mux(o.s, inner, x)]
     });
 }
 
 #[test]
-fn dontcare_arm_takes_the_other_arm_when_only_the_select_reads_it() {
-    let c = Case::pos(Rule::DontcareArm).left(&[]);
+fn undef_arm_takes_the_other_arm_when_only_the_select_reads_it() {
+    let c = Case::pos(Rule::UndefArm).left(&[]);
     check_matched(
         &c,
         &|b, o| {
@@ -714,10 +716,10 @@ fn dontcare_arm_takes_the_other_arm_when_only_the_select_reads_it() {
 }
 
 #[test]
-fn dontcare_arm_needs_the_dontcare_to_have_one_reader() {
+fn undef_arm_needs_the_undef_to_have_one_reader() {
     // The free value is shared by its readers: taking it to be `a` for the select would change
     // what the second reader sees.
-    let c = Case::neg(Rule::DontcareArm);
+    let c = Case::neg(Rule::UndefArm);
     check(&c, &|b, o| {
         let d = b.dc(o.w);
         vec![b.mux(o.s, d, o.a), b.n2(OpKind::Xor, d, o.b)]
@@ -830,7 +832,7 @@ fn onehot_same_needs_an_exclusive_select_and_equal_entries() {
     // The raw conditions of a `unique`: an overlap is `undef`, and stays so.
     let c = Case::neg(Rule::OnehotSame);
     check(&c, &|b, o| {
-        let t0 = b.op(OpSpec::Slice {
+        let t0 = b.op(OpSpec::Extract {
             a: o.t,
             low: 0,
             width: 1,
@@ -901,7 +903,7 @@ fn onehot_pair_is_a_mux_on_two_values_under_a_total_decode() {
 fn onehot_pair_needs_complementary_selects() {
     let c = Case::neg(Rule::OnehotPair);
     check(&c, &|b, o| {
-        let t0 = b.op(OpSpec::Slice {
+        let t0 = b.op(OpSpec::Extract {
             a: o.t,
             low: 0,
             width: 1,
@@ -1207,7 +1209,7 @@ fn a_tagged_op_that_loses_its_readers_stays() {
 
 #[test]
 fn rules_do_not_see_through_a_tagged_op() {
-    // `slice(concat)` of a tagged concat is left alone.
+    // `extract(concat)` of a tagged concat is left alone.
     let mut b = B::new();
     let a = b.input("a", 4);
     let c = b.input("b", 4);
@@ -1223,10 +1225,10 @@ fn rules_do_not_see_through_a_tagged_op() {
         )
         .unwrap();
     let x = value(&b.ir, op);
-    let y = b.slice(x, 0, 4);
+    let y = b.extract(x, 0, 4);
     b.out("y", y);
     let (after, counts) = run(&b.ir);
-    assert_eq!(counts.stats.count(Rule::SliceOfConcat), 0);
+    assert_eq!(counts.stats.count(Rule::ExtractOfConcat), 0);
     assert!(after.content_eq(&b.ir));
 }
 
@@ -1269,7 +1271,7 @@ fn busy() -> WordIr {
     let l = b.cmp(Pred::Ult, m, c);
     let o = b.n2(OpKind::Or, e, l);
     let cat = b.n2(OpKind::Concat, a, c);
-    let sl = b.slice(cat, 3, 6);
+    let sl = b.extract(cat, 3, 6);
     b.out("g", g);
     b.out("o", o);
     b.out("sl", sl);
@@ -1295,7 +1297,7 @@ fn a_value_on_a_word_cycle_and_its_readers_are_left_alone() {
     let i = b.input("i", 1);
     let z = b.k(1, 0);
     let w = b.n2(OpKind::Concat, z, i);
-    let l = b.slice(w, 0, 1);
+    let l = b.extract(w, 0, 1);
     let n = b.n1(OpKind::Not, l);
     b.ir.set_arg(b.ir.value_op(w), 0, n).unwrap();
     let dn = b.n1(OpKind::Not, n);
@@ -1308,7 +1310,7 @@ fn a_value_on_a_word_cycle_and_its_readers_are_left_alone() {
     assert!(counts.stats.cyclic >= 4, "{}", counts.stats.cyclic);
     assert_eq!(counts.stats.count(Rule::OrZero), 1);
     assert_eq!(counts.stats.count(Rule::DoubleNot), 0);
-    for k in [OpKind::Concat, OpKind::Slice, OpKind::Not] {
+    for k in [OpKind::Concat, OpKind::Extract, OpKind::Not] {
         assert!(kinds(&after).contains(&k), "{k:?}");
     }
 }
@@ -1411,7 +1413,7 @@ fn an_op_that_a_fold_made_unread_goes_with_the_new_op_it_was_replaced_by() {
         let c = b.input("b", w);
         // A new op of another width comes first, so a stray reference to the first new op shows.
         let cat = b.n2(OpKind::Concat, a, c);
-        let part = b.slice(cat, 1, w);
+        let part = b.extract(cat, 1, w);
         let g = b.cmp(Pred::Uge, a, c);
         let z = b.k(1, 0);
         let y = b.n2(OpKind::And, g, z);
@@ -1449,7 +1451,7 @@ fn assert_operands_precede(ir: &WordIr, what: &str) {
                         | OpKind::ClockGate
                         | OpKind::Inst
                         | OpKind::Input
-                        | OpKind::DontCare
+                        | OpKind::Undef
                 ) {
                     assert!(pos[&a.raw()] < i, "{what}: {op} reads {a} of a later op");
                 }

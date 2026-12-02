@@ -6,13 +6,13 @@ module "inv1" {
 }
 module "instance_array" {
   %0 = input "a" : i4 loc "instance_array.sv" 137..138
-  %1 = slice %0, 0 : i1 loc "instance_array.sv" 187..188
+  %1 = extract %0, 0 : i1 loc "instance_array.sv" 187..188
   %2 = inst "inv1" "u[0]" (%1) : i1 loc "instance_array.sv" 175..197
-  %3 = slice %0, 1 : i1 loc "instance_array.sv" 187..188
+  %3 = extract %0, 1 : i1 loc "instance_array.sv" 187..188
   %4 = inst "inv1" "u[1]" (%3) : i1 loc "instance_array.sv" 175..197
-  %5 = slice %0, 2 : i1 loc "instance_array.sv" 187..188
+  %5 = extract %0, 2 : i1 loc "instance_array.sv" 187..188
   %6 = inst "inv1" "u[2]" (%5) : i1 loc "instance_array.sv" 175..197
-  %7 = slice %0, 3 : i1 loc "instance_array.sv" 187..188
+  %7 = extract %0, 3 : i1 loc "instance_array.sv" 187..188
   %8 = inst "inv1" "u[3]" (%7) : i1 loc "instance_array.sv" 175..197
   %9 = concat %8, %6, %4, %2 : i4 loc "instance_array.sv" 163..164
   output "y" %9 loc "instance_array.sv" 163..164

@@ -4,7 +4,7 @@
 //! lists them. This pass reads each module into a graph, narrows it and applies the plan.
 //!
 //! - Facts. Known bits and an unsigned interval of each value, and the bits that some reader
-//!   demands. A fact holds for every choice of the free values, so a `dontcare`, a division by
+//!   demands. A fact holds for every choice of the free values, so an `undef`, a division by
 //!   zero and a `onehot_mux` that may not be one-hot are unknown. Registers, ports and instance
 //!   outputs are unknown.
 //! - Off. With `facts` off only the dividends of guarded divisions are narrowed (the

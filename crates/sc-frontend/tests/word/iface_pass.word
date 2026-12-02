@@ -2,7 +2,7 @@ sc.word 1
 module "iface_pass_leaf" {
   %0 = input "p.q" : i4 loc "iface_pass.sv" 345..346
   %1 = input "x" : i8 loc "iface_pass.sv" 623..624
-  %2 = slice %1, 0 : i4 loc "iface_pass.sv" 643..660
+  %2 = extract %1, 0 : i4 loc "iface_pass.sv" 643..660
   output "p.d" %2 loc "iface_pass.sv" 326..327
 }
 module "iface_pass_mid" {
@@ -14,7 +14,7 @@ module "iface_pass_mid" {
 module "iface_pass_leaf__1" {
   %0 = input "p.q" : i6 loc "iface_pass.sv" 345..346
   %1 = input "x" : i8 loc "iface_pass.sv" 623..624
-  %2 = slice %1, 0 : i6 loc "iface_pass.sv" 643..660
+  %2 = extract %1, 0 : i6 loc "iface_pass.sv" 643..660
   output "p.d" %2 loc "iface_pass.sv" 326..327
 }
 module "iface_pass_mid__1" {

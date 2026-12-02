@@ -1,7 +1,7 @@
 //! The bit view of one module: the bit-level circuit that the Word IR ops compute, built
 //! read-only on the one logic network of the workspace, [`sc_logic::Xag`], for the scan analysis.
 //!
-//! The ops that move or combine bits (`const`, `and`, `or`, `xor`, `not`, `slice`, `concat`,
+//! The ops that move or combine bits (`const`, `and`, `or`, `xor`, `not`, `extract`, `concat`,
 //! `replicate`, `zext`, `sext`, `mux`) are expanded bit by bit; every other result (ports, state,
 //! instance outputs, arithmetic, compares, shifts, `onehot_mux`) is one input of the network per
 //! bit. The network hashes its gates and folds constants, so a duplicate in the Word IR is one
@@ -141,7 +141,7 @@ fn expanded(k: OpKind) -> bool {
             | OpKind::Or
             | OpKind::Xor
             | OpKind::Not
-            | OpKind::Slice
+            | OpKind::Extract
             | OpKind::Concat
             | OpKind::Replicate
             | OpKind::Zext
@@ -228,7 +228,7 @@ impl Builder<'_> {
             }
             k @ (OpKind::And | OpKind::Or | OpKind::Xor) => self.fold(k, &args),
             OpKind::Not => self.bits_of(args[0]).into_iter().map(Sig::not).collect(),
-            OpKind::Slice => {
+            OpKind::Extract => {
                 let low = ir.op_attr(op)[0] as usize;
                 self.bits_of(args[0])[low..low + w as usize].to_vec()
             }

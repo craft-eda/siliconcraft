@@ -43,7 +43,7 @@ pub const CONSTRUCTS: &[Construct] = sc_api::construct_table! {
     Error("directive", "The protect pragma directives need an encryption tool."; "pragma protect directive");
     Error("directive", "The protect pragma keywords need an encryption tool."; "pragma protect keyword");
     Supported("type", "2-state integral type; no x or z."; "bit", "byte", "shortint", "int", "longint");
-    Supported("type", "4-state integral type; x reads become word.dontcare."; "logic", "reg", "integer");
+    Supported("type", "4-state integral type; x reads become word.undef."; "logic", "reg", "integer");
     Supported("type", "The time type is a 64-bit unsigned 4-state integral type."; "time");
     Supported("type", "Signedness keyword of an integral type."; "signed", "unsigned");
     Error("type", "Real values are not in the Word IR."; "real", "shortreal", "realtime");
@@ -98,8 +98,8 @@ pub const CONSTRUCTS: &[Construct] = sc_api::construct_table! {
     Supported("declaration", "A subroutine declared automatic has fresh variables at each call."; "automatic");
     Error("declaration", "A static variable of a subroutine with an initial value, or of a structure type whose members have initial values (7.2.2): the value is set once, not at each call (IEEE 1800-2023 13.3.2). A static variable without one lowers with its subroutine, or is RTL0258 when a call reads it before writing it."; "static");
     Supported("expression", "Sized, unsized and based integer literals, with underscores."; "integer literal");
-    Supported("expression", "Unbased unsized literals fill the width of the context; x becomes word.dontcare."; "unbased unsized literal");
-    Supported("expression", "A literal with x bits lowers those bits to word.dontcare."; "literal with x bits");
+    Supported("expression", "Unbased unsized literals fill the width of the context; x becomes word.undef."; "unbased unsized literal");
+    Supported("expression", "A literal with x bits lowers those bits to word.undef."; "literal with x bits");
     Supported("expression", "A z value is lowered only as the idle arm of a tri-state driver; any other z value is RTL0201."; "literal with z bits");
     Error("expression", "Real values are not in the Word IR."; "real literal");
     Error("expression", "A time literal is a real value; not in the Word IR."; "time literal");
@@ -114,7 +114,7 @@ pub const CONSTRUCTS: &[Construct] = sc_api::construct_table! {
     Supported("expression", "Binary and unary operators of the arithmetic group; signed and unsigned forms are separate ops."; "+", "-", "*", "/", "%", "unary +", "unary -");
     Supported("expression", "A non-constant exponent is lowered only as 2 ** e with an unsigned e (to shl); any other base is an error."; "**");
     Supported("expression", "Signed and unsigned compares are separate ops."; "<", "<=", ">", ">=");
-    Supported("expression", "An x or z operand bit gives a dontcare result; only ==? masks bits."; "==", "!=");
+    Supported("expression", "An x or z operand bit gives an undef result; only ==? masks bits."; "==", "!=");
     Error("expression", "Case equality compares x and z bits; simulation only, no 4-state data in the Word IR."; "===", "!==");
     Supported("expression", "Wildcard equality with a constant right side."; "==?", "!=?");
     Supported("expression", "Logical operators on the truth value of a vector."; "!", "&&", "||");

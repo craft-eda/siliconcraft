@@ -135,7 +135,7 @@ enum Shape {
     Mirrored,
     /// As `And` with only the lower bound `o > 2`, under which `c - o` can wrap.
     LowerOnly,
-    /// As `And` with the guard and the difference reading `o` through two `slice` ops of the
+    /// As `And` with the guard and the difference reading `o` through two `extract` ops of the
     /// same bits, as the frontend writes two reads of one field.
     TwoReads,
     /// As `TwoReads` with the difference reading other bits than the guard.
@@ -154,9 +154,9 @@ const SHAPES: [Shape; 9] = [
     Shape::OtherBits,
 ];
 
-fn slice(ir: &mut WordIr, m: WModuleId, a: ValueId, low: u32, width: u32) -> ValueId {
+fn extract(ir: &mut WordIr, m: WModuleId, a: ValueId, low: u32, width: u32) -> ValueId {
     let op = ir
-        .add_op(m, OpSpec::Slice { a, low, width }, None, None)
+        .add_op(m, OpSpec::Extract { a, low, width }, None, None)
         .unwrap();
     value(ir, op)
 }
@@ -168,7 +168,7 @@ fn guarded(w: u32, c: u64, kind: OpKind, shape: Shape) -> (WordIr, [ValueId; 3],
     let mut ir = WordIr::new();
     let m = ir.add_module("top").unwrap();
     let p = input(&mut ir, m, "p", w + 2);
-    let o = slice(&mut ir, m, p, 1, w);
+    let o = extract(&mut ir, m, p, 1, w);
     let s = input(&mut ir, m, "s", w);
     let x = input(&mut ir, m, "x", w);
     let k = konst(&mut ir, m, w, c);
@@ -191,8 +191,8 @@ fn guarded(w: u32, c: u64, kind: OpKind, shape: Shape) -> (WordIr, [ValueId; 3],
         }
     };
     let od = match shape {
-        Shape::TwoReads => slice(&mut ir, m, p, 1, w),
-        Shape::OtherBits => slice(&mut ir, m, p, 2, w),
+        Shape::TwoReads => extract(&mut ir, m, p, 1, w),
+        Shape::OtherBits => extract(&mut ir, m, p, 2, w),
         _ => o,
     };
     let d = nary(&mut ir, m, OpKind::Sub, &[k, od]);
@@ -236,7 +236,7 @@ fn narrowed(ir: &WordIr) -> (WordIr, NarrowCounts) {
 }
 
 /// The dividend of `div` in `ir` as (zero extension source width), if it is
-/// `zext(slice(_, 0, k))`, or `Some(0)` for the constant 0.
+/// `zext(extract(_, 0, k))`, or `Some(0)` for the constant 0.
 fn narrow_width(ir: &WordIr, _before: OpId) -> Option<u32> {
     // The pass makes a new division op (the fixtures have one), so it is found by its kind.
     let div = ir
@@ -256,7 +256,8 @@ fn narrow_width(ir: &WordIr, _before: OpId) -> Option<u32> {
         OpKind::Zext => {
             let s = ir.op_args(op)[0];
             let sop = ir.value_op(s);
-            (ir.op_kind(sop) == OpKind::Slice && ir.op_attr(sop)[0] == 0).then(|| ir.value_width(s))
+            (ir.op_kind(sop) == OpKind::Extract && ir.op_attr(sop)[0] == 0)
+                .then(|| ir.value_width(s))
         }
         _ => None,
     }
@@ -401,12 +402,12 @@ fn several_divisions_and_dont_care_bits_narrow_exactly() {
     let m = ir.add_module("top").unwrap();
     let p = input(&mut ir, m, "p", w + 2);
     let s = input(&mut ir, m, "s", w);
-    let o = slice(&mut ir, m, p, 1, w);
+    let o = extract(&mut ir, m, p, 1, w);
     let dc = ir
-        .add_op(m, OpSpec::DontCare { width: 1 }, None, None)
+        .add_op(m, OpSpec::Undef { width: 1 }, None, None)
         .unwrap();
     let dc = value(&ir, dc);
-    let low = slice(&mut ir, m, p, 0, w - 1);
+    let low = extract(&mut ir, m, p, 0, w - 1);
     let half = nary(&mut ir, m, OpKind::Concat, &[dc, low]);
     let zero = konst(&mut ir, m, w, 0);
     let mut conds = Vec::new();

@@ -1640,11 +1640,11 @@ fn for_loop_unrolls() {
     assert_eq!(
         text(&l),
         "sc.word 1\nmodule \"t\" {\n  %0 = input \"a\" : i8\n  %1 = input \"cin\" : i1\n  \
-         %2 = slice %0, 0 : i1\n  %3 = xor %1, %2 : i1\n  %4 = slice %0, 1 : i1\n  \
-         %5 = xor %3, %4 : i1\n  %6 = slice %0, 2 : i1\n  %7 = xor %5, %6 : i1\n  \
-         %8 = slice %0, 3 : i1\n  %9 = xor %7, %8 : i1\n  %10 = slice %0, 4 : i1\n  \
-         %11 = xor %9, %10 : i1\n  %12 = slice %0, 5 : i1\n  %13 = xor %11, %12 : i1\n  \
-         %14 = slice %0, 6 : i1\n  %15 = xor %13, %14 : i1\n  %16 = slice %0, 7 : i1\n  \
+         %2 = extract %0, 0 : i1\n  %3 = xor %1, %2 : i1\n  %4 = extract %0, 1 : i1\n  \
+         %5 = xor %3, %4 : i1\n  %6 = extract %0, 2 : i1\n  %7 = xor %5, %6 : i1\n  \
+         %8 = extract %0, 3 : i1\n  %9 = xor %7, %8 : i1\n  %10 = extract %0, 4 : i1\n  \
+         %11 = xor %9, %10 : i1\n  %12 = extract %0, 5 : i1\n  %13 = xor %11, %12 : i1\n  \
+         %14 = extract %0, 6 : i1\n  %15 = xor %13, %14 : i1\n  %16 = extract %0, 7 : i1\n  \
          %17 = xor %15, %16 : i1\n  %18 = concat %17, %15, %13, %11, %9, %7, %5, %3, %1 : i9\n  \
          output \"y\" %18\n}\n"
     );
@@ -2561,7 +2561,7 @@ fn a_field_assigned_on_one_branch_only_stays_rtl0210() {
 #[test]
 fn a_field_next_to_a_written_field_is_read_through_the_slice() {
     // c = '{P: 3, N: 5}; c.P = a; the loop bound c.N: the write splits the value of c, and the
-    // part that holds N is a slice of the constant at bit 8.
+    // part that holds N is an extract of the constant at bit 8.
     let ex = struct_module(|m, t, v| {
         let (a, y) = (v[0], v[3]);
         let c = m.var("c", VarKind::Local, t.st);
@@ -5288,7 +5288,7 @@ fn case_inside_range_with_x_or_z_bound_never_matches() {
             xz,
         );
         let l = lowered(&ex);
-        assert_eq!(count(&l, OpKind::DontCare), 0, "{}", text(&l));
+        assert_eq!(count(&l, OpKind::Undef), 0, "{}", text(&l));
         for a in 0..16u128 {
             assert_eq!(run(&l, &[("a", a)])["y"], 0, "a={a} {xz:?}");
         }
@@ -5856,7 +5856,7 @@ fn pin_entry(out: &mut String, name: &str, ex: &Exchange) {
 /// `scaling`. A change of the state that does not change the IR leaves this digest as it is.
 /// When the lowering changes on purpose, write the text with `SC_DUMP=<file>`, review the diff
 /// and put the new digest here.
-const DIGEST: &str = "ed4d758d5ccaf958cceb811812947f90f49595fcbb1d43a66ac034f2704b816d";
+const DIGEST: &str = "657762a7084fbfbd40781e984ac1969c682594c57aa759b08442224a6c9d6f10";
 
 #[test]
 fn state_propagation_keeps_the_ir() {

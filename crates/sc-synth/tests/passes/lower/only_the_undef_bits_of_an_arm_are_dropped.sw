@@ -4,11 +4,11 @@ module "top" {
   %0 = input "s" : i1
   %1 = input "a" : i2
   %2 = input "b" : i4
-  %3 = dontcare : i2
+  %3 = undef : i2
   %4 = concat %1, %3 : i4
   %5 = mux %0, %4, %2 : i4
-  %6 = dontcare : i6
-  %7 = slice %6, 1 : i4
+  %6 = undef : i6
+  %7 = extract %6, 1 : i4
   %8 = mux %0, %2, %7 : i4
   output "y" %5
   output "y2" %8

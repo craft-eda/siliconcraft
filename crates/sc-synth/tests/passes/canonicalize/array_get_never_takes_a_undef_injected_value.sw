@@ -1,10 +1,10 @@
 # RUN: word(canonicalize)
-# MUTATE: fold.array_get_inject_keeps_dontcare
+# MUTATE: fold.array_get_inject_keeps_undef
 sc.word 1
 module "top" {
   %0 = input "a" : i2
   %1 = input "b" : i2
-  %2 = dontcare : i2
+  %2 = undef : i2
   %3 = const 0x1 : i1
   %4 = array_create %0, %1 : !array<2 x i2>
   %5 = array_inject %4, %3, %2 : !array<2 x i2>
@@ -17,7 +17,7 @@ module "top" {
 # CHECK-NEXT: module "top" {
 # CHECK-NEXT:   %0 = input "a" : i2
 # CHECK-NEXT:   %1 = input "b" : i2
-# CHECK-NEXT:   %2 = dontcare : i2
+# CHECK-NEXT:   %2 = undef : i2
 # CHECK-NEXT:   %3 = const 0x1 : i1
 # CHECK-NEXT:   %4 = array_create %0, %1 : !array<2 x i2>
 # CHECK-NEXT:   %5 = array_inject %4, %3, %2 : !array<2 x i2>

@@ -3,14 +3,14 @@
 //! A vector form such as `assign c[8:1] = g | (p & c[7:0]);` reads bits of `c` that its own
 //! `or` writes, so the word-level graph has a cycle, although each bit of `c` depends on the
 //! bit below it only. [`split_cycles`] finds the strongly connected sets of the bitwise ops
-//! (`and`, `or`, `xor`, `not`, `mux`, `onehot_mux` (per bit over its data operands, with every bit of its select), `slice`, `concat`, `replicate`, `zext`, `sext`, and a shift
+//! (`and`, `or`, `xor`, `not`, `mux`, `onehot_mux` (per bit over its data operands, with every bit of its select), `extract`, `concat`, `replicate`, `zext`, `sext`, and a shift
 //! by a constant) of a module
 //! and rewrites each set bit by bit: a bit of a bitwise op is a one-bit op of the same bits of
-//! its operands, and a bit of a `slice`, `concat`, `replicate`, extension or shift by a constant is the
+//! its operands, and a bit of an `extract`, `concat`, `replicate`, extension or shift by a constant is the
 //! bit it selects, with no op. A set that nothing outside it reads is dead and is killed. A set
 //! whose results have more than [`MAX_SPLIT_BITS`] bits together is not split (note `RTL0233`).
 //! A bit of a `mux` whose two data bits are the same signal (the same one-bit value, or bits
-//! of one source seen through `slice`, `concat` and muxes whose two data bits are the same
+//! of one source seen through `extract`, `concat` and muxes whose two data bits are the same
 //! signal) is that signal and does not read the select: the merge of a guarded write muxes a whole register, and the fields that the
 //! write leaves alone are equal in both arms.
 //! If the bit-level graph still has a cycle, the set is left as it is and
@@ -46,7 +46,7 @@ fn bitwise(ir: &WordIr, op: OpId) -> bool {
         | OpKind::Not
         | OpKind::Mux
         | OpKind::OnehotMux
-        | OpKind::Slice
+        | OpKind::Extract
         | OpKind::Concat
         | OpKind::Replicate
         | OpKind::Zext
@@ -70,7 +70,7 @@ fn opaque(ir: &WordIr, op: OpId) -> bool {
             OpKind::Input
                 | OpKind::Output
                 | OpKind::Const
-                | OpKind::DontCare
+                | OpKind::Undef
                 | OpKind::Reg
                 | OpKind::Latch
                 | OpKind::ClockGate
@@ -185,7 +185,7 @@ struct BitOps {
     roots: BTreeMap<(u32, u32), (u32, u32)>,
 }
 
-/// The signal that bit `j` of `v` is, as a (value, bit) that is not made by a `slice`, a
+/// The signal that bit `j` of `v` is, as a (value, bit) that is not made by an `extract`, a
 /// `concat` or a `mux` whose two data bits are the same signal. `cache` holds the answers, and
 /// a bit is its own signal while its sources are being worked out, so a bit that depends on
 /// itself ends the walk as its own signal (the answer is then a different signal, never a
@@ -201,7 +201,7 @@ pub(super) fn root_bit(
         let op = ir.value_op(v);
         let args = ir.op_args(op);
         match ir.op_kind(op) {
-            OpKind::Slice => vec![(args[0], ir.op_attr(op)[0] + j)],
+            OpKind::Extract => vec![(args[0], ir.op_attr(op)[0] + j)],
             OpKind::Concat => {
                 // The first operand is the most significant.
                 let mut rest = j;
@@ -334,14 +334,14 @@ impl BitOps {
                         continue;
                     }
                     if !in_set.contains(&op.raw()) {
-                        // A value that is not in the set is a boundary: its bit is a slice.
+                        // A value that is not in the set is a boundary: its bit is an extract.
                         let b = if cx.ir.value_width(v) == 1 {
                             v
                         } else {
                             let sp = span_of(cx, op);
                             let b = make(
                                 cx,
-                                OpSpec::Slice {
+                                OpSpec::Extract {
                                     a: v,
                                     low: j,
                                     width: 1,
@@ -359,7 +359,9 @@ impl BitOps {
                     let args = cx.ir.op_args(op);
                     let wa = |cx: &Cx<'_>, i: usize| cx.ir.value_width(args[i]);
                     match cx.ir.op_kind(op) {
-                        OpKind::Slice => steps.push(Step::Enter(args[0], cx.ir.op_attr(op)[0] + j)),
+                        OpKind::Extract => {
+                            steps.push(Step::Enter(args[0], cx.ir.op_attr(op)[0] + j));
+                        }
                         OpKind::Concat => {
                             let mut offset = j;
                             for i in (0..args.len()).rev() {
@@ -441,7 +443,7 @@ impl BitOps {
                         let sp = span_of(cx, cx.ir.value_op(v));
                         let b = make(
                             cx,
-                            OpSpec::Slice {
+                            OpSpec::Extract {
                                 a: v,
                                 low: j,
                                 width: 1,
@@ -462,7 +464,7 @@ impl BitOps {
                     let at = |me: &BitOps, a: ValueId, b: u32| me.memo.get(&(a.raw(), b)).copied();
                     let kind = cx.ir.op_kind(op);
                     let value = match kind {
-                        OpKind::Slice => at(self, args[0], cx.ir.op_attr(op)[0] + j),
+                        OpKind::Extract => at(self, args[0], cx.ir.op_attr(op)[0] + j),
                         OpKind::Concat => {
                             let mut offset = j;
                             let mut found = None;
