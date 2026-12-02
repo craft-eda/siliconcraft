@@ -34,9 +34,19 @@
 //!   tri-state pins. Their drivers are checked out as local literals too.
 //! - the table of the gates by local operands ([`crate::hash`]).
 //!
-//! An XOR row whose operands carry an odd number of complements stays an opaque node of the
-//! session (readers keep the literal they have); it is not put in the table, and a change of its
-//! operands keeps its parity at commit.
+//! An XOR row has no parity in the session: its operands are uncomplemented. A row of the IR
+//! whose operands carry an odd number of complements is normalised at open. The session value of
+//! an XOR `X` is the XOR of the session values of its operands, so it is the value of the row
+//! complemented by `odd(X) = raw(X) ^ odd(op0) ^ odd(op1)` (`raw` is the parity of the
+//! complements of the row, `odd` of an operand that is not an XOR is 0). The open computes it
+//! for every XOR when any row has a raw parity, by a parallel memoised walk (an explicit stack
+//! and two bits of state for each node; a path longer than the number of XOR nodes is a loop,
+//! `BIT0101`). Every AND operand and slot driver that names an odd XOR is complemented (an AND
+//! pair that names the same node twice is sorted again), a self-flip `(X, !X)` is journalled for
+//! each odd XOR, and the rows with a raw parity and the rows and slots that changed are written
+//! at commit in normal form. An XOR row that reads an odd XOR needs no change: the complement
+//! goes into its own parity. Odd rows stay legal in the IR (`BitIr::replace_uses` may make one);
+//! the next open normalises them.
 //!
 //! Every role entry of the arithmetic regions of the module is one reference on the local node
 //! that holds it ([`BitBody::pinned`]): an edit-sized sorted list of (local id, count), built at
@@ -63,11 +73,13 @@
 //! translation of the operands to local literals (written in place into `ops`, one part for each
 //! block), the search for the slots (the ports, registers, cells, instances and tri-states cut in
 //! ranges of 1,024 objects, joined in the order of the ranges), the translation of the slot
-//! drivers, the joins of the leaf, flip and tie lists (offsets are prefix sums of the lengths of
+//! drivers, the joins of the leaf, odd row and tie lists (offsets are prefix sums of the lengths of
 //! the blocks), the hashing (in shards) and the reader lists (a bucket sort by range of readers,
 //! stable in the order of the gates) run in tasks. Serial parts, each small against the work
 //! around it: the lists of tasks (one entry for each block), the joins of lists whose length is
-//! the number of rows with equal operands (`ties`, `flips`: edit-sized), the role references
+//! the number of rows with equal operands (`ties`: edit-sized), the self-flip loop (one lookup
+//! in the role references for each odd XOR) and the copy of the list of rows with a raw parity
+//! (`raw_odd`, joined for the commit), the role references
 //! (one lookup for each role entry, a few for each arithmetic region), the reader lists
 //! (`Vec<FanList>`) are joined from the ranges by a move, and the table of the duplicates is
 //! sorted once. The levels and phases that `BitNet` computes after the open are serial, and
@@ -82,9 +94,11 @@
 //! while they live (4 bytes for
 //! each row in the span of the module, at most `4 n + 1024` entries, or two copies of the 8 byte
 //! pairs while its buckets are cut), the slots while they are joined (twice 16 bytes each) and,
-//! for each running thread, the lists of one block of 16,384 rows (leaves, registers, flips and
-//! ties, at most 16,384 entries each) and one range of 1,024 objects: the peak is the IR, the
-//! session and threads times that unit. Measured on a random AIG of 400000 gates, live (fixed
+//! for each running thread, the lists of one block of 16,384 rows (leaves, registers, odd rows and
+//! ties, at most 16,384 entries each) and one range of 1,024 objects, and, when a row has a raw
+//! parity, the parity array (2 bits for each id) and for each thread the stack of the walk (up
+//! to the longest path of XORs): the peak is the IR, the session and threads times that unit
+//! (plus those stacks). Measured on a random AIG of 400000 gates, live (fixed
 //! mmap threshold, so freed blocks go back): 52.7 MB serial, 51.7 MB on 1 thread and 53.2 MB on
 //! 8; the glibc default (a mmap threshold that grows, an arena for each thread) keeps freed
 //! blocks between runs and reads as 3 to 7 times that.
@@ -471,8 +485,9 @@ pub struct Opened {
     pub duplicates: Vec<(u32, u32)>,
     /// The gates whose operands are the same node (`x & x`, `x & x` with both complemented,
     /// `x ^ x`), as (local id, local literal that it is equal to), in id order. An XOR is the
-    /// constant 0, or the constant 1 when its operands had an odd number of complements. They
-    /// are not in the table; replace them with that literal.
+    /// constant 0 (the session value of `x ^ x`; a raw parity of the row is in the complement
+    /// of its readers, see the module doc). They are not in the table; replace them with that
+    /// literal.
     pub ties: Vec<(u32, u32)>,
 }
 
@@ -536,8 +551,6 @@ pub struct BitBody<B> {
     special: Vec<u32>,
     /// The rows with equal operands (local id, xor), ascending, from the open.
     ties: Vec<(u32, bool)>,
-    /// The XOR rows with an odd number of complements in the IR, ascending.
-    flips: Vec<u32>,
     /// The role references: every role entry of the module is one reference on the local node
     /// that holds it now, as (local id, count) sorted by id. Edit-sized: a replacement moves
     /// the count of the old node to the node of its replacement.
@@ -569,7 +582,7 @@ pub(crate) enum IdentKind {
 
 /// What an open made (see [`BitBody::open_state`]).
 #[cfg(test)]
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct OpenState {
     pub(crate) glob: Vec<u32>,
     pub(crate) ops: Vec<[u32; 2]>,
@@ -580,7 +593,6 @@ pub(crate) struct OpenState {
     pub(crate) out_at: Vec<u32>,
     pub(crate) readers: Vec<Vec<u32>>,
     pub(crate) ties: Vec<(u32, bool)>,
-    pub(crate) flips: Vec<u32>,
 }
 
 /// The bytes of the structures of a session, each with its slack (see [`BitBody::footprint`]).
@@ -636,7 +648,8 @@ struct Part {
     any_tag: bool,
     leaves: Vec<u32>,
     seqs: Vec<u32>,
-    flips: Vec<u32>,
+    /// The XOR rows with an odd number of complements, ascending.
+    raw_odd: Vec<u32>,
     ties: Vec<(u32, bool)>,
 }
 
@@ -702,7 +715,7 @@ fn open_glob<P: Par>(par: &P, ir: &BitIr, m: BModuleId, n: usize) -> Vec<u32> {
     glob
 }
 
-/// The entry of `ops` of every local node, and the lists of leaves, flips and ties, per block.
+/// The entry of `ops` of every local node, and the lists of leaves, odd rows and ties, per block.
 /// The error is the row of an operand that is a node of another module.
 fn open_scan<P: Par>(
     par: &P,
@@ -747,7 +760,7 @@ fn open_scan<P: Par>(
                 *out = [a, c];
             } else {
                 if (a ^ c) & 1 == 1 {
-                    p.flips.push(l as u32);
+                    p.raw_odd.push(l as u32);
                 }
                 let (a, c) = (a & !1, c & !1);
                 let (a, c) = if a <= c { (a, c) } else { (c, a) };
@@ -808,6 +821,215 @@ fn open_tags<P: Par>(par: &P, r: &BitIr, ops: &[[u32; 2]], glob: &[u32]) -> Vec<
     tag_all
 }
 
+/// Faults of the open for the unit tests: each turns off one rule of the normal form of odd XORs.
+#[derive(Copy, Clone, Debug, Default)]
+pub(crate) struct OpenFaults {
+    /// An AND pair that names one odd XOR twice is not sorted again.
+    pub(crate) no_resort: bool,
+    /// The parity of an XOR is its own raw parity only, not that of its operands.
+    pub(crate) odd_no_propagate: bool,
+}
+
+/// What the normal form of the odd XORs changed.
+#[derive(Default)]
+struct Canon {
+    /// The odd XORs, ascending.
+    odd: Vec<u32>,
+    /// The rows that the commit writes: the XOR rows with a raw parity and the ANDs that were
+    /// complemented.
+    rows: Vec<u32>,
+    /// The slots whose driver was complemented.
+    slots: Vec<u32>,
+}
+
+/// Two bits for each local id: known, and odd.
+struct Parity(Vec<std::sync::atomic::AtomicU32>);
+
+impl Parity {
+    fn new(n: usize) -> Parity {
+        Parity(
+            std::iter::repeat_with(|| std::sync::atomic::AtomicU32::new(0))
+                .take(n.div_ceil(16))
+                .collect(),
+        )
+    }
+
+    /// The parity of `l` when it is known.
+    fn get(&self, l: u32) -> Option<bool> {
+        let w = self.0[(l >> 4) as usize].load(std::sync::atomic::Ordering::Relaxed)
+            >> ((l & 15) * 2)
+            & 3;
+        (w & 1 == 1).then_some(w & 2 != 0)
+    }
+
+    /// Both bits in one step; two threads that compute the same node write the same bits.
+    fn set(&self, l: u32, odd: bool) {
+        let bits = (1 | u32::from(odd) << 1) << ((l & 15) * 2);
+        self.0[(l >> 4) as usize].fetch_or(bits, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn odd(&self, l: u32) -> bool {
+        self.get(l) == Some(true)
+    }
+}
+
+/// The normal form of the odd XORs (see the module doc), for a module with an XOR row of a raw
+/// parity. A parallel memoised walk gives `odd(X)` for every XOR, then a parallel pass over the
+/// blocks of `ops` and of the slot drivers complements what names an odd XOR.
+///
+/// Cost: O(n) to find the XORs, and for the walk O(#XOR) in total on one thread and at worst
+/// threads times #XOR (two threads can walk the same path before either records it; the result
+/// is the same). Memory: 2 bits for each id (n/4 bytes) and, for each running thread, a stack of
+/// at most the longest path of XORs. Serial: the lists of tasks and the joins of the lists (the
+/// odd XORs and what changed).
+///
+/// # Errors
+/// `BIT0101` for XOR rows that read each other in a loop.
+fn canonical_xors<P: Par>(
+    par: &P,
+    glob: &[u32],
+    ops: &mut [[u32; 2]],
+    drv: &mut [u32],
+    ties: &[(u32, bool)],
+    raw_odd: &[u32],
+    faults: OpenFaults,
+) -> Result<Canon, Diagnostic> {
+    let n = ops.len();
+    let (state, odd) = parity_walk(par, glob, ops, ties, raw_odd, faults)?;
+    // the operands and drivers that name an odd XOR
+    let row_parts: Vec<Vec<u32>> = par.parts_mut(ops, &block_bounds(n, BLOCK), |b, chunk| {
+        let mut changed = Vec::new();
+        for (i, e) in chunk.iter_mut().enumerate() {
+            let l = (b * BLOCK + i) as u32;
+            let [x, y] = *e;
+            if x >= NOGATE || x > y || (x == y && is_tie_xor(ties, l)) {
+                continue;
+            }
+            let (fx, fy) = (u32::from(state.odd(x >> 1)), u32::from(state.odd(y >> 1)));
+            if fx | fy == 0 {
+                continue;
+            }
+            let (x, y) = (x ^ fx, y ^ fy);
+            // `x & !x` swaps its operands when complemented
+            *e = if x <= y || faults.no_resort {
+                [x, y]
+            } else {
+                [y, x]
+            };
+            changed.push(l);
+        }
+        changed
+    });
+    let slot_parts: Vec<Vec<u32>> =
+        par.parts_mut(drv, &block_bounds(drv.len(), BLOCK), |b, chunk| {
+            let mut changed = Vec::new();
+            for (i, d) in chunk.iter_mut().enumerate() {
+                if state.odd(*d >> 1) {
+                    *d ^= 1;
+                    changed.push((b * BLOCK + i) as u32);
+                }
+            }
+            changed
+        });
+    let mut rows = join(par, &row_parts);
+    rows.extend_from_slice(raw_odd);
+    Ok(Canon {
+        odd,
+        rows,
+        slots: join(par, &slot_parts),
+    })
+}
+
+/// Whether the row `l` with equal operands is an XOR.
+fn is_tie_xor(ties: &[(u32, bool)], l: u32) -> bool {
+    ties.binary_search_by_key(&l, |t| t.0)
+        .is_ok_and(|i| ties[i].1)
+}
+
+/// The parity of every XOR (the memo, and the odd ones ascending): the walk of
+/// [`canonical_xors`]. Reads `ops` only.
+fn parity_walk<P: Par>(
+    par: &P,
+    glob: &[u32],
+    ops: &[[u32; 2]],
+    ties: &[(u32, bool)],
+    raw_odd: &[u32],
+    faults: OpenFaults,
+) -> Result<(Parity, Vec<u32>), Diagnostic> {
+    let n = ops.len();
+    let is_xor = |l: u32| {
+        let [a, b] = ops[l as usize];
+        a < NOGATE && (a > b || (a == b && is_tie_xor(ties, l)))
+    };
+    let blocks = n.div_ceil(BLOCK);
+    let n_xor: usize = par
+        .map(blocks, |b| {
+            (b * BLOCK..((b + 1) * BLOCK).min(n))
+                .filter(|&l| is_xor(l as u32))
+                .count()
+        })
+        .into_iter()
+        .sum();
+    let state = Parity::new(n);
+    let walked: Vec<Result<Vec<u32>, u32>> = par.map(blocks, |b| {
+        let mut odd = Vec::new();
+        let mut stack: Vec<u32> = Vec::new();
+        for l in (b * BLOCK..((b + 1) * BLOCK).min(n)).map(|l| l as u32) {
+            if !is_xor(l) {
+                continue;
+            }
+            stack.push(l);
+            while let Some(&t) = stack.last() {
+                if state.get(t).is_some() {
+                    stack.pop();
+                    continue;
+                }
+                let [x, y] = ops[t as usize];
+                let (u, v) = (x >> 1, y >> 1);
+                let mut value = raw_odd.binary_search(&t).is_ok();
+                let mut pending = None;
+                if u != v && !faults.odd_no_propagate {
+                    for o in [u, v] {
+                        if !is_xor(o) {
+                            continue;
+                        }
+                        if let Some(odd) = state.get(o) {
+                            value ^= odd;
+                        } else {
+                            pending = Some(o);
+                            break;
+                        }
+                    }
+                }
+                if let Some(o) = pending {
+                    // a path of distinct XORs is at most all of them: longer is a loop
+                    if stack.len() >= n_xor {
+                        return Err(o);
+                    }
+                    stack.push(o);
+                } else {
+                    state.set(t, value);
+                    stack.pop();
+                }
+            }
+            if state.odd(l) {
+                odd.push(l);
+            }
+        }
+        Ok(odd)
+    });
+    let mut lists = Vec::with_capacity(walked.len());
+    for w in walked {
+        lists.push(w.map_err(|l| {
+            bit0101(format!(
+                "the XOR rows loop through row {}",
+                glob[l as usize]
+            ))
+        })?);
+    }
+    Ok((state, join(par, &lists)))
+}
+
 impl<B: BorrowMut<BitIr>> BitBody<B> {
     /// Opens a session on every row of module `m`.
     ///
@@ -815,12 +1037,22 @@ impl<B: BorrowMut<BitIr>> BitBody<B> {
     /// `DB0001` or `DB0002` for a dead or missing module, `BIT0101` for an operand or a driver
     /// that is a node of another module.
     pub fn open<P: Par>(ir: B, m: BModuleId, par: &P) -> Result<(BitBody<B>, Opened), Diagnostic> {
+        Self::open_with(ir, m, par, OpenFaults::default())
+    }
+
+    /// [`BitBody::open`] with the faults of the tests.
+    pub(crate) fn open_with<P: Par>(
+        ir: B,
+        m: BModuleId,
+        par: &P,
+        faults: OpenFaults,
+    ) -> Result<(BitBody<B>, Opened), Diagnostic> {
         ir.borrow().check_module(m)?;
         let n = ir.borrow().rows_of(m).nodes.len() + 1;
         let glob = open_glob(par, ir.borrow(), m, n);
         let g2l = G2l::build(par, &glob);
         let mut ops: Vec<[u32; 2]> = vec![[0, 0]; n];
-        let (parts, slot_ir, drv, pins) = {
+        let (parts, slot_ir, mut drv, pins) = {
             let r: &BitIr = ir.borrow();
             let mut ok = open_scan(par, r, &glob, &g2l, &mut ops).map_err(foreign)?;
             let (slot_ir, drv) = open_slots(par, r, m, &mut ok, &glob, &g2l).map_err(foreign)?;
@@ -831,36 +1063,35 @@ impl<B: BorrowMut<BitIr>> BitBody<B> {
         let (mut lv, mut fl, mut ti) = (Vec::new(), Vec::new(), Vec::new());
         for p in parts {
             lv.push(p.leaves);
-            fl.push(p.flips);
+            fl.push(p.raw_odd);
             ti.push(p.ties);
         }
         let leaves = join(par, &lv);
-        let flips = join(par, &fl);
+        let raw_odd = join(par, &fl);
         let ties = join(par, &ti);
+        let canon = if raw_odd.is_empty() {
+            Canon::default()
+        } else {
+            canonical_xors(par, &glob, &mut ops, &mut drv, &ties, &raw_odd, faults)?
+        };
         let tags = if any_tag {
             Tags::Dense(open_tags(par, ir.borrow(), &ops, &glob))
         } else {
             Tags::Flag
         };
         let (table, dups) = {
-            let (ops, flips, tags) = (&ops, &flips, &tags);
+            let (ops, tags) = (&ops, &tags);
             HashTable::build(par, n.saturating_sub(1), |i| {
                 let l = i + 1;
-                let key = gate_key(ops[l], l as u32, flips, tags.get(l as u32))?;
+                let key = gate_key(ops[l], tags.get(l as u32))?;
                 Some((key, l as u32))
             })
         };
         let fan = build_readers(par, &ops, &drv);
         let tie_lits: Vec<(u32, u32)> = ties
             .iter()
-            .map(|&(l, xor)| {
-                let lit = if xor {
-                    u32::from(flips.binary_search(&l).is_ok())
-                } else {
-                    ops[l as usize][0]
-                };
-                (l, lit)
-            })
+            // an XOR of equal nodes is the constant 0 in the session
+            .map(|&(l, xor)| (l, if xor { 0 } else { ops[l as usize][0] }))
             .collect();
         let base = ir.borrow().nodes.alive.len();
         let limit = ir.borrow().node_limit();
@@ -890,12 +1121,11 @@ impl<B: BorrowMut<BitIr>> BitBody<B> {
             slot_ir,
             drv,
             out_at,
-            slot_dirty: Vec::new(),
-            touched: Vec::new(),
+            slot_dirty: canon.slots,
+            touched: canon.rows,
             died: Vec::new(),
             special: Vec::new(),
             ties,
-            flips,
             pins,
             table,
             dropped: Vec::new(),
@@ -905,6 +1135,7 @@ impl<B: BorrowMut<BitIr>> BitBody<B> {
             permuted: false,
             full: false,
         };
+        body.journal_self_flips(&canon.odd);
         // the lists that the joins made have no slack to keep; the room to grow is the reserve
         body.slot_ir.shrink_to_fit();
         body.leaves.shrink_to_fit();
@@ -916,6 +1147,23 @@ impl<B: BorrowMut<BitIr>> BitBody<B> {
                 ties: tie_lits,
             },
         ))
+    }
+
+    /// The self-flip of every odd XOR that holds a role (its readers were complemented at open;
+    /// the journal only moves roles, so a node with none needs no entry). Serial, one lookup in
+    /// the role references for each odd XOR.
+    fn journal_self_flips(&mut self, odd: &[u32]) {
+        for &l in odd {
+            if !self.pins.contains_key(&l) {
+                continue;
+            }
+            let id = self.ident.get(l);
+            self.replaced.push(Repl {
+                old: id,
+                new: id,
+                compl: true,
+            });
+        }
     }
 
     /// Makes room for `extra` more gates in the arrays that grow with every gate made, so a pass
@@ -968,7 +1216,6 @@ impl<B: BorrowMut<BitIr>> BitBody<B> {
             out_at: self.out_at.clone(),
             readers: (0..n).map(|l| self.fan[l as usize].to_vec()).collect(),
             ties: self.ties.clone(),
-            flips: self.flips.clone(),
         }
     }
 
@@ -1019,7 +1266,6 @@ impl<B: BorrowMut<BitIr>> BitBody<B> {
                 + Bytes::of_vec(&self.died)
                 + Bytes::of_vec(&self.special)
                 + Bytes::of_vec(&self.ties)
-                + Bytes::of_vec(&self.flips)
                 + Bytes {
                     used: self.pins.len() as u64 * 8,
                     cap: self.pins.len() as u64 * 8,
@@ -1362,6 +1608,24 @@ impl<B: BorrowMut<BitIr>> BitBody<B> {
         self.pins.contains_key(&l)
     }
 
+    /// The journal of the replacements as (old, new, complemented) on identities, for the tests.
+    #[cfg(test)]
+    pub(crate) fn journal(&self) -> Vec<(u32, u32, bool)> {
+        self.replaced
+            .iter()
+            .map(|r| (r.old, r.new, r.compl))
+            .collect()
+    }
+
+    /// The rows that the commit writes besides the gates made, ascending, for the tests.
+    #[cfg(test)]
+    pub(crate) fn touched_rows(&self) -> Vec<u32> {
+        let mut t = self.touched.clone();
+        t.sort_unstable();
+        t.dedup();
+        t
+    }
+
     /// The role references as (local id, count), ascending, for the tests.
     #[cfg(test)]
     pub(crate) fn pin_list(&self) -> Vec<(u32, u32)> {
@@ -1446,7 +1710,6 @@ impl<B: BorrowMut<BitIr>> BitBody<B> {
         keep(&mut self.touched);
         keep(&mut self.died);
         keep(&mut self.special);
-        keep(&mut self.flips);
         self.remap_pins(new_of);
         let mut ties: Vec<(u32, bool)> = self
             .ties
@@ -1486,7 +1749,7 @@ impl<B: BorrowMut<BitIr>> BitBody<B> {
     fn rehash(&mut self) {
         let mut t = HashTable::new();
         for l in 1..self.ops.len() as u32 {
-            if let Some(key) = gate_key(self.ops[l as usize], l, &self.flips, self.tags.get(l)) {
+            if let Some(key) = gate_key(self.ops[l as usize], self.tags.get(l)) {
                 t.insert(key, l);
             }
         }
@@ -1503,7 +1766,7 @@ impl<B: BorrowMut<BitIr>> BitBody<B> {
     }
 
     /// The row operands of local node `l` as the literals of the IR, in literal order. An XOR
-    /// row that had an odd number of complements keeps that parity.
+    /// row is written in normal form (no complement).
     fn row_lits(&self, l: u32, made_row: &[u32]) -> [u32; 2] {
         let [a, b] = self.ops[l as usize];
         let (ga, gb) = (self.global(a, made_row), self.global(b, made_row));
@@ -1511,11 +1774,7 @@ impl<B: BorrowMut<BitIr>> BitBody<B> {
             return [ga.min(gb), ga.max(gb)];
         }
         let (x, y) = (ga.min(gb), ga.max(gb));
-        if self.flips.binary_search(&l).is_ok() {
-            [x | 1, y]
-        } else {
-            [x, y]
-        }
+        [x, y]
     }
 
     /// Checks that a gate may read local node `o`.
@@ -1833,18 +2092,15 @@ fn role_pins(ir: &BitIr, m: BModuleId, g2l: &G2l) -> BTreeMap<u32, u32> {
 }
 
 /// The table key of the gate in `e` at local id `l`, none for a node that is not hashed: not a
-/// gate, equal operands, or an XOR with an odd number of complements.
+/// gate, or equal operands.
 #[inline]
-fn gate_key(e: [u32; 2], l: u32, flips: &[u32], tag: u32) -> Option<Key> {
+fn gate_key(e: [u32; 2], tag: u32) -> Option<Key> {
     let [a, b] = e;
     if a >= NOGATE {
         None
     } else if a < b {
         Some(Key::and(a, b, tag))
     } else if a > b {
-        if !flips.is_empty() && flips.binary_search(&l).is_ok() {
-            return None;
-        }
         Some(Key::xor(b, a, tag).0)
     } else {
         None

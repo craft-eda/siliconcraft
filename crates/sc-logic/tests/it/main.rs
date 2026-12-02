@@ -18,6 +18,7 @@ mod mockturtle;
 mod net;
 mod network;
 mod network_time;
+mod odd_xor;
 mod par_sweep;
 mod parity;
 mod pins;

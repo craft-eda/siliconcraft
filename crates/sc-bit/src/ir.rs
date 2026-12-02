@@ -31,7 +31,7 @@ mod units;
 mod uses;
 pub use body::{BitBody, BodyBytes, Committed, Opened, State, View};
 #[cfg(test)]
-pub(crate) use body::{IdentKind, OpenState};
+pub(crate) use body::{IdentKind, OpenFaults, OpenState};
 pub use units::{ARITH_UNIT, COLUMNS, column_name};
 pub use uses::{Hits, UseIndex};
 

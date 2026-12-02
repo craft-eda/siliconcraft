@@ -14,7 +14,7 @@ use crate::fan::{pack_gate, pack_slot};
 use crate::flat::{Par, Serial};
 use crate::flat_par_tests::Threads;
 use crate::hash::Key;
-use crate::ir::OpenState;
+use crate::ir::{OpenFaults, OpenState};
 use crate::verify::verify;
 use crate::verify_tests::regions;
 use crate::*;
@@ -840,6 +840,10 @@ fn ties() -> (BitIr, BModuleId) {
         ir.add_output(m, "o", k as u32, l).unwrap();
     }
     ir.add_output(m, "c", 0, t3.not()).unwrap();
+    // a raw-odd tie `a ^ !a` (local 8), read by an output
+    let t5 = ir.xor(m, a, a, None).unwrap();
+    ir.set_fanin(t5.node(), 1, a.not()).unwrap();
+    ir.add_output(m, "d", 0, t5).unwrap();
     (ir, m)
 }
 
@@ -847,11 +851,11 @@ fn ties() -> (BitIr, BModuleId) {
 fn rows_with_equal_operands_are_reported_with_what_they_are_equal_to() {
     let (mut ir, m) = ties();
     let (body, opened) = BitBody::open(&mut ir, m, &Serial).unwrap();
-    // locals: a 1, b 2, t1 3, t2 4, t3 5, t4 6, r 7
+    // locals: a 1, b 2, t1 3, t2 4, t3 5, t4 6, r 7, t5 8
     assert_eq!(
         opened.ties,
-        vec![(3, 2), (4, 3), (5, 0)],
-        "x & x is x, !x & !x is !x, x ^ x is the constant 0"
+        vec![(3, 2), (4, 3), (5, 0), (8, 0)],
+        "x & x is x, !x & !x is !x, x ^ x and x ^ !x (raw parity odd) are the constant 0"
     );
     // not in the table
     assert_eq!(body.table_get(&Key::and(2, 2, 0)), None);
@@ -861,32 +865,283 @@ fn rows_with_equal_operands_are_reported_with_what_they_are_equal_to() {
     assert_eq!(body.view(3), View::And([2, 2]));
     assert_eq!(body.view(4), View::And([3, 3]));
     assert_eq!(body.view(5), View::Xor([2, 2]));
+    assert_eq!(body.view(8), View::Xor([2, 2]));
 }
 
 #[test]
-fn an_xor_with_an_odd_number_of_complements_is_opaque_and_keeps_its_parity() {
+fn a_raw_odd_xor_tie_is_the_constant_zero_with_complemented_readers_and_is_written_plain() {
     let (mut ir, m) = ties();
+    let (a, t5) = (
+        Lit::new(NodeId::new(1), false),
+        Lit::new(NodeId::new(8), false),
+    );
     {
-        let (mut body, opened) = BitBody::open(&mut ir, m, &Serial).unwrap();
-        // the operands are uncomplemented in the session and the row is not in the table
-        assert_eq!(body.view(6), View::Xor([2, 4]));
-        assert_eq!(body.raw_ops(6), [4, 2]);
-        assert_eq!(body.table_get(&Key::xor(2, 4, 0).0), None);
-        assert_eq!(opened.duplicates.len(), 0);
-        // set again over the same nodes: the parity of the row is kept
-        body.set_fanins(6, [4, 2]);
+        let (body, opened) = BitBody::open(&mut ir, m, &Serial).unwrap();
+        // the session value of `a ^ a` is 0, whatever the parity of the row
+        assert_eq!(opened.ties.last(), Some(&(8, 0)));
+        // the output that read the row reads its complement
+        assert_eq!(body.driver(6), 17);
+        assert!(body.touched_rows().contains(&8));
         body.commit().unwrap();
     }
+    assert_eq!(
+        ir.fanins(t5.node()),
+        [a, a],
+        "the row is written as `a ^ a`"
+    );
+}
+
+#[test]
+fn an_xor_with_an_odd_number_of_complements_is_normalised_at_open() {
+    let (mut ir, m) = ties();
+    {
+        let (body, opened) = BitBody::open(&mut ir, m, &Serial).unwrap();
+        // the operands are uncomplemented and the row is a gate of the table like any other
+        assert_eq!(body.view(6), View::Xor([2, 4]));
+        assert_eq!(body.raw_ops(6), [4, 2]);
+        assert_eq!(body.table_get(&Key::xor(2, 4, 0).0), Some(6));
+        assert_eq!(opened.duplicates.len(), 0);
+        // the slot that reads it (the fourth output) reads the complement now
+        assert_eq!(body.driver(3), 13);
+        assert_eq!(body.journal(), vec![], "no role, no journal");
+        assert_eq!(body.touched_rows(), vec![6, 8]);
+        body.commit().unwrap();
+    }
+    // the row is in normal form and the output reads the complement of it
     let f = ir.fanins(NodeId::new(6));
     let (a, b) = (
         Lit::new(NodeId::new(1), false),
         Lit::new(NodeId::new(2), false),
     );
-    assert_eq!(f, [a.not(), b]);
+    assert_eq!(f, [a, b]);
+}
+
+/// Inputs `a`, `b`, `c`; `x1 = !a ^ b` (odd), `x2 = x1 ^ c` (even row over an odd operand, so odd
+/// itself), `g = x2 & a`, `h = x1 & b`; outputs `o = !x2`, `p = x1`. Locals: a 1, b 2, c 3,
+/// x1 4, x2 5, g 6, h 7.
+fn odd_chain() -> (BitIr, BModuleId, [Lit; 4]) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("m");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let c = ir.add_input(m, "c", 0).unwrap();
+    let x1 = ir.xor(m, a, b, None).unwrap();
+    ir.set_fanin(x1.node(), 0, a.not()).unwrap();
+    let x2 = ir.xor(m, x1, c, None).unwrap();
+    let g = ir.and(m, x2, a, None).unwrap();
+    let h = ir.and(m, x1, b, None).unwrap();
+    ir.add_output(m, "o", 0, x2.not()).unwrap();
+    ir.add_output(m, "p", 0, x1).unwrap();
+    ir.add_output(m, "g", 0, g).unwrap();
+    ir.add_output(m, "h", 0, h).unwrap();
+    (ir, m, [x1, x2, g, h])
+}
+
+/// What the open of the odd chain made, with the faults.
+fn chain_state<P: Par>(par: &P, faults: OpenFaults) -> (OpenState, Vec<(u32, u32, bool)>) {
+    let (mut ir, m, [x1, x2, _, _]) = odd_chain();
+    ir.set_arith_ports(
+        m,
+        DpRegionId::new(0),
+        vec![(Role::Sum(0), x1), (Role::Sum(1), x2)],
+    );
+    let (body, _) = BitBody::open_with(&mut ir, m, par, faults).unwrap();
+    (body.open_state(), body.journal())
 }
 
 #[test]
-fn an_xor_with_an_even_number_of_complements_is_a_duplicate_of_the_plain_one() {
+fn an_odd_chain_has_uncomplemented_operands_complemented_readers_and_two_self_flips() {
+    let (state, journal) = chain_state(&Serial, OpenFaults::default());
+    // the XOR operands are uncomplemented
+    assert_eq!(state.ops[4], [4, 2], "x1 = a ^ b");
+    assert_eq!(state.ops[5], [8, 6], "x2 = x1 ^ c");
+    // the AND readers read the complements: g = x2 & a, h = x1 & b (rows were [a, x2] and [b, x1])
+    assert_eq!(state.ops[6], [2, 11], "g reads !x2");
+    assert_eq!(state.ops[7], [4, 9], "h reads !x1");
+    // the slots: !x2 became x2, x1 became !x1, g and h are even
+    assert_eq!(state.drv, vec![10, 9, 12, 14]);
+    assert_eq!(
+        journal,
+        vec![(4, 4, true), (5, 5, true)],
+        "a self-flip for each odd XOR with a role"
+    );
+    for t in [1, 8, 16] {
+        assert_eq!(
+            chain_state(&Threads(t), OpenFaults::default()),
+            (state.clone(), journal.clone()),
+            "{t} threads"
+        );
+    }
+}
+
+#[test]
+fn without_the_propagation_the_chain_is_wrong() {
+    let want = chain_state(&Serial, OpenFaults::default());
+    let got = chain_state(
+        &Serial,
+        OpenFaults {
+            odd_no_propagate: true,
+            ..OpenFaults::default()
+        },
+    );
+    assert_ne!(got, want, "raw parity only: x2 is not seen as odd");
+    assert_eq!(got.1, vec![(4, 4, true)]);
+}
+
+#[test]
+fn the_commit_of_an_odd_chain_writes_normal_form_rows_and_complements_the_readers() {
+    let (mut ir, m, [x1, x2, g, h]) = odd_chain();
+    let (body, _) = BitBody::open(&mut ir, m, &Serial).unwrap();
+    body.commit().unwrap();
+    let (a, b, c) = (
+        Lit::new(NodeId::new(1), false),
+        Lit::new(NodeId::new(2), false),
+        Lit::new(NodeId::new(3), false),
+    );
+    assert_eq!(
+        ir.fanins(x1.node()),
+        [a, b],
+        "the odd row is in normal form"
+    );
+    assert_eq!(
+        ir.fanins(x2.node()),
+        [c, x1],
+        "an even row over an odd operand is left as it is"
+    );
+    assert_eq!(ir.fanins(g.node()), [a, x2.not()]);
+    assert_eq!(ir.fanins(h.node()), [b, x1.not()]);
+    assert!(verify(&ir, &regions(4)).is_ok());
+}
+
+#[test]
+fn an_odd_chain_has_the_same_open_over_many_blocks_at_any_thread_count() {
+    // 40,000 XORs in a chain: the walk goes through three blocks of rows
+    let mut ir = BitIr::new();
+    let m = ir.add_module("m");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let mut x = ir.xor(m, a, b, None).unwrap();
+    ir.set_fanin(x.node(), 0, a.not()).unwrap();
+    let mut roles = Vec::new();
+    for i in 0..40_000u32 {
+        let c = ir.add_input(m, "c", i).unwrap();
+        x = ir.xor(m, x, c, None).unwrap();
+        if i % 1000 == 999 {
+            let g = ir.and(m, x, a, None).unwrap();
+            ir.add_output(m, "g", i, g).unwrap();
+            roles.push((Role::Sum(i / 1000), x));
+        }
+    }
+    ir.add_output(m, "o", 0, x).unwrap();
+    // every 1,000th XOR holds a role: the journal has a self-flip for each of them
+    ir.set_arith_ports(m, DpRegionId::new(0), roles);
+    let want = open_summary(&ir, m, &Serial);
+    assert_eq!(want.1.len(), 40, "a self-flip for each XOR with a role");
+    for t in [1, 8, 16] {
+        let got = open_summary(&ir, m, &Threads(t));
+        assert_eq!(got, want, "{t} threads");
+    }
+}
+
+/// The open state and the journal of the open of a copy of `ir`.
+fn open_summary<P: Par>(ir: &BitIr, m: BModuleId, par: &P) -> (OpenState, Vec<(u32, u32, bool)>) {
+    let mut copy = ir.clone();
+    let (body, _) = BitBody::open(&mut copy, m, par).unwrap();
+    (body.open_state(), body.journal())
+}
+
+/// `x = !a ^ b` (odd), `t = x & !x`: complementing both operands swaps them.
+fn odd_and_its_complement() -> (BitIr, BModuleId) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("m");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let x = ir.xor(m, a, b, None).unwrap();
+    ir.set_fanin(x.node(), 0, a.not()).unwrap();
+    let t = ir.and(m, x, x.not(), None).unwrap();
+    ir.add_output(m, "t", 0, t).unwrap();
+    (ir, m)
+}
+
+#[test]
+fn x_and_not_x_with_an_odd_x_stays_an_and_after_the_fix_up() {
+    let (mut ir, m) = odd_and_its_complement();
+    let (body, _) = BitBody::open(&mut ir, m, &Serial).unwrap();
+    // locals: a 1, b 2, x 3, t 4; the row was [x, !x] = [6, 7] and is [!x, x] = [7, 6] before the sort
+    assert_eq!(body.view(4), View::And([6, 7]));
+    body.commit().unwrap();
+    assert_eq!(ir.node_kind(NodeId::new(4)), NodeKind::And);
+    assert!(verify(&ir, &regions(4)).is_ok());
+}
+
+#[test]
+fn without_the_new_sort_x_and_not_x_reads_as_an_xor() {
+    let (mut ir, m) = odd_and_its_complement();
+    let (body, _) = BitBody::open_with(
+        &mut ir,
+        m,
+        &Serial,
+        OpenFaults {
+            no_resort: true,
+            ..OpenFaults::default()
+        },
+    )
+    .unwrap();
+    assert!(matches!(body.view(4), View::Xor(_)), "{:?}", body.view(4));
+}
+
+#[test]
+fn xors_that_read_each_other_in_a_loop_are_bit0101() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("m");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let c = ir.add_input(m, "c", 0).unwrap();
+    let x1 = ir.xor(m, a, c, None).unwrap();
+    let x2 = ir.xor(m, x1, c, None).unwrap();
+    // x1 reads x2 (complemented, so a row has a raw parity and the walk runs)
+    ir.set_fanin(x1.node(), 0, x2.not()).unwrap();
+    ir.add_output(m, "o", 0, x2).unwrap();
+    let err = BitBody::open(&mut ir, m, &Serial).err().unwrap();
+    assert_eq!(err.code(), BIT0101, "{err:?}");
+    // the message names a row of the IR (x1 is row 3, x2 row 4), not a local id
+    let text = err.message.clone();
+    assert!(
+        text.contains("loop through row 3") || text.contains("loop through row 4"),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_odd_xor_with_no_role_leaves_no_journal() {
+    let (mut ir, m, _) = odd_chain();
+    let (body, _) = BitBody::open(&mut ir, m, &Serial).unwrap();
+    assert_eq!(body.journal(), vec![]);
+}
+
+#[test]
+fn a_role_on_an_odd_xor_resolves_to_the_complement_after_commit() {
+    let (mut ir, m, [x1, x2, _, _]) = odd_chain();
+    let r = DpRegionId::new(0);
+    ir.set_arith_ports(
+        m,
+        r,
+        vec![
+            (Role::Sum(0), x1),
+            (Role::Sum(1), x2.not()),
+            (Role::Cout, x2),
+        ],
+    );
+    let (body, _) = BitBody::open(&mut ir, m, &Serial).unwrap();
+    let (_, done) = body.commit().unwrap();
+    assert_eq!((done.moved, done.roles_dropped), (3, 0));
+    let ports = ir.arith_ports(m, r).to_vec();
+    assert!(ports.contains(&(Role::Sum(0), x1.not())), "{ports:?}");
+    assert!(ports.contains(&(Role::Sum(1), x2)), "{ports:?}");
+    assert!(ports.contains(&(Role::Cout, x2.not())), "{ports:?}");
+}
+
+#[test]
+fn an_odd_xor_is_a_duplicate_of_the_plain_one_with_its_readers_complemented() {
     let mut ir = BitIr::new();
     let m = ir.add_module("m");
     let a = ir.add_input(m, "a", 0).unwrap();
@@ -899,8 +1154,9 @@ fn an_xor_with_an_even_number_of_complements_is_a_duplicate_of_the_plain_one() {
     ir.set_fanin(x3.node(), 1, b.not()).unwrap();
     let _ = x1;
     let (_, opened) = BitBody::open(&mut ir, m, &Serial).unwrap();
-    // x3 is the complement of x1: it is not a duplicate of it
-    assert_eq!(opened.duplicates, vec![(4, 3)]);
+    // x3 is the complement of x1: the open complements its readers, so it is the same gate in
+    // the session and a duplicate of it
+    assert_eq!(opened.duplicates, vec![(4, 3), (5, 3)]);
 }
 
 #[test]
