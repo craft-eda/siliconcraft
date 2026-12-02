@@ -503,9 +503,14 @@ fn replace_int<S: Edit + ?Sized>(s: &mut S, old: u32, new: LocalLit, update_leve
             }
             continue;
         };
-        let i = usize::from(f[1].node() == old);
-        let fanin1 = new.not_if(f[i].is_compl());
-        let fanin2 = f[i ^ 1];
+        // a gate over `old` twice (a session on the Bit IR can hold one: `x & x`, `x & !x`) has
+        // both operands replaced; the lookup folds the result
+        let (fanin1, fanin2) = if f[0].node() == old && f[1].node() == old {
+            (new.not_if(f[0].is_compl()), new.not_if(f[1].is_compl()))
+        } else {
+            let i = usize::from(f[1].node() == old);
+            (new.not_if(f[i].is_compl()), f[i ^ 1])
+        };
         if let Some(found) = s.and_lookup_in(fanin1, fanin2, s.tag(fo)) {
             let aux = s.aux_mut();
             aux.stack_old.push(fo);

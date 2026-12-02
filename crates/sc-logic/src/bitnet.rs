@@ -136,8 +136,20 @@ impl<B: BorrowMut<BitIr>> BitNet<B> {
             if !net.is_live(d) {
                 continue;
             }
-            if net.num_fanouts(d) > 0 {
-                net.replace(d, LocalLit::new(k, false), true);
+            // the holder of the key may be gone: the removal of an unread tie or duplicate
+            // frees the operands that lose their last reader, and a holder is one of them
+            // when only the removed gate read it. A duplicate with readers then takes the
+            // key of the next live gate that has it, or keeps it when there is none; an
+            // unread one is removed as usual.
+            let target = if net.num_fanouts(d) == 0 {
+                None
+            } else if net.is_live(k) {
+                Some(k)
+            } else {
+                net.holder_or_claim(d)
+            };
+            if let Some(t) = target {
+                net.replace(d, LocalLit::new(t, false), true);
             }
             if net.num_fanouts(d) == 0 {
                 net.remove_unread(d);
@@ -152,6 +164,29 @@ impl<B: BorrowMut<BitIr>> BitNet<B> {
         Ok((net, report))
     }
 
+    /// The gate that holds the key of the live gate `d` in the table, when it is another gate. When
+    /// the table has no entry for the key (the earlier holder was removed), `d` becomes the
+    /// holder and `None` is returned.
+    fn holder_or_claim(&mut self, d: u32) -> Option<u32> {
+        let key = match self.body.view(d) {
+            View::And(f) => StrashKey::and(lit(f[0]), lit(f[1]), self.body.tag(d)),
+            View::Xor(f) => StrashKey::xor(lit(f[0]), lit(f[1]), self.body.tag(d)).0,
+            _ => return None,
+        };
+        let k = key.raw();
+        match self.body.table_get(&k) {
+            Some(h) if h != d => {
+                debug_assert!(self.is_live(h), "the table holds a dead row");
+                Some(h)
+            }
+            Some(_) => None,
+            None => {
+                self.body.table_insert(k, d);
+                None
+            }
+        }
+    }
+
     /// Removes a gate that nothing reads, an XOR too, with the operands that lose their last
     /// reader.
     fn remove_unread(&mut self, id: u32) {
@@ -162,6 +197,13 @@ impl<B: BorrowMut<BitIr>> BitNet<B> {
         match self.body.view(id) {
             View::And(_) => self.delete_node(id),
             View::Xor(f) => {
+                // the key goes with the row when the row holds it: a dead row must not be a hit
+                let key = StrashKey::xor(lit(f[0]), lit(f[1]), self.body.tag(id))
+                    .0
+                    .raw();
+                if self.body.table_get(&key) == Some(id) {
+                    self.body.table_remove(&key);
+                }
                 for x in f {
                     self.body.reader_remove(x >> 1, sc_bit::fan::pack_gate(id));
                 }
@@ -480,8 +522,13 @@ impl<B: BorrowMut<BitIr>> Storage for BitNet<B> {
         };
         let tag = self.body.tag(fo);
         // the operands of an XOR row are uncomplemented: the new operand takes the place of `old`
-        let i = usize::from(f[1] >> 1 == old);
-        let (a, b) = (new.not_if(f[i] & 1 == 1), lit(f[i ^ 1]));
+        // an XOR over `old` twice has both operands replaced (the fold gives the constant)
+        let (a, b) = if f[0] >> 1 == old && f[1] >> 1 == old {
+            (new.not_if(f[0] & 1 == 1), new.not_if(f[1] & 1 == 1))
+        } else {
+            let i = usize::from(f[1] >> 1 == old);
+            (new.not_if(f[i] & 1 == 1), lit(f[i ^ 1]))
+        };
         let (key, flip) = match fold_xor(a, b, tag) {
             Fold::Lit(l) => return Some((fo, l)),
             Fold::Gate { key, flip } => (key, flip),
@@ -491,6 +538,7 @@ impl<B: BorrowMut<BitIr>> Storage for BitNet<B> {
         // `old` is not a hit: it is being replaced, so the function of its key is not the one of
         // the new gate
         if let Some(h) = self.body.table_get(&k).filter(|&h| h != old) {
+            debug_assert!(self.is_live(h), "the table holds a dead row");
             let c = flip && !faults.xor_hit_flip_lost;
             return Some((fo, LocalLit::new(h, c)));
         }
