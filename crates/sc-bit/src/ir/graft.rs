@@ -292,10 +292,8 @@ impl BitIr {
             self.set_scope_tree(m, &parents, &names)?;
             let modules = part.scope_modules(pm);
             if modules.iter().any(Option::is_some) {
-                let texts: Vec<&str> = modules
-                    .iter()
-                    .map(|s| s.map_or("", |s| part.str(s)))
-                    .collect();
+                let texts: Vec<Option<&str>> =
+                    modules.iter().map(|s| s.map(|s| part.str(s))).collect();
                 self.set_scope_modules(m, &texts)?;
             }
         }

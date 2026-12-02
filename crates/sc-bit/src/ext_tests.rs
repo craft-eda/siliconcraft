@@ -101,7 +101,7 @@ fn sample() -> BitIr {
     ir.set_module_scopes(top, 3).unwrap();
     ir.set_scope_tree(top, &[u32::MAX, 0, 1], &["", "a", "b"])
         .unwrap();
-    ir.set_scope_modules(top, &["top", "leaf_a", "leaf_b"])
+    ir.set_scope_modules(top, &[Some("top"), Some("leaf_a"), Some("leaf_b")])
         .unwrap();
     ir.set_node_origin(and.node(), 2).unwrap();
     ir.set_node_origin(q.node(), 1).unwrap();
@@ -1024,4 +1024,25 @@ fn arith_ports_round_trip_and_follow_a_dissolved_region() {
     let _ = t.commit("dissolve");
     let got = load_bit(&db);
     assert_eq!(got.arith_ports(top, r1).len(), 0);
+}
+
+#[test]
+fn a_scope_with_no_module_reads_back_as_none_through_a_checkpoint() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    ir.set_module_scopes(m, 2).unwrap();
+    ir.set_scope_tree(m, &[u32::MAX, 0], &["", "u"]).unwrap();
+    ir.set_scope_modules(m, &[Some("top"), None]).unwrap();
+    let modules = ir.scope_modules(m);
+    assert!(modules[0].is_some());
+    assert_eq!(modules[1], None, "set then read");
+    let db = db_with(&ir, 0);
+    let dir = tempfile::tempdir().unwrap();
+    let w = write_to(&db, &dir.path().join("a"));
+    let (loaded, _) = read_owned(&w.file, &reg()).unwrap();
+    let got = load_bit(&loaded);
+    let modules = got.scope_modules(m);
+    assert_eq!(modules[1], None, "after the checkpoint");
+    assert_eq!(got.str(modules[0].unwrap()), "top");
+    assert!(got.content_eq(&ir));
 }

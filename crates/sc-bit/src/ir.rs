@@ -3295,13 +3295,17 @@ impl BitIr {
         Ok(())
     }
 
-    /// Names the module each scope of module `m` was an instance of (`""` for none), one entry
-    /// for each scope of its tree.
+    /// Names the module each scope of module `m` was an instance of (`None` for none, stored as
+    /// the string sentinel), one entry for each scope of its tree.
     ///
     /// # Errors
     /// `DB0001` or `DB0002` for a dead or missing module, `BIT0115` when the module has no
     /// tree or the list is not one entry for each scope.
-    pub fn set_scope_modules(&mut self, m: BModuleId, modules: &[&str]) -> Result<(), Diagnostic> {
+    pub fn set_scope_modules(
+        &mut self,
+        m: BModuleId,
+        modules: &[Option<&str>],
+    ) -> Result<(), Diagnostic> {
         self.check_module(m)?;
         let rows: Vec<u32> = (0..self.scope_rows.module.len())
             .filter(|&i| *self.scope_rows.module.get(i) == m.raw())
@@ -3313,7 +3317,7 @@ impl BitIr {
             ));
         }
         for (&row, name) in rows.iter().zip(modules) {
-            let n = self.intern(name);
+            let n = name.map_or(NONE, |name| self.intern(name));
             self.scope_rows.inst_module.set(row, n);
         }
         Ok(())

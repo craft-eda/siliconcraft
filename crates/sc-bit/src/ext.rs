@@ -769,6 +769,17 @@ fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
             "a scope names a module name that is not a string",
         );
     }
+    // No module is NONE; the empty name is not a second encoding of it.
+    if scope_rows
+        .inst_module
+        .iter()
+        .any(|&v| v != NONE && strings.get(v).is_empty())
+    {
+        return bad(
+            "bit.scopes.inst_module",
+            "a scope names the empty string as its module, where none is NONE",
+        );
+    }
     if !below(&scope_rows.module, n_mod, false) || !below(&scope_rows.name, n_str, false) {
         return bad(
             "bit.scopes.module",

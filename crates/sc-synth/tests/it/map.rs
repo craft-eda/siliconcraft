@@ -2114,7 +2114,8 @@ fn a_body_with_a_scope_tree_names_its_gates_by_scope_and_records_the_scopes() {
     ir.set_module_scopes(m, 3).unwrap();
     ir.set_scope_tree(m, &[u32::MAX, 0, 1], &["", "u1", "v"])
         .unwrap();
-    ir.set_scope_modules(m, &["top", "mid", "leaf"]).unwrap();
+    ir.set_scope_modules(m, &[Some("top"), Some("mid"), Some("leaf")])
+        .unwrap();
     let a = input(&mut ir, m, "a", 0);
     let b = input(&mut ir, m, "b", 0);
     let c = input(&mut ir, m, "c", 0);
@@ -2172,8 +2173,11 @@ fn scoped_body() -> BitIr {
     ir.set_module_scopes(m, 4).unwrap();
     ir.set_scope_tree(m, &[u32::MAX, 0, 1, 0], &["", "u_a", "inner", "u_b"])
         .unwrap();
-    ir.set_scope_modules(m, &["top", "mod_a", "mod_in", "mod_b"])
-        .unwrap();
+    ir.set_scope_modules(
+        m,
+        &[Some("top"), Some("mod_a"), Some("mod_in"), Some("mod_b")],
+    )
+    .unwrap();
     let ins: Vec<Lit> = (0..48).map(|i| input(&mut ir, m, "i", i)).collect();
     for scope in 0..4_u32 {
         let mut acc = ins[scope as usize];
