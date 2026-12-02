@@ -345,7 +345,12 @@ pub fn card_lines(
                 );
                 let over = heat::value_text(
                     HeatMode::Overflow,
-                    sc_tiles::heat::value_of(HeatMode::Overflow, d, c),
+                    sc_tiles::heat::value_of(
+                        HeatMode::Overflow,
+                        d,
+                        c,
+                        t.over_at(k, 1u64 << l.min(63)),
+                    ),
                     dbu_per_um,
                 );
                 format!("{name}: capacity {cap}, demand {dem}, overflow {over}")
@@ -548,6 +553,7 @@ mod tests {
             cells: vec![[0, 0]],
             demand: vec![5_000, 30_000],
             cap: vec![10_000 << 8, 10_000 << 8],
+            over: vec![0, 20_000 << 8],
             ..HeatTile::default()
         };
         let names = vec!["met1".to_owned(), "met2".to_owned()];

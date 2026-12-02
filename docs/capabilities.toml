@@ -1936,8 +1936,9 @@ guide = "working/gui#headless-rendering"
 name = "Headless rendering and golden images"
 need = "Scripted layout images"
 reference = "gui save_image"
-status = "planned"
+status = "in-progress"
 issues = [65]
+note = "`sc-ui --snapshot FILE.png` connects to a served design like the window and writes a PNG of the placement with a chosen overlay (route map, rule check, hierarchy colours), drawn with the tile layers of the canvas on any adapter; a test renders a served design and compares pixels."
 
 [[capability]]
 guide = "working/commands-and-flows#watching-a-run"

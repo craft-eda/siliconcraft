@@ -68,3 +68,6 @@ Running the rule check and showing its markers.
 <GuideSection id="headless-rendering">
 Rendering views without a window, for golden images.
 </GuideSection>
+
+Write a picture of a served design with `sc-ui --snapshot out.png` and the way you open it in the window (`--local CHECKPOINT`, `--socket PATH` or `--remote HOST RUN_DIR`). `--overlay` picks what goes over the placement: `none`, `route` (the congestion map: `--route-mode use|overflow|demand`, `--route-layers met2,met3` for the layers that are summed, all of them without it), `drc` (the rule check runs first) or `hier` (the hierarchy colours the server holds). `--size 1600x1200` and `--theme dark|light` set the picture. The picture is the die fitted into it; the legends, cards and labels that the window draws over the tiles are not in it. A route made by `route.global` shows use and overflow; one read from guides shows the demand only and the command says so.
+

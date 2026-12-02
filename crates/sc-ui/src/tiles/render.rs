@@ -4,10 +4,7 @@
 //! an adapter (no Vulkan or Metal) skips the test, so it runs where a software adapter exists
 //! (`VK_ICD_FILENAMES` pointing at lavapipe).
 
-use std::future::Future;
-use std::pin::pin;
 use std::sync::Arc;
-use std::task::{Context, Poll, Waker};
 
 use egui_wgpu::wgpu;
 use egui_wgpu::{CallbackResources, CallbackTrait, ScreenDescriptor};
@@ -15,42 +12,19 @@ use sc_tiles::ctree::{CtreeTile, Point, Segment};
 use sc_tiles::{Feature, Kind, Layer, Tile, TileId, World};
 
 use super::gpu::{CtreeDraw, DrcDraw, GpuState, HierDraw, LayerStyle, SLOTS, TileCallback};
+use super::offscreen::block_on;
 use super::source::TileSource;
 use super::{CTREE_GROUP, ClientMeta, Core, DRC_GROUP, HIER_GROUP, Visibility};
 
 const SIZE: u32 = 256;
 const CID: &str = "cc";
 
-fn block_on<F: Future>(f: F) -> F::Output {
-    let mut f = pin!(f);
-    let mut cx = Context::from_waker(Waker::noop());
-    loop {
-        if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
-            return v;
-        }
-        std::thread::yield_now();
-    }
-}
-
-fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
-    let instance = wgpu::Instance::default();
-    let adapter =
-        block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
-    // The strict default limits, as the window asks for them: a uniform offset must be a multiple
-    // of 256, so a stride that is not (the panic of a real device) fails here too.
-    block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        required_limits: wgpu::Limits::default(),
-        ..wgpu::DeviceDescriptor::default()
-    }))
-    .ok()
-}
-
 /// The device, or none where there is no adapter: a skip on a developer machine. Where
 /// `SC_REQUIRE_ADAPTER` is set (`cargo xtask ci` sets it; its dev shell has a software Vulkan
 /// adapter) a missing adapter is a failure, so the test can never pass without checking anything
 /// there.
 fn device_or_skip() -> Option<(wgpu::Device, wgpu::Queue)> {
-    let d = device();
+    let d = super::offscreen::device();
     assert!(
         d.is_some() || std::env::var_os("SC_REQUIRE_ADAPTER").is_none(),
         "no wgpu adapter but SC_REQUIRE_ADAPTER is set: the render test would check nothing"
@@ -330,94 +304,8 @@ fn paint_state(
     cb: &TileCallback,
     ppp: f32,
 ) -> (Vec<u8>, usize, u64) {
-    let format = wgpu::TextureFormat::Rgba8Unorm;
-    let mut resources = CallbackResources::default();
-    resources.insert(GpuState::new(device, queue, format));
-    let tex = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("target"),
-        size: wgpu::Extent3d {
-            width: SIZE,
-            height: SIZE,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-    });
-    let view_t = tex.create_view(&wgpu::TextureViewDescriptor::default());
-    let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-    let screen = ScreenDescriptor {
-        size_in_pixels: [SIZE, SIZE],
-        pixels_per_point: ppp,
-    };
-    let _ = cb.prepare(device, queue, &screen, &mut enc, &mut resources);
-    {
-        let mut pass = enc
-            .begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("frame"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view_t,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.5,
-                            g: 0.5,
-                            b: 0.5,
-                            a: 1.0,
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            })
-            .forget_lifetime();
-        let rect =
-            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(SIZE as f32, SIZE as f32));
-        let info = egui::PaintCallbackInfo {
-            viewport: rect,
-            clip_rect: rect,
-            pixels_per_point: ppp,
-            screen_size_px: [SIZE, SIZE],
-        };
-        cb.paint(info, &mut pass, &resources);
-    }
-    let bytes_per_row = SIZE * 4;
-    let buf = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("readback"),
-        size: u64::from(bytes_per_row * SIZE),
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    enc.copy_texture_to_buffer(
-        tex.as_image_copy(),
-        wgpu::TexelCopyBufferInfo {
-            buffer: &buf,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(bytes_per_row),
-                rows_per_image: Some(SIZE),
-            },
-        },
-        wgpu::Extent3d {
-            width: SIZE,
-            height: SIZE,
-            depth_or_array_layers: 1,
-        },
-    );
-    queue.submit([enc.finish()]);
-    let slice = buf.slice(..);
-    slice.map_async(wgpu::MapMode::Read, |r| r.expect("map"));
-    let _ = device.poll(wgpu::PollType::wait_indefinitely());
-    let px = slice.get_mapped_range().expect("mapped").to_vec();
-    let state = resources.get::<GpuState>().expect("the state");
-    (px, state.resident, state.gpu_bytes)
+    super::offscreen::paint(device, queue, cb, ppp, [SIZE, SIZE], [0.5, 0.5, 0.5, 1.0])
+        .expect("a painted frame")
 }
 
 /// The sink of tree 299 sits at (300000, 200000): x = 128 + 50, y = 128 + 50 on the screen; the
@@ -1279,7 +1167,7 @@ fn measure_the_whole_die_with_every_group() {
     };
     let url = std::env::var("SC_TILE_BENCH_URL").expect("SC_TILE_BENCH_URL");
     let frames = env_num("SC_TILE_BENCH_FRAMES").unwrap_or(60);
-    let Some((device, queue)) = device() else {
+    let Some((device, queue)) = super::offscreen::device() else {
         panic!("no wgpu adapter");
     };
     // The adapter `device` takes: the default request of the default instance.
@@ -1951,6 +1839,7 @@ fn the_route_map_draws_its_cells_as_strong_as_their_use_and_the_images_do_not_ch
             cells: vec![[0, 0], [1, 0], [2, 0], [3, 0]],
             demand: vec![0, 20_000, 40_000, 80_000],
             cap: vec![cap; 4],
+            over: vec![0, 0, 0, 40_000 << 8],
         };
         let bytes = sc_tiles::heat::encode(&tile);
         let style = crate::view_style::overlay_tokens(dark);
@@ -2020,6 +1909,127 @@ fn route_image_path(dark: bool) -> std::path::PathBuf {
         .join("src/tiles/testdata")
         .join(format!(
             "route-map-{}.png",
+            if dark { "dark" } else { "light" }
+        ))
+}
+
+/// A served design with a stored route of two nets on a grid of 4 by 4 cells over its die, and no
+/// recorded capacity (a route read from guides has none): the route map draws its demand.
+fn write_routed(dir: &std::path::Path) -> std::path::PathBuf {
+    use sc_route::groute::{Groute, GrouteGrid, GrouteLayer};
+    let mut db = sc_server::testing::fixture_db(dir);
+    let edges: Vec<i64> = (0..=4).map(|i| i * 2500).collect();
+    let mut g = Groute::new(GrouteGrid {
+        xs: edges.clone(),
+        ys: edges,
+        layers: vec![
+            GrouteLayer {
+                name: "met1".into(),
+                horizontal: true,
+            },
+            GrouteLayer {
+                name: "met2".into(),
+                horizontal: false,
+            },
+        ],
+        pin_layer: -1,
+        capacity: None,
+    });
+    g.push(
+        0,
+        &[(0, 1, 0, 3), (1, 2, 0, 3)],
+        &[(0, 2, 1)],
+        &[(0, 1), (3, 1)],
+    );
+    g.push(1, &[(0, 2, 0, 2), (1, 1, 1, 3)], &[], &[(0, 2), (2, 2)]);
+    let mut t = db.begin();
+    t.set_extension(Arc::new(g)).unwrap();
+    let _ = t.commit("route");
+    let facts = sc_api::fact::FactSet::default();
+    let hash = sc_db::checkpoint::state_seed(&db, facts).unwrap();
+    let path = dir.join("routed.sckpt");
+    sc_db::checkpoint::write(&db, hash, "test", facts, &path).unwrap();
+    path
+}
+
+/// The headless snapshot connects to a served design the way the window does, switches an overlay
+/// on through the Layers tab and draws the planned tiles with the paint callback of the canvas: the
+/// route map changes the picture of the placement, each layer and mode is its own picture, a layer
+/// the route lacks and a mode it cannot show are refused with what is wrong, and the picture of
+/// each theme is the stored one (`SC_UI_BLESS_RENDER=1` writes them).
+#[test]
+fn a_served_design_is_drawn_headless_with_an_overlay_over_its_placement() {
+    use crate::snapshot::{Options, Overlay, render as snap};
+    if device_or_skip().is_none() {
+        eprintln!("no adapter: skipped");
+        return;
+    }
+    for dark in [true, false] {
+        let (mut c, _dir, _running) = crate::timing::tests::connected_with(write_routed);
+        let o = |overlay| Options {
+            size: [SIZE, SIZE],
+            dark,
+            overlay,
+        };
+        let route = |layers: &[&str]| Overlay::Route {
+            mode: sc_tiles::heat::HeatMode::Demand,
+            layers: layers.iter().map(|l| (*l).to_owned()).collect(),
+        };
+        let plain = snap(&mut c, &o(Overlay::None)).unwrap();
+        let both = snap(&mut c, &o(route(&[]))).unwrap();
+        let met1 = snap(&mut c, &o(route(&["met1"]))).unwrap();
+        let met2 = snap(&mut c, &o(route(&["met2"]))).unwrap();
+        let differ = |a: &crate::snapshot::Image, b: &crate::snapshot::Image| {
+            a.rgba.iter().zip(&b.rgba).filter(|(x, y)| x != y).count()
+        };
+        assert!(
+            differ(&plain, &both) > 1000,
+            "the route map is drawn: dark {dark}"
+        );
+        assert!(
+            differ(&both, &met1) > 100,
+            "met2 is missing from met1 alone"
+        );
+        assert!(
+            differ(&both, &met2) > 100,
+            "met1 is missing from met2 alone"
+        );
+        assert!(differ(&met1, &met2) > 100, "each layer is its own picture");
+        // The picture is the die fitted to the picture: the corner outside it is the canvas.
+        assert_eq!(&plain.rgba[..4], &both.rgba[..4]);
+        let e = snap(&mut c, &o(route(&["met9"]))).unwrap_err();
+        assert_eq!(
+            e, "the route has no layer met9; it has met1, met2",
+            "dark {dark}"
+        );
+        let e = snap(
+            &mut c,
+            &o(Overlay::Route {
+                mode: sc_tiles::heat::HeatMode::Use,
+                layers: Vec::new(),
+            }),
+        )
+        .unwrap_err();
+        assert!(e.contains("no capacity recorded"), "{e}");
+        let path = snapshot_image_path(dark);
+        if std::env::var_os("SC_UI_BLESS_RENDER").is_some() {
+            write_png(&path, &both.rgba);
+            continue;
+        }
+        let want = read_png(&path);
+        let diff = both.rgba.iter().zip(&want).filter(|(a, b)| a != b).count();
+        assert_eq!(
+            diff, 0,
+            "dark {dark}: {diff} channels differ from the stored image"
+        );
+    }
+}
+
+fn snapshot_image_path(dark: bool) -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("run by cargo"))
+        .join("src/tiles/testdata")
+        .join(format!(
+            "snapshot-route-{}.png",
             if dark { "dark" } else { "light" }
         ))
 }

@@ -498,7 +498,7 @@ impl Connected {
                 .routemap
                 .state
                 .as_ref()
-                .is_some_and(|s| s.state == "failed")
+                .is_some_and(|s| matches!(s.state.as_str(), "failed" | "unavailable"))
             {
                 Run::Failed
             } else {

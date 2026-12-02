@@ -909,6 +909,9 @@ pub struct Analyses {
     pub cts_run: Run,
     /// The clock trees `(number, name)` and the number of the selected one.
     pub trees: Option<(Vec<(u32, String)>, u32)>,
+    /// The state of the job `route` of the server: `Done` once its map is ready (the tiles and
+    /// the layers of the row are then known), `Running` while it is made, `Failed` when it
+    /// failed or is unavailable, `Idle` before it was asked.
     pub route_run: Run,
     /// The route map of the design.
     pub route: Option<RouteIn>,

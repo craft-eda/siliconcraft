@@ -698,55 +698,13 @@ pub fn show(
     // Tiles.
     let now = ctx.input(|i| i.time);
     c.core.poll(now);
-    let mut shown = shown_groups(&c.proj.tech_on, &c.core.meta().groups);
-    // The clock tree layer is one more group of the same pipeline.
     let overlay_style = crate::view_style::overlay_style(&ctx);
-    let ctree = crate::ctree::tilelayer::draw_params(&c.ctree, &overlay_style, ppp as f32);
-    c.core.set_ctree_build(c.ctree.build());
-    if ctree.is_some() {
-        shown.push(crate::tiles::CTREE_GROUP);
-    }
-    // The rule check layer is two more: the markers at fine zoom, the bins below it.
-    let drc_names = crate::drc::tilelayer::group_names(&c.drc);
-    c.core.set_lazy(
-        crate::tiles::DRC_GROUP,
-        drc_names.as_ref().map(|n| n.0.as_str()),
-    );
-    c.core.set_lazy(
-        crate::tiles::DRC_BIN_GROUP,
-        drc_names.as_ref().map(|n| n.1.as_str()),
-    );
-    let drc_bins = crate::drc::tilelayer::bins_shown(c.cam.scale, crate::drc::view::dbu_of(c));
-    let drc_on = drc_names.is_some() && crate::drc::tilelayer::layer_on(&c.drc);
-    if drc_on {
-        shown.push(if drc_bins {
-            crate::tiles::DRC_BIN_GROUP
-        } else {
-            crate::tiles::DRC_GROUP
-        });
-    }
-    // The route map: one group named by the build of the job, drawn as the Layers tab says.
-    c.routemap.view = crate::kit::overlay::heat::HeatView {
-        mode: c.proj.route_mode,
-        mask: c.proj.route_mask,
-    };
-    c.core.set_heat_view(c.routemap.view);
-    let route_name = c.routemap.group_name();
-    c.core
-        .set_lazy(crate::tiles::ROUTE_GROUP, route_name.as_deref());
-    if route_name.is_some() {
-        shown.push(crate::tiles::ROUTE_GROUP);
-    }
-    // The hierarchy colours: one group named by the state of the server.
-    c.core.set_lazy(
-        crate::tiles::HIER_GROUP,
-        crate::hier::tilelayer::group_name(&c.hier).as_deref(),
-    );
-    let hier = hier_draw(c, &ctx, ppp);
-    if hier.is_some() {
-        shown.push(crate::tiles::HIER_GROUP);
-    }
-    c.core.set_groups(&shown);
+    let FrameLayers {
+        ctree,
+        hier,
+        drc_on,
+        drc_bins,
+    } = frame_layers(c, &ctx, &overlay_style, ppp);
     let plan = c.core.plan(&c.cam, view_px, ppp, now);
     // The markers in view are counted while they are drawn one by one.
     c.drc.view = (drc_on && !drc_bins).then(|| {
@@ -760,17 +718,7 @@ pub fn show(
             r(a[1].max(b[1])),
         ]
     });
-    let route = crate::routemap::draw_params(
-        &c.routemap,
-        &overlay_style,
-        c.core.heat_max(plan.z).unwrap_or(1),
-    );
-    let drc = crate::drc::tilelayer::draw_params(
-        &c.drc,
-        &overlay_style,
-        ppp as f32,
-        crate::drc::tilelayer::max_bin(c, plan.z),
-    );
+    let (drc, route) = frame_params(c, &overlay_style, ppp, plan.z);
 
     // The ruler tool: a click starts a ruler, which follows the pointer (also while the middle
     // button pans the view under it) and snaps to the drawn features near the pointer, not with
@@ -1097,6 +1045,103 @@ pub fn hud(
     crate::drc::tilelayer::hud(ui, rect, &mut flow, c, style, z);
     crate::routemap::hud(ui, rect, &mut flow, c, style, z);
     flow.placed().to_vec()
+}
+
+/// What the layers of a frame are, besides the placement: the clock tree and hierarchy draws and
+/// whether the rule check layer is on, and drawn as bins.
+pub(crate) struct FrameLayers {
+    pub ctree: Option<crate::tiles::gpu::CtreeDraw>,
+    pub hier: Option<crate::tiles::gpu::HierDraw>,
+    pub drc_on: bool,
+    pub drc_bins: bool,
+}
+
+/// Names the groups of the layers of a frame and shows them in the core: the placement and the
+/// technology layers that are on, and the clock tree, rule check (markers or bins), route map and
+/// hierarchy layers that are on, each built on request under the name its model gives. The one
+/// place the window and the headless snapshot say which groups a frame draws.
+pub(crate) fn frame_layers(
+    c: &mut Connected,
+    ctx: &egui::Context,
+    overlay_style: &crate::view_style::OverlayStyle,
+    ppp: f64,
+) -> FrameLayers {
+    let mut shown = shown_groups(&c.proj.tech_on, &c.core.meta().groups);
+    // The clock tree layer is one more group of the same pipeline.
+    let ctree = crate::ctree::tilelayer::draw_params(&c.ctree, overlay_style, ppp as f32);
+    c.core.set_ctree_build(c.ctree.build());
+    if ctree.is_some() {
+        shown.push(crate::tiles::CTREE_GROUP);
+    }
+    // The rule check layer is two more: the markers at fine zoom, the bins below it.
+    let drc_names = crate::drc::tilelayer::group_names(&c.drc);
+    c.core.set_lazy(
+        crate::tiles::DRC_GROUP,
+        drc_names.as_ref().map(|n| n.0.as_str()),
+    );
+    c.core.set_lazy(
+        crate::tiles::DRC_BIN_GROUP,
+        drc_names.as_ref().map(|n| n.1.as_str()),
+    );
+    let drc_bins = crate::drc::tilelayer::bins_shown(c.cam.scale, crate::drc::view::dbu_of(c));
+    let drc_on = drc_names.is_some() && crate::drc::tilelayer::layer_on(&c.drc);
+    if drc_on {
+        shown.push(if drc_bins {
+            crate::tiles::DRC_BIN_GROUP
+        } else {
+            crate::tiles::DRC_GROUP
+        });
+    }
+    // The route map: one group named by the build of the job, drawn as the Layers tab says.
+    c.routemap.view = crate::kit::overlay::heat::HeatView {
+        mode: c.proj.route_mode,
+        mask: c.proj.route_mask,
+    };
+    c.core.set_heat_view(c.routemap.view);
+    let route_name = c.routemap.group_name();
+    c.core
+        .set_lazy(crate::tiles::ROUTE_GROUP, route_name.as_deref());
+    if route_name.is_some() {
+        shown.push(crate::tiles::ROUTE_GROUP);
+    }
+    // The hierarchy colours: one group named by the state of the server.
+    c.core.set_lazy(
+        crate::tiles::HIER_GROUP,
+        crate::hier::tilelayer::group_name(&c.hier).as_deref(),
+    );
+    let hier = hier_draw(c, ctx, ppp);
+    if hier.is_some() {
+        shown.push(crate::tiles::HIER_GROUP);
+    }
+    c.core.set_groups(&shown);
+    FrameLayers {
+        ctree,
+        hier,
+        drc_on,
+        drc_bins,
+    }
+}
+
+/// The draw parameters of the layers that read the plan: the rule check (its largest bin of the
+/// level) and the route map (its largest value of the level).
+pub(crate) fn frame_params(
+    c: &Connected,
+    overlay_style: &crate::view_style::OverlayStyle,
+    ppp: f64,
+    z: u8,
+) -> (
+    Option<crate::tiles::gpu::DrcDraw>,
+    Option<crate::tiles::gpu::DrcDraw>,
+) {
+    let route =
+        crate::routemap::draw_params(&c.routemap, overlay_style, c.core.heat_max(z).unwrap_or(1));
+    let drc = crate::drc::tilelayer::draw_params(
+        &c.drc,
+        overlay_style,
+        ppp as f32,
+        crate::drc::tilelayer::max_bin(c, z),
+    );
+    (drc, route)
 }
 
 /// The groups to show: the placement layers and the technology layers that are on and exist.

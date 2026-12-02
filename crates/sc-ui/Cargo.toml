@@ -11,6 +11,7 @@ workspace = true
 
 
 [dependencies]
+png = "0.18.1"
 egui.workspace = true
 eframe.workspace = true
 palette = { version = "=0.7.7", default-features = false, features = ["std"] }
@@ -33,8 +34,10 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
 
 [dev-dependencies]
 sc-server = { path = "../sc-server", features = ["testing"] }
+sc-route = { path = "../sc-route" }
+sc-api = { path = "../sc-api" }
+sc-db = { path = "../sc-db" }
 ron = "=0.12.3"
 sc-alloc-probe = { path = "../sc-alloc-probe" }
 craft-ui.workspace = true
-png = "0.18.1"
 sha2 = "0.11.0"

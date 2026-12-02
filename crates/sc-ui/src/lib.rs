@@ -25,6 +25,7 @@ mod session;
 mod settings;
 mod slot;
 mod snap;
+pub mod snapshot;
 #[cfg(test)]
 mod testwait;
 mod tiles;

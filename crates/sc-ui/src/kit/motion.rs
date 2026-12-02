@@ -253,7 +253,7 @@ mod tests {
     }
 
     /// The camera is written only by the tween (`model.rs`) and by the three direct gestures of
-    /// the canvas: the first fit, the pan and the wheel zoom. Every "zoom to" goes through
+    /// the canvas: the first fit, the pan and the wheel zoom (and the fit of a headless snapshot). Every "zoom to" goes through
     /// `Connected::zoom_to`.
     #[test]
     fn the_camera_is_written_only_at_the_allowed_sites() {
@@ -264,13 +264,14 @@ mod tests {
             ("canvas.rs", "c.cam = zoom_about("),
             ("canvas.rs", "c.cam.center[0] -="),
             ("canvas.rs", "c.cam.center[1] +="),
+            ("snapshot.rs", "c.cam = cam;"),
         ];
         let mut files = Vec::new();
         sources(
             &std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("src"),
             &mut files,
         );
-        let mut used = [false; 6];
+        let mut used = [false; 7];
         let mut found = 0;
         for (file, text) in &files {
             for (n, line) in text.lines().enumerate() {
