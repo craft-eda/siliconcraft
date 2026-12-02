@@ -1,7 +1,7 @@
 //! The heat map primitive: cells of a raster of bins with a legend. The bins of the rule check
 //! layer (markers per bin) and the route map (use, overflow or demand per `GCell`) are drawn
 //! through it: the GPU takes one instance per cell (`tiles::gpu::bin_instance`) and the shader
-//! one colour rule of three (`vs_drc`: [`BinScale`]), and the legend, the hues and the text of a
+//! one colour rule of three (`vs_drc`: `BinScale`), and the legend, the hues and the text of a
 //! value come from here.
 //!
 //! - The rule check is one hue, as strong as the count over the largest, with a gap between bins.
