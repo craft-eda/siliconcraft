@@ -12,6 +12,7 @@ mod apply;
 mod balance;
 mod bitnet;
 mod bitnet_function;
+mod bitnet_read;
 mod body_strash;
 mod body_strash_xor;
 mod cut;

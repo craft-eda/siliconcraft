@@ -29,10 +29,10 @@
 //! on it. The sort key of mockturtle's `cut_enumeration_update_cut` is the default (the number
 //! of leaves).
 
-use crate::inc::IncAig;
 use crate::net::{Kind, Xag};
 use crate::network::LocalLit;
 use crate::prelude::*;
+use crate::storage::{Obj, Storage};
 use crate::tt::expand;
 
 /// The most leaves of a cut.
@@ -139,18 +139,6 @@ impl CutParams {
     }
 }
 
-/// What a cut computation reads of a network.
-pub trait CutGraph {
-    /// The kind and the fanins of the gate `node`; `None` for the constant and the inputs.
-    fn cut_gate(&self, node: u32) -> Option<(Kind, [LocalLit; 2])>;
-}
-
-impl CutGraph for Xag {
-    fn cut_gate(&self, node: u32) -> Option<(Kind, [LocalLit; 2])> {
-        self.gate(node).map(|g| (g.kind, g.fanins))
-    }
-}
-
 /// The mockturtle cut set holds this many cuts while merging (`network_cuts::max_cut_num`).
 const MT_CAPACITY: usize = 26;
 
@@ -232,7 +220,7 @@ impl CutStore {
     ///
     /// # Panics
     /// When `node` is not a gate of `g`.
-    pub fn compute<G: CutGraph>(&mut self, g: &G, node: u32) -> &[Cut] {
+    pub fn compute<G: Network>(&mut self, g: &G, node: u32) -> &[Cut] {
         let Some((kind, f)) = g.cut_gate(node) else {
             // Not a gate: the cuts it has, if any, stay as they are.
             return self.get(node).unwrap_or_default();
@@ -255,7 +243,21 @@ impl CutStore {
 
     /// Computes the cuts of `node` and of every fanin below it that has none, fanin 0 first
     /// (`Abc_NodeGetCutsRecursive`), without recursion in the host stack.
-    pub fn compute_recursive<G: CutGraph>(&mut self, g: &G, node: u32) {
+    pub fn compute_recursive<G: Network>(&mut self, g: &G, node: u32) {
+        self.recursive(g, node, |_, _| false);
+    }
+
+    /// [`CutStore::compute_recursive`] on a storage: a node that has no cuts and is not a gate of
+    /// [`Network::cut_gate`] gets the cut of itself when it is an [`Obj::Input`], so an XOR row of
+    /// a session (an input in the AND view, with no seed when it is made or its cuts are
+    /// forgotten) is a leaf of the cuts of its readers.
+    pub fn compute_recursive_in<S: Storage>(&mut self, g: &S, node: u32) {
+        self.recursive(g, node, |g, n| {
+            !g.aux().faults.xor_leaf_unseeded && matches!(g.obj(n), Obj::Input)
+        });
+    }
+
+    fn recursive<G: Network>(&mut self, g: &G, node: u32, seed: impl Fn(&G, u32) -> bool) {
         // Post-order with an explicit stack: (node, fanins pushed).
         let mut stack = vec![(node, false)];
         while let Some((n, expanded)) = stack.pop() {
@@ -263,6 +265,9 @@ impl CutStore {
                 continue;
             }
             let Some((_, f)) = g.cut_gate(n) else {
+                if seed(g, n) {
+                    self.set_input(n);
+                }
                 continue;
             };
             if expanded {
@@ -486,8 +491,8 @@ pub fn enumerate(xag: &Xag, params: CutParams) -> CutStore {
 /// The cost of taking `node` out of the leaves of a reconvergence-driven cut
 /// (`Abc_NodeGetLeafCostOne`): the number of leaves it brings in, or 999 when it cannot be
 /// expanded.
-fn leaf_cost(g: &IncAig, visited: &[u32], node: u32, fanin_stop: usize) -> u32 {
-    let Some(f) = g.fanins(node) else {
+fn leaf_cost<S: Storage>(g: &S, visited: &[u32], node: u32, fanin_stop: usize) -> u32 {
+    let Some(f) = g.and_fanins(node) else {
         // an input (or the constant) cannot be expanded
         return 999;
     };
@@ -522,10 +527,18 @@ fn leaf_cost(g: &IncAig, visited: &[u32], node: u32, fanin_stop: usize) -> u32 {
 /// construction zone is a short list of node numbers, not a mark on every node, so a call costs
 /// in proportion to the cone.
 ///
+/// Gates are read through the AND view ([`Storage::and_fanins`]): an XOR row of a session is a
+/// leaf that is never expanded.
+///
 /// `None` when `root` is not an AND node.
 #[must_use]
-pub fn reconv_cut(g: &IncAig, root: u32, size_max: usize, fanin_stop: usize) -> Option<Vec<u32>> {
-    let f = g.fanins(root)?;
+pub fn reconv_cut<S: Storage>(
+    g: &S,
+    root: u32,
+    size_max: usize,
+    fanin_stop: usize,
+) -> Option<Vec<u32>> {
+    let f = g.and_fanins(root)?;
     let mut visited: Vec<u32> = Vec::with_capacity(32);
     visited.extend([root, f[0].node(), f[1].node()]);
     let mut leaves: Vec<u32> = Vec::with_capacity(size_max + 2);
@@ -552,7 +565,7 @@ pub fn reconv_cut(g: &IncAig, root: u32, size_max: usize, fanin_stop: usize) -> 
             return Some(leaves);
         }
         leaves.retain(|&l| l != b);
-        if let Some(bf) = g.fanins(b) {
+        if let Some(bf) = g.and_fanins(b) {
             for l in bf {
                 if !visited.contains(&l.node()) {
                     visited.push(l.node());

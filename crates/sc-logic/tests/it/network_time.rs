@@ -520,7 +520,7 @@ const PERM_SEED: u64 = 0x00C0_FFEE;
 /// A seeded random AIG of about `ands` AND gates in the ASCII form: each gate reads two earlier
 /// nodes, mostly among the last 128 (like a netlist), rarely any (like a shared signal, 1 in 64); the
 /// outputs are the nodes that nothing reads.
-fn gen_aag(ands: usize, seed: u64) -> Vec<u8> {
+pub(crate) fn gen_aag(ands: usize, seed: u64) -> Vec<u8> {
     let n_in = (ands / 64).clamp(16, 4096);
     let mut rng = Rng(seed);
     let mut read = vec![false; 1 + n_in + ands];

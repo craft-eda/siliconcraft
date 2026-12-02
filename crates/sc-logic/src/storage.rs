@@ -93,6 +93,12 @@ pub struct Faults {
     /// An XOR reader whose new key is not in the table and has a complement gets a fresh row
     /// without that complement ([`Storage::replace_in_other`]).
     pub xor_fresh_flip_lost: bool,
+    /// The cuts of a session expand an XOR row like an AND ([`crate::network::Network::cut_gate`] returns it), so
+    /// a cut goes through it and its operands are leaves.
+    pub cuts_through_xor: bool,
+    /// [`CutStore::compute_recursive_in`](crate::cut::CutStore::compute_recursive_in) does not give
+    /// an XOR row (an input in the AND view) the cut of itself, so the cuts of its readers lack it.
+    pub xor_leaf_unseeded: bool,
 }
 
 /// The state the algorithms keep for each node and between calls: levels, reverse levels, the
@@ -402,6 +408,17 @@ pub trait Storage: Fanouts + Hashed {
                 .all(|l| l.node() < id || self.is_ci_or_const(l.node())),
             _ => true,
         })
+    }
+
+    /// The fanins of `id` when it is a live AND node: the AND view of the network. An XOR row of
+    /// a session is not an AND node here, so a walk of the AND algorithms stops at it; this is
+    /// the read of the node ports, never [`crate::network::Network::fanins`].
+    #[inline]
+    fn and_fanins(&self, id: u32) -> Option<[LocalLit; 2]> {
+        match self.obj(id) {
+            Obj::And(f) => Some(f),
+            _ => None,
+        }
     }
 
     /// Whether `id` is a live AND node.

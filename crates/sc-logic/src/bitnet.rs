@@ -336,6 +336,17 @@ impl<B: BorrowMut<BitIr>> BitNet<B> {
     {
         self.body.commit()
     }
+
+    /// [`BitNet::commit`] with the validation and the writes on `par` ([`BitBody::commit_with`]).
+    ///
+    /// # Errors
+    /// As [`BitNet::commit`].
+    pub fn commit_with<P: Par>(self, par: &P) -> Result<(B, Committed), Diagnostic>
+    where
+        B: Sync,
+    {
+        self.body.commit_with(par)
+    }
 }
 
 impl<B: BorrowMut<BitIr>> Network for BitNet<B> {
@@ -369,6 +380,16 @@ impl<B: BorrowMut<BitIr>> Network for BitNet<B> {
     #[inline]
     fn fanins(&self, node: u32) -> Option<[LocalLit; 2]> {
         self.body.fanin_lits(node).map(|f| f.map(lit))
+    }
+
+    /// The AND view: an XOR row is a leaf of the cuts of its readers.
+    #[inline]
+    fn cut_gate(&self, node: u32) -> Option<(Kind, [LocalLit; 2])> {
+        match self.body.view(node) {
+            View::And(f) => Some((Kind::And, f.map(lit))),
+            View::Xor(f) if self.aux.faults.cuts_through_xor => Some((Kind::Xor, f.map(lit))),
+            _ => None,
+        }
     }
 
     #[inline]

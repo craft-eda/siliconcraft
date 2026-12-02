@@ -33,14 +33,13 @@
 
 use std::sync::OnceLock;
 
-use crate::cut::{CutGraph, CutParams, CutStore};
+use crate::cut::{CutParams, CutStore};
 use crate::dec::{self, DecShape};
 use crate::inc::IncAig;
 use crate::net::{Kind, NetError, Xag};
 use crate::network::{LocalLit, OutSlot};
 use crate::prelude::*;
 use crate::rwr_data::FOREST;
-use crate::storage::Obj;
 
 /// The 24 permutations of 4 items in the order of `Extra_Permutations(4)`.
 pub(crate) fn permutations4() -> [[u8; 4]; 24] {
@@ -400,15 +399,6 @@ impl Default for Library {
     }
 }
 
-impl CutGraph for IncAig {
-    fn cut_gate(&self, node: u32) -> Option<(Kind, [LocalLit; 2])> {
-        match self.obj(node) {
-            Obj::And(f) => Some((Kind::And, f)),
-            _ => None,
-        }
-    }
-}
-
 /// The options of [`rewrite`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct RewriteParams {
@@ -468,7 +458,7 @@ impl Rw<'_> {
         } else {
             i64::MAX
         };
-        self.cuts.compute_recursive(&self.aig, node);
+        self.cuts.compute_recursive_in(&self.aig, node);
         let list = self.cuts.get(node).unwrap_or_default();
         let mut best: Option<Best> = None;
         let mut gain_best = -1i64;

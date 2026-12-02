@@ -1,4 +1,4 @@
-//! Windows of the node passes on [`IncAig`]: the MFFC of a node above a cut, and the divisors of
+//! Windows of the node passes on a [`Storage`]: the MFFC of a node above a cut, and the divisors of
 //! a node (the cut, its cone outside the MFFC, and fanouts of these whose fanins are all in the
 //! set). The cut itself is [`crate::cut::reconv_cut`].
 //!
@@ -10,10 +10,9 @@
 //! ([`Marks`]) that never need a clearing walk, and the MFFC comes from [`Edit::mffc_label`]
 //! (the one implementation) with the order of `Abc_NodeMffcConeSupp` rebuilt from the labels.
 
-use crate::inc::IncAig;
 use crate::network::Reader;
 use crate::prelude::*;
-use crate::storage::Obj;
+use crate::storage::{Obj, Storage};
 
 /// Marks of nodes by epoch: [`Marks::next`] clears all marks at once.
 #[derive(Clone, Debug, Default)]
@@ -58,7 +57,7 @@ impl Marks {
 ///
 /// # Panics
 /// When `root` is not a live AND node.
-pub fn mffc_cone(aig: &mut IncAig, root: u32, leaves: &[u32]) -> Vec<u32> {
+pub fn mffc_cone<S: Storage>(aig: &mut S, root: u32, leaves: &[u32]) -> Vec<u32> {
     assert!(aig.is_and(root), "the root of an MFFC is an AND node");
     aig.next_trav();
     let size = aig.mffc_label(root, leaves);
@@ -78,7 +77,7 @@ pub fn mffc_cone(aig: &mut IncAig, root: u32, leaves: &[u32]) -> Vec<u32> {
             Err(i) => seen.insert(i, n),
         }
         stack.push((n, true));
-        if let Some(f) = aig.fanins(n) {
+        if let Some(f) = aig.and_fanins(n) {
             for l in [f[1], f[0]] {
                 let m = l.node();
                 // inside the cone: labelled by the dereference (the leaves never are)
@@ -121,8 +120,8 @@ pub struct DivLimits {
 /// output, its level is at most `required`, both its fanins are in the set and neither is the
 /// root; the fanouts of nodes with more than `fanout_stop` fanouts are not looked at.
 #[must_use]
-pub fn collect_divisors(
-    aig: &IncAig,
+pub fn collect_divisors<S: Storage>(
+    aig: &S,
     root: u32,
     leaves: &[u32],
     mffc: &[u32],
@@ -160,7 +159,7 @@ pub fn collect_divisors(
         }
         marks.set(n);
         stack.push((n, true));
-        if let Some(f) = aig.fanins(n) {
+        if let Some(f) = aig.and_fanins(n) {
             stack.push((f[1].node(), false));
             stack.push((f[0].node(), false));
         }

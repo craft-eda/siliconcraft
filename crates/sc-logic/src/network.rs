@@ -127,6 +127,13 @@ pub trait Network {
     fn fanins(&self, node: u32) -> Option<[LocalLit; 2]> {
         self.gate_of(node).map(|g| g.fanins)
     }
+
+    /// The gate a cut computation expands: its kind and fanins. Default: [`Network::gate_of`]. A
+    /// storage whose AND algorithms treat some gates as leaves (an XOR row of a session) returns
+    /// `None` for them, so the cuts of their readers have them as leaves.
+    fn cut_gate(&self, node: u32) -> Option<(Kind, [LocalLit; 2])> {
+        self.gate_of(node).map(|g| (g.kind, g.fanins))
+    }
 }
 
 /// A network that finds the node of a gate that exists.

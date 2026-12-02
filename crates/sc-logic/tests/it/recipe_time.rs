@@ -7,6 +7,19 @@
 //! `cargo nextest run --release -p sc-logic --run-ignored only recipe_time --no-capture`
 //!
 //! ABC is timed on the whole script in one process, less the process with the reader alone.
+//!
+//! `SC_NET_IMPS` (default `incaig`) picks the implementations: `incaig` runs the commands on an
+//! `IncAig`; `bitbody` opens the same network as a Bit IR module, times the open and the commit
+//! at 1, 8 and 16 threads, and runs a command on the session when the command has a generic port
+//! (none yet; the row says so). Each (impl, file) is one process (this test binary again, with
+//! `SC_RT_CHILD` set), so `VmHWM` belongs to it alone, and runs `SC_NET_REPS` times (default 5);
+//! the table has the median and the spread (largest less smallest) of each row. The inputs are
+//! files or `gen:<ands>` (the seeded random AIG of `network_time`).
+
+#![allow(
+    clippy::expect_used,
+    reason = "a harness that cannot run or read is a failed test"
+)]
 
 use sc_logic::prelude::*;
 use std::process::Command;
@@ -119,6 +132,14 @@ fn inputs() -> Vec<(String, String)> {
         .collect();
     let dir = std::env::var("SC_LOGIC_WORK")
         .map_or_else(|_| std::env::temp_dir(), std::path::PathBuf::from);
+    for f in &mut out {
+        if let Some(n) = f.1.strip_prefix("gen:") {
+            let n: usize = n.parse().expect("gen:<ands>");
+            let path = dir.join(format!("gen-{n}.aag"));
+            std::fs::write(&path, crate::network_time::gen_aag(n, 7)).expect("write file");
+            f.1 = path.display().to_string();
+        }
+    }
     for spec in std::env::var("SC_LOGIC_BLOCKED")
         .unwrap_or_default()
         .split(',')
@@ -150,69 +171,240 @@ fn inputs() -> Vec<(String, String)> {
     out
 }
 
+/// The CPU seconds of the process, with the threads that exited (`utime` and `stime` of
+/// `/proc/self/stat`, ticks of 10 ms).
+fn process_cpu() -> f64 {
+    let Ok(t) = std::fs::read_to_string("/proc/self/stat") else {
+        return 0.0;
+    };
+    // the fields after the command name (which may hold spaces), `utime` and `stime` are 14 and 15
+    let rest = t.rsplit_once(')').map_or("", |x| x.1);
+    let f: Vec<f64> = rest
+        .split_whitespace()
+        .skip(11)
+        .take(2)
+        .filter_map(|x| x.parse().ok())
+        .collect();
+    f.iter().sum::<f64>() / 100.0
+}
+
+/// Starts the peak (`VmHWM`) of the next row from the resident memory now.
+fn reset_peak() {
+    let _ = std::fs::write("/proc/self/clear_refs", "5");
+}
+
+/// One row of a child: the label, wall seconds, CPU seconds (the calling thread for a command,
+/// the process for a row of threads), the ANDs after it (0 for none) and the peak `VmHWM` in KiB.
+fn row(label: &str, wall: f64, cpu: f64, ands: u32) {
+    println!(
+        "ROW {} {wall:.6} {cpu:.6} {ands} {}",
+        label.replace(' ', "_"),
+        peak_kib(std::process::id()).unwrap_or(0)
+    );
+}
+
+#[allow(clippy::disallowed_methods, reason = "wall time of a measurement")]
+fn child_incaig(file: &str) {
+    let bytes = std::fs::read(file).expect("read file");
+    let aig = sc_aiger::read(&bytes, file).expect("parse");
+    let x: Xag = from_aig(&aig).expect("net");
+    let mut cur = to_inc(&x).expect("net");
+    println!("INFO {} ANDs in", x.num_gates());
+    drop((bytes, aig, x));
+    println!(
+        "INFO {} KiB resident with the network alone",
+        status_kib(std::process::id(), "VmRSS:").unwrap_or(0)
+    );
+    for c in RECIPE_A_COMMANDS {
+        reset_peak();
+        let (t, k) = (Instant::now(), thread_cpu());
+        cur = command_owned(cur, c).expect("command");
+        row(
+            c,
+            t.elapsed().as_secs_f64(),
+            thread_cpu() - k,
+            cur.num_ands(),
+        );
+    }
+}
+
+#[allow(clippy::disallowed_methods, reason = "wall time of a measurement")]
+fn child_bitbody(file: &str) {
+    use sc_bit::BitIr;
+    use sc_bit::aiger::aig_to_module;
+    use sc_bit::flat::Serial;
+    use sc_logic::{BitNet, KernelPar};
+    let bytes = std::fs::read(file).expect("read file");
+    let aig = sc_aiger::read(&bytes, file).expect("parse");
+    let x: Xag = from_aig(&aig).expect("net");
+    let mut ir = BitIr::new();
+    let (m, _) = aig_to_module(&x.to_aig(), &mut ir, "m").expect("a module");
+    println!("INFO {} ANDs in", x.num_gates());
+    drop((bytes, aig, x));
+    println!(
+        "INFO {} KiB resident with the module alone",
+        status_kib(std::process::id(), "VmRSS:").unwrap_or(0)
+    );
+    for threads in [1usize, 8, 16] {
+        // the pool is made outside the timed part; CPU is the process's, exited threads included
+        let pool = sc_kernel::pool(threads).expect("a pool");
+        let mut copy = ir.clone();
+        copy.unshare();
+        reset_peak();
+        let (t, k) = (Instant::now(), process_cpu());
+        let (net, _) = if threads == 1 {
+            BitNet::open(Box::new(copy), m, &Serial).expect("opens")
+        } else {
+            pool.install(|| BitNet::open(Box::new(copy), m, &KernelPar))
+                .expect("opens")
+        };
+        row(
+            &format!("open@{threads}"),
+            t.elapsed().as_secs_f64(),
+            process_cpu() - k,
+            net.num_ands(),
+        );
+        reset_peak();
+        let (t, k) = (Instant::now(), process_cpu());
+        let _ = if threads == 1 {
+            net.commit_with(&Serial).expect("commits")
+        } else {
+            pool.install(|| net.commit_with(&KernelPar))
+                .expect("commits")
+        };
+        row(
+            &format!("commit@{threads}"),
+            t.elapsed().as_secs_f64(),
+            process_cpu() - k,
+            0,
+        );
+    }
+    println!("INFO no command has a generic port on a session yet");
+}
+
+#[test]
+#[ignore = "started by recipe_time"]
+fn recipe_child() {
+    let Ok(spec) = std::env::var("SC_RT_CHILD") else {
+        return;
+    };
+    let (imp, file) = spec.split_once('|').expect("impl|file");
+    match imp {
+        "incaig" => child_incaig(file),
+        "bitbody" => child_bitbody(file),
+        other => panic!("unknown impl {other}"),
+    }
+}
+
+fn median(v: &mut [f64]) -> f64 {
+    v.sort_by(f64::total_cmp);
+    v[v.len() / 2]
+}
+
+/// The rows of one (impl, file) over `reps` processes: label, then the series of each column.
+#[allow(
+    clippy::expect_used,
+    reason = "a harness that cannot run is a failed test"
+)]
+fn child_rows(imp: &str, file: &str, reps: usize) -> Vec<(String, [Vec<f64>; 4])> {
+    let exe = std::env::current_exe().expect("the test binary");
+    let mut rows: Vec<(String, [Vec<f64>; 4])> = Vec::new();
+    for rep in 0..reps {
+        let out = Command::new(&exe)
+            .args([
+                "--exact",
+                "recipe_time::recipe_child",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("SC_RT_CHILD", format!("{imp}|{file}"))
+            .output()
+            .expect("the child runs");
+        assert!(
+            out.status.success(),
+            "the child failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        for (i, l) in text.lines().filter(|l| l.starts_with("ROW ")).enumerate() {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            let v: Vec<f64> = w[2..].iter().map(|x| x.parse().unwrap_or(0.0)).collect();
+            if rows.len() <= i {
+                rows.push((w[1].to_owned(), Default::default()));
+            }
+            for (col, x) in rows[i].1.iter_mut().zip(v) {
+                col.push(x);
+            }
+        }
+        if rep == 0 {
+            for l in text.lines().filter(|l| l.starts_with("INFO ")) {
+                println!("  {l}");
+            }
+        }
+    }
+    rows
+}
+
 #[test]
 #[allow(clippy::disallowed_methods, reason = "wall time of a measurement")]
 #[ignore = "timing harness: needs SC_LOGIC_FILES or SC_LOGIC_BLOCKED and a release build"]
 fn recipe_time() {
     let abc = std::env::var("SC_LOGIC_ABC").ok();
-    println!(
-        "load average: {}",
-        std::fs::read_to_string("/proc/loadavg")
-            .unwrap_or_default()
-            .trim()
-    );
+    let reps: usize = std::env::var("SC_NET_REPS")
+        .ok()
+        .and_then(|r| r.parse().ok())
+        .unwrap_or(5);
+    let imps = std::env::var("SC_NET_IMPS").unwrap_or_else(|_| "incaig".to_owned());
+    for i in imps.split(',').filter(|i| !i.is_empty()) {
+        assert!(
+            ["incaig", "bitbody"].contains(&i),
+            "unknown implementation {i} in SC_NET_IMPS (incaig, bitbody)"
+        );
+    }
+    let load = || std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
+    println!("load average: {}", load().trim());
     for (name, f) in inputs() {
         let f = f.as_str();
-        let bytes = std::fs::read(f).expect("read file");
-        let aig = sc_aiger::read(&bytes, f).expect("parse");
-        let x: Xag = from_aig(&aig).expect("net");
-        println!("{name}: {} ANDs in", x.num_gates());
-        // One network through the whole script, as the passes hand it on.
-        let mut cur = to_inc(&x).expect("net");
-        drop((bytes, aig, x));
-        let loaded = status_kib(std::process::id(), "VmRSS:").unwrap_or(0);
-        // The peak counts from here, not from the generator and the readers before it.
-        let _ = std::fs::write("/proc/self/clear_refs", "5");
-        let (mut total, mut total_cpu) = (0.0, 0.0);
-        let mut prev_abc = abc.as_ref().map_or(0.0, |a| abc_run(a, f, &["strash"]).1);
-        let (mut abc_wall, mut abc_cpu) = (0.0, 0.0);
-        for (i, c) in RECIPE_A_COMMANDS.iter().enumerate() {
-            let (t, k) = (Instant::now(), thread_cpu());
-            cur = command_owned(cur, c).expect("command");
-            let (ours, cpu) = (t.elapsed().as_secs_f64(), thread_cpu() - k);
-            total += ours;
-            total_cpu += cpu;
-            // ABC on the prefix up to this command: the CPU time of the command is the
-            // difference of two runs, which holds under load where the wall time does not.
-            let theirs = abc.as_ref().map(|a| {
+        for imp in imps.split(',').filter(|i| !i.is_empty()) {
+            println!("{name} {imp}: {reps} processes, median and spread");
+            let mut totals = (0.0, 0.0);
+            for (label, [wall, cpu, ands, peak]) in child_rows(imp, f, reps) {
+                let (mut wall, mut cpu, mut ands, mut peak) = (wall, cpu, ands, peak);
+                let spread = |v: &[f64]| {
+                    v.iter().copied().fold(f64::MIN, f64::max)
+                        - v.iter().copied().fold(f64::MAX, f64::min)
+                };
+                let (ws, cs) = (spread(&wall), spread(&cpu));
+                let (w, c) = (median(&mut wall), median(&mut cpu));
+                totals = (totals.0 + w, totals.1 + c);
+                println!(
+                    "  {label:<16} {w:9.4} s wall (spread {ws:.4}) {c:9.4} s cpu (spread {cs:.4})  ANDs {}  peak {} KiB",
+                    median(&mut ands),
+                    median(&mut peak)
+                );
+            }
+            println!(
+                "  total {:.3} s wall {:.3} s cpu (sum of medians)",
+                totals.0, totals.1
+            );
+        }
+        if let Some(a) = &abc {
+            let mut prev = abc_run(a, f, &["strash"]).1;
+            let (mut wall, mut cpu) = (0.0, 0.0);
+            for (i, c) in RECIPE_A_COMMANDS.iter().enumerate() {
                 let mut cmds = vec!["strash"];
                 cmds.extend_from_slice(&RECIPE_A_COMMANDS[..=i]);
                 let (w, k) = abc_run(a, f, &cmds);
-                let d = k - prev_abc;
-                prev_abc = k;
-                abc_wall = w;
-                abc_cpu += d;
-                d
-            });
-            println!(
-                "  {c:<16} ours {ours:8.3} s wall {cpu:8.3} s cpu  abc {}  ANDs {}  peak {} KiB",
-                theirs.map_or_else(|| "-".into(), |d| format!("{d:7.3} s cpu")),
-                cur.num_ands(),
-                peak_kib(std::process::id()).unwrap_or(0)
-            );
-        }
-        println!("  total ours {total:.3} s wall {total_cpu:.3} s cpu");
-        if let Some(a) = &abc {
-            println!("  total abc  {abc_wall:.3} s wall (with the reader) {abc_cpu:.3} s cpu");
+                println!("  abc {c:<16} {:7.3} s cpu", k - prev);
+                cpu += k - prev;
+                prev = k;
+                wall = w;
+            }
+            println!("  total abc  {wall:.3} s wall (with the reader) {cpu:.3} s cpu");
             let mut cmds = vec!["strash"];
             cmds.extend_from_slice(&RECIPE_A_COMMANDS);
             println!("  peak RSS abc {} KiB", abc_peak_kib(a, f, &cmds));
         }
-        // The peak of the process: run one input for a number that is its own.
-        println!(
-            "  peak RSS ours {} KiB (the process from the loaded network on; {} KiB resident with the network alone)",
-            peak_kib(std::process::id()).unwrap_or(0),
-            loaded
-        );
     }
+    println!("load average: {}", load().trim());
 }
