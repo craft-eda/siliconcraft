@@ -62,6 +62,7 @@ use crate::codes::{SYN0114, SYN0115, SYN0116};
 mod arms;
 pub mod holds;
 mod onehot;
+mod split_check;
 use crate::word::WordSubject;
 use sc_api::fact::Fact;
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
@@ -468,7 +469,7 @@ pub fn take_controls_faulted(
     {
         let (before, after): (&WordIr, &WordIr) = (word, &split);
         sc_kernel::try_map(&split_modules, |_, m| {
-            onehot::verify_splits(before, after, *m)
+            split_check::verify_splits(before, after, *m)
         })?;
     }
     let word = &split;

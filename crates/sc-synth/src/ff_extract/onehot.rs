@@ -1,7 +1,7 @@
 //! Hold arms inside a `onehot_mux`.
 //!
 //! The merge of the paths of a `case` is one `onehot_mux` over the hits, and a path that keeps
-//! the register is an entry that is the register output `q`. [`ff_extract`] sees a hold only as
+//! the register is an entry that is the register output `q`. The control pass sees a hold only as
 //! a `mux` with `q` as an arm, so such an entry hides it. [`normalise_module`] splits the entry
 //! off: for a `onehot_mux` of the data of a register (reached through the holds and constant
 //! branches as `ff_extract` peels them) whose select is proved exclusive by its decode
@@ -40,8 +40,8 @@
 //! residual select keeps its decode: the dropped bit is joined to another positive bit of it, so
 //! it stays total whenever the select was), and edits the parent in place.
 //!
-//! The run-time check ([`verify_splits`]) compares the module before and after exactly, with
-//! the care bits as part of the value (`undef` is not refined): the outputs, the operands of
+//! The run-time check (`verify_splits` of `split_check.rs`) compares the module before and after
+//! exactly, two-valued under one completion of every free value: the outputs, the operands of
 //! the other sinks and the next state of each register, on the same patterns.
 //!
 //! Cost. The walk of at most [`MAX_DEPTH`] multiplexers and the decode (linear in the trees of
@@ -56,19 +56,12 @@
 use std::collections::BTreeMap;
 
 use sc_api::diag::Diagnostic;
-use sc_word::{
-    Bits, Evaluator, OpId, OpKind, OpSpec, ResetKind, Val, ValueId, WModuleId, WordIr, reg_next,
-    select_decode_under,
-};
+use sc_word::{OpId, OpKind, OpSpec, ValueId, WModuleId, WordIr, select_decode_under};
 
 use super::{ControlFault, Step, step};
-use crate::codes::SYN0137;
 
 /// The most multiplexers of the data of one register that the walk goes through.
 const MAX_DEPTH: usize = 256;
-
-/// The random patterns of the check of a module, after the all-zeros and all-ones ones.
-const PATTERNS: u32 = 96;
 
 /// A `onehot_mux` that holds `q` as entry `k`, reached from the data of a register through the
 /// multiplexers of `chain`.
@@ -253,7 +246,7 @@ fn split(
             },
             region,
         )?;
-        add(
+        let rest = add(
             ir,
             reads,
             m,
@@ -262,7 +255,12 @@ fn split(
                 data: &rest_data,
             },
             region,
-        )?
+        )?;
+        // The residual select is still the read of the array that the whole one was.
+        if ir.is_array_read(hold.onehot) {
+            ir.set_array_read(ir.value_op(rest))?;
+        }
+        rest
     };
     add(
         ir,
@@ -386,146 +384,4 @@ pub(super) fn normalise_module(
         ir.kill_unread_among(m, dead)?;
     }
     Ok(done)
-}
-
-/// `SplitMix64`.
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-}
-
-/// The sources of module `m`: the inputs and the results of state and instance ops, with their
-/// widths.
-fn sources(ir: &WordIr, m: WModuleId) -> Vec<(ValueId, u32)> {
-    ir.ops_of(m)
-        .into_iter()
-        .filter(|o| {
-            matches!(
-                ir.op_kind(*o),
-                OpKind::Input
-                    | OpKind::Reg
-                    | OpKind::Latch
-                    | OpKind::ClockGate
-                    | OpKind::Inst
-                    | OpKind::Memory
-            )
-        })
-        .flat_map(|o| {
-            ir.op_results(o)
-                .map(|v| (ValueId::new(v), ir.value_width(ValueId::new(v))))
-                .collect::<Vec<_>>()
-        })
-        .collect()
-}
-
-/// A pattern: every source gets random bits (`all` 0: zeros, 1: ones, else random).
-fn pattern(
-    srcs: &[(ValueId, u32)],
-    mode: u32,
-    rng: &mut Rng,
-) -> Result<Vec<(ValueId, Bits)>, Diagnostic> {
-    let mut out = Vec::with_capacity(srcs.len());
-    for (v, w) in srcs {
-        let n = w.div_ceil(32) as usize;
-        let mut words: Vec<u32> = (0..n)
-            .map(|_| match mode {
-                0 => 0,
-                1 => u32::MAX,
-                _ => u32::try_from(rng.next() >> 32).unwrap_or(0),
-            })
-            .collect();
-        if w % 32 != 0
-            && let Some(last) = words.last_mut()
-        {
-            *last &= (1u32 << (w % 32)) - 1;
-        }
-        out.push((*v, Bits::from_words(*w, &words)?));
-    }
-    Ok(out)
-}
-
-/// What a module shows outside itself, exactly: the value each output and each operand of a
-/// latch, clock gate and instance reads, and the next state of each register.
-fn shown(
-    ir: &WordIr,
-    m: WModuleId,
-    vals: &[(ValueId, Val)],
-) -> Result<Vec<(String, Val)>, Diagnostic> {
-    let get = |v: ValueId| -> Val {
-        vals.binary_search_by_key(&v, |x| x.0)
-            .map_or_else(|_| Val::dont_care(ir.value_width(v)), |i| vals[i].1.clone())
-    };
-    let mut out = Vec::new();
-    for o in ir.ops_of(m) {
-        match ir.op_kind(o) {
-            OpKind::Reg if ir.reg_shape(o).is_some() => {
-                let name = ir.str(sc_word::StrId::new(ir.op_attr(o)[1])).to_owned();
-                out.push((
-                    format!("the next state of register {name:?}"),
-                    reg_next(ir, o, vals)?,
-                ));
-                if ir.reg_shape(o).and_then(|s| s.reset) == Some(ResetKind::Async) {
-                    let a = ir.op_args(o);
-                    let at = 2 + usize::from(ir.reg_shape(o).is_some_and(|s| s.enable));
-                    out.push((format!("the reset of register {name:?}"), get(a[at])));
-                    out.push((
-                        format!("the reset value of register {name:?}"),
-                        get(a[at + 1]),
-                    ));
-                }
-            }
-            OpKind::Output | OpKind::Latch | OpKind::ClockGate | OpKind::Inst => {
-                for (i, a) in ir.op_args(o).iter().enumerate() {
-                    out.push((format!("operand {i} of {o}"), get(*a)));
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(out)
-}
-
-/// Checks that the split made no change that a reader of the module can see: on the same
-/// patterns, `before` and `after` show the same outputs, operands of the other sinks and next
-/// states, including the bits that are `undef`, so a split that fixes an `undef` is found.
-///
-/// # Errors
-/// `SYN0137` for the first difference; a diagnostic of the evaluator when the module cannot be
-/// evaluated.
-pub(super) fn verify_splits(
-    before: &WordIr,
-    after: &WordIr,
-    m: WModuleId,
-) -> Result<(), Diagnostic> {
-    let (eb, ea) = (Evaluator::new(before, m)?, Evaluator::new(after, m)?);
-    let srcs = sources(before, m);
-    let mut rng = Rng(u64::from(m.raw()).wrapping_mul(0xA24B_AED4_963E_E407) ^ 0x5EED);
-    for n in 0..PATTERNS + 2 {
-        let free = pattern(&srcs, n.min(2), &mut rng)?;
-        let (vb, va) = (eb.eval(&free)?, ea.eval(&free)?);
-        let (sb, sa) = (shown(before, m, &vb)?, shown(after, m, &va)?);
-        for ((what, x), (_, y)) in sb.iter().zip(&sa) {
-            if x != y {
-                return Err(Diagnostic::new(
-                    SYN0137,
-                    format!(
-                        "module {}: the split of the hold entries of a onehot_mux changes {what} on pattern {n}: it was {:?} (care {:?}) and is {:?} (care {:?})",
-                        before.module_name(m),
-                        x.bits.words(),
-                        x.care.words(),
-                        y.bits.words(),
-                        y.care.words()
-                    ),
-                ));
-            }
-        }
-    }
-    Ok(())
 }
