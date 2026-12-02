@@ -54,6 +54,17 @@ pub fn free_bits(before: &WordIr, after: &WordIr) -> u32 {
     real + bdc.iter().map(|(_, w)| *w).sum::<u32>() + adc.iter().map(|(_, w)| *w).sum::<u32>()
 }
 
+/// Whether `before` reads an array with a computed index: its proof by SAT cannot pair the
+/// free value of a read past the end, so the case is sampled (`word_oracle::try_sampled`).
+fn before_has_array_read(before: &WordIr) -> bool {
+    before.modules().into_iter().any(|m| {
+        before
+            .ops_of(m)
+            .into_iter()
+            .any(|o| before.op_kind(o) == OpKind::ArrayGet)
+    })
+}
+
 /// For every input and every choice of the free values of `after`, some choice of those of
 /// `before` gives outputs that `after` refines. Exhaustive up to 20 bits, else SAT.
 pub fn word_same_function(before: &WordIr, after: &WordIr) -> Res<()> {
@@ -86,6 +97,8 @@ pub fn word_same_function(before: &WordIr, after: &WordIr) -> Res<()> {
         !word_oracle::memories(before).is_empty() || !word_oracle::memories(after).is_empty();
     if free_bits(before, after) <= 20 {
         word_oracle::try_exhaustive(before, after)
+    } else if before_has_array_read(before) {
+        word_oracle::try_sampled(before, after, 4096)
     } else if has_memory {
         Err("a case with a memory has at most 20 bits of inputs, free values and contents (the check is exhaustive)".to_owned())
     } else {

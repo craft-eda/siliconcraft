@@ -40,7 +40,8 @@ fn lower_contract_and_knobs() {
             "datapath",
             "check",
             "sat",
-            "hier"
+            "hier",
+            "frontend"
         ]
     );
 }

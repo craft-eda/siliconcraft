@@ -73,7 +73,10 @@ use crate::scan_pass::{Scan, ScanPorts};
 use crate::strash::{Strash, StrashFault};
 use crate::techmap::{Techmap, TechmapRefinement};
 use crate::word::{WordRefinement, WordSubject};
-use crate::{Canonicalize, Gvn, ResourceShare, ShareFault, WidthReduce};
+use crate::{
+    Canonicalize, ExpandArrayGet, ExpandFault, ExpandRefinement, Gvn, ResourceShare, ShareFault,
+    WidthReduce,
+};
 
 /// A test-only fault of a pass, by name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,6 +101,8 @@ pub enum Mutation {
     Strash(StrashFault),
     /// A fault of the sharing of `resource_share`.
     ResourceShare(ShareFault),
+    /// A fault of `expand_array_get`.
+    ExpandArrayGet(ExpandFault),
 }
 
 /// The names of the faults of `canonicalize`, as the `MUTATE:` line of a case writes them after
@@ -173,6 +178,7 @@ impl Mutation {
                 .map(|f| Mutation::FfExtract(*f)),
             "strash" => StrashFault::parse(rest).map(Mutation::Strash),
             "resource_share" => ShareFault::parse(rest).map(Mutation::ResourceShare),
+            "expand_array_get" => ExpandFault::parse(rest).map(Mutation::ExpandArrayGet),
             "insert_ties" => match rest {
                 "wrong_value" => Some(Mutation::Ties(TieFault::WrongValue)),
                 "skip_load" => Some(Mutation::Ties(TieFault::SkipLoad)),
@@ -184,7 +190,7 @@ impl Mutation {
             Diagnostic::new(
                 SYN1506,
                 format!(
-                    "`{name}` is no mutation: use `fold.<fault>`, `width_reduce.<rule>`, `facts.<rule>`, `dce.read_register`, `dce.ignore_keep`, `gvn.<fault>`, `strash.<fault>`, `resource_share.<fault>`, `insert_ties.wrong_value`, `insert_ties.skip_load`, `ff_extract.onehot_unproved`, `ff_extract.onehot_no_assumptions`, `ff_extract.onehot_total`, `ff_extract.onehot_flip_hold`, `ff_extract.onehot_flip_reset`, `ff_extract.onehot_in_place`, `lower.bitcast_swaps_low_bits`, `lower.bitcast_closes_open_bits` or `lower.freeze_keeps_open_bits`"
+                    "`{name}` is no mutation: use `fold.<fault>`, `width_reduce.<rule>`, `facts.<rule>`, `dce.read_register`, `dce.ignore_keep`, `gvn.<fault>`, `strash.<fault>`, `resource_share.<fault>`, `expand_array_get.<fault>`, `insert_ties.wrong_value`, `insert_ties.skip_load`, `ff_extract.onehot_unproved`, `ff_extract.onehot_no_assumptions`, `ff_extract.onehot_total`, `ff_extract.onehot_flip_hold`, `ff_extract.onehot_flip_reset`, `ff_extract.onehot_in_place`, `lower.bitcast_swaps_low_bits`, `lower.bitcast_closes_open_bits` or `lower.freeze_keeps_open_bits`"
                 ),
             )
         })
@@ -221,6 +227,7 @@ impl Mutation {
             Mutation::FfExtract(f) => format!("ff_extract.{}", f.name()),
             Mutation::Strash(f) => format!("strash.{}", f.name()),
             Mutation::ResourceShare(f) => format!("resource_share.{}", f.name()),
+            Mutation::ExpandArrayGet(f) => format!("expand_array_get.{}", f.name()),
         }
     }
 
@@ -236,6 +243,11 @@ impl Mutation {
         v.extend(NumberFault::ALL.iter().map(|f| Mutation::Gvn(*f)));
         v.extend(StrashFault::ALL.iter().map(|f| Mutation::Strash(*f)));
         v.extend(ShareFault::ALL.iter().map(|f| Mutation::ResourceShare(*f)));
+        v.extend(
+            ExpandFault::ALL
+                .iter()
+                .map(|f| Mutation::ExpandArrayGet(*f)),
+        );
         v.push(Mutation::Dce(DceFault::ReadRegister));
         v.push(Mutation::Dce(DceFault::IgnoreKeep));
         v.push(Mutation::Ties(TieFault::WrongValue));
@@ -460,6 +472,7 @@ enum WordPass {
     WidthReduce(WidthReduce),
     Gvn(Gvn),
     ResourceShare(ResourceShare),
+    ExpandArrayGet(ExpandArrayGet),
     /// The pass that hands the Bit IR over; it ends its segment. The flag is the option
     /// `controls`.
     Lower(bool, CastFault),
@@ -472,6 +485,7 @@ pub const WORD_PASSES: &[PassMeta] = &[
     WidthReduce::META,
     Gvn::META,
     ResourceShare::META,
+    ExpandArrayGet::META,
     Lower::META,
 ];
 
@@ -562,6 +576,25 @@ fn word_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Di
             }
             Ok(WordPass::ResourceShare(p))
         }
+        n if n == ExpandArrayGet::META.name => {
+            let mut p = ExpandArrayGet::from_knobs(&host_env("expand").knobs)?;
+            for (k, v) in &spec.options {
+                if k != "decoded" {
+                    return Err(err(
+                        SYN1504,
+                        format!(
+                            "column {}: `expand_array_get` has no option `{k}`; the option is decoded",
+                            spec.column
+                        ),
+                    ));
+                }
+                p.cfg.decoded = bool_option(spec, k, v)?;
+            }
+            if let Some(Mutation::ExpandArrayGet(f)) = mutation {
+                p.cfg.fault = Some(f);
+            }
+            Ok(WordPass::ExpandArrayGet(p))
+        }
         n if n == Lower::META.name => {
             let mut controls = false;
             for (k, v) in &spec.options {
@@ -607,6 +640,7 @@ pub fn host_env(step: &str) -> Env {
         .chain(DftKnobs::defs())
         .chain(CheckKnobs::defs())
         .chain(SatKnobs::defs())
+        .chain(sc_frontend::FrontendKnobs::defs())
     {
         env.knobs.insert(d.name, d.default);
     }
@@ -674,6 +708,15 @@ fn word_segment(
             WordPass::WidthReduce(p) => run_pass(env, p, subject, &WordRefinement)?,
             WordPass::Gvn(p) => run_pass(env, p, subject, &WordRefinement)?,
             WordPass::ResourceShare(p) => run_pass(env, p, subject, &WordRefinement)?,
+            WordPass::ExpandArrayGet(p) => {
+                p.cfg.evidence = true;
+                let check = ExpandRefinement::default();
+                let ran = run_pass(env, p, subject, &check);
+                for d in check.take_rest() {
+                    env.emit(d);
+                }
+                ran?
+            }
             WordPass::Lower(controls, fault) => {
                 if i + 1 != n {
                     return Err(err(
@@ -726,12 +769,14 @@ pub fn run_word(
     }
     text.ir = subject.ir;
     for p in &list {
-        if let WordPass::Gvn(g) = p
-            && !g.records.is_empty()
-        {
+        let records = match p {
+            WordPass::Gvn(g) => &g.records,
+            WordPass::ExpandArrayGet(e) => &e.records,
+            _ => continue,
+        };
+        if !records.is_empty() {
             let run = text.undef.next_run();
-            let rows: Vec<UndefRecord> = g
-                .records
+            let rows: Vec<UndefRecord> = records
                 .iter()
                 .map(|r| UndefRecord { run, ..r.clone() })
                 .collect();

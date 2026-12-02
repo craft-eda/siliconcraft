@@ -270,11 +270,12 @@ pub fn copy(ir: &WordIr, free: Free, probe: Option<(ValueId, u64)>) -> Copy {
         let before = todo.len();
         let mut later = Vec::new();
         for op in todo {
-            if !ir.op_args(op).iter().all(|a| map.contains_key(&a.raw())) {
-                later.push(op);
+            let Some(args) = ready_args(ir, op, &map, free) else {
+                if !skips_array_op(ir, op, free) {
+                    later.push(op);
+                }
                 continue;
-            }
-            let args: Vec<ValueId> = ir.op_args(op).iter().map(|a| map[&a.raw()]).collect();
+            };
             let w = ir
                 .op_results(op)
                 .next()
@@ -286,6 +287,9 @@ pub fn copy(ir: &WordIr, free: Free, probe: Option<(ValueId, u64)>) -> Copy {
                     Some(b.input(&name, w))
                 }
                 OpKind::Output => None,
+                OpKind::ArrayGet if free == Free::All => {
+                    Some(reference_get(&mut b, ir, op, &map, &mut dcs))
+                }
                 OpKind::Const
                 | OpKind::ArrayCreate
                 | OpKind::ArrayGet
@@ -338,6 +342,111 @@ pub fn copy(ir: &WordIr, free: Free, probe: Option<(ValueId, u64)>) -> Copy {
         b.out("xs_out", x);
     }
     Copy { ir: b.ir, dcs, map }
+}
+
+/// With every free value an input, an array read is the AND-OR of its elements
+/// (`reference_get`), so a value of array type is not made in the copy: the op that makes
+/// one is left out.
+fn skips_array_op(ir: &WordIr, op: OpId, free: Free) -> bool {
+    free == Free::All
+        && ir
+            .op_results(op)
+            .next()
+            .is_some_and(|r| ir.value_ty(ValueId::new(r)).is_array())
+}
+
+/// The operands of `op` in the copy, or `None` when one is not made yet (or the op is left out).
+fn ready_args(
+    ir: &WordIr,
+    op: OpId,
+    map: &std::collections::BTreeMap<u32, ValueId>,
+    free: Free,
+) -> Option<Vec<ValueId>> {
+    if skips_array_op(ir, op, free) {
+        return None;
+    }
+    let skipped = |a: &ValueId| free == Free::All && ir.value_ty(*a).is_array();
+    if !ir
+        .op_args(op)
+        .iter()
+        .all(|a| map.contains_key(&a.raw()) || skipped(a))
+    {
+        return None;
+    }
+    Some(
+        ir.op_args(op)
+            .iter()
+            .filter_map(|a| map.get(&a.raw()).copied())
+            .collect(),
+    )
+}
+
+/// The read of an array as the AND-OR of its elements over `eq(index, k)`, with a free value
+/// (a fresh input) for an index past the last element: an oracle form of `array_get` that is
+/// independent of the pass `expand_array_get`, for the proofs that lower both sides.
+fn reference_get(
+    b: &mut B,
+    ir: &WordIr,
+    op: OpId,
+    map: &std::collections::BTreeMap<u32, ValueId>,
+    dcs: &mut Vec<(ValueId, u32)>,
+) -> ValueId {
+    let args = ir.op_args(op);
+    let src = ir.value_op(args[0]);
+    let idx = map[&args[1].raw()];
+    let w = ir.value_width(value(ir, op));
+    let iw = ir.value_width(args[1]);
+    let sc_word::Ty::Array { len: n, .. } = ir.value_ty(args[0]) else {
+        panic!("the array operand of an array_get is an array");
+    };
+    let elems: Vec<ValueId> = match ir.op_kind(src) {
+        OpKind::ArrayCreate => ir.op_args(src).iter().map(|a| map[&a.raw()]).collect(),
+        OpKind::Const => {
+            let bits = ir.const_bits(src);
+            (0..n)
+                .map(|k| {
+                    let mut words = vec![0u32; (w as usize).div_ceil(32)];
+                    for i in 0..w {
+                        if bits.bit(k * w + i) {
+                            words[(i / 32) as usize] |= 1 << (i % 32);
+                        }
+                    }
+                    let e = Bits::from_words(w, &words).unwrap();
+                    b.op(OpSpec::Const(&e))
+                })
+                .collect()
+        }
+        OpKind::Bitcast => {
+            let x = map[&ir.op_args(src)[0].raw()];
+            (0..n).map(|k| b.extract(x, k * w, w)).collect()
+        }
+        k => panic!("the oracle does not read an array made by {k:?}"),
+    };
+    let mut terms = Vec::new();
+    let reach = if iw < 32 { n.min(1u32 << iw) } else { n };
+    for (k, e) in (0..reach).zip(&elems) {
+        let kk = b.k(iw, u64::from(k));
+        let hit = b.cmp(Pred::Eq, idx, kk);
+        let mask = if w == 1 {
+            hit
+        } else {
+            b.ext(OpKind::Sext, hit, w)
+        };
+        terms.push(b.nary(OpKind::And, &[mask, *e]));
+    }
+    let sum = if terms.len() == 1 {
+        terms[0]
+    } else {
+        b.nary(OpKind::Or, &terms)
+    };
+    if iw < 32 && n >= 1u32 << iw {
+        return sum;
+    }
+    let limit = b.k(iw, u64::from(n));
+    let inside = b.cmp(Pred::Ult, idx, limit);
+    let d = b.input(&format!("dc{}", dcs.len()), w);
+    dcs.push((d, w));
+    b.mux(inside, sum, d)
 }
 
 /// The copy of a constant or of an op that reads or makes an array, with the type of its result.
@@ -594,6 +703,92 @@ pub fn try_exhaustive(before: &WordIr, after: &WordIr) -> Result<(), String> {
                     "pattern {p}, choice {ca}: no original choice matches: before {want:?} after {target:?}"
                 ));
             }
+        }
+    }
+    Ok(())
+}
+
+/// A deterministic stream of words (`SplitMix64`).
+#[allow(
+    dead_code,
+    reason = "used by the case binaries through `shared/case_checks.rs`"
+)]
+fn splitmix(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// `width` random bits.
+#[allow(
+    dead_code,
+    reason = "used by the case binaries through `shared/case_checks.rs`"
+)]
+fn random_bits(state: &mut u64, width: u32) -> Bits {
+    let mut words: Vec<u32> = (0..width.div_ceil(32))
+        .map(|_| splitmix(state) as u32)
+        .collect();
+    if !width.is_multiple_of(32)
+        && let Some(last) = words.last_mut()
+    {
+        *last &= (1u32 << (width % 32)) - 1;
+    }
+    Bits::from_words(width, &words).unwrap()
+}
+
+/// The refinement of `before` by `after` on `samples` random patterns of the inputs and of the
+/// free values of `after`: the check of a case that reads an array, whose proof by SAT would need
+/// the free value of an index past the last element on both sides. `before` has no `undef` (its
+/// free values are the reads past the end, which the evaluator leaves open), so the patterns
+/// need no choice for it. It is a sample, not a proof: the exhaustive sweeps of the pass are in
+/// `tests/it/expand_array_get.rs` and the self-check of the pass.
+#[allow(
+    dead_code,
+    reason = "used by the case binaries through `shared/case_checks.rs`"
+)]
+pub fn try_sampled(before: &WordIr, after: &WordIr, samples: u64) -> Result<(), String> {
+    let (bf, bdc) = freed(before);
+    let (af, _) = freed(after);
+    if !bdc.is_empty() {
+        return Err("the sampled check needs a `before` without undef".to_owned());
+    }
+    let (eb, ea) = (
+        Evaluator::new(&bf, bf.modules()[0]).unwrap(),
+        Evaluator::new(&af, af.modules()[0]).unwrap(),
+    );
+    let (ob, oa) = (outputs(&bf), outputs(&af));
+    let (ib, ia) = (inputs_with_memories(&bf), inputs_with_memories(&af));
+    let real: Vec<&(String, ValueId, u32)> = ib.iter().collect();
+    let mut state = 0x5EED_0000_0000_0001u64;
+    for p in 0..samples {
+        let vals: Vec<Bits> = real
+            .iter()
+            .map(|(_, _, w)| random_bits(&mut state, *w))
+            .collect();
+        let fb: Vec<(ValueId, Bits)> = real
+            .iter()
+            .zip(&vals)
+            .map(|((_, v, _), b)| (*v, b.clone()))
+            .collect();
+        let mut at = 0;
+        let mut fa = Vec::new();
+        for (n, v, w) in &ia {
+            if n.starts_with("dc") {
+                fa.push((*v, random_bits(&mut state, *w)));
+            } else {
+                fa.push((*v, vals[at].clone()));
+                at += 1;
+            }
+        }
+        let vb = eb.eval(&fb).unwrap();
+        let va = ea.eval(&fa).unwrap();
+        let (want, got) = (observed(&bf, &ob, &vb), observed(&af, &oa, &va));
+        if !want.iter().zip(&got).all(|(o, t)| refines(o, t)) {
+            return Err(format!(
+                "sample {p}: the output does not refine: before {want:?} after {got:?}"
+            ));
         }
     }
     Ok(())

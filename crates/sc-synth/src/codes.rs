@@ -3,7 +3,7 @@
 //! `SYN00xx` belong to the pass runner. `SYN01xx` are lowering, `SYN02xx` logic optimisation,
 //! `SYN03xx` library and `dont_use`, `SYN04xx` mapping, `SYN05xx` netlist, import and check and
 //! `SYN06xx` the removal of unread registers, `SYN07xx` the trial placement knobs, `SYN08xx` the keep boundaries and `SYN09xx` hold constants (registers that only hold their reset
-//! value) and `SYN10xx` the inline step of flat synthesis, `SYN12xx` the clock gate insertion, `SYN16xx` the netlist subject of the pass runner. The tie codes keep their `APP09xx` numbers.
+//! value) and `SYN10xx` the inline step of flat synthesis, `SYN12xx` the clock gate insertion, `SYN16xx` the netlist subject of the pass runner and `SYN17xx` the expansion of array ops. The tie codes keep their `APP09xx` numbers.
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -536,6 +536,17 @@ pub const SYN1605: Code = Code::error("SYN1605");
 pub const SYN1606: Code = Code::error("SYN1606");
 /// The commit of a netlist pass could not be taken back or its journal mark released.
 pub const SYN1607: Code = Code::error("SYN1607");
+
+/// The records of an expand pass do not turn its mechanical form into its output.
+pub const SYN1704: Code = Code::error("SYN1704");
+/// A comparison of an expand pass with its mechanical form was not decided.
+pub const SYN1706: Code = Code::warning("SYN1706");
+/// An op that an expand pass expands has no anchor.
+pub const SYN1707: Code = Code::error("SYN1707");
+/// The array of an `array_get` is made by an op that the expansion does not read.
+pub const SYN1708: Code = Code::error("SYN1708");
+/// Two refinements of one free value differ.
+pub const SYN1709: Code = Code::error("SYN1709");
 
 /// The library has no tie cell for a constant that the design uses.
 pub const TIE_NO_CELL: Code = Code::error("APP0901");
@@ -1787,6 +1798,31 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1607,
         summary: "the commit of a netlist pass could not be taken back",
         explanation: "A pass on the netlist ran on a mark of the journal of the database. After a failed pass the mark could not take the commit back, or after a good pass the mark could not be released: the journal no longer holds the groups of the mark. This is an internal fault. For a failed pass, its message says that the rollback failed, so the database may hold the commit of that pass; for a good pass, the pass fails with this code and its commit stays. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1704,
+        summary: "the records of an expand pass do not turn its mechanical form into its output",
+        explanation: "An expand pass such as `expand_array_get` builds, for each op it expands, the mechanical form of the op (a tree of selects on the low bits of the index, with a free value as padding) and its own output, and records each free value that the output refines (to a constant or to the other arm of its select). The self-check lowers both with the fill of the lowering (a free value that a select reads takes the other arm, any other free value is 0), the mechanical form with its records applied, and compares them on every value of the index and on patterns of the entries. They differ, so the output is not the mechanical form refined by its records, and a check that reads the records would accept a wrong result. The message names the module, the anchor, the index value and the entry pattern. The result of the pass is dropped. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1706,
+        summary: "a comparison of an expand pass with its mechanical form was not decided",
+        explanation: "The self-check of an expand pass compares the mechanical form of each expanded op, with its records, with the output on every value of the index. An index of more bits than the check enumerates (the work is the values of the index times the patterns of the entries times the ops) is not decided. The result stays, and the message gives the number of ops that were not compared and the first one. The limit is a count of evaluations, never time. Severity: warning.",
+    },
+    CodeInfo {
+        code: SYN1707,
+        summary: "an op that an expand pass expands has no anchor",
+        explanation: "The expand passes name each free value that they make by the anchor of the op they expand (`undef.rs`, the column `ops_anchor`), so that a record can say which free value became what. The `array_get` has no anchor, so its padding could not be named and the pass leaves the design as it was. The frontend gives an anchor to every source op before the frozen copy; an op made by a pass of its own must carry one too. The message names the module and the op. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1708,
+        summary: "the array of an array_get is a source that the expansion cannot read",
+        explanation: "The input of the pass `expand_array_get` is first checked against the stage after `sroa` (`WRD0140` for an op that stage does not allow). A source that stage allows can still be one that the pass cannot read: it reads the elements of the array operand of an `array_get` from `array_create` (its operands), a constant of array type (its slices) or `bitcast` of an integer (its slices), and a `bitcast` of an array value is not one of them. The stage check before the pass refuses every such source, so this is an internal fault. The elements are not known, so the design is left as it was. The message names the module, the `array_get` and the op. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1709,
+        summary: "two refinements of one free value differ",
+        explanation: "An expand pass writes one record for each free value it refines, named by the anchor of the op it expands and the leaf of the free value. Two ops of one module have the same anchor, and the pass refines the same free value of both, to values that differ, so no single record can say what the free value became. Equal refinements of one key are written once. The result is dropped. The message names the module, the key and both values. Severity: error.",
     },
     CodeInfo {
         code: TIE_NO_CELL,

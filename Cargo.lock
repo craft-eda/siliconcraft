@@ -5990,6 +5990,7 @@ dependencies = [
  "sc-core",
  "sc-db",
  "sc-dft",
+ "sc-frontend",
  "sc-io",
  "sc-kernel",
  "sc-libbuild",

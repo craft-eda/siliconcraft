@@ -20,6 +20,7 @@
 //!   `judge`, `replan`);
 //! - [`BitTarget`] is the Bit IR as a target of the same driver (`Layout::Claims`, dirty seeding),
 //!   [`BitFold`] its first generator and [`RewriteRefinement`] the check of a pass that adds nodes;
+//! - [`ExpandTarget`] is the Word IR as a target of the expand passes (`Layout::Disjoint`, chunks of ops costed by their entries);
 //! - [`Hooks`] are the test faults, all off unless a test sets one (feature `testing`);
 //! - the callers keep what needs the timer and the commands: the timer view, `dont_touch` and
 //!   the sizing of the cells a round made.
@@ -32,6 +33,7 @@ mod hooks;
 mod report;
 mod round;
 mod state;
+mod word;
 
 pub use bit::{
     BitCfg, BitFold, BitRepl, BitSpliced, BitTarget, BitWindow, FoldReport, fold_constants,
@@ -47,3 +49,4 @@ pub use hooks::Hooks;
 pub use report::{NoopWhy, Planned, ScopeReport};
 pub use sc_pass::rewrite::{Layout, Seeding};
 pub use state::{EngineState, fixed_names};
+pub use word::{ExpandGen, ExpandOut, ExpandTarget, ExpandWindow, read_item, resolve_chains};

@@ -46,8 +46,9 @@ pub use eval::{
 pub use ext::{WORD, WORD_GOLDEN};
 pub use facts::{FactRule, Facts};
 pub use fold::{
-    ArrayFolds, FoldFlag, FoldGraph, FoldMutation, FoldOpts, FoldPlan, FoldStats, NarrowOpts,
-    NarrowRule, NarrowStats, Rule, array_get_folds,
+    ArrayFolds, BRef, Built, BuiltOp, FoldFlag, FoldGraph, FoldMutation, FoldOpts, FoldPlan,
+    FoldStats, ModuleTable, NarrowOpts, NarrowRule, NarrowStats, Node, Rule, TermBuilder,
+    array_get_folds,
 };
 pub use ids::{MAX_WIDTH, NONE, OpId, StrId, ValueId, WModuleId};
 pub use ir::{Probes, RegShape, Role, WordIr};

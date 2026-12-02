@@ -1,0 +1,105 @@
+# RUN: word(expand_array_get)
+sc.word 1
+module "top" {
+  %0 = input "e0" : i2
+  %1 = input "e1" : i2
+  %2 = input "e2" : i2
+  %3 = input "e3" : i2
+  %4 = input "e4" : i2
+  %5 = input "e5" : i2
+  %6 = input "e6" : i2
+  %7 = input "e7" : i2
+  %8 = input "e8" : i2
+  %9 = input "e9" : i2
+  %10 = input "e10" : i2
+  %11 = input "e11" : i2
+  %12 = input "e12" : i2
+  %13 = input "e13" : i2
+  %14 = input "e14" : i2
+  %15 = array_create %0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14 : !array<15 x i2>
+  %16 = input "i" : i4
+  %17 = array_get %15, %16 : i2 anchor 0
+  output "o" %17
+}
+# CHECK: sc.word 1
+# CHECK-NEXT: module "top" {
+# CHECK-NEXT:   %0 = input "e0" : i2
+# CHECK-NEXT:   %1 = input "e1" : i2
+# CHECK-NEXT:   %2 = input "e2" : i2
+# CHECK-NEXT:   %3 = input "e3" : i2
+# CHECK-NEXT:   %4 = input "e4" : i2
+# CHECK-NEXT:   %5 = input "e5" : i2
+# CHECK-NEXT:   %6 = input "e6" : i2
+# CHECK-NEXT:   %7 = input "e7" : i2
+# CHECK-NEXT:   %8 = input "e8" : i2
+# CHECK-NEXT:   %9 = input "e9" : i2
+# CHECK-NEXT:   %10 = input "e10" : i2
+# CHECK-NEXT:   %11 = input "e11" : i2
+# CHECK-NEXT:   %12 = input "e12" : i2
+# CHECK-NEXT:   %13 = input "e13" : i2
+# CHECK-NEXT:   %14 = input "e14" : i2
+# CHECK-NEXT:   %15 = input "i" : i4
+# CHECK-NEXT:   output "o" %76
+# CHECK-NEXT:   %16 = const 0x0 : i4
+# CHECK-NEXT:   %17 = icmp eq %15, %16 : i1
+# CHECK-NEXT:   %18 = sext %17 : i2
+# CHECK-NEXT:   %19 = and %18, %0 : i2
+# CHECK-NEXT:   %20 = const 0x1 : i4
+# CHECK-NEXT:   %21 = icmp eq %15, %20 : i1
+# CHECK-NEXT:   %22 = sext %21 : i2
+# CHECK-NEXT:   %23 = and %22, %1 : i2
+# CHECK-NEXT:   %24 = const 0x2 : i4
+# CHECK-NEXT:   %25 = icmp eq %15, %24 : i1
+# CHECK-NEXT:   %26 = sext %25 : i2
+# CHECK-NEXT:   %27 = and %26, %2 : i2
+# CHECK-NEXT:   %28 = const 0x3 : i4
+# CHECK-NEXT:   %29 = icmp eq %15, %28 : i1
+# CHECK-NEXT:   %30 = sext %29 : i2
+# CHECK-NEXT:   %31 = and %30, %3 : i2
+# CHECK-NEXT:   %32 = const 0x4 : i4
+# CHECK-NEXT:   %33 = icmp eq %15, %32 : i1
+# CHECK-NEXT:   %34 = sext %33 : i2
+# CHECK-NEXT:   %35 = and %34, %4 : i2
+# CHECK-NEXT:   %36 = const 0x5 : i4
+# CHECK-NEXT:   %37 = icmp eq %15, %36 : i1
+# CHECK-NEXT:   %38 = sext %37 : i2
+# CHECK-NEXT:   %39 = and %38, %5 : i2
+# CHECK-NEXT:   %40 = const 0x6 : i4
+# CHECK-NEXT:   %41 = icmp eq %15, %40 : i1
+# CHECK-NEXT:   %42 = sext %41 : i2
+# CHECK-NEXT:   %43 = and %42, %6 : i2
+# CHECK-NEXT:   %44 = const 0x7 : i4
+# CHECK-NEXT:   %45 = icmp eq %15, %44 : i1
+# CHECK-NEXT:   %46 = sext %45 : i2
+# CHECK-NEXT:   %47 = and %46, %7 : i2
+# CHECK-NEXT:   %48 = const 0x8 : i4
+# CHECK-NEXT:   %49 = icmp eq %15, %48 : i1
+# CHECK-NEXT:   %50 = sext %49 : i2
+# CHECK-NEXT:   %51 = and %50, %8 : i2
+# CHECK-NEXT:   %52 = const 0x9 : i4
+# CHECK-NEXT:   %53 = icmp eq %15, %52 : i1
+# CHECK-NEXT:   %54 = sext %53 : i2
+# CHECK-NEXT:   %55 = and %54, %9 : i2
+# CHECK-NEXT:   %56 = const 0xa : i4
+# CHECK-NEXT:   %57 = icmp eq %15, %56 : i1
+# CHECK-NEXT:   %58 = sext %57 : i2
+# CHECK-NEXT:   %59 = and %58, %10 : i2
+# CHECK-NEXT:   %60 = const 0xb : i4
+# CHECK-NEXT:   %61 = icmp eq %15, %60 : i1
+# CHECK-NEXT:   %62 = sext %61 : i2
+# CHECK-NEXT:   %63 = and %62, %11 : i2
+# CHECK-NEXT:   %64 = const 0xc : i4
+# CHECK-NEXT:   %65 = icmp eq %15, %64 : i1
+# CHECK-NEXT:   %66 = sext %65 : i2
+# CHECK-NEXT:   %67 = and %66, %12 : i2
+# CHECK-NEXT:   %68 = const 0xd : i4
+# CHECK-NEXT:   %69 = icmp eq %15, %68 : i1
+# CHECK-NEXT:   %70 = sext %69 : i2
+# CHECK-NEXT:   %71 = and %70, %13 : i2
+# CHECK-NEXT:   %72 = const 0xe : i4
+# CHECK-NEXT:   %73 = icmp eq %15, %72 : i1
+# CHECK-NEXT:   %74 = sext %73 : i2
+# CHECK-NEXT:   %75 = and %74, %14 : i2
+# CHECK-NEXT:   %76 = or %19, %23, %27, %31, %35, %39, %43, %47, %51, %55, %59, %63, %67, %71, %75 : i2
+# CHECK-NEXT: }
+# CHECK-NEXT: // undef: top anchor 0 pad 0 = const 0x0 : i2

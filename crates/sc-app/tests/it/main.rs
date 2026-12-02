@@ -103,6 +103,7 @@ mod stream;
 mod synth_check;
 mod synth_clock_gate;
 mod synth_datapath;
+mod synth_expand_array_get;
 mod synth_logic_opt;
 mod synth_lower;
 mod synth_map;

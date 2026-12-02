@@ -12,7 +12,7 @@ use sc_api::knob::Knobs;
 use sc_bit::{BitIr, NodeKind};
 use sc_check::{CheckKnobs, CheckOpts, MEMBER_TRIES};
 use sc_kernel::{Ctx, TaskKey};
-use sc_pass::run_transition;
+use sc_pass::{run_pass, run_transition};
 use sc_sat::{Budget, SatKnobs};
 use sc_synth::codes::{SYN0001, SYN0109, SYN0110};
 use sc_synth::inline::KernelPar;
@@ -21,11 +21,11 @@ use sc_synth::shared::{
     port_meet_bits, roots_of, shared_boundaries, shared_note,
 };
 use sc_synth::{
-    ClockGateKnobs, DatapathKnobs, DontUse, HierKnobs, Lower, LowerOpts, LowerRefinement, MatchLib,
-    TOPS, Tops, WordPassKnobs, WordSubject, blocks_in, check_propagation, propagate_port_constants,
-    tops_in, word_ids_of,
+    ClockGateKnobs, DatapathKnobs, DontUse, ExpandArrayGet, ExpandRefinement, HierKnobs, Lower,
+    LowerOpts, LowerRefinement, MatchLib, TOPS, Tops, WordPassKnobs, WordSubject, blocks_in,
+    check_propagation, propagate_port_constants, tops_in, word_ids_of,
 };
-use sc_word::{WORD, WordIr};
+use sc_word::{UNDEF_RECORDS, UndefRecord, UndefRecords, WORD, WordIr};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -238,6 +238,7 @@ fn commit(
     regions: &[(String, sc_db::ArithRecord)],
     addends: &[Vec<sc_db::Addend>],
     retired: &[sc_core::id::DpRegionId],
+    records: &[UndefRecord],
     inline: (&WordIr, &HierKnobs, Option<&sc_db::LibSet>),
 ) -> Result<(Vec<Diagnostic>, Inlining), Diagnostic> {
     let hwm = ctx.db.high_water().dp_regions;
@@ -271,6 +272,18 @@ fn commit(
     // The relations of an earlier lowering name registers of the old Bit IR.
     t.remove_extension(&sc_synth::SEQ_RELATIONS);
     t.remove_extension(&sc_synth::EQUIV_RECORD);
+    // The refinements of the free values that the expansion made, only when there are some: the
+    // extension of an earlier lowering of the same Word IR is replaced, not appended to.
+    if records.is_empty() {
+        t.remove_extension(&UNDEF_RECORDS);
+    } else {
+        let rows: Vec<UndefRecord> = records.to_vec();
+        let all = UndefRecords::default().appended(&rows);
+        if let Err(e) = t.set_extension(Arc::new(all)) {
+            drop(t);
+            return Err(Diagnostic::from(e));
+        }
+    }
     // The regions that only merged modules used: no live row names them, so they end here, as
     // a region that lost its signals does in the stage `dce`.
     let mut notes = Vec::new();
@@ -342,7 +355,7 @@ impl Command<Ctx> for LowerCmd {
             "Lower the Word IR to the Bit IR",
             CommandKind::Mutation,
             Stability::Experimental,
-            &["synth", "run.self_check", "datapath", "check", "sat", "hier"],
+            &["synth", "run.self_check", "datapath", "check", "sat", "hier", "frontend"],
             &[],
         )
         .with_description(
@@ -361,6 +374,7 @@ impl Command<Ctx> for LowerCmd {
             "SYN0120", "SYN0121", "SYN0122", "SYN0123", "SYN0124", "SYN0125", "SYN0126", "SYN0127", "SYN0128",
             "SYN0129", "SYN0130", "SYN0134", "SYN0135", "SYN0136",
             "WRD0140",
+            "SYN1704", "SYN1706", "SYN1707", "SYN1708", "SYN1709",
             "SYN0303", "SYN0304", "SYN1002", "SYN1003", "SYN1004", "SYN1005", "SYN1006", "SYN1007",
             "SYN1008", "SYN1009", "SYN1011", "SYN1012", "SYN1013",
             "CHK0001",
@@ -368,7 +382,7 @@ impl Command<Ctx> for LowerCmd {
         .with_undoable(true)
         .with_cancellable(true)
         .with_phases(&["lower", "commit"])
-        .with_optional_phases(&["verify_input", "verify_result", "self_check", "merge", "propagation_check", "inline_plan", "inline_build", "inline_verify", "scans"])
+        .with_optional_phases(&["expand_array_get", "verify_input", "verify_result", "self_check", "merge", "propagation_check", "inline_plan", "inline_build", "inline_verify", "scans"])
         .with_progress(&[("lower", "modules"), ("self_check", "modules")])
         .with_summary(&["synth.lower.flops", "synth.lower.and_nodes"])
         .with_facts(
@@ -419,6 +433,33 @@ impl Command<Ctx> for LowerCmd {
         // The pass `lower` runs through the runner: it verifies the Word IR, lowers, verifies
         // the Bit IR, charges the job and compares each module with the Word IR.
         let opts = LowerOpts::in_flow(datapath.clone(), gating, &lib, arith_base, scans);
+        // The expansion of the array reads, before the lowering: the pass runs through the runner
+        // (it is skipped when the Word IR holds no `array_get`), and its records go to the
+        // extension with the Bit IR.
+        let plan = ctx
+            .env
+            .pipeline_plan(&[ExpandArrayGet::META.name, Lower::META.name]);
+        let mut records: Vec<UndefRecord> = Vec::new();
+        let mut expanded: Option<WordIr> = None;
+        if plan.has(ExpandArrayGet::META.name) {
+            let knobs = ctx.env.pass_knobs(ExpandArrayGet::META.name);
+            let mut expand = ExpandArrayGet::from_knobs(&knobs)?;
+            let check = ExpandRefinement::default();
+            let mut subject = WordSubject {
+                ir: word.clone(),
+                regions: design.dp_regions.clone(),
+                onehot_conflicts: 0,
+            };
+            let ran = run_pass(&mut ctx.env, &mut expand, &mut subject, &check);
+            for d in check.take_rest() {
+                ctx.env.emit(d);
+            }
+            if !ran?.skipped {
+                records = std::mem::take(&mut expand.records);
+                expanded = Some(subject.ir);
+            }
+        }
+        let word: &WordIr = expanded.as_ref().unwrap_or(word);
         let from = WordSubject {
             ir: word.clone(),
             regions: design.dp_regions.clone(),
@@ -538,6 +579,7 @@ impl Command<Ctx> for LowerCmd {
             &rest.regions,
             &rest.region_addends,
             &retired,
+            &records,
             (word, &hier, design.libs.as_deref()),
         )?;
         // A refusal of the copy leaves the design as it was, so what the command reports comes

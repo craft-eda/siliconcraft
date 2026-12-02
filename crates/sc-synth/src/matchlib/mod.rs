@@ -758,6 +758,40 @@ fn smallest_buffer(libs: &LibSet, areas: &[f64], d: &DontUse) -> Option<RegionBu
 }
 
 impl MatchLib {
+    /// A library with no cell, for lowering a circuit that has none (the scratch circuits of the
+    /// self-checks of the expand passes). It has no inverter, so it is no library to map with. Use it
+    /// only for lowering combinational Word IR with no state and no tri-state.
+    #[must_use]
+    pub fn cellless() -> MatchLib {
+        MatchLib {
+            buffer: None,
+            classes: BTreeMap::new(),
+            inverter: (LibCellId::new(0), 0.0),
+            flops: Vec::new(),
+            scan_flops: Vec::new(),
+            scan_mux: None,
+            latches: Vec::new(),
+            clock_gates: Vec::new(),
+            tristates: Vec::new(),
+            ties: Vec::new(),
+            twins: BTreeMap::new(),
+            estimate: AreaEstimate {
+                and2_um2: None,
+                xor2_um2: None,
+            },
+            delays: DelayEstimate {
+                level_ps: 0.0,
+                mux_ps: 0.0,
+            },
+            var_pins: BTreeMap::new(),
+            cell_tts: BTreeMap::new(),
+            excluded: BTreeMap::new(),
+            signatures: BTreeSet::new(),
+            areas: Vec::new(),
+            multi: MultiIndex::new(Vec::new()),
+        }
+    }
+
     /// Reads the usable cells of `libs`.
     ///
     /// # Errors

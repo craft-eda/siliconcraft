@@ -327,6 +327,15 @@ sc_api::knobs! {
 }
 
 sc_api::knobs! {
+    /// Knobs of the pass `expand_array_get`.
+    pub struct ExpandArrayGetKnobs in "synth.word.expand_array_get" {
+        /// The decoded form of an array read where it has fewer AND nodes than the tree of
+        /// selects (the rule of `sc_word::select_form`). Off, every read is the tree.
+        decoded: bool = true, any, proposed, experimental, semantic;
+    }
+}
+
+sc_api::knobs! {
     /// Knobs of the clock gate insertion.
     pub struct ClockGateKnobs in "synth.clock_gating" {
         /// Insert clock gates in front of registers that share a clock and an enable. On, the
@@ -369,6 +378,7 @@ pub fn self_check_on(knobs: &sc_api::knob::KnobValues) -> Result<bool, sc_api::d
 pub fn dev_knob_defs() -> Vec<sc_api::knob::KnobDef> {
     use sc_api::knob::{KnobValue, Knobs as _};
     let mut v = SynthKnobs::defs();
+    v.extend(ExpandArrayGetKnobs::defs());
     v.extend(RunSelfCheck::defs().into_iter().map(|mut d| {
         d.default = KnobValue::Bool(true);
         d
@@ -391,6 +401,7 @@ mod tests {
         v.extend(LogicOptKnobs::defs());
         v.extend(ClockGateKnobs::defs());
         v.extend(WordPassKnobs::defs());
+        v.extend(ExpandArrayGetKnobs::defs());
         v
     }
 

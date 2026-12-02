@@ -53,10 +53,12 @@ use crate::rank::ValueRank;
 
 mod arms;
 mod array;
+mod build;
 mod compare;
 mod narrowing;
 pub use arms::{ARM_CLONES, ARM_VISITS, FIELD_BITS, MODULE_CLONES};
 pub use array::{ArrayFolds, array_get_folds};
+pub use build::{BRef, Built, BuiltOp, ModuleTable, Node, TermBuilder};
 pub use compare::{FoldFlag, FoldMutation, FoldOpts};
 pub use narrowing::{NarrowOpts, NarrowRule, NarrowStats};
 
