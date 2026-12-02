@@ -1,6 +1,7 @@
-//! Structural hashing of a module of the Bit IR, pass 1: merges and folds in one levelised
-//! parallel sweep over the session of `sc_bit::BitBody` in `Counts` mode, written back by one
-//! [`sc_bit::BitBody::apply`]. XOR recovery is a separate pass (it is not here).
+//! Structural hashing of a module of the Bit IR, in two passes over the session of
+//! `sc_bit::BitBody` in `Counts` mode, each written back by one [`sc_bit::BitBody::apply`]: pass 1
+//! (this file) merges and folds in one levelised parallel sweep; pass 2 (`pass2.rs`) recovers the
+//! XOR shapes and rehashes what the recovery changed, in rounds. [`strash_module`] runs both.
 //!
 //! # Method
 //!
@@ -69,6 +70,12 @@ use sc_bit::{
 use sc_kernel::levels::INLINE_WAVE;
 use sc_kernel::{Csr, Waves, cost_ranges_by, exclusive_scan, levels, map_range, row_offsets};
 
+mod pass2;
+pub use pass2::{
+    Pass2Report, StrashRun, strash_module, strash_module_with, strash_pass2, strash_pass2_with,
+};
+
+use crate::net::Prices;
 use crate::network::LocalLit;
 use crate::strash::{Fold, StrashKey, fold_and, fold_and_two_level, fold_xor};
 
@@ -119,6 +126,10 @@ pub struct StrashOpts {
     pub task_cost: u64,
     /// A wave of fewer nodes runs on the calling thread (`INLINE_WAVE` by default).
     pub inline_wave: usize,
+    /// The prices of an AND and of an XOR that decide whether a three-AND XOR shape is recovered
+    /// (pass 2): the gain is `and2 * (1 + private inner ANDs) - xor2`, the unit prices by default
+    /// (a gate count).
+    pub prices: Prices,
 }
 
 impl Default for StrashOpts {
@@ -127,6 +138,7 @@ impl Default for StrashOpts {
             two_level: true,
             task_cost: sc_kernel::TASK_COST,
             inline_wave: INLINE_WAVE,
+            prices: Prices::unit(),
         }
     }
 }
@@ -155,6 +167,24 @@ pub struct StrashFaults {
     pub drop_self_flip: bool,
     /// The polarity of an XOR is dropped (a fold or a key).
     pub xor_polarity_lost: bool,
+    /// A gate of a region (a tag other than 0) is neither folded nor hashed (what the pass that
+    /// skipped the array regions did).
+    pub skip_regions: bool,
+    /// Pass 2 recovers a shape whose inner AND holds a role.
+    pub recover_with_roles: bool,
+    /// Pass 2 does not move the role references with the replacements it decides.
+    pub pins_not_moved: bool,
+    /// Pass 2 prices every inner AND as private, so a shape with shared inner ANDs is recovered.
+    pub price_ignores_sharing: bool,
+    /// Pass 2 also replaces the shared inner ANDs of a recovered shape by the XOR.
+    pub recover_shared: bool,
+    /// Pass 2 does not rehash the readers of the nodes it replaced.
+    pub no_rehash: bool,
+    /// Pass 2 stops after its first round of recoveries.
+    pub single_recovery_round: bool,
+    /// Pass 2 makes a gate made again whenever it is decided again, even when its operands only
+    /// changed to lower ids.
+    pub made_always_remade: bool,
     /// The faults of `apply` (the sweep, the roles).
     pub apply: ApplyFaults,
 }
@@ -248,6 +278,9 @@ impl Run<'_> {
     /// gate. `None` for a node that is no gate.
     fn decide(&self, g: u32) -> Option<Fold> {
         let tag = self.view.tag(g);
+        if self.faults.skip_regions && tag != 0 {
+            return None;
+        }
         let f = match self.view.view(g) {
             View::And([a, b]) => {
                 let (x, y) = (LocalLit::from_raw(self.t(a)), LocalLit::from_raw(self.t(b)));
@@ -399,9 +432,11 @@ impl Run<'_> {
     }
 }
 
-/// The levels of the gate graph of the session: the successor lists are built with atomics and
-/// dropped when the waves are made. Parallel in every step.
-fn waves_of(view: PassView<'_>) -> Result<Waves, Diagnostic> {
+/// The readers of every gate: the successor lists of the gate graph (edges from an operand that
+/// is a gate to the gate that reads it), built with atomics: count the readers of each gate,
+/// `exclusive_scan`, fill with atomic cursors. The order inside a row depends on the timing;
+/// nothing reads a row in order. Parallel in every step.
+pub(crate) fn reader_csr(view: PassView<'_>) -> Csr<u32> {
     let n = view.id_bound() as usize;
     let is_gate = |l: u32| l != 0 && view.fanin_lits(l).is_some();
     let nblocks = n.div_ceil(BLOCK);
@@ -439,11 +474,19 @@ fn waves_of(view: PassView<'_>) -> Result<Waves, Diagnostic> {
         items[at as usize].store(g, Ordering::Relaxed);
     });
     drop(counts);
-    let succ = Csr {
+    let csr = Csr {
         items: map_range(items.len(), |i| items[i].load(Ordering::Relaxed)),
         offsets,
     };
     drop(items);
+    csr
+}
+
+/// The levels of the gate graph of the session: the successor lists are built with atomics and
+/// dropped when the waves are made. Parallel in every step.
+fn waves_of(view: PassView<'_>) -> Result<Waves, Diagnostic> {
+    let n = view.id_bound() as usize;
+    let succ = reader_csr(view);
     let lv = levels(n, &succ, || Ok(()))?;
     drop(succ);
     if lv.done() != n as u64 {

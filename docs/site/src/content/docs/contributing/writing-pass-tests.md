@@ -69,6 +69,7 @@ A test must be able to fail. `MUTATE:` names a fault that the pass carries for i
 | `width_reduce.<rule>` | A rule of `narrow` (`NarrowRule::name`: `known_const`, `add_narrow`, ...). |
 | `facts.<rule>` | A rule of the analysis that `narrow` reads (`FactRule::name`). |
 | `gvn.<fault>` | A fault of the numbering of `gvn` (`merge_write_ports`, `read_port_any_address`, `drop_elem_width`, `merge_freeze`, `merge_dontcare`). |
+| `strash.<fault>` | A fault of the structural hashing of `strash` (`max_id_wins`, `wrong_constant`, `two_level_off`, `fold_across_tags`, `merge_across_tags`, `drop_xor_complement`, `drop_self_flip`, `recover_shared`, `price_ignores_sharing`, `no_rehash`, `single_recovery_round`, `keep_dangling`, `skip_array_regions`). |
 | `dce.read_register` | `remove_unread` also removes a register that something reads. |
 | `lower.<fault>` | A fault of the cast lowering of `lower`: `bitcast_swaps_low_bits`, `bitcast_closes_open_bits` (a `bitcast` loses the open bits of its operand), `freeze_keeps_open_bits` (a `freeze` keeps them). |
 

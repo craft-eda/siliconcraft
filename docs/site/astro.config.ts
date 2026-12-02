@@ -187,6 +187,7 @@ export default defineConfig({
                 "design/frontend-and-synthesis/register-correspondence",
                 "design/frontend-and-synthesis/logic-optimisation",
                 "design/frontend-and-synthesis/bit-optimisation",
+                "design/frontend-and-synthesis/structural-hashing",
                 "design/frontend-and-synthesis/technology-mapping",
                 "design/frontend-and-synthesis/reference-synthesis",
                 "design/frontend-and-synthesis/pinned-designs",

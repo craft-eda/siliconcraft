@@ -3459,14 +3459,12 @@ title = "Local Two-Level And-Inverter Graph Minimization without Blowup"
 venue = "Proceedings of the 2nd Doctoral Workshop on Mathematical and Engineering Methods in Computer Science (MEMICS 2006)"
 year = 2006
 url = "http://fmv.jku.at/papers/BrummayerBiere-MEMICS06.pdf"
-uncited = true
 
 [abc-repo]
 authors = ["Alan Mishchenko", "et al."]
 title = "ABC: A System for Sequential Synthesis and Verification"
 url = "https://github.com/berkeley-abc/abc"
-note = "Ported files named in the code: src/aig/gia/giaHash.c, src/aig/aig/aigOper.c, src/base/abc/abcAig.c, src/base/abci/abcStrash.c at commit 6c5104934c90eb3cdef9ea063318f7588908a185 of YosysHQ/abc (read); reference rows recorded with commit bd23a971519f70b1a8dbb8d0a2c0574eeb69af69 of berkeley-abc/abc."
-uncited = true
+note = "Ported files named in the code: src/aig/gia/giaHash.c, src/aig/aig/aigOper.c, src/base/abc/abcAig.c, src/base/abci/abcStrash.c at commit 6c5104934c90eb3cdef9ea063318f7588908a185 of YosysHQ/abc (read); reference rows recorded with commit bd23a971519f70b1a8dbb8d0a2c0574eeb69af69 of berkeley-abc/abc. Used by the structural hashing: Aig_And and Aig_ObjIsExorType (aigOper.c), Abc_AigAnd, Abc_AigReplace and Abc_AigDeleteNode (abcAig.c), Gia_ManHashAnd and Gia_ManHashXorReal (giaHash.c), Abc_NtkStrash (abcStrash.c)."
 
 [mockturtle-repo]
 authors = [
@@ -3483,8 +3481,7 @@ title = "The EPFL Logic Synthesis Libraries"
 venue = "arXiv:1805.05121"
 year = 2018
 url = "https://github.com/lsils/mockturtle"
-note = "Files named in the code: include/mockturtle/networks/xag.hpp, algorithms/cleanup.hpp, at commit a3f817de4005ee6ae12b4dd1ffcf4a4f910691d7; kitty at lib/kitty/kitty/ of the same tree."
-uncited = true
+note = "Files named in the code: include/mockturtle/networks/xag.hpp, algorithms/cleanup.hpp, at commit a3f817de4005ee6ae12b4dd1ffcf4a4f910691d7; kitty at lib/kitty/kitty/ of the same tree. Used by the structural hashing: create_and, create_xor, substitute_node, replace_in_node and take_out_node (networks/xag.hpp), cleanup_dangling (algorithms/cleanup.hpp)."
 
 [raje97]
 authors = ["S. Raje", "R. A. Bergamaschi"]

@@ -29,7 +29,12 @@ fn opts() -> StrashOpts {
 }
 
 /// Runs pass 1 on a copy, checks the table of the session and commits.
-fn run_with(ir: &BitIr, m: BModuleId, o: StrashOpts, faults: StrashFaults) -> (BitIr, Pass1Report) {
+pub(super) fn run_with(
+    ir: &BitIr,
+    m: BModuleId,
+    o: StrashOpts,
+    faults: StrashFaults,
+) -> (BitIr, Pass1Report) {
     let mut c = ir.clone();
     let report = {
         let (mut body, _) = BitBody::open_counts(&mut c, m, &KernelPar).unwrap();
@@ -44,7 +49,7 @@ fn run_with(ir: &BitIr, m: BModuleId, o: StrashOpts, faults: StrashFaults) -> (B
 }
 
 /// The pass and the error it gives, when it gives one (for the faults that break the batch).
-fn try_run(ir: &BitIr, m: BModuleId, faults: StrashFaults) -> Option<BitIr> {
+pub(super) fn try_run(ir: &BitIr, m: BModuleId, faults: StrashFaults) -> Option<BitIr> {
     let mut c = ir.clone();
     {
         let (mut body, _) = BitBody::open_counts(&mut c, m, &KernelPar).unwrap();
@@ -73,7 +78,7 @@ fn key_of(body: &BitBody<&mut BitIr, Counts>, l: u32) -> Option<sc_bit::hash::Ke
 /// The invariant of the table that the pass leaves (the flow pass after it relies on it): every
 /// live gate has a key; the table holds it, at the lowest gate with that key; and the table has no
 /// other entry.
-fn table_holds(body: &BitBody<&mut BitIr, Counts>) -> Result<(), String> {
+pub(super) fn table_holds(body: &BitBody<&mut BitIr, Counts>) -> Result<(), String> {
     let mut keys = std::collections::BTreeSet::new();
     for l in 1..body.id_bound() {
         let Some(k) = key_of(body, l) else { continue };
@@ -102,7 +107,7 @@ fn run(ir: &BitIr, m: BModuleId) -> (BitIr, Pass1Report) {
 }
 
 /// The live ANDs and XORs of a module.
-fn counts(ir: &BitIr, m: BModuleId) -> (usize, usize) {
+pub(super) fn counts(ir: &BitIr, m: BModuleId) -> (usize, usize) {
     let (mut a, mut x) = (0, 0);
     for n in ir.nodes_of(m) {
         if !ir.is_alive(n) {
@@ -118,12 +123,12 @@ fn counts(ir: &BitIr, m: BModuleId) -> (usize, usize) {
 }
 
 /// The function of the module before and after is the same, by `sc-sim`.
-fn same_function(before: &BitIr, after: &BitIr, m: BModuleId) -> bool {
+pub(super) fn same_function(before: &BitIr, after: &BitIr, m: BModuleId) -> bool {
     simulate(&mut before.clone(), m) == simulate(&mut after.clone(), m)
 }
 
 /// A module with `n` inputs; `build` makes the gates and returns the outputs.
-fn module(
+pub(super) fn module(
     n: u32,
     build: impl FnOnce(&mut BitIr, BModuleId, &[Lit]) -> Vec<Lit>,
 ) -> (BitIr, BModuleId) {
@@ -137,7 +142,7 @@ fn module(
     (ir, m)
 }
 
-fn faulty(f: impl Fn(&mut StrashFaults)) -> StrashFaults {
+pub(super) fn faulty(f: impl Fn(&mut StrashFaults)) -> StrashFaults {
     let mut x = StrashFaults::default();
     f(&mut x);
     x
@@ -615,7 +620,12 @@ fn the_fault_keep_dangling_leaves_the_gates_that_nothing_reads() {
 
 /// `inputs` inputs and `gates` gates over a small window of earlier signals (so duplicates, ties
 /// and two-level folds are common), every third gate an XOR; random outputs.
-fn random_net(seed: u64, inputs: u32, gates: usize, outputs: usize) -> (BitIr, BModuleId) {
+pub(super) fn random_net(
+    seed: u64,
+    inputs: u32,
+    gates: usize,
+    outputs: usize,
+) -> (BitIr, BModuleId) {
     module(inputs, |ir, m, ins| {
         let mut rng = Rng(seed | 1);
         let mut sig: Vec<Lit> = ins.to_vec();
@@ -639,7 +649,7 @@ fn random_net(seed: u64, inputs: u32, gates: usize, outputs: usize) -> (BitIr, B
 }
 
 /// The proof by `sc-sat`: the miter of the two networks.
-fn equal_by_miter(a: &Xag, b: &Xag) -> bool {
+pub(super) fn equal_by_miter(a: &Xag, b: &Xag) -> bool {
     assert_eq!(a.num_inputs(), b.num_inputs());
     assert_eq!(a.outputs().len(), b.outputs().len());
     let mut s = BatSolver::new();
@@ -717,7 +727,12 @@ fn random_networks_keep_their_function_by_a_miter_and_a_second_run_changes_nothi
 /// before (the inputs for the first), so most pairs repeat and the keys are contended; a third are
 /// XORs; some gates read one signal twice. Every gate of the last layer and the hot gates of
 /// every layer are outputs.
-fn layered_net(seed: u64, layers: usize, width: usize, hot: usize) -> (BitIr, BModuleId) {
+pub(super) fn layered_net(
+    seed: u64,
+    layers: usize,
+    width: usize,
+    hot: usize,
+) -> (BitIr, BModuleId) {
     module(16, |ir, m, ins| {
         let mut rng = Rng(seed | 1);
         let mut prev: Vec<Lit> = ins.to_vec();
@@ -858,10 +873,10 @@ fn is_fixed_point_with(ir: &BitIr, m: BModuleId, o: StrashOpts) -> bool {
 // ---- every small XAG ----
 
 /// A gate of a small XAG: XOR or AND, the two signals it reads and the complements of an AND.
-type Spec = Vec<(bool, usize, usize, u32)>;
+pub(super) type Spec = Vec<(bool, usize, usize, u32)>;
 
 /// The gates `spec` of an XAG over 3 inputs as a module with the last gate as its one output.
-fn module_of(spec: &Spec) -> (BitIr, BModuleId) {
+pub(super) fn module_of(spec: &Spec) -> (BitIr, BModuleId) {
     module(3, |ir, m, ins| {
         let mut sig: Vec<Lit> = ins.to_vec();
         for &(xor, a, b, c) in spec {
@@ -883,7 +898,7 @@ fn module_of(spec: &Spec) -> (BitIr, BModuleId) {
 /// Every way to extend `spec` to `gates` gates: an XOR of two different signals or an AND of two
 /// literals of different signals. Each gate but the last is read by a later gate (a smaller
 /// XAG is a case of fewer gates). `f` gets every complete `spec`.
-fn extend(gates: usize, spec: &mut Spec, f: &mut impl FnMut(&Spec)) {
+pub(super) fn extend(gates: usize, spec: &mut Spec, f: &mut impl FnMut(&Spec)) {
     let k = spec.len();
     let n = 3 + k;
     if k == gates {
@@ -948,7 +963,7 @@ fn every_xag_of_up_to_four_gates_on_three_inputs_keeps_its_function_and_is_a_fix
 }
 
 /// Every first `depth` gates (no read check: the walk after them checks it).
-fn extend_prefix(depth: usize, spec: &mut Spec, f: &mut impl FnMut(&Spec)) {
+pub(super) fn extend_prefix(depth: usize, spec: &mut Spec, f: &mut impl FnMut(&Spec)) {
     let k = spec.len();
     if k == depth {
         f(spec);

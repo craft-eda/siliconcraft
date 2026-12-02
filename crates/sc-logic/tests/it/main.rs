@@ -13,6 +13,7 @@ mod balance;
 mod bitnet;
 mod bitnet_function;
 mod body_strash;
+mod body_strash_xor;
 mod cut;
 mod dar;
 mod factor;

@@ -14,7 +14,9 @@
 //!    close a loop through gates the batch does not name; an error here leaves the session as it
 //!    was;
 //! 2. the gates made are appended (the tail of `ops`, tags, identities and the counters or lists
-//!    of the mode are written in blocks);
+//!    of the mode are written in blocks); a slot of `Batch::dead_made` is appended as a dead row
+//!    (no operands, key or reader entries, never checked), so the ids of the other gates made
+//!    stay as the caller numbered them;
 //! 3. every block writes its changes: replaced and killed gates become dead, `set_ops` rows get
 //!    their operands, the other gates get their operands translated through the replacements
 //!    (and complemented for a flipped XOR), slot drivers are translated, the journal of the
@@ -107,6 +109,10 @@ pub struct Batch {
     pub self_flips: Vec<u32>,
     /// Gates that die (their readers must be replaced or die with them).
     pub kill: Vec<u32>,
+    /// Indices into `made` of the slots that are not gates: the slot keeps its local id and is
+    /// a dead row (no operands, no key, no reader entries); its `NewGate` is not read. A pass
+    /// that numbered its gates before it knew which stay uses it for the ones that did not.
+    pub dead_made: Vec<u32>,
 }
 
 /// What an [`BitBody::apply`] did.
@@ -219,6 +225,15 @@ fn encode_new(g: &NewGate) -> [u32; 2] {
     if g.xor { [b, a] } else { [a, b] }
 }
 
+/// The row of the gate made `k` of the batch: a dead slot is a dead row.
+fn made_row(b: &Batch, k: usize) -> [u32; 2] {
+    if b.dead_made.binary_search(&(k as u32)).is_ok() {
+        [NOGATE, DEAD]
+    } else {
+        encode_new(&b.made[k])
+    }
+}
+
 /// The first message that `f` gives for an index below `n`, tried in blocks (the lowest block
 /// with a message, the lowest index in it).
 fn first_bad<P: Par>(
@@ -291,7 +306,7 @@ impl<B: BorrowMut<BitIr> + Sync, F: FanMode> BitBody<B, F> {
             self.check_acyclic(par, b, &outs)?;
         }
         // nothing below can fail: the session is written
-        let (mut events, mut fresh) = self.append_made(par, &b.made);
+        let (mut events, mut fresh) = self.append_made(par, b);
         self.write_blocks(par, &outs);
         let (slot_dirty, slot_events) = self.translate_slots(par, &maps, faults);
         let mut stale: Vec<(Key, u32)> = Vec::new();
@@ -352,7 +367,7 @@ impl<B: BorrowMut<BitIr> + Sync, F: FanMode> BitBody<B, F> {
                 *d = if l < n_old {
                     self.ops[l]
                 } else {
-                    encode_new(&b.made[l - n_old])
+                    made_row(b, l - n_old)
                 };
             }
             if let Some(o) = outs.get(bi) {
@@ -415,8 +430,15 @@ impl<B: BorrowMut<BitIr> + Sync, F: FanMode> BitBody<B, F> {
             || unsorted(par, b.set_ops.len(), |i| b.set_ops[i].0)
             || unsorted(par, b.self_flips.len(), |i| b.self_flips[i])
             || unsorted(par, b.kill.len(), |i| b.kill[i])
+            || unsorted(par, b.dead_made.len(), |i| b.dead_made[i])
         {
             return Err(bad("the lists of ids are not ascending".into()));
+        }
+        if b.dead_made
+            .last()
+            .is_some_and(|&k| k as usize >= b.made.len())
+        {
+            return Err(bad("a dead slot of the gates made is past the list".into()));
         }
         let in_rep = |n: u32| b.replace.binary_search_by_key(&n, |e| e.0).is_ok();
         let in_set = |n: u32| b.set_ops.binary_search_by_key(&n, |e| e.0).is_ok();
@@ -495,6 +517,9 @@ impl<B: BorrowMut<BitIr> + Sync, F: FanMode> BitBody<B, F> {
         let in_kill = |n: u32| b.kill.binary_search(&n).is_ok();
         first_bad(par, b.made.len(), |k| {
             let g = &b.made[k];
+            if b.dead_made.binary_search(&(k as u32)).is_ok() {
+                return None;
+            }
             let own = u64::from(bound) + k as u64;
             if g.ops[0] == g.ops[1] {
                 Some(format!("made gate {k}: equal operands"))
@@ -702,7 +727,8 @@ impl<B: BorrowMut<BitIr> + Sync, F: FanMode> BitBody<B, F> {
 
     /// Appends the gates made; the events of their reader entries and their keys. The tail of
     /// every array is written in blocks.
-    fn append_made<P: Par>(&mut self, par: &P, made: &[NewGate]) -> (Vec<Event>, Vec<(Key, u32)>) {
+    fn append_made<P: Par>(&mut self, par: &P, b: &Batch) -> (Vec<Event>, Vec<(Key, u32)>) {
+        let made = &b.made[..];
         let m = made.len();
         if m == 0 {
             return (Vec::new(), Vec::new());
@@ -712,7 +738,7 @@ impl<B: BorrowMut<BitIr> + Sync, F: FanMode> BitBody<B, F> {
         self.ops.resize(base + m, [0, 0]);
         par.parts_mut(&mut self.ops[base..], &bounds, |bi, dst| {
             for (i, d) in dst.iter_mut().enumerate() {
-                *d = encode_new(&made[bi * BLOCK + i]);
+                *d = made_row(b, bi * BLOCK + i);
             }
         });
         let any_tag = made.iter().any(|g| g.tag != 0);
@@ -755,7 +781,7 @@ impl<B: BorrowMut<BitIr> + Sync, F: FanMode> BitBody<B, F> {
             for i in bi * BLOCK..((bi + 1) * BLOCK).min(m) {
                 let l = (base + i) as u32;
                 let e = ops[base + i];
-                if F::LISTS {
+                if F::LISTS && e[0] != NOGATE {
                     for x in [e[0].min(e[1]), e[0].max(e[1])] {
                         ev.push(Event {
                             target: x >> 1,

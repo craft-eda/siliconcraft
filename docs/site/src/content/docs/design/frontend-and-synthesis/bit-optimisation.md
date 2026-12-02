@@ -56,3 +56,8 @@ Tests: the result and the counts are identical at 1, 8 and 16 threads on generat
 - A measured share of the wall time in the guided simulation that stays above a few percent at the sizes of the target designs: the generator would then be split per class, each with its own seed.
 - Counter-examples that dominate the memory of a round at the target size: the cap would become a total by cost.
 - A sign-off that finds a merge the solver path accepted: the encoder is shared with `synth.check`, so an independent check of the merges (proofs checked by an external tool) would be added before the first release candidate.
+
+## Structural hashing
+
+The merge of equal gates, the folds and the recovery of XOR shapes are a pass of their own (`strash`) on the stored body of a module. The pass runs where a pipeline lists it and is not in the default pipeline; the sweeper does not call it, so it sees a hashed network only when `strash` ran before it. The pass is described on [Structural hashing](/design/frontend-and-synthesis/structural-hashing/): two parallel passes over the session of the Bit IR, the same result at any thread count, the roles of the datapath regions kept. The sweeper does not repeat the merges and folds of `strash`: it merges only what a solver proved.
+

@@ -1,0 +1,24 @@
+# RUN: bit(strash)
+# MUTATE: strash.price_ignores_sharing
+sc.bit 1
+module "top" {
+  %1 = input "a" 0
+  %2 = input "b" 0
+  %3 = and %1, %2
+  %4 = and ~%1, ~%2
+  %5 = and ~%3, ~%4
+  output "o0" 0 %5
+  output "o1" 0 %3
+  output "o2" 0 %4
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "top" {
+# CHECK-NEXT:   %1 = input "a" 0
+# CHECK-NEXT:   %2 = input "b" 0
+# CHECK-NEXT:   %3 = and %1, %2
+# CHECK-NEXT:   %4 = and ~%1, ~%2
+# CHECK-NEXT:   %5 = and ~%3, ~%4
+# CHECK-NEXT:   output "o0" 0 %5
+# CHECK-NEXT:   output "o1" 0 %3
+# CHECK-NEXT:   output "o2" 0 %4
+# CHECK-NEXT: }

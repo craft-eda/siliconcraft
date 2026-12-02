@@ -396,6 +396,62 @@ fn made_gates_get_ids_in_order_and_enter_the_lists_the_table_and_the_commit() {
 }
 
 #[test]
+fn a_dead_slot_of_the_gates_made_keeps_its_id_and_leaves_no_row_key_or_reader() {
+    let (mut ir, m) = random_net(3, 6, 20, 0);
+    let rows_before = ir.node_count();
+    let c = {
+        let (mut body, _) = BitBody::open(&mut ir, m, &Serial).unwrap();
+        let bound = body.id_bound();
+        // the first and last slots are dead and read a replaced node: the
+        // middle one is a gate over x = 2 and 5 and keeps the id `bound + 1`
+        let dead = NewGate {
+            xor: true,
+            ops: [0, 2 * (bound - 1)],
+            tag: 0,
+            origin: 0,
+        };
+        let batch = Batch {
+            made: vec![
+                dead,
+                NewGate {
+                    xor: false,
+                    ops: [2, 5],
+                    tag: 0,
+                    origin: 0,
+                },
+                dead,
+            ],
+            replace: vec![(bound - 1, (bound + 1) << 1)],
+            dead_made: vec![0, 2],
+            ..Batch::default()
+        };
+        body.apply(&Serial, &batch).unwrap();
+        assert_eq!(and_view(&body, bound + 1), [2, 5]);
+        for dead_slot in [bound, bound + 2] {
+            assert!(format!("{:?}", body.view(dead_slot)).contains("Dead"));
+        }
+        body.table_invariant().unwrap();
+        // a dead slot past the list, or out of order, is refused
+        for (dead_made, what) in [(vec![3], "past the list"), (vec![2, 0], "not ascending")] {
+            let e = body
+                .apply(
+                    &Serial,
+                    &Batch {
+                        made: vec![dead],
+                        dead_made,
+                        ..Batch::default()
+                    },
+                )
+                .unwrap_err();
+            assert!(e.message.contains(what), "{what}: {}", e.message);
+        }
+        body.commit().unwrap().1
+    };
+    // the live gate is the only row made (the dead slots have none; the gate may be swept)
+    assert!(ir.node_count() <= rows_before + 1, "{c:?}");
+}
+
+#[test]
 fn a_batch_that_breaks_a_precondition_is_refused_and_writes_nothing() {
     let (mut ir, m) = random_net(5, 4, 12, 0);
     let (mut body, _) = BitBody::open(&mut ir, m, &Serial).unwrap();

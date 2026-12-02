@@ -41,5 +41,6 @@ flowchart LR
 15. [Simulation kernel](/design/frontend-and-synthesis/simulation-kernel/): the bit-parallel evaluation that the self-checks and the replay of a trace share.
 16. [Scan insertion](/design/frontend-and-synthesis/scan-insertion/): the scan chain record and the scan rule check.
 17. [Word IR optimisation](/design/frontend-and-synthesis/word-optimisation/): the passes that rewrite the Word IR before it is frozen, starting with value numbering.
+18. [Structural hashing](/design/frontend-and-synthesis/structural-hashing/): merging equal gates, folding, XOR recovery and the roles of the datapath regions on the stored body of the Bit IR.
 
 The solver behind equivalence checks is on [SAT solving](/design/platform/sat-solving/).

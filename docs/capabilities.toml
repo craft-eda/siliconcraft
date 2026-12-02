@@ -442,6 +442,15 @@ note = "sc-bit"
 
 [[capability]]
 guide = "synthesis/logic-optimisation#technology-independent-optimisation"
+name = "Structural hashing and XOR recovery"
+need = "Merge equal gates, fold constants and two-level identities, recover XOR gates"
+reference = "ABC strash, mockturtle cleanup_dangling"
+status = "in-progress"
+issues = [1625]
+note = "`strash` runs on the stored body of each module in two parallel passes (merges and folds, then XOR recovery with the rehash of what changed) and commits in parallel; the result does not depend on the thread count; gates stay inside their datapath region and the roles of the regions follow the replacements. It runs when a pipeline names it; the default pipeline does not."
+
+[[capability]]
+guide = "synthesis/logic-optimisation#technology-independent-optimisation"
 name = "Technology-independent logic optimisation"
 need = "Rewriting, balancing, resubstitution"
 reference = "Yosys abc (external ABC)"

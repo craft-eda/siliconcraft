@@ -1,45 +1,157 @@
-//! BO1: structural hashing, folding and XOR recovery of the Bit IR as a pass.
+//! BO1: structural hashing, folding and XOR recovery of the Bit IR as a pass, on the stored body.
 //!
-//! The pass cuts each module into the jobs of the logic optimisation (`logic_opt::jobs`, cut at
-//! cut points and, with the datapath marks, at the region borders: a region is a hard border,
-//! its role nodes are outputs of its job, and an array region is left alone). Each job is one
-//! [`sc_logic::Xag`] ([`native::xag_of_job`], which hashes and folds on creation, the port of
-//! `strash`), its three-AND XOR shapes become XOR nodes ([`sc_logic::Xag::recover_xors`] with
-//! the unit prices of the shape rule of `census`), the dead gates go
-//! ([`sc_logic::Xag::cleanup_dangling`]) and the job is spliced back when it has fewer gates by
-//! `census` (an XOR shape counted once). The edit adds nodes, so the check is
+//! The pass opens a session on each module (`sc_bit::BitBody` in `Counts` mode, which keeps the
+//! number of references on each node and a table of the gates), runs [`sc_logic::strash`] on it
+//! and writes the module back with one parallel commit:
+//!
+//! 1. Pass 1: equal gates merge into the first one in topological order (the minimum of wave and
+//!    id), the folds of ABC `Aig_And` (with the two-level identities of Brummayer and Biere) and
+//!    mockturtle `create_and` and `create_xor` apply, in one levelised parallel sweep.
+//! 2. Pass 2: the three-AND XOR shapes become XOR gates when the price of the gates it removes
+//!    is more than the price of the XOR (the inner ANDs that only the top reads leave with it),
+//!    and the readers of what changed are hashed again, to a fixed point, in rounds sized by the
+//!    edits.
+//!
+//! A gate stays inside its region: the region tag is part of the key, and the folds read the
+//! operands of an operand only in the region of the gate. Gates of an array read region merge
+//! inside their region like the others. The roles of the arithmetic regions follow the
+//! replacements (a role is a reference, so no node that holds one is removed), so no region
+//! loses a role through this pass.
+//!
+//! There is no job loop: the cost is the cost of the body, not of its jobs, and the result does
+//! not depend on the thread count. The edit adds nodes, so the check is
 //! [`RewriteRefinement`](crate::rewrite::RewriteRefinement).
-//!
-//! The jobs are converted in parallel (`sc_kernel::try_map`, one result per job, in job order);
-//! the splices run serially in job order, as in the logic optimisation, so a job comes before
-//! every job that reads from it. The output does not depend on the thread count. Memory:
-//! the AIG and the network of the jobs of one module.
 //!
 //! Off in the default pipeline: nothing runs it unless a command names it.
 
 use sc_api::diag::Diagnostic;
-use sc_bit::aiger::{Aig, export_job, splice_job};
-use sc_kernel::{Env, try_map};
-use sc_logic::{Prices, Xag};
+use sc_bit::BitBody;
+use sc_kernel::Env;
+use sc_logic::{KernelPar, StrashFaults, StrashOpts, strash_module_with};
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
 
 use crate::dce::BitSubject;
-use crate::logic_opt::jobs::{is_array, jobs};
-use crate::logic_opt::{census, native};
 
-/// What the pass did.
+/// What the pass did, summed over the modules.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StrashReport {
-    /// The jobs read.
-    pub jobs: u32,
-    /// The jobs spliced back.
-    pub changed: u32,
-    /// The AND gates of the jobs before, an XOR shape counted once.
-    pub ands_before: u64,
-    /// The same after.
-    pub ands_after: u64,
-    /// The XOR nodes of the jobs that were spliced back.
+    /// The modules hashed.
+    pub modules: u32,
+    /// Gates that lost their key to the first gate in topological order, in both passes.
+    pub merged: u64,
+    /// Gates that folded to a literal, in both passes.
+    pub folded: u64,
+    /// AND gates that read other operands after a fold (the substitution rule of `Aig_And`).
+    pub substituted: u64,
+    /// Three-AND XOR shapes that became an XOR.
     pub xor_recovered: u64,
+    /// XOR gates made by pass 2.
+    pub made: u64,
+    /// Rows that died in the commit.
+    pub killed: u64,
+    /// Rows written for the gates made.
+    pub rows_made: u64,
+    /// Roles of arithmetic regions that went to the replacement of their node.
+    pub roles_moved: u64,
+    /// Roles of arithmetic regions that were dropped (a role holds its node, so none is).
+    pub roles_dropped: u64,
+}
+
+/// The test-only faults of the pass, by rule: each turns one rule of `sc_logic::strash` off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StrashFault {
+    /// The highest gate of a key is the representative.
+    MaxIdWins,
+    /// A fold to the constant 0 gives the constant 1.
+    WrongConstant,
+    /// Only the trivial folds of an AND.
+    TwoLevelOff,
+    /// The operands of an operand are read in another region too.
+    FoldAcrossTags,
+    /// Gates of different regions share a key.
+    MergeAcrossTags,
+    /// The polarity of an XOR is dropped (a fold, a key or a recovery).
+    DropXorComplement,
+    /// An XOR winner whose operands carry an odd polarity is not flipped.
+    DropSelfFlip,
+    /// A shape with a shared inner AND also replaces that AND by the XOR.
+    RecoverShared,
+    /// Every inner AND is priced as private.
+    PriceIgnoresSharing,
+    /// The readers of what a recovery replaced are not hashed again.
+    NoRehash,
+    /// Pass 2 stops after its first round of recoveries.
+    SingleRecoveryRound,
+    /// The gates that nothing reads stay.
+    KeepDangling,
+    /// A gate of a region is neither folded nor hashed.
+    SkipArrayRegions,
+}
+
+impl StrashFault {
+    /// Every fault, in a fixed order.
+    pub const ALL: [StrashFault; 13] = [
+        StrashFault::MaxIdWins,
+        StrashFault::WrongConstant,
+        StrashFault::TwoLevelOff,
+        StrashFault::FoldAcrossTags,
+        StrashFault::MergeAcrossTags,
+        StrashFault::DropXorComplement,
+        StrashFault::DropSelfFlip,
+        StrashFault::RecoverShared,
+        StrashFault::PriceIgnoresSharing,
+        StrashFault::NoRehash,
+        StrashFault::SingleRecoveryRound,
+        StrashFault::KeepDangling,
+        StrashFault::SkipArrayRegions,
+    ];
+
+    /// The name of the fault as the `MUTATE:` line of a case writes it after `strash.`.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            StrashFault::MaxIdWins => "max_id_wins",
+            StrashFault::WrongConstant => "wrong_constant",
+            StrashFault::TwoLevelOff => "two_level_off",
+            StrashFault::FoldAcrossTags => "fold_across_tags",
+            StrashFault::MergeAcrossTags => "merge_across_tags",
+            StrashFault::DropXorComplement => "drop_xor_complement",
+            StrashFault::DropSelfFlip => "drop_self_flip",
+            StrashFault::RecoverShared => "recover_shared",
+            StrashFault::PriceIgnoresSharing => "price_ignores_sharing",
+            StrashFault::NoRehash => "no_rehash",
+            StrashFault::SingleRecoveryRound => "single_recovery_round",
+            StrashFault::KeepDangling => "keep_dangling",
+            StrashFault::SkipArrayRegions => "skip_array_regions",
+        }
+    }
+
+    /// The fault called `name`.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<StrashFault> {
+        StrashFault::ALL.into_iter().find(|f| f.name() == name)
+    }
+
+    /// The switches of `sc_logic` that the fault turns on.
+    fn switches(self) -> StrashFaults {
+        let mut f = StrashFaults::default();
+        match self {
+            StrashFault::MaxIdWins => f.max_id_wins = true,
+            StrashFault::WrongConstant => f.wrong_constant = true,
+            StrashFault::TwoLevelOff => f.two_level_off = true,
+            StrashFault::FoldAcrossTags => f.fold_across_tags = true,
+            StrashFault::MergeAcrossTags => f.merge_across_tags = true,
+            StrashFault::DropXorComplement => f.xor_polarity_lost = true,
+            StrashFault::DropSelfFlip => f.drop_self_flip = true,
+            StrashFault::RecoverShared => f.recover_shared = true,
+            StrashFault::PriceIgnoresSharing => f.price_ignores_sharing = true,
+            StrashFault::NoRehash => f.no_rehash = true,
+            StrashFault::SingleRecoveryRound => f.single_recovery_round = true,
+            StrashFault::KeepDangling => f.apply.no_sweep = true,
+            StrashFault::SkipArrayRegions => f.skip_regions = true,
+        }
+        f
+    }
 }
 
 /// The pass: see the module.
@@ -47,13 +159,17 @@ pub struct StrashReport {
 pub struct Strash {
     /// The counts of the last run.
     pub report: StrashReport,
+    /// A test-only fault.
+    pub fault: Option<StrashFault>,
+    /// The settings of the pass (the defaults of the flow; the other values are for tests).
+    pub opts: StrashOpts,
 }
 
 impl Strash {
     /// The description of the pass.
     pub const META: PassMeta = PassMeta::new(
         "strash",
-        "Hash, fold and recover XOR shapes in the jobs of each module",
+        "Hash, fold and recover XOR shapes in the stored body of each module",
         IrKind::Bit,
     )
     .with_phases(&["strash"])
@@ -62,33 +178,6 @@ impl Strash {
             patterns: "synth.self_check_patterns",
         },
     });
-}
-
-/// One job after the conversion: the AIG to splice and the counts.
-struct Converted {
-    aig: Option<Aig>,
-    before: u64,
-    after: u64,
-    xors: u64,
-}
-
-/// The XOR gates of a network.
-fn xor_gates(x: &Xag) -> u64 {
-    x.gates()
-        .filter(|(_, g)| g.kind == sc_logic::Kind::Xor)
-        .count() as u64
-}
-
-/// The job as a hashed network with its XOR shapes recovered, as an AIG, when it is smaller.
-///
-/// # Errors
-/// The diagnostic of a job that is not an AIG the network can read.
-pub fn strashed(job: &Aig) -> Result<(Xag, Aig), Diagnostic> {
-    let x = native::xag_of_job(job)
-        .map_err(|e| Diagnostic::new(crate::codes::SYN0223, format!("strash: {e}")))?;
-    let x = x.recover_xors(Prices::unit()).cleanup_dangling();
-    let aig = native::job_of_xag(&x);
-    Ok((x, aig))
 }
 
 impl Pass<BitSubject> for Strash {
@@ -101,35 +190,23 @@ impl Pass<BitSubject> for Strash {
     fn run(&mut self, subject: &mut BitSubject, env: &mut Env) -> Result<(), Diagnostic> {
         let _phase = env.live.phase("strash");
         self.report = StrashReport::default();
+        let faults = self.fault.map(StrashFault::switches).unwrap_or_default();
         for m in subject.ir.modules() {
             env.job.check()?;
-            let specs: Vec<_> = jobs(&subject.ir, m, true)
-                .into_iter()
-                .filter(|s| !is_array(&subject.ir, s))
-                .collect();
-            let ir = &subject.ir;
-            let done = try_map(&specs, |_, spec| {
-                let (job, _) = export_job(ir, spec)?;
-                let before = u64::from(census(&job).ands);
-                let (x, aig) = strashed(&job)?;
-                let after = u64::from(census(&aig).ands);
-                Ok(Converted {
-                    aig: (after < before).then_some(aig),
-                    before,
-                    after: after.min(before),
-                    xors: xor_gates(&x),
-                })
-            })?;
-            for (spec, c) in specs.iter().zip(done) {
-                self.report.jobs += 1;
-                self.report.ands_before += c.before;
-                self.report.ands_after += c.after;
-                if let Some(aig) = c.aig {
-                    splice_job(&mut subject.ir, spec, &aig)?;
-                    self.report.changed += 1;
-                    self.report.xor_recovered += c.xors;
-                }
-            }
+            let (mut body, _) = BitBody::open_counts(&mut subject.ir, m, &KernelPar)?;
+            let run = strash_module_with(&mut body, &KernelPar, self.opts, faults)?;
+            let (_, done) = body.commit_with(&KernelPar)?;
+            let r = &mut self.report;
+            r.modules += 1;
+            r.merged += u64::from(run.pass1.merged + run.pass2.merged);
+            r.folded += u64::from(run.pass1.folded + run.pass2.folded);
+            r.substituted += u64::from(run.pass1.substituted + run.pass2.substituted);
+            r.xor_recovered += u64::from(run.pass2.recovered);
+            r.made += u64::from(run.pass2.made);
+            r.killed += u64::from(done.killed);
+            r.rows_made += u64::from(done.made);
+            r.roles_moved += u64::from(done.moved);
+            r.roles_dropped += u64::from(done.roles_dropped);
         }
         Ok(())
     }

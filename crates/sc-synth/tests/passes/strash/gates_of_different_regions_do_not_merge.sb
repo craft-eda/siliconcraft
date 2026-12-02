@@ -1,0 +1,24 @@
+# RUN: bit(strash)
+# MUTATE: strash.merge_across_tags
+sc.bit 1
+dp_region #0 "r0"
+dp_region #1 "r1"
+module "top" {
+  %1 = input "a" 0
+  %2 = input "b" 0
+  %3 = and %1, %2 #0
+  %4 = and %1, %2 #1
+  output "o0" 0 %3
+  output "o1" 0 %4
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: dp_region #0 "r0"
+# CHECK-NEXT: dp_region #1 "r1"
+# CHECK-NEXT: module "top" {
+# CHECK-NEXT:   %1 = input "a" 0
+# CHECK-NEXT:   %2 = input "b" 0
+# CHECK-NEXT:   %3 = and %1, %2 #0
+# CHECK-NEXT:   %4 = and %1, %2 #1
+# CHECK-NEXT:   output "o0" 0 %3
+# CHECK-NEXT:   output "o1" 0 %4
+# CHECK-NEXT: }

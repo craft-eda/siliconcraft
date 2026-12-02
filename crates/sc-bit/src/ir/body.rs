@@ -1648,6 +1648,14 @@ impl<B: BorrowMut<BitIr>, F: FanMode> BitBody<B, F> {
         self.pins.contains_key(&l)
     }
 
+    /// The role references as (local id, count), ascending: one entry for each node that a role
+    /// of an arithmetic region names, with the number of roles that name it. Edit-sized (the
+    /// roles of the module), so a pass that moves them itself reads them once.
+    #[must_use]
+    pub fn role_holders(&self) -> Vec<(u32, u32)> {
+        self.pins.iter().map(|(&l, &c)| (l, c)).collect()
+    }
+
     /// The journal of the replacements as (old, new, complemented) on identities, for the tests.
     #[cfg(test)]
     pub(crate) fn journal(&self) -> Vec<(u32, u32, bool)> {

@@ -30,7 +30,7 @@
 //!   `clock_gating` takes `min_width`, `implication`, `implication_conflicts` and
 //!   `max_candidates` (the knobs `synth.clock_gating.*`); `logic_opt` takes the knobs `logic_opt.*` as options (the native engine, no worker) and `dont_use`. Another option, or a value of another type, is `SYN1504`.
 //! - Mutations. [`Mutation`] names the test-only fault hooks of the passes (`fold.<name>`,
-//!   `width_reduce.<rule>`, `facts.<rule>`, `gvn.<fault>`, `dce.read_register`, `dce.ignore_keep`, `insert_ties.wrong_value`,
+//!   `width_reduce.<rule>`, `facts.<rule>`, `gvn.<fault>`, `strash.<fault>`, `dce.read_register`, `dce.ignore_keep`, `insert_ties.wrong_value`,
 //!   `insert_ties.skip_load`, `ff_extract.onehot_unproved`, `ff_extract.onehot_no_assumptions`, `ff_extract.onehot_total`, `ff_extract.onehot_flip_hold`, `ff_extract.onehot_flip_reset` and `ff_extract.onehot_in_place`). The pass tests run a case against a mutation and must see
 //!   it fail; no command reads one.
 //! - Cost. One run reads the text, runs the passes one after the other (each in parallel inside)
@@ -64,7 +64,9 @@ use crate::lower_pass::{Lower, LowerRefinement};
 use crate::map::{MapOpts, NoScanTwin, ScanMap};
 use crate::matchlib::{DontUse, MatchLib};
 use crate::netlist::{NetlistRefinement, with_subject};
+use crate::rewrite::RewriteRefinement;
 use crate::scan_pass::{Scan, ScanPorts};
+use crate::strash::{Strash, StrashFault};
 use crate::techmap::{Techmap, TechmapRefinement};
 use crate::word::{WordRefinement, WordSubject};
 use crate::{Canonicalize, Gvn, WidthReduce};
@@ -88,6 +90,8 @@ pub enum Mutation {
     Gvn(NumberFault),
     /// A fault of the hold entries of a `onehot_mux` in `ff_extract`.
     FfExtract(ControlFault),
+    /// A fault of the structural hashing of `strash`.
+    Strash(StrashFault),
 }
 
 /// The names of the faults of `gvn`, as the `MUTATE:` line of a case writes them after `gvn.`.
@@ -179,6 +183,7 @@ impl Mutation {
                 "onehot_in_place" => Some(Mutation::FfExtract(ControlFault::OnehotInPlace)),
                 _ => None,
             },
+            "strash" => StrashFault::parse(rest).map(Mutation::Strash),
             "insert_ties" => match rest {
                 "wrong_value" => Some(Mutation::Ties(TieFault::WrongValue)),
                 "skip_load" => Some(Mutation::Ties(TieFault::SkipLoad)),
@@ -190,7 +195,7 @@ impl Mutation {
             Diagnostic::new(
                 SYN1506,
                 format!(
-                    "`{name}` is no mutation: use `fold.<fault>`, `width_reduce.<rule>`, `facts.<rule>`, `dce.read_register`, `dce.ignore_keep`, `gvn.<fault>`, `insert_ties.wrong_value`, `insert_ties.skip_load`, `ff_extract.onehot_unproved`, `ff_extract.onehot_no_assumptions`, `ff_extract.onehot_total`, `ff_extract.onehot_flip_hold`, `ff_extract.onehot_flip_reset`, `ff_extract.onehot_in_place`, `lower.bitcast_swaps_low_bits`, `lower.bitcast_closes_open_bits` or `lower.freeze_keeps_open_bits`"
+                    "`{name}` is no mutation: use `fold.<fault>`, `width_reduce.<rule>`, `facts.<rule>`, `dce.read_register`, `dce.ignore_keep`, `gvn.<fault>`, `strash.<fault>`, `insert_ties.wrong_value`, `insert_ties.skip_load`, `ff_extract.onehot_unproved`, `ff_extract.onehot_no_assumptions`, `ff_extract.onehot_total`, `ff_extract.onehot_flip_hold`, `ff_extract.onehot_flip_reset`, `ff_extract.onehot_in_place`, `lower.bitcast_swaps_low_bits`, `lower.bitcast_closes_open_bits` or `lower.freeze_keeps_open_bits`"
                 ),
             )
         })
@@ -206,6 +211,7 @@ impl Mutation {
         v.extend(NarrowRule::ALL.iter().map(|r| Mutation::WidthReduce(*r)));
         v.extend(FactRule::ALL.iter().map(|r| Mutation::Facts(*r)));
         v.extend(GVN_MUTATIONS.iter().map(|(_, f)| Mutation::Gvn(*f)));
+        v.extend(StrashFault::ALL.iter().map(|f| Mutation::Strash(*f)));
         v.push(Mutation::Dce(DceFault::ReadRegister));
         v.push(Mutation::Dce(DceFault::IgnoreKeep));
         v.push(Mutation::Ties(TieFault::WrongValue));
@@ -655,7 +661,7 @@ pub fn run_word(
 }
 
 /// The passes that run on a Bit IR text.
-pub const BIT_PASSES: &[PassMeta] = &[Dce::META, ClockGating::META, LogicOpt::META];
+pub const BIT_PASSES: &[PassMeta] = &[Dce::META, ClockGating::META, LogicOpt::META, Strash::META];
 
 fn bit_subject(text: &BitText, libs: Option<&Arc<LibSet>>) -> BitSubject {
     BitSubject {
@@ -814,7 +820,10 @@ fn bit_segment(
     for s in specs {
         if s.name == Dce::META.name {
             no_options(s)?;
-        } else if s.name != ClockGating::META.name && s.name != LogicOpt::META.name {
+        } else if s.name != ClockGating::META.name
+            && s.name != LogicOpt::META.name
+            && s.name != Strash::META.name
+        {
             return Err(unknown_pass(s, BIT_PASSES));
         }
     }
@@ -823,6 +832,13 @@ fn bit_segment(
             clock_gating_pass(subject, s, env, libs)?;
         } else if s.name == LogicOpt::META.name {
             logic_opt_pass(subject, s, env)?;
+        } else if s.name == Strash::META.name {
+            no_options(s)?;
+            let mut pass = Strash::default();
+            if let Some(Mutation::Strash(f)) = mutation {
+                pass.fault = Some(f);
+            }
+            run_pass(env, &mut pass, subject, &RewriteRefinement)?;
         } else {
             let mut pass = Dce::default();
             if let Some(Mutation::Dce(f)) = mutation {

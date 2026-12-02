@@ -46,6 +46,7 @@ fn the_list_of_mutations_is_every_name_once() {
             + 2
             + 3
             + 6
+            + 13
     );
     for (i, m) in all.iter().enumerate() {
         assert!(!all[..i].contains(m), "{m:?} twice");
