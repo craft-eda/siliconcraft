@@ -945,6 +945,8 @@ pub fn insert(
         };
         let tm_net = ap.sig(0, Sig::TestMode)?;
         let (_, out) = ap.new_net(0)?;
+        // A gate of the test mode: no cell of the design to take a scope from, so it stays in
+        // the top scope of the hierarchy record (bare `g<k>`).
         let name = ap.namer.inst(top)?;
         let inst = ap.txn.add_inst(&name, top, MasterRef::LibCell(g.cell))?;
         let master = libs.master(g.cell);
@@ -1029,6 +1031,8 @@ pub fn insert(
             // The port keeps its net, and with it its name in every written file: the
             // multiplexer drives that net. The function moves to a new net after the last
             // chain (see below), when every pin that reads or drives the net is known.
+            // The multiplexer of the shared scan out port: no cell to take a scope from, so it
+            // stays in the top scope of the hierarchy record (bare `g<k>`).
             let name = ap.namer.inst(top)?;
             let inst = ap.txn.add_inst(&name, top, MasterRef::LibCell(mux.cell))?;
             let pins: Vec<(u16, NetId)> = [
@@ -1129,6 +1133,8 @@ pub fn insert(
             let t = ap.sig(r.mi, sig)?;
             let (_, out) = ap.new_net(r.mi)?;
             let m = ap.mods[r.mi].id;
+            // The gate of a reset net: the net has no one cell to take a scope from, so the gate
+            // stays in the top scope of the hierarchy record (bare `g<k>`).
             let name = ap.namer.inst(m)?;
             let inst = ap.txn.add_inst(&name, m, MasterRef::LibCell(g.cell))?;
             let master = libs.master(g.cell);

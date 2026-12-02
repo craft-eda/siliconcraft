@@ -130,6 +130,8 @@ impl<'t, 'a> Applier<'t, 'a> {
         };
         let (_, out) = self.new_net(mi)?;
         let m = self.mods[mi].id;
+        // The cell serves a test signal, not a cell of the design, so there is no scope to take
+        // from one: it stays in the top scope of the hierarchy record (bare `g<k>`).
         let name = self.namer.inst(m)?;
         let inst = self.txn.add_inst(&name, m, MasterRef::LibCell(inv.cell))?;
         self.inserted.push(inst);

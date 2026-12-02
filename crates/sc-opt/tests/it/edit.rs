@@ -508,3 +508,105 @@ fn the_guard_filters_plans_and_notes_each_object_once() {
     );
     assert!(g.finish().is_empty());
 }
+
+/// A flat design with the record of one scope `u_core`, whose cells are named by their path.
+fn scoped() -> (
+    crate::common::World,
+    sc_core::id::ModuleId,
+    sc_core::id::NetId,
+    [sc_core::id::InstId; 3],
+) {
+    use crate::common::{World, inst};
+    let mut w = World::new();
+    let mut t = w.db.begin();
+    let top = t.add_module("top");
+    t.set_top(Some(top)).unwrap();
+    let input = t.add_net("in", top).unwrap();
+    let a = t.add_net("u_core/a", top).unwrap();
+    inst(
+        &w.libs,
+        &mut t,
+        top,
+        "u_core/g7",
+        "INV1",
+        &[("A", input), ("Y", a)],
+    );
+    let sinks = [0, 1, 2].map(|i| {
+        inst(
+            &w.libs,
+            &mut t,
+            top,
+            &format!("u_core/s{i}"),
+            "INV1",
+            &[("A", a)],
+        )
+    });
+    let mut b = sc_db::hierarchy::TreeBuilder::default();
+    for (path, name, parent) in [("", "", u32::MAX), ("u_core", "u_core", 0)] {
+        let (path, name) = (b.pool.id(path), b.pool.id(name));
+        let module = b.pool.id("");
+        b.insts.push(sc_db::hierarchy::HInst {
+            path,
+            name,
+            parent,
+            module,
+            def: module,
+            before_cells: 0,
+            seq: 0,
+        });
+    }
+    let rec = sc_db::HierRecord::default().with_tree(b.finish());
+    t.set_extension(std::sync::Arc::new(rec)).unwrap();
+    let _ = t.commit("design");
+    (w, top, a, sinks)
+}
+
+/// A buffer on a net whose sinks are under `u_core` is named in that scope, with the next free
+/// local number (the numbering counts `u_core/g7`), and a buffer of a plan with no sink pin of
+/// the module stays in the top scope.
+#[test]
+fn a_buffer_for_sinks_under_a_scope_is_named_in_that_scope() {
+    let (mut w, top, a, sinks) = scoped();
+    let snap = w.db.snapshot();
+    let moves: Vec<PinMove> = sinks[..2]
+        .iter()
+        .map(|&i| PinMove {
+            pin: pin_of(&snap.design, i, "A"),
+            to: NetRef::New(0),
+        })
+        .collect();
+    let libs = w.libs.clone();
+    let mk = |moves: Vec<PinMove>| BufferPlan {
+        net: None,
+        punches: Vec::new(),
+        nets: vec![top],
+        buffers: vec![NewBuffer {
+            module: top,
+            cell: cell(&libs, "BUF1"),
+            at: origin(),
+            input: NetRef::Existing(a),
+            output: NetRef::New(0),
+        }],
+        moves,
+    };
+    let run = |db: &mut sc_db::Db, plan: BufferPlan| {
+        let mut names = Names::scan(&db.snapshot().design, &[top]);
+        let mut t = db.begin();
+        let done = apply(
+            &mut t,
+            &libs,
+            &mut names,
+            &[plan],
+            &[],
+            sc_db::InstOrigin::Repair,
+            &sc_db::dont_touch::DontTouch::none(),
+        )
+        .unwrap();
+        let _ = t.commit("buffer");
+        let d = db.snapshot().design;
+        db.name(*d.insts.name.get(done.buffers[0].0.raw()))
+            .to_owned()
+    };
+    assert_eq!(run(&mut w.db, mk(moves)), "u_core/g8");
+    assert_eq!(run(&mut w.db, mk(Vec::new())), "g9");
+}

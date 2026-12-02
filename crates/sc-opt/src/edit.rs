@@ -9,10 +9,12 @@
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
+use sc_core::hier_name::{self, Form, HierPath};
 use sc_core::id::{InstId, NetId};
+use sc_core::names::NameLookup;
 use sc_db::dont_touch::DontTouch;
 use sc_db::library::{FnVar, Function, Master, PinDirection};
-use sc_db::{Design, InstOrigin, LibSet, MasterRef, PortDir, Txn};
+use sc_db::{Design, HIER, HierRecord, InstOrigin, LibSet, MasterRef, PortDir, Txn};
 use sc_synth::is_buffer;
 
 use crate::codes::{BAD_PLAN, DONT_TOUCH_EDIT, PLAN_NOT_A_BUFFER};
@@ -30,6 +32,29 @@ pub struct Applied {
     pub moved: usize,
     /// The number of instances that changed their cell.
     pub resized: usize,
+}
+
+/// The scope of the cells a buffer serves: the scope in `index` (the paths of the recorded
+/// scopes) of the first instance of `module` that a pin of `moves` belongs to. The driver of
+/// the net would be the cell to follow, but finding it reads every pin of the design (no index
+/// from a net to its pins), while the sinks that move are in the plan; they lie in the scope of
+/// their driver but for the nets that cross a scope. `None` for a plan with no such pin: the
+/// buffer is then in the top scope.
+fn sink_scope(
+    d: &sc_db::Design,
+    index: &std::collections::HashMap<String, u32>,
+    module: sc_core::id::ModuleId,
+    moves: &[crate::plan::PinMove],
+) -> Option<HierPath> {
+    moves.iter().find_map(|m| {
+        let inst = *d.pins.inst.get(m.pin.raw());
+        if *d.insts.parent.get(inst.raw()) != module {
+            return None;
+        }
+        let (scope, _) = hier_name::split_leaf(d.name(*d.insts.name.get(inst.raw())));
+        let scope = scope.filter(|s| index.contains_key(*s))?;
+        HierPath::parse(Form::Flat, scope).ok()
+    })
 }
 
 /// The names of the input and output pin of a buffer, `None` when `m` is no buffer.
@@ -159,6 +184,13 @@ pub fn apply(
 ) -> Result<Applied, Diagnostic> {
     check_dont_touch(txn, plans, resizes, dont_touch)?;
     let mut out = Applied::default();
+    // The scopes of a flat design with a hierarchy record: a new buffer is named in the scope
+    // of the cells it serves, so the record stays true.
+    let scopes = txn
+        .design()
+        .ext::<HierRecord>(&HIER)
+        .filter(|r| r.is_flat())
+        .map(HierRecord::path_index);
     let mut last: Option<NetId> = None;
     for plan in plans {
         if let Some(n) = plan.net {
@@ -208,7 +240,14 @@ pub fn apply(
             };
             let (input, output) = (input.to_owned(), output.to_owned());
             let (in_net, out_net) = (resolve(b.input)?, resolve(b.output)?);
-            let name = names.inst(b.module)?;
+            let local = names.inst(b.module)?;
+            let name = match scopes
+                .as_ref()
+                .and_then(|ix| sink_scope(txn.design(), ix, b.module, &plan.moves))
+            {
+                Some(scope) => scope.object(&local),
+                None => local,
+            };
             let inst = txn.add_inst(&name, b.module, MasterRef::LibCell(b.cell))?;
             txn.set_inst_origin(inst, origin)?;
             let pin_in = txn.add_pin(inst, &input)?;
