@@ -300,14 +300,14 @@ pub(crate) fn kit_wire(config_text: &str, kit: Kit) -> Result<WireRc> {
                 .with_context(|| format!("{CONFIG}: no library `sky130_hd`"))?;
             (lib.wire_signal, lib.wire_clock)
         }
-        Kit::Asap7 => {
+        Kit::Asap7 | Kit::Asap7Mvt => {
             let e = crate::pulp::kit::entry(config_text, "asap7")?;
             (e.wire_signal, e.wire_clock)
         }
     };
     let name = match kit {
         Kit::Sky130 => "library `sky130_hd`",
-        Kit::Asap7 => "kit `asap7`",
+        Kit::Asap7 | Kit::Asap7Mvt => "kit `asap7`",
     };
     WireRc::of(name, signal, clock)
 }
@@ -331,7 +331,7 @@ pub(crate) fn flow_wire(config_text: &str, kit: Kit) -> Result<WireRc> {
                 clock: lib.flow_wire_clock.unwrap_or(platform.clock),
             })
         }
-        Kit::Asap7 => Ok(platform),
+        Kit::Asap7 | Kit::Asap7Mvt => Ok(platform),
     }
 }
 
@@ -1920,7 +1920,7 @@ pub(crate) fn platform_files(kit: Kit) -> (&'static str, [&'static str; 2]) {
             "sky130hd",
             ["lef/sky130_fd_sc_hd.tlef", "lef/sky130_fd_sc_hd_merged.lef"],
         ),
-        Kit::Asap7 => (
+        Kit::Asap7 | Kit::Asap7Mvt => (
             "asap7",
             [
                 "lef/asap7_tech_1x_201209.lef",
@@ -2198,7 +2198,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let stamp = now_stamp();
     let kit_name = match o.kit {
         Kit::Sky130 => "sky130",
-        Kit::Asap7 => "asap7",
+        Kit::Asap7 | Kit::Asap7Mvt => "asap7",
     };
     let work_root = root.join("out/place-eval").join(&stamp);
     let load_start = crate::pulp::load_average();

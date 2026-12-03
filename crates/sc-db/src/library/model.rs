@@ -458,6 +458,10 @@ pub struct Master {
     pub has_liberty: bool,
     /// The Liberty `cell_footprint` string, if given.
     pub liberty_footprint: Option<String>,
+    /// The Vt class the build input declares for the Liberty file the cell comes from (the
+    /// label of `lib.build` `vt_classes`), if declared. The label is a name and says nothing
+    /// about speed or leakage; consumers order classes by the data of the cells.
+    pub vt_class: Option<String>,
     /// Whether the cell is an abstract, estimated view (a generated macro whose area and timing
     /// come from a fitted model, not from characterisation). Set from the LEF macro property
     /// `sc_abstract`; reports mark such cells.

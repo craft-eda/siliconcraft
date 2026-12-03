@@ -71,6 +71,7 @@ pub(crate) fn libset() -> LibSet {
             special: Vec::new(),
             has_liberty: *n == "LIBBIT",
             liberty_footprint: None,
+            vt_class: None,
             estimated: false,
             buses: if *n == "XBUS" {
                 vec![sc_db::library::MasterBus {

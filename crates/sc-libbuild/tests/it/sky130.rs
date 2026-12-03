@@ -554,7 +554,7 @@ fn sky130_thresholds_and_units_are_read() {
 /// scan flops, and with the low-power data of the cells (supply pins, related pins, roles,
 /// ranges, operating conditions), and with the SDF conditions of the arcs and the pulse and
 /// period groups of the pins.
-const SKY130_BODY_DIGEST: &str = "5c7af3884f7e3a445ab12eed5ac160ae045bb2d6f3f683b07d2dd44c5faa166c";
+const SKY130_BODY_DIGEST: &str = "1c98ceae64456bbafed3b8e9b262871f41df700f16c2c9c320c74688c41bf08d";
 
 #[test]
 fn sky130_body_digest_is_pinned() {

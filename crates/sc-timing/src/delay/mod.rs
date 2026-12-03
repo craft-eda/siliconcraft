@@ -408,6 +408,7 @@ pub(crate) mod testlib {
             special: Vec::new(),
             has_liberty: true,
             liberty_footprint: None,
+            vt_class: None,
             estimated: false,
             buses: Vec::new(),
             pins,

@@ -20,6 +20,11 @@ pub(crate) enum Kit {
     Sky130,
     /// asap7sc7p5t RVT TT NLDM (`SC_ASAP7`).
     Asap7,
+    /// asap7sc7p5t in the three Vt classes R, L and SL on one site, TT NLDM, from the platform
+    /// files of `SC_ASAP7_ISPD26`. `[kit.asap7_mvt]` of `bench/reference/synth.toml` lists what
+    /// differs from `[kit.asap7]`.
+    #[value(name = "asap7-mvt")]
+    Asap7Mvt,
 }
 
 impl Kit {
@@ -28,6 +33,24 @@ impl Kit {
         match self {
             Kit::Sky130 => "sky130",
             Kit::Asap7 => "asap7",
+            Kit::Asap7Mvt => "asap7-mvt",
+        }
+    }
+
+    /// The name of the kit table of `bench/reference/synth.toml` (`[kit.<name>]`).
+    pub(crate) fn entry_name(self) -> &'static str {
+        match self {
+            Kit::Sky130 => "sky130",
+            Kit::Asap7 => "asap7",
+            Kit::Asap7Mvt => "asap7_mvt",
+        }
+    }
+
+    /// The technology: the constraint folder of the package, shared by the kits of one process.
+    pub(crate) fn technology(self) -> &'static str {
+        match self {
+            Kit::Sky130 => "sky130",
+            Kit::Asap7 | Kit::Asap7Mvt => "asap7",
         }
     }
 
@@ -36,6 +59,7 @@ impl Kit {
         match self {
             Kit::Sky130 => "sc-synth-sky130",
             Kit::Asap7 => "sc-synth-asap7",
+            Kit::Asap7Mvt => "sc-synth-asap7-mvt",
         }
     }
 
@@ -44,6 +68,7 @@ impl Kit {
         match self {
             Kit::Sky130 => "sc-synth-equiv-sky130",
             Kit::Asap7 => "sc-synth-equiv-asap7",
+            Kit::Asap7Mvt => "sc-synth-equiv-asap7-mvt",
         }
     }
 
@@ -52,7 +77,7 @@ impl Kit {
     pub(crate) fn time_unit_ns(self) -> f64 {
         match self {
             Kit::Sky130 => 1.0,
-            Kit::Asap7 => 0.001,
+            Kit::Asap7 | Kit::Asap7Mvt => 0.001,
         }
     }
 
@@ -61,7 +86,7 @@ impl Kit {
     pub(crate) fn cap_unit_pf(self) -> f64 {
         match self {
             Kit::Sky130 => 1.0,
-            Kit::Asap7 => 0.001,
+            Kit::Asap7 | Kit::Asap7Mvt => 0.001,
         }
     }
 }
@@ -72,6 +97,10 @@ impl Kit {
 pub(crate) struct KitEntry {
     /// The Liberty files, relative to the kit folder, in load order.
     pub liberty: Vec<String>,
+    /// The declared Vt class of each Liberty file above (`lib.build` `vt_classes`), in the same
+    /// order; none: the kit has one class.
+    #[serde(default)]
+    pub vt_classes: Vec<String>,
     pub tech_lef: String,
     pub cell_lefs: Vec<String>,
     pub dont_use: Vec<String>,
@@ -174,10 +203,10 @@ pub(crate) struct TrackRow {
 pub(crate) fn track_rules(root: &Path, kit: Kit) -> Result<Vec<TrackRow>> {
     match kit {
         Kit::Sky130 => Ok(Vec::new()),
-        Kit::Asap7 => {
+        Kit::Asap7 | Kit::Asap7Mvt => {
             let text =
                 std::fs::read_to_string(root.join(CONFIG)).with_context(|| CONFIG.to_owned())?;
-            let e = entry(&text, "asap7")?;
+            let e = entry(&text, kit.entry_name())?;
             if e.tracks.is_empty() {
                 bail!("{CONFIG}: kit `asap7` has no `tracks`");
             }
@@ -214,7 +243,7 @@ pub struct ViaRcRow {
 #[derive(Debug, Deserialize)]
 struct KitTable {
     #[serde(default)]
-    kit: BTreeMap<String, KitEntry>,
+    kit: BTreeMap<String, toml::Value>,
 }
 
 /// The I/O pin layers of a kit: those of the left and right edges (horizontal) and of the
@@ -362,8 +391,8 @@ pub(crate) fn tap_kit(text: &str, kit: Kit) -> Result<TapKit> {
                     .with_gds(l.gds_layer_map.as_deref(), &l.gds_cells)
             })
         }
-        Kit::Asap7 => {
-            let e = entry(text, "asap7")?;
+        Kit::Asap7 | Kit::Asap7Mvt => {
+            let e = entry(text, kit.entry_name())?;
             TapKit::of(
                 "asap7",
                 e.tap_master.as_deref(),
@@ -429,7 +458,7 @@ pub(crate) fn pdn_kit(text: &str, kit: Kit) -> Result<Option<PdnKit>> {
                 .with_context(|| format!("{CONFIG}: no library `sky130_hd`"))?;
             Ok(l.pdn.clone())
         }
-        Kit::Asap7 => Ok(entry(text, "asap7")?.pdn),
+        Kit::Asap7 | Kit::Asap7Mvt => Ok(entry(text, kit.entry_name())?.pdn),
     }
 }
 
@@ -478,8 +507,8 @@ pub(crate) fn cts_kit(text: &str, kit: Kit) -> Result<Option<CtsKit>> {
                 .with_context(|| format!("{CONFIG}: no library `sky130_hd`"))?;
             ("sky130_hd", l.cts_cells.clone(), l.cts_max_slew_ps)
         }
-        Kit::Asap7 => {
-            let e = entry(text, "asap7")?;
+        Kit::Asap7 | Kit::Asap7Mvt => {
+            let e = entry(text, kit.entry_name())?;
             ("asap7", e.cts_cells, e.cts_max_slew_ps)
         }
     };
@@ -513,7 +542,7 @@ pub(crate) fn place_density(text: &str, kit: Kit) -> Result<f64> {
                 .with_context(|| format!("{CONFIG}: no library `sky130_hd`"))?;
             ("sky130_hd", l.place_density)
         }
-        Kit::Asap7 => ("asap7", entry(text, "asap7")?.place_density),
+        Kit::Asap7 | Kit::Asap7Mvt => ("asap7", entry(text, kit.entry_name())?.place_density),
     };
     let density =
         density.with_context(|| format!("{CONFIG}: kit `{name}` has no `place_density`"))?;
@@ -536,7 +565,10 @@ pub(crate) fn datapath_timer_error_ps(text: &str, kit: Kit) -> Result<f64> {
                 .with_context(|| format!("{CONFIG}: no library `sky130_hd`"))?;
             ("sky130_hd", l.datapath_timer_error_ps)
         }
-        Kit::Asap7 => ("asap7", entry(text, "asap7")?.datapath_timer_error_ps),
+        Kit::Asap7 | Kit::Asap7Mvt => (
+            kit.entry_name(),
+            entry(text, kit.entry_name())?.datapath_timer_error_ps,
+        ),
     };
     let ps = ps.with_context(|| {
         format!("{CONFIG}: kit `{name}` has no `datapath_timer_error_ps`: measure it with `bench timing-correlate --predict` first")
@@ -566,8 +598,8 @@ pub(crate) fn route_kit(text: &str, kit: Kit) -> Result<Option<crate::place_eval
                 l.route_reserve.clone(),
             )
         }
-        Kit::Asap7 => {
-            let e = entry(text, "asap7")?;
+        Kit::Asap7 | Kit::Asap7Mvt => {
+            let e = entry(text, kit.entry_name())?;
             (
                 "asap7",
                 e.route_tile_um,
@@ -736,11 +768,37 @@ fn stem(p: &Path) -> String {
 /// Reads the kit entry of the configuration text.
 pub(crate) fn entry(text: &str, name: &str) -> Result<KitEntry> {
     let t: KitTable = toml::from_str(text).with_context(|| format!("bad {CONFIG}"))?;
-    t.kit
-        .into_iter()
-        .find(|(k, _)| k == name)
-        .map(|(_, e)| e)
-        .with_context(|| format!("{CONFIG}: no kit `{name}`"))
+    let mut value = t
+        .kit
+        .get(name)
+        .cloned()
+        .with_context(|| format!("{CONFIG}: no kit `{name}`"))?;
+    // A kit with `extends = "<kit>"` is that kit with its own keys put over it.
+    let table = value
+        .as_table_mut()
+        .with_context(|| format!("{CONFIG}: kit `{name}` is not a table"))?;
+    if let Some(base) = table.remove("extends") {
+        let base = base
+            .as_str()
+            .with_context(|| format!("{CONFIG}: `extends` of kit `{name}` is not a string"))?
+            .to_owned();
+        let mut merged = t
+            .kit
+            .get(&base)
+            .and_then(toml::Value::as_table)
+            .cloned()
+            .with_context(|| format!("{CONFIG}: kit `{name}` extends `{base}`, which is no kit"))?;
+        if merged.contains_key("extends") {
+            bail!("{CONFIG}: kit `{base}` extends another kit, which `{name}` does not take");
+        }
+        for (k, v) in std::mem::take(table) {
+            merged.insert(k, v);
+        }
+        value = toml::Value::Table(merged);
+    }
+    value
+        .try_into()
+        .with_context(|| format!("{CONFIG}: kit `{name}`"))
 }
 
 /// Builds the compiled libraries of `kit` with `sc` and returns its files.
@@ -779,22 +837,25 @@ pub(crate) fn prepare(root: &Path, kit: Kit, sc: &Path) -> Result<KitFiles> {
                 },
             })
         }
-        Kit::Asap7 => {
+        Kit::Asap7 | Kit::Asap7Mvt => {
+            let e = entry(&text, kit.entry_name())?;
             let dir = env_dir("SC_ASAP7")?;
-            let e = entry(&text, "asap7")?;
             if e.liberty.is_empty() {
-                bail!("{CONFIG}: kit `asap7` has no Liberty file");
+                bail!("{CONFIG}: kit `{}` has no Liberty file", kit.entry_name());
             }
             let tech = dir.join(&e.tech_lef);
             let cells: Vec<PathBuf> = e.cell_lefs.iter().map(|c| dir.join(c)).collect();
             let libertys: Vec<PathBuf> = e.liberty.iter().map(|l| dir.join(l)).collect();
             let sclibs = vec![build_kit(
                 root,
-                "asap7sc7p5t_rvt_tt",
+                match kit {
+                    Kit::Asap7Mvt => "asap7sc7p5t_mvt_tt",
+                    _ => "asap7sc7p5t_rvt_tt",
+                },
                 &libertys,
                 &tech,
                 &cells,
-                (&e.layer_rc, &e.via_rc),
+                (&e.layer_rc, &e.via_rc, &e.vt_classes),
                 sc,
             )?];
             Ok(KitFiles {
@@ -887,8 +948,8 @@ pub(crate) fn rc_args(text: &str, kit: Kit) -> Result<Vec<String>> {
         // The kit library takes the via resistance of the platform (`build_sclib_of`).
         args.extend(crate::ref_designs::via_rc_args(text)?);
     }
-    if kit == Kit::Asap7 {
-        let e = entry(text, "asap7")?;
+    if kit != Kit::Sky130 {
+        let e = entry(text, kit.entry_name())?;
         args.extend(["--layer-rc".into(), serde_json::to_string(&e.layer_rc)?]);
         args.extend(["--via-rc".into(), serde_json::to_string(&e.via_rc)?]);
     }
@@ -946,7 +1007,7 @@ fn build_kit(
     libertys: &[PathBuf],
     tech: &Path,
     cells: &[PathBuf],
-    (layer_rc, via_rc): (&[LayerRcRow], &[ViaRcRow]),
+    (layer_rc, via_rc, vt_classes): (&[LayerRcRow], &[ViaRcRow], &[String]),
     sc: &Path,
 ) -> Result<PathBuf> {
     let dir = root.join("out/designs");
@@ -975,6 +1036,10 @@ fn build_kit(
     // The technology file has no layer RC; the rows of the kit entry are the parameters.
     if !layer_rc.is_empty() {
         args.extend(["--layer-rc".into(), serde_json::to_string(layer_rc)?]);
+    }
+    if !vt_classes.is_empty() {
+        args.push("--vt-classes".into());
+        args.extend(vt_classes.iter().cloned());
     }
     if !via_rc.is_empty() {
         args.extend(["--via-rc".into(), serde_json::to_string(via_rc)?]);
@@ -1370,6 +1435,65 @@ mod tests {
         // sky130 has no such table: its plan stays.
         let s = pdn_kit(&text, Kit::Sky130).unwrap().unwrap();
         assert_eq!(s.for_macros().plan, s.plan);
+    }
+
+    #[test]
+    fn the_multi_vt_kit_is_the_rvt_kit_with_three_classes_of_files() {
+        let text = std::fs::read_to_string(crate::xtask_dir().join("..").join(CONFIG)).unwrap();
+        let rvt = entry(&text, "asap7").unwrap();
+        let mvt = entry(&text, Kit::Asap7Mvt.entry_name()).unwrap();
+        // One declared class for each Liberty file, in file order; the RVT kit declares none.
+        assert_eq!(rvt.vt_classes, Vec::<String>::new());
+        assert_eq!(mvt.vt_classes.len(), mvt.liberty.len());
+        for (class, file) in mvt.vt_classes.iter().zip(&mvt.liberty) {
+            let tag = match class.as_str() {
+                "R" => "_RVT_",
+                "L" => "_LVT_",
+                "SL" => "_SLVT_",
+                other => panic!("{other}"),
+            };
+            assert!(file.contains(tag), "{class} {file}");
+        }
+        assert_eq!(mvt.liberty.len(), 15);
+        for class in ["RVT", "LVT", "SLVT"] {
+            assert_eq!(
+                mvt.liberty
+                    .iter()
+                    .filter(|l| l.contains(&format!("_{class}_")))
+                    .count(),
+                5,
+                "{class}"
+            );
+        }
+        assert_eq!(mvt.cell_lefs.len(), 3);
+        // Everything else is the RVT kit's, so its numbers move only by the library.
+        assert_eq!(mvt.dont_use, rvt.dont_use);
+        assert_eq!(mvt.buffers, rvt.buffers);
+        assert_eq!(mvt.tracks, rvt.tracks);
+        assert_eq!(mvt.layer_rc.len(), rvt.layer_rc.len());
+        assert_eq!(mvt.cts_cells, rvt.cts_cells);
+        assert_eq!(mvt.place_density, rvt.place_density);
+        assert_eq!(Kit::Asap7Mvt.technology(), "asap7");
+        // The timer error of the arithmetic regions is the RVT kit's (the entry extends it):
+        // the RVT kit has none yet, so both are refused, each naming its own kit.
+        let rvt_err = datapath_timer_error_ps(&text, Kit::Asap7)
+            .unwrap_err()
+            .to_string();
+        let mvt_err = datapath_timer_error_ps(&text, Kit::Asap7Mvt)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            rvt_err.contains("kit `asap7` has no `datapath_timer_error_ps`"),
+            "{rvt_err}"
+        );
+        assert!(
+            mvt_err.contains("kit `asap7_mvt` has no `datapath_timer_error_ps`"),
+            "{mvt_err}"
+        );
+        // A kit that extends a kit that extends another is refused.
+        let bad = format!("{text}\n[kit.asap7_two]\nextends = \"asap7_mvt\"\n");
+        let e = entry(&bad, "asap7_two").unwrap_err().to_string();
+        assert!(e.contains("extends another kit"), "{e}");
     }
 
     #[test]

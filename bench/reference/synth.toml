@@ -513,6 +513,40 @@ via_arrays = [
   ] },
 ]
 
+# The ASAP7 kit in the three Vt classes of one site (`cargo xtask bench corpus pnr --kit asap7-mvt`):
+# the cell LEF files and the TT NLDM Liberty files of R (RVT), L (LVT) and SL (SLVT) from the same
+# library repository and commit as `kit.asap7` (`nix/asap7.nix`, relative to SC_ASAP7). Those cell
+# LEF files have no implant layers and the Liberty files no `threshold_voltage_group`, so the class
+# of a cell is declared by `vt_classes`: one label for each Liberty file, in file order. Every other
+# value is that of `kit.asap7` (`extends`): the same RVT files, the buffers and the clock buffers
+# stay R cells, and the `dont_use` patterns do not name a class (`*x1p*_ASAP7*`, `*xp*_ASAP7*`,
+# `SDF*`), so they take out the cells of all three.
+[kit.asap7_mvt]
+extends = "asap7"
+vt_classes = ["R", "R", "R", "R", "R", "L", "L", "L", "L", "L", "SL", "SL", "SL", "SL", "SL"]
+liberty = [
+  "asap7sc7p5t_INVBUF_RVT_TT_nldm_220122.lib",
+  "asap7sc7p5t_SIMPLE_RVT_TT_nldm_211120.lib",
+  "asap7sc7p5t_AO_RVT_TT_nldm_211120.lib",
+  "asap7sc7p5t_OA_RVT_TT_nldm_211120.lib",
+  "asap7sc7p5t_SEQ_RVT_TT_nldm_220123.lib",
+  "asap7sc7p5t_INVBUF_LVT_TT_nldm_220122.lib",
+  "asap7sc7p5t_SIMPLE_LVT_TT_nldm_211120.lib",
+  "asap7sc7p5t_AO_LVT_TT_nldm_211120.lib",
+  "asap7sc7p5t_OA_LVT_TT_nldm_211120.lib",
+  "asap7sc7p5t_SEQ_LVT_TT_nldm_220123.lib",
+  "asap7sc7p5t_INVBUF_SLVT_TT_nldm_220122.lib",
+  "asap7sc7p5t_SIMPLE_SLVT_TT_nldm_211120.lib",
+  "asap7sc7p5t_AO_SLVT_TT_nldm_211120.lib",
+  "asap7sc7p5t_OA_SLVT_TT_nldm_211120.lib",
+  "asap7sc7p5t_SEQ_SLVT_TT_nldm_220123.lib",
+]
+cell_lefs = [
+  "asap7sc7p5t_28_R_1x_220121a.lef",
+  "asap7sc7p5t_28_L_1x_220121a.lef",
+  "asap7sc7p5t_28_SL_1x_220121a.lef",
+]
+
 [sec]
 timeout_s = 600
 per_output_s = 120

@@ -826,7 +826,7 @@ pub fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         .with_context(|| crate::ref_synth::CONFIG.to_owned())?;
     let kit_name = match o.kit {
         Kit::Sky130 => "sky130",
-        Kit::Asap7 => "asap7",
+        Kit::Asap7 | Kit::Asap7Mvt => "asap7",
     };
     let cts = crate::pulp::kit::cts_kit(&config_text, o.kit)?
         .with_context(|| format!("kit `{kit_name}` has no clock tree data (`cts_cells`)"))?;
@@ -872,7 +872,7 @@ pub fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let knobs = knobs_text(&cts, &o.set)?;
     let or_tree = match o.kit {
         Kit::Sky130 => OrTree::SameCells(&cts.cells),
-        Kit::Asap7 => OrTree::Inferred {
+        Kit::Asap7 | Kit::Asap7Mvt => OrTree::Inferred {
             dont_use: &kit.dont_use,
         },
     };

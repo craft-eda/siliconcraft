@@ -174,6 +174,15 @@ layer are in `LayerRules.antenna`, one entry per oxide model.
 each list has one value per layer, the oxide models are 1 to 32 and distinct, and that the
 thickness is not negative.
 
+# Vt class
+
+`Master.vt_class` is the Vt class label that the build input declares for the Liberty file the
+cell comes from (`lib.build` `vt_classes`, one label for each Liberty file), `None` when the build
+declares none. The label is a name only. It says nothing about speed or leakage, and a reader
+orders classes by the data of the cells (leakage, delay), never by the text. Where the cell LEF
+files have implant layers (`TYPE IMPLANT` obstructions), the classes they give and the declared
+labels must name the same classes (`LB0159`); a library with neither has one class.
+
 # Power data
 
 `Library.nom_voltage_v` is the supply voltage of the library in volts (`nom_voltage` times the

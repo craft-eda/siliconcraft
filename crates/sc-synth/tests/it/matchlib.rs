@@ -215,6 +215,7 @@ pub(crate) fn master(name: &str, area: f64, pins: Vec<MasterPin>) -> Master {
         special: Vec::new(),
         has_liberty: true,
         liberty_footprint: None,
+        vt_class: None,
         estimated: false,
         buses: Vec::new(),
         pins,

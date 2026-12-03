@@ -1144,7 +1144,7 @@ pub(crate) fn parse_instances(text: &str) -> Result<Vec<Inst>> {
 pub(crate) fn site_um2(kit: crate::pulp::kit::Kit) -> f64 {
     match kit {
         crate::pulp::kit::Kit::Sky130 => 0.46 * 2.72,
-        crate::pulp::kit::Kit::Asap7 => 0.054 * 0.27,
+        crate::pulp::kit::Kit::Asap7 | crate::pulp::kit::Kit::Asap7Mvt => 0.054 * 0.27,
     }
 }
 

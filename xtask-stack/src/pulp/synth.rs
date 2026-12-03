@@ -1982,13 +1982,13 @@ fn rtl_bench_constraints(env: &Env, id: &str) -> Result<Option<(Constraints, Vec
         .collect();
     let cons = Constraints {
         files,
-        variables: mv.sdc_variables_for(env.o.kit.id()),
+        variables: mv.sdc_variables_for(env.o.kit.technology()),
         skips: mv
             .sdc_skips
             .iter()
             .map(|s| (s.file.clone(), s.line, s.reason.clone()))
             .collect(),
-        unresolved: mv.sdc_unresolved_for(env.o.kit.id()),
+        unresolved: mv.sdc_unresolved_for(env.o.kit.technology()),
         timed: true,
     };
     Ok(Some((cons, names)))
@@ -2748,7 +2748,10 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
                 o.max_cells,
                 &o.max_size,
             )?;
-            data_limit = run.iter().filter_map(|v| v.cpu_limit_for(o.kit.id())).max();
+            data_limit = run
+                .iter()
+                .filter_map(|v| v.cpu_limit_for(o.kit.technology()))
+                .max();
             (run.into_iter().map(pulp_shaped).collect(), skipped)
         }
         Corpus::Epfl => {

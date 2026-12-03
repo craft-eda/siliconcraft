@@ -728,6 +728,7 @@ fn tiny_library(path: &std::path::Path) {
             special: vec![],
             has_liberty: false,
             liberty_footprint: None,
+            vt_class: None,
             estimated: false,
             buses: vec![],
             pins: vec![],

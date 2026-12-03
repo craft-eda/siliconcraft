@@ -96,7 +96,7 @@ pub(crate) fn check_variants(overlays: &[Overlay], ids: &[&str]) -> Result<()> {
 pub(crate) fn append(text: &str, id: &str, kit: Kit, overlays: &[Overlay]) -> String {
     let Some(o) = overlays
         .iter()
-        .find(|o| o.variant == id && o.kits.iter().any(|k| k == kit.id()))
+        .find(|o| o.variant == id && o.kits.iter().any(|k| k == kit.technology()))
     else {
         return text.to_owned();
     };
@@ -128,7 +128,7 @@ pub(crate) fn package_sdc(file: &Path, id: &str, kit: Kit) -> Result<String> {
 pub(crate) fn has(id: &str, kit: Kit) -> Result<bool> {
     Ok(overlays()?
         .iter()
-        .any(|o| o.variant == id && o.kits.iter().any(|k| k == kit.id())))
+        .any(|o| o.variant == id && o.kits.iter().any(|k| k == kit.technology())))
 }
 
 #[cfg(test)]

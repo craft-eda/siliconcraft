@@ -43,6 +43,7 @@ fn bare_master() -> Master {
         special: Vec::new(),
         has_liberty: false,
         liberty_footprint: None,
+        vt_class: None,
         estimated: false,
         buses: Vec::new(),
         pins: Vec::new(),
@@ -598,6 +599,7 @@ pub fn write_demo_checkpoint(dir: &Path, rows: i32, width: i32) -> PathBuf {
             special: Vec::new(),
             has_liberty: false,
             liberty_footprint: None,
+            vt_class: None,
             estimated: false,
             buses: Vec::new(),
             pins: vec![

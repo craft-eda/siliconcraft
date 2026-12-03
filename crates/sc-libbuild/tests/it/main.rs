@@ -13,3 +13,4 @@ mod sdf;
 mod sky130;
 mod sram;
 mod synthetic_bytes;
+mod vt_classes;

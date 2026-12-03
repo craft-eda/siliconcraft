@@ -101,6 +101,7 @@ fn master(name: &str, pin_name: &str, use_: PinUse, rect: Rect, footprint: u32) 
         special: Vec::new(),
         has_liberty: true,
         liberty_footprint: None,
+        vt_class: None,
         estimated: false,
         buses: Vec::new(),
         pins: vec![pin],

@@ -24,11 +24,12 @@ pub mod scan;
 mod synthetic;
 mod techrc;
 mod units;
+mod vtclass;
 
 pub use bookshelf::source;
 pub use build::{
     Built, LibInputs, SourceFile, build, build_files, build_files_multi, build_multi,
-    build_multi_rc, build_with,
+    build_multi_rc, build_multi_vt, build_with,
 };
 pub use fit::{FitKnobs, FitSummary};
 pub use knobs::{LibFitKnobs, LibSyntheticKnobs};

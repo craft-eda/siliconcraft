@@ -1074,6 +1074,7 @@ fn kit_name(kit: Kit) -> &'static str {
     match kit {
         Kit::Sky130 => "sky130",
         Kit::Asap7 => "asap7",
+        Kit::Asap7Mvt => "asap7_mvt",
     }
 }
 
@@ -1081,6 +1082,7 @@ pub(crate) fn target(kit: Kit) -> &'static str {
     match kit {
         Kit::Sky130 => "sc-pnr-sky130",
         Kit::Asap7 => "sc-pnr-asap7",
+        Kit::Asap7Mvt => "sc-pnr-asap7-mvt",
     }
 }
 
@@ -1089,6 +1091,9 @@ pub(crate) use front_run::{GradeArgs, summary as front_summary};
 /// Runs the sweep of the flow of `o`: ours through [`run`].
 pub(crate) fn run_flow(root: &Path, o: &Options) -> Result<PathBuf> {
     check_buffer_order(o, false)?;
+    if o.flow == Flow::Orfs && o.kit == Kit::Asap7Mvt {
+        bail!("--kit asap7-mvt has no flow of ORFS: the reference flow reads one Vt class");
+    }
     match o.flow {
         Flow::Ours => run(root, o),
         Flow::Orfs => orfs::run(root, o),
@@ -1172,6 +1177,16 @@ pub(crate) fn target_for(flow: Flow, kit: Kit, front: FrontMode) -> &'static str
                 "orfs-front-asap7"
             }
         }
+        // The multi-Vt kit has no flow of ORFS (`run_flow` refuses it) and no front (the fronts
+        // are sky130 only); the names keep its rows apart from those of the other kits.
+        (Flow::Ours, Kit::Asap7Mvt, true) => {
+            if at {
+                "sc-frontat-asap7-mvt"
+            } else {
+                "sc-front-asap7-mvt"
+            }
+        }
+        (Flow::Orfs, Kit::Asap7Mvt, _) => "orfs-pnr-asap7-mvt",
     }
 }
 

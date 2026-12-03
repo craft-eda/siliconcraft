@@ -179,7 +179,7 @@ impl RtlMacroData {
             Kit::Sky130 => {
                 PathBuf::from(std::env::var_os("SC_ORFS").context("SC_ORFS is not set")?)
             }
-            Kit::Asap7 => {
+            Kit::Asap7 | Kit::Asap7Mvt => {
                 PathBuf::from(std::env::var_os("SC_ASAP7").context("SC_ASAP7 is not set")?)
             }
         };
@@ -245,6 +245,7 @@ impl RtlMacroData {
                     &sclib,
                     &sc_libbuild::FitKnobs::default(),
                     &rc,
+                    &[],
                     env!("CARGO_PKG_VERSION"),
                 )
                 .map_err(|d| {
@@ -283,7 +284,7 @@ fn io_package(kit: Kit) -> Result<PathBuf> {
         Kit::Sky130 => std::env::var_os("SC_SKY130_IO")
             .map(PathBuf::from)
             .context("SC_SKY130_IO is not set (run inside `nix develop`)"),
-        Kit::Asap7 => bail!("kit asap7 has no I/O cell package"),
+        Kit::Asap7 | Kit::Asap7Mvt => bail!("kit asap7 has no I/O cell package"),
     }
 }
 
@@ -309,7 +310,7 @@ pub(crate) fn io_library(
         .with_context(|| format!("{MACROS}: kit `{name}` is not in the data"))?;
     let orfs = match kit {
         Kit::Sky130 => PathBuf::from(std::env::var_os("SC_ORFS").context("SC_ORFS is not set")?),
-        Kit::Asap7 => bail!("kit asap7 has no I/O cell package"),
+        Kit::Asap7 | Kit::Asap7Mvt => bail!("kit asap7 has no I/O cell package"),
     };
     let tlef = orfs.join(&k.tech_lef);
     let pkg = io_package(kit)?;
@@ -341,6 +342,7 @@ pub(crate) fn io_library(
         &sclib,
         &sc_libbuild::FitKnobs::default(),
         &kit_tech_rc(kit)?,
+        &[],
         env!("CARGO_PKG_VERSION"),
     )
     .map_err(|d| {

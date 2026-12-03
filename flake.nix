@@ -151,7 +151,7 @@
           ] ++ nativeLibraries;
           # The sky130_fd_sc_hd Liberty file, tech LEF and per-cell LEF files.
           SC_SKY130_HD = self.packages.${pkgs.stdenv.hostPlatform.system}.sky130-hd;
-          # The ASAP7 RVT TT Liberty files, the tech LEF and the cell LEF (`nix/asap7.nix`).
+          # The ASAP7 TT Liberty files of the three Vt classes, the tech LEF and the cell LEF files (`nix/asap7.nix`).
           SC_ASAP7 = self.packages.${pkgs.stdenv.hostPlatform.system}.asap7;
           # The ASAP7 L, R and SL Liberty files, cell LEF files and tech LEF of the ISPD 2026
           # contest (`nix/asap7-ispd26.nix`).

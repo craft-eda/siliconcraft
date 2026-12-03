@@ -86,6 +86,7 @@ fn master(
         special: Vec::new(),
         has_liberty: false,
         liberty_footprint: None,
+        vt_class: None,
         estimated: false,
         buses: Vec::new(),
         pins,

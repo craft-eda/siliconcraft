@@ -25,6 +25,7 @@ fn one_cell_libs() -> sc_db::LibSet {
         special: Vec::new(),
         has_liberty: false,
         liberty_footprint: None,
+        vt_class: None,
         estimated: false,
         buses: Vec::new(),
         pins: Vec::new(),

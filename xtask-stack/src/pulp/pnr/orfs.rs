@@ -175,7 +175,7 @@ fn job_for(
     Ok(FullJob {
         kit: match kit {
             Kit::Sky130 => crate::ref_pnr::Kit::Sky130,
-            Kit::Asap7 => crate::ref_pnr::Kit::Asap7,
+            Kit::Asap7 | Kit::Asap7Mvt => crate::ref_pnr::Kit::Asap7,
         },
         top: v.top.clone(),
         rtl: RtlSources {

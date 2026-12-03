@@ -339,6 +339,7 @@ mod tests {
             dont_use: false,
             special: Vec::new(),
             liberty_footprint: None,
+            vt_class: None,
             frame: sc_db::library::MasterFrame::default(),
             leakage_nw: None,
             leakage_states: Vec::new(),

@@ -72,6 +72,12 @@ pub(crate) struct PeriodEntry {
     pub pnr_relaxed_ps: Option<u64>,
     #[serde(default)]
     pub pnr_relaxed_source: Option<String>,
+    /// The clock period of the flow on `--kit asap7-mvt` and its source: the package constraint
+    /// file is for the RVT kit, so the multi-Vt kit has a period of its own.
+    #[serde(default)]
+    pub asap7_mvt_period_ps: Option<u64>,
+    #[serde(default)]
+    pub asap7_mvt_period_source: Option<String>,
 }
 
 impl Periods {
@@ -133,6 +139,11 @@ impl Periods {
             for (field, ps, src) in [
                 ("sky130_best_ps", e.sky130_best_ps, &e.best_source),
                 ("orfs_best_ps", e.orfs_best_ps, &e.orfs_best_source),
+                (
+                    "asap7_mvt_period_ps",
+                    e.asap7_mvt_period_ps,
+                    &e.asap7_mvt_period_source,
+                ),
             ] {
                 match (ps, src) {
                     (Some(0), _) => bail!("pulp-periods.toml: variant {}: {field} is 0", e.variant),
@@ -271,7 +282,7 @@ impl Variant {
     /// The clock period in ps the flow of `kit` runs at, and where it comes from. `over` is the
     /// period of `--period-ps` (a measurement, say so where it is used).
     ///
-    /// ASAP7: `over`, else `asap7_period_ps` (`None` when the SDC has none). sky130: `over`,
+    /// ASAP7: `over`, else `asap7_period_ps` (`None` when the SDC has none); multi-Vt ASAP7: `over`, else `asap7_mvt_period_ps` of the periods file, an error without one. sky130: `over`,
     /// else `sky130_period_ps`; a variant without one is an error, never a default.
     pub(crate) fn period_ps(&self, kit: Kit, over: Option<u64>) -> Result<Option<Period>> {
         if over == Some(0) {
@@ -285,6 +296,23 @@ impl Variant {
             }));
         }
         match kit {
+            Kit::Asap7Mvt => {
+                let periods = Periods::builtin()?;
+                let entry = periods.period.iter().find(|e| e.variant == self.id);
+                match entry
+                    .and_then(|e| e.asap7_mvt_period_ps.zip(e.asap7_mvt_period_source.clone()))
+                {
+                    Some((ps, source)) => Ok(Some(Period {
+                        ps,
+                        source,
+                        in_sdc: true,
+                    })),
+                    None => bail!(
+                        "{} has no asap7_mvt_period_ps in bench/corpus/pulp-periods.toml; the multi-Vt period is never taken from the RVT constraint file (measure with --period-ps)",
+                        self.id
+                    ),
+                }
+            }
             Kit::Asap7 => Ok(self.asap7_period_ps.map(|ps| Period {
                 ps,
                 source: "set clk_period of asap7/default.sdc of the package".to_owned(),

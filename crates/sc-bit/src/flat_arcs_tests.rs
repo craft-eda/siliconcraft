@@ -77,6 +77,7 @@ fn master_of(name: &str, has_liberty: bool, pins: Vec<MasterPin>, arcs: Vec<Timi
         special: Vec::new(),
         has_liberty,
         liberty_footprint: None,
+        vt_class: None,
         estimated: false,
         buses: Vec::new(),
         pins,

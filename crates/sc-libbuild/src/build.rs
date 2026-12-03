@@ -12,7 +12,7 @@ use sc_format::IO0002;
 use crate::ctx::Ctx;
 use crate::fit::{FitKnobs, FitSummary};
 use crate::techrc::TechRc;
-use crate::{electrical, family, fit, merge, physical, power, units};
+use crate::{electrical, family, fit, merge, physical, power, units, vtclass};
 
 /// One input file: its path as given (for diagnostics and metadata) and its bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -247,10 +247,30 @@ pub fn build_multi_rc(
     rc: &TechRc,
     tool_version: &str,
 ) -> Result<Built, Vec<Diagnostic>> {
-    build_core(inputs, more, knobs, rc, tool_version, None)
+    build_multi_vt(inputs, more, knobs, rc, &[], tool_version)
 }
 
-/// [`build_multi_rc`] with a resolver for the `include_file` statements of the Liberty files.
+/// [`build_multi_rc`] with the declared Vt class of each Liberty file: none, or one label for
+/// each file in the order of `inputs.liberty` then `more` (`LB0158` otherwise). Every cell of a
+/// file gets its label in `Master::vt_class`; a label that disagrees with the implant layers of
+/// the cell LEF obstructions is `LB0159`. The labels are covered by the input hash; with none
+/// the hash and the library are those of [`build_multi_rc`].
+///
+/// # Errors
+///
+/// As [`build_multi_rc`], and `LB0158`, `LB0159`.
+pub fn build_multi_vt(
+    inputs: &LibInputs,
+    more: &[SourceFile],
+    knobs: &FitKnobs,
+    rc: &TechRc,
+    vt_classes: &[String],
+    tool_version: &str,
+) -> Result<Built, Vec<Diagnostic>> {
+    build_core(inputs, more, knobs, rc, vt_classes, tool_version, None)
+}
+
+/// [`build_multi_vt`] with a resolver for the `include_file` statements of the Liberty files.
 /// Without one (the files are bytes), `include_file` is `LIB0022`. The files the resolver
 /// opened are inputs: the input hash and the library inputs cover them, after the Liberty
 /// files, in the order they were opened.
@@ -260,12 +280,16 @@ fn build_core(
     more: &[SourceFile],
     knobs: &FitKnobs,
     rc: &TechRc,
+    vt: &[String],
     tool_version: &str,
     mut includes: Option<&mut sc_liberty::FolderIncludes>,
 ) -> Result<Built, Vec<Diagnostic>> {
     let mut ctx = Ctx::new();
     let knobs_ok = knobs.check(&mut ctx);
     if !rc.check(&mut ctx) || !knobs_ok {
+        return Err(ctx.finish());
+    }
+    if !vtclass::check_labels(vt, 1 + more.len(), &mut ctx) {
         return Err(ctx.finish());
     }
 
@@ -278,7 +302,7 @@ fn build_core(
         })
         .collect();
     let opened: &[sc_liberty::OpenedFile] = includes.as_deref().map_or(&[], |i| i.opened());
-    let input_hash = hash(inputs, more, opened, knobs, rc, tool_version);
+    let input_hash = with_vt(hash(inputs, more, opened, knobs, rc, tool_version), vt);
     let tech = sc_lef::read(&inputs.tech_lef.bytes, &inputs.tech_lef.path);
     let cells: Vec<_> = inputs
         .cell_lefs
@@ -334,7 +358,7 @@ fn build_core(
         &inputs.tech_lef.path,
         &lefs,
         knobs,
-        rc,
+        (rc, vt),
         &mut ctx,
     )
     .map(|(mut library, summary)| {
@@ -344,6 +368,7 @@ fn build_core(
     let Some((library, fit_summary)) = library else {
         return Err(ctx.finish());
     };
+    vtclass::check_against_implants(&library.masters, &library.layers, &mut ctx);
     if ctx.has_errors() {
         return Err(ctx.finish());
     }
@@ -388,6 +413,21 @@ fn build_core(
         fit_summary,
         diags,
     })
+}
+
+/// The input hash with the declared Vt classes: with none it is `base`.
+fn with_vt(base: [u8; 32], vt: &[String]) -> [u8; 32] {
+    if vt.is_empty() {
+        return base;
+    }
+    let mut h = blake3::Hasher::new();
+    h.update(&base);
+    h.update(b"vt_classes");
+    for l in vt {
+        h.update(&(l.len() as u64).to_le_bytes());
+        h.update(l.as_bytes());
+    }
+    *h.finalize().as_bytes()
 }
 
 fn digests(
@@ -437,7 +477,7 @@ fn import(
     tech_path: &str,
     lefs: &[(&str, &sc_lef::Lef)],
     knobs: &FitKnobs,
-    rc: &TechRc,
+    (rc, vt): (&TechRc, &[String]),
     ctx: &mut Ctx,
 ) -> Option<(Library, FitSummary)> {
     let expanded: Vec<_> = libs
@@ -475,6 +515,7 @@ fn import(
             (lu, lt)
         };
         electrical::apply(lib, path, lu, &lt, &mut masters, ctx);
+        vtclass::apply(vt.get(i), lib, &mut masters);
         if i > 0 {
             units::pin_overrides(lib, &lt, &thresholds, &mut masters);
         }
@@ -576,6 +617,7 @@ pub fn build_files(
         out,
         knobs,
         &TechRc::default(),
+        &[],
         tool_version,
     )
 }
@@ -602,6 +644,7 @@ pub fn build_files_multi(
     out: &Path,
     knobs: &FitKnobs,
     rc: &TechRc,
+    vt_classes: &[String],
     tool_version: &str,
 ) -> Result<Built, Vec<Diagnostic>> {
     let liberty_path = liberty;
@@ -631,7 +674,15 @@ pub fn build_files_multi(
         .collect::<Vec<_>>();
     folders.dedup();
     let mut includes = sc_liberty::FolderIncludes::new(&folders);
-    let built = build_core(&inputs, &more, knobs, rc, tool_version, Some(&mut includes))?;
+    let built = build_core(
+        &inputs,
+        &more,
+        knobs,
+        rc,
+        vt_classes,
+        tool_version,
+        Some(&mut includes),
+    )?;
     format::write_file(out, &built.bytes).map_err(|e| vec![io_error(out, "write", &e)])?;
     Ok(built)
 }

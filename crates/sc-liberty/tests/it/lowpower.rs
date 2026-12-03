@@ -33,6 +33,20 @@ fn libs(dir: &Path) -> Vec<PathBuf> {
     v
 }
 
+/// The `.lib` files of the RVT class of a kit that has several Vt classes, in name order: the
+/// counts of the tests below are those of these five files.
+fn rvt_libs(dir: &Path) -> Vec<PathBuf> {
+    let v: Vec<PathBuf> = libs(dir)
+        .into_iter()
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().contains("_RVT_"))
+        })
+        .collect();
+    assert_eq!(v.len(), 5, "{}", dir.display());
+    v
+}
+
 fn read(src: &str) -> (Library, Vec<Diagnostic>) {
     liberty::read(src.as_bytes(), "t.lib").unwrap()
 }
@@ -191,7 +205,7 @@ fn every_supply_function_of_the_kits_parses() {
     // 454 lines of the file, all of them at the pin level.
     assert_eq!(n, 454);
     let mut m = 0;
-    for path in libs(&sc_testdata::asap7()) {
+    for path in rvt_libs(&sc_testdata::asap7()) {
         let lib = read_file(&path);
         // The 225 lines of the five files: pins and the `ff` or `latch` group of a cell.
         let pins = lib
@@ -247,7 +261,7 @@ fn related_bias_pin_is_read() {
 #[test]
 fn asap7_input_signal_level_is_read() {
     let mut levels = Vec::new();
-    for path in libs(&sc_testdata::asap7()) {
+    for path in rvt_libs(&sc_testdata::asap7()) {
         for p in read_file(&path).cells.iter().flat_map(|c| &c.pins) {
             if let Some(l) = &p.input_signal_level {
                 levels.push(l.value.clone());
@@ -304,10 +318,10 @@ fn operating_conditions_are_read() {
         "tt_025C_1v80"
     );
 
-    // Every other kit library: one group each (5 ASAP7, 10 sky130 IO, 6 IHP IO), with its
+    // Every other kit library: one group each (15 ASAP7, 10 sky130 IO, 6 IHP IO), with its
     // voltage, and the voltage equals the nominal one where the file gives both.
     for (dir, files) in [
-        (sc_testdata::asap7(), 5),
+        (sc_testdata::asap7(), 15),
         (sc_testdata::sky130_io(), 10),
         (sc_testdata::ihp_io(), 6),
     ] {
@@ -335,7 +349,7 @@ fn operating_conditions_are_read() {
             );
         }
     }
-    let asap = read_file(&libs(&sc_testdata::asap7())[0]);
+    let asap = read_file(&rvt_libs(&sc_testdata::asap7())[0]);
     assert_eq!(asap.operating_conditions[0].name, "PVT_0P7V_25C");
     assert_eq!(
         f(&asap.operating_conditions[0].voltage.clone().unwrap()),

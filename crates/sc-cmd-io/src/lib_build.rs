@@ -28,6 +28,13 @@ pub(crate) struct LibBuildParams {
     /// of `liberty`.
     #[serde(default)]
     pub extra_liberty: Vec<String>,
+    /// The Vt class of each Liberty file, a label such as `R`, `L` or `SL`: none, or one for each
+    /// file in the order `liberty`, then `extra_liberty` (`LB0158` otherwise). The cells of a
+    /// file are stored with its label (`Master::vt_class`). For a kit whose cell LEF files have
+    /// no implant layers; where they have them the labels must agree with them (`LB0159`). The
+    /// label is a name: the order of the classes is read from the cell data, never from it.
+    #[serde(default)]
+    pub vt_classes: Vec<String>,
     /// The technology LEF file.
     pub tech_lef: String,
     /// The cell LEF files.
@@ -106,9 +113,9 @@ impl Command<Ctx> for LibBuildCmd {
             Example::command("Build the sky130 high-density library", "lib build --liberty $HD/sky130_fd_sc_hd__tt_025C_1v80.lib --tech-lef $HD/sky130_fd_sc_hd__nom.tlef --cell-lefs $HD/cells/*.lef --out out/help/example.sclib 2>out/help/lib-build.log"),
         ]})
         .with_see_also(&["lib.load"])
-        .with_diagnostics(&["LIB0001", "LEF0001", "LB0003", "LB0004", "LB0006", "LB0013", "LB0012", "LB0073", "LB0156", "LB0157", "LB0075", "LB0076", "LB0077", "LB0078", "LB0079", "LB0080"])
+        .with_diagnostics(&["LIB0001", "LEF0001", "LB0003", "LB0004", "LB0006", "LB0013", "LB0012", "LB0073", "LB0156", "LB0157", "LB0075", "LB0076", "LB0077", "LB0078", "LB0079", "LB0080", "LB0158", "LB0159"])
         .with_outputs(&["out"])
-        .with_plain_strings(&["layer_rc[].layer", "via_rc[].layer"])
+        .with_plain_strings(&["layer_rc[].layer", "via_rc[].layer", "vt_classes"])
     }
 
     fn run(&self, ctx: &mut Ctx, p: LibBuildParams) -> Result<LibBuilt, Diagnostic> {
@@ -141,6 +148,7 @@ impl Command<Ctx> for LibBuildCmd {
                     })
                     .collect(),
             },
+            &p.vt_classes,
             &self.tool_version,
         );
         match built {

@@ -495,6 +495,10 @@ pub const LB0156: Code = Code::note("LB0156");
 /// A further Liberty file of a build has other time or capacitance units, or other library
 /// thresholds, than the first and is converted to the first (note).
 pub const LB0157: Code = Code::note("LB0157");
+/// The Vt class labels of a build are not one for each Liberty file, or a label is empty.
+pub const LB0158: Code = Code::error("LB0158");
+/// The Vt class labels of a build disagree with the implant layers of the cell LEF obstructions.
+pub const LB0159: Code = Code::error("LB0159");
 
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
@@ -1680,6 +1684,16 @@ pub const CODES: &[CodeInfo] = &[
         code: LB0157,
         summary: "a Liberty file is converted to the units and thresholds of the first file",
         explanation: "A further Liberty file of a build (`lib.build` with `extra_liberty`) has a time or capacitance unit, a library threshold or a slew derate other than the first file. Its numbers are converted to ps, fF and nW with its own unit attributes, and its cells keep its own thresholds and derate on their pins, so nothing is lost. The message names the file, the units it has and those of the first file, and each threshold that differs with both values. One note per file. Severity: note.",
+    },
+    CodeInfo {
+        code: LB0158,
+        summary: "the Vt class labels of a build do not match its Liberty files",
+        explanation: "A build (`lib.build` with `vt_classes`) gives the Vt class of each Liberty file by a label. The labels are either none, or exactly one for each Liberty file in the order `liberty`, then `extra_liberty`, and none is empty. The message gives the number of labels and files, or the file whose label is empty. The labels are not matched to the files by name or by guess. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0159,
+        summary: "a Vt class label disagrees with the implant layers of its cells",
+        explanation: "The cells of one declared Vt class have obstructions on different sets of implant layers (`TYPE IMPLANT` in the technology LEF), or two declared classes have cells with the same set. Cells with no implant obstruction do not count. A declared label stands for the class where the LEF has no implant layers; where it has them, both must name the same classes. The message names the classes and the layer sets. Neither source is preferred and no library is built. Severity: error.",
     },
 ];
 

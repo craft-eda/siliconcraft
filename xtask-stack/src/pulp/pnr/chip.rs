@@ -337,13 +337,13 @@ fn constraints(env: &Env, id: &str, work: &Path) -> Result<Constraints> {
     let pkg = Corpus::RtlBench.package()?;
     Ok(Constraints {
         files: mv.sdc_files(&pkg),
-        variables: mv.sdc_variables_for(env.o.kit.id()),
+        variables: mv.sdc_variables_for(env.o.kit.technology()),
         skips: mv
             .sdc_skips
             .iter()
             .map(|s| (s.file.clone(), s.line, s.reason.clone()))
             .collect(),
-        unresolved: mv.sdc_unresolved_for(env.o.kit.id()),
+        unresolved: mv.sdc_unresolved_for(env.o.kit.technology()),
         timed: true,
     })
 }
@@ -392,7 +392,7 @@ pub(super) fn prepare(env: &Env, v: &Variant) -> Result<Prepared> {
     let kit = data
         .kit
         .iter()
-        .find(|k| k.name == env.o.kit.id())
+        .find(|k| k.name == env.o.kit.technology())
         .with_context(|| format!("no kit {} in the macro data", env.o.kit.id()))?;
     let macro_modules: Vec<&str> = data
         .variant

@@ -230,7 +230,7 @@ pub(crate) fn rtl_bench_job(
         .find(|v| v.id == id)
         .with_context(|| format!("{id} is not in {manifest}"))?;
     let mut list = v.file_list(&pkg)?;
-    let replaced = v.replacements_for(kit.id());
+    let replaced = v.replacements_for(kit.technology());
     let corpus = root.join(filelist::CORPUS_DIR);
     let sources: Vec<filelist::Replace> = replaced.iter().map(|r| r.source_of(&v.id)).collect();
     filelist::replace_sources_of(

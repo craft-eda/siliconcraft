@@ -1667,6 +1667,7 @@ mod tests {
             special: Vec::new(),
             has_liberty: true,
             liberty_footprint: Some("inv".into()),
+            vt_class: None,
             estimated: false,
             buses: Vec::new(),
             pins: vec![
@@ -3617,11 +3618,11 @@ mod tests {
         let body = &bytes[bytes.len() - body_len(&bytes)..];
         assert_eq!(
             blake3::hash(body).to_hex().as_str(),
-            "cefd2d156e48986de648a44ff76f72583ffa7a4c4ac895f55ed33366d7cad269"
+            "c3116fbd34551c5d105c20f4a3ea191ef887ab8cae09ac1fff3e3fa595f8e3d3"
         );
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            "32446763b5c32e1411c2755e5be9fb73ef8f2919db68c34d2523a10343fd34e9"
+            "8f6bad0ff27d859ca81a27fb986525deda9224403fc00ba323ecb0d43f64f5f7"
         );
     }
 

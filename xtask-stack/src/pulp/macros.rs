@@ -164,7 +164,7 @@ impl MacroData {
             Kit::Sky130 => {
                 PathBuf::from(std::env::var_os("SC_ORFS").context("SC_ORFS is not set")?)
             }
-            Kit::Asap7 => {
+            Kit::Asap7 | Kit::Asap7Mvt => {
                 PathBuf::from(std::env::var_os("SC_ASAP7").context("SC_ASAP7 is not set")?)
             }
         };
@@ -280,7 +280,7 @@ pub(crate) fn check_kits(kits: &[KitMacros], file: &str) -> Result<()> {
 pub(crate) fn kit_name(kit: Kit) -> &'static str {
     match kit {
         Kit::Sky130 => "sky130",
-        Kit::Asap7 => "asap7",
+        Kit::Asap7 | Kit::Asap7Mvt => "asap7",
     }
 }
 

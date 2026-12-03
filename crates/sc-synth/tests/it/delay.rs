@@ -124,6 +124,7 @@ fn comb(name: &str, area: f64, k: u8, bits: u64, cap: f64, lines: &[(f64, f64)])
         special: Vec::new(),
         has_liberty: true,
         liberty_footprint: None,
+        vt_class: None,
         estimated: false,
         buses: Vec::new(),
         pins,
