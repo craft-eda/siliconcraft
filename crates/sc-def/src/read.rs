@@ -2801,10 +2801,6 @@ END NETS
                 "CANNOTOCCUPY u 0 0 N DO 1 BY 1 STEP 1 1 ;",
             ),
             ("top", "&ALIAS") => ("&ALIAS &&a = x &ENDALIAS", "&ALIAS"),
-            ("COMPONENTS", "HALO") => (
-                "COMPONENTS 1 ;\n - u BUF + HALO 1 1 1 1 ;\nEND COMPONENTS\n",
-                "HALO 1 1 1 1",
-            ),
             ("COMPONENTS", "REGION") => (
                 "COMPONENTS 1 ;\n - u BUF + REGION r ;\nEND COMPONENTS\n",
                 "REGION r",
@@ -3292,6 +3288,25 @@ END NETS
         assert_eq!(folded(&diags, &DEF0003, "COMPONENT"), 2);
     }
 
+    /// A component halo, hard or `SOFT`, is read past with one note per construct and keeps
+    /// the component; the placement before it is read.
+    #[test]
+    fn a_component_halo_is_ignored_with_a_note() {
+        let src = "VERSION 5.8 ;\nDESIGN t ;\nUNITS DISTANCE MICRONS 1000 ;\nCOMPONENTS 2 ;\n - u BUF + FIXED ( 5 6 ) FN + HALO 1000 1000 1000 1000 ;\n - v BUF + PLACED ( 7 8 ) N + HALO SOFT 1 2 3 4 + ROUTEHALO 5 m1 m2 ;\nEND COMPONENTS\nEND DESIGN\n";
+        let (d, diags) = ok(src);
+        assert_eq!(d.components.len(), 2);
+        assert_eq!(
+            d.components[0].place,
+            Placement::Fixed(Pt { x: 5, y: 6 }, DefOrient::Fn)
+        );
+        assert_eq!(folded(&diags, &DEF0003, "HALO"), 2);
+        let note = diags
+            .iter()
+            .find(|x| x.payload["construct"] == "HALO")
+            .unwrap();
+        assert!(note.message.contains("halo"), "{}", note.message);
+    }
+
     #[test]
     fn blockage_6_0_densities() {
         let src = "VERSION 6.0 ;\nDESIGN t ;\nUNITS DISTANCE MICRONS 1000 ;\nBLOCKAGES 2 ;\n - PLACEMENT + NAME b + SOFT 40 RECT ( 0 0 ) ( 1 1 ) ;\n - PLACEMENT + PARTIAL 25 RECT ( 0 0 ) ( 1 1 ) ;\nEND BLOCKAGES\nEND DESIGN\n";
@@ -3450,7 +3465,7 @@ END NETS
 
     #[test]
     fn spans_are_in_bounds_for_every_diagnostic() {
-        let src = def("FOO ;\nCOMPONENTS 2 ;\n - u BUF + HALO 1 ;\nEND COMPONENTS\n");
+        let src = def("FOO ;\nCOMPONENTS 2 ;\n - u BUF + REGION 1 ;\nEND COMPONENTS\n");
         let e = err(&src);
         for d in &e {
             let (a, b) = span_of(d);

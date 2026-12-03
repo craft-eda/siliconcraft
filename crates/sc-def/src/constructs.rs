@@ -56,7 +56,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "PINPROPERTY", "PROPERTY");
     Ignored("COMPONENTS", "component mask shift is lost"; "MASKSHIFT");
     Ignored("COMPONENTS", "the routing halo is lost"; "ROUTEHALO");
-    Error("COMPONENTS", "component halos are not supported"; "HALO");
+    Ignored("COMPONENTS", "the placement halo around the component is lost"; "HALO");
     Error("COMPONENTS", "use GROUPS to assign components to a region"; "REGION");
     Error("COMPONENTS", "soft fixed placement is not supported"; "SOFTFIXED");
     Supported("PINS", ""; "NET", "SPECIAL", "DIRECTION", "USE", "PORT");
