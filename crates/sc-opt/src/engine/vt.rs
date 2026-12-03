@@ -79,7 +79,7 @@ fn by_label(cells: &[(Option<&str>, Option<f64>)]) -> Vec<u32> {
 impl VtMap {
     /// The classes of every cell of `libs`; when a cell has a declared label
     /// (`Master::vt_class`, set by the library build for a kit whose LEF files have no implant
-    /// layers) the labels are the classes, ranked by their mean leakage ([`by_label`]);
+    /// layers) the labels are the classes, ranked by their mean leakage (`by_label`);
     /// otherwise the implant layers are; `buffers` are the buffers the repair may use, whose
     /// distinct classes are counted by [`VtMap::classes`] (`vtCategoryCount`).
     #[must_use]

@@ -1525,4 +1525,27 @@ mod tests {
         let m = Manifest::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
         assert!(m.variant.iter().any(|v| v.id == "ibex.minimal"));
     }
+
+    #[test]
+    fn the_multi_vt_kit_has_a_period_of_its_own_and_never_the_package_one() {
+        // A row of the periods file gives it, with its source; the package period is not used.
+        let p = variant("ibex.minimal")
+            .period_ps(Kit::Asap7Mvt, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(p.ps, 890);
+        assert!(p.source.contains("asap7-mvt"), "{}", p.source);
+        assert!(p.in_sdc);
+        // A variant with no row is refused, naming the field, and `--period-ps` still overrides.
+        let e = variant("a.x")
+            .period_ps(Kit::Asap7Mvt, None)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("a.x has no asap7_mvt_period_ps"), "{e}");
+        let o = variant("a.x")
+            .period_ps(Kit::Asap7Mvt, Some(700))
+            .unwrap()
+            .unwrap();
+        assert_eq!(o.ps, 700);
+    }
 }
