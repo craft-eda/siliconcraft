@@ -439,6 +439,8 @@ pub enum ControlFault {
     OnehotFlipReset,
     /// A multiplexer of the path is edited in place even when another op reads it.
     OnehotInPlace,
+    /// The `or` of the bits of several `q` entries leaves out its last bit.
+    OnehotDropHoldBit,
     /// A hold taken as the enable of a register loads when its select is 0.
     EnablePolarity,
     /// A reset branch taken as the synchronous reset is active when its select is 0.
@@ -459,13 +461,14 @@ pub enum ControlFault {
 
 impl ControlFault {
     /// Every fault but `None`, in a fixed order.
-    pub const ALL: [ControlFault; 14] = [
+    pub const ALL: [ControlFault; 15] = [
         ControlFault::OnehotUnproved,
         ControlFault::OnehotNoAssumptions,
         ControlFault::OnehotTotal,
         ControlFault::OnehotFlipHold,
         ControlFault::OnehotFlipReset,
         ControlFault::OnehotInPlace,
+        ControlFault::OnehotDropHoldBit,
         ControlFault::EnablePolarity,
         ControlFault::ResetPolarity,
         ControlFault::ResetOverEnable,
@@ -487,6 +490,7 @@ impl ControlFault {
             ControlFault::OnehotFlipHold => "onehot_flip_hold",
             ControlFault::OnehotFlipReset => "onehot_flip_reset",
             ControlFault::OnehotInPlace => "onehot_in_place",
+            ControlFault::OnehotDropHoldBit => "onehot_drop_hold_bit",
             ControlFault::EnablePolarity => "enable_polarity",
             ControlFault::ResetPolarity => "reset_polarity",
             ControlFault::ResetOverEnable => "reset_over_enable",
