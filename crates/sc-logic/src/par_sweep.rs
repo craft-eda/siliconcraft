@@ -42,10 +42,11 @@ use sc_api::diag::Diagnostic;
 use sc_kernel::{Job, compact, sort_by_key, try_map_costed};
 use sc_sat::Model;
 
-use crate::fraig::{FraigParams, Man, NONE};
-use crate::net::{Kind, Xag};
+use crate::fraig::{FraigParams, Man, NONE, rebuild_sweep};
+use crate::net::Xag;
 use crate::network::LocalLit;
-use crate::sweep::{Cnf, PairResult, Sweep, SweepError, SweepStats, xag_gate};
+use crate::storage::{Faults, Storage};
+use crate::sweep::{Cnf, PairResult, Sweep, SweepError, SweepStats, Target, xag_gate};
 
 /// The saturation of the cone estimate of a node.
 const CONE_CAP: u32 = 1 << 12;
@@ -149,9 +150,16 @@ fn cex_of(x: &Xag, cnf: &Cnf, a: u32, b: u32, model: &Model) -> Cex {
     Cex { inputs, bits }
 }
 
-fn run_shard(x: &Xag, pairs: &[Pair], phase: &[bool], p: &ParParams, job: &Job) -> ShardOut {
+fn run_shard(
+    x: &Xag,
+    pairs: &[Pair],
+    phase: &[bool],
+    p: &ParParams,
+    job: &Job,
+    faults: Faults,
+) -> ShardOut {
     let mut out = ShardOut::default();
-    let mut cnf = Cnf::new();
+    let mut cnf = Cnf::with_fault(faults.sweep_encoder_shortens_clause);
     let mut calls_since = 0u32;
     let mut cexes = 0usize;
     let gate = |n: u32| xag_gate(x, n);
@@ -170,6 +178,10 @@ fn run_shard(x: &Xag, pairs: &[Pair], phase: &[bool], p: &ParParams, job: &Job) 
             out.recycled += 1;
         }
         let fcompl = phase[pr.node as usize] ^ phase[pr.repr as usize];
+        if faults.sweep_unproved {
+            out.done.push((pr, Out::Proved));
+            continue;
+        }
         out.sat_calls += 1;
         match cnf.pair(&gate, pr.repr, pr.node, fcompl, p.fraig.conflicts, job) {
             Err(e) => {
@@ -323,11 +335,11 @@ impl Round<'_> {
     }
 }
 
-/// The reduced network, built in node order: a node merged into `to[i]` takes its value (with the
-/// relative phase of the two), the others are made again in the hashed network.
-fn reduced(x: &Xag, to: &[u32], phase: &[bool]) -> Xag {
+/// The reduced network, built in node order in `nw`: a node merged into `to[i]` takes its value
+/// (with the relative phase of the two), the others are made again in the hashed network. The
+/// literal of every node of `x` in `nw`.
+fn reduced_into<T: Target>(x: &Xag, to: &[u32], phase: &[bool], nw: &mut T) -> Vec<LocalLit> {
     let (n, n_in) = (x.num_nodes(), x.num_inputs());
-    let mut nw = Xag::new(n_in);
     let mut val: Vec<LocalLit> = vec![LocalLit::FALSE; n as usize];
     for i in 0..n_in {
         val[i as usize + 1] = nw.input(i);
@@ -341,15 +353,9 @@ fn reduced(x: &Xag, to: &[u32], phase: &[bool]) -> Xag {
         let Some(g) = x.gate(i) else { continue };
         let a = val[g.fanins[0].node() as usize].not_if(g.fanins[0].is_compl());
         let b = val[g.fanins[1].node() as usize].not_if(g.fanins[1].is_compl());
-        val[i as usize] = match g.kind {
-            Kind::And => nw.and_tagged(a, b, g.tag),
-            Kind::Xor => nw.xor_tagged(a, b, g.tag),
-        };
+        val[i as usize] = nw.make(g.kind, a, b, g.tag, i);
     }
-    for o in x.outputs() {
-        nw.add_output(val[o.node() as usize].not_if(o.is_compl()));
-    }
-    nw.cleanup_dangling()
+    val
 }
 
 /// SAT sweeping of `x` in parallel, rounds of shards (see the module). The nodes proved equal,
@@ -361,6 +367,46 @@ fn reduced(x: &Xag, to: &[u32], phase: &[bool]) -> Xag {
 /// `KRN0002` or `KRN0003` of the job (the one of the lowest shard), or a network the
 /// simulation cannot hold.
 pub fn par_fraig(x: &Xag, p: &ParParams, job: &Job) -> Result<Sweep<ParStats>, SweepError> {
+    let (to, phase, stats) = par_classes(x, p, job, Faults::default())?;
+    let mut nw = Xag::new(x.num_inputs());
+    let val = reduced_into(x, &to, &phase, &mut nw);
+    for o in x.outputs() {
+        nw.add_output(val[o.node() as usize].not_if(o.is_compl()));
+    }
+    Ok(Sweep {
+        xag: nw.cleanup_dangling(),
+        stats,
+    })
+}
+
+/// [`par_fraig`] on any [`Storage`], in place, as [`crate::fraig::fraig_in`] is [`crate::fraig::fraig`]:
+/// the proofs are made on a copy of the gates in plain arrays (`sweep::Snapshot`), the
+/// merges are applied at the end in node order by making the gates in the body above the old
+/// ones, and the ids are those of a walk from the outputs. The result is the same at any thread
+/// count. The shards read the copy, so each solver loads cones of at most `shard_cost` estimated
+/// nodes, as in [`par_fraig`].
+///
+/// # Errors
+/// As [`par_fraig`].
+pub fn par_fraig_in<S: Storage>(
+    s: &mut S,
+    p: &ParParams,
+    job: &Job,
+) -> Result<ParStats, SweepError> {
+    rebuild_sweep(s, |snap, tgt, faults| {
+        let (to, phase, stats) = par_classes(snap, p, job, faults)?;
+        Ok((reduced_into(snap, &to, &phase, tgt), stats))
+    })
+}
+
+/// The classes, the shards and the proofs of [`par_fraig`]: for each node the node it merges
+/// into (`NONE`: none), the phase of each node, and the counts.
+fn par_classes(
+    x: &Xag,
+    p: &ParParams,
+    job: &Job,
+    faults: Faults,
+) -> Result<(Vec<u32>, Vec<bool>, ParStats), SweepError> {
     let fp = FraigParams {
         words: p.fraig.words.max(1),
         ..p.fraig
@@ -428,7 +474,7 @@ pub fn par_fraig(x: &Xag, p: &ParParams, job: &Job) -> Result<Sweep<ParStats>, S
             &shards,
             |s| pairs[s.clone()].iter().map(|pr| u64::from(pr.cost)).sum(),
             |_, s| -> Result<ShardOut, Diagnostic> {
-                Ok(run_shard(x, &pairs[s.clone()], &phase, &p, job))
+                Ok(run_shard(x, &pairs[s.clone()], &phase, &p, job, faults))
             },
         )
         .map_err(SweepError::Job)?;
@@ -437,10 +483,6 @@ pub fn par_fraig(x: &Xag, p: &ParParams, job: &Job) -> Result<Sweep<ParStats>, S
             r.flush();
         }
     }
-    let xag = reduced(x, &r.to, &phase);
     r.stats.sweep = r.m.stats;
-    Ok(Sweep {
-        xag,
-        stats: r.stats,
-    })
+    Ok((r.to, phase, r.stats))
 }

@@ -1551,6 +1551,12 @@ impl<B: BorrowMut<BitIr>, F: FanMode> BitBody<B, F> {
         self.table.remove(key);
     }
 
+    /// Forgets every key: the table of a rebuild in place starts empty, the gates made after it
+    /// are the only ones it holds.
+    pub fn table_clear(&mut self) {
+        self.table = HashTable::new();
+    }
+
     /// The number of slots.
     #[must_use]
     pub fn num_slots(&self) -> u32 {
@@ -1585,6 +1591,12 @@ impl<B: BorrowMut<BitIr>, F: FanMode> BitBody<B, F> {
     #[must_use]
     pub fn slot_at(&self, s: u32) -> u32 {
         self.out_at[s as usize]
+    }
+
+    /// Says that slot `s` was made when the session had `at` ids (the numbering of the outputs
+    /// among the nodes of ABC's AIG, [`BitBody::slots_before`]).
+    pub fn set_slot_at(&mut self, s: u32, at: u32) {
+        self.out_at[s as usize] = at;
     }
 
     /// How many slots were made at or before id `id`.

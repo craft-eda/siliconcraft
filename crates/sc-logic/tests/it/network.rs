@@ -281,7 +281,7 @@ fn balance_of_an_incaig_keeps_the_constant_outputs() {
     a.push_output(LocalLit::TRUE);
     a.push_output(LocalLit::FALSE);
     a.push_output(g.not());
-    let b = sc_logic::balance::balance_net(&a, sc_logic::BalanceParams::default()).unwrap();
+    let b = sc_logic::balance::balance_net(&a, sc_logic::BalanceParams::default());
     assert_eq!(b.num_outputs(), 3);
     assert_eq!(b.output(0), LocalLit::TRUE);
     assert_eq!(b.output(1), LocalLit::FALSE);
@@ -384,7 +384,6 @@ impl Hashed for Plain {
 }
 
 impl Storage for Plain {
-    type Scratch = Plain;
     fn aux(&self) -> &Aux {
         &self.aux
     }
@@ -482,11 +481,8 @@ impl Storage for Plain {
         self.aux.permute(new_of, bound);
         self.aux.set_topo(self.topological_in(0, bound));
     }
-    fn begin_rebuild(&self) -> Plain {
-        Plain::new(self.n_inputs)
-    }
-    fn commit_rebuild(&mut self, built: Plain) {
-        *self = built;
+    fn hash_clear(&mut self) {
+        self.table.clear();
     }
 }
 

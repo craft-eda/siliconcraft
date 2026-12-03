@@ -128,6 +128,27 @@ pub struct Faults {
     pub root_not_refused: bool,
     /// [`crate::window::collect_divisors`] takes a fanout of another region tag as a divisor.
     pub divisor_across_tags: bool,
+    /// A rebuild in place ([`crate::algo::Edit::finish_rebuild`]) leaves the role references on
+    /// the old nodes, which die with the commit.
+    pub rebuild_roles_not_moved: bool,
+    /// [`crate::algo::Edit::cleanup`] leaves the XOR rows that nothing reads.
+    pub cleanup_skips_xor: bool,
+    /// A rebuild in place gives no image to a pinned node that nothing reads (the pinned nodes
+    /// are not roots of the duplication).
+    pub rebuild_pins_not_roots: bool,
+    /// A rebuild in place makes the gates it builds in tag 0 with no origin, whatever the tag of
+    /// the root they stand for.
+    pub rebuild_tag_lost: bool,
+    /// [`crate::balance::balance_in`] collects a supergate through a pinned node, as if no role
+    /// held it.
+    pub balance_pins_not_boundary: bool,
+    /// A sweep ([`crate::fraig::fraig_in`]) merges a node with its representative on the strength
+    /// of the simulation alone: a pair is taken as proved without a SAT call.
+    pub sweep_unproved: bool,
+    /// The CNF of the sweeps makes the clause `a & b -> o` of an AND gate one literal shorter
+    /// (`a -> o`): the encoding says more than the gate, so a proof can hold for a pair that
+    /// differs. (A clause left out would say less and only cost proofs.)
+    pub sweep_encoder_shortens_clause: bool,
 }
 
 /// The state the algorithms keep for each node and between calls: levels, reverse levels, the
@@ -331,9 +352,6 @@ pub(crate) fn is_input_node<S: Storage + ?Sized>(s: &S, n: u32) -> bool {
 ///   table under the [`StrashKey`] of its fanins and tag once the algorithms put it there; the
 ///   storage never changes the table by itself, except in [`Storage::permute`].
 pub trait Storage: Fanouts + Hashed {
-    /// The network a rebuild is made in ([`Storage::begin_rebuild`]).
-    type Scratch: Storage;
-
     /// The per-node state.
     fn aux(&self) -> &Aux;
 
@@ -394,6 +412,11 @@ pub trait Storage: Fanouts + Hashed {
     /// Makes the slot read `driver`; the fanout lists are not touched.
     fn set_driver(&mut self, slot: OutSlot, driver: LocalLit);
 
+    /// Says that the slot was made when the network had `at` ids, which is where ABC's AIG numbers
+    /// it among the nodes ([`Storage::abc_id`]). A storage that has no such numbering ignores it.
+    #[inline]
+    fn set_slot_at(&mut self, _slot: OutSlot, _at: u32) {}
+
     /// Renumbers in place: node `o` becomes node `new_of[o]` (`u32::MAX`: the node is dropped,
     /// with its entries in the fanout lists of the others) in a network of `bound` ids. Fanins,
     /// the drivers of the slots and the inputs follow, a gate whose fanins are no longer in node
@@ -401,12 +424,10 @@ pub trait Storage: Fanouts + Hashed {
     /// gates and [`Aux::permute`] moves the arrays of [`Aux`].
     fn permute(&mut self, new_of: &[u32], bound: u32);
 
-    /// A network for a rebuild: the constant and the inputs of this one (at the same levels) and
-    /// nothing else.
-    fn begin_rebuild(&self) -> Self::Scratch;
-
-    /// Takes the rebuilt network in the place of the nodes, outputs and tables of this one.
-    fn commit_rebuild(&mut self, built: Self::Scratch);
+    /// Forgets every key of the table of the gates (the start of a rebuild in place,
+    /// [`Edit::begin_rebuild`](crate::algo::Edit::begin_rebuild)): the gates made after it are
+    /// the only ones it holds.
+    fn hash_clear(&mut self);
 
     /// Called by `replace` for every node it replaces (the one asked for and the ones the
     /// cascade merges), before the readers move. A session on the Bit IR moves the roles of the

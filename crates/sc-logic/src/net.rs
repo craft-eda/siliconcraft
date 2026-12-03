@@ -103,6 +103,20 @@ impl Xag {
         }
     }
 
+    /// A read-only copy of a network as plain arrays: the constant, `n_inputs` inputs and `gates`
+    /// in the order given, which must be a topological order. Nothing is hashed or merged (no
+    /// table, no outputs), so the numbering is the caller's. The sweeps read the network they
+    /// rebuild in place through it ([`crate::sweep::Snapshot`]).
+    pub(crate) fn from_gates(n_inputs: u32, gates: Vec<Gate>) -> Xag {
+        Xag {
+            n_inputs,
+            gates,
+            outputs: Vec::new(),
+            table: HashTable::new(),
+            two_level: false,
+        }
+    }
+
     /// The same network with the two-level identities on or off for the gates made from now on.
     #[must_use]
     pub fn with_two_level(mut self, on: bool) -> Xag {

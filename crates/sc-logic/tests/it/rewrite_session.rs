@@ -145,7 +145,14 @@ pub(super) fn net(seed: u64, inputs: u32, gates: usize, outputs: usize, roles: b
 }
 
 /// [`net`] as module `m` of `ir`, after the modules it already has.
-fn net_in(mut ir: BitIr, seed: u64, inputs: u32, gates: usize, outputs: usize, roles: bool) -> Net {
+pub(super) fn net_in(
+    mut ir: BitIr,
+    seed: u64,
+    inputs: u32,
+    gates: usize,
+    outputs: usize,
+    roles: bool,
+) -> Net {
     let m = ir.add_module("m");
     let ins: Vec<Lit> = (0..inputs)
         .map(|i| ir.add_input(m, "i", i).unwrap())
@@ -250,7 +257,7 @@ fn run_session(
 
 /// The levels of the module from its output drivers and its roles, an XOR row counting as one
 /// level. An error for a loop.
-fn depth_of(ir: &BitIr, m: BModuleId) -> Result<u32, String> {
+pub(super) fn depth_of(ir: &BitIr, m: BModuleId) -> Result<u32, String> {
     let mut roots: Vec<Lit> = ir
         .ports_of(m)
         .iter()

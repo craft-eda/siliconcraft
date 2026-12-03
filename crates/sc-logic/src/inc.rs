@@ -157,8 +157,6 @@ impl Hashed for IncAig {
 }
 
 impl Storage for IncAig {
-    type Scratch = IncAig;
-
     #[inline]
     fn aux(&self) -> &Aux {
         &self.aux
@@ -244,6 +242,11 @@ impl Storage for IncAig {
         self.outputs[slot.0 as usize] = driver;
     }
 
+    #[inline]
+    fn set_slot_at(&mut self, slot: OutSlot, at: u32) {
+        self.out_at[slot.0 as usize] = at;
+    }
+
     fn permute(&mut self, new_of: &[u32], bound: u32) {
         let conv = |l: LocalLit| LocalLit::new(new_of[l.node() as usize], l.is_compl());
         let old_objs = std::mem::replace(&mut self.objs, vec![Obj::Dead; bound as usize]);
@@ -291,17 +294,7 @@ impl Storage for IncAig {
         self.aux.topo = self.topological_in(0, bound);
     }
 
-    fn begin_rebuild(&self) -> IncAig {
-        let mut fresh = IncAig::new(self.n_inputs);
-        for i in 0..self.n_inputs {
-            fresh.aux.level[(1 + i) as usize] = self.aux.level[(1 + i) as usize];
-        }
-        fresh
-    }
-
-    fn commit_rebuild(&mut self, built: IncAig) {
-        let fallbacks = self.aux.reverse_fallbacks;
-        *self = built;
-        self.aux.reverse_fallbacks += fallbacks;
+    fn hash_clear(&mut self) {
+        self.table = HashTable::new();
     }
 }

@@ -12,7 +12,7 @@
 
 use sc_kernel::Job;
 
-use crate::balance::{BalanceParams, balance_net};
+use crate::balance::{BalanceParams, balance_in};
 use crate::fraig::{FraigParams, fraig};
 use crate::inc::IncAig;
 use crate::net::{NetError, Xag, from_aig};
@@ -58,7 +58,11 @@ pub fn command_owned(a: IncAig, cmd: &str) -> Result<IncAig, NetError> {
         ..RewriteParams::default()
     };
     Ok(match cmd {
-        "balance" => balance_net(&a, BalanceParams::default())?,
+        "balance" => {
+            let mut a = a;
+            balance_in(&mut a, BalanceParams::default());
+            a
+        }
         "rewrite" => rewrite_net(a, RewriteParams::default()).0,
         "rewrite -z" => rewrite_net(a, rw_z).0,
         "refactor" => refactor_net(a, RefactorParams::default())?.0,
