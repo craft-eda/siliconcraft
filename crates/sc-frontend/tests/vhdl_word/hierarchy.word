@@ -1,0 +1,20 @@
+sc.word 1
+module "adder_leaf" {
+  %0 = input "a" : i4 loc "hierarchy.vhd" 147..147
+  %1 = input "b" : i4 loc "hierarchy.vhd" 200..200
+  %2 = input "cin" : i1 loc "hierarchy.vhd" 253..253
+  %3 = add %0, %1 : i4 loc "hierarchy.vhd" 442..442
+  %4 = zext %2 : i4 loc "hierarchy.vhd" 456..456
+  %5 = add %3, %4 : i4 loc "hierarchy.vhd" 456..456
+  output "sum" %5 loc "hierarchy.vhd" 286..286
+}
+module "hierarchy" {
+  %0 = input "x" : i4 loc "hierarchy.vhd" 571..571
+  %1 = input "y" : i4 loc "hierarchy.vhd" 614..614
+  %2 = const 0x0 : i1 loc "hierarchy.vhd" 810..810
+  %3 = inst "adder_leaf" "u0" (%0, %1, %2) : i4 loc "hierarchy.vhd" 810..810
+  %4 = const 0x1 : i4 loc "hierarchy.vhd" 999..999
+  %5 = const 0x0 : i1 loc "hierarchy.vhd" 1014..1014
+  %6 = inst "adder_leaf" "u1" (%3, %4, %5) : i4 loc "hierarchy.vhd" 913..913
+  output "z" %6 loc "hierarchy.vhd" 657..657
+}

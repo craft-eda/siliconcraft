@@ -1,0 +1,15 @@
+sc.word 1
+module "counter" {
+  %0 = input "clk" : i1 loc "counter.vhd" 144..144
+  %1 = input "rst_n" : i1 loc "counter.vhd" 172..172
+  %2 = input "en" : i1 loc "counter.vhd" 200..200
+  %3 = const 0x0 : i4 loc "counter.vhd" 454..454
+  %4 = const 0x1 : i1 loc "counter.vhd" 517..517
+  %5 = icmp eq %2, %4 : i1 loc "counter.vhd" 515..515
+  %6 = const 0x1 : i4 loc "counter.vhd" 545..545
+  %7 = add %10, %6 : i4 loc "counter.vhd" 545..545
+  %8 = not %1 : i1 loc "counter.vhd" 388..388
+  %9 = mux %5, %7, %10 : i4 loc "counter.vhd" 388..388
+  %10 = reg "cnt[3:0]" %0, %9 rst async %8, %3 : i4 loc "counter.vhd" 388..388
+  output "q" %10 loc "counter.vhd" 228..228
+}

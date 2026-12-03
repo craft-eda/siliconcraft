@@ -2043,7 +2043,7 @@ fn unsupported(cx: &Cx<'_>, use_: u32) -> Diagnostic {
         .ok()
         .and_then(|i| cx.ex.constructs.get(i))
     {
-        Some(u) => needed_error(&u.context, &u.name, location(cx.ex, &u.span)),
+        Some(u) => needed_error(cx.ex, &u.context, &u.name, location(cx.ex, &u.span)),
         None => Diagnostic::new(
             RTL0252,
             format!("construct record {use_} is not in the exchange"),
@@ -2186,7 +2186,12 @@ fn bin_plan(cx: &Cx<'_>, op: BinOp, a: u32, b: u32, span: &Span) -> R<Plan> {
     Ok(match op {
         BinOp::Ceq | BinOp::Cne => {
             let name = if op == BinOp::Ceq { "===" } else { "!==" };
-            return Err(needed_error("expression", name, location(cx.ex, span)));
+            return Err(needed_error(
+                cx.ex,
+                "expression",
+                name,
+                location(cx.ex, span),
+            ));
         }
         BinOp::Eq | BinOp::Ne => match xz_operand(cx, a, b)? {
             // Only the bits that the constant knows are compared.

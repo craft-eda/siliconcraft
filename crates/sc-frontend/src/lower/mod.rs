@@ -196,11 +196,17 @@ pub(crate) fn file_path<'a>(ex: &'a Exchange, span: &Span) -> &'a str {
 /// `RTL0303` when the table has no row, or the row is supported: a supported construct has no
 /// construct record, so the worker and the table disagree.
 pub(crate) fn row(
+    ex: &Exchange,
     context: &str,
     name: &str,
     loc: &Location,
 ) -> Result<&'static sc_api::coverage::Construct, Diagnostic> {
-    match lookup(context, name) {
+    let found = if ex.slang.starts_with("ghdl-") {
+        crate::vhdl_constructs::lookup_vhdl(context, name)
+    } else {
+        lookup(context, name)
+    };
+    match found {
         None => Err(Diagnostic::new(
             RTL0303,
             format!("`{name}` in `{context}` is not in the construct table"),
@@ -217,8 +223,8 @@ pub(crate) fn row(
 
 /// The error for a use of a construct where its value is needed: `RTL0302` whatever the row
 /// says, or `RTL0303` when the table does not agree with the use.
-pub(crate) fn needed_error(context: &str, name: &str, loc: Location) -> Diagnostic {
-    match row(context, name, &loc) {
+pub(crate) fn needed_error(ex: &Exchange, context: &str, name: &str, loc: Location) -> Diagnostic {
+    match row(ex, context, name, &loc) {
         Err(d) => d,
         Ok(c) => {
             let mut fold = Fold::default();
@@ -307,7 +313,7 @@ fn classify(ex: &Exchange, black_boxes: &[BlackBox]) -> Vec<Diagnostic> {
             continue;
         }
         let loc = location(ex, &u.span);
-        let c = match row(&u.context, &u.name, &loc) {
+        let c = match row(ex, &u.context, &u.name, &loc) {
             Ok(c) => c,
             Err(d) => {
                 out.push(d);

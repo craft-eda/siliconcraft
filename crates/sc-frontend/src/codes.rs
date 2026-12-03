@@ -33,6 +33,12 @@ pub const BLACK_BOX_DUPLICATE: Code = Code::error("RTL0012");
 pub const SOURCE_REPEATED: Code = Code::warning("RTL0013");
 /// A source file has no extension of an RTL file and `read` has no `extensions` entry for it.
 pub const SOURCE_EXTENSION: Code = Code::error("RTL0014");
+/// A VHDL library name is not a valid basic identifier.
+pub const VHDL_LIBRARY_NAME: Code = Code::error("RTL0015");
+/// One `read` mixes `SystemVerilog`/Verilog sources with VHDL sources.
+pub const MIXED_LANGUAGES: Code = Code::error("RTL0016");
+/// A `SystemVerilog`/Verilog `read` did not name a `compilation_unit` mode.
+pub const NO_COMPILATION_UNIT: Code = Code::error("RTL0017");
 /// The exchange is not valid JSON of the schema.
 pub const EXCHANGE_INVALID: Code = Code::error("RTL0101");
 /// The exchange format or version is not supported.
@@ -300,6 +306,20 @@ pub const COND_UNKNOWN: Code = Code::warning("RTL0422");
 pub const UNKNOWN_TWO_STATE: Code = Code::warning("RTL0423");
 /// The selector of a `case` is a constant with x or z bits.
 pub const UNKNOWN_CASE: Code = Code::warning("RTL0424");
+/// The GHDL worker failed.
+pub const GHDL_FAILED: Code = Code::error("RTL0136");
+/// An error reported by GHDL.
+pub const GHDL_ERROR: Code = Code::error("RTL0425");
+/// A warning reported by GHDL.
+pub const GHDL_WARNING: Code = Code::warning("RTL0426");
+/// A note reported by GHDL.
+pub const GHDL_NOTE: Code = Code::note("RTL0427");
+/// No top entity was found in the VHDL sources.
+pub const VHDL_NO_TOP: Code = Code::error("RTL0428");
+/// The VHDL hierarchy depth exceeded the worker limit.
+pub const VHDL_HIER_TOO_DEEP: Code = Code::error("RTL0429");
+/// A user VHDL enumeration type uses binary encoding.
+pub const VHDL_ENUM_BINARY: Code = Code::note("RTL0430");
 
 /// Every code of this crate, each with a summary and an explanation that ends with its
 /// severity.
@@ -1162,6 +1182,56 @@ pub const CODES: &[CodeInfo] = &[
         summary: "exchange reorder has a block of 0 bits",
         explanation: "A `reorder` expression of the slang exchange has `block` 0. A stream is cut into blocks of `block` bits (IEEE 1800-2023 11.4.14.2, page 292), and the slice size of a streaming operator is at least 1. The message names the expression. Severity: error.",
     },
+    CodeInfo {
+        code: VHDL_LIBRARY_NAME,
+        summary: "VHDL library name is not valid",
+        explanation: "A VHDL library name given to `read` is not a valid basic VHDL identifier (`[A-Za-z][A-Za-z0-9_]*`, IEEE Std 1076-2008 15.4.2). The message names the invalid library. Severity: error.",
+    },
+    CodeInfo {
+        code: MIXED_LANGUAGES,
+        summary: "mixed SystemVerilog and VHDL sources in one read",
+        explanation: "One `read` call lists both SystemVerilog/Verilog files (`.sv`, `.v`) and VHDL files (`.vhd`, `.vhdl`). Mixed-language elaboration is not supported; pass files of one language per design. Severity: error.",
+    },
+    CodeInfo {
+        code: NO_COMPILATION_UNIT,
+        summary: "SystemVerilog read has no compilation_unit",
+        explanation: "A `read` call with SystemVerilog or Verilog sources did not set `compilation_unit` (`single` or `per_file`). IEEE 1800-2023 3.12.1 leaves the compilation unit mode to the tool, so it has no default. Severity: error.",
+    },
+    CodeInfo {
+        code: GHDL_FAILED,
+        summary: "GHDL worker failed",
+        explanation: "The pinned GHDL worker exited with a non-zero code instead of writing the exchange, so elaboration stopped. The message gives the exit code and the tail of standard error. Severity: error.",
+    },
+    CodeInfo {
+        code: GHDL_ERROR,
+        summary: "GHDL error",
+        explanation: "An error reported by GHDL while parsing, analysing or elaborating the VHDL sources. The message is GHDL's own message and the payload carries its diagnostic name. Severity: error.",
+    },
+    CodeInfo {
+        code: GHDL_WARNING,
+        summary: "GHDL warning",
+        explanation: "A warning reported by GHDL while parsing, analysing or elaborating the VHDL sources. The message is GHDL's own message and the payload carries its diagnostic name. Severity: warning.",
+    },
+    CodeInfo {
+        code: GHDL_NOTE,
+        summary: "GHDL note",
+        explanation: "A note reported by GHDL while elaborating the VHDL sources. The message is GHDL's own message and the payload carries its diagnostic name. Severity: note.",
+    },
+    CodeInfo {
+        code: VHDL_NO_TOP,
+        summary: "no top VHDL entity found",
+        explanation: "The VHDL sources contain no entity matching the requested top name, or no entity at all when auto-discovering the top unit. Name an existing entity in `top`. Severity: error.",
+    },
+    CodeInfo {
+        code: VHDL_HIER_TOO_DEEP,
+        summary: "VHDL hierarchy depth exceeded the limit",
+        explanation: "Elaboration of VHDL entity and component instances exceeded the hierarchy depth limit of the GHDL worker (`max_hierarchy_depth`, 128). Check for recursive instantiation. Severity: error.",
+    },
+    CodeInfo {
+        code: VHDL_ENUM_BINARY,
+        summary: "VHDL enumeration uses binary encoding",
+        explanation: "A user-defined VHDL enumeration type is encoded in binary using the minimum number of bits to hold its literals, in declaration order (IEEE Std 1076.6-2004). Severity: note.",
+    },
 ];
 
 #[cfg(test)]
@@ -1333,6 +1403,16 @@ mod tests {
             (CASE_RANGE_KIND, "error"),
             (SLICE_SELECT, "error"),
             (REORDER_BLOCK, "error"),
+            (VHDL_LIBRARY_NAME, "error"),
+            (MIXED_LANGUAGES, "error"),
+            (NO_COMPILATION_UNIT, "error"),
+            (GHDL_FAILED, "error"),
+            (GHDL_ERROR, "error"),
+            (GHDL_WARNING, "warning"),
+            (GHDL_NOTE, "note"),
+            (VHDL_NO_TOP, "error"),
+            (VHDL_HIER_TOO_DEEP, "error"),
+            (VHDL_ENUM_BINARY, "note"),
         ];
         for (code, sev) in want {
             let info = CODES
