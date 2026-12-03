@@ -469,6 +469,7 @@ fn load_db(libs: &LibSet, text: &str, what: &str) -> Result<Db> {
         &parsed,
         LoadOptions {
             require_placed: true,
+            file_nets_win: false,
         },
         &mut txn,
     )

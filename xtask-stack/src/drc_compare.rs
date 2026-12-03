@@ -178,6 +178,7 @@ pub(crate) fn load(libs: &LibSet, text: &str) -> Result<Db> {
         &parsed,
         LoadOptions {
             require_placed: false,
+            file_nets_win: false,
         },
         &mut txn,
     )

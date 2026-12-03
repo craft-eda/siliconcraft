@@ -113,6 +113,7 @@ mod tests {
             &parsed,
             LoadOptions {
                 require_placed: true,
+                file_nets_win: false,
             },
             &mut t,
         )
