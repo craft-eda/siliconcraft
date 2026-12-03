@@ -199,3 +199,114 @@ fn j6_a_job_of_one_module_reads_no_row_of_another_and_its_memory_follows_its_own
     assert_eq!(small, big);
     assert!(small.0 > 0 && small.1 > 0, "{small:?}");
 }
+
+/// `commands`, then the sweep script, in one session with the given faults.
+fn sweep_after(aig: &Aig, commands: &[&str], faults: Faults) -> Aig {
+    use sc_logic::recipe::{command_in, sweep_in};
+    let read = abc_read_order(aig).unwrap();
+    let mut ir = BitIr::new();
+    let (m, _) = aig_to_module(&read, &mut ir, "job").unwrap();
+    let (mut net, _) = BitNet::open_with(&mut ir, m, &Serial, faults).unwrap();
+    for c in commands {
+        command_in(&mut net, c).unwrap();
+    }
+    sweep_in(&mut net, CONFLICTS, &Job::default()).unwrap()
+}
+
+/// `&get -n` is the copy in the order of a walk from the outputs. A session whose last command
+/// leaves the nodes in the order they were made (`balance`: the new network, no renumbering) is
+/// not in that order, so the sweep reads another order and can end in another network.
+#[test]
+fn j1_mutation_no_get_n_is_caught_after_a_command_that_leaves_the_order() {
+    let skip = Faults {
+        skip_get_n: true,
+        ..Faults::default()
+    };
+    let mut caught = 0;
+    for (_, aig) in inputs() {
+        let with = sweep_after(&aig, &["balance"], Faults::default());
+        let without = sweep_after(&aig, &["balance"], skip);
+        caught += usize::from(gates(&with) != gates(&without));
+    }
+    assert!(caught > 0, "no input depends on the order `&get -n` gives");
+}
+
+/// After the commands of the recipe the sweep sees the order of `&get -n` already: the last
+/// command, `resub`, ends in `renumber`, a walk from the outputs with the lower operand first,
+/// which is the walk of `aig_dup_dfs`.
+#[test]
+fn the_end_of_the_recipe_is_already_in_the_order_of_get_n() {
+    use sc_logic::recipe::RECIPE_A_COMMANDS;
+    let skip = Faults {
+        skip_get_n: true,
+        ..Faults::default()
+    };
+    for (name, aig) in inputs() {
+        let with = sweep_after(&aig, &RECIPE_A_COMMANDS, Faults::default());
+        let without = sweep_after(&aig, &RECIPE_A_COMMANDS, skip);
+        assert_eq!(gates(&with), gates(&without), "{name}");
+    }
+}
+
+/// The answers of the script in a scratch session ([`BitNet::open_scratch`]), with the report of
+/// the open asserted clean.
+fn scratch_session(aig: &Aig, recipes: u32) -> (Option<Aig>, Aig) {
+    let read = abc_read_order(aig).unwrap();
+    let mut ir = BitIr::new();
+    let (m, _) = aig_to_module(&read, &mut ir, "job").unwrap();
+    let (mut net, rep) = BitNet::open_scratch(&mut ir, m, &Serial).unwrap();
+    assert_eq!(rep, OpenReport::default());
+    script_in(&mut net, recipes, CONFLICTS, &Job::default()).unwrap()
+}
+
+#[test]
+fn a_scratch_session_gives_the_answers_of_a_normal_one_byte_for_byte() {
+    let mut n = 0;
+    for (name, aig) in inputs() {
+        for recipes in [1, 2] {
+            let (nf, nl) = session(&aig, recipes, Faults::default());
+            let (sf, sl) = scratch_session(&aig, recipes);
+            assert_eq!(
+                nf.as_ref().map(bytes),
+                sf.as_ref().map(bytes),
+                "{name} first"
+            );
+            assert_eq!(bytes(&nl), bytes(&sl), "{name} last, {recipes} recipes");
+        }
+        n += 1;
+    }
+    assert!(n >= 20, "{n} inputs");
+}
+
+#[test]
+fn a_scratch_session_keeps_no_log_and_refuses_commit() {
+    let text = crate::network_time::gen_aag(2500, 5);
+    let aig = sc_aiger::read(&text, "gen").unwrap();
+    let read = abc_read_order(&aig).unwrap();
+    let journal = |scratch: bool| {
+        let mut ir = BitIr::new();
+        let (m, _) = aig_to_module(&read, &mut ir, "job").unwrap();
+        let (mut net, _) = if scratch {
+            BitNet::open_scratch(&mut ir, m, &Serial).unwrap()
+        } else {
+            BitNet::open(&mut ir, m, &Serial).unwrap()
+        };
+        script_in(&mut net, 2, CONFLICTS, &Job::default()).unwrap();
+        let parts = net.footprint();
+        let used = |name: &str| {
+            parts
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map_or(0, |(_, b)| b.used)
+        };
+        let refused = net.commit().is_err_and(|e| e.code().as_str() == "BIT0008");
+        (used("journal"), used("edits"), refused)
+    };
+    let (nj, ne, n_refused) = journal(false);
+    let (sj, se, s_refused) = journal(true);
+    // a normal session commits
+    assert!(nj > 0 && ne > 0, "{nj} {ne}");
+    assert!(!n_refused);
+    assert_eq!((sj, se), (0, 0));
+    assert!(s_refused);
+}

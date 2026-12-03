@@ -22,6 +22,8 @@ pub const BIT0005: Code = Code::error("BIT0005");
 pub const BIT0006: Code = Code::error("BIT0006");
 /// A pass needs a session with an empty gate table.
 pub const BIT0007: Code = Code::error("BIT0007");
+/// A scratch session cannot be committed.
+pub const BIT0008: Code = Code::error("BIT0008");
 /// A fanin is not valid.
 pub const BIT0101: Code = Code::error("BIT0101");
 /// An operand is not sorted, or another kind has a stray value.
@@ -151,6 +153,15 @@ pub const CODES: &[CodeInfo] = &[
                       `sc-logic`) needs the empty table that `BitBody::open_counts` reserved, and \
                       the table of this session already holds keys: the pass ran on it before, or \
                       the session was edited. Open a new session. Nothing is changed. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0008,
+        summary: "scratch session cannot be committed",
+        explanation: "A session opened as a scratch session (`BitBody::set_scratch`) keeps no \
+                      record of its edits for a write-back: the logic optimisation of one job runs \
+                      the script in it and reads the answer from the network, never from the IR. \
+                      Commit or a batch (`BitBody::apply`) on it is refused and nothing is \
+                      written. Open a normal session to write a result back. Severity: error.",
     },
     CodeInfo {
         code: BIT0101,

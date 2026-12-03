@@ -284,6 +284,12 @@ impl<B: BorrowMut<BitIr> + Sync, F: FanMode> BitBody<B, F> {
         b: &Batch,
         faults: ApplyFaults,
     ) -> Result<Applied, Diagnostic> {
+        if self.scratch {
+            return Err(Diagnostic::new(
+                BIT0008,
+                "a scratch session takes no batch: its edits are not logged",
+            ));
+        }
         self.check_batch(par, b)?;
         let first_made = u32::try_from(self.ops.len()).unwrap_or(u32::MAX);
         let mut done = Applied {

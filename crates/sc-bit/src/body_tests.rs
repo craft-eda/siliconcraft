@@ -1408,3 +1408,63 @@ fn the_roles_of_a_region_follow_a_replacement_at_commit_with_made_rows() {
     );
     let _ = b;
 }
+
+// ---- scratch sessions: no log of the edits, no commit ----
+
+#[test]
+fn a_scratch_session_refuses_commit_and_writes_nothing() {
+    let (mut ir, m, _) = small();
+    let before = ir.clone();
+    {
+        let (mut body, _) = BitBody::open(&mut ir, m, &Serial).unwrap();
+        body.set_scratch();
+        assert!(body.is_scratch());
+        let n = body.push_gate(false, [2, 4], 0, 0);
+        body.set_driver(0, n << 1);
+        let e = body.commit().unwrap_err();
+        assert_eq!(e.code().as_str(), "BIT0008", "{e:?}");
+    }
+    // nothing was written: the IR is the one before the session
+    assert_eq!(ir.node_count(), before.node_count());
+    assert_eq!(ir.changed_units(&before), Vec::<u32>::new());
+}
+
+#[test]
+fn a_scratch_session_refuses_a_batch() {
+    let (mut ir, m, _) = small();
+    let (mut body, _) = BitBody::<_, Counts>::open_counts(&mut ir, m, &Serial).unwrap();
+    body.set_scratch();
+    let e = body.apply(&Serial, &Batch::default()).unwrap_err();
+    assert_eq!(e.code().as_str(), "BIT0008", "{e:?}");
+}
+
+#[test]
+fn a_scratch_session_keeps_the_edits_but_not_their_log() {
+    // the same edits on a normal and a scratch session: the same network, and the log (the rows
+    // set, the nodes that died, the journal) is empty on the scratch one
+    let run = |scratch: bool| {
+        let (mut ir, m, _) = small();
+        let (mut body, _) = BitBody::open(&mut ir, m, &Serial).unwrap();
+        if scratch {
+            body.set_scratch();
+        }
+        let n = body.push_gate(false, [2, 4], 0, 0);
+        body.set_fanins(4, [2, 4]);
+        body.set_driver(0, n << 1);
+        body.set_state(n, State::Dead);
+        body.permute(&[0, 1, 2, 3, 4, u32::MAX], 5);
+        let net = (
+            body.id_bound(),
+            body.view(4),
+            body.driver(0),
+            body.leaves().to_vec(),
+        );
+        let f = body.footprint();
+        (net, f.edits.used, f.journal.used)
+    };
+    let (normal, normal_edits, normal_journal) = run(false);
+    let (scratch, scratch_edits, scratch_journal) = run(true);
+    assert_eq!(normal, scratch);
+    assert!(normal_edits > 0 && normal_journal > 0);
+    assert_eq!((scratch_edits, scratch_journal), (0, 0));
+}

@@ -233,16 +233,36 @@ pub fn script_in<S: Storage>(
     conflicts: u64,
     job: &Job,
 ) -> Result<(Option<Aig>, Aig), ScriptError> {
-    use crate::dar::{Dc2Params, dc2_in};
-    use crate::fraig::fraig_in;
-    use crate::plain::aig_of;
-    for c in RECIPE_A_COMMANDS {
-        command_in(s, c).map_err(ScriptError::Commands)?;
-    }
-    let current = aig_of(&*s);
+    let current = current_in(s)?;
     if recipes < 2 {
         return Ok((None, current));
     }
+    let last = sweep_in(s, conflicts, job)?;
+    Ok((Some(current), last))
+}
+
+/// The current script of the worker on the network of `s`: [`RECIPE_A_COMMANDS`]
+/// ([`command_in`]) and the answer read back ([`crate::plain::aig_of`]).
+///
+/// # Errors
+/// A command that fails.
+pub fn current_in<S: Storage>(s: &mut S) -> Result<Aig, ScriptError> {
+    for c in RECIPE_A_COMMANDS {
+        command_in(s, c).map_err(ScriptError::Commands)?;
+    }
+    Ok(crate::plain::aig_of(&*s))
+}
+
+/// The sweeping script of the worker on the network of `s`: `&get -n` (`Aig_ManDupDfs`),
+/// `&fraig -x -C <conflicts>`, `&dc2`, and the answer read back. The sweep reads the network in
+/// the order of a walk from its outputs, which is the order the answer of the current script is
+/// written in, so a fresh session opened on that answer is the session this continues.
+///
+/// # Errors
+/// The sweep (the job's `KRN0002` and `KRN0003` are `SweepError::Job`).
+pub fn sweep_in<S: Storage>(s: &mut S, conflicts: u64, job: &Job) -> Result<Aig, ScriptError> {
+    use crate::dar::{Dc2Params, dc2_in};
+    use crate::fraig::fraig_in;
     if !s.aux().faults.skip_get_n {
         s.aig_dup_dfs();
     }
@@ -252,5 +272,5 @@ pub fn script_in<S: Storage>(
     };
     fraig_in(s, &p, job).map_err(ScriptError::Sweep)?;
     dc2_in(s, Dc2Params::default());
-    Ok((Some(current), aig_of(&*s)))
+    Ok(crate::plain::aig_of(&*s))
 }

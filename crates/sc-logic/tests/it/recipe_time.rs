@@ -18,7 +18,7 @@
 //!
 //! `conv` and `session` run one whole job each, with two recipes and 3000 conflicts: `conv` is the
 //! conversion path (`from_aig`, `recipe_a`, `sweep`, `dc2`), `session` the scratch session
-//! (`abc_read_order`, a job-local Bit IR, `script_in`; the rows `setup` and `script`). Their rows
+//! (`abc_read_order`, a job-local Bit IR, `script_in` in a scratch session; the rows `setup` and `script`). Their rows
 //! are the CPU time of the thread and the peak resident set from the parsed job on; the row `job`
 //! of `conv` is to be compared with `setup` plus `script` of `session`.
 
@@ -507,7 +507,7 @@ fn child_session(file: &str) {
     let mut ir = BitIr::new();
     let (m, _) = aig_to_module(&read, &mut ir, "job").expect("module");
     drop(read);
-    let (mut net, _) = BitNet::open(&mut ir, m, &Serial).expect("opens");
+    let (mut net, _) = BitNet::open_scratch(&mut ir, m, &Serial).expect("opens");
     row("setup", t.elapsed().as_secs_f64(), thread_cpu() - k, 0);
     let (t, k) = (Instant::now(), thread_cpu());
     let (first, last) = script_in(&mut net, 2, 3000, &sc_kernel::Job::default()).expect("script");

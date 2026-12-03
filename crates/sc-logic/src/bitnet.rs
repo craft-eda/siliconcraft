@@ -97,7 +97,56 @@ impl<B: BorrowMut<BitIr>> BitNet<B> {
     where
         B: Sync,
     {
-        let (body, opened) = BitBody::open(ir, m, par)?;
+        BitNet::open_mode(ir, m, par, faults, false)
+    }
+
+    /// [`BitNet::open`] as a scratch session ([`BitBody::set_scratch`]): the result is read from
+    /// the network, never committed, so the session keeps no log of its edits. Same network,
+    /// same edits and same ids as a normal session; `commit` is `BIT0008`.
+    ///
+    /// # Errors
+    /// As [`BitNet::open`].
+    pub fn open_scratch<P: Par>(
+        ir: B,
+        m: BModuleId,
+        par: &P,
+    ) -> Result<(BitNet<B>, OpenReport), Diagnostic>
+    where
+        B: Sync,
+    {
+        BitNet::open_scratch_with(ir, m, par, Faults::default())
+    }
+
+    /// [`BitNet::open_scratch`] with the faults of the tests on from the start.
+    ///
+    /// # Errors
+    /// As [`BitNet::open`].
+    pub fn open_scratch_with<P: Par>(
+        ir: B,
+        m: BModuleId,
+        par: &P,
+        faults: Faults,
+    ) -> Result<(BitNet<B>, OpenReport), Diagnostic>
+    where
+        B: Sync,
+    {
+        BitNet::open_mode(ir, m, par, faults, true)
+    }
+
+    fn open_mode<P: Par>(
+        ir: B,
+        m: BModuleId,
+        par: &P,
+        faults: Faults,
+        scratch: bool,
+    ) -> Result<(BitNet<B>, OpenReport), Diagnostic>
+    where
+        B: Sync,
+    {
+        let (mut body, opened) = BitBody::open(ir, m, par)?;
+        if scratch {
+            body.set_scratch();
+        }
         let mut net = BitNet {
             body,
             aux: Aux::new(),

@@ -230,7 +230,7 @@ fn native_session_equals_conversion_on_recorded_jobs() {
     assert!(diffs.is_empty(), "{diffs:?}");
     // `&get -n` (`aig_dup_dfs`) before the sweep changes no answer of a recorded job: the last
     // command (`resub`) ends with the walk from the outputs (`Abc_NtkReassignIds`), which is
-    // the order of the copy. The count is printed, not asserted.
+    // the order of the copy (the fault is caught by `sc-logic` `script_session`, after a `balance`).
     assert!(caught_swap > 0, "the operand swap is never visible");
 }
 

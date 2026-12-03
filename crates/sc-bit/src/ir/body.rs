@@ -618,6 +618,11 @@ pub struct BitBody<B, F: FanMode = Readers> {
     /// Empty before it (the gate made `k` is local `n_open + k`).
     made_at: Vec<u32>,
     edits: u64,
+    /// A scratch session ([`BitBody::set_scratch`]) is never written back, so it keeps none of
+    /// what only the commit reads: the log of the edits (`touched`, `died`, `special`,
+    /// `slot_dirty`), the journal of the replacements (`replaced`), the identities dropped by a
+    /// renumbering (`dropped`) and the local id of each gate made (`made_at`).
+    scratch: bool,
     permuted: bool,
     /// A gate was made past the node limit: the commit gives `BIT0002`.
     full: bool,
@@ -670,7 +675,8 @@ pub struct BodyBytes {
     pub table: Bytes,
     /// The lists of what the session changed and the rows it made.
     pub edits: Bytes,
-    /// The journal: dropped rows and replacements.
+    /// The journal (dropped rows and replacements), the local id of each gate made and the
+    /// gates that lost their key to a lower one (`dups`).
     pub journal: Bytes,
 }
 
@@ -1216,6 +1222,7 @@ impl<B: BorrowMut<BitIr>, F: FanMode> BitBody<B, F> {
             replaced: Vec::new(),
             made_at: Vec::new(),
             edits: 0,
+            scratch: false,
             permuted: false,
             full: false,
             mode: PhantomData,
@@ -1269,8 +1276,32 @@ impl<B: BorrowMut<BitIr>, F: FanMode> BitBody<B, F> {
         }
         if let Ident::Dense(v) = &mut self.ident {
             v.reserve_exact(extra);
-            self.made_at.reserve_exact(extra);
+            if !self.scratch {
+                self.made_at.reserve_exact(extra);
+            }
         }
+    }
+
+    /// Makes this a scratch session: one that is never written back. The log of its edits and
+    /// the journal of its replacements are dropped now and not kept again, which is what grows
+    /// with every gate a script makes and nothing but the commit reads (see the field `scratch`).
+    /// [`BitBody::commit`] and [`BitBody::apply`] refuse it (`BIT0008`). Call it before the first
+    /// edit; it is not undone.
+    pub fn set_scratch(&mut self) {
+        self.scratch = true;
+        self.touched = Vec::new();
+        self.died = Vec::new();
+        self.special = Vec::new();
+        self.slot_dirty = Vec::new();
+        self.replaced = Vec::new();
+        self.dropped = Vec::new();
+        self.made_at = Vec::new();
+    }
+
+    /// Whether this is a scratch session ([`BitBody::set_scratch`]).
+    #[must_use]
+    pub fn is_scratch(&self) -> bool {
+        self.scratch
     }
 
     /// The number of keys in the table of the gates.
@@ -1351,7 +1382,10 @@ impl<B: BorrowMut<BitIr>, F: FanMode> BitBody<B, F> {
                     cap: self.pins.len() as u64 * 8,
                 }
                 + Bytes::of_vec(&self.origins),
-            journal: Bytes::of_vec(&self.dropped) + Bytes::of_vec(&self.replaced),
+            journal: Bytes::of_vec(&self.dropped)
+                + Bytes::of_vec(&self.replaced)
+                + Bytes::of_vec(&self.made_at)
+                + Bytes::of_vec(&self.dups),
         }
     }
 
@@ -1476,7 +1510,9 @@ impl<B: BorrowMut<BitIr>, F: FanMode> BitBody<B, F> {
         } else {
             [f[0].min(f[1]), f[0].max(f[1])]
         };
-        self.touched.push(l);
+        if !self.scratch {
+            self.touched.push(l);
+        }
     }
 
     /// Makes a gate over local literals at the next local id. An XOR takes its operands
@@ -1505,7 +1541,7 @@ impl<B: BorrowMut<BitIr>, F: FanMode> BitBody<B, F> {
         self.tags.push(self.ops.len(), tag);
         self.ops.push(e);
         self.ident.push_made(k);
-        if matches!(self.ident, Ident::Dense(_)) {
+        if !self.scratch && matches!(self.ident, Ident::Dense(_)) {
             self.made_at.push(l);
         }
         self.n_made += 1;
@@ -1526,6 +1562,9 @@ impl<B: BorrowMut<BitIr>, F: FanMode> BitBody<B, F> {
             }
         }
         self.ops[l as usize] = encode(s);
+        if self.scratch {
+            return;
+        }
         match s {
             State::Dead => self.died.push(l),
             State::Buf(_) | State::Float { .. } => self.special.push(l),
@@ -1573,7 +1612,7 @@ impl<B: BorrowMut<BitIr>, F: FanMode> BitBody<B, F> {
     /// Makes slot `s` read `l`; the reader lists are not touched.
     pub fn set_driver(&mut self, s: u32, l: u32) {
         self.drv[s as usize] = l;
-        if (s as usize) < self.slot_ir.len() {
+        if !self.scratch && (s as usize) < self.slot_ir.len() {
             self.slot_dirty.push(s);
         }
     }
@@ -1630,7 +1669,7 @@ impl<B: BorrowMut<BitIr>, F: FanMode> BitBody<B, F> {
     #[doc(hidden)]
     pub fn note_replace_pins(&mut self, old: u32, new: u32, move_pins: bool) {
         self.edits += 1;
-        if !self.ir().arith.is_empty() {
+        if !self.scratch && !self.ir().arith.is_empty() {
             self.replaced.push(Repl {
                 old: self.ident.get(old),
                 new: self.ident.get(new >> 1),
@@ -1843,7 +1882,14 @@ impl<B: BorrowMut<BitIr>> BitBody<B, Readers> {
             if nl == u32::MAX { 0 } else { nl << 1 | (l & 1) }
         };
         let old_ident = self.ident.to_dense(self.ops.len());
-        let mut made_at = vec![u32::MAX; self.n_made as usize];
+        let mut made_at = vec![
+            u32::MAX;
+            if self.scratch {
+                0
+            } else {
+                self.n_made as usize
+            }
+        ];
         let mut glob = vec![0u32; n];
         let mut ops = vec![[NOGATE, LEAF]; n];
         let mut fan = vec![FanList::default(); n];
@@ -1854,14 +1900,14 @@ impl<B: BorrowMut<BitIr>> BitBody<B, Readers> {
         let mut old_fan = std::mem::take(&mut self.fan);
         for (o, &nw) in new_of.iter().enumerate() {
             if nw == u32::MAX {
-                if o != 0 {
+                if o != 0 && !self.scratch {
                     self.dropped.push(old_ident[o]);
                 }
                 continue;
             }
             let nw = nw as usize;
             glob[nw] = old_ident[o];
-            if old_ident[o] & MADE != 0 {
+            if !self.scratch && old_ident[o] & MADE != 0 {
                 made_at[(old_ident[o] & !MADE) as usize] = nw as u32;
             }
             let [a, b] = self.ops[o];
@@ -1894,6 +1940,24 @@ impl<B: BorrowMut<BitIr>> BitBody<B, Readers> {
                 }
             }
         }
+        self.remap_lists(new_of);
+        for d in &mut self.drv {
+            *d = map(*d);
+        }
+        self.ident = Ident::Dense(glob);
+        self.made_at = made_at;
+        self.ops = ops;
+        self.fan = fan;
+        self.tags = tags;
+        self.out_at
+            .fill(u32::try_from(self.leaves.len() + 1).unwrap_or(u32::MAX));
+        self.permuted = true;
+        self.rehash();
+    }
+
+    /// The lists on local ids after a renumbering (`leaves`, the log, the pins, `ties`, `dups`):
+    /// each id goes to its new id, a dropped one leaves the list, and the lists stay sorted.
+    fn remap_lists(&mut self, new_of: &[u32]) {
         let keep = |v: &mut Vec<u32>| {
             let mut w: Vec<u32> = v
                 .iter()
@@ -1924,18 +1988,6 @@ impl<B: BorrowMut<BitIr>> BitBody<B, Readers> {
             .filter(|&l| l != u32::MAX)
             .collect();
         self.dups.sort_unstable();
-        for d in &mut self.drv {
-            *d = map(*d);
-        }
-        self.ident = Ident::Dense(glob);
-        self.made_at = made_at;
-        self.ops = ops;
-        self.fan = fan;
-        self.tags = tags;
-        self.out_at
-            .fill(u32::try_from(self.leaves.len() + 1).unwrap_or(u32::MAX));
-        self.permuted = true;
-        self.rehash();
     }
 
     /// The role references after a renumbering: a reference on a node that is dropped goes with

@@ -43,6 +43,12 @@ impl<B: BorrowMut<BitIr> + Sync, F: FanMode> BitBody<B, F> {
     /// # Errors
     /// As [`BitBody::commit`].
     pub fn commit_with<P: Par>(self, par: &P) -> Result<(B, Committed), Diagnostic> {
+        if self.scratch {
+            return Err(Diagnostic::new(
+                BIT0008,
+                "a scratch session keeps no record of its edits and cannot be committed",
+            ));
+        }
         if self.full {
             return Err(Diagnostic::new(
                 BIT0002,

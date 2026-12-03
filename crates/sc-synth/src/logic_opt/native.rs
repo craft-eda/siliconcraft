@@ -20,7 +20,11 @@
 //! through the AIG form of `&get -n` and `&put` as the worker does (`Xag::to_aig`).
 
 use sc_api::diag::Diagnostic;
+use sc_bit::BModuleId;
+use sc_bit::BitIr;
 use sc_bit::aiger::Aig;
+use sc_bit::aiger::aig_to_module;
+use sc_bit::flat::Serial;
 use sc_kernel::Job;
 use sc_logic::dar::{Dc2Params, dc2};
 use sc_logic::plain::{ReadFaults, abc_read_order_with};
@@ -137,30 +141,52 @@ pub fn run_session_with(
     faults: Faults,
     read_faults: ReadFaults,
 ) -> Result<Answers, Diagnostic> {
-    use sc_bit::BitIr;
-    use sc_bit::aiger::aig_to_module;
-    use sc_bit::flat::Serial;
-
     handle.check()?;
     let read = abc_read_order_with(job, read_faults).map_err(|e| failed("strash", e))?;
     let mut ir = BitIr::new();
-    let (m, _) = aig_to_module(&read, &mut ir, "job").map_err(|d| failed("module", d.message))?;
-    let (mut net, report) =
-        BitNet::open_with(&mut ir, m, &Serial, faults).map_err(|d| failed("open", d.message))?;
+    let m = job_module(&read, &mut ir)?;
+    // the model of the job is not needed once the module has it
+    drop(read);
+    let mut net = open_job(&mut ir, m, faults)?;
+    let (first, last) = script_in(&mut net, recipes, conflicts, handle).map_err(script_failed)?;
+    Ok(Answers {
+        last: Ok(last),
+        first: first.map(|a| First::Answer(Ok(a))),
+    })
+}
+
+/// The module of a job model in the job-local Bit IR.
+fn job_module(model: &Aig, ir: &mut BitIr) -> Result<BModuleId, Diagnostic> {
+    aig_to_module(model, ir, "job")
+        .map(|(m, _)| m)
+        .map_err(|d| failed("module", d.message))
+}
+
+/// The scratch session on the module of a job ([`BitNet::open_scratch_with`]: the answers are
+/// read from the network and nothing is committed, so the session keeps no log of its edits).
+/// The job is strashed, so the open reports nothing; a duplicate, a tie or a kept gate is
+/// `SYN0223`.
+fn open_job(
+    ir: &mut BitIr,
+    m: BModuleId,
+    faults: Faults,
+) -> Result<BitNet<&mut BitIr>, Diagnostic> {
+    let (net, report) =
+        BitNet::open_scratch_with(ir, m, &Serial, faults).map_err(|d| failed("open", d.message))?;
     if report != OpenReport::default() {
         return Err(failed(
             "open",
             format!("the job is not strashed: {report:?}"),
         ));
     }
-    let (first, last) = match script_in(&mut net, recipes, conflicts, handle) {
-        Ok(a) => a,
-        Err(ScriptError::Sweep(SweepError::Job(d))) => return Err(d),
-        Err(ScriptError::Sweep(e)) => return Err(failed("&fraig -x", e)),
-        Err(ScriptError::Commands(e)) => return Err(failed("the current script", e)),
-    };
-    Ok(Answers {
-        last: Ok(last),
-        first: first.map(|a| First::Answer(Ok(a))),
-    })
+    Ok(net)
+}
+
+/// The diagnostic of a script that stopped: the job's own for a cancelled job, else `SYN0223`.
+fn script_failed(e: ScriptError) -> Diagnostic {
+    match e {
+        ScriptError::Sweep(SweepError::Job(d)) => d,
+        ScriptError::Sweep(e) => failed("&fraig -x", e),
+        ScriptError::Commands(e) => failed("the current script", e),
+    }
 }

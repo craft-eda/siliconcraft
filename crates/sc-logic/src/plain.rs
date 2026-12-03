@@ -54,6 +54,12 @@ impl Builder {
         }
     }
 
+    /// Room for `gates` gates: the gate array is made once, not grown by doubling (the lookup
+    /// table is a `BTreeMap`, which grows by node and has no slack to reserve).
+    fn reserve(&mut self, gates: usize) {
+        self.ands.reserve_exact(gates);
+    }
+
     /// `a & b` as a literal.
     fn and(&mut self, a: u32, b: u32) -> u32 {
         if a == 0 || b == 0 || (a == b ^ 1 && !self.no_fold_complement) {
@@ -79,7 +85,8 @@ impl Builder {
         lhs
     }
 
-    fn finish(self, outputs: Vec<u32>) -> Aig {
+    fn finish(mut self, outputs: Vec<u32>) -> Aig {
+        self.ands.shrink_to_fit();
         Aig {
             max_var: self.n + u32::try_from(self.ands.len()).unwrap_or(u32::MAX),
             inputs: (1..=self.n).map(|i| 2 * i).collect(),
@@ -132,6 +139,7 @@ pub fn abc_read_order_with(aig: &Aig, faults: ReadFaults) -> Result<Aig, NetErro
         var.get(&(l >> 1)).map(|b| b ^ (l & 1))
     };
     let mut first = Builder::new(n);
+    first.reserve(aig.ands.len());
     first.no_fold_complement = faults.no_fold_complement;
     first.no_rehash = faults.no_rehash;
     let mut ands: Vec<&AigAnd> = aig.ands.iter().collect();
@@ -146,6 +154,7 @@ pub fn abc_read_order_with(aig: &Aig, faults: ReadFaults) -> Result<Aig, NetErro
     }
     // the second network: a walk from the outputs, the lower operand first
     let mut second = Builder::new(n);
+    second.reserve(aig.ands.len());
     second.no_fold_complement = faults.no_fold_complement;
     second.no_rehash = faults.no_rehash;
     let mut done: Vec<Option<u32>> = vec![None; (1 + n) as usize + first.ands.len()];
@@ -192,6 +201,7 @@ pub fn abc_read_order_with(aig: &Aig, faults: ReadFaults) -> Result<Aig, NetErro
 pub fn aig_of<S: Storage>(s: &S) -> Aig {
     let n = s.num_inputs();
     let mut b = Builder::new(n);
+    b.reserve(s.num_ands() as usize);
     let faults = s.aux().faults;
     b.no_rehash = faults.aig_of_no_rehash;
     b.swap = faults.aig_of_swaps_operands;
