@@ -136,6 +136,10 @@ pub(crate) struct KitEntry {
     /// (`place.global.target_density`).
     #[serde(default)]
     pub place_density: Option<f64>,
+    /// The error of the first timer at the role nets of the arithmetic regions on this kit, in ps
+    /// (`datapath.timer_error`; design page `timer-error`).
+    #[serde(default)]
+    pub datapath_timer_error_ps: Option<f64>,
     /// The wire RC of the routing layers (`lib.build` `layer_rc`), for a tech LEF without it.
     #[serde(default)]
     pub layer_rc: Vec<LayerRcRow>,
@@ -517,6 +521,30 @@ pub(crate) fn place_density(text: &str, kit: Kit) -> Result<f64> {
         bail!("{CONFIG}: kit `{name}` has a `place_density` outside (0, 1]");
     }
     Ok(density)
+}
+
+/// The error of the first timer at the arithmetic role nets of `kit` in ps, from the text of the
+/// configuration (`datapath_timer_error_ps`). A kit without it, or with a value below
+/// 0, is an error: there is no value to fall back on.
+pub(crate) fn datapath_timer_error_ps(text: &str, kit: Kit) -> Result<f64> {
+    let (name, ps) = match kit {
+        Kit::Sky130 => {
+            let cfg: Config = toml::from_str(text).with_context(|| format!("bad {CONFIG}"))?;
+            let l = cfg
+                .library
+                .get("sky130_hd")
+                .with_context(|| format!("{CONFIG}: no library `sky130_hd`"))?;
+            ("sky130_hd", l.datapath_timer_error_ps)
+        }
+        Kit::Asap7 => ("asap7", entry(text, "asap7")?.datapath_timer_error_ps),
+    };
+    let ps = ps.with_context(|| {
+        format!("{CONFIG}: kit `{name}` has no `datapath_timer_error_ps`: measure it with `bench timing-correlate --predict` first")
+    })?;
+    if !(ps >= 0.0 && ps.is_finite()) {
+        bail!("{CONFIG}: kit `{name}` has a `datapath_timer_error_ps` that is below 0");
+    }
+    Ok(ps)
 }
 
 /// The routing grid of `kit` in the text of the configuration (`route_tile_um`,
@@ -1176,6 +1204,38 @@ mod tests {
         );
         assert_eq!(t[0].layer, "Pad");
         assert_eq!(t[15].layer, "M1");
+    }
+
+    #[test]
+    fn the_timer_error_of_a_kit_is_read_and_a_missing_or_bad_value_is_an_error() {
+        let text = std::fs::read_to_string(crate::xtask_dir().join("..").join(CONFIG)).unwrap();
+        let row = text
+            .lines()
+            .find(|l| l.starts_with("datapath_timer_error_ps = "))
+            .unwrap()
+            .to_owned();
+        let with = |r: &str| text.replace(&row, r);
+        assert_eq!(
+            datapath_timer_error_ps(&with("datapath_timer_error_ps = 42.5"), Kit::Sky130).unwrap(),
+            42.5
+        );
+        let e = datapath_timer_error_ps(&with(""), Kit::Sky130).unwrap_err();
+        assert!(
+            format!("{e}").contains("no `datapath_timer_error_ps`"),
+            "{e}"
+        );
+        let e = datapath_timer_error_ps(&with("datapath_timer_error_ps = -1.0"), Kit::Sky130)
+            .unwrap_err();
+        assert!(format!("{e}").contains("below 0"), "{e}");
+    }
+
+    #[test]
+    fn the_sky130_kit_value_is_the_default_of_the_knob_and_asap7_has_none_yet() {
+        let text = std::fs::read_to_string(crate::xtask_dir().join("..").join(CONFIG)).unwrap();
+        let ps = datapath_timer_error_ps(&text, Kit::Sky130).unwrap();
+        let knob = sc_synth::DatapathKnobs::default().timer_error;
+        assert_eq!(ps, knob);
+        assert!(datapath_timer_error_ps(&text, Kit::Asap7).is_err());
     }
 
     #[test]

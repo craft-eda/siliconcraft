@@ -156,6 +156,8 @@ route_reserve = { max = 1.0, min = 1.0 }
 # the knob default is 1.0): 0.6, the value the reference flow uses on these designs. Against 0.7 it
 # takes ibex.minimal from 7 712 to 3 009 detailed-route violations after 32 repair iterations.
 place_density = 0.6
+# The error of the first timer at the arithmetic role nets in ps (`datapath.timer_error`): the greatest pessimism (0: the first timer is never too slow) over cv32e40p.default and spi_host.default, sky130 placed front-at (`bench timing-correlate --predict`), see the design page `design/frontend-and-synthesis/timer-error`.
+datapath_timer_error_ps = 0.0
 # The estimate of a timing flow with a wire model (`cargo xtask bench place-eval`, `opt.buffer` of
 # the corpus flows): the knobs
 # `wire.signal_r_kohm_per_um` and `wire.signal_c_ff_per_um`, and `wire.clock_r_kohm_per_um` and

@@ -42,5 +42,6 @@ flowchart LR
 16. [Scan insertion](/design/frontend-and-synthesis/scan-insertion/): the scan chain record and the scan rule check.
 17. [Word IR optimisation](/design/frontend-and-synthesis/word-optimisation/): the passes that rewrite the Word IR before it is frozen, starting with value numbering.
 18. [Structural hashing](/design/frontend-and-synthesis/structural-hashing/): merging equal gates, folding, XOR recovery and the roles of the datapath regions on the stored body of the Bit IR.
+19. [Timer error at arithmetic nets](/design/frontend-and-synthesis/timer-error/): how far the first timer is from the placed timer at the operand and result nets of arithmetic regions, and the knob `datapath.timer_error`.
 
 The solver behind equivalence checks is on [SAT solving](/design/platform/sat-solving/).

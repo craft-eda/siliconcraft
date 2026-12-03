@@ -112,6 +112,10 @@ pub struct Library {
     /// (`place.global.target_density`).
     #[serde(default)]
     pub place_density: Option<f64>,
+    /// The error of the first timer at the role nets of the arithmetic regions on this kit, in ps
+    /// (`datapath.timer_error`; design page `timer-error`).
+    #[serde(default)]
+    pub datapath_timer_error_ps: Option<f64>,
     /// The cells that stand in for the driver and the load of a corpus constraint file.
     #[serde(default)]
     pub reference: Option<ReferenceCells>,

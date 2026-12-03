@@ -129,6 +129,8 @@ pub struct Pin {
     pub arrival: [f64; 2],
     /// The late slack.
     pub slack: f64,
+    /// The earliest late required time, infinity when unconstrained.
+    pub required: f64,
 }
 
 /// A matched pin: the prediction and the reference side by side, and the classes.
@@ -248,6 +250,7 @@ pub fn match_sides(prd: &Reading, rfr: &Reading) -> Matching {
             },
             arrival: t.arrival,
             slack: t.slack,
+            required: t.required,
         }
     };
     // Drivers by name.
@@ -754,6 +757,7 @@ mod tests {
             nets,
             pins,
             endpoints: eps.iter().map(|(n, s)| ((*n).to_owned(), *s)).collect(),
+            roles: Vec::new(),
             secs: 0.0,
         }
     }
@@ -902,6 +906,7 @@ mod tests {
             name: "x".into(),
             arrival: [a, a],
             slack: -a,
+            required: 0.0,
         };
         Matching {
             pairs: pairs

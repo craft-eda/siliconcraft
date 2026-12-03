@@ -17719,3 +17719,188 @@ label = "lower: scans, chains of 8 steps or more, area mapped alone"
 unit = "um2"
 digits = 1
 better = "none"
+
+# The error of a timing model at the role nets of the arithmetic regions (`role_error.rs`, method
+# page `design/frontend-and-synthesis/timer-error`): per design and pooled over the designs
+# (`timing_predict.pooled.<model>.role.*`). `role_pooled` is each design under the tolerances of the
+# pooled set.
+
+[[metric]]
+key = "timing_predict.*.*.*.*.role.n"
+stage = "synth"
+label = "role nets"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_predict.*.*.*.*.role.n_operand"
+stage = "synth"
+label = "operand role nets"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_predict.*.*.*.*.role.n_result"
+stage = "synth"
+label = "result role nets"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_predict.*.*.*.*.role.slack_abs_ps.*"
+stage = "synth"
+label = "role nets: quantile of the absolute slack error"
+unit = "ps"
+digits = 1
+better = "lower"
+change = { abs = 5.0 }
+
+[[metric]]
+key = "timing_predict.*.*.*.*.role.arrival_abs_ps.*"
+stage = "synth"
+label = "role nets: quantile of the absolute arrival error"
+unit = "ps"
+digits = 1
+better = "lower"
+change = { abs = 5.0 }
+
+[[metric]]
+key = "timing_predict.*.*.*.*.role.slack_rel.*"
+stage = "synth"
+label = "role nets: quantile of the slack error per ps of predicted arrival"
+unit = ""
+digits = 3
+better = "lower"
+change = { abs = 0.02 }
+
+[[metric]]
+key = "timing_predict.*.*.*.*.role.arrival_rel.*"
+stage = "synth"
+label = "role nets: quantile of the arrival error per ps of predicted arrival"
+unit = ""
+digits = 3
+better = "lower"
+change = { abs = 0.02 }
+
+[[metric]]
+key = "timing_predict.*.*.*.*.role.slack_bias_ps"
+stage = "synth"
+label = "role nets: median slack error (prediction minus reference)"
+unit = "ps"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "timing_predict.*.*.*.*.role.arrival_bias_ps"
+stage = "synth"
+label = "role nets: median arrival error (prediction minus reference)"
+unit = "ps"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "timing_predict.*.*.*.*.role.err_vs_arrival_spearman"
+stage = "synth"
+label = "role nets: rank correlation of the slack error with the reference arrival"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "timing_predict.*.*.*.*.role.surely.*"
+stage = "synth"
+label = "role nets called surely failing at a tolerance"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_predict.*.*.*.*.role_pooled.surely.*"
+stage = "synth"
+label = "role nets called surely failing at a tolerance"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_predict.*.*.*.*.role.wrong.*"
+stage = "synth"
+label = "role nets called surely failing that are met in the reference"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1.0 }
+
+[[metric]]
+key = "timing_predict.*.*.*.*.role_pooled.wrong.*"
+stage = "synth"
+label = "role nets called surely failing that are met in the reference"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1.0 }
+
+[[metric]]
+key = "timing_predict.*.*.*.*.role.held_out_abs"
+stage = "synth"
+label = "role nets: nets above the absolute tolerance of the other designs"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1.0 }
+
+[[metric]]
+key = "timing_predict.*.*.*.*.role.held_out_rel"
+stage = "synth"
+label = "role nets: nets above the relative tolerance of the other designs"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1.0 }
+
+[[metric]]
+key = "timing_predict.*.*.*.*.role.exceptions.*"
+stage = "synth"
+label = "role nets: nets more pessimistic than the tolerance of a quantile"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1.0 }
+
+[[metric]]
+key = "timing_predict.*.*.*.*.role.slack_pess_ps.*"
+stage = "synth"
+label = "role nets: quantile of the pessimism of the slack (reference minus prediction)"
+unit = "ps"
+digits = 1
+better = "lower"
+change = { abs = 5.0 }
+
+[[metric]]
+key = "timing_predict.*.*.*.*.role.slack_pess_rel.*"
+stage = "synth"
+label = "role nets: quantile of the pessimism of the slack per ps of predicted arrival"
+unit = ""
+digits = 3
+better = "lower"
+change = { abs = 0.02 }
+
+[[metric]]
+key = "timing_predict.*.*.*.*.role_pooled.exceptions.*"
+stage = "synth"
+label = "role nets: nets of a design more pessimistic than the pooled tolerance of a quantile"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1.0 }
+
+[[metric]]
+key = "timing_predict.*.*.*.*.role.pred_worst_slack_ps"
+stage = "synth"
+label = "role nets: least slack the model gives"
+unit = "ps"
+digits = 1
+better = "none"

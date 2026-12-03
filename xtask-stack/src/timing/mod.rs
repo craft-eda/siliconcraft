@@ -65,6 +65,7 @@ mod placed;
 pub(crate) use placed::run as placed_run;
 pub(crate) use placed::run_regions as placed_regions;
 mod predict_match;
+mod role_error;
 pub mod stats;
 pub mod steiner;
 mod terms;

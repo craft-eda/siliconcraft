@@ -96,6 +96,13 @@ sc_api::knobs! {
         /// Pareto set of the catalogue by the four costs of its prefix graph, thinned evenly
         /// above this count; Brent-Kung is always in).
         max_candidates: i64 = 8, range(1, 64), proposed, experimental, semantic;
+        /// The error of the first timer at the role nets of the arithmetic regions, in ps: how far
+        /// the slack that the step model of the flow gives at an operand or result net can be from
+        /// the slack of the placed timer. The first choice of the adder architecture treats a
+        /// region whose estimated slack is below minus this value as failing for sure. The value is
+        /// the one of sky130 hd (`bench/reference/synth.toml`, `datapath_timer_error_ps`); a kit
+        /// with its own measurement sets its own.
+        timer_error: f64 = 0.0, range(0.0, 1.0e6), measured("cv32e40p.default and spi_host.default, sky130 placed front-at, the greatest pessimism, 0 as the first timer is never too slow, of the first timer at arithmetic role nets against the placed timer on the same last netlist of the run, docs/design/frontend-and-synthesis/timer-error"), experimental, semantic;
         /// Forces the architecture of adder regions, a diagnostic: each entry is
         /// `<region>=<architecture>`, the region by the name of its datapath region record
         /// (as the `region` field of the stage `datapath` report gives it) and the

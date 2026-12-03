@@ -18,8 +18,10 @@ use std::path::Path;
 
 use sc_api::diag::Diagnostic;
 use sc_api::knob::Knobs as _;
+use sc_core::id::{DpRegionId, NetId};
+use sc_core::names::NameLookup as _;
 use sc_db::library::Repeater;
-use sc_db::{DesignPlacement, PlacementOverlay, PlacementView};
+use sc_db::{DesignPlacement, PlacementOverlay, PlacementView, Role};
 use sc_synth::WireTrialKnobs;
 use sc_timing::{El, Estimator, Scenario, Timer, TimingKnobs, VertexId, WireKnobs};
 
@@ -88,6 +90,28 @@ pub struct PinTimes {
     pub required: f64,
 }
 
+/// Which side of an arithmetic region a role net is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RoleSide {
+    /// An operand bit or the carry-in (`A`, `B`, `Cin`, `FuseA`, `FuseB`).
+    Operand,
+    /// A sum bit or the carry-out (`Sum`, `Cout`).
+    Result,
+}
+
+/// A net that is a role of an arithmetic region, read at its driver pin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoleNet {
+    /// The flat name of the driver pin, as in [`NetStruct::driver`].
+    pub driver: String,
+    /// The side of the region.
+    pub side: RoleSide,
+    /// The name of the region record.
+    pub region: String,
+    /// The role in the region (`Sum(3)`, `A(0)`).
+    pub role: String,
+}
+
 /// One timer's answer.
 #[derive(Clone, Debug, Default)]
 pub struct Reading {
@@ -99,6 +123,9 @@ pub struct Reading {
     pub pins: Vec<PinTimes>,
     /// The late slack of every constrained endpoint, by endpoint name.
     pub endpoints: Vec<(String, f64)>,
+    /// The role nets of the arithmetic regions of the checkpoint, in region order, then port
+    /// order. A net that is a role of several regions is listed once per role.
+    pub roles: Vec<RoleNet>,
     /// Seconds to build, update and read, by the caller's clock.
     pub secs: f64,
 }
@@ -200,11 +227,47 @@ pub fn read_many(
         };
         t.update_full(&ctx.env.job)?;
         let mut r = read_timer(&mut t, libs)?;
+        r.roles = role_nets(&t, &snap.design);
         r.name.clone_from(&c.name);
         r.secs = now() - started;
         out.push(r);
     }
     Ok(out)
+}
+
+/// The role nets of the arithmetic regions of `d` that have a driver in the timer `t`. Only the
+/// roles of adders, sums and products (not the selects and data of memory reads) are listed.
+fn role_nets(t: &Timer, d: &sc_db::Design) -> Vec<RoleNet> {
+    let mut out = Vec::new();
+    for r in 0..d.dp_regions.len() {
+        let id = DpRegionId::new(r);
+        if d.dp_regions.record(id).is_none() {
+            continue;
+        }
+        let region = d.name(*d.dp_regions.name.get(r)).to_owned();
+        for &(role, net, _) in d.dp_regions.ports(id) {
+            let Some(net) = net else { continue };
+            let side = match role {
+                Role::A(_) | Role::B(_) | Role::Cin | Role::FuseA(..) | Role::FuseB(..) => {
+                    RoleSide::Operand
+                }
+                Role::Sum(_) | Role::Cout => RoleSide::Result,
+                Role::Row(..) | Role::RData(_) => continue,
+            };
+            let driver = t
+                .flat_net(NetId::new(net.raw()))
+                .and_then(|n| t.net_driver(n));
+            if let Some(v) = driver {
+                out.push(RoleNet {
+                    driver: t.name(v),
+                    side,
+                    region: region.clone(),
+                    role: format!("{role:?}"),
+                });
+            }
+        }
+    }
+    out
 }
 
 fn read_timer(t: &mut Timer, libs: &sc_db::LibSet) -> Result<Reading, Diagnostic> {

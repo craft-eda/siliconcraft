@@ -704,7 +704,7 @@ pub enum Suite {
         /// timed under each candidate model, against the final netlist of the same run timed
         /// as the flow times it, matched by instance path and through buffers. Starts the runs
         /// (`bench corpus pnr --front-at ... --keep-steps uniquify,remap`) when `--sweep` names
-        /// none. `--design` picks designs from those three; `--record` writes
+        /// none. `--design` picks designs from those three or from `ROLE_DESIGNS` (`cv32e40p.default`, `spi_host.default`, whose role-net error is the measurement of `datapath.timer_error`); `--record` writes
         /// `bench/results/timing-predict/`. Needs `nix develop .#ref`.
         #[arg(long, conflicts_with_all = ["stages", "power", "simulate", "rtl_trace", "set", "corners", "parasitics"])]
         predict: bool,
