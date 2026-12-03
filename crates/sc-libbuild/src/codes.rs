@@ -244,8 +244,9 @@ pub const LB0072: Code = Code::error("LB0072");
 /// already defines.
 pub const LB0073: Code = Code::error("LB0073");
 
-/// A further Liberty file of a build has other units or library thresholds than the first.
-pub const LB0074: Code = Code::error("LB0074");
+// `LB0074` (a further Liberty file of a build has other units or thresholds than the first) is
+// retired and never reused: each file is converted with its own units and keeps its own
+// thresholds.
 
 /// The wire RC parameter names a layer the technology LEF does not have (or of the wrong kind).
 pub const LB0075: Code = Code::error("LB0075");
@@ -495,6 +496,9 @@ pub const LB0154: Code = Code::note("LB0154");
 pub const LB0155: Code = Code::error("LB0155");
 /// A macro has shapes on the layer `OVERLAP` and the technology defines no such layer (note).
 pub const LB0156: Code = Code::note("LB0156");
+/// A further Liberty file of a build has other time or capacitance units, or other library
+/// thresholds, than the first and is converted to the first (note).
+pub const LB0157: Code = Code::note("LB0157");
 
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
@@ -1083,16 +1087,6 @@ pub const CODES: &[CodeInfo] = &[
                       the cell LEF files, but one name has one definition, so a macro that \
                       names the site has one size and class. The same definition again is the \
                       same site and is kept once. The message names the site. Severity: error.",
-    },
-    CodeInfo {
-        code: LB0074,
-        summary: "Liberty files of one build disagree on units",
-        explanation: "A build from several Liberty files of one corner (`lib.build` with \
-                      `extra_liberty`) takes the units and the library thresholds of the first \
-                      file for the library, so every further file must have the same time, \
-                      capacitance, resistance and area units and the same thresholds and slew \
-                      derate. The message names the file that differs and the first file. \
-                      Build such files into separate libraries. Severity: error.",
     },
     CodeInfo {
         code: LB0075,
@@ -1686,6 +1680,11 @@ pub const CODES: &[CodeInfo] = &[
         summary: "shapes on an undefined OVERLAP layer are not stored",
         explanation: "A macro has pin or obstruction shapes on the layer `OVERLAP`, the name of the overlap layer of the LEF reference, and the technology LEF defines no layer of that name. The shapes give the overlap area of the macro, which the library does not store, so they are dropped. A technology that defines the layer (`TYPE OVERLAP`) keeps its shapes like those of any other layer. One note per build, with the count. Severity: note.",
     },
+    CodeInfo {
+        code: LB0157,
+        summary: "a Liberty file is converted to the units and thresholds of the first file",
+        explanation: "A further Liberty file of a build (`lib.build` with `extra_liberty`) has a time or capacitance unit, a library threshold or a slew derate other than the first file. Its numbers are converted to ps, fF and nW with its own unit attributes, and its cells keep its own thresholds and derate on their pins, so nothing is lost. The message names the file, the units it has and those of the first file, and each threshold that differs with both values. One note per file. Severity: note.",
+    },
 ];
 
 #[cfg(test)]
@@ -1701,14 +1700,15 @@ mod tests {
             assert!(seen.insert(s.to_owned()), "duplicate {s}");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
-        // LB0001 to LB0156 with no gap, except the retired `LB0111`.
+        // LB0001 to LB0157 with no gap, except the retired `LB0074` and `LB0111`.
         assert_eq!(CODES.len(), 155);
-        for n in (1..=156).filter(|&n| n != 111) {
+        for n in (1..=157).filter(|&n| n != 74 && n != 111) {
             assert!(
                 seen.contains(&format!("LB{n:04}")),
                 "LB{n:04} not registered"
             );
         }
         assert!(!seen.contains("LB0111"), "LB0111 is retired");
+        assert!(!seen.contains("LB0074"), "LB0074 is retired");
     }
 }

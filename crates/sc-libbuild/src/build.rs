@@ -214,8 +214,9 @@ pub fn build_with(
 /// Builds one compiled library from several Liberty files of one corner: `inputs.liberty` and
 /// then `more`, in that order (a kit that ships its cells in groups, such as ASAP7). Each file
 /// is read on its own and its cells are applied to the masters with its own units and
-/// thresholds; the files must agree on the units and the library thresholds (`LB0074`), and a
-/// cell in two files is `LB0005`. The library name is the names of the files joined by `+`.
+/// thresholds (the units convert its numbers to ps, fF and nW; its cells keep its library
+/// thresholds as pin overrides when they differ from those of the first file), and a cell in
+/// two files is `LB0005`. The library name is the names of the files joined by `+`.
 /// With `more` empty it is [`build_with`], with the same input hash and the same library.
 ///
 /// # Errors
@@ -464,19 +465,19 @@ fn import(
         } else {
             let lu = units::from_liberty(lib, path, ctx)?;
             let lt = units::thresholds(lib, path, ctx)?;
-            if lu != u || lt != thresholds {
+            if let Some(what) = units::conversion(u, thresholds, lu, lt) {
                 ctx.emit(
-                    crate::codes::LB0074,
-                    format!(
-                        "{path}: the units or library thresholds differ from those of {lib_path}"
-                    ),
+                    crate::codes::LB0157,
+                    format!("{path}: converted to the units and thresholds of {lib_path}: {what}"),
                     Some(lib.span.loc(path)),
                 );
-                return None;
             }
             (lu, lt)
         };
         electrical::apply(lib, path, lu, &lt, &mut masters, ctx);
+        if i > 0 {
+            units::pin_overrides(lib, &lt, &thresholds, &mut masters);
+        }
         power::file(
             lib,
             path,

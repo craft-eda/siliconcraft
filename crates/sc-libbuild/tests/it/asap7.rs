@@ -85,22 +85,6 @@ fn the_five_groups_build_one_library_without_an_error() {
     );
 }
 
-#[test]
-fn a_file_with_other_units_is_lb0074() {
-    let hd = sc_testdata::sky130_hd().join("sky130_fd_sc_hd__tt_025C_1v80.lib");
-    let other = SourceFile {
-        bytes: std::fs::read(&hd).unwrap(),
-        path: hd.display().to_string(),
-    };
-    let err = build_multi(&inputs(SEQ), &[other], &FitKnobs::default(), "test").unwrap_err();
-    let d = err.iter().find(|d| d.code().as_str() == "LB0074").unwrap();
-    assert!(
-        d.message.contains("sky130_fd_sc_hd__tt_025C_1v80.lib"),
-        "{}",
-        d.message
-    );
-}
-
 fn rc(layer: &str, r: f64, c: f64) -> LayerRc {
     LayerRc {
         layer: layer.to_owned(),

@@ -261,13 +261,14 @@ derate: input and output thresholds, lower and upper slew thresholds (each for r
 `slew_derate_from_library`. A value the Liberty source does not set holds the default of the
 Liberty RM R-2020.09 (50, 20 and 80 percent, derate 1.0). `MasterPin.thresholds` holds the six
 pin-level attributes the reference lists (input rise and fall, lower and upper slew rise and
-fall) as `Option<f64>`; a set value overrides that attribute of the library, the others come from
-`Library.thresholds`. `Library.source_units` holds one Liberty time unit in ps and one
+fall) as `Option<f64>`, and the output thresholds and the slew derate of the Liberty file of the
+cell when it differs from the first file of the build; a set value overrides that attribute of the
+library, the others come from `Library.thresholds`. `Library.source_units` holds one Liberty time unit in ps and one
 capacitance unit in fF, and is `None` for a library without a Liberty source.
 
 `validate` checks that every percentage is strictly between 0 and 100, that the lower slew
 threshold is below the upper one for each edge (for a pin, with the library value for the
-attribute it does not set; equal is refused) and that the derate is in (0, 1]. A percentage or
+attribute it does not set; equal is refused) and that the derate, also one a pin carries, is in (0, 1]. A percentage or
 derate out of range is `SCL0009`, an unordered pair of slew thresholds is `SCL0010` and a
 number that is not finite is `SCL0007`. A source unit must be positive.
 

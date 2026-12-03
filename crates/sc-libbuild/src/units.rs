@@ -46,6 +46,144 @@ fn pow10(e: i32) -> Option<f64> {
     POW10.get(usize::try_from(e.checked_add(6)?).ok()?).copied()
 }
 
+/// Gives the pins of the cells of one further Liberty file the thresholds and the slew derate
+/// of that file where they differ from `base`, the values of the library (the first file).
+/// A value a pin sets itself stays. Nothing changes when the file has the thresholds of the
+/// first one.
+pub(crate) fn pin_overrides(
+    lib: &Library,
+    file: &Thresholds,
+    base: &Thresholds,
+    masters: &mut [sc_db::library::Master],
+) {
+    if file == base {
+        return;
+    }
+    let diff = |f: f64, b: f64| (f.to_bits() != b.to_bits()).then_some(f);
+    for cell in &lib.cells {
+        let Some(m) = masters.iter_mut().find(|m| m.name == cell.name) else {
+            continue;
+        };
+        for p in &mut m.pins {
+            let t = &mut p.thresholds;
+            for (slot, f, b) in [
+                (
+                    &mut t.input_rise_pct,
+                    file.input_rise_pct,
+                    base.input_rise_pct,
+                ),
+                (
+                    &mut t.input_fall_pct,
+                    file.input_fall_pct,
+                    base.input_fall_pct,
+                ),
+                (
+                    &mut t.output_rise_pct,
+                    file.output_rise_pct,
+                    base.output_rise_pct,
+                ),
+                (
+                    &mut t.output_fall_pct,
+                    file.output_fall_pct,
+                    base.output_fall_pct,
+                ),
+                (
+                    &mut t.slew_lower_rise_pct,
+                    file.slew_lower_rise_pct,
+                    base.slew_lower_rise_pct,
+                ),
+                (
+                    &mut t.slew_lower_fall_pct,
+                    file.slew_lower_fall_pct,
+                    base.slew_lower_fall_pct,
+                ),
+                (
+                    &mut t.slew_upper_rise_pct,
+                    file.slew_upper_rise_pct,
+                    base.slew_upper_rise_pct,
+                ),
+                (
+                    &mut t.slew_upper_fall_pct,
+                    file.slew_upper_fall_pct,
+                    base.slew_upper_fall_pct,
+                ),
+                (&mut t.slew_derate, file.slew_derate, base.slew_derate),
+            ] {
+                if slot.is_none() {
+                    *slot = diff(f, b);
+                }
+            }
+        }
+    }
+}
+
+/// What differs between a further file (`lu`, `lt`) and the first (`u`, `base`), for the note
+/// `LB0157`: the units as ps and fF per unit, each threshold with both values. `None` when
+/// nothing differs.
+pub(crate) fn conversion(
+    u: LibertyUnits,
+    base: Thresholds,
+    lu: LibertyUnits,
+    lt: Thresholds,
+) -> Option<String> {
+    let mut parts = Vec::new();
+    if lu != u {
+        let (a, b) = (source_units(lu)?, source_units(u)?);
+        parts.push(format!(
+            "time unit {} ps and capacitance unit {} fF to {} ps and {} fF",
+            a.time_ps, a.cap_ff, b.time_ps, b.cap_ff
+        ));
+    }
+    for (name, f, b) in [
+        (
+            "input_threshold_pct_rise",
+            lt.input_rise_pct,
+            base.input_rise_pct,
+        ),
+        (
+            "input_threshold_pct_fall",
+            lt.input_fall_pct,
+            base.input_fall_pct,
+        ),
+        (
+            "output_threshold_pct_rise",
+            lt.output_rise_pct,
+            base.output_rise_pct,
+        ),
+        (
+            "output_threshold_pct_fall",
+            lt.output_fall_pct,
+            base.output_fall_pct,
+        ),
+        (
+            "slew_lower_threshold_pct_rise",
+            lt.slew_lower_rise_pct,
+            base.slew_lower_rise_pct,
+        ),
+        (
+            "slew_lower_threshold_pct_fall",
+            lt.slew_lower_fall_pct,
+            base.slew_lower_fall_pct,
+        ),
+        (
+            "slew_upper_threshold_pct_rise",
+            lt.slew_upper_rise_pct,
+            base.slew_upper_rise_pct,
+        ),
+        (
+            "slew_upper_threshold_pct_fall",
+            lt.slew_upper_fall_pct,
+            base.slew_upper_fall_pct,
+        ),
+        ("slew_derate_from_library", lt.slew_derate, base.slew_derate),
+    ] {
+        if f.to_bits() != b.to_bits() {
+            parts.push(format!("{name} {f} kept on its cells, first file {b}"));
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("; "))
+}
+
 /// One Liberty time and capacitance unit in ps and fF. `None` for an exponent outside the table,
 /// which `from_liberty` never returns.
 pub(crate) fn source_units(u: LibertyUnits) -> Option<SourceUnits> {

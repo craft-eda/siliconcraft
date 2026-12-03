@@ -47,8 +47,9 @@ pub struct TableRef {
 /// The thresholds of one pin in percent of the supply swing, per edge (`Rf` index), with the
 /// slew derate of the library.
 ///
-/// The pin overrides of the input and slew thresholds are applied. The output thresholds and
-/// the derate come from the library only.
+/// The overrides of the pin are applied: the input and slew thresholds of the pin, and the
+/// output thresholds and the derate of the Liberty file of a cell that has other ones than the
+/// library.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PinThr {
     /// `input_threshold_pct_rise` and `_fall`.
@@ -70,7 +71,10 @@ impl PinThr {
                 pin.input_rise_pct.unwrap_or(lib.input_rise_pct),
                 pin.input_fall_pct.unwrap_or(lib.input_fall_pct),
             ],
-            output: [lib.output_rise_pct, lib.output_fall_pct],
+            output: [
+                pin.output_rise_pct.unwrap_or(lib.output_rise_pct),
+                pin.output_fall_pct.unwrap_or(lib.output_fall_pct),
+            ],
             slew_lower: [
                 pin.slew_lower_rise_pct.unwrap_or(lib.slew_lower_rise_pct),
                 pin.slew_lower_fall_pct.unwrap_or(lib.slew_lower_fall_pct),
@@ -79,7 +83,7 @@ impl PinThr {
                 pin.slew_upper_rise_pct.unwrap_or(lib.slew_upper_rise_pct),
                 pin.slew_upper_fall_pct.unwrap_or(lib.slew_upper_fall_pct),
             ],
-            derate: lib.slew_derate,
+            derate: pin.slew_derate.unwrap_or(lib.slew_derate),
         }
     }
 }

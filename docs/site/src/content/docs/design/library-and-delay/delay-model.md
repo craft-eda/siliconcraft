@@ -35,6 +35,8 @@ A value the library does not set takes the default and gives note `LB0050` with 
 
 A pin may set `input_threshold_pct_rise`, `input_threshold_pct_fall` and the four slew thresholds [@liberty-rm, pp. 253, 276 to 278]. `MasterPin.thresholds` holds one optional value per attribute; a set value overrides that attribute only and the others come from the library. The lower and upper slew thresholds of a pin are checked against each other with the library value standing in for the one the pin does not set.
 
+A library built from several Liberty files takes `Library.thresholds` from the first file. A cell of a further file whose library-level thresholds or derate differ from those of the first file carries its own values on its pins, for every attribute that differs and that its pin does not set itself (`output_threshold_pct_rise`, `output_threshold_pct_fall` and `slew_derate_from_library` have no pin attribute in the reference and are stored in the same optional fields). The timer then converts a slew between pins of different threshold sets; a library with one set has no override and costs nothing extra.
+
 `Library.source_units` holds the Liberty `time_unit` and `capacitive_load_unit` in ps and fF (for `1ns` and `1 pf`: 1000 and 1000). It is `None` for the synthetic library of a Bookshelf design, which has no Liberty source, no slews to which thresholds apply (its arcs are `DelayKind::Unit`) and the published defaults as thresholds, without a note.
 
 The knobs are hashed into the `.sclib` input hash. Their provenance is `measured`: they are the values this page's measurements chose.

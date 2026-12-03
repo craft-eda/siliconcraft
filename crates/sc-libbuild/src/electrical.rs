@@ -503,6 +503,7 @@ fn pin_thresholds(env: &Env<'_>, p: &Pin, ctx: &mut Ctx) -> PinThresholds {
         slew_lower_fall_pct: get(&t.slew_lower_fall, "slew_lower_threshold_pct_fall"),
         slew_upper_rise_pct: get(&t.slew_upper_rise, "slew_upper_threshold_pct_rise"),
         slew_upper_fall_pct: get(&t.slew_upper_fall, "slew_upper_threshold_pct_fall"),
+        ..PinThresholds::default()
     };
     if !ok {
         return PinThresholds::default();

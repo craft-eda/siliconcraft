@@ -324,9 +324,19 @@ fn check_pin_thresholds(
         (p.slew_lower_fall_pct, "slew_lower_threshold_pct_fall"),
         (p.slew_upper_rise_pct, "slew_upper_threshold_pct_rise"),
         (p.slew_upper_fall_pct, "slew_upper_threshold_pct_fall"),
+        (p.output_rise_pct, "output_threshold_pct_rise"),
+        (p.output_fall_pct, "output_threshold_pct_fall"),
     ] {
         if let Some(v) = v {
             pct(v, format_args!("{field}.{name}"))?;
+        }
+    }
+    if let Some(d) = p.slew_derate {
+        num(d, format_args!("{field}.slew_derate_from_library"))?;
+        if !(d > 0.0 && d <= 1.0) {
+            return Err(threshold_error(format!(
+                "{field}: slew_derate_from_library is {d}, not in (0, 1]"
+            )));
         }
     }
     lower_below_upper(
@@ -3587,11 +3597,11 @@ mod tests {
         let body = &bytes[bytes.len() - body_len(&bytes)..];
         assert_eq!(
             blake3::hash(body).to_hex().as_str(),
-            "52512d8adac3e57144715aa79323f7f2f2c5d9d56895f16217163cf0e9ea920a"
+            "cefd2d156e48986de648a44ff76f72583ffa7a4c4ac895f55ed33366d7cad269"
         );
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            "5fa4fe4f13bf99db04e6cca9ab74aa92ce18ecaa0feac5401efa154b3240e708"
+            "32446763b5c32e1411c2755e5be9fb73ef8f2919db68c34d2523a10343fd34e9"
         );
     }
 

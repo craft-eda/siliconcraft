@@ -228,6 +228,13 @@ pub struct PinThresholds {
     pub slew_upper_rise_pct: Option<f64>,
     /// `slew_upper_threshold_pct_fall` of the pin.
     pub slew_upper_fall_pct: Option<f64>,
+    /// `output_threshold_pct_rise` of the Liberty file of the cell, when it differs from the
+    /// library value (a pin has no such attribute of its own).
+    pub output_rise_pct: Option<f64>,
+    /// `output_threshold_pct_fall` of the Liberty file of the cell, when it differs.
+    pub output_fall_pct: Option<f64>,
+    /// `slew_derate_from_library` of the Liberty file of the cell, when it differs.
+    pub slew_derate: Option<f64>,
 }
 
 /// The time and capacitance units of a Liberty source (`time_unit`, `capacitive_load_unit`),
