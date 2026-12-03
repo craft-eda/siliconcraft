@@ -7,12 +7,18 @@
 //! of the ASAP7 libraries gives one class per threshold). A cell with no implant obstruction is
 //! in class 0. A library without implant layers has one class, and no Vt move is made.
 //!
+//! A library whose build declared the class of its Liberty files (`Master::vt_class`, for a kit
+//! whose LEF files carry no implant layers) takes the declared labels as the classes instead,
+//! ranked by the mean leakage of their cells, never by the text of a label.
+//!
 //! The classes are numbered by their sorted layer names (class 0 for none, then ascending), not
 //! by the order in which cells are first asked: the numbering is a function of the library, and
 //! the choice of a cell does not depend on the numbers except for ordering equal figures.
 //!
 //! Memory: one number per library cell. The lists of equivalent cells are made per call from the
 //! group of the cell (a library scan of one group).
+
+use std::collections::BTreeMap;
 
 use sc_core::id::LibCellId;
 use sc_db::LibSet;
@@ -40,12 +46,55 @@ fn implants(libs: &LibSet, m: &Master) -> Vec<String> {
     v
 }
 
+/// The classes of cells with a declared Vt label (`Master::vt_class`) and a leakage figure: a
+/// cell with no label is class 0, the labelled ones are numbered from 1 by ascending mean
+/// leakage of the cells of the label (a missing figure counts as zero, as in [`order_equiv`]).
+/// The order comes from the data of the cells, never from the text of the label, which only
+/// breaks a tie of two equal means so that the numbering is a function of the library.
+fn by_label(cells: &[(Option<&str>, Option<f64>)]) -> Vec<u32> {
+    let mut sums: BTreeMap<&str, (f64, usize)> = BTreeMap::new();
+    for &(label, leak) in cells {
+        if let Some(label) = label {
+            let e = sums.entry(label).or_insert((0.0, 0));
+            e.0 += leak.unwrap_or(0.0);
+            e.1 += 1;
+        }
+    }
+    let mut ranked: Vec<(&str, f64)> = sums
+        .into_iter()
+        .map(|(label, (sum, n))| (label, sum / f64::from(u32::try_from(n).unwrap_or(u32::MAX))))
+        .collect();
+    ranked.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(b.0)));
+    cells
+        .iter()
+        .map(|&(label, _)| {
+            label.map_or(0, |l| {
+                let p = ranked.iter().position(|(name, _)| *name == l).unwrap_or(0);
+                u32::try_from(p + 1).unwrap_or(u32::MAX)
+            })
+        })
+        .collect()
+}
+
 impl VtMap {
-    /// The classes of every cell of `libs`; `buffers` are the buffers the repair may use, whose
+    /// The classes of every cell of `libs`; when a cell has a declared label
+    /// (`Master::vt_class`, set by the library build for a kit whose LEF files have no implant
+    /// layers) the labels are the classes, ranked by their mean leakage ([`by_label`]);
+    /// otherwise the implant layers are; `buffers` are the buffers the repair may use, whose
     /// distinct classes are counted by [`VtMap::classes`] (`vtCategoryCount`).
     #[must_use]
     pub fn new(libs: &LibSet, buffers: &[LibCellId]) -> VtMap {
         let n = libs.cell_count() as usize;
+        let ids = (0..n).map(|i| LibCellId::new(u32::try_from(i).unwrap_or(u32::MAX)));
+        let labelled: Vec<(Option<&str>, Option<f64>)> = ids
+            .map(|id| {
+                let m = libs.master(id);
+                (m.vt_class.as_deref(), super::moves::cell_leakage(m))
+            })
+            .collect();
+        if labelled.iter().any(|(label, _)| label.is_some()) {
+            return VtMap::counted(by_label(&labelled), buffers);
+        }
         let keys: Vec<Vec<String>> = (0..n)
             .map(|i| {
                 let id = LibCellId::new(u32::try_from(i).unwrap_or(u32::MAX));
@@ -66,6 +115,11 @@ impl VtMap {
                 }
             })
             .collect();
+        VtMap::counted(class, buffers)
+    }
+
+    /// The map of the classes `class` with the number of distinct classes among `buffers`.
+    fn counted(class: Vec<u32>, buffers: &[LibCellId]) -> VtMap {
         let mut seen: Vec<u32> = buffers
             .iter()
             .filter_map(|b| class.get(b.raw() as usize).copied())
@@ -256,6 +310,47 @@ mod tests {
 
     fn cells(v: &[VtItem]) -> Vec<u32> {
         v.iter().map(|i| i.cell.raw()).collect()
+    }
+
+    #[test]
+    fn declared_labels_are_ranked_by_mean_leakage_not_by_their_text() {
+        // The text order of the labels (L, R, SL) is not the order of the leakage (R, L, SL).
+        let cells = [
+            (Some("L"), Some(0.7)),
+            (Some("R"), Some(0.07)),
+            (Some("SL"), Some(7.6)),
+            (Some("R"), Some(0.09)),
+            (None, Some(1.0)),
+            (Some("L"), None),
+        ];
+        // R has the least mean, then L (0.35, a missing figure counts as zero), then SL; a cell
+        // with no label is class 0.
+        assert_eq!(by_label(&cells), vec![2, 1, 3, 1, 0, 2]);
+    }
+
+    #[test]
+    fn equal_means_are_numbered_by_the_label_text_only_to_keep_the_order_stable() {
+        let a = [(Some("B"), Some(1.0)), (Some("A"), Some(1.0))];
+        assert_eq!(by_label(&a), vec![2, 1]);
+        let b = [(Some("A"), Some(1.0)), (Some("B"), Some(1.0))];
+        assert_eq!(by_label(&b), vec![1, 2]);
+    }
+
+    #[test]
+    fn the_classes_among_the_buffers_are_counted_from_the_labels() {
+        let class = by_label(&[
+            (Some("R"), Some(0.1)),
+            (Some("L"), Some(0.7)),
+            (Some("SL"), Some(7.0)),
+            (Some("R"), Some(0.2)),
+        ]);
+        let ids = |v: &[u32]| v.iter().map(|&i| LibCellId::new(i)).collect::<Vec<_>>();
+        // Buffers of all three classes: a Vt move exists; of one class: none.
+        assert_eq!(
+            VtMap::counted(class.clone(), &ids(&[0, 1, 2, 3])).classes(),
+            3
+        );
+        assert_eq!(VtMap::counted(class, &ids(&[0, 3])).classes(), 1);
     }
 
     #[test]
